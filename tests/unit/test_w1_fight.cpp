@@ -5024,16 +5024,21 @@ TEST(w1_vot06_exclusion_brush_supports_npcs_but_not_the_player) {
     const Vec3 from{-146272.328f, -99867.4766f, -130180.f};
     const Vec3 to{from.x, from.y, from.z - 140.f};
     const Vec3 extent{24.f, 24.f, 79.f};
-    const auto hit = [&](const Object* source, const Object* component = nullptr) {
-        const auto filter = blocking_volume_trace_filter(source);
+    const auto hit = [&](const Object* source, uint32_t flags, const Object* component = nullptr) {
+        const auto filter = blocking_volume_trace_filter(source, flags);
         LineTraceQuery query;
         query.filter = filter ? &filter : nullptr;
         return collision.geometry.line_trace(from, to, extent, component, 0.7f, true,
                                              SweepContact::Blocking, nullptr, &query);
     };
-    CHECK(hit(npc).actor == volume);
-    CHECK(hit(pawn).actor != volume);
-    CHECK(hit(pawn, brush).actor == volume);
+    constexpr uint32_t ordinary = 0x000020DF;
+    CHECK(hit(npc, ordinary).actor == volume);
+    CHECK(hit(pawn, ordinary).actor != volume);
+    CHECK(hit(nullptr, ordinary).actor != volume);
+    CHECK(hit(nullptr, kTraceIncludeKynapseExclusion).actor == volume);
+    CHECK(hit(pawn, kTraceIncludeKynapseExclusion).actor == volume);
+    CHECK(hit(pawn, ordinary, brush).actor == volume);
+    CHECK_NEAR(hit(npc, ordinary).location.z, -130193.f, 0.02f);
 
     auto* previous = collision_world();
     set_collision_world(&collision);
@@ -5043,10 +5048,12 @@ TEST(w1_vot06_exclusion_brush_supports_npcs_but_not_the_player) {
     set_collision_world(previous);
 
     world.set_bool(volume, "bBlockNPCOnly", false);
-    CHECK(hit(pawn).actor == volume);
+    CHECK(hit(pawn, ordinary).actor != volume);
+    CHECK(hit(npc, ordinary).actor != volume);
+    CHECK(hit(nullptr, kTraceIncludeKynapseExclusion).actor == volume);
     world.set_bool(volume, "bBlockNPCOnly", true);
     world.set_bool(controller, "bIsPlayer", false);
-    CHECK(hit(pawn).actor == volume);
+    CHECK(hit(pawn, ordinary).actor == volume);
 }
 
 TEST(w1_tv0031_desired_volume_filter_is_pawn_local_and_reversible) {
@@ -6652,28 +6659,320 @@ TEST(w1_tv0041_float_apex_holds_displacement_and_keeps_candidate_velocity) {
     auto* collision = movement_collision();
     set_collision_world(nullptr);
     auto* info = world.world_info();
-    const float gravity = world.get_float(info, "GlobalGravityZ");
-    world.set_float(info, "GlobalGravityZ", -16.f);
+    const float gravity = world.get_float(info, "WorldGravityZ");
+    world.set_float(info, "WorldGravityZ", -320.f);
     world.set_object(pawn, "PhysicsVolume", nullptr);
-    world.set_byte(pawn, "Physics", 17);
+    world.set_byte(pawn, "Physics", PHYS_Float);
     world.set_byte(pawn, "SpecialMove", 50);
     world.set_byte(pawn, "CurrentJumpStatus", 2);
     world.set_bool(pawn, "bJumpPadHeightestPositionKeep", true);
     world.set_vec(pawn, "Acceleration", {});
     world.set_vec(pawn, "Location", {10, 20, 42});
     world.set_vec(pawn, "Velocity", {4, 0, 0});
-    CHECK_EQ(tick_pawn(world, pawn, 1.f), 0.f);
+    CHECK_EQ(tick_pawn(world, pawn, 0.05f), 0.f);
     check_far_move_location(world, pawn, {10, 20, 42});
     CHECK_EQ(world.get_vec(pawn, "Velocity").z, -16.f);
     CHECK_EQ(world.get_byte(pawn, "SpecialMove"), 50);
     CHECK(world.get_bool(pawn, "bJumpPadHeightestPositionKeep"));
 
     world.set_vec(pawn, "Velocity", {4, 0, 16});
-    CHECK_EQ(tick_pawn(world, pawn, 1.f), 4.f);
-    check_far_move_location(world, pawn, {14, 20, 42});
-    CHECK_EQ(world.get_vec(pawn, "Velocity").z, 0.f);
-    world.set_float(info, "GlobalGravityZ", gravity);
+    CHECK_NEAR(tick_pawn(world, pawn, 0.05f), 0.2f, 1e-5f);
+    CHECK_NEAR(world.get_vec(pawn, "Location").x, 10.2f, 1e-5f);
+    CHECK_EQ(world.get_vec(pawn, "Velocity").z, -16.f);
+    world.set_float(info, "WorldGravityZ", gravity);
     set_collision_world(collision);
+    forget_pawn_movement(pawn);
+}
+
+TEST(w1_tv0042_cin122_terrain_reaches_the_trigger_below_the_exclusion_brush) {
+    if (skip_if_no_data()) return;
+    const char* dir = std::getenv("AMR_W1_FIGHT_PACKAGES");
+    if (!dir) dir = std::getenv("AMR_PACKAGE_DIR");
+    if (!dir) {
+        std::puts("    SKIP: VoT_06 level package directory is not configured");
+        return;
+    }
+    constexpr char terrain_name[] = "Chapter1_W1_VoT_06";
+    std::string error;
+    auto terrain = Package::load_file(std::string(dir) + "/" + terrain_name + ".upk", &error);
+    auto cinematic = Package::load_file(std::string(dir) + "/Chapter1_W1_Cin_122.upk", &error);
+    CHECK(terrain && cinematic);
+    if (!terrain || !cinematic) return;
+    const auto* terrain_package = terrain.get();
+    const auto* cinematic_package = cinematic.get();
+    Fixture fixture;
+    CHECK(fixture.load(std::move(terrain), std::move(cinematic)));
+    if (!fixture.ok) return;
+    auto* trigger = fixture.lk.resolve(cinematic_package, 234);
+    auto* cylinder = fixture.lk.resolve(cinematic_package, 25);
+    auto* terrain_actor = fixture.lk.resolve(terrain_package, 1978);
+    CHECK(trigger && cylinder && terrain_actor);
+    if (!trigger || !cylinder || !terrain_actor) return;
+    const auto center = fixture.world->get_vec(trigger, "Location");
+    const float radius = get<float>(cylinder, "CollisionRadius");
+    const float height = get<float>(cylinder, "CollisionHeight");
+    CHECK_EQ(radius, 786.875f);
+    CHECK_EQ(height, 254.0625f);
+    constexpr float pawn_half_height = 79.f;
+    CHECK(-130193.f - pawn_half_height > center.z + height);
+
+    char path[] = "/tmp/amr-tv0042-terrain-XXXXXX";
+    const int fd = mkstemp(path);
+    CHECK(fd >= 0);
+    if (fd < 0) return;
+    close(fd);
+    CollisionGeometry packer, geometry;
+    const std::vector<std::string> sources{terrain_name};
+    const std::vector<uint8_t> key(32, 42);
+    const bool built = packer.cook_level_instanced(path, fixture.lk, terrain_name, key, sources, &error) &&
+                       geometry.load_level_cooked(path, fixture.lk, key, sources, &error, 3);
+    unlink(path);
+    if (!built) std::puts(error.c_str());
+    CHECK(built);
+    if (!built) return;
+    const CollisionActorFilter terrain_only = [terrain_actor](const Object* actor) { return actor == terrain_actor; };
+    LineTraceQuery query;
+    query.filter = &terrain_only;
+    struct Sample { float x, y, low, high; bool overlaps_trigger; };
+    for (const Sample& sample : std::array<Sample, 6>{{
+        {-146800.f, -99700.f, -131514.567f, -131513.897f, false},
+        {-147250.f, -100400.f, -131461.156f, -131460.950f, false},
+        {-147600.f, -100750.f, -131398.344f, -131391.142f, false},
+        {-147950.f, -100900.f, -131386.002f, -131385.943f, true},
+        {-148200.f, -101050.f, -131423.498f, -131418.390f, true},
+        {-148635.578f, -101236.234f, -131403.164f, -131403.160f, true},
+    }}) {
+        const auto ground = geometry.line_trace({sample.x, sample.y, -130272.f},
+                                                {sample.x, sample.y, -132000.f}, {},
+                                                nullptr, 0.f, true, SweepContact::Blocking, nullptr, &query);
+        CHECK(ground.actor == terrain_actor);
+        CHECK(ground.location.z >= sample.low - 0.02f && ground.location.z <= sample.high + 0.02f);
+        const float dx = center.x - sample.x;
+        const float dy = center.y - sample.y;
+        const bool overlap = dx * dx + dy * dy <= radius * radius &&
+            std::fabs(ground.location.z + pawn_half_height - center.z) <= height + pawn_half_height;
+        CHECK_EQ(overlap, sample.overlaps_trigger);
+    }
+}
+
+TEST(w1_tv0042_float_integrates_dry_volume_zone_velocity_and_live_glide_bounds) {
+    auto* f = ready();
+    if (!f) return;
+    auto& world = *f->world;
+    auto* pawn = f->make("AliceGame.AlicePawn", nullptr, "FloatPhysicsPawn");
+    auto* volume = f->make("Engine.GravityVolume", nullptr, "FloatPhysicsVolume");
+    CHECK(pawn && volume);
+    if (!pawn || !volume) return;
+    auto* previous = collision_world();
+    set_collision_world(nullptr);
+    put<int32_t>(pawn, "Health", 100);
+    world.set_float(pawn, "FloatDownGravityZ", -375.f);
+    world.set_float(pawn, "GlideDownGravityZ", -150.f);
+    world.set_float(pawn, "MaxFloatBoundSpeed", 500.f);
+    world.set_float(pawn, "MinFloatBoundSpeed", 80.f);
+    world.set_float(volume, "GravityZ", -750.f);
+    world.set_float(volume, "TerminalVelocity", 3500.f);
+    world.set_object(pawn, "PhysicsVolume", volume);
+
+    const auto seed = [&](Vec3 loc, Vec3 vel, Vec3 acceleration = {}, Vec3 zone = {}) {
+        world.set_byte(pawn, "Physics", PHYS_Float);
+        world.set_vec(pawn, "Location", loc);
+        world.set_vec(pawn, "Velocity", vel);
+        world.set_vec(pawn, "Acceleration", acceleration);
+        world.set_vec(volume, "ZoneVelocity", zone);
+    };
+    const auto check_vector = [](Vec3 value, Vec3 expected, float tolerance = 0.001f) {
+        CHECK_NEAR(value.x, expected.x, tolerance);
+        CHECK_NEAR(value.y, expected.y, tolerance);
+        CHECK_NEAR(value.z, expected.z, tolerance);
+    };
+    const Vec3 far_start{-145790.438f, -95101.5156f, -128408.148f};
+    seed(far_start, {0, 0, -375});
+    tick_pawn(world, pawn, 1.f / 60.f);
+    check_vector(world.get_vec(pawn, "Location"), {-145790.438f, -95101.5156f, -128414.398f});
+    CHECK_EQ(pawn_movement_info(pawn).landings, 0);
+
+    seed(far_start, {0, 0, -375});
+    world.set_bool(pawn, "bJumpPadHeightestPositionKeep", true);
+    CHECK_EQ(tick_pawn(world, pawn, 1.f / 60.f), 0.f);
+    check_vector(world.get_vec(pawn, "Location"), far_start);
+    CHECK_EQ(world.get_vec(pawn, "Velocity").z, -387.5f);
+    world.set_bool(pawn, "bJumpPadHeightestPositionKeep", false);
+
+    seed({}, {0, 0, -375});
+    tick_pawn(world, pawn, 0.1f);
+    check_vector(world.get_vec(pawn, "Location"), {0, 0, -37.5f});
+    seed({}, {0, 0, -375});
+    tick_pawn(world, pawn, 0.1f, 7);
+    check_vector(world.get_vec(pawn, "Location"), {0, 0, -18.75f});
+    CHECK_EQ(tick_pawn(world, pawn, 0.05f, 8), 0.f);
+
+    seed({}, {100, 0, -200}, {1, 0, 0}, {0, 30, 0});
+    tick_pawn(world, pawn, 0.02f);
+    check_vector(world.get_vec(pawn, "Location"), {2.0004f, 0.6f, -4.3f});
+    check_vector(world.get_vec(pawn, "Velocity"), {100.04f, 60.f, -230.f});
+    check_vector(world.get_vec(pawn, "Acceleration"), {1, 0, 0});
+
+    seed({}, {600, 800, -375});
+    tick_pawn(world, pawn, 0.02f);
+    check_vector(world.get_vec(pawn, "Velocity"), {300, 400, -375});
+    seed({}, {29.99f, 40, -375}, {0.5f, 0, 0});
+    tick_pawn(world, pawn, 0.02f);
+    check_vector(world.get_vec(pawn, "Velocity"), {48, 64, -375});
+    seed({}, {0, 0, -375});
+    tick_pawn(world, pawn, 0.02f);
+    check_vector(world.get_vec(pawn, "Velocity"), {0, 0, -375});
+
+    seed({}, {0, 0, -200});
+    world.set_byte(pawn, "GlideType", 1);
+    tick_pawn(world, pawn, 0.02f);
+    check_vector(world.get_vec(pawn, "Velocity"), {0, 0, -150});
+    seed({}, {0, 0, -200});
+    world.set_byte(pawn, "GlideType", 2);
+    world.set_float(volume, "TerminalVelocity", 110.f);
+    tick_pawn(world, pawn, 0.02f);
+    check_vector(world.get_vec(pawn, "Location"), {0, 0, -4.3f});
+    check_vector(world.get_vec(pawn, "Velocity"), {0, 0, -110});
+    set_collision_world(previous);
+    forget_pawn_movement(pawn);
+}
+
+TEST(w1_tv0042_float_controller_uses_strict_cooked_acceleration_and_speed_thresholds) {
+    auto* f = ready();
+    if (!f) return;
+    auto& world = *f->world;
+    auto* pawn = f->make("AliceGame.AlicePawn", nullptr, "FloatThrottlePawn");
+    auto* controller = f->make("AliceGame.AlicePlayerController", nullptr, "FloatThrottleController");
+    auto* input = f->make("AliceGame.AlicePlayerInput", nullptr, "FloatThrottleInput");
+    auto* camera = f->make("Engine.Camera", nullptr, "FloatThrottleCamera");
+    auto* state = static_cast<State*>(f->lk.find("AliceGame.AlicePlayerController.PlayerFloat", "State"));
+    CHECK(pawn && controller && input && camera && state);
+    if (!pawn || !controller || !input || !camera || !state) return;
+    world.set_object(pawn, "Controller", controller);
+    world.set_object(controller, "Pawn", pawn);
+    world.set_object(controller, "MyAlicePawn", pawn);
+    world.set_object(controller, "PlayerInput", input);
+    world.set_object(controller, "PlayerCamera", camera);
+    world.set_byte(pawn, "ArcheTypeID", 1);
+    world.set_rot(pawn, "Rotation", {});
+    world.set_float(pawn, "FloatDownGravityZ", -375.f);
+    world.set_float(input, "RawJoyRight", 0.f);
+    auto& frame = f->vm->state_of(controller);
+    frame.state = state;
+    frame.node = state;
+    CHECK(world.get_object(controller, "Pawn") == pawn);
+    CHECK(world.get_object(controller, "MyAlicePawn") == pawn);
+    CHECK(world.get_object(controller, "PlayerCamera") == camera);
+    auto* update = f->vm->find_function(controller, names().make("UpdateAccel"));
+    CHECK(update && update->outer == state);
+
+    const auto test = [&](float acceleration_magnitude, Vec3 initial, Vec3 expected) {
+        // The cooked forward helper scales this archetype's RawJoyUp by 180.
+        // TV-0042 supplies the resulting acceleration magnitude.
+        world.set_float(input, "RawJoyUp", acceleration_magnitude / 180.f);
+        world.set_vec(pawn, "Velocity", initial);
+        Vec3 acceleration;
+        CHECK(world.event_parms(controller, "UpdateAccel", [](Function* fn, uint8_t* parms) {
+            const float dt = 0.01f;
+            auto* time = fn->find_prop(names().make("DeltaTime"));
+            CHECK(time);
+            if (time) std::memcpy(parms + time->offset, &dt, sizeof dt);
+        }, [&](Function* fn, const uint8_t* parms) {
+            const auto* out = fn->find_prop(names().make("vAccel"));
+            CHECK(out);
+            if (out) std::memcpy(&acceleration, parms + out->offset, sizeof acceleration);
+        }));
+        const auto velocity = world.get_vec(pawn, "Velocity");
+        CHECK_NEAR(acceleration.x, acceleration_magnitude, 0.001f);
+        CHECK_NEAR(velocity.x, expected.x, 0.001f);
+        CHECK_NEAR(velocity.y, expected.y, 0.001f);
+        CHECK_NEAR(velocity.z, expected.z, 0.001f);
+    };
+    test(0.5f, {10, 0, -80}, {9.9f, 0, -375});
+    test(0.5f, {400, 0, -80}, {396, 0, -79.2f});
+    test(1.f, {0, 0, -80}, {0, 0, -80});
+}
+
+TEST(w1_tv0042_float_dispatches_cooked_landing_or_slides_from_a_wall) {
+    auto* f = ready();
+    if (!f) return;
+    auto& world = *f->world;
+    auto* pawn = f->make("AliceGame.AlicePawn", nullptr, "FloatContactPawn");
+    auto* controller = f->make("AliceGame.AlicePlayerController", nullptr, "FloatContactController");
+    auto* pad = f->make("AliceGame.JumpPadGrowing", nullptr, "FloatContactPad");
+    auto* surface = f->make("Engine.Terrain", nullptr, "FloatContactTerrain");
+    auto* state = static_cast<State*>(f->lk.find("AliceGame.AlicePlayerController.PlayerFloat", "State"));
+    CHECK(pawn && controller && pad && surface && state);
+    if (!pawn || !controller || !pad || !surface || !state) return;
+    register_audio_natives(*f->vm, world);
+    register_ability_camera_natives(*f->vm);
+    world.set_object(pawn, "Controller", controller);
+    world.set_object(controller, "Pawn", pawn);
+    world.set_object(controller, "MyAlicePawn", pawn);
+    world.set_object(pawn, "JumpPad", pad);
+    world.set_float(pawn, "FloatDownGravityZ", -375.f);
+    world.set_float(pawn, "MaxFloatBoundSpeed", 500.f);
+    world.set_float(pawn, "WalkableFloorZ", 0.7f);
+    put<int32_t>(pawn, "Health", 100);
+    put(pawn, "Mesh", static_cast<Object*>(nullptr));
+
+    struct Contact : GeometryCollisionWorld {
+        Object* surface = nullptr;
+        Vec3 normal{};
+        int sweeps = 0;
+        bool sweep_cylinder(const Vec3& start, const Vec3& end, float, float, SweepHit* hit,
+                            const Vec3*, const LineTraceQuery*) override {
+            if (sweeps++ != 0) return false;
+            hit->hit = true;
+            hit->actor = surface;
+            hit->normal = normal;
+            hit->time = 0.5f;
+            hit->location = {(start.x + end.x) / 2.f, (start.y + end.y) / 2.f, (start.z + end.z) / 2.f};
+            hit->source = CollisionSource::Terrain;
+            return true;
+        }
+    } contact;
+    contact.surface = surface;
+    contact.geometry.add_box({0, 0, 209.f}, {100, 100, 10.f}, surface);
+    contact.geometry.finalize();
+    const auto set_up = [&] {
+        auto& frame = f->vm->state_of(controller);
+        frame.state = state;
+        frame.node = state;
+        world.set_bool(pawn, "bInJumpPad", true);
+        world.set_bool(pawn, "bFloatDown", true);
+        world.set_byte(pawn, "Physics", PHYS_Float);
+        world.set_vec(pawn, "Location", {0.f, 0.f, 300.f});
+        world.set_vec(pawn, "Velocity", {100.f, 0.f, -200.f});
+        world.set_vec(pawn, "Acceleration", {10.f, 0.f, 0.f});
+        contact.sweeps = 0;
+    };
+    auto* previous = collision_world();
+    const auto errors = world.event_errors();
+    set_collision_world(&contact);
+    contact.normal = {-0.9949874f, 0.f, 0.1f};
+    set_up();
+    tick_pawn(world, pawn, 0.02f);
+    CHECK_EQ(contact.sweeps, 2);
+    CHECK_EQ(pawn_movement_info(pawn).wall_hits, 1);
+    CHECK_EQ(pawn_movement_info(pawn).landings, 0);
+    CHECK(world.get_bool(pawn, "bInJumpPad"));
+    CHECK_EQ(world.get_byte(pawn, "Physics"), PHYS_Float);
+
+    contact.normal = {-0.6f, 0.f, 0.8f};
+    set_up();
+    tick_pawn(world, pawn, 0.02f);
+    CHECK_EQ(pawn_movement_info(pawn).landings, 1);
+    CHECK(!world.get_bool(pawn, "bInJumpPad"));
+    CHECK(!world.get_bool(pawn, "bFloatDown"));
+    CHECK_EQ(world.get_byte(pawn, "Physics"), PHYS_Walking);
+    const auto* after = f->vm->current_state_frame(controller);
+    if (!after || after->state != f->lk.find("AliceGame.AlicePlayerController.PlayerWalking", "State"))
+        for (const auto& issue : world.event_errors())
+            if (!errors.count(issue.first) || errors.at(issue.first) != issue.second)
+                std::printf("    Float landing event: %s\n", issue.first.c_str());
+    CHECK(after && after->state && after->state->name == names().make("PlayerWalking"));
+    set_collision_world(previous);
     forget_pawn_movement(pawn);
 }
 #endif

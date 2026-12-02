@@ -1455,7 +1455,7 @@ ActorLineTrace script_line_trace(Object* source, ActorTraceTargets targets, int3
     if (targets != ActorTraceTargets::World && (extra & TraceBlocking))
         targets = ActorTraceTargets::Blocking;
     return {source, targets, bool(extra & TracePhysicsVolumes), bool(extra & TraceSkipMovers),
-            bool(extra & TraceBullet)};
+            bool(extra & TraceBullet), uint32_t(extra)};
 }
 
 void n_Trace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
@@ -1485,7 +1485,7 @@ void n_Trace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const auto targets = trace_actors ? ActorTraceTargets::Projectile : ActorTraceTargets::World;
     const auto script = script_line_trace(source, targets, extra);
     auto query = script.geometry_query();
-    const auto filter = blocking_volume_trace_filter(source);
+    const auto filter = blocking_volume_trace_filter(source, script.flags);
     query.filter = filter ? &filter : nullptr;
 
     CollisionHit hit;
@@ -1656,7 +1656,7 @@ void n_TraceActors(Vm& vm, Frame& f, Object* self, uint8_t*) {
     auto script = script_line_trace(self, ActorTraceTargets::All, extra);
     auto hits = actor_trace_hits(w, self, start, end, extent, false, &script);
     auto query = script.geometry_query(&hits);
-    const auto filter = blocking_volume_trace_filter(self);
+    const auto filter = blocking_volume_trace_filter(self, script.flags);
     query.filter = filter ? &filter : nullptr;
     CollisionHit nearest;
     trace_geometry(&nearest, start, end, extent, nullptr, &query);
@@ -5023,24 +5023,7 @@ void n_SetHardAttach(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 // World gravity is cached. A GravityVolume overrides it before rigid-body scaling.
 void n_GetGravityZ(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     vm.finish(f);
-    World& world = W(vm, f);
-    Object* info = world.world_info();
-    Object* volume = world.get_object(self, "PhysicsVolume");
-    float gravity = 0.f;
-    if (volume && volume->is_a(world.linker().find_class("Engine.GravityVolume"))) {
-        gravity = world.get_float(volume, "GravityZ");
-    } else {
-        gravity = world.get_float(info, "WorldGravityZ");
-        if (gravity == 0.f) {
-            gravity = world.get_float(info, "GlobalGravityZ");
-            if (gravity == 0.f)
-                gravity = world.get_float(info, "DefaultGravityZ");
-            world.set_float(info, "WorldGravityZ", gravity);
-        }
-    }
-    constexpr uint8_t rigid_body = 10;
-    if (world.get_byte(self, "Physics") == rigid_body)
-        gravity *= world.get_float(info, "RBPhysicsGravityScaling");
+    const float gravity = actor_gravity_z(W(vm, f), self);
     if (result) put_float(result, gravity);
 }
 
@@ -5881,6 +5864,26 @@ void set_mesh_material(World& world, Object* component, int32_t slot, Object* ma
     if (slot >= overrides->num) array_resize(*overrides, slot + 1, sizeof(Object*));
     static_cast<Object**>(overrides->data)[slot] = material;
     world.set_bool(component, "bNeedsReattach", true);
+}
+
+float actor_gravity_z(World& world, Object* actor) {
+    auto* info = world.world_info();
+    auto* volume = world.get_object(actor, "PhysicsVolume");
+    float gravity;
+    if (volume && volume->is_a(world.linker().find_class("Engine.GravityVolume"))) {
+        gravity = world.get_float(volume, "GravityZ");
+    } else {
+        gravity = world.get_float(info, "WorldGravityZ");
+        if (gravity == 0.f) {
+            gravity = world.get_float(info, "GlobalGravityZ");
+            if (gravity == 0.f) gravity = world.get_float(info, "DefaultGravityZ");
+            world.set_float(info, "WorldGravityZ", gravity);
+        }
+    }
+    constexpr uint8_t rigid_body = 10;
+    if (world.get_byte(actor, "Physics") == rigid_body)
+        gravity *= world.get_float(info, "RBPhysicsGravityScaling");
+    return gravity;
 }
 
 void initialize_original_materials(World& world, Object* component) {

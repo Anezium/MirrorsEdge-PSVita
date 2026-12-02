@@ -56,7 +56,8 @@ enum FieldId {
 enum ClassId {
     StaticMesh, BrushComp, CylinderComp, BoxComp, StreamingVolume, Pawn, Controller,
     InterpActor, BrushActor, DynamicBlockingVolume, BlockingVolume, TriggerPawnsOnly,
-    KActor, KAsset, KActorFromStatic, PlayerController, Projectile, Vehicle, ClassCount
+    KActor, KAsset, KActorFromStatic, PlayerController, Projectile, Vehicle,
+    KynapseExclusionVolume, ClassCount
 };
 struct CollisionClass {
     Property* fields[FieldCount]{};
@@ -111,7 +112,7 @@ const CollisionClass& collision_class(Class* cls) {
             "StaticMeshComponent", "BrushComponent", "CylinderComponent", "BoxComponent",
             "LevelStreamingVolume", "Pawn", "Controller", "InterpActor", "Brush",
             "DynamicBlockingVolume", "BlockingVolume", "Trigger_PawnsOnly", "KActor", "KAsset",
-            "KActorFromStatic", "PlayerController", "Projectile", "Vehicle"
+            "KActorFromStatic", "PlayerController", "Projectile", "Vehicle", "KynapseExclusionVolume"
         };
         for (int i = 0; i < Owner; ++i)
             access.fields[i] = cls->find_prop(names().make(fields[i]));
@@ -1912,14 +1913,18 @@ void npc_set_skip_desired_blocking(World& world, Object* pawn, bool skip) {
         pawn->skip_desired_npc_blocking = skip;
 }
 
-CollisionActorFilter blocking_volume_trace_filter(const Object* source) {
+CollisionActorFilter blocking_volume_trace_filter(const Object* source, uint32_t flags) {
     // Match APawn::IsPlayerPawn using the current controller's player flag.
-    const bool player = class_contains(source, Pawn) &&
-        bool_prop(object_prop(source, PawnController), IsPlayer);
+    const bool pawn = class_contains(source, Pawn);
+    const bool player = pawn && bool_prop(object_prop(source, PawnController), IsPlayer);
     const bool skip_desired = source && source->skip_desired_npc_blocking;
-    if (!player && !skip_desired) return {};
-    return [player, skip_desired](const Object* candidate) {
+    return [pawn, player, skip_desired, flags](const Object* candidate) {
         if (!class_contains(candidate, BlockingVolume)) return true;
+        // The exclusion volume's specialized ShouldTrace runs before the
+        // world-geometry branch of IsBlockedBy.
+        if (class_contains(candidate, KynapseExclusionVolume))
+            return (flags & kTraceIncludeKynapseExclusion) ||
+                   (pawn && !player && bool_prop(candidate, BlockNPCOnly));
         return !(player && bool_prop(candidate, BlockNPCOnly)) &&
                !(skip_desired && bool_prop(candidate, BlockingDesiredNPC));
     };
@@ -1966,7 +1971,7 @@ std::vector<CollisionHit> actor_trace_hits(World& w, Object* self, const Vec3& s
                                            const Vec3& end, const Vec3& extent,
                                            bool only_blocking, const ActorLineTrace* script) {
     std::vector<CollisionHit> out;
-    const auto filter = blocking_volume_trace_filter(self);
+    const auto filter = blocking_volume_trace_filter(self, script ? script->flags : 0);
     for (Object* other : w.actors()) {
         if (!trace_actor_candidate(w, other, self, only_blocking, script)) continue;
         if (filter && !filter(other)) continue;
@@ -1990,7 +1995,7 @@ bool actor_trace(World& w, Object* self, const Vec3& start, const Vec3& end,
     // per call and did not change which hit a trace reports.
     bool found = false;
     CollisionHit best;
-    const auto filter = blocking_volume_trace_filter(self);
+    const auto filter = blocking_volume_trace_filter(self, script ? script->flags : 0);
     for (Object* other : w.actors()) {
         if (perf::on) perf::bump(perf::kTraceCandidate);
         if (!trace_actor_candidate(w, other, self, only_blocking, script)) continue;

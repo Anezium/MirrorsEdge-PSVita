@@ -123,6 +123,7 @@ constexpr uint8_t PHYS_None = 0;
 constexpr uint8_t PHYS_Walking = 1;
 constexpr uint8_t PHYS_Falling = 2;
 constexpr uint8_t PHYS_Swimming = 3;
+constexpr uint8_t PHYS_Float = 17;  // Alice extension
 
 // Cooked defaults, read from the packages' CDOs when the pawn has them:
 // Engine.Pawn MaxStepHeight 35, WalkableFloorZ 0.7, Engine.PhysicsVolume
@@ -142,9 +143,10 @@ constexpr float kDefaultCollisionHalfHeight = 78.0f;
 // moves with step-up and wall sliding, follows the floor and switches to
 // PHYS_Falling when no walkable floor is below; PHYS_Falling adds gravity,
 // sweeps the move, lands on a walkable floor and fires Landed. HitWall fires
-// when a wall blocks the move, Bump when a blocking pawn is hit. Returns the
-// distance moved.
-float tick_pawn(World& world, Object* pawn, float dt);
+// when a wall blocks the move, Bump when a blocking pawn is hit. PHYS_Float
+// uses the live glide bounds and counts completed substeps against the physics
+// iteration budget. Returns the distance moved.
+float tick_pawn(World& world, Object* pawn, float dt, int iterations = 0);
 void tick_alice_special_move(World& world, Object* pawn);
 
 // AnimNotify_SlideToTarget, player path (SPEC-W1-vorpal-slide-and-pose).

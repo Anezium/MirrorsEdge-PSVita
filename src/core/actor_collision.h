@@ -89,6 +89,7 @@ bool actor_blocking_sweep(World& world, Object* self, const Vec3& start, const V
                           float radius, float half_height, CollisionHit* hit);
 
 enum class ActorTraceTargets { World, Projectile, Blocking, All };
+constexpr uint32_t kTraceIncludeKynapseExclusion = 0x01000000u;
 
 struct ActorLineTrace {
     Object* source;
@@ -96,6 +97,7 @@ struct ActorLineTrace {
     bool physics_volumes = false;
     bool skip_movers = false;
     bool complex = false;
+    uint32_t flags = 0;
 
     bool accepts(Object* actor, Object* component, CollisionSource geometry) const;
     LineTraceQuery geometry_query(std::vector<CollisionHit>* hits = nullptr) const;
@@ -114,7 +116,7 @@ std::vector<CollisionHit> actor_trace_hits(World& world, Object* self, const Vec
 // The nearest actor hit, or false.
 void npc_set_skip_desired_blocking(World& world, Object* pawn, bool skip);
 // Tests the live per-pawn and per-volume blocking flags.
-CollisionActorFilter blocking_volume_trace_filter(const Object* source);
+CollisionActorFilter blocking_volume_trace_filter(const Object* source, uint32_t flags = 0);
 
 bool actor_trace(World& world, Object* self, const Vec3& start, const Vec3& end,
                  const Vec3& extent, bool only_blocking, CollisionHit* hit,
