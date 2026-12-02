@@ -2213,6 +2213,7 @@ TEST(w1_get_layer_alpha_without_cooked_tail_fills_zeros) {
             CHECK_NEAR(v, 0.0, 1e-6);
         }
     }
+    array_free(*arr);
 }
 
 // Engine.Engine.GetAudioDevice: None while no audio runtime exists (UE3

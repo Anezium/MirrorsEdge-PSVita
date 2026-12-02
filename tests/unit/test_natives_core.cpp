@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "core/linker.h"
@@ -215,6 +216,10 @@ struct TestWorld {
 struct Inv {
     Function* fn = nullptr;
     std::vector<uint8_t> buf;
+
+    Inv() = default;
+    Inv(Inv&& other) noexcept : fn(std::exchange(other.fn, nullptr)), buf(std::move(other.buf)) {}
+    ~Inv() { if (fn) struct_destroy(fn, buf.data()); }
 };
 
 Inv make(TestWorld& w, const char* name) {

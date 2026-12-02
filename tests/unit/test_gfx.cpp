@@ -173,12 +173,13 @@ TEST(gfx_variable_store_round_trips) {
     Caller set;
     set.str("_root.health").str("42").end();
     CHECK(call(*u.vm, "GFxUI.GFxMovie.SetVariableString", u.hud, set, result));
-    uint8_t ret[64] = {0};
+    alignas(ScriptArray) uint8_t ret[64] = {0};
     Caller get;
     get.str("_root.health").end();
     CHECK(call(*u.vm, "GFxUI.GFxMovie.GetVariableString", u.hud, get, ret));
     auto* a = reinterpret_cast<ScriptArray*>(ret);
     CHECK(str_get(*a) == "42");
+    array_free(*a);
     // The store is per movie: another player starts empty.
     Object* menu = u.lk.find("AliceGameUI.inGameMenu.inGameMenu_1");
     if (menu) {
@@ -188,6 +189,7 @@ TEST(gfx_variable_store_round_trips) {
         CHECK(call(*u.vm, "GFxUI.GFxMovie.GetVariableString", menu, get2, ret));
         auto* b = reinterpret_cast<ScriptArray*>(ret);
         CHECK(str_get(*b) == "");
+        array_free(*b);
     }
 }
 

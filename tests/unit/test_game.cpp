@@ -691,8 +691,11 @@ TEST(game_natives_startup_queries) {
     CHECK(loaded.fn && invoke(f, pc, loaded) && get_bool(ret(loaded)));
     Call addr = make_call(f, "Engine.PlayerController.GetPlayerNetworkAddress");
     CHECK(addr.fn && invoke(f, pc, addr));
-    if (addr.fn)
-        CHECK(str_get(*reinterpret_cast<ScriptArray*>(ret(addr))) == "127.0.0.1:0");
+    if (addr.fn) {
+        auto& value = *reinterpret_cast<ScriptArray*>(ret(addr));
+        CHECK(str_get(value) == "127.0.0.1:0");
+        array_free(value);
+    }
     Call seq = make_call(f, "Engine.WorldInfo.GetGameSequence");
     CHECK(seq.fn && invoke(f, wi, seq) && get_obj(ret(seq)) == nullptr);
     Call ds = make_call(f, "Engine.UIInteraction.GetDataStoreClient");
