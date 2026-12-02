@@ -114,8 +114,10 @@ if(NOT MSVC)
   else()
     # Determinism: host clang contracts by default (-ffp-contract=on) and GCC
     # for ARM uses fast, so the same float expression rounds differently. The
-    # pawn move, collision and Kismet math must drop FMA on both.
-    target_compile_options(amr_core PRIVATE -ffp-contract=off)
+    # pawn move, collision and Kismet math must drop FMA on both. PUBLIC: the
+    # header-inline math is also instantiated in every target that links
+    # amr_core, and the linker may keep any of those copies.
+    target_compile_options(amr_core PUBLIC -ffp-contract=off)
   endif()
   # The collision parsers must drop the same degenerate triangles on the host
   # and the Vita: no fused multiply-add contraction in the geometry math.

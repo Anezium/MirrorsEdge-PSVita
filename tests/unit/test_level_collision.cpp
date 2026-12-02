@@ -24,6 +24,36 @@ std::vector<uint8_t> key{1,2,3,4,5,6,7,8};
 void geometry(CollisionGeometry& g){for(int i=0;i<30;++i)g.add_box({float(i*10),0,0},{2,3,4});g.finalize();}
 void rehash(std::vector<uint8_t>& b){CacheHash h;h.update(b.data(),128);h.update(b.data()+136,b.size()-136);uint64_t n=h.digest();std::memcpy(b.data()+128,&n,8);}
 }
+// Header-inline collision math instantiated in this test target must round
+// like amr_core: one rounding per multiply and add, no fused multiply-add.
+TEST(collision_point_transform_rounds_without_contraction_outside_core) {
+    uint32_t state = 0x9e3779b9u;
+    auto next = [&] {
+        state = state * 1664525u + 1013904223u;
+        return float(int32_t(state >> 8) - (1 << 23)) / 4096.0f;
+    };
+    int mismatches = 0;
+    for (int i = 0; i < 4096; ++i) {
+        float m[16];
+        for (float& v : m) v = next() / 1024.0f;
+        const Vec3 scale{next() / 2048.0f, next() / 2048.0f, next() / 2048.0f};
+        const Vec3 point{next(), next(), next()};
+        const Vec3 got = transform_collision_point<4>(m, scale, point);
+        float want[3];
+        for (int axis = 0; axis < 3; ++axis) {
+            volatile float x = point.x * scale.x, y = point.y * scale.y, z = point.z * scale.z;
+            volatile float a = x * m[axis], b = y * m[4 + axis], c = z * m[8 + axis];
+            volatile float ab = a + b;
+            volatile float abc = ab + c;
+            want[axis] = abc + m[12 + axis];
+        }
+        if (std::memcmp(&got.x, &want[0], 4) || std::memcmp(&got.y, &want[1], 4) ||
+            std::memcmp(&got.z, &want[2], 4))
+            ++mismatches;
+    }
+    CHECK_EQ(mismatches, 0);
+}
+
 TEST(level_collision_one_block_roundtrip) {
  Linker lk;CollisionGeometry a,b;geometry(a);File f;std::string err;
  CHECK(a.save_level_cooked(f.path,lk,key,{},&err));CHECK(b.load_level_cooked(f.path,lk,key,{},&err));
