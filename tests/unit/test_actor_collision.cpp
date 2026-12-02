@@ -1067,8 +1067,10 @@ TEST(trigger_volume_touches_after_its_model_package_is_released) {
     put_bool(pawn, "bCollideActors", true);
     put_bool(volume, "bCollideActors", true);
 
-    CHECK(actor_shape(w, volume).kind == ActorShape::Kind::Bounds);
+    const size_t names_before_capture = names().size();
     w.capture_volume_model_bounds(f.lk.objects());
+    CHECK_EQ(names().size(), names_before_capture);
+    CHECK(actor_shape(w, volume).kind == ActorShape::Kind::Bounds);
     brush->package->release_bytes();
     put_vec(volume, "Location", Vec3{440.f, 0.f, 78.f});
     const auto shape = actor_shape(w, volume);

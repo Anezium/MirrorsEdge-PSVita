@@ -1297,8 +1297,22 @@ const char* actor_shape_kind_name(ActorShape::Kind kind) {
 }
 
 void World::capture_volume_model_bounds(const std::vector<Object*>& objects) {
-    Class* volume_class = lk_.find_class("Engine.Volume");
+    const Class* volume_class = lk_.find_class("Engine.Volume");
     if (!volume_class) return;
+    const Class* streaming_class = lk_.find_class("Engine.LevelStreamingVolume");
+    const Class* brush_class = lk_.find_class("Engine.BrushComponent");
+    // The regular collision bindings intern names. Capturing at load time
+    // must not change the order in which later packages introduce names.
+    const Name brush{names().find("Brush")};
+    const Name collision{names().find("CollisionComponent")};
+    const auto get_object = [](Object* object, Name field) -> Object* {
+        if (!object || !object->cls || !object->props || field.index == UINT32_MAX) return nullptr;
+        const auto* prop = object->cls->find_prop(field);
+        if (!prop || (prop->pk != PropKind::Object && prop->pk != PropKind::Component)) return nullptr;
+        Object* value = nullptr;
+        std::memcpy(&value, object->props + prop->offset, sizeof value);
+        return value;
+    };
     const auto capture = [&](Object* model) {
         if (!model || volume_model_bounds_.count(model)) return;
         const auto bounds = model_bounds(model);
@@ -1306,10 +1320,10 @@ void World::capture_volume_model_bounds(const std::vector<Object*>& objects) {
     };
     for (Object* actor : objects) {
         if (!actor || actor->kind != ObjKind::Object || !actor->props ||
-            !actor->is_a(volume_class) || is_level_streaming_volume(actor)) continue;
-        if (auto* component = collision_component(actor); class_contains(component, BrushComp))
-            capture(object_prop(component, Brush));
-        capture(object_prop(actor, Brush));
+            !actor->is_a(volume_class) || (streaming_class && actor->is_a(streaming_class))) continue;
+        if (auto* component = get_object(actor, collision); component && brush_class && component->is_a(brush_class))
+            capture(get_object(component, brush));
+        capture(get_object(actor, brush));
     }
 }
 
