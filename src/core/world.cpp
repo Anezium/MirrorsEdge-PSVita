@@ -16,6 +16,7 @@
 #include "streaming.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstdlib>
 #include <cstdio>
@@ -108,7 +109,9 @@ bool class_is_a(const Class* cls, const Class* base) {
     return result;
 }
 
+static std::atomic<uint32_t> next_world_generation{1};
 World::World(Linker& lk, Vm& vm) : ui_(*this), lk_(lk), vm_(vm) {
+    generation_ = next_world_generation.fetch_add(1, std::memory_order_relaxed);
     actor_class_ = lk.find_class("Engine.Actor");
     pawn_class_ = lk.find_class("Engine.Pawn");
     camera_class_ = lk.find_class("Engine.Camera");
@@ -959,6 +962,12 @@ void World::set_world_time(float dt) {
     set_float(world_info_, "DeltaSeconds", dt);
 }
 
+void World::restore_checkpoint_clock(int frame, double seconds) {
+    frame_ = frame;
+    time_ = seconds;
+    set_world_time(0.f);
+}
+
 bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
     perf::TickProbeScope tick_probe;
     perf::TickAllocScope tick_allocations;
@@ -1172,7 +1181,7 @@ void World::update_timers(Object* actor, float dt) {
 #ifndef __vita__
                     script_profile::Origin profile_origin(script_profile::Phase::Timer, this, actor, rate);
 #endif
-                    vm_.call(obj, fn, parms.data);
+                    vm_.call(obj, fn, parms.data, true);
                 } catch (const VmError& e) {
                     ++event_errors_["timer " + names().str(func) + ": " +
                                     e.message.substr(0, e.message.find(" in "))];

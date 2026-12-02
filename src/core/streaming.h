@@ -31,6 +31,7 @@
 #include "linker.h"
 #include "async_package_loader.h"
 #include "vm.h"
+#include "checkpoint_store.h"
 
 namespace amr {
 
@@ -104,6 +105,7 @@ public:
     bool request(const std::string& name, bool visible);
     // Clears a Kismet/startup request; volume coverage can still keep it loaded.
     bool release_request(const std::string& name);
+    void checkpoint_request(const CheckpointLevelState& row);
     // Per-frame volume coverage. clear_volume_requests() runs first.
     void clear_volume_requests();
     bool volume_request(const std::string& name, bool load, bool visible);
@@ -232,6 +234,12 @@ public:
     // rebuilds (which read their native tails).
     void refresh_read_stats();
     const StreamingState& state() const { return state_; }
+    void begin_checkpoint_restore(const std::vector<CheckpointLevelState>& rows, const Vec3& location,
+                                  const std::vector<std::string>& loaded_order);
+    const std::vector<std::string>& checkpoint_startup_levels() const { return startup_levels_; }
+    void end_checkpoint_restore(const std::vector<CheckpointLevelState>& requests);
+    void flush_checkpoint();
+
     // Volume coverage for one view point, without changing any state: which
     // streaming levels the LevelStreamingVolumes request loaded/visible there,
     // in StreamingLevels order. The host census tool asks this for a walk of
@@ -319,6 +327,8 @@ private:
     bool release_after_load_ = false;
     bool initialized_ = false;
     bool level_started_ = false;
+    bool checkpoint_boot_ = false;
+    std::vector<std::string> checkpoint_loaded_order_;
     bool deferred_ = false;
     int frame_ = 0;
     Vec3 view_{0.f, 0.f, 0.f};

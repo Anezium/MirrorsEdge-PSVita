@@ -203,6 +203,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr,
                      "usage: %s <dir> [--ticks N] [--dt S] [--level Pkg]... [--errors N] "
                      "[--input A:F-L[:V],...] [--pad-script FILE] [--pad-trace] [--every N] [--coalesced FILE] "
+                     "[--save-dir DIR] [--load-checkpoint|--resume-checkpoint-tape] "
                      "[--start checkpoint|playerstart|w1_combat_checkpoint|w1_blade_approach] "
                      "[--stream-view X,Y,Z] [--audio-thread 0|1] [--audio-activation-audit FILE] "
                      "[--anim-trace DIR] [--anim-every N] [--anim-poses F,F,...] "
@@ -287,6 +288,12 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--pad-trace")) pad_trace = true;
         else if (!std::strcmp(argv[i], "--input") && i + 1 < argc) input_text = argv[++i];
         else if (!std::strcmp(argv[i], "--route") && i + 1 < argc) opt.route = argv[++i];
+        else if (!std::strcmp(argv[i], "--save-dir") && i + 1 < argc) opt.save_dir = argv[++i];
+        else if (!std::strcmp(argv[i], "--load-checkpoint")) opt.load_checkpoint = true;
+        else if (!std::strcmp(argv[i], "--resume-checkpoint-tape")) {
+            opt.load_checkpoint = true;
+            opt.resume_checkpoint_tape = true;
+        }
         else if (!std::strcmp(argv[i], "--start") && i + 1 < argc) opt.start = argv[++i];
         else if (!std::strcmp(argv[i], "--coalesced") && i + 1 < argc) opt.coalesced = argv[++i];
         else if (!std::strcmp(argv[i], "--kismet-trace")) kismet_trace = true;

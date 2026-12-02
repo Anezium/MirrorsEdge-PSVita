@@ -447,10 +447,12 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     // ~120 on the checkpoint route); then it stays off.
     // A streamed level's unload frees its actors. The rows let go of them
     // before the free and bind again when the level streams back in.
-    World* npc_world = nullptr;
+    uint32_t npc_world_generation = 0;
     auto bind_npcs = [&](World& world, int frame) {
-        if (npc_world != &world) {
-            npc_world = &world;
+        if (npc_world_generation != world.generation()) {
+            npc_world_generation = world.generation();
+            npcs.bind_logged = false;
+            for (auto& inst : npcs.instances) inst.actor = nullptr;
             world.add_unload_listener([&npcs](const std::unordered_set<Object*>& removed) {
                 for (NpcActorState& inst : npcs.instances) {
                     if (!inst.actor || !removed.count(inst.actor)) continue;
@@ -557,6 +559,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     }
     unsigned long long replay_epoch_us = 0;
     bool alice_load_attempted = false;
+    uint32_t alice_world_generation = 0;
     bool alice_is_london = false;
 
     auto pawn_tree = [](World& world, Object* pawn) {
@@ -675,19 +678,35 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             if (frame.frame == 60) host.phase_done("warm_initial", 0, host.heap());
             if (frame.frame == 180) host.phase_done("warm_reentry", 0, host.heap());
         }
-        if (!alice_load_attempted) {
+        const bool new_world = frame.world && alice_world_generation != frame.world->generation();
+        const bool upload_alice = frame.world && frame.game && frame.game->pawn &&
+            (new_world || !alice_load_attempted);
+        // call() drains the prior render job, then the owner retires the GPU.
+        // Also invalidate an NPC-only ring if a pawn appears after world entry.
+        if ((new_world && alice_world_generation) || upload_alice)
+            render_owner.call([&] { renderer.reset_character(); });
+        if (new_world) {
+            alice_world_generation = frame.world->generation();
+            alice_load_attempted = alice_is_london = false;
+            alice.have_mesh = alice.have_idle = alice.have_run = false;
+            alice.body_uploaded = alice.tree_body = alice.tree_body_uploaded = false;
+            alice.time = 0.f;
+            alice.running = false;
+            alice.active = "none";
+            alice.outfits.clear();
+            next_pad_log = 0.;
+        }
+        if (upload_alice) {
             alice_load_attempted = true;
-            if (frame.game) {
-                const AliceOutfit outfit = alice_outfit_for_world(
-                    *frame.world, frame.game->pawn, frame.game->game);
-                alice_is_london = outfit == AliceOutfit::London;
-                log_line(log, "game alice costume %s: bInLondon %d, AliceArcheTypeID %d",
-                         alice_outfit_name(outfit),
-                         frame.world->get_bool(frame.game->pawn, "bInLondon") ? 1 : 0,
-                         frame.game->game
-                             ? int(frame.world->get_byte(frame.game->game, "AliceArcheTypeID"))
-                             : -1);
-            }
+            const AliceOutfit outfit = alice_outfit_for_world(
+                *frame.world, frame.game->pawn, frame.game->game);
+            alice_is_london = outfit == AliceOutfit::London;
+            log_line(log, "game alice costume %s: bInLondon %d, AliceArcheTypeID %d",
+                     alice_outfit_name(outfit),
+                     frame.world->get_bool(frame.game->pawn, "bInLondon") ? 1 : 0,
+                     frame.game->game
+                         ? int(frame.world->get_byte(frame.game->game, "AliceArcheTypeID"))
+                         : -1);
             if (!load_alice(alice_is_london) && alice_is_london) {
                 log_line(log, "game: London costume missing, falling back to Wonderland");
                 alice_is_london = false;

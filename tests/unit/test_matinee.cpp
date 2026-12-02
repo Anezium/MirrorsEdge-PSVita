@@ -850,6 +850,34 @@ TEST(matinee_looping_wraps_without_completion) {
     CHECK(get_float(r.interp, "Position") < 1.f);
 }
 
+// A Kismet restore replaces the matinee plays. A play started after the
+// save must not survive the load (Title Continue reuses the process).
+TEST(matinee_checkpoint_restore_drops_plays_absent_from_the_save) {
+    if (skip_if_no_data()) return;
+    Fixture f;
+    if (!f.load(kEnginePackages)) return;
+    Builder b = f.builder();
+    Rig r = make_rig(f, "Actor", true);
+    CHECK(r.interp && r.track);
+    if (!r.interp || !r.track) return;
+    Object* actor = b.make("Engine.InterpActor", nullptr, "RestoreActor");
+    CHECK(actor != nullptr);
+    if (!actor) return;
+    bind_actor(f, r, actor);
+    std::vector<Builder::Point> pos(2);
+    pos[0].t = 0.f; pos[0].v[0] = 0.f; pos[0].mode = 0;
+    pos[1].t = 1.f; pos[1].v[0] = 10.f; pos[1].mode = 0;
+    Builder::vector_curve(r.track, "PosTrack", pos);
+    std::string err;
+    CHECK(f.kismet->adopt_sequence(r.seq, &err));
+    const auto saved = f.kismet->checkpoint_capture();
+    CHECK(f.kismet->activate_input(r.interp, 0));
+    f.kismet->tick(0.1f);
+    CHECK_EQ(f.kismet->matinee()->tracked(), size_t(1));
+    f.kismet->checkpoint_restore(saved, [&](const std::string& path) { return f.lk.find(path); });
+    CHECK_EQ(f.kismet->matinee()->tracked(), size_t(0));
+}
+
 TEST(matinee_reverse_fires_reversed) {
     if (skip_if_no_data()) return;
     Fixture f;

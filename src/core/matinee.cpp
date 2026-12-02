@@ -9,6 +9,7 @@
 //   colour property, visibility, event), and a non-looping action fires
 //   Completed or Reversed and restores the actors' physics.
 #include "matinee.h"
+#include "checkpoint_store.h"
 
 #include <algorithm>
 #include <cmath>
@@ -1315,6 +1316,68 @@ void Matinee::call_actor_event(Object* actor, const char* name) {
 // ---------------------------------------------------------------------------
 // Natives
 // ---------------------------------------------------------------------------
+void Matinee::checkpoint_capture(Object* op, CheckpointWriter& w) const {
+    const auto it = plays_.find(op);
+    w.byte(it != plays_.end());
+    if (it == plays_.end()) return;
+    const auto& p = it->second;
+    w.real(p.position); w.real(p.prev_position);
+    w.byte(p.playing | (p.paused << 1) | (p.reverse << 2) | (p.looping << 3) |
+           (p.finished << 4) | (p.include_initial_position << 5));
+    uint32_t count = 0;
+    for (const auto& group : p.groups) count += uint32_t(group.tracks.size());
+    w.word(count);
+    for (const auto& group : p.groups) for (const auto& track : group.tracks) {
+        w.text(track.track->path());
+        w.byte(track.saved | (track.prop_saved << 1) | (track.saved_hidden << 2));
+        w.byte(track.saved_physics);
+        w.real(track.saved_loc.x); w.real(track.saved_loc.y); w.real(track.saved_loc.z);
+        w.word(track.saved_rot.pitch); w.word(track.saved_rot.yaw); w.word(track.saved_rot.roll);
+        w.real(track.saved_float);
+        w.real(track.saved_vec.x); w.real(track.saved_vec.y); w.real(track.saved_vec.z);
+    }
+}
+
+void Matinee::checkpoint_restore(Object* op, CheckpointReader& r) {
+    if (!r.byte()) return;
+    const auto pos = r.real(), prev = r.real();
+    const auto flags = r.byte();
+    Play* play = nullptr;
+    std::unordered_map<Object*, TrackInst*> tracks;
+    if (op) {
+        play = &plays_[op];
+        init_play(op, play);
+        play->position = pos; play->prev_position = prev;
+        play->playing = flags & 1;
+        play->paused = flags & 2;
+        play->reverse = flags & 4;
+        play->looping = flags & 8;
+        play->finished = flags & 16;
+        play->include_initial_position = flags & 32;
+        set_bool(op, "bIsPlaying", play->playing);
+        set_bool(op, "bPaused", play->paused);
+        for (auto& group : play->groups) for (auto& track : group.tracks)
+            tracks.emplace(track.track, &track);
+    }
+    for (auto n = r.count(8192); n; --n) {
+        const auto path = r.text();
+        const auto state = r.byte(), physics = r.byte();
+        const Vec3 loc{r.real(), r.real(), r.real()};
+        const Rot3 rot{int32_t(r.word()), int32_t(r.word()), int32_t(r.word())};
+        const auto scalar = r.real();
+        const Vec3 vec{r.real(), r.real(), r.real()};
+        const auto it = tracks.find(lk_.find(path));
+        if (it == tracks.end()) continue;
+        auto& t = *it->second;
+        t.saved = state & 1; t.prop_saved = state & 2; t.saved_hidden = state & 4;
+        t.saved_physics = physics;
+        t.saved_loc = loc; t.saved_rot = rot;
+        t.saved_float = scalar; t.saved_vec = vec;
+    }
+    // Track instances are bound again, without activating the action or
+    // delivering historical event/audio keys.
+}
+
 void Matinee::set_position(Object* op, float position, bool jump) {
     auto it = plays_.find(op);
     if (it == plays_.end()) {

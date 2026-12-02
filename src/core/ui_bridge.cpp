@@ -236,10 +236,9 @@ UiValue UiBridge::dispatch(UiMovie id, UiChannel channel, const char* name,
     if (!target || std::string_view(name) == "close") target = source;
     if (ui_movie_asset(world_, source) == UiAsset::Title &&
         std::string_view(name) == "HaveLastCheckpointFile") {
-        // The scenario checkpoint is a fixed startup record. There is no
-        // persistent slot provider to validate or load a title-menu save.
-        world_.note_once("Title Continue is disabled until persistent checkpoint storage is available");
-        return false;
+        if (!world_.checkpoint_available)
+            world_.note_once("Title Continue is disabled until persistent checkpoint storage is available");
+        return world_.checkpoint_available;
     }
     UiValue result;
     world_.event_parms(target, name, [&](Function* fn, uint8_t* data) {

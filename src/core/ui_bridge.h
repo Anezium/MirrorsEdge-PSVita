@@ -40,6 +40,8 @@ public:
     void tick();
     bool has_journal() const;
     void request_title_new_game() { title_new_game_ = true; }
+    void request_title_continue() { title_continue_ = true; }
+    bool title_continue() const { return title_continue_; }
     bool title_new_game() const { return title_new_game_; }
     const std::string& language() const { return language_; }
 
@@ -59,6 +61,7 @@ private:
     uint32_t buttons_ = 0, previous_buttons_ = 0;
     std::string language_ = "INT";
     bool title_new_game_ = false;
+    bool title_continue_ = false;
 };
 
 // A script-side GFxMoviePlayer (with MovieInfo), as opposed to a SwfMovie.

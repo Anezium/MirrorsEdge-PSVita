@@ -19,6 +19,8 @@
 namespace amr {
 
 class Kismet;
+class CheckpointRuntime;
+struct CheckpointSnapshot;
 class LocalPlayer;
 class ParticleLife;
 struct ParticleLifeConfig;
@@ -37,6 +39,7 @@ class World {
 public:
     World(Linker& lk, Vm& vm);
     ~World();
+    uint32_t generation() const { return generation_; }
     sphinx::WorldService* sphinx_service() { return sphinx_.get(); }
     Object* new_subobject(Class* cls, Object* owner, Object* model = nullptr);
     void instance_template_children(Object* instance, Object* model, const Class* child_class = nullptr);
@@ -154,6 +157,10 @@ public:
     uint32_t add_unload_listener(Vm::UnloadListener listener) {
         return vm_.add_unload_listener(std::move(listener));
     }
+    CheckpointRuntime* checkpoint_runtime = nullptr; // owned by the scenario
+    const CheckpointSnapshot* checkpoint_boot = nullptr; // startup only
+    bool checkpoint_available = false;
+    void restore_checkpoint_clock(int frame, double seconds);
     double time() const { return time_; }
     int frame() const { return frame_; }
     const StateFrame* script_state(const Object* o) const { return vm_.current_state_frame(o); }
@@ -208,6 +215,7 @@ public:
                      bool native_buffer = false);
 
 private:
+    uint32_t generation_;
     friend AnimTreeRuntime* animtree_runtime(World&, Object*);
     friend AnimTreeRuntime* animtree_runtime_for_object(World&, Object*);
     friend void animtree_reset_component(World&, Object*);

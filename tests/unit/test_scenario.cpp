@@ -3,6 +3,7 @@
 // exercise it (REPORT-M).
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -10,6 +11,8 @@
 #include <string>
 #include <vector>
 
+#include "core/game.h"
+#include "core/natives_gfx.h"
 #include "core/package.h"
 #include "core/package_load_context.h"
 #include "core/native_retention.h"
@@ -18,6 +21,8 @@
 #include <unistd.h>
 #include "core/scenario.h"
 #include "core/ui_bridge.h"
+#include "core/vm.h"
+#include "core/world.h"
 #include "test.h"
 
 using namespace amr;
@@ -49,6 +54,87 @@ public:
 };
 
 }  // namespace
+
+// The replay harness provides the real W1 archive it just captured. Exercise
+// the same platform instance and process-wide GFx tables across both travels.
+TEST(scenario_checkpoint_title_continue_twice_in_one_process) {
+    const char* saves = std::getenv("AMR_W1_TITLE_SAVE_FIXTURE");
+    if (!saves) return; // driven by w1_checkpoint_replay, after capture
+    const char* packages = std::getenv("AMR_W1_FIGHT_PACKAGES");
+    const char* coalesced = std::getenv("AMR_W1_COALESCED");
+    CHECK(packages && coalesced);
+    if (!packages || !coalesced) return;
+
+    class FileHost : public FakeHost {
+    public:
+        std::unique_ptr<Package> load_package(const std::string& path, bool stream,
+                                               std::string* error) override {
+            return Package::load_file(path, stream ? Package::Mode::kStream : Package::Mode::kWhole,
+                                      error);
+        }
+        bool file_exists(const std::string& path) override {
+            return std::filesystem::exists(path);
+        }
+    } host;
+    ScenarioOptions opt;
+    opt.package_dir = packages;
+    opt.coalesced = coalesced;
+    opt.save_dir = saves;
+    opt.levels = {"AliceEntry"};
+    opt.start = "playerstart";
+    opt.release_packages = true;
+    opt.ticks = 54;
+    std::string why;
+    CHECK(parse_input_schedule("ui_accept:40-41", &opt.inputs, &why));
+    std::vector<uint32_t> generations;
+    std::vector<Vec3> positions;
+    std::vector<uint32_t> rng_draws;
+    constexpr char stale_movie[] = "CheckpointFixture.TitleOnly";
+    for (int run = 0; run < 2; ++run) {
+        uint32_t title = 0, chapter = 0;
+        host.lines.clear();
+        host.errors.clear();
+        opt.frames.begin = [&](const ScenarioFrame& frame, float*) {
+            const auto& map = frame.world->world_info()->package->name();
+            if (map == "AliceEntry") {
+                if (!title) {
+                    title = frame.world->generation();
+                    generations.push_back(title);
+                }
+                gfx_movies()[stale_movie].open = true;
+                core_natives_seed(uint32_t(run + 1));
+            } else if (!chapter) {
+                CHECK(map == "Chapter1_W1_P");
+                chapter = frame.world->generation();
+                generations.push_back(chapter);
+                rng_draws.push_back(core_natives_random_draw());
+                CHECK(gfx_movies().count(stale_movie) == 0);
+                CHECK(frame.game && frame.game->pawn);
+                if (frame.game && frame.game->pawn) {
+                    positions.push_back(frame.world->get_vec(frame.game->pawn, "Location"));
+                }
+            }
+            return true;
+        };
+        CHECK_EQ(run_scenario(host, opt, nullptr), 0);
+        CHECK(host.errors.empty());
+        CHECK(title != 0 && chapter != 0);
+        CHECK(std::find(host.lines.begin(), host.lines.end(),
+                        "Title Continue: restoring Chapter1_W1_P") != host.lines.end());
+    }
+    CHECK_EQ(generations.size(), size_t(4));
+    CHECK(std::adjacent_find(generations.begin(), generations.end(),
+                             [](uint32_t a, uint32_t b) { return a >= b; }) == generations.end());
+    CHECK_EQ(positions.size(), size_t(2));
+    if (positions.size() == 2) {
+        CHECK_EQ(positions[0].x, positions[1].x);
+        CHECK_EQ(positions[0].y, positions[1].y);
+        CHECK_EQ(positions[0].z, positions[1].z);
+    }
+    CHECK_EQ(rng_draws.size(), size_t(2));
+    if (rng_draws.size() == 2) CHECK_EQ(rng_draws[0], rng_draws[1]);
+    core_natives_seed(0x12345678u);
+}
 
 TEST(scenario_parses_the_input_schedule) {
     std::vector<InputRange> ranges;

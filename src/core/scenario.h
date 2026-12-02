@@ -151,6 +151,9 @@ struct HeapSample {
 
 struct ScenarioOptions {
     std::string package_dir;
+    std::string save_dir; // empty disables persistent checkpoint storage
+    bool load_checkpoint = false; // start directly at the saved map
+    bool resume_checkpoint_tape = false; // use saved frame index for scheduled test input
     // Full load order. Empty means the seven script packages followed by the
     // level packages. The levels must be among them.
     std::vector<std::string> packages;
@@ -333,6 +336,7 @@ struct ScenarioStats {
     size_t vm_log_lines = 0;
 
     bool title_new_game = false;
+    bool title_continue = false;
     bool have_pawn = false;
     Vec3 pawn_location{0.f, 0.f, 0.f};
     Vec3 pawn_velocity{0.f, 0.f, 0.f};

@@ -103,6 +103,9 @@ public:
     // `amr_meshes --bake-irradiance`). Without that file the characters draw
     // unlit, exactly as before the character light existed.
     bool upload_scene(const SceneData& scene, const std::string& texture_dir, LogFn log);
+    // Render owner only. Retires the previous GPU use before releasing Alice
+    // and invalidating the skin ring; NPC mesh/texture uploads survive.
+    void reset_character();
     // Uploads Alice's index buffer, material sections and the three .vtex
     // textures, and allocates the dynamic vertex buffer the game loop skins
     // into every frame. `texture_dir` holds "<name>.vtex" files.
@@ -442,6 +445,7 @@ private:
     MemBlock character_parts_tex_mem_;
     MemBlock npc_mem_;
     MemBlock npc_tex_mem_;
+    std::vector<Texture> npc_textures_;
     std::vector<NpcMesh> npc_meshes_;
     std::vector<AliceDrawVertex*> npc_instance_vertices_;
     std::vector<uint8_t> npc_instance_mesh_;

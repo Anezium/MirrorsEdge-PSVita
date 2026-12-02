@@ -1,3 +1,4 @@
+#include "checkpoint_runtime.h"
 // The shared engine scenario (scenario.h).
 #include "scenario.h"
 #include "activation_bundle.h"
@@ -72,6 +73,24 @@ std::string format(const char* fmt, ...) {
     return std::string(buf.data(), size_t(n));
 }
 
+
+std::string checkpoint_pack_identity(const std::string& packages) {
+    const auto slash = packages.find_last_of("/:");
+    const auto root = slash == std::string::npos ? std::string(".") : packages.substr(0, slash);
+    if (auto id = read_pack_stamp(root + "/pack-id"); !id.empty()) return id;
+    // Unsealed development packs have no manifest. Bind those saves to this
+    // directory and its script packages, rather than treating every such
+    // pack as interchangeable.
+    Sha256 identity;
+    identity.update(packages.data(), packages.size());
+    for (const char* name : kDefaultScriptPackages) {
+        uint64_t size = 0;
+        Sha256Digest content{};
+        if (!sha256_file(packages + "/" + name + ".upk", &size, &content)) return {};
+        identity.update(content.data(), content.size());
+    }
+    return "dev:" + sha256_hex(identity.digest());
+}
 
 std::string trim(const std::string& s) {
     size_t b = 0, e = s.size();
@@ -444,7 +463,13 @@ std::vector<std::string> memory_report_lines(Linker& lk, const char* when,
     return out;
 }
 
-int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
+int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st,
+        const CheckpointSnapshot* boot, bool slot_available, const std::string& checkpoint_pack,
+        const CheckpointSnapshot* title_slot = nullptr) {
+    if (boot) {
+        core_natives_seed(0x12345678u);
+        gfx_reset();
+    }
     // Denormals must behave the same on the host and the Vita before any math
     // runs; no flush-to-zero, no default-NaN mode, round to nearest.
     detmath::configure_fp();
@@ -730,6 +755,17 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     Vm vm(lk);
     vm.register_core_natives();
     World world(lk, vm);
+    world.checkpoint_boot = boot;
+    if (const auto* candidate = boot ? boot : title_slot) {
+        try {
+            checkpoint_validate_runtime(vm, *candidate);
+        } catch (const std::exception& e) {
+            if (boot) return stop(host, st, 1, std::string("checkpoint load rejected: ") + e.what());
+            host.log(std::string("Title Continue unavailable: ") + e.what());
+            slot_available = false;
+        }
+    }
+    world.checkpoint_available = slot_available;
     if (have_config) world.ui().configure(config);
     world.set_game_config(config);
     world.original_begin_route = opt.begin_route == "original";
@@ -746,6 +782,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
 
     world.register_natives();
     register_engine_actor_natives(vm, world);
+    register_checkpoint_natives(vm);
     std::unique_ptr<std::FILE, decltype(&std::fclose)> particle_trace(nullptr, &std::fclose);
     if (opt.particle_life) {
         ParticleLifeConfig particle_config;
@@ -759,6 +796,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     }
     register_kynapse_natives(vm, world);
     register_kismet_natives(vm, world, opt.kismet_trace);
+    if (boot) world.kismet()->set_checkpoint_boot(true);
     if (!opt.route.empty()) {
         if (Kismet* k = world.kismet()) k->set_trace(true);
     }
@@ -799,6 +837,13 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     if (streaming && (opt.async_load == 2 || (opt.load_bundle && opt.async_load)))
         streaming->enable_package_worker(package_dir, read_pack_stamp(data_root + "/pack-id"));
     CheckpointStart checkpoint;
+    const auto checkpoint_log = [&host](const std::string& line) { host.log(line); };
+    std::unique_ptr<CheckpointRuntime> checkpoint_runtime;
+    if (!opt.save_dir.empty() && opt.levels.front() != "AliceEntry") {
+        checkpoint_runtime = std::make_unique<CheckpointRuntime>(opt.save_dir, streaming, checkpoint_log,
+                                                                 checkpoint_pack);
+        world.checkpoint_runtime = checkpoint_runtime.get();
+    }
     if (streaming) {
         streaming->set_event_sink([&host](const StreamingEvent& e) {
             host.log(format("stream f%d %s loaded %d visible %d actors %llu", e.frame,
@@ -811,7 +856,10 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         // The chapter start decides the view the first streaming pass uses and
         // the checkpoint's saved level flags. Both go in before the volumes are
         // evaluated and before the collision worlds are built.
-        if (opt.start == "checkpoint") {
+        if (boot) {
+            streaming->begin_checkpoint_restore(boot->levels, boot->location,
+                                                checkpoint_boot_order(*boot).loaded);
+        } else if (opt.start == "checkpoint") {
             std::string cp_why;
             if (checkpoint_begin(world, *streaming, &checkpoint, &cp_why)) {
                 host.log(format("checkpoint start %s %s saved (%.2f, %.2f, %.2f) yaw %d; "
@@ -851,6 +899,13 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
                             opt.stream_view.y, opt.stream_view.z));
         }
         streaming_level_start();
+        if (boot) {
+            for (const auto& row : boot->levels)
+                if (row.load && streaming->has_level(row.name) &&
+                    (!streaming->level_loaded(row.name) ||
+                     row.visible != streaming->level_visible(row.name)))
+                    return stop(host, st, 1, "checkpoint streaming restore failed: " + row.name);
+        }
     }
 
     // Level collision for the pawn physics and the Actor trace natives. Built
@@ -1149,7 +1204,12 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         return stop(host, st, 2, "unknown route '" + opt.route + "'");
 
     }
-    if (game.pawn) place_pawn_on_floor(world, game.pawn);
+    if (game.pawn && !boot) place_pawn_on_floor(world, game.pawn);
+    int completed_checkpoint_frame = 0;
+    if (boot) {
+        completed_checkpoint_frame = checkpoint_apply(world, streaming, game, *boot, checkpoint_log);
+        world.checkpoint_boot = nullptr;
+    }
 
     host.log(format("game class %s", game.game_class.c_str()));
     if (game.game)
@@ -1342,7 +1402,9 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         }
         return true;
     };
-    for (int i = 0; i < opt.ticks; ++i) {
+    const int first = opt.resume_checkpoint_tape ? completed_checkpoint_frame : 0;
+    if (first && request_frame < first) request_frame = -1;
+    for (int i = first; i < opt.ticks; ++i) {
         // The input device state at the start of the frame: every axis zeroed,
         // then the schedule's current values written on PlayerInput.
         local_player.begin_frame();
@@ -1421,6 +1483,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
                     probe_reported_sphinx_failure = true;
                 }
             }
+            if (gameplay_tick && checkpoint_runtime) checkpoint_runtime->end_tick(world);
             if (opt.defaults_observer) opt.defaults_observer(lk, i);
             {
                 perf::RootZone<perf::RootAudio> root_audio;
@@ -1454,6 +1517,10 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
                             static_cast<unsigned long long>(ui.event_digest())));
         }
         if (opt.frames.end && !opt.frames.end(frame, tick_ms)) break;
+        if (world.ui().title_continue()) {
+            st->title_continue = true;
+            break;
+        }
         if (world.ui().title_new_game()) {
             st->title_new_game = true;
             break;
@@ -1465,6 +1532,10 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
                 for (const std::string& line : k->spawned_report(i + 1)) host.log(line);
     }
     perf::exclusive_on = false;
+    if (checkpoint_runtime) {
+        checkpoint_runtime->drain();
+        world.checkpoint_runtime = nullptr;
+    }
     host.log(format("gameplay package reopens %llu",
                     static_cast<unsigned long long>(io_delta(gameplay_io).native_reopens)));
     st->tick_total_ms = host.now_ms() - t_ticks;
@@ -1977,8 +2048,41 @@ int run_scenario(ScenarioHost& host, const ScenarioOptions& options, ScenarioSta
     ScenarioStats* st = stats ? stats : &local;
     *st = ScenarioStats{};
     try {
-        const int result = run(host, options, st);
-        if (result || !st->title_new_game) return result;
+        const std::string checkpoint_pack = options.save_dir.empty() ? std::string{} :
+            checkpoint_pack_identity(options.package_dir);
+        CheckpointSnapshot slot;
+        std::string why;
+        bool available = !options.save_dir.empty() && read_checkpoint(options.save_dir, slot, why);
+        CheckpointBootOrder boot_order;
+        if (available && (checkpoint_pack.empty() || slot.pack_id != checkpoint_pack ||
+                          slot.core_revision != body_blob_revision())) {
+            available = false;
+            why = "checkpoint belongs to a different core revision or package pack";
+        }
+        if (available) {
+            try {
+                boot_order = checkpoint_boot_order(slot);
+            } catch (const std::exception& e) {
+                available = false;
+                why = e.what();
+            }
+        }
+        auto select_map = [&](ScenarioOptions& opt) {
+            opt.levels = boot_order.startup;
+            opt.packages.clear();
+            opt.start = "playerstart";
+            opt.route.clear();
+        };
+        if (options.load_checkpoint) {
+            if (!available) return stop(host, st, 1, "checkpoint load rejected: " + why);
+            ScenarioOptions chapter = options;
+            select_map(chapter);
+            return run(host, chapter, st, &slot, true, checkpoint_pack);
+        }
+        const int result = run(host, options, st, nullptr, available, checkpoint_pack, available ? &slot : nullptr);
+        if (result || (!st->title_new_game && !st->title_continue)) return result;
+        const bool continuing = st->title_continue;
+        if (continuing && !available) return stop(host, st, 1, "no validated checkpoint for Continue");
         ScenarioOptions chapter = options;
         chapter.ticks -= st->ticks_done;
         chapter.levels.clear();
@@ -1988,9 +2092,15 @@ int run_scenario(ScenarioHost& host, const ScenarioOptions& options, ScenarioSta
                                             [](const InputRange& input) {
             return input.axis == "ui_accept" || input.axis == "ui_back" || input.axis == "ui_start";
         }), chapter.inputs.end());
-        host.log("Title New Game: starting Chapter1_L1_P at PlayerStart");
+        if (continuing) {
+            select_map(chapter);
+            host.log("Title Continue: restoring " + slot.map);
+        } else {
+            host.log("Title New Game: starting Chapter1_L1_P at PlayerStart");
+        }
+        gfx_reset();
         *st = ScenarioStats{};
-        return run(host, chapter, st);
+        return run(host, chapter, st, continuing ? &slot : nullptr, available, checkpoint_pack);
     } catch (const VmError& e) {
         return stop(host, st, 1, "script error " + e.message);
     } catch (const std::bad_alloc&) {

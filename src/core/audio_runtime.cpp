@@ -2589,6 +2589,20 @@ void AudioRuntime::kismet_play_sound(Object* op) {
               false, "SeqAct_PlaySound", op);
 }
 
+std::string AudioRuntime::checkpoint_music() const {
+    for (auto it = bindings_.rbegin(); it != bindings_.rend(); ++it)
+        if (it->second.sound_class == "GameMusic" && it->second.cue && mixer_.playing(it->first))
+            return it->second.cue->path();
+    return {};
+}
+
+void AudioRuntime::restore_checkpoint_music(Object* cue) {
+    auto* type = lk_.find_class("Engine.SoundCue");
+    if (cue && type && cue->is_a(type))
+        start_cue(cue, nullptr, nullptr, nullptr, nullptr, 1.f, 1.f, false, false,
+                  "CheckpointMusic");
+}
+
 void AudioRuntime::kismet_music(Object* op) {
     if (!op) return;
     Object* cue = nullptr;

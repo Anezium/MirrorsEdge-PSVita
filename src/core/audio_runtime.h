@@ -386,6 +386,8 @@ public:
     // the script bodies are empty; these entries reproduce their Activated
     // behavior and keep the Finished output for the natural end of the sound.
     void kismet_play_sound(Object* op);
+    std::string checkpoint_music() const;
+    void restore_checkpoint_music(Object* cue);
     void kismet_music(Object* op);
     void kismet_sound_mode(Object* op);
 
