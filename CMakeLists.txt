@@ -571,13 +571,18 @@ endif()
 
 # DM: optional offline LOD sidecar and host quality proof; no core/VM changes.
 if(AMR_VITA)
-  target_sources(amr_vita PRIVATE src/vita/scene_lod.cpp)
+  target_sources(amr_vita PRIVATE src/vita/scene_lod.cpp src/vita/scene_lod_stream.cpp)
+  # Native index packing and BVH selection are render-only hot loops.
+  set_source_files_properties(src/vita/scene_lod_stream.cpp PROPERTIES COMPILE_OPTIONS "-O3")
 else()
   add_executable(amr_scene_lod_build tools/scene_lod_build.cpp src/vita/scene_lod.cpp src/vita/scene_file.cpp src/vita/camera.cpp third_party/meshoptimizer/simplifier.cpp third_party/meshoptimizer/allocator.cpp)
   target_link_libraries(amr_scene_lod_build amr_core)
-  target_sources(amr_unit_tests PRIVATE tests/unit/test_scene_lod.cpp src/vita/scene_lod.cpp src/vita/scene_file.cpp src/vita/camera.cpp)
+  target_sources(amr_unit_tests PRIVATE tests/unit/test_scene_lod.cpp tests/unit/test_scene_lod_stream.cpp src/vita/scene_lod.cpp src/vita/scene_lod_stream.cpp src/vita/scene_file.cpp src/vita/camera.cpp)
 endif()
 if(NOT AMR_VITA)
+  add_executable(amr_scene_lod_bench tools/scene_lod_bench.cpp src/vita/scene_lod.cpp
+    src/vita/scene_lod_stream.cpp src/vita/scene_file.cpp src/vita/camera.cpp)
+  target_link_libraries(amr_scene_lod_bench amr_core)
   add_executable(amr_scene_lod_proof tools/scene_lod_proof.cpp src/vita/scene_lod.cpp src/vita/scene_file.cpp src/vita/scene_batch.cpp src/vita/camera.cpp src/vita/alice_file.cpp src/vita/npc_light.cpp src/host/irradiance_bake.cpp)
   target_link_libraries(amr_scene_lod_proof amr_core)
 endif()

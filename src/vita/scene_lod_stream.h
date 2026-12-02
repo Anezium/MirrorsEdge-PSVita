@@ -1,0 +1,88 @@
+#pragma once
+
+#include "vita/scene_lod.h"
+
+namespace amr { namespace vita {
+
+// One retired GXM index buffer, partitioned by each group's LOD0 capacity.
+// Selection history is independent of upload history: deferral must not change
+// hysteresis. A group is published only after its complete new slice is copied.
+class SceneLodStream {
+public:
+    static constexpr size_t kFrameBytes = 128 * 1024;
+    struct Update {
+        size_t bytes = 0, groups = 0;
+    };
+
+    // The sidecar must have passed load_scene_lods. source and centers are
+    // consumed during reset only. The caller owns the buffer and must retire
+    // every GPU read before reset/upload. Seed complete LOD0 during scene load.
+    bool reset(const SceneLods& lods, const std::vector<SceneDraw>& source,
+               const std::vector<float>* centers, const SceneLodOptions& options,
+               void* index_buffer, size_t index_bytes);
+
+    void select(const Camera& cam, float width, float aspect, float bias,
+                bool force_rebuild = false);
+    // Groups are atomic. An oversized head group gets one frame to itself.
+    // The hard cap is max(soft budget, largest group capacity in bytes).
+    Update upload(size_t byte_budget = kFrameBytes);
+
+    const std::vector<SceneDraw>& draws() const { return draws_; }
+    const std::vector<float>& centers() const { return centers_; }
+    const std::vector<int8_t>& selection() const { return desired_; }
+    size_t pending() const { return pending_; }
+    size_t capacity_bytes() const { return capacity_bytes_; }
+    size_t max_group_bytes() const { return max_group_bytes_; }
+
+private:
+    struct Range { uint32_t lo = UINT32_MAX, hi = 0, min_high = UINT32_MAX; };
+    struct Group {
+        SceneDraw draw;
+        std::vector<uint32_t> members;
+        std::vector<SceneDraw> draws;
+        std::vector<float> centers;
+        std::array<float, 3> center{};
+        uint32_t start = 0, capacity = 0, wanted = 0, differences = 0;
+        bool exact = false, force = false;
+    };
+    struct Node {
+        SceneBounds bounds;
+        uint32_t begin, end, left = 0, right = 0;
+        bool was_outside = false;
+    };
+    struct View;
+    uint32_t build_node(uint32_t begin, uint32_t end);
+    void visit(uint32_t node, const View& view, bool inside = false);
+    void set_choice(uint32_t i, int8_t level);
+    void rebuild(Group& group);
+    void flatten();
+    void windowed(Group& group);
+    void sequential(Group& group);
+    void emit(Group& group, SceneDraw draw, Range vertices, const float* center, size_t n);
+    void pack(const uint32_t* src, uint32_t count, uint32_t at, uint32_t base);
+
+    const SceneLods* lods_ = nullptr;
+    void* buffer_ = nullptr;
+    SceneLodOptions options_;
+    bool has_centers_ = false, has_view_ = false;
+    Camera camera_;
+    float width_ = 0, aspect_ = 0, bias_ = 0;
+    size_t cursor_ = 0, pending_ = 0, capacity_bytes_ = 0, max_group_bytes_ = 0;
+    std::vector<Group> groups_;
+    std::vector<std::array<Range, 3>> ranges_;
+    std::vector<uint32_t> spatial_;
+    std::vector<Node> nodes_;
+    std::vector<int8_t> desired_, applied_;
+    std::vector<SceneDraw> draws_;
+    std::vector<float> centers_;
+    std::vector<uint16_t> stage16_;
+    std::vector<uint32_t> stage32_;
+    // Reused scratch for exact greedy 64K windows.
+    struct Window {
+        uint32_t base, end, count = 0, start = 0, next = 0;
+        float center[3]{};
+    };
+    std::vector<Window> windows_;
+};
+
+}} // namespace amr::vita

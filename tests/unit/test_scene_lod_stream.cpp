@@ -1,0 +1,219 @@
+#include "test.h"
+#include "vita/scene_lod_stream.h"
+
+using namespace amr::vita;
+namespace {
+
+struct Fixture {
+    SceneLods lods;
+    std::vector<SceneDraw> source;
+    std::vector<float> centers;
+    unsigned capacity = 0;
+    Fixture() {
+        for (unsigned g = 0; g < 9; ++g) {
+            SceneDraw draw;
+            draw.binding_index = g == 8 ? 0 : -1;
+            draw.material_index = int(g); // use as the slice identifier
+            draw.lightmap_index = int(g)+5;
+            draw.vertex_count = 11;
+            draw.flags = g%2;
+            lods.groups.push_back(g);
+            lods.exact_groups.push_back(g >= 7);
+            source.push_back(draw);
+            for (int k = 0; k < 3; ++k) centers.push_back(float(g)+k*.25f);
+        }
+        // Interleave groups in source order; greedy windows also need to
+        // reunite non-consecutive triangles and handle overlapping intervals.
+        const unsigned offsets[] = {0, 65000, 13, 70000, 140000};
+        for (unsigned j = 0; j < 5; ++j) for (unsigned g = 0; g < 9; ++g) {
+            SceneLodCluster c;
+            c.draw = c.group = g;
+            float x = 70.f+float(g)*55, y = float(int(j)-2)*50;
+            c.bounds = {{x,y,-3},{x+10,y+10,3}};
+            unsigned v = g*200000 + offsets[j];
+            for (unsigned l = 0; l < 3; ++l) {
+                c.first[l] = unsigned(lods.indices.size());
+                c.count[l] = g >= 7 ? 9 : 9-l*3;
+                c.error[l] = g >= 7 ? 0 : float(l)*.2f;
+                const uint32_t t[] = {v,v+2,v+1,v+2,v+3,v+4,
+                                      v+1,v+5,v+(j==1 ? 6000 : 6)};
+                lods.indices.insert(lods.indices.end(), t, t+c.count[l]);
+            }
+            capacity += c.count[0];
+            lods.clusters.push_back(c);
+        }
+    }
+};
+
+struct Image {
+    std::vector<SceneDraw> draws;
+    std::vector<uint32_t> indices;
+    std::vector<float> centers;
+};
+
+bool same_draw(const SceneDraw& a, const SceneDraw& b) {
+    return a.first_index == b.first_index && a.index_count == b.index_count &&
+           a.first_vertex == b.first_vertex && a.vertex_count == b.vertex_count &&
+           a.material_index == b.material_index && a.lightmap_index == b.lightmap_index &&
+           a.binding_index == b.binding_index && a.flags == b.flags;
+}
+
+template<class T>
+Image read_image(const SceneLodStream& stream, const std::vector<T>& gpu, const Fixture& f,
+                 std::vector<std::vector<uint32_t>>* payloads) {
+    Image image;
+    image.centers = stream.centers();
+    CHECK_EQ(image.centers.size(), 3*stream.draws().size());
+    if (payloads) payloads->resize(f.lods.groups.size());
+    size_t end = 0;
+    for (auto draw : stream.draws()) {
+        CHECK(draw.index_count > 0);
+        CHECK_EQ(draw.index_count%3, 0u);
+        CHECK(draw.first_index >= end);
+        end = size_t(draw.first_index)+draw.index_count;
+        CHECK(end <= f.capacity);
+        if (end > f.capacity) break;
+        // Every slice has exactly 45 entries in this fixture.
+        CHECK(draw.first_index >= unsigned(draw.material_index)*45);
+        CHECK(end <= unsigned(draw.material_index+1)*45);
+        if (payloads) {
+            auto& out = (*payloads)[size_t(draw.material_index)];
+            out.push_back(draw.first_vertex);
+            out.push_back(draw.index_count);
+            out.insert(out.end(), gpu.begin()+draw.first_index+1, gpu.begin()+end+1);
+        }
+        const unsigned start = draw.first_index;
+        draw.first_index = uint32_t(image.indices.size());
+        for (unsigned j = 0; j < draw.index_count; ++j) {
+            auto v = gpu[start+j+1];
+            CHECK(uint64_t(v)+draw.first_vertex < 1800000u);
+            image.indices.push_back(v);
+        }
+        image.draws.push_back(draw);
+    }
+    CHECK_EQ(gpu.front(), T(555));
+    CHECK_EQ(gpu.back(), T(555));
+    return image;
+}
+
+void equal_image(const Image& actual, const Image& expected) {
+    CHECK(actual.indices == expected.indices);
+    CHECK(actual.centers == expected.centers);
+    CHECK_EQ(actual.draws.size(), expected.draws.size());
+    for (size_t j = 0; j < std::min(actual.draws.size(), expected.draws.size()); ++j)
+        CHECK(same_draw(actual.draws[j], expected.draws[j]));
+}
+
+template<class T>
+void exercise(bool merge, float extent, bool supplied_centers) {
+    Fixture f;
+    SceneLodOptions opt;
+    opt.index16 = sizeof(T)==2;
+    opt.merge = merge;
+    opt.merge_extent = extent;
+    const auto* centers = supplied_centers ? &f.centers : nullptr;
+    std::vector<T> gpu(f.capacity+2, T(555)), exact_gpu = gpu;
+    SceneLodStream stream, exact;
+    CHECK(!exact.reset(f.lods, f.source, centers, opt, exact_gpu.data()+1, f.capacity*sizeof(T)-1));
+    CHECK(exact.reset(f.lods, f.source, centers, opt, exact_gpu.data()+1, f.capacity*sizeof(T)));
+    CHECK(stream.reset(f.lods, f.source, centers, opt, gpu.data()+1, f.capacity*sizeof(T)));
+    CHECK_EQ(stream.capacity_bytes(), f.capacity*sizeof(T));
+    constexpr float aspect = 960.f/544.f;
+    Camera cam;
+    std::vector<int> oracle_selection;
+    Image oracle;
+    for (int step = 0; step < 32; ++step) {
+        cam.yaw = step<4 ? float(step)*1.1f : float(step-8)*.21f;
+        cam.x = step < 8 ? 0 : float(step-8)*11;
+        cam.y = step < 8 ? 0 : float(step-8)*-6;
+        float bias = step%8 < 4 ? 0.f : 2.f;
+        const bool force = step%4 == 2;
+        scene_lod_plan(f.lods, f.source, cam, 960, aspect, bias,
+                       &oracle_selection, &oracle.draws, &oracle.indices, &oracle.centers,
+                       centers, force, &opt);
+        exact.select(cam, 960, aspect, bias, force);
+        exact.upload(SIZE_MAX);
+        equal_image(read_image(exact, exact_gpu, f, nullptr), oracle);
+
+        stream.select(cam, 960, aspect, bias, force);
+        CHECK(std::equal(oracle_selection.begin(), oracle_selection.end(), stream.selection().begin()));
+        // Budget below a large group: ensure it progresses alone and each
+        // displayed slice is entirely its previous or its final payload.
+        const size_t budget = size_t(step%2 ? 12 : 48)*sizeof(T);
+        std::vector<std::vector<uint32_t>> previous, target;
+        read_image(stream, gpu, f, &previous);
+        read_image(exact, exact_gpu, f, &target);
+        for (unsigned i = 0; stream.pending() && i < 10; ++i) {
+            const auto update = stream.upload(budget);
+            CHECK(update.groups > 0);
+            CHECK(update.bytes <= std::max(budget, stream.max_group_bytes()));
+            std::vector<std::vector<uint32_t>> active;
+            read_image(stream, gpu, f, &active);
+            for (size_t g = 0; g < active.size(); ++g)
+                CHECK(active[g] == previous[g] || active[g] == target[g]);
+            // Same camera skips selection but must not stop prior uploads.
+            stream.select(cam, 960, aspect, bias);
+        }
+        CHECK_EQ(stream.pending(), 0u);
+        equal_image(read_image(stream, gpu, f, nullptr), oracle);
+        CHECK_EQ(stream.upload().bytes, 0u);
+    }
+}
+
+} // namespace
+
+TEST(lod_stream_budget_and_fidelity_all_modes) {
+    for (bool merge : {false,true}) for (bool centers : {false,true})
+        for (float extent : {0.f,75.f}) {
+            exercise<uint16_t>(merge,extent,centers);
+            exercise<uint32_t>(merge,extent,centers);
+        }
+}
+
+TEST(lod_stream_dirty_single_group_and_reverted_requests) {
+    Fixture f;
+    SceneLodOptions opt;
+    opt.index16 = true;
+    std::vector<uint16_t> gpu(f.capacity);
+    SceneLodStream stream;
+    CHECK(stream.reset(f.lods, f.source, &f.centers, opt, gpu.data(), gpu.size()*2));
+    Camera cam;
+    constexpr float aspect = 960.f/544.f;
+    stream.select(cam, 960, aspect, 0);
+    stream.upload(SIZE_MAX);
+    // Find a small camera step changing exactly one slice. Another camera
+    // change before upload must compare against the resident generation.
+    std::vector<int8_t> before = stream.selection();
+    Camera last = cam;
+    bool found = false;
+    for (int step = 1; step <= 100; ++step) {
+        cam.yaw = step*.002f;
+        stream.select(cam, 960, aspect, 0);
+        if (stream.pending() == 1) {
+            const auto untouched = gpu;
+            const auto final_selection = stream.selection();
+            unsigned g = 0;
+            uint32_t n = 0;
+            for (size_t i = 0; i < before.size(); ++i)
+                if (before[i] != final_selection[i]) g = f.lods.clusters[i].group;
+            for (size_t i = 0; i < before.size(); ++i)
+                if (f.lods.clusters[i].group == g && final_selection[i] >= 0)
+                    n += f.lods.clusters[i].count[final_selection[i]];
+            stream.select(last, 960, aspect, 0);
+            CHECK_EQ(stream.pending(), 0u);
+            CHECK(gpu == untouched);
+            stream.select(cam, 960, aspect, 0);
+            const auto update = stream.upload();
+            CHECK_EQ(update.groups, 1u);
+            CHECK_EQ(update.bytes, n*2u);
+            for (size_t j = 0; j < gpu.size(); ++j)
+                if (j/45 != g) CHECK_EQ(gpu[j], untouched[j]);
+            found = true;
+            break;
+        }
+        stream.upload(SIZE_MAX);
+        before = stream.selection();
+        last = cam;
+    }
+    CHECK(found);
+}
