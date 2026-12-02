@@ -745,6 +745,77 @@ TEST(vm_intrinsic_name_reads_header_without_property_storage) {
     CHECK(result == cls->name);
 }
 
+TEST(vm_new_reads_string_name_and_omitted_name) {
+    TestWorld w(build_world());
+    CHECK(w.thing && w.self);
+    if (!w.thing || !w.self) return;
+    uint32_t cls_id = 0;
+    while (cls_id < w.lk.objects().size() && w.lk.object(cls_id) != w.thing) ++cls_id;
+    CHECK(cls_id < w.lk.objects().size());
+
+    auto allocate = [&](std::initializer_list<uint8_t> name_expr) -> Object* {
+        std::vector<uint8_t> code{EX_New, EX_Self};
+        code.insert(code.end(), name_expr);
+        code.insert(code.end(), {EX_Nothing, EX_ObjectConst});
+        const auto operand = code.size();
+        code.resize(operand + Linker::kScriptPtrSize);
+        std::memcpy(code.data() + operand, &cls_id, sizeof cls_id);
+        Frame f;
+        f.object = w.self;
+        f.code = code.data();
+        f.code_size = int32_t(code.size());
+        Object* instance = nullptr;
+        w.vm.step(f, w.self, reinterpret_cast<uint8_t*>(&instance));
+        CHECK_EQ(f.ip, f.code_size);
+        CHECK(instance && instance->cls == w.thing && instance->outer == w.self);
+        return instance;
+    };
+    auto* named = allocate({EX_StringConst, 'M', 'o', 'v', 'e', '_', '7', 0});
+    CHECK(named && named->name == names().make("Move", 8));
+    auto* default_name = allocate({EX_Nothing});
+    CHECK(default_name && default_name->name.none());
+}
+
+// The Vita gate-3 crash (W1 fight f1936): EX_New evaluated its string name
+// operand ("Cone") into an 8-byte Name local. str_set treated that slot as a
+// ScriptArray and read its capacity from the stack word after it; on the Vita
+// that word was a stale stack pointer (negative as int32), so array_resize
+// memset ~2 GiB at a wrapped address. Before the fix the Name came back as the
+// low/high halves of the heap pointer, so these checks fail on any host.
+TEST(vm_new_name_operand_without_outer_matches_the_crash_tape) {
+    TestWorld w(build_world());
+    CHECK(w.thing != nullptr);
+    if (!w.thing) return;
+    uint32_t cls_id = 0;
+    while (cls_id < w.lk.objects().size() && w.lk.object(cls_id) != w.thing) ++cls_id;
+    CHECK(cls_id < w.lk.objects().size());
+    auto allocate = [&](const std::string& text) -> Object* {
+        std::vector<uint8_t> code{EX_New, EX_Nothing, EX_StringConst};
+        code.insert(code.end(), text.begin(), text.end());
+        code.insert(code.end(), {0, EX_Nothing, EX_ObjectConst});
+        const auto operand = code.size();
+        code.resize(operand + Linker::kScriptPtrSize);
+        std::memcpy(code.data() + operand, &cls_id, sizeof cls_id);
+        Frame f;
+        f.object = w.self;
+        f.code = code.data();
+        f.code_size = int32_t(code.size());
+        Object* instance = nullptr;
+        w.vm.step(f, w.self, reinterpret_cast<uint8_t*>(&instance));
+        CHECK_EQ(f.ip, f.code_size);
+        CHECK(instance && instance->cls == w.thing && instance->outer == nullptr);
+        return instance;
+    };
+    auto* cone = allocate("Cone");
+    CHECK(cone && cone->name == names().make("Cone"));
+    auto* fresh = allocate("Fresh_2");
+    CHECK(fresh && fresh->name == names().make("Fresh", 3));
+    // Longer than both a Name and a ScriptArray, so the old path regrew the
+    // overlaid "array" past the slot.
+    auto* pawn = allocate("AliceGameDoomGeneralPawn_47");
+    CHECK(pawn && pawn->name == names().make("AliceGameDoomGeneralPawn", 48));
+}
+
 TEST(vm_tick_cache_state_override_and_goto_state) {
     TestWorld w(build_world());
     const Name tick = names().make("Tick");
