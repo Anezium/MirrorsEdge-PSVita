@@ -9,6 +9,7 @@
 namespace amr {
 class World;
 struct Object;
+struct Name;
 struct Vec3;
 
 namespace sphinx {
@@ -26,6 +27,7 @@ public:
     void queue_subcondition(Object* pawn, SubconditionEvent event);
     bool queue_damage(Object* pawn, int32_t amount, Object* damage_class, uint8_t strength);
     bool queue_death(Object* pawn);
+    int32_t shield_reaction_index(Object* pawn, Name package);
     bool queue_shield_react(Object* pawn, int32_t package_index, bool may_break_strikeback);
     // A weapon pre-hit on `pawn` (SPEC-W1-grunt-head-look-strikeback): one
     // combat-row update with the current world time.

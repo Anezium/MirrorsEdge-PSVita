@@ -2377,6 +2377,83 @@ bool animtree_visual_socket(World& world, const Object* component, Name socket, 
     return true;
 }
 
+namespace {
+Vec3 transform_component_point(World& world, Object* component, Vec3 point, bool direction) {
+    const auto axes = world.get_vec(component, "Scale3D");
+    const float scale = world.get_float(component, "Scale");
+    point = quat_rotate(quat_from_rot(world.get_rot(component, "Rotation")),
+                        {point.x * axes.x * scale, point.y * axes.y * scale, point.z * axes.z * scale});
+    if (!direction) {
+        const auto offset = world.get_vec(component, "Translation");
+        point = {point.x + offset.x, point.y + offset.y, point.z + offset.z};
+    }
+    return point;
+}
+}
+
+bool animtree_component_to_world(World& world, Object* component, Object* owner,
+                                 Vec3* value, bool direction) {
+    if (!component || !owner || !value) return false;
+    Vec3 point = transform_component_point(world, component, *value, direction);
+    const auto binding = world.skeletal_attachment(component);
+    if (binding.parent) {
+        auto* tree = animtree_runtime(world, binding.parent);
+        Vec3 center;
+        Quat rotation;
+        float scale;
+        if (!tree || binding.socket.none() || !tree->socket_transform(binding.socket, 1, &center, nullptr,
+                                                                        &rotation, &scale)) return false;
+        point = quat_rotate(rotation, {point.x * scale, point.y * scale, point.z * scale});
+        if (!direction) point = {point.x + center.x, point.y + center.y, point.z + center.z};
+        point = transform_component_point(world, binding.parent, point, direction);
+    }
+    if (!direction) {
+        const auto pivot = world.get_vec(owner, "PrePivot");
+        point = {point.x - pivot.x, point.y - pivot.y, point.z - pivot.z};
+    }
+    const auto axes = world.get_vec(owner, "DrawScale3D");
+    const float scale = world.get_float(owner, "DrawScale");
+    point = quat_rotate(quat_from_rot(world.get_rot(owner, "Rotation")),
+                        {point.x * axes.x * scale, point.y * axes.y * scale, point.z * axes.z * scale});
+    if (!direction) {
+        const auto center = world.get_vec(owner, "Location");
+        point = {point.x + center.x, point.y + center.y, point.z + center.z};
+    }
+    *value = point;
+    return true;
+}
+
+bool animtree_world_socket(World& world, Object* component, Object* owner, Name socket,
+                           Vec3* location, Rot3* rotation) {
+    if (!component || !owner || socket.none()) return false;
+    auto* tree = animtree_runtime(world, component);
+    Vec3 center;
+    Quat axes;
+    if (!tree || !tree->socket_transform(socket, 1, &center, nullptr, &axes)) {
+        Rot3 local;
+        if (!animtree_visual_socket(world, component, socket, &center, &local)) return false;
+        axes = quat_from_rot(local);
+    }
+    Vec3 x = quat_rotate(axes, {1, 0, 0});
+    Vec3 y = quat_rotate(axes, {0, 1, 0});
+    if (!animtree_component_to_world(world, component, owner, &center) ||
+        !animtree_component_to_world(world, component, owner, &x, true) ||
+        !animtree_component_to_world(world, component, owner, &y, true)) return false;
+    if (location) *location = center;
+    if (rotation) {
+        int32_t angles[3];
+        const float forward[] = {x.x, x.y, x.z};
+        vector_to_rot(forward, angles);
+        const Vec3 right = quat_rotate(quat_from_rot({angles[0], angles[1], 0}), {0,1,0});
+        const Vec3 up = quat_rotate(quat_from_rot({angles[0], angles[1], 0}), {0,0,1});
+        constexpr float units_per_rad = 65536.f / 6.28318530718f;
+        const int32_t roll = ue_round(detmath::atan2(-(y.x*up.x + y.y*up.y + y.z*up.z),
+                                                     y.x*right.x + y.y*right.y + y.z*right.z) * units_per_rad);
+        *rotation = {angles[0], angles[1], roll};
+    }
+    return true;
+}
+
 void animtree_reset_component(World& world, Object* component) {
     world.animtree_runtimes_.erase(component);
 }

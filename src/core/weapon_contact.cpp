@@ -6,7 +6,9 @@
 #include <cstring>
 #include <limits>
 
+#include "actor_collision.h"
 #include "animtree.h"
+#include "sphinx/world_service.h"
 #include "config.h"
 #include "detmath.h"
 #include "collision.h"
@@ -18,6 +20,41 @@
 #include "world.h"
 
 namespace amr {
+bool ShieldSelection::consider(ShieldTest next, int32_t index) {
+    if (test != ShieldTest::Overlap && next != ShieldTest::Unavailable) {
+        test = next;
+        row = index;
+    }
+    return test == ShieldTest::Overlap;
+}
+
+MeleeLane vorpal_primary_lane(ShieldTest shield, ShieldTest body) {
+    if (shield == ShieldTest::Overlap || (shield == ShieldTest::Miss && body == ShieldTest::Overlap))
+        return MeleeLane::Shield;
+    return body == ShieldTest::Overlap ? MeleeLane::Body : MeleeLane::Neither;
+}
+
+bool vorpal_front_angles(Rot3 attacker, Rot3 facing, Rot3 reference, float yaw_degrees, float pitch_degrees,
+                         float distance_squared) {
+    if (distance_squared < .0001f) return true;
+    const auto difference = [](int32_t from, int32_t ref, int32_t to) {
+        return int32_t((uint32_t(from) + uint32_t(ref) - uint32_t(to) + 32768u) & 65535u) - 32768;
+    };
+    return float(std::abs(difference(attacker.yaw, reference.yaw, facing.yaw))) < yaw_degrees * 182.0399932861328f &&
+           float(std::abs(difference(attacker.pitch, reference.pitch, facing.pitch))) < pitch_degrees * 182.02000427246094f;
+}
+
+bool vorpal_shield_fx(MeleeLane lane, uint8_t auxiliary, bool skip_bit, int32_t reaction_index) {
+    return lane == MeleeLane::Shield && auxiliary != 0 && !(skip_bit && reaction_index >= 0);
+}
+
+bool melee_bounds_overlap(const MeleeBounds& a, const MeleeBounds& b) {
+    return a.valid && b.valid &&
+        a.min.x <= b.max.x && a.max.x >= b.min.x &&
+        a.min.y <= b.max.y && a.max.y >= b.min.y &&
+        a.min.z <= b.max.z && a.max.z >= b.min.z;
+}
+
 namespace {
 
 enum class Message : uint8_t { Active = 1, Deactive = 2, KeyPose = 3 };
@@ -494,8 +531,20 @@ void project_body_knockback(World& world, Object* weapon, Object* target,
     world.note_once("MeleeAttackPawnCollisionCheck: fake-root-motion displacement is not integrated");
 }
 
-bool dispatch_body_hit(World& world, Object* weapon, Object* owner, Object* target,
-                       bool npc_attack) {
+struct ShieldProbe {
+    ShieldSelection selection;
+    const Struct* type = nullptr;
+    const uint8_t* info = nullptr;
+    Object* hit_body = nullptr;
+};
+
+bool shield_flag(const ShieldProbe& shield, const char* name) {
+    const auto* prop = shield.type ? shield.type->find_prop(names().make(name)) : nullptr;
+    return prop && prop->pk == PropKind::Bool && bool_get(prop, shield.info + prop->offset);
+}
+
+bool dispatch_pawn_hit(World& world, Object* weapon, Object* owner, Object* target,
+                       bool npc_attack, const ShieldProbe* shield = nullptr) {
     Object* info = world.get_object(weapon, "MeleeAttackActorList");
     if (!info || info->outer != weapon) {
         Class* type = world.linker().find_class("AliceGame.AttackActorInfo");
@@ -527,15 +576,7 @@ bool dispatch_body_hit(World& world, Object* weapon, Object* owner, Object* targ
 
     int32_t damage = 0;
     if (!weapon_melee_damage(world, weapon, owner, target, npc_attack, &damage)) return false;
-    if (world.get_bool(target, "bInShield") ||
-        npc_can_shield(world, target)) {
-        world.note_once("MeleeAttackPawnCollisionCheck: shield shape selection is not implemented");
-        trace(world, weapon, ("unresolved shield shape at 0x82AF7180 target=" + target->path()).c_str());
-        return false;
-    }
-    // The body lane calls PreAttackHit(victim, 1, false, -1) before it
-    // registers the contact and applies damage.
-    weapon_pre_attack_hit(world, weapon, target, 1, false, -1);
+    weapon_pre_attack_hit(world, weapon, target, 1, shield != nullptr, shield ? shield->selection.row : -1);
     if (!row) {
         const auto i = list.array->num;
         array_resize(*list.array, i + 1, list.stride);
@@ -544,6 +585,51 @@ bool dispatch_body_hit(World& world, Object* weapon, Object* owner, Object* targ
     }
     write_field(list.type, row, "LeftTriggerCount", std::max(0, count - 1));
     write_field(list.type, row, "LeftRetriggerTime", world.get_float(weapon, "MeleeAttackRetriggerTime"));
+    if (shield) {
+        const int32_t index = shield->selection.row;
+        if (!world.event_parms(target, "ShieldDamage", [&](Function* fn, uint8_t* parms) {
+            write_field(fn, parms, "Damage", damage);
+            write_field(fn, parms, "InstigatedBy", controller);
+            write_field(fn, parms, "HitLocation", hit);
+            write_field(fn, parms, "Momentum", momentum);
+            write_field(fn, parms, "DamageType", damage_type);
+            write_field(fn, parms, "DamageCauser", weapon);
+            write_field(fn, parms, "ShieldIndex", index);
+        })) return false;
+        const bool alice_react = shield_flag(*shield, "PlayAliceReactAnimVorpalBlade");
+        if (alice_react && owner->is_a(world.linker().find_class("AliceGame.AlicePawn")))
+            world.event_parms(owner, "DoHitShieldReaction", [&](Function* fn, uint8_t* parms) {
+                write_field(fn, parms, "HitPawn", target);
+                write_field(fn, parms, "ShieldPawn", target);
+                write_field(fn, parms, "ShieldIndex", index);
+            });
+        auto* service = world.sphinx_service();
+        const Name reaction = field<Name>(shield->type, shield->info, "ReactByVorpalBladePackage");
+        const int32_t package = service ? service->shield_reaction_index(target, reaction) : -1;
+        if (package >= 0)
+            notify_shield_react(world, world.get_object(target, "Controller"), package,
+                                shield_flag(*shield, "CanBreakStrikBack"));
+        // The extra live collision rows are a separate virtual. The authored
+        // Madcap has none and the retail return is 2 on that lane.
+        if (vorpal_shield_fx(MeleeLane::Shield, 2,
+                            shield_flag(*shield, "ReactByVorpalBladeSkipPlayPhysMaterialEffect"), package)) {
+            world.event_parms(weapon, "PlayShieldPhysicsMaterialEffect", [&](Function* fn, uint8_t* parms) {
+                write_field(fn, parms, "TargetPawn", target);
+                auto* row_prop = fn->find_prop(names().make("ShieldResult"));
+                if (auto* type = prop_struct_type(row_prop))
+                    write_field(type, parms + row_prop->offset, "ShieldIndex", index);
+                auto* prop = fn->find_prop(names().make("CollisionResult"));
+                if (auto* type = prop_struct_type(prop)) {
+                    write_field(type, parms + prop->offset, "HitBodySetUp", shield->hit_body);
+                    write_field(type, parms + prop->offset, "EffectSocketIndex", int32_t(-1));
+                }
+            });
+        }
+        trace(world, weapon, ("ShieldDamage " + target->path() + " row=" + std::to_string(index) +
+              " shield_result=" + std::to_string(int(shield->selection.test)) +
+              " health=" + std::to_string(field<int32_t>(target->cls, target->props, "Health"))).c_str());
+        return true;
+    }
     world.set_byte(target, "CurrentDmgStrength", world.get_byte(weapon, "CurrentDamageStrength"));
     project_body_knockback(world, weapon, target, hit, victim);
     const int32_t before = field<int32_t>(target->cls, target->props, "Health");
@@ -586,12 +672,6 @@ void trace_melee_bounds(World& world, Object* weapon, Object* actor, const char*
     trace(world, weapon, result.c_str());
 }
 
-bool boxes_overlap(const MeleeBounds& a, const MeleeBounds& b) {
-    return a.valid && b.valid &&
-        a.min.x <= b.max.x && a.max.x >= b.min.x &&
-        a.min.y <= b.max.y && a.max.y >= b.min.y &&
-        a.min.z <= b.max.z && a.max.z >= b.min.z;
-}
 
 MeleeBounds component_bounds(Object* component) {
     if (!component || !component->props) return {};
@@ -603,6 +683,103 @@ MeleeBounds component_bounds(Object* component) {
     const auto extent = field<Vec3>(type, data, "BoxExtent");
     if (extent.x <= 0.f && extent.y <= 0.f && extent.z <= 0.f) return {};
     return {add(center, multiply(extent, -1.f)), add(center, extent), true};
+}
+
+struct ReflectedRow {
+    const Struct* type = nullptr;
+    const uint8_t* data = nullptr;
+};
+
+ReflectedRow array_row(Object* owner, const char* name, int32_t index) {
+    if (!owner || index < 0) return {};
+    const auto* prop = owner->cls->find_prop(names().make(name));
+    const auto* elem = prop_inner(prop);
+    const auto* type = prop_struct_type(elem);
+    const auto list = field<ScriptArray>(owner->cls, owner->props, name);
+    if (!type || !list.data || index >= list.num) return {};
+    return {type, static_cast<const uint8_t*>(list.data) + size_t(index) * prop_element_stride(elem)};
+}
+
+ShieldProbe vorpal_shield_probe(World& world, Object* weapon, Object* owner, Object* target, uint8_t mode,
+                                Vec3 victim_center, bool victim_valid, const std::vector<MeleeBounds>& attack) {
+    ShieldProbe result;
+    if (!victim_valid || !npc_can_shield(world, target)) return result;
+    const auto shields = field<ScriptArray>(target->cls, target->props, "ShieldComponentsArray");
+    for (int32_t i = 0; i < shields.num; ++i) {
+        if (!npc_is_shield_active(world, target, i)) continue;
+        const auto row = array_row(target, "ShieldComponentsArray", i);
+        const auto* info = row.type ? row.type->find_prop(names().make("ShieldInfo")) : nullptr;
+        ShieldProbe candidate;
+        candidate.type = prop_struct_type(info);
+        if (!candidate.type) continue;
+        candidate.info = row.data + info->offset;
+        if (shield_flag(candidate, "bNoBlockVorpalBlade")) continue;
+        auto* asset = field<Object*>(candidate.type, candidate.info, "ShieldPhysicsAsset");
+        const auto part = array_row(target, "NPCAttachmentComponentsArray",
+                                    field<int32_t>(row.type, row.data, "ComponentIndex", 0, -1));
+        auto* mesh = field<Object*>(part.type, part.data, "CurrentAttachmentMeshComponent");
+        auto* tree = animtree_runtime(world, mesh);
+        if (!asset || !tree) {
+            trace(world, weapon, ("shield row " + std::to_string(i) + " missing live mesh or asset").c_str());
+            continue;
+        }
+        const Vec3 attack_origin = world.get_vec(owner, "Location");
+        Vec3 facing = mode == 2 ? Vec3{} : victim_center;
+        Rot3 rotation = mode == 2 ? Rot3{} : world.get_rot(target, "Rotation");
+        if (mode != 2)
+            animtree_world_socket(world, mesh, target,
+                field<Name>(candidate.type, candidate.info, "ShieldOrientSocket"), &facing, &rotation);
+        const float direction[] = {attack_origin.x-facing.x, attack_origin.y-facing.y, attack_origin.z-facing.z};
+        const float squared = direction[0]*direction[0] + direction[1]*direction[1] + direction[2]*direction[2];
+        if (squared >= .0001f) {
+            int32_t angles[3];
+            vector_to_rot(direction, angles);
+            if (field<uint8_t>(candidate.type, candidate.info, "ShieldOrient") != 0 ||
+                !vorpal_front_angles({angles[0], angles[1], angles[2]}, rotation,
+                    field<Rot3>(candidate.type, candidate.info, "ShieldOrientRefAngle"),
+                    field<float>(candidate.type, candidate.info, "ShieldAreaAngle0"),
+                    field<float>(candidate.type, candidate.info, "ShieldAreaAngle1"), squared)) {
+                trace(world, weapon, ("shield row " + std::to_string(i) + " facing rejected facing=" +
+                    std::to_string(rotation.yaw) + "/" + std::to_string(rotation.pitch) + " attacker=" +
+                    std::to_string(angles[1]) + "/" + std::to_string(angles[0])).c_str());
+                continue;
+            }
+        }
+        const auto bodies = field<ScriptArray>(asset->cls, asset->props, "BodySetup");
+        bool usable = false;
+        bool overlap = false;
+        for (int32_t j = 0; bodies.data && j < bodies.num && !overlap; ++j) {
+            auto* body = static_cast<Object* const*>(bodies.data)[j];
+            if (!body) continue;
+            Vec3 bone;
+            Quat basis;
+            if (!tree->bone_transform(field<Name>(body->cls, body->props, "BoneName"), 1, &bone, &basis) ||
+                !animtree_component_to_world(world, mesh, target, &bone)) continue;
+            const auto rotate = [&](Vec3 point) {
+                point = quat_rotate(basis, point);
+                animtree_component_to_world(world, mesh, target, &point, true);
+                return point;
+            };
+            collect_body_bounds(body, bone, {1,1,1}, 1.f, false, rotate, [&](const MeleeBounds& box) {
+                usable = true;
+                for (const auto& blade : attack) if (melee_bounds_overlap(blade, box)) {
+                    candidate.hit_body = body;
+                    overlap = true;
+                    break;
+                }
+            });
+        }
+        if (!usable) {
+            trace(world, weapon, ("shield row " + std::to_string(i) + " has no posed shapes").c_str());
+            continue;
+        }
+        const auto test = overlap ? ShieldTest::Overlap : ShieldTest::Miss;
+        candidate.selection = result.selection;
+        const bool stop = candidate.selection.consider(test, i);
+        result = candidate;
+        if (stop) break;
+    }
+    return result;
 }
 
 MeleeBounds breakable_collision_bounds(World& world, Object* target, Object* component,
@@ -690,7 +867,7 @@ void inspect_breakable_contacts(World& world, Object* weapon, Object* pawn, floa
             }
             if (!weapon_box.valid) return;
         }
-        if (!boxes_overlap(weapon_box, target_box)) continue;
+        if (!melee_bounds_overlap(weapon_box, target_box)) continue;
         int32_t damage = 0;
         if (!weapon_melee_damage(world, weapon, pawn, nullptr, !alice_lane, &damage)) continue;
         const auto types = field<ScriptArray>(weapon->cls, weapon->props, "InstantHitDamageTypes");
@@ -757,31 +934,46 @@ void inspect_pawn_contacts(World& world, Object* weapon) {
         if (delta.x*delta.x + delta.y*delta.y + delta.z*delta.z <= radius*radius)
             candidates.push_back(target);
     }
+    const bool vorpal = !npc_attack && owner && world.get_byte(weapon, "WeaponTypeEnum") == 1 &&
+        weapon->is_a(world.linker().find_class("AliceGame.WeaponForAlice"));
     std::vector<MeleeBounds> attack;
+    bool prepared = false;
     for (Object* target : candidates) {
         if (!world.is_live(target)) continue;
         if (world.get_byte(weapon, "SelfCollisionMode") != 1) {
             world.note_once("MeleeAttackPawnCollisionCheck: attacking mode requires a shape handler");
             return;
         }
-        if (attack.empty()) {
+        if (!prepared) {
             Object* mesh_owner = npc_attack ? owner : weapon;
             Object* mesh = field<Object*>(mesh_owner->cls, mesh_owner->props, "Mesh");
             const int32_t selected = field<int32_t>(weapon->cls, weapon->props, "CurrentCollisionPhysicsAssetID");
             Object* asset = object_at(weapon, "SelfCollisionPhysicsAsset", selected);
             if (!asset) asset = world.get_object(mesh, "PhysicsAsset");
             if (!weapon_melee_bounds(world, mesh_owner, mesh, asset, attack, npc_attack ? nullptr : owner)) {
-                world.note_once("MeleeAttackPawnCollisionCheck: selected attacking asset has no supported live bone bounds");
-                return;
+                attack.clear();
+                if (!vorpal) {
+                    world.note_once("MeleeAttackPawnCollisionCheck: selected attacking asset has no supported live bone bounds");
+                    return;
+                }
+                auto bounds = component_bounds(field<Object*>(weapon->cls, weapon->props, "CollisionComponent"));
+                if (!bounds.valid) bounds = component_bounds(mesh);
+                if (bounds.valid) attack.push_back(bounds);
             }
+            prepared = true;
             trace_melee_bounds(world, weapon, owner, "attacker", attack);
         }
         const uint8_t mode = std::min(world.get_byte(weapon, "AttackCollisionMode"),
                                        world.get_byte(target, "PawnDamageCollisionModeFilter"));
         bool overlap = false;
+        MeleeBounds victim_bounds;
         if (mode == 0) {
             const MeleeCylinder cylinder = melee_cylinder(world, target);
             trace_melee_cylinder(world, weapon, target, cylinder);
+            const auto shape = actor_shape(world, target);
+            if (shape.valid())
+                victim_bounds = {add(shape.location, multiply(shape.half_extent, -1.f)),
+                                 add(shape.location, shape.half_extent), true};
             for (const auto& shape : attack)
                 if (cylinder_contact(cylinder, shape)) { overlap = true; break; }
         } else if (mode == 1) {
@@ -794,6 +986,12 @@ void inspect_pawn_contacts(World& world, Object* weapon) {
             if (asset && !weapon_melee_bounds(world, target, mesh, asset, victim)) {
                 world.note_once("MeleeAttackPawnCollisionCheck: selected victim asset has no supported live bone bounds");
                 continue;
+            }
+            for (const auto& shape : victim) {
+                if (shape.valid) {
+                    victim_bounds.include(shape.min);
+                    victim_bounds.include(shape.max);
+                }
             }
             const MeleeCylinder fallback = victim.empty() ? melee_cylinder(world, target) : MeleeCylinder{};
             if (victim.empty()) trace_melee_cylinder(world, weapon, target, fallback);
@@ -812,10 +1010,19 @@ void inspect_pawn_contacts(World& world, Object* weapon) {
             world.note_once("MeleeAttackPawnCollisionCheck: per-bone shapes are not implemented");
             continue;
         }
-        if (overlap) {
-            trace(world, weapon, ("shape overlap " + owner->path() + " -> " + target->path()).c_str());
-            if (!dispatch_body_hit(world, weapon, owner, target, npc_attack))
-                world.note_once("MeleeAttackPawnCollisionCheck: body damage dispatch failed");
+        const auto shield = vorpal ? vorpal_shield_probe(world, weapon, owner, target, mode,
+            multiply(add(victim_bounds.min, victim_bounds.max), .5f), victim_bounds.valid && !attack.empty() &&
+            field<Object*>(owner->cls, owner->props, "CollisionComponent"), attack) : ShieldProbe{};
+        const auto lane = vorpal_primary_lane(shield.selection.test, overlap ? ShieldTest::Overlap : ShieldTest::Miss);
+        if (lane != MeleeLane::Neither) {
+            if (!vorpal && (world.get_bool(target, "bInShield") || npc_can_shield(world, target))) {
+                trace(world, weapon, ("unresolved other-weapon shield contact at 0x82AF7180 target=" + target->path()).c_str());
+                continue;
+            }
+            if (overlap) trace(world, weapon, ("shape overlap " + owner->path() + " -> " + target->path()).c_str());
+            if (!dispatch_pawn_hit(world, weapon, owner, target, npc_attack,
+                                   lane == MeleeLane::Shield ? &shield : nullptr))
+                world.note_once("MeleeAttackPawnCollisionCheck: damage dispatch failed");
         }
     }
 }

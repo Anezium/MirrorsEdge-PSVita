@@ -11,6 +11,7 @@
 #include "particle_life.h"
 #include "natives_engine.h"
 #include "npc_notifies.h"
+#include "npc_projectile.h"
 #include "weapon_contact.h"
 #include "perf.h"
 #include "streaming.h"
@@ -285,6 +286,8 @@ bool World::event_parms(Object* o, const char* name,
         ok = false;
         std::string key = std::string(name) + ": " + e.message.substr(0, e.message.find(" in "));
         ++event_errors_[key];
+        if (kismet_ && kismet_->trace_enabled())
+            kismet_->trace_line("f" + std::to_string(frame()) + " script error " + e.message);
     }
     if (ok && read) read(fn, parms.data);
     for (Property* p : fn->own_props)
@@ -762,7 +765,7 @@ Object* World::game_engine() {
 }
 
 Object* World::spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const Rot3& rot,
-                     Object* tmpl, std::string* why) {
+                     Object* tmpl, std::string* why, Object* instigator) {
     auto refuse = [&](const char* m) -> Object* {
         if (why) *why = m;
         return nullptr;
@@ -787,6 +790,10 @@ Object* World::spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const
     }
     if (Class* component = lk_.find_class("Engine.ActorComponent"))
         instance_template_children(a, a->archetype, component);
+    if (a->is_a(lk_.find_class("AliceGame.AliceGameProjectile"))) {
+        for (const char* path : {"AliceGame.AttackActorInfo", "AliceGame.AliceGameProjectileTrace"})
+            if (auto* type = lk_.find_class(path)) instance_template_children(a, a->archetype, type);
+    }
     // Core.Object.Outer is a separate script property; Vm::new_object sets the
     // C++ outer used for paths only. The cooked script reads `Outer` (e.g.
     // PlayerInput.Outer.HandleWalking), so keep the two in step here.
@@ -800,6 +807,7 @@ Object* World::spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const
     if (get_name(a, "Tag").none()) set_name(a, "Tag", tag.none() ? cls->name : tag);
     if (!tag.none()) set_name(a, "Tag", tag);
     set_float(a, "CreationTime", float(time_));
+    if (instigator) set_object(a, "Instigator", instigator);
     set_object(a, "WorldInfo", world_info_);
     set_vec(a, "Location", loc);
     set_rot(a, "Rotation", rot);
@@ -1004,6 +1012,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
     perf::ExclusiveZone iteration(perf::kActorIteration);
     tick_list_ = actors_;
     if (fight_binding_revision_ != lk_.binding_revision()) {
+        npc_projectile_class_ = lk_.find_class("AliceGame.NpcProjectile");
         melee_weapon_class_ = lk_.find_class("AliceGame.AliceGameWeaponBase");
         kynapse_pawn_class_ = lk_.find_class("AliceGame.AliceGameKynapsePawn");
         fight_binding_revision_ = lk_.binding_revision();
@@ -1039,6 +1048,8 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
                 dispatch_event(a, target.fn, "Tick", fill_first_float, &dt);
             }
         }
+        if (npc_projectile_class_ && a->is_a(npc_projectile_class_) && is_live(a))
+            tick_npc_projectile(*this, a, dt);
         if (!is_live(a)) continue;
         if (camera_class_ && a->is_a(camera_class_))
             tick_camera_anims(*this, a, dt);
@@ -1380,7 +1391,7 @@ void n_Spawn(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.finish(f);
     std::string why;
     Object* a = (cls && cls->kind == ObjKind::Class)
-                    ? w.spawn(static_cast<Class*>(cls), owner, tag, loc, rot, tmpl, &why)
+                    ? w.spawn(static_cast<Class*>(cls), owner, tag, loc, rot, tmpl, &why, w.get_object(self, "Instigator"))
                     : nullptr;
     if (!a) vm.log().push_back("Spawn " + (cls ? cls->path() : std::string("None")) + " failed: " + why);
     if (r) put_object(r, a);

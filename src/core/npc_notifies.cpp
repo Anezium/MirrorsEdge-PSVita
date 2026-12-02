@@ -144,8 +144,15 @@ Object* exact_notify_weapon(World& world, Object* pawn, Object* notify) {
     return nullptr;
 }
 
-void npc_weapon_prepare_boundary(World& world, Object* owner, Object* notify) {
-    const std::string where = "unresolved NPC weapon preparation 0x82AAC288 in " +
+bool prepare_weapon(World& world, Object* pawn, Object* weapon) {
+    return world.event_parms(pawn, "SetNewWeapon", [&](Function* fn, uint8_t* parms) {
+        if (const auto* prop = fn->find_prop(names().make("NewWeapon")))
+            put_object(parms + prop->offset, weapon);
+    });
+}
+
+void radius_notify_boundary(World& world, Object* owner, Object* notify) {
+    const std::string where = "unresolved NPC initial radius query 0x82AFABE0 in " +
         notify->cls->path() + ".Notify at " +
         (notify->package ? notify->package->name() : std::string("<instance>")) + ":" +
         std::to_string(notify->export_index + 1);
@@ -409,6 +416,83 @@ bool npc_can_shield(World& world, Object* pawn) {
     return false;
 }
 
+void npc_destroy_attachment_component(World& world, Object* pawn, int32_t index) {
+    const auto attachment = row(world, pawn, "NPCAttachmentComponentsArray", index);
+    Object* mesh = attachment.object("CurrentAttachmentMeshComponent");
+    if (!mesh) return;
+    if (const auto binding = world.skeletal_attachment(mesh); binding.parent) {
+        world.event_parms(binding.parent, "DetachComponent", [&](Function* fn, uint8_t* parms) {
+            for (auto* p : fn->own_props)
+                if (p->prop_flags & CPF_Parm && (p->pk == PropKind::Object || p->pk == PropKind::Component)) {
+                    put_object(parms + p->offset, mesh);
+                    break;
+                }
+        }, {}, true);
+    } else {
+        set_component(world, mesh, "ParentAnimComponent", nullptr);
+        if (auto* map = array_of(world, mesh, "ParentBoneMap")) array_free(*map);
+    }
+    world.event_parms(pawn, "DetachComponent", [&](Function* fn, uint8_t* parms) {
+        for (auto* p : fn->own_props)
+            if (p->prop_flags & CPF_Parm && (p->pk == PropKind::Object || p->pk == PropKind::Component)) {
+                put_object(parms + p->offset, mesh);
+                break;
+            }
+    }, {}, true);
+    attachment.set_object("CurrentDropActor", nullptr);
+    attachment.set_object("CurrentAttachmentMeshComponent", nullptr);
+    const auto* shields = array_of(world, pawn, "ShieldComponentsArray");
+    for (int32_t i = 0; shields && i < shields->num; ++i) {
+        const auto shield = row(world, pawn, "ShieldComponentsArray", i);
+        if (shield.integer("ComponentIndex", -1) != index) continue;
+        shield.set_flag("bAvaliable", false);
+        shield.set_flag("bInShield", false);
+    }
+}
+
+bool npc_change_health_material(World& world, Object* pawn, Object* action) {
+    if (!action) return false;
+    const auto* slots = array_of(world, action, "MatID");
+    const auto* materials = array_of(world, action, "ChangeMaterial");
+    const auto* variants = array_of(world, action, "ChangeLockOnHighlightMaterial");
+    const auto* death = array_of(world, action, "ChangeDeathMaterial");
+    const auto* params = array_of(world, action, "TimeVaryParamName");
+    // The health lane has an ordinary material swap. Variant, time-varying
+    // and duplicated material lanes have separate handling.
+    if (world.get_bool(action, "UseDuplicate") || (variants && variants->num) ||
+        (death && death->num) || (params && params->num)) return false;
+    const auto attachment = row(world, pawn, "NPCAttachmentComponentsArray", int_field(world, action, "ComponentID", 0));
+    Object* mesh = attachment.object("CurrentAttachmentMeshComponent");
+    if (!mesh || !slots || !materials) return true;
+    for (int32_t i = 0; i < slots->num && i < materials->num; ++i) {
+        const int32_t slot = static_cast<const int32_t*>(slots->data)[i];
+        Object* material = static_cast<Object* const*>(materials->data)[i];
+        world.event_parms(mesh, "SetMaterial", [&](Function* fn, uint8_t* parms) {
+            if (const auto* p = fn->find_prop(names().make("ElementIndex"))) put_int(parms + p->offset, slot);
+            if (const auto* p = fn->find_prop(names().make("Material"))) put_object(parms + p->offset, material);
+        }, {}, true);
+    }
+    return true;
+}
+
+void npc_set_damage_animation(World& world, Object* pawn, uint8_t strength, int32_t index,
+                              Rot3 rotation, bool knockback, bool physical) {
+    if (!is_kynapse_pawn(world, pawn)) return;
+    const auto* rows = array_of(world, pawn, "TakeDamageAnimArray");
+    for (int32_t i = 0; rows && i < rows->num; ++i) {
+        const auto reaction = row(world, pawn, "TakeDamageAnimArray", i);
+        if (!reaction) continue;
+        const auto* match = reaction.field("DmgStrength");
+        if (!match || match->pk != PropKind::Byte || reaction.data[match->offset] != strength) continue;
+        if (const auto* p = reaction.field("AnimIndex"); p && p->pk == PropKind::Int)
+            put_int(reaction.data + p->offset, index);
+        if (const auto* p = reaction.field("DamageRotationRate"); p && p->size() == sizeof rotation)
+            std::memcpy(reaction.data + p->offset, &rotation, sizeof rotation);
+        reaction.set_flag("bKnockBack", knockback);
+        reaction.set_flag("bPhysicalAnim", physical);
+    }
+}
+
 int32_t npc_random_range_socket(int32_t first, int32_t last, uint32_t (*draw)()) {
     const int64_t count = int64_t(last) - first + 1;
     return count > 1 ? int32_t(first + int64_t(draw() % uint64_t(count))) : first;
@@ -448,9 +532,8 @@ bool npc_native_notify(World& world, Object* owner, Object* notify) {
             write_index(first);
             write_index(npc_random_range_socket(first, last, core_natives_random_draw));
         }
-        // The lab supplied the range notify through this call, but not the
-        // reflected preparation event identity. Do not call StartFire first.
-        npc_weapon_prepare_boundary(world, owner, notify);
+        if (prepare_weapon(world, owner, weapon))
+            world.event(weapon, "NofityNPCRangeFireLauch");
         return true;
     }
     if (cls == "AliceGame.AliceAnimNotify_TriggerRadiusDamage") {
@@ -458,7 +541,39 @@ bool npc_native_notify(World& world, Object* owner, Object* notify) {
             !get_component(world, owner, "Mesh")) return true;
         Object* weapon = exact_notify_weapon(world, owner, notify);
         if (!weapon || !weapon->is_a(world.linker().find_class("AliceGame.AliceGameWeaponBase"))) return true;
-        npc_weapon_prepare_boundary(world, owner, notify);
+        if (!prepare_weapon(world, owner, weapon)) return true;
+        auto set_int = [&](const char* name, int32_t value) {
+            if (const auto* p = world.prop_of(weapon, name); p && p->pk == PropKind::Int)
+                put_int(weapon->props + p->offset, value);
+        };
+        const bool activate = world.get_bool(notify, "ActivateOnWeaponHit");
+        const float damage = world.get_float(notify, "RadiusDamageValue");
+        world.set_bool(owner, "ActivateRumbleOnWeaponHit", activate);
+        world.set_bool(weapon, "bRadiusAttackCollisionTestActive", true);
+        world.set_name(weapon, "RadiusAttackSocket", world.get_name(notify, "SocketName"));
+        world.set_float(weapon, "RadiusDamageLength", world.get_float(notify, "RadiusDamageLength"));
+        world.set_float(weapon, "RadiusDamageLeftTime", world.get_float(notify, "RadiusDamageTime"));
+        world.set_float(weapon, "RadiusDamageValue", damage);
+        set_int("CurrentKnockBackParamID", int_field(world, notify, "KnockBackParamConfigID", -1));
+        world.set_byte(weapon, "CurrentDamageStrength", world.get_byte(notify, "DmgStrength"));
+        world.set_object(weapon, "WeaponFireWaveForm", world.get_object(notify, "FFWaveform"));
+        world.set_float(weapon, "RadiusDamageRetriggerTime", world.get_float(notify, "RetriggerTime"));
+        set_int("RadiusDamageMaxTriggerCount", int_field(world, notify, "MaxTriggerCount", 1));
+        world.event(weapon, "TriggerRadiusDamageLight");
+        for (const char* flag : {"bTraceShieldAngleCheckFromSocket", "bUseRadiusZDiffCheck",
+                                 "bTraceAttackLocationOnGround"})
+            world.set_bool(weapon, flag, world.get_bool(notify, flag));
+        for (const char* scalar : {"RadiusZDiffCheckHeight", "TraceGroundZDiff"})
+            world.set_float(weapon, scalar, world.get_float(notify, scalar));
+        if (weapon->is_a(world.linker().find_class("AliceGame.WeaponForNPC"))) {
+            world.set_byte(weapon, "CurrentFireMode", 1);
+            if (auto* modes = array_of(world, weapon, "InstantHitDamage"); modes && modes->data && modes->num > 1)
+                static_cast<float*>(modes->data)[1] = damage;
+            world.set_bool(weapon, "CanRadiusHitOtherNPC", world.get_bool(notify, "bNPCWeaponCanAttackOtherNPC"));
+            set_int("RadiusDamageForNPCs", int_field(world, notify, "RadiusDamageForNPCs", -1));
+            world.event_parms(world.get_object(weapon, "RadiusAttackActorList"), "Reset", {}, {}, true);
+            radius_notify_boundary(world, owner, notify);
+        }
         return true;
     }
     if (cls == "AliceGame.AliceAnimNotify_ToggleShield") {

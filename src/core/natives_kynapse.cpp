@@ -152,11 +152,7 @@ void n_NotifyShieldReact(Vm& vm, Frame& f, Object* self, uint8_t*) {
     const int32_t index = vm.get_int(f);
     const bool may_break = vm.get_bool(f);
     vm.finish(f);
-    World& world = *world_of(vm, f);
-    Object* pawn = world.get_object(self, "Pawn");
-    if (auto* service = world.sphinx_service();
-        service && kynapse_controller_brain(world, self) && npc_can_shield(world, pawn))
-        service->queue_shield_react(pawn, index, may_break);
+    notify_shield_react(*world_of(vm, f), self, index, may_break);
 }
 
 void n_KynapsePawnDied(Vm& vm, Frame& f, Object* self, uint8_t*) {
@@ -462,6 +458,13 @@ bool kynapse_damage_notification_allowed(World& world, Object* pawn, int32_t bra
         if (!interruptible) return false;
     }
     return !world.get_bool(world.world_info(), "bNPCBlindOn");
+}
+
+void notify_shield_react(World& world, Object* controller, int32_t index, bool may_break) {
+    Object* pawn = world.get_object(controller, "Pawn");
+    if (auto* service = world.sphinx_service();
+        service && kynapse_controller_brain(world, controller) && npc_can_shield(world, pawn))
+        service->queue_shield_react(pawn, index, may_break);
 }
 
 void set_pre_attack_hit_observer(PreAttackHitObserver observer) { pre_attack_hit_observer() = std::move(observer); }

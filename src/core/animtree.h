@@ -287,6 +287,12 @@ AnimTreeRuntime* animtree_runtime_for_object(World& world, Object* object);
 // Does not create, initialize or tick a runtime.
 bool animtree_visual_socket(World& world, const Object* component, Name socket, Vec3* location,
                             Rot3* rotation);
+// Live socket pose including component scale, its attachment (if any), and the actor.
+bool animtree_world_socket(World& world, Object* component, Object* owner, Name socket,
+                           Vec3* location, Rot3* rotation);
+// Transform a component-space point or direction through that same live hierarchy.
+bool animtree_component_to_world(World& world, Object* component, Object* owner,
+                                 Vec3* value, bool direction = false);
 // Drops a component's tree instance (SetAnimTreeTemplate/SetSkeletalMesh).
 void animtree_reset_component(World& world, Object* component);
 const std::vector<Object*>& animtree_nodes(AnimTreeRuntime& tree);

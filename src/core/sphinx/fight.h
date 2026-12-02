@@ -307,5 +307,5 @@ int32_t admit_attack(int32_t slot, bool blocked, bool in_range);
 std::optional<SubconditionResult> check_subconditions(std::vector<Subcondition>& rows,
     const std::vector<SubconditionEvent>& events, bool group_enabled, uint32_t draw);
 int32_t health_threshold(Config package, int32_t max_health);
-Id health_package(const Image& image, Id pawn, int32_t health);
+Id health_package(const Image& image, Id pawn, int32_t health, std::optional<int32_t> live_max = {});
 }  // namespace amr::sphinx

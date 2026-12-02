@@ -91,6 +91,21 @@ bool Brain::interrupt(Id package, bool resume) {
     return true;
 }
 
+bool Brain::save_health_continuation(bool resume) {
+    if (!resume) saved_.clear();
+    else if (saved_.size() == context_limit) return false;
+    else if (status_ == Status::Transfer) saved_.push_back({transfer_.package, -1});
+    else saved_.push_back({location_.package, location_.cursor - 1});
+    return true;
+}
+
+bool Brain::refresh_health_package(Id package) {
+    const auto image = image_.lock();
+    if (!image || !owns(*image, package) || status_ == Status::Retired) return false;
+    location_.package = package;
+    return true;
+}
+
 std::optional<int64_t> Brain::saved_cursor() const {
     return saved_.empty() ? std::nullopt : std::optional<int64_t>{saved_.back().cursor};
 }
@@ -415,11 +430,14 @@ Status Brain::step(float dt, const Inputs& inputs, Ports& ports) {
                 return status_;
             case Opcode::ChangeFightConditionIndex: {
                 const int32_t next = (action.flags & RestorePrevious) ? previous_variant_ : action.argument;
-                if (next != variant_) {
-                    previous_variant_ = variant_;
-                    variant_ = next;
+                const bool valid = variant_count_ < 0 || (next >= 0 && next < variant_count_);
+                if (valid) {
+                    if (next != variant_ || variant_count_ >= 0) {
+                        previous_variant_ = variant_;
+                        variant_ = next;
+                    }
+                    ports.queries.variant_changed(owner_, variant_, previous_variant_, action.flags & CleanOld);
                 }
-                ports.queries.variant_changed(owner_, variant_, previous_variant_, action.flags & CleanOld);
                 if (action.flags & BreakPackage) {
                     cursor = slots.count;
                     trigger_count_.reset();

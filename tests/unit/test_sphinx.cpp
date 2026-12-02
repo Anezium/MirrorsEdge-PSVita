@@ -844,3 +844,66 @@ TEST(sphinx_tv0030_shield_message_carries_permission_without_filtering_submissio
     });
     CHECK_EQ(count, 2);
 }
+
+TEST(sphinx_tv0030_madcap_and_eyepot_health_bands) {
+    Image::Tables t;
+    constexpr char keys[] = "\0AbsoulteHealthValue\0HealthPercent\0HealthMax";
+    t.text.assign(keys, keys + sizeof keys);
+    t.fields = {{1, {46}}, {1, {26}}, {1, {21}}, {21, {60}}, {35, {50}}, {35, {30}}};
+    t.records = {{invalid_id,0,invalid_id,{0,1}}, {invalid_id,0,invalid_id,{1,1}},
+                 {invalid_id,0,invalid_id,{2,1}}, {invalid_id,0,invalid_id,{3,1}},
+                 {invalid_id,0,invalid_id,{4,1}}, {invalid_id,0,invalid_id,{5,1}}};
+    t.packages = {{0,0,{}}, {1,0,{}}, {2,0,{}}, {3,0,{}}};
+    t.package_lists = {0,1,2,3};
+    t.pawns = {{4,0,{}, {0,3}}, {5,0,{}, {3,1}}};
+    const Image image(std::move(t));
+    CHECK_EQ(health_threshold({image, {3,1}}, 30), 17);
+    CHECK_EQ(health_package(image, 1, 21, 40), 3u);
+    CHECK(health_package(image, 1, 23, 40) == invalid_id);
+    struct Case { Id family; int hp, damage; bool fight, running, resume; Id before, after; bool change, save; };
+    const Case vectors[] = {
+        {0, 46, 4, true, true, false, invalid_id, invalid_id, false, false}, // eye-before-first-band
+        {0, 45, 5, true, true, false, invalid_id, 0, true, false}, // eye-enters-first-band
+        {0, 26, 19, true, true, false, 0, 0, false, false}, // eye-26-remains-in-first-band
+        {0, 25, 1, true, true, false, 0, 1, true, false}, // eye-25-enters-middle-band
+        {0, 21, 4, true, true, false, 1, 1, false, false}, // eye-21-remains-in-middle-band
+        {0, 20, 1, true, true, false, 1, 2, true, false}, // eye-20-enters-last-band
+        {0, 20, 30, true, true, false, invalid_id, 2, true, false}, // eye-non-pepper-single-hit-skips-two-bands
+        {0, 0, 20, true, true, false, 2, invalid_id, false, false}, // eye-lethal-hp-does-not-run-health-event
+        {0, 20, 8, true, true, false, 0, 2, true, false}, // eye-health-no-reentry
+        {0, 20, 10, true, true, false, 0, 2, true, false}, // eye-health-uses-live-hp-at-dequeue
+        {0, 25, 1, true, true, false, 0, 1, true, false}, // eye-can-interrupt-strikeback-outer-fight
+        {0, 45, 5, false, false, false, invalid_id, 0, false, false}, // eye-outer-not-in-fight
+        {0, 25, 1, true, true, true, 0, 1, true, true}, // eye-synthetic-opt-in-preserve-running-context
+        {0, 25, 1, true, false, true, 0, 1, true, false}, // eye-synthetic-opt-in-no-running-context
+        {1, 17, 1, true, true, false, invalid_id, invalid_id, false, false}, // madcap-percent-18-to-17-misses
+        {1, 16, 1, true, true, false, invalid_id, 3, true, false}, // madcap-percent-17-to-16-enters
+        {1, 15, 1, true, true, false, 3, 3, false, false}, // madcap-percent-16-to-15-no-reenter
+        {1, -1, 31, true, true, false, invalid_id, invalid_id, false, false}, // madcap-lethal-does-not-run-health-event
+        {1, 30, 10, true, true, false, invalid_id, invalid_id, false, false}, // madcap-no-health-change-with-damage-message
+    };
+    for (const auto& test : vectors) {
+        const auto reaction = health_event_switch(test.hp, test.damage, test.running,
+            [&](int32_t hp) { return health_package(image, test.family, hp); },
+            [&](Id) { return test.resume; });
+        CHECK_EQ(reaction.before, test.before);
+        CHECK_EQ(reaction.after, test.after);
+        CHECK((test.fight && reaction.change) == test.change);
+        CHECK((test.fight && reaction.save) == test.save);
+    }
+}
+
+TEST(sphinx_tv0030_health_package_refresh_preserves_cursor) {
+    const auto image = transfer_tape(0);
+    auto brain = Brain::create(image, 0, owner);
+    Probe probe;
+    Ports ports{probe};
+    CHECK(brain->start(0));
+    CHECK(brain->step(0, {}, ports) == Status::Transfer);
+    CHECK_EQ(brain->location().cursor, 2);
+    CHECK(brain->save_health_continuation(false));
+    CHECK_EQ(brain->saved_contexts(), size_t(0));
+    CHECK(brain->refresh_health_package(1));
+    CHECK_EQ(brain->location().package, 1u);
+    CHECK_EQ(brain->location().cursor, 2);
+}

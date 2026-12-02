@@ -21,7 +21,9 @@
 #include "core/kismet.h"
 #include "core/natives_engine.h"
 #include "core/natives_kynapse.h"
+#include "core/sphinx/fight.h"
 #include "core/npc_notifies.h"
+#include "core/npc_projectile.h"
 #include "core/package.h"
 #include "core/props.h"
 #include "core/vm.h"
@@ -4390,4 +4392,230 @@ TEST(w1_tv0030_npc_radius_and_range_notifies_skip_without_inventory) {
     CHECK(npc_native_notify(w, pawn, radius));
     CHECK_EQ(w.event_errors().size(), errors);
     CHECK_EQ(w.notes().size(), notes);
+}
+
+// Hand-transcribed retail vectors (TV-0046). These invoke the same decisions
+// as the live collision and projectile lanes, without requiring the packages.
+TEST(w1_tv0046_vorpal_shield_lane) {
+    struct Case { std::vector<int> rows; int body; MeleeLane lane; int row; };
+    const Case vectors[] = {
+        {{0}, 0, MeleeLane::Shield, 0}, // f111-shield-overlap-body-overlap
+        {{0}, 1, MeleeLane::Shield, 0}, // f111-shield-overlap-body-miss
+        {{0}, 2, MeleeLane::Shield, 0}, // f111-shield-overlap-body-unavailable
+        {{1}, 0, MeleeLane::Shield, 0}, // f111-shield-tested-miss-body-overlap
+        {{1}, 1, MeleeLane::Neither, -1}, // f111-both-miss
+        {{2}, 0, MeleeLane::Body, -1}, // f111-unavailable-shield-body-overlap
+        {{2}, 2, MeleeLane::Neither, -1}, // f111-both-unavailable
+        {{1, 0, 0}, 0, MeleeLane::Shield, 1}, // f111-first-overlap-wins
+        {{1, 1, 2}, 0, MeleeLane::Shield, 1}, // f111-last-usable-miss-wins
+        {{2, 2}, 0, MeleeLane::Body, -1}, // f111-no-admitted-shield
+    };
+    for (const auto& test : vectors) {
+        ShieldSelection selected;
+        for (size_t i = 0; i < test.rows.size(); ++i)
+            if (selected.consider(ShieldTest(test.rows[i]), int32_t(i))) break;
+        const auto lane = vorpal_primary_lane(selected.test, ShieldTest(test.body));
+        CHECK(lane == test.lane);
+        CHECK_EQ(lane == MeleeLane::Shield ? selected.row : -1, test.row);
+    }
+}
+
+TEST(w1_tv0046_strict_shield_facing_and_effect_admission) {
+    CHECK(vorpal_front_angles({32768, 32768, 0}, {}, {}, 45.f, 90.f, 9.9e-05f) == true); // near-coincident-bypasses-angle
+    CHECK(vorpal_front_angles({0, 32768, 0}, {}, {}, 45.f, 90.f, 0.000101f) == false); // outside-near-coincident-opposite
+    CHECK(vorpal_front_angles({0, 8191, 0}, {}, {}, 45.f, 90.f, 10000.f) == true); // bLocked-yaw-inner
+    CHECK(vorpal_front_angles({0, 8192, 0}, {}, {}, 45.f, 90.f, 10000.f) == false); // bLocked-yaw-outer
+    CHECK(vorpal_front_angles({16381, 0, 0}, {}, {}, 45.f, 90.f, 10000.f) == true); // bLocked-pitch-inner
+    CHECK(vorpal_front_angles({16382, 0, 0}, {}, {}, 45.f, 90.f, 10000.f) == false); // bLocked-pitch-outer
+    CHECK(vorpal_front_angles({0, 32768, 0}, {}, {}, 180.f, 180.f, 10000.f) == false); // fallback-directly-behind
+    CHECK(vorpal_shield_fx(MeleeLane::Shield, 2, false, 12) == true); // shield-fx-material-dispatch
+    CHECK(vorpal_shield_fx(MeleeLane::Shield, 2, true, 12) == false); // shield-fx-suppression
+    CHECK(vorpal_shield_fx(MeleeLane::Shield, 2, true, -1) == true); // skip-bit-without-package
+    CHECK(vorpal_shield_fx(MeleeLane::Shield, 0, false, -1) == false); // skip-if-aux-returned-zero
+    CHECK(vorpal_shield_fx(MeleeLane::Body, 2, false, -1) == false); // body-does-not-play-shield-fx
+}
+
+TEST(w1_tv0046_eyepot_trace_and_direct_contact) {
+    const auto flat = npc_projectile_trace_init({}, {1400.f, 0.f, 0.f}, {1400.f, 300.f, 0.f}, 1400.f, 4000.f, true);
+    CHECK_EQ(flat.destination.x, 1400.f);
+    CHECK_EQ(flat.destination.y, 0.f);
+    CHECK_EQ(flat.velocity.x, 1400.f);
+    CHECK_EQ(flat.acceleration.x, 0.f);
+    CHECK_EQ(flat.flight_time, 1.f);
+    CHECK_EQ(flat.life_span, 3.f);
+    const auto tall = npc_projectile_trace_init({}, {1400.f, 0.f, 0.f}, {1050.f, 300.f, 1400.f}, 1400.f, 4000.f, true);
+    CHECK_EQ(tall.destination.x, 1050.f);
+    CHECK_EQ(tall.destination.y, 0.f);
+    CHECK_EQ(tall.destination.z, 1400.f);
+    CHECK(std::abs(tall.velocity.x - 2333.3333f) < .002f);
+    CHECK(std::abs(tall.acceleration.x - -2389.3333f) < .002f);
+    CHECK(std::abs(tall.acceleration.z - 1792.f) < .002f);
+    CHECK_EQ(tall.flight_time, 1.25f);
+    CHECK_EQ(tall.life_span, 3.25f);
+    CHECK(std::abs(npc_projectile_flight_time(.01f, .02f) - -.01f) < .00001f);
+    CHECK(npc_projectile_direct_overlap({}, {20,0,0}, {{12,-2,-1},{18,2,1},true}));
+    CHECK(!npc_projectile_direct_overlap({}, {20,0,0}, {{12,1,-1},{18,3,1},true}));
+    CHECK_EQ(npc_projectile_direct_damage(8.f, 0, false), 8);
+    CHECK_EQ(npc_projectile_direct_damage(8.f, 0, true), 0);
+    CHECK(npc_projectile_class_admitted(false, true, true, false));
+    CHECK(npc_projectile_class_admitted(false, false, false, true));
+    CHECK(!npc_projectile_class_admitted(true, true, true, false));
+    CHECK(!npc_projectile_class_admitted(false, false, true, false));
+}
+
+TEST(w1_tv0046_shield_box_edge_and_gap) {
+    const MeleeBounds blade{{0,0,0},{4,2,2},true};
+    CHECK(melee_bounds_overlap(blade, {{4,1,-1},{6,3,1},true}));
+    CHECK(!melee_bounds_overlap(blade, {{4.01f,1,-1},{6,3,1},true}));
+}
+
+TEST(w1_tv0046_eyepot_component_pose) {
+    auto* f = ready();
+    if (!f) return;
+    auto* pawn = f->make("AliceGame.AliceGameEyePotPawn", nullptr, "TV0046SocketPawn");
+    auto* mesh = f->make("Engine.SkeletalMeshComponent", pawn, "TV0046SocketMesh");
+    CHECK(pawn && mesh);
+    if (!pawn || !mesh) return;
+    auto& w = *f->world;
+    w.set_vec(pawn, "Location", {100,200,300});
+    w.set_rot(pawn, "Rotation", {0,16384,0});
+    w.set_float(pawn, "DrawScale", 1.f);
+    w.set_vec(pawn, "DrawScale3D", {1,1,1});
+    w.set_float(mesh, "Scale", 1.15f);
+    w.set_vec(mesh, "Scale3D", {1,1,1});
+    Vec3 point{15.71178055f,0,0};
+    Vec3 forward{1,0,0};
+    CHECK(animtree_component_to_world(w, mesh, pawn, &point));
+    CHECK(animtree_component_to_world(w, mesh, pawn, &forward, true));
+    CHECK(std::abs(point.x - 100.f) < .0001f && std::abs(point.y - 218.0685476f) < .0001f &&
+          std::abs(point.z - 300.f) < .0001f);
+    CHECK(std::abs(forward.x) < .0001f && std::abs(forward.y / 1.15f - 1.f) < .0001f &&
+          std::abs(forward.z) < .0001f);
+}
+
+TEST(w1_tv0046_exact_inventory_class_and_start_fire_veto) {
+    auto* f = ready();
+    if (!f) return;
+    auto& w = *f->world;
+    auto* pawn = f->make("AliceGame.AliceGameEyePotPawn", nullptr, "TV0046NotifyPawn");
+    auto* inv = f->make("Engine.InventoryManager", pawn, "TV0046Inventory");
+    auto* range = f->make("AliceGame.AliceAnimNotify_NPCRangeFireLauch", nullptr, "TV0046RangeNotify");
+    auto* exact = f->make("AliceGame.NPCWeapon_EyePot_Range", pawn, "TV0046RangeWeapon");
+    auto* wrong = f->make("AliceGame.NPCWeapon_General_Melee_Sharp1", pawn, "TV0046WrongWeapon");
+    CHECK(pawn && inv && range && exact && wrong);
+    if (!pawn || !inv || !range || !exact || !wrong) return;
+    put(range, "WeaponClass", exact->cls);
+    put(range, "RangeAttackSocketIndex", int32_t(0));
+    put(exact, "CurrentRangeAttackSocketIndex", int32_t(2));
+    put(wrong, "CurrentRangeAttackSocketIndex", int32_t(3));
+    put(pawn, "InvManager", inv);
+    put(inv, "InventoryChain", wrong);
+    CHECK(npc_native_notify(w, pawn, range));
+    CHECK_EQ(get<int32_t>(wrong, "CurrentRangeAttackSocketIndex"), 3);
+    CHECK_EQ(get<int32_t>(exact, "CurrentRangeAttackSocketIndex"), 2);
+    put(inv, "InventoryChain", exact);
+    put(inv, "Instigator", pawn);
+    put(exact, "Instigator", pawn);
+    put(pawn, "Weapon", exact);
+    w.set_bool(pawn, "bNoWeaponFiring", true);
+    const auto actor_count = w.actors().size();
+    const auto error_count = w.event_errors().size();
+    CHECK(npc_native_notify(w, pawn, range));
+    CHECK_EQ(get<int32_t>(exact, "CurrentRangeAttackSocketIndex"), 0);
+    CHECK(w.get_object(pawn, "Weapon") == exact);
+    CHECK_EQ(w.actors().size(), actor_count);
+    CHECK_EQ(w.event_errors().size(), error_count);
+}
+
+TEST(w1_tv0046_eyepot_socket_index_draw_count) {
+    static unsigned draws;
+    draws = 0;
+    const auto rng = +[]() -> uint32_t { ++draws; return 7; };
+    CHECK_EQ(npc_random_range_socket(2, 2, rng), 2);
+    CHECK_EQ(draws, 0u);
+    CHECK_EQ(npc_random_range_socket(2, 4, rng), 3);
+    CHECK_EQ(draws, 1u);
+}
+
+TEST(w1_tv0030_opcode31_updates_all_matching_live_rows) {
+    auto* f = ready();
+    if (!f) return;
+    auto* pawn = f->make("AliceGame.AliceGameMadcapPawn", nullptr, "TV0030DamageRows");
+    CHECK(pawn);
+    if (!pawn) return;
+    auto* prop = member(pawn->cls, "TakeDamageAnimArray");
+    const auto* inner = prop_inner(prop);
+    auto* type = prop_struct_type(inner);
+    CHECK(type);
+    if (!type) return;
+    auto* array = reinterpret_cast<ScriptArray*>(pawn->props + prop->offset);
+    array_resize(*array, 3, prop_element_stride(inner));
+    const auto* strength = member(type, "DmgStrength");
+    const auto* anim = member(type, "AnimIndex");
+    const auto* rotation = member(type, "DamageRotationRate");
+    const auto* knockback = member(type, "bKnockBack");
+    const auto* physical = member(type, "bPhysicalAnim");
+    CHECK(strength && anim && rotation && knockback && physical);
+    if (!(strength && anim && rotation && knockback && physical)) return;
+    auto get_row = [&](int i) { return static_cast<uint8_t*>(array->data) + size_t(i)*prop_element_stride(inner); };
+    for (int i = 0; i < 3; ++i) {
+        auto* bytes = get_row(i);
+        bytes[strength->offset] = i < 2 ? 2 : 1;
+        put_int(bytes + anim->offset, i == 0 ? 5 : i == 1 ? 8 : 9);
+        bool_set(knockback, bytes + knockback->offset, i > 0);
+        bool_set(physical, bytes + physical->offset, false);
+    }
+    npc_set_damage_animation(*f->world, pawn, 2, 12, {10,20,30}, true, true);
+    for (int i = 0; i < 2; ++i) {
+        const auto* bytes = get_row(i);
+        int32_t index;
+        Rot3 rate;
+        std::memcpy(&index, bytes + anim->offset, sizeof index);
+        std::memcpy(&rate, bytes + rotation->offset, sizeof rate);
+        CHECK_EQ(index, 12);
+        CHECK(rate.pitch == 10 && rate.yaw == 20 && rate.roll == 30);
+        CHECK(bool_get(knockback, bytes + knockback->offset));
+        CHECK(bool_get(physical, bytes + physical->offset));
+    }
+    int32_t still_light;
+    std::memcpy(&still_light, get_row(2) + anim->offset, sizeof still_light);
+    CHECK_EQ(still_light, 9);
+    npc_set_damage_animation(*f->world, pawn, 1, -1, {10,20,30}, false, true);
+    std::memcpy(&still_light, get_row(2) + anim->offset, sizeof still_light);
+    CHECK_EQ(still_light, -1);
+    CHECK(!bool_get(knockback, get_row(2) + knockback->offset));
+    CHECK(bool_get(physical, get_row(2) + physical->offset));
+    std::array<std::vector<uint8_t>, 3> saved;
+    for (int i = 0; i < 3; ++i) saved[i].assign(get_row(i), get_row(i) + prop_element_stride(inner));
+    npc_set_damage_animation(*f->world, pawn, 255, 44, {10,20,30}, true, false);
+    CHECK_EQ(array->num, 3);
+    for (int i = 0; i < 3; ++i) CHECK(std::memcmp(saved[i].data(), get_row(i), saved[i].size()) == 0);
+}
+
+TEST(w1_tv0030_damage_producer_interruption_and_pending_limit) {
+    auto* f = ready();
+    if (!f) return;
+    auto* pawn = f->make("AliceGame.AliceGameEyePotPawn", nullptr, "TV0030ProducerPawn");
+    auto* event = f->make("Engine.SeqEvent_AITakeDamage", nullptr, "TV0030ProducerEvent");
+    CHECK(pawn && event);
+    if (!pawn || !event) return;
+    auto& w = *f->world;
+    const bool saved = w.get_bool(w.world_info(), "bNPCBlindOn");
+    w.set_bool(w.world_info(), "bNPCBlindOn", false);
+    CHECK(!kynapse_damage_notification_allowed(w, pawn, 3));
+    CHECK(kynapse_damage_notification_allowed(w, pawn, 2));
+    auto* property = member(pawn->cls, "GeneratedEvents");
+    CHECK(property);
+    if (property) {
+        auto* events = reinterpret_cast<ScriptArray*>(pawn->props + property->offset);
+        array_resize(*events, 1, sizeof(Object*));
+        static_cast<Object**>(events->data)[0] = event;
+        CHECK(kynapse_damage_notification_allowed(w, pawn, 3));
+    }
+    w.set_bool(w.world_info(), "bNPCBlindOn", true);
+    CHECK(!kynapse_damage_notification_allowed(w, pawn, 2));
+    w.set_bool(w.world_info(), "bNPCBlindOn", saved);
+    sphinx::MessageLane lane;
+    for (int i = 0; i < 20; ++i) CHECK(lane.post_damage(1, {}, 0));
+    CHECK(!lane.post_damage(1, {}, 0));
 }

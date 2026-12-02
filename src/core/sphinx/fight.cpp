@@ -315,14 +315,14 @@ int32_t health_threshold(Config package, int32_t max_health) {
     return absolute > 0 ? absolute : int32_t(float(package.integer("HealthPercent")) * 0.01f * float(max_health));
 }
 
-Id health_package(const Image& image, Id pawn, int32_t health) {
+Id health_package(const Image& image, Id pawn, int32_t health, std::optional<int32_t> live_max) {
     if (health <= 0) return invalid_id;
     const auto& t = image.data();
     const auto& def = t.pawns[pawn];
     const Config archetype{image, t.records[def.record].fields};
     auto threshold = [&](Id id) {
         if (id >= t.packages.size()) return 0;
-        return health_threshold({image, t.records[t.packages[id].record].fields}, archetype.integer("HealthMax"));
+        return health_threshold({image, t.records[t.packages[id].record].fields}, live_max.value_or(archetype.integer("HealthMax")));
     };
     const Range list = def.health_packages;
     for (Id i = list.first; i < list.first + list.count; ++i) {
