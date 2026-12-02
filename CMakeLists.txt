@@ -84,6 +84,10 @@ foreach(input IN LISTS AMR_CACHE_INPUTS)
   string(APPEND AMR_CACHE_REVISION_INPUT "${digest}")
 endforeach()
 string(SHA256 AMR_COLLISION_REVISION "${AMR_CACHE_REVISION_INPUT}")
+set(AMR_NRM_COOKER "${CMAKE_CURRENT_SOURCE_DIR}/src/host/amr_native_retention_cook.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${AMR_NRM_COOKER}")
+file(SHA256 "${AMR_NRM_COOKER}" AMR_NRM_COOKER_HASH)
+string(SHA256 AMR_NATIVE_RETENTION_REVISION "${AMR_COLLISION_REVISION}${AMR_NRM_COOKER_HASH}")
 # EE's optional att22 A/B consumes the owner's exact immutable baseline pack.
 # Enable only after the retained host recook proves identical cache payloads.
 option(AMR_ATT22_CACHE_AB "Accept the audited att22 cache revision for the EE A/B" OFF)

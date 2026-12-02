@@ -72,20 +72,6 @@ std::string format(const char* fmt, ...) {
     return std::string(buf.data(), size_t(n));
 }
 
-// The pack-id stamp: 64 lowercase hex digits and a newline. Empty when the file
-// is absent or malformed, which means no cooked cache can be identified (the
-// loader and the collision builder then take their fallback paths).
-std::string read_pack_stamp(const std::string& path) {
-    std::FILE* f = std::fopen(path.c_str(), "rb");
-    if (!f) return std::string();
-    char buf[66];
-    const size_t got = std::fread(buf, 1, sizeof buf, f);
-    std::fclose(f);
-    if (got != 65 || buf[64] != '\n') return std::string();
-    const std::string id(buf, 64);
-    if (id.find_first_not_of("0123456789abcdef") != std::string::npos) return std::string();
-    return id;
-}
 
 std::string trim(const std::string& s) {
     size_t b = 0, e = s.size();
@@ -496,7 +482,8 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     const size_t data_slash = opt.package_dir.find_last_of("/:");
     const std::string data_root =
         data_slash == std::string::npos ? std::string(".") : opt.package_dir.substr(0, data_slash);
-    package_body_pack_id(read_pack_stamp(data_root + "/pack-id"));
+    const auto pack_id = read_pack_stamp(data_root + "/pack-id");
+    package_body_pack_id(pack_id);
     bundle_diagnostics(); // Discard diagnostics from an earlier scenario.
     bundle_config({opt.load_bundle,data_root+"/bundles",package_body_pack_id()});
     struct BundleReset { ~BundleReset(){bundle_config({});} } bundle_reset;
@@ -516,6 +503,8 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         if (open == NativeRetention::Open::Missing && !opt.native_retention_file.empty())
             return stop(host, st, 1, "native retention manifest not found: " + path);
         if (open == NativeRetention::Open::Ready) {
+            if (retention_image.pack_id != pack_id)
+                return stop(host, st, 1, "native retention: pack-id absent/mismatch");
             retention = &retention_image;
             host.log("native retention: " + path);
         }

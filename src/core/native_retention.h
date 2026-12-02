@@ -11,6 +11,8 @@ namespace amr {
 class Linker;
 class Package;
 
+std::string read_pack_stamp(const std::string& path);
+
 enum class RetainedKind : uint8_t { Sequence = 1, SkeletalMesh, BreakableMesh, Terrain };
 struct RetentionRow {
     uint32_t index; // Zero-based package export ordinal, not a linker object ID.
@@ -26,6 +28,7 @@ struct RetentionPackage {
 class NativeRetention {
 public:
     std::string level;
+    std::string pack_id;
     std::array<uint8_t, 32> config_digest{};
     std::map<std::string, RetentionPackage> packages;
 

@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <stdexcept>
 
 #include "animtree.h"
 #include "cache_hash.h"
@@ -16,7 +17,7 @@ namespace amr {
 namespace {
 
 constexpr char kMagic[] = "NRM1";
-constexpr uint32_t kVersion = 1;
+constexpr uint32_t kVersion = 2;
 constexpr size_t kMaxImage = 1024 * 1024;
 constexpr size_t kRevisionSize = 64;
 constexpr size_t kHashSize = 32;
@@ -37,6 +38,21 @@ bool package_name(const std::string& name) {
 }
 
 } // namespace
+
+// The pack-id stamp: 64 lowercase hex digits and a newline. Empty when the file
+// is absent or malformed, which means no cooked cache can be identified (the
+// loader and the collision builder then take their fallback paths).
+std::string read_pack_stamp(const std::string& path) {
+    std::FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return std::string();
+    char buf[66];
+    const size_t got = std::fread(buf, 1, sizeof buf, f);
+    std::fclose(f);
+    if (got != 65 || buf[64] != '\n') return std::string();
+    const std::string id(buf, 64);
+    if (id.find_first_not_of("0123456789abcdef") != std::string::npos) return std::string();
+    return id;
+}
 
 NativeRetention::Open NativeRetention::open(const std::string& path,
                                             const std::string& expected_level,
@@ -72,7 +88,7 @@ NativeRetention::Open NativeRetention::open(const std::string& path,
     if (!magic || std::memcmp(magic, kMagic, 4) || r.u32() != kVersion)
         return fail("unknown format or version");
     const auto* revision = take(kRevisionSize);
-    if (!revision || std::memcmp(revision, AMR_COLLISION_REVISION, kRevisionSize))
+    if (!revision || std::memcmp(revision, AMR_NATIVE_RETENTION_REVISION, kRevisionSize))
         return fail("core revision mismatch");
     auto read_name = [&]() {
         const auto n = r.u8();
@@ -84,6 +100,11 @@ NativeRetention::Open NativeRetention::open(const std::string& path,
     if (parsed.level != expected_level || !package_name(parsed.level))
         return fail("persistent level mismatch");
     r.bytes(parsed.config_digest.data(), parsed.config_digest.size());
+    const auto* pack = take(64);
+    if (!pack) return fail("missing pack identity");
+    parsed.pack_id.assign(reinterpret_cast<const char*>(pack), 64);
+    if (parsed.pack_id.find_first_not_of("0123456789abcdef") != std::string::npos)
+        return fail("invalid pack identity");
     const auto count = r.u32();
     if (!count || count > 512) return fail("invalid package count");
     std::string last;
@@ -166,14 +187,20 @@ std::vector<uint8_t> encode_native_retention(const NativeRetention& manifest) {
         for (unsigned i = 0; i < count; ++i) out.push_back(uint8_t(n >> (8 * i)));
     };
     auto text = [&](const std::string& s) {
+        if (s.size() > UINT8_MAX || !package_name(s))
+            throw std::invalid_argument("invalid native retention package or level name");
         out.push_back(uint8_t(s.size()));
         out.insert(out.end(), s.begin(), s.end());
     };
     uint_le(kVersion, 4);
-    const char* revision = AMR_COLLISION_REVISION;
+    const char* revision = AMR_NATIVE_RETENTION_REVISION;
     out.insert(out.end(), revision, revision + kRevisionSize);
     text(manifest.level);
     out.insert(out.end(), manifest.config_digest.begin(), manifest.config_digest.end());
+    if (manifest.pack_id.size() != 64 ||
+        manifest.pack_id.find_first_not_of("0123456789abcdef") != std::string::npos)
+        throw std::invalid_argument("invalid native retention pack-id");
+    out.insert(out.end(), manifest.pack_id.begin(), manifest.pack_id.end());
     uint_le(manifest.packages.size(), 4);
     for (const auto& [name, p] : manifest.packages) {
         text(name);

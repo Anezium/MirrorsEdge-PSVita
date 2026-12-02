@@ -543,6 +543,7 @@ TEST(native_retention_manifest_binds_level_and_export_identity) {
 
     NativeRetention input;
     input.level = p->name();
+    input.pack_id.assign(64, 'a');
     input.packages[input.level] = {p->file_size(), p->summary().guid, uint32_t(p->exports().size()),
                                    {{uint32_t(mesh - 1), RetainedKind::SkeletalMesh}}};
     auto bytes = encode_native_retention(input);

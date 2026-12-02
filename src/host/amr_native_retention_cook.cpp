@@ -318,7 +318,7 @@ private:
 };
 
 void cook(const fs::path& dir, const fs::path& output, const ConfigDb& config,
-          const Sha256Digest& config_digest, const std::string& level) {
+          const Sha256Digest& config_digest, const std::string& pack_id, const std::string& level) {
     std::vector<std::string> levels;
     {
         Linker lk;
@@ -348,6 +348,7 @@ void cook(const fs::path& dir, const fs::path& output, const ConfigDb& config,
 
     NativeRetention manifest;
     manifest.level = level;
+    manifest.pack_id = pack_id;
     manifest.config_digest = config_digest;
     for (const auto& p : lk.packages())
         manifest.packages.emplace(p->name(), RetentionPackage{p->file_size(), p->summary().guid,
@@ -403,8 +404,8 @@ void cook(const fs::path& dir, const fs::path& output, const ConfigDb& config,
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc < 4) {
-        std::cerr << "usage: amr_native_retention_cook PACKAGE_DIR COALESCED OUTPUT_DIR [PERSISTENT_LEVEL...]\n";
+    if (argc < 5) {
+        std::cerr << "usage: amr_native_retention_cook PACKAGE_DIR COALESCED PACK_ID_FILE OUTPUT_DIR [PERSISTENT_LEVEL...]\n";
         return 2;
     }
     try {
@@ -413,13 +414,15 @@ int main(int argc, char** argv) {
         std::string error;
         Sha256Digest config_digest{};
         if (!load_coalesced(argv[2], &config, &error, &config_digest)) throw std::runtime_error(error);
-        const fs::path output = argv[3];
+        const auto pack_id = read_pack_stamp(argv[3]);
+        if (pack_id.empty()) throw std::runtime_error("invalid target pack-id file");
+        const fs::path output = argv[4];
         fs::create_directories(output);
-        if (argc == 4) {
+        if (argc == 5) {
             for (const char* level : {"Chapter1_L1_P", "Chapter1_W1_P", "Chapter1_W2_P"})
-                cook(argv[1], output, config, config_digest, level);
+                cook(argv[1], output, config, config_digest, pack_id, level);
         } else {
-            for (int i = 4; i < argc; ++i) cook(argv[1], output, config, config_digest, argv[i]);
+            for (int i = 5; i < argc; ++i) cook(argv[1], output, config, config_digest, pack_id, argv[i]);
         }
         return 0;
     } catch (const std::exception& e) {
