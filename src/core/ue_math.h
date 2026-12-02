@@ -28,8 +28,14 @@ struct UeMath {
     }
 };
 
-inline int32_t ue_round(float f) { return int32_t(std::floor(f + 0.5f)); }
-inline int32_t ue_trunc(float f) { return int32_t(f); }
+// Spell out the ARM conversion results outside the C++ cast's domain.
+inline int32_t ue_trunc(float f) {
+    if (std::isnan(f)) return 0;
+    if (f >= 0x1p31f) return INT32_MAX;
+    if (f <= -0x1p31f) return INT32_MIN;
+    return int32_t(f);
+}
+inline int32_t ue_round(float f) { return ue_trunc(std::floor(f + 0.5f)); }
 
 // FRotator::Vector(): first axis of the rotation matrix.
 inline void rot_to_vector(int32_t pitch, int32_t yaw, float out[3]) {

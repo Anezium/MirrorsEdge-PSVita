@@ -2,12 +2,15 @@
 // libm on the ranges the game's math uses, and the FP control helper must
 // leave denormals enabled. Runs on the host only (the test executable is host
 // built); the Vita uses the same detmath object in amr_core.
+#include <limits>
+
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <limits>
 
 #include "core/detmath.h"
+#include "core/ue_math.h"
 #include "test.h"
 
 namespace {
@@ -112,4 +115,18 @@ TEST(detmath_fp_control_preserves_denormals) {
     // instead of flushing to zero.
     const float tiny = std::numeric_limits<float>::min() * 0.5f;
     CHECK(tiny > 0.f);
+}
+
+
+TEST(ue_int_conversion_is_defined_for_nonfinite_and_overflow) {
+    const auto nan = std::numeric_limits<float>::quiet_NaN();
+    const auto inf = std::numeric_limits<float>::infinity();
+    CHECK_EQ(amr::ue_trunc(nan), 0);
+    CHECK_EQ(amr::ue_trunc(inf), INT32_MAX);
+    CHECK_EQ(amr::ue_trunc(-inf), INT32_MIN);
+    CHECK_EQ(amr::ue_trunc(0x1p31f), INT32_MAX);
+    CHECK_EQ(amr::ue_trunc(-0x1p31f), INT32_MIN);
+    CHECK_EQ(amr::ue_trunc(-1.9f), -1);
+    CHECK_EQ(amr::ue_round(nan), 0);
+    CHECK_EQ(amr::ue_round(1.5f), 2);
 }

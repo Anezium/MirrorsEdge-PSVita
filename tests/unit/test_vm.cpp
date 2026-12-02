@@ -385,14 +385,30 @@ std::vector<uint8_t> build_world(RedirectOn redirect = RedirectOn::None) {
     int32_t f_nc = b.add_export(x.fn_class, 0, thing, "NullContext");
     int32_t nc_R = b.add_export(x.intp, 0, f_nc, "ReturnValue");
     int32_t nc_V = b.add_export(x.intp, 0, f_nc, "V");
+    int32_t nc_Text = b.add_export(x.strp, 0, f_nc, "Text");
+    int32_t nc_List = b.add_export(x.arrp, 0, f_nc, "List");
+    int32_t nc_Inner = b.add_export(x.strp, 0, nc_List, "List");
     {
         Asm s(b);
         s.t(EX_Let).local(nc_V).t(EX_Context).t(EX_NoObject).u16(3).obj(a_R).t(0);
         s.t(EX_VirtualFunction).name("AddOne").t(EX_IntOne).t(EX_EndFunctionParms);
+        // Keep the lvalue type even when the object is absent so the
+        // evaluated but discarded string's storage can be destroyed.
+        s.t(EX_Let).t(EX_Context).t(EX_NoObject).u16(9).obj(nc_Text).t(13)
+            .inst(nc_Text).str("discarded string");
+        s.t(EX_Let).t(EX_DynArrayElement).t(EX_IntZero)
+            .t(EX_Context).t(EX_NoObject).u16(9).obj(nc_List).t(0)
+            .inst(nc_List).str("discarded element");
+        s.t(EX_Let).t(EX_DynArrayLength)
+            .t(EX_Context).t(EX_NoObject).u16(9).obj(nc_List).t(0)
+            .inst(nc_List).t(EX_IntOne);
         s.t(EX_Return).t(EX_IntConstByte).t(7);
         s.t(EX_Return).t(EX_Nothing).t(EX_EndOfScript);
         x.prop_body(nc_R, nc_V, RET);
-        x.prop_body(nc_V, 0, 0);
+        x.prop_body(nc_V, nc_Text, 0);
+        x.prop_body(nc_Text, nc_List, 0);
+        x.prop_body(nc_List, 0, 0, nc_Inner, true);
+        x.prop_body(nc_Inner, 0, 0);
         x.func_body(f_nc, nc_R, &s, FUNC_Defined, 0, f_enter);
     }
 

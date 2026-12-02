@@ -1351,14 +1351,20 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
         prop = nullptr;
         prop_addr = nullptr;
         step(f, ctx, nullptr);
-        if (!prop || !prop_addr) return;  // None context already warned; UE3 writes nothing
-        if (prop->pk != PropKind::Array || !prop->ref) fail(&f, "dynamic array element on a non-array");
+        if (!prop || !prop_addr) {
+            // A missing array lvalue still describes one element, not the array.
+            prop = prop && prop->pk == PropKind::Array ? prop_inner(prop) : nullptr;
+            return;  // None context already warned; UE3 writes nothing.
+        }
+        if (prop->pk != PropKind::Array || !prop->ref)
+            fail(&f, "dynamic array element on a non-array");
         auto* arr = reinterpret_cast<ScriptArray*>(prop_addr);
         auto* inner = static_cast<Property*>(prop->ref);
         if (idx < 0 || idx >= arr->num) {
             if (result || idx < 0) {
                 warn(f, "accessed array '" + names().str(prop->name) + "' out of bounds");
                 prop_addr = nullptr;
+                prop = inner;
                 if (result) zero_result(inner, 0, result);
                 return;
             }
@@ -1382,6 +1388,9 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
         prop_addr = nullptr;
         step(f, ctx, nullptr);
         if (!prop_addr || !prop || prop->pk != PropKind::Array) {
+            // The assignment RHS is an Int, never an owning array value.
+            prop = nullptr;
+            prop_addr = nullptr;
             if (result) put_int(result, 0);
             return;
         }
@@ -1595,10 +1604,13 @@ void Vm::none_context(Frame& f, uint8_t* result) {
     if (end < 0) fail(&f, "cannot skip the expression of a None context");
     f.ip = end;
     prop_addr = nullptr;
-    prop = nullptr;
+    const bool property_field = field && field->kind == ObjKind::Property;
+    // A skipped lvalue still has a type. EX_Let needs it to destroy owning
+    // values (e.g. ScriptArray-backed strings) evaluated into its discard temp.
+    prop = !result && property_field ? static_cast<Property*>(field) : nullptr;
     prop_object = nullptr;
     if (result) {
-        if (field && field->kind == ObjKind::Property) zero_result(static_cast<Property*>(field), 0, result);
+        if (property_field) zero_result(static_cast<Property*>(field), 0, result);
         else if (field && field->kind == ObjKind::Function && static_cast<Function*>(field)->return_prop)
             zero_result(static_cast<Function*>(field)->return_prop, 0, result);
         else zero_result(nullptr, kind, result);
@@ -1619,7 +1631,7 @@ uint8_t* Vm::unlinked_instance_operand(Frame& f, Object* ctx, const Property* p)
 void Vm::missing_assignment(Frame& f, Object* ctx) {
     Property* p = prop;
     warn(f, "assignment through None");
-    Temp discarded(p, 1024);
+    Temp discarded(p, std::max(1024, p ? p->size() : 0));
     step(f, ctx, discarded.data());
 }
 
