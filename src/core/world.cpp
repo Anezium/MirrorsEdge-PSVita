@@ -1407,6 +1407,7 @@ void World::remove_level(const std::unordered_set<Object*>& removed) {
     // The owner can be freed/reused: a reload must validate fresh package refs.
     for (Object* o : removed) {
         cooked_actor_refs_.erase(o);
+        volume_model_bounds_.erase(o);
         if (o && o->is_a(pawn_class_)) forget_pawn_movement(o);
     }
     const auto list = actors_;

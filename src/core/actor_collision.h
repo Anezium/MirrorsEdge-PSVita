@@ -57,6 +57,15 @@ struct ActorShape {
     bool valid() const { return kind != Kind::None; }
 };
 
+// Decoded local-space UModel bounds. Keep these across package release;
+// actor_shape still applies the current brush actor transform.
+struct VolumeModelBounds {
+    bool ok = false;
+    Vec3 origin{};
+    Vec3 extent{};
+    float radius = 0.f;
+};
+
 // Reads the shape of `actor`; `None` when it has no supported primitive.
 ActorShape actor_shape(World& world, Object* actor);
 // Axis-aligned overlap of two shapes (the narrow phase of the touch pass).

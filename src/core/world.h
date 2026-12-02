@@ -60,6 +60,7 @@ public:
     // persistent level). Sets each actor's WorldInfo property.
     // Snapshot validated cooked owner/count/refs before any package byte release.
     void capture_level_actor_arrays(const std::vector<Object*>& objects);
+    void capture_volume_model_bounds(const std::vector<Object*>& objects);
     bool adopt_levels(const std::vector<std::string>& packages, std::string* err);
     // ULevel::RouteBeginPlay: per-level live Pre pass, native Begin pass,
     // then that level's sequence initialization and LevelLoaded.
@@ -225,6 +226,8 @@ private:
     std::vector<LevelRoute> level_routes_;
     std::unordered_set<Object*> invisible_streamed_levels_;
     std::unordered_map<Object*, std::vector<int32_t>> cooked_actor_refs_;
+    friend ActorShape actor_shape(World&, Object*);
+    std::unordered_map<Object*, VolumeModelBounds> volume_model_bounds_;
     friend void tick_actor_collision(World&, Object*);
     std::unique_ptr<TouchBroadphase, DeleteTouchBroadphase> touch_broadphase_;
     uint64_t actor_list_revision_ = 0;

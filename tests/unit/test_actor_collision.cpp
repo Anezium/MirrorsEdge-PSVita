@@ -1044,6 +1044,55 @@ TEST(touch_broadphase_uses_transformed_brush_volume_bounds) {
     CHECK(w.get_object(pawn, "PhysicsVolume") == nullptr);
 }
 
+TEST(trigger_volume_touches_after_its_model_package_is_released) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    World& w = *f.world;
+    Object* pawn = f.by_name("ThePawn");
+    Object* volume = f.by_name("TriggerVolume_0");
+    Object* brush = f.lk.find("Chapter1_L1_P.TestBrush");
+    Class* component_class = f.lk.find_class("Engine.BrushComponent");
+    CHECK(pawn && volume && brush && component_class);
+    if (!pawn || !volume || !brush || !component_class) return;
+    Object* component = f.vm.new_object(component_class, volume, names().make("TriggerBrush"));
+    CHECK(component);
+    if (!component) return;
+    f.component(pawn, 34.f, 78.f);
+    w.set_object(component, "Brush", brush);
+    auto* collision = volume->cls->find_prop(names().make("CollisionComponent"));
+    CHECK(collision && collision->pk == PropKind::Component);
+    if (!collision || collision->pk != PropKind::Component) return;
+    std::memcpy(volume->props + collision->offset, &component, sizeof component);
+    put_bool(pawn, "bCollideActors", true);
+    put_bool(volume, "bCollideActors", true);
+
+    CHECK(actor_shape(w, volume).kind == ActorShape::Kind::Bounds);
+    w.capture_volume_model_bounds(f.lk.objects());
+    brush->package->release_bytes();
+    put_vec(volume, "Location", Vec3{440.f, 0.f, 78.f});
+    const auto shape = actor_shape(w, volume);
+    CHECK(shape.kind == ActorShape::Kind::Bounds);
+    CHECK(shape.component == component);
+    CHECK_EQ(shape.location.x, 568.f);
+    CHECK_EQ(shape.half_extent.x, 160.f);
+
+    w.configure_touch_broadphase(TouchBroadphaseMode::Check);
+    reset_counters();
+    put_vec(pawn, "Location", Vec3{2048.f, 0.f, 78.f});
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_entered, 0);
+    put_vec(pawn, "Location", Vec3{728.f, 0.f, 78.f});
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_entered, 1);
+    CHECK_EQ(g_touch, 1);
+    CHECK_EQ(array_count(volume, "Touching"), 1);
+    put_vec(pawn, "Location", Vec3{2048.f, 0.f, 78.f});
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_left, 1);
+    CHECK_EQ(g_untouch, 1);
+}
+
 namespace {
 
 uint8_t* field_address(Object* o, const char* name) {

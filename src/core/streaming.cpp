@@ -1193,6 +1193,7 @@ bool Streaming::preload_level(size_t index) {
         (unsigned long long)phases.value.collision_adopt, (unsigned long long)phases.value.collision_wait,
         (unsigned long long)io_delta(owner_io).read_us));
     world_.capture_level_actor_arrays(objects);
+    if (release_packages_ || release_after_load_) world_.capture_volume_model_bounds(objects);
     Preload pre;
 #ifdef AMR_HOST_NAVIGATION
     // Deferred startup can close the package before the actor adoption frame.
@@ -1320,6 +1321,7 @@ void Streaming::load_level(size_t index) {
         (unsigned long long)phases.value.collision_adopt, (unsigned long long)phases.value.collision_wait,
         (unsigned long long)io_delta(owner_io).read_us));
     world_.capture_level_actor_arrays(objects);
+    if (release_packages_ || release_after_load_) world_.capture_volume_model_bounds(objects);
 #ifdef AMR_HOST_NAVIGATION
     auto navigation = compile_navigation(*pkg_ptr);
 #endif
@@ -1368,6 +1370,7 @@ void Streaming::load_level(size_t index) {
 
 void Streaming::release_package_bytes() {
     release_after_load_ = true;
+    world_.capture_volume_model_bounds(lk_.objects());
     for (const auto& p : lk_.packages())
         if (p) p->release_bytes();
 }

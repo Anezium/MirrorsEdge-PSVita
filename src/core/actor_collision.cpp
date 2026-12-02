@@ -181,15 +181,8 @@ bool finite3(const Vec3& v) {
     return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
 }
 
-struct ModelBounds {
-    bool ok = false;
-    Vec3 origin{0.f, 0.f, 0.f};
-    Vec3 extent{0.f, 0.f, 0.f};
-    float radius = 0.f;
-};
-
-ModelBounds model_bounds(Object* model) {
-    ModelBounds out;
+VolumeModelBounds model_bounds(Object* model) {
+    VolumeModelBounds out;
     if (!model || !model->package || model->export_index < 0) return out;
     Package& pkg = *model->package;
     Reader r = pkg.export_reader(size_t(model->export_index));
@@ -254,14 +247,11 @@ ModelBounds model_bounds(Object* model) {
 }
 
 // The world-space AABB of a model's bounds under the owning actor transform.
-bool bounds_shape(Object* actor, Object* model, ActorShape* out) {
-    const ModelBounds mb = model_bounds(model);
+bool bounds_shape(Object* actor, const VolumeModelBounds& mb, ActorShape* out) {
     if (!mb.ok) return false;
     float m[16];
     float scale[3];
     collision_actor_transform(actor, m, scale);
-    const Vec3 loc = actor ? Vec3{0.f, 0.f, 0.f} : Vec3{0.f, 0.f, 0.f};
-    (void)loc;
     const float px = mb.origin.x * scale[0];
     const float py = mb.origin.y * scale[1];
     const float pz = mb.origin.z * scale[2];
@@ -1306,6 +1296,23 @@ const char* actor_shape_kind_name(ActorShape::Kind kind) {
     }
 }
 
+void World::capture_volume_model_bounds(const std::vector<Object*>& objects) {
+    Class* volume_class = lk_.find_class("Engine.Volume");
+    if (!volume_class) return;
+    const auto capture = [&](Object* model) {
+        if (!model || volume_model_bounds_.count(model)) return;
+        const auto bounds = model_bounds(model);
+        if (bounds.ok) volume_model_bounds_.emplace(model, bounds);
+    };
+    for (Object* actor : objects) {
+        if (!actor || actor->kind != ObjKind::Object || !actor->props ||
+            !actor->is_a(volume_class) || is_level_streaming_volume(actor)) continue;
+        if (auto* component = collision_component(actor); class_contains(component, BrushComp))
+            capture(object_prop(component, Brush));
+        capture(object_prop(actor, Brush));
+    }
+}
+
 ActorShape actor_shape(World& w, Object* actor) {
     if (perf::on) perf::bump(perf::kActorShape);
     ActorShape s;
@@ -1314,6 +1321,11 @@ ActorShape actor_shape(World& w, Object* actor) {
         if (p->pk == PropKind::Struct && p->size() >= 12)
             std::memcpy(&s.location, actor->props + p->offset, 12);
     s.blocks = bool_prop(actor, BlockActors);
+    const auto set_bounds = [&](Object* model) {
+        if (!model) return false;
+        const auto found = w.volume_model_bounds_.find(model);
+        return bounds_shape(actor, found != w.volume_model_bounds_.end() ? found->second : model_bounds(model), &s);
+    };
     Object* comp = collision_component(actor);
     if (comp && comp->cls) {
         s.component = comp;
@@ -1337,8 +1349,7 @@ ActorShape actor_shape(World& w, Object* actor) {
                 }
             }
         } else if (class_contains(comp, BrushComp)) {
-            Object* model = object_prop(comp, Brush);
-            if (model && bounds_shape(actor, model, &s)) return s;
+            if (set_bounds(object_prop(comp, Brush))) return s;
         }
     }
     // Some actors store the cylinder size on the actor itself.
@@ -1350,8 +1361,7 @@ ActorShape actor_shape(World& w, Object* actor) {
         return s;
     }
     // A volume with a brush but no BrushComponent link still has its Model.
-    Object* model = object_prop(actor, Brush);
-    if (model && bounds_shape(actor, model, &s)) return s;
+    set_bounds(object_prop(actor, Brush));
     return s;
 }
 

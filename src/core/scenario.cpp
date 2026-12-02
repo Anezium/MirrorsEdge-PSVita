@@ -677,6 +677,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     world.capture_level_actor_arrays(lk.objects());
     if (opt.release_packages) {
         const double t_rel = host.now_ms();
+        world.capture_volume_model_bounds(lk.objects());
         // The level packages stay readable: the collision world reads their
         // cooked native tails (BSP, UPolys, kDOP) after adoption.
         for (const auto& p : lk.packages())
