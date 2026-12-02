@@ -183,6 +183,7 @@ public:
 
 private:
     friend class Package;
+    void compress_if_smaller(std::vector<uint8_t>& bytes);
     ZSTD_CCtx_s* context_ = nullptr;
     std::vector<uint8_t> scratch_;
 };
@@ -308,7 +309,8 @@ public:
     bool retain_native_export(size_t index, std::string* error = nullptr,
                               NativeExportEncoder* encoder = nullptr);
     // Store the native bytes of an animation whose tagged properties are linked.
-    bool retain_native_tail(size_t index, std::vector<uint8_t> cooked, size_t tail);
+    bool retain_native_tail(size_t index, std::vector<uint8_t> cooked, size_t tail,
+                            NativeExportEncoder* encoder = nullptr);
     size_t retained_native_export_bytes(size_t index) const;
     // Reads one export into caller-owned memory. Released packages only serve
     // retained data and report misses through the scenario's script-error gate.

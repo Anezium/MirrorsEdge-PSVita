@@ -7,6 +7,7 @@
 #include "core/animtree.h"
 #include "core/collision.h"
 #include "core/linker.h"
+#include "core/native_retention.h"
 #include "core/script.h"
 #include "pkg_builder.h"
 #include "test.h"
@@ -527,4 +528,70 @@ TEST(linker_memory_report_counts_the_graph) {
     uint64_t row_total = 0;
     for (const MemoryReport::Row& row : r.rows) row_total += row.objects + row.props;
     CHECK(row_total > 0);
+}
+
+TEST(native_retention_manifest_binds_level_and_export_identity) {
+    PkgBuilder builder;
+    const auto engine = builder.import("Core", "Package", 0, "Engine");
+    const auto mesh_type = builder.import("Core", "Class", engine, "SkeletalMesh");
+    const auto mesh = builder.add_export(mesh_type, 0, 0, "Mesh");
+    builder.body(mesh).u32(123);
+    std::string error;
+    auto p = Package::load("Chapter1_Test_P", builder.build(), &error);
+    CHECK(p);
+    if (!p) return;
+
+    NativeRetention input;
+    input.level = p->name();
+    input.packages[input.level] = {p->file_size(), p->summary().guid, uint32_t(p->exports().size()),
+                                   {{uint32_t(mesh - 1), RetainedKind::SkeletalMesh}}};
+    auto bytes = encode_native_retention(input);
+    {
+        TempPackage image("amr_retention_image", bytes);
+        NativeRetention manifest;
+        CHECK(manifest.open(image.path(), input.level, error) == NativeRetention::Open::Ready);
+        CHECK(manifest.validate(*p, error));
+        CHECK(manifest.open(image.path(), "Chapter1_Wrong_P", error) == NativeRetention::Open::Invalid);
+        CHECK(manifest.packages.empty());
+    }
+    {
+        // A rehashed image still needs to match the actual export class.
+        input.packages[input.level].rows[0].kind = RetainedKind::Sequence;
+        TempPackage wrong_class("amr_retention_wrong_class", encode_native_retention(input));
+        NativeRetention manifest;
+        CHECK(manifest.open(wrong_class.path(), input.level, error) == NativeRetention::Open::Ready);
+        CHECK(!manifest.validate(*p, error));
+    }
+    {
+        bytes.back() ^= 1;
+        TempPackage corrupt("amr_retention_corrupt", bytes);
+        NativeRetention manifest;
+        CHECK(manifest.open(corrupt.path(), input.level, error) == NativeRetention::Open::Invalid);
+        CHECK(error.find("checksum mismatch") != std::string::npos);
+    }
+}
+
+TEST(native_retention_compressed_tail_preserves_offset_and_bytes) {
+    PkgBuilder b;
+    const auto index = uint32_t(b.add_export(0, 0, 0, "Test") - 1);
+    // Stand-in for a tagged prefix and an easily compressible animation tail.
+    constexpr size_t prefix = 64;
+    for (size_t i = 0; i < 8192; ++i) b.body(int32_t(index + 1)).u8(uint8_t(i & 7));
+    std::string error;
+    auto p = Package::load("NativeTail", b.build(), &error);
+    CHECK(p);
+    if (!p) return;
+    std::vector<uint8_t> original, decoded;
+    CHECK(p->read_native_export(index, original, &error));
+    if (original.size() <= prefix) return;
+    NativeExportEncoder encoder;
+    CHECK(p->retain_native_tail(index, original, prefix, &encoder));
+    CHECK(p->retained_native_export_bytes(index) > 0);
+    CHECK(p->retained_native_export_bytes(index) < original.size() - prefix);
+    p->release_bytes();
+    size_t omitted = 0;
+    CHECK(p->read_native_export(index, decoded, &error, &omitted));
+    CHECK_EQ(omitted, prefix);
+    CHECK(decoded == std::vector<uint8_t>(original.begin() + prefix, original.end()));
+    CHECK_EQ(p->retained_native_export_bytes(index), size_t(0));
 }

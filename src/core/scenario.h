@@ -193,6 +193,7 @@ struct ScenarioOptions {
     bool bit_dump = false;
     bool pawn_bit_hash = false;
     bool stream_packages = false;   // false -> Package::load_file's default mode
+    std::string native_retention_file; // Optional override of data/amr/native-retention/<level>.nrm.
     bool release_packages = false;  // free export bodies and close files after instantiate
     // Fill stats.memory_after_startup/memory_end with the resident-byte report
     // (packages, objects, property values, bytecode, name/path tables, collision).

@@ -30,6 +30,9 @@ def replay(binary, args):
     traces = []
     env = dict(os.environ, AMR_BITDUMP="1")
     for mode in ([], ["--release-packages"]):
+        manifest = os.environ.get("AMR_W1_NATIVE_RETENTION")
+        if mode and manifest:
+            mode += ["--native-retention", manifest]
         run = subprocess.run([binary, *args, *mode], env=env, encoding="utf-8",
                              errors="replace", capture_output=True)
         if run.returncode:

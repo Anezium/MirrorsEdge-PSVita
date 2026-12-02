@@ -2,6 +2,7 @@
 #include "activation_bundle.h"
 // Level streaming (streaming.h).
 #include "streaming.h"
+#include "native_retention.h"
 #include "actor_collision.h"
 #include "audio_runtime.h"
 #include "animtree.h"
@@ -1141,7 +1142,7 @@ bool Streaming::preload_level(size_t index) {
     const uint64_t load_begin=wall_us();
     std::unique_ptr<Package> pkg = load_package(l.package, &err);
     const uint64_t load_end=wall_us();
-    if (!pkg) {
+    if (!pkg || (retention_ && !retention_->validate(*pkg, err))) {
         state_.failed(index);
         ++stats_.failed;
         note("streaming: " + l.package + ": " + err);
@@ -1192,13 +1193,14 @@ bool Streaming::preload_level(size_t index) {
         (unsigned long long)phases.value.defaults,
         (unsigned long long)phases.value.collision_adopt, (unsigned long long)phases.value.collision_wait,
         (unsigned long long)io_delta(owner_io).read_us));
-    world_.capture_level_actor_arrays(objects);
+    world_.capture_level_actor_arrays(objects, !retention_);
     // Socket tables read the bind pose from the package, before the cooked
     // animation bytes are retained (a read would consume them).
     if (release_packages_ && pkg_ptr)
         if (auto* life = world_.particle_life(); life && life->visuals_enabled())
             animtree_preload_particle_sockets(lk_,objects);
-    if (release_after_load_) animtree_retain_level_assets(lk_, objects, {}, l.package);
+    if (retention_) retention_->stage(lk_, *pkg_ptr);
+    else if (release_after_load_) animtree_retain_level_assets(lk_, objects, {}, l.package);
     Preload pre;
     pre.package = pkg_ptr;
     // Deferred startup can close the package before the actor adoption frame.
@@ -1276,7 +1278,7 @@ void Streaming::load_level(size_t index) {
     const uint64_t load_begin=wall_us();
     std::unique_ptr<Package> pkg = load_package(l.package, &err);
     const uint64_t load_end=wall_us();
-    if (!pkg) {
+    if (!pkg || (retention_ && !retention_->validate(*pkg, err))) {
         state_.failed(index);
         ++stats_.failed;
         note("streaming: " + l.package + ": " + err);
@@ -1329,13 +1331,14 @@ void Streaming::load_level(size_t index) {
         (unsigned long long)phases.value.defaults,
         (unsigned long long)phases.value.collision_adopt, (unsigned long long)phases.value.collision_wait,
         (unsigned long long)io_delta(owner_io).read_us));
-    world_.capture_level_actor_arrays(objects);
+    world_.capture_level_actor_arrays(objects, !retention_);
     // Socket tables read the bind pose from the package, before the cooked
     // animation bytes are retained (a read would consume them).
     if (release_packages_ && pkg_ptr)
         if (auto* life = world_.particle_life(); life && life->visuals_enabled())
             animtree_preload_particle_sockets(lk_,objects);
-    if (release_after_load_) animtree_retain_level_assets(lk_, objects, {}, l.package);
+    if (retention_) retention_->stage(lk_, *pkg_ptr);
+    else if (release_after_load_) animtree_retain_level_assets(lk_, objects, {}, l.package);
     auto navigation = compile_navigation(*pkg_ptr);
     if (release_packages_ && pkg_ptr) {
         pkg_ptr->release_bodies();

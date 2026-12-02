@@ -160,6 +160,8 @@ struct StreamingStats {
     uint64_t export_bytes = 0;
 };
 
+class NativeRetention;
+
 class Streaming {
 public:
     Streaming(Linker& lk, Vm& vm, World& world);
@@ -174,6 +176,7 @@ public:
     // Appearance assets share the package linker without being adopted as a level.
     bool load_asset_package(const std::string& name);
     bool queue_asset_package(const std::string& name, std::function<void(bool)> completion);
+    void set_native_retention(const NativeRetention* manifest) { retention_ = manifest; }
     void set_release_packages(bool on) { release_packages_ = on; }
     // Frees the export bodies of every linked package and closes its file. The
     // collision build is the last reader of the cooked native tails, so the
@@ -311,6 +314,7 @@ private:
     std::vector<ActivationSample> activation_us_;
     std::vector<std::string> package_diagnostics_;
     uint64_t activation_work_ = 0;
+    const NativeRetention* retention_ = nullptr; // Scenario owns it.
     bool release_packages_ = false;
     bool release_after_load_ = false;
     bool initialized_ = false;

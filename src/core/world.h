@@ -60,7 +60,7 @@ public:
     // order) and picks WorldInfo from the first package that has one (the
     // persistent level). Sets each actor's WorldInfo property.
     // Snapshot validated cooked owner/count/refs before any package byte release.
-    void capture_level_actor_arrays(const std::vector<Object*>& objects);
+    void capture_level_actor_arrays(const std::vector<Object*>& objects, bool prepare_native = true);
     bool adopt_levels(const std::vector<std::string>& packages, std::string* err);
     // ULevel::RouteBeginPlay: per-level live Pre pass, native Begin pass,
     // then that level's sequence initialization and LevelLoaded.

@@ -160,7 +160,8 @@ bool animtree_speed_rate();
 // decoded. The other tree clips keep their cooked export and bind to the
 // starting mesh on first use.
 // The blade probe also binds the combat AnimSet and prepares its three clips.
-void animtree_preload(Linker& lk, bool defer_optional_clips = false, bool blade_probe = false);
+void animtree_preload(Linker& lk, bool defer_optional_clips = false, bool blade_probe = false,
+                       bool retain_deferred_clips = true);
 // Stages the native exports the level objects reference before their packages
 // release. A reference into a package that was already released and holds
 // neither a retained nor a decoded copy is reported at once as a counted
@@ -168,9 +169,13 @@ void animtree_preload(Linker& lk, bool defer_optional_clips = false, bool blade_
 void animtree_retain_level_assets(Linker& lk, const std::vector<Object*>& objects,
                                  const std::vector<std::string>& level_packages = {},
                                  const std::string& referencing_level = {});
+#ifndef __vita__
+// Offline comparison and compatibility floor for the cooked dependency closure.
+std::vector<Object*> animtree_legacy_level_selection(Linker& lk, const std::vector<std::string>& levels);
+#endif
 // The same staging for an explicit export list, such as a cooked manifest.
 void animtree_retain_native_assets(Linker& lk, const std::vector<Object*>& assets,
-                                  const std::string& referencing_level);
+                                  const std::string& referencing_level, bool compress_sequences = false);
 struct AnimAssetClassMemory {
     size_t retained = 0;
     size_t cooked_bytes = 0;

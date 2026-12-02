@@ -96,7 +96,7 @@ configure_file(src/core/collision_revision.h.in generated/collision_revision.h @
 list(APPEND AMR_CORE_SOURCES src/core/level_collision.cpp src/core/particle_image.cpp
   src/core/particle_program.cpp src/core/particle_life.cpp src/core/particle_visual.cpp)
 list(APPEND AMR_CORE_SOURCES src/core/async_level_loader.cpp)
-list(APPEND AMR_CORE_SOURCES src/core/async_package_loader.cpp)
+list(APPEND AMR_CORE_SOURCES src/core/async_package_loader.cpp src/core/native_retention.cpp)
 
 list(APPEND AMR_CORE_SOURCES
   src/core/weapon_contact.cpp
@@ -565,6 +565,8 @@ if(NOT AMR_VITA)
     third_party/meshoptimizer/simplifier.cpp third_party/meshoptimizer/allocator.cpp)
   target_include_directories(amr_particle_cooker PRIVATE third_party/meshoptimizer)
   target_link_libraries(amr_particle_cooker PUBLIC amr_core)
+  add_executable(amr_native_retention_cook src/host/amr_native_retention_cook.cpp)
+  target_link_libraries(amr_native_retention_cook PRIVATE amr_core)
   add_executable(amr_particle_cook src/host/amr_particle_cook.cpp)
   target_link_libraries(amr_particle_cook amr_particle_cooker)
   add_executable(amr_particle_cook_tests tests/unit/test_main.cpp tests/unit/test_particle_cook.cpp)

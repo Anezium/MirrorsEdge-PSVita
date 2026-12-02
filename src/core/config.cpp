@@ -575,7 +575,7 @@ bool parse_coalesced(const void* data, size_t size, ConfigDb* db, std::string* e
     return true;
 }
 
-bool load_coalesced(const std::string& path, ConfigDb* db, std::string* err) {
+bool load_coalesced(const std::string& path, ConfigDb* db, std::string* err, Sha256Digest* digest) {
     std::FILE* f = std::fopen(path.c_str(), "rb");
     if (!f) {
         if (err) *err = "cannot open " + path;
@@ -595,6 +595,11 @@ bool load_coalesced(const std::string& path, ConfigDb* db, std::string* err) {
     if (got != size_t(n)) {
         if (err) *err = "short read on " + path;
         return false;
+    }
+    if (digest) {
+        Sha256 hash;
+        hash.update(buf.data(), buf.size());
+        *digest = hash.digest();
     }
     return parse_coalesced(buf.data(), buf.size(), db, err);
 }

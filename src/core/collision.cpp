@@ -2268,15 +2268,16 @@ static const MeshData* prepare_collision_mesh(Linker& linker, Object* mesh) {
     return &decoded;
 }
 
-void prepare_breakable_collision_assets(Linker& linker, Object* actor) {
+void prepare_retained_collision_mesh(Linker& linker, Object* mesh) {
+    if (!mesh || !mesh->package || mesh->export_index < 0 || !class_named(mesh, "StaticMesh")) return;
+    const auto* decoded = prepare_collision_mesh(linker, mesh);
+    if (mesh->package->released() && (!decoded || !decoded->ok))
+        mesh->package->report_native_export_error(size_t(mesh->export_index),
+            "breakable collision is unavailable after package release");
+}
+
+void visit_breakable_collision_meshes(Object* actor, const std::function<void(Object*)>& prepare) {
     if (!actor || !actor->props || !class_named(actor, "GameBreakableActor")) return;
-    auto prepare = [&](Object* mesh) {
-        if (!mesh || !mesh->package || mesh->export_index < 0 || !class_named(mesh, "StaticMesh")) return;
-        const auto* decoded = prepare_collision_mesh(linker, mesh);
-        if (mesh->package->released() && (!decoded || !decoded->ok))
-            mesh->package->report_native_export_error(size_t(mesh->export_index),
-                "breakable collision is unavailable after package release");
-    };
     prepare(prop_object(prop_object(actor, "CollisionComponent"), "StaticMesh"));
     const auto* inner = prop_inner(find_prop(actor, "BreakableSteps"));
     const auto* type = prop_struct_type(inner);
@@ -2290,6 +2291,12 @@ void prepare_breakable_collision_assets(Linker& linker, Object* actor) {
         std::memcpy(&replacement, rows + size_t(i) * stride + mesh_prop->offset, sizeof replacement);
         prepare(replacement);
     }
+}
+
+void prepare_breakable_collision_assets(Linker& linker, Object* actor) {
+    visit_breakable_collision_meshes(actor, [&](Object* mesh) {
+        prepare_retained_collision_mesh(linker, mesh);
+    });
 }
 
 CollisionNativeAssetMemory collision_native_asset_memory(const Package& package) {
