@@ -8,6 +8,7 @@ namespace amr {
 class Streaming;
 class World;
 struct GameStartup;
+void register_checkpoint_natives(Vm& vm);
 
 // One local-profile checkpoint lane. All UObjects stay on the world owner.
 // The worker receives only immutable snapshot values.

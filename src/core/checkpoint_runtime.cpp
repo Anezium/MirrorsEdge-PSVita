@@ -50,6 +50,7 @@ const std::initializer_list<const char*> pawn_progress = {
 };
 const std::initializer_list<const char*> pawn_motion = {
     "Velocity", "Acceleration", "DesiredRotation", "Physics", "Base",
+    "bDesiredRotationSet", "bForceDesiredRotation", "bUnlockWhenReached", "bLockDesiredRotation",
     "Floor", "bJustTeleported", "bForceFloorCheck", "bIsJumping", "bIsDoubleJumping",
     "bWasOnGround", "bSimulateGravity", "GroundSpeed", "AirSpeed", "AccelRate",
     "RotationRate", "MaxStepHeight", "bIgnoreBaseRotation", "bUpdateSimulatedPosition",
@@ -407,6 +408,9 @@ int checkpoint_apply(World& w, Streaming* stream, const GameStartup& game, const
     std::memcpy(&seconds, &time, sizeof seconds);
     if (!std::isfinite(seconds) || seconds < 0) throw std::runtime_error("invalid checkpoint clock");
     w.restore_checkpoint_clock(frame, seconds);
+    // Discard the temporary PlayerStart turn before applying the saved
+    // request (older AMR files may lack the four tagged rotation flags).
+    w.set_bool(pawn, "bDesiredRotationSet", false);
     checkpoint_read_fields(k, pawn, pawn_motion, resolve);
     checkpoint_read_fields(k, controller, controller_motion, resolve);
     std::vector<CheckpointLevelState> requests;

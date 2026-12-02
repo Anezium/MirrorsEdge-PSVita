@@ -1,4 +1,5 @@
 #include "core/checkpoint_reflection.h"
+#include "core/checkpoint_runtime.h"
 #include "core/instance.h"
 #include "core/linker.h"
 #include "core/names.h"
@@ -181,6 +182,7 @@ TEST(checkpoint_tv0029_cooked_controller_and_encounter_filters) {
     World world(linker, vm);
     world.register_natives();
     register_engine_actor_natives(vm, world);
+    register_checkpoint_natives(vm);
     CHECK(world.adopt_levels({"Chapter1_L1_P"}, &error));
     auto make = [&](const char* type, const char* name) {
         return vm.new_object(linker.find_class(type), world.world_info()->outer, names().make(name));

@@ -1176,7 +1176,7 @@ void World::update_timers(Object* actor, float dt) {
 #ifndef __vita__
                     script_profile::Origin profile_origin(script_profile::Phase::Timer, this, actor, rate);
 #endif
-                    vm_.call(obj, fn, parms.data);
+                    vm_.call(obj, fn, parms.data, checkpoint_runtime != nullptr);
                 } catch (const VmError& e) {
                     ++event_errors_["timer " + names().str(func) + ": " +
                                     e.message.substr(0, e.message.find(" in "))];

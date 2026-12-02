@@ -572,6 +572,14 @@ void n_ComponentSetActorCollision(Vm& vm, Frame& f, Object* self, uint8_t*) {
     set_bool_on(self, "bAlwaysCheckCollision", always);
 }
 
+void n_ComponentSetTraceBlocking(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const bool zero = vm.get_bool(f);
+    const bool nonzero = vm.get_bool(f);
+    vm.finish(f);
+    set_bool_on(self, "BlockZeroExtent", zero);
+    set_bool_on(self, "BlockNonZeroExtent", nonzero);
+}
+
 // UMeshComponent::GetNumElements (SUB_823FCEC8): the number of mesh elements
 // of the component's asset. No mesh asset is loaded, so there are none.
 void n_GetNumElements(Vm& vm, Frame& f, Object*, uint8_t* r) {
@@ -5061,6 +5069,28 @@ void n_SetRBAngularVelocity(Vm& vm, Frame& f, Object*, uint8_t*) {
     // rigid-body angular velocity to update.
 }
 
+// These move the non-simulated rigid body, not the component or actor.
+// Cooked breakable ApplyCheckpointRecord also restores the actor transform
+// with SetLocation/SetRotation once the rigid-body calls have finished.
+void n_ResolveRBState(Vm& vm, Frame& f, Object*, uint8_t*) {
+    // The cooked caller has already set Physics. AMR has no separate rigid
+    // body state to reconcile with that mode.
+    vm.finish(f);
+}
+
+void n_SetRBPosition(Vm& vm, Frame& f, Object*, uint8_t*) {
+    Vec3 position{};
+    vm.get_struct(f, &position, sizeof position);
+    (void)vm.get_name(f);
+    vm.finish(f);
+}
+void n_SetRBRotation(Vm& vm, Frame& f, Object*, uint8_t*) {
+    Rot3 rotation{};
+    vm.get_struct(f, &rotation, sizeof rotation);
+    (void)vm.get_name(f);
+    vm.finish(f);
+}
+
 void n_SetIgnoreOwnerHidden(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     bool v = vm.get_bool(f);
     vm.finish(f);
@@ -5369,6 +5399,27 @@ void particle_legacy_set_template(Object* component, Object* system) {
     particle_set_template(component, system);
 }
 
+void register_checkpoint_natives(Vm& vm) {
+    // Keep storage-specific apply helpers out of the default simulation and
+    // script-audit native tables.
+    static const std::pair<const char*, NativeFn> table[] = {
+        NATIVE_CASE("AliceGame.AlicePlayerController.GetGStoryMode", n_GetGStoryMode),
+        NATIVE_CASE("AliceGame.AliceCheckpoint.GetAlicePlayerController", n_GetCheckpointPlayerController),
+        NATIVE_CASE("AliceGame.AlicePawn.RevertDeathRagdoll", n_RevertDeathRagdoll),
+        NATIVE_CASE("AliceGame.AlicePawn.FarMoveSetLocation", n_FarMoveSetLocation),
+        NATIVE_CASE("AliceGame.AliceGameInfo.HaveLastCheckpointFile", n_HaveLastCheckpointFile),
+        NATIVE_CASE("AliceGame.AliceGameInfo.LoadLastCheckpointFromTitleMenu",
+                    n_LoadLastCheckpointFromTitleMenu),
+        NATIVE_CASE("Engine.PrimitiveComponent.SetActorCollision", n_ComponentSetActorCollision),
+        NATIVE_CASE("Engine.PrimitiveComponent.SetTraceBlocking", n_ComponentSetTraceBlocking),
+        NATIVE_CASE("Engine.KActor.ResolveRBState", n_ResolveRBState),
+        NATIVE_CASE("Engine.PrimitiveComponent.SetRBPosition", n_SetRBPosition),
+        NATIVE_CASE("Engine.PrimitiveComponent.SetRBRotation", n_SetRBRotation),
+        NATIVE_CASE("Engine.PrimitiveComponent.SetRBAngularVelocity", n_SetRBAngularVelocity),
+    };
+    for (const auto& entry : table) vm.register_native(entry.first, entry.second);
+}
+
 void register_engine_actor_natives(Vm& vm, World& world) {
     register_weapon_melee_natives(vm);
 
@@ -5515,13 +5566,6 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.PlayerController.SetRenderSubtitles", n_SetRenderSubtitles),
         NATIVE_CASE("Engine.CheckPointManager.LoadChapter", n_LoadChapter),
         NATIVE_CASE("AliceGame.AliceGameInfo.IsInSavingLoadingProcess", n_IsInSavingLoadingProcess),
-        NATIVE_CASE("AliceGame.AlicePlayerController.GetGStoryMode", n_GetGStoryMode),
-        NATIVE_CASE("AliceGame.AliceCheckpoint.GetAlicePlayerController", n_GetCheckpointPlayerController),
-        NATIVE_CASE("AliceGame.AlicePawn.RevertDeathRagdoll", n_RevertDeathRagdoll),
-        NATIVE_CASE("AliceGame.AlicePawn.FarMoveSetLocation", n_FarMoveSetLocation),
-        NATIVE_CASE("AliceGame.AliceGameInfo.HaveLastCheckpointFile", n_HaveLastCheckpointFile),
-        NATIVE_CASE("AliceGame.AliceGameInfo.LoadLastCheckpointFromTitleMenu",
-                    n_LoadLastCheckpointFromTitleMenu),
         NATIVE_CASE("AliceGame.AliceGameInfo.SavePersistentSaveDataAndCheckPoint",
                     n_SavePersistentSaveDataAndCheckPoint),
         NATIVE_CASE("AliceGame.AliceCheckPointManager.RegisterWhenPostBeginPlay",
@@ -5651,8 +5695,6 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.Pawn.SetPushesRigidBodies", n_SetPushesRigidBodies),
         NATIVE_CASE("Engine.SkeletalMeshComponent.GetSocketByName", n_GetSocketByName),
         NATIVE_CASE("Engine.PrimitiveComponent.SetRBCollidesWithChannel", n_SetRBCollidesWithChannel),
-        NATIVE_CASE("Engine.PrimitiveComponent.SetActorCollision", n_ComponentSetActorCollision),
-        NATIVE_CASE("Engine.PrimitiveComponent.SetRBAngularVelocity", n_SetRBAngularVelocity),
         NATIVE_CASE("Engine.PrimitiveComponent.SetRBLinearVelocity", n_SetRBLinearVelocity),
         NATIVE_CASE("Engine.PrimitiveComponent.SetIgnoreOwnerHidden", n_SetIgnoreOwnerHidden),
         NATIVE_CASE("Engine.PrimitiveComponent.SetDepthPriorityGroup", n_SetDepthPriorityGroup),

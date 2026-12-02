@@ -729,6 +729,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st,
 
     world.register_natives();
     register_engine_actor_natives(vm, world);
+    if (!opt.save_dir.empty()) register_checkpoint_natives(vm);
     std::unique_ptr<std::FILE, decltype(&std::fclose)> particle_trace(nullptr, &std::fclose);
     if (opt.particle_life) {
         ParticleLifeConfig particle_config;

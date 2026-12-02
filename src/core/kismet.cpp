@@ -6,6 +6,7 @@
 #include "kismet.h"
 #include "core/sphinx/world_service.h"
 
+#include <stdexcept>
 #include <algorithm>
 #include <limits>
 #include <cmath>
