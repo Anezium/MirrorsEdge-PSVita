@@ -1441,6 +1441,44 @@ TEST(w1_world_teardown_releases_mesh_runtimes) {
     CHECK(!animtree_runtime(*world, mesh)->valid());
 }
 
+TEST(w1_second_world_teardown_keeps_live_runtime_assets) {
+    Fixture* f = ready();
+    if (!f) return;
+    Object* model = alice_export(*f, 41764);
+    CHECK(model);
+    if (!model) return;
+    Object* mesh = f->world->new_subobject(model->cls, nullptr, model);
+    animtree_preload(f->lk);
+    auto* runtime = animtree_runtime(*f->world, mesh);
+    CHECK(runtime->valid());
+    const SkelMesh* decoded = runtime->mesh();
+    CHECK(decoded && !decoded->bones.empty());
+    const auto bones = decoded ? decoded->bones.size() : 0;
+    {
+        Vm vm(f->lk);
+        World other(f->lk, vm);
+        Object* other_mesh = other.new_subobject(model->cls, nullptr, model);
+        CHECK(animtree_runtime(other, other_mesh)->valid());
+    }
+    // The fixture world still uses the shared decoded mesh and clips.
+    CHECK(animtree_runtime(*f->world, mesh) == runtime);
+    CHECK(runtime->mesh() == decoded);
+    CHECK_EQ(runtime->mesh()->bones.size(), bones);
+    runtime->tick(1.0f / 30.0f);
+    CHECK(runtime->valid());
+    // Unloading the mesh from another world drops its decoded entry, so the
+    // fixture world rebuilds instead of keeping a pointer to that entry.
+    {
+        Vm vm(f->lk);
+        World other(f->lk, vm);
+        animtree_remove_level(other, {get<Object*>(mesh, "SkeletalMesh")});
+    }
+    auto* rebuilt = animtree_runtime(*f->world, mesh);
+    CHECK(rebuilt->valid());
+    CHECK(rebuilt->mesh() && rebuilt->mesh()->bones.size() == bones);
+    animtree_reset_component(*f->world, mesh);
+}
+
 TEST(w1_blade_contact_strips_socket_scale_and_skips_unsupported_victims) {
     Fixture* f = ready();
     if (!f) return;

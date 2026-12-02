@@ -135,6 +135,7 @@ World::World(Linker& lk, Vm& vm) : lk_(lk), vm_(vm) {
         t_dilation_ = f("TimerTimeDilation");
         t_obj_ = f("TimerObj");
     }
+    animtree_attach_world(*this);
 }
 
 // ---------------------------------------------------------------------------
@@ -475,10 +476,10 @@ World::~World() {
     sphinx_.reset();
 #endif
     release_world_camera_presets(*this);
-    animtree_release_world(*this);
     // The decoded-asset cache is keyed by this world's linker objects; it
-    // must not outlive it with dangling keys.
-    animtree_teardown();
+    // must not outlive it with dangling keys. Another live world on the same
+    // linker keeps it.
+    animtree_detach_world(*this);
     release_world_audio(*this);
     if (vm_.world == this) vm_.world = nullptr;
 }

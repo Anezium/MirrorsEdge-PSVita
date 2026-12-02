@@ -224,9 +224,16 @@ struct AnimCache {
     bool preloaded = false;
 };
 
+// Never destroyed: a static fixture World can outlive function statics and
+// still detach from both at process exit.
 AnimCache& cache() {
-    static AnimCache c;
+    static AnimCache& c = *new AnimCache;
     return c;
+}
+
+std::vector<World*>& live_worlds() {
+    static std::vector<World*>& worlds = *new std::vector<World*>;
+    return worlds;
 }
 
 AnimFrameObserver& frame_observer() {
@@ -771,6 +778,7 @@ struct AnimTreeRuntime::Impl {
     MeshEntry* mesh_entry = nullptr;
     std::vector<Object*> nodes;
     std::vector<Object*> cooked_bound_nodes;
+    bool cooked_component_owner = false;
     std::map<Object*, Kind> kinds;
     std::map<Object*, std::vector<Object*>> children;
     std::map<Object*, std::vector<float>> base_weights;
@@ -828,6 +836,8 @@ AnimTreeRuntime::~AnimTreeRuntime() {
     for (auto* node : impl_->cooked_bound_nodes)
         if (get_object(node, "SkelComponent") == impl_->component)
             set_object(node, "SkelComponent", nullptr);
+    if (impl_->cooked_component_owner && get_object(impl_->component, "Owner") == impl_->owner)
+        set_object(impl_->component, "Owner", nullptr);
     delete impl_;
 }
 
@@ -1019,7 +1029,10 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
             bit->second.blend_left = 0.0f;
         }
     }
-    if (im->owner) set_object(im->component, "Owner", im->owner);
+    if (im->owner && get_object(im->component, "Owner") != im->owner) {
+        set_object(im->component, "Owner", im->owner);
+        im->cooked_component_owner = im->component->package && !im->owner->package;
+    }
     set_object(im->component, "Animations", im->tree_root);
     set_object(im->component, "AnimTreeRootNode", im->tree_root);
     set_bool(im->component, "bAnimTreeInitialised", true);
@@ -2309,6 +2322,8 @@ void animtree_preload(Linker& lk, bool defer_optional_clips) {
         // amr_run runs the scenario twice in one process with a fresh Linker;
         // the decoded data, node objects and runtimes of the first run must not
         // be reused (their Object* keys belong to the destroyed linker).
+        // Runtimes of other live worlds point into the old entries.
+        for (World* world : live_worlds()) animtree_release_world(*world);
         g_class_linker = nullptr;
         g_anim_node_class = nullptr;
         c = AnimCache{};
@@ -2653,8 +2668,11 @@ void animtree_release_world(World& world) {
 
 void animtree_remove_level(World& world, const std::unordered_set<Object*>& removed) {
     // Runtimes can bind tracks/sequences in another package. Rebuild the
-    // affected world's runtime views while keeping its owned tree instances.
+    // runtime views of every world on this linker while keeping their owned
+    // tree instances: they share the decoded entries erased below.
     animtree_release_world(world);
+    for (World* other : live_worlds())
+        if (&other->linker() == &world.linker()) animtree_release_world(*other);
     auto& c = cache();
     for (Object* o : removed) {
         c.meshes.erase(o); c.sequences.erase(o); c.set_bones.erase(o); c.seq_set.erase(o);
@@ -2673,6 +2691,19 @@ void animtree_teardown() {
     g_class_linker = nullptr;
     g_anim_node_class = nullptr;
     cache() = AnimCache{};
+}
+
+void animtree_attach_world(World& world) { live_worlds().push_back(&world); }
+
+void animtree_detach_world(World& world) {
+    animtree_release_world(world);
+    auto& worlds = live_worlds();
+    worlds.erase(std::remove(worlds.begin(), worlds.end(), &world), worlds.end());
+    const Linker* lk = cache().lk;
+    if (std::any_of(worlds.begin(), worlds.end(), [&](World* w) { return &w->linker() == lk; }))
+        return;
+    for (World* other : worlds) animtree_release_world(*other);
+    animtree_teardown();
 }
 
 }  // namespace amr

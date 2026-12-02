@@ -185,9 +185,12 @@ const AnimAssetDecodeSample& animtree_largest_deferred_mesh();
 // One world frame: initialises the tree of every live Pawn's Mesh component and
 // ticks it. Called from World::tick.
 void animtree_world_tick(World& world, float dt);
-// Drops every cached runtime, decoded asset and class binding. Called from
-// ~World so the registry cannot outlive the World its runtimes point back to.
+// Drops every cached runtime, decoded asset and class binding.
 void animtree_teardown();
+// World lifetime hooks. Runtimes point into the process-wide decoded-asset
+// cache, so the cache is only dropped when no live world uses its linker.
+void animtree_attach_world(World& world);
+void animtree_detach_world(World& world);
 void animtree_remove_level(World& world, const std::unordered_set<Object*>& removed);
 void animtree_release_world(World& world);
 
