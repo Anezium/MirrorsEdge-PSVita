@@ -190,6 +190,13 @@ bool UiRuntime::invoke(UiMovie id, std::string_view method, const UiValue& arg,
         return false;
     }
     if (m.asset != UiAsset::Hud) return false;
+    if (method == "showDeath") {
+        // The cooked HUD has already called SetFocus(true, true). Keep the
+        // choice explicit and forward it to its real ExternalInterface.
+        m.death_dialog = true;
+        record(id, "showDeath");
+        return true;
+    }
     if (method == "UpdateAliceHealth") {
         if (std::holds_alternative<std::monostate>(arg)) refresh_health(id);
         else {
@@ -272,6 +279,13 @@ bool UiRuntime::key(UiEdge edge, int code) {
     const bool captured = captures();
     if (!id) return captured;
     Movie& m = movies_.at(id);
+    if (m.death_dialog) {
+        if (edge == UiEdge::Up && code == 13) {
+            m.death_dialog = false;
+            send(id, "deathRestartGame");
+        }
+        return true;
+    }
     if (m.upgrade != Movie::Upgrade::Inactive) return upgrade_key(id, m, edge, code);
     if (m.asset == UiAsset::Title) return title_key(id, m, edge, code);
     if (m.asset == UiAsset::Journal && m.page && edge == UiEdge::Up &&

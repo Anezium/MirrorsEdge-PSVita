@@ -2233,6 +2233,30 @@ void n_MountFaceFXAnimSet(Vm& vm, Frame& f, Object*, uint8_t* r) {
              "FaceFX is not implemented; the animation set is not mounted");
 }
 
+// Only Alice's player-pawn overrides use these cooked effects. The shared
+// PlayDeathRagdoll registration address is not the Engine or Kynapse body.
+void n_AlicePlayDeathRagdoll(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    if (bool_on(self, "bUseDeathMaterial"))
+        W(vm, f).event(self, "PlayDeathParticleAndSound");
+}
+
+void n_RevertDeathRagdoll(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    if (bool_on(self, "bUseDeathMaterial"))
+        W(vm, f).event(self, "RevertDeathMaterial");
+}
+
+// Both title Continue and the non-Wonderland death confirmation request the
+// same written checkpoint through the scenario's deferred travel seam. Do
+// not travel during a VM callback, or substitute the fixed startup record.
+void n_LoadLastCheckpointFromTitleMenu(Vm& vm, Frame& f, Object*, uint8_t*) {
+    vm.finish(f);
+    World& world = W(vm, f);
+    if (world.checkpoint_available) world.ui().request_title_continue();
+    else world.note_once("LoadLastCheckpointFromTitleMenu: no validated written checkpoint");
+}
+
 // AAlicePawn::GetUserWonderlandDress (SUB_82AAE5C8): the dress the profile has
 // selected. There is no profile, so the pawn's current dress is reported.
 void n_GetUserWonderlandDress(Vm& vm, Frame& f, Object* self, uint8_t* r) {
@@ -2257,6 +2281,92 @@ void n_DLCGetStatus(Vm& vm, Frame& f, Object*, uint8_t* r) {
     log_once(vm, "AliceGame.AlicePlayerController.DLCGetStatus",
              "no DLC or online store exists; every item reports status 0 (not installed)");
     if (r) put_int(r, 0);
+}
+
+// SetScalarStartTime sets the reflected gameplay clock. The current renderer
+// resolves materials at load and does not consume runtime MITV curves.
+struct ScalarRows {
+    ScriptArray* array = nullptr;
+    Struct* type = nullptr;
+    int32_t stride = 0;
+    const Property* name = nullptr;
+
+    explicit ScalarRows(Object* material) {
+        const Property* p = class_prop(material, "ScalarParameterValues");
+        if (!p || p->pk != PropKind::Array || !material->props) return;
+        const Property* inner = prop_inner(p);
+        if (!inner || inner->pk != PropKind::Struct) return;
+        type = prop_struct_type(inner);
+        stride = prop_element_stride(inner);
+        name = type ? type->find_prop(names().make("ParameterName")) : nullptr;
+        if (stride > 0 && name && name->pk == PropKind::Name)
+            array = reinterpret_cast<ScriptArray*>(material->props + p->offset);
+    }
+
+    uint8_t* row(int32_t i) const {
+        return static_cast<uint8_t*>(array->data) + size_t(i) * size_t(stride);
+    }
+
+    uint8_t* find(Name want) const {
+        if (array && array->data) for (int32_t i = 0; i < array->num; ++i) {
+            Name found;
+            std::memcpy(&found, row(i) + name->offset, sizeof found);
+            if (found == want) return row(i);
+        }
+        return nullptr;
+    }
+};
+
+void n_SetScalarStartTime(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const Name parameter = vm.get_name(f);
+    const float relative_time = vm.get_float(f);
+    vm.finish(f);
+    auto& w = W(vm, f);
+    ScalarRows rows(self);
+    if (!rows.array) return;
+    const Property* start = rows.type->find_prop(names().make("StartTime"));
+    if (!start || start->pk != PropKind::Float) return;
+    uint8_t* row = rows.find(parameter);
+    if (!row) {
+        const int32_t index = rows.array->num;
+        array_resize(*rows.array, index + 1, rows.stride);
+        if (rows.array->num == index) return;
+        row = rows.row(index);
+        std::memcpy(row + rows.name->offset, &parameter, sizeof parameter);
+        if (const auto* cycle = rows.type->find_prop(names().make("CycleTime"));
+            cycle && cycle->pk == PropKind::Float) {
+            const float one = 1.f;
+            std::memcpy(row + cycle->offset, &one, sizeof one);
+        }
+        // Copy the incoming scalar and curve independently. Do not copy the
+        // parent's flags, clock or GUID into the new override.
+        const auto* value = rows.type->find_prop(names().make("ParameterValue"));
+        const auto* curve = rows.type->find_prop(names().make("ParameterValueCurve"));
+        bool have_value = false, have_curve = false;
+        std::set<Object*> seen{self};
+        for (auto* parent = w.get_object(self, "Parent"); parent && seen.insert(parent).second;
+             parent = w.get_object(parent, "Parent")) {
+            ScalarRows inherited(parent);
+            const uint8_t* src = inherited.find(parameter);
+            if (!src) continue;
+            const auto* v = inherited.type->find_prop(names().make("ParameterValue"));
+            const auto* c = inherited.type->find_prop(names().make("ParameterValueCurve"));
+            if (!have_value && value && v && v->pk == PropKind::Float && value->pk == v->pk) {
+                std::memcpy(row + value->offset, src + v->offset, sizeof(float));
+                have_value = true;
+            }
+            if (!have_curve && curve && c && c->pk == PropKind::Struct &&
+                prop_struct_type(curve) == prop_struct_type(c)) {
+                prop_copy(curve, row + curve->offset, src + c->offset);
+                have_curve = true;
+            }
+            if (have_value && have_curve) break;
+        }
+    }
+    const float time = float(w.time()) + relative_time;
+    std::memcpy(row + start->offset, &time, sizeof time);
+    log_once(vm, "Engine.MaterialInstanceTimeVarying.SetScalarStartTime",
+             "the reflected scalar clock is updated, but runtime MITV curves are not rendered");
 }
 
 // UMaterialInstanceTimeVarying::ClearRenderingThreadParameterMaps: drops the
@@ -2849,11 +2959,6 @@ void n_GetCheckpointPlayerController(Vm& vm, Frame& f, Object*, uint8_t* r) {
     if (r) std::memcpy(r, &controller, sizeof controller);
 }
 
-void n_RevertDeathRagdoll(Vm& vm, Frame& f, Object*, uint8_t*) {
-    // There is no native skeletal rigid-body simulation in this runtime.
-    vm.finish(f);
-}
-
 void n_FarMoveSetLocation(Vm& vm, Frame& f, Object* self, uint8_t*) {
     Vec3 location{};
     vm.get_struct(f, &location, sizeof location);
@@ -2867,12 +2972,6 @@ void n_HaveLastCheckpointFile(Vm& vm, Frame& f, Object*, uint8_t* r) {
     vm.finish(f);
     if (r) put_bool(r, W(vm, f).checkpoint_available);
 }
-void n_LoadLastCheckpointFromTitleMenu(Vm& vm, Frame& f, Object*, uint8_t*) {
-    vm.finish(f);
-    World& world = W(vm, f);
-    if (world.checkpoint_available) world.ui().request_title_continue();
-}
-
 // AAliceCheckPointManager::UpdateRegisterWhenChange (and the ApplyRecord
 // pair): the checkpoint manager keeps a native array of actors whose transform
 // or state changed after the last save. Saving is not implemented, so the
@@ -5464,11 +5563,8 @@ void register_checkpoint_natives(Vm& vm) {
     static const std::pair<const char*, NativeFn> table[] = {
         NATIVE_CASE("AliceGame.AlicePlayerController.GetGStoryMode", n_GetGStoryMode),
         NATIVE_CASE("AliceGame.AliceCheckpoint.GetAlicePlayerController", n_GetCheckpointPlayerController),
-        NATIVE_CASE("AliceGame.AlicePawn.RevertDeathRagdoll", n_RevertDeathRagdoll),
         NATIVE_CASE("AliceGame.AlicePawn.FarMoveSetLocation", n_FarMoveSetLocation),
         NATIVE_CASE("AliceGame.AliceGameInfo.HaveLastCheckpointFile", n_HaveLastCheckpointFile),
-        NATIVE_CASE("AliceGame.AliceGameInfo.LoadLastCheckpointFromTitleMenu",
-                    n_LoadLastCheckpointFromTitleMenu),
         NATIVE_CASE("Engine.PrimitiveComponent.SetActorCollision", n_ComponentSetActorCollision),
         NATIVE_CASE("Engine.PrimitiveComponent.SetTraceBlocking", n_ComponentSetTraceBlocking),
         NATIVE_CASE("Engine.KActor.ResolveRBState", n_ResolveRBState),
@@ -5607,6 +5703,11 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("AliceGame.AlicePlayerController.PauseBinkFile", n_PauseBinkFile),
         NATIVE_CASE("AliceGame.AlicePlayerController.StopBinkFile", n_StopBinkFile),
         NATIVE_CASE("AliceGame.AlicePlayerController.IsPlayingBinkFile", n_IsPlayingBinkFile),
+        NATIVE_CASE("AliceGame.AlicePawn.PlayDeathRagdoll", n_AlicePlayDeathRagdoll),
+        NATIVE_CASE("AliceGame.AlicePawn.RevertDeathRagdoll", n_RevertDeathRagdoll),
+        NATIVE_CASE("AliceGame.AliceGameInfo.LoadLastCheckpointFromTitleMenu",
+                    n_LoadLastCheckpointFromTitleMenu),
+        NATIVE_CASE("Engine.MaterialInstanceTimeVarying.SetScalarStartTime", n_SetScalarStartTime),
         NATIVE_CASE("AliceGame.AlicePawn.GetUserWonderlandDress", n_GetUserWonderlandDress),
         NATIVE_CASE("AliceGame.AlicePawn.LoadWonderlandDressPackage", n_LoadWonderlandDressPackage),
         NATIVE_CASE("AliceGame.AliceGameEngine.GetAliceKeys", n_GetAliceKeys),
