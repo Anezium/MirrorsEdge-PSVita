@@ -292,7 +292,7 @@ int main(int argc, char** argv) {
         if (auto* kismet = world.kismet()) {
             const auto& trace = kismet->trace_lines();
             for (; next_trace < trace.size(); ++next_trace) {
-                const auto& line = trace[next_trace];
+                const auto& line = trace[next_trace].second;
                 if (line.find("finish sequence") != std::string::npos) {
                     if (line.find("W_DoomGrub_Spawner_Seq") != std::string::npos &&
                         line.find("\"NPC Dead\"") != std::string::npos) ++grub_death_outputs;
