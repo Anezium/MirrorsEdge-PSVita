@@ -17,10 +17,22 @@ struct KynapseBrain {
     bool compatible = true;
     int32_t state = 0;
     bool active = false;
+    void finish_init(bool success) { if (success) state = 2; }
     // The current enemy pawn (retail brain +0x178). The Sphinx world service
     // keeps it equal to its fight target; GetLookatPawn returns it.
     Object* enemy = nullptr;
 };
+
+// Keep release ordering observable independently of the movement and mesh
+// implementations. The caller has already resolved the compatible brain.
+template<class StopGoto, class Translate>
+bool kynapse_set_kismet_control(KynapseBrain* brain, bool hold, StopGoto stop_goto, Translate translate) {
+    if (!brain || (brain->state != 2 && brain->state != 3)) return false;
+    if (!hold) stop_goto();
+    brain->state = hold ? 3 : 2;
+    if (!hold) translate();
+    return true;
+}
 
 // The middleware entity a KynapseAIController caches (+0x3F0 on Xbox 360).
 // In retail the KynapseHandle creation callback copies it into the pawn's

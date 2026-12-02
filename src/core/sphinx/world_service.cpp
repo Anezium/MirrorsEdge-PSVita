@@ -153,6 +153,7 @@ struct WorldService::Impl {
         Id pawn_id;
         Handle handle;
         std::unique_ptr<Brain> brain;
+        KynapseBrain initial_brain;
         FightConfig fight;
         std::weak_ptr<const nav::Level> nav_level;
         nav::MovementPort walking;
@@ -245,6 +246,7 @@ struct WorldService::Impl {
             if (controller) {
                 KynapseEntity created;
                 created.has_brain = bool(brain);
+                created.brain = initial_brain;
                 created.pawn = pawn;
                 created.brain.active = configured;
                 created.brain.enemy = target;
@@ -1413,6 +1415,11 @@ void WorldService::init_handle(Object* handle) {
     const auto generation = ++p.generation;
     auto entity = std::make_unique<Impl::Entity>(p, pawn, source, handle->archetype, handle,
         std::move(image), id, Handle{uint32_t(generation), generation});
+    // RES-0055 qualifies the RR_02 NPC package's initialized Mini Grunts.
+    // Keep older encounter bridges unchanged until their startup and damage
+    // gates are qualified against the normal-state transition.
+    if (source->package->name() == "Chapter1_W2_RR_02_NPC")
+        entity->initial_brain.finish_init(bool(entity->brain));
     SPHINX_TRACE(*entity, "handle initialized definition=%s", definition->path().c_str());
     p.entities.push_back(std::move(entity));
 }

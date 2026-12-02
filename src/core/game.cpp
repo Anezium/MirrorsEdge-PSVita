@@ -93,14 +93,11 @@ GameStartup start_game(World& world, Vm& vm, const std::string& options,
     Linker& lk = vm.linker();
     Object* wi = world.world_info();
 
-    // UGameEngine::LoadMap sets the net mode before the game exists. The Xenon
-    // build runs as a listen server (both server and client), and
-    // GameInfo.RestartPlayer refuses to spawn a pawn when bRestartLevel is set
-    // in any other non-server mode.
-    if (wi && wi->props && wi->cls) {
-        Property* nm = wi->cls->find_prop(names().make("NetMode"));
-        if (nm && nm->pk == PropKind::Byte) wi->props[nm->offset] = 2;  // NM_ListenServer
-    }
+    // W2 boots offline: cooked PostBeginPlay/AddCheats needs NM_Standalone.
+    // Preserve the established listen-server emulation of the older routes,
+    // where it also supports the legacy RestartPlayer path.
+    const bool standalone = wi && wi->package && wi->package->name() == "Chapter1_W2_P";
+    world.set_byte(wi, "NetMode", standalone ? 0 : 2);
 
     Class* game_class = pick_game_class(lk, &out);
     if (!game_class) {

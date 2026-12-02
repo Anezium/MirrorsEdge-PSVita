@@ -410,6 +410,22 @@ std::vector<int> int_array(Object* o, KFieldId name) {
     return out;
 }
 
+std::vector<Object*> object_array(World& w, Object* o, const char* name) {
+    std::vector<Object*> out;
+    Property* p = w.prop_of(o, name);
+    if (!p || !o || !o->props || p->pk != PropKind::Array) return out;
+    Property* inner = prop_inner(p);
+    const int32_t es = inner ? prop_element_stride(inner) : 0;
+    auto* arr = reinterpret_cast<ScriptArray*>(o->props + p->offset);
+    if (!inner || inner->pk != PropKind::Object || es <= 0 || !arr->data) return out;
+    for (int32_t i = 0; i < arr->num; ++i) {
+        Object* v = nullptr;
+        std::memcpy(&v, static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es), sizeof v);
+        out.push_back(v);
+    }
+    return out;
+}
+
 // These authored W2 routes are the qualified consumers of actor toggles
 // and streaming unload. Keep the legacy London/W1 routes unchanged.
 bool action_in_package(const Object* op, const char* package) {
@@ -1282,20 +1298,30 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         const bool visible = input_impulse(0);
         world_.ui().set_kismet_tutorial(visible ? "Tut_Hysteria" : "");
         trace("f" + std::to_string(frame_) + " tutorial Tut_Hysteria " + (visible ? "on" : "off"));
-    } else if (cls == "Engine.SeqAct_ConsoleCommand" && action_in_package(op, "Chapter1_W2_RR_02_S")) {
-        // Preserve the cooked command boundary and its independent Out.
-        // Do not assume the two commands both write Pawn.Health.
-        Property* commands = world_.prop_of(op, "Commands");
-        Property* inner = prop_inner(commands);
-        if (commands && inner && inner->pk == PropKind::Str) {
-            const auto& array = *reinterpret_cast<const ScriptArray*>(op->props + commands->offset);
-            const auto* data = static_cast<const uint8_t*>(array.data);
-            for (int i = 0; data && i < array.num; ++i) {
-                const auto& value = *reinterpret_cast<const ScriptArray*>(data + i * prop_element_stride(inner));
-                trace("f" + std::to_string(frame_) + " console boundary: " + str_get(value));
+    } else if (cls == "Engine.SeqAct_ConsoleCommand") {
+        if (!kbool(op, KbCallHandler)) return;
+        auto receivers = target_objs();
+        auto* player_var = lk_.find_class("Engine.SeqVar_Player");
+        for (auto* var : named_variables(op, "Target")) {
+            if (!player_var || !var->is_a(player_var)) continue;
+            update_players_list(var);
+            const auto players = object_array(world_, var, "Players");
+            if (world_.get_bool(var, "bAllPlayers")) {
+                for (auto* controller : players)
+                    if (std::find(receivers.begin(), receivers.end(), controller) == receivers.end())
+                        receivers.push_back(controller);
+            } else {
+                int32_t index = 0;
+                if (auto* property = world_.prop_of(var, "PlayerIdx"); property && property->pk == PropKind::Int)
+                    std::memcpy(&index, var->props + property->offset, sizeof index);
+                if (index >= 0 && size_t(index) < players.size() &&
+                    std::find(receivers.begin(), receivers.end(), players[index]) == receivers.end())
+                    receivers.push_back(players[index]);
             }
         }
-        stop(op, "W2 console command effects are not specified");
+        for (auto* receiver : receivers)
+            if (world_.is_live(receiver))
+                world_.call_with_object(receiver, names().make("OnConsoleCommand"), op, "OnConsoleCommand");
     } else if (cls == "Engine.SeqAct_SetPhysics") {
         if (!kbool(op, KbCallHandler)) return;
         for (Object* target : target_objs()) {
@@ -2195,23 +2221,6 @@ void set_int_field(World& w, Object* o, const char* name, int32_t v) {
     Property* p = w.prop_of(o, name);
     if (p && o->props && p->pk == PropKind::Int) std::memcpy(o->props + p->offset, &v, 4);
 }
-
-std::vector<Object*> object_array(World& w, Object* o, const char* name) {
-    std::vector<Object*> out;
-    Property* p = w.prop_of(o, name);
-    if (!p || !o->props || p->pk != PropKind::Array) return out;
-    Property* inner = prop_inner(p);
-    const int32_t es = inner ? prop_element_stride(inner) : 0;
-    auto* arr = reinterpret_cast<ScriptArray*>(o->props + p->offset);
-    if (!inner || inner->pk != PropKind::Object || es <= 0 || !arr->data) return out;
-    for (int32_t i = 0; i < arr->num; ++i) {
-        Object* v = nullptr;
-        std::memcpy(&v, static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es), sizeof v);
-        out.push_back(v);
-    }
-    return out;
-}
-
 int32_t array_count(World& w, Object* o, const char* name) {
     Property* p = w.prop_of(o, name);
     if (!p || !o->props || p->pk != PropKind::Array) return 0;

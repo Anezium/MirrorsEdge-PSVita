@@ -292,24 +292,12 @@ void verify_clip(const ScenarioFrame& f, Object* dummy, std::istream& row) {
 
 }  // namespace
 
-Object* stage_hysteria_manager(const ScenarioFrame& f) {
-    auto& w = *f.world;
-    auto* manager = w.get_object(f.game->player_controller, "CheatManager");
-    if (!manager) {
-        // Test the retail guard with its cooked CDO, rather than bypassing
-        // it in EntryHysteriaMode. The offline startup leaves this slot null.
-        manager = w.new_subobject(f.linker->find_class("AliceGame.AliceCheatManager"),
-                                  f.game->player_controller);
-        check(manager && w.get_bool(manager, "bCanHysteria"), "missing authored Hysteria guard");
-        w.set_object(f.game->player_controller, "CheatManager", manager);
-    }
-    return manager;
-}
-
 void run_hysteria_vectors(const ScenarioFrame& f) {
     auto& w = *f.world;
     auto* pawn = f.game->pawn;
-    auto* manager = stage_hysteria_manager(f);
+    auto* manager = w.get_object(f.game->player_controller, "CheatManager");
+    check(manager && manager->outer == f.game->player_controller &&
+          w.get_bool(manager, "bCanHysteria"), "missing cooked standalone Hysteria guard");
     auto* dummy = w.get_object(pawn, "DummyWeapon");
     auto* equipped = w.get_object(pawn, "Weapon");
     auto* horse = w.new_subobject(f.linker->find_class("AliceGame.HobbyHorse"), pawn);

@@ -102,14 +102,12 @@ void n_NotifyKismetControll(Vm& vm, Frame& f, Object* self, uint8_t*) {
     const bool set = vm.get_bool(f);
     vm.finish(f);
     World& world = *world_of(vm, f);
-    KynapseBrain* brain = kynapse_controller_brain(world, self);
-    if (!brain || (brain->state != 2 && brain->state != 3)) return;
-    if (!set) {
-        if (auto* service = world.sphinx_service())
-            service->release_scripted_go_to(world.get_object(self, "Pawn"));
-        world.set_byte(ref_of(world, world.get_object(self, "Pawn"), "Mesh"), "RootMotionMode", 0);
-    }
-    brain->state = set ? 3 : 2;
+    auto* pawn = world.get_object(self, "Pawn");
+    kynapse_set_kismet_control(kynapse_controller_brain(world, self), set, [&] {
+        if (auto* service = world.sphinx_service()) service->release_scripted_go_to(pawn);
+    }, [&] {
+        world.set_byte(ref_of(world, pawn, "Mesh"), "RootMotionMode", 0); // RMM_Translate
+    });
 }
 
 void n_KynapseTakeDamager(Vm& vm, Frame& f, Object* self, uint8_t*) {

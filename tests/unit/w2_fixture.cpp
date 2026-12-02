@@ -1,5 +1,6 @@
 #include "w2_hysteria_vectors.h"
 #include "core/game.h"
+#include "core/player.h"
 #include "core/kismet.h"
 #include "core/level_collision.h"
 #include "core/natives_kynapse.h"
@@ -49,6 +50,23 @@ public:
 
 void require(bool condition, const char* why) {
     if (!condition) throw std::runtime_error(why);
+}
+
+int32_t health_field(const ScenarioFrame& f, const char* field) {
+    const auto* p = f.world->prop_of(f.game->pawn, field);
+    require(p && p->pk == PropKind::Int, "missing cooked health field");
+    int32_t n = 0;
+    std::memcpy(&n, f.game->pawn->props + p->offset, sizeof n);
+    return n;
+}
+
+void verify_health(const ScenarioFrame& f, int32_t expected, int32_t maximum) {
+    const int32_t hp = health_field(f, "Health"), cap = health_field(f, "HealthMax");
+    const float regen = f.world->get_float(f.game->pawn, "HealthRegen");
+    if (hp != expected || cap != maximum || regen != float(expected))
+        throw std::runtime_error("authored health at fixture f" + std::to_string(f.frame) +
+                                 ": hp=" + std::to_string(hp) + " max=" + std::to_string(cap) +
+                                 " regen=" + std::to_string(regen) + " expected hp=" + std::to_string(expected));
 }
 
 Object* find(const ScenarioFrame& f, const char* package, int index) {
@@ -174,7 +192,8 @@ void ability_cases(const ScenarioFrame& f) {
 int main(int argc, char** argv) try {
     if (argc != 3) return 2;
     const std::string lane = argv[1], mode = argv[2];
-    require(lane == "boot" || lane == "hub" || lane == "rr1" || lane == "rr2" || lane == "hysteria-vectors", "unknown fixture");
+    const bool vectors = lane == "hysteria-vectors" || lane == "bootstrap-vectors";
+    require(lane == "boot" || lane == "hub" || lane == "rr1" || lane == "rr2" || vectors, "unknown fixture");
     require(mode == "retained" || mode == "nrm1", "unknown package mode");
     const char* packages = std::getenv("AMR_W2_PACKAGES");
     const char* cache = std::getenv("AMR_W2_COLLISION");
@@ -187,7 +206,7 @@ int main(int argc, char** argv) try {
     opt.coalesced = coalesced;
     opt.levels = {map};
     opt.start = "playerstart";
-    opt.ticks = lane == "rr2" ? 850 : lane == "hub" ? 110 : lane == "hysteria-vectors" ? 11 : 360;
+    opt.ticks = lane == "rr2" ? 850 : lane == "hub" ? 110 : vectors ? 11 : 360;
     opt.kismet_trace = true;
     opt.level_collision = 2;
     opt.level_collision_cache_dir = cache;
@@ -203,6 +222,7 @@ int main(int argc, char** argv) try {
     };
     Vec3 idle_start{};
     std::array<bool, 5> initial{};
+    int32_t initial_health_max = 0;
     Object* bomb = nullptr;
     opt.frames.begin = [&](const ScenarioFrame& f, float*) {
         if (f.frame == 0) {
@@ -213,8 +233,10 @@ int main(int argc, char** argv) try {
             require(f.game->player_start->package->released() == opt.release_packages,
                     "startup package release state does not match the lane");
             initial = permit_state(f);
+            if (lane == "rr2") initial_health_max = health_field(f, "HealthMax");
         }
         if (lane == "hysteria-vectors" && f.frame == 10) run_hysteria_vectors(f);
+        if (lane == "bootstrap-vectors" && f.frame == 10) run_bootstrap_vectors(f);
         if (lane == "boot") {
             if (f.frame == 10) {
                 const auto* forest = level_collision_world();
@@ -348,16 +370,11 @@ int main(int argc, char** argv) try {
                         "missing BigMem completion output");
             }
             if (f.frame == 100) {
-                // In the isolated lane AMR starts the six compatible brains
-                // at 0. Retail NotifyKismetControll only accepts states 2/3.
-                // Stage that documented input for this fixture, not in gameplay.
                 require(f.world->kismet()->spawned().size() == 6, "missing Mini Grunt brain input");
                 for (const auto& actor : f.world->kismet()->spawned()) {
                     auto* brain = kynapse_controller_brain(*f.world, actor.controller);
-                    require(brain && brain->state == 0, "unexpected unseeded Mini Grunt state");
-                    brain->state = 2;
+                    require(brain && brain->state == 2, "Mini Grunt did not initialize naturally to state 2");
                 }
-                std::cout << "fixture f100 six Mini Grunt brains staged 0 -> 2\n";
             }
             if (f.frame == 290) {
                 require(f.world->kismet()->spawned().size() == 6, "initial Hysteria wave not six");
@@ -377,13 +394,8 @@ int main(int argc, char** argv) try {
                 witness(f, 209, "-> GFxUI.GFxAction_OpenMovie GFxAction_OpenMovie_6");
                 witness(f, 239, "activate GFxUI.GFxAction_OpenMovie GFxAction_OpenMovie_6");
             }
-            if (f.frame == 325) {
-                // Fixture inputs for the unrecovered console command effects.
-                auto* health = f.world->prop_of(f.game->pawn, "Health");
-                require(health && health->pk == PropKind::Int, "missing pawn health");
-                put_int(f.game->pawn->props + health->offset, 100);
-                require(f.world->get_bool(f.game->pawn, "bEnableHysteria"), "Hysteria not enabled in W2");
-            }
+            if (f.frame == 316) verify_health(f, initial_health_max, initial_health_max);
+            if (f.frame == 323) verify_health(f, 8, initial_health_max);
             if (f.frame == 355) {
                 auto expected = initial;
                 expected[1] = true;
@@ -397,15 +409,17 @@ int main(int argc, char** argv) try {
                 }
                 witness(f, 301, "tutorial Tut_Hysteria on");
                 witness(f, 313, "ability Add 5");
-                witness(f, 316, "console boundary: sethealth 100");
-                witness(f, 323, "console boundary: health 8");
+                witness(f, 316, "exec sethealth 100 -> AliceGame.AliceCheatManager.sethealth");
+                witness(f, 323, "exec health 8 -> AliceGame.AliceCheatManager.Health");
                 require(activations(f, rr2, 965) == 1, "commands synthesized Hysteria context");
-                auto* health = f.world->prop_of(f.game->pawn, "Health");
-                put_int(f.game->pawn->props + health->offset, 8);
+                verify_health(f, 8, initial_health_max);
                 require(f.world->get_bool(f.game->pawn, "bEverAboveRetriggerHealth"),
-                        "live PlayerTick did not latch high health");
-                stage_hysteria_manager(f);
-                require(f.world->event(f.game->pawn, "TriggerHysteria"), "cooked Hysteria press failed");
+                        "authored console commands did not establish the health history");
+                auto* manager = f.world->get_object(f.game->player_controller, "CheatManager");
+                require(manager && manager->outer == f.game->player_controller,
+                        "cooked standalone bootstrap did not create its manager");
+                require(f.player->input_key(names().make("XboxTypeS_LeftThumbstick"), InputKeyPhase::Pressed),
+                        "base stick-click binding did not dispatch");
                 require(f.world->get_bool(f.game->pawn, "bHysteriaTriggered") &&
                             !f.world->get_bool(f.game->pawn, "bInHysteriaMode"),
                         "press did not preserve the separate phase");
