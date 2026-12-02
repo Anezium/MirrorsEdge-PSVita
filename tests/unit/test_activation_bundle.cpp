@@ -1,4 +1,5 @@
 #include "test.h"
+#include "temp_dir.h"
 #include "pkg_builder.h"
 #include "core/activation_bundle.h"
 #include "core/async_package_loader.h"
@@ -9,14 +10,13 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
-#include <unistd.h>
 using namespace amr;
 using namespace amrtest;
 namespace {
 struct Fixture {
-    std::string dir;std::vector<std::string> files;
-    Fixture(){std::string s=std::string(AMR_SOURCE_DIR)+"/build/dy-unit-XXXXXX";std::vector<char> b(s.begin(),s.end());b.push_back(0);dir=mkdtemp(b.data());}
-    ~Fixture(){bundle_config({});for(const auto& e:std::filesystem::directory_iterator(dir))std::remove(e.path().c_str());rmdir(dir.c_str());}
+    const TempDir scratch{"amr-activation-bundle-XXXXXX"};
+    const std::string& dir = scratch.path;
+    ~Fixture(){bundle_config({});}
     void catalog(const std::string& row,const std::string& id=std::string(64,'a')) {
         std::string rows=row+'\n';Sha256 h;h.update(rows.data(),rows.size());
         std::ofstream(dir+"/bundles.idx")<<"AMR-ACTIVATION-1\n"<<id<<'\n'<<sha256_hex(h.digest())<<'\n'<<rows;

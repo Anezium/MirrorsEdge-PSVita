@@ -173,6 +173,8 @@ public:
     // Lowest live linker slot among exports of this class (or a subclass)
     // with the given outer, including exports whose outer is an import.
     Object* find_export_child(const Object* outer, Name base_class) const;
+    // Exported children of a packaged outer, ordered by live linker slot.
+    std::vector<Object*> export_children(const Object* outer, const Class* base) const;
     // The dense ID table doubles as the VM operand cache. Streaming updates it
     // when an object is removed or its slot is reused.
     Object* object(uint32_t id) const { return id < objects_.size() ? objects_[id] : nullptr; }

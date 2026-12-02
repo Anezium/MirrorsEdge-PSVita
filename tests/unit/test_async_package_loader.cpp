@@ -1,4 +1,5 @@
 #include "test.h"
+#include "temp_dir.h"
 #include "pkg_builder.h"
 #include "core/async_package_loader.h"
 #include "core/instance.h"
@@ -8,19 +9,12 @@
 #include <cstdio>
 #include <fstream>
 #include <thread>
-#include <unistd.h>
 using namespace amr;
 using namespace amrtest;
 namespace {
 struct Fixture {
-    std::string dir;
-    Fixture() {
-        std::string pattern = std::string(AMR_SOURCE_DIR)+"/build/dt-unit-XXXXXX";
-        std::vector<char> path(pattern.begin(), pattern.end()); path.push_back(0);
-        char* created = mkdtemp(path.data()); if (created) dir = created;
-        CHECK(!dir.empty());
-    }
-    ~Fixture() { std::remove((dir+"/Level.upk").c_str()); std::remove((dir+"/Level.amb").c_str()); rmdir(dir.c_str()); }
+    const TempDir scratch{"amr-async-package-XXXXXX"};
+    const std::string& dir = scratch.path;
     void write(bool fields = false) {
         PkgBuilder b;
         const auto core = b.import("Core", "Package", 0, "Core");

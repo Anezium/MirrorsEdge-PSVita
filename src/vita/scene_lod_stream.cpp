@@ -76,12 +76,16 @@ bool SceneLodStream::reset(const SceneLods& lods, const std::vector<SceneDraw>& 
         group.exact = g < lods.exact_groups.size() && lods.exact_groups[g];
         if (centers) std::copy_n(centers->data() + size_t(lods.groups[g])*3, 3, group.center.data());
     }
-    size_t total = 0;
+    const auto fail = [this] {
+        *this = SceneLodStream{};
+        return false;
+    };
+    uint64_t total = 0;
     uint32_t biggest = 0;
     for (uint32_t i = 0; i < lods.clusters.size(); ++i) {
         const auto& c = lods.clusters[i];
         total += c.count[0];
-        if (total > index_bytes / stride || total > UINT32_MAX) return false;
+        if (total > index_bytes / stride || total > UINT32_MAX) return fail();
         auto& group = groups_[c.group];
         group.members.push_back(i);
         group.capacity += c.count[0];
@@ -92,13 +96,14 @@ bool SceneLodStream::reset(const SceneLods& lods, const std::vector<SceneDraw>& 
                 const auto* t = lods.indices.data() + c.first[l] + j;
                 const uint32_t lo = std::min({t[0], t[1], t[2]});
                 const uint32_t hi = std::max({t[0], t[1], t[2]});
-                if (options.index16 && hi - lo > 65535) return false;
+                if (options.index16 && hi - lo > 65535) return fail();
                 r.lo = std::min(lo, r.lo);
                 r.hi = std::max(hi, r.hi);
                 r.min_high = std::min(hi, r.min_high);
             }
         }
     }
+    if (total && !buffer_) return fail();
     uint32_t start = 0;
     for (auto& g : groups_) {
         g.start = start;
@@ -106,7 +111,7 @@ bool SceneLodStream::reset(const SceneLods& lods, const std::vector<SceneDraw>& 
         biggest = std::max(biggest, g.capacity);
     }
     capacity_bytes_ = total*stride;
-    max_group_bytes_ = biggest*stride;
+    max_group_bytes_ = size_t(biggest)*stride;
     if (options.index16) stage16_.resize(biggest);
     else stage32_.resize(biggest);
     if (!spatial_.empty()) build_node(0, uint32_t(spatial_.size()));

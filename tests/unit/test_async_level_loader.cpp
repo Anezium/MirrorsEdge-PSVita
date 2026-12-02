@@ -1,20 +1,17 @@
 #include "test.h"
+#include "temp_dir.h"
 #include "core/async_level_loader.h"
 #include "core/cache_hash.h"
 #include "core/linker.h"
 #include "core/scenario.h"
 #include <cstdio>
 #include <fstream>
-#include <unistd.h>
 using namespace amr;
 namespace {
 struct Fixture {
-    std::string dir, file, pack=std::string(64,'a');
-    Fixture() {
-        std::string pattern=std::string(AMR_SOURCE_DIR)+"/build/ds-unit-XXXXXX";
-        std::vector<char> d(pattern.begin(),pattern.end());d.push_back(0);dir=mkdtemp(d.data());
-    }
-    ~Fixture(){std::remove((dir+"/async.idx").c_str());if(!file.empty())std::remove((dir+"/"+file).c_str());std::remove((dir+"/config").c_str());std::remove((dir+"/Level.upk").c_str());rmdir(dir.c_str());}
+    const amrtest::TempDir scratch{"amr-async-level-XXXXXX"};
+    const std::string& dir = scratch.path;
+    std::string file, pack=std::string(64,'a');
     void catalog(const std::string& row){
         Sha256 h;h.update(row.data(),row.size());std::string hex;
         for(uint8_t c:h.digest()){hex+="0123456789abcdef"[c>>4];hex+="0123456789abcdef"[c&15];}

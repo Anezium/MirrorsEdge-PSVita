@@ -847,10 +847,7 @@ void n_AllOwnedComponents(Vm& vm, Frame& f, Object* self, uint8_t*) {
                 add(c);
             }
         }
-        if (self->package) {
-            for (Object* c : vm.linker().objects())
-                if (c && c->outer == self) add(c);
-        }
+        for (Object* c : vm.linker().export_children(self, component_class)) add(c);
     }
     size_t next = 0;
     vm.iterate(f, [&]() {

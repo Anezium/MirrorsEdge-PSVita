@@ -595,6 +595,24 @@ Object* Linker::find_export_child(const Object* outer, Name base_class) const {
     return first;
 }
 
+std::vector<Object*> Linker::export_children(const Object* outer, const Class* base) const {
+    std::vector<Object*> children;
+    if (!outer || !outer->package) return children;
+    for (size_t pi = 0; pi < packages_.size(); ++pi) {
+        const auto& links = links_[pi];
+        // An external child can only name its outer through a resolved import.
+        if (packages_[pi].get() != outer->package &&
+            std::find(links.imports.begin(), links.imports.end(), outer) == links.imports.end())
+            continue;
+        for (Object* child : links.exports)
+            if (child && child->outer == outer && child->is_a(base)) children.push_back(child);
+    }
+    // Streaming can reuse slots, so export order alone is insufficient.
+    std::sort(children.begin(), children.end(),
+              [](const Object* a, const Object* b) { return a->id < b->id; });
+    return children;
+}
+
 Object* Linker::resolve(const Package* p, int32_t index) const {
     if (index == 0) return nullptr;
     for (size_t pi = 0; pi < packages_.size(); ++pi) {

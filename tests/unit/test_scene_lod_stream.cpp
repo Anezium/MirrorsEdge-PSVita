@@ -170,6 +170,38 @@ TEST(lod_stream_budget_and_fidelity_all_modes) {
         }
 }
 
+TEST(lod_stream_failed_reset_discards_state) {
+    Fixture f;
+    SceneLodOptions opt;
+    opt.index16 = true;
+    std::vector<uint16_t> gpu(f.capacity);
+    SceneLodStream stream;
+    const size_t bytes = gpu.size() * sizeof(gpu[0]);
+    const auto empty = [&] {
+        CHECK(stream.draws().empty());
+        CHECK(stream.centers().empty());
+        CHECK(stream.selection().empty());
+        CHECK_EQ(stream.capacity_bytes(), 0u);
+        CHECK_EQ(stream.max_group_bytes(), 0u);
+        CHECK_EQ(stream.pending(), 0u);
+        CHECK_EQ(stream.upload().groups, 0u);
+    };
+    CHECK(stream.reset(f.lods, f.source, &f.centers, opt, gpu.data(), bytes));
+    CHECK(!stream.draws().empty());
+    const auto seed = gpu;
+    CHECK(!stream.reset(f.lods, f.source, &f.centers, opt, gpu.data(), bytes - 1));
+    empty();
+    CHECK(!stream.reset(f.lods, f.source, &f.centers, opt, nullptr, bytes));
+    empty();
+    auto invalid = f.lods;
+    invalid.indices[invalid.clusters.back().first[0]] = UINT32_MAX;
+    CHECK(!stream.reset(invalid, f.source, &f.centers, opt, gpu.data(), bytes));
+    empty();
+    CHECK(gpu == seed);
+    CHECK(stream.reset(f.lods, f.source, &f.centers, opt, gpu.data(), bytes));
+    CHECK(!stream.draws().empty());
+}
+
 TEST(lod_stream_dirty_single_group_and_reverted_requests) {
     Fixture f;
     SceneLodOptions opt;
