@@ -161,6 +161,8 @@ public:
     bool can_unload_package(const std::string& name) const;
     bool unload_package(const std::string& name, const std::unordered_set<Object*>& removed);
 
+    // Changes when a link/unlink can affect reflected lookups, including misses.
+    uint64_t binding_revision() const { return binding_revision_; }
     const LinkStats& stats() const { return stats_; }
     const std::vector<std::string>& errors() const { return errors_; }
     const std::vector<std::unique_ptr<Package>>& packages() const { return packages_; }
@@ -235,6 +237,7 @@ private:
     std::unordered_map<std::string, Object*> package_objects_;
     std::unordered_map<int, Function*> natives_;
     LinkStats stats_;
+    uint64_t binding_revision_ = 0;
     std::vector<std::string> errors_;
     std::unique_ptr<LinkerExtension> animation_cache_;
 };

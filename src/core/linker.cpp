@@ -1021,6 +1021,7 @@ bool Linker::link() {
     link_inner_props();
     build_function_tables();
     by_path_.compact();
+    ++binding_revision_;
     return true;
 }
 
@@ -1287,6 +1288,7 @@ bool Linker::unload_package(const std::string& name, const std::unordered_set<Ob
         break;
     }
     ++g_linker_generation;
+    ++binding_revision_;
     return true;
 }
 

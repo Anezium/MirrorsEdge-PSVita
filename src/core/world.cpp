@@ -1002,8 +1002,13 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
     {
     perf::ExclusiveZone iteration(perf::kActorIteration);
     tick_list_ = actors_;
-    Class* melee_weapon = lk_.find_class("AliceGame.AliceGameWeaponBase");
-    Class* kynapse_pawn = lk_.find_class("AliceGame.AliceGameKynapsePawn");
+    if (fight_binding_revision_ != lk_.binding_revision()) {
+        melee_weapon_class_ = lk_.find_class("AliceGame.AliceGameWeaponBase");
+        kynapse_pawn_class_ = lk_.find_class("AliceGame.AliceGameKynapsePawn");
+        fight_binding_revision_ = lk_.binding_revision();
+    }
+    Class* melee_weapon = melee_weapon_class_;
+    Class* kynapse_pawn = kynapse_pawn_class_;
     for (Object* a : tick_list_) {
         if (!is_live(a)) continue;
         // UE3's tickable actor list excludes bStatic, and its level filter

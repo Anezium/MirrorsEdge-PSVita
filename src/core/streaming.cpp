@@ -639,6 +639,7 @@ bool Linker::link_package(std::unique_ptr<Package> p, std::vector<Object*>* expo
     link_inner_props();
     build_function_tables();
     by_path_.compact();
+    ++binding_revision_;
     return true;
 }
 
