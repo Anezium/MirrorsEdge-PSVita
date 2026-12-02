@@ -3194,6 +3194,257 @@ void put_struct_member(Object* o, const char* name, const char* member, const vo
 }
 }  // namespace
 
+TEST(w1_tv0044_cooked_los_uses_view_and_pawn_range_and_rearms_after_stop) {
+    if (skip_if_no_data()) return;
+    Fixture fixture;
+    CHECK(fixture.load());
+    if (!fixture.ok) return;
+    auto* f = &fixture;
+    auto& w = *f->world;
+    auto* trigger = f->make("Engine.Trigger_LOS", nullptr, "LookTrigger");
+    auto* sequence = f->make("Engine.Sequence", nullptr, "LookSequence");
+    auto* event = f->make("Engine.SeqEvent_LOS", sequence, "LookEvent");
+    auto* player = f->make("Engine.PlayerController", nullptr, "LookController");
+    auto* pawn = f->make("Engine.Pawn", nullptr, "LookPawn");
+    auto* camera = f->make("Engine.Camera", nullptr, "LookCamera");
+    CHECK(trigger && event && sequence && player && pawn && camera);
+    if (!trigger || !event || !sequence || !player || !pawn || !camera) return;
+    register_kismet_natives(*f->vm, w, false);
+    put_bool(player, "bStatic", true);
+    put_bool(pawn, "bStatic", true);
+    w.prepare_begin_play();
+    w.adopt_streamed_level(nullptr, {player, pawn, trigger});
+    put(player, "Pawn", pawn);
+    put(player, "PlayerCamera", camera);
+    put(pawn, "Controller", player);
+    put(trigger, "Location", Vec3{});
+
+    put(event, "Originator", trigger);
+    put_bool(sequence, "bEnabled", true);
+    put_bool(event, "bEnabled", true);
+    put_bool(event, "bPlayerOnly", false);
+    put_bool(event, "bCheckForObstructions", false);
+    put(event, "ScreenCenterDistance", 1000.f);
+    put(event, "TriggerDistance", 4000.f);
+    put(event, "ReTriggerDelay", 0.f);
+    put(event, "MaxTriggerCount", int32_t(0));
+    output(event, 0, "Look");
+    output(event, 1, "Stop Look");
+    add_object(sequence, "SequenceObjects", event);
+    CHECK(w.kismet()->adopt_sequence(sequence, nullptr));
+    CHECK(w.begun_play());
+    CHECK(w.kismet()->check_activate(event, trigger, pawn, nullptr, true));
+    auto* cache = prop(camera, "CameraCache");
+    auto* pov = cache ? member(prop_struct_type(cache), "POV") : nullptr;
+    auto* loc = pov ? member(prop_struct_type(pov), "Location") : nullptr;
+    auto* rot = pov ? member(prop_struct_type(pov), "Rotation") : nullptr;
+    auto* pc_list = prop(trigger, "PCsWithLOS");
+    CHECK(cache && pov && loc && rot && pc_list);
+    if (!cache || !pov || !loc || !rot || !pc_list) return;
+    auto* view = camera->props + cache->offset + pov->offset;
+    const auto set_view = [&](Vec3 pos) {
+        std::memcpy(view + loc->offset, &pos, sizeof pos);
+        const Rot3 east{};
+        std::memcpy(view + rot->offset, &east, sizeof east);
+    };
+    const auto count = [&]() { return get<int32_t>(event, "TriggerCount"); };
+    const auto listed = [&]() {
+        return reinterpret_cast<const ScriptArray*>(trigger->props + pc_list->offset)->num;
+    };
+    const auto tick = [&]() {
+        CHECK(w.event_parms(trigger, "Tick", [&](Function* fn, uint8_t* parms) {
+            if (auto* dt = fn->find_prop(names().make("DeltaTime"))) arg_float(1.f / 30.f)(dt, parms + dt->offset);
+        }));
+    };
+    put(pawn, "Location", Vec3{-4001, 0, 0});
+    set_view({-1000, 0, 0});
+    tick();
+    CHECK_EQ(count(), 0);
+    put(pawn, "Location", Vec3{-4000, 0, 0});
+    set_view({0, -1000, 0});
+    tick();
+    CHECK_EQ(listed(), 0);
+    set_view({-2000, -1000, 0});
+    CHECK(w.event_parms(player, "GetPlayerViewPoint", {}, [&](Function* fn, const uint8_t* result) {
+        Vec3 found{};
+        if (auto* field = fn->find_prop(names().make("out_Location")))
+            std::memcpy(&found, result + field->offset, sizeof found);
+        CHECK_EQ(found.x, -2000.f);
+        CHECK_EQ(found.y, -1000.f);
+    }));
+    tick();
+    CHECK_EQ(listed(), 1);
+    CHECK_EQ(count(), 1);
+    tick();
+    CHECK_EQ(count(), 1);
+    put<Object*>(player, "Pawn", nullptr);
+    set_view({3000, 0, 0});
+    tick();
+    CHECK_EQ(listed(), 1);
+    put(player, "Pawn", pawn);
+    tick();
+    CHECK_EQ(listed(), 0);
+    CHECK_EQ(count(), 2);
+    set_view({-2000, -1000, 0});
+    tick();
+    CHECK_EQ(listed(), 1);
+    CHECK_EQ(count(), 3);
+    w.kismet()->remove_level({event, sequence, trigger});
+    w.remove_level({player, pawn, trigger});
+}
+
+TEST(w1_tv0044_destroy_component_keeps_row_identity_and_owner_alive) {
+    Fixture* f = ready();
+    if (!f) return;
+    auto& w = *f->world;
+    auto* pawn = f->make("AliceGame.AliceGameKynapsePawn", nullptr, "TeardownPawn");
+    auto* drop = f->make("AliceGame.AliceGameDropActor", nullptr, "TeardownDrop");
+    auto* cylinder = f->make("Engine.CylinderComponent", pawn, "TeardownCylinder");
+    auto* lamp = f->make("Engine.DynamicLightEnvironmentComponent", pawn, "TeardownLight");
+    auto* inventory = f->make("Engine.InventoryManager", pawn, "TeardownInventory");
+    auto* weapon = f->make("AliceGame.NPCWeapon_General_Melee_Blunt1", pawn, "TeardownWeapon");
+    CHECK(pawn && drop && cylinder && lamp && inventory && weapon);
+    if (!pawn || !drop || !cylinder || !lamp || !inventory || !weapon) return;
+    std::array<Object*, 5> meshes{};
+    constexpr auto rows = "NPCAttachmentComponentsArray";
+    struct Field {
+        Struct* type = nullptr;
+        uint8_t* data = nullptr;
+        void put_object(const char* name, Object* value) const {
+            std::memcpy(data + member(type, name)->offset, &value, sizeof value);
+        }
+        Object* object(const char* name) const {
+            Object* value = nullptr;
+            std::memcpy(&value, data + member(type, name)->offset, sizeof value);
+            return value;
+        }
+        void put_int(const char* name, int32_t value) const {
+            std::memcpy(data + member(type, name)->offset, &value, sizeof value);
+        }
+        void put_byte(const char* name, uint8_t value) const { data[member(type, name)->offset] = value; }
+        void put_flag(const char* name, bool value) const {
+            auto* p = member(type, name);
+            bool_set(p, data + p->offset, value);
+        }
+        bool flag(const char* name) const {
+            auto* p = member(type, name);
+            return bool_get(p, data + p->offset);
+        }
+    };
+    auto field = [&](Object* owner, const char* name, int i) {
+        Field row;
+        row.data = link(owner, name, i, &row.type);
+        return row;
+    };
+    auto slot = [&](int i) { return field(pawn, rows, i); };
+    auto& components = *reinterpret_cast<ScriptArray*>(pawn->props + prop(pawn, "Components")->offset);
+    array_free(components);
+    add_object(pawn, "Components", cylinder);
+    for (int i = 0; i < int(meshes.size()); ++i) {
+        auto* mesh = meshes[i] = f->make("Engine.SkeletalMeshComponent", pawn,
+                                        ("TeardownMesh" + std::to_string(i)).c_str());
+        CHECK(mesh);
+        if (!mesh) return;
+        add_object(pawn, "Components", mesh);
+        put(mesh, "Owner", pawn);
+        put_bool(mesh, "bAttached", true);
+        slot(i).put_object("CurrentAttachmentMeshComponent", mesh);
+        slot(i).put_byte("NPCAttachmentComponentAttachType", 0);
+    }
+    const auto arr = [](Object* owner, const char* name) {
+        return *reinterpret_cast<const ScriptArray*>(owner->props + prop(owner, name)->offset);
+    };
+    put_bool(pawn, "bCollideActors", true);
+    put(pawn, "Mesh", meshes[0]);
+    put(pawn, "InvManager", inventory);
+    put(inventory, "InventoryChain", weapon);
+    put(weapon, "Mesh", meshes[1]);
+    field(pawn, "WeaponParas", 0).put_int("ComponentIndex", 1);
+    field(pawn, "WeaponParas", 0).put_object("WeaponClass", weapon->cls);
+    for (int i = 0; i < 2; ++i) {
+        const auto shield = field(pawn, "ShieldComponentsArray", i);
+        shield.put_int("ComponentIndex", i + 1);
+        shield.put_flag("bAvaliable", true);
+        shield.put_flag("bInShield", true);
+    }
+    slot(1).put_object("CurrentDropActor", drop);
+    put(meshes[1], "ParentAnimComponent", meshes[0]);
+    put(meshes[1], "LightEnvironment", lamp);
+    auto& map = *reinterpret_cast<ScriptArray*>(meshes[1]->props + prop(meshes[1], "ParentBoneMap")->offset);
+    array_resize(map, 1, sizeof(int32_t));
+
+    for (int32_t invalid : {-1, 5}) npc_destroy_attachment_component(w, pawn, invalid);
+    CHECK_EQ(arr(pawn, "Components").num, 6);
+    CHECK(slot(1).object("CurrentDropActor") == drop);
+    npc_destroy_attachment_component(w, pawn, 1);
+    CHECK_EQ(arr(pawn, rows).num, 5);
+    CHECK_EQ(arr(pawn, "Components").num, 5);
+    CHECK(!slot(1).object("CurrentDropActor"));
+    CHECK(!slot(1).object("CurrentAttachmentMeshComponent"));
+    CHECK(!get<Object*>(meshes[1], "ParentAnimComponent"));
+    CHECK_EQ(map.num, 0);
+    CHECK(!get<Object*>(meshes[1], "LightEnvironment"));
+    CHECK(get<Object*>(meshes[1], "PreviousLightEnvironment") == lamp);
+    CHECK(!get_bool(meshes[1], "bAttached"));
+    CHECK(!get<Object*>(meshes[1], "Owner"));
+    CHECK(!get<Object*>(weapon, "Mesh"));
+    CHECK(get<Object*>(inventory, "InventoryChain") == weapon);
+    CHECK(!field(pawn, "ShieldComponentsArray", 0).flag("bAvaliable"));
+    CHECK(!field(pawn, "ShieldComponentsArray", 0).flag("bInShield"));
+    CHECK(field(pawn, "ShieldComponentsArray", 1).flag("bInShield"));
+    CHECK(w.is_live(drop) && w.is_live(pawn));
+
+    // The duplicate call and a meshless row must not clear a retained drop.
+    npc_destroy_attachment_component(w, pawn, 1);
+    slot(1).put_object("CurrentDropActor", drop);
+    npc_destroy_attachment_component(w, pawn, 1);
+    CHECK(slot(1).object("CurrentDropActor") == drop);
+    CHECK_EQ(arr(pawn, "Components").num, 5);
+
+    auto* sibling = f->make("Engine.SkeletalMeshComponent", pawn, "TeardownSibling");
+    auto* child = f->make("Engine.SkeletalMeshComponent", pawn, "TeardownChild");
+    CHECK(sibling && child);
+    if (!sibling || !child) return;
+    put(child, "Owner", pawn);
+    put_bool(child, "bAttached", true);
+    field(meshes[0], "Attachments", 0).put_object("Component", sibling);
+    field(meshes[0], "Attachments", 1).put_object("Component", meshes[2]);
+    field(meshes[2], "Attachments", 0).put_object("Component", child);
+    w.set_skeletal_attachment(meshes[2], meshes[0], names().make("TestSocket"));
+    slot(2).put_byte("NPCAttachmentComponentAttachType", 1);
+    slot(2).put_int("AttachSocketComponentIndex", 0);
+    npc_destroy_attachment_component(w, pawn, 2);
+    CHECK_EQ(arr(meshes[0], "Attachments").num, 1);
+    CHECK(field(meshes[0], "Attachments", 0).object("Component") == sibling);
+    CHECK_EQ(arr(meshes[2], "Attachments").num, 1);
+    CHECK(!w.skeletal_attachment(meshes[2]).parent);
+    CHECK(!get<Object*>(child, "Owner"));
+    CHECK(!get_bool(child, "bAttached"));
+    CHECK_EQ(arr(pawn, "Components").num, 4);
+
+    slot(3).put_byte("NPCAttachmentComponentAttachType", 1);
+    slot(3).put_int("AttachSocketComponentIndex", -1);
+    npc_destroy_attachment_component(w, pawn, 3);
+    npc_destroy_attachment_component(w, pawn, 4);
+    CHECK_EQ(arr(pawn, "Components").num, 2);
+    CHECK_EQ(arr(pawn, rows).num, 5);
+    auto* unregistered = f->make("Engine.SkeletalMeshComponent", pawn, "UnregisteredMesh");
+    CHECK(unregistered);
+    if (!unregistered) return;
+    put(unregistered, "Owner", pawn);
+    slot(0).put_object("CurrentAttachmentMeshComponent", unregistered);
+    npc_destroy_attachment_component(w, pawn, 0);
+    CHECK_EQ(arr(pawn, "Components").num, 2);
+    CHECK(get<Object*>(unregistered, "Owner") == pawn);
+    CHECK(get<Object*>(pawn, "Mesh") == meshes[0]);
+    slot(0).put_object("CurrentAttachmentMeshComponent", meshes[0]);
+    npc_destroy_attachment_component(w, pawn, 0);
+    CHECK(!get<Object*>(pawn, "Mesh"));
+    CHECK_EQ(arr(pawn, "Components").num, 1);
+    CHECK(get_bool(pawn, "bCollideActors"));
+    CHECK(w.is_live(pawn));
+}
+
 TEST(w1_tv0035_breakable_target_location_uses_live_render_origin) {
     Fixture* f = ready();
     if (!f) return;

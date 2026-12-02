@@ -32,6 +32,9 @@ bool npc_set_attached_hidden(World& world, Object* pawn, int32_t index, bool hid
 // LeftRagdollTime from RagdollTime (below 0.0001 uses 2 s) and plays the
 // ragdoll with the slot's physics asset.
 bool npc_unattach_component(World& world, Object* pawn, int32_t index, Object* drop = nullptr);
+// Sphinx opcode 6 clears one live attachment row without destroying the
+// pawn or its previously spawned drop. Missing rows and meshes are no-ops.
+void npc_destroy_attachment_component(World& world, Object* pawn, int32_t index);
 
 // The ragdoll physics asset of NPCAttachmentComponentsArray[index]: the
 // RagdollPhysicsAsset of the ComponentSkeletalMeshArray variant chosen at

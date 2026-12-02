@@ -28,6 +28,7 @@
 #include "world.h"
 #include "collision.h"
 #include "movement.h"
+#include "script.h"
 
 namespace amr {
 namespace {
@@ -2555,7 +2556,8 @@ public:
         : mesh_(lk.find_class("Engine.SkeletalMesh")),
           sequence_(lk.find_class("Engine.AnimSequence")),
           anim_set_(lk.find_class("Engine.AnimSet")),
-          component_(lk.find_class("Engine.SkeletalMeshComponent")) {
+          component_(lk.find_class("Engine.SkeletalMeshComponent")),
+          special_move_(lk.find_class("AliceGame.AliceSpecialMove")) {
         for (const char* path : {"Engine.Pawn", "Engine.Weapon", "AliceGame.Umbrella",
                                  "AliceGame.AliceGameNPCAttachedActor", "Engine.ActorFactory",
                                  "Engine.SequenceObject", "Engine.Prefab", "Engine.PrefabInstance",
@@ -2563,7 +2565,9 @@ public:
                                  "Engine.MorphSkeletalMeshActor"}) {
             if (const auto* cls = lk.find_class(path)) level_owners_.push_back(cls);
         }
-        for (const char* path : {"Engine.AnimNode", "Engine.AnimTree"})
+        // The pawn's SpecialMoveClasses point to defaults whose configured
+        // clips are selected by script, not by the starting animation tree.
+        for (const char* path : {"Engine.AnimNode", "Engine.AnimTree", "AliceGame.AliceSpecialMove"})
             if (const auto* cls = lk.find_class(path)) animation_owners_.push_back(cls);
     }
 
@@ -2586,7 +2590,13 @@ public:
             return;
         }
         if (object->kind == ObjKind::Class) {
-            if (visited_.insert(object).second) collect(static_cast<Class*>(object)->cdo);
+            if (visited_.insert(object).second) {
+                auto* cls = static_cast<Class*>(object);
+                collect(cls->cdo);
+                for (auto* move = cls; special_move_ && class_is_a(move, special_move_);
+                     move = move->super_class())
+                    if (move_classes_.insert(move).second) collect_move_script(*move);
+            }
             return;
         }
         if (!object->props || !object->cls || !is_dependency_owner(object) ||
@@ -2617,6 +2627,22 @@ private:
 
     void add_name(Name name) {
         if (!name.none()) names_.insert(name_key(name));
+    }
+
+    void collect_move_script(const Struct& owner) {
+        for (const Field* child = owner.children; child; child = child->next) {
+            if (child->kind == ObjKind::State) {
+                collect_move_script(*static_cast<const State*>(child));
+            } else if (child->kind == ObjKind::Function) {
+                const auto& code = static_cast<const Function*>(child)->script;
+                ScriptVisitor visitor;
+                visitor.on_token = [&](int32_t offset, uint8_t token) {
+                    if (token == EX_NameConst && size_t(offset) + 1 + sizeof(Name) <= code.size())
+                        add_name(mem_name(code.data() + offset + 1));
+                };
+                walk_script(code, visitor, nullptr);
+            }
+        }
     }
 
     static std::vector<Object*> export_order(const std::unordered_set<Object*>& assets) {
@@ -2674,9 +2700,11 @@ private:
     const Class* sequence_;
     const Class* anim_set_;
     const Class* component_;
+    const Class* special_move_;
     std::vector<const Class*> level_owners_;
     std::vector<const Class*> animation_owners_;
     std::unordered_set<Object*> visited_;
+    std::unordered_set<Class*> move_classes_;
     std::unordered_set<Object*> meshes_;
     std::unordered_set<Object*> sequences_;
     std::unordered_set<uint64_t> names_;
@@ -2749,7 +2777,7 @@ void animtree_retain_level_assets(Linker& lk, const std::vector<Object*>& object
     // Alice can switch weapons and outfits from the checkpoint and inventory
     // without a reference from the current level's actor array.
     for (const char* path : {"AliceGame.Default__AlicePawn", "AliceGame.Default__VorpalBlade",
-                             "AliceGame.Default__Umbrella",
+                             "AliceGame.Default__Umbrella", "AliceGame.Default__EyeStaff",
                              "CHAR_ArcheTypes.Archetype_AliceLondon",
                              "CHAR_ArcheTypes.Archetype_AliceWonderland"})
         dependencies.collect(lk.find(path));

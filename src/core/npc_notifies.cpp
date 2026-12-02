@@ -56,6 +56,10 @@ struct Row {
         Property* p = field(name);
         return p && p->pk == PropKind::Bool && bool_get(p, data + p->offset);
     }
+    void set_flag(const char* name, bool value) const {
+        Property* p = field(name);
+        if (p && p->pk == PropKind::Bool) bool_set(p, data + p->offset, value);
+    }
     ScriptArray* array(const char* name) const {
         const auto* p = field(name);
         return p && p->pk == PropKind::Array ? reinterpret_cast<ScriptArray*>(data + p->offset) : nullptr;
@@ -370,6 +374,61 @@ bool npc_set_attached_hidden(World& world, Object* pawn, int32_t index, bool hid
     npc_set_actor_hidden(world, actor, independent ? hide : (hide || world.get_bool(pawn, "bHidden")));
     world.set_bool(actor, "bHiddenBackup", hide);
     return true;
+}
+
+void npc_destroy_attachment_component(World& world, Object* pawn, int32_t index) {
+    constexpr auto attachments = "NPCAttachmentComponentsArray";
+    const Row attachment = row(world, pawn, attachments, index);
+    Object* mesh = attachment.object("CurrentAttachmentMeshComponent");
+    if (!mesh) return;
+    attachment.set_object("CurrentDropActor", nullptr);
+
+    switch (attachment.value<uint8_t>("NPCAttachmentComponentAttachType")) {
+    case 0: // ParentAttach
+        set_component(world, mesh, "ParentAnimComponent", nullptr);
+        if (auto* map = array_of(world, mesh, "ParentBoneMap")) array_free(*map);
+        break;
+    case 1: // SocketAttach
+        skeletal_detach_socket_child(world, row(world, pawn, attachments,
+            attachment.integer("AttachSocketComponentIndex", -1)).object("CurrentAttachmentMeshComponent"), mesh);
+        break;
+    }
+
+    const auto* weapons = array_of(world, pawn, "WeaponParas");
+    for (int32_t i = 0; weapons && i < weapons->num; ++i) {
+        const Row param = row(world, pawn, "WeaponParas", i);
+        if (param.integer("ComponentIndex", -1) != index) continue;
+        const auto* cls = param.field("WeaponClass");
+        Object* config_class = nullptr;
+        if (cls && cls->pk == PropKind::Class)
+            std::memcpy(&config_class, param.data + cls->offset, sizeof config_class);
+        if (!config_class) continue;
+        Object* inventory = world.get_object(pawn, "InvManager");
+        for (Object* weapon = world.get_object(inventory, "InventoryChain"); weapon;
+             weapon = world.get_object(weapon, "Inventory")) {
+            if (weapon->cls != config_class) continue;
+            set_component(world, weapon, "Mesh", nullptr);
+            break;
+        }
+    }
+    const auto* shields = array_of(world, pawn, "ShieldComponentsArray");
+    for (int32_t i = 0; shields && i < shields->num; ++i) {
+        const Row shield = row(world, pawn, "ShieldComponentsArray", i);
+        if (shield.integer("ComponentIndex", -1) != index) continue;
+        shield.set_flag("bAvaliable", false);
+        shield.set_flag("bInShield", false);
+    }
+    if (index == 0 && get_component(world, pawn, "Mesh") == mesh)
+        set_component(world, pawn, "Mesh", nullptr);
+    if (Object* light = get_component(world, mesh, "LightEnvironment")) {
+        if (world.get_bool(mesh, "bAttached")) {
+            set_component(world, mesh, "PreviousLightEnvironment", light);
+            world.set_bool(mesh, "bNeedsReattach", true);
+        }
+        set_component(world, mesh, "LightEnvironment", nullptr);
+    }
+    detach_registered_component(world, pawn, mesh);
+    attachment.set_object("CurrentAttachmentMeshComponent", nullptr);
 }
 
 bool npc_unattach_component(World& world, Object* pawn, int32_t index, Object* drop) {

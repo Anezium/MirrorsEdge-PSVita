@@ -4030,6 +4030,44 @@ bool remove_skeletal_attachment(Object* mesh, Object* component, std::vector<Obj
     return false;
 }
 
+std::vector<Object*> skeletal_children(Object* component) {
+    std::vector<Object*> children;
+    const auto* field = class_prop(component, "Attachments");
+    if (!field || field->pk != PropKind::Array || !component->props) return children;
+    const auto* inner = prop_inner(field);
+    auto* layout = prop_struct_type(inner);
+    const auto* child = layout ? layout->find_prop(names().make("Component")) : nullptr;
+    if (!child || (child->pk != PropKind::Object && child->pk != PropKind::Component)) return children;
+    const auto& array = *reinterpret_cast<const ScriptArray*>(component->props + field->offset);
+    const auto stride = prop_element_stride(inner);
+    for (int32_t i = 0; i < array.num; ++i) {
+        Object* value = nullptr;
+        std::memcpy(&value, static_cast<const uint8_t*>(array.data) + size_t(i) * stride + child->offset,
+                    sizeof value);
+        if (value) children.push_back(value);
+    }
+    return children;
+}
+
+void conditional_detach_component(World& world, Object* component) {
+    if (!component || !component->props) return;
+    if (world.get_bool(component, "bAttached")) {
+        // Clear first so a malformed attachment cycle cannot recurse back
+        // into the same virtual detach. Keep the skeletal attachment records.
+        world.set_bool(component, "bAttached", false);
+        array_remove(world.get_object(component, "Owner"), "AllComponents", component);
+        animtree_reset_component(world, component);
+        if (auto* life = world.particle_life()) life->detached(component);
+        for (auto* child : skeletal_children(component)) conditional_detach_component(world, child);
+    }
+    world.set_object(component, "Owner", nullptr);
+    const auto* scene = class_prop(component, "Scene");
+    const auto* layout = prop_struct_type(scene);
+    const auto* dummy = layout ? layout->find_prop(names().make("Dummy")) : nullptr;
+    if (dummy && dummy->pk == PropKind::Int)
+        std::memset(component->props + scene->offset + dummy->offset, 0, sizeof(int32_t));
+}
+
 // --- W1 enemy reach --------------------------------------------------------
 // The standard Engine natives the enemy classes (AliceGameKynapsePawn family
 // and their weapons/controllers) call. Behaviours follow the UE3 reference
@@ -5800,6 +5838,25 @@ void n_SetColorParameter(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 #define NATIVE_CASE(path, fn) {path, fn}
 
 }  // namespace
+
+void skeletal_detach_socket_child(World& world, Object* parent, Object* child) {
+    if (!child) return;
+    std::unordered_set<Object*> visited;
+    for (auto* mesh = parent; mesh && visited.insert(mesh).second;
+         mesh = obj_ref(world, mesh, "ParentAnimComponent")) {
+        const auto children = skeletal_children(mesh);
+        if (std::find(children.begin(), children.end(), child) == children.end()) continue;
+        conditional_detach_component(world, child);
+        remove_skeletal_attachment(mesh, child);
+        if (child->is_a(world.linker().find_class("Engine.SkeletalMeshComponent")))
+            world.set_skeletal_attachment(child, nullptr);
+    }
+}
+
+void detach_registered_component(World& world, Object* owner, Object* component) {
+    if (component && array_remove(owner, "Components", component))
+        conditional_detach_component(world, component);
+}
 
 void tick_camera_anims(World& world, Object* camera, float dt) {
     recycle_finished_camera_anims(world, camera, dt);

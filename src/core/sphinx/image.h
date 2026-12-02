@@ -24,6 +24,7 @@ enum class Opcode : uint8_t {
     PlayAnim = 0,
     WaitTime = 2,
     PreAttackDist = 4,
+    DestroyComponent = 6,
     ChangeMaterial = 7,
     ConditionJump = 14,
     ChangeFightConditionIndex = 15,

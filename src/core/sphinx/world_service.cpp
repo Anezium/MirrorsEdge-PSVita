@@ -881,6 +881,12 @@ struct WorldService::Impl {
                     return true;
                 }
                 case 3: return play_particle(action.record, fields);
+                case uint8_t(Opcode::DestroyComponent): {
+                    const int32_t index = fields.integer("ComponentIndex", -1);
+                    npc_destroy_attachment_component(world(), pawn, index);
+                    SPHINX_TRACE(*this, "destroy component index=%d", index);
+                    return true;
+                }
                 case uint8_t(Opcode::ChangeMaterial): {
                     const Id asset = data.data().records[action.record].asset;
                     npc_change_material(world(), pawn, resolve_asset({asset, 0, ValueKind::Object}));

@@ -29,6 +29,8 @@ float actor_gravity_z(World& world, Object* actor);
 void set_mesh_material(World& world, Object* component, int32_t slot, Object* material);
 void initialize_original_materials(World& world, Object* component);
 void set_material_scalar_start_time(World& world, Object* instance, Name parameter, float offset);
+void skeletal_detach_socket_child(World& world, Object* parent, Object* child);
+void detach_registered_component(World& world, Object* owner, Object* component);
 
 // Force-translucency proxy state after a request (retail 0x823F90E8): the
 // signed rate (target - current) / duration on a fade lane longer than
