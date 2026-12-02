@@ -509,7 +509,7 @@ bool Kismet::find_event(const std::string& name, Object** out) {
 
 void Kismet::trace(const std::string& text) {
     if (!trace_on_) return;
-    if (trace_lines_.size() < 4000) trace_lines_.emplace_back(frame_, text);
+    if (trace_lines_.size() < kTraceLineLimit) trace_lines_.emplace_back(frame_, text);
 }
 
 void Kismet::stop(Object* op, const std::string& why) {
@@ -3570,11 +3570,6 @@ std::string kismet_matinee_report(const World& world) {
 }
 
 void Kismet::print_summary() const {
-    if (trace_on_) {
-        std::printf("kismet trace (%llu lines, frame 0 = level start):\n",
-                    static_cast<unsigned long long>(trace_lines_.size()));
-        for (const auto& t : trace_lines_) std::printf("  %s\n", t.second.c_str());
-    }
     size_t objects = 0;
     for (const auto& kv : objects_of_) objects += kv.second.size();
     std::printf("kismet: %llu sequences (%llu root), %llu objects, %llu events registered, "

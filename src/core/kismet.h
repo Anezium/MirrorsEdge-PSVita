@@ -118,6 +118,9 @@ public:
     // the touch path, for the route report host and Vita both print.
     int touch_activations() const { return touch_activations_; }
     std::vector<std::string> touch_trace() const;
+    // The first kTraceLineLimit lines are kept. The W1 fight tape logs over
+    // 4,000 before FinishSequence_14 at f3902 with per-frame logging on.
+    static constexpr size_t kTraceLineLimit = 16000;
     const auto& trace_lines() const { return trace_lines_; }
     // Events and ops that fired, by class path, for the route report.
     const std::map<std::string, int>& event_class_counts() const { return event_class_counts_; }

@@ -1602,6 +1602,12 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         if (!matinee_report.empty()) host.log(matinee_report);
     }
     if (opt.kismet_trace) {
+        // Through the host log so the Vita card log carries the trace too.
+        if (const Kismet* k = world.kismet()) {
+            host.log(format("kismet trace (%llu lines, frame 0 = level start):",
+                            static_cast<unsigned long long>(k->trace_lines().size())));
+            for (const auto& entry : k->trace_lines()) host.log("  " + entry.second);
+        }
         kismet_print_summary(world);
         if (const Kismet* k = world.kismet()) {
             for (const auto& entry : k->trace_lines()) {
