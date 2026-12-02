@@ -101,6 +101,7 @@ public:
     bool find_event(const std::string& event_name, Object** out);
     // Variables linked to a VariableLink (bWriteable or not), by link desc.
     std::vector<Object*> variables_matching(Object* op, Class* want, const std::string& desc);
+    std::vector<Object*> linked_object_values(Object* op, const std::string& desc);
     std::vector<Object*> linked_ops(Object* op, Class* want, bool recurse);
     void populate_variables(Object* op);
     void publish_variables(Object* op);
@@ -210,6 +211,7 @@ private:
     bool activate_sequence(Object* seq, Object* entry);
     void run_native_activated(Object* op, int input_index);
     void dispatch_action_handlers(Object* op);
+    std::vector<Object*> target_objs(Object* op);
     void set_client_camera_fade(Object* controller, Object* op, bool enabled);
     void run_native_update(Object* op, float dt, bool* finished, bool* produced_output);
     void deactivate(Object* op);

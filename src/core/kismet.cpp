@@ -87,6 +87,10 @@ bool uses_stock_action_handler(const Object* op) {
     if (!op || !op->cls) return false;
     const auto& cls = op->cls->path();
     if (cls == "AliceGame.SeqAct_ForceResetCamera") return true;
+    // The VoT_04 teleports use the cooked handler. The fight tutorial's
+    // teleport remains on its existing playback policy pending qualification.
+    if (cls == "Engine.SeqAct_Teleport")
+        return op->package && op->package->name() == "Chapter1_W1_VoT_04_S";
     // REQ-0049 closes this paired authored input gate. Other cinematic
     // scenes still use their existing host coverage and playback policy.
     return cls == "Engine.SeqAct_ToggleCinematicMode" && op->package &&
@@ -1104,6 +1108,28 @@ bool Kismet::activate_input(Object* op, int input_index) {
     return true;
 }
 
+std::vector<Object*> Kismet::target_objs(Object* op) {
+    // Populated Targets are preferred, but some cooked actions link the
+    // singular Target connector without a reflected PropertyName.
+    std::vector<Object*> out;
+    if (Property* p = kprop(op, KTargets); p && p->pk == PropKind::Array && op->props) {
+        auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
+        Property* inner = prop_inner(p);
+        const int32_t es = inner ? prop_element_stride(inner) : 0;
+        for (int32_t i = 0;
+             arr->data && inner && inner->pk == PropKind::Object && es > 0 && i < arr->num; ++i) {
+            Object* o = nullptr;
+            std::memcpy(&o, static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es), sizeof o);
+            if (o) out.push_back(o);
+        }
+    }
+    for (const char* desc : {"Target", "Targets"})
+        for (Object* v : named_variables(op, desc))
+            if (Object* o = var_object(v))
+                if (std::find(out.begin(), out.end(), o) == out.end()) out.push_back(o);
+    return out;
+}
+
 void Kismet::dispatch_action_handlers(Object* op) {
     if (!kbool(op, KbCallHandler)) return;
     Name handler = world_.get_name(op, "HandlerName");
@@ -1115,14 +1141,21 @@ void Kismet::dispatch_action_handlers(Object* op) {
         world_.set_name(op, "HandlerName", handler);
     }
 
+    // A handler can change reflected links. Snapshot the targets in order.
+    std::vector<Object*> targets;
     Property* field = kprop(op, KTargets);
-    if (!field || field->pk != PropKind::Array || stride_of(field) != sizeof(Object*)) return;
-    auto& array = *reinterpret_cast<ScriptArray*>(op->props + field->offset);
-    if (!array.data || array.num <= 0) return;
-    auto** first = static_cast<Object**>(array.data);
-    // A handler can change reflected links. Dispatch the populated targets
-    // of this activation in order.
-    const std::vector<Object*> targets(first, first + array.num);
+    if (field && field->pk == PropKind::Array && stride_of(field) == sizeof(Object*)) {
+        const auto& array = *reinterpret_cast<const ScriptArray*>(op->props + field->offset);
+        if (array.data && array.num > 0) {
+            auto** first = static_cast<Object**>(array.data);
+            targets.assign(first, first + array.num);
+        }
+    }
+    // A linked player is already represented by its controller in Targets.
+    // Only consult the connectors when the reflected array is not populated.
+    if (targets.empty() && op->cls->path() == "Engine.SeqAct_Teleport")
+        targets = target_objs(op);
+    if (targets.empty()) return;
     auto* controller_class = lk_.find_class("Engine.Controller");
     const auto handler_name = names().str(handler);
     auto valid = [&](Object* o) {
@@ -1323,27 +1356,6 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         return;
     }
     auto targets = [&]() { return var_objects(op, "Targets"); };
-    // The op's Targets after PopulateLinkedVariableValues (the "Target"/"Targets"
-    // variable links all carry PropertyName=Targets), then the var links.
-    auto target_objs = [&]() {
-        std::vector<Object*> out;
-        if (Property* p = kprop(op, KTargets); p && p->pk == PropKind::Array && op->props) {
-            auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
-            Property* inner = prop_inner(p);
-            const int32_t es = inner ? prop_element_stride(inner) : 0;
-            for (int32_t i = 0;
-                 arr->data && inner && inner->pk == PropKind::Object && es > 0 && i < arr->num; ++i) {
-                Object* o = nullptr;
-                std::memcpy(&o, static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es), sizeof o);
-                if (o) out.push_back(o);
-            }
-        }
-        for (const char* desc : {"Target", "Targets"})
-            for (Object* v : named_variables(op, desc))
-                if (Object* o = var_object(v))
-                    if (std::find(out.begin(), out.end(), o) == out.end()) out.push_back(o);
-        return out;
-    };
     // The impulse on an input link while the op runs its Activated step.
     auto input_impulse = [&](int i) {
         uint8_t* in = input_link(op, i);
@@ -1410,7 +1422,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         const Streaming* streaming = streaming_instance();
         if (streaming && streaming->stock_kismet_actions() && kbool(op, KbCallHandler)) {
             const Class* volume_class = vm_.linker().find_class("Engine.LevelStreamingVolume");
-            for (Object* target : target_objs()) {
+            for (Object* target : target_objs(op)) {
                 if (!target->is_a(volume_class) || !world_.is_live(target)) continue;
                 if (!world_.event_parms(target, "OnToggle", [&](Function* fn, uint8_t* parms) {
                     if (Property* action = fn->find_prop(names().make("Action")))
@@ -1420,7 +1432,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         }
     } else if (cls == "Engine.SeqAct_SetPhysics") {
         if (!kbool(op, KbCallHandler)) return;
-        for (Object* target : target_objs()) {
+        for (Object* target : target_objs(op)) {
             if (!target->is_a(world_.actor_class()) || !world_.is_live(target)) continue;
             const bool handled = world_.event_parms(target, "OnSetPhysics", [&](Function* fn, uint8_t* parms) {
                 if (Property* action = fn->find_prop(names().make("Action")))
@@ -1432,6 +1444,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
                       " requested " + std::to_string(world_.get_byte(op, "newPhysics")));
         }
     } else if (cls == "Engine.SeqAct_Teleport") {
+        // Legacy fallback for as-yet unqualified teleport scenes.
         Object* dest = nullptr;
         std::vector<Object*> d = var_objects(op, "Destination");
         if (!d.empty()) dest = d.front();
@@ -1452,7 +1465,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         // Actor.OnToggleHidden reads the impulse: Hide, UnHide, else toggle.
         if (!kbool(op, KbCallHandler)) return;
         const Name handler = names().make("OnToggleHidden");
-        for (Object* target : target_objs()) {
+        for (Object* target : target_objs(op)) {
             Object* receiver = target;
             if (!vm_.find_function(receiver, handler)) {
                 if (receiver->is_a(world_.pawn_class())) receiver = world_.get_object(receiver, "Controller");
@@ -1660,7 +1673,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         // the Enable input sets bGodMode, Disable clears it, Toggle flips it.
         // A pawn target resolves to its controller, as the retail cast does.
         bool handled = false;
-        for (Object* t : target_objs()) {
+        for (Object* t : target_objs(op)) {
             Object* controller = t;
             if (controller_class_ && t && !t->is_a(controller_class_))
                 controller = kobject(t, KController);
@@ -1695,7 +1708,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             else if (kbool(op, KbCollideActors)) collision = 4;  // COLLIDE_TouchAll
         }
         bool any = false;
-        for (Object* t : target_objs()) {
+        for (Object* t : target_objs(op)) {
             if (!t || !t->props || !t->cls) continue;
             const bool collided_before = kbool(t, KbCollideActors);
             if (uint8_t* a = kaddr(t, KCollisionType)) *a = collision;
@@ -1968,7 +1981,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         }
         fire_output(op, 0);
     } else if (cls == "AliceGame.SeqAct_ToggleSpawnXPAndHP") {
-        for (Object* target : target_objs()) {
+        for (Object* target : target_objs(op)) {
             if (!world_.event_parms(target, "OnToggleSpawnXPAndHP", [&](Function* fn, uint8_t* parms) {
                     if (Property* action = fn->find_prop(names().make("Action")))
                         std::memcpy(parms + action->offset, &op, sizeof op);
@@ -3358,6 +3371,26 @@ std::vector<Object*> Kismet::variables_matching(Object* op, Class* want, const s
     return out;
 }
 
+std::vector<Object*> Kismet::linked_object_values(Object* op, const std::string& desc) {
+    std::vector<Object*> values;
+    const Class* list_class = lk_.find_class("Engine.SeqVar_ObjectList");
+    for (Object* var : variables_matching(op, seq_var_object_class_, desc)) {
+        if (var->is_a(list_class)) {
+            if (Property* p = world_.prop_of(var, "ObjList");
+                p && p->pk == PropKind::Array && stride_of(p) == sizeof(Object*)) {
+                const auto& list = *reinterpret_cast<const ScriptArray*>(var->props + p->offset);
+                if (list.data && list.num > 0) {
+                    auto** first = static_cast<Object**>(list.data);
+                    values.insert(values.end(), first, first + list.num);
+                }
+            }
+        } else {
+            values.push_back(var_object(var));
+        }
+    }
+    return values;
+}
+
 std::vector<Object*> Kismet::linked_ops(Object* op, Class* want, bool recurse) {
     std::vector<Object*> out;
     if (!op || !op->props) return out;
@@ -3528,7 +3561,16 @@ void var_list_native(Vm& vm, Frame& f, Object* self, const char* want_path) {
     fill_object_array(arr, op, k.variables_matching(self, want, desc));
 }
 
-void n_GetObjectVars(Vm& vm, Frame& f, Object* self, uint8_t*) { var_list_native(vm, f, self, "Engine.SeqVar_Object"); }
+void n_GetObjectVars(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    uint8_t temp[sizeof(ScriptArray)] = {0};
+    Property* prop = nullptr;
+    ScriptArray* arr = nullptr;
+    const bool have = out_array(vm, f, temp, &prop, &arr);
+    const std::string desc = vm.get_str(f);
+    vm.finish(f);
+    // Stock script callers receive the linked values, not the SeqVar objects.
+    if (have) fill_object_array(arr, prop, K(vm, f).linked_object_values(self, desc), true);
+}
 void n_GetBoolVars(Vm& vm, Frame& f, Object* self, uint8_t*) { var_list_native(vm, f, self, "Engine.SeqVar_Bool"); }
 void n_GetInterpDataVars(Vm& vm, Frame& f, Object* self, uint8_t*) { var_list_native(vm, f, self, "Engine.SeqVar_InterpData"); }
 

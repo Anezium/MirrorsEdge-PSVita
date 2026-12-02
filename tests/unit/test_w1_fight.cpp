@@ -9495,3 +9495,76 @@ TEST(w1_streamed_keyhole_bevel_keeps_cooked_mesh) {
     CHECK(mesh);
     CHECK(get<Object*>(comp, "StaticMesh") == mesh);
 }
+
+TEST(w1_super_pad_teleport_dispatches_singular_target_to_cooked_handler) {
+    if (skip_if_no_data()) return;
+    const char* dir = std::getenv("AMR_W1_FIGHT_PACKAGES");
+    if (!dir || !*dir) {
+        std::puts("    SKIP: AMR_W1_FIGHT_PACKAGES is not set");
+        return;
+    }
+    auto level = Package::load_file(std::string(dir) + "/Chapter1_W1_VoT_04_S.upk", nullptr);
+    CHECK(level);
+    if (!level) return;
+    const auto* package = level.get();
+    Fixture f;
+    CHECK(f.load(std::move(level)));
+    if (!f.ok) return;
+    auto* teleport = f.lk.resolve(package, 1526);
+    auto* destination = f.lk.resolve(package, 1394);
+    CHECK(teleport && destination);
+    if (!teleport || !destination) return;
+    CHECK(names().str(destination->name) == "PathNode_0");
+    CHECK(get_bool(teleport, "bCallHandler"));
+    CHECK(get_bool(teleport, "bUpdateRotation"));
+
+    auto& w = *f.world;
+    register_kismet_natives(*f.vm, w, false);
+    auto& k = *w.kismet();
+    CHECK(k.adopt_sequence(teleport->outer, nullptr));
+    k.set_trace(true);
+    auto* pawn = f.make("AliceGame.AlicePawn", nullptr, "TeleportTestPawn");
+    auto* object_var = f.make("Engine.SeqVar_Object", teleport->outer, "TeleportTarget");
+    CHECK(pawn && object_var);
+    if (!pawn || !object_var) return;
+    CHECK_EQ(w.adopt_streamed_level(nullptr, {pawn}), 1u);
+    put(object_var, "ObjValue", pawn);
+
+    // Keep the placed Destination link, and use the singular Target connector
+    // without filling the reflected Targets array, as on placed export 1526.
+    int target_pin = -1;
+    const auto links = get<ScriptArray>(teleport, "VariableLinks");
+    for (int i = 0; i < links.num; ++i) {
+        Struct* layout = nullptr;
+        const auto* row = link(teleport, "VariableLinks", i, &layout);
+        const auto* desc = member(layout, "LinkDesc");
+        if (row && desc && str_get(*reinterpret_cast<const ScriptArray*>(row + desc->offset)) == "Target")
+            target_pin = i;
+    }
+    CHECK(target_pin >= 0);
+    if (target_pin < 0) return;
+    variable(teleport, target_pin, "Target", object_var, false);
+    const Vec3 from{120, 310, 560};
+    const Rot3 facing{0, 2048, 0};
+    const Vec3 goal = w.get_vec(destination, "Location");
+    const Rot3 rotation = w.get_rot(destination, "Rotation");
+    for (const bool update_rotation : {true, false}) {
+        w.set_vec(pawn, "Location", from);
+        w.set_rot(pawn, "Rotation", facing);
+        put_bool(teleport, "bUpdateRotation", update_rotation);
+        CHECK(k.activate_input(teleport, 0));
+        const auto got = w.get_vec(pawn, "Location");
+        CHECK_EQ(got.x, goal.x);
+        CHECK_EQ(got.y, goal.y);
+        CHECK_EQ(got.z, goal.z);
+        CHECK_EQ(w.get_rot(pawn, "Rotation").yaw, update_rotation ? rotation.yaw : facing.yaw);
+    }
+    bool called = false;
+    for (const auto& entry : k.trace_lines())
+        called |= entry.second.find("handler OnTeleport ") != std::string::npos;
+    CHECK(called);
+    put_bool(teleport, "bCallHandler", false);
+    w.set_vec(pawn, "Location", from);
+    CHECK(k.activate_input(teleport, 0));
+    CHECK_EQ(w.get_vec(pawn, "Location").x, from.x);
+}
