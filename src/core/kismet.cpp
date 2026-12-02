@@ -42,11 +42,11 @@ int32_t stride_of(Property* p) {
     return inner ? prop_element_stride(inner) : 0;
 }
 
-bool bool_at(Property* p, uint8_t* e) { return p && bool_get(p, e + p->offset); }
+bool bool_at(Property* p, const uint8_t* e) { return p && bool_get(p, e + p->offset); }
 void bool_put(Property* p, uint8_t* e, bool v) {
     if (p) bool_set(p, e + p->offset, v);
 }
-int32_t int_at(Property* p, uint8_t* e) {
+int32_t int_at(Property* p, const uint8_t* e) {
     int32_t v = 0;
     if (p) std::memcpy(&v, e + p->offset, 4);
     return v;
