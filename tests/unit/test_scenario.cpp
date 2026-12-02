@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "core/package.h"
+#include "core/package_load_context.h"
 #include "core/native_retention.h"
 #include "core/cache_hash.h"
 #include "pkg_builder.h"
@@ -285,6 +286,17 @@ TEST(replay_tapes_parse_and_sample_identically_on_every_build) {
 }
 
 TEST(scenario_native_retention_rejects_bad_identity_and_only_falls_back_when_absent) {
+    // Scenario sets the process owner stamp; leave it and its bounded
+    // AMB1 diagnostic buffer as they were for the remaining unit cases.
+    struct RestorePackageIdentity {
+        PackageLoadContext& ctx = owner_package_context();
+        std::string pack_id = ctx.pack_id;
+        BodyBlobCounters blobs = ctx.blobs;
+        ~RestorePackageIdentity() {
+            ctx.pack_id = std::move(pack_id);
+            ctx.blobs = std::move(blobs);
+        }
+    } restore;
     auto root = (std::filesystem::temp_directory_path() / "amr-nrm-scenario-XXXXXX").string();
     const auto* dir = mkdtemp(root.data());
     CHECK(dir != nullptr);
