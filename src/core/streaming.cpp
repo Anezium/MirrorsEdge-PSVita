@@ -687,6 +687,9 @@ bool Streaming::load_asset_package(const std::string& name) {
     StreamInstancer inst(lk_, &stats_);
     for (Object* o : exports)
         if (o && o->kind == ObjKind::Object) inst.ensure(o, 0);
+    // Runtime-selected CH_Alice_*_SF outfits are deliberately kept open.
+    // They are outside WorldInfo.StreamingLevels and have no manifest rows.
+    // Do not release their bytes without adding an outfit dependency cook.
     return true;
 }
 
@@ -1233,6 +1236,8 @@ bool Streaming::adopt_preloaded(size_t index) {
     ++activation_work_;
     const auto adoption_begin = wall_us();
     if (pre.navigation) navigation_.emplace(l.package, std::move(pre.navigation));
+    // Manifest mode must not mask a missing row during BeginPlay.
+    if (retention_ && release_after_load_ && pre.package) pre.package->release_bytes();
     const size_t added = world_.adopt_streamed_level(pre.level, pre.actors);
     const auto actors_end = wall_us();
     stats_.actors_added += int(added);
@@ -1255,7 +1260,7 @@ void Streaming::finish_load(size_t index) {
     state_.sync_visibility(index);
     write_flags(index);
     emit(frame_, index, true, state_.is_visible(l.name));
-    if (release_after_load_) {
+    if (!retention_ && release_after_load_) {
         auto it = preloaded_.find(l.name);
         if (it != preloaded_.end() && it->second.package)
             it->second.package->release_bytes();
@@ -1359,6 +1364,9 @@ void Streaming::load_level(size_t index) {
     }
     const auto adoption_begin = wall_us();
     if (navigation) navigation_.emplace(l.package, std::move(navigation));
+    // Navigation, collision, actor ordinals and selected exports are ready.
+    // Close before callbacks so an unselected native payload fails closed.
+    if (retention_ && release_after_load_) pkg_ptr->release_bytes();
     const size_t added = world_.adopt_streamed_level(level, actors);
     const auto actors_end = wall_us();
     stats_.actors_added += int(added);
@@ -1380,7 +1388,7 @@ void Streaming::load_level(size_t index) {
     // The collision world is already built when a later level joins; its
     // bodies are not needed after adoption, so a release-enabled run frees
     // them here instead of holding the sublevel resident for the whole run.
-    if (release_after_load_ && pkg_ptr) pkg_ptr->release_bytes();
+    if (!retention_ && release_after_load_) pkg_ptr->release_bytes();
 }
 
 void Streaming::release_package_bytes() {
