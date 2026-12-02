@@ -10094,3 +10094,724 @@ TEST(w1_tv0058_J03) { tv58_lateral(3); }
 TEST(w1_tv0058_J04) { tv58_lateral(4); }
 TEST(w1_tv0058_N01) { tv58_tutorial_geometry({34, 34, 79}, -21.96276855f); }
 TEST(w1_tv0058_N02) { tv58_tutorial_geometry({17, 17, 39.5f}, 17.53723145f); }
+
+namespace {
+
+// TV-0059, transcribed from exchange/tests/TV-0059.json. Fake hits in
+// semantic cases are the vector's specified inputs, not a replay aid.
+constexpr Vec3 tv59_slide_normal{.27060163f, -.27059633f, .92387891f};
+constexpr Vec3 tv59_center{-164607.28125f, -77796.828125f, -121839.1328125f};
+constexpr Vec3 tv59_input_velocity{300, -300, -100};
+
+void tv59_vec(Vec3 actual, Vec3 expected, float tolerance = .002f) {
+    CHECK_NEAR(actual.x, expected.x, tolerance);
+    CHECK_NEAR(actual.y, expected.y, tolerance);
+    CHECK_NEAR(actual.z, expected.z, tolerance);
+}
+Vec3 tv59_scale(Vec3 v, float scale) { return {v.x * scale, v.y * scale, v.z * scale}; }
+
+struct Tv59Collision : GeometryCollisionWorld {
+    struct Move { Vec3 delta; };
+    std::vector<Move> moves;
+    SweepHit line{};
+    SweepHit forward{};
+    Vec3 floor_delta{};
+    Vec3 floor_extent{};
+    Vec3 forward_extent{};
+    int lines = 0;
+    int fits = 0;
+    bool force_miss = false;
+    bool material = false;
+    bool complex = false;
+    World* world = nullptr;
+    Object* pawn = nullptr;
+    uint8_t switch_on_sweep = 0;
+    int stop_after = -1;
+
+    bool line_trace(const Vec3& start, const Vec3& end, const Vec3& extent,
+                    SweepHit* hit, const Object*, float, bool, SweepContact,
+                    const LineTraceQuery* query) override {
+        ++lines;
+        floor_delta = {end.x - start.x, end.y - start.y, end.z - start.z};
+        floor_extent = extent;
+        material = query && query->material;
+        complex = query && query->complex;
+        if (!line.hit || force_miss) return false;
+        *hit = line;
+        hit->location = {start.x + floor_delta.x * hit->time, start.y + floor_delta.y * hit->time,
+                         start.z + floor_delta.z * hit->time};
+        return true;
+    }
+
+    bool sweep_cylinder(const Vec3& start, const Vec3& end, float radius, float height, SweepHit* hit,
+                        const Vec3* delta, const LineTraceQuery* query) override {
+        const auto d = delta ? *delta : Vec3{end.x - start.x, end.y - start.y, end.z - start.z};
+        moves.push_back({d});
+        forward_extent = query && query->retail_move_extent
+            ? retail_movement_extent(radius, height) : Vec3{radius, radius, height};
+        if (switch_on_sweep) world->set_byte(pawn, "Physics", switch_on_sweep);
+        if (!forward.hit || (stop_after >= 0 && int(moves.size()) > stop_after)) return false;
+        *hit = forward;
+        hit->location = {start.x + d.x * hit->time, start.y + d.y * hit->time, start.z + d.z * hit->time};
+        return true;
+    }
+    bool point_check(const Vec3&, const Vec3&, SweepHit*, bool) const override {
+        ++const_cast<Tv59Collision*>(this)->fits;
+        return false;
+    }
+};
+
+struct Tv59CollisionScope {
+    CollisionWorld* previous = collision_world();
+    explicit Tv59CollisionScope(CollisionWorld& current) { set_collision_world(&current); }
+    ~Tv59CollisionScope() { set_collision_world(previous); }
+};
+
+struct Tv59Scene {
+    Fixture& f;
+    Tv58Player p;
+    Object* surface;
+    Object* component;
+    Object* physical;
+    Tv59Collision collision;
+    Tv58RetailProfile profile;
+    Tv59CollisionScope collision_scope;
+
+    explicit Tv59Scene(Fixture& fixture)
+        : f(fixture), p(f), surface(f.make("Engine.StaticMeshActor", nullptr, "TV59Surface")),
+          component(f.make("Engine.StaticMeshComponent", surface, "TV59Mesh")),
+          physical(f.make("Engine.PhysicalMaterial", nullptr, "TV59Physical")),
+          collision_scope(collision) {
+        register_anim_natives(*f.vm, *f.world);
+        register_audio_natives(*f.vm, *f.world);
+        register_ability_camera_natives(*f.vm);
+        register_kismet_natives(*f.vm, *f.world, false);
+        auto* cylinder = f.make("Engine.CylinderComponent", p.pawn, "TV59Cylinder");
+        put(p.pawn, "CollisionComponent", cylinder);
+        put(p.pawn, "CylinderComponent", cylinder);
+        put(cylinder, "CollisionRadius", 34.f);
+        put(cylinder, "CollisionHeight", 79.f);
+        put(p.pawn, "Location", Vec3{0, 0, 200});
+        put(p.pawn, "Physics", uint8_t(PHYS_Slide));
+        put(p.pawn, "Floor", Vec3{0, 0, 1});
+        put(p.pawn, "GroundSpeed", 1800.f);
+        put(p.pawn, "AccelRate", 2048.f);
+        put(p.pawn, "SlideFriction", .7f);
+        put(p.pawn, "SlideSpeed", 1800.f);
+        put(p.pawn, "SlideTurnSpeed", 5000.f);
+        put(p.pawn, "SlideBoostSpeed", 1800.f);
+        put(p.pawn, "SlideBrakeSpeed", .1f);
+        put(p.pawn, "SlideMinSpeedToRotate", 10.f);
+        put(p.pawn, "SlideTurnCorrectionTime", .1f);
+        put(p.pawn, "SpeakRotateRate", 1.f);
+        put(p.pawn, "WalkableFloorZ", .7f);
+        put(p.pawn, "MaxStepHeight", 35.f);
+        put(p.pawn, "PhysicsVolume", f.world->get_object(f.world->world_info(), "DefaultPhysicsVolume"));
+        put(p.pc, "WorldInfo", f.world->world_info());
+        put(p.pawn, "WorldInfo", f.world->world_info());
+        put(physical, "Friction", .7f);
+        put(component, "PhysMaterialOverride", physical);
+        put_bool(physical, "bSlide", true);
+        put_bool(surface, "bCanStepUpOn", true);
+        put_bool(surface, "bCollideActors", true);
+        put_bool(surface, "bWorldGeometry", true);
+        collision.world = f.world.get();
+        collision.pawn = p.pawn;
+        collision.line = {true, 0.f, {}, tv59_slide_normal, surface, component, CollisionSource::Synthetic};
+        p.state(f, "PlayerSlide");
+    }
+};
+
+template <typename T>
+void tv59_set_parm(Function* fn, uint8_t* parms, const char* field, T value) {
+    const auto* p = fn->find_prop(names().make(field));
+    CHECK(p && p->size() == sizeof(T));
+    if (p && p->size() == sizeof(T)) std::memcpy(parms + p->offset, &value, sizeof value);
+}
+
+template <typename T>
+T tv59_read(const Struct* type, const uint8_t* data, const char* field) {
+    const auto* p = type->find_prop(names().make(field));
+    T value{};
+    CHECK(p && p->size() == sizeof(T));
+    if (p && p->size() == sizeof(T)) std::memcpy(&value, data + p->offset, sizeof value);
+    return value;
+}
+
+struct Tv59TraceResult {
+    Object* actor = nullptr;
+    Object* component = nullptr;
+    Object* physical = nullptr;
+    Object* material = nullptr;
+    int32_t item = 0, level = 0;
+    Name bone{};
+    Vec3 location{}, normal{};
+};
+
+Tv59TraceResult tv59_trace(Tv59Scene& t, Vec3 start = {0, 0, 200}) {
+    Tv59TraceResult result;
+    CHECK(t.f.world->event_parms(t.p.pc, "Trace", [&](Function* fn, uint8_t* parms) {
+        tv59_set_parm(fn, parms, "TraceStart", start);
+        tv59_set_parm(fn, parms, "TraceEnd", Vec3{start.x, start.y, start.z - 129.f});
+        tv59_set_parm(fn, parms, "Extent", Vec3{34, 34, 79});
+        auto* actors = fn->find_prop(names().make("bTraceActors"));
+        CHECK(actors);
+        if (actors) bool_set(actors, parms + actors->offset, true);
+        const auto* prop = fn->find_prop(names().make("HitInfo"));
+        const auto* info = prop_struct_type(prop);
+        if (info) tv59_set_parm(fn, parms, "HitNormal", Vec3{17,17,17});
+        if (info) {
+            if (const auto* physical = info->find_prop(names().make("PhysMaterial")))
+                std::memcpy(parms + prop->offset + physical->offset, &t.physical, sizeof(Object*));
+        }
+    }, [&](Function* fn, const uint8_t* parms) {
+        const auto* prop = fn->find_prop(names().make("HitInfo"));
+        const auto* type = prop_struct_type(prop);
+        CHECK(type);
+        if (!type) return;
+        const auto* info = parms + prop->offset;
+        result.actor = tv59_read<Object*>(fn, parms, "ReturnValue");
+        result.location = tv59_read<Vec3>(fn, parms, "HitLocation");
+        result.normal = tv59_read<Vec3>(fn, parms, "HitNormal");
+        result.material = tv59_read<Object*>(type, info, "Material");
+        result.component = tv59_read<Object*>(type, info, "HitComponent");
+        result.physical = tv59_read<Object*>(type, info, "PhysMaterial");
+        result.item = tv59_read<int32_t>(type, info, "Item");
+        result.level = tv59_read<int32_t>(type, info, "LevelIndex");
+        result.bone = tv59_read<Name>(type, info, "BoneName");
+    }, true));
+    return result;
+}
+
+void tv59_material(int lane) {
+    auto* f = ready();
+    if (!f) return;
+    Tv59Scene t(*f);
+    auto* producer = f->make("Engine.PhysicalMaterial", nullptr, "TV59Producer");
+    auto* wood = f->make("Engine.PhysicalMaterial", nullptr, "TV59Wood");
+    auto* material = f->make("Engine.Material", nullptr, "TV59Material");
+    auto* spare = f->make("Engine.Material", nullptr, "TV59Spare");
+    put(material, "PhysMaterial", wood);
+    put(spare, "PhysMaterial", t.physical);
+    put(t.component, "PhysMaterialOverride", lane == 2 ? t.physical : nullptr);
+    t.collision.line.material_interface = lane <= 6 ? material : nullptr;
+    t.collision.line.producer_phys_material = lane <= 4 ? producer : nullptr;
+    if (lane == 6) put(material, "PhysMaterial", static_cast<Object*>(nullptr));
+    if (lane == 7) add_object(t.component, "Materials", nullptr);
+    if (lane == 7 || lane == 5 || lane == 6) add_object(t.component, "Materials", spare);
+    if (lane == 8) t.collision.line.component = get<Object*>(t.p.pawn, "CollisionComponent");
+    if (lane == 8) add_object(t.component, "Materials", spare);
+    if (lane == 10) t.collision.line.hit = false;
+    const auto result = tv59_trace(t);
+    const auto* expected = lane == 2 || lane == 7 ? t.physical
+        : lane == 3 || lane == 4 ? producer : lane == 5 ? wood : nullptr;
+    CHECK(result.physical == expected);
+    CHECK_EQ(result.item, -1);
+    CHECK_EQ(result.level, -1);
+    CHECK(result.bone == Name{});
+    CHECK(t.collision.material);
+    if (lane == 10) {
+        CHECK(!result.actor && !result.material && !result.component);
+        tv59_vec(result.normal, {});
+        tv59_vec(result.location, {});
+    } else {
+        CHECK(result.actor == t.surface && result.component == t.collision.line.component);
+        CHECK(result.material == t.collision.line.material_interface);
+    }
+}
+
+void tv59_flags(bool actors, bool info, int extra, bool ignore, uint32_t expected) {
+    CHECK_EQ(retail_script_trace_flags(actors, info, extra, ignore), expected);
+}
+
+void tv59_times(float raw, bool accurate, bool kdop, float expected) {
+    CHECK_NEAR(retail_trace_time(raw, 129.f, accurate, kdop), expected, 1e-6f);
+}
+
+bool tv59_on_slide(Tv59Scene& t) {
+    bool result = false;
+    CHECK(t.f.world->event_parms(t.p.pc, "IsOnSlidePlatform", {}, [&](Function* fn, const uint8_t* parms) {
+        result = bool_get(fn->return_prop, parms + fn->return_prop->offset);
+    }));
+    return result;
+}
+
+void tv59_player_move(Tv59Scene& t) {
+    const bool ok = t.f.world->event_parms(t.p.pc, "PlayerMove", [&](Function* fn, uint8_t* parms) {
+        tv59_set_parm(fn, parms, "DeltaTime", 1.f / 60.f);
+    });
+    if (!ok) for (const auto& error : t.f.world->event_errors()) std::puts(error.first.c_str());
+    CHECK(ok);
+}
+
+bool tv59_state(Tv59Scene& t, const char* expected) {
+    const auto* state = t.f.vm->state_of(t.p.pc).state;
+    return state && state->name == names().make(expected);
+}
+
+void tv59_track(int test) {
+    if (skip_if_no_data()) return;
+    Tv58Level f;
+    if (!f.load_level("Chapter1_W1_VoT_04")) return;
+    Tv59Scene t(f);
+    auto* component = f.at(1641);
+    auto* physical = f.at(1250);
+    CHECK(get<Object*>(component, "PhysMaterialOverride") == physical);
+    CHECK(get<Object*>(component, "StaticMesh") == f.at(1441));
+    CHECK(get_bool(physical, "bSlide"));
+    CHECK(component->outer == f.at(1491));
+    Object* mesh = f.at(1441);
+    CHECK_EQ(static_mesh_trace_section(mesh, 16), 0);
+    CHECK_EQ(static_mesh_trace_section(mesh, 28), 0);
+    CHECK(static_mesh_trace_slot(f.lk, mesh, 0) == f.at(556));
+    for (const int id : {1641,1675,1679,1645,1658,1598,1599,1685,1686,1683,
+                         1688,1689,1690,1687,1671,1609,1502,1509,1512})
+        CHECK(get<Object*>(f.at(id), "PhysMaterialOverride") == physical);
+    t.collision.line = {true, 0.f, {}, tv59_slide_normal, f.at(1491), component, CollisionSource::StaticMesh};
+    if (test == 0) {
+        auto hit = tv59_trace(t, tv59_center);
+        CHECK(hit.actor == f.at(1491) && hit.component == component && hit.physical == physical);
+        CHECK_EQ(t.collision.floor_delta.z, -129.f);
+        tv59_vec(t.collision.floor_extent, {34,34,79});
+        tv59_vec(hit.location, tv59_center);
+    } else {
+        put(t.p.pawn, "Location", tv59_center);
+        put(t.p.pawn, "Physics", uint8_t(PHYS_Walking));
+        put(t.p.pawn, "Base", f.at(1491));
+        put(t.p.pawn, "Velocity", Vec3{201,-201,-50});
+        put(t.p.pawn, "GroundSpeed", 400.f);
+        t.p.state(f, "PlayerWalking");
+        tv59_player_move(t);
+        CHECK(tv59_state(t, "PlayerSlide"));
+        CHECK_EQ(get<uint8_t>(t.p.pawn, "Physics"), PHYS_Slide);
+        CHECK_EQ(get<float>(t.p.pawn, "GroundSpeed"), 400.f);
+        CHECK(get<Object*>(t.p.pawn, "Base") == nullptr);
+        tv59_vec(get<Vec3>(t.p.pawn, "Floor"), {0,0,1});
+        tv59_vec(get<Vec3>(t.p.pawn, "Velocity"), {201,-201,-50});
+        CHECK_EQ(get<uint8_t>(t.p.pawn, "PawnStance"), 5);
+        CHECK_EQ(get<uint8_t>(t.p.pawn, "SlideState"), 0);
+        CHECK(get_bool(t.p.pawn, "bForceDesiredRotation") && get_bool(t.p.pawn, "bRollToDesired"));
+        CHECK_NEAR(get<float>(t.p.pawn, "SlideFriction"), .7f, 1e-6f);
+        CHECK(get_bool(t.p.pc, "bCanControlWhenSlide") && get_bool(t.p.pc, "bCanJumpWhenSlide"));
+        CHECK_EQ(t.collision.lines, 1);
+    }
+}
+
+void tv59_input(float up, float right, Vec3 expected, bool miss = false) {
+    auto* f = ready();
+    if (!f) return;
+    Tv59Scene t(*f);
+    put(t.p.pawn, "Velocity", tv59_input_velocity);
+    put_bool(t.p.pc, "bCanControlWhenSlide", true);
+    put(t.p.input, "RawJoyUp", up);
+    put(t.p.input, "RawJoyRight", right);
+    t.collision.force_miss = miss;
+    Vec3 accel{}, slope{};
+    CHECK(f->world->event_parms(t.p.pc, "GetInputStrength", {}, [&](Function* fn, const uint8_t* parms) {
+        accel = tv59_read<Vec3>(fn, parms, "ReturnValue");
+        slope = tv59_read<Vec3>(fn, parms, "NewSlope");
+    }));
+    tv59_vec(accel, expected);
+    CHECK_EQ(t.collision.lines, 1);
+    if (miss) CHECK(tv59_state(t, "PlayerWalking"));
+    else {
+        tv59_vec(slope, {.27060163f,-.27059633f,-.07612109f}, .00002f);
+        CHECK_EQ(get<float>(t.p.pawn, "GroundSpeed"), 1800.f);
+        CHECK_EQ(get<float>(t.p.pawn, "InputJoyUp"), up);
+        CHECK_EQ(get<float>(t.p.pawn, "InputJoyRight"), right);
+    }
+}
+
+void tv59_control(int n) {
+    auto* f = ready();
+    if (!f) return;
+    Tv59Scene t(*f);
+    if (n == 2) {
+        put(t.p.pawn, "Physics", uint8_t(PHYS_Walking));
+        t.p.state(*f, "PlayerWalking");
+        // The cooked predicate accepts the special move tested in its
+        // first IsDoingSpecialMove call (host byte 48).
+        const auto* firing = f->vm->find_function(t.p.pawn, names().make("IsMeleeFiring"));
+        CHECK(firing && firing->script.size() > 49 && firing->script[48] == EX_ByteConst);
+        if (firing && firing->script.size() > 49)
+            put(t.p.pawn, "SpecialMove", firing->script[49]);
+        tv59_player_move(t);
+        CHECK(!tv59_state(t, "PlayerSlide"));
+    } else if (n == 3) {
+        put(t.p.pawn, "Physics", uint8_t(PHYS_Falling));
+        put_bool(t.p.pc, "bCanControlWhenSlide", true);
+        put_bool(t.p.pc, "bCanJumpWhenSlide", true);
+        CHECK(!tv59_on_slide(t));
+        CHECK_EQ(t.collision.lines, 0);
+        CHECK(get_bool(t.p.pc, "bCanControlWhenSlide") && get_bool(t.p.pc, "bCanJumpWhenSlide"));
+    } else if (n == 4) {
+        auto* particle = f->lk.find_class("Engine.ParticleSystem")->cdo;
+        put(t.p.pc, "SlideParticle", particle);
+        put(t.p.pawn, "SlideFriction", .7f);
+        put_bool(t.physical, "bSlide", false);
+        put_bool(t.p.pc, "bCanControlWhenSlide", true);
+        put_bool(t.p.pc, "bCanJumpWhenSlide", true);
+        tv59_player_move(t);
+        CHECK(tv59_state(t, "PlayerWalking"));
+        CHECK(!get_bool(t.p.pc, "bCanControlWhenSlide") && !get_bool(t.p.pc, "bCanJumpWhenSlide"));
+        CHECK_EQ(get<float>(t.p.pawn, "SlideFriction"), .7f);
+        CHECK(get<Object*>(t.p.pc, "SlideParticle") == particle);
+    } else if (n == 5) {
+        auto* particle = f->lk.find_class("Engine.ParticleSystem")->cdo;
+        put(t.p.pc, "SlideParticle", particle);
+        put_bool(t.p.pc, "bCanControlWhenSlide", true);
+        put_bool(t.p.pc, "bCanJumpWhenSlide", false);
+        put(t.physical, "Friction", .2f);
+        put(t.physical, "PhysicalMaterialProperty", static_cast<Object*>(nullptr));
+        CHECK(tv59_on_slide(t));
+        CHECK_EQ(get<float>(t.p.pawn, "SlideFriction"), .2f);
+        CHECK(get<Object*>(t.p.pc, "SlideParticle") == particle);
+        CHECK(get_bool(t.p.pc, "bCanControlWhenSlide") && !get_bool(t.p.pc, "bCanJumpWhenSlide"));
+    } else if (n == 6) {
+        put(t.p.pc, "Pawn", static_cast<Object*>(nullptr));
+        tv59_player_move(t);
+        CHECK(tv59_state(t, "Dead"));
+    }
+}
+
+void tv59_facing(Vec3 velocity, Vec3 normal, Vec3 projected, bool sets_facing, int roll = 0) {
+    auto* f = ready();
+    if (!f) return;
+    Tv59Scene t(*f);
+    put(t.p.pawn, "Velocity", velocity);
+    put_bool(t.p.pc, "bCanControlWhenSlide", true);
+    t.collision.line.normal = normal;
+    tv59_player_move(t);
+    tv59_vec(get<Vec3>(t.p.pawn, "Velocity"), projected);
+    CHECK_EQ(get_bool(t.p.pawn, "bDesiredRotationSet"), sets_facing);
+    if (roll) {
+        const auto rot = get<Rot3>(t.p.pawn, "DesiredRotation");
+        CHECK_EQ(rot.pitch, 0);
+        CHECK_EQ(rot.yaw, 0);
+        CHECK_EQ(rot.roll, roll);
+        CHECK(!get_bool(t.p.pawn, "bLockDesiredRotation"));
+        CHECK(!get_bool(t.p.pawn, "bUnlockWhenReached"));
+    }
+}
+
+void tv59_turn(int current, int target, float dt, int rate, int attempted) {
+    auto* f = ready();
+    if (!f) return;
+    Tv59Scene t(*f);
+    auto& w = *f->world;
+    w.set_rot(t.p.pawn, "Rotation", {0,current,0});
+    w.set_bool(t.p.pawn, "bForceDesiredRotation", true);
+    w.set_bool(t.p.pawn, "bRollToDesired", true);
+    CHECK(set_retail_desired_rotation(w, t.p.pawn, {0,target,0}, false, false, .1f));
+    CHECK_EQ(w.get_rot(t.p.pawn, "RotationRate").yaw, rate);
+    tick_desired_rotation(w, t.p.pawn, dt);
+    CHECK_EQ(w.get_rot(t.p.pawn, "Rotation").yaw, attempted);
+    CHECK(t.collision.moves.empty());
+}
+
+void tv59_velocity(Vec3 v, Vec3 a, float dt, float friction, float speed, float modifier,
+                   Vec3 expected_v, Vec3 expected_delta) {
+    const auto actual = slide_calc_velocity(v, a, dt, friction, speed * modifier, 2048.f * modifier);
+    tv59_vec(actual, expected_v);
+    tv59_vec(tv59_scale(actual, dt), expected_delta, .0002f);
+}
+
+void tv59_substeps(float dt, int iterations, std::initializer_list<float> expected, float leftover) {
+    auto step = expected.begin();
+    if (slide_can_dispatch(dt, iterations)) {
+        while (dt > 0.f && iterations++ < 8) {
+            const float length = slide_substep(dt);
+            CHECK(step != expected.end());
+            if (step != expected.end()) CHECK_NEAR(length, *step++, 1e-6f);
+            dt -= length;
+        }
+    }
+    CHECK(step == expected.end());
+    CHECK_NEAR(dt, leftover, 1e-6f);
+}
+
+void tv59_drift(Vec3 normal, float friction, Vec3 expected) {
+    tv59_vec(slide_floor_drift(normal, .7f, friction, -750.f, 1.f/60.f), expected, .0002f);
+}
+
+void tv59_floor(int n) {
+    auto* f = ready();
+    if (!f) return;
+    Tv59Scene t(*f);
+    auto& w = *f->world;
+    put(t.p.pawn, "Velocity", Vec3{100,0,0});
+    put(t.p.pawn, "SlideFriction", 0.f);
+    put(t.p.pawn, "Acceleration", Vec3{0,0,0});
+    put(t.p.pawn, "Base", t.surface);
+    t.collision.line.normal = {0,0,1};
+    if (n == 2) put(t.p.pawn, "Rotation", Rot3{0,0,6711});
+    if (n == 3) {
+        put(t.p.pawn, "Floor", tv59_slide_normal);
+        put(t.p.pawn, "Velocity", Vec3{-50,50,0});
+    }
+    if (n == 4 || n == 5) {
+        auto* wall = f->make("Engine.StaticMeshActor", nullptr, "TV59Wall");
+        if (n == 5) put_bool(wall, "bCanStepUpOn", false);
+        t.collision.forward = {true, .25f, {}, {-1,0,0}, wall, nullptr, CollisionSource::Brush};
+        t.collision.stop_after = 1;
+        put(t.p.pawn, "Velocity", n == 4 ? Vec3{1200,0,0} : Vec3{1200,500,0});
+    }
+    if (n == 6) t.collision.line.time = 5.f / 37.f;
+    if (n == 8) t.collision.line.start_penetrating = true;
+    if (n == 9) {
+        put(t.p.pawn, "Velocity", Vec3{});
+        put_bool(t.p.pawn, "bForceFloorCheck", false);
+    }
+    tick_pawn(w, t.p.pawn, .01f);
+    const auto& moves = t.collision.moves;
+    if (n == 1) {
+        tv59_vec(t.collision.floor_delta, {0,0,-37});
+        tv59_vec(t.collision.floor_extent, {34,34,79});
+        tv59_vec(t.collision.forward_extent, {34.0340004f,34.0340004f,79});
+    } else if (n == 2) tv59_vec(t.collision.floor_delta, {0,-22.2f,-29.6f}, .02f);
+    else if (n == 3) {
+        CHECK(!moves.empty());
+        if (!moves.empty()) tv59_vec(moves[0].delta, {0,0,37});
+    } else if (n == 4) {
+        CHECK(moves.size() >= 4);
+        if (moves.size() >= 4) {
+            tv59_vec(moves[0].delta, {12,0,0});
+            tv59_vec(moves[2].delta, {9,0,0});
+        }
+    } else if (n == 5) {
+        CHECK(moves.size() >= 2);
+        if (moves.size() >= 2) tv59_vec(moves[1].delta, {0,3.75f,0});
+    } else if (n == 6 || n == 7) {
+        CHECK_EQ(moves.size(), 2u);
+        if (moves.size() == 2) tv59_vec(moves.back().delta, {0,0,n == 6 ? -2.85f : 2.15f});
+        tv59_vec(w.get_vec(t.p.pawn, "Floor"), {0,0,1});
+    } else if (n == 8) CHECK_EQ(moves.size(), 1u);
+    else if (n == 9) CHECK(moves.empty() && t.collision.lines == 0);
+}
+
+}  // namespace
+
+TEST(w1_tv0059_T01) { tv59_track(0); }
+TEST(w1_tv0059_T02) { tv59_material(2); }
+TEST(w1_tv0059_T03) { tv59_material(3); }
+TEST(w1_tv0059_T04) { tv59_material(4); }
+TEST(w1_tv0059_T05) { tv59_material(5); }
+TEST(w1_tv0059_T06) { tv59_material(6); }
+TEST(w1_tv0059_T07) { tv59_material(7); }
+TEST(w1_tv0059_T08) { tv59_material(8); }
+TEST(w1_tv0059_T09) { tv59_material(9); }
+TEST(w1_tv0059_T10) { tv59_material(10); }
+TEST(w1_tv0059_F01) { tv59_flags(true, true, 0, false, 0x28BF); }
+TEST(w1_tv0059_F02) { tv59_flags(true, true, 8, false, 0x28DF); }
+TEST(w1_tv0059_F03) { tv59_flags(true, false, 8, false, 0x20DF); }
+TEST(w1_tv0059_F04) { tv59_flags(false, false, 0, false, 0x2086); }
+TEST(w1_tv0059_F05) { tv59_flags(true, true, 15, true, 0x12A8DD); }
+TEST(w1_tv0059_H01) { tv59_times(.01f, false, true, 0.f); }
+TEST(w1_tv0059_H02) { tv59_times(.01f, true, true, .01f); }
+TEST(w1_tv0059_H03) { tv59_times(.01f, false, false, .00224806f); }
+TEST(w1_tv0059_H04) { tv59_times(.1f, false, true, .06899225f); }
+TEST(w1_tv0059_H05) { tv59_times(0.f, true, true, 0.f); }
+TEST(w1_tv0059_H06) { CHECK(retail_kdop_entry(-.2f,.1f,.8f,false) == KdopEntry::Reject); }
+TEST(w1_tv0059_H07) { CHECK(retail_kdop_entry(-.1f,.4f,.4f,false) == KdopEntry::AgainstTravel); }
+TEST(w1_tv0059_H08) { CHECK(retail_kdop_entry(-.2f,.1f,0.f,false) == KdopEntry::AgainstTravel); }
+TEST(w1_tv0059_H09) { CHECK(retail_kdop_entry(-.01f,.5f,0.f,true) == KdopEntry::CloseAxis); }
+TEST(w1_tv0059_H10) { CHECK(retail_kdop_entry(.25f,.5f,0.f,false) == KdopEntry::EntryAxis); }
+TEST(w1_tv0059_K01) { tv59_track(1); }
+TEST(w1_tv0059_K02) { tv59_control(2); }
+TEST(w1_tv0059_K03) { tv59_control(3); }
+TEST(w1_tv0059_K04) { tv59_control(4); }
+TEST(w1_tv0059_K05) { tv59_control(5); }
+TEST(w1_tv0059_K06) { tv59_control(6); }
+TEST(w1_tv0059_K07) { tv59_input(0,0,{},true); }
+TEST(w1_tv0059_I01) { tv59_input(0,0,{270.60163f,-270.59633f,-76.12109f}); }
+TEST(w1_tv0059_I02) { tv59_input(-.5f,1,{736.57133945f,263.44338082f,-206.4193827f}); }
+TEST(w1_tv0059_I03) { tv59_input(.8f,-.4f,{660.2679772f,-1060.2550452f,-185.7354596f}); }
+TEST(w1_tv0059_I04) { tv59_input(1,0,{757.684564f,-757.669724f,-213.139052f}); }
+TEST(w1_tv0059_P01) { tv59_facing({30,-30,0},tv59_slide_normal,{30,-30,0},true); }
+TEST(w1_tv0059_P02) { tv59_facing({0,0,-200},tv59_slide_normal,{50.00062779f,-49.99964848f,-29.28955193f},true); }
+TEST(w1_tv0059_P03) { tv59_facing({10,0,0},{},{10,0,0},false); }
+TEST(w1_tv0059_R01) { tv59_facing({10,0,0},{0,0,1},{10,0,0},false); }
+TEST(w1_tv0059_R02) { tv59_facing({100,0,0},{0,.6f,.8f},{100,0,0},true,6711); }
+TEST(w1_tv0059_R03) { tv59_turn(0,3200,1.f/60.f,32000,533); }
+TEST(w1_tv0059_R04) { tv59_turn(65000,1000,.02f,15360,65307); }
+TEST(w1_tv0059_N01) { tv59_velocity(tv59_input_velocity,{270.60163f,-270.59633f,-76.12109f},1.f/60.f,.7f,1800,1,
+                                     {304.53687487f,-304.53671746f,-101.09413152f},{5.07561458f,-5.07561196f,-1.68490219f}); }
+TEST(w1_tv0059_N02) { tv59_velocity({100,0,0},{},.06f,.7f,1800,1,{93.7882f,0,0},{5.627292f,0,0}); }
+TEST(w1_tv0059_N03) { tv59_velocity({10,0,0},{},.02f,.7f,1800,1,{},{}); }
+TEST(w1_tv0059_N04) { tv59_velocity({},{10000,0,0},.02f,.7f,1800,1,{40.96f,0,0},{.8192f,0,0}); }
+TEST(w1_tv0059_N05) { tv59_velocity({},{0,3000,4000},.02f,0,30,1,{0,18,24},{0,.36f,.48f}); }
+TEST(w1_tv0059_N06) { tv59_velocity({},{0,2000,0},.05f,0,100,.5f,{0,50,0},{0,2.5f,0}); }
+TEST(w1_tv0059_N07) {
+    const Vec3 stored{60,0,0};
+    const auto local = slide_zone_velocity(stored,{0,100,0},.02f);
+    tv59_vec(stored,{60,0,0});
+    tv59_vec(local,{60,50,0});
+    tv59_vec(tv59_scale(local,.01f),{.6f,.5f,0},.0002f);
+}
+TEST(w1_tv0059_N08) {
+    auto* f = ready();
+    if (!f) return;
+    Tv59Scene t(*f);
+    put(t.p.pawn, "Controller", static_cast<Object*>(nullptr));
+    put_bool(t.p.pawn, "bRunPhysicsWithNoController", false);
+    put(t.p.pawn, "Velocity", Vec3{30,1,0});
+    put(t.p.pawn, "Acceleration", Vec3{0,4,0});
+    tick_pawn(*f->world,t.p.pawn,.02f);
+    tv59_vec(get<Vec3>(t.p.pawn,"Velocity"),{});
+    tv59_vec(get<Vec3>(t.p.pawn,"Acceleration"),{});
+    CHECK(t.collision.moves.empty());
+}
+TEST(w1_tv0059_S01) { tv59_substeps(.1f,0,{.05f,.05f},0); }
+TEST(w1_tv0059_S02) { tv59_substeps(.09f,0,{.045f,.045f},0); }
+TEST(w1_tv0059_S03) { tv59_substeps(.1f,7,{.05f},.05f); }
+TEST(w1_tv0059_S04) { tv59_substeps(.03f,8,{},.03f); }
+TEST(w1_tv0059_S05) { tv59_substeps(.0002f,0,{},.0002f); }
+TEST(w1_tv0059_G01) { tv59_drift(tv59_slide_normal,8,{}); }
+TEST(w1_tv0059_G02) { tv59_drift(tv59_slide_normal,2,{.013021f,-.01302074f,-.00762749f}); }
+TEST(w1_tv0059_G03) { tv59_drift(tv59_slide_normal,.25f,{.05208399f,-.05208297f,-.03050995f}); }
+TEST(w1_tv0059_G04) { tv59_drift({.6f,0,.8f},2,{.025f,0,-.01875f}); }
+TEST(w1_tv0059_G05) { tv59_drift({0,0,1},1,{}); }
+TEST(w1_tv0059_G06) { tv59_drift({.8f,0,.6f},1,{}); }
+TEST(w1_tv0059_L01) { tv59_floor(1); }
+TEST(w1_tv0059_L02) { tv59_floor(2); }
+TEST(w1_tv0059_L03) { tv59_floor(3); }
+TEST(w1_tv0059_L04) { tv59_floor(4); }
+TEST(w1_tv0059_L05) { tv59_floor(5); }
+TEST(w1_tv0059_L06) { tv59_floor(6); }
+TEST(w1_tv0059_L07) { tv59_floor(7); }
+TEST(w1_tv0059_L08) { tv59_floor(8); }
+TEST(w1_tv0059_L09) { tv59_floor(9); }
+TEST(w1_tv0059_L10) { tv59_vec(slide_steep_nudge({.8f,0,.6f},35,4),{-16.72f,0,18.46f},.0002f); }
+
+TEST(w1_tv0059_X01) {
+    CHECK_NEAR(slide_unused_time(.02f,.04f,{2.5f,0,0},{10,0,0}),.05f,.00001f);
+}
+TEST(w1_tv0059_X02) {
+    auto* f = ready();
+    if (!f) return;
+    Tv59Scene t(*f);
+    t.collision.line.hit = false;
+    put(t.p.pawn, "Velocity", Vec3{70,20,-40});
+    put_bool(t.p.pawn, "bCanJump", true);
+    put_bool(t.p.pawn, "bIsWalking", false);
+    put_bool(t.p.pawn, "bIsCrouched", false);
+    tick_pawn(*f->world,t.p.pawn,.02f);
+    CHECK_EQ(get<uint8_t>(t.p.pawn,"Physics"),PHYS_Slide);
+    CHECK_EQ(get<Vec3>(t.p.pawn,"Velocity").z,0.f);
+}
+TEST(w1_tv0059_X03) {
+    auto* f = ready();
+    if (!f) return;
+    Tv59Scene t(*f);
+    t.collision.forward = {true,.5f,{}, {-1,0,0},t.surface,t.component,CollisionSource::Brush};
+    t.collision.line.normal = {-.8f,0,.6f};
+    put(t.p.pawn, "Velocity", Vec3{70,20,-40});
+    put(t.p.pawn, "Acceleration", Vec3{100,0,0});
+    put_bool(t.p.pawn,"bCollideWorld",true);
+    tick_pawn(*f->world,t.p.pawn,.02f);
+    tv59_vec(get<Vec3>(t.p.pawn,"Velocity"),{});
+    tv59_vec(get<Vec3>(t.p.pawn,"Acceleration"),{});
+    tv59_vec(get<Vec3>(t.p.pawn,"Location"),{0,0,200});
+    CHECK(t.collision.fits > 0);
+}
+TEST(w1_tv0059_X04) {
+    auto* f = ready();
+    if (!f) return;
+    Tv59Scene t(*f);
+    t.collision.switch_on_sweep = PHYS_Swimming;
+    put(t.p.pawn,"Velocity",Vec3{60,0,0});
+    put(t.p.pawn,"SlideFriction",0.f);
+    tick_pawn(*f->world,t.p.pawn,.02f);
+    CHECK_EQ(get<uint8_t>(t.p.pawn,"Physics"),PHYS_Swimming);
+    CHECK_EQ(t.collision.lines,0);
+    tv59_vec(get<Vec3>(t.p.pawn,"Velocity"),{60,0,0});
+}
+TEST(w1_tv0059_X05) {
+    tv59_vec(slide_finish_velocity(PHYS_Slide,false,{70,20,-40},{1,2,-3},.02f),{70,20,-40});
+}
+TEST(w1_tv0059_X06) {
+    tv59_vec(slide_finish_velocity(PHYS_Walking,false,{70,20,-40},{1,2,-3},.02f),{50,100,0});
+}
+TEST(w1_tv0059_X07) {
+    tv59_vec(slide_finish_velocity(PHYS_Walking,true,{70,20,-40},{1,2,-3},.02f),{70,20,0});
+}
+TEST(w1_tv0059_X08) {
+    auto* f = ready();
+    if (!f) return;
+    Tv59Scene t(*f);
+    put(t.p.pawn,"Physics",uint8_t(PHYS_Falling));
+    put_bool(t.p.pawn,"bForceDesiredRotation",true);
+    put_bool(t.p.pawn,"bRollToDesired",true);
+    f->vm->goto_state(t.p.pc, names().make("PlayerWalking"), {}, false, false);
+    CHECK(tv59_state(t,"PlayerWalking"));
+    CHECK_EQ(get<uint8_t>(t.p.pawn,"Physics"),PHYS_Falling);
+    CHECK(!get_bool(t.p.pawn,"bForceDesiredRotation") && !get_bool(t.p.pawn,"bRollToDesired"));
+}
+TEST(w1_tv0059_J01) {
+    auto* f = ready();
+    if (!f) return;
+    Tv59Scene t(*f);
+    put_bool(t.p.pc,"bCanJumpWhenSlide",true);
+    put_bool(t.p.pc,"bPressedJump",true);
+    put_bool(t.p.pawn,"bCanJump",true);
+    CHECK(f->world->event(t.p.pc,"ProcessMove"));
+    CHECK_EQ(get<uint8_t>(t.p.pawn,"Physics"),PHYS_Slide);
+    CHECK_EQ(get<uint8_t>(t.p.pawn,"SpecialMove"),0);
+    tv59_vec(get<Vec3>(t.p.pawn,"PendingVelocity"),{});
+}
+
+namespace {
+void tv59_jump(bool admits) {
+    if (skip_if_no_data()) return;
+    Fixture f;
+    CHECK(f.load());
+    if (!f.ok) return;
+    Tv59Scene t(f);
+    auto* pawn = t.p.pawn;
+    auto* special = f.vm->find_function(pawn, names().make("DoSpecialMove"));
+    CHECK(special);
+    if (!special) return;
+    static bool permit;
+    static int requests;
+    permit = admits;
+    requests = 0;
+    special->func_flags |= FUNC_Native;
+    special->script.clear();
+    CHECK(f.vm->register_native(special->path(), [](Vm& vm, Frame& frame, Object* self, uint8_t* result) {
+        CHECK_EQ(vm.get_byte(frame),3);
+        CHECK(vm.get_bool(frame));
+        vm.get_object(frame);
+        vm.get_int(frame);
+        vm.finish(frame);
+        tv59_vec(get<Vec3>(self,"PendingVelocity"), {100,50,839.64278119f});
+        tv59_vec(get<Vec3>(self,"Velocity"),{});
+        ++requests;
+        if (result) amr::put_bool(result,permit);
+    }));
+    auto* can_jump = f.vm->find_function(pawn, names().make("CanJump"));
+    CHECK(can_jump);
+    if (!can_jump) return;
+    can_jump->func_flags |= FUNC_Native;
+    can_jump->script.clear();
+    CHECK(f.vm->register_native(can_jump->path(), [](Vm& vm, Frame& frame, Object*, uint8_t* result) {
+        vm.finish(frame);
+        if (result) amr::put_bool(result,true);
+    }));
+    auto* volume = f.make("Engine.PhysicsVolume",nullptr,"TV59Gravity");
+    put(volume,"ZoneGravity",Vec3{0,0,-750});
+    put(pawn,"PhysicsVolume",volume);
+    put(f.world->world_info(),"DefaultGravityZ",-750.f);
+    put(pawn,"JumpZ",235.f);
+    put(pawn,"Velocity",Vec3{100,50,-40});
+    put_bool(pawn,"bCanJump",true);
+    CHECK(f.world->event(pawn,"DoJump"));
+    CHECK_EQ(requests,1);
+    CHECK_EQ(get<uint8_t>(pawn,"Physics"),PHYS_Falling);
+    if (!admits) {
+        tv59_vec(get<Vec3>(pawn,"PendingVelocity"),{});
+        tv59_vec(get<Vec3>(pawn,"Velocity"),{100,50,-40});
+    }
+}
+}
+TEST(w1_tv0059_J02) { tv59_jump(true); }
+TEST(w1_tv0059_J03) { tv59_jump(false); }
