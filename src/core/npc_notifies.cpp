@@ -572,9 +572,10 @@ bool npc_native_notify(World& world, Object* owner, Object* notify) {
     if (cls == "AliceGame.AliceAnimNotify_TriggerRadiusDamage") {
         if (!owner || !owner->is_a(world.pawn_class()) || !world.is_live(owner) ||
             !get_component(world, owner, "Mesh")) return true;
-        Object* weapon = exact_notify_weapon(world, owner, notify);
+        Object* dummy = alice_dummy_notify_weapon(world, owner, notify);
+        Object* weapon = dummy ? dummy : exact_notify_weapon(world, owner, notify);
         if (!weapon || !weapon->is_a(world.linker().find_class("AliceGame.AliceGameWeaponBase"))) return true;
-        if (!prepare_weapon(world, owner, weapon)) return true;
+        if (!dummy && !prepare_weapon(world, owner, weapon)) return true;
         auto set_int = [&](const char* name, int32_t value) {
             if (const auto* p = world.prop_of(weapon, name); p && p->pk == PropKind::Int)
                 put_int(weapon->props + p->offset, value);
@@ -605,7 +606,9 @@ bool npc_native_notify(World& world, Object* owner, Object* notify) {
                 static_cast<float*>(modes->data)[1] = damage;
             world.set_bool(weapon, "CanRadiusHitOtherNPC", world.get_bool(notify, "bNPCWeaponCanAttackOtherNPC"));
             set_int("RadiusDamageForNPCs", int_field(world, notify, "RadiusDamageForNPCs", -1));
-            npc_weapon_begin_radius(world, weapon);
+            weapon_begin_radius(world, weapon);
+        } else if (dummy) {
+            weapon_begin_radius(world, dummy);
         }
         return true;
     }

@@ -273,6 +273,9 @@ private:
     void zero_result(Property* p, uint8_t kind, uint8_t* result);
 
     Linker& lk_;
+    // Cook-specific compatibility for the lab's retail Hysteria expiry.
+    const Function* hysteria_clock_check_ = nullptr;
+    int32_t hysteria_clock_local_ = -1;
     std::unordered_map<Function*, NativeFn> by_func_;
     std::vector<NativeFn> by_index_;
     std::vector<CoreOp> inline_core_by_index_;

@@ -138,7 +138,18 @@ void UiBridge::pause(Object* object, bool paused) { runtime_.pause(find(object),
 
 bool UiBridge::invoke(Object* object, std::string_view method, const UiValue& arg,
                       const UiValue& second) {
-    return runtime_.invoke(find(object), method, arg, second);
+    const bool handled = runtime_.invoke(find(object), method, arg, second);
+    if (handled && world_.kismet() && world_.kismet()->trace_enabled()) {
+        const auto name = method.substr(0, 6) == "_root." ? method.substr(6) : method;
+        if (name == "HysteriaReady" || name == "CancelHysteriaReady" || name == "HysteriaInto" ||
+            name == "HysteriaOut" || name == "CancelHysteriaCount") {
+            std::string text = "HUD " + std::string(name);
+            if (const auto* value = std::get_if<int32_t>(&arg)) text += " " + std::to_string(*value);
+            if (const auto* value = std::get_if<float>(&arg)) text += " " + std::to_string(*value);
+            world_.kismet()->trace_line(text);
+        }
+    }
+    return handled;
 }
 
 Object* UiBridge::focused() const { return movie(runtime_.focused()); }

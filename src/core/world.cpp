@@ -519,6 +519,14 @@ World::~World() {
     }
 }
 
+bool World::submit_slomo(SlomoSubmission request) {
+    if (!get_object(world_info(), "GameEffectSpeedSlomoController")) return false;
+    last_slomo_submission_ = request;
+    ++slomo_submissions_;
+    note_once("GameEffectSpeedSlomoController: submission recorded; priority arbitration is not simulated");
+    return true;
+}
+
 void World::enable_particle_life(const ParticleLifeConfig& config) {
     particle_life_ = std::make_unique<ParticleLife>(*this, vm_, config);
 }

@@ -2555,6 +2555,14 @@ bool Kismet::deliver_event(Object* ev, Object* originator, Object* instigator,
         }
         trace("f" + std::to_string(frame_) + " event " + op_label(ev) + " [" + std::to_string(idx) +
               "] \"" + desc + "\"");
+        if (trace_on_ && ev->cls->path() == "AliceGame.SeqEvent_AliceContext" &&
+            world_.get_byte(ev, "ContextItem") == 20) {
+            Object* pawn = instigator && instigator->is_a(controller_class_)
+                ? kobject(instigator, KPawn) : instigator;
+            trace(std::string("EC_Hysteria.") + (idx == 0 ? "Started" : "Finished") +
+                  " active=" + std::to_string(world_.get_bool(pawn, "bInHysteriaMode")) +
+                  " playing=" + std::to_string(world_.get_bool(pawn, "bHysteriaPlaying")));
+        }
         fire_output(ev, idx);
     }
     publish_variables(ev);
