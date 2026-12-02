@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 import shutil
@@ -12,28 +13,27 @@ import sys
 import time
 
 import manifest
+from kit_config import arm_profile, read_config, session_plan
 
 if not __debug__:
     raise RuntimeError("The AMR session driver requires Python assertion checks")
 
 sys.path.insert(0, str(Path.home() / "vita-j0/bin"))
-from vita_ftp import Session, signal_safe
+
 
 session = Path(__file__).resolve().parent
 brief = session / "evidence"
 staged_state = brief / "staged.json"
 workspace = session.parents[2]
-arms = {
-    path.stem: "london" if path.stem == "boot-workers" or path.stem.startswith("london-") else "w1"
-    for path in session.glob("*.cfg")
-}
+arms = {path.stem: arm_profile(path.stem) for path in session.glob("*.cfg")}
 
-def complete(name, text):
+def complete(name, text, mode):
     if "loader TLS isolation FAIL" in text:
         return True
     if name.startswith("ee-cycles-"):
         return re.search(r"^loader lifecycle (?:PASS|FAIL) cycles 50 plus priming 1$", text, re.M)
-    result = "scenario result " if name.startswith("ee-overlap-") else "game result "
+    headless = mode != "game"
+    result = "scenario result " if headless else "game result "
     return all(marker in text for marker in (result, "audio out:", "autoexit file present"))
 
 host = "192.168.1.23"
@@ -62,8 +62,11 @@ def preflight():
     assert shutil.disk_usage(session).free >= 40 * 1024**3
 
 def digest(path):
+    result = hashlib.sha256()
     with path.open("rb") as f:
-        return hashlib.file_digest(f, "sha256").hexdigest()
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            result.update(chunk)
+    return result.hexdigest()
 
 def remote(key):
     root, *parts = Path(key).parts
@@ -103,13 +106,11 @@ def candidates(profile):
 def check_stage(profile, baseline):
     status = json.loads((session / "STAGE-STATUS.json").read_text())
     assert len(status["core_revision"]) == 64, "Missing linked core revision"
-    assert status["london" if profile == "london" else "w1"], (
-        "W1 staging is blocked until the complete scene and lightmaps are cooked."
-    )
+    assert status.get(profile), f"{profile} is not ready to stage"
     files = candidates(profile)
     if profile != "london":
-        for name in ("Chapter1_W1_spawn.vsc", "Chapter1_W1_spawn.vsc.vsl",
-                     "vita-textures/irradiance.probes"):
+        scene = "W1Combat" if profile == "w1fight" else "Chapter1_W1_spawn"
+        for name in (f"{scene}.vsc", f"{scene}.vsc.vsl", "vita-textures/irradiance.probes"):
             assert f"amr/{name}" in files, name
     if profile == "w1":
         assert "amr/bundles/bundles.idx" in files
@@ -153,9 +154,45 @@ def command(verb):
     print(f"{verb}: {response}", flush=True)
     return response
 
+# Launch-to-exit-marker time on integ3 (QUAL-REPORT, 2026-12-02), fitted per
+# kind of arm as startup seconds plus wall seconds per tick:
+#   boot-workers 360 ticks 76.7 s; London 900 ticks with heap sampling 196 s;
+#   W1 sampled 240 ticks 323 s and 18,630 ticks about 1,689 s (the soak);
+#   W1 without sampling 3,000 paced ticks 232 s.
+# Paced game mode never runs faster than 1/30 s per tick. The fight has no
+# device measurement yet, so its arms use the slowest W1 rate as the bound.
+ARM_RATES = {
+    "boot": (65, 1 / 30),
+    "london-sampled": (166, 1 / 30),
+    "london": (65, 1 / 30),
+    "w1-sampled": (305, 0.0743),
+    "w1": (132, 1 / 30),
+    "fight": (305, 0.0743),
+}
+DEADLINE_MARGIN = 2
+
+def arm_deadline(name):
+    config = read_config(session / f"{name}.cfg")
+    ticks = int(config["ticks"])
+    if ticks <= 0:
+        raise ValueError(f"{name}: ticks must be positive")
+    sampled = config.get("heap_high_water", "0") != "0"
+    if name == "boot-workers":
+        kind = "boot"
+    elif name.startswith("w1-fight-"):
+        kind = "fight"
+    else:
+        kind = ("london" if arms[name] == "london" else "w1") + ("-sampled" if sampled else "")
+    startup, per_tick = ARM_RATES[kind]
+    return math.ceil(DEADLINE_MARGIN * (startup + ticks * per_tick))
+
 def run(name):
+    from vita_ftp import Session
+
     config = session / f"{name}.cfg"
     assert config.is_file(), config
+    deadline = arm_deadline(name)
+    mode = read_config(config).get("mode")
     baseline = json.loads(manifest_path.read_text())
     assert baseline.get("amr/autoexit", {}).get("sha256"), "missing expected autoexit marker"
     assert baseline.get(log_path, {}).get("sha256"), "missing expected prior log"
@@ -180,21 +217,24 @@ def run(name):
             started = time.monotonic()
             # Leave file I/O to AMR during startup and the timed arm.
             quiet = 75
-            deadline = 1500
+            print(f"{name}: deadline {deadline} s after launch", flush=True)
             if name == "boot-workers":
                 quiet = 35
-                deadline = 120
             elif name == "w1-soak":
                 quiet = 775
             elif name in ("c1-natural", "c2-natural", "c2-touch", "w1-memory"):
                 quiet = 190
             elif name.startswith("london-"):
                 quiet = 120
+            elif name.startswith("w1-fight-"):
+                # 3,950 ticks: paced for 132 s in game mode, unpaced with
+                # per-frame bit and Kismet logging in the headless arm.
+                quiet = 200
             elif name.startswith("ee-cycles-"):
                 quiet = 150
             elif name.startswith("ee-"):
                 quiet = 45
-            time.sleep(quiet)
+            time.sleep(min(quiet, deadline / 2))
             failures = 0
             pending = marker.read_bytes()
             while time.monotonic() - started < deadline:
@@ -213,7 +253,7 @@ def run(name):
                 if raw != pending:
                     log.write_bytes(raw)
                     text = raw.decode(errors="replace")
-                    if complete(name, text):
+                    if complete(name, text, mode):
                         time.sleep(3)
                         with Session(host, timeout=15, log=brief / "ftp.jsonl") as ftp:
                             ftp.execute("get", remote(log_path), str(verify))
@@ -266,11 +306,20 @@ def restore(ftp, baseline):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("stage", "run", "quit", "restore"))
+    parser.add_argument("action", choices=("plan", "stage", "run", "quit", "restore"))
     parser.add_argument("target", nargs="?")
     args = parser.parse_args()
+    if args.action == "plan":
+        try:
+            for action, target in session_plan(arms):
+                if action == "run":
+                    arm_deadline(target)  # Reject a malformed arm before staging.
+                print(action, target)
+        except (ValueError, KeyError) as error:
+            parser.error(str(error))
+        return
     if args.action == "stage" and args.target not in set(arms.values()):
-        parser.error("stage needs a profile: london or w1")
+        parser.error("stage needs a profile: london, w1 or w1fight")
     if args.action == "run" and args.target not in arms:
         parser.error("run needs a named arm")
     if args.action in ("stage", "run"):
@@ -278,6 +327,8 @@ def main():
         baseline = json.loads(manifest_path.read_text())
         profile = arms[args.target] if args.action == "run" else args.target
         files = check_stage(profile, baseline)
+    from vita_ftp import Session, signal_safe
+
     preflight()
     with signal_safe():
         if args.action == "quit":

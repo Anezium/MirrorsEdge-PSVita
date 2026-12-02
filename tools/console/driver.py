@@ -1503,8 +1503,7 @@ def candidate_worktree(repo: Path, rev: str) -> Path:
 def host_env(base: Path) -> dict:
     """The environment the required-data host checks read their assets from.
 
-    `AMR_BOUND_SCENE` and `AMR_OLD_SCENE` are the converter regression pair the
-    scene tests were written against (the bound scene with its one binding, the
+    `AMR_BOUND_SCENE` and `AMR_OLD_SCENE` are the scene reader regression pair (the bound scene with its one binding, the
     earlier one without); they are not the scene this session stages, which the
     pack pins by hash instead.
     """
@@ -1513,6 +1512,7 @@ def host_env(base: Path) -> dict:
                 AMR_PACKAGE_DIR=str(assets / "packages"),
                 AMR_TEXTURE_DIR=str(assets / "vita-textures"),
                 AMR_ALICE_DIR=str(assets / "vita-skel"),
+                AMR_LIGHTMAP_BASELINE=str(assets / "lightmap-baseline" / "Chapter1_L1.vsc"),
                 AMR_BOUND_SCENE=str(assets / "vita-scene-an" / "Chapter1_L1.vsc"),
                 AMR_OLD_SCENE=str(assets / "vita-scene-an-v2" / "Chapter1_L1.vsc"))
 

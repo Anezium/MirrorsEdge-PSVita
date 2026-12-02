@@ -46,6 +46,14 @@ class InputTests(unittest.TestCase):
         self.seal("forward:40-150")
         self.assertEqual(self.issues(config), ["device input differs from the sealed reference input"])
 
+    def test_disabled_input_is_empty_but_requires_the_echo(self):
+        self.seal("")
+        for setting in ("none", "off"):
+            config = {"bitdump": "1", "input": setting}
+            self.assertEqual(self.issues(config, ""), [])
+            self.assertIn("device input differs from the config",
+                          summarize.input_issues("ee-overlap-raw", "", config))
+
     def test_overlap_reference_input_must_be_sealed(self):
         self.assertEqual(self.issues({"bitdump": "1", "input": "forward:30-150"}),
                          ["overlap reference input is not sealed"])
@@ -108,6 +116,32 @@ class AudioCauseTests(unittest.TestCase):
     def test_missing_cause_line_is_reported(self):
         self.assertEqual(summarize.audio_out_causes(FINAL.format(silence=6080, grains=14))[1],
                          ["audio output cause counters missing"])
+
+
+class FightTimingTests(unittest.TestCase):
+    def test_window_and_telemetry_are_retained_but_sampling_is_flagged(self):
+        text = """game window ticks 40..380 tick 20.0/21.0/22.0 frame 41.0/48.0/49.0 submit 1.0/2.0/3.0 ms (p50/p95/p99); frame max 55.0 ms
+game steady ticks 31..400 tick 20.0/22.0/24.0 frame 39.0/48.0/49.0 submit 1.0/2.0/3.0 ms (p50/p95/p99)
+game frames 400 in 15.0 s
+game render memory render_end gxm_main 11 cdram 12
+native first use AnimSequence 123 0.1 ms sample
+native assets retained sample
+gameplay package reopens 0
+"""
+        cfg = {"mode": "game", "ticks": "400", "timing_window": "40-380"}
+        result = summarize.assess("w1-fight-timing", text, cfg, {})
+        window = result["fight"]["timing"]["fight_window"]
+        self.assertEqual(window["frames"], [40, 380])
+        self.assertFalse(window["gate3_pass"])
+        self.assertNotIn("fight window bounds", result["issues"])
+        self.assertTrue(result["fight"]["timing"]["whole_run"]["gate3_pass"])
+        for prefix in ("game window ", "game frames ", "native first use ",
+                       "native assets ", "gameplay package reopens "):
+            self.assertTrue(any(row.startswith(prefix) for row in result["telemetry"]))
+        for log, config in ((text + "heap high_water_cpp_alloc_bytes 1\n", cfg),
+                            (text, dict(cfg, heap_high_water="2"))):
+            flagged = summarize.assess("w1-fight-timing", log, config, {})
+            self.assertIn("heap sampling on in the timing arm", flagged["issues"])
 
 
 if __name__ == "__main__":
