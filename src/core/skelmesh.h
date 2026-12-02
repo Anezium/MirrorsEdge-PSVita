@@ -137,6 +137,8 @@ struct SkelMesh {
 bool read_skeletal_mesh(const uint8_t* data, size_t size, size_t pos, Package* pkg, Linker* lk,
                         SkelMesh* out, std::string* error);
 bool load_skeletal_mesh(Linker& lk, Object* mesh, SkelMesh* out, std::string* error);
+// Decode the native skeleton prefix without allocating render geometry.
+bool load_skeletal_bind_pose(Linker& lk, Object* mesh, SkelMesh* out, std::string* error);
 
 // Bind-pose world transform of every bone, in skeleton order.
 void skel_bind_world(const SkelMesh& mesh, std::vector<BoneXform>* out);

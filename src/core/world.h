@@ -4,6 +4,7 @@
 // collision, physics, components, networking roles).
 #pragma once
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -13,17 +14,18 @@
 
 #include "actor_collision.h"
 #include "vm.h"
+#include "ui_bridge.h"
 
 namespace amr {
 
 class Kismet;
 class LocalPlayer;
+class ParticleLife;
+struct ParticleLifeConfig;
 class AnimTreeRuntime;
 class Linker;
 struct ConfigDb;
-#ifdef AMR_HOST_NAVIGATION
 namespace sphinx { class WorldService; }
-#endif
 
 // True when `cls` is `base` or derives from it, with the walk bound per
 // (class, base) pair. Classes are immutable after linking, so the answer is a
@@ -35,24 +37,23 @@ class World {
 public:
     World(Linker& lk, Vm& vm);
     ~World();
-#ifdef AMR_HOST_NAVIGATION
     sphinx::WorldService* sphinx_service() { return sphinx_.get(); }
     Object* new_subobject(Class* cls, Object* owner, Object* model = nullptr, Name name = {});
     void instance_template_children(Object* instance, Object* model, const Class* child_class = nullptr);
     std::unordered_set<Object*> level_unload_candidates(const std::unordered_set<Object*>& exports) const;
     void associate_spawned_controller(Object* pawn, Object* controller);
 
-    struct SkeletalAttachment { Object* parent = nullptr; Name socket; };
-    SkeletalAttachment skeletal_attachment(Object* component) const;
-    void set_skeletal_attachment(Object* component, Object* parent, Name socket = {});
-    void detach_skeletal_attachment(Object* parent, Object* component);
-
     void set_game_config(const ConfigDb& config) { game_config_ = &config; }
     const ConfigDb* game_config() const { return game_config_; }
     struct MeleeActivation { float override_damage = 0.f; bool allow_npc_targets = false; int32_t npc_damage = -1; };
     MeleeActivation melee_activation(Object* weapon) const;
     void set_melee_activation(Object* weapon, MeleeActivation activation) { melee_activations_[weapon] = activation; }
-#endif
+    // The skeletal mesh a component is attached to (AttachedToSkelComponent)
+    // and its socket, kept on both builds.
+    struct SkeletalAttachment { Object* parent = nullptr; Name socket; };
+    SkeletalAttachment skeletal_attachment(Object* component) const;
+    void set_skeletal_attachment(Object* component, Object* parent, Name socket = {});
+    void detach_skeletal_attachment(Object* parent, Object* component);
     void detach_component(Object* actor, Object* component);
 
     // Adopts the instantiated actors of the given level packages (export
@@ -79,7 +80,10 @@ public:
     // One frame: WorldInfo time, then for every live actor in list order
     // TickAuthoritative: Tick event, state code, timers, LifeSpan. Actors
     // with bTickIsDisabled are skipped whole, as UE3's tickable list does.
-    void tick(float dt);
+    // Returns whether the gameplay phase ran. UI input and its clock run even
+    // on a paused frame. The callback receives gameplay eligibility and may
+    // change the delta or cancel the frame before the simulation starts.
+    bool tick(float dt, const std::function<bool(bool, float&)>& prepare = {});
 
     // UWorld::SpawnActor (no collision checks yet). Returns nullptr and sets
     // *why on refusal.
@@ -89,6 +93,16 @@ public:
     bool destroy(Object* actor);
     void remove_level(const std::unordered_set<Object*>& removed);
     bool is_live(const Object* actor) const;
+    // The actor loop's filters: live, not bStatic, not in a visibility-pending
+    // streamed level and not tick-disabled. Components tick with their actor.
+    bool ticks_actor(const Object* actor) const;
+
+    // The authoritative particle lifecycle (particle_life 1). Null when off.
+    ParticleLife* particle_life() const { return particle_life_.get(); }
+    void enable_particle_life(const ParticleLifeConfig& config);
+    // Calls `function` on `target` with `arg` in its first object parameter;
+    // script errors are counted like event errors. False when not found.
+    bool call_with_object(Object* target, Name function, Object* arg, const char* label);
 
     // AActor timers, stored in the actor's script-visible Timers array.
     void set_timer(Object* actor, float rate, bool loop, Name func, Object* obj);
@@ -107,6 +121,8 @@ public:
     // through here rather than through a process-wide pointer, so two live
     // worlds never share one instance. Null in a world that never registered
     // the natives (the host tools that only measure script).
+    UiBridge& ui() { return ui_; }
+    const UiBridge& ui() const { return ui_; }
     Kismet* kismet() const { return kismet_.get(); }
 
     // The local player whose PlayerTick runs after the actor ticks. It is owned
@@ -134,6 +150,11 @@ public:
     Linker& linker() { return lk_; }
     bool begun_play() const { return begun_play_; }
     const Vm& vm() const { return vm_; }
+    // For hosts that keep their own object pointers (the Vita NPC rows): see
+    // Vm::add_unload_listener. The listener stays until the Vm goes.
+    uint32_t add_unload_listener(Vm::UnloadListener listener) {
+        return vm_.add_unload_listener(std::move(listener));
+    }
     double time() const { return time_; }
     int frame() const { return frame_; }
     const StateFrame* script_state(const Object* o) const { return vm_.current_state_frame(o); }
@@ -184,7 +205,8 @@ public:
     // released. Missing events are not an error.
     bool event_parms(Object* o, const char* name,
                      const std::function<void(Function*, uint8_t*)>& fill,
-                     const std::function<void(Function*, const uint8_t*)>& read = {});
+                     const std::function<void(Function*, const uint8_t*)>& read = {},
+                     bool native_buffer = false);
 
 private:
     friend AnimTreeRuntime* animtree_runtime(World&, Object*);
@@ -192,20 +214,20 @@ private:
     friend void animtree_reset_component(World&, Object*);
     friend void animtree_release_world(World&);
     friend void animtree_remove_level(World&, const std::unordered_set<Object*>&);
+    friend size_t animtree_runtime_count(const World&);
+    friend bool animtree_visual_socket(World&, const Object*, Name, Vec3*, Rot3*);
     std::map<Object*, std::unique_ptr<AnimTreeRuntime>> animtree_runtimes_;
+    std::unordered_map<Object*, SkeletalAttachment> skeletal_attachments_;
 
     void detach_actor_components(Object* actor);
     std::vector<Object*> cooked_actors(Object* level, const std::vector<Object*>& fallback);
     void pre_begin(Object* actor);
-#ifdef AMR_HOST_NAVIGATION
     void sphinx_begin(Object* actor);
     std::unordered_map<Object*, Object*> spawned_controllers_;
-    std::unordered_map<Object*, SkeletalAttachment> skeletal_attachments_;
     const ConfigDb* game_config_ = nullptr;
     std::unordered_map<Object*, MeleeActivation> melee_activations_;
     Class* kynapse_world_class_ = nullptr;
     std::unique_ptr<sphinx::WorldService> sphinx_;
-#endif
     void native_begin(Object* actor);
     bool lifecycle_probe(Object* actor, unsigned bit) const;
     void update_timers(Object* actor, float dt);
@@ -214,6 +236,11 @@ private:
 
     friend void register_kismet_natives(Vm&, World&, bool);
     std::unique_ptr<Kismet> kismet_;
+    std::unique_ptr<ParticleLife> particle_life_;
+    void forget_unloaded_objects(const std::unordered_set<Object*>& removed);
+    void prune_level_objects(const std::unordered_set<Object*>& removed);
+    uint32_t unload_listener_ = 0;
+    UiBridge ui_;
     Linker& lk_;
     Vm& vm_;
     Class* actor_class_ = nullptr;

@@ -44,6 +44,10 @@ struct GameAppOptions {
     float render_scale = 1.0f;
     bool vsync = true;
     int display_buffers = 3;
+    // run.cfg `timing_window A-B`: tick/frame/submit p50/p95/p99 over frames
+    // A..B (1-based, inclusive), reported once at the end. 0/0 is off.
+    int timing_window_first = 0;
+    int timing_window_last = 0;
     PresentationOptions presentation;
     float display_gamma = 2.2f; // PC nominal; reference profile uses 3.2752
     SceneLodOptions lod;

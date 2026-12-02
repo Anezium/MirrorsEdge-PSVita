@@ -1,0 +1,177 @@
+// The authoritative particle lifecycle on the game thread (ARCH7 step 2).
+//
+// One record per ParticleSystemComponent holds what the retail component and
+// its emitter instances decide on: activation flags, the template, instance
+// slots (null for null and cooked-out emitters), the LOD index, warm-up and
+// completion. Completion is computed per template class from the APT1 image
+// (or from the object graph without the cook): emitter clocks, spawn rate,
+// bursts, loops, delays and per-particle birth/lifetime, plus the particle
+// positions KillHeight and LocationEmitter read. All random draws use a
+// tape-side stream seeded by the world seed, the activation serial and the
+// emitter slot. The optional visual stream is excluded from all authoritative state.
+//
+// OnSystemFinished is dispatched synchronously from the component tick, once
+// per activation generation, with the retail continuation (reset or detach,
+// then deactivate) applied after the callback returns.
+#pragma once
+
+#include <cstdio>
+#include <memory>
+#include <string>
+#include <unordered_set>
+#include <vector>
+
+#include "particle_visual.h"
+
+namespace amr {
+class CacheHash;
+class World;
+namespace particles { struct Program; }
+
+struct ParticleLifeConfig {
+    int lod_bias = 0;           // GSystemSettings.ParticleLODBias
+    bool strict = false;        // throw when an UNCLASSIFIED template activates
+    uint32_t seed = 0x41505431u;
+    bool visual = false;
+};
+
+class ParticleLife {
+public:
+    ParticleLife(World& world, Vm& vm, ParticleLifeConfig config = {});
+    ~ParticleLife();
+    ParticleLife(const ParticleLife&) = delete;
+    ParticleLife& operator=(const ParticleLife&) = delete;
+
+    // Components that belong to a class default object or an archetype stay on
+    // the legacy flag writes: retail returns early for them (IsTemplate).
+    bool owns(const Object* component) const;
+
+    // The script natives.
+    void activate(Object* component, bool just_attached);
+    void deactivate(Object* component);
+    void set_active(Object* component, bool active);
+    void set_template(Object* component, Object* system);
+    void kill_forced(Object* component);
+    void set_lod(Object* component, int32_t lod);
+    // ParamType 1 Float, 2 Vector, 3 Color, 4 Actor; value points at the raw
+    // script value (float, Vector, Color bytes or Object*).
+    void set_parameter(Object* component, Name name, uint8_t type, const void* value);
+    void set_fov(Object* component, float fov);
+    void emitter_set_template(Object* emitter, Object* system, bool destroy_on_finish);
+    Object* checkout(Object* pool, Object* system);
+    void give_back(Object* pool, Object* component);
+    void set_particles_lighting(Object* breakable, Object* emitter);
+
+    // Engine hooks.
+    void attached(Object* component, Object* owner, Object* mesh = nullptr,
+                  Name socket = {});
+    bool visuals_enabled() const { return config_.visual; }
+    void anim_trail(Object* notify, Object* node, Object* owner, Object* mesh,
+                    float start, float from, float to);
+    void detached(Object* component);
+    void begin_actor(Object* actor);
+    void actor_destroyed(Object* actor);
+    void remove(const std::unordered_set<Object*>& removed);
+    // The component tick phase (TG_DuringAsyncWork): every attached component
+    // of every ticking actor, in actor order.
+    void tick(float dt);
+    // UParticleSystemComponent::HasCompleted, including its release of
+    // finished bKillOnCompleted instances.
+    bool has_completed(Object* component);
+
+    void hash(CacheHash& hash) const;
+    void set_trace(std::FILE* file) { trace_ = file; }
+    void take_visual_commands(std::vector<particles::VisualCommand>& out) {
+        out.clear();
+        out.swap(visual_commands_);
+    }
+    uint64_t events() const { return events_; }
+
+    // The tape view of a template: APT1 when the cook is loaded, else the
+    // object graph. Cached per template object.
+    std::shared_ptr<const particles::Program> program(Object* system);
+
+    // Test hooks.
+    void set_program(const Object* system, particles::Program program);
+    size_t live_particles(const Object* component) const;
+    uint32_t generation(const Object* component) const;
+    uint32_t finished_generation(const Object* component) const;
+    uint32_t finish_dispatches(const Object* component) const;
+    int instance_lod(const Object* component, size_t slot) const;  // -1 for a null slot
+    size_t instance_slots(const Object* component) const;
+    bool fov_marker(const Object* component, size_t slot) const;
+    const std::vector<float>& warmup_steps(const Object* component) const;
+    const std::vector<size_t>& kill_calls(const Object* component) const;
+
+    // Pure retail rules, exposed for the test vectors.
+    static int distance_lod(const std::vector<float>& thresholds, float distance);
+    static int clamp_lod(int requested, int bias, int count);
+    static bool killed_by_height(float z, float threshold, bool floor);
+    static bool blade_motion(float edge0, float edge1, float min_distance);
+    static int blade_requests(float distance, float interval);
+    // Trail2 blade admission: loop-spawn expires the oldest samples, and one
+    // slot stays reserved. Returns the admitted count.
+    static size_t blade_admit(size_t live, int requests, size_t cap, bool loop, size_t* removed);
+
+private:
+    struct Instance;
+    struct Record;
+    Record* record(Object* component, bool create = true);
+    const Record* find(const Object* component) const;
+    uint32_t stream_seed(const Record& r, uint32_t slot) const;
+
+    particles::VisualCommand& visual_command(const Record& r, particles::VisualAction action);
+    void visual_parameters(const Record& r);
+    void visual_activate(Record& r);
+    void visual_remove(Record& r);
+    void reset_particles(Record& r, bool empty_instances);
+    void initialize_system(Record& r);
+    void init_particles(Record& r);
+    void create_instance(Record& r, size_t slot);
+    void setup_duration(Record& r, Instance& e, size_t slot);
+    void init_instance(Record& r, Instance& e, size_t slot);
+    void set_instance_lod(Record& r, Instance& e, size_t slot, int lod);
+    void tick_component(Record& r, float dt);
+    void tick_instance(Record& r, size_t slot, float dt, bool suppress);
+    float spawn(Record& r, size_t slot, float dt);
+    void birth(Record& r, size_t slot, float spawn_time, float interpolation);
+    void spatial_update(Record& r, size_t slot, float dt);
+    bool instance_completed(const Record& r, const Instance& e, size_t slot) const;
+    bool completed(Record& r);
+    void finish(Record& r);
+    void dispatch_finished(Object* component);
+    void detach_record(Record& r);
+    void ensure_owner_index();
+    void event(const Record* r, const char* what, const std::string& detail = {});
+
+    World& world_;
+    Vm& vm_;
+    ParticleLifeConfig config_;
+    std::vector<std::unique_ptr<Record>> records_;  // index = registration serial
+    struct TrailNotifies;
+    std::unique_ptr<TrailNotifies> trail_notifies_;
+    struct Programs;
+    std::unique_ptr<Programs> programs_;
+    std::vector<Object*> pools_;
+    std::vector<particles::VisualCommand> visual_commands_;
+    float visual_world_dilation_ = 1;
+    uint64_t activations_ = 0;
+    uint32_t pool_created_ = 0;
+    uint64_t events_ = 0;
+    std::FILE* trace_ = nullptr;
+    bool owner_index_dirty_ = true;
+    struct OwnerIndex;
+    std::unique_ptr<OwnerIndex> owner_index_;
+    mutable Class* component_class_ = nullptr;
+    // Per world, not a function static: a second run builds a new Linker.
+    Class* actor_component_class_ = nullptr;
+};
+
+// Read the immutable component-space geometry already baked into the notify.
+particles::TrailSamples load_anim_trail_samples(const Object* notify, float duration);
+
+// Binds the fifteen particle natives to this world's ParticleLife. Call after
+// register_engine_actor_natives and before the VM fast paths are configured.
+void register_particle_natives(Vm& vm, World& world);
+
+} // namespace amr

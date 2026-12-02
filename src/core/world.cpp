@@ -1,18 +1,18 @@
 #include "activation_timing.h"
 #include "world.h"
 #include "script_profile.h"
-#ifdef AMR_HOST_NAVIGATION
 #include "core/sphinx/world_service.h"
-#endif
+#include "actor_collision.h"
 #include "animtree.h"
 #include "audio_runtime.h"
+#include "natives_gfx.h"
+#include "natives_kynapse.h"
+#include "kismet.h"
+#include "particle_life.h"
 #include "natives_engine.h"
 #include "npc_notifies.h"
-#include "kismet.h"
-#ifdef AMR_HOST_NAVIGATION
 #include "weapon_contact.h"
 #include "projectile.h"
-#endif
 #include "perf.h"
 #include "streaming.h"
 
@@ -85,6 +85,9 @@ struct AncestryEntry {
 };
 AncestryEntry g_ancestry[512];
 uint64_t g_ancestry_generation = ~0ull;
+// Worlds alive in this process. The host and the Vita run one at a time; unit
+// tests can hold a fixture world while a test builds and drops another.
+int g_live_worlds = 0;
 }  // namespace
 
 bool class_is_a(const Class* cls, const Class* base) {
@@ -106,7 +109,7 @@ bool class_is_a(const Class* cls, const Class* base) {
     return result;
 }
 
-World::World(Linker& lk, Vm& vm) : lk_(lk), vm_(vm) {
+World::World(Linker& lk, Vm& vm) : ui_(*this), lk_(lk), vm_(vm) {
     actor_class_ = lk.find_class("Engine.Actor");
     pawn_class_ = lk.find_class("Engine.Pawn");
     camera_class_ = lk.find_class("Engine.Camera");
@@ -136,6 +139,13 @@ World::World(Linker& lk, Vm& vm) : lk_(lk), vm_(vm) {
         t_dilation_ = f("TimerTimeDilation");
         t_obj_ = f("TimerObj");
     }
+    // Vm::unload_objects calls this with the final removal set, after the
+    // level's script notifications and before anything is freed.
+    unload_listener_ = vm_.add_unload_listener([this](const auto& removed) {
+        forget_unloaded_objects(removed);
+    });
+    ++g_live_worlds;
+    animtree_attach_world(*this);
 }
 
 // ---------------------------------------------------------------------------
@@ -263,7 +273,7 @@ bool World::dispatch_event(Object* o, Function* fn, const char* name,
 
 bool World::event_parms(Object* o, const char* name,
                         const std::function<void(Function*, uint8_t*)>& fill,
-                        const std::function<void(Function*, const uint8_t*)>& read) {
+                        const std::function<void(Function*, const uint8_t*)>& read, bool native_buffer) {
     if (!o) return false;
     Function* fn = vm_.find_function(o, names().make(name));
     if (!fn) return false;
@@ -271,7 +281,7 @@ bool World::event_parms(Object* o, const char* name,
     if (fill) fill(fn, parms.data);
     bool ok = true;
     try {
-        vm_.call(o, fn, parms.data);
+        vm_.call(o, fn, parms.data, native_buffer);
     } catch (const VmError& e) {
         ok = false;
         std::string key = std::string(name) + ": " + e.message.substr(0, e.message.find(" in "));
@@ -322,9 +332,7 @@ bool World::adopt_levels(const std::vector<std::string>& packages, std::string* 
             if (o->package->name() != pkg || (o->flags & (RF_ClassDefaultObject | RF_ArchetypeObject))) continue;
             if (!o->is_a(actor_class_)) continue;
             if (!world_info_ && wi_class && o->is_a(wi_class)) world_info_ = o;
-#ifdef AMR_HOST_NAVIGATION
             prepare_breakable_mesh_bounds(o);
-#endif
             actors_.push_back(o);
             actor_class_slots_.clear();
             ++actor_list_revision_;
@@ -380,10 +388,8 @@ void World::capture_level_actor_arrays(const std::vector<Object*>& objects) {
     Class* level_class = original_begin_route ? lk_.find_class("Engine.Level") : nullptr;
     for (Object* o : objects) {
         if (!o || o->kind != ObjKind::Object) continue;
-#ifdef AMR_HOST_NAVIGATION
-        // Capture authored breakable meshes before non-level packages close.
-        prepare_breakable_mesh_bounds(o);
-#endif
+        prepare_breakable_collision_assets(lk_, o);
+        (void)terrain_alpha_maps(o);
         if (level_class && o->is_a(level_class) &&
             !(o->flags & (RF_ClassDefaultObject | RF_ArchetypeObject)))
             cooked_actors(o, {});
@@ -475,19 +481,68 @@ World::~World() {
     // native still running (or a later one on this Vm) must find no world
     // rather than a dead one, since Kismet natives resolve through it.
     if (vm_.world == this) vm_.world = nullptr;
+    vm_.remove_unload_listener(unload_listener_);
+    particle_life_.reset();
     kismet_.reset();
-#ifdef AMR_HOST_NAVIGATION
     sphinx_.reset();
-#endif
-    release_world_camera_presets(*this);
-    animtree_release_world(*this);
-    // The decoded-asset cache is keyed by this world's linker objects; it
-    // must not outlive it with dangling keys.
-    animtree_teardown();
+    // A cooked component outlives this world; its parent may be a spawned
+    // component of this world. Spawned components go away with the VM.
+    for (auto it = skeletal_attachments_.begin(); it != skeletal_attachments_.end();) {
+        const auto current = it++;
+        if (current->first->package) set_skeletal_attachment(current->first, nullptr);
+    }
+    // Process-wide tables keyed by this world's objects. A later world (amr_run
+    // runs the scenario twice, the Linker can land at the same address) must
+    // not find them. Records that name this world are dropped precisely.
     release_world_audio(*this);
+    release_world_camera_presets(*this);
+    // The decoded-asset cache is keyed by this world's linker objects. It is
+    // dropped when no other live world uses that linker.
+    animtree_detach_world(*this);
+    // The rest cannot tell which world an entry came from. Clear them when the
+    // last world goes, after the Sphinx retire above has written its last
+    // pawn flags.
+    if (--g_live_worlds == 0) {
+        reset_pawn_movement();
+        kynapse_reset_entities();
+        gfx_clear_objects();
+        uninstall_level_collision();
+    }
 }
 
-#ifdef AMR_HOST_NAVIGATION
+void World::enable_particle_life(const ParticleLifeConfig& config) {
+    particle_life_ = std::make_unique<ParticleLife>(*this, vm_, config);
+}
+
+bool World::call_with_object(Object* target, Name function, Object* arg, const char* label) {
+    if (!target) return false;
+    Function* fn = vm_.find_function(target, function);
+    if (!fn) return false;
+    ParmBuf parms(fn->props_size);
+    for (Property* p : fn->own_props)
+        if ((p->prop_flags & CPF_Parm) &&
+            (p->pk == PropKind::Object || p->pk == PropKind::Component)) {
+            std::memcpy(parms.data + p->offset, &arg, sizeof arg);
+            break;
+        }
+    try {
+        vm_.call(target, fn, parms.data);
+    } catch (const VmError& e) {
+        ++event_errors_[std::string(label) + ": " + e.message.substr(0, e.message.find(" in "))];
+    }
+    for (Property* p : fn->own_props)
+        if (prop_owns_memory(p)) prop_destroy(p, parms.data + p->offset);
+    return true;
+}
+
+bool World::ticks_actor(const Object* a) const {
+    if (!is_live(a)) return false;
+    if (static_prop_ && bool_get(static_prop_, a->props + static_prop_->offset)) return false;
+    if (!invisible_streamed_levels_.empty() && invisible_streamed_levels_.count(a->outer)) return false;
+    if (tick_disabled_ && bool_get(tick_disabled_, a->props + tick_disabled_->offset)) return false;
+    return true;
+}
+
 Object* World::new_subobject(Class* cls, Object* owner, Object* model, Name name) {
     if (!cls) return nullptr;
     if (name.none() && model) name = model->name;
@@ -533,26 +588,6 @@ void World::associate_spawned_controller(Object* pawn, Object* controller) {
     spawned_controllers_[pawn] = controller;
 }
 
-World::SkeletalAttachment World::skeletal_attachment(Object* component) const {
-    auto it = skeletal_attachments_.find(component);
-    return it != skeletal_attachments_.end() ? it->second : SkeletalAttachment{};
-}
-
-void World::set_skeletal_attachment(Object* component, Object* parent, Name socket) {
-    if (!component || !component->props) return;
-    Property* p = prop_of(component, "AttachedToSkelComponent");
-    if (p && p->pk == PropKind::Component)
-        std::memcpy(component->props + p->offset, &parent, sizeof parent);
-    if (parent) skeletal_attachments_[component] = {parent, socket};
-    else skeletal_attachments_.erase(component);
-}
-
-void World::detach_skeletal_attachment(Object* parent, Object* component) {
-    if (!component || !component->props) return;
-    if (skeletal_attachment(component).parent == parent)
-        set_skeletal_attachment(component, nullptr);
-}
-
 World::MeleeActivation World::melee_activation(Object* weapon) const {
     auto it = melee_activations_.find(weapon);
     return it != melee_activations_.end() ? it->second : MeleeActivation{};
@@ -568,10 +603,12 @@ void World::sphinx_begin(Object* actor) {
     }
     if (sphinx_) sphinx_->begin_actor(actor);
 }
-#endif
 
 void World::pre_begin(Object* a) {
     if (!is_live(a)) return;
+    // Level actors attach their components before BeginPlay; a particle
+    // component with bAutoActivate starts there.
+    if (particle_life_) particle_life_->begin_actor(a);
     if (std::getenv("DW_HOST_TRACE")) std::fprintf(stderr,"DW_NATIVE\tPre\t%s\n",a->path().c_str());
     if (lifecycle_probe(a, 55)) event(a, "PreBeginPlay");
 }
@@ -579,9 +616,7 @@ void World::pre_begin(Object* a) {
 void World::native_begin(Object* a) {
     if (!is_live(a)) return;
     if (std::getenv("DW_HOST_TRACE")) std::fprintf(stderr,"DW_NATIVE\tBegin\t%s\n",a->path().c_str());
-#ifdef AMR_HOST_NAVIGATION
     sphinx_begin(a);
-#endif
     if (lifecycle_probe(a, 57)) event(a, "PostBeginPlay");
     if (is_live(a)) event(a, "SetInitialState");
 }
@@ -606,14 +641,10 @@ void World::route_level(Object* level) {
         if (!is_live(a) || get_bool(a, "bScriptInitialized")) continue;
         if (get_bool(a, "bStatic") && !get_bool(a, "bRouteBeginPlayEvenIfStatic")) {
             set_bool(a, "bScriptInitialized", true);
-#ifdef AMR_HOST_NAVIGATION
             if (a->is_a(lk_.find_class("Kynapse.KynapseWorld"))) sphinx_begin(a);
-#endif
         } else native_begin(a);
     }
-#ifdef AMR_HOST_NAVIGATION
     if (sphinx_) sphinx_->activate_level(level);
-#endif
     if (std::getenv("DW_HOST_TRACE")) std::fprintf(stderr,"DW_ROUTE\tExit\t%s\n",level ? level->path().c_str() : "synthetic");
 }
 
@@ -634,12 +665,14 @@ void World::begin_play() {
     streaming_level_start();
     if (!original_begin_route) {
         const auto list = actors_;
-        for (Object* a : list) if (is_live(a)) event(a, "PreBeginPlay");
         for (Object* a : list) {
             if (!is_live(a)) continue;
-#ifdef AMR_HOST_NAVIGATION
+            if (particle_life_) particle_life_->begin_actor(a);
+            event(a, "PreBeginPlay");
+        }
+        for (Object* a : list) {
+            if (!is_live(a)) continue;
             sphinx_begin(a);
-#endif
             event(a, "PostBeginPlay");
             if (is_live(a)) event(a, "SetInitialState");
         }
@@ -674,9 +707,7 @@ size_t World::adopt_streamed_level(Object* level, const std::vector<Object*>& ac
         if (!a->props || !a->cls) continue;
         set_object(a, "WorldInfo", world_info_);
         if (std::find(actors_.begin(), actors_.end(), a) != actors_.end()) continue;
-#ifdef AMR_HOST_NAVIGATION
         prepare_breakable_mesh_bounds(a);
-#endif
         actors_.push_back(a);
         level_routes_[route].actors.push_back(a);
         actor_class_slots_.clear();
@@ -685,11 +716,10 @@ size_t World::adopt_streamed_level(Object* level, const std::vector<Object*>& ac
         ++added;
         if (begun_play_ && !original_begin_route) {
             ActivationCounter timer(activation_timing ? &activation_timing->callbacks : nullptr);
+            if (particle_life_) particle_life_->begin_actor(a);
             event(a, "PreBeginPlay");
             if (!is_live(a)) continue;
-#ifdef AMR_HOST_NAVIGATION
             sphinx_begin(a);
-#endif
             event(a, "PostBeginPlay");
             if (is_live(a)) event(a, "SetInitialState");
         }
@@ -757,7 +787,6 @@ Object* World::spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const
         struct_copy(cls, a->props, tmpl->props);
         a->archetype = tmpl;
     }
-#ifdef AMR_HOST_NAVIGATION
     if (Class* component = lk_.find_class("Engine.ActorComponent"))
         instance_template_children(a, a->archetype, component);
     if (a->is_a(lk_.find_class("AliceGame.AliceGameProjectile"))) {
@@ -765,7 +794,6 @@ Object* World::spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const
             if (auto* subobject = lk_.find_class(type))
                 instance_template_children(a, a->archetype, subobject);
     }
-#endif
     // Core.Object.Outer is a separate script property; Vm::new_object sets the
     // C++ outer used for paths only. The cooked script reads `Outer` (e.g.
     // PlayerInput.Outer.HandleWalking), so keep the two in step here.
@@ -783,9 +811,7 @@ Object* World::spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const
     set_object(a, "Instigator", instigator);
     set_vec(a, "Location", loc);
     set_rot(a, "Rotation", rot);
-#ifdef AMR_HOST_NAVIGATION
     prepare_breakable_mesh_bounds(a);
-#endif
     actors_.push_back(a);
     actor_class_slots_.clear();
     ++actor_list_revision_;
@@ -807,11 +833,10 @@ Object* World::spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const
         native_begin(a);
         if (!is_live(a)) return refuse("destroyed in BeginPlay");
     } else if (begun_play_) {
+        if (particle_life_) particle_life_->begin_actor(a);
         event(a, "PreBeginPlay");
         if (!is_live(a)) return refuse("destroyed in PreBeginPlay");
-#ifdef AMR_HOST_NAVIGATION
         sphinx_begin(a);
-#endif
         event(a, "PostBeginPlay");
         if (!is_live(a)) return refuse("destroyed in PostBeginPlay");
         event(a, "SetInitialState");
@@ -830,14 +855,27 @@ void World::detach_component(Object* actor, Object* component) {
     }
     set_object(component, "Owner", nullptr);
     set_bool(component, "bAttached", false);
-#ifdef AMR_HOST_NAVIGATION
-    for (auto it = skeletal_attachments_.begin(); it != skeletal_attachments_.end();) {
-        const auto current = it++;
-        if (current->second.parent == component)
-            set_skeletal_attachment(current->first, nullptr);
-    }
-    set_skeletal_attachment(component, nullptr);
-#endif
+}
+
+World::SkeletalAttachment World::skeletal_attachment(Object* component) const {
+    auto it = skeletal_attachments_.find(component);
+    return it != skeletal_attachments_.end() ? it->second : SkeletalAttachment{};
+}
+
+void World::set_skeletal_attachment(Object* component, Object* parent, Name socket) {
+    if (!component || !component->props) return;
+    Property* p = prop_of(component, "AttachedToSkelComponent");
+    if (!p || p->pk != PropKind::Component) return;
+    std::memcpy(component->props + p->offset, &parent, sizeof parent);
+    if (parent) skeletal_attachments_[component] = {parent, socket};
+    else skeletal_attachments_.erase(component);
+}
+
+void World::detach_skeletal_attachment(Object* parent, Object* component) {
+    Object* current = nullptr;
+    if (Property* p = prop_of(component, "AttachedToSkelComponent"); p && component->props)
+        std::memcpy(&current, component->props + p->offset, sizeof current);
+    if (current == parent) set_skeletal_attachment(component, nullptr);
 }
 
 void World::detach_actor_components(Object* actor) {
@@ -846,9 +884,7 @@ void World::detach_actor_components(Object* actor) {
     auto& list = *reinterpret_cast<ScriptArray*>(actor->props + p->offset);
     while (list.num > 0) {
         Object* component = static_cast<Object**>(list.data)[--list.num];
-#ifdef AMR_HOST_NAVIGATION
         animtree_reset_component(*this, component);
-#endif
         detach_component(nullptr, component);
     }
     array_free(list);
@@ -861,12 +897,10 @@ bool World::destroy(Object* a) {
         return p && bool_get(p, a->props + p->offset);
     };
     if (flag(static_prop_) || flag(no_delete_prop_)) return false;
-#ifdef AMR_HOST_NAVIGATION
     if (sphinx_) {
         sphinx_->destroy_actor(a);
         if (!sphinx_->active()) sphinx_.reset();
     }
-#endif
     if (local_player_ && local_player_->controller() == a) local_player_ = nullptr;
     event(a, "Destroyed");
     if (a->is_a(pawn_class_)) forget_pawn_movement(a);
@@ -900,14 +934,13 @@ bool World::destroy(Object* a) {
     }
     if (Object* owner = get_object(a, "Owner")) event(owner, "LostChild", fill_first_object, &a);
     detach_actor_components(a);
-#ifdef AMR_HOST_NAVIGATION
     melee_activations_.erase(a);
     for (auto it = spawned_controllers_.begin(); it != spawned_controllers_.end(); ) {
         if (it->second == a) it = spawned_controllers_.erase(it);
         else ++it;
     }
-#endif
     set_bool(a, "bDeleteMe", true);
+    if (particle_life_) particle_life_->actor_destroyed(a);
     for (auto& route : level_routes_)
         for (Object*& entry : route.actors) if (entry == a) entry = nullptr;
     clear_all_timers(a, nullptr);
@@ -932,7 +965,7 @@ void World::set_world_time(float dt) {
     set_float(world_info_, "DeltaSeconds", dt);
 }
 
-void World::tick(float dt) {
+bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
     perf::TickProbeScope tick_probe;
     perf::TickAllocScope tick_allocations;
     perf::Zone tick_zone(perf::kTick);
@@ -940,6 +973,17 @@ void World::tick(float dt) {
 #ifndef __vita__
     script_profile::Tick script_tick(frame_);
 #endif
+    const bool was_paused = ui_.runtime().gameplay_paused();
+    ui_.tick();
+    const bool paused = was_paused || ui_.runtime().gameplay_paused();
+    if (prepare && !prepare(!paused, dt)) return false;
+    if (paused) {
+        if (local_player_) local_player_->begin_frame();
+        return false;
+    }
+    // The root world phase starts after the frame hook, which can pace or
+    // sample input on the Vita.
+    perf::RootZone<perf::RootWorld> root;
     // The engine updates streaming requests before the actor ticks: a level
     // requested last frame is loaded and its actors join the world here.
     {
@@ -950,7 +994,11 @@ void World::tick(float dt) {
         streaming_tick(frame_);
     }
     set_world_time(dt);
+    if (local_player_ && ui_.runtime().captures()) local_player_->begin_frame();
+    // Sequence actions can spawn actors and change their physics before any
+    // actor work, including frames where the Kynapse service appears or unloads.
     {
+        perf::RootZone<perf::RootKismet> root;
         perf::Zone z(perf::kKismet);
 #ifndef __vita__
         script_profile::Origin profile_origin(script_profile::Phase::Kismet);
@@ -962,10 +1010,8 @@ void World::tick(float dt) {
     {
     perf::ExclusiveZone iteration(perf::kActorIteration);
     tick_list_ = actors_;
-#ifdef AMR_HOST_NAVIGATION
     Class* melee_weapon = lk_.find_class("AliceGame.AliceGameWeaponBase");
     Class* pepper_projectile = lk_.find_class("AliceGame.PepperGrinderPrimaryProjectile");
-#endif
     Class* kynapse_pawn = lk_.find_class("AliceGame.AliceGameKynapsePawn");
     for (Object* a : tick_list_) {
         if (!is_live(a)) continue;
@@ -980,10 +1026,8 @@ void World::tick(float dt) {
             bool_get(tick_disabled_, a->props + tick_disabled_->offset)) continue;
         const bool kynapse = kynapse_pawn && a->is_a(kynapse_pawn);
         if (kynapse && get_bool(a, "bPauseTick")) continue;
-#ifdef AMR_HOST_NAVIGATION
-        if (melee_weapon && a->is_a(melee_weapon)) weapon_melee_tick(*this, a, dt);
-#endif
         {
+            if (melee_weapon && a->is_a(melee_weapon)) weapon_melee_tick(*this, a, dt);
             perf::Zone z(perf::kActorEvents);
             const auto target = vm_.tick_target(a);
             if (target.fn && !target.empty) {
@@ -1012,7 +1056,8 @@ void World::tick(float dt) {
             if (pawn && animtree_drives_pawn_physics(*this, a)) pawn = false;
             if (pawn) {
                 perf::Zone z(perf::kPawn);
-#ifdef AMR_HOST_NAVIGATION
+#ifdef AMR_FIGHT_DIAGNOSTICS
+                // The profiler runs the same pawn tick once, in this phase.
                 if (!sphinx_ || !sphinx_->profile_pawn_tick(a, dt))
 #endif
                     tick_pawn(*this, a, dt);
@@ -1043,10 +1088,8 @@ void World::tick(float dt) {
             std::memcpy(a->props + life_span_->offset, &life, 4);
             if (life <= 0.0001f) destroy(a);
         }
-#ifdef AMR_HOST_NAVIGATION
         if (pepper_projectile && a->is_a(pepper_projectile) && is_live(a))
             tick_pepper_projectile(*this, a, dt);
-#endif
         // The Kynapse pawn's native Tick runs TickUnattachedComponent with
         // the original delta after its parent tick (physics, state code,
         // timers, LifeSpan) has returned. The falling-state latent-animation
@@ -1069,16 +1112,18 @@ void World::tick(float dt) {
         local_player_->tick(dt);
     }
     {
+        perf::RootZone<perf::RootAnimTree> root;
         perf::Zone z(perf::kAnimTree);
 #ifndef __vita__
         script_profile::Origin profile_origin(script_profile::Phase::AnimTree);
 #endif
         animtree_world_tick(*this, dt);
     }
-#ifdef AMR_HOST_NAVIGATION
+    // Emitter and pool components tick in TG_DuringAsyncWork, after the
+    // pre-async actors; this runtime's Kismet update closes the frame.
+    if (particle_life_) particle_life_->tick(dt);
     if (sphinx_) sphinx_->tick(dt);
-#endif
-
+    return true;
 }
 
 // AActor::UpdateTimers.
@@ -1395,20 +1440,21 @@ void World::set_streamed_level_visible(Object* level, bool visible) {
 }
 
 void World::remove_level(const std::unordered_set<Object*>& removed) {
+    ui_.remove(removed);
     clear_camera_preset_references(*this, removed);
     for (Object* o : removed) invisible_streamed_levels_.erase(o);
-#ifdef AMR_HOST_NAVIGATION
+    if (particle_life_) particle_life_->remove(removed);
     if (sphinx_) {
         sphinx_->remove_level(removed);
         if (!sphinx_->active()) sphinx_.reset();
     }
-#endif
     if (local_player_ && removed.count(local_player_->controller())) local_player_ = nullptr;
     // The owner can be freed/reused: a reload must validate fresh package refs.
-    for (Object* o : removed) {
-        cooked_actor_refs_.erase(o);
-        volume_model_bounds_.erase(o);
-        if (o && o->is_a(pawn_class_)) forget_pawn_movement(o);
+    // forget_unloaded_objects repeats this on the final set.
+    for (Object* object : removed) {
+        cooked_actor_refs_.erase(object);
+        forget_pawn_movement(object);
+        volume_model_bounds_.erase(object);
     }
     const auto list = actors_;
     for (Object* a : list) {
@@ -1439,7 +1485,6 @@ void World::remove_level(const std::unordered_set<Object*>& removed) {
         clear_all_timers(a, nullptr);
         detach_actor_components(a);
     }
-#ifdef AMR_HOST_NAVIGATION
     const Class* component = lk_.find_class("Engine.ActorComponent");
     for (Object* object : removed) {
         melee_activations_.erase(object);
@@ -1448,6 +1493,40 @@ void World::remove_level(const std::unordered_set<Object*>& removed) {
             if (owner && !removed.count(owner)) detach_component(owner, object);
         }
     }
+    prune_level_objects(removed);
+}
+
+void World::forget_unloaded_objects(const std::unordered_set<Object*>& removed) {
+    // Detach and Destroyed have run. New level-owned objects created by those
+    // callbacks are included here, while their property storage is still valid.
+    ui_.remove(removed);
+    if (particle_life_) particle_life_->remove(removed);
+    if (sphinx_) {
+        sphinx_->forget_packages(removed);
+        sphinx_->remove_level(removed);
+        if (!sphinx_->active()) sphinx_.reset();
+    }
+    kynapse_remove_objects(removed);
+    gfx_forget_objects(removed);
+    clear_camera_preset_references(*this, removed);
+    if (kismet_) kismet_->remove_level(removed);
+    audio_remove_level(*this, removed);
+    animtree_remove_level(*this, removed);
+    actor_collision_forget_objects(removed);
+    forget_movement_objects(removed);
+    for (Object* object : removed) {
+        cooked_actor_refs_.erase(object);
+        volume_model_bounds_.erase(object);
+        invisible_streamed_levels_.erase(object);
+    }
+    if (removed.count(world_info_)) world_info_ = nullptr;
+    if (removed.count(game_engine_)) game_engine_ = nullptr;
+    if (local_player_ && local_player_->forget_unloaded_objects(removed)) local_player_ = nullptr;
+    prune_level_objects(removed);
+}
+
+void World::prune_level_objects(const std::unordered_set<Object*>& removed) {
+    for (Object* object : removed) melee_activations_.erase(object);
     for (auto it = spawned_controllers_.begin(); it != spawned_controllers_.end(); ) {
         if (removed.count(it->first) || removed.count(it->second)) it = spawned_controllers_.erase(it);
         else ++it;
@@ -1457,7 +1536,6 @@ void World::remove_level(const std::unordered_set<Object*>& removed) {
         if (removed.count(current->first) || removed.count(current->second.parent))
             set_skeletal_attachment(current->first, nullptr);
     }
-#endif
     for (auto& route : level_routes_)
         for (Object*& a : route.actors) if (removed.count(a)) a = nullptr;
     level_routes_.erase(std::remove_if(level_routes_.begin(), level_routes_.end(),

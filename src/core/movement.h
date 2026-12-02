@@ -115,7 +115,13 @@ bool install_level_collision(Linker& lk, const std::vector<std::string>& levels,
 // joined). Not wired to the streaming hook until that module exists.
 bool add_level_collision(Linker& lk, const std::string& level, std::string* error);
 void uninstall_level_collision();
-void remove_level_collision(const std::string& level, const std::unordered_set<Object*>& removed);
+// Drops a streamed level's collision when Streaming unloads it.
+void remove_level_collision(const std::string& level);
+// Forgets the objects of a final unload set (World's unload listener): the
+// collision groups and the per-pawn movement records that name them.
+void forget_movement_objects(const std::unordered_set<Object*>& removed);
+// Clears every per-pawn movement record (the last World is going).
+void reset_pawn_movement();
 bool replace_level_static_mesh(Linker& lk, Object* component);
 
 // PHYS_Walking / PHYS_Falling values from Engine.Actor's EPhysics.

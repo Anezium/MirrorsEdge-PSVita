@@ -30,7 +30,6 @@
 #include "core/streaming.h"
 #include "core/vm.h"
 #include "core/world.h"
-#ifdef AMR_HOST_NAVIGATION
 #include <unistd.h>
 
 #include "core/animtree.h"
@@ -43,7 +42,6 @@
 #include "core/script.h"
 #include "core/skelmesh.h"
 #include "core/weapon_contact.h"
-#endif
 #include "sphinx_test_support.h"
 #include "test.h"
 
@@ -620,7 +618,6 @@ TEST(w1_kynapse_brain_state_follows_tv0001) {
     CHECK_EQ(get_state(), -1);
 }
 
-#ifdef AMR_HOST_NAVIGATION
 TEST(w1_tv0021_damage_notifications_preserve_health_on_missing_brain_and_alice_receiver) {
     Fixture* f = ready();
     if (!f) return;
@@ -797,7 +794,6 @@ TEST(w1_doing_special_move_compares_the_byte_and_checks_ending) {
         }
     }
 }
-#endif
 
 // The latent Kynapse commands are not implemented: they consume their
 // arguments, return false, write no latent state and log once.
@@ -965,7 +961,6 @@ TEST(w1_kynapse_service_is_created_again_after_stream_out) {
     CHECK(world.sphinx_service() == nullptr);
 }
 
-#ifdef AMR_HOST_NAVIGATION
 TEST(w1_ability_camera_matches_record_identity_and_signed_id) {
     Fixture* f = ready();
     if (!f) return;
@@ -1083,9 +1078,7 @@ TEST(w1_ability_camera_matches_record_identity_and_signed_id) {
     read_preset("GetPreviousAbilityCamera", 16);
     CHECK_EQ(status, 0u);
 }
-#endif
 
-#ifdef AMR_HOST_NAVIGATION
 namespace {
 Object* alice_export(Fixture& fixture, int index) {
     for (const auto& pkg : fixture.lk.packages())
@@ -1464,11 +1457,115 @@ TEST(w1_world_teardown_releases_mesh_runtimes) {
     std::optional<World> world(std::in_place, f->lk, vm);
     Object* mesh = world->new_subobject(model->cls, nullptr, model);
     animtree_preload(f->lk);
-    CHECK(animtree_runtime(*world, mesh)->valid());
+    auto* runtime = animtree_runtime(*world, mesh);
+    CHECK(runtime->valid());
+    std::vector<Object*> bound_templates;
+    for (Object* node : runtime->nodes())
+        if (node->package && get<Object*>(node, "SkelComponent") == mesh)
+            bound_templates.push_back(node);
+    CHECK(!bound_templates.empty());
     world.reset();
+    for (Object* node : bound_templates)
+        CHECK(get<Object*>(node, "SkelComponent") == nullptr);
     put<Object*>(mesh, "SkeletalMesh", nullptr);
     world.emplace(f->lk, vm);
     CHECK(!animtree_runtime(*world, mesh)->valid());
+}
+
+TEST(w1_second_world_teardown_keeps_live_runtime_assets) {
+    Fixture* f = ready();
+    if (!f) return;
+    Object* model = alice_export(*f, 41764);
+    CHECK(model);
+    if (!model) return;
+    Object* mesh = f->world->new_subobject(model->cls, nullptr, model);
+    animtree_preload(f->lk);
+    auto* runtime = animtree_runtime(*f->world, mesh);
+    CHECK(runtime->valid());
+    const SkelMesh* decoded = runtime->mesh();
+    CHECK(decoded && !decoded->bones.empty());
+    const auto bones = decoded ? decoded->bones.size() : 0;
+    {
+        Vm vm(f->lk);
+        World other(f->lk, vm);
+        Object* other_mesh = other.new_subobject(model->cls, nullptr, model);
+        CHECK(animtree_runtime(other, other_mesh)->valid());
+    }
+    // The fixture world still uses the shared decoded mesh and clips.
+    CHECK(animtree_runtime(*f->world, mesh) == runtime);
+    CHECK(runtime->mesh() == decoded);
+    CHECK_EQ(runtime->mesh()->bones.size(), bones);
+    runtime->tick(1.0f / 30.0f);
+    CHECK(runtime->valid());
+    // Unloading the mesh from another world drops its decoded entry, so the
+    // fixture world rebuilds instead of keeping a pointer to that entry.
+    {
+        Vm vm(f->lk);
+        World other(f->lk, vm);
+        animtree_remove_level(other, {get<Object*>(mesh, "SkeletalMesh")});
+    }
+    auto* rebuilt = animtree_runtime(*f->world, mesh);
+    CHECK(rebuilt->valid());
+    CHECK(rebuilt->mesh() && rebuilt->mesh()->bones.size() == bones);
+    animtree_reset_component(*f->world, mesh);
+}
+
+TEST(w1_other_linker_world_keeps_fixture_animation_cache) {
+    Fixture* f = ready();
+    if (!f) return;
+    Object* model = alice_export(*f, 41764);
+    CHECK(model);
+    if (!model) return;
+    Object* mesh = f->world->new_subobject(model->cls, nullptr, model);
+    animtree_preload(f->lk);
+    auto* runtime = animtree_runtime(*f->world, mesh);
+    CHECK(runtime->valid());
+    const SkelMesh* decoded = runtime->mesh();
+    {
+        // A second linker preloads and dies while the fixture world lives.
+        Linker other_lk;
+        other_lk.link();
+        Vm vm(other_lk);
+        World other(other_lk, vm);
+        animtree_preload(other_lk);
+    }
+    CHECK(animtree_runtime(*f->world, mesh) == runtime);
+    CHECK(runtime->mesh() == decoded);
+    animtree_reset_component(*f->world, mesh);
+    auto* rebuilt = animtree_runtime(*f->world, mesh);
+    CHECK(rebuilt->valid());
+    const size_t bones = decoded ? decoded->bones.size() : 0;
+    // A full teardown releases live runtimes instead of leaving them on freed entries.
+    animtree_teardown();
+    auto* after_teardown = animtree_runtime(*f->world, mesh);
+    CHECK(after_teardown->valid());
+    CHECK(after_teardown->mesh() && after_teardown->mesh()->bones.size() == bones);
+    animtree_preload(f->lk);
+    animtree_reset_component(*f->world, mesh);
+}
+
+TEST(w1_world_teardown_detaches_cooked_skeletal_attachments) {
+    Fixture* f = ready();
+    if (!f) return;
+    Object* cooked = alice_export(*f, 41764);
+    CHECK(cooked && cooked->package && prop(cooked, "AttachedToSkelComponent"));
+    if (!cooked || !prop(cooked, "AttachedToSkelComponent")) return;
+    const Object* original = get<Object*>(cooked, "AttachedToSkelComponent");
+    Vm vm(f->lk);
+    Object* spawned_child = nullptr;
+    {
+        World world(f->lk, vm);
+        Object* parent = world.new_subobject(cooked->cls, nullptr, cooked);
+        spawned_child = world.new_subobject(cooked->cls, nullptr, cooked);
+        world.set_skeletal_attachment(cooked, parent, names().make("WeaponPoint"));
+        world.set_skeletal_attachment(spawned_child, parent, names().make("WeaponPoint"));
+        CHECK(get<Object*>(cooked, "AttachedToSkelComponent") == parent);
+    }
+    // The cooked component outlives the world and its spawned parent.
+    CHECK(get<Object*>(cooked, "AttachedToSkelComponent") == nullptr);
+    CHECK(original == nullptr);
+    // A spawned component goes away with its own VM objects.
+    CHECK(get<Object*>(spawned_child, "AttachedToSkelComponent") != nullptr);
 }
 
 TEST(w1_blade_contact_strips_socket_scale_and_skips_unsupported_victims) {
@@ -1638,6 +1735,11 @@ TEST(w1_blade_contact_strips_socket_scale_and_skips_unsupported_victims) {
     add_object(alice, "Components", mesh);
     CHECK(call(world, alice, "DetachComponent", {{arg_object(mesh)}}));
     CHECK(get<Object*>(mesh, "Owner") == nullptr);
+    // AActor::DetachComponent leaves the skeletal attachment (UE3
+    // UnScript.cpp:4264); only the mesh's own DetachComponent clears it.
+    CHECK(get<Object*>(mesh, "AttachedToSkelComponent") == parent);
+    CHECK(world.skeletal_attachment(mesh).socket == knife);
+    CHECK(call(world, parent, "DetachComponent", {{arg_object(mesh)}}));
     CHECK(get<Object*>(mesh, "AttachedToSkelComponent") == nullptr);
     CHECK(world.skeletal_attachment(mesh).socket.none());
     CHECK(call(world, parent, "AttachComponentToSocket", {{arg_object(mesh), socket}}));
@@ -1647,6 +1749,70 @@ TEST(w1_blade_contact_strips_socket_scale_and_skips_unsupported_victims) {
     CHECK(world.skeletal_attachment(mesh).socket.none());
     CHECK(get<Object*>(mesh, "AttachedToSkelComponent") == nullptr);
     for (Object* actor : {valid, shapes_only, bad_asset, blade, alice}) CHECK(world.destroy(actor));
+}
+
+// One code path on host and Vita: the World keeps the skeletal attachment
+// record on both builds. Actor.DetachComponent leaves AttachedToSkelComponent,
+// so a later DetachFromAny takes the mesh branch and clears the attachment,
+// the mesh's Attachments entry and the owner's AllComponents row.
+TEST(w1_actor_detach_keeps_skeletal_attachment_for_detach_from_any) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    Object* alice_model = alice_export(*f, 17780);
+    Object* blade_model = alice_export(*f, 44472);
+    CHECK(alice_model && blade_model);
+    if (!alice_model || !blade_model) return;
+    const Vec3 origin{42000, 40000, 40000};
+    Object* alice = world.spawn(alice_model->cls, nullptr, {}, origin, {}, alice_model, nullptr);
+    Object* blade = world.spawn(blade_model->cls, alice, {}, origin, {}, blade_model, nullptr);
+    CHECK(alice && blade);
+    if (!alice || !blade) return;
+    Object* parent = get<Object*>(alice, "Mesh");
+    Object* mesh = get<Object*>(blade, "Mesh");
+    CHECK(parent && mesh);
+    if (!parent || !mesh) return;
+    const Name knife = names().make("knife");
+    auto socket = [knife](Property*, uint8_t* at) { std::memcpy(at, &knife, sizeof knife); };
+    auto listed = [&] {
+        const auto attachments = get<ScriptArray>(parent, "Attachments");
+        Property* p = prop(parent, "Attachments");
+        Struct* entry = static_cast<Struct*>(prop_inner(p)->ref);
+        Property* component = entry->find_prop(names().make("Component"));
+        const int32_t stride = prop_inner(p)->elem_size;
+        int count = 0;
+        for (int32_t i = 0; i < attachments.num; ++i) {
+            Object* child = nullptr;
+            std::memcpy(&child, static_cast<uint8_t*>(attachments.data) + size_t(i) * size_t(stride) +
+                                    component->offset, sizeof child);
+            count += child == mesh;
+        }
+        return count;
+    };
+    CHECK(call(world, parent, "AttachComponentToSocket", {{arg_object(mesh), socket}}));
+    put(mesh, "Owner", alice);
+    put_bool(mesh, "bAttached", true);
+    add_object(alice, "Components", mesh);
+    add_object(alice, "AllComponents", mesh);
+    CHECK_EQ(listed(), 1);
+
+    CHECK(call(world, alice, "DetachComponent", {{arg_object(mesh)}}));
+    CHECK(get<Object*>(mesh, "Owner") == nullptr);
+    CHECK(!get_bool(mesh, "bAttached"));
+    CHECK(get<Object*>(mesh, "AttachedToSkelComponent") == parent);
+    CHECK(world.skeletal_attachment(mesh).parent == parent);
+    CHECK(world.skeletal_attachment(mesh).socket == knife);
+    CHECK_EQ(listed(), 1);
+
+    put(mesh, "Owner", alice);
+    put_bool(mesh, "bAttached", true);
+    CHECK(call(world, mesh, "DetachFromAny", {}));
+    CHECK(get<Object*>(mesh, "AttachedToSkelComponent") == nullptr);
+    CHECK(world.skeletal_attachment(mesh).parent == nullptr);
+    CHECK_EQ(listed(), 0);
+    CHECK(get<Object*>(mesh, "Owner") == nullptr);
+    CHECK(!get_bool(mesh, "bAttached"));
+    for (Object* actor : {blade, alice}) CHECK(world.destroy(actor));
 }
 
 TEST(w1_damage_uses_weapon_config_live_multiplier_and_npc_activation_overrides) {
@@ -2104,7 +2270,6 @@ TEST(w1_dress_native_rejects_an_active_request_before_changing_pending_type) {
     CHECK_EQ(world.get_byte(pawn, "PendingWonderlandDress"), 4);
     CHECK_EQ(world.get_byte(pawn, "AliceDressLoadStep"), 1);
 }
-#endif
 
 // --- TV-0025 · W1 grunt visibility and detach notifies -----------------------
 namespace {
@@ -2351,7 +2516,6 @@ TEST(w1_tv0025_detach_invalid_or_empty_slots) {
     destroy_rig(world, rig);
 }
 
-#ifdef AMR_HOST_NAVIGATION
 // TV-0025 bad-actor-bad-config-and-missing-node-advance: every skip path
 // leaves the attached actor's animation alone and spawns nothing.
 TEST(w1_tv0025_attached_anim_skips_without_spawning) {
@@ -2376,7 +2540,6 @@ TEST(w1_tv0025_attached_anim_skips_without_spawning) {
     rig.attached.clear();
     destroy_rig(world, rig);
 }
-#endif
 
 // --- TV-0025-wave2 receivers ------------------------------------------------
 TEST(w1_tv0025_strikeback_effect_flags_pack_and_clear) {
@@ -3072,7 +3235,6 @@ TEST(w1_tv0035_breakable_target_location_uses_live_render_origin) {
     query(nullptr, true, {1, 2, 3});
 }
 
-#ifdef AMR_HOST_NAVIGATION
 TEST(w1_tv0035_intro_hive_keeps_zero_threshold_and_carries_overflow) {
     if (skip_if_no_data()) return;
     const char* dir = std::getenv("AMR_W1_FIGHT_PACKAGES");
@@ -3136,7 +3298,6 @@ TEST(w1_tv0035_intro_hive_keeps_zero_threshold_and_carries_overflow) {
         CHECK(world.get_bool(hive, "bCollideActors"));
     }
 }
-#endif
 
 TEST(w1_tv0022_breakable_copies_initialized_lighting_to_emitter) {
     Fixture* f = ready();
@@ -4158,7 +4319,6 @@ TEST(w1_tv0033_projectile_physical_start_uses_the_cooked_backoff) {
     CHECK_EQ(corrected.z, 10.f);
 }
 
-#ifdef AMR_HOST_NAVIGATION
 // TV-0030 pickup-default-level-and-close, from Open Success onwards. The
 // loaded sequence supplies the movie objects, found argument and FSCommand.
 TEST(w1_tv0030_vot06_weapon_announcement_closes_into_the_pepper_chalkboard) {
@@ -4185,6 +4345,7 @@ TEST(w1_tv0030_vot06_weapon_announcement_closes_into_the_pepper_chalkboard) {
     if (!announcement || !pepper || !float_cycle || !close_event) return;
 
     Kismet k(fixture.lk, *fixture.vm, *fixture.world);
+    k.set_tutorial_standin(true);
     CHECK(k.adopt_sequence(announcement->outer, nullptr));
     CHECK(k.activate_input(announcement, 0));
     const auto tick = [&](int steps) {
@@ -4207,7 +4368,6 @@ TEST(w1_tv0030_vot06_weapon_announcement_closes_into_the_pepper_chalkboard) {
     CHECK(!k.gfx_key_up(13));
     CHECK_EQ(k.op_class_counts().at("GFxUI.GFxAction_OpenMovie"), 2);
 }
-#endif
 
 TEST(w1_jump_gravity_uses_cached_world_gravity_and_volume_override) {
     Fixture* f = ready();
@@ -5117,16 +5277,13 @@ void capture_pepper_grant(Vm& vm, Frame& frame, Object*, uint8_t*) {
     vm.finish(frame);
     pepper_grant_calls.push_back({weapon, level});
 }
-#ifdef AMR_HOST_NAVIGATION
 std::vector<uint8_t> pepper_ability_calls;
 void capture_pepper_ability(Vm& vm, Frame& frame, Object*, uint8_t*) {
     pepper_ability_calls.push_back(vm.get_byte(frame));
     vm.finish(frame);
 }
-#endif
 }  // namespace
 
-#ifdef AMR_HOST_NAVIGATION
 TEST(w1_vot06_ability_actions_apply_the_cooked_pepper_grant_and_aiming) {
     if (skip_if_no_data()) return;
     const char* dir = std::getenv("AMR_W1_FIGHT_PACKAGES");
@@ -5200,7 +5357,6 @@ TEST(w1_vot06_ability_actions_apply_the_cooked_pepper_grant_and_aiming) {
     CHECK((pepper_ability_calls == std::vector<uint8_t>{15, 15, 10}));
     CHECK(world.event_errors().empty());
 }
-#endif
 
 TEST(w1_tv0031_cooked_grant_uses_controller_row_three_and_level_one) {
     Fixture* f = ready();
@@ -6064,7 +6220,6 @@ TEST(w1_tv0026_target_slot_or_stale_delta) {
     world.destroy(rig.alice);
 }
 
-#ifdef AMR_HOST_NAVIGATION
 namespace {
 
 template <class T>
@@ -6329,7 +6484,6 @@ TEST(w1_tv0038_cooked_physical_material_callers_respect_live_overrides) {
     CHECK(tv0038_physmat(world, query, "GetPhysMatFromStaticMesh", mesh) == override);
     CHECK(!get_bool(material, "ReentrantFlag"));
 }
-#endif
 
 namespace {
 
@@ -6399,10 +6553,8 @@ TEST(w1_tv0039_pad_location_correction_preserves_flight_and_moves_based_actors) 
     world.set_bool(child, "bMovable", true);
     world.set_object(pawn, "Base", old_base);
     world.set_object(child, "Base", pawn);
-#ifdef AMR_HOST_NAVIGATION
     tv_add(old_base, "Attached", pawn);
     tv_add(pawn, "Attached", child);
-#endif
     world.set_vec(child, "Location", {before.x, before.y + 1, before.z + 2});
 
     FarMoveTestCollision collision;
@@ -6414,10 +6566,8 @@ TEST(w1_tv0039_pad_location_correction_preserves_flight_and_moves_based_actors) 
     set_collision_world(previous);
 
     check_far_move_location(world, pawn, after);
-#ifdef AMR_HOST_NAVIGATION
     check_far_move_location(world, child, {after.x, after.y + 1, after.z + 2});
     CHECK_EQ(get<ScriptArray>(old_base, "Attached").num, 0);
-#endif
     CHECK(world.get_object(child, "Base") == pawn);
     CHECK(world.get_object(pawn, "Base") == nullptr);
     CHECK(world.get_bool(pawn, "bJustTeleported"));
@@ -6617,7 +6767,6 @@ TEST(w1_tv0039_cooked_player_move_compares_x_and_runs_float_input_tail) {
     CHECK(state && state->state && state->state->name == names().make("PlayerFloat"));
 }
 
-#ifdef AMR_HOST_NAVIGATION
 TEST(w1_tv0041_pressed_keys_preserve_levels_and_exact_names) {
     auto* f = ready();
     if (!f) return;
@@ -7298,4 +7447,3 @@ TEST(w1_alc3_interp_actor_uses_the_live_door_pose_outside_its_cooked_bounds) {
     world.set_bool(actor, "bCollideActors", false);
     CHECK(!hit(995, 10).hit);
 }
-#endif

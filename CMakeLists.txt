@@ -68,6 +68,10 @@ set(AMR_CORE_SOURCES
   src/core/audio_data.cpp
   src/core/audio_runtime.cpp
   src/core/natives_audio.cpp
+  src/core/ui_runtime.cpp
+  src/core/ui_layout.cpp
+  src/core/ui_staging.cpp
+  src/core/ui_bridge.cpp
   src/core/natives_gfx.cpp
 )
 
@@ -90,14 +94,17 @@ if(AMR_ATT22_CACHE_AB)
 endif()
 configure_file(src/core/collision_revision.h.in generated/collision_revision.h @ONLY)
 
-list(APPEND AMR_CORE_SOURCES src/core/level_collision.cpp src/core/particle_image.cpp)
+list(APPEND AMR_CORE_SOURCES src/core/level_collision.cpp src/core/particle_image.cpp
+  src/core/particle_program.cpp src/core/particle_life.cpp src/core/particle_visual.cpp)
 list(APPEND AMR_CORE_SOURCES src/core/async_level_loader.cpp)
 list(APPEND AMR_CORE_SOURCES src/core/async_package_loader.cpp)
 
-if(NOT AMR_VITA)
-  list(APPEND AMR_CORE_SOURCES src/core/weapon_contact.cpp src/core/nav/decode.cpp src/core/nav/geometry.cpp
-    src/core/nav/search.cpp src/core/nav/movement_port.cpp)
-endif()
+list(APPEND AMR_CORE_SOURCES
+  src/core/weapon_contact.cpp
+  src/core/nav/decode.cpp src/core/nav/geometry.cpp
+  src/core/nav/search.cpp src/core/nav/movement_port.cpp
+  src/core/sphinx/image.cpp src/core/sphinx/compiler.cpp src/core/sphinx/runner.cpp
+  src/core/sphinx/fight.cpp src/core/sphinx/motion.cpp src/core/sphinx/world_service.cpp)
 
 add_library(amr_core STATIC ${AMR_CORE_SOURCES} third_party/stb_vorbis_amr.c)
 if(NOT AMR_VITA)
@@ -105,7 +112,10 @@ if(NOT AMR_VITA)
 endif()
 target_include_directories(amr_core PUBLIC src)
 if(NOT AMR_VITA)
-  target_compile_definitions(amr_core PUBLIC AMR_HOST_NAVIGATION)
+  option(AMR_FIGHT_DIAGNOSTICS "Build host Sphinx tracing and timing" ON)
+  if(AMR_FIGHT_DIAGNOSTICS)
+    target_compile_definitions(amr_core PRIVATE AMR_FIGHT_DIAGNOSTICS)
+  endif()
 endif()
 target_include_directories(amr_core PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 if(NOT MSVC)
@@ -115,8 +125,10 @@ if(NOT MSVC)
   else()
     # Determinism: host clang contracts by default (-ffp-contract=on) and GCC
     # for ARM uses fast, so the same float expression rounds differently. The
-    # pawn move, collision and Kismet math must drop FMA on both.
-    target_compile_options(amr_core PRIVATE -ffp-contract=off)
+    # pawn move, collision and Kismet math must drop FMA on both. PUBLIC: the
+    # header-inline math is also instantiated in every target that links
+    # amr_core, and the linker may keep any of those copies.
+    target_compile_options(amr_core PUBLIC -ffp-contract=off)
   endif()
   # The collision parsers must drop the same degenerate triangles on the host
   # and the Vita: no fused multiply-add contraction in the geometry math.
@@ -146,7 +158,7 @@ if(AMR_VITA)
   # its scheduler, the VFPv3/NEON unit as the toolchain already selects it,
   # and 32-bit Thumb-2. Host builds never enter this branch.
   target_compile_options(amr_core PRIVATE -mcpu=cortex-a9)
-  add_executable(amr_vita src/vita/main.cpp src/vita/scene_app.cpp src/vita/render.cpp
+  add_executable(amr_vita src/vita/main.cpp src/vita/scene_app.cpp src/vita/render.cpp src/vita/particle_render.cpp
     src/vita/scene_file.cpp src/vita/camera.cpp src/vita/alice_file.cpp
     src/vita/game_app.cpp src/vita/audio_out.cpp src/vita/npc_file.cpp
     src/vita/npc_light.cpp)
@@ -208,6 +220,9 @@ if(AMR_VITA)
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_char_f_lean_opaque.gxp shaders/tex_char_f_lean_opaque.gxp
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_char_f_post_opaque.gxp shaders/tex_char_f_post_opaque.gxp
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_char_f_nograde_opaque.gxp shaders/tex_char_f_nograde_opaque.gxp
+    FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/particle_v.gxp shaders/particle_v.gxp
+    FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/particle_f.gxp shaders/particle_f.gxp
+    FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/particle_subuv_f.gxp shaders/particle_subuv_f.gxp
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_v.gxp shaders/tex_v.gxp
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_vc_v.gxp shaders/tex_vc_v.gxp
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_f.gxp shaders/tex_f.gxp
@@ -224,8 +239,6 @@ if(AMR_VITA)
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/grade_post_f.gxp shaders/grade_post_f.gxp
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_char_f.gxp shaders/tex_char_f.gxp)
 else()
-  target_sources(amr_core PRIVATE src/core/sphinx/image.cpp src/core/sphinx/compiler.cpp
-    src/core/sphinx/runner.cpp src/core/sphinx/fight.cpp src/core/sphinx/motion.cpp src/core/sphinx/world_service.cpp)
   add_executable(amr_sphinx_compile src/host/amr_sphinx_compile.cpp)
   target_link_libraries(amr_sphinx_compile amr_core)
   add_executable(amr_inspect src/host/amr_inspect.cpp)
@@ -237,7 +250,7 @@ else()
   add_executable(amr_nav src/host/amr_nav.cpp)
   target_link_libraries(amr_nav amr_core)
   add_executable(amr_world src/host/amr_world.cpp src/vita/npc_file.cpp)
-  target_link_libraries(amr_world amr_core)
+  target_link_libraries(amr_world amr_skin)
   add_executable(amr_instances src/host/amr_instances.cpp)
   target_link_libraries(amr_instances amr_core)
   add_executable(amr_run src/host/amr_run.cpp)
@@ -269,6 +282,8 @@ else()
   target_link_libraries(amr_audio amr_core)
   add_executable(amr_ui src/host/amr_ui.cpp)
   target_link_libraries(amr_ui amr_core)
+  add_executable(amr_ui_source src/host/amr_ui_source.cpp)
+  target_link_libraries(amr_ui_source amr_core)
   add_executable(amr_alice_assets src/vita/alice_assets.cpp src/vita/alice_file.cpp)
   target_link_libraries(amr_alice_assets amr_core)
   add_executable(amr_vtex_chain tools/vtex_chain_audit.cpp)
@@ -314,6 +329,9 @@ else()
     tests/unit/test_kismet_ops.cpp
     tests/unit/test_enemy_natives.cpp
     tests/unit/test_tv0002_particle_setactive.cpp
+    tests/unit/test_particle_life.cpp
+    tests/unit/test_unload_keys.cpp
+    tests/unit/test_particle_visual.cpp
     tests/unit/test_npc_manifest.cpp tests/unit/test_npc_skin.cpp
     tests/unit/test_vita_printf.cpp
     src/vita/npc_file.cpp src/vita/npc_cull.cpp
@@ -339,6 +357,30 @@ else()
   add_executable(amr_sphinx_fixture tests/unit/sphinx_fixture_driver.cpp tests/unit/sphinx_boundary_fixtures.cpp)
   target_link_libraries(amr_sphinx_fixture amr_core)
   find_package(Python3 COMPONENTS Interpreter QUIET)
+  # The oracle is a Python host tool and has no engine or packaging inputs.
+  add_executable(amr_ui_replay src/host/amr_ui_replay.cpp)
+  target_link_libraries(amr_ui_replay amr_core)
+
+  set(AMR_UI_ORACLE_PAYLOADS "" CACHE PATH "Directory of owner's extracted GFx RawData files")
+  set(AMR_UI_ORACLE_EXCHANGE "" CACHE PATH "Lab exchange directory for TV-0028")
+  if(Python3_Interpreter_FOUND AND Python3_VERSION VERSION_GREATER_EQUAL 3.9)
+    set(ui_oracle_dir "${CMAKE_CURRENT_SOURCE_DIR}/tools/ui_oracle")
+    add_custom_target(amr_ui_oracle
+      COMMAND "${Python3_EXECUTABLE}" -B "${ui_oracle_dir}/oracle.py" --help
+      VERBATIM)
+    add_test(NAME ui_oracle_unit
+      COMMAND "${Python3_EXECUTABLE}" -B "${ui_oracle_dir}/test_oracle.py")
+    add_test(NAME qualification_receipts
+      COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tools/qualification/test_summarize.py")
+    if(AMR_UI_ORACLE_PAYLOADS AND AMR_UI_ORACLE_EXCHANGE)
+      add_test(NAME ui_native_tv0028 COMMAND "${Python3_EXECUTABLE}" -B
+        "${ui_oracle_dir}/test_native.py" $<TARGET_FILE:amr_ui_replay>
+        "${AMR_UI_ORACLE_PAYLOADS}" "${AMR_UI_ORACLE_EXCHANGE}")
+      add_test(NAME ui_oracle_tv0028 COMMAND "${Python3_EXECUTABLE}" -B
+        "${ui_oracle_dir}/test_tv0028.py" "${AMR_UI_ORACLE_PAYLOADS}" "${AMR_UI_ORACLE_EXCHANGE}")
+      set_tests_properties(ui_oracle_tv0028 PROPERTIES LABELS "private-data")
+    endif()
+  endif()
   if(Python3_Interpreter_FOUND)
     add_test(NAME sphinx_tv0009 COMMAND "${Python3_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/test_tv0009.py" $<TARGET_FILE:amr_sphinx_fixture>)
@@ -363,9 +405,21 @@ else()
       add_test(NAME w1_fight_package_release COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/test_w1_package_release.py" $<TARGET_FILE:amr_world>)
       set_tests_properties(w1_fight_package_release PROPERTIES LABELS "private-data" SKIP_RETURN_CODE 77)
+      set(AMR_W1_FIGHT_REFERENCE_WORLD "" CACHE FILEPATH
+        "Diagnostics-enabled amr_world for the optional portable W1 parity gate")
+      if(NOT AMR_FIGHT_DIAGNOSTICS AND AMR_W1_FIGHT_REFERENCE_WORLD)
+        add_test(NAME w1_fight_portable_parity COMMAND "${Python3_EXECUTABLE}"
+          "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/test_w1_package_release.py"
+          $<TARGET_FILE:amr_world> "${AMR_W1_FIGHT_REFERENCE_WORLD}")
+        set_tests_properties(w1_fight_portable_parity PROPERTIES LABELS "private-data" SKIP_RETURN_CODE 77)
+      endif()
     endif()
   endif()
   add_test(NAME unit COMMAND amr_unit_tests)
+  # Real APT1 images and packages: set AMR_PARTICLE_DATA_DIR, AMR_PARTICLE_IMAGE_DIR
+  # and AMR_PARTICLE_MANIFEST; the case prints SKIP without them.
+  add_test(NAME particle_life_required_data COMMAND amr_unit_tests particle_life_retail_templates)
+  set_tests_properties(particle_life_required_data PROPERTIES LABELS "private-data")
   # Keep full-world fixtures in separate processes: subsystem native owners
   # currently retain state beyond an individual scenario's lifetime.
   add_executable(amr_player_context_tests tests/unit/test_main.cpp
@@ -412,10 +466,13 @@ else()
   target_sources(amr_scene_pixel_probe PRIVATE src/vita/scene_batch.cpp)
   target_link_libraries(amr_scene_pixel_probe amr_core)
   add_executable(amr_pose_replay tools/pose_replay.cpp src/vita/camera.cpp)
+  add_executable(amr_particle_visual_probe tools/particle_visual_probe.cpp)
+  target_link_libraries(amr_particle_visual_probe amr_skin)
   add_executable(amr_skin_bench tools/skin_bench.cpp)
   target_link_libraries(amr_skin_bench amr_skin)
   add_executable(amr_skin_capture_compare tools/skin_capture_compare.cpp)
-  target_include_directories(amr_skin_capture_compare PRIVATE src)
+  # alice_file.h includes core/skelmesh.h; inherit the core FP policy too.
+  target_link_libraries(amr_skin_capture_compare PRIVATE amr_core)
   target_link_libraries(amr_pose_replay amr_core)
   add_executable(amr_npc_cull_replay tools/npc_cull_replay.cpp src/vita/camera.cpp
     src/vita/npc_file.cpp src/vita/npc_cull.cpp)
@@ -496,11 +553,18 @@ else()
 endif()
 target_sources(amr_core PRIVATE src/core/activation_bundle.cpp)
 target_link_libraries(amr_core PUBLIC ${AMR_ZSTD_LIBRARY})
+if(AMR_VITA)
+  # Retained exports use the zstd compressor, whose worker pool needs pthread
+  # after zstd on the static link line.
+  target_link_libraries(amr_core PUBLIC pthread)
+endif()
 if(NOT AMR_VITA)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_activation_bundle.cpp)
   add_executable(amr_bundle_cook src/host/amr_bundle_cook.cpp)
   target_link_libraries(amr_bundle_cook amr_core)
-  add_library(amr_particle_cooker STATIC src/host/particle_cook.cpp src/host/particle_material.cpp)
+  add_library(amr_particle_cooker STATIC src/host/particle_cook.cpp src/host/particle_material.cpp
+    third_party/meshoptimizer/simplifier.cpp third_party/meshoptimizer/allocator.cpp)
+  target_include_directories(amr_particle_cooker PRIVATE third_party/meshoptimizer)
   target_link_libraries(amr_particle_cooker PUBLIC amr_core)
   add_executable(amr_particle_cook src/host/amr_particle_cook.cpp)
   target_link_libraries(amr_particle_cook amr_particle_cooker)

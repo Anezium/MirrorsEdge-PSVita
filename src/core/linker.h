@@ -130,6 +130,12 @@ struct MemoryReport {
 // hit a binding made for a different class layout.
 uint64_t linker_generation();
 
+// State a subsystem keeps per linker. It is destroyed with the linker, before
+// the packages and objects its keys point at.
+struct LinkerExtension {
+    virtual ~LinkerExtension() = default;
+};
+
 class Linker {
 public:
     Linker();
@@ -144,6 +150,7 @@ public:
     // startup or streaming package can publish a reduced object graph.
     bool configure_particle_cook(std::string directory, std::string* error);
     const apt::Image* particle_image(const Package* package) const;
+    std::shared_ptr<const apt::Image> share_particle_image(const Package* package) const;
     // Links one package into an already linked linker (level streaming): adds
     // its shells and paths, resolves its imports against the loaded packages,
     // parses its field bodies and returns its exports in export order. Defined
@@ -183,11 +190,15 @@ public:
     // Own a native class shim for the lifetime of the linked objects that use it.
     Class* own_class_shim(std::unique_ptr<Class> shim);
 
+    // Decoded animation assets keyed by this linker's objects (animtree.cpp).
+    std::unique_ptr<LinkerExtension>& animation_cache() { return animation_cache_; }
+    const LinkerExtension* animation_cache() const { return animation_cache_.get(); }
+
 private:
     struct PackageLinks {
         std::vector<Object*> exports;
         std::vector<Object*> imports;
-        std::unique_ptr<apt::Image> particles;
+        std::shared_ptr<const apt::Image> particles;
         std::vector<uint32_t> omitted_ids;
     };
 
@@ -219,6 +230,7 @@ private:
     std::unordered_map<int, Function*> natives_;
     LinkStats stats_;
     std::vector<std::string> errors_;
+    std::unique_ptr<LinkerExtension> animation_cache_;
 };
 
 PropKind prop_kind_from_class(const std::string& class_name);

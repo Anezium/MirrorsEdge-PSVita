@@ -19,6 +19,21 @@ renderer. The entire list preserves the known dependencies of the stripped
 shader, including MIC overrides, SubUV expressions and the counted v690
 FMaterialResource texture references.
 
+## Spawn rates
+
+The loader applies tagged `ParticleModuleSpawn.Rate` and `RateScale` fields
+over the class or archetype defaults. An omitted nested lookup table
+inherits the default table and metadata. An authored zero table keeps the
+rate at zero and the local burst list still applies. AnimTrail uses notify
+samples for births. Recook images made before this inheritance fix.
+
+For the W1 fight coverage check, use the route manifest derived from the
+lab's candidate CSV and breakable inventory. Placed breakables reach both
+package-local copies of `BR_Tears.BR_TearsA.BR_TearsA_Break_P`. The two
+templates referenced solely by removed prefab archetypes are excluded
+from the fight coverage check. The package images still cover all
+`ParticleSystem` exports in the selected packages.
+
 ## Loader
 
 The default path loads the original object graph. Use
@@ -34,8 +49,8 @@ retained and references to omitted exports resolve to null.
 
 The omission list covers particle emitter, LOD, module and distribution
 exports owned by cooked templates. Class defaults and external archetypes
-keep their existing loader paths. There is no particle tick or draw in this
-step.
+keep their existing loader paths. The lifecycle that reads these
+images is described in [PARTICLE_LIFE.md](PARTICLE_LIFE.md). Nothing draws yet.
 
 ## Image version 2
 
@@ -60,7 +75,7 @@ counted list stores a u32 count and that many u32 IDs.
 | Operations | Module class string and parameter block ID |
 | Materials | Material asset, base material asset, packed flags, resolution string, texture list |
 | Textures | Texture asset and maximum mip dimension |
-| LODs | Packed LOD number/enable/detail, required op, spawn op, type-data op, material ID, mesh asset, ordered module list, completion draw mask, optional Trail2 block |
+| LODs | Packed LOD number/enable/detail, required op, spawn op, type-data op, material ID, mesh asset, ordered module list, completion draw mask, optional Trail2 block, optional visual mesh tail |
 | Slots | Emitter asset, cooked-out flag, name, class, ordered LOD list |
 | Templates | Export number, path string, warm-up, completion code, deadline seconds, parameter block, count and float32 LOD distances, ordered slot list, template completion draw mask and diagnostic string ID |
 
@@ -119,3 +134,12 @@ adds to the emitter delay before calculating the clock. A first-loop-only
 delay shortens the completion gate after the first rollover. Burst drains
 and per-loop clock recalculation with that shortened gate use scalar timing.
 The mask identifies possible consumers. It does not prescribe a draw on every tick.
+
+Mesh LODs can append a visual-only triangle count followed by three
+records per triangle. Each vertex contains five float32 values for XYZ
+and UV. The cooker uses the existing StaticMesh LOD0 decoder, simplifies
+dense meshes to at most 64 triangles, and retains the required material
+override or the first populated mesh section binding. An absent tail
+preserves the older image's lifecycle and sprite/ribbon support. Recook
+the images to enable mesh draws. The cook log reports source and retained
+triangle counts per named mesh.

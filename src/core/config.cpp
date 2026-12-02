@@ -78,10 +78,17 @@ public:
             if (!need(n * 2)) return false;
             out->reserve(n);
             for (size_t i = 0; i < n; ++i) {
-                const uint16_t c = uint16_t(d_[p_] | uint16_t(d_[p_ + 1]) << 8);
-                p_ += 2;
-                // The runtime keeps script strings 8-bit (see docs/KNOWN_DIVERGENCES.md).
-                out->push_back(c < 0x100 ? char(c) : '?');
+                uint32_t cp = utf16_unit();
+                if (cp >= 0xd800 && cp <= 0xdbff && i + 1 < n) {
+                    const uint16_t low = uint16_t(d_[p_] | uint16_t(d_[p_ + 1]) << 8);
+                    if (low >= 0xdc00 && low <= 0xdfff) {
+                        utf16_unit();
+                        ++i;
+                        cp = 0x10000 + ((cp - 0xd800) << 10) + (low - 0xdc00);
+                    }
+                }
+                if (cp >= 0xd800 && cp <= 0xdfff) cp = 0xfffd;
+                append_utf8(*out, cp);
             }
         }
         while (!out->empty() && out->back() == '\0') out->pop_back();
@@ -89,6 +96,31 @@ public:
     }
 
 private:
+    uint16_t utf16_unit() {
+        const uint16_t unit = uint16_t(d_[p_] | uint16_t(d_[p_ + 1]) << 8);
+        p_ += 2;
+        return unit;
+    }
+
+    static void append_utf8(std::string& out, uint32_t cp) {
+        if (cp < 0x80) {
+            out.push_back(char(cp));
+            return;
+        }
+        if (cp < 0x800) {
+            out.push_back(char(0xc0 | (cp >> 6)));
+        } else {
+            if (cp < 0x10000) {
+                out.push_back(char(0xe0 | (cp >> 12)));
+            } else {
+                out.push_back(char(0xf0 | (cp >> 18)));
+                out.push_back(char(0x80 | ((cp >> 12) & 0x3f)));
+            }
+            out.push_back(char(0x80 | ((cp >> 6) & 0x3f)));
+        }
+        out.push_back(char(0x80 | (cp & 0x3f)));
+    }
+
     bool need(size_t k) {
         if (!ok_ || k > n_ || p_ > n_ - k) {
             ok_ = false;

@@ -142,7 +142,6 @@ bool is_kynapse_pawn(World& world, Object* actor) {
     return actor && cls && actor->is_a(cls) && world.is_live(actor);
 }
 
-#ifdef AMR_HOST_NAVIGATION
 Object* duplicate_action_material(World& world, Object* source, bool duplicate) {
     if (!source || !duplicate) return source;
     auto* count = world.prop_of(source, "DuplicateCount");
@@ -157,7 +156,6 @@ Object* duplicate_action_material(World& world, Object* source, bool duplicate) 
     world.set_bool(copy, "bDuplicate", true);
     return copy;
 }
-#endif
 
 void set_material_table_slot(const Row& attachment, const char* table, int32_t slot, Object* material) {
     const auto mesh = attachment.element("ComponentSkeletalMeshArray",
@@ -248,7 +246,6 @@ void n_ToggleLoopSound(Vm& vm, Frame& frame, Object* pawn, uint8_t*) {
 
 // Sphinx opcode 7 selects one live attachment row and applies each authored
 // material lane in retail order. The action reference belongs to the level.
-#ifdef AMR_HOST_NAVIGATION
 void npc_change_material(World& world, Object* pawn, Object* action) {
     if (!is_kynapse_pawn(world, pawn) || !action) return;
     const auto* attachments = array_of(world, pawn, "NPCAttachmentComponentsArray");
@@ -300,7 +297,6 @@ void npc_change_material(World& world, Object* pawn, Object* action) {
         }
     }
 }
-#endif
 
 void npc_set_lock_highlight_material(World& world, Object* pawn, int32_t component, int32_t slot,
                                      Object* material) {
@@ -309,7 +305,6 @@ void npc_set_lock_highlight_material(World& world, Object* pawn, int32_t compone
 }
 
 void npc_refresh_target_sockets(World& world, Object* pawn) {
-#ifdef AMR_HOST_NAVIGATION
     const auto* field = world.prop_of(pawn, "LockOnInfo");
     if (!field || !pawn->props) return;
     const Row lock_info{prop_struct_type(field), pawn->props + field->offset};
@@ -345,10 +340,6 @@ void npc_refresh_target_sockets(World& world, Object* pawn) {
         socket.store("CollisionLocation", location);
         socket.store("CollisionRotation", rotation);
     }
-#else
-    (void)world;
-    (void)pawn;
-#endif
 }
 
 bool npc_set_actor_hidden(World& world, Object* actor, bool hidden) {
@@ -399,9 +390,7 @@ bool npc_unattach_component(World& world, Object* pawn, int32_t index, Object* d
     object_array_remove(world, pawn, "Components", mesh);
     object_array_remove(world, pawn, "AllComponents", mesh);
     set_component(world, mesh, "ParentAnimComponent", nullptr);
-#ifdef AMR_HOST_NAVIGATION
     world.set_skeletal_attachment(mesh, nullptr);
-#endif
     world.set_object(mesh, "Owner", drop);
     object_array_add(world, drop, "Components", mesh);
     set_component(world, drop, "SkelComp", mesh);
@@ -482,7 +471,6 @@ float force_translucency_alpha(float alpha, float rate, float target, float delt
     return rate < 0.f ? std::max(next, target) : std::min(next, target);
 }
 
-#ifdef AMR_HOST_NAVIGATION
 AttachedAnim npc_play_attached_anim(World& world, Object* pawn, int32_t actor_id, int32_t anim_index) {
     if (!pawn || !world.is_live(pawn)) return AttachedAnim::NoActor;
     Object* actor = row(world, pawn, "NPCAttachedActors", actor_id).object("AttachedActor");
@@ -499,7 +487,6 @@ AttachedAnim npc_play_attached_anim(World& world, Object* pawn, int32_t actor_id
     if (!runtime || !runtime->play_config_anim(actor, *config.type, config.data, -1)) return AttachedAnim::Rejected;
     return AttachedAnim::Played;
 }
-#endif
 
 bool npc_lock_targets_set(World& world, Object* pawn, int32_t index, bool set) {
     if (!pawn || !world.is_live(pawn)) return false;

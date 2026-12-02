@@ -26,6 +26,9 @@
 #include "names.h"
 #include "stream.h"
 
+struct ZSTD_CCtx_s;
+struct ZSTD_DCtx_s;
+
 namespace amr {
 
 class BodyBlob;
@@ -103,11 +106,13 @@ struct IoCounters {
     uint64_t jump_reads = 0;    // a pull that did not continue the window
     uint64_t hist[8] = {};      // card reads by size, see kIoHistLabels
     uint64_t read_us = 0;       // physical seek/read wall time
+    uint64_t native_reopens = 0; // attempts to reopen a released native export
 };
 extern const char* const kIoHistLabels[8];
 IoCounters io_counters();
 void package_account_read(IoCounters& io, size_t bytes, uint64_t read_us);
 IoCounters io_delta(const IoCounters& before);
+std::vector<std::string> take_native_export_errors();
 // "4K:17 64K:340" - only the non-empty buckets.
 std::string io_histogram(const IoCounters& c);
 
@@ -169,7 +174,22 @@ private:
     size_t window_len_ = 0;
 };
 
+class NativeExportEncoder {
+public:
+    NativeExportEncoder() = default;
+    ~NativeExportEncoder();
+    NativeExportEncoder(const NativeExportEncoder&) = delete;
+    NativeExportEncoder& operator=(const NativeExportEncoder&) = delete;
+
+private:
+    friend class Package;
+    ZSTD_CCtx_s* context_ = nullptr;
+    std::vector<uint8_t> scratch_;
+};
+
 class Package {
+    friend struct CollisionAssetCache;
+    std::shared_ptr<struct CollisionAssetCache> collision_assets_;
     // The small native bounds survive release_bytes and die with the package.
     std::unordered_map<size_t, std::optional<std::array<float, 6>>> static_mesh_bounds_;
     friend bool cached_static_mesh_bounds(const Object*, Vec3&, Vec3&);
@@ -230,12 +250,9 @@ public:
     // arena. Only one reader may be alive at a time after this call.
     void release_bodies();
 
-    // Releases the file image / cached bodies and closes the file. Only the
-    // name, import and export maps and the linker's own copies (field graph,
-    // transcoded bytecode, property values) remain, so this is safe once
-    // linking and instantiation are done. Used on the Vita, where the nine
-    // packages would otherwise keep their images or bodies in the heap. The
-    // read accounting (file_bytes_read) keeps its value after the release.
+    // Releases the file image and cached body prefixes and closes the file.
+    // Retained native exports, the maps and the linker's own copies survive.
+    // The read accounting (file_bytes_read) keeps its value after release.
     void release_bytes();
 
     // Read accounting for the loader. `export_bytes_read` is the serialised
@@ -274,7 +291,10 @@ public:
         uint64_t scratch = 0;
         uint64_t prepared = 0; // header-map nodes/buckets, conservative accounting
         uint64_t blob = 0;  // decoded AMB1 sections, header, index
-        uint64_t total() const { return image + tables + bodies + body_slots + scratch + blob + prepared; }
+        uint64_t retained_native = 0;
+        uint64_t total() const {
+            return image + tables + bodies + body_slots + scratch + blob + prepared + retained_native;
+        }
     };
     Memory memory() const;
 
@@ -283,9 +303,18 @@ public:
     // Used by texture.cpp to fetch the cooked native tail and inline mip data.
     bool read_range(uint64_t offset, void* dst, size_t n) const;
 
-    // On-demand native asset decode may outlive the package's startup storage.
-    // Read one export into caller-owned memory and close any temporary handle.
-    bool read_native_export(size_t index, std::vector<uint8_t>& bytes) const;
+    // Keep an export's cooked bytes for first use after release_bytes().
+    // A native read consumes the retained bytes.
+    bool retain_native_export(size_t index, std::string* error = nullptr,
+                              NativeExportEncoder* encoder = nullptr);
+    // Store the native bytes of an animation whose tagged properties are linked.
+    bool retain_native_tail(size_t index, std::vector<uint8_t> cooked, size_t tail);
+    size_t retained_native_export_bytes(size_t index) const;
+    // Reads one export into caller-owned memory. Released packages only serve
+    // retained data and report misses through the scenario's script-error gate.
+    bool read_native_export(size_t index, std::vector<uint8_t>& bytes,
+                            std::string* error = nullptr, size_t* omitted_prefix = nullptr) const;
+    void report_native_export_error(size_t index, const char* reason) const;
     bool released() const { return released_; }
 
     // Reads an on-disk FName (int32 index into this package's name map, int32 number).
@@ -356,6 +385,11 @@ private:
     std::vector<Name> names_;
     std::vector<ImportEntry> imports_;
     std::vector<ExportEntry> exports_;
+    struct RetainedNativeExport {
+        std::vector<uint8_t> bytes;
+        size_t omitted_prefix = 0;
+    };
+    mutable std::unordered_map<size_t, RetainedNativeExport> retained_native_exports_;
     Mode mode_ = Mode::kWhole;
     std::string source_path_;
     uint64_t file_size_ = 0;

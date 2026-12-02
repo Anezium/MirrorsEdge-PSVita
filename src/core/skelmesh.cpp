@@ -273,8 +273,8 @@ struct ChunkRaw {
 
 }  // namespace
 
-bool read_skeletal_mesh(const uint8_t* d, size_t n, size_t pos, Package* pkg, Linker* lk,
-                        SkelMesh* out, std::string* error) {
+static bool read_skeletal_mesh_data(const uint8_t* d, size_t n, size_t pos, Package* pkg, Linker* lk,
+                                    SkelMesh* out, std::string* error, bool bones_only) {
     out->ok = false;
     auto fail = [&](const char* why) {
         out->error = std::string(why) + " at " + std::to_string(pos);
@@ -335,6 +335,12 @@ bool read_skeletal_mesh(const uint8_t* d, size_t n, size_t pos, Package* pkg, Li
     if (!in_range(pos, 4, n)) return fail("truncated skeleton depth");
     out->skeletal_depth = bei32(d + pos);
     pos += 4;
+
+    if (bones_only) {
+        out->ok = true;
+        if (error) error->clear();
+        return true;
+    }
 
     if (!in_range(pos, 4, n)) return fail("truncated LOD count");
     const int32_t lod_count = bei32(d + pos);
@@ -599,28 +605,62 @@ bool read_skeletal_mesh(const uint8_t* d, size_t n, size_t pos, Package* pkg, Li
     return true;
 }
 
-bool load_skeletal_mesh(Linker& lk, Object* mesh, SkelMesh* out, std::string* error) {
+bool read_skeletal_mesh(const uint8_t* data, size_t size, size_t pos, Package* pkg, Linker* lk,
+                        SkelMesh* out, std::string* error) {
+    return read_skeletal_mesh_data(data,size,pos,pkg,lk,out,error,false);
+}
+
+// Retail GetAnimationPose (SPEC-W1-vorpal-slide-and-pose): a mesh with
+// bUseRefBoxBone extracts and locks root motion on the RefBox bone.
+static void mark_root_motion_bone(const Object* mesh, SkelMesh* out) {
+    Property* flag = mesh->cls ? mesh->cls->find_prop(names().make("bUseRefBoxBone")) : nullptr;
+    if (flag && flag->pk == PropKind::Bool && mesh->props && bool_get(flag, mesh->props + flag->offset))
+        for (size_t i = 0; i < out->bones.size(); ++i)
+            if (out->bones[i].name == "RefBox") out->root_motion_bone = int32_t(i);
+}
+
+static bool load_mesh_data(Linker& lk, Object* mesh, SkelMesh* out, std::string* error,
+                           bool bones_only) {
     out->ok = false;
     if (!mesh || !mesh->package || mesh->export_index < 0) {
         out->error = "not a package export";
         if (error) *error = out->error;
         return false;
     }
+    const auto index = size_t(mesh->export_index);
+    const auto& package = *mesh->package;
     CookedBody body;
-    if (!read_cooked_body(*mesh->package, size_t(mesh->export_index), &body)) {
+    out->name = names().str(mesh->name);
+    constexpr size_t skeleton_prefix = 16*1024;
+    if (bones_only && index < package.exports().size() &&
+        package.exports()[index].serial_size > int32_t(skeleton_prefix) &&
+        read_cooked_body_prefix(package,index,skeleton_prefix,&body)) {
+        SkelMesh prefix;
+        if (read_skeletal_mesh_data(body.data,body.size,body.tail,mesh->package,&lk,&prefix,nullptr,true)) {
+            prefix.name = std::move(out->name);
+            *out = std::move(prefix);
+            mark_root_motion_bone(mesh, out);
+            if (error) error->clear();
+            return true;
+        }
+    }
+    if (!read_cooked_body(package,index,&body)) {
         out->error = body.error;
         if (error) *error = out->error;
         return false;
     }
-    out->name = names().str(mesh->name);
-    if (!read_skeletal_mesh(body.data, body.size, body.tail, mesh->package, &lk, out, error)) return false;
-    // Retail GetAnimationPose (SPEC-W1-vorpal-slide-and-pose): a mesh with
-    // bUseRefBoxBone extracts and locks root motion on the RefBox bone.
-    Property* flag = mesh->cls ? mesh->cls->find_prop(names().make("bUseRefBoxBone")) : nullptr;
-    if (flag && flag->pk == PropKind::Bool && mesh->props && bool_get(flag, mesh->props + flag->offset))
-        for (size_t i = 0; i < out->bones.size(); ++i)
-            if (out->bones[i].name == "RefBox") out->root_motion_bone = int32_t(i);
+    if (!read_skeletal_mesh_data(body.data,body.size,body.tail,mesh->package,&lk,out,error,bones_only))
+        return false;
+    mark_root_motion_bone(mesh, out);
     return true;
+}
+
+bool load_skeletal_mesh(Linker& lk, Object* mesh, SkelMesh* out, std::string* error) {
+    return load_mesh_data(lk,mesh,out,error,false);
+}
+
+bool load_skeletal_bind_pose(Linker& lk, Object* mesh, SkelMesh* out, std::string* error) {
+    return load_mesh_data(lk,mesh,out,error,true);
 }
 
 }  // namespace amr

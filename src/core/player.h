@@ -81,6 +81,9 @@ public:
     Object* controller() const { return controller_; }
     Object* player_input() const { return input_; }
     Object* player_camera() const { return camera_; }
+    // Clears the objects in `removed`. Returns true when the player lost its
+    // engine object, controller or input, so the world must drop it.
+    bool forget_unloaded_objects(const std::unordered_set<Object*>& removed);
     int ticks() const { return ticks_; }
 
     // Raw input axes as the input device writes them before PlayerInput runs:

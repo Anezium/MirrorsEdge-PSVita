@@ -428,7 +428,6 @@ TEST(live_pad_half_turn_residual_wrapped_yaw_and_front_camera_required_data) {
         }
 }
 
-#ifdef AMR_HOST_NAVIGATION
 TEST(configured_pawn_animation_native_uses_cooked_slot_and_ends_required_data) {
     std::fflush(stdout);
     const pid_t child = fork();
@@ -815,4 +814,3 @@ TEST(configured_pawn_animation_native_uses_cooked_slot_and_ends_required_data) {
     CHECK(WIFEXITED(result));
     if (WIFEXITED(result)) CHECK_EQ(WEXITSTATUS(result), 0);
 }
-#endif

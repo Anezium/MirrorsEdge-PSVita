@@ -93,6 +93,20 @@ void n_CreateAudioComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (r) put_object(r, comp);
 }
 
+void n_GetPooledAudioComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Object* cue = vm.get_object(f);
+    Object* owner = vm.get_object(f);
+    (void)vm.get_bool(f); // stop with owner
+    const bool use_location = vm.get_bool(f);
+    Vec3 location{0, 0, 0};
+    vm.get_struct(f, &location, sizeof location);
+    vm.finish(f);
+    AudioRuntime* audio = audio_instance();
+    if (r) put_object(r, audio ? audio->pooled_component(owner ? owner : self, cue,
+                                                          use_location ? &location : nullptr)
+                               : nullptr);
+}
+
 void n_ComponentPlay(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.finish(f);
     if (AudioRuntime* a = audio_instance(vm)) a->component_play(self);
@@ -252,6 +266,7 @@ void register_audio_natives(Vm& vm, World& world) {
     static const Entry table[] = {
         {"Engine.Actor.PlaySound", n_PlaySound},
         {"Engine.Actor.CreateAudioComponent", n_CreateAudioComponent},
+        {"Engine.PlayerController.GetPooledAudioComponent", n_GetPooledAudioComponent},
         {"Engine.AudioComponent.Play", n_ComponentPlay},
         {"Engine.AudioComponent.Stop", n_ComponentStop},
         {"Engine.AudioComponent.IsPlaying", n_ComponentIsPlaying},
@@ -281,11 +296,11 @@ void audio_poll_kismet() {
     // The two non-latent music/mode actions are cheap to poll: ActivateCount
     // changes once per input pulse, and their Out fires at activation as the
     // engine does. PlaySound goes through its Activated override instead.
-    Linker& lk = a->linker();
-    if (g_poll_ops.empty() || g_poll_object_count != lk.objects().size()) {
+    const Linker* lk = &a->linker();
+    if (g_poll_ops.empty() || g_poll_object_count != lk->objects().size()) {
         g_poll_ops.clear();
-        g_poll_object_count = lk.objects().size();
-        for (Object* o : lk.objects()) {
+        g_poll_object_count = lk->objects().size();
+        for (Object* o : lk->objects()) {
             if (!o || !o->cls || !o->props || o->kind != ObjKind::Object) continue;
             const std::string cls = o->cls->path();
             if (cls == "Engine.SeqAct_PlayMusicTrack" || cls == "Engine.SeqAct_SetSoundMode")
@@ -308,8 +323,7 @@ void audio_poll_kismet() {
 }
 
 
-void audio_remove_level(const std::unordered_set<Object*>& removed) {
-    if (AudioRuntime* a = audio_instance()) a->remove_level(removed);
+void audio_forget_native_objects(const std::unordered_set<Object*>& removed) {
     for (Object* o : removed) g_activate_counts.erase(o);
     g_poll_ops.clear(); g_poll_object_count = 0;
 }

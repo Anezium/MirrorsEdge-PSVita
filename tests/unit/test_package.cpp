@@ -4,6 +4,8 @@
 #include <unistd.h>
 
 #include "core/instance.h"
+#include "core/animtree.h"
+#include "core/collision.h"
 #include "core/linker.h"
 #include "core/script.h"
 #include "pkg_builder.h"
@@ -244,6 +246,134 @@ TEST(package_release_drops_streamed_bodies) {
     Reader after = p->export_reader(2);
     CHECK_EQ(after.size(), size_t(104));  // size is still the serial size
     CHECK_EQ(after.loaded(), size_t(0));  // but there is nothing to read
+}
+
+TEST(package_retained_native_export_survives_release_and_is_consumed) {
+    (void)take_native_export_errors();
+    TempPackage file("amr_retained_native", build_instance_package(4096));
+    std::string error;
+    auto package = Package::load_file(file.path(), Package::Mode::kStream, &error);
+    CHECK(package != nullptr);
+    if (!package) return;
+    constexpr size_t instance = 2;
+    std::vector<uint8_t> expected;
+    CHECK(package->read_native_export(instance, expected, &error));
+    NativeExportEncoder encoder;
+    CHECK(package->retain_native_export(instance, &error, &encoder));
+    const size_t resident = package->retained_native_export_bytes(instance);
+    CHECK(resident > 0);
+    CHECK(resident < expected.size());
+    package->release_bodies();
+    package->release_bytes();
+    CHECK(std::filesystem::remove(file.path()));
+    CHECK_EQ(package->retained_native_export_bytes(instance), resident);
+
+    const auto before = io_counters();
+    std::vector<uint8_t> actual;
+    CHECK(package->read_native_export(instance, actual, &error));
+    CHECK(actual == expected);
+    CHECK_EQ(package->retained_native_export_bytes(instance), size_t(0));
+    CHECK(!package->read_native_export(instance, actual, &error));
+    CHECK(!package->read_native_export(instance, actual, &error));
+    CHECK(!package->read_native_export(1, actual, &error));
+    CHECK(actual.empty());
+    CHECK(error.find("unavailable after package release") != std::string::npos);
+    CHECK_EQ(io_delta(before).native_reopens, uint64_t(0));
+    CHECK_EQ(take_native_export_errors().size(), size_t(2));
+}
+
+TEST(package_terrain_alpha_survives_release_and_uncached_reads_fail_closed) {
+    PkgBuilder builder;
+    const int32_t engine = builder.import("Core", "Package", 0, "Engine");
+    const int32_t terrain_type = builder.import("Core", "Class", engine, "Terrain");
+    const auto first = builder.add_export(terrain_type, 0, 0, "Terrain_0");
+    const auto second = builder.add_export(terrain_type, 0, 0, "Terrain_1");
+    auto& body = builder.body(first);
+    body.i32(0);
+    for (const char* name : {"NumVerticesX", "NumVerticesY"}) {
+        builder.put_name(body, name);
+        builder.put_name(body, "IntProperty");
+        body.i32(4).i32(0).i32(2);
+    }
+    builder.put_name(body, "None");
+    body.u32(4).u64(0);             // heights
+    body.u32(4).u32(0);             // flags
+    body.u32(1).u32(4).u32(0x00005700); // one alpha map
+    builder.body(second) = body;
+
+    std::string error;
+    auto package = Package::load("TerrainRetention", builder.build(), &error);
+    CHECK(package);
+    if (!package) return;
+    Class cls;
+    cls.name = names().make("Terrain");
+    Object terrain;
+    terrain.cls = &cls;
+    terrain.package = package.get();
+    terrain.export_index = first - 1;
+    const auto* cached = terrain_alpha_maps(&terrain);
+    CHECK(cached && cached->maps.size() == 1 && cached->maps[0][2] == 87);
+    package->release_bytes();
+    (void)take_native_export_errors();
+    const auto before = io_counters();
+    CHECK(terrain_alpha_maps(&terrain) == cached);
+    CHECK(take_native_export_errors().empty());
+    terrain.export_index = second - 1;
+    CHECK(terrain_alpha_maps(&terrain) == nullptr);
+    CHECK(terrain_alpha_maps(&terrain) == nullptr);
+    CHECK_EQ(take_native_export_errors().size(), size_t(1));
+    CHECK_EQ(io_delta(before).native_reopens, uint64_t(0));
+}
+
+TEST(package_released_shared_exports_report_streamed_level_misses_at_retention) {
+    PkgBuilder builder;
+    const int32_t engine = builder.import("Core", "Package", 0, "Engine");
+    const int32_t sequence_type = builder.import("Core", "Class", engine, "AnimSequence");
+    const int32_t mesh_type = builder.import("Core", "Class", engine, "SkeletalMesh");
+    const int32_t static_type = builder.import("Core", "Class", engine, "StaticMesh");
+    const auto clip = builder.add_export(sequence_type, 0, 0, "Clip");
+    const auto mesh = builder.add_export(mesh_type, 0, 0, "Mesh");
+    const auto shell = builder.add_export(static_type, 0, 0, "Shell");
+    for (auto e : {clip, mesh, shell}) {
+        auto& body = builder.body(e);
+        body.i32(0);
+        builder.put_name(body, "None");
+        body.u32(0).u32(0).u32(0).u32(0);
+    }
+    std::string error;
+    auto package = Package::load("SharedAssets", builder.build(), &error);
+    CHECK(package);
+    if (!package) return;
+    package->release_bytes();
+    (void)take_native_export_errors();
+    Class sequence_class, mesh_class, static_class;
+    sequence_class.name = names().make("AnimSequence");
+    mesh_class.name = names().make("SkeletalMesh");
+    static_class.name = names().make("StaticMesh");
+    Object objects[3];
+    const std::pair<Class*, int32_t> rows[] = {{&sequence_class, clip}, {&mesh_class, mesh}, {&static_class, shell}};
+    for (int i = 0; i < 3; ++i) {
+        objects[i].cls = rows[i].first;
+        objects[i].package = package.get();
+        objects[i].export_index = rows[i].second - 1;
+    }
+    Linker lk;
+    const auto before = io_counters();
+    animtree_retain_native_assets(lk, {&objects[0], &objects[1]}, "Chapter1_Test_NPC");
+    auto errors = take_native_export_errors();
+    CHECK_EQ(errors.size(), size_t(2));
+    for (const auto& line : errors) {
+        CHECK(line.find("SharedAssets export") != std::string::npos);
+        CHECK(line.find("Chapter1_Test_NPC") != std::string::npos);
+    }
+    // Static mesh bounds and collision report the same miss instead of
+    // returning nothing.
+    Vec3 center{}, extent{};
+    CHECK(!collision_static_mesh_bounds(&objects[2], center, extent));
+    errors = take_native_export_errors();
+    CHECK_EQ(errors.size(), size_t(1));
+    CHECK(!errors.empty() && errors[0].find("SharedAssets export 3 Shell") != std::string::npos);
+    CHECK_EQ(io_delta(before).native_reopens, uint64_t(0));
 }
 
 TEST(package_release_bodies_rereads_without_double_counting) {

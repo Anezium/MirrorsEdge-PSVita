@@ -19,6 +19,7 @@
 #include "animtree.h"
 #include "audio_runtime.h"
 #include "body_blob.h"
+#include "cache_hash.h"
 #include "config.h"
 #include "game.h"
 #include "instance.h"
@@ -29,6 +30,8 @@
 #include "names.h"
 #include "natives_engine.h"
 #include "package.h"
+#include "particle_life.h"
+#include "particle_source.h"
 #include "player.h"
 #include "props.h"
 #include "streaming.h"
@@ -39,9 +42,7 @@
 #include "async_level_loader.h"
 #include "checkpoint.h"
 #include "natives_kynapse.h"
-#ifdef AMR_HOST_NAVIGATION
 #include "core/sphinx/world_service.h"
-#endif
 #include "detmath.h"
 
 namespace amr {
@@ -109,6 +110,41 @@ void log_io(ScenarioHost& host, const char* phase, const IoCounters& before) {
                     d.read_us ? double(d.disk_bytes) / mb / (double(d.read_us) / 1e6) : 0.0,
                     static_cast<unsigned long long>(d.window_hits),
                     static_cast<unsigned long long>(d.jump_reads), io_histogram(d).c_str()));
+}
+
+void log_native_asset_memory(ScenarioHost& host, const Linker& lk, const char* phase) {
+    const auto anim = animtree_asset_memory(lk);
+    const auto collision = collision_native_asset_memory(lk);
+    auto log_class = [&](const char* name, const AnimAssetClassMemory& row) {
+        host.log(format("native assets %s %s retained %llu exports, %llu cooked bytes, "
+                        "%llu resident cooked bytes, %llu decoded exports, %llu decoded bytes",
+                        phase, name, static_cast<unsigned long long>(row.retained),
+                        static_cast<unsigned long long>(row.cooked_bytes),
+                        static_cast<unsigned long long>(row.retained_bytes),
+                        static_cast<unsigned long long>(row.decoded),
+                        static_cast<unsigned long long>(row.decoded_bytes)));
+    };
+    log_class("AnimSequence", anim.sequence);
+    log_class("SkeletalMesh", anim.mesh);
+    host.log(format("native assets %s decoded terrain %llu bytes, breakable mesh %llu bytes",
+                    phase, static_cast<unsigned long long>(collision.terrain_bytes),
+                    static_cast<unsigned long long>(collision.breakable_mesh_bytes)));
+    for (const auto& pkg : lk.packages()) {
+        std::map<std::string, size_t> retained;
+        for (size_t i = 0; i < pkg->exports().size(); ++i) {
+            const size_t bytes = pkg->retained_native_export_bytes(i);
+            if (bytes) retained[pkg->class_name_of_export(i)] += bytes;
+        }
+        for (const auto& entry : retained)
+            host.log(format("native package %s %s %s retained %llu bytes, released %d",
+                            phase, pkg->name().c_str(), entry.first.c_str(),
+                            static_cast<unsigned long long>(entry.second), int(pkg->released())));
+        const auto row = collision_native_asset_memory(*pkg);
+        if (row.terrain_bytes || row.breakable_mesh_bytes)
+            host.log(format("native package %s %s decoded Terrain %llu bytes, StaticMesh %llu bytes",
+                            phase, pkg->name().c_str(), static_cast<unsigned long long>(row.terrain_bytes),
+                            static_cast<unsigned long long>(row.breakable_mesh_bytes)));
+    }
 }
 
 // One startup phase's AMB1 work: the sections it decoded (one sequential read
@@ -433,7 +469,6 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     const bool bit_dump = opt.bit_dump || (bit_env && *bit_env && std::strcmp(bit_env, "0"));
     if (opt.levels.empty())
         opt.levels.assign(std::begin(kDefaultLevels), std::end(kDefaultLevels));
-#ifdef AMR_HOST_NAVIGATION
     if (opt.start == "w1_blade_approach" &&
         std::find(opt.levels.begin(), opt.levels.end(), kW1BladeStartLevel) == opt.levels.end()) {
         opt.levels.push_back(kW1BladeStartLevel);
@@ -441,7 +476,6 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
             std::find(opt.packages.begin(), opt.packages.end(), kW1BladeStartLevel) == opt.packages.end())
             opt.packages.push_back(kW1BladeStartLevel);
     }
-#endif
     if (opt.packages.empty()) {
         for (const char* n : kDefaultScriptPackages) opt.packages.push_back(n);
         opt.packages.insert(opt.packages.end(), opt.levels.begin(), opt.levels.end());
@@ -477,7 +511,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     const bool perf_was_on_at_entry = perf::on;
     const bool exclusive_at_entry = perf::exclusive_on;
     perf::exclusive_on = false;
-    perf::on = true;
+    perf::on = opt.startup_profile;
     const double t_load = host.now_ms();
     const IoCounters io_load = io_counters();
     const BodyIoCounters bodies_load = body_io_counters();
@@ -522,7 +556,8 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     if (opt.particle_cook) {
         std::string error;
         const std::string directory = opt.particle_cook_dir.empty()
-            ? data_root + "/particles" : opt.particle_cook_dir;
+            ? data_root + (opt.particle_cook_in_bundles ? "/bundles" : "/particles")
+            : opt.particle_cook_dir;
         if (!lk.configure_particle_cook(directory, &error)) return stop(host, st, 1, error);
     }
     const bool link_ok = lk.link();
@@ -637,9 +672,13 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
                         opt.coalesced.c_str(), config_error.c_str()));
     else
         host.log("config: no Coalesced_INT.bin found; level objects use cooked defaults");
-    // Decode Alice's mesh and the sequences her tree names while the package
-    // bodies are still resident (the Vita run releases them below).
-    animtree_preload(lk);
+    // Prepare Alice's mesh and the sequences her tree names while the package
+    // bodies are resident. With released packages the clips stay cooked until
+    // first playback.
+    animtree_preload(lk, opt.release_packages, opt.particle_blade_probe);
+    animtree_measure_deferred_decodes(lk, opt.memory_report);
+    if (opt.particle_life && opt.particle_vis && opt.release_packages)
+        animtree_preload_particle_sockets(lk,lk.objects());
 
     // Package read accounting, sampled before any release. The streamed bodies
     // are only read for linking and instantiation; free them before the world
@@ -670,22 +709,12 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     Vm vm(lk);
     vm.register_core_natives();
     World world(lk, vm);
-#ifdef AMR_HOST_NAVIGATION
+    if (have_config) world.ui().configure(config);
     world.set_game_config(config);
-#endif
     world.original_begin_route = opt.begin_route == "original";
     world.capture_level_actor_arrays(lk.objects());
     if (opt.release_packages) {
-        const double t_rel = host.now_ms();
         world.capture_volume_model_bounds(lk.objects());
-        // The level packages stay readable: the collision world reads their
-        // cooked native tails (BSP, UPolys, kDOP) after adoption.
-        for (const auto& p : lk.packages())
-            if (std::find(opt.levels.begin(), opt.levels.end(), p->name()) == opt.levels.end())
-                p->release_bytes();
-        host.phase_done("release", host.now_ms() - t_rel, host.heap());
-    }
-    if (opt.release_packages) {
         // Cooked actor arrays are captured; collision is the remaining byte
         // reader. Drop the cached prefixes now and let that pass re-read each body it needs into the
         // parser's single scratch buffer; the file stays open until the build
@@ -697,8 +726,20 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
 
     world.register_natives();
     register_engine_actor_natives(vm, world);
+    std::unique_ptr<std::FILE, decltype(&std::fclose)> particle_trace(nullptr, &std::fclose);
+    if (opt.particle_life) {
+        ParticleLifeConfig particle_config;
+        particle_config.visual = opt.particle_vis != 0;
+        world.enable_particle_life(particle_config);
+        register_particle_natives(vm, world);
+        if (!opt.particle_trace.empty()) {
+            particle_trace.reset(std::fopen(opt.particle_trace.c_str(), "w"));
+            if (particle_trace) world.particle_life()->set_trace(particle_trace.get());
+        }
+    }
     register_kynapse_natives(vm, world);
     register_kismet_natives(vm, world, opt.kismet_trace && opt.kismet_trace_from == 0);
+    world.kismet()->set_tutorial_standin(opt.tutorial_standin);
     if (!opt.route.empty()) {
         if (Kismet* k = world.kismet()) k->set_trace(true);
     }
@@ -730,12 +771,10 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     register_gfx_natives(vm);
     register_audio_natives(vm, world);
     if (opt.live_pad) register_live_camera_natives(vm);
-#ifdef AMR_HOST_NAVIGATION
     else if (std::any_of(opt.inputs.begin(), opt.inputs.end(), [](const InputRange& range) {
         return range.button == InputButton::LockOn || range.button == InputButton::Vorpal ||
                range.button == InputButton::RangeFire || range.button == InputButton::Jump;
     })) register_ability_camera_natives(vm);
-#endif
     vm.configure_fast_paths(opt.vm_fastpath);
     world.configure_touch_broadphase(opt.touch_broadphase);
     Streaming* streaming = stream_owner.get();
@@ -766,12 +805,10 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
             } else {
                 host.log("checkpoint start unavailable (" + cp_why + "); using PlayerStart");
             }
-#ifdef AMR_HOST_NAVIGATION
         } else if (opt.start == "w1_blade_approach") {
             if (!w1_blade_approach_begin(world, *streaming, &checkpoint))
                 return stop(host, st, 1, "w1_blade_approach: authored Trigger_9 start is unavailable");
             host.log("start w1_blade_approach at " + checkpoint.node->path());
-#endif
         } else if (opt.start == "w1_combat_checkpoint") {
             std::string cp_why;
             if (w1_combat_checkpoint_begin(world, *streaming, &checkpoint, &cp_why)) {
@@ -902,9 +939,18 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     }
     host.phase_done("collision", host.now_ms() - t_collision, host.heap());
     log_io(host, "collision", io_collision);
-    // Startup collision and route data are bound. Drop package bodies and
-    // persistent handles. On-demand native assets read their exports in scope.
-    if (opt.release_packages && streaming) streaming->release_package_bytes();
+    if (opt.release_packages) {
+        const double preload_start = host.now_ms();
+        const auto io_preload = io_counters();
+        animtree_retain_level_assets(lk, lk.objects(), collision_levels);
+        host.phase_done("native_asset_retain", host.now_ms() - preload_start, host.heap());
+        log_io(host, "native_asset_retain", io_preload);
+        const double release_start = host.now_ms();
+        if (streaming) streaming->release_package_bytes();
+        else for (const auto& p : lk.packages()) if (p) p->release_bytes();
+        host.phase_done("release", host.now_ms() - release_start, host.heap());
+        if (opt.memory_report) log_native_asset_memory(host, lk, "after release");
+    }
 
     // Game startup: the local player exists between Login and PostLogin.
     const double t0 = host.now_ms();
@@ -1178,143 +1224,83 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         } catch(const std::exception&) {return stop(host,st,1,"stream_request invalid frame");}
         request_level=opt.stream_request.substr(colon+1);
     }
+    if (opt.particle_blade_probe && game.pawn)
+        animtree_bind_blade_probe(lk,apt::property(game.pawn,"Mesh").object());
+    bool probe_reported_sphinx_failure = false;
+    auto probe_blade_combo = [&](int tick) {
+        if (!opt.particle_blade_probe || !game.pawn || tick < 300) return;
+        const int phase = (tick-300)%240;
+        if (phase > 80 || phase%40 != 0) return;
+        const char* clip_name = blade_probe_clips[phase/40];
+        Object* mesh = apt::property(game.pawn,"Mesh").object();
+        animtree_bind_blade_probe(lk,mesh);
+        auto* tree = animtree_runtime(world,mesh);
+        const Name clip = names().make(clip_name);
+        if (!tree || !tree->valid() || !tree->find_sequence(clip)) {
+            host.log(format("particle blade probe f%d missing clip %s",tick,clip_name));
+            return;
+        }
+        for (auto* slot : tree->nodes()) {
+            if (!apt::is_a(slot,"AliceGameAnimNode_BlendBySlot_Pawn") &&
+                !apt::is_a(slot,"AnimNodeSlot")) continue;
+            if (tree->play_custom_anim(slot,clip,1.f,.04f,.1f,false,true,0.f) > 0) {
+                host.log(format("particle blade probe f%d clip %s slot %s",
+                                tick,clip_name,slot->path().c_str()));
+                return;
+            }
+        }
+        // Some combat-checkpoint archetypes only expose locomotion nodes
+        // until the weapon grant. Reuse the active idle node in this probe.
+        for (auto* node : tree->nodes()) {
+            if (!apt::is_a(node,"AnimNodeSequence")) continue;
+            const auto sequence = apt::property(node,"AnimSeqName").as<Name>(PropKind::Name);
+            const auto name = names().str(sequence);
+            if (name != "AliceW_Idle_Random_1" && name != blade_probe_clips[0] &&
+                name != blade_probe_clips[1] && name != blade_probe_clips[2]) continue;
+            if (tree->set_anim(node,clip) && tree->play_anim(node,false,1.f,true,0.f,true)) {
+                host.log(format("particle blade probe f%d clip %s sequence %s",
+                                tick,clip_name,node->path().c_str()));
+                return;
+            }
+        }
+        host.log(format("particle blade probe f%d missing slot for %s",tick,clip_name));
+    };
     const bool exclusive_requested = perf_was_on_at_entry || exclusive_at_entry;
+    CacheHash pawn_bits;
+    unsigned pawn_rows = 0;
+    std::vector<perf::RootTick> roots;
+    if (opt.root_profile) roots.reserve(opt.ticks);
     perf::reset_exclusive();
     const char* failed_button = nullptr;
-#ifdef AMR_HOST_NAVIGATION
+    const auto gameplay_io = io_counters();
     bool lockon_down = false;
     bool vorpal_down = false;
-    bool range_fire_down = false;
-    bool accept_down = false;
-    bool circle_down = false;
-    bool context_down = false;
+    bool range_fire_down = false, accept_down = false, back_down = false, context_down = false;
     bool jump_down = false;
-#endif
-    for (int i = 0; i < opt.ticks; ++i) {
-        if (opt.kismet_trace && opt.kismet_trace_from > 0 && i + 1 == opt.kismet_trace_from)
-            world.kismet()->set_trace(true);
-        // The input device state at the start of the frame: every axis zeroed,
-        // then the schedule's current values written on PlayerInput.
-        local_player.begin_frame();
-#ifdef AMR_HOST_NAVIGATION
-        bool lockon = false;
-        bool vorpal = false;
-        bool range_fire = false;
-        bool accept = false;
-        bool circle = false;
-        bool context = false;
-        bool jump = false;
-#endif
-        for (const InputRange& r : opt.inputs) {
-            if (i < r.first || i > r.last) continue;
-#ifdef AMR_HOST_NAVIGATION
-            if (r.button == InputButton::LockOn) { lockon = true; continue; }
-            if (r.button == InputButton::Vorpal) { vorpal = true; continue; }
-            if (r.button == InputButton::RangeFire) { range_fire = true; continue; }
-            if (r.button == InputButton::Accept) { accept = true; continue; }
-            if (r.button == InputButton::Circle) { circle = true; continue; }
-            if (r.button == InputButton::Context) { context = true; continue; }
-            if (r.button == InputButton::Jump) { jump = true; continue; }
-            if (r.button == InputButton::GfxKey) continue;
-#endif
-            local_player.set_axis(r.axis.c_str(), r.value);
-        }
-#ifdef AMR_HOST_NAVIGATION
-        // The owner's [GFxUI.KeyMap] maps Cross to GFx key 13; the movies
-        // act on key-up, the release edge.
-        if (!accept && accept_down) {
-            Kismet* k = world.kismet();
-            const bool heard = k && k->gfx_key_up(13);
-            host.log(format("input f%d UI key-up 13 %s", i, heard ? "reached the movie" : "no listener"));
-        }
-        if (!circle && circle_down)
-            if (Kismet* k = world.kismet()) k->gfx_key_up(27);
-        accept_down = accept;
-        circle_down = circle;
-        if (context || context_down) {
-            const auto used = local_player.set_context_button(context);
-            if (used.dispatched)
-                host.log(format("input f%d StartContextAction %s", i, used.script_ok ? "dispatched" : "failed"));
-            context_down = context;
-        }
-        for (const InputRange& r : opt.inputs) {
-            if (r.button != InputButton::GfxKey || i != r.last + 1) continue;
-            Kismet* k = world.kismet();
-            const bool heard = k && k->gfx_key_up(int(r.value));
-            host.log(format("input f%d UI key-up %d %s", i, int(r.value), heard ? "reached the movie" : "no listener"));
-        }
-        // Cooked XboxTypeS_LeftTrigger and XboxTypeS_X combat binding edges.
-        if (lockon != lockon_down) {
-            const bool ok = world.event_parms(game.player_controller, "ChangeCameraMode",
-                [&](Function* fn, uint8_t* parms) {
-                    if (Property* toggle = fn->find_prop(names().make("bToggleTargeting")))
-                        bool_set(toggle, parms + toggle->offset, lockon);
-                });
-            host.log(format("input f%d ChangeCameraMode %s %s", i, lockon ? "true" : "false",
-                            ok ? "dispatched" : "failed"));
-            if (!ok) {
-                failed_button = "ChangeCameraMode";
-                break;
-            }
-            Object* target = world.get_object(game.player_controller, "TargetingActor");
-            Object* weapon = world.get_object(game.pawn, "Weapon");
-            Object* inventory = world.get_object(game.pawn, "InvManager");
-            Object* item = world.get_object(inventory, "InventoryChain");
-            host.log(format("input f%d lock target %s combat %d lock allowed %d equipped %s inventory %s",
-                            i, target ? target->path().c_str() : "None",
-                            world.get_bool(game.pawn, "bCanCombat"),
-                            world.get_bool(game.pawn, "bCanLockon"),
-                            weapon ? weapon->path().c_str() : "None",
-                            item ? item->path().c_str() : "None"));
-            lockon_down = lockon;
-        }
-        if (jump != jump_down) {
-            const char* exec = jump ? "Jump" : "JumpButtonReleased";
-            Object* receiver = jump ? local_player.player_input() : game.pawn;
-            const bool dispatch = update_input_key_level(local_player.player_input(), names().make("XboxTypeS_A"),
-                jump ? InputKeyEvent::Pressed : InputKeyEvent::Released);
-            const bool ok = !dispatch || world.event(receiver, exec);
-            host.log(format("input f%d %s %s", i, exec, !dispatch ? "duplicate" : ok ? "dispatched" : "failed"));
-            if (!ok) {
-                failed_button = exec;
-                break;
-            }
-            jump_down = jump;
-        }
-        if (vorpal != vorpal_down) {
-            const char* exec = vorpal ? "VorpalBladeFirePress" : "VorpalBladeFireRelease";
-            const bool ok = world.event(game.player_controller, exec);
-            host.log(format("input f%d %s %s", i, exec, ok ? "dispatched" : "failed"));
-            if (!ok) {
-                failed_button = exec;
-                break;
-            }
-            vorpal_down = vorpal;
-        }
-        if (range_fire != range_fire_down) {
-            const char* exec = range_fire ? "RangeWeaponFirePress" : "RangeWeaponFireRelease";
-            const bool ok = world.event(game.player_controller, exec);
-            host.log(format("input f%d %s %s", i, exec, ok ? "dispatched" : "failed"));
-            if (!ok) {
-                failed_button = exec;
-                break;
-            }
-            range_fire_down = range_fire;
-        }
-#endif
-        if (!opt.route.empty() && route.active() && game.pawn && game.player_controller)
+    ScenarioFrame frame{&world, &local_player, &game, 0, &lk};
+    double ti = 0;
+    float frame_dt = opt.dt;
+    bool stop_frame = false, request_failed = false;
+    const std::function<bool(bool, float&)> prepare_tick = [&](bool gameplay, float& dt) {
+        const int i = frame.frame;
+        frame.gameplay_tick = gameplay;
+        if (gameplay && !opt.route.empty() && route.active() && game.pawn && game.player_controller)
             route.tick(world, vm, game.pawn, game.player_controller, local_player, i, host, opt.route);
-        // The interactive frame hook replaces the fixed delta (the Vita game
-        // loop passes the measured frame time) and can stop before the tick.
-        float dt = opt.dt;
-        const ScenarioFrame frame{&world, &local_player, &game, i, &lk};
-        if (opt.frames.begin && !opt.frames.begin(frame, &dt)) break;
+        if (opt.frames.begin && !opt.frames.begin(frame, &dt)) {
+            stop_frame = true;
+            return false;
+        }
         if (!(dt > 0.f)) dt = opt.dt;
-        const double ti = host.now_ms();
+        if (gameplay) probe_blade_combo(i);
+        frame_dt = dt;
+        ti = host.now_ms();
         perf::exclusive_on = exclusive_requested;
-        if (i==request_frame) {
+        if (!gameplay) return true;
+        if (request_frame >= 0 && i >= request_frame) {
             if (!streaming || !streaming->request(request_level,true))
-                return stop(host,st,1,"scripted stream request failed: "+request_level);
+                request_failed = true;
+            if (request_failed) return false;
+            request_frame = -1;
             host.log(format("scripted stream request frame %d level %s",i,request_level.c_str()));
         }
         if (!opt.stream_probe.empty() && streaming) {
@@ -1335,14 +1321,122 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
                 if (i==70) { streaming->request(level,true); host.log("overlap demand f70"); }
             }
         }
-        world.tick(dt);
-        if (opt.load_bundle) for (const auto& line : bundle_diagnostics()) host.log(line);
-#ifdef AMR_HOST_NAVIGATION
-        if (auto* service = world.sphinx_service(); service && !service->failure().empty())
-            return stop(host, st, 1, "Sphinx: " + service->failure());
-#endif
-        if (opt.defaults_observer) opt.defaults_observer(lk, i);
-        { perf::ExclusiveZone audio(perf::kAudioMix); audio_tick(dt); }
+        return true;
+    };
+    for (int i = 0; i < opt.ticks; ++i) {
+        // The input device state at the start of the frame: every axis zeroed,
+        // then the schedule's current values written on PlayerInput.
+        local_player.begin_frame();
+        if (opt.kismet_trace && opt.kismet_trace_from > 0 && i + 1 == opt.kismet_trace_from)
+            world.kismet()->set_trace(true);
+        const FrameInput sample = frame_input(opt.inputs, i);
+        for (const auto& [axis, value] : sample.axes) local_player.set_axis(axis.c_str(), value);
+        const bool lockon = sample.lockon, vorpal = sample.vorpal, jump = sample.jump;
+        world.ui().set_buttons(sample.ui_buttons);
+        if (opt.tutorial_standin) {
+            const bool accept = (sample.ui_buttons & ui_button(UiButton::Accept)) != 0;
+            const bool back = (sample.ui_buttons & ui_button(UiButton::Back)) != 0;
+            if (!accept && accept_down) world.kismet()->gfx_key_up(13);
+            if (!back && back_down) world.kismet()->gfx_key_up(27);
+            accept_down = accept;
+            back_down = back;
+        }
+        // Combat bindings act on gameplay ticks only; a menu pause holds their
+        // edges until gameplay resumes.
+        if (!world.ui().runtime().gameplay_paused()) {
+            if (sample.context || context_down) {
+                const auto used = local_player.set_context_button(sample.context);
+                if (used.dispatched)
+                    host.log(format("input f%d StartContextAction %s", i, used.script_ok ? "dispatched" : "failed"));
+                context_down = sample.context;
+            }
+            // Cooked XboxTypeS_LeftTrigger and XboxTypeS_X combat binding edges.
+            if (lockon != lockon_down) {
+                const bool ok = world.event_parms(game.player_controller, "ChangeCameraMode",
+                    [&](Function* fn, uint8_t* parms) {
+                        if (Property* toggle = fn->find_prop(names().make("bToggleTargeting")))
+                            bool_set(toggle, parms + toggle->offset, lockon);
+                    });
+                host.log(format("input f%d ChangeCameraMode %s %s", i, lockon ? "true" : "false",
+                                ok ? "dispatched" : "failed"));
+                if (!ok) {
+                    failed_button = "ChangeCameraMode";
+                    break;
+                }
+                Object* target = world.get_object(game.player_controller, "TargetingActor");
+                Object* weapon = world.get_object(game.pawn, "Weapon");
+                Object* inventory = world.get_object(game.pawn, "InvManager");
+                Object* item = world.get_object(inventory, "InventoryChain");
+                host.log(format("input f%d lock target %s combat %d lock allowed %d equipped %s inventory %s",
+                                i, target ? target->path().c_str() : "None",
+                                world.get_bool(game.pawn, "bCanCombat"),
+                                world.get_bool(game.pawn, "bCanLockon"),
+                                weapon ? weapon->path().c_str() : "None",
+                                item ? item->path().c_str() : "None"));
+                lockon_down = lockon;
+            }
+            if (jump != jump_down) {
+                const char* exec = jump ? "Jump" : "JumpButtonReleased";
+                Object* receiver = jump ? world.get_object(game.player_controller, "PlayerInput") : game.pawn;
+                const bool dispatch = update_input_key_level(local_player.player_input(), names().make("XboxTypeS_A"),
+                    jump ? InputKeyEvent::Pressed : InputKeyEvent::Released);
+                const bool ok = !dispatch || world.event(receiver, exec);
+                host.log(format("input f%d %s %s", i, exec, !dispatch ? "duplicate" : ok ? "dispatched" : "failed"));
+                if (!ok) {
+                    failed_button = exec;
+                    break;
+                }
+                jump_down = jump;
+            }
+            if (vorpal != vorpal_down) {
+                const char* exec = vorpal ? "VorpalBladeFirePress" : "VorpalBladeFireRelease";
+                const bool ok = world.event(game.player_controller, exec);
+                host.log(format("input f%d %s %s", i, exec, ok ? "dispatched" : "failed"));
+                if (!ok) {
+                    failed_button = exec;
+                    break;
+                }
+                vorpal_down = vorpal;
+            }
+            if (sample.rangefire != range_fire_down) {
+                const char* exec = sample.rangefire ? "RangeWeaponFirePress" : "RangeWeaponFireRelease";
+                const bool ok = world.event(game.player_controller, exec);
+                host.log(format("input f%d %s %s", i, exec, ok ? "dispatched" : "failed"));
+                if (!ok) {
+                    failed_button = exec;
+                    break;
+                }
+                range_fire_down = sample.rangefire;
+            }
+        }
+        frame.frame = i;
+        frame.gameplay_tick = false;
+        if (opt.frames.ui_input && !opt.frames.ui_input(frame)) break;
+        if (opt.root_profile) roots.emplace_back();
+        bool gameplay_tick = false;
+        {
+            perf::RootTickScope root_sample(opt.root_profile ? &roots.back() : nullptr);
+            gameplay_tick = world.tick(opt.dt, prepare_tick);
+            if (stop_frame) {
+                if (opt.root_profile) roots.pop_back();
+                break;
+            }
+            if (request_failed) return stop(host, st, 1, "scripted stream request failed: " + request_level);
+            if (opt.load_bundle) for (const auto& line : bundle_diagnostics()) host.log(line);
+            if (auto* service = world.sphinx_service(); service && !service->failure().empty()) {
+                if (!opt.particle_blade_probe) return stop(host, st, 1, "Sphinx: " + service->failure());
+                if (!probe_reported_sphinx_failure) {
+                    host.log("particle blade probe continued after Sphinx stopped: " + service->failure());
+                    probe_reported_sphinx_failure = true;
+                }
+            }
+            if (opt.defaults_observer) opt.defaults_observer(lk, i);
+            {
+                perf::RootZone<perf::RootAudio> root_audio;
+                perf::ExclusiveZone audio(perf::kAudioMix);
+                audio_tick(frame_dt, !gameplay_tick);
+            }
+        }
         perf::exclusive_on = false;
         const double tick_ms = host.now_ms() - ti;
         st->tick_ms.push_back(tick_ms);
@@ -1352,10 +1446,27 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
             perf::report_exclusive([&](const char* fmt, auto... args) { host.log(format(fmt, args...)); }, 30);
             perf::reset_exclusive();
         }
-        if (bit_dump && game.pawn)
-            host.log(bit_dump_line(world, game.pawn, game.player_controller, i + 1,
-                                   route.current(), route.current_index()));
+        if ((bit_dump || opt.pawn_bit_hash) && game.pawn) {
+            const auto row = bit_dump_line(world, game.pawn, game.player_controller, i + 1,
+                                           route.current(), route.current_index());
+            if (opt.pawn_bit_hash) {
+                pawn_bits.update(row.data(), row.size());
+                pawn_bits.update("\n", 1);
+                ++pawn_rows;
+            }
+            if (bit_dump) host.log(row);
+        }
+        if (bit_dump) {
+            const auto& ui = world.ui().runtime();
+            host.log(format("ui-bits f%d %llu %016llx", i + 1,
+                            static_cast<unsigned long long>(ui.event_count()),
+                            static_cast<unsigned long long>(ui.event_digest())));
+        }
         if (opt.frames.end && !opt.frames.end(frame, tick_ms)) break;
+        if (world.ui().title_new_game()) {
+            st->title_new_game = true;
+            break;
+        }
         if (opt.every > 0 && game.pawn && (i + 1) % opt.every == 0)
             host.log(pose_line(world, game.pawn, "pose", i + 1, float(world.time())));
         if (opt.every > 0 && (i + 1) % opt.every == 0)
@@ -1363,8 +1474,39 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
                 for (const std::string& line : k->spawned_report(i + 1)) host.log(line);
     }
     perf::exclusive_on = false;
+    host.log(format("gameplay package reopens %llu",
+                    static_cast<unsigned long long>(io_delta(gameplay_io).native_reopens)));
     st->tick_total_ms = host.now_ms() - t_ticks;
-#ifdef AMR_HOST_NAVIGATION
+    if (opt.pawn_bit_hash)
+        host.log(format("pawn bit hash rows %u digest %016llx", pawn_rows,
+                        static_cast<unsigned long long>(pawn_bits.digest())));
+    if (opt.root_profile && !roots.empty()) {
+        static constexpr const char* labels[perf::RootCount] = {
+            "world tick", "script VM", "audio mix", "anim tree", "collision", "Kismet"
+        };
+        const size_t from = std::min<size_t>(30, roots.size() - 1);
+        const size_t count = roots.size() - from;
+        unsigned long long reads = 0;
+        for (int phase = 0; phase < perf::RootCount; ++phase) {
+            unsigned long long calls = 0;
+            uint64_t total = 0;
+            std::vector<uint64_t> values;
+            values.reserve(count);
+            for (size_t i = from; i < roots.size(); ++i) {
+                calls += roots[i].calls[phase];
+                total += roots[i].ns[phase];
+                values.push_back(roots[i].ns[phase]);
+            }
+            reads += 2 * calls;
+            std::sort(values.begin(), values.end());
+            host.log(format("root profile steady %s ms p50 %.6f p95 %.6f mean %.6f calls/tick %.3f",
+                labels[phase], values[(count - 1) / 2] / 1e6, values[(95 * count - 1) / 100] / 1e6,
+                total / (1e6 * count), double(calls) / count));
+        }
+        host.log(format("root profile steady ticks %u clock reads %llu reads/tick %.3f (simulation only)",
+                        static_cast<unsigned>(count), reads, double(reads) / count));
+    }
+#ifdef AMR_FIGHT_DIAGNOSTICS
     if (auto* service = world.sphinx_service()) {
         const auto report = service->report();
         if (!report.empty()) host.log(report);
@@ -1375,7 +1517,18 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         perf::report_exclusive([&](const char* fmt, auto... args) { host.log(format(fmt, args...)); }, st->ticks_done > 30 ? st->ticks_done - 30 : 0);
     host.phase_done("ticks", st->tick_total_ms, host.heap());
     st->steps_ticks = vm.stats().steps - st->steps_begin_play;
-    if (opt.memory_report) st->memory_end = memory_report_lines(lk, "at end", host.heap());
+    if (opt.memory_report) {
+        st->memory_end = memory_report_lines(lk, "at end", host.heap());
+        log_native_asset_memory(host, lk, "at end");
+        auto log_decode = [&](const char* name, const AnimAssetDecodeSample& sample) {
+            if (sample.cooked_bytes)
+                host.log(format("native first use %s %llu bytes %.3f ms %s", name,
+                                static_cast<unsigned long long>(sample.cooked_bytes),
+                                sample.milliseconds, sample.path.c_str()));
+        };
+        log_decode("AnimSequence", animtree_largest_deferred_sequence(lk));
+        log_decode("SkeletalMesh", animtree_largest_deferred_mesh(lk));
+    }
 
     // The collision worlds the run used: traces see every level the streaming
     // hook loaded. The pawn uses the same world for manual and replay input.
@@ -1463,6 +1616,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
 
     std::vector<std::pair<int, std::string>> errs;
     for (const auto& kv : world.event_errors()) errs.emplace_back(kv.second, kv.first);
+    for (auto& error : take_native_export_errors()) errs.emplace_back(1, std::move(error));
     std::sort(errs.rbegin(), errs.rend());
     st->script_error_groups = errs.size();
     host.log(format("script error groups %llu", static_cast<unsigned long long>(errs.size())));
@@ -1480,7 +1634,23 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         const std::string matinee_report = kismet_matinee_report(world);
         if (!matinee_report.empty()) host.log(matinee_report);
     }
-    if (opt.kismet_trace) kismet_print_summary(world);
+    if (opt.kismet_trace) {
+        // Through the host log so the Vita card log carries the trace too.
+        if (const Kismet* k = world.kismet()) {
+            host.log(format("kismet trace (%llu lines, frame 0 = level start):",
+                            static_cast<unsigned long long>(k->trace_lines().size())));
+            for (const auto& entry : k->trace_lines()) host.log("  " + entry.second);
+        }
+        kismet_print_summary(world);
+        if (const Kismet* k = world.kismet()) {
+            for (const auto& entry : k->trace_lines()) {
+                const auto& line = entry.second;
+                if (line.find(" out ") != std::string::npos &&
+                    line.find(" \"Finished\"") != std::string::npos)
+                    host.log("kismet finished " + line);
+            }
+        }
+    }
     if (!opt.route.empty()) {
         if (const Kismet* k = world.kismet()) {
             host.log(format("route %s kismet: %d touch firings, %d event activations, %d op "
@@ -1592,9 +1762,9 @@ bool parse_input_schedule(const std::string& text, std::vector<InputRange>* out,
         else if (name == "up") range.axis = "aUp";
         else if (name == "mousex") range.axis = "aMouseX";
         else if (name == "mousey") range.axis = "aMouseY";
-#ifdef AMR_HOST_NAVIGATION
+        else if (name == "ui_accept" || name == "ui_back" || name == "ui_start") range.axis = name;
         else if (name == "lockon" || name == "vorpal" || name == "rangefire" ||
-                 name == "accept" || name == "circle" || name == "use" || name == "jump") {
+                 name == "accept" || name == "use" || name == "jump") {
             if (c2 != std::string::npos) {
                 *why = "input button '" + name + "' does not take an axis value";
                 return false;
@@ -1603,22 +1773,18 @@ bool parse_input_schedule(const std::string& text, std::vector<InputRange>* out,
                            name == "vorpal" ? InputButton::Vorpal :
                            name == "rangefire" ? InputButton::RangeFire :
                            name == "jump" ? InputButton::Jump :
-                           name == "circle" ? InputButton::Circle :
                            name == "use" ? InputButton::Context : InputButton::Accept;
             range.axis = name;
         }
-        else if (name == "circle" || name == "gfxkey") {
-            // A GFx key-up on release: "circle" is key 27 in the owner's
-            // [GFxUI.KeyMap]; "gfxkey:F-L:code" sends any code.
-            if ((name == "circle") == (c2 != std::string::npos)) {
-                *why = "input '" + name + "' " + (name == "circle" ? "does not take" : "needs") + " a key code";
+        else if (name == "circle") {
+            // Circle holds the Back button ([GFxUI.KeyMap] key 27).
+            if (c2 != std::string::npos) {
+                *why = "input button 'circle' does not take an axis value";
                 return false;
             }
-            range.button = InputButton::GfxKey;
+            range.button = InputButton::Back;
             range.axis = name;
-            if (name == "circle") value = 27.f;
         }
-#endif
         else {
             *why = "unknown input axis '" + name + "'";
             return false;
@@ -1627,6 +1793,33 @@ bool parse_input_schedule(const std::string& text, std::vector<InputRange>* out,
         out->push_back(range);
     }
     return true;
+}
+
+FrameInput frame_input(const std::vector<InputRange>& inputs, int frame) {
+    FrameInput out;
+    for (const InputRange& r : inputs) {
+        if (frame < r.first || frame > r.last) continue;
+        switch (r.button) {
+        case InputButton::LockOn: out.lockon = true; continue;
+        case InputButton::RangeFire: out.rangefire = true; continue;
+        case InputButton::Context: out.context = true; continue;
+        case InputButton::Vorpal: out.vorpal = true; continue;
+        case InputButton::Jump: out.jump = true; continue;
+        // accept and circle hold the GFx-mapped Cross and Circle, as ui_accept
+        // and ui_back do.
+        case InputButton::Accept: out.ui_buttons |= ui_button(UiButton::Accept); continue;
+        case InputButton::Back: out.ui_buttons |= ui_button(UiButton::Back); continue;
+        case InputButton::None: break;
+        }
+        if (r.axis == "ui_accept" || r.axis == "ui_back" || r.axis == "ui_start") {
+            const auto button = r.axis == "ui_accept" ? UiButton::Accept :
+                r.axis == "ui_back" ? UiButton::Back : UiButton::Start;
+            if (r.value > 0) out.ui_buttons |= ui_button(button);
+        } else {
+            out.axes.emplace_back(r.axis, r.value);
+        }
+    }
+    return out;
 }
 
 bool parse_run_config(const std::string& text, RunConfig* out, std::string* why) {
@@ -1653,9 +1846,34 @@ bool parse_run_config(const std::string& text, RunConfig* out, std::string* why)
                 if (value.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != std::string::npos)
                     throw std::invalid_argument("invalid package name");
                 cfg.levels.push_back(value);
+            } else if (key == "particle_cook_in_bundles" || key == "pawn_bit_hash") {
+                if (value != "0" && value != "1") throw std::invalid_argument("expected 0 or 1");
+                if (key == "pawn_bit_hash") cfg.pawn_bit_hash = value == "1";
+                else cfg.particle_cook_in_bundles = value == "1";
             } else if (key == "particle_cook") {
                 if (value != "0" && value != "1") throw std::invalid_argument("expected 0 or 1");
                 cfg.particle_cook = value == "1";
+            } else if (key == "root_profile" || key == "audio_diagnostics" || key == "startup_profile") {
+                if (value != "0" && value != "1") throw std::invalid_argument("expected 0 or 1");
+                if (key == "root_profile") cfg.root_profile = value == "1";
+                else if (key == "audio_diagnostics") cfg.audio_diagnostics = value == "1";
+                else cfg.startup_profile = value == "1";
+            } else if (key == "particle_vis") {
+                if (value != "0" && value != "1" && value != "2")
+                    throw std::invalid_argument("expected 0, 1 or 2");
+                cfg.particle_vis = std::stoi(value);
+            } else if (key == "particle_blade_probe") {
+                if (value != "0" && value != "1") throw std::invalid_argument("expected 0 or 1");
+                cfg.particle_blade_probe = value == "1";
+            } else if (key == "particle_probe") {
+                const int layers = std::stoi(value);
+                if (layers < 0 || layers > int(particles::VisualSimulator::budget))
+                    throw std::invalid_argument("particle_probe is outside the sprite ring capacity");
+                cfg.particle_probe = unsigned(layers);
+                cfg.particle_vis_probe = true;
+            } else if (key == "particle_life") {
+                if (value != "0" && value != "1") throw std::invalid_argument("expected 0 or 1");
+                cfg.particle_life = value == "1";
             } else if (key == "memory" || key == "exclusive_profile" || key == "audio_thread") {
                 if (value != "0" && value != "1") throw std::invalid_argument("expected 0 or 1");
                 if (key == "memory") cfg.memory_report = value == "1";
@@ -1740,7 +1958,7 @@ bool parse_run_config(const std::string& text, RunConfig* out, std::string* why)
             } else if (key == "start") {
                 if (!checkpoint_start_mode(value)) {
                     *why = "line " + std::to_string(line_no) +
-                           ": start must be checkpoint or playerstart";
+                           ": start must be checkpoint, playerstart, w1_combat_checkpoint or w1_blade_approach";
                     return false;
                 }
                 cfg.start = value;
@@ -1758,11 +1976,25 @@ bool parse_run_config(const std::string& text, RunConfig* out, std::string* why)
 }
 
 int run_scenario(ScenarioHost& host, const ScenarioOptions& options, ScenarioStats* stats) {
+    (void)take_native_export_errors();
     ScenarioStats local;
     ScenarioStats* st = stats ? stats : &local;
     *st = ScenarioStats{};
     try {
-        return run(host, options, st);
+        const int result = run(host, options, st);
+        if (result || !st->title_new_game) return result;
+        ScenarioOptions chapter = options;
+        chapter.ticks -= st->ticks_done;
+        chapter.levels.clear();
+        chapter.packages.clear();
+        chapter.start = "playerstart";
+        chapter.inputs.erase(std::remove_if(chapter.inputs.begin(), chapter.inputs.end(),
+                                            [](const InputRange& input) {
+            return input.axis == "ui_accept" || input.axis == "ui_back" || input.axis == "ui_start";
+        }), chapter.inputs.end());
+        host.log("Title New Game: starting Chapter1_L1_P at PlayerStart");
+        *st = ScenarioStats{};
+        return run(host, chapter, st);
     } catch (const VmError& e) {
         return stop(host, st, 1, "script error " + e.message);
     } catch (const std::bad_alloc&) {

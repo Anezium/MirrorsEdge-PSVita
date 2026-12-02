@@ -29,6 +29,7 @@ struct CookedPackage {
     std::map<int32_t, Deadline> templates;
     std::map<int32_t, std::set<Object*>> template_materials;
     std::set<Object*> textures;
+    std::map<std::string,std::pair<size_t,size_t>> mesh_triangles;
     size_t tables = 0;
     size_t omitted = 0;
 };

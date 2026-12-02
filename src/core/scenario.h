@@ -28,9 +28,9 @@ class Package;
 class LocalPlayer;
 struct GameStartup;
 
-enum class InputButton { None, LockOn, Vorpal, RangeFire, Accept, Circle, Context, Jump, GfxKey };
+enum class InputButton { None, LockOn, Vorpal, Accept, Back, Jump, RangeFire, Context };
 
-// An axis deflection or button hold over an inclusive frame range.
+// An axis deflection, UI button or host button hold over an inclusive frame range.
 struct InputRange {
     InputButton button = InputButton::None;
     std::string axis;  // aBaseY, aStrafe, aTurn, aLookUp, aUp, aMouseX, aMouseY
@@ -43,9 +43,22 @@ struct InputRange {
 // grammar). The axis names follow the cooked Engine.PlayerInput bindings:
 // forward/back are aBaseY (MoveForward/Backward), strafe aStrafe, turnkey
 // aBaseX (TurnLeft/Right), lookup aLookUp, up aUp, mousex/y aMouseX/Y; turn is
-// the gamepad look axis aTurn. Host lockon/vorpal ranges hold their buttons
-// and dispatch the cooked binding on each edge. On failure sets *why and returns false.
+// the gamepad look axis aTurn. ui_accept, ui_back and ui_start hold GFx-mapped buttons.
+// lockon/vorpal/jump ranges hold their buttons and dispatch the cooked binding on each
+// edge; accept and circle hold the UI Accept and Back buttons. The grammar is the
+// same on host and Vita. On failure sets *why and returns false.
 bool parse_input_schedule(const std::string& text, std::vector<InputRange>* out, std::string* why);
+
+// The device state a parsed schedule asks for on one frame: PlayerInput axes in
+// schedule order (a later range on the same axis wins), held UI buttons (the
+// ui_button bits), and the combat buttons whose edges dispatch the cooked
+// bindings. Host and Vita runs both call this.
+struct FrameInput {
+    std::vector<std::pair<std::string, float>> axes;
+    uint32_t ui_buttons = 0;
+    bool lockon = false, vorpal = false, jump = false, rangefire = false, context = false;
+};
+FrameInput frame_input(const std::vector<InputRange>& inputs, int frame);
 
 // The short run file the Vita app reads from ux0:data/amr/run.cfg:
 //
@@ -65,6 +78,9 @@ struct RunConfig {
     std::vector<std::string> levels; // repeated level keys override the console startup set
     bool memory_report = false;
     bool exclusive_profile = false;
+    bool root_profile = false;
+    bool audio_diagnostics = true;
+    bool startup_profile = true;
     bool audio_thread = false;
     int ticks = 900;
     float dt = 1.f / 30.f;
@@ -76,10 +92,17 @@ struct RunConfig {
     std::string start = "checkpoint";
     // Print the pawn/controller float bits every frame (the determinism diff).
     bool bit_dump = false;
+    bool pawn_bit_hash = false;
     bool collision_verify = false;
     VmFastPath vm_fastpath = VmFastPath::Off;
     TouchBroadphaseMode touch_broadphase = TouchBroadphaseMode::Off;
     bool particle_cook = false;
+    bool particle_cook_in_bundles = false;
+    int particle_vis = 0; // 0 off, 1 simulate and draw, 2 simulate only
+    unsigned particle_probe = 0; // calibrated quarter-screen sprite layers
+    bool particle_vis_probe = false; // emit timing rows even in the control arm
+    bool particle_blade_probe = false; // play the authored three-clip blade sequence
+    bool particle_life = true;  // authoritative particle lifecycle (ARCH7 step 2)
     unsigned level_collision = 0;  // 0 global, 1 per-level ALC1, 2 per-level ALC3
     bool load_bundle = false;
     int loader_cycles = 0; // opt-in Vita worker lifecycle diagnostic (0..50)
@@ -104,16 +127,19 @@ struct ScenarioFrame {
     // The linker the scenario built (host tools that census the cooked object
     // graph read it; the runtime never does). Null only in synthetic tests.
     Linker* linker = nullptr;
+    bool gameplay_tick = false;  // determined after the UI-input hook
 };
 
-// Per-frame callbacks around World::tick. `begin` runs after the scripted input
-// schedule is written and may replace *dt (the value starts at
-// ScenarioOptions::dt); it returns false to stop the run before the tick.
+// Per-frame callbacks around World::tick. `ui_input` sets held UI buttons
+// before the pause decision. `begin` runs after scheduled and route input
+// and may replace *dt (which starts at ScenarioOptions::dt). Either can
+// return false to stop before the gameplay phase.
 // `end` runs after the tick and its measured wall time; it returns false to
 // stop after that frame. Both are optional.
 struct ScenarioFrameHooks {
     std::function<bool(const ScenarioFrame&, float* dt)> begin;
     std::function<bool(const ScenarioFrame&, double tick_ms)> end;
+    std::function<bool(const ScenarioFrame&)> ui_input;
 };
 
 struct HeapSample {
@@ -146,6 +172,8 @@ struct ScenarioOptions {
     // keeps the host loop: the same scripted input written before every tick,
     // ticks at options.dt, no drawing.
     ScenarioFrameHooks frames;
+    bool root_profile = false;
+    bool startup_profile = true;
     // Consume audio diagnostics after the last tick, while the world is alive.
     std::function<void(AudioRuntime&)> audio_finished;
     std::string game_options = "?Name=Player";
@@ -159,11 +187,13 @@ struct ScenarioOptions {
     bool vm_log_distinct = false;
     size_t max_errors = 40;
     bool kismet_trace = false;
+    bool tutorial_standin = false;  // Compare older host recordings without changing native UI defaults.
     int kismet_trace_from = 0;  // First frame to record when tracing a late gate.
     bool live_pad = false; // enable cooked camera glue before startup; autopilot unchanged
     // Print the pawn and controller floats as raw hex bits every frame (the
     // host/Vita determinism diff). Also enabled by AMR_BITDUMP=1.
     bool bit_dump = false;
+    bool pawn_bit_hash = false;
     bool stream_packages = false;   // false -> Package::load_file's default mode
     bool release_packages = false;  // free export bodies and close files after instantiate
     // Fill stats.memory_after_startup/memory_end with the resident-byte report
@@ -179,7 +209,16 @@ struct ScenarioOptions {
     VmFastPath vm_fastpath = VmFastPath::Off;
     TouchBroadphaseMode touch_broadphase = TouchBroadphaseMode::Off;
     bool particle_cook = false;
+    bool particle_cook_in_bundles = false;
     std::string particle_cook_dir; // defaults to <data root>/particles
+    // The authoritative particle lifecycle: component flags, the emitter pool
+    // and completion inside the tape. Off keeps the legacy flag writes.
+    int particle_vis = 0; // 0 off, 1 simulate and draw, 2 simulate only
+    unsigned particle_probe = 0; // calibrated quarter-screen sprite layers
+    bool particle_vis_probe = false; // emit timing rows even in the control arm
+    bool particle_blade_probe = false; // play the authored three-clip blade sequence
+    bool particle_life = true;
+    std::string particle_trace;    // optional per-event lifecycle log
     unsigned level_collision = 0;  // 0 global, 1 per-level ALC1, 2 per-level ALC3
     bool load_bundle = false;
     bool collision_cooked_flags = false;
@@ -295,6 +334,7 @@ struct ScenarioStats {
     size_t runtime_notes = 0;
     size_t vm_log_lines = 0;
 
+    bool title_new_game = false;
     bool have_pawn = false;
     Vec3 pawn_location{0.f, 0.f, 0.f};
     Vec3 pawn_velocity{0.f, 0.f, 0.f};

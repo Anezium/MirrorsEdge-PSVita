@@ -14,6 +14,16 @@
 #include "movement.h"
 
 namespace amr {
+
+bool LocalPlayer::forget_unloaded_objects(const std::unordered_set<Object*>& removed) {
+    bool lost = false;
+    for (Object** held : {&object_, &controller_, &input_}) {
+        if (*held && removed.count(*held)) { *held = nullptr; lost = true; }
+    }
+    if (camera_ && removed.count(camera_)) camera_ = nullptr;
+    return lost;
+}
+
 namespace {
 
 // The axes the input device writes on the script PlayerInput object. The order
@@ -214,7 +224,7 @@ ContextActionResult LocalPlayer::set_context_button(bool down) {
     result.accepted = true;
     result.changed = down != context_down_;
     context_down_ = down;
-    if (!result.changed || !down) return result;
+    if (!result.changed || !down || world_.ui().runtime().captures()) return result;
     // World::event resolves the active PlayerController state. A successful
     // call can return early at a cooked property gate; never rescue it with Use
     // or direct Kismet activation.
@@ -257,14 +267,12 @@ void LocalPlayer::sync_camera() {
     if (Property* p = pov->find_prop(names().make("FOV"))) {
         if (p->pk == PropKind::Float) {
             float fov = get_float_on(camera_, "DefaultFOV");
-#ifdef AMR_HOST_NAVIGATION
             // Headless W1 keeps the camera's authored pawn lens when the
             // native Camera initialization supplied no default FOV.
             if (world_.sphinx_service() && !(fov > 1.f && fov < 179.f)) {
                 fov = get_float_on(pawn, "AliceCameraFOV");
                 if (!(fov > 1.f && fov < 179.f)) fov = get_float_on(controller_, "FOVAngle");
             }
-#endif
             std::memcpy(base + p->offset, &fov, 4);
         }
     }

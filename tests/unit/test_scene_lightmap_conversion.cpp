@@ -5,6 +5,8 @@
 #undef main
 #include "vita/scene_file.h"
 #include "test.h"
+#include <array>
+#include <cmath>
 #include <set>
 #include <unistd.h>
 
@@ -110,6 +112,29 @@ TEST(scene_lightmap_cooked_components_end_to_end) {
     CHECK(vita::load_scene_file(baseline_env,&baseline,&error));
     CHECK_EQ(converted.vertices.size(),baseline.vertices.size());
     CHECK_EQ(converted.indices.size(),baseline.indices.size());
+    // The baseline was cooked while the converter still contracted float math
+    // into fused multiply-adds. The converter now rounds each operation like
+    // amr_core, which moves 275 positions by one ULP in one component or
+    // more. Map exactly those onto their baseline position; every other
+    // position, normal and triangle must still match byte for byte.
+    {
+        std::set<std::array<float,3>> positions;
+        for(const auto& v:baseline.vertices) positions.insert({v.x,v.y,v.z});
+        size_t remapped=0,unmatched=0;
+        for(auto& v:converted.vertices) {
+            if(positions.count({v.x,v.y,v.z})) continue;
+            bool found=false;
+            for(int dx=-1;dx<=1 && !found;++dx) for(int dy=-1;dy<=1 && !found;++dy) for(int dz=-1;dz<=1 && !found;++dz) {
+                auto step=[](float f,int d){return d==0?f:std::nextafter(f,d>0?INFINITY:-INFINITY);};
+                const std::array<float,3> near{step(v.x,dx),step(v.y,dy),step(v.z,dz)};
+                if(!positions.count(near)) continue;
+                v.x=near[0];v.y=near[1];v.z=near[2];found=true;
+            }
+            if(found) ++remapped; else ++unmatched;
+        }
+        CHECK_EQ(unmatched,size_t(0));
+        CHECK(remapped<=size_t(275));
+    }
     // Every BSP node draw now carries a cooked lightmap binding; none falls
     // back to the neutral white irradiance.
     {

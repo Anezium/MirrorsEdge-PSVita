@@ -105,6 +105,16 @@ void fill_struct_members(Struct* s, uint8_t* buf) {
     }
 }
 
+// Retail loads these tagged structs over the class or archetype value.
+// A local Rate tag can clear Distribution while inheriting the lookup
+// table, op and dimensions. A serialized zero table replaces that array.
+bool is_spawn_rate(const Property* property, const Struct* type) {
+    return type->name.index == names().find("RawDistributionFloat") &&
+           property->outer && property->outer->name.index == names().find("ParticleModuleSpawn") &&
+           (property->name.index == names().find("Rate") ||
+            property->name.index == names().find("RateScale"));
+}
+
 // One value of property `pr` at `dst`. tag_size is the enclosing tag's Size for
 // the top-level value and -1 for values nested in an array or a binary struct.
 bool parse_value(Ctx& c, Property* pr, Reader& r, uint8_t* dst, int depth, int32_t tag_size) {
@@ -210,12 +220,11 @@ bool parse_value(Ctx& c, Property* pr, Reader& r, uint8_t* dst, int depth, int32
     case PropKind::Struct: {
         Struct* ss = prop_struct_type(pr);
         if (!ss) return false;
-        struct_reset(ss, dst);
         ScriptStruct* script = as_script_struct(ss);
         const bool binary =
             script && (script->struct_flags & (kStructImmutable | kStructImmutableWhenCooked)) != 0;
+        if (binary || !is_spawn_rate(pr, ss)) struct_reset(ss, dst);
         if (binary) {
-#ifdef AMR_HOST_NAVIGATION
             // PhysX primitive matrices serialize W first in each Plane row.
             // Decode these named rows here before the generic immutable
             // reader projects the Plane layout into host fields.
@@ -235,7 +244,6 @@ bool parse_value(Ctx& c, Property* pr, Reader& r, uint8_t* dst, int depth, int32
                 }
                 return r.ok();
             }
-#endif
             for (Property* sp : ss->all_props) {
                 if (!sp) continue;
                 if (sp->prop_flags & kBinarySkip) continue;

@@ -13,12 +13,15 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <unordered_map>
+#include "core/particle_visual.h"
 #include <vector>
 
 #include <psp2/gxm.h>
 #include <psp2/kernel/sysmem.h>
 
 #include "core/texture.h"
+#include "core/ui_staging.h"
 #include "vita/alice_file.h"
 #include "vita/camera.h"
 #include "vita/gpu_timing.h"
@@ -136,7 +139,12 @@ public:
     // Retires the previous GPU use of the single dynamic streams; queue mode
     // also drains display callbacks. draw_frame skips its own wait this frame.
     void wait_previous_frame();
-    void draw_frame(const Camera& camera, const char* overlay_text);
+    bool init_particles(const std::string& texture_dir, LogFn log);
+    particles::VisualView particle_view(const Camera& camera) const;
+    bool load_ui(const std::string& path);
+    void draw_frame(const Camera& camera, const char* overlay_text,
+                    const particles::VisualFrame* particles = nullptr, bool particle_probe = false,
+                    const std::vector<UiView>* ui = nullptr, const std::string* language = nullptr);
     void shutdown();
 
     const RenderStats& stats() const { return stats_; }
@@ -207,6 +215,9 @@ private:
     bool load_program(const char* name, const std::string& shader_dir, bool vertex,
                       Program* out, LogFn log);
     bool create_pipelines(LogFn log);
+    void prepare_particle_textures(const particles::VisualFrame& frame);
+    void admit_particle_texture(const std::string& relative_path);
+    void draw_particles(const particles::VisualFrame& frame, const float wvp[16], bool probe);
     bool build_textures(const SceneData& scene, const std::string& texture_dir, LogFn log);
     bool build_ui(LogFn log);
     // Picks the GXM layout for one base mip: compressed DXT mips are Morton
@@ -227,6 +238,21 @@ private:
     void draw_upscale_quad();
     void set_identity_wvp();
     void set_ui_wvp();
+    void prepare_ui(const std::vector<UiView>* ui, const std::string* language);
+    void draw_native_ui();
+    std::unique_ptr<UiStaging> ui_staging_;
+    MemBlock ui_atlas_mem_;
+    std::vector<UiDraw> ui_draws_;
+    struct UiPage {
+        SceGxmTexture texture{};
+        size_t offset = 0;
+        bool ready = false;
+    };
+    bool bind_ui_page(uint16_t id);
+    std::vector<UiPage> ui_pages_;
+    std::vector<uint16_t> ui_needed_, ui_resident_;
+    bool ui_atlas_error_logged_ = false;
+    bool ui_overflow_logged_ = false;
     void set_vertex_matrix(const float m[16], bool lit = false);
     // Character draws: one vertex uniform block (WVP plus the instance's probe
     // light) and one fragment block (tint, transfer flag, alpha cutoff).
@@ -357,6 +383,31 @@ private:
     MemBlock index_mem_;
     void* vertex_base_ = nullptr;
     uint16_t* index_base_ = nullptr;
+
+    Program particle_programs_[3];
+    SceGxmVertexProgram* particle_vertex_program_ = nullptr;
+    SceGxmFragmentProgram* particle_fragment_programs_[2][3]{};
+    const SceGxmProgramParameter* particle_wvp_ = nullptr;
+    const SceGxmProgramParameter* particle_tile_ = nullptr;
+    const SceGxmProgramParameter* particle_material_[2]{};
+    unsigned particle_sampler_[2]{};
+    MemBlock particle_ring_, particle_indices_, particle_texture_mem_;
+    unsigned particle_slot_serial_[2]{};
+    struct ParticleTexture {
+        Texture texture;
+        VitaTextureChain header;
+        size_t offset = 0;
+        unsigned last_use = 0;
+        bool failed = false;
+    };
+    std::string particle_texture_dir_;
+    std::unordered_map<std::string, ParticleTexture> particle_textures_;
+    std::vector<const particles::VisualBatch*> particle_upload_order_;
+    std::vector<ParticleTexture*> particle_resident_;
+    size_t particle_probe_bytes_ = 0;
+    uint64_t particle_copy_us_ = 0;
+    double particle_probe_pixels_ = 0;
+    bool particle_probe_pending_ = false;
 
     MemBlock texture_mem_;
     std::vector<Texture> textures_;

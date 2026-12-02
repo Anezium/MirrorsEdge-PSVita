@@ -246,7 +246,6 @@ void report_landed(World& w, Object* pawn, const SweepHit& floor, bool notify_co
         w.event_parms(pawn, "Landed", fill);
 }
 
-#ifdef AMR_HOST_NAVIGATION
 Object* active_special_move(World& world, Object* pawn) {
     const uint8_t index = world.get_byte(pawn, "SpecialMove");
     if (!index) return nullptr;
@@ -256,7 +255,6 @@ Object* active_special_move(World& world, Object* pawn) {
     const auto& array = *reinterpret_cast<const ScriptArray*>(pawn->props + moves->offset);
     return index < array.num ? static_cast<Object* const*>(array.data)[index] : nullptr;
 }
-#endif
 
 // --- queries ---------------------------------------------------------------
 LineTraceQuery pawn_collision_query(World& w, Object* pawn, const CollisionActorFilter& filter) {
@@ -307,6 +305,7 @@ bool drop_to_floor(World& w, Object* pawn, CollisionWorld& cw, const PawnShape& 
 // steeper than WalkableFloorZ or higher than a step.
 bool find_floor(World& w, CollisionWorld& cw, Object* pawn, const PawnShape& s,
                 const Vec3& loc, SweepHit* out) {
+    perf::RootZone<perf::RootCollision> root;
     perf::Zone zone(perf::kMoveFloor);
     const float max_step = max_step_height(w, pawn);
     const float walkable = walkable_floor_z(w, pawn);
@@ -367,6 +366,7 @@ bool enters(const Vec3& r, const Vec3& n) { return vdot(r, n) < -kPlaneTolerance
 SlideResult slide_move(World& w, CollisionWorld* cw, Object* pawn, const PawnShape& s,
                        Vec3* loc, Vec3* vel, Vec3 delta, bool walking,
                        const SweepHit* first = nullptr) {
+    perf::RootZone<perf::RootCollision> root;
     perf::Zone zone(perf::kMoveSlide);
     SlideResult out;
     const float walkable_z = walkable_floor_z(w, pawn);
@@ -870,11 +870,7 @@ float phys_falling(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
         loc.z = floor.location.z;
         w.set_vec(pawn, "Location", loc);
         const bool alice_landing = pawn->is_a(w.linker().find_class("AliceGame.AlicePawn"));
-#ifdef AMR_HOST_NAVIGATION
         const bool kynapse_landing = pawn->is_a(w.linker().find_class("AliceGame.AliceGameKynapsePawn"));
-#else
-        const bool kynapse_landing = false;
-#endif
         if (!alice_landing && !kynapse_landing) {
             info->on_floor = true;
             info->floor_normal = floor.normal;
@@ -911,7 +907,6 @@ float phys_falling(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
     return vlen(vsub(loc, start));
 }
 
-#ifdef AMR_HOST_NAVIGATION
 bool dead_pawn(World& w, Object* pawn) {
     const auto* health = w.prop_of(pawn, "Health");
     int32_t value = 0;
@@ -1158,7 +1153,6 @@ bool predict_jump_landing(World& world, Object* pawn, Object* move, float dt) {
     return found && hit.normal.z > 0.7f && hit.time != 0.f && hit.time * lead < lead &&
            should_alice_collide(world, world.get_object(move, "PCOwner"), hit.actor, hit.component);
 }
-#endif
 
 }  // namespace
 
@@ -1340,7 +1334,6 @@ void tick_desired_rotation(World& w, Object* pawn, float dt) {
 }
 
 void tick_alice_special_move(World& world, Object* pawn, float dt) {
-#ifdef AMR_HOST_NAVIGATION
     constexpr uint8_t jump_pad_move = 50;
     constexpr uint8_t rising = 2;
     constexpr uint8_t descending = 3;
@@ -1378,22 +1371,12 @@ void tick_alice_special_move(World& world, Object* pawn, float dt) {
                     input_key_is_down(input, names().make("XboxTypeS_A")));
     }
     world.event(active, "PlayFall");
-#else
-    (void)world;
-    (void)pawn;
-    (void)dt;
-#endif
 }
 
 float tick_pawn(World& w, Object* pawn, float dt, int iterations) {
     if (!pawn || !pawn->props || dt <= 0.f) return 0.f;
     const uint8_t physics = w.get_byte(pawn, "Physics");
-#ifdef AMR_HOST_NAVIGATION
     const bool floating = physics == PHYS_Float;
-#else
-    const bool floating = false;
-    (void)iterations;
-#endif
     if (physics != PHYS_Walking && physics != PHYS_Falling && !floating) return 0.f;
     const PawnShape shape = pawn_shape(w, pawn);
     ++g_move_tick;
@@ -1404,10 +1387,8 @@ float tick_pawn(World& w, Object* pawn, float dt, int iterations) {
     float moved = 0.f;
     {
         perf::Zone z(perf::kPhysWalk);
-#ifdef AMR_HOST_NAVIGATION
         if (floating) moved = phys_float(w, pawn, dt, shape, &info, iterations);
         else
-#endif
         if (physics == PHYS_Falling) moved = phys_falling(w, pawn, dt, shape, &info);
         else moved = phys_walking(w, pawn, dt, shape, &info);
     }
@@ -1479,14 +1460,22 @@ std::string movement_pose_suffix(const Object* pawn) {
 }
 
 
-void remove_level_collision(const std::string& level, const std::unordered_set<Object*>& removed) {
+void remove_level_collision(const std::string& level) {
     if (g_level_forest) g_level_forest->drop(level);
-    if (g_level_world) g_level_world->geometry.remove_objects(removed);
     g_level_names.erase(std::remove(g_level_names.begin(), g_level_names.end(), level), g_level_names.end());
+}
+
+void reset_pawn_movement() { g_pawn_info.clear(); }
+
+void forget_movement_objects(const std::unordered_set<Object*>& removed) {
+    if (g_level_forest) g_level_forest->forget_objects(removed);
+    if (g_level_world) g_level_world->geometry.remove_objects(removed);
     for (auto it = g_pawn_info.begin(); it != g_pawn_info.end(); ) {
         if (removed.count(const_cast<Object*>(it->first))) it = g_pawn_info.erase(it);
         else {
-            if (removed.count(it->second.last_wall_actor)) it->second.last_wall_actor = nullptr;
+            PawnMovementInfo& info = it->second;
+            if (removed.count(info.last_wall_actor)) info.last_wall_actor = nullptr;
+            if (removed.count(info.last_wall_component)) info.last_wall_component = nullptr;
             ++it;
         }
     }
@@ -1494,7 +1483,7 @@ void remove_level_collision(const std::string& level, const std::unordered_set<O
 
 bool replace_level_static_mesh(Linker& lk, Object* component) {
     if (g_level_forest) return g_level_forest->replace_static_mesh(lk, component);
-    return g_level_world && g_level_world->geometry.replace_static_mesh(lk, component);
+    return !g_level_world || g_level_world->geometry.replace_static_mesh(lk, component);
 }
 
 bool anim_notify_slide_to_target(World& w, Object* pawn, Object* notify, Vec3 sampled, float duration) {

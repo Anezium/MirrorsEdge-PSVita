@@ -10,9 +10,7 @@
 #include "movement.h"
 #include "ue_math.h"
 #include "world.h"
-#ifdef AMR_HOST_NAVIGATION
 #include "weapon_contact.h"
-#endif
 
 namespace amr {
 namespace {
@@ -288,7 +286,6 @@ void relocate_pepper_projectile(Vm& vm, Object* trace, Object* weapon, Object* p
         relocate(world, projectile, location);
 }
 
-#ifdef AMR_HOST_NAVIGATION
 namespace {
 
 constexpr uint8_t kPhysProjectile = 6;
@@ -562,6 +559,5 @@ void tick_pepper_projectile(World& world, Object* projectile, float dt) {
     }
     world.set_vec(projectile, "LastLocation", world.get_vec(projectile, "Location"));
 }
-#endif
 
 }  // namespace amr

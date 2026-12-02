@@ -63,6 +63,7 @@ struct Preset {
     std::vector<uint8_t> bytes;
     const uint8_t* identity = nullptr;
     Object* owner = nullptr;
+    const Struct* type = nullptr;  // set when bytes hold a copied record
 };
 struct Presets { Preset ability, previous_ability, preset; };
 std::map<World*, std::map<Object*, Presets>> world_presets;
@@ -104,6 +105,7 @@ void preset_operation(Vm& vm, Frame& f, Object* self, uint8_t* out, Preset Prese
         }
         state.identity = state.owner ? value : nullptr;
         if (slot == &Presets::preset && !state.identity) state.bytes.assign(value, value + size);
+        state.type = state.bytes.empty() ? nullptr : record_type;
         return;
     }
     auto it = presets.find(self);
@@ -170,7 +172,6 @@ void clear_preset(Vm& vm, Frame& f, Object* self, uint8_t* out) {
         array_free(*reinterpret_cast<ScriptArray*>(self->props + active->offset));
 }
 
-#ifdef AMR_HOST_NAVIGATION
 struct CameraMatrix { float m[4][4]; };
 
 template<class T>
@@ -337,7 +338,6 @@ void crosshair_line_check(Vm& vm, Frame& f, Object* self, uint8_t*) {
     world.set_vec(self, "AimingReticuleLocation", selected.location);
     world.set_vec(self, "CrossHairLocation", end);
 }
-#endif
 
 void adjust_fov(Vm& vm, Frame& f, Object*, uint8_t* out) {
     const float fov = vm.get_float(f); vm.get_object(f); vm.finish(f);
@@ -394,8 +394,12 @@ void clear_camera_preset_references(World& world, const std::unordered_set<Objec
             it = presets.erase(it);
             continue;
         }
-        for (auto* preset : {&it->second.ability, &it->second.previous_ability, &it->second.preset})
+        for (auto* preset : {&it->second.ability, &it->second.previous_ability, &it->second.preset}) {
             if (removed.count(preset->owner)) *preset = {};
+            // A copied record can name objects of the unloading level.
+            else if (preset->type && !preset->bytes.empty())
+                struct_clear_references(preset->type, preset->bytes.data(), removed);
+        }
         ++it;
     }
 }
@@ -416,14 +420,12 @@ void register_ability_camera_natives(Vm& vm) {
     vm.register_native("AliceGame.AlicePawn.SetCurCameraPreset", set_preset);
     vm.register_native("AliceGame.AlicePawn.GetCurCameraPreset", get_preset);
     vm.register_native("AliceGame.AlicePawn.SetCurCameraPresetNull", clear_preset);
-#ifdef AMR_HOST_NAVIGATION
     vm.register_native("AliceGame.AlicePlayerCamera.CalcViewMatrix", calc_view_matrix);
     vm.register_native("AliceGame.AlicePlayerCamera.GetPerspectiveMatrix", get_perspective_matrix);
     vm.register_native("AliceGame.AlicePlayerCamera.ProjectWithMatrix", project_with_matrix);
     vm.register_native("AliceGame.AlicePlayerCamera.GetCameraTrackElapsedTime", camera_track_elapsed);
     vm.register_native("AliceGame.AlicePlayerCamera.GetPositionOnCameraTrack", camera_track_position);
     vm.register_native("AliceGame.AlicePlayerController.DoCrossHairLineCheck", crosshair_line_check);
-#endif
 }
 void register_live_camera_natives(Vm& vm) {
     vm.register_native("Engine.Camera.CheckViewTarget", check_view_target);

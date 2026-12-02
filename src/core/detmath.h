@@ -37,6 +37,7 @@ inline float asin(float x) { return std::asin(x); }
 inline float acos(float x) { return std::acos(x); }
 inline float atan(float x) { return std::atan(x); }
 inline float atan2(float y, float x) { return std::atan2(y, x); }
+inline double atan2(double y, double x) { return std::atan2(y, x); }
 inline float exp(float x) { return std::exp(x); }
 inline float log(float x) { return std::log(x); }
 inline float pow(float x, float y) { return std::pow(x, y); }
@@ -53,6 +54,7 @@ float asin(float x);
 float acos(float x);
 float atan(float x);
 float atan2(float y, float x);
+double atan2(double y, double x);
 float exp(float x);
 float log(float x);
 float pow(float x, float y);

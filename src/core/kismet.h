@@ -49,7 +49,7 @@ public:
     // package scan will find them.
     size_t add_level_package(const std::string& package, const std::vector<Object*>& objects);
 
-#ifdef AMR_HOST_NAVIGATION
+    void set_tutorial_standin(bool enabled) { tutorial_standin_ = enabled; }
     // GFx key-up on the W1 weapon announcement or VorpalBlade chalkboard
     // stand-in (SPEC-Chapter1-GFx), with GFx Key.getCode values. Returns
     // whether the key reached a listener.
@@ -58,7 +58,6 @@ public:
     Object* gfx_modal_movie() const { return modal_.movie; }
     int gfx_modal_page() const { return modal_.page; }
     bool gfx_modal_listening() const;
-#endif
     void set_trace(bool on) { trace_on_ = on; }
     bool trace_enabled() const { return trace_on_; }
     void print_summary() const;
@@ -87,6 +86,7 @@ public:
     // Originator is the actor. Returns the number of events fired.
     int notify_destroyed(Object* actor);
     bool activate_input(Object* op, int input_index);
+    bool ui_command(Object* movie, const std::string& command, const std::string& argument);
     // Restore a serialized DelayedActivatedOps entry without replaying its
     // activator or applying the authored input delay a second time. The level
     // may still be in the streaming load queue.
@@ -127,6 +127,10 @@ public:
     // the touch path, for the route report host and Vita both print.
     int touch_activations() const { return touch_activations_; }
     std::vector<std::string> touch_trace() const;
+    // The first kTraceLineLimit lines are kept. The W1 fight tape logs over
+    // 4,000 before FinishSequence_14 at f3902 with per-frame logging on.
+    static constexpr size_t kTraceLineLimit = 16000;
+    const auto& trace_lines() const { return trace_lines_; }
     // Events and ops that fired, by class path, for the route report.
     const std::map<std::string, int>& event_class_counts() const { return event_class_counts_; }
     const std::map<std::string, int>& op_class_counts() const { return op_class_counts_; }
@@ -267,6 +271,8 @@ private:
     // a path string (an exact class test, not an ancestry test).
     Class* delay_class_ = nullptr;
     Class* checkpoint_class_ = nullptr;
+    Class* gfx_open_class_ = nullptr;
+    Class* gfx_event_class_ = nullptr;
 
     OpNames n_;
     std::unique_ptr<Matinee> matinee_;
@@ -279,11 +285,12 @@ private:
     std::map<Object*, bool> initialized_seq_;
     std::map<std::string, std::vector<Object*>> remote_events_;
     std::map<Object*, std::vector<Object*>> touch_events_;
+    std::unordered_map<Object*, std::vector<Object*>> ui_events_;
     std::map<std::string, int> log_once_;
     std::map<std::string, std::map<std::string, int>> stops_;
 
     bool initialized_ = false;
-#ifdef AMR_HOST_NAVIGATION
+    bool tutorial_standin_ = false;
     // The host stand-in for the open modal. The listener is installed at
     // listen_at (world seconds, infinity until the entrance tween starts).
     struct GfxModal {
@@ -295,7 +302,6 @@ private:
     std::vector<std::pair<Object*, double>> gfx_closing_;  // movie, close(1) time
     bool close_gfx_modal();
     void tick_gfx();
-#endif
     bool trace_on_ = false;
     bool level_started_ = false;
     int frame_ = 0;

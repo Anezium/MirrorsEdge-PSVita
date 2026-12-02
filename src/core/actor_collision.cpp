@@ -1596,6 +1596,7 @@ void volume_pass(World& w, Object* pawn, const std::set<Object*>& inside,
 }  // namespace
 
 void tick_actor_collision(World& w, Object* pawn) {
+    perf::RootZone<perf::RootCollision> root;
     perf::Zone zone(perf::kActorTouch);
     if (!pawn || !pawn->props || !w.is_live(pawn)) return;
 
@@ -2025,6 +2026,7 @@ std::vector<CollisionHit> actor_trace_hits(World& w, Object* self, const Vec3& s
 bool actor_trace(World& w, Object* self, const Vec3& start, const Vec3& end,
                  const Vec3& extent, bool only_blocking, CollisionHit* hit,
                  const ActorLineTrace* script) {
+    perf::RootZone<perf::RootCollision> root;
     perf::Zone zone(perf::kActorTrace);
     // One pass for the earliest hit: the sorted vector this replaced allocated
     // per call and did not change which hit a trace reports.
@@ -2081,9 +2083,31 @@ void actor_collision_remove(World& world, const std::unordered_set<Object*>& rem
             g_volumes[pawn].erase(vol);
         }
     }
-    for (Object* o : removed) {
-        g_volumes.erase(o);
-        if (g_volume_shapes.erase(o)) ++g_volume_shape_generation;
+    actor_collision_forget_objects(removed);
+}
+
+void actor_collision_forget_objects(const std::unordered_set<Object*>& removed) {
+    // The final unload set: objects Destroyed created are in it too. Walk the
+    // small per-pawn sets, not the removal set (tens of thousands of objects).
+    auto prune_pairs = [&](auto& pairs) {
+        for (auto it = pairs.begin(); it != pairs.end(); ) {
+            if (removed.count(it->first)) {
+                it = pairs.erase(it);
+                continue;
+            }
+            auto& others = it->second;
+            for (auto other = others.begin(); other != others.end(); )
+                other = removed.count(*other) ? others.erase(other) : std::next(other);
+            ++it;
+        }
+    };
+    prune_pairs(g_touching);
+    prune_pairs(g_volumes);
+    for (auto it = g_volume_shapes.begin(); it != g_volume_shapes.end(); ) {
+        if (removed.count(it->first) || removed.count(it->second.component)) {
+            it = g_volume_shapes.erase(it);
+            ++g_volume_shape_generation;
+        } else ++it;
     }
     // The removed objects are about to be freed and their addresses can be
     // reused before the next query; drop every broad-phase entry.

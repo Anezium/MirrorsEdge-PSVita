@@ -7,7 +7,8 @@
 //   amr_world <dir> [--ticks N] [--dt S] [--level Pkg]... [--errors N]
 //             [--input "axis:first-last[:value],..."] [--every N]
 //             [--route NAME] [--start checkpoint|playerstart|w1_combat_checkpoint|w1_blade_approach] [--coalesced FILE]
-//             [--kismet-trace] [--release-packages] [--particle-cook DIR] [--memory] [--profile]
+//             [--kismet-trace] [--release-packages] [--particle-cook DIR] [--particle-life 0|1]
+//             [--particle-trace FILE] [--memory] [--profile]
 //             [--collision-cache FILE] [--collision-cache-verify] [--cook-collision FILE]
 //             [--audio-thread 0|1] [--audio-activation-audit FILE] [--actor-paths SUBSTR]
 //             [--anim-trace DIR] [--anim-every N] [--anim-poses F,F,...]
@@ -53,6 +54,7 @@
 #include "core/package.h"
 #include "core/perf.h"
 #include "world_state_hash.h"
+#include "vita/skin_workers.h"
 #include "core/props.h"
 #include "core/scenario.h"
 #include "core/script_profile.h"
@@ -222,6 +224,7 @@ int main(int argc, char** argv) {
     bool kismet_trace = false;
     bool memory = false;
     bool profile = false;
+    unsigned particle_workers = 1;
     std::string state_hash_file, tick_csv_file, script_profile_file, natives_csv_file;
     std::string input_text;
     std::string pad_script;
@@ -235,6 +238,7 @@ int main(int argc, char** argv) {
     std::string audio_wav;
     std::string audio_test;
     bool audio_trace = false;
+    bool audio_timing = true;
     bool audio_thread = false;
     bool audio_levels = false;
     bool audio_listener_override = false;
@@ -285,12 +289,30 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--route") && i + 1 < argc) opt.route = argv[++i];
         else if (!std::strcmp(argv[i], "--start") && i + 1 < argc) opt.start = argv[++i];
         else if (!std::strcmp(argv[i], "--coalesced") && i + 1 < argc) opt.coalesced = argv[++i];
+        else if (!std::strcmp(argv[i], "--tutorial-standin")) opt.tutorial_standin = true;
         else if (!std::strcmp(argv[i], "--kismet-trace")) kismet_trace = true;
         else if (!std::strcmp(argv[i], "--kismet-trace-from") && i + 1 < argc) {
             kismet_trace = true;
             opt.kismet_trace_from = std::max(0, std::atoi(argv[++i]));
         }
         else if (!std::strcmp(argv[i], "--release-packages")) opt.release_packages = true;
+        else if (!std::strcmp(argv[i], "--particle-life") && i + 1 < argc) {
+            const std::string v = argv[++i];
+            if (v != "0" && v != "1") { std::fprintf(stderr, "--particle-life expects 0 or 1\n"); return 2; }
+            opt.particle_life = v == "1";
+        }
+        else if (!std::strcmp(argv[i], "--particle-vis") && i + 1 < argc) {
+            const std::string v = argv[++i];
+            if (v != "0" && v != "1" && v != "2") return 2;
+            opt.particle_vis = std::stoi(v);
+        }
+        else if (!std::strcmp(argv[i], "--particle-blade-probe")) opt.particle_blade_probe = true;
+        else if (!std::strcmp(argv[i], "--particle-vis-workers") && i + 1 < argc) {
+            const std::string v = argv[++i];
+            if (v != "0" && v != "1" && v != "2") return 2;
+            particle_workers = unsigned(std::stoi(v));
+        }
+        else if (!std::strcmp(argv[i], "--particle-trace") && i + 1 < argc) opt.particle_trace = argv[++i];
         else if (!std::strcmp(argv[i], "--particle-cook") && i + 1 < argc) {
             opt.particle_cook = true;
             opt.particle_cook_dir = argv[++i];
@@ -372,6 +394,10 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--anim-slide") && i + 1 < argc) anim_slide = argv[++i];
         else if (!std::strcmp(argv[i], "--anim-inplace")) anim_inplace = true;
         else if (!std::strcmp(argv[i], "--anim-legacy-rate")) anim_legacy_rate = true;
+        else if (!std::strcmp(argv[i], "--root-profile")) opt.root_profile = true;
+        else if (!std::strcmp(argv[i], "--pawn-bit-hash")) opt.pawn_bit_hash = true;
+        else if (!std::strcmp(argv[i], "--no-startup-profile")) opt.startup_profile = false;
+        else if (!std::strcmp(argv[i], "--no-audio-timing")) audio_timing = false;
         else if (!std::strcmp(argv[i], "--audio-trace")) audio_trace = true;
         else if (!std::strcmp(argv[i], "--audio-thread")) {
             if (++i == argc || (std::strcmp(argv[i], "0") && std::strcmp(argv[i], "1"))) {
@@ -605,13 +631,25 @@ int main(int argc, char** argv) {
     }
 
     std::unique_ptr<std::FILE, decltype(&std::fclose)> state_file(nullptr, &std::fclose);
+    const bool ui_state_audit = std::getenv("AMR_UI_STATE_AUDIT") != nullptr;
     if (!state_hash_file.empty()) {
         state_file.reset(std::fopen(state_hash_file.c_str(), "w"));
         if (!state_file) { std::perror("state hash"); return 2; }
         const auto previous = opt.frames.end;
         opt.frames.end = [&, previous](const ScenarioFrame& f, double ms) {
-            if (f.world) std::fprintf(state_file.get(), "%d %016llx\n", f.frame + 1,
-                static_cast<unsigned long long>(WorldStateHash{}.world(*f.world)));
+            if (f.world) {
+                uint64_t before_ui = 0;
+                const uint64_t state = WorldStateHash{}.world(*f.world, ui_state_audit ? &before_ui : nullptr);
+                std::fprintf(state_file.get(), "%d %016llx\n", f.frame + 1,
+                             static_cast<unsigned long long>(state));
+                if (ui_state_audit) {
+                    const auto& ui = f.world->ui().runtime();
+                    std::printf("ui-state %d %016llx %llu %016llx\n", f.frame + 1,
+                                static_cast<unsigned long long>(before_ui),
+                                static_cast<unsigned long long>(ui.event_count()),
+                                static_cast<unsigned long long>(ui.event_digest()));
+                }
+            }
             return !previous || previous(f, ms);
         };
     }
@@ -677,6 +715,7 @@ int main(int argc, char** argv) {
     AudioRuntimeOptions audio_options;
     audio_options.asset_dir = no_audio ? std::string() : opt.package_dir + "/../vita-audio";
     audio_options.trace = audio_trace;
+    audio_options.timing = audio_timing;
     audio_options.threaded = audio_thread;
     audio_options.level_trace = audio_levels;
     audio_options.listener_override = audio_listener_override;
@@ -686,6 +725,39 @@ int main(int argc, char** argv) {
     audio_options.test_request = audio_request;
     audio_options.capture = !audio_wav.empty();
     audio_set_options(audio_options);
+    particles::VisualSimulator particle_sim;
+    std::unique_ptr<amr::vita::SkinWorkers> particle_lanes;
+    particles::VisualSimulator::Dispatch dispatch;
+    std::vector<particles::VisualCommand> particle_commands;
+    particles::VisualFrame particle_frame;
+    uint64_t commands_seen = 0, quads_built = 0;
+    size_t peak_live = 0, peak_swings = 0;
+    if (opt.particle_vis) {
+        if (particle_workers == 2) {
+            particle_lanes = std::make_unique<amr::vita::SkinWorkers>(2);
+            dispatch = [&](const auto& a, const auto& b) { particle_lanes->run_auxiliary(a,b); };
+        }
+        opt.frames.end = [&, end = opt.frames.end](const ScenarioFrame& frame, double ms) {
+            if (auto* life = frame.world->particle_life()) {
+                life->take_visual_commands(particle_commands);
+                commands_seen += particle_commands.size();
+                particle_sim.advance(particle_commands,dispatch);
+                const auto stats = particle_sim.stats();
+                peak_live = std::max(peak_live,stats.live);
+                peak_swings = std::max(peak_swings,stats.swing_samples);
+                if (opt.particle_vis == 1) {
+                    particles::VisualView view;
+                    if (frame.game && frame.game->pawn) {
+                        view.camera.origin = frame.world->get_vec(frame.game->pawn,"Location");
+                        view.camera.origin.x -= 200;
+                    }
+                    particle_sim.build(view,particle_frame);
+                    quads_built += particle_frame.vertices.size()/4;
+                }
+            }
+            return !end || end(frame,ms);
+        };
+    }
     bool wav_written = false;
     if (audio_trace || !audio_wav.empty()) opt.audio_finished = [&](AudioRuntime& audio) {
         if (audio_trace) {
@@ -737,6 +809,10 @@ int main(int argc, char** argv) {
     script_profile::Session script_session(script_file.get());
     ScenarioStats stats;
     int rc = run_scenario(platform, opt, &stats);
+    if (opt.particle_vis) std::printf("particle visual: workers %u commands %llu peak_live %u quads %llu\n",
+        particle_workers, static_cast<unsigned long long>(commands_seen), unsigned(peak_live),
+        static_cast<unsigned long long>(quads_built));
+    if (opt.particle_vis) std::printf("particle blade peak_samples=%zu\n",peak_swings);
     audio_shutdown_output();
     if (!script_session.finish()) {
         std::perror(script_profile_file.c_str());

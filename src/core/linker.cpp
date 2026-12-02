@@ -145,7 +145,10 @@ uint64_t g_linker_generation = 0;
 }
 uint64_t linker_generation() { return g_linker_generation; }
 
-Linker::~Linker() { ++g_linker_generation; }
+Linker::~Linker() {
+    perf::native_slot.clear();
+    ++g_linker_generation;
+}
 
 Class* Linker::own_class_shim(std::unique_ptr<Class> shim) {
     Class* cls = shim.get();
@@ -315,7 +318,7 @@ bool Linker::open_particle_image(const Package& package, PackageLinks& links, st
     for (size_t i = 0; i < exports.size(); ++i) {
         if (exports[i].object_flags & RF_ClassDefaultObject ||
             package.class_name_of_export(i) != "ParticleSystem") continue;
-        auto image = std::make_unique<apt::Image>();
+        auto image = std::make_shared<apt::Image>();
         if (!image->open(particle_directory_ + "/" + package.name() + ".apt", package, error))
             return false;
         links.omitted_ids.reserve(image->count(apt::Omitted));
@@ -336,6 +339,12 @@ const apt::Image* Linker::particle_image(const Package* package) const {
     for (size_t i = 0; i < packages_.size(); ++i)
         if (packages_[i].get() == package) return links_[i].particles.get();
     return nullptr;
+}
+
+std::shared_ptr<const apt::Image> Linker::share_particle_image(const Package* package) const {
+    for (size_t i = 0; i < packages_.size(); ++i)
+        if (packages_[i].get() == package) return links_[i].particles;
+    return {};
 }
 
 bool Linker::omit_particle_export(PackageLinks& links, size_t index) {
@@ -1092,11 +1101,11 @@ MemoryReport Linker::memory_report() const {
         const Package::Memory m = p->memory();
         r.package_images += m.image;
         r.package_tables += m.tables;
-        r.package_bodies += m.bodies + m.blob + m.prepared;
+        r.package_bodies += m.bodies + m.blob + m.prepared + m.retained_native;
         r.package_scratch += m.scratch;
         MemoryReport::Row& pr = row(p->name());
         pr.tables += m.tables;
-        pr.bodies += m.bodies + m.body_slots + m.blob;
+        pr.bodies += m.bodies + m.body_slots + m.blob + m.retained_native;
         pr.scratch += m.scratch;
     }
     const std::string runtime_name = "<runtime>";

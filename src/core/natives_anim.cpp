@@ -162,7 +162,6 @@ void n_GetCustomAnimNodeSeq(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     AnimTreeRuntime* rt = runtime(vm, self);
     if (r) put_object(r, rt ? rt->custom_sequence(self) : nullptr);
 }
-#ifdef AMR_HOST_NAVIGATION
 struct AnimConfigArg {
     const Struct* type;
     std::vector<uint8_t> scratch;
@@ -228,7 +227,6 @@ void n_StopWeaponSlotAnim(Vm& vm, Frame& f, Object* self, uint8_t*) {
             vm.fail(&f, "unsupported weapon animation stop receiver");
     }
 }
-#endif
 void n_GetPlayedAnimation(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.finish(f);
     AnimTreeRuntime* rt = runtime(vm, self);
@@ -635,14 +633,12 @@ void register_anim_natives(Vm& vm, World& world) {
         {"Engine.AnimNodeSlot.StopCustomAnim", n_StopCustomAnim},
         {"Engine.AnimNodeSlot.SetCustomAnim", n_SetCustomAnim},
         {"Engine.AnimNodeSlot.GetCustomAnimNodeSeq", n_GetCustomAnimNodeSeq},
-#ifdef AMR_HOST_NAVIGATION
         {"AliceGame.AliceGameAnimNode_BlendBase.GetCustomAnimNodeSequence", n_GetConfiguredSequence},
         {"AliceGame.AliceGamePawn.StopConfigAnim", n_StopConfigAnim},
         {"AliceGame.AliceGamePawn.StopAllConfigAnim", n_StopAllConfigAnim},
         {"AliceGame.AliceGameWeaponBase.PlayWeaponSlotAnim", n_PlayWeaponSlotAnim},
         {"AliceGame.AliceGameWeaponBase.StopWeaponSlotAnim", n_StopWeaponSlotAnim},
         {"AliceGame.AliceGamePawn.PlayConfigAnim", n_PlayConfigAnim},
-#endif
         {"Engine.AnimNodeSlot.GetPlayedAnimation", n_GetPlayedAnimation},
         {"Engine.AnimNodeSlot.SetActorAnimEndNotification", n_SetActorAnimEndNotification},
         {"Engine.AnimNodeSlot.AddToSynchGroup", n_AddToSynchGroup},

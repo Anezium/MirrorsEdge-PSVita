@@ -3,6 +3,7 @@
 // the AS2 entry points the UnrealScript side names are recorded so a native
 // widget runtime can implement them one by one.
 #include "natives_gfx.h"
+#include "audio_runtime.h"
 
 #include <cstdio>
 #include <cstring>
@@ -12,6 +13,8 @@
 #include "props.h"
 #include "vm.h"
 #include "world.h"
+#include "kismet.h"
+#include "player.h"
 
 namespace amr {
 namespace {
@@ -154,9 +157,10 @@ void count_native(const char* name) { g_stats.native_calls[name]++; }
 
 void n_Start(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     bool paused = vm.get_bool(f);
-    if (!vm.last_parm_given()) paused = false;
+    if (!f.parm_buffer && !vm.last_parm_given()) paused = false;
     vm.finish(f);
     GfxMovieState& s = state_of(self);
+    if (vm.world) vm.world->ui().open(self, paused);
     s.open = true;
     s.paused = paused;
     set_bool_prop(self, "bIsOpen", true);
@@ -168,9 +172,10 @@ void n_Start(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 
 void n_Close(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     bool unload = vm.get_bool(f);
-    if (!vm.last_parm_given()) unload = false;
+    if (!f.parm_buffer && !vm.last_parm_given()) unload = false;
     vm.finish(f);
     GfxMovieState& s = state_of(self);
+    if (vm.world) vm.world->ui().close(self);
     s.open = false;
     set_bool_prop(self, "bIsOpen", false);
     g_stats.closes[s.movie]++;
@@ -240,11 +245,12 @@ void n_SetMatrix(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 void n_SetFocus(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     bool capture = vm.get_bool(f);
     bool focus = vm.get_bool(f);
-    if (!vm.last_parm_given()) focus = true;
+    if (!f.parm_buffer && !vm.last_parm_given()) focus = true;
     vm.finish(f);
     GfxMovieState& s = state_of(self);
     s.capture_input = capture;
     s.focused = focus;
+    if (vm.world) vm.world->ui().focus(self, focus, capture);
     count_native("SetFocus");
     count_caller(f, self);
     (void)r;
@@ -284,11 +290,28 @@ void n_Advance(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 
 void n_Pause(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     bool pause = vm.get_bool(f);
-    if (!vm.last_parm_given()) pause = true;
+    if (!f.parm_buffer && !vm.last_parm_given()) pause = true;
     vm.finish(f);
     state_of(self).paused = pause;
+    if (vm.world) vm.world->ui().pause(self, pause);
     count_caller(f, self);
     (void)r;
+}
+
+// ActionScriptVoid passes its UnrealScript caller's typed parameter list
+// implicitly. A direct native call has no such caller arguments.
+UiValue script_arg(const Frame& f, unsigned index) {
+    if (!f.node || f.node->kind != ObjKind::Function || !f.locals || f.parm_buffer) return {};
+    for (Property* p : static_cast<Function*>(f.node)->own_props) {
+        if (!(p->prop_flags & CPF_Parm) || (p->prop_flags & CPF_ReturnParm)) continue;
+        if (index--) continue;
+        const uint8_t* data = f.locals + p->offset;
+        if (p->pk == PropKind::Bool) return bool_get(p, data);
+        if (p->pk == PropKind::Int) { int32_t n; std::memcpy(&n, data, sizeof n); return n; }
+        if (p->pk == PropKind::Str) return str_get(*reinterpret_cast<const ScriptArray*>(data));
+        return {};
+    }
+    return {};
 }
 
 void n_ActionScriptVoid(Vm& vm, Frame& f, Object* self, uint8_t* r) {
@@ -296,6 +319,16 @@ void n_ActionScriptVoid(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.finish(f);
     const std::string movie = movie_of(self);
     g_stats.action_script[movie + "|" + path]++;
+    if (vm.world) {
+        UiValue arg, second;
+        if (path == "_root.UpdateAliceHealth" || path == "_root.UpdateTeeth" ||
+            path == "_root.changeWeapon" || path == "_root.ChangeAliceEnvironment" ||
+            path == "_root.Hide") {
+            arg = script_arg(f, 0);
+            second = script_arg(f, 1);
+        }
+        vm.world->ui().invoke(self, path, arg, second);
+    }
     count_native("ActionScriptVoid");
     count_caller(f, self);
     (void)r;
@@ -357,6 +390,7 @@ void n_Invoke(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.finish(f);
     const std::string movie = movie_of(self);
     g_stats.invokes[movie + "|" + method + "|" + std::to_string(count)]++;
+    if (vm.world) vm.world->ui().invoke(self, method, ui_argument(p, args));
     count_native("Invoke");
     count_caller(f, self);
     size_t n = ret_size(f);
@@ -527,17 +561,42 @@ void n_ValueGetString(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 void n_GetFocusMovie(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.finish(f);
     count_caller(f, self);
-    if (r) put_object(r, nullptr);
+    if (r) put_object(r, vm.world ? vm.world->ui().focused() : nullptr);
 }
 
 void n_FSCommand(Vm& vm, Frame& f, Object* self, uint8_t* r) {
-    vm.get_object(f);
+    Object* movie = vm.get_object(f);
     std::string cmd = vm.get_str(f);
     std::string arg = vm.get_str(f);
     vm.finish(f);
     g_stats.fscommands[cmd + "|" + arg]++;
     count_caller(f, self);
+    bool alice = self && self->cls && self->cls->path() == "AliceGame.AliceGFxFSCmdHandler";
+    const bool handled = alice || (vm.world && vm.world->kismet() &&
+                                  vm.world->kismet()->ui_command(movie, cmd, arg));
+    if (r) put_bool(r, handled);
+}
+
+void n_PS3UseCircleToAccept(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.finish(f);
     if (r) put_bool(r, false);
+}
+
+void n_GetCalloutPlatform(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.finish(f);
+    if (r) put_int(r, 2);
+}
+
+void n_PlayMenuSound(Vm& vm, Frame& f, Object*, uint8_t*) {
+    Object* cue = vm.get_object(f);
+    vm.finish(f);
+    if (!cue || !vm.world) return;
+    LocalPlayer* player = vm.world->local_player();
+    if (!player) return;
+    Object* controller = player->controller();
+    auto* alice = vm.world->linker().find_class("AliceGame.AlicePlayerController");
+    if (!controller || !class_is_a(controller->cls, alice)) return;
+    if (auto* audio = audio_instance()) audio->play_ui_sound(cue);
 }
 
 struct Entry {
@@ -551,6 +610,16 @@ std::string gfx_movie_name(Object* movie_object) { return movie_of(movie_object)
 
 GfxStats& gfx_stats() { return g_stats; }
 std::map<std::string, GfxMovieState>& gfx_movies() { return g_movies; }
+
+void gfx_forget_objects(const std::unordered_set<Object*>& removed) {
+    for (auto& movie : g_movies)
+        for (auto& entry : movie.second.objects)
+            if (removed.count(entry.second)) entry.second = nullptr;
+}
+
+void gfx_clear_objects() {
+    for (auto& movie : g_movies) movie.second.objects.clear();
+}
 
 void gfx_reset() {
     g_stats = GfxStats{};
@@ -696,6 +765,10 @@ int register_gfx_natives(Vm& vm) {
         {"GFxUI.GFxDataStoreSubscriber.PublishValues", n_NoParms},
         // FSCommand
         {"GFxUI.GFxFSCmdHandler_Kismet.FSCommand", n_FSCommand},
+        {"AliceGame.AliceGFxFSCmdHandler.FSCommand", n_FSCommand},
+        {"AliceGame.AlicePlayerController.PS3UseCircleToAccept", n_PS3UseCircleToAccept},
+        {"AliceGame.AlicePlayerController.GetCalloutPlatform", n_GetCalloutPlatform},
+        {"AliceGame.AliceGFxMovieGameMenu.PlayMenuSound", n_PlayMenuSound},
     };
     int n = 0;
     for (const Entry& e : entries)

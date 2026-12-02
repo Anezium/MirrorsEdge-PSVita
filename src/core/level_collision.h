@@ -31,6 +31,7 @@ public:
     bool add(Linker& lk, const std::string& level, std::string* error);
     bool replace_static_mesh(Linker& lk, Object* component);
     void drop(const std::string& level);
+    void forget_objects(const std::unordered_set<Object*>& removed);
     bool sweep_cylinder(const Vec3&, const Vec3&, float, float, SweepHit*,
                         const Vec3* requested_delta = nullptr,
                         const LineTraceQuery* query = nullptr) override;

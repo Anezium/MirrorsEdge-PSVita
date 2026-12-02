@@ -104,10 +104,8 @@ extern const char* const kW1CombatCheckpointAction;
 // Chapter1_W1_P or the link does not resolve; *why says which.
 bool w1_combat_checkpoint_begin(World& world, Streaming& streaming, CheckpointStart* out,
                                 std::string* why);
-#ifdef AMR_HOST_NAVIGATION
 inline constexpr const char* kW1BladeStartLevel = "Chapter1_W1_VoT_04_S";
 bool w1_blade_approach_begin(World& world, Streaming& streaming, CheckpointStart* out);
-#endif
 // Places the pawn on the node with the node's yaw, zero velocity. The caller
 // runs the common floor snap.
 bool w1_combat_checkpoint_place_pawn(World& world, const CheckpointStart& start, Object* pawn,

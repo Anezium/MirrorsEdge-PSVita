@@ -70,11 +70,9 @@ void struct_destroy(const Struct* s, uint8_t* value);
 void struct_clear_references(const Struct* s, uint8_t* value,
                              const std::unordered_set<Object*>& removed);
 bool struct_identical(const Struct* s, const uint8_t* a, const uint8_t* b);
-#ifdef AMR_HOST_NAVIGATION
 // Remap object and component references recursively through copied properties.
 void struct_remap_objects(const Struct* s, uint8_t* value,
                           const std::function<Object*(Object*)>& remap);
-#endif
 
 // Bool helpers. A Bool property's storage is a uint32 shared with its packed
 // neighbours; read and write through the mask.

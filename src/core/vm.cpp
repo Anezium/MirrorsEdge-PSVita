@@ -700,6 +700,7 @@ void Vm::process_state(Object* self, float dt) {
     if (!frame) return;
     StateFrame& sf = *frame;
     if (!sf.node || sf.code_offset < 0) return;
+    perf::RootZone<perf::RootScript> root;
     if (sf.latent) {
         if (!sf.latent(dt)) return;
         sf.latent = nullptr;
@@ -744,7 +745,8 @@ void Vm::process_state(Object* self, float dt) {
 }
 
 // --- calls ------------------------------------------------------------------
-void Vm::call(Object* self, Function* fn, uint8_t* parms) {
+void Vm::call(Object* self, Function* fn, uint8_t* parms, bool native_buffer) {
+    perf::RootZone<perf::RootScript> root;
     if (!fn) fail(nullptr, "call: null function");
     ++stats_.calls;
     if (perf::on) perf::bump(perf::kVmCalls);
@@ -766,7 +768,7 @@ void Vm::call(Object* self, Function* fn, uint8_t* parms) {
                     nouts.push(p, parms + p->offset);
             f.out_parms = nouts.head();
         }
-        if (!fn->script.empty()) {
+        if (!native_buffer && !fn->script.empty()) {
             // UE3 runs natives from ProcessEvent over their EX_NativeParm body.
             f.code = fn->script.data();
             f.code_size = int32_t(fn->script.size());
@@ -2051,24 +2053,32 @@ void Vm::primitive_cast(Frame& f, Object* ctx, uint8_t kind, uint8_t* result) {
 std::unordered_set<Object*> Vm::unload_candidates(const std::unordered_set<Object*>& exports) const {
     auto removed = exports;
     // Runtime subobjects inherit the lifetime of their outer, transitively.
-#ifdef AMR_HOST_NAVIGATION
     const Class* actor = lk_.find_class("Engine.Actor");
-#endif
     bool changed;
     do {
         changed = false;
         for (const auto& o : created_)
             if (removed.count(o->outer)
-#ifdef AMR_HOST_NAVIGATION
                 || (o->is_a(actor) && removed.count(o->archetype))
-#endif
             ) changed |= removed.insert(o.get()).second;
     } while (changed);
     return removed;
 }
 
+uint32_t Vm::add_unload_listener(UnloadListener listener) {
+    const uint32_t id = next_unload_listener_++;
+    unload_listeners_.emplace_back(id, std::move(listener));
+    return id;
+}
+
+void Vm::remove_unload_listener(uint32_t id) {
+    unload_listeners_.erase(std::remove_if(unload_listeners_.begin(), unload_listeners_.end(),
+        [&](const auto& entry) { return entry.first == id; }), unload_listeners_.end());
+}
+
 std::unordered_set<Object*> Vm::unload_objects(const std::unordered_set<Object*>& exports) {
     auto removed = unload_candidates(exports);
+    for (const auto& entry : unload_listeners_) entry.second(removed);
     for (Object* o : removed) forget_state(o);
     prop_addr = nullptr; prop = nullptr; prop_object = nullptr;
     for (auto& o : created_) {

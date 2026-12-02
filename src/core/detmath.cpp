@@ -315,6 +315,7 @@ float tan(float x) {
 }
 float atan(float x) { return float(atan_d(double(x))); }
 float atan2(float y, float x) { return float(atan2_d(double(y), double(x))); }
+double atan2(double y, double x) { return atan2_d(y, x); }
 float asin(float x) {
     const double xd = double(x);
     if (is_nan(xd) || xd > 1.0 || xd < -1.0) return float(kNaNF);

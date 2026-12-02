@@ -36,9 +36,7 @@ namespace amr {
 
 class World;
 class Package;
-#ifdef AMR_HOST_NAVIGATION
 namespace nav { struct Level; }
-#endif
 
 // Deterministic load timing for the async package streamer. The real game
 // services one sublevel at a time and opens the next package when the previous
@@ -173,11 +171,9 @@ public:
 
     void enable_package_worker(const std::string& directory, const std::string& pack_id);
     void set_loader(Loader loader) { loader_ = std::move(loader); }
-#ifdef AMR_HOST_NAVIGATION
     // Appearance assets share the package linker without being adopted as a level.
     bool load_asset_package(const std::string& name);
     bool queue_asset_package(const std::string& name, std::function<void(bool)> completion);
-#endif
     void set_release_packages(bool on) { release_packages_ = on; }
     // Frees the export bodies of every linked package and closes its file. The
     // collision build is the last reader of the cooked native tails, so the
@@ -204,10 +200,8 @@ public:
     // mode the preloaded packages are included before their adoption frame:
     // their cooked geometry is already in the linker.
     std::vector<std::string> loaded_levels() const;
-#ifdef AMR_HOST_NAVIGATION
     // A movement agent keeps this weak reference so stream-out invalidates it.
     std::weak_ptr<const nav::Level> navigation(const std::string& package) const;
-#endif
     // One frame before the actor ticks: volume coverage from the view location,
     // pending loads, visibility transitions and the streaming-level flags.
     void tick(int frame);
@@ -280,19 +274,16 @@ private:
     // checkpoint start). The collision build reads the package bytes while the
     // level is still not in the world.
     struct Preload {
+        Package* package = nullptr;
         Object* level = nullptr;
         std::vector<Object*> actors;
         std::vector<Object*> objects;
         bool adopted = false;
-#ifdef AMR_HOST_NAVIGATION
         std::shared_ptr<const nav::Level> navigation;
-#endif
     };
 
-#ifdef AMR_HOST_NAVIGATION
     std::shared_ptr<const nav::Level> compile_navigation(const Package& package);
     std::map<std::string, std::shared_ptr<const nav::Level>> navigation_;
-#endif
     void bind();
     bool read_levels(const std::set<std::string>& startup, std::string* err);
     void read_volumes();
@@ -314,9 +305,7 @@ private:
     Vm& vm_;
     World& world_;
     Loader loader_;
-#ifdef AMR_HOST_NAVIGATION
     std::vector<std::pair<std::string, std::function<void(bool)>>> pending_assets_;
-#endif
     std::unique_ptr<AsyncPackageLoader> package_worker_;
     std::unique_ptr<Package> load_package(const std::string& name, std::string* error);
     struct ActivationSample { int frame; uint64_t us; bool work; };

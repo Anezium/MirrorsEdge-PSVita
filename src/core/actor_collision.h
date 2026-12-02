@@ -75,6 +75,7 @@ const char* actor_shape_kind_name(ActorShape::Kind kind);
 // Forgets the runtime touch/volume state (a new world or a test).
 void actor_collision_reset();
 void actor_collision_remove(World& world, const std::unordered_set<Object*>& removed);
+void actor_collision_forget_objects(const std::unordered_set<Object*>& removed);
 // Binds the engine classes the pass tests (Volume, PhysicsVolume,
 // TriggerVolume) from the run's linker. install_level_collision calls it; a
 // test that builds a synthetic world calls it directly.

@@ -522,6 +522,11 @@ bool LevelCollisionWorld::adopt(const std::string& name,std::unique_ptr<Collisio
     if(!geometry || level(name) || geometry->triangle_count()>size_t(INT32_MAX)-stats_.triangles)return false;
     levels_.push_back({name,std::move(geometry)});update_stats();return true;
 }
+void LevelCollisionWorld::forget_objects(const std::unordered_set<Object*>& removed) {
+    for (auto& level : levels_) level.geometry->remove_objects(removed);
+    update_stats();
+}
+
 void LevelCollisionWorld::drop(const std::string& name) {
     levels_.erase(std::remove_if(levels_.begin(),levels_.end(),[&](const Entry& e){return e.name==name;}),levels_.end());update_stats();
 }
@@ -552,7 +557,7 @@ bool LevelCollisionWorld::replace_static_mesh(Linker& lk, Object* component) {
         if (entry.name == component->package->name())
             return entry.geometry->replace_static_mesh(lk, component);
     }
-    return false;
+    return true; // The level has no baked collider to replace.
 }
 
 bool LevelCollisionWorld::point_check(const Vec3& at,const Vec3& extent,CollisionHit* out,bool complex) const {

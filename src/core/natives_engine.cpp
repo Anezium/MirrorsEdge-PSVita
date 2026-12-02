@@ -11,6 +11,7 @@
 // players) would have done more. Nothing is silently stubbed.
 #include "natives_engine.h"
 #include "projectile.h"
+#include "particle_life.h"
 
 #include "perf.h"
 
@@ -27,11 +28,9 @@
 
 #include "props.h"
 #include "actor_collision.h"
-#ifdef AMR_HOST_NAVIGATION
 #include "animtree.h"
 #include "streaming.h"
 #include "weapon_contact.h"
-#endif
 #include "audio_runtime.h"
 #include "collision.h"
 #include "collision_instanced.h"
@@ -815,7 +814,6 @@ void n_ConsoleCommand(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (r) put_str(r, "");
 }
 
-#ifdef AMR_HOST_NAVIGATION
 void n_PlayerConsoleCommand(Vm& vm, Frame& f, Object*, uint8_t* r) {
     const std::string command = vm.get_str(f);
     (void)vm.get_bool(f);
@@ -823,10 +821,9 @@ void n_PlayerConsoleCommand(Vm& vm, Frame& f, Object*, uint8_t* r) {
     if (command != "trophy unlock=13" && command != "trophy unlock=14" &&
         command != "trophy unlock=15" && command != "trophy unlock=16")
         vm.fail(&f, "PlayerController.ConsoleCommand: unsupported command " + command);
-    vm.log().push_back("Host trophy request: " + command);
+    vm.log().push_back("Trophy request (not awarded): " + command);
     if (r) put_str(r, "");
 }
-#endif
 
 // AActor::GetALocalPlayerController (SUB_8258BDB8) is implemented with the
 // local player, after the iterator section: it returns the first controller
@@ -1308,14 +1305,10 @@ void n_AttachComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     (void)loc;
     (void)rot;
     (void)scale;
-#ifdef AMR_HOST_NAVIGATION
     W(vm, f).set_skeletal_attachment(component, self);
-#else
-    if (component && component->props) {
-        if (Property* p = class_prop(component, "AttachedToSkelComponent"))
-            if (p->pk == PropKind::Component) std::memcpy(component->props + p->offset, &self, sizeof self);
-    }
-#endif
+    if (component && component->props)
+        if (ParticleLife* life = W(vm, f).particle_life())
+            life->attached(component, W(vm, f).get_object(self, "Owner"));
     log_once(vm, "Engine.SkeletalMeshComponent.AttachComponent",
              "skeletal meshes are decoded and animated (animtree.cpp), but bone attachment is "
              "not simulated; AttachedToSkelComponent is written and the attachment transform is "
@@ -1325,7 +1318,6 @@ void n_AttachComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 bool remove_skeletal_attachment(Object* mesh, Object* component,
                                 std::vector<Object*>* pending = nullptr);
 
-#ifdef AMR_HOST_NAVIGATION
 void attachments_add(Object* skel, Object* component, Name bone);
 
 void n_AttachComponentToSocket(Vm& vm, Frame& f, Object* self, uint8_t*) {
@@ -1354,6 +1346,8 @@ void n_AttachComponentToSocket(Vm& vm, Frame& f, Object* self, uint8_t*) {
         remove_skeletal_attachment(previous.parent, component);
     attachments_add(self, component, bone);
     world.set_skeletal_attachment(component, self, attachment_socket);
+    if (ParticleLife* life = world.particle_life())
+        life->attached(component, world.get_object(self, "Owner"), self, socket);
 }
 
 void n_DetachSkeletalComponent(Vm& vm, Frame& f, Object* self, uint8_t*) {
@@ -1363,12 +1357,12 @@ void n_DetachSkeletalComponent(Vm& vm, Frame& f, Object* self, uint8_t*) {
     World& world = W(vm, f);
     const bool removed = remove_skeletal_attachment(self, component);
     if (removed || world.skeletal_attachment(component).parent == self) {
+        if (ParticleLife* life = world.particle_life()) life->detached(component);
         world.detach_skeletal_attachment(self, component);
         set_bool_on(component, "bAttached", false);
     }
 }
 
-#endif
 
 // AActor::Trace (SUB_826A70C8, native 277): the line/volume trace against the
 // level collision geometry. Actor hits are limited to world geometry for now:
@@ -1492,6 +1486,7 @@ void n_Trace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     bool found;
     bool from_actor = false;
     {
+        perf::RootZone<perf::RootCollision> root;
         perf::Zone z(perf::kTraceBody);
         found = trace_geometry(&hit, start, end, extent, nullptr, &query);
     }
@@ -1979,6 +1974,7 @@ void n_DetachComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.finish(f);
     (void)r;
     if (!component) return;
+    if (ParticleLife* life = W(vm, f).particle_life()) life->detached(component);
     W(vm, f).detach_component(self, component);
     log_once(vm, "Engine.Actor.DetachComponent",
              "the component is removed from Components and loses Owner/bAttached; there is no "
@@ -2283,7 +2279,6 @@ void n_GetMaterial(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (r) put_object(r, material);
 }
 
-#ifdef AMR_HOST_NAVIGATION
 void n_PrimitiveForceTranslucency(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const bool enabled = vm.get_bool(f);
     const float alpha = vm.get_float(f);
@@ -2329,7 +2324,6 @@ void n_SetPhysicsAsset(Vm& vm, Frame& f, Object* self, uint8_t*) {
         vm.fail(&f, "SetPhysicsAsset: replacing live articulated bodies is not implemented");
     w.set_object(self, "PhysicsAsset", asset);
 }
-#endif
 
 // UStaticMeshComponent::SetStaticMesh (SUB_82742F88): refuses a no-op without
 // bForce and a static owner, otherwise stores the mesh. A placed breakable
@@ -2350,16 +2344,23 @@ void n_SetStaticMesh(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         if (!owner && self) owner = self->outer;
         const bool owner_static =
             owner && (w.get_bool(owner, "bStatic") || w.get_bool(owner, "bNoDelete"));
-        if (!owner_static) {
-            if (p && p->pk == PropKind::Object)
-                std::memcpy(self->props + p->offset, &mesh, sizeof mesh);
+        if (!owner_static && p && p->pk == PropKind::Object && self->props) {
+            std::memcpy(self->props + p->offset, &mesh, sizeof mesh);
             auto* breakable = w.linker().find_class("AliceGame.GameBreakableActor");
             if (owner && breakable && owner->is_a(breakable) &&
                 self == get_obj_ref(w, owner, "CollisionComponent")) {
+                if (self->package && !replace_level_static_mesh(w.linker(), self)) {
+                    std::memcpy(self->props + p->offset, &current, sizeof current);
+                    if (mesh && mesh->package && mesh->package->released() && mesh->export_index >= 0)
+                        mesh->package->report_native_export_error(size_t(mesh->export_index),
+                            "breakable collision replacement is unavailable after package release");
+                    else
+                        log_once(vm, "Engine.StaticMeshComponent.SetStaticMesh",
+                                 "breakable collision replacement failed; kept the previous mesh and collision");
+                    if (r) put_bool(r, false);
+                    return;
+                }
                 prepare_breakable_mesh_bounds(owner);
-                if (self->package && !replace_level_static_mesh(w.linker(), self))
-                    log_once(vm, "Engine.StaticMeshComponent.SetStaticMesh",
-                             "breakable replacement collision could not be loaded from resident geometry");
             } else {
                 log_once(vm, "Engine.StaticMeshComponent.SetStaticMesh",
                          "the mesh is written without rebuilding world geometry");
@@ -2530,6 +2531,7 @@ void n_ActorAttachComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         if (Property* p = class_prop(component, "bAttached"))
             if (p->pk == PropKind::Bool) bool_set(p, component->props + p->offset, true);
         array_add(self, "Components", component);
+        if (ParticleLife* life = W(vm, f).particle_life()) life->attached(component, self);
     }
     log_once(vm, "Engine.Actor.AttachComponent",
              "the component scene is not simulated; Owner and bAttached are written");
@@ -2553,8 +2555,7 @@ void n_SetAnimTreeTemplate(Vm& vm, Frame& f, Object* self, uint8_t* r) {
              "written");
 }
 
-// AActor::EnableForceTranslucency: stores the translucency override on the
-// actor. Nothing renders, so the material cannot be faded.
+// Cooked actor and component variants share the override fields.
 void n_EnableForceTranslucency(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     bool enable = vm.get_bool(f);
     float alpha = vm.get_float(f);
@@ -2564,7 +2565,7 @@ void n_EnableForceTranslucency(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     bool camera = vm.get_bool(f);
     if (!vm.last_parm_given()) camera = true;
     vm.finish(f);
-    (void)r;
+    if (r) put_bool(r, self && self->props);
     (void)blend;
     (void)sort;
     (void)camera;
@@ -2712,7 +2713,6 @@ void n_GetAliceKeyIndex(Vm& vm, Frame& f, Object*, uint8_t* r) {
     if (r) put_bool(r, index < 66);
 }
 
-#ifdef AMR_HOST_NAVIGATION
 const Package* dress_package(Linker& linker, const std::string& name) {
     for (const auto& pkg : linker.packages()) if (pkg->name() == name) return pkg.get();
     return nullptr;
@@ -2813,7 +2813,6 @@ void n_LoadWonderlandDressPackage(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     }
     if (apply_wonderland_dress(w, self, dress, outfit, pkg, controller, movie) && r) put_int(r, 1);
 }
-#endif
 
 // Camera preset getters: zero the out struct and report false; there is no
 // camera preset state without cameras.
@@ -3149,6 +3148,37 @@ void n_SetFocalPoint(Vm& vm, Frame& f, Object* self, uint8_t*) {
     }
     if (uint8_t* p = field("Base")) std::memcpy(p, &base, sizeof base);
     if (uint8_t* p = field("Position")) std::memcpy(p, &position, sizeof position);
+}
+
+// The engine's rendering gate is separate from the user's subtitle option.
+void n_SetRenderSubtitles(Vm& vm, Frame& f, Object*, uint8_t*) {
+    const bool render = vm.get_bool(f);
+    vm.finish(f);
+    World& world = W(vm, f);
+    world.set_bool(world.game_engine(), "bSubtitlesRenderingDisabled", !render);
+}
+
+// AliceEntry's New Game Chapterpoint selects chapter index zero. Defer
+// travel until the current World has finished dispatching the Kismet action.
+void n_LoadChapter(Vm& vm, Frame& f, Object*, uint8_t*) {
+    const uint8_t chapter = vm.get_byte(f);
+    vm.finish(f);
+    World& world = W(vm, f);
+    Object* level = world.world_info() ? world.world_info()->outer : nullptr;
+    if (chapter == 0 && level && level->package && level->package->name() == "AliceEntry")
+        world.ui().request_title_new_game();
+    else
+        log_once(vm, "Engine.CheckPointManager.LoadChapter",
+                 "only the New Game transition from AliceEntry is implemented");
+}
+
+// The journal and title both test the pending checkpoint lane. The default
+// state is zero even when no storage backend is installed.
+void n_IsInSavingLoadingProcess(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.finish(f);
+    if (!r) return;
+    World& world = W(vm, f);
+    put_bool(r, world.get_byte(world.game_engine(), "PendingCheckpointAction") != 0);
 }
 
 // AliceGame.AliceGameInfo.SavePersistentSaveDataAndCheckPoint(GFxMovie)
@@ -3500,7 +3530,6 @@ void n_IsDoingASpecialMove(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (r) put_bool(r, move != 0);
 }
 
-#ifdef AMR_HOST_NAVIGATION
 void n_DetectAABBHitGround(Vm& vm, Frame& f, Object* asset, uint8_t* result) {
     Object* material_scratch = nullptr;
     Vec3 position_scratch{};
@@ -3740,7 +3769,6 @@ void n_IsDoingSpecialMove(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (r) put_bool(r, w.get_byte(self, "SpecialMove") == move &&
                          !w.get_bool(self, "bEndingSpecialMove"));
 }
-#endif
 
 // APawn::IsAliveAndWell (SUB_825746A8): the recompiled body reads the pawn's
 // Health float and returns whether it is above zero (the compat matrix marks it
@@ -4097,14 +4125,8 @@ bool detach_component(World& w, Object* self) {
                         (!owner || array_remove(owner, "Components", self));
     if (mesh) {
         remove_skeletal_attachment(mesh, self);
-#ifdef AMR_HOST_NAVIGATION
-        // Also drops the host socket record that drives the attached transform.
+        // Also drops the socket record that drives the attached transform.
         w.set_skeletal_attachment(self, nullptr);
-#else
-        Property* parent = class_prop(self, "AttachedToSkelComponent");
-        Object* none = nullptr;
-        std::memcpy(self->props + parent->offset, &none, sizeof none);
-#endif
     } else if (!direct) {
         mesh = unlink_owner_skeletal_attachment(owner, self);
     }
@@ -5608,14 +5630,13 @@ void n_GetLayerAlpha(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const int32_t layers_n = layers ? layers->num : 0;
     const int32_t les = layers_inner ? layers_inner->elem_size : 0;
     // The cooked alpha maps from this export's native tail.
-    TerrainAlphaMaps alpha;
-    const bool have_maps = self && read_terrain_alpha_maps(self, &alpha);
-    if (self && !have_maps)
+    const auto* alpha = terrain_alpha_maps(self);
+    if (self && !alpha && (!self->package || !self->package->released()))
         log_once(vm, "Engine.Terrain.GetLayerAlpha",
                  "this terrain export has no readable cooked alpha-map tail, so every layer "
                  "reports alpha 0, as ATerrain::Alpha returns without an alpha map");
     int32_t gx = 0, gy = 0;
-    if (have_maps) {
+    if (alpha) {
         const Vec3 origin = w.get_vec(self, "Location");
         const Vec3 pivot = w.get_vec(self, "PrePivot");
         const Rot3 rotation = w.get_rot(self, "Rotation");
@@ -5630,8 +5651,8 @@ void n_GetLayerAlpha(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         const float rotated_y = delta.x * y[0] + delta.y * y[1] + delta.z * y[2];
         const float local_x = sx != 0.f ? rotated_x / sx + pivot.x : 0.f;
         const float local_y = sy != 0.f ? rotated_y / sy + pivot.y : 0.f;
-        gx = nearest_terrain_vertex(local_x, alpha.num_vertices_x);
-        gy = nearest_terrain_vertex(local_y, alpha.num_vertices_y);
+        gx = nearest_terrain_vertex(local_x, alpha->num_vertices_x);
+        gy = nearest_terrain_vertex(local_y, alpha->num_vertices_y);
     }
     if (out && out_prop && out_prop->pk == PropKind::Array) {
         Property* einner = prop_inner(out_prop);
@@ -5640,12 +5661,12 @@ void n_GetLayerAlpha(Vm& vm, Frame& f, Object* self, uint8_t* r) {
             array_resize(*arr, layers_n, 4);
             for (int32_t i = 0; i < layers_n; ++i) {
                 float value = 0.f;
-                if (have_ami && have_maps && layers && layers->data && ami) {
+                if (have_ami && alpha && layers && layers->data && ami) {
                     int32_t idx = -1;
                     std::memcpy(&idx, static_cast<uint8_t*>(layers->data) + size_t(i) * size_t(les) +
                                          size_t(ami->offset), 4);
-                    if (idx >= 0 && idx < int32_t(alpha.maps.size()))
-                        value = float(alpha.maps[size_t(idx)][size_t(gy) * size_t(alpha.num_vertices_x) +
+                    if (idx >= 0 && idx < int32_t(alpha->maps.size()))
+                        value = float(alpha->maps[size_t(idx)][size_t(gy) * size_t(alpha->num_vertices_x) +
                                                               size_t(gx)]) / 255.f;
                 }
                 std::memcpy(static_cast<uint8_t*>(arr->data) + size_t(i) * 4, &value, 4);
@@ -5919,11 +5940,29 @@ void activate_particle_component(Object* component, Object* particle) {
     particle_activate(component, false);
 }
 
+void activate_particle_component(World& world, Object* component, Object* particle) {
+    ParticleLife* life = world.particle_life();
+    if (!life || !life->owns(component)) {
+        activate_particle_component(component, particle);
+        return;
+    }
+    Object* owner = world.get_object(component, "Owner");
+    if (owner && world.get_bool(component, "bAttached")) life->attached(component, owner);
+    life->set_template(component, particle);
+    life->activate(component, false);
+}
+
+void particle_legacy_activate(Object* component, bool just_attached) {
+    particle_activate(component, just_attached);
+}
+void particle_legacy_deactivate(Object* component) { particle_deactivate(component); }
+void particle_legacy_set_template(Object* component, Object* system) {
+    particle_set_template(component, system);
+}
+
 void register_engine_actor_natives(Vm& vm, World& world) {
     register_previous_ability_camera_natives(vm);
-#ifdef AMR_HOST_NAVIGATION
     register_weapon_melee_natives(vm);
-#endif
 
     if (vm.world != &world) vm.log().push_back("engine natives bound to a different World than the Vm");
     struct Entry {
@@ -5969,7 +6008,6 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.Pawn.ClearPathStep", n_ClearPathStep),
         NATIVE_CASE("Engine.Pawn.SetDesiredRotation", n_SetDesiredRotation),
         NATIVE_CASE("Engine.Pawn.SetRemoteViewPitch", n_SetRemoteViewPitch),
-#ifdef AMR_HOST_NAVIGATION
         NATIVE_CASE("Engine.PhysicsAsset.DetectAABBHitGround", n_DetectAABBHitGround),
         NATIVE_CASE("AliceGame.AlicePawn.GetCurrentAttackTargetActor", n_GetCurrentAttackTargetActor),
         NATIVE_CASE("AliceGame.AlicePawn.IsShieldBlocking", n_IsShieldBlocking),
@@ -5984,7 +6022,6 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("AliceGame.AlicePawn.EnableAirControl", n_EnableAirControl),
         NATIVE_CASE("AliceGame.AliceGamePawn.IsDoingComboBlendSpecialMove", n_IsDoingComboBlendSpecialMove),
         NATIVE_CASE("AliceGame.AliceGamePawn.IsDoingSpecialMove", n_IsDoingSpecialMove),
-#endif
         NATIVE_CASE("Engine.Pawn.IsDoingASpecialMove", n_IsDoingASpecialMove),
         NATIVE_CASE("AliceGame.AliceGamePawn.IsDoingASpecialMove", n_IsDoingASpecialMove),
         NATIVE_CASE("Engine.Actor.AllOwnedComponents", n_AllOwnedComponents),
@@ -6028,10 +6065,8 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.PrimitiveComponent.SetScale3D", n_SetScale3D),
         NATIVE_CASE("Engine.Pawn.IsHumanControlled", n_IsHumanControlled),
         NATIVE_CASE("Engine.SkeletalMeshComponent.AttachComponent", n_AttachComponent),
-#ifdef AMR_HOST_NAVIGATION
         NATIVE_CASE("Engine.SkeletalMeshComponent.AttachComponentToSocket", n_AttachComponentToSocket),
         NATIVE_CASE("Engine.SkeletalMeshComponent.DetachComponent", n_DetachSkeletalComponent),
-#endif
         NATIVE_CASE("Engine.Actor.Trace", n_Trace),
         NATIVE_CASE("Engine.Actor.FastTrace", n_FastTrace),
         NATIVE_CASE("Engine.Actor.TraceComponent", n_TraceComponent),
@@ -6069,13 +6104,12 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("AliceGame.AlicePlayerController.StopBinkFile", n_StopBinkFile),
         NATIVE_CASE("AliceGame.AlicePlayerController.IsPlayingBinkFile", n_IsPlayingBinkFile),
         NATIVE_CASE("AliceGame.AlicePawn.GetUserWonderlandDress", n_GetUserWonderlandDress),
-#ifdef AMR_HOST_NAVIGATION
         NATIVE_CASE("AliceGame.AlicePawn.LoadWonderlandDressPackage", n_LoadWonderlandDressPackage),
-#endif
         NATIVE_CASE("AliceGame.AliceGameEngine.GetAliceKeys", n_GetAliceKeys),
         NATIVE_CASE("AliceGame.AliceGameEngine.GetAliceKeyIndex", n_GetAliceKeyIndex),
         NATIVE_CASE("Engine.FaceFXAsset.MountFaceFXAnimSet", n_MountFaceFXAnimSet),
         NATIVE_CASE("Engine.Actor.EnableForceTranslucency", n_EnableForceTranslucency),
+        NATIVE_CASE("Engine.PrimitiveComponent.EnableForceTranslucency", n_EnableForceTranslucency),
         NATIVE_CASE("AliceGame.AlicePawn.GetCurAbilityCamera", n_GetCurAbilityCamera),
         NATIVE_CASE("AliceGame.AlicePawn.GetCurCameraPreset", n_GetCurCameraPreset),
         NATIVE_CASE("AliceGame.AlicePawn.GetActiveCameraPreset", n_GetActiveCameraPreset),
@@ -6087,6 +6121,9 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("AliceGame.AlicePawn.GetHobbyHorse", n_GetHobbyHorse),
         NATIVE_CASE("Engine.PlayerController.ClientFlushLevelStreaming",
                     n_ClientFlushLevelStreaming),
+        NATIVE_CASE("Engine.PlayerController.SetRenderSubtitles", n_SetRenderSubtitles),
+        NATIVE_CASE("Engine.CheckPointManager.LoadChapter", n_LoadChapter),
+        NATIVE_CASE("AliceGame.AliceGameInfo.IsInSavingLoadingProcess", n_IsInSavingLoadingProcess),
         NATIVE_CASE("AliceGame.AliceGameInfo.SavePersistentSaveDataAndCheckPoint",
                     n_SavePersistentSaveDataAndCheckPoint),
         NATIVE_CASE("AliceGame.AliceCheckPointManager.RegisterWhenPostBeginPlay",
@@ -6100,9 +6137,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.Actor.LocalPlayerControllers", n_LocalPlayerControllers),
         NATIVE_CASE("Engine.Actor.GetALocalPlayerController", n_GetALocalPlayerController),
         NATIVE_CASE("Engine.Actor.ConsoleCommand", n_ConsoleCommand),
-#ifdef AMR_HOST_NAVIGATION
         NATIVE_CASE("Engine.PlayerController.ConsoleCommand", n_PlayerConsoleCommand),
-#endif
         NATIVE_CASE("Engine.Actor.GetLanguage", n_GetLanguage),
         NATIVE_CASE("Engine.Actor.SetForcedInitialReplicatedProperty",
                     n_SetForcedInitialReplicatedProperty),
@@ -6136,12 +6171,10 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.ParticleSystemComponent.DeactivateSystem", n_ParticleDeactivateSystem),
         NATIVE_CASE("Engine.MeshComponent.GetMaterial", n_GetMaterial),
         NATIVE_CASE("Engine.StaticMeshComponent.SetStaticMesh", n_SetStaticMesh),
-#ifdef AMR_HOST_NAVIGATION
         NATIVE_CASE("Engine.SkeletalMeshComponent.SetPhysicsAsset", n_SetPhysicsAsset),
         NATIVE_CASE("Engine.PrimitiveComponent.InitRBPhys", n_InitRBPhys),
         NATIVE_CASE("Engine.PrimitiveComponent.EnableForceTranslucency", n_PrimitiveForceTranslucency),
         NATIVE_CASE("AliceGame.AliceGamePawn.StopAllConfigAnim", n_StopAllConfigAnim),
-#endif
         NATIVE_CASE("Engine.MaterialInstanceConstant.SetScalarParameterValue",
                     n_MICSetScalarParameterValue),
         NATIVE_CASE("Engine.MaterialInstanceTimeVarying.SetScalarParameterValue",

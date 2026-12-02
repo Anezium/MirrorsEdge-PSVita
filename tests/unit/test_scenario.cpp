@@ -1,11 +1,18 @@
 // Tests for the shared scenario's front-end parsing and its failure paths.
 // The full run needs the game's packages; the host amr_world and the Vita3K run
 // exercise it (REPORT-M).
+#include <algorithm>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <sstream>
 #include <string>
 #include <vector>
 
 #include "core/package.h"
 #include "core/scenario.h"
+#include "core/ui_bridge.h"
 #include "test.h"
 
 using namespace amr;
@@ -172,4 +179,101 @@ TEST(scenario_collision_source_is_explicit_and_legacy_by_default) {
     CHECK(parse_run_config("collision_source cooked_flags", &cfg, &why)); CHECK(cfg.collision_cooked_flags);
     CHECK(parse_run_config("collision_source legacy", &cfg, &why)); CHECK(!cfg.collision_cooked_flags);
     CHECK(!parse_run_config("collision_source guessed", &cfg, &why));
+}
+
+TEST(scenario_accepts_the_w1_fight_start_in_run_cfg) {
+    RunConfig cfg;
+    std::string why;
+    CHECK(parse_run_config("level Chapter1_W1_P\nstart w1_blade_approach\n"
+                           "level_collision 2\ncollision_source cooked_flags\n", &cfg, &why));
+    CHECK(cfg.start == "w1_blade_approach");
+    CHECK(cfg.levels == std::vector<std::string>{"Chapter1_W1_P"});
+    CHECK(cfg.level_collision == 2);
+    CHECK(cfg.collision_cooked_flags);
+}
+
+// Every committed replay tape and qualification input parses with the shared
+// grammar, and frame_input gives each frame the state its ranges describe. The
+// Vita build compiles the same parse_input_schedule and frame_input, with no
+// host-only branch, so the host and the console read a tape the same way.
+TEST(replay_tapes_parse_and_sample_identically_on_every_build) {
+    struct Tape { std::string name, text; };
+    std::vector<Tape> tapes;
+    const std::filesystem::path dir = std::filesystem::path(AMR_SOURCE_DIR) / "tests" / "replays";
+    for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+        if (entry.path().extension() != ".input") continue;
+        std::ifstream file(entry.path());
+        std::stringstream text;
+        text << file.rdbuf();
+        std::string body = text.str();
+        while (!body.empty() && (body.back() == '\n' || body.back() == '\r')) body.pop_back();
+        tapes.push_back({entry.path().filename().string(), body});
+    }
+    // The W1 qualification arms' run.cfg inputs.
+    tapes.push_back({"qualification forward", "forward:30-150"});
+    tapes.push_back({"qualification exit", "forward:30-1770,turn:30-47:1"});
+    CHECK(tapes.size() >= 9);
+    const std::map<std::string, std::string> axes{
+        {"forward", "aBaseY"}, {"back", "aBaseY"}, {"strafe", "aStrafe"}, {"turn", "aTurn"},
+        {"turnkey", "aBaseX"}, {"lookup", "aLookUp"}, {"up", "aUp"}, {"mousex", "aMouseX"},
+        {"mousey", "aMouseY"}};
+    for (const Tape& tape : tapes) {
+        std::vector<InputRange> ranges;
+        std::string why;
+        CHECK(parse_input_schedule(tape.text, &ranges, &why));
+        if (!why.empty()) std::printf("    %s: %s\n", tape.name.c_str(), why.c_str());
+        // An independent reading of the text, item by item.
+        struct Item { std::string name; int first, last; float value; bool has_value; };
+        std::vector<Item> items;
+        std::stringstream list(tape.text);
+        std::string token;
+        int last_frame = 0;
+        while (std::getline(list, token, ',')) {
+            if (token.empty()) continue;
+            Item item{};
+            const size_t c1 = token.find(':');
+            item.name = token.substr(0, c1);
+            std::string rest = token.substr(c1 + 1);
+            const size_t c2 = rest.find(':');
+            item.has_value = c2 != std::string::npos;
+            item.value = item.has_value ? std::stof(rest.substr(c2 + 1)) : 1.f;
+            rest = rest.substr(0, c2);
+            item.first = std::stoi(rest.substr(0, rest.find('-')));
+            item.last = std::stoi(rest.substr(rest.find('-') + 1));
+            last_frame = std::max(last_frame, item.last);
+            items.push_back(item);
+        }
+        CHECK_EQ(ranges.size(), items.size());
+        size_t mismatches = 0;
+        for (int frame = 0; frame <= last_frame + 1; ++frame) {
+            FrameInput want;
+            for (const Item& item : items) {
+                if (frame < item.first || frame > item.last) continue;
+                if (item.name == "lockon") want.lockon = true;
+                else if (item.name == "vorpal") want.vorpal = true;
+                else if (item.name == "jump") want.jump = true;
+                else if (item.name == "accept" || item.name == "ui_accept") want.ui_buttons |= ui_button(UiButton::Accept);
+                else if (item.name == "circle" || item.name == "ui_back") want.ui_buttons |= ui_button(UiButton::Back);
+                else if (item.name == "ui_start") want.ui_buttons |= ui_button(UiButton::Start);
+                else want.axes.emplace_back(axes.at(item.name), item.name == "back" ? -item.value : item.value);
+            }
+            const FrameInput got = frame_input(ranges, frame);
+            if (got.axes != want.axes || got.ui_buttons != want.ui_buttons || got.lockon != want.lockon ||
+                got.vorpal != want.vorpal || got.jump != want.jump) ++mismatches;
+        }
+        if (mismatches) std::printf("    %s: %zu frames differ\n", tape.name.c_str(), mismatches);
+        CHECK_EQ(mismatches, size_t(0));
+    }
+    // Spot frames on the natural fight tape.
+    for (const Tape& tape : tapes) {
+        if (tape.name != "w1-shell-wave2-natural.input") continue;
+        std::vector<InputRange> ranges;
+        std::string why;
+        CHECK(parse_input_schedule(tape.text, &ranges, &why));
+        CHECK_EQ(frame_input(ranges, 800).ui_buttons, ui_button(UiButton::Accept));
+        CHECK_EQ(frame_input(ranges, 801).ui_buttons, 0u);
+        CHECK(frame_input(ranges, 1531).lockon);
+        CHECK(frame_input(ranges, 1603).vorpal);
+        CHECK(!frame_input(ranges, 1605).vorpal);
+    }
 }
