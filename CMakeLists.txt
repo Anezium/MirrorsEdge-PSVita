@@ -469,7 +469,8 @@ else()
   add_executable(amr_skin_bench tools/skin_bench.cpp)
   target_link_libraries(amr_skin_bench amr_skin)
   add_executable(amr_skin_capture_compare tools/skin_capture_compare.cpp)
-  target_include_directories(amr_skin_capture_compare PRIVATE src)
+  # alice_file.h includes core/skelmesh.h; inherit the core FP policy too.
+  target_link_libraries(amr_skin_capture_compare PRIVATE amr_core)
   target_link_libraries(amr_pose_replay amr_core)
   add_executable(amr_npc_cull_replay tools/npc_cull_replay.cpp src/vita/camera.cpp
     src/vita/npc_file.cpp src/vita/npc_cull.cpp)
