@@ -340,6 +340,17 @@ uint8_t* Vm::get_ref(Frame& f, uint8_t* temp, Property** prop_out) {
 }
 void Vm::finish(Frame& f) {
     if (f.parm_buffer) return;
+    // ProcessEvent (including timer dispatch) reads the native's own cooked
+    // EX_NativeParm stub. Unlike a bytecode callsite, that stub ends in
+    // Nothing/EndOfScript in this cook. Do not accept it in caller bytecode.
+    if (f.node && f.node->kind == ObjKind::Function &&
+        (static_cast<const Function*>(f.node)->func_flags & FUNC_Native) &&
+        f.code && f.code == f.node->script.data() &&
+        f.ip == f.code_size - 2 && f.ip >= 0 &&
+        f.code[f.ip] == EX_Nothing && f.code[f.ip + 1] == EX_EndOfScript) {
+        f.ip += 2;
+        return;
+    }
     if (f.ip >= f.code_size || f.code[f.ip] != EX_EndFunctionParms)
         fail(&f, "native did not consume all its parameters");
     ++f.ip;
