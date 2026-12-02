@@ -6,6 +6,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import zlib
 
 from test_w1_package_release import compare_rows, pawn_bits
 
@@ -80,6 +81,33 @@ def main(binary):
         invalid = run(binary, title)
         assert not any("Title Continue: restoring" in line for line in invalid)
         print("Title Continue loads a valid save and rejects a corrupt checksum")
+
+        def seal(data):
+            struct.pack_into("<I", data, 20, 0)
+            struct.pack_into("<I", data, 20, zlib.crc32(data))
+            save.write_bytes(data)
+
+        core = bytearray(archive)
+        core[28] = ord("a") if core[28] != ord("a") else ord("b")
+        seal(core)
+        mismatch = run(binary, title)
+        assert not any("Title Continue: restoring" in line for line in mismatch)
+        pack = bytearray(archive)
+        core_len = struct.unpack_from("<I", pack, 24)[0]
+        pack_data = 24 + 4 + core_len
+        pack[pack_data + 4] ^= 1
+        seal(pack)
+        mismatch = run(binary, title)
+        assert not any("Title Continue: restoring" in line for line in mismatch)
+        fields = bytearray(archive)
+        pack_len = struct.unpack_from("<I", fields, pack_data)[0]
+        manager_data = pack_data + 4 + pack_len + 4
+        struct.pack_into("<I", fields, manager_data, 0x7FFFFFFF)
+        seal(fields)
+        malformed = run(binary, title)
+        require(malformed, "Title Continue unavailable:")
+        assert not any("Title Continue: restoring" in line for line in malformed)
+        print("Title Continue rejects checksummed foreign identities and malformed subrecords")
     return 0
 
 
