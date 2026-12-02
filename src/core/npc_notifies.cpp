@@ -418,7 +418,16 @@ bool npc_native_notify(World& world, Object* owner, Object* notify) {
     if (!notify || !notify->cls) return false;
     const std::string cls = notify->cls->path();
     if (cls == "AliceGame.AliceAnimNotify_SetRootMotionMode") {
-        if (world.is_live(owner) && owner->is_a(world.linker().find_class("AliceGame.AliceGamePawn")))
+        if (!owner || !world.is_live(owner)) return true;
+        // These families have matched notify clips. Other pawns keep their
+        // existing locomotion adapter until its root-motion input is
+        // qualified: RMM_Accel also transfers ownership of the physics tick.
+        const auto qualified = [&](const char* path) {
+            return owner->is_a(world.linker().find_class(path));
+        };
+        if (qualified("AliceGame.AliceGameDoomGrubPawn") ||
+            qualified("AliceGame.AliceGameMadcapPawn") ||
+            qualified("AliceGame.AliceGameEyePotPawn"))
             world.set_byte(get_component(world, owner, "Mesh"), "RootMotionMode",
                            world.get_byte(notify, "NewRMM"));
         return true;
