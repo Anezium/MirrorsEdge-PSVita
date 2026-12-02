@@ -713,6 +713,8 @@ TEST(sphinx_image_names_split_the_ue3_number_suffix) {
     CHECK(table.make_split("Rocket_04") == table.make("Rocket_04"));
     CHECK(table.make_split("Rocket_0") == table.make("Rocket", 1));
     CHECK(table.make_split("Bone12") == table.make("Bone12"));
+    CHECK(table.make_split("Big_2147483647") == table.make("Big", INT32_MIN));
+    CHECK(table.str(table.make("Big", INT32_MIN)) == "Big_2147483647");
     CHECK(table.make_split("Big_2147483648") == table.make("Big_2147483648"));
     CHECK(table.make_split("").none());
 }
