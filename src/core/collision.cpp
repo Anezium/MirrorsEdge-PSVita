@@ -412,6 +412,16 @@ InstanceTransform actor_transform(Object* actor) {
     return t;
 }
 
+bool collection_has_extra_relative_transform(Object* component) {
+    // Scale3D already participated in collection placements before full
+    // relative transforms were supported.
+    const Rot3 rotation = prop_rot(component, "Rotation");
+    const Vec3 translation = prop_vec(component, "Translation", {});
+    return prop_float(component, "Scale", 1.f) != 1.f ||
+           rotation.pitch || rotation.yaw || rotation.roll ||
+           translation.x != 0.f || translation.y != 0.f || translation.z != 0.f;
+}
+
 void transform_point(const float* m, const Vec3& scale, const Vec3& p, Vec3* out) {
     *out = transform_collision_point<4>(m, scale, p);
 }
@@ -2606,11 +2616,13 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
             collection_components.insert(comp);
             Object* mesh = prop_object(comp, "StaticMesh");
             if (!mesh) continue;
-            const Vec3 scale = prop_vec(comp, "Scale3D", v3(1, 1, 1));
+            Vec3 scale = prop_vec(comp, "Scale3D", v3(1, 1, 1));
             const bool ray = prop_bool(comp, "BlockZeroExtent", true);
             const bool box = prop_bool(comp, "BlockNonZeroExtent", true);
             float m[16];
             for (int k = 0; k < 16; ++k) m[k] = bef32(matrices + size_t(i) * 64 + size_t(k) * 4);
+            if (cooked_flags_mode)
+                collision_compose_collection_transform(comp, m, &scale);
             add_mesh(mesh, comp, m, scale, ray, box);
         }
     }
@@ -2735,7 +2747,24 @@ void collision_cache_inputs(Linker& lk, const std::vector<std::string>& level_na
         ScriptArray* comps=prop_array(o,"StaticMeshComponents");
         const int count=comps && comps->data && comps->num>0 ? comps->num : 0;
         u32(uint32_t(count));
-        for(int i=0;i<count;++i) ref(reinterpret_cast<Object**>(comps->data)[i]);
+        auto** components = count ? static_cast<Object**>(comps->data) : nullptr;
+        for (int i = 0; i < count; ++i) ref(components[i]);
+        if (cooked_flags_mode) {
+            for (int i = 0; i < count; ++i) {
+                if (!components[i] || !collection_has_extra_relative_transform(components[i])) continue;
+                // Old cache entries remain valid for collections whose saved
+                // matrix was already used with the entire relative transform.
+                const char tag[] = "collection-relative-transform-1";
+                bytes(tag, sizeof tag);
+                u32(uint32_t(i));
+                const Rot3 rotation = prop_rot(components[i], "Rotation");
+                const Vec3 translation = prop_vec(components[i], "Translation", {});
+                const float scale = prop_float(components[i], "Scale", 1.f);
+                bytes(&rotation, sizeof rotation);
+                bytes(&translation, sizeof translation);
+                bytes(&scale, sizeof scale);
+            }
+        }
     }
 }
 
@@ -2840,6 +2869,31 @@ void collision_component_parent_transform(Object* owner, Object* component, floa
         }
         scale[row] = 1.f;
     }
+}
+
+void collision_compose_collection_transform(Object* component, float matrix[16], Vec3* scale) {
+    const float scalar = prop_float(component, "Scale", 1.f);
+    *scale = mul(prop_vec(component, "Scale3D", {1.f, 1.f, 1.f}), scalar);
+    const Rot3 rotation = prop_rot(component, "Rotation");
+    const Vec3 translation = prop_vec(component, "Translation", {});
+    if (translation.x != 0.f || translation.y != 0.f || translation.z != 0.f) {
+        for (int col = 0; col < 4; ++col)
+            matrix[12 + col] += translation.x * matrix[col] +
+                                translation.y * matrix[4 + col] +
+                                translation.z * matrix[8 + col];
+    }
+    if (rotation.pitch || rotation.yaw || rotation.roll) {
+        float axes[3][3];
+        rot_axes(rotation.pitch, rotation.yaw, rotation.roll, axes[0], axes[1], axes[2]);
+        float basis[3][4];
+        for (int row = 0; row < 3; ++row)
+            for (int col = 0; col < 4; ++col)
+                basis[row][col] = axes[row][0] * matrix[col] +
+                                  axes[row][1] * matrix[4 + col] +
+                                  axes[row][2] * matrix[8 + col];
+        std::memcpy(matrix, basis, sizeof basis);
+    }
+
 }
 
 size_t collision_collection_matrices(Object* collection_actor, std::vector<float>* matrices) {

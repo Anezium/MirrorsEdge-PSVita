@@ -444,6 +444,10 @@ void prepare_breakable_mesh_bounds(Object* actor);
 // export has no cooked tail or no components). Level packages must be whole.
 size_t collision_collection_matrices(Object* collection_actor, std::vector<float>* matrices);
 
+// Factor the ordinary collection transform as component vertex scale followed
+// by this matrix. The input is the saved ParentToWorld, not an actor pose.
+void collision_compose_collection_transform(Object* component, float matrix[16], Vec3* scale);
+
 // Cooked ATerrain alpha maps: the native tail ATerrain::Serialize writes after
 // Heights and InfoData — an array of byte grids, each NumVerticesX *
 // NumVerticesY bytes in row-major order (Data(Y * NumVerticesX + X)). Used by

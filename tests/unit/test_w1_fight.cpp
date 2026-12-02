@@ -36,6 +36,7 @@
 #include "core/animtree.h"
 #include "core/config.h"
 #include "core/collision_instanced.h"
+#include "core/collision_cook.h"
 #include "core/level_collision.h"
 #include "core/movement.h"
 #include "core/level_collision.h"
@@ -8988,4 +8989,200 @@ TEST(w1_tv0052_cooked_super_pad_graph) {
         alice.half_extent = {17.f, 17.f, 39.5f};
         CHECK_EQ(shapes_overlap(trigger, alice), expected);
     }
+}
+
+TEST(w1_tv0053_collection_transform_and_collision) {
+    if (skip_if_no_data()) return;
+    const char* dir = std::getenv("AMR_W1_FIGHT_PACKAGES");
+    if (!dir || !*dir) {
+        std::puts("    SKIP: AMR_W1_FIGHT_PACKAGES is not set");
+        return;
+    }
+    const auto load = [&](const char* suffix) {
+        return Package::load_file(std::string(dir) + "/Chapter1_W1_" + suffix + ".upk", nullptr);
+    };
+    auto al = load("VoT_04_AL"), main = load("VoT_04");
+    CHECK(al && main);
+    if (!al || !main) return;
+    const auto* al_package = al.get();
+    const auto* main_package = main.get();
+    Fixture f;
+    CHECK(f.load(std::move(al), std::move(main)));
+    if (!f.ok) return;
+    auto& w = *f.world;
+    const auto al_export = [&](int id) { return f.lk.resolve(al_package, id); };
+    auto* collection = al_export(908);
+    CHECK(collection);
+    if (!collection) return;
+    std::vector<float> parents;
+    CHECK_EQ(collision_collection_matrices(al_export(907), nullptr), 100u);
+    CHECK_EQ(collision_collection_matrices(collection, &parents), 63u);
+    if (parents.size() != 63 * 16) return;
+    const auto components = get<ScriptArray>(collection, "StaticMeshComponents");
+    CHECK_EQ(components.num, 63);
+    if (!components.data || components.num != 63) return;
+    struct Placement {
+        int component, slot, mesh;
+        Vec3 scale;
+        float parent[16], world[16];
+    };
+    constexpr Placement placed[] = {
+        {1014, 48, 904, {1.5f,1.5f,1.0f},
+         {0.887588500977f,-0.460512161255f,-0.010737660341f,0.0f,0.460628598928f,0.887187123299f,0.0268398933113f,0.0f,-0.00283378362656f,-0.0287688523531f,0.999582052231f,0.0f,-149808.34375f,-80536.046875f,-132980.859375f,1.0f},
+         {1.33138275146f,-0.690768241882f,-0.0161064905114f,0.0f,0.690942898393f,1.33078068495f,0.0402598399669f,0.0f,-0.00283378362656f,-0.0287688523531f,0.999582052231f,0.0f,-149808.34375f,-80536.046875f,-132980.859375f,1.0f} },
+        {1017, 51, 904, {1.0f,1.0f,0.5f},
+         {0.633162021637f,-0.773927986622f,-0.0118880709633f,0.0f,0.773900747299f,0.632721543312f,0.0272228699178f,0.0f,-0.0135467033833f,-0.0264366753399f,0.999558627605f,0.0f,-149103.28125f,-80398.3828125f,-132647.34375f,1.0f},
+         {0.633162021637f,-0.773927986622f,-0.0118880709633f,0.0f,0.773900747299f,0.632721543312f,0.0272228699178f,0.0f,-0.00677335169166f,-0.01321833767f,0.499779313803f,0.0f,-149103.28125f,-80398.3828125f,-132647.34375f,1.0f} },
+        {1026, 57, 903, {1.0f,1.0f,1.0f},
+         {-0.713469088078f,0.670981407166f,-0.201855897903f,0.0f,-0.654666960239f,-0.741030693054f,-0.149280682206f,0.0f,-0.249745994806f,0.0256412252784f,0.967971861362f,0.0f,-149555.15625f,-81139.3671875f,-132487.59375f,1.0f},
+         {-0.713469088078f,0.670981407166f,-0.201855897903f,0.0f,-0.654666960239f,-0.741030693054f,-0.149280682206f,0.0f,-0.249745994806f,0.0256412252784f,0.967971861362f,0.0f,-149555.15625f,-81139.3671875f,-132487.59375f,1.0f} },
+        {1027, 44, 903, {1.0f,1.0f,1.0f},
+         {-0.8608507514f,0.508820533752f,-0.0061358846724f,0.0f,-0.508839309216f,-0.860859394073f,0.001917438698f,0.0f,-0.00430650170892f,0.00477280793712f,0.999979317188f,0.0f,-149123.84375f,-80944.578125f,-132516.609375f,1.0f},
+         {-0.8608507514f,0.508820533752f,-0.0061358846724f,0.0f,-0.508839309216f,-0.860859394073f,0.001917438698f,0.0f,-0.00430650170892f,0.00477280793712f,0.999979317188f,0.0f,-149123.84375f,-80944.578125f,-132516.609375f,1.0f} },
+    };
+    for (const auto& expected : placed) {
+        auto* component = al_export(expected.component);
+        CHECK(component && component == static_cast<Object**>(components.data)[expected.slot]);
+        CHECK(get<Object*>(component, "StaticMesh") == al_export(expected.mesh));
+        float matrix[16];
+        std::copy_n(parents.data() + expected.slot * 16, 16, matrix);
+        for (int i = 0; i < 16; ++i) CHECK_EQ(matrix[i], expected.parent[i]);
+        Vec3 scale;
+        collision_compose_collection_transform(component, matrix, &scale);
+        CHECK_NEAR(scale.x, expected.scale.x, 1e-6f);
+        CHECK_NEAR(scale.y, expected.scale.y, 1e-6f);
+        CHECK_NEAR(scale.z, expected.scale.z, 1e-6f);
+        const float row_scale[4] = {scale.x, scale.y, scale.z, 1.f};
+        for (int i = 0; i < 16; ++i)
+            CHECK_NEAR(matrix[i] * row_scale[i / 4], expected.world[i], 2e-6f);
+    }
+
+    for (int id : {974, 1014, 1017, 1026, 1027}) {
+        auto* component = al_export(id);
+        CHECK(w.get_bool(component, "CollideActors"));
+        CHECK(w.get_bool(component, "BlockActors"));
+        CHECK(w.get_bool(component, "BlockZeroExtent"));
+        CHECK_EQ(w.get_bool(component, "BlockNonZeroExtent"), id != 974);
+        CHECK(!w.get_bool(component, "BlockRigidBody"));
+    }
+
+    // A scalar, a local rotation and a local translation cannot be
+    // emulated by separately scaling the parent's basis rows.
+    auto* local = f.make("Engine.StaticMeshComponent", nullptr, "CollectionRelativeFixture");
+    CHECK(local);
+    if (!local) return;
+    put(local, "Scale", 2.f);
+    put(local, "Scale3D", Vec3{1.f, -0.5f, 3.f});
+    put(local, "Rotation", Rot3{0, 16384, 0});
+    put(local, "Translation", Vec3{1.f, 2.f, 3.f});
+    float matrix[16] = {2,0,0,0, 0,3,0,0, 0,0,4,0, 10,20,30,1};
+    Vec3 scale;
+    collision_compose_collection_transform(local, matrix, &scale);
+    CHECK_NEAR(matrix[1] * scale.x, 6.f, 1e-5f);
+    CHECK_NEAR(matrix[4] * scale.y, 2.f, 1e-5f);
+    CHECK_NEAR(matrix[10] * scale.z, 24.f, 1e-5f);
+    CHECK_EQ(matrix[12], 12.f);
+    CHECK_EQ(matrix[13], 26.f);
+    CHECK_EQ(matrix[14], 42.f);
+
+    // Check the independently modelled ray and floor contacts in the
+    // actual ALC3 cook. AMR reports swept triangle/box centers rather
+    // than retail SAT times, so allow a small tolerance for extent hits.
+    struct RestoreMode { bool previous; ~RestoreMode() { set_cooked_collision_flags(previous); } };
+    RestoreMode restore{cooked_collision_flags()};
+    set_cooked_collision_flags(true);
+    CollisionGeometry al_geometry, main_geometry;
+    const auto bake = [&](const Package* package, CollisionGeometry& geometry) {
+        char path[] = "/tmp/amr-tv0053-XXXXXX";
+        const int fd = mkstemp(path);
+        if (fd < 0) return false;
+        close(fd);
+        const std::string level = package->name();
+        const std::vector<uint8_t> key(32, 53);
+        const std::vector<std::string> sources{al_package->name(), main_package->name()};
+        std::string error;
+        CollisionGeometry packer;
+        const bool ok = packer.cook_level_instanced(path, f.lk, level, key, sources, &error) &&
+                        geometry.load_level_cooked(path, f.lk, key, sources, &error, 3);
+        unlink(path);
+        if (!ok) std::puts(error.c_str());
+        return ok;
+    };
+    const bool ready = bake(al_package, al_geometry) && bake(main_package, main_geometry);
+    CHECK(ready);
+    if (!ready) return;
+    struct Probe {
+        int component;
+        float x, y, top, bottom, expected;
+        bool extent, use_union = false;
+    };
+    constexpr Probe probes[] = {
+        {1026, -149400.0f, -81180.0f, -131700.0f, -132440.0f, -131780.271f, false},
+        {1027, -149400.0f, -81180.0f, -131700.0f, -132440.0f, -131871.784f, false},
+        {974, -149400.0f, -81180.0f, -131700.0f, -132440.0f, -132201.971f, false},
+        {1026, -149400.0f, -81180.0f, -131700.0f, -132315.125f, -131735.934f, true},
+        {1027, -149400.0f, -81180.0f, -131700.0f, -132315.125f, -131832.13f, true},
+        {1026, -149405.0625f, -81182.3828125f, -131700.0f, -132315.125f, -131737.177f, true},
+        {1027, -149405.0625f, -81182.3828125f, -131700.0f, -132315.125f, -131832.14f, true},
+        {1014, -149580.0f, -80620.0f, -131796.0f, -132310.0f, -132297.444f, true},
+        {1014, -149580.0f, -80620.0f, -131796.0f, -132310.0f, -132297.329f, true, true},
+        {1026, -149405.0625f, -81182.3828125f, -131700.0f, -132315.125f, -131737.058f, true, true},
+        {1027, -149405.0625f, -81182.3828125f, -131700.0f, -132315.125f, -131832.026f, true, true},
+        {1014, -149590.0f, -80620.0f, -131796.0f, -132310.0f, -132297.472f, true},
+        {1026, -149580.0f, -80640.0f, -131793.0f, -132310.0f, -131796.68f, true},
+        {1014, -149580.0f, -80640.0f, -131793.0f, -132310.0f, -132298.019f, true},
+        {1014, -149570.0f, -80615.0f, -131796.0f, -132310.0f, -132297.272f, true},
+        {0, -149400.0f, -81180.0f, -131700.0f, -132440.0f, -132354.625f, false},
+        {0, -149405.0625f, -81182.3828125f, -131700.0f, -132440.0f, -132354.625f, false},
+        {1014, -149580.0f, -80620.0f, -132272.444f, -132322.444f, -132297.444f, true},
+        {1017, -149500.0f, -80620.0f, -132270.821f, -132320.821f, -132295.821f, true},
+        {1049, -149100.0f, -80440.0f, -132248.413f, -132298.413f, -132273.413f, true},
+    };
+    for (const auto& p : probes) {
+        auto* component = p.component ? al_export(p.component) : nullptr;
+        const auto extent = p.extent ? Vec3{17,17,39.5f} : Vec3{};
+        const Vec3 from{p.x,p.y,p.top}, to{p.x,p.y,p.bottom};
+        auto hit = p.component ? al_geometry.line_trace(from, to, extent, component)
+                                     : main_geometry.line_trace(from, to, extent, f.lk.resolve(main_package, 1870));
+        if (p.use_union) {
+            LineTraceQuery query;
+            query.complex = true;
+            const auto kdop = al_geometry.line_trace(from, to, extent, component, -2.f,
+                                                     false, SweepContact::Any, nullptr, &query);
+            if (kdop.hit && (!hit.hit || kdop.time < hit.time)) hit = kdop;
+        }
+        CHECK(hit.hit);
+        if (hit.hit) CHECK_NEAR(hit.location.z, p.expected, p.extent ? 2.5f : 0.05f);
+    }
+    // The placed component is the cook's instance input, not a mutation of
+    // the shared rock. Keep the legacy cache namespace untouched.
+    auto* scaled_rock = al_export(1017);
+    const auto old_translation = get<Vec3>(scaled_rock, "Translation");
+    const auto cache_key = [&] {
+        std::vector<uint8_t> key;
+        collision_cache_inputs(f.lk, {al_package->name()}, &key, true);
+        return key;
+    };
+    const auto cooked_before = cache_key();
+    set_cooked_collision_flags(false);
+    const auto legacy_before = cache_key();
+    const Vec3 local_shift{0, 0, 12};
+    put(scaled_rock, "Translation", local_shift);
+    CHECK(legacy_before == cache_key());
+    set_cooked_collision_flags(true);
+    CHECK(cooked_before != cache_key());
+
+    const Vec3 top{-149500.f,-80620.f,-132230.f}, bottom{top.x,top.y,-132350.f};
+    constexpr Vec3 extent{17,17,39.5f};
+    const auto original = al_geometry.line_trace(top, bottom, extent, scaled_rock);
+    CollisionGeometry shifted;
+    const bool rebaked = bake(al_package, shifted);
+    put(scaled_rock, "Translation", old_translation);
+    CHECK(rebaked);
+    if (!rebaked) return;
+    const auto moved = shifted.line_trace(top, bottom, extent, scaled_rock);
+    CHECK(original.hit && moved.hit);
+    if (original.hit && moved.hit)
+        CHECK_NEAR(moved.location.z - original.location.z, 12.f, .08f);
+
 }
