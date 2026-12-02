@@ -3659,6 +3659,7 @@ void Kismet::checkpoint_restore(const CheckpointBytes& data, const CheckpointRes
     CheckpointReader r{data};
     if (r.word() != 2) throw std::runtime_error("unsupported Kismet checkpoint version");
     frame_ = int(r.count(INT32_MAX - 1));
+    if (matinee_) matinee_->checkpoint_clear();
     active_ops_.clear();
     delayed_inputs_.clear();
     saved_activations_.clear();

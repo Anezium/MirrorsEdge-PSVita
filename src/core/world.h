@@ -39,6 +39,7 @@ class World {
 public:
     World(Linker& lk, Vm& vm);
     ~World();
+    uint32_t generation() const { return generation_; }
     sphinx::WorldService* sphinx_service() { return sphinx_.get(); }
     Object* new_subobject(Class* cls, Object* owner, Object* model = nullptr);
     void instance_template_children(Object* instance, Object* model, const Class* child_class = nullptr);
@@ -214,6 +215,7 @@ public:
                      bool native_buffer = false);
 
 private:
+    uint32_t generation_;
     friend AnimTreeRuntime* animtree_runtime(World&, Object*);
     friend AnimTreeRuntime* animtree_runtime_for_object(World&, Object*);
     friend void animtree_reset_component(World&, Object*);

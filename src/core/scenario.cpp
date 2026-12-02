@@ -2034,6 +2034,7 @@ int run_scenario(ScenarioHost& host, const ScenarioOptions& options, ScenarioSta
         } else {
             host.log("Title New Game: starting Chapter1_L1_P at PlayerStart");
         }
+        gfx_reset();
         *st = ScenarioStats{};
         return run(host, chapter, st, continuing ? &slot : nullptr, available);
     } catch (const VmError& e) {

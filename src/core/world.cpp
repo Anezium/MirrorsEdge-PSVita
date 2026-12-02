@@ -16,6 +16,7 @@
 #include "streaming.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstdlib>
 #include <cstdio>
@@ -108,7 +109,9 @@ bool class_is_a(const Class* cls, const Class* base) {
     return result;
 }
 
+static std::atomic<uint32_t> next_world_generation{1};
 World::World(Linker& lk, Vm& vm) : ui_(*this), lk_(lk), vm_(vm) {
+    generation_ = next_world_generation.fetch_add(1, std::memory_order_relaxed);
     actor_class_ = lk.find_class("Engine.Actor");
     pawn_class_ = lk.find_class("Engine.Pawn");
     camera_class_ = lk.find_class("Engine.Camera");

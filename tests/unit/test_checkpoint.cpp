@@ -381,3 +381,16 @@ TEST(checkpoint_reflection_rejects_missing_array_element_descriptor) {
     }
     CHECK(rejected);
 }
+
+TEST(checkpoint_travel_distinguishes_reused_world_addresses) {
+    Linker lk;
+    Vm vm(lk);
+    alignas(World) uint8_t memory[sizeof(World)];
+    auto* a = new (memory) World(lk, vm);
+    const auto generation = a->generation();
+    a->~World();
+    auto* b = new (memory) World(lk, vm);
+    CHECK(static_cast<void*>(b) == static_cast<void*>(memory));
+    CHECK(b->generation() != generation);
+    b->~World();
+}
