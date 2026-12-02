@@ -5117,7 +5117,90 @@ void capture_pepper_grant(Vm& vm, Frame& frame, Object*, uint8_t*) {
     vm.finish(frame);
     pepper_grant_calls.push_back({weapon, level});
 }
+#ifdef AMR_HOST_NAVIGATION
+std::vector<uint8_t> pepper_ability_calls;
+void capture_pepper_ability(Vm& vm, Frame& frame, Object*, uint8_t*) {
+    pepper_ability_calls.push_back(vm.get_byte(frame));
+    vm.finish(frame);
+}
+#endif
 }  // namespace
+
+#ifdef AMR_HOST_NAVIGATION
+TEST(w1_vot06_ability_actions_apply_the_cooked_pepper_grant_and_aiming) {
+    if (skip_if_no_data()) return;
+    const char* dir = std::getenv("AMR_W1_FIGHT_PACKAGES");
+    if (!dir) dir = std::getenv("AMR_PACKAGE_DIR");
+    if (!dir) {
+        std::puts("    SKIP: VoT_06 level package directory is not configured");
+        return;
+    }
+
+    auto level = Package::load_file(std::string(dir) + "/Chapter1_W1_VoT_06_S.upk", nullptr);
+    CHECK(level);
+    if (!level) return;
+    Package* cooked = level.get();
+    Fixture fixture;
+    CHECK(fixture.load(std::move(level)));
+    if (!fixture.ok) return;
+    World& world = *fixture.world;
+    Vm& vm = *fixture.vm;
+    auto* grant_op = fixture.lk.resolve(cooked, 1340);
+    auto* aim_op = fixture.lk.resolve(cooked, 1339);
+    auto* controller = fixture.make("AliceGame.AlicePlayerController", nullptr, "PepperController");
+    auto* pawn = fixture.make("AliceGame.AlicePawn", nullptr, "PepperAlice");
+    CHECK(grant_op && aim_op && controller && pawn);
+    if (!grant_op || !aim_op || !controller || !pawn) return;
+    LocalPlayer player(world, vm);
+    std::string error;
+    CHECK(player.create(controller, &error));
+    if (world.local_player() != &player) {
+        std::printf("    player initialization: %s\n", error.c_str());
+        return;
+    }
+    CHECK_EQ(world.adopt_streamed_level(nullptr, {controller, pawn}), 2u);
+    put(controller, "Pawn", pawn);
+    put(controller, "MyAlicePawn", pawn);
+    put(pawn, "Controller", controller);
+
+    // Keep the real sequence links, local player variable, and cooked
+    // AddPiperGrinder condition. Observe only the controller call boundary.
+    auto* grant = vm.find_function(controller, names().make("AddNewAliceWeapon"));
+    auto* ability = vm.find_function(controller, names().make("SetAbility"));
+    auto* weapon_level = prop(controller, "WeaponLevel");
+    CHECK(grant && ability && weapon_level && weapon_level->array_dim > 3);
+    if (!grant || !ability || !weapon_level || weapon_level->array_dim <= 3) return;
+    CHECK(vm.register_native(grant->path(), capture_pepper_grant));
+    CHECK(vm.register_native(ability->path(), capture_pepper_ability));
+    grant->func_flags |= FUNC_Native;
+    ability->func_flags |= FUNC_Native;
+    ability->script.clear(); // The test double reads the event parameter buffer.
+    int32_t rank = 0;
+    auto* rank_bytes = controller->props + weapon_level->offset + 3 * weapon_level->elem_size;
+    std::memcpy(rank_bytes, &rank, sizeof rank);
+
+    register_kismet_natives(vm, world, false);
+    Kismet& k = *world.kismet();
+    CHECK(k.adopt_sequence(grant_op->outer, nullptr));
+    pepper_ability_calls.clear();
+    pepper_grant_calls.clear();
+    CHECK(k.activate_input(grant_op, 0));
+    CHECK(output_impulse(grant_op, 0));
+    CHECK_EQ(pepper_grant_calls.size(), 1u);
+    if (!pepper_grant_calls.empty()) {
+        CHECK(pepper_grant_calls.front().weapon == fixture.lk.find_class("AliceGame.EyeStaff"));
+        CHECK_EQ(pepper_grant_calls.front().level, 1);
+    }
+    rank = 2;
+    std::memcpy(rank_bytes, &rank, sizeof rank);
+    CHECK(k.activate_input(grant_op, 0));
+    CHECK_EQ(pepper_grant_calls.size(), 1u);
+    CHECK(k.activate_input(aim_op, 0));
+    CHECK(output_impulse(aim_op, 0));
+    CHECK((pepper_ability_calls == std::vector<uint8_t>{15, 15, 10}));
+    CHECK(world.event_errors().empty());
+}
+#endif
 
 TEST(w1_tv0031_cooked_grant_uses_controller_row_three_and_level_one) {
     Fixture* f = ready();

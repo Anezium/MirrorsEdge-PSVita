@@ -1743,8 +1743,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         }
         trace("f" + std::to_string(frame_) + " GFx invoke " + invocation +
               " on " + modal_.movie->path());
-    } else if (op->package && op->package->name() == "Chapter1_W1_VoT_05_S" &&
-               cls == "AliceGame.SeqAct_AliceAbilityControl") {
+    } else if ((vot05 || vot06) && cls == "AliceGame.SeqAct_AliceAbilityControl") {
         kset_bool(op, KbAutoActivateOutputLinks, false);
         auto* player = world_.local_player();
         Object* controller = player ? player->controller() : nullptr;
@@ -1757,7 +1756,8 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         }
         const bool add = input_impulse(0);
         const uint8_t ability = world_.get_byte(op, "AbilityToControl");
-        if (!add || (ability != 0 && ability != 8 && ability != 11 && ability != 14 && ability != 15)) {
+        if (!add || (ability != 0 && ability != 8 && ability != 10 &&
+                     ability != 11 && ability != 14 && ability != 15)) {
             stop(op, "AliceAbilityControl has an unsupported input or ability");
             return;
         }
