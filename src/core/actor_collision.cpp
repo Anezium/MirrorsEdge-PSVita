@@ -50,12 +50,12 @@ enum FieldId {
     CollisionRadius, CollisionHeight, BoxExtent, Brush, Touching,
     Owner, CollideWorld, ProjTarget, IgnoreEncroachers, BlockedByInstigator, CollideAsEncroacher,
     IgnoreRigidBodyPawns, PawnsOnly, Physics, Instigator, ComponentBlocksActors, ComponentCollides,
-    BlockZeroExtent, BlockNonZeroExtent, ControllerPawn, Base, FieldCount
+    BlockZeroExtent, BlockNonZeroExtent, ControllerPawn, Base, SkipAliceBlock, SkipNPCBlock, FieldCount
 };
 enum ClassId {
     StaticMesh, BrushComp, CylinderComp, BoxComp, StreamingVolume, Pawn, Controller,
     InterpActor, BrushActor, DynamicBlockingVolume, BlockingVolume, TriggerPawnsOnly,
-    KActor, KAsset, KActorFromStatic, PlayerController, Projectile, Vehicle, ClassCount
+    KActor, KAsset, KActorFromStatic, PlayerController, Projectile, Vehicle, AlicePawn, ClassCount
 };
 struct CollisionClass {
     Property* fields[FieldCount]{};
@@ -103,13 +103,14 @@ const CollisionClass& collision_class(Class* cls) {
             "CollisionRadius", "CollisionHeight", "BoxExtent", "Brush", "Touching",
             "Owner", "bCollideWorld", "bProjTarget", "bIgnoreEncroachers", "bBlockedByInstigator",
             "bCollideAsEncroacher", "bIgnoreRigidBodyPawns", "bPawnsOnly", "Physics", "Instigator",
-            "BlockActors", "CollideActors", "BlockZeroExtent", "BlockNonZeroExtent", "Pawn", "Base"
+            "BlockActors", "CollideActors", "BlockZeroExtent", "BlockNonZeroExtent", "Pawn", "Base",
+            "bSkipBlockingCheckWithAlice", "bSkipBlockingCheckWithOtherNPC"
         };
         static const char* const classes[] = {
             "StaticMeshComponent", "BrushComponent", "CylinderComponent", "BoxComponent",
             "LevelStreamingVolume", "Pawn", "Controller", "InterpActor", "Brush",
             "DynamicBlockingVolume", "BlockingVolume", "Trigger_PawnsOnly", "KActor", "KAsset",
-            "KActorFromStatic", "PlayerController", "Projectile", "Vehicle"
+            "KActorFromStatic", "PlayerController", "Projectile", "Vehicle", "AlicePawn"
         };
         for (int i = 0; i < Owner; ++i)
             access.fields[i] = cls->find_prop(names().make(fields[i]));
@@ -545,10 +546,23 @@ bool ignores_blocking(Object* actor, Object* other) {
            (class_contains(actor, KActorFromStatic) && class_contains(other, Pawn));
 }
 
+bool pawn_block_override(Object* pawn, Object* other) {
+    if (!pawn) return false;
+    const bool alice_flag = bool_prop(pawn, SkipAliceBlock);
+    const bool npc_flag = bool_prop(pawn, SkipNPCBlock);
+    if (!alice_flag && !npc_flag) return false;
+    Object* candidate = class_contains(other, Pawn) ? other :
+        class_contains(other, Controller) ? object_prop(other, ControllerPawn) : nullptr;
+    if (!candidate || !class_contains(candidate, Pawn)) return false;
+    const bool alice = class_contains(candidate, AlicePawn) || class_contains(other, PlayerController);
+    return alice ? alice_flag : npc_flag;
+}
+
 bool blocks_source(Object* source, Object* actor, Object* component) {
     if (!source || !trace_flag(component, ComponentBlocksActors)) return false;
     if (bool_prop(actor, WorldGeometry))
         return bool_prop(source, CollideWorld) && bool_prop(actor, BlockActors);
+    if (pawn_block_override(source, actor) || pawn_block_override(actor, source)) return false;
     if (ignores_blocking(actor, source) || ignores_blocking(source, actor)) return false;
     if (class_contains(actor, BrushActor) || is_encroacher(actor))
         return bool_prop(source, CollideWorld) && bool_prop(actor, BlockActors);
@@ -611,6 +625,7 @@ bool ActorLineTrace::accepts(Object* actor, Object* component, CollisionSource g
     if (!mover && (bool_prop(actor, WorldGeometry) || class_contains(actor, DynamicBlockingVolume)))
         return true;
     if (!mover && targets == ActorTraceTargets::World) return false;
+    if (pawn_block_override(source, actor)) return false;
     if (targets == ActorTraceTargets::Blocking) return blocks_source(source, actor, component);
     if (targets != ActorTraceTargets::Projectile || class_contains(actor, Pawn)) return true;
     return bool_prop(actor, ProjTarget) ||

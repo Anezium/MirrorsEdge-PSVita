@@ -17,6 +17,7 @@
 #include "linker.h"
 #include "names.h"
 #include "objects.h"
+#include "npc_notifies.h"
 #include "vm.h"
 #include "world.h"
 #include "core/sphinx/world_service.h"
@@ -143,6 +144,15 @@ void n_RegisterSphinxEvent(Vm& vm, Frame& f, Object* self, uint8_t*) {
     World& world = *world_of(vm, f);
     if (auto* service = world.sphinx_service(); service && kynapse_controller_brain(world, self))
         service->queue_subcondition(world.get_object(self, "Pawn"), {type, {}, first, second});
+}
+
+// Retail 0x82B1B7B8: the controller submits permission as payload rather
+// than treating it as a condition for allocating the event.
+void n_NotifyShieldReact(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const int32_t index = vm.get_int(f);
+    const bool may_break = vm.get_bool(f);
+    vm.finish(f);
+    notify_shield_react(*world_of(vm, f), self, index, may_break);
 }
 
 void n_KynapsePawnDied(Vm& vm, Frame& f, Object* self, uint8_t*) {
@@ -331,14 +341,6 @@ void n_CustomNPC(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
         constexpr uint8_t Head = 2;
         constexpr uint8_t ParentAttach = 0;
         constexpr uint8_t SocketAttach = 1;
-        if (kind == Head)
-            vm.fail(&f, "CustomNPC: alternate reference skeleton for Head attachment is not implemented");
-        if (kind != Body && attach == SocketAttach) {
-            const int32_t socket_row = row.get<int32_t>("AttachSocketComponentIndex");
-            if (socket_row >= 0 && socket_row < i &&
-                attachments.at(socket_row).get<Object*>("CurrentAttachmentMeshComponent"))
-                vm.fail(&f, "CustomNPC: SocketAttach transform is not implemented");
-        }
         Object* component = kind == Body ? mesh : vm.new_object(component_class, pawn, Name{});
         if (!component) vm.fail(&f, "CustomNPC: failed to create skeletal mesh component");
         row.set("CurrentAttachmentMeshComponent", component);
@@ -365,7 +367,24 @@ void n_CustomNPC(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
         if (scale > .0001f) world.set_float(component, "Scale", scale);
 
         if (kind != Body) {
+            if (kind == Head) set_component(world, pawn, "HeadComponent", component);
             if (attach == ParentAttach) set_component(world, component, "ParentAnimComponent", mesh);
+            if (attach == SocketAttach) {
+                const int32_t socket_row = row.get<int32_t>("AttachSocketComponentIndex");
+                Object* parent = socket_row >= 0 && socket_row < i
+                    ? attachments.at(socket_row).get<Object*>("CurrentAttachmentMeshComponent") : nullptr;
+                if (parent) {
+                    const auto socket = row.get<Name>("AttachSocketName");
+                    world.event_parms(parent, "AttachComponentToSocket", [&](Function* fn, uint8_t* parms) {
+                        for (const Property* p : fn->own_props) {
+                            if (!(p->prop_flags & CPF_Parm)) continue;
+                            if (p->pk == PropKind::Name) put_name(parms + p->offset, socket);
+                            if (p->pk == PropKind::Component || p->pk == PropKind::Object)
+                                put_object(parms + p->offset, component);
+                        }
+                    }, {}, true);
+                }
+            }
             set_component(world, component, "LightEnvironment", ref_of(world, mesh, "LightEnvironment"));
             world.set_bool(component, "BlockZeroExtent", false);
             world.set_bool(component, "BlockNonZeroExtent", false);
@@ -441,6 +460,13 @@ bool kynapse_damage_notification_allowed(World& world, Object* pawn, int32_t bra
     return !world.get_bool(world.world_info(), "bNPCBlindOn");
 }
 
+void notify_shield_react(World& world, Object* controller, int32_t index, bool may_break) {
+    Object* pawn = world.get_object(controller, "Pawn");
+    if (auto* service = world.sphinx_service();
+        service && kynapse_controller_brain(world, controller) && npc_can_shield(world, pawn))
+        service->queue_shield_react(pawn, index, may_break);
+}
+
 void set_pre_attack_hit_observer(PreAttackHitObserver observer) { pre_attack_hit_observer() = std::move(observer); }
 
 void weapon_pre_attack_hit(World& world, Object* weapon, Object* pawn, int32_t count, bool shield, int32_t shield_index) {
@@ -475,6 +501,7 @@ void register_kynapse_natives(Vm& vm, World& world) {
         {"AliceGame.AliceGameKynapseAIController.NotifyEventBeLockOn", n_NotifyEventBeLockOn},
         {"AliceGame.AliceGameKynapseAIController.RegisterSphinxEvent", n_RegisterSphinxEvent},
         {"AliceGame.AliceGameKynapseAIController.KynapsePawnDied", n_KynapsePawnDied},
+        {"AliceGame.AliceGameKynapseAIController.NotifyShieldReact", n_NotifyShieldReact},
         {"AliceGame.AliceGameKynapseAIController.GetLookatPawn", n_GetLookatPawn},
         {"AliceGame.AliceGameWeaponBase.ScriptPreAttackHit", n_ScriptPreAttackHit},
         {"AliceGame.AliceGameKynapsePawn.ForceDetechFromAlice", n_ForceDetechFromAlice},

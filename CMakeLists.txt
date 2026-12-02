@@ -37,6 +37,9 @@ set(AMR_CORE_SOURCES
   src/core/natives_core.cpp
   src/core/natives_engine.cpp
   src/core/natives_kynapse.cpp
+  src/core/combat_radius.cpp
+
+  src/core/npc_projectile.cpp
   src/core/npc_notifies.cpp
   src/core/player.cpp
   src/core/live_camera.cpp
@@ -408,6 +411,12 @@ else()
     set_tests_properties(sphinx_tv0009 sphinx_tv0009_fight_runtime sphinx_tv0013 sphinx_tv0014 sphinx_tv0025_wave2
       sphinx_tv0026_strikeback sphinx_tv0027 PROPERTIES LABELS "private-data")
     if(TARGET amr_world)
+      add_executable(amr_w1_family_fixture tests/unit/w1_family_fixture.cpp)
+      target_link_libraries(amr_w1_family_fixture amr_core)
+      foreach(family IN ITEMS doomgrub madcap eyepot)
+        add_test(NAME w1_family_${family} COMMAND amr_w1_family_fixture ${family} --verify-prefix)
+        set_tests_properties(w1_family_${family} PROPERTIES LABELS "private-data" SKIP_RETURN_CODE 77)
+      endforeach()
       add_test(NAME w1_tv0028_gfx COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/test_tv0028.py" $<TARGET_FILE:amr_world>)
       set_tests_properties(w1_tv0028_gfx PROPERTIES LABELS "private-data")

@@ -15,10 +15,24 @@ struct MeleeBounds {
     bool valid = false;
     void include(Vec3 point);
 };
+bool melee_bounds_overlap(const MeleeBounds& a, const MeleeBounds& b);
 MeleeBounds physics_asset_pose_bounds(World& world, Object* mesh, Object* asset);
 Object* physics_asset_first_body_material(Object* asset);
 bool weapon_melee_bounds(World& world, Object* mesh_owner, Object* mesh, Object* asset,
                          std::vector<MeleeBounds>& out, Object* attached_pawn = nullptr);
+
+// The retail row result domain is shared by independent shield and body tests.
+enum class ShieldTest : uint8_t { Overlap, Miss, Unavailable };
+enum class MeleeLane : uint8_t { Neither, Shield, Body };
+struct ShieldSelection {
+    ShieldTest test = ShieldTest::Unavailable;
+    int32_t row = -1;
+    bool consider(ShieldTest next, int32_t index);
+};
+MeleeLane vorpal_primary_lane(ShieldTest shield, ShieldTest body);
+bool vorpal_front_angles(Rot3 attacker, Rot3 facing, Rot3 reference, float yaw_degrees, float pitch_degrees,
+                         float distance_squared);
+bool vorpal_shield_fx(MeleeLane lane, uint8_t auxiliary, bool skip_bit, int32_t reaction_index);
 
 // Returns true for the native melee notify class, which has no cooked Notify
 // body to dispatch at the ordinary AnimNotify script entry point.
@@ -48,6 +62,8 @@ bool alice_melee_prediction_notify(World& world, Object* owner, Object* notify);
 // AliceAnimNotify_AllowFacingTarget: copies the notify's flag to the Alice
 // pawn's bAllowFacingTargetInSpeicalMove; no rotation happens here.
 bool alice_allow_facing_notify(World& world, Object* owner, Object* notify);
+void npc_projectile_prepare_knockback(World& world, Object* projectile, Object* target, Vec3 position);
+void npc_weapon_begin_radius(World& world, Object* weapon);
 void weapon_melee_tick(World& world, Object* weapon, float dt = 0.f);
 void register_weapon_melee_natives(Vm& vm);
 bool weapon_melee_damage(World& world, Object* weapon, Object* owner, Object* target,

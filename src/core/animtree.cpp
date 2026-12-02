@@ -787,6 +787,10 @@ struct AnimTreeRuntime::Impl {
     Object* mesh_object = nullptr;
     Object* tree_root = nullptr;
     MeshEntry* mesh_entry = nullptr;
+    MeshEntry* alternate_reference = nullptr;
+    const BoneXform& reference(size_t index) const {
+        return (alternate_reference ? alternate_reference : mesh_entry)->mesh.bones[index].ref;
+    }
     std::vector<Object*> nodes;
     std::vector<Object*> cooked_bound_nodes;
     bool cooked_component_owner = false;
@@ -894,6 +898,17 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
             im->world->note_once("animtree: skeletal mesh decode failed for " + im->mesh_object->path() +
                              ": " + im->mesh_entry->error);
         return false;
+    }
+    // CustomNPC selects the body component's alternate ref skeleton from
+    // the selected Head row only when the bone counts agree.
+    if (!im->owner) im->owner = find_owner(*im->world, im->component);
+    if (get_object(im->owner, "Mesh") == im->component) {
+        Object* head = get_object(im->owner, "HeadComponent");
+        Object* alternate = get_object(head, "SkeletalMesh");
+        MeshEntry* entry = nullptr;
+        if (alternate && ensure_mesh(*im->anim_cache, alternate, &entry) &&
+            entry->mesh.bones.size() == im->mesh_entry->mesh.bones.size())
+            im->alternate_reference = entry;
     }
     im->tree_root = get_object(im->component, "AnimTreeTemplate");
     if (!im->tree_root) {
@@ -1430,7 +1445,7 @@ void eval_pose(AnimTreeRuntime::Impl* im, Object* node, float weight, PoseAcc* a
         const bool extract = options[0] == 2 || options[1] == 2 || options[2] == 2;
         const size_t root_bone = size_t(mesh.root_motion_bone);
         auto root_at = [&](float t) {
-            BoneXform r = root_bone < mesh.bones.size() ? mesh.bones[root_bone].ref : BoneXform{};
+            BoneXform r = root_bone < mesh.bones.size() ? im->reference(root_bone) : BoneXform{};
             if (root_bone < entry->tracks_of_bone.size())
                 for (int track : entry->tracks_of_bone[root_bone])
                     if (size_t(track) < entry->seq.tracks.size())
@@ -1441,7 +1456,7 @@ void eval_pose(AnimTreeRuntime::Impl* im, Object* node, float weight, PoseAcc* a
         const Quat comp_to_mesh{-mesh_to_comp.x, -mesh_to_comp.y, -mesh_to_comp.z, mesh_to_comp.w};
         BoneXform x;
         for (size_t b = 0; b < mesh.bones.size(); ++b) {
-            x = mesh.bones[b].ref;
+            x = im->reference(b);
             for (int t : entry->tracks_of_bone[b]) {
                 if (size_t(t) >= entry->seq.tracks.size()) continue;
                 sample_track(entry->seq.tracks[size_t(t)], st.time, st.length, st.looping, &x.pos,
@@ -1509,8 +1524,8 @@ void eval_pose(AnimTreeRuntime::Impl* im, Object* node, float weight, PoseAcc* a
             float per = child2;
             if (pit != im->per_bone.end() && bone < pit->second.size())
                 per = child2 * pit->second[bone];
-            BoneXform xa = a.bone(bone, mesh.bones[bone].ref);
-            BoneXform xb = b.bone(bone, mesh.bones[bone].ref);
+            BoneXform xa = a.bone(bone, im->reference(bone));
+            BoneXform xb = b.bone(bone, im->reference(bone));
             BoneXform x;
             x.pos = Vec3{xa.pos.x + (xb.pos.x - xa.pos.x) * per,
                          xa.pos.y + (xb.pos.y - xa.pos.y) * per,
@@ -1554,7 +1569,7 @@ void build_pose(AnimTreeRuntime::Impl* im) {
     acc.reset(mesh.bones.size());
     if (im->tree_root) eval_pose(im, im->tree_root, 1.0f, &acc, 0);
     im->local_pose.resize(mesh.bones.size());
-    for (size_t b = 0; b < mesh.bones.size(); ++b) im->local_pose[b] = acc.bone(b, mesh.bones[b].ref);
+    for (size_t b = 0; b < mesh.bones.size(); ++b) im->local_pose[b] = acc.bone(b, im->reference(b));
     im->has_root_motion = acc.root_weight > 0.0f;
     im->root_motion = im->has_root_motion
         ? Vec3{acc.root_delta.x / acc.root_weight, acc.root_delta.y / acc.root_weight, acc.root_delta.z / acc.root_weight}
@@ -2359,6 +2374,83 @@ bool animtree_visual_socket(World& world, const Object* component, Name socket, 
     const auto result = xform_mul((*pose)[index],relative);
     *location = result.pos;
     *rotation = rot_from_quat(result.rot);
+    return true;
+}
+
+namespace {
+Vec3 transform_component_point(World& world, Object* component, Vec3 point, bool direction) {
+    const auto axes = world.get_vec(component, "Scale3D");
+    const float scale = world.get_float(component, "Scale");
+    point = quat_rotate(quat_from_rot(world.get_rot(component, "Rotation")),
+                        {point.x * axes.x * scale, point.y * axes.y * scale, point.z * axes.z * scale});
+    if (!direction) {
+        const auto offset = world.get_vec(component, "Translation");
+        point = {point.x + offset.x, point.y + offset.y, point.z + offset.z};
+    }
+    return point;
+}
+}
+
+bool animtree_component_to_world(World& world, Object* component, Object* owner,
+                                 Vec3* value, bool direction) {
+    if (!component || !owner || !value) return false;
+    Vec3 point = transform_component_point(world, component, *value, direction);
+    const auto binding = world.skeletal_attachment(component);
+    if (binding.parent) {
+        auto* tree = animtree_runtime(world, binding.parent);
+        Vec3 center;
+        Quat rotation;
+        float scale;
+        if (!tree || binding.socket.none() || !tree->socket_transform(binding.socket, 1, &center, nullptr,
+                                                                        &rotation, &scale)) return false;
+        point = quat_rotate(rotation, {point.x * scale, point.y * scale, point.z * scale});
+        if (!direction) point = {point.x + center.x, point.y + center.y, point.z + center.z};
+        point = transform_component_point(world, binding.parent, point, direction);
+    }
+    if (!direction) {
+        const auto pivot = world.get_vec(owner, "PrePivot");
+        point = {point.x - pivot.x, point.y - pivot.y, point.z - pivot.z};
+    }
+    const auto axes = world.get_vec(owner, "DrawScale3D");
+    const float scale = world.get_float(owner, "DrawScale");
+    point = quat_rotate(quat_from_rot(world.get_rot(owner, "Rotation")),
+                        {point.x * axes.x * scale, point.y * axes.y * scale, point.z * axes.z * scale});
+    if (!direction) {
+        const auto center = world.get_vec(owner, "Location");
+        point = {point.x + center.x, point.y + center.y, point.z + center.z};
+    }
+    *value = point;
+    return true;
+}
+
+bool animtree_world_socket(World& world, Object* component, Object* owner, Name socket,
+                           Vec3* location, Rot3* rotation) {
+    if (!component || !owner || socket.none()) return false;
+    auto* tree = animtree_runtime(world, component);
+    Vec3 center;
+    Quat axes;
+    if (!tree || !tree->socket_transform(socket, 1, &center, nullptr, &axes)) {
+        Rot3 local;
+        if (!animtree_visual_socket(world, component, socket, &center, &local)) return false;
+        axes = quat_from_rot(local);
+    }
+    Vec3 x = quat_rotate(axes, {1, 0, 0});
+    Vec3 y = quat_rotate(axes, {0, 1, 0});
+    if (!animtree_component_to_world(world, component, owner, &center) ||
+        !animtree_component_to_world(world, component, owner, &x, true) ||
+        !animtree_component_to_world(world, component, owner, &y, true)) return false;
+    if (location) *location = center;
+    if (rotation) {
+        int32_t angles[3];
+        const float forward[] = {x.x, x.y, x.z};
+        vector_to_rot(forward, angles);
+        const Vec3 right = quat_rotate(quat_from_rot({angles[0], angles[1], 0}), {0,1,0});
+        const Vec3 up = quat_rotate(quat_from_rot({angles[0], angles[1], 0}), {0,0,1});
+        constexpr float units_per_rad = 65536.f / 6.28318530718f;
+        const int32_t roll = ue_round(detmath::atan2(-(y.x*up.x + y.y*up.y + y.z*up.z),
+                                                     y.x*right.x + y.y*right.y + y.z*right.z) * units_per_rad);
+        *rotation = {angles[0], angles[1], roll};
+    }
     return true;
 }
 

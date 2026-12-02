@@ -21,15 +21,18 @@
 #include "core/kismet.h"
 #include "core/natives_engine.h"
 #include "core/natives_kynapse.h"
+#include "core/sphinx/fight.h"
 #include "core/npc_notifies.h"
 #include "core/native_retention.h"
 #include "core/streaming.h"
+#include "core/npc_projectile.h"
 #include "core/package.h"
 #include "core/props.h"
 #include "core/vm.h"
 #include "core/world.h"
 #include "core/animtree.h"
 #include "core/config.h"
+#include "core/combat_radius.h"
 #include "core/movement.h"
 #include "core/level_collision.h"
 #include "core/player.h"
@@ -4348,4 +4351,555 @@ TEST(w1_streamed_sublevel_reads_shared_mesh_from_cooked_retention) {
     CHECK_EQ(cat->package->retained_native_export_bytes(index), size_t(0));
     CHECK(take_native_export_errors().empty());
     CHECK_EQ(io_delta(before).native_reopens, uint64_t(0));
+}
+
+TEST(w1_tv0030_phat_collision_edits_components_independently) {
+    auto* f = ready();
+    if (!f) return;
+    auto& w = *f->world;
+    auto* pawn = f->make("AliceGame.AliceGameDoomGrubPawn", nullptr, "TV0030PhatPawn");
+    auto* cylinder = f->make("Engine.CylinderComponent", pawn, "TV0030PhatCylinder");
+    auto* mesh = f->make("Engine.SkeletalMeshComponent", pawn, "TV0030PhatMesh");
+    CHECK(pawn && cylinder && mesh);
+    if (!(pawn && cylinder && mesh)) return;
+    put(pawn, "CylinderComponent", cylinder);
+    put(pawn, "Mesh", mesh);
+    w.set_byte(pawn, "Physics", 2);
+    w.set_bool(cylinder, "BlockActors", true);
+    w.set_bool(cylinder, "CollideActors", true);
+    w.set_bool(mesh, "BlockZeroExtent", false);
+    w.set_bool(mesh, "BlockNonZeroExtent", false);
+    CHECK(call(w, pawn, "EnableKynapsePawnPhysicalAssetCollision", {}));
+    CHECK(!w.get_bool(cylinder, "BlockActors"));
+    CHECK(w.get_bool(cylinder, "CollideActors"));
+    CHECK(!w.get_bool(mesh, "BlockZeroExtent"));
+    CHECK(w.get_bool(mesh, "BlockNonZeroExtent"));
+    CHECK_EQ(w.get_byte(pawn, "Physics"), 2);
+    put<Object*>(pawn, "CylinderComponent", nullptr);
+    w.set_bool(mesh, "BlockNonZeroExtent", false);
+    CHECK(call(w, pawn, "EnableKynapsePawnPhysicalAssetCollision", {}));
+    CHECK(w.get_bool(mesh, "BlockNonZeroExtent"));
+}
+
+TEST(w1_tv0030_shield_rows_require_availability_and_active_state) {
+    auto* f = ready();
+    if (!f) return;
+    auto& w = *f->world;
+    auto* pawn = f->make("AliceGame.AliceGameMadcapPawn", nullptr, "TV0030ShieldPawn");
+    CHECK(pawn);
+    if (!(pawn)) return;
+    Struct* rows = nullptr;
+    auto* second = link(pawn, "ShieldComponentsArray", 1, &rows);
+    CHECK(second && rows);
+    if (!(second && rows)) return;
+    auto* first = link(pawn, "ShieldComponentsArray", 0, &rows);
+    auto* available = member(rows, "bAvaliable");
+    auto* active = member(rows, "bInShield");
+    CHECK(first && available && active);
+    if (!(first && available && active)) return;
+    bool_set(available, first + available->offset, true);
+    bool_set(available, second + available->offset, false);
+    bool_set(active, first + active->offset, false);
+    bool_set(active, second + active->offset, true);
+    CHECK(!npc_can_shield(w, pawn));
+    npc_set_shield_active(w, pawn, -1, true);
+    npc_set_shield_active(w, pawn, 2, true);
+    CHECK(!npc_can_shield(w, pawn));
+    npc_set_shield_active(w, pawn, 1, true);
+    CHECK(!bool_get(active, second + active->offset));
+    npc_set_shield_active(w, pawn, 0, true);
+    CHECK(npc_is_shield_active(w, pawn, 0));
+    CHECK(npc_can_shield(w, pawn));
+    npc_set_shield_active(w, pawn, 0, false);
+    CHECK(!npc_can_shield(w, pawn));
+    CHECK(bool_get(available, first + available->offset));
+}
+
+TEST(w1_tv0030_grub_root_motion_notify_changes_the_live_mesh_not_actor_physics) {
+    auto* f = ready();
+    if (!f) return;
+    auto& w = *f->world;
+    auto* pawn = f->make("AliceGame.AliceGameDoomGrubPawn", nullptr, "TV0030RootPawn");
+    auto* mesh = f->make("Engine.SkeletalMeshComponent", pawn, "TV0030RootMesh");
+    auto* notify = f->make("AliceGame.AliceAnimNotify_SetRootMotionMode", nullptr, "TV0030RootNotify");
+    CHECK(pawn && mesh && notify);
+    if (!pawn || !mesh || !notify) return;
+    put(pawn, "Mesh", mesh);
+    w.set_byte(pawn, "Physics", 1);
+    w.set_byte(notify, "NewRMM", 3);
+    CHECK(npc_native_notify(w, nullptr, notify));
+    CHECK(npc_native_notify(w, pawn, notify));
+    CHECK_EQ(w.get_byte(mesh, "RootMotionMode"), 3);
+    CHECK_EQ(w.get_byte(pawn, "Physics"), 1);
+}
+
+TEST(w1_tv0030_npc_range_socket_draws_only_for_a_multi_entry_interval) {
+    static uint32_t draws = 0;
+    draws = 0;
+    const auto draw = +[]() -> uint32_t { ++draws; return 7; };
+    CHECK_EQ(npc_random_range_socket(3, 5, draw), 4);
+    CHECK_EQ(draws, 1u);
+    CHECK_EQ(npc_random_range_socket(6, 6, draw), 6);
+    CHECK_EQ(npc_random_range_socket(9, 3, draw), 9);
+    CHECK_EQ(draws, 1u);
+}
+
+TEST(w1_tv0030_npc_radius_and_range_notifies_skip_without_inventory) {
+    auto* f = ready();
+    if (!f) return;
+    auto& w = *f->world;
+    auto* pawn = f->make("AliceGame.AliceGameEyePotPawn", nullptr, "TV0030RangePawn");
+    auto* mesh = f->make("Engine.SkeletalMeshComponent", pawn, "TV0030RangeMesh");
+    auto* range = f->make("AliceGame.AliceAnimNotify_NPCRangeFireLauch", nullptr, "TV0030RangeNotify");
+    auto* radius = f->make("AliceGame.AliceAnimNotify_TriggerRadiusDamage", nullptr, "TV0030RadiusNotify");
+    CHECK(pawn && mesh && range && radius);
+    if (!pawn || !mesh || !range || !radius) return;
+    put(pawn, "Mesh", mesh);
+    put<Object*>(pawn, "InvManager", nullptr);
+    auto* cls = f->lk.find_class("AliceGame.NPCWeapon_EyePot_Range");
+    put(range, "WeaponClass", cls);
+    put(radius, "WeaponClass", cls);
+    const auto errors = w.event_errors().size();
+    const auto notes = w.notes().size();
+    CHECK(npc_native_notify(w, pawn, range));
+    CHECK(npc_native_notify(w, pawn, radius));
+    CHECK_EQ(w.event_errors().size(), errors);
+    CHECK_EQ(w.notes().size(), notes);
+}
+
+// Hand-transcribed retail vectors (TV-0046). These invoke the same decisions
+// as the live collision and projectile lanes, without requiring the packages.
+TEST(w1_tv0046_vorpal_shield_lane) {
+    struct Case { std::vector<int> rows; int body; MeleeLane lane; int row; };
+    const Case vectors[] = {
+        {{0}, 0, MeleeLane::Shield, 0}, // f111-shield-overlap-body-overlap
+        {{0}, 1, MeleeLane::Shield, 0}, // f111-shield-overlap-body-miss
+        {{0}, 2, MeleeLane::Shield, 0}, // f111-shield-overlap-body-unavailable
+        {{1}, 0, MeleeLane::Shield, 0}, // f111-shield-tested-miss-body-overlap
+        {{1}, 1, MeleeLane::Neither, -1}, // f111-both-miss
+        {{2}, 0, MeleeLane::Body, -1}, // f111-unavailable-shield-body-overlap
+        {{2}, 2, MeleeLane::Neither, -1}, // f111-both-unavailable
+        {{1, 0, 0}, 0, MeleeLane::Shield, 1}, // f111-first-overlap-wins
+        {{1, 1, 2}, 0, MeleeLane::Shield, 1}, // f111-last-usable-miss-wins
+        {{2, 2}, 0, MeleeLane::Body, -1}, // f111-no-admitted-shield
+    };
+    for (const auto& test : vectors) {
+        ShieldSelection selected;
+        for (size_t i = 0; i < test.rows.size(); ++i)
+            if (selected.consider(ShieldTest(test.rows[i]), int32_t(i))) break;
+        const auto lane = vorpal_primary_lane(selected.test, ShieldTest(test.body));
+        CHECK(lane == test.lane);
+        CHECK_EQ(lane == MeleeLane::Shield ? selected.row : -1, test.row);
+    }
+}
+
+TEST(w1_tv0046_strict_shield_facing_and_effect_admission) {
+    CHECK(vorpal_front_angles({32768, 32768, 0}, {}, {}, 45.f, 90.f, 9.9e-05f) == true); // near-coincident-bypasses-angle
+    CHECK(vorpal_front_angles({0, 32768, 0}, {}, {}, 45.f, 90.f, 0.000101f) == false); // outside-near-coincident-opposite
+    CHECK(vorpal_front_angles({0, 8191, 0}, {}, {}, 45.f, 90.f, 10000.f) == true); // bLocked-yaw-inner
+    CHECK(vorpal_front_angles({0, 8192, 0}, {}, {}, 45.f, 90.f, 10000.f) == false); // bLocked-yaw-outer
+    CHECK(vorpal_front_angles({16381, 0, 0}, {}, {}, 45.f, 90.f, 10000.f) == true); // bLocked-pitch-inner
+    CHECK(vorpal_front_angles({16382, 0, 0}, {}, {}, 45.f, 90.f, 10000.f) == false); // bLocked-pitch-outer
+    CHECK(vorpal_front_angles({0, 32768, 0}, {}, {}, 180.f, 180.f, 10000.f) == false); // fallback-directly-behind
+    CHECK(vorpal_shield_fx(MeleeLane::Shield, 2, false, 12) == true); // shield-fx-material-dispatch
+    CHECK(vorpal_shield_fx(MeleeLane::Shield, 2, true, 12) == false); // shield-fx-suppression
+    CHECK(vorpal_shield_fx(MeleeLane::Shield, 2, true, -1) == true); // skip-bit-without-package
+    CHECK(vorpal_shield_fx(MeleeLane::Shield, 0, false, -1) == false); // skip-if-aux-returned-zero
+    CHECK(vorpal_shield_fx(MeleeLane::Body, 2, false, -1) == false); // body-does-not-play-shield-fx
+}
+
+TEST(w1_tv0046_eyepot_trace_and_direct_contact) {
+    const auto flat = npc_projectile_trace_init({}, {1400.f, 0.f, 0.f}, {1400.f, 300.f, 0.f}, 1400.f, 4000.f, true);
+    CHECK_EQ(flat.destination.x, 1400.f);
+    CHECK_EQ(flat.destination.y, 0.f);
+    CHECK_EQ(flat.velocity.x, 1400.f);
+    CHECK_EQ(flat.acceleration.x, 0.f);
+    CHECK_EQ(flat.flight_time, 1.f);
+    CHECK_EQ(flat.life_span, 3.f);
+    const auto tall = npc_projectile_trace_init({}, {1400.f, 0.f, 0.f}, {1050.f, 300.f, 1400.f}, 1400.f, 4000.f, true);
+    CHECK_EQ(tall.destination.x, 1050.f);
+    CHECK_EQ(tall.destination.y, 0.f);
+    CHECK_EQ(tall.destination.z, 1400.f);
+    CHECK(std::abs(tall.velocity.x - 2333.3333f) < .002f);
+    CHECK(std::abs(tall.acceleration.x - -2389.3333f) < .002f);
+    CHECK(std::abs(tall.acceleration.z - 1792.f) < .002f);
+    CHECK_EQ(tall.flight_time, 1.25f);
+    CHECK_EQ(tall.life_span, 3.25f);
+    CHECK(std::abs(npc_projectile_flight_time(.01f, .02f) - -.01f) < .00001f);
+    CHECK(npc_projectile_direct_overlap({}, {20,0,0}, {{12,-2,-1},{18,2,1},true}));
+    CHECK(!npc_projectile_direct_overlap({}, {20,0,0}, {{12,1,-1},{18,3,1},true}));
+    CHECK_EQ(npc_projectile_direct_damage(8.f, 0, false), 8);
+    CHECK_EQ(npc_projectile_direct_damage(8.f, 0, true), 0);
+    CHECK(npc_projectile_class_admitted(false, true, true, false));
+    CHECK(npc_projectile_class_admitted(false, false, false, true));
+    CHECK(!npc_projectile_class_admitted(true, true, true, false));
+    CHECK(!npc_projectile_class_admitted(false, false, true, false));
+}
+
+TEST(w1_tv0046_shield_box_edge_and_gap) {
+    const MeleeBounds blade{{0,0,0},{4,2,2},true};
+    CHECK(melee_bounds_overlap(blade, {{4,1,-1},{6,3,1},true}));
+    CHECK(!melee_bounds_overlap(blade, {{4.01f,1,-1},{6,3,1},true}));
+}
+
+TEST(w1_tv0046_eyepot_component_pose) {
+    auto* f = ready();
+    if (!f) return;
+    auto* pawn = f->make("AliceGame.AliceGameEyePotPawn", nullptr, "TV0046SocketPawn");
+    auto* mesh = f->make("Engine.SkeletalMeshComponent", pawn, "TV0046SocketMesh");
+    CHECK(pawn && mesh);
+    if (!pawn || !mesh) return;
+    auto& w = *f->world;
+    w.set_vec(pawn, "Location", {100,200,300});
+    w.set_rot(pawn, "Rotation", {0,16384,0});
+    w.set_float(pawn, "DrawScale", 1.f);
+    w.set_vec(pawn, "DrawScale3D", {1,1,1});
+    w.set_float(mesh, "Scale", 1.15f);
+    w.set_vec(mesh, "Scale3D", {1,1,1});
+    Vec3 point{15.71178055f,0,0};
+    Vec3 forward{1,0,0};
+    CHECK(animtree_component_to_world(w, mesh, pawn, &point));
+    CHECK(animtree_component_to_world(w, mesh, pawn, &forward, true));
+    CHECK(std::abs(point.x - 100.f) < .0001f && std::abs(point.y - 218.0685476f) < .0001f &&
+          std::abs(point.z - 300.f) < .0001f);
+    CHECK(std::abs(forward.x) < .0001f && std::abs(forward.y / 1.15f - 1.f) < .0001f &&
+          std::abs(forward.z) < .0001f);
+}
+
+TEST(w1_tv0046_exact_inventory_class_and_start_fire_veto) {
+    auto* f = ready();
+    if (!f) return;
+    auto& w = *f->world;
+    auto* pawn = f->make("AliceGame.AliceGameEyePotPawn", nullptr, "TV0046NotifyPawn");
+    auto* inv = f->make("Engine.InventoryManager", pawn, "TV0046Inventory");
+    auto* range = f->make("AliceGame.AliceAnimNotify_NPCRangeFireLauch", nullptr, "TV0046RangeNotify");
+    auto* exact = f->make("AliceGame.NPCWeapon_EyePot_Range", pawn, "TV0046RangeWeapon");
+    auto* wrong = f->make("AliceGame.NPCWeapon_General_Melee_Sharp1", pawn, "TV0046WrongWeapon");
+    CHECK(pawn && inv && range && exact && wrong);
+    if (!pawn || !inv || !range || !exact || !wrong) return;
+    put(range, "WeaponClass", exact->cls);
+    put(range, "RangeAttackSocketIndex", int32_t(0));
+    put(exact, "CurrentRangeAttackSocketIndex", int32_t(2));
+    put(wrong, "CurrentRangeAttackSocketIndex", int32_t(3));
+    put(pawn, "InvManager", inv);
+    put(inv, "InventoryChain", wrong);
+    CHECK(npc_native_notify(w, pawn, range));
+    CHECK_EQ(get<int32_t>(wrong, "CurrentRangeAttackSocketIndex"), 3);
+    CHECK_EQ(get<int32_t>(exact, "CurrentRangeAttackSocketIndex"), 2);
+    put(inv, "InventoryChain", exact);
+    put(inv, "Instigator", pawn);
+    put(exact, "Instigator", pawn);
+    put(pawn, "Weapon", exact);
+    w.set_bool(pawn, "bNoWeaponFiring", true);
+    const auto actor_count = w.actors().size();
+    const auto error_count = w.event_errors().size();
+    CHECK(npc_native_notify(w, pawn, range));
+    CHECK_EQ(get<int32_t>(exact, "CurrentRangeAttackSocketIndex"), 0);
+    CHECK(w.get_object(pawn, "Weapon") == exact);
+    CHECK_EQ(w.actors().size(), actor_count);
+    CHECK_EQ(w.event_errors().size(), error_count);
+}
+
+TEST(w1_tv0046_eyepot_socket_index_draw_count) {
+    static unsigned draws;
+    draws = 0;
+    const auto rng = +[]() -> uint32_t { ++draws; return 7; };
+    CHECK_EQ(npc_random_range_socket(2, 2, rng), 2);
+    CHECK_EQ(draws, 0u);
+    CHECK_EQ(npc_random_range_socket(2, 4, rng), 3);
+    CHECK_EQ(draws, 1u);
+}
+
+TEST(w1_tv0030_opcode31_updates_all_matching_live_rows) {
+    auto* f = ready();
+    if (!f) return;
+    auto* pawn = f->make("AliceGame.AliceGameMadcapPawn", nullptr, "TV0030DamageRows");
+    CHECK(pawn);
+    if (!pawn) return;
+    auto* prop = member(pawn->cls, "TakeDamageAnimArray");
+    const auto* inner = prop_inner(prop);
+    auto* type = prop_struct_type(inner);
+    CHECK(type);
+    if (!type) return;
+    auto* array = reinterpret_cast<ScriptArray*>(pawn->props + prop->offset);
+    array_resize(*array, 3, prop_element_stride(inner));
+    const auto* strength = member(type, "DmgStrength");
+    const auto* anim = member(type, "AnimIndex");
+    const auto* rotation = member(type, "DamageRotationRate");
+    const auto* knockback = member(type, "bKnockBack");
+    const auto* physical = member(type, "bPhysicalAnim");
+    CHECK(strength && anim && rotation && knockback && physical);
+    if (!(strength && anim && rotation && knockback && physical)) return;
+    auto get_row = [&](int i) { return static_cast<uint8_t*>(array->data) + size_t(i)*prop_element_stride(inner); };
+    for (int i = 0; i < 3; ++i) {
+        auto* bytes = get_row(i);
+        bytes[strength->offset] = i < 2 ? 2 : 1;
+        put_int(bytes + anim->offset, i == 0 ? 5 : i == 1 ? 8 : 9);
+        bool_set(knockback, bytes + knockback->offset, i > 0);
+        bool_set(physical, bytes + physical->offset, false);
+    }
+    npc_set_damage_animation(*f->world, pawn, 2, 12, {10,20,30}, true, true);
+    for (int i = 0; i < 2; ++i) {
+        const auto* bytes = get_row(i);
+        int32_t index;
+        Rot3 rate;
+        std::memcpy(&index, bytes + anim->offset, sizeof index);
+        std::memcpy(&rate, bytes + rotation->offset, sizeof rate);
+        CHECK_EQ(index, 12);
+        CHECK(rate.pitch == 10 && rate.yaw == 20 && rate.roll == 30);
+        CHECK(bool_get(knockback, bytes + knockback->offset));
+        CHECK(bool_get(physical, bytes + physical->offset));
+    }
+    int32_t still_light;
+    std::memcpy(&still_light, get_row(2) + anim->offset, sizeof still_light);
+    CHECK_EQ(still_light, 9);
+    npc_set_damage_animation(*f->world, pawn, 1, -1, {10,20,30}, false, true);
+    std::memcpy(&still_light, get_row(2) + anim->offset, sizeof still_light);
+    CHECK_EQ(still_light, -1);
+    CHECK(!bool_get(knockback, get_row(2) + knockback->offset));
+    CHECK(bool_get(physical, get_row(2) + physical->offset));
+    std::array<std::vector<uint8_t>, 3> saved;
+    for (int i = 0; i < 3; ++i) saved[i].assign(get_row(i), get_row(i) + prop_element_stride(inner));
+    npc_set_damage_animation(*f->world, pawn, 255, 44, {10,20,30}, true, false);
+    CHECK_EQ(array->num, 3);
+    for (int i = 0; i < 3; ++i) CHECK(std::memcmp(saved[i].data(), get_row(i), saved[i].size()) == 0);
+}
+
+TEST(w1_tv0030_damage_producer_interruption_and_pending_limit) {
+    auto* f = ready();
+    if (!f) return;
+    auto* pawn = f->make("AliceGame.AliceGameEyePotPawn", nullptr, "TV0030ProducerPawn");
+    auto* event = f->make("Engine.SeqEvent_AITakeDamage", nullptr, "TV0030ProducerEvent");
+    CHECK(pawn && event);
+    if (!pawn || !event) return;
+    auto& w = *f->world;
+    const bool saved = w.get_bool(w.world_info(), "bNPCBlindOn");
+    w.set_bool(w.world_info(), "bNPCBlindOn", false);
+    CHECK(!kynapse_damage_notification_allowed(w, pawn, 3));
+    CHECK(kynapse_damage_notification_allowed(w, pawn, 2));
+    auto* property = member(pawn->cls, "GeneratedEvents");
+    CHECK(property);
+    if (property) {
+        auto* events = reinterpret_cast<ScriptArray*>(pawn->props + property->offset);
+        array_resize(*events, 1, sizeof(Object*));
+        static_cast<Object**>(events->data)[0] = event;
+        CHECK(kynapse_damage_notification_allowed(w, pawn, 3));
+    }
+    w.set_bool(w.world_info(), "bNPCBlindOn", true);
+    CHECK(!kynapse_damage_notification_allowed(w, pawn, 2));
+    w.set_bool(w.world_info(), "bNPCBlindOn", saved);
+    sphinx::MessageLane lane;
+    for (int i = 0; i < 20; ++i) CHECK(lane.post_damage(1, {}, 0));
+    CHECK(!lane.post_damage(1, {}, 0));
+}
+
+TEST(w1_tv0048_madcap_surface_and_radius_admission) {
+    const auto a = radius_surface_ray({100,200,300});
+    CHECK(a.start.x == 100.f && a.start.y == 200.f && a.start.z == 270.f);
+    CHECK(a.end.x == 100.f && a.end.y == 200.f && a.end.z == 330.f);
+    CHECK_EQ(a.flags, 0x2886u);
+    const auto z = radius_surface_ray({});
+    CHECK(z.start.z == -30.f && z.end.z == 30.f);
+    const std::pair<const char*,const char*> surfaces[] = {{nullptr,"ground"},{"brush",nullptr},{"rock","stone"},{"floor","brick"}};
+    std::vector<std::string> calls;
+    for (const auto& pair : surfaces)
+        if (radius_surface_effect_admitted(pair.first != nullptr,pair.second != nullptr))
+            calls.push_back(std::string(pair.first)+"/"+pair.second);
+    CHECK((calls == std::vector<std::string>{"rock/stone","floor/brick"}));
+    struct Row {
+        bool valid, owner, npc, allow, collision;
+        std::optional<int32_t> melee, radius, damage;
+        float cooldown, delta_z, extent, raw;
+        int32_t npc_override;
+    };
+    const Row vectors[] = {
+        {true, false, false, true, true, 4, std::nullopt, 12, 0.f, 109.f, 79.f, 12.f, 0}, // M06
+        {true, false, false, true, true, 4, std::nullopt, std::nullopt, 0.f, 109.01f, 79.f, 12.f, 0}, // M07
+        {true, false, true, true, true, std::nullopt, std::nullopt, 0, 0.f, 0.f, 79.f, 12.f, 0}, // M08
+        {true, true, true, true, true, std::nullopt, std::nullopt, std::nullopt, 0.f, 0.f, 79.f, 12.f, 0}, // M09
+        {true, false, true, false, true, std::nullopt, std::nullopt, std::nullopt, 0.f, 0.f, 79.f, 12.f, 0}, // M10
+        {true, false, false, true, true, 1, 0, std::nullopt, -1.f, 0.f, 79.f, 12.f, 0}, // M11
+        {true, false, false, true, true, 0, std::nullopt, std::nullopt, 0.f, 0.f, 79.f, 12.f, 0}, // M12
+        {true, false, false, true, false, 1, 1, std::nullopt, 0.001f, 500.f, 0.f, 12.f, 0}, // M13
+        {true, false, false, true, false, 1, 1, 12, 0.f, 500.f, 0.f, 12.f, 0}, // M14
+        {true, false, true, true, true, std::nullopt, std::nullopt, 12, 0.f, 0.f, 79.f, 12.99f, -1}, // M15
+
+    };
+    for (const auto& test : vectors) {
+        const bool ok = weapon_radius_target_admitted(test.valid, test.owner, test.npc, !test.npc,
+            test.allow, test.melee, test.radius, test.cooldown, test.collision, test.delta_z, test.extent, 30.f);
+        CHECK(ok == test.damage.has_value());
+        if (ok && test.damage) CHECK_EQ(radius_damage_packet(test.raw,test.npc_override,test.npc),*test.damage);
+    }
+    const auto active = weapon_radius_tick_plan(.2f,.05f);
+    CHECK(active.query && !active.reset && std::abs(active.left-.15f) < .000001f);
+    const auto end = weapon_radius_tick_plan(.02f,.025f);
+    CHECK(end.query && end.reset && end.left == -1.f);
+    const auto off = weapon_radius_tick_plan(0.f,.02f);
+    CHECK(!off.query && !off.reset && off.left == 0.f);
+}
+
+TEST(w1_tv0048_eyepot_tick_pass_and_query_geometry) {
+    struct Row { bool instigator, exploding, continue_range; float left, dt;
+                 ProjectilePass lane; bool next_continue; float next_left; };
+    const Row vectors[] = {
+        {true, false, false, 0.1f, 0.02f, ProjectilePass::Range, false, 0.1f}, // E01
+        {true, true, true, 0.1f, 0.02f, ProjectilePass::RangeOnce, false, 0.1f}, // E02
+        {true, true, false, 0.1f, 0.02f, ProjectilePass::Radius, false, 0.08f}, // E03
+        {true, true, false, 0.01f, 0.02f, ProjectilePass::Radius, false, -1.f}, // E04
+        {true, true, false, 0.f, 0.02f, ProjectilePass::None, false, -1.f}, // E05
+        {false, true, true, 0.1f, 0.02f, ProjectilePass::None, true, 0.1f}, // E06
+        {true, true, false, 0.1f, 0.0f, ProjectilePass::Radius, false, 0.1f}, // E07
+        {true, true, false, 5e-05f, 6e-05f, ProjectilePass::None, false, -1e-05f}, // E08
+
+    };
+    for (const auto& test : vectors) {
+        const auto actual = projectile_radius_tick_plan(test.instigator,test.exploding,test.continue_range,test.left,test.dt);
+        CHECK(actual.pass == test.lane && actual.continuation == test.next_continue);
+        CHECK(std::abs(actual.left - test.next_left) < .000001f);
+    }
+    const auto range = projectile_query_sphere(false,{0,0,100},{100,0,100},50.f,200.f);
+    const auto area = projectile_query_sphere(true,{0,0,100},{100,0,100},50.f,200.f);
+    CHECK(range.center.x == 50.f && range.center.z == 100.f && range.radius == 100.f);
+    CHECK(area.center.x == 100.f && area.center.z == 100.f && area.radius == 200.f);
+    CHECK(combat_sphere_overlaps(area, {{300,0,100},{301,0,100},true}));
+    CHECK(!combat_sphere_overlaps(area, {{300.01f,0,100},{301,0,100},true}));
+}
+
+TEST(w1_tv0048_eyepot_contact_and_momentum) {
+    struct Row { bool npc, owner, ignored, valid, allow_npc, overlap, already_hit; Vec3 source,target,momentum;
+                 std::optional<int32_t> amount; };
+    const Row vectors[] = {
+        {false, false, false, true, true, true, false, {100.f,0.f,100.f}, {90.f,0.f,100.f}, {1.f,0.f,0.f}, 8}, // E11
+        {false, false, false, true, true, true, false, {100.f,0.f,100.f}, {190.f,0.f,100.f}, {-1.f,0.f,0.f}, 8}, // E12
+        {false, false, false, true, true, true, true, {100.f,0.f,100.f}, {110.f,0.f,100.f}, {0.f,0.f,0.f}, std::nullopt}, // E13
+        {true, false, false, true, true, true, false, {100.f,0.f,100.f}, {100.f,0.f,100.f}, {0.f,0.f,0.f}, 0}, // E14
+        {true, true, false, true, true, true, false, {100.f,0.f,100.f}, {130.f,0.f,100.f}, {0.f,0.f,0.f}, std::nullopt}, // E15
+        {true, false, false, true, false, true, false, {100.f,0.f,100.f}, {130.f,0.f,100.f}, {0.f,0.f,0.f}, std::nullopt}, // E16
+        {false, false, false, true, true, false, false, {100.f,0.f,100.f}, {100.f,15.f,100.f}, {0.f,0.f,0.f}, std::nullopt}, // E17
+
+    };
+    for (const auto& r : vectors) {
+        const bool allowed = projectile_contact_admitted(r.valid,r.ignored,r.owner,r.npc,!r.npc,r.allow_npc,
+            combat_tracker_admits(r.already_hit ? std::optional<int32_t>(0) : std::nullopt,0.f),r.overlap);
+        CHECK(allowed == r.amount.has_value());
+        if (!allowed || !r.amount) continue;
+        CHECK_EQ(radius_damage_packet(8.f,0,r.npc),*r.amount);
+        const auto m = combat_safe_normal({r.source.x-r.target.x,r.source.y-r.target.y,r.source.z-r.target.z});
+        CHECK(m.x == r.momentum.x && m.y == r.momentum.y && m.z == r.momentum.z);
+    }
+}
+
+TEST(w1_tv0048_explosion_flags_and_absolute_bottom) {
+    struct Row { bool wall, pepper, pawn, veto, continuation; float left; };
+    const Row explosions[] = {
+        {true, false, false, false, false, 0.1f}, // E18
+        {true, true, false, false, true, 0.1f}, // E19
+        {false, false, true, false, false, 0.1f}, // E20
+        {false, false, true, true, false, -1.f}, // E21
+
+    };
+    for (const auto& r : explosions) {
+        const auto plan = projectile_explosion_plan(r.wall,r.pepper,r.pawn,r.veto,.1f);
+        CHECK(plan.continuation == r.continuation && plan.left == r.left);
+    }
+    struct Bottom {
+        float pawn;
+        std::optional<float> cylinder;
+        float height, expected;
+        uint8_t physics;
+        float trace_z;
+    };
+    const Bottom bottoms[] = {
+        {220.f, 207.f, 79.f, 128.f, 2, 108.f}, // B01
+        {220.f, 207.f, 79.f, 128.f, 4, 108.f}, // B02
+        {220.f, 207.f, 79.f, 128.f, 1, 28.f}, // B03
+        {220.f, std::nullopt, 0.f, 220.f, 1, 120.f}, // B04
+        {220.f, 207.f, 39.5f, 167.5f, 1, 67.5f}, // B05
+        {220.f, 207.f, -1.f, 208.f, 0, 108.f}, // B06
+
+    };
+    for (const auto& r : bottoms) CHECK_EQ(combat_bottom_height(r.pawn,r.cylinder,r.height),r.expected);
+
+    // Let the cooked decal routine choose its ground gap and pass the
+    // resulting segment to the trace spy. The native getter is not mocked.
+    auto* f = ready();
+    if (!f) return;
+    auto& vm = *f->vm;
+    auto& world = *f->world;
+    auto* pawn = f->make("AliceGame.AlicePawn", nullptr, "TV0048BottomPawn");
+    auto* cylinder = f->make("Engine.CylinderComponent", pawn, "TV0048BottomCylinder");
+    auto* shot = f->make("AliceGame.EyePotProjectile", nullptr, "TV0048BottomProjectile");
+    const char* trace = "Engine.Actor.Trace";
+    const auto old_trace = vm.native_of(static_cast<Function*>(f->lk.find(trace, "Function")));
+    CHECK(pawn && cylinder && shot && old_trace);
+    if (!pawn || !cylinder || !shot || !old_trace) return;
+    register_npc_projectile_natives(vm);
+    put_bool(shot, "bForceTraceGround", true);
+    put(shot, "GroundTraceGapForFlyingPawn", 20.f);
+    put(shot, "GroundTraceGapForWalkingPawn", 100.f);
+    const Vec3 hit{55,75,180};
+    for (const auto& r : bottoms) {
+        put(pawn, "Location", Vec3{0,0,r.pawn});
+        put(pawn, "Physics", r.physics);
+        put(pawn, "CylinderComponent", r.cylinder ? cylinder : nullptr);
+        put(cylinder, "Translation", Vec3{0,0,r.cylinder.value_or(r.pawn)-r.pawn});
+        put(cylinder, "CollisionHeight", r.height);
+        GroundCallerCapture capture;
+        ground_caller = &capture;
+        vm.register_native(trace, trace_test_ground);
+        const bool ok = world.event_parms(shot, "SpawnExplosionDecal", [&](Function* fn, uint8_t* parms) {
+            if (const auto* p = member(fn, "TargetActor")) put_object(parms+p->offset, pawn);
+            if (const auto* p = member(fn, "HitLocation")) std::memcpy(parms+p->offset, &hit, sizeof hit);
+        });
+        vm.register_native(trace, old_trace);
+        ground_caller = nullptr;
+        CHECK(ok);
+        CHECK_EQ(capture.traces, 1);
+        CHECK(capture.start.x == hit.x && capture.start.y == hit.y && capture.start.z == hit.z);
+        CHECK(capture.end.x == hit.x && capture.end.y == hit.y);
+        CHECK_EQ(capture.end.z, r.trace_z);
+    }
+}
+
+TEST(w1_tv0048_madcap_notify_existing_fork_and_retained_rumble_float) {
+    auto* f = ready();
+    if (!f) return;
+    auto& w = *f->world;
+    auto* pawn = f->make("AliceGame.AliceGameMadcapPawn",nullptr,"TV0048Madcap");
+    auto* inv = f->make("Engine.InventoryManager",pawn,"TV0048Inventory");
+    auto* mesh = f->make("Engine.SkeletalMeshComponent",pawn,"TV0048Mesh");
+    auto* fork = f->make("AliceGame.NPCWeapon_General_Melee_Sharp1",pawn,"TV0048Fork");
+    auto* notify = f->make("AliceGame.AliceAnimNotify_TriggerRadiusDamage",nullptr,"TV0048RadiusNotify");
+    CHECK(pawn && inv && mesh && fork && notify);
+    if (!pawn || !inv || !mesh || !fork || !notify) return;
+    put(pawn,"Mesh",mesh);
+    put(pawn,"InvManager",inv);
+    put(inv,"Instigator",pawn);
+    put(notify,"WeaponClass",fork->cls);
+    put(notify,"RadiusDamageValue",12.f);
+    put(notify,"RadiusDamageTime",.2f);
+    put(notify,"RadiusDamageLength",150.f);
+    put_bool(notify,"ActivateOnWeaponHit",true);
+    w.set_weapon_hit_rumble_damage(pawn,3.f);
+    const auto errors = w.event_errors().size();
+    CHECK(npc_native_notify(w,pawn,notify)); // M03: empty inventory
+    CHECK(!w.get_bool(fork,"bRadiusAttackCollisionTestActive"));
+    CHECK_EQ(w.weapon_hit_rumble_damage(pawn),3.f);
+    put(inv,"InventoryChain",fork);
+    put(pawn,"Weapon",fork);
+    put(fork,"Instigator",pawn);
+    put(fork,"RadiusAttackLocation",Vec3{100,200,300});
+    CHECK(npc_native_notify(w,pawn,notify)); // M01: active
+    CHECK(w.get_bool(pawn,"ActivateRumbleOnWeaponHit"));
+    CHECK(w.get_bool(fork,"bRadiusAttackCollisionTestActive"));
+    CHECK_EQ(w.weapon_hit_rumble_damage(pawn),12.f);
+    CHECK_EQ(w.get_vec(fork,"RadiusAttackLocation").z,300.f);
+    put_bool(notify,"ActivateOnWeaponHit",false);
+    w.set_weapon_hit_rumble_damage(pawn,3.f);
+    CHECK(npc_native_notify(w,pawn,notify)); // M02: retains the old value
+    CHECK(!w.get_bool(pawn,"ActivateRumbleOnWeaponHit"));
+    CHECK(w.get_bool(fork,"bRadiusAttackCollisionTestActive"));
+    CHECK_EQ(w.weapon_hit_rumble_damage(pawn),3.f);
+    CHECK_EQ(w.event_errors().size(),errors);
 }

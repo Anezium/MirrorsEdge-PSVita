@@ -38,6 +38,7 @@ void kynapse_cache_entity(Object* controller, const KynapseEntity& entity);
 // The weapon PreAttackHit virtual (+0x41C), reached from ScriptPreAttackHit
 // and from the native body contact lane before it registers the contact and
 // applies damage (SPEC-W1-combat-retail-followups, question 9).
+void notify_shield_react(World& world, Object* controller, int32_t index, bool may_break);
 void weapon_pre_attack_hit(World& world, Object* weapon, Object* pawn, int32_t count, bool shield,
                            int32_t shield_index);
 // Test hook: sees every PreAttackHit dispatch.

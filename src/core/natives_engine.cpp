@@ -32,6 +32,8 @@
 #include "package.h"
 #include "streaming.h"
 #include "weapon_contact.h"
+#include "npc_projectile.h"
+
 #include "audio_runtime.h"
 #include "collision.h"
 #include "collision_instanced.h"
@@ -1748,6 +1750,26 @@ void n_EmitterSetTemplate(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 }
 
 // UParticleSystemComponent::SetTemplate (native): the component entry point.
+void n_ParticleSetLod(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const int32_t requested = vm.get_int(f);
+    vm.finish(f);
+    World& world = W(vm, f);
+    Object* particle = world.get_object(self, "Template");
+    const auto* distances = world.prop_of(particle, "LODDistances");
+    const auto* level = world.prop_of(self, "LODLevel");
+    if (!distances || !level || level->pk != PropKind::Int) return;
+    const auto& lods = *reinterpret_cast<const ScriptArray*>(particle->props + distances->offset);
+    if (lods.num <= 0) return;
+    const int32_t selected = std::clamp(requested, 0, lods.num - 1);
+    auto* storage = self->props + level->offset;
+    int32_t current = 0;
+    std::memcpy(&current, storage, sizeof current);
+    if (selected != current) {
+        put_int(storage, selected);
+        world.set_bool(self, "bRecacheViewRelevance", true);
+    }
+}
+
 void n_ParticleSetTemplate(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Object* tmpl = vm.get_object(f);
     vm.finish(f);
@@ -1756,6 +1778,14 @@ void n_ParticleSetTemplate(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     log_once(vm, "Engine.ParticleSystemComponent.SetTemplate",
              "particles are not simulated; Template and WarmupTime are written and no emitter "
              "instance is created");
+}
+
+// Retail 0x82ADB448: independent edits; no physics mode or component swap.
+void n_EnableKynapsePawnPhysicalAssetCollision(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    World& world = W(vm, f);
+    world.set_bool(obj_ref(world, self, "CylinderComponent"), "BlockActors", false);
+    world.set_bool(obj_ref(world, self, "Mesh"), "BlockNonZeroExtent", true);
 }
 
 // The cooked TakeDamage event owns the step and visibility checks. Its
@@ -5197,6 +5227,31 @@ void n_SetColorParameter(Vm& vm, Frame& f, Object* self, uint8_t* r) {
              "the parameter is stored in InstanceParameters; emitter instances are not simulated");
 }
 
+// UE3 UnStaticMesh.cpp, UStaticMeshComponent::CanBecomeDynamic. The
+// predicate has no side effects; MakeDynamic is a separate script call.
+void n_CanBecomeDynamic(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    vm.finish(f);
+    auto& world = W(vm, f);
+    auto* mesh = world.get_object(self, "StaticMesh");
+    const bool admits = mesh && world.get_bool(mesh, "bCanBecomeDynamic") &&
+        !world.get_bool(self, "bNeverBecomeDynamic") && world.get_bool(self, "BlockRigidBody") &&
+        !world.get_bool(self, "bDisableAllRigidBody");
+    if (result) put_bool(result, admits);
+}
+
+void n_SetAbsolute(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    World& world = W(vm, f);
+    constexpr const char* properties[] = {"AbsoluteTranslation", "AbsoluteRotation", "AbsoluteScale"};
+    bool values[3];
+    for (size_t i = 0; i < 3; ++i) {
+        values[i] = vm.get_bool(f);
+        if (!vm.last_parm_given()) values[i] = world.get_bool(self, properties[i]);
+    }
+    vm.finish(f);
+    for (size_t i = 0; i < 3; ++i) world.set_bool(self, properties[i], values[i]);
+    world.set_bool(self, "bNeedsUpdateTransform", true);
+}
+
 // AWeapon::GetPhysicalFireStartLoc: the GetMuzzleLoc event, pulled back inside
 // the instigator's collision cylinder when the muzzle sticks out of it.
 void n_GetPhysicalFireStartLoc(Vm& vm, Frame& f, Object* self, uint8_t* r) {
@@ -5425,6 +5480,8 @@ void register_checkpoint_natives(Vm& vm) {
 
 void register_engine_actor_natives(Vm& vm, World& world) {
     register_weapon_melee_natives(vm);
+    register_npc_projectile_natives(vm);
+
 
     if (vm.world != &world) vm.log().push_back("engine natives bound to a different World than the Vm");
     struct Entry {
@@ -5531,6 +5588,8 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("AliceGame.AlicePawn.GetVorpalBlade", n_GetVorpalBlade),
         NATIVE_CASE("Engine.Actor.AttachComponent", n_ActorAttachComponent),
         NATIVE_CASE("AliceGame.AttackActorInfo.Reset", n_AttackActorInfoReset),
+        NATIVE_CASE("Engine.PrimitiveComponent.SetAbsolute", n_SetAbsolute),
+        NATIVE_CASE("Engine.StaticMeshComponent.CanBecomeDynamic", n_CanBecomeDynamic),
         NATIVE_CASE("Engine.PrimitiveComponent.SetLightEnvironment", n_SetLightEnvironment),
         NATIVE_CASE("Engine.PrimitiveComponent.SetShadowParent", n_SetShadowParent),
         NATIVE_CASE("Engine.SkeletalMeshComponent.SetAnimTreeTemplate", n_SetAnimTreeTemplate),
@@ -5601,6 +5660,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.ParticleSystemComponent.ActivateSystem", n_ParticleActivateSystem),
         NATIVE_CASE("Engine.ParticleSystemComponent.SetActive", n_ParticleSetActive),
         NATIVE_CASE("Engine.ParticleSystemComponent.KillParticlesForced", n_ParticleKillParticlesForced),
+        NATIVE_CASE("Engine.ParticleSystemComponent.SetLODLevel", n_ParticleSetLod),
         NATIVE_CASE("Engine.ParticleSystemComponent.SetTemplate", n_ParticleSetTemplate),
         NATIVE_CASE("Engine.Emitter.SetTemplate", n_EmitterSetTemplate),
         NATIVE_CASE("AliceGame.GameBreakableActor.SetParticlesLighting", n_BreakableSetParticlesLighting),
@@ -5720,6 +5780,8 @@ void register_engine_actor_natives(Vm& vm, World& world) {
     // Direct host calls use reflected parameters. These cooked wrappers have
     // native-argument tokens without the end token that script callers supply.
     static const Entry direct_breakable[] = {
+        NATIVE_CASE("AliceGame.AliceGameKynapsePawn.EnableKynapsePawnPhysicalAssetCollision",
+                    n_EnableKynapsePawnPhysicalAssetCollision),
         NATIVE_CASE("AliceGame.GameBreakableActor.IsValidDamageType", n_BreakableIsValidDamageType),
         NATIVE_CASE("AliceGame.GameBreakableActor.GetTargetLocation", n_BreakableGetTargetLocation),
         NATIVE_CASE("AliceGame.GameBreakableActor.RemoveDecals", n_BreakableRemoveDecals),

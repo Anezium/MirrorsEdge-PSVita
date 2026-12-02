@@ -163,6 +163,11 @@ public:
     bool start(Id package);
     bool enter_transfer();
     bool interrupt(Id package, bool resume);
+    // HealthEvent entry is not repeated when a later notification chooses a different band.
+    bool save_health_continuation(bool resume);
+    bool refresh_health_package(Id package);
+
+    void configure_variant_count(int32_t count) { variant_count_ = count; }
     std::optional<int64_t> saved_cursor() const;
     uint32_t random();
     bool resume_saved();
@@ -216,6 +221,7 @@ private:
     Failure failure_ = Failure::None;
     int32_t variant_;
     int32_t previous_variant_;
+    int32_t variant_count_ = -1;  // Unqualified families retain their existing policy.
     bool hit_player_;
     bool wait_initialized_ = false;
     AttachPhase attach_phase_ = AttachPhase::Start;

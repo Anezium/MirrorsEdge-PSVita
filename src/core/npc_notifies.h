@@ -6,6 +6,7 @@
 
 namespace amr {
 struct Object;
+struct Rot3;
 class World;
 
 // AActor::SetHidden: a changed value writes bHidden, sets bNetDirty and marks
@@ -103,9 +104,23 @@ enum class AttachedAnim { Played, NoActor, BadIndex, NoNode, Rejected };
 // awake check. The caller advances the cursor whatever the result.
 AttachedAnim npc_play_attached_anim(World& world, Object* pawn, int32_t actor_id, int32_t anim_index);
 
-// Runs the native Notify of AliceAnimNotify_HidePawn, _SetHideNPCAttachActor
-// and _UnattachNPCComponent for the notify's mesh owner. Returns false for any
-// other notify class.
+// Retail shield setters and queries operate on independent availability and
+// active bits of the authored row, not on the pawn's aggregate state bit.
+void npc_set_shield_active(World& world, Object* pawn, int32_t index, bool active);
+bool npc_is_shield_active(World& world, Object* pawn, int32_t index);
+bool npc_can_shield(World& world, Object* pawn);
+
+void npc_destroy_attachment_component(World& world, Object* pawn, int32_t index);
+bool npc_change_health_material(World& world, Object* pawn, Object* action);
+
+// Opcode 31 mutates all matching live rows, without play or insertion.
+void npc_set_damage_animation(World& world, Object* pawn, uint8_t strength, int32_t index,
+                              Rot3 rotation, bool knockback, bool physical);
+
+// Inclusive authored interval. Singleton and inverted intervals do not draw.
+int32_t npc_random_range_socket(int32_t first, int32_t last, uint32_t (*draw)());
+
+// Dispatch the supported native animation notifies for the live mesh owner.
 bool npc_native_notify(World& world, Object* owner, Object* notify);
 
 }  // namespace amr

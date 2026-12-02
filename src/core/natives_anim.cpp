@@ -363,7 +363,11 @@ void n_GetSocketWorldLocationAndRotation(Vm& vm, Frame& f, Object* self, uint8_t
     Vec3 l{0, 0, 0};
     Rot3 rr{0, 0, 0};
     bool ok = false;
-    if (AnimTreeRuntime* rt = runtime(vm, self)) ok = rt->socket_transform(socket, space, &l, &rr);
+    auto* owner = vm.world ? vm.world->get_object(self, "Owner") : nullptr;
+    if (space == 0 && owner && owner->is_a(vm.linker().find_class("AliceGame.AliceGameEyePotPawn")))
+        ok = animtree_world_socket(*vm.world, self, owner, socket, &l, &rr);
+    else if (AnimTreeRuntime* rt = runtime(vm, self))
+        ok = rt->socket_transform(socket, space, &l, &rr);
     if (loc) std::memcpy(loc, &l, sizeof l);
     if (rot) std::memcpy(rot, &rr, sizeof rr);
     if (r) put_bool(r, ok);
