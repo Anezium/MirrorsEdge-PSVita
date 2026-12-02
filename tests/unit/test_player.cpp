@@ -420,6 +420,67 @@ TEST(movement_collision_steps_up_in_alc1_and_alc3) {
     });
 }
 
+TEST(movement_collision_steps_under_low_ceiling_in_alc1_and_alc3) {
+    Fixture f;
+    Object* pawn = f.ok ? f.level_pawn_obj() : nullptr;
+    CHECK(pawn != nullptr);
+    if (!pawn) return;
+    constexpr float height = kDefaultCollisionHalfHeight;
+    constexpr float lip = 10.f;
+    for (float clearance : {20.f, 0.f}) {
+        CollisionGeometry geometry;
+        geometry.add_box({0, 0, -10}, {500, 500, 10});
+        geometry.add_box({150, 0, lip / 2}, {100, 100, lip / 2});
+        // End the ceiling beyond the lip so the full pawn has to travel
+        // beneath it before the raised move can land on the step.
+        geometry.add_box({40, 0, 2 * height + clearance + 10}, {130, 100, 10});
+        with_cooked_pawn_world(f, geometry, [&](LevelCollisionWorld&) {
+            reset_pawn(pawn, {0, 0, height}, PHYS_Walking);
+            put_vec_prop(pawn, "Acceleration", {2048, 0, 0});
+            for (int tick = 0; tick < 4; ++tick) tick_pawn(*f.world, pawn, 0.1f);
+            const auto loc = vec_prop(pawn, "Location");
+            if (clearance > 0) CHECK(loc.x > 50.f);
+            else CHECK_NEAR(loc.x, 50.f - kPawnHalfWidth, 1e-3f);
+            CHECK_NEAR(loc.z, height + (clearance > 0 ? lip : 0.f), 1e-3f);
+            CHECK(pawn_movement_info(pawn).on_floor);
+        });
+    }
+}
+
+TEST(movement_collision_step_up_uses_nearer_actor_ceiling) {
+    Fixture f;
+    Object* pawn = f.ok ? f.level_pawn_obj() : nullptr;
+    CHECK(pawn);
+    if (!pawn) return;
+    auto* ceiling = f.world->spawn(f.lk.find_class("Engine.Actor"), nullptr, {}, {}, {}, nullptr, nullptr);
+    CHECK(ceiling);
+    if (!ceiling) return;
+    f.world->set_bool(ceiling, "bCollideActors", true);
+    f.world->set_bool(ceiling, "bBlockActors", true);
+    f.world->set_float(ceiling, "CollisionRadius", 130.f);
+    f.world->set_float(ceiling, "CollisionHeight", 5.f);
+    constexpr float height = kDefaultCollisionHalfHeight;
+    const auto set_clearance = [&](float clearance) {
+        f.world->set_vec(ceiling, "Location", {40, 0, 2 * height + clearance + 5});
+    };
+    CollisionGeometry geometry;
+    geometry.add_box({0,0,-10}, {500,500,10});
+    geometry.add_box({150,0,5}, {100,100,5});
+    geometry.add_box({40,0,2 * height + 39}, {130,100,10});  // 29 UU clearance
+    with_cooked_pawn_world(f, geometry, [&](LevelCollisionWorld&) {
+        for (float clearance : {20.f, 0.f}) {
+            set_clearance(clearance);
+            reset_pawn(pawn, {0, 0, height}, PHYS_Walking);
+            put_vec_prop(pawn, "Acceleration", {2048, 0, 0});
+            for (int tick = 0; tick < 4; ++tick) tick_pawn(*f.world, pawn, 0.1f);
+            const auto loc = vec_prop(pawn, "Location");
+            if (clearance > 0) CHECK(loc.x > 50.f);
+            else CHECK(loc.x < 50.f);
+            CHECK_NEAR(loc.z, height + (clearance > 0 ? 10.f : 0.f), 1e-3f);
+        }
+    });
+}
+
 TEST(movement_collision_corner_blocks_entry_and_allows_escape_in_alc1_and_alc3) {
     Fixture f;
     Object* pawn = f.ok ? f.level_pawn_obj() : nullptr;

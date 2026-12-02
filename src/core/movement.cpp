@@ -491,18 +491,31 @@ bool try_step_up(World& w, CollisionWorld& cw, Object* pawn, const PawnShape& s,
                  SlideResult* slide = nullptr) {
     const float max_step = max_step_height(w, pawn);
     const float walkable = walkable_floor_z(w, pawn);
-    const Vec3 up{loc.x, loc.y, loc.z + max_step};
+    const Vec3 desired_up{loc.x, loc.y, loc.z + max_step};
     auto refuse = [&](const char* why, const SweepHit& hit) {
         trace_contact(why, 0, hit, delta, Vec3{0.f, 0.f, 0.f});
         return false;
     };
-    SweepHit raised;
+    SweepHit raised, actor_hit;
     const auto filter = blocking_volume_trace_filter(pawn);
     const auto query = pawn_collision_query(w, pawn, filter);
-    if (cw.line_trace(loc, up, pawn_extent(s), &raised, nullptr, -2.f, true,
-                      SweepContact::Clearance, &query) ||
-        actor_blocking_sweep(w, pawn, loc, up, s.radius, s.half_height, &raised))
-        return refuse("step-ceiling", raised);
+    const bool world_blocked = cw.line_trace(loc, desired_up, pawn_extent(s), &raised,
+                                             nullptr, -2.f, true, SweepContact::Clearance, &query);
+    const bool actor_blocked = actor_blocking_sweep(w, pawn, loc, desired_up, s.radius,
+                                                   s.half_height, &actor_hit);
+    const bool actor_first = actor_blocked && (!world_blocked || actor_hit.time <= raised.time);
+    if (actor_first) raised = actor_hit;
+    Vec3 up = desired_up;
+    if (world_blocked || actor_blocked) {
+        // UE3's upward MoveActor may stop short. The horizontal move starts
+        // at the actual raised position, even under a low lintel.
+        up.z = std::clamp(raised.location.z, loc.z, desired_up.z);
+        const float rise = up.z - loc.z;
+        if (rise <= kContactSkin) return refuse("step-ceiling", raised);
+        // The actor box sweep includes touching faces. Leave a skin gap
+        // so the horizontal retry can move tangentially under that face.
+        if (actor_first) up.z -= kContactSkin;
+    }
     Vec3 top = vadd(up, delta);
     Vec3 speed = vel ? *vel : Vec3{0.f, 0.f, 0.f};
     SlideResult moved;
@@ -513,6 +526,7 @@ bool try_step_up(World& w, CollisionWorld& cw, Object* pawn, const PawnShape& s,
         return refuse("step-blocked", raised);
     }
     SweepHit floor;
+    // Stock stepUp reuses its full Down vector even after a truncated lift.
     if (!drop_to_floor(w, pawn, cw, s, top, max_step + 1.f, walkable, &floor))
         return refuse("step-no-floor", floor);
     // A step's top is flat; a sloped hull is a wall, not a stair. The landing
