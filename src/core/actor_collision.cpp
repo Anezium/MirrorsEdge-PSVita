@@ -1572,31 +1572,40 @@ PawnContacts actor_contacts(World& w, Object* pawn) {
 }
 
 void restore_actor_contacts(World& w, Object* pawn, const PawnContacts& saved) {
+    if (!pawn || !w.is_live(pawn)) return;
+    // Startup can leave reflected contacts that did not come from our
+    // collision pass. Remove both directions before installing the snapshot.
     const auto old = actor_contacts(w, pawn);
-    auto detach = [&](Object* other) {
-        touching_remove(pawn, other);
-        touching_remove(other, pawn);
+    for (auto* other : old.touching) touching_remove(other, pawn);
+    for (auto* other : old.volumes) touching_remove(other, pawn);
+    for (auto* other : w.actors()) if (other != pawn) touching_remove(other, pawn);
+    if (auto* property = own_prop(pawn, Touching);
+        property && property->pk == PropKind::Array) {
+        auto& current = *reinterpret_cast<ScriptArray*>(pawn->props + property->offset);
+        array_free(current);
+    }
+    const auto live_actor = [&](Object* object) {
+        return object && object->is_a(w.actor_class()) && w.is_live(object);
     };
-    for (auto* other : old.touching) detach(other);
-    for (auto* vol : old.volumes)
-        if (g_trigger_volume_class && vol->is_a(g_trigger_volume_class)) detach(vol);
     auto& touching = g_touching[pawn];
     auto& volumes = g_volumes[pawn];
     touching.clear();
     volumes.clear();
-    for (auto* other : saved.touching) if (other != pawn && w.is_live(other)) {
+    for (auto* other : saved.touching) if (other != pawn && live_actor(other)) {
         touching.insert(other);
         touching_add(pawn, other);
         touching_add(other, pawn);
     }
-    for (auto* vol : saved.volumes) if (vol != pawn && w.is_live(vol) && is_volume(vol)) {
+    for (auto* vol : saved.volumes) if (vol != pawn && live_actor(vol) && is_volume(vol)) {
         volumes.insert(vol);
         if (g_trigger_volume_class && vol->is_a(g_trigger_volume_class)) {
             touching_add(pawn, vol);
             touching_add(vol, pawn);
         }
     }
-    w.set_object(pawn, "PhysicsVolume", saved.physics_volume);
+    auto* pv = saved.physics_volume;
+    w.set_object(pawn, "PhysicsVolume",
+                 live_actor(pv) && g_physics_volume_class && pv->is_a(g_physics_volume_class) ? pv : nullptr);
 }
 
 void tick_actor_collision(World& w, Object* pawn) {

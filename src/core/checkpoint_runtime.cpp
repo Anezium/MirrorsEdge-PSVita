@@ -543,7 +543,9 @@ int checkpoint_apply(World& w, Streaming* stream, const GameStartup& game, const
     // move. Do not snap to the startup PlayerStart floor after it.
     w.set_vec(pawn, "Location", safe_location);
     w.set_rot(pawn, "Rotation", safe_rotation);
-    update_actor_base(w, pawn, same_pose ? resolve(base) : nullptr);
+    auto* restored_base = same_pose && !base.empty() ? resolve(base) : nullptr;
+    if (restored_base && !restored_base->is_a(w.actor_class())) restored_base = nullptr;
+    update_actor_base(w, pawn, restored_base);
     restore_actor_contacts(w, pawn, contacts);
     if (log) log("checkpoint restored " + s.map + " f" + std::to_string(frame) + " actors " +
                  std::to_string(applied) + " skipped " + std::to_string(skipped) + " destroyed " +
