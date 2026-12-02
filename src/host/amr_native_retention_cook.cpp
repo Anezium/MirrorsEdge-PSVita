@@ -10,6 +10,9 @@
 #include <unordered_set>
 
 #include "core/animtree.h"
+#include "core/alice_outfit.h"
+#include "core/checkpoint.h"
+#include "core/matinee.h"
 #include "core/collision.h"
 #include "core/config.h"
 #include "core/detmath.h"
@@ -79,11 +82,6 @@ struct Selection {
 };
 using Assets = std::unordered_map<Object*, Selection>;
 
-RetainedKind anim_kind(const Object& o) {
-    return o.package->index_name(o.package->exports()[size_t(o.export_index)].class_index) ==
-               names().make("AnimSequence") ? RetainedKind::Sequence : RetainedKind::SkeletalMesh;
-}
-
 void add(Assets& assets, Object* o, RetainedKind kind, unsigned evidence) {
     if (!o || !o->package || o->export_index < 0 || (o->flags & RF_ClassDefaultObject)) return;
     const auto& row = o->package->exports()[size_t(o->export_index)];
@@ -96,8 +94,7 @@ class Closure {
 public:
     explicit Closure(Linker& lk) : lk_(lk) {
         for (const char* s : {"Actor", "ActorFactory", "Prefab", "SequenceObject",
-                              "SkeletalMeshComponent", "AnimNode", "AnimTree", "InterpData",
-                              "InterpGroup", "InterpTrack"})
+                              "SkeletalMeshComponent"})
             if (auto* c = lk_.find_class(std::string("Engine.") + s)) roots_.push_back(c);
         for (const char* s : {"Texture", "MaterialInterface", "ParticleSystem", "SoundCue",
                               "SoundNode", "StaticMesh", "Level", "World"})
@@ -107,6 +104,11 @@ public:
         type_seq_ = lk_.find_class("Engine.AnimSequence");
         type_mesh_ = lk_.find_class("Engine.SkeletalMesh");
         type_static_ = lk_.find_class("Engine.StaticMesh");
+        anim_control_ = lk_.find_class("Engine.InterpTrackAnimControl");
+        player_class_ = lk_.find_class("AliceGame.AlicePawn");
+        player_component_ = player_class_ ? apt::property(player_class_->cdo, "Mesh").object() : nullptr;
+        if (!player_component_)
+            player_component_ = lk_.find("AliceGame.Default__AlicePawn.AlicePawnSkeletalMeshComponent");
         for (const char* name : {"SetAnim", "PlayCustomAnim", "PlayCustomAnimByDuration",
                                  "SetCustomAnim", "PlayConfigAnim", "PlayWeaponSlotAnim",
                                  "FindAnimSequence", "SetSkeletalMesh", "SetAnimTreeTemplate",
@@ -120,40 +122,48 @@ public:
     }
 
     Assets run(const std::vector<std::string>& levels) {
+        london_ = levels.front() == chapter1_checkpoint().map &&
+                  alice_archetype_is_london(kChapter1CheckpointArchetype);
         const std::unordered_set<std::string> source(levels.begin(), levels.end());
-        for (Object* o : animtree_legacy_level_selection(lk_, levels))
-            add(assets_, o, anim_kind(*o), Legacy);
-        for (auto* o : lk_.objects()) {
-            if (!o || !o->package || !source.count(o->package->name()) || o->kind != ObjKind::Object)
-                continue;
-            if (is_any(o, roots_)) visit(o, Reflected);
-        }
-        // These roots are selected by native startup, inventory and appearance,
-        // not necessarily by a level reference or a script ObjectConst.
-        for (const char* path : {"AliceGame.Default__AlicePawn", "AliceGame.Default__VorpalBlade",
-                                 "AliceGame.Default__Umbrella",
-                                 "CHAR_ArcheTypes.Archetype_AliceLondon",
-                                 "CHAR_ArcheTypes.Archetype_AliceWonderland",
-                                 "CH_Alice.AS_AliceW_Combat_MB"})
-            visit(lk_.find(path), Reflected);
-        // Keep the legacy startup coverage of shared terrain and breakables.
+        std::unordered_map<std::string, std::vector<Object*>> roots;
         const std::set<std::string> shared(std::begin(scripts), std::end(scripts));
         for (auto* o : lk_.objects()) {
-            if (!o || !o->package || !shared.count(o->package->name()) || o->kind != ObjKind::Object)
-                continue;
-            collision(o);
+            if (!o || !o->package || o->kind != ObjKind::Object) continue;
+            const auto& package = o->package->name();
+            if (source.count(package) && is_any(o, roots_)) roots[package].push_back(o);
+            if (shared.count(package)) collision(o);
         }
-        // AnimSet membership alone is not a request for all of its native
-        // tracks. Join candidate names to the reachable sets, including sets
-        // selected by Kismet or loaded/overwritten by script.
-        for (auto* set : sets_) {
-            const auto sequences = apt::property(set, "Sequences");
-            for (int32_t i = 0; i < sequences.array().num; ++i) {
-                auto* seq = sequences.element(i).object();
-                const auto n = apt::property(seq, "SequenceName").as<Name>(PropKind::Name);
-                const auto found = clip_names_.find(name_key(n));
-                if (found != clip_names_.end())
-                    add(assets_, seq, RetainedKind::Sequence, found->second);
+        // Scope the name/set join to each authored map. Cross-package graph
+        // edges still follow the actual imported object, but a clip name
+        // authored in one level cannot select a different level's local copy.
+        for (const auto& map : levels) {
+            objects_.clear();
+            classes_.clear();
+            scanned_.clear();
+            sets_.clear();
+            clip_names_.clear();
+            for (auto* o : roots[map]) visit(o, Reflected);
+            // GameInfo supplies the default pawn for literal PlayerStart.
+            // The chapter checkpoint replaces its movement component; London
+            // also supports literal PlayerStart, without its optional W combat set.
+            if (auto* game = lk_.find_class("Engine.GameInfo")) visit(game, Reflected);
+            if (london_) {
+                visit(lk_.find("CHAR_ArcheTypes.Archetype_AliceLondon"), Reflected);
+                visit(player_component_, Reflected);
+            } else {
+                visit(player_class_, Reflected);
+                visit(lk_.find("CHAR_ArcheTypes.Archetype_AliceWonderland"), Reflected);
+                visit(lk_.find("CH_Alice.AS_AliceW_Combat_MB"), Reflected);
+            }
+            for (auto* set : sets_) {
+                const auto sequences = apt::property(set, "Sequences");
+                for (int32_t i = 0; i < sequences.array().num; ++i) {
+                    auto* seq = sequences.element(i).object();
+                    const auto n = apt::property(seq, "SequenceName").as<Name>(PropKind::Name);
+                    const auto found = clip_names_.find(name_key(n));
+                    if (found != clip_names_.end())
+                        add(assets_, seq, RetainedKind::Sequence, found->second);
+                }
             }
         }
         return std::move(assets_);
@@ -188,6 +198,8 @@ private:
             return;
         }
         if (o->kind != ObjKind::Object) return;
+        // The runtime reports but never registers these playback tracks.
+        if (!kMatineeConsumesAnimControl && anim_control_ && o->is_a(anim_control_)) return;
         if (type_seq_ && o->is_a(type_seq_)) {
             add(assets_, o, RetainedKind::Sequence, reason);
             return;
@@ -208,13 +220,22 @@ private:
         collision(o);
         visit(o->cls, Reflected);
         visit(o->archetype, Reflected);
-        fields(o->cls, o->props);
+        fields(o->cls, o->props, london_ && o == player_component_);
     }
 
-    void fields(const Struct* cls, const uint8_t* bytes) {
-        for (const auto* p : cls->all_props)
+    void fields(const Struct* cls, const uint8_t* bytes, bool london_player = false) {
+        for (const auto* p : cls->all_props) {
+            if (london_player && p->pk == PropKind::Array && p->name == names().make("AnimSets")) {
+                const auto arr = apt::Value{p, bytes + p->offset};
+                for (int32_t i = 0; i < arr.array().num; ++i) {
+                    auto* set = arr.element(i).object();
+                    if (set && set->name == names().make("AS_AliceW_Movement_MB")) visit(set, Reflected);
+                }
+                continue;
+            }
             for (int32_t i = 0; i < p->array_dim; ++i)
                 value(p, bytes + p->offset + size_t(i) * p->elem_size);
+        }
     }
 
     void value(const Property* p, const uint8_t* bytes) {
@@ -311,6 +332,9 @@ private:
     Assets assets_;
     std::vector<Class*> roots_, leaves_;
     Class *type_seq_, *type_mesh_, *type_set_, *type_terrain_, *type_static_;
+    Class *anim_control_ = nullptr, *player_class_ = nullptr;
+    Object* player_component_ = nullptr;
+    bool london_ = false;
     std::unordered_set<Object*> objects_, classes_, sets_, scanned_;
     std::unordered_set<uint32_t> targets_;
     std::unordered_map<Object*, std::vector<Struct*>> members_;
@@ -344,7 +368,9 @@ void cook(const fs::path& dir, const fs::path& output, const ConfigDb& config,
     instantiate(lk, config);
     if (declared != streaming_levels(lk, level))
         throw std::runtime_error("streaming graph changed between discovery and full link");
-    const auto assets = Closure(lk).run(levels);
+    auto assets = Closure(lk).run(levels);
+    for (auto* o : animtree_legacy_level_selection(lk, levels))
+        if (const auto found = assets.find(o); found != assets.end()) found->second.evidence |= Legacy;
 
     NativeRetention manifest;
     manifest.level = level;
