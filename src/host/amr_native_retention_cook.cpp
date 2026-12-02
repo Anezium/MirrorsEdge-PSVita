@@ -105,7 +105,14 @@ public:
         type_mesh_ = lk_.find_class("Engine.SkeletalMesh");
         type_static_ = lk_.find_class("Engine.StaticMesh");
         anim_control_ = lk_.find_class("Engine.InterpTrackAnimControl");
-        player_class_ = lk_.find_class("AliceGame.AlicePawn");
+        game_class_ = lk_.find_class("Engine.GameInfo");
+        if (game_class_ && game_class_->cdo) {
+            const auto path = apt::property(game_class_->cdo, "DefaultGameType").as<ScriptArray>(PropKind::Str);
+            if (auto* configured = lk_.find_class(str_get(path))) game_class_ = configured;
+        }
+        auto* pawn = game_class_ ? apt::property(game_class_->cdo, "DefaultPawnClass").object() : nullptr;
+        player_class_ = pawn && pawn->kind == ObjKind::Class
+            ? static_cast<Class*>(pawn) : lk_.find_class("AliceGame.AlicePawn");
         player_component_ = player_class_ ? apt::property(player_class_->cdo, "Mesh").object() : nullptr;
         if (!player_component_)
             player_component_ = lk_.find("AliceGame.Default__AlicePawn.AlicePawnSkeletalMeshComponent");
@@ -141,6 +148,7 @@ public:
         for (const auto& map : levels) {
             objects_.clear();
             classes_.clear();
+            defaults_.clear();
             scanned_.clear();
             sets_.clear();
             clip_names_.clear();
@@ -149,7 +157,7 @@ public:
             // GameInfo supplies the default pawn for literal PlayerStart.
             // The chapter checkpoint replaces its movement component; London
             // also supports literal PlayerStart, without its optional W combat set.
-            if (auto* game = lk_.find_class("Engine.GameInfo")) visit(game, Reflected);
+            visit(game_class_, Reflected);
             if (london_) {
                 visit(lk_.find("CHAR_ArcheTypes.Archetype_AliceLondon"), Reflected);
                 visit(player_component_, Reflected);
@@ -193,12 +201,12 @@ private:
     void visit(Object* o, unsigned reason) {
         if (!o) return;
         if (o->kind == ObjKind::Class) {
-            if (!classes_.insert(o).second) return;
             auto* cls = static_cast<Class*>(o);
+            visit_code(cls);
+            if (!defaults_.insert(cls).second) return;
             visit(cls->super_class(), Reflected);
             visit(cls->cdo, Reflected);
             for (const auto& entry : cls->component_defaults) visit(entry.second, Reflected);
-            scan(cls);
             return;
         }
         if (o->kind != ObjKind::Object) return;
@@ -288,6 +296,12 @@ private:
         }
     }
 
+    void visit_code(Class* cls) {
+        if (!cls || !classes_.insert(cls).second) return;
+        visit_code(cls->super_class());
+        scan(cls);
+    }
+
     static Class* declaring_class(Object* o) {
         for (; o; o = o->outer)
             if (o->kind == ObjKind::Class) return static_cast<Class*>(o);
@@ -362,7 +376,7 @@ private:
                 auto* fn = lk_.object(id);
                 if (fn && fn->kind == ObjKind::Function) {
                     target(operand - 1, fn->name);
-                    visit(declaring_class(fn), Reflected);
+                    visit_code(declaring_class(fn));
                     scan(static_cast<Function*>(fn));
                 }
             };
@@ -374,7 +388,7 @@ private:
             visitor.on_context = [&](int32_t at, uint16_t, int32_t, int32_t, uint8_t sub) {
                 if (sub == EX_VirtualFunction || sub == EX_FinalFunction ||
                     sub == EX_GlobalFunction || sub == EX_DelegateFunction)
-                    visit(receiver_type(code, size, at + 1), Reflected);
+                    visit_code(receiver_type(code, size, at + 1));
             };
             visitor.on_native = [&](int32_t at, int native) {
                 const auto found = lk_.natives_by_index().find(native);
@@ -391,8 +405,10 @@ private:
                 else if (token == EX_ObjectConst && size - at >= 9)
                     visit(lk_.object(mem_u32(code + at + 1)), reason);
                 else if ((token == EX_DynamicCast || token == EX_MetaCast ||
-                          token == EX_InterfaceCast) && size - at >= 9)
-                    visit(lk_.object(mem_u32(code + at + 1)), Reflected);
+                          token == EX_InterfaceCast) && size - at >= 9) {
+                    auto* cls = lk_.object(mem_u32(code + at + 1));
+                    if (cls && cls->kind == ObjKind::Class) visit_code(static_cast<Class*>(cls));
+                }
                 else if (token == EX_DelegateFunction && size - at >= 18)
                     dispatch(at, mem_name(code + at + 10));
                 else if ((token == EX_DelegateProperty || token == EX_InstanceDelegate) &&
@@ -401,8 +417,14 @@ private:
                 else if (token == EX_DefaultVariable && size - at >= 9) {
                     const auto* prop = lk_.object(mem_u32(code + at + 1));
                     if (prop && prop->kind == ObjKind::Property && prop->outer &&
-                        prop->outer->kind == ObjKind::Class)
-                        visit(prop->outer, Reflected);
+                        prop->outer->kind == ObjKind::Class) {
+                        auto* cls = static_cast<Class*>(prop->outer);
+                        const auto* p = static_cast<const Property*>(prop);
+                        visit_code(cls);
+                        if (cls->cdo && cls->cdo->props)
+                            for (int32_t i = 0; i < p->array_dim; ++i)
+                                value(p, cls->cdo->props + p->offset + size_t(i) * p->elem_size);
+                    }
                 } else if (token == EX_StringConst) {
                     const char* text = reinterpret_cast<const char*>(code + at + 1);
                     const auto* end = static_cast<const char*>(std::memchr(text, 0, size - at - 1));
@@ -424,10 +446,10 @@ private:
     Assets assets_;
     std::vector<Class*> roots_, leaves_;
     Class *type_seq_, *type_mesh_, *type_set_, *type_terrain_, *type_static_;
-    Class *anim_control_ = nullptr, *player_class_ = nullptr;
+    Class *anim_control_ = nullptr, *game_class_ = nullptr, *player_class_ = nullptr;
     Object* player_component_ = nullptr;
     bool london_ = false;
-    std::unordered_set<Object*> objects_, classes_, sets_, scanned_;
+    std::unordered_set<Object*> objects_, classes_, defaults_, sets_, scanned_;
     std::unordered_set<uint32_t> targets_;
     std::unordered_set<uint64_t> dispatch_;
     std::unordered_map<uint64_t, std::vector<Function*>> implementations_;
