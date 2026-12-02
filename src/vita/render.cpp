@@ -1447,10 +1447,7 @@ bool Renderer::upload_character(const AliceMesh& mesh, const std::string& textur
         error_ = "character mesh is empty";
         return false;
     }
-    character_sections_ = mesh.sections;
-    character_materials_ = mesh.materials;
-    character_vertex_count_ = mesh.vertices.size();
-    const size_t vertex_bytes = character_vertex_count_ * sizeof(AliceDrawVertex);
+    const size_t vertex_bytes = align_up(uint32_t(mesh.vertices.size() * sizeof(AliceDrawVertex)), 16);
     const size_t index_bytes = mesh.indices.size() * sizeof(uint16_t);
     if (!alloc_block(&character_mem_, vertex_bytes + index_bytes,
                      SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, SCE_GXM_MEMORY_ATTRIB_READ,
@@ -1458,10 +1455,8 @@ bool Renderer::upload_character(const AliceMesh& mesh, const std::string& textur
         return false;
     stats_.user_bytes += character_mem_.size;
     uint8_t* cursor = static_cast<uint8_t*>(character_mem_.base);
-    character_vertex_base_ = cursor;
-    cursor += align_up(uint32_t(vertex_bytes), 16);
-    character_index_base_ = reinterpret_cast<uint16_t*>(cursor);
-    std::memcpy(character_index_base_, mesh.indices.data(), index_bytes);
+    auto* indices = reinterpret_cast<uint16_t*>(cursor + vertex_bytes);
+    std::memcpy(indices, mesh.indices.data(), index_bytes);
 
     // One CDRAM block holds every stored mip level of every .vtex the mesh names.
     std::vector<std::string> names;
@@ -1485,9 +1480,18 @@ bool Renderer::upload_character(const AliceMesh& mesh, const std::string& textur
         total += headers[i].chain_bytes;
     }
     if (!alloc_block(&character_tex_mem_, total, SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
-                     SCE_GXM_MEMORY_ATTRIB_READ, "amr_alice_tex", log))
+                     SCE_GXM_MEMORY_ATTRIB_READ, "amr_alice_tex", log)) {
+        // The caller can immediately try the .vsk fallback on this owner.
+        stats_.user_bytes -= character_mem_.size;
+        free_block(&character_mem_);
         return false;
+    }
     stats_.cdram_bytes += character_tex_mem_.size;
+    character_sections_ = mesh.sections;
+    character_materials_ = mesh.materials;
+    character_vertex_count_ = mesh.vertices.size();
+    character_vertex_base_ = cursor;
+    character_index_base_ = indices;
     cursor = static_cast<uint8_t*>(character_tex_mem_.base);
     uint8_t* const end = cursor + character_tex_mem_.size;
     std::vector<int> slot_of_name(names.size(), -1);
@@ -1598,8 +1602,11 @@ bool Renderer::upload_character_parts(const std::vector<AliceMesh>& meshes,
         total += headers[i].chain_bytes;
     }
     if (!alloc_block(&character_parts_tex_mem_, total, SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
-                     SCE_GXM_MEMORY_ATTRIB_READ, "amr_alice_parts_tex", log))
+                     SCE_GXM_MEMORY_ATTRIB_READ, "amr_alice_parts_tex", log)) {
+        stats_.user_bytes -= character_parts_mem_.size;
+        free_block(&character_parts_mem_);
         return false;
+    }
     stats_.cdram_bytes += character_parts_tex_mem_.size;
     uint8_t* tcur = static_cast<uint8_t*>(character_parts_tex_mem_.base);
     uint8_t* const tend = tcur + character_parts_tex_mem_.size;
@@ -1751,8 +1758,8 @@ bool Renderer::upload_npc_meshes(const std::vector<AliceMesh>& meshes,
             continue;
         // Kept for the character transfer flag (uTransfer.w).
         tex.srgb = data.srgb;
-        character_textures_.push_back(tex);
-        slot_of_name[i] = int(character_textures_.size()) - 1;
+        npc_textures_.push_back(tex);
+        slot_of_name[i] = int(npc_textures_.size()) - 1;
         tex_bytes += used;
         tex_base_bytes += size_t(headers[i].levels.front().bytes);
         tex_levels += size_t(headers[i].levels.size());
@@ -2696,14 +2703,14 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                     const float tint = slot >= 0 ? 1.0f : 0.55f;
                     bind_material_fragment(char_light_ ? 2 : 0, (flags & kAliceMasked) != 0, translucent ? 1 : 0);
                     set_character_uniforms(wvp, light);
-                    set_character_fragment(tint, slot >= 0 && character_textures_[size_t(slot)].srgb,
+                    set_character_fragment(tint, slot >= 0 && npc_textures_[size_t(slot)].srgb,
                                            (flags & kAliceMasked) != 0);
                     sceGxmSetFrontDepthWriteEnable(context_, translucent
                                                                   ? SCE_GXM_DEPTH_WRITE_DISABLED
                                                                   : SCE_GXM_DEPTH_WRITE_ENABLED);
                     sceGxmSetFragmentTexture(
                         context_, char_light_ ? char_texture_unit_ : texture_unit_,
-                        slot >= 0 ? &character_textures_[size_t(slot)].gxm : &white_texture_);
+                        slot >= 0 ? &npc_textures_[size_t(slot)].gxm : &white_texture_);
                     sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
                                nm.indices + section.first_index, section.index_count);
                     ++draw_calls_;
@@ -2862,15 +2869,12 @@ void Renderer::shutdown() {
     ui_staging_.reset();
     ui_pages_.clear();
     free_block(&ui_mem_);
-    free_block(&character_tex_mem_);
-    free_block(&character_mem_);
-    free_block(&character_parts_tex_mem_);
-    free_block(&character_parts_mem_);
-    free_block(&skin_ring_mem_);
+    reset_character();
     for (auto& program : particle_programs_) std::free(program.data);
     free_block(&particle_ring_);
     free_block(&particle_indices_);
     free_block(&particle_texture_mem_);
+    npc_textures_.clear();
     free_block(&npc_tex_mem_);
     free_block(&npc_mem_);
     free_block(&texture_mem_);

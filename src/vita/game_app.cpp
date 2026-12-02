@@ -678,8 +678,14 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             if (frame.frame == 60) host.phase_done("warm_initial", 0, host.heap());
             if (frame.frame == 180) host.phase_done("warm_reentry", 0, host.heap());
         }
-        if (frame.world && alice_world_generation != frame.world->generation()) {
-            if (alice_world_generation) render_owner.wait();
+        const bool new_world = frame.world && alice_world_generation != frame.world->generation();
+        const bool upload_alice = frame.world && frame.game && frame.game->pawn &&
+            (new_world || !alice_load_attempted);
+        // call() drains the prior render job, then the owner retires the GPU.
+        // Also invalidate an NPC-only ring if a pawn appears after world entry.
+        if ((new_world && alice_world_generation) || upload_alice)
+            render_owner.call([&] { renderer.reset_character(); });
+        if (new_world) {
             alice_world_generation = frame.world->generation();
             alice_load_attempted = alice_is_london = false;
             alice.have_mesh = alice.have_idle = alice.have_run = false;
@@ -690,19 +696,17 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             alice.outfits.clear();
             next_pad_log = 0.;
         }
-        if (!alice_load_attempted) {
+        if (upload_alice) {
             alice_load_attempted = true;
-            if (frame.game) {
-                const AliceOutfit outfit = alice_outfit_for_world(
-                    *frame.world, frame.game->pawn, frame.game->game);
-                alice_is_london = outfit == AliceOutfit::London;
-                log_line(log, "game alice costume %s: bInLondon %d, AliceArcheTypeID %d",
-                         alice_outfit_name(outfit),
-                         frame.world->get_bool(frame.game->pawn, "bInLondon") ? 1 : 0,
-                         frame.game->game
-                             ? int(frame.world->get_byte(frame.game->game, "AliceArcheTypeID"))
-                             : -1);
-            }
+            const AliceOutfit outfit = alice_outfit_for_world(
+                *frame.world, frame.game->pawn, frame.game->game);
+            alice_is_london = outfit == AliceOutfit::London;
+            log_line(log, "game alice costume %s: bInLondon %d, AliceArcheTypeID %d",
+                     alice_outfit_name(outfit),
+                     frame.world->get_bool(frame.game->pawn, "bInLondon") ? 1 : 0,
+                     frame.game->game
+                         ? int(frame.world->get_byte(frame.game->game, "AliceArcheTypeID"))
+                         : -1);
             if (!load_alice(alice_is_london) && alice_is_london) {
                 log_line(log, "game: London costume missing, falling back to Wonderland");
                 alice_is_london = false;
