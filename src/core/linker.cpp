@@ -146,6 +146,20 @@ uint64_t g_linker_generation = 0;
 uint64_t linker_generation() { return g_linker_generation; }
 
 Linker::~Linker() {
+    animation_cache_.reset();
+    // Destroy values while all class/struct layouts are still live. The
+    // object shells are deleted in a separate pass by owned_'s destructor.
+    for (const auto& o : owned_) {
+        if (o->props) {
+            struct_destroy(o->cls, o->props);
+            std::free(o->props);
+            o->props = nullptr;
+        }
+        if (o->kind == ObjKind::ScriptStruct) {
+            auto* ss = static_cast<ScriptStruct*>(o.get());
+            if (!ss->defaults.empty()) struct_destroy(ss, ss->defaults.data());
+        }
+    }
     perf::native_slot.clear();
     ++g_linker_generation;
 }

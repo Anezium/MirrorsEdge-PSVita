@@ -431,6 +431,14 @@ else()
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/test_w1_checkpoint_replay.py"
         $<TARGET_FILE:amr_world> $<TARGET_FILE:amr_unit_tests>)
       set_tests_properties(w1_checkpoint_replay PROPERTIES LABELS "private-data" SKIP_RETURN_CODE 77)
+      add_executable(amr_w1_death_reload_fixture tests/unit/w1_death_reload_fixture.cpp)
+      target_link_libraries(amr_w1_death_reload_fixture amr_core)
+      target_compile_definitions(amr_w1_death_reload_fixture PRIVATE
+        AMR_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+      add_test(NAME w1_death_reload_retained COMMAND amr_w1_death_reload_fixture)
+      add_test(NAME w1_death_reload_nrm1 COMMAND amr_w1_death_reload_fixture --release-packages)
+      set_tests_properties(w1_death_reload_retained w1_death_reload_nrm1
+        PROPERTIES LABELS "private-data" SKIP_RETURN_CODE 77)
       add_test(NAME w1_fight_package_release COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/test_w1_package_release.py" $<TARGET_FILE:amr_world>)
       set_tests_properties(w1_fight_package_release PROPERTIES LABELS "private-data" SKIP_RETURN_CODE 77)

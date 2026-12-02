@@ -312,6 +312,7 @@ struct CheckpointStore::Worker {
     const std::string dir;
     std::atomic<CheckpointSnapshot*> pending{nullptr};
     std::atomic<std::string*> receipt{nullptr};
+    std::atomic<bool> committed{false};
     std::atomic<bool> closing{false};
 #ifdef __vita__
     SceUID wake = -1, thread = -1;
@@ -374,6 +375,7 @@ struct CheckpointStore::Worker {
                 try {
                     const auto bytes = encode_checkpoint(*job);
                     const bool ok = replace_file(dir, bytes);
+                    if (ok) committed.store(true);
                     const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
                         std::chrono::steady_clock::now() - begin).count();
                     publish(std::string(ok ? "checkpoint write OK " : "checkpoint write FAILED ") +
@@ -393,9 +395,10 @@ void CheckpointStore::submit(CheckpointSnapshot s) {
     delete worker_->pending.exchange(new CheckpointSnapshot(std::move(s)));
     worker_->post();
 }
-void CheckpointStore::report(const Log& log) {
+bool CheckpointStore::report(const Log& log) {
     std::unique_ptr<std::string> s(worker_->receipt.exchange(nullptr));
     if (s && log) log(*s);
+    return worker_->committed.load();
 }
 void CheckpointStore::drain(const Log& log) {
     worker_->join();

@@ -485,8 +485,9 @@ bool Instancer::build_defaults(ScriptStruct* ss, int depth) {
     uint8_t* dst = size > 0 ? buf.data() : &dummy;
     if (ScriptStruct* sup = as_script_struct(ss->super)) {
         if (build_defaults(sup, depth + 1) && !sup->defaults.empty() && size > 0) {
-            const size_t n = std::min(size_t(size), sup->defaults.size());
-            std::memcpy(dst, sup->defaults.data(), n);
+            // The derived defaults own their strings and arrays. A byte copy
+            // would alias the base, including when a tag overrides a value.
+            copy_from(sup, ss, dst, sup->defaults.data());
         }
     }
     fill_struct_members(ss, dst);
@@ -498,6 +499,7 @@ bool Instancer::build_defaults(ScriptStruct* ss, int depth) {
                 record_error(st_, ss->path() + ": defaults did not parse");
         }
     }
+    if (!ss->defaults.empty()) struct_destroy(ss, ss->defaults.data());
     ss->defaults = std::move(buf);
     visiting_.erase(ss);
     done_defaults_.insert(ss);
@@ -584,6 +586,10 @@ bool Instancer::build(Object* o, int depth) {
     // starting value; doing it here as well destroyed and deep-copied every
     // property twice per object.
     if (perf::on) perf::add_us(perf::kInstanceFloor, perf::now_us() - t_floor);
+    if (o->props) {
+        struct_destroy(cls, o->props);
+        std::free(o->props);
+    }
     o->props = buf;
     if (!parse_body(o, buf, src_cls, src)) return false;
     if (is_cdo || cls->cdo == o) ++st_->cdos;

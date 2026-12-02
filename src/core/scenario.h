@@ -322,6 +322,7 @@ struct ScenarioStats {
     std::vector<std::string> memory_end;
 
     int ticks_done = 0;
+    int resume_tape_first_frame = 0;
     std::vector<double> tick_ms;  // one entry per tick that ran
     double tick_total_ms = 0.0;
     uint64_t steps_begin_play = 0;

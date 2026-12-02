@@ -106,6 +106,12 @@ Vm::~Vm() {
             fn->native_fn = nullptr;
         }
     }
+    for (const auto& o : created_) {
+        if (!o->props) continue;
+        struct_destroy(o->cls, o->props);
+        std::free(o->props);
+        o->props = nullptr;
+    }
 }
 
 // A cloned class has a new identity and no running script state.

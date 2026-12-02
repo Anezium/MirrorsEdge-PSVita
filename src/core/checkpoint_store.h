@@ -83,7 +83,8 @@ public:
     explicit CheckpointStore(std::string dir);
     ~CheckpointStore();
     void submit(CheckpointSnapshot record);
-    void report(const Log& log);
+    // True once this worker has successfully published a slot.
+    bool report(const Log& log);
     void drain(const Log& log);
 private:
     struct Worker;

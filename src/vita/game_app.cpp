@@ -666,6 +666,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         frame.world->ui().set_buttons(ui_held);
         return true;
     };
+    particles::VisualFrame particle_frame;
     std::optional<particles::VisualSimulator> particle_sim(std::in_place);
     auto begin = [&](const ScenarioFrame& frame, float* dt) -> bool {
         {
@@ -689,6 +690,9 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             render_owner.call([&] { renderer.reset_character(); });
         if (new_world) {
             particle_sim.emplace();
+            particle_frame.batches.clear();
+            particle_frame.vertices.clear();
+            particle_frame.pixels = 0;
             alice_world_generation = frame.world->generation();
             alice_load_attempted = alice_is_london = false;
             alice.have_mesh = alice.have_idle = alice.have_run = false;
@@ -766,7 +770,6 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         return true;
     };
 
-    particles::VisualFrame particle_frame;
     auto update_particles = [&](const std::vector<particles::VisualCommand>& commands,
                                 const Camera& camera, bool camera_ready, int frame) {
         if (!options.scenario.particle_vis && !options.scenario.particle_vis_probe) return;
