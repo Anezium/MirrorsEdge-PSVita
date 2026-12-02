@@ -161,7 +161,7 @@ int main(int argc, char** argv) {
     ScenarioOptions opt;
     opt.package_dir = packages;
     opt.coalesced = coalesced;
-    opt.ticks = grub ? 850 : 580;
+    opt.ticks = grub ? 1700 : 580;
     if (madcap_intro) {
         std::string input_error;
         if (!parse_input_schedule("accept:181-181,accept:220-220,accept:260-260", &opt.inputs, &input_error))
@@ -310,7 +310,7 @@ int main(int argc, char** argv) {
         }
         // Stop on the first unsupported combat operation rather than
         // continuing after a dropped hit or notify.
-        return clean && boundary.empty();
+        return clean && boundary.empty() && !(grub && complete && deaths == 4);
     };
     ScenarioStats stats;
     const int result = run_scenario(host, opt, &stats);
