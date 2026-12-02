@@ -338,8 +338,13 @@ bool CheckpointRuntime::request(World& w, Object* controller) {
     return true;
 }
 
+void CheckpointRuntime::poll_write(World& w) {
+    // Report even while the death dialog pauses gameplay. A queued capture
+    // alone does not make Continue eligible.
+    if (store_.report(log_) && !pack_id_.empty()) w.checkpoint_available = true;
+}
+
 void CheckpointRuntime::end_tick(World& w) {
-    store_.report(log_);
     if (!pending_) return;
     auto* engine = w.game_engine();
     if (pending_ == 5) {

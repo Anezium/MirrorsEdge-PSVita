@@ -950,6 +950,49 @@ TEST(touch_broadphase_refreshes_later_actors_after_touch_callback) {
     reset_counters();
 }
 
+TEST(actor_brush_bounds_survive_package_release_and_follow_live_transform) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    World& w = *f.world;
+    Object* actor = f.by_name("BrushTrigger_0");
+    CHECK(actor);
+    if (!actor) return;
+
+    Pkg room;
+    const auto model = room.new_export(room.imp("Chapter1_L1_P", "Class", "Model"), 0, "Brush");
+    auto& body = room.b.body(model);
+    body.i32(0);
+    room.b.put_name(body, "None");
+    body.f32(32.f).f32(8.f).f32(4.f);
+    body.f32(64.f).f32(16.f).f32(8.f).f32(80.f);
+    for (bool capture : {true, false}) {
+        std::vector<Object*> exports;
+        std::string error;
+        CHECK(f.lk.link_package(Package::load("Room", room.b.build(), &error), &exports, &error));
+        if (exports.size() != 1) return;
+        auto* brush = exports.front();
+        w.set_object(actor, "Brush", brush);
+        w.set_vec(actor, "Location", {100.f, 0.f, 0.f});
+        CHECK(actor_shape(w, actor).kind == ActorShape::Kind::Bounds);
+        if (capture) capture_actor_brush_bounds(actor);
+        brush->package->release_bytes();
+        w.set_vec(actor, "Location", {200.f, 0.f, 0.f});
+        const auto shape = actor_shape(w, actor);
+        CHECK(shape.kind == (capture ? ActorShape::Kind::Bounds : ActorShape::Kind::None));
+        if (capture) {
+            CHECK_EQ(shape.location.x, 232.f);
+            CHECK_EQ(shape.location.y, 8.f);
+            CHECK_EQ(shape.half_extent.x, 64.f);
+            CHECK_EQ(shape.half_extent.y, 16.f);
+            CHECK_EQ(shape.half_extent.z, 8.f);
+        }
+        w.set_object(actor, "Brush", nullptr);
+        CHECK(f.lk.unload_package("Room", {brush}));
+        CHECK(!f.lk.find("Room.Brush"));
+    }
+}
+
 TEST(touch_broadphase_uses_transformed_brush_volume_bounds) {
     Fixture f;
     CHECK(f.ok);

@@ -19,6 +19,7 @@ public:
     CheckpointRuntime(std::string dir, Streaming* stream, CheckpointStore::Log log,
                       std::string pack_id);
     bool request(World& world, Object* controller);
+    void poll_write(World& world);
     void end_tick(World& world);
     void drain();
 
