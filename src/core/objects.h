@@ -56,18 +56,19 @@ const char* prop_kind_name(PropKind k);
 
 struct Object {
     ObjKind kind = ObjKind::Object;
+    bool parsed = false;
+    bool synthesized = false;  // native-only object the packages import but never export
     Name name;
     Object* outer = nullptr;
     Class* cls = nullptr;          // class of this object (UClass of an instance)
     Package* package = nullptr;    // package the export lives in (null if synthesized)
     int32_t export_index = -1;     // index into package->exports(), -1 if synthesized
     uint32_t id = 0;               // index in the linker's object table
+    int32_t props_size = 0;        // allocated byte size of props (may exceed cls->props_size)
     uint64_t flags = 0;            // EObjectFlags
     Object* archetype = nullptr;
     uint8_t* props = nullptr;      // property storage for instances, CDOs and archetypes
     StateFrame* state = nullptr;   // script state, created on demand
-    bool parsed = false;
-    bool synthesized = false;  // native-only object the packages import but never export
 
     std::string path() const;  // "Package.Outer.Name"
     bool is_a(const Class* c) const;
@@ -76,6 +77,10 @@ struct Object {
     Object& operator=(const Object&) = delete;
     virtual ~Object();
 };
+
+#if defined(__vita__)
+static_assert(sizeof(Object) == 64, "Vita Object must stay 64 bytes");
+#endif
 
 struct Field : Object {
     Field* next = nullptr;

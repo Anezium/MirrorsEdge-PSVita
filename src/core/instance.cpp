@@ -591,6 +591,7 @@ bool Instancer::build(Object* o, int depth) {
         std::free(o->props);
     }
     o->props = buf;
+    o->props_size = size;
     if (!parse_body(o, buf, src_cls, src)) return false;
     if (is_cdo || cls->cdo == o) ++st_->cdos;
     if (o->flags & kArchetypeObjectFlag) ++st_->archetypes;

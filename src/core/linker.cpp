@@ -1291,7 +1291,7 @@ bool Linker::unload_package(const std::string& name, const std::unordered_set<Ob
     }
     for (auto& o : owned_)
         if (removed.count(o.get()) && o->props) {
-            struct_destroy(o->cls, o->props); std::free(o->props); o->props = nullptr;
+            struct_destroy(o->cls, o->props); std::free(o->props); o->props = nullptr; o->props_size = 0;
         }
     owned_.erase(std::remove_if(owned_.begin(), owned_.end(),
         [&](const auto& o) { return removed.count(o.get()); }), owned_.end());
