@@ -220,6 +220,7 @@ public:
     void set_deferred(bool on) { deferred_ = on; }
     bool deferred() const { return deferred_; }
     // Kismet entries.
+    void refresh_volume(Object* actor);
     bool request(const std::string& name, bool visible, bool count = true);
     bool release_request(const std::string& name);
     bool level_loaded(const std::string& name) const;

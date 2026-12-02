@@ -894,6 +894,14 @@ void Streaming::read_volumes() {
     }
 }
 
+void Streaming::refresh_volume(Object* actor) {
+    for (auto& volume : volumes_) {
+        if (volume.actor != actor) continue;
+        volume.disabled = get_bool(actor, "bDisabled");
+        volume.enabled = !volume.disabled;
+    }
+}
+
 bool Streaming::point_in_volume(const Volume& v, const Vec3& p) const {
     if (!v.has_geometry || !v.enabled) return false;
     float ax[3], ay[3], az[3];
