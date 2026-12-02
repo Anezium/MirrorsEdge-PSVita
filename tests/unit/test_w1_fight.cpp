@@ -1479,6 +1479,40 @@ TEST(w1_second_world_teardown_keeps_live_runtime_assets) {
     animtree_reset_component(*f->world, mesh);
 }
 
+TEST(w1_other_linker_world_keeps_fixture_animation_cache) {
+    Fixture* f = ready();
+    if (!f) return;
+    Object* model = alice_export(*f, 41764);
+    CHECK(model);
+    if (!model) return;
+    Object* mesh = f->world->new_subobject(model->cls, nullptr, model);
+    animtree_preload(f->lk);
+    auto* runtime = animtree_runtime(*f->world, mesh);
+    CHECK(runtime->valid());
+    const SkelMesh* decoded = runtime->mesh();
+    {
+        // A second linker preloads and dies while the fixture world lives.
+        Linker other_lk;
+        other_lk.link();
+        Vm vm(other_lk);
+        World other(other_lk, vm);
+        animtree_preload(other_lk);
+    }
+    CHECK(animtree_runtime(*f->world, mesh) == runtime);
+    CHECK(runtime->mesh() == decoded);
+    animtree_reset_component(*f->world, mesh);
+    auto* rebuilt = animtree_runtime(*f->world, mesh);
+    CHECK(rebuilt->valid());
+    const size_t bones = decoded ? decoded->bones.size() : 0;
+    // A full teardown releases live runtimes instead of leaving them on freed entries.
+    animtree_teardown();
+    auto* after_teardown = animtree_runtime(*f->world, mesh);
+    CHECK(after_teardown->valid());
+    CHECK(after_teardown->mesh() && after_teardown->mesh()->bones.size() == bones);
+    animtree_preload(f->lk);
+    animtree_reset_component(*f->world, mesh);
+}
+
 TEST(w1_blade_contact_strips_socket_scale_and_skips_unsupported_victims) {
     Fixture* f = ready();
     if (!f) return;

@@ -673,7 +673,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     else
         host.log("config: no Coalesced_INT.bin found; level objects use cooked defaults");
     animtree_preload(lk, opt.release_packages);
-    animtree_measure_deferred_decodes(opt.memory_report);
+    animtree_measure_deferred_decodes(lk, opt.memory_report);
 
     // Package read accounting, sampled before any release. The streamed bodies
     // are only read for linking and instantiation; free them before the world
@@ -1386,8 +1386,8 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
                                 static_cast<unsigned long long>(sample.cooked_bytes),
                                 sample.milliseconds, sample.path.c_str()));
         };
-        log_decode("AnimSequence", animtree_largest_deferred_sequence());
-        log_decode("SkeletalMesh", animtree_largest_deferred_mesh());
+        log_decode("AnimSequence", animtree_largest_deferred_sequence(lk));
+        log_decode("SkeletalMesh", animtree_largest_deferred_mesh(lk));
     }
 
     // The collision worlds the run used: traces see every level the streaming
