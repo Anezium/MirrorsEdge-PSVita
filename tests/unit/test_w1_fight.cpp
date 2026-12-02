@@ -8182,3 +8182,312 @@ TEST(w1_streamed_fast_walk_keeps_the_shared_animation_tail) {
     CHECK(omitted > 0);
     CHECK_EQ(io_counters().reads, reads);
 }
+
+TEST(w1_tv0049_force_reset_camera_dispatch_and_cooked_links) {
+    if (skip_if_no_data()) return;
+    const char* dir = std::getenv("AMR_W1_FIGHT_PACKAGES");
+    if (!dir) dir = std::getenv("AMR_PACKAGE_DIR");
+    if (!dir) return;
+    std::string error;
+    auto level = Package::load_file(std::string(dir) + "/Chapter1_W1_Cin_Shrink.upk", &error);
+    CHECK(level);
+    if (!level) return;
+    auto* package = level.get();
+    Fixture f;
+    CHECK(f.load(std::move(level)));
+    if (!f.ok) return;
+    auto* reset = f.lk.resolve(package, 251);
+    auto* matinee = f.lk.resolve(package, 252);
+    auto* data = f.lk.resolve(package, 42);
+    auto* event_track = f.lk.resolve(package, 69);
+    auto* touch = f.lk.resolve(package, 257);
+    auto* cinematic = f.lk.resolve(package, 255);
+    auto* broadcast = f.lk.resolve(package, 249);
+    auto* player_var = f.lk.resolve(package, 275);
+    CHECK(reset && matinee && data && event_track && touch && cinematic && broadcast && player_var);
+    if (!(reset && matinee && data && event_track && touch && cinematic && broadcast && player_var)) return;
+    CHECK(get_bool(reset, "bCallHandler"));
+    CHECK(get_bool(player_var, "bAllPlayers"));
+    CHECK(get_bool(cinematic, "bDisableInput"));
+    CHECK(!get_bool(cinematic, "bHidePlayer"));
+    CHECK_EQ(get<float>(data, "InterpLength"), 48.94499969482422f);
+    CHECK(get_bool(event_track, "bFireEventsWhenJumpingForwards"));
+    CHECK(get<Name>(broadcast, "EventName") == names().make("Cin_CatAliceShrink_Ended"));
+
+    const auto output_connections = [](Object* op, int pin) {
+        std::vector<std::pair<Object*, int>> result;
+        Struct* outer = nullptr;
+        auto* row = link(op, "OutputLinks", pin, &outer);
+        auto* links_prop = member(outer, "Links");
+        if (!row || !links_prop) return result;
+        const auto& links = *reinterpret_cast<ScriptArray*>(row + links_prop->offset);
+        auto* inner = prop_inner(links_prop);
+        auto* layout = prop_struct_type(inner);
+        for (int i = 0; i < links.num; ++i) {
+            const auto* bytes = static_cast<const uint8_t*>(links.data) + i * prop_element_stride(inner);
+            Object* target = nullptr;
+            int input_index = -1;
+            std::memcpy(&target, bytes + member(layout, "LinkedOp")->offset, sizeof target);
+            std::memcpy(&input_index, bytes + member(layout, "InputLinkIdx")->offset, sizeof input_index);
+            result.emplace_back(target, input_index);
+        }
+        return result;
+    };
+    const auto contains = [&](Object* op, int pin, Object* target, int index) {
+        const auto rows = output_connections(op, pin);
+        return std::find(rows.begin(), rows.end(), std::make_pair(target, index)) != rows.end();
+    };
+    CHECK(output_connections(reset, 0).empty());                         // G01
+    {
+        Struct* layout = nullptr;
+        auto* row = link(reset, "OutputLinks", 0, &layout);
+        auto* delay = member(layout, "ActivateDelay");
+        auto* disabled = member(layout, "bDisabled");
+        CHECK(row && delay && disabled);
+        if (row && delay && disabled) {
+            float value;
+            std::memcpy(&value, row + delay->offset, sizeof value);
+            CHECK_EQ(value, 0.f);
+            CHECK(!bool_get(disabled, row + disabled->offset));
+        }
+    }
+    CHECK(contains(matinee, 3, reset, 0));
+    CHECK_EQ(output_connections(matinee, 3).size(), 1u);
+    CHECK(contains(matinee, 0, broadcast, 0));                           // G02
+    CHECK(contains(matinee, 0, cinematic, 1));
+    CHECK(contains(touch, 0, matinee, 0));                              // G03
+    CHECK(contains(touch, 0, cinematic, 0));
+    auto* keys_prop = prop(event_track, "EventTrack");
+    auto* keys_inner = keys_prop ? prop_inner(keys_prop) : nullptr;
+    auto* key_type = keys_inner ? prop_struct_type(keys_inner) : nullptr;
+    CHECK(key_type);
+    if (!key_type) return;
+    const auto keys = get<ScriptArray>(event_track, "EventTrack");
+    bool reset_key = false;
+    for (int i = 0; i < keys.num; ++i) {
+        const auto* row = static_cast<const uint8_t*>(keys.data) + i * prop_element_stride(keys_inner);
+        Name event;
+        float time;
+        std::memcpy(&event, row + member(key_type, "EventName")->offset, sizeof event);
+        std::memcpy(&time, row + member(key_type, "Time")->offset, sizeof time);
+        if (event == names().make("ResetCam")) reset_key |= time == 47.5f;
+    }
+    CHECK(reset_key);
+
+    auto& w = *f.world;
+    register_kismet_natives(*f.vm, w, false);
+    auto& k = *w.kismet();
+    CHECK(k.adopt_sequence(reset->outer, nullptr));
+    k.set_trace(true);
+    auto* pc = f.make("AliceGame.AlicePlayerController", nullptr, "ResetTestController");
+    auto* pawn = f.make("AliceGame.AlicePawn", nullptr, "ResetTestPawn");
+    auto* player_input = f.make("AliceGame.AlicePlayerInput", pc, "ResetTestInput");
+    auto* object_var = f.make("Engine.SeqVar_Object", reset->outer, "ResetTarget");
+    CHECK(pc && pawn && player_input && object_var);
+    if (!(pc && pawn && player_input && object_var)) return;
+    CHECK_EQ(w.adopt_streamed_level(nullptr, {pc, pawn}), 2u);
+    put(pawn, "Controller", pc);
+    struct Vector { const char* state; bool input, allow, own_pawn, pending, armed; int target; };
+    constexpr Vector vectors[] = {
+        {"PlayerWalking",   true, true, true, false, false, 0}, // A01
+        {"PlayerWalking",  false, true, true, false, true,  0}, // A02
+        {"FirstPersonView",false, true, true, true,  true,  0}, // A03
+        {"PlayerFloat",    false, true, true, true,  false, 0}, // A04
+        {"PlayerWalking",  false,false, true, false, false, 0}, // A05
+        {"PlayerWalking",  false, true, true, false, false, 1}, // A06
+        {"PlayerWalking",  false, true,false, false, false, 0}, // A07
+        {"PlayerWalking",  false, true, true, false, true,  2}, // A08
+    };
+    for (const auto& v : vectors) {
+        auto* state = f.lk.find(std::string("AliceGame.AlicePlayerController.") + v.state);
+        CHECK(state && state->kind == ObjKind::State);
+        if (!state || state->kind != ObjKind::State) return;
+        f.vm->state_of(pc).state = static_cast<State*>(state);
+        put(pc, "PlayerInput", v.target == 2 ? nullptr : player_input);
+        put(pc, "MyAlicePawn", v.own_pawn ? pawn : nullptr);
+        put(pc, "Pawn", v.own_pawn ? pawn : nullptr);
+        put_bool(player_input, "bDisableInputInCinematic", v.input);
+        put_bool(pc, "bAllowForceResetCamera", v.allow);
+        // The generic flag is deliberately the opposite of the input flag.
+        put_bool(pc, "bCinematicMode", !v.input);
+        w.set_rot(pc, "Rotation", {121, 242, 363});
+        put_bool(pawn, "bForceResetCamera", v.pending);
+        put(pawn, "ForceResetCameraElapsedTime", 0.2f);
+        put(pawn, "OldForceResetCameraElapsedTime", 0.19f);
+        put<Object*>(object_var, "ObjValue", v.target == 2 ? pawn : nullptr);
+        variable(reset, 0, "Target", v.target ? object_var : player_var, false, "Targets");
+        const auto first = k.trace_lines().size();
+        CHECK(k.activate_input(reset, 0));
+        CHECK(!get_bool(reset, "bActive"));
+        CHECK(output_impulse(reset, 0));
+        int calls = 0;
+        for (size_t i = first; i < k.trace_lines().size(); ++i)
+            calls += k.trace_lines()[i].second.find("handler OnForceResetCamera ") != std::string::npos;
+        CHECK_EQ(calls, v.target == 1 ? 0 : 1);
+        CHECK_EQ(get_bool(pawn, "bForceResetCamera"), v.pending || v.armed);
+        CHECK_EQ(get<float>(pawn, "ForceResetCameraElapsedTime"), v.armed ? 0.f : 0.2f);
+        CHECK_EQ(get<float>(pawn, "OldForceResetCameraElapsedTime"), 0.19f);
+        CHECK_EQ(w.get_rot(pc, "Rotation").yaw, 242);
+    }
+
+    // The inherited Target link enumerates all live player controllers.
+    // This also distinguishes the native link from GetObjectValue(),
+    // which only returns one pawn-facing object even for bAllPlayers.
+    auto* second = f.make("AliceGame.AlicePlayerController", nullptr, "SecondResetController");
+    auto* second_pawn = f.make("AliceGame.AlicePawn", nullptr, "SecondResetPawn");
+    CHECK(second && second_pawn);
+    if (!second || !second_pawn) return;
+    CHECK_EQ(w.adopt_streamed_level(nullptr, {second, second_pawn}), 2u);
+    f.vm->state_of(second).state = f.vm->state_of(pc).state;
+    put(second, "MyAlicePawn", second_pawn);
+    put(second, "Pawn", second_pawn);
+    put_bool(second, "bAllowForceResetCamera", true);
+    put(pc, "PlayerInput", player_input);
+    variable(reset, 0, "Target", player_var, false, "Targets");
+    put_bool(pawn, "bForceResetCamera", false);
+    CHECK(k.activate_input(reset, 0));
+    CHECK(get_bool(pawn, "bForceResetCamera"));
+    CHECK(get_bool(second_pawn, "bForceResetCamera"));
+    put_bool(pawn, "bForceResetCamera", false);
+    put_bool(second_pawn, "bForceResetCamera", false);
+    put_bool(reset, "bCallHandler", false);
+    CHECK(k.activate_input(reset, 0));
+    CHECK(!get_bool(pawn, "bForceResetCamera"));
+    CHECK(!get_bool(second_pawn, "bForceResetCamera"));
+    CHECK(w.event_errors().empty());
+}
+
+TEST(w1_tv0049_force_reset_camera_cooked_modifier) {
+    if (skip_if_no_data()) return;
+    Fixture fixture;
+    CHECK(fixture.load());
+    if (!fixture.ok) return;
+    auto* f = &fixture;
+    auto& w = *f->world;
+    auto* pawn = f->make("AliceGame.AlicePawn", nullptr, "ResetModifierPawn");
+    auto* pc = f->make("AliceGame.AlicePlayerController", nullptr, "ResetModifierController");
+    auto* input = f->make("AliceGame.AlicePlayerInput", pc, "ResetModifierInput");
+    auto* camera = f->make("AliceGame.AlicePlayerCamera", pc, "ResetModifierCamera");
+    auto* modifier = f->make("AliceGame.AliceCamMod_BackOfPlayer", camera, "ResetModifier");
+    auto* defaults = f->lk.find("CHAR_ArcheTypes.Archetype_AliceWonderland");
+    CHECK(pawn && pc && input && camera && modifier && defaults);
+    if (!(pawn && pc && input && camera && modifier && defaults)) return;
+    pawn->archetype = defaults;
+    CHECK_EQ(get<float>(defaults, "CamLocDelay"), 0.1f);
+    CHECK_EQ(get<float>(defaults, "CamDistDelay"), 0.125f);
+    put(modifier, "CameraOwner", camera);
+    put(camera, "PCOwner", pc);
+    auto* cc = prop(camera, "CameraCache");
+    auto* pov = member(prop_struct_type(cc), "POV");
+    auto* cache_rot = member(prop_struct_type(pov), "Rotation");
+    CHECK(cc && pov && cache_rot);
+    if (!(cc && pov && cache_rot)) return;
+    const Rot3 cache{100, 200, 300};
+    std::memcpy(camera->props + cc->offset + pov->offset + cache_rot->offset, &cache, sizeof cache);
+    const Rot3 initial_pawn{30, 40, 50}, initial_view{0, 0, 50};
+    w.set_rot(pawn, "Rotation", initial_pawn);
+    const auto set = [](Function* fn, uint8_t* parms, const char* field, const auto& value) {
+        auto* p = member(fn, field);
+        CHECK(p);
+        if (p) std::memcpy(parms + p->offset, &value, sizeof value);
+    };
+    const auto equal_rot = [](Rot3 got, Rot3 want) {
+        CHECK_EQ(got.pitch, want.pitch);
+        CHECK_EQ(got.yaw, want.yaw);
+        CHECK_EQ(got.roll, want.roll);
+    };
+    enum Lane { Blend, CachedTerminal, DeadZone, Snap, StyleFour };
+    struct Vector {
+        int32_t style, yaw, pitch;
+        float wait, elapsed, old, dt;
+        float end_elapsed, end_old;
+        Rot3 delta;
+        Lane lane;
+    };
+    constexpr Vector vectors[] = {
+        {0, 8000, -2730, 0.3f, 0.f,  -7.f, 0.15f, 0.15f, 0.f,  {-1365, 4000, 0}, Blend},
+        {0, -950,   250, 0.3f, 0.25f,0.21f,0.1f,  0.35f, 0.25f,{250, -950, 0}, Blend},
+        {0, -950,   250, 0.3f, 0.35f,0.25f,0.01f, 0.36f, 0.35f,{}, CachedTerminal},
+        {0,  100,   250, 0.3f, 0.3f, 0.25f,0.f,   0.3f,  0.3f, {250, 100, 0}, Blend},
+        {0,  100,   250, 0.3f, 0.3f, 0.25f,0.01f, 0.31f, 0.3f, {}, CachedTerminal},
+        {0,  -10,  4500, 0.3f, 0.1f, 0.05f,0.04f, 0.1f,  0.05f,{}, DeadZone},
+        {0,  -11,  4500, 0.f,  0.1f, 0.05f,0.04f, 0.1f,  0.05f,{}, Snap},
+        {4, 8000,  4500, 0.3f, 0.1f, 0.05f,0.04f, 0.1f,  0.05f,{}, StyleFour},
+        {0,  -11,    -1, 0.3f, 0.f,  7.f, 0.15f, 0.15f, 0.f,  {0, -5, 0}, Blend},
+        {0,   10,  4500,-0.1f, 0.1f, 0.05f,0.04f, 0.1f,  0.05f,{}, DeadZone},
+    };
+    auto* yaw_fn = f->vm->find_function(modifier, names().make("GetAliceViewDeltaYaw"));
+    CHECK(yaw_fn && yaw_fn->return_prop);
+    if (!yaw_fn || !yaw_fn->return_prop) return;
+    CHECK(yaw_fn->return_prop->pk == PropKind::Float || yaw_fn->return_prop->pk == PropKind::Int);
+    for (const int yaw : {8192, -8192}) {
+        w.set_rot(pawn, "AliceCameraOrientation", {900, yaw - initial_pawn.yaw, 100});
+        float measured = 0.f;
+        CHECK(w.event_parms(modifier, "GetAliceViewDeltaYaw", [&](Function* fn, uint8_t* parms) {
+            set(fn, parms, "MyAlicePawn", pawn);
+            set(fn, parms, "ViewRotation", initial_view);
+        }, [&](Function* fn, const uint8_t* parms) {
+            auto* p = fn->return_prop;
+            if (p->pk == PropKind::Float) std::memcpy(&measured, parms + p->offset, sizeof measured);
+            else {
+                int32_t yaw_value = 0;
+                std::memcpy(&yaw_value, parms + p->offset, sizeof yaw_value);
+                measured = float(yaw_value);
+            }
+        }));
+        CHECK_NEAR(measured, float(yaw), 2.f);
+    }
+    // TV-0049 supplies the *post-helper* yaw units, including the exact
+    // dead zone edge. Feed that one value at the test boundary so these
+    // cases do not depend on which raw rotations round to those units.
+    static int32_t yaw_sample = 0;
+    yaw_fn->func_flags |= FUNC_Native;
+    yaw_fn->script.clear();
+    CHECK(f->vm->register_native(yaw_fn->path(), [](Vm& vm, Frame& frame, Object*, uint8_t* out) {
+        vm.get_object(frame);
+        Rot3 view;
+        vm.get_struct(frame, &view, sizeof view);
+        vm.finish(frame);
+        const auto* ret = vm.linker().find_function(
+            vm.linker().find_class("AliceGame.AliceCamMod_BackOfPlayer"),
+            names().make("GetAliceViewDeltaYaw"))->return_prop;
+        if (ret->pk == PropKind::Float) {
+            const float value = float(yaw_sample);
+            std::memcpy(out, &value, sizeof value);
+        } else std::memcpy(out, &yaw_sample, sizeof yaw_sample);
+    }));
+    for (const auto& v : vectors) {
+        yaw_sample = v.yaw;
+        w.set_rot(pawn, "AliceCameraOrientation", {v.pitch - initial_pawn.pitch, 0, 0});
+        put_bool(pawn, "bForceResetCamera", true);
+        put(pawn, "ForceResetCameraWaitTime", v.wait);
+        put(pawn, "ForceResetCameraElapsedTime", v.elapsed);
+        put(pawn, "OldForceResetCameraElapsedTime", v.old);
+        put(pawn, "CamLocDelay", 0.2f);
+        put(pawn, "CamDistDelay", 0.3f);
+        put(pawn, "CamRevolutionDelay", 0.4f);
+        Rot3 view{}, delta{};
+        CHECK(w.event_parms(modifier, "ImplementAliceCamBehaviors", [&](Function* fn, uint8_t* parms) {
+            set(fn, parms, "CurCamBehavior", v.style);
+            set(fn, parms, "APC", pc);
+            set(fn, parms, "MyAlicePawn", pawn);
+            set(fn, parms, "PlayerInput", input);
+            set(fn, parms, "DeltaTime", v.dt);
+            set(fn, parms, "out_ViewRotation", initial_view);
+            set(fn, parms, "out_DeltaRot", Rot3{9, 8, 7});
+        }, [&](Function* fn, const uint8_t* parms) {
+            std::memcpy(&view, parms + member(fn, "out_ViewRotation")->offset, sizeof view);
+            std::memcpy(&delta, parms + member(fn, "out_DeltaRot")->offset, sizeof delta);
+        }));
+        CHECK_EQ(get_bool(pawn, "bForceResetCamera"), v.lane == Blend || v.lane == StyleFour);
+        CHECK(std::fabs(get<float>(pawn, "ForceResetCameraElapsedTime") - v.end_elapsed) < 1e-6f);
+        CHECK_EQ(get<float>(pawn, "OldForceResetCameraElapsedTime"), v.end_old);
+        equal_rot(view, v.lane == StyleFour ? Rot3{} : v.lane == CachedTerminal ? cache :
+                        v.lane == Snap ? initial_pawn : initial_view);
+        equal_rot(delta, v.delta);
+        CHECK_EQ(get<float>(pawn, "CamLocDelay"), v.lane == StyleFour ? 0.2f : v.lane == Blend ? 0.f : 0.1f);
+        CHECK_EQ(get<float>(pawn, "CamDistDelay"), v.lane == StyleFour ? 0.3f : v.lane == Blend ? 0.f : 0.125f);
+        CHECK_EQ(get<float>(pawn, "CamRevolutionDelay"), v.lane == StyleFour ? 0.4f : 0.f);
+    }
+    CHECK(w.event_errors().empty());
+}

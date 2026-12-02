@@ -80,6 +80,16 @@ bool has_class(Object* o, Class* c) {
     return false;
 }
 
+bool uses_stock_action_handler(const Object* op) {
+    if (!op || !op->cls) return false;
+    const auto& cls = op->cls->path();
+    if (cls == "AliceGame.SeqAct_ForceResetCamera") return true;
+    // REQ-0049 closes this paired authored input gate. Other cinematic
+    // scenes still use their existing host coverage and playback policy.
+    return cls == "Engine.SeqAct_ToggleCinematicMode" && op->package &&
+           op->package->name() == "Chapter1_W1_Cin_Shrink";
+}
+
 // ---------------------------------------------------------------------------
 // Bound Kismet fields. Class layouts are immutable after linking, so the
 // property pointers the per-tick sequence scan and the action dispatcher
@@ -1058,8 +1068,10 @@ bool Kismet::activate_input(Object* op, int input_index) {
         if (ok) trace("f" + std::to_string(frame_) + (enabled ? " cinematic on" : " cinematic off"));
         else stop(op, "AlicePlayerController.SetCinematicMode failed");
     }
-    if (script_override(op, "Activated")) call_event(op, "Activated");
-    else run_native_activated(op, input_index);
+    const bool scripted = script_override(op, "Activated");
+    if (scripted) call_event(op, "Activated");
+    if (uses_stock_action_handler(op)) dispatch_action_handlers(op);
+    else if (!scripted) run_native_activated(op, input_index);
     if (uint8_t* in = input_link(op, input_index)) bool_put(n_.il_impulse, in, false);
 
     const bool is_latent = latent(op) || kbool(op, KbLatentExecution);
@@ -1082,6 +1094,66 @@ bool Kismet::activate_input(Object* op, int input_index) {
         if (script_override(op, "Deactivated")) call_event(op, "Deactivated");
     }
     return true;
+}
+
+void Kismet::dispatch_action_handlers(Object* op) {
+    if (!kbool(op, KbCallHandler)) return;
+    Name handler = world_.get_name(op, "HandlerName");
+    if (handler.none()) {
+        const auto cls = names().str(op->cls->name);
+        const auto prefix = cls.find('_');
+        if (prefix == std::string::npos) return;
+        handler = names().make("On" + cls.substr(prefix + 1));
+        world_.set_name(op, "HandlerName", handler);
+    }
+
+    Property* field = kprop(op, KTargets);
+    if (!field || field->pk != PropKind::Array || stride_of(field) != sizeof(Object*)) return;
+    auto& array = *reinterpret_cast<ScriptArray*>(op->props + field->offset);
+    if (!array.data || array.num <= 0) return;
+    auto** first = static_cast<Object**>(array.data);
+    // A handler can change reflected links. Dispatch the populated targets
+    // of this activation in order.
+    const std::vector<Object*> targets(first, first + array.num);
+    auto* controller_class = lk_.find_class("Engine.Controller");
+    const auto handler_name = names().str(handler);
+    auto valid = [&](Object* o) {
+        return o && o->props && !(o->flags & RF_PendingKill) &&
+               (!o->is_a(world_.actor_class()) || world_.is_live(o));
+    };
+    for (Object* receiver : targets) {
+        if (!valid(receiver)) continue;
+        Function* fn = vm_.find_function(receiver, handler);
+        if (!fn) {
+            if (receiver->is_a(world_.pawn_class()))
+                receiver = world_.get_object(receiver, "Controller");
+            else if (receiver->is_a(controller_class))
+                receiver = world_.get_object(receiver, "Pawn");
+            else continue;
+            if (!valid(receiver)) continue;
+            fn = vm_.find_function(receiver, handler);
+        }
+        if (!fn) continue;
+
+        Property* action = nullptr;
+        unsigned num_parms = 0;
+        for (auto* property : fn->own_props) {
+            if (!(property->prop_flags & CPF_Parm)) continue;
+            ++num_parms;
+            if (property->pk == PropKind::Object &&
+                !(property->prop_flags & (CPF_OutParm | CPF_ReturnParm)))
+                action = property;
+        }
+        if (num_parms != 1 || !action || !action->ref ||
+            action->ref->kind != ObjKind::Class ||
+            !op->is_a(static_cast<Class*>(action->ref))) continue;
+        if (trace_on_)
+            trace("f" + std::to_string(frame_) + " handler " + handler_name + " " + receiver->path());
+        if (!world_.event_parms(receiver, handler_name.c_str(), [&](Function*, uint8_t* parms) {
+                std::memcpy(parms + action->offset, &op, sizeof op);
+            }))
+            stop(op, handler_name + " failed on " + receiver->path());
+    }
 }
 
 // Chapter 1 weapon announcement and chalkboard tweens (SPEC-Chapter1-GFx), in
@@ -3073,9 +3145,26 @@ void Kismet::populate_variables(Object* op) {
         std::vector<int> ints;
         std::vector<float> floats;
         std::vector<std::string> strings;
+        const bool handler_targets =
+            pn == names().make("Targets") && uses_stock_action_handler(op);
+        Class* player_variable = handler_targets ? lk_.find_class("Engine.SeqVar_Player") : nullptr;
         for (Object* v : link_objects(op, i)) {
             if (dst->pk == PropKind::Array) {
-                if (Object* o = var_object(v)) objs.push_back(o);
+                if (v && v->is_a(player_variable)) {
+                    // The native variable link enumerates controllers, unlike
+                    // the cooked GetObjectValue's single pawn-facing value.
+                    update_players_list(v);
+                    Property* players = kprop(v, KPlayers);
+                    if (!players || stride_of(players) != sizeof(Object*)) continue;
+                    const auto& list = *reinterpret_cast<const ScriptArray*>(v->props + players->offset);
+                    if (!list.data || list.num <= 0) continue;
+                    auto** first = static_cast<Object**>(list.data);
+                    if (world_.get_bool(v, "bAllPlayers")) objs.insert(objs.end(), first, first + list.num);
+                    else {
+                        const int index = int_at(world_.prop_of(v, "PlayerIdx"), v->props);
+                        if (index >= 0 && index < list.num) objs.push_back(first[index]);
+                    }
+                } else if (Object* o = var_object(v)) objs.push_back(o);
             } else if (dst->pk == PropKind::Object || dst->pk == PropKind::Class ||
                        dst->pk == PropKind::Component) {
                 if (Object* o = var_object(v)) objs.push_back(o);
@@ -3108,6 +3197,8 @@ void Kismet::populate_variables(Object* op) {
                     strings.push_back(str_get(*reinterpret_cast<ScriptArray*>(v->props + sv->offset)));
             }
         }
+        if (handler_targets && objs.empty() && dst->pk == PropKind::Array)
+            array_resize(*reinterpret_cast<ScriptArray*>(op->props + dst->offset), 0, stride_of(dst));
         write_link_property(op, dst, objs, ints, floats, strings);
     }
 }

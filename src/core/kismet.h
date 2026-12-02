@@ -209,6 +209,7 @@ private:
     void process_impulses(Object* seq);
     bool activate_sequence(Object* seq, Object* entry);
     void run_native_activated(Object* op, int input_index);
+    void dispatch_action_handlers(Object* op);
     void run_native_update(Object* op, float dt, bool* finished, bool* produced_output);
     void deactivate(Object* op);
     void actor_factory_activated(Object* op, int input_index);

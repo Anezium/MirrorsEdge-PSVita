@@ -403,6 +403,16 @@ closes that directly exposed regression without changing the UI scripts.
 
 ## Standard Engine ops (kismet-ops branch)
 
+The VoT_03 Cheshire Cat cinematic uses the inherited SequenceAction handler
+for ForceResetCamera. Its player variable supplies player controllers rather
+than the Matinee camera or the player's pawn. The same handler path dispatches
+the cinematic input toggle in this sequence. The cooked controller can refuse
+the reset while that input veto is set. The enabled, unlinked Out still fires
+immediately, and the Matinee's separate Completed pin clears the input veto.
+An admitted request arms the pawn for the cooked camera modifier. It does not
+set the view or wait for a camera update. Other cinematics retain their existing
+host coverage.
+
 `src/core/kismet.cpp` also implements the plain Engine ops the W1 fight graph
 reaches, all dispatched in `run_native_activated` by exact class path, with
 one unit case per op in `tests/unit/test_kismet_ops.cpp`:
