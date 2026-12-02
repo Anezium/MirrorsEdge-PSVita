@@ -3655,6 +3655,47 @@ CheckpointBytes Kismet::checkpoint_capture() const {
     return std::move(w.bytes);
 }
 
+void Kismet::checkpoint_validate(Linker& linker, const CheckpointBytes& data) {
+    if (data.empty()) return;
+    CheckpointReader r{data};
+    if (r.word() != 2) throw std::runtime_error("unsupported Kismet checkpoint version");
+    (void)r.count(INT32_MAX - 1);
+    const auto* input = linker.find_class("Engine.SequenceOp");
+    const auto* inputs = input ? input->find_prop(names().make("InputLinks")) : nullptr;
+    const auto* inner = prop_struct_type(prop_inner(inputs));
+    const bool queued = inner && inner->find_prop(names().make("QueuedActivations"));
+    auto bits = [&](uint8_t max) {
+        if (r.byte() > max) throw std::runtime_error("invalid Kismet checkpoint flags");
+    };
+    for (auto path = r.text(); !path.empty(); path = r.text()) {
+        auto type = r.text();
+        auto* cls = linker.find_class(type);
+        checkpoint_validate_fields(r, cls, graph_fields);
+        if (!cls) throw std::runtime_error("unknown checkpoint sequence class");
+        for (auto n = r.count(8192); n; --n) { bits(3); if (queued) (void)r.word(); }
+        for (auto n = r.count(8192); n; --n) bits(3);
+    }
+    for (auto path = r.text(); !path.empty(); path = r.text()) {
+        (void)r.word(); (void)r.real(); bits(1); (void)r.word();
+        const auto has_play = r.byte();
+        if (has_play > 1) throw std::runtime_error("invalid Matinee checkpoint marker");
+        if (has_play) {
+            (void)r.real(); (void)r.real(); bits(63);
+            for (auto n = r.count(8192); n; --n) {
+                (void)r.text(); bits(7); (void)r.byte();
+                for (int i = 0; i < 10; ++i) (void)r.word();
+            }
+        }
+    }
+    for (auto n = r.count(8192); n; --n) {
+        (void)r.text(); (void)r.text(); (void)r.count(8192); (void)r.real();
+    }
+    for (auto n = r.count(8192); n; --n) {
+        (void)r.text(); (void)r.count(8192); (void)r.real();
+    }
+    r.end();
+}
+
 void Kismet::checkpoint_restore(const CheckpointBytes& data, const CheckpointResolve& resolve) {
     CheckpointReader r{data};
     if (r.word() != 2) throw std::runtime_error("unsupported Kismet checkpoint version");

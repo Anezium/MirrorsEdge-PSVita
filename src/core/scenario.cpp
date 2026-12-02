@@ -102,7 +102,7 @@ std::string checkpoint_pack_identity(const std::string& packages) {
         if (!sha256_file(packages + "/" + name + ".upk", &size, &content)) return {};
         identity.update(content.data(), content.size());
     }
-    return "dev:" + hex(identity.digest());
+    return "dev:" + sha256_hex(identity.digest());
 }
 
 std::string trim(const std::string& s) {
@@ -735,6 +735,15 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st,
     vm.register_core_natives();
     World world(lk, vm);
     world.checkpoint_boot = boot;
+    if (const auto* candidate = boot ? boot : title_slot) {
+        try {
+            checkpoint_validate_runtime(vm, *candidate);
+        } catch (const std::exception& e) {
+            if (boot) return stop(host, st, 1, std::string("checkpoint load rejected: ") + e.what());
+            host.log(std::string("Title Continue unavailable: ") + e.what());
+            slot_available = false;
+        }
+    }
     world.checkpoint_available = slot_available;
     if (have_config) world.ui().configure(config);
     world.set_game_config(config);

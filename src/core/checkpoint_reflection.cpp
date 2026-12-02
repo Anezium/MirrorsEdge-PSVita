@@ -114,7 +114,58 @@ void read_element(CheckpointReader& r, const Property* p, uint8_t* a,
     default: throw std::runtime_error("unsupported checkpoint property kind");
     }
 }
+void validate_element(CheckpointReader& r, const Property* p, unsigned depth) {
+    if (!p || depth > 24) throw std::runtime_error("invalid checkpoint property descriptor");
+    switch (p->pk) {
+    case PropKind::Bool:
+        if (r.byte() > 1) throw std::runtime_error("invalid checkpoint boolean");
+        break;
+    case PropKind::Byte: (void)r.byte(); break;
+    case PropKind::Int: case PropKind::Float: (void)r.word(); break;
+    case PropKind::Name: (void)r.text(); (void)r.count(INT32_MAX); break;
+    case PropKind::Str: case PropKind::Object: case PropKind::Component: case PropKind::Class:
+        (void)r.text(); break;
+    case PropKind::Struct: {
+        const auto* type = prop_struct_type(p);
+        if (!type) throw std::runtime_error("invalid checkpoint struct");
+        for (const auto* field : type->all_props)
+            for (int i = 0; i < field->array_dim; ++i) validate_element(r, field, depth + 1);
+        break;
+    }
+    case PropKind::Array: {
+        const auto* inner = prop_inner(p);
+        const auto n = r.count(8192);
+        if (!inner || prop_element_stride(inner) <= 0 ||
+            uint64_t(n) * prop_element_stride(inner) > kCheckpointMaxBytes)
+            throw std::runtime_error("invalid checkpoint array");
+        for (unsigned i = 0; i < n; ++i) validate_element(r, inner, depth + 1);
+        break;
+    }
+    default: throw std::runtime_error("unsupported checkpoint property kind");
+    }
+}
 } // namespace
+
+void checkpoint_validate_property(CheckpointReader& r, const Property* p) {
+    if (!p) throw std::runtime_error("missing checkpoint property");
+    for (int i = 0; i < p->array_dim; ++i) validate_element(r, p, 0);
+}
+
+void checkpoint_validate_fields(CheckpointReader& r, const Class* type,
+                                std::initializer_list<const char*> selected) {
+    std::vector<std::string> seen;
+    for (auto n = r.count(uint32_t(selected.size())); n; --n) {
+        auto field = r.text();
+        if (!type || std::find(selected.begin(), selected.end(), std::string_view(field)) == selected.end() ||
+            std::find(seen.begin(), seen.end(), field) != seen.end())
+            throw std::runtime_error("unexpected checkpoint field");
+        auto bytes = r.blob();
+        CheckpointReader row{bytes};
+        checkpoint_validate_property(row, type->find_prop(names().make(field)));
+        row.end();
+        seen.push_back(std::move(field));
+    }
+}
 
 void checkpoint_write_property(CheckpointWriter& w, const Property* p, const uint8_t* addr) {
     elements(p, addr, [&](const uint8_t* at) { write_element(w, p, at, 0); });

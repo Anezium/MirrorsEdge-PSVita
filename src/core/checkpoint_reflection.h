@@ -9,6 +9,9 @@
 namespace amr {
 
 using CheckpointResolve = std::function<Object*(const std::string&)>;
+void checkpoint_validate_property(CheckpointReader& reader, const Property* p);
+void checkpoint_validate_fields(CheckpointReader& reader, const Class* type,
+                                std::initializer_list<const char*> names);
 void checkpoint_write_property(CheckpointWriter& out, const Property* p, const uint8_t* addr);
 void checkpoint_read_property(CheckpointReader& in, const Property* p, uint8_t* addr,
                               const CheckpointResolve& resolve);

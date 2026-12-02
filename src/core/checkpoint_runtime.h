@@ -32,6 +32,7 @@ private:
 struct CheckpointBootOrder {
     std::vector<std::string> startup, loaded;
 };
+void checkpoint_validate_runtime(Vm& vm, const CheckpointSnapshot& record);
 CheckpointBootOrder checkpoint_boot_order(const CheckpointSnapshot& record);
 
 void checkpoint_apply_game(World& world, Object* game, const CheckpointSnapshot& record);

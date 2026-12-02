@@ -51,6 +51,7 @@ public:
     size_t add_level_package(const std::string& package, const std::vector<Object*>& objects);
 
     CheckpointBytes checkpoint_capture() const;
+    static void checkpoint_validate(Linker& linker, const CheckpointBytes& data);
     void checkpoint_restore(const CheckpointBytes& data, const CheckpointResolve& resolve);
     void checkpoint_post_load();
     void set_checkpoint_boot(bool on) { checkpoint_boot_ = on; }

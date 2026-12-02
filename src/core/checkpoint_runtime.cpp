@@ -325,6 +325,58 @@ CheckpointBootOrder checkpoint_boot_order(const CheckpointSnapshot& s) {
     return read_boot_order(r, s.map);
 }
 
+void checkpoint_validate_runtime(Vm& vm, const CheckpointSnapshot& s) {
+    auto& lk = vm.linker();
+    const auto* manager = lk.find_class("AliceGame.AliceCheckPointManager");
+    const auto* game = lk.find_class("AliceGame.AliceGameInfo");
+    const auto* pc = lk.find_class("AliceGame.AlicePlayerController");
+    const auto* pawn = lk.find_class("AliceGame.AlicePawn");
+    CheckpointReader pm{s.manager}, pg{s.game}, cp{s.controller};
+    checkpoint_validate_fields(pm, manager, manager_fields); pm.end();
+    checkpoint_validate_fields(pg, game, game_fields); pg.end();
+    if (cp.text().empty()) throw std::runtime_error("missing checkpoint controller identity");
+    (void)cp.text();
+    checkpoint_validate_fields(cp, pc, controller_fields);
+    checkpoint_validate_fields(cp, pawn, pawn_progress);
+    (void)cp.count((1u << std::size(abilities)) - 1);
+    (void)cp.count((1u << std::size(abilities)) - 1);
+    cp.end();
+    std::unordered_set<std::string> actors;
+    for (const auto& row : s.actors) {
+        auto* type = lk.find_class(row.type);
+        if (row.path.empty() || !actors.insert(row.path).second || !type || !type->cdo)
+            throw std::runtime_error("invalid checkpoint actor identity");
+        auto* fn = vm.find_function(type->cdo, names().make("ApplyCheckpointRecord"), true);
+        auto* p = fn ? record_parm(fn) : nullptr;
+        CheckpointReader r{row.data};
+        checkpoint_validate_property(r, p);
+        r.end();
+    }
+    CheckpointReader k{s.kismet};
+    (void)read_boot_order(k, s.map);
+    (void)k.count(INT32_MAX - 1);
+    uint64_t time = k.word();
+    time |= uint64_t(k.word()) << 32;
+    double seconds;
+    std::memcpy(&seconds, &time, sizeof seconds);
+    if (!std::isfinite(seconds) || seconds < 0) throw std::runtime_error("invalid checkpoint clock");
+    for (int i = 0; i < 3; ++i)
+        if (!std::isfinite(k.real())) throw std::runtime_error("invalid checkpoint pose");
+    for (int i = 0; i < 3; ++i) (void)k.word();
+    (void)k.text();
+    for (int i = 0; i < 2; ++i)
+        for (auto n = k.count(8192); n; --n) (void)k.text();
+    (void)k.text();
+    checkpoint_validate_fields(k, pawn, pawn_motion);
+    checkpoint_validate_fields(k, pc, controller_motion);
+    for (auto n = k.count(1024); n; --n) {
+        (void)k.text();
+        if (k.byte() > 1 || k.byte() > 1) throw std::runtime_error("invalid streaming request");
+    }
+    Kismet::checkpoint_validate(lk, k.blob());
+    k.end();
+}
+
 void checkpoint_apply_game(World& w, Object* game, const CheckpointSnapshot& s) {
     const auto resolve = [&](const std::string& path) { return w.linker().find(path); };
     CheckpointReader pm{s.manager}, pg{s.game};
