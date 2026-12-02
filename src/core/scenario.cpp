@@ -29,6 +29,7 @@
 #include "natives_gfx.h"
 #include "names.h"
 #include "natives_engine.h"
+#include "native_retention.h"
 #include "package.h"
 #include "particle_life.h"
 #include "particle_source.h"
@@ -71,20 +72,6 @@ std::string format(const char* fmt, ...) {
     return std::string(buf.data(), size_t(n));
 }
 
-// The pack-id stamp: 64 lowercase hex digits and a newline. Empty when the file
-// is absent or malformed, which means no cooked cache can be identified (the
-// loader and the collision builder then take their fallback paths).
-std::string read_pack_stamp(const std::string& path) {
-    std::FILE* f = std::fopen(path.c_str(), "rb");
-    if (!f) return std::string();
-    char buf[66];
-    const size_t got = std::fread(buf, 1, sizeof buf, f);
-    std::fclose(f);
-    if (got != 65 || buf[64] != '\n') return std::string();
-    const std::string id(buf, 64);
-    if (id.find_first_not_of("0123456789abcdef") != std::string::npos) return std::string();
-    return id;
-}
 
 std::string trim(const std::string& s) {
     size_t b = 0, e = s.size();
@@ -495,12 +482,33 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     const size_t data_slash = opt.package_dir.find_last_of("/:");
     const std::string data_root =
         data_slash == std::string::npos ? std::string(".") : opt.package_dir.substr(0, data_slash);
-    package_body_pack_id(read_pack_stamp(data_root + "/pack-id"));
+    const auto pack_id = read_pack_stamp(data_root + "/pack-id");
+    package_body_pack_id(pack_id);
     bundle_diagnostics(); // Discard diagnostics from an earlier scenario.
     bundle_config({opt.load_bundle,data_root+"/bundles",package_body_pack_id()});
     struct BundleReset { ~BundleReset(){bundle_config({});} } bundle_reset;
     if (opt.load_bundle && (!opt.level_collision || !opt.level_collision_cook_dir.empty() || opt.collision_cache_disabled))
         return stop(host,st,1,"load_bundle requires cooked per-level collision");
+
+    NativeRetention retention_image;
+    const NativeRetention* retention = nullptr;
+    if (opt.release_packages) {
+        const auto path = opt.native_retention_file.empty()
+            ? data_root + "/native-retention/" + opt.levels.front() + ".nrm"
+            : opt.native_retention_file;
+        std::string error;
+        const auto open = retention_image.open(path, opt.levels.front(), error);
+        if (open == NativeRetention::Open::Invalid)
+            return stop(host, st, 1, error);
+        if (open == NativeRetention::Open::Missing && !opt.native_retention_file.empty())
+            return stop(host, st, 1, "native retention manifest not found: " + path);
+        if (open == NativeRetention::Open::Ready) {
+            if (retention_image.pack_id != pack_id)
+                return stop(host, st, 1, "native retention: pack-id absent/mismatch");
+            retention = &retention_image;
+            host.log("native retention: " + path);
+        }
+    }
 
     // Load.
     // Startup read accounting is on for every phase up to the first tick: the
@@ -537,6 +545,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
             host.error(name + ": " + err);
             continue;
         }
+        if (retention && !retention->validate(*pkg, err)) return stop(host, st, 1, err);
         ++st->packages_loaded;
         lk.add_package(std::move(pkg));
     }
@@ -586,7 +595,11 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     std::string config_error;
     const double t_config = host.now_ms();
     const IoCounters io_config = io_counters();
-    if (!opt.coalesced.empty()) have_config = load_coalesced(opt.coalesced, &config, &config_error);
+    Sha256Digest config_digest{};
+    if (!opt.coalesced.empty())
+        have_config = load_coalesced(opt.coalesced, &config, &config_error, retention ? &config_digest : nullptr);
+    if (retention && (!have_config || config_digest != retention->config_digest))
+        return stop(host, st, 1, "native retention: Coalesced config identity mismatch");
     host.phase_done("config_load", host.now_ms() - t_config, host.heap());
     log_io(host, "config_load", io_config);
 
@@ -675,10 +688,18 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     // Prepare Alice's mesh and the sequences her tree names while the package
     // bodies are resident. With released packages the clips stay cooked until
     // first playback.
-    animtree_preload(lk, opt.release_packages, opt.particle_blade_probe);
+    animtree_preload(lk, opt.release_packages, opt.particle_blade_probe, !retention);
     animtree_measure_deferred_decodes(lk, opt.memory_report);
     if (opt.particle_life && opt.particle_vis && opt.release_packages)
         animtree_preload_particle_sockets(lk,lk.objects());
+
+    if (retention) {
+        const double preload_start = host.now_ms();
+        const auto io_preload = io_counters();
+        for (const auto& p : lk.packages()) retention->stage(lk, *p);
+        host.phase_done("native_asset_retain", host.now_ms() - preload_start, host.heap());
+        log_io(host, "native_asset_retain", io_preload);
+    }
 
     // Package read accounting, sampled before any release. The streamed bodies
     // are only read for linking and instantiation; free them before the world
@@ -712,7 +733,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     if (have_config) world.ui().configure(config);
     world.set_game_config(config);
     world.original_begin_route = opt.begin_route == "original";
-    world.capture_level_actor_arrays(lk.objects());
+    world.capture_level_actor_arrays(lk.objects(), !retention);
     if (opt.release_packages) {
         // Cooked actor arrays are captured; collision is the remaining byte
         // reader. Drop the cached prefixes now and let that pass re-read each body it needs into the
@@ -774,6 +795,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     vm.configure_fast_paths(opt.vm_fastpath);
     world.configure_touch_broadphase(opt.touch_broadphase);
     Streaming* streaming = stream_owner.get();
+    if (streaming) streaming->set_native_retention(retention);
     if (streaming && (opt.async_load == 2 || (opt.load_bundle && opt.async_load)))
         streaming->enable_package_worker(package_dir, read_pack_stamp(data_root + "/pack-id"));
     CheckpointStart checkpoint;
@@ -936,11 +958,13 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     host.phase_done("collision", host.now_ms() - t_collision, host.heap());
     log_io(host, "collision", io_collision);
     if (opt.release_packages) {
-        const double preload_start = host.now_ms();
-        const auto io_preload = io_counters();
-        animtree_retain_level_assets(lk, lk.objects(), collision_levels);
-        host.phase_done("native_asset_retain", host.now_ms() - preload_start, host.heap());
-        log_io(host, "native_asset_retain", io_preload);
+        if (!retention) {
+            const double preload_start = host.now_ms();
+            const auto io_preload = io_counters();
+            animtree_retain_level_assets(lk, lk.objects(), collision_levels);
+            host.phase_done("native_asset_retain", host.now_ms() - preload_start, host.heap());
+            log_io(host, "native_asset_retain", io_preload);
+        }
         const double release_start = host.now_ms();
         if (streaming) streaming->release_package_bytes();
         else for (const auto& p : lk.packages()) if (p) p->release_bytes();

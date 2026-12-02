@@ -624,7 +624,7 @@ void Matinee::init_play(Object* op, Play* play) {
                      "Matinee: InterpTrackSound needs an audio device; its SoundCue keys are counted "
                      "and dropped");
                 divergences_["sound cues"]++;
-            } else if (cls == "Engine.InterpTrackAnimControl") {
+            } else if (!kMatineeConsumesAnimControl && cls == "Engine.InterpTrackAnimControl") {
                 note("matinee-anim",
                      "Matinee: InterpTrackAnimControl drives the skeletal animation system, which is "
                      "not simulated; its slots and sequences are counted and dropped");

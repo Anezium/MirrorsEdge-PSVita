@@ -7,7 +7,7 @@
 //   amr_world <dir> [--ticks N] [--dt S] [--level Pkg]... [--errors N]
 //             [--input "axis:first-last[:value],..."] [--every N]
 //             [--route NAME] [--start checkpoint|playerstart|w1_combat_checkpoint|w1_blade_approach] [--coalesced FILE]
-//             [--kismet-trace] [--release-packages] [--particle-cook DIR] [--particle-life 0|1]
+//             [--kismet-trace] [--release-packages] [--native-retention FILE] [--particle-cook DIR] [--particle-life 0|1]
 //             [--particle-trace FILE] [--memory] [--profile]
 //             [--collision-cache FILE] [--collision-cache-verify] [--cook-collision FILE]
 //             [--audio-thread 0|1] [--audio-activation-audit FILE] [--actor-paths SUBSTR]
@@ -290,6 +290,7 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--start") && i + 1 < argc) opt.start = argv[++i];
         else if (!std::strcmp(argv[i], "--coalesced") && i + 1 < argc) opt.coalesced = argv[++i];
         else if (!std::strcmp(argv[i], "--kismet-trace")) kismet_trace = true;
+        else if (!std::strcmp(argv[i], "--native-retention") && i + 1 < argc) opt.native_retention_file = argv[++i];
         else if (!std::strcmp(argv[i], "--release-packages")) opt.release_packages = true;
         else if (!std::strcmp(argv[i], "--particle-life") && i + 1 < argc) {
             const std::string v = argv[++i];

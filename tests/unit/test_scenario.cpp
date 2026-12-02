@@ -11,6 +11,11 @@
 #include <vector>
 
 #include "core/package.h"
+#include "core/package_load_context.h"
+#include "core/native_retention.h"
+#include "core/cache_hash.h"
+#include "pkg_builder.h"
+#include <unistd.h>
 #include "core/scenario.h"
 #include "core/ui_bridge.h"
 #include "test.h"
@@ -29,12 +34,14 @@ public:
         (void)error;
         ++loads;
         last_path = path;
+        if (disk) return Package::load_file(path, error);
         return nullptr;
     }
     bool file_exists(const std::string&) override { return false; }
     void log(const std::string& line) override { lines.push_back(line); }
     void error(const std::string& text) override { errors.push_back(text); }
 
+    bool disk = false;
     int loads = 0;
     std::string last_path;
     std::vector<std::string> lines;
@@ -276,4 +283,85 @@ TEST(replay_tapes_parse_and_sample_identically_on_every_build) {
         CHECK(frame_input(ranges, 1603).vorpal);
         CHECK(!frame_input(ranges, 1605).vorpal);
     }
+}
+
+TEST(scenario_native_retention_rejects_bad_identity_and_only_falls_back_when_absent) {
+    // Scenario sets the process owner stamp; leave it and its bounded
+    // AMB1 diagnostic buffer as they were for the remaining unit cases.
+    struct RestorePackageIdentity {
+        PackageLoadContext& ctx = owner_package_context();
+        std::string pack_id = ctx.pack_id;
+        BodyBlobCounters blobs = ctx.blobs;
+        ~RestorePackageIdentity() {
+            ctx.pack_id = std::move(pack_id);
+            ctx.blobs = std::move(blobs);
+        }
+    } restore;
+    auto root = (std::filesystem::temp_directory_path() / "amr-nrm-scenario-XXXXXX").string();
+    const auto* dir = mkdtemp(root.data());
+    CHECK(dir != nullptr);
+    if (!dir) return;
+    struct Cleanup {
+        std::filesystem::path path;
+        ~Cleanup() { std::error_code ec; std::filesystem::remove_all(path, ec); }
+    } cleanup{root};
+    const std::string data = root + "/packages";
+    std::filesystem::create_directory(data);
+    auto write = [&](const std::string& path, const std::vector<uint8_t>& bytes) {
+        std::ofstream out(path, std::ios::binary);
+        CHECK(bool(out.write(reinterpret_cast<const char*>(bytes.data()), bytes.size())));
+    };
+
+    ScenarioOptions opt;
+    opt.package_dir = data;
+    opt.packages = opt.levels = {"RetentionMap"};
+    opt.release_packages = true;
+    opt.coalesced = root + "/Coalesced_INT.bin";
+    opt.native_retention_file = root + "/explicit.nrm";
+    auto attempt = [&](int loads, const std::string& reason) {
+        FakeHost host;
+        host.disk = true;
+        CHECK_EQ(run_scenario(host, opt, nullptr), 1);
+        CHECK_EQ(host.loads, loads);
+        CHECK(!host.errors.empty() && host.errors.back().find(reason) != std::string::npos);
+    };
+
+    attempt(0, "manifest not found");
+    opt.native_retention_file.clear();
+    attempt(1, "RetentionMap:"); // Missing default reaches the legacy load path.
+    opt.native_retention_file = root + "/explicit.nrm";
+
+    PkgBuilder pb;
+    const auto core = pb.import("Core", "Package", 0, "Core");
+    const auto obj = pb.import("Core", "Class", core, "Object");
+    const auto instance = pb.add_export(obj, 0, 0, "Instance");
+    pb.body(instance).i32(0);
+    pb.put_name(pb.body(instance), "None");
+    const auto package_bytes = pb.build();
+    std::string error;
+    auto p = Package::load("RetentionMap", package_bytes, &error);
+    CHECK(p);
+    if (!p) return;
+    write(data + "/RetentionMap.upk", package_bytes);
+    write(opt.coalesced, {0, 0, 0, 0});
+    NativeRetention manifest;
+    manifest.level = p->name();
+    manifest.pack_id.assign(64, 'a');
+    manifest.packages[p->name()] = {p->file_size(), p->summary().guid,
+                                    uint32_t(p->exports().size()), {}};
+
+    auto encoded = encode_native_retention(manifest);
+    encoded[8] ^= 1; // Change only revision, not the integrity check.
+    Sha256 hash;
+    hash.update(encoded.data(), encoded.size() - 32);
+    const auto digest = hash.digest();
+    std::copy(digest.begin(), digest.end(), encoded.end() - 32);
+    write(opt.native_retention_file, encoded);
+    attempt(0, "core revision mismatch");
+
+    write(opt.native_retention_file, encode_native_retention(manifest));
+    attempt(0, "pack-id absent/mismatch");
+    auto stamp = manifest.pack_id + "\n";
+    write(root + "/pack-id", {stamp.begin(), stamp.end()});
+    attempt(1, "Coalesced config identity mismatch");
 }

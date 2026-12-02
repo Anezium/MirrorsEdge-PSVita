@@ -2422,10 +2422,11 @@ void animtree_bind_blade_probe(Linker& lk, Object* component) {
 
 namespace {
 void retain_native_asset_selection(AnimCache& c, const std::vector<Object*>& assets,
-                                   const std::string& referencing_level = {});
+                                   const std::string& referencing_level = {},
+                                   bool compress_sequences = false);
 }
 
-void animtree_preload(Linker& lk, bool defer_optional_clips, bool blade_probe) {
+void animtree_preload(Linker& lk, bool defer_optional_clips, bool blade_probe, bool retain_deferred_clips) {
     AnimCache& c = cache(lk);
     if (c.preloaded) return;
     c.preloaded = true;
@@ -2480,7 +2481,7 @@ void animtree_preload(Linker& lk, bool defer_optional_clips, bool blade_probe) {
             SeqEntry* entry = nullptr;
             ensure_sequence(c, seq, nullptr, mesh, &entry);
         }
-        retain_native_asset_selection(c, deferred);
+        if (retain_deferred_clips) retain_native_asset_selection(c, deferred);
     };
     // London first: the AliceL sequences are then mapped by bone name against
     // SK_AliceL before the CDO pass maps anything against SK_AliceW.
@@ -2647,7 +2648,7 @@ private:
 // A cooked per-level manifest can resolve its package/export rows to this
 // same selection. Staging does not depend on how the references were found.
 void retain_native_asset_selection(AnimCache& c, const std::vector<Object*>& assets,
-                                   const std::string& referencing_level) {
+                                   const std::string& referencing_level, bool compress_sequences) {
     NativeExportEncoder encoder;
     std::string error;
     for (auto* object : assets) {
@@ -2680,7 +2681,8 @@ void retain_native_asset_selection(AnimCache& c, const std::vector<Object*>& ass
         if (sequence) {
             CookedBody body;
             const bool found_tail = read_cooked_body(package, i, &body) && body.tail < body.size;
-            retained = package.retain_native_tail(i, std::move(body.owned), found_tail ? body.tail : 0);
+            retained = package.retain_native_tail(i, std::move(body.owned), found_tail ? body.tail : 0,
+                                                  compress_sequences ? &encoder : nullptr);
             error = std::move(body.error);
         } else {
             retained = package.retain_native_export(i, &error, &encoder);
@@ -2692,13 +2694,12 @@ void retain_native_asset_selection(AnimCache& c, const std::vector<Object*>& ass
 }  // namespace
 
 void animtree_retain_native_assets(Linker& lk, const std::vector<Object*>& assets,
-                                  const std::string& referencing_level) {
-    retain_native_asset_selection(cache(lk), assets, referencing_level);
+                                  const std::string& referencing_level, bool compress_sequences) {
+    retain_native_asset_selection(cache(lk), assets, referencing_level, compress_sequences);
 }
 
-void animtree_retain_level_assets(Linker& lk, const std::vector<Object*>& objects,
-                                 const std::vector<std::string>& level_packages,
-                                 const std::string& referencing_level) {
+static std::vector<Object*> level_asset_selection(Linker& lk, const std::vector<Object*>& objects,
+                                                  const std::vector<std::string>& level_packages) {
     AnimDependencies dependencies(lk);
     for (auto* object : objects) {
         if (!object) continue;
@@ -2714,7 +2715,20 @@ void animtree_retain_level_assets(Linker& lk, const std::vector<Object*>& object
                              "CHAR_ArcheTypes.Archetype_AliceLondon",
                              "CHAR_ArcheTypes.Archetype_AliceWonderland"})
         dependencies.collect(lk.find(path));
-    retain_native_asset_selection(cache(lk), dependencies.selection(), referencing_level);
+    return dependencies.selection();
+}
+
+#ifndef __vita__
+std::vector<Object*> animtree_legacy_level_selection(Linker& lk, const std::vector<std::string>& levels) {
+    return level_asset_selection(lk, lk.objects(), levels);
+}
+#endif
+
+void animtree_retain_level_assets(Linker& lk, const std::vector<Object*>& objects,
+                                 const std::vector<std::string>& level_packages,
+                                 const std::string& referencing_level) {
+    retain_native_asset_selection(cache(lk), level_asset_selection(lk, objects, level_packages),
+                                  referencing_level);
 }
 
 AnimAssetMemory animtree_asset_memory(const Linker& lk) {

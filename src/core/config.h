@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "linker.h"
+#include "cache_hash.h"
 
 namespace amr {
 
@@ -77,7 +78,8 @@ struct ConfigDb {
 
 // Reads a coalesced container from disk, or from memory (parse_coalesced is for
 // tests). `err` receives a one-line reason on failure.
-bool load_coalesced(const std::string& path, ConfigDb* db, std::string* err);
+bool load_coalesced(const std::string& path, ConfigDb* db, std::string* err,
+                    Sha256Digest* digest = nullptr);
 bool parse_coalesced(const void* data, size_t size, ConfigDb* db, std::string* err);
 
 struct ConfigStats {

@@ -1091,6 +1091,16 @@ bool Package::read_range(uint64_t offset, void* dst, size_t n) const {
 
 NativeExportEncoder::~NativeExportEncoder() { ZSTD_freeCCtx(context_); }
 
+void NativeExportEncoder::compress_if_smaller(std::vector<uint8_t>& bytes) {
+    if (!context_) context_ = ZSTD_createCCtx();
+    if (!context_) return;
+    scratch_.resize(ZSTD_compressBound(bytes.size()));
+    const auto size = ZSTD_compressCCtx(context_, scratch_.data(), scratch_.size(),
+                                       bytes.data(), bytes.size(), 3);
+    if (!ZSTD_isError(size) && size < bytes.size())
+        bytes = std::vector<uint8_t>(scratch_.begin(), scratch_.begin() + size);
+}
+
 bool Package::retain_native_export(size_t index, std::string* error, NativeExportEncoder* encoder) {
     if (error) error->clear();
     if (retained_native_exports_.count(index)) return true;
@@ -1103,25 +1113,17 @@ bool Package::retain_native_export(size_t index, std::string* error, NativeExpor
 
     // The animation/mesh decoder still receives the original cooked export.
     // Keep a smaller lossless copy when the native payload compresses.
-    if (encoder) {
-        if (!encoder->context_) encoder->context_ = ZSTD_createCCtx();
-        if (encoder->context_) {
-            auto& packed = encoder->scratch_;
-            packed.resize(ZSTD_compressBound(cooked.size()));
-            const size_t size = ZSTD_compressCCtx(encoder->context_, packed.data(), packed.size(),
-                                                 cooked.data(), cooked.size(), 3);
-            if (!ZSTD_isError(size) && size < cooked.size())
-                cooked = std::vector<uint8_t>(packed.begin(), packed.begin() + size);
-        }
-    }
+    if (encoder) encoder->compress_if_smaller(cooked);
     retained_native_exports_.emplace(index, RetainedNativeExport{std::move(cooked), 0});
     return true;
 }
 
-bool Package::retain_native_tail(size_t index, std::vector<uint8_t> cooked, size_t tail) {
+bool Package::retain_native_tail(size_t index, std::vector<uint8_t> cooked, size_t tail,
+                                 NativeExportEncoder* encoder) {
     if (released_ || index >= exports_.size() || cooked.empty() ||
         cooked.size() != size_t(exports_[index].serial_size) || tail >= cooked.size()) return false;
     if (tail) cooked = std::vector<uint8_t>(cooked.begin() + tail, cooked.end());
+    if (encoder) encoder->compress_if_smaller(cooked);
     retained_native_exports_.try_emplace(index, RetainedNativeExport{std::move(cooked), tail});
     return true;
 }
@@ -1161,7 +1163,7 @@ bool Package::read_native_export(size_t index, std::vector<uint8_t>& bytes,
             bytes = std::move(stored);
             return true;
         }
-        bytes.resize(size);
+        bytes.resize(size - prefix);
         auto& decoder = context_->native_export_decoder;
         if (!decoder) decoder = std::shared_ptr<ZSTD_DCtx>(ZSTD_createDCtx(), ZSTD_freeDCtx);
         if (!decoder) {
@@ -1170,7 +1172,7 @@ bool Package::read_native_export(size_t index, std::vector<uint8_t>& bytes,
         }
         const auto decoded = ZSTD_decompressDCtx(decoder.get(), bytes.data(), bytes.size(),
                                                 stored.data(), stored.size());
-        if (!ZSTD_isError(decoded) && decoded == size) return true;
+        if (!ZSTD_isError(decoded) && decoded == size - prefix) return true;
         bytes.clear();
         return fail("invalid retained native export");
     }

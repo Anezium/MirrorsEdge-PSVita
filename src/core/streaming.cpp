@@ -2,6 +2,7 @@
 #include "activation_bundle.h"
 // Level streaming (streaming.h).
 #include "streaming.h"
+#include "native_retention.h"
 #include "actor_collision.h"
 #include "audio_runtime.h"
 #include "animtree.h"
@@ -686,6 +687,9 @@ bool Streaming::load_asset_package(const std::string& name) {
     StreamInstancer inst(lk_, &stats_);
     for (Object* o : exports)
         if (o && o->kind == ObjKind::Object) inst.ensure(o, 0);
+    // Runtime-selected CH_Alice_*_SF outfits are deliberately kept open.
+    // They are outside WorldInfo.StreamingLevels and have no manifest rows.
+    // Do not release their bytes without adding an outfit dependency cook.
     return true;
 }
 
@@ -1141,7 +1145,7 @@ bool Streaming::preload_level(size_t index) {
     const uint64_t load_begin=wall_us();
     std::unique_ptr<Package> pkg = load_package(l.package, &err);
     const uint64_t load_end=wall_us();
-    if (!pkg) {
+    if (!pkg || (retention_ && !retention_->validate(*pkg, err))) {
         state_.failed(index);
         ++stats_.failed;
         note("streaming: " + l.package + ": " + err);
@@ -1192,13 +1196,14 @@ bool Streaming::preload_level(size_t index) {
         (unsigned long long)phases.value.defaults,
         (unsigned long long)phases.value.collision_adopt, (unsigned long long)phases.value.collision_wait,
         (unsigned long long)io_delta(owner_io).read_us));
-    world_.capture_level_actor_arrays(objects);
+    world_.capture_level_actor_arrays(objects, !retention_);
     // Socket tables read the bind pose from the package, before the cooked
     // animation bytes are retained (a read would consume them).
     if (release_packages_ && pkg_ptr)
         if (auto* life = world_.particle_life(); life && life->visuals_enabled())
             animtree_preload_particle_sockets(lk_,objects);
-    if (release_after_load_) animtree_retain_level_assets(lk_, objects, {}, l.package);
+    if (retention_) retention_->stage(lk_, *pkg_ptr);
+    else if (release_after_load_) animtree_retain_level_assets(lk_, objects, {}, l.package);
     Preload pre;
     pre.package = pkg_ptr;
     // Deferred startup can close the package before the actor adoption frame.
@@ -1231,6 +1236,8 @@ bool Streaming::adopt_preloaded(size_t index) {
     ++activation_work_;
     const auto adoption_begin = wall_us();
     if (pre.navigation) navigation_.emplace(l.package, std::move(pre.navigation));
+    // Manifest mode must not mask a missing row during BeginPlay.
+    if (retention_ && release_after_load_ && pre.package) pre.package->release_bytes();
     const size_t added = world_.adopt_streamed_level(pre.level, pre.actors);
     const auto actors_end = wall_us();
     stats_.actors_added += int(added);
@@ -1253,7 +1260,7 @@ void Streaming::finish_load(size_t index) {
     state_.sync_visibility(index);
     write_flags(index);
     emit(frame_, index, true, state_.is_visible(l.name));
-    if (release_after_load_) {
+    if (!retention_ && release_after_load_) {
         auto it = preloaded_.find(l.name);
         if (it != preloaded_.end() && it->second.package)
             it->second.package->release_bytes();
@@ -1276,7 +1283,7 @@ void Streaming::load_level(size_t index) {
     const uint64_t load_begin=wall_us();
     std::unique_ptr<Package> pkg = load_package(l.package, &err);
     const uint64_t load_end=wall_us();
-    if (!pkg) {
+    if (!pkg || (retention_ && !retention_->validate(*pkg, err))) {
         state_.failed(index);
         ++stats_.failed;
         note("streaming: " + l.package + ": " + err);
@@ -1329,13 +1336,14 @@ void Streaming::load_level(size_t index) {
         (unsigned long long)phases.value.defaults,
         (unsigned long long)phases.value.collision_adopt, (unsigned long long)phases.value.collision_wait,
         (unsigned long long)io_delta(owner_io).read_us));
-    world_.capture_level_actor_arrays(objects);
+    world_.capture_level_actor_arrays(objects, !retention_);
     // Socket tables read the bind pose from the package, before the cooked
     // animation bytes are retained (a read would consume them).
     if (release_packages_ && pkg_ptr)
         if (auto* life = world_.particle_life(); life && life->visuals_enabled())
             animtree_preload_particle_sockets(lk_,objects);
-    if (release_after_load_) animtree_retain_level_assets(lk_, objects, {}, l.package);
+    if (retention_) retention_->stage(lk_, *pkg_ptr);
+    else if (release_after_load_) animtree_retain_level_assets(lk_, objects, {}, l.package);
     auto navigation = compile_navigation(*pkg_ptr);
     if (release_packages_ && pkg_ptr) {
         pkg_ptr->release_bodies();
@@ -1356,6 +1364,9 @@ void Streaming::load_level(size_t index) {
     }
     const auto adoption_begin = wall_us();
     if (navigation) navigation_.emplace(l.package, std::move(navigation));
+    // Navigation, collision, actor ordinals and selected exports are ready.
+    // Close before callbacks so an unselected native payload fails closed.
+    if (retention_ && release_after_load_) pkg_ptr->release_bytes();
     const size_t added = world_.adopt_streamed_level(level, actors);
     const auto actors_end = wall_us();
     stats_.actors_added += int(added);
@@ -1377,7 +1388,7 @@ void Streaming::load_level(size_t index) {
     // The collision world is already built when a later level joins; its
     // bodies are not needed after adoption, so a release-enabled run frees
     // them here instead of holding the sublevel resident for the whole run.
-    if (release_after_load_ && pkg_ptr) pkg_ptr->release_bytes();
+    if (!retention_ && release_after_load_) pkg_ptr->release_bytes();
 }
 
 void Streaming::release_package_bytes() {

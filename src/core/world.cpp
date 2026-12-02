@@ -383,12 +383,14 @@ bool World::adopt_levels(const std::vector<std::string>& packages, std::string* 
     return true;
 }
 
-void World::capture_level_actor_arrays(const std::vector<Object*>& objects) {
+void World::capture_level_actor_arrays(const std::vector<Object*>& objects, bool prepare_native) {
     Class* level_class = original_begin_route ? lk_.find_class("Engine.Level") : nullptr;
     for (Object* o : objects) {
         if (!o || o->kind != ObjKind::Object) continue;
-        prepare_breakable_collision_assets(lk_, o);
-        (void)terrain_alpha_maps(o);
+        if (prepare_native) {
+            prepare_breakable_collision_assets(lk_, o);
+            (void)terrain_alpha_maps(o);
+        }
         if (level_class && o->is_a(level_class) &&
             !(o->flags & (RF_ClassDefaultObject | RF_ArchetypeObject)))
             cooked_actors(o, {});

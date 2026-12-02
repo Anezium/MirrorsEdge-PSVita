@@ -22,6 +22,8 @@
 #include "core/natives_engine.h"
 #include "core/natives_kynapse.h"
 #include "core/npc_notifies.h"
+#include "core/native_retention.h"
+#include "core/streaming.h"
 #include "core/package.h"
 #include "core/props.h"
 #include "core/vm.h"
@@ -4276,4 +4278,74 @@ TEST(w1_tv0026_target_slot_or_stale_delta) {
     world.destroy(other);
     world.destroy(rig.controller);
     world.destroy(rig.alice);
+}
+
+TEST(w1_streamed_sublevel_reads_shared_mesh_from_cooked_retention) {
+    const char* dir = std::getenv("AMR_W1_FIGHT_PACKAGES");
+    const char* image = std::getenv("AMR_W1_NATIVE_RETENTION");
+    if (!dir || !image || !*image) {
+        std::puts("    SKIP: W1 console packages and cooked W1 NRM1 are required");
+        return;
+    }
+    const std::string persistent = "Chapter1_W1_P";
+    const std::string sublevel = "Chapter1_W1_Cin_Shrink";
+    std::string error;
+    NativeRetention manifest;
+    const auto opened = manifest.open(image, persistent, error);
+    CHECK(opened == NativeRetention::Open::Ready);
+    if (opened != NativeRetention::Open::Ready) return;
+
+    Linker lk;
+    auto load = [&](const std::string& name, std::string* err) {
+        return Package::load_file(std::string(dir) + "/" + name + ".upk", Package::Mode::kStream, err);
+    };
+    for (const char* n : {"Core", "Engine", "GameFramework", "IpDrv", "GFxUI", "Kynapse",
+                          "AliceGame", "Chapter1_W1_P"}) {
+        auto p = load(n, &error);
+        CHECK(p && manifest.validate(*p, error));
+        if (!p || !manifest.validate(*p, error)) return;
+        lk.add_package(std::move(p));
+    }
+    CHECK(lk.link());
+    CHECK(instantiate_all(lk, nullptr));
+
+    Object* cat = lk.find("CH_CheshireCat.SK_CheshireCat");
+    CHECK(cat && cat->package && cat->package->name() == "AliceGame");
+    if (!cat || !cat->package) return;
+    const auto index = size_t(cat->export_index);
+    const auto startup_walk = animtree_legacy_level_selection(lk, {persistent});
+    CHECK(std::find(startup_walk.begin(), startup_walk.end(), cat) == startup_walk.end());
+    CHECK_EQ(cat->package->retained_native_export_bytes(index), size_t(0));
+
+    Vm vm(lk);
+    World world(lk, vm);
+    const bool adopted = world.adopt_levels({persistent}, &error);
+    CHECK(adopted);
+    if (!adopted) return;
+    Streaming streaming(lk, vm, world);
+    streaming.set_loader(load);
+    streaming.set_release_packages(true);
+    streaming.set_native_retention(&manifest);
+    const bool initialized = streaming.initialize({persistent}, &error);
+    CHECK(initialized);
+    if (!initialized) return;
+    for (const auto& p : lk.packages()) manifest.stage(lk, *p);
+    streaming.release_package_bytes();
+    CHECK(cat->package->released());
+    CHECK(cat->package->retained_native_export_bytes(index) > 0);
+
+    const auto before = io_counters();
+    (void)take_native_export_errors();
+    CHECK(streaming.request(sublevel, true));
+    streaming.tick(1);
+    CHECK(streaming.level_loaded(sublevel));
+    const auto later_walk = animtree_legacy_level_selection(lk, {sublevel});
+    CHECK(std::find(later_walk.begin(), later_walk.end(), cat) != later_walk.end());
+
+    SkelMesh decoded;
+    CHECK(load_skeletal_mesh(lk, cat, &decoded, &error));
+    CHECK(!decoded.bones.empty());
+    CHECK_EQ(cat->package->retained_native_export_bytes(index), size_t(0));
+    CHECK(take_native_export_errors().empty());
+    CHECK_EQ(io_delta(before).native_reopens, uint64_t(0));
 }

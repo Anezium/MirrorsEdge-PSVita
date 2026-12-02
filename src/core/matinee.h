@@ -16,6 +16,10 @@ namespace amr {
 class Kismet;
 class World;
 
+// Shared with native retention. Enable when InitPlay registers an AnimControl
+// playback track, so the cooker starts walking its animation dependencies.
+inline constexpr bool kMatineeConsumesAnimControl = false;
+
 class Matinee {
 public:
     Matinee(Linker& lk, Vm& vm, World& world, Kismet& kismet);

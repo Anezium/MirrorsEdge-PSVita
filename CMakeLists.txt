@@ -84,6 +84,10 @@ foreach(input IN LISTS AMR_CACHE_INPUTS)
   string(APPEND AMR_CACHE_REVISION_INPUT "${digest}")
 endforeach()
 string(SHA256 AMR_COLLISION_REVISION "${AMR_CACHE_REVISION_INPUT}")
+set(AMR_NRM_COOKER "${CMAKE_CURRENT_SOURCE_DIR}/src/host/amr_native_retention_cook.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${AMR_NRM_COOKER}")
+file(SHA256 "${AMR_NRM_COOKER}" AMR_NRM_COOKER_HASH)
+string(SHA256 AMR_NATIVE_RETENTION_REVISION "${AMR_COLLISION_REVISION}${AMR_NRM_COOKER_HASH}")
 # EE's optional att22 A/B consumes the owner's exact immutable baseline pack.
 # Enable only after the retained host recook proves identical cache payloads.
 option(AMR_ATT22_CACHE_AB "Accept the audited att22 cache revision for the EE A/B" OFF)
@@ -96,7 +100,7 @@ configure_file(src/core/collision_revision.h.in generated/collision_revision.h @
 list(APPEND AMR_CORE_SOURCES src/core/level_collision.cpp src/core/particle_image.cpp
   src/core/particle_program.cpp src/core/particle_life.cpp src/core/particle_visual.cpp)
 list(APPEND AMR_CORE_SOURCES src/core/async_level_loader.cpp)
-list(APPEND AMR_CORE_SOURCES src/core/async_package_loader.cpp)
+list(APPEND AMR_CORE_SOURCES src/core/async_package_loader.cpp src/core/native_retention.cpp)
 
 list(APPEND AMR_CORE_SOURCES
   src/core/weapon_contact.cpp
@@ -567,6 +571,8 @@ if(NOT AMR_VITA)
     third_party/meshoptimizer/simplifier.cpp third_party/meshoptimizer/allocator.cpp)
   target_include_directories(amr_particle_cooker PRIVATE third_party/meshoptimizer)
   target_link_libraries(amr_particle_cooker PUBLIC amr_core)
+  add_executable(amr_native_retention_cook src/host/amr_native_retention_cook.cpp)
+  target_link_libraries(amr_native_retention_cook PRIVATE amr_core)
   add_executable(amr_particle_cook src/host/amr_particle_cook.cpp)
   target_link_libraries(amr_particle_cook amr_particle_cooker)
   add_executable(amr_particle_cook_tests tests/unit/test_main.cpp tests/unit/test_particle_cook.cpp)
