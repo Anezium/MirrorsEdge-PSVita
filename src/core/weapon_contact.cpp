@@ -1312,11 +1312,15 @@ bool alice_melee_prediction_notify(World& world, Object* owner, Object* notify) 
         // A missing authored dummy cannot fall back to an unrelated weapon.
         return true;
     }
-    // W1 Alice authorings omit WeaponClass: the live weapon. The authored-
-    // class branch (inventory lookup, SetNewWeapon) is not implemented.
     if (authored_class) {
-        world.note_once("TriggerMeleeAttack*: the authored WeaponClass branch is not implemented");
-        return true;
+        // The authored-class inventory lookup and SetNewWeapon are only for
+        // Kynapse pawns. A non-Kynapse Alice keeps her current weapon after
+        // the exact DummyWeapon substitution above (W1 combo-notifies spec).
+        const auto* kynapse_pawn = world.linker().find_class("AliceGame.AliceGameKynapsePawn");
+        if (owner->is_a(kynapse_pawn)) {
+            world.note_once("TriggerMeleeAttack*: the Kynapse authored WeaponClass branch is not implemented");
+            return true;
+        }
     }
     Object* weapon = world.get_object(owner, "Weapon");
     Class* game_weapon = world.linker().find_class("AliceGame.AliceGameWeapon");
