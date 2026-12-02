@@ -152,6 +152,11 @@ TEST(checkpoint_worker_atomically_replaces_slot_and_ignores_temp_files) {
         CHECK(read_checkpoint(temp, found, why));
         CHECK(encode_checkpoint(s) == encode_checkpoint(found));
     }
+    std::filesystem::copy_file(path, path + ".bak");
+    std::ofstream(path, std::ios::binary | std::ios::trunc).put('x');
+    CHECK(read_checkpoint(temp, found, why));
+    CHECK_EQ(found.chapter_locks[0], 2u);
+
 }
 
 TEST(checkpoint_tv0029_cooked_controller_and_encounter_filters) {
