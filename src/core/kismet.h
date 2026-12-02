@@ -196,8 +196,10 @@ private:
         Property* inputs = nullptr;
         Property* outputs = nullptr;
     };
+    const CheckpointDescriptor& checkpoint_descriptor(Object* op) const;
     void checkpoint_baseline(Object* sequence);
     void checkpoint_encode_op(Object* op, CheckpointWriter& into, bool key = false) const;
+    bool checkpoint_matches_baseline(Object* op, const CheckpointBytes& key) const;
     mutable std::unordered_map<const Class*, CheckpointDescriptor> checkpoint_descriptors_;
     struct CheckpointBaseline {
         CheckpointBytes key;

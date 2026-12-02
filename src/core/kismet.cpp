@@ -3594,7 +3594,7 @@ const std::initializer_list<const char*> graph_fields = {
 };
 } // namespace
 
-void Kismet::checkpoint_encode_op(Object* o, CheckpointWriter& w, bool key) const {
+const Kismet::CheckpointDescriptor& Kismet::checkpoint_descriptor(Object* o) const {
     auto [it, inserted] = checkpoint_descriptors_.try_emplace(o->cls);
     auto& desc = it->second;
     if (inserted) {
@@ -3604,6 +3604,11 @@ void Kismet::checkpoint_encode_op(Object* o, CheckpointWriter& w, bool key) cons
         desc.inputs = kprop(o, KInputLinks);
         desc.outputs = kprop(o, KOutputLinks);
     }
+    return desc;
+}
+
+void Kismet::checkpoint_encode_op(Object* o, CheckpointWriter& w, bool key) const {
+    const auto& desc = checkpoint_descriptor(o);
     w.word(uint32_t(desc.fields.size()));
     for (const auto& [name, prop] : desc.fields) {
         if (key) {
@@ -3631,6 +3636,35 @@ void Kismet::checkpoint_encode_op(Object* o, CheckpointWriter& w, bool key) cons
     save_links(desc.outputs, n_.ol_impulse, n_.ol_disabled, nullptr);
 }
 
+bool Kismet::checkpoint_matches_baseline(Object* o, const CheckpointBytes& key) const {
+    const auto& desc = checkpoint_descriptor(o);
+    const uint8_t* at = key.data();
+    const uint8_t* end = at + key.size();
+    auto byte = [&](uint8_t v) { return at != end && *at++ == v; };
+    auto word = [&](uint32_t v) {
+        return byte(uint8_t(v)) && byte(uint8_t(v >> 8)) &&
+               byte(uint8_t(v >> 16)) && byte(uint8_t(v >> 24));
+    };
+    if (!word(uint32_t(desc.fields.size()))) return false;
+    for (const auto& field : desc.fields)
+        if (!checkpoint_property_matches_key(field.second, o->props + field.second->offset, at, end))
+            return false;
+    auto pin_matches = [&](Property* p, Property* impulse, Property* disabled, Property* queued) {
+        const auto* arr = p ? reinterpret_cast<const ScriptArray*>(o->props + p->offset) : nullptr;
+        const int count = arr && arr->data ? arr->num : 0;
+        if (!word(uint32_t(count))) return false;
+        const int stride = p ? stride_of(p) : 0;
+        for (int i = 0; i < count; ++i) {
+            const auto* e = static_cast<const uint8_t*>(arr->data) + size_t(i) * stride;
+            if (!byte(bool_at(impulse, e) | (bool_at(disabled, e) << 1)) ||
+                (queued && !word(uint32_t(int_at(queued, e))))) return false;
+        }
+        return true;
+    };
+    return pin_matches(desc.inputs, n_.il_impulse, n_.il_disabled, n_.il_queued) &&
+           pin_matches(desc.outputs, n_.ol_impulse, n_.ol_disabled, nullptr) && at == end;
+}
+
 void Kismet::checkpoint_baseline(Object* sequence) {
     auto remember = [&](Object* o) {
         if (!o || !o->props || !o->cls || checkpoint_baselines_.count(o)) return;
@@ -3648,9 +3682,8 @@ void Kismet::checkpoint_baseline(Object* sequence) {
 }
 
 CheckpointBytes Kismet::checkpoint_capture() const {
-    CheckpointWriter w, row;
+    CheckpointWriter w;
     w.bytes.reserve(128 * 1024);
-    row.bytes.reserve(512);
     w.word(2);
     w.word(uint32_t(frame_));
     const auto epoch = ++checkpoint_epoch_;
@@ -3659,18 +3692,10 @@ CheckpointBytes Kismet::checkpoint_capture() const {
         auto& baseline = checkpoint_baselines_[o];
         if (baseline.visited == epoch) return;
         baseline.visited = epoch;
-        if (!baseline.key.empty()) {
-            row.bytes.clear();
-            checkpoint_encode_op(o, row, true);
-            if (baseline.key == row.bytes) return;
-        }
-        row.bytes.clear();
-        checkpoint_encode_op(o, row);
+        if (!baseline.key.empty() && checkpoint_matches_baseline(o, baseline.key)) return;
         w.text(o->path());
         w.text(o->cls->path());
-        if (row.bytes.size() > kCheckpointMaxBytes - w.bytes.size())
-            throw std::runtime_error("Kismet checkpoint too large");
-        w.bytes.insert(w.bytes.end(), row.bytes.begin(), row.bytes.end());
+        checkpoint_encode_op(o, w);
     };
     for (auto* seq : sequences_) {
         save_op(seq);

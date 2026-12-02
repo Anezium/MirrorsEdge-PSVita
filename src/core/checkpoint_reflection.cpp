@@ -114,24 +114,21 @@ void read_element(CheckpointReader& r, const Property* p, uint8_t* a,
     default: throw std::runtime_error("unsupported checkpoint property kind");
     }
 }
-void key_element(CheckpointWriter& w, const Property* p, const uint8_t* a, unsigned depth) {
+template<class Key> void key_element(Key& w, const Property* p, const uint8_t* a, unsigned depth) {
+    if (!w) return;
     if (!p || depth > 24) throw std::runtime_error("invalid checkpoint key descriptor");
-    auto append = [&](const uint8_t* v, size_t n) {
-        if (n > kCheckpointMaxBytes - w.bytes.size()) throw std::runtime_error("checkpoint key too large");
-        if (n) w.bytes.insert(w.bytes.end(), v, v + n);
-    };
     switch (p->pk) {
     case PropKind::Bool: w.byte(bool_get(p, a)); break;
     case PropKind::Byte: w.byte(*a); break;
-    case PropKind::Int: case PropKind::Float: append(a, 4); break;
-    case PropKind::Name: append(a, sizeof(Name)); break;
+    case PropKind::Int: case PropKind::Float: w.raw(a, 4); break;
+    case PropKind::Name: w.raw(a, sizeof(Name)); break;
     case PropKind::Object: case PropKind::Class: case PropKind::Component:
-        append(a, sizeof(Object*)); break;
+        w.raw(a, sizeof(Object*)); break;
     case PropKind::Str: {
         const auto v = get<ScriptArray>(a);
         const auto n = v.num > 0 && v.data ? size_t(v.num) : 0;
         w.word(uint32_t(n));
-        append(static_cast<const uint8_t*>(v.data), n);
+        w.raw(static_cast<const uint8_t*>(v.data), n);
         break;
     }
     case PropKind::Array: {
@@ -141,7 +138,7 @@ void key_element(CheckpointWriter& w, const Property* p, const uint8_t* a, unsig
         if (v.num < 0 || v.num > 8192 || (v.num && (stride <= 0 || !v.data)))
             throw std::runtime_error("invalid checkpoint key array");
         w.word(uint32_t(v.num));
-        for (int i = 0; i < v.num; ++i)
+        for (int i = 0; w && i < v.num; ++i)
             key_element(w, inner, static_cast<const uint8_t*>(v.data) + size_t(i) * stride, depth + 1);
         break;
     }
@@ -156,6 +153,33 @@ void key_element(CheckpointWriter& w, const Property* p, const uint8_t* a, unsig
     default: throw std::runtime_error("unsupported checkpoint key property");
     }
 }
+struct KeyWrite {
+    CheckpointWriter& into;
+    explicit operator bool() const { return true; }
+    void byte(uint8_t v) { into.byte(v); }
+    void word(uint32_t v) { into.word(v); }
+    void raw(const uint8_t* data, size_t n) {
+        if (n > kCheckpointMaxBytes - into.bytes.size())
+            throw std::runtime_error("checkpoint key too large");
+        if (n) into.bytes.insert(into.bytes.end(), data, data + n);
+    }
+};
+struct KeyMatch {
+    const uint8_t*& cursor;
+    const uint8_t* end;
+    bool matches = true;
+    explicit operator bool() const { return matches; }
+    void byte(uint8_t v) { raw(&v, 1); }
+    void word(uint32_t v) {
+        const uint8_t bytes[] = {uint8_t(v), uint8_t(v >> 8), uint8_t(v >> 16), uint8_t(v >> 24)};
+        raw(bytes, sizeof bytes);
+    }
+    void raw(const uint8_t* data, size_t n) {
+        if (!matches || !n) return;
+        matches = size_t(end - cursor) >= n && std::memcmp(cursor, data, n) == 0;
+        if (matches) cursor += n;
+    }
+};
 void validate_element(CheckpointReader& r, const Property* p, unsigned depth) {
     if (!p || depth > 24) throw std::runtime_error("invalid checkpoint property descriptor");
     switch (p->pk) {
@@ -189,7 +213,15 @@ void validate_element(CheckpointReader& r, const Property* p, unsigned depth) {
 } // namespace
 
 void checkpoint_property_key(CheckpointWriter& w, const Property* p, const uint8_t* addr) {
-    elements(p, addr, [&](const uint8_t* el) { key_element(w, p, el, 0); });
+    KeyWrite write{w};
+    elements(p, addr, [&](const uint8_t* el) { key_element(write, p, el, 0); });
+}
+
+bool checkpoint_property_matches_key(const Property* p, const uint8_t* addr,
+                                     const uint8_t*& cursor, const uint8_t* end) {
+    KeyMatch compare{cursor, end};
+    elements(p, addr, [&](const uint8_t* el) { key_element(compare, p, el, 0); });
+    return bool(compare);
 }
 
 void checkpoint_validate_property(CheckpointReader& r, const Property* p) {

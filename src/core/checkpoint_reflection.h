@@ -12,6 +12,8 @@ using CheckpointResolve = std::function<Object*(const std::string&)>;
 // In-process comparison key, never written to disk. References use object
 // addresses and scalar values use their native representation.
 void checkpoint_property_key(CheckpointWriter& out, const Property* p, const uint8_t* addr);
+bool checkpoint_property_matches_key(const Property* p, const uint8_t* addr,
+                                     const uint8_t*& cursor, const uint8_t* end);
 void checkpoint_validate_property(CheckpointReader& reader, const Property* p);
 void checkpoint_validate_fields(CheckpointReader& reader, const Class* type,
                                 std::initializer_list<const char*> names);
