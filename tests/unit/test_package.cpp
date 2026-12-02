@@ -1,5 +1,6 @@
 #include <cstring>
 #include <filesystem>
+#include <stdexcept>
 
 #include <unistd.h>
 
@@ -570,6 +571,14 @@ TEST(native_retention_manifest_binds_level_and_export_identity) {
         CHECK(manifest.open(corrupt.path(), input.level, error) == NativeRetention::Open::Invalid);
         CHECK(error.find("checksum mismatch") != std::string::npos);
     }
+    input.level.assign(256, 'x');
+    bool rejected_long_name = false;
+    try {
+        (void)encode_native_retention(input);
+    } catch (const std::invalid_argument&) {
+        rejected_long_name = true;
+    }
+    CHECK(rejected_long_name);
 }
 
 TEST(native_retention_compressed_tail_preserves_offset_and_bytes) {

@@ -301,7 +301,16 @@ TEST(native_retention_streams_shared_and_local_rows_unloads_and_restages) {
             CHECK(actor != nullptr);
             if (cycle == 0 && actor)
                 check_retained_value(f.world->get_object(actor, "MeshRef"), 11);
-            check_retained_value(f.lk.find("LateNativeRoom.LocalMesh"), 22);
+            auto* local = f.lk.find("LateNativeRoom.LocalMesh");
+            if (cycle == 0) {
+                // Leave the selected payload resident when the package is
+                // unloaded. The second activation must stage a new copy.
+                CHECK(local && local->package && local->package->released());
+                if (local && local->package)
+                    CHECK(local->package->retained_native_export_bytes(size_t(local->export_index)) > 0);
+            } else {
+                check_retained_value(local, 22);
+            }
             const auto misses = take_native_export_errors();
             CHECK_EQ(misses.size(), size_t(1));
             if (!misses.empty()) CHECK(misses[0].find("NotSelected") != std::string::npos);
