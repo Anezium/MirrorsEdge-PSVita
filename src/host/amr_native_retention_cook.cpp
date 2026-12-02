@@ -118,6 +118,8 @@ public:
             if (!o) continue;
             if (o->outer && (o->kind == ObjKind::Function || o->kind == ObjKind::State))
                 members_[o->outer].push_back(static_cast<Struct*>(o));
+            if (o->kind == ObjKind::Function)
+                implementations_[name_key(o->name)].push_back(static_cast<Function*>(o));
         }
     }
 
@@ -142,6 +144,7 @@ public:
             scanned_.clear();
             sets_.clear();
             clip_names_.clear();
+            dispatch_.clear();
             for (auto* o : roots[map]) visit(o, Reflected);
             // GameInfo supplies the default pawn for literal PlayerStart.
             // The chapter checkpoint replaces its movement component; London
@@ -155,6 +158,7 @@ public:
                 visit(lk_.find("CHAR_ArcheTypes.Archetype_AliceWonderland"), Reflected);
                 visit(lk_.find("CH_Alice.AS_AliceW_Combat_MB"), Reflected);
             }
+            close_dispatch();
             for (auto* set : sets_) {
                 const auto sequences = apt::property(set, "Sequences");
                 for (int32_t i = 0; i < sequences.array().num; ++i) {
@@ -209,7 +213,7 @@ private:
             return;
         }
         if (type_static_ && o->is_a(type_static_)) {
-            if (reason & NativeArg) add(assets_, o, RetainedKind::BreakableMesh, reason);
+            if (reason & Literal) add(assets_, o, RetainedKind::BreakableMesh, reason);
             return;
         }
         if (type_set_ && o->is_a(type_set_)) {
@@ -246,11 +250,25 @@ private:
             case PropKind::Object:
             case PropKind::Class:
             case PropKind::Component:
-            case PropKind::Interface:
-            case PropKind::Delegate: {
+            case PropKind::Interface: {
                 Object* o = nullptr;
                 std::memcpy(&o, bytes, sizeof o);
                 visit(o, Reflected);
+                break;
+            }
+            case PropKind::Delegate: {
+                ScriptDelegate d;
+                std::memcpy(&d, bytes, sizeof d);
+                visit(d.object, Reflected);
+                if (!d.function.none()) dispatch_.insert(name_key(d.function));
+                break;
+            }
+            case PropKind::Str: {
+                const auto& text = *reinterpret_cast<const ScriptArray*>(bytes);
+                if (text.data && text.num > 1 && text.num <= 256) {
+                    const auto path = str_get(text);
+                    if (path.find('.') != std::string::npos) visit(lk_.find_class(path), Reflected);
+                }
                 break;
             }
             case PropKind::Struct:
@@ -268,6 +286,62 @@ private:
             default:
                 break;
         }
+    }
+
+    static Class* declaring_class(Object* o) {
+        for (; o; o = o->outer)
+            if (o->kind == ObjKind::Class) return static_cast<Class*>(o);
+        return nullptr;
+    }
+
+    // Unknown receiver expressions are conservative over every reached class.
+    // Typed context operands grow this set even when no instance was visited.
+    void close_dispatch() {
+        size_t scanned;
+        do {
+            scanned = scanned_.size();
+            const auto names = dispatch_;
+            for (const auto key : names) {
+                const auto found = implementations_.find(key);
+                if (found == implementations_.end()) continue;
+                for (auto* fn : found->second)
+                    if (classes_.count(declaring_class(fn))) scan(fn);
+            }
+        } while (scanned != scanned_.size());
+    }
+
+    Class* receiver_type(const uint8_t* code, int32_t size, int32_t at) const {
+        while (at >= 0 && at < size) {
+            switch (code[at]) {
+                case EX_Context:
+                case EX_ClassContext: {
+                    const auto end = script_expr_end(code, size, at + 1);
+                    if (end < 0 || size - end < 11) return nullptr;
+                    at = end + 11;
+                    continue;
+                }
+                case EX_DynamicCast: case EX_MetaCast: case EX_InterfaceCast:
+                case EX_ObjectConst:
+                case EX_LocalVariable: case EX_DefaultVariable: case EX_InstanceVariable:
+                case EX_StateVariable: case EX_LocalOutVariable: {
+                    if (size - at < 9) return nullptr;
+                    auto* o = lk_.object(mem_u32(code + at + 1));
+                    if (!o) return nullptr;
+                    if (o->kind == ObjKind::Property) {
+                        auto* p = static_cast<Property*>(o);
+                        if (p->pk != PropKind::Object && p->pk != PropKind::Class &&
+                            p->pk != PropKind::Component && p->pk != PropKind::Interface)
+                            return nullptr;
+                        o = p->ref;
+                    } else if (code[at] == EX_ObjectConst && o->kind == ObjKind::Object) {
+                        return o->cls;
+                    }
+                    return o && o->kind == ObjKind::Class ? static_cast<Class*>(o) : nullptr;
+                }
+                default: return nullptr;
+            }
+        }
+        return nullptr;
     }
 
     void scan(Struct* s) {
@@ -288,10 +362,20 @@ private:
                 auto* fn = lk_.object(id);
                 if (fn && fn->kind == ObjKind::Function) {
                     target(operand - 1, fn->name);
+                    visit(declaring_class(fn), Reflected);
                     scan(static_cast<Function*>(fn));
                 }
             };
-            visitor.on_virtual_call = [&](int32_t operand, Name name) { target(operand - 1, name); };
+            auto dispatch = [&](int32_t call, Name name) {
+                if (!name.none()) dispatch_.insert(name_key(name));
+                target(call, name);
+            };
+            visitor.on_virtual_call = [&](int32_t operand, Name name) { dispatch(operand - 1, name); };
+            visitor.on_context = [&](int32_t at, uint16_t, int32_t, int32_t, uint8_t sub) {
+                if (sub == EX_VirtualFunction || sub == EX_FinalFunction ||
+                    sub == EX_GlobalFunction || sub == EX_DelegateFunction)
+                    visit(receiver_type(code, size, at + 1), Reflected);
+            };
             visitor.on_native = [&](int32_t at, int native) {
                 const auto found = lk_.natives_by_index().find(native);
                 if (found != lk_.natives_by_index().end()) target(at, found->second->name);
@@ -306,6 +390,14 @@ private:
                     clip_name(mem_name(code + at + 1), reason);
                 else if (token == EX_ObjectConst && size - at >= 9)
                     visit(lk_.object(mem_u32(code + at + 1)), reason);
+                else if ((token == EX_DynamicCast || token == EX_MetaCast ||
+                          token == EX_InterfaceCast) && size - at >= 9)
+                    visit(lk_.object(mem_u32(code + at + 1)), Reflected);
+                else if (token == EX_DelegateFunction && size - at >= 18)
+                    dispatch(at, mem_name(code + at + 10));
+                else if ((token == EX_DelegateProperty || token == EX_InstanceDelegate) &&
+                         size - at >= 9)
+                    dispatch_.insert(name_key(mem_name(code + at + 1)));
                 else if (token == EX_DefaultVariable && size - at >= 9) {
                     const auto* prop = lk_.object(mem_u32(code + at + 1));
                     if (prop && prop->kind == ObjKind::Property && prop->outer &&
@@ -337,6 +429,8 @@ private:
     bool london_ = false;
     std::unordered_set<Object*> objects_, classes_, sets_, scanned_;
     std::unordered_set<uint32_t> targets_;
+    std::unordered_set<uint64_t> dispatch_;
+    std::unordered_map<uint64_t, std::vector<Function*>> implementations_;
     std::unordered_map<Object*, std::vector<Struct*>> members_;
     std::unordered_map<uint64_t, unsigned> clip_names_;
 };
