@@ -979,6 +979,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
     // The engine updates streaming requests before the actor ticks: a level
     // requested last frame is loaded and its actors join the world here.
     {
+        perf::RootZone<perf::RootStreaming> root;
         perf::Zone z(perf::kStreaming);
 #ifndef __vita__
         script_profile::Origin profile_origin(script_profile::Phase::Streaming);
@@ -1002,8 +1003,13 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
     {
     perf::ExclusiveZone iteration(perf::kActorIteration);
     tick_list_ = actors_;
-    Class* melee_weapon = lk_.find_class("AliceGame.AliceGameWeaponBase");
-    Class* kynapse_pawn = lk_.find_class("AliceGame.AliceGameKynapsePawn");
+    if (fight_binding_revision_ != lk_.binding_revision()) {
+        melee_weapon_class_ = lk_.find_class("AliceGame.AliceGameWeaponBase");
+        kynapse_pawn_class_ = lk_.find_class("AliceGame.AliceGameKynapsePawn");
+        fight_binding_revision_ = lk_.binding_revision();
+    }
+    Class* melee_weapon = melee_weapon_class_;
+    Class* kynapse_pawn = kynapse_pawn_class_;
     for (Object* a : tick_list_) {
         if (!is_live(a)) continue;
         // UE3's tickable actor list excludes bStatic, and its level filter
@@ -1020,7 +1026,10 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         const bool kynapse = kynapse_pawn && a->is_a(kynapse_pawn);
         if (kynapse && get_bool(a, "bPauseTick")) continue;
         {
-            if (melee_weapon && a->is_a(melee_weapon)) weapon_melee_tick(*this, a, dt);
+            if (melee_weapon && a->is_a(melee_weapon)) {
+                perf::RootZone<perf::RootFight> root;
+                weapon_melee_tick(*this, a, dt);
+            }
             perf::Zone z(perf::kActorEvents);
             const auto target = vm_.tick_target(a);
             if (target.fn && !target.empty) {
@@ -1084,7 +1093,10 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         // the original delta after its parent tick (physics, state code,
         // timers, LifeSpan) has returned. The falling-state latent-animation
         // scan that precedes it is not implemented.
-        if (kynapse && is_live(a)) npc_tick_unattached_components(*this, a, dt);
+        if (kynapse && is_live(a)) {
+            perf::RootZone<perf::RootFight> root;
+            npc_tick_unattached_components(*this, a, dt);
+        }
     }
     }
     // The local player's PlayerTick runs after the world's actor ticks: the
@@ -1109,7 +1121,10 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
     // Emitter and pool components tick in TG_DuringAsyncWork, after the
     // pre-async actors; this runtime's Kismet update closes the frame.
     if (particle_life_) particle_life_->tick(dt);
-    if (sphinx_) sphinx_->tick(dt);
+    if (sphinx_) {
+        perf::RootZone<perf::RootFight> root;
+        sphinx_->tick(dt);
+    }
     return true;
 }
 

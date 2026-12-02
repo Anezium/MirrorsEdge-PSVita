@@ -133,7 +133,10 @@ inline uint64_t exclusive_now() {
 
 // Only simulation entry points opt into these inclusive timers. Re-entry
 // into the same phase shares its outer timer (e.g. VM -> native -> VM).
-enum RootPhase { RootWorld, RootScript, RootAudio, RootAnimTree, RootCollision, RootKismet, RootCount };
+enum RootPhase {
+    RootWorld, RootScript, RootAudio, RootAnimTree, RootCollision, RootKismet,
+    RootParticle, RootUi, RootFight, RootStreaming, RootCount
+};
 struct RootTick {
     uint64_t ns[RootCount]{};
     unsigned calls[RootCount]{};
