@@ -367,7 +367,7 @@ else()
     target_compile_definitions(amr_unit_tests PRIVATE AMR_DETMATH_STDLIB)
   endif()
   target_sources(amr_unit_tests PRIVATE tests/unit/test_sphinx.cpp)
-  add_executable(amr_w2_fixture tests/unit/w2_fixture.cpp)
+  add_executable(amr_w2_fixture tests/unit/w2_fixture.cpp tests/unit/w2_hysteria_vectors.cpp)
   target_link_libraries(amr_w2_fixture amr_core)
   foreach(lane IN ITEMS boot hub rr1 rr2)
     foreach(mode IN ITEMS retained nrm1)
@@ -388,7 +388,14 @@ else()
 
   set(AMR_UI_ORACLE_PAYLOADS "" CACHE PATH "Directory of owner's extracted GFx RawData files")
   set(AMR_UI_ORACLE_EXCHANGE "" CACHE PATH "Lab exchange directory for TV-0028")
+  set(AMR_W2_HYSTERIA_VECTORS "" CACHE FILEPATH "Owner's TV-0030-hysteria.json")
   if(Python3_Interpreter_FOUND AND Python3_VERSION VERSION_GREATER_EQUAL 3.9)
+    if(AMR_W2_HYSTERIA_VECTORS)
+      add_test(NAME w2_tv0030_hysteria COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/test_w2_hysteria_vectors.py"
+        $<TARGET_FILE:amr_w2_fixture> "${AMR_W2_HYSTERIA_VECTORS}")
+      set_tests_properties(w2_tv0030_hysteria PROPERTIES LABELS "private-data" SKIP_RETURN_CODE 77)
+    endif()
     set(ui_oracle_dir "${CMAKE_CURRENT_SOURCE_DIR}/tools/ui_oracle")
     add_custom_target(amr_ui_oracle
       COMMAND "${Python3_EXECUTABLE}" -B "${ui_oracle_dir}/oracle.py" --help

@@ -1,3 +1,4 @@
+#include "w2_hysteria_vectors.h"
 #include "core/game.h"
 #include "core/kismet.h"
 #include "core/level_collision.h"
@@ -173,7 +174,7 @@ void ability_cases(const ScenarioFrame& f) {
 int main(int argc, char** argv) try {
     if (argc != 3) return 2;
     const std::string lane = argv[1], mode = argv[2];
-    require(lane == "boot" || lane == "hub" || lane == "rr1" || lane == "rr2", "unknown fixture");
+    require(lane == "boot" || lane == "hub" || lane == "rr1" || lane == "rr2" || lane == "hysteria-vectors", "unknown fixture");
     require(mode == "retained" || mode == "nrm1", "unknown package mode");
     const char* packages = std::getenv("AMR_W2_PACKAGES");
     const char* cache = std::getenv("AMR_W2_COLLISION");
@@ -186,7 +187,7 @@ int main(int argc, char** argv) try {
     opt.coalesced = coalesced;
     opt.levels = {map};
     opt.start = "playerstart";
-    opt.ticks = lane == "rr2" ? 850 : lane == "hub" ? 110 : 360;
+    opt.ticks = lane == "rr2" ? 850 : lane == "hub" ? 110 : lane == "hysteria-vectors" ? 11 : 360;
     opt.kismet_trace = true;
     opt.level_collision = 2;
     opt.level_collision_cache_dir = cache;
@@ -213,6 +214,7 @@ int main(int argc, char** argv) try {
                     "startup package release state does not match the lane");
             initial = permit_state(f);
         }
+        if (lane == "hysteria-vectors" && f.frame == 10) run_hysteria_vectors(f);
         if (lane == "boot") {
             if (f.frame == 10) {
                 const auto* forest = level_collision_world();
@@ -375,6 +377,13 @@ int main(int argc, char** argv) try {
                 witness(f, 209, "-> GFxUI.GFxAction_OpenMovie GFxAction_OpenMovie_6");
                 witness(f, 239, "activate GFxUI.GFxAction_OpenMovie GFxAction_OpenMovie_6");
             }
+            if (f.frame == 325) {
+                // Fixture inputs for the unrecovered console command effects.
+                auto* health = f.world->prop_of(f.game->pawn, "Health");
+                require(health && health->pk == PropKind::Int, "missing pawn health");
+                put_int(f.game->pawn->props + health->offset, 100);
+                require(f.world->get_bool(f.game->pawn, "bEnableHysteria"), "Hysteria not enabled in W2");
+            }
             if (f.frame == 355) {
                 auto expected = initial;
                 expected[1] = true;
@@ -391,11 +400,33 @@ int main(int argc, char** argv) try {
                 witness(f, 316, "console boundary: sethealth 100");
                 witness(f, 323, "console boundary: health 8");
                 require(activations(f, rr2, 965) == 1, "commands synthesized Hysteria context");
-                event(f, rr2, 995);  // Stage Started, not admission or Hysteria effects.
+                auto* health = f.world->prop_of(f.game->pawn, "Health");
+                put_int(f.game->pawn->props + health->offset, 8);
+                require(f.world->get_bool(f.game->pawn, "bEverAboveRetriggerHealth"),
+                        "live PlayerTick did not latch high health");
+                stage_hysteria_manager(f);
+                require(f.world->event(f.game->pawn, "TriggerHysteria"), "cooked Hysteria press failed");
+                require(f.world->get_bool(f.game->pawn, "bHysteriaTriggered") &&
+                            !f.world->get_bool(f.game->pawn, "bInHysteriaMode"),
+                        "press did not preserve the separate phase");
+            }
+            if (f.frame == 360) {
+                require(f.world->get_bool(f.game->pawn, "bInHysteriaMode") &&
+                            f.world->get_bool(f.game->pawn, "bHysteriaPlaying"),
+                        "live PlayerTick did not enter Hysteria");
+                witness(f, 356, "EC_Hysteria.Started active=0 playing=0");
+                const auto views = f.world->ui().runtime().views();
+                require(std::any_of(views.begin(), views.end(), [&](const UiView& view) {
+                    return view.asset == UiAsset::Hud && view.hud.hysteria_active &&
+                           view.hud.hysteria_duration ==
+                               f.world->get_float(f.game->pawn, "HysteriaDuration");
+                }), "live HUD missed HysteriaInto duration");
             }
             if (f.frame == 408) {
                 require(f.world->ui().kismet_tutorial().empty(), "Hysteria context did not dismiss tutorial");
-                witness(f, 386, "tutorial Tut_Hysteria off");
+                witness(f, 372, "Hysteria native dispatched radius light");
+                witness(f, 372, "Hysteria native submitted slomo");
+                witness(f, 387, "tutorial Tut_Hysteria off");
                 death_inputs(f, 6, 0, 2);
             }
             if (f.frame == 410) {
@@ -425,6 +456,10 @@ int main(int argc, char** argv) try {
                 require(f.world->get_bool(f.game->player_controller, "bCinematicMode"),
                         "door cinematic mode did not start");
                 witness(f, 622, "cinematic on");
+                witness(f, 622, "EC_Hysteria.Finished active=1");
+                require(!f.world->get_bool(f.game->pawn, "bInHysteriaMode") &&
+                            !f.world->get_bool(f.game->pawn, "bHysteriaPlaying"),
+                        "live cinematic path did not exit Hysteria");
             }
             if (f.frame == 810) {
                 require(!streaming_instance()->level_loaded(npc) &&
