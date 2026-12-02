@@ -499,6 +499,8 @@ void project_body_knockback(World& world, Object* weapon, Object* target,
         world.note_once("MeleeAttackPawnCollisionCheck: victim knockback predicate is unavailable");
         return;
     }
+    if (!world.is_live(weapon) || !world.is_live(target) ||
+        !mesh->props || field<Object*>(target->cls, target->props, "Mesh") != mesh) return;
     float scale = 0.f;
     float total_time = -1.f;
     Rot3 rotation{};
@@ -958,9 +960,6 @@ void inspect_radius_pawns(World& world, Object* weapon) {
     if (!world.get_bool(weapon,"bRadiusAttackCollisionTestActive")) return;
     auto* owner = world.get_object(weapon,"Instigator");
     if (!world.is_live(owner)) return;
-    const auto list = hit_list(world.get_object(weapon,"RadiusAttackActorList"),"AttackPawnList");
-    if (!list.array || !list.type) return;
-    const auto melee = hit_list(world.get_object(weapon,"MeleeAttackActorList"),"AttackPawnList");
     Vec3 origin = world.get_vec(owner,"Location");
     const auto socket = world.get_name(weapon,"RadiusAttackSocket");
     if (!socket.none()) {
@@ -988,7 +987,11 @@ void inspect_radius_pawns(World& world, Object* weapon) {
             candidates.push_back(target);
     }
     for (auto* target : candidates) {
+        if (!world.is_live(owner) || !world.is_live(weapon)) return;
         if (!world.is_live(target)) continue;
+        const auto list = hit_list(world.get_object(weapon,"RadiusAttackActorList"),"AttackPawnList");
+        if (!list.array || !list.type) return;
+        const auto melee = hit_list(world.get_object(weapon,"MeleeAttackActorList"),"AttackPawnList");
         const auto shape = actor_shape(world,target);
         auto* component = field<Object*>(target->cls,target->props,"CollisionComponent");
         auto box = component_bounds(component);
@@ -1037,6 +1040,8 @@ void inspect_radius_pawns(World& world, Object* weapon) {
         const Vec3 momentum = combat_safe_normal(multiply(world.get_vec(owner,"Location"),-1.f));
         world.set_byte(target,"CurrentDmgStrength",world.get_byte(weapon,"CurrentDamageStrength"));
         project_body_knockback(world,weapon,target,origin,world.get_vec(target,"Location"));
+        if (!world.is_live(owner) || !world.is_live(weapon)) return;
+        if (!world.is_live(target)) continue;
         if (!world.event_parms(target,"TakeDamage",[&](Function* fn,uint8_t* parms) {
             write_field(fn,parms,"Damage",damage);
             write_field(fn,parms,"DamageAmount",damage);
@@ -1046,6 +1051,7 @@ void inspect_radius_pawns(World& world, Object* weapon) {
             write_field(fn,parms,"Momentum",momentum);
             write_field(fn,parms,"DamageType",type);
         })) return;
+        if (!world.is_live(owner) || !world.is_live(weapon)) return;
         if (alice)
             if (auto* sphinx = world.sphinx_service()) sphinx->notify_player_hit(owner);
         trace(world,weapon,("NPC weapon radius TakeDamage "+target->path()+" raw="+std::to_string(damage)).c_str());
@@ -1395,6 +1401,8 @@ void npc_projectile_prepare_knockback(World& world, Object* projectile, Object* 
 }
 
 void npc_weapon_begin_radius(World& world, Object* weapon) {
+    if (!world.is_live(weapon)) return;
+    auto* owner = world.get_object(weapon, "Instigator");
     Object* info = world.get_object(weapon,"RadiusAttackActorList");
     if (!info || info->outer != weapon) {
         auto* cls = world.linker().find_class("AliceGame.AttackActorInfo");
@@ -1403,12 +1411,13 @@ void npc_weapon_begin_radius(World& world, Object* weapon) {
         world.set_object(weapon,"RadiusAttackActorList",info);
     }
     world.event_parms(info,"Reset",{},{},true);
+    if (!world.is_live(weapon) || (owner && !world.is_live(owner))) return;
     const auto ray = radius_surface_ray(world.get_vec(weapon,"RadiusAttackLocation"));
     const auto hits = radius_world_ray(world,weapon,ray);
     trace(world,weapon,("NPC weapon initial radius ray flags=0x2886 start="+trace_point(ray.start)+
                          " end="+trace_point(ray.end)+" hits="+std::to_string(hits.size())).c_str());
     for (const auto& hit : hits) {
-        if (!hit.actor) continue;
+        if (!world.is_live(hit.actor)) continue;
         auto* material = radius_surface_material(world,hit.component);
         if (!radius_surface_effect_admitted(hit.actor != nullptr, material != nullptr)) continue;
         // The weapon slot's inherited hit callback precedes the surface event.
@@ -1417,7 +1426,9 @@ void npc_weapon_begin_radius(World& world, Object* weapon) {
             write_field(fn,parms,"Wall",hit.actor);
             write_field(fn,parms,"WallComp",hit.component);
         });
-        radius_material_fx(world,weapon,hit,material);
+        if (!world.is_live(weapon) || (owner && !world.is_live(owner))) return;
+        if (world.is_live(hit.actor)) radius_material_fx(world,weapon,hit,material);
+        if (!world.is_live(weapon) || (owner && !world.is_live(owner))) return;
     }
 }
 

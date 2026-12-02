@@ -34,7 +34,7 @@ ProjectileRadiusTick projectile_radius_tick_plan(bool instigator, bool exploding
     if (continuation) return {ProjectilePass::RangeOnce, false, left};
     const float next = left-dt;
     return {left > .0001f ? ProjectilePass::Radius : ProjectilePass::None, false,
-            left >= 0.f ? (next < -.0001f ? -1.f : next) : left};
+            left > -.0001f ? (next < -.0001f ? -1.f : next) : left};
 }
 ProjectileExplosion projectile_explosion_plan(bool ordinary_wall, bool pepper, bool pawn, bool veto, float time) {
     return {ordinary_wall && pepper, pawn && veto ? -1.f : time};

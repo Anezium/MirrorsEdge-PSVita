@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <unordered_set>
 #include <vector>
 
@@ -28,6 +29,8 @@ public:
     bool notify_player_hit(Object* attacker);
     bool queue_damage(Object* pawn, int32_t amount, Object* damage_class, uint8_t strength);
     bool queue_death(Object* pawn);
+    struct PackagePosition { std::string_view name; int64_t cursor; };
+    PackagePosition active_package(Object* pawn) const;
     int32_t shield_reaction_index(Object* pawn, Name package);
     bool queue_shield_react(Object* pawn, int32_t package_index, bool may_break_strikeback);
     // A weapon pre-hit on `pawn` (SPEC-W1-grunt-head-look-strikeback): one

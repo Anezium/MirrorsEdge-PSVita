@@ -4679,6 +4679,7 @@ TEST(w1_tv0048_eyepot_tick_pass_and_query_geometry) {
         {false, true, true, 0.1f, 0.02f, ProjectilePass::None, true, 0.1f}, // E06
         {true, true, false, 0.1f, 0.0f, ProjectilePass::Radius, false, 0.1f}, // E07
         {true, true, false, 5e-05f, 6e-05f, ProjectilePass::None, false, -1e-05f}, // E08
+        {true, true, false, -1e-05f, .02f, ProjectilePass::None, false, -1.f},
 
     };
     for (const auto& test : vectors) {
@@ -4692,6 +4693,71 @@ TEST(w1_tv0048_eyepot_tick_pass_and_query_geometry) {
     CHECK(area.center.x == 100.f && area.center.z == 100.f && area.radius == 200.f);
     CHECK(combat_sphere_overlaps(area, {{300,0,100},{301,0,100},true}));
     CHECK(!combat_sphere_overlaps(area, {{300.01f,0,100},{301,0,100},true}));
+}
+
+TEST(w1_projectile_wall_impact_consumes_range_continuation_in_same_tick) {
+    auto* f = ready();
+    if (!f) return;
+    auto& world = *f->world;
+    auto* shooter = f->make("AliceGame.AliceGameEyePotPawn", nullptr, "RangeOnceShooter");
+    auto* shot = f->make("AliceGame.PepperGrinderPrimaryProjectile", nullptr, "RangeOnceShot");
+    auto* tracker_class = f->lk.find_class("AliceGame.AttackActorInfo");
+    CHECK(shooter && shot && tracker_class);
+    if (!shooter || !shot || !tracker_class) return;
+    register_npc_projectile_natives(*f->vm);
+    world.set_object(shot, "Instigator", shooter);
+    auto* tracker = world.new_subobject(tracker_class, shot, nullptr);
+    world.set_object(shot, "RangeAttackActorList", tracker);
+    world.set_byte(shot, "Physics", 6);
+    world.set_bool(shot, "bCollideWorld", true);
+    world.set_bool(shot, "bWaitForEffects", true);
+    world.set_float(shot, "RadiusDamageTime", .1f);
+    world.set_float(shot, "CheckRadius", 50.f);
+    world.set_vec(shot, "Velocity", {4000,0,0});
+    const Vec3 origin{40000,40000,40000};
+    world.set_vec(shot, "LastLocation", origin);
+    world.set_vec(shot, "Location", origin);
+    std::string why;
+    auto* target = world.spawn(f->lk.find_class("AliceGame.AlicePawn"), nullptr, Name{},
+                               {40060,40000,40000}, {}, nullptr, &why);
+    CHECK(target);
+    if (!target) return;
+    put(target, "Health", int32_t(50));
+    world.set_bool(target, "bCollideActors", true);
+    world.set_byte(target, "PawnDamageCollisionModeFilter", 0);
+    // Narrow the target so an endpoint-only sweep would miss it.
+    auto* cylinder = get<Object*>(target, "CylinderComponent");
+    CHECK(cylinder);
+    if (!cylinder) return;
+    world.set_float(cylinder, "CollisionRadius", 8.f);
+    struct Wall final : GeometryCollisionWorld {
+        int impacts = 0;
+        bool line_trace(const Vec3& start, const Vec3& end, const Vec3&, SweepHit* hit,
+                        const Object*, float, bool, SweepContact, const LineTraceQuery*) override {
+            if (start.x != 40000.f || end.x < 40100.f) return false;
+            ++impacts;
+            if (hit) {
+                hit->hit = true;
+                hit->source = CollisionSource::Bsp;
+                hit->location = {40100,40000,40000};
+                hit->normal = {-1,0,0};
+            }
+            return true;
+        }
+    } wall;
+    const auto errors = world.event_errors().size();
+    auto* original = collision_world();
+    set_collision_world(&wall);
+    tick_npc_projectile(world, shot, .05f);
+    set_collision_world(original);
+    CHECK_EQ(wall.impacts, 1);
+    CHECK_EQ(world.event_errors().size(), errors);
+    CHECK(world.get_bool(shot, "bInExplodeDamage"));
+    CHECK(!world.get_bool(shot, "bNeedRangeAttackWhenExplode"));
+    CHECK(world.get_bool(shot, "bAITouch"));  // only the impact segment reaches the target
+    CHECK_EQ(world.get_float(shot, "RadiusDamageLeftTime"), .1f);
+    CHECK_EQ(world.get_vec(shot, "LastLocation").x, 40100.f);
+    world.destroy(target);
 }
 
 TEST(w1_tv0048_eyepot_contact_and_momentum) {
