@@ -15,10 +15,6 @@ def wire(case):
         assert e["phase_change"] is None
         return ["press", case_id, i["health"], i["active"], i["anytime"], i["prior_pending"], e["pending"]]
     if rule == "script_tick":
-        # Erratum for the imported TV. Xbox 360 retail AliceGame export 4656,
-        # disk offsets 664–785, drains the counter through zero before Stop.
-        if case_id in {"expires-before-left-zero", "horse-combo-defers-expiry"} and e["counter"] == 1:
-            e = dict(e, counter=0, logical_events=[["CancelHysteriaCount", 0], *e["logical_events"]])
         events = [f"{v[0]}:{v[1]}" if isinstance(v, list) else v for v in e["logical_events"]]
         return ["tick", case_id,
                 *(i.get(k, default) for k, default in {

@@ -126,6 +126,7 @@ private:
     Object* input_ = nullptr;
     Object* camera_ = nullptr;
     int ticks_ = 0;
+    std::vector<Name> pressed_keys_;
     bool context_down_ = false;
     bool left_click_ = false;
     bool live_pad_ = false;

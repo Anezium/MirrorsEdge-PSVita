@@ -21,6 +21,9 @@
 namespace amr {
 
 bool LocalPlayer::forget_unloaded_objects(const std::unordered_set<Object*>& removed) {
+    pressed_keys_.clear();
+    left_click_ = false;
+    context_down_ = false;
     bool lost = false;
     for (Object** held : {&object_, &controller_, &input_}) {
         if (*held && removed.count(*held)) { *held = nullptr; lost = true; }
@@ -91,7 +94,8 @@ void fill_dt(Function* fn, uint8_t* parms, const void* arg) {
 
 namespace {
 bool script_console_exec(World& world, Object* receiver, std::string_view command) {
-    if (!receiver) return false;
+    if (!receiver || !receiver->props) return false;
+    if (receiver->is_a(world.actor_class()) && !world.is_live(receiver)) return false;
     std::istringstream input{std::string(command)};
     std::string token;
     if (!(input >> token)) return false;
@@ -145,21 +149,34 @@ std::string_view trim_binding(std::string_view s) {
     if (first == std::string_view::npos) return {};
     return s.substr(first, s.find_last_not_of(" \t") - first + 1);
 }
-}
 
-bool player_script_exec(World& world, Object* controller, std::string_view command) {
+bool player_script_exec_except(World& world, Object* controller, std::string_view command,
+                               const Object* already_tried) {
     if (!world.get_object(controller, "Player")) return false;
     auto* pawn = world.get_object(controller, "Pawn");
     for (auto* receiver : {world.get_object(controller, "PlayerInput"), controller, pawn,
                            world.get_object(pawn, "InvManager"), world.get_object(pawn, "Weapon"),
                            world.get_object(controller, "myHUD"), world.get_object(world.world_info(), "Game"),
                            world.get_object(controller, "CheatManager")})
-        if (script_console_exec(world, receiver, command)) return true;
+        if (receiver != already_tried && script_console_exec(world, receiver, command)) return true;
     return false;
+}
+}  // namespace
+
+bool player_script_exec(World& world, Object* controller, std::string_view command) {
+    return player_script_exec_except(world, controller, command, nullptr);
 }
 
 bool LocalPlayer::input_key(Name key, InputKeyPhase phase) {
-    if (!input_ || !input_->props) return false;
+    if (!input_ || !input_->props || phase == InputKeyPhase::Repeat) return false;
+    // The device supplies edges. Track held keys without requiring an
+    // observed press for an explicit release (e.g. TV-0055's single events).
+    if (phase == InputKeyPhase::Pressed) {
+        if (std::find(pressed_keys_.begin(), pressed_keys_.end(), key) == pressed_keys_.end())
+            pressed_keys_.push_back(key);
+    } else {
+        pressed_keys_.erase(std::remove(pressed_keys_.begin(), pressed_keys_.end(), key), pressed_keys_.end());
+    }
     auto* prop = prop_on(input_, "Bindings");
     auto* inner = prop_inner(prop);
     auto* type = prop_struct_type(inner);
@@ -171,8 +188,9 @@ bool LocalPlayer::input_key(Name key, InputKeyPhase phase) {
         auto* shift = type->find_prop(names().make("Shift"));
         auto* alt = type->find_prop(names().make("Alt"));
         const auto& bindings = *reinterpret_cast<const ScriptArray*>(input_->props + prop->offset);
-        for (int i = bindings.num; name && command && i-- > 0;) {
-            const auto* data = static_cast<const uint8_t*>(bindings.data) + size_t(i) * prop_element_stride(inner);
+        const auto stride = prop_element_stride(inner);
+        for (int i = bindings.num; bindings.data && stride > 0 && name && command && i-- > 0;) {
+            const auto* data = static_cast<const uint8_t*>(bindings.data) + size_t(i) * stride;
             Name bound;
             std::memcpy(&bound, data + name->offset, sizeof bound);
             // These are unmodified key samples. Modified bindings don't match.
@@ -192,9 +210,9 @@ bool LocalPlayer::input_key(Name key, InputKeyPhase phase) {
         const auto split = clause.find_first_of(" \t");
         const bool on_release = names().make(std::string(clause.substr(0, split))) == names().make("OnRelease");
         if (on_release) clause = split == clause.npos ? std::string_view{} : trim_binding(clause.substr(split));
-        if (clause.empty() || phase == InputKeyPhase::Repeat ||
-            on_release != (phase == InputKeyPhase::Released)) continue;
-        handled |= script_console_exec(world_, input_, clause) || player_script_exec(world_, controller_, clause);
+        if (clause.empty() || on_release != (phase == InputKeyPhase::Released)) continue;
+        handled |= script_console_exec(world_, input_, clause) ||
+                   player_script_exec_except(world_, controller_, clause, input_);
     }
     // The following retail ExecInputKey notification isn't the producer of
     // TriggerHysteria. Its separate cinematic-skip native is not qualified.
@@ -476,8 +494,11 @@ ContextActionResult LocalPlayer::apply_pad(const PadSample& sample) {
     set_axis("aLookUp", pad_binding_axis(sample.ry, false, .2f, .8f));
     if (left_click_ != sample.left_click) {
         left_click_ = sample.left_click;
-        input_key(names().make("XboxTypeS_LeftThumbstick"),
-                  left_click_ ? InputKeyPhase::Pressed : InputKeyPhase::Released);
+        const auto key = names().make("XboxTypeS_LeftThumbstick");
+        if (!world_.ui().runtime().captures())
+            input_key(key, left_click_ ? InputKeyPhase::Pressed : InputKeyPhase::Released);
+        else if (!left_click_)
+            pressed_keys_.erase(std::remove(pressed_keys_.begin(), pressed_keys_.end(), key), pressed_keys_.end());
     }
     return set_context_button(sample.context_down);
 }

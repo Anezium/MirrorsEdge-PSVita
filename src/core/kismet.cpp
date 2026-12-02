@@ -1312,7 +1312,8 @@ void Kismet::run_native_activated(Object* op, int input_index) {
                         receivers.push_back(controller);
             } else {
                 int32_t index = 0;
-                if (auto* property = world_.prop_of(var, "PlayerIdx"); property && property->pk == PropKind::Int)
+                if (auto* property = world_.prop_of(var, "PlayerIdx");
+                    var->props && property && property->pk == PropKind::Int)
                     std::memcpy(&index, var->props + property->offset, sizeof index);
                 if (index >= 0 && size_t(index) < players.size() &&
                     std::find(receivers.begin(), receivers.end(), players[index]) == receivers.end())
