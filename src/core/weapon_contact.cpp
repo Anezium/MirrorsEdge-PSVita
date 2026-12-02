@@ -530,6 +530,7 @@ bool dispatch_body_hit(World& world, Object* weapon, Object* owner, Object* targ
     if (world.get_bool(target, "bInShield") ||
         npc_can_shield(world, target)) {
         world.note_once("MeleeAttackPawnCollisionCheck: shield shape selection is not implemented");
+        trace(world, weapon, ("unresolved shield shape at 0x82AF7180 target=" + target->path()).c_str());
         return false;
     }
     // The body lane calls PreAttackHit(victim, 1, false, -1) before it

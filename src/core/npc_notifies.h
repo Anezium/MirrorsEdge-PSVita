@@ -109,6 +109,9 @@ void npc_set_shield_active(World& world, Object* pawn, int32_t index, bool activ
 bool npc_is_shield_active(World& world, Object* pawn, int32_t index);
 bool npc_can_shield(World& world, Object* pawn);
 
+// Inclusive authored interval. Singleton and inverted intervals do not draw.
+int32_t npc_random_range_socket(int32_t first, int32_t last, uint32_t (*draw)());
+
 // Dispatch the supported native animation notifies for the live mesh owner.
 bool npc_native_notify(World& world, Object* owner, Object* notify);
 

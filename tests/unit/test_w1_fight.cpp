@@ -4357,3 +4357,37 @@ TEST(w1_tv0030_grub_root_motion_notify_changes_the_live_mesh_not_actor_physics) 
     CHECK_EQ(w.get_byte(mesh, "RootMotionMode"), 3);
     CHECK_EQ(w.get_byte(pawn, "Physics"), 1);
 }
+
+TEST(w1_tv0030_npc_range_socket_draws_only_for_a_multi_entry_interval) {
+    static uint32_t draws = 0;
+    draws = 0;
+    const auto draw = +[]() -> uint32_t { ++draws; return 7; };
+    CHECK_EQ(npc_random_range_socket(3, 5, draw), 4);
+    CHECK_EQ(draws, 1u);
+    CHECK_EQ(npc_random_range_socket(6, 6, draw), 6);
+    CHECK_EQ(npc_random_range_socket(9, 3, draw), 9);
+    CHECK_EQ(draws, 1u);
+}
+
+TEST(w1_tv0030_npc_radius_and_range_notifies_skip_without_inventory) {
+    auto* f = ready();
+    if (!f) return;
+    auto& w = *f->world;
+    auto* pawn = f->make("AliceGame.AliceGameEyePotPawn", nullptr, "TV0030RangePawn");
+    auto* mesh = f->make("Engine.SkeletalMeshComponent", pawn, "TV0030RangeMesh");
+    auto* range = f->make("AliceGame.AliceAnimNotify_NPCRangeFireLauch", nullptr, "TV0030RangeNotify");
+    auto* radius = f->make("AliceGame.AliceAnimNotify_TriggerRadiusDamage", nullptr, "TV0030RadiusNotify");
+    CHECK(pawn && mesh && range && radius);
+    if (!pawn || !mesh || !range || !radius) return;
+    put(pawn, "Mesh", mesh);
+    put<Object*>(pawn, "InvManager", nullptr);
+    auto* cls = f->lk.find_class("AliceGame.NPCWeapon_EyePot_Range");
+    put(range, "WeaponClass", cls);
+    put(radius, "WeaponClass", cls);
+    const auto errors = w.event_errors().size();
+    const auto notes = w.notes().size();
+    CHECK(npc_native_notify(w, pawn, range));
+    CHECK(npc_native_notify(w, pawn, radius));
+    CHECK_EQ(w.event_errors().size(), errors);
+    CHECK_EQ(w.notes().size(), notes);
+}

@@ -6,6 +6,7 @@
 #include <string>
 
 #include "animtree.h"
+#include "kismet.h"
 #include "natives_engine.h"
 #include "linker.h"
 #include "names.h"
@@ -128,6 +129,29 @@ int32_t int_field(World& world, Object* object, const char* name, int32_t fallba
 bool is_kynapse_pawn(World& world, Object* actor) {
     Class* cls = world.linker().find_class("AliceGame.AliceGameKynapsePawn");
     return actor && cls && actor->is_a(cls) && world.is_live(actor);
+}
+
+Object* exact_notify_weapon(World& world, Object* pawn, Object* notify) {
+    Object* inventory = world.get_object(pawn, "InvManager");
+    const auto* field = world.prop_of(notify, "WeaponClass");
+    if (!inventory || !field || field->pk != PropKind::Class) return nullptr;
+    Class* desired = nullptr;
+    std::memcpy(&desired, notify->props + field->offset, sizeof desired);
+    if (!desired) return nullptr;
+    for (auto* item = world.get_object(inventory, "InventoryChain"); item;
+         item = world.get_object(item, "Inventory"))
+        if (item->cls == desired && world.is_live(item)) return item;
+    return nullptr;
+}
+
+void npc_weapon_prepare_boundary(World& world, Object* owner, Object* notify) {
+    const std::string where = "unresolved NPC weapon preparation 0x82AAC288 in " +
+        notify->cls->path() + ".Notify at " +
+        (notify->package ? notify->package->name() : std::string("<instance>")) + ":" +
+        std::to_string(notify->export_index + 1);
+    world.note_once(where);
+    if (auto* kismet = world.kismet(); kismet && kismet->trace_enabled())
+        kismet->trace_line(where + " owner=" + owner->path());
 }
 
 }  // namespace
@@ -385,6 +409,11 @@ bool npc_can_shield(World& world, Object* pawn) {
     return false;
 }
 
+int32_t npc_random_range_socket(int32_t first, int32_t last, uint32_t (*draw)()) {
+    const int64_t count = int64_t(last) - first + 1;
+    return count > 1 ? int32_t(first + int64_t(draw() % uint64_t(count))) : first;
+}
+
 bool npc_native_notify(World& world, Object* owner, Object* notify) {
     if (!notify || !notify->cls) return false;
     const std::string cls = notify->cls->path();
@@ -392,6 +421,35 @@ bool npc_native_notify(World& world, Object* owner, Object* notify) {
         if (world.is_live(owner) && owner->is_a(world.linker().find_class("AliceGame.AliceGamePawn")))
             world.set_byte(get_component(world, owner, "Mesh"), "RootMotionMode",
                            world.get_byte(notify, "NewRMM"));
+        return true;
+    }
+    if (cls == "AliceGame.AliceAnimNotify_NPCRangeFireLauch") {
+        if (!is_kynapse_pawn(world, owner)) return true;
+        Object* weapon = exact_notify_weapon(world, owner, notify);
+        if (!weapon || !weapon->is_a(world.linker().find_class("AliceGame.WeaponForNPC"))) return true;
+        auto write_index = [&](int32_t value) {
+            if (Property* field = world.prop_of(weapon, "CurrentRangeAttackSocketIndex");
+                field && field->pk == PropKind::Int)
+                put_int(weapon->props + field->offset, value);
+        };
+        write_index(int_field(world, notify, "RangeAttackSocketIndex", 0));
+        if (world.get_bool(notify, "bUseRandomSocket")) {
+            const int32_t first = int_field(world, notify, "RandSocketIndexStart", 0);
+            const int32_t last = int_field(world, notify, "RandSocketIndexEnd", 0);
+            write_index(first);
+            write_index(npc_random_range_socket(first, last, core_natives_random_draw));
+        }
+        // The lab supplied the range notify through this call, but not the
+        // reflected preparation event identity. Do not call StartFire first.
+        npc_weapon_prepare_boundary(world, owner, notify);
+        return true;
+    }
+    if (cls == "AliceGame.AliceAnimNotify_TriggerRadiusDamage") {
+        if (!owner || !owner->is_a(world.pawn_class()) || !world.is_live(owner) ||
+            !get_component(world, owner, "Mesh")) return true;
+        Object* weapon = exact_notify_weapon(world, owner, notify);
+        if (!weapon || !weapon->is_a(world.linker().find_class("AliceGame.AliceGameWeaponBase"))) return true;
+        npc_weapon_prepare_boundary(world, owner, notify);
         return true;
     }
     if (cls == "AliceGame.AliceAnimNotify_ToggleShield") {
