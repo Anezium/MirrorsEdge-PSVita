@@ -5813,6 +5813,64 @@ TEST(w1_vot06_ability_actions_apply_the_cooked_pepper_grant_and_aiming) {
     CHECK(output_impulse(aim_op, 0));
     CHECK((pepper_ability_calls == std::vector<uint8_t>{15, 15, 10}));
     CHECK(world.event_errors().empty());
+
+    // TV-0047: all four weapon helpers, the fourteen independent live
+    // writes, Remove, and the callback/Out behavior with missing receivers.
+    constexpr const char* permissions[] = {
+        "bCanCombat", "bCanDoubleJump", "bCanFloat", "bCanShrink", "bCanClockBomb",
+        "bCanHysteria", "bCanBlock", "bCanDeflect", "bCanDodge", "bCanEnableSonar",
+        "bCanAiming", "bCanLockon", "bCanShowCat", "bCanShowPath",
+    };
+    for (uint8_t i = 0; i < std::size(permissions); ++i) {
+        const auto* expected = permissions[i];
+        put<uint8_t>(aim_op, "AbilityToControl", i);
+        put_bool(pawn, expected, false);
+        put_bool(pawn, "bArchetypeWonderLand", true);
+        CHECK(k.activate_input(aim_op, 0));
+        CHECK(output_impulse(aim_op, 0));
+        CHECK(world.get_bool(pawn, expected));
+        CHECK(world.get_bool(pawn, "bArchetypeWonderLand"));
+        CHECK_EQ(pepper_ability_calls.back(), i);
+        CHECK(k.activate_input(aim_op, 1));
+        CHECK(!world.get_bool(pawn, expected));
+        CHECK(world.get_bool(pawn, "bArchetypeWonderLand"));
+    }
+
+    constexpr const char* weapons[] = {"AliceGame.VorpalBlade", "AliceGame.EyeStaff",
+                                      "AliceGame.HobbyHorse", "AliceGame.TeapotCannon"};
+    constexpr unsigned slots[] = {0, 3, 1, 2};
+    for (uint8_t i = 0; i < std::size(weapons); ++i) {
+        put<uint8_t>(grant_op, "AbilityToControl", 14 + i);
+        auto* slot = controller->props + weapon_level->offset + slots[i]*weapon_level->elem_size;
+        rank = 0;
+        std::memcpy(slot, &rank, sizeof rank);
+        pepper_grant_calls.clear();
+        CHECK(k.activate_input(grant_op, 0));
+        CHECK_EQ(pepper_grant_calls.size(), 1u);
+        if (!pepper_grant_calls.empty()) {
+            CHECK(pepper_grant_calls.front().weapon == fixture.lk.find_class(weapons[i]));
+            CHECK_EQ(pepper_grant_calls.front().level, 1);
+        }
+        CHECK(k.activate_input(grant_op, 1));
+        CHECK_EQ(pepper_grant_calls.size(), 1u);
+        rank = 2;
+        std::memcpy(slot, &rank, sizeof rank);
+        CHECK(k.activate_input(grant_op, 0));
+        CHECK_EQ(pepper_grant_calls.size(), 1u);
+    }
+
+    put<uint8_t>(aim_op, "AbilityToControl", 3);
+    put<Object*>(controller, "MyAlicePawn", nullptr);
+    const auto recorded = pepper_ability_calls.size();
+    CHECK(k.activate_input(aim_op, 0));
+    CHECK(output_impulse(aim_op, 0));
+    CHECK_EQ(pepper_ability_calls.size(), recorded + 1);
+    CHECK(!world.get_bool(pawn, "bCanShrink"));
+    world.set_local_player(nullptr);
+    CHECK(k.activate_input(aim_op, 0));
+    CHECK(output_impulse(aim_op, 0));
+    CHECK_EQ(pepper_ability_calls.size(), recorded + 1);
+
 }
 
 TEST(w1_tv0031_cooked_grant_uses_controller_row_three_and_level_one) {
@@ -7903,4 +7961,166 @@ TEST(w1_alc3_interp_actor_uses_the_live_door_pose_outside_its_cooked_bounds) {
     CHECK(packed.point_check({995, 10, 500}, {1, 1, 1}));
     world.set_bool(actor, "bCollideActors", false);
     CHECK(!hit(995, 10).hit);
+}
+
+TEST(w1_tv0047_reticle_npc_socket_admission_and_order) {
+    auto* f = ready();
+    if (!f) return;
+    auto& w = *f->world;
+    auto* npc = f->make("AliceGame.AliceGameBolterflyPawn", nullptr, "ReticleSocketFly");
+    auto* nose = f->make("AliceGame.FlyNoseActor", nullptr, "ReticleSocketSnout");
+    auto* lock = prop(npc, "LockOnInfo");
+    auto* sockets = member(prop_struct_type(lock), "TargetSockets");
+    CHECK(npc && nose && lock && sockets);
+    if (!npc || !nose || !lock || !sockets) return;
+    auto* inner = prop_inner(sockets);
+    auto* type = prop_struct_type(inner);
+    auto& items = *reinterpret_cast<ScriptArray*>(npc->props + lock->offset + sockets->offset);
+    const int stride = prop_element_stride(inner);
+    array_resize(items, 5, stride);
+    const auto set = [&](int i, bool enabled, bool hidden, Vec3 point) {
+        auto* row = static_cast<uint8_t*>(items.data) + stride*i;
+        const auto* on = member(type, "bEnable");
+        const auto* hide = member(type, "bHideUI");
+        const auto* location = member(type, "CollisionLocation");
+        bool_set(on, row+on->offset, enabled);
+        bool_set(hide, row+hide->offset, hidden);
+        std::memcpy(row+location->offset, &point, sizeof point);
+    };
+    set(0, true, false, {30, 4, 0});
+    set(1, true, false, {-20, 2, 0});
+    set(2, true, true, {30, 1, 0});
+    set(3, false, false, {30, 1, 0});
+    set(4, true, false, {70, -2, 0});
+    Vec3 point{100, 0, 0};
+    put_bool(npc, "bLineCheckPhysMatResult", false);
+    CHECK(npc_reticle_socket_destination(w, npc, {}, {1, 0, 0}, &point));
+    CHECK_EQ(point.x, -20.f);
+    CHECK_EQ(point.y, 2.f);
+    point = {100, 0, 0};
+    put_bool(npc, "bLineCheckPhysMatResult", true);
+    CHECK(!npc_reticle_socket_destination(w, npc, {}, {1, 0, 0}, &point));
+    CHECK(!npc_reticle_socket_destination(w, nose, {}, {1, 0, 0}, &point));
+    CHECK_EQ(point.x, 100.f);
+}
+
+TEST(w1_tv0047_shrink_ticks_use_default_cylinder_dimensions) {
+    auto* f = ready();
+    if (!f) return;
+    auto& w = *f->world;
+    auto* pawn = f->make("AliceGame.AlicePawn", nullptr, "ShrinkMoveAlice");
+    auto* move = f->make("AliceGame.ASM_ToggleShrink", pawn, "ShrinkMove");
+    auto* base = f->make("AliceGame.AlicePawn", nullptr, "ShrinkMoveDefaults");
+    auto* live_cylinder = f->make("Engine.CylinderComponent", pawn, "ShrinkMoveCylinder");
+    auto* base_cylinder = f->make("Engine.CylinderComponent", base, "ShrinkMoveBaseCylinder");
+    CHECK(pawn && move && base && live_cylinder && base_cylinder);
+    if (!pawn || !move || !base || !live_cylinder || !base_cylinder) return;
+    pawn->archetype = base;
+    put(pawn, "CollisionComponent", live_cylinder);
+    put(base, "CollisionComponent", base_cylinder);
+    CHECK_EQ(w.adopt_streamed_level(nullptr, {pawn}), 1u);
+    for (auto* cyl : {live_cylinder, base_cylinder}) {
+        w.set_float(cyl, "CollisionRadius", 34.f);
+        w.set_float(cyl, "CollisionHeight", 79.f);
+    }
+    const auto* moves = prop(pawn, "SpecialMoves");
+    auto& items = *reinterpret_cast<ScriptArray*>(pawn->props + moves->offset);
+    array_resize(items, 53, sizeof(Object*));
+    static_cast<Object**>(items.data)[52] = move;
+    put<uint8_t>(pawn, "SpecialMove", 52);
+    w.set_float(pawn, "DrawScale", 1.f);
+    w.set_float(pawn, "ShrinkingCollisionScale", 0.5f);
+    w.set_float(move, "ScaleSpeed", 2.5f);
+    tick_alice_special_move(w, pawn, 0.1f);
+    CHECK_EQ(w.get_float(pawn, "DrawScale"), 0.75f);
+    CHECK_EQ(w.get_float(live_cylinder, "CollisionRadius"), 25.5f);
+    CHECK_EQ(w.get_float(live_cylinder, "CollisionHeight"), 59.25f);
+    tick_alice_special_move(w, pawn, 0.2f);
+    CHECK_EQ(w.get_float(pawn, "DrawScale"), 0.5f);
+    CHECK_EQ(w.get_float(live_cylinder, "CollisionRadius"), 17.f);
+    CHECK_EQ(w.get_float(live_cylinder, "CollisionHeight"), 39.5f);
+    CHECK_EQ(w.get_float(base_cylinder, "CollisionHeight"), 79.f);
+}
+
+TEST(w1_tv0047_dead_current_target_gets_cooked_lock_release_only_while_bound) {
+    auto* f = ready();
+    if (!f) return;
+    auto& w = *f->world;
+    auto* controller = f->make("AliceGame.AlicePlayerController", nullptr, "UnlockController");
+    auto* npc = f->make("AliceGame.AliceGameBolterflyPawn", nullptr, "UnlockDeadFly");
+    auto* lock = f->make("AliceGame.TargetingMode_CombatLockon", controller, "UnlockMode");
+    CHECK(controller && npc && lock);
+    if (!controller || !npc || !lock) return;
+    w.set_object(lock, "APC", controller);
+    w.set_object(controller, "TargetingActor", npc);
+    put<int32_t>(npc, "Health", 0);
+    put_bool(npc, "bCanBeLockedOn", true);
+    put_bool(npc, "bLockedOn", true);
+    CHECK(w.event(lock, "PostLockOff"));
+    CHECK(!w.get_bool(npc, "bLockedOn"));
+    CHECK(w.get_bool(npc, "bCanBeLockedOn"));
+    put_bool(npc, "bLockedOn", true);
+    CHECK(w.event(controller, "ClearTargetInfo"));
+    CHECK(w.get_object(controller, "TargetingActor") == nullptr);
+    CHECK(w.event(lock, "PostLockOff"));
+    CHECK(w.get_bool(npc, "bLockedOn"));
+    // Cooked death bookkeeping is allowed to discard the target without
+    // delivering an unlock. Conversely, the retain policy only sets a timer.
+    auto* player = f->make("AliceGame.AlicePawn", nullptr, "UnlockPlayer");
+    CHECK(player);
+    if (!player) return;
+    w.set_object(controller, "MyAlicePawn", player);
+    const auto report_death = [&] {
+        return w.event_parms(controller, "OnNPCDied", [&](Function* fn, uint8_t* parms) {
+            for (const auto* p : fn->own_props) {
+                if ((p->prop_flags & CPF_Parm) && p->pk == PropKind::Object) {
+                    std::memcpy(parms+p->offset, &npc, sizeof npc);
+                    return;
+                }
+            }
+        });
+    };
+    w.set_object(controller, "TargetingActor", npc);
+    put_bool(player, "bEnableTargetOnDestroyedActor", false);
+    CHECK(report_death());
+    CHECK(w.get_object(controller, "TargetingActor") == nullptr);
+    CHECK(w.get_bool(npc, "bLockedOn"));
+    w.set_object(controller, "TargetingActor", npc);
+    put_bool(player, "bEnableTargetOnDestroyedActor", true);
+    CHECK(report_death());
+    CHECK(w.get_object(controller, "TargetingActor") == npc);
+    CHECK(w.get_bool(npc, "bLockedOn"));
+
+}
+
+TEST(w1_tv0047_cooked_keyhole_brush_blocks_only_overlapping_extents) {
+    if (skip_if_no_data()) return;
+    const char* dir = std::getenv("AMR_W1_FIGHT_PACKAGES");
+    if (!dir) dir = std::getenv("AMR_PACKAGE_DIR");
+    if (!dir) return;
+    constexpr char level[] = "Chapter1_W1_VoT_06";
+    std::string error;
+    auto package = Package::load_file(std::string(dir) + "/" + level + ".upk", &error);
+    CHECK(package);
+    if (!package) return;
+    const auto* cooked = package.get();
+    Fixture f;
+    CHECK(f.load(std::move(package)));
+    if (!f.ok) return;
+    auto* brush = f.lk.resolve(cooked, 24);
+    auto* component = f.lk.resolve(cooked, 51);
+    CHECK(brush && component && get<Object*>(brush, "CollisionComponent") == component);
+    if (!brush || !component) return;
+    CollisionGeometry geometry;
+    CHECK(geometry.build_level(f.lk, level, &error));
+    const auto origin = f.world->get_vec(brush, "Location");
+    const auto hit = [&](float x, Vec3 extent) {
+        return geometry.line_trace({origin.x+x,origin.y-1130.f,origin.z+120.f},
+                                   {origin.x+x,origin.y-1300.f,origin.z+120.f},
+                                   extent, component);
+    };
+    CHECK(hit(-1120.f, {34, 34, 79}).component == component);
+    CHECK(!hit(-1120.f, {17, 17, 39.5f}).hit);
+    CHECK(!hit(-1120.f, {}).hit);
+    CHECK(hit(-1080.f, {17, 17, 39.5f}).component == component);
 }

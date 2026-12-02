@@ -308,6 +308,35 @@ void npc_set_lock_highlight_material(World& world, Object* pawn, int32_t compone
                             "LockOnHighlightMaterialArray", slot, material);
 }
 
+bool npc_reticle_socket_destination(World& world, Object* pawn, const Vec3& origin,
+                                   const Vec3& forward, Vec3* destination) {
+    if (!pawn || !pawn->props || !destination ||
+        !pawn->is_a(world.linker().find_class("AliceGame.AliceGameKynapsePawn")) ||
+        world.get_bool(pawn, "bLineCheckPhysMatResult")) return false;
+    const auto* field = world.prop_of(pawn, "LockOnInfo");
+    if (!field) return false;
+    const Row info{prop_struct_type(field), pawn->props + field->offset};
+    const auto* sockets = info.array("TargetSockets");
+    const float norm2 = forward.x*forward.x + forward.y*forward.y + forward.z*forward.z;
+    if (!sockets || !(norm2 > 0.f)) return false;
+    float best = 100000.f * 100000.f;
+    bool found = false;
+    for (int32_t i = 0; i < sockets->num; ++i) {
+        const auto row = info.element("TargetSockets", i);
+        if (!row.flag("bEnable") || row.flag("bHideUI")) continue;
+        const auto point = row.value<Vec3>("CollisionLocation");
+        const Vec3 offset{point.x-origin.x, point.y-origin.y, point.z-origin.z};
+        const float along = (offset.x*forward.x + offset.y*forward.y + offset.z*forward.z)/norm2;
+        const Vec3 error{offset.x-along*forward.x, offset.y-along*forward.y, offset.z-along*forward.z};
+        const float distance2 = error.x*error.x + error.y*error.y + error.z*error.z;
+        if (!(distance2 < best)) continue;
+        best = distance2;
+        *destination = point;
+        found = true;
+    }
+    return found;
+}
+
 void npc_refresh_target_sockets(World& world, Object* pawn) {
     const auto* field = world.prop_of(pawn, "LockOnInfo");
     if (!field || !pawn->props) return;

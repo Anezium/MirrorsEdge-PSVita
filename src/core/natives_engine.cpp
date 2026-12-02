@@ -4617,8 +4617,8 @@ void reset_projectile(Vm& vm, Frame& f, Object* weapon, Object* projectile) {
     PlayerCameraPOV pov;
     if (first_person) {
         // EyeStaff +0x45C uses the camera cache, not control rotation, reticle
-        // traces or the muzzle. DoCrossHairLineCheck's +0x68C output is
-        // AimingReticuleTarget. Its NPC admission virtual is not identified.
+        // lock selection or the muzzle. The optional NPC correction uses
+        // the actor cached by DoCrossHairLineCheck, independent of lock-on.
         if (!read_camera_cache(world.get_object(controller, "PlayerCamera"), &pov))
             vm.fail(&f, "EyeStaff first-person aim has no live CameraCache.POV");
         float direction[3]{};
@@ -4626,9 +4626,9 @@ void reset_projectile(Vm& vm, Frame& f, Object* weapon, Object* projectile) {
         destination = {pov.location.x + max_distance * direction[0],
                        pov.location.y + max_distance * direction[1],
                        pov.location.z + max_distance * direction[2]};
-        if (auto* cached = world.get_object(controller, "AimingReticuleTarget");
-            cached && cached->is_a(vm.linker().find_class("AliceGame.AliceGameKynapsePawn")))
-            vm.fail(&f, "EyeStaff first-person NPC socket admission (+0x3F8) is unspecified");
+        npc_reticle_socket_destination(world, world.get_object(controller, "AimingReticuleTarget"),
+                                      pov.location, {direction[0], direction[1], direction[2]},
+                                      &destination);
     } else if (target) {
         if (!world.event_parms(target, "GetTargetLocation",
             [&](Function* fn, uint8_t* parms) { fill_first_object_parm(fn, parms, &weapon); },

@@ -1333,11 +1333,61 @@ void tick_desired_rotation(World& w, Object* pawn, float dt) {
     }
 }
 
+// ASM_ToggleShrink::TickSpecialMove applies DrawScale and replaces the
+// cylinder dimensions from the pawn archetype, never from last frame's size.
+static void tick_shrink_move(World& world, Object* pawn, Object* move, float dt) {
+    auto* cylinder = pawn_component(world, pawn);
+    auto* defaults = pawn->archetype;
+    if (!defaults || !defaults->is_a(world.pawn_class())) defaults = pawn->cls->cdo;
+    auto* base_cylinder = defaults ? pawn_component(world, defaults) : nullptr;
+    if (!(dt > 0.f) || !cylinder || !base_cylinder) return;
+    const float minimum = world.get_float(pawn, "ShrinkingCollisionScale");
+    const float current = world.get_float(pawn, "DrawScale");
+    const float velocity = world.get_float(move, "ScaleSpeed");
+    if (!(minimum > 0.f && minimum <= 1.f) || velocity == 0.f) return;
+    const float scale = std::clamp(current - velocity * dt, minimum, 1.f);
+    if (scale == current) return;
+
+    const PawnShape shape{world.get_float(base_cylinder, "CollisionRadius") * scale,
+                         world.get_float(base_cylinder, "CollisionHeight") * scale};
+    if (!(shape.radius > 0.f && shape.half_height > 0.f)) return;
+    const float previous_half_height = world.get_float(cylinder, "CollisionHeight");
+    world.set_float(pawn, "DrawScale", scale);
+    const auto* components = world.prop_of(pawn, "AllComponents");
+    if (components && components->pk == PropKind::Array) {
+        const auto& items = *reinterpret_cast<const ScriptArray*>(pawn->props + components->offset);
+        for (int32_t i = 0; items.data && i < items.num; ++i) {
+            auto* component = static_cast<Object* const*>(items.data)[i];
+            if (world.get_bool(component, "bAttached"))
+                world.set_bool(component, "bNeedsReattach", true);
+        }
+    }
+
+    world.set_float(cylinder, "CollisionRadius", shape.radius);
+    world.set_float(cylinder, "CollisionHeight", shape.half_height);
+    // Keep the feet near their previous height, subject to the same swept
+    // contact authority used by movement. No brush is excluded for shrink.
+    const Vec3 origin = world.get_vec(pawn, "Location");
+    const Vec3 delta{0.f, 0.f, shape.half_height - previous_half_height};
+    SweepHit hit;
+    const float fraction = trace_move(world, collision_world(), pawn, origin, delta, shape, &hit)
+                               ? hit.time : 1.f;
+    world.set_vec(pawn, "Location", vadd(origin, vmul(delta, fraction)));
+    world.set_bool(pawn, "bForceFloorCheck", true);
+}
+
 void tick_alice_special_move(World& world, Object* pawn, float dt) {
     constexpr uint8_t jump_pad_move = 50;
     constexpr uint8_t rising = 2;
     constexpr uint8_t descending = 3;
     if (!world.is_live(pawn)) return;
+    constexpr uint8_t toggle_shrink = 52;
+    if (world.get_byte(pawn, "SpecialMove") == toggle_shrink) {
+        auto* move = active_special_move(world, pawn);
+        if (move && move->is_a(world.linker().find_class("AliceGame.ASM_ToggleShrink")))
+            tick_shrink_move(world, pawn, move, dt);
+        return;
+    }
     const auto status = world.get_byte(pawn, "CurrentJumpStatus");
     if (status != rising && status != descending) return;
     auto* active = active_special_move(world, pawn);

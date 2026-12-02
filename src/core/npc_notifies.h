@@ -6,6 +6,7 @@
 
 namespace amr {
 struct Object;
+struct Vec3;
 class Vm;
 class World;
 
@@ -63,6 +64,10 @@ void npc_fade_out_unattached(World& world, Object* pawn, int32_t index);
 // and, for slot 0 only, the pawn gets LifeSpan 1.
 void npc_tick_unattached_components(World& world, Object* pawn, float dt);
 void npc_change_material(World& world, Object* pawn, Object* action);
+// The EyeStaff reticle lane scores collision socket points against the
+// infinite camera line and leaves the provisional destination on a miss.
+bool npc_reticle_socket_destination(World& world, Object* pawn, const Vec3& origin,
+                                   const Vec3& forward, Vec3* destination);
 void npc_refresh_target_sockets(World& world, Object* pawn);
 void npc_set_lock_highlight_material(World& world, Object* pawn, int32_t component, int32_t slot,
                                      Object* material);

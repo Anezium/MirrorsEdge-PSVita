@@ -4,6 +4,9 @@
 
 #include "perf.h"
 #include "ue_math.h"
+#ifdef AMR_FIGHT_DIAGNOSTICS
+#include "world.h"
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -14,6 +17,30 @@
 namespace amr {
 
 namespace {
+
+#ifdef AMR_FIGHT_DIAGNOSTICS
+void trace_lock_dispatch(World* world, Object* receiver, Function* fn) {
+    static const bool enabled = std::getenv("AMR_LOCK_TRACE") != nullptr;
+    if (!enabled || !world || !receiver) return;
+    const auto name = names().str(fn->name);
+    if (name != "ChangeCameraMode" && name != "PostLockOff" &&
+        name != "ClearTargetInfo" && name != "LockOnModeDeactivated" &&
+        name != "ChangeTargetFromDeadActor" && name != "OnNPCDied" &&
+        name != "OnNotLockedOn" && name != "SetAPCTargetingInfo") return;
+    auto* controller = name == "PostLockOff" || name == "SetAPCTargetingInfo"
+                           ? world->get_object(receiver, "APC") : receiver;
+    auto* target = world->get_object(controller, "TargetingActor");
+    auto* pawn = world->get_object(controller, "MyAlicePawn");
+    std::fprintf(stderr,
+        "LOCK f%d %s receiver=%s target=%s live=%d retain=%d targeting=%d can_lock=%d locked=%d\n",
+        world->frame(), fn->path().c_str(), receiver->path().c_str(),
+        target ? target->path().c_str() : "None", world->is_live(target),
+        world->get_bool(pawn, "bEnableTargetOnDestroyedActor"),
+        world->get_bool(controller, "bTargetingModeActive"),
+        world->get_bool(name == "OnNotLockedOn" ? receiver : target, "bCanBeLockedOn"),
+        world->get_bool(name == "OnNotLockedOn" ? receiver : target, "bLockedOn"));
+}
+#endif
 
 constexpr int kMaxDepth = 250;  // UE3 limit on script recursion is of the same order
 constexpr size_t kStackBytes = 1u << 20;
@@ -748,6 +775,9 @@ void Vm::process_state(Object* self, float dt) {
 void Vm::call(Object* self, Function* fn, uint8_t* parms, bool native_buffer) {
     perf::RootZone<perf::RootScript> root;
     if (!fn) fail(nullptr, "call: null function");
+#ifdef AMR_FIGHT_DIAGNOSTICS
+    trace_lock_dispatch(world, self, fn);
+#endif
     ++stats_.calls;
     if (perf::on) perf::bump(perf::kVmCalls);
     if (fn->func_flags & FUNC_Native) {
@@ -833,6 +863,9 @@ void Vm::call_native(Frame& caller, Object* self, Function* fn, uint8_t* result)
 }
 
 void Vm::call_function(Frame& caller, Object* self, Function* fn, uint8_t* result) {
+#ifdef AMR_FIGHT_DIAGNOSTICS
+    trace_lock_dispatch(world, self, fn);
+#endif
     ++stats_.calls;
     if (perf::on) perf::bump(perf::kVmCalls);
     if (fn->func_flags & FUNC_Native) {

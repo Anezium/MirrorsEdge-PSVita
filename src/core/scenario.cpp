@@ -774,7 +774,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     else if (std::any_of(opt.inputs.begin(), opt.inputs.end(), [](const InputRange& range) {
         return range.button == InputButton::LockOn || range.button == InputButton::Vorpal ||
                range.button == InputButton::RangeFire || range.button == InputButton::Jump ||
-               range.button == InputButton::Aim;
+               range.button == InputButton::Aim || range.button == InputButton::Shrink;
     })) register_ability_camera_natives(vm);
     vm.configure_fast_paths(opt.vm_fastpath);
     world.configure_touch_broadphase(opt.touch_broadphase);
@@ -1279,6 +1279,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     bool range_fire_down = false, accept_down = false, back_down = false, context_down = false;
     bool jump_down = false;
     bool aim_down = false;
+    bool shrink_down = false;
     ScenarioFrame frame{&world, &local_player, &game, 0, &lk};
     double ti = 0;
     float frame_dt = opt.dt;
@@ -1423,6 +1424,18 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
                 }
             }
             aim_down = sample.aim;
+            if (sample.shrink != shrink_down) {
+                // Cooked LeftControl binding. Use its press and release
+                // commands without the separate shoulder sprint commands.
+                const char* exec = sample.shrink ? "ChangeShrinkingMode" : "UnShrinking";
+                const bool ok = world.event(game.player_controller, exec);
+                host.log(format("input f%d %s %s", i, exec, ok ? "dispatched" : "failed"));
+                if (!ok) {
+                    failed_button = exec;
+                    break;
+                }
+                shrink_down = sample.shrink;
+            }
             if (sample.rangefire != range_fire_down) {
                 const char* exec = sample.rangefire ? "RangeWeaponFirePress" : "RangeWeaponFireRelease";
                 const bool ok = world.event(game.player_controller, exec);
@@ -1796,7 +1809,7 @@ bool parse_input_schedule(const std::string& text, std::vector<InputRange>* out,
         else if (name == "mousey") range.axis = "aMouseY";
         else if (name == "ui_accept" || name == "ui_back" || name == "ui_start") range.axis = name;
         else if (name == "lockon" || name == "vorpal" || name == "rangefire" ||
-                 name == "accept" || name == "use" || name == "jump" || name == "aim") {
+                 name == "accept" || name == "use" || name == "jump" || name == "aim" || name == "shrink") {
             if (c2 != std::string::npos) {
                 *why = "input button '" + name + "' does not take an axis value";
                 return false;
@@ -1806,6 +1819,7 @@ bool parse_input_schedule(const std::string& text, std::vector<InputRange>* out,
                            name == "rangefire" ? InputButton::RangeFire :
                            name == "jump" ? InputButton::Jump :
                            name == "aim" ? InputButton::Aim :
+                           name == "shrink" ? InputButton::Shrink :
                            name == "use" ? InputButton::Context : InputButton::Accept;
             range.axis = name;
         }
@@ -1836,6 +1850,7 @@ FrameInput frame_input(const std::vector<InputRange>& inputs, int frame) {
         case InputButton::LockOn: out.lockon = true; continue;
         case InputButton::RangeFire: out.rangefire = true; continue;
         case InputButton::Aim: out.aim = true; continue;
+        case InputButton::Shrink: out.shrink = true; continue;
         case InputButton::Context: out.context = true; continue;
         case InputButton::Vorpal: out.vorpal = true; continue;
         case InputButton::Jump: out.jump = true; continue;

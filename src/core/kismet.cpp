@@ -1805,71 +1805,50 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         }
         trace("f" + std::to_string(frame_) + " GFx invoke " + invocation +
               " on " + modal_.movie->path());
-    } else if ((vot05 || vot06) && cls == "AliceGame.SeqAct_AliceAbilityControl") {
+    } else if (cls == "AliceGame.SeqAct_AliceAbilityControl") {
+        // The native captures the locally possessed Alice before recording the
+        // acquisition. The graph's Out does not imply a permission was written.
         kset_bool(op, KbAutoActivateOutputLinks, false);
         auto* player = world_.local_player();
         Object* controller = player ? player->controller() : nullptr;
-        Object* pawn = world_.get_object(controller, "Pawn");
-        const auto linked = target_objs();
-        if (!pawn || (std::find(linked.begin(), linked.end(), pawn) == linked.end() &&
-                      std::find(linked.begin(), linked.end(), controller) == linked.end())) {
-            stop(op, "AliceAbilityControl did not resolve the local Alice target");
-            return;
-        }
-        const bool add = input_impulse(0);
-        const uint8_t ability = world_.get_byte(op, "AbilityToControl");
-        if (!add || (ability != 0 && ability != 8 && ability != 10 &&
-                     ability != 11 && ability != 14 && ability != 15)) {
-            stop(op, "AliceAbilityControl has an unsupported input or ability");
-            return;
-        }
-        world_.set_object(op, "APC", controller);
-        world_.set_object(op, "Alice", pawn);
-        if (!world_.event_parms(controller, "SetAbility", [&](Function* fn, uint8_t* parms) {
-                if (auto* index = fn->find_prop(names().make("Index")))
-                    parms[index->offset] = ability;
-            })) {
-            stop(op, "AlicePlayerController.SetAbility failed");
-            return;
-        }
-        switch (ability) {
-        case 0: world_.set_bool(pawn, "bCanCombat", true); break;
-        case 8: world_.set_bool(pawn, "bCanDodge", true); break;
-        case 10:  // EAAC_Aiming. SetAbility records the unlock, not this live permission.
-            trace("f" + std::to_string(frame_) + " aiming permission " +
-                  (world_.get_bool(pawn, "bCanAiming") ? "1" : "0") + " -> 1");
-            world_.set_bool(pawn, "bCanAiming", true);
-            break;
-        case 11: world_.set_bool(pawn, "bCanLockon", true); break;
-        case 15:
-            // The cooked helper grants only when APC.WeaponLevel[3] is zero.
-            // Out also runs when the existing level requires no grant.
-            if (!world_.event(op, "AddPiperGrinder")) {
-                stop(op, "SeqAct_AliceAbilityControl.AddPiperGrinder failed");
+        if (controller && controller->is_a(lk_.find_class("AliceGame.AlicePlayerController"))) {
+            Object* pawn = world_.get_object(controller, "MyAlicePawn");
+            const bool add = input_impulse(0);
+            const uint8_t ability = world_.get_byte(op, "AbilityToControl");
+            world_.set_object(op, "APC", controller);
+            world_.set_object(op, "Alice", pawn);
+            if (!world_.event_parms(controller, "SetAbility", [&](Function* fn, uint8_t* parms) {
+                    if (auto* index = fn->find_prop(names().make("Index")))
+                        parms[index->offset] = ability;
+                })) {
+                stop(op, "AlicePlayerController.SetAbility failed");
                 return;
             }
-            break;
-        case 14: {
-            const char* grant = "AddVorpalBlade";
-            const char* weapon = "AliceGame.VorpalBlade";
-            if (!world_.event(op, grant)) {
-                stop(op, std::string("SeqAct_AliceAbilityControl.") + grant + " failed");
-                return;
+
+            static constexpr const char* permissions[] = {
+                "bCanCombat", "bCanDoubleJump", "bCanFloat", "bCanShrink", "bCanClockBomb",
+                "bCanHysteria", "bCanBlock", "bCanDeflect", "bCanDodge", "bCanEnableSonar",
+                "bCanAiming", "bCanLockon", "bCanShowCat", "bCanShowPath",
+            };
+            static constexpr const char* weapon_events[][2] = {
+                {"RemoveVorpalBlade", "AddVorpalBlade"},
+                {"RemovePiperGrinder", "AddPiperGrinder"},
+                {"RemoveHobbyHorse", "AddHobbyHorse"},
+                {"RemoveTeapotCannon", "AddTeapotCannon"},
+            };
+            if (ability < std::size(permissions)) {
+                if (pawn) world_.set_bool(pawn, permissions[ability], add);
+            } else if (const unsigned weapon = ability - std::size(permissions);
+                       weapon < std::size(weapon_events) && pawn) {
+                const char* action = weapon_events[weapon][add];
+                if (!world_.event(op, action)) {
+                    stop(op, std::string("SeqAct_AliceAbilityControl.") + action + " failed");
+                    return;
+                }
             }
-            auto* inventory = world_.get_object(pawn, "InvManager");
-            Class* weapon_class = lk_.find_class(weapon);
-            Object* item = world_.get_object(inventory, "InventoryChain");
-            while (item && !item->is_a(weapon_class))
-                item = world_.get_object(item, "Inventory");
-            if (!item) {
-                stop(op, std::string(grant) + " returned without " + weapon + " in inventory");
-                return;
-            }
-            trace("f" + std::to_string(frame_) + " inventory added " + item->path());
-            break;
+            trace("f" + std::to_string(frame_) + " ability " + (add ? "Add " : "Remove ") +
+                  std::to_string(ability));
         }
-        }
-        trace("f" + std::to_string(frame_) + " ability Add " + std::to_string(ability));
         fire_output(op, 0);
     } else if (cls == "AliceGame.SeqAct_ToggleSpawnXPAndHP") {
         for (Object* target : target_objs()) {
