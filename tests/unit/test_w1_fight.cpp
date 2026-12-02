@@ -9280,3 +9280,193 @@ TEST(w1_tv0054_component_960_step_sequence) {
     CHECK_NEAR(lip.normal.y, -.425782f, .001f);
     CHECK_NEAR(lip.normal.z, 0.f, .001f);
 }
+
+// TV-0056 fixed-box geometry cases. Test the production triangle sweeps at
+// representable float32 starts, not retail's hull-level start-overlap policy
+// or the wider approach lattice (R04-R06, H01-H02, S04 and W05).
+TEST(w1_tv0056_tunnel_and_keyhole_bevel) {
+    if (skip_if_no_data()) return;
+    const char* dir = std::getenv("AMR_W1_FIGHT_PACKAGES");
+    if (!dir || !*dir) {
+        std::puts("    SKIP: AMR_W1_FIGHT_PACKAGES is not set");
+        return;
+    }
+    const auto file = std::string(dir) + "/Chapter1_W1_VoT_04_AL.upk";
+    auto level = Package::load_file(file, nullptr);
+    CHECK(level);
+    if (!level) return;
+    const auto* package = level.get();
+    Fixture f;
+    CHECK(f.load(std::move(level)));
+    if (!f.ok) return;
+    struct RestoreMode { bool old; ~RestoreMode() { set_cooked_collision_flags(old); } };
+    RestoreMode restore{cooked_collision_flags()};
+    set_cooked_collision_flags(true);
+
+    char path[] = "/tmp/amr-tv0056-XXXXXX";
+    const int fd = mkstemp(path);
+    CHECK(fd >= 0);
+    if (fd < 0) return;
+    close(fd);
+    const std::string name = package->name();
+    const std::vector<std::string> sources{name};
+    const std::vector<uint8_t> key(32, 56);
+    std::string error;
+    CollisionGeometry packer, geometry;
+    const bool ready = packer.cook_level_instanced(path, f.lk, name, key, sources, &error) &&
+                       geometry.load_level_cooked(path, f.lk, key, sources, &error, 3);
+    unlink(path);
+    if (!ready) std::puts(error.c_str());
+    CHECK(ready);
+    if (!ready) return;
+
+    struct Placement {
+        int component, collection, row, mesh;
+        float expected[16];
+    };
+    constexpr Placement placed[] = {
+        {960, 907, 33, 895,
+         {-.425820917f,.904807448f,0,0,-.904807448f,-.425820917f,0,0,0,0,1,0,
+          -148600.96875f,-80353.828125f,-132313.140625f,1}},
+        {1017, 908, 51, 904,
+         {.633162022f,-.773927987f,-.011888071f,0,.773900747f,.632721543f,.02722287f,0,
+          -.006773352f,-.013218338f,.499779314f,0,-149103.28125f,-80398.3828125f,-132647.34375f,1}},
+        {1049, 908, 38, 894,
+         {-.122030057f,.992526412f,0,0,-.992526412f,-.122030057f,0,0,0,0,1,0,
+          -149093.3125f,-80436.578125f,-132327.203125f,1}},
+    };
+    for (const auto& entry : placed) {
+        auto* component = f.lk.resolve(package, entry.component);
+        auto* collection = f.lk.resolve(package, entry.collection);
+        const auto components = get<ScriptArray>(collection, "StaticMeshComponents");
+        std::vector<float> parents;
+        collision_collection_matrices(collection, &parents);
+        CHECK(component && components.data && components.num > entry.row);
+        CHECK(parents.size() >= size_t(entry.row + 1) * 16);
+        if (!component || !components.data || components.num <= entry.row ||
+            parents.size() < size_t(entry.row + 1) * 16) return;
+        CHECK(component == static_cast<Object**>(components.data)[entry.row]);
+        CHECK(get<Object*>(component, "StaticMesh") == f.lk.resolve(package, entry.mesh));
+        float matrix[16];
+        std::copy_n(parents.data() + entry.row * 16, 16, matrix);
+        Vec3 scale;
+        collision_compose_collection_transform(component, matrix, &scale);
+        const float row_scale[] = {scale.x, scale.y, scale.z, 1.f};
+        for (int i = 0; i < 16; ++i)
+            CHECK_NEAR(matrix[i] * row_scale[i / 4], entry.expected[i], 2e-6f);
+    }
+
+    const Vec3 extent = retail_movement_extent(17.f, 39.5f);
+    const auto plus = [](Vec3 a, Vec3 b) {
+        return Vec3{a.x+b.x, a.y+b.y, a.z+b.z};
+    };
+    const auto trace = [&](Vec3 start, Vec3 delta, std::initializer_list<int> ids,
+                           float min_z = -2.f) {
+        CollisionHit best;
+        for (const int id : ids) {
+            auto* component = f.lk.resolve(package, id);
+            CHECK(component);
+            if (!component) continue;
+            const auto candidate = geometry.line_trace(start, plus(start, delta), extent,
+                component, min_z, true, SweepContact::Blocking, &delta);
+            if (candidate.hit && (!best.hit || candidate.time < best.time)) best = candidate;
+        }
+        return best;
+    };
+    const auto check = [&](const char* id, Vec3 start, Vec3 delta,
+                           std::initializer_list<int> ids, int component,
+                           float raw_time, float used_time, Vec3 normal, bool accurate) {
+        const auto hit = trace(start, delta, ids);
+        const int actual = hit.component ? hit.component->export_index + 1 : 0;
+        const float length = std::sqrt(delta.x*delta.x + delta.y*delta.y + delta.z*delta.z);
+        const float used = hit.hit ? std::max(0.f, hit.time -
+            retail_step_pullback(length, accurate) / length) : 1.f;
+        if (actual != component || (component && std::fabs(hit.time - raw_time) > .005f))
+            std::printf("    %s: component %d (expected %d), raw %.6f (expected %.6f), depth %.6f\n",
+                        id, actual, component, hit.time, raw_time, hit.depth);
+        CHECK_EQ(actual, component);
+        if (!component || actual != component) return;
+        CHECK_NEAR(hit.time, raw_time, .005f);
+        CHECK_NEAR(used, used_time, .005f);
+        CHECK_NEAR(hit.normal.x, normal.x, .002f);
+        CHECK_NEAR(hit.normal.y, normal.y, .002f);
+        CHECK_NEAR(hit.normal.z, normal.z, .002f);
+    };
+    // R01 and R02 round to the same host start. R02 carries the endpoint-
+    // quantized reference and R03 covers the accurate/no-pullback variant.
+    check("R02", {-148961.74759507f, -80383.762830873f, -132282.3020021f}, {9.5069700697007f, 3.0873308733087f, 0.21012710127101f}, {960},
+          960, 0.12501072f, 0.02501072f, {-0.904825774f, -0.425782009f, 0.0f}, false);
+    check("R03", {-148961.74759507f, -80383.762830873f, -132282.3020021f}, {9.5069700697007f, 3.0873308733087f, 0.21012710127101f}, {960},
+          960, 0.124584337f, 0.124584337f, {-0.904825774f, -0.425782009f, 0.0f}, true);
+    check("S01 up", {-148961.515625f, -80383.6875f, -132282.296875f}, {0.0f, 0.0f, 37.0f}, {960, 1017},
+          0, 0.0f, 1.0f, {0.0f, 0.0f, 0.0f}, false);
+    check("S01 forward", {-148961.515625f, -80383.6875f, -132245.296875f}, {9.275f, 3.012f, 0.205f}, {960, 1017},
+          960, 0.102689972f, 0.002689972f, {-0.904825774f, -0.425782009f, 0.0f}, false);
+    check("S01 wall_projection", {-148961.49067551f, -80383.679397804f, -132245.29632356f}, {0.519667341f, -1.104340704f, 0.204448556f}, {960, 1017},
+          0, 0.0f, 1.0f, {0.0f, 0.0f, 0.0f}, false);
+    check("S01 down", {-148960.97100817f, -80384.783738508f, -132245.091875f}, {0.0f, 0.0f, -37.0f}, {960, 1017},
+          0, 0.0f, 1.0f, {0.0f, 0.0f, 0.0f}, false);
+    check("S02", {-148961.515625f, -80383.6875f, -132245.296875f}, {9.275f, 3.012f, 0.205f}, {960, 1017},
+          960, 0.102613621f, 0.002613621f, {-0.904825774f, -0.425782009f, 0.0f}, false);
+    check("S03", {-148961.515625f, -80383.6875f, -132245.296875f}, {9.275f, 3.012f, 0.205f}, {960, 1017},
+          960, 0.102689972f, 0.102689972f, {-0.904825774f, -0.425782009f, 0.0f}, true);
+    check("S05 up", {-148961.515625f, -80383.6875f, -132282.296875f}, {0.0f, 0.0f, 16.0f}, {960},
+          0, 0.0f, 1.0f, {0.0f, 0.0f, 0.0f}, false);
+    check("S05 forward", {-148961.515625f, -80383.6875f, -132266.296875f}, {9.275f, 3.012f, 0.205f}, {960},
+          0, 0.0f, 1.0f, {0.0f, 0.0f, 0.0f}, false);
+    check("S05 down", {-148952.240625f, -80380.6755f, -132266.091875f}, {0.0f, 0.0f, -37.0f}, {960},
+          960, 0.209840873f, 0.182813846f, {-8.64e-07f, 0.0f, 1.0f}, false);
+    check("S06 up", {-148945.765625f, -80414.90625f, -132282.890625f}, {0.0f, 0.0f, 37.0f}, {960, 1017},
+          0, 0.0f, 1.0f, {0.0f, 0.0f, 0.0f}, false);
+    check("S06 forward", {-148945.765625f, -80414.90625f, -132245.890625f}, {9.275f, 3.012f, 0.205f}, {960, 1017},
+          960, 0.003604481f, 0.0f, {-0.904825774f, -0.425782009f, 0.0f}, false);
+    check("S06 wall_projection", {-148945.765625f, -80414.90625f, -132245.890625f}, {0.521069002f, -1.107319362f, 0.205f}, {960, 1017},
+          0, 0.0f, 1.0f, {0.0f, 0.0f, 0.0f}, false);
+    check("S06 down", {-148945.244556f, -80416.013569362f, -132245.685625f}, {0.0f, 0.0f, -37.0f}, {960, 1017},
+          0, 0.0f, 1.0f, {0.0f, 0.0f, 0.0f}, false);
+    check("S07 up", {-148945.765625f, -80414.90625f, -132282.890625f}, {0.0f, 0.0f, 37.0f}, {960, 1017, 1049},
+          0, 0.0f, 1.0f, {0.0f, 0.0f, 0.0f}, false);
+    check("S07 forward", {-148945.765625f, -80414.90625f, -132245.890625f}, {9.275f, 3.012f, 0.205f}, {960, 1017, 1049},
+          960, 0.003604481f, 0.0f, {-0.904825774f, -0.425782009f, 0.0f}, false);
+    check("S07 wall_projection", {-148945.765625f, -80414.90625f, -132245.890625f}, {0.521069002f, -1.107319362f, 0.205f}, {960, 1017, 1049},
+          0, 0.0f, 1.0f, {0.0f, 0.0f, 0.0f}, false);
+    check("S07 down", {-148945.244556f, -80416.013569362f, -132245.685625f}, {0.0f, 0.0f, -37.0f}, {960, 1017, 1049},
+          1049, 0.749378387f, 0.72235136f, {0.0f, 0.0f, 1.0f}, false);
+    check("W01", {-149170.0f, -80465.0f, -132285.74816f}, {9.0f, 0.0f, 0.122f}, {960, 1017, 1049},
+          1049, 0.706083981f, 0.606083981f, {-0.349544435f, -0.042976113f, 0.93593362f}, false);
+    check("W02 up", {-149164.54524417f, -80465.0f, -132285.67421775f}, {0.0f, 0.0f, 37.0f}, {960, 1017, 1049},
+          0, 0.0f, 1.0f, {0.0f, 0.0f, 0.0f}, false);
+    check("W02 forward", {-149164.54524417f, -80465.0f, -132248.67421775f}, {3.54524417f, 0.0f, 0.048057754f}, {960, 1017, 1049},
+          0, 0.0f, 1.0f, {0.0f, 0.0f, 0.0f}, false);
+    check("W02 down", {-149161.0f, -80465.0f, -132248.62616f}, {0.0f, 0.0f, -37.0f}, {960, 1017, 1049},
+          1049, 0.974268506f, 0.947241479f, {-0.349544435f, -0.042976113f, 0.93593362f}, false);
+    check("W03", {-148960.0f, -80420.0f, -132271.912625f}, {80.0f, 0.0f, 0.0f}, {960, 1017, 1049},
+          0, 0.0f, 1.0f, {0.0f, 0.0f, 0.0f}, false);
+    check("W04", {-148880.0f, -80420.0f, -132271.912625f}, {0.0f, 0.0f, -12.0f}, {960, 1017, 1049},
+          960, 0.161944186f, 0.078610853f, {-1.57e-07f, 3.54e-07f, 1.0f}, false);
+    const auto support = [&](const char* id, float x, float y, int component, float z) {
+        const auto hit = trace({x,y,-132250.f}, {0,0,-80.f}, {component}, .7f);
+        if (!hit.hit || std::fabs(hit.location.z-z) > .1f)
+            std::printf("    %s: component %d, hit %d, floor %.6f (expected %.6f)\n",
+                        id, component, hit.hit, hit.location.z, z);
+        CHECK(hit.hit);
+        if (hit.hit) CHECK_NEAR(hit.location.z, z, .1f);
+    };
+    support("P01", -148961.515625f, -80383.6875f, 1049, -132273.41262531f);
+    support("P01", -148961.515625f, -80383.6875f, 1017, -132282.27205749f);
+    support("P02", -148945.765625f, -80414.90625f, 1049, -132273.41262531f);
+    support("P02", -148945.765625f, -80414.90625f, 1017, -132282.88428703f);
+    support("P03", -149180.0f, -80480.0f, 1017, -132287.78041331f);
+    support("P04", -149160.0f, -80460.0f, 1049, -132284.07103379f);
+    support("P04", -149160.0f, -80460.0f, 1017, -132286.98039273f);
+    // P05's bevel intersects another walkable triangle at this XY. Lock the
+    // observed host surface separately from the lab's hull-2 Z (-132276.602).
+    support("P05 triangle surface", -149140.f, -80460.f, 1049, -132274.1875f);
+    support("P05", -149140.0f, -80460.0f, 1017, -132286.70933907f);
+    support("P06", -149120.0f, -80440.0f, 1049, -132273.41262531f);
+    support("P06", -149120.0f, -80440.0f, 1017, -132285.90931849f);
+    support("P07", -148960.0f, -80420.0f, 1049, -132273.41262531f);
+    support("P07", -148960.0f, -80420.0f, 1017, -132283.21192227f);
+    support("P08", -148880.0f, -80420.0f, 960, -132273.85595523f);
+    support("P08", -148880.0f, -80420.0f, 1017, -132282.12770762f);
+}
