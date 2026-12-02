@@ -48,6 +48,10 @@ public:
     struct MeleeActivation { float override_damage = 0.f; bool allow_npc_targets = false; int32_t npc_damage = -1; };
     MeleeActivation melee_activation(Object* weapon) const;
     void set_melee_activation(Object* weapon, MeleeActivation activation) { melee_activations_[weapon] = activation; }
+    // Retail pawn +0x898 has no identified reflected property.
+    void set_weapon_hit_rumble_damage(Object* pawn, float value) { weapon_hit_rumble_damage_[pawn] = value; }
+    float weapon_hit_rumble_damage(Object* pawn) const;
+
     // The skeletal mesh a component is attached to (AttachedToSkelComponent)
     // and its socket, kept on both builds.
     struct SkeletalAttachment { Object* parent = nullptr; Name socket; };
@@ -224,6 +228,7 @@ private:
     std::unordered_map<Object*, Object*> spawned_controllers_;
     const ConfigDb* game_config_ = nullptr;
     std::unordered_map<Object*, MeleeActivation> melee_activations_;
+    std::unordered_map<Object*, float> weapon_hit_rumble_damage_;
     Class* kynapse_world_class_ = nullptr;
     std::unique_ptr<sphinx::WorldService> sphinx_;
     void native_begin(Object* actor);

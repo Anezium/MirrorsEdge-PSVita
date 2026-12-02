@@ -5,6 +5,7 @@
 #include <string>
 
 #include "actor_collision.h"
+#include "combat_radius.h"
 #include "animtree.h"
 #include "kismet.h"
 #include "movement.h"
@@ -40,10 +41,6 @@ template<class T> T read(Object* object, const char* name, T fallback = {}) {
     return object ? get<T>(object->cls, object->props, name, fallback) : fallback;
 }
 
-Object* array_object(Object* object, const char* name, int32_t index) {
-    const auto array = read<ScriptArray>(object, name);
-    return array.data && index >= 0 && index < array.num ? static_cast<Object* const*>(array.data)[index] : nullptr;
-}
 
 void trace(World& world, const std::string& line) {
     if (auto* kismet = world.kismet(); kismet && kismet->trace_enabled())
@@ -137,92 +134,123 @@ Tracker pawn_tracker(World& world, Object* projectile) {
     return {reinterpret_cast<ScriptArray*>(info->props + prop->offset), type, size_t(prop_element_stride(elem))};
 }
 
-bool body_overlap(World& world, Object* target, const ActorShape& shape, Vec3 last, Vec3 current) {
-    if (world.get_byte(target, "PawnDamageCollisionModeFilter") >= 1u) {
-        Object* mesh = read<Object*>(target, "Mesh");
-        auto* asset = array_object(target, "CollisionPhysicsAssets", read<int32_t>(target, "CurrentCollisionPhysicsAssetID", -1));
-        if (!asset) asset = world.get_object(mesh, "PhysicsAsset");
-        if (!asset) asset = world.get_object(world.get_object(mesh, "SkeletalMesh"), "PhysicsAsset");
-        if (asset && mesh) {
-            std::vector<MeleeBounds> bodies;
-            if (!weapon_melee_bounds(world, target, mesh, asset, bodies)) return false;
-            for (const auto& bounds : bodies)
-                if (npc_projectile_direct_overlap(last, current, bounds)) return true;
-            return false;
-        }
-    }
-    return shape.valid() && npc_projectile_direct_overlap(last, current,
-        {sub(shape.location, shape.half_extent), add(shape.location, shape.half_extent), true});
+void get_bottom_height(Vm& vm, Frame& frame, Object* pawn, uint8_t* result) {
+    vm.finish(frame);
+    auto& world = *vm.world;
+    auto* cylinder = read<Object*>(pawn,"CylinderComponent");
+    const auto world_z = cylinder ? std::optional<float>(collision_component_origin(world,pawn,cylinder).z) :
+                                    std::nullopt;
+    if (result) put_float(result,combat_bottom_height(world.get_vec(pawn,"Location").z,world_z,
+                                                    world.get_float(cylinder,"CollisionHeight")));
 }
 
-void check_pawns(World& world, Object* projectile, Object* shooter, Vec3 last, Vec3 current, float dt) {
-    const auto tracker = pawn_tracker(world, projectile);
-    if (!tracker.array || !shooter) return;
+void tick_tracker(const Tracker& tracker, float dt) {
+    if (!tracker.array) return;
     for (int32_t i = 0; i < tracker.array->num; ++i) {
         auto* item = tracker.item(i);
-        const float remaining = get<float>(tracker.type, item, "LeftRetriggerTime") - dt;
-        set(tracker.type, item, "LeftRetriggerTime", remaining < .0001f ? -1.f : remaining);
+        const float left = get<float>(tracker.type,item,"LeftRetriggerTime")-dt;
+        set(tracker.type,item,"LeftRetriggerTime",left < .0001f ? -1.f : left);
     }
+}
+
+uint8_t* tracked(const Tracker& tracker, Object* target) {
+    for (int32_t i = 0; tracker.array && i < tracker.array->num; ++i) {
+        auto* item = tracker.item(i);
+        if (get<Object*>(tracker.type,item,"AttackActor") == target) return item;
+    }
+    return nullptr;
+}
+
+void register_pawn_hit(World& world, Object* projectile, const Tracker& tracker, Object* target) {
+    if (!tracker.array) return;
+    auto* entry = tracked(tracker,target);
+    if (!entry) {
+        const auto i = tracker.array->num;
+        array_resize(*tracker.array,i+1,tracker.stride);
+        entry = tracker.item(i);
+        set(tracker.type,entry,"AttackActor",target);
+        set(tracker.type,entry,"LeftTriggerCount",read<int32_t>(projectile,"RadiusAttackMaxTriggerCount",1));
+    }
+    set(tracker.type,entry,"LeftTriggerCount",get<int32_t>(tracker.type,entry,"LeftTriggerCount")-1);
+    set(tracker.type,entry,"LeftRetriggerTime",world.get_float(projectile,"RadiusAttackRetrigerTime"));
+}
+
+void check_pawns(World& world, Object* projectile, Object* shooter, Vec3 last, Vec3 current, bool area) {
+    const auto tracker = pawn_tracker(world,projectile);
+    if (!tracker.array || !shooter) return;
+    const auto query = projectile_query_sphere(area,last,current, world.get_float(projectile,"CheckRadius"),
+                                                       world.get_float(projectile,"DamageRadius"));
     auto* npc_class = world.linker().find_class("AliceGame.AliceGameKynapsePawn");
-    auto* player_class = world.linker().find_class("Engine.PlayerController");
-    const auto candidates = world.actors();
+    auto* alice_class = world.linker().find_class("AliceGame.AlicePawn");
+    auto* clone_class = world.linker().find_class("AliceGame.AliceClonePawn");
+    std::vector<Object*> candidates;
+    for (auto* target : world.actors()) {
+        if (!world.is_live(target) || !target->is_a(world.pawn_class())) continue;
+        const auto shape = actor_shape(world,target);
+        const auto center = shape.valid() ? shape.location : world.get_vec(target,"Location");
+        if (combat_sphere_overlaps(query,{sub(center,shape.half_extent),add(center,shape.half_extent),true}))
+            candidates.push_back(target);
+    }
     for (auto* target : candidates) {
-        if (!world.is_live(target) || !target->is_a(world.pawn_class()) ||
-            !world.get_bool(target, "bCollideActors") || world.get_bool(target, "bHidden") ||
-            read<int32_t>(target, "Health") <= 0) continue;
+        if (!world.is_live(target)) continue;
+        const bool valid = world.get_bool(target,"bCollideActors") && !world.get_bool(target,"bHidden") &&
+                           read<int32_t>(target,"Health") > 0;
         const bool npc = target->is_a(npc_class);
-        const auto* receiver = world.get_object(target, "Controller");
-        if (!npc_projectile_class_admitted(target == shooter, read<int32_t>(projectile, "bNPCProjectileHitNPC") != 0,
-                                           npc, receiver && receiver->is_a(player_class))) continue;
-        uint8_t* entry = nullptr;
-        for (int32_t i = 0; i < tracker.array->num; ++i) {
-            auto* item = tracker.item(i);
-            if (get<Object*>(tracker.type, item, "AttackActor") == target) { entry = item; break; }
-        }
-        if (entry && (get<int32_t>(tracker.type, entry, "LeftTriggerCount") <= 0 ||
-                      get<float>(tracker.type, entry, "LeftRetriggerTime") >= .0001f)) continue;
-        const auto shape = actor_shape(world, target);
-        if (!body_overlap(world, target, shape, last, current)) continue;
-        if (world.get_bool(target, "bInShield") || npc_can_shield(world, target)) {
-            trace(world, "unresolved NPC projectile shield 0x82AE88F8 target=" + target->path());
+        const bool player = target->is_a(alice_class) || target->is_a(clone_class);
+        const auto* entry = tracked(tracker,target);
+        const auto remaining = entry ? std::optional<int32_t>(get<int32_t>(tracker.type,entry,"LeftTriggerCount")) :
+                                      std::nullopt;
+        if (!projectile_contact_admitted(valid,false,target == shooter,npc,player,
+                read<int32_t>(projectile,"bNPCProjectileHitNPC") != 0,
+                combat_tracker_admits(remaining,get<float>(tracker.type,entry,"LeftRetriggerTime")),true)) continue;
+        std::vector<MeleeBounds> bodies;
+        if (!combat_pawn_geometry(world,target,world.get_byte(target,"PawnDamageCollisionModeFilter"),bodies)) continue;
+        const auto overlap = [&](const MeleeBounds& bounds) {
+            return area ? combat_sphere_overlaps(query,bounds) : npc_projectile_direct_overlap(last,current,bounds);
+        };
+        if (std::none_of(bodies.begin(),bodies.end(),overlap)) continue;
+        if (world.get_bool(target,"bInShield") || npc_can_shield(world,target)) {
+            trace(world,std::string("unresolved NPC projectile shield ")+(area ? "0x82AE8A10" : "0x82AE88F8")+
+                        " target="+target->path());
             return;
         }
-        const Vec3 direction = normal(world.get_vec(projectile, "Velocity"));
-        const Vec3 hit_normal = scale(direction, -1.f);
-        world.set_bool(projectile, "bAITouch", true);
-        if (!world.event_parms(projectile, "Touch", [&](Function* fn, uint8_t* parms) {
-            set(fn, parms, "Other", target);
-            set(fn, parms, "OtherComp", shape.component);
-            set(fn, parms, "HitLocation", current);
-            set(fn, parms, "HitNormal", hit_normal);
-        })) return;
-        if (!entry) {
-            const int32_t index = tracker.array->num;
-            array_resize(*tracker.array, index+1, tracker.stride);
-            entry = tracker.item(index);
-            set(tracker.type, entry, "AttackActor", target);
-            set(tracker.type, entry, "LeftTriggerCount", read<int32_t>(projectile, "RadiusAttackMaxTriggerCount", 1));
+        const Vec3 momentum = combat_safe_normal(sub(current,world.get_vec(target,"Location")));
+        if (!area) {
+            const auto shape = actor_shape(world,target);
+            world.set_bool(projectile,"bAITouch",true);
+            if (!world.event_parms(projectile,"Touch",[&](Function* fn,uint8_t* parms) {
+                set(fn,parms,"Other",target);
+                set(fn,parms,"OtherComp",shape.component);
+                set(fn,parms,"HitLocation",current);
+                set(fn,parms,"HitNormal",momentum);
+            })) return;
+            if (world.get_object(projectile,"RigidBall")) {
+                trace(world,"unresolved NPC projectile RigidBall veto at 0x82AE686C");
+                return;
+            }
         }
-        set(tracker.type, entry, "LeftTriggerCount", get<int32_t>(tracker.type, entry, "LeftTriggerCount")-1);
-        set(tracker.type, entry, "LeftRetriggerTime", world.get_float(projectile, "RadiusAttackRetrigerTime"));
-        world.set_byte(target, "CurrentDmgStrength", world.get_byte(projectile, "DamageStrength"));
-        const int32_t damage = npc_projectile_direct_damage(world.get_float(projectile, "Damage"),
-            read<int32_t>(projectile, "DamageForNPCs", -1), npc);
-        auto* controller = world.get_object(shooter, "Controller");
-        auto* damage_type = read<Object*>(projectile, "MyDamageType");
-        const Vec3 momentum = scale(direction, world.get_float(projectile, "MomentumTransfer"));
-        world.event_parms(target, "TakeDamage", [&](Function* fn, uint8_t* parms) {
-            set(fn, parms, "Damage", damage);
-            set(fn, parms, "DamageAmount", damage);
-            set(fn, parms, "EventInstigator", controller);
-            set(fn, parms, "InstigatedBy", controller);
-            set(fn, parms, "HitLocation", current);
-            set(fn, parms, "Momentum", momentum);
-            set(fn, parms, "DamageType", damage_type);
-            set(fn, parms, "DamageCauser", projectile);
-        });
-        trace(world, "TakeDamage " + target->path() + " raw=" + std::to_string(damage));
-        if (!world.is_live(projectile) || world.get_bool(projectile, "bInExplodeDamage")) break;
+        // Touch can put the projectile into cooked shutdown before this point.
+        register_pawn_hit(world,projectile,pawn_tracker(world,projectile),target);
+        world.set_byte(target,"CurrentDmgStrength",world.get_byte(projectile,"DamageStrength"));
+        const int32_t damage = radius_damage_packet(world.get_float(projectile,area ? "RadiusDamageValue" : "Damage"),
+            read<int32_t>(projectile,"DamageForNPCs",-1),npc);
+        auto* controller = world.get_object(shooter,"Controller");
+        auto* damage_type = read<Object*>(projectile,"MyDamageType");
+        npc_projectile_prepare_knockback(world,projectile,target,current);
+        if (!world.event_parms(target,"TakeDamage",[&](Function* fn,uint8_t* parms) {
+            set(fn,parms,"Damage",damage);
+            set(fn,parms,"DamageAmount",damage);
+            set(fn,parms,"EventInstigator",controller);
+            set(fn,parms,"InstigatedBy",controller);
+            set(fn,parms,"HitLocation",current);
+            set(fn,parms,"Momentum",momentum);
+            set(fn,parms,"DamageType",damage_type);
+            set(fn,parms,"DamageCauser",projectile);
+        })) return;
+        trace(world,std::string(area ? "radius TakeDamage " : "TakeDamage ")+target->path()+
+                    " raw="+std::to_string(damage)+" type="+
+                    (damage_type ? names().str(damage_type->name) : std::string("None")));
+        if (!area || !world.is_live(projectile)) return;
     }
 }
 }  // namespace
@@ -259,21 +287,19 @@ bool npc_projectile_class_admitted(bool instigator, bool hit_npc, bool npc, bool
 }
 
 int32_t npc_projectile_direct_damage(float ordinary, int32_t npc_override, bool npc) {
-    return npc && npc_override >= 0 ? npc_override : int32_t(ordinary);
+    return radius_damage_packet(ordinary,npc_override,npc);
 }
 
 void register_npc_projectile_natives(Vm& vm) {
     vm.register_native("AliceGame.AliceGameWeapon.ResetProjectileInitPara", reset_projectile);
     vm.register_native("Engine.Actor.GetTargetLocation", get_target_location);
+    vm.register_native("AliceGame.AliceGamePawn.GetBottomHeight", get_bottom_height);
 }
 
 void tick_npc_projectile(World& world, Object* projectile, float dt) {
     constexpr uint8_t phys_projectile = 6;
-    if (world.get_bool(projectile, "bInExplodeDamage")) {
-        trace(world, "unresolved NPC projectile radius admission at TickSpecial 0x82AE54E0");
-        return;
-    }
-    if (dt > 0.f && world.get_byte(projectile, "Physics") == phys_projectile) {
+    const bool already_exploding = world.get_bool(projectile,"bInExplodeDamage");
+    if (!already_exploding && dt > 0.f && world.get_byte(projectile,"Physics") == phys_projectile) {
         auto velocity = world.get_vec(projectile, "Velocity");
         velocity = add(velocity, scale(world.get_vec(projectile, "Acceleration"), dt));
         const float limit = world.get_float(projectile, "MaxSpeed");
@@ -302,10 +328,26 @@ void tick_npc_projectile(World& world, Object* projectile, float dt) {
     if (!world.is_live(projectile)) return;
     if (auto* trace_config = world.get_object(projectile, "ProjTrace"); trace_config && !world.get_bool(trace_config, "bInRebounding"))
         world.set_float(trace_config, "FlightTime", npc_projectile_flight_time(world.get_float(trace_config, "FlightTime"), dt));
-    if (!world.get_bool(projectile, "bInExplodeDamage")) {
-        check_pawns(world, projectile, world.get_object(projectile, "Instigator"),
-                    world.get_vec(projectile, "LastLocation"), world.get_vec(projectile, "Location"), dt);
+    tick_tracker(pawn_tracker(world,projectile),dt);
+    auto* shooter = world.get_object(projectile,"Instigator");
+    const auto current = world.get_vec(projectile,"Location");
+    const bool exploding = world.get_bool(projectile,"bInExplodeDamage");
+    // A wall-triggered Explode arms the clock but does not execute the area
+    // consumer inside the same movement step.
+    if (already_exploding || !exploding) {
+        const float old_left = world.get_float(projectile,"RadiusDamageLeftTime");
+        const auto plan = projectile_radius_tick_plan(shooter != nullptr,exploding,
+            world.get_bool(projectile,"bNeedRangeAttackWhenExplode"),old_left,dt);
+        if (plan.pass != ProjectilePass::None) {
+            const bool area = plan.pass == ProjectilePass::Radius;
+            if (area && old_left == world.get_float(projectile,"RadiusDamageTime"))
+                trace(world,"radius begin "+projectile->path()+" value="+std::to_string(world.get_float(projectile,"RadiusDamageValue")));
+            check_pawns(world,projectile,shooter,world.get_vec(projectile,"LastLocation"),current,area);
+        }
+        if (plan.pass == ProjectilePass::RangeOnce)
+            world.set_bool(projectile,"bNeedRangeAttackWhenExplode",plan.continuation);
+        if (plan.left != old_left) world.set_float(projectile,"RadiusDamageLeftTime",plan.left);
     }
-    world.set_vec(projectile, "LastLocation", world.get_vec(projectile, "Location"));
+    world.set_vec(projectile,"LastLocation",current);
 }
 }  // namespace amr

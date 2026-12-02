@@ -1,6 +1,9 @@
 #include "core/game.h"
+#include "core/actor_collision.h"
 #include "core/kismet.h"
 #include "core/movement.h"
+#include "core/natives_engine.h"
+
 #include "core/scenario.h"
 #include "core/ue_math.h"
 
@@ -37,6 +40,43 @@ public:
     void error(const std::string& line) override { std::cerr << "f" << frame << " " << line << '\n'; }
 };
 
+// Keep authored traces, but supply a floor under the isolated combat
+// station after the authored approach witness. The streamed junk platform
+// does not support falling actors in this fixture once they leave its rim.
+struct CombatFloor final : CollisionWorld {
+    GeometryCollisionWorld floor;
+    CollisionWorld* original = nullptr;
+    void support(Vec3 center) {
+        if (collision_world() != this) {
+            original = collision_world();
+            set_collision_world(this);
+        }
+        floor.geometry.add_box({center.x,center.y,center.z-12.f},{650.f,650.f,12.f});
+        floor.geometry.finalize();
+    }
+    void restore() { if (collision_world() == this) set_collision_world(original); }
+    ~CombatFloor() override { restore(); }
+    bool sweep_cylinder(const Vec3& a, const Vec3& b, float r, float h,
+                        SweepHit* hit,const Vec3* delta,const LineTraceQuery* query) override {
+        SweepHit first, second;
+        const bool real = original && original->sweep_cylinder(a,b,r,h,&first,delta,query);
+        const bool stage = floor.sweep_cylinder(a,b,r,h,&second,delta,query);
+        if (hit && (real || stage)) *hit = real && (!stage || first.time <= second.time) ? first : second;
+        return real || stage;
+    }
+    bool line_trace(const Vec3& a,const Vec3& b,const Vec3& e,SweepHit* hit,
+                    const Object* only,float z,bool cull,SweepContact contact,const LineTraceQuery* query) override {
+        SweepHit first, second;
+        const bool real = original && original->line_trace(a,b,e,&first,only,z,cull,contact,query);
+        // Only movement/support can see the added floor. Surface and aim
+        // rays continue to consult the authored collision scene.
+        const bool box_move = e.x != 0.f || e.y != 0.f || e.z != 0.f;
+        const bool stage = box_move && !only && floor.line_trace(a,b,e,&second,nullptr,z,cull,contact,query);
+        if (hit && (real || stage)) *hit = real && (!stage || first.time <= second.time) ? first : second;
+        return real || stage;
+    }
+    const CollisionStats& stats() const override { return original ? original->stats() : floor.stats(); }
+};
 struct Encounter {
     std::string level;
     int entry;
@@ -62,7 +102,7 @@ bool start(const ScenarioFrame& frame, const std::string& level, int id, bool to
     return accepted;
 }
 
-bool grant_vorpal(const ScenarioFrame& frame) {
+bool grant_vorpal(const ScenarioFrame& frame, int32_t level = 1) {
     auto& world = *frame.world;
     Object* blade = frame.linker->find_class("AliceGame.VorpalBlade");
     if (!blade) return false;
@@ -71,7 +111,7 @@ bool grant_vorpal(const ScenarioFrame& frame) {
             for (const Property* p : fn->own_props) {
                 if (!(p->prop_flags & CPF_Parm) || (p->prop_flags & CPF_ReturnParm)) continue;
                 if (p->pk == PropKind::Class) put_object(parms + p->offset, blade);
-                if (p->pk == PropKind::Int) put_int(parms + p->offset, 1);
+                if (p->pk == PropKind::Int) put_int(parms + p->offset, level);
             }
         });
 }
@@ -129,6 +169,20 @@ void stage_blade_contact(const ScenarioFrame& frame, Object* target) {
     loc.z += (b.min.z + b.max.z - a.min.z - a.max.z) * .5f;
     world.set_vec(alice, "Location", loc);
     world.set_vec(alice, "Velocity", {});
+}
+
+bool pending_blade_contact(World& world, Object* alice) {
+    auto* weapon = world.get_object(alice,"Weapon");
+    const auto* prop = world.prop_of(weapon,"MeleeAttackMessageArray");
+    const auto* elem = prop_inner(prop);
+    const auto* type = prop_struct_type(elem);
+    const auto* kind = type ? type->find_prop(names().make("MeleeAttackMsg")) : nullptr;
+    if (!kind || !weapon->props) return false;
+    const auto& queue = *reinterpret_cast<const ScriptArray*>(weapon->props+prop->offset);
+    const size_t stride = prop_element_stride(elem);
+    for (int32_t i=0; queue.data && i<queue.num; ++i)
+        if (static_cast<const uint8_t*>(queue.data)[size_t(i)*stride+kind->offset] == 1) return true;
+    return false;
 }
 
 int32_t health(World& world, Object* pawn) {
@@ -280,7 +334,9 @@ int main(int argc, char** argv) {
     const bool madcap_intro = family == "madcap-intro";
     const bool madcap = family == "madcap" || madcap_intro;
     const bool eye_direct = family == "eyepot-direct";
-    if (!grub && !madcap && family != "eyepot" && !eye_direct) return 2;
+    const bool eye_area = family == "eyepot-area";
+    const bool eye_probe = eye_direct || eye_area;
+    if (!grub && !madcap && family != "eyepot" && !eye_probe) return 2;
     const Encounter encounter = grub ? Encounter{"Chapter1_W1_VoT_06", 4099, false, "AliceGameDoomGrubPawn", 5}
         : madcap ? Encounter{"Chapter1_W1_JUNK_01", madcap_intro ? 2719 : 2730, false, "AliceGameMadcapPawn", 30}
                  : Encounter{"Chapter1_W1_TMaker_01", 2913, false, "AliceGameEyePotPawn", 50};
@@ -296,7 +352,7 @@ int main(int argc, char** argv) {
     ScenarioOptions opt;
     opt.package_dir = packages;
     opt.coalesced = coalesced;
-    opt.ticks = grub ? 1700 : 580;
+    opt.ticks = grub ? 1700 : madcap ? 4700 : eye_probe ? 240 : 2000;
     if (madcap_intro) {
         std::string input_error;
         if (!parse_input_schedule("accept:181-181,accept:220-220,accept:260-260", &opt.inputs, &input_error))
@@ -318,11 +374,19 @@ int main(int argc, char** argv) {
     bool saw_grub_attack = false;
     bool saw_shield = false;
     bool complete = false;
+    bool second_wave_clear = false;
     int shield_contacts = 0;
     bool one_expected_shield_hit = false;
     int launches = 0;
     int first_launch = -1;
     int direct_hits = 0;
+    int area_windows = 0;
+    int area_hits = 0;
+    int surface_rays = 0;
+    int weapon_radius_hits = 0;
+    CombatFloor combat_floor;
+    std::unordered_set<Object*> supported;
+    bool shield_dead = false;
     bool staged_direct = false;
     bool clean = true;
     int deaths = 0;
@@ -346,27 +410,30 @@ int main(int argc, char** argv) {
             streaming_instance()->set_view_location({1.e8f, 1.e8f, 1.e8f});
         }
         if (frame.frame == 2) {
-            if (prefix_test && !grub && !madcap_intro && !eye_direct && !verify_health_program_vectors(frame, npc, madcap))
+            if (prefix_test && !grub && !madcap_intro && !eye_probe && !verify_health_program_vectors(frame, npc, madcap))
                 return input_ok = false;
             admitted = start(frame, npc, encounter.entry, encounter.touch);
-            if (!admitted || !grant_vorpal(frame)) return input_ok = false;
+            if (!admitted || !grant_vorpal(frame, grub || madcap || eye_probe ? 1 : 3)) return input_ok = false;
             // Later encounters assume the completed weapon tutorial.
             world.set_bool(frame.game->pawn, "bCanCombat", true);
         }
-        if (eye_direct && launches == 1 && !staged_direct) {
+        if (eye_probe && launches == 1 && !staged_direct) {
             for (auto* object : world.actors()) {
                 if (!world.is_live(object) || object->cls != frame.linker->find_class("AliceGame.EyepotProjectile")) continue;
-                const auto p = world.get_vec(object, "Location");
-                const auto v = world.get_vec(object, "Velocity");
-                const auto a = world.get_vec(object, "Acceleration");
-                // Put Alice along the next short sweep, not within the muzzle.
-                // The projectile and its tracker keep their authored state.
+                if (world.get_bool(object,"bInExplodeDamage") != eye_area) continue;
+                const auto p = world.get_vec(object,"Location");
+                const auto v = world.get_vec(object,"Velocity");
+                const auto a = world.get_vec(object,"Acceleration");
+                // Stage only Alice. Test the next swept contact, or enter
+                // the settled explosion sphere after a real wall impact.
                 constexpr float dt = 1.f / 30.f;
+                const Vec3 point = eye_area ? Vec3{p.x+90.f,p.y,p.z} :
+                    Vec3{p.x+(v.x+a.x*dt)*dt,p.y+(v.y+a.y*dt)*dt,p.z+(v.z+a.z*dt)*dt};
                 auto* alice = frame.game->pawn;
-                world.set_vec(alice, "Location", {p.x+(v.x+a.x*dt)*dt, p.y+(v.y+a.y*dt)*dt, p.z+(v.z+a.z*dt)*dt});
-                world.set_vec(alice, "Velocity", {});
+                world.set_vec(alice,"Location",point);
+                world.set_vec(alice,"Velocity",{});
                 staged_direct = true;
-                std::cout << "staged direct EyePot shot f" << frame.frame << '\n';
+                std::cout << "staged EyePot " << (eye_area ? "area" : "direct") << " shot f" << frame.frame << '\n';
                 break;
             }
         }
@@ -376,10 +443,31 @@ int main(int argc, char** argv) {
             stage_alice(frame, first_pawn, 285.f);
         if (grub && frame.frame == 250 && !start(frame, npc, 4114, true))
             return input_ok = false;
-        if (blade_target && world.is_live(blade_target) && health(world, blade_target) > 0 &&
-            frame.frame == last_swing + 5)
-            stage_blade_contact(frame, blade_target);
-        if (frame.frame >= (grub ? 170 : madcap ? 105 : 310) && frame.frame - last_swing >= 36) {
+        if (madcap && !madcap_intro && frame.frame >= 260) {
+            if (frame.frame == 260) {
+                // Keep the scripted Alice inputs available for the long
+                // secondary wave after witnessing the f255 damage packet.
+                world.set_float(frame.game->pawn,"ClothDefence_Percent",.90f);
+            }
+            for (auto* target : world.actors()) {
+                const auto found = previous.find(target);
+                if (found == previous.end() || found->second <= 0 || !world.is_live(target) ||
+                    !supported.insert(target).second) continue;
+                const auto body = actor_shape(world,target);
+                auto center = world.get_vec(target,"Location");
+                center.z -= body.half_extent.z + 24.f;
+                combat_floor.support(center);
+                std::cout << "staged fixture floor f" << frame.frame << " z=" << center.z
+                          << " target=" << target->path() << '\n';
+            }
+        }
+        if (blade_target && world.is_live(blade_target) && health(world, blade_target) > 0) {
+            const bool fixed_prefix = grub || (madcap && frame.frame < 260);
+            if (fixed_prefix ? frame.frame == last_swing + 5 : pending_blade_contact(world,frame.game->pawn))
+                stage_blade_contact(frame, blade_target);
+        }
+        if (!eye_probe && frame.frame >= (grub ? 170 : madcap ? 105 : 198) &&
+            frame.frame - last_swing >= (grub || madcap ? 36 : 24)) {
             blade_target = nullptr;
             for (auto* object : world.actors()) {
                 if (!previous.count(object) || !world.is_live(object) || health(world, object) <= 0 ||
@@ -396,8 +484,13 @@ int main(int argc, char** argv) {
             if (blade_target) {
                 swing_distance = 98.f + 32.f * float(swings % 3);
                 swing_yaw = (swings % 4) * 16384;
+                if (!grub && !madcap && !npc_is_shield_active(world,blade_target,1))
+                    swing_yaw = (swings % 2) * 16384;
                 ++swings;
                 stage_alice(frame, blade_target, swing_distance, swing_yaw);
+                if (!grub && frame.frame > (madcap ? 260 : 197) &&
+                    place_pawn_on_floor(world,frame.game->pawn))
+                    actor_set_physics(world,frame.game->pawn,PHYS_Walking);
                 last_swing = frame.frame;
                 const bool sent = world.event(frame.game->player_controller, "VorpalBladeFirePress");
                 auto* weapon = world.get_object(frame.game->pawn, "Weapon");
@@ -427,6 +520,7 @@ int main(int argc, char** argv) {
             if (it != previous.end() && it->second > 0 && hp <= 0 &&
                 object->cls == frame.linker->find_class(std::string("AliceGame.") + encounter.pawn_class)) {
                 ++deaths;
+                if (madcap && object->archetype->export_index == 461) shield_dead = true;
                 last_death = frame.frame;
             }
             previous[object] = hp;
@@ -461,8 +555,13 @@ int main(int argc, char** argv) {
                     if (launches++ == 0) first_launch = world.frame();
                 }
                 if (line.find(" NPC projectile TakeDamage ") != std::string::npos) ++direct_hits;
+                if (line.find(" NPC projectile radius TakeDamage ") != std::string::npos) ++area_hits;
+                if (line.find(" NPC projectile radius begin ") != std::string::npos) ++area_windows;
+                if (line.find("NPC weapon initial radius ray") != std::string::npos) ++surface_rays;
+                if (line.find("NPC weapon radius TakeDamage") != std::string::npos) ++weapon_radius_hits;
                 if (line.find("unresolved NPC initial radius query") != std::string::npos ||
                     line.find("unresolved NPC projectile") != std::string::npos ||
+                    line.find("unresolved NPC weapon-radius shield") != std::string::npos ||
                     line.find("unresolved other-weapon shield contact") != std::string::npos) {
                     boundary = line;
                     std::cout << "fixture boundary f" << frame.frame << ' ' << line << '\n';
@@ -470,27 +569,46 @@ int main(int argc, char** argv) {
                 }
             }
         }
+        if (madcap && complete && !second_wave_clear) {
+            auto* receiver = resolve(frame, "Chapter1_W1_JUNK_01_S", 956);
+            if (receiver && names().str(world.get_name(receiver, "EventName")) == "Second wave Madcap clear") {
+                int32_t triggers{};
+                const auto* count = world.prop_of(receiver, "TriggerCount");
+                if (count && count->pk == PropKind::Int && receiver->props)
+                    std::memcpy(&triggers, receiver->props + count->offset, sizeof triggers);
+                if (triggers > 0) {
+                    second_wave_clear = true;
+                    std::cout << "Madcap second wave clear f" << world.frame() << '\n';
+                }
+            }
+        }
         // Stop on the first unsupported combat operation rather than
         // continuing after a dropped hit or notify.
         const bool grub_settled = grub && complete && deaths == 4 && grub_death_outputs == 4 &&
                                   frame.frame >= last_death + 100;
-        return clean && boundary.empty() && !grub_settled;
+        const bool family_settled = !grub && complete && deaths > 0 &&
+            frame.frame >= last_death + (madcap ? 180 : 240);
+        return clean && boundary.empty() && !grub_settled && !family_settled &&
+               !(eye_direct && direct_hits && area_windows && frame.frame >= 174) &&
+               !(eye_area && area_hits && frame.frame >= 191);
     };
     ScenarioStats stats;
     const int result = run_scenario(host, opt, &stats);
     std::cout << "fixture receipt ticks=" << stats.ticks_done << " family_deaths=" << deaths
               << " grub_death_outputs=" << grub_death_outputs << " attack_override=" << saw_grub_attack
               << " shields_active=" << saw_shield << " shield_contacts=" << shield_contacts
-              << " launches=" << launches << " first_launch=" << first_launch << " direct_hits=" << direct_hits << " completion=" << complete << '\n';
+              << " launches=" << launches << " first_launch=" << first_launch << " direct_hits=" << direct_hits << " area_hits=" << area_hits << " area_windows=" << area_windows << " surface_rays=" << surface_rays
+              << " weapon_radius_hits=" << weapon_radius_hits << " completion=" << complete
+              << " second_wave_clear=" << second_wave_clear << '\n';
     if (result || !admitted || !spawned || !input_ok || !clean) return 1;
     if (!prefix_test) return !(deaths > 0 && complete && boundary.empty());
     // Prefix regressions assert positive witnesses. A missing actor, a lost
     // output or a different boundary must not pass as a completed encounter.
     if (grub) return !(deaths == 4 && grub_death_outputs == 4 && saw_grub_attack && complete);
     if (madcap_intro) return 0;
-    if (madcap) return !(saw_shield && one_expected_shield_hit && ((deaths > 0 && complete) ||
-        boundary.find("AliceAnimNotify_TriggerRadiusDamage.Notify") != std::string::npos));
-    if (eye_direct) return !(launches > 0 && direct_hits > 0);
-    return !(saw_shield && launches == 1 && first_launch == 166 && ((deaths > 0 && complete) ||
-        boundary.find("unresolved NPC projectile") != std::string::npos));
+    if (madcap) return !(saw_shield && one_expected_shield_hit && shield_dead && surface_rays > 0 &&
+                        weapon_radius_hits > 0 && deaths == 5 && complete && second_wave_clear);
+    if (eye_direct) return !(launches == 1 && direct_hits == 1 && area_windows == 1 && area_hits == 0);
+    if (eye_area) return !(launches == 1 && direct_hits == 0 && area_windows == 1 && area_hits == 1);
+    return !(saw_shield && launches > 0 && first_launch == 166 && area_windows > 0 && deaths == 1 && complete);
 }

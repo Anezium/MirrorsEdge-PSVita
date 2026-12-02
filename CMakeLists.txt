@@ -37,6 +37,8 @@ set(AMR_CORE_SOURCES
   src/core/natives_core.cpp
   src/core/natives_engine.cpp
   src/core/natives_kynapse.cpp
+  src/core/combat_radius.cpp
+
   src/core/npc_projectile.cpp
   src/core/npc_notifies.cpp
   src/core/player.cpp

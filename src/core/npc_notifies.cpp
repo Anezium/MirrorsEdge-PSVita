@@ -14,6 +14,7 @@
 #include "vm.h"
 #include "props.h"
 #include "world.h"
+#include "weapon_contact.h"
 
 namespace amr {
 namespace {
@@ -151,15 +152,6 @@ bool prepare_weapon(World& world, Object* pawn, Object* weapon) {
     });
 }
 
-void radius_notify_boundary(World& world, Object* owner, Object* notify) {
-    const std::string where = "unresolved NPC initial radius query 0x82AFABE0 in " +
-        notify->cls->path() + ".Notify at " +
-        (notify->package ? notify->package->name() : std::string("<instance>")) + ":" +
-        std::to_string(notify->export_index + 1);
-    world.note_once(where);
-    if (auto* kismet = world.kismet(); kismet && kismet->trace_enabled())
-        kismet->trace_line(where + " owner=" + owner->path());
-}
 
 }  // namespace
 
@@ -452,25 +444,65 @@ void npc_destroy_attachment_component(World& world, Object* pawn, int32_t index)
 
 bool npc_change_health_material(World& world, Object* pawn, Object* action) {
     if (!action) return false;
-    const auto* slots = array_of(world, action, "MatID");
-    const auto* materials = array_of(world, action, "ChangeMaterial");
-    const auto* variants = array_of(world, action, "ChangeLockOnHighlightMaterial");
-    const auto* death = array_of(world, action, "ChangeDeathMaterial");
-    const auto* params = array_of(world, action, "TimeVaryParamName");
-    // The health lane has an ordinary material swap. Variant, time-varying
-    // and duplicated material lanes have separate handling.
-    if (world.get_bool(action, "UseDuplicate") || (variants && variants->num) ||
-        (death && death->num) || (params && params->num)) return false;
-    const auto attachment = row(world, pawn, "NPCAttachmentComponentsArray", int_field(world, action, "ComponentID", 0));
+    const auto* slots = array_of(world,action,"MatID");
+    const auto* regular = array_of(world,action,"ChangeMaterial");
+    const auto* highlights = array_of(world,action,"ChangeLockOnHighlightMaterial");
+    const auto* death = array_of(world,action,"ChangeDeathMaterial");
+    const auto* params = array_of(world,action,"TimeVaryParamName");
+    if (world.get_bool(action,"UseDuplicate") || (params && params->num)) return false;
+    const auto* attachments = array_of(world,pawn,"NPCAttachmentComponentsArray");
+    if (!attachments || attachments->num == 0) return true;
+    const int32_t index = int_field(world,action,"ComponentID",0);
+    const auto attachment = row(world,pawn,"NPCAttachmentComponentsArray",index < attachments->num ? index : 0);
     Object* mesh = attachment.object("CurrentAttachmentMeshComponent");
-    if (!mesh || !slots || !materials) return true;
-    for (int32_t i = 0; i < slots->num && i < materials->num; ++i) {
+    if (auto* drop = attachment.object("CurrentDropActor")) {
+        world.set_float(drop,"DrawScale",world.get_float(pawn,"DrawScale"));
+        mesh = get_component(world,drop,"SkelComp");
+    }
+    if (!mesh || !slots || !regular || regular->num < slots->num) return true;
+    auto* snapshot = array_of(world,mesh,"OriginalMaterials");
+    const auto entry = [](const ScriptArray* a,int32_t i) -> Object* {
+        return a && a->data && i >= 0 && i < a->num ? static_cast<Object* const*>(a->data)[i] : nullptr;
+    };
+    if (snapshot && !snapshot->num) {
+        const auto* overrides = array_of(world,mesh,"Materials");
+        const auto* defaults = array_of(world,world.get_object(mesh,"SkeletalMesh"),"Materials");
+        const int32_t count = std::max(overrides ? overrides->num : 0, defaults ? defaults->num : 0);
+        array_resize(*snapshot,count,sizeof(Object*));
+        for (int32_t i=0; i<count; ++i) {
+            auto* previous = entry(overrides,i);
+            static_cast<Object**>(snapshot->data)[i] = previous ? previous : entry(defaults,i);
+        }
+    }
+    const auto selected_mesh = attachment.element("ComponentSkeletalMeshArray",
+                                                   attachment.integer("CurrentAttachmentMeshComponentIndex",-1));
+    const auto variant = attachment.integer("CurrentAttachmentMeshMaterialIndex",-1);
+    const auto write_table = [&](const char* table,int32_t slot,Object* material) {
+        const auto row = selected_mesh.element(table,variant);
+        const auto* prop = row.field("Materails"); // cooked spelling
+        if (!prop || prop->pk != PropKind::Array) return;
+        auto& list = *reinterpret_cast<ScriptArray*>(row.data+prop->offset);
+        if (list.data && slot < list.num) static_cast<Object**>(list.data)[slot] = material;
+    };
+    const bool locked = world.get_bool(pawn,"bLockedOn");
+    for (int32_t i=0; i<slots->num; ++i) {
         const int32_t slot = static_cast<const int32_t*>(slots->data)[i];
-        Object* material = static_cast<Object* const*>(materials->data)[i];
-        world.event_parms(mesh, "SetMaterial", [&](Function* fn, uint8_t* parms) {
-            if (const auto* p = fn->find_prop(names().make("ElementIndex"))) put_int(parms + p->offset, slot);
-            if (const auto* p = fn->find_prop(names().make("Material"))) put_object(parms + p->offset, material);
-        }, {}, true);
+        if (slot < 0) continue;
+        if (auto* material = entry(death,i)) write_table("DeathMaterialArray",slot,material);
+        const auto display = [&](Object* material) {
+            world.event_parms(mesh,"SetMaterial",[&](Function* fn,uint8_t* parms) {
+                if (const auto* p=fn->find_prop(names().make("ElementIndex"))) put_int(parms+p->offset,slot);
+                if (const auto* p=fn->find_prop(names().make("Material"))) put_object(parms+p->offset,material);
+            },{},true);
+        };
+        auto* standard = entry(regular,i);
+        const bool has_highlight = highlights && i < highlights->num;
+        if (!locked || !has_highlight) display(standard);
+        else if (snapshot && slot < snapshot->num) static_cast<Object**>(snapshot->data)[slot]=standard;
+        if (auto* material = entry(highlights,i)) {
+            write_table("LockOnHighlightMaterialArray",slot,material);
+            if (locked) display(material);
+        }
     }
     return true;
 }
@@ -549,6 +581,7 @@ bool npc_native_notify(World& world, Object* owner, Object* notify) {
         const bool activate = world.get_bool(notify, "ActivateOnWeaponHit");
         const float damage = world.get_float(notify, "RadiusDamageValue");
         world.set_bool(owner, "ActivateRumbleOnWeaponHit", activate);
+        if (activate) world.set_weapon_hit_rumble_damage(owner, damage);
         world.set_bool(weapon, "bRadiusAttackCollisionTestActive", true);
         world.set_name(weapon, "RadiusAttackSocket", world.get_name(notify, "SocketName"));
         world.set_float(weapon, "RadiusDamageLength", world.get_float(notify, "RadiusDamageLength"));
@@ -571,8 +604,7 @@ bool npc_native_notify(World& world, Object* owner, Object* notify) {
                 static_cast<float*>(modes->data)[1] = damage;
             world.set_bool(weapon, "CanRadiusHitOtherNPC", world.get_bool(notify, "bNPCWeaponCanAttackOtherNPC"));
             set_int("RadiusDamageForNPCs", int_field(world, notify, "RadiusDamageForNPCs", -1));
-            world.event_parms(world.get_object(weapon, "RadiusAttackActorList"), "Reset", {}, {}, true);
-            radius_notify_boundary(world, owner, notify);
+            npc_weapon_begin_radius(world, weapon);
         }
         return true;
     }

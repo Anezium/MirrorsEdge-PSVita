@@ -62,6 +62,8 @@ bool alice_melee_prediction_notify(World& world, Object* owner, Object* notify);
 // AliceAnimNotify_AllowFacingTarget: copies the notify's flag to the Alice
 // pawn's bAllowFacingTargetInSpeicalMove; no rotation happens here.
 bool alice_allow_facing_notify(World& world, Object* owner, Object* notify);
+void npc_projectile_prepare_knockback(World& world, Object* projectile, Object* target, Vec3 position);
+void npc_weapon_begin_radius(World& world, Object* weapon);
 void weapon_melee_tick(World& world, Object* weapon, float dt = 0.f);
 void register_weapon_melee_natives(Vm& vm);
 bool weapon_melee_damage(World& world, Object* weapon, Object* owner, Object* target,

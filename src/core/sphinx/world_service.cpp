@@ -912,6 +912,19 @@ struct WorldService::Impl {
                     view(pawn, &world()).set("SphinxEventAnimTreeBranchIndex", PropKind::Int,
                                              fields.integer("BranchIndex"));
                     return true;
+                case 18: {
+                    // Authored positive SetHealth lane, e.g. EyePot PowerUp.
+                    // Lethal sets and signed helper paths have separate receivers.
+                    const float value = fields.real("absolute_HealthSetValue");
+                    if (!fields.integer("bSetHealthValue") || !(value >= 1.f && value < 2147483648.f))
+                        return false;
+                    auto receiver = view(pawn,&world());
+                    const auto hp = std::min(int32_t(value),receiver.get<int32_t>("HealthMax",PropKind::Int));
+                    if (hp <= 0) return false;
+                    receiver.set("Health",PropKind::Int,hp);
+                    SPHINX_TRACE(*this,"modify pawn health set=%d",hp);
+                    return true;
+                }
                 case 19:
                     npc_set_no_damage_effect(world(), pawn, fields.integer("NoDamageEffect"),
                                              fields.integer("BlockVorpalBlade"), fields.integer("BlockHobbyHorse"),
@@ -1033,6 +1046,9 @@ struct WorldService::Impl {
                     }
                     return true;
                 }
+                case 50:
+                    world().set_bool(world().get_object(pawn,"Controller"),"bGodMode",fields.integer("Actived") != 0);
+                    return true;
                 case 54: {
                     const int32_t index = fields.integer("Index");
                     if (index >= 0 && index < 16) globe[index] = fields.integer("Value");
@@ -1456,6 +1472,13 @@ void WorldService::queue_subcondition(Object* pawn, SubconditionEvent event) {
         SPHINX_TRACE(*entity, "event enqueue type=%u info=%d,%d accepted=%d", unsigned(event.type),
                       event.lower_squared, event.upper_squared, accepted);
     }
+}
+
+bool WorldService::notify_player_hit(Object* attacker) {
+    auto* entity = impl_->entity_for(attacker);
+    const auto* bridge = entity ? kynapse_controller_brain(impl_->world, entity->controller) : nullptr;
+    return bridge && entity->brain && entity->brain->deliver_player_hit(
+        {entity->handle,true,entity->controller != nullptr,true});
 }
 
 bool WorldService::queue_damage(Object* pawn, int32_t amount, Object* damage_class, uint8_t strength) {
