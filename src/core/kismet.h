@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "vm.h"
+#include "checkpoint_reflection.h"
 
 namespace amr {
 
@@ -48,6 +49,11 @@ public:
     // Returns the number of sequences added. A no-op before Initialize: its
     // package scan will find them.
     size_t add_level_package(const std::string& package, const std::vector<Object*>& objects);
+
+    CheckpointBytes checkpoint_capture() const;
+    void checkpoint_restore(const CheckpointBytes& data, const CheckpointResolve& resolve);
+    void checkpoint_post_load();
+    void set_checkpoint_boot(bool on) { checkpoint_boot_ = on; }
 
     void set_trace(bool on) { trace_on_ = on; }
     bool trace_enabled() const { return trace_on_; }
@@ -280,6 +286,7 @@ private:
     std::map<std::string, int> log_once_;
     std::map<std::string, std::map<std::string, int>> stops_;
 
+    bool checkpoint_boot_ = false;
     bool initialized_ = false;
     bool trace_on_ = false;
     bool level_started_ = false;

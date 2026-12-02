@@ -1,0 +1,87 @@
+"""Save naturally at W1 checkpoint export 484, then load in a fresh process."""
+import os
+from pathlib import Path
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+
+from test_w1_package_release import compare_rows, pawn_bits
+
+
+def run(binary, args):
+    p = subprocess.run([binary, *map(str, args)], text=True, errors="replace",
+                       env=dict(os.environ, AMR_BITDUMP="1"), capture_output=True)
+    if p.returncode:
+        sys.exit(f"checkpoint replay exited {p.returncode}\n{p.stderr}\n{p.stdout[-5000:]}")
+    return p.stdout.splitlines()
+
+
+def require(trace, substring):
+    for line in trace:
+        if substring in line:
+            return line
+    sys.exit(f"checkpoint replay missing {substring!r}")
+
+
+def main(binary):
+    packages = os.environ.get("AMR_W1_FIGHT_PACKAGES")
+    coalesced = os.environ.get("AMR_W1_COALESCED")
+    collision = os.environ.get("AMR_W1_COOKED_COLLISION_CACHE")
+    if not all((packages, coalesced, collision)):
+        print("W1 fight packages, coalesced file and cooked collision cache are required")
+        return 77
+    tape = Path(__file__).resolve().parents[1] / "replays" / "w1-shell-wave2-natural.input"
+    counter = "f3840 compare int Engine.SeqCond_Increment SeqCond_Increment_2 [Prefabs] A=2 B=2"
+    args = [packages, "--coalesced", coalesced, "--level-collision-cache", collision,
+            "--level-collision", "2", "--collision-source", "cooked_flags", "--ticks",
+            "3841", "--kismet-trace", "--input", tape.read_text(encoding="utf-8").strip()]
+    with tempfile.TemporaryDirectory(prefix="amr-checkpoint-") as directory:
+        for mode in ([], ["--release-packages"]):
+            uninterrupted = run(binary, [*args, *mode, "--save-dir", directory,
+                                        "--level", "Chapter1_W1_P", "--start", "w1_blade_approach"])
+            require(uninterrupted, counter)
+            require(uninterrupted, 'SeqEvent_Touch_2 [Checkpoints] [0] "Touched" -> '
+                                   'AliceGame.SeqAct_Checkpoint SeqAct_Checkpoint_3')
+            require(uninterrupted, 'SeqAct_Checkpoint_3 [Checkpoints] [1] "Finished"')
+            capture = require(uninterrupted, "checkpoint capture f")
+            resume_at = int(re.search(r"checkpoint capture f(\d+)", capture)[1])
+            assert resume_at == 1931, capture
+            print(capture)
+            print(require(uninterrupted, "checkpoint write OK "))
+            save = Path(directory) / "Alice2Checkpoint.sav"
+            archive = save.read_bytes()
+            # TV-0029: the Save input snapshots the pawn's current location
+            # before that tick's movement. It does not use PathNode_13.
+            at = 0x19000 + 8
+            (name_length,) = struct.unpack_from("<I", archive, at)
+            location = at + 4 + name_length + 1 + 16
+            xyz = struct.unpack_from("<3I", archive, location)
+            pawn_pre_save = pawn_bits(uninterrupted)[resume_at - 2].split()[3:6]
+            assert xyz == tuple(int(bits, 16) for bits in pawn_pre_save), xyz
+            loaded = run(binary, [*args, *mode, "--save-dir", directory,
+                                  "--resume-checkpoint-tape"])
+            print(require(loaded, "checkpoint restored Chapter1_W1_P"))
+            require(loaded, counter)
+            compare_rows(pawn_bits(uninterrupted)[resume_at:], pawn_bits(loaded),
+                         f"fresh process resume {mode or 'retained'}")
+            print(f"W1 checkpoint pawn bits match all frames {resume_at + 1}–3841")
+
+        title = [packages, "--coalesced", coalesced, "--level", "AliceEntry", "--start",
+                 "playerstart", "--ticks", "54", "--input", "ui_accept:40-41",
+                 "--save-dir", directory, "--release-packages"]
+        continued = run(binary, title)
+        require(continued, "Title Continue: restoring Chapter1_W1_P")
+        require(continued, "checkpoint restored Chapter1_W1_P")
+        broken = bytearray(save.read_bytes())
+        broken[-1] ^= 1
+        save.write_bytes(broken)
+        invalid = run(binary, title)
+        assert not any("Title Continue: restoring" in line for line in invalid)
+        print("Title Continue loads a valid save and rejects a corrupt checksum")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1]))

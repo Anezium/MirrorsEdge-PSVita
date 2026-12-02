@@ -338,6 +338,15 @@ bool StreamingState::release_request(const std::string& name) {
     return true;
 }
 
+void StreamingState::checkpoint_request(const CheckpointLevelState& row) {
+    auto it = by_name_.find(row.name);
+    if (it == by_name_.end()) return;
+    auto& l = levels_[it->second];
+    l.kismet_load = row.load;
+    l.kismet_visible = row.visible;
+    l.volume_load = l.volume_visible = false;
+}
+
 void StreamingState::clear_volume_requests() {
     for (Level& l : levels_) {
         l.volume_load = false;
@@ -986,6 +995,33 @@ std::vector<Streaming::Coverage> Streaming::coverage_at(const Vec3& point) const
     return out;
 }
 
+void Streaming::begin_checkpoint_restore(const std::vector<CheckpointLevelState>& rows,
+                                          const Vec3& location,
+                                          const std::vector<std::string>& loaded_order) {
+    checkpoint_boot_ = true;
+    checkpoint_loaded_order_ = loaded_order;
+    set_start_view({location.x, location.y, location.z + 54.f});
+    for (const auto& row : rows) state_.checkpoint_request(row);
+}
+
+void Streaming::end_checkpoint_restore(const std::vector<CheckpointLevelState>& requests) {
+    // The logical level table got the packages into place. For subsequent
+    // ticks, retain the original sources of requests so volume-owned levels
+    // are not pinned indefinitely by the checkpoint loader.
+    for (const auto& row : requests) state_.checkpoint_request(row);
+    checkpoint_boot_ = false;
+    checkpoint_loaded_order_.clear();
+}
+
+void Streaming::flush_checkpoint() {
+    // Finish pending adoptions without spending simulated frames to drain
+    // them. New requests are applied in the normal streaming tick.
+    while (queue_.busy()) {
+        const auto done = queue_.tick();
+        if (done != StreamingQueue::kNone) finish_load(done);
+    }
+}
+
 void Streaming::level_start() {
     if (level_started_) return;
     level_started_ = true;
@@ -1033,6 +1069,14 @@ std::vector<std::string> Streaming::loaded_levels() const {
         if (l.loaded && std::find(out.begin(), out.end(), l.package) == out.end())
             out.push_back(l.package);
     }
+    if (checkpoint_boot_) {
+        auto rank = [&](const std::string& name) {
+            if (name == startup_levels_.front()) return std::ptrdiff_t(-1);
+            return std::find(checkpoint_loaded_order_.begin(), checkpoint_loaded_order_.end(), name) -
+                   checkpoint_loaded_order_.begin();
+        };
+        std::stable_sort(out.begin(), out.end(), [&](const auto& a, const auto& b) { return rank(a) < rank(b); });
+    }
     // Deferred mode: the collision build runs before the scheduled adoption.
     for (const auto& kv : preloaded_) {
         if (std::find(out.begin(), out.end(), kv.first) == out.end()) out.push_back(kv.first);
@@ -1059,8 +1103,17 @@ void Streaming::tick(int frame) {
     for (auto& pending : assets) pending.second(load_asset_package(pending.first));
     const auto activation_begin = std::chrono::steady_clock::now();
     const auto work_begin = activation_work_;
-    apply_volume_coverage();
-    const std::vector<StreamingState::Action> actions = state_.update();
+    if (!checkpoint_boot_) apply_volume_coverage();
+    auto actions = state_.update();
+    if (checkpoint_boot_) {
+        auto rank = [&](const StreamingState::Action& a) {
+            const auto& name = state_.levels()[a.index].package;
+            return std::find(checkpoint_loaded_order_.begin(), checkpoint_loaded_order_.end(), name);
+        };
+        std::stable_sort(actions.begin(), actions.end(), [&](const auto& a, const auto& b) {
+            return rank(a) < rank(b);
+        });
+    }
     for (const StreamingState::Action& a : actions) {
         if (a.kind == StreamingState::ActionKind::kLoad) {
             if (!deferred_) {

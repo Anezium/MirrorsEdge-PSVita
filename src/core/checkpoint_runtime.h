@@ -1,0 +1,39 @@
+#pragma once
+
+#include <memory>
+
+#include "checkpoint_store.h"
+
+namespace amr {
+class Streaming;
+class World;
+struct GameStartup;
+
+// One local-profile checkpoint lane. All UObjects stay on the world owner.
+// The worker receives only immutable snapshot values.
+class CheckpointRuntime {
+public:
+    CheckpointRuntime(std::string dir, Streaming* stream, CheckpointStore::Log log);
+    bool request(World& world, Object* controller);
+    void end_tick(World& world);
+    void drain();
+
+private:
+    CheckpointStore store_;
+    Streaming* stream_;
+    CheckpointStore::Log log_;
+    uint8_t pending_ = 0;
+    Vec3 location_{};
+};
+
+struct CheckpointBootOrder {
+    std::vector<std::string> startup, loaded;
+};
+CheckpointBootOrder checkpoint_boot_order(const CheckpointSnapshot& record);
+
+void checkpoint_apply_game(World& world, Object* game, const CheckpointSnapshot& record);
+// Returns the last completed world frame, used by a tape to resume its input schedule.
+int checkpoint_apply(World& world, Streaming* streaming, const GameStartup& game,
+                     const CheckpointSnapshot& record, const CheckpointStore::Log& log);
+
+} // namespace amr

@@ -957,6 +957,12 @@ void World::set_world_time(float dt) {
     set_float(world_info_, "DeltaSeconds", dt);
 }
 
+void World::restore_checkpoint_clock(int frame, double seconds) {
+    frame_ = frame;
+    time_ = seconds;
+    set_world_time(0.f);
+}
+
 bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
     perf::TickProbeScope tick_probe;
     perf::TickAllocScope tick_allocations;

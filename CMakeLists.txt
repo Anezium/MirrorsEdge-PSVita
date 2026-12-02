@@ -54,6 +54,9 @@ set(AMR_CORE_SOURCES
   src/core/streaming.cpp
   src/core/scenario.cpp
   src/core/checkpoint.cpp
+  src/core/checkpoint_store.cpp
+  src/core/checkpoint_reflection.cpp
+  src/core/checkpoint_runtime.cpp
   src/core/alice_outfit.cpp
   src/core/texture.cpp
   src/core/gxm_swizzle.cpp
@@ -313,6 +316,7 @@ else()
     tests/unit/test_props.cpp tests/unit/test_vm.cpp tests/unit/test_natives_core.cpp
     tests/unit/test_world_data.cpp tests/unit/test_config.cpp tests/unit/test_game.cpp
     tests/unit/test_player.cpp tests/unit/test_kismet.cpp tests/unit/test_scenario.cpp
+    tests/unit/test_checkpoint.cpp
     tests/unit/test_detmath.cpp
     tests/unit/test_streaming.cpp tests/unit/test_navigation.cpp
     tests/unit/test_w1_streaming_policy.cpp
@@ -401,6 +405,9 @@ else()
       add_test(NAME w1_tv0028_gfx COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/test_tv0028.py" $<TARGET_FILE:amr_world>)
       set_tests_properties(w1_tv0028_gfx PROPERTIES LABELS "private-data")
+      add_test(NAME w1_checkpoint_replay COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/test_w1_checkpoint_replay.py" $<TARGET_FILE:amr_world>)
+      set_tests_properties(w1_checkpoint_replay PROPERTIES LABELS "private-data" SKIP_RETURN_CODE 77)
       add_test(NAME w1_fight_package_release COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/test_w1_package_release.py" $<TARGET_FILE:amr_world>)
       set_tests_properties(w1_fight_package_release PROPERTIES LABELS "private-data" SKIP_RETURN_CODE 77)

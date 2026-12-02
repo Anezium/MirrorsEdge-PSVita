@@ -19,6 +19,8 @@
 namespace amr {
 
 class Kismet;
+class CheckpointRuntime;
+struct CheckpointSnapshot;
 class LocalPlayer;
 class ParticleLife;
 struct ParticleLifeConfig;
@@ -154,6 +156,10 @@ public:
     uint32_t add_unload_listener(Vm::UnloadListener listener) {
         return vm_.add_unload_listener(std::move(listener));
     }
+    CheckpointRuntime* checkpoint_runtime = nullptr; // owned by the scenario
+    const CheckpointSnapshot* checkpoint_boot = nullptr; // startup only
+    bool checkpoint_available = false;
+    void restore_checkpoint_clock(int frame, double seconds);
     double time() const { return time_; }
     int frame() const { return frame_; }
     const StateFrame* script_state(const Object* o) const { return vm_.current_state_frame(o); }

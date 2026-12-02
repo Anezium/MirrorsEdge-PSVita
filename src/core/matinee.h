@@ -14,6 +14,8 @@
 namespace amr {
 
 class Kismet;
+struct CheckpointWriter;
+struct CheckpointReader;
 class World;
 
 class Matinee {
@@ -37,6 +39,8 @@ public:
     void remove_level(const std::unordered_set<Object*>& removed);
 
     // Engine.SeqAct_Interp natives.
+    void checkpoint_capture(Object* op, CheckpointWriter& w) const;
+    void checkpoint_restore(Object* op, CheckpointReader& r);
     void set_position(Object* op, float position, bool jump);
     void stop_input(Object* op);
     void add_player_to_director_tracks(Object* op, Object* pc);

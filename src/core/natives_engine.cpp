@@ -1,3 +1,4 @@
+#include "checkpoint_runtime.h"
 // Engine natives of the first level: actor transforms, collision flags,
 // ownership, bases, the actor iterators and the small WorldInfo/component
 // queries the level packages call.
@@ -559,6 +560,16 @@ void n_SetBlockRigidBody(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (self && self->props) set_bool_on(self, "BlockRigidBody", block);
     log_once(vm, "Engine.PrimitiveComponent.SetBlockRigidBody",
              "physics bodies are not simulated; BlockRigidBody is written");
+}
+
+void n_ComponentSetActorCollision(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const bool collide = vm.get_bool(f);
+    const bool block = vm.get_bool(f);
+    const bool always = vm.get_bool(f);
+    vm.finish(f);
+    set_bool_on(self, "CollideActors", collide);
+    set_bool_on(self, "BlockActors", block);
+    set_bool_on(self, "bAlwaysCheckCollision", always);
 }
 
 // UMeshComponent::GetNumElements (SUB_823FCEC8): the number of mesh elements
@@ -2778,21 +2789,55 @@ void n_IsInSavingLoadingProcess(Vm& vm, Frame& f, Object*, uint8_t* r) {
     put_bool(r, world.get_byte(world.game_engine(), "PendingCheckpointAction") != 0);
 }
 
-// AliceGame.AliceGameInfo.SavePersistentSaveDataAndCheckPoint(GFxMovie)
-// (retail 0x82A8AAD8: unpacks the movie and dispatches through the game-info
-// virtual slot +0x420; slot eligibility, the persistence writes and the
-// failure path are open, exchange/specs/SPEC-W1-spawn-lifecycle.md). Nothing
-// is written and GameEngine.PendingCheckpointAction is left as it is; with it
-// at Checkpoint_Default, SeqAct_Checkpoint.Update completes once world time
-// passes the action's ActivationTime, as the retail node does after a save
-// that leaves the engine at Default.
+// The cooked SeqAct_Checkpoint save input supplies the movie and pending
+// location. The world owner snapshots at the gameplay tick boundary.
 void n_SavePersistentSaveDataAndCheckPoint(Vm& vm, Frame& f, Object*, uint8_t*) {
-    Object* movie = vm.get_object(f);
+    (void)vm.get_object(f);
     vm.finish(f);
-    (void)movie;
+    World& world = W(vm, f);
+    if (world.checkpoint_runtime && world.local_player() &&
+        world.checkpoint_runtime->request(world, world.local_player()->controller())) return;
     log_once(vm, "AliceGame.AliceGameInfo.SavePersistentSaveDataAndCheckPoint",
              "save writing is not implemented; no checkpoint or persistent data is written and "
              "GameEngine.PendingCheckpointAction is unchanged");
+}
+
+void n_GetGStoryMode(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.finish(f);
+    // This port only enters Chapter 1 story maps, not chapter-select or
+    // challenge mode. The controller's post-apply checks this mode.
+    if (r) put_bool(r, true);
+}
+
+void n_GetCheckpointPlayerController(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.finish(f);
+    auto* player = W(vm, f).local_player();
+    auto* controller = player ? player->controller() : nullptr;
+    if (r) std::memcpy(r, &controller, sizeof controller);
+}
+
+void n_RevertDeathRagdoll(Vm& vm, Frame& f, Object*, uint8_t*) {
+    // There is no native skeletal rigid-body simulation in this runtime.
+    vm.finish(f);
+}
+
+void n_FarMoveSetLocation(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Vec3 location{};
+    vm.get_struct(f, &location, sizeof location);
+    (void)vm.get_bool(f);
+    vm.finish(f);
+    auto& w = W(vm, f);
+    if (w.is_live(self)) w.set_vec(self, "Location", location);
+}
+
+void n_HaveLastCheckpointFile(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.finish(f);
+    if (r) put_bool(r, W(vm, f).checkpoint_available);
+}
+void n_LoadLastCheckpointFromTitleMenu(Vm& vm, Frame& f, Object*, uint8_t*) {
+    vm.finish(f);
+    World& world = W(vm, f);
+    if (world.checkpoint_available) world.ui().request_title_continue();
 }
 
 // AAliceCheckPointManager::UpdateRegisterWhenChange (and the ApplyRecord
@@ -5007,6 +5052,15 @@ void n_SetRBLinearVelocity(Vm& vm, Frame& f, Object*, uint8_t* r) {
              "no rigid body exists; the velocity is dropped");
 }
 
+void n_SetRBAngularVelocity(Vm& vm, Frame& f, Object*, uint8_t*) {
+    Vec3 velocity{};
+    vm.get_struct(f, &velocity, sizeof velocity);
+    (void)vm.get_bool(f);
+    vm.finish(f);
+    // Like SetRBLinearVelocity, a runtime without a physics body has no
+    // rigid-body angular velocity to update.
+}
+
 void n_SetIgnoreOwnerHidden(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     bool v = vm.get_bool(f);
     vm.finish(f);
@@ -5461,6 +5515,13 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.PlayerController.SetRenderSubtitles", n_SetRenderSubtitles),
         NATIVE_CASE("Engine.CheckPointManager.LoadChapter", n_LoadChapter),
         NATIVE_CASE("AliceGame.AliceGameInfo.IsInSavingLoadingProcess", n_IsInSavingLoadingProcess),
+        NATIVE_CASE("AliceGame.AlicePlayerController.GetGStoryMode", n_GetGStoryMode),
+        NATIVE_CASE("AliceGame.AliceCheckpoint.GetAlicePlayerController", n_GetCheckpointPlayerController),
+        NATIVE_CASE("AliceGame.AlicePawn.RevertDeathRagdoll", n_RevertDeathRagdoll),
+        NATIVE_CASE("AliceGame.AlicePawn.FarMoveSetLocation", n_FarMoveSetLocation),
+        NATIVE_CASE("AliceGame.AliceGameInfo.HaveLastCheckpointFile", n_HaveLastCheckpointFile),
+        NATIVE_CASE("AliceGame.AliceGameInfo.LoadLastCheckpointFromTitleMenu",
+                    n_LoadLastCheckpointFromTitleMenu),
         NATIVE_CASE("AliceGame.AliceGameInfo.SavePersistentSaveDataAndCheckPoint",
                     n_SavePersistentSaveDataAndCheckPoint),
         NATIVE_CASE("AliceGame.AliceCheckPointManager.RegisterWhenPostBeginPlay",
@@ -5590,6 +5651,8 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.Pawn.SetPushesRigidBodies", n_SetPushesRigidBodies),
         NATIVE_CASE("Engine.SkeletalMeshComponent.GetSocketByName", n_GetSocketByName),
         NATIVE_CASE("Engine.PrimitiveComponent.SetRBCollidesWithChannel", n_SetRBCollidesWithChannel),
+        NATIVE_CASE("Engine.PrimitiveComponent.SetActorCollision", n_ComponentSetActorCollision),
+        NATIVE_CASE("Engine.PrimitiveComponent.SetRBAngularVelocity", n_SetRBAngularVelocity),
         NATIVE_CASE("Engine.PrimitiveComponent.SetRBLinearVelocity", n_SetRBLinearVelocity),
         NATIVE_CASE("Engine.PrimitiveComponent.SetIgnoreOwnerHidden", n_SetIgnoreOwnerHidden),
         NATIVE_CASE("Engine.PrimitiveComponent.SetDepthPriorityGroup", n_SetDepthPriorityGroup),

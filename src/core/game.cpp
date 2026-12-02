@@ -1,5 +1,6 @@
 // Game startup in the engine's order (game.h).
 #include "game.h"
+#include "checkpoint_runtime.h"
 
 #include <cstring>
 #include <string>
@@ -141,6 +142,8 @@ GameStartup start_game(World& world, Vm& vm, const std::string& options,
         [&](Function* fn, const uint8_t* p) { out.error = get_str_parm(fn, p, "ErrorMessage"); });
     out.steps.push_back("InitGame");
     if (!out.error.empty()) return out;
+
+    if (world.checkpoint_boot) checkpoint_apply_game(world, out.game, *world.checkpoint_boot);
 
     // Engine.GameInfo.InitGameReplicationInfo: ReceivedGameClass on the game
     // replication info; it is None here and the script guards the context.

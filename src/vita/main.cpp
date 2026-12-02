@@ -919,6 +919,7 @@ int main() {
             log_line("game: render_scale %.2f from %s (GPU A/B only; overlay stays full size)",
                      double(run_render_scale), kRunConfigPath);
         game_opt.scenario.package_dir = kPackageDir;
+        if (!autopilot) game_opt.scenario.save_dir = "ux0:data/amr/saves";
         game_opt.scenario.packages = names;
         game_opt.scenario.levels = levels;
         game_opt.scenario.coalesced = kCoalescedPath;
