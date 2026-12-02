@@ -1293,7 +1293,8 @@ bool alice_melee_prediction_notify(World& world, Object* owner, Object* notify) 
     Class* pawn_class = world.pawn_class();
     if (!owner || !world.is_live(owner) || !pawn_class || !owner->is_a(pawn_class)) return true;
     if (!world.get_object(owner, "InvManager")) return true;
-    if (slomo) {
+    const auto* authored_class = field<Object*>(notify->cls, notify->props, "WeaponClass");
+    if (slomo && authored_class && authored_class == world.linker().find_class("AliceGame.AliceDummyWeapon")) {
         if (auto* dummy = alice_dummy_notify_weapon(world, owner, notify)) {
             const bool admitted = melee_slomo_admitted(world.get_byte(notify, "SlomoTriggerCondition"),
                 world.get_bool(world.world_info(), "bDeathSlomoEnable"),
@@ -1307,8 +1308,9 @@ bool alice_melee_prediction_notify(World& world, Object* owner, Object* notify) 
                     trace(world, dummy, "Hysteria clip submitted slomo");
                 if (world.get_bool(notify, "EnableSlomoSound")) world.event(notify, "SetSlomoSoundMode");
             }
-            return true;
         }
+        // A missing authored dummy cannot fall back to an unrelated weapon.
+        return true;
     }
     // W1 Alice authorings omit WeaponClass: the live weapon. The authored-
     // class branch (inventory lookup, SetNewWeapon) is not implemented.

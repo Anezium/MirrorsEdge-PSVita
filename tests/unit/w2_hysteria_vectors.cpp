@@ -283,6 +283,11 @@ void verify_clip(const ScenarioFrame& f, Object* dummy, std::istream& row) {
     check(alice_melee_prediction_notify(w, f.game->pawn, slomo), "clip slomo dispatch failed");
     check_slomo(w, slomo_before, want);
     check(w.get_object(f.game->pawn, "Weapon") == equipped, "clip replaced Alice's equipped weapon");
+    w.set_object(f.game->pawn, "DummyWeapon", nullptr);
+    check(alice_melee_prediction_notify(w, f.game->pawn, slomo) &&
+          w.slomo_submissions() == slomo_before + 1,
+          "missing authored dummy fell back to the equipped weapon");
+    w.set_object(f.game->pawn, "DummyWeapon", dummy);
 }
 
 }  // namespace
