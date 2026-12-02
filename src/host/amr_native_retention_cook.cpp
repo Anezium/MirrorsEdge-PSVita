@@ -113,6 +113,8 @@ public:
         auto* pawn = game_class_ ? apt::property(game_class_->cdo, "DefaultPawnClass").object() : nullptr;
         player_class_ = pawn && pawn->kind == ObjKind::Class
             ? static_cast<Class*>(pawn) : lk_.find_class("AliceGame.AlicePawn");
+        wonderland_component_ = lk_.find(
+            "CHAR_ArcheTypes.Archetype_AliceWonderland.AlicePawnSkeletalMeshComponent");
         player_component_ = player_class_ ? apt::property(player_class_->cdo, "Mesh").object() : nullptr;
         if (!player_component_)
             player_component_ = lk_.find("AliceGame.Default__AlicePawn.AlicePawnSkeletalMeshComponent");
@@ -232,22 +234,48 @@ private:
         collision(o);
         visit(o->cls, Reflected);
         visit(o->archetype, Reflected);
-        fields(o->cls, o->props, london_ && o == player_component_);
+        fields(o->cls, o->props, london_ && (o == player_component_ || o == wonderland_component_));
+    }
+
+    bool startup_outfit(int32_t index) const {
+        // Scripted SpawnDefaultPawnFor uses Wonderland for literal
+        // PlayerStart. Only the London checkpoint applies another slot in
+        // this runtime (SwitchAliceArchetypePointer is not implemented).
+        return index == kAliceArchetypeWonderland ||
+               (london_ && index == kChapter1CheckpointArchetype);
+    }
+
+    void field(const Property* p, const uint8_t* bytes, bool london_player = false) {
+        if (p->name == names().make("AliceCachedArcheType") &&
+            declaring_class(p->outer) == lk_.find_class("AliceGame.AliceGameInfo")) {
+            if (p->pk == PropKind::Array) {
+                const auto arr = apt::Value{p, bytes + p->offset};
+                for (int32_t i = 0; i < arr.array().num; ++i)
+                    if (startup_outfit(i)) visit(arr.element(i).object(), Reflected);
+            } else {
+                for (int32_t i = 0; i < p->array_dim; ++i)
+                    if (startup_outfit(i)) value(p, bytes + p->offset + size_t(i) * p->elem_size);
+            }
+            return;
+        }
+        // On the London route the Wonderland component is used for the
+        // literal startup spawn. Its movement set is still live, but do
+        // not treat every combat set on that template as a London seed.
+        // Authored and explicit bytecode references are walked separately.
+        if (london_player && p->pk == PropKind::Array && p->name == names().make("AnimSets")) {
+            const auto arr = apt::Value{p, bytes + p->offset};
+            for (int32_t i = 0; i < arr.array().num; ++i) {
+                auto* set = arr.element(i).object();
+                if (set && set->name == names().make("AS_AliceW_Movement_MB")) visit(set, Reflected);
+            }
+            return;
+        }
+        for (int32_t i = 0; i < p->array_dim; ++i)
+            value(p, bytes + p->offset + size_t(i) * p->elem_size);
     }
 
     void fields(const Struct* cls, const uint8_t* bytes, bool london_player = false) {
-        for (const auto* p : cls->all_props) {
-            if (london_player && p->pk == PropKind::Array && p->name == names().make("AnimSets")) {
-                const auto arr = apt::Value{p, bytes + p->offset};
-                for (int32_t i = 0; i < arr.array().num; ++i) {
-                    auto* set = arr.element(i).object();
-                    if (set && set->name == names().make("AS_AliceW_Movement_MB")) visit(set, Reflected);
-                }
-                continue;
-            }
-            for (int32_t i = 0; i < p->array_dim; ++i)
-                value(p, bytes + p->offset + size_t(i) * p->elem_size);
-        }
+        for (const auto* p : cls->all_props) field(p, bytes, london_player);
     }
 
     void value(const Property* p, const uint8_t* bytes) {
@@ -421,9 +449,7 @@ private:
                         auto* cls = static_cast<Class*>(prop->outer);
                         const auto* p = static_cast<const Property*>(prop);
                         visit_code(cls);
-                        if (cls->cdo && cls->cdo->props)
-                            for (int32_t i = 0; i < p->array_dim; ++i)
-                                value(p, cls->cdo->props + p->offset + size_t(i) * p->elem_size);
+                        if (cls->cdo && cls->cdo->props) field(p, cls->cdo->props);
                     }
                 } else if (token == EX_StringConst) {
                     const char* text = reinterpret_cast<const char*>(code + at + 1);
@@ -447,7 +473,7 @@ private:
     std::vector<Class*> roots_, leaves_;
     Class *type_seq_, *type_mesh_, *type_set_, *type_terrain_, *type_static_;
     Class *anim_control_ = nullptr, *game_class_ = nullptr, *player_class_ = nullptr;
-    Object* player_component_ = nullptr;
+    Object *player_component_ = nullptr, *wonderland_component_ = nullptr;
     bool london_ = false;
     std::unordered_set<Object*> objects_, classes_, defaults_, sets_, scanned_;
     std::unordered_set<uint32_t> targets_;
