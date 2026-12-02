@@ -922,10 +922,13 @@ struct WorldService::Impl {
                 case 33: {
                     const uint8_t mode = uint8_t(fields.integer("CollisionType"));
                     world().set_byte(pawn, "CollisionType", mode);
-                    // The authored BlockAll and NoCollision lanes also change
-                    // the live actor and primary collision component's flags.
-                    // Keep the remaining profiles on their existing adapter.
-                    if (mode == 1 || mode == 2) {
+                    // The family collision setters apply the authored BlockAll
+                    // and NoCollision lanes. DoomGeneral's existing first-fight
+                    // adapter uses its Kismet collision gate to change live flags.
+                    const auto family = image->text(pawn_def().family);
+                    const bool identified_setter = family == "AliceGameDoomGrubPawn" ||
+                        family == "AliceGameMadcapPawn" || family == "AliceGameEyePotPawn";
+                    if (identified_setter && (mode == 1 || mode == 2)) {
                         auto* component = view(pawn, &world()).get<Object*>("CollisionComponent", PropKind::Component);
                         if (component) {
                             const bool block = mode == 2;

@@ -1745,16 +1745,16 @@ void n_ParticleSetTemplate(Vm& vm, Frame& f, Object* self, uint8_t* r) {
              "instance is created");
 }
 
-// The cooked TakeDamage event owns the step and visibility checks. Its
-// native admission predicate accepts an empty list or an exact class match.
 // Retail 0x82ADB448: independent edits; no physics mode or component swap.
 void n_EnableKynapsePawnPhysicalAssetCollision(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.finish(f);
     World& world = W(vm, f);
-    world.set_bool(get_obj_ref(world, self, "CylinderComponent"), "BlockActors", false);
-    world.set_bool(get_obj_ref(world, self, "Mesh"), "BlockNonZeroExtent", true);
+    world.set_bool(obj_ref(world, self, "CylinderComponent"), "BlockActors", false);
+    world.set_bool(obj_ref(world, self, "Mesh"), "BlockNonZeroExtent", true);
 }
 
+// The cooked TakeDamage event owns the step and visibility checks. Its
+// native admission predicate accepts an empty list or an exact class match.
 void n_BreakableIsValidDamageType(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Object* damage_type = vm.get_object(f);
     vm.finish(f);
