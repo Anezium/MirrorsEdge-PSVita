@@ -1,5 +1,6 @@
 #include "core/checkpoint_reflection.h"
 #include "core/checkpoint_runtime.h"
+#include "core/game.h"
 #include "core/instance.h"
 #include "core/linker.h"
 #include "core/names.h"
@@ -195,7 +196,8 @@ TEST(checkpoint_tv0029_cooked_controller_and_encounter_filters) {
     auto make = [&](const char* type, const char* name) {
         return vm.new_object(linker.find_class(type), world.world_info()->outer, names().make(name));
     };
-    auto* player = make("AliceGame.AlicePlayerController", "CheckpointFixturePC");
+    auto* player = world.spawn(linker.find_class("AliceGame.AlicePlayerController"),
+                               nullptr, {}, {}, {}, nullptr, &error);
     auto* player_pawn = make("AliceGame.AlicePawn", "CheckpointFixturePawn");
     auto* game = make("AliceGame.AliceGameInfo", "CheckpointFixtureGame");
     auto* manager = make("AliceGame.AliceCheckPointManager", "CheckpointFixtureManager");
@@ -336,7 +338,23 @@ TEST(checkpoint_tv0029_cooked_controller_and_encounter_filters) {
         CHECK(contains("ActorClassesToDestroy", cls));
     }
 
-    auto* trigger = make("Engine.Trigger", "RestoredTouch");
+    auto spawn = [&](const char* type, const char* name) {
+        auto* actor = world.spawn(linker.find_class(type), nullptr, {}, {}, {}, nullptr, &error);
+        if (actor) actor->name = names().make(name);
+        return actor;
+    };
+    actor_collision_reset();
+    actor_collision_bind(linker);
+    struct CollisionCleanup { ~CollisionCleanup() { actor_collision_reset(); } } collision_cleanup;
+    auto* trigger = spawn("Engine.Trigger", "CheckpointFixtureTrigger");
+    auto* volume = spawn("Engine.PhysicsVolume", "CheckpointFixtureVolume");
+    Object* deleted = nullptr;
+    for (auto* a : world.actors()) {
+        if (a->package && trigger && a->is_a(trigger->cls) && linker.find(a->path()) == a) {
+            deleted = a; // cooked export is still found by path once marked deleted
+            break;
+        }
+    }
     CHECK(trigger != nullptr);
     if (trigger) {
         PawnContacts saved;
@@ -370,19 +388,68 @@ TEST(checkpoint_tv0029_cooked_controller_and_encounter_filters) {
         if (mkdtemp(dir.data())) {
             world.set_object(player, "Pawn", nullptr);
             world.set_vec(player, "Location", {1.f, 2.f, 3.f});
-            CheckpointRuntime runtime(dir, nullptr, {}, "unit");
-            CHECK(runtime.request(world, player));
-            runtime.end_tick(world);
-            runtime.drain();
+            const auto save = [&] {
+                CheckpointRuntime runtime(dir, nullptr, {}, "unit");
+                CHECK(runtime.request(world, player));
+                runtime.end_tick(world);
+                runtime.drain();
+            };
+            save();
             CheckpointSnapshot result;
             CHECK(read_checkpoint(dir, result, error));
             CHECK_EQ(result.location.x, 1.f);
             CHECK_EQ(result.location.y, 2.f);
             CHECK_EQ(result.location.z, 3.f);
+            CHECK(!result.controller.empty());
             if (!result.controller.empty()) {
                 CheckpointReader controller{result.controller};
                 CHECK(controller.text() == player->path());
                 CHECK(controller.text().empty());
+            }
+            CHECK(volume && deleted);
+            if (trigger && volume && deleted) {
+                GameStartup startup;
+                startup.game = game;
+                startup.player_controller = player;
+                startup.pawn = player_pawn;
+                world.set_object(player, "Pawn", player_pawn);
+                const Vec3 loc{100, 200, 300};
+                const Rot3 rot{0, 2048, 0};
+                for (bool relocated : {false, true}) {
+                    world.set_vec(player_pawn, "Location", loc);
+                    world.set_rot(player_pawn, "Rotation", rot);
+                    world.set_vec(player_pawn, "Velocity", {10, 20, 30});
+                    world.set_vec(player_pawn, "Acceleration", {40, 50, 60});
+                    world.set_bool(manager, "bHaveSafeSaveLocation", relocated);
+                    world.set_vec(manager, "SafeSaveLocation", safe);
+                    world.set_rot(manager, "SafeSaveRotation", safe_rot);
+                    update_actor_base(world, player_pawn, trigger);
+                    CHECK(world.get_object(player_pawn, "Base") == trigger);
+                    world.set_bool(deleted, "bDeleteMe", false);
+                    restore_actor_contacts(world, player_pawn, {{trigger, deleted}, {volume}, volume});
+                    save();
+                    CheckpointSnapshot loaded;
+                    const bool found = read_checkpoint(dir, loaded, error);
+                    CHECK(found);
+                    if (!found) break;
+                    CHECK_EQ(loaded.location.x, loc.x); // save request sampled the pawn
+                    CHECK(update_actor_base(world, player_pawn, nullptr));
+                    restore_actor_contacts(world, player_pawn, {});
+                    world.set_bool(deleted, "bDeleteMe", true);
+                    CHECK(!world.is_live(deleted));
+                    world.set_vec(player_pawn, "Velocity", {-1, -2, -3});
+                    world.set_vec(player_pawn, "Acceleration", {-4, -5, -6});
+                    checkpoint_apply(world, nullptr, startup, loaded, {});
+                    CHECK_EQ(world.get_vec(player_pawn, "Location").x, relocated ? safe.x : loc.x);
+                    CHECK_EQ(world.get_rot(player_pawn, "Rotation").yaw, relocated ? safe_rot.yaw : rot.yaw);
+                    CHECK_EQ(world.get_vec(player_pawn, "Velocity").x, relocated ? 0.f : 10.f);
+                    CHECK_EQ(world.get_vec(player_pawn, "Acceleration").x, relocated ? 0.f : 40.f);
+                    CHECK(world.get_object(player_pawn, "Base") == (relocated ? nullptr : trigger));
+                    const auto contacts = actor_contacts(world, player_pawn);
+                    CHECK(contacts.touching == (relocated ? std::vector<Object*>{} : std::vector<Object*>{trigger}));
+                    CHECK(contacts.volumes == (relocated ? std::vector<Object*>{} : std::vector<Object*>{volume}));
+                    CHECK(contacts.physics_volume == (relocated ? nullptr : volume));
+                }
             }
             std::filesystem::remove_all(dir);
         } else CHECK(false);

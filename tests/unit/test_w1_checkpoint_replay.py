@@ -26,7 +26,7 @@ def require(trace, substring):
     sys.exit(f"checkpoint replay missing {substring!r}")
 
 
-def main(binary):
+def main(binary, unit_binary=None):
     packages = os.environ.get("AMR_W1_FIGHT_PACKAGES")
     coalesced = os.environ.get("AMR_W1_COALESCED")
     collision = os.environ.get("AMR_W1_COOKED_COLLISION_CACHE")
@@ -86,6 +86,13 @@ def main(binary):
         continued = run(binary, title)
         require(continued, "Title Continue: restoring Chapter1_W1_P")
         require(continued, "checkpoint restored Chapter1_W1_P")
+        if unit_binary:
+            case = "scenario_checkpoint_title_continue_twice_in_one_process"
+            witness = subprocess.run(
+                [unit_binary, case], check=True, text=True, stdout=subprocess.PIPE,
+                env=dict(os.environ, AMR_W1_TITLE_SAVE_FIXTURE=directory))
+            print(witness.stdout, end="")
+            require(witness.stdout.splitlines(), f"PASS {case}")
         broken = bytearray(save.read_bytes())
         broken[-1] ^= 1
         save.write_bytes(broken)
@@ -123,4 +130,4 @@ def main(binary):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1]))
+    sys.exit(main(*sys.argv[1:]))
