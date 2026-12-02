@@ -13,11 +13,15 @@ Reconfigure CMake before cooking so the embedded core hash matches the runtime.
 ```sh
 cmake -S . -B build/host -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build/host --target amr_native_retention_cook
-build/host/amr_native_retention_cook FULL_PACKAGES COALESCED OUTPUT_DIR > retention.tsv
+build/host/amr_native_retention_cook FULL_PACKAGES COALESCED TARGET_PACK_ID OUTPUT_DIR > retention.tsv
 ```
 
 With no trailing map arguments the cook selects `Chapter1_L1_P`,
 `Chapter1_W1_P`, and `Chapter1_W2_P`. An explicit list cooks only those maps.
+`TARGET_PACK_ID` is the pack stamp file in the intended deployment root.
+Cook separately for profiles with different stamps. The source directory can
+contain all Chapter 1 retail packages even when the target profile deploys
+only a subset. Each loaded package is still checked against its identity.
 Each map's cooked `WorldInfo.StreamingLevels` supplies the exact package list.
 Missing PC-only `*_PhysX` entries and numbered variants are listed as `OMIT`. An ordinary missing
 stream package is an error.
@@ -46,8 +50,14 @@ object path literals. An exact animation name from a reflected property or
 script literal is joined against the reached AnimSets, not the global sequence
 table. The traversal also records literals lexically inside animation play /
 mesh-set calls. Literals outside those calls can still reach them through a
-variable, assignment, or wrapper. The previous animation selection over
-the full stream list is a compatibility floor.
+variable, assignment, or wrapper. The name-to-AnimSet join runs per authored map rather than across the chapter.
+Final, virtual and delegate edges reach executable class bodies separately
+from instantiated defaults. The old full-stream selector is used for audit
+annotations only. Unplayed Matinee AnimControl tracks are excluded through the
+runtime's shared track policy. The London checkpoint seeds its London costume
+and retains Wonderland movement for literal PlayerStart. The game-info
+archetype cache does not seed unsupported costume transitions. Dynamic dress
+packages (`CH_Alice_*_SF`) are outside the level manifest and remain resident.
 
 The TSV lists every selected export with its 1-based package index, class,
 logical cooked size, evidence mask, object path, and sequence name where applicable. Bits 1, 2, 4, 8, 16, and 32 mean
@@ -60,9 +70,9 @@ loaded outside these cooked streaming tables.
 
 ## Runtime format
 
-NRM1 uses little-endian integers and a SHA-256 trailer over the whole preceding
-image. Its header contains the magic, version, 64-byte core revision, persistent
-map name, and Coalesced config SHA-256. A name is a one-byte length followed by
+NRM1 revision 2 uses little-endian integers and a SHA-256 trailer over the whole preceding
+image. Its header contains the magic, version, 64-byte revision derived from the core and host cooker, persistent
+map name, Coalesced config SHA-256, and 64-byte target pack ID. A name is a one-byte length followed by
 its package-name bytes. A package count precedes lexically ordered package
 records (name, 64-bit source size, 16-byte UE3 GUID, 32-bit total export count,
 32-bit selection count). Each record holds its selected zero-based 32-bit
@@ -72,7 +82,9 @@ The scenario validates the image before release. It verifies source identity
 and the type of every selected export against the package tables before
 linking a package. Startup/shared groups stage before startup release. Streamed
 groups stage on the owner thread before actor adoption and package release,
-including preloaded and reloaded levels. The cooked alpha and breakable rows
+including preloaded and reloaded levels. After startup release, those packages
+close before actor adoption callbacks, so an uncovered native read fails
+consistently both with and without a preload queue. The cooked alpha and breakable rows
 use the existing decoded caches. Animation tails and skeletal exports use
 the existing one-shot retention, with zstd applied losslessly when it saves
 resident bytes. Core Alice clips still use the existing
