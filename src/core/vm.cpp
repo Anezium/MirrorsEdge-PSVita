@@ -112,6 +112,7 @@ Vm::~Vm() {
         struct_destroy(o->cls, o->props);
         std::free(o->props);
         o->props = nullptr;
+        o->props_size = 0;
     }
 }
 
