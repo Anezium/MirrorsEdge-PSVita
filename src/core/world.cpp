@@ -1016,7 +1016,7 @@ void World::tick(float dt) {
                 if (!sphinx_ || !sphinx_->profile_pawn_tick(a, dt))
 #endif
                     tick_pawn(*this, a, dt);
-                tick_alice_special_move(*this, a);
+                tick_alice_special_move(*this, a, dt);
             }
         }
         if (!is_live(a)) continue;

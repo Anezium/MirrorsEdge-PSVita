@@ -63,6 +63,7 @@ struct SubconditionEvent {
     std::string name;
     int32_t info1 = 0, info2 = 0;
 };
+constexpr uint8_t kNpcLandedFromFalling = 14;
 
 class MiscEventLane {
 public:

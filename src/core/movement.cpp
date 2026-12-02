@@ -537,7 +537,7 @@ void set_floor(World& w, Object* pawn, const PawnShape& s, const SweepHit& floor
     if (floor.actor) w.set_object(pawn, "Base", floor.actor);
 }
 
-bool notify_alice_landed(World& w, Object* pawn, const SweepHit& floor, PawnMovementInfo* info) {
+bool notify_pawn_landed(World& w, Object* pawn, const SweepHit& floor, PawnMovementInfo* info) {
     // APawn::processLanded offers both callbacks the pretransition physics
     // and impact velocity, with the unit floor normal visible in script.
     info->on_floor = true;
@@ -548,7 +548,7 @@ bool notify_alice_landed(World& w, Object* pawn, const SweepHit& floor, PawnMove
     return w.is_live(pawn);
 }
 
-void finish_alice_landing(World& w, Object* pawn, const PawnShape& shape, const SweepHit& floor,
+void finish_pawn_landing(World& w, Object* pawn, const PawnShape& shape, const SweepHit& floor,
                           PawnMovementInfo* info) {
     if (w.get_byte(pawn, "Physics") == PHYS_Walking) {
         set_floor(w, pawn, shape, floor);
@@ -870,9 +870,12 @@ float phys_falling(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
         loc.z = floor.location.z;
         w.set_vec(pawn, "Location", loc);
         const bool alice_landing = pawn->is_a(w.linker().find_class("AliceGame.AlicePawn"));
-        if (!alice_landing) {
-            // Kynapse NPCs retain the existing landing path until their
-            // NotifyNPCLandedFromFalling behavior is specified.
+#ifdef AMR_HOST_NAVIGATION
+        const bool kynapse_landing = pawn->is_a(w.linker().find_class("AliceGame.AliceGameKynapsePawn"));
+#else
+        const bool kynapse_landing = false;
+#endif
+        if (!alice_landing && !kynapse_landing) {
             info->on_floor = true;
             info->floor_normal = floor.normal;
             ++info->landings;
@@ -884,11 +887,11 @@ float phys_falling(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
         }
 
         w.set_vec(pawn, "Velocity", {vel.x, vel.y, fall_speed});
-        if (!notify_alice_landed(w, pawn, floor, info)) return vlen(vsub(loc, start));
+        if (!notify_pawn_landed(w, pawn, floor, info)) return vlen(vsub(loc, start));
 
         if (w.get_byte(pawn, "Physics") == PHYS_Falling)
             w.set_byte(pawn, "Physics", PHYS_Walking);
-        finish_alice_landing(w, pawn, s, floor, info);
+        finish_pawn_landing(w, pawn, s, floor, info);
         notify_post_landed(w, pawn);
         return vlen(vsub(loc, start));
     }
@@ -917,7 +920,7 @@ bool dead_pawn(World& w, Object* pawn) {
     return value <= 0;
 }
 
-float float_gravity_z(World& w, Object* pawn) {
+float alice_gravity_z(World& w, Object* pawn) {
     float gravity = actor_gravity_z(w, pawn);
     if (dead_pawn(w, pawn)) gravity *= 2.f;
     if (auto* move = active_special_move(w, pawn))
@@ -944,7 +947,7 @@ Vec3 float_fall_velocity(World& w, Object* pawn, const PawnShape& shape, Object*
         buoyancy = w.get_float(pawn, "Buoyancy") * depth;
         friction = w.get_float(volume, "FluidFriction") * depth;
     }
-    acceleration.z += float_gravity_z(w, pawn);
+    acceleration.z += alice_gravity_z(w, pawn);
     return vadd(vmul(old_velocity, 1.f - friction * dt), vmul(vmul(acceleration, 1.f - buoyancy), dt));
 }
 
@@ -1091,11 +1094,11 @@ float phys_float(World& w, Object* pawn, float dt, const PawnShape& shape,
         SweepHit floor;
         float unspent = 0.f;
         if (move_float_substep(w, pawn, shape, delta, info, &floor, &unspent)) {
-            if (!notify_alice_landed(w, pawn, floor, info)) return moved();
+            if (!notify_pawn_landed(w, pawn, floor, info)) return moved();
             if (w.get_byte(pawn, "Physics") == PHYS_Falling)
                 actor_set_physics(w, pawn, dead_pawn(w, pawn) ? PHYS_None : PHYS_Walking);
             if (!w.is_live(pawn)) return moved();
-            finish_alice_landing(w, pawn, shape, floor, info);
+            finish_pawn_landing(w, pawn, shape, floor, info);
             remaining += step * unspent;
             if (w.get_byte(pawn, "Physics") == PHYS_Walking) {
                 const auto input = w.get_vec(pawn, "Acceleration");
@@ -1124,6 +1127,36 @@ float phys_float(World& w, Object* pawn, float dt, const PawnShape& shape,
     w.event_parms(w.get_object(pawn, "Controller"), "PostPhysFalling", fill_time);
     if (w.is_live(pawn)) w.set_vec(pawn, "Acceleration", saved_acceleration);
     return moved();
+}
+
+bool predict_jump_landing(World& world, Object* pawn, Object* move, float dt) {
+    world.set_float(pawn, "JumpFallingTime", world.get_float(pawn, "JumpFallingTime") + dt);
+    const auto velocity = world.get_vec(pawn, "Velocity");
+    const float lead = world.get_float(move, "PreLandTime");
+    if (velocity.z >= 0.f || lead <= 0.f) return false;
+
+    auto start = world.get_vec(pawn, "Location");
+    start.z -= pawn_shape(world, pawn).half_height;
+    auto end = vadd(start, vmul(velocity, lead));
+    end.z += 0.5f * alice_gravity_z(world, pawn) * lead * lead;
+    // Retail TRACE_World (movers, BSP, level geometry and terrain).
+    ActorLineTrace policy{pawn, ActorTraceTargets::World};
+    policy.flags = 0x2086;
+    auto query = policy.geometry_query();
+    const auto volume_filter = blocking_volume_trace_filter(pawn, policy.flags);
+    query.filter = &volume_filter;
+    SweepHit hit;
+    auto* collision = collision_world();
+    bool found = collision && collision->line_trace(start, end, {}, &hit, nullptr, -2.f, false,
+                                                    SweepContact::Any, &query);
+    SweepHit mover;
+    if (actor_trace(world, pawn, start, end, {}, false, &mover, &policy) &&
+        (!found || mover.time <= hit.time)) {
+        hit = mover;
+        found = true;
+    }
+    return found && hit.normal.z > 0.7f && hit.time != 0.f && hit.time * lead < lead &&
+           should_alice_collide(world, world.get_object(move, "PCOwner"), hit.actor, hit.component);
 }
 #endif
 
@@ -1306,14 +1339,33 @@ void tick_desired_rotation(World& w, Object* pawn, float dt) {
     }
 }
 
-void tick_alice_special_move(World& world, Object* pawn) {
+void tick_alice_special_move(World& world, Object* pawn, float dt) {
 #ifdef AMR_HOST_NAVIGATION
     constexpr uint8_t jump_pad_move = 50;
     constexpr uint8_t rising = 2;
-    if (!world.is_live(pawn) || world.get_byte(pawn, "SpecialMove") != jump_pad_move ||
-        world.get_byte(pawn, "CurrentJumpStatus") != rising) return;
+    constexpr uint8_t descending = 3;
+    if (!world.is_live(pawn)) return;
+    const auto status = world.get_byte(pawn, "CurrentJumpStatus");
+    if (status != rising && status != descending) return;
     auto* active = active_special_move(world, pawn);
-    if (!active || !active->is_a(world.linker().find_class("AliceGame.ASM_JumpPadPhysics"))) return;
+    if (!active) return;
+
+    if (status == descending && active->is_a(world.linker().find_class("AliceGame.ASM_JumpStart"))) {
+        auto* owner = world.get_object(active, "PawnOwner");
+        if (!world.is_live(owner)) return;
+        const auto mode = world.get_byte(owner, "Physics");
+        const bool ground = mode == PHYS_Walking || mode == PHYS_Swimming || mode == PHYS_Slide;
+        const bool air = mode == PHYS_Falling || mode == PHYS_Float;
+        if (ground || (air && predict_jump_landing(world, owner, active, dt))) {
+            if (std::getenv("AMR_JUMP_PAD_TRACE"))
+                std::printf("jump move Landed f%d move=%u physics=%u predictive=%d\n", world.frame(),
+                            unsigned(world.get_byte(pawn, "SpecialMove")), unsigned(mode), !ground);
+            world.event(active, "Landed");
+        }
+        return;
+    }
+    if (status != rising || world.get_byte(pawn, "SpecialMove") != jump_pad_move ||
+        !active->is_a(world.linker().find_class("AliceGame.ASM_JumpPadPhysics"))) return;
 
     const auto velocity = world.get_vec(pawn, "Velocity");
     if (!(velocity.z < 0.f)) return;
@@ -1329,6 +1381,7 @@ void tick_alice_special_move(World& world, Object* pawn) {
 #else
     (void)world;
     (void)pawn;
+    (void)dt;
 #endif
 }
 

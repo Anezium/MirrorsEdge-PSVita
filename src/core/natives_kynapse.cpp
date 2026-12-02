@@ -149,6 +149,13 @@ void n_RegisterSphinxEvent(Vm& vm, Frame& f, Object* self, uint8_t*) {
         service->queue_subcondition(world.get_object(self, "Pawn"), {type, {}, first, second});
 }
 
+void n_NotifyNPCLandedFromFalling(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    World& world = *world_of(vm, f);
+    if (auto* service = world.sphinx_service(); service && kynapse_controller_brain(world, self))
+        service->queue_subcondition(world.get_object(self, "Pawn"), {sphinx::kNpcLandedFromFalling, {}});
+}
+
 void n_KynapsePawnDied(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.get_object(f);
     vm.finish(f);
@@ -483,6 +490,7 @@ void register_kynapse_natives(Vm& vm, World& world) {
         {"AliceGame.AlicePlayerController.KynapseTakeDamager", n_KynapseTakeDamager},
         {"AliceGame.AliceGameKynapseAIController.NotifyEventBeLockOn", n_NotifyEventBeLockOn},
         {"AliceGame.AliceGameKynapseAIController.RegisterSphinxEvent", n_RegisterSphinxEvent},
+        {"AliceGame.AliceGameKynapseAIController.NotifyNPCLandedFromFalling", n_NotifyNPCLandedFromFalling},
         {"AliceGame.AliceGameKynapseAIController.KynapsePawnDied", n_KynapsePawnDied},
         {"AliceGame.AliceGameKynapseAIController.GetLookatPawn", n_GetLookatPawn},
         {"AliceGame.AliceGameWeaponBase.ScriptPreAttackHit", n_ScriptPreAttackHit},

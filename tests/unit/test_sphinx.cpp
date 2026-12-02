@@ -1144,3 +1144,33 @@ TEST(sphinx_tv0040_row_charges_and_retirement_are_independent_of_fight_admission
     CHECK_EQ(misc.events().size(), 1u);
     CHECK_EQ(misc.events().back().type, 3);
 }
+
+TEST(sphinx_tv0043_npc_landing_record_is_deduplicated_and_retired_after_the_reader) {
+    const SubconditionEvent landing{kNpcLandedFromFalling, {}};
+    MiscEventLane misc;
+    for (int i = 0; i < 4; ++i) CHECK(misc.enqueue({8, {}}));
+    CHECK(misc.enqueue(landing));
+    CHECK(misc.enqueue(landing));
+    CHECK_EQ(misc.events().size(), 5u);
+    CHECK_EQ(misc.events().back().info1, 0);
+    CHECK_EQ(misc.events().back().info2, 0);
+    for (int i = 5; i < 30; ++i) CHECK(misc.enqueue({8, {}}));
+    CHECK(!misc.enqueue(landing));  // Capacity is checked before deduplication.
+    misc.clear();
+    for (int i = 0; i < 30; ++i) CHECK(misc.enqueue({8, {}}));
+    CHECK(!misc.enqueue(landing));
+    CHECK_EQ(misc.events().size(), 30u);
+
+    misc.clear();
+    CHECK(misc.enqueue(landing));
+    std::vector<Subcondition> rows;
+    CHECK(!check_subconditions(rows, misc.events(), true, 42));
+    rows.push_back({kNpcLandedFromFalling, {}, 0, 100, 1, 1, 2, true, false, false, false});
+    CHECK(!check_subconditions(rows, misc.events(), false, 42));
+    const auto selected = check_subconditions(rows, misc.events(), true, 42);
+    CHECK(selected && selected->accepted_type == 14 && selected->slot == 2);
+    CHECK_EQ(rows.front().remaining, 0);
+    MessageLane messages(owner);
+    dispatch_blackboard(misc, messages, [](const PendingMessage&) {});
+    CHECK(misc.events().empty());
+}

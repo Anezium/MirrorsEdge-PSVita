@@ -3701,15 +3701,7 @@ void n_CanUnShrinking(Vm& vm, Frame& f, Object* self, uint8_t* r) {
             blocked = mesh_name.find("JellyfishPlatA") != std::string::npos;
             if (!blocked && double(w.get_vec(self, "Floor").z) > 0.8) return false;
         }
-        bool collides = false;
-        w.event_parms(controller, "shouldAliceCollide", [&](Function* fn, uint8_t* parms) {
-            if (Property* p = fn->find_prop(names().make("touchedActor")))
-                std::memcpy(parms + p->offset, &actor, sizeof actor);
-            if (Property* p = fn->find_prop(names().make("HitComponent")))
-                std::memcpy(parms + p->offset, &component, sizeof component);
-        }, [&](Function* fn, const uint8_t* parms) {
-            if (fn->return_prop) collides = bool_get(fn->return_prop, parms + fn->return_prop->offset);
-        });
+        const bool collides = should_alice_collide(w, controller, actor, component);
         Object* blocker = collides ? actor : nullptr;
         w.event(controller, "setUnshrinkBlockActor", fill_first_object_parm, &blocker);
         return blocked || collides;

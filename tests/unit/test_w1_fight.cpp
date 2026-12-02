@@ -6621,19 +6621,19 @@ TEST(w1_tv0041_first_negative_special_tick_calls_cooked_play_fall) {
         CHECK(in_state("PlayerJumpPad"));
         world.set_byte(pawn, "CurrentJumpStatus", 1);
         world.set_vec(pawn, "Velocity", {80, -24, -16});
-        tick_alice_special_move(world, pawn);
+        tick_alice_special_move(world, pawn, 1.f / 30.f);
         CHECK(in_state("PlayerJumpPad"));
         world.set_byte(pawn, "CurrentJumpStatus", 2);
         world.set_bool(pawn, "bJumpPadHeightestPositionKeep", held);
         for (const float z : {24.f, 0.f}) {
             world.set_vec(pawn, "Velocity", {80, -24, z});
-            tick_alice_special_move(world, pawn);
+            tick_alice_special_move(world, pawn, 1.f / 30.f);
             CHECK(in_state("PlayerJumpPad"));
             CHECK_EQ(world.get_byte(pawn, "SpecialMove"), 50);
         }
         world.set_vec(pawn, "Velocity", {80, -24, -16});
         CHECK(in_state("PlayerJumpPad"));
-        tick_alice_special_move(world, pawn);
+        tick_alice_special_move(world, pawn, 1.f / 30.f);
         if (!in_state(held ? "PlayerFloat" : "PlayerWalking"))
             for (const auto& issue : world.event_errors()) std::printf("    Apex fixture: %s\n", issue.first.c_str());
         CHECK(in_state(held ? "PlayerFloat" : "PlayerWalking"));
@@ -6972,6 +6972,178 @@ TEST(w1_tv0042_float_dispatches_cooked_landing_or_slides_from_a_wall) {
             if (!errors.count(issue.first) || errors.at(issue.first) != issue.second)
                 std::printf("    Float landing event: %s\n", issue.first.c_str());
     CHECK(after && after->state && after->state->name == names().make("PlayerWalking"));
+    set_collision_world(previous);
+    forget_pawn_movement(pawn);
+}
+
+TEST(w1_tv0043_active_double_jump_uses_cooked_ground_and_predictive_landing) {
+    auto* f = ready();
+    if (!f) return;
+    auto& world = *f->world;
+    register_ability_camera_natives(*f->vm);
+    register_anim_natives(*f->vm, world);
+    auto* pawn = f->make("AliceGame.AlicePawn", nullptr, "LandingMovePawn");
+    auto* controller = f->make("AliceGame.AlicePlayerController", nullptr, "LandingMoveController");
+    auto* move = f->make("AliceGame.ASM_DoubleJump", pawn, "LandingMove");
+    auto* cycle = f->make("AliceGame.AliceCycleFloatManager", controller, "LandingCycle");
+    auto* floor = f->make("Engine.BlockingVolume", nullptr, "PredictiveFloor");
+    auto* cylinder = f->make("Engine.CylinderComponent", pawn, "LandingMoveCylinder");
+    CHECK(pawn && controller && move && cycle && floor && cylinder);
+    if (!pawn || !controller || !move || !cycle || !floor || !cylinder) return;
+    put(pawn, "Mesh", static_cast<Object*>(nullptr));
+    put(pawn, "CollisionComponent", cylinder);
+    put<int32_t>(pawn, "Health", 100);
+    world.set_float(cylinder, "CollisionHeight", 79.f);
+    world.set_object(pawn, "Controller", controller);
+    world.set_object(controller, "Pawn", pawn);
+    world.set_object(controller, "MyAlicePawn", pawn);
+    world.set_object(controller, "CycleFloatManager", cycle);
+    world.set_object(move, "PawnOwner", pawn);
+    world.set_object(move, "PCOwner", controller);
+    world.set_float(move, "PreLandTime", 0.1f);
+    world.set_float(move, "GravityScale", 1.f);
+    auto& moves = *reinterpret_cast<ScriptArray*>(pawn->props + prop(pawn, "SpecialMoves")->offset);
+    if (moves.num < 5) array_resize(moves, 5, sizeof(Object*));
+    auto** slots = static_cast<Object**>(moves.data);
+
+    struct Probe : GeometryCollisionWorld {
+        Object* floor = nullptr;
+        float time = 0.4f, normal = 0.875f;
+        int calls = 0;
+        bool line_trace(const Vec3& start, const Vec3& end, const Vec3& extent, SweepHit* hit,
+                        const Object*, float, bool, SweepContact, const LineTraceQuery*) override {
+            ++calls;
+            CHECK_EQ(start.z, 100.f);
+            CHECK_NEAR(end.y, 10.f, 1e-5f);
+            CHECK_NEAR(end.z, 66.25f, 1e-5f);
+            CHECK_EQ(extent.x + extent.y + extent.z, 0.f);
+            hit->hit = true;
+            hit->actor = floor;
+            hit->time = time;
+            hit->normal = {0, 0, normal};
+            return true;
+        }
+    } probe;
+    probe.floor = floor;
+    auto* previous = collision_world();
+    set_collision_world(&probe);
+    auto* info = world.world_info();
+    const float prior_gravity = world.get_float(info, "WorldGravityZ");
+    world.set_float(info, "WorldGravityZ", -750.f);
+    const auto run = [&](uint8_t physics, uint8_t status, bool has_move, bool lands, bool rays, float vz = -300.f) {
+        probe.calls = 0;
+        slots[4] = has_move ? move : nullptr;
+        world.set_byte(pawn, "SpecialMove", 4);
+        world.set_byte(pawn, "Physics", physics);
+        world.set_byte(pawn, "CurrentJumpStatus", status);
+        world.set_vec(pawn, "Location", {0, 0, 179});
+        world.set_vec(pawn, "Velocity", {0, 100, vz});
+        world.set_float(pawn, "JumpFallingTime", 0.048f);
+        world.set_bool(cycle, "bDisableAfterLanded", false);
+        tick_alice_special_move(world, pawn, 0.016f);
+        CHECK_EQ(world.get_byte(pawn, "CurrentJumpStatus"), lands ? 4 : status);
+        CHECK_EQ(world.get_bool(cycle, "bDisableAfterLanded"), lands);
+        CHECK_EQ(world.get_byte(pawn, "SpecialMove"), 4);
+        CHECK_EQ(world.get_byte(pawn, "Physics"), physics);
+        CHECK_EQ(world.get_vec(pawn, "Location").z, 179.f);
+        CHECK_EQ(probe.calls, rays ? 1 : 0);
+        const bool falls = has_move && status == 3 && (physics == PHYS_Falling || physics == PHYS_Float);
+        CHECK_NEAR(world.get_float(pawn, "JumpFallingTime"), falls ? 0.064f : 0.048f, 1e-5f);
+        if (lands) {
+            world.set_bool(cycle, "bDisableAfterLanded", false);
+            tick_alice_special_move(world, pawn, 0.016f);
+            CHECK(!world.get_bool(cycle, "bDisableAfterLanded"));
+        }
+    };
+    for (const uint8_t mode : {PHYS_Walking, PHYS_Swimming, PHYS_Slide})
+        run(mode, 3, true, true, false, 0.f);
+    for (const uint8_t mode : {uint8_t{12}, uint8_t{18}})
+        run(mode, 3, true, false, false);
+    run(PHYS_Walking, 2, true, false, false);
+    run(PHYS_Walking, 4, true, false, false);
+    run(PHYS_Walking, 3, false, false, false);
+    world.set_byte(floor, "CollisionType", 2);
+    run(PHYS_Falling, 3, true, true, true);
+    run(PHYS_Float, 3, true, true, true);
+    run(PHYS_Falling, 3, true, false, false, 0.f);
+    for (const float time : {0.f, 1.f}) {
+        probe.time = time;
+        run(PHYS_Falling, 3, true, false, true);
+    }
+    probe.time = 0.4f;
+    probe.normal = 0.7f;
+    run(PHYS_Falling, 3, true, false, true);
+    probe.normal = 0.875f;
+    world.set_byte(floor, "CollisionType", 1);
+    run(PHYS_Falling, 3, true, false, true);
+
+    run(PHYS_Walking, 3, true, true, false, 0.f);
+    world.set_bool(controller, "bJumpFromJumpPad", true);
+    CHECK(world.event_parms(move, "AnimCfg_AnimEndNotify", {}));
+    CHECK_EQ(world.get_byte(pawn, "SpecialMove"), 0);
+    CHECK_EQ(world.get_byte(pawn, "CurrentJumpStatus"), 0);
+    CHECK(!world.get_bool(controller, "bJumpFromJumpPad"));
+    world.set_float(info, "WorldGravityZ", prior_gravity);
+    set_collision_world(previous);
+}
+
+TEST(w1_tv0043_npc_landed_calls_the_native_before_fallback_walking) {
+    auto* f = ready();
+    if (!f) return;
+    auto& world = *f->world;
+    auto* pawn = f->make("AliceGame.AliceGameKynapsePawn", nullptr, "NpcLandingPawn");
+    auto* controller = f->make("AliceGame.AliceGameKynapseAIController", nullptr, "NpcLandingController");
+    auto* pad = f->make("AliceGame.JumpPadNPC", nullptr, "NpcLandingPad");
+    auto* floor = f->make("Engine.BlockingVolume", nullptr, "NpcLandingFloor");
+    CHECK(pawn && controller && pad && floor);
+    if (!pawn || !controller || !pad || !floor) return;
+    world.set_object(pawn, "Controller", controller);
+    world.set_object(controller, "Pawn", pawn);
+    world.set_bool(floor, "bCollideActors", true);
+    put<int32_t>(pawn, "Health", 10);
+    const auto* binding = f->vm->find_function(controller, names().make("NotifyNPCLandedFromFalling"));
+    CHECK(binding);
+    if (!binding) return;
+    const auto original = f->vm->native_of(binding);
+    CHECK(original);
+    if (!original) return;
+
+    static int calls = 0;
+    calls = 0;
+    CHECK(f->vm->register_native(binding->path(), [](Vm& vm, Frame& frame, Object* receiver, uint8_t*) {
+        vm.finish(frame);
+        auto* current = vm.world->get_object(receiver, "Pawn");
+        CHECK_EQ(vm.world->get_byte(current, "Physics"), PHYS_Falling);
+        CHECK(vm.world->get_vec(current, "Velocity").z < 0.f);
+        ++calls;
+    }));
+    GeometryCollisionWorld collision;
+    collision.geometry.add_box({0, 0, -10}, {100, 100, 10}, floor);
+    collision.geometry.finalize();
+    auto* previous = collision_world();
+    set_collision_world(&collision);
+    world.set_vec(pawn, "Location", {0.f, 0.f, 110.f});
+    CHECK(place_pawn_on_floor(world, pawn));
+    const auto center = world.get_vec(pawn, "Location");
+    const auto land = [&](bool on_pad) {
+        world.set_vec(pawn, "Location", center);
+        world.set_vec(pawn, "Velocity", {0.f, 0.f, -300.f});
+        world.set_byte(pawn, "Physics", PHYS_Falling);
+        world.set_bool(pawn, "bInJumpPad", on_pad);
+        world.set_object(pawn, "JumpPad", on_pad ? pad : nullptr);
+        tick_pawn(world, pawn, 1.f / 30.f);
+        CHECK_EQ(world.get_byte(pawn, "Physics"), PHYS_Walking);
+        CHECK(!world.get_bool(pawn, "bInJumpPad"));
+        CHECK(!world.get_object(pawn, "JumpPad"));
+    };
+    land(false);
+    CHECK_EQ(calls, 1);
+    land(true);
+    CHECK_EQ(calls, 1);
+    CHECK(f->vm->register_native(binding->path(), original));
+    world.set_byte(pawn, "Physics", PHYS_Falling);
+    CHECK(call(world, controller, "NotifyNPCLandedFromFalling", {}));
+    CHECK_EQ(world.get_byte(pawn, "Physics"), PHYS_Falling);
     set_collision_world(previous);
     forget_pawn_movement(pawn);
 }

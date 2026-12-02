@@ -123,6 +123,7 @@ constexpr uint8_t PHYS_None = 0;
 constexpr uint8_t PHYS_Walking = 1;
 constexpr uint8_t PHYS_Falling = 2;
 constexpr uint8_t PHYS_Swimming = 3;
+constexpr uint8_t PHYS_Slide = 15;  // Alice extension
 constexpr uint8_t PHYS_Float = 17;  // Alice extension
 
 // Cooked defaults, read from the packages' CDOs when the pawn has them:
@@ -147,7 +148,7 @@ constexpr float kDefaultCollisionHalfHeight = 78.0f;
 // uses the live glide bounds and counts completed substeps against the physics
 // iteration budget. Returns the distance moved.
 float tick_pawn(World& world, Object* pawn, float dt, int iterations = 0);
-void tick_alice_special_move(World& world, Object* pawn);
+void tick_alice_special_move(World& world, Object* pawn, float dt);
 
 // AnimNotify_SlideToTarget, player path (SPEC-W1-vorpal-slide-and-pose).
 // `sampled` is the clip's RefBox travel between StartTime and EndTime in the

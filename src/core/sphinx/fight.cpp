@@ -200,8 +200,8 @@ int32_t attacking_count(bool active, bool has_target, const std::vector<bool>& a
 
 bool MiscEventLane::enqueue(SubconditionEvent event) {
     if (events_.size() == 30) return false;
-    if (event.type == 14 && std::any_of(events_.begin(), events_.end(),
-                                      [](const auto& queued) { return queued.type == 14; })) return true;
+    if (event.type == kNpcLandedFromFalling && std::any_of(events_.begin(), events_.end(),
+        [](const auto& queued) { return queued.type == kNpcLandedFromFalling; })) return true;
     events_.push_back(std::move(event));
     return true;
 }
@@ -318,7 +318,7 @@ std::optional<SubconditionResult> check_subconditions(std::vector<Subcondition>&
             if (event.type != row.type || float(draw) > row.chance || !row.remaining) continue;
             switch (event.type) {
                 case 2: if (row.name != event.name) continue; break;
-                case 0: case 3: case 4: case 8: break;
+                case 0: case 3: case 4: case 8: case kNpcLandedFromFalling: break;
                 case 9: {
                     const float squared = row.parameter * row.parameter;
                     if (!(squared >= 0 && squared < 2147483648.f)) continue;

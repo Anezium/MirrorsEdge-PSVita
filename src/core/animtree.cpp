@@ -1653,7 +1653,7 @@ void process_root_motion(AnimTreeRuntime::Impl* im, float dt) {
     if (mode == kRmmAccel && im->owner && world->is_live(im->owner) && world->pawn_class() &&
         im->owner->is_a(world->pawn_class())) {
         tick_pawn(*world, im->owner, dt);
-        tick_alice_special_move(*world, im->owner);
+        tick_alice_special_move(*world, im->owner, dt);
     }
     if (world->is_live(mesh) && mode != get_byte(mesh, "PreviousRMM", kRmmIgnore))
         world->set_byte(mesh, "PreviousRMM", mode);

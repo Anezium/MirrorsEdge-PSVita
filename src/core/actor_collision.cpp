@@ -597,6 +597,17 @@ Object* script_trace_source(Object* caller, bool force_controller) {
     return caller;
 }
 
+bool should_alice_collide(World& world, Object* controller, Object* actor, Object* component) {
+    bool collides = false;
+    world.event_parms(controller, "shouldAliceCollide", [&](Function* fn, uint8_t* parms) {
+        fill_object(fn, parms, "touchedActor", actor);
+        fill_object(fn, parms, "HitComponent", component);
+    }, [&](Function* fn, const uint8_t* parms) {
+        if (fn->return_prop) collides = bool_get(fn->return_prop, parms + fn->return_prop->offset);
+    });
+    return collides;
+}
+
 bool ActorLineTrace::accepts(Object* actor, Object* component, CollisionSource geometry) const {
     // BSP is queried outside the octree and has no actor ownership filter.
     if (geometry == CollisionSource::Bsp) return true;

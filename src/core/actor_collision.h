@@ -104,6 +104,7 @@ struct ActorLineTrace {
 };
 
 Object* script_trace_source(Object* caller, bool force_controller);
+bool should_alice_collide(World& world, Object* controller, Object* actor, Object* component);
 
 // Actor hits along a segment, nearest first. `extent` is the swept box half
 // size; `only_blocking` limits the test to bBlockActors actors (the pawn move),
