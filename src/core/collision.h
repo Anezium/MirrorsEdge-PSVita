@@ -45,6 +45,10 @@ enum class CollisionSource : uint8_t {
 // Any is an ordinary trace. Blocking is a pawn move. Clearance asks only
 // whether the box would end deeper than the contact skin in something, for a
 // move that is allowed to graze what it already touches.
+enum class KdopEntry { EntryAxis, AgainstTravel, CloseAxis, Reject };
+KdopEntry retail_kdop_entry(float enter, float leave, float exit_dot, bool nearly_parallel);
+float retail_trace_time(float raw, float distance, bool accurate, bool kdop);
+
 enum class SweepContact { Any, Blocking, Clearance };
 
 // Tolerances of a blocking sweep, in uu (docs/MOVEMENT.md). They are fixed
@@ -77,6 +81,14 @@ struct CollisionHit {
     // when recovery is needed. The slide caps the correction per sweep.
     // Zero for an entry or a contact too shallow to require recovery.
     float depth = 0.0f;
+    // Local kDOP triangle in the cooked mesh's collision order, when known.
+    int32_t mesh_triangle = -1;
+    Object* material_interface = nullptr;
+    Object* producer_phys_material = nullptr;
+    int32_t item = -1;
+    int32_t level_index = -1;
+    Name bone_name{};
+    bool start_penetrating = false;
 };
 
 // Optional eligibility and multi-hit output for script line checks. The
@@ -88,6 +100,8 @@ struct LineTraceQuery {
     bool complex = false;
     const CollisionActorFilter* filter = nullptr;
     bool retail_move_extent = false;
+    bool material = false;
+    bool retail_kdop = false;
     bool accepts(Object* actor, Object* component, CollisionSource source) const {
         return (!filter || (*filter)(actor)) && (!accept || accept(context, actor, component, source));
     }

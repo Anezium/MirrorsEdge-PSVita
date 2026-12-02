@@ -1021,7 +1021,11 @@ void n_SetDesiredRotation(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     float interpolation = vm.get_float(f);
     if (!vm.last_parm_given()) interpolation = -1.f;
     vm.finish(f);
-    (void)interpolation;
+    if (retail_extent_enabled() || W(vm, f).get_byte(self, "Physics") == PHYS_Slide) {
+        const bool changed = set_retail_desired_rotation(W(vm, f), self, target, lock, unlock, interpolation);
+        if (r) put_bool(r, changed);
+        return;
+    }
     bool changed = false;
     if (self && self->props) {
         if (Property* p = class_prop(self, "DesiredRotation")) {
@@ -1479,6 +1483,62 @@ void log_trace_gap(Vm& vm, const char* native) {
         log_once(vm, native, "no level collision world is installed");
 }
 
+Object* render_physical_material(World& world, Object* material);
+
+Object* concrete_trace_material(World& w, Object* material) {
+    auto* instances = w.linker().find_class("Engine.MaterialInstance");
+    std::set<Object*> seen;
+    while (material && material->is_a(instances) && seen.insert(material).second)
+        material = obj_ref(w, material, "Parent");
+    if (material && material->is_a(w.linker().find_class("Engine.Material"))) return material;
+    return nullptr;
+}
+
+Object* trace_physical_material(World& w, const CollisionHit& hit, Object*& material) {
+    auto* mesh = obj_ref(w, hit.component, "StaticMesh");
+    const auto* slots = object_array(hit.component, "Materials");
+    const auto slot = [&](size_t i) -> Object* {
+        auto* override = slots && i < size_t(slots->num) ? object_array_at(*slots, int32_t(i)) : nullptr;
+        return override ? override : static_mesh_trace_slot(w.linker(), mesh, i);
+    };
+    material = hit.material_interface;
+    if (!material && hit.source == CollisionSource::StaticMesh) {
+        const auto section = static_mesh_trace_section(mesh, hit.mesh_triangle);
+        if (section >= 0) material = slot(size_t(section));
+    }
+    if (auto* override = obj_ref(w, hit.component, "PhysMaterialOverride")) return override;
+    if (hit.producer_phys_material) return hit.producer_phys_material;
+    if (hit.source == CollisionSource::Convex || hit.source == CollisionSource::Box ||
+        hit.source == CollisionSource::Sphere)
+        if (auto* body_mat = obj_ref(w, static_mesh_trace_body(w.linker(), mesh), "PhysMaterial"))
+            return body_mat;
+    if (material) return render_physical_material(w, material);
+    if (hit.component && hit.component->is_a(w.linker().find_class("Engine.MeshComponent"))) {
+        const size_t count = std::max(static_mesh_trace_slots(mesh), size_t(slots ? slots->num : 0));
+        for (size_t i = 0; i < count; ++i)
+            if (auto* physical = render_physical_material(w, slot(i))) return physical;
+    }
+    return nullptr;
+}
+
+void publish_retail_trace_info(World& w, uint8_t* out, Property* property, const CollisionHit& hit) {
+    const auto* type = prop_struct_type(property);
+    if (!out || !type) return;
+    auto write = [&](const char* name, const auto& value) {
+        const auto* p = type->find_prop(names().make(name));
+        if (p && p->size() == sizeof(value))
+            std::memcpy(out + p->offset, &value, sizeof(value));
+    };
+    Object* material = nullptr;
+    Object* physical = hit.hit ? trace_physical_material(w, hit, material) : nullptr;
+    write("Material", concrete_trace_material(w, material));
+    write("PhysMaterial", physical);
+    write("Item", hit.item);
+    write("LevelIndex", hit.level_index);
+    write("BoneName", hit.bone_name);
+    write("HitComponent", hit.component);
+}
+
 // Host-only record of Engine.Actor.Trace inputs and outputs. AMR_TRACE_RECORD names the
 // file; when it is unset or empty, nothing is written and nothing is built.
 // It is compiled out on the Vita: the eboot's segment layout has no room for
@@ -1553,12 +1613,19 @@ void n_Trace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     uint8_t info_tmp[64] = {0};
     Property* info_prop = nullptr;
     uint8_t* info = vm.get_ref(f, info_tmp, &info_prop);
+    const bool hit_info_given = info != info_tmp && info_prop && prop_struct_type(info_prop);
     const int32_t extra = vm.get_int(f);
     vm.finish(f);
-    Object* source = script_trace_source(self, (extra & TraceForceController) != 0);
+    const bool retail = retail_extent_enabled();
+    Object* source = script_trace_source(self, !retail && (extra & TraceForceController) != 0);
     const auto targets = trace_actors ? ActorTraceTargets::Projectile : ActorTraceTargets::World;
-    const auto script = script_line_trace(source, targets, extra);
+    auto script = script_line_trace(source, targets, extra);
+    if (retail)
+        script.flags = retail_script_trace_flags(trace_actors, hit_info_given, extra,
+                                                w.get_bool(self, "bMoveIgnoresDestruction"));
     auto query = script.geometry_query();
+    query.material = retail && hit_info_given;
+    query.retail_kdop = retail;
     const auto filter = blocking_volume_trace_filter(source, script.flags);
     query.filter = filter ? &filter : nullptr;
 
@@ -1569,6 +1636,7 @@ void n_Trace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         perf::RootZone<perf::RootCollision> root;
         perf::Zone z(perf::kTraceBody);
         found = trace_geometry(&hit, start, end, extent, nullptr, &query);
+        if (found && retail) adjust_retail_trace_hit(hit, start, end);
     }
     CollisionHit actor_hit;
     if (actor_trace(w, source, start, end, extent, false, &actor_hit, &script) &&
@@ -1580,19 +1648,24 @@ void n_Trace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Object* hit_actor = nullptr;
     if (found) {
         hit_actor = hit.actor;
-        const Vec3 contact{hit.location.x - extent.x * hit.normal.x,
+        const Vec3 contact = retail ? hit.location : Vec3{hit.location.x - extent.x * hit.normal.x,
                            hit.location.y - extent.y * hit.normal.y,
                            hit.location.z - extent.z * hit.normal.z};
         if (loc) std::memcpy(loc, &contact, std::min<size_t>(12, size_t(loc_prop ? loc_prop->size() : 12)));
         if (norm) std::memcpy(norm, &hit.normal, std::min<size_t>(12, size_t(norm_prop ? norm_prop->size() : 12)));
     } else {
-        if (loc) std::memcpy(loc, &end, std::min<size_t>(12, size_t(loc_prop ? loc_prop->size() : 12)));
+        const Vec3 miss = retail ? Vec3{} : end;
+        if (loc) std::memcpy(loc, &miss, std::min<size_t>(12, size_t(loc_prop ? loc_prop->size() : 12)));
         if (norm) std::memset(norm, 0, size_t(norm_prop ? norm_prop->size() : 12));
     }
     if (info)
         for (size_t i = 0; i < size_t(info_prop ? info_prop->size() : 0); ++i) info[i] = 0;
-    if (found) fill_trace_hit(info, info_prop, hit);
-    log_trace_gap(vm, "Engine.Actor.Trace");
+    if (retail) {
+        if (hit_info_given) publish_retail_trace_info(w, info, info_prop, hit);
+    } else {
+        if (found) fill_trace_hit(info, info_prop, hit);
+        log_trace_gap(vm, "Engine.Actor.Trace");
+    }
     if (r) put_object(r, hit_actor);
 #ifdef __vita__
     (void)from_actor;  // only the host record below reads it
@@ -6067,10 +6140,23 @@ bool primitive_enable_force_translucency(World& w, Object* component, bool enabl
     return true;
 }
 
+bool pawn_revert_slide_move(World& w, Object* pawn, Vec3 start) {
+    return far_move_actor(w, pawn, start, false, false);
+}
+
+void pawn_set_slide_base(World& w, Object* pawn, Object* base, Vec3 floor) {
+    w.set_vec(pawn, "Floor", floor);
+    set_actor_base(w, pawn, base, nullptr, Name{}, true);
+}
+
 bool actor_set_physics(World& w, Object* actor, uint8_t physics) {
     if (!actor || !w.is_live(actor)) return false;
     if (get_byte(w, actor, "Physics", 0) == physics) return false;
     set_byte(w, actor, "Physics", physics);
+    if (physics == PHYS_Slide && w.get_object(actor, "Base")) {
+        w.set_vec(actor, "Floor", {0.f, 0.f, 1.f});
+        set_actor_base(w, actor, nullptr, nullptr, Name{}, true);
+    }
     // Shared setter's vector clear only runs on a transition to None or Rotating.
     if (retail_extent_enabled() && (physics == 0 || physics == 5)) {
         w.set_vec(actor, "Velocity", {});

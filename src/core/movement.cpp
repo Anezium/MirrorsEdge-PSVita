@@ -21,6 +21,7 @@
 #include "world.h"
 #include "actor_collision.h"
 #include "detmath.h"
+#include "ue_math.h"
 
 namespace amr {
 
@@ -423,8 +424,9 @@ void retail_step_move(World& w, CollisionWorld* cw, Object* pawn, const PawnShap
 // The walking caller has already committed the incoming hit. Every move
 // below consumes its own fraction and shares the same out Hit with stepUp.
 void retail_alice_step(World& w, CollisionWorld* cw, Object* pawn, const PawnShape& shape,
-                       const Vec3& desired, Vec3 delta, Vec3& location, SweepHit hit) {
-    const Vec3 down{0.f, 0.f, -retail_step_height(max_step_height(w, pawn))};
+                       const Vec3& desired, Vec3 delta, Vec3& location, SweepHit hit,
+                       Vec3 up = {0.f, 0.f, 1.f}) {
+    const Vec3 down = vmul(up, -retail_step_height(max_step_height(w, pawn)));
     const auto accum = [&] { return w.get_float(pawn, "fStepUpAccumZ"); };
     const auto record = [&](float dz) { w.set_float(pawn, "fStepUpAccumZ", accum() + dz); };
     const auto move = [&](Vec3 d, const char* phase) {
@@ -445,7 +447,7 @@ void retail_alice_step(World& w, CollisionWorld* cw, Object* pawn, const PawnSha
 
     for (;;) {
         bool owes_down = true;
-        const auto opening = retail_step_opening(hit.normal.z, hit.normal.z, accum(),
+        const auto opening = retail_step_opening(hit.normal.z, vdot(hit.normal, up), accum(),
                                                   w.get_float(pawn, "fStepUpBugZ"),
                                                   walkable_floor_z(w, pawn),
                                                   w.get_byte(pawn, "Physics") == PHYS_Walking);
@@ -464,7 +466,7 @@ void retail_alice_step(World& w, CollisionWorld* cw, Object* pawn, const PawnSha
             owes_down = false;
         }
         if (hit.time < 1.f) {
-            if (retail_step_recurse(hit.normal.z, hit.time, vdot(delta, delta)) &&
+            if (retail_step_recurse(vdot(hit.normal, up), hit.time, vdot(delta, delta)) &&
                 retail_step_eligible(w, pawn, hit)) {
                 if (owes_down) step_down();
                 // Down can replace Time, but must have left a blocked Hit
@@ -1130,6 +1132,354 @@ Vec3 bound_float_velocity(World& w, Object* pawn, const Vec3& acceleration, Vec3
     return velocity;
 }
 
+} // namespace
+
+Vec3 slide_calc_velocity(Vec3 v, Vec3 a, float dt, float friction, float speed, float accel_rate) {
+    const float a2 = vdot(a, a);
+    if (a2 == 0.f) {
+        v = brake_walking_velocity(v, dt, friction);
+    } else {
+        const float magnitude = detmath::sqrt(a2);
+        const Vec3 direction = a2 < 1e-8f ? Vec3{} : a2 == 1.f ? a : vmul(a, 1.f / magnitude);
+        if (magnitude > accel_rate) a = vmul(direction, accel_rate);
+        v = vsub(v, vmul(vsub(v, vmul(direction, vlen(v))), dt * friction));
+        v = vadd(v, vmul(a, dt));
+    }
+    const float size = vlen(v);
+    return size > speed && size > 0.f ? vmul(v, speed / size) : v;
+}
+
+float slide_substep(float remaining) {
+    return remaining > .05f ? std::min(.05f, remaining * .5f) : remaining;
+}
+
+Vec3 slide_floor_drift(Vec3 normal, float walkable, float friction, float gravity, float dt) {
+    if (normal.z < walkable || normal.z >= .99f || normal.z * friction >= 3.3f) return {};
+    const Vec3 q{0.f, 0.f, gravity * dt * dt / (2.f * std::max(.5f, friction))};
+    const Vec3 drift = vsub(q, vmul(normal, vdot(q, normal)));
+    return vdot(drift, q) >= 0.f ? drift : Vec3{};
+}
+
+float slide_unused_time(float remaining, float step, Vec3 moved, Vec3 delta) {
+    const float size = vlen(delta);
+    return size > 0.f ? remaining + step * (1.f - std::min(1.f, vlen_xy(moved) / size)) : 0.f;
+}
+
+bool slide_can_dispatch(float dt, int iterations) {
+    return dt >= .0003f && iterations < 8;
+}
+
+Vec3 slide_zone_velocity(Vec3 v, Vec3 zone, float dt) {
+    return vadd(v, vmul(zone, 25.f * dt));
+}
+
+bool slide_snap_to_floor(float distance, bool new_base, bool starts_penetrating) {
+    return new_base || distance > 2.4f || (distance < 1.9f && !starts_penetrating);
+}
+
+Vec3 slide_steep_nudge(Vec3 normal, float max_step, float distance) {
+    const Vec3 rise{0.f, 0.f, max_step};
+    return vsub(vadd(vmul(normal, .1f), vsub(rise, vmul(normal, vdot(rise, normal)))),
+                Vec3{0.f, 0.f, distance});
+}
+
+Vec3 slide_finish_velocity(uint8_t physics, bool teleported, Vec3 v, Vec3 displacement, float dt) {
+    if (physics == PHYS_Walking) {
+        if (!teleported) v = vmul(displacement, 1.f / dt);
+        v.z = 0.f;
+    }
+    return v;
+}
+
+namespace {
+
+Vec3 slide_local_up(World& w, Object* pawn) {
+    const auto rot = w.get_rot(pawn, "Rotation");
+    float x[3], y[3], z[3];
+    rot_axes(rot.pitch, rot.yaw, rot.roll, x, y, z);
+    return {z[0], z[1], z[2]};
+}
+
+bool slide_has_driver(World& w, Object* pawn) {
+    return w.get_object(pawn, "Controller") || w.get_bool(pawn, "bRunPhysicsWithNoController");
+}
+
+Vec3 slide_velocity(World& w, Object* pawn, float dt) {
+    auto* controller = w.get_object(pawn, "Controller");
+    const auto root = take_root_motion(w, pawn, dt);
+    auto v = w.get_vec(pawn, "Velocity");
+    auto a = w.get_vec(pawn, "Acceleration");
+    float modifier = controller && controller->is_a(w.linker().find_class("Engine.PlayerController"))
+        ? 1.f : pawn_float(w, pawn, "DesiredSpeed", 1.f);
+    if (w.get_bool(pawn, "bIsCrouched")) modifier *= w.get_float(pawn, "CrouchedPct");
+    else if (w.get_bool(pawn, "bIsWalking")) modifier *= w.get_float(pawn, "WalkingPct");
+    if (root.accel_mode) {
+        v = vadd(vmul(root.translation, 1.f / dt), take_slide_velocity(w, pawn, dt));
+        w.set_vec(pawn, "Acceleration", vmul(v, 1.f / dt));
+    } else {
+        const float cap = std::max(0.f, modifier * w.get_float(pawn, "AccelRate"));
+        if (w.get_bool(pawn, "bForceMaxAccel")) {
+            auto direction = unit_vector(a);
+            if (vdot(direction, direction) == 0.f) direction = unit_vector(v);
+            if (vdot(direction, direction) == 0.f) {
+                const auto rotation = w.get_rot(pawn, "Rotation");
+                float forward[3];
+                rot_to_vector(rotation.pitch, rotation.yaw, forward);
+                direction = {forward[0], forward[1], forward[2]};
+            }
+            a = vmul(direction, cap);
+            w.set_vec(pawn, "Acceleration", a);
+        }
+        const float speed = root.velocity_mode ? root.magnitude :
+            std::max(0.f, modifier * w.get_float(pawn, "GroundSpeed"));
+        v = slide_calc_velocity(v, a, dt, w.get_float(pawn, "SlideFriction"), speed, cap);
+    }
+    w.set_vec(pawn, "AngularVelocity", {});
+    w.set_vec(pawn, "Velocity", v);
+    return v;
+}
+
+float phys_float(World&, Object*, float, const PawnShape&, PawnMovementInfo*, int);
+
+float phys_slide(World& w, Object* pawn, float dt, const PawnShape& shape,
+                 PawnMovementInfo* info, int iterations) {
+    if (!slide_can_dispatch(dt, iterations)) return 0.f;
+    if (!slide_has_driver(w, pawn)) {
+        w.set_vec(pawn, "Velocity", {});
+        w.set_vec(pawn, "Acceleration", {});
+        return 0.f;
+    }
+    Vec3 local_velocity = slide_velocity(w, pawn, dt);
+    auto* volume = w.get_object(pawn, "PhysicsVolume");
+    if (w.get_bool(volume, "bVelocityAffectsWalking")) {
+        Vec3 zone = w.get_vec(volume, "ZoneVelocity");
+        w.event_parms(volume, "GetZoneVelocityForActor", [&](Function* fn, uint8_t* parms) {
+            for (auto* p : fn->own_props) if (p->pk == PropKind::Object && (p->prop_flags & CPF_Parm) && p != fn->return_prop) {
+                std::memcpy(parms + p->offset, &pawn, sizeof pawn);
+                break;
+            }
+        }, [&](Function* fn, const uint8_t* parms) {
+            if (fn->return_prop && fn->return_prop->size() == sizeof zone)
+                std::memcpy(&zone, parms + fn->return_prop->offset, sizeof zone);
+        });
+        local_velocity = slide_zone_velocity(local_velocity, zone, dt);
+    }
+    const Vec3 start = w.get_vec(pawn, "Location");
+    Vec3 location = start;
+    auto* old_base = w.get_object(pawn, "Base");
+    const Vec3 old_base_location = w.get_vec(old_base, "Location");
+    const Vec3 old_floor = w.get_vec(pawn, "Floor");
+    const Vec3 up = slide_local_up(w, pawn);
+    const float max_step = max_step_height(w, pawn);
+    const float probe_distance = retail_step_height(max_step);
+    const float walkable = walkable_floor_z(w, pawn);
+    const Vec3 extent{shape.radius, shape.radius, shape.half_height};
+    w.set_bool(pawn, "bJustTeleported", false);
+    float remaining = dt;
+    auto moved = [&] { return vlen(vsub(w.get_vec(pawn, "Location"), start)); };
+    auto falling = [&](float unused, bool already_falling) {
+        if (!already_falling) {
+            auto v = w.get_vec(pawn, "Velocity");
+            v.z = 0.f;
+            w.set_vec(pawn, "Velocity", v);
+        }
+        w.event(pawn, "Falling");
+        if (!w.is_live(pawn) || unused < .0003f || iterations > 7) return;
+        switch (w.get_byte(pawn, "Physics")) {
+            case PHYS_Slide: phys_slide(w, pawn, unused, shape, info, iterations); break;
+            case PHYS_Falling: phys_falling(w, pawn, unused, shape, info); break;
+            case PHYS_Walking: phys_walking(w, pawn, unused, shape, info); break;
+            case PHYS_Float: phys_float(w, pawn, unused, shape, info, iterations); break;
+            case 4:  // Flying handoff
+                if (already_falling) {
+                    w.set_vec(pawn, "Velocity", {0.f, 0.f, w.get_float(pawn, "AirSpeed")});
+                    w.set_vec(pawn, "Acceleration", {0.f, 0.f, w.get_float(pawn, "AccelRate")});
+                }
+                break;
+            default: break;
+        }
+    };
+    for (; remaining > 0.f && iterations < 8 && slide_has_driver(w, pawn);) {
+        ++iterations;
+        const float step = slide_substep(remaining);
+        remaining -= step;
+        const Vec3 substep_start = location;
+        const Vec3 delta = vmul(local_velocity, step);
+        const bool stationary = std::fabs(delta.x) < .0001f && std::fabs(delta.y) < .0001f &&
+                                std::fabs(delta.z) < .0001f;
+        auto* cw = movement_collision_for(location);
+        SweepHit forward;
+        forward.time = 1.f;
+        auto move = [&](Vec3 d, SweepHit& hit, const char* phase) {
+            retail_step_move(w, cw, pawn, shape, location, d, hit, phase);
+        };
+        bool obstructed = false;
+        if (stationary) {
+            remaining = 0.f;
+        } else {
+            const auto floor = w.get_vec(pawn, "Floor");
+            if (floor.z < .98f && vdot(delta, floor) < 0.f) {
+                forward = {true, 0.f, location, floor};
+                if (move_trace()) trace_contact("slide-cached-block", iterations, forward, delta, local_velocity);
+            } else {
+                move(delta, forward, "slide-forward");
+            }
+            obstructed = forward.time < 1.f;
+            if (obstructed) {
+                const Vec3 rest = vmul(delta, 1.f - forward.time);
+                if (retail_step_eligible(w, pawn, forward)) {
+                    retail_alice_step(w, cw, pawn, shape, unit_vector(delta), rest, location, forward, up);
+                    if (w.get_byte(pawn, "Physics") == PHYS_Falling) {
+                        falling(slide_unused_time(remaining, step, vsub(location, substep_start), delta), true);
+                        return moved();
+                    }
+                } else {
+                    if (forward.source == CollisionSource::Synthetic)
+                        report_bump(w, pawn, forward.actor, forward.component, forward.normal);
+                    else report_wall(w, pawn, forward);
+                    if (!w.is_live(pawn)) return moved();
+                    location = w.get_vec(pawn, "Location");
+                    if (w.get_byte(pawn, "Physics") == PHYS_Falling) {
+                        falling(slide_unused_time(remaining, step, vsub(location, substep_start), delta), true);
+                        return moved();
+                    }
+                    const auto wall = unit_vector({forward.normal.x, forward.normal.y, 0.f});
+                    const auto side = vsub(rest, vmul(wall, vdot(rest, wall)));
+                    if (vdot(side, delta) >= 0.f) {
+                        SweepHit second;
+                        move(side, second, "slide-side");
+                        if (second.time < 1.f) {
+                            if (second.source == CollisionSource::Synthetic)
+                                report_bump(w, pawn, second.actor, second.component, second.normal);
+                            else report_wall(w, pawn, second);
+                            if (!w.is_live(pawn) || w.get_byte(pawn, "Physics") != PHYS_Slide) return moved();
+                            location = w.get_vec(pawn, "Location");
+                            const auto second_wall = unit_vector({second.normal.x, second.normal.y, 0.f});
+                            const Vec3 rest_side = vmul(side, 1.f - second.time);
+                            auto adjusted = vdot(wall, second_wall) <= 0.f
+                                ? slide_between(rest_side, wall, second_wall)
+                                : slide_on(rest_side, second_wall);
+                            if (vdot(adjusted, delta) >= 0.f) move(adjusted, second, "slide-two-wall");
+                        }
+                    }
+                }
+            } else w.set_float(pawn, "fStepUpAccumZ", 0.f);
+        }
+        if (!w.is_live(pawn)) return moved();
+        if (w.get_byte(pawn, "Physics") == PHYS_Swimming) return moved();  // Alice startSwimming leaf.
+
+        auto* base = w.get_object(pawn, "Base");
+        const auto base_delta = vsub(w.get_vec(base, "Location"), old_base_location);
+        bool unchanged_base = base == old_base && vdot(base_delta, base_delta) == 0.f;
+        if (base && !unchanged_base) w.set_bool(pawn, "bForceFloorCheck", true);
+        SweepHit floor;
+        floor.time = 1.f;
+        float distance = probe_distance;
+        if (stationary && base && w.get_bool(base, "bWorldGeometry") && unchanged_base &&
+            vlen(vsub(location, start)) == 0.f && !w.get_bool(pawn, "bForceFloorCheck")) {
+            floor = {true, .1f, location, w.get_vec(pawn, "Floor"), base};
+            distance = 2.4f;
+        } else {
+            const ActorLineTrace policy{pawn, ActorTraceTargets::Blocking, false, false, false, 0x20DF};
+            auto query = policy.geometry_query();
+            query.retail_kdop = true;
+            const auto filter = blocking_volume_trace_filter(pawn, policy.flags);
+            query.filter = filter ? &filter : nullptr;
+            auto* cylinder = pawn_component(w, pawn);
+            const auto offset = w.get_vec(cylinder, "Translation");
+            const auto center = vadd(location, offset);
+            const auto floor_delta = vmul(up, -probe_distance);
+            const auto end = vadd(center, floor_delta);
+            if (cw && cw->line_trace(center, end, extent, &floor, nullptr, -2.f, false,
+                                    SweepContact::Any, &query))
+                adjust_retail_trace_hit(floor, center, end);
+            SweepHit actor_hit;
+            if (actor_trace(w, pawn, center, end, extent, false, &actor_hit, &policy) &&
+                (!floor.hit || actor_hit.time <= floor.time)) floor = actor_hit;
+            if (floor.hit) distance = probe_distance * floor.time;
+            else floor.time = 1.f;
+            w.set_bool(pawn, "bForceFloorCheck", false);
+            if (move_trace()) trace_contact("slide-floor", iterations, floor, floor_delta, local_velocity);
+        }
+        const Vec3 normal = floor.normal;
+        if (floor.hit) w.set_vec(pawn, "Floor", normal);
+        info->on_floor = floor.hit && floor.time < 1.f && normal.z >= walkable;
+        if (info->on_floor) {
+            info->floor_normal = normal;
+            const bool new_base = floor.actor != base;
+            if (slide_snap_to_floor(distance, new_base, floor.start_penetrating)) {
+                SweepHit snap;
+                move({0.f, 0.f, 2.15f - distance}, snap, "slide-floor-snap");
+                if (snap.time >= 1.f && new_base) {
+                    pawn_set_slide_base(w, pawn, floor.actor, normal);
+                    location = w.get_vec(pawn, "Location");
+                }
+            }
+            const auto drift = slide_floor_drift(normal, walkable,
+                object_float(w.get_object(pawn, "PhysicsVolume"), "GroundFriction", kDefaultGroundFriction),
+                actor_gravity_z(w, pawn), dt);
+            if (vdot(drift, drift) > 0.f) {
+                SweepHit sliding;
+                move(drift, sliding, "slide-floor-drift");
+            }
+            continue;
+        }
+
+        bool revert = false;
+        if (floor.hit && normal.z < walkable && !stationary && vdot(delta, normal) < 0.f) {
+            SweepHit steep;
+            const auto nudge = slide_steep_nudge(normal, max_step, distance);
+            move(nudge, steep, "slide-steep");
+            revert = obstructed && steep.time < 1.f;
+        }
+        auto* controller = w.get_object(pawn, "Controller");
+        if (!revert && controller && w.vm().is_event_probed(controller, names().make("MayFall")) &&
+            w.vm().find_function(controller, names().make("MayFall"))) {
+            w.set_bool(pawn, "bCanJump", true);
+            w.event_parms(controller, "MayFall", [&](Function* fn, uint8_t* parms) {
+                for (auto* p : fn->own_props) {
+                    if (!(p->prop_flags & CPF_Parm) || p == fn->return_prop) continue;
+                    if (p->pk == PropKind::Bool) bool_set(p, parms + p->offset, floor.hit);
+                    if (p->pk == PropKind::Struct && p->size() == sizeof normal)
+                        std::memcpy(parms + p->offset, &normal, sizeof normal);
+                }
+            });
+        }
+        const bool can_jump = w.get_bool(pawn, "bCanJump");
+        const bool exceptional = !can_jump && (!old_base ||
+            (!w.get_bool(old_base, "bCollideActors") && old_base != w.world_info()));
+        if (!revert && (w.get_bool(pawn, "bJustTeleported") || exceptional ||
+            (can_jump && (w.get_bool(pawn, "bCanWalkOffLedges") ||
+                          (!w.get_bool(pawn, "bIsWalking") && !w.get_bool(pawn, "bIsCrouched")))))) {
+            falling(slide_unused_time(remaining, step, vsub(location, substep_start), delta), false);
+            return moved();
+        }
+        w.set_vec(pawn, "Velocity", {});
+        w.set_vec(pawn, "Acceleration", {});
+        pawn_revert_slide_move(w, pawn, start);
+        w.set_bool(pawn, "bJustTeleported", false);
+        const auto old_base_physics = w.get_byte(old_base, "Physics");
+        if (old_base && w.is_live(old_base) &&
+            (w.get_bool(old_base, "bStatic") || w.get_bool(old_base, "bWorldGeometry") ||
+             !w.get_bool(old_base, "bMovable") ||
+             (w.get_bool(old_base, "bCollideActors") &&
+              (old_base_physics == 7 || old_base_physics == 10 ||
+               w.get_bool(old_base, "bCollideAsEncroacher")) &&
+              vlen(vsub(w.get_vec(old_base, "Location"), old_base_location)) == 0.f)))
+            pawn_set_slide_base(w, pawn, old_base, old_floor);
+        w.event(controller, "FailMove");
+        return moved();
+    }
+    w.set_vec(pawn, "Velocity", slide_finish_velocity(w.get_byte(pawn, "Physics"),
+        w.get_bool(pawn, "bJustTeleported"), w.get_vec(pawn, "Velocity"), vsub(location, start), dt));
+    w.event_parms(w.get_object(pawn, "Controller"), "PostPhysWalking",
+                 [&](Function* fn, uint8_t* parms) {
+        for (auto* p : fn->own_props) if (p->pk == PropKind::Float && (p->prop_flags & CPF_Parm) && p != fn->return_prop)
+            std::memcpy(parms + p->offset, &dt, sizeof dt);
+    });
+    return moved();
+}
+
 bool float_or_falling(World& w, Object* pawn) {
     if (!w.is_live(pawn)) return false;
     const auto mode = w.get_byte(pawn, "Physics");
@@ -1474,6 +1824,29 @@ int32_t kynapse_rotation_axis(int32_t current, int32_t desired, int32_t step) {
     return uint16_t(uint16_t(current) + std::clamp(rot_delta(uint16_t(current), uint16_t(desired)), -step, step));
 }
 
+bool set_retail_desired_rotation(World& w, Object* pawn, Rot3 target, bool lock,
+                                 bool unlock, float interpolation) {
+    if (!pawn || w.get_bool(pawn, "bLockDesiredRotation")) return false;
+    target = {uint16_t(target.pitch), uint16_t(target.yaw), uint16_t(target.roll)};
+    const auto old = w.get_rot(pawn, "DesiredRotation");
+    const bool changed = rot_delta(old.pitch, target.pitch) || rot_delta(old.yaw, target.yaw) ||
+                         rot_delta(old.roll, target.roll);
+    w.set_rot(pawn, "DesiredRotation", target);
+    w.set_bool(pawn, "bDesiredRotationSet", true);
+    w.set_bool(pawn, "bLockDesiredRotation", lock);
+    w.set_bool(pawn, "bUnlockWhenReached", unlock);
+    if (changed && interpolation > 0.f) {
+        const auto current = w.get_rot(pawn, "Rotation");
+        const auto rate = [&](int32_t from, int32_t to) {
+            return int32_t(std::clamp(float(rot_delta(from, to)) / interpolation, -2147483520.f, 2147483520.f));
+        };
+        w.set_rot(pawn, "RotationRate", {rate(current.pitch, target.pitch),
+                                        rate(current.yaw, target.yaw),
+                                        rate(current.roll, target.roll)});
+    }
+    return changed;
+}
+
 void tick_desired_rotation(World& w, Object* pawn, float dt) {
     if (!pawn || !w.get_bool(pawn, "bDesiredRotationSet")) return;
     const Rot3 cur = w.get_rot(pawn, "Rotation");
@@ -1481,7 +1854,17 @@ void tick_desired_rotation(World& w, Object* pawn, float dt) {
     const Rot3 rate = w.get_rot(pawn, "RotationRate");
     Rot3 next = cur;
     const bool kynapse = pawn_movement_info(pawn).kynapse_rotation;
-    if (kynapse) {
+    const bool slide_rotation = w.get_byte(pawn, "Physics") == PHYS_Slide &&
+                                w.get_bool(pawn, "bForceDesiredRotation");
+    if (slide_rotation) {
+        const float scale = pawn_float(w, pawn, "SpeakRotateRate", 1.f) * dt;
+        auto turn = [&](int32_t c, int32_t d, int32_t r) {
+            const auto step = int32_t(std::min(65536.f, std::fabs(std::floor(float(r) * scale + .5f))));
+            return kynapse_rotation_axis(c, d, step);
+        };
+        next = {turn(cur.pitch, want.pitch, rate.pitch), turn(cur.yaw, want.yaw, rate.yaw),
+                w.get_bool(pawn, "bRollToDesired") ? turn(cur.roll, want.roll, rate.roll) : cur.roll};
+    } else if (kynapse) {
         const bool forced = w.get_bool(pawn, "bForceDesiredRotation");
         const auto steps = kynapse_rotation_steps(rate, dt, w.get_object(pawn, "Controller") != nullptr, forced);
         next = {kynapse_rotation_axis(cur.pitch, want.pitch, steps.pitch),
@@ -1494,9 +1877,13 @@ void tick_desired_rotation(World& w, Object* pawn, float dt) {
         next.roll = rot_move(cur.roll, rot_delta(cur.roll, want.roll),
                              std::fabs(float(rate.roll)) * dt);
     }
-    if (next.pitch != cur.pitch || next.yaw != cur.yaw || next.roll != cur.roll)
+    if (next.pitch != cur.pitch || next.yaw != cur.yaw || next.roll != cur.roll) {
+        // The slide pawn's swept primitive is a vertical cylinder. A pure
+        // rotation does not change its swept extent or test a translation.
         w.set_rot(pawn, "Rotation", next);
-    const bool reached = kynapse ?
+        if (slide_rotation) actor_refresh_collision_components(pawn);
+    }
+    const bool reached = (kynapse || slide_rotation) ?
         !rot_delta(next.pitch, want.pitch) && !rot_delta(next.yaw, want.yaw) && !rot_delta(next.roll, want.roll) :
         next.pitch == want.pitch && next.yaw == want.yaw && next.roll == want.roll;
     if (reached) {
@@ -1633,7 +2020,8 @@ float tick_pawn(World& w, Object* pawn, float dt, int iterations) {
     if (!pawn || !pawn->props || dt <= 0.f) return 0.f;
     const uint8_t physics = w.get_byte(pawn, "Physics");
     const bool floating = physics == PHYS_Float;
-    if (physics != PHYS_Walking && physics != PHYS_Falling && !floating) return 0.f;
+    const bool sliding = physics == PHYS_Slide;
+    if (physics != PHYS_Walking && physics != PHYS_Falling && !floating && !sliding) return 0.f;
     const PawnShape shape = pawn_shape(w, pawn);
     ++g_move_tick;
 
@@ -1643,7 +2031,8 @@ float tick_pawn(World& w, Object* pawn, float dt, int iterations) {
     float moved = 0.f;
     {
         perf::Zone z(perf::kPhysWalk);
-        if (floating) moved = phys_float(w, pawn, dt, shape, &info, iterations);
+        if (sliding) moved = phys_slide(w, pawn, dt, shape, &info, iterations);
+        else if (floating) moved = phys_float(w, pawn, dt, shape, &info, iterations);
         else
         if (physics == PHYS_Falling) moved = phys_falling(w, pawn, dt, shape, &info);
         else moved = phys_walking(w, pawn, dt, shape, &info);

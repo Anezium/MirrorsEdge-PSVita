@@ -422,6 +422,7 @@ uint64_t engine_probe_mask(Name event) {
     if (event == names().make("PreBeginPlay")) return uint64_t{1} << 55;
     if (event == names().make("PostBeginPlay")) return uint64_t{1} << 57;
     // The cooked KynapseAIController adds this probe to AIController.
+    if (event == names().make("MayFall")) return uint64_t{1} << 33;
     if (event == names().make("HearNoise")) return uint64_t{1} << 42;
     return 0;
 }
@@ -909,15 +910,44 @@ void Vm::call_function(Frame& caller, Object* self, Function* fn, uint8_t* resul
     auto next_parm = [&]() -> Property* {
         while (pi < fn->own_props.size()) {
             Property* p = fn->own_props[pi++];
-            if (p->prop_flags & CPF_Parm) return p;
+            if ((p->prop_flags & CPF_Parm) && !(p->prop_flags & CPF_ReturnParm)) return p;
         }
         return nullptr;
     };
     try {
         Property* p = nullptr;
+        int argument = 0;
         while (caller.ip < caller.code_size && caller.code[caller.ip] != EX_EndFunctionParms) {
             p = next_parm();
-            if (!p) fail(&caller, "too many arguments to " + fn->path());
+            if (!p) {
+                // GotoState does not unwind an already running body. A
+                // subsequent virtual call is resolved in the new state, but
+                // the call site still emits the lexical state's arguments
+                // (e.g. PlayerSlide -> PlayerWalking UpdateAccel). Evaluate
+                // surplus actuals with their original types, not the live
+                // function's return slot or unrelated locals.
+                Property* discarded = nullptr;
+                const auto* lexical = caller.node && caller.node->outer &&
+                    caller.node->outer->kind == ObjKind::State && caller.object == self
+                    ? static_cast<const State*>(caller.node->outer) : nullptr;
+                if (lexical && lexical != dispatch_state(self)) {
+                    const auto* prototype = resolve_function(self->cls, lexical, fn->name);
+                    int index = 0;
+                    if (prototype && prototype != fn)
+                        for (auto* property : prototype->own_props)
+                            if ((property->prop_flags & CPF_Parm) &&
+                                !(property->prop_flags & CPF_ReturnParm) && index++ == argument) {
+                                discarded = property;
+                                break;
+                            }
+                }
+                if (!discarded) fail(&caller, "too many arguments to " + fn->path());
+                Temp unused(discarded, discarded->size());
+                step(caller, caller.object, unused.data());
+                ++argument;
+                continue;
+            }
+            ++argument;
             skipped_optional_ = false;
             uint8_t* cur = nullptr;
             if (p->prop_flags & CPF_OutParm) {

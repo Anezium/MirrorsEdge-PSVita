@@ -430,6 +430,93 @@ bool load_static_mesh(Linker& lk, Object* mesh, RenderMesh* out, std::string* er
     return load_lod0(d, n, pos, mesh->package, &lk, out, error);
 }
 
+void retain_static_mesh_trace_data(Object* mesh) {
+    if (!mesh || !mesh->package || mesh->export_index < 0) return;
+    auto& pkg = *mesh->package;
+    const auto index = size_t(mesh->export_index);
+    if (pkg.trace_mesh_refs_.count(index) || pkg.released()) return;
+
+    std::vector<uint8_t> owned;
+    const uint8_t* d = nullptr;
+    size_t n = 0, pos = 0;
+    Package::TraceMeshRefs refs;
+    if (!native_tail(pkg, index, &owned, &pos, &d, &n) || !in_range(pos, 32, n)) return;
+    refs.body = bei32(d + pos + 28);
+    pos += 32;
+    Bulk nodes, triangles;
+    if (!read_bulk(d, n, pos, &nodes) || !read_bulk(d, n, nodes.end, &triangles)) return;
+    pos = triangles.end;
+    if (!in_range(pos, 24, n) || bei32(d + pos + 4) <= 0) return;
+    pos += 8;
+    const int32_t bulk_size = bei32(d + pos + 8);
+    const int32_t bulk_offset = bei32(d + pos + 12);
+    pos += 16;
+    if (bulk_size > 0 && size_t(bulk_offset) == pos) {
+        if (!in_range(pos, size_t(bulk_size), n)) return;
+        pos += size_t(bulk_size);
+    }
+    if (!in_range(pos, 4, n)) return;
+    const int32_t count = bei32(d + pos);
+    pos += 4;
+    if (count < 0 || count > 4096) return;
+    for (int32_t i = 0; i < count; ++i) {
+        if (!in_range(pos, 40, n)) return;
+        refs.sections.push_back(bei32(d + pos));
+        const int32_t ranges = bei32(d + pos + 36);
+        pos += 40;
+        if (ranges < 0 || !in_range(pos, size_t(ranges) * 8 + 1, n)) return;
+        pos += size_t(ranges) * 8 + 1;
+    }
+    if (!in_range(pos, 8, n)) return;
+    Bulk positions;
+    if (!read_bulk(d, n, pos + 8, &positions)) return;
+    // Match the collision cook's rejection of invalid vertex references.
+    // Single-section meshes do not need a per-triangle lookup table.
+    if (count > 1 && triangles.elem_size >= 8) {
+        refs.triangle_sections.reserve(size_t(triangles.count));
+        for (int32_t i = 0; i < triangles.count; ++i) {
+            const uint8_t* tri = d + triangles.data + size_t(i) * size_t(triangles.elem_size);
+            if (int16_t(be16(tri)) < 0 || be16(tri) >= positions.count ||
+                int16_t(be16(tri + 2)) < 0 || be16(tri + 2) >= positions.count ||
+                int16_t(be16(tri + 4)) < 0 || be16(tri + 4) >= positions.count)
+                continue;
+            refs.triangle_sections.push_back(be16(tri + 6));
+        }
+    }
+    pkg.trace_mesh_refs_.emplace(index, std::move(refs));
+}
+
+Object* static_mesh_trace_body(Linker& lk, Object* mesh) {
+    retain_static_mesh_trace_data(mesh);
+    if (!mesh || !mesh->package) return nullptr;
+    const auto& refs = mesh->package->trace_mesh_refs_;
+    const auto it = refs.find(size_t(mesh->export_index));
+    return it != refs.end() ? lk.resolve(mesh->package, it->second.body) : nullptr;
+}
+
+size_t static_mesh_trace_slots(Object* mesh) {
+    retain_static_mesh_trace_data(mesh);
+    if (!mesh || !mesh->package) return 0;
+    const auto& refs = mesh->package->trace_mesh_refs_;
+    const auto it = refs.find(size_t(mesh->export_index));
+    return it != refs.end() ? it->second.sections.size() : 0;
+}
+
+int32_t static_mesh_trace_section(Object* mesh, int32_t triangle) {
+    const auto count = static_mesh_trace_slots(mesh);
+    if (count == 1) return 0;
+    if (count == 0 || triangle < 0) return -1;
+    const auto& sections = mesh->package->trace_mesh_refs_.at(size_t(mesh->export_index)).triangle_sections;
+    if (size_t(triangle) >= sections.size() || sections[size_t(triangle)] >= count) return -1;
+    return sections[size_t(triangle)];
+}
+
+Object* static_mesh_trace_slot(Linker& lk, Object* mesh, size_t slot) {
+    if (slot >= static_mesh_trace_slots(mesh)) return nullptr;
+    const auto& refs = mesh->package->trace_mesh_refs_.at(size_t(mesh->export_index));
+    return lk.resolve(mesh->package, refs.sections[slot]);
+}
+
 Object* static_mesh_first_material(Linker& lk, Object* mesh) {
     if (!mesh || !mesh->package || mesh->export_index < 0) return nullptr;
     auto& package = *mesh->package;

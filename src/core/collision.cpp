@@ -82,6 +82,19 @@ struct CollisionAssetCache {
     static void seed_bounds(Package& package, size_t index, const uint8_t* bounds);
 };
 
+KdopEntry retail_kdop_entry(float enter, float leave, float exit_dot, bool nearly_parallel) {
+    if (enter >= 0.f) return KdopEntry::EntryAxis;
+    if (nearly_parallel) return KdopEntry::CloseAxis;
+    if (leave < -enter && exit_dot > 0.f) return KdopEntry::Reject;
+    return KdopEntry::AgainstTravel;
+}
+
+float retail_trace_time(float raw, float distance, bool accurate, bool kdop) {
+    const float backup = accurate || distance <= 0.f
+        ? 0.f : std::clamp(.1f * distance, .1f, kdop ? 4.f : 1.f) / distance;
+    return std::clamp(raw - backup, 0.f, 1.f);
+}
+
 namespace { bool cooked_flags_mode = false; }
 void set_cooked_collision_flags(bool enabled) { cooked_flags_mode = enabled; }
 bool cooked_collision_flags() { return cooked_flags_mode; }
@@ -1472,6 +1485,46 @@ bool sweep_triangle(const Vec3& start, const Vec3& dir, const Vec3& extent, cons
     return true;
 }
 
+// Retail kDOP swept box: retain both ends of the interval so an overlap
+// can be classified using its actual exit axis rather than the face winding.
+bool retail_sweep_triangle(const Vec3& start, const Vec3& dir, const Vec3& extent,
+                           const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& normal,
+                           float* time, Vec3* hit_normal) {
+    float enter = -INFINITY, leave = INFINITY;
+    float nearest = INFINITY;
+    Vec3 entry_normal = normal, exit_normal = normal, close_normal = normal;
+    bool close_parallel = false;
+    auto clip = [&](const Vec3& plane, const Vec3& anchor, float support) {
+        const float gap = dot(plane, sub(anchor, start)) + support;
+        const float speed = dot(plane, dir);
+        const bool parallel = std::fabs(speed) < 1e-8f;
+        if (gap < nearest) {
+            nearest = gap;
+            close_normal = plane;
+            close_parallel = parallel;
+        }
+        if (parallel) return gap >= 0.f;
+        const float t = gap / speed;
+        if (speed < 0.f && t > enter) {
+            enter = t;
+            entry_normal = plane;
+        } else if (speed > 0.f && t < leave) {
+            leave = t;
+            exit_normal = plane;
+        }
+        return enter <= leave && leave >= 0.f && enter < 1.f;
+    };
+    if (!expanded_triangle_planes(extent, a, b, c, normal, clip)) return false;
+    const auto kind = retail_kdop_entry(enter, leave, dot(exit_normal, dir), close_parallel);
+    if (kind == KdopEntry::Reject) return false;
+    auto chosen = kind == KdopEntry::EntryAxis ? entry_normal :
+                  kind == KdopEntry::CloseAxis ? close_normal : entry_normal;
+    if (dot(chosen, dir) > 0.f) chosen = mul(chosen, -1.f);
+    *time = std::max(enter, 0.f);
+    *hit_normal = chosen;
+    return true;
+}
+
 // Blocking sweep of a pawn move (docs/MOVEMENT.md). The decision uses
 // positions relative to the start, so it does not lose precision far from the
 // origin, and the unrounded `motion` the pawn asked for. A plane stops the
@@ -1718,7 +1771,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         return slab_test(lo, hi, start, dir, 1.0f, &near) && (collect || near <= best + 4e-6f);
     };
     auto triangle = [&](const Vec3& a, const Vec3& b, const Vec3& c, uint32_t rank,
-                        uint32_t id, const Group& group) {
+                        uint32_t id, const Group& group, int32_t mesh_triangle = -1) {
         Vec3 normal{};
         float time = 0.0f, depth = 0.0f;
         if (point) {
@@ -1731,9 +1784,13 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                 if (!ray_triangle(start, dir, a, b, c, &time)) return false;
             } else {
                 const Vec3 face = normal;
-                if (!sweep_triangle(start, dir, extent, a, b, c, face, 1.0f, contact, motion,
-                                    &time, &normal, &depth))
-                    return false;
+                const bool retail = query && query->retail_kdop && contact == SweepContact::Any &&
+                                    CollisionSource(group.source) == CollisionSource::StaticMesh;
+                const bool found = retail
+                    ? retail_sweep_triangle(start, dir, extent, a, b, c, face, &time, &normal)
+                    : sweep_triangle(start, dir, extent, a, b, c, face, 1.0f, contact, motion,
+                                     &time, &normal, &depth);
+                if (!found) return false;
             }
             if (!(time >= 0.0f && time < 1.0f)) return false;
         }
@@ -1743,6 +1800,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         CollisionHit candidate{true, time, point ? start : add(start, mul(dir, time)), normal,
                                group.actor, group.component, CollisionSource(group.source), int32_t(id)};
         candidate.depth = depth;
+        candidate.mesh_triangle = mesh_triangle;
         if (collect) query->collect(candidate);
         if (closer) {
             best = time;
@@ -1771,7 +1829,8 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                 const Vec3 b = in.world(positions[tri.vertex[1]]);
                 const Vec3 c = in.world(positions[tri.vertex[2]]);
                 const uint32_t rank = alc3::rank_at(view.rank, in.rank + i);
-                if (triangle(a, b, c, rank, in.first_id + tri.ordinal, level_groups_[in.groups[tri.source]]))
+                if (triangle(a, b, c, rank, in.first_id + tri.ordinal, level_groups_[in.groups[tri.source]],
+                             int32_t(tri.ordinal)))
                     return true;
             }
             return false;
@@ -1896,14 +1955,23 @@ bool CollisionGeometry::trace_node(uint32_t node_index, const Vec3& start, const
                 if (!ray_triangle(start, dir, a, b, c, &tt)) continue;
                 if (!filter_normal) nrm = triangle_normal(t);
             } else {
-                if (!sweep_triangle(start, dir, extent, a, b, c, normal, max_time, contact, motion,
-                                    &tt, &nrm, &depth))
-                    continue;
+                const bool retail = query && query->retail_kdop && contact == SweepContact::Any &&
+                                    CollisionSource(g.source) == CollisionSource::StaticMesh;
+                const bool found = retail
+                    ? retail_sweep_triangle(start, dir, extent, a, b, c, normal, &tt, &nrm)
+                    : sweep_triangle(start, dir, extent, a, b, c, normal, max_time, contact, motion,
+                                     &tt, &nrm, &depth);
+                if (!found) continue;
             }
             if (tt < 0.0f || tt >= max_time || (!collect && tt >= *best)) continue;
             CollisionHit candidate{true, tt, add(start, mul(dir, tt)), nrm, g.actor, g.component,
                                    CollisionSource(g.source), int32_t(order_data()[node.start + i])};
             candidate.depth = depth;
+            if (query && query->material && candidate.source == CollisionSource::StaticMesh) {
+                size_t first = size_t(candidate.triangle);
+                while (first && triangle_data()[first - 1].group == t.group) --first;
+                candidate.mesh_triangle = candidate.triangle - int32_t(first);
+            }
             if (collect) query->collect(candidate);
             if (tt < *best) {
                 *best = tt;

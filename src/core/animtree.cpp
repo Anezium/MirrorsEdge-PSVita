@@ -2779,6 +2779,8 @@ void animtree_retain_level_assets(Linker& lk, const std::vector<Object*>& object
     const auto* mover_class = lk.find_class("Engine.InterpActor");
     for (auto* object : objects) {
         if (!object) continue;
+        if (retail_extent_enabled() && object->is_a(lk.find_class("Engine.StaticMesh")))
+            retain_static_mesh_trace_data(object);
         if (!level_packages.empty() && (!object->package ||
             std::find(level_packages.begin(), level_packages.end(), object->package->name()) ==
                 level_packages.end())) continue;

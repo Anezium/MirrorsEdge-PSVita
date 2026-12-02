@@ -91,3 +91,20 @@ REQ-0054 PlayerStart investigations. The default profile and collision cache
 format are unchanged. The 960 geometry fixture tests a frozen approach, not a
 guarantee that a live player reaches that contact or can reproduce the full
 route.
+
+The same profile enables RES-0059 Actor.Trace hit-info publication. Script
+extents still pass through unchanged. A winning mesh hit can publish its
+component's physical override even at time zero. Compact mesh section and
+BodySetup references are retained before releasing package bodies. The
+physical material is resolved separately from the concrete render material.
+The host supplies the geometry result it has, not a reconstruction of masked
+texture samples or skeletal per-bone contacts.
+
+The cooked PlayerSlide state controls steering, braking input, facing and
+admission. Physics 15 applies a separate native velocity and support loop.
+Its direct floor probe follows the pawn's local up axis. It does not apply
+the walking move's horizontal velocity reconstruction to a live slide, or
+synthesize a jump for the pressed-jump flag. The launch/landing and material
+fixtures cover static semantics, not an Xbox motion oracle. Collision still
+uses the host MoveActor and component representations, so a supported
+contact does not guarantee a completed route.

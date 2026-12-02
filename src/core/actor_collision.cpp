@@ -581,6 +581,27 @@ bool script_shape_enabled(Object* actor, Object* component, const Vec3& extent,
 
 }  // namespace
 
+uint32_t retail_script_trace_flags(bool actors, bool hit_info, int32_t extra, bool ignores_destruction) {
+    uint32_t flags = actors ? (extra & 8 ? 0x20DFu : 0x20BFu) : 0x2086u;
+    if (hit_info) flags |= 0x800;
+    if (extra & 1) flags |= 0x20000;
+    if (extra & 2) flags |= 0x8000;
+    if (extra & 4) flags &= ~0x2u;
+    if (ignores_destruction) flags |= 0x100000;
+    return flags;
+}
+
+void adjust_retail_trace_hit(CollisionHit& hit, Vec3 start, Vec3 end) {
+    const bool simple = hit.source == CollisionSource::Convex ||
+                        hit.source == CollisionSource::Box || hit.source == CollisionSource::Sphere;
+    if (!simple && hit.source != CollisionSource::StaticMesh) return;
+    const Vec3 delta{end.x - start.x, end.y - start.y, end.z - start.z};
+    const float distance = detmath::sqrt(delta.x * delta.x + delta.y * delta.y + delta.z * delta.z);
+    if (distance <= 0.f) return;
+    hit.time = retail_trace_time(hit.time, distance, false, !simple);
+    hit.location = {start.x + delta.x * hit.time, start.y + delta.y * hit.time, start.z + delta.z * hit.time};
+}
+
 Object* script_trace_source(Object* caller, bool force_controller) {
     if (!force_controller && class_contains(caller, Controller)) {
         if (Object* pawn = object_prop(caller, ControllerPawn)) return pawn;

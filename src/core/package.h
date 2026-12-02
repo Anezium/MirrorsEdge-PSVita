@@ -196,6 +196,17 @@ class Package {
     std::unordered_map<size_t, std::optional<std::array<float, 6>>> static_mesh_bounds_;
     // First-material references are package indices, not pointers into an
     // independently unloadable package. They survive release_bytes.
+    struct TraceMeshRefs {
+        int32_t body = 0;
+        std::vector<int32_t> sections;
+        std::vector<uint16_t> triangle_sections;
+    };
+    std::unordered_map<size_t, TraceMeshRefs> trace_mesh_refs_;
+    friend void retain_static_mesh_trace_data(Object*);
+    friend Object* static_mesh_trace_body(Linker&, Object*);
+    friend size_t static_mesh_trace_slots(Object*);
+    friend int32_t static_mesh_trace_section(Object*, int32_t);
+    friend Object* static_mesh_trace_slot(Linker&, Object*, size_t);
     std::unordered_map<size_t, int32_t> static_mesh_first_materials_;
     friend Object* static_mesh_first_material(Linker&, Object*);
     friend bool cached_static_mesh_bounds(const Object*, Vec3&, Vec3&);

@@ -113,6 +113,10 @@ struct ActorLineTrace {
     LineTraceQuery geometry_query(std::vector<CollisionHit>* hits = nullptr) const;
 };
 
+// Retail execTrace flags before SingleLineCheck adds SingleResult (0x400).
+uint32_t retail_script_trace_flags(bool actors, bool hit_info, int32_t extra, bool ignores_destruction);
+void adjust_retail_trace_hit(CollisionHit& hit, Vec3 start, Vec3 end);
+
 Object* script_trace_source(Object* caller, bool force_controller);
 bool should_alice_collide(World& world, Object* controller, Object* actor, Object* component);
 

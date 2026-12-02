@@ -9,6 +9,7 @@
 
 namespace amr {
 struct Object;
+struct Vec3;
 void activate_particle_component(Object* component, Object* particle);
 class World;
 // Routes through the world's ParticleLife when it owns the component.
@@ -24,6 +25,9 @@ void particle_legacy_set_template(Object* component, Object* system);
 class World;
 // The C++ AActor::setPhysics body behind Engine.Actor.SetPhysics: writes the
 // mode and notifies the physics volume. Returns false when nothing changed.
+bool pawn_revert_slide_move(World& world, Object* pawn, Vec3 start);
+void pawn_set_slide_base(World& world, Object* pawn, Object* base, Vec3 floor);
+
 bool actor_set_physics(World& world, Object* actor, uint8_t physics);
 float actor_gravity_z(World& world, Object* actor);
 void set_mesh_material(World& world, Object* component, int32_t slot, Object* material);

@@ -196,6 +196,18 @@ void set_pawn_native_braking(Object* pawn, bool enabled);
 // Rotation interpolation alone, also used by the SetDesiredRotation tests.
 Rot3 kynapse_rotation_steps(Rot3 rate, float dt, bool allowed, bool forced);
 int32_t kynapse_rotation_axis(int32_t current, int32_t desired, int32_t step);
+bool set_retail_desired_rotation(World& w, Object* pawn, Rot3 target, bool lock,
+                                 bool unlock, float interpolation);
+Vec3 slide_calc_velocity(Vec3 velocity, Vec3 acceleration, float dt, float friction,
+                         float speed, float accel_rate);
+float slide_substep(float remaining);
+Vec3 slide_floor_drift(Vec3 normal, float walkable, float friction, float gravity, float dt);
+float slide_unused_time(float remaining, float step, Vec3 moved, Vec3 delta);
+bool slide_can_dispatch(float dt, int iterations);
+Vec3 slide_zone_velocity(Vec3 velocity, Vec3 zone, float dt);
+bool slide_snap_to_floor(float distance, bool new_base, bool starts_penetrating);
+Vec3 slide_steep_nudge(Vec3 normal, float max_step, float distance);
+Vec3 slide_finish_velocity(uint8_t physics, bool teleported, Vec3 velocity, Vec3 displacement, float dt);
 void tick_desired_rotation(World& world, Object* pawn, float dt);
 
 // Initial placement: drops the pawn onto the walkable floor below it (a trace
