@@ -44,6 +44,7 @@ struct CheckpointActorRecord {
     CheckpointBytes data;
 };
 struct CheckpointSnapshot {
+    std::string core_revision, pack_id;
     std::string map;
     uint8_t difficulty = 1;
     uint32_t date[4] = {};

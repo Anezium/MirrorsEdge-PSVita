@@ -10,6 +10,7 @@
 #include "actor_collision.h"
 #include "audio_runtime.h"
 #include "checkpoint_reflection.h"
+#include "body_blob.h"
 #include "game.h"
 #include "kismet.h"
 #include "linker.h"
@@ -270,8 +271,9 @@ CheckpointBootOrder read_boot_order(CheckpointReader& reader, const std::string&
 
 } // namespace
 
-CheckpointRuntime::CheckpointRuntime(std::string dir, Streaming* stream, CheckpointStore::Log log)
-    : store_(std::move(dir)), stream_(stream), log_(std::move(log)) {}
+CheckpointRuntime::CheckpointRuntime(std::string dir, Streaming* stream, CheckpointStore::Log log,
+                                     std::string pack_id)
+    : store_(std::move(dir)), stream_(stream), log_(std::move(log)), pack_id_(std::move(pack_id)) {}
 
 bool CheckpointRuntime::request(World& w, Object* controller) {
     const auto* wi = w.world_info();
@@ -300,6 +302,8 @@ void CheckpointRuntime::end_tick(World& w) {
         w.set_byte(engine, "PendingCheckpointAction", pending_);
         try {
             auto record = capture(w, stream_, location_);
+            record.core_revision = body_blob_revision();
+            record.pack_id = pack_id_;
             const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
                 std::chrono::steady_clock::now() - begin).count();
             if (log_) log_("checkpoint capture f" + std::to_string(w.frame()) + " " + record.map +

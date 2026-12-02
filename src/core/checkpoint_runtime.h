@@ -14,7 +14,8 @@ void register_checkpoint_natives(Vm& vm);
 // The worker receives only immutable snapshot values.
 class CheckpointRuntime {
 public:
-    CheckpointRuntime(std::string dir, Streaming* stream, CheckpointStore::Log log);
+    CheckpointRuntime(std::string dir, Streaming* stream, CheckpointStore::Log log,
+                      std::string pack_id);
     bool request(World& world, Object* controller);
     void end_tick(World& world);
     void drain();
@@ -23,6 +24,7 @@ private:
     CheckpointStore store_;
     Streaming* stream_;
     CheckpointStore::Log log_;
+    std::string pack_id_;
     uint8_t pending_ = 0;
     Vec3 location_{};
 };

@@ -23,7 +23,7 @@ namespace amr {
 namespace {
 
 constexpr uint32_t persistent_version = 0x31, companion = 0xF20F, snapshot_version = 3;
-constexpr uint32_t amr_magic = 0x43524d41, amr_version = 1; // AMRC
+constexpr uint32_t amr_magic = 0x43524d41, amr_version = 2; // AMRC
 constexpr size_t checksum_pos = 20;
 constexpr size_t text_limit = 4096;
 
@@ -189,6 +189,8 @@ CheckpointBytes encode_checkpoint(const CheckpointSnapshot& s) {
     w.word(amr_version);
     w.word(0); // whole-file byte count
     w.word(0); // CRC32
+    w.text(s.core_revision);
+    w.text(s.pack_id);
     w.blob(s.manager);
     w.blob(s.game);
     w.blob(s.controller);
@@ -226,6 +228,8 @@ bool decode_checkpoint(const CheckpointBytes& bytes, CheckpointSnapshot& record,
             r.word() != amr_magic || r.word() != amr_version) malformed("unsupported checkpoint header");
         if (r.word() != bytes.size() || r.word() != checksum(bytes)) malformed("checkpoint checksum or length mismatch");
         CheckpointSnapshot s;
+        s.core_revision = r.text();
+        s.pack_id = r.text();
         s.manager = r.blob(); s.game = r.blob(); s.controller = r.blob();
         for (auto& v : s.chapter_locks) v = r.word();
         if (r.pos > kCheckpointOffset) malformed("persistent checkpoint prefix overflow");

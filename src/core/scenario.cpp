@@ -87,6 +87,24 @@ std::string read_pack_stamp(const std::string& path) {
     return id;
 }
 
+std::string checkpoint_pack_identity(const std::string& packages) {
+    const auto slash = packages.find_last_of("/:");
+    const auto root = slash == std::string::npos ? std::string(".") : packages.substr(0, slash);
+    if (auto id = read_pack_stamp(root + "/pack-id"); !id.empty()) return id;
+    // Unsealed development packs have no manifest. Bind those saves to this
+    // directory and its script packages, rather than treating every such
+    // pack as interchangeable.
+    Sha256 identity;
+    identity.update(packages.data(), packages.size());
+    for (const char* name : kDefaultScriptPackages) {
+        uint64_t size = 0;
+        Sha256Digest content{};
+        if (!sha256_file(packages + "/" + name + ".upk", &size, &content)) return {};
+        identity.update(content.data(), content.size());
+    }
+    return "dev:" + hex(identity.digest());
+}
+
 std::string trim(const std::string& s) {
     size_t b = 0, e = s.size();
     while (b < e && (s[b] == ' ' || s[b] == '\t' || s[b] == '\r')) ++b;
@@ -459,7 +477,12 @@ std::vector<std::string> memory_report_lines(Linker& lk, const char* when,
 }
 
 int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st,
-        const CheckpointSnapshot* boot, bool slot_available) {
+        const CheckpointSnapshot* boot, bool slot_available, const std::string& checkpoint_pack,
+        const CheckpointSnapshot* title_slot = nullptr) {
+    if (boot) {
+        core_natives_seed(0x12345678u);
+        gfx_reset();
+    }
     // Denormals must behave the same on the host and the Vita before any math
     // runs; no flush-to-zero, no default-NaN mode, round to nearest.
     detmath::configure_fp();
@@ -786,7 +809,8 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st,
     const auto checkpoint_log = [&host](const std::string& line) { host.log(line); };
     std::unique_ptr<CheckpointRuntime> checkpoint_runtime;
     if (!opt.save_dir.empty() && opt.levels.front() != "AliceEntry") {
-        checkpoint_runtime = std::make_unique<CheckpointRuntime>(opt.save_dir, streaming, checkpoint_log);
+        checkpoint_runtime = std::make_unique<CheckpointRuntime>(opt.save_dir, streaming, checkpoint_log,
+                                                                 checkpoint_pack);
         world.checkpoint_runtime = checkpoint_runtime.get();
     }
     if (streaming) {
@@ -1991,10 +2015,17 @@ int run_scenario(ScenarioHost& host, const ScenarioOptions& options, ScenarioSta
     ScenarioStats* st = stats ? stats : &local;
     *st = ScenarioStats{};
     try {
+        const std::string checkpoint_pack = options.save_dir.empty() ? std::string{} :
+            checkpoint_pack_identity(options.package_dir);
         CheckpointSnapshot slot;
         std::string why;
         bool available = !options.save_dir.empty() && read_checkpoint(options.save_dir, slot, why);
         CheckpointBootOrder boot_order;
+        if (available && (checkpoint_pack.empty() || slot.pack_id != checkpoint_pack ||
+                          slot.core_revision != body_blob_revision())) {
+            available = false;
+            why = "checkpoint belongs to a different core revision or package pack";
+        }
         if (available) {
             try {
                 boot_order = checkpoint_boot_order(slot);
@@ -2013,9 +2044,9 @@ int run_scenario(ScenarioHost& host, const ScenarioOptions& options, ScenarioSta
             if (!available) return stop(host, st, 1, "checkpoint load rejected: " + why);
             ScenarioOptions chapter = options;
             select_map(chapter);
-            return run(host, chapter, st, &slot, true);
+            return run(host, chapter, st, &slot, true, checkpoint_pack);
         }
-        const int result = run(host, options, st, nullptr, available);
+        const int result = run(host, options, st, nullptr, available, checkpoint_pack, available ? &slot : nullptr);
         if (result || (!st->title_new_game && !st->title_continue)) return result;
         const bool continuing = st->title_continue;
         if (continuing && !available) return stop(host, st, 1, "no validated checkpoint for Continue");
@@ -2036,7 +2067,7 @@ int run_scenario(ScenarioHost& host, const ScenarioOptions& options, ScenarioSta
         }
         gfx_reset();
         *st = ScenarioStats{};
-        return run(host, chapter, st, continuing ? &slot : nullptr, available);
+        return run(host, chapter, st, continuing ? &slot : nullptr, available, checkpoint_pack);
     } catch (const VmError& e) {
         return stop(host, st, 1, "script error " + e.message);
     } catch (const std::bad_alloc&) {
