@@ -461,7 +461,8 @@ void effect_rows(bool skip_null) {
         std::vector<Fixture::Particle>{{first, {1,2,3}, {4,5,6}, true}} :
         std::vector<Fixture::Particle>{{first, {1,2,3}, {4,5,6}, true},
             {socket, {7,8,9}, {10,11,12}, true}, {reuse, {7,8,9}, {10,11,12}, true},
-            {bone, {13,14,15}, {0,0,0}, true}};
+            // Retail AliceGame.upk exports 4361/4366 encode this roll as one.
+            {bone, {13,14,15}, {0,0,1}, true}};
     CHECK_EQ(t.particles.size(), expected.size());
     for (size_t i = 0; i < t.particles.size() && i < expected.size(); ++i) {
         auto& got = t.particles[i];
@@ -552,4 +553,20 @@ TEST(alice_death_material_clock_uses_cooked_rows) {
     t.call(t.alice, "PlayDeathRagdoll");
     CHECK_EQ(clocks.num, initial_clocks + 2);
     check_clock(0, "Death", 0.75f);
+}
+
+TEST(alice_death_native_binding_is_player_pawn_only) {
+    auto* lk = death_packages();
+    if (!lk) return;
+    Fixture t(*lk);
+    const auto name = names().make("PlayDeathRagdoll");
+    const auto* alice = t.vm.find_function(t.alice, name);
+    CHECK(alice && alice->path() == "AliceGame.AlicePawn.PlayDeathRagdoll");
+    const auto alice_body = t.vm.native_of(alice);
+    CHECK(alice_body != nullptr);
+    for (const char* type : {"Engine.Pawn", "AliceGame.AliceGameKynapsePawn"}) {
+        const auto* other = t.vm.find_function(t.object(type), name);
+        CHECK(other && other->path() == std::string(type) + ".PlayDeathRagdoll");
+        CHECK(t.vm.native_of(other) != alice_body);
+    }
 }

@@ -2294,7 +2294,7 @@ struct ScalarRows {
     }
 
     uint8_t* find(Name want) const {
-        if (array) for (int32_t i = 0; i < array->num; ++i) {
+        if (array && array->data) for (int32_t i = 0; i < array->num; ++i) {
             Name found;
             std::memcpy(&found, row(i) + name->offset, sizeof found);
             if (found == want) return row(i);

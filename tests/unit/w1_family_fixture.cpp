@@ -418,7 +418,8 @@ int main(int argc, char** argv) {
     int32_t swing_yaw = 0;
     std::map<Object*, int32_t> previous;
     int dead_frame = 0, pawn_timer_frame = 0, emitter_frame = 0, hidden_frame = 0;
-    int completion_frame = 0;
+    int completion_frame = 0, focus_release_frame = 0;
+    bool death_hud_focused = false;
     uint64_t death_dialog_calls = 0;
     std::string last_death_state;
     const auto death_timer = names().make("PlayDeathRagdoll");
@@ -576,6 +577,13 @@ int main(int argc, char** argv) {
                 for (const auto& [call, count] : gfx_stats().action_script)
                     if (call.find("|_root.showDeath") != std::string::npos) death_dialog_calls += count;
                 if (death_dialog_calls && !completion_frame) completion_frame = world.frame();
+                auto* game = world.get_object(world.world_info(), "Game");
+                auto* hud = world.get_object(game, "GFxHUDMenu");
+                const bool capture = world.ui().runtime().captures();
+                const bool focus = hud && world.ui().focused() == hud;
+                if (completion_frame && focus && capture) death_hud_focused = true;
+                if (death_hud_focused && !focus && !capture && !focus_release_frame)
+                    focus_release_frame = world.frame();
                 uint8_t level = 255;
                 if (const auto* info = world.prop_of(pc, "respawn_info")) {
                     if (auto* type = prop_struct_type(info))
@@ -593,8 +601,8 @@ int main(int argc, char** argv) {
                      << " pawn_timer=" << pawn_pending << " controller_timer=" << effect_pending
                      << " template=" << bool(world.get_object(alice, "DeathParticle"))
                      << " emitter=" << bool(emitter) << " hidden=" << hidden
-                     << " hud=" << bool(world.get_object(world.get_object(world.world_info(), "Game"), "GFxHUDMenu"))
-                     << " dialog=" << death_dialog_calls << " focus=" << world.ui().runtime().captures()
+                     << " hud=" << bool(hud)
+                     << " dialog=" << death_dialog_calls << " focus=" << focus << " capture=" << capture
                      << " respawn_level=" << int(level)
                      << " confirm=" << world.get_bool(pc, "bConfirmToRespawn")
                      << " travel=" << world.ui().title_continue();
@@ -678,9 +686,11 @@ int main(int argc, char** argv) {
     if (madcap_loss) {
         std::cout << "Alice loss receipt dead=" << dead_frame << " pawn_timer=" << pawn_timer_frame
                   << " emitter=" << emitter_frame << " hidden=" << hidden_frame
-                  << " show_death=" << completion_frame << " dialog=" << death_dialog_calls << '\n';
+                  << " show_death=" << completion_frame << " dialog=" << death_dialog_calls
+                  << " focus_release=" << focus_release_frame << '\n';
         return !(dead_frame && pawn_timer_frame > dead_frame && emitter_frame > pawn_timer_frame &&
-                 hidden_frame > emitter_frame && completion_frame > emitter_frame);
+                 hidden_frame > emitter_frame && completion_frame > emitter_frame &&
+                 death_dialog_calls == 1 && focus_release_frame == 2359);
     }
     if (!prefix_test) return !(deaths > 0 && complete && boundary.empty());
     // Prefix regressions assert positive witnesses. A missing actor, a lost
