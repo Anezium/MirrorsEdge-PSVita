@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <map>
 #include <cstring>
 #include <functional>
 #include <memory>
@@ -8797,4 +8798,194 @@ TEST(w1_tv0051_cooked_shrink_start_and_end_lanes) {
     if (!w.event_errors().empty())
         for (const auto& row : w.event_errors()) std::printf("    shrink fixture %s\n", row.first.c_str());
     CHECK(w.event_errors().empty());
+}
+
+// Verify the placed TV-0052 Kismet graph and field vectors against the cook,
+// independently of which route segments the host can currently walk.
+TEST(w1_tv0052_cooked_super_pad_graph) {
+    if (skip_if_no_data()) return;
+    const char* dir = std::getenv("AMR_W1_FIGHT_PACKAGES");
+    if (!dir || !*dir) {
+        std::puts("    SKIP: AMR_W1_FIGHT_PACKAGES is not set");
+        return;
+    }
+    Fixture f;
+    std::string err;
+    for (const char* short_name : {"P", "VoT_03_S", "VoT_04_AL_S", "VoT_04_S"}) {
+        const auto path = std::string(dir) + "/Chapter1_W1_" + short_name + ".upk";
+        auto package = Package::load_file(path, Package::Mode::kStream, &err);
+        CHECK(package);
+        if (!package) return;
+        f.lk.add_package(std::move(package));
+    }
+    CHECK(f.load());
+    if (!f.ok) return;
+    const auto resolve = [&](const char* suffix, int index) -> Object* {
+        for (const auto& pkg : f.lk.packages())
+            if (pkg->name() == std::string("Chapter1_W1_") + suffix)
+                return f.lk.resolve(pkg.get(), index);
+        return nullptr;
+    };
+    const auto elements = [](Property* p, uint8_t* owner) {
+        std::vector<uint8_t*> result;
+        if (!p || p->pk != PropKind::Array || !owner) return result;
+        const auto& array = *reinterpret_cast<const ScriptArray*>(owner + p->offset);
+        const int stride = prop_element_stride(prop_inner(p));
+        for (int i = 0; i < array.num; ++i)
+            result.push_back(static_cast<uint8_t*>(array.data) + size_t(i) * stride);
+        return result;
+    };
+    const auto ref = [](Property* p, const uint8_t* entry) {
+        Object* value = nullptr;
+        if (p) std::memcpy(&value, entry + p->offset, sizeof value);
+        return value;
+    };
+    const auto description = [](Struct* type, uint8_t* entry) {
+        auto* p = member(type, "LinkDesc");
+        return p ? str_get(*reinterpret_cast<ScriptArray*>(entry + p->offset)) : std::string();
+    };
+
+    using Edge = std::pair<int, int>;
+    struct Links {
+        const char* package;
+        int index;
+        std::map<std::string, std::vector<Edge>> expected;
+    };
+    const Links links[] = {
+        {"VoT_03_S", 1218, {{"Touched", {{1185, 0}}}}},
+        {"VoT_03_S", 1185, {{"Out", {{1205, 1}}}}},
+        {"P", 598, {{"Touched", {{483, 0}}}}},
+        {"P", 483, {}},
+        {"VoT_04_AL_S", 256, {{"Touched", {{250, 0}}}}},
+        {"VoT_04_AL_S", 250, {{"Out", {{253, 1}}}}},
+        {"VoT_04_AL_S", 253, {}},
+        {"VoT_04_AL_S", 255, {{"Touched", {{252, 0}}}, {"UnTouched", {{252, 1}}}}},
+        {"VoT_04_AL_S", 254, {{"Touched", {{251, 0}}}}},
+        {"VoT_04_S", 1544, {{"Touched", {{1528, 0}}}, {"UnTouched", {{1528, 1}}}}},
+        {"VoT_04_S", 1543, {{"Touched", {{1507, 0}}}}},
+        {"VoT_04_S", 1507, {{"Out", {{1531, 1}}}}},
+        {"VoT_04_S", 1541, {{"Touched", {{1514, 0}}}}},
+        {"VoT_04_S", 1537, {{"Touched", {{1506, 0}}}}},
+        {"VoT_04_S", 1506, {{"Finished", {{1526, 0}, {1530, 0}}}}},
+        {"VoT_04_S", 1526, {{"Out", {{1505, 0}}}}},
+        {"VoT_04_S", 1505, {{"Out", {{1530, 1}}}}},
+        {"VoT_04_S", 1546, {{"Touched", {{1513, 0}, {1529, 0}, {1519, 0}}}}},
+        {"VoT_04_S", 1513, {{"Completed", {{1529, 1}, {1527, 0}}}}},
+    };
+    for (const auto& c : links) {
+        auto* op = resolve(c.package, c.index);
+        CHECK(op && op->props);
+        if (!op || !op->props) continue;
+        auto* outputs = prop(op, "OutputLinks");
+        auto* out_type = prop_struct_type(prop_inner(outputs));
+        auto* connections = member(out_type, "Links");
+        auto* connection_type = prop_struct_type(prop_inner(connections));
+        std::map<std::string, std::vector<Edge>> actual;
+        for (auto* entry : elements(outputs, op->props)) {
+            for (auto* edge : elements(connections, entry)) {
+                auto* to = ref(member(connection_type, "LinkedOp"), edge);
+                int32_t index = 0;
+                if (auto* field = member(connection_type, "InputLinkIdx"))
+                    std::memcpy(&index, edge + field->offset, sizeof index);
+                CHECK(to && to->package == op->package);
+                if (to) actual[description(out_type, entry)].emplace_back(to->export_index + 1, index);
+            }
+        }
+        CHECK(actual == c.expected);
+    }
+
+    struct Target { const char* package; int index; const char* pin; int destination; };
+    const Target targets[] = {
+        {"P", 483, "Teleport Target", 371},
+        {"VoT_04_AL_S", 250, "Target", 14},
+        {"VoT_04_S", 1507, "Target", 266},
+        {"VoT_04_S", 1526, "Destination", 1394},
+        {"VoT_04_S", 1527, "Destination", 1396},
+        {"VoT_04_AL_S", 251, "Path Node", 236},
+    };
+    for (const auto& c : targets) {
+        auto* op = resolve(c.package, c.index);
+        CHECK(op && op->props);
+        if (!op || !op->props) continue;
+        auto* variables = prop(op, "VariableLinks");
+        auto* type = prop_struct_type(prop_inner(variables));
+        std::vector<int> actual;
+        for (auto* entry : elements(variables, op->props)) {
+            if (description(type, entry) != c.pin) continue;
+            auto* objects = member(type, "LinkedVariables");
+            for (auto* var : elements(objects, entry)) {
+                auto* object = get<Object*>(ref(prop_inner(objects), var), "ObjValue");
+                CHECK(object && object->package == op->package);
+                if (object) actual.push_back(object->export_index + 1);
+            }
+        }
+        CHECK(actual == std::vector<int>{c.destination});
+    }
+
+    CHECK_EQ(int(get<uint8_t>(resolve("VoT_03_S", 1185), "CollisionType")), 2);
+    CHECK_EQ(int(get<uint8_t>(resolve("VoT_04_AL_S", 250), "CollisionType")), 2);
+    CHECK_EQ(int(get<uint8_t>(resolve("VoT_04_S", 1507), "CollisionType")), 2);
+
+    auto& w = *f.world;
+    const auto check_vector = [](Vec3 actual, Vec3 expected) {
+        CHECK_EQ(actual.x, expected.x);
+        CHECK_EQ(actual.y, expected.y);
+        CHECK_EQ(actual.z, expected.z);
+    };
+    const auto check_rotation = [](Rot3 actual, Rot3 expected) {
+        CHECK_EQ(actual.pitch, expected.pitch);
+        CHECK_EQ(actual.yaw, expected.yaw);
+        CHECK_EQ(actual.roll, expected.roll);
+    };
+    auto* f01 = resolve("VoT_04_S", 302);
+    CHECK(f01 && f01->props);
+    check_vector(w.get_vec(f01, "Location"), {-148127.234375f, -83043.5859375f, -132338.0f});
+    check_vector(w.get_vec(f01, "ZoneVelocity"), {0.0f, 0.0f, 4500.0f});
+    CHECK(get<Object*>(f01, "CylinderComponent") == resolve("VoT_04_S", 183));
+    auto* f02 = resolve("VoT_04_S", 1832);
+    CHECK(f02 && f02->props);
+    check_vector(w.get_vec(f02, "Location"), {-148285.078125f, -83315.8984375f, -128962.203125f});
+    CHECK(get<Object*>(f02, "CylinderComponent") == resolve("VoT_04_S", 196));
+    auto* f03 = resolve("VoT_04_S", 196);
+    CHECK(f03 && f03->props);
+    CHECK_EQ(w.get_float(f03, "CollisionRadius"), 1715.0f);
+    auto* f04 = resolve("VoT_04_S", 1394);
+    CHECK(f04 && f04->props);
+    check_vector(w.get_vec(f04, "Location"), {-165404.0625f, -77081.8671875f, -121375.2109375f});
+    check_rotation(w.get_rot(f04, "Rotation"), {0, -7628, 0});
+    auto* f05 = resolve("VoT_04_S", 1396);
+    CHECK(f05 && f05->props);
+    check_vector(w.get_vec(f05, "Location"), {-165411.90625f, -77087.5546875f, -121193.2109375f});
+    check_rotation(w.get_rot(f05, "Rotation"), {0, -7968, 0});
+    auto* f06 = resolve("VoT_04_S", 269);
+    CHECK(f06 && f06->props);
+    CHECK_EQ(w.get_float(f06, "InterpLength"), 3.5f);
+    auto* f07 = resolve("VoT_04_AL_S", 14);
+    CHECK(f07 && f07->props);
+    CHECK(w.get_bool(f07, "bHidden"));
+    CHECK(get<Object*>(f07, "CollisionComponent") == resolve("VoT_04_AL_S", 309));
+    auto* f08 = resolve("VoT_04_S", 266);
+    CHECK(f08 && f08->props);
+    CHECK(w.get_bool(f08, "bHidden"));
+    CHECK(get<Object*>(f08, "CollisionComponent") == resolve("VoT_04_S", 1728));
+    auto* f09 = resolve("VoT_04_S", 1505);
+    CHECK(f09 && f09->props);
+    CHECK_EQ(w.get_float(f09, "FadeOpacity"), 0.0f);
+
+    // F01/F02 inherit effective cylinder fields. P03–P06 are overlap
+    // queries against the authored high trigger, not launch predictions.
+    const auto trigger = actor_shape(w, f02);
+    CHECK(trigger.kind == ActorShape::Kind::Cylinder);
+    check_vector(trigger.half_extent, {1715.f, 1715.f, 40.f});
+    const auto pad = actor_shape(w, f01);
+    CHECK(pad.kind == ActorShape::Kind::Cylinder);
+    check_vector(pad.half_extent, {80.f, 80.f, 30.f});
+    for (auto [height, expected] : {std::pair{-132275.625f, false}, {-129090.f, false},
+                                   {-129041.f, true}, {-128962.203125f, true}}) {
+        ActorShape alice;
+        alice.kind = ActorShape::Kind::Cylinder;
+        alice.location = {pad.location.x, pad.location.y, height};
+        alice.half_extent = {17.f, 17.f, 39.5f};
+        CHECK_EQ(shapes_overlap(trigger, alice), expected);
+    }
 }

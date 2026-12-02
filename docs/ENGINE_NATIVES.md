@@ -29,7 +29,7 @@ simulate. The log lines are also listed in `docs/KNOWN_DIVERGENCES.md`.
 | Engine.Actor.SetOwner | SUB_82588D68 | refuse a dead actor, the same owner and ownership cycles; `LostChild` on the old owner, `Owner` write, `Children` array move, `GainedChild` on the new owner | complete for script; `Children` is only maintained here (see divergences) |
 | Engine.Actor.SetCollision | SUB_826A6398 | write `bCollideActors`, `bBlockActors`, `bIgnoreEncroachers` (all three optional, default false) | partial: the touch/volume pass reads the flags each tick; encroachment checks are not simulated |
 | Engine.Actor.SetCollisionSize | SUB_825884C0 | write `CollisionHeight`/`CollisionRadius` on `CollisionComponent` when it exists | partial: no collision primitives or bounds update |
-| Engine.Actor.SetCollisionType | SUB_82588570 | write `CollisionType` | partial: no collision primitives |
+| Engine.Actor.SetCollisionType | SUB_82588570 | apply actor and collision-component flags and mirror the replicated mode | partial: no immediate touch refresh or PhysX reattachment |
 | Engine.Actor.SetTickIsDisabled | SUB_8258A800 | write `bTickIsDisabled`; `World::tick` checks the same property, so the level's tick lists are not needed | complete |
 | Engine.Actor.SetBase | SUB_826A64D8 | compare and write `Base`, then send `BaseChange` to the actor | partial: no floor offset, skeletal attachment or attachment movement |
 | Engine.Actor.SetDrawScale | SUB_825885F8 | write `DrawScale` | partial: no component transform or bounds update |

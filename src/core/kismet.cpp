@@ -58,6 +58,9 @@ float float_at(Property* p, uint8_t* e) {
     if (p) std::memcpy(&v, e + p->offset, 4);
     return v;
 }
+void float_put(Property* p, uint8_t* e, float v) {
+    if (p) std::memcpy(e + p->offset, &v, sizeof v);
+}
 Object* object_at(Property* p, uint8_t* e) {
     Object* v = nullptr;
     if (p) std::memcpy(&v, e + p->offset, sizeof v);
@@ -135,6 +138,11 @@ bool uses_stock_action_handler(const Object* op) {
     X(ActivationTime)                 \
     X(BlockRigidBody)                 \
     X(CollisionType)                  \
+    X(CachedPCs)                      \
+    X(FadeTime)                       \
+    X(FadeTimeRemaining)              \
+    X(FadeOpacity)                    \
+    X(bPersistFade)                   \
     X(ClassProximityTypes)            \
     X(Controller)                     \
     X(CurrentCloseCount)              \
@@ -1156,6 +1164,27 @@ void Kismet::dispatch_action_handlers(Object* op) {
     }
 }
 
+void Kismet::set_client_camera_fade(Object* pc, Object* op, bool enabled) {
+    Object* camera = world_.get_object(pc, "PlayerCamera");
+    if (!camera) return;
+    const float alpha[2] = {world_.get_float(camera, "FadeAmount"), kfloat(op, KFadeOpacity)};
+    const bool ok = world_.event_parms(pc, "ClientSetCameraFade", [&](Function* fn, uint8_t* parms) {
+        auto put = [&](const char* name, const void* value, size_t size) {
+            if (Property* field = prop_of(fn, name); field && size_t(field->elem_size) == size)
+                std::memcpy(parms + field->offset, value, size);
+        };
+        bool_put(prop_of(fn, "bEnableFading"), parms, enabled);
+        if (!enabled) return;
+        if (Property* color = world_.prop_of(op, "FadeColor"))
+            put("FadeColor", op->props + color->offset, size_t(color->elem_size));
+        put("FadeAlpha", alpha, sizeof alpha);
+        const float seconds = kfloat(op, KFadeTime);
+        put("FadeTime", &seconds, sizeof seconds);
+        bool_put(prop_of(fn, "bFadeAudio"), parms, world_.get_bool(op, "bFadeAudio"));
+    });
+    if (!ok) stop(op, "ClientSetCameraFade failed on " + pc->path());
+}
+
 // Chapter 1 weapon announcement and chalkboard tweens (SPEC-Chapter1-GFx), in
 // movie seconds on the fixed simulation clock.
 constexpr double kGfxEntrance = 0.5;     // fade-in before the key listener
@@ -1440,12 +1469,28 @@ void Kismet::run_native_activated(Object* op, int input_index) {
                       std::to_string(input_index) + " hidden " + std::to_string(world_.get_bool(receiver, "bHidden")));
         }
     } else if (cls == "Engine.SeqAct_CameraFade") {
-        stop(op, "camera fade needs a camera; Out and Finished fire at once");
-        log_once("Engine.SeqAct_CameraFade",
-                 "Kismet camera fade: the scripted camera POV and the baked colour grade "
-                 "(post_grade.h) exist, but no fade system runs; Out and Finished fire "
-                 "immediately");
-        for (int i = 0; i < 2; ++i) fire_output(op, i);
+        float_put(kprop(op, KFadeTimeRemaining), op->props, kfloat(op, KFadeTime));
+        auto* cached = reinterpret_cast<ScriptArray*>(kaddr(op, KCachedPCs));
+        std::vector<Object*> pcs;
+        auto* pc_class = lk_.find_class("Engine.PlayerController");
+        if (auto* targets = reinterpret_cast<ScriptArray*>(kaddr(op, KTargets));
+            targets && targets->num > 0) {
+            for (int i = 0; i < targets->num; ++i) {
+                Object* target = static_cast<Object**>(targets->data)[i];
+                if (target && target->is_a(world_.pawn_class()))
+                    target = world_.get_object(target, "Controller");
+                if (has_class(target, pc_class) && world_.is_live(target)) pcs.push_back(target);
+            }
+        } else {
+            for (Object* target : world_.actors())
+                if (has_class(target, pc_class) && world_.is_live(target)) pcs.push_back(target);
+        }
+        if (cached) {
+            array_resize(*cached, int32_t(pcs.size()), sizeof(Object*));
+            if (!pcs.empty()) std::memcpy(cached->data, pcs.data(), pcs.size() * sizeof(Object*));
+        }
+        for (Object* pc : pcs) set_client_camera_fade(pc, op, true);
+        fire_output(op, 0);
     } else if (cls == "AliceGame.SeqAct_SwitchLand") {
         stop(op, "land/archetype switch is not simulated; Out fires as on completion");
         log_once("AliceGame.SeqAct_SwitchLand",
@@ -2081,9 +2126,22 @@ void Kismet::run_native_update(Object* op, float dt, bool* finished, bool* produ
         *finished = done;
         break;
     }
-    case KindCameraFade:
+    case KindCameraFade: {
+        const float remaining = kfloat(op, KFadeTimeRemaining) - dt;
+        float_put(kprop(op, KFadeTimeRemaining), op->props, remaining);
+        if (remaining > 0.f) break;
+        if (auto* cached = reinterpret_cast<ScriptArray*>(kaddr(op, KCachedPCs))) {
+            if (!kbool(op, KbPersistFade) || kfloat(op, KFadeOpacity) == 0.f)
+                for (int i = 0; i < cached->num; ++i) {
+                    Object* pc = static_cast<Object**>(cached->data)[i];
+                    if (world_.is_live(pc)) set_client_camera_fade(pc, op, false);
+                }
+            array_resize(*cached, 0, sizeof(Object*));
+        }
+        *produced_output = fire_output(op, 1);
         *finished = true;
         break;
+    }
     case KindChapterpoint:
         *finished = true;
         break;

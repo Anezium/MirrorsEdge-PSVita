@@ -6,6 +6,7 @@
 // WorldInfo. Without the user's unpacked packages every case prints SKIP and
 // passes.
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -735,4 +736,161 @@ TEST(kismet_ops_external_variable_resolution) {
     CHECK(k.activate_input(setbool, 0));
     CHECK_EQ(get<int32_t>(real, "bValue"), 1);  // the real var got the write
     CHECK_EQ(get<int32_t>(ext, "bValue"), 0);   // the external itself untouched
+}
+// TV-0052 T01–T04: the slide graph starts fading on activation. Only
+// Finished sends the immediate cinematic input and the delayed teleport.
+TEST(kismet_tv0052_camera_fade_schedule) {
+    Fixture* f = ready();
+    if (!f) return;
+    auto* seq = f->make("Engine.Sequence", nullptr, "FadeSchedule");
+    auto* fade = f->make("Engine.SeqAct_CameraFade", seq, "FadeToBlack");
+    auto* out = f->make("Engine.SeqAct_SetBool", seq, "FadeOutPin");
+    auto* cinema = f->make("Engine.SeqAct_SetBool", seq, "CinemaEnablePin");
+    auto* teleport = f->make("Engine.SeqAct_SetBool", seq, "DelayedTeleportPin");
+    CHECK(seq && fade && out && cinema && teleport);
+    if (!seq || !fade || !out || !cinema || !teleport) return;
+    for (auto* op : {fade, out, cinema, teleport}) {
+        add_object(seq, "SequenceObjects", op);
+        put(op, "ParentSequence", seq);
+        input(op, 0, "In");
+    }
+    output(fade, 0, "Out", out);
+    output(fade, 1, "Finished", cinema);
+    Struct* output_struct = nullptr;
+    auto* link_entry = link(fade, "OutputLinks", 1, &output_struct);
+    auto* links_prop = member(output_struct, "Links");
+    auto* inner = prop_inner(links_prop);
+    auto* links_type = prop_struct_type(inner);
+    auto* links = reinterpret_cast<ScriptArray*>(link_entry + links_prop->offset);
+    const int stride = prop_element_stride(inner);
+    array_resize(*links, 2, stride);
+    auto* second = static_cast<uint8_t*>(links->data) + stride;
+    auto* linked_op = member(links_type, "LinkedOp");
+    std::memcpy(second + linked_op->offset, &teleport, sizeof teleport);
+    Struct* input_struct = nullptr;
+    auto* delayed_input = link(teleport, "InputLinks", 0, &input_struct);
+    const float delay = 0.1f;
+    std::memcpy(delayed_input + member(input_struct, "ActivateDelay")->offset, &delay, sizeof delay);
+
+    for (float elapsed : {0.f, 0.999f, 1.f, 1.01f}) {
+        Kismet k(f->lk, *f->vm, *f->world);
+        CHECK(k.adopt_sequence(seq, nullptr));
+        for (auto* op : {out, cinema, teleport}) put<int32_t>(op, "ActivateCount", 0);
+        put(fade, "FadeTime", 1.f);
+        put(fade, "FadeOpacity", 1.f);
+        put_bool(fade, "bLatentExecution", true);
+        CHECK(k.activate_input(fade, 0));
+        CHECK(output_impulse(fade, 0));
+        CHECK(!output_impulse(fade, 1));
+        k.tick(elapsed);
+        CHECK_EQ(get<int32_t>(out, "ActivateCount"), 1);
+        CHECK_EQ(output_impulse(fade, 1), elapsed >= 1.f);
+        CHECK_EQ(get<int32_t>(cinema, "ActivateCount"), 0);
+        if (elapsed < 1.f) {
+            k.tick(1.001f - elapsed);
+            CHECK(output_impulse(fade, 1));
+        }
+        k.tick(0.f);
+        CHECK_EQ(get<int32_t>(cinema, "ActivateCount"), 1);
+        CHECK_EQ(get<int32_t>(teleport, "ActivateCount"), 0);
+        k.tick(0.099f);
+        CHECK_EQ(get<int32_t>(teleport, "ActivateCount"), 0);
+        k.tick(0.002f);
+        CHECK_EQ(get<int32_t>(teleport, "ActivateCount"), 1);
+        CHECK_EQ(get<int32_t>(cinema, "ActivateCount"), 1);
+    }
+
+    Kismet k(f->lk, *f->vm, *f->world);
+    CHECK(k.adopt_sequence(seq, nullptr));
+    put_bool(fade, "bLatentExecution", true);
+    auto* disabled = member(output_struct, "bDisabled");
+    CHECK(disabled);
+    if (disabled) bool_set(disabled, link_entry + disabled->offset, true);
+    CHECK(k.activate_input(fade, 0));
+    k.tick(1.f);
+    CHECK(!get_bool(fade, "bActive"));
+    CHECK(!output_impulse(fade, 1));
+}
+
+// TV-0052 C01–C03 all use BlockAll, including on an InterpActor whose
+// collision component is not a brush. Hiding that actor is independent.
+TEST(kismet_tv0052_set_collision_type_channels) {
+    Fixture* f = ready();
+    if (!f) return;
+    auto* actor = f->make("Engine.InterpActor", nullptr, "HiddenKeyholeDoor");
+    auto* component = f->make("Engine.StaticMeshComponent", actor, "DoorMesh");
+    CHECK(actor && component);
+    if (!actor || !component) return;
+    put(actor, "CollisionComponent", component);
+    put_bool(actor, "bHidden", true);
+    auto& w = *f->world;
+    auto change = [&](uint8_t type) {
+        CHECK(w.event_parms(actor, "SetCollisionType", [&](Function* fn, uint8_t* parms) {
+            auto* p = member(fn, "NewCollisionType");
+            CHECK(p);
+            if (p) parms[p->offset] = type;
+        }, {}, true));
+    };
+    for (uint8_t type : {uint8_t(1), uint8_t(2), uint8_t(6), uint8_t(2)}) {
+        change(type);
+        CHECK_EQ(int(get<uint8_t>(actor, "CollisionType")), int(type));
+        CHECK_EQ(int(get<uint8_t>(actor, "ReplicatedCollisionType")), int(type));
+        CHECK(get_bool(actor, "bHidden"));
+        CHECK_EQ(get_bool(actor, "bCollideActors"), type != 1);
+        CHECK_EQ(get_bool(actor, "bBlockActors"), type != 1);
+        CHECK_EQ(get_bool(actor, "BlockRigidBody"), type != 1);
+        CHECK_EQ(get_bool(component, "CollideActors"), type != 1);
+        CHECK_EQ(get_bool(component, "BlockRigidBody"), type != 1);
+        if (type != 1) {
+            CHECK(get_bool(component, "BlockNonZeroExtent"));
+            CHECK_EQ(get_bool(component, "BlockZeroExtent"), type == 2);
+        }
+    }
+}
+
+TEST(kismet_tv0052_fade_preserves_camera_until_zero_opacity) {
+    Fixture* f = ready();
+    if (!f) return;
+    auto* seq = f->make("Engine.Sequence", nullptr, "CameraFadeState");
+    auto* fade = f->make("Engine.SeqAct_CameraFade", seq, "FadeState");
+    auto* target = f->make("Engine.SeqVar_Object", seq, "FadePlayer");
+    auto* pc = f->make("Engine.PlayerController", nullptr, "FadePlayerController");
+    auto* camera = f->make("Engine.Camera", pc, "FadeCamera");
+    CHECK(seq && fade && target && pc && camera);
+    if (!seq || !fade || !target || !pc || !camera) return;
+    for (auto* op : {fade, target}) {
+        add_object(seq, "SequenceObjects", op);
+        put(op, "ParentSequence", seq);
+    }
+    input(fade, 0, "In");
+    output(fade, 0, "Out");
+    output(fade, 1, "Finished");
+    variable(fade, 0, "Target", target, false, "Targets");
+    put(target, "ObjValue", pc);
+    put(pc, "PlayerCamera", camera);
+    put(camera, "FadeAmount", 0.25f);
+    put(fade, "FadeTime", 1.f);
+    put(fade, "FadeOpacity", 1.f);
+    put_bool(fade, "bPersistFade", true);
+    put_bool(fade, "bLatentExecution", true);
+
+    Kismet k(f->lk, *f->vm, *f->world);
+    CHECK(k.adopt_sequence(seq, nullptr));
+    CHECK(k.activate_input(fade, 0));
+    CHECK(get_bool(camera, "bEnableFading"));
+    const auto alpha = get<std::array<float, 2>>(camera, "FadeAlpha");
+    CHECK_EQ(alpha[0], 0.25f);
+    CHECK_EQ(alpha[1], 1.f);
+    CHECK_EQ(get<float>(camera, "FadeTimeRemaining"), 1.f);
+    k.tick(1.f);
+    CHECK(get_bool(camera, "bEnableFading"));
+
+    put(fade, "FadeOpacity", 0.f);
+    CHECK(k.activate_input(fade, 0));
+    k.tick(1.f);
+    CHECK(!get_bool(camera, "bEnableFading"));
+    // The retail client event clears the enable flag without writing
+    // FadeAmount. Camera.UpdateCamera owns the interpolated value.
+    const auto clear = get<std::array<float, 2>>(camera, "FadeAlpha");
+    CHECK_EQ(clear[1], 0.f);
 }
