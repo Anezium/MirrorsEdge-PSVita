@@ -28,7 +28,7 @@ class Package;
 class LocalPlayer;
 struct GameStartup;
 
-enum class InputButton { None, LockOn, Vorpal, Accept, Back, Jump, RangeFire, Context };
+enum class InputButton { None, LockOn, Vorpal, Accept, Back, Jump, RangeFire, Context, Aim };
 
 // An axis deflection, UI button or host button hold over an inclusive frame range.
 struct InputRange {
@@ -56,7 +56,7 @@ bool parse_input_schedule(const std::string& text, std::vector<InputRange>* out,
 struct FrameInput {
     std::vector<std::pair<std::string, float>> axes;
     uint32_t ui_buttons = 0;
-    bool lockon = false, vorpal = false, jump = false, rangefire = false, context = false;
+    bool lockon = false, vorpal = false, jump = false, rangefire = false, context = false, aim = false;
 };
 FrameInput frame_input(const std::vector<InputRange>& inputs, int frame);
 

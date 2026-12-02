@@ -4125,6 +4125,210 @@ TEST(w1_tv0031_primary_reset_prepares_the_untargeted_trace) {
     CHECK_EQ(world.get_vec(shot, "LastLocation").x, world.get_vec(shot, "Location").x);
 }
 
+TEST(w1_tv0045_cooked_aim_admission_and_pitch_limits) {
+    auto* f = ready();
+    if (!f) return;
+    auto& w = *f->world;
+    auto* controller = f->make("AliceGame.AlicePlayerController", nullptr, "AimPermissionController");
+    auto* camera = f->make("AliceGame.AlicePlayerCamera", nullptr, "AimPermissionCamera");
+    auto* pawn = f->make("AliceGame.AlicePawn", nullptr, "AimPermissionPawn");
+    auto* input = f->make("AliceGame.AlicePlayerInput", controller, "AimPermissionInput");
+    auto* walking = static_cast<State*>(f->lk.find("AliceGame.AlicePlayerController.PlayerWalking", "State"));
+    CHECK(controller && camera && pawn && input && walking);
+    if (!controller || !camera || !pawn || !input || !walking) return;
+    f->vm->state_of(controller).state = walking;
+    put_bool(controller, "bCinematicMode", true);
+    put_bool(controller, "bEnterFPSByRSPress", false);
+    CHECK(w.event(controller, "EnterFPSByRS"));
+    CHECK(!w.get_bool(controller, "bEnterFPSByRSPress"));
+    CHECK(w.script_state(controller)->state == walking);
+    put_bool(controller, "bCinematicMode", false);
+    put(controller, "PlayerCamera", camera);
+    put(controller, "PlayerInput", input);
+    put(controller, "MyAlicePawn", pawn);
+    put(controller, "Pawn", pawn);
+    put(pawn, "Controller", controller);
+    put_bool(pawn, "bCanCombat", true);
+    put_bool(pawn, "bCanAiming", true);
+    put_bool(pawn, "bIsTurning", false);
+    put_bool(pawn, "bInJumpPad", false);
+    w.set_byte(pawn, "Physics", PHYS_Walking);
+    for (const bool targeting : {false, true}) {
+        put_bool(controller, "bTargetingModeActive", targeting);
+        bool allowed = targeting;
+        CHECK(w.event_parms(controller, "CanFirstPersonView", {}, [&](Function* fn, const uint8_t* result) {
+            allowed = bool_get(fn->return_prop, result + fn->return_prop->offset);
+        }));
+        CHECK_EQ(allowed, !targeting);
+    }
+    for (const auto& pair : {std::pair{10000, 8977}, std::pair{59536, 60535}}) {
+        const Rot3 view{pair.first, 731, 0};
+        Rot3 limited{};
+        CHECK(w.event_parms(controller, "LimitViewRotation", [&](Function* fn, uint8_t* parms) {
+            std::memcpy(parms + fn->find_prop(names().make("ViewRotation"))->offset, &view, sizeof view);
+            arg_float(-5000.f)(nullptr, parms + fn->find_prop(names().make("ViewPitchMin"))->offset);
+            arg_float(8977.f)(nullptr, parms + fn->find_prop(names().make("ViewPitchMax"))->offset);
+        }, [&](Function* fn, const uint8_t* result) {
+            if (fn->return_prop)
+                std::memcpy(&limited, result + fn->return_prop->offset, sizeof limited);
+        }));
+        CHECK_EQ(limited.pitch, pair.second);
+        CHECK_EQ(limited.yaw, 731);
+    }
+}
+
+TEST(w1_tv0045_pepper_first_person_uses_cached_pov_not_control_rotation) {
+    auto* f = ready();
+    if (!f) return;
+    auto& w = *f->world;
+    auto* controller = f->make("AliceGame.AlicePlayerController", nullptr, "SnoutAimController");
+    auto* camera = f->make("AliceGame.AlicePlayerCamera", nullptr, "SnoutAimCamera");
+    auto* pawn = f->make("AliceGame.AlicePawn", nullptr, "SnoutAimPawn");
+    auto* weapon = f->make("AliceGame.EyeStaff", nullptr, "SnoutAimWeapon");
+    auto* shot = f->make("AliceGame.PepperGrinderPrimaryProjectile", nullptr, "SnoutAimShot");
+    auto* trace = f->make("AliceGame.PepperGrinderPrimaryProjectileTrace", shot, "SnoutAimTrace");
+    auto* snout = f->make("AliceGame.FlyNoseActor", nullptr, "SnoutAimActor");
+    auto* state = static_cast<State*>(f->lk.find("AliceGame.AlicePlayerController.FirstPersonView", "State"));
+    CHECK(controller && camera && pawn && weapon && shot && trace && state && snout);
+    if (!controller || !camera || !pawn || !weapon || !shot || !trace || !state || !snout) return;
+    put(controller, "PlayerCamera", camera);
+    put(controller, "AimingReticuleTarget", snout);
+    put(pawn, "Controller", controller);
+    put(weapon, "Instigator", pawn);
+    put<Object*>(weapon, "Mesh", nullptr);
+    put(shot, "MaxShotDist", 2000.f);
+    put_bool(controller, "bFirstPersonViewActive", true);
+    w.set_rot(controller, "Rotation", {8834, -27609, 0});
+    const Args args{{[&](Property*, uint8_t* out) { put_object(out, shot); }}};
+    w.set_vec(shot, "Location", {1, 2, 3});
+    w.set_vec(shot, "Velocity", {10, 0, 0});
+    put(shot, "ProjTrace", trace);
+    CHECK(call(w, weapon, "ResetProjectileInitPara", args));
+    CHECK_NEAR(w.get_vec(trace, "DestLocation").x, 2001.f, .01f);
+    CHECK_EQ(w.get_vec(trace, "DestLocation").z, 3.f);
+
+    f->vm->state_of(controller).state = state;
+    put<Object*>(shot, "ProjTrace", nullptr);
+    CHECK(call(w, weapon, "ResetProjectileInitPara", args));
+    CHECK_EQ(w.get_vec(trace, "DestLocation").z, 3.f);
+    put(shot, "ProjTrace", trace);
+
+    auto* cache = prop(camera, "CameraCache");
+    auto* pov = cache ? member(prop_struct_type(cache), "POV") : nullptr;
+    auto* loc = pov ? member(prop_struct_type(pov), "Location") : nullptr;
+    auto* rot = pov ? member(prop_struct_type(pov), "Rotation") : nullptr;
+    CHECK(cache && pov && loc && rot);
+    if (!cache || !pov || !loc || !rot) return;
+    auto* data = camera->props + cache->offset + pov->offset;
+    const Vec3 origin{0, 0, 100};
+    std::memcpy(data + loc->offset, &origin, sizeof origin);
+    for (const int pitch : {0, 8192}) {
+        const Rot3 rotation{pitch, 0, 0};
+        std::memcpy(data + rot->offset, &rotation, sizeof rotation);
+        put(trace, "TargetEnemyActor", snout);
+        CHECK(call(w, weapon, "ResetProjectileInitPara", args));
+        const auto dest = w.get_vec(trace, "DestLocation");
+        CHECK_NEAR(dest.x, pitch ? 1414.213562f : 2000.f, .1f);
+        CHECK_EQ(dest.y, 0.f);
+        CHECK_NEAR(dest.z, pitch ? 1514.213562f : 100.f, .1f);
+        CHECK(!w.get_object(trace, "TargetEnemyActor"));
+    }
+}
+
+TEST(w1_tv0045_snout_range_uses_only_admitted_strict_endpoints) {
+    if (skip_if_no_data()) return;
+    Fixture f;
+    CHECK(f.load());
+    if (!f.ok) return;
+    auto& w = *f.world;
+    register_audio_natives(*f.vm, w);
+    auto* nose = f.make("AliceGame.FlyNoseActor", nullptr, "RangeNose");
+    auto* primary = f.make("AliceGame.PepperGrinderPrimaryProjectile", nullptr, "NoseBullet");
+    auto* other = f.make("AliceGame.AliceGameProjectile", nullptr, "OtherNoseBullet");
+    auto* pawn = f.make("Engine.Pawn", nullptr, "NoseShooter");
+    CHECK(nose && primary && other && pawn);
+    if (!nose || !primary || !other || !pawn) return;
+    w.adopt_streamed_level(nullptr, {nose});
+    w.set_vec(nose, "Location", {});
+    w.set_bool(nose, "bCollideActors", true);
+    put<Object*>(nose, "CollisionComponent", nullptr);
+    put<Object*>(nose, "CylinderComponent", nullptr);
+    put(nose, "HitRangeDistance", 100.f);
+    put(nose, "HitPerShot", 5.f);
+    put(nose, "Health", 70.f);
+    static int touches;
+    touches = 0;
+    const char* touch_path = "AliceGame.AliceGameProjectile.Touch";
+    auto* touch = static_cast<Function*>(f.lk.find(touch_path, "Function"));
+    CHECK(touch && f.vm->register_native(touch_path, [](Vm& vm, Frame&, Object* shot, uint8_t*) {
+        CHECK(vm.world->get_bool(shot, "bAITouch"));
+        ++touches;
+    }));
+    if (!touch) return;
+    touch->func_flags |= FUNC_Native;
+    touch->script.clear();
+    for (auto* projectile : {primary, other}) {
+        put(projectile, "Instigator", pawn);
+        put(projectile, "CheckRadius", 205.f);
+        w.set_byte(projectile, "Physics", PHYS_None);
+    }
+    const auto fire = [&](Object* shot, Vec3 from, Vec3 to, float dt) {
+        w.set_vec(shot, "LastLocation", from);
+        w.set_vec(shot, "Location", to);
+        w.set_bool(shot, "bAITouch", false);
+        tick_pepper_projectile(w, shot, dt);
+    };
+    constexpr float dt = 1.f / 60.f;
+    const float cutoff = 100.f * dt * 60.240962982177734f;
+    fire(primary, {-200, 0, 50}, {200, 0, 50}, dt);
+    fire(primary, {}, {cutoff, 0, 0}, dt);
+    fire(primary, {}, {}, 0.f);
+    fire(primary, {}, {150, 0, 0}, dt);
+    w.set_bool(nose, "bCollideActors", false);
+    fire(primary, {}, {80, 0, 0}, dt);
+    CHECK_EQ(touches, 0);
+    CHECK_EQ(w.get_float(nose, "Health"), 70.f);
+    w.set_bool(nose, "bCollideActors", true);
+    fire(other, {}, {50, 0, 0}, dt);
+    CHECK_EQ(touches, 1);
+    CHECK_EQ(w.get_float(nose, "Health"), 70.f);
+    fire(primary, {}, {150, 0, 0}, dt * 2.f);
+    for (const auto& error : w.event_errors()) std::printf("    Snout callback: %s\n", error.first.c_str());
+    CHECK(w.event_errors().empty());
+    CHECK_EQ(touches, 2);
+    CHECK_EQ(w.get_float(nose, "Health"), 65.f);
+    for (int i = 0; i < 13; ++i) fire(primary, {}, {80, 0, 0}, dt);
+    CHECK_EQ(touches, 15);
+    CHECK_EQ(w.get_float(nose, "Health"), 0.f);
+    CHECK_EQ(w.get_float(nose, "StopHitTime"), 0.f);
+    CHECK(w.script_state(nose) && w.script_state(nose)->state &&
+          w.script_state(nose)->state->name == names().make("ChargeState"));
+}
+
+TEST(w1_tv0045_fight_dead_hides_before_the_lock_veto) {
+    auto* f = ready();
+    if (!f) return;
+    auto& w = *f->world;
+    auto* pawn = f->make("AliceGame.AliceGameBolterflyPawn", nullptr, "FightDeadFly");
+    CHECK(pawn);
+    if (!pawn) return;
+    put_bool(pawn, "bCollideActors", true);
+    put_bool(pawn, "bBlockActors", false);
+    for (const unsigned word : {0u, 4u, 2u, 6u, 8u, 14u}) {
+        put_bool(pawn, "bHidden", false);
+        put_bool(pawn, "bCanBeLockedOn", word & 4);
+        put_bool(pawn, "bLockedOn", word & 2);
+        put_bool(pawn, "bInDeathRagdoll", word & 8);
+        CHECK_EQ(npc_prepare_fight_dead_notification(w, pawn), (word & 6) != 6);
+        CHECK(w.get_bool(pawn, "bHidden"));
+        CHECK(w.get_bool(pawn, "bCollideActors"));
+        CHECK(!w.get_bool(pawn, "bBlockActors"));
+    }
+    CHECK(w.event(pawn, "OnNotLockedOn"));
+    CHECK(!w.get_bool(pawn, "bLockedOn"));
+    CHECK(npc_prepare_fight_dead_notification(w, pawn));
+}
+
 TEST(w1_tv0034_base_trace_finalizes_with_or_without_a_socket) {
     auto* f = ready();
     if (!f) return;
@@ -5603,7 +5807,9 @@ TEST(w1_vot06_ability_actions_apply_the_cooked_pepper_grant_and_aiming) {
     std::memcpy(rank_bytes, &rank, sizeof rank);
     CHECK(k.activate_input(grant_op, 0));
     CHECK_EQ(pepper_grant_calls.size(), 1u);
+    put_bool(pawn, "bCanAiming", false);
     CHECK(k.activate_input(aim_op, 0));
+    CHECK(world.get_bool(pawn, "bCanAiming"));
     CHECK(output_impulse(aim_op, 0));
     CHECK((pepper_ability_calls == std::vector<uint8_t>{15, 15, 10}));
     CHECK(world.event_errors().empty());

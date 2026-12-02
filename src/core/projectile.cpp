@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #include "actor_collision.h"
@@ -13,6 +15,12 @@
 #include "weapon_contact.h"
 
 namespace amr {
+#ifdef AMR_FIGHT_DIAGNOSTICS
+bool projectile_aim_trace() {
+    static const bool enabled = std::getenv("AMR_AIM_TRACE") != nullptr;
+    return enabled;
+}
+#endif
 namespace {
 
 Vec3 add(Vec3 a, Vec3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
@@ -221,6 +229,15 @@ void init_projectile_trace(Vm& vm, Object* trace, Object* weapon, Object* projec
     if (world_socket(vm, mesh, first, &socket_location, &socket_rotation) && mode <= 1) {
         relocate(world, projectile, socket_location);
         const Vec3 position = world.get_vec(projectile, "Location");
+#ifdef AMR_FIGHT_DIAGNOSTICS
+        if (projectile_aim_trace())
+            std::fprintf(stderr,
+                "AIM reference %s socket=%s requested=%.4f,%.4f,%.4f rot=%d,%d,%d accepted=%.4f,%.4f,%.4f\n",
+                projectile->path().c_str(), names().str(first).c_str(),
+                socket_location.x, socket_location.y, socket_location.z,
+                socket_rotation.pitch, socket_rotation.yaw, socket_rotation.roll,
+                position.x, position.y, position.z);
+#endif
         Vec3 dest = world.get_vec(trace, "DestLocation");
         if (mode == 0) {
             if (use_max) dest = add(socket_location, scale(safe_normal(subtract(dest, socket_location)), max_distance));
@@ -284,6 +301,17 @@ void relocate_pepper_projectile(Vm& vm, Object* trace, Object* weapon, Object* p
     if (world_socket(vm, weapon_mesh(vm, weapon), world.get_name(trace, "ReplacedFireSocket"),
                      &location, &rotation))
         relocate(world, projectile, location);
+#ifdef AMR_FIGHT_DIAGNOSTICS
+    if (projectile_aim_trace()) {
+        const auto accepted = world.get_vec(projectile, "Location");
+        const auto velocity = world.get_vec(projectile, "Velocity");
+        std::fprintf(stderr,
+            "AIM muzzle %s socket=%s requested=%.4f,%.4f,%.4f rot=%d,%d,%d accepted=%.4f,%.4f,%.4f velocity=%.4f,%.4f,%.4f\n",
+            projectile->path().c_str(), names().str(world.get_name(trace, "ReplacedFireSocket")).c_str(),
+            location.x, location.y, location.z, rotation.pitch, rotation.yaw, rotation.roll,
+            accepted.x, accepted.y, accepted.z, velocity.x, velocity.y, velocity.z);
+    }
+#endif
 }
 
 namespace {
@@ -440,7 +468,7 @@ bool sphere_overlaps(Vec3 center, float radius, const ActorShape& shape) {
 }
 
 void check_range_contacts(World& world, Object* projectile, Object* instigator, const AttackRows& rows,
-                          Vec3 from, Vec3 to) {
+                          Vec3 from, Vec3 to, float dt) {
     const auto displacement = subtract(to, from);
     const auto center = add(from, scale(displacement, .5f));
     const float radius = detmath::sqrt(dot(displacement, displacement)) * .5f +
@@ -451,14 +479,40 @@ void check_range_contacts(World& world, Object* projectile, Object* instigator, 
     auto* attached = world.linker().find_class("AliceGame.AliceGameNPCAttachedActor");
     auto* clone = world.linker().find_class("AliceGame.AliceClonePawn");
     auto* breakable = world.linker().find_class("AliceGame.GameBreakableActor");
+    const Name nose_name{names().find("NoseActorBase")};
+    const auto* nose_class = !nose_name.none() ? world.linker().find_class("AliceGame.NoseActorBase") : nullptr;
     const auto candidates = world.actors();
     for (auto* target : candidates) {
         if (target == projectile || target == instigator || !world.is_live(target) ||
             !world.get_bool(target, "bCollideActors")) continue;
         const bool hive = target->is_a(breakable);
         const bool kynapse = target->is_a(pawn);
-        if (!hive && !kynapse && !target->is_a(attached) && !target->is_a(clone)) continue;
+        const bool nose = target->is_a(nose_class);
+        if (!nose && !hive && !kynapse && !target->is_a(attached) && !target->is_a(clone)) continue;
         const auto shape = actor_shape(world, target);
+        if (nose) {
+            const auto location = world.get_vec(target, "Location");
+            const auto offset = subtract(to, location);
+            const auto from_center = subtract(center, location);
+            const bool candidate = shape.valid() ? sphere_overlaps(center, radius, shape)
+                                                  : dot(from_center, from_center) <= radius * radius;
+            const float distance = detmath::sqrt(dot(offset, offset));
+            const float cutoff = world.get_float(target, "HitRangeDistance") * dt * 60.240962982177734f;
+#ifdef AMR_FIGHT_DIAGNOSTICS
+            if (projectile_aim_trace() && (candidate || distance < 2400.f))
+                std::fprintf(stderr,
+                    "AIM snout t=%.6f %s target=%s candidate=%d from=%.4f,%.4f,%.4f to=%.4f,%.4f,%.4f distance=%.4f cutoff=%.4f admitted=%d\n",
+                    world.time(), projectile->path().c_str(), target->path().c_str(), candidate,
+                    from.x, from.y, from.z, to.x, to.y, to.z, distance, cutoff, candidate && distance < cutoff);
+#endif
+            if (!candidate || !(distance < cutoff)) continue;
+            world.event_parms(target, "HitByRangeWeapon", [&](Function* fn, uint8_t* parms) {
+                write_field(fn, parms, "Bullet", projectile);
+            });
+            projectile_touch(world, projectile, target, object_property(world, target, "CollisionComponent"),
+                             to, safe_normal(offset));
+            return;
+        }
         // The cooked mesh forest supplies the hive's component line check
         // even when a mesh has no reflected bounds. A line hit is inside the
         // broad-phase sphere, since that sphere encloses the whole segment.
@@ -554,7 +608,7 @@ void tick_pepper_projectile(World& world, Object* projectile, float dt) {
     if (instigator && (!radius_mode || final_pass)) {
         const auto from = world.get_vec(projectile, "LastLocation");
         const auto to = world.get_vec(projectile, "Location");
-        check_range_contacts(world, projectile, instigator, pawns, from, to);
+        check_range_contacts(world, projectile, instigator, pawns, from, to, dt);
         if (final_pass) world.set_bool(projectile, "bNeedRangeAttackWhenExplode", false);
     }
     world.set_vec(projectile, "LastLocation", world.get_vec(projectile, "Location"));

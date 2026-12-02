@@ -354,6 +354,18 @@ bool npc_set_actor_hidden(World& world, Object* actor, bool hidden) {
     return true;
 }
 
+bool npc_prepare_fight_dead_notification(World& world, Object* pawn) {
+    if (npc_set_actor_hidden(world, pawn, true)) {
+        const auto* components = array_of(world, pawn, "AllComponents");
+        for (int32_t i = 0; components && components->data && i < components->num; ++i) {
+            auto* component = static_cast<Object* const*>(components->data)[i];
+            if (world.get_bool(component, "bAttached"))
+                world.set_bool(component, "bNeedsReattach", true);
+        }
+    }
+    return !(world.get_bool(pawn, "bCanBeLockedOn") && world.get_bool(pawn, "bLockedOn"));
+}
+
 void npc_set_pawn_hidden(World& world, Object* pawn, bool hidden) {
     if (!pawn || !world.is_live(pawn)) return;
     npc_set_actor_hidden(world, pawn, hidden);

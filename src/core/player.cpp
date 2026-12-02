@@ -259,7 +259,7 @@ void LocalPlayer::sync_camera() {
     // Space zeroes pitch and roll, so only the yaw matters for movement.
     {
         Rot3 rot = world_.get_rot(controller_, "Rotation");
-        rot.pitch = 0;
+        if (!is_first_person_view(vm_, controller_)) rot.pitch = 0;
         rot.roll = 0;
         if (Property* p = pov->find_prop(names().make("Rotation")))
             if (p->pk == PropKind::Struct) std::memcpy(base + p->offset, &rot, sizeof rot);
@@ -316,6 +316,7 @@ void LocalPlayer::tick(float dt) {
     world_.event(controller_, "PlayerTick", fill_dt, &dt);
     commit_stopped_fast_turn(world_, controller_, input_, get_object_on(controller_, "Pawn"));
     if (live_pad_) world_.event(camera_, "UpdateCamera", fill_dt, &dt);
+    else if (is_first_person_view(vm_, controller_)) sync_camera();
 }
 
 float pad_binding_axis(int value, bool invert, float deadzone, float speed) {
@@ -401,23 +402,37 @@ ContextActionResult LocalPlayer::apply_pad(const PadSample& sample) {
     return set_context_button(sample.context_down);
 }
 
-bool LocalPlayer::camera_pov(PlayerCameraPOV* out) const {
+bool is_first_person_view(Vm& vm, Object* controller) {
+    if (!controller || !controller->is_a(vm.linker().find_class("AliceGame.AlicePlayerController")))
+        return false;
+    const auto* state = vm.current_state_frame(controller);
+    const Name first_person{names().find("FirstPersonView")};
+    return !first_person.none() && state && state->state && state->state->name == first_person;
+}
+
+bool read_camera_cache(Object* camera, PlayerCameraPOV* out) {
     if (!out) return false;
     *out = {};
-    Property* cc = prop_on(camera_, "CameraCache");
-    if (!cc || !cc->ref || !camera_->props) return false;
+    if (!camera) return false;
+    Property* cc = prop_on(camera, "CameraCache");
+    if (!cc || !cc->ref || !camera->props) return false;
     Property* pp = static_cast<Struct*>(cc->ref)->find_prop(names().make("POV"));
     if (!pp || !pp->ref) return false;
     Struct* st = static_cast<Struct*>(pp->ref);
-    const uint8_t* data = camera_->props + cc->offset + pp->offset;
+    const uint8_t* data = camera->props + cc->offset + pp->offset;
     auto copy = [&](const char* name, void* dest, size_t size) {
         Property* p = st->find_prop(names().make(name));
-        if (p && size_t(p->size()) >= size) std::memcpy(dest, data + p->offset, size);
+        if (!p || size_t(p->size()) < size) return false;
+        std::memcpy(dest, data + p->offset, size);
+        return true;
     };
-    copy("Location", &out->location, sizeof out->location);
-    copy("Rotation", &out->rotation, sizeof out->rotation);
     copy("FOV", &out->fov, sizeof out->fov);
-    return out->fov > 1.f && out->fov < 179.f && std::isfinite(out->location.x) &&
+    return copy("Location", &out->location, sizeof out->location) &&
+           copy("Rotation", &out->rotation, sizeof out->rotation);
+}
+
+bool LocalPlayer::camera_pov(PlayerCameraPOV* out) const {
+    return read_camera_cache(camera_, out) && out->fov > 1.f && out->fov < 179.f && std::isfinite(out->location.x) &&
         std::isfinite(out->location.y) && std::isfinite(out->location.z);
 }
 

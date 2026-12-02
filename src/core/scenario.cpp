@@ -773,7 +773,8 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     if (opt.live_pad) register_live_camera_natives(vm);
     else if (std::any_of(opt.inputs.begin(), opt.inputs.end(), [](const InputRange& range) {
         return range.button == InputButton::LockOn || range.button == InputButton::Vorpal ||
-               range.button == InputButton::RangeFire || range.button == InputButton::Jump;
+               range.button == InputButton::RangeFire || range.button == InputButton::Jump ||
+               range.button == InputButton::Aim;
     })) register_ability_camera_natives(vm);
     vm.configure_fast_paths(opt.vm_fastpath);
     world.configure_touch_broadphase(opt.touch_broadphase);
@@ -1277,6 +1278,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     bool vorpal_down = false;
     bool range_fire_down = false, accept_down = false, back_down = false, context_down = false;
     bool jump_down = false;
+    bool aim_down = false;
     ScenarioFrame frame{&world, &local_player, &game, 0, &lk};
     double ti = 0;
     float frame_dt = opt.dt;
@@ -1398,6 +1400,29 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
                 }
                 vorpal_down = vorpal;
             }
+            if (sample.aim && !aim_down) {
+                const bool ok = world.event(game.player_controller, "EnterFPSByRS");
+                const auto* state = vm.current_state_frame(game.player_controller);
+                host.log(format("input f%d EnterFPSByRS %s state=%s active=%d", i,
+                                ok ? "dispatched" : "failed",
+                                state && state->state ? state->state->path().c_str() : "None",
+                                world.get_bool(game.player_controller, "bFirstPersonViewActive")));
+                Object* controller = game.player_controller;
+                Object* pawn = world.get_object(controller, "Pawn");
+                host.log(format("input f%d aiming gates combat=%d aiming=%d cinematic=%d disabled=%d jump_pad=%d special=%d turning=%d physics=%d targeting=%d non_game_camera=%d", i,
+                    world.get_bool(pawn, "bCanCombat"), world.get_bool(pawn, "bCanAiming"),
+                    world.get_bool(controller, "bCinematicMode"),
+                    world.get_bool(local_player.player_input(), "bDisableInputInCinematic"),
+                    world.get_bool(pawn, "bInJumpPad"), world.get_byte(pawn, "SpecialMove"),
+                    world.get_bool(pawn, "bIsTurning"), world.get_byte(pawn, "Physics"),
+                    world.get_bool(controller, "bTargetingModeActive"),
+                    world.get_bool(local_player.player_camera(), "bNonGamePlayCamera")));
+                if (!ok) {
+                    failed_button = "EnterFPSByRS";
+                    break;
+                }
+            }
+            aim_down = sample.aim;
             if (sample.rangefire != range_fire_down) {
                 const char* exec = sample.rangefire ? "RangeWeaponFirePress" : "RangeWeaponFireRelease";
                 const bool ok = world.event(game.player_controller, exec);
@@ -1771,7 +1796,7 @@ bool parse_input_schedule(const std::string& text, std::vector<InputRange>* out,
         else if (name == "mousey") range.axis = "aMouseY";
         else if (name == "ui_accept" || name == "ui_back" || name == "ui_start") range.axis = name;
         else if (name == "lockon" || name == "vorpal" || name == "rangefire" ||
-                 name == "accept" || name == "use" || name == "jump") {
+                 name == "accept" || name == "use" || name == "jump" || name == "aim") {
             if (c2 != std::string::npos) {
                 *why = "input button '" + name + "' does not take an axis value";
                 return false;
@@ -1780,6 +1805,7 @@ bool parse_input_schedule(const std::string& text, std::vector<InputRange>* out,
                            name == "vorpal" ? InputButton::Vorpal :
                            name == "rangefire" ? InputButton::RangeFire :
                            name == "jump" ? InputButton::Jump :
+                           name == "aim" ? InputButton::Aim :
                            name == "use" ? InputButton::Context : InputButton::Accept;
             range.axis = name;
         }
@@ -1809,6 +1835,7 @@ FrameInput frame_input(const std::vector<InputRange>& inputs, int frame) {
         switch (r.button) {
         case InputButton::LockOn: out.lockon = true; continue;
         case InputButton::RangeFire: out.rangefire = true; continue;
+        case InputButton::Aim: out.aim = true; continue;
         case InputButton::Context: out.context = true; continue;
         case InputButton::Vorpal: out.vorpal = true; continue;
         case InputButton::Jump: out.jump = true; continue;

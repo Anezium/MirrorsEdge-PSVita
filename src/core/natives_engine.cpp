@@ -4600,23 +4600,36 @@ void reset_projectile(Vm& vm, Frame& f, Object* weapon, Object* projectile) {
 
     auto* instigator = world.get_object(weapon, "Instigator");
     auto* controller = world.get_object(instigator, "Controller");
-    if (controller && controller->is_a(vm.linker().find_class("AliceGame.AlicePlayerController")))
-        if (auto* state = vm.state_of(controller).state; state && state->name == names().make("FirstPersonView"))
-            vm.fail(&f, "projectile first-person aim query (+0x45C) has no host binding");
+    const bool first_person = is_first_person_view(vm, controller);
+    const float max_distance = world.get_float(projectile, "MaxShotDist");
 
     Object* target = nullptr;
-    if (instigator && instigator->is_a(vm.linker().find_class("AliceGame.AlicePawn"))) {
+    if (!first_person && instigator && instigator->is_a(vm.linker().find_class("AliceGame.AlicePawn"))) {
         target = current_attack_target_actor(world, instigator);
-    } else if (instigator && vm.find_function(instigator, names().make("GetCurrentAttackTargetActor"))) {
+    } else if (!first_person && instigator && vm.find_function(instigator, names().make("GetCurrentAttackTargetActor"))) {
         if (!world.event_parms(instigator, "GetCurrentAttackTargetActor", {},
             [&](Function* fn, const uint8_t* parms) {
                 if (fn->return_prop)
                     std::memcpy(&target, parms + fn->return_prop->offset, sizeof target);
             })) vm.fail(&f, "projectile target query failed");
     }
-    const float max_distance = world.get_float(projectile, "MaxShotDist");
     Vec3 destination = world.get_vec(projectile, "Location");
-    if (target) {
+    PlayerCameraPOV pov;
+    if (first_person) {
+        // EyeStaff +0x45C uses the camera cache, not control rotation, reticle
+        // traces or the muzzle. DoCrossHairLineCheck's +0x68C output is
+        // AimingReticuleTarget. Its NPC admission virtual is not identified.
+        if (!read_camera_cache(world.get_object(controller, "PlayerCamera"), &pov))
+            vm.fail(&f, "EyeStaff first-person aim has no live CameraCache.POV");
+        float direction[3]{};
+        rot_to_vector(pov.rotation.pitch, pov.rotation.yaw, direction);
+        destination = {pov.location.x + max_distance * direction[0],
+                       pov.location.y + max_distance * direction[1],
+                       pov.location.z + max_distance * direction[2]};
+        if (auto* cached = world.get_object(controller, "AimingReticuleTarget");
+            cached && cached->is_a(vm.linker().find_class("AliceGame.AliceGameKynapsePawn")))
+            vm.fail(&f, "EyeStaff first-person NPC socket admission (+0x3F8) is unspecified");
+    } else if (target) {
         if (!world.event_parms(target, "GetTargetLocation",
             [&](Function* fn, uint8_t* parms) { fill_first_object_parm(fn, parms, &weapon); },
             [&](Function* fn, const uint8_t* parms) {
@@ -4634,6 +4647,19 @@ void reset_projectile(Vm& vm, Frame& f, Object* weapon, Object* projectile) {
     world.set_object(trace, "TargetEnemyActor", target);
     world.set_vec(trace, "DestLocation", destination);
 
+#ifdef AMR_FIGHT_DIAGNOSTICS
+    if (projectile_aim_trace()) {
+        const auto* state = vm.current_state_frame(controller);
+        const auto control = world.get_rot(controller, "Rotation");
+        read_camera_cache(world.get_object(controller, "PlayerCamera"), &pov);
+        std::fprintf(stderr,
+            "AIM t=%.6f %s state=%s trace=%s fps=%d control=%d,%d,%d cache=%.4f,%.4f,%.4f cache_rot=%d,%d,%d D=%.4f,%.4f,%.4f\n",
+            world.time(), projectile->path().c_str(), state && state->state ? state->state->path().c_str() : "None",
+            trace->path().c_str(), first_person, control.pitch, control.yaw, control.roll,
+            pov.location.x, pov.location.y, pov.location.z, pov.rotation.pitch, pov.rotation.yaw, pov.rotation.roll,
+            destination.x, destination.y, destination.z);
+    }
+#endif
     init_projectile_trace(vm, trace, weapon, projectile, max_distance);
     if (trace->is_a(vm.linker().find_class("AliceGame.PepperGrinderPrimaryProjectileTrace")))
         relocate_pepper_projectile(vm, trace, weapon, projectile);

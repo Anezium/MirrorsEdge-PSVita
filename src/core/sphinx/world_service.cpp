@@ -162,6 +162,7 @@ struct WorldService::Impl {
         bool moving = false;
         int group = -1;
         Phase phase = Phase::Admission;
+        bool no_death_package = false;
         Id health_reaction = invalid_id;
         float fight_time = 0, last_attack = 0, last_taunt = 0, last_bik = 0;
         std::set<Id> announced;  // event packages with the attack-process bit
@@ -646,10 +647,23 @@ struct WorldService::Impl {
         }
 
         void step(float dt) {
-            const auto* state = kynapse_controller_brain(world(), controller);
+            auto* state = kynapse_controller_brain(world(), controller);
             if (!added || !configured || !state || !state->active || state->state == 1 || state->state == 6 ||
                 !world().get_bool(pawn, "bIsFighting") || world().get_bool(pawn, "bIsSleeping") || !world().is_live(team))
                 return;
+            if (phase == Phase::Dead && pawn->is_a(service.bolterfly_class) &&
+                (no_death_package || brain->status() == Status::Complete)) {
+                const bool was_hidden = world().get_bool(pawn, "bHidden");
+                const bool notify = npc_prepare_fight_dead_notification(world(), pawn);
+                SPHINX_TRACE(*this, "FightDead cursor=%lld runner=0 hidden=%d->1 can_lock=%d locked=%d notify=%d",
+                    static_cast<long long>(brain->location().cursor), was_hidden,
+                    world().get_bool(pawn, "bCanBeLockedOn"), world().get_bool(pawn, "bLockedOn"), notify);
+                if (notify) {
+                    world().event(pawn, "SphinxNotifyDestory");
+                    state->state = 6;
+                }
+                return;
+            }
             auto* player = world().local_player();
             auto* next_target = player ? world().get_object(player->controller(), "Pawn") : nullptr;
             if (target != next_target) {
@@ -736,6 +750,18 @@ struct WorldService::Impl {
                         sync_saved_contexts();
                         cleanup(CleanupPath::EnteredDeath);
                         phase = Phase::Dead;
+                    } else if (death == invalid_id && pawn->is_a(service.bolterfly_class)) {
+                        // Missing named data is not the no-package selection.
+                        const auto none = [&](const char* field) {
+                            return world().get_name(pawn, field).none();
+                        };
+                        no_death_package = none("DeathByLightMeleePackage") && none("DeathByHeavyMeleePackage") &&
+                                           none("DeathByLightRangePackage") && none("DeathByHeavyRangePackage");
+                        if (no_death_package) {
+                            close_package();
+                            cleanup(CleanupPath::EnteredDeath);
+                            phase = Phase::Dead;
+                        }
                     }
                     return;
                 }
@@ -1267,6 +1293,7 @@ struct WorldService::Impl {
     Class* controller_class;
     Class* slot_class;
     Class* npc_slot_class;
+    Class* bolterfly_class;
     float scale;
 #ifdef AMR_FIGHT_DIAGNOSTICS
     bool trace = std::getenv("AMR_SPHINX_TRACE") != nullptr;
@@ -1277,6 +1304,8 @@ struct WorldService::Impl {
     std::map<const Package*, std::shared_ptr<const Image>> images;
     std::vector<std::unique_ptr<Entity>> entities;
     std::vector<std::unique_ptr<Team>> teams;
+    std::unordered_set<Object*> destroyed_during_tick;
+    bool ticking = false;
     std::string failure;
 
     Impl(World& world, Object* actor)
@@ -1284,6 +1313,7 @@ struct WorldService::Impl {
           controller_class(world.linker().find_class("Kynapse.KynapseAIController")),
           slot_class(world.linker().find_class("Engine.AnimNodeSlot")),
           npc_slot_class(world.linker().find_class("AliceGame.AliceGameAnimNode_BlendBySlot_NPC")),
+          bolterfly_class(world.linker().find_class("AliceGame.AliceGameBolterflyPawn")),
           scale(world.get_float(actor, "World_OneMeter")) {}
     ~Impl() { for (auto& entity : entities) entity->retire(); }
 
@@ -1499,6 +1529,10 @@ void WorldService::animation_ended(Object* pawn, Object* node) {
 bool WorldService::active() const { return impl_->actor != nullptr; }
 
 void WorldService::destroy_actor(Object* actor) {
+    if (impl_->ticking && actor != impl_->actor) {
+        impl_->destroyed_during_tick.insert(actor);
+        return;
+    }
     remove_level({actor});
 }
 
@@ -1546,7 +1580,11 @@ bool WorldService::profile_pawn_tick(Object* pawn, float dt) {
 void WorldService::tick(float dt) {
     auto& p = *impl_;
     if (!p.actor) return;
+    // The Dying callback must be synchronous, but its Destroy requests must
+    // not invalidate this traversal or its current middleware brain.
+    p.ticking = true;
     for (auto& entity : p.entities) {
+        if (!p.world.is_live(entity->pawn)) continue;
 #ifdef AMR_FIGHT_DIAGNOSTICS
         using Clock = std::chrono::steady_clock;
         const auto before = p.profile ? Clock::now() : Clock::time_point{};
@@ -1560,6 +1598,12 @@ void WorldService::tick(float dt) {
         entity->pawn_physics_ms = 0;
         if (p.trace) entity->sample_position();
 #endif
+    }
+    p.ticking = false;
+    if (!p.destroyed_during_tick.empty()) {
+        const auto removed = std::move(p.destroyed_during_tick);
+        p.destroyed_during_tick.clear();
+        remove_level(removed);
     }
     p.shuffle(dt);
 }

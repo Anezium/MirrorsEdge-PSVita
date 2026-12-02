@@ -1835,6 +1835,11 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         switch (ability) {
         case 0: world_.set_bool(pawn, "bCanCombat", true); break;
         case 8: world_.set_bool(pawn, "bCanDodge", true); break;
+        case 10:  // EAAC_Aiming. SetAbility records the unlock, not this live permission.
+            trace("f" + std::to_string(frame_) + " aiming permission " +
+                  (world_.get_bool(pawn, "bCanAiming") ? "1" : "0") + " -> 1");
+            world_.set_bool(pawn, "bCanAiming", true);
+            break;
         case 11: world_.set_bool(pawn, "bCanLockon", true); break;
         case 15:
             // The cooked helper grants only when APC.WeaponLevel[3] is zero.

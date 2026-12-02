@@ -12,6 +12,8 @@ class World;
 // AActor::SetHidden: a changed value writes bHidden, sets bNetDirty and marks
 // the components dirty. Returns whether the value changed.
 bool npc_set_actor_hidden(World& world, Object* actor, bool hidden);
+// FightDead hides even when both hold-on flags veto final destruction.
+bool npc_prepare_fight_dead_notification(World& world, Object* pawn);
 
 // The shared pawn visibility helper (retail 0x82ADCAB0), reached from
 // AliceAnimNotify_HidePawn and Sphinx action 42. Sets the pawn, then gives each
