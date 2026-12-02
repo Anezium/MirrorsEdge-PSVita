@@ -474,6 +474,12 @@ World::~World() {
     kismet_.reset();
 #ifdef AMR_HOST_NAVIGATION
     sphinx_.reset();
+    // A cooked component outlives this world; its parent may be a spawned
+    // component of this world. Spawned components go away with the VM.
+    for (auto it = skeletal_attachments_.begin(); it != skeletal_attachments_.end();) {
+        const auto current = it++;
+        if (current->first->package) set_skeletal_attachment(current->first, nullptr);
+    }
 #endif
     release_world_camera_presets(*this);
     // The decoded-asset cache is keyed by this world's linker objects; it

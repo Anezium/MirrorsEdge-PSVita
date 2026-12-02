@@ -1513,6 +1513,30 @@ TEST(w1_other_linker_world_keeps_fixture_animation_cache) {
     animtree_reset_component(*f->world, mesh);
 }
 
+TEST(w1_world_teardown_detaches_cooked_skeletal_attachments) {
+    Fixture* f = ready();
+    if (!f) return;
+    Object* cooked = alice_export(*f, 41764);
+    CHECK(cooked && cooked->package && prop(cooked, "AttachedToSkelComponent"));
+    if (!cooked || !prop(cooked, "AttachedToSkelComponent")) return;
+    const Object* original = get<Object*>(cooked, "AttachedToSkelComponent");
+    Vm vm(f->lk);
+    Object* spawned_child = nullptr;
+    {
+        World world(f->lk, vm);
+        Object* parent = world.new_subobject(cooked->cls, nullptr, cooked);
+        spawned_child = world.new_subobject(cooked->cls, nullptr, cooked);
+        world.set_skeletal_attachment(cooked, parent, names().make("WeaponPoint"));
+        world.set_skeletal_attachment(spawned_child, parent, names().make("WeaponPoint"));
+        CHECK(get<Object*>(cooked, "AttachedToSkelComponent") == parent);
+    }
+    // The cooked component outlives the world and its spawned parent.
+    CHECK(get<Object*>(cooked, "AttachedToSkelComponent") == nullptr);
+    CHECK(original == nullptr);
+    // A spawned component goes away with its own VM objects.
+    CHECK(get<Object*>(spawned_child, "AttachedToSkelComponent") != nullptr);
+}
+
 TEST(w1_blade_contact_strips_socket_scale_and_skips_unsupported_victims) {
     Fixture* f = ready();
     if (!f) return;
