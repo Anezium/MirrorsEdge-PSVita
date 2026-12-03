@@ -1481,7 +1481,6 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         // Retail 0x826D2778. Reset is independent of In, and always comes first.
         Property* links_prop = kprop(op, KOutputLinks);
         auto* links = reinterpret_cast<ScriptArray*>(kaddr(op, KOutputLinks));
-        if (!links || !links->data) return;
         const int stride = stride_of(links_prop);
         auto row = [&](int32_t i) { return static_cast<uint8_t*>(links->data) + size_t(i) * stride; };
         auto* saved = reinterpret_cast<ScriptArray*>(kaddr(op, KAutoDisabledIndices));
@@ -1491,14 +1490,14 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             for (int32_t i = 0; i < saved->num; ++i) {
                 int32_t index;
                 std::memcpy(&index, static_cast<const uint8_t*>(saved->data) + size_t(i) * 4, 4);
-                if (index < 0 || index >= links->num) continue;
+                if (!links || !links->data || index < 0 || index >= links->num) continue;
                 bool_put(n_.ol_disabled, row(index), false);
                 if (retry && !bool_at(n_.ol_disabled_pig, row(index))) retry->push_back(index);
             }
             array_resize(*saved, 0, 4);
         };
         if (input_impulse(1)) restore(nullptr);
-        if (!input_impulse(0)) return;
+        if (!input_impulse(0) || !links || !links->data) return;
 
         std::vector<int32_t> candidates;
         for (int32_t i = 0; i < links->num; ++i)
@@ -1524,8 +1523,10 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         for (int32_t i = 0; vars && vars->data && i < vars->num; ++i) {
             auto* vlink = static_cast<uint8_t*>(vars->data) + size_t(i) * var_stride;
             if (name_at(n_.vl_prop, vlink) != indices) continue;
-            for (Object* v : link_objects(op, i))
+            for (Object* v : link_objects(op, i)) {
+                if (Object* named = resolve_named(v)) v = named;
                 if (uint8_t* addr = kaddr(v, KIntValue)) std::memcpy(addr, &index, 4);
+            }
         }
     } else if (cls == "Engine.SeqAct_Gate") {
         // USeqAct_Gate::Activated: Open arms bOpen and the AutoCloseCount
