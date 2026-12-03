@@ -2511,6 +2511,34 @@ void n_SetMaterial(Vm& vm, Frame& f, Object* self, uint8_t* r) {
              "runtime swap stays in the Materials array and does not reach the rendered scene");
 }
 
+// AimSwitch Activate.BeginState owns the event and the state change. This
+// native only writes the original array slots to the switch's mesh.
+void n_AimSwitchPlayDeathEffect(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    World& world = W(vm, f);
+    Object* mesh = nullptr;
+    if (const auto* p = class_prop(self, "SkeletalMeshComponent"); p && p->pk == PropKind::Component)
+        std::memcpy(&mesh, self->props + p->offset, sizeof mesh);
+    const auto* materials = class_prop(self, "ActivateMaterials");
+    const auto* inner = prop_inner(materials);
+    if (!mesh || !materials || !inner || inner->pk != PropKind::Object) return;
+    const auto& rows = *reinterpret_cast<const ScriptArray*>(self->props + materials->offset);
+    const auto* material_instance = world.linker().find_class("Engine.MaterialInstance");
+    const bool duplicate = world.get_bool(self, "bDuplicateMaterials");
+    for (int32_t i = 0; rows.data && i < rows.num; ++i) {
+        auto* material = static_cast<Object* const*>(rows.data)[i];
+        if (!material || !material->is_a(material_instance)) continue;
+        if (duplicate) material = world.new_subobject(material->cls, mesh, material);
+        world.event_parms(mesh, "SetMaterial", [&](Function* fn, uint8_t* parms) {
+            for (auto* p : fn->own_props) {
+                if (!(p->prop_flags & CPF_Parm)) continue;
+                if (p->pk == PropKind::Int) std::memcpy(parms + p->offset, &i, sizeof i);
+                else if (p->pk == PropKind::Object) put_object(parms + p->offset, material);
+            }
+        }, {}, true);
+    }
+}
+
 void n_AutoSetMaterials(Vm& vm, Frame& f, Object* self, uint8_t*) {
     const bool ignore_user = vm.get_bool(f);
     vm.finish(f);
@@ -3016,18 +3044,17 @@ void n_SetRenderSubtitles(Vm& vm, Frame& f, Object*, uint8_t*) {
     world.set_bool(world.game_engine(), "bSubtitlesRenderingDisabled", !render);
 }
 
-// AliceEntry's New Game Chapterpoint selects chapter index zero. Defer
-// travel until the current World has finished dispatching the Kismet action.
-void n_LoadChapter(Vm& vm, Frame& f, Object*, uint8_t*) {
+// The local title keeps its existing dedicated New Game startup. Story chapter
+// requests use the checkpoint manager's config table, not a saved position.
+void n_LoadChapter(Vm& vm, Frame& f, Object* self, uint8_t*) {
     const uint8_t chapter = vm.get_byte(f);
     vm.finish(f);
     World& world = W(vm, f);
     Object* level = world.world_info() ? world.world_info()->outer : nullptr;
     if (chapter == 0 && level && level->package && level->package->name() == "AliceEntry")
         world.ui().request_title_new_game();
-    else
-        log_once(vm, "Engine.CheckPointManager.LoadChapter",
-                 "only the New Game transition from AliceEntry is implemented");
+    else if (!world.load_chapter(self, chapter))
+        world.note_once("CheckPointManager.LoadChapter: chapter has no valid travel entry");
 }
 
 // The journal and title both test the pending checkpoint lane. The default
@@ -5793,6 +5820,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("AliceGame.AliceGamePawn.AutoSetMaterialsForAllSkelComponents",
                     n_AutoSetMaterials),
         NATIVE_CASE("Engine.MeshComponent.SetMaterial", n_SetMaterial),
+        NATIVE_CASE("AliceGame.AimSwitchActorBase.PlayDeathEffect", n_AimSwitchPlayDeathEffect),
         NATIVE_CASE("Engine.MaterialInstanceTimeVarying.ClearRenderingThreadParameterMaps",
                     n_ClearRenderingThreadParameterMaps),
         NATIVE_CASE("AliceGame.AlicePlayerController.DLCGetStatus", n_DLCGetStatus),

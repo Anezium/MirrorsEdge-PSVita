@@ -62,6 +62,9 @@ void capture_actor_brush_bounds(Object* actor);
 
 // Reads the shape of `actor`; `None` when it has no supported primitive.
 ActorShape actor_shape(World& world, Object* actor);
+// Zero-extent line check against this actor's actual CollisionComponent.
+bool actor_component_line_hit(World& world, Object* actor, Object* component,
+                              const Vec3& start, const Vec3& end);
 // Axis-aligned overlap of two shapes (the narrow phase of the touch pass).
 bool shapes_overlap(const ActorShape& a, const ActorShape& b);
 const char* actor_shape_kind_name(ActorShape::Kind kind);

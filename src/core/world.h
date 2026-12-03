@@ -48,6 +48,17 @@ public:
 
     void set_game_config(const ConfigDb& config) { game_config_ = &config; }
     const ConfigDb* game_config() const { return game_config_; }
+
+    struct ChapterTravel {
+        std::string map;
+        std::string chapter;
+        uint8_t index = 0;
+    };
+    // Stage a chapter request for the world owner, outside the VM call stack.
+    bool load_chapter(Object* manager, uint8_t index);
+    bool load_chapter(Object* manager, const std::string& map, const std::string& chapter);
+    const ChapterTravel& chapter_travel() const { return chapter_travel_; }
+
     // Observes the submission to the speed controller, not an accepted
     // effect. The shared controller's arbitration is not simulated.
     struct SlomoSubmission {
@@ -244,6 +255,7 @@ private:
     void sphinx_begin(Object* actor);
     std::unordered_map<Object*, Object*> spawned_controllers_;
     const ConfigDb* game_config_ = nullptr;
+    ChapterTravel chapter_travel_;
     std::unordered_map<Object*, MeleeActivation> melee_activations_;
     std::unordered_map<Object*, float> weapon_hit_rumble_damage_;
     Class* kynapse_world_class_ = nullptr;
@@ -279,6 +291,7 @@ private:
     uint64_t fight_binding_revision_ = uint64_t(-1);
     Class* clock_bomb_class_ = nullptr;
     Class* npc_projectile_class_ = nullptr;
+    Class* alice_projectile_class_ = nullptr;
     Class* melee_weapon_class_ = nullptr;
     Class* kynapse_pawn_class_ = nullptr;
     std::vector<Object*> actors_;

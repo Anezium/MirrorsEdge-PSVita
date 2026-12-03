@@ -490,7 +490,7 @@ void register_npc_projectile_natives(Vm& vm) {
     vm.register_native("AliceGame.NpcProjectile.GetRadiusShieldDamageEffect", shield_radius_effect);
 }
 
-void tick_npc_projectile(World& world, Object* projectile, float dt) {
+static void move_projectile(World& world, Object* projectile, float dt) {
     constexpr uint8_t phys_projectile = 6;
     if (!world.is_live(projectile)) return;
     if (!world.get_bool(projectile,"bInExplodeDamage") &&
@@ -520,6 +520,57 @@ void tick_npc_projectile(World& world, Object* projectile, float dt) {
             })) return;
         }
     }
+}
+
+// AliceGameProjectile range pass, AimSwitch lane. A successful component
+// check is always a Touch, even if cooked DamageByProjectile vetoes the shot.
+void alice_projectile_aim_switch_contacts(World& world, Object* projectile) {
+    if (!world.is_live(projectile) ||
+        !projectile->is_a(world.linker().find_class("AliceGame.AliceProjectile"))) return;
+    auto* aim_switch = world.linker().find_class("AliceGame.AimSwitchActorBase");
+    if (!aim_switch) return;
+    const Vec3 last = world.get_vec(projectile, "LastLocation");
+    const Vec3 current = world.get_vec(projectile, "Location");
+    if (dot(sub(current, last), sub(current, last)) == 0.f) return;
+    std::vector<Object*> candidates;
+    for (auto* target : world.actors()) {
+        if (world.is_live(target) && target->is_a(aim_switch) && world.get_bool(target, "bCollideActors"))
+            candidates.push_back(target);
+    }
+    for (auto* target : candidates) {
+        if (!world.is_live(projectile)) break;
+        if (!world.is_live(target)) continue;
+        Object* component = read<Object*>(target, "CollisionComponent");
+        if (!actor_component_line_hit(world, target, component, last, current)) continue;
+        world.event_parms(target, "DamageByProjectile", [&](Function* fn, uint8_t* parms) {
+            for (auto* p : fn->own_props) {
+                if ((p->prop_flags & CPF_Parm) && p->pk == PropKind::Object) {
+                    put_object(parms + p->offset, projectile);
+                    break;
+                }
+            }
+        });
+        if (!world.is_live(projectile)) break;
+        world.set_bool(projectile, "bAITouch", true);
+        const Vec3 hit_normal = combat_safe_normal(sub(current, world.get_vec(target, "Location")));
+        world.event_parms(projectile, "Touch", [&](Function* fn, uint8_t* parms) {
+            set(fn, parms, "Other", target);
+            set(fn, parms, "OtherComp", component);
+            set(fn, parms, "HitLocation", current);
+            set(fn, parms, "HitNormal", hit_normal);
+        });
+    }
+}
+
+void tick_alice_projectile(World& world, Object* projectile, float dt) {
+    move_projectile(world, projectile, dt);
+    alice_projectile_aim_switch_contacts(world, projectile);
+    if (world.is_live(projectile))
+        world.set_vec(projectile, "LastLocation", world.get_vec(projectile, "Location"));
+}
+
+void tick_npc_projectile(World& world, Object* projectile, float dt) {
+    move_projectile(world, projectile, dt);
     if (!world.is_live(projectile)) return;
     if (auto* trace_config = world.get_object(projectile, "ProjTrace"); trace_config)
         world.set_float(trace_config, "FlightTime", npc_projectile_flight_time(world.get_float(trace_config, "FlightTime"), dt));

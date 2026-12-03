@@ -1831,10 +1831,10 @@ void Vm::step_cold(Frame& f, Object* ctx, uint8_t t, uint8_t* result) {
         if (!cls || cls->kind != ObjKind::Class) fail(&f, "new with a non-class");
         Object* o = new_object(static_cast<Class*>(cls), outer,
                                names().make_split(str_get(instance_name.a)));
-        // Cooked AddCheats needs the same controller in the reflected Outer
-        // slot that owns the actual subobject. Other EX_New consumers keep
-        // their existing initialization until their Outer paths are qualified.
-        if (o->is_a(lk_.find_class("Engine.CheatManager")))
+        // These cooked subobjects read the controller through reflected
+        // Core.Object.Outer, not the native object header.
+        if (o->is_a(lk_.find_class("Engine.CheatManager")) ||
+            o->is_a(lk_.find_class("AliceGame.AlicePersistentDataManager")))
             if (auto* property = o->cls->find_prop(names().make("Outer"));
                 property && property->pk == PropKind::Object)
                 put_object(o->props + property->offset, outer);

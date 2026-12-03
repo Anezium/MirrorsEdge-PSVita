@@ -18,6 +18,17 @@ namespace amr {
 class World;
 class Matinee;
 
+// One full-screen Bink player per world. An accepted start is polled until
+// playback ends or the action explicitly stops it. The owner must outlive
+// Kismet and can raise the skip request on the game thread.
+class BinkMovieBackend {
+public:
+    virtual ~BinkMovieBackend() = default;
+    virtual bool start(const std::string& movie_name) = 0;
+    virtual bool playing() = 0;
+    virtual void stop() = 0;
+};
+
 class Kismet {
 public:
     Kismet(Linker& lk, Vm& vm, World& world);
@@ -55,6 +66,9 @@ public:
     void checkpoint_restore(const CheckpointBytes& data, const CheckpointResolve& resolve);
     void checkpoint_post_load();
     void set_checkpoint_boot(bool on) { checkpoint_boot_ = on; }
+
+    void set_bink_backend(BinkMovieBackend* backend);
+    void request_bink_skip() { bink_skip_requested_ = true; }
 
     void set_trace(bool on) { trace_on_ = on; }
     bool trace_enabled() const { return trace_on_; }
@@ -262,6 +276,19 @@ private:
     Linker& lk_;
     Vm& vm_;
     World& world_;
+    struct BinkAction {
+        std::string movie;
+        bool play = false;
+        bool stop = false;
+        bool skipped = false;
+    };
+    std::unordered_map<Object*, BinkAction> bink_actions_;
+    BinkMovieBackend* bink_backend_ = nullptr;
+    Object* bink_owner_ = nullptr;
+    bool bink_skip_requested_ = false;
+    void update_bink(Object* op, bool* finished);
+    void release_bink(Object* op);
+
 
     Class* seq_class_ = nullptr;
     Class* seq_op_class_ = nullptr;

@@ -22,6 +22,7 @@
 
 namespace amr {
 class AudioRuntime;
+class BinkMovieBackend;
 class Linker;
 
 class Package;
@@ -152,6 +153,7 @@ struct HeapSample {
 struct ScenarioOptions {
     std::string package_dir;
     std::string save_dir; // empty disables persistent checkpoint storage
+    BinkMovieBackend* bink_backend = nullptr; // optional full-screen playback service
     bool load_checkpoint = false; // start directly at the saved map
     bool resume_checkpoint_tape = false; // use saved frame index for scheduled test input
     // Full load order. Empty means the seven script packages followed by the
@@ -336,6 +338,8 @@ struct ScenarioStats {
     size_t runtime_notes = 0;
     size_t vm_log_lines = 0;
 
+    std::string travel_map, travel_chapter;
+    uint8_t travel_chapter_index = 0;
     bool title_new_game = false;
     bool title_continue = false;
     bool have_pawn = false;

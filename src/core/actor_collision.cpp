@@ -510,6 +510,36 @@ bool shape_sweep(const ActorShape& shape, const Vec3& start, const Vec3& end,
     return true;
 }
 
+bool line_hits_primitive(const ActorShape& shape, const Vec3& start, const Vec3& end) {
+    if (shape.kind != ActorShape::Kind::Cylinder) {
+        CollisionHit hit;
+        return shape_sweep(shape, start, end, {}, &hit) && hit.time < 1.f;
+    }
+    const Vec3 s = vsub(start, shape.location), d = vsub(end, start);
+    float enter = 0.f, leave = 1.f;
+    const float h = shape.half_extent.z;
+    if (d.z == 0.f) {
+        if (std::fabs(s.z) > h) return false;
+    } else {
+        const float a = (-h - s.z) / d.z, b = (h - s.z) / d.z;
+        enter = std::max(enter, std::min(a, b));
+        leave = std::min(leave, std::max(a, b));
+    }
+    const float r = shape.half_extent.x;
+    const float a = d.x * d.x + d.y * d.y, b = s.x * d.x + s.y * d.y;
+    const float c = s.x * s.x + s.y * s.y - r * r;
+    if (a == 0.f) {
+        if (c > 0.f) return false;
+    } else {
+        const float disc = b * b - a * c;
+        if (disc < 0.f) return false;
+        const float root = detmath::sqrt(disc);
+        enter = std::max(enter, (-b - root) / a);
+        leave = std::min(leave, (-b + root) / a);
+    }
+    return enter <= leave && enter < 1.f;
+}
+
 bool is_owned_by(Object* actor, const Object* owner) {
     for (unsigned depth = 0; actor && depth < 1024; ++depth) {
         if (actor == owner) return true;
@@ -1338,6 +1368,17 @@ const char* actor_shape_kind_name(ActorShape::Kind kind) {
     case ActorShape::Kind::Bounds: return "bounds";
     default: return "none";
     }
+}
+
+bool actor_component_line_hit(World& world, Object* actor, Object* component,
+                              const Vec3& start, const Vec3& end) {
+    if (!component) return false;
+    const auto shape = actor_shape(world, actor);
+    if (shape.component == component && shape.valid()) return line_hits_primitive(shape, start, end);
+    CollisionHit hit;
+    auto* geometry = collision_world();
+    return geometry && geometry->line_trace(start, end, {}, &hit, component, -2.f, false,
+                                             SweepContact::Any) && hit.time < 1.f;
 }
 
 ActorShape actor_shape(World& w, Object* actor) {

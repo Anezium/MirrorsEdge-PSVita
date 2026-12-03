@@ -797,6 +797,35 @@ bool World::is_live(const Object* a) const {
     return !(delete_me_ && bool_get(delete_me_, a->props + delete_me_->offset));
 }
 
+namespace {
+std::string chapter_entry(World& world, Object* manager, const char* field, int index) {
+    const auto* p = world.prop_of(manager, field);
+    if (!p || !manager->props || p->pk != PropKind::Str || index >= p->array_dim) return {};
+    return str_get(*reinterpret_cast<const ScriptArray*>(manager->props + p->offset + index * p->elem_size));
+}
+}  // namespace
+
+bool World::load_chapter(Object* manager, uint8_t index) {
+    return load_chapter(manager, chapter_entry(*this, manager, "AliceMapName", index),
+                        chapter_entry(*this, manager, "AliceChapterName", index));
+}
+
+bool World::load_chapter(Object* manager, const std::string& map, const std::string& chapter) {
+    if (chapter == "LoadLastCheckPoint") {
+        if (checkpoint_available) ui().request_title_continue();
+        return checkpoint_available;
+    }
+    if (map.empty() || chapter.empty()) return false;
+    const auto* table = prop_of(manager, "AliceChapterName");
+    if (!table || !manager->props) return false;
+    for (int i = 0; i < table->array_dim && i <= 255; ++i) {
+        if (chapter_entry(*this, manager, "AliceChapterName", i) != chapter) continue;
+        chapter_travel_ = {map, chapter, static_cast<uint8_t>(i)};
+        return true;
+    }
+    return false;
+}
+
 Object* World::game_engine() {
     if (!game_engine_) {
         Class* c = lk_.find_class("AliceGame.AliceGameEngine");
@@ -1068,6 +1097,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
     if (fight_binding_revision_ != lk_.binding_revision()) {
         clock_bomb_class_ = lk_.find_class("AliceGame.AliceClonePawn");
         npc_projectile_class_ = lk_.find_class("AliceGame.NpcProjectile");
+        alice_projectile_class_ = lk_.find_class("AliceGame.AliceProjectile");
         melee_weapon_class_ = lk_.find_class("AliceGame.AliceGameWeaponBase");
         kynapse_pawn_class_ = lk_.find_class("AliceGame.AliceGameKynapsePawn");
         fight_binding_revision_ = lk_.binding_revision();
@@ -1107,6 +1137,8 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         }
         if (npc_projectile_class_ && a->is_a(npc_projectile_class_) && is_live(a))
             tick_npc_projectile(*this, a, dt);
+        else if (alice_projectile_class_ && a->is_a(alice_projectile_class_) && is_live(a))
+            tick_alice_projectile(*this, a, dt);
         if (!is_live(a)) continue;
         if (camera_class_ && a->is_a(camera_class_))
             tick_camera_anims(*this, a, dt);

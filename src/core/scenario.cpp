@@ -796,6 +796,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st,
     }
     register_kynapse_natives(vm, world);
     register_kismet_natives(vm, world, opt.kismet_trace);
+    world.kismet()->set_bink_backend(opt.bink_backend);
     if (boot) world.kismet()->set_checkpoint_boot(true);
     if (!opt.route.empty()) {
         if (Kismet* k = world.kismet()) k->set_trace(true);
@@ -1519,6 +1520,14 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st,
                             static_cast<unsigned long long>(ui.event_digest())));
         }
         if (opt.frames.end && !opt.frames.end(frame, tick_ms)) break;
+        if (const auto& travel = world.chapter_travel(); !travel.map.empty()) {
+            st->travel_map = travel.map;
+            st->travel_chapter = travel.chapter;
+            st->travel_chapter_index = travel.index;
+            host.log("chapter travel requested " + travel.map + " / " + travel.chapter +
+                     " (" + std::to_string(travel.index) + ")");
+            break;
+        }
         if (world.ui().title_continue()) {
             st->title_continue = true;
             break;
