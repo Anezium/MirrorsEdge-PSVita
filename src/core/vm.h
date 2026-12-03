@@ -331,6 +331,8 @@ private:
 };
 
 uint32_t core_natives_random_draw();
+uint32_t core_natives_crt_rand();  // shared retail MSVC rand stream
+uint32_t core_natives_crt_state();
 void core_natives_seed(uint32_t seed);  // deterministic Rand/FRand for tests
 
 // Helpers for natives.

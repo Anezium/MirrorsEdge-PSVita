@@ -106,6 +106,7 @@ struct ActorLineTrace {
     LineTraceQuery geometry_query(std::vector<CollisionHit>* hits = nullptr) const;
 };
 
+bool skips_desired_blocking_volume(Object* pawn, Object* volume);
 Object* script_trace_source(Object* caller, bool force_controller);
 
 // Actor hits along a segment, nearest first. `extent` is the swept box half

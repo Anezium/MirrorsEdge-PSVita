@@ -163,7 +163,7 @@ private:
     struct OpNames {
         Struct* out_link = nullptr;
         Property *ol_links = nullptr, *ol_desc = nullptr, *ol_impulse = nullptr, *ol_disabled = nullptr,
-                 *ol_delay = nullptr, *ol_linked_op = nullptr;
+                 *ol_delay = nullptr, *ol_linked_op = nullptr, *ol_disabled_pig = nullptr;
         Property* out_links_list = nullptr;  // the "Links" array inside an output link
         Struct* out_input = nullptr;
         Property *oi_op = nullptr, *oi_input = nullptr;

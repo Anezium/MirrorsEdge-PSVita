@@ -1047,6 +1047,22 @@ struct WorldService::Impl {
                         if (auto* p = fn->find_prop(names().make("bEnable"))) bool_set(p, parms + p->offset, fields.integer("bEnable") != 0);
                         if (auto* p = fn->find_prop(names().make("FadeTime"))) put_float(parms + p->offset, fields.real("FadeTime"));
                     });
+                case 45:
+                    // The cooked pawn script owns the cached particle slot and
+                    // its socket attachment, including the Destroyed cleanup.
+                    return world().event_parms(pawn, "ToggleLoopParticle", [&](Function* fn, uint8_t* parms) {
+                        if (auto* p = fn->find_prop(names().make("ParticleID")))
+                            put_int(parms + p->offset, fields.integer("ParticleID"));
+                        if (auto* p = fn->find_prop(names().make("bEnable")))
+                            bool_set(p, parms + p->offset, fields.integer("bEnable") != 0);
+                    });
+                case 46:
+                    // RES-0031: the opcode assigns the pawn's bypass bit, not
+                    // the target volume's collision state.
+                    if (pawn->is_a(world().linker().find_class("AliceGame.AliceGameKynapsePawn")))
+                        world().set_bool(pawn, "bSkipBlockingCheckWithDesiredBlockingVolumn",
+                                         fields.integer("bSkipBlockCheck") != 0);
+                    return true;
                 case 47: {
                     if (pawn->is_a(world().linker().find_class("AliceGame.AliceGameKynapsePawn"))) {
                         world().set_bool(pawn, "bSkipBlockingCheckWithAlice", fields.integer("bSkipBlockCheck") != 0);

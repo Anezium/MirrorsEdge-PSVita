@@ -122,6 +122,7 @@ bool has_class(Object* o, Class* c) {
     X(bGodMode)                       \
     X(bIgnoreEncroachers)             \
     X(ActivateCount)                  \
+    X(AutoDisabledIndices)             \
     X(AutoCloseCount)                 \
     X(ActivationTime)                 \
     X(BlockRigidBody)                 \
@@ -483,6 +484,7 @@ void Kismet::bind() {
     n_.ol_desc = prop_of(n_.out_link, "LinkDesc");
     n_.ol_impulse = prop_of(n_.out_link, "bHasImpulse");
     n_.ol_disabled = prop_of(n_.out_link, "bDisabled");
+    n_.ol_disabled_pig = prop_of(n_.out_link, "bDisabledPIG");
     n_.ol_delay = prop_of(n_.out_link, "ActivateDelay");
     n_.ol_linked_op = prop_of(n_.out_link, "LinkedOp");
     n_.out_links_list = prop_of(n_.out_link, "Links");
@@ -1077,6 +1079,7 @@ bool Kismet::activate_input(Object* op, int input_index) {
     if (op->cls->path() == "Engine.SeqAct_ToggleCinematicMode" &&
         ((action_in_package(op, "Chapter1_W1_Cin_121b") && op->export_index == 389) ||
          action_in_package(op, "Chapter1_W2_RR_02_S") ||
+         (action_in_package(op, "Chapter1_W2_CP_02_S") && op->export_index == 1045) ||
          (action_in_package(op, "Chapter1_W2_RR_03_S") && op->export_index == 581))) {
         auto* player = world_.local_player();
         Object* controller = player ? player->controller() : nullptr;
@@ -1102,7 +1105,8 @@ bool Kismet::activate_input(Object* op, int input_index) {
         if (seq) active_ops_[seq].push_back(a);
     } else {
         if (!is_a(op, gfx_open_class_) && kbool(op, KbAutoActivateOutputLinks) &&
-            (!op->cls || op->cls->path() != "AliceGame.SeqCond_IsPlayTest")) {
+            op->cls->path() != "AliceGame.SeqCond_IsPlayTest" &&
+            op->cls->path() != "Engine.SeqAct_RandomSwitch") {
             Property* p = kprop(op, KOutputLinks);
             if (p && p->pk == PropKind::Array) {
                 auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
@@ -1268,12 +1272,20 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             bool cur = var_bool(v, &ok);
             if (ok) set_var_bool(v, !cur);
         }
-        if (action_in_package(op, "Chapter1_W2_P") && kbool(op, KbCallHandler)) {
+        const bool streaming_toggle = action_in_package(op, "Chapter1_W2_P");
+        const bool aim_switch_toggle = action_in_package(op, "Chapter1_W2_CP_07_S");
+        if ((streaming_toggle || aim_switch_toggle) && kbool(op, KbCallHandler)) {
             for (Object* receiver : target_objs()) {
-                if (!receiver->is_a(lk_.find_class("Engine.LevelStreamingVolume"))) continue;
-                if (world_.call_with_object(receiver, names().make("OnToggle"), op, "OnToggle")) {
+                const bool volume = streaming_toggle &&
+                    receiver->is_a(lk_.find_class("Engine.LevelStreamingVolume"));
+                const bool aim_switch = aim_switch_toggle &&
+                    receiver->is_a(lk_.find_class("AliceGame.AimSwitchActorBase"));
+                if (!volume && !aim_switch) continue;
+                if (!world_.call_with_object(receiver, names().make("OnToggle"), op, "OnToggle")) {
+                    stop(op, "OnToggle missing on " + receiver->path());
+                } else if (volume) {
                     if (auto* streaming = streaming_instance()) streaming->refresh_volume(receiver);
-                } else stop(op, "LevelStreamingVolume.OnToggle missing");
+                }
             }
         }
     } else if (cls == "Engine.SeqAct_Destroy" || cls == "AliceGame.SeqAct_ToggleContextActor" ||
@@ -1465,6 +1477,56 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         log_once("AliceGame.SeqAct_Checkpoint",
                  "Kismet checkpoint: chapter 1 has a startup restore. This action runs its "
                  "script without reading or writing save data");
+    } else if (cls == "Engine.SeqAct_RandomSwitch") {
+        // Retail 0x826D2778. Reset is independent of In, and always comes first.
+        Property* links_prop = kprop(op, KOutputLinks);
+        auto* links = reinterpret_cast<ScriptArray*>(kaddr(op, KOutputLinks));
+        if (!links || !links->data) return;
+        const int stride = stride_of(links_prop);
+        auto row = [&](int32_t i) { return static_cast<uint8_t*>(links->data) + size_t(i) * stride; };
+        auto* saved = reinterpret_cast<ScriptArray*>(kaddr(op, KAutoDisabledIndices));
+        const bool auto_disable = world_.get_bool(op, "bAutoDisableLinks");
+        auto restore = [&](std::vector<int32_t>* retry) {
+            if (!saved) return;
+            for (int32_t i = 0; i < saved->num; ++i) {
+                int32_t index;
+                std::memcpy(&index, static_cast<const uint8_t*>(saved->data) + size_t(i) * 4, 4);
+                if (index < 0 || index >= links->num) continue;
+                bool_put(n_.ol_disabled, row(index), false);
+                if (retry && !bool_at(n_.ol_disabled_pig, row(index))) retry->push_back(index);
+            }
+            array_resize(*saved, 0, 4);
+        };
+        if (input_impulse(1)) restore(nullptr);
+        if (!input_impulse(0)) return;
+
+        std::vector<int32_t> candidates;
+        for (int32_t i = 0; i < links->num; ++i)
+            if (!bool_at(n_.ol_disabled, row(i)) && !bool_at(n_.ol_disabled_pig, row(i)))
+                candidates.push_back(i);  // unwired outputs are candidates too
+        if (candidates.empty() && auto_disable && world_.get_bool(op, "bLooping"))
+            restore(&candidates);  // recorded order, not physical order
+        if (candidates.empty()) return;
+
+        const int32_t selected = candidates[core_natives_crt_rand() % candidates.size()];
+        // process_impulses consumes this even though future draws must skip the row.
+        bool_put(n_.ol_impulse, row(selected), true);
+        if (auto_disable && saved) {
+            const int32_t at = saved->num;
+            array_resize(*saved, at + 1, 4);
+            std::memcpy(static_cast<uint8_t*>(saved->data) + size_t(at) * 4, &selected, 4);
+            bool_put(n_.ol_disabled, row(selected), true);
+        }
+        const int32_t index = selected + 1;
+        const auto* vars = reinterpret_cast<const ScriptArray*>(kaddr(op, KVariableLinks));
+        const int var_stride = stride_of(kprop(op, KVariableLinks));
+        const Name indices = names().make("Indices");
+        for (int32_t i = 0; vars && vars->data && i < vars->num; ++i) {
+            auto* vlink = static_cast<uint8_t*>(vars->data) + size_t(i) * var_stride;
+            if (name_at(n_.vl_prop, vlink) != indices) continue;
+            for (Object* v : link_objects(op, i))
+                if (uint8_t* addr = kaddr(v, KIntValue)) std::memcpy(addr, &index, 4);
+        }
     } else if (cls == "Engine.SeqAct_Gate") {
         // USeqAct_Gate::Activated: Open arms bOpen and the AutoCloseCount
         // threshold, Close clears it, Toggle flips it (arming on open); an In
@@ -3697,7 +3759,7 @@ const std::initializer_list<const char*> graph_fields = {
     "bActive", "bEnabled", "TriggerCount", "ActivationTime", "ActivateCount",
     "bDelayActive", "RemainingTime", "bStatusIsOk", "bValue", "IntValue",
     "FloatValue", "StrValue", "ObjValue", "ObjList", "Originator", "Instigator",
-    "Index", "Indices", "LinkCount", "AutoCloseCount", "CurrentCloseCount",
+    "Index", "Indices", "AutoDisabledIndices", "LinkCount", "AutoCloseCount", "CurrentCloseCount",
     "bOpen", "bStopped", "ValueA", "ValueB", "SpawnCount", "LastSpawnTime",
     "SpawnedCount", "LatentActors"
 };

@@ -58,7 +58,8 @@ enum FieldId {
     CollisionRadius, CollisionHeight, BoxExtent, Brush, Touching,
     Owner, CollideWorld, ProjTarget, IgnoreEncroachers, BlockedByInstigator, CollideAsEncroacher,
     IgnoreRigidBodyPawns, PawnsOnly, Physics, Instigator, ComponentBlocksActors, ComponentCollides,
-    BlockZeroExtent, BlockNonZeroExtent, ControllerPawn, Base, SkipAliceBlock, SkipNPCBlock, FieldCount
+    BlockZeroExtent, BlockNonZeroExtent, ControllerPawn, Base, SkipAliceBlock, SkipNPCBlock,
+    BlockingDesiredNPC, SkipDesiredVolumeBlock, FieldCount
 };
 enum ClassId {
     StaticMesh, BrushComp, CylinderComp, BoxComp, StreamingVolume, Pawn, Controller,
@@ -112,7 +113,8 @@ const CollisionClass& collision_class(Class* cls) {
             "Owner", "bCollideWorld", "bProjTarget", "bIgnoreEncroachers", "bBlockedByInstigator",
             "bCollideAsEncroacher", "bIgnoreRigidBodyPawns", "bPawnsOnly", "Physics", "Instigator",
             "BlockActors", "CollideActors", "BlockZeroExtent", "BlockNonZeroExtent", "Pawn", "Base",
-            "bSkipBlockingCheckWithAlice", "bSkipBlockingCheckWithOtherNPC"
+            "bSkipBlockingCheckWithAlice", "bSkipBlockingCheckWithOtherNPC",
+            "bBlockingDesiredNPC", "bSkipBlockingCheckWithDesiredBlockingVolumn"
         };
         static const char* const classes[] = {
             "StaticMeshComponent", "BrushComponent", "CylinderComponent", "BoxComponent",
@@ -618,6 +620,11 @@ Object* script_trace_source(Object* caller, bool force_controller) {
     return caller;
 }
 
+bool skips_desired_blocking_volume(Object* pawn, Object* volume) {
+    return class_contains(volume, BlockingVolume) && bool_prop(volume, BlockingDesiredNPC) &&
+           class_contains(pawn, Pawn) && bool_prop(pawn, SkipDesiredVolumeBlock);
+}
+
 bool ActorLineTrace::accepts(Object* actor, Object* component, CollisionSource geometry) const {
     // BSP is queried outside the octree and has no actor ownership filter.
     if (geometry == CollisionSource::Bsp) return true;
@@ -625,7 +632,7 @@ bool ActorLineTrace::accepts(Object* actor, Object* component, CollisionSource g
     if (geometry == CollisionSource::Terrain || geometry == CollisionSource::Synthetic) return true;
     // UE3's octree skips a primitive whose owner is null before it consults
     // ShouldTrace (UnOctree.cpp:944, :1337, :1554).
-    if (!actor) return false;
+    if (!actor || skips_desired_blocking_volume(source, actor)) return false;
     if ((class_contains(actor, TriggerPawnsOnly) ||
          (is_volume(actor) && bool_prop(actor, PawnsOnly))) &&
         !class_contains(source, Pawn)) return false;

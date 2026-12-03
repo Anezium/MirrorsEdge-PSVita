@@ -19,6 +19,10 @@ namespace {
 
 // Deterministic generator (the original uses the CRT rand; values differ).
 uint32_t g_rng = 0x12345678u;
+// The verified CRT stream is shared by all retail rand() callers. Keep it
+// separate from the legacy full-width portable stream used by Rand/FRand and
+// existing gameplay ports, which do not step the CRT recurrence.
+uint32_t g_crt_rng = 0x12345678u;
 float frand() {
     return float(core_natives_random_draw() >> 8) / 16777216.f;  // [0, 1)
 }
@@ -978,7 +982,14 @@ uint32_t core_natives_random_draw() {
     return g_rng;
 }
 
-void core_natives_seed(uint32_t seed) { g_rng = seed; }
+uint32_t core_natives_crt_rand() {
+    g_crt_rng = g_crt_rng * 214013u + 2531011u;
+    return (g_crt_rng >> 16) & 32767u;
+}
+
+uint32_t core_natives_crt_state() { return g_crt_rng; }
+
+void core_natives_seed(uint32_t seed) { g_rng = g_crt_rng = seed; }
 
 void Vm::register_core_natives(const std::string& owner) {
     struct Entry { const char* name; NativeFn fn; CoreOp op; };

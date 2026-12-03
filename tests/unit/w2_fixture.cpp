@@ -1,3 +1,4 @@
+#include "w2_cp_fixture.h"
 #include "w2_hysteria_vectors.h"
 #include "core/game.h"
 #include "core/player.h"
@@ -36,6 +37,7 @@ constexpr const char* npc = "Chapter1_W2_RR_02_NPC";
 class Host final : public ScenarioHost {
 public:
     bool zero_reopens = false;
+    World* diagnostic_world = nullptr;
     double now_ms() override {
         return std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -48,7 +50,12 @@ public:
         if (line == "gameplay package reopens 0") zero_reopens = true;
         std::cout << line << '\n';
     }
-    void error(const std::string& line) override { std::cerr << line << '\n'; }
+    void error(const std::string& line) override {
+        std::cerr << line << '\n';
+        if (diagnostic_world && line.rfind("Sphinx: ", 0) == 0)
+            for (const auto& [message, occurrences] : diagnostic_world->event_errors())
+                std::cerr << occurrences << ' ' << message << '\n';
+    }
 };
 
 void require(bool condition, const char* why) {
@@ -449,9 +456,10 @@ static void mechanics_script_vectors(const ScenarioFrame& f) {
 int main(int argc, char** argv) try {
     if (argc != 3) return 2;
     const std::string lane = argv[1], mode = argv[2];
+    const bool cp = lane == "cp3" || lane == "cp7" || lane == "cp-vectors";
     const bool mechanics_vectors = lane == "mechanics-vectors";
     const bool vectors = lane == "hysteria-vectors" || lane == "bootstrap-vectors" || mechanics_vectors;
-    require(lane == "boot" || lane == "hub" || lane == "rr1" || lane == "rr2" || lane == "mechanics" || vectors, "unknown fixture");
+    require(lane == "boot" || lane == "hub" || lane == "rr1" || lane == "rr2" || lane == "mechanics" || vectors || cp, "unknown fixture");
     require(mode == "retained" || mode == "nrm1", "unknown package mode");
     const char* packages = std::getenv("AMR_W2_PACKAGES");
     const char* cache = std::getenv("AMR_W2_COLLISION");
@@ -904,6 +912,14 @@ int main(int argc, char** argv) try {
     };
 
     Host host;
+    if (cp) {
+        configure_w2_cp(opt, lane);
+        auto begin = opt.frames.begin;
+        opt.frames.begin = [&, begin](const ScenarioFrame& f, float* dt) {
+            host.diagnostic_world = f.world;
+            return begin(f, dt);
+        };
+    }
     ScenarioStats stats;
     if (run_scenario(host, opt, &stats) != 0) throw std::runtime_error(stats.error);
     require(stats.ticks_done == opt.ticks && stats.have_pawn, "unexpected tick or pawn count");

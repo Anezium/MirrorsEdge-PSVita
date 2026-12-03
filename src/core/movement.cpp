@@ -240,6 +240,12 @@ void report_landed(World& w, Object* pawn, const SweepHit& floor) {
 LineTraceQuery pawn_collision_query(World& w, Object* pawn) {
     LineTraceQuery query;
     query.complex = cooked_collision_flags() && w.get_bool(pawn, "bCollideComplex");
+    if (w.get_bool(pawn, "bSkipBlockingCheckWithDesiredBlockingVolumn")) {
+        query.context = pawn;
+        query.accept = [](const void* ctx, Object* actor, Object*, CollisionSource) {
+            return !skips_desired_blocking_volume(const_cast<Object*>(static_cast<const Object*>(ctx)), actor);
+        };
+    }
     return query;
 }
 
