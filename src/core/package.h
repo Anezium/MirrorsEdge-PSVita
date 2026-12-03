@@ -188,6 +188,8 @@ private:
     std::vector<uint8_t> scratch_;
 };
 
+class Linker;
+
 class Package {
     friend struct CollisionAssetCache;
     std::shared_ptr<struct CollisionAssetCache> collision_assets_;
@@ -197,6 +199,19 @@ class Package {
     std::unordered_map<size_t, std::array<float, 7>> actor_brush_bounds_;
     friend void capture_actor_brush_bounds(Object*);
     friend const std::array<float, 7>* retained_actor_brush_bounds(const Object*);
+    // First-material references are package indices, not pointers into an
+    // independently unloadable package. They survive release_bytes.
+    struct TraceMeshRefs {
+        int32_t body = 0;
+        std::vector<int32_t> sections;
+        std::vector<uint16_t> triangle_sections;
+    };
+    std::unordered_map<size_t, TraceMeshRefs> trace_mesh_refs_;
+    friend void retain_static_mesh_trace_data(Object*);
+    friend Object* static_mesh_trace_body(Linker&, Object*);
+    friend size_t static_mesh_trace_slots(Object*);
+    friend int32_t static_mesh_trace_section(Object*, int32_t);
+    friend Object* static_mesh_trace_slot(Linker&, Object*, size_t);
     friend bool cached_static_mesh_bounds(const Object*, Vec3&, Vec3&);
     friend bool collision_static_mesh_bounds(Object*, Vec3&, Vec3&);
 public:

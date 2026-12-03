@@ -4,6 +4,9 @@
 
 #include "perf.h"
 #include "ue_math.h"
+#ifdef AMR_FIGHT_DIAGNOSTICS
+#include "world.h"
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -14,6 +17,46 @@
 namespace amr {
 
 namespace {
+
+#ifdef AMR_FIGHT_DIAGNOSTICS
+void trace_lock_dispatch(World* world, Object* receiver, Function* fn) {
+    static const bool enabled = std::getenv("AMR_LOCK_TRACE") != nullptr;
+    if (!enabled || !world || !receiver) return;
+    const auto name = names().str(fn->name);
+    if (name != "ChangeCameraMode" && name != "PostLockOff" &&
+        name != "ClearTargetInfo" && name != "LockOnModeDeactivated" &&
+        name != "ChangeTargetFromDeadActor" && name != "OnNPCDied" &&
+        name != "OnNotLockedOn" && name != "SetAPCTargetingInfo") return;
+    auto* controller = name == "PostLockOff" || name == "SetAPCTargetingInfo"
+                           ? world->get_object(receiver, "APC") : receiver;
+    auto* target = world->get_object(controller, "TargetingActor");
+    auto* pawn = world->get_object(controller, "MyAlicePawn");
+    std::fprintf(stderr,
+        "LOCK f%d %s receiver=%s target=%s live=%d retain=%d targeting=%d can_lock=%d locked=%d\n",
+        world->frame(), fn->path().c_str(), receiver->path().c_str(),
+        target ? target->path().c_str() : "None", world->is_live(target),
+        world->get_bool(pawn, "bEnableTargetOnDestroyedActor"),
+        world->get_bool(controller, "bTargetingModeActive"),
+        world->get_bool(name == "OnNotLockedOn" ? receiver : target, "bCanBeLockedOn"),
+        world->get_bool(name == "OnNotLockedOn" ? receiver : target, "bLockedOn"));
+}
+
+void trace_breakable_dispatch(World* world, Object* receiver, Function* fn) {
+    static const bool enabled = std::getenv("AMR_BREAKABLE_TRACE") != nullptr;
+    if (!enabled || !world || !receiver) return;
+    auto* shell = world->linker().find_class("AliceGame.GameBreakableActor");
+    const auto name = names().str(fn->name);
+    if (!(shell && receiver->is_a(shell)) && name != "OnBreakableActorDestroyed" &&
+        name != "Bump" && name != "FireImpulse") return;
+    if (name != "Bump" && name != "TakeDamage" && name != "TakeLastDamage" &&
+        name != "BreakLastApart" && name != "SetCollision" && name != "SetPhysics" &&
+        name != "HideBActor" && name != "DropPickups" && name != "SetTimer" &&
+        name != "OnBreakableActorDestroyed" && name != "TriggerEventClass" &&
+        name != "PawnSubObjects" && name != "FireImpulse") return;
+    std::printf("breakable tick %d %s %s\n", world->frame(), fn->path().c_str(), receiver->path().c_str());
+}
+
+#endif
 
 constexpr int kMaxDepth = 250;  // UE3 limit on script recursion is of the same order
 constexpr size_t kStackBytes = 1u << 20;
@@ -118,7 +161,8 @@ Vm::~Vm() {
 
 // A cloned class has a new identity and no running script state.
 Object::Object(const Object& other)
-    : kind(other.kind), parsed(other.parsed), synthesized(other.synthesized), name(other.name),
+    : kind(other.kind), parsed(other.parsed), synthesized(other.synthesized),
+      skip_desired_npc_blocking(other.skip_desired_npc_blocking), name(other.name),
       outer(other.outer), cls(other.cls), package(other.package), export_index(other.export_index),
       id(other.id), props_size(other.props_size), flags(other.flags), archetype(other.archetype),
       props(other.props) {}
@@ -396,6 +440,8 @@ namespace {
 // Probe bits in the cooked v690 state masks.
 constexpr uint64_t kBeginStateProbe = uint64_t{1} << 16;
 constexpr uint64_t kEndStateProbe = uint64_t{1} << 17;
+constexpr uint64_t kBumpProbe = uint64_t{1} << 15;
+constexpr uint64_t kNotifyBumpProbe = uint64_t{1} << 48;
 
 uint64_t state_probe_mask(const Object* object, const StateFrame& frame) {
     uint64_t mask = object->cls->probe_mask;
@@ -409,16 +455,24 @@ bool state_probes(const Object* object, const StateFrame& frame, uint64_t probe)
             ~frame.disabled_lifecycle_probes & probe) != 0;
 }
 
+uint64_t engine_probe_mask(Name event) {
+    if (event == names().make("BeginState")) return kBeginStateProbe;
+    if (event == names().make("EndState")) return kEndStateProbe;
+    if (event == names().make("PreBeginPlay")) return uint64_t{1} << 55;
+    if (event == names().make("PostBeginPlay")) return uint64_t{1} << 57;
+    // The cooked KynapseAIController adds this probe to AIController.
+    if (event == names().make("MayFall")) return uint64_t{1} << 33;
+    if (event == names().make("HearNoise")) return uint64_t{1} << 42;
+    if (event == names().make("Bump")) return kBumpProbe;
+    if (event == names().make("NotifyBump")) return kNotifyBumpProbe;
+    return 0;
+}
+
 }  // namespace
 
 bool Vm::set_lifecycle_probe(Object* o, Name event, bool enabled) {
-    uint64_t mask;
-    if (event == names().make("BeginState")) mask = kBeginStateProbe;
-    else if (event == names().make("EndState")) mask = kEndStateProbe;
-    else if (event == names().make("PreBeginPlay")) mask = uint64_t{1} << 55;
-    else if (event == names().make("PostBeginPlay")) mask = uint64_t{1} << 57;
-    else return false;
-    if (!o || !o->cls) return false;
+    uint64_t mask = engine_probe_mask(event);
+    if (!mask || !o || !o->cls) return false;
     // Enable may only restore probes allowed by the class and current state.
     StateFrame* frame = state_frame_of(o);
     if (!frame) return false;
@@ -432,6 +486,15 @@ bool Vm::set_lifecycle_probe(Object* o, Name event, bool enabled) {
         st.enabled_lifecycle_probes &= ~mask;
     }
     return true;
+}
+
+bool Vm::is_event_probed(const Object* object, Name event) const {
+    if (!object || !object->cls) return false;
+    const auto* frame = state_frame_of(object);
+    const auto mask = engine_probe_mask(event);
+    if (mask == kBumpProbe || mask == kNotifyBumpProbe)
+        return frame ? state_probes(object, *frame, mask) : (object->cls->probe_mask & mask) != 0;
+    return !frame || !mask || state_probes(object, *frame, mask);
 }
 
 Object* Vm::new_object(Class* cls, Object* outer, Name name) {
@@ -758,6 +821,10 @@ void Vm::process_state(Object* self, float dt) {
 void Vm::call(Object* self, Function* fn, uint8_t* parms, bool native_buffer) {
     perf::RootZone<perf::RootScript> root;
     if (!fn) fail(nullptr, "call: null function");
+#ifdef AMR_FIGHT_DIAGNOSTICS
+    trace_lock_dispatch(world, self, fn);
+    trace_breakable_dispatch(world, self, fn);
+#endif
     ++stats_.calls;
     if (perf::on) perf::bump(perf::kVmCalls);
     if (fn->func_flags & FUNC_Native) {
@@ -843,6 +910,10 @@ void Vm::call_native(Frame& caller, Object* self, Function* fn, uint8_t* result)
 }
 
 void Vm::call_function(Frame& caller, Object* self, Function* fn, uint8_t* result) {
+#ifdef AMR_FIGHT_DIAGNOSTICS
+    trace_lock_dispatch(world, self, fn);
+    trace_breakable_dispatch(world, self, fn);
+#endif
     ++stats_.calls;
     if (perf::on) perf::bump(perf::kVmCalls);
     if (fn->func_flags & FUNC_Native) {
@@ -884,15 +955,44 @@ void Vm::call_function(Frame& caller, Object* self, Function* fn, uint8_t* resul
     auto next_parm = [&]() -> Property* {
         while (pi < fn->own_props.size()) {
             Property* p = fn->own_props[pi++];
-            if (p->prop_flags & CPF_Parm) return p;
+            if ((p->prop_flags & CPF_Parm) && !(p->prop_flags & CPF_ReturnParm)) return p;
         }
         return nullptr;
     };
     try {
         Property* p = nullptr;
+        int argument = 0;
         while (caller.ip < caller.code_size && caller.code[caller.ip] != EX_EndFunctionParms) {
             p = next_parm();
-            if (!p) fail(&caller, "too many arguments to " + fn->path());
+            if (!p) {
+                // GotoState does not unwind an already running body. A
+                // subsequent virtual call is resolved in the new state, but
+                // the call site still emits the lexical state's arguments
+                // (e.g. PlayerSlide -> PlayerWalking UpdateAccel). Evaluate
+                // surplus actuals with their original types, not the live
+                // function's return slot or unrelated locals.
+                Property* discarded = nullptr;
+                const auto* lexical = caller.node && caller.node->outer &&
+                    caller.node->outer->kind == ObjKind::State && caller.object == self
+                    ? static_cast<const State*>(caller.node->outer) : nullptr;
+                if (lexical && lexical != dispatch_state(self)) {
+                    const auto* prototype = resolve_function(self->cls, lexical, fn->name);
+                    int index = 0;
+                    if (prototype && prototype != fn)
+                        for (auto* property : prototype->own_props)
+                            if ((property->prop_flags & CPF_Parm) &&
+                                !(property->prop_flags & CPF_ReturnParm) && index++ == argument) {
+                                discarded = property;
+                                break;
+                            }
+                }
+                if (!discarded) fail(&caller, "too many arguments to " + fn->path());
+                Temp unused(discarded, discarded->size());
+                step(caller, caller.object, unused.data());
+                ++argument;
+                continue;
+            }
+            ++argument;
             skipped_optional_ = false;
             uint8_t* cur = nullptr;
             if (p->prop_flags & CPF_OutParm) {

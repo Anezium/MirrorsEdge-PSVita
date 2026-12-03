@@ -34,8 +34,11 @@ struct PadSample {
 bool parse_pad_script(const std::string& text, std::vector<PadSample>* out, std::string* why);
 float pad_binding_axis(int value, bool invert, float deadzone, float speed = 1.f);
 struct PlayerCameraPOV { Vec3 location{}; Rot3 rotation{}; float fov = 0.f; };
+bool read_camera_cache(Object* camera, PlayerCameraPOV* out);
+bool is_first_person_view(Vm& vm, Object* controller);
 void register_ability_camera_natives(Vm& vm);
 void register_live_camera_natives(Vm& vm);
+void register_previous_ability_camera_natives(Vm& vm);
 void clear_camera_preset_references(World& world, const std::unordered_set<Object*>& removed);
 void release_world_camera_presets(World& world);
 
@@ -65,6 +68,9 @@ void native_should_show_skip_ui(Vm&, Frame&, Object*, uint8_t*);
 bool player_script_exec(World& world, Object* controller, std::string_view command);
 
 enum class InputKeyPhase { Pressed, Released, Repeat };
+enum class InputKeyEvent { Pressed, Released, Repeat };
+bool update_input_key_level(Object* input, Name key, InputKeyEvent event);
+bool input_key_is_down(Object* input, Name key);
 
 class LocalPlayer {
 public:

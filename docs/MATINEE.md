@@ -205,11 +205,17 @@ The `chapter1_progress` route never reaches a moving door: the only
 `InterpActor` it meets (`Doctor_Ins.InterpActor_0`) is unhidden by the first
 touch and has no Matinee, and the street/door Matinees (`LSP_Road`
 `SeqAct_Interp_9`, 15.67 s keyed move) are outside the orphanage floor. A moved
-actor's collision is not rebuilt: the level collision world is flattened at
-build time, and the Matinee transform writes do not update the actor's placed
-triangles. The moving-door stop is therefore ranked (not reached) in
-`docs/KISMET.md`; the actor primitives (`CylinderComponent`/`BoxComponent`)
-follow the live transform, so a moved prop with one of those does collide.
+actor's cook-time static triangles do not move. Instanced `InterpActor`
+meshes and movable blocking brushes have separate live collision paths.
+
+The retail movement profile applies the hard-relative branch of
+`UWorld::MoveActor` when a move track changes or restores a base's pose.
+Non-skeletal `PHYS_Interpolating` children, and non-blocking hard attachments,
+use the child's relative transform composed with the new base transform.
+This also reaches children whose `Base` is set before `Attached` is populated.
+Movable brushes keep their local geometry and query it under the new pose.
+This is the transform propagation only. Swept encroachment and rollback,
+soft-base pawn movement and skeletal attachments remain separate.
 
 ## Current integrated host results (3862e51)
 

@@ -48,10 +48,6 @@ struct Row {
         Property* p = field(name);
         if (p && p->pk == PropKind::Float) std::memcpy(data + p->offset, &value, sizeof value);
     }
-    void set_flag(const char* name, bool value) const {
-        if (Property* p = field(name); p && p->pk == PropKind::Bool)
-            bool_set(p, data + p->offset, value);
-    }
     int32_t integer(const char* name, int32_t fallback) const {
         Property* p = field(name);
         int32_t value = fallback;
@@ -61,6 +57,26 @@ struct Row {
     bool flag(const char* name) const {
         Property* p = field(name);
         return p && p->pk == PropKind::Bool && bool_get(p, data + p->offset);
+    }
+    void set_flag(const char* name, bool value) const {
+        Property* p = field(name);
+        if (p && p->pk == PropKind::Bool) bool_set(p, data + p->offset, value);
+    }
+    ScriptArray* array(const char* name) const {
+        const auto* p = field(name);
+        return p && p->pk == PropKind::Array ? reinterpret_cast<ScriptArray*>(data + p->offset) : nullptr;
+    }
+    template <class T>
+    T value(const char* name) const {
+        T value{};
+        if (const auto* p = field(name); p && p->size() == sizeof(T))
+            std::memcpy(&value, data + p->offset, sizeof value);
+        return value;
+    }
+    template <class T>
+    void store(const char* name, const T& value) const {
+        if (const auto* p = field(name); p && p->size() == sizeof(T))
+            std::memcpy(data + p->offset, &value, sizeof value);
     }
     // Element `index` of a struct-array field.
     Row element(const char* name, int32_t index) const {
@@ -153,8 +169,234 @@ bool prepare_weapon(World& world, Object* pawn, Object* weapon) {
     });
 }
 
+Object* duplicate_action_material(World& world, Object* source, bool duplicate) {
+    if (!source || !duplicate) return source;
+    auto* count = world.prop_of(source, "DuplicateCount");
+    if (!source->props || !count || world.get_bool(source, "bDuplicate")) return nullptr;
+    int32_t serial = 0;
+    std::memcpy(&serial, source->props + count->offset, sizeof serial);
+    if (serial == INT32_MAX) return nullptr;
+    ++serial;
+    std::memcpy(source->props + count->offset, &serial, sizeof serial);
+    const Name name = names().make_split(names().str(source->name) + "_" + std::to_string(serial));
+    auto* copy = world.new_subobject(source->cls, source->outer, source, name);
+    world.set_bool(copy, "bDuplicate", true);
+    return copy;
+}
+
+void set_material_table_slot(const Row& attachment, const char* table, int32_t slot, Object* material) {
+    const auto mesh = attachment.element("ComponentSkeletalMeshArray",
+                                        attachment.integer("CurrentAttachmentMeshComponentIndex", -1));
+    const auto selection = mesh.element(table, attachment.integer("CurrentAttachmentMeshMaterialIndex", -1));
+    auto* materials = selection.array("Materails");
+    if (materials && slot >= 0 && slot < materials->num)
+        static_cast<Object**>(materials->data)[slot] = material;
+}
+
+constexpr char kLoopSoundEvent[] = "AliceGame.AliceGameKynapsePawn.ToggleLoopSound";
+
+void n_ToggleLoopSound(Vm& vm, Frame& frame, Object* pawn, uint8_t*) {
+    const bool enable = vm.get_bool(frame);
+    const int32_t sound_id = vm.get_int(frame);
+    const float fade_time = vm.get_float(frame);
+    vm.finish(frame);
+    World& world = *vm.world;
+
+    const Row sound = row(world, pawn, "LoopSounds", sound_id);
+    if (!sound) return;
+    Object* component = sound.object("LoopSoundComponent");
+    // The cooked event uses final calls to these exact Engine functions.
+    auto call = [&](Object* receiver, const char* path, auto fill) {
+        auto* fn = static_cast<Function*>(world.linker().find(path, "Function"));
+        const auto native = vm.native_of(fn);
+        if (!native) vm.fail(&frame, std::string("loop sound native missing: ") + path);
+        std::vector<uint8_t> parms(size_t(fn->props_size));
+        fill(*fn, parms.data());
+        Frame call_frame;
+        call_frame.node = fn;
+        call_frame.object = receiver;
+        call_frame.locals = parms.data();
+        call_frame.parm_buffer = true;
+        native(vm, call_frame, receiver, nullptr);
+    };
+    auto fade = [&](const char* path, const char* duration_name, float gain) {
+        call(component, path, [&](Function& fn, uint8_t* parms) {
+            if (const auto* duration = fn.find_prop(names().make(duration_name)))
+                std::memcpy(parms + duration->offset, &fade_time, sizeof fade_time);
+            if (const auto* volume = fn.find_prop(names().make("FadeVolumeLevel")))
+                std::memcpy(parms + volume->offset, &gain, sizeof gain);
+        });
+    };
+    if (!enable) {
+        if (component) fade("Engine.AudioComponent.FadeOut", "FadeOutDuration", 0.f);
+        return;
+    }
+
+    const Row attachment = row(world, pawn, "NPCAttachmentComponentsArray",
+                               sound.integer("AttachComponentIndex", -1));
+    Object* mesh = attachment.object("CurrentAttachmentMeshComponent");
+    if (!mesh) mesh = get_component(world, attachment.object("CurrentDropActor"), "SkelComp");
+    Object* cue = sound.object("LoopSound");
+    if (!mesh || !cue) return;
+
+    if (!component) {
+        Class* audio_class = world.linker().find_class("Engine.AudioComponent");
+        if (!audio_class) return;
+        component = vm.new_object(audio_class, pawn, Name{});
+        if (!component) return;
+        sound.set_object("LoopSoundComponent", component);
+
+        Name socket;
+        if (const Property* name = sound.field("SocketName"); name && name->pk == PropKind::Name)
+            std::memcpy(&socket, sound.data + name->offset, sizeof socket);
+        if (socket.none()) {
+            call(pawn, "Engine.Actor.AttachComponent", [&](Function& fn, uint8_t* parms) {
+                if (const auto* slot = fn.find_prop(names().make("NewComponent")))
+                    std::memcpy(parms + slot->offset, &component, sizeof component);
+            });
+        } else {
+            call(mesh, "Engine.SkeletalMeshComponent.AttachComponentToSocket", [&](Function& fn, uint8_t* parms) {
+                if (const auto* slot = fn.find_prop(names().make("Component")))
+                    std::memcpy(parms + slot->offset, &component, sizeof component);
+                if (const auto* name = fn.find_prop(names().make("SocketName")))
+                    std::memcpy(parms + name->offset, &socket, sizeof socket);
+            });
+        }
+    }
+
+    call(component, "Engine.AudioComponent.Stop", [](Function&, uint8_t*) {});
+    world.set_object(component, "SoundCue", cue);
+    fade("Engine.AudioComponent.FadeIn", "FadeInDuration", 1.f);
+}
 
 }  // namespace
+
+// Sphinx opcode 7 selects one live attachment row and applies each authored
+// material lane in retail order. The action reference belongs to the level.
+void npc_change_material(World& world, Object* pawn, Object* action) {
+    if (!is_kynapse_pawn(world, pawn) || !action) return;
+    const auto* attachments = array_of(world, pawn, "NPCAttachmentComponentsArray");
+    if (!attachments || attachments->num == 0) return;
+    int32_t index = int_field(world, action, "ComponentID", 0);
+    if (index >= attachments->num) index = 0;
+    const Row attachment = row(world, pawn, "NPCAttachmentComponentsArray", index);
+    if (!attachment) return;
+
+    Object* mesh = attachment.object("CurrentAttachmentMeshComponent");
+    if (Object* drop = attachment.object("CurrentDropActor")) {
+        world.set_float(drop, "DrawScale", world.get_float(pawn, "DrawScale"));
+        mesh = get_component(world, drop, "SkelComp");
+    }
+    if (!mesh) return;
+    initialize_original_materials(world, mesh);
+
+    const auto* slots = array_of(world, action, "MatID");
+    const auto* regular = array_of(world, action, "ChangeMaterial");
+    if (!slots || !regular || regular->num < slots->num) return;
+    const auto* highlights = array_of(world, action, "ChangeLockOnHighlightMaterial");
+    const auto* deaths = array_of(world, action, "ChangeDeathMaterial");
+    const auto* parameters = array_of(world, action, "TimeVaryParamName");
+    const bool use_duplicate = world.get_bool(action, "UseDuplicate");
+    const bool locked_on = world.get_bool(pawn, "bLockedOn");
+    const auto duplicate = [&](Object* source) { return duplicate_action_material(world, source, use_duplicate); };
+    const auto entry = [](const ScriptArray* list, int32_t i) {
+        return list && i < list->num ? static_cast<Object* const*>(list->data)[i] : nullptr;
+    };
+    for (int32_t i = 0; i < slots->num; ++i) {
+        const int32_t slot = static_cast<const int32_t*>(slots->data)[i];
+        if (slot < 0) continue;
+        if (Object* death = entry(deaths, i))
+            set_material_table_slot(attachment, "DeathMaterialArray", slot, duplicate(death));
+        Object* standard = duplicate(entry(regular, i));
+        const auto display = [&](Object* material) {
+            set_mesh_material(world, mesh, slot, material);
+            if (parameters && i < parameters->num)
+                set_material_scalar_start_time(world, material, static_cast<const Name*>(parameters->data)[i], 0.f);
+        };
+        const bool has_highlight = highlights && i < highlights->num;
+        if (!locked_on || !has_highlight) display(standard);
+        else if (auto* snapshot = array_of(world, mesh, "OriginalMaterials"); snapshot && slot < snapshot->num)
+            static_cast<Object**>(snapshot->data)[slot] = standard;
+        if (Object* highlight = entry(highlights, i)) {
+            Object* prepared = duplicate(highlight);
+            set_material_table_slot(attachment, "LockOnHighlightMaterialArray", slot, prepared);
+            if (locked_on) display(prepared);
+        }
+    }
+}
+
+void npc_set_lock_highlight_material(World& world, Object* pawn, int32_t component, int32_t slot,
+                                     Object* material) {
+    set_material_table_slot(row(world, pawn, "NPCAttachmentComponentsArray", component),
+                            "LockOnHighlightMaterialArray", slot, material);
+}
+
+bool npc_reticle_socket_destination(World& world, Object* pawn, const Vec3& origin,
+                                   const Vec3& forward, Vec3* destination) {
+    if (!pawn || !pawn->props || !destination ||
+        !pawn->is_a(world.linker().find_class("AliceGame.AliceGameKynapsePawn")) ||
+        world.get_bool(pawn, "bLineCheckPhysMatResult")) return false;
+    const auto* field = world.prop_of(pawn, "LockOnInfo");
+    if (!field) return false;
+    const Row info{prop_struct_type(field), pawn->props + field->offset};
+    const auto* sockets = info.array("TargetSockets");
+    const float norm2 = forward.x*forward.x + forward.y*forward.y + forward.z*forward.z;
+    if (!sockets || !(norm2 > 0.f)) return false;
+    float best = 100000.f * 100000.f;
+    bool found = false;
+    for (int32_t i = 0; i < sockets->num; ++i) {
+        const auto row = info.element("TargetSockets", i);
+        if (!row.flag("bEnable") || row.flag("bHideUI")) continue;
+        const auto point = row.value<Vec3>("CollisionLocation");
+        const Vec3 offset{point.x-origin.x, point.y-origin.y, point.z-origin.z};
+        const float along = (offset.x*forward.x + offset.y*forward.y + offset.z*forward.z)/norm2;
+        const Vec3 error{offset.x-along*forward.x, offset.y-along*forward.y, offset.z-along*forward.z};
+        const float distance2 = error.x*error.x + error.y*error.y + error.z*error.z;
+        if (!(distance2 < best)) continue;
+        best = distance2;
+        *destination = point;
+        found = true;
+    }
+    return found;
+}
+
+void npc_refresh_target_sockets(World& world, Object* pawn) {
+    const auto* field = world.prop_of(pawn, "LockOnInfo");
+    if (!field || !pawn->props) return;
+    const Row lock_info{prop_struct_type(field), pawn->props + field->offset};
+    auto* sockets = lock_info.array("TargetSockets");
+    if (!sockets || sockets->num == 0) return;
+    Object* mesh = get_component(world, pawn, "Mesh");
+    const auto body = row(world, pawn, "NPCAttachmentComponentsArray", 0);
+    if (auto* drop = body.object("CurrentDropActor")) mesh = get_component(world, drop, "SkelComp");
+    auto* tree = mesh ? animtree_runtime(world, mesh) : nullptr;
+    for (int32_t i = 0; i < sockets->num; ++i) {
+        const auto socket = lock_info.element("TargetSockets", i);
+        const Name primary = socket.value<Name>("SocketName");
+        if (!mesh || primary.none()) {
+            if (const auto* enabled = socket.field("bEnable"))
+                bool_set(enabled, socket.data + enabled->offset, false);
+            continue;
+        }
+        Vec3 location = socket.value<Vec3>("LockOnLocation");
+        Rot3 rotation = socket.value<Rot3>("LockOnRotation");
+        if (tree && tree->socket_transform(primary, 0, &location, &rotation)) {
+            socket.store("LockOnLocation", location);
+            socket.store("LockOnRotation", rotation);
+        }
+        const Name collision = socket.value<Name>("CollisionSocketName");
+        if (tree && !collision.none() && collision != primary) {
+            Vec3 collision_location;
+            Rot3 collision_rotation;
+            if (tree->socket_transform(collision, 0, &collision_location, &collision_rotation)) {
+                location = collision_location;
+                rotation = collision_rotation;
+            }
+        }
+        socket.store("CollisionLocation", location);
+        socket.store("CollisionRotation", rotation);
+    }
+}
 
 bool npc_set_actor_hidden(World& world, Object* actor, bool hidden) {
     if (!actor || !world.is_live(actor) || world.get_bool(actor, "bHidden") == hidden) return false;
@@ -162,6 +404,18 @@ bool npc_set_actor_hidden(World& world, Object* actor, bool hidden) {
     world.set_bool(actor, "bNetDirty", true);
     world.note_once("NPC visibility: components are marked dirty without a render scene");
     return true;
+}
+
+bool npc_prepare_fight_dead_notification(World& world, Object* pawn) {
+    if (npc_set_actor_hidden(world, pawn, true)) {
+        const auto* components = array_of(world, pawn, "AllComponents");
+        for (int32_t i = 0; components && components->data && i < components->num; ++i) {
+            auto* component = static_cast<Object* const*>(components->data)[i];
+            if (world.get_bool(component, "bAttached"))
+                world.set_bool(component, "bNeedsReattach", true);
+        }
+    }
+    return !(world.get_bool(pawn, "bCanBeLockedOn") && world.get_bool(pawn, "bLockedOn"));
 }
 
 void npc_set_pawn_hidden(World& world, Object* pawn, bool hidden) {
@@ -184,6 +438,61 @@ bool npc_set_attached_hidden(World& world, Object* pawn, int32_t index, bool hid
     npc_set_actor_hidden(world, actor, independent ? hide : (hide || world.get_bool(pawn, "bHidden")));
     world.set_bool(actor, "bHiddenBackup", hide);
     return true;
+}
+
+void npc_destroy_attachment_component(World& world, Object* pawn, int32_t index) {
+    constexpr auto attachments = "NPCAttachmentComponentsArray";
+    const Row attachment = row(world, pawn, attachments, index);
+    Object* mesh = attachment.object("CurrentAttachmentMeshComponent");
+    if (!mesh) return;
+    attachment.set_object("CurrentDropActor", nullptr);
+
+    switch (attachment.value<uint8_t>("NPCAttachmentComponentAttachType")) {
+    case 0: // ParentAttach
+        set_component(world, mesh, "ParentAnimComponent", nullptr);
+        if (auto* map = array_of(world, mesh, "ParentBoneMap")) array_free(*map);
+        break;
+    case 1: // SocketAttach
+        skeletal_detach_socket_child(world, row(world, pawn, attachments,
+            attachment.integer("AttachSocketComponentIndex", -1)).object("CurrentAttachmentMeshComponent"), mesh);
+        break;
+    }
+
+    const auto* weapons = array_of(world, pawn, "WeaponParas");
+    for (int32_t i = 0; weapons && i < weapons->num; ++i) {
+        const Row param = row(world, pawn, "WeaponParas", i);
+        if (param.integer("ComponentIndex", -1) != index) continue;
+        const auto* cls = param.field("WeaponClass");
+        Object* config_class = nullptr;
+        if (cls && cls->pk == PropKind::Class)
+            std::memcpy(&config_class, param.data + cls->offset, sizeof config_class);
+        if (!config_class) continue;
+        Object* inventory = world.get_object(pawn, "InvManager");
+        for (Object* weapon = world.get_object(inventory, "InventoryChain"); weapon;
+             weapon = world.get_object(weapon, "Inventory")) {
+            if (weapon->cls != config_class) continue;
+            set_component(world, weapon, "Mesh", nullptr);
+            break;
+        }
+    }
+    const auto* shields = array_of(world, pawn, "ShieldComponentsArray");
+    for (int32_t i = 0; shields && i < shields->num; ++i) {
+        const Row shield = row(world, pawn, "ShieldComponentsArray", i);
+        if (shield.integer("ComponentIndex", -1) != index) continue;
+        shield.set_flag("bAvaliable", false);
+        shield.set_flag("bInShield", false);
+    }
+    if (index == 0 && get_component(world, pawn, "Mesh") == mesh)
+        set_component(world, pawn, "Mesh", nullptr);
+    if (Object* light = get_component(world, mesh, "LightEnvironment")) {
+        if (world.get_bool(mesh, "bAttached")) {
+            set_component(world, mesh, "PreviousLightEnvironment", light);
+            world.set_bool(mesh, "bNeedsReattach", true);
+        }
+        set_component(world, mesh, "LightEnvironment", nullptr);
+    }
+    detach_registered_component(world, pawn, mesh);
+    attachment.set_object("CurrentAttachmentMeshComponent", nullptr);
 }
 
 bool npc_unattach_component(World& world, Object* pawn, int32_t index, Object* drop) {
@@ -314,6 +623,38 @@ bool npc_lock_targets_set(World& world, Object* pawn, int32_t index, bool set) {
     });
 }
 
+bool npc_toggle_loop_particle(World& world, Object* pawn, int32_t particle_id, bool enable) {
+    if (!pawn || !world.is_live(pawn)) return false;
+    return world.event_parms(pawn, "ToggleLoopParticle", [&](Function* fn, uint8_t* parms) {
+        if (const Property* id = fn->find_prop(names().make("ParticleID")); id && id->pk == PropKind::Int)
+            std::memcpy(parms + id->offset, &particle_id, sizeof particle_id);
+        if (const Property* active = fn->find_prop(names().make("bEnable")); active && active->pk == PropKind::Bool)
+            bool_set(active, parms + active->offset, enable);
+    });
+}
+
+void register_npc_loop_sound(Vm& vm) {
+    Object* event = vm.linker().find(kLoopSoundEvent, "Function");
+    if (!event || !vm.register_native(kLoopSoundEvent, n_ToggleLoopSound)) return;
+    // Keep the reflected event and its ABI. The local cook's cached branch
+    // skips Stop and cue assignment, which the retail contract requires.
+    auto* fn = static_cast<Function*>(event);
+    fn->func_flags |= FUNC_Native;
+    fn->script.clear();
+}
+
+bool npc_toggle_loop_sound(World& world, Object* pawn, int32_t sound_id, bool enable, float fade_time) {
+    if (!is_kynapse_pawn(world, pawn)) return true;
+    return world.event_parms(pawn, "ToggleLoopSound", [&](Function* fn, uint8_t* parms) {
+        if (const Property* id = fn->find_prop(names().make("SoundID")); id && id->pk == PropKind::Int)
+            std::memcpy(parms + id->offset, &sound_id, sizeof sound_id);
+        if (const Property* active = fn->find_prop(names().make("bEnable")); active && active->pk == PropKind::Bool)
+            bool_set(active, parms + active->offset, enable);
+        if (const Property* fade = fn->find_prop(names().make("FadeTime")); fade && fade->pk == PropKind::Float)
+            std::memcpy(parms + fade->offset, &fade_time, sizeof fade_time);
+    });
+}
+
 bool npc_toggle_skeletal_control(World& world, Object* pawn, const char* control, bool active) {
     if (!pawn || !world.is_live(pawn)) return false;
     const Name name = names().make_split(control);
@@ -407,40 +748,6 @@ bool npc_can_shield(World& world, Object* pawn) {
     for (int32_t i = 0; shields && i < shields->num; ++i)
         if (npc_is_shield_active(world, pawn, i)) return true;
     return false;
-}
-
-void npc_destroy_attachment_component(World& world, Object* pawn, int32_t index) {
-    const auto attachment = row(world, pawn, "NPCAttachmentComponentsArray", index);
-    Object* mesh = attachment.object("CurrentAttachmentMeshComponent");
-    if (!mesh) return;
-    if (const auto binding = world.skeletal_attachment(mesh); binding.parent) {
-        world.event_parms(binding.parent, "DetachComponent", [&](Function* fn, uint8_t* parms) {
-            for (auto* p : fn->own_props)
-                if (p->prop_flags & CPF_Parm && (p->pk == PropKind::Object || p->pk == PropKind::Component)) {
-                    put_object(parms + p->offset, mesh);
-                    break;
-                }
-        }, {}, true);
-    } else {
-        set_component(world, mesh, "ParentAnimComponent", nullptr);
-        if (auto* map = array_of(world, mesh, "ParentBoneMap")) array_free(*map);
-    }
-    world.event_parms(pawn, "DetachComponent", [&](Function* fn, uint8_t* parms) {
-        for (auto* p : fn->own_props)
-            if (p->prop_flags & CPF_Parm && (p->pk == PropKind::Object || p->pk == PropKind::Component)) {
-                put_object(parms + p->offset, mesh);
-                break;
-            }
-    }, {}, true);
-    attachment.set_object("CurrentDropActor", nullptr);
-    attachment.set_object("CurrentAttachmentMeshComponent", nullptr);
-    const auto* shields = array_of(world, pawn, "ShieldComponentsArray");
-    for (int32_t i = 0; shields && i < shields->num; ++i) {
-        const auto shield = row(world, pawn, "ShieldComponentsArray", i);
-        if (shield.integer("ComponentIndex", -1) != index) continue;
-        shield.set_flag("bAvaliable", false);
-        shield.set_flag("bInShield", false);
-    }
 }
 
 bool npc_change_health_material(World& world, Object* pawn, Object* action) {

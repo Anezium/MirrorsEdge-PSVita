@@ -28,6 +28,7 @@ bool npc_projectile_direct_overlap(Vec3 last, Vec3 current, const MeleeBounds& t
 bool npc_projectile_class_admitted(bool instigator, bool hit_npc, bool npc, bool player);
 int32_t npc_projectile_direct_damage(float ordinary, int32_t npc_override, bool npc);
 void register_npc_projectile_natives(Vm& vm);
+void reset_npc_projectile(Vm& vm, Frame& frame, Object* weapon, Object* projectile);
 void tick_npc_projectile(World& world, Object* projectile, float dt);
 void tick_alice_projectile(World& world, Object* projectile, float dt);
 void alice_projectile_aim_switch_contacts(World& world, Object* projectile);

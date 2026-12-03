@@ -771,6 +771,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st,
     world.original_begin_route = opt.begin_route == "original";
     world.capture_level_actor_arrays(lk.objects(), !retention);
     if (opt.release_packages) {
+        world.capture_volume_model_bounds(lk.objects());
         // Cooked actor arrays are captured; collision is the remaining byte
         // reader. Drop the cached prefixes now and let that pass re-read each body it needs into the
         // parser's single scratch buffer; the file stays open until the build
@@ -795,7 +796,8 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st,
         }
     }
     register_kynapse_natives(vm, world);
-    register_kismet_natives(vm, world, opt.kismet_trace);
+    register_kismet_natives(vm, world, opt.kismet_trace && opt.kismet_trace_from == 0);
+    world.kismet()->set_tutorial_standin(opt.tutorial_standin);
     world.kismet()->set_bink_backend(opt.bink_backend);
     if (boot) world.kismet()->set_checkpoint_boot(true);
     if (!opt.route.empty()) {
@@ -823,13 +825,16 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st,
         return host.load_package(package_dir + "/" + name + ".upk", stream_mode, err);
     };
     auto stream_owner = register_streaming(vm, world, loader, opt.release_packages);
+    stream_owner->set_stock_kismet_actions(opt.stock_streaming_kismet);
     // After the engine and streaming natives so these definitions win.
     register_anim_natives(vm, world);
     register_gfx_natives(vm);
     register_audio_natives(vm, world);
     if (opt.live_pad) register_live_camera_natives(vm);
     else if (std::any_of(opt.inputs.begin(), opt.inputs.end(), [](const InputRange& range) {
-        return range.button == InputButton::LockOn || range.button == InputButton::Vorpal;
+        return range.button == InputButton::LockOn || range.button == InputButton::Vorpal ||
+               range.button == InputButton::RangeFire || range.button == InputButton::Jump ||
+               range.button == InputButton::Aim || range.button == InputButton::Shrink;
     })) register_ability_camera_natives(vm);
     vm.configure_fast_paths(opt.vm_fastpath);
     world.configure_touch_broadphase(opt.touch_broadphase);
@@ -1356,7 +1361,10 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st,
     const auto gameplay_io = io_counters();
     bool lockon_down = false;
     bool vorpal_down = false;
+    bool range_fire_down = false, accept_down = false, back_down = false, context_down = false;
     bool jump_down = false;
+    bool aim_down = false;
+    bool shrink_down = false;
     ScenarioFrame frame{&world, &local_player, &game, 0, &lk};
     double ti = 0;
     float frame_dt = opt.dt;
@@ -1411,13 +1419,29 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st,
         // The input device state at the start of the frame: every axis zeroed,
         // then the schedule's current values written on PlayerInput.
         local_player.begin_frame();
+        if (opt.kismet_trace && opt.kismet_trace_from > 0 && i + 1 == opt.kismet_trace_from)
+            world.kismet()->set_trace(true);
         const FrameInput sample = frame_input(opt.inputs, i);
         for (const auto& [axis, value] : sample.axes) local_player.set_axis(axis.c_str(), value);
         const bool lockon = sample.lockon, vorpal = sample.vorpal, jump = sample.jump;
         world.ui().set_buttons(sample.ui_buttons);
+        if (opt.tutorial_standin) {
+            const bool accept = (sample.ui_buttons & ui_button(UiButton::Accept)) != 0;
+            const bool back = (sample.ui_buttons & ui_button(UiButton::Back)) != 0;
+            if (!accept && accept_down) world.kismet()->gfx_key_up(13);
+            if (!back && back_down) world.kismet()->gfx_key_up(27);
+            accept_down = accept;
+            back_down = back;
+        }
         // Combat bindings act on gameplay ticks only; a menu pause holds their
         // edges until gameplay resumes.
         if (!world.ui().runtime().gameplay_paused()) {
+            if (sample.context || context_down) {
+                const auto used = local_player.set_context_button(sample.context);
+                if (used.dispatched)
+                    host.log(format("input f%d StartContextAction %s", i, used.script_ok ? "dispatched" : "failed"));
+                context_down = sample.context;
+            }
             // Cooked XboxTypeS_LeftTrigger and XboxTypeS_X combat binding edges.
             if (lockon != lockon_down) {
                 const bool ok = world.event_parms(game.player_controller, "ChangeCameraMode",
@@ -1446,8 +1470,10 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st,
             if (jump != jump_down) {
                 const char* exec = jump ? "Jump" : "JumpButtonReleased";
                 Object* receiver = jump ? world.get_object(game.player_controller, "PlayerInput") : game.pawn;
-                const bool ok = world.event(receiver, exec);
-                host.log(format("input f%d %s %s", i, exec, ok ? "dispatched" : "failed"));
+                const bool dispatch = update_input_key_level(local_player.player_input(), names().make("XboxTypeS_A"),
+                    jump ? InputKeyEvent::Pressed : InputKeyEvent::Released);
+                const bool ok = !dispatch || world.event(receiver, exec);
+                host.log(format("input f%d %s %s", i, exec, !dispatch ? "duplicate" : ok ? "dispatched" : "failed"));
                 if (!ok) {
                     failed_button = exec;
                     break;
@@ -1463,6 +1489,54 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st,
                     break;
                 }
                 vorpal_down = vorpal;
+            }
+            if (sample.aim && !aim_down) {
+                const bool ok = world.event(game.player_controller, "EnterFPSByRS");
+                const auto* state = vm.current_state_frame(game.player_controller);
+                host.log(format("input f%d EnterFPSByRS %s state=%s active=%d", i,
+                                ok ? "dispatched" : "failed",
+                                state && state->state ? state->state->path().c_str() : "None",
+                                world.get_bool(game.player_controller, "bFirstPersonViewActive")));
+                Object* controller = game.player_controller;
+                Object* pawn = world.get_object(controller, "Pawn");
+                host.log(format("input f%d aiming gates combat=%d aiming=%d cinematic=%d disabled=%d jump_pad=%d special=%d turning=%d physics=%d targeting=%d non_game_camera=%d", i,
+                    world.get_bool(pawn, "bCanCombat"), world.get_bool(pawn, "bCanAiming"),
+                    world.get_bool(controller, "bCinematicMode"),
+                    world.get_bool(local_player.player_input(), "bDisableInputInCinematic"),
+                    world.get_bool(pawn, "bInJumpPad"), world.get_byte(pawn, "SpecialMove"),
+                    world.get_bool(pawn, "bIsTurning"), world.get_byte(pawn, "Physics"),
+                    world.get_bool(controller, "bTargetingModeActive"),
+                    world.get_bool(local_player.player_camera(), "bNonGamePlayCamera")));
+                if (!ok) {
+                    failed_button = "EnterFPSByRS";
+                    break;
+                }
+            }
+            aim_down = sample.aim;
+            if (sample.shrink != shrink_down) {
+                // Feed the cooked shrink commands without the shoulder's
+                // separate sprint commands. PostSaveCheckpoint checks this
+                // key level before it can request UnShrinking.
+                update_input_key_level(local_player.player_input(), names().make("XboxTypeS_LeftShoulder"),
+                                       sample.shrink ? InputKeyEvent::Pressed : InputKeyEvent::Released);
+                const char* exec = sample.shrink ? "ChangeShrinkingMode" : "UnShrinking";
+                const bool ok = world.event(game.player_controller, exec);
+                host.log(format("input f%d %s %s", i, exec, ok ? "dispatched" : "failed"));
+                if (!ok) {
+                    failed_button = exec;
+                    break;
+                }
+                shrink_down = sample.shrink;
+            }
+            if (sample.rangefire != range_fire_down) {
+                const char* exec = sample.rangefire ? "RangeWeaponFirePress" : "RangeWeaponFireRelease";
+                const bool ok = world.event(game.player_controller, exec);
+                host.log(format("input f%d %s %s", i, exec, ok ? "dispatched" : "failed"));
+                if (!ok) {
+                    failed_button = exec;
+                    break;
+                }
+                range_fire_down = sample.rangefire;
             }
         }
         frame.frame = i;
@@ -1792,12 +1866,9 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st,
     st->vm_calls = vm.stats().calls;
     st->native_calls = vm.stats().native_calls;
     st->max_depth = vm.stats().max_depth;
-    if (opt.audio_finished) {
-        if (AudioRuntime* audio = audio_instance(vm)) {
-            // Drain a threaded mixer first so the reported counters are final.
-            audio->shutdown_output();
-            opt.audio_finished(*audio);
-        }
+    if (AudioRuntime* audio = audio_instance(vm)) {
+        audio->shutdown_output();
+        if (opt.audio_finished) opt.audio_finished(*audio);
     }
     if (failed_button)
         return stop(host, st, 1, std::string("input: ") + failed_button + " failed");
@@ -1846,14 +1917,19 @@ bool parse_input_schedule(const std::string& text, std::vector<InputRange>* out,
         else if (name == "mousex") range.axis = "aMouseX";
         else if (name == "mousey") range.axis = "aMouseY";
         else if (name == "ui_accept" || name == "ui_back" || name == "ui_start") range.axis = name;
-        else if (name == "lockon" || name == "vorpal" || name == "accept" || name == "jump") {
+        else if (name == "lockon" || name == "vorpal" || name == "rangefire" ||
+                 name == "accept" || name == "use" || name == "jump" || name == "aim" || name == "shrink") {
             if (c2 != std::string::npos) {
                 *why = "input button '" + name + "' does not take an axis value";
                 return false;
             }
             range.button = name == "lockon" ? InputButton::LockOn :
                            name == "vorpal" ? InputButton::Vorpal :
-                           name == "jump" ? InputButton::Jump : InputButton::Accept;
+                           name == "rangefire" ? InputButton::RangeFire :
+                           name == "jump" ? InputButton::Jump :
+                           name == "aim" ? InputButton::Aim :
+                           name == "shrink" ? InputButton::Shrink :
+                           name == "use" ? InputButton::Context : InputButton::Accept;
             range.axis = name;
         }
         else if (name == "circle") {
@@ -1881,6 +1957,10 @@ FrameInput frame_input(const std::vector<InputRange>& inputs, int frame) {
         if (frame < r.first || frame > r.last) continue;
         switch (r.button) {
         case InputButton::LockOn: out.lockon = true; continue;
+        case InputButton::RangeFire: out.rangefire = true; continue;
+        case InputButton::Aim: out.aim = true; continue;
+        case InputButton::Shrink: out.shrink = true; continue;
+        case InputButton::Context: out.context = true; continue;
         case InputButton::Vorpal: out.vorpal = true; continue;
         case InputButton::Jump: out.jump = true; continue;
         // accept and circle hold the GFx-mapped Cross and Circle, as ui_accept
@@ -2054,6 +2134,11 @@ bool parse_run_config(const std::string& text, RunConfig* out, std::string* why)
 }
 
 int run_scenario(ScenarioHost& host, const ScenarioOptions& options, ScenarioStats* stats) {
+    struct RestoreExtent {
+        bool previous;
+        ~RestoreExtent() { set_retail_extent(previous); }
+    } restore{retail_extent_enabled()};
+    set_retail_extent(options.retail_extent);
     (void)take_native_export_errors();
     ScenarioStats local;
     ScenarioStats* st = stats ? stats : &local;

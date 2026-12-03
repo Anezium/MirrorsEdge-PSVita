@@ -14,6 +14,7 @@
 #include "npc_projectile.h"
 #include "clock_bomb.h"
 #include "weapon_contact.h"
+#include "projectile.h"
 #include "perf.h"
 #include "streaming.h"
 
@@ -582,9 +583,10 @@ bool World::ticks_actor(const Object* a) const {
     return true;
 }
 
-Object* World::new_subobject(Class* cls, Object* owner, Object* model) {
+Object* World::new_subobject(Class* cls, Object* owner, Object* model, Name name) {
     if (!cls) return nullptr;
-    Object* object = vm_.new_object(cls, owner, model ? model->name : Name{});
+    if (name.none() && model) name = model->name;
+    Object* object = vm_.new_object(cls, owner, name);
     if (model) {
         for (Property* p : cls->all_props)
             prop_copy(p, object->props + p->offset, model->props + p->offset);
@@ -880,6 +882,7 @@ Object* World::spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const
     set_float(a, "CreationTime", float(time_));
     if (instigator) set_object(a, "Instigator", instigator);
     set_object(a, "WorldInfo", world_info_);
+    set_object(a, "Instigator", instigator);
     set_vec(a, "Location", loc);
     set_rot(a, "Rotation", rot);
     prepare_breakable_mesh_bounds(a);
@@ -1100,10 +1103,12 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         alice_projectile_class_ = lk_.find_class("AliceGame.AliceProjectile");
         melee_weapon_class_ = lk_.find_class("AliceGame.AliceGameWeaponBase");
         kynapse_pawn_class_ = lk_.find_class("AliceGame.AliceGameKynapsePawn");
+        pepper_projectile_class_ = lk_.find_class("AliceGame.PepperGrinderPrimaryProjectile");
         fight_binding_revision_ = lk_.binding_revision();
     }
     Class* melee_weapon = melee_weapon_class_;
     Class* kynapse_pawn = kynapse_pawn_class_;
+    Class* pepper_projectile = pepper_projectile_class_;
     for (Object* a : tick_list_) {
         if (!is_live(a)) continue;
         // UE3's tickable actor list excludes bStatic, and its level filter
@@ -1115,8 +1120,6 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         // timers, and LifeSpan all wait until the flag is cleared.
         if (tick_disabled_ && a->props &&
             bool_get(tick_disabled_, a->props + tick_disabled_->offset)) continue;
-        // AliceGameKynapsePawn.Tick (0x82ADB610) returns early on bPauseTick
-        // (+0x9CC mask 0x400), skipping the parent tick and both scans.
         const bool kynapse = kynapse_pawn && a->is_a(kynapse_pawn);
         if (kynapse && get_bool(a, "bPauseTick")) continue;
         if (clock_bomb_class_ && a->is_a(clock_bomb_class_)) tick_clock_bomb(*this, a, dt);
@@ -1137,7 +1140,8 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         }
         if (npc_projectile_class_ && a->is_a(npc_projectile_class_) && is_live(a))
             tick_npc_projectile(*this, a, dt);
-        else if (alice_projectile_class_ && a->is_a(alice_projectile_class_) && is_live(a))
+        else if ((!pepper_projectile || !a->is_a(pepper_projectile)) &&
+                 alice_projectile_class_ && a->is_a(alice_projectile_class_) && is_live(a))
             tick_alice_projectile(*this, a, dt);
         if (!is_live(a)) continue;
         if (camera_class_ && a->is_a(camera_class_))
@@ -1163,6 +1167,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
                 if (!sphinx_ || !sphinx_->profile_pawn_tick(a, dt))
 #endif
                     tick_pawn(*this, a, dt);
+                tick_alice_special_move(*this, a, dt);
             }
         }
         if (!is_live(a)) continue;
@@ -1189,12 +1194,15 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
             std::memcpy(a->props + life_span_->offset, &life, 4);
             if (life <= 0.0001f) destroy(a);
         }
+        if (pepper_projectile && a->is_a(pepper_projectile) && is_live(a))
+            tick_pepper_projectile(*this, a, dt);
         // The Kynapse pawn's native Tick runs TickUnattachedComponent with
         // the original delta after its parent tick (physics, state code,
         // timers, LifeSpan) has returned. The falling-state latent-animation
         // scan that precedes it is not implemented.
         if (kynapse && is_live(a)) {
             perf::RootZone<perf::RootFight> root;
+            npc_refresh_target_sockets(*this, a);
             npc_tick_unattached_components(*this, a, dt);
         }
     }
@@ -1555,6 +1563,7 @@ void World::remove_level(const std::unordered_set<Object*>& removed) {
     for (Object* object : removed) {
         cooked_actor_refs_.erase(object);
         forget_pawn_movement(object);
+        volume_model_bounds_.erase(object);
     }
     const auto list = actors_;
     for (Object* a : list) {
@@ -1617,6 +1626,7 @@ void World::forget_unloaded_objects(const std::unordered_set<Object*>& removed) 
     forget_movement_objects(removed);
     for (Object* object : removed) {
         cooked_actor_refs_.erase(object);
+        volume_model_bounds_.erase(object);
         invisible_streamed_levels_.erase(object);
     }
     if (removed.count(world_info_)) world_info_ = nullptr;

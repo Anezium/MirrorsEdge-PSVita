@@ -6,12 +6,14 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <string>
 #include <vector>
 
 #include "core/instance.h"
+#include "core/collision.h"
 #include "core/kismet.h"
 #include "core/linker.h"
 #include "core/matinee.h"
@@ -42,13 +44,15 @@ bool skip_if_no_data() {
     return true;
 }
 
-bool load_and_link(const std::vector<std::string>& names, Linker* lk, InstanceStats* inst) {
+bool load_and_link(const std::vector<std::string>& names, Linker* lk, InstanceStats* inst,
+                   std::unique_ptr<Package> extra = {}) {
     for (const std::string& n : names) {
         std::string err;
         auto p = Package::load_file(std::string(kDataDir) + "/" + n + ".upk", &err);
         if (!p) return false;
         lk->add_package(std::move(p));
     }
+    if (extra) lk->add_package(std::move(extra));
     lk->link();
     instantiate_all(*lk, inst);
     return true;
@@ -251,9 +255,9 @@ struct Fixture {
     std::unique_ptr<Kismet> kismet;
     bool ok = false;
 
-    bool load(const std::vector<std::string>& packages) {
+    bool load(const std::vector<std::string>& packages, std::unique_ptr<Package> extra = {}) {
         if (!data_available()) return false;
-        if (!load_and_link(packages, &lk, &inst)) return false;
+        if (!load_and_link(packages, &lk, &inst, std::move(extra))) return false;
         vm = std::make_unique<Vm>(lk);
         vm->register_core_natives();
         world = std::make_unique<World>(lk, *vm);
@@ -320,6 +324,12 @@ void bind_actor(Fixture& f, Rig& r, Object* actor) {
 }
 
 bool near(float a, float b, float eps = 1e-3f) { return std::fabs(a - b) <= eps; }
+
+struct RetailMovement {
+    bool previous = retail_extent_enabled();
+    RetailMovement() { set_retail_extent(true); }
+    ~RetailMovement() { set_retail_extent(previous); }
+};
 
 int32_t get_int(Object* o, const char* n) {
     Property* p = o && o->cls ? o->cls->find_prop(names().make(n)) : nullptr;
@@ -444,6 +454,120 @@ TEST(matinee_move_track_moves_actor_and_completes) {
     CHECK(near(f.world->get_vec(actor, "Location").x, 110.f, 0.05f));
     CHECK(get_byte(actor, "Physics") == 2);  // saved physics restored
     CHECK(get_float(r.interp, "Position") >= 0.99f);
+}
+
+TEST(matinee_move_track_carries_dollhouse_brush_into_live_sweeps) {
+    if (skip_if_no_data()) return;
+    const char* dir = std::getenv("AMR_W1_FIGHT_PACKAGES");
+    if (!dir) { std::puts("    SKIP: AMR_W1_FIGHT_PACKAGES is not set"); return; }
+    Fixture f;
+    std::string err;
+    const std::string level = "Chapter1_W1_VoT_06_S";
+    auto package = Package::load_file(std::string(dir) + "/" + level + ".upk", &err);
+    CHECK(package);
+    if (!package) return;
+    RetailMovement retail;
+    Package* cooked = package.get();
+    CHECK(f.load(kEnginePackages, std::move(package)));
+    if (!f.ok) return;
+    auto* volume = f.lk.resolve(cooked, 67);
+    auto* component = f.lk.resolve(cooked, 18);
+    auto* door = f.lk.resolve(cooked, 98);
+    CHECK(volume && component && door);
+    if (!volume || !component || !door) return;
+    auto& w = *f.world;
+    CHECK(w.get_object(volume, "Base") == door);
+    CHECK(w.get_bool(volume, "bHardAttach"));
+    CHECK_EQ(w.get_byte(volume, "Physics"), 7);
+    w.adopt_streamed_level(nullptr, {door, volume});
+    CollisionGeometry collision;
+    collision.bind_moving_brushes(f.lk, level);
+
+    // The closed-door sweep recorded with Alice shrunk. No component is
+    // whitelisted, so an unmoved or duplicate stale brush would still hit.
+    const Vec3 from{-148857.8125f, -101992.5f, -131342.984375f};
+    const Vec3 to{from.x + .049f, from.y - 10.f, from.z};
+    const Vec3 extent{17.f, 17.f, 39.5f};
+    auto sweep = [&](Vec3 a, Vec3 b) { return collision.line_trace(a, b, extent); };
+    const auto closed = sweep(from, to);
+    CHECK(closed.actor == volume && closed.component == component);
+
+    Rig r = make_rig(f, "Actor");
+    bind_actor(f, r, door);
+    const Vec3 opened{-148919.59375f, -102003.578125f, -131345.40625f};
+    Builder::vector_curve(r.track, "PosTrack", {{1.f, {opened.x, opened.y, opened.z}}});
+    Builder::vector_curve(r.track, "EulerTrack", {{1.f, {0, 0, 178.2861328125f}}});
+    CHECK(f.kismet->adopt_sequence(r.seq, &err));
+    CHECK(f.kismet->activate_input(r.interp, 0));
+    f.kismet->tick(1.f);
+    const auto moved = w.get_vec(volume, "Location");
+    CHECK(near(moved.x, -148916.265625f, .04f));
+    CHECK(near(moved.y, -102003.046875f, .04f));
+    CHECK(near(moved.z, -131374.f));
+    CHECK(std::abs(std::abs(w.get_rot(volume, "Rotation").yaw) - 32768) <= 4);
+    CHECK(!sweep(from, to).hit);
+
+    // The opened placement is a half-turn from its original orientation.
+    // The same shrunk sweep in brush-local coordinates must still block.
+    const auto carried = [&](Vec3 p) -> Vec3 {
+        return {moved.x - (p.x + 148928.f), moved.y - (p.y + 102040.f), p.z};
+    };
+    const auto opened_hit = sweep(carried(from), carried(to));
+    CHECK(opened_hit.actor == volume && opened_hit.component == component);
+    CHECK(closed.normal.y > .9f);
+    CHECK(opened_hit.normal.y < -.9f);
+}
+
+TEST(matinee_move_track_follows_unlisted_bases_and_skips_dead_or_skeletal_children) {
+    if (skip_if_no_data()) return;
+    Fixture f;
+    if (!f.load(kEnginePackages)) return;
+    RetailMovement retail;
+    auto b = f.builder();
+    auto& w = *f.world;
+    auto* parent = b.make("Engine.InterpActor", nullptr, "MovingBase");
+    auto* child = b.make("Engine.Actor", nullptr, "UnlistedBase");
+    auto* leaf = b.make("Engine.Actor", nullptr, "Leaf");
+    auto* dead = b.make("Engine.Actor", nullptr, "Dead");
+    auto* skel = b.make("Engine.Actor", nullptr, "SkeletalChild");
+    auto* mesh = b.make("Engine.SkeletalMeshComponent", parent, "SkeletalBase");
+    CHECK(parent && child && leaf && dead && skel && mesh);
+    if (!parent || !child || !leaf || !dead || !skel || !mesh) return;
+    w.adopt_streamed_level(nullptr, {parent, child, leaf, dead, skel});
+    for (auto* a : {child, leaf, dead, skel}) {
+        w.set_object(a, "Base", a == leaf ? child : parent);
+        w.set_bool(a, "bHardAttach", true);
+        w.set_bool(a, "bBlockActors", false);
+        w.set_vec(a, "RelativeLocation", {10, 0, 0});
+    }
+    Builder::add_object(child, "Attached", leaf);
+    w.set_object(parent, "Base", leaf);
+    Builder::add_object(leaf, "Attached", parent);  // cyclic data
+    w.set_bool(parent, "bHardAttach", true);
+    w.set_bool(parent, "bBlockActors", false);
+    const auto* skel_base = Builder::prop(skel, "BaseSkelComponent");
+    CHECK(skel_base);
+    if (!skel_base) return;
+    std::memcpy(skel->props + skel_base->offset, &mesh, sizeof mesh);
+    w.set_bool(dead, "bDeleteMe", true);
+    w.set_bool(leaf, "bIgnoreBaseRotation", true);
+    w.set_rot(leaf, "Rotation", {0, 1024, 0});
+    auto r = make_rig(f, "Actor");
+    bind_actor(f, r, parent);
+    Builder::vector_curve(r.track, "PosTrack", {{1.f, {100, 0, 0}}});
+    Builder::vector_curve(r.track, "EulerTrack", {{1.f, {0, 0, 90}}});
+    std::string err;
+    CHECK(f.kismet->adopt_sequence(r.seq, &err));
+    CHECK(f.kismet->activate_input(r.interp, 0));
+    f.kismet->tick(1.f);
+    CHECK(near(w.get_vec(parent, "Location").y, 0.f));
+    CHECK(near(w.get_vec(child, "Location").x, 100.f));
+    CHECK(near(w.get_vec(child, "Location").y, 10.f));
+    CHECK(near(w.get_vec(leaf, "Location").y, 20.f));
+    CHECK_EQ(w.get_rot(child, "Rotation").yaw, 16384);
+    CHECK_EQ(w.get_rot(leaf, "Rotation").yaw, 1024);
+    CHECK(near(w.get_vec(dead, "Location").x, 0.f));
+    CHECK(near(w.get_vec(skel, "Location").x, 0.f));
 }
 
 TEST(matinee_completed_dispatches_set_physics_before_pawn_tick) {
@@ -574,7 +698,7 @@ TEST(matinee_relative_move_uses_the_initial_frame) {
     Builder::set_byte(r.track, "MoveFrame", 1);  // IMF_RelativeToInitial
     std::vector<Builder::Point> pos(2);
     pos[0].t = 0.f; pos[0].v[0] = 10.f; pos[0].mode = 0;
-    pos[1].t = 1.f; pos[1].v[0] = 10.f; pos[1].mode = 0;
+    pos[1].t = 1.f; pos[1].v[0] = 30.f; pos[1].mode = 0;
     Builder::vector_curve(r.track, "PosTrack", pos);
     std::string err;
     CHECK(f.kismet->adopt_sequence(r.seq, &err));
@@ -582,8 +706,53 @@ TEST(matinee_relative_move_uses_the_initial_frame) {
     f.kismet->tick(0.f);
     const Vec3 loc = f.world->get_vec(actor, "Location");
     CHECK(near(loc.x, 100.f, 0.5f));
-    CHECK(near(loc.y, 210.f, 0.5f));
+    CHECK(near(loc.y, 200.f, 0.5f));
     CHECK(near(loc.z, 300.f, 0.5f));
+    f.kismet->tick(0.5f);
+    const Vec3 moved = f.world->get_vec(actor, "Location");
+    CHECK(near(moved.x, 100.f, 0.5f));
+    CHECK(near(moved.y, 210.f, 0.5f));
+    CHECK(near(moved.z, 300.f, 0.5f));
+}
+
+TEST(matinee_relative_move_rebases_nonzero_position_and_rotation) {
+    if (skip_if_no_data()) return;
+    Fixture f;
+    if (!f.load(kEnginePackages)) return;
+    Builder b = f.builder();
+    Rig r = make_rig(f, "Actor");
+    Object* actor = b.make("Engine.InterpActor", nullptr, "RebasedActor");
+    CHECK(r.interp && r.track && actor);
+    if (!r.interp || !r.track || !actor) return;
+    f.world->set_vec(actor, "Location", Vec3{100.f, 200.f, 300.f});
+    f.world->set_rot(actor, "Rotation", Rot3{0, 16384, 0});
+    bind_actor(f, r, actor);
+    Builder::set_byte(r.track, "MoveFrame", 1);
+    std::vector<Builder::Point> pos(2), euler(2);
+    pos[0].v[0] = 1000.f;
+    pos[0].v[1] = -2000.f;
+    pos[0].v[2] = -3000.f;
+    pos[1] = pos[0];
+    pos[1].t = 1.f;
+    pos[1].v[0] = 1040.f;
+    euler[0].v[2] = -90.f;
+    euler[1].t = 1.f;  // 90-degree yaw change from the first key
+    Builder::vector_curve(r.track, "PosTrack", pos);
+    Builder::vector_curve(r.track, "EulerTrack", euler);
+    CHECK(f.kismet->adopt_sequence(r.seq, nullptr));
+    CHECK(f.kismet->activate_input(r.interp, 0));
+    f.kismet->tick(0.f);
+    const Vec3 origin = f.world->get_vec(actor, "Location");
+    CHECK(near(origin.x, 100.f, 0.01f));
+    CHECK(near(origin.y, 200.f, 0.01f));
+    CHECK(near(origin.z, 300.f, 0.01f));
+    CHECK_EQ(f.world->get_rot(actor, "Rotation").yaw, 16384);
+    f.kismet->tick(0.5f);
+    const Vec3 middle = f.world->get_vec(actor, "Location");
+    CHECK(near(middle.x, 80.f, 0.1f));
+    CHECK(near(middle.y, 200.f, 0.1f));
+    CHECK(near(middle.z, 300.f, 0.1f));
+    CHECK(near(float(f.world->get_rot(actor, "Rotation").yaw), 24576.f, 2.f));
 }
 
 TEST(matinee_float_property_track) {
@@ -770,6 +939,33 @@ TEST(matinee_zero_event_once_per_start_not_hold_pause_or_seek) {
     m->set_position(r.interp, 0.f, true);
     m->update(r.interp, .1f);
     CHECK_EQ(m->matinee_events(), 2);
+}
+
+TEST(matinee_forward_seek_respects_the_authored_event_track_flags) {
+    Fixture f;
+    CHECK(f.load(kEnginePackages));
+    if (!f.ok) return;
+    Rig r = make_rig(f, "Actor");
+    Object* track = boundary_event_track(f, r, {.25f}, true);
+    if (!track) return;
+    Matinee* m = f.matinee();
+    Builder::set_bool(track, "bFireEventsWhenJumpingForwards", false);
+    m->set_position(r.interp, .5f, true);
+    CHECK_EQ(m->matinee_events(), 0);
+
+    Builder::set_bool(track, "bFireEventsWhenJumpingForwards", true);
+    m->set_position(r.interp, 0.f, true);
+    CHECK_EQ(m->matinee_events(), 0);
+
+    Builder::set_bool(track, "bFireEventsWhenForwards", false);
+    m->set_position(r.interp, .5f, true);
+    CHECK_EQ(m->matinee_events(), 0);
+    Builder::set_bool(track, "bFireEventsWhenForwards", true);
+    m->set_position(r.interp, 0.f, true);
+    m->set_position(r.interp, .5f, true);
+    CHECK_EQ(m->matinee_events(), 1);
+    f.kismet->tick(0.f);
+    CHECK_EQ(get_int(r.after_completed, "ActivateCount"), 1);
 }
 
 TEST(matinee_zero_event_repeats_only_on_forward_wrap) {

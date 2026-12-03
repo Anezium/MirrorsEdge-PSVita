@@ -78,3 +78,33 @@ at one of eight neighbors within 1/64 uu per horizontal axis. One replay
 must reproduce the entire displacement history within the ordinary distance
 budget at corresponding ticks, after subtracting its initial offset. Every translated copy counts. ALC1 and ALC3 must agree bit-for-bit on
 position and velocity and exactly on physics and floor state at the actual start.
+
+### Host retail extent profile
+
+`amr_world --retail-extent` opts into live cylinder width multiplied by
+1.001 for pawn MoveActor sweeps. Walking floor probes use the uninflated cylinder
+dimensions and script trace extents are unchanged. The profile also enables
+Alice's remaining-delta step retry, which uses MaxStepHeight + 2, the reflected
+accumulation limit, and wall adjustment. Use it with
+`--collision-source cooked_flags --stock-streaming-kismet` for the
+REQ-0054 PlayerStart investigations. The default profile and collision cache
+format are unchanged. The 960 geometry fixture tests a frozen approach, not a
+guarantee that a live player reaches that contact or can reproduce the full
+route.
+
+The same profile enables RES-0059 Actor.Trace hit-info publication. Script
+extents still pass through unchanged. A winning mesh hit can publish its
+component's physical override even at time zero. Compact mesh section and
+BodySetup references are retained before releasing package bodies. The
+physical material is resolved separately from the concrete render material.
+The host supplies the geometry result it has, not a reconstruction of masked
+texture samples or skeletal per-bone contacts.
+
+The cooked PlayerSlide state controls steering, braking input, facing and
+admission. Physics 15 applies a separate native velocity and support loop.
+Its direct floor probe follows the pawn's local up axis. It does not apply
+the walking move's horizontal velocity reconstruction to a live slide, or
+synthesize a jump for the pressed-jump flag. The launch/landing and material
+fixtures cover static semantics, not an Xbox motion oracle. Collision still
+uses the host MoveActor and component representations, so a supported
+contact does not guarantee a completed route.

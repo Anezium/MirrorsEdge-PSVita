@@ -3,6 +3,7 @@
 // Actor/Pawn/Controller/LocalPlayer/PlayerInput/Camera classes, the two events
 // LocalPlayer calls on the controller, and a tiny level that holds the pawn.
 #include "player_fixture.h"
+#include "core/streaming.h"
 
 TEST(player_creates_local_player_and_input) {
     Fixture f;
@@ -226,6 +227,31 @@ TEST(movement_collision_wall_slide) {
     set_collision_world(nullptr);
 }
 
+TEST(movement_collision_rising_pawn_can_slide_up_a_wall_corner) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    Object* pawn = f.level_pawn_obj();
+    CHECK(pawn);
+    if (!pawn) return;
+    GeometryCollisionWorld cw;
+    cw.geometry.add_box({0.f, 0.f, -10.f}, {1000.f, 1000.f, 10.f});
+    cw.geometry.add_box({200.f, 0.f, 250.f}, {10.f, 1000.f, 250.f});
+    cw.geometry.add_box({0.f, 200.f, 250.f}, {1000.f, 10.f, 250.f});
+    cw.geometry.finalize();
+    set_collision_world(&cw);
+    reset_pawn(pawn, {165.9f, 165.9f, 78.f}, PHYS_Falling);
+    put_vec_prop(pawn, "Velocity", {200.f, 200.f, 840.f});
+    tick_pawn(*f.world, pawn, 1.f / 30.f);
+    const Vec3 loc = vec_prop(pawn, "Location");
+    CHECK_NEAR(loc.x, 166.f, .2f);
+    CHECK_NEAR(loc.y, 166.f, .2f);
+    CHECK(loc.z > 100.f);
+    CHECK(vec_prop(pawn, "Velocity").z > 0.f);
+    CHECK_EQ(byte_prop(pawn, "Physics"), unsigned(PHYS_Falling));
+    set_collision_world(nullptr);
+}
+
 namespace {
 
 template <typename CheckWorld>
@@ -392,6 +418,67 @@ TEST(movement_collision_steps_up_in_alc1_and_alc3) {
         CHECK(after.x > 50.f);
         CHECK_NEAR(after.z, kDefaultCollisionHalfHeight + 20.f, 1e-3f);
         CHECK(pawn_movement_info(pawn).on_floor);
+    });
+}
+
+TEST(movement_collision_steps_under_low_ceiling_in_alc1_and_alc3) {
+    Fixture f;
+    Object* pawn = f.ok ? f.level_pawn_obj() : nullptr;
+    CHECK(pawn != nullptr);
+    if (!pawn) return;
+    constexpr float height = kDefaultCollisionHalfHeight;
+    constexpr float lip = 10.f;
+    for (float clearance : {20.f, 0.f}) {
+        CollisionGeometry geometry;
+        geometry.add_box({0, 0, -10}, {500, 500, 10});
+        geometry.add_box({150, 0, lip / 2}, {100, 100, lip / 2});
+        // End the ceiling beyond the lip so the full pawn has to travel
+        // beneath it before the raised move can land on the step.
+        geometry.add_box({40, 0, 2 * height + clearance + 10}, {130, 100, 10});
+        with_cooked_pawn_world(f, geometry, [&](LevelCollisionWorld&) {
+            reset_pawn(pawn, {0, 0, height}, PHYS_Walking);
+            put_vec_prop(pawn, "Acceleration", {2048, 0, 0});
+            for (int tick = 0; tick < 4; ++tick) tick_pawn(*f.world, pawn, 0.1f);
+            const auto loc = vec_prop(pawn, "Location");
+            if (clearance > 0) CHECK(loc.x > 50.f);
+            else CHECK_NEAR(loc.x, 50.f - kPawnHalfWidth, 1e-3f);
+            CHECK_NEAR(loc.z, height + (clearance > 0 ? lip : 0.f), 1e-3f);
+            CHECK(pawn_movement_info(pawn).on_floor);
+        });
+    }
+}
+
+TEST(movement_collision_step_up_uses_nearer_actor_ceiling) {
+    Fixture f;
+    Object* pawn = f.ok ? f.level_pawn_obj() : nullptr;
+    CHECK(pawn);
+    if (!pawn) return;
+    auto* ceiling = f.world->spawn(f.lk.find_class("Engine.Actor"), nullptr, {}, {}, {}, nullptr, nullptr);
+    CHECK(ceiling);
+    if (!ceiling) return;
+    f.world->set_bool(ceiling, "bCollideActors", true);
+    f.world->set_bool(ceiling, "bBlockActors", true);
+    f.world->set_float(ceiling, "CollisionRadius", 130.f);
+    f.world->set_float(ceiling, "CollisionHeight", 5.f);
+    constexpr float height = kDefaultCollisionHalfHeight;
+    const auto set_clearance = [&](float clearance) {
+        f.world->set_vec(ceiling, "Location", {40, 0, 2 * height + clearance + 5});
+    };
+    CollisionGeometry geometry;
+    geometry.add_box({0,0,-10}, {500,500,10});
+    geometry.add_box({150,0,5}, {100,100,5});
+    geometry.add_box({40,0,2 * height + 39}, {130,100,10});  // 29 UU clearance
+    with_cooked_pawn_world(f, geometry, [&](LevelCollisionWorld&) {
+        for (float clearance : {20.f, 0.f}) {
+            set_clearance(clearance);
+            reset_pawn(pawn, {0, 0, height}, PHYS_Walking);
+            put_vec_prop(pawn, "Acceleration", {2048, 0, 0});
+            for (int tick = 0; tick < 4; ++tick) tick_pawn(*f.world, pawn, 0.1f);
+            const auto loc = vec_prop(pawn, "Location");
+            if (clearance > 0) CHECK(loc.x > 50.f);
+            else CHECK(loc.x < 50.f);
+            CHECK_NEAR(loc.z, height + (clearance > 0 ? 10.f : 0.f), 1e-3f);
+        }
     });
 }
 
@@ -1203,6 +1290,42 @@ TEST(script_trace_component_reads_a_parameter_buffer_start) {
     CHECK(hit != 0);  // the 0 -> 100 segment crosses the component's box
 }
 
+// TV-0054 E/H/A/R/W/P vectors: test the same helpers called by the retail profile.
+TEST(movement_tv0054_retail_arithmetic) {
+    using Opening = RetailStepOpening;
+    const auto vector = [](Vec3 got, Vec3 expected) {
+        CHECK_NEAR(got.x, expected.x, 1e-5f);
+        CHECK_NEAR(got.y, expected.y, 1e-5f);
+        CHECK_NEAR(got.z, expected.z, 1e-5f);
+    };
+    vector(retail_movement_extent(17.0f, 39.5f), {17.0170001984f, 17.0170001984f, 39.5f});
+    vector(retail_movement_extent(34.0f, 79.0f), {34.0340003967f, 34.0340003967f, 79.0f});
+    vector(retail_movement_extent(0.0f, 0.0f), {0.0f, 0.0f, 0.0f});
+    CHECK_EQ(retail_step_height(35.0f), 37.0f);
+    CHECK_EQ(retail_step_height(35.0f), 37.0f);
+    CHECK_EQ(retail_step_height(15.0f), 17.0f);
+    CHECK(retail_step_opening(0.0f, 0.0f, 0.0f, 0.0f, .7f, true) == Opening::UpForward);
+    CHECK(retail_step_opening(0.0f, 0.0f, 1.0f, 0.0f, .7f, true) == Opening::Refused);
+    CHECK(retail_step_opening(0.1f, 0.1f, 3.0f, 2.0f, .7f, true) == Opening::Refused);
+    CHECK(retail_step_opening(0.09f, 0.09f, 2.0f, 2.0f, .7f, true) == Opening::Skip);
+    CHECK(retail_step_opening(0.08f, 0.08f, 0.0f, 0.0f, .7f, true) == Opening::Skip);
+    CHECK(retail_step_opening(0.0799f, 0.0799f, 0.0f, 0.0f, .7f, true) == Opening::UpForward);
+    CHECK(retail_step_opening(0.7f, 0.7f, 3.0f, 2.0f, .7f, true) == Opening::UpForward);
+    CHECK(retail_step_opening(0.3f, 0.3f, 0.0f, 0.0f, .7f, false) == Opening::SlopedForward);
+    CHECK_EQ(retail_step_recurse(0.0f, 0.0f, 256.0f), false);
+    CHECK_EQ(retail_step_recurse(0.0f, 0.5625f, 256.0f), false);
+    CHECK_EQ(retail_step_recurse(0.0f, 0.56251f, 256.0f), true);
+    CHECK_EQ(retail_step_recurse(0.08f, 0.99f, 256.0f), false);
+    CHECK_EQ(retail_step_recurse(0.0f, 1.0f, 256.0f), false);
+    vector(retail_step_project({16.0f, 8.0f, 2.0f}, {-1.0f, 0.0f, 0.2f}, 0.25f), {0.0f, 6.0f, 1.5f});
+    vector(retail_step_project({16.0f, 0.0f, 0.0f}, {-2.0f, -2.0f, 0.2f}, 0.25f), {6.0f, -6.0f, 0.0f});
+    vector(retail_step_project({16.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 1.0f}, 0.5f), {8.0f, 0.0f, 0.5f});
+    CHECK_NEAR(retail_step_pullback(37.0f, false), 1.0f, 1e-6f);
+    CHECK_NEAR(retail_step_pullback(37.0f, true), 0.0f, 1e-6f);
+    CHECK_NEAR(retail_step_pullback(4.0f, false), 0.4f, 1e-6f);
+    CHECK_NEAR(retail_step_pullback(0.5f, false), 0.1f, 1e-6f);
+}
+
 TEST(adopted_level_has_full_actor_storage_and_world_geometry_flag) {
     // Regression: BSP hits surface the native-only Engine.Level (props_size 0)
     // in Pawn.Base; Actor properties past WorldInfo (e.g. Base.Velocity.Z in
@@ -1292,4 +1415,55 @@ TEST(adopted_level_has_full_actor_storage_and_world_geometry_flag) {
         CHECK_EQ(got_vel.y, 0.f);
         CHECK_EQ(got_vel.z, 0.f);
     }
+}
+
+TEST(streaming_rejects_false_property_list_before_component_tags) {
+    Pkg engine;
+    const auto object = engine.imp("Core", "Class", "Object");
+    engine.add_class("StaticMeshComponent", object,
+                     {{"StaticMesh", engine.objp}, {"CollideActors", engine.boolp}}, {});
+    Linker lk;
+    lk.add_package(Package::load("Engine", engine.b.build(), nullptr));
+    CHECK(lk.link());
+    InstanceStats instances;
+    CHECK(instantiate_all(lk, &instances));
+    Vm vm(lk);
+    World world(lk, vm);
+    Streaming stream(lk, vm, world);
+    stream.set_loader([](const std::string& name, std::string* err) {
+        PkgBuilder room;
+        // The indices and zero bool deliberately make the misaligned list
+        // terminate successfully after two unknown tags.
+        room.name("None");
+        room.name("BoolProperty");
+        const auto core = room.import("Core", "Package", 0, "Core");
+        const auto object = room.import("Core", "Class", core, "Object");
+        const auto engine = room.import("Engine", "Package", 0, "Engine");
+        const auto cls = room.import("Core", "Class", engine, "StaticMeshComponent");
+        const auto owner = room.add_export(object, 0, 0, "Owner");
+        const auto mesh = room.add_export(object, 0, 0, "Mesh");
+        const auto comp = room.add_export(cls, 0, owner, "Component");
+        for (auto id : {owner, mesh}) {
+            room.body(id).i32(0);
+            room.put_name(room.body(id), "None");
+        }
+        auto& body = room.body(comp);
+        body.i32(0).i32(room.name("TemplateRecord"));
+        room.put_name(body, "StaticMesh");
+        room.put_name(body, "ObjectProperty");
+        body.i32(4).i32(0).i32(mesh);
+        room.put_name(body, "CollideActors");
+        room.put_name(body, "BoolProperty");
+        body.i32(0).i32(0).u8(0);
+        room.put_name(body, "None");
+        return Package::load(name, room.build(), err);
+    });
+    CHECK(stream.load_asset_package("Room"));
+    auto* component = lk.find("Room.Owner.Component");
+    auto* mesh = lk.find("Room.Mesh");
+    CHECK(component && mesh);
+    if (!component || !mesh) return;
+    CHECK(world.get_object(component, "StaticMesh") == mesh);
+    CHECK_EQ(stream.stats().tags_parsed, 2u);
+    CHECK_EQ(stream.stats().tags_failed, 0u);
 }

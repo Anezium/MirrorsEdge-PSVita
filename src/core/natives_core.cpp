@@ -23,6 +23,8 @@ uint32_t g_rng = 0x12345678u;
 // separate from the legacy full-width portable stream used by Rand/FRand and
 // existing gameplay ports, which do not step the CRT recurrence.
 uint32_t g_crt_rng = 0x12345678u;
+// The accepted W1 projectile sequence starts independently of Kismet.
+thread_local uint32_t g_projectile_rng = 1;
 float frand() {
     return float(core_natives_random_draw() >> 8) / 16777216.f;  // [0, 1)
 }
@@ -989,7 +991,12 @@ uint32_t core_natives_crt_rand() {
 
 uint32_t core_natives_crt_state() { return g_crt_rng; }
 
-void core_natives_seed(uint32_t seed) { g_rng = g_crt_rng = seed; }
+uint32_t core_natives_projectile_rand() {
+    g_projectile_rng = g_projectile_rng * 214013u + 2531011u;
+    return (g_projectile_rng >> 16) & 32767u;
+}
+
+void core_natives_seed(uint32_t seed) { g_rng = g_crt_rng = g_projectile_rng = seed; }
 
 void Vm::register_core_natives(const std::string& owner) {
     struct Entry { const char* name; NativeFn fn; CoreOp op; };

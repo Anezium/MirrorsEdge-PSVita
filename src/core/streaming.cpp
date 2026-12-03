@@ -136,21 +136,12 @@ private:
     bool parse_body(Object* o, uint8_t* buf, const Struct* src_cls, const uint8_t* src);
     void reset_value(Struct* cls, uint8_t* buf, const Struct* src_cls, const uint8_t* src);
     void copy_from(const Struct* src_cls, const Struct* dst_cls, uint8_t* dst, const uint8_t* src);
-    int parse_tagged(Package& pkg, Reader& r, Struct* cls, uint8_t* value);
 
     Linker& lk_;
     StreamingStats* stats_;
     std::unordered_map<Object*, int> state_;
     int objects_ = 0;
 };
-
-int StreamInstancer::parse_tagged(Package& pkg, Reader& r, Struct* cls, uint8_t* value) {
-    InstanceStats st;
-    const int tags = parse_tagged_properties(lk_, pkg, r, cls, value, &st);
-    stats_->tags_parsed += st.tags_parsed;
-    stats_->tags_failed += st.tags_failed;
-    return tags;
-}
 
 bool StreamInstancer::ensure(Object* o, int depth) {
     if (!o || o->kind != ObjKind::Object) return false;
@@ -244,16 +235,25 @@ bool StreamInstancer::build(Object* o, int depth) {
 
 bool StreamInstancer::parse_list(Object* o, size_t after, const Reader& body, uint8_t* buf,
                                  const Struct* src_cls, const uint8_t* src, size_t* ended) {
-    auto parse_at = [&](size_t off, size_t* end) -> int {
+    auto parse_at = [&](size_t off, size_t* end, InstanceStats& stats) -> int {
         Reader t = body;
         if (after + off > t.size()) return -1;
         t.seek(after + off);
         reset_value(o->cls, buf, src_cls, src);
-        const int tags = parse_tagged(*o->package, t, o->cls, buf);
+        const int tags = parse_tagged_properties(lk_, *o->package, t, o->cls, buf, &stats);
         *end = t.pos();
         return tags;
     };
-    auto clean = [](int tags) { return tags >= 0; };
+    // A component template record can look like a structurally valid but
+    // unknown property tag. Use the same candidate rules as startup instancing.
+    auto clean = [](int tags, const InstanceStats& st) {
+        return tags >= 0 && st.unknown_props == 0 && st.size_mismatch == 0 &&
+               st.bad_array_index == 0 && st.unsupported_props == 0 && st.tags_failed == 0;
+    };
+    auto account = [&](const InstanceStats& st) {
+        stats_->tags_parsed += st.tags_parsed;
+        stats_->tags_failed += st.tags_failed;
+    };
     auto opens_on_property = [&](size_t off) {
         Reader t = body;
         if (after + off + 8 > t.size()) return false;
@@ -261,20 +261,33 @@ bool StreamInstancer::parse_list(Object* o, size_t after, const Reader& body, ui
         const Name n = o->package->read_name(t);
         return t.ok() && !n.none() && o->cls->find_prop(n) != nullptr;
     };
-    int tags = parse_at(0, ended);
-    if (clean(tags)) return true;
+    InstanceStats plain;
+    const int tags = parse_at(0, ended, plain);
+    if (clean(tags, plain)) {
+        account(plain);
+        return true;
+    }
+    bool tried_prelude = false;
     if (o->outer && o->outer->export_index >= 0) {
         for (size_t off : {size_t(4), size_t(8), size_t(12), size_t(16)}) {
             if (!opens_on_property(off)) continue;
+            tried_prelude = true;
             size_t end = 0;
-            const int n = parse_at(off, &end);
-            if (!clean(n)) continue;
+            InstanceStats prelude;
+            const int n = parse_at(off, &end, prelude);
+            if (!clean(n, prelude)) continue;
             *ended = end;
+            account(prelude);
             return true;
         }
     }
-    parse_at(0, ended);
-    return false;
+    // Preserve the plain list's known fields when none of the layouts is clean.
+    if (tried_prelude) {
+        InstanceStats discard;
+        parse_at(0, ended, discard);
+    }
+    account(plain);
+    return tags >= 0;
 }
 
 bool StreamInstancer::parse_body(Object* o, uint8_t* buf, const Struct* src_cls,
@@ -841,8 +854,6 @@ void Streaming::read_volumes() {
         v.scale = get_float(a, "DrawScale");
         if (v.scale == 0.f) v.scale = 1.f;
         v.usage = get_byte(a, "StreamingUsage");
-        v.disabled = get_bool(a, "bDisabled");
-        v.enabled = !v.disabled;
         Property* p = a->cls->find_prop(names().make("StreamingLevels"));
         if (p && p->pk == PropKind::Array) {
             auto* arr = reinterpret_cast<ScriptArray*>(a->props + p->offset);
@@ -895,16 +906,9 @@ void Streaming::read_volumes() {
     }
 }
 
-void Streaming::refresh_volume(Object* actor) {
-    for (auto& volume : volumes_) {
-        if (volume.actor != actor) continue;
-        volume.disabled = get_bool(actor, "bDisabled");
-        volume.enabled = !volume.disabled;
-    }
-}
-
 bool Streaming::point_in_volume(const Volume& v, const Vec3& p) const {
-    if (!v.has_geometry || !v.enabled) return false;
+    if (!v.has_geometry || (refs_.b_disabled && bool_get(
+            refs_.b_disabled, v.actor->props + refs_.b_disabled->offset))) return false;
     float ax[3], ay[3], az[3];
     rot_axes(v.rotation.pitch, v.rotation.yaw, v.rotation.roll, ax, ay, az);
     const float s = v.scale != 0.f ? v.scale : 1.f;
@@ -980,7 +984,7 @@ void Streaming::apply_volume_coverage() {
     const Vec3 view = view_location();
     state_.clear_volume_requests();
     for (const Volume& v : volumes_) {
-        if (!v.enabled || !point_in_volume(v, view)) continue;
+        if (!point_in_volume(v, view)) continue;
         const bool load = v.usage == 0 || v.usage == 1 || v.usage == 2 || v.usage == 3 || v.usage == 4;
         const bool visible = v.usage == 1 || v.usage == 2;
         for (const std::string& name : v.levels) state_.volume_request(name, load, visible);
@@ -990,7 +994,7 @@ void Streaming::apply_volume_coverage() {
 std::vector<Streaming::Coverage> Streaming::coverage_at(const Vec3& point) const {
     std::map<std::string, std::pair<bool, bool>> wanted;
     for (const Volume& v : volumes_) {
-        if (!v.enabled || !point_in_volume(v, point)) continue;
+        if (!point_in_volume(v, point)) continue;
         const bool load = v.usage == 0 || v.usage == 1 || v.usage == 2 || v.usage == 3 || v.usage == 4;
         const bool visible = v.usage == 1 || v.usage == 2;
         for (const std::string& name : v.levels) {
@@ -1259,6 +1263,7 @@ bool Streaming::preload_level(size_t index) {
         (unsigned long long)phases.value.collision_adopt, (unsigned long long)phases.value.collision_wait,
         (unsigned long long)io_delta(owner_io).read_us));
     world_.capture_level_actor_arrays(objects, !retention_);
+    if (release_packages_ || release_after_load_) world_.capture_volume_model_bounds(objects);
     // Socket tables read the bind pose from the package, before the cooked
     // animation bytes are retained (a read would consume them).
     if (release_packages_ && pkg_ptr)
@@ -1399,6 +1404,7 @@ void Streaming::load_level(size_t index) {
         (unsigned long long)phases.value.collision_adopt, (unsigned long long)phases.value.collision_wait,
         (unsigned long long)io_delta(owner_io).read_us));
     world_.capture_level_actor_arrays(objects, !retention_);
+    if (release_packages_ || release_after_load_) world_.capture_volume_model_bounds(objects);
     // Socket tables read the bind pose from the package, before the cooked
     // animation bytes are retained (a read would consume them).
     if (release_packages_ && pkg_ptr)
@@ -1455,6 +1461,7 @@ void Streaming::load_level(size_t index) {
 
 void Streaming::release_package_bytes() {
     release_after_load_ = true;
+    world_.capture_volume_model_bounds(lk_.objects());
     for (const auto& p : lk_.packages())
         if (p) p->release_bytes();
 }

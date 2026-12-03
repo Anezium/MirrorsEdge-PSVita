@@ -59,6 +59,14 @@ struct ActorShape {
 
 // Captures Model bounds before manifest-managed package storage is released.
 void capture_actor_brush_bounds(Object* actor);
+// Decoded local-space UModel bounds. Keep these across package release;
+// actor_shape still applies the current brush actor transform.
+struct VolumeModelBounds {
+    bool ok = false;
+    Vec3 origin{};
+    Vec3 extent{};
+    float radius = 0.f;
+};
 
 // Reads the shape of `actor`; `None` when it has no supported primitive.
 ActorShape actor_shape(World& world, Object* actor);
@@ -88,15 +96,24 @@ struct PawnContacts {
 PawnContacts actor_contacts(World& world, Object* pawn);
 void restore_actor_contacts(World& world, Object* pawn, const PawnContacts& contacts);
 void tick_actor_collision(World& world, Object* pawn);
+// FarMoveActor uses destination queries and does not generate swept move hits.
+bool actor_destination_encroached(World& world, Object* actor, const Vec3& destination);
+bool actor_is_based_on(Object* actor, const Object* base);
+bool retail_move_blocker(const Object* mover, Object* actor, Object* component);
+void actor_clear_collision_touches(World& world, Object* actor);
+void actor_refresh_collision_components(Object* actor);
+void actor_refresh_destination_touches(World& world, Object* actor);
+void actor_refresh_destination_zone(World& world, Object* actor);
 
 // The blocking-actor sweep of the pawn movement: cylinders/boxes with
 // Bump and EncroachingOn/EncroachedBy. Returns true when an actor limits the
 // move; `hit` carries the actor and a synthetic contact normal. Static mesh
 // actors are excluded because the level collision world already holds them.
 bool actor_blocking_sweep(World& world, Object* self, const Vec3& start, const Vec3& end,
-                          float radius, float half_height, CollisionHit* hit);
+                          float radius, float half_height, CollisionHit* hit, bool retail_extent = false);
 
 enum class ActorTraceTargets { World, Projectile, Blocking, All };
+constexpr uint32_t kTraceIncludeKynapseExclusion = 0x01000000u;
 
 struct ActorLineTrace {
     Object* source;
@@ -104,13 +121,19 @@ struct ActorLineTrace {
     bool physics_volumes = false;
     bool skip_movers = false;
     bool complex = false;
+    uint32_t flags = 0;
 
     bool accepts(Object* actor, Object* component, CollisionSource geometry) const;
     LineTraceQuery geometry_query(std::vector<CollisionHit>* hits = nullptr) const;
 };
 
-bool skips_desired_blocking_volume(Object* pawn, Object* volume);
+bool skips_desired_blocking_volume(const Object* pawn, const Object* volume);
+// Retail execTrace flags before SingleLineCheck adds SingleResult (0x400).
+uint32_t retail_script_trace_flags(bool actors, bool hit_info, int32_t extra, bool ignores_destruction);
+void adjust_retail_trace_hit(CollisionHit& hit, Vec3 start, Vec3 end);
+
 Object* script_trace_source(Object* caller, bool force_controller);
+bool should_alice_collide(World& world, Object* controller, Object* actor, Object* component);
 
 // Actor hits along a segment, nearest first. `extent` is the swept box half
 // size; `only_blocking` limits the test to bBlockActors actors (the pawn move),
@@ -121,6 +144,10 @@ std::vector<CollisionHit> actor_trace_hits(World& world, Object* self, const Vec
                                            const Vec3& end, const Vec3& extent,
                                            bool only_blocking, const ActorLineTrace* script = nullptr);
 // The nearest actor hit, or false.
+void npc_set_skip_desired_blocking(World& world, Object* pawn, bool skip);
+// Tests the live per-pawn and per-volume blocking flags.
+CollisionActorFilter blocking_volume_trace_filter(const Object* source, uint32_t flags = 0);
+
 bool actor_trace(World& world, Object* self, const Vec3& start, const Vec3& end,
                  const Vec3& extent, bool only_blocking, CollisionHit* hit,
                  const ActorLineTrace* script = nullptr);

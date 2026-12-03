@@ -20,6 +20,7 @@
 #include <tuple>
 
 #include "matinee.h"
+#include "movement.h"
 #include "perf.h"
 #include "player.h"
 #include "props.h"
@@ -61,6 +62,9 @@ float float_at(Property* p, uint8_t* e) {
     if (p) std::memcpy(&v, e + p->offset, 4);
     return v;
 }
+void float_put(Property* p, uint8_t* e, float v) {
+    if (p) std::memcpy(e + p->offset, &v, sizeof v);
+}
 Object* object_at(Property* p, uint8_t* e) {
     Object* v = nullptr;
     if (p) std::memcpy(&v, e + p->offset, sizeof v);
@@ -81,6 +85,25 @@ bool has_class(Object* o, Class* c) {
     for (Class* k = o->cls; k; k = k->super_class())
         if (k == c) return true;
     return false;
+}
+
+bool uses_retail_cinematic_handler(const Object* op) {
+    if (!retail_extent_enabled() || !op || !op->cls) return false;
+    const auto& cls = op->cls->path();
+    return cls == "Engine.SeqAct_Teleport" || cls == "Engine.SeqAct_ToggleCinematicMode";
+}
+
+bool uses_stock_action_handler(const Object* op) {
+    if (!op || !op->cls) return false;
+    const auto& cls = op->cls->path();
+    if (cls == "AliceGame.SeqAct_ForceResetCamera") return true;
+    if (uses_retail_cinematic_handler(op)) return true;
+
+    // Preserve the established handlers used by the legacy replay profile.
+    if (cls == "Engine.SeqAct_Teleport")
+        return op->package && op->package->name() == "Chapter1_W1_VoT_04_S";
+    return cls == "Engine.SeqAct_ToggleCinematicMode" && op->package &&
+           op->package->name() == "Chapter1_W1_Cin_Shrink";
 }
 
 // ---------------------------------------------------------------------------
@@ -129,6 +152,11 @@ bool has_class(Object* o, Class* c) {
     X(ActivationTime)                 \
     X(BlockRigidBody)                 \
     X(CollisionType)                  \
+    X(CachedPCs)                      \
+    X(FadeTime)                       \
+    X(FadeTimeRemaining)              \
+    X(FadeOpacity)                    \
+    X(bPersistFade)                   \
     X(ClassProximityTypes)            \
     X(Controller)                     \
     X(CurrentCloseCount)              \
@@ -1137,7 +1165,7 @@ bool Kismet::activate_input(Object* op, int input_index) {
     // op's step.
     if (input) bool_put(n_.il_impulse, input, true);
     if (op->cls->path() == "Engine.SeqAct_ToggleCinematicMode" &&
-        ((action_in_package(op, "Chapter1_W1_Cin_121b") && op->export_index == 389) ||
+        ((!retail_extent_enabled() && action_in_package(op, "Chapter1_W1_Cin_121b") && op->export_index == 389) ||
          action_in_package(op, "Chapter1_W2_RR_02_S") ||
          (action_in_package(op, "Chapter1_W2_CP_02_S") && op->export_index == 1045) ||
          (action_in_package(op, "Chapter1_W2_RR_03_S") && op->export_index == 581))) {
@@ -1152,8 +1180,10 @@ bool Kismet::activate_input(Object* op, int input_index) {
         if (ok) trace("f" + std::to_string(frame_) + (enabled ? " cinematic on" : " cinematic off"));
         else stop(op, "AlicePlayerController.SetCinematicMode failed");
     }
-    if (!bink && script_override(op, "Activated")) call_event(op, "Activated");
-    else run_native_activated(op, input_index);
+    const bool scripted = !bink && script_override(op, "Activated");
+    if (scripted) call_event(op, "Activated");
+    if (!bink && uses_stock_action_handler(op)) dispatch_action_handlers(op);
+    else if (!scripted) run_native_activated(op, input_index);
     if (uint8_t* in = input_link(op, input_index)) bool_put(n_.il_impulse, in, false);
 
     const bool is_latent = bink || latent(op) || kbool(op, KbLatentExecution);
@@ -1179,9 +1209,189 @@ bool Kismet::activate_input(Object* op, int input_index) {
     return true;
 }
 
+std::vector<Object*> Kismet::target_objs(Object* op) {
+    // Populated Targets are preferred, but some cooked actions link the
+    // singular Target connector without a reflected PropertyName.
+    std::vector<Object*> out;
+    if (Property* p = kprop(op, KTargets); p && p->pk == PropKind::Array && op->props) {
+        auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
+        Property* inner = prop_inner(p);
+        const int32_t es = inner ? prop_element_stride(inner) : 0;
+        for (int32_t i = 0;
+             arr->data && inner && inner->pk == PropKind::Object && es > 0 && i < arr->num; ++i) {
+            Object* o = nullptr;
+            std::memcpy(&o, static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es), sizeof o);
+            if (o) out.push_back(o);
+        }
+    }
+    for (const char* desc : {"Target", "Targets"})
+        for (Object* v : named_variables(op, desc))
+            if (Object* o = var_object(v))
+                if (std::find(out.begin(), out.end(), o) == out.end()) out.push_back(o);
+    return out;
+}
+
+void Kismet::dispatch_action_handlers(Object* op) {
+    if (!kbool(op, KbCallHandler)) return;
+    Name handler = world_.get_name(op, "HandlerName");
+    if (handler.none()) {
+        const auto cls = names().str(op->cls->name);
+        const auto prefix = cls.find('_');
+        if (prefix == std::string::npos) return;
+        handler = names().make("On" + cls.substr(prefix + 1));
+        world_.set_name(op, "HandlerName", handler);
+    }
+
+    // A handler can change reflected links. Snapshot the targets in order.
+    std::vector<Object*> targets;
+    Property* field = kprop(op, KTargets);
+    if (field && field->pk == PropKind::Array && stride_of(field) == sizeof(Object*)) {
+        const auto& array = *reinterpret_cast<const ScriptArray*>(op->props + field->offset);
+        if (array.data && array.num > 0) {
+            auto** first = static_cast<Object**>(array.data);
+            targets.assign(first, first + array.num);
+        }
+    }
+    // Retail SequenceAction invokes compatible methods on Targets as
+    // populated by the variable links. The legacy lane retains its fallback.
+    const bool retail = uses_retail_cinematic_handler(op);
+    if (!retail && targets.empty() && op->cls->path() == "Engine.SeqAct_Teleport")
+        targets = target_objs(op);
+    if (targets.empty()) return;
+    auto* controller_class = lk_.find_class("Engine.Controller");
+    const auto handler_name = names().str(handler);
+    auto valid = [&](Object* o) {
+        return o && o->props && !(o->flags & RF_PendingKill) &&
+               (!o->is_a(world_.actor_class()) || world_.is_live(o));
+    };
+    for (Object* receiver : targets) {
+        if (!valid(receiver)) continue;
+        Function* fn = vm_.find_function(receiver, handler);
+        if (!fn && !retail) {
+            if (receiver->is_a(world_.pawn_class()))
+                receiver = world_.get_object(receiver, "Controller");
+            else if (receiver->is_a(controller_class))
+                receiver = world_.get_object(receiver, "Pawn");
+            else continue;
+            if (!valid(receiver)) continue;
+            fn = vm_.find_function(receiver, handler);
+        }
+        if (!fn) continue;
+
+        Property* action = nullptr;
+        unsigned num_parms = 0;
+        for (auto* property : fn->own_props) {
+            if (!(property->prop_flags & CPF_Parm)) continue;
+            ++num_parms;
+            if (property->pk == PropKind::Object &&
+                !(property->prop_flags & (CPF_OutParm | CPF_ReturnParm)))
+                action = property;
+        }
+        if (num_parms != 1 || !action || !action->ref ||
+            action->ref->kind != ObjKind::Class ||
+            !op->is_a(static_cast<Class*>(action->ref))) continue;
+        if (trace_on_)
+            trace("f" + std::to_string(frame_) + " handler " + handler_name + " " + receiver->path());
+        if (!world_.event_parms(receiver, handler_name.c_str(), [&](Function*, uint8_t* parms) {
+                std::memcpy(parms + action->offset, &op, sizeof op);
+            }))
+            stop(op, handler_name + " failed on " + receiver->path());
+    }
+}
+
+void Kismet::set_client_camera_fade(Object* pc, Object* op, bool enabled) {
+    Object* camera = world_.get_object(pc, "PlayerCamera");
+    if (!camera) return;
+    const float alpha[2] = {world_.get_float(camera, "FadeAmount"), kfloat(op, KFadeOpacity)};
+    const bool ok = world_.event_parms(pc, "ClientSetCameraFade", [&](Function* fn, uint8_t* parms) {
+        auto put = [&](const char* name, const void* value, size_t size) {
+            if (Property* field = prop_of(fn, name); field && size_t(field->elem_size) == size)
+                std::memcpy(parms + field->offset, value, size);
+        };
+        bool_put(prop_of(fn, "bEnableFading"), parms, enabled);
+        if (!enabled) return;
+        if (Property* color = world_.prop_of(op, "FadeColor"))
+            put("FadeColor", op->props + color->offset, size_t(color->elem_size));
+        put("FadeAlpha", alpha, sizeof alpha);
+        const float seconds = kfloat(op, KFadeTime);
+        put("FadeTime", &seconds, sizeof seconds);
+        bool_put(prop_of(fn, "bFadeAudio"), parms, world_.get_bool(op, "bFadeAudio"));
+    });
+    if (!ok) stop(op, "ClientSetCameraFade failed on " + pc->path());
+}
+
+// Chapter 1 weapon announcement and chalkboard tweens (SPEC-Chapter1-GFx), in
+// movie seconds on the fixed simulation clock.
+constexpr double kGfxEntrance = 0.5;     // fade-in before the key listener
+constexpr double kGfxCloseSlide = 0.5;   // slide whose completion calls close(1)
+constexpr double kGfxPageOut = 0.5, kGfxPageInDelay = 0.2, kGfxPageIn = 0.5;
+
+bool Kismet::gfx_modal_listening() const {
+    return modal_.movie && world_.time() >= modal_.listen_at;
+}
+
+bool Kismet::gfx_key_up(int code) {
+    if (!gfx_modal_listening()) return false;
+    if (code == 13 && modal_.page < modal_.pages) {
+        ++modal_.page;
+        trace("f" + std::to_string(frame_) + " GFx page " + std::to_string(modal_.page) + " on " +
+              modal_.movie->path() + " (out " + std::to_string(kGfxPageOut) + " s, in " +
+              std::to_string(kGfxPageIn) + " s after " + std::to_string(kGfxPageInDelay) + " s)");
+        return true;
+    }
+    if (code != 13 && code != 27) return false;
+    return close_gfx_modal();
+}
+
+// The close routine removes the listener and emits onClose with an empty
+// argument in the same callback; the 1 s alpha fade and the 0.5 s slide
+// follow, and the slide's completion calls ExternalInterface close(1).
+bool Kismet::close_gfx_modal() {
+    for (Object* event : events_) {
+        if (!event || !event->props || !event->cls ||
+            event->cls->path() != "GFxUI.GFxEvent_FsCommand" ||
+            event->package != modal_.action->package ||
+            world_.get_object(event, "Movie") != modal_.movie) continue;
+        Property* cmd = world_.prop_of(event, "FSCommand");
+        if (!cmd || cmd->pk != PropKind::Str ||
+            str_get(*reinterpret_cast<ScriptArray*>(event->props + cmd->offset)) != "onClose")
+            continue;
+        Object* movie = modal_.movie;
+        modal_ = {};
+        gfx_closing_.push_back({movie, world_.time() + kGfxCloseSlide});
+        auto* player = world_.local_player();
+        Object* controller = player ? player->controller() : nullptr;
+        Object* pawn = world_.get_object(controller, "Pawn");
+        trace("f" + std::to_string(frame_) + " GFx onClose " + movie->path());
+        return activate_event(event, controller, pawn);
+    }
+    if (modal_.action->package && modal_.action->package->name() == "Chapter1_W1_VoT_06_S" &&
+        modal_.action->export_index == 89) {
+        gfx_closing_.push_back({modal_.movie, world_.time() + kGfxCloseSlide});
+        modal_ = {};
+        return true;
+    }
+    stop(modal_.action, "the active weapon movie has no matching onClose event");
+    return false;
+}
+
+void Kismet::tick_gfx() {
+    for (size_t i = 0; i < gfx_closing_.size();) {
+        if (world_.time() < gfx_closing_[i].second) {
+            ++i;
+            continue;
+        }
+        trace("f" + std::to_string(frame_) + " GFx close(1) " + gfx_closing_[i].first->path());
+        gfx_closing_.erase(gfx_closing_.begin() + i);
+    }
+}
+
 void Kismet::run_native_activated(Object* op, int input_index) {
     if (!op || !op->cls) return;
     const std::string cls = op->cls->path();
+    const bool vot05 = op->package && op->package->name() == "Chapter1_W1_VoT_05_S";
+    const bool vot06 = op->package && op->package->name() == "Chapter1_W1_VoT_06_S";
+    const bool standin = tutorial_standin_ && (vot05 || vot06);
     if (cls == "AliceGame.SeqCond_IsPlayTest") {
         activate_named_output_link(op, "False");
         return;
@@ -1196,7 +1406,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         }
         return;
     }
-    if (is_a(op, gfx_open_class_)) {
+    if (!standin && is_a(op, gfx_open_class_)) {
         Object* movie = world_.get_object(op, "Movie");
         bool started = false;
         const auto asset = ui_movie_asset(world_, movie);
@@ -1249,7 +1459,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         world_.ui().focus(world_.get_object(op, "Movie"), true, world_.get_bool(op, "bCaptureInput"));
         return;
     }
-    if (cls == "GFxUI.GFxAction_Invoke") {
+    if (!standin && cls == "GFxUI.GFxAction_Invoke") {
         auto* method = world_.prop_of(op, "MethodName");
         auto* arguments = world_.prop_of(op, "Arguments");
         const uint8_t* data = arguments ? op->props + arguments->offset : nullptr;
@@ -1258,27 +1468,6 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         return;
     }
     auto targets = [&]() { return var_objects(op, "Targets"); };
-    // The op's Targets after PopulateLinkedVariableValues (the "Target"/"Targets"
-    // variable links all carry PropertyName=Targets), then the var links.
-    auto target_objs = [&]() {
-        std::vector<Object*> out;
-        if (Property* p = kprop(op, KTargets); p && p->pk == PropKind::Array && op->props) {
-            auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
-            Property* inner = prop_inner(p);
-            const int32_t es = inner ? prop_element_stride(inner) : 0;
-            for (int32_t i = 0;
-                 arr->data && inner && inner->pk == PropKind::Object && es > 0 && i < arr->num; ++i) {
-                Object* o = nullptr;
-                std::memcpy(&o, static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es), sizeof o);
-                if (o) out.push_back(o);
-            }
-        }
-        for (const char* desc : {"Target", "Targets"})
-            for (Object* v : named_variables(op, desc))
-                if (Object* o = var_object(v))
-                    if (std::find(out.begin(), out.end(), o) == out.end()) out.push_back(o);
-        return out;
-    };
     auto player_targets = [&]() {
         std::vector<Object*> result;
         auto* player_var = lk_.find_class("Engine.SeqVar_Player");
@@ -1361,14 +1550,12 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             if (ok) set_var_bool(v, !cur);
         }
         if (kbool(op, KbCallHandler)) {
-            for (Object* receiver : target_objs()) {
+            for (Object* receiver : target_objs(op)) {
                 const bool volume = receiver->is_a(lk_.find_class("Engine.LevelStreamingVolume"));
                 const bool aim_switch = receiver->is_a(lk_.find_class("AliceGame.AimSwitchActorBase"));
                 if (!volume && !aim_switch) continue;
                 if (!world_.call_with_object(receiver, names().make("OnToggle"), op, "OnToggle")) {
                     stop(op, "OnToggle missing on " + receiver->path());
-                } else if (volume) {
-                    if (auto* streaming = streaming_instance()) streaming->refresh_volume(receiver);
                 }
             }
         }
@@ -1378,7 +1565,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         const bool sphinx = cls == "Kynapse.SeqAct_SphinxNotifyKismetControl";
         const char* handler = sphinx ? "OnSphinxNotifyKismetControl" :
                               cls == "Engine.SeqAct_Destroy" ? "OnDestroy" : "OnToggleContextActor";
-        for (Object* receiver : target_objs()) {
+        for (Object* receiver : target_objs(op)) {
             if (sphinx && receiver->is_a(world_.pawn_class()))
                 receiver = world_.get_object(receiver, "Controller");
             if (!receiver || !world_.is_live(receiver)) continue;
@@ -1399,7 +1586,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         if (!kbool(op, KbCallHandler)) return;
         const Name handler = names().make("OnChapterCompleted");
         auto receivers = player_targets();
-        for (auto* receiver : target_objs()) {
+        for (auto* receiver : target_objs(op)) {
             if (receiver->is_a(world_.pawn_class())) receiver = kobject(receiver, KController);
             if (receiver && std::find(receivers.begin(), receivers.end(), receiver) == receivers.end())
                 receivers.push_back(receiver);
@@ -1412,7 +1599,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         if (receivers.empty()) stop(op, "chapter completion has no player target");
     } else if (cls == "Engine.SeqAct_ConsoleCommand") {
         if (!kbool(op, KbCallHandler)) return;
-        auto receivers = target_objs();
+        auto receivers = target_objs(op);
         auto* player_var = lk_.find_class("Engine.SeqVar_Player");
         for (auto* var : named_variables(op, "Target")) {
             if (!player_var || !var->is_a(player_var)) continue;
@@ -1437,7 +1624,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
                 world_.call_with_object(receiver, names().make("OnConsoleCommand"), op, "OnConsoleCommand");
     } else if (cls == "Engine.SeqAct_SetPhysics") {
         if (!kbool(op, KbCallHandler)) return;
-        for (Object* target : target_objs()) {
+        for (Object* target : target_objs(op)) {
             if (!target->is_a(world_.actor_class()) || !world_.is_live(target)) continue;
             const bool handled = world_.event_parms(target, "OnSetPhysics", [&](Function* fn, uint8_t* parms) {
                 if (Property* action = fn->find_prop(names().make("Action")))
@@ -1449,6 +1636,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
                       " requested " + std::to_string(world_.get_byte(op, "newPhysics")));
         }
     } else if (cls == "Engine.SeqAct_Teleport") {
+        // Legacy fallback for as-yet unqualified teleport scenes.
         Object* dest = nullptr;
         std::vector<Object*> d = var_objects(op, "Destination");
         if (!d.empty()) dest = d.front();
@@ -1469,7 +1657,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         // Actor.OnToggleHidden reads the impulse: Hide, UnHide, else toggle.
         if (!kbool(op, KbCallHandler)) return;
         const Name handler = names().make("OnToggleHidden");
-        for (Object* target : target_objs()) {
+        for (Object* target : target_objs(op)) {
             Object* receiver = target;
             if (!vm_.find_function(receiver, handler)) {
                 if (receiver->is_a(world_.pawn_class())) receiver = world_.get_object(receiver, "Controller");
@@ -1486,39 +1674,51 @@ void Kismet::run_native_activated(Object* op, int input_index) {
                       std::to_string(input_index) + " hidden " + std::to_string(world_.get_bool(receiver, "bHidden")));
         }
     } else if (cls == "Engine.SeqAct_CameraFade") {
-        stop(op, "camera fade needs a camera; Out and Finished fire at once");
-        log_once("Engine.SeqAct_CameraFade",
-                 "Kismet camera fade: the scripted camera POV and the baked colour grade "
-                 "(post_grade.h) exist, but no fade system runs; Out and Finished fire "
-                 "immediately");
-        for (int i = 0; i < 2; ++i) fire_output(op, i);
+        float_put(kprop(op, KFadeTimeRemaining), op->props, kfloat(op, KFadeTime));
+        auto* cached = reinterpret_cast<ScriptArray*>(kaddr(op, KCachedPCs));
+        std::vector<Object*> pcs;
+        auto* pc_class = lk_.find_class("Engine.PlayerController");
+        if (auto* targets = reinterpret_cast<ScriptArray*>(kaddr(op, KTargets));
+            targets && targets->num > 0) {
+            for (int i = 0; i < targets->num; ++i) {
+                Object* target = static_cast<Object**>(targets->data)[i];
+                if (target && target->is_a(world_.pawn_class()))
+                    target = world_.get_object(target, "Controller");
+                if (has_class(target, pc_class) && world_.is_live(target)) pcs.push_back(target);
+            }
+        } else {
+            for (Object* target : world_.actors())
+                if (has_class(target, pc_class) && world_.is_live(target)) pcs.push_back(target);
+        }
+        if (cached) {
+            array_resize(*cached, int32_t(pcs.size()), sizeof(Object*));
+            if (!pcs.empty()) std::memcpy(cached->data, pcs.data(), pcs.size() * sizeof(Object*));
+        }
+        for (Object* pc : pcs) set_client_camera_fade(pc, op, true);
+        fire_output(op, 0);
     } else if (cls == "AliceGame.SeqAct_SwitchLand") {
         stop(op, "land/archetype switch is not simulated; Out fires as on completion");
         log_once("AliceGame.SeqAct_SwitchLand",
                  "Kismet SwitchLand: the land/archetype switch is not simulated; the output fires "
                  "as on completion");
-    } else if (cls == "Engine.SeqAct_MultiLevelStreaming") {
-        // ULevelStreaming::SetShouldBeLoaded for every name in Levels; the
-        // latency runs in Update until the levels are loaded (and visible,
-        // when bMakeVisibleAfterLoad).
-        std::vector<std::string> levels = combo_level_names(op, KLevels);
-        Streaming* streaming = streaming_instance();
-        if (streaming) {
-            bool visible = kbool(op, KbMakeVisibleAfterLoad);
+    } else if (cls == "Engine.SeqAct_MultiLevelStreaming" || cls == "Engine.SeqAct_LevelStreaming") {
+        // Both subclasses use the Load and Unload impulses of
+        // USeqAct_LevelStreamingBase::ActivateLevel.
+        if (Streaming* streaming = streaming_instance()) {
+            const auto levels = cls == "Engine.SeqAct_MultiLevelStreaming"
+                ? combo_level_names(op, KLevels) : std::vector<std::string>{single_level_name(op)};
+            const bool visible = kbool(op, KbMakeVisibleAfterLoad);
             for (const std::string& name : levels) {
-                if (w2_multilevel_unload(op, input_index)) streaming->release_request(name);
-                else streaming->request(name, visible);
+                if (name.empty()) continue;
+                if (w2_multilevel_unload(op, input_index) ||
+                    (streaming->stock_kismet_actions() && input_index == 1))
+                    streaming->release_request(name);
+                else if (!streaming->stock_kismet_actions() || input_index == 0)
+                    streaming->request(name, visible);
             }
             kset_bool(op, KbStatusIsOk, false);
             if (kbool(op, KbUnloadAllOtherLevels))
-                stop(op, "bUnloadAllOtherLevels is not simulated; the named levels only load");
-        }
-    } else if (cls == "Engine.SeqAct_LevelStreaming") {
-        Streaming* streaming = streaming_instance();
-        if (streaming) {
-            const std::string name = single_level_name(op);
-            if (!name.empty()) streaming->request(name, kbool(op, KbMakeVisibleAfterLoad));
-            kset_bool(op, KbStatusIsOk, false);
+                stop(op, "bUnloadAllOtherLevels is not simulated; only named levels change");
         }
     } else if (cls == "Engine.SeqAct_SetSoundMode") {
         stop(op, "the SoundClassesAndModes asset is absent; the sound mode is unchanged");
@@ -1571,7 +1771,9 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         log_once("AliceGame.SeqAct_Checkpoint",
                  "Kismet checkpoint: chapter 1 has a startup restore. This action runs its "
                  "script without reading or writing save data");
-    } else if (cls == "Engine.SeqAct_RandomSwitch") {
+    } else if (cls == "Engine.SeqAct_RandomSwitch" &&
+               !(retail_extent_enabled() && op->package &&
+                 op->package->name().rfind("Chapter1_W1_", 0) == 0)) {
         // Retail 0x826D2778. Reset is independent of In, and always comes first.
         Property* links_prop = kprop(op, KOutputLinks);
         auto* links = reinterpret_cast<ScriptArray*>(kaddr(op, KOutputLinks));
@@ -1712,7 +1914,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         // the Enable input sets bGodMode, Disable clears it, Toggle flips it.
         // A pawn target resolves to its controller, as the retail cast does.
         bool handled = false;
-        for (Object* t : target_objs()) {
+        for (Object* t : target_objs(op)) {
             Object* controller = t;
             if (controller_class_ && t && !t->is_a(controller_class_))
                 controller = kobject(t, KController);
@@ -1747,7 +1949,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             else if (kbool(op, KbCollideActors)) collision = 4;  // COLLIDE_TouchAll
         }
         bool any = false;
-        for (Object* t : target_objs()) {
+        for (Object* t : target_objs(op)) {
             if (!t || !t->props || !t->cls) continue;
             const bool collided_before = kbool(t, KbCollideActors);
             if (uint8_t* a = kaddr(t, KCollisionType)) *a = collision;
@@ -1918,87 +2120,109 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         // The reference does not deactivate the sequence: ops inside it keep
         // running, so an action that finishes after the output still fires.
         if (!fired) stop(op, "FinishSequence has no enabled parent output linked to it");
-    } else if (cls == "AliceGame.SeqAct_AliceAbilityControl" &&
-               world_.get_byte(op, "AbilityToControl") >= 4 &&
-               world_.get_byte(op, "AbilityToControl") <= 8) {
-        // Retail Activated (0x82AF1DD0), cases 4..8. Use the reflected
-        // properties, not the retail PPC word layout at +0x998.
-        static constexpr const char* permits[] = {
-            "bCanClockBomb", "bCanHysteria", "bCanBlock", "bCanDeflect", "bCanDodge",
-        };
-        const uint8_t ability = world_.get_byte(op, "AbilityToControl");
-        const bool add = input_impulse(0); // Add wins over Remove.
+    } else if (standin && cls == "GFxUI.GFxAction_OpenMovie" &&
+               ((vot05 && (op->export_index == 71 || op->export_index == 72)) ||
+                (vot06 && (op->export_index == 88 || op->export_index == 89 || op->export_index == 90)))) {
+        kset_bool(op, KbAutoActivateOutputLinks, false);
+        Object* movie = world_.get_object(op, "Movie");
+        if (!movie || modal_.movie) {
+            stop(op, "Vorpal popup could not open its cooked movie");
+            fire_output(op, 1);
+            return;
+        }
+        // The chalkboard (export 72) fades in on its first frame; the
+        // announcement (73) starts its fade-in when `found` attaches it.
+        modal_.movie = movie;
+        modal_.action = op;
+        modal_.page = 1;
+        modal_.pages = vot06 && op->export_index == 88 ? 2 : 1;
+        const bool wait_for_found = vot06 ? op->export_index == 90 : op->export_index == 72;
+        modal_.listen_at = !wait_for_found ? world_.time() + kGfxEntrance
+                                                  : std::numeric_limits<double>::infinity();
+        log_once("vorpal-gfx", "Vorpal GFx movies use a host stand-in with retail key-up rules and tween "
+                               "timings and no rendering");
+        trace("f" + std::to_string(frame_) + " GFx open " + movie->path());
+        fire_output(op, 0);
+    } else if (standin && cls == "GFxUI.GFxAction_Invoke" &&
+               ((vot05 && op->export_index == 70) || (vot06 && op->export_index == 87))) {
+        Property* method = world_.prop_of(op, "MethodName");
+        if (world_.get_object(op, "Movie") != modal_.movie || !modal_.movie ||
+            !method || method->pk != PropKind::Str ||
+            str_get(*reinterpret_cast<const ScriptArray*>(op->props + method->offset)) != "found") {
+            stop(op, "Weapon tutorial popup could not invoke found on its open movie");
+            return;
+        }
+        modal_.listen_at = world_.time() + kGfxEntrance;
+        std::string invocation = vot06 ? "found" : "found(\"1\")";
+        if (vot06) {
+            Property* args = world_.prop_of(op, "Arguments");
+            Struct* arg_type = args ? prop_struct_type(prop_inner(args)) : nullptr;
+            Property* type = arg_type ? arg_type->find_prop(names().make("Type")) : nullptr;
+            Property* value = arg_type ? arg_type->find_prop(names().make("S")) : nullptr;
+            if (!type || type->pk != PropKind::Byte || !value || value->pk != PropKind::Str) {
+                stop(op, "Pepper Grinder found could not resolve the cooked argument type");
+                return;
+            }
+            const auto& arguments = *reinterpret_cast<const ScriptArray*>(op->props + args->offset);
+            const auto* arg = static_cast<const uint8_t*>(arguments.data);
+            constexpr uint8_t kActionScriptString = 3;
+            if (!arg || arguments.num != 1 || arg[type->offset] != kActionScriptString) {
+                stop(op, "Pepper Grinder found requires one ActionScript string");
+                return;
+            }
+            const auto weapon = str_get(*reinterpret_cast<const ScriptArray*>(arg + value->offset));
+            invocation += "(\"" + weapon + "\")";
+            modal_.listen_at = world_.time() + 0.5;
+        }
+        trace("f" + std::to_string(frame_) + " GFx invoke " + invocation +
+              " on " + modal_.movie->path());
+    } else if (cls == "AliceGame.SeqAct_AliceAbilityControl") {
+        // The native captures the locally possessed Alice before recording the
+        // acquisition. The graph's Out does not imply a permission was written.
+        kset_bool(op, KbAutoActivateOutputLinks, false);
         auto* player = world_.local_player();
         Object* controller = player ? player->controller() : nullptr;
         if (controller && controller->is_a(lk_.find_class("AliceGame.AlicePlayerController"))) {
             Object* pawn = world_.get_object(controller, "MyAlicePawn");
+            const bool add = input_impulse(0);
+            const uint8_t ability = world_.get_byte(op, "AbilityToControl");
             world_.set_object(op, "APC", controller);
             world_.set_object(op, "Alice", pawn);
-            // The profile records the acquired ability separately. Remove
-            // clears the live permit, not the already-acquired history.
             if (!world_.event_parms(controller, "SetAbility", [&](Function* fn, uint8_t* parms) {
                     if (auto* index = fn->find_prop(names().make("Index")))
                         parms[index->offset] = ability;
-                }))
+                })) {
                 stop(op, "AlicePlayerController.SetAbility failed");
-            if (pawn) world_.set_bool(pawn, permits[ability - 4], add);
-        }
-        trace("f" + std::to_string(frame_) + " ability " + (add ? "Add " : "Remove ") +
-              std::to_string(ability));
-        kset_bool(op, KbAutoActivateOutputLinks, false);
-        fire_output(op, 0);
-    } else if (op->package && op->package->name() == "Chapter1_W1_VoT_05_S" &&
-               cls == "AliceGame.SeqAct_AliceAbilityControl") {
-        kset_bool(op, KbAutoActivateOutputLinks, false);
-        auto* player = world_.local_player();
-        Object* controller = player ? player->controller() : nullptr;
-        Object* pawn = world_.get_object(controller, "Pawn");
-        const auto linked = target_objs();
-        if (!pawn || (std::find(linked.begin(), linked.end(), pawn) == linked.end() &&
-                      std::find(linked.begin(), linked.end(), controller) == linked.end())) {
-            stop(op, "AliceAbilityControl did not resolve the local Alice target");
-            return;
-        }
-        const bool add = input_impulse(0);
-        const uint8_t ability = world_.get_byte(op, "AbilityToControl");
-        if (!add || (ability != 0 && ability != 11 && ability != 14)) {
-            stop(op, "AliceAbilityControl has an unsupported input or ability");
-            return;
-        }
-        world_.set_object(op, "APC", controller);
-        world_.set_object(op, "Alice", pawn);
-        if (!world_.event_parms(controller, "SetAbility", [&](Function* fn, uint8_t* parms) {
-                if (auto* index = fn->find_prop(names().make("Index")))
-                    parms[index->offset] = ability;
-            })) {
-            stop(op, "AlicePlayerController.SetAbility failed");
-            return;
-        }
-        switch (ability) {
-        case 0: world_.set_bool(pawn, "bCanCombat", true); break;
-        case 11: world_.set_bool(pawn, "bCanLockon", true); break;
-        case 14: {
-            if (!world_.event(op, "AddVorpalBlade")) {
-                stop(op, "SeqAct_AliceAbilityControl.AddVorpalBlade failed");
                 return;
             }
-            auto* inventory = world_.get_object(pawn, "InvManager");
-            Class* blade_class = lk_.find_class("AliceGame.VorpalBlade");
-            Object* blade = world_.get_object(inventory, "InventoryChain");
-            while (blade && !blade->is_a(blade_class))
-                blade = world_.get_object(blade, "Inventory");
-            if (!blade) {
-                stop(op, "AddVorpalBlade returned without a VorpalBlade inventory object");
-                return;
+
+            static constexpr const char* permissions[] = {
+                "bCanCombat", "bCanDoubleJump", "bCanFloat", "bCanShrink", "bCanClockBomb",
+                "bCanHysteria", "bCanBlock", "bCanDeflect", "bCanDodge", "bCanEnableSonar",
+                "bCanAiming", "bCanLockon", "bCanShowCat", "bCanShowPath",
+            };
+            static constexpr const char* weapon_events[][2] = {
+                {"RemoveVorpalBlade", "AddVorpalBlade"},
+                {"RemovePiperGrinder", "AddPiperGrinder"},
+                {"RemoveHobbyHorse", "AddHobbyHorse"},
+                {"RemoveTeapotCannon", "AddTeapotCannon"},
+            };
+            if (ability < std::size(permissions)) {
+                if (pawn) world_.set_bool(pawn, permissions[ability], add);
+            } else if (const unsigned weapon = ability - std::size(permissions);
+                       weapon < std::size(weapon_events) && pawn) {
+                const char* action = weapon_events[weapon][add];
+                if (!world_.event(op, action)) {
+                    stop(op, std::string("SeqAct_AliceAbilityControl.") + action + " failed");
+                    return;
+                }
             }
-            trace("f" + std::to_string(frame_) + " inventory added " + blade->path());
-            break;
+            trace("f" + std::to_string(frame_) + " ability " + (add ? "Add " : "Remove ") +
+                  std::to_string(ability));
         }
-        }
-        trace("f" + std::to_string(frame_) + " ability Add " + std::to_string(ability));
         fire_output(op, 0);
     } else if (cls == "AliceGame.SeqAct_ToggleSpawnXPAndHP") {
-        for (Object* target : target_objs()) {
+        for (Object* target : target_objs(op)) {
             if (!world_.event_parms(target, "OnToggleSpawnXPAndHP", [&](Function* fn, uint8_t* parms) {
                     if (Property* action = fn->find_prop(names().make("Action")))
                         std::memcpy(parms + action->offset, &op, sizeof op);
@@ -2058,56 +2282,51 @@ void Kismet::run_native_update(Object* op, int input, float dt, bool* finished, 
         }
         break;
     }
-    case KindMultiLevelStreaming: {
+    case KindMultiLevelStreaming:
+    case KindLevelStreaming: {
         Streaming* streaming = streaming_instance();
+        const auto kind = kismet_class(op->cls).update_kind;
         if (!streaming) {
-            stop(op, "level streaming is not simulated; levels count visible, Finished fires");
-            log_once("Engine.SeqAct_MultiLevelStreaming",
-                     "Kismet level streaming: the level packages are loaded whole, so the streamed "
-                     "levels count as visible and Finished fires");
-            fire_output(op, 0);
-            *produced_output = true;
+            if (kind == KindMultiLevelStreaming) {
+                stop(op, "level streaming is not simulated; levels count visible, Finished fires");
+                log_once("Engine.SeqAct_MultiLevelStreaming",
+                         "Kismet level streaming: the level packages are loaded whole, so the streamed "
+                         "levels count as visible and Finished fires");
+                fire_output(op, 0);
+                *produced_output = true;
+            }
             *finished = true;
+            break;
+        }
+        const bool multiple = kind == KindMultiLevelStreaming;
+        const auto levels = multiple ? combo_level_names(op, KLevels)
+                                     : std::vector<std::string>{single_level_name(op)};
+        const bool visible = kbool(op, KbMakeVisibleAfterLoad);
+        bool ready = true;
+        if (streaming->stock_kismet_actions()) {
+            for (const std::string& name : levels) {
+                if (!streaming->has_level(name) || streaming->any_failed({name})) continue;
+                const bool loaded = streaming->level_loaded(name);
+                ready = streaming->state().wants_loaded(name)
+                    ? loaded && (!visible || streaming->level_visible(name)) : !loaded;
+                if (!ready) break;
+            }
         } else {
-            const std::vector<std::string> levels = combo_level_names(op, KLevels);
-            const bool visible = kbool(op, KbMakeVisibleAfterLoad);
-            bool ready = w2_multilevel_unload(op, input)
+            ready = multiple && w2_multilevel_unload(op, input)
                 ? std::none_of(levels.begin(), levels.end(), [&](const std::string& name) {
                     return streaming->level_loaded(name);
                 })
                 : streaming->all_loaded(levels) && (!visible || streaming->all_visible(levels));
             if (!ready && streaming->any_failed(levels)) {
-                stop(op, "a streamed level failed to load; Finished fires to release the sequence");
-                log_once("stream:" + op->path(),
-                         "Kismet level streaming: a requested level failed to load; the action "
-                         "completes so the sequence does not hang");
+                if (multiple) stop(op, "a streamed level failed to load; Finished fires to release the sequence");
                 ready = true;
             }
-            if (ready) {
-                kset_bool(op, KbStatusIsOk, true);
-                fire_output(op, 0);
-                *produced_output = true;
-                *finished = true;
-            }
         }
-        break;
-    }
-    case KindLevelStreaming: {
-        Streaming* streaming = streaming_instance();
-        if (!streaming) {
+        if (ready) {
+            kset_bool(op, KbStatusIsOk, true);
+            fire_output(op, 0);
+            *produced_output = true;
             *finished = true;
-        } else {
-            const std::string name = single_level_name(op);
-            const bool visible = kbool(op, KbMakeVisibleAfterLoad);
-            bool ready = !name.empty() && streaming->level_loaded(name) &&
-                         (!visible || streaming->level_visible(name));
-            if (!ready && streaming->any_failed({name})) ready = true;
-            if (ready) {
-                kset_bool(op, KbStatusIsOk, true);
-                fire_output(op, 0);
-                *produced_output = true;
-                *finished = true;
-            }
         }
         break;
     }
@@ -2165,9 +2384,22 @@ void Kismet::run_native_update(Object* op, int input, float dt, bool* finished, 
         *finished = done;
         break;
     }
-    case KindCameraFade:
+    case KindCameraFade: {
+        const float remaining = kfloat(op, KFadeTimeRemaining) - dt;
+        float_put(kprop(op, KFadeTimeRemaining), op->props, remaining);
+        if (remaining > 0.f) break;
+        if (auto* cached = reinterpret_cast<ScriptArray*>(kaddr(op, KCachedPCs))) {
+            if (!kbool(op, KbPersistFade) || kfloat(op, KFadeOpacity) == 0.f)
+                for (int i = 0; i < cached->num; ++i) {
+                    Object* pc = static_cast<Object**>(cached->data)[i];
+                    if (world_.is_live(pc)) set_client_camera_fade(pc, op, false);
+                }
+            array_resize(*cached, 0, sizeof(Object*));
+        }
+        *produced_output = fire_output(op, 1);
         *finished = true;
         break;
+    }
     case KindPlayBink:
         update_bink(op, finished);
         break;
@@ -2236,6 +2468,7 @@ bool Kismet::call_update(Object* op, float dt, bool* returned_true) {
 // Per-tick update
 // ---------------------------------------------------------------------------
 void Kismet::tick(float dt) {
+    if (tutorial_standin_) tick_gfx();
     if (!initialized_) return;
     const uint64_t find0 = perf::rows[perf::kFindProp].calls;
     const uint64_t name0 = perf::rows[perf::kNameMake].calls;
@@ -3240,9 +3473,26 @@ void Kismet::populate_variables(Object* op) {
         std::vector<int> ints;
         std::vector<float> floats;
         std::vector<std::string> strings;
+        const bool handler_targets =
+            pn == names().make("Targets") && uses_stock_action_handler(op);
+        Class* player_variable = handler_targets ? lk_.find_class("Engine.SeqVar_Player") : nullptr;
         for (Object* v : link_objects(op, i)) {
             if (dst->pk == PropKind::Array) {
-                if (Object* o = var_object(v)) objs.push_back(o);
+                if (v && v->is_a(player_variable)) {
+                    // The native variable link enumerates controllers, unlike
+                    // the cooked GetObjectValue's single pawn-facing value.
+                    update_players_list(v);
+                    Property* players = kprop(v, KPlayers);
+                    if (!players || stride_of(players) != sizeof(Object*)) continue;
+                    const auto& list = *reinterpret_cast<const ScriptArray*>(v->props + players->offset);
+                    if (!list.data || list.num <= 0) continue;
+                    auto** first = static_cast<Object**>(list.data);
+                    if (world_.get_bool(v, "bAllPlayers")) objs.insert(objs.end(), first, first + list.num);
+                    else {
+                        const int index = int_at(world_.prop_of(v, "PlayerIdx"), v->props);
+                        if (index >= 0 && index < list.num) objs.push_back(first[index]);
+                    }
+                } else if (Object* o = var_object(v)) objs.push_back(o);
             } else if (dst->pk == PropKind::Object || dst->pk == PropKind::Class ||
                        dst->pk == PropKind::Component) {
                 if (Object* o = var_object(v)) objs.push_back(o);
@@ -3275,6 +3525,8 @@ void Kismet::populate_variables(Object* op) {
                     strings.push_back(str_get(*reinterpret_cast<ScriptArray*>(v->props + sv->offset)));
             }
         }
+        if (handler_targets && objs.empty() && dst->pk == PropKind::Array)
+            array_resize(*reinterpret_cast<ScriptArray*>(op->props + dst->offset), 0, stride_of(dst));
         write_link_property(op, dst, objs, ints, floats, strings);
     }
 }
@@ -3374,6 +3626,26 @@ std::vector<Object*> Kismet::variables_matching(Object* op, Class* want, const s
         }
     }
     return out;
+}
+
+std::vector<Object*> Kismet::linked_object_values(Object* op, const std::string& desc) {
+    std::vector<Object*> values;
+    const Class* list_class = lk_.find_class("Engine.SeqVar_ObjectList");
+    for (Object* var : variables_matching(op, seq_var_object_class_, desc)) {
+        if (var->is_a(list_class)) {
+            if (Property* p = world_.prop_of(var, "ObjList");
+                p && p->pk == PropKind::Array && stride_of(p) == sizeof(Object*)) {
+                const auto& list = *reinterpret_cast<const ScriptArray*>(var->props + p->offset);
+                if (list.data && list.num > 0) {
+                    auto** first = static_cast<Object**>(list.data);
+                    values.insert(values.end(), first, first + list.num);
+                }
+            }
+        } else {
+            values.push_back(var_object(var));
+        }
+    }
+    return values;
 }
 
 std::vector<Object*> Kismet::linked_ops(Object* op, Class* want, bool recurse) {
@@ -3546,7 +3818,16 @@ void var_list_native(Vm& vm, Frame& f, Object* self, const char* want_path) {
     fill_object_array(arr, op, k.variables_matching(self, want, desc));
 }
 
-void n_GetObjectVars(Vm& vm, Frame& f, Object* self, uint8_t*) { var_list_native(vm, f, self, "Engine.SeqVar_Object"); }
+void n_GetObjectVars(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    uint8_t temp[sizeof(ScriptArray)] = {0};
+    Property* prop = nullptr;
+    ScriptArray* arr = nullptr;
+    const bool have = out_array(vm, f, temp, &prop, &arr);
+    const std::string desc = vm.get_str(f);
+    vm.finish(f);
+    // Stock script callers receive the linked values, not the SeqVar objects.
+    if (have) fill_object_array(arr, prop, K(vm, f).linked_object_values(self, desc), true);
+}
 void n_GetBoolVars(Vm& vm, Frame& f, Object* self, uint8_t*) { var_list_native(vm, f, self, "Engine.SeqVar_Bool"); }
 void n_GetInterpDataVars(Vm& vm, Frame& f, Object* self, uint8_t*) { var_list_native(vm, f, self, "Engine.SeqVar_InterpData"); }
 
@@ -4153,10 +4434,17 @@ void Kismet::remove_level(const std::unordered_set<Object*>& removed) {
         for (auto* o : removed)
             if (o && o->kind == ObjKind::Class)
                 checkpoint_descriptors_.erase(static_cast<Class*>(o));
+    if (removed.count(modal_.movie) || removed.count(modal_.action)) modal_ = {};
+    gfx_closing_.erase(std::remove_if(gfx_closing_.begin(), gfx_closing_.end(),
+        [&](const auto& entry) { return removed.count(entry.first); }), gfx_closing_.end());
     auto prune = [&](auto& list) {
         list.erase(std::remove_if(list.begin(), list.end(),
             [&](Object* o) { return removed.count(o); }), list.end());
     };
+    spawned_.erase(std::remove_if(spawned_.begin(), spawned_.end(),
+        [&](const Spawned& entry) { return removed.count(entry.pawn); }), spawned_.end());
+    for (Spawned& entry : spawned_)
+        if (removed.count(entry.controller)) entry.controller = nullptr;
     matinee_->remove_level(removed);
     for (auto* op : removed) {
         if (bink_owner_ && op == bink_owner_) release_bink(op);

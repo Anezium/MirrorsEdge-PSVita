@@ -5,7 +5,7 @@
 // runs.
 //
 //   amr_world <dir> [--ticks N] [--dt S] [--level Pkg]... [--errors N]
-//             [--input "axis:first-last[:value],..."] [--every N]
+//             [--input "axis:first-last[:value],..." | --input-file FILE] [--every N]
 //             [--route NAME] [--start checkpoint|playerstart|w1_combat_checkpoint|w1_blade_approach] [--coalesced FILE]
 //             [--kismet-trace] [--release-packages] [--native-retention FILE] [--particle-cook DIR] [--particle-life 0|1]
 //             [--particle-trace FILE] [--memory] [--profile]
@@ -14,7 +14,7 @@
 //             [--anim-trace DIR] [--anim-every N] [--anim-poses F,F,...]
 //             [--anim-slide FILE] [--anim-inplace] [--anim-legacy-rate]
 //             [--level-collision [0|1|2]] [--vm-fastpath 0|1|check] [--touch-broadphase 0|1|check] [--exclusive-profile] [--script-profile FILE] [--tick-csv FILE] [--state-hash FILE] [--async-load|--async-load2] [--begin-route original|legacy]
-//             [--vm-log-lines N] [--natives-csv FILE]
+//             [--vm-log-lines N] [--kismet-trace-from N] [--natives-csv FILE]
 //
 // The local player is created between Login and PostLogin (player.h); every
 // frame the raw input axes are written on its PlayerInput, the world's actor
@@ -202,14 +202,14 @@ int main(int argc, char** argv) {
     if (argc < 2) {
         std::fprintf(stderr,
                      "usage: %s <dir> [--ticks N] [--dt S] [--level Pkg]... [--errors N] "
-                     "[--input A:F-L[:V],...] [--pad-script FILE] [--pad-trace] [--every N] [--coalesced FILE] "
+                     "[--input A:F-L[:V],... | --input-file FILE] [--pad-script FILE] [--pad-trace] [--every N] [--coalesced FILE] "
                      "[--save-dir DIR] [--load-checkpoint|--resume-checkpoint-tape] "
-                     "[--start checkpoint|playerstart|w1_combat_checkpoint|w1_blade_approach] "
+                     "[--start checkpoint|playerstart|w1_combat_checkpoint|w1_blade_approach] [--retail-extent] "
                      "[--stream-view X,Y,Z] [--audio-thread 0|1] [--audio-activation-audit FILE] "
                      "[--anim-trace DIR] [--anim-every N] [--anim-poses F,F,...] "
                      "[--anim-slide FILE] [--anim-inplace] [--anim-legacy-rate] "
                      "[--vm-fastpath 0|1|check] [--touch-broadphase 0|1|check] [--exclusive-profile] [--script-profile FILE] [--tick-csv FILE] [--state-hash FILE] [--async-load|--async-load2] [--begin-route original|legacy] "
-                     "[--vm-log-lines N] [--natives-csv FILE]\n",
+                     "[--vm-log-lines N] [--kismet-trace-from N] [--natives-csv FILE]\n",
                      argv[0]);
         return 2;
     }
@@ -227,7 +227,8 @@ int main(int argc, char** argv) {
     bool profile = false;
     unsigned particle_workers = 1;
     std::string state_hash_file, tick_csv_file, script_profile_file, natives_csv_file;
-    std::string input_text;
+    std::string input_text, input_file;
+    bool inline_input = false;
     std::string pad_script;
     std::string audio_activation_audit;
     std::vector<std::string> actor_paths;
@@ -286,7 +287,17 @@ int main(int argc, char** argv) {
         }
         else if (!std::strcmp(argv[i], "--pad-script") && i + 1 < argc) pad_script = argv[++i];
         else if (!std::strcmp(argv[i], "--pad-trace")) pad_trace = true;
-        else if (!std::strcmp(argv[i], "--input") && i + 1 < argc) input_text = argv[++i];
+        else if (!std::strcmp(argv[i], "--input") && i + 1 < argc) {
+            input_text = argv[++i];
+            inline_input = true;
+        }
+        else if (!std::strcmp(argv[i], "--input-file")) {
+            if (i + 1 == argc || !argv[i + 1][0]) {
+                std::fprintf(stderr, "--input-file requires a path\n");
+                return 2;
+            }
+            input_file = argv[++i];
+        }
         else if (!std::strcmp(argv[i], "--route") && i + 1 < argc) opt.route = argv[++i];
         else if (!std::strcmp(argv[i], "--save-dir") && i + 1 < argc) opt.save_dir = argv[++i];
         else if (!std::strcmp(argv[i], "--load-checkpoint")) opt.load_checkpoint = true;
@@ -296,8 +307,13 @@ int main(int argc, char** argv) {
         }
         else if (!std::strcmp(argv[i], "--start") && i + 1 < argc) opt.start = argv[++i];
         else if (!std::strcmp(argv[i], "--coalesced") && i + 1 < argc) opt.coalesced = argv[++i];
+        else if (!std::strcmp(argv[i], "--tutorial-standin")) opt.tutorial_standin = true;
         else if (!std::strcmp(argv[i], "--kismet-trace")) kismet_trace = true;
         else if (!std::strcmp(argv[i], "--native-retention") && i + 1 < argc) opt.native_retention_file = argv[++i];
+        else if (!std::strcmp(argv[i], "--kismet-trace-from") && i + 1 < argc) {
+            kismet_trace = true;
+            opt.kismet_trace_from = std::max(0, std::atoi(argv[++i]));
+        }
         else if (!std::strcmp(argv[i], "--release-packages")) opt.release_packages = true;
         else if (!std::strcmp(argv[i], "--particle-life") && i + 1 < argc) {
             const std::string v = argv[++i];
@@ -332,6 +348,8 @@ int main(int argc, char** argv) {
             }
         }
         else if (!std::strcmp(argv[i], "--load-bundle")) opt.load_bundle=true;
+        else if (!std::strcmp(argv[i], "--retail-extent")) opt.retail_extent = true;
+        else if (!std::strcmp(argv[i], "--stock-streaming-kismet")) opt.stock_streaming_kismet = true;
         else if (!std::strcmp(argv[i], "--async-load")) opt.async_load=1;
         else if (!std::strcmp(argv[i], "--async-load2")) opt.async_load=2;
         else if (!std::strcmp(argv[i], "--collision-source") && i+1<argc) {
@@ -431,6 +449,29 @@ int main(int argc, char** argv) {
     opt.vm_log_distinct = vm_log_distinct;
     opt.kismet_trace = kismet_trace;
     opt.memory_report = memory;
+    if (!input_file.empty()) {
+        if (inline_input) {
+            std::fprintf(stderr, "--input-file cannot be combined with --input\n");
+            return 2;
+        }
+        // A tape has the same comma-separated grammar as --input. Read it
+        // from disk so long replays are not limited by the argv size.
+        std::ifstream file(input_file, std::ios::binary);
+        std::ostringstream text;
+        text << file.rdbuf();
+        if (!file || !text) {
+            std::fprintf(stderr, "--input-file %s: cannot read a tape\n", input_file.c_str());
+            return 2;
+        }
+        input_text = text.str();
+        const auto first = input_text.find_first_not_of(" \t\r\n");
+        const auto last = input_text.find_last_not_of(" \t\r\n");
+        if (first == std::string::npos) {
+            std::fprintf(stderr, "--input-file %s: empty tape\n", input_file.c_str());
+            return 2;
+        }
+        input_text = input_text.substr(first, last - first + 1);
+    }
     if (!input_text.empty()) {
         std::string why;
         bool ok = false;
@@ -440,7 +481,7 @@ int main(int argc, char** argv) {
             why = e.what();
         }
         if (!ok) {
-            std::fprintf(stderr, "--input: %s\n", why.c_str());
+            std::fprintf(stderr, "%s: %s\n", input_file.empty() ? "--input" : "--input-file", why.c_str());
             return 2;
         }
     }
@@ -448,7 +489,7 @@ int main(int argc, char** argv) {
     std::vector<PadSample> pads;
     if (!pad_script.empty()) {
         if (!input_text.empty() || !opt.route.empty()) {
-            std::fprintf(stderr, "--pad-script cannot be combined with --input or --route\n");
+            std::fprintf(stderr, "--pad-script cannot be combined with --input, --input-file, or --route\n");
             return 2;
         }
         std::ifstream file(pad_script);
@@ -727,16 +768,6 @@ int main(int argc, char** argv) {
     audio_options.test_request = audio_request;
     audio_options.capture = !audio_wav.empty();
     audio_set_options(audio_options);
-    std::unique_ptr<std::FILE, decltype(&std::fclose)> script_file(nullptr, &std::fclose);
-    if (!script_profile_file.empty()) {
-        script_file.reset(std::fopen(script_profile_file.c_str(), "w"));
-        if (!script_file) {
-            std::perror(script_profile_file.c_str());
-            return 2;
-        }
-        perf::exclusive_on = true;
-    }
-    script_profile::Session script_session(script_file.get());
     particles::VisualSimulator particle_sim;
     std::unique_ptr<amr::vita::SkinWorkers> particle_lanes;
     particles::VisualSimulator::Dispatch dispatch;
@@ -771,7 +802,7 @@ int main(int argc, char** argv) {
         };
     }
     bool wav_written = false;
-    if (audio_trace || !audio_wav.empty()) opt.audio_finished = [&](const AudioRuntime& audio) {
+    if (audio_trace || !audio_wav.empty()) opt.audio_finished = [&](AudioRuntime& audio) {
         if (audio_trace) {
             for (const std::string& line : audio.trace_lines()) std::printf("%s\n", line.c_str());
             const AudioRuntimeStats& s = audio.stats();
@@ -809,6 +840,16 @@ int main(int argc, char** argv) {
             wav_written = const_cast<AudioRuntime&>(audio).write_wav(audio_wav);
         }
     };
+    std::unique_ptr<std::FILE, decltype(&std::fclose)> script_file(nullptr, &std::fclose);
+    if (!script_profile_file.empty()) {
+        script_file.reset(std::fopen(script_profile_file.c_str(), "w"));
+        if (!script_file) {
+            std::perror(script_profile_file.c_str());
+            return 2;
+        }
+        perf::exclusive_on = true;
+    }
+    script_profile::Session script_session(script_file.get());
     ScenarioStats stats;
     int rc = run_scenario(platform, opt, &stats);
     if (opt.particle_vis) std::printf("particle visual: workers %u commands %llu peak_live %u quads %llu\n",

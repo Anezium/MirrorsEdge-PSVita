@@ -11,6 +11,7 @@
 // physics simulation, render/attached components, level streaming, local
 // players) would have done more. Nothing is silently stubbed.
 #include "natives_engine.h"
+#include "projectile.h"
 #include "particle_life.h"
 
 #include "perf.h"
@@ -29,7 +30,6 @@
 #include "props.h"
 #include "actor_collision.h"
 #include "animtree.h"
-#include "package.h"
 #include "streaming.h"
 #include "weapon_contact.h"
 #include "npc_projectile.h"
@@ -40,7 +40,10 @@
 #include "collision_instanced.h"
 #include "detmath.h"
 #include "kismet.h"
+#include "mesh.h"
 #include "movement.h"
+#include "npc_notifies.h"
+#include "package.h"
 #include "player.h"
 #include "ue_math.h"
 #include "vm.h"
@@ -64,14 +67,9 @@ World& W(Vm& vm, Frame& f) {
 
 // One log line per native for the part that the runtime cannot simulate.
 void log_once(Vm& vm, const char* native, const char* what) {
-    // Once per Vm: each Vm's log reports what it skipped, whatever an earlier
-    // Vm in the same process already logged. A fresh log (a new Vm, possibly
-    // at a reused address) starts a fresh set.
-    static std::map<const Vm*, std::set<std::string>> seen_by_vm;
-    auto& seen = seen_by_vm[&vm];
-    if (vm.log().empty()) seen.clear();
-    if (!seen.insert(native).second) return;
-    vm.log().push_back(std::string(native) + ": " + what);
+    const std::string text = std::string(native) + ": " + what;
+    if (vm.world) vm.world->note_once(text);
+    else vm.log().push_back(text);
 }
 
 // Newly reached when a live RouteBeginPlay visits WorldInfo's spawned manager.
@@ -222,15 +220,20 @@ bool same_rot(const Rot3& a, const Rot3& b) {
 }
 
 // --- transforms ------------------------------------------------------------
-// AActor::SetLocation / SetLocationNoCheck (SUB_82588838 / SUB_825888D0): read
-// the vector, then call the C++ mover, which returns false for a dead actor
-// and true when the location is unchanged. There is no collision to block the
-// move here, so a live actor always ends up at NewLocation.
-void set_location(Vm& vm, Frame& f, Object* self, uint8_t* r, const char* native) {
+bool far_move_actor(World& world, Object* actor, Vec3 destination, bool no_check, bool attached_move);
+
+// The retail execs 0x82588838 / 0x825888D0 share FarMoveActor with the
+// Alice pawn wrapper. Keep the old direct write for legacy replay tapes.
+void set_location(Vm& vm, Frame& f, Object* self, uint8_t* r, const char* native, bool no_check) {
     Vec3 loc{};
     vm.get_struct(f, &loc, sizeof loc);
     vm.finish(f);
     World& w = W(vm, f);
+    if (retail_extent_enabled()) {
+        const bool moved = far_move_actor(w, self, loc, no_check, false);
+        if (r) put_bool(r, moved);
+        return;
+    }
     if (!self || !w.is_live(self)) {
         if (r) put_bool(r, false);
         return;
@@ -245,6 +248,79 @@ void set_location(Vm& vm, Frame& f, Object* self, uint8_t* r, const char* native
              "not swept and moves no based actors or component transforms; Location is written "
              "directly");
     if (r) put_bool(r, true);
+}
+
+struct RotationAxes {
+    float x[3], y[3], z[3];
+
+    explicit RotationAxes(Rot3 rotation) {
+        rot_axes(rotation.pitch, rotation.yaw, rotation.roll, x, y, z);
+    }
+
+    Vec3 project(Vec3 direction) const {
+        return {direction.x * x[0] + direction.y * x[1] + direction.z * x[2],
+                direction.x * y[0] + direction.y * y[1] + direction.z * y[2],
+                direction.x * z[0] + direction.y * z[1] + direction.z * z[2]};
+    }
+
+    Vec3 expand(Vec3 local) const {
+        return {local.x * x[0] + local.y * y[0] + local.z * z[0],
+                local.x * x[1] + local.y * y[1] + local.z * z[1],
+                local.x * x[2] + local.y * y[2] + local.z * z[2]};
+    }
+};
+
+Vec3 actor_draw_scale(World& world, Object* actor) {
+    const float scalar = world.get_float(actor, "DrawScale");
+    const auto axes = world.get_vec(actor, "DrawScale3D");
+    return {axes.x * scalar, axes.y * scalar, axes.z * scalar};
+}
+
+Object* sister_portal(World& world, Object* portal) {
+    auto* capture = obj_ref(world, portal, "SceneCapture");
+    auto* capture_class = world.linker().find_class("Engine.SceneCapturePortalComponent");
+    if (!capture || !capture->is_a(capture_class)) return nullptr;
+    return world.get_object(portal, "SisterPortal");
+}
+
+// The direction path uses orientation only. A hit point goes through the
+// actor transforms, including PrePivot, and reflects across the portal plane.
+void n_TransformPortalDirection(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    Vec3 value{};
+    vm.get_struct(f, &value, sizeof value);
+    vm.finish(f);
+    World& world = W(vm, f);
+    if (auto* sister = sister_portal(world, self)) {
+        const RotationAxes source(world.get_rot(self, "Rotation"));
+        const RotationAxes destination(world.get_rot(sister, "Rotation"));
+        value = destination.expand(source.project(value));
+    }
+    if (result) put_vec(result, value);
+}
+
+void n_TransformPortalHit(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    Vec3 value{};
+    vm.get_struct(f, &value, sizeof value);
+    vm.finish(f);
+    World& world = W(vm, f);
+    if (auto* sister = sister_portal(world, self)) {
+        const RotationAxes source(world.get_rot(self, "Rotation"));
+        const auto origin = world.get_vec(self, "Location");
+        const auto pivot = world.get_vec(self, "PrePivot");
+        const auto scale = actor_draw_scale(world, self);
+        const auto relative = source.project({value.x - origin.x, value.y - origin.y, value.z - origin.z});
+        Vec3 local{-(relative.x / scale.x + pivot.x),
+                   relative.y / scale.y + pivot.y, relative.z / scale.z + pivot.z};
+        const RotationAxes destination(world.get_rot(sister, "Rotation"));
+        const auto destination_origin = world.get_vec(sister, "Location");
+        const auto destination_pivot = world.get_vec(sister, "PrePivot");
+        const auto destination_scale = actor_draw_scale(world, sister);
+        const auto offset = destination.expand({(local.x - destination_pivot.x) * destination_scale.x,
+                                                (local.y - destination_pivot.y) * destination_scale.y,
+                                                (local.z - destination_pivot.z) * destination_scale.z});
+        value = {destination_origin.x + offset.x, destination_origin.y + offset.y, destination_origin.z + offset.z};
+    }
+    if (result) put_vec(result, value);
 }
 
 // AActor Move (native 266, retail 0x82588738): GWorld->MoveActor(this, Delta,
@@ -271,10 +347,10 @@ void n_Move(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 }
 
 void n_SetLocation(Vm& vm, Frame& f, Object* self, uint8_t* r) {
-    set_location(vm, f, self, r, "Engine.Actor.SetLocation");
+    set_location(vm, f, self, r, "Engine.Actor.SetLocation", false);
 }
 void n_SetLocationNoCheck(Vm& vm, Frame& f, Object* self, uint8_t* r) {
-    set_location(vm, f, self, r, "Engine.Actor.SetLocationNoCheck");
+    set_location(vm, f, self, r, "Engine.Actor.SetLocationNoCheck", true);
 }
 
 // AActor::SetRotation (SUB_82588968 -> SUB_826A6A38): forwards to the C++
@@ -351,20 +427,43 @@ void n_SetDrawScale3D(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 }
 
 // --- collision -------------------------------------------------------------
-// AActor::SetCollision (SUB_826A6398 -> SUB_8245F188): three independent
-// flags, each defaulting to false. The engine then updates the collision hash
-// and notifies touching actors.
-void n_SetCollision(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+// AActor::SetCollision (SUB_826A6398 -> SUB_8245F188). The retail
+// profile uses the current actor flags for omitted arguments and ends
+// existing touches on disable. Neither lane rewrites CollisionType.
+void n_SetCollision(Vm& vm, Frame& f, Object* self, uint8_t*) {
     bool col = vm.get_bool(f);
+    const bool col_given = f.parm_buffer || vm.last_parm_given();
     bool block = vm.get_bool(f);
+    const bool block_given = f.parm_buffer || vm.last_parm_given();
     bool ignore = vm.get_bool(f);
+    const bool ignore_given = f.parm_buffer || vm.last_parm_given();
     vm.finish(f);
-    (void)r;
     World& w = W(vm, f);
     if (!self || !w.is_live(self)) return;
+    const bool retail = retail_extent_enabled();
+    if (retail) {
+        const bool old_col = w.get_bool(self, "bCollideActors");
+        const bool old_block = w.get_bool(self, "bBlockActors");
+        const bool old_ignore = w.get_bool(self, "bIgnoreEncroachers");
+        if (!col_given) col = old_col;
+        if (!block_given) block = old_block;
+        if (!ignore_given) ignore = old_ignore;
+        if (col == old_col && block == old_block && ignore == old_ignore) return;
+        if (old_col && !col) actor_clear_collision_touches(w, self);
+        if (!w.is_live(self)) return;
+    }
     w.set_bool(self, "bCollideActors", col);
     w.set_bool(self, "bBlockActors", block);
     w.set_bool(self, "bIgnoreEncroachers", ignore);
+    if (retail) {
+        actor_refresh_collision_components(self);
+        if (std::getenv("AMR_MOVE_TRACE")) {
+            std::printf("move tick %d SetCollision %s collide=%d block=%d ignore=%d world=%d type=%u\n",
+                        w.frame(), self->path().c_str(), col, block, ignore,
+                        w.get_bool(self, "bCollideWorld"), unsigned(w.get_byte(self, "CollisionType")));
+        }
+        w.event(self, "CollisionChanged");
+    }
     log_once(vm, "Engine.Actor.SetCollision",
              "the flags are written and the touch pass reads them; encroachment checks are not "
              "simulated");
@@ -389,18 +488,82 @@ void n_SetCollisionSize(Vm& vm, Frame& f, Object* self, uint8_t* r) {
              "CollisionComponent when it exists");
 }
 
-// AActor::SetCollisionType (SUB_82588570 -> SUB_8245EA58): CollisionType and
-// the display copy, then the collision update.
+// AActor::SetCollisionType (SUB_82588570 -> SUB_8245EA58). The current
+// CollisionComponent, not just brush actors, supplies the trace channels.
 void n_SetCollisionType(Vm& vm, Frame& f, Object* self, uint8_t* r) {
-    uint8_t type = vm.get_byte(f);
+    const uint8_t type = vm.get_byte(f);
     vm.finish(f);
     (void)r;
     World& w = W(vm, f);
-    if (!self || !w.is_live(self)) return;
-    set_byte(w, self, "CollisionType", type);
+    if (!w.is_live(self)) return;
+    enum : uint8_t {
+        CustomDefault, NoCollision, BlockAll, BlockWeapons, TouchAll, TouchWeapons,
+        BlockAllButWeapons, TouchAllButWeapons, BlockWeaponsKickable
+    };
+    w.set_byte(self, "CollisionType", type);
+    w.set_byte(self, "ReplicatedCollisionType", type);
+    w.set_bool(self, "bNetDirty", true);
+    auto* component = get_obj_ref(w, self, "CollisionComponent");
+    if (!component) return;
+
+    if (type == CustomDefault) {
+        auto* defaults = self->cls->cdo;
+        for (const char* flag : {"bCollideActors", "bBlockActors"})
+            w.set_bool(self, flag, w.get_bool(defaults, flag));
+        if (auto* default_component = get_obj_ref(w, defaults, "CollisionComponent"))
+            for (const char* flag : {"CollideActors", "BlockActors", "BlockZeroExtent",
+                                     "BlockNonZeroExtent", "BlockRigidBody"})
+                w.set_bool(component, flag, w.get_bool(default_component, flag));
+    } else if (type == NoCollision) {
+        w.set_bool(self, "bCollideActors", false);
+        w.set_bool(self, "bBlockActors", false);
+        w.set_bool(component, "CollideActors", false);
+        w.set_bool(component, "BlockRigidBody", false);
+    } else if (type <= BlockWeaponsKickable) {
+        const bool block = type == BlockAll || type == BlockWeapons ||
+                           type == BlockAllButWeapons || type == BlockWeaponsKickable;
+        if (!block && w.get_bool(self, "bWorldGeometry")) {
+            // World geometry retains its existing block flags. Derive the
+            // displayed mode from those flags instead of enabling touches.
+            uint8_t current = CustomDefault;
+            const bool collides = w.get_bool(self, "bCollideActors");
+            if (!collides && !w.get_bool(component, "BlockRigidBody")) {
+                current = NoCollision;
+            } else if (collides && w.get_bool(component, "CollideActors") &&
+                       (!w.get_bool(self, "bBlockActors") || w.get_bool(component, "BlockActors"))) {
+                const bool zero = w.get_bool(component, "BlockZeroExtent");
+                const bool extent = w.get_bool(component, "BlockNonZeroExtent");
+                const bool blocks = w.get_bool(self, "bBlockActors");
+                if (zero && extent) current = blocks ? BlockAll : TouchAll;
+                else if (zero) {
+                    current = blocks ? BlockWeapons : TouchWeapons;
+                    if (blocks && w.get_bool(component, "BlockRigidBody") &&
+                        w.get_byte(component, "RBChannel") == 6) current = BlockWeaponsKickable;
+                } else if (extent) current = blocks ? BlockAllButWeapons : TouchAllButWeapons;
+            }
+            w.set_byte(self, "CollisionType", current);
+        } else {
+            const bool zero = type == BlockAll || type == BlockWeapons || type == TouchAll ||
+                              type == TouchWeapons || type == BlockWeaponsKickable;
+            const bool extent = type == BlockAll || type == TouchAll ||
+                                type == BlockAllButWeapons || type == TouchAllButWeapons;
+            w.set_bool(self, "bCollideActors", true);
+            w.set_bool(self, "bBlockActors", block);
+            w.set_bool(component, "CollideActors", true);
+            w.set_bool(component, "BlockActors", block);
+            w.set_bool(component, "BlockZeroExtent", zero);
+            w.set_bool(component, "BlockNonZeroExtent", extent);
+            w.set_bool(component, "BlockRigidBody",
+                       type == BlockAll || type == BlockAllButWeapons || type == BlockWeaponsKickable);
+            if (type == BlockWeaponsKickable) w.set_byte(component, "RBChannel", 6);  // RBCC_EffectPhysics
+        }
+    } else {
+        w.set_bool(self, "bCollideActors", false);
+    }
+    w.set_bool(self, "BlockRigidBody", w.get_bool(component, "BlockRigidBody"));
+    actor_refresh_collision_components(self);
     log_once(vm, "Engine.Actor.SetCollisionType",
-             "the cylinder primitives serve movement and touch as boxes (actor_collision.cpp), "
-             "but this write rebuilds nothing; CollisionType is written");
+             "collision flags update live; PhysX reattachment and immediate touch refresh are not modeled");
 }
 
 // AActor::SetTickIsDisabled (SUB_8258A800 -> SUB_82460C68): moves the actor
@@ -440,9 +603,22 @@ void n_SetOwner(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     }
 }
 
-// AActor::SetBase (SUB_826A64D8): forwards NewBase, NewFloor, SkelComp and
-// AttachName to the C++ setter with bNotifyActor=true; only the Base property,
-// the Attached list and the BaseChange notification are script-visible here.
+void set_actor_base(World& world, Object* actor, Object* base, Object* skeletal_component,
+                    Name bone, bool notify_actor) {
+    if (!world.is_live(actor)) return;
+    Object* previous = world.get_object(actor, "Base");
+    if (previous == base && obj_ref(world, actor, "BaseSkelComponent") == skeletal_component &&
+        world.get_name(actor, "BaseBoneName") == bone) return;
+    if (previous) array_remove(previous, "Attached", actor);
+    world.set_object(actor, "Base", base);
+    if (const auto* field = class_prop(actor, "BaseSkelComponent"))
+        std::memcpy(actor->props + field->offset, &skeletal_component, sizeof skeletal_component);
+    world.set_name(actor, "BaseBoneName", bone);
+    if (base) array_add(base, "Attached", actor);
+    if (notify_actor) world.event(actor, "BaseChange");
+}
+
+// AActor::SetBase (SUB_826A64D8) exposes the actor and skeletal base references.
 void n_SetBase(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Object* new_base = vm.get_object(f);
     Vec3 floor{};
@@ -452,15 +628,152 @@ void n_SetBase(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.finish(f);
     (void)r;
     (void)floor;
-    (void)skel;
-    (void)attach;
     World& w = W(vm, f);
-    if (!self || !w.is_live(self)) return;
-    if (!update_actor_base(w, self, new_base)) return;
-    w.event(self, "BaseChange");
+    set_actor_base(w, self, new_base, skel, attach, true);
     log_once(vm, "Engine.Actor.SetBase",
-             "attached movement, floor offset and skeletal attachment are not simulated; Base is "
-             "written, Attached is maintained and BaseChange is sent");
+             "Base, Attached and skeletal base references are maintained; floor and skeletal offsets are not simulated");
+}
+
+bool find_destination_spot(World& world, Object* actor, Vec3 extent, Vec3& destination) {
+    auto* collision = movement_collision_for(destination);
+    if (!collision) return true;
+    const bool complex = world.get_bool(actor, "bCollideComplex");
+    const auto blocked = [&](const Vec3& at, const Vec3& size) {
+        return collision->point_check(at, size, nullptr, complex);
+    };
+    if (!blocked(destination, extent)) return true;
+    if (extent.x == 0.f && extent.y == 0.f && extent.z == 0.f) return false;
+
+    LineTraceQuery query;
+    query.complex = complex;
+    const auto trace = [&](const Vec3& from, const Vec3& to, const Vec3& size, SweepHit& hit) {
+        return collision->line_trace(from, to, size, &hit, nullptr, -2.f, false,
+                                     SweepContact::Any, &query);
+    };
+    const Vec3 slice{extent.x, extent.y, 1.f};
+    // Fit a full-width slice before attempting nearby half-width samples.
+    const auto fit_slice = [&](Vec3& at) {
+        SweepHit floor;
+        const Vec3 below{at.x, at.y, at.z - 2.f * extent.z};
+        const bool got_floor = trace(at, below, slice, floor);
+        const bool adjust_up = got_floor && floor.time <= 0.5f;
+        const Vec3 start = at;
+        at.z += got_floor ? (1.f - 2.f * floor.time) * extent.z + 1.f : -extent.z;
+        if (!blocked(at, extent)) {
+            if (!adjust_up) {
+                SweepHit ceiling;
+                if (trace(at, {at.x, at.y, at.z + extent.z}, extent, ceiling)) at = ceiling.location;
+            }
+            return true;
+        }
+        if (got_floor) {
+            at.x += floor.normal.x * extent.x;
+            at.y += floor.normal.y * extent.x;
+            if (!blocked(at, extent)) return true;
+        }
+        at = start;
+        return false;
+    };
+    if (!blocked(destination, slice)) return fit_slice(destination);
+
+    const Vec3 origin = destination;
+    const Vec3 half_slice{0.5f * extent.x, 0.5f * extent.y, 1.f};
+    Vec3 sum{};
+    int fits = 0;
+    for (const int x : {-1, 1}) {
+        for (const int y : {-1, 1}) {
+            const Vec3 offset{0.55f * extent.x * x, 0.55f * extent.y * y, 0.f};
+            if (fits == 2 || blocked({origin.x + offset.x, origin.y + offset.y, origin.z}, half_slice))
+                continue;
+            sum.x += offset.x;
+            sum.y += offset.y;
+            ++fits;
+        }
+    }
+    if (!fits) return false;
+    const float weight = fits == 1 ? 2.2f : 1.1f;
+    Vec3 candidate{origin.x + weight * sum.x, origin.y + weight * sum.y, origin.z};
+    SweepHit hit;
+    if (trace(origin, candidate, {}, hit)) return false;
+    if (blocked(candidate, extent) && (blocked(candidate, slice) || !fit_slice(candidate))) return false;
+    const Vec3 toward_center{1.2f * origin.x - 0.2f * candidate.x,
+                             1.2f * origin.y - 0.2f * candidate.y, origin.z};
+    destination = trace(candidate, toward_center, extent, hit) ? hit.location : candidate;
+    return true;
+}
+
+void n_FindSpot(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    Vec3 extent{}, temporary{}, location{};
+    vm.get_struct(f, &extent, sizeof extent);
+    auto* out = vm.get_ref(f, reinterpret_cast<uint8_t*>(&temporary));
+    vm.finish(f);
+    if (out) std::memcpy(&location, out, sizeof location);
+    const bool found = find_destination_spot(W(vm, f), self, extent, location);
+    if (out) std::memcpy(out, &location, sizeof location);
+    if (result) put_bool(result, found);
+}
+
+bool far_move_actor(World& world, Object* actor, Vec3 destination, bool no_check, bool attached_move) {
+    if (!world.is_live(actor)) return false;
+    if ((world.begun_play() || world.get_bool(world.world_info(), "bBegunPlay")) &&
+        (world.get_bool(actor, "bStatic") || !world.get_bool(actor, "bMovable")))
+        return false;
+    const Vec3 before = world.get_vec(actor, "Location");
+    bool placed = true;
+    if (!no_check) {
+        const bool fit_world = world.get_bool(actor, "bCollideWorld") ||
+            (world.get_bool(actor, "bCollideWhenPlacing") && world.get_byte(world.world_info(), "NetMode") != 3);
+        if (fit_world) placed = find_destination_spot(world, actor,
+                                                      actor_shape(world, actor).half_extent, destination);
+        if (placed && !world.get_bool(actor, "bNoEncroachCheck"))
+            placed = !actor_destination_encroached(world, actor, destination);
+        const auto now = world.get_vec(actor, "Location");
+        const uint8_t physics = world.get_byte(actor, "Physics");
+        const bool encroacher = world.get_bool(actor, "bCollideActors") &&
+            (physics == 7 || physics == 10 || world.get_bool(actor, "bCollideAsEncroacher"));
+        if (!encroacher && (now.x != before.x || now.y != before.y || now.z != before.z)) return placed;
+    }
+    if (placed) {
+        world.set_bool(actor, "bJustTeleported", true);
+        if (!attached_move) {
+            if (actor->is_a(world.linker().find_class("Engine.Pawn")))
+                world.set_vec(actor, "Floor", {0.f, 0.f, 1.f});
+            set_actor_base(world, actor, nullptr, nullptr, Name{}, true);
+        }
+        if (const auto* children = object_array(actor, "Attached"); children && children->num > 0) {
+            const auto* begin = static_cast<Object* const*>(children->data);
+            const std::vector<Object*> based(begin, begin + children->num);
+            for (Object* child : based) {
+                if (!child || child == actor || world.get_object(child, "Base") != actor) continue;
+                const Vec3 origin = world.get_vec(child, "Location");
+                far_move_actor(world, child, {origin.x + (destination.x - before.x),
+                                               origin.y + (destination.y - before.y),
+                                               origin.z + (destination.z - before.z)}, no_check, true);
+            }
+        }
+        world.set_vec(actor, "Location", destination);
+    }
+    actor_refresh_collision_components(actor);
+    if (attached_move && !world.get_bool(actor, "bHardAttach") &&
+        world.get_byte(actor, "Physics") != 7 && !obj_ref(world, actor, "BaseSkelComponent")) {
+        if (auto* base = world.get_object(actor, "Base")) {
+            const auto origin = world.get_vec(base, "Location");
+            const auto location = world.get_vec(actor, "Location");
+            world.set_vec(actor, "RelativeLocation",
+                          {location.x - origin.x, location.y - origin.y, location.z - origin.z});
+        }
+    }
+    if (world.get_bool(actor, "bCollideActors")) actor_refresh_destination_touches(world, actor);
+    if (placed) actor_refresh_destination_zone(world, actor);
+    return placed;
+}
+
+void n_FarMoveSetLocation(Vm& vm, Frame& frame, Object* self, uint8_t*) {
+    Vec3 destination;
+    vm.get_struct(frame, &destination, sizeof destination);
+    const bool no_check = vm.get_bool(frame);
+    vm.finish(frame);
+    far_move_actor(W(vm, frame), self, destination, no_check, false);
 }
 
 // --- queries ---------------------------------------------------------------
@@ -762,7 +1075,11 @@ void n_SetDesiredRotation(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     float interpolation = vm.get_float(f);
     if (!vm.last_parm_given()) interpolation = -1.f;
     vm.finish(f);
-    (void)interpolation;
+    if (retail_extent_enabled() || W(vm, f).get_byte(self, "Physics") == PHYS_Slide) {
+        const bool changed = set_retail_desired_rotation(W(vm, f), self, target, lock, unlock, interpolation);
+        if (r) put_bool(r, changed);
+        return;
+    }
     bool changed = false;
     if (self && self->props) {
         if (Property* p = class_prop(self, "DesiredRotation")) {
@@ -810,7 +1127,11 @@ ComponentArray component_array(Object* actor, const char* field) {
     return {reinterpret_cast<const ScriptArray*>(actor->props + p->offset), prop_element_stride(inner)};
 }
 
-bool is_template_object(const Object* o);
+bool is_template_object(const Object* o) {
+    for (; o; o = o->outer)
+        if (o->flags & (RF_ClassDefaultObject | RF_ArchetypeObject)) return true;
+    return false;
+}
 
 // AActor::AllOwnedComponents (SUB_826A9360). Include placed subobjects even
 // when the serialized actor never overrides the CDO's Components array.
@@ -1009,12 +1330,101 @@ void n_SetTranslation(Vm& vm, Frame& f, Object* self, uint8_t* r) {
              "component transforms are not simulated; Translation is written");
 }
 
-// UPrimitiveComponent::SetScale is used by the cooked persistent-particle
-// script before it activates a newly configured component.
+// UPrimitiveComponent::SetScale writes the scalar before deferring the
+// transform update. The host reads the scalar directly as component state.
 void n_SetScale(Vm& vm, Frame& f, Object* self, uint8_t*) {
     const float scale = vm.get_float(f);
     vm.finish(f);
-    W(vm, f).set_float(self, "Scale", scale);
+    auto& world = W(vm, f);
+    if (self && world.get_float(self, "Scale") != scale)
+        world.set_float(self, "Scale", scale);
+}
+
+void n_SetAbsolute(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    World& world = W(vm, f);
+    constexpr const char* properties[] = {"AbsoluteTranslation", "AbsoluteRotation", "AbsoluteScale"};
+    bool values[3];
+    for (size_t i = 0; i < 3; ++i) {
+        values[i] = vm.get_bool(f);
+        if (!vm.last_parm_given()) values[i] = world.get_bool(self, properties[i]);
+    }
+    vm.finish(f);
+    for (size_t i = 0; i < 3; ++i) world.set_bool(self, properties[i], values[i]);
+    world.set_bool(self, "bNeedsUpdateTransform", true);
+}
+
+void n_SetDepthPriorityGroup(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const auto group = vm.get_byte(f);
+    vm.finish(f);
+    World& world = W(vm, f);
+    if (world.get_byte(self, "DepthPriorityGroup") != group) {
+        world.set_byte(self, "DepthPriorityGroup", group);
+        world.set_bool(self, "bNeedsReattach", true);
+    }
+}
+
+void n_SetParticleFov(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const float fov = vm.get_float(f);
+    vm.finish(f);
+    W(vm, f).set_float(self, "FOV", fov);
+}
+
+void n_PointLightSetTranslation(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Vec3 translation{};
+    vm.get_struct(f, &translation, sizeof translation);
+    vm.finish(f);
+    World& world = W(vm, f);
+    world.set_vec(self, "Translation", translation);
+    world.set_bool(self, "bNeedsUpdateTransform", true);
+}
+
+void n_GetWeaponMesh(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    vm.finish(f);
+    World& world = W(vm, f);
+    Object* owner = world.get_byte(self, "WeaponPositionType") == 2
+        ? world.get_object(self, "Instigator") : self;
+    if (result) put_object(result, obj_ref(world, owner, "Mesh"));
+}
+
+void n_ExplosionLightSetTemplate(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    World& world = W(vm, f);
+    const auto* function = vm.find_function(self, names().make("SetTemplate"), true);
+    const auto* argument = function ? function->find_prop(names().make("Template")) : nullptr;
+    auto* layout = prop_struct_type(argument);
+    if (!layout) vm.fail(&f, "AliceExplosionLight.SetTemplate has no template layout");
+    std::vector<uint8_t> value(size_t(layout->props_size), 0);
+    vm.get_struct(f, value.data(), value.size());
+    vm.finish(f);
+    const auto copy = [&](const char* name) {
+        const auto* source = layout->find_prop(names().make(name));
+        const auto* dest = world.prop_of(self, name);
+        if (!source || !dest || source->pk != dest->pk) return;
+        const auto* input = value.data() + source->offset;
+        auto* output = self->props + dest->offset;
+        if (dest->pk == PropKind::Bool) bool_set(dest, output, bool_get(source, input));
+        else prop_copy(dest, output, input);
+    };
+    copy("TimeShift");
+    copy("HighDetailFrameTime");
+    copy("bCheckFrameRate");
+    if (const auto* shadows = layout->find_prop(names().make("CastShadows"))) {
+        const bool cast = bool_get(shadows, value.data() + shadows->offset);
+        for (const char* flag : {"CastShadows", "CastStaticShadows", "CastDynamicShadows",
+                                 "bCastCompositeShadow"})
+            world.set_bool(self, flag, cast);
+    }
+    if (!f.parm_buffer) struct_destroy(layout, value.data());
+}
+
+void n_ExplosionLightReset(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    World& world = W(vm, f);
+    if (!world.get_bool(self, "bEnabled")) {
+        world.set_bool(self, "bEnabled", true);
+        world.set_bool(self, "bNeedsReattach", true);
+    }
+    set_int_on(self, "TimeShiftIndex", 0);
+    world.set_float(self, "Lifetime", 0.f);
 }
 
 // UPrimitiveComponent::SetScale3D: writes Scale3D when it changes and marks the
@@ -1074,87 +1484,54 @@ void n_AttachComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
              "dropped");
 }
 
-bool remove_skeletal_attachment(Object* mesh, Object* component, std::vector<Object*>* pending = nullptr);
+bool remove_skeletal_attachment(Object* mesh, Object* component,
+                                std::vector<Object*>* pending = nullptr);
 
-// Appends Component/BoneName to a SkeletalMeshComponent's Attachments array,
-// or updates the bone of an existing entry for the same component.
-void add_skeletal_attachment(Object* mesh, Object* component, Name bone) {
-    Property* ap = class_prop(mesh, "Attachments");
-    if (!ap || ap->pk != PropKind::Array || !mesh->props) return;
-    Property* inner = prop_inner(ap);
-    if (!inner || inner->pk != PropKind::Struct || !inner->ref || inner->elem_size <= 0) return;
-    Struct* s = static_cast<Struct*>(inner->ref);
-    Property* cp = s->find_prop(names().make("Component"));
-    Property* bp = s->find_prop(names().make("BoneName"));
-    if (!cp || (cp->pk != PropKind::Component && cp->pk != PropKind::Object)) return;
-    auto* arr = reinterpret_cast<ScriptArray*>(mesh->props + ap->offset);
-    const int32_t size = inner->elem_size;
-    uint8_t* slot = nullptr;
-    for (int32_t i = 0; i < arr->num && !slot; ++i) {
-        uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(size);
-        Object* child = nullptr;
-        std::memcpy(&child, e + cp->offset, sizeof child);
-        if (child == component) slot = e;
-    }
-    if (!slot) {
-        array_resize(*arr, arr->num + 1, size);
-        slot = static_cast<uint8_t*>(arr->data) + size_t(arr->num - 1) * size_t(size);
-        std::memset(slot, 0, size_t(size));
-        std::memcpy(slot + cp->offset, &component, sizeof component);
-    }
-    if (bp && bp->pk == PropKind::Name) std::memcpy(slot + bp->offset, &bone, sizeof bone);
-}
+void attachments_add(Object* skel, Object* component, Name bone);
 
-// USkeletalMeshComponent::AttachComponentToSocket: with a SkeletalMesh, a
-// socket attaches to its bone; a missing socket attaches with the socket name
-// as the bone. Without a SkeletalMesh the engine only logs and attaches nothing.
-// AMR resolves the attached transform from sockets only (the world record), so
-// a bone-name attachment writes the attachment state and has no transform.
 void n_AttachComponentToSocket(Vm& vm, Frame& f, Object* self, uint8_t*) {
     Object* component = vm.get_object(f);
     const Name socket = vm.get_name(f);
     vm.finish(f);
-    World& w = W(vm, f);
-    if (!component || !component->props || !self) return;
-    Object* mesh = obj_ref(w, self, "SkeletalMesh");
-    if (!mesh) {
-        log_once(vm, "Engine.SkeletalMeshComponent.AttachComponentToSocket",
-                 "no SkeletalMesh: nothing is attached (the engine logs and returns)");
-        return;
-    }
+    if (!component || !component->props || !self || !self->props) return;
+    World& world = W(vm, f);
+    Object* mesh = obj_ref(world, self, "SkeletalMesh");
+    if (!mesh) return;
+
+    // UE3 falls back to the supplied bone name when the mesh has no such socket.
     Name bone = socket;
-    bool found = false;
+    Name attachment_socket{};
     if (const ScriptArray* sockets = object_array(mesh, "Sockets")) {
-        for (int32_t i = 0; i < sockets->num && !found; ++i) {
+        for (int32_t i = 0; i < sockets->num; ++i) {
             Object* entry = object_array_at(*sockets, i);
-            if (!entry || w.get_name(entry, "SocketName") != socket) continue;
-            bone = w.get_name(entry, "BoneName");
-            found = true;
+            if (!entry || world.get_name(entry, "SocketName") != socket) continue;
+            bone = world.get_name(entry, "BoneName");
+            attachment_socket = socket;
+            break;
         }
     }
-    if (!found)
-        log_once(vm, "Engine.SkeletalMeshComponent.AttachComponentToSocket.Bone",
-                 "a missing socket attaches with the socket name as the bone; AMR writes the "
-                 "attachment state but resolves attached transforms from sockets only");
-    add_skeletal_attachment(self, component, bone);
-    w.set_skeletal_attachment(component, self, found ? socket : Name{});
-    if (ParticleLife* life = w.particle_life()) life->attached(component, w.get_object(self, "Owner"), self, socket);
+    const auto previous = world.skeletal_attachment(component);
+    if (previous.parent && previous.parent != self)
+        remove_skeletal_attachment(previous.parent, component);
+    attachments_add(self, component, bone);
+    world.set_skeletal_attachment(component, self, attachment_socket);
+    if (ParticleLife* life = world.particle_life())
+        life->attached(component, world.get_object(self, "Owner"), self, socket);
 }
 
-// USkeletalMeshComponent::DetachComponent: remove the Attachments entry, clear
-// AttachedToSkelComponent and detach the component (bAttached).
 void n_DetachSkeletalComponent(Vm& vm, Frame& f, Object* self, uint8_t*) {
     Object* component = vm.get_object(f);
     vm.finish(f);
-    if (!component || !self) return;
-    World& w = W(vm, f);
-    const bool listed = remove_skeletal_attachment(self, component, nullptr);
-    Object* parent = obj_ref(w, component, "AttachedToSkelComponent");
-    if (!listed && parent != self) return;
-    if (ParticleLife* life = w.particle_life()) life->detached(component);
-    w.detach_skeletal_attachment(self, component);
-    set_bool_on(component, "bAttached", false);
+    if (!component || !component->props || !self || !self->props) return;
+    World& world = W(vm, f);
+    const bool removed = remove_skeletal_attachment(self, component);
+    if (removed || world.skeletal_attachment(component).parent == self) {
+        if (ParticleLife* life = world.particle_life()) life->detached(component);
+        world.detach_skeletal_attachment(self, component);
+        set_bool_on(component, "bAttached", false);
+    }
 }
+
 
 // AActor::Trace (SUB_826A70C8, native 277): the line/volume trace against the
 // level collision geometry. Actor hits are limited to world geometry for now:
@@ -1189,6 +1566,62 @@ void log_trace_gap(Vm& vm, const char* native) {
                  "body results are unavailable and level caches can omit complex-only mesh data");
     else
         log_once(vm, native, "no level collision world is installed");
+}
+
+Object* render_physical_material(World& world, Object* material);
+
+Object* concrete_trace_material(World& w, Object* material) {
+    auto* instances = w.linker().find_class("Engine.MaterialInstance");
+    std::set<Object*> seen;
+    while (material && material->is_a(instances) && seen.insert(material).second)
+        material = obj_ref(w, material, "Parent");
+    if (material && material->is_a(w.linker().find_class("Engine.Material"))) return material;
+    return nullptr;
+}
+
+Object* trace_physical_material(World& w, const CollisionHit& hit, Object*& material) {
+    auto* mesh = obj_ref(w, hit.component, "StaticMesh");
+    const auto* slots = object_array(hit.component, "Materials");
+    const auto slot = [&](size_t i) -> Object* {
+        auto* override = slots && i < size_t(slots->num) ? object_array_at(*slots, int32_t(i)) : nullptr;
+        return override ? override : static_mesh_trace_slot(w.linker(), mesh, i);
+    };
+    material = hit.material_interface;
+    if (!material && hit.source == CollisionSource::StaticMesh) {
+        const auto section = static_mesh_trace_section(mesh, hit.mesh_triangle);
+        if (section >= 0) material = slot(size_t(section));
+    }
+    if (auto* override = obj_ref(w, hit.component, "PhysMaterialOverride")) return override;
+    if (hit.producer_phys_material) return hit.producer_phys_material;
+    if (hit.source == CollisionSource::Convex || hit.source == CollisionSource::Box ||
+        hit.source == CollisionSource::Sphere)
+        if (auto* body_mat = obj_ref(w, static_mesh_trace_body(w.linker(), mesh), "PhysMaterial"))
+            return body_mat;
+    if (material) return render_physical_material(w, material);
+    if (hit.component && hit.component->is_a(w.linker().find_class("Engine.MeshComponent"))) {
+        const size_t count = std::max(static_mesh_trace_slots(mesh), size_t(slots ? slots->num : 0));
+        for (size_t i = 0; i < count; ++i)
+            if (auto* physical = render_physical_material(w, slot(i))) return physical;
+    }
+    return nullptr;
+}
+
+void publish_retail_trace_info(World& w, uint8_t* out, Property* property, const CollisionHit& hit) {
+    const auto* type = prop_struct_type(property);
+    if (!out || !type) return;
+    auto write = [&](const char* name, const auto& value) {
+        const auto* p = type->find_prop(names().make(name));
+        if (p && p->size() == sizeof(value))
+            std::memcpy(out + p->offset, &value, sizeof(value));
+    };
+    Object* material = nullptr;
+    Object* physical = hit.hit ? trace_physical_material(w, hit, material) : nullptr;
+    write("Material", concrete_trace_material(w, material));
+    write("PhysMaterial", physical);
+    write("Item", hit.item);
+    write("LevelIndex", hit.level_index);
+    write("BoneName", hit.bone_name);
+    write("HitComponent", hit.component);
 }
 
 // Host-only record of Engine.Actor.Trace inputs and outputs. AMR_TRACE_RECORD names the
@@ -1241,36 +1674,7 @@ ActorLineTrace script_line_trace(Object* source, ActorTraceTargets targets, int3
     if (targets != ActorTraceTargets::World && (extra & TraceBlocking))
         targets = ActorTraceTargets::Blocking;
     return {source, targets, bool(extra & TracePhysicsVolumes), bool(extra & TraceSkipMovers),
-            bool(extra & TraceBullet)};
-}
-
-// AActor::FindSpot checks a candidate position, not a movement sweep.
-void n_FindSpot(Vm& vm, Frame& f, Object* self, uint8_t* result) {
-    Vec3 extent{}, scratch{};
-    vm.get_struct(f, &extent, sizeof extent);
-    auto* out = vm.get_ref(f, reinterpret_cast<uint8_t*>(&scratch));
-    vm.finish(f);
-    Vec3 spot{};
-    std::memcpy(&spot, out, sizeof spot);
-    auto* geometry = collision_world();
-    ActorLineTrace policy{self, ActorTraceTargets::World};
-    policy.complex = W(vm, f).get_bool(self, "bCollideComplex");
-    const auto query = policy.geometry_query();
-    bool accepted = false;
-    for (unsigned attempt = 0; attempt < 4; ++attempt) {
-        CollisionHit hit;
-        if (!geometry || !geometry->line_trace(spot, spot, extent, &hit, nullptr, -2.f, false,
-                                               SweepContact::Any, &query)) {
-            accepted = true;
-            break;
-        }
-        // A non-penetrating contact does not supply a correction.
-        if (hit.depth <= 0.f) break;
-        const float distance = hit.depth + .125f;
-        spot = {spot.x + hit.normal.x*distance, spot.y + hit.normal.y*distance, spot.z + hit.normal.z*distance};
-    }
-    if (accepted) put_vec(out, spot);
-    if (result) put_bool(result, accepted);
+            bool(extra & TraceBullet), uint32_t(extra)};
 }
 
 void n_Trace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
@@ -1294,12 +1698,21 @@ void n_Trace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     uint8_t info_tmp[64] = {0};
     Property* info_prop = nullptr;
     uint8_t* info = vm.get_ref(f, info_tmp, &info_prop);
+    const bool hit_info_given = info != info_tmp && info_prop && prop_struct_type(info_prop);
     const int32_t extra = vm.get_int(f);
     vm.finish(f);
-    Object* source = script_trace_source(self, (extra & TraceForceController) != 0);
+    const bool retail = retail_extent_enabled();
+    Object* source = script_trace_source(self, !retail && (extra & TraceForceController) != 0);
     const auto targets = trace_actors ? ActorTraceTargets::Projectile : ActorTraceTargets::World;
-    const auto script = script_line_trace(source, targets, extra);
+    auto script = script_line_trace(source, targets, extra);
+    if (retail)
+        script.flags = retail_script_trace_flags(trace_actors, hit_info_given, extra,
+                                                w.get_bool(self, "bMoveIgnoresDestruction"));
     auto query = script.geometry_query();
+    query.material = retail && hit_info_given;
+    query.retail_kdop = retail;
+    const auto filter = blocking_volume_trace_filter(source, script.flags);
+    query.filter = filter ? &filter : nullptr;
 
     CollisionHit hit;
     bool found;
@@ -1308,6 +1721,7 @@ void n_Trace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         perf::RootZone<perf::RootCollision> root;
         perf::Zone z(perf::kTraceBody);
         found = trace_geometry(&hit, start, end, extent, nullptr, &query);
+        if (found && retail) adjust_retail_trace_hit(hit, start, end);
     }
     CollisionHit actor_hit;
     if (actor_trace(w, source, start, end, extent, false, &actor_hit, &script) &&
@@ -1319,19 +1733,24 @@ void n_Trace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Object* hit_actor = nullptr;
     if (found) {
         hit_actor = hit.actor;
-        const Vec3 contact{hit.location.x - extent.x * hit.normal.x,
+        const Vec3 contact = retail ? hit.location : Vec3{hit.location.x - extent.x * hit.normal.x,
                            hit.location.y - extent.y * hit.normal.y,
                            hit.location.z - extent.z * hit.normal.z};
         if (loc) std::memcpy(loc, &contact, std::min<size_t>(12, size_t(loc_prop ? loc_prop->size() : 12)));
         if (norm) std::memcpy(norm, &hit.normal, std::min<size_t>(12, size_t(norm_prop ? norm_prop->size() : 12)));
     } else {
-        if (loc) std::memcpy(loc, &end, std::min<size_t>(12, size_t(loc_prop ? loc_prop->size() : 12)));
+        const Vec3 miss = retail ? Vec3{} : end;
+        if (loc) std::memcpy(loc, &miss, std::min<size_t>(12, size_t(loc_prop ? loc_prop->size() : 12)));
         if (norm) std::memset(norm, 0, size_t(norm_prop ? norm_prop->size() : 12));
     }
     if (info)
         for (size_t i = 0; i < size_t(info_prop ? info_prop->size() : 0); ++i) info[i] = 0;
-    if (found) fill_trace_hit(info, info_prop, hit);
-    log_trace_gap(vm, "Engine.Actor.Trace");
+    if (retail) {
+        if (hit_info_given) publish_retail_trace_info(w, info, info_prop, hit);
+    } else {
+        if (found) fill_trace_hit(info, info_prop, hit);
+        log_trace_gap(vm, "Engine.Actor.Trace");
+    }
     if (r) put_object(r, hit_actor);
 #ifdef __vita__
     (void)from_actor;  // only the host record below reads it
@@ -1385,6 +1804,8 @@ void n_FastTrace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     World& w = W(vm, f);
     auto script = script_line_trace(self, ActorTraceTargets::World, bullet ? TraceBullet : 0);
     auto query = script.geometry_query();
+    const auto filter = blocking_volume_trace_filter(self);
+    query.filter = filter ? &filter : nullptr;
     CollisionHit hit;
     const bool blocked = trace_geometry(&hit, start, end, extent, nullptr, &query) ||
                          actor_trace(w, self, start, end, extent, false, &hit, &script);
@@ -1468,6 +1889,8 @@ void n_TraceActors(Vm& vm, Frame& f, Object* self, uint8_t*) {
     auto script = script_line_trace(self, ActorTraceTargets::All, extra);
     auto hits = actor_trace_hits(w, self, start, end, extent, false, &script);
     auto query = script.geometry_query(&hits);
+    const auto filter = blocking_volume_trace_filter(self, script.flags);
+    query.filter = filter ? &filter : nullptr;
     CollisionHit nearest;
     trace_geometry(&nearest, start, end, extent, nullptr, &query);
     std::stable_sort(hits.begin(), hits.end(),
@@ -1495,17 +1918,110 @@ void n_TraceActors(Vm& vm, Frame& f, Object* self, uint8_t*) {
     log_trace_gap(vm, "Engine.Actor.TraceActors");
 }
 
-// AActor::MakeNoise (SUB_8258xxxx, native 512): tells the AI hearing system.
-// There is no AI or navigation graph.
-void n_MakeNoise(Vm& vm, Frame& f, Object*, uint8_t* r) {
+float distance_squared(Vec3 a, Vec3 b) {
+    const Vec3 delta{a.x - b.x, a.y - b.y, a.z - b.z};
+    return delta.x * delta.x + delta.y * delta.y + delta.z * delta.z;
+}
+
+bool record_pawn_noise(World& world, Object* pawn, Vec3 location, float loudness) {
+    struct NoiseSlot {
+        const char* time;
+        const char* position;
+        const char* loudness;
+    };
+    constexpr NoiseSlot slots[] = {
+        {"noise1time", "noise1spot", "noise1loudness"},
+        {"noise2time", "noise2spot", "noise2loudness"},
+    };
+    const float now = float(world.time());
+    constexpr float max_overlap = .2f;
+    constexpr float min_overlap = .18f;
+    constexpr float nearby_squared = 50.f * 50.f;
+    float time[2], old_loudness[2];
+    bool nearby[2];
+    for (size_t i = 0; i < 2; ++i) {
+        time[i] = world.get_float(pawn, slots[i].time);
+        old_loudness[i] = world.get_float(pawn, slots[i].loudness);
+        nearby[i] = distance_squared(location, world.get_vec(pawn, slots[i].position)) < nearby_squared;
+        if (time[i] > now - max_overlap && nearby[i] && old_loudness[i] >= .9f * loudness)
+            return false;
+    }
+    const NoiseSlot* selected = nullptr;
+    if (time[0] < now - min_overlap) selected = &slots[0];
+    else if (time[1] < now - min_overlap) selected = &slots[1];
+    else if ((nearby[0] && old_loudness[0] <= loudness) || old_loudness[1] <= loudness)
+        selected = &slots[0];
+
+    if (selected) {
+        world.set_float(pawn, selected->time, now);
+        world.set_vec(pawn, selected->position, location);
+        world.set_float(pawn, selected->loudness, loudness);
+    }
+    return true;
+}
+
+bool hears_noise(World& world, Object* listener, Vec3 noise, float loudness) {
+    const Vec3 location = world.get_vec(listener, "Location");
+    const float distance = distance_squared(location, noise);
+    const float threshold = world.get_float(listener, "HearingThreshold");
+    const float perceived = loudness * threshold * threshold *
+                            std::max(0.f, 1.f + world.get_float(listener, "Alertness"));
+    if (perceived < distance) return false;
+    if (!world.get_bool(listener, "bLOSHearing")) return true;
+    if (world.get_bool(listener, "bMuffledHearing") && perceived > 4.f * distance) return true;
+    auto* geometry = collision_world();
+    if (!geometry) return true;
+    // Stock TRACE_Level contains the BSP. Its cooked triangles are owned
+    // by the level object, independently of placed actor collision.
+    auto* level_class = world.linker().find_class("Engine.Level");
+    const CollisionActorFilter bsp = [level_class](const Object* actor) {
+        return actor && actor->is_a(level_class);
+    };
+    const Vec3 eye{location.x, location.y, location.z + world.get_float(listener, "BaseEyeHeight")};
+    CollisionHit hit;
+    LineTraceQuery query;
+    query.filter = &bsp;
+    return !geometry->line_trace(eye, noise, {}, &hit, nullptr, -2.f, false, SweepContact::Any, &query);
+}
+
+// AActor::MakeNoise uses the instigating pawn's sound history. Each eligible
+// controller still receives the original NoiseMaker, type and damped level.
+void n_MakeNoise(Vm& vm, Frame& f, Object* self, uint8_t*) {
     float loudness = vm.get_float(f);
-    Name type = vm.get_name(f);
-    if (!vm.last_parm_given()) type = Name{};
+    const Name type = vm.get_name(f);
     vm.finish(f);
-    (void)r;
-    (void)loudness;
-    (void)type;
-    log_once(vm, "Engine.Actor.MakeNoise", "AI and hearing are not simulated; the noise is dropped");
+    World& world = W(vm, f);
+    auto* info = world.world_info();
+    constexpr uint8_t client = 3;
+    if (world.get_byte(info, "NetMode") == client || world.get_bool(info, "bPlayersOnly")) return;
+    auto* instigator = world.get_object(self, "Instigator");
+    if (!instigator || !world.get_object(instigator, "Controller")) return;
+    if (self == instigator || world.get_object(self, "Owner") == instigator)
+        if (auto* source = world.get_object(instigator, "Instigator"))
+            loudness *= world.get_float(source, "SoundDampening");
+
+    const auto location = world.get_vec(self, "Location");
+    if (!record_pawn_noise(world, instigator, location, loudness)) return;
+
+    auto* controller_class = vm.linker().find_class("Engine.Controller");
+    auto* player_class = vm.linker().find_class("Engine.PlayerController");
+    if (!controller_class) return;
+    const Name event = names().make("HearNoise");
+    std::vector<Object*> listeners;
+    size_t cursor = 0;
+    while (auto* controller = world.next_actor_of_class(controller_class, &cursor))
+        if (!controller->is_a(player_class)) listeners.push_back(controller);
+
+    for (auto* controller : listeners) {
+        if (!world.is_live(controller) || !vm.is_event_probed(controller, event)) continue;
+        auto* listener = world.get_object(controller, "Pawn");
+        if (!listener || listener == instigator || !hears_noise(world, listener, location, loudness)) continue;
+        world.event_parms(controller, "HearNoise", [&](Function* fn, uint8_t* parms) {
+            if (const auto* p = fn->find_prop(names().make("Loudness"))) put_float(parms + p->offset, loudness);
+            if (const auto* p = fn->find_prop(names().make("NoiseMaker"))) put_object(parms + p->offset, self);
+            if (const auto* p = fn->find_prop(names().make("NoiseType"))) put_name(parms + p->offset, type);
+        });
+    }
 }
 
 // USkeletalMeshComponent::SetParentAnimComponent: stores the component whose
@@ -1834,6 +2350,51 @@ void n_EmitterSetTemplate(Vm& vm, Frame& f, Object* self, uint8_t* r) {
              "bDestroyOnSystemFinish is written, no emitter instance is created");
 }
 
+void set_particle_parameter(World& world, Object* component, Name name, uint8_t type,
+                            const char* field, const void* value, size_t size) {
+    if (name.none()) return;
+    auto* property = world.prop_of(component, "InstanceParameters");
+    auto* inner = prop_inner(property);
+    auto* layout = prop_struct_type(inner);
+    if (!layout || !component->props) return;
+    const auto* key = layout->find_prop(names().make("Name"));
+    const auto* kind = layout->find_prop(names().make("ParamType"));
+    const auto* payload = layout->find_prop(names().make(field));
+    if (!key || !kind || !payload || size != size_t(payload->elem_size)) return;
+    auto& rows = *reinterpret_cast<ScriptArray*>(component->props + property->offset);
+    const auto stride = prop_element_stride(inner);
+    int32_t index = 0;
+    for (; index < rows.num; ++index) {
+        const auto* row = static_cast<const uint8_t*>(rows.data) + size_t(index) * stride;
+        Name existing;
+        std::memcpy(&existing, row + key->offset, sizeof existing);
+        if (existing == name && row[kind->offset] == type) break;
+    }
+    if (index == rows.num) array_resize(rows, index + 1, stride);
+    auto* row = static_cast<uint8_t*>(rows.data) + size_t(index) * stride;
+    std::memcpy(row + key->offset, &name, sizeof name);
+    row[kind->offset] = type;
+    std::memcpy(row + payload->offset, value, size);
+}
+
+void n_ParticleSetVector(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const auto name = vm.get_name(f);
+    Vec3 value{};
+    vm.get_struct(f, &value, sizeof value);
+    vm.finish(f);
+    constexpr uint8_t vector_parameter = 2;
+    set_particle_parameter(W(vm, f), self, name, vector_parameter, "Vector", &value, sizeof value);
+}
+
+void n_ParticleSetColor(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const auto name = vm.get_name(f);
+    uint8_t value[4]{};
+    vm.get_struct(f, value, sizeof value);
+    vm.finish(f);
+    constexpr uint8_t color_parameter = 3;
+    set_particle_parameter(W(vm, f), self, name, color_parameter, "Color", value, sizeof value);
+}
+
 // UParticleSystemComponent::SetLODLevel (native).
 void n_ParticleSetLod(Vm& vm, Frame& f, Object* self, uint8_t*) {
     const int32_t requested = vm.get_int(f);
@@ -1856,6 +2417,7 @@ void n_ParticleSetLod(Vm& vm, Frame& f, Object* self, uint8_t*) {
     }
 }
 
+// UParticleSystemComponent::SetTemplate (native): the component entry point.
 void n_ParticleSetTemplate(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Object* tmpl = vm.get_object(f);
     vm.finish(f);
@@ -2214,28 +2776,6 @@ void n_SetDecalMaterial(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 
 // AKActor::GetKActorPhysMaterial (SUB_824F0430): the physical material the
 // rigid body's contact would use; there is no body or physics material here.
-void n_GetPhysMatFromStaticMesh(Vm& vm, Frame& f, Object*, uint8_t* result) {
-    auto* mesh = vm.get_object(f);
-    vm.finish(f);
-    auto& w = W(vm, f);
-    auto* material = static_mesh_first_material(vm.linker(), mesh);
-    const auto* interface = vm.linker().find_class("Engine.MaterialInterface");
-    const auto* instance = vm.linker().find_class("Engine.MaterialInstance");
-    std::vector<Object*> seen;
-    Object* physical = nullptr;
-    while (material && material->is_a(interface)) {
-        if (std::find(seen.begin(), seen.end(), material) != seen.end()) {
-            physical = w.get_object(w.get_object(w.game_engine(), "DefaultMaterial"), "PhysMaterial");
-            break;
-        }
-        seen.push_back(material);
-        physical = w.get_object(material, "PhysMaterial");
-        if (physical || !material->is_a(instance)) break;
-        material = w.get_object(material, "Parent");
-    }
-    if (result) put_object(result, physical);
-}
-
 void n_GetKActorPhysMaterial(Vm& vm, Frame& f, Object*, uint8_t* r) {
     vm.finish(f);
     log_once(vm, "Engine.KActor.GetKActorPhysMaterial",
@@ -2492,20 +3032,7 @@ void n_SetMaterial(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Object* material = vm.get_object(f);
     vm.finish(f);
     (void)r;
-    if (self && self->props && index >= 0) {
-        Property* ap = class_prop(self, "Materials");
-        if (ap && ap->pk == PropKind::Array) {
-            auto* arr = reinterpret_cast<ScriptArray*>(self->props + ap->offset);
-            Property* inner = prop_inner(ap);
-            if (inner && inner->elem_size > 0 && inner->pk == PropKind::Object) {
-                int32_t want = index + 1;
-                if (arr->num < want) array_resize(*arr, want, inner->elem_size);
-                if (arr->num > index)
-                    std::memcpy(static_cast<uint8_t*>(arr->data) + size_t(index) * size_t(inner->elem_size),
-                                &material, sizeof material);
-            }
-        }
-    }
+    set_mesh_material(W(vm, f), self, index, material);
     log_once(vm, "Engine.MeshComponent.SetMaterial",
              "the renderer builds its scene from the materials resolved at load (material.cpp); a "
              "runtime swap stays in the Materials array and does not reach the rendered scene");
@@ -2539,6 +3066,24 @@ void n_AimSwitchPlayDeathEffect(Vm& vm, Frame& f, Object* self, uint8_t*) {
     }
 }
 
+void snapshot_skeletal_materials(World& world, Object* component, bool ignore_user) {
+    const Property* live = class_prop(component, "Materials");
+    const Property* original = class_prop(component, "OriginalMaterials");
+    if (!component || !component->props || !live || !original) return;
+    uint8_t* snapshot = component->props + original->offset;
+    prop_destroy(original, snapshot);
+    uint8_t* overrides = component->props + live->offset;
+    if (reinterpret_cast<ScriptArray*>(overrides)->num > 0 && !ignore_user) {
+        prop_copy(original, snapshot, overrides);
+    } else if (Object* mesh = world.get_object(component, "SkeletalMesh"); mesh && mesh->props) {
+        const Property* authored = class_prop(mesh, "Materials");
+        if (!authored) return;
+        const uint8_t* defaults = mesh->props + authored->offset;
+        prop_copy(live, overrides, defaults);
+        prop_copy(original, snapshot, overrides);
+    }
+}
+
 void n_AutoSetMaterials(Vm& vm, Frame& f, Object* self, uint8_t*) {
     const bool ignore_user = vm.get_bool(f);
     vm.finish(f);
@@ -2551,23 +3096,23 @@ void n_AutoSetMaterials(Vm& vm, Frame& f, Object* self, uint8_t*) {
     for (int32_t i = 0; i < entries->num; ++i) {
         Object* component = static_cast<Object* const*>(entries->data)[i];
         if (!component || !component->props || !component->is_a(skel_component)) continue;
-        const Property* live = class_prop(component, "Materials");
-        const Property* original = class_prop(component, "OriginalMaterials");
-        if (!live || !original) continue;
-        uint8_t* snapshot = component->props + original->offset;
-        prop_destroy(original, snapshot);
-        uint8_t* overrides = component->props + live->offset;
-        if (reinterpret_cast<ScriptArray*>(overrides)->num > 0 && !ignore_user) {
-            prop_copy(original, snapshot, overrides);
-        } else if (Object* mesh = w.get_object(component, "SkeletalMesh"); mesh && mesh->props) {
-            const Property* authored = class_prop(mesh, "Materials");
-            if (!authored) continue;
-            const uint8_t* defaults = mesh->props + authored->offset;
-            // MeshComponent.SetMaterial's current host effect is the slot write.
-            prop_copy(live, overrides, defaults);
-            prop_copy(original, snapshot, overrides);
-        }
+        snapshot_skeletal_materials(w, component, ignore_user);
     }
+}
+
+void n_ScalarStartTime(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const Name parameter = vm.get_name(f);
+    const float offset = vm.get_float(f);
+    vm.finish(f);
+    set_material_scalar_start_time(W(vm, f), self, parameter, offset);
+}
+
+void n_ChangeLockOnHighlightMaterial(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
+    const int32_t component = vm.get_int(f);
+    const int32_t slot = vm.get_int(f);
+    Object* material = vm.get_object(f);
+    vm.finish(f);
+    npc_set_lock_highlight_material(W(vm, f), pawn, component, slot, material);
 }
 
 void n_GetAliceKeys(Vm& vm, Frame& f, Object* self, uint8_t* r) {
@@ -2708,13 +3253,6 @@ void zero_out_struct(Vm& vm, Frame& f) {
 void n_GetCurAbilityCamera(Vm& vm, Frame& f, Object*, uint8_t* r) {
     zero_out_struct(vm, f);
     log_once(vm, "AliceGame.AlicePawn.GetCurAbilityCamera",
-             "the scripted camera runs, but native camera presets exist only in the live-pad build "
-             "(live_camera.cpp registers its own); returning false and an empty preset");
-    if (r) put_bool(r, false);
-}
-void n_GetPreviousAbilityCamera(Vm& vm, Frame& f, Object*, uint8_t* r) {
-    zero_out_struct(vm, f);
-    log_once(vm, "AliceGame.AlicePawn.GetPreviousAbilityCamera",
              "the scripted camera runs, but native camera presets exist only in the live-pad build "
              "(live_camera.cpp registers its own); returning false and an empty preset");
     if (r) put_bool(r, false);
@@ -2941,9 +3479,7 @@ void n_SetLightEnvironment(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 
 // AAliceGame::AttackActorInfo::Reset (SUB_824C9360): clears the current attack
 // actor, its trigger counters and both registered actor lists.
-void n_AttackActorInfoReset(Vm& vm, Frame& f, Object* self, uint8_t* r) {
-    vm.finish(f);
-    (void)r;
+void reset_attack_actor_info(Object* self) {
     if (!self || !self->props) return;
     if (Property* p = class_prop(self, "AttackActor"))
         if (p->pk == PropKind::Object) {
@@ -2972,6 +3508,11 @@ void n_AttackActorInfoReset(Vm& vm, Frame& f, Object* self, uint8_t* r) {
             prop_destroy_elem(inner, static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(inner->elem_size));
         array_resize(*arr, 0, inner->elem_size);
     }
+}
+
+void n_AttackActorInfoReset(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    reset_attack_actor_info(self);
 }
 
 // AAliceCheckPointManager::RegisterWhenPostBeginPlay (SUB_82A8AB68): forwards
@@ -3091,15 +3632,6 @@ void n_GetCheckpointPlayerController(Vm& vm, Frame& f, Object*, uint8_t* r) {
     auto* player = W(vm, f).local_player();
     auto* controller = player ? player->controller() : nullptr;
     if (r) std::memcpy(r, &controller, sizeof controller);
-}
-
-void n_FarMoveSetLocation(Vm& vm, Frame& f, Object* self, uint8_t*) {
-    Vec3 location{};
-    vm.get_struct(f, &location, sizeof location);
-    (void)vm.get_bool(f);
-    vm.finish(f);
-    auto& w = W(vm, f);
-    if (w.is_live(self)) w.set_vec(self, "Location", location);
 }
 
 void n_HaveLastCheckpointFile(Vm& vm, Frame& f, Object*, uint8_t* r) {
@@ -3480,15 +4012,13 @@ void n_DetectAABBHitGround(Vm& vm, Frame& f, Object* asset, uint8_t* result) {
     if (result) put_bool(result, hit);
 }
 
-void n_GetCurrentAttackTargetActor(Vm& vm, Frame& f, Object* self, uint8_t* r) {
-    vm.finish(f);
-    World& w = W(vm, f);
+Object* current_attack_target_actor(World& w, Object* self) {
     auto* controller = w.get_object(self, "Controller");
     Object* target = nullptr;
-    if (controller && controller->is_a(vm.linker().find_class("AliceGame.AlicePlayerController"))) {
+    if (controller && controller->is_a(w.linker().find_class("AliceGame.AlicePlayerController"))) {
         const bool locked = w.get_bool(controller, "bTargetingModeActive");
         target = w.get_object(controller, locked ? "TargetingActor" : "PreTargetingActor");
-        if (target && target->is_a(vm.linker().find_class("AliceGame.AliceGameKynapsePawn"))) {
+        if (target && target->is_a(w.linker().find_class("AliceGame.AliceGameKynapsePawn"))) {
             Property* lane = w.prop_of(controller, locked ? "TargetNPCSocket" : "PreTargetNPCSocket");
             Struct* type = lane ? prop_struct_type(lane) : nullptr;
             if (Property* pawn = type ? type->find_prop(names().make("Pawn")) : nullptr) {
@@ -3498,7 +4028,12 @@ void n_GetCurrentAttackTargetActor(Vm& vm, Frame& f, Object* self, uint8_t* r) {
             }
         }
     }
-    if (r) put_object(r, target);
+    return target;
+}
+
+void n_GetCurrentAttackTargetActor(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    vm.finish(f);
+    if (r) put_object(r, current_attack_target_actor(W(vm, f), self));
 }
 
 void n_IsShieldBlocking(Vm& vm, Frame& f, Object* self, uint8_t* r) {
@@ -3524,6 +4059,48 @@ void n_EnableTranslateIK(Vm& vm, Frame& f, Object* self, uint8_t*) {
     const bool enabled = vm.get_bool(f);
     vm.finish(f);
     W(vm, f).set_bool(self, "bUseTranslateIK", enabled);
+}
+
+// GameBreakableActor's authored DamageTypes array is an exact class
+// allowlist. Visibility and break-step selection stay in TakeDamage.
+void n_IsValidBreakableDamageType(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    Object* damage_type = vm.get_object(f);
+    vm.finish(f);
+    World& world = W(vm, f);
+    Property* property = world.prop_of(self, "DamageTypes");
+    Property* inner = prop_inner(property);
+    if (!self || !self->props || !inner || inner->pk != PropKind::Class)
+        vm.fail(&f, "missing GameBreakableActor.DamageTypes class array");
+    const auto& types = *reinterpret_cast<const ScriptArray*>(self->props + property->offset);
+    const auto* entries = static_cast<const uint8_t*>(types.data);
+    const size_t stride = prop_element_stride(inner);
+    bool accepted = types.num == 0;
+    for (int32_t i = 0; i < types.num && !accepted; ++i) {
+        Object* entry = nullptr;
+        std::memcpy(&entry, entries + size_t(i) * stride, sizeof entry);
+        accepted = entry == damage_type;
+    }
+    if (result) put_bool(result, accepted);
+}
+
+void n_SetBreakableParticlesLighting(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Object* emitter = vm.get_object(f);
+    vm.finish(f);
+    World& world = W(vm, f);
+    Object* component = obj_ref(world, emitter, "ParticleSystemComponent");
+    const auto* source = world.prop_of(self, "ParticleLightingChannels");
+    const auto* destination = world.prop_of(component, "LightingChannels");
+    const auto* channels = prop_struct_type(source);
+    const auto* initialized = channels ? channels->find_prop(names().make("bInitialized")) : nullptr;
+    if (!component || !component->props || !self || !self->props ||
+        !initialized || prop_struct_type(destination) != channels)
+        vm.fail(&f, "SetParticlesLighting requires an emitter component and matching light channels");
+
+    world.set_bool(component, "bAcceptsLights", world.get_bool(self, "bParticlesAcceptLights"));
+    world.set_bool(component, "bAcceptsDynamicLights", world.get_bool(self, "bParticlesAcceptDynamicLights"));
+    uint8_t* mask = self->props + source->offset;
+    bool_set(initialized, mask + initialized->offset, true);
+    struct_copy(channels, component->props + destination->offset, mask);
 }
 
 void n_EnableAliceCollision(Vm& vm, Frame& f, Object* self, uint8_t*) {
@@ -3586,15 +4163,7 @@ void n_CanUnShrinking(Vm& vm, Frame& f, Object* self, uint8_t* r) {
             blocked = mesh_name.find("JellyfishPlatA") != std::string::npos;
             if (!blocked && double(w.get_vec(self, "Floor").z) > 0.8) return false;
         }
-        bool collides = false;
-        w.event_parms(controller, "shouldAliceCollide", [&](Function* fn, uint8_t* parms) {
-            if (Property* p = fn->find_prop(names().make("touchedActor")))
-                std::memcpy(parms + p->offset, &actor, sizeof actor);
-            if (Property* p = fn->find_prop(names().make("HitComponent")))
-                std::memcpy(parms + p->offset, &component, sizeof component);
-        }, [&](Function* fn, const uint8_t* parms) {
-            if (fn->return_prop) collides = bool_get(fn->return_prop, parms + fn->return_prop->offset);
-        });
+        const bool collides = should_alice_collide(w, controller, actor, component);
         Object* blocker = collides ? actor : nullptr;
         w.event(controller, "setUnshrinkBlockActor", fill_first_object_parm, &blocker);
         return blocked || collides;
@@ -3843,32 +4412,6 @@ void n_DrawDebugLine(Vm& vm, Frame& f, Object*, uint8_t*) {
 // AActor::IsPlayerOwned (SUB_823D6CB0): GetTopOwner()->GetAController() and its
 // IsPlayerOwner() (AController::IsPlayerOwner returns bIsPlayer). Fully
 // computable here: the owner chain and controller class checks are script state.
-void n_IsPlayerOwned(Vm& vm, Frame& f, Object* self, uint8_t* r) {
-    vm.finish(f);
-    World& w = W(vm, f);
-    Object* top = self;
-    for (int guard = 0; top && guard < 64; ++guard) {
-        Object* owner = obj_ref(w, top, "Owner");
-        if (!owner) break;
-        top = owner;
-    }
-    Object* controller = nullptr;
-    if (top) {
-        Class* ctrl = vm.linker().find_class("Engine.Controller");
-        Class* pawn = vm.linker().find_class("Engine.Pawn");
-        if (ctrl && top->is_a(ctrl))
-            controller = top;
-        else if (pawn && top->is_a(pawn))
-            controller = obj_ref(w, top, "Controller");
-    }
-    bool owned = false;
-    if (controller && controller->props) {
-        if (Property* p = class_prop(controller, "bIsPlayer"))
-            owned = p->pk == PropKind::Bool && bool_get(p, controller->props + p->offset);
-    }
-    if (r) put_bool(r, owned);
-}
-
 // AActor::SetNetUpdateTime (SUB_8258BFC0): NetUpdateTime = NewUpdateTime.
 void n_SetNetUpdateTime(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     float t = vm.get_float(f);
@@ -3907,6 +4450,106 @@ bool remove_skeletal_attachment(Object* mesh, Object* component, std::vector<Obj
     return false;
 }
 
+std::vector<Object*> skeletal_children(Object* component) {
+    std::vector<Object*> children;
+    const auto* field = class_prop(component, "Attachments");
+    if (!field || field->pk != PropKind::Array || !component->props) return children;
+    const auto* inner = prop_inner(field);
+    auto* layout = prop_struct_type(inner);
+    const auto* child = layout ? layout->find_prop(names().make("Component")) : nullptr;
+    if (!child || (child->pk != PropKind::Object && child->pk != PropKind::Component)) return children;
+    const auto& array = *reinterpret_cast<const ScriptArray*>(component->props + field->offset);
+    const auto stride = prop_element_stride(inner);
+    for (int32_t i = 0; i < array.num; ++i) {
+        Object* value = nullptr;
+        std::memcpy(&value, static_cast<const uint8_t*>(array.data) + size_t(i) * stride + child->offset,
+                    sizeof value);
+        if (value) children.push_back(value);
+    }
+    return children;
+}
+
+void conditional_detach_component(World& world, Object* component) {
+    if (!component || !component->props) return;
+    if (world.get_bool(component, "bAttached")) {
+        // Clear first so a malformed attachment cycle cannot recurse back
+        // into the same virtual detach. Keep the skeletal attachment records.
+        world.set_bool(component, "bAttached", false);
+        array_remove(world.get_object(component, "Owner"), "AllComponents", component);
+        animtree_reset_component(world, component);
+        if (auto* life = world.particle_life()) life->detached(component);
+        for (auto* child : skeletal_children(component)) conditional_detach_component(world, child);
+    }
+    world.set_object(component, "Owner", nullptr);
+    const auto* scene = class_prop(component, "Scene");
+    const auto* layout = prop_struct_type(scene);
+    const auto* dummy = layout ? layout->find_prop(names().make("Dummy")) : nullptr;
+    if (dummy && dummy->pk == PropKind::Int)
+        std::memset(component->props + scene->offset + dummy->offset, 0, sizeof(int32_t));
+}
+
+// --- W1 enemy reach --------------------------------------------------------
+// The standard Engine natives the enemy classes (AliceGameKynapsePawn family
+// and their weapons/controllers) call. Behaviours follow the UE3 reference
+// (Development/Src/Engine: UnPawn.cpp, UnController.cpp, UnScript.cpp,
+// UnSkeletalComponent.cpp, UnPhysComponent.cpp, UnParticleComponents.cpp,
+// UnSceneCapture.cpp). Parts that need a system this runtime does not have
+// (navigation, rigid bodies, sockets on unloaded meshes, debug rendering,
+// fluid simulation) are logged once per native, exactly as skipped.
+
+Vec3 vec_add(const Vec3& a, const Vec3& b) { return Vec3{a.x + b.x, a.y + b.y, a.z + b.z}; }
+Vec3 vec_sub(const Vec3& a, const Vec3& b) { return Vec3{a.x - b.x, a.y - b.y, a.z - b.z}; }
+Vec3 vec_scale(const Vec3& a, float s) { return Vec3{a.x * s, a.y * s, a.z * s}; }
+float vec_dot(const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+float vec_size2d_sq(const Vec3& a) { return a.x * a.x + a.y * a.y; }
+Vec3 vec_on(Object* o, const char* name) {
+    Vec3 v{};
+    Property* p = class_prop(o, name);
+    if (p && p->pk == PropKind::Struct && o && o->props) std::memcpy(&v, o->props + p->offset, 12);
+    return v;
+}
+// FRotationMatrix(R).TransformFVector(V) = V.x*X + V.y*Y + V.z*Z.
+Vec3 rot_transform(const Rot3& r, const Vec3& v) {
+    float x[3], y[3], z[3];
+    rot_axes(r.pitch, r.yaw, r.roll, x, y, z);
+    return Vec3{v.x * x[0] + v.y * y[0] + v.z * z[0],
+                v.x * x[1] + v.y * y[1] + v.z * z[1],
+                v.x * x[2] + v.y * y[2] + v.z * z[2]};
+}
+Rot3 rot_add(const Rot3& a, const Rot3& b) { return Rot3{a.pitch + b.pitch, a.yaw + b.yaw, a.roll + b.roll}; }
+
+// The collision cylinder the engine reports: CollisionComponent's
+// CollisionRadius/CollisionHeight (the half height), falling back to the
+// actor's own props. Shared by GetBoundingCylinder, PlayerCanSeeMe and
+// ReachedDestination.
+void bounding_cylinder(World& w, Object* o, float* radius, float* height) {
+    *radius = 0.f;
+    *height = 0.f;
+    Object* comp = get_obj_ref(w, o, "CollisionComponent");
+    if (!comp) comp = get_obj_ref(w, o, "CylinderComponent");
+    if (comp) {
+        *radius = float_on(comp, "CollisionRadius", 0.f);
+        *height = float_on(comp, "CollisionHeight", 0.f);
+    }
+    if (*radius == 0.f && o) *radius = float_on(o, "CollisionRadius", 0.f);
+    if (*height == 0.f && o) *height = float_on(o, "CollisionHeight", 0.f);
+}
+
+bool array_contains(Object* o, const char* field, Object* item) {
+    Property* ap = o && o->cls ? o->cls->find_prop(names().make(field)) : nullptr;
+    if (!ap || ap->pk != PropKind::Array || !o->props) return false;
+    auto* arr = reinterpret_cast<ScriptArray*>(o->props + ap->offset);
+    Property* inner = prop_inner(ap);
+    if (!inner || inner->elem_size < int32_t(sizeof(Object*))) return false;
+    for (int32_t i = 0; i < arr->num; ++i) {
+        Object* cur = nullptr;
+        std::memcpy(&cur, static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(inner->elem_size),
+                    sizeof cur);
+        if (cur == item) return true;
+    }
+    return false;
+}
+
 Object* unlink_owner_skeletal_attachment(Object* owner, Object* component) {
     std::vector<Object*> pending;
     for (const char* field : {"AllComponents", "Components"}) {
@@ -3929,12 +4572,12 @@ Object* unlink_owner_skeletal_attachment(Object* owner, Object* component) {
 // UE3 uses bAttached for scene attachment and verifies direct membership in
 // Owner.Components before detaching from the actor. AMR's skeletal natives
 // also have an attachment path that sets a parent pointer without bAttached.
-void detach_from_any(Vm& vm, World& w, Object* self) {
-    if (!self || !self->props) return;
+bool detach_component(World& w, Object* self) {
+    if (!self || !self->props) return false;
     Object* owner = obj_ref(w, self, "Owner");
     Object* mesh = obj_ref(w, self, "AttachedToSkelComponent");
     const bool attached = bool_on(self, "bAttached");
-    if (!mesh && !attached) return;
+    if (!mesh && !attached) return false;
     const bool cross_actor = mesh && owner != obj_ref(w, mesh, "Owner");
     const bool direct = attached && !cross_actor &&
                         (!owner || array_remove(owner, "Components", self));
@@ -3945,58 +4588,45 @@ void detach_from_any(Vm& vm, World& w, Object* self) {
     } else if (!direct) {
         mesh = unlink_owner_skeletal_attachment(owner, self);
     }
-    if (!direct && !mesh) return;
+    if (!direct && !mesh) return false;
     if (direct || (owner && owner == obj_ref(w, mesh, "Owner"))) {
         array_remove(owner, "AllComponents", self);
         w.set_object(self, "Owner", nullptr);
     }
     set_bool_on(self, "bAttached", false);
-    log_once(vm, "Engine.ActorComponent.DetachFromAny",
-             "attachment state is cleared; scene and physics notifications are omitted");
+    return true;
 }
 
 void n_DetachFromAny(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.finish(f);
-    detach_from_any(vm, W(vm, f), self);
+    if (detach_component(W(vm, f), self))
+        log_once(vm, "Engine.ActorComponent.DetachFromAny",
+                 "attachment state is cleared; scene and physics notifications are omitted");
 }
 
-// UObject::IsTemplate: this object or one of its outers is a class default
-// object or an archetype.
-bool is_template_object(const Object* o) {
-    for (; o; o = o->outer)
-        if (o->flags & (RF_ClassDefaultObject | RF_ArchetypeObject)) return true;
-    return false;
-}
-
-// UDecalComponent::ResetToDefaults: unless this is a template, clear
-// bHasBeenAttached, detach the component and copy back from the archetype
-// every property that is not native, DuplicateTransient or a component and
-// is declared by ActorComponent or one of its subclasses. Decals have no
-// render or receiver state here, so ReleaseResources and FreeStaticReceivers
-// have nothing to release.
+// UDecalComponent::ResetToDefaults: detach a live component and restore
+// its script-visible component fields from the archetype.
 void n_DecalResetToDefaults(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.finish(f);
-    if (!self || !self->props || !self->cls || is_template_object(self)) return;
-    World& w = W(vm, f);
+    if (!self || !self->cls || !self->props) return;
+    if (is_template_object(self)) return;
+
     set_bool_on(self, "bHasBeenAttached", false);
-    detach_from_any(vm, w, self);
-    const Object* archetype = self->archetype ? self->archetype : self->cls->cdo;
-    Class* component_class = vm.linker().find_class("Engine.ActorComponent");
-    if (!archetype || !archetype->props || !component_class) return;
-    constexpr uint64_t kDuplicateTransient = 0x0000000000200000ull;
-    for (Property* p : self->cls->all_props) {
-        if (p->prop_flags & (CPF_Native | kDuplicateTransient | CPF_Component)) continue;
-        const auto* owner = p->outer && p->outer->kind == ObjKind::Class ? static_cast<const Class*>(p->outer)
-                                                                         : nullptr;
-        bool under_component = false;
-        for (const Class* c = owner; c && !under_component; c = c->super_class())
-            under_component = c == component_class;
-        if (!under_component) continue;
-        prop_copy(p, self->props + p->offset, archetype->props + p->offset);
+    detach_component(W(vm, f), self);
+    auto* defaults = self->archetype ? self->archetype : self->cls->cdo;
+    Class* component = vm.linker().find_class("Engine.ActorComponent");
+    if (component && defaults && defaults->props) {
+        constexpr uint64_t skip = CPF_Native | CPF_DuplicateTransient | CPF_Component;
+        for (const Property* prop : self->cls->all_props) {
+            if ((prop->prop_flags & skip) || !prop->outer || prop->outer->kind != ObjKind::Class ||
+                !class_is_a(static_cast<const Class*>(prop->outer), component)) continue;
+            const Property* source = defaults->cls ? defaults->cls->find_prop(prop->name) : nullptr;
+            if (source == prop)
+                prop_copy(prop, self->props + prop->offset, defaults->props + source->offset);
+        }
     }
     log_once(vm, "Engine.DecalComponent.ResetToDefaults",
-             "the decal is detached and its template properties are restored; there are no "
-             "decal render resources or receivers to release");
+             "component state is restored from its archetype; the host has no projected decal resources");
 }
 
 // Stock cameras preallocate eight instances in PostBeginPlay. Cameras that
@@ -4270,6 +4900,307 @@ void n_IsEditor(Vm& vm, Frame& f, Object*, uint8_t* r) {
     if (r) put_bool(r, false);
 }
 
+// The stock world caches the first gravity lookup. A GravityVolume
+// overrides the value, including zero, before rigid-body scaling.
+void n_GetActorTargetLocation(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    vm.get_object(f);
+    vm.get_bool(f);
+    vm.finish(f);
+    if (result) put_vec(result, W(vm, f).get_vec(self, "Location"));
+}
+
+void n_GetKynapsePawnTargetLocation(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    Object* requester = vm.get_object(f);
+    vm.get_bool(f);  // Both alternate-location values use the same getter.
+    vm.finish(f);
+    if (!result) return;
+    World& world = W(vm, f);
+    auto& lk = world.linker();
+    const auto* alice_class = lk.find_class("AliceGame.AlicePawn");
+    Object* alice = requester;
+    if (requester && requester->is_a(lk.find_class("AliceGame.AliceProjectile")))
+        alice = obj_ref(world, obj_ref(world, requester, "WeaponOwner"), "Instigator");
+    else if (requester && requester->is_a(lk.find_class("AliceGame.WeaponForAlice")))
+        alice = obj_ref(world, requester, "Instigator");
+    Object* controller = alice && alice->is_a(alice_class)
+        ? obj_ref(world, alice, "Controller") : nullptr;
+    if (controller && controller->is_a(lk.find_class("AliceGame.AlicePlayerController"))) {
+        const auto* socket = class_prop(controller, "TargetNPCSocket");
+        if (const auto* type = prop_struct_type(socket)) {
+            if (const auto* location = type->find_prop(names().make("CollisionSocketLocation"))) {
+                std::memcpy(result, controller->props + socket->offset + location->offset, sizeof(Vec3));
+                return;
+            }
+        }
+    }
+    put_vec(result, world.get_vec(self, "Location"));
+}
+
+Object* render_physical_material(World& world, Object* material) {
+    const auto* interface_class = world.linker().find_class("Engine.MaterialInterface");
+    const auto* instance_class = world.linker().find_class("Engine.MaterialInstance");
+    std::set<Object*> visited;
+    for (auto* current = material; current && current->is_a(interface_class); ) {
+        const bool instance = current->is_a(instance_class);
+        if (instance && (world.get_bool(current, "ReentrantFlag") || !visited.insert(current).second)) {
+            auto* engine = world.game_engine();
+            auto* fallback = obj_ref(world, engine, "DefaultMaterial");
+            if (!fallback) {
+                const auto* name = class_prop(engine, "DefaultMaterialName");
+                if (name && name->pk == PropKind::Str && engine->props)
+                    fallback = world.linker().find(str_get(*reinterpret_cast<const ScriptArray*>(
+                        engine->props + name->offset)), "Material");
+            }
+            return obj_ref(world, fallback, "PhysMaterial");
+        }
+        if (auto* physical = obj_ref(world, current, "PhysMaterial")) return physical;
+        current = instance ? obj_ref(world, current, "Parent") : nullptr;
+    }
+    return nullptr;
+}
+
+void n_GetPhysMatFromStaticMesh(Vm& vm, Frame& f, Object*, uint8_t* result) {
+    Object* mesh = vm.get_object(f);
+    vm.finish(f);
+    if (!result) return;
+    World& world = W(vm, f);
+    put_object(result, render_physical_material(world, static_mesh_first_material(world.linker(), mesh)));
+}
+
+void n_IsWalkingOnOrientalRock(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    uint8_t temporary[sizeof(Object*)]{};
+    Property* out_prop = nullptr;
+    auto* out = vm.get_ref(f, temporary, &out_prop);
+    vm.finish(f);
+    if (out) put_object(out, nullptr);
+    auto& w = W(vm, f);
+    auto* pawn = obj_ref(w, self, "MyAlicePawn");
+    if (!w.is_live(pawn))
+        vm.fail(&f, "IsWalkingOnOrientalRock has no live MyAlicePawn");
+
+    constexpr uint32_t flags = 0x20DFu; // AllBlocking plus terrain (SingleLineCheck).
+    const Vec3 from = w.get_vec(pawn, "Location");
+    const Vec3 to{from.x, from.y, from.z - 200.f};
+    ActorLineTrace policy{pawn, ActorTraceTargets::Blocking, false, false, false, flags};
+    auto query = policy.geometry_query();
+    const auto filter = blocking_volume_trace_filter(pawn, flags);
+    query.filter = filter ? &filter : nullptr;
+    CollisionHit hit, actor_hit;
+    const bool terrain_hit = trace_geometry(&hit, from, to, {}, nullptr, &query);
+    if (actor_trace(w, pawn, from, to, {}, true, &actor_hit, &policy) &&
+        (!terrain_hit || actor_hit.time <= hit.time))
+        hit = actor_hit;
+    if (out) put_object(out, hit.actor);
+
+    Object* component = nullptr;
+    if (hit.actor && hit.actor->is_a(w.linker().find_class("Engine.StaticMeshActor")))
+        component = obj_ref(w, hit.actor, "StaticMeshComponent");
+    else if (hit.actor && hit.actor->is_a(w.linker().find_class("Engine.StaticMeshCollectionActor")))
+        component = hit.component;
+    Object* mesh = component && component->is_a(w.linker().find_class("Engine.StaticMeshComponent"))
+                       ? obj_ref(w, component, "StaticMesh") : nullptr;
+    bool rock = false;
+    if (mesh && mesh->is_a(w.linker().find_class("Engine.StaticMesh"))) {
+        std::string name = names().str(mesh->name);
+        for (char& ch : name)
+            if (ch >= 'A' && ch <= 'Z') ch = char(ch - 'A' + 'a');
+        for (const char* fragment : {"orientalrock_plat", "orientalrock_rockd",
+                                     "orientalrock_wall", "giantorientalrock_pillar"})
+            rock |= name.find(fragment) != std::string::npos;
+    }
+    if (result) put_bool(result, rock);
+}
+
+void reset_projectile_knockback(World& world, Object* weapon, Object* projectile) {
+    auto* config = world.get_object(weapon, "DefaultCombatGlobalConfig");
+    auto* rows = world.prop_of(config, "KnockBackParas");
+    auto* selected = world.prop_of(projectile, "KnockBackParameter");
+    auto* layout = prop_struct_type(selected);
+    auto* id = world.prop_of(projectile, "KnockBackID");
+    if (!layout || !id) return;
+    int32_t index = -1;
+    std::memcpy(&index, projectile->props + id->offset, sizeof index);
+    float scale = 0.f;
+    float duration = -1.f;
+    const auto* scale_prop = layout->find_prop(names().make("KnockBackScale"));
+    const auto* time_prop = layout->find_prop(names().make("KnockBackTotalTime"));
+    if (!scale_prop || !time_prop) return;
+    auto* inner = prop_inner(rows);
+    if (rows && prop_struct_type(inner) == layout) {
+        const auto& array = *reinterpret_cast<const ScriptArray*>(config->props + rows->offset);
+        if (array.data && index >= 0 && index < array.num) {
+            const auto* row = static_cast<const uint8_t*>(array.data) + size_t(index) * inner->elem_size;
+            std::memcpy(&scale, row + scale_prop->offset, sizeof scale);
+            std::memcpy(&duration, row + time_prop->offset, sizeof duration);
+        }
+    }
+    auto* dest = projectile->props + selected->offset;
+    put_float(dest + scale_prop->offset, scale);
+    put_float(dest + time_prop->offset, duration);
+}
+
+void reset_projectile(Vm& vm, Frame& f, Object* weapon, Object* projectile) {
+    if (!projectile) return;
+    World& world = W(vm, f);
+    reset_attack_actor_info(world.get_object(projectile, "RangeAttackActorList"));
+    const auto check_radius = world.get_float(projectile, "CheckRadius");
+    if (check_radius > world.get_float(projectile, "DamageRadius"))
+        world.set_float(projectile, "DamageRadius", check_radius + 20.f);
+    world.set_bool(projectile, "bInExplodeDamage", false);
+    world.set_float(projectile, "RadiusDamageLeftTime", world.get_float(projectile, "RadiusDamageTime"));
+    reset_projectile_knockback(world, weapon, projectile);
+    world.set_float(projectile, "ProjectFileAngleCurveStartValue",
+                    world.get_float(weapon, "ProjectFileAngleCurveStartValue"));
+    world.set_byte(projectile, "ManuallyCurveType", world.get_byte(weapon, "ManuallyCurveType"));
+    world.set_float(projectile, "CustomGravityScaling", 0.f);
+
+    Object* trace = world.get_object(projectile, "ProjTrace");
+    if (!trace) return;
+    world.set_float(trace, "RefSpeed", world.get_float(projectile, "Speed"));
+    for (const char* tolerance : {"AngleToleranceXY", "AngleToleranceZ"})
+        world.set_float(trace, tolerance, world.get_float(projectile, tolerance));
+
+    auto* instigator = world.get_object(weapon, "Instigator");
+    auto* controller = world.get_object(instigator, "Controller");
+    const bool first_person = is_first_person_view(vm, controller);
+    const float max_distance = world.get_float(projectile, "MaxShotDist");
+
+    Object* target = nullptr;
+    if (!first_person && instigator && instigator->is_a(vm.linker().find_class("AliceGame.AlicePawn"))) {
+        target = current_attack_target_actor(world, instigator);
+    } else if (!first_person && instigator && vm.find_function(instigator, names().make("GetCurrentAttackTargetActor"))) {
+        if (!world.event_parms(instigator, "GetCurrentAttackTargetActor", {},
+            [&](Function* fn, const uint8_t* parms) {
+                if (fn->return_prop)
+                    std::memcpy(&target, parms + fn->return_prop->offset, sizeof target);
+            })) vm.fail(&f, "projectile target query failed");
+    }
+    Vec3 destination = world.get_vec(projectile, "Location");
+    PlayerCameraPOV pov;
+    if (first_person) {
+        // EyeStaff +0x45C uses the camera cache, not control rotation, reticle
+        // lock selection or the muzzle. The optional NPC correction uses
+        // the actor cached by DoCrossHairLineCheck, independent of lock-on.
+        if (!read_camera_cache(world.get_object(controller, "PlayerCamera"), &pov))
+            vm.fail(&f, "EyeStaff first-person aim has no live CameraCache.POV");
+        float direction[3]{};
+        rot_to_vector(pov.rotation.pitch, pov.rotation.yaw, direction);
+        destination = {pov.location.x + max_distance * direction[0],
+                       pov.location.y + max_distance * direction[1],
+                       pov.location.z + max_distance * direction[2]};
+        npc_reticle_socket_destination(world, world.get_object(controller, "AimingReticuleTarget"),
+                                      pov.location, {direction[0], direction[1], direction[2]},
+                                      &destination);
+    } else if (target) {
+        if (!world.event_parms(target, "GetTargetLocation",
+            [&](Function* fn, uint8_t* parms) { fill_first_object_parm(fn, parms, &weapon); },
+            [&](Function* fn, const uint8_t* parms) {
+                std::memcpy(&destination, parms + fn->return_prop->offset, sizeof destination);
+            })) vm.fail(&f, "projectile target aiming point query failed");
+    } else {
+        const auto velocity = world.get_vec(projectile, "Velocity");
+        const float squared = velocity.x * velocity.x + velocity.y * velocity.y + velocity.z * velocity.z;
+        if (squared >= 1e-8f) {
+            const float distance = squared == 1.f ? max_distance : max_distance / detmath::sqrt(squared);
+            destination = {destination.x + velocity.x * distance, destination.y + velocity.y * distance,
+                           destination.z + velocity.z * distance};
+        }
+    }
+    world.set_object(trace, "TargetEnemyActor", target);
+    world.set_vec(trace, "DestLocation", destination);
+
+#ifdef AMR_FIGHT_DIAGNOSTICS
+    if (projectile_aim_trace()) {
+        const auto* state = vm.current_state_frame(controller);
+        const auto control = world.get_rot(controller, "Rotation");
+        read_camera_cache(world.get_object(controller, "PlayerCamera"), &pov);
+        std::fprintf(stderr,
+            "AIM t=%.6f %s state=%s trace=%s fps=%d control=%d,%d,%d cache=%.4f,%.4f,%.4f cache_rot=%d,%d,%d D=%.4f,%.4f,%.4f\n",
+            world.time(), projectile->path().c_str(), state && state->state ? state->state->path().c_str() : "None",
+            trace->path().c_str(), first_person, control.pitch, control.yaw, control.roll,
+            pov.location.x, pov.location.y, pov.location.z, pov.rotation.pitch, pov.rotation.yaw, pov.rotation.roll,
+            destination.x, destination.y, destination.z);
+    }
+#endif
+    init_projectile_trace(vm, trace, weapon, projectile, max_distance);
+    if (trace->is_a(vm.linker().find_class("AliceGame.PepperGrinderPrimaryProjectileTrace")))
+        relocate_pepper_projectile(vm, trace, weapon, projectile);
+    world.set_vec(projectile, "LastLocation", world.get_vec(projectile, "Location"));
+    if (world.get_object(projectile, "RigidBall")) world.set_float(projectile, "LifeSpan", 0.f);
+}
+
+void n_ResetProjectileInitPara(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Object* projectile = vm.get_object(f);
+    vm.finish(f);
+    if (self && self->is_a(vm.linker().find_class("AliceGame.WeaponForNPC")))
+        reset_npc_projectile(vm, f, self, projectile);
+    else
+        reset_projectile(vm, f, self, projectile);
+}
+
+void n_EyeStaffResetProjectileInitPara(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Object* projectile = vm.get_object(f);
+    vm.finish(f);
+    World& world = W(vm, f);
+    if (Object* trace = world.get_object(projectile, "ProjTrace")) {
+        if (trace->is_a(vm.linker().find_class("AliceGame.AliceGameProjectileTrace_MagicRandomCurve")))
+            set_int_on(trace, "TraceIndex", int32_t(core_natives_projectile_rand() % 3));
+        if (trace->is_a(vm.linker().find_class("AliceGame.PepperGrinderPrimaryProjectileTrace"))) {
+            const auto* property = world.prop_of(self, "FireSocketArray");
+            if (const auto* inner = prop_inner(property); inner && inner->pk == PropKind::Name) {
+                const auto& sockets = *reinterpret_cast<const ScriptArray*>(self->props + property->offset);
+                if (sockets.data && sockets.num > 0) {
+                    const auto index = core_natives_projectile_rand() % uint32_t(sockets.num);
+                    world.set_name(trace, "ReplacedFireSocket", static_cast<const Name*>(sockets.data)[index]);
+                }
+            }
+        }
+    }
+    reset_projectile(vm, f, self, projectile);
+}
+
+// UE3 Weapon.ProjectileFire uses the physical start, then re-aims from it
+// if it differs from the view ray. Preserve the virtual GetMuzzleLoc.
+void n_GetPhysicalFireStartLoc(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    Vec3 aim{};
+    vm.get_struct(f, &aim, sizeof aim);
+    vm.finish(f);
+    World& world = W(vm, f);
+    Vec3 muzzle{};
+    if (!world.event_parms(self, "GetMuzzleLoc", {}, [&](Function* fn, const uint8_t* parms) {
+            if (fn->return_prop) std::memcpy(&muzzle, parms + fn->return_prop->offset, sizeof muzzle);
+        })) vm.fail(&f, "Weapon.GetMuzzleLoc failed");
+
+    Object* instigator = world.get_object(self, "Instigator");
+    Object* cylinder = obj_ref(world, instigator, "CylinderComponent");
+    constexpr float kNearlyZero = 0.0001f;
+    if (cylinder && (std::fabs(aim.x) >= kNearlyZero || std::fabs(aim.y) >= kNearlyZero ||
+                     std::fabs(aim.z) >= kNearlyZero)) {
+        const Vec3 loc = world.get_vec(instigator, "Location");
+        const Vec3 offset = world.get_vec(cylinder, "Translation");
+        const float center_x = loc.x - offset.x;
+        const float center_y = loc.y - offset.y;
+        const float radius = world.get_float(cylinder, "CollisionRadius");
+        const auto distance = [&](Vec3 point) {
+            float x = point.x - center_x;
+            float y = point.y - center_y;
+            return detmath::sqrt(x * x + y * y);
+        };
+        const float outward = distance(muzzle);
+        if (outward > radius) {
+            muzzle = {muzzle.x - aim.x * outward, muzzle.y - aim.y * outward,
+                      muzzle.z - aim.z * outward};
+            const float pulled = distance(muzzle);
+            if (pulled >= radius && pulled > kNearlyZero) {
+                const float correction = (pulled - radius + 2.0f) / pulled;
+                muzzle.x += (center_x - muzzle.x) * correction;
+                muzzle.y += (center_y - muzzle.y) * correction;
+            }
+        }
+    }
+    if (result) std::memcpy(result, &muzzle, sizeof muzzle);
+}
+
 // APawn::GetPawnViewLocation (retail 0x82575308, a native event): Location
 // raised by BaseEyeHeight along world Z. The cooked AliceGame script declares
 // no override, so AlicePawn and the grunts use this body.
@@ -4471,101 +5402,9 @@ void n_GetViewTarget(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 
 // UPrimitiveComponent::AddImpulse (SUB_827AB8B8): applies the impulse to the
 // named body's PhysX actor. No rigid bodies exist here.
-void n_PrimitiveAddImpulse(Vm& vm, Frame& f, Object*, uint8_t* r) {
-    Vec3 impulse{};
-    vm.get_struct(f, &impulse, sizeof impulse);
-    Vec3 position{};
-    vm.get_struct(f, &position, sizeof position);
-    (void)vm.get_name(f);
-    (void)vm.get_bool(f);
-    vm.finish(f);
-    (void)r;
-    log_once(vm, "Engine.PrimitiveComponent.AddImpulse",
-             "there is no rigid body; the impulse, position, bone and velocity-change flag are "
-             "dropped");
-}
-
 // UPrimitiveComponent::SetCullDistance (SUB_823FBDC8): writes
 // CachedMaxDrawDistance when it changes; the deferred reattach is render-only.
-void n_SetCullDistance(Vm& vm, Frame& f, Object* self, uint8_t* r) {
-    float d = vm.get_float(f);
-    vm.finish(f);
-    (void)r;
-    if (!self || !self->props) return;
-    if (Property* p = class_prop(self, "CachedMaxDrawDistance")) {
-        if (p->pk == PropKind::Float) {
-            float cur = 0.f;
-            std::memcpy(&cur, self->props + p->offset, 4);
-            if (cur != d) std::memcpy(self->props + p->offset, &d, 4);
-        }
-    }
-    log_once(vm, "Engine.PrimitiveComponent.SetCullDistance",
-             "CachedMaxDrawDistance is written; the deferred reattach and bounds update are not "
-             "simulated");
-}
-
-// --- W1 enemy reach --------------------------------------------------------
-// The standard Engine natives the enemy classes (AliceGameKynapsePawn family
-// and their weapons/controllers) call. Behaviours follow the UE3 reference
-// (Development/Src/Engine: UnPawn.cpp, UnController.cpp, UnScript.cpp,
-// UnSkeletalComponent.cpp, UnPhysComponent.cpp, UnParticleComponents.cpp,
-// UnSceneCapture.cpp). Parts that need a system this runtime does not have
-// (navigation, rigid bodies, sockets on unloaded meshes, debug rendering,
-// fluid simulation) are logged once per native, exactly as skipped.
-
-Vec3 vec_add(const Vec3& a, const Vec3& b) { return Vec3{a.x + b.x, a.y + b.y, a.z + b.z}; }
-Vec3 vec_sub(const Vec3& a, const Vec3& b) { return Vec3{a.x - b.x, a.y - b.y, a.z - b.z}; }
-Vec3 vec_scale(const Vec3& a, float s) { return Vec3{a.x * s, a.y * s, a.z * s}; }
-float vec_dot(const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
-float vec_size2d_sq(const Vec3& a) { return a.x * a.x + a.y * a.y; }
-Vec3 vec_on(Object* o, const char* name) {
-    Vec3 v{};
-    Property* p = class_prop(o, name);
-    if (p && p->pk == PropKind::Struct && o && o->props) std::memcpy(&v, o->props + p->offset, 12);
-    return v;
-}
-// FRotationMatrix(R).TransformFVector(V) = V.x*X + V.y*Y + V.z*Z.
-Vec3 rot_transform(const Rot3& r, const Vec3& v) {
-    float x[3], y[3], z[3];
-    rot_axes(r.pitch, r.yaw, r.roll, x, y, z);
-    return Vec3{v.x * x[0] + v.y * y[0] + v.z * z[0],
-                v.x * x[1] + v.y * y[1] + v.z * z[1],
-                v.x * x[2] + v.y * y[2] + v.z * z[2]};
-}
-Rot3 rot_add(const Rot3& a, const Rot3& b) { return Rot3{a.pitch + b.pitch, a.yaw + b.yaw, a.roll + b.roll}; }
-
-// The collision cylinder the engine reports: CollisionComponent's
-// CollisionRadius/CollisionHeight (the half height), falling back to the
-// actor's own props. Shared by GetBoundingCylinder, PlayerCanSeeMe and
-// ReachedDestination.
-void bounding_cylinder(World& w, Object* o, float* radius, float* height) {
-    *radius = 0.f;
-    *height = 0.f;
-    Object* comp = get_obj_ref(w, o, "CollisionComponent");
-    if (!comp) comp = get_obj_ref(w, o, "CylinderComponent");
-    if (comp) {
-        *radius = float_on(comp, "CollisionRadius", 0.f);
-        *height = float_on(comp, "CollisionHeight", 0.f);
-    }
-    if (*radius == 0.f && o) *radius = float_on(o, "CollisionRadius", 0.f);
-    if (*height == 0.f && o) *height = float_on(o, "CollisionHeight", 0.f);
-}
-
-bool array_contains(Object* o, const char* field, Object* item) {
-    Property* ap = o && o->cls ? o->cls->find_prop(names().make(field)) : nullptr;
-    if (!ap || ap->pk != PropKind::Array || !o->props) return false;
-    auto* arr = reinterpret_cast<ScriptArray*>(o->props + ap->offset);
-    Property* inner = prop_inner(ap);
-    if (!inner || inner->elem_size < int32_t(sizeof(Object*))) return false;
-    for (int32_t i = 0; i < arr->num; ++i) {
-        Object* cur = nullptr;
-        std::memcpy(&cur, static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(inner->elem_size),
-                    sizeof cur);
-        if (cur == item) return true;
-    }
-    return false;
-}
-
+// UPrimitiveComponent::SetRBChannel (SUB_827AD1E0): RBChannel = Channel.
 // AController's destination position is stored relative to its base.
 void set_based_position(Object* o, const char* name, Object* base, const Vec3& pos) {
     Property* p = class_prop(o, name);
@@ -4595,6 +5434,35 @@ Vec3 based_position_world(World& w, Object* o, const char* name) {
     return out;
 }
 
+// USkeletalMeshComponent's Attachments array (Attachment structs with a
+// Component and a BoneName), the list AttachComponentToSocket appends to and
+// DetachComponent removes from.
+void attachments_add(Object* skel, Object* component, Name bone) {
+    Property* ap = class_prop(skel, "Attachments");
+    if (!ap || ap->pk != PropKind::Array || !skel || !skel->props) return;
+    auto* arr = reinterpret_cast<ScriptArray*>(skel->props + ap->offset);
+    Property* inner = prop_inner(ap);
+    if (!inner || !inner->ref || inner->elem_size <= 0) return;
+    Struct* s = static_cast<Struct*>(inner->ref);
+    Property* cp = s->find_prop(names().make("Component"));
+    Property* bp = s->find_prop(names().make("BoneName"));
+    if (!cp) return;
+    const int32_t es = inner->elem_size;
+    for (int32_t i = 0; i < arr->num; ++i) {
+        uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es);
+        Object* cur = nullptr;
+        std::memcpy(&cur, e + cp->offset, sizeof cur);
+        if (cur == component) {
+            if (bp && bp->pk == PropKind::Name) std::memcpy(e + bp->offset, &bone, sizeof bone);
+            return;
+        }
+    }
+    array_resize(*arr, arr->num + 1, es);
+    uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(arr->num - 1) * size_t(es);
+    std::memset(e, 0, size_t(es));
+    std::memcpy(e + cp->offset, &component, sizeof component);
+    if (bp && bp->pk == PropKind::Name) std::memcpy(e + bp->offset, &bone, sizeof bone);
+}
 
 // UParticleSystemComponent::SetVectorParameter/SetColorParameter store into the
 // InstanceParameters array (FParticleSysParam: Name, ParamType, Scalar, Vector,
@@ -4639,6 +5507,11 @@ void psc_set_param(Object* self, Name pname, uint8_t param_type, const uint8_t* 
 Object* pawn_controller(World& w, Object* self, Object* opt) {
     return opt ? opt : obj_ref(w, self, "Controller");
 }
+bool is_player_controller(Vm& vm, Object* c) {
+    if (!c) return false;
+    Class* pc = vm.linker().find_class("Engine.PlayerController");
+    return pc && c->is_a(pc);
+}
 void n_IsLocallyControlled(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Object* opt = vm.get_object(f);
     if (!vm.last_parm_given()) opt = nullptr;
@@ -4674,41 +5547,27 @@ void n_GetBoundingCylinder(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (out_h) put_float(out_h, height);
 }
 
-// AActor::SetHardAttach (SUB_826B07E8): stores bHardAttach (the optional
-// parameter defaults to the current value) and rebases when it changes.
+// AActor::SetHardAttach (SUB_826B07E8) silently unbases and rebases on a change.
 void n_SetHardAttach(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     bool v = vm.get_bool(f);
-    if (!vm.last_parm_given()) v = bool_on(self, "bHardAttach");
+    if (!f.parm_buffer && !vm.last_parm_given()) v = bool_on(self, "bHardAttach");
     vm.finish(f);
     (void)r;
-    if (self && self->props)
-        if (Property* p = class_prop(self, "bHardAttach"))
-            if (p->pk == PropKind::Bool) bool_set(p, self->props + p->offset, v);
-    log_once(vm, "Engine.Actor.SetHardAttach",
-             "the rebase on a hard-attach change needs the component scene; only bHardAttach is written");
+    if (!self || !self->props || v == bool_on(self, "bHardAttach")) return;
+    World& world = W(vm, f);
+    Object* base = world.get_object(self, "Base");
+    Object* component = obj_ref(world, self, "BaseSkelComponent");
+    const Name bone = world.get_name(self, "BaseBoneName");
+    if (base) set_actor_base(world, self, nullptr, nullptr, Name{}, false);
+    set_bool_on(self, "bHardAttach", v);
+    if (base) set_actor_base(world, self, base, component, bone, false);
 }
 
-// AActor::GetGravityZ (SUB_8258BF78): the physics volume's Gravity.Z, else the
-// world info's GlobalGravityZ/DefaultGravityZ, else the same -750 default the
-// pawn movement uses.
-void n_GetGravityZ(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+// World gravity is cached. A GravityVolume overrides it before rigid-body scaling.
+void n_GetGravityZ(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     vm.finish(f);
-    World& w = W(vm, f);
-    float g = 0.f;
-    if (Object* pv = get_obj_ref(w, self, "PhysicsVolume"))
-        if (Property* gp = class_prop(pv, "Gravity"))
-            if (gp->pk == PropKind::Struct && gp->size() >= 12 && pv->props) {
-                Vec3 gv{};
-                std::memcpy(&gv, pv->props + gp->offset, sizeof gv);
-                if (gv.z != 0.f) g = gv.z;
-            }
-    if (g == 0.f)
-        if (Object* wi = w.world_info()) {
-            g = w.get_float(wi, "GlobalGravityZ");
-            if (g == 0.f) g = w.get_float(wi, "DefaultGravityZ");
-        }
-    if (g == 0.f) g = kDefaultGravityZ;
-    if (r) put_float(r, g);
+    const float gravity = actor_gravity_z(W(vm, f), self);
+    if (result) put_float(result, gravity);
 }
 
 // AActor::IsBasedOn: walk the Base chain looking for TestActor.
@@ -4722,6 +5581,32 @@ void n_IsBasedOn(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (r) put_bool(r, found);
 }
 
+// AActor::IsPlayerOwned uses IsPlayerOwner on the top owner's controller.
+void n_IsPlayerOwned(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    vm.finish(f);
+    World& w = W(vm, f);
+    Object* top = self;
+    for (int guard = 0; top && guard < 64; ++guard) {
+        Object* owner = obj_ref(w, top, "Owner");
+        if (!owner) break;
+        top = owner;
+    }
+    Object* controller = nullptr;
+    if (top) {
+        Class* ctrl = vm.linker().find_class("Engine.Controller");
+        Class* pawn = vm.linker().find_class("Engine.Pawn");
+        if (ctrl && top->is_a(ctrl))
+            controller = top;
+        else if (pawn && top->is_a(pawn))
+            controller = obj_ref(w, top, "Controller");
+    }
+    bool owned = false;
+    if (controller && controller->props) {
+        if (Property* p = class_prop(controller, "bIsPlayer"))
+            owned = p->pk == PropKind::Bool && bool_get(p, controller->props + p->offset);
+    }
+    if (r) put_bool(r, owned);
+}
 
 // AActor::PlayerCanSeeMe (native 532): single-player modes check the last
 // render time; otherwise each player controller's TestCanSeeMe (distance,
@@ -5066,8 +5951,6 @@ void n_SetPushesRigidBodies(Vm& vm, Frame& f, Object* self, uint8_t* r) {
              "no rigid bodies exist; bPushesRigidBodies is written and nothing is pushed");
 }
 
-
-
 // USkeletalMeshComponent::GetSocketByName: the mesh's socket object. Mesh
 // assets are not loaded, so None is returned (the engine's no-mesh case).
 void n_GetSocketByName(Vm& vm, Frame& f, Object*, uint8_t* r) {
@@ -5090,40 +5973,75 @@ void n_FindBodyInstanceNamed(Vm& vm, Frame& f, Object*, uint8_t* r) {
     if (r) put_object(r, nullptr);
 }
 
-
+// USkeletalMeshComponent::SetPhysicsAsset: stores the PhysicsAsset property.
 // UPrimitiveComponent rigid-body natives. Without a physics body the engine's
 // calls do nothing (GetNxActor is null), so the parameters are read and the
 // call is dropped; the collision-channel flags are plain properties and are
 // written.
+// The host has no rigid bodies. Channel and filter writes remain reflected.
 void n_SetRBChannel(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     uint8_t channel = vm.get_byte(f);
     vm.finish(f);
     (void)r;
-    if (!self || !self->props) return;
-    if (Property* p = class_prop(self, "RBChannel"))
-        if (p->pk == PropKind::Byte) self->props[p->offset] = channel;
+    if (self && self->props)
+        if (Property* p = class_prop(self, "RBChannel"))
+            if (p->pk == PropKind::Byte) self->props[p->offset] = channel;
     log_once(vm, "Engine.PrimitiveComponent.SetRBChannel",
-             "RBChannel is written; UpdatePhysicsToRBChannels has no physics bodies to update");
+             "no physics body exists; RBChannel is written and no body channel is updated");
 }
-
-// UPrimitiveComponent::SetRBCollidesWithChannel (SUB_827AD078): sets one bit of
-// the RBCollideWithChannels container. The container is a bitfield struct whose
-// fields follow ERBCollisionChannel order, so the channel byte indexes them.
 void n_SetRBCollidesWithChannel(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     uint8_t channel = vm.get_byte(f);
     bool collides = vm.get_bool(f);
     vm.finish(f);
     (void)r;
-    if (!self || !self->props) return;
+    // RBCollideWithChannels is the script mirror of the channel bitfield: the
+    // bool fields in declaration order are the channel bits.
     Property* p = class_prop(self, "RBCollideWithChannels");
-    if (!p || p->pk != PropKind::Struct || !p->ref) return;
-    Struct* s = static_cast<Struct*>(p->ref);
-    if (channel >= s->all_props.size()) return;
-    Property* field = s->all_props[channel];
-    if (field->pk != PropKind::Bool) return;
-    bool_set(field, self->props + p->offset + field->offset, collides);
+    if (p && p->pk == PropKind::Struct && p->ref && self && self->props) {
+        Struct* s = static_cast<Struct*>(p->ref);
+        int32_t idx = 0;
+        for (Property* q : s->all_props) {
+            if (q->pk != PropKind::Bool) continue;
+            if (idx == channel) {
+                bool_set(q, self->props + p->offset + q->offset, collides);
+                break;
+            }
+            ++idx;
+        }
+    }
     log_once(vm, "Engine.PrimitiveComponent.SetRBCollidesWithChannel",
-             "the channel bit is written; UpdatePhysicsToRBChannels has no physics bodies to update");
+             "no physics body exists; the RBCollideWithChannels bit is written and no body is updated");
+}
+void n_AddImpulse(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    Vec3 impulse{};
+    vm.get_struct(f, &impulse, sizeof impulse);
+    Vec3 pos{};
+    vm.get_struct(f, &pos, sizeof pos);
+    if (!vm.last_parm_given()) pos = Vec3{0, 0, 0};
+    Name bone = vm.get_name(f);
+    if (!vm.last_parm_given()) bone = Name{};
+    bool vel_change = vm.get_bool(f);
+    if (!vm.last_parm_given()) vel_change = false;
+    vm.finish(f);
+    (void)r;
+    (void)impulse;
+    (void)pos;
+    (void)bone;
+    (void)vel_change;
+    log_once(vm, "Engine.PrimitiveComponent.AddImpulse",
+             "no rigid body exists (the engine's GetNxActor is null); the impulse is dropped");
+}
+void n_SetRBLinearVelocity(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    Vec3 vel{};
+    vm.get_struct(f, &vel, sizeof vel);
+    bool add = vm.get_bool(f);
+    if (!vm.last_parm_given()) add = false;
+    vm.finish(f);
+    (void)r;
+    (void)vel;
+    (void)add;
+    log_once(vm, "Engine.PrimitiveComponent.SetRBLinearVelocity",
+             "no rigid body exists; the velocity is dropped");
 }
 
 // UPrimitiveComponent::WakeRigidBody (SUB_827AA688): wakes the named body.
@@ -5135,13 +6053,12 @@ void n_WakeRigidBody(Vm& vm, Frame& f, Object*, uint8_t* r) {
              "there is no rigid body; the wake (and the named bone) is dropped");
 }
 
-// The host has no PhysX actor for this primitive. UE3's sleep operation
-// has no effect when GetNxActor returns null.
+// A component without a PhysX actor has no body to put to sleep.
 void n_PutRigidBodyToSleep(Vm& vm, Frame& f, Object*, uint8_t*) {
     (void)vm.get_name(f);
     vm.finish(f);
     log_once(vm, "Engine.PrimitiveComponent.PutRigidBodyToSleep",
-             "there is no rigid body to put to sleep");
+             "no rigid body exists (the engine's GetNxActor is null)");
 }
 
 // The host has no rigid bodies to receive the impulse. UE3 also forwards
@@ -5190,9 +6107,6 @@ void n_EnableBoneSpring(Vm& vm, Frame& f, Object* self, uint8_t* r) {
              "created");
 }
 
-
-// UUILabel::SetValue (SUB_8252C4E0): applies the text to the label's data-store
-// binding (DataSource.MarkupString). No UI renders or data store resolves.
 void n_UILabelSetValue(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     std::string text = vm.get_str(f);
     vm.finish(f);
@@ -5290,19 +6204,26 @@ void n_GetLayerAlpha(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     }
     // get_ref deep-copies a non-empty out array into tmp; free that copy.
     array_free(tmp);
+
 }
 
-void n_SetRBLinearVelocity(Vm& vm, Frame& f, Object*, uint8_t* r) {
-    Vec3 vel{};
-    vm.get_struct(f, &vel, sizeof vel);
-    bool add = vm.get_bool(f);
-    if (!vm.last_parm_given()) add = false;
+// UPrimitiveComponent render-flag natives: plain properties; no renderer or
+// deferred reattach exists.
+void n_SetCullDistance(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    float d = vm.get_float(f);
     vm.finish(f);
     (void)r;
-    (void)vel;
-    (void)add;
-    log_once(vm, "Engine.PrimitiveComponent.SetRBLinearVelocity",
-             "no rigid body exists; the velocity is dropped");
+    if (!self || !self->props) return;
+    if (Property* p = class_prop(self, "CachedMaxDrawDistance")) {
+        if (p->pk == PropKind::Float) {
+            float cur = 0.f;
+            std::memcpy(&cur, self->props + p->offset, 4);
+            if (cur != d) std::memcpy(self->props + p->offset, &d, 4);
+        }
+    }
+    log_once(vm, "Engine.PrimitiveComponent.SetCullDistance",
+             "CachedMaxDrawDistance is written; the deferred reattach and bounds update are not "
+             "simulated");
 }
 
 void n_SetRBAngularVelocity(Vm& vm, Frame& f, Object*, uint8_t*) {
@@ -5344,17 +6265,6 @@ void n_SetIgnoreOwnerHidden(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     log_once(vm, "Engine.PrimitiveComponent.SetIgnoreOwnerHidden",
              "no component scene exists; bIgnoreOwnerHidden is written and no deferred reattach happens");
 }
-void n_SetDepthPriorityGroup(Vm& vm, Frame& f, Object* self, uint8_t* r) {
-    uint8_t group = vm.get_byte(f);
-    vm.finish(f);
-    (void)r;
-    if (self && self->props)
-        if (Property* p = class_prop(self, "DepthPriorityGroup"))
-            if (p->pk == PropKind::Byte) self->props[p->offset] = group;
-    log_once(vm, "Engine.PrimitiveComponent.SetDepthPriorityGroup",
-             "no renderer exists; DepthPriorityGroup is written and no scene reattach happens");
-}
-
 // UFluidSurfaceComponent::ApplyForce: the fluid simulation is not implemented.
 void n_FluidApplyForce(Vm& vm, Frame& f, Object*, uint8_t* r) {
     Vec3 pos{};
@@ -5425,7 +6335,6 @@ void n_GetMediumFont(Vm& vm, Frame& f, Object*, uint8_t* r) {
     if (r) put_object(r, nullptr);
 }
 
-
 // UParticleSystemComponent::SetVectorParameter / SetColorParameter.
 void n_SetVectorParameter(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Name pname = vm.get_name(f);
@@ -5458,57 +6367,6 @@ void n_CanBecomeDynamic(Vm& vm, Frame& f, Object* self, uint8_t* result) {
         !world.get_bool(self, "bNeverBecomeDynamic") && world.get_bool(self, "BlockRigidBody") &&
         !world.get_bool(self, "bDisableAllRigidBody");
     if (result) put_bool(result, admits);
-}
-
-void n_SetAbsolute(Vm& vm, Frame& f, Object* self, uint8_t*) {
-    World& world = W(vm, f);
-    constexpr const char* properties[] = {"AbsoluteTranslation", "AbsoluteRotation", "AbsoluteScale"};
-    bool values[3];
-    for (size_t i = 0; i < 3; ++i) {
-        values[i] = vm.get_bool(f);
-        if (!vm.last_parm_given()) values[i] = world.get_bool(self, properties[i]);
-    }
-    vm.finish(f);
-    for (size_t i = 0; i < 3; ++i) world.set_bool(self, properties[i], values[i]);
-    world.set_bool(self, "bNeedsUpdateTransform", true);
-}
-
-// AWeapon::GetPhysicalFireStartLoc: the GetMuzzleLoc event, pulled back inside
-// the instigator's collision cylinder when the muzzle sticks out of it.
-void n_GetPhysicalFireStartLoc(Vm& vm, Frame& f, Object* self, uint8_t* r) {
-    Vec3 aim{};
-    vm.get_struct(f, &aim, sizeof aim);
-    if (!vm.last_parm_given()) aim = Vec3{0, 0, 0};
-    vm.finish(f);
-    World& w = W(vm, f);
-    Vec3 muzzle = self ? w.get_vec(self, "Location") : Vec3{0, 0, 0};
-    if (self) {
-        Vec3 out{0, 0, 0};
-        const bool found = w.event_parms(self, "GetMuzzleLoc", nullptr,
-                                         [&](Function* fn, const uint8_t* parms) {
-                                             if (fn->return_prop && fn->return_prop->pk == PropKind::Struct)
-                                                 std::memcpy(&out, parms + fn->return_prop->offset, 12);
-                                         });
-        if (found) muzzle = out;
-    }
-    Object* inst = obj_ref(w, self, "Instigator");
-    if (inst && (aim.x != 0.f || aim.y != 0.f || aim.z != 0.f)) {
-        Object* cyl = get_obj_ref(w, inst, "CylinderComponent");
-        if (!cyl) cyl = get_obj_ref(w, inst, "CollisionComponent");
-        if (cyl) {
-            const Vec3 cyl_loc = vec_sub(w.get_vec(inst, "Location"), vec_on(cyl, "Translation"));
-            const float muzzle_dist = std::sqrt(vec_size2d_sq(vec_sub(muzzle, cyl_loc)));
-            const float radius = float_on(cyl, "CollisionRadius", 0.f);
-            if (muzzle_dist > radius) {
-                const Vec3 pulled = vec_sub(muzzle, vec_scale(aim, muzzle_dist));
-                if (vec_size2d_sq(vec_sub(pulled, cyl_loc)) < radius * radius) muzzle = pulled;
-            }
-        }
-    }
-    log_once(vm, "Engine.Weapon.GetPhysicalFireStartLoc",
-             "only the collision-cylinder pull-in is applied; the engine's extra pull-in and edge "
-             "checks are not");
-    if (r) put_vec(r, muzzle);
 }
 
 // APortalTeleporter::TransformVectorDir / TransformHitLocation: without a
@@ -5575,6 +6433,25 @@ void n_TransformHitLocation(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 
 }  // namespace
 
+void skeletal_detach_socket_child(World& world, Object* parent, Object* child) {
+    if (!child) return;
+    std::unordered_set<Object*> visited;
+    for (auto* mesh = parent; mesh && visited.insert(mesh).second;
+         mesh = obj_ref(world, mesh, "ParentAnimComponent")) {
+        const auto children = skeletal_children(mesh);
+        if (std::find(children.begin(), children.end(), child) == children.end()) continue;
+        conditional_detach_component(world, child);
+        remove_skeletal_attachment(mesh, child);
+        if (child->is_a(world.linker().find_class("Engine.SkeletalMeshComponent")))
+            world.set_skeletal_attachment(child, nullptr);
+    }
+}
+
+void detach_registered_component(World& world, Object* owner, Object* component) {
+    if (component && array_remove(owner, "Components", component))
+        conditional_detach_component(world, component);
+}
+
 void tick_camera_anims(World& world, Object* camera, float dt) {
     recycle_finished_camera_anims(world, camera, dt);
 }
@@ -5634,15 +6511,98 @@ bool primitive_enable_force_translucency(World& w, Object* component, bool enabl
     return true;
 }
 
+bool pawn_revert_slide_move(World& w, Object* pawn, Vec3 start) {
+    return far_move_actor(w, pawn, start, false, false);
+}
+
+void pawn_set_slide_base(World& w, Object* pawn, Object* base, Vec3 floor) {
+    w.set_vec(pawn, "Floor", floor);
+    set_actor_base(w, pawn, base, nullptr, Name{}, true);
+}
+
 bool actor_set_physics(World& w, Object* actor, uint8_t physics) {
     if (!actor || !w.is_live(actor)) return false;
     if (get_byte(w, actor, "Physics", 0) == physics) return false;
     set_byte(w, actor, "Physics", physics);
+    if (physics == PHYS_Slide && w.get_object(actor, "Base")) {
+        w.set_vec(actor, "Floor", {0.f, 0.f, 1.f});
+        set_actor_base(w, actor, nullptr, nullptr, Name{}, true);
+    }
+    // Shared setter's vector clear only runs on a transition to None or Rotating.
+    if (retail_extent_enabled() && (physics == 0 || physics == 5)) {
+        w.set_vec(actor, "Velocity", {});
+        w.set_vec(actor, "Acceleration", {});
+    }
     if (Object* volume = get_obj_ref(w, actor, "PhysicsVolume"))
         w.event(volume, "PhysicsChangedFor", fill_first_object_parm, &actor);
     return true;
 }
 NativeFn alice_camera_project_native() { return n_AliceCameraProject; }
+
+void set_mesh_material(World& world, Object* component, int32_t slot, Object* material) {
+    auto* overrides = object_array(component, "Materials");
+    if (!overrides || slot < 0 || slot == INT32_MAX) return;
+    if (slot < overrides->num && object_array_at(*overrides, slot) == material) return;
+    if (slot >= overrides->num) array_resize(*overrides, slot + 1, sizeof(Object*));
+    static_cast<Object**>(overrides->data)[slot] = material;
+    world.set_bool(component, "bNeedsReattach", true);
+}
+
+float actor_gravity_z(World& world, Object* actor) {
+    auto* info = world.world_info();
+    auto* volume = world.get_object(actor, "PhysicsVolume");
+    float gravity;
+    if (volume && volume->is_a(world.linker().find_class("Engine.GravityVolume"))) {
+        gravity = world.get_float(volume, "GravityZ");
+    } else {
+        gravity = world.get_float(info, "WorldGravityZ");
+        if (gravity == 0.f) {
+            gravity = world.get_float(info, "GlobalGravityZ");
+            if (gravity == 0.f) gravity = world.get_float(info, "DefaultGravityZ");
+            world.set_float(info, "WorldGravityZ", gravity);
+        }
+    }
+    constexpr uint8_t rigid_body = 10;
+    if (world.get_byte(actor, "Physics") == rigid_body)
+        gravity *= world.get_float(info, "RBPhysicsGravityScaling");
+    return gravity;
+}
+
+void initialize_original_materials(World& world, Object* component) {
+    if (auto* snapshot = object_array(component, "OriginalMaterials"); snapshot && snapshot->num == 0)
+        snapshot_skeletal_materials(world, component, false);
+}
+
+void set_material_scalar_start_time(World& world, Object* instance, Name parameter, float offset) {
+    if (!instance || !instance->is_a(world.linker().find_class("Engine.MaterialInstanceTimeVarying"))) return;
+    const Property* array_prop = class_prop(instance, "ScalarParameterValues");
+    const auto* inner = prop_inner(array_prop);
+    const auto* type = prop_struct_type(inner);
+    if (!array_prop || array_prop->pk != PropKind::Array || !instance->props || !type) return;
+    auto* array = reinterpret_cast<ScriptArray*>(instance->props + array_prop->offset);
+    const auto* name = type->find_prop(names().make("ParameterName"));
+    const auto* time = type->find_prop(names().make("StartTime"));
+    if (!name || !time) return;
+    const size_t stride = prop_element_stride(inner);
+    int32_t index = 0;
+    for (; index < array->num; ++index) {
+        Name current;
+        std::memcpy(&current, static_cast<const uint8_t*>(array->data) + size_t(index) * stride + name->offset,
+                    sizeof current);
+        if (current == parameter) break;
+    }
+    if (index == array->num) {
+        array_resize(*array, index + 1, int32_t(stride));
+        auto* added = static_cast<uint8_t*>(array->data) + size_t(index) * stride;
+        std::memcpy(added + name->offset, &parameter, sizeof parameter);
+        if (const auto* cycle = type->find_prop(names().make("CycleTime"))) {
+            const float one_second = 1.f;
+            std::memcpy(added + cycle->offset, &one_second, sizeof one_second);
+        }
+    }
+    const float start = float(world.time()) + offset;
+    std::memcpy(static_cast<uint8_t*>(array->data) + size_t(index) * stride + time->offset, &start, sizeof start);
+}
 
 void activate_particle_component(Object* component, Object* particle) {
     particle_set_template(component, particle);
@@ -5697,6 +6657,7 @@ void register_checkpoint_natives(Vm& vm) {
 }
 
 void register_engine_actor_natives(Vm& vm, World& world) {
+    register_previous_ability_camera_natives(vm);
     register_weapon_melee_natives(vm);
     register_npc_projectile_natives(vm);
     register_clock_bomb_natives(vm);
@@ -5712,13 +6673,18 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.FractureManager.CreateFSMParts", n_CreateFSMParts),
         NATIVE_CASE("Engine.Actor.SetLocation", n_SetLocation),
         NATIVE_CASE("Engine.Actor.SetLocationNoCheck", n_SetLocationNoCheck),
+        NATIVE_CASE("Engine.StaticMeshComponent.CanBecomeDynamic", n_CanBecomeDynamic),
         NATIVE_CASE("Engine.Actor.SetRotation", n_SetRotation),
+        NATIVE_CASE("Engine.PortalTeleporter.TransformVectorDir", n_TransformPortalDirection),
+        NATIVE_CASE("Engine.PortalTeleporter.TransformHitLocation", n_TransformPortalHit),
         NATIVE_CASE("Engine.Actor.Move", n_Move),
         NATIVE_CASE("Engine.Actor.SetPhysics", n_SetPhysics),
+        NATIVE_CASE("Engine.Actor.GetGravityZ", n_GetGravityZ),
         NATIVE_CASE("Engine.Actor.SetHidden", n_SetHidden),
         NATIVE_CASE("Engine.Actor.SetOwner", n_SetOwner),
         NATIVE_CASE("Engine.Actor.SetCollision", n_SetCollision),
         NATIVE_CASE("Engine.Actor.SetCollisionSize", n_SetCollisionSize),
+        NATIVE_CASE("Engine.Actor.FindSpot", n_FindSpot),
         NATIVE_CASE("Engine.Actor.SetCollisionType", n_SetCollisionType),
         NATIVE_CASE("Engine.Actor.SetTickIsDisabled", n_SetTickIsDisabled),
         NATIVE_CASE("Engine.Actor.SetBase", n_SetBase),
@@ -5749,6 +6715,9 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("AliceGame.AlicePawn.ActivateShieldBlocking", n_ActivateShieldBlocking),
         NATIVE_CASE("AliceGame.AlicePawn.EnableTranslateIK", n_EnableTranslateIK),
         NATIVE_CASE("AliceGame.AliceGamePawn.EnableCollision", n_EnableAliceCollision),
+        NATIVE_CASE("AliceGame.GameBreakableActor.SetParticlesLighting", n_SetBreakableParticlesLighting),
+        NATIVE_CASE("AliceGame.AliceGameKynapsePawn.EnableKynapsePawnPhysicalAssetCollision",
+                    n_EnableKynapsePawnPhysicalAssetCollision),
         NATIVE_CASE("AliceGame.AlicePawn.CanUnShrinking", n_CanUnShrinking),
         NATIVE_CASE("AliceGame.AliceGamePawn.IsDoingRangeBlendSpecialMove", n_IsDoingRangeBlendSpecialMove),
         NATIVE_CASE("AliceGame.AlicePawn.EnableAirControl", n_EnableAirControl),
@@ -5784,6 +6753,16 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("GFxUI.GFxMovie.Start", n_GFxMovieStart),
         NATIVE_CASE("Engine.PrimitiveComponent.SetTranslation", n_SetTranslation),
         NATIVE_CASE("Engine.PrimitiveComponent.SetScale", n_SetScale),
+        NATIVE_CASE("Engine.PrimitiveComponent.SetAbsolute", n_SetAbsolute),
+        NATIVE_CASE("Engine.PrimitiveComponent.SetDepthPriorityGroup", n_SetDepthPriorityGroup),
+        NATIVE_CASE("Engine.PointLightComponent.SetTranslation", n_PointLightSetTranslation),
+        NATIVE_CASE("AliceGame.AliceExplosionLight.SetTemplate", n_ExplosionLightSetTemplate),
+        NATIVE_CASE("AliceGame.AliceExplosionLight.ResetLight", n_ExplosionLightReset),
+        NATIVE_CASE("AliceGame.AliceParticleSystemComponent.SetFOV", n_SetParticleFov),
+        NATIVE_CASE("AliceGame.AliceGameWeaponBase.GetWeaponMesh", n_GetWeaponMesh),
+        NATIVE_CASE("Engine.Actor.GetTargetLocation", n_GetActorTargetLocation),
+        NATIVE_CASE("AliceGame.AliceGameWeapon.ResetProjectileInitPara", n_ResetProjectileInitPara),
+        NATIVE_CASE("AliceGame.EyeStaff.ResetProjectileInitPara", n_EyeStaffResetProjectileInitPara),
         NATIVE_CASE("Engine.PrimitiveComponent.SetScale3D", n_SetScale3D),
         NATIVE_CASE("Engine.Pawn.IsHumanControlled", n_IsHumanControlled),
         NATIVE_CASE("Engine.SkeletalMeshComponent.AttachComponent", n_AttachComponent),
@@ -5842,7 +6821,6 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.Actor.EnableForceTranslucency", n_EnableForceTranslucency),
         NATIVE_CASE("Engine.PrimitiveComponent.EnableForceTranslucency", n_EnableForceTranslucency),
         NATIVE_CASE("AliceGame.AlicePawn.GetCurAbilityCamera", n_GetCurAbilityCamera),
-        NATIVE_CASE("AliceGame.AlicePawn.GetPreviousAbilityCamera", n_GetPreviousAbilityCamera),
         NATIVE_CASE("AliceGame.AlicePawn.GetCurCameraPreset", n_GetCurCameraPreset),
         NATIVE_CASE("AliceGame.AlicePawn.GetActiveCameraPreset", n_GetActiveCameraPreset),
         NATIVE_CASE("AliceGame.AlicePawn.GetActiveCameraPresetNum", n_GetActiveCameraPresetNum),
@@ -5890,8 +6868,10 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.ParticleSystemComponent.KillParticlesForced", n_ParticleKillParticlesForced),
         NATIVE_CASE("Engine.ParticleSystemComponent.SetLODLevel", n_ParticleSetLod),
         NATIVE_CASE("Engine.ParticleSystemComponent.SetTemplate", n_ParticleSetTemplate),
+        NATIVE_CASE("Engine.ParticleSystemComponent.SetLODLevel", n_ParticleSetLod),
+        NATIVE_CASE("Engine.ParticleSystemComponent.SetVectorParameter", n_ParticleSetVector),
+        NATIVE_CASE("Engine.ParticleSystemComponent.SetColorParameter", n_ParticleSetColor),
         NATIVE_CASE("Engine.Emitter.SetTemplate", n_EmitterSetTemplate),
-        NATIVE_CASE("AliceGame.GameBreakableActor.SetParticlesLighting", n_BreakableSetParticlesLighting),
         NATIVE_CASE("Engine.DecalManager.AreDynamicDecalsEnabled", n_AreDynamicDecalsEnabled),
         NATIVE_CASE("Engine.MaterialInstance.SetParent", n_MaterialInstanceSetParent),
         NATIVE_CASE("Engine.MaterialInstanceConstant.SetParent", n_MICSetParent),
@@ -5944,6 +6924,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.EmitterCameraLensEffectBase.UpdateLocation", n_LensUpdateLocation),
         NATIVE_CASE("Engine.Engine.IsEditor", n_IsEditor),
         NATIVE_CASE("Engine.Pawn.GetPawnViewLocation", n_GetPawnViewLocation),
+        NATIVE_CASE("Engine.Weapon.GetPhysicalFireStartLoc", n_GetPhysicalFireStartLoc),
         NATIVE_CASE("Engine.Pawn.GetViewRotation", n_GetViewRotation),
         NATIVE_CASE("Engine.Pawn.IsPlayerPawn", n_IsPlayerPawn),
         NATIVE_CASE("Engine.Pawn.SetRootMotionInterpCurrentTime", n_SetRootMotionInterpCurrentTime),
@@ -5955,7 +6936,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.PhysicsAssetInstance.SetNamedBodiesFixed", n_SetNamedBodiesFixed),
         NATIVE_CASE("Engine.PhysicsAssetInstance.SetNamedRBBoneSprings", n_SetNamedRBBoneSprings),
         NATIVE_CASE("Engine.PlayerController.GetViewTarget", n_GetViewTarget),
-        NATIVE_CASE("Engine.PrimitiveComponent.AddImpulse", n_PrimitiveAddImpulse),
+        NATIVE_CASE("Engine.PrimitiveComponent.AddImpulse", n_AddImpulse),
         NATIVE_CASE("Engine.PrimitiveComponent.SetCullDistance", n_SetCullDistance),
         NATIVE_CASE("Engine.PrimitiveComponent.SetRBChannel", n_SetRBChannel),
         NATIVE_CASE("Engine.PrimitiveComponent.SetRBCollidesWithChannel",
@@ -5970,8 +6951,6 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.Pawn.IsLocallyControlled", n_IsLocallyControlled),
         NATIVE_CASE("Engine.Pawn.GetBoundingCylinder", n_GetBoundingCylinder),
         NATIVE_CASE("Engine.Actor.GetBoundingCylinder", n_GetBoundingCylinder),
-        NATIVE_CASE("Engine.Actor.SetHardAttach", n_SetHardAttach),
-        NATIVE_CASE("Engine.Actor.GetGravityZ", n_GetGravityZ),
         NATIVE_CASE("Engine.Actor.IsBasedOn", n_IsBasedOn),
         NATIVE_CASE("Engine.Actor.PlayerCanSeeMe", n_PlayerCanSeeMe),
         NATIVE_CASE("Engine.Actor.SetRelativeLocation", n_SetRelativeLocation),
@@ -5990,7 +6969,6 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.PrimitiveComponent.SetRBCollidesWithChannel", n_SetRBCollidesWithChannel),
         NATIVE_CASE("Engine.PrimitiveComponent.SetRBLinearVelocity", n_SetRBLinearVelocity),
         NATIVE_CASE("Engine.PrimitiveComponent.SetIgnoreOwnerHidden", n_SetIgnoreOwnerHidden),
-        NATIVE_CASE("Engine.PrimitiveComponent.SetDepthPriorityGroup", n_SetDepthPriorityGroup),
         NATIVE_CASE("Engine.FluidSurfaceComponent.ApplyForce", n_FluidApplyForce),
         NATIVE_CASE("Engine.Pawn.MAT_BeginAnimControl", n_MAT_BeginAnimControl),
         NATIVE_CASE("Engine.Pawn.MAT_FinishAnimControl", n_MAT_FinishAnimControl),
@@ -5999,9 +6977,6 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.Engine.GetMediumFont", n_GetMediumFont),
         NATIVE_CASE("Engine.ParticleSystemComponent.SetVectorParameter", n_SetVectorParameter),
         NATIVE_CASE("Engine.ParticleSystemComponent.SetColorParameter", n_SetColorParameter),
-        NATIVE_CASE("Engine.Weapon.GetPhysicalFireStartLoc", n_GetPhysicalFireStartLoc),
-        NATIVE_CASE("Engine.PortalTeleporter.TransformVectorDir", n_TransformVectorDir),
-        NATIVE_CASE("Engine.PortalTeleporter.TransformHitLocation", n_TransformHitLocation),
     };
     for (const Entry& e : table)
         if (!vm.register_native(e.path, e.fn))
@@ -6009,14 +6984,21 @@ void register_engine_actor_natives(Vm& vm, World& world) {
 
     // Direct host calls use reflected parameters. These cooked wrappers have
     // native-argument tokens without the end token that script callers supply.
-    static const Entry direct_breakable[] = {
+    static const Entry direct_calls[] = {
         NATIVE_CASE("AliceGame.AliceGameKynapsePawn.EnableKynapsePawnPhysicalAssetCollision",
                     n_EnableKynapsePawnPhysicalAssetCollision),
         NATIVE_CASE("AliceGame.GameBreakableActor.IsValidDamageType", n_BreakableIsValidDamageType),
         NATIVE_CASE("AliceGame.GameBreakableActor.GetTargetLocation", n_BreakableGetTargetLocation),
         NATIVE_CASE("AliceGame.GameBreakableActor.RemoveDecals", n_BreakableRemoveDecals),
+        NATIVE_CASE("AliceGame.AliceGameKynapsePawn.GetTargetLocation", n_GetKynapsePawnTargetLocation),
+        NATIVE_CASE("AliceGame.AlicePhysicalMaterialProperty.GetPhysMatFromStaticMesh", n_GetPhysMatFromStaticMesh),
+        NATIVE_CASE("AliceGame.AlicePlayerController.IsWalkingOnOrientalRock", n_IsWalkingOnOrientalRock),
+        NATIVE_CASE("Engine.MaterialInstanceTimeVarying.SetScalarStartTime", n_ScalarStartTime),
+        NATIVE_CASE("AliceGame.AliceGameKynapsePawn.ChangeLockOnHighlightMaterial", n_ChangeLockOnHighlightMaterial),
+        NATIVE_CASE("Engine.Actor.SetHardAttach", n_SetHardAttach),
+        NATIVE_CASE("AliceGame.AlicePawn.FarMoveSetLocation", n_FarMoveSetLocation),
     };
-    for (const Entry& e : direct_breakable) {
+    for (const Entry& e : direct_calls) {
         if (vm.register_native(e.path, e.fn))
             static_cast<Function*>(vm.linker().find(e.path, "Function"))->script.clear();
         else

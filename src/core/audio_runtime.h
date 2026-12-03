@@ -376,7 +376,8 @@ public:
     void component_play(Object* component);
     void component_stop(Object* component);
     bool component_is_playing(Object* component);
-    void component_fade(Object* component, float duration, float target);
+    void component_fade_in(Object* component, float duration, float target);
+    void component_fade_out(Object* component, float duration, float target);
     void component_adjust(Object* component, float duration, float target);
     void set_wave_parameter(Object* component, Name name, Object* wave);
     void set_sound_mode(const std::string& mode);

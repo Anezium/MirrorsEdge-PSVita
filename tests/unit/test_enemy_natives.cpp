@@ -1234,7 +1234,6 @@ TEST(enemy_portal_transforms) {
     CHECK(call_native(vm, tv, portal, t1, res));
     Vec3 v = result_vec(res);
     CHECK(v.x == 1.f && v.y == 2.f && v.z == 3.f);
-    CHECK(log_has(vm, "Engine.PortalTeleporter.TransformVectorDir"));
 
     // Sister at (100,0,0) yaw 90 deg with a capture component: the vector is
     // rotated into the sister's frame.

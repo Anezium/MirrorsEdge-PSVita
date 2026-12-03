@@ -629,6 +629,10 @@ TEST(configured_pawn_animation_native_uses_cooked_slot_and_ends_required_data) {
                 CHECK_EQ(core_natives_random_draw(), following_draw);
                 CHECK_EQ(integer(world, slot, "ActiveChildIndex"), active < last ? active + 1 : first);
                 CHECK_NEAR(world.get_float(slot, "CurrentPendingBlendOutTime"), 0.2, 1e-6);
+                // Removing unrelated level objects must keep the active slot
+                // clock and its natural completion callback.
+                Object unloaded;
+                animtree_remove_level(world, {&unloaded});
             } else if (frame.frame == 30 && slot) {
                 CHECK_EQ(integer(world, slot, "ActiveChildIndex"), 0);
                 CHECK(!world.get_bool(slot, "bIsPlayingCustomAnim"));

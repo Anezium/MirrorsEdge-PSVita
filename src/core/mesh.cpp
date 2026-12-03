@@ -61,14 +61,12 @@ bool native_tail(const Package& pkg, size_t export_index, std::vector<uint8_t>* 
                  size_t* tail, const uint8_t** data, size_t* size) {
     const auto& ex = pkg.exports()[export_index];
     Reader r = pkg.export_reader(export_index);
-    if (!r.ok() || r.size() == 0) return false;
-    if (r.loaded() < r.size()) {
-        // Streaming keeps only the tagged prefix; read the cooked tail whole
-        // for the duration of the parse.
-        owned->resize(r.size());
-        if (!pkg.read_range(uint64_t(ex.serial_offset), owned->data(), owned->size())) return false;
+    if (pkg.released() || !r.ok() || r.loaded() < r.size()) {
+        // Native assets can be queried after package startup storage is released.
+        if (!pkg.read_native_export(export_index, *owned)) return false;
         r = Reader(owned->data(), owned->size(), true);
     }
+    if (!r.ok() || r.size() == 0) return false;
     const uint8_t* d = r.data();
     const size_t n = r.size();
     size_t base = 0;
@@ -137,17 +135,13 @@ Object* resolve_ref(Package* pkg, Linker* lk, int32_t index) {
     return lk->resolve(pkg, index);
 }
 
-bool load_lod0(const uint8_t* d, size_t n, size_t pos, Package* pkg, Linker* lk, RenderMesh* out,
-               std::string* error) {
+bool read_mesh_lod(const uint8_t* d, size_t n, size_t& pos, Package* pkg, Linker* lk,
+                   RenderMesh* out, int32_t* first_material, std::string* error) {
     auto fail = [&](const char* why) {
         if (error) *error = std::string(why) + " at " + std::to_string(pos);
-        out->ok = false;
+        if (out) out->ok = false;
         return false;
     };
-    if (!in_range(pos, 8, n)) return fail("truncated LOD header");
-    const int32_t lod_count = bei32(d + pos);
-    pos += 4;
-    if (lod_count < 1) return fail("no LOD");
     // LOD0 FByteBulkData: flags, count, size on disk, offset.
     if (!in_range(pos, 16, n)) return fail("truncated LOD bulk");
     const int32_t bulk_size = bei32(d + pos + 8);
@@ -168,7 +162,7 @@ bool load_lod0(const uint8_t* d, size_t n, size_t pos, Package* pkg, Linker* lk,
         int32_t index = 0;
     };
     std::vector<RawSection> raw_sections;
-    raw_sections.reserve(size_t(section_count));
+    if (out) raw_sections.reserve(size_t(section_count));
     for (int32_t s = 0; s < section_count; ++s) {
         if (!in_range(pos, 36, n)) return fail("truncated section");
         RawSection rs;
@@ -176,7 +170,8 @@ bool load_lod0(const uint8_t* d, size_t n, size_t pos, Package* pkg, Linker* lk,
         rs.first_index = bei32(d + pos + 16);
         rs.num_faces = bei32(d + pos + 20);
         rs.index = bei32(d + pos + 32);
-        raw_sections.push_back(rs);
+        if (s == 0 && first_material) *first_material = rs.material;
+        if (out) raw_sections.push_back(rs);
         pos += 36;
         if (!in_range(pos, 4, n)) return fail("truncated section tail");
         const int32_t f30 = bei32(d + pos);
@@ -238,6 +233,11 @@ bool load_lod0(const uint8_t* d, size_t n, size_t pos, Package* pkg, Linker* lk,
     if (index_revision < 0 || index_revision > 16) return fail("bad index revision");
     if (index_count < 0 || !in_range(pos, size_t(index_count) * 2, n))
         return fail("truncated index data");
+
+    if (!out) {
+        pos += size_t(index_count) * 2;
+        return true;
+    }
 
     out->num_tex_coords = uint32_t(std::min(uv_count, 3));
     out->full_precision_uvs = full_precision != 0;
@@ -302,6 +302,32 @@ bool load_lod0(const uint8_t* d, size_t n, size_t pos, Package* pkg, Linker* lk,
         append_range(0, raw_indices.size(), nullptr, 0);
     }
     out->ok = true;
+    return true;
+}
+
+bool load_lod0(const uint8_t* d, size_t n, size_t pos, Package* pkg, Linker* lk,
+               RenderMesh* out, std::string* error) {
+    if (!in_range(pos, 4, n) || bei32(d + pos) < 1) {
+        if (error) *error = "missing LOD models at " + std::to_string(pos);
+        return false;
+    }
+    pos += 4;
+    return read_mesh_lod(d, n, pos, pkg, lk, out, nullptr, error);
+}
+
+bool static_mesh_models(Object* mesh, std::vector<uint8_t>& owned, const uint8_t*& data,
+                        size_t& size, size_t& pos) {
+    if (!mesh || !mesh->package || mesh->export_index < 0 ||
+        !native_tail(*mesh->package, size_t(mesh->export_index), &owned, &pos, &data, &size) ||
+        !in_range(pos, 32, size))
+        return false;
+    pos += 32;  // FBoxSphereBounds and BodySetup
+    Bulk nodes, triangles;
+    if (!read_bulk(data, size, pos, &nodes) ||
+        !read_bulk(data, size, nodes.end, &triangles) ||
+        !in_range(triangles.end, 4, size))
+        return false;
+    pos = triangles.end + 4;  // InternalVersion
     return true;
 }
 
@@ -392,44 +418,124 @@ bool read_static_mesh_lod0(const uint8_t* data, size_t size, size_t pos, Package
 
 bool load_static_mesh(Linker& lk, Object* mesh, RenderMesh* out, std::string* error) {
     out->ok = false;
-    if (!mesh || !mesh->package || mesh->export_index < 0) {
-        if (error) *error = "mesh object has no export";
-        return false;
-    }
-    Package& pkg = *mesh->package;
     std::vector<uint8_t> owned;
     const uint8_t* d = nullptr;
     size_t n = 0;
     size_t pos = 0;
-    if (!native_tail(pkg, size_t(mesh->export_index), &owned, &pos, &d, &n)) {
-        if (error) *error = "cannot find the native tail";
+    if (!static_mesh_models(mesh, owned, d, n, pos)) {
+        if (error) *error = "cannot read the cooked static mesh header";
         return false;
     }
-    if (!in_range(pos, 28 + 4, n)) {
-        if (error) *error = "truncated static mesh header";
-        return false;
-    }
-    pos += 28;  // FBoxSphereBounds
-    pos += 4;   // BodySetup object ref
-    Bulk kdop_nodes;
-    Bulk kdop_tris;
-    if (!read_bulk(d, n, pos, &kdop_nodes)) {
-        if (error) *error = "truncated kDOP node bulk";
-        return false;
-    }
-    pos = kdop_nodes.end;
-    if (!read_bulk(d, n, pos, &kdop_tris)) {
-        if (error) *error = "truncated kDOP triangle bulk";
-        return false;
-    }
-    pos = kdop_tris.end;
-    if (!in_range(pos, 4, n)) {
-        if (error) *error = "truncated internal version";
-        return false;
-    }
-    pos += 4;  // InternalVersion
     out->name = names().str(mesh->name);
-    return load_lod0(d, n, pos, &pkg, &lk, out, error);
+    return load_lod0(d, n, pos, mesh->package, &lk, out, error);
+}
+
+void retain_static_mesh_trace_data(Object* mesh) {
+    if (!mesh || !mesh->package || mesh->export_index < 0) return;
+    auto& pkg = *mesh->package;
+    const auto index = size_t(mesh->export_index);
+    if (pkg.trace_mesh_refs_.count(index) || pkg.released()) return;
+
+    std::vector<uint8_t> owned;
+    const uint8_t* d = nullptr;
+    size_t n = 0, pos = 0;
+    Package::TraceMeshRefs refs;
+    if (!native_tail(pkg, index, &owned, &pos, &d, &n) || !in_range(pos, 32, n)) return;
+    refs.body = bei32(d + pos + 28);
+    pos += 32;
+    Bulk nodes, triangles;
+    if (!read_bulk(d, n, pos, &nodes) || !read_bulk(d, n, nodes.end, &triangles)) return;
+    pos = triangles.end;
+    if (!in_range(pos, 24, n) || bei32(d + pos + 4) <= 0) return;
+    pos += 8;
+    const int32_t bulk_size = bei32(d + pos + 8);
+    const int32_t bulk_offset = bei32(d + pos + 12);
+    pos += 16;
+    if (bulk_size > 0 && size_t(bulk_offset) == pos) {
+        if (!in_range(pos, size_t(bulk_size), n)) return;
+        pos += size_t(bulk_size);
+    }
+    if (!in_range(pos, 4, n)) return;
+    const int32_t count = bei32(d + pos);
+    pos += 4;
+    if (count < 0 || count > 4096) return;
+    for (int32_t i = 0; i < count; ++i) {
+        if (!in_range(pos, 40, n)) return;
+        refs.sections.push_back(bei32(d + pos));
+        const int32_t ranges = bei32(d + pos + 36);
+        pos += 40;
+        if (ranges < 0 || !in_range(pos, size_t(ranges) * 8 + 1, n)) return;
+        pos += size_t(ranges) * 8 + 1;
+    }
+    if (!in_range(pos, 8, n)) return;
+    Bulk positions;
+    if (!read_bulk(d, n, pos + 8, &positions)) return;
+    // Match the collision cook's rejection of invalid vertex references.
+    // Single-section meshes do not need a per-triangle lookup table.
+    if (count > 1 && triangles.elem_size >= 8) {
+        refs.triangle_sections.reserve(size_t(triangles.count));
+        for (int32_t i = 0; i < triangles.count; ++i) {
+            const uint8_t* tri = d + triangles.data + size_t(i) * size_t(triangles.elem_size);
+            if (int16_t(be16(tri)) < 0 || be16(tri) >= positions.count ||
+                int16_t(be16(tri + 2)) < 0 || be16(tri + 2) >= positions.count ||
+                int16_t(be16(tri + 4)) < 0 || be16(tri + 4) >= positions.count)
+                continue;
+            refs.triangle_sections.push_back(be16(tri + 6));
+        }
+    }
+    pkg.trace_mesh_refs_.emplace(index, std::move(refs));
+}
+
+Object* static_mesh_trace_body(Linker& lk, Object* mesh) {
+    retain_static_mesh_trace_data(mesh);
+    if (!mesh || !mesh->package) return nullptr;
+    const auto& refs = mesh->package->trace_mesh_refs_;
+    const auto it = refs.find(size_t(mesh->export_index));
+    return it != refs.end() ? lk.resolve(mesh->package, it->second.body) : nullptr;
+}
+
+size_t static_mesh_trace_slots(Object* mesh) {
+    retain_static_mesh_trace_data(mesh);
+    if (!mesh || !mesh->package) return 0;
+    const auto& refs = mesh->package->trace_mesh_refs_;
+    const auto it = refs.find(size_t(mesh->export_index));
+    return it != refs.end() ? it->second.sections.size() : 0;
+}
+
+int32_t static_mesh_trace_section(Object* mesh, int32_t triangle) {
+    const auto count = static_mesh_trace_slots(mesh);
+    if (count == 1) return 0;
+    if (count == 0 || triangle < 0) return -1;
+    const auto& sections = mesh->package->trace_mesh_refs_.at(size_t(mesh->export_index)).triangle_sections;
+    if (size_t(triangle) >= sections.size() || sections[size_t(triangle)] >= count) return -1;
+    return sections[size_t(triangle)];
+}
+
+Object* static_mesh_trace_slot(Linker& lk, Object* mesh, size_t slot) {
+    if (slot >= static_mesh_trace_slots(mesh)) return nullptr;
+    const auto& refs = mesh->package->trace_mesh_refs_.at(size_t(mesh->export_index));
+    return lk.resolve(mesh->package, refs.sections[slot]);
+}
+
+int32_t read_static_mesh_first_material_ref(const uint8_t* data, size_t size, size_t pos) {
+    if (!in_range(pos, 4, size)) return 0;
+    const int32_t models = bei32(data + pos);
+    pos += 4;
+    if (models <= 0) return 0;
+    int32_t first_material = 0;
+    for (int32_t i = 0; i < models; ++i) {
+        Bulk wireframe;
+        if (!read_mesh_lod(data, size, pos, nullptr, nullptr, nullptr,
+                           i == 0 ? &first_material : nullptr, nullptr) ||
+            !read_bulk(data, size, pos, &wireframe))
+            return 0;
+        // The v690 cook follows each render LOD with its wireframe index array.
+        pos = wireframe.end;
+    }
+    // LODInfo is a separately serialized count. The individual editor rows
+    // have no serialized fields in this cook.
+    if (!in_range(pos, 4, size) || bei32(data + pos) <= 0) return 0;
+    return first_material;
 }
 
 bool read_static_mesh_component_lightmap(Linker& lk, Object* component, LightMapBinding* out,

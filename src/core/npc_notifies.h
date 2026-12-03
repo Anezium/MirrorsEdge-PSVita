@@ -7,11 +7,15 @@
 namespace amr {
 struct Object;
 struct Rot3;
+struct Vec3;
+class Vm;
 class World;
 
 // AActor::SetHidden: a changed value writes bHidden, sets bNetDirty and marks
 // the components dirty. Returns whether the value changed.
 bool npc_set_actor_hidden(World& world, Object* actor, bool hidden);
+// FightDead hides even when both hold-on flags veto final destruction.
+bool npc_prepare_fight_dead_notification(World& world, Object* pawn);
 
 // The shared pawn visibility helper (retail 0x82ADCAB0), reached from
 // AliceAnimNotify_HidePawn and Sphinx action 42. Sets the pawn, then gives each
@@ -32,6 +36,9 @@ bool npc_set_attached_hidden(World& world, Object* pawn, int32_t index, bool hid
 // LeftRagdollTime from RagdollTime (below 0.0001 uses 2 s) and plays the
 // ragdoll with the slot's physics asset.
 bool npc_unattach_component(World& world, Object* pawn, int32_t index, Object* drop = nullptr);
+// Sphinx opcode 6 clears one live attachment row without destroying the
+// pawn or its previously spawned drop. Missing rows and meshes are no-ops.
+void npc_destroy_attachment_component(World& world, Object* pawn, int32_t index);
 
 // The ragdoll physics asset of NPCAttachmentComponentsArray[index]: the
 // RagdollPhysicsAsset of the ComponentSkeletalMeshArray variant chosen at
@@ -57,6 +64,14 @@ void npc_fade_out_unattached(World& world, Object* pawn, int32_t index);
 // then counts down in the same tick; below 0.0001 the drop gets LifeSpan 0.1
 // and, for slot 0 only, the pawn gets LifeSpan 1.
 void npc_tick_unattached_components(World& world, Object* pawn, float dt);
+void npc_change_material(World& world, Object* pawn, Object* action);
+// The EyeStaff reticle lane scores collision socket points against the
+// infinite camera line and leaves the provisional destination on a miss.
+bool npc_reticle_socket_destination(World& world, Object* pawn, const Vec3& origin,
+                                   const Vec3& forward, Vec3* destination);
+void npc_refresh_target_sockets(World& world, Object* pawn);
+void npc_set_lock_highlight_material(World& world, Object* pawn, int32_t component, int32_t slot,
+                                     Object* material);
 
 // UpdateForceTranslucencyAlpha (retail 0x823F98C8), before primitive culling:
 // alpha += rate * delta for a positive delta and |rate| > 0.0001, clamped to
@@ -69,6 +84,12 @@ inline bool force_translucency_culled(float alpha) { return alpha <= 0.0001f; }
 // receiver of Sphinx actions 10 and 39. Returns false when the script call
 // is missing or fails.
 bool npc_lock_targets_set(World& world, Object* pawn, int32_t index, bool set);
+
+// Cooked pawn receiver for Sphinx opcode 45. The script owns the loop slots.
+bool npc_toggle_loop_particle(World& world, Object* pawn, int32_t particle_id, bool enable);
+// Bind and call the reflected opcode 44 event using the retail restart rule.
+void register_npc_loop_sound(Vm& vm);
+bool npc_toggle_loop_sound(World& world, Object* pawn, int32_t sound_id, bool enable, float fade_time);
 
 // Pawn ToggleSkeletalControl(ControlName, bSetActived) (export 18734), the
 // reflected receiver of Sphinx action 28.

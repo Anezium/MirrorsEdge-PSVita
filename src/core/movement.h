@@ -52,6 +52,13 @@ public:
                             SweepContact contact = SweepContact::Any,
                             const LineTraceQuery* query = nullptr) = 0;
     virtual const CollisionStats& stats() const = 0;
+    virtual bool point_check(const Vec3& location, const Vec3& extent, SweepHit* hit,
+                             bool complex) const {
+        LineTraceQuery query;
+        query.complex = complex;
+        return const_cast<CollisionWorld*>(this)->line_trace(location, location, extent, hit, nullptr,
+                                                            -2.f, false, SweepContact::Any, &query);
+    }
     // True when `p` is inside this world's geometry bounds (for probes and
     // callers that need a coarse bounds check; movement never selects by it).
     virtual bool contains(const Vec3& p, float margin) const {
@@ -76,6 +83,9 @@ public:
                     SweepContact contact = SweepContact::Any,
                     const LineTraceQuery* query = nullptr) override;
     const CollisionStats& stats() const override { return geometry.stats(); }
+    bool point_check(const Vec3& location, const Vec3& extent, SweepHit* hit, bool complex) const override {
+        return geometry.point_check(location, extent, hit, complex);
+    }
     bool contains(const Vec3& p, float margin) const override {
         return geometry.contains(p, margin);
     }
@@ -119,6 +129,8 @@ constexpr uint8_t PHYS_None = 0;
 constexpr uint8_t PHYS_Walking = 1;
 constexpr uint8_t PHYS_Falling = 2;
 constexpr uint8_t PHYS_Swimming = 3;
+constexpr uint8_t PHYS_Slide = 15;  // Alice extension
+constexpr uint8_t PHYS_Float = 17;  // Alice extension
 
 // Cooked defaults, read from the packages' CDOs when the pawn has them:
 // Engine.Pawn MaxStepHeight 35, WalkableFloorZ 0.7, Engine.PhysicsVolume
@@ -131,6 +143,24 @@ constexpr float kDefaultWalkableFloorZ = 0.7f;
 constexpr float kDefaultGravityZ = -750.0f;
 constexpr float kDefaultTerminalVelocity = 3500.0f;
 constexpr float kDefaultAirControl = 0.05f;
+// Host opt-in. This changes pawn movement queries, not script or asset traces.
+bool retail_extent_enabled();
+void set_retail_extent(bool enabled);
+constexpr float kRetailMoveExtentScale = 1.001f;
+inline Vec3 retail_movement_extent(float radius, float height) {
+    const float r = radius * kRetailMoveExtentScale;
+    return {r, r, height};
+}
+enum class RetailStepOpening { Refused, UpForward, Skip, SlopedForward };
+RetailStepOpening retail_step_opening(float normal_z, float approach, float accumulated,
+                                      float limit, float walkable, bool walking);
+bool retail_step_recurse(float approach, float time, float length_squared);
+Vec3 retail_step_project(Vec3 delta, Vec3 normal, float time);
+// Event portion of a retail swept move, after the clipped location commit.
+void retail_move_notify_blocking_hit(World&, Object* mover, const SweepHit&);
+float retail_step_pullback(float distance, bool accurate);
+constexpr float retail_step_height(float max_step) { return max_step + 2.f; }
+
 constexpr float kDefaultCollisionRadius = 34.0f;
 constexpr float kDefaultCollisionHalfHeight = 78.0f;
 
@@ -138,9 +168,11 @@ constexpr float kDefaultCollisionHalfHeight = 78.0f;
 // moves with step-up and wall sliding, follows the floor and switches to
 // PHYS_Falling when no walkable floor is below; PHYS_Falling adds gravity,
 // sweeps the move, lands on a walkable floor and fires Landed. HitWall fires
-// when a wall blocks the move, Bump when a blocking pawn is hit. Returns the
-// distance moved.
-float tick_pawn(World& world, Object* pawn, float dt);
+// when a wall blocks the move, Bump when a blocking pawn is hit. PHYS_Float
+// uses the live glide bounds and counts completed substeps against the physics
+// iteration budget. Returns the distance moved.
+float tick_pawn(World& world, Object* pawn, float dt, int iterations = 0);
+void tick_alice_special_move(World& world, Object* pawn, float dt);
 
 // AnimNotify_SlideToTarget, player path (SPEC-W1-vorpal-slide-and-pose).
 // `sampled` is the clip's RefBox travel between StartTime and EndTime in the
@@ -166,6 +198,18 @@ void set_pawn_native_braking(Object* pawn, bool enabled);
 // Rotation interpolation alone, also used by the SetDesiredRotation tests.
 Rot3 kynapse_rotation_steps(Rot3 rate, float dt, bool allowed, bool forced);
 int32_t kynapse_rotation_axis(int32_t current, int32_t desired, int32_t step);
+bool set_retail_desired_rotation(World& w, Object* pawn, Rot3 target, bool lock,
+                                 bool unlock, float interpolation);
+Vec3 slide_calc_velocity(Vec3 velocity, Vec3 acceleration, float dt, float friction,
+                         float speed, float accel_rate);
+float slide_substep(float remaining);
+Vec3 slide_floor_drift(Vec3 normal, float walkable, float friction, float gravity, float dt);
+float slide_unused_time(float remaining, float step, Vec3 moved, Vec3 delta);
+bool slide_can_dispatch(float dt, int iterations);
+Vec3 slide_zone_velocity(Vec3 velocity, Vec3 zone, float dt);
+bool slide_snap_to_floor(float distance, bool new_base, bool starts_penetrating);
+Vec3 slide_steep_nudge(Vec3 normal, float max_step, float distance);
+Vec3 slide_finish_velocity(uint8_t physics, bool teleported, Vec3 velocity, Vec3 displacement, float dt);
 void tick_desired_rotation(World& world, Object* pawn, float dt);
 
 // Initial placement: drops the pawn onto the walkable floor below it (a trace

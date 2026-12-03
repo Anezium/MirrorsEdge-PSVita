@@ -41,7 +41,7 @@ public:
     ~World();
     uint32_t generation() const { return generation_; }
     sphinx::WorldService* sphinx_service() { return sphinx_.get(); }
-    Object* new_subobject(Class* cls, Object* owner, Object* model = nullptr);
+    Object* new_subobject(Class* cls, Object* owner, Object* model = nullptr, Name name = {});
     void instance_template_children(Object* instance, Object* model, const Class* child_class = nullptr);
     std::unordered_set<Object*> level_unload_candidates(const std::unordered_set<Object*>& exports) const;
     void associate_spawned_controller(Object* pawn, Object* controller);
@@ -88,6 +88,7 @@ public:
     // persistent level). Sets each actor's WorldInfo property.
     // Snapshot validated cooked owner/count/refs before any package byte release.
     void capture_level_actor_arrays(const std::vector<Object*>& objects, bool prepare_native = true);
+    void capture_volume_model_bounds(const std::vector<Object*>& objects);
     bool adopt_levels(const std::vector<std::string>& packages, std::string* err);
     // ULevel::RouteBeginPlay: per-level live Pre pass, native Begin pass,
     // then that level's sequence initialization and LevelLoaded.
@@ -244,6 +245,7 @@ private:
     friend AnimTreeRuntime* animtree_runtime_for_object(World&, Object*);
     friend void animtree_reset_component(World&, Object*);
     friend void animtree_release_world(World&);
+    friend void animtree_remove_level(World&, const std::unordered_set<Object*>&);
     friend size_t animtree_runtime_count(const World&);
     friend bool animtree_visual_socket(World&, const Object*, Name, Vec3*, Rot3*);
     std::map<Object*, std::unique_ptr<AnimTreeRuntime>> animtree_runtimes_;
@@ -285,6 +287,8 @@ private:
     std::vector<LevelRoute> level_routes_;
     std::unordered_set<Object*> invisible_streamed_levels_;
     std::unordered_map<Object*, std::vector<int32_t>> cooked_actor_refs_;
+    friend ActorShape actor_shape(World&, Object*);
+    std::unordered_map<Object*, VolumeModelBounds> volume_model_bounds_;
     friend void tick_actor_collision(World&, Object*);
     std::unique_ptr<TouchBroadphase, DeleteTouchBroadphase> touch_broadphase_;
     uint64_t actor_list_revision_ = 0;
@@ -293,6 +297,7 @@ private:
     Class* npc_projectile_class_ = nullptr;
     Class* alice_projectile_class_ = nullptr;
     Class* melee_weapon_class_ = nullptr;
+    Class* pepper_projectile_class_ = nullptr;
     Class* kynapse_pawn_class_ = nullptr;
     std::vector<Object*> actors_;
     mutable std::unordered_map<const Class*, std::vector<size_t>> actor_class_slots_;

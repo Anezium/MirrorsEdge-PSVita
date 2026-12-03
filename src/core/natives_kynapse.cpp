@@ -154,6 +154,13 @@ void n_NotifyShieldReact(Vm& vm, Frame& f, Object* self, uint8_t*) {
     notify_shield_react(*world_of(vm, f), self, index, may_break);
 }
 
+void n_NotifyNPCLandedFromFalling(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    World& world = *world_of(vm, f);
+    if (auto* service = world.sphinx_service(); service && kynapse_controller_brain(world, self))
+        service->queue_subcondition(world.get_object(self, "Pawn"), {sphinx::kNpcLandedFromFalling, {}});
+}
+
 void n_KynapsePawnDied(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.get_object(f);
     vm.finish(f);
@@ -491,6 +498,7 @@ void weapon_pre_attack_hit(World& world, Object* weapon, Object* pawn, int32_t c
 
 void register_kynapse_natives(Vm& vm, World& world) {
     if (vm.world != &world) vm.log().push_back("Kynapse natives bound to a different World than the Vm");
+    register_npc_loop_sound(vm);
     struct Entry {
         const char* path;
         NativeFn fn;
@@ -502,6 +510,7 @@ void register_kynapse_natives(Vm& vm, World& world) {
         {"AliceGame.AlicePlayerController.KynapseTakeDamager", n_KynapseTakeDamager},
         {"AliceGame.AliceGameKynapseAIController.NotifyEventBeLockOn", n_NotifyEventBeLockOn},
         {"AliceGame.AliceGameKynapseAIController.RegisterSphinxEvent", n_RegisterSphinxEvent},
+        {"AliceGame.AliceGameKynapseAIController.NotifyNPCLandedFromFalling", n_NotifyNPCLandedFromFalling},
         {"AliceGame.AliceGameKynapseAIController.KynapsePawnDied", n_KynapsePawnDied},
         {"AliceGame.AliceGameKynapseAIController.NotifyShieldReact", n_NotifyShieldReact},
         {"AliceGame.AliceGameKynapseAIController.GetLookatPawn", n_GetLookatPawn},

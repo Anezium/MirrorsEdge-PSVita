@@ -17,9 +17,12 @@
 #include <cstring>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
+#include "actor_collision.h"
 #include "kismet.h"
+#include "movement.h"
 #include "perf.h"
 #include "props.h"
 #include "ue_math.h"
@@ -30,6 +33,37 @@ namespace amr {
 namespace {
 
 constexpr uint8_t kPhysInterpolating = 7;  // Engine.Actor.EPhysics
+
+Rot3 euler_rotation(Vec3 euler) {
+    // FRotator::Euler stores (Roll, Pitch, Yaw) in degrees.
+    return {int32_t(std::lround(double(euler.y) * 65536.0 / 360.0)),
+            int32_t(std::lround(double(euler.z) * 65536.0 / 360.0)),
+            int32_t(std::lround(double(euler.x) * 65536.0 / 360.0))};
+}
+
+bool same_rotation(Rot3 a, Rot3 b) {
+    return a.pitch == b.pitch && a.yaw == b.yaw && a.roll == b.roll;
+}
+
+struct MoveAxes {
+    float v[3][3];
+
+    explicit MoveAxes(Rot3 r) { rot_axes(r.pitch, r.yaw, r.roll, v[0], v[1], v[2]); }
+
+    Vec3 transform(Vec3 p) const {
+        return {v[0][0] * p.x + v[1][0] * p.y + v[2][0] * p.z,
+                v[0][1] * p.x + v[1][1] * p.y + v[2][1] * p.z,
+                v[0][2] * p.x + v[1][2] * p.y + v[2][2] * p.z};
+    }
+
+    Vec3 inverse_transform(Vec3 p) const {
+        return {v[0][0] * p.x + v[0][1] * p.y + v[0][2] * p.z,
+                v[1][0] * p.x + v[1][1] * p.y + v[1][2] * p.z,
+                v[2][0] * p.x + v[2][1] * p.y + v[2][2] * p.z};
+    }
+
+    Vec3 axis(int32_t i) const { return {v[i][0], v[i][1], v[i][2]}; }
+};
 
 // Property of a struct/class by name.
 Property* prop_of(Struct* s, const char* name) {
@@ -98,6 +132,73 @@ std::vector<Object*> object_array(Object* o, const char* name) {
         if (v) out.push_back(v);
     }
     return out;
+}
+
+// The hard-relative branch of UWorld::MoveActor (UnLevAct.cpp). Matinee
+// commits the track pose directly, so carry non-skeletal hard-relative bases
+// here too. This does not simulate MoveActor's encroachment transaction or
+// the separate soft-base pawn movement callbacks.
+void move_hard_attached(World& world, Object* base, Vec3 location, Rot3 rotation) {
+    std::unordered_set<Object*> visited{base};
+    std::vector<Object*> pending{base};
+    while (!pending.empty()) {
+        Object* parent = pending.back();
+        pending.pop_back();
+        const Vec3 origin = parent == base ? location : world.get_vec(parent, "Location");
+        const Rot3 parent_rot = parent == base ? rotation : world.get_rot(parent, "Rotation");
+        const MoveAxes axes(parent_rot);
+        auto move = [&](Object* child) {
+            if (!world.is_live(child) || !child->cls || visited.count(child) ||
+                get_object(child, "BaseSkelComponent")) return;
+            if (world.get_byte(child, "Physics") != kPhysInterpolating &&
+                (!world.get_bool(child, "bHardAttach") || world.get_bool(child, "bBlockActors"))) return;
+            visited.insert(child);
+            const Vec3 local = axes.transform(world.get_vec(child, "RelativeLocation"));
+            world.set_vec(child, "Location", {origin.x + local.x, origin.y + local.y, origin.z + local.z});
+            if (!world.get_bool(child, "bIgnoreBaseRotation")) {
+                const MoveAxes relative(world.get_rot(child, "RelativeRotation"));
+                const Vec3 x = axes.transform(relative.axis(0));
+                const Vec3 y = axes.transform(relative.axis(1));
+                const Vec3 z = axes.transform(relative.axis(2));
+                constexpr float units = 65536.f / (2.f * 3.1415926535897932f);
+                Rot3 rot{ue_round(detmath::atan2(x.z, detmath::sqrt(x.x * x.x + x.y * x.y)) * units),
+                         ue_round(detmath::atan2(x.y, x.x) * units), 0};
+                const Vec3 sy = MoveAxes(rot).axis(1);
+                auto dot_sy = [&](Vec3 v) { return v.x * sy.x + v.y * sy.y + v.z * sy.z; };
+                rot.roll = ue_round(detmath::atan2(dot_sy(z), dot_sy(y)) * units);
+                world.set_rot(child, "Rotation", rot);
+            }
+            // MovingBrush samples the live pose on its next sweep. Invalidate
+            // the actor volume cache as well so overlap queries see that pose.
+            actor_refresh_collision_components(child);
+            pending.push_back(child);
+        };
+        for (Object* child : object_array(parent, "Attached")) {
+            Object* declared_base = world.get_object(child, "Base");
+            if (!declared_base || declared_base == parent) move(child);
+        }
+        // A placed/scripted Base can be populated before Attached is rebuilt.
+        for (Object* child : world.actors()) {
+            if (world.get_object(child, "Base") == parent) move(child);
+        }
+    }
+}
+
+void set_move_pose(World& world, Object* target, const Vec3* loc, const Rot3* rot) {
+    // Keep the legacy kinematic playback used by compatibility replays.
+    // The retail movement profile uses live based collision.
+    if (!retail_extent_enabled()) {
+        if (loc) world.set_vec(target, "Location", *loc);
+        if (rot) world.set_rot(target, "Rotation", *rot);
+        return;
+    }
+    const Vec3 old = world.get_vec(target, "Location");
+    const Rot3 old_rot = world.get_rot(target, "Rotation");
+    if (loc) world.set_vec(target, "Location", *loc);
+    if (rot) world.set_rot(target, "Rotation", *rot);
+    if ((loc && (loc->x != old.x || loc->y != old.y || loc->z != old.z)) ||
+        (rot && !same_rotation(*rot, old_rot)))
+        move_hard_attached(world, target, loc ? *loc : old, rot ? *rot : old_rot);
 }
 
 std::vector<Object*> object_array(Property* p, uint8_t* base) {
@@ -609,6 +710,7 @@ void Matinee::init_play(Object* op, Play* play) {
                 }
                 save_track_property(&ti);
                 bind_track_meta(&ti);
+                save_move_reference(&ti, get_float(op, "Position"));
                 gi.tracks.push_back(std::move(ti));
             } else if (cls == "Engine.InterpTrackDirector") {
                 note("matinee-director",
@@ -672,6 +774,18 @@ void Matinee::save_actor(GroupInst* gi, TrackInst* ti) {
     (void)gi;
 }
 
+void Matinee::save_move_reference(TrackInst* ti, float time) const {
+    const TrackMeta& m = ti->meta;
+    if (ti->kind != TrackMove || byte_at(ti->track, m.move_frame) != 1) return;
+    // UE3's relative movement reference is inverse(KeyAtPosition) * ActorTM.
+    // The raw actor-frame flag opts out of the key offset when present.
+    const bool raw = bool_at(ti->track, m.raw_actor_frame);
+    ti->move_reference_pos = raw ? Vec3{} :
+        eval_curve_vec(m.pos, time, float_at(ti->track, m.lin_tension));
+    ti->move_reference_rot = raw ? Rot3{} :
+        euler_rotation(eval_curve_vec(m.euler, time, float_at(ti->track, m.ang_tension)));
+}
+
 // Binds the immutable metadata a track evaluation resolves by name. Values
 // (flags, tensions, the curve and key array contents) are still read live in
 // update_track and fire_events, so anything script can change is observed.
@@ -690,6 +804,8 @@ void Matinee::bind_track_meta(TrackInst* ti) const {
         m.pos = curve(t, "PosTrack");
         m.euler = curve(t, "EulerTrack");
         m.move_frame = prop("MoveFrame");
+        const uint32_t raw_frame = names().find("bUseRawActorTMforRelativeToInitial");
+        if (raw_frame) m.raw_actor_frame = t->cls->find_prop(Name{raw_frame});
         m.rot_mode = prop("RotMode");
         m.lin_tension = prop("LinCurveTension");
         m.ang_tension = prop("AngCurveTension");
@@ -745,6 +861,7 @@ void Matinee::bind_track_meta(TrackInst* ti) const {
         }
         m.fire_fwd = prop("bFireEventsWhenForwards");
         m.fire_back = prop("bFireEventsWhenBackwards");
+        m.fire_jump_fwd = prop("bFireEventsWhenJumpingForwards");
         break;
     }
     case TrackVisibility: {
@@ -822,7 +939,10 @@ void Matinee::activate(Object* op, int input) {
         // A replay after completion re-saves the pose the tracks start from.
         for (GroupInst& gi : play.groups)
             for (TrackInst& ti : gi.tracks) {
-                if (!ti.saved) save_actor(nullptr, &ti);
+                if (!ti.saved) {
+                    save_actor(nullptr, &ti);
+                    save_move_reference(&ti, get_float(op, "Position"));
+                }
                 if (!ti.prop_saved) save_track_property(&ti);
             }
         play.playing = true;
@@ -1014,8 +1134,12 @@ void Matinee::terminate(Play* play, bool restore) {
         for (TrackInst& ti : gi.tracks) {
             if (!ti.actor) continue;
             if (restore && ti.saved) {
-                world_.set_vec(ti.actor, "Location", ti.saved_loc);
-                world_.set_rot(ti.actor, "Rotation", ti.saved_rot);
+                if (ti.kind == TrackMove) {
+                    set_move_pose(world_, ti.actor, &ti.saved_loc, &ti.saved_rot);
+                } else {
+                    world_.set_vec(ti.actor, "Location", ti.saved_loc);
+                    world_.set_rot(ti.actor, "Rotation", ti.saved_rot);
+                }
                 if (ti.prop_saved && ti.prop) {
                     uint8_t* a = ti.actor->props + ti.prop->offset;
                     if (ti.prop->pk == PropKind::Float)
@@ -1143,26 +1267,40 @@ void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time,
         if (!has_pos && !has_rot) return;
         Vec3 loc = has_pos ? eval_curve_vec(pos_curve, time, lin_t) : Vec3{};
         Vec3 euler = has_rot ? eval_curve_vec(rot_curve, time, ang_t) : Vec3{};
-        // FRotator::Euler() stores (Roll, Pitch, Yaw) in degrees; the
-        // runtime rotator is in 65536-per-turn units.
-        Rot3 rot{int32_t(std::lround(double(euler.y) * 65536.0 / 360.0)),
-                 int32_t(std::lround(double(euler.z) * 65536.0 / 360.0)),
-                 int32_t(std::lround(double(euler.x) * 65536.0 / 360.0))};
+        Rot3 rot = euler_rotation(euler);
         if (frame == 1) {  // IMF_RelativeToInitial
             const Vec3 base = ti->saved ? ti->saved_loc : world_.get_vec(target, "Location");
             const Rot3 base_rot = ti->saved ? ti->saved_rot : world_.get_rot(target, "Rotation");
+            const Vec3 reference_pos = ti->move_reference_pos;
+            const Rot3 reference_rot = ti->move_reference_rot;
+            const bool unrotated_reference = same_rotation(reference_rot, {});
+            const MoveAxes base_axes(base_rot);
+            const MoveAxes reference_axes(reference_rot);
             if (has_pos) {
-                // The relative offset is expressed in the actor's initial
-                // frame: rotate it by the saved rotation before adding.
-                float ax[3], ay[3], az[3];
-                rot_axes(base_rot.pitch, base_rot.yaw, base_rot.roll, ax, ay, az);
-                loc = Vec3{base.x + ax[0] * loc.x + ay[0] * loc.y + az[0] * loc.z,
-                           base.y + ax[1] * loc.x + ay[1] * loc.y + az[1] * loc.z,
-                           base.z + ax[2] * loc.x + ay[2] * loc.y + az[2] * loc.z};
+                const Vec3 delta{loc.x - reference_pos.x, loc.y - reference_pos.y, loc.z - reference_pos.z};
+                const Vec3 local = unrotated_reference ? delta : reference_axes.inverse_transform(delta);
+                // Keep the evaluation order of zero-based movement tracks.
+                loc = {base.x + base_axes.v[0][0] * local.x + base_axes.v[1][0] * local.y + base_axes.v[2][0] * local.z,
+                       base.y + base_axes.v[0][1] * local.x + base_axes.v[1][1] * local.y + base_axes.v[2][1] * local.z,
+                       base.z + base_axes.v[0][2] * local.x + base_axes.v[1][2] * local.y + base_axes.v[2][2] * local.z};
             }
-            if (has_rot)
+            if (has_rot && same_rotation(rot, reference_rot)) {
+                rot = base_rot;
+            } else if (has_rot && unrotated_reference) {
+                // Keep the existing Euler winding for zero-based tracks.
                 rot = Rot3{rot.pitch + base_rot.pitch, rot.yaw + base_rot.yaw,
                            rot.roll + base_rot.roll};
+            } else if (has_rot) {
+                const MoveAxes key_axes(rot);
+                const Vec3 x = base_axes.transform(reference_axes.inverse_transform(key_axes.axis(0)));
+                const Vec3 y = base_axes.transform(reference_axes.inverse_transform(key_axes.axis(1)));
+                const Vec3 z = base_axes.transform(reference_axes.inverse_transform(key_axes.axis(2)));
+                const float fwd[3]{x.x, x.y, x.z};
+                int32_t direction[3]{};
+                vector_to_rot(fwd, direction);
+                constexpr float kUnits = 65536.f / (2.f * 3.1415926535897932f);
+                rot = {direction[0], direction[1], ue_round(detmath::atan2(-y.z, z.z) * kUnits)};
+            }
         }
         if (rot_mode == 1 && has_pos) {  // IMR_LookAtGroup
             Name ln = name_at(ti->track, m.look_at_group);
@@ -1180,8 +1318,8 @@ void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time,
                 }
             }
         }
-        if (has_pos && !bool_at(ti->track, m.no_move)) world_.set_vec(target, "Location", loc);
-        if (has_rot || (rot_mode == 1 && has_pos)) world_.set_rot(target, "Rotation", rot);
+        set_move_pose(world_, target, has_pos && !bool_at(ti->track, m.no_move) ? &loc : nullptr,
+                      has_rot || (rot_mode == 1 && has_pos) ? &rot : nullptr);
         if ((has_pos || has_rot) && target == actor) {
             if (m.actor_physics && target->props)
                 target->props[m.actor_physics->offset] = kPhysInterpolating;
@@ -1257,7 +1395,12 @@ void Matinee::fire_events(Play* play, GroupInst* gi, TrackInst* ti, float time, 
     };
     if (ti->kind == TrackEvent) {
         if (!m.keys || !m.key_time || !m.key_name || m.key_stride <= 0) return;
-        const bool fire_fwd = bool_at(ti->track, m.fire_fwd) || jump;
+        // InterpTrackEvent admits a seek only during forward playback and
+        // only if both authored forward flags are enabled.
+        if (jump && (!forward || (play->playing && play->reverse) ||
+                     !bool_at(ti->track, m.fire_jump_fwd)))
+            return;
+        const bool fire_fwd = bool_at(ti->track, m.fire_fwd);
         const bool fire_back = bool_at(ti->track, m.fire_back);
         auto* arr = reinterpret_cast<ScriptArray*>(ti->track->props + m.keys->offset);
         for (int32_t i = 0; arr->data && i < arr->num; ++i) {

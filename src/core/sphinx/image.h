@@ -24,12 +24,19 @@ enum class Opcode : uint8_t {
     PlayAnim = 0,
     WaitTime = 2,
     PreAttackDist = 4,
+    DestroyComponent = 6,
+    ChangeMaterial = 7,
     ConditionJump = 14,
     ChangeFightConditionIndex = 15,
     Exit = 17,
     RandomJump = 23,
     AttachAlice = 25,
-    RunAnotherPackage = 26
+    RunAnotherPackage = 26,
+    ToggleSubcondition = 43,
+    ToggleLoopSound = 44,
+    ToggleLoopParticle = 45,
+    ToggleDesiredBlockingCheck = 46,
+    ToggleNpcGodMode = 50
 };
 
 enum class Selector : uint8_t {

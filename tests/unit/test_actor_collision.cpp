@@ -294,6 +294,7 @@ struct Synth {
                 {"bNoDelete", eng.boolp},
                 {"bCollideActors", eng.boolp},
                 {"bBlockActors", eng.boolp},
+                {"bProjTarget", eng.boolp},
                 {"bWorldGeometry", eng.boolp},
                 {"bHidden", eng.boolp},
                 {"Touching", eng.arrp, 0, touch_inner},
@@ -605,6 +606,69 @@ TEST(actor_trace_hits_nearest_first) {
         actor_trace_hits(*f.world, pawn, start, end, Vec3{0.f, 0.f, 0.f}, false);
     CHECK(hits.size() >= 1);
     if (!hits.empty()) CHECK(hits.front().actor == blocker);
+}
+
+TEST(actor_projectile_trace_skips_a_passed_through_trigger) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    auto* pawn = f.by_name("ThePawn");
+    auto* trigger = f.by_name("Trigger_0");
+    auto* target = f.by_name("blocker");
+    CHECK(pawn && trigger && target);
+    if (!pawn || !trigger || !target) return;
+    f.component(trigger, 40.f, 40.f);
+    f.component(target, 40.f, 40.f);
+    put_vec(trigger, "Location", {0.f, 0.f, 200.f});
+    put_vec(target, "Location", {200.f, 0.f, 200.f});
+    put_bool(trigger, "bCollideActors", true);
+    put_bool(trigger, "bBlockActors", false);
+    put_bool(trigger, "bProjTarget", true);
+    put_bool(target, "bCollideActors", true);
+    put_bool(target, "bBlockActors", false);
+    put_bool(target, "bProjTarget", true);
+    const Vec3 start{0.f, 0.f, 200.f};
+    const Vec3 end{400.f, 0.f, 200.f};
+    CollisionHit hit;
+    const ActorLineTrace query{pawn, ActorTraceTargets::Projectile};
+    CHECK(actor_trace(*f.world, pawn, start, end, {}, false, &hit, &query));
+    CHECK(hit.actor == trigger);
+    CHECK_EQ(hit.time, 0.f);
+
+    // CalcWeaponFire clears this bit before recursing from the impact.
+    put_bool(trigger, "bProjTarget", false);
+    CHECK(actor_trace(*f.world, pawn, start, end, {}, false, &hit, &query));
+    CHECK(hit.actor == target);
+    CHECK(hit.time > 0.f);
+}
+
+TEST(actor_extent_trace_can_leave_a_trigger_cylinder_upward) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    auto* source = f.by_name("blocker");
+    auto* trigger = f.by_name("Trigger_0");
+    auto* pawn = f.by_name("ThePawn");
+    CHECK(source && trigger && pawn);
+    if (!source || !trigger || !pawn) return;
+    f.component(trigger, 40.f, 40.f);
+    f.component(pawn, 34.f, 78.f);
+    put_vec(trigger, "Location", {10.f, 0.f, 0.f});
+    put_vec(pawn, "Location", {0.f, 0.f, 140.f});
+    put_bool(trigger, "bCollideActors", true);
+    put_bool(trigger, "bProjTarget", true);
+    put_bool(pawn, "bCollideActors", true);
+    const ActorLineTrace query{source, ActorTraceTargets::Projectile};
+    const Vec3 extent{0.f, 0.f, 1.f};
+    CollisionHit hit;
+    CHECK(actor_trace(*f.world, source, {}, {0.f, 0.f, 200.f}, extent, false, &hit, &query));
+    CHECK(hit.actor == pawn);
+    CHECK(hit.normal.z < 0.f);
+    const auto hits = actor_trace_hits(*f.world, source, {}, {0.f, 0.f, 200.f}, extent, false, &query);
+    CHECK_EQ(hits.size(), 1u);
+    CHECK(actor_trace(*f.world, source, {}, {10.f, 0.f, 0.f}, extent, false, &hit, &query));
+    CHECK(hit.actor == trigger);
+    CHECK_EQ(hit.time, 0.f);
 }
 
 TEST(actor_blocking_sweep_stops_the_pawn_move) {
@@ -1021,6 +1085,57 @@ TEST(touch_broadphase_uses_transformed_brush_volume_bounds) {
     tick_actor_collision(w, pawn);
     CHECK_EQ(g_left, 1);
     CHECK(w.get_object(pawn, "PhysicsVolume") == nullptr);
+}
+
+TEST(trigger_volume_touches_after_its_model_package_is_released) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    World& w = *f.world;
+    Object* pawn = f.by_name("ThePawn");
+    Object* volume = f.by_name("TriggerVolume_0");
+    Object* brush = f.lk.find("Chapter1_L1_P.TestBrush");
+    Class* component_class = f.lk.find_class("Engine.BrushComponent");
+    CHECK(pawn && volume && brush && component_class);
+    if (!pawn || !volume || !brush || !component_class) return;
+    Object* component = f.vm.new_object(component_class, volume, names().make("TriggerBrush"));
+    CHECK(component);
+    if (!component) return;
+    f.component(pawn, 34.f, 78.f);
+    w.set_object(component, "Brush", brush);
+    auto* collision = volume->cls->find_prop(names().make("CollisionComponent"));
+    CHECK(collision && collision->pk == PropKind::Component);
+    if (!collision || collision->pk != PropKind::Component) return;
+    std::memcpy(volume->props + collision->offset, &component, sizeof component);
+    put_bool(pawn, "bCollideActors", true);
+    put_bool(volume, "bCollideActors", true);
+
+    const size_t names_before_capture = names().size();
+    w.capture_volume_model_bounds(f.lk.objects());
+    CHECK_EQ(names().size(), names_before_capture);
+    CHECK(actor_shape(w, volume).kind == ActorShape::Kind::Bounds);
+    brush->package->release_bytes();
+    put_vec(volume, "Location", Vec3{440.f, 0.f, 78.f});
+    const auto shape = actor_shape(w, volume);
+    CHECK(shape.kind == ActorShape::Kind::Bounds);
+    CHECK(shape.component == component);
+    CHECK_EQ(shape.location.x, 568.f);
+    CHECK_EQ(shape.half_extent.x, 160.f);
+
+    w.configure_touch_broadphase(TouchBroadphaseMode::Check);
+    reset_counters();
+    put_vec(pawn, "Location", Vec3{2048.f, 0.f, 78.f});
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_entered, 0);
+    put_vec(pawn, "Location", Vec3{728.f, 0.f, 78.f});
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_entered, 1);
+    CHECK_EQ(g_touch, 1);
+    CHECK_EQ(array_count(volume, "Touching"), 1);
+    put_vec(pawn, "Location", Vec3{2048.f, 0.f, 78.f});
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_left, 1);
+    CHECK_EQ(g_untouch, 1);
 }
 
 namespace {

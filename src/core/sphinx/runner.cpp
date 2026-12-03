@@ -127,16 +127,19 @@ bool Brain::resume_saved() {
 void Brain::release(MovementStatus movement_reason) {
     auto* animation = active_animation_;
     auto* movement = active_movement_;
+    auto* attachment = active_attachment_;
     const auto end = anim_end_.value_or(AnimationEnd::Cancelled);
     active_ = invalid_id;
     active_animation_ = nullptr;
     active_movement_ = nullptr;
+    active_attachment_ = nullptr;
     anim_end_.reset();
     wait_initialized_ = false;
     attach_phase_ = AttachPhase::Start;
     const ActionToken token{owner_, sequence_};
     if (animation) animation->release(token, end);
     if (movement) movement->release(token, movement_reason);
+    if (attachment) attachment->attach_finished(owner_);
 }
 
 void Brain::cancel(bool reset_variant) {
@@ -303,11 +306,11 @@ bool Brain::poll_attach(const Image& image, const Action& action, float dt, Port
     }
     const auto& setup = attachments[action.operand.first];
     if (attach_phase_ == AttachPhase::Start) {
-        if (!ports.queries.action(owner_, image, action)) {
+        if (!start_animation(image, setup.attach, ports)) return false;
+        if (!ports.queries.attach_started(owner_, image, action)) {
             fail(Failure::UnhandledAction);
             return false;
         }
-        if (!start_animation(image, setup.attach, ports)) return false;
         attach_phase_ = AttachPhase::Holding;
         wait_remaining_ = setup.time;
         return false;
@@ -379,14 +382,25 @@ bool Brain::poll(const Image& image, float dt, const Inputs& inputs, Ports& port
     return true;
 }
 
-Status Brain::step(float dt, const Inputs& inputs, Ports& ports) {
+Status Brain::poll_action(float dt, const Inputs& inputs, Ports& ports) {
     if (status_ != Status::Running && status_ != Status::Blocked && status_ != Status::Boundary)
         return status_;
     const auto image = image_.lock();
     if (!image) return fail(Failure::ExpiredImage);
     if (!std::isfinite(dt) || dt < 0) return fail(Failure::InvalidDelta);
-    if (status_ == Status::Blocked && !poll(*image, dt, inputs, ports)) return status_;
+    if (status_ == Status::Blocked) poll(*image, dt, inputs, ports);
+    return status_;
+}
 
+Status Brain::step(float dt, const Inputs& inputs, Ports& ports) {
+    poll_action(dt, inputs, ports);
+    return execute_actions(inputs, ports);
+}
+
+Status Brain::execute_actions(const Inputs& inputs, Ports& ports) {
+    if (status_ != Status::Running && status_ != Status::Boundary) return status_;
+    const auto image = image_.lock();
+    if (!image) return fail(Failure::ExpiredImage);
     const auto& t = image->data();
     const auto slots = t.packages[location_.package].slots;
     for (uint32_t visits = 0; ; ++visits) {
@@ -450,9 +464,18 @@ Status Brain::step(float dt, const Inputs& inputs, Ports& ports) {
             case Opcode::PreAttackDist:
             case Opcode::AttachAlice:
             case Opcode::PlayAnim: {
+                if (action.opcode == Opcode::AttachAlice && !ports.queries.allow_attach(owner_)) {
+                    ++cursor;
+                    break;
+                }
                 if (action.opcode != Opcode::WaitTime && !new_token()) return status_;
                 active_ = id;
                 blocker_ = action.opcode;
+                if (blocker_ == Opcode::AttachAlice) {
+                    if (action.operand.first >= t.attachments.size()) return fail(Failure::MissingAction);
+                    active_attachment_ = &ports.queries;
+                    active_attachment_->attach_admitted(owner_, t.attachments[action.operand.first].attach);
+                }
                 if (blocker_ == Opcode::WaitTime || blocker_ == Opcode::AttachAlice) wait_remaining_ = 0;
                 if (blocker_ == Opcode::PlayAnim && !start_animation(*image, t.animations[action.operand.first], ports))
                     return status_;

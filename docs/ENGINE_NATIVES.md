@@ -29,7 +29,7 @@ simulate. The log lines are also listed in `docs/KNOWN_DIVERGENCES.md`.
 | Engine.Actor.SetOwner | SUB_82588D68 | refuse a dead actor, the same owner and ownership cycles; `LostChild` on the old owner, `Owner` write, `Children` array move, `GainedChild` on the new owner | complete for script; `Children` is only maintained here (see divergences) |
 | Engine.Actor.SetCollision | SUB_826A6398 | write `bCollideActors`, `bBlockActors`, `bIgnoreEncroachers` (all three optional, default false) | partial: the touch/volume pass reads the flags each tick; encroachment checks are not simulated |
 | Engine.Actor.SetCollisionSize | SUB_825884C0 | write `CollisionHeight`/`CollisionRadius` on `CollisionComponent` when it exists | partial: no collision primitives or bounds update |
-| Engine.Actor.SetCollisionType | SUB_82588570 | write `CollisionType` | partial: no collision primitives |
+| Engine.Actor.SetCollisionType | SUB_82588570 | apply actor and collision-component flags and mirror the replicated mode | partial: no immediate touch refresh or PhysX reattachment |
 | Engine.Actor.SetTickIsDisabled | SUB_8258A800 | write `bTickIsDisabled`; `World::tick` checks the same property, so the level's tick lists are not needed | complete |
 | Engine.Actor.SetBase | SUB_826A64D8 | compare and write `Base`, then send `BaseChange` to the actor | partial: no floor offset, skeletal attachment or attachment movement |
 | Engine.Actor.SetDrawScale | SUB_825885F8 | write `DrawScale` | partial: no component transform or bounds update |
@@ -106,7 +106,8 @@ simulate. The log lines are also listed in `docs/KNOWN_DIVERGENCES.md`.
 | AliceGame.AlicePawn.GetHobbyHorse | SUB_82AAD300 | same for `AliceGame.HobbyHorse` | complete for script inventory |
 | AliceGame.AlicePawn.GetUserWonderlandDress | SUB_82AAE5C8 | returns `CurWonderlandDress` | partial: no profile |
 | AliceGame.AlicePawn.SetCurAbilityCamera / SetCurCameraPreset | SUB_82AADB28 / SUB_82AADF18 | zeros the out struct | partial: no cameras |
-| AliceGame.AlicePawn.GetCurAbilityCamera / GetPreviousAbilityCamera / GetCurCameraPreset / GetActiveCameraPreset | SUB_82AADCB0 / SUB_82AADE40 / SUB_82AAE0A0 / SUB_82AAD968 | zero the out struct and return false | partial: no cameras |
+| AliceGame.AlicePawn.GetCurAbilityCamera / GetCurCameraPreset / GetActiveCameraPreset | SUB_82AADCB0 / SUB_82AAE0A0 / SUB_82AAD968 | zero the out struct and return false when live camera bindings are unavailable | partial: live camera bindings replace the fallback where enabled |
+| AliceGame.AlicePawn.SavePreviousAbilityCamera / GetPreviousAbilityCamera / IsPreviousAbilityCamera / RestorePreviousAbilityCamera | SUB_82AADE20 / SUB_82AADE40 / SUB_82AADD68 / SUB_82AADEF8 | save the live camera reference, read or compare its record, and restore and clear the saved slot | complete for script camera state |
 | AliceGame.AlicePawn.GetActiveCameraPresetNum | SUB_82AAD920 | returns 0 | partial: no cameras |
 | AliceGame.AlicePawn.SetCurAbilityCameraNull / SetCurCameraPresetNull | SUB_82AADBD8 / SUB_82AADFC8 | log once | partial: no cameras |
 | AliceGame.AliceGamePawn.AutoSetMaterialsForAllSkelComponents | SUB_82AAAF50 | reads the flag, logs once | partial: no mesh or materials |

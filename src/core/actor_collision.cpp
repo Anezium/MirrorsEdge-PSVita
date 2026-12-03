@@ -5,6 +5,7 @@
 // ActorEnteredVolume/ActorLeavingVolume, PhysicsVolumeChange,
 // SeqEvent_Touch.CheckTouchActivate/CheckUnTouchActivate.
 #include "actor_collision.h"
+#include "movement.h"
 
 #include "perf.h"
 
@@ -59,12 +60,12 @@ enum FieldId {
     Owner, CollideWorld, ProjTarget, IgnoreEncroachers, BlockedByInstigator, CollideAsEncroacher,
     IgnoreRigidBodyPawns, PawnsOnly, Physics, Instigator, ComponentBlocksActors, ComponentCollides,
     BlockZeroExtent, BlockNonZeroExtent, ControllerPawn, Base, SkipAliceBlock, SkipNPCBlock,
-    BlockingDesiredNPC, SkipDesiredVolumeBlock, FieldCount
+    BlockingDesiredNPC, SkipDesiredVolumeBlock, PawnController, IsPlayer, BlockNPCOnly, FieldCount
 };
 enum ClassId {
     StaticMesh, BrushComp, CylinderComp, BoxComp, StreamingVolume, Pawn, Controller,
     InterpActor, BrushActor, DynamicBlockingVolume, BlockingVolume, TriggerPawnsOnly,
-    KActor, KAsset, KActorFromStatic, PlayerController, Projectile, Vehicle, AlicePawn, ClassCount
+    KActor, KAsset, KActorFromStatic, PlayerController, Projectile, Vehicle, AlicePawn, KynapseExclusionVolume, ClassCount
 };
 struct CollisionClass {
     Property* fields[FieldCount]{};
@@ -114,13 +115,13 @@ const CollisionClass& collision_class(Class* cls) {
             "bCollideAsEncroacher", "bIgnoreRigidBodyPawns", "bPawnsOnly", "Physics", "Instigator",
             "BlockActors", "CollideActors", "BlockZeroExtent", "BlockNonZeroExtent", "Pawn", "Base",
             "bSkipBlockingCheckWithAlice", "bSkipBlockingCheckWithOtherNPC",
-            "bBlockingDesiredNPC", "bSkipBlockingCheckWithDesiredBlockingVolumn"
+            "bBlockingDesiredNPC", "bSkipBlockingCheckWithDesiredBlockingVolumn", "Controller", "bIsPlayer", "bBlockNPCOnly"
         };
         static const char* const classes[] = {
             "StaticMeshComponent", "BrushComponent", "CylinderComponent", "BoxComponent",
             "LevelStreamingVolume", "Pawn", "Controller", "InterpActor", "Brush",
             "DynamicBlockingVolume", "BlockingVolume", "Trigger_PawnsOnly", "KActor", "KAsset",
-            "KActorFromStatic", "PlayerController", "Projectile", "Vehicle", "AlicePawn"
+            "KActorFromStatic", "PlayerController", "Projectile", "Vehicle", "AlicePawn", "KynapseExclusionVolume"
         };
         for (int i = 0; i < Owner; ++i)
             access.fields[i] = cls->find_prop(names().make(fields[i]));
@@ -143,11 +144,11 @@ const CollisionClass& collision_class(Class* cls) {
     return *g_last_access;
 }
 
-Property* own_prop(Object* o, FieldId name) {
+Property* own_prop(const Object* o, FieldId name) {
     return o && o->cls ? collision_class(o->cls).fields[name] : nullptr;
 }
 
-bool bool_prop(Object* o, FieldId name) {
+bool bool_prop(const Object* o, FieldId name) {
     Property* p = own_prop(o, name);
     return p && p->pk == PropKind::Bool && o->props && bool_get(p, o->props + p->offset);
 }
@@ -160,7 +161,7 @@ float float_prop(Object* o, FieldId name, float def) {
     return v;
 }
 
-Object* object_prop(Object* o, FieldId name) {
+Object* object_prop(const Object* o, FieldId name) {
     Property* p = own_prop(o, name);
     Object* v = nullptr;
     if (p && (p->pk == PropKind::Object || p->pk == PropKind::Component) && o->props)
@@ -176,7 +177,7 @@ bool has_class(Object* o, Class* c) {
 }
 
 // Class-name checks preserve the old ancestry/name semantics, bound once.
-bool class_contains(Object* o, ClassId type) {
+bool class_contains(const Object* o, ClassId type) {
     return o && o->cls && collision_class(o->cls).types[type];
 }
 
@@ -189,17 +190,10 @@ bool finite3(const Vec3& v) {
     return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
 }
 
-struct ModelBounds {
-    bool ok = false;
-    Vec3 origin{0.f, 0.f, 0.f};
-    Vec3 extent{0.f, 0.f, 0.f};
-    float radius = 0.f;
-};
-
-ModelBounds model_bounds(Object* model) {
+VolumeModelBounds model_bounds(Object* model) {
     if (const auto* b = retained_actor_brush_bounds(model))
         return {true, {(*b)[0], (*b)[1], (*b)[2]}, {(*b)[3], (*b)[4], (*b)[5]}, (*b)[6]};
-    ModelBounds out;
+    VolumeModelBounds out;
     if (!model || !model->package || model->export_index < 0) return out;
     Package& pkg = *model->package;
     Reader r = pkg.export_reader(size_t(model->export_index));
@@ -264,14 +258,11 @@ ModelBounds model_bounds(Object* model) {
 }
 
 // The world-space AABB of a model's bounds under the owning actor transform.
-bool bounds_shape(Object* actor, Object* model, ActorShape* out) {
-    const ModelBounds mb = model_bounds(model);
+bool bounds_shape(Object* actor, const VolumeModelBounds& mb, ActorShape* out) {
     if (!mb.ok) return false;
     float m[16];
     float scale[3];
     collision_actor_transform(actor, m, scale);
-    const Vec3 loc = actor ? Vec3{0.f, 0.f, 0.f} : Vec3{0.f, 0.f, 0.f};
-    (void)loc;
     const float px = mb.origin.x * scale[0];
     const float py = mb.origin.y * scale[1];
     const float pz = mb.origin.z * scale[2];
@@ -643,6 +634,27 @@ bool script_shape_enabled(Object* actor, Object* component, const Vec3& extent,
 
 }  // namespace
 
+uint32_t retail_script_trace_flags(bool actors, bool hit_info, int32_t extra, bool ignores_destruction) {
+    uint32_t flags = actors ? (extra & 8 ? 0x20DFu : 0x20BFu) : 0x2086u;
+    if (hit_info) flags |= 0x800;
+    if (extra & 1) flags |= 0x20000;
+    if (extra & 2) flags |= 0x8000;
+    if (extra & 4) flags &= ~0x2u;
+    if (ignores_destruction) flags |= 0x100000;
+    return flags;
+}
+
+void adjust_retail_trace_hit(CollisionHit& hit, Vec3 start, Vec3 end) {
+    const bool simple = hit.source == CollisionSource::Convex ||
+                        hit.source == CollisionSource::Box || hit.source == CollisionSource::Sphere;
+    if (!simple && hit.source != CollisionSource::StaticMesh) return;
+    const Vec3 delta{end.x - start.x, end.y - start.y, end.z - start.z};
+    const float distance = detmath::sqrt(delta.x * delta.x + delta.y * delta.y + delta.z * delta.z);
+    if (distance <= 0.f) return;
+    hit.time = retail_trace_time(hit.time, distance, false, !simple);
+    hit.location = {start.x + delta.x * hit.time, start.y + delta.y * hit.time, start.z + delta.z * hit.time};
+}
+
 Object* script_trace_source(Object* caller, bool force_controller) {
     if (!force_controller && class_contains(caller, Controller)) {
         if (Object* pawn = object_prop(caller, ControllerPawn)) return pawn;
@@ -650,9 +662,25 @@ Object* script_trace_source(Object* caller, bool force_controller) {
     return caller;
 }
 
-bool skips_desired_blocking_volume(Object* pawn, Object* volume) {
-    return class_contains(volume, BlockingVolume) && bool_prop(volume, BlockingDesiredNPC) &&
-           class_contains(pawn, Pawn) && bool_prop(pawn, SkipDesiredVolumeBlock);
+static bool skips_desired_blocking(const Object* pawn) {
+    return pawn && (pawn->skip_desired_npc_blocking ||
+                    (class_contains(pawn, Pawn) && bool_prop(pawn, SkipDesiredVolumeBlock)));
+}
+
+bool skips_desired_blocking_volume(const Object* pawn, const Object* volume) {
+    return skips_desired_blocking(pawn) && class_contains(volume, BlockingVolume) &&
+           bool_prop(volume, BlockingDesiredNPC);
+}
+
+bool should_alice_collide(World& world, Object* controller, Object* actor, Object* component) {
+    bool collides = false;
+    world.event_parms(controller, "shouldAliceCollide", [&](Function* fn, uint8_t* parms) {
+        fill_object(fn, parms, "touchedActor", actor);
+        fill_object(fn, parms, "HitComponent", component);
+    }, [&](Function* fn, const uint8_t* parms) {
+        if (fn->return_prop) collides = bool_get(fn->return_prop, parms + fn->return_prop->offset);
+    });
+    return collides;
 }
 
 bool ActorLineTrace::accepts(Object* actor, Object* component, CollisionSource geometry) const {
@@ -1381,6 +1409,37 @@ bool actor_component_line_hit(World& world, Object* actor, Object* component,
                                              SweepContact::Any) && hit.time < 1.f;
 }
 
+void World::capture_volume_model_bounds(const std::vector<Object*>& objects) {
+    const Class* volume_class = lk_.find_class("Engine.Volume");
+    if (!volume_class) return;
+    const Class* streaming_class = lk_.find_class("Engine.LevelStreamingVolume");
+    const Class* brush_class = lk_.find_class("Engine.BrushComponent");
+    // The regular collision bindings intern names. Capturing at load time
+    // must not change the order in which later packages introduce names.
+    const Name brush{names().find("Brush")};
+    const Name collision{names().find("CollisionComponent")};
+    const auto get_object = [](Object* object, Name field) -> Object* {
+        if (!object || !object->cls || !object->props || field.index == UINT32_MAX) return nullptr;
+        const auto* prop = object->cls->find_prop(field);
+        if (!prop || (prop->pk != PropKind::Object && prop->pk != PropKind::Component)) return nullptr;
+        Object* value = nullptr;
+        std::memcpy(&value, object->props + prop->offset, sizeof value);
+        return value;
+    };
+    const auto capture = [&](Object* model) {
+        if (!model || volume_model_bounds_.count(model)) return;
+        const auto bounds = model_bounds(model);
+        if (bounds.ok) volume_model_bounds_.emplace(model, bounds);
+    };
+    for (Object* actor : objects) {
+        if (!actor || actor->kind != ObjKind::Object || !actor->props ||
+            !actor->is_a(volume_class) || (streaming_class && actor->is_a(streaming_class))) continue;
+        if (auto* component = get_object(actor, collision); component && brush_class && component->is_a(brush_class))
+            capture(get_object(component, brush));
+        capture(get_object(actor, brush));
+    }
+}
+
 ActorShape actor_shape(World& w, Object* actor) {
     if (perf::on) perf::bump(perf::kActorShape);
     ActorShape s;
@@ -1389,6 +1448,11 @@ ActorShape actor_shape(World& w, Object* actor) {
         if (p->pk == PropKind::Struct && p->size() >= 12)
             std::memcpy(&s.location, actor->props + p->offset, 12);
     s.blocks = bool_prop(actor, BlockActors);
+    const auto set_bounds = [&](Object* model) {
+        if (!model) return false;
+        const auto found = w.volume_model_bounds_.find(model);
+        return bounds_shape(actor, found != w.volume_model_bounds_.end() ? found->second : model_bounds(model), &s);
+    };
     Object* comp = collision_component(actor);
     if (comp && comp->cls) {
         s.component = comp;
@@ -1412,8 +1476,7 @@ ActorShape actor_shape(World& w, Object* actor) {
                 }
             }
         } else if (class_contains(comp, BrushComp)) {
-            Object* model = object_prop(comp, Brush);
-            if (model && bounds_shape(actor, model, &s)) return s;
+            if (set_bounds(object_prop(comp, Brush))) return s;
         }
     }
     // Some actors store the cylinder size on the actor itself.
@@ -1425,8 +1488,7 @@ ActorShape actor_shape(World& w, Object* actor) {
         return s;
     }
     // A volume with a brush but no BrushComponent link still has its Model.
-    Object* model = object_prop(actor, Brush);
-    if (model && bounds_shape(actor, model, &s)) return s;
+    set_bounds(object_prop(actor, Brush));
     return s;
 }
 
@@ -1785,6 +1847,219 @@ bool volume_encompasses(World& w, Object* volume, Object* actor) {
            std::fabs(vs.location.z - as.location.z) <= vs.half_extent.z + as.half_extent.z;
 }
 
+namespace {
+
+bool destination_pair(World& w, Object* actor, Object* other) {
+    return other != actor && other != w.world_info() && w.is_live(other) &&
+           bool_prop(other, CollideActors) && !is_based_on(other, actor) &&
+           !is_level_streaming_volume(other);
+}
+
+bool overlaps_destination(const ActorShape& moved, const ActorShape& other) {
+    const bool point = moved.half_extent.x == 0.f && moved.half_extent.y == 0.f &&
+                       moved.half_extent.z == 0.f;
+    return other.valid() &&
+           trace_flag(other.component, point ? BlockZeroExtent : BlockNonZeroExtent) &&
+           (moved.valid() ? shapes_overlap(moved, other)
+                          : segment_box(moved.location, moved.location, other.location, other.half_extent,
+                                        nullptr, nullptr));
+}
+
+int32_t volume_priority(World& world, Object* volume) {
+    int32_t result = 0;
+    if (const auto* p = world.prop_of(volume, "Priority"); p && p->pk == PropKind::Int)
+        std::memcpy(&result, volume->props + p->offset, sizeof result);
+    return result;
+}
+
+void volume_callback(World& world, Object* receiver, const char* event,
+                     const char* parameter, Object* value) {
+    world.event_parms(receiver, event, [&](Function* fn, uint8_t* parms) {
+        fill_object(fn, parms, parameter, value);
+    });
+}
+
+}  // namespace
+
+bool actor_destination_encroached(World& world, Object* actor, const Vec3& destination) {
+    if (!bool_prop(actor, CollideActors)) return false;
+    const Vec3 origin = world.get_vec(actor, "Location");
+    const auto rotation = world.get_rot(actor, "Rotation");
+    auto shape = actor_shape(world, actor);
+    shape.location = shape.valid()
+        ? vadd(shape.location, vsub(destination, origin)) : destination;
+    const auto actors = world.actors();
+    std::vector<Object*> encroached;
+    for (Object* other : actors) {
+        if (!destination_pair(world, actor, other) || in_world_geometry(other)) continue;
+        const auto candidate = actor_shape(world, other);
+        if (!overlaps_destination(shape, candidate) || !blocks_source(actor, other, candidate.component)) continue;
+        bool veto = false;
+        world.event_parms(actor, "EncroachingOn", [&](Function* fn, uint8_t* parms) {
+            fill_object(fn, parms, "Other", other);
+        }, [&](Function* fn, const uint8_t* parms) {
+            if (const auto* ret = fn->return_prop) veto = bool_get(ret, parms + ret->offset);
+        });
+        if (veto) {
+            world.set_vec(actor, "Location", origin);
+            world.set_rot(actor, "Rotation", rotation);
+            return true;
+        }
+        volume_callback(world, actor, "RanInto", "Other", other);
+        encroached.push_back(other);
+    }
+    for (Object* other : encroached)
+        if (world.is_live(other))
+            volume_callback(world, other, "EncroachedBy", "Other", actor);
+    return false;
+}
+
+bool actor_is_based_on(Object* actor, const Object* base) {
+    return is_based_on(actor, base);
+}
+
+bool retail_move_blocker(const Object* mover, Object* actor, Object* component) {
+    if (!actor) return true;  // World geometry without a mapped export (e.g. BSP).
+    auto* source = const_cast<Object*>(mover);
+    if (actor == source || is_owned_by(actor, source) || is_owned_by(source, actor) ||
+        is_based_on(actor, source)) return false;
+    return (!own_prop(actor, CollideActors) || bool_prop(actor, CollideActors)) &&
+           blocks_source(source, actor, component);
+}
+
+void actor_clear_collision_touches(World& world, Object* actor) {
+    const auto* property = own_prop(actor, Touching);
+    if (!property || !actor->props) return;
+    const auto& items = *reinterpret_cast<const ScriptArray*>(actor->props + property->offset);
+    const int32_t stride = prop_element_stride(prop_inner(property));
+    if (stride < int32_t(sizeof(Object*))) return;
+    std::vector<Object*> touching;
+    for (int32_t i = 0; i < items.num; ++i) {
+        Object* other = nullptr;
+        std::memcpy(&other, static_cast<const uint8_t*>(items.data) + size_t(i) * stride, sizeof other);
+        if (other) touching.push_back(other);
+    }
+    for (auto* other : touching) {
+        if (!world.is_live(actor)) break;
+        if (!world.is_live(other)) continue;
+        bool still_touching = false;
+        for (int32_t i = 0; i < items.num; ++i) {
+            Object* current = nullptr;
+            std::memcpy(&current, static_cast<const uint8_t*>(items.data) + size_t(i) * stride, sizeof current);
+            if (current == other) { still_touching = true; break; }
+        }
+        if (!still_touching) continue;  // A nested UnTouch already ended this pair.
+        if (auto it = g_touching.find(other); it != g_touching.end()) it->second.erase(actor);
+        if (auto it = g_volumes.find(other); it != g_volumes.end()) it->second.erase(actor);
+        if (auto it = g_volumes.find(actor); it != g_volumes.end()) it->second.erase(other);
+        // End the existing pair before dispatch, so nested SetCollision cannot
+        // end it again.
+        touch_end(world, actor, other, actor_shape(world, actor), actor_shape(world, other));
+    }
+}
+
+void actor_refresh_collision_components(Object* actor) {
+    // Collision derives component transforms from the committed actor pose.
+    // Discard any volume bounds previously cached at the old pose.
+    if (g_volume_shapes.erase(actor)) ++g_volume_shape_generation;
+}
+
+void actor_refresh_destination_touches(World& world, Object* actor) {
+    auto shape = actor_shape(world, actor);
+    if (!shape.valid()) shape.location = world.get_vec(actor, "Location");
+    const auto actors = world.actors();
+    std::set<Object*> accepted;
+    std::vector<Object*> old;
+    if (auto* property = own_prop(actor, Touching); property && actor->props) {
+        const auto& items = *reinterpret_cast<const ScriptArray*>(actor->props + property->offset);
+        const int32_t stride = prop_element_stride(prop_inner(property));
+        if (stride >= int32_t(sizeof(Object*))) {
+            for (int32_t i = 0; i < items.num; ++i) {
+                Object* other = nullptr;
+                std::memcpy(&other, static_cast<const uint8_t*>(items.data) + size_t(i) * stride,
+                            sizeof other);
+                if (other) old.push_back(other);
+            }
+        }
+    }
+    for (Object* other : actors) {
+        if (!world.is_live(actor)) return;
+        if (!destination_pair(world, actor, other)) continue;
+        const auto candidate = actor_shape(world, other);
+        if (blocks_source(actor, other, candidate.component) || !overlaps_destination(shape, candidate)) continue;
+        accepted.insert(other);
+        const bool volume = is_volume(other);
+        if (std::find(old.begin(), old.end(), other) == old.end())
+            touch_begin(world, actor, other, shape, candidate);
+        if (volume) {
+            // Walking's volume pass owns volume membership between moves.
+            g_touching[actor].erase(other);
+            g_volumes[actor].insert(other);
+        } else {
+            g_touching[actor].insert(other);
+        }
+    }
+    for (Object* other : old) {
+        if (!world.is_live(actor)) return;
+        if (accepted.count(other)) continue;
+        g_volumes[actor].erase(other);
+        touch_end(world, actor, other, shape, actor_shape(world, other));
+    }
+}
+
+void actor_refresh_destination_zone(World& world, Object* actor) {
+    if (!world.is_live(actor) || !g_physics_volume_class) return;
+    const bool pawn = class_contains(actor, Pawn);
+    const auto location = world.get_vec(actor, "Location");
+    const auto head = vadd(location, {0.f, 0.f, world.get_float(actor, "BaseEyeHeight")});
+    const auto* default_class = world.linker().find_class("Engine.DefaultPhysicsVolume");
+    Object* fallback = world.get_object(world.world_info(), "DefaultPhysicsVolume");
+    Object* body_volume = nullptr;
+    Object* head_volume = nullptr;
+    for (Object* volume : world.actors()) {
+        if (!world.is_live(volume) || !volume->is_a(g_physics_volume_class)) continue;
+        if (volume->is_a(default_class)) {
+            fallback = volume;
+            continue;
+        }
+        const auto bounds = actor_shape(world, volume);
+        if (!bounds.valid()) continue;
+        const auto inside = [&](const Vec3& point) {
+            return segment_box(point, point, bounds.location, bounds.half_extent, nullptr, nullptr);
+        };
+        if ((inside(location) || (world.get_bool(volume, "bPhysicsOnContact") &&
+                                  shapes_overlap(actor_shape(world, actor), bounds))) &&
+            (!body_volume || volume_priority(world, volume) > volume_priority(world, body_volume)))
+            body_volume = volume;
+        if (pawn && inside(head) &&
+            (!head_volume || volume_priority(world, volume) > volume_priority(world, head_volume)))
+            head_volume = volume;
+    }
+    if (!body_volume) body_volume = fallback;
+    if (!head_volume) head_volume = fallback;
+    Object* old_body = world.get_object(actor, "PhysicsVolume");
+    Object* controller = pawn ? world.get_object(actor, "Controller") : nullptr;
+    if (body_volume != old_body) {
+        if (old_body) {
+            volume_callback(world, old_body, pawn ? "PawnLeavingVolume" : "ActorLeavingVolume", "Other", actor);
+            volume_callback(world, actor, "PhysicsVolumeChange", "NewVolume", body_volume);
+        }
+        if (controller) volume_callback(world, controller, "NotifyPhysicsVolumeChange", "NewVolume", body_volume);
+        world.set_object(actor, "PhysicsVolume", body_volume);
+        volume_callback(world, body_volume, pawn ? "PawnEnteredVolume" : "ActorEnteredVolume", "Other", actor);
+    }
+    if (pawn && head_volume != world.get_object(actor, "HeadVolume")) {
+        bool handled = false;
+        world.event_parms(controller, "NotifyHeadVolumeChange", [&](Function* fn, uint8_t* parms) {
+            fill_object(fn, parms, "NewVolume", head_volume);
+        }, [&](Function* fn, const uint8_t* parms) {
+            if (const auto* ret = fn->return_prop) handled = bool_get(ret, parms + ret->offset);
+        });
+        if (!handled) volume_callback(world, actor, "HeadVolumeChange", "NewHeadVolume", head_volume);
+        world.set_object(actor, "HeadVolume", head_volume);
+    }
+}
+
 std::vector<Object*> overlapping_actors(World& w, Object* self, Class* base, float radius,
                                         const Vec3* loc, bool ignore_hidden) {
     std::vector<Object*> out;
@@ -1874,11 +2149,50 @@ bool sweep_pawn_cylinder(const ActorShape& shape, const Vec3& start, const Vec3&
     return true;
 }
 
+bool line_check_actor_shape(const ActorShape& shape, const Vec3& start, const Vec3& end,
+                            const Vec3& extent, const ActorLineTrace* script, CollisionHit* hit) {
+    // UCylinderComponent's initial-overlap lane only admits further inward
+    // motion in XY. An upward extent trace can leave a trigger at its origin.
+    const bool swept = extent.x != 0.f || extent.y != 0.f || extent.z != 0.f;
+    if (script && swept && shape.kind == ActorShape::Kind::Cylinder) {
+        const Vec3 offset = vsub(start, shape.location);
+        const float radius = shape.half_extent.x + extent.x;
+        const float radial_sq = offset.x * offset.x + offset.y * offset.y;
+        if (radial_sq - radius * radius < 1.f && std::fabs(offset.z) < shape.half_extent.z + extent.z) {
+            const Vec3 delta = vsub(end, start);
+            if (offset.x * delta.x + offset.y * delta.y >= -0.1f) return false;
+        }
+    }
+    return shape_sweep(shape, start, end, extent, hit);
+}
+
 }  // namespace
 
+void npc_set_skip_desired_blocking(World& world, Object* pawn, bool skip) {
+    if (pawn && pawn->is_a(world.linker().find_class("AliceGame.AliceGameKynapsePawn")))
+        pawn->skip_desired_npc_blocking = skip;
+}
+
+CollisionActorFilter blocking_volume_trace_filter(const Object* source, uint32_t flags) {
+    // Match APawn::IsPlayerPawn using the current controller's player flag.
+    const bool pawn = class_contains(source, Pawn);
+    const bool player = pawn && bool_prop(object_prop(source, PawnController), IsPlayer);
+    const bool skip_desired = skips_desired_blocking(source);
+    return [pawn, player, skip_desired, flags](const Object* candidate) {
+        if (!class_contains(candidate, BlockingVolume)) return true;
+        if (skip_desired && bool_prop(candidate, BlockingDesiredNPC)) return false;
+        // The exclusion volume's specialized ShouldTrace runs before the
+        // world-geometry branch of IsBlockedBy.
+        if (class_contains(candidate, KynapseExclusionVolume))
+            return (flags & kTraceIncludeKynapseExclusion) ||
+                   (pawn && !player && bool_prop(candidate, BlockNPCOnly));
+        return !(player && bool_prop(candidate, BlockNPCOnly));
+    };
+}
+
 bool actor_blocking_sweep(World& w, Object* self, const Vec3& start, const Vec3& end,
-                          float radius, float half_height, CollisionHit* hit) {
-    const float r = radius * 0.70710678f;
+                          float radius, float half_height, CollisionHit* hit, bool retail_extent) {
+    const float r = radius * (retail_extent ? kRetailMoveExtentScale : 0.70710678f);
     const Vec3 extent{r, r, half_height};
     const bool moving_pawn = class_contains(self, Pawn);
     bool found = false;
@@ -1891,6 +2205,8 @@ bool actor_blocking_sweep(World& w, Object* self, const Vec3& start, const Vec3&
         if (in_world_geometry(other) || is_volume(other) || is_based_on(other, self)) continue;
         const ActorShape os = actor_shape(w, other);
         if (!os.valid() || os.kind == ActorShape::Kind::Bounds) continue;
+        if (retail_extent && actor_physics(self) == PHYS_Slide &&
+            !retail_move_blocker(self, other, os.component)) continue;
         CollisionHit h;
         if (moving_pawn && class_contains(other, Pawn)) {
             if (!bool_prop(self, CollideActors) || !blocks_source(self, other, os.component) ||
@@ -1898,7 +2214,8 @@ bool actor_blocking_sweep(World& w, Object* self, const Vec3& start, const Vec3&
                 !trace_flag(os.component, BlockNonZeroExtent) ||
                 is_owned_by(other, self) || is_owned_by(self, other)) continue;
             const bool blocked = os.kind == ActorShape::Kind::Cylinder
-                ? sweep_pawn_cylinder(os, start, end, radius, half_height, &h)
+                ? sweep_pawn_cylinder(os, start, end,
+                                      retail_extent ? r : radius, half_height, &h)
                 : shape_sweep(os, start, end, extent, &h);
             if (!blocked) continue;
         } else if (!shape_sweep(os, start, end, extent, &h)) {
@@ -1917,12 +2234,14 @@ std::vector<CollisionHit> actor_trace_hits(World& w, Object* self, const Vec3& s
                                            const Vec3& end, const Vec3& extent,
                                            bool only_blocking, const ActorLineTrace* script) {
     std::vector<CollisionHit> out;
+    const auto filter = blocking_volume_trace_filter(self, script ? script->flags : 0);
     for (Object* other : w.actors()) {
         if (!trace_actor_candidate(w, other, self, only_blocking, script)) continue;
+        if (filter && !filter(other)) continue;
         const ActorShape os = actor_shape(w, other);
         if (!os.valid() || !script_shape_enabled(other, os.component, extent, script)) continue;
         CollisionHit h;
-        if (!shape_sweep(os, start, end, extent, &h)) continue;
+        if (!line_check_actor_shape(os, start, end, extent, script, &h)) continue;
         h.actor = other;
         out.push_back(h);
     }
@@ -1940,18 +2259,20 @@ bool actor_trace(World& w, Object* self, const Vec3& start, const Vec3& end,
     // per call and did not change which hit a trace reports.
     bool found = false;
     CollisionHit best;
+    const auto filter = blocking_volume_trace_filter(self, script ? script->flags : 0);
     for (Object* other : w.actors()) {
         if (perf::on) perf::bump(perf::kTraceCandidate);
         if (!trace_actor_candidate(w, other, self, only_blocking, script)) continue;
+        if (filter && !filter(other)) continue;
         const ActorShape os = actor_shape(w, other);
         if (!os.valid() || !script_shape_enabled(other, os.component, extent, script)) continue;
         CollisionHit h;
-        if (!shape_sweep(os, start, end, extent, &h)) continue;
+        if (!line_check_actor_shape(os, start, end, extent, script, &h)) continue;
         if (found && !(h.time < best.time)) continue;
         h.actor = other;
         best = h;
         found = true;
-        // t is the entry fraction of the swept box inside [0, 1] and the loop
+        // t is the entry fraction of the sweep inside [0, 1] and the loop
         // keeps the first actor at the smallest t (a tie never replaces the
         // earlier one), so nothing after an actor entered at the start can
         // change the answer. The pawn stand/trigger probes hit at t = 0

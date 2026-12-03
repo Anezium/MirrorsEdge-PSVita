@@ -47,9 +47,7 @@ void trace(World& world, const std::string& line) {
         kismet->trace_line("f" + std::to_string(world.frame()) + " NPC projectile " + line);
 }
 
-void reset_projectile(Vm& vm, Frame& frame, Object* weapon, uint8_t*) {
-    Object* projectile = vm.get_object(frame);
-    vm.finish(frame);
+void reset_projectile_impl(Vm& vm, Frame& frame, Object* weapon, Object* projectile) {
     if (!projectile) return;
     auto& world = *vm.world;
     auto* config = world.get_object(projectile, "ProjTrace");
@@ -480,8 +478,17 @@ int32_t npc_projectile_direct_damage(float ordinary, int32_t npc_override, bool 
     return radius_damage_packet(ordinary,npc_override,npc);
 }
 
+void reset_npc_projectile(Vm& vm, Frame& frame, Object* weapon, Object* projectile) {
+    reset_projectile_impl(vm, frame, weapon, projectile);
+}
+
 void register_npc_projectile_natives(Vm& vm) {
-    vm.register_native("AliceGame.AliceGameWeapon.ResetProjectileInitPara", reset_projectile);
+    vm.register_native("AliceGame.AliceGameWeapon.ResetProjectileInitPara",
+        [](Vm& vm, Frame& frame, Object* weapon, uint8_t*) {
+            auto* projectile = vm.get_object(frame);
+            vm.finish(frame);
+            reset_npc_projectile(vm, frame, weapon, projectile);
+        });
     vm.register_native("Engine.Actor.GetTargetLocation", get_target_location);
     vm.register_native("Engine.Actor.GetReboundTargetLocation", get_rebound_target);
     vm.register_native("AliceGame.AliceGameKynapsePawn.GetReboundTargetLocation", get_rebound_target);

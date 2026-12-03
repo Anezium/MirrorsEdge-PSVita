@@ -284,7 +284,7 @@ bool runtime_fixture(Images& images, const char* directory, const std::string& c
     int32_t lower = 0, upper = 0, remaining = 0;
     if (!(std::cin >> lower >> upper >> remaining) || rows.size() != 1) return false;
     rows[0].remaining = remaining;
-    const auto result = check_subconditions(rows, {{9, {}, lower, upper}}, true, draw);
+    const auto result = check_subconditions(rows, {{9, {}, upper, lower}}, true, draw);
     std::cout << '\t' << (result ? result->slot : -1) << '\t' << rows[0].remaining;
     return true;
 }

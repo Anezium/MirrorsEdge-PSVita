@@ -11,6 +11,7 @@
 #include "collision.h"
 #include "collision_revision.h"
 #include "linker.h"
+#include "mesh.h"
 #include "package.h"
 
 namespace amr {
@@ -156,6 +157,16 @@ bool NativeRetention::validate(const Package& package, std::string& error) const
 }
 
 void NativeRetention::stage(Linker& linker, const Package& package) const {
+    // Runtime traces also use ordinary StaticMesh exports, not just meshes
+    // selected by the manifest for breakable collision. Retain their compact
+    // package-local references while the package bytes are still available.
+    const auto static_mesh = names().find("StaticMesh");
+    for (size_t i = 0; i < package.exports().size(); ++i) {
+        const auto& entry = package.exports()[i];
+        if (entry.serial_size > 0 && !(entry.object_flags & RF_ClassDefaultObject) &&
+            static_mesh != UINT32_MAX && package.index_name(entry.class_index).index == static_mesh)
+            retain_static_mesh_trace_data(linker.resolve(&package, int32_t(i + 1)));
+    }
     std::vector<Object*> animation;
     for (const auto& row : packages.at(package.name()).rows) {
         auto* o = linker.resolve(&package, int32_t(row.index + 1));

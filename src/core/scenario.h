@@ -29,7 +29,7 @@ class Package;
 class LocalPlayer;
 struct GameStartup;
 
-enum class InputButton { None, LockOn, Vorpal, Accept, Back, Jump };
+enum class InputButton { None, LockOn, Vorpal, Accept, Back, Jump, RangeFire, Context, Aim, Shrink };
 
 // An axis deflection, UI button or host button hold over an inclusive frame range.
 struct InputRange {
@@ -57,7 +57,7 @@ bool parse_input_schedule(const std::string& text, std::vector<InputRange>* out,
 struct FrameInput {
     std::vector<std::pair<std::string, float>> axes;
     uint32_t ui_buttons = 0;
-    bool lockon = false, vorpal = false, jump = false;
+    bool lockon = false, vorpal = false, jump = false, rangefire = false, context = false, aim = false, shrink = false;
 };
 FrameInput frame_input(const std::vector<InputRange>& inputs, int frame);
 
@@ -180,7 +180,7 @@ struct ScenarioOptions {
     bool root_profile = false;
     bool startup_profile = true;
     // Consume audio diagnostics after the last tick, while the world is alive.
-    std::function<void(const AudioRuntime&)> audio_finished;
+    std::function<void(AudioRuntime&)> audio_finished;
     std::string game_options = "?Name=Player";
     int ticks = 900;
     float dt = 1.f / 30.f;
@@ -192,6 +192,8 @@ struct ScenarioOptions {
     bool vm_log_distinct = false;
     size_t max_errors = 40;
     bool kismet_trace = false;
+    bool tutorial_standin = false;  // Compare older host recordings without changing native UI defaults.
+    int kismet_trace_from = 0;  // First frame to record when tracing a late gate.
     bool live_pad = false; // enable cooked camera glue before startup; autopilot unchanged
     // Print the pawn and controller floats as raw hex bits every frame (the
     // host/Vita determinism diff). Also enabled by AMR_BITDUMP=1.
@@ -228,6 +230,10 @@ struct ScenarioOptions {
     bool collision_cooked_flags = false;
     int async_load = 0;
     std::string begin_route = "original"; // per-level cooked order, captured before package release
+    bool stock_streaming_kismet = false;
+    // Opt-in retail traversal semantics, including checked placement and
+    // cooked cinematic/teleport dispatch. Legacy replay tapes leave this off.
+    bool retail_extent = false;
     std::string level_collision_cache_dir;
     std::string level_collision_cook_dir;
     std::string stream_probe; // measurement-only warm or overlap

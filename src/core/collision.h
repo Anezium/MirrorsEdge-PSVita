@@ -27,7 +27,8 @@
 namespace amr {
 
 class Linker;
-namespace alc3 { struct Cook; struct View; }
+namespace alc3 { struct Cook; struct View; struct Instance; }
+using CollisionActorFilter = std::function<bool(const Object*)>;
 
 enum class CollisionSource : uint8_t {
     None = 0,
@@ -44,6 +45,10 @@ enum class CollisionSource : uint8_t {
 // Any is an ordinary trace. Blocking is a pawn move. Clearance asks only
 // whether the box would end deeper than the contact skin in something, for a
 // move that is allowed to graze what it already touches.
+enum class KdopEntry { EntryAxis, AgainstTravel, CloseAxis, Reject };
+KdopEntry retail_kdop_entry(float enter, float leave, float exit_dot, bool nearly_parallel);
+float retail_trace_time(float raw, float distance, bool accurate, bool kdop);
+
 enum class SweepContact { Any, Blocking, Clearance };
 
 // Tolerances of a blocking sweep, in uu (docs/MOVEMENT.md). They are fixed
@@ -76,6 +81,14 @@ struct CollisionHit {
     // when recovery is needed. The slide caps the correction per sweep.
     // Zero for an entry or a contact too shallow to require recovery.
     float depth = 0.0f;
+    // Local kDOP triangle in the cooked mesh's collision order, when known.
+    int32_t mesh_triangle = -1;
+    Object* material_interface = nullptr;
+    Object* producer_phys_material = nullptr;
+    int32_t item = -1;
+    int32_t level_index = -1;
+    Name bone_name{};
+    bool start_penetrating = false;
 };
 
 // Optional eligibility and multi-hit output for script line checks. The
@@ -85,8 +98,12 @@ struct LineTraceQuery {
     const void* context = nullptr;
     std::vector<CollisionHit>* hits = nullptr;
     bool complex = false;
+    const CollisionActorFilter* filter = nullptr;
+    bool retail_move_extent = false;
+    bool material = false;
+    bool retail_kdop = false;
     bool accepts(Object* actor, Object* component, CollisionSource source) const {
-        return !accept || accept(context, actor, component, source);
+        return (!filter || (*filter)(actor)) && (!accept || accept(context, actor, component, source));
     }
     void collect(const CollisionHit& hit) const;
 };
@@ -283,6 +300,11 @@ private:
     struct MovingBrush;
     std::vector<std::unique_ptr<MovingBrush>> moving_brushes_;
     std::vector<std::pair<Object*, std::unique_ptr<CollisionGeometry>>> replacement_meshes_;
+    struct InstancedMover {
+        uint32_t index;
+        Object* component;
+    };
+    std::vector<InstancedMover> instanced_movers_;
 
     struct Triangle {
         uint32_t v[3];   // indices into vertices_
@@ -347,6 +369,9 @@ private:
     bool write_level_image(std::vector<uint8_t>& image, const std::string& path, Linker& lk,
                            const std::vector<std::string>& sources, std::string* error) const;
     bool prepare_instanced_arrays(std::string* error);
+    void bind_instanced_movers();
+    const InstancedMover* instanced_mover(uint32_t index) const;
+    alc3::Instance live_instance(const InstancedMover& mover) const;
     bool cook_terrain(Linker&, const std::string&, alc3::Cook&, std::string*);
     bool prepare_terrain(size_t offset, std::string* error);
     CollisionHit query_instanced(const Vec3& start, const Vec3& dir, const Vec3& extent,
@@ -433,6 +458,10 @@ void prepare_breakable_mesh_bounds(Object* actor);
 // floats per matrix to `matrices` and returns the matrix count (0 when the
 // export has no cooked tail or no components). Level packages must be whole.
 size_t collision_collection_matrices(Object* collection_actor, std::vector<float>* matrices);
+
+// Factor the ordinary collection transform as component vertex scale followed
+// by this matrix. The input is the saved ParentToWorld, not an actor pose.
+void collision_compose_collection_transform(Object* component, float matrix[16], Vec3* scale);
 
 // Cooked ATerrain alpha maps: the native tail ATerrain::Serialize writes after
 // Heights and InfoData — an array of byte grids, each NumVerticesX *

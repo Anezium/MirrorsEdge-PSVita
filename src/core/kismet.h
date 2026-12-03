@@ -70,6 +70,15 @@ public:
     void set_bink_backend(BinkMovieBackend* backend);
     void request_bink_skip() { bink_skip_requested_ = true; }
 
+    void set_tutorial_standin(bool enabled) { tutorial_standin_ = enabled; }
+    // GFx key-up on the W1 weapon announcement or VorpalBlade chalkboard
+    // stand-in (SPEC-Chapter1-GFx), with GFx Key.getCode values. Returns
+    // whether the key reached a listener.
+    bool gfx_key_up(int code);
+    // The open stand-in's movie, page and whether its listener is installed.
+    Object* gfx_modal_movie() const { return modal_.movie; }
+    int gfx_modal_page() const { return modal_.page; }
+    bool gfx_modal_listening() const;
     void set_trace(bool on) { trace_on_ = on; }
     bool trace_enabled() const { return trace_on_; }
     void print_summary() const;
@@ -113,6 +122,7 @@ public:
     bool find_event(const std::string& event_name, Object** out);
     // Variables linked to a VariableLink (bWriteable or not), by link desc.
     std::vector<Object*> variables_matching(Object* op, Class* want, const std::string& desc);
+    std::vector<Object*> linked_object_values(Object* op, const std::string& desc);
     std::vector<Object*> linked_ops(Object* op, Class* want, bool recurse);
     void populate_variables(Object* op);
     void publish_variables(Object* op);
@@ -237,6 +247,9 @@ private:
     void process_impulses(Object* seq);
     bool activate_sequence(Object* seq, Object* entry);
     void run_native_activated(Object* op, int input_index);
+    void dispatch_action_handlers(Object* op);
+    std::vector<Object*> target_objs(Object* op);
+    void set_client_camera_fade(Object* controller, Object* op, bool enabled);
     void run_native_update(Object* op, int input, float dt, bool* finished, bool* produced_output);
     void deactivate(Object* op);
     void actor_factory_activated(Object* op, int input_index);
@@ -332,6 +345,18 @@ private:
 
     bool checkpoint_boot_ = false;
     bool initialized_ = false;
+    bool tutorial_standin_ = false;
+    // The host stand-in for the open modal. The listener is installed at
+    // listen_at (world seconds, infinity until the entrance tween starts).
+    struct GfxModal {
+        Object* movie = nullptr;
+        Object* action = nullptr;
+        double listen_at = 0;
+        int page = 1, pages = 1;
+    } modal_;
+    std::vector<std::pair<Object*, double>> gfx_closing_;  // movie, close(1) time
+    bool close_gfx_modal();
+    void tick_gfx();
     bool trace_on_ = false;
     bool level_started_ = false;
     int frame_ = 0;

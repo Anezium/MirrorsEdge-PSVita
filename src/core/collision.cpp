@@ -41,6 +41,7 @@
 #include <vector>
 
 #include "linker.h"
+#include "mesh.h"
 #include "names.h"
 #include "package.h"
 #include "props.h"
@@ -83,6 +84,19 @@ struct CollisionAssetCache {
 
     static void seed_bounds(Package& package, size_t index, const uint8_t* bounds);
 };
+
+KdopEntry retail_kdop_entry(float enter, float leave, float exit_dot, bool nearly_parallel) {
+    if (enter >= 0.f) return KdopEntry::EntryAxis;
+    if (nearly_parallel) return KdopEntry::CloseAxis;
+    if (leave < -enter && exit_dot > 0.f) return KdopEntry::Reject;
+    return KdopEntry::AgainstTravel;
+}
+
+float retail_trace_time(float raw, float distance, bool accurate, bool kdop) {
+    const float backup = accurate || distance <= 0.f
+        ? 0.f : std::clamp(.1f * distance, .1f, kdop ? 4.f : 1.f) / distance;
+    return std::clamp(raw - backup, 0.f, 1.f);
+}
 
 namespace { bool cooked_flags_mode = false; }
 void set_cooked_collision_flags(bool enabled) { cooked_flags_mode = enabled; }
@@ -412,6 +426,16 @@ InstanceTransform actor_transform(Object* actor) {
     t.m[8] = z[0]; t.m[9] = z[1]; t.m[10] = z[2]; t.m[11] = 0;
     t.m[12] = loc.x; t.m[13] = loc.y; t.m[14] = loc.z; t.m[15] = 1;
     return t;
+}
+
+bool collection_has_extra_relative_transform(Object* component) {
+    // Scale3D already participated in collection placements before full
+    // relative transforms were supported.
+    const Rot3 rotation = prop_rot(component, "Rotation");
+    const Vec3 translation = prop_vec(component, "Translation", {});
+    return prop_float(component, "Scale", 1.f) != 1.f ||
+           rotation.pitch || rotation.yaw || rotation.roll ||
+           translation.x != 0.f || translation.y != 0.f || translation.z != 0.f;
 }
 
 void transform_point(const float* m, const Vec3& scale, const Vec3& p, Vec3* out) {
@@ -923,6 +947,7 @@ CollisionGeometry::~CollisionGeometry() = default;
 void CollisionGeometry::clear() {
     moving_brushes_.clear();
     replacement_meshes_.clear();
+    instanced_movers_.clear();
     instanced_.reset();
     level_relocations_ = 0;
     level_block_.reset();
@@ -1465,6 +1490,46 @@ bool sweep_triangle(const Vec3& start, const Vec3& dir, const Vec3& extent, cons
     return true;
 }
 
+// Retail kDOP swept box: retain both ends of the interval so an overlap
+// can be classified using its actual exit axis rather than the face winding.
+bool retail_sweep_triangle(const Vec3& start, const Vec3& dir, const Vec3& extent,
+                           const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& normal,
+                           float* time, Vec3* hit_normal) {
+    float enter = -INFINITY, leave = INFINITY;
+    float nearest = INFINITY;
+    Vec3 entry_normal = normal, exit_normal = normal, close_normal = normal;
+    bool close_parallel = false;
+    auto clip = [&](const Vec3& plane, const Vec3& anchor, float support) {
+        const float gap = dot(plane, sub(anchor, start)) + support;
+        const float speed = dot(plane, dir);
+        const bool parallel = std::fabs(speed) < 1e-8f;
+        if (gap < nearest) {
+            nearest = gap;
+            close_normal = plane;
+            close_parallel = parallel;
+        }
+        if (parallel) return gap >= 0.f;
+        const float t = gap / speed;
+        if (speed < 0.f && t > enter) {
+            enter = t;
+            entry_normal = plane;
+        } else if (speed > 0.f && t < leave) {
+            leave = t;
+            exit_normal = plane;
+        }
+        return enter <= leave && leave >= 0.f && enter < 1.f;
+    };
+    if (!expanded_triangle_planes(extent, a, b, c, normal, clip)) return false;
+    const auto kind = retail_kdop_entry(enter, leave, dot(exit_normal, dir), close_parallel);
+    if (kind == KdopEntry::Reject) return false;
+    auto chosen = kind == KdopEntry::EntryAxis ? entry_normal :
+                  kind == KdopEntry::CloseAxis ? close_normal : entry_normal;
+    if (dot(chosen, dir) > 0.f) chosen = mul(chosen, -1.f);
+    *time = std::max(enter, 0.f);
+    *hit_normal = chosen;
+    return true;
+}
+
 // Blocking sweep of a pawn move (docs/MOVEMENT.md). The decision uses
 // positions relative to the start, so it does not lose precision far from the
 // origin, and the unrounded `motion` the pawn asked for. A plane stops the
@@ -1651,6 +1716,41 @@ bool visit_alc3(const alc3::Node* nodes, Bounds bounds, Test intersects, Leaf le
 }
 }
 
+void CollisionGeometry::bind_instanced_movers() {
+    instanced_movers_.clear();
+    if (!instanced_) return;
+    for (uint32_t index = 0; index < instanced_->instance_count; ++index) {
+        const auto& instance = instanced_->instances[index];
+        // Identity placements can be baked world-space runs with no local
+        // mesh. Local placements retain coordinates suitable for a new pose.
+        if (instance.identity()) continue;
+        for (const uint32_t id : instance.groups) {
+            if (id == alc3::kNoGroup) continue;
+            const auto& group = level_groups_[id];
+            if (group.component && class_named(group.actor, "InterpActor"))
+                instanced_movers_.push_back({index, group.component});
+            break;
+        }
+    }
+}
+
+const CollisionGeometry::InstancedMover* CollisionGeometry::instanced_mover(uint32_t index) const {
+    const auto it = std::lower_bound(instanced_movers_.begin(), instanced_movers_.end(), index,
+        [](const InstancedMover& mover, uint32_t key) { return mover.index < key; });
+    return it != instanced_movers_.end() && it->index == index ? &*it : nullptr;
+}
+
+alc3::Instance CollisionGeometry::live_instance(const InstancedMover& mover) const {
+    auto instance = instanced_->instances[mover.index];
+    const auto transform = actor_transform(mover.component->outer);
+    const auto scale = prop_vec(mover.component, "Scale3D", v3(1, 1, 1));
+    for (int axis = 0; axis < 4; ++axis)
+        std::copy_n(transform.m + axis * 4, 3, instance.matrix + axis * 3);
+    instance.scale = v3(transform.scale.x * scale.x, transform.scale.y * scale.y, transform.scale.z * scale.z);
+    instance.box = instance.project(instanced_->nodes[instanced_->meshes[instance.mesh()].node].box);
+    return instance;
+}
+
 CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& dir, const Vec3& extent,
                                                 const Object* only, float min_z, bool cull, bool point,
                                                 bool any, SweepContact contact,
@@ -1676,7 +1776,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         return slab_test(lo, hi, start, dir, 1.0f, &near) && (collect || near <= best + 4e-6f);
     };
     auto triangle = [&](const Vec3& a, const Vec3& b, const Vec3& c, uint32_t rank,
-                        uint32_t id, const Group& group) {
+                        uint32_t id, const Group& group, int32_t mesh_triangle = -1) {
         Vec3 normal{};
         float time = 0.0f, depth = 0.0f;
         if (point) {
@@ -1689,9 +1789,13 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                 if (!ray_triangle(start, dir, a, b, c, &time)) return false;
             } else {
                 const Vec3 face = normal;
-                if (!sweep_triangle(start, dir, extent, a, b, c, face, 1.0f, contact, motion,
-                                    &time, &normal, &depth))
-                    return false;
+                const bool retail = query && query->retail_kdop && contact == SweepContact::Any &&
+                                    CollisionSource(group.source) == CollisionSource::StaticMesh;
+                const bool found = retail
+                    ? retail_sweep_triangle(start, dir, extent, a, b, c, face, &time, &normal)
+                    : sweep_triangle(start, dir, extent, a, b, c, face, 1.0f, contact, motion,
+                                     &time, &normal, &depth);
+                if (!found) return false;
             }
             if (!(time >= 0.0f && time < 1.0f)) return false;
         }
@@ -1701,6 +1805,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         CollisionHit candidate{true, time, point ? start : add(start, mul(dir, time)), normal,
                                group.actor, group.component, CollisionSource(group.source), int32_t(id)};
         candidate.depth = depth;
+        candidate.mesh_triangle = mesh_triangle;
         if (collect) query->collect(candidate);
         if (closer) {
             best = time;
@@ -1729,7 +1834,8 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                 const Vec3 b = in.world(positions[tri.vertex[1]]);
                 const Vec3 c = in.world(positions[tri.vertex[2]]);
                 const uint32_t rank = alc3::rank_at(view.rank, in.rank + i);
-                if (triangle(a, b, c, rank, in.first_id + tri.ordinal, level_groups_[in.groups[tri.source]]))
+                if (triangle(a, b, c, rank, in.first_id + tri.ordinal, level_groups_[in.groups[tri.source]],
+                             int32_t(tri.ordinal)))
                     return true;
             }
             return false;
@@ -1739,10 +1845,18 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
     };
     if (view.instance_count && visit_alc3(view.tlas, [](const alc3::Box& box) { return box; }, intersects,
             [&](uint32_t first, uint32_t count) {
-                for (uint32_t i = first; i < first + count; ++i)
-                    if (instance(view.instances[view.order[i]])) return true;
+                for (uint32_t i = first; i < first + count; ++i) {
+                    const uint32_t index = view.order[i];
+                    if (!instanced_mover(index) && instance(view.instances[index])) return true;
+                }
                 return false;
             })) return hit;
+    // A moving door can leave its cooked top-level bounds entirely. Query
+    // its local mesh under a fresh broad-phase box and keep its cooked ranks.
+    for (const auto& mover : instanced_movers_) {
+        if (only && only != mover.component) continue;
+        if (instance(live_instance(mover))) return hit;
+    }
 
     for (uint32_t i = 0; i < view.tile_count; ++i) {
         const auto& tile = view.tiles[i];
@@ -1792,8 +1906,11 @@ bool CollisionGeometry::instanced_triangle(size_t index, Vec3 out[3], uint32_t* 
         }
         return false;
     }
-    const auto* in = std::upper_bound(view.instances, view.instances + view.instance_count, index,
+    const auto* cooked = std::upper_bound(view.instances, view.instances + view.instance_count, index,
         [](size_t id, const alc3::Instance& inst) { return id < inst.first_id; }) - 1;
+    const auto* mover = instanced_mover(uint32_t(cooked - view.instances));
+    const auto instance = mover ? live_instance(*mover) : *cooked;
+    const auto* in = &instance;
     const auto& mesh = view.meshes[in->mesh()];
     // The diagnostic lookup is cold. Retain the original ID without a second
     // per-triangle reverse lookup table in the resident image.
@@ -1843,14 +1960,23 @@ bool CollisionGeometry::trace_node(uint32_t node_index, const Vec3& start, const
                 if (!ray_triangle(start, dir, a, b, c, &tt)) continue;
                 if (!filter_normal) nrm = triangle_normal(t);
             } else {
-                if (!sweep_triangle(start, dir, extent, a, b, c, normal, max_time, contact, motion,
-                                    &tt, &nrm, &depth))
-                    continue;
+                const bool retail = query && query->retail_kdop && contact == SweepContact::Any &&
+                                    CollisionSource(g.source) == CollisionSource::StaticMesh;
+                const bool found = retail
+                    ? retail_sweep_triangle(start, dir, extent, a, b, c, normal, &tt, &nrm)
+                    : sweep_triangle(start, dir, extent, a, b, c, normal, max_time, contact, motion,
+                                     &tt, &nrm, &depth);
+                if (!found) continue;
             }
             if (tt < 0.0f || tt >= max_time || (!collect && tt >= *best)) continue;
             CollisionHit candidate{true, tt, add(start, mul(dir, tt)), nrm, g.actor, g.component,
                                    CollisionSource(g.source), int32_t(order_data()[node.start + i])};
             candidate.depth = depth;
+            if (query && query->material && candidate.source == CollisionSource::StaticMesh) {
+                size_t first = size_t(candidate.triangle);
+                while (first && triangle_data()[first - 1].group == t.group) --first;
+                candidate.mesh_triangle = candidate.triangle - int32_t(first);
+            }
             if (collect) query->collect(candidate);
             if (tt < *best) {
                 *best = tt;
@@ -2277,6 +2403,8 @@ Object* static_mesh_first_material(Linker& linker, Object* mesh) {
     auto& package = *mesh->package;
     if (const auto* cached = prepared_collision_mesh(mesh))
         return linker.resolve(&package, cached->first_material);
+    if (static_mesh_trace_slots(mesh))
+        return static_mesh_trace_slot(linker, mesh, 0);
     const auto index = size_t(mesh->export_index);
     auto& materials = CollisionAssetCache::prepare(package).first_materials;
     auto it = materials.find(index);
@@ -2588,11 +2716,13 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
             collection_components.insert(comp);
             Object* mesh = prop_object(comp, "StaticMesh");
             if (!mesh) continue;
-            const Vec3 scale = prop_vec(comp, "Scale3D", v3(1, 1, 1));
+            Vec3 scale = prop_vec(comp, "Scale3D", v3(1, 1, 1));
             const bool ray = prop_bool(comp, "BlockZeroExtent", true);
             const bool box = prop_bool(comp, "BlockNonZeroExtent", true);
             float m[16];
             for (int k = 0; k < 16; ++k) m[k] = bef32(matrices + size_t(i) * 64 + size_t(k) * 4);
+            if (cooked_flags_mode)
+                collision_compose_collection_transform(comp, m, &scale);
             add_mesh(mesh, comp, m, scale, ray, box);
         }
     }
@@ -2717,7 +2847,24 @@ void collision_cache_inputs(Linker& lk, const std::vector<std::string>& level_na
         ScriptArray* comps=prop_array(o,"StaticMeshComponents");
         const int count=comps && comps->data && comps->num>0 ? comps->num : 0;
         u32(uint32_t(count));
-        for(int i=0;i<count;++i) ref(reinterpret_cast<Object**>(comps->data)[i]);
+        auto** components = count ? static_cast<Object**>(comps->data) : nullptr;
+        for (int i = 0; i < count; ++i) ref(components[i]);
+        if (cooked_flags_mode) {
+            for (int i = 0; i < count; ++i) {
+                if (!components[i] || !collection_has_extra_relative_transform(components[i])) continue;
+                // Old cache entries remain valid for collections whose saved
+                // matrix was already used with the entire relative transform.
+                const char tag[] = "collection-relative-transform-1";
+                bytes(tag, sizeof tag);
+                u32(uint32_t(i));
+                const Rot3 rotation = prop_rot(components[i], "Rotation");
+                const Vec3 translation = prop_vec(components[i], "Translation", {});
+                const float scale = prop_float(components[i], "Scale", 1.f);
+                bytes(&rotation, sizeof rotation);
+                bytes(&translation, sizeof translation);
+                bytes(&scale, sizeof scale);
+            }
+        }
     }
 }
 
@@ -2822,6 +2969,31 @@ void collision_component_parent_transform(Object* owner, Object* component, floa
         }
         scale[row] = 1.f;
     }
+}
+
+void collision_compose_collection_transform(Object* component, float matrix[16], Vec3* scale) {
+    const float scalar = prop_float(component, "Scale", 1.f);
+    *scale = mul(prop_vec(component, "Scale3D", {1.f, 1.f, 1.f}), scalar);
+    const Rot3 rotation = prop_rot(component, "Rotation");
+    const Vec3 translation = prop_vec(component, "Translation", {});
+    if (translation.x != 0.f || translation.y != 0.f || translation.z != 0.f) {
+        for (int col = 0; col < 4; ++col)
+            matrix[12 + col] += translation.x * matrix[col] +
+                                translation.y * matrix[4 + col] +
+                                translation.z * matrix[8 + col];
+    }
+    if (rotation.pitch || rotation.yaw || rotation.roll) {
+        float axes[3][3];
+        rot_axes(rotation.pitch, rotation.yaw, rotation.roll, axes[0], axes[1], axes[2]);
+        float basis[3][4];
+        for (int row = 0; row < 3; ++row)
+            for (int col = 0; col < 4; ++col)
+                basis[row][col] = axes[row][0] * matrix[col] +
+                                  axes[row][1] * matrix[4 + col] +
+                                  axes[row][2] * matrix[8 + col];
+        std::memcpy(matrix, basis, sizeof basis);
+    }
+
 }
 
 size_t collision_collection_matrices(Object* collection_actor, std::vector<float>* matrices) {

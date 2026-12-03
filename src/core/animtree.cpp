@@ -23,11 +23,13 @@
 #include "anim.h"
 #include "detmath.h"
 #include "linker.h"
+#include "mesh.h"
 #include "package.h"
 #include "props.h"
 #include "world.h"
 #include "collision.h"
 #include "movement.h"
+#include "script.h"
 
 namespace amr {
 namespace {
@@ -1749,8 +1751,10 @@ void process_root_motion(AnimTreeRuntime::Impl* im, float dt) {
     if (translation) std::memcpy(mesh->props + atom->offset + translation->offset, &accumulated, sizeof accumulated);
     world->set_vec(mesh, "RootMotionVelocity", velocity);
     if (mode == kRmmAccel && im->owner && world->is_live(im->owner) && world->pawn_class() &&
-        im->owner->is_a(world->pawn_class()))
+        im->owner->is_a(world->pawn_class())) {
         tick_pawn(*world, im->owner, dt);
+        tick_alice_special_move(*world, im->owner, dt);
+    }
     if (world->is_live(mesh) && mode != get_byte(mesh, "PreviousRMM", kRmmIgnore))
         world->set_byte(mesh, "PreviousRMM", mode);
 }
@@ -2225,6 +2229,13 @@ bool AnimTreeRuntime::bone_transform(Name bone_name, int space, Vec3* location,
 
 bool AnimTreeRuntime::socket_transform(Name socket_name, int space, Vec3* location,
                                        Rot3* rotation, Quat* orientation, float* uniform_scale) const {
+    return socket_transform(socket_name, space, location, rotation, orientation, uniform_scale, 0);
+}
+
+bool AnimTreeRuntime::socket_transform(Name socket_name, int space, Vec3* location,
+                                       Rot3* rotation, Quat* orientation, float* uniform_scale,
+                                       unsigned attachment_depth) const {
+    if (attachment_depth >= 16) return false;
     if (!init_runtime(impl_)) return false;
     Object* mesh_object = impl_->mesh_object;
     ScriptArray* arr = get_array(mesh_object, "Sockets");
@@ -2241,6 +2252,36 @@ bool AnimTreeRuntime::socket_transform(Name socket_name, int space, Vec3* locati
         rel.pos = get_vec(socket, "RelativeLocation");
         rel.rot = quat_from_rot(impl_->world->get_rot(socket, "RelativeRotation"));
         BoneXform x = xform_mul(comp[size_t(index)], rel);
+        float inherited_scale = 1.f;
+        auto& world = *impl_->world;
+        const auto attachment = world.skeletal_attachment(impl_->component);
+        if (space == 0 && attachment.parent && !attachment.socket.none()) {
+            auto* parent_runtime = animtree_runtime(world, attachment.parent);
+            BoneXform parent;
+            float anchor_scale = 1.f;
+            if (!parent_runtime ||
+                !parent_runtime->socket_transform(attachment.socket, 0, &parent.pos, nullptr,
+                                                  &parent.rot, &anchor_scale, attachment_depth + 1))
+                return false;
+            if (world.get_bool(impl_->component, "AbsoluteTranslation")) parent.pos = {};
+            if (world.get_bool(impl_->component, "AbsoluteRotation")) parent.rot = {};
+            if (world.get_bool(impl_->component, "AbsoluteScale")) anchor_scale = 1.f;
+            const auto scale = world.get_vec(impl_->component, "Scale3D");
+            const float scalar = world.get_float(impl_->component, "Scale");
+            const Vec3 component_scale{scale.x * scalar, scale.y * scalar, scale.z * scalar};
+            x.pos = {x.pos.x * component_scale.x, x.pos.y * component_scale.y,
+                     x.pos.z * component_scale.z};
+            BoneXform component;
+            component.pos = world.get_vec(impl_->component, "Translation");
+            component.rot = quat_from_rot(world.get_rot(impl_->component, "Rotation"));
+            x = xform_mul(component, x);
+            x.pos = {x.pos.x * anchor_scale, x.pos.y * anchor_scale, x.pos.z * anchor_scale};
+            x = xform_mul(parent, x);
+            if (uniform_scale && (component_scale.x != component_scale.y ||
+                                  component_scale.x != component_scale.z))
+                return false;
+            inherited_scale = anchor_scale * component_scale.x;
+        } else
         if (space == 0 && impl_->owner) {
             BoneXform actor;
             actor.pos = get_vec(impl_->owner, "Location");
@@ -2254,7 +2295,7 @@ bool AnimTreeRuntime::socket_transform(Name socket_name, int space, Vec3* locati
         if (uniform_scale) {
             const Vec3 scale = get_vec(socket, "RelativeScale");
             if (scale.x != scale.y || scale.x != scale.z) return false;
-            *uniform_scale = scale.x;
+            *uniform_scale = inherited_scale * scale.x;
         }
         if (orientation) *orientation = x.rot;
         if (location) *location = x.pos;
@@ -2550,6 +2591,14 @@ void animtree_preload(Linker& lk, bool defer_optional_clips, bool blade_probe, b
             if (!name.none())
                 if (auto* clip = find_sequence_object(component, name)) seq_objects.insert(clip);
         }
+        // A streamed cinematic can bind the shared London fast walk even
+        // when the startup London tree does not name it. Keep its tail in
+        // the defer set so the later AnimTree can resolve the authored clip
+        // without rereading AliceGame after package release.
+        if (defer_optional_clips && !wonderland) {
+            if (auto* clip = find_sequence_object(component, names().make("AliceL_Walk_Fast")))
+                seq_objects.insert(clip);
+        }
         // The blade probe plays three combat clips; keep them with the core set.
         if (blade_probe && wonderland)
             for (const char* name : blade_probe_clips)
@@ -2609,7 +2658,8 @@ public:
         : mesh_(lk.find_class("Engine.SkeletalMesh")),
           sequence_(lk.find_class("Engine.AnimSequence")),
           anim_set_(lk.find_class("Engine.AnimSet")),
-          component_(lk.find_class("Engine.SkeletalMeshComponent")) {
+          component_(lk.find_class("Engine.SkeletalMeshComponent")),
+          special_move_(lk.find_class("AliceGame.AliceSpecialMove")) {
         for (const char* path : {"Engine.Pawn", "Engine.Weapon", "AliceGame.Umbrella",
                                  "AliceGame.AliceGameNPCAttachedActor", "Engine.ActorFactory",
                                  "Engine.SequenceObject", "Engine.Prefab", "Engine.PrefabInstance",
@@ -2617,7 +2667,9 @@ public:
                                  "Engine.MorphSkeletalMeshActor"}) {
             if (const auto* cls = lk.find_class(path)) level_owners_.push_back(cls);
         }
-        for (const char* path : {"Engine.AnimNode", "Engine.AnimTree"})
+        // The pawn's SpecialMoveClasses point to defaults whose configured
+        // clips are selected by script, not by the starting animation tree.
+        for (const char* path : {"Engine.AnimNode", "Engine.AnimTree", "AliceGame.AliceSpecialMove"})
             if (const auto* cls = lk.find_class(path)) animation_owners_.push_back(cls);
     }
 
@@ -2640,7 +2692,13 @@ public:
             return;
         }
         if (object->kind == ObjKind::Class) {
-            if (visited_.insert(object).second) collect(static_cast<Class*>(object)->cdo);
+            if (visited_.insert(object).second) {
+                auto* cls = static_cast<Class*>(object);
+                collect(cls->cdo);
+                for (auto* move = cls; special_move_ && class_is_a(move, special_move_);
+                     move = move->super_class())
+                    if (move_classes_.insert(move).second) collect_move_script(*move);
+            }
             return;
         }
         if (!object->props || !object->cls || !is_dependency_owner(object) ||
@@ -2671,6 +2729,22 @@ private:
 
     void add_name(Name name) {
         if (!name.none()) names_.insert(name_key(name));
+    }
+
+    void collect_move_script(const Struct& owner) {
+        for (const Field* child = owner.children; child; child = child->next) {
+            if (child->kind == ObjKind::State) {
+                collect_move_script(*static_cast<const State*>(child));
+            } else if (child->kind == ObjKind::Function) {
+                const auto& code = static_cast<const Function*>(child)->script;
+                ScriptVisitor visitor;
+                visitor.on_token = [&](int32_t offset, uint8_t token) {
+                    if (token == EX_NameConst && size_t(offset) + 1 + sizeof(Name) <= code.size())
+                        add_name(mem_name(code.data() + offset + 1));
+                };
+                walk_script(code, visitor, nullptr);
+            }
+        }
     }
 
     static std::vector<Object*> export_order(const std::unordered_set<Object*>& assets) {
@@ -2728,9 +2802,11 @@ private:
     const Class* sequence_;
     const Class* anim_set_;
     const Class* component_;
+    const Class* special_move_;
     std::vector<const Class*> level_owners_;
     std::vector<const Class*> animation_owners_;
     std::unordered_set<Object*> visited_;
+    std::unordered_set<Class*> move_classes_;
     std::unordered_set<Object*> meshes_;
     std::unordered_set<Object*> sequences_;
     std::unordered_set<uint64_t> names_;
@@ -2793,17 +2869,36 @@ void animtree_retain_native_assets(Linker& lk, const std::vector<Object*>& asset
 static std::vector<Object*> level_asset_selection(Linker& lk, const std::vector<Object*>& objects,
                                                   const std::vector<std::string>& level_packages) {
     AnimDependencies dependencies(lk);
+    const auto* mover_class = lk.find_class("Engine.InterpActor");
     for (auto* object : objects) {
         if (!object) continue;
-        if (level_packages.empty() ||
-            (object->package && std::find(level_packages.begin(), level_packages.end(),
-                                          object->package->name()) != level_packages.end()))
-            dependencies.collect_level_object(object);
+        if (retail_extent_enabled() && object->is_a(lk.find_class("Engine.StaticMesh")))
+            retain_static_mesh_trace_data(object);
+        if (!level_packages.empty() && (!object->package ||
+            std::find(level_packages.begin(), level_packages.end(), object->package->name()) ==
+                level_packages.end())) continue;
+        dependencies.collect_level_object(object);
+        // GetPhysMatFromInterpActor resolves LOD0 element zero unless the
+        // live component supplies an override. The collision cache holds
+        // the mover geometry, not that material reference.
+        if (object->is_a(mover_class)) {
+            const auto* field = object->cls->find_prop(names().make("StaticMeshComponent"));
+            Object* component = nullptr;
+            if (object->props && field && (field->pk == PropKind::Component || field->pk == PropKind::Object))
+                std::memcpy(&component, object->props + field->offset, sizeof component);
+            if (component && component->props) {
+                const auto* mesh = component->cls->find_prop(names().make("StaticMesh"));
+                Object* asset = nullptr;
+                if (mesh && mesh->pk == PropKind::Object)
+                    std::memcpy(&asset, component->props + mesh->offset, sizeof asset);
+                if (asset) static_mesh_first_material(lk, asset);
+            }
+        }
     }
     // Alice can switch weapons and outfits from the checkpoint and inventory
     // without a reference from the current level's actor array.
     for (const char* path : {"AliceGame.Default__AlicePawn", "AliceGame.Default__VorpalBlade",
-                             "AliceGame.Default__Umbrella",
+                             "AliceGame.Default__Umbrella", "AliceGame.Default__EyeStaff",
                              "CHAR_ArcheTypes.Archetype_AliceLondon",
                              "CHAR_ArcheTypes.Archetype_AliceWonderland"})
         dependencies.collect(lk.find(path));
@@ -2913,12 +3008,26 @@ void animtree_release_world(World& world) {
 }
 
 void animtree_remove_level(World& world, const std::unordered_set<Object*>& removed) {
-    // Runtimes can bind tracks/sequences in another package. Rebuild the
-    // runtime views of every world on this linker while keeping their owned
-    // tree instances: they share the decoded entries erased below.
-    animtree_release_world(world);
+    // Drop trees whose topology or mesh is leaving the world. A sequence
+    // lookup can be invalidated separately without resetting live slot blends.
+    for (auto it = world.animtree_runtimes_.begin(); it != world.animtree_runtimes_.end();) {
+        auto& runtime = *it->second->impl();
+        const bool lost_tree = removed.count(runtime.component) || removed.count(runtime.owner) ||
+            removed.count(runtime.mesh_object) || removed.count(runtime.tree_root) ||
+            removed.count(get_object(runtime.component, "AnimTreeTemplate")) ||
+            std::any_of(runtime.nodes.begin(), runtime.nodes.end(), [&](Object* node) {
+                return removed.count(node);
+            });
+        if (!runtime.init_ok || lost_tree) {
+            it = world.animtree_runtimes_.erase(it);
+            continue;
+        }
+        for (auto& binding : runtime.node_sequences)
+            if (removed.count(binding.second)) binding.second = nullptr;
+        ++it;
+    }
     for (World* other : live_worlds())
-        if (&other->linker() == &world.linker()) animtree_release_world(*other);
+        if (other != &world && &other->linker() == &world.linker()) animtree_release_world(*other);
     auto& c = cache(world.linker());
     for (Object* o : removed) {
         c.meshes.erase(o); c.socket_skeletons.erase(o);
