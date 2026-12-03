@@ -10,6 +10,7 @@
 // level's content. Without the packages the cases print SKIP and pass.
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -37,11 +38,13 @@ const char* kDataDir = "/Users/anezium/vita-j0/madness-spike/amr-data/packages";
 // A directory holding the unpacked Chapter1_W1_* packages (the VoT terrain
 // cases read one); null when none is present, and those cases SKIP.
 const char* w1_package_dir(const char* package) {
-    static const char* const kCandidates[] = {
+    const char* const candidates[] = {
+        std::getenv("AMR_W1_FIGHT_PACKAGES"),
         "/Users/anezium/vita-j0/madness-spike/amr-data/cz-proof-20261115T220800/packages",
         "/Users/anezium/vita-j0/madness-spike/amr-data/terrain-20261130T222129Z/fight-pack/packages",
     };
-    for (const char* d : kCandidates) {
+    for (const char* d : candidates) {
+        if (!d || !*d) continue;
         std::FILE* f = std::fopen((std::string(d) + "/" + package + ".upk").c_str(), "rb");
         if (f) {
             std::fclose(f);
