@@ -10815,3 +10815,455 @@ void tv59_jump(bool admits) {
 }
 TEST(w1_tv0059_J02) { tv59_jump(true); }
 TEST(w1_tv0059_J03) { tv59_jump(false); }
+
+namespace {
+
+// TV-0060. The ordered bump and damage cases run the cooked Controller and
+// barrier functions. Only the arithmetic sweeps and observation callbacks are
+// fixtures; the natural PlayerStart replay uses neither.
+struct Tv60Shell : Tv58Level {
+    Object* shell = nullptr;
+    Object* component = nullptr;
+    bool open() {
+        if (!load_level("Chapter1_W1_VoT_04_S")) return false;
+        shell = at(263);
+        component = at(1725);
+        CHECK(shell && component);
+        if (!shell || !component) return false;
+        world->adopt_streamed_level(nullptr, {shell});
+        register_anim_natives(*vm, *world);
+        register_audio_natives(*vm, *world);
+        register_ability_camera_natives(*vm);
+        actor_collision_bind(lk);
+        return true;
+    }
+    float threshold() const {
+        auto* p = prop(shell, "BreakableSteps");
+        auto* field = prop_struct_type(prop_inner(p))->find_prop(names().make("DamageThreshold"));
+        float value;
+        std::memcpy(&value, static_cast<uint8_t*>(get<ScriptArray>(shell, "BreakableSteps").data) + field->offset,
+                    sizeof value);
+        return value;
+    }
+    Object* slide_type() { return lk.find_class("AliceGame.DmgType_SlideBumpDamage"); }
+};
+
+// A fresh VM per case owns the injected native callbacks. The original code
+// remains in place for everything except the explicitly observed leaf.
+using Tv60Hook = void (*)(Vm&, Frame&, Object*, uint8_t*);
+void tv60_hook(Tv60Shell& t, const char* path, Tv60Hook observer) {
+    auto* fn = static_cast<Function*>(t.lk.find(path, "Function"));
+    CHECK(fn);
+    if (!fn) return;
+    fn->func_flags |= FUNC_Native;
+    fn->script.clear();
+    CHECK(t.vm->register_native(path, observer));
+}
+
+struct Tv60Events {
+    std::vector<Object*> bumped;
+    std::vector<Object*> other;
+    std::vector<Object*> component;
+    std::vector<Vec3> normals;
+    std::vector<Vec3> center;
+    Object* pawn = nullptr;
+    Object* wall = nullptr;
+    int notify = 0;
+    bool consume = false;
+    int damage_calls = 0;
+    Object* type = nullptr;
+    Object* instigator = nullptr;
+    int32_t damage = 0;
+    Vec3 hit_location{}, momentum{}, falling_velocity{};
+    bool omitted_info = false, omitted_causer = false;
+    int falling = 0;
+    int super_damage = 0;
+    int destroyed_events = 0;
+    bool delayed_hide = false;
+};
+Tv60Events* tv60_events = nullptr;
+struct Tv60Observe : Tv60Events {
+    Tv60Observe() { tv60_events = this; }
+    ~Tv60Observe() { tv60_events = nullptr; }
+};
+
+void tv60_record_bump(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    auto& e = *tv60_events;
+    e.bumped.push_back(self);
+    e.other.push_back(vm.get_object(f));
+    e.component.push_back(vm.get_object(f));
+    Vec3 n{};
+    vm.get_struct(f, &n, sizeof n);
+    vm.finish(f);
+    e.normals.push_back(n);
+    e.center.push_back(vm.world->get_vec(e.pawn, "Location"));
+}
+
+void tv60_record_damage(Vm& vm, Frame& f, Object*, uint8_t*) {
+    auto& e = *tv60_events;
+    ++e.damage_calls;
+    e.damage = vm.get_int(f);
+    e.instigator = vm.get_object(f);
+    vm.get_struct(f, &e.hit_location, sizeof e.hit_location);
+    vm.get_struct(f, &e.momentum, sizeof e.momentum);
+    e.type = vm.get_object(f);
+    uint8_t hit_info[256]{};
+    vm.get_struct(f, hit_info, sizeof hit_info);
+    e.omitted_info = !vm.last_parm_given();
+    vm.get_object(f);
+    e.omitted_causer = !vm.last_parm_given();
+    vm.finish(f);
+}
+
+struct Tv60Sweep : Tv59Collision {
+    bool sweep_cylinder(const Vec3& start, const Vec3& end, float radius, float height, SweepHit* hit,
+                        const Vec3* delta, const LineTraceQuery* query) override {
+        if (!Tv59Collision::sweep_cylinder(start, end, radius, height, hit, delta, query)) return false;
+        return !query || query->accepts(hit->actor, hit->component, hit->source);
+    }
+};
+
+constexpr Vec3 tv60_start{-166814.4375f, -81348.9765625f, -127237.2421875f};
+constexpr Vec3 tv60_delta{21.469f, 21.509f, -5.804f};
+constexpr Vec3 tv60_normal{-.2552f, -.1298f, -.9582f};
+constexpr Vec3 tv60_commit{-166804.796875f, -81339.3125f, -127239.8515625f};
+
+void tv60_move(int n) {
+    Tv60Shell t;
+    if (!t.open()) return;
+    Tv59Scene scene(t);
+    auto& w = *t.world;
+    auto* pawn = scene.p.pawn;
+    Tv60Observe e;
+    e.pawn = pawn;
+    auto* pawn_component = get<Object*>(pawn, "CollisionComponent");
+    t.shell->cls->probe_mask |= uint64_t{1} << 15;  // Observe the generic actor slot.
+    tv60_hook(t, "Engine.Actor.Bump", tv60_record_bump);
+    tv60_hook(t, "AliceGame.AlicePawn.Bump", tv60_record_bump);
+    tv60_hook(t, "AliceGame.AlicePawn.HitWall", [](Vm& vm, Frame& f, Object*, uint8_t*) {
+        Vec3 normal{};
+        vm.get_struct(f, &normal, sizeof normal);
+        tv60_events->wall = vm.get_object(f);
+        vm.get_object(f);
+        vm.finish(f);
+    });
+    CHECK(get_bool(t.shell, "bCollideActors") && get_bool(t.shell, "bBlockActors"));
+    put_bool(pawn, "bBlockActors", true);
+    put_bool(pawn, "bCollideWorld", true);
+    put(pawn, "Location", tv60_start);
+    put(pawn, "Velocity", tv60_delta);
+    put(pawn, "SlideFriction", 0.f);
+    put(scene.p.pc, "WorldInfo", w.world_info());
+    Tv60Sweep collision;
+    Tv59CollisionScope scope(collision);
+    collision.forward = {true, .4493f, {}, tv60_normal, t.shell, t.component, CollisionSource::Synthetic};
+    collision.stop_after = 1;
+    collision.line = {true, .06f, {}, {0,0,1}, scene.surface, scene.component, CollisionSource::Synthetic};
+    put(pawn, "Base", scene.surface);
+    constexpr float dt = .025f;
+    Vec3 delta = tv60_delta;
+    if (n == 2) delta = {21.46875f, 21.5078125f, -5.8046875f};
+    if (n == 3) delta = {30,0,0};
+    if (n == 2 || n == 3) collision.forward.source = CollisionSource::Convex;
+    if (n == 3) collision.forward.time = .01f;
+    if (n == 4) put_bool(t.component, "BlockActors", false);
+    if (n == 5) put(pawn, "Base", t.shell);
+    if (n == 6) put_bool(t.shell, "bWorldGeometry", true);
+    if (n == 7) {
+        collision.forward.hit = false;
+        collision.line = {true, 0.f, {}, {0,0,1}, t.shell, t.component, CollisionSource::Convex};
+        put(pawn, "Base", t.shell);
+        tv60_hook(t, "AliceGame.GameBreakableActor.TakeDamage", tv60_record_damage);
+    }
+    if (n == 8 || n == 9) delta = tv59_scale({635,636,-171}, dt);
+    if (n == 9) {
+        collision.line.hit = false;
+        put_bool(pawn, "bCanJump", true);
+        put_bool(pawn, "bCanWalkOffLedges", true);
+        tv60_hook(t, "Engine.Pawn.Falling", [](Vm& vm, Frame& f, Object* self, uint8_t*) {
+            vm.finish(f);
+            ++tv60_events->falling;
+            tv60_events->falling_velocity = vm.world->get_vec(self, "Velocity");
+            // Deliberately choose another mode to exercise the post-callback
+            // dispatch, rather than expecting the host to force Falling.
+            vm.world->set_byte(self, "Physics", PHYS_None);
+        });
+    }
+    put(pawn, "Velocity", tv59_scale(delta, 1.f / dt));
+    put(pawn, "Acceleration", Vec3{});
+    tick_pawn(w, pawn, dt);
+    if (n <= 3 || n >= 8) {
+        CHECK(e.bumped == std::vector<Object*>({t.shell, pawn}));
+        CHECK(e.other == std::vector<Object*>({pawn, t.shell}));
+        CHECK(e.component == std::vector<Object*>({pawn_component, t.component}));
+        CHECK(e.wall == t.shell);
+        if (e.center.size() != 2 || e.normals.size() != 2) return;
+        tv59_vec(e.normals[0], e.normals[1], 0.f);
+        if (n == 1) {
+            tv59_vec(e.center[0], tv60_commit, 0.f);
+            tv59_vec(e.center[1], tv60_commit, 0.f);
+            CHECK(collision.moves.size() >= 2);
+            if (collision.moves.size() >= 2) tv59_vec(collision.moves[1].delta, {-2.3564643f,4.6330484f,-3.1962628f});
+            tv59_vec(get<Vec3>(pawn, "Location"), {-166807.15625f,-81334.6796875f,-127243.046875f}, .001f);
+        }
+        if (n == 2) tv59_vec(e.center[1], {-166805.484375f,-81340.0078125f,-127239.6640625f}, 0.f);
+        if (n == 3) tv59_vec(e.center[1], tv60_start, 0.f);
+        if (n == 8) {
+            tv59_vec(get<Vec3>(pawn, "Velocity"), {635,636,-171});
+            CHECK_EQ(collision.lines, 1);
+            CHECK(pawn_movement_info(pawn).on_floor);
+        }
+        if (n == 9) {
+            CHECK_EQ(e.falling, 1);
+            tv59_vec(e.falling_velocity, {635,636,0});
+            CHECK_EQ(get<uint8_t>(pawn, "Physics"), PHYS_None);
+        }
+    } else {
+        CHECK(e.bumped.empty());
+        if (n == 4) CHECK(e.wall == nullptr);
+        if (n == 7) {
+            CHECK_EQ(collision.lines, 1);
+            CHECK_EQ(e.damage_calls, 0);
+        }
+    }
+    CHECK(w.event_errors().empty());
+}
+
+void tv60_controller(int n) {
+    Tv60Shell t;
+    if (!t.open()) return;
+    Tv58Player p(t);
+    auto& w = *t.world;
+    Tv60Observe e;
+    e.pawn = p.pawn;
+    e.consume = n == 1;
+    tv60_hook(t, "Engine.Controller.NotifyBump", [](Vm& vm, Frame& f, Object*, uint8_t* ret) {
+        vm.get_object(f);
+        Vec3 normal{};
+        vm.get_struct(f, &normal, sizeof normal);
+        vm.finish(f);
+        ++tv60_events->notify;
+        const uint32_t handled = tv60_events->consume;
+        std::memcpy(ret, &handled, sizeof handled);
+    });
+    tv60_hook(t, "AliceGame.GameBreakableActor.TakeDamage", tv60_record_damage);
+    p.state(t, "PlayerSlide");
+    auto* state = t.vm->current_state_frame(p.pc)->state;
+    if (n <= 2) state->probe_mask |= uint64_t{1} << 48;
+    if (n == 3) state->ignore_mask &= ~(uint64_t{1} << 48);
+    auto* bump = t.vm->find_function(p.pc, names().make("Bump"));
+    CHECK(bump == t.lk.find("AliceGame.AlicePlayerController.PlayerSlide.Bump"));
+    CHECK_EQ(get<float>(p.pawn, "SlideBumpDamage"), 100.f);
+    put(p.pawn, "SlideBumpDamage", 100.75f);
+    put(p.pawn, "Location", Vec3{10,20,30});
+    put(p.pawn, "Rotation", Rot3{});
+    if (n <= 3) {
+        const SweepHit hit{true, .5f, {}, {-1,0,0}, t.shell, t.component, CollisionSource::Convex};
+        retail_move_notify_blocking_hit(w, p.pawn, hit);
+    } else {
+        CHECK(w.event_parms(p.pc, "Bump", [&](Function* fn, uint8_t* parms) {
+            tv59_set_parm(fn, parms, "Other", n == 4 ? t.shell : nullptr);
+            tv59_set_parm(fn, parms, "HitNormal", Vec3{-1,0,0});
+        }));
+    }
+    CHECK_EQ(e.notify, n <= 2 ? 1 : 0);
+    CHECK_EQ(e.damage_calls, n == 1 || n == 5 ? 0 : 1);
+    if (n == 4) {
+        CHECK_EQ(e.damage, 100);
+        CHECK(e.instigator == p.pc && e.type == t.slide_type());
+        tv59_vec(e.hit_location, {10,20,30}, 0.f);
+        tv59_vec(e.momentum, {1,0,0}, 0.f);
+        CHECK(e.omitted_info && e.omitted_causer);
+    }
+    CHECK(w.event_errors().empty());
+}
+
+void tv60_damage(int n) {
+    Tv60Shell t;
+    if (!t.open()) return;
+    Tv58RetailProfile profile;
+    Tv58Player p(t);
+    auto& w = *t.world;
+    Tv60Observe e;
+    put(t.shell, "APC", p.pc);
+    put_bool(p.pawn, "bEnableTargetOnDestroyedActor", n != 2);
+    put_bool(t.shell, "bIgnoreEncroachers", true);
+    put_bool(t.shell, "bHidden", n == 5);
+    CHECK_EQ(t.threshold(), 0.f);
+    if (n == 1) {
+        const auto* step = prop_struct_type(prop_inner(prop(t.shell, "BreakableSteps")));
+        const auto* particles = step->find_prop(names().make("ParticleEmitters"));
+        const auto* particle = prop_struct_type(prop_inner(particles));
+        const auto* row = static_cast<const uint8_t*>(get<ScriptArray>(t.shell, "BreakableSteps").data);
+        const auto emitters = tv59_read<ScriptArray>(step, row, "ParticleEmitters");
+        CHECK_EQ(emitters.num, 1);
+        if (emitters.num == 1) {
+            const auto* emit = static_cast<const uint8_t*>(emitters.data);
+            CHECK(tv59_read<Object*>(particle, emit, "Emitter") == t.at(1300));
+            const auto offset = tv59_read<Vec3>(particle, emit, "Offset");
+            const auto origin = get<Vec3>(t.shell, "Location");
+            tv59_vec({origin.x + offset.x, origin.y + offset.y, origin.z + offset.z},
+                     {-166705.015625f,-81298.1953125f,-127264.71875f}, 0.f);
+        }
+    }
+    e.delayed_hide = n == 2;
+    if (n <= 2) tv60_hook(t, "Engine.Actor.TriggerEventClass", [](Vm& vm, Frame& f, Object* self, uint8_t*) {
+        auto& e = *tv60_events;
+        auto& w = *vm.world;
+        Object* event = vm.get_object(f);
+        vm.get_object(f);  // instigator
+        for (int i = 0; i < 3; ++i) vm.step(f, f.object, nullptr);
+        vm.finish(f);
+        if (event != w.linker().find_class("Engine.SeqEvent_Destroyed")) return;
+        ++e.destroyed_events;
+        CHECK(!get_bool(self, "bCollideActors") && !get_bool(self, "bBlockActors"));
+        CHECK(!get_bool(get<Object*>(self, "CollisionComponent"), "BlockRigidBody"));
+        CHECK_EQ(get_bool(self, "bDestoryed"), !e.delayed_hide);
+        CHECK_EQ(get_bool(self, "bHidden"), !e.delayed_hide);
+        CHECK_EQ(e.super_damage, 0);
+        if (e.delayed_hide) {
+            CHECK_NEAR(w.timer_rate(self, names().make("HideAndDestroy"), self), .1f, .00001f);
+            auto* timers = prop(self, "Timers");
+            auto* timer = prop_struct_type(prop_inner(timers));
+            auto* loop = timer->find_prop(names().make("bLoop"));
+            auto* callback = timer->find_prop(names().make("FuncName"));
+            const auto& array = get<ScriptArray>(self, "Timers");
+            const auto* rows = static_cast<const uint8_t*>(array.data);
+            bool seen = false;
+            for (int32_t i = 0; i < array.num; ++i) {
+                const auto* row = rows + i * prop_element_stride(prop_inner(timers));
+                Name name;
+                std::memcpy(&name, row + callback->offset, sizeof name);
+                if (name != names().make("HideAndDestroy")) continue;
+                seen = true;
+                CHECK(!bool_get(loop, row + loop->offset));
+            }
+            CHECK(seen);
+        }
+    });
+    tv60_hook(t, "Engine.KActor.TakeDamage", [](Vm& vm, Frame& f, Object*, uint8_t*) {
+        (void)vm.get_int(f);
+        (void)vm.get_object(f);
+        Vec3 point{};
+        vm.get_struct(f, &point, sizeof point);
+        vm.get_struct(f, &point, sizeof point);
+        vm.get_object(f);
+        uint8_t info[256]{};
+        vm.get_struct(f, info, sizeof info);
+        vm.get_object(f);
+        vm.finish(f);
+        ++tv60_events->super_damage;
+    });
+    const auto hit = SweepHit{true,.4493f,tv60_commit,tv60_normal,t.shell,t.component,CollisionSource::Convex};
+    const auto old_type = get<uint8_t>(t.shell,"CollisionType");
+    auto* cls = n == 3 ? t.lk.find_class("AliceGame.DmgType_VorpalBlade_Melee") : t.slide_type();
+    CHECK(cls);
+    if (n <= 2) {
+        p.state(t, "PlayerSlide");
+        put(p.pawn, "Location", tv60_commit);
+        retail_move_notify_blocking_hit(w, p.pawn, hit);
+    } else {
+        CHECK(w.event_parms(t.shell, "TakeDamage", [&](Function* fn, uint8_t* parms) {
+            tv59_set_parm(fn, parms, "Damage", n == 4 ? 0 : 100);
+            tv59_set_parm(fn, parms, "EventInstigator", p.pc);
+            tv59_set_parm(fn, parms, "DamageType", cls);
+        }));
+    }
+    CHECK_EQ(e.super_damage, 1);
+    CHECK_EQ(e.destroyed_events, n <= 2 ? 1 : 0);
+    CHECK_EQ(t.threshold(), n <= 2 ? -100.f : 0.f);
+    CHECK_EQ(get_bool(t.shell,"bCollideActors"), n > 2);
+    CHECK_EQ(get_bool(t.shell,"bBlockActors"), n > 2);
+    CHECK(get_bool(t.shell,"bCollideWorld") && get_bool(t.shell,"bIgnoreEncroachers"));
+    CHECK_EQ(get<uint8_t>(t.shell,"CollisionType"),old_type);
+    CHECK(!get_bool(t.shell,"bDeleteMe"));
+    CHECK(hit.actor == t.shell && hit.component == t.component);
+    CHECK_EQ(get_bool(t.shell,"bHidden"), n == 1 || n == 5);
+    CHECK_EQ(get_bool(t.shell,"bDestoryed"), n == 1);
+    if (n <= 2) {
+        CHECK(!get_bool(t.component,"BlockRigidBody"));
+        CHECK_EQ(get<ScriptArray>(t.shell,"FinalPieces").num, 0);
+        CHECK_EQ(get_bool(t.shell,"bPendingDestroySelf"), n == 1);
+    }
+    CHECK_NEAR(w.timer_rate(t.shell, names().make("HideAndDestroy"), t.shell), n == 2 ? .1f : 0.f, .00001f);
+    CHECK(w.event_errors().empty());
+}
+
+void tv60_registration(bool rigid_body_only) {
+    Tv60Shell t;
+    if (!t.open()) return;
+    Tv58RetailProfile profile;
+    auto& w = *t.world;
+    auto* pawn = t.make("AliceGame.AlicePawn", nullptr, "TV60RegistrationSource");
+    put_bool(pawn,"bBlockActors",true);
+    put_bool(t.shell,"bIgnoreEncroachers",true);
+    put_bool(t.component,"BlockActors",true);
+    CollisionGeometry indexed;
+    indexed.add_box({0,0,0},{6,6,6},t.shell,t.component,CollisionSource::Convex);
+    indexed.finalize();
+    const ActorLineTrace policy{pawn, ActorTraceTargets::Blocking};
+    const auto query = policy.geometry_query();
+    const auto floor = [&] { return indexed.line_trace({0,0,15},{0,0,-15},{2,2,2},nullptr,-2.f,false,
+                                                       SweepContact::Any,nullptr,&query); };
+    CHECK(floor().actor == t.shell);
+    const uint8_t omit[] = {EX_False,EX_False,EX_EmptyParmValue,EX_EndFunctionParms};
+    if (rigid_body_only) {
+        CHECK(w.event_parms(t.component,"SetBlockRigidBody",[](Function* fn,uint8_t* parms) {
+            if (auto* p = fn->find_prop(names().make("bNewBlockRigidBody"))) bool_set(p,parms+p->offset,false);
+        }, {}, true));
+        CHECK(!get_bool(t.component,"BlockRigidBody"));
+        CHECK(floor().actor == t.shell);
+    } else {
+        auto* f = t.vm->find_function(t.shell,names().make("SetCollision"));
+        const auto old_type = get<uint8_t>(t.shell,"CollisionType");
+        Frame frame;
+        frame.node = f;
+        frame.object = t.shell;
+        frame.code = omit;
+        frame.code_size = sizeof omit;
+        t.vm->native_of(f)(*t.vm,frame,t.shell,nullptr);
+        CHECK(!get_bool(t.shell,"bCollideActors") && !get_bool(t.shell,"bBlockActors"));
+        CHECK(get_bool(t.shell,"bIgnoreEncroachers") && get_bool(t.shell,"bCollideWorld"));
+        CHECK(get_bool(t.component,"CollideActors") && get_bool(t.component,"BlockActors"));
+        CHECK(!get_bool(t.shell,"bDeleteMe") && !get_bool(t.shell,"bHidden"));
+        CHECK_EQ(get<uint8_t>(t.shell,"CollisionType"),old_type);
+        CHECK(!floor().hit);
+    }
+}
+
+}  // namespace
+
+TEST(w1_tv0060_A01) {
+    Tv60Shell t;
+    if (!t.open()) return;
+    CHECK(get<Object*>(t.shell,"CollisionComponent") == t.component);
+    CHECK(get<Object*>(t.component,"StaticMesh") == t.at(1708));
+    CHECK(static_mesh_trace_body(t.lk, t.at(1708)) == t.at(1419));
+    CHECK_EQ(get<uint8_t>(t.shell,"Physics"), PHYS_None);
+    CHECK_EQ(get<ScriptArray>(t.shell,"BreakableSteps").num, 1);
+    CHECK_EQ(t.threshold(), 0.f);
+    auto types = get<ScriptArray>(t.shell,"DamageTypes");
+    CHECK(types.num == 1 && *static_cast<Object**>(types.data) == t.slide_type());
+    CHECK_EQ(get<ScriptArray>(t.shell,"FinalPieces").num, 0);
+}
+TEST(w1_tv0060_M01) { tv60_move(1); }
+TEST(w1_tv0060_M02) { tv60_move(2); }
+TEST(w1_tv0060_M03) { tv60_move(3); }
+TEST(w1_tv0060_M04) { tv60_move(4); }
+TEST(w1_tv0060_M05) { tv60_move(5); }
+TEST(w1_tv0060_M06) { tv60_move(6); }
+TEST(w1_tv0060_M07) { tv60_move(7); }
+TEST(w1_tv0060_B01) { tv60_controller(1); }
+TEST(w1_tv0060_B02) { tv60_controller(2); }
+TEST(w1_tv0060_B03) { tv60_controller(3); }
+TEST(w1_tv0060_B04) { tv60_controller(4); }
+TEST(w1_tv0060_B05) { tv60_controller(5); }
+TEST(w1_tv0060_D01) { tv60_damage(1); }
+TEST(w1_tv0060_D02) { tv60_damage(2); }
+TEST(w1_tv0060_D03) { tv60_damage(3); }
+TEST(w1_tv0060_D04) { tv60_damage(4); }
+TEST(w1_tv0060_D05) { tv60_damage(5); }
+TEST(w1_tv0060_D06) { tv60_registration(true); }
+TEST(w1_tv0060_D07) { tv60_registration(false); }
+TEST(w1_tv0060_P01) { tv60_move(8); }
+TEST(w1_tv0060_P02) { tv60_move(9); }
