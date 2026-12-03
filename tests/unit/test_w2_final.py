@@ -1,4 +1,5 @@
 """Run the cooked RES-0061 fixtures and compare deterministic traces."""
+import difflib
 import hashlib
 import os
 import re
@@ -35,7 +36,9 @@ def parity(exe, lane):
             print(f"{mode} {witness[0]}")
         assert lines, (lane, mode)
         traces.append("\n".join(lines).encode())
-    assert traces[0] == traces[1], f"{lane} retained and NRM1 differ"
+    if traces[0] != traces[1]:
+        delta = difflib.unified_diff(*(trace.decode().splitlines() for trace in traces), n=2)
+        raise AssertionError(f"{lane} retained and NRM1 differ\n" + "\n".join(list(delta)[:60]))
     print(f"{lane}: byte-for-byte parity, SHA-256 {hashlib.sha256(traces[0]).hexdigest()}")
     return traces[0].decode()
 

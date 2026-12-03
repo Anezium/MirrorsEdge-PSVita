@@ -192,16 +192,16 @@ void assembly(ScenarioOptions& opt, Host& host) {
             assert_no_errors(f);
             std::cout << "w2final witness assembly 3/2/5 Gate3136 one pass, outro, save and unload, no chapter travel\n";
             ++phase;
-        }
-        if (phase == 6 && host.wrote_save) {
+            // Stop on the cooked milestone, not the physical writer's race
+            // with the fixture. The scenario drains outstanding writes.
             finished = true;
             return false;
         }
         return true;
     };
     ScenarioStats stats;
-    require(run_scenario(host, opt, &stats) == 0 && host.zero_reopens && stats.script_error_groups == 0 && finished,
-            "Assembly did not qualify, last phase " + std::to_string(phase));
+    require(run_scenario(host, opt, &stats) == 0 && host.zero_reopens && stats.script_error_groups == 0 &&
+            finished && host.wrote_save, "Assembly did not qualify, last phase " + std::to_string(phase));
 }
 
 Object* attached_origin(const ScenarioFrame& f, const char* package, int id) {
