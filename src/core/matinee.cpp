@@ -16,9 +16,12 @@
 #include <cstring>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
+#include "actor_collision.h"
 #include "kismet.h"
+#include "movement.h"
 #include "perf.h"
 #include "props.h"
 #include "ue_math.h"
@@ -128,6 +131,73 @@ std::vector<Object*> object_array(Object* o, const char* name) {
         if (v) out.push_back(v);
     }
     return out;
+}
+
+// The hard-relative branch of UWorld::MoveActor (UnLevAct.cpp). Matinee
+// commits the track pose directly, so carry non-skeletal hard-relative bases
+// here too. This does not simulate MoveActor's encroachment transaction or
+// the separate soft-base pawn movement callbacks.
+void move_hard_attached(World& world, Object* base, Vec3 location, Rot3 rotation) {
+    std::unordered_set<Object*> visited{base};
+    std::vector<Object*> pending{base};
+    while (!pending.empty()) {
+        Object* parent = pending.back();
+        pending.pop_back();
+        const Vec3 origin = parent == base ? location : world.get_vec(parent, "Location");
+        const Rot3 parent_rot = parent == base ? rotation : world.get_rot(parent, "Rotation");
+        const MoveAxes axes(parent_rot);
+        auto move = [&](Object* child) {
+            if (!world.is_live(child) || !child->cls || visited.count(child) ||
+                get_object(child, "BaseSkelComponent")) return;
+            if (world.get_byte(child, "Physics") != kPhysInterpolating &&
+                (!world.get_bool(child, "bHardAttach") || world.get_bool(child, "bBlockActors"))) return;
+            visited.insert(child);
+            const Vec3 local = axes.transform(world.get_vec(child, "RelativeLocation"));
+            world.set_vec(child, "Location", {origin.x + local.x, origin.y + local.y, origin.z + local.z});
+            if (!world.get_bool(child, "bIgnoreBaseRotation")) {
+                const MoveAxes relative(world.get_rot(child, "RelativeRotation"));
+                const Vec3 x = axes.transform(relative.axis(0));
+                const Vec3 y = axes.transform(relative.axis(1));
+                const Vec3 z = axes.transform(relative.axis(2));
+                constexpr float units = 65536.f / (2.f * 3.1415926535897932f);
+                Rot3 rot{ue_round(detmath::atan2(x.z, detmath::sqrt(x.x * x.x + x.y * x.y)) * units),
+                         ue_round(detmath::atan2(x.y, x.x) * units), 0};
+                const Vec3 sy = MoveAxes(rot).axis(1);
+                auto dot_sy = [&](Vec3 v) { return v.x * sy.x + v.y * sy.y + v.z * sy.z; };
+                rot.roll = ue_round(detmath::atan2(dot_sy(z), dot_sy(y)) * units);
+                world.set_rot(child, "Rotation", rot);
+            }
+            // MovingBrush samples the live pose on its next sweep. Invalidate
+            // the actor volume cache as well so overlap queries see that pose.
+            actor_refresh_collision_components(child);
+            pending.push_back(child);
+        };
+        for (Object* child : object_array(parent, "Attached")) {
+            Object* declared_base = world.get_object(child, "Base");
+            if (!declared_base || declared_base == parent) move(child);
+        }
+        // A placed/scripted Base can be populated before Attached is rebuilt.
+        for (Object* child : world.actors()) {
+            if (world.get_object(child, "Base") == parent) move(child);
+        }
+    }
+}
+
+void set_move_pose(World& world, Object* target, const Vec3* loc, const Rot3* rot) {
+    // Keep the legacy kinematic playback used by compatibility replays.
+    // The retail movement profile uses live based collision.
+    if (!retail_extent_enabled()) {
+        if (loc) world.set_vec(target, "Location", *loc);
+        if (rot) world.set_rot(target, "Rotation", *rot);
+        return;
+    }
+    const Vec3 old = world.get_vec(target, "Location");
+    const Rot3 old_rot = world.get_rot(target, "Rotation");
+    if (loc) world.set_vec(target, "Location", *loc);
+    if (rot) world.set_rot(target, "Rotation", *rot);
+    if ((loc && (loc->x != old.x || loc->y != old.y || loc->z != old.z)) ||
+        (rot && !same_rotation(*rot, old_rot)))
+        move_hard_attached(world, target, loc ? *loc : old, rot ? *rot : old_rot);
 }
 
 std::vector<Object*> object_array(Property* p, uint8_t* base) {
@@ -1063,8 +1133,12 @@ void Matinee::terminate(Play* play, bool restore) {
         for (TrackInst& ti : gi.tracks) {
             if (!ti.actor) continue;
             if (restore && ti.saved) {
-                world_.set_vec(ti.actor, "Location", ti.saved_loc);
-                world_.set_rot(ti.actor, "Rotation", ti.saved_rot);
+                if (ti.kind == TrackMove) {
+                    set_move_pose(world_, ti.actor, &ti.saved_loc, &ti.saved_rot);
+                } else {
+                    world_.set_vec(ti.actor, "Location", ti.saved_loc);
+                    world_.set_rot(ti.actor, "Rotation", ti.saved_rot);
+                }
                 if (ti.prop_saved && ti.prop) {
                     uint8_t* a = ti.actor->props + ti.prop->offset;
                     if (ti.prop->pk == PropKind::Float)
@@ -1243,8 +1317,8 @@ void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time,
                 }
             }
         }
-        if (has_pos && !bool_at(ti->track, m.no_move)) world_.set_vec(target, "Location", loc);
-        if (has_rot || (rot_mode == 1 && has_pos)) world_.set_rot(target, "Rotation", rot);
+        set_move_pose(world_, target, has_pos && !bool_at(ti->track, m.no_move) ? &loc : nullptr,
+                      has_rot || (rot_mode == 1 && has_pos) ? &rot : nullptr);
         if ((has_pos || has_rot) && target == actor) {
             if (m.actor_physics && target->props)
                 target->props[m.actor_physics->offset] = kPhysInterpolating;
