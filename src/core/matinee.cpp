@@ -139,6 +139,7 @@ std::vector<Object*> object_array(Object* o, const char* name) {
 // here too. This does not simulate MoveActor's encroachment transaction or
 // the separate soft-base pawn movement callbacks.
 void move_hard_attached(World& world, Object* base, Vec3 location, Rot3 rotation) {
+    actor_refresh_collision_components(base);
     std::unordered_set<Object*> visited{base};
     std::vector<Object*> pending{base};
     while (!pending.empty()) {

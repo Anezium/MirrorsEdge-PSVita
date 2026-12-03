@@ -1374,7 +1374,10 @@ float phys_slide(World& w, Object* pawn, float dt, const PawnShape& shape,
             default: break;
         }
     };
-    for (; remaining > 0.f && iterations < 8 && slide_has_driver(w, pawn);) {
+    const auto still_sliding = [&] {
+        return w.is_live(pawn) && w.get_byte(pawn, "Physics") == PHYS_Slide;
+    };
+    for (; remaining > 0.f && iterations < 8 && still_sliding() && slide_has_driver(w, pawn);) {
         ++iterations;
         const float step = slide_substep(remaining);
         remaining -= step;
@@ -1398,16 +1401,19 @@ float phys_slide(World& w, Object* pawn, float dt, const PawnShape& shape,
                 if (move_trace()) trace_contact("slide-cached-block", iterations, forward, delta, local_velocity);
             } else {
                 move(delta, forward, "slide-forward");
+                if (!still_sliding()) return moved();
             }
             obstructed = forward.time < 1.f;
             if (obstructed) {
                 const Vec3 rest = vmul(delta, 1.f - forward.time);
                 if (retail_step_eligible(w, pawn, forward)) {
                     retail_alice_step(w, cw, pawn, shape, unit_vector(delta), rest, location, forward, up);
+                    if (!w.is_live(pawn)) return moved();
                     if (w.get_byte(pawn, "Physics") == PHYS_Falling) {
                         falling(slide_unused_time(remaining, step, vsub(location, substep_start), delta), true);
                         return moved();
                     }
+                    if (!still_sliding()) return moved();
                 } else {
                     if (!use_retail_extent && forward.source == CollisionSource::Synthetic)
                         report_bump(w, pawn, forward.actor, forward.component, forward.normal);
@@ -1418,11 +1424,13 @@ float phys_slide(World& w, Object* pawn, float dt, const PawnShape& shape,
                         falling(slide_unused_time(remaining, step, vsub(location, substep_start), delta), true);
                         return moved();
                     }
+                    if (!still_sliding()) return moved();
                     const auto wall = unit_vector({forward.normal.x, forward.normal.y, 0.f});
                     const auto side = vsub(rest, vmul(wall, vdot(rest, wall)));
                     if (vdot(side, delta) >= 0.f) {
                         SweepHit second;
                         move(side, second, "slide-side");
+                        if (!still_sliding()) return moved();
                         if (second.time < 1.f) {
                             if (!use_retail_extent && second.source == CollisionSource::Synthetic)
                                 report_bump(w, pawn, second.actor, second.component, second.normal);
@@ -1440,8 +1448,7 @@ float phys_slide(World& w, Object* pawn, float dt, const PawnShape& shape,
                 }
             } else w.set_float(pawn, "fStepUpAccumZ", 0.f);
         }
-        if (!w.is_live(pawn)) return moved();
-        if (w.get_byte(pawn, "Physics") == PHYS_Swimming) return moved();  // Alice startSwimming leaf.
+        if (!still_sliding()) return moved();
 
         auto* base = w.get_object(pawn, "Base");
         const auto base_delta = vsub(w.get_vec(base, "Location"), old_base_location);
@@ -1485,8 +1492,10 @@ float phys_slide(World& w, Object* pawn, float dt, const PawnShape& shape,
             if (slide_snap_to_floor(distance, new_base, floor.start_penetrating)) {
                 SweepHit snap;
                 move({0.f, 0.f, 2.15f - distance}, snap, "slide-floor-snap");
+                if (!still_sliding()) return moved();
                 if (snap.time >= 1.f && new_base) {
                     pawn_set_slide_base(w, pawn, floor.actor, normal);
+                    if (!still_sliding()) return moved();
                     location = w.get_vec(pawn, "Location");
                 }
             }
@@ -1496,6 +1505,7 @@ float phys_slide(World& w, Object* pawn, float dt, const PawnShape& shape,
             if (vdot(drift, drift) > 0.f) {
                 SweepHit sliding;
                 move(drift, sliding, "slide-floor-drift");
+                if (!still_sliding()) return moved();
             }
             continue;
         }
@@ -1505,6 +1515,7 @@ float phys_slide(World& w, Object* pawn, float dt, const PawnShape& shape,
             SweepHit steep;
             const auto nudge = slide_steep_nudge(normal, max_step, distance);
             move(nudge, steep, "slide-steep");
+            if (!still_sliding()) return moved();
             revert = obstructed && steep.time < 1.f;
         }
         auto* controller = w.get_object(pawn, "Controller");
@@ -1520,6 +1531,7 @@ float phys_slide(World& w, Object* pawn, float dt, const PawnShape& shape,
                 }
             });
         }
+        if (!still_sliding()) return moved();
         const bool can_jump = w.get_bool(pawn, "bCanJump");
         const bool exceptional = !can_jump && (!old_base ||
             (!w.get_bool(old_base, "bCollideActors") && old_base != w.world_info()));
@@ -1542,9 +1554,11 @@ float phys_slide(World& w, Object* pawn, float dt, const PawnShape& shape,
                w.get_bool(old_base, "bCollideAsEncroacher")) &&
               vlen(vsub(w.get_vec(old_base, "Location"), old_base_location)) == 0.f)))
             pawn_set_slide_base(w, pawn, old_base, old_floor);
+        if (!still_sliding()) return moved();
         w.event(controller, "FailMove");
         return moved();
     }
+    if (!still_sliding()) return moved();
     w.set_vec(pawn, "Velocity", slide_finish_velocity(w.get_byte(pawn, "Physics"),
         w.get_bool(pawn, "bJustTeleported"), w.get_vec(pawn, "Velocity"), vsub(location, start), dt));
     w.event_parms(w.get_object(pawn, "Controller"), "PostPhysWalking",

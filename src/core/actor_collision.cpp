@@ -1934,7 +1934,7 @@ void actor_clear_collision_touches(World& world, Object* actor) {
     const int32_t stride = prop_element_stride(prop_inner(property));
     if (stride < int32_t(sizeof(Object*))) return;
     std::vector<Object*> touching;
-    for (int32_t i = 0; i < items.num; ++i) {
+    for (int32_t i = 0; items.data && i < items.num; ++i) {
         Object* other = nullptr;
         std::memcpy(&other, static_cast<const uint8_t*>(items.data) + size_t(i) * stride, sizeof other);
         if (other) touching.push_back(other);
@@ -1943,7 +1943,7 @@ void actor_clear_collision_touches(World& world, Object* actor) {
         if (!world.is_live(actor)) break;
         if (!world.is_live(other)) continue;
         bool still_touching = false;
-        for (int32_t i = 0; i < items.num; ++i) {
+        for (int32_t i = 0; items.data && i < items.num; ++i) {
             Object* current = nullptr;
             std::memcpy(&current, static_cast<const uint8_t*>(items.data) + size_t(i) * stride, sizeof current);
             if (current == other) { still_touching = true; break; }

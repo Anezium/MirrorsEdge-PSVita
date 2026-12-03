@@ -2870,9 +2870,10 @@ static std::vector<Object*> level_asset_selection(Linker& lk, const std::vector<
                                                   const std::vector<std::string>& level_packages) {
     AnimDependencies dependencies(lk);
     const auto* mover_class = lk.find_class("Engine.InterpActor");
+    const auto* static_mesh = lk.find_class("Engine.StaticMesh");
     for (auto* object : objects) {
         if (!object) continue;
-        if (retail_extent_enabled() && object->is_a(lk.find_class("Engine.StaticMesh")))
+        if (retail_extent_enabled() && object->is_a(static_mesh))
             retain_static_mesh_trace_data(object);
         if (!level_packages.empty() && (!object->package ||
             std::find(level_packages.begin(), level_packages.end(), object->package->name()) ==

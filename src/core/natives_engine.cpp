@@ -457,11 +457,14 @@ void n_SetCollision(Vm& vm, Frame& f, Object* self, uint8_t*) {
     w.set_bool(self, "bIgnoreEncroachers", ignore);
     if (retail) {
         actor_refresh_collision_components(self);
-        if (std::getenv("AMR_MOVE_TRACE")) {
+#ifndef __vita__
+        static const bool trace_moves = std::getenv("AMR_MOVE_TRACE") != nullptr;
+        if (trace_moves) {
             std::printf("move tick %d SetCollision %s collide=%d block=%d ignore=%d world=%d type=%u\n",
                         w.frame(), self->path().c_str(), col, block, ignore,
                         w.get_bool(self, "bCollideWorld"), unsigned(w.get_byte(self, "CollisionType")));
         }
+#endif
         w.event(self, "CollisionChanged");
     }
     log_once(vm, "Engine.Actor.SetCollision",
@@ -3042,6 +3045,7 @@ void n_SetMaterial(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 // native only writes the original array slots to the switch's mesh.
 void n_AimSwitchPlayDeathEffect(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.finish(f);
+    if (!self || !self->props) return;
     World& world = W(vm, f);
     Object* mesh = nullptr;
     if (const auto* p = class_prop(self, "SkeletalMeshComponent"); p && p->pk == PropKind::Component)

@@ -496,7 +496,7 @@ void Kismet::set_bink_backend(BinkMovieBackend* backend) {
 
 void Kismet::release_bink(Object* op) {
     if (bink_owner_ != op) return;
-    bink_backend_->stop();
+    if (bink_backend_) bink_backend_->stop();
     world_.set_bool(op, "bIsPlaying", false);
     bink_owner_ = nullptr;
 }
@@ -521,7 +521,7 @@ void Kismet::update_bink(Object* op, bool* finished) {
         }
         bink_owner_ = op;
         world_.set_bool(op, "bIsPlaying", true);
-    } else if (!bink_backend_->playing()) {
+    } else if (!bink_backend_ || !bink_backend_->playing()) {
         world_.set_bool(op, "bIsPlaying", false);
         bink_owner_ = nullptr;
         return;
@@ -1783,7 +1783,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         const bool auto_disable = world_.get_bool(op, "bAutoDisableLinks");
         auto restore = [&](std::vector<int32_t>* retry) {
             if (!saved) return;
-            for (int32_t i = 0; i < saved->num; ++i) {
+            for (int32_t i = 0; saved->data && i < saved->num; ++i) {
                 int32_t index;
                 std::memcpy(&index, static_cast<const uint8_t*>(saved->data) + size_t(i) * 4, 4);
                 if (!links || !links->data || index < 0 || index >= links->num) continue;
@@ -3634,7 +3634,7 @@ std::vector<Object*> Kismet::linked_object_values(Object* op, const std::string&
     for (Object* var : variables_matching(op, seq_var_object_class_, desc)) {
         if (var->is_a(list_class)) {
             if (Property* p = world_.prop_of(var, "ObjList");
-                p && p->pk == PropKind::Array && stride_of(p) == sizeof(Object*)) {
+                p && var->props && p->pk == PropKind::Array && stride_of(p) == sizeof(Object*)) {
                 const auto& list = *reinterpret_cast<const ScriptArray*>(var->props + p->offset);
                 if (list.data && list.num > 0) {
                     auto** first = static_cast<Object**>(list.data);

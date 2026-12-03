@@ -570,6 +570,10 @@ void alice_projectile_aim_switch_contacts(World& world, Object* projectile) {
 }
 
 void tick_alice_projectile(World& world, Object* projectile, float dt) {
+    if (!world.is_live(projectile)) return;
+    // The sweep is this tick's movement segment, even when placed projectiles
+    // have never run a launch initializer. The world origin is a valid point.
+    world.set_vec(projectile, "LastLocation", world.get_vec(projectile, "Location"));
     move_projectile(world, projectile, dt);
     alice_projectile_aim_switch_contacts(world, projectile);
     if (world.is_live(projectile))

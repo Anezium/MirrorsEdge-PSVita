@@ -587,7 +587,7 @@ Object* World::new_subobject(Class* cls, Object* owner, Object* model, Name name
     if (!cls) return nullptr;
     if (name.none() && model) name = model->name;
     Object* object = vm_.new_object(cls, owner, name);
-    if (model) {
+    if (model && model->props) {
         for (Property* p : cls->all_props)
             prop_copy(p, object->props + p->offset, model->props + p->offset);
         object->archetype = model;
@@ -802,7 +802,7 @@ bool World::is_live(const Object* a) const {
 namespace {
 std::string chapter_entry(World& world, Object* manager, const char* field, int index) {
     const auto* p = world.prop_of(manager, field);
-    if (!p || !manager->props || p->pk != PropKind::Str || index >= p->array_dim) return {};
+    if (!p || !manager->props || p->pk != PropKind::Str || index < 0 || index >= p->array_dim) return {};
     return str_get(*reinterpret_cast<const ScriptArray*>(manager->props + p->offset + index * p->elem_size));
 }
 }  // namespace
