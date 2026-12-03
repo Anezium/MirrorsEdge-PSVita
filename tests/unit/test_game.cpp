@@ -982,6 +982,49 @@ TEST(game_natives_iterators) {
     CHECK(inv != nullptr);
     if (inv) CHECK_EQ(run_iterator(f, inv, mgr, f.lk.find_class("Engine.Inventory"), false), 2);
 
+    // A streamed package can export components whose outer names an actor
+    // through an import. Recycle two slots so file order differs from id order.
+    {
+        Pkg parent;
+        const auto root_id = parent.new_export(parent.imp("Engine", "Class", "Actor"), 0, "Owner");
+        const auto local_id =
+            parent.new_export(parent.imp("Engine", "Class", "ActorComponent"), root_id, "Local");
+        std::vector<Object*> owners, spare, children;
+        std::string error;
+        CHECK(f.lk.link_package(Package::load("IteratorParent", parent.b.build(), nullptr), &owners, &error));
+        Pkg recycled;
+        const auto cls = recycled.imp("Engine", "Class", "Actor");
+        recycled.new_export(cls, 0, "SpareA");
+        recycled.new_export(cls, 0, "SpareB");
+        recycled.new_export(cls, 0, "SpareC");
+        CHECK(f.lk.link_package(Package::load("IteratorSpare", recycled.b.build(), nullptr), &spare, &error));
+        std::unordered_set<Object*> removed;
+        for (auto* object : f.lk.objects())
+            if (object && object->package && object->package->name() == "IteratorSpare")
+                removed.insert(object);
+        CHECK(f.lk.unload_package("IteratorSpare", removed));
+
+        Pkg external;
+        const auto imported = external.b.import("Engine", "Actor", external.package("IteratorParent"), "Owner");
+        const auto component = external.imp("Engine", "Class", "ActorComponent");
+        external.new_export(component, imported, "OtherA");
+        external.new_export(component, imported, "OtherB");
+        external.new_export(external.imp("Engine", "Class", "Actor"), imported, "NotAComponent");
+        CHECK(f.lk.link_package(Package::load("IteratorChild", external.b.build(), nullptr), &children, &error));
+        CHECK_EQ(owners.size(), 2u);
+        CHECK_EQ(children.size(), 3u);
+        if (owners.size() == 2 && children.size() == 3) {
+            Object* root = owners[root_id - 1];
+            CHECK(children[0]->id > children[1]->id);
+            const std::vector<Object*> expected{owners[local_id - 1], children[1], children[0]};
+            CHECK(f.lk.export_children(root, f.lk.find_class("Engine.ActorComponent")) == expected);
+            auto unfiltered = expected;
+            unfiltered.push_back(children[2]);
+            std::sort(unfiltered.begin(), unfiltered.end(), [](Object* a, Object* b) { return a->id < b->id; });
+            CHECK(f.lk.export_children(root, nullptr) == unfiltered);
+        }
+    }
+
     // Empty iterators: the world has no actors and the components no tree.
     Function* controllers = static_cast<Function*>(f.lk.find("Engine.WorldInfo.AllControllers"));
     Function* nav = static_cast<Function*>(f.lk.find("Engine.WorldInfo.AllNavigationPoints"));

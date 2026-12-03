@@ -605,7 +605,7 @@ std::vector<Object*> Linker::export_children(const Object* outer, const Class* b
             std::find(links.imports.begin(), links.imports.end(), outer) == links.imports.end())
             continue;
         for (Object* child : links.exports)
-            if (child && child->outer == outer && child->is_a(base)) children.push_back(child);
+            if (child && child->outer == outer && (!base || child->is_a(base))) children.push_back(child);
     }
     // Streaming can reuse slots, so export order alone is insufficient.
     std::sort(children.begin(), children.end(),
