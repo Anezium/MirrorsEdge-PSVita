@@ -423,20 +423,43 @@ void n_SetDrawScale3D(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 }
 
 // --- collision -------------------------------------------------------------
-// AActor::SetCollision (SUB_826A6398 -> SUB_8245F188): three independent
-// flags, each defaulting to false. The engine then updates the collision hash
-// and notifies touching actors.
-void n_SetCollision(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+// AActor::SetCollision (SUB_826A6398 -> SUB_8245F188). The retail
+// profile uses the current actor flags for omitted arguments and ends
+// existing touches on disable. Neither lane rewrites CollisionType.
+void n_SetCollision(Vm& vm, Frame& f, Object* self, uint8_t*) {
     bool col = vm.get_bool(f);
+    const bool col_given = f.parm_buffer || vm.last_parm_given();
     bool block = vm.get_bool(f);
+    const bool block_given = f.parm_buffer || vm.last_parm_given();
     bool ignore = vm.get_bool(f);
+    const bool ignore_given = f.parm_buffer || vm.last_parm_given();
     vm.finish(f);
-    (void)r;
     World& w = W(vm, f);
     if (!self || !w.is_live(self)) return;
+    const bool retail = retail_extent_enabled();
+    if (retail) {
+        const bool old_col = w.get_bool(self, "bCollideActors");
+        const bool old_block = w.get_bool(self, "bBlockActors");
+        const bool old_ignore = w.get_bool(self, "bIgnoreEncroachers");
+        if (!col_given) col = old_col;
+        if (!block_given) block = old_block;
+        if (!ignore_given) ignore = old_ignore;
+        if (col == old_col && block == old_block && ignore == old_ignore) return;
+        if (old_col && !col) actor_clear_collision_touches(w, self);
+        if (!w.is_live(self)) return;
+    }
     w.set_bool(self, "bCollideActors", col);
     w.set_bool(self, "bBlockActors", block);
     w.set_bool(self, "bIgnoreEncroachers", ignore);
+    if (retail) {
+        actor_refresh_collision_components(self);
+        if (std::getenv("AMR_MOVE_TRACE")) {
+            std::printf("move tick %d SetCollision %s collide=%d block=%d ignore=%d world=%d type=%u\n",
+                        w.frame(), self->path().c_str(), col, block, ignore,
+                        w.get_bool(self, "bCollideWorld"), unsigned(w.get_byte(self, "CollisionType")));
+        }
+        w.event(self, "CollisionChanged");
+    }
     log_once(vm, "Engine.Actor.SetCollision",
              "the flags are written and the touch pass reads them; encroachment checks are not "
              "simulated");

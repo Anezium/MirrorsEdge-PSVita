@@ -251,6 +251,39 @@ void report_bump(World& w, Object* pawn, Object* other, Object* other_component,
     });
 }
 
+void retail_notify_bump(World& w, Object* receiver, Object* other, Object* component,
+                        Vec3 normal) {
+    if (!w.is_live(receiver)) return;
+    if (move_trace()) {
+        std::printf("move tick %ld NotifyBump %s <- %s comp %s n (%.9g, %.9g, %.9g)\n",
+                    g_move_tick, receiver->path().c_str(), other->path().c_str(),
+                    component ? component->path().c_str() : "-", normal.x, normal.y, normal.z);
+    }
+    auto fill = [&](Function* fn, uint8_t* parms) {
+        fill_object_parm(fn, parms, "Other", other);
+        fill_object_parm(fn, parms, "OtherComp", component);
+        fill_vec_parm(fn, parms, "HitNormal", normal);
+    };
+    if (receiver->is_a(w.linker().find_class("Engine.Pawn"))) {
+        auto* controller = w.get_object(receiver, "Controller");
+        bool consumed = false;
+        const bool probed = w.vm().is_event_probed(controller, names().make("NotifyBump"));
+        if (probed) {
+            w.event_parms(controller, "NotifyBump", fill, [&](Function* fn, const uint8_t* parms) {
+                if (const auto* result = fn->return_prop) consumed = bool_get(result, parms + result->offset);
+            });
+        }
+        if (move_trace() && controller) {
+            auto* bump = w.vm().find_function(controller, names().make("Bump"));
+            std::printf("move tick %ld Controller.NotifyBump probed=%d consumed=%d Bump=%s\n",
+                        g_move_tick, int(probed), int(consumed), bump ? bump->path().c_str() : "-");
+        }
+        if (consumed) return;
+    }
+    if (w.is_live(receiver) && w.vm().is_event_probed(receiver, names().make("Bump")))
+        w.event_parms(receiver, "Bump", fill);
+}
+
 void report_landed(World& w, Object* pawn, const SweepHit& floor, bool notify_controller) {
     const auto fill = [&](Function* fn, uint8_t* parms) {
         fill_vec_parm(fn, parms, "HitNormal", floor.normal);
@@ -291,6 +324,12 @@ bool trace_move(World& w, CollisionWorld* cw, Object* pawn, const Vec3& start,
     const auto filter = blocking_volume_trace_filter(pawn);
     auto query = pawn_collision_query(w, pawn, filter);
     query.retail_move_extent = use_retail_extent;
+    if (use_retail_extent && w.get_byte(pawn, "Physics") == PHYS_Slide) {
+        query.context = pawn;
+        query.accept = [](const void* source, Object* actor, Object* component, CollisionSource) {
+            return retail_move_blocker(static_cast<const Object*>(source), actor, component);
+        };
+    }
     const bool world_blocked = cw &&
         cw->sweep_cylinder(start, vadd(start, delta), s.radius, s.half_height, hit, &delta, &query);
     if (use_retail_extent && world_blocked &&
@@ -407,6 +446,7 @@ void retail_step_move(World& w, CollisionWorld* cw, Object* pawn, const PawnShap
                       Vec3& location, Vec3 delta, SweepHit& hit, const char* phase) {
     if (w.get_byte(pawn, "ArcheTypeID") == 3) delta.x = 0.f;
     hit = {};
+    const bool notify = use_retail_extent && w.get_byte(pawn, "Physics") == PHYS_Slide;
     if (vlen(delta) <= 1e-6f || !trace_move(w, cw, pawn, location, delta, shape, &hit)) {
         location = vadd(location, delta);
         hit.time = 1.f;
@@ -417,7 +457,11 @@ void retail_step_move(World& w, CollisionWorld* cw, Object* pawn, const PawnShap
     if (move_trace()) {
         auto row = hit;
         row.location = location;
-        trace_contact(phase, 0, row, delta, {});
+        trace_contact(phase, 0, row, delta, notify ? w.get_vec(pawn, "Velocity") : Vec3{});
+    }
+    if (notify && hit.hit && hit.time < 1.f) {
+        retail_move_notify_blocking_hit(w, pawn, hit);
+        location = w.get_vec(pawn, "Location");
     }
 }
 
@@ -438,7 +482,8 @@ void retail_alice_step(World& w, CollisionWorld* cw, Object* pawn, const PawnSha
         record(location.z - before);
     };
     const auto notify_wall = [&] {
-        if (hit.actor && hit.source == CollisionSource::Synthetic)
+        if (hit.actor && hit.source == CollisionSource::Synthetic &&
+            !(use_retail_extent && w.get_byte(pawn, "Physics") == PHYS_Slide))
             report_bump(w, pawn, hit.actor, hit.component, hit.normal);
         else report_wall(w, pawn, hit);
         location = w.get_vec(pawn, "Location");
@@ -1034,6 +1079,11 @@ float phys_falling(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
     SweepHit floor;
     const bool landed = cw && find_floor(w, *cw, pawn, s, loc, &floor) && vel.z <= 0.01f;
     if (landed) {
+        if (use_retail_extent && move_trace()) {
+            trace_contact("fall-landing-probe", 0, floor, delta, vel);
+            std::printf("move tick %ld fall post-sweep center (%.9g, %.9g, %.9g)\n",
+                        g_move_tick, loc.x, loc.y, loc.z);
+        }
         loc.z = floor.location.z;
         w.set_vec(pawn, "Location", loc);
         const bool alice_landing = pawn->is_a(w.linker().find_class("AliceGame.AlicePawn"));
@@ -1133,6 +1183,20 @@ Vec3 bound_float_velocity(World& w, Object* pawn, const Vec3& acceleration, Vec3
 }
 
 } // namespace
+
+void retail_move_notify_blocking_hit(World& w, Object* mover, const SweepHit& hit) {
+    actor_refresh_collision_components(mover);
+    auto* other = hit.actor;
+    if (!other || other == mover || !w.is_live(other)) return;
+    if (w.get_bool(other, "bWorldGeometry")) {
+        // NotifyBumpLevel is a separate native slot with no effect on Alice.
+        return;
+    }
+    if (actor_is_based_on(mover, other)) return;
+    auto* component = pawn_component(w, mover);
+    retail_notify_bump(w, other, mover, component, hit.normal);
+    retail_notify_bump(w, mover, other, hit.component, hit.normal);
+}
 
 Vec3 slide_calc_velocity(Vec3 v, Vec3 a, float dt, float friction, float speed, float accel_rate) {
     const float a2 = vdot(a, a);
@@ -1334,7 +1398,7 @@ float phys_slide(World& w, Object* pawn, float dt, const PawnShape& shape,
                         return moved();
                     }
                 } else {
-                    if (forward.source == CollisionSource::Synthetic)
+                    if (!use_retail_extent && forward.source == CollisionSource::Synthetic)
                         report_bump(w, pawn, forward.actor, forward.component, forward.normal);
                     else report_wall(w, pawn, forward);
                     if (!w.is_live(pawn)) return moved();
@@ -1349,7 +1413,7 @@ float phys_slide(World& w, Object* pawn, float dt, const PawnShape& shape,
                         SweepHit second;
                         move(side, second, "slide-side");
                         if (second.time < 1.f) {
-                            if (second.source == CollisionSource::Synthetic)
+                            if (!use_retail_extent && second.source == CollisionSource::Synthetic)
                                 report_bump(w, pawn, second.actor, second.component, second.normal);
                             else report_wall(w, pawn, second);
                             if (!w.is_live(pawn) || w.get_byte(pawn, "Physics") != PHYS_Slide) return moved();

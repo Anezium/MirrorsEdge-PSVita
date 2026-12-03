@@ -1756,6 +1756,50 @@ bool actor_destination_encroached(World& world, Object* actor, const Vec3& desti
     return false;
 }
 
+bool actor_is_based_on(Object* actor, const Object* base) {
+    return is_based_on(actor, base);
+}
+
+bool retail_move_blocker(const Object* mover, Object* actor, Object* component) {
+    if (!actor) return true;  // World geometry without a mapped export (e.g. BSP).
+    auto* source = const_cast<Object*>(mover);
+    if (actor == source || is_owned_by(actor, source) || is_owned_by(source, actor) ||
+        is_based_on(actor, source)) return false;
+    return (!own_prop(actor, CollideActors) || bool_prop(actor, CollideActors)) &&
+           blocks_source(source, actor, component);
+}
+
+void actor_clear_collision_touches(World& world, Object* actor) {
+    const auto* property = own_prop(actor, Touching);
+    if (!property || !actor->props) return;
+    const auto& items = *reinterpret_cast<const ScriptArray*>(actor->props + property->offset);
+    const int32_t stride = prop_element_stride(prop_inner(property));
+    if (stride < int32_t(sizeof(Object*))) return;
+    std::vector<Object*> touching;
+    for (int32_t i = 0; i < items.num; ++i) {
+        Object* other = nullptr;
+        std::memcpy(&other, static_cast<const uint8_t*>(items.data) + size_t(i) * stride, sizeof other);
+        if (other) touching.push_back(other);
+    }
+    for (auto* other : touching) {
+        if (!world.is_live(actor)) break;
+        if (!world.is_live(other)) continue;
+        bool still_touching = false;
+        for (int32_t i = 0; i < items.num; ++i) {
+            Object* current = nullptr;
+            std::memcpy(&current, static_cast<const uint8_t*>(items.data) + size_t(i) * stride, sizeof current);
+            if (current == other) { still_touching = true; break; }
+        }
+        if (!still_touching) continue;  // A nested UnTouch already ended this pair.
+        if (auto it = g_touching.find(other); it != g_touching.end()) it->second.erase(actor);
+        if (auto it = g_volumes.find(other); it != g_volumes.end()) it->second.erase(actor);
+        if (auto it = g_volumes.find(actor); it != g_volumes.end()) it->second.erase(other);
+        // End the existing pair before dispatch, so nested SetCollision cannot
+        // end it again.
+        touch_end(world, actor, other, actor_shape(world, actor), actor_shape(world, other));
+    }
+}
+
 void actor_refresh_collision_components(Object* actor) {
     // Collision derives component transforms from the committed actor pose.
     // Discard any volume bounds previously cached at the old pose.
@@ -2003,6 +2047,8 @@ bool actor_blocking_sweep(World& w, Object* self, const Vec3& start, const Vec3&
         if (in_world_geometry(other) || is_volume(other) || is_based_on(other, self)) continue;
         const ActorShape os = actor_shape(w, other);
         if (!os.valid() || os.kind == ActorShape::Kind::Bounds) continue;
+        if (retail_extent && actor_physics(self) == PHYS_Slide &&
+            !retail_move_blocker(self, other, os.component)) continue;
         CollisionHit h;
         if (moving_pawn && class_contains(other, Pawn)) {
             if (!bool_prop(self, CollideActors) || !blocks_source(self, other, os.component) ||

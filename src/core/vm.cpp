@@ -40,6 +40,22 @@ void trace_lock_dispatch(World* world, Object* receiver, Function* fn) {
         world->get_bool(name == "OnNotLockedOn" ? receiver : target, "bCanBeLockedOn"),
         world->get_bool(name == "OnNotLockedOn" ? receiver : target, "bLockedOn"));
 }
+
+void trace_breakable_dispatch(World* world, Object* receiver, Function* fn) {
+    static const bool enabled = std::getenv("AMR_BREAKABLE_TRACE") != nullptr;
+    if (!enabled || !world || !receiver) return;
+    auto* shell = world->linker().find_class("AliceGame.GameBreakableActor");
+    const auto name = names().str(fn->name);
+    if (!(shell && receiver->is_a(shell)) && name != "OnBreakableActorDestroyed" &&
+        name != "Bump" && name != "FireImpulse") return;
+    if (name != "Bump" && name != "TakeDamage" && name != "TakeLastDamage" &&
+        name != "BreakLastApart" && name != "SetCollision" && name != "SetPhysics" &&
+        name != "HideBActor" && name != "DropPickups" && name != "SetTimer" &&
+        name != "OnBreakableActorDestroyed" && name != "TriggerEventClass" &&
+        name != "PawnSubObjects" && name != "FireImpulse") return;
+    std::printf("breakable tick %d %s %s\n", world->frame(), fn->path().c_str(), receiver->path().c_str());
+}
+
 #endif
 
 constexpr int kMaxDepth = 250;  // UE3 limit on script recursion is of the same order
@@ -403,6 +419,8 @@ namespace {
 // Probe bits in the cooked v690 state masks.
 constexpr uint64_t kBeginStateProbe = uint64_t{1} << 16;
 constexpr uint64_t kEndStateProbe = uint64_t{1} << 17;
+constexpr uint64_t kBumpProbe = uint64_t{1} << 15;
+constexpr uint64_t kNotifyBumpProbe = uint64_t{1} << 48;
 
 uint64_t state_probe_mask(const Object* object, const StateFrame& frame) {
     uint64_t mask = object->cls->probe_mask;
@@ -424,6 +442,8 @@ uint64_t engine_probe_mask(Name event) {
     // The cooked KynapseAIController adds this probe to AIController.
     if (event == names().make("MayFall")) return uint64_t{1} << 33;
     if (event == names().make("HearNoise")) return uint64_t{1} << 42;
+    if (event == names().make("Bump")) return kBumpProbe;
+    if (event == names().make("NotifyBump")) return kNotifyBumpProbe;
     return 0;
 }
 
@@ -451,6 +471,8 @@ bool Vm::is_event_probed(const Object* object, Name event) const {
     if (!object || !object->cls) return false;
     const auto* frame = state_frame_of(object);
     const auto mask = engine_probe_mask(event);
+    if (mask == kBumpProbe || mask == kNotifyBumpProbe)
+        return frame ? state_probes(object, *frame, mask) : (object->cls->probe_mask & mask) != 0;
     return !frame || !mask || state_probes(object, *frame, mask);
 }
 
@@ -780,6 +802,7 @@ void Vm::call(Object* self, Function* fn, uint8_t* parms, bool native_buffer) {
     if (!fn) fail(nullptr, "call: null function");
 #ifdef AMR_FIGHT_DIAGNOSTICS
     trace_lock_dispatch(world, self, fn);
+    trace_breakable_dispatch(world, self, fn);
 #endif
     ++stats_.calls;
     if (perf::on) perf::bump(perf::kVmCalls);
@@ -868,6 +891,7 @@ void Vm::call_native(Frame& caller, Object* self, Function* fn, uint8_t* result)
 void Vm::call_function(Frame& caller, Object* self, Function* fn, uint8_t* result) {
 #ifdef AMR_FIGHT_DIAGNOSTICS
     trace_lock_dispatch(world, self, fn);
+    trace_breakable_dispatch(world, self, fn);
 #endif
     ++stats_.calls;
     if (perf::on) perf::bump(perf::kVmCalls);
