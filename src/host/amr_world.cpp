@@ -5,7 +5,7 @@
 // runs.
 //
 //   amr_world <dir> [--ticks N] [--dt S] [--level Pkg]... [--errors N]
-//             [--input "axis:first-last[:value],..."] [--every N]
+//             [--input "axis:first-last[:value],..." | --input-file FILE] [--every N]
 //             [--route NAME] [--start checkpoint|playerstart|w1_combat_checkpoint|w1_blade_approach] [--coalesced FILE]
 //             [--kismet-trace] [--release-packages] [--particle-cook DIR] [--particle-life 0|1]
 //             [--particle-trace FILE] [--memory] [--profile]
@@ -202,7 +202,7 @@ int main(int argc, char** argv) {
     if (argc < 2) {
         std::fprintf(stderr,
                      "usage: %s <dir> [--ticks N] [--dt S] [--level Pkg]... [--errors N] "
-                     "[--input A:F-L[:V],...] [--pad-script FILE] [--pad-trace] [--every N] [--coalesced FILE] "
+                     "[--input A:F-L[:V],... | --input-file FILE] [--pad-script FILE] [--pad-trace] [--every N] [--coalesced FILE] "
                      "[--start checkpoint|playerstart|w1_combat_checkpoint|w1_blade_approach] [--retail-extent] "
                      "[--stream-view X,Y,Z] [--audio-thread 0|1] [--audio-activation-audit FILE] "
                      "[--anim-trace DIR] [--anim-every N] [--anim-poses F,F,...] "
@@ -226,7 +226,8 @@ int main(int argc, char** argv) {
     bool profile = false;
     unsigned particle_workers = 1;
     std::string state_hash_file, tick_csv_file, script_profile_file, natives_csv_file;
-    std::string input_text;
+    std::string input_text, input_file;
+    bool inline_input = false;
     std::string pad_script;
     std::string audio_activation_audit;
     std::vector<std::string> actor_paths;
@@ -285,7 +286,17 @@ int main(int argc, char** argv) {
         }
         else if (!std::strcmp(argv[i], "--pad-script") && i + 1 < argc) pad_script = argv[++i];
         else if (!std::strcmp(argv[i], "--pad-trace")) pad_trace = true;
-        else if (!std::strcmp(argv[i], "--input") && i + 1 < argc) input_text = argv[++i];
+        else if (!std::strcmp(argv[i], "--input") && i + 1 < argc) {
+            input_text = argv[++i];
+            inline_input = true;
+        }
+        else if (!std::strcmp(argv[i], "--input-file")) {
+            if (i + 1 == argc || !argv[i + 1][0]) {
+                std::fprintf(stderr, "--input-file requires a path\n");
+                return 2;
+            }
+            input_file = argv[++i];
+        }
         else if (!std::strcmp(argv[i], "--route") && i + 1 < argc) opt.route = argv[++i];
         else if (!std::strcmp(argv[i], "--start") && i + 1 < argc) opt.start = argv[++i];
         else if (!std::strcmp(argv[i], "--coalesced") && i + 1 < argc) opt.coalesced = argv[++i];
@@ -430,6 +441,29 @@ int main(int argc, char** argv) {
     opt.vm_log_distinct = vm_log_distinct;
     opt.kismet_trace = kismet_trace;
     opt.memory_report = memory;
+    if (!input_file.empty()) {
+        if (inline_input) {
+            std::fprintf(stderr, "--input-file cannot be combined with --input\n");
+            return 2;
+        }
+        // A tape has the same comma-separated grammar as --input. Read it
+        // from disk so long replays are not limited by the argv size.
+        std::ifstream file(input_file, std::ios::binary);
+        std::ostringstream text;
+        text << file.rdbuf();
+        if (!file || !text) {
+            std::fprintf(stderr, "--input-file %s: cannot read a tape\n", input_file.c_str());
+            return 2;
+        }
+        input_text = text.str();
+        const auto first = input_text.find_first_not_of(" \t\r\n");
+        const auto last = input_text.find_last_not_of(" \t\r\n");
+        if (first == std::string::npos) {
+            std::fprintf(stderr, "--input-file %s: empty tape\n", input_file.c_str());
+            return 2;
+        }
+        input_text = input_text.substr(first, last - first + 1);
+    }
     if (!input_text.empty()) {
         std::string why;
         bool ok = false;
@@ -439,7 +473,7 @@ int main(int argc, char** argv) {
             why = e.what();
         }
         if (!ok) {
-            std::fprintf(stderr, "--input: %s\n", why.c_str());
+            std::fprintf(stderr, "%s: %s\n", input_file.empty() ? "--input" : "--input-file", why.c_str());
             return 2;
         }
     }
@@ -447,7 +481,7 @@ int main(int argc, char** argv) {
     std::vector<PadSample> pads;
     if (!pad_script.empty()) {
         if (!input_text.empty() || !opt.route.empty()) {
-            std::fprintf(stderr, "--pad-script cannot be combined with --input or --route\n");
+            std::fprintf(stderr, "--pad-script cannot be combined with --input, --input-file, or --route\n");
             return 2;
         }
         std::ifstream file(pad_script);
