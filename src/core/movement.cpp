@@ -592,6 +592,13 @@ SlideResult slide_move(World& w, CollisionWorld* cw, Object* pawn, const PawnSha
 
         const SlidePlane contact{hit.normal, hit.depth};
         const bool floor = hit.normal.z >= walkable_z;
+        if (use_retail_extent && !walking && floor && hit.time < 1.f) {
+            // Like APawn::physFalling, stop on the first walkable MoveActor
+            // hit, including a wall-adjust retry. Do not slide past it.
+            out.floor = true;
+            out.floor_hit = hit;
+            return out;
+        }
         if (retail_step && !floor && retail_step_eligible(w, pawn, hit)) {
             const Vec3 contact_start = *loc;
             retail_alice_step(w, cw, pawn, s, requested, rem, *loc, hit);
@@ -1077,14 +1084,16 @@ float phys_falling(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
     }
 
     SweepHit floor;
-    const bool landed = cw && find_floor(w, *cw, pawn, s, loc, &floor) && vel.z <= 0.01f;
+    const bool landed = use_retail_extent
+                            ? slide.floor && slide.floor_hit.time < 1.f
+                            : cw && find_floor(w, *cw, pawn, s, loc, &floor) && vel.z <= 0.01f;
     if (landed) {
-        if (use_retail_extent && move_trace()) {
-            trace_contact("fall-landing-probe", 0, floor, delta, vel);
-            std::printf("move tick %ld fall post-sweep center (%.9g, %.9g, %.9g)\n",
-                        g_move_tick, loc.x, loc.y, loc.z);
+        if (use_retail_extent) {
+            floor = slide.floor_hit;
+            trace_contact("fall-landed", 0, floor, delta, vel);
+        } else {
+            loc.z = floor.location.z;
         }
-        loc.z = floor.location.z;
         w.set_vec(pawn, "Location", loc);
         const bool alice_landing = pawn->is_a(w.linker().find_class("AliceGame.AlicePawn"));
         const bool kynapse_landing = pawn->is_a(w.linker().find_class("AliceGame.AliceGameKynapsePawn"));

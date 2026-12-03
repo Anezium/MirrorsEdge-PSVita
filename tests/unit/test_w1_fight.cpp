@@ -11267,3 +11267,83 @@ TEST(w1_tv0060_D06) { tv60_registration(true); }
 TEST(w1_tv0060_D07) { tv60_registration(false); }
 TEST(w1_tv0060_P01) { tv60_move(8); }
 TEST(w1_tv0060_P02) { tv60_move(9); }
+
+namespace {
+
+void falling_contact_case(float clearance, bool wall, bool retail) {
+    auto* f = ready();
+    if (!f) return;
+    auto& w = *f->world;
+    auto* pawn = f->make("AliceGame.AlicePawn", nullptr, "FallingContactPawn");
+    auto* cylinder = f->make("Engine.CylinderComponent", pawn, "FallingContactCylinder");
+    CHECK(pawn && cylinder);
+    if (!pawn || !cylinder) return;
+    constexpr float h = 79.f, r = 34.f;
+    put(pawn, "CollisionComponent", cylinder);
+    put(pawn, "CylinderComponent", cylinder);
+    put(cylinder, "CollisionHeight", h);
+    put(cylinder, "CollisionRadius", r);
+
+    GeometryCollisionWorld collision;
+    collision.geometry.add_box({0, 0, -10}, {400, 400, 10});
+    if (wall) collision.geometry.add_box({101, 0, 200}, {1, 200, 200});
+    collision.geometry.finalize();
+    Tv59CollisionScope collision_scope(collision);
+    Tv58RetailProfile profile;
+    set_retail_extent(retail);
+
+    // In the wall case the first move hits X=100 before reaching the floor.
+    // The projected remainder is still descending and reaches it this tick.
+    const float start_x = wall ? 100.f - r * 1.001f - 10.f : 0.f;
+    w.set_vec(pawn, "Location", {start_x, 0, h + clearance});
+    w.set_vec(pawn, "Velocity", {wall ? 900.f : 180.f, 0, wall ? -850.f : -300.f});
+    w.set_byte(pawn, "Physics", PHYS_Falling);
+    const auto landings = pawn_movement_info(pawn).landings;
+    constexpr float dt = 1.f / 30.f;
+    tick_pawn(w, pawn, dt);
+    if (retail && !wall) {
+        const auto first = w.get_vec(pawn, "Location");
+        CHECK_EQ(w.get_byte(pawn, "Physics"), PHYS_Falling);
+        CHECK(!pawn_movement_info(pawn).on_floor);
+        CHECK_EQ(pawn_movement_info(pawn).landings, landings);
+        CHECK_NEAR(first.z, h + clearance + w.get_vec(pawn, "Velocity").z * dt, 0.01f);
+        CHECK(first.z > h + 30.f);
+        for (int i = 0; i < 16 && w.get_byte(pawn, "Physics") == PHYS_Falling; ++i) {
+            const float previous_z = w.get_vec(pawn, "Location").z;
+            const float previous_speed = w.get_vec(pawn, "Velocity").z;
+            tick_pawn(w, pawn, dt);
+            const float z = w.get_vec(pawn, "Location").z;
+            CHECK(previous_z - z <= (-previous_speed + 34.f) * dt + 0.01f);
+        }
+    }
+
+    const auto& info = pawn_movement_info(pawn);
+    CHECK_EQ(w.get_byte(pawn, "Physics"), PHYS_Walking);
+    CHECK_EQ(info.landings, landings + 1);
+    CHECK_EQ(info.wall_hits, wall ? 1 : 0);
+    CHECK(info.on_floor);
+    CHECK_NEAR(info.floor_normal.z, 1.f, 0.001f);
+    CHECK_NEAR(w.get_vec(pawn, "Location").z, h, 0.01f);
+    CHECK_EQ(w.get_vec(pawn, "Velocity").z, 0.f);
+    if (wall) {
+        CHECK_NEAR(info.last_wall_normal.x, -1.f, 0.001f);
+        CHECK_NEAR(w.get_vec(pawn, "Location").x, start_x + 10.f, 0.01f);
+    }
+    forget_pawn_movement(pawn);
+    w.destroy(pawn);
+}
+
+}  // namespace
+
+TEST(w1_retail_falling_lands_only_on_direct_contact) {
+    for (float clearance : {50.f, 80.f, 110.f})
+        falling_contact_case(clearance, false, true);
+}
+
+TEST(w1_retail_falling_lands_after_wall_deflection) {
+    falling_contact_case(14.f, true, true);
+}
+
+TEST(w1_legacy_falling_retains_floor_probe) {
+    falling_contact_case(110.f, false, false);
+}
