@@ -495,6 +495,20 @@ void npc_destroy_attachment_component(World& world, Object* pawn, int32_t index)
     attachment.set_object("CurrentAttachmentMeshComponent", nullptr);
 }
 
+bool npc_set_attachment_component_hidden(World& world, Object* pawn, int32_t index, bool hide) {
+    if (!is_kynapse_pawn(world, pawn)) return false;
+    auto* mesh = row(world, pawn, "NPCAttachmentComponentsArray", index)
+                     .object("CurrentAttachmentMeshComponent");
+    if (!mesh) return false;
+    return world.event_parms(mesh, "SetHidden", [&](Function* fn, uint8_t* parms) {
+        for (const auto* p : fn->own_props) {
+            if (!(p->prop_flags & CPF_Parm) || p->pk != PropKind::Bool) continue;
+            bool_set(p, parms + p->offset, hide);
+            break;
+        }
+    });
+}
+
 bool npc_unattach_component(World& world, Object* pawn, int32_t index, Object* drop) {
     const Row slot = row(world, pawn, "NPCAttachmentComponentsArray", index);
     Object* mesh = slot ? slot.object("CurrentAttachmentMeshComponent") : nullptr;

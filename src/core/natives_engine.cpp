@@ -1269,13 +1269,18 @@ void n_GetGameEngine(Vm& vm, Frame& f, Object*, uint8_t* r) {
     if (r) put_object(r, W(vm, f).game_engine());
 }
 
-// AAlicePawn::UpdateAliceDressLoading (SUB_82AAE690): a virtual call (slot
-// 1752) that advances the dress asset streaming.
-void n_UpdateAliceDressLoading(Vm& vm, Frame& f, Object*, uint8_t* r) {
+// The host's Streaming owner advances outfit loads and invokes their
+// per-request completion. There is no separate per-pawn polling queue.
+void n_UpdateAliceDressLoading(Vm& vm, Frame& f, Object*, uint8_t*) {
     vm.finish(f);
-    (void)r;
-    log_once(vm, "AliceGame.AlicePawn.UpdateAliceDressLoading",
-             "dress asset streaming is not implemented; the loading state does not advance");
+}
+
+void n_IsLoadingWonderlandDressPackage(Vm& vm, Frame& f, Object* pawn, uint8_t* r) {
+    const uint8_t dress = vm.get_byte(f);
+    vm.finish(f);
+    auto& w = W(vm, f);
+    if (r) put_bool(r, w.get_byte(pawn, "AliceDressLoadStep") != 0 &&
+                       w.get_byte(pawn, "PendingWonderlandDress") == dress);
 }
 
 // UWorldInfo::NotifyMatchStarted (SUB_82585628): Kismet fires the initial
@@ -3720,8 +3725,7 @@ void n_SavePersistentSaveDataAndCheckPoint(Vm& vm, Frame& f, Object*, uint8_t*) 
 
 void n_GetGStoryMode(Vm& vm, Frame& f, Object*, uint8_t* r) {
     vm.finish(f);
-    // This port only enters Chapter 1 story maps, not chapter-select or
-    // challenge mode. The controller's post-apply checks this mode.
+    // The local chapter owner runs story mode, not the chapter-replay mode.
     if (r) put_bool(r, true);
 }
 
@@ -6916,6 +6920,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
                     n_LoadLastCheckpointFromTitleMenu),
         NATIVE_CASE("Engine.MaterialInstanceTimeVarying.SetScalarStartTime", n_SetScalarStartTime),
         NATIVE_CASE("AliceGame.AlicePawn.GetUserWonderlandDress", n_GetUserWonderlandDress),
+        NATIVE_CASE("AliceGame.AlicePawn.IsLoadingWonderlandDressPackage", n_IsLoadingWonderlandDressPackage),
         NATIVE_CASE("AliceGame.AlicePawn.LoadWonderlandDressPackage", n_LoadWonderlandDressPackage),
         NATIVE_CASE("AliceGame.AlicePawn.IsLoadingWonderlandDressPackage", n_IsLoadingWonderlandDressPackage),
         NATIVE_CASE("AliceGame.AliceGameEngine.GetAliceKeys", n_GetAliceKeys),

@@ -92,7 +92,8 @@ bool has_class(Object* o, Class* c) {
 bool uses_retail_cinematic_handler(const Object* op) {
     if (!retail_extent_enabled() || !op || !op->cls) return false;
     const auto& cls = op->cls->path();
-    return cls == "Engine.SeqAct_Teleport" || cls == "Engine.SeqAct_ToggleCinematicMode";
+    return cls == "Engine.SeqAct_Teleport" || cls == "Engine.SeqAct_ToggleCinematicMode" ||
+           cls == "Engine.SeqAct_AttachToActor";
 }
 
 bool uses_stock_action_handler(const Object* op) {
@@ -102,7 +103,8 @@ bool uses_stock_action_handler(const Object* op) {
         cls == "AliceGame.SeqAct_UpgradeHealth" ||
         cls == "AliceGame.SeqAct_JumpPadGrowing") return true;
     if (retail_extent_enabled() && (cls == "AliceGame.SeqAct_SwitchLand" ||
-                                    cls == "AliceGame.SeqAct_ChangeWonderlandDress")) return true;
+        cls == "AliceGame.SeqAct_ChangeWonderlandDress" ||
+        cls == "AliceGame.SeqAct_BigMemoryCompleted")) return true;
     if (uses_retail_cinematic_handler(op)) return true;
 
     // Preserve the established handlers used by the legacy replay profile.
@@ -1944,42 +1946,51 @@ void Kismet::run_native_activated(Object* op, int input_index) {
                  "Kismet SetSoundMode: the SoundClassesAndModes asset is not in the cook; the sound "
                  "mode is unchanged (docs/AUDIO.md)");
     } else if (cls == "Engine.SeqAct_Switch") {
-        // USeqAct_Switch: Indices, when cooked, names the outputs to fire;
-        // otherwise Index selects one output and advances by IncrementAmount.
-        // The cooked switches in this level carry Indices (one entry each), so
-        // the runtime must not auto-fire every output.
         kset_bool(op, KbAutoActivateOutputLinks, false);
-        const std::vector<int> indices = int_array(op, KIndices);
-        const int link_count = kint(op, KLinkCount);
         if (retail_extent_enabled()) {
-            // Retail 0x826B5658 uses the current one-based value from
-            // Indices before advancing it. The reflected array is runtime state.
+            // Retail reads the current one-based slot, fires that link, then
+            // advances it. The authored Index variable and auto-disable are
+            // orthogonal; preserve both when they appear on the same action.
             auto* values = reinterpret_cast<ScriptArray*>(kaddr(op, KIndices));
+            auto* outputs = reinterpret_cast<ScriptArray*>(kaddr(op, KOutputLinks));
+            const auto* output_field = kprop(op, KOutputLinks);
+            if (!values || !outputs || !output_field || outputs->num <= 0 || !outputs->data ||
+                !input_impulse(0)) return;
             const auto links = named_variables(op, "Index");
-            if (!values || !input_impulse(0)) return;
             auto* rows = static_cast<int32_t*>(values->data);
+            const auto stride = stride_of(output_field);
             const bool loop = kbool(op, KbLooping);
+            const bool disable = world_.get_bool(op, "bAutoDisableLinks");
             const int32_t increment = kint(op, KIncrementAmount);
             for (int32_t i = 0; rows && i < values->num; ++i) {
                 bool linked = false;
-                const int32_t idx = i < int32_t(links.size()) ? var_int(links[i], &linked) : rows[i];
-                if (idx >= 1 && idx <= link_count) fire_output(op, idx - 1);
-                int64_t next = int64_t(idx) + increment;
-                if (loop && link_count > 0) next = ((next - 1) % link_count + link_count) % link_count + 1;
-                rows[i] = int32_t(std::clamp(next, int64_t(INT32_MIN), int64_t(INT32_MAX)));
-                if (linked) set_var_int(links[i], rows[i]);
+                const int32_t linked_index = i < int32_t(links.size()) ? var_int(links[i], &linked) : 0;
+                const int32_t index = linked ? linked_index : rows[i];
+                if (index >= 1 && index <= outputs->num && fire_output(op, index - 1) && disable)
+                    bool_put(n_.ol_disabled, static_cast<uint8_t*>(outputs->data) +
+                             size_t(index - 1) * stride, true);
+                if (increment != 0) {
+                    int64_t next = int64_t(index) + increment;
+                    if (loop) next = 1 + ((next - 1) % outputs->num + outputs->num) % outputs->num;
+                    rows[i] = int32_t(std::clamp(next, int64_t(INT32_MIN), int64_t(INT32_MAX)));
+                    if (linked) set_var_int(links[i], rows[i]);
+                }
             }
-        } else if (!indices.empty()) {
-            for (int idx : indices)
-                if (idx >= 0 && (link_count <= 0 || idx < link_count)) fire_output(op, idx);
         } else {
-            int idx = kint(op, KIndex);
-            if (idx >= 0 && (link_count <= 0 || idx < link_count)) fire_output(op, idx);
-            int inc = kint(op, KIncrementAmount);
-            if (inc == 0) inc = 1;
-            idx += inc;
-            if (kbool(op, KbLooping) && link_count > 0) idx %= link_count;
-            if (uint8_t* a = kaddr(op, KIndex)) std::memcpy(a, &idx, 4);
+            // Keep the legacy tape's zero-based load behavior.
+            const auto indices = int_array(op, KIndices);
+            const int link_count = kint(op, KLinkCount);
+            if (!indices.empty()) {
+                for (int idx : indices)
+                    if (idx >= 0 && (link_count <= 0 || idx < link_count)) fire_output(op, idx);
+            } else {
+                int idx = kint(op, KIndex);
+                if (idx >= 0 && (link_count <= 0 || idx < link_count)) fire_output(op, idx);
+                const int inc = kint(op, KIncrementAmount);
+                idx += inc ? inc : 1;
+                if (kbool(op, KbLooping) && link_count > 0) idx %= link_count;
+                if (uint8_t* a = kaddr(op, KIndex)) std::memcpy(a, &idx, 4);
+            }
         }
     } else if (cls == "Engine.SeqAct_SetBlockRigidBody") {
         // USeqAct_SetBlockRigidBody: input 0 enables, input 1 disables (the

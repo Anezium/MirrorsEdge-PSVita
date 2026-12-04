@@ -11,6 +11,7 @@
 
 #include "core/instance.h"
 #include "core/kismet.h"
+#include "core/movement.h"
 #include "core/natives_engine.h"
 #include "core/natives_gfx.h"
 #include "core/player.h"
@@ -766,6 +767,30 @@ TEST(kismet_switch_indices_selects_one_output) {
     CHECK(k.activations() >= 1);
     CHECK(Builder::get_int(v0, "bValue") == 0);
     CHECK(Builder::get_int(v1, "bValue") != 0);
+
+    // In the retail lane Indices 1 fires Link 1, then increments to 2.
+    struct RestoreExtent {
+        bool previous = retail_extent_enabled();
+        ~RestoreExtent() { set_retail_extent(previous); }
+    } restore;
+    set_retail_extent(true);
+    Builder::set_int(v0, "bValue", 0);
+    Builder::set_int(v1, "bValue", 0);
+    Builder::set_int_array(sw, "Indices", {1});
+    Builder::set_int(sw, "IncrementAmount", 1);
+    Builder::set_bool(sw, "bLooping", true);
+    Builder::set_bool(sw, "bAutoDisableLinks", true);
+    CHECK(k.activate_input(sw, 0));
+    k.tick(1.f / 30.f);
+    CHECK(Builder::get_int(v0, "bValue") != 0);
+    CHECK(Builder::get_int(v1, "bValue") == 0);
+    CHECK(k.activate_input(sw, 0));
+    k.tick(1.f / 30.f);
+    CHECK(Builder::get_int(v1, "bValue") != 0);
+    Builder::set_int(v0, "bValue", 0);
+    CHECK(k.activate_input(sw, 0));
+    k.tick(1.f / 30.f);
+    CHECK(Builder::get_int(v0, "bValue") == 0); // wrapped to the disabled Link 1
 }
 
 TEST(kismet_playsound_waits_the_cue_duration) {
