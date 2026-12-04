@@ -458,7 +458,8 @@ int main(int argc, char** argv) try {
     const std::string lane = argv[1], mode = argv[2];
     const bool cp = lane == "cp3" || lane == "cp7" || lane == "cp-vectors";
     const bool mechanics_vectors = lane == "mechanics-vectors";
-    const bool vectors = lane == "hysteria-vectors" || lane == "bootstrap-vectors" || mechanics_vectors;
+    const bool hysteria_archetype = lane == "hysteria-archetype-vectors";
+    const bool vectors = lane == "hysteria-vectors" || hysteria_archetype || lane == "bootstrap-vectors" || mechanics_vectors;
     require(lane == "boot" || lane == "hub" || lane == "rr1" || lane == "rr2" || lane == "mechanics" || vectors || cp, "unknown fixture");
     require(mode == "retained" || mode == "nrm1", "unknown package mode");
     const char* packages = std::getenv("AMR_W2_PACKAGES");
@@ -512,7 +513,8 @@ int main(int argc, char** argv) try {
             initial = permit_state(f);
             if (lane == "rr2") initial_health_max = health_field(f, "HealthMax");
         }
-        if (lane == "hysteria-vectors" && f.frame == 10) run_hysteria_vectors(f);
+        if ((lane == "hysteria-vectors" || hysteria_archetype) && f.frame == 10)
+            run_hysteria_vectors(f, hysteria_archetype);
         if (lane == "bootstrap-vectors" && f.frame == 10) run_bootstrap_vectors(f);
         if (mechanics_vectors && f.frame == 10) {
             require(streaming_instance()->request("Chapter1_W2_RR_03", true), "RR_03 request failed");
@@ -854,6 +856,10 @@ int main(int argc, char** argv) try {
                             f.world->get_bool(f.game->pawn, "bHysteriaPlaying"),
                         "live PlayerTick did not enter Hysteria");
                 witness(f, 356, "EC_Hysteria.Started active=0 playing=0");
+                auto* pawn = f.game->pawn;
+                require(f.world->timer_rate(pawn, names().make("PlayEnterHysteriaEffect2"), pawn) == .25f &&
+                        !f.world->is_timer_active(pawn, names().make("PlayEnterHysteriaEffect3"), pawn),
+                        "entry armed more than the first fallback timer");
                 const auto views = f.world->ui().runtime().views();
                 require(std::any_of(views.begin(), views.end(), [&](const UiView& view) {
                     return view.asset == UiAsset::Hud && view.hud.hysteria_active &&
@@ -865,6 +871,10 @@ int main(int argc, char** argv) try {
                 require(f.world->ui().kismet_tutorial().empty(), "Hysteria context did not dismiss tutorial");
                 witness(f, 372, "Hysteria native dispatched radius light");
                 witness(f, 372, "Hysteria native submitted slomo");
+                auto* pawn = f.game->pawn;
+                require(!f.world->is_timer_active(pawn, names().make("PlayEnterHysteriaEffect2"), pawn) &&
+                        !f.world->is_timer_active(pawn, names().make("PlayEnterHysteriaEffect3"), pawn),
+                        "fallback timers were not one-shot");
                 witness(f, 387, "tutorial Tut_Hysteria off");
                 death_inputs(f, 6, 0, 2);
             }
