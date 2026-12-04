@@ -57,7 +57,7 @@ public:
     bool exact(uint8_t* dst, size_t count) {
         while (count) {
             const auto got = read(dst, count);
-            if (got <= 0) return false;
+            if (got <= 0 || size_t(got) > count) return false;
             dst += got;
             count -= size_t(got);
         }

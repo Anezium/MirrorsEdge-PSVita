@@ -194,7 +194,8 @@ void CombatVisuals::capture(World& world, Object* alice, const Frustum* frustum,
     // The inventory actor is hidden even while its component is attached to
     // Alice (e.g. the cooked VorpalBlade CDO). Attached geometry follows the
     // parent and component visibility, not the inventory actor's bHidden.
-    Object* defaults = weapon->archetype ? weapon->archetype : weapon->cls->cdo;
+    Object* defaults = weapon->archetype ? weapon->archetype :
+                       weapon->cls ? weapon->cls->cdo : nullptr;
     if (world.get_bool(weapon, "bHidden") &&
         (!attachment.parent || !world.get_bool(defaults, "bHidden"))) return;
     Name socket = attachment.socket;

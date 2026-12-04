@@ -1201,7 +1201,8 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             collect_timing();
         }
         const unsigned long long skin_start = now_us();
-        if (!npcs.combat.empty() && !renderer.prepare_skin_slot(unsigned(frame.frame) & 1))
+        const bool combat_double_bank = !npcs.combat.empty();
+        if (combat_double_bank && !renderer.prepare_skin_slot(unsigned(frame.frame) & 1))
             throw std::runtime_error("combat skin ring allocation failed");
         alice.skinned = false;
         // Normals are the expensive half of a skinned vertex on the Vita. They
@@ -1209,7 +1210,9 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         // every frame), which halves the per-frame cost and spreads it over the
         // instances; the first frame of an instance and the frame after a clip
         // change always write them, and a frame is at most one tick behind.
-        const bool alice_normal_turn = options.skin_normals && ((frame.frame & 1) == 0 || frame.frame < 2);
+        // With two banks an every-other-frame update would only refresh one bank.
+        const bool alice_normal_turn = options.skin_normals &&
+            (combat_double_bank || (frame.frame & 1) == 0 || frame.frame < 2);
         // NPC actors: skin each bound instance into its own dynamic buffer. The
         // actor transform is read live; the clip is sampled on the world clock
         // with the manifest's phase, so the room is animated, not a static pose.
@@ -1272,7 +1275,8 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                 // A row that was not drawn last frame, or that switched clip,
                 // has stale normal bytes: write them whatever the turn is.
                 const bool fresh = npcs.visible_prev[i] == 0 || npcs.last_clip[i] != inst.anim;
-                job.write_normals = options.skin_normals && (fresh || ((frame.frame + int(i)) & 1) == 0);
+                job.write_normals = options.skin_normals &&
+                    (combat_double_bank || fresh || ((frame.frame + int(i)) & 1) == 0);
                 npcs.visible[i] = 1;
                 npcs.jobs.push_back(job);
             }
