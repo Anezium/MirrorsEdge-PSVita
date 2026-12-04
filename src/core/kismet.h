@@ -119,6 +119,8 @@ public:
     int player_use(Object* pawn, Object* instigator);
     bool activate_output_link(Object* op, int output_index);
     bool activate_named_output_link(Object* op, const std::string& link_desc);
+    // Send a named Kismet remote from an authored non-Kismet action.
+    bool send_remote(Name name, Object* instigator);
     bool find_event(const std::string& event_name, Object** out);
     // Variables linked to a VariableLink (bWriteable or not), by link desc.
     std::vector<Object*> variables_matching(Object* op, Class* want, const std::string& desc);

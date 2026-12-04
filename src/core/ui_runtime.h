@@ -20,7 +20,7 @@ enum class UiAsset : uint8_t {
     Unknown, Hud, Journal, WeaponFound, Dodge, ShrinkSense, Vents, VorpalBlade,
     FloatCycle, PepperGrinder, Snouts, ClockBombCombat, BlockUmbrella,
     ClockBombBreakableWall, AimingSwitch, Hysteria, ClockBombPressurePad, Weapons, Title, UpgradePrompt,
-    HobbyHorse, Gryphon, BoatHud, Count
+    HobbyHorse, Gryphon, BoatHud, MusicChallenge, BlockPuzzleTutorial, Count
 };
 
 UiAsset ui_asset(std::string_view name);
@@ -30,7 +30,7 @@ struct UiHud {
     int health = 0, health_max = 0, teeth = 0, weapon = -1;
     bool visible = true, london = false;
     bool hysteria_ready = false, hysteria_active = false;
-    int hysteria_count = 0;
+    int hysteria_count = 0, block_puzzle_steps = 0;
     float hysteria_duration = 0.f;
 };
 
@@ -64,6 +64,8 @@ public:
     bool pause(UiMovie id, bool paused);
     bool invoke(UiMovie id, std::string_view method, const UiValue& arg = {},
                 const UiValue& second = {});
+    // A command emitted by an open movie backend, not a synthetic Kismet pin.
+    bool movie_command(UiMovie id, const char* command, std::string argument);
     bool set_variable(UiMovie id, std::string_view name, int32_t value);
     const UiBoatHud* boat_hud(UiMovie id) const;
     bool key(UiEdge edge, int code);
@@ -94,6 +96,7 @@ private:
         Title title = Title::Hidden;
         uint64_t new_game_due = 0;
         bool continue_enabled = false;
+        bool puzzle_started = false;
         bool select_continue = false;
         bool death_dialog = false;
         UiHud hud;

@@ -325,7 +325,7 @@ void n_ActionScriptVoid(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         if (path == "_root.UpdateAliceHealth" || path == "_root.UpdateTeeth" ||
             path == "_root.changeWeapon" || path == "_root.ChangeAliceEnvironment" ||
             path == "_root.Hide" || path == "_root.HysteriaInto" ||
-            path == "_root.CancelHysteriaCount") {
+            path == "_root.CancelHysteriaCount" || path == "_root.showBlockPuzzleLeftStep") {
             arg = script_arg(f, 0);
             second = script_arg(f, 1);
         }

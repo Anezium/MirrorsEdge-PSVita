@@ -138,6 +138,10 @@ void UiBridge::focus(Object* object, bool focused, bool capture) {
 
 void UiBridge::pause(Object* object, bool paused) { runtime_.pause(find(object), paused); }
 
+bool UiBridge::movie_command(Object* movie, const char* command, std::string argument) {
+    return runtime_.movie_command(find(movie), command, std::move(argument));
+}
+
 bool UiBridge::set_variable(Object* object, std::string_view name, int32_t value) {
     return runtime_.set_variable(find(object), name, value);
 }

@@ -33,6 +33,7 @@ public:
     void pause(Object* movie, bool paused);
     bool invoke(Object* movie, std::string_view method, const UiValue& arg = {},
                 const UiValue& second = {});
+    bool movie_command(Object* movie, const char* command, std::string argument = {});
     bool set_variable(Object* movie, std::string_view name, int32_t value);
     Object* focused() const;
     void remove(const std::unordered_set<Object*>& removed);

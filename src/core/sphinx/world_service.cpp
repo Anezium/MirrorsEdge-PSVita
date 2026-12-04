@@ -13,6 +13,7 @@
 #include "core/actor_collision.h"
 #include "core/animtree.h"
 #include "core/audio_runtime.h"
+#include "core/kismet.h"
 #include "core/linker.h"
 #include "core/level_collision.h"
 #include "core/detmath.h"
@@ -22,6 +23,7 @@
 #include "core/npc_notifies.h"
 #include "core/nav/movement_port.h"
 #include "core/player.h"
+#include "core/particle_source.h"
 #include "core/props.h"
 #include "core/streaming.h"
 #include "core/ue_math.h"
@@ -116,6 +118,7 @@ const char* condition_name(Selector selector) {
         case Selector::CheckComponentAttach: return "CheckComponentAttach";
         case Selector::NumberOfTeammatesAttacking: return "NumberOfTeammatesAttacking";
         case Selector::TriggerCountZero: return "TriggerCountZero";
+        case Selector::CheckNPCAttachedActorAlive: return "CheckNPCAttachedActorAlive";
         case Selector::CheckAliceAtNPCLeftOrRight: return "CheckAliceAtNPCLeftOrRight";
         case Selector::CheckGDGlobeValue: return "CheckGD_GlobeValue";
     }
@@ -411,6 +414,9 @@ struct WorldService::Impl {
 
         void attack_input(const Inputs& in, float dt) {
             if (phase == Phase::Admission || phase == Phase::Warning || phase == Phase::Dead) return;
+            // A cooked death event can leave a body alive in the world
+            // without a named Death package. It is not a new attacker.
+            if (retail_extent_enabled() && in.health <= 0) return;
             const auto& variant = fight.variants[brain->variant()];
             const bool blocked = brain->status() == Status::Blocked;
             if (blocked || phase != Phase::Idle) {
@@ -439,14 +445,18 @@ struct WorldService::Impl {
                 SPHINX_TRACE(*this, "attack rejected pick=%d in_range=%d phase=%d", pick, in_range, int(phase));
                 return;
             }
-            // A group without attack packages has no action to dispatch.
-            // Cannon Crab, for example, has a close-group condition but no
-            // melee table. Do not invent a fallback attack in the other group.
+            // Preserve the consumed timer/RNG and never select a fallback slot
+            // for a scripted retail encounter with no authored package here.
             if (table.empty()) return;
-            if (size_t(slot) >= table.size()) {
-                fail("attack dispatch index out of range on " + pawn->cls->path() +
-                     " group=" + std::to_string(dispatch_group) + " slot=" + std::to_string(slot) +
-                     " size=" + std::to_string(table.size()));
+            if (size_t(slot) >= table.size() || table[slot] == invalid_id) {
+                if (retail_extent_enabled()) {
+                    SPHINX_TRACE(*this, "attack skipped: unresolved dispatch group=%d slot=%d rows=%zu",
+                                 dispatch_group, slot, table.size());
+                } else {
+                    fail("attack dispatch index out of range on " + pawn->cls->path() +
+                         " group=" + std::to_string(dispatch_group) + " slot=" + std::to_string(slot) +
+                         " size=" + std::to_string(table.size()));
+                }
                 return;
             }
             const auto name = package_name(table[slot]);
@@ -969,6 +979,13 @@ struct WorldService::Impl {
                     const auto component = view(pawn, &world()).row("NPCAttachmentComponentsArray", row.extra);
                     return component.get<Object*>("CurrentAttachmentMeshComponent", PropKind::Component) != nullptr;
                 }
+                case Selector::CheckNPCAttachedActorAlive: {
+                    // 0x822A7480 passes AdditionPassParam as the attachment
+                    // index. Alive is independent of the attachment's awake bit.
+                    auto* actor = apt::property(pawn, "NPCAttachedActors").element(row.extra)
+                                      .field("AttachedActor").object();
+                    return world().is_live(actor) && view(actor, &world()).get<int32_t>("HP", PropKind::Int) > 0;
+                }
                 case Selector::CheckCurrentConditionIndex: return brain->variant();
                 case Selector::CheckGDGlobeValue: return row.extra >= 0 && row.extra < 16 ? globe[row.extra] : -1;
                 default: return std::nullopt;
@@ -1096,6 +1113,12 @@ struct WorldService::Impl {
                     npc_toggle_skeletal_control(world(), pawn, std::string(fields.text("ControlName")).c_str(),
                                                 fields.integer("Active"));
                     return true;
+                case 16: {
+                    const auto tag = fields.text("ActiveEventName");
+                    if (auto* kismet = world().kismet(); kismet && !tag.empty())
+                        kismet->send_remote(names().make_split(std::string(tag)), pawn);
+                    return true;
+                }
                 case 29:
                     // The attack-process bit of the current event package.
                     if (fields.integer("Actived")) announced.insert(brain->location().package);
@@ -1163,6 +1186,15 @@ struct WorldService::Impl {
                     npc_set_attachment_component_hidden(world(), pawn, fields.integer("ComponentID", -1),
                                                         fields.integer("bHide", 1) != 0);
                     return true;
+                case 37: {
+                    // SPEC-sphinx-chapter-actions, 0x82294214. Only row 0
+                    // pointing to the pawn's own mesh is a scale receiver.
+                    const auto row = apt::property(pawn, "NPCAttachmentComponentsArray").element(0);
+                    auto* mesh = row.field("CurrentAttachmentMeshComponent").object();
+                    if (mesh && mesh == apt::property(pawn, "Mesh").object())
+                        world().set_float(mesh, "Scale", fields.real("DesiredScale"));
+                    return true;
+                }
                 case 38:
                     npc_kill_attached_actor(world(), pawn, fields.integer("ActorID", -1));
                     return true;
@@ -1229,6 +1261,14 @@ struct WorldService::Impl {
                 case 50:
                     world().set_bool(world().get_object(pawn,"Controller"),"bGodMode",fields.integer("Actived") != 0);
                     return true;
+                case 52: {
+                    // The retail branch updates different bits on the cylinder
+                    // and the mesh independently, without replacing either.
+                    const bool cylinder = fields.integer("SwitchToCyliderCollision", 1) != 0;
+                    world().set_bool(apt::property(pawn, "CylinderComponent").object(), "BlockActors", cylinder);
+                    world().set_bool(apt::property(pawn, "Mesh").object(), "BlockNonZeroExtent", !cylinder);
+                    return true;
+                }
                 case 54: {
                     const int32_t index = fields.integer("Index");
                     if (index >= 0 && index < 16) globe[index] = fields.integer("Value");
@@ -1237,6 +1277,11 @@ struct WorldService::Impl {
                 case 60:
                     accept_strikeback = fields.integer("bAcceptStrikeBack", 1) != 0;
                     accept_shield_react = fields.integer("bAcceptShieldReact", 1) != 0;
+                    return true;
+                case 61:
+                    // 0x822937C0 writes max health only. The following
+                    // authored health node, if any, owns current HP.
+                    view(pawn, &world()).set("HealthMax", PropKind::Int, fields.integer("MaxHealthValue"));
                     return true;
                 case 49:
                     fight.update_distances(fields);
@@ -1744,6 +1789,17 @@ bool WorldService::queue_death(Object* pawn) {
     const bool accepted = entity->messages.post_death();
     SPHINX_TRACE(*entity, "death enqueue accepted=%d", accepted);
     return accepted;
+}
+
+bool WorldService::start_named_package(Object* pawn, std::string_view package) {
+    auto* entity = impl_->entity_for(pawn);
+    if (!entity || !entity->brain || !entity->configured || entity->phase == Phase::Admission ||
+        entity->phase == Phase::Dead || !impl_->world.is_live(pawn))
+        return false;
+    const auto id = named_package(*entity->image, entity->pawn_def().packages, package);
+    if (id == invalid_id || !entity->enter(id)) return false;
+    entity->phase = Phase::Subcondition;
+    return true;
 }
 
 WorldService::PackagePosition WorldService::active_package(Object* pawn) const {

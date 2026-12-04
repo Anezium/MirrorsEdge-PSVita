@@ -405,6 +405,7 @@ void World::capture_level_actor_arrays(const std::vector<Object*>& objects, bool
     const auto* interp_actor = prepare_native ? lk_.find_class("Engine.InterpActor") : nullptr;
     for (Object* o : objects) {
         if (!o || o->kind != ObjKind::Object) continue;
+        prepare_puzzle_board_bounds(o);
         if (prepare_native) {
             prepare_breakable_collision_assets(lk_, o);
             if (interp_actor && o->is_a(interp_actor)) {
