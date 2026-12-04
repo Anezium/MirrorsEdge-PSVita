@@ -8,6 +8,7 @@ inline uint64_t activation_clock() {
         std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 struct ActivationTiming {
+    uint64_t default_resets = 0;
     uint64_t defaults = 0, callbacks = 0, collision_wait = 0, collision_adopt = 0;
 };
 inline ActivationTiming* activation_timing = nullptr;

@@ -16,6 +16,7 @@
 #include <sys/stat.h>
 #ifdef __vita__
 #include <psp2/kernel/threadmgr.h>
+#include <psp2/io/fcntl.h>
 #else
 #include <condition_variable>
 #include <mutex>
@@ -38,6 +39,55 @@ bool safe(const std::string& s) {
 bool file_size(const std::string& p,uint64_t n) {
     struct stat st{};return !stat(p.c_str(),&st) && S_ISREG(st.st_mode) && uint64_t(st.st_size)==n;
 }
+// ALC payloads are sequential and already have a final allocation. On
+// Vita read directly into it, rather than via the libc stdio buffer.
+class CollisionFile {
+public:
+#ifdef __vita__
+    explicit CollisionFile(const char* path) : fd_(path ? sceIoOpen(path, SCE_O_RDONLY, 0) : -1) {}
+    ~CollisionFile() { if (fd_ >= 0) sceIoClose(fd_); }
+    explicit operator bool() const { return fd_ >= 0; }
+#else
+    explicit CollisionFile(const char* path) : file_(path ? std::fopen(path, "rb") : nullptr) {}
+    ~CollisionFile() { if (file_) std::fclose(file_); }
+    explicit operator bool() const { return file_ != nullptr; }
+#endif
+    CollisionFile(const CollisionFile&) = delete;
+    CollisionFile& operator=(const CollisionFile&) = delete;
+    bool exact(uint8_t* dst, size_t count) {
+        while (count) {
+            const auto got = read(dst, count);
+            if (got <= 0) return false;
+            dst += got;
+            count -= size_t(got);
+        }
+        return true;
+    }
+    bool eof() {
+        uint8_t extra;
+        return read(&extra, 1) == 0;
+    }
+    uint64_t bytes = 0, calls = 0, read_us = 0;
+private:
+    int64_t read(uint8_t* dst, size_t count) {
+        const auto start = clock_us();
+#ifdef __vita__
+        const auto got = int64_t(sceIoRead(fd_, dst, count));
+#else
+        const auto n = std::fread(dst, 1, count, file_);
+        const auto got = std::ferror(file_) ? -1 : int64_t(n);
+#endif
+        read_us += clock_us() - start;
+        ++calls;
+        if (got > 0) bytes += uint64_t(got);
+        return got;
+    }
+#ifdef __vita__
+    SceUID fd_;
+#else
+    std::FILE* file_;
+#endif
+};
 class Signal {
 public:
 #ifdef __vita__
@@ -105,14 +155,14 @@ struct AsyncLevelLoader::Impl {
     void read() {
         const uint64_t begin=clock_us();
         const std::string path=directory+"/"+file;
-        std::unique_ptr<FILE,decltype(&std::fclose)> f(bundles.enabled ? nullptr : std::fopen(path.c_str(),"rb"),std::fclose);
+        CollisionFile f(bundles.enabled ? nullptr : path.c_str());
         BundleImage image;std::string bundle_error;
         IoCounters bundle_io;
         if(bundles.enabled && !bundle_load('c',level,expected,&image,&bundle_error,bundles,bundle_io))
             throw std::runtime_error("collision bundle REQUIRED: "+bundle_error);
         uint8_t h[160];
         if(image.data){if(image.size<160)throw std::runtime_error("bundle collision size");std::memcpy(h,image.data.get(),160);}
-        if((!image.data && (!f || std::fread(h,1,160,f.get())!=160)) || std::memcmp(h,format==3 ? "ALC3" : "ALC1",4) || !alc3::valid_version(format, word(h+4)) || word(h+8)!=expected)
+        if((!image.data && (!f || !f.exact(h, sizeof h))) || std::memcmp(h,format==3 ? "ALC3" : "ALC1",4) || !alc3::valid_version(format, word(h+4)) || word(h+8)!=expected)
             throw std::runtime_error("async collision header/size");
         uint32_t nk=word(h+12),ng=word(h+24);
         const uint64_t resident=(uint64_t(expected)+alignof(void*)-1)/alignof(void*)*alignof(void*)+uint64_t(ng)*CollisionGeometry::native_group_size();
@@ -124,7 +174,7 @@ struct AsyncLevelLoader::Impl {
             throw std::runtime_error("async collision memory budget/counts");
         std::vector<uint8_t> key(nk);
         if(image.data){if(image.size<160+uint64_t(nk))throw std::runtime_error("bundle collision key size");std::memcpy(key.data(),image.data.get()+160,nk);}
-        if((!image.data && std::fread(key.data(),1,nk,f.get())!=nk) || file!=level+"-"+digest(key)+".alc")
+        if((!image.data && !f.exact(key.data(), nk)) || file!=level+"-"+digest(key)+".alc")
             throw std::runtime_error("async collision key identity");
         size_t at=0;
         auto u32=[&](){if(at+4>key.size())throw std::runtime_error("async key truncated");auto n=word(key.data()+at);at+=4;return n;};
@@ -143,18 +193,21 @@ struct AsyncLevelLoader::Impl {
             if(!safe(name) || !file_size(packages+"/"+name+".upk",n))throw std::runtime_error("async source size: "+name);
             result.sources.push_back(name);
         }
+        uint64_t alloc_us = 0;
         if (!image.data) {
+            const auto alloc_begin = clock_us();
             std::unique_ptr<uint8_t[]> bytes(new uint8_t[size_t(resident)]);
+            alloc_us = clock_us() - alloc_begin;
             std::memcpy(bytes.get(),h,sizeof h);
             std::memcpy(bytes.get()+sizeof h,key.data(),key.size());
             size_t at=sizeof h+key.size();
             while (at<expected) {
                 const size_t count=std::min(expected-at,size_t(64*1024));
-                if (std::fread(bytes.get()+at,1,count,f.get())!=count)
+                if (!f.exact(bytes.get()+at, count))
                     throw std::runtime_error("async collision payload truncated");
                 at+=count;
             }
-            if (std::fgetc(f.get())!=EOF || std::ferror(f.get()))
+            if (!f.eof())
                 throw std::runtime_error("async collision payload size");
             image={std::move(bytes),expected,size_t(resident)};
         }
@@ -162,6 +215,10 @@ struct AsyncLevelLoader::Impl {
         auto g=std::make_unique<CollisionGeometry>();std::string error;
         if(!g->prepare_level_cooked(path,key,&error,&result.cost,std::move(image.data),image.size,image.capacity,format))throw std::runtime_error(error);
         result.cost.read_allocate_us+=image_done-begin;
+        result.cost.image_alloc_us = alloc_us;
+        result.cost.image_read_us = f.read_us;
+        result.cost.image_bytes = f.bytes;
+        result.cost.image_reads = f.calls;
         if (verify_corners && format==3) {
             const auto corner_start=clock_us();
             if (!g->instanced_corner_hash(result.stored_corners,result.computed_corners,result.contains_corners,&error))

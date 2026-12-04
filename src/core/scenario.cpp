@@ -914,6 +914,18 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st,
         }
     }
 
+    int request_frame=-1; std::string request_level;
+    if (!opt.stream_request.empty()) {
+        const size_t colon=opt.stream_request.find(':');
+        if (colon==std::string::npos || colon==0 || colon+1==opt.stream_request.size())
+            return stop(host,st,1,"stream_request expected FRAME:LEVEL");
+        try {
+            size_t used=0; request_frame=std::stoi(opt.stream_request.substr(0,colon),&used);
+            if(used!=colon || request_frame<0) throw std::invalid_argument("frame");
+        } catch(const std::exception&) {return stop(host,st,1,"stream_request invalid frame");}
+        request_level=opt.stream_request.substr(colon+1);
+    }
+
     // Level collision for the pawn physics and the Actor trace natives. Built
     // after adoption and the starting volume loads, before BeginPlay. The
     // startup level set is the pawn's walking world; the trace world also
@@ -954,6 +966,12 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st,
         }
         for (size_t i = 0; i < collision_levels.size(); ++i) {
             const auto* next = i + 1 < collision_levels.size() ? &collision_levels[i + 1] : nullptr;
+            // A frame-zero scripted request is already known here. Let the
+            // private worker read it during startup and the first render hook,
+            // without moving its logical request or publication.
+            if (!next && request_frame == 0 &&
+                std::find(collision_levels.begin(), collision_levels.end(), request_level) == collision_levels.end())
+                next = &request_level;
             if (!forest->add(lk, collision_levels[i], &collision_error, next))
                 return stop(host, st, 1, collision_error);
         }
@@ -1310,22 +1328,6 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st,
             for (const auto& saved : chapter1_checkpoint().delayed_audio)
                 k->restore_delayed_activation(saved.op, saved.input, saved.remaining);
     }
-    int request_frame=-1; std::string request_level;
-    if (!opt.stream_request.empty()) {
-        const size_t colon=opt.stream_request.find(':');
-        if (colon==std::string::npos || colon==0 || colon+1==opt.stream_request.size())
-            return stop(host,st,1,"stream_request expected FRAME:LEVEL");
-        try {
-            size_t used=0; request_frame=std::stoi(opt.stream_request.substr(0,colon),&used);
-            if(used!=colon || request_frame<0) throw std::invalid_argument("frame");
-        } catch(const std::exception&) {return stop(host,st,1,"stream_request invalid frame");}
-        request_level=opt.stream_request.substr(colon+1);
-        // Only speculate for imminent requests. Visibility remains at the
-        // original deterministic request/activation boundary.
-        if (request_frame==0)
-            if (auto* forest=level_collision_world(); forest && forest->async_loader)
-                forest->async_loader->prefetch(request_level);
-    }
     if (opt.particle_blade_probe && game.pawn)
         animtree_bind_blade_probe(lk,apt::property(game.pawn,"Mesh").object());
     bool probe_reported_sphinx_failure = false;
@@ -1648,6 +1650,13 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st,
             "world tick", "script VM", "audio mix", "anim tree", "collision", "Kismet",
             "particle life/visual", "UI runtime", "Sphinx/fight", "streaming/collision activation"
         };
+        for (size_t i = 0; i < std::min<size_t>(3, roots.size()); ++i) {
+            std::string row = format("root profile startup tick %llu total_ms=%.6f",
+                static_cast<unsigned long long>(i+first+1), st->tick_ms[i]);
+            for (int p = 0; p < perf::RootCount; ++p)
+                row += format(" [%s]=%.6f", labels[p], roots[i].ns[p] / 1e6);
+            host.log(row);
+        }
         const size_t from = std::min<size_t>(30, roots.size() - 1);
         const size_t count = roots.size() - from;
         // Preserve the original C2 receipt for sealed validators and give
@@ -1758,7 +1767,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st,
 
     if (streaming) {
         streaming->refresh_read_stats();
-        if (opt.async_load > 0)
+        if (opt.async_load > 0 || opt.root_profile)
             for (const auto& line : streaming->activation_report()) host.log(line);
         const StreamingStats& ss = streaming->stats();
         st->stream_levels = ss.levels;

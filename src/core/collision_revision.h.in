@@ -2,3 +2,17 @@
 #define AMR_COLLISION_REVISION "@AMR_COLLISION_REVISION@"
 #define AMR_ATT22_CACHE_REVISION "@AMR_ATT22_CACHE_REVISION@"
 #define AMR_NATIVE_RETENTION_REVISION "@AMR_NATIVE_RETENTION_REVISION@"
+#include <string_view>
+
+namespace amr {
+inline bool sealed_stream_core_revision(std::string_view revision) {
+    return revision.size() == 64 &&
+        (revision == AMR_COLLISION_REVISION ||
+         revision == "@AMR_PREPARE_BASE_CORE@" || revision == "@AMR_PREPARE_GATE_CORE@");
+}
+inline bool sealed_stream_retention_revision(std::string_view revision) {
+    return revision.size() == 64 &&
+        (revision == AMR_NATIVE_RETENTION_REVISION ||
+         revision == "@AMR_PREPARE_BASE_NRM@" || revision == "@AMR_PREPARE_GATE_NRM@");
+}
+}

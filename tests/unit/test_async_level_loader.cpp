@@ -6,6 +6,7 @@
 #include "core/scenario.h"
 #include <cstdio>
 #include <fstream>
+#include <filesystem>
 using namespace amr;
 namespace {
 struct Fixture {
@@ -108,4 +109,34 @@ TEST(async_level_alc3_prefetch_cancel_corruption_and_format_mismatch) {
     auto result = loader.take("Level");
     CHECK(!result.geometry);
     CHECK(result.error == "ALC3: payload hash");
+}
+
+TEST(async_level_sequential_read_rejects_trailing_or_missing_payload) {
+    Fixture f;
+    f.cook(3);
+    const auto path = f.dir + "/" + f.file;
+    const auto bytes = std::filesystem::file_size(path);
+    auto take = [&] {
+        AsyncLevelLoader loader(f.dir, f.dir, f.dir + "/config", f.pack, 3);
+        return loader.take("Level");
+    };
+    {
+        auto result = take();
+        CHECK(result.geometry);
+        CHECK_EQ(result.cost.image_bytes, bytes);
+        CHECK(result.cost.image_reads >= 4); // header, key, payload, EOF
+        CHECK(result.cost.image_reads <= 4 + bytes / (64 * 1024));
+    }
+    std::ofstream(path, std::ios::binary | std::ios::app).put('x');
+    {
+        auto result = take();
+        CHECK(!result.geometry);
+        CHECK(result.error == "async collision payload size");
+    }
+    std::filesystem::resize_file(path, bytes - 1);
+    {
+        auto result = take();
+        CHECK(!result.geometry);
+        CHECK(result.error == "async collision payload truncated");
+    }
 }

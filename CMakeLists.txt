@@ -105,6 +105,17 @@ set(AMR_ATT22_CACHE_REVISION "")
 if(AMR_ATT22_CACHE_AB)
   set(AMR_ATT22_CACHE_REVISION "c6d31bf8836166a9bf850845424756f7beaa8be6523ee7b65ffe8a759c636e29")
 endif()
+# The W2 preparation change preserves the on-disk ALC keys and all validation
+# of the two audited sealed revisions. Scope the AMB1/NRM1/receipt revision aliases
+# to this exact set of core inputs so a subsequent core edit cannot silently
+# inherit the compatibility exception. Global ACC and save-slot checks remain
+# on the current revision, and new artifacts are emitted with that revision.
+if(AMR_COLLISION_REVISION STREQUAL "5dea2d087be13eb9c5db43bcc44eabaef9faddc9d9bf4c723cbcbed7c5dda2cf")
+  set(AMR_PREPARE_BASE_CORE "6eb11714b16cbf0e56132a32cfe0165358d3ece676e10a7a0b6ac106125a09ac")
+  set(AMR_PREPARE_GATE_CORE "52c38dc9a4994dc023b9d2dc1e40d25c4ebd5c9ccfdc54dd934cdf342ef0cf8c")
+  set(AMR_PREPARE_BASE_NRM "df3b22cc4a03bbe5fe98d5b5886695991844329f49bf486e76540b5f62d0644d")
+  set(AMR_PREPARE_GATE_NRM "a446c6fc78e2abbf898f08289f1d06b98ec89bb60bee75cceba44fa76ee98a67")
+endif()
 configure_file(src/core/collision_revision.h.in generated/collision_revision.h @ONLY)
 
 list(APPEND AMR_CORE_SOURCES src/core/level_collision.cpp src/core/particle_image.cpp
@@ -652,6 +663,7 @@ if(NOT AMR_VITA)
   add_executable(amr_level_collision_probe tools/level_collision_probe.cpp)
   target_link_libraries(amr_level_collision_probe amr_core)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_level_collision.cpp)
+  target_include_directories(amr_unit_tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 endif()
 
 if(NOT AMR_VITA)

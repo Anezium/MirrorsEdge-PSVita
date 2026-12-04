@@ -2906,17 +2906,46 @@ void collision_cache_inputs(Linker& lk, const std::vector<std::string>& level_na
         u32(uint32_t(path.size())); bytes(path.data(), path.size());
     };
     std::vector<Object*> sorted;
-    if(stable) {
-        for(Object* o:lk.objects())if(o && is_in_levels(o,levels))sorted.push_back(o);
-        std::sort(sorted.begin(),sorted.end(),[](const Object* a,const Object* b){return a->export_index<b->export_index;});
+    const auto* objects = &lk.objects();
+    if (stable && level_names.size() == 1) {
+        // The linker's export table is already in the stable key's exact
+        // order for an unambiguous single package.
+        const std::vector<Object*>* exports = nullptr;
+        bool duplicate = false;
+        for (size_t i = 0; i < lk.packages().size(); ++i) {
+            if (lk.packages()[i]->name() != level_names.front()) continue;
+            if (exports) { duplicate = true; break; }
+            exports = &lk.package_exports(i);
+        }
+        if (!duplicate) objects = exports ? exports : &sorted;
     }
-    const auto& objects=stable ? sorted : lk.objects();
-    for (Object* o : objects) {
-        if (!o || !is_in_levels(o, levels)) continue;
-        if (!class_named(o,"BlockingVolume") && !class_named(o,"StaticMeshComponent") &&
-            !class_named(o,"StaticMeshCollectionActor")) continue;
+    if (stable && objects == &lk.objects()) {
+        for (auto* o : lk.objects()) if (is_in_levels(o, levels)) sorted.push_back(o);
+        std::sort(sorted.begin(), sorted.end(), [](const Object* a, const Object* b) {
+            return a->export_index < b->export_index;
+        });
+        objects = &sorted;
+    }
+    const auto volume = names().make("BlockingVolume");
+    const auto mesh_component = names().make("StaticMeshComponent");
+    const auto collection = names().make("StaticMeshCollectionActor");
+    enum { Other, Volume, Mesh, Collection };
+    std::unordered_map<const Class*, int> roles;
+    for (Object* o : *objects) {
+        if (!o || !o->cls || (!stable && !is_in_levels(o, levels))) continue;
+        auto [role, added] = roles.try_emplace(o->cls, Other);
+        if (added) {
+            // Mesh component determines the transform even if another class
+            // in the chain also participates in the key.
+            for (const Class* c = o->cls; c; c = c->super_class()) {
+                if (c->name == mesh_component) { role->second = Mesh; break; }
+                if (c->name == volume) role->second = Volume;
+                if (c->name == collection) role->second = Collection;
+            }
+        }
+        if (role->second == Other) continue;
         ref(o);
-        const InstanceTransform tr=actor_transform(class_named(o,"StaticMeshComponent") ? o->outer : o);
+        const InstanceTransform tr=actor_transform(role->second == Mesh ? o->outer : o);
         bytes(tr.m,sizeof tr.m); bytes(&tr.scale,sizeof tr.scale);
         const Vec3 scale=prop_vec(o,"Scale3D",v3(1,1,1)); bytes(&scale,sizeof scale);
         u32(prop_bool(o,"BlockZeroExtent",true)); u32(prop_bool(o,"BlockNonZeroExtent",true));

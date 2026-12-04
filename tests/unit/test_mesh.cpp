@@ -4,9 +4,13 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <fstream>
 #include <vector>
 
 #include "core/mesh.h"
+#include "core/linker.h"
+#include "pkg_builder.h"
+#include "temp_dir.h"
 #include "test.h"
 
 using namespace amr;
@@ -301,4 +305,69 @@ TEST(mesh_bsp_rejects_truncated_surface) {
     std::string error;
     CHECK(!read_bsp_model(bytes.data(), bytes.size(), 0, nullptr, nullptr, &bsp, &error));
     CHECK(!error.empty());
+}
+
+TEST(mesh_trace_retention_reads_only_needed_ranges_and_survives_release) {
+    const amrtest::TempDir tmp{"amr-trace-mesh-XXXXXX"};
+    for (const int sections : {1, 2}) {
+        for (const bool malformed : {false, true}) {
+            amrtest::PkgBuilder fixture;
+            const int core = fixture.import("Core", "Package", 0, "Core");
+            const int cls = fixture.import("Core", "Class", core, "Object");
+            const int mesh = fixture.add_export(cls, 0, 0, "TraceMesh");
+            const int setup = fixture.add_export(cls, 0, 0, "BodySetup");
+            const int material = fixture.add_export(cls, 0, 0, "Material");
+            auto& body = fixture.body(mesh);
+            body.i32(0); // NetIndex
+            fixture.put_name(body, "None");
+            Buf native;
+            native.zeros(28);
+            native.i32(setup);
+            native.i32(8); native.i32(65536); native.zeros(8 * 65536); // unused KDOP nodes
+            native.i32(8); native.i32(3);
+            native.u16(0); native.u16(1); native.u16(2); native.u16(1);
+            native.u16(0); native.u16(3); native.u16(2); native.u16(7); // invalid vertex
+            native.u16(1); native.u16(2); native.u16(0); native.u16(0);
+            native.i32(0); // InternalVersion
+            native.i32(1); // LOD count
+            native.zeros(16);
+            native.i32(sections);
+            for (int i = 0; i < sections; ++i) {
+                native.i32(material); native.zeros(32);
+                native.i32(malformed ? INT32_MAX : 0); native.zeros(1);
+            }
+            native.i32(12); native.i32(3);
+            native.i32(12); native.i32(3); native.zeros(36);
+            native.zeros(1024 * 1024); // unused render payload
+            body.b.insert(body.b.end(), native.d.begin(), native.d.end());
+            auto image = fixture.build();
+            const auto path = tmp.path + "/Trace.upk";
+            std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(image.data()), image.size());
+            Linker linker;
+            std::string error;
+            auto streamed = Package::load_file(path, Package::Mode::kStream, &error);
+            CHECK(streamed);
+            if (!streamed) return;
+            auto* package = streamed.get();
+            linker.add_package(std::move(streamed));
+            CHECK(linker.link());
+            auto* object = linker.resolve(package, mesh);
+            const auto before = io_counters();
+            retain_static_mesh_trace_data(object);
+            const auto staged = io_delta(before);
+            CHECK(staged.disk_bytes > 0);
+            CHECK(staged.disk_bytes < image.size() / 8);
+            package->release_bytes();
+            const auto released = io_counters();
+            CHECK_EQ(static_mesh_trace_slots(object), malformed ? 0u : unsigned(sections));
+            CHECK(static_mesh_trace_body(linker, object) == (malformed ? nullptr : linker.resolve(package, setup)));
+            CHECK(static_mesh_trace_slot(linker, object, 0) == (malformed ? nullptr : linker.resolve(package, material)));
+            if (!malformed && sections > 1) {
+                CHECK_EQ(static_mesh_trace_section(object, 0), 1);
+                CHECK_EQ(static_mesh_trace_section(object, 1), 0);
+                CHECK_EQ(static_mesh_trace_section(object, 2), -1);
+            }
+            CHECK_EQ(io_delta(released).disk_bytes, 0u);
+        }
+    }
 }

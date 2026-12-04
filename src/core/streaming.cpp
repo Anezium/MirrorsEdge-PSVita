@@ -175,6 +175,7 @@ void StreamInstancer::copy_from(const Struct* src_cls, const Struct* dst_cls, ui
 void StreamInstancer::reset_value(Struct* cls, uint8_t* buf, const Struct* src_cls,
                                   const uint8_t* src) {
     ActivationCounter timer(activation_timing ? &activation_timing->defaults : nullptr);
+    if (activation_timing) ++activation_timing->default_resets;
     struct_destroy(cls, buf);
     if (src) {
         copy_from(src_cls, cls, buf, src);
@@ -235,11 +236,11 @@ bool StreamInstancer::build(Object* o, int depth) {
 
 bool StreamInstancer::parse_list(Object* o, size_t after, const Reader& body, uint8_t* buf,
                                  const Struct* src_cls, const uint8_t* src, size_t* ended) {
-    auto parse_at = [&](size_t off, size_t* end, InstanceStats& stats) -> int {
+    auto parse_at = [&](size_t off, size_t* end, InstanceStats& stats, bool reset = true) -> int {
         Reader t = body;
         if (after + off > t.size()) return -1;
         t.seek(after + off);
-        reset_value(o->cls, buf, src_cls, src);
+        if (reset) reset_value(o->cls, buf, src_cls, src);
         const int tags = parse_tagged_properties(lk_, *o->package, t, o->cls, buf, &stats);
         *end = t.pos();
         return tags;
@@ -262,7 +263,9 @@ bool StreamInstancer::parse_list(Object* o, size_t after, const Reader& body, ui
         return t.ok() && !n.none() && o->cls->find_prop(n) != nullptr;
     };
     InstanceStats plain;
-    const int tags = parse_at(0, ended, plain);
+    // build() already copied the template. Restore it only after a failed
+    // candidate may have written properties, not for the ordinary tag list.
+    const int tags = parse_at(0, ended, plain, false);
     if (clean(tags, plain)) {
         account(plain);
         return true;
@@ -534,6 +537,7 @@ bool Linker::link_package(std::unique_ptr<Package> p, std::vector<Object*>* expo
         }
         PropKind pk;
         const ObjKind kind = kind_of_class_name(pkg->class_name_of_export(e), &pk);
+        L.has_fields |= kind != ObjKind::Object && kind != ObjKind::Package;
         Object* o = make_object(kind, pk);
         const ExportEntry& ex = pkg->exports()[e];
         o->name = ex.name;
@@ -566,6 +570,7 @@ bool Linker::link_package(std::unique_ptr<Package> p, std::vector<Object*>* expo
     // Imports resolve against every package already linked, including this
     // package's own exports (registered above).
     L.imports.assign(pkg->imports().size(), nullptr);
+    bool synthesized_function = false;
     for (int pass = 0; pass < 8; ++pass) {
         bool progress = false;
         const bool last = pass == 7;
@@ -592,6 +597,7 @@ bool Linker::link_package(std::unique_ptr<Package> p, std::vector<Object*>* expo
                 if (outer) {
                     PropKind pk;
                     const ObjKind kind = kind_of_class_name(names().str(im.class_name), &pk);
+                    synthesized_function |= kind == ObjKind::Function;
                     o = make_object(kind, pk);
                     o->name = im.name;
                     o->outer = outer;
@@ -660,8 +666,10 @@ bool Linker::link_package(std::unique_ptr<Package> p, std::vector<Object*>* expo
             if (s->parsed && !s->linked) link_struct(s);
         }
     }
-    link_inner_props();
-    build_function_tables();
+    // Instance-only packages cannot change existing struct layouts or add
+    // function-table entries. A synthesized function import still can.
+    if (L.has_fields) link_inner_props();
+    if (L.has_fields || synthesized_function) build_function_tables();
     by_path_.compact();
     ++binding_revision_;
     return true;
@@ -1255,13 +1263,14 @@ bool Streaming::preload_level(size_t index) {
         note(timing);
     }
     package_diagnostics_.push_back(format(
-        "activation phases f%d %s package_open_wait_us=%llu link_import_us=%llu instantiate_us=%llu defaults_copy_us=%llu postload_dispatch_us=0 collision_adopt_us=%llu collision_wait_us=%llu owner_body_read_us=%llu",
+        "activation phases f%d %s package_open_wait_us=%llu link_import_us=%llu instantiate_us=%llu defaults_copy_us=%llu postload_dispatch_us=0 collision_adopt_us=%llu collision_wait_us=%llu owner_body_read_us=%llu default_resets=%llu",
         frame_, l.package.c_str(), (unsigned long long)(load_end-load_begin),
         (unsigned long long)(link_end-load_end),
         (unsigned long long)(instance_end-link_end-phases.value.defaults),
         (unsigned long long)phases.value.defaults,
         (unsigned long long)phases.value.collision_adopt, (unsigned long long)phases.value.collision_wait,
-        (unsigned long long)io_delta(owner_io).read_us));
+        (unsigned long long)io_delta(owner_io).read_us,
+        (unsigned long long)phases.value.default_resets));
     world_.capture_level_actor_arrays(objects, !retention_);
     if (release_packages_ || release_after_load_) world_.capture_volume_model_bounds(objects);
     // Socket tables read the bind pose from the package, before the cooked
@@ -1372,6 +1381,7 @@ void Streaming::load_level(size_t index) {
     for (Object* o : objects)
         if (o && o->kind == ObjKind::Object) inst.ensure(o, 0);
     const uint64_t instance_end=wall_us();
+    const auto instance_io = io_delta(owner_io);
     if (!add_level_collision(lk_, l.package, &err)) {
         const std::string failure = "streaming collision " + l.package + ": " + err;
         if (auto* forest = level_collision_world(); bundle_config().enabled || (forest && (forest->format == 3 || forest->async_loader)))
@@ -1393,16 +1403,18 @@ void Streaming::load_level(size_t index) {
         }
         note(timing);
     }
+    const auto collision_end = wall_us();
     // Capture actor ordinals before dropping per-export prefixes; collision
     // remains the only byte reader after this point.
     package_diagnostics_.push_back(format(
-        "activation phases f%d %s package_open_wait_us=%llu link_import_us=%llu instantiate_us=%llu defaults_copy_us=%llu postload_dispatch_us=0 collision_adopt_us=%llu collision_wait_us=%llu owner_body_read_us=%llu",
+        "activation phases f%d %s package_open_wait_us=%llu link_import_us=%llu instantiate_us=%llu defaults_copy_us=%llu postload_dispatch_us=0 collision_adopt_us=%llu collision_wait_us=%llu owner_body_read_us=%llu default_resets=%llu",
         frame_, l.package.c_str(), (unsigned long long)(load_end-load_begin),
         (unsigned long long)(link_end-load_end),
         (unsigned long long)(instance_end-link_end-phases.value.defaults),
         (unsigned long long)phases.value.defaults,
         (unsigned long long)phases.value.collision_adopt, (unsigned long long)phases.value.collision_wait,
-        (unsigned long long)io_delta(owner_io).read_us));
+        (unsigned long long)io_delta(owner_io).read_us,
+        (unsigned long long)phases.value.default_resets));
     world_.capture_level_actor_arrays(objects, !retention_);
     if (release_packages_ || release_after_load_) world_.capture_volume_model_bounds(objects);
     // Socket tables read the bind pose from the package, before the cooked
@@ -1410,9 +1422,14 @@ void Streaming::load_level(size_t index) {
     if (release_packages_ && pkg_ptr)
         if (auto* life = world_.particle_life(); life && life->visuals_enabled())
             animtree_preload_particle_sockets(lk_,objects);
+    const auto retain_begin = wall_us();
+    const auto retain_io_begin = io_counters();
     if (retention_) retention_->stage(lk_, *pkg_ptr);
     else if (release_after_load_) animtree_retain_level_assets(lk_, objects, {}, l.package);
+    const auto retain_end = wall_us();
+    const auto retain_io = io_delta(retain_io_begin);
     auto navigation = compile_navigation(*pkg_ptr);
+    const auto nav_end = wall_us();
     if (release_packages_ && pkg_ptr) {
         pkg_ptr->release_bodies();
     }
@@ -1443,6 +1460,14 @@ void Streaming::load_level(size_t index) {
         "activation commit f%d %s actor_adopt_us=%llu beginplay_us=%llu kismet_register_loaded_us=%llu",
         frame_, l.package.c_str(), (unsigned long long)(actors_end-adoption_begin-phases.value.callbacks),
         (unsigned long long)phases.value.callbacks, (unsigned long long)(wall_us()-actors_end)));
+    package_diagnostics_.push_back(format(
+        "activation detail f%d %s total_us=%llu collision_total_us=%llu actor_capture_us=%llu retention_us=%llu navigation_us=%llu release_gather_us=%llu pre_collision_card_bytes=%llu pre_collision_reads=%llu retention_card_bytes=%llu retention_reads=%llu retention_read_us=%llu",
+        frame_, l.package.c_str(), static_cast<unsigned long long>(wall_us()-load_begin),
+        static_cast<unsigned long long>(collision_end-instance_end), static_cast<unsigned long long>(retain_begin-collision_end),
+        static_cast<unsigned long long>(retain_end-retain_begin), static_cast<unsigned long long>(nav_end-retain_end),
+        static_cast<unsigned long long>(adoption_begin-nav_end), static_cast<unsigned long long>(instance_io.disk_bytes),
+        static_cast<unsigned long long>(instance_io.reads), static_cast<unsigned long long>(retain_io.disk_bytes),
+        static_cast<unsigned long long>(retain_io.reads), static_cast<unsigned long long>(retain_io.read_us)));
     if (package_worker_) package_diagnostics_.push_back(format("async activation commit %s actors/BeginPlay/Kismet %.3f ms", l.package.c_str(), double(wall_us()-adoption_begin)/1000.));
     // The streamed package stays resident: the scenario builds the collision
     // world from the loaded levels after the starting volumes are primed, and

@@ -98,13 +98,6 @@ uint64_t checksum(const uint8_t* b,size_t n) {
     CacheHash h;h.update(b,128);h.update(b+136,n-136);return h.digest();
 }
 bool native_little() {uint32_t n=1;return *reinterpret_cast<uint8_t*>(&n)==1;}
-Property* prop(Object* o,const char* name) {return o && o->cls ? o->cls->find_prop(names().make(name)) : nullptr;}
-Object* ref(Object* o,const char* name) {
-    Property* p=prop(o,name);Object* v=nullptr;
-    if (o && o->props && p && (p->pk==PropKind::Object || p->pk==PropKind::Component))
-        std::memcpy(&v,o->props+p->offset,sizeof v);
-    return v;
-}
 bool level_has_terrain(const Linker& lk, const std::string& level) {
     for (const auto& package : lk.packages())
         if (package->name() == level) return package_has_terrain(*package);
@@ -204,11 +197,17 @@ bool LevelCollisionSourceHashes::open_receipt(const std::string& path, const std
     if (blob=="AMR-ALC-SOURCE-SEED-1\n") {
         receipt_path_=path; pack_=pack; return true;
     }
-    const std::string prefix=std::string("AMR-ALC-SOURCE-RECEIPT-1\n")+AMR_COLLISION_REVISION+"\n"+pack+"\n";
-    if (blob.compare(0,prefix.size(),prefix) || blob.size()<prefix.size()+65 || blob[prefix.size()+64]!='\n')
-        return false;
-    const std::string rows=blob.substr(prefix.size()+65);
-    if (sha_text(rows)!=blob.substr(prefix.size(),64)) return false;
+    constexpr std::string_view magic = "AMR-ALC-SOURCE-RECEIPT-1\n";
+    constexpr size_t revision_end = magic.size() + 64;
+    constexpr size_t pack_end = revision_end + 1 + 64;
+    constexpr size_t hash_begin = pack_end + 1, hash_end = hash_begin + 64;
+    if (blob.size() <= hash_end || blob.compare(0, magic.size(), magic) ||
+        blob[revision_end] != '\n' ||
+        !sealed_stream_core_revision(std::string_view(blob).substr(magic.size(), 64)) ||
+        blob.compare(revision_end + 1, 64, pack) || blob[pack_end] != '\n' ||
+        blob[hash_end] != '\n') return false;
+    const std::string rows = blob.substr(hash_end + 1);
+    if (sha_text(rows) != blob.substr(hash_begin, 64)) return false;
     std::map<std::string,Entry> parsed;
     std::istringstream input(rows);
     std::string row;
@@ -260,24 +259,67 @@ bool level_collision_identity(Linker& lk,const std::string& level,const std::str
     if (level.empty() || level.find_first_of("/\\:")!=std::string::npos || level.find("..")!=std::string::npos)
         return fail("unsafe level name");
     std::set<std::string> sources{level};
-    std::set<std::string> code;
-    for (const Object* o:lk.objects())
-        if(o && o->package && o->kind!=ObjKind::Object && o->kind!=ObjKind::Package)
-            code.insert(o->package->name());
-    sources.insert(code.begin(),code.end());
-    // Only collision-consumed references, not unrelated resident sublevels.
-    std::vector<Object*> pending;std::unordered_set<Object*> visited;
-    for (Object* o:lk.objects()) if (o && o->package && o->package->name()==level) pending.push_back(o);
-    while (!pending.empty()) {
-        Object* o=pending.back();pending.pop_back();
-        if (!o || !visited.insert(o).second) continue;
-        if (o->package) sources.insert(o->package->name());
-        for (const char* name:{"StaticMesh","BodySetup","Brush","BrushComponent"})
-            if (Object* v=ref(o,name)) pending.push_back(v);
-        Property* p=prop(o,"StaticMeshComponents");
-        if (p && p->pk==PropKind::Array && o->props) {
-            const auto* a=reinterpret_cast<const ScriptArray*>(o->props+p->offset);
-            if (a->data && a->num>0) for(int i=0;i<a->num;++i) pending.push_back(reinterpret_cast<Object**>(a->data)[i]);
+    const std::vector<Object*>* exports = nullptr;
+    for (size_t i = 0; i < lk.packages().size(); ++i) {
+        const auto& name = lk.packages()[i]->name();
+        if (lk.package_has_fields(i)) sources.insert(name);
+        if (name == level) {
+            if (exports) return fail("ambiguous collision level: " + level);
+            exports = &lk.package_exports(i);
+        }
+    }
+
+    // Only the target package's linked exports seed the walk. Re-read live
+    // properties on every invocation, including links out of the package.
+    // The local cache shares class property lookups, never placed values.
+    const std::array<Name, 4> names_ref{names().make("StaticMesh"), names().make("BodySetup"),
+                                       names().make("Brush"), names().make("BrushComponent")};
+    const Name components = names().make("StaticMeshComponents");
+    struct Props {
+        std::array<Property*, 4> refs{};
+        Property* array = nullptr;
+    };
+    std::unordered_map<const Class*, Props> properties;
+    std::unordered_set<const Package*> visited_packages;
+    std::unordered_set<Object*> visited;
+    std::vector<Object*> pending;
+    if (exports) {
+        pending.reserve(exports->size());
+        auto visit = [&](Object* o) {
+            if (o && visited.insert(o).second) pending.push_back(o);
+        };
+        for (auto* o : *exports) visit(o);
+        while (!pending.empty()) {
+            Object* o = pending.back(); pending.pop_back();
+            ++out->cost.graph_objects;
+            if (o->package && visited_packages.insert(o->package).second)
+                sources.insert(o->package->name());
+            if (!o->cls || !o->props) continue;
+            auto [entry, added] = properties.try_emplace(o->cls);
+            auto& bindings = entry->second;
+            if (added) {
+                ++out->cost.graph_classes;
+                for (size_t i = 0; i < names_ref.size(); ++i) {
+                    auto* p = o->cls->find_prop(names_ref[i]);
+                    if (p && (p->pk == PropKind::Object || p->pk == PropKind::Component))
+                        bindings.refs[i] = p;
+                }
+                auto* p = o->cls->find_prop(components);
+                if (p && p->pk == PropKind::Array) bindings.array = p;
+            }
+            for (auto* p : bindings.refs) {
+                if (!p) continue;
+                Object* ref;
+                std::memcpy(&ref, o->props + p->offset, sizeof ref);
+                visit(ref);
+            }
+            if (auto* p = bindings.array) {
+                const auto* a = reinterpret_cast<const ScriptArray*>(o->props + p->offset);
+                if (a->data && a->num > 0) {
+                    auto* refs = static_cast<Object**>(a->data);
+                    for (int i = 0; i < a->num; ++i) visit(refs[i]);
+                }
+            }
         }
     }
     // Change the algorithm name with collision parsing, math or eligibility.
@@ -291,7 +333,11 @@ bool level_collision_identity(Linker& lk,const std::string& level,const std::str
     source(key,n,hash);put(key,uint32_t(sources.size()));
     for (const auto& name:sources) {
         const Package* package=nullptr;
-        for (const auto& p:lk.packages()) if(p->name()==name) {package=p.get();break;}
+        for (const auto& p : lk.packages()) {
+            if (p->name() != name) continue;
+            if (package) return fail("ambiguous collision source: " + name);
+            package = p.get();
+        }
         if (!package) return fail("collision source absent: "+name);
         if (package->source_path().empty() || !hashes->hash(package->source_path(),&n,&hash,out->cost,false))
             return fail("cannot hash collision source: "+name);
@@ -593,20 +639,23 @@ bool LevelCollisionWorld::add(Linker& lk,const std::string& name,std::string* er
     const uint64_t identity_end=wall_us();
     const auto& c=id.cost;
     char details[640];
-    std::snprintf(details,sizeof details,"collision identity detail %s package_files=%llu package_bytes=%llu package_hits=%llu package_io_us=%llu package_sha_us=%llu config_files=%llu config_bytes=%llu config_io_us=%llu config_sha_us=%llu traversal_us=%llu key_us=%llu receipt_hits=%llu wall_us=%llu",
+    std::snprintf(details,sizeof details,"collision identity detail %s package_files=%llu package_bytes=%llu package_hits=%llu package_io_us=%llu package_sha_us=%llu config_files=%llu config_bytes=%llu config_io_us=%llu config_sha_us=%llu traversal_us=%llu key_us=%llu receipt_hits=%llu wall_us=%llu graph_objects=%llu graph_classes=%llu",
         name.c_str(), (unsigned long long)c.package_files, (unsigned long long)c.package_bytes,
         (unsigned long long)c.package_hits, (unsigned long long)c.package_io_us, (unsigned long long)c.package_sha_us,
         (unsigned long long)c.config_files, (unsigned long long)c.config_bytes,
         (unsigned long long)c.config_io_us, (unsigned long long)c.config_sha_us,
         (unsigned long long)c.traversal_us, (unsigned long long)c.key_us, (unsigned long long)c.receipt_hits,
-        (unsigned long long)(identity_end-start));
+        (unsigned long long)(identity_end-start), (unsigned long long)c.graph_objects,
+        (unsigned long long)c.graph_classes);
     message(details);
     CollisionGeometry::LevelPrepareCost cost;
     auto prepare_details=[&](const CollisionGeometry::LevelPrepareCost& p){
-        char line[256];
-        std::snprintf(line,sizeof line,"collision prepare detail %s read_alloc_us=%llu integrity_us=%llu validate_us=%llu",
+        char line[384];
+        std::snprintf(line,sizeof line,"collision prepare detail %s read_alloc_us=%llu integrity_us=%llu validate_us=%llu image_alloc_us=%llu image_read_us=%llu image_bytes=%llu image_reads=%llu",
             name.c_str(), (unsigned long long)p.read_allocate_us, (unsigned long long)p.integrity_us,
-            (unsigned long long)p.validate_us);
+            (unsigned long long)p.validate_us, (unsigned long long)p.image_alloc_us,
+            (unsigned long long)p.image_read_us, (unsigned long long)p.image_bytes,
+            (unsigned long long)p.image_reads);
         message(line);
     };
     if(async_loader && (require_async || async_loader->contains(name))) {
