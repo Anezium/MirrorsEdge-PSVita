@@ -300,11 +300,9 @@ private:
     struct MovingBrush;
     std::vector<std::unique_ptr<MovingBrush>> moving_brushes_;
     std::vector<std::pair<Object*, std::unique_ptr<CollisionGeometry>>> replacement_meshes_;
-    struct InstancedMover {
-        uint32_t index;
-        Object* component;
-    };
+    struct InstancedMover;
     std::vector<InstancedMover> instanced_movers_;
+    std::vector<uint8_t> instanced_mover_mask_;
 
     struct Triangle {
         uint32_t v[3];   // indices into vertices_
@@ -371,7 +369,7 @@ private:
     bool prepare_instanced_arrays(std::string* error);
     void bind_instanced_movers();
     const InstancedMover* instanced_mover(uint32_t index) const;
-    alc3::Instance live_instance(const InstancedMover& mover) const;
+    const alc3::Instance& live_instance(const InstancedMover& mover) const;
     bool cook_terrain(Linker&, const std::string&, alc3::Cook&, std::string*);
     bool prepare_terrain(size_t offset, std::string* error);
     CollisionHit query_instanced(const Vec3& start, const Vec3& dir, const Vec3& extent,

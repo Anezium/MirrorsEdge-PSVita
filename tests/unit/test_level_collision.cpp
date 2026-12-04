@@ -252,6 +252,85 @@ TEST(alc3_shared_mesh_roundtrip_rank_flags_and_original_ids) {
     component->cls = nullptr;
 }
 
+TEST(alc3_live_mover_rechecks_pose_bits_after_direct_writes) {
+    Linker linker;
+    amrtest::PkgBuilder pkg;
+    const int core = pkg.import("Core", "Package", 0, "Core");
+    const int object = pkg.import("Core", "Class", core, "Object");
+    pkg.add_export(object, 0, 0, "Mover");
+    pkg.add_export(object, 0, 1, "Component");
+    File source, cache;
+    source.write(pkg.build());
+    std::string error;
+    linker.add_package(Package::load_file(source.path, &error));
+    CHECK(linker.link());
+    const auto* package = linker.packages()[0].get();
+    auto* actor = linker.resolve(package, 1);
+    auto* component = linker.resolve(package, 2);
+    CHECK(component->outer == actor);
+    Class actor_class, component_class;
+    actor_class.name = names().make("InterpActor");
+    Property location, scale;
+    for (auto* property : {&location, &scale}) {
+        property->pk = PropKind::Struct;
+        property->elem_size = sizeof(Vec3);
+    }
+    location.name = names().make("Location");
+    scale.name = names().make("Scale3D");
+    actor_class.own_props = {&location};
+    component_class.own_props = {&scale};
+    Vec3 live_location{30, 0, 0}, live_scale{1, 1, 1};
+    actor->cls = &actor_class;
+    actor->props = reinterpret_cast<uint8_t*>(&live_location);
+    component->cls = &component_class;
+    component->props = reinterpret_cast<uint8_t*>(&live_scale);
+
+    const alc3::LocalTriangle triangle{{{-6,-6,0}, {6,-6,0}, {0,6,0}}, CollisionSource::StaticMesh};
+    alc3::Cook cook;
+    cook.meshes.push_back({triangle});
+    cook.placements.push_back({0, 1, 0, {1,0,0, 0,1,0, 0,0,1, 30,0,0}, {1,1,1}});
+    CollisionGeometry flat, packed;
+    flat.add_triangle({24,-6,0}, {36,-6,0}, {30,6,0}, actor, component, triangle.source);
+    flat.finalize();
+    const std::vector<std::string> sources{package->name()};
+    CHECK(flat.save_level_instanced(cache.path, linker, key, sources, &error, &cook));
+    CHECK(packed.load_level_cooked(cache.path, linker, key, sources, &error, 3));
+
+    const auto ray = [&](float x) { return packed.line_trace({x,0,10}, {x,0,-10}); };
+    CHECK(ray(30).actor == actor);
+    CHECK(ray(30).actor == actor);
+    live_location = {1030, 0, 2};  // beyond the cooked TLAS, in the same tick
+    CHECK(!ray(30).hit);
+    CHECK(ray(1030).component == component);
+    CHECK_EQ(ray(1030).time, 0.4f);
+    CHECK(!packed.point_check({1035,-2,2}, {}));
+    live_scale.x = 2;
+    CHECK(packed.point_check({1035,-2,2}, {}));
+
+    // A nested query can refresh the cached pose. The outer query keeps its
+    // original candidate, exactly as with a freshly transformed instance.
+    struct Context { CollisionGeometry* packed; Vec3* location; } context{&packed, &live_location};
+    LineTraceQuery filter;
+    filter.context = &context;
+    filter.accept = [](const void* input, Object*, Object*, CollisionSource) {
+        const auto& ctx = *static_cast<const Context*>(input);
+        ctx.location->z = 6;
+        const auto hit = ctx.packed->line_trace({1030,0,10}, {1030,0,-10});
+        CHECK(hit.hit);
+        CHECK_EQ(hit.time, 0.2f);
+        return true;
+    };
+    const auto outer = packed.line_trace({1030,0,10}, {1030,0,-10}, {}, nullptr, -2.f, false,
+                                         SweepContact::Any, nullptr, &filter);
+    CHECK(outer.hit);
+    CHECK_EQ(outer.time, 0.4f);
+    CHECK_EQ(ray(1030).time, 0.2f);
+    packed.remove_objects({actor, component});
+    CHECK(!ray(1030).hit && !ray(30).hit);
+    actor->props = component->props = nullptr;
+    actor->cls = component->cls = nullptr;
+}
+
 TEST(alc3_bakes_degenerate_placements_and_rejects_bad_rank_or_node) {
     CollisionGeometry flat, loaded;
     Linker linker;

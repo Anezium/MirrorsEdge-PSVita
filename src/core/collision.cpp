@@ -411,13 +411,8 @@ struct InstanceTransform {
     }
 };
 
-InstanceTransform actor_transform(Object* actor) {
+InstanceTransform actor_transform(Vec3 loc, Rot3 rot, float ds, Vec3 ds3) {
     InstanceTransform t;
-    if (!actor) return t;
-    const Vec3 loc = prop_vec(actor, "Location", v3(0, 0, 0));
-    const Rot3 rot = prop_rot(actor, "Rotation");
-    const float ds = prop_float(actor, "DrawScale", 1.0f);
-    const Vec3 ds3 = prop_vec(actor, "DrawScale3D", v3(1, 1, 1));
     t.scale = v3(ds * ds3.x, ds * ds3.y, ds * ds3.z);
     float x[3], y[3], z[3];
     rot_axes(rot.pitch, rot.yaw, rot.roll, x, y, z);
@@ -426,6 +421,15 @@ InstanceTransform actor_transform(Object* actor) {
     t.m[8] = z[0]; t.m[9] = z[1]; t.m[10] = z[2]; t.m[11] = 0;
     t.m[12] = loc.x; t.m[13] = loc.y; t.m[14] = loc.z; t.m[15] = 1;
     return t;
+}
+
+InstanceTransform actor_transform(Object* actor) {
+    if (!actor) return {};
+    const Vec3 loc = prop_vec(actor, "Location", v3(0, 0, 0));
+    const Rot3 rot = prop_rot(actor, "Rotation");
+    const float ds = prop_float(actor, "DrawScale", 1.0f);
+    const Vec3 ds3 = prop_vec(actor, "DrawScale3D", v3(1, 1, 1));
+    return actor_transform(loc, rot, ds, ds3);
 }
 
 bool collection_has_extra_relative_transform(Object* component) {
@@ -941,6 +945,31 @@ struct CollisionGeometry::MovingBrush {
     }
 };
 
+struct CollisionGeometry::InstancedMover {
+    struct Pose {
+        Vec3 location{};
+        Rot3 rotation{};
+        float draw_scale = 1.f;
+        Vec3 draw_scale3d{1.f, 1.f, 1.f};
+        Vec3 component_scale{1.f, 1.f, 1.f};
+    };
+    static_assert(sizeof(Pose) == 13 * sizeof(uint32_t), "compare pose bits without padding");
+
+    InstancedMover(uint32_t slot, Object* actor, Object* component)
+        : index(slot), actor(actor), component(component) {}
+
+    uint32_t index;
+    Object* actor;
+    Object* component;
+    mutable Class* owner_class = nullptr;
+    mutable Class* component_class = nullptr;
+    mutable int32_t location = -1, rotation = -1, draw_scale = -1;
+    mutable int32_t draw_scale3d = -1, component_scale = -1;
+    mutable bool valid = false;
+    mutable Pose pose;
+    mutable alc3::Instance placed{};
+};
+
 CollisionGeometry::CollisionGeometry() = default;
 CollisionGeometry::~CollisionGeometry() = default;
 
@@ -948,6 +977,7 @@ void CollisionGeometry::clear() {
     moving_brushes_.clear();
     replacement_meshes_.clear();
     instanced_movers_.clear();
+    instanced_mover_mask_.clear();
     instanced_.reset();
     level_relocations_ = 0;
     level_block_.reset();
@@ -1718,6 +1748,7 @@ bool visit_alc3(const alc3::Node* nodes, Bounds bounds, Test intersects, Leaf le
 
 void CollisionGeometry::bind_instanced_movers() {
     instanced_movers_.clear();
+    instanced_mover_mask_.clear();
     if (!instanced_) return;
     for (uint32_t index = 0; index < instanced_->instance_count; ++index) {
         const auto& instance = instanced_->instances[index];
@@ -1727,8 +1758,11 @@ void CollisionGeometry::bind_instanced_movers() {
         for (const uint32_t id : instance.groups) {
             if (id == alc3::kNoGroup) continue;
             const auto& group = level_groups_[id];
-            if (group.component && class_named(group.actor, "InterpActor"))
-                instanced_movers_.push_back({index, group.component});
+            if (group.component && class_named(group.actor, "InterpActor")) {
+                if (instanced_mover_mask_.empty()) instanced_mover_mask_.resize(instanced_->instance_count);
+                instanced_mover_mask_[index] = true;
+                instanced_movers_.emplace_back(index, group.actor, group.component);
+            }
             break;
         }
     }
@@ -1740,14 +1774,51 @@ const CollisionGeometry::InstancedMover* CollisionGeometry::instanced_mover(uint
     return it != instanced_movers_.end() && it->index == index ? &*it : nullptr;
 }
 
-alc3::Instance CollisionGeometry::live_instance(const InstancedMover& mover) const {
-    auto instance = instanced_->instances[mover.index];
-    const auto transform = actor_transform(mover.component->outer);
-    const auto scale = prop_vec(mover.component, "Scale3D", v3(1, 1, 1));
+const alc3::Instance& CollisionGeometry::live_instance(const InstancedMover& mover) const {
+    Object* owner = mover.component->outer;
+    const auto offset = [](Object* object, const char* name, PropKind kind, int size) -> int32_t {
+        const auto* field = find_prop(object, name);
+        if (!field || field->pk != kind || (kind == PropKind::Struct && field->size() < size)) return -1;
+        return field->offset;
+    };
+    // Bind only layout. Matinee, VM writes and native movement can all change
+    // the pose between two queries in the same tick, so read the live bytes.
+    Class* owner_class = owner ? owner->cls : nullptr;
+    if (mover.owner_class != owner_class) {
+        mover.owner_class = owner_class;
+        mover.location = offset(owner, "Location", PropKind::Struct, sizeof(Vec3));
+        mover.rotation = offset(owner, "Rotation", PropKind::Struct, sizeof(Rot3));
+        mover.draw_scale = offset(owner, "DrawScale", PropKind::Float, sizeof(float));
+        mover.draw_scale3d = offset(owner, "DrawScale3D", PropKind::Struct, sizeof(Vec3));
+    }
+    if (mover.component_class != mover.component->cls) {
+        mover.component_class = mover.component->cls;
+        mover.component_scale = offset(mover.component, "Scale3D", PropKind::Struct, sizeof(Vec3));
+    }
+    InstancedMover::Pose pose;
+    const auto read = [](const uint8_t* props, int32_t field, auto& value) {
+        if (field >= 0) std::memcpy(&value, props + field, sizeof value);
+    };
+    if (owner && owner->props) {
+        read(owner->props, mover.location, pose.location);
+        read(owner->props, mover.rotation, pose.rotation);
+        read(owner->props, mover.draw_scale, pose.draw_scale);
+        read(owner->props, mover.draw_scale3d, pose.draw_scale3d);
+    }
+    if (mover.component->props) read(mover.component->props, mover.component_scale, pose.component_scale);
+    if (mover.valid && std::memcmp(&mover.pose, &pose, sizeof pose) == 0) return mover.placed;
+
+    auto& instance = mover.placed;
+    instance = instanced_->instances[mover.index];
+    const auto transform = actor_transform(pose.location, pose.rotation, pose.draw_scale, pose.draw_scale3d);
     for (int axis = 0; axis < 4; ++axis)
         std::copy_n(transform.m + axis * 4, 3, instance.matrix + axis * 3);
-    instance.scale = v3(transform.scale.x * scale.x, transform.scale.y * scale.y, transform.scale.z * scale.z);
+    instance.scale = v3(transform.scale.x * pose.component_scale.x,
+                        transform.scale.y * pose.component_scale.y,
+                        transform.scale.z * pose.component_scale.z);
     instance.box = instance.project(instanced_->nodes[instanced_->meshes[instance.mesh()].node].box);
+    std::memcpy(&mover.pose, &pose, sizeof pose);
+    mover.valid = true;
     return instance;
 }
 
@@ -1814,8 +1885,8 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         }
         return false;
     };
-    auto instance = [&](const alc3::Instance& in) {
-        if (query && !intersects(in.box)) return false;
+    auto instance = [&](const alc3::Instance& in, bool bounds_checked = false) {
+        if (!bounds_checked && query && !intersects(in.box)) return false;
         uint32_t eligible = 0;
         for (unsigned source = 1; source < alc3::kSources; ++source) {
             if (in.groups[source] == alc3::kNoGroup) continue;
@@ -1823,7 +1894,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
             if (trace_group_enabled(group, block, only, query))
                 eligible |= 1u << source;
         }
-        if (!eligible || (!query && !intersects(in.box))) return false;
+        if (!eligible || (!bounds_checked && !query && !intersects(in.box))) return false;
         const auto& mesh = view.meshes[in.mesh()];
         const auto* positions = view.vertices + mesh.vertex;
         auto triangles = [&](uint32_t first, uint32_t count) {
@@ -1847,7 +1918,8 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
             [&](uint32_t first, uint32_t count) {
                 for (uint32_t i = first; i < first + count; ++i) {
                     const uint32_t index = view.order[i];
-                    if (!instanced_mover(index) && instance(view.instances[index])) return true;
+                    if ((instanced_mover_mask_.empty() || !instanced_mover_mask_[index]) &&
+                        instance(view.instances[index])) return true;
                 }
                 return false;
             })) return hit;
@@ -1855,7 +1927,12 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
     // its local mesh under a fresh broad-phase box and keep its cooked ranks.
     for (const auto& mover : instanced_movers_) {
         if (only && only != mover.component) continue;
-        if (instance(live_instance(mover))) return hit;
+        const auto& live = live_instance(mover);
+        if (!intersects(live.box)) continue;
+        // A query filter can issue another trace. Keep the candidate pose
+        // stable even if a nested trace refreshes the mover's cached image.
+        const auto placed = live;
+        if (instance(placed, true)) return hit;
     }
 
     for (uint32_t i = 0; i < view.tile_count; ++i) {
@@ -3026,6 +3103,10 @@ void CollisionGeometry::remove_objects(const std::unordered_set<Object*>& remove
     moving_brushes_.erase(std::remove_if(moving_brushes_.begin(), moving_brushes_.end(),
         [&](const auto& brush) { return removed.count(brush->actor) || removed.count(brush->component); }),
         moving_brushes_.end());
+    instanced_movers_.erase(std::remove_if(instanced_movers_.begin(), instanced_movers_.end(),
+        [&](const auto& mover) { return removed.count(mover.actor) || removed.count(mover.component) ||
+                                       removed.count(mover.component->outer); }),
+        instanced_movers_.end());
     if (level_block_) {
         for (size_t i = 0; i < stats_.groups; ++i) {
             Group& group = level_groups_[i];
