@@ -390,10 +390,12 @@ void verify_selection(const ScenarioFrame& f, std::istream& row, Object* move) {
     const auto& trace = w.kismet()->trace_lines();
     const auto first_trace = trace.size();
     check(w.event_parms(move, "SpecialMoveStarted", [](Function* fn, uint8_t* parms) {
+        check(export_id(fn) == 12442 && !(fn->func_flags & FUNC_Native) && !fn->script.empty(),
+              "expected cooked Hysteria move");
         auto* forced = fn->find_prop(names().make("bForced"));
         check(forced, "missing forced move argument");
         bool_set(forced, parms + forced->offset, true);
-    }, {}, true), "Hysteria move start failed");
+    }), "Hysteria move start failed");
     check(core_natives_crt_state() == (draws ? next : seed), "wrong CRT draw count");
     const auto selected = static_cast<const Name*>(anim.data)[0];
     check(names().str(selected) == expected, "wrong selected Hysteria clip");
@@ -522,9 +524,12 @@ DispatchProbe* DispatchProbe::active = nullptr;
 
 bool can_play(World& w, Object* pawn) {
     bool result = false;
-    check(w.event_parms(pawn, "CanPlayHysteriaAnim", {}, [&](Function* fn, const uint8_t* parms) {
+    check(w.event_parms(pawn, "CanPlayHysteriaAnim", [](Function* fn, uint8_t*) {
+        check(export_id(fn) == 4640 && !(fn->func_flags & FUNC_Native) && !fn->script.empty(),
+              "expected cooked Hysteria animation predicate");
+    }, [&](Function* fn, const uint8_t* parms) {
         result = bool_get(fn->return_prop, parms + fn->return_prop->offset);
-    }, true), "animation predicate failed");
+    }), "animation predicate failed");
     return result;
 }
 

@@ -19,9 +19,8 @@ namespace {
 
 // Deterministic generator (the original uses the CRT rand; values differ).
 uint32_t g_rng = 0x12345678u;
-// The verified CRT stream is shared by all retail rand() callers. Keep it
-// separate from the legacy full-width portable stream used by Rand/FRand and
-// existing gameplay ports, which do not step the CRT recurrence.
+// The verified CRT stream is shared by qualified retail rand() callers. Keep
+// it separate from the legacy full-width portable stream used elsewhere.
 uint32_t g_crt_rng = 0x12345678u;
 // The accepted W1 projectile sequence starts independently of Kismet.
 thread_local uint32_t g_projectile_rng = 1;
@@ -213,7 +212,19 @@ NATIVE(Percent_FloatFloat) {
     if (b == 0.f) vm.warn(f, "Modulo by zero");
     R_FLOAT(b != 0.f ? detmath::fmod(a, b) : 0.f);
 }
-NATIVE(FRand) { vm.finish(f); R_FLOAT(frand()); }
+NATIVE(FRand) {
+    vm.finish(f);
+    // REQ-0030 RR_02: cooked SpecialMoveStarted calls the cooked RandRange.
+    // Qualify this FRand caller without changing other gameplay RNG streams.
+    const auto* caller = f.prev ? f.prev->node : nullptr;
+    if (caller && caller->export_index == 12441 &&
+        caller->path() == "AliceGame.ASM_Hysteria.SpecialMoveStarted" &&
+        f.node && f.node->path() == "Core.Object.RandRange") {
+        R_FLOAT(float(core_natives_crt_rand()) * (1.f / 32767.f));
+    } else {
+        R_FLOAT(frand());
+    }
+}
 NATIVE(Round) { float a = vm.get_float(f); vm.finish(f); R_INT(ue_round(a)); }
 NATIVE(FClamp) {
     float v = vm.get_float(f), a = vm.get_float(f), b = vm.get_float(f);

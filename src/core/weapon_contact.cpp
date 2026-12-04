@@ -1604,87 +1604,6 @@ void weapon_melee_tick(World& world, Object* weapon, float dt) {
     }
 }
 
-namespace {
-
-void can_play_hysteria_anim(Vm& vm, Frame& frame, Object* pawn, uint8_t* result) {
-    vm.finish(frame);
-    auto& world = *vm.world;
-    auto* controller = world.get_object(pawn, "Controller");
-    const auto* typed = vm.linker().find_class("AliceGame.AlicePlayerController");
-    bool allowed = true;
-    if (controller && typed && controller->is_a(typed)) {
-        allowed = false;
-        world.event_parms(controller, "CanSwitchRangeWeapon", {},
-            [&](Function* fn, const uint8_t* parms) {
-                if (auto* ret = fn->return_prop) allowed = bool_get(ret, parms + ret->offset);
-            });
-    }
-    if (result) put_bool(result, allowed);
-}
-
-// Move 66 uses retail CRT FRand. Keep other moves on their existing RNG
-// stream. The cooked wrapper multiplies the row count by .9999, but the
-// RR_02 contract requires RandRange(0, count - .9999) with this draw.
-void hysteria_move_started(Vm& vm, Frame& frame, Object* move, uint8_t*) {
-    const bool forced = vm.get_bool(frame);
-    const uint8_t previous = vm.get_byte(frame);
-    vm.finish(frame);
-    auto& world = *vm.world;
-    auto* parent = static_cast<Function*>(vm.linker().find(
-        "AliceGame.AliceSpecialMove.SpecialMoveStarted", "Function"));
-    if (parent) {
-        std::vector<uint8_t> parms(parent->props_size);
-        if (auto* prop = parent->find_prop(names().make("bForced")))
-            bool_set(prop, parms.data() + prop->offset, forced);
-        write_field(parent, parms.data(), "PrevMove", previous);
-        vm.call(move, parent, parms.data());
-    }
-
-    auto* pawn = world.get_object(move, "PawnOwner");
-    const auto* anim = world.prop_of(move, "Anim");
-    const auto* config = prop_struct_type(anim);
-    if (!pawn || !config) return;
-    auto* config_bytes = move->props + anim->offset;
-    const auto* choices = world.prop_of(pawn, "TriggerAnimSequence");
-    const auto* animation_names = config->find_prop(names().make("AnimationNames"));
-    if (choices && animation_names && choices->pk == PropKind::Array &&
-        animation_names->pk == PropKind::Array) {
-        const auto& source = *reinterpret_cast<const ScriptArray*>(pawn->props + choices->offset);
-        if (source.num > 0) {
-            constexpr float kCrtRandScale = 1.f / 32767.f;
-            const float draw = float(core_natives_crt_rand()) * kCrtRandScale;
-            const int32_t index = ue_trunc((float(source.num) - .9999f) * draw);
-            write_field(move->cls, move->props, "Index", index);
-            const auto* rows = static_cast<const Name*>(source.data);
-            auto& target = *reinterpret_cast<ScriptArray*>(config_bytes + animation_names->offset);
-            if (target.num == 0) array_resize(target, 1, sizeof(Name));
-            static_cast<Name*>(target.data)[0] = rows[index];
-        }
-    }
-    if (world.get_object(pawn, "Weapon")) {
-        world.event(pawn, "ClearTimerToHideWeapon");
-        world.event_parms(pawn, "FadeOutWeapon", [](Function* fn, uint8_t* parms) {
-            for (auto* p : fn->own_props)
-                if ((p->prop_flags & CPF_Parm) && !(p->prop_flags & CPF_ReturnParm) && p->pk == PropKind::Bool)
-                    bool_set(p, parms + p->offset, true);  // cooked optional default
-        });
-    }
-    // Use the ordinary configured-clip path, including its timing and notifies.
-    if (auto* runtime = animtree_runtime(world, apt::property(pawn, "Mesh").object()))
-        if (!runtime->play_config_anim(pawn, *config, config_bytes, -1))
-            vm.fail(&frame, "PlayConfigAnim: unsupported configured animation receiver");
-}
-
-void bind_hysteria_script(Vm& vm, const char* path, NativeFn implementation) {
-    if (vm.register_native(path, implementation)) {
-        auto* fn = static_cast<Function*>(vm.linker().find(path, "Function"));
-        fn->func_flags |= FUNC_Native;
-        fn->script.clear();
-    }
-}
-
-} // namespace
-
 // Retail body 0x82AE2BF0. The entry script timer and the clip notifies
 // independently reach the shared weapon arm continuation.
 void trigger_enter_hysteria_radius(Vm& vm, Frame& frame, Object* pawn, uint8_t*) {
@@ -1711,8 +1630,6 @@ void trigger_enter_hysteria_radius(Vm& vm, Frame& frame, Object* pawn, uint8_t*)
 }
 
 void register_weapon_melee_natives(Vm& vm) {
-    bind_hysteria_script(vm, "AliceGame.AlicePawn.CanPlayHysteriaAnim", can_play_hysteria_anim);
-    bind_hysteria_script(vm, "AliceGame.ASM_Hysteria.SpecialMoveStarted", hysteria_move_started);
     (void)vm.register_native("AliceGame.AlicePawn.TriggerEnterHysteriaRadiusDamage", trigger_enter_hysteria_radius);
     (void)vm.register_native("AliceGame.AliceGameWeaponBase.SendActiveMeleeAttackMessage", active_message);
     (void)vm.register_native("AliceGame.AliceGameWeaponBase.SendDeactiveMeleeAttackMessage", deactivate_message);
