@@ -95,6 +95,11 @@ bool npc_toggle_loop_sound(World& world, Object* pawn, int32_t sound_id, bool en
 // reflected receiver of Sphinx action 28.
 bool npc_toggle_skeletal_control(World& world, Object* pawn, const char* control, bool active);
 
+// Sphinx action 38 receiver (SPEC-sphinx-chapter-actions, KillAttachedActor):
+// delivers ordinary TakeDamage for the attached actor's current HP so cooked
+// death state, notifications and effects run. Returns true when dispatched.
+bool npc_kill_attached_actor(World& world, Object* pawn, int32_t actor_id);
+
 // Sphinx action 39 receiver (retail 0x82ADC778). Bounds-checks ActorID; on
 // activation uses the live actor or spawns the row's archetype at the pawn
 // (host has no socket transform) and records host, slot and lock socket,

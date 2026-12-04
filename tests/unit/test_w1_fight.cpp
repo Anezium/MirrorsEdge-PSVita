@@ -2375,6 +2375,34 @@ TEST(w1_tv0025_spawn_clip_unhides_pawn_and_keeps_independent_oil) {
     destroy_rig(world, rig);
 }
 
+TEST(w1_sphinx_opcode38_kill_attached_actor_delivers_damage_value_and_enters_dying) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    GruntRig rig = grunt_rig(*f, false, {false}, {false}, {false});
+    CHECK(rig.pawn && rig.attached.size() == 1);
+    if (!rig.pawn || rig.attached.size() != 1) return;
+    Object* attached = rig.attached[0];
+    world.set_object(attached, "HostActor", rig.pawn);
+    world.set_bool(attached, "bIsAwake", true);
+    int32_t hp = 15;
+    if (Property* p = world.prop_of(attached, "HP"); p && p->pk == PropKind::Int)
+        std::memcpy(attached->props + p->offset, &hp, sizeof hp);
+    if (Property* p = world.prop_of(attached, "FullHP"); p && p->pk == PropKind::Int)
+        std::memcpy(attached->props + p->offset, &hp, sizeof hp);
+    CHECK(!npc_kill_attached_actor(world, rig.pawn, -1));
+    CHECK(!npc_kill_attached_actor(world, rig.pawn, 4));
+    CHECK(npc_kill_attached_actor(world, rig.pawn, 0));
+    int32_t after_hp = -1;
+    if (Property* p = world.prop_of(attached, "HP"); p && p->pk == PropKind::Int)
+        std::memcpy(&after_hp, attached->props + p->offset, sizeof after_hp);
+    CHECK_EQ(after_hp, 0);
+    CHECK(world.script_state(attached) && world.script_state(attached)->state &&
+          world.script_state(attached)->state->name == names().make("Dying"));
+    CHECK(!npc_kill_attached_actor(world, rig.pawn, 0));
+    destroy_rig(world, rig);
+}
+
 TEST(w1_tv0025_death_default_hides_only_dependent_attachments) {
     Fixture* f = ready();
     if (!f) return;

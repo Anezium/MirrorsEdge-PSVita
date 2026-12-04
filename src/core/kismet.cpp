@@ -1649,9 +1649,18 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         }
     } else if (retail_extent_enabled() && cls == "Engine.SeqAct_SetInt") {
         int32_t result = 0;
-        for (auto* value : named_variables(op, "Value")) {
-            bool valid = false;
-            result += var_int(value, &valid);
+        const auto values = named_variables(op, "Value");
+        if (!values.empty()) {
+            for (auto* value : values) {
+                bool valid = false;
+                result += var_int(value, &valid);
+            }
+        } else if (Property* vp = world_.prop_of(op, "Value"); vp && vp->pk == PropKind::Array && op->props) {
+            if (Property* inner = prop_inner(vp); inner && inner->pk == PropKind::Int) {
+                const auto* arr = reinterpret_cast<const ScriptArray*>(op->props + vp->offset);
+                const auto* ints = static_cast<const int32_t*>(arr->data);
+                for (int32_t i = 0; ints && i < arr->num; ++i) result += ints[i];
+            }
         }
         for (auto* target : named_variables(op, "Target")) set_var_int(target, result);
     } else if (retail_extent_enabled() && cls == "Engine.SeqAct_SetObject") {

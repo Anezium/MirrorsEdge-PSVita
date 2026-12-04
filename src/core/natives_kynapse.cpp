@@ -266,6 +266,15 @@ void n_SphinxAnimEnd(Vm& vm, Frame& f, Object* self, uint8_t*) {
     if (auto* service = world_of(vm, f)->sphinx_service()) service->animation_ended(self, node);
 }
 
+void n_WakeUpNPCAttachedActor(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const bool active = vm.get_bool(f);
+    const int32_t actor_index = vm.get_int(f);
+    const int32_t hp = vm.get_int(f);
+    const bool has_hp = vm.last_parm_given();
+    vm.finish(f);
+    npc_toggle_attached_actor(*world_of(vm, f), self, actor_index, active, has_hp ? hp : -1);
+}
+
 void n_InitKynapseEntity(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.finish(f);
     if (auto* service = world_of(vm, f)->sphinx_service()) service->init_handle(self);
@@ -575,6 +584,7 @@ void register_kynapse_natives(Vm& vm, World& world) {
         {"AliceGame.AliceGameWeaponBase.ScriptPreAttackHit", n_ScriptPreAttackHit},
         {"AliceGame.AliceGameKynapsePawn.ForceDetechFromAlice", n_ForceDetechFromAlice},
         {"AliceGame.AliceGameKynapsePawn.SphinxAnimEnd", n_SphinxAnimEnd},
+        {"AliceGame.AliceGameKynapsePawn.WakeUpNPCAttachedActor", n_WakeUpNPCAttachedActor},
         {"Kynapse.KynapseHandle.InitKynapseEntity", n_InitKynapseEntity},
         {"Kynapse.KynapseHandle.AddKynapseEntity", n_AddKynapseEntity},
         {"Kynapse.KynapseAIController.GetBrainState", n_GetBrainState},

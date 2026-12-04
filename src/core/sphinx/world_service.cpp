@@ -1153,27 +1153,9 @@ struct WorldService::Impl {
                     world().set_bool(pawn, "bSkipCheckTeapotCannon", !fields.integer("bBlockTC"));
                     return true;
                 }
-                case 38: {
-                    // SPEC-sphinx-chapter-actions, KillAttachedActor: deliver
-                    // ordinary damage, allowing the actor to own death and effects.
-                    auto& w = world();
-                    auto* actor = view(pawn, &w).row("NPCAttachedActors", fields.integer("ActorID", -1))
-                        .get<Object*>("AttachedActor", PropKind::Object);
-                    if (!w.is_live(actor)) return true;
-                    const auto hp = view(actor, &w).get<int32_t>("HP", PropKind::Int);
-                    if (hp <= 0) return true;
-                    w.event_parms(actor, "TakeDamage", [&](Function* fn, uint8_t* parms) {
-                        auto write = [&](const char* name, const auto& value) {
-                            if (const auto* p = fn->find_prop(names().make(name)))
-                                std::memcpy(parms + p->offset, &value, sizeof value);
-                        };
-                        write("Damage", hp);
-                        write("DamageAmount", hp);
-                        write("HitLocation", w.get_vec(pawn, "Location"));
-                        write("DamageType", w.linker().find_class("Engine.DamageType"));
-                    });
+                case 38:
+                    npc_kill_attached_actor(world(), pawn, fields.integer("ActorID", -1));
                     return true;
-                }
                 case 39:
                     npc_toggle_attached_actor(world(), pawn, fields.integer("ActorID"), fields.integer("bActive"),
                                               fields.integer("HP"));

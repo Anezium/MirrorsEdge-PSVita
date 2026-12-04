@@ -667,6 +667,31 @@ bool npc_toggle_skeletal_control(World& world, Object* pawn, const char* control
     });
 }
 
+bool npc_kill_attached_actor(World& world, Object* pawn, int32_t actor_id) {
+    if (!pawn || !world.is_live(pawn)) return false;
+    const Row slot = row(world, pawn, "NPCAttachedActors", actor_id);
+    if (!slot) return false;
+    Object* actor = slot.object("AttachedActor");
+    if (!actor || !world.is_live(actor)) return false;
+    int32_t hp = 0;
+    if (Property* p = world.prop_of(actor, "HP"); p && p->pk == PropKind::Int)
+        std::memcpy(&hp, actor->props + p->offset, sizeof hp);
+    if (hp <= 0) return false;
+    const Vec3 location = world.get_vec(pawn, "Location");
+    Object* damage_type = world.linker().find_class("Engine.DamageType");
+    return world.event_parms(actor, "TakeDamage", [&](Function* fn, uint8_t* parms) {
+        auto write = [&](const char* name, const auto& value) {
+            if (const auto* p = fn->find_prop(names().make(name)))
+                std::memcpy(parms + p->offset, &value, sizeof value);
+        };
+        write("Damage", hp);
+        write("DamageAmount", hp);
+        write("DamageValue", hp);
+        write("HitLocation", location);
+        write("DamageType", damage_type);
+    });
+}
+
 Object* npc_toggle_attached_actor(World& world, Object* pawn, int32_t actor_id, bool active, int32_t hp) {
     if (!pawn || !world.is_live(pawn)) return nullptr;
     const Row slot = row(world, pawn, "NPCAttachedActors", actor_id);
