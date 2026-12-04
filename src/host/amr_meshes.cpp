@@ -34,6 +34,7 @@
 #include "vita/npc_light.h"
 #include "vita/scene_batch.h"
 #include "host/irradiance_bake.h"
+#include "host/scene_material.h"
 #include "core/package.h"
 #include "core/props.h"
 #include "core/scene_binding.h"
@@ -435,11 +436,12 @@ Slot& get_slot(SlotTable* table, Scene* scene, const MaterialInfo& info,
     s.key = key;
     s.name = name;
     s.texture = texture;
-    s.two_sided = info.two_sided;
-    s.masked = info.blend == MaterialBlend::Masked;
-    s.translucent = info.blend == MaterialBlend::Translucent;
-    s.additive = info.blend == MaterialBlend::Additive;
-    s.modulate = info.blend == MaterialBlend::Modulate;
+    const uint32_t flags = host::scene_material_flags(info.blend, info.two_sided);
+    s.two_sided = flags & vita::kMaterialTwoSided;
+    s.masked = flags & vita::kMaterialMasked;
+    s.translucent = flags & vita::kMaterialTranslucent;
+    s.additive = flags & vita::kMaterialAdditive;
+    s.modulate = flags & vita::kMaterialModulate;
     s.lightmap = lightmap;
     s.material_id = int(table->slots.size());
     s.source = source;
@@ -746,11 +748,11 @@ bool write_scene_file(Scene* scene, const std::string& path, std::string* error)
         put_string(&strings, m.name, &name_off);
         const int ti = m.texture.empty() ? -1 : texture_index[m.texture];
         uint32_t flags = 0;
-        if (m.two_sided) flags |= 1;
-        if (m.masked) flags |= 2;
-        if (m.translucent) flags |= 4;
-        if (m.additive) flags |= 8;
-        if (m.modulate) flags |= 16;
+        if (m.two_sided) flags |= vita::kMaterialTwoSided;
+        if (m.masked) flags |= vita::kMaterialMasked;
+        if (m.translucent) flags |= vita::kMaterialTranslucent;
+        if (m.additive) flags |= vita::kMaterialAdditive;
+        if (m.modulate) flags |= vita::kMaterialModulate;
         put_u32le(&material_data, uint32_t(int32_t(ti)));
         put_u32le(&material_data, flags);
         put_u32le(&material_data, name_off);
@@ -1467,9 +1469,11 @@ void render_view(const Scene& scene, const std::vector<Image>& images, const Cam
                             char_light[k] = (w0 * v[0]->light[k] * iw[0] +
                                              w1 * v[1]->light[k] * iw[1] +
                                              w2 * v[2]->light[k] * iw[2]) / invw;
+                        // Match the static scene fragment tint before encoding.
+                        const float gain = additive ? 0.12f : 1.0f;
                         float shaded[3];
                         for (int k = 0; k < 3; ++k) {
-                            float f = tex[k] * lm_rgb[k] * char_light[k];
+                            float f = tex[k] * gain * lm_rgb[k] * char_light[k];
                             if (!lighting_before)
                                 f = reference ? vita::xbox_linear_to_gamma(f)
                                               : vita::xbox_linear_to_gamma_fast(f);
@@ -1488,18 +1492,18 @@ void render_view(const Scene& scene, const std::vector<Image>& images, const Cam
                         const uint8_t g = uint8_t(std::clamp(shaded[1]*255.0f, 0.0f, 255.0f));
                         const uint8_t b = uint8_t(std::clamp(shaded[2]*255.0f, 0.0f, 255.0f));
                         if (additive) {
-                            const float k = 0.12f;
-                            px4[0] = uint8_t(std::min(255.0f, float(px4[0]) + float(r) * k));
-                            px4[1] = uint8_t(std::min(255.0f, float(px4[1]) + float(g) * k));
-                            px4[2] = uint8_t(std::min(255.0f, float(px4[2]) + float(b) * k));
+                            px4[0] = uint8_t(std::min(255, px4[0] + r));
+                            px4[1] = uint8_t(std::min(255, px4[1] + g));
+                            px4[2] = uint8_t(std::min(255, px4[2] + b));
                         } else if (modulate) {
                             px4[0] = uint8_t(float(px4[0]) * float(r) / 255.0f);
                             px4[1] = uint8_t(float(px4[1]) * float(g) / 255.0f);
                             px4[2] = uint8_t(float(px4[2]) * float(b) / 255.0f);
                         } else if (translucent) {
-                            px4[0] = uint8_t((px4[0] + r) / 2);
-                            px4[1] = uint8_t((px4[1] + g) / 2);
-                            px4[2] = uint8_t((px4[2] + b) / 2);
+                            const float alpha = std::clamp(tex[3], 0.f, 1.f);
+                            const uint8_t src[] = {r, g, b};
+                            for (int k = 0; k < 3; ++k)
+                                px4[k] = uint8_t(src[k]*alpha + px4[k]*(1.f-alpha));
                         } else {
                             px4[0] = r; px4[1] = g; px4[2] = b;
                         }
@@ -1691,10 +1695,13 @@ int main(int argc, char** argv) {
         return info;
     };
     std::unordered_set<std::string> missing_textures;
-    auto texture_for = [&](const MaterialInfo& info, std::string* texture) {
+    std::unordered_map<std::string, host::SceneTextureAlpha> texture_alpha;
+    auto texture_for = [&](MaterialInfo& info, std::string* texture) {
         *texture = info.texture_name;
+        std::string path;
         if (!info.texture_name.empty()) {
-            if (texture_path(opt, info.texture_name).empty()) {
+            path = texture_path(opt, info.texture_name);
+            if (path.empty()) {
                 texture->clear();
                 if (missing_textures.insert(info.texture_name).second) {
                     ++stats.texture_files_missing;
@@ -1702,6 +1709,19 @@ int main(int argc, char** argv) {
                 }
             }
         }
+        const auto blend = host::classify_scene_blend(info, [&] {
+            if (path.empty()) return host::SceneTextureAlpha::Unavailable;
+            auto cached = texture_alpha.find(path);
+            if (cached != texture_alpha.end()) return cached->second;
+            TextureData data;
+            const auto alpha = read_vita_texture(path, &data, nullptr)
+                                   ? host::scene_texture_alpha(data)
+                                   : host::SceneTextureAlpha::Unavailable;
+            texture_alpha.emplace(path, alpha);
+            return alpha;
+        });
+        info.blend = blend.mode;
+        return blend.draw;
     };
 
     // Lightmap table: one entry per distinct cooked FLightMap2D binding. The
@@ -1871,7 +1891,7 @@ int main(int argc, char** argv) {
                 // PF_TwoSided = 0x100 in UE3 PolyFlags.
                 if (bd.poly_flags & 0x100) info.two_sided = true;
                 std::string texture;
-                texture_for(info, &texture);
+                if (!texture_for(info, &texture)) continue;
                 std::string name = info.name.empty() ? "BSP" : info.name;
                 ++stats.bsp_node_draws;
                 if (!texture.empty()) {
@@ -1959,7 +1979,7 @@ int main(int argc, char** argv) {
                 if (skip_material(info.name)) continue;
                 if (info.unresolved && info.texture_name.empty()) continue;
                 std::string texture;
-                texture_for(info, &texture);
+                if (!texture_for(info, &texture)) continue;
                 if (!texture.empty()) ++stats.sections_resolved;
                 Slot& slot = get_slot(&slots, &scene, info, texture,
                                       info.name.empty() ? "mesh" : info.name, 0, lightmap);
@@ -2037,7 +2057,7 @@ int main(int argc, char** argv) {
             if (skip_material(info.name)) continue;
             if (info.unresolved && info.texture_name.empty()) continue;
             std::string texture;
-            texture_for(info, &texture);
+            if (!texture_for(info, &texture)) continue;
             if (!texture.empty()) ++stats.sections_resolved;
             Slot& slot = get_slot(&slots, &scene, info, texture,
                                   info.name.empty() ? "mesh" : info.name, 0, lightmap, binding);

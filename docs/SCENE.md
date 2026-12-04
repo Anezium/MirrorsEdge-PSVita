@@ -139,6 +139,16 @@ so the window rain shafts are added rather than drawn as an opaque sheet; a
 material whose only colour texture is the G8 `Noise_Clouds_A` mask is treated as
 additive (its real opacity chain is not represented by the diffuse picker).
 
+The static scene cooker also handles unlit `BLEND_Translucent` materials with
+an opacity expression and no connected or constant diffuse/emissive input. If
+the resolved VTEX has alpha 1 in every stored mip, it cannot stand in for the
+opacity graph in an alpha blend. The cooker reuses the existing attenuated
+additive pass for these cards, or omits them if the texture is unavailable.
+This keeps the scenery visible beneath W1 and W2 lightbeams without evaluating
+their animated UE3 graphs. Ordinary translucent textures with real alpha and
+other blend modes keep their existing treatment. The fallback needs no shader
+or texture changes and stays in the sorted, depth-write-off scene pass.
+
 The instance that supplies the diffuse also supplies its coordinate tiling:
 `BasicTexCoord`/`BasicTexCoordV` for `DiffuseMap`,
 `TilingTexCoord`/`TilingTexCoordV` for `TilingDiffuseMap` (defaults 1; the V
