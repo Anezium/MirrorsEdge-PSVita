@@ -1953,7 +1953,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             // orthogonal; preserve both when they appear on the same action.
             auto* values = reinterpret_cast<ScriptArray*>(kaddr(op, KIndices));
             auto* outputs = reinterpret_cast<ScriptArray*>(kaddr(op, KOutputLinks));
-            const auto* output_field = kprop(op, KOutputLinks);
+            auto* output_field = kprop(op, KOutputLinks);
             if (!values || !outputs || !output_field || outputs->num <= 0 || !outputs->data ||
                 !input_impulse(0)) return;
             const auto links = named_variables(op, "Index");
