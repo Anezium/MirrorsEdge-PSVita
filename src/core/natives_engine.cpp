@@ -3610,6 +3610,10 @@ void n_SwitchAliceArcheTypePointer(Vm& vm, Frame& f, Object* controller, uint8_t
     vm.finish(f);
     if (r) put_bool(r, false);
     World& w = W(vm, f);
+    // The existing checkpoint reader restores into its original pawn.
+    // Do not replace that object while the reader is applying the record, or
+    // change the legacy replay profile's in-place checkpoint semantics.
+    if (!retail_extent_enabled() || w.checkpoint_boot) return;
     Object* old = w.get_object(controller, "Pawn");
     auto* pawn_class = w.linker().find_class("AliceGame.AlicePawn");
     Object* game = w.get_object(w.world_info(), "Game");
