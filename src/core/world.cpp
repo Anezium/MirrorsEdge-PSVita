@@ -1051,6 +1051,33 @@ void World::restore_checkpoint_clock(int frame, double seconds) {
     set_world_time(0.f);
 }
 
+namespace {
+enum TickRole : uint8_t {
+    TickPawn = 1u << 0, TickKynapse = 1u << 1, TickClockBomb = 1u << 2,
+    TickMelee = 1u << 3, TickNpcProjectile = 1u << 4, TickAliceProjectile = 1u << 5,
+    TickPepperProjectile = 1u << 6, TickCamera = 1u << 7,
+};
+}
+
+uint8_t World::tick_class_roles(const Class* cls) {
+    const uintptr_t key = reinterpret_cast<uintptr_t>(cls);
+    auto& entry = tick_class_bindings_[((key >> 4) ^ (key >> 12)) & (tick_class_bindings_.size() - 1)];
+    if (entry.cls == cls) return entry.roles;
+    uint8_t roles = 0;
+    for (auto* base = cls; base; base = base->super_class()) {
+        if (base == pawn_class_) roles |= TickPawn;
+        if (base == kynapse_pawn_class_) roles |= TickKynapse;
+        if (base == clock_bomb_class_) roles |= TickClockBomb;
+        if (base == melee_weapon_class_) roles |= TickMelee;
+        if (base == npc_projectile_class_) roles |= TickNpcProjectile;
+        if (base == alice_projectile_class_) roles |= TickAliceProjectile;
+        if (base == pepper_projectile_class_) roles |= TickPepperProjectile;
+        if (base == camera_class_) roles |= TickCamera;
+    }
+    entry = {cls, roles};
+    return roles;
+}
+
 bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
     perf::TickProbeScope tick_probe;
     perf::TickAllocScope tick_allocations;
@@ -1105,10 +1132,8 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         kynapse_pawn_class_ = lk_.find_class("AliceGame.AliceGameKynapsePawn");
         pepper_projectile_class_ = lk_.find_class("AliceGame.PepperGrinderPrimaryProjectile");
         fight_binding_revision_ = lk_.binding_revision();
+        tick_class_bindings_.fill({});
     }
-    Class* melee_weapon = melee_weapon_class_;
-    Class* kynapse_pawn = kynapse_pawn_class_;
-    Class* pepper_projectile = pepper_projectile_class_;
     for (Object* a : tick_list_) {
         if (!is_live(a)) continue;
         // UE3's tickable actor list excludes bStatic, and its level filter
@@ -1120,12 +1145,17 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         // timers, and LifeSpan all wait until the flag is cleared.
         if (tick_disabled_ && a->props &&
             bool_get(tick_disabled_, a->props + tick_disabled_->offset)) continue;
-        const bool kynapse = kynapse_pawn && a->is_a(kynapse_pawn);
+        // This cache binds class roles only. Flags and liveness are still
+        // checked at their original callback boundaries on the actor snapshot.
+        const uint8_t roles = tick_class_roles(a->cls);
+        const bool kynapse = roles & TickKynapse;
         if (kynapse && get_bool(a, "bPauseTick")) continue;
-        if (clock_bomb_class_ && a->is_a(clock_bomb_class_)) tick_clock_bomb(*this, a, dt);
-        if (!is_live(a)) continue;
+        if (roles & TickClockBomb) {
+            tick_clock_bomb(*this, a, dt);
+            if (!is_live(a)) continue;
+        }
         {
-            if (melee_weapon && a->is_a(melee_weapon)) {
+            if (roles & TickMelee) {
                 perf::RootZone<perf::RootFight> root;
                 weapon_melee_tick(*this, a, dt);
             }
@@ -1138,37 +1168,25 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
                 dispatch_event(a, target.fn, "Tick", fill_first_float, &dt);
             }
         }
-        if (npc_projectile_class_ && a->is_a(npc_projectile_class_) && is_live(a))
+        if ((roles & TickNpcProjectile) && is_live(a))
             tick_npc_projectile(*this, a, dt);
-        else if ((!pepper_projectile || !a->is_a(pepper_projectile)) &&
-                 alice_projectile_class_ && a->is_a(alice_projectile_class_) && is_live(a))
+        else if ((roles & (TickAliceProjectile | TickPepperProjectile)) == TickAliceProjectile && is_live(a))
             tick_alice_projectile(*this, a, dt);
         if (!is_live(a)) continue;
-        if (camera_class_ && a->is_a(camera_class_))
+        if (roles & TickCamera)
             tick_camera_anims(*this, a, dt);
         // APawn's Tick override runs the pawn physics after the script Tick
         // event and before the state code, as AActor::TickAuthoritative does.
-        if (pawn_class_) {
-            auto it = is_pawn_.find(a->cls);
-            bool pawn;
-            if (it == is_pawn_.end()) {
-                pawn = a->is_a(pawn_class_);
-                is_pawn_.emplace(a->cls, pawn);
-            } else {
-                pawn = it->second;
-            }
-            // A pawn in RMM_Accel runs its physics after the root motion is
-            // extracted (animtree_world_tick), as APawn::performPhysics does.
-            if (pawn && animtree_drives_pawn_physics(*this, a)) pawn = false;
-            if (pawn) {
-                perf::Zone z(perf::kPawn);
+        // A pawn in RMM_Accel runs its physics after the root motion is
+        // extracted (animtree_world_tick), as APawn::performPhysics does.
+        if ((roles & TickPawn) && !animtree_drives_pawn_physics(*this, a)) {
+            perf::Zone z(perf::kPawn);
 #ifdef AMR_FIGHT_DIAGNOSTICS
-                // The profiler runs the same pawn tick once, in this phase.
-                if (!sphinx_ || !sphinx_->profile_pawn_tick(a, dt))
+            // The profiler runs the same pawn tick once, in this phase.
+            if (!sphinx_ || !sphinx_->profile_pawn_tick(a, dt))
 #endif
-                    tick_pawn(*this, a, dt);
-                tick_alice_special_move(*this, a, dt);
-            }
+                tick_pawn(*this, a, dt);
+            tick_alice_special_move(*this, a, dt);
         }
         if (!is_live(a)) continue;
         try {
@@ -1194,7 +1212,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
             std::memcpy(a->props + life_span_->offset, &life, 4);
             if (life <= 0.0001f) destroy(a);
         }
-        if (pepper_projectile && a->is_a(pepper_projectile) && is_live(a))
+        if ((roles & TickPepperProjectile) && is_live(a))
             tick_pepper_projectile(*this, a, dt);
         // The Kynapse pawn's native Tick runs TickUnattachedComponent with
         // the original delta after its parent tick (physics, state code,

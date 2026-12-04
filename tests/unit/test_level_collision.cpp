@@ -4,12 +4,16 @@
 #include "core/activation_bundle.h"
 #include "test.h"
 #include "pkg_builder.h"
+#include "temp_dir.h"
 #include "core/level_collision.h"
 #include "core/linker.h"
 #include "core/cache_hash.h"
 #include "core/scenario.h"
 #include <cstdio>
 #include <cstring>
+#include <fcntl.h>
+#include <fstream>
+#include <sys/stat.h>
 #include <unistd.h>
 using namespace amr;
 namespace {
@@ -133,6 +137,129 @@ TEST(level_collision_identity_ignores_unrelated_residency_and_slot_ids) {
  auto bytes=first.read();bytes.back()^=1;first.write(bytes);
  CHECK(level_collision_identity(a,ap->name(),config.path,&y,&err));CHECK(x.digest!=y.digest);
 }
+TEST(alc3_source_receipt_reuses_exact_key_without_reopening_packages) {
+    File source, config, receipt, image;
+    amrtest::PkgBuilder pkg;
+    const int core=pkg.import("Core","Package",0,"Core");
+    const int object=pkg.import("Core","Class",core,"Object");
+    pkg.add_export(object,0,0,"Actor");
+    source.write(pkg.build());
+    config.write({1,2,3});
+    const std::string seed="AMR-ALC-SOURCE-SEED-1\n", pack(64,'a');
+    receipt.write({seed.begin(),seed.end()});
+    Linker linker;
+    std::string error;
+    linker.add_package(Package::load_file(source.path,&error));
+    CHECK(linker.link());
+    const auto& level=linker.packages()[0]->name();
+    LevelCollisionSourceHashes cold;
+    CHECK(cold.open_receipt(receipt.path,pack));
+    LevelCollisionIdentity original, next;
+    CHECK(level_collision_identity(linker,level,config.path,&original,&error,&cold,3));
+    CHECK_EQ(original.cost.package_files,1u);
+    CHECK_EQ(original.cost.package_bytes,source.read().size());
+    CHECK_EQ(original.cost.config_files,1u);
+    CHECK(level_collision_identity(linker,level,config.path,&next,&error,&cold,3));
+    CHECK(next.key==original.key);
+    CHECK_EQ(next.cost.package_files+next.cost.config_files,0u);
+    CHECK_EQ(next.cost.package_hits,1u);
+    cold.save_receipt();
+    {
+        LevelCollisionSourceHashes warm;
+        CHECK(warm.open_receipt(receipt.path,pack));
+        CHECK(level_collision_identity(linker,level,config.path,&next,&error,&warm,3));
+        CHECK_EQ(next.cost.package_files+next.cost.config_files,0u);
+        CHECK_EQ(next.cost.package_bytes+next.cost.config_bytes,0u);
+        CHECK_EQ(next.cost.receipt_hits,2u);
+        CHECK(next.key==original.key);
+        CollisionGeometry cooked, loaded;
+        geometry(cooked);
+        CHECK(cooked.save_level_instanced(image.path,linker,original.key,original.sources,&error));
+        CHECK(loaded.load_level_cooked(image.path,linker,next.key,next.sources,&error,3));
+        CHECK(cooked.same_triangles(loaded,&error));
+        set_cooked_collision_flags(true);
+        CHECK(level_collision_identity(linker,level,config.path,&next,&error,&warm,3));
+        set_cooked_collision_flags(false);
+        CHECK(!loaded.load_level_cooked(image.path,linker,next.key,next.sources,&error,3));
+        CHECK(!loaded.resident_block());
+        // Even a same-length edit with its old mtime restored must invalidate
+        // a local POSIX receipt (ctime is the status-change timestamp).
+        struct stat st{};
+        CHECK_EQ(stat(source.path.c_str(),&st),0);
+        const timespec dates[2]={
+#ifdef __APPLE__
+            st.st_atimespec,st.st_mtimespec
+#else
+            st.st_atim,st.st_mtim
+#endif
+        };
+        auto bytes=source.read();
+        bytes.back()^=1;
+        source.write(bytes);
+        CHECK_EQ(utimensat(AT_FDCWD,source.path.c_str(),dates,0),0);
+        CHECK(level_collision_identity(linker,level,config.path,&next,&error,&warm,3));
+        CHECK_EQ(next.cost.package_files,1u);
+        CHECK(next.key!=original.key);
+        CHECK(!loaded.load_level_cooked(image.path,linker,next.key,next.sources,&error,3));
+    }
+    const auto saved=receipt.read();
+    LevelCollisionSourceHashes invalid;
+    CHECK(!invalid.open_receipt(receipt.path,std::string(64,'b')));
+    auto corrupt=saved;
+    corrupt.back()^=1;
+    receipt.write(corrupt);
+    CHECK(!invalid.open_receipt(receipt.path,pack));
+    corrupt=saved;
+    corrupt[std::string("AMR-ALC-SOURCE-RECEIPT-1\n").size()]^=1;
+    receipt.write(corrupt);
+    CHECK(!invalid.open_receipt(receipt.path,pack));
+}
+TEST(alc3_async_catalog_cannot_adopt_an_image_for_the_wrong_policy) {
+    const amrtest::TempDir dir{"amr-alc-async-XXXXXX"};
+    File config;
+    config.write({1,2,3});
+    const std::string source=dir.path+"/Level.upk", pack(64,'a');
+    amrtest::PkgBuilder pkg;
+    pkg.add_export(0,0,0,"Actor");
+    const auto bytes=pkg.build();
+    {
+        std::ofstream out(source,std::ios::binary);
+        out.write(reinterpret_cast<const char*>(bytes.data()),bytes.size());
+    }
+    Linker linker;
+    std::string error;
+    auto package=Package::load_file(source,&error);
+    CHECK(package);
+    if (!package) return;
+    linker.add_package(std::move(package));
+    CHECK(linker.link());
+    LevelCollisionIdentity stale;
+    set_cooked_collision_flags(true);
+    const bool identified=level_collision_identity(linker,"Level",config.path,&stale,&error,nullptr,3);
+    set_cooked_collision_flags(false);
+    CHECK(identified);
+    if (!identified) return;
+    const auto name="Level-"+stale.digest+".alc";
+    CollisionGeometry cooked;
+    geometry(cooked);
+    CHECK(cooked.save_level_instanced(dir.path+"/"+name,linker,stale.key,stale.sources,&error));
+    const auto n=std::ifstream(dir.path+"/"+name,std::ios::binary|std::ios::ate).tellg();
+    const auto row="Level "+name+" "+std::to_string(n)+"\n";
+    Sha256 sha;
+    sha.update(row.data(),row.size());
+    std::ofstream(dir.path+"/async.idx")<<"AMR-ASYNC-COLLISION-1\n"<<pack<<'\n'<<sha256_hex(sha.digest())<<'\n'<<row;
+    LevelCollisionWorld world;
+    world.cache_dir=dir.path;
+    world.coalesced=config.path;
+    world.format=3;
+    world.async_loader=std::make_unique<AsyncLevelLoader>(dir.path,dir.path,config.path,pack,3);
+    CHECK(world.async_loader->error().empty());
+    CHECK(world.async_loader->prefetch("Level"));
+    CHECK(!world.add(linker,"Level",&error));
+    CHECK(error=="async collision source/config/placed-input identity: Level");
+    CHECK_EQ(world.size(),0u);
+    CHECK_EQ(world.fallbacks(),0u);
+}
 TEST(level_collision_group_relocation_uses_source_names) {
  amrtest::PkgBuilder builder;builder.add_export(0,0,0,"Owner");builder.add_export(0,0,0,"Component");
  Linker a,b;std::string err;
@@ -250,6 +377,85 @@ TEST(alc3_shared_mesh_roundtrip_rank_flags_and_original_ids) {
     component->props = nullptr;
     actor->cls = nullptr;
     component->cls = nullptr;
+}
+
+TEST(alc3_live_mover_rechecks_pose_bits_after_direct_writes) {
+    Linker linker;
+    amrtest::PkgBuilder pkg;
+    const int core = pkg.import("Core", "Package", 0, "Core");
+    const int object = pkg.import("Core", "Class", core, "Object");
+    pkg.add_export(object, 0, 0, "Mover");
+    pkg.add_export(object, 0, 1, "Component");
+    File source, cache;
+    source.write(pkg.build());
+    std::string error;
+    linker.add_package(Package::load_file(source.path, &error));
+    CHECK(linker.link());
+    const auto* package = linker.packages()[0].get();
+    auto* actor = linker.resolve(package, 1);
+    auto* component = linker.resolve(package, 2);
+    CHECK(component->outer == actor);
+    Class actor_class, component_class;
+    actor_class.name = names().make("InterpActor");
+    Property location, scale;
+    for (auto* property : {&location, &scale}) {
+        property->pk = PropKind::Struct;
+        property->elem_size = sizeof(Vec3);
+    }
+    location.name = names().make("Location");
+    scale.name = names().make("Scale3D");
+    actor_class.own_props = {&location};
+    component_class.own_props = {&scale};
+    Vec3 live_location{30, 0, 0}, live_scale{1, 1, 1};
+    actor->cls = &actor_class;
+    actor->props = reinterpret_cast<uint8_t*>(&live_location);
+    component->cls = &component_class;
+    component->props = reinterpret_cast<uint8_t*>(&live_scale);
+
+    const alc3::LocalTriangle triangle{{{-6,-6,0}, {6,-6,0}, {0,6,0}}, CollisionSource::StaticMesh};
+    alc3::Cook cook;
+    cook.meshes.push_back({triangle});
+    cook.placements.push_back({0, 1, 0, {1,0,0, 0,1,0, 0,0,1, 30,0,0}, {1,1,1}});
+    CollisionGeometry flat, packed;
+    flat.add_triangle({24,-6,0}, {36,-6,0}, {30,6,0}, actor, component, triangle.source);
+    flat.finalize();
+    const std::vector<std::string> sources{package->name()};
+    CHECK(flat.save_level_instanced(cache.path, linker, key, sources, &error, &cook));
+    CHECK(packed.load_level_cooked(cache.path, linker, key, sources, &error, 3));
+
+    const auto ray = [&](float x) { return packed.line_trace({x,0,10}, {x,0,-10}); };
+    CHECK(ray(30).actor == actor);
+    CHECK(ray(30).actor == actor);
+    live_location = {1030, 0, 2};  // beyond the cooked TLAS, in the same tick
+    CHECK(!ray(30).hit);
+    CHECK(ray(1030).component == component);
+    CHECK_EQ(ray(1030).time, 0.4f);
+    CHECK(!packed.point_check({1035,-2,2}, {}));
+    live_scale.x = 2;
+    CHECK(packed.point_check({1035,-2,2}, {}));
+
+    // A nested query can refresh the cached pose. The outer query keeps its
+    // original candidate, exactly as with a freshly transformed instance.
+    struct Context { CollisionGeometry* packed; Vec3* location; } context{&packed, &live_location};
+    LineTraceQuery filter;
+    filter.context = &context;
+    filter.accept = [](const void* input, Object*, Object*, CollisionSource) {
+        const auto& ctx = *static_cast<const Context*>(input);
+        ctx.location->z = 6;
+        const auto hit = ctx.packed->line_trace({1030,0,10}, {1030,0,-10});
+        CHECK(hit.hit);
+        CHECK_EQ(hit.time, 0.2f);
+        return true;
+    };
+    const auto outer = packed.line_trace({1030,0,10}, {1030,0,-10}, {}, nullptr, -2.f, false,
+                                         SweepContact::Any, nullptr, &filter);
+    CHECK(outer.hit);
+    CHECK_EQ(outer.time, 0.4f);
+    CHECK_EQ(ray(1030).time, 0.2f);
+    packed.remove_objects({actor, component});
+    CHECK(!ray(1030).hit && !ray(30).hit);
+    actor->props = component->props = nullptr;
+    actor->cls = component->cls = nullptr;
 }
 
 TEST(alc3_bakes_degenerate_placements_and_rejects_bad_rank_or_node) {

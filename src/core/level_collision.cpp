@@ -4,6 +4,7 @@
 #include "collision_instanced.h"
 #include "cache_hash.h"
 #include "collision_cook.h"
+#include "collision_revision.h"
 #include "linker.h"
 #include "perf.h"
 #include "props.h"
@@ -14,10 +15,66 @@
 #include <cstring>
 #include <limits>
 #include <set>
+#include <sstream>
 #include <sys/stat.h>
+#ifdef __vita__
+#include <psp2/io/fcntl.h>
+#include <psp2/io/stat.h>
+#endif
 
 namespace amr {
 namespace {
+using FileVersion = LevelCollisionSourceHashes::Version;
+uint64_t wall_us() {
+    return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+#ifdef __vita__
+using FileStat = SceIoStat;
+bool version_of(const FileStat& s, FileVersion& v) {
+    if ((!SCE_S_ISREG(s.st_mode) && !SCE_SO_ISREG(s.st_attr)) || s.st_size < 0) return false;
+    auto date = [](const SceDateTime& t) {
+        return (((((uint64_t(t.year)*13+t.month)*32+t.day)*24+t.hour)*60+t.minute)*60+t.second)*1000000+t.microsecond;
+    };
+    v={uint64_t(s.st_size),s.st_mode,s.st_attr,date(s.st_ctime),date(s.st_mtime),0,0};
+    return true;
+}
+bool file_version(const std::string& path, FileVersion& v) {
+    FileStat s{};
+    return sceIoGetstat(path.c_str(), &s) >= 0 && version_of(s, v);
+}
+#else
+using FileStat = struct stat;
+bool version_of(const FileStat& s, FileVersion& v) {
+    if (!S_ISREG(s.st_mode) || s.st_size < 0) return false;
+#ifdef __APPLE__
+    const auto c=s.st_ctimespec, m=s.st_mtimespec;
+#else
+    const auto c=s.st_ctim, m=s.st_mtim;
+#endif
+    v={uint64_t(s.st_size),uint64_t(s.st_dev),uint64_t(s.st_ino),
+       uint64_t(c.tv_sec),uint64_t(c.tv_nsec),uint64_t(m.tv_sec),uint64_t(m.tv_nsec)};
+    return true;
+}
+bool file_version(const std::string& path, FileVersion& v) {
+    FileStat s{};
+    return !stat(path.c_str(), &s) && version_of(s, v);
+}
+#endif
+bool hex_text(const std::string& value) {
+    return value.size()==64 && value.find_first_not_of("0123456789abcdef")==std::string::npos;
+}
+bool decode_sha(const std::string& s, Sha256Digest& out) {
+    if (!hex_text(s)) return false;
+    auto digit=[](char c){return c<='9' ? c-'0' : c-'a'+10;};
+    for (size_t i=0;i<out.size();++i) out[i]=uint8_t(digit(s[2*i])*16+digit(s[2*i+1]));
+    return true;
+}
+std::string sha_text(const std::string& data) {
+    Sha256 sha;
+    sha.update(data.data(), data.size());
+    return sha256_hex(sha.digest());
+}
 constexpr uint32_t header_size = 160, format_version = 1;
 uint32_t u32(const uint8_t* p) {
     return uint32_t(p[0]) | uint32_t(p[1])<<8 | uint32_t(p[2])<<16 | uint32_t(p[3])<<24;
@@ -64,9 +121,141 @@ static_assert(56 + 4 * (0 COUNTERS(COUNT)) == alc3::kCornerHashOffset, "collisio
  X(vertex_bytes) X(triangle_bytes) X(order_bytes) X(bvh_bytes) X(group_bytes) X(terrain_bytes) X(terrain_triangles)
 }
 
+bool LevelCollisionSourceHashes::hash(const std::string& path, uint64_t* size, Sha256Digest* digest,
+                                      LevelCollisionIdentity::Cost& cost, bool config) {
+    auto& io = config ? cost.config_io_us : cost.package_io_us;
+    auto& cpu = config ? cost.config_sha_us : cost.package_sha_us;
+    auto& bytes = config ? cost.config_bytes : cost.package_bytes;
+    auto& files = config ? cost.config_files : cost.package_files;
+    FileVersion before, opened, after;
+    auto start=wall_us();
+    const bool versioned=file_version(path,before);
+    io+=wall_us()-start;
+    if (!versioned) return false;
+    const auto path_key=sha_text(path);
+    const auto cached=entries_.find(path_key);
+    if (cached!=entries_.end() && cached->second.version==before) {
+        *size=before[0]; *digest=cached->second.digest;
+        if (!config) ++cost.package_hits;
+        if (cached->second.receipt) ++cost.receipt_hits;
+        return true;
+    }
+
+    start=wall_us();
+    FileStat info{};
+#ifdef __vita__
+    const auto fd=sceIoOpen(path.c_str(), SCE_O_RDONLY, 0);
+    if (fd<0) return false;
+    auto close=[&]{sceIoClose(fd);};
+    auto snapshot=[&](FileVersion& v){return sceIoGetstatByFd(fd,&info)>=0 && version_of(info,v);};
+    auto read=[&](uint8_t* b, size_t n){return int64_t(sceIoRead(fd,b,n));};
+#else
+    auto* file=std::fopen(path.c_str(),"rb");
+    if (!file) return false;
+    auto close=[&]{std::fclose(file);};
+    auto snapshot=[&](FileVersion& v){return !fstat(fileno(file),&info) && version_of(info,v);};
+    auto read=[&](uint8_t* b, size_t n)->int64_t {
+        const auto count=std::fread(b,1,n,file);
+        return std::ferror(file) ? -1 : int64_t(count);
+    };
+#endif
+    ++files;
+    bool ok=snapshot(opened) && opened==before;
+    io+=wall_us()-start;
+    Sha256 sha;
+    uint8_t block[64*1024];
+    *size=0;
+    while (ok) {
+        start=wall_us();
+        const auto n=read(block,sizeof block);
+        io+=wall_us()-start;
+        if (n<=0) { ok=n==0; break; }
+        start=wall_us();
+        *size+=uint64_t(n);
+        bytes+=uint64_t(n);
+        sha.update(block,size_t(n));
+        cpu+=wall_us()-start;
+    }
+    start=wall_us();
+    ok=ok && *size==before[0] && snapshot(after) && after==before;
+    close();
+    ok=ok && file_version(path,after) && after==before;
+    io+=wall_us()-start;
+    if (!ok) return false;
+    start=wall_us();
+    *digest=sha.digest();
+    cpu+=wall_us()-start;
+    entries_[path_key]={before,*digest,false};
+    dirty_=true;
+    return true;
+}
+
+bool LevelCollisionSourceHashes::open_receipt(const std::string& path, const std::string& pack) {
+    // The presence of a seed is an explicit opt-in for a locally verified
+    // installation. This is not a substitute for re-auditing writable media.
+    constexpr size_t limit=256*1024;
+    if (!hex_text(pack)) return false;
+    std::unique_ptr<FILE,decltype(&std::fclose)> f(std::fopen(path.c_str(),"rb"),std::fclose);
+    if (!f || std::fseek(f.get(),0,SEEK_END)) return false;
+    const long length=std::ftell(f.get());
+    if (length<=0 || size_t(length)>limit || std::fseek(f.get(),0,SEEK_SET)) return false;
+    std::string blob(size_t(length),'\0');
+    if (std::fread(blob.data(),1,blob.size(),f.get())!=blob.size()) return false;
+    if (blob=="AMR-ALC-SOURCE-SEED-1\n") {
+        receipt_path_=path; pack_=pack; return true;
+    }
+    const std::string prefix=std::string("AMR-ALC-SOURCE-RECEIPT-1\n")+AMR_COLLISION_REVISION+"\n"+pack+"\n";
+    if (blob.compare(0,prefix.size(),prefix) || blob.size()<prefix.size()+65 || blob[prefix.size()+64]!='\n')
+        return false;
+    const std::string rows=blob.substr(prefix.size()+65);
+    if (sha_text(rows)!=blob.substr(prefix.size(),64)) return false;
+    std::map<std::string,Entry> parsed;
+    std::istringstream input(rows);
+    std::string row;
+    while (std::getline(input,row)) {
+        std::istringstream line(row);
+        std::string path_sha, hash, extra;
+        Entry entry{};
+        if (!(line>>path_sha) || !hex_text(path_sha)) return false;
+        for (auto& n:entry.version) if (!(line>>n)) return false;
+        if (!(line>>hash) || (line>>extra) || !decode_sha(hash,entry.digest)) return false;
+        entry.receipt=true;
+        if (!parsed.emplace(path_sha,entry).second) return false;
+    }
+    entries_=std::move(parsed);
+    receipt_path_=path; pack_=pack;
+    return true;
+}
+
+void LevelCollisionSourceHashes::save_receipt() const try {
+    if (!dirty_ || receipt_path_.empty()) return;
+    std::ostringstream rows;
+    for (const auto& pair:entries_) {
+        rows<<pair.first;
+        for (auto n:pair.second.version) rows<<' '<<n;
+        rows<<' '<<sha256_hex(pair.second.digest)<<'\n';
+    }
+    const std::string payload=rows.str();
+    const std::string blob=std::string("AMR-ALC-SOURCE-RECEIPT-1\n")+AMR_COLLISION_REVISION+"\n"+
+        pack_+"\n"+sha_text(payload)+"\n"+payload;
+    if (blob.size()>256*1024) return;
+    const std::string partial=receipt_path_+".part";
+    auto* file=std::fopen(partial.c_str(),"wb");
+    if (!file) return;
+    const bool wrote=std::fwrite(blob.data(),1,blob.size(),file)==blob.size();
+    const bool closed=!std::fclose(file);
+    if (!wrote || !closed || std::rename(partial.c_str(),receipt_path_.c_str())) std::remove(partial.c_str());
+} catch (const std::bad_alloc&) {
+    // The verified run still succeeds if there is not enough memory to write
+    // its optional receipt. The previous receipt/seed remains usable.
+}
+
 bool level_collision_identity(Linker& lk,const std::string& level,const std::string& coalesced,
-                              LevelCollisionIdentity* out,std::string* error,LevelCollisionCodeHashes* code_hashes,unsigned format) {
+                              LevelCollisionIdentity* out,std::string* error,LevelCollisionSourceHashes* hashes,unsigned format) {
     *out={};
+    const auto begin=wall_us();
+    LevelCollisionSourceHashes local;
+    if (!hashes) hashes=&local;
     auto fail=[&](const std::string& why) {if(error)*error=why;return false;};
     if (level.empty() || level.find_first_of("/\\:")!=std::string::npos || level.find("..")!=std::string::npos)
         return fail("unsafe level name");
@@ -92,33 +281,28 @@ bool level_collision_identity(Linker& lk,const std::string& level,const std::str
         }
     }
     // Change the algorithm name with collision parsing, math or eligibility.
+    out->cost.traversal_us=wall_us()-begin;
     auto& key=out->key;
     text(key, format == 3 ? (level_has_terrain(lk, level) ? alc3::kTerrainAlgorithm : "level-collision-3") :
                            "level-collision-1");
     text(key,level);
     uint64_t n=0;Sha256 empty;Sha256Digest hash=empty.digest();
-    if (!coalesced.empty() && !sha256_file(coalesced,&n,&hash)) return fail("cannot hash collision config");
+    if (!coalesced.empty() && !hashes->hash(coalesced,&n,&hash,out->cost,true)) return fail("cannot hash collision config");
     source(key,n,hash);put(key,uint32_t(sources.size()));
     for (const auto& name:sources) {
         const Package* package=nullptr;
         for (const auto& p:lk.packages()) if(p->name()==name) {package=p.get();break;}
         if (!package) return fail("collision source absent: "+name);
-        const auto cached=code_hashes ? code_hashes->find(name) : LevelCollisionCodeHashes::iterator{};
-        if(code_hashes && code.count(name) && cached!=code_hashes->end()) {
-            n=cached->second.first;hash=cached->second.second;
-        } else {
-            if (package->source_path().empty() || !sha256_file(package->source_path(),&n,&hash))
-                return fail("cannot hash collision source: "+name);
-            // Code packages cannot unload or mutate during one scenario. Only
-            // their first use hashes bytes; reloadable level/mesh packages always hash.
-            if(code_hashes && code.count(name)) (*code_hashes)[name]={n,hash};
-        }
+        if (package->source_path().empty() || !hashes->hash(package->source_path(),&n,&hash,out->cost,false))
+            return fail("cannot hash collision source: "+name);
         if (n!=package->file_size()) return fail("collision source changed: "+name);
         text(key,name);source(key,n,hash);out->sources.push_back(name);
     }
+    const auto key_start=wall_us();
     collision_cache_inputs(lk,{level},&key,true);
     while(key.size()%8) key.push_back(0);
     Sha256 sha;sha.update(key.data(),key.size());out->digest=hex(sha.digest());
+    out->cost.key_us=wall_us()-key_start;
     if(error)error->clear();return true;
 }
 
@@ -187,7 +371,7 @@ bool CollisionGeometry::prepare_level_cooked(const std::string& path,
     clear();
     auto fail=[&](const char* why){clear();if(error)*error=std::string(format==3 ? "ALC3: " : "ALC1: ")+why;return false;};
     if (format != 1 && format != 3) return fail("unsupported format");
-    std::unique_ptr<std::FILE,decltype(&std::fclose)> f(std::fopen(path.c_str(),"rb"),std::fclose);
+    std::unique_ptr<std::FILE,decltype(&std::fclose)> f(image ? nullptr : std::fopen(path.c_str(),"rb"),std::fclose);
     uint8_t h[header_size];
     if(!f && !image)return fail("file absent");
     if(image){if(image_bytes<header_size)return fail("image header");std::memcpy(h,image.get(),header_size);}
@@ -401,31 +585,73 @@ bool CollisionGeometry::same_triangles(const CollisionGeometry& other,std::strin
 
 bool LevelCollisionWorld::add(Linker& lk,const std::string& name,std::string* error) {
     if(level(name)){if(error)error->clear();return true;}
-    if(async_loader) {
+    const uint64_t start=wall_us();
+    std::string why,path;
+    LevelCollisionIdentity id;
+    const bool identity=level_collision_identity(lk,name,coalesced,&id,&why,&source_hashes_,format);
+    const uint64_t identity_end=wall_us();
+    const auto& c=id.cost;
+    char details[640];
+    std::snprintf(details,sizeof details,"collision identity detail %s package_files=%llu package_bytes=%llu package_hits=%llu package_io_us=%llu package_sha_us=%llu config_files=%llu config_bytes=%llu config_io_us=%llu config_sha_us=%llu traversal_us=%llu key_us=%llu receipt_hits=%llu wall_us=%llu",
+        name.c_str(), (unsigned long long)c.package_files, (unsigned long long)c.package_bytes,
+        (unsigned long long)c.package_hits, (unsigned long long)c.package_io_us, (unsigned long long)c.package_sha_us,
+        (unsigned long long)c.config_files, (unsigned long long)c.config_bytes,
+        (unsigned long long)c.config_io_us, (unsigned long long)c.config_sha_us,
+        (unsigned long long)c.traversal_us, (unsigned long long)c.key_us, (unsigned long long)c.receipt_hits,
+        (unsigned long long)(identity_end-start));
+    message(details);
+    CollisionGeometry::LevelPrepareCost cost;
+    auto prepare_details=[&](const CollisionGeometry::LevelPrepareCost& p){
+        char line[256];
+        std::snprintf(line,sizeof line,"collision prepare detail %s read_alloc_us=%llu integrity_us=%llu validate_us=%llu",
+            name.c_str(), (unsigned long long)p.read_allocate_us, (unsigned long long)p.integrity_us,
+            (unsigned long long)p.validate_us);
+        message(line);
+    };
+    if(async_loader && (require_async || async_loader->contains(name))) {
+        if (!identity) { if(error)*error=why; return false; }
         auto ready=async_loader->take(name);
         if(!ready.geometry) {if(error)*error=ready.error;return false;}
+        // The catalog tells the worker what to prepare, not what the game is
+        // allowed to adopt. Rebuild the exact placed-input and source key on the
+        // owner even for a successfully decoded, SHA-named worker payload.
+        if (ready.key!=id.key || ready.sources!=id.sources) {
+            if (error) *error="async collision source/config/placed-input identity: "+name;
+            return false;
+        }
         if (activation_timing) activation_timing->collision_wait += ready.wait_us;
-        const uint64_t binding=perf::now_us();
+        const uint64_t binding=wall_us();
         if (format == 3 && ready.geometry->has_terrain_section() != level_has_terrain(lk, name)) {
             if (error) *error = "ALC3 level " + name + ": terrain cache must be recooked";
             return false;
         }
         if(!ready.geometry->bind_level_cooked(lk,ready.sources,error))return false;
-        const uint64_t bound=perf::now_us();
-        if (verify_corners && format == 3 && !check_corners(name, *ready.geometry, error)) return false;
+        const uint64_t bound=wall_us();
+        if (verify_corners && format == 3) {
+            char hashes[96];
+            std::snprintf(hashes,sizeof hashes,"stored=%016llx computed=%016llx",
+                (unsigned long long)ready.stored_corners,(unsigned long long)ready.computed_corners);
+            message("collision corner hash " + name + " " + hashes);
+            if (ready.stored_corners != ready.computed_corners || !ready.contains_corners) {
+                if (error) *error = "ALC3 level " + name +
+                    (ready.stored_corners != ready.computed_corners ? ": corner hash mismatch" :
+                        ": instance box does not contain triangle corner");
+                return false;
+            }
+        }
         ready.geometry->bind_moving_brushes(lk, name);
         if(!adopt(name,std::move(ready.geometry))) {if(error)*error="async collision adopt failed";return false;}
-        const uint64_t end=perf::now_us();
+        const uint64_t end=wall_us();
         if (activation_timing) activation_timing->collision_adopt += end-binding;
         message("collision timeline " + name + " request_us=" + std::to_string(ready.request_us) + " start_us=" + std::to_string(ready.start_us) + " finish_us=" + std::to_string(ready.finish_us) + " take_us=" + std::to_string(ready.take_us) + " idle_us=" + std::to_string(ready.idle_us) + " overlap_us=" + std::to_string(ready.overlap_us) + " busy_declines=" + std::to_string(ready.busy_declines));
         char line[512];
-        std::snprintf(line,sizeof line,"collision level %s: cooked async worker %.3f ms readiness_barrier %.3f ms bind %.3f ms commit %.3f ms resident %llu read_alloc %.3f ms integrity %.3f ms validate %.3f ms",
-            name.c_str(),double(ready.prepare_us)/1000.,double(ready.wait_us)/1000.,double(bound-binding)/1000.,double(end-bound)/1000.,(unsigned long long)stats_.bytes,double(ready.cost.read_allocate_us)/1000.,double(ready.cost.integrity_us)/1000.,double(ready.cost.validate_us)/1000.);
+        std::snprintf(line,sizeof line,"collision level %s: cooked triangles %llu resident %llu identity %.3f ms prepare %.3f ms commit %.3f ms async worker %.3f ms readiness_barrier %.3f ms",
+            name.c_str(),(unsigned long long)levels_.back().geometry->triangle_count(),
+            (unsigned long long)stats_.bytes,double(identity_end-start)/1000.,double(ready.prepare_us+bound-binding)/1000.,
+            double(end-bound)/1000.,double(ready.prepare_us)/1000.,double(ready.wait_us)/1000.);
+        prepare_details(ready.cost);
         message(line);if(error)error->clear();return true;
     }
-    const uint64_t start=perf::now_us();std::string why,path;LevelCollisionIdentity id;
-    const bool identity=level_collision_identity(lk,name,coalesced,&id,&why,&code_hashes_,format);
-    const uint64_t identity_end=perf::now_us();
     auto geometry=std::make_unique<CollisionGeometry>();bool loaded=false;
     if(identity && cook_dir.empty() && !cache_disabled && !cache_dir.empty()) {
         path=cache_dir+"/"+name+"-"+id.digest+".alc";
@@ -436,12 +662,13 @@ bool LevelCollisionWorld::add(Linker& lk,const std::string& name,std::string* er
                 if (error) *error = "collision bundle REQUIRED: " + why;
                 return false;
             }
-            loaded = geometry->prepare_level_cooked(path, id.key, &why, nullptr,
+            loaded = geometry->prepare_level_cooked(path, id.key, &why, &cost,
                 std::move(image.data), image.size, image.capacity, format) &&
                 geometry->bind_level_cooked(lk, id.sources, &why);
             if (!loaded) { if (error) *error = why; return false; }
         } else {
-            loaded=geometry->load_level_cooked(path,lk,id.key,id.sources,&why,format);
+            loaded=geometry->prepare_level_cooked(path,id.key,&why,&cost,nullptr,0,0,format) &&
+                geometry->bind_level_cooked(lk,id.sources,&why);
         }
     }
     if (!loaded && cook_dir.empty() && bundle_config().enabled) {
@@ -488,10 +715,11 @@ bool LevelCollisionWorld::add(Linker& lk,const std::string& name,std::string* er
         return false;
     }
     if (verify_corners && format == 3 && !check_corners(name, *geometry, error)) return false;
-    const uint64_t prepared=perf::now_us();
+    const uint64_t prepared=wall_us();
     if (loaded || format == 3) geometry->bind_moving_brushes(lk, name);
     if(!adopt(name,std::move(geometry))){if(error)*error="resident triangle index overflow";return false;}
-    const uint64_t end=perf::now_us();
+    const uint64_t end=wall_us();
+    prepare_details(cost);
     char line[1024];
     std::snprintf(line,sizeof line,"collision level %s: %s triangles %llu resident %llu identity %.3f ms prepare %.3f ms commit %.3f ms file %s",
         name.c_str(),loaded?"cooked":format==3?"cooked and verified":"FALLBACK",(unsigned long long)levels_.back().geometry->triangle_count(),

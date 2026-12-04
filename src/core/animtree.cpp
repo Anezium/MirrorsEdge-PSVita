@@ -1681,6 +1681,32 @@ bool compose_component_bones(AnimTreeRuntime::Impl* im, std::vector<BoneXform>* 
     return true;
 }
 
+bool compose_component_bone(AnimTreeRuntime::Impl* im, size_t index, BoneXform* out) {
+    const auto& bones = im->mesh_entry->mesh.bones;
+    if (im->local_pose.size() != bones.size() || index >= bones.size()) return false;
+    // One socket/bone query only depends on its ancestry. Keep the exact
+    // parent-to-child multiplication and malformed-parent cutoff of the full
+    // pose, without evaluating unrelated bones or allocating in the hot path.
+    size_t chain[32];
+    size_t length = 0;
+    while (true) {
+        const int parent = bones[index].parent;
+        if (parent < 0 || size_t(parent) >= index) break;
+        if (length == sizeof(chain) / sizeof(*chain)) {
+            std::vector<BoneXform> comp;
+            if (!compose_component_bones(im, &comp)) return false;
+            *out = comp[chain[0]];
+            return true;
+        }
+        chain[length++] = index;
+        index = size_t(parent);
+    }
+    BoneXform bone = im->local_pose[index];
+    while (length) bone = xform_mul(bone, im->local_pose[chain[--length]]);
+    *out = bone;
+    return true;
+}
+
 bool find_bone(const SkelMesh& mesh, Name name, int* index) {
     const std::string n = names().str(name);
     for (size_t i = 0; i < mesh.bones.size(); ++i)
@@ -2207,9 +2233,8 @@ bool AnimTreeRuntime::bone_transform(Name bone_name, int space, Vec3* location,
     if (impl_->local_pose.size() != impl_->mesh_entry->mesh.bones.size()) build_pose(impl_);
     int index = -1;
     if (!find_bone(impl_->mesh_entry->mesh, bone_name, &index)) return false;
-    std::vector<BoneXform> comp;
-    if (!compose_component_bones(impl_, &comp)) return false;
-    BoneXform x = comp[size_t(index)];
+    BoneXform x;
+    if (!compose_component_bone(impl_, size_t(index), &x)) return false;
     if (space == 0 && impl_->owner) {
         BoneXform actor;
         actor.pos = get_vec(impl_->owner, "Location");
@@ -2245,13 +2270,13 @@ bool AnimTreeRuntime::socket_transform(Name socket_name, int space, Vec3* locati
         if (!socket || get_name(socket, "SocketName") != socket_name) continue;
         int index = -1;
         if (!find_bone(impl_->mesh_entry->mesh, get_name(socket, "BoneName"), &index)) return false;
-        std::vector<BoneXform> comp;
         if (impl_->local_pose.size() != impl_->mesh_entry->mesh.bones.size()) build_pose(impl_);
-        if (!compose_component_bones(impl_, &comp)) return false;
+        BoneXform bone;
+        if (!compose_component_bone(impl_, size_t(index), &bone)) return false;
         BoneXform rel;
         rel.pos = get_vec(socket, "RelativeLocation");
         rel.rot = quat_from_rot(impl_->world->get_rot(socket, "RelativeRotation"));
-        BoneXform x = xform_mul(comp[size_t(index)], rel);
+        BoneXform x = xform_mul(bone, rel);
         float inherited_scale = 1.f;
         auto& world = *impl_->world;
         const auto attachment = world.skeletal_attachment(impl_->component);

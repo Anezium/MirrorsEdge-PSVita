@@ -932,15 +932,23 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st,
         auto forest=std::make_unique<LevelCollisionWorld>();
         forest->format=opt.level_collision==2 ? 3 : 1;
         forest->verify_corners=opt.collision_cache_verify;
+        forest->require_async=opt.async_load!=0;
         forest->cache_dir=opt.level_collision_cache_dir.empty() ? data_root+"/collision/levels" : opt.level_collision_cache_dir;
         forest->log=[&host](const std::string& line){host.log(line);};
         forest->coalesced=have_config ? opt.coalesced : "";
         forest->cook_dir=opt.level_collision_cook_dir;
         forest->cache_disabled=opt.collision_cache_disabled;
-        if(opt.async_load) {
-            forest->async_loader=std::make_unique<AsyncLevelLoader>(forest->cache_dir,opt.package_dir,
-                opt.coalesced,read_pack_stamp(data_root+"/pack-id"),forest->format);
-            if(!forest->async_loader->error().empty())return stop(host,st,1,forest->async_loader->error());
+        const bool cache_read=forest->cook_dir.empty() && !forest->cache_disabled;
+        const bool receipt=cache_read && forest->format==3 &&
+            forest->open_identity_receipt(forest->cache_dir+"/identity.receipt",pack_id);
+        if (receipt) host.log("collision source receipt enabled for this installation");
+        if(opt.async_load || receipt) {
+            auto loader=std::make_unique<AsyncLevelLoader>(forest->cache_dir,opt.package_dir,
+                forest->coalesced,pack_id,forest->format,forest->verify_corners);
+            if (opt.async_load && !loader->error().empty())return stop(host,st,1,loader->error());
+            if (loader->error().empty()) forest->async_loader=std::move(loader);
+        }
+        if(forest->async_loader) {
             host.log("async loader core 2 priority low budget 33554432 depth 1; package link/instantiate remain owner-synchronous; readiness barriers may stall");
             if(!collision_levels.empty())forest->async_loader->prefetch(collision_levels.front());
         }
@@ -1309,6 +1317,11 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st,
             if(used!=colon || request_frame<0) throw std::invalid_argument("frame");
         } catch(const std::exception&) {return stop(host,st,1,"stream_request invalid frame");}
         request_level=opt.stream_request.substr(colon+1);
+        // Only speculate for imminent requests. Visibility remains at the
+        // original deterministic request/activation boundary.
+        if (request_frame==0)
+            if (auto* forest=level_collision_world(); forest && forest->async_loader)
+                forest->async_loader->prefetch(request_level);
     }
     if (opt.particle_blade_probe && game.pawn)
         animtree_bind_blade_probe(lk,apt::property(game.pawn,"Mesh").object());
@@ -1874,6 +1887,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st,
         return stop(host, st, 1, std::string("input: ") + failed_button + " failed");
     if (opt.start == "w1_blade_approach" && !errs.empty())
         return stop(host, st, 1, "w1_blade_approach: " + errs.front().second);
+    if (auto* forest=level_collision_world()) forest->save_identity_receipt();
     return 0;
 }
 
