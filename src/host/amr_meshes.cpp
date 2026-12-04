@@ -1469,9 +1469,11 @@ void render_view(const Scene& scene, const std::vector<Image>& images, const Cam
                             char_light[k] = (w0 * v[0]->light[k] * iw[0] +
                                              w1 * v[1]->light[k] * iw[1] +
                                              w2 * v[2]->light[k] * iw[2]) / invw;
+                        // Match the static scene fragment tint before encoding.
+                        const float gain = additive ? 0.12f : 1.0f;
                         float shaded[3];
                         for (int k = 0; k < 3; ++k) {
-                            float f = tex[k] * lm_rgb[k] * char_light[k];
+                            float f = tex[k] * gain * lm_rgb[k] * char_light[k];
                             if (!lighting_before)
                                 f = reference ? vita::xbox_linear_to_gamma(f)
                                               : vita::xbox_linear_to_gamma_fast(f);
@@ -1490,18 +1492,18 @@ void render_view(const Scene& scene, const std::vector<Image>& images, const Cam
                         const uint8_t g = uint8_t(std::clamp(shaded[1]*255.0f, 0.0f, 255.0f));
                         const uint8_t b = uint8_t(std::clamp(shaded[2]*255.0f, 0.0f, 255.0f));
                         if (additive) {
-                            const float k = 0.12f;
-                            px4[0] = uint8_t(std::min(255.0f, float(px4[0]) + float(r) * k));
-                            px4[1] = uint8_t(std::min(255.0f, float(px4[1]) + float(g) * k));
-                            px4[2] = uint8_t(std::min(255.0f, float(px4[2]) + float(b) * k));
+                            px4[0] = uint8_t(std::min(255, px4[0] + r));
+                            px4[1] = uint8_t(std::min(255, px4[1] + g));
+                            px4[2] = uint8_t(std::min(255, px4[2] + b));
                         } else if (modulate) {
                             px4[0] = uint8_t(float(px4[0]) * float(r) / 255.0f);
                             px4[1] = uint8_t(float(px4[1]) * float(g) / 255.0f);
                             px4[2] = uint8_t(float(px4[2]) * float(b) / 255.0f);
                         } else if (translucent) {
-                            px4[0] = uint8_t((px4[0] + r) / 2);
-                            px4[1] = uint8_t((px4[1] + g) / 2);
-                            px4[2] = uint8_t((px4[2] + b) / 2);
+                            const float alpha = std::clamp(tex[3], 0.f, 1.f);
+                            const uint8_t src[] = {r, g, b};
+                            for (int k = 0; k < 3; ++k)
+                                px4[k] = uint8_t(src[k]*alpha + px4[k]*(1.f-alpha));
                         } else {
                             px4[0] = r; px4[1] = g; px4[2] = b;
                         }
