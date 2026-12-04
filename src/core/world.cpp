@@ -1676,6 +1676,7 @@ void World::prune_level_objects(const std::unordered_set<Object*>& removed) {
     actors_.erase(std::remove_if(actors_.begin(), actors_.end(),
         [&](Object* a) { return removed.count(a); }), actors_.end());
     actor_classes_.clear();
+    tick_class_bindings_.fill({});
     tick_list_.clear();
 }
 

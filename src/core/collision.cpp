@@ -1778,7 +1778,7 @@ const alc3::Instance& CollisionGeometry::live_instance(const InstancedMover& mov
     Object* owner = mover.component->outer;
     const auto offset = [](Object* object, const char* name, PropKind kind, int size) -> int32_t {
         const auto* field = find_prop(object, name);
-        if (!field || field->pk != kind || (kind == PropKind::Struct && field->size() < size)) return -1;
+        if (!field || field->pk != kind || field->size() < size) return -1;
         return field->offset;
     };
     // Bind only layout. Matinee, VM writes and native movement can all change

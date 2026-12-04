@@ -1676,8 +1676,11 @@ void hysteria_move_started(Vm& vm, Frame& frame, Object* move, uint8_t*) {
 }
 
 void bind_hysteria_script(Vm& vm, const char* path, NativeFn implementation) {
-    if (vm.register_native(path, implementation))
-        static_cast<Function*>(vm.linker().find(path, "Function"))->func_flags |= FUNC_Native;
+    if (vm.register_native(path, implementation)) {
+        auto* fn = static_cast<Function*>(vm.linker().find(path, "Function"));
+        fn->func_flags |= FUNC_Native;
+        fn->script.clear();
+    }
 }
 
 } // namespace

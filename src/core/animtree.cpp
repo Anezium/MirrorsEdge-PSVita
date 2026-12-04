@@ -2234,7 +2234,12 @@ bool AnimTreeRuntime::bone_transform(Name bone_name, int space, Vec3* location,
     int index = -1;
     if (!find_bone(impl_->mesh_entry->mesh, bone_name, &index)) return false;
     BoneXform x;
-    if (!compose_component_bone(impl_, size_t(index), &x)) return false;
+    if (space >= 2) {
+        if (impl_->local_pose.size() != impl_->mesh_entry->mesh.bones.size()) return false;
+        x = impl_->local_pose[size_t(index)];
+    } else if (!compose_component_bone(impl_, size_t(index), &x)) {
+        return false;
+    }
     if (space == 0 && impl_->owner) {
         BoneXform actor;
         actor.pos = get_vec(impl_->owner, "Location");
@@ -2244,8 +2249,6 @@ bool AnimTreeRuntime::bone_transform(Name bone_name, int space, Vec3* location,
             std::memcpy(&r, impl_->owner->props + p->offset, sizeof r);
         actor.rot = quat_from_rot(r);
         x = xform_mul(actor, x);
-    } else if (space >= 2) {
-        x = impl_->local_pose[size_t(index)];
     }
     if (location) *location = x.pos;
     if (rotation) *rotation = x.rot;

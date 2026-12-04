@@ -52,7 +52,8 @@ public:
     void save_identity_receipt() const { source_hashes_.save_receipt(); }
     // Adopt an already prepared private level; never rewrites resident arrays.
     bool adopt(const std::string&, std::unique_ptr<CollisionGeometry>);
-    bool add(Linker& lk, const std::string& level, std::string* error);
+    bool add(Linker& lk, const std::string& level, std::string* error,
+             const std::string* next_startup_level = nullptr);
     bool replace_static_mesh(Linker& lk, Object* component);
     void drop(const std::string& level);
     void forget_objects(const std::unordered_set<Object*>& removed);

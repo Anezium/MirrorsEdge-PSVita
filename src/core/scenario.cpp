@@ -952,8 +952,11 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st,
             host.log("async loader core 2 priority low budget 33554432 depth 1; package link/instantiate remain owner-synchronous; readiness barriers may stall");
             if(!collision_levels.empty())forest->async_loader->prefetch(collision_levels.front());
         }
-        for (const auto& name:collision_levels)
-            if (!forest->add(lk,name,&collision_error)) return stop(host,st,1,collision_error);
+        for (size_t i = 0; i < collision_levels.size(); ++i) {
+            const auto* next = i + 1 < collision_levels.size() ? &collision_levels[i + 1] : nullptr;
+            if (!forest->add(lk, collision_levels[i], &collision_error, next))
+                return stop(host, st, 1, collision_error);
+        }
         host.log(format("collision: %llu resident levels, %llu triangles, %llu BVH nodes, %.2f MB; per-level fallbacks %llu",
             (unsigned long long)forest->size(),(unsigned long long)forest->stats().triangles,
             (unsigned long long)forest->stats().bvh_nodes,double(forest->stats().bytes)/1048576.,

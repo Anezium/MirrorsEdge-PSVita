@@ -583,7 +583,8 @@ bool CollisionGeometry::same_triangles(const CollisionGeometry& other,std::strin
     if(error)error->clear();return true;
 }
 
-bool LevelCollisionWorld::add(Linker& lk,const std::string& name,std::string* error) {
+bool LevelCollisionWorld::add(Linker& lk,const std::string& name,std::string* error,
+                              const std::string* next_startup_level) {
     if(level(name)){if(error)error->clear();return true;}
     const uint64_t start=wall_us();
     std::string why,path;
@@ -619,6 +620,9 @@ bool LevelCollisionWorld::add(Linker& lk,const std::string& name,std::string* er
             if (error) *error="async collision source/config/placed-input identity: "+name;
             return false;
         }
+        // Taking this image frees the worker's one slot. Prepare the next
+        // startup image while the owner binds and adopts this one in order.
+        if (next_startup_level) async_loader->prefetch(*next_startup_level);
         if (activation_timing) activation_timing->collision_wait += ready.wait_us;
         const uint64_t binding=wall_us();
         if (format == 3 && ready.geometry->has_terrain_section() != level_has_terrain(lk, name)) {
@@ -652,6 +656,7 @@ bool LevelCollisionWorld::add(Linker& lk,const std::string& name,std::string* er
         prepare_details(ready.cost);
         message(line);if(error)error->clear();return true;
     }
+    if (async_loader && next_startup_level) async_loader->prefetch(*next_startup_level);
     auto geometry=std::make_unique<CollisionGeometry>();bool loaded=false;
     if(identity && cook_dir.empty() && !cache_disabled && !cache_dir.empty()) {
         path=cache_dir+"/"+name+"-"+id.digest+".alc";
