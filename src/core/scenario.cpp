@@ -3,6 +3,7 @@
 #include "scenario.h"
 #include "activation_bundle.h"
 
+#include <ctime>
 #include <algorithm>
 #include <cmath>
 #include <cstdarg>
@@ -849,7 +850,8 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st,
     std::unique_ptr<CheckpointRuntime> checkpoint_runtime;
     if (!opt.save_dir.empty() && opt.levels.front() != "AliceEntry") {
         checkpoint_runtime = std::make_unique<CheckpointRuntime>(opt.save_dir, streaming, checkpoint_log,
-                                                                 checkpoint_pack);
+                                                                 checkpoint_pack,
+                                                                 [&host] { return host.checkpoint_utc_seconds(); });
         world.checkpoint_runtime = checkpoint_runtime.get();
     }
     if (streaming) {
@@ -2155,6 +2157,10 @@ bool parse_run_config(const std::string& text, RunConfig* out, std::string* why)
     }
     *out = cfg;
     return true;
+}
+
+int64_t ScenarioHost::checkpoint_utc_seconds() {
+    return int64_t(std::time(nullptr));
 }
 
 int run_scenario(ScenarioHost& host, const ScenarioOptions& options, ScenarioStats* stats) {

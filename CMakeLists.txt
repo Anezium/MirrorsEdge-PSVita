@@ -385,6 +385,8 @@ else()
   target_link_libraries(amr_ch2_docks_fixture amr_core)
   add_executable(amr_ch2_tundra_fixture tests/unit/ch2_tundra_fixture.cpp)
   target_link_libraries(amr_ch2_tundra_fixture amr_core)
+  add_executable(amr_ch2_depths_fixture tests/unit/ch2_depths_fixture.cpp)
+  target_link_libraries(amr_ch2_depths_fixture amr_core)
   add_executable(amr_w2_final_fixture tests/unit/w2_final_fixture.cpp)
   target_link_libraries(amr_w2_final_fixture amr_core)
 
@@ -418,6 +420,18 @@ else()
         $<TARGET_FILE:amr_ch2_tundra_fixture> "${lane}"
         "${AMR_CH2_TUNDRA_VECTORS}" "${AMR_CH2_TUNDRA_EVIDENCE}")
       set_tests_properties(ch2_tundra_${lane} PROPERTIES LABELS "private-data" SKIP_RETURN_CODE 77)
+    endforeach()
+  endif()
+
+  set(AMR_CH2_DEPTHS_S1 "" CACHE FILEPATH "Owner's Chapter 2 W2 Crash/Town vectors")
+  set(AMR_CH2_DEPTHS_S2 "" CACHE FILEPATH "Owner's Chapter 2 W2 Theatre/exit vectors")
+  if(Python3_Interpreter_FOUND AND Python3_VERSION VERSION_GREATER_EQUAL 3.10 AND
+      AMR_CH2_DEPTHS_S1 AND AMR_CH2_DEPTHS_S2)
+    foreach(lane vectors route)
+      add_test(NAME ch2_depths_${lane} COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/test_ch2_depths.py"
+        $<TARGET_FILE:amr_ch2_depths_fixture> "${lane}" "${AMR_CH2_DEPTHS_S1}" "${AMR_CH2_DEPTHS_S2}")
+      set_tests_properties(ch2_depths_${lane} PROPERTIES LABELS "private-data" SKIP_RETURN_CODE 77)
     endforeach()
   endif()
 

@@ -11,6 +11,7 @@
 #include "movement.h"
 #include "natives_kynapse.h"
 #include "npc_notifies.h"
+#include "projectile.h"
 #include "ue_math.h"
 #include "weapon_contact.h"
 #include "world.h"
@@ -51,9 +52,14 @@ void reset_projectile_impl(Vm& vm, Frame& frame, Object* weapon, Object* project
     if (!projectile) return;
     auto& world = *vm.world;
     auto* config = world.get_object(projectile, "ProjTrace");
-    if (!config || !config->is_a(vm.linker().find_class("AliceGame.AliceGameProjectileTrace_CurveToDestNoXY")) ||
-        !weapon->is_a(vm.linker().find_class("AliceGame.WeaponForNPC")))
-        vm.fail(&frame, "unresolved projectile trace initializer outside the NPC CurveToDestNoXY lane");
+    const bool direct = config &&
+        (config->is_a(vm.linker().find_class("AliceGame.AliceGameProjectileTrace_DirectLine")) ||
+         config->is_a(vm.linker().find_class("AliceGame.AliceGameProjectileTrace_DirectLineInfinity")));
+    const bool curved = config && config->is_a(vm.linker().find_class("AliceGame.AliceGameProjectileTrace_CurveToDestNoXY"));
+    if ((!direct && !curved) || !weapon || !weapon->is_a(vm.linker().find_class("AliceGame.WeaponForNPC")))
+        vm.fail(&frame, "unresolved NPC projectile trace initializer: " + projectile->cls->path() +
+            " weapon=" + (weapon ? weapon->cls->path() : "None") +
+            " trace=" + (config ? config->cls->path() : "None"));
     auto* shooter = world.get_object(weapon, "Instigator");
     if (!shooter) return;
     const auto* brain = kynapse_controller_brain(world, world.get_object(shooter, "Controller"));
@@ -73,40 +79,49 @@ void reset_projectile_impl(Vm& vm, Frame& frame, Object* weapon, Object* project
         }
     }, [&](Function* fn, const uint8_t* parms) {
         if (fn->return_prop) std::memcpy(&destination, parms + fn->return_prop->offset, sizeof(destination));
-    }, true)) vm.fail(&frame, "EyePot target GetTargetLocation failed");
+    }, true)) vm.fail(&frame, "NPC target GetTargetLocation failed");
 
     const auto sockets = read<ScriptArray>(weapon, "RangeAttackSocketArray");
     const int32_t index = read<int32_t>(weapon, "CurrentRangeAttackSocketIndex", -1);
     const Name socket = sockets.data && index >= 0 && index < sockets.num ?
         static_cast<const Name*>(sockets.data)[index] : world.get_name(weapon, "RangeAttackSocket");
-    Vec3 socket_location;
-    Rot3 socket_rotation;
-    if (animtree_world_socket(world, read<Object*>(shooter, "Mesh"), shooter, socket, &socket_location, &socket_rotation)) {
-        world.event_parms(projectile, "SetLocation", [&](Function* fn, uint8_t* parms) {
-            set(fn, parms, "NewLocation", socket_location);
-        }, {}, true);
-        position = world.get_vec(projectile, "Location");
-        world.set_rot(projectile, "Rotation", socket_rotation);
-        float vector[3];
-        rot_to_vector(socket_rotation.pitch, socket_rotation.yaw, vector);
-        velocity = scale({vector[0], vector[1], vector[2]}, speed);
-    }
     if (!(speed > 0.f)) vm.fail(&frame, "NPC projectile trace has nonpositive RefSpeed");
-    const auto initial = npc_projectile_trace_init(position, velocity, destination, speed, max_distance,
-        world.get_bool(config, "bNeedUpdateAccelarationWhenInit"));
-    world.set_bool(config, "bInRebounding", false);
-    world.set_object(config, "TargetEnemyActor", target);
-    world.set_float(config, "RefSpeed", speed);
-    world.set_float(config, "FlightTime", initial.flight_time);
-    world.set_vec(config, "DestLocation", initial.destination);
-    world.set_vec(projectile, "Velocity", initial.velocity);
-    world.set_vec(projectile, "Acceleration", initial.acceleration);
-    world.set_float(projectile, "LifeSpan", initial.life_span);
+    if (direct || world.get_bool(weapon, "bUseReferenceFireSocket")) {
+        world.set_object(config, "TargetEnemyActor", target);
+        world.set_float(config, "RefSpeed", speed);
+        world.set_vec(config, "DestLocation", destination);
+        init_projectile_trace(vm, config, weapon, projectile, max_distance);
+        position = world.get_vec(projectile, "Location");
+    } else {
+        Vec3 socket_location;
+        Rot3 socket_rotation;
+        if (animtree_world_socket(world, read<Object*>(shooter, "Mesh"), shooter, socket, &socket_location, &socket_rotation)) {
+            world.event_parms(projectile, "SetLocation", [&](Function* fn, uint8_t* parms) {
+                set(fn, parms, "NewLocation", socket_location);
+            }, {}, true);
+            position = world.get_vec(projectile, "Location");
+            world.set_rot(projectile, "Rotation", socket_rotation);
+            float vector[3];
+            rot_to_vector(socket_rotation.pitch, socket_rotation.yaw, vector);
+            velocity = scale({vector[0], vector[1], vector[2]}, speed);
+        }
+        const auto initial = npc_projectile_trace_init(position, velocity, destination, speed, max_distance,
+            world.get_bool(config, "bNeedUpdateAccelarationWhenInit"));
+        world.set_bool(config, "bInRebounding", false);
+        world.set_object(config, "TargetEnemyActor", target);
+        world.set_float(config, "RefSpeed", speed);
+        world.set_float(config, "FlightTime", initial.flight_time);
+        world.set_vec(config, "DestLocation", initial.destination);
+        world.set_vec(projectile, "Velocity", initial.velocity);
+        world.set_vec(projectile, "Acceleration", initial.acceleration);
+        if (!world.get_bool(projectile, "bPersistentProjectile"))
+            world.set_float(projectile, "LifeSpan", initial.life_span);
+    }
     world.set_vec(projectile, "LastLocation", position);
     world.set_bool(projectile, "bInExplodeDamage", false);
     world.set_float(projectile, "RadiusDamageLeftTime", world.get_float(projectile, "RadiusDamageTime"));
     trace(world, "launch " + projectile->path() + " socket=" + names().str(socket) + " target=" +
-          (target ? target->path() : "None") + " flight=" + std::to_string(initial.flight_time));
+          (target ? target->path() : "None") + " flight=" + std::to_string(world.get_float(config, "FlightTime")));
 }
 
 void get_target_location(Vm& vm, Frame& frame, Object* actor, uint8_t* result) {

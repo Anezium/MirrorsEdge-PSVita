@@ -28,6 +28,8 @@ void npc_set_pawn_hidden(World& world, Object* pawn, bool hidden);
 // NPCAttachedActors[index] actor only; stores the request in bHiddenBackup even
 // when the effective state does not change. Returns false when unresolved.
 bool npc_set_attached_hidden(World& world, Object* pawn, int32_t index, bool hide);
+// Sphinx opcode 34 selects the live equipped component without detaching it.
+bool npc_set_attachment_component_hidden(World& world, Object* pawn, int32_t index, bool hide);
 
 // AliceGameKynapsePawn.UnattachCustomComponent (retail 0x82ADCCF0): hands the
 // live mesh of NPCAttachmentComponentsArray[index] to a spawned

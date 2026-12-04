@@ -439,8 +439,14 @@ struct WorldService::Impl {
                 SPHINX_TRACE(*this, "attack rejected pick=%d in_range=%d phase=%d", pick, in_range, int(phase));
                 return;
             }
+            // A group without attack packages has no action to dispatch.
+            // Cannon Crab, for example, has a close-group condition but no
+            // melee table. Do not invent a fallback attack in the other group.
+            if (table.empty()) return;
             if (size_t(slot) >= table.size()) {
-                fail("attack dispatch index out of range");
+                fail("attack dispatch index out of range on " + pawn->cls->path() +
+                     " group=" + std::to_string(dispatch_group) + " slot=" + std::to_string(slot) +
+                     " size=" + std::to_string(table.size()));
                 return;
             }
             const auto name = package_name(table[slot]);
@@ -1145,6 +1151,10 @@ struct WorldService::Impl {
                     world().set_bool(pawn, "bSkipCheckTeapotCannon", !fields.integer("bBlockTC"));
                     return true;
                 }
+                case 34:
+                    npc_set_attachment_component_hidden(world(), pawn, fields.integer("ComponentID", -1),
+                                                        fields.integer("bHide", 1) != 0);
+                    return true;
                 case 38:
                     npc_kill_attached_actor(world(), pawn, fields.integer("ActorID", -1));
                     return true;

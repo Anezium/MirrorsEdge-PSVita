@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <memory>
 
 #include "checkpoint_store.h"
@@ -17,7 +18,7 @@ void checkpoint_utc_date(int64_t seconds, uint32_t date[4]);
 class CheckpointRuntime {
 public:
     CheckpointRuntime(std::string dir, Streaming* stream, CheckpointStore::Log log,
-                      std::string pack_id);
+                      std::string pack_id, std::function<int64_t()> utc_seconds = {});
     bool request(World& world, Object* controller);
     void poll_write(World& world);
     void end_tick(World& world);
@@ -28,6 +29,7 @@ private:
     Streaming* stream_;
     CheckpointStore::Log log_;
     std::string pack_id_;
+    std::function<int64_t()> utc_seconds_;
     uint8_t pending_ = 0;
     Vec3 location_{};
 };

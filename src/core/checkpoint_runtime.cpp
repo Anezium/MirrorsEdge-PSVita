@@ -170,13 +170,7 @@ std::array<int32_t, 4> persisted_weapon_levels(World& w, Object* controller, Obj
     return slots;
 }
 
-void date_now(CheckpointSnapshot& s) {
-    // The first std::gmtime call on the host initializes time-zone state,
-    // which cost about 0.3 ms of the capture.
-    checkpoint_utc_date(int64_t(std::time(nullptr)), s.date);
-}
-
-CheckpointSnapshot capture(World& w, Streaming* stream, const Vec3& location) {
+CheckpointSnapshot capture(World& w, Streaming* stream, const Vec3& location, int64_t utc_seconds) {
     CheckpointSnapshot s;
     auto* wi = w.world_info();
     auto* game = w.get_object(wi, "Game");
@@ -185,7 +179,7 @@ CheckpointSnapshot capture(World& w, Streaming* stream, const Vec3& location) {
     if (!wi || !wi->package || !controller) throw std::runtime_error("checkpoint requires a live local player");
     s.map = wi->package->name();
     s.location = location;
-    date_now(s);
+    checkpoint_utc_date(utc_seconds, s.date);
     if (auto* audio = audio_instance(); audio && audio->owns_world(w))
         s.cue = audio->checkpoint_music();
 
@@ -320,8 +314,9 @@ void checkpoint_utc_date(int64_t seconds, uint32_t date[4]) {
 }
 
 CheckpointRuntime::CheckpointRuntime(std::string dir, Streaming* stream, CheckpointStore::Log log,
-                                     std::string pack_id)
-    : store_(std::move(dir)), stream_(stream), log_(std::move(log)), pack_id_(std::move(pack_id)) {}
+                                     std::string pack_id, std::function<int64_t()> utc_seconds)
+    : store_(std::move(dir)), stream_(stream), log_(std::move(log)), pack_id_(std::move(pack_id)),
+      utc_seconds_(std::move(utc_seconds)) {}
 
 bool CheckpointRuntime::request(World& w, Object* controller) {
     const auto* wi = w.world_info();
@@ -354,7 +349,8 @@ void CheckpointRuntime::end_tick(World& w) {
         pending_ = 4;
         w.set_byte(engine, "PendingCheckpointAction", pending_);
         try {
-            auto record = capture(w, stream_, location_);
+            const int64_t now = utc_seconds_ ? utc_seconds_() : int64_t(std::time(nullptr));
+            auto record = capture(w, stream_, location_, now);
             record.core_revision = body_blob_revision();
             record.pack_id = pack_id_;
             const auto us = std::chrono::duration_cast<std::chrono::microseconds>(

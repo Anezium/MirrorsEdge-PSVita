@@ -365,6 +365,8 @@ public:
 
     // Monotonic clock in milliseconds.
     virtual double now_ms() = 0;
+    // Wall clock for the persisted UTC checkpoint date, separate from timing.
+    virtual int64_t checkpoint_utc_seconds();
     // Allocator statistics; the host returns an invalid sample.
     virtual HeapSample heap() { return {}; }
     // Opens one package. `stream` asks for Package::Mode::kStream.

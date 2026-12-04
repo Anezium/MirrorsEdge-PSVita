@@ -63,6 +63,14 @@ uint32_t crc32(const CheckpointBytes& data) {
 
 } // namespace
 
+TEST(checkpoint_persistent_chapter_identifier_is_not_a_package_path) {
+    for (const char* map : {"Chapter2_W2_P", "Chapter2_W3_P", "Chapter3_L1_P"})
+        CHECK(checkpoint_supported_map(map));
+    for (const char* map : {"AliceEntry", "Chapter2_W0_P", "Chapter2_W2_Cin_232",
+                            "Chapter2_W2_P.upk", "../Chapter2_W2_P", "Chapter2/W2_P", "Chapter2_W"})
+        CHECK(!checkpoint_supported_map(map));
+}
+
 TEST(checkpoint_tv0029_prefix_snapshot_version_and_crc) {
     const auto src = snapshot();
     const auto bytes = encode_checkpoint(src);
