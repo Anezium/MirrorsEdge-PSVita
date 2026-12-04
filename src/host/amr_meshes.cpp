@@ -34,6 +34,7 @@
 #include "vita/npc_light.h"
 #include "vita/scene_batch.h"
 #include "host/irradiance_bake.h"
+#include "host/scene_material.h"
 #include "core/package.h"
 #include "core/props.h"
 #include "core/scene_binding.h"
@@ -435,11 +436,12 @@ Slot& get_slot(SlotTable* table, Scene* scene, const MaterialInfo& info,
     s.key = key;
     s.name = name;
     s.texture = texture;
-    s.two_sided = info.two_sided;
-    s.masked = info.blend == MaterialBlend::Masked;
-    s.translucent = info.blend == MaterialBlend::Translucent;
-    s.additive = info.blend == MaterialBlend::Additive;
-    s.modulate = info.blend == MaterialBlend::Modulate;
+    const uint32_t flags = host::scene_material_flags(info.blend, info.two_sided);
+    s.two_sided = flags & vita::kMaterialTwoSided;
+    s.masked = flags & vita::kMaterialMasked;
+    s.translucent = flags & vita::kMaterialTranslucent;
+    s.additive = flags & vita::kMaterialAdditive;
+    s.modulate = flags & vita::kMaterialModulate;
     s.lightmap = lightmap;
     s.material_id = int(table->slots.size());
     s.source = source;
@@ -746,11 +748,11 @@ bool write_scene_file(Scene* scene, const std::string& path, std::string* error)
         put_string(&strings, m.name, &name_off);
         const int ti = m.texture.empty() ? -1 : texture_index[m.texture];
         uint32_t flags = 0;
-        if (m.two_sided) flags |= 1;
-        if (m.masked) flags |= 2;
-        if (m.translucent) flags |= 4;
-        if (m.additive) flags |= 8;
-        if (m.modulate) flags |= 16;
+        if (m.two_sided) flags |= vita::kMaterialTwoSided;
+        if (m.masked) flags |= vita::kMaterialMasked;
+        if (m.translucent) flags |= vita::kMaterialTranslucent;
+        if (m.additive) flags |= vita::kMaterialAdditive;
+        if (m.modulate) flags |= vita::kMaterialModulate;
         put_u32le(&material_data, uint32_t(int32_t(ti)));
         put_u32le(&material_data, flags);
         put_u32le(&material_data, name_off);
@@ -1691,10 +1693,13 @@ int main(int argc, char** argv) {
         return info;
     };
     std::unordered_set<std::string> missing_textures;
-    auto texture_for = [&](const MaterialInfo& info, std::string* texture) {
+    std::unordered_map<std::string, host::SceneTextureAlpha> texture_alpha;
+    auto texture_for = [&](MaterialInfo& info, std::string* texture) {
         *texture = info.texture_name;
+        std::string path;
         if (!info.texture_name.empty()) {
-            if (texture_path(opt, info.texture_name).empty()) {
+            path = texture_path(opt, info.texture_name);
+            if (path.empty()) {
                 texture->clear();
                 if (missing_textures.insert(info.texture_name).second) {
                     ++stats.texture_files_missing;
@@ -1702,6 +1707,19 @@ int main(int argc, char** argv) {
                 }
             }
         }
+        const auto blend = host::classify_scene_blend(info, [&] {
+            if (path.empty()) return host::SceneTextureAlpha::Unavailable;
+            auto cached = texture_alpha.find(path);
+            if (cached != texture_alpha.end()) return cached->second;
+            TextureData data;
+            const auto alpha = read_vita_texture(path, &data, nullptr)
+                                   ? host::scene_texture_alpha(data)
+                                   : host::SceneTextureAlpha::Unavailable;
+            texture_alpha.emplace(path, alpha);
+            return alpha;
+        });
+        info.blend = blend.mode;
+        return blend.draw;
     };
 
     // Lightmap table: one entry per distinct cooked FLightMap2D binding. The
@@ -1871,7 +1889,7 @@ int main(int argc, char** argv) {
                 // PF_TwoSided = 0x100 in UE3 PolyFlags.
                 if (bd.poly_flags & 0x100) info.two_sided = true;
                 std::string texture;
-                texture_for(info, &texture);
+                if (!texture_for(info, &texture)) continue;
                 std::string name = info.name.empty() ? "BSP" : info.name;
                 ++stats.bsp_node_draws;
                 if (!texture.empty()) {
@@ -1959,7 +1977,7 @@ int main(int argc, char** argv) {
                 if (skip_material(info.name)) continue;
                 if (info.unresolved && info.texture_name.empty()) continue;
                 std::string texture;
-                texture_for(info, &texture);
+                if (!texture_for(info, &texture)) continue;
                 if (!texture.empty()) ++stats.sections_resolved;
                 Slot& slot = get_slot(&slots, &scene, info, texture,
                                       info.name.empty() ? "mesh" : info.name, 0, lightmap);
@@ -2037,7 +2055,7 @@ int main(int argc, char** argv) {
             if (skip_material(info.name)) continue;
             if (info.unresolved && info.texture_name.empty()) continue;
             std::string texture;
-            texture_for(info, &texture);
+            if (!texture_for(info, &texture)) continue;
             if (!texture.empty()) ++stats.sections_resolved;
             Slot& slot = get_slot(&slots, &scene, info, texture,
                                   info.name.empty() ? "mesh" : info.name, 0, lightmap, binding);
