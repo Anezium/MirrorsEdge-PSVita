@@ -675,12 +675,32 @@ void aim(ScenarioOptions& opt, Host& host) {
 }
 
 void natural(const std::string& mode, ScenarioOptions& opt, Host& host, const std::string& package_dir) {
+    const bool handoff = mode == "handoff";
+    const std::string docks = "Chapter2_L1_P";
+    bool arrived = false;
     Movie movie;
+    if (handoff) {
+        opt.follow_chapter_travel = true;
+        opt.level_collision = 1;
+        opt.collision_cache_disabled = true;
+    }
     if (mode != "invalid") opt.bink_backend = &movie;
     int pulse = -1, delay_at = -1, travel_at = -1;
     bool acknowledged = false;
     opt.frames.begin = [&](const ScenarioFrame& f, float*) {
         auto& world = *f.world;
+        if (world.chapter_arrival() >= 0) {
+            require(handoff && world.chapter_arrival() == 13 &&
+                    world.world_info() && world.world_info()->package->name() == docks,
+                    "LoadChapter did not deliver the chapter-13 latch to Docks");
+            if (activate_count(f, "Chapter2_L1_Cin_211", 310) != 1) return true;
+            auto* event = export_at(f, docks.c_str(), 126);
+            require(event && get_int(world, event, "TriggerCount") == 1 &&
+                    activate_count(f, docks.c_str(), 107) == 1,
+                    "Docks arrival did not checkpoint before Cin_211");
+            arrived = true;
+            return false;
+        }
         if (f.frame == 0) {
             auto* manager = world.get_object(f.game->game, "MyCheckPointManager");
             require(manager, "checkpoint manager missing");
@@ -736,6 +756,11 @@ void natural(const std::string& mode, ScenarioOptions& opt, Host& host, const st
             movie.stops == (mode == "skipped" || mode == "stop" ? 1 : 0), "wrong backend state");
     require(delay_at >= 0 && travel_at - delay_at >= 30 && travel_at - delay_at <= 32,
             "chapter travel did not wait for the authored one-second delay");
+    if (handoff) {
+        require(arrived && stats.travel_map.empty(), "Docks handoff never started Cin_211");
+        std::cout << "w2final witness handoff cooked LoadChapter(13), Docks chapter event, checkpoint and Cin_211\n";
+        return;
+    }
     require(stats.travel_map == "Chapter2_L1_P" && stats.travel_chapter == "C2_L_Docks" &&
             stats.travel_chapter_index == 13 && !stats.title_continue && !stats.title_new_game,
             "incorrect chapter travel receipt");

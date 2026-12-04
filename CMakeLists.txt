@@ -381,6 +381,8 @@ else()
       set_tests_properties(w2_${lane}_${mode} PROPERTIES LABELS "private-data" SKIP_RETURN_CODE 77)
     endforeach()
   endforeach()
+  add_executable(amr_ch2_docks_fixture tests/unit/ch2_docks_fixture.cpp)
+  target_link_libraries(amr_ch2_docks_fixture amr_core)
   add_executable(amr_w2_final_fixture tests/unit/w2_final_fixture.cpp)
   target_link_libraries(amr_w2_final_fixture amr_core)
 
@@ -405,7 +407,20 @@ else()
   set(AMR_W2_MECHANICS_VECTORS "" CACHE FILEPATH "Owner's TV-0057.json")
   set(AMR_W2_FINAL_VECTORS "" CACHE FILEPATH "Owner's TV-0061.json")
   set(AMR_W2_FINAL_FACTORIES "" CACHE FILEPATH "Owner's w2-final-wings-factories.json")
+  set(AMR_CH2_DOCKS_VECTORS "" CACHE FILEPATH "Owner's Chapter 2 London Docks vectors")
   if(Python3_Interpreter_FOUND AND Python3_VERSION VERSION_GREATER_EQUAL 3.9)
+    if(AMR_CH2_DOCKS_VECTORS)
+      add_test(NAME ch2_docks_handoff COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/test_w2_final.py"
+        $<TARGET_FILE:amr_w2_final_fixture> handoff)
+      set_tests_properties(ch2_docks_handoff PROPERTIES LABELS "private-data" SKIP_RETURN_CODE 77)
+      foreach(lane IN ITEMS vectors route)
+        add_test(NAME ch2_docks_${lane} COMMAND "${Python3_EXECUTABLE}" -B
+          "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/test_ch2_docks.py"
+          $<TARGET_FILE:amr_ch2_docks_fixture> "${lane}" "${AMR_CH2_DOCKS_VECTORS}")
+        set_tests_properties(ch2_docks_${lane} PROPERTIES LABELS "private-data" SKIP_RETURN_CODE 77)
+      endforeach()
+    endif()
     if(AMR_W2_FINAL_VECTORS AND AMR_W2_FINAL_FACTORIES)
       add_test(NAME w2final_tv0061 COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/test_tv0061.py"
