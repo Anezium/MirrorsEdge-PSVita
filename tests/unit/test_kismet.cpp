@@ -791,6 +791,17 @@ TEST(kismet_switch_indices_selects_one_output) {
     CHECK(k.activate_input(sw, 0));
     k.tick(1.f / 30.f);
     CHECK(Builder::get_int(v0, "bValue") == 0); // wrapped to the disabled Link 1
+
+    // Linked Index still advances even when the selected output is auto-disabled.
+    Object* index = b.make("Engine.SeqVar_Int", seq, "SwitchLinkedIndex");
+    CHECK(index);
+    if (!index) return;
+    Builder::set_int(index, "IntValue", 2);
+    Builder::set_int_array(sw, "Indices", {1});
+    Builder::variable(sw, 0, "Index", f.lk.find_class("Engine.SeqVar_Int"), {index}, true);
+    CHECK(k.activate_input(sw, 0));
+    k.tick(1.f / 30.f);
+    CHECK(Builder::get_int(index, "IntValue") == 1);
 }
 
 TEST(kismet_playsound_waits_the_cue_duration) {

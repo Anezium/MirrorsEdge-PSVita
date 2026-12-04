@@ -3267,14 +3267,6 @@ void n_LoadWonderlandDressPackage(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (apply_wonderland_dress(w, self, dress, outfit, pkg, controller, movie) && r) put_int(r, 1);
 }
 
-void n_IsLoadingWonderlandDressPackage(Vm& vm, Frame& f, Object* self, uint8_t* r) {
-    const uint8_t dress = vm.get_byte(f);
-    vm.finish(f);
-    auto& w = W(vm, f);
-    if (r) put_bool(r, w.get_byte(self, "AliceDressLoadStep") != 0 &&
-                      w.get_byte(self, "PendingWonderlandDress") == dress);
-}
-
 // Camera preset getters: zero the out struct and report false; there is no
 // camera preset state without cameras.
 void zero_out_struct(Vm& vm, Frame& f) {
@@ -6920,7 +6912,6 @@ void register_engine_actor_natives(Vm& vm, World& world) {
                     n_LoadLastCheckpointFromTitleMenu),
         NATIVE_CASE("Engine.MaterialInstanceTimeVarying.SetScalarStartTime", n_SetScalarStartTime),
         NATIVE_CASE("AliceGame.AlicePawn.GetUserWonderlandDress", n_GetUserWonderlandDress),
-        NATIVE_CASE("AliceGame.AlicePawn.IsLoadingWonderlandDressPackage", n_IsLoadingWonderlandDressPackage),
         NATIVE_CASE("AliceGame.AlicePawn.LoadWonderlandDressPackage", n_LoadWonderlandDressPackage),
         NATIVE_CASE("AliceGame.AlicePawn.IsLoadingWonderlandDressPackage", n_IsLoadingWonderlandDressPackage),
         NATIVE_CASE("AliceGame.AliceGameEngine.GetAliceKeys", n_GetAliceKeys),
