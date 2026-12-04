@@ -42,7 +42,7 @@ public:
     // Cooked Kismet HUD tutorial state, independent of focused GFx lessons.
     void set_timed_kismet_text(uint8_t kind, std::string text, float duration);
     const std::string& kismet_chapter_card() const { return kismet_chapter_card_; }
-    void set_kismet_tutorial(const char* key) { kismet_tutorial_ = key; }
+    void set_kismet_tutorial(const char* key) { kismet_tutorial_ = key; tutorial_expiry_ = 0; }
     const std::string& kismet_tutorial() const { return kismet_tutorial_; }
     void request_title_new_game() { title_new_game_ = true; }
     void request_title_continue() { title_continue_ = true; }
