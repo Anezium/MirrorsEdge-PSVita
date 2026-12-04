@@ -8,6 +8,7 @@
 // below, keyed by controller (docs/KNOWN_DIVERGENCES.md).
 #include "natives_kynapse.h"
 
+#include <algorithm>
 #include <cstring>
 #include <functional>
 #include <set>
@@ -133,6 +134,59 @@ void n_NotifyEventBeLockOn(Vm& vm, Frame& f, Object* self, uint8_t*) {
     World& world = *world_of(vm, f);
     if (auto* service = world.sphinx_service(); service && kynapse_controller_brain(world, self))
         service->queue_subcondition(world.get_object(self, "Pawn"), {0, {}, 0, 0});
+}
+
+void n_SphinxSubConditionNotify(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Object* action = vm.get_object(f);
+    vm.finish(f);
+    auto& world = *world_of(vm, f);
+    const Name name = world.get_name(action, "EventName");
+    if (auto* service = world.sphinx_service();
+        service && !name.none() && kynapse_controller_brain(world, self))
+        service->queue_subcondition(world.get_object(self, "Pawn"), {2, names().str(name), 0, 0});
+}
+
+void queue_named_condition(World& world, Object* controller, const char* kind,
+                           int32_t actor_id, int32_t previous = 0, int32_t current = 0) {
+    auto* service = world.sphinx_service();
+    if (!service || !kynapse_controller_brain(world, controller)) return;
+    const auto tag = names().make(kind);
+    // Resolve against the cooked condition enum instead of a separate list of
+    // case numbers. These notifications are infrequent (attachment damage).
+    for (auto* object : world.linker().objects()) {
+        if (!object || object->kind != ObjKind::Enum) continue;
+        const auto& values = static_cast<Enum*>(object)->values;
+        const auto found = std::find(values.begin(), values.end(), tag);
+        if (found == values.end()) continue;
+        service->queue_subcondition(world.get_object(controller, "Pawn"),
+            {uint8_t(found - values.begin()), kind, actor_id, previous, current});
+        return;
+    }
+}
+
+void n_NotifyAttachedActorDamage(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const auto id = vm.get_int(f);
+    const auto previous = vm.get_int(f);
+    const auto current = vm.get_int(f);
+    vm.get_object(f);  // Damage class is not a predicate of these attachment rows.
+    vm.finish(f);
+    auto& w = *world_of(vm, f);
+    queue_named_condition(w, self, "e_SMACT_DetectNPCAttachedActorDamage", id);
+    queue_named_condition(w, self, "e_SMACT_DetectNPCAttachedActorDamagePercent", id, previous, current);
+}
+
+void n_NotifyAttachedActorDead(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const auto id = vm.get_int(f);
+    vm.finish(f);
+    queue_named_condition(*world_of(vm, f), self, "e_SMACT_DetectNPCAttachedActorDead", id);
+}
+
+void n_ToggleNotifyTeammateFight(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const bool notify = vm.get_bool(f);
+    vm.finish(f);
+    auto& world = *world_of(vm, f);
+    if (kynapse_controller_brain(world, self))
+        world.set_bool(world.get_object(self, "Pawn"), "bNotifyTeammateToFight", notify);
 }
 
 void n_RegisterSphinxEvent(Vm& vm, Frame& f, Object* self, uint8_t*) {
@@ -510,6 +564,10 @@ void register_kynapse_natives(Vm& vm, World& world) {
         {"AliceGame.AlicePlayerController.KynapseTakeDamager", n_KynapseTakeDamager},
         {"AliceGame.AliceGameKynapseAIController.NotifyEventBeLockOn", n_NotifyEventBeLockOn},
         {"AliceGame.AliceGameKynapseAIController.RegisterSphinxEvent", n_RegisterSphinxEvent},
+        {"AliceGame.AliceGameKynapseAIController.SphinxSubConditionNotify", n_SphinxSubConditionNotify},
+        {"AliceGame.AliceGameKynapseAIController.ToggleNotifyTeammateFight", n_ToggleNotifyTeammateFight},
+        {"AliceGame.AliceGameKynapseAIController.NotifyAttachedActorDamage", n_NotifyAttachedActorDamage},
+        {"AliceGame.AliceGameKynapseAIController.NotifyAttachedActorDead", n_NotifyAttachedActorDead},
         {"AliceGame.AliceGameKynapseAIController.NotifyNPCLandedFromFalling", n_NotifyNPCLandedFromFalling},
         {"AliceGame.AliceGameKynapseAIController.KynapsePawnDied", n_KynapsePawnDied},
         {"AliceGame.AliceGameKynapseAIController.NotifyShieldReact", n_NotifyShieldReact},

@@ -97,7 +97,9 @@ bool uses_retail_cinematic_handler(const Object* op) {
 bool uses_stock_action_handler(const Object* op) {
     if (!op || !op->cls) return false;
     const auto& cls = op->cls->path();
-    if (cls == "AliceGame.SeqAct_ForceResetCamera") return true;
+    if (cls == "AliceGame.SeqAct_ForceResetCamera" ||
+        cls == "AliceGame.SeqAct_UpgradeHealth" ||
+        cls == "AliceGame.SeqAct_JumpPadGrowing") return true;
     if (retail_extent_enabled() && cls == "AliceGame.SeqAct_SwitchLand") return true;
     if (uses_retail_cinematic_handler(op)) return true;
 
@@ -1577,6 +1579,20 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             for (Object* ev : receivers->second)
                 activate_event(ev, instigator, instigator);
         }
+    } else if (retail_extent_enabled() && cls == "Engine.SeqAct_SetInt") {
+        int32_t result = 0;
+        for (auto* value : named_variables(op, "Value")) {
+            bool valid = false;
+            result += var_int(value, &valid);
+        }
+        for (auto* target : named_variables(op, "Target")) set_var_int(target, result);
+    } else if (retail_extent_enabled() && cls == "Engine.SeqAct_SetObject") {
+        const auto values = named_variables(op, "Value");
+        auto* value = values.empty() ? world_.get_object(op, "DefaultValue") : var_object(values.front());
+        for (auto* target : named_variables(op, "Target")) {
+            if (!kprop(target, KObjValue)) target = resolve_named(target);
+            if (target) kset_object(target, KObjValue, value);
+        }
     } else if (cls == "Engine.SeqAct_SetBool") {
         bool value = kbool(op, KDefaultValue);
         std::vector<Object*> vals = named_variables(op, "Value");
@@ -1603,10 +1619,14 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             }
         }
     } else if (cls == "Engine.SeqAct_Destroy" || cls == "AliceGame.SeqAct_ToggleContextActor" ||
-               cls == "Kynapse.SeqAct_SphinxNotifyKismetControl") {
+               cls == "Kynapse.SeqAct_SphinxNotifyKismetControl" ||
+               cls == "Kynapse.SeqAct_SphinxSubConditionNotify" ||
+               cls == "Kynapse.SeqAct_SphinxNotifyTeammateFight") {
         if (!kbool(op, KbCallHandler)) return;
-        const bool sphinx = cls == "Kynapse.SeqAct_SphinxNotifyKismetControl";
-        const char* handler = sphinx ? "OnSphinxNotifyKismetControl" :
+        const bool sphinx = cls.rfind("Kynapse.", 0) == 0;
+        const char* handler = cls == "Kynapse.SeqAct_SphinxSubConditionNotify" ? "OnSphinxSubConditionNotify" :
+                              cls == "Kynapse.SeqAct_SphinxNotifyTeammateFight" ? "OnSphinxNotifyTeammateFight" :
+                              sphinx ? "OnSphinxNotifyKismetControl" :
                               cls == "Engine.SeqAct_Destroy" ? "OnDestroy" : "OnToggleContextActor";
         for (Object* receiver : target_objs(op)) {
             if (sphinx && receiver->is_a(world_.pawn_class()))
@@ -1614,7 +1634,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             if (!receiver || !world_.is_live(receiver)) continue;
             if (!world_.call_with_object(receiver, names().make(handler), op, handler))
                 stop(op, std::string(handler) + " missing on " + receiver->path());
-            else if (sphinx)
+            else if (cls == "Kynapse.SeqAct_SphinxNotifyKismetControl")
                 trace("f" + std::to_string(frame_) + " Sphinx Kismet control " + receiver->path() +
                       (world_.get_bool(op, "bSetKismetControl") ? " on" : " off"));
         }
@@ -1625,6 +1645,14 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         const bool visible = input_impulse(0);
         world_.ui().set_kismet_tutorial(visible ? "Tut_Hysteria" : "");
         trace("f" + std::to_string(frame_) + " tutorial Tut_Hysteria " + (visible ? "on" : "off"));
+    } else if (retail_extent_enabled() && cls == "AliceGame.SeqAct_ToggleUI") {
+        const auto text = str_at(world_.prop_of(op, "UIText"), op->props);
+        const auto type = world_.get_byte(op, "UIType");
+        if (!text.empty() && (type == 0 || type == 3)) {
+            const bool show = input_impulse(0);
+            world_.ui().set_timed_kismet_text(type, show ? text : std::string(),
+                                              world_.get_float(op, "Duration"));
+        }
     } else if (cls == "AliceGame.SeqAct_ChapterCompleted") {
         if (!kbool(op, KbCallHandler)) return;
         const Name handler = names().make("OnChapterCompleted");

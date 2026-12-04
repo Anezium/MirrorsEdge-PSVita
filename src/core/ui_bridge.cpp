@@ -189,7 +189,22 @@ bool UiBridge::has_journal() const {
     return find(world_.get_object(game, "inGameMenu")) != 0;
 }
 
+void UiBridge::set_timed_kismet_text(uint8_t kind, std::string text, float duration) {
+    auto& label = kind == 3 ? kismet_chapter_card_ : kismet_tutorial_;
+    auto& expiry = kind == 3 ? chapter_card_expiry_ : tutorial_expiry_;
+    label = std::move(text);
+    expiry = !label.empty() && duration > 0 ? world_.time() + duration : 0;
+}
+
 void UiBridge::tick() {
+    if (tutorial_expiry_ > 0 && world_.time() >= tutorial_expiry_) {
+        kismet_tutorial_.clear();
+        tutorial_expiry_ = 0;
+    }
+    if (chapter_card_expiry_ > 0 && world_.time() >= chapter_card_expiry_) {
+        kismet_chapter_card_.clear();
+        chapter_card_expiry_ = 0;
+    }
     runtime_.tick();
     const uint32_t changes = previous_buttons_ ^ buttons_;
     previous_buttons_ = buttons_;

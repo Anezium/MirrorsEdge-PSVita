@@ -61,7 +61,7 @@ struct Subcondition {
 struct SubconditionEvent {
     uint8_t type;
     std::string name;
-    int32_t info1 = 0, info2 = 0;
+    int32_t info1 = 0, info2 = 0, info3 = 0;
 };
 constexpr uint8_t kNpcLandedFromFalling = 14;
 
@@ -93,7 +93,10 @@ struct FightConfig {
     std::vector<Id> attacks[2], misc;
     std::vector<FightVariant> variants;
     std::vector<std::vector<Subcondition>> subconditions;
+    float distance[2]{}, distance_offset[2]{};
+    float near_skip_factor = 0;
     float near_limit_squared = 0;
+    void update_distances(Config config);
     int32_t capacity[2]{};
     bool near_first = true;
     float shuffle_delay = 0;

@@ -19,7 +19,7 @@ enum class UiChannel : uint8_t { External, Command };
 enum class UiAsset : uint8_t {
     Unknown, Hud, Journal, WeaponFound, Dodge, ShrinkSense, Vents, VorpalBlade,
     FloatCycle, PepperGrinder, Snouts, ClockBombCombat, BlockUmbrella,
-    ClockBombBreakableWall, AimingSwitch, Hysteria, ClockBombPressurePad, Weapons, Title, UpgradePrompt, Count
+    ClockBombBreakableWall, AimingSwitch, Hysteria, ClockBombPressurePad, Weapons, Title, UpgradePrompt, HobbyHorse, Count
 };
 
 UiAsset ui_asset(std::string_view name);

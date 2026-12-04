@@ -23,7 +23,8 @@ namespace amr {
 
 bool checkpoint_supported_map(const std::string& map) {
     return map == "Chapter1_L1_P" || map == "Chapter1_W1_P" ||
-           map == "Chapter1_W2_P" || map == "Chapter2_L1_P";
+           map == "Chapter1_W2_P" || map == "Chapter2_L1_P" ||
+           map == "Chapter2_W1_P";
 }
 namespace {
 

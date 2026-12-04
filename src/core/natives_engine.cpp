@@ -3254,6 +3254,10 @@ void zero_out_struct(Vm& vm, Frame& f) {
     vm.finish(f);
     if (out) std::memset(out, 0, size_t(out_prop ? out_prop->size() : 0));
 }
+void n_IsSplitScreen(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.finish(f);
+    if (r) put_bool(r, false);  // One local player and one viewport.
+}
 void n_GetCurAbilityCamera(Vm& vm, Frame& f, Object*, uint8_t* r) {
     zero_out_struct(vm, f);
     log_once(vm, "AliceGame.AlicePawn.GetCurAbilityCamera",
@@ -6997,6 +7001,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.ClothComponent.DeleteSimulator", n_ClothDeleteSimulator),
         NATIVE_CASE("Engine.EmitterCameraLensEffectBase.UpdateLocation", n_LensUpdateLocation),
         NATIVE_CASE("Engine.Engine.IsEditor", n_IsEditor),
+        NATIVE_CASE("Engine.Engine.IsSplitScreen", n_IsSplitScreen),
         NATIVE_CASE("Engine.Pawn.GetPawnViewLocation", n_GetPawnViewLocation),
         NATIVE_CASE("Engine.Weapon.GetPhysicalFireStartLoc", n_GetPhysicalFireStartLoc),
         NATIVE_CASE("Engine.Pawn.GetViewRotation", n_GetViewRotation),

@@ -56,12 +56,21 @@ Id named_package(const Image& image, Range list, std::string_view tag) {
     return invalid_id;
 }
 
+void FightConfig::update_distances(Config config) {
+    distance[0] = config.real("m_NearGroupDistance");
+    distance[1] = config.real("m_FarGroupDistance");
+    distance_offset[0] = config.real("m_NearGroupDistanceOffset");
+    distance_offset[1] = config.real("m_FarGroupDistanceOffset");
+    near_first = config.integer("m_ChooseNearGroupFirst");
+    const float limit = distance[0] * near_skip_factor;
+    near_limit_squared = limit * limit;
+}
+
 FightConfig read_fight_config(Config config, Range packages) {
     const auto& t = config.image.data();
     FightConfig fight;
-    const float limit = config.real("m_NearGroupDistance") * config.real("m_NearGroupSkipCheckMultiFactor");
-    fight.near_limit_squared = limit * limit;
-    fight.near_first = config.integer("m_ChooseNearGroupFirst");
+    fight.near_skip_factor = config.real("m_NearGroupSkipCheckMultiFactor");
+    fight.update_distances(config);
     fight.shuffle_delay = config.real("m_ShuffleDelay");
     fight.capacity[0] = config.integer("m_NearGroupMaxPawn");
     fight.capacity[1] = config.integer("m_FarGroupMaxPawn");

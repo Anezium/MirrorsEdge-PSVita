@@ -108,6 +108,7 @@ const char* condition_name(Selector selector) {
         case Selector::LastSequenceHitPlayer: return "LastSequenceHitPlayer";
         case Selector::NoBlockToPlayer: return "NoBlockToPlayer";
         case Selector::DistPlayer: return "DistPlayer";
+        case Selector::DistPlayerZ: return "DistPlayerZ";
         case Selector::AnglePlayer: return "AnglePlayer";
         case Selector::SelfHpAbsolute: return "SelfHpAbsolute";
         case Selector::SelfInPlayerCamaraView: return "SelfInPlayerCamaraView";
@@ -1031,6 +1032,15 @@ struct WorldService::Impl {
                     // bounds-checks the signed index.
                     npc_lock_targets_set(world(), pawn, fields.integer("LockIndex"), fields.integer("bEnabled"));
                     return true;
+                case 11: {
+                    const auto indices = fields.array("ComponentArrayIndex");
+                    for (Id i = 0; i < indices.count; ++i) {
+                        const auto& value = data.data().values[indices.first + i];
+                        if (value.kind == ValueKind::Int)
+                            npc_unattach_component(world(), pawn, int32_t(value.data));
+                    }
+                    return true;
+                }
                 case 12:
                     npc_set_shield_active(world(), pawn, fields.integer("ShieldIndex"),
                                           fields.integer("Actived") != 0);
@@ -1135,6 +1145,27 @@ struct WorldService::Impl {
                     world().set_bool(pawn, "bSkipCheckTeapotCannon", !fields.integer("bBlockTC"));
                     return true;
                 }
+                case 38: {
+                    // SPEC-sphinx-chapter-actions, KillAttachedActor: deliver
+                    // ordinary damage, allowing the actor to own death and effects.
+                    auto& w = world();
+                    auto* actor = view(pawn, &w).row("NPCAttachedActors", fields.integer("ActorID", -1))
+                        .get<Object*>("AttachedActor", PropKind::Object);
+                    if (!w.is_live(actor)) return true;
+                    const auto hp = view(actor, &w).get<int32_t>("HP", PropKind::Int);
+                    if (hp <= 0) return true;
+                    w.event_parms(actor, "TakeDamage", [&](Function* fn, uint8_t* parms) {
+                        auto write = [&](const char* name, const auto& value) {
+                            if (const auto* p = fn->find_prop(names().make(name)))
+                                std::memcpy(parms + p->offset, &value, sizeof value);
+                        };
+                        write("Damage", hp);
+                        write("DamageAmount", hp);
+                        write("HitLocation", w.get_vec(pawn, "Location"));
+                        write("DamageType", w.linker().find_class("Engine.DamageType"));
+                    });
+                    return true;
+                }
                 case 39:
                     npc_toggle_attached_actor(world(), pawn, fields.integer("ActorID"), fields.integer("bActive"),
                                               fields.integer("HP"));
@@ -1206,6 +1237,9 @@ struct WorldService::Impl {
                 case 60:
                     accept_strikeback = fields.integer("bAcceptStrikeBack", 1) != 0;
                     accept_shield_react = fields.integer("bAcceptShieldReact", 1) != 0;
+                    return true;
+                case 49:
+                    fight.update_distances(fields);
                     return true;
                 default: return false;
             }

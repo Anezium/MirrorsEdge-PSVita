@@ -226,6 +226,12 @@ bool Brain::test(const Image& image, const Action& action, const Inputs& inputs,
         switch (row.selector) {
             case Selector::TriggerCountZero: actual = trigger_count_.evaluate(row.extra); break;
             case Selector::DistPlayer: actual = distance_player(inputs); break;
+            case Selector::DistPlayerZ:
+                if (inputs.player_position) {
+                    const float distance = std::abs(inputs.pawn_position.z - inputs.player_position->z);
+                    if (distance < 2147483648.f) actual = static_cast<int32_t>(distance);
+                }
+                break;
             case Selector::AnglePlayer: actual = angle_player(inputs); break;
             case Selector::SelfHpAbsolute: actual = inputs.health; break;
             case Selector::LastSequenceHitPlayer: actual = hit_player_; break;

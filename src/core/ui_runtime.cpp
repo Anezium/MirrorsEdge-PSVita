@@ -19,7 +19,7 @@ constexpr AssetInfo assets[] = {
     {"ClockBombBreakableWall", 3, UiEdge::Up}, {"AimingSwitch", 3, UiEdge::Down},
     {"Hysteria", 4, UiEdge::Up}, {"ClockBombPressurePad", 2, UiEdge::Up},
     {"weapons", 0, UiEdge::Up}, {"titlePlayerMenu", 0, UiEdge::Up},
-    {"upgradePrompt", 0, UiEdge::Up}
+    {"upgradePrompt", 0, UiEdge::Up}, {"HobbyHorse", 1, UiEdge::Up}
 };
 const AssetInfo& info(UiAsset a) { return assets[static_cast<unsigned>(a)]; }
 
@@ -215,6 +215,13 @@ bool UiRuntime::invoke(UiMovie id, std::string_view method, const UiValue& arg,
         // choice explicit and forward it to its real ExternalInterface.
         m.death_dialog = true;
         record(id, "showDeath");
+        return true;
+    }
+    if (method == "notifyUIUpgradeHealth") {
+        // The cooked HUD passes no arguments to this ActionScript method.
+        // Re-query the live pawn through the same HUD interface used at open.
+        refresh_health(id);
+        record(id, "notifyUIUpgradeHealth");
         return true;
     }
     if (method == "UpdateAliceHealth") {

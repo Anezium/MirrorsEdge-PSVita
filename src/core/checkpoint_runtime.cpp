@@ -428,6 +428,39 @@ void checkpoint_validate_runtime(Vm& vm, const CheckpointSnapshot& s) {
     k.end();
 }
 
+ChapterProgress capture_chapter_progress(World& w, const GameStartup& game) {
+    auto* controller = game.player_controller;
+    auto* pawn = w.get_object(controller, "Pawn");
+    if (!controller || !pawn) return {};
+    CheckpointWriter pg, pc;
+    checkpoint_write_fields(pg, game.game, game_fields);
+    const auto levels = persisted_weapon_levels(w, controller, pawn);
+    checkpoint_write_fields(pc, controller, controller_fields, "WeaponLevel",
+                            reinterpret_cast<const uint8_t*>(levels.data()));
+    checkpoint_write_fields(pc, pawn, pawn_progress);
+    write_wonderland_permissions(pc, w, pawn);
+    return {std::move(pg.bytes), std::move(pc.bytes)};
+}
+
+void apply_chapter_progress(World& w, const GameStartup& game, const ChapterProgress& progress) {
+    auto* controller = game.player_controller;
+    auto* pawn = w.get_object(controller, "Pawn");
+    if (!controller || !pawn || progress.controller.empty()) return;
+    const auto resolve = [&](const std::string& path) { return w.linker().find(path); };
+    CheckpointReader pg{progress.game}, pc{progress.controller};
+    // The destination GameInfo has already created its pawn. Do not apply a
+    // stale archetype identifier to it. SwitchLand owns any later replacement.
+    const auto archetype = w.get_byte(game.game, "AliceArcheTypeID");
+    checkpoint_read_fields(pg, game.game, game_fields, resolve);
+    w.set_byte(game.game, "AliceArcheTypeID", archetype);
+    pg.end();
+    checkpoint_read_fields(pc, controller, controller_fields, resolve);
+    checkpoint_read_fields(pc, pawn, pawn_progress, resolve);
+    apply_wonderland_permissions(w, pawn, read_wonderland_permissions(pc));
+    w.event(game.game, "PostApplyPersistentData");
+    w.event(controller, "PostApplyPersistentData");
+}
+
 void checkpoint_apply_game(World& w, Object* game, const CheckpointSnapshot& s) {
     const auto resolve = [&](const std::string& path) { return w.linker().find(path); };
     CheckpointReader pm{s.manager}, pg{s.game};

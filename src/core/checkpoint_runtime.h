@@ -38,6 +38,14 @@ struct CheckpointBootOrder {
 void checkpoint_validate_runtime(Vm& vm, const CheckpointSnapshot& record);
 CheckpointBootOrder checkpoint_boot_order(const CheckpointSnapshot& record);
 
+// Story travel carries the profile but never a checkpoint's world, placement,
+// timers or actor identities to the new map.
+struct ChapterProgress {
+    CheckpointBytes game, controller;
+};
+ChapterProgress capture_chapter_progress(World& world, const GameStartup& game);
+void apply_chapter_progress(World& world, const GameStartup& game, const ChapterProgress& progress);
+
 void checkpoint_apply_game(World& world, Object* game, const CheckpointSnapshot& record);
 // Returns the last completed world frame, used by a tape to resume its input schedule.
 int checkpoint_apply(World& world, Streaming* streaming, const GameStartup& game,

@@ -465,7 +465,7 @@ std::vector<std::string> memory_report_lines(Linker& lk, const char* when,
 
 int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st,
         const CheckpointSnapshot* boot, bool slot_available, const std::string& checkpoint_pack,
-        const CheckpointSnapshot* saved_slot = nullptr) {
+        const CheckpointSnapshot* saved_slot, ChapterProgress& story_profile) {
     if (boot) {
         core_natives_seed(0x12345678u);
         gfx_reset();
@@ -1051,6 +1051,8 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st,
     const IoCounters io_startup = io_counters();
     LocalPlayer local_player(world, vm);
     GameStartup game = start_game(world, vm, opt.game_options, &local_player);
+    if (game.error.empty() && opt.chapter_arrival >= 0)
+        apply_chapter_progress(world, game, story_profile);
     const double t1 = host.now_ms();
     host.phase_done("startup", t1 - t0, host.heap());
     log_io(host, "startup", io_startup);
@@ -1615,6 +1617,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st,
         }
         if (opt.frames.end && !opt.frames.end(frame, tick_ms)) break;
         if (const auto& travel = world.chapter_travel(); !travel.map.empty()) {
+            if (opt.follow_chapter_travel) story_profile = capture_chapter_progress(world, game);
             st->travel_map = travel.map;
             st->travel_chapter = travel.chapter;
             st->travel_chapter_index = travel.index;
@@ -2188,6 +2191,7 @@ int run_scenario(ScenarioHost& host, const ScenarioOptions& options, ScenarioSta
         bool available = read_slot();
         bool loading = options.load_checkpoint;
         ScenarioOptions chapter = options;
+        ChapterProgress story_profile;
         for (;;) {
             if (loading) {
                 chapter.chapter_arrival = -1;
@@ -2200,13 +2204,14 @@ int run_scenario(ScenarioHost& host, const ScenarioOptions& options, ScenarioSta
             set_retail_extent(chapter.retail_extent || chapter.chapter_arrival >= 0);
             const bool title = !chapter.levels.empty() && chapter.levels.front() == "AliceEntry";
             const int result = run(host, chapter, st, loading ? &slot : nullptr,
-                                   available, checkpoint_pack, available ? &slot : nullptr);
+                                   available, checkpoint_pack, available ? &slot : nullptr, story_profile);
             const bool story = options.follow_chapter_travel && !st->travel_map.empty();
             if (result || (!story && !st->title_new_game && !st->title_continue)) return result;
 
             // run() has joined its writer and destroyed the world. Read the
             // published slot again, never the copy from before gameplay.
             loading = st->title_continue;
+            if (!story) story_profile = {};
             available = read_slot();
             if (loading && !available)
                 return stop(host, st, 1, "checkpoint travel rejected: " + why);
