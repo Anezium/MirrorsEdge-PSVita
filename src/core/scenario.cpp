@@ -755,6 +755,8 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st,
     Vm vm(lk);
     vm.register_core_natives();
     World world(lk, vm);
+    if (opt.chapter_arrival >= 0)
+        world.set_chapter_arrival(static_cast<uint8_t>(opt.chapter_arrival));
     world.checkpoint_boot = boot;
     if (const auto* candidate = boot ? boot : saved_slot) {
         try {
@@ -825,7 +827,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st,
         return host.load_package(package_dir + "/" + name + ".upk", stream_mode, err);
     };
     auto stream_owner = register_streaming(vm, world, loader, opt.release_packages);
-    stream_owner->set_stock_kismet_actions(opt.stock_streaming_kismet);
+    stream_owner->set_stock_kismet_actions(opt.stock_streaming_kismet || opt.chapter_arrival >= 0);
     // After the engine and streaming natives so these definitions win.
     register_anim_natives(vm, world);
     register_gfx_natives(vm);
@@ -1576,6 +1578,8 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st,
                     probe_reported_sphinx_failure = true;
                 }
             }
+            if (game.player_controller)
+                game.pawn = world.get_object(game.player_controller, "Pawn");
             if (gameplay_tick && checkpoint_runtime) checkpoint_runtime->end_tick(world);
             if (opt.defaults_observer) opt.defaults_observer(lk, i);
             {
@@ -2155,7 +2159,6 @@ int run_scenario(ScenarioHost& host, const ScenarioOptions& options, ScenarioSta
         bool previous;
         ~RestoreExtent() { set_retail_extent(previous); }
     } restore{retail_extent_enabled()};
-    set_retail_extent(options.retail_extent);
     (void)take_native_export_errors();
     ScenarioStats local;
     ScenarioStats* st = stats ? stats : &local;
@@ -2187,16 +2190,19 @@ int run_scenario(ScenarioHost& host, const ScenarioOptions& options, ScenarioSta
         ScenarioOptions chapter = options;
         for (;;) {
             if (loading) {
+                chapter.chapter_arrival = -1;
                 if (!available) return stop(host, st, 1, "checkpoint load rejected: " + why);
                 chapter.levels = boot_order.startup;
                 chapter.packages.clear();
                 chapter.start = "playerstart";
                 chapter.route.clear();
             }
+            set_retail_extent(chapter.retail_extent || chapter.chapter_arrival >= 0);
             const bool title = !chapter.levels.empty() && chapter.levels.front() == "AliceEntry";
             const int result = run(host, chapter, st, loading ? &slot : nullptr,
                                    available, checkpoint_pack, available ? &slot : nullptr);
-            if (result || (!st->title_new_game && !st->title_continue)) return result;
+            const bool story = options.follow_chapter_travel && !st->travel_map.empty();
+            if (result || (!story && !st->title_new_game && !st->title_continue)) return result;
 
             // run() has joined its writer and destroyed the world. Read the
             // published slot again, never the copy from before gameplay.
@@ -2205,13 +2211,13 @@ int run_scenario(ScenarioHost& host, const ScenarioOptions& options, ScenarioSta
             if (loading && !available)
                 return stop(host, st, 1, "checkpoint travel rejected: " + why);
 
-            // A travel request costs at least one frame. Preserve the shared
-            // frame budget across all worlds and do not replay a resume tape
-            // or carry a map-specific manifest override into the next world.
+            // Preserve the shared frame budget across worlds. Resume tapes
+            // and explicit native retention images belong to the old map.
             chapter.ticks -= st->ticks_done + st->resume_tape_first_frame;
             if (chapter.ticks <= 0) return result;
             chapter.resume_checkpoint_tape = false;
             chapter.levels.clear();
+            chapter.chapter_arrival = -1;
             chapter.native_retention_file.clear();
             chapter.packages.clear();
             chapter.start = "playerstart";
@@ -2219,7 +2225,17 @@ int run_scenario(ScenarioHost& host, const ScenarioOptions& options, ScenarioSta
                                                 [](const InputRange& input) {
                 return input.axis == "ui_accept" || input.axis == "ui_back" || input.axis == "ui_start";
             }), chapter.inputs.end());
-            if (loading) {
+            if (story) {
+                chapter.levels = {st->travel_map};
+                chapter.chapter_arrival = st->travel_chapter_index;
+                chapter.route.clear();
+                chapter.collision_cache_file.clear();
+                chapter.stream_request.clear();
+                chapter.have_stream_view = false;
+                host.log("Chapter travel: starting " + st->travel_map + " / " + st->travel_chapter);
+                core_natives_seed(0x12345678u);
+                gfx_reset();
+            } else if (loading) {
                 host.log(std::string(title ? "Title Continue: restoring " : "Checkpoint restart: restoring ") +
                          slot.map);
             } else {

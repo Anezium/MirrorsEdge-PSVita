@@ -12,6 +12,8 @@
 
 namespace amr {
 
+bool checkpoint_supported_map(const std::string& map);
+
 using CheckpointBytes = std::vector<uint8_t>;
 
 struct CheckpointWriter {

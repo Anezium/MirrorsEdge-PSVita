@@ -227,6 +227,8 @@ public:
     bool release_request(const std::string& name);
     bool level_loaded(const std::string& name) const;
     bool level_visible(const std::string& name) const;
+    enum class VisibilityRow { Ready, PackageOrWorldAbsent, NotAssociated, IntegrationPending };
+    VisibilityRow visibility_row(const std::string& name) const;
     bool all_loaded(const std::vector<std::string>& names) const;
     bool all_visible(const std::vector<std::string>& names) const;
     bool any_failed(const std::vector<std::string>& names) const;

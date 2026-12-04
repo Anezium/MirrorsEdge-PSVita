@@ -327,7 +327,7 @@ bool CheckpointRuntime::request(World& w, Object* controller) {
     const auto* wi = w.world_info();
     if (!wi || !wi->package || !controller) return false;
     const auto& map = wi->package->name();
-    if (map != "Chapter1_L1_P" && map != "Chapter1_W1_P" && map != "Chapter1_W2_P") return false;
+    if (!checkpoint_supported_map(map)) return false;
     auto* pawn = w.get_object(controller, "Pawn");
     location_ = w.get_vec(pawn ? pawn : controller, "Location");
     auto* engine = w.game_engine();

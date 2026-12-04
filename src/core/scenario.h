@@ -155,6 +155,8 @@ struct ScenarioOptions {
     std::string save_dir; // empty disables persistent checkpoint storage
     BinkMovieBackend* bink_backend = nullptr; // optional full-screen playback service
     bool load_checkpoint = false; // start directly at the saved map
+    bool follow_chapter_travel = false; // let a world owner consume LoadChapter requests
+    int chapter_arrival = -1; // engine chapter-load latch and last chapter, not a save restore
     bool resume_checkpoint_tape = false; // use saved frame index for scheduled test input
     // Full load order. Empty means the seven script packages followed by the
     // level packages. The levels must be among them.

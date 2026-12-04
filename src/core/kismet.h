@@ -236,6 +236,7 @@ private:
     void register_event(Object* ev);
     Object* sequence_of(Object* obj) const;
     void fire_level_loaded(Object* seq, Object* wi, Object* game, bool beginning);
+    void fire_chapter_loaded(Object* seq, Object* wi, Object* game);
 
     bool latent(Object* op) const;
     bool script_override(Object* op, const char* func) const;
@@ -248,6 +249,7 @@ private:
     bool activate_sequence(Object* seq, Object* entry);
     void run_native_activated(Object* op, int input_index);
     void dispatch_action_handlers(Object* op);
+    friend class Matinee;
     std::vector<Object*> target_objs(Object* op);
     void set_client_camera_fade(Object* controller, Object* op, bool enabled);
     void run_native_update(Object* op, int input, float dt, bool* finished, bool* produced_output);

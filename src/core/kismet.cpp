@@ -21,6 +21,7 @@
 
 #include "matinee.h"
 #include "movement.h"
+#include "natives_engine.h"
 #include "perf.h"
 #include "player.h"
 #include "props.h"
@@ -97,6 +98,7 @@ bool uses_stock_action_handler(const Object* op) {
     if (!op || !op->cls) return false;
     const auto& cls = op->cls->path();
     if (cls == "AliceGame.SeqAct_ForceResetCamera") return true;
+    if (retail_extent_enabled() && cls == "AliceGame.SeqAct_SwitchLand") return true;
     if (uses_retail_cinematic_handler(op)) return true;
 
     // Preserve the established handlers used by the legacy replay profile.
@@ -130,6 +132,8 @@ bool uses_stock_action_handler(const Object* op) {
     X(bLatentExecution)               \
     X(bLooping)                       \
     X(bMakeVisibleAfterLoad)          \
+    X(bShouldBlockOnLoad)             \
+    X(PawnPhysics)                    \
     X(bNewBlockRigidBody)             \
     X(bOpen)                          \
     X(bPlayerOnly)                    \
@@ -861,8 +865,11 @@ void Kismet::start_level(Object* level, bool beginning) {
     for (Object* s : added) init_sequence(s);
     initialized_ = true;
     Object* wi = world_.world_info(); Object* game = wi ? kobject(wi, KGame) : nullptr;
-    for (Object* s : added)
-        if (!checkpoint_boot_ && !kobject(s, KParentSequence)) fire_level_loaded(s, wi, game, beginning);
+    for (Object* s : added) {
+        if (checkpoint_boot_ || kobject(s, KParentSequence)) continue;
+        if (beginning && wi && level == wi->outer) fire_chapter_loaded(s, wi, game);
+        fire_level_loaded(s, wi, game, beginning);
+    }
 }
 
 void Kismet::level_start() {
@@ -870,8 +877,29 @@ void Kismet::level_start() {
     level_started_ = true;
     Object* wi = world_.world_info();
     Object* game = wi ? kobject(wi, KGame) : nullptr;
-    if (!checkpoint_boot_)
-        for (Object* root : roots_) fire_level_loaded(root, wi, game, true);
+    if (!checkpoint_boot_) {
+        for (Object* root : roots_) {
+            if (wi && root->outer == wi->outer) fire_chapter_loaded(root, wi, game);
+            fire_level_loaded(root, wi, game, true);
+        }
+    }
+}
+
+void Kismet::fire_chapter_loaded(Object* seq, Object* wi, Object* game) {
+    const int chapter = world_.chapter_arrival();
+    if (chapter < 0) return;
+    auto* cls = lk_.find_class("Engine.SeqEvent_ChapterPointLoaded");
+    if (!cls) return;
+    const auto fire_local = [&](Object* sequence) {
+        for (Object* ev : sequence_objects(sequence))
+            if (has_class(ev, cls) && world_.get_byte(ev, "PostLoadedChapter") == chapter)
+                activate_event(ev, wi, game);
+    };
+    // Sequence.BeginPlay makes two passes: this sequence, then its direct
+    // subsequences. Ordinary LevelLoaded recursion is independent.
+    fire_local(seq);
+    for (Object* child : sequence_objects(seq))
+        if (has_class(child, seq_class_)) fire_local(child);
 }
 
 // Walks a sequence and its nested sequences and checks every
@@ -1254,9 +1282,24 @@ void Kismet::dispatch_action_handlers(Object* op) {
     }
     // Retail SequenceAction invokes compatible methods on Targets as
     // populated by the variable links. The legacy lane retains its fallback.
-    const bool retail = uses_retail_cinematic_handler(op);
+    const bool switch_land = op->cls->path() == "AliceGame.SeqAct_SwitchLand";
+    const bool retail = switch_land || uses_retail_cinematic_handler(op);
     if (!retail && targets.empty() && op->cls->path() == "Engine.SeqAct_Teleport")
         targets = target_objs(op);
+    if (switch_land && targets.empty() && field && stride_of(field) == sizeof(Object*)) {
+        // WorldInfo.ControllerList is prepended on registration. Iterating
+        // live actors in insertion order finds the last compatible entry
+        // in that chain first.
+        auto* pc_class = lk_.find_class("Engine.PlayerController");
+        for (Object* actor : world_.actors()) {
+            if (!has_class(actor, pc_class) || !world_.is_live(actor)) continue;
+            auto& array = *reinterpret_cast<ScriptArray*>(op->props + field->offset);
+            array_resize(array, 1, sizeof(Object*));
+            std::memcpy(array.data, &actor, sizeof actor);
+            targets.push_back(actor);
+            break;
+        }
+    }
     if (targets.empty()) return;
     auto* controller_class = lk_.find_class("Engine.Controller");
     const auto handler_name = names().str(handler);
@@ -1720,6 +1763,24 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             if (kbool(op, KbUnloadAllOtherLevels))
                 stop(op, "bUnloadAllOtherLevels is not simulated; only named levels change");
         }
+    } else if (cls == "Engine.SeqAct_BlendTwoMatineeAnim") {
+        // Retail 0x826D31F8 writes the requested duration to the target
+        // skeletal component, then forwards the two authored Matinee inputs.
+        kset_bool(op, KbAutoActivateOutputLinks, false);
+        if (!input_impulse(0)) return;
+        const float blend_time = world_.get_float(op, "BlendTime");
+        for (Object* target : target_objs(op)) {
+            Object* mesh = target;
+            if (!world_.prop_of(mesh, "DesiredMatineeBlendTime"))
+                mesh = world_.get_object(target, "SkeletalMeshComponent");
+            if (!mesh) mesh = world_.get_object(target, "Mesh");
+            if (mesh) world_.set_float(mesh, "DesiredMatineeBlendTime", blend_time);
+        }
+        fire_output(op, 0);
+        fire_output(op, 1);
+    } else if (cls == "Engine.SeqAct_PlayMusicTrack") {
+        // AudioRuntime polls the activation count after Kismet and consumes
+        // the action's cooked MusicTrack, including stop/fade entries.
     } else if (cls == "Engine.SeqAct_SetSoundMode") {
         stop(op, "the SoundClassesAndModes asset is absent; the sound mode is unchanged");
         log_once("Engine.SeqAct_SetSoundMode",
@@ -2337,6 +2398,50 @@ void Kismet::run_native_update(Object* op, int input, float dt, bool* finished, 
             log_once("Engine.SeqAct_WaitForLevelsVisible",
                      "Kismet WaitForLevelsVisible: every level package is loaded whole; Finished "
                      "fires on the first update");
+            fire_output(op, 0);
+            *produced_output = true;
+            *finished = true;
+        } else if (streaming->stock_kismet_actions()) {
+            using Row = Streaming::VisibilityRow;
+            const auto levels = name_list(op, KLevelNames);
+            Row state = Row::Ready;
+            std::string blocked;
+            for (const auto& level : levels) {
+                state = streaming->visibility_row(level);
+                if (state != Row::Ready) { blocked = level; break; }
+            }
+            const bool blocking = kbool(op, KbShouldBlockOnLoad);
+            Object* pawn = nullptr;
+            if (blocking)
+                if (auto* player = world_.local_player())
+                    pawn = world_.get_object(player->controller(), "Pawn");
+            auto* capture = kprop(op, KPawnPhysics);
+            const int32_t saved = capture ? int_at(capture, op->props) : -1;
+            if (state != Row::Ready) {
+                if (pawn) {
+                    if (capture && saved < 0)
+                        int_put(capture, op->props, world_.get_byte(pawn, "Physics"));
+                    actor_set_physics(world_, pawn, 0); // PHYS_None
+                }
+                // Signal the stream loader only when the package/world is
+                // missing. Do not pin a level already requested by a volume.
+                if (blocking && state == Row::PackageOrWorldAbsent) {
+                    world_.set_bool(world_.world_info(), "bRequestedBlockOnAsyncLoading", true);
+                    if (!streaming->state().wants_loaded(blocked)) streaming->request(blocked, true);
+                }
+                if (trace_on_)
+                    trace("f" + std::to_string(frame_) + " visibility wait " + blocked +
+                          " pending " + std::to_string(static_cast<int>(state)));
+                break;
+            }
+            if (pawn && saved >= 0) {
+                actor_checked_far_move(world_, pawn, world_.get_vec(pawn, "Location"));
+                actor_set_physics(world_, pawn, saved == 10 ? 10 : 1);
+                int_put(capture, op->props, -1);
+                // The blocking tail first releases the movement hold. Allow
+                // the stream owner one more update before publishing Finished.
+                break;
+            }
             fire_output(op, 0);
             *produced_output = true;
             *finished = true;
@@ -3171,12 +3276,17 @@ Object* Kismet::resolve_named(Object* var) {
     Name find = kname(var, KFindVarName);
     if (find.none()) find = kname(var, KVarName);
     if (find.none()) return nullptr;
-    for (Object* seq = sequence_of(var); seq; seq = kobject(seq, KParentSequence)) {
-        for (Object* o : objects_of_[seq]) {
+    const auto* streaming = streaming_instance();
+    Object* game = streaming && streaming->stock_kismet_actions() ? game_sequence(world_.world_info()) : nullptr;
+    for (Object* seq = sequence_of(var); seq;) {
+        for (Object* o : sequence_objects(seq)) {
             if (!o || !o->is_a(seq_var_class_)) continue;
             Name vn = kname(o, KVarName);
-            if (!vn.none() && names().str(vn) == names().str(find)) return o;
+            if (!vn.none() && vn == find) return o;
         }
+        Object* parent = kobject(seq, KParentSequence);
+        if (!parent && game != seq) parent = game; // UE3 attaches streamed roots to the game sequence
+        seq = parent;
     }
     return nullptr;
 }
@@ -4081,6 +4191,7 @@ void Kismet::register_natives() {
         {"Engine.SeqAct_Interp.Stop", n_InterpStop},
         {"Engine.SeqAct_Interp.AddPlayerToDirectorTracks", n_InterpAddPlayer},
         {"Engine.SeqVar_Player.UpdatePlayersList", n_UpdatePlayersList},
+        {"Engine.SeqVar_PlayerPawn.UpdatePlayersList", n_UpdatePlayersList},
     };
     for (const E& e : table)
         if (!vm_.register_native(e.path, e.fn)) log_.push_back(std::string("kismet native not found: ") + e.path);

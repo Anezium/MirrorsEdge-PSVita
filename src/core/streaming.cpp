@@ -1502,6 +1502,18 @@ bool Streaming::request(const std::string& name, bool visible, bool count) {
 bool Streaming::release_request(const std::string& name) { return state_.release_request(name); }
 bool Streaming::level_loaded(const std::string& name) const { return state_.is_loaded(name); }
 bool Streaming::level_visible(const std::string& name) const { return state_.is_visible(name); }
+
+Streaming::VisibilityRow Streaming::visibility_row(const std::string& name) const {
+    // A linked UPK may not yet be a level in this world (preload), and a
+    // resident LevelStreaming record can outlive that association.
+    Object* map = lk_.find(name + ".TheWorld", "Engine.World");
+    if (!map || !map->is_a(lk_.find_class("Engine.World"))) return VisibilityRow::PackageOrWorldAbsent;
+    Object* level = lk_.find(name + ".TheWorld.PersistentLevel", "Engine.Level");
+    if (!world_.level_associated(level)) return VisibilityRow::NotAssociated;
+    const auto* row = state_.find(name);
+    if (row && (!row->visible || row->pending)) return VisibilityRow::IntegrationPending;
+    return VisibilityRow::Ready;
+}
 bool Streaming::all_loaded(const std::vector<std::string>& names) const {
     return state_.all_loaded(names);
 }

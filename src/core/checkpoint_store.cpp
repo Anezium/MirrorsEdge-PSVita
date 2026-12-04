@@ -20,6 +20,11 @@
 #endif
 
 namespace amr {
+
+bool checkpoint_supported_map(const std::string& map) {
+    return map == "Chapter1_L1_P" || map == "Chapter1_W1_P" ||
+           map == "Chapter1_W2_P" || map == "Chapter2_L1_P";
+}
 namespace {
 
 constexpr uint32_t persistent_version = 0x31, companion = 0xF20F, snapshot_version = 3;
@@ -51,9 +56,6 @@ uint32_t checksum(const CheckpointBytes& bytes) {
 }
 void patch_word(CheckpointBytes& bytes, size_t at, uint32_t v) {
     for (unsigned i = 0; i < 4; ++i) bytes[at + i] = uint8_t(v >> (8 * i));
-}
-bool valid_map(const std::string& map) {
-    return map == "Chapter1_L1_P" || map == "Chapter1_W1_P" || map == "Chapter1_W2_P";
 }
 bool read_checkpoint_file(const std::string&, CheckpointSnapshot&, std::string&);
 
@@ -184,7 +186,7 @@ void CheckpointReader::end() const {
 }
 
 CheckpointBytes encode_checkpoint(const CheckpointSnapshot& s) {
-    if (!valid_map(s.map) || s.levels.size() > 1024 || s.actors.size() > 16384)
+    if (!checkpoint_supported_map(s.map) || s.levels.size() > 1024 || s.actors.size() > 16384)
         malformed("invalid checkpoint map or table count");
     CheckpointWriter w;
     w.word(persistent_version);
@@ -241,7 +243,7 @@ bool decode_checkpoint(const CheckpointBytes& bytes, CheckpointSnapshot& record,
         if (r.word() != snapshot_version || r.word() != companion)
             malformed("unsupported snapshot version");
         s.map = r.text();
-        if (!valid_map(s.map)) malformed("unsupported checkpoint map");
+        if (!checkpoint_supported_map(s.map)) malformed("unsupported checkpoint map");
         s.difficulty = r.byte();
         for (auto& v : s.date) v = r.word();
         s.location = {r.real(), r.real(), r.real()};

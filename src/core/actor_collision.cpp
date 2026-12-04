@@ -5,6 +5,8 @@
 // ActorEnteredVolume/ActorLeavingVolume, PhysicsVolumeChange,
 // SeqEvent_Touch.CheckTouchActivate/CheckUnTouchActivate.
 #include "actor_collision.h"
+#include "particle_source.h"
+#include "ue_math.h"
 #include "movement.h"
 
 #include "perf.h"
@@ -1858,13 +1860,59 @@ void tick_actor_collision(World& w, Object* pawn) {
     if (!same) after = std::set<Object*>(now.begin(), now.end());
 }
 
+// A trigger brush is a union of convex hulls. The enclosing Model box
+// is only a broad phase. Test each cooked plane against the pawn support
+// extent (a cylinder for Pawns), in the brush actor's local frame.
+bool trigger_brush_overlap(World& w, Object* volume, const ActorShape& shape, bool fallback) {
+    if (w.chapter_arrival() < 0 || !g_trigger_volume_class ||
+        !volume->is_a(g_trigger_volume_class)) return fallback;
+    Object* component = w.get_object(volume, "CollisionComponent");
+    if (!component) component = w.get_object(volume, "BrushComponent");
+    const auto hulls = apt::property(component, "BrushAggGeom").field("ConvexElems");
+    if (!hulls.array().num) return fallback;
+    const auto origin = w.get_vec(volume, "Location");
+    const auto rotation = w.get_rot(volume, "Rotation");
+    float x[3], y[3], z[3];
+    rot_axes(rotation.pitch, rotation.yaw, rotation.roll, x, y, z);
+    float scale = w.get_float(volume, "DrawScale");
+    if (scale == 0.f) scale = 1.f;
+    const auto axis_scale = apt::property(volume, "DrawScale3D").as<Vec3>(PropKind::Struct, {1, 1, 1});
+    if (axis_scale.x == 0.f || axis_scale.y == 0.f || axis_scale.z == 0.f) return fallback;
+    const Vec3 offset = vsub(shape.location, origin);
+    bool valid = false;
+    for (int32_t h = 0; h < hulls.array().num; ++h) {
+        const auto planes = hulls.element(h).field("FacePlaneData");
+        if (!planes.array().num) continue;
+        valid = true;
+        bool inside = true;
+        for (int32_t i = 0; i < planes.array().num; ++i) {
+            struct Plane { float w, x, y, z; };
+            const auto plane = planes.element(i).as<Plane>(PropKind::Struct);
+            const float a = plane.x / (scale * axis_scale.x);
+            const float b = plane.y / (scale * axis_scale.y);
+            const float c = plane.z / (scale * axis_scale.z);
+            const Vec3 n{a * x[0] + b * y[0] + c * z[0], a * x[1] + b * y[1] + c * z[1],
+                         a * x[2] + b * y[2] + c * z[2]};
+            const auto extent = shape.half_extent;
+            const float support = (shape.kind == ActorShape::Kind::Cylinder
+                ? detmath::sqrt(n.x * n.x + n.y * n.y) * extent.x
+                : std::fabs(n.x) * extent.x + std::fabs(n.y) * extent.y) +
+                std::fabs(n.z) * extent.z;
+            if (n.x * offset.x + n.y * offset.y + n.z * offset.z - plane.w > support) {
+                inside = false;
+                break;
+            }
+        }
+        if (inside) return true;
+    }
+    return valid ? false : fallback;
+}
+
 bool volume_encompasses(World& w, Object* volume, Object* actor) {
     const ActorShape vs = cached_volume_shape(w, volume);
     const ActorShape as = actor_shape(w, actor);
     if (!vs.valid() || !as.valid()) return false;
-    return std::fabs(vs.location.x - as.location.x) <= vs.half_extent.x + as.half_extent.x &&
-           std::fabs(vs.location.y - as.location.y) <= vs.half_extent.y + as.half_extent.y &&
-           std::fabs(vs.location.z - as.location.z) <= vs.half_extent.z + as.half_extent.z;
+    return shapes_overlap(vs, as) && trigger_brush_overlap(w, volume, as, true);
 }
 
 namespace {

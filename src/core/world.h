@@ -59,6 +59,8 @@ public:
     bool load_chapter(Object* manager, uint8_t index);
     bool load_chapter(Object* manager, const std::string& map, const std::string& chapter);
     const ChapterTravel& chapter_travel() const { return chapter_travel_; }
+    void set_chapter_arrival(uint8_t index) { chapter_arrival_ = index; }
+    int chapter_arrival() const { return chapter_arrival_; } // -1 for an ordinary map load
 
     // Observes the submission to the speed controller, not an accepted
     // effect. The shared controller's arbitration is not simulated.
@@ -105,6 +107,7 @@ public:
     // pending per-level list; afterwards the complete level uses route_level.
     size_t adopt_streamed_level(Object* level, const std::vector<Object*>& actors);
     void set_streamed_level_visible(Object* level, bool visible);
+    bool level_associated(const Object* level) const;
     // One frame: WorldInfo time, then for every live actor in list order
     // TickAuthoritative: Tick event, state code, timers, LifeSpan. Actors
     // with bTickIsDisabled are skipped whole, as UE3's tickable list does.
@@ -263,6 +266,7 @@ private:
     std::unordered_map<Object*, Object*> spawned_controllers_;
     const ConfigDb* game_config_ = nullptr;
     ChapterTravel chapter_travel_;
+    int chapter_arrival_ = -1;
     std::unordered_map<Object*, MeleeActivation> melee_activations_;
     std::unordered_map<Object*, float> weapon_hit_rumble_damage_;
     Class* kynapse_world_class_ = nullptr;
@@ -290,7 +294,7 @@ private:
     LocalPlayer* local_player_ = nullptr;
     struct LevelRoute { Object* level; std::vector<Object*> actors; };
     std::vector<LevelRoute> level_routes_;
-    std::unordered_set<Object*> invisible_streamed_levels_;
+    std::unordered_set<const Object*> invisible_streamed_levels_;
     std::unordered_map<Object*, std::vector<int32_t>> cooked_actor_refs_;
     friend ActorShape actor_shape(World&, Object*);
     std::unordered_map<Object*, VolumeModelBounds> volume_model_bounds_;

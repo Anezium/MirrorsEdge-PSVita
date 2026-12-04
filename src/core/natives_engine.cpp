@@ -3602,6 +3602,67 @@ void n_LoadChapter(Vm& vm, Frame& f, Object* self, uint8_t*) {
         world.note_once("CheckPointManager.LoadChapter: chapter has no valid travel entry");
 }
 
+// SwitchToArcheType's script owns the game ID, preparation and notification.
+// The native swaps the live pawn against the indexed cooked archetype and
+// carries the transform, progress and backed-up Wonderland permissions.
+void n_SwitchAliceArcheTypePointer(Vm& vm, Frame& f, Object* controller, uint8_t* r) {
+    const uint8_t index = vm.get_byte(f);
+    vm.finish(f);
+    if (r) put_bool(r, false);
+    World& w = W(vm, f);
+    Object* old = w.get_object(controller, "Pawn");
+    auto* pawn_class = w.linker().find_class("AliceGame.AlicePawn");
+    Object* game = w.get_object(w.world_info(), "Game");
+    const auto* table = w.prop_of(game, "AliceCachedArcheType");
+    if (!pawn_class || !old || !old->is_a(pawn_class) || !table ||
+        table->pk != PropKind::Object || index >= table->array_dim) return;
+    Object* model = nullptr;
+    std::memcpy(&model, game->props + table->offset + size_t(index) * table->elem_size, sizeof model);
+    if (!model || !model->props || !model->is_a(pawn_class)) return;
+
+    Object* replacement = w.spawn(model->cls, nullptr, {}, w.get_vec(old, "Location"),
+                                  w.get_rot(old, "Rotation"), model, nullptr);
+    if (!replacement) return;
+    for (const char* name : {"Health", "HealthMax", "XPValue", "CurWonderlandDress"}) {
+        const auto* from = w.prop_of(old, name);
+        const auto* to = w.prop_of(replacement, name);
+        if (from && from == to) prop_copy(from, replacement->props + to->offset, old->props + from->offset);
+    }
+    const bool old_wonderland = w.get_bool(old, "bArchetypeWonderLand");
+    const bool new_wonderland = w.get_bool(replacement, "bArchetypeWonderLand");
+    for (const char* name : {"bCanDoubleJump", "bCanFloat", "bCanSprint", "bCanCombat", "bCanShrink",
+                             "bCanLockon", "bCanAiming", "bCanShowPath", "bCanShowCat", "bCanEnableSonar",
+                             "bCanClockBomb", "bCanHysteria", "bCanBlock", "bCanDeflect", "bCanDodge"}) {
+        const std::string backup = std::string(name) + "BackupWonderLand";
+        const bool available = w.get_bool(old, old_wonderland ? name : backup.c_str());
+        w.set_bool(replacement, backup.c_str(), available);
+        if (new_wonderland) w.set_bool(replacement, name, available);
+    }
+    const Rot3 view = w.get_rot(controller, "Rotation");
+    w.event(controller, "UnPossess");
+    const auto possess = [&](Object* pawn) {
+        w.event_parms(controller, "Possess", [&](Function* fn, uint8_t* parms) {
+            for (auto* p : fn->own_props)
+                if (p->pk == PropKind::Object && (p->prop_flags & CPF_Parm)) {
+                    std::memcpy(parms + p->offset, &pawn, sizeof pawn);
+                    break;
+                }
+        });
+    };
+    possess(replacement);
+    if (w.get_object(controller, "Pawn") != replacement) {
+        w.destroy(replacement);
+        possess(old);
+        w.set_rot(controller, "Rotation", view);
+        return;
+    }
+    w.set_object(controller, "MyAlicePawn", replacement);
+    w.event(controller, "PostSpawnPawn");
+    w.set_rot(controller, "Rotation", view);
+    w.destroy(old);
+    if (r) put_bool(r, true);
+}
+
 // The journal and title both test the pending checkpoint lane. The default
 // state is zero even when no storage backend is installed.
 void n_IsInSavingLoadingProcess(Vm& vm, Frame& f, Object*, uint8_t* r) {
@@ -6515,8 +6576,12 @@ bool primitive_enable_force_translucency(World& w, Object* component, bool enabl
     return true;
 }
 
+bool actor_checked_far_move(World& w, Object* actor, Vec3 destination) {
+    return far_move_actor(w, actor, destination, false, false);
+}
+
 bool pawn_revert_slide_move(World& w, Object* pawn, Vec3 start) {
-    return far_move_actor(w, pawn, start, false, false);
+    return actor_checked_far_move(w, pawn, start);
 }
 
 void pawn_set_slide_base(World& w, Object* pawn, Object* base, Vec3 floor) {
@@ -6837,6 +6902,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
                     n_ClientFlushLevelStreaming),
         NATIVE_CASE("Engine.PlayerController.SetRenderSubtitles", n_SetRenderSubtitles),
         NATIVE_CASE("Engine.CheckPointManager.LoadChapter", n_LoadChapter),
+        NATIVE_CASE("AliceGame.AlicePlayerController.SwitchAliceArcheTypePointer", n_SwitchAliceArcheTypePointer),
         NATIVE_CASE("AliceGame.AliceGameInfo.IsInSavingLoadingProcess", n_IsInSavingLoadingProcess),
         NATIVE_CASE("AliceGame.AliceGameInfo.SavePersistentSaveDataAndCheckPoint",
                     n_SavePersistentSaveDataAndCheckPoint),

@@ -566,9 +566,20 @@ void Matinee::bind_group_actors(Object* op, Object* data, Play* play) const {
             for (Object* v : object_array(prop_of(ls, "LinkedVariables"), e)) {
                 if (!v) continue;
                 if (v->is_a(data_class_)) continue;
-                Object* actor = v;
-                if (Object* ov = get_object(v, "ObjValue")) actor = ov;
-                if (actor) bindings[lower(desc)] = actor;
+                Object* actor = nullptr;
+                if (world_.chapter_arrival() >= 0) {
+                    // Matinee takes actors from the connector, not from the
+                    // SeqVar object itself. PlayerPawn.GetObjectValue resolves
+                    // the current pawn through the cooked lookup, even after
+                    // SwitchLand replaced the original pawn.
+                    actor = v->is_a(world_.actor_class()) ? v : kismet_.var_object(v);
+                    if (actor && actor->is_a(world_.actor_class()))
+                        bindings[lower(desc)] = actor;
+                } else {
+                    actor = v;
+                    if (Object* ov = get_object(v, "ObjValue")) actor = ov;
+                    if (actor) bindings[lower(desc)] = actor;
+                }
             }
         }
     }

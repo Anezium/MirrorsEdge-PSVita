@@ -212,7 +212,8 @@ int main(int argc, char** argv) {
                      "[--anim-trace DIR] [--anim-every N] [--anim-poses F,F,...] "
                      "[--anim-slide FILE] [--anim-inplace] [--anim-legacy-rate] "
                      "[--vm-fastpath 0|1|check] [--touch-broadphase 0|1|check] [--exclusive-profile] [--script-profile FILE] [--tick-csv FILE] [--state-hash FILE] [--async-load|--async-load2] [--begin-route original|legacy] "
-                     "[--vm-log-lines N] [--kismet-trace-from N] [--natives-csv FILE]\n",
+                     "[--vm-log-lines N] [--kismet-trace-from N] [--natives-csv FILE] "
+                     "[--chapter-arrival INDEX] [--follow-chapter-travel]\n",
                      argv[0]);
         return 2;
     }
@@ -355,6 +356,16 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--load-bundle")) opt.load_bundle=true;
         else if (!std::strcmp(argv[i], "--retail-extent")) opt.retail_extent = true;
         else if (!std::strcmp(argv[i], "--stock-streaming-kismet")) opt.stock_streaming_kismet = true;
+        else if (!std::strcmp(argv[i], "--follow-chapter-travel")) opt.follow_chapter_travel = true;
+        else if (!std::strcmp(argv[i], "--chapter-arrival") && i + 1 < argc) {
+            char* end = nullptr;
+            const long index = std::strtol(argv[++i], &end, 10);
+            if (!end || end == argv[i] || *end || index < 0 || index > 255) {
+                std::fprintf(stderr, "--chapter-arrival: expected chapter index 0..255\n");
+                return 2;
+            }
+            opt.chapter_arrival = static_cast<int>(index);
+        }
         else if (!std::strcmp(argv[i], "--async-load")) opt.async_load=1;
         else if (!std::strcmp(argv[i], "--async-load2")) opt.async_load=2;
         else if (!std::strcmp(argv[i], "--collision-source") && i+1<argc) {

@@ -1569,6 +1569,12 @@ void World::register_natives() {
 }
 
 
+bool World::level_associated(const Object* level) const {
+    return level && !invisible_streamed_levels_.count(level) &&
+           std::any_of(level_routes_.begin(), level_routes_.end(),
+                       [level](const LevelRoute& route) { return route.level == level; });
+}
+
 void World::set_streamed_level_visible(Object* level, bool visible) {
     if (!level) return;
     if (visible) invisible_streamed_levels_.erase(level);

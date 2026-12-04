@@ -139,6 +139,15 @@ public:
         london_ = levels.front() == chapter1_checkpoint().map &&
                   alice_archetype_is_london(kChapter1CheckpointArchetype);
         const std::unordered_set<std::string> source(levels.begin(), levels.end());
+        // SwitchLand can replace the pawn using AliceCachedArcheType, even
+        // when the initial spawn selects Wonderland. The explicit actions
+        // in a ChapterPointLoaded graph are discoverable from reflected data.
+        if (levels.front() != chapter1_checkpoint().map) {
+            for (auto* op : lk_.objects())
+                if (op && op->package && source.count(op->package->name()) && op->props &&
+                    apt::is_a(op, "SeqAct_SwitchLand") && apt::property(op, "bSwitchToLondon").flag())
+                    switched_outfits_.insert(kAliceArchetypeLondon);
+        }
         std::unordered_map<std::string, std::vector<Object*>> roots;
         const std::set<std::string> shared(std::begin(scripts), std::end(scripts));
         for (auto* o : lk_.objects()) {
@@ -252,11 +261,11 @@ private:
     }
 
     bool startup_outfit(int32_t index) const {
-        // Scripted SpawnDefaultPawnFor uses Wonderland for literal
-        // PlayerStart. Only the London checkpoint applies another slot in
-        // this runtime (SwitchAliceArchetypePointer is not implemented).
+        // SpawnDefaultPawnFor uses Wonderland. Retain the checkpoint form
+        // and any additional forms selected by authored SwitchLand ops.
         return index == kAliceArchetypeWonderland ||
-               (london_ && index == kChapter1CheckpointArchetype);
+               (london_ && index == kChapter1CheckpointArchetype) ||
+               switched_outfits_.count(index);
     }
 
     void field(const Property* p, const uint8_t* bytes, bool london_player = false) {
@@ -490,6 +499,7 @@ private:
     Class *item_pickup_factory_ = nullptr, *static_component_ = nullptr;
     Object *player_component_ = nullptr, *wonderland_component_ = nullptr;
     bool london_ = false;
+    std::set<int32_t> switched_outfits_;
     std::unordered_set<Object*> objects_, classes_, defaults_, sets_, scanned_;
     std::unordered_set<uint32_t> targets_;
     std::unordered_set<uint64_t> dispatch_;
