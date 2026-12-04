@@ -385,6 +385,8 @@ else()
   target_link_libraries(amr_ch2_docks_fixture amr_core)
   add_executable(amr_ch2_tundra_fixture tests/unit/ch2_tundra_fixture.cpp)
   target_link_libraries(amr_ch2_tundra_fixture amr_core)
+  add_executable(amr_ch2_w3_fixture tests/unit/ch2_w3_fixture.cpp)
+  target_link_libraries(amr_ch2_w3_fixture amr_core)
   add_executable(amr_w2_final_fixture tests/unit/w2_final_fixture.cpp)
   target_link_libraries(amr_w2_final_fixture amr_core)
 
@@ -427,6 +429,13 @@ else()
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/test_ch2_w1_completion.py"
       $<TARGET_FILE:amr_ch2_tundra_fixture> "${AMR_CH2_W1_COMPLETION_VECTORS}")
     set_tests_properties(ch2_w1_completion PROPERTIES LABELS "private-data" SKIP_RETURN_CODE 77)
+  endif()
+  set(AMR_CH2_W3_VECTORS "" CACHE FILEPATH "Owner's Chapter 2 W3 Coral-to-Ride vectors")
+  if(Python3_Interpreter_FOUND AND AMR_CH2_W3_VECTORS)
+    add_test(NAME ch2_w3_coral_to_ride COMMAND "${Python3_EXECUTABLE}" -B
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/test_ch2_w3.py"
+      $<TARGET_FILE:amr_ch2_w3_fixture> "${AMR_CH2_W3_VECTORS}")
+    set_tests_properties(ch2_w3_coral_to_ride PROPERTIES LABELS "private-data" SKIP_RETURN_CODE 77)
   endif()
   set(AMR_CH2_DOCKS_VECTORS "" CACHE FILEPATH "Owner's Chapter 2 London Docks vectors")
   if(Python3_Interpreter_FOUND AND Python3_VERSION VERSION_GREATER_EQUAL 3.9)

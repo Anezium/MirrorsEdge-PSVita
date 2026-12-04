@@ -947,9 +947,13 @@ void n_PlayerConsoleCommand(Vm& vm, Frame& f, Object* controller, uint8_t* r) {
     (void)vm.get_bool(f);
     vm.finish(f);
     constexpr std::string_view trophy_prefix = "trophy unlock=";
+    // Cooked ChapterCompleted uses both "unlock=N" and "unlock= N".
+    const auto first = command.find_first_not_of(" \t", trophy_prefix.size());
+    const auto end = command.find_last_not_of(" \t");
     const bool trophy = command.compare(0, trophy_prefix.size(), trophy_prefix) == 0 &&
-        command.size() > trophy_prefix.size() &&
-        command.find_first_not_of("0123456789", trophy_prefix.size()) == std::string::npos;
+        first != std::string::npos && first <= end &&
+        std::all_of(command.begin() + first, command.begin() + end + 1,
+                    [](char c) { return c >= '0' && c <= '9'; });
     // The local-player FExec route is qualified on standalone. Keep the
     // original diagnostics for listen-server emulation and bare VM probes.
     if (vm.world && vm.world->local_player() && vm.world->get_byte(vm.world->world_info(), "NetMode") == 0) {

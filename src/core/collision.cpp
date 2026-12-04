@@ -3000,6 +3000,45 @@ void prepare_breakable_mesh_bounds(Object* actor) {
     collision_static_mesh_bounds(mesh, center, extent);
 }
 
+void prepare_puzzle_board_bounds(Object* actor) {
+    if (!actor || !actor->props || !class_named(actor, "AliceBlockPuzzleBoard") ||
+        (actor->flags & (RF_ClassDefaultObject | RF_ArchetypeObject))) return;
+    auto* component = prop_object(actor, "StaticMeshComponent");
+    if (!component || !component->props) return;
+    const auto* bounds = find_prop(component, "Bounds");
+    const auto* type = prop_struct_type(bounds);
+    if (!type) return;
+    const auto* origin = type->find_prop(names().make("Origin"));
+    const auto* box = type->find_prop(names().make("BoxExtent"));
+    if (!origin || !box || origin->size() != sizeof(Vec3) || box->size() != sizeof(Vec3)) return;
+
+    Vec3 center{}, extent{};
+    if (!collision_static_mesh_bounds(prop_object(component, "StaticMesh"), center, extent)) return;
+    float matrix[16], parent_scale[3];
+    collision_component_parent_transform(actor, component, matrix, parent_scale);
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) matrix[i * 4 + j] *= parent_scale[i];
+    Vec3 scale{};
+    collision_compose_collection_transform(component, matrix, &scale);
+    center = transform_collision_point<4>(matrix, scale, center);
+    const Vec3 dx = {std::abs(extent.x * scale.x * matrix[0]),
+                     std::abs(extent.y * scale.y * matrix[4]),
+                     std::abs(extent.z * scale.z * matrix[8])};
+    const Vec3 dy = {std::abs(extent.x * scale.x * matrix[1]),
+                     std::abs(extent.y * scale.y * matrix[5]),
+                     std::abs(extent.z * scale.z * matrix[9])};
+    const Vec3 dz = {std::abs(extent.x * scale.x * matrix[2]),
+                     std::abs(extent.y * scale.y * matrix[6]),
+                     std::abs(extent.z * scale.z * matrix[10])};
+    const Vec3 world_extent = {dx.x + dx.y + dx.z, dy.x + dy.y + dy.z, dz.x + dz.y + dz.z};
+
+    // GetCenterLoc reads the world origin and box extent. Using the actor
+    // pivot alone here gives GetLength a room-sized value for an offset mesh.
+    auto* data = component->props + bounds->offset;
+    std::memcpy(data + origin->offset, &center, sizeof center);
+    std::memcpy(data + box->offset, &world_extent, sizeof world_extent);
+}
+
 bool collision_actor_transform(Object* actor, float matrix[16], float scale[3]) {
     const InstanceTransform t = actor_transform(actor);
     std::memcpy(matrix, t.m, sizeof t.m);

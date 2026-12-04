@@ -51,6 +51,7 @@ enum class Selector : uint8_t {
     NumberOfTeammatesAttacking = 11,
     TriggerCountZero = 12,
     DistPlayerZ = 16,
+    CheckNPCAttachedActorAlive = 24,
     CheckAliceAtNPCLeftOrRight = 26,
     CheckGDGlobeValue = 28
 };

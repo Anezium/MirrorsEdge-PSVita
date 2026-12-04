@@ -20,7 +20,8 @@ constexpr AssetInfo assets[] = {
     {"Hysteria", 4, UiEdge::Up}, {"ClockBombPressurePad", 2, UiEdge::Up},
     {"weapons", 0, UiEdge::Up}, {"titlePlayerMenu", 0, UiEdge::Up},
     {"upgradePrompt", 0, UiEdge::Up}, {"HobbyHorse", 1, UiEdge::Up},
-    {"Gryphon", 1, UiEdge::Up}, {"SideScrollingShooter", 0, UiEdge::Up}
+    {"Gryphon", 1, UiEdge::Up}, {"SideScrollingShooter", 0, UiEdge::Up},
+    {"MusicChallenge", 0, UiEdge::Up}, {"BlockPuzzel", 1, UiEdge::Up}
 };
 const AssetInfo& info(UiAsset a) { return assets[static_cast<unsigned>(a)]; }
 
@@ -112,7 +113,7 @@ bool UiRuntime::open(UiMovie id, UiAsset asset, bool focused, bool capture, std:
     layers_.push_back(id);
     record(id, "OpenMovie", {int32_t(asset), std::string(identity)});
     if (focused || capture) focus(id, focused, capture);
-    if (info(asset).pages && asset != UiAsset::Gryphon) send(id, "PlayWeaponPickupSound");
+    if (info(asset).pages && asset != UiAsset::Gryphon && asset != UiAsset::BlockPuzzleTutorial) send(id, "PlayWeaponPickupSound");
     return true;
 }
 
@@ -147,6 +148,16 @@ bool UiRuntime::pause(UiMovie id, bool paused) {
     return true;
 }
 
+bool UiRuntime::movie_command(UiMovie id, const char* command, std::string argument) {
+    auto it = movies_.find(id);
+    if (it == movies_.end()) return false;
+    const auto& m = it->second;
+    if (m.asset == UiAsset::MusicChallenge && !m.puzzle_started &&
+        (std::string_view(command) == "Pass1Success" || std::string_view(command) == "Pass2Success"))
+        return false;
+    return boolean(send(id, command, {std::move(argument)}, UiChannel::Command), false);
+}
+
 bool UiRuntime::set_variable(UiMovie id, std::string_view name, int32_t value) {
     auto it = movies_.find(id);
     if (it == movies_.end() || it->second.asset != UiAsset::BoatHud) return false;
@@ -172,6 +183,11 @@ bool UiRuntime::invoke(UiMovie id, std::string_view method, const UiValue& arg,
     if (it == movies_.end()) return false;
     Movie& m = it->second;
     if (method.substr(0, 6) == "_root.") method.remove_prefix(6);
+    if (m.asset == UiAsset::MusicChallenge && method == "StartPuzzle") {
+        m.puzzle_started = true;
+        record(id, "StartPuzzle");
+        return true;
+    }
     if (m.asset == UiAsset::BoatHud && method == "Update") {
         m.boat_published = m.boat_pending;
         record(id, "Update");
@@ -215,6 +231,13 @@ bool UiRuntime::invoke(UiMovie id, std::string_view method, const UiValue& arg,
         return false;
     }
     if (m.asset != UiAsset::Hud) return false;
+    if (method == "showBlockPuzzleLeftStep") {
+        const auto* steps = std::get_if<int32_t>(&arg);
+        if (!steps) return false;
+        m.hud.block_puzzle_steps = *steps;
+        record(id, "showBlockPuzzleLeftStep", {arg});
+        return true;
+    }
     if (method == "HysteriaReady" || method == "CancelHysteriaReady") {
         m.hud.hysteria_ready = method == "HysteriaReady";
         record(id, std::string(method).c_str());

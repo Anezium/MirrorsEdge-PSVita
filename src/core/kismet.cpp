@@ -102,7 +102,10 @@ bool uses_stock_action_handler(const Object* op) {
         cls == "AliceGame.SeqAct_UpgradeHealth" ||
         cls == "AliceGame.SeqAct_JumpPadGrowing") return true;
     if (retail_extent_enabled() && (cls == "AliceGame.SeqAct_SwitchLand" ||
-                                    cls == "AliceGame.SeqAct_ChangeWonderlandDress")) return true;
+                                    cls == "AliceGame.SeqAct_ChangeWonderlandDress" ||
+                                    cls == "AliceGame.SeqAct_ToggleDoomGameBreakable" ||
+                                    cls == "AliceGame.SeqAct_TriggerBlockPuzzle" ||
+                                    cls == "AliceGame.SeqAct_AssembleBlock")) return true;
     if (uses_retail_cinematic_handler(op)) return true;
 
     // Preserve the established handlers used by the legacy replay profile.
@@ -1289,7 +1292,11 @@ void Kismet::dispatch_action_handlers(Object* op) {
     // populated by the variable links. The legacy lane retains its fallback.
     const bool switch_land = op->cls->path() == "AliceGame.SeqAct_SwitchLand";
     const bool retail = switch_land || uses_retail_cinematic_handler(op);
-    if (!retail && targets.empty() && op->cls->path() == "Engine.SeqAct_Teleport")
+    const auto& cls = op->cls->path();
+    if (targets.empty() && ((!retail && cls == "Engine.SeqAct_Teleport") ||
+                            cls == "AliceGame.SeqAct_ToggleDoomGameBreakable" ||
+                            cls == "AliceGame.SeqAct_TriggerBlockPuzzle" ||
+                            cls == "AliceGame.SeqAct_AssembleBlock"))
         targets = target_objs(op);
     if (switch_land && targets.empty() && field && stride_of(field) == sizeof(Object*)) {
         // WorldInfo.ControllerList is prepended on registration. Iterating
@@ -1580,19 +1587,9 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         fire_output(op, 0);
     };
     if (cls == "Engine.SeqAct_ActivateRemoteEvent") {
-        Name en = kname(op, KEventName);
-        if (en.none()) return;
-        const std::string name = names().str(en);
-        auto receivers = remote_events_.find(name);
-        if (receivers == remote_events_.end() || receivers->second.empty()) {
-            log_once("remote-event:" + name,
-                     "Kismet remote event \"" + name +
-                         "\" has no SeqEvent_RemoteEvent in the loaded levels");
-        } else {
-            Object* instigator = kobject(op, KInstigator);
-            for (Object* ev : receivers->second)
-                activate_event(ev, instigator, instigator);
-        }
+        const auto tag = kname(op, KEventName);
+        if (tag.none()) return;
+        send_remote(tag, kobject(op, KInstigator));
     } else if (retail_extent_enabled() && (cls == "Engine.SeqAct_AddInt" ||
                                            cls == "Engine.SeqAct_SubtractInt")) {
         const auto sum = [&](const char* connector, int32_t fallback) {
@@ -3183,6 +3180,20 @@ std::vector<std::string> Kismet::spawned_report(int frame) {
 // ---------------------------------------------------------------------------
 // Events
 // ---------------------------------------------------------------------------
+bool Kismet::send_remote(Name tag, Object* instigator) {
+    if (tag.none()) return false;
+    const auto name = names().str(tag);
+    const auto receivers = remote_events_.find(name);
+    if (receivers == remote_events_.end() || receivers->second.empty()) {
+        log_once("remote-event:" + name, "Kismet remote event \"" + name +
+                 "\" has no SeqEvent_RemoteEvent in the loaded levels");
+        return false;
+    }
+    for (Object* receiver : receivers->second)
+        activate_event(receiver, instigator, instigator);
+    return true;
+}
+
 bool Kismet::ui_command(Object* movie, const std::string& command, const std::string& argument) {
     auto entry = ui_events_.find(movie);
     if (entry == ui_events_.end()) return false;

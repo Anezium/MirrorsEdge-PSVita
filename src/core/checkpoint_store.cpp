@@ -22,9 +22,20 @@
 namespace amr {
 
 bool checkpoint_supported_map(const std::string& map) {
-    return map == "Chapter1_L1_P" || map == "Chapter1_W1_P" ||
-           map == "Chapter1_W2_P" || map == "Chapter2_L1_P" ||
-           map == "Chapter2_W1_P";
+    // The snapshots can name a cooked persistent chapter, never an arbitrary
+    // package path. The world owner still resolves the stored map from the
+    // installed, pack-bound data when restoring.
+    if (map.compare(0, 7, "Chapter") != 0) return false;
+    size_t i = 7;
+    const auto number = [&] {
+        if (i >= map.size() || map[i] < '1' || map[i] > '9') return false;
+        while (++i < map.size() && map[i] >= '0' && map[i] <= '9') {}
+        return true;
+    };
+    if (!number() || map.size() - i < 2 || map[i] != '_' ||
+        (map[i + 1] != 'L' && map[i + 1] != 'W')) return false;
+    i += 2;
+    return number() && map.compare(i, std::string::npos, "_P") == 0;
 }
 namespace {
 

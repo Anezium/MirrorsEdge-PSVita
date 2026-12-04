@@ -450,6 +450,9 @@ bool collision_static_mesh_bounds(Object* mesh, Vec3& center, Vec3& extent);
 // Gameplay queries use only the bounds prepared during actor admission or a mesh swap.
 bool cached_static_mesh_bounds(const Object* mesh, Vec3& center, Vec3& extent);
 void prepare_breakable_mesh_bounds(Object* actor);
+// Populate the placed puzzle board's cooked-script-facing mesh bounds while
+// the package's native mesh header is still available.
+void prepare_puzzle_board_bounds(Object* actor);
 
 // Cooked FMatrix array of a StaticMeshCollectionActor: one row-major 4x4 per
 // component, translation in M[12..14], after the tagged body. Appends 16
