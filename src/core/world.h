@@ -4,6 +4,7 @@
 // collision, physics, components, networking roles).
 #pragma once
 
+#include <array>
 #include <functional>
 #include <map>
 #include <memory>
@@ -325,7 +326,9 @@ private:
     bool dispatch_event(Object* o, Function* fn, const char* name,
                         void (*fill)(Function*, uint8_t*, const void*), const void* arg);
     std::vector<Object*> tick_list_;  // per-tick actor snapshot, kept for reuse
-    std::unordered_map<const Class*, bool> is_pawn_;  // per-class Pawn test
+    struct TickClassBinding { const Class* cls = nullptr; uint8_t roles = 0; };
+    std::array<TickClassBinding, 128> tick_class_bindings_{};
+    uint8_t tick_class_roles(const Class* cls);
     // The Engine.Actor properties the tick loop and lifetime checks read.
     Property* delete_me_ = nullptr;
     Property* tick_disabled_ = nullptr;

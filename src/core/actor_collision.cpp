@@ -148,25 +148,30 @@ Property* own_prop(const Object* o, FieldId name) {
     return o && o->cls ? collision_class(o->cls).fields[name] : nullptr;
 }
 
-bool bool_prop(const Object* o, FieldId name) {
-    Property* p = own_prop(o, name);
+bool bool_prop(const Object* o, const Property* p) {
     return p && p->pk == PropKind::Bool && o->props && bool_get(p, o->props + p->offset);
 }
 
-float float_prop(Object* o, FieldId name, float def) {
-    Property* p = own_prop(o, name);
+bool bool_prop(const Object* o, FieldId name) {
+    return bool_prop(o, own_prop(o, name));
+}
+
+float float_prop(Object* o, const Property* p, float def) {
     float v = def;
     if (p && p->pk == PropKind::Float && o->props && p->size() >= 4)
         std::memcpy(&v, o->props + p->offset, 4);
     return v;
 }
 
-Object* object_prop(const Object* o, FieldId name) {
-    Property* p = own_prop(o, name);
+Object* object_prop(const Object* o, const Property* p) {
     Object* v = nullptr;
     if (p && (p->pk == PropKind::Object || p->pk == PropKind::Component) && o->props)
         std::memcpy(&v, o->props + p->offset, sizeof v);
     return v;
+}
+
+Object* object_prop(const Object* o, FieldId name) {
+    return object_prop(o, own_prop(o, name));
 }
 
 bool has_class(Object* o, Class* c) {
@@ -406,23 +411,23 @@ bool is_volume(Object* o) { return has_class(o, g_volume_class); }
 // The actors UE3 gates on TRACE_Movers: InterpActor, and the rigid-body KActor
 // and KAsset, which answer ShouldTrace with the same mover test
 // (UnActor.cpp:3774, UnPhysActor.cpp:1165, UnPhysAsset.cpp:2852).
-bool is_mover(Object* o) {
-    return class_contains(o, InterpActor) || class_contains(o, KActor) || class_contains(o, KAsset);
+bool is_mover(const CollisionClass& cls) {
+    return cls.types[InterpActor] || cls.types[KActor] || cls.types[KAsset];
 }
 
 // True when the actor's primitive is already in the level collision world: a
 // placed StaticMeshComponent or a world-geometry brush. Those are reported by
 // the world trace/sweep, not by the actor pass.
+bool in_world_geometry(Object* o, const CollisionClass& cls) {
+    if (bool_prop(o, cls.fields[WorldGeometry])) return true;
+    const auto* comp = object_prop(o, cls.fields[CollisionComponent]);
+    if (!comp || !comp->cls) return false;
+    const auto& component_class = collision_class(comp->cls);
+    return component_class.types[StaticMesh] || component_class.types[BrushComp];
+}
+
 bool in_world_geometry(Object* o) {
-    if (!o) return true;
-    if (Property* p = own_prop(o, WorldGeometry)) {
-        if (p->pk == PropKind::Bool && o->props && bool_get(p, o->props + p->offset))
-            return true;
-    }
-    Object* comp = object_prop(o, CollisionComponent);
-    if (comp && class_contains(comp, StaticMesh)) return true;
-    if (comp && class_contains(comp, BrushComp)) return true;
-    return false;
+    return !o || (o->cls && in_world_geometry(o, collision_class(o->cls)));
 }
 
 // Segment vs axis-aligned box (slab test). `t` is the entry fraction and
@@ -607,20 +612,22 @@ bool blocks_source(Object* source, Object* actor, Object* component) {
 bool trace_actor_candidate(World& w, Object* other, Object* source, bool only_blocking,
                            const ActorLineTrace* script) {
     if (!other || other == source || !other->props || !other->cls || !w.is_live(other)) return false;
-    if (!bool_prop(other, CollideActors)) return false;
-    if (only_blocking && !bool_prop(other, BlockActors)) return false;
-    if (!script) return !in_world_geometry(other);
+    const auto& cls = collision_class(other->cls);
+    if (!bool_prop(other, cls.fields[CollideActors])) return false;
+    if (only_blocking && !bool_prop(other, cls.fields[BlockActors])) return false;
+    if (!script) return !in_world_geometry(other, cls);
     if (script->targets == ActorTraceTargets::World && !script->physics_volumes &&
-        !bool_prop(other, WorldGeometry) && !is_mover(other) &&
-        !class_contains(other, DynamicBlockingVolume)) return false;
-    Object* component = object_prop(other, CollisionComponent);
-    if (class_contains(component, StaticMesh) || class_contains(other, BlockingVolume)) return false;
-    if (!class_contains(component, BrushComp)) return true;
+        !bool_prop(other, cls.fields[WorldGeometry]) && !is_mover(cls) &&
+        !cls.types[DynamicBlockingVolume]) return false;
+    const auto* component = object_prop(other, cls.fields[CollisionComponent]);
+    const auto* comp_class = component && component->cls ? &collision_class(component->cls) : nullptr;
+    if ((comp_class && comp_class->types[StaticMesh]) || cls.types[BlockingVolume]) return false;
+    if (!comp_class || !comp_class->types[BrushComp]) return true;
     // Only BlockingVolume brushes are cooked into the level collision world
     // (dropped just above). UE3 keeps every other brush in the collision
     // octree whatever its actor class, Volume or not, so triggers with brush
     // bounds participate too.
-    return !is_level_streaming_volume(other);
+    return !cls.types[StreamingVolume];
 }
 
 bool script_shape_enabled(Object* actor, Object* component, const Vec3& extent,
@@ -662,14 +669,16 @@ Object* script_trace_source(Object* caller, bool force_controller) {
     return caller;
 }
 
-static bool skips_desired_blocking(const Object* pawn) {
+static bool skips_desired_blocking(const Object* pawn, const CollisionClass* cls) {
     return pawn && (pawn->skip_desired_npc_blocking ||
-                    (class_contains(pawn, Pawn) && bool_prop(pawn, SkipDesiredVolumeBlock)));
+                    (cls && cls->types[Pawn] && bool_prop(pawn, cls->fields[SkipDesiredVolumeBlock])));
 }
 
 bool skips_desired_blocking_volume(const Object* pawn, const Object* volume) {
-    return skips_desired_blocking(pawn) && class_contains(volume, BlockingVolume) &&
-           bool_prop(volume, BlockingDesiredNPC);
+    if (!volume || !volume->cls) return false;
+    const auto& cls = collision_class(volume->cls);
+    return cls.types[BlockingVolume] && bool_prop(volume, cls.fields[BlockingDesiredNPC]) &&
+           skips_desired_blocking(pawn, pawn && pawn->cls ? &collision_class(pawn->cls) : nullptr);
 }
 
 bool should_alice_collide(World& world, Object* controller, Object* actor, Object* component) {
@@ -690,21 +699,24 @@ bool ActorLineTrace::accepts(Object* actor, Object* component, CollisionSource g
     if (geometry == CollisionSource::Terrain || geometry == CollisionSource::Synthetic) return true;
     // UE3's octree skips a primitive whose owner is null before it consults
     // ShouldTrace (UnOctree.cpp:944, :1337, :1554).
-    if (!actor || skips_desired_blocking_volume(source, actor)) return false;
-    if ((class_contains(actor, TriggerPawnsOnly) ||
-         (is_volume(actor) && bool_prop(actor, PawnsOnly))) &&
+    if (!actor) return false;
+    static const CollisionClass unbound;
+    const auto& cls = actor->cls ? collision_class(actor->cls) : unbound;
+    if (cls.types[BlockingVolume] && bool_prop(actor, cls.fields[BlockingDesiredNPC]) &&
+        skips_desired_blocking(source, source && source->cls ? &collision_class(source->cls) : nullptr))
+        return false;
+    if ((cls.types[TriggerPawnsOnly] || (is_volume(actor) && bool_prop(actor, cls.fields[PawnsOnly]))) &&
         !class_contains(source, Pawn)) return false;
     if (physics_volumes && has_class(actor, g_physics_volume_class)) return true;
-    const bool mover = is_mover(actor);
+    const bool mover = is_mover(cls);
     if (mover && skip_movers) return false;
-    if (!mover && (bool_prop(actor, WorldGeometry) || class_contains(actor, DynamicBlockingVolume)))
-        return true;
+    if (!mover && (bool_prop(actor, cls.fields[WorldGeometry]) || cls.types[DynamicBlockingVolume])) return true;
     if (!mover && targets == ActorTraceTargets::World) return false;
     if (pawn_block_override(source, actor)) return false;
     if (targets == ActorTraceTargets::Blocking) return blocks_source(source, actor, component);
-    if (targets != ActorTraceTargets::Projectile || class_contains(actor, Pawn)) return true;
-    return bool_prop(actor, ProjTarget) ||
-           (bool_prop(actor, BlockActors) && trace_flag(component, ComponentBlocksActors));
+    if (targets != ActorTraceTargets::Projectile || cls.types[Pawn]) return true;
+    return bool_prop(actor, cls.fields[ProjTarget]) ||
+           (bool_prop(actor, cls.fields[BlockActors]) && trace_flag(component, ComponentBlocksActors));
 }
 
 LineTraceQuery ActorLineTrace::geometry_query(std::vector<CollisionHit>* hits) const {
@@ -948,10 +960,14 @@ private:
     size_t count_ = 0;
 };
 
+Object* collision_component(Object* actor, const CollisionClass& cls) {
+    if (Object* comp = object_prop(actor, cls.fields[CollisionComponent])) return comp;
+    if (Object* comp = object_prop(actor, cls.fields[CollisionCylinder])) return comp;
+    return object_prop(actor, cls.fields[CylinderComponent]);
+}
+
 Object* collision_component(Object* actor) {
-    if (Object* comp = object_prop(actor, CollisionComponent)) return comp;
-    if (Object* comp = object_prop(actor, CollisionCylinder)) return comp;
-    return object_prop(actor, CylinderComponent);
+    return actor && actor->cls ? collision_component(actor, collision_class(actor->cls)) : nullptr;
 }
 
 bool eligible_touch(World& w, Object* pawn, Object* other) {
@@ -1444,28 +1460,30 @@ ActorShape actor_shape(World& w, Object* actor) {
     if (perf::on) perf::bump(perf::kActorShape);
     ActorShape s;
     if (!actor || !actor->props || !actor->cls) return s;
-    if (Property* p = own_prop(actor, Location))
+    const auto& cls = collision_class(actor->cls);
+    if (const auto* p = cls.fields[Location])
         if (p->pk == PropKind::Struct && p->size() >= 12)
             std::memcpy(&s.location, actor->props + p->offset, 12);
-    s.blocks = bool_prop(actor, BlockActors);
+    s.blocks = bool_prop(actor, cls.fields[BlockActors]);
     const auto set_bounds = [&](Object* model) {
         if (!model) return false;
         const auto found = w.volume_model_bounds_.find(model);
         return bounds_shape(actor, found != w.volume_model_bounds_.end() ? found->second : model_bounds(model), &s);
     };
-    Object* comp = collision_component(actor);
+    Object* comp = collision_component(actor, cls);
     if (comp && comp->cls) {
         s.component = comp;
-        if (class_contains(comp, CylinderComp)) {
-            const float r = float_prop(comp, CollisionRadius, 0.f);
-            const float h = float_prop(comp, CollisionHeight, 0.f);
+        const auto& c = collision_class(comp->cls);
+        if (c.types[CylinderComp]) {
+            const float r = float_prop(comp, c.fields[CollisionRadius], 0.f);
+            const float h = float_prop(comp, c.fields[CollisionHeight], 0.f);
             if (r > 0.01f && h > 0.01f) {
                 s.kind = ActorShape::Kind::Cylinder;
                 s.half_extent = Vec3{r, r, h};
                 return s;
             }
-        } else if (class_contains(comp, BoxComp)) {
-            Property* p = own_prop(comp, BoxExtent);
+        } else if (c.types[BoxComp]) {
+            const auto* p = c.fields[BoxExtent];
             if (p && p->pk == PropKind::Struct && p->size() >= 12 && comp->props) {
                 Vec3 e{};
                 std::memcpy(&e, comp->props + p->offset, 12);
@@ -1475,20 +1493,20 @@ ActorShape actor_shape(World& w, Object* actor) {
                     return s;
                 }
             }
-        } else if (class_contains(comp, BrushComp)) {
-            if (set_bounds(object_prop(comp, Brush))) return s;
+        } else if (c.types[BrushComp]) {
+            if (set_bounds(object_prop(comp, c.fields[Brush]))) return s;
         }
     }
     // Some actors store the cylinder size on the actor itself.
-    const float r = float_prop(actor, CollisionRadius, 0.f);
-    const float h = float_prop(actor, CollisionHeight, 0.f);
+    const float r = float_prop(actor, cls.fields[CollisionRadius], 0.f);
+    const float h = float_prop(actor, cls.fields[CollisionHeight], 0.f);
     if (r > 0.01f && h > 0.01f) {
         s.kind = ActorShape::Kind::Cylinder;
         s.half_extent = Vec3{r, r, h};
         return s;
     }
     // A volume with a brush but no BrushComponent link still has its Model.
-    set_bounds(object_prop(actor, Brush));
+    set_bounds(object_prop(actor, cls.fields[Brush]));
     return s;
 }
 
@@ -1655,8 +1673,10 @@ void touch_pairs(World& w, Object* pawn, const ActorShape& ps, std::set<Object*>
         Object* other = cursor.actor(slot);
         // eligible_touch, spelled out so the full scan keeps it inline.
         if (!other || other == pawn || !other->props || !other->cls || !w.is_live(other)) continue;
-        if (is_volume(other) || is_level_streaming_volume(other)) continue;
-        if (!bool_prop(other, CollideActors) || in_world_geometry(other)) continue;
+        if (is_volume(other)) continue;
+        const auto& cls = collision_class(other->cls);
+        if (cls.types[StreamingVolume] || !bool_prop(other, cls.fields[CollideActors]) ||
+            in_world_geometry(other, cls)) continue;
         const ActorShape os = actor_shape(w, other);
         if (!os.valid()) continue;
         seen.push_back(other);
@@ -2175,18 +2195,21 @@ void npc_set_skip_desired_blocking(World& world, Object* pawn, bool skip) {
 
 CollisionActorFilter blocking_volume_trace_filter(const Object* source, uint32_t flags) {
     // Match APawn::IsPlayerPawn using the current controller's player flag.
-    const bool pawn = class_contains(source, Pawn);
-    const bool player = pawn && bool_prop(object_prop(source, PawnController), IsPlayer);
-    const bool skip_desired = skips_desired_blocking(source);
+    const auto* source_class = source && source->cls ? &collision_class(source->cls) : nullptr;
+    const bool pawn = source_class && source_class->types[Pawn];
+    const bool player = pawn && bool_prop(object_prop(source, source_class->fields[PawnController]), IsPlayer);
+    const bool skip_desired = skips_desired_blocking(source, source_class);
     return [pawn, player, skip_desired, flags](const Object* candidate) {
-        if (!class_contains(candidate, BlockingVolume)) return true;
-        if (skip_desired && bool_prop(candidate, BlockingDesiredNPC)) return false;
+        if (!candidate || !candidate->cls) return true;
+        const auto& cls = collision_class(candidate->cls);
+        if (!cls.types[BlockingVolume]) return true;
+        if (skip_desired && bool_prop(candidate, cls.fields[BlockingDesiredNPC])) return false;
         // The exclusion volume's specialized ShouldTrace runs before the
         // world-geometry branch of IsBlockedBy.
-        if (class_contains(candidate, KynapseExclusionVolume))
+        if (cls.types[KynapseExclusionVolume])
             return (flags & kTraceIncludeKynapseExclusion) ||
-                   (pawn && !player && bool_prop(candidate, BlockNPCOnly));
-        return !(player && bool_prop(candidate, BlockNPCOnly));
+                   (pawn && !player && bool_prop(candidate, cls.fields[BlockNPCOnly]));
+        return !(player && bool_prop(candidate, cls.fields[BlockNPCOnly]));
     };
 }
 
@@ -2199,16 +2222,17 @@ bool actor_blocking_sweep(World& w, Object* self, const Vec3& start, const Vec3&
     CollisionHit best;
     for (Object* other : w.actors()) {
         if (!other || other == self || !other->props || !other->cls || !w.is_live(other)) continue;
-        if (!bool_prop(other, BlockActors) || !bool_prop(other, CollideActors)) continue;
+        const auto& cls = collision_class(other->cls);
+        if (!bool_prop(other, cls.fields[BlockActors]) || !bool_prop(other, cls.fields[CollideActors])) continue;
         // Walking has no MOVE_IgnoreBases flag. The mover's own base can
         // block, but actors based on it move with it.
-        if (in_world_geometry(other) || is_volume(other) || is_based_on(other, self)) continue;
+        if (in_world_geometry(other, cls) || is_volume(other) || is_based_on(other, self)) continue;
         const ActorShape os = actor_shape(w, other);
         if (!os.valid() || os.kind == ActorShape::Kind::Bounds) continue;
         if (retail_extent && actor_physics(self) == PHYS_Slide &&
             !retail_move_blocker(self, other, os.component)) continue;
         CollisionHit h;
-        if (moving_pawn && class_contains(other, Pawn)) {
+        if (moving_pawn && cls.types[Pawn]) {
             if (!bool_prop(self, CollideActors) || !blocks_source(self, other, os.component) ||
                 !trace_flag(os.component, ComponentCollides) ||
                 !trace_flag(os.component, BlockNonZeroExtent) ||
@@ -2234,7 +2258,7 @@ std::vector<CollisionHit> actor_trace_hits(World& w, Object* self, const Vec3& s
                                            const Vec3& end, const Vec3& extent,
                                            bool only_blocking, const ActorLineTrace* script) {
     std::vector<CollisionHit> out;
-    const auto filter = blocking_volume_trace_filter(self, script ? script->flags : 0);
+    const auto filter = script ? CollisionActorFilter{} : blocking_volume_trace_filter(self);
     for (Object* other : w.actors()) {
         if (!trace_actor_candidate(w, other, self, only_blocking, script)) continue;
         if (filter && !filter(other)) continue;
@@ -2259,7 +2283,7 @@ bool actor_trace(World& w, Object* self, const Vec3& start, const Vec3& end,
     // per call and did not change which hit a trace reports.
     bool found = false;
     CollisionHit best;
-    const auto filter = blocking_volume_trace_filter(self, script ? script->flags : 0);
+    const auto filter = script ? CollisionActorFilter{} : blocking_volume_trace_filter(self);
     for (Object* other : w.actors()) {
         if (perf::on) perf::bump(perf::kTraceCandidate);
         if (!trace_actor_candidate(w, other, self, only_blocking, script)) continue;
