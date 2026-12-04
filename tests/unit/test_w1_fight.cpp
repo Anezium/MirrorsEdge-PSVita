@@ -49,6 +49,7 @@
 #include "core/script.h"
 #include "core/skelmesh.h"
 #include "core/weapon_contact.h"
+#include "vita/combat_visual.h"
 #include "sphinx_test_support.h"
 #include "test.h"
 
@@ -3728,8 +3729,98 @@ TEST(w1_tv0033_muzzle_socket_uses_the_cooked_wp3_attachment) {
     CHECK_NEAR(actual.x, expected.x, .01);
     CHECK_NEAR(actual.y, expected.y, .01);
     CHECK_NEAR(actual.z, expected.z, .01);
+
+    // The render observer uses the attached weapon's live component and
+    // visual body basis, not the weapon actor's unrelated spawn Location.
+    vita::CombatVisuals visuals;
+    vita::CombatFrame visual_frame;
+    vita::NpcEntry entry;
+    entry.kind = vita::NpcEntry::Kind::Weapon;
+    auto* asset = world.get_object(mesh, "SkeletalMesh");
+    CHECK(asset != nullptr);
+    if (asset) {
+        entry.mesh_path = asset->path();
+        vita::AliceMesh cooked;
+        cooked.vertices.resize(1);
+        visuals.add(entry, 0, cooked);
+        put(alice, "Weapon", weapon);
+        world.set_bool(alice, "bHidden", false);
+        world.set_bool(weapon, "bHidden", false);
+        world.set_bool(weapon, "bFadeToHide", false);
+        const auto* tree = world.find_animtree_runtime(parent);
+        CHECK(tree);
+        BoneXform hand;
+        Vec3 socket_scale;
+        CHECK(tree && tree->render_socket_transform(wp3, &hand, &socket_scale, true));
+        visuals.capture(world, alice, nullptr, visual_frame);
+        const auto& row = visual_frame.slots[vita::kCombatWeaponSlot];
+        CHECK(row.actor == weapon && row.socket == wp3);
+        const Vec3 hand_world = mat4_point(vita::combat_alice_body_matrix(world, alice), hand.pos);
+        CHECK_NEAR(row.world.m[12], hand_world.x, .01);
+        CHECK_NEAR(row.world.m[13], hand_world.y, .01);
+        CHECK_NEAR(row.world.m[14], hand_world.z, .01);
+        world.set_bool(mesh, "HiddenGame", true);
+        visuals.capture(world, alice, nullptr, visual_frame);
+        CHECK(!row.actor);
+        world.set_bool(mesh, "HiddenGame", false);
+        world.set_bool(weapon, "bFadeToHide", true);
+        visuals.capture(world, alice, nullptr, visual_frame);
+        CHECK(!row.actor);
+        world.set_bool(weapon, "bFadeToHide", false);
+        world.detach_skeletal_attachment(parent, mesh);
+        visuals.capture(world, alice, nullptr, visual_frame);
+        CHECK(!row.actor);
+    }
     world.destroy(weapon);
     world.destroy(alice);
+}
+
+TEST(combat_visual_pawn_slots_rebind_on_visibility_destruction_and_unload) {
+    auto* f = ready();
+    if (!f) return;
+    auto& world = *f->world;
+    auto* model = alice_export(*f, 17780);
+    CHECK(model);
+    if (!model) return;
+    auto spawn = [&](float offset) {
+        Object* pawn = world.spawn(model->cls, nullptr, {}, {40000 + offset, 40000, 40000},
+                                   {}, model, nullptr);
+        world.set_bool(pawn, "bHidden", false);
+        return pawn;
+    };
+    auto* first = spawn(0);
+    auto* second = spawn(10);
+    CHECK(first && second);
+    if (!first || !second) return;
+    auto* component = vita::combat_mesh_component(world, first);
+    auto* asset = world.get_object(component, "SkeletalMesh");
+    CHECK(asset && component);
+    if (asset) {
+        vita::NpcEntry entry;
+        entry.kind = vita::NpcEntry::Kind::Mesh;
+        entry.mesh_path = asset->path();
+        vita::AliceMesh mesh;
+        mesh.vertices.resize(1);
+        vita::CombatVisuals visuals;
+        vita::CombatFrame frame;
+        visuals.add(entry, 3, mesh);
+        visuals.capture(world, nullptr, nullptr, frame);
+        CHECK_EQ(frame.bound_pawns, size_t(2));
+        CHECK(frame.slots[0].actor == first && frame.slots[1].actor == second);
+        CHECK(frame.slots[0].mesh == 3 && frame.slots[0].pose.empty());
+        world.set_bool(first, "bHidden", true);
+        visuals.capture(world, nullptr, nullptr, frame);
+        CHECK(frame.slots[0].actor == second && !frame.slots[1].actor);
+        world.set_bool(first, "bHidden", false);
+        world.destroy(second);
+        visuals.capture(world, nullptr, nullptr, frame);
+        CHECK(frame.slots[0].actor == first && !frame.slots[1].actor);
+        world.remove_level({first});
+        visuals.capture(world, nullptr, nullptr, frame);
+        CHECK(!frame.slots[0].actor && frame.bound_pawns == 0);
+    }
+    world.destroy(first);
+    world.destroy(second);
 }
 
 namespace {

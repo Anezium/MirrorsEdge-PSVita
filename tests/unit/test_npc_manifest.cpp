@@ -77,3 +77,20 @@ TEST(npc_manifest_missing_file_is_an_error) {
     CHECK(!read_npc_manifest("/nonexistent/amr/npc.manifest", &rows, &err));
     CHECK(!err.empty());
 }
+
+TEST(npc_manifest_mixes_placed_and_combat_templates) {
+    std::vector<NpcEntry> rows;
+    int bad = 0;
+    const std::string text = std::string(kGood) +
+        "mesh|grunt.vsk|Grunt.Group.Body|0|-16384|0\r\n"
+        "weapon|knife.vsk|Weapons.Knife\n"
+        "mesh||Grunt.Group.Body\n"
+        "weapon|knife.vsk|Weapons.Knife|0|not-a-rotator|0\n";
+    CHECK(parse_npc_manifest(text, &rows, nullptr, &bad));
+    CHECK_EQ(rows.size(), size_t(4));
+    CHECK_EQ(bad, 2);
+    CHECK(rows[0].kind == NpcEntry::Kind::Placed && !rows[0].actor_path.empty());
+    CHECK(rows[2].kind == NpcEntry::Kind::Mesh && rows[2].actor_path.empty());
+    CHECK_EQ(rows[2].rot_origin.yaw, -16384);
+    CHECK(rows[3].kind == NpcEntry::Kind::Weapon && rows[3].mesh_path == "Weapons.Knife");
+}

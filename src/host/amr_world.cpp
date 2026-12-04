@@ -13,6 +13,7 @@
 //             [--audio-thread 0|1] [--audio-activation-audit FILE] [--actor-paths SUBSTR]
 //             [--anim-trace DIR] [--anim-every N] [--anim-poses F,F,...]
 //             [--anim-slide FILE] [--anim-inplace] [--anim-legacy-rate]
+//             [--combat-visual COOKED_COMBAT_DIR]
 //             [--level-collision [0|1|2]] [--vm-fastpath 0|1|check] [--touch-broadphase 0|1|check] [--exclusive-profile] [--script-profile FILE] [--tick-csv FILE] [--state-hash FILE] [--async-load|--async-load2] [--begin-route original|legacy]
 //             [--vm-log-lines N] [--kismet-trace-from N] [--natives-csv FILE]
 //
@@ -29,6 +30,7 @@
 #include <algorithm>
 #include <map>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -61,6 +63,7 @@
 #include "core/skelmesh.h"
 #include "core/streaming.h"
 #include "vita/npc_file.h"
+#include "vita/combat_visual.h"
 
 #include "heap_probe.h"
 
@@ -231,6 +234,7 @@ int main(int argc, char** argv) {
     bool inline_input = false;
     std::string pad_script;
     std::string audio_activation_audit;
+    std::string combat_visual_dir;
     std::vector<std::string> actor_paths;
     bool pad_trace = false;
     std::string anim_trace_dir;
@@ -252,7 +256,8 @@ int main(int argc, char** argv) {
     bool anim_inplace = false;
     bool anim_legacy_rate = false;
     for (int i = 2; i < argc; ++i) {
-        if (!std::strcmp(argv[i], "--ticks") && i + 1 < argc) opt.ticks = std::atoi(argv[++i]);
+        if (!std::strcmp(argv[i], "--combat-visual") && i + 1 < argc) combat_visual_dir = argv[++i];
+        else if (!std::strcmp(argv[i], "--ticks") && i + 1 < argc) opt.ticks = std::atoi(argv[++i]);
         else if (!std::strcmp(argv[i], "--dt") && i + 1 < argc) {
             // Same grammar as run.cfg `dt`: "1/30" is the exact float the
             // Vita uses. atof() read it as 1.0 and silently ran 1 s ticks.
@@ -693,6 +698,110 @@ int main(int argc, char** argv) {
                                 static_cast<unsigned long long>(ui.event_digest()));
                 }
             }
+            return !previous || previous(f, ms);
+        };
+    }
+    // Opt-in render observer using the same binding and skin worker as Vita.
+    // Default headless runs don't touch the combat library or its observers.
+    vita::CombatVisuals combat;
+    vita::CombatFrame combat_frame;
+    std::vector<vita::AliceMesh> combat_meshes;
+    std::vector<vita::AliceDrawVertex> combat_vertices;
+    std::set<std::string> combat_previous;
+    if (!combat_visual_dir.empty()) {
+        std::string error;
+        std::vector<vita::NpcEntry> entries;
+        if (!vita::read_npc_manifest(combat_visual_dir + "/npc.manifest", &entries, &error)) {
+            std::fprintf(stderr, "combat visual: %s\n", error.c_str());
+            return 2;
+        }
+        for (const auto& entry : entries) {
+            if (entry.kind == vita::NpcEntry::Kind::Placed) continue;
+            vita::AliceMesh mesh;
+            if (!vita::load_alice_mesh(combat_visual_dir + "/" + entry.mesh_file, &mesh, &error)) {
+                std::fprintf(stderr, "combat visual: %s\n", error.c_str());
+                return 2;
+            }
+            combat.add(entry, int(combat_meshes.size()), mesh);
+            combat_meshes.push_back(std::move(mesh));
+        }
+        if (combat.empty()) return 2;
+        const auto previous = opt.frames.end;
+        opt.frames.end = [&, previous, workers = std::make_shared<vita::SkinWorkers>(1)]
+            (const ScenarioFrame& f, double ms) {
+            constexpr float aspect = 960.f / 544.f;
+            PlayerCameraPOV pov;
+            vita::Frustum frustum{};
+            const bool have_camera = f.player && f.player->camera_pov(&pov) && pov.fov > 0;
+            if (have_camera) {
+                const vita::Camera camera{pov.location.x, pov.location.y, pov.location.z,
+                    vita::ue_rotator_to_radians(pov.rotation.yaw),
+                    vita::ue_rotator_to_radians(pov.rotation.pitch),
+                    vita::camera_vertical_fov(pov.fov, aspect)};
+                frustum = vita::frustum_from_camera(camera, aspect);
+            }
+            auto* alice = f.game ? f.game->pawn : nullptr;
+            combat.capture(*f.world, alice, have_camera ? &frustum : nullptr, combat_frame);
+            std::set<std::string> seen;
+            size_t visible = 0, live = 0;
+            for (size_t i = 0; i < combat_frame.slots.size(); ++i) {
+                const auto& draw = combat_frame.slots[i];
+                if (!draw.actor) continue;
+                const auto id = draw.actor->path();
+                const bool weapon = i == vita::kCombatWeaponSlot;
+                const auto& mesh = combat_meshes[size_t(draw.mesh)];
+                uint64_t pose_hash = 0;
+                for (const auto& bone : draw.pose) {
+                    for (float v : {bone.pos.x, bone.pos.y, bone.pos.z, bone.rot.x, bone.rot.y,
+                                    bone.rot.z, bone.rot.w}) {
+                        uint32_t bits;
+                        std::memcpy(&bits, &v, sizeof bits);
+                        pose_hash = (pose_hash ^ bits) * 1099511628211ull;
+                    }
+                }
+                seen.insert(id);
+                if (!weapon) {
+                    ++visible;
+                    live += !draw.pose.empty();
+                }
+                // Skin a real vertex witness on periodic frames and for each
+                // binding edge. Digest the actual per-frame pose separately.
+                const bool new_binding = !combat_previous.count(id);
+                if (new_binding || f.frame % 30 == 0) {
+                    combat_vertices.resize(mesh.vertices.size());
+                    vita::NpcSkinJob job;
+                    job.mesh = &mesh;
+                    job.world = draw.world;
+                    job.component_pose = &draw.pose;
+                    job.dst = combat_vertices.data();
+                    workers->skin_npcs({job});
+                    const auto& v = combat_vertices.front();
+                    std::printf("combat draw f%d %s %s %s %s skin=(%.3f,%.3f,%.3f) %s\n",
+                        f.frame, weapon ? "weapon" : "pawn", id.c_str(), draw.asset->path().c_str(),
+                        names().str(draw.socket).c_str(), v.x, v.y, v.z,
+                        new_binding ? "bound" : "kept");
+                }
+                const Vec3 loc = f.world->get_vec(alice, "Location");
+                std::printf("combat pose f%d %zu %s %zu %016llx origin=(%.3f,%.3f,%.3f) alice_distance=%.3f\n",
+                    f.frame, i, id.c_str(), draw.pose.size(), (unsigned long long)pose_hash,
+                    draw.world.m[12], draw.world.m[13], draw.world.m[14],
+                    std::sqrt(std::pow(draw.world.m[12]-loc.x, 2) + std::pow(draw.world.m[13]-loc.y, 2) +
+                              std::pow(draw.world.m[14]-loc.z, 2)));
+            }
+            for (const auto& actor : combat_previous)
+                if (!seen.count(actor)) std::printf("combat released f%d %s\n", f.frame, actor.c_str());
+            combat_previous.swap(seen);
+            auto* equipped = f.world->get_object(alice, "Weapon");
+            auto* component = vita::combat_mesh_component(*f.world, equipped);
+            std::printf("combat frame f%d camera=%d bound=%zu drawn=%zu live=%zu weapon=%d "
+                        "equipped=%s hidden=%d mesh_hidden=%d fade=%d attached=%s\n", f.frame, have_camera,
+                        combat_frame.bound_pawns, visible, live,
+                        combat_frame.slots[vita::kCombatWeaponSlot].mesh >= 0,
+                        equipped ? names().str(equipped->name).c_str() : "-",
+                        f.world->get_bool(equipped, "bHidden"),
+                        f.world->get_bool(component, "HiddenGame"),
+                        f.world->get_bool(equipped, "bFadeToHide"),
+                        names().str(f.world->skeletal_attachment(component).socket).c_str());
             return !previous || previous(f, ms);
         };
     }

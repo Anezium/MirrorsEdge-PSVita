@@ -93,6 +93,28 @@ void make_skinned_mesh(AliceMesh* mesh, AliceAnim* anim) {
 
 }  // namespace
 
+TEST(npc_skin_worker_consumes_component_pose_without_reapplying_parents) {
+    AliceMesh mesh;
+    AliceAnim anim;
+    make_skinned_mesh(&mesh, &anim);
+    std::vector<BoneXform> component(mesh.bones.size());
+    std::vector<Mat4> expected_palette(mesh.bones.size());
+    const Mat4 world = mat4_from_xform({{}, {100, 200, 300}});
+    for (size_t i = 0; i < component.size(); ++i) {
+        component[i].pos = {float(i) * 11.f, 3, -7};
+        expected_palette[i] = mat4_mul(world, mat4_from_xform(component[i]));
+    }
+    std::vector<AliceDrawVertex> actual(mesh.vertices.size()), expected;
+    NpcSkinJob job;
+    job.mesh = &mesh;
+    job.world = world;
+    job.dst = actual.data();
+    job.component_pose = &component;
+    SkinWorkers(2).skin_npcs({job});
+    alice_skin_vertices(mesh, expected_palette, &expected);
+    CHECK_EQ(std::memcmp(actual.data(), expected.data(), expected.size() * sizeof(AliceDrawVertex)), 0);
+}
+
 TEST(npc_sphere_contains_bind_vertices) {
     AliceMesh mesh;
     make_box_mesh(&mesh);

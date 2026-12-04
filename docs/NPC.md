@@ -256,3 +256,47 @@ textures) so a preview shows the level and the children together:
 * The AnimTree is not ticked for these actors; `SkelControlLookAt` and the
   Matinee-driven slot weights are ignored.
 * No cloth/hair simulation: the meshes have none.
+## Live combat actors
+
+Use the combat mode of the same converter with the unmodified cooked `.upk`
+and `.tfc` sources. Pass the NPC packages for the maps to be supported (for
+Chapter 1, the W1 and W2 NPC packages, excluding localized variants).
+
+```sh
+amr_npc --packages "$packages" --tfc "$tfc" --levels "$npc_packages" \
+    --combat --convert --out "$combat_pack"
+```
+
+The combat cook exports meshes from pawn templates and the weapon components
+and upgrade tables. Its `mesh|vsk|object_path|pitch|yaw|roll` and
+`weapon|vsk|object_path|pitch|yaw|roll` rows use the full cooked asset path and
+the mesh's authored rotation basis. It limits texture base levels to 256 px and
+keeps the usable cooked mips. The texture filenames are namespaced so deploying
+the pack cannot replace the London textures.
+
+Copy the `.vsk` files and `textures/` into `ux0:data/amr/vita-npc/`. Copy the
+combat pack's `npc.manifest` there as `combat.manifest` to keep the original
+London `npc.manifest` in place. The two manifests can be loaded together or
+independently. The observer methods in the core change the build's native
+retention revision. Regenerate the NRM1 manifest and optional AMB sidecars for
+the chosen run profile when upgrading the executable. The ALC3 geometry keys
+are unchanged.
+
+The game thread snapshots visible live pawns into 16 reusable rows after the
+simulation tick. Culled, hidden and removed actors are never submitted. A
+visible corpse can finish its death pose before script hides or destroys it.
+The equipped weapon gets its own row and uses the actual attachment to
+Alice's mesh. The live Vorpal Blade uses the `knife` socket in W1. Attached
+weapon components follow their own visibility and their parent rather than the
+inventory actor's default hidden state. The weapon anchor uses the same
+in-place bone basis and world matrix as Alice's drawn body.
+
+The render thread receives only copied poses and matrices. Both combat and
+placed rows use the existing character draw and CPU skinning lanes (NEON on
+Vita). Their vertex buffers reuse the two-slot skin ring, with immutable mesh
+indices and mip chains shared across instances. Missing live poses use the
+VSK1 bind pose instead of creating or ticking AnimTrees from the renderer.
+
+Add `--combat-visual "$combat_pack"` to `amr_world` to log bindings,
+frustum selection, pose digests and sampled skinned vertices during a host
+replay. Without that switch the simulation does no combat rendering work.
