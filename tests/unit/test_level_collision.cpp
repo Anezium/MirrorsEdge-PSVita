@@ -9,6 +9,7 @@
 #include "core/linker.h"
 #include "core/cache_hash.h"
 #include "core/scenario.h"
+#include "collision_revision.h"
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
@@ -137,6 +138,84 @@ TEST(level_collision_identity_ignores_unrelated_residency_and_slot_ids) {
  auto bytes=first.read();bytes.back()^=1;first.write(bytes);
  CHECK(level_collision_identity(a,ap->name(),config.path,&y,&err));CHECK(x.digest!=y.digest);
 }
+TEST(level_collision_graph_reuses_class_bindings_but_not_live_references) {
+    amrtest::PkgBuilder builder;
+    const auto core = builder.import("Core", "Package", 0, "Core");
+    const auto cls = builder.import("Core", "Class", core, "Object");
+    for (int i = 0; i < 32; ++i) builder.add_export(cls, 0, 0, "Component" + std::to_string(i));
+    File level_file, dep_file, cooked_file;
+    level_file.write(builder.build());
+
+    Linker linker;
+    std::string error;
+    linker.add_package(Package::load_file(level_file.path, &error));
+    // The dependency should not be included as code. Use an ordinary export
+    // with an imported class and assign a reflected collision property below.
+    amrtest::PkgBuilder data;
+    const auto dep_core = data.import("Core", "Package", 0, "Core");
+    const auto dep_cls = data.import("Core", "Class", dep_core, "Object");
+    data.add_export(dep_cls, 0, 0, "BodySetup");
+    dep_file.write(data.build());
+    linker.add_package(Package::load_file(dep_file.path, &error));
+    CHECK(linker.link());
+    auto* level = linker.packages()[0].get();
+    auto* source = linker.packages()[1].get();
+    Class reflected;
+    Property reference;
+    reference.name = names().make("BodySetup");
+    reference.pk = PropKind::Object;
+    reference.offset = 0;
+    reflected.own_props.push_back(&reference);
+    std::vector<Class*> original_classes;
+    for (size_t i = 1; i <= 32; ++i) {
+        auto* o = linker.resolve(level, i);
+        original_classes.push_back(o->cls);
+        o->cls = &reflected;
+        o->props = static_cast<uint8_t*>(std::calloc(1, sizeof(Object*)));
+    }
+    LevelCollisionIdentity first, second;
+    LevelCollisionSourceHashes hashes;
+    CHECK(level_collision_identity(linker, level->name(), {}, &first, &error, &hashes, 3));
+    CHECK_EQ(first.cost.graph_objects, 32u);
+    CHECK_EQ(first.cost.graph_classes, 1u);
+    CHECK_EQ(first.sources.size(), 1u);
+    CollisionGeometry cook, loaded;
+    geometry(cook);
+    CHECK(cook.save_level_instanced(cooked_file.path, linker, first.key, first.sources, &error));
+
+    auto* dep = linker.resolve(source, 1);
+    std::memcpy(linker.resolve(level, 1)->props, &dep, sizeof dep);
+    CHECK(level_collision_identity(linker, level->name(), {}, &second, &error, &hashes, 3));
+    CHECK_EQ(second.cost.graph_objects, 33u);
+    CHECK_EQ(second.cost.graph_classes, 1u);
+    CHECK_EQ(second.cost.package_hits, 1u);
+    CHECK_EQ(second.cost.package_files, 1u);
+    CHECK_EQ(second.sources.size(), 2u);
+    CHECK(!loaded.load_level_cooked(cooked_file.path, linker, second.key, second.sources, &error, 3));
+    CHECK(!loaded.resident_block());
+    for (size_t i = 1; i <= 32; ++i) {
+        auto* o = linker.resolve(level, i);
+        std::free(o->props);
+        o->props = nullptr;
+        o->cls = original_classes[i - 1];
+    }
+}
+TEST(level_collision_identity_rejects_duplicate_package_names) {
+    amrtest::PkgBuilder pkg;
+    pkg.add_export(0, 0, 0, "Level");
+    File source;
+    source.write(pkg.build());
+    Linker linker;
+    std::string error;
+    linker.add_package(Package::load_file(source.path, &error));
+    linker.add_package(Package::load_file(source.path, &error));
+    CHECK(linker.link());
+    LevelCollisionIdentity identity;
+    CHECK(!level_collision_identity(linker, linker.packages()[0]->name(), {},
+                                      &identity, &error, nullptr, 3));
+    CHECK(error.find("ambiguous collision level: ") == 0);
+    CHECK(identity.key.empty());
+}
 TEST(alc3_source_receipt_reuses_exact_key_without_reopening_packages) {
     File source, config, receipt, image;
     amrtest::PkgBuilder pkg;
@@ -203,6 +282,20 @@ TEST(alc3_source_receipt_reuses_exact_key_without_reopening_packages) {
         CHECK(!loaded.load_level_cooked(image.path,linker,next.key,next.sources,&error,3));
     }
     const auto saved=receipt.read();
+    constexpr char gate_revision[] = "52c38dc9a4994dc023b9d2dc1e40d25c4ebd5c9ccfdc54dd934cdf342ef0cf8c";
+    if (sealed_stream_core_revision(gate_revision)) {
+        auto legacy = saved;
+        const auto start = std::strlen("AMR-ALC-SOURCE-RECEIPT-1\n");
+        std::memcpy(legacy.data() + start, gate_revision, 64);
+        receipt.write(legacy);
+        LevelCollisionSourceHashes compatible;
+        CHECK(compatible.open_receipt(receipt.path, pack));
+        CHECK(!compatible.open_receipt(receipt.path, std::string(64, 'b')));
+        legacy.back() ^= 1;
+        receipt.write(legacy);
+        CHECK(!compatible.open_receipt(receipt.path, pack));
+    }
+    receipt.write(saved);
     LevelCollisionSourceHashes invalid;
     CHECK(!invalid.open_receipt(receipt.path,std::string(64,'b')));
     auto corrupt=saved;

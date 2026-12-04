@@ -15,6 +15,7 @@ struct LevelCollisionIdentity {
         uint64_t package_files=0, package_bytes=0, package_hits=0, package_io_us=0, package_sha_us=0;
         uint64_t config_files=0, config_bytes=0, config_io_us=0, config_sha_us=0;
         uint64_t receipt_hits=0, traversal_us=0, key_us=0;
+        uint64_t graph_objects=0, graph_classes=0;
     } cost;
     std::vector<uint8_t> key;
     std::vector<std::string> sources;

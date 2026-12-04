@@ -208,9 +208,8 @@ std::unique_ptr<BodyBlob> BodyBlob::open(const std::string& name, const std::str
     if (get32(head + kOffVersion) != kBlobVersion) return fail("version");
     if (!hex_ish(reinterpret_cast<const char*>(head + kOffRevision), 64)) return fail("revision text");
     if (!hex_ish(reinterpret_cast<const char*>(head + kOffPackId), 64)) return fail("pack-id text");
-    static const std::string kRevision(AMR_COLLISION_REVISION);
     const std::string revision(reinterpret_cast<const char*>(head + kOffRevision), 64);
-    if (revision != kRevision && revision != AMR_ATT22_CACHE_REVISION)
+    if (!sealed_stream_core_revision(revision) && revision != AMR_ATT22_CACHE_REVISION)
         return fail("core revision");
     if (std::memcmp(head + kOffPackId, context.pack_id.data(), 64) != 0) return fail("pack id");
     const uint32_t export_count = get32(head + kOffExportCount);

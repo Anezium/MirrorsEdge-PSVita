@@ -170,6 +170,9 @@ public:
     const std::vector<Object*>& package_exports(size_t package_index) const {
         return links_[package_index].exports;
     }
+    bool package_has_fields(size_t package_index) const {
+        return links_[package_index].has_fields;
+    }
     // Lowest live linker slot among exports of this class (or a subclass)
     // with the given outer, including exports whose outer is an import.
     Object* find_export_child(const Object* outer, Name base_class) const;
@@ -210,6 +213,7 @@ private:
         std::vector<Object*> imports;
         std::shared_ptr<const apt::Image> particles;
         std::vector<uint32_t> omitted_ids;
+        bool has_fields = false;
     };
 
     bool open_particle_image(const Package& package, PackageLinks& links, std::string* error);

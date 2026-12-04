@@ -89,7 +89,8 @@ NativeRetention::Open NativeRetention::open(const std::string& path,
     if (!magic || std::memcmp(magic, kMagic, 4) || r.u32() != kVersion)
         return fail("unknown format or version");
     const auto* revision = take(kRevisionSize);
-    if (!revision || std::memcmp(revision, AMR_NATIVE_RETENTION_REVISION, kRevisionSize))
+    if (!revision || !sealed_stream_retention_revision(
+            std::string_view(reinterpret_cast<const char*>(revision), kRevisionSize)))
         return fail("core revision mismatch");
     auto read_name = [&]() {
         const auto n = r.u8();

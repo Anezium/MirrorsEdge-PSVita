@@ -399,6 +399,7 @@ void Linker::create_shells() {
             if (omit_particle_export(L, e)) continue;
             PropKind pk;
             ObjKind k = kind_from_class_name(p->class_name_of_export(e), &pk);
+            L.has_fields |= k != ObjKind::Object && k != ObjKind::Package;
             Object* o = make_object(k, pk);
             const ExportEntry& ex = p->exports()[e];
             o->name = ex.name;

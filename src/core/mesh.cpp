@@ -53,34 +53,26 @@ bool read_bulk(const uint8_t* d, size_t n, size_t pos, Bulk* b) {
     return true;
 }
 
-// Skips one instance export's tagged property list and returns the offset of
-// the cooked native tail. The list is self-describing, so no class layout is
-// needed. `owner` is only used to allow the subobject template record between
-// the NetIndex and the list.
-bool native_tail(const Package& pkg, size_t export_index, std::vector<uint8_t>* owned,
-                 size_t* tail, const uint8_t** data, size_t* size) {
-    const auto& ex = pkg.exports()[export_index];
-    Reader r = pkg.export_reader(export_index);
-    if (pkg.released() || !r.ok() || r.loaded() < r.size()) {
-        // Native assets can be queried after package startup storage is released.
-        if (!pkg.read_native_export(export_index, *owned)) return false;
-        r = Reader(owned->data(), owned->size(), true);
-    }
-    if (!r.ok() || r.size() == 0) return false;
-    const uint8_t* d = r.data();
-    const size_t n = r.size();
+// Walk tagged properties without requiring the native payload in memory.
+bool native_offset(const Package& pkg, const ExportEntry& ex, const uint8_t* d,
+                   size_t n, size_t loaded, size_t* tail, bool* needs_more) {
+    auto has = [&](size_t at, size_t count) {
+        if (!in_range(at, count, n)) return false;
+        if (!in_range(at, count, loaded)) { *needs_more = true; return false; }
+        return true;
+    };
     size_t base = 0;
     if (ex.object_flags & RF_HasStack) {
         // Node, StateNode, ProbeMask, LatentAction, stack count, stack, Offset.
-        if (!in_range(0, 22, n)) return false;
+        if (!has(0, 22)) return false;
         const int32_t node = bei32(d);
         const int32_t count = bei32(d + 18);
         base = 22;
-        if (count < 0 || count > 4096 || !in_range(base, size_t(count) * 12, n)) return false;
+        if (count < 0 || count > 4096 || !has(base, size_t(count) * 12)) return false;
         base += size_t(count) * 12;
         if (node != 0) base += 4;
     }
-    if (!in_range(base, 4, n)) return false;
+    if (!has(base, 4)) return false;
     base += 4;  // NetIndex
     const size_t offsets[] = {0, 4, 8, 12, 16};
     const size_t tries = ex.outer > 0 ? 5 : 1;
@@ -89,7 +81,10 @@ bool native_tail(const Package& pkg, size_t export_index, std::vector<uint8_t>* 
     for (size_t k = 0; k < tries; ++k) {
         size_t start = base + offsets[k];
         if (start > n) continue;
+        ReaderTrace trace;
         Reader tr(d, n, true);
+        tr.set_loaded(loaded);
+        tr.trace(&trace);
         tr.seek(start);
         size_t tags = 0;
         bool ended = false;
@@ -117,6 +112,7 @@ bool native_tail(const Package& pkg, size_t export_index, std::vector<uint8_t>* 
             if (!tr.ok()) break;
             ++tags;
         }
+        *needs_more |= trace.overrun;
         const size_t score = tags + (ended ? 1 : 0);
         if (ended && score > best_score) {
             best_score = score;
@@ -125,8 +121,22 @@ bool native_tail(const Package& pkg, size_t export_index, std::vector<uint8_t>* 
     }
     if (!best_score) return false;
     *tail = best_end;
-    *data = d;
-    *size = n;
+    return true;
+}
+
+// Full-image decoders still use the original complete native export.
+bool native_tail(const Package& pkg, size_t export_index, std::vector<uint8_t>* owned,
+                 size_t* tail, const uint8_t** data, size_t* size) {
+    Reader r = pkg.export_reader(export_index);
+    if (pkg.released() || !r.ok() || r.loaded() < r.size()) {
+        if (!pkg.read_native_export(export_index, *owned)) return false;
+        r = Reader(owned->data(), owned->size(), true);
+    }
+    bool more = false;
+    if (!r.ok() || !native_offset(pkg, pkg.exports()[export_index], r.data(), r.size(),
+                                 r.loaded(), tail, &more)) return false;
+    *data = r.data();
+    *size = r.size();
     return true;
 }
 
@@ -434,53 +444,119 @@ void retain_static_mesh_trace_data(Object* mesh) {
     if (!mesh || !mesh->package || mesh->export_index < 0) return;
     auto& pkg = *mesh->package;
     const auto index = size_t(mesh->export_index);
-    if (pkg.trace_mesh_refs_.count(index) || pkg.released()) return;
+    if (index >= pkg.exports().size() || pkg.trace_mesh_refs_.count(index) || pkg.released()) return;
 
+    const auto& ex = pkg.exports()[index];
+    if (ex.serial_size <= 0 || ex.serial_offset < 0) return;
+    const size_t size = size_t(ex.serial_size);
+    const auto offset = uint64_t(ex.serial_offset);
+    if (offset > pkg.file_size() || size > pkg.file_size() - offset) return;
     std::vector<uint8_t> owned;
-    const uint8_t* d = nullptr;
-    size_t n = 0, pos = 0;
+    Reader prefix = pkg.export_reader(index);
+    const uint8_t* data = prefix.data();
+    size_t loaded = prefix.loaded();
+    size_t pos = 0;
+    bool needs_more = false;
+    bool offset_ok = native_offset(pkg, ex, data, size, loaded, &pos, &needs_more);
+    if (needs_more) {
+        // The AMB1 prefix can stop before another plausible tag start. Give
+        // the same tag-selection algorithm more bytes, without pulling the
+        // mesh just to disambiguate its header.
+        owned.resize(std::min<size_t>(size, 1024));
+        if (!pkg.read_range(offset, owned.data(), owned.size())) return;
+        data = owned.data();
+        loaded = owned.size();
+        needs_more = false;
+        offset_ok = native_offset(pkg, ex, data, size, loaded, &pos, &needs_more);
+        if (needs_more) {
+            if (!pkg.read_native_export(index, owned)) return;
+            data = owned.data();
+            loaded = owned.size();
+            needs_more = false;
+            offset_ok = native_offset(pkg, ex, data, size, loaded, &pos, &needs_more);
+        }
+    }
+    if (!offset_ok || needs_more) return;
+
+    auto read = [&](size_t off, void* dst, size_t count) {
+        if (!in_range(off, count, size)) return false;
+        if (in_range(off, count, loaded)) {
+            std::memcpy(dst, data + off, count);
+            return true;
+        }
+        return pkg.read_range(offset + off, dst, count);
+    };
+    auto bulk = [&](size_t off, Bulk& b) {
+        uint8_t h[8];
+        if (!read(off, h, sizeof h)) return false;
+        b.elem_size = bei32(h);
+        b.count = bei32(h + 4);
+        b.data = off + sizeof h;
+        if (b.elem_size <= 0 || b.count < 0) return false;
+        const uint64_t bytes = uint64_t(b.elem_size) * uint64_t(b.count);
+        if (bytes > size - b.data) return false;
+        b.end = b.data + size_t(bytes);
+        return true;
+    };
+
     Package::TraceMeshRefs refs;
-    if (!native_tail(pkg, index, &owned, &pos, &d, &n) || !in_range(pos, 32, n)) return;
-    refs.body = bei32(d + pos + 28);
-    pos += 32;
+    uint8_t header[32];
+    if (!read(pos, header, sizeof header)) return;
+    refs.body = bei32(header + 28);
+    pos += sizeof header;
     Bulk nodes, triangles;
-    if (!read_bulk(d, n, pos, &nodes) || !read_bulk(d, n, nodes.end, &triangles)) return;
+    if (!bulk(pos, nodes) || !bulk(nodes.end, triangles)) return;
     pos = triangles.end;
-    if (!in_range(pos, 24, n) || bei32(d + pos + 4) <= 0) return;
-    pos += 8;
-    const int32_t bulk_size = bei32(d + pos + 8);
-    const int32_t bulk_offset = bei32(d + pos + 12);
-    pos += 16;
+    if (!read(pos, header, 24) || bei32(header + 4) <= 0) return;
+    const int32_t bulk_size = bei32(header + 16);
+    const int32_t bulk_offset = bei32(header + 20);
+    pos += 24;
     if (bulk_size > 0 && size_t(bulk_offset) == pos) {
-        if (!in_range(pos, size_t(bulk_size), n)) return;
+        if (!in_range(pos, size_t(bulk_size), size)) return;
         pos += size_t(bulk_size);
     }
-    if (!in_range(pos, 4, n)) return;
-    const int32_t count = bei32(d + pos);
+    if (!read(pos, header, 4)) return;
+    const int32_t count = bei32(header);
     pos += 4;
     if (count < 0 || count > 4096) return;
+    uint8_t section[40];
     for (int32_t i = 0; i < count; ++i) {
-        if (!in_range(pos, 40, n)) return;
-        refs.sections.push_back(bei32(d + pos));
-        const int32_t ranges = bei32(d + pos + 36);
-        pos += 40;
-        if (ranges < 0 || !in_range(pos, size_t(ranges) * 8 + 1, n)) return;
+        if (!read(pos, section, sizeof section)) return;
+        refs.sections.push_back(bei32(section));
+        const int32_t ranges = bei32(section + 36);
+        pos += sizeof section;
+        if (ranges < 0 || uint64_t(ranges) * 8 + 1 > size - pos) return;
         pos += size_t(ranges) * 8 + 1;
     }
-    if (!in_range(pos, 8, n)) return;
     Bulk positions;
-    if (!read_bulk(d, n, pos + 8, &positions)) return;
-    // Match the collision cook's rejection of invalid vertex references.
-    // Single-section meshes do not need a per-triangle lookup table.
+    if (!in_range(pos, 8, size) || !bulk(pos + 8, positions)) return;
+    // Triangle material is only consumed for meshes with more than one
+    // section. Never pull KDOP nodes, vertices, render LODs or textures here.
     if (count > 1 && triangles.elem_size >= 8) {
         refs.triangle_sections.reserve(size_t(triangles.count));
-        for (int32_t i = 0; i < triangles.count; ++i) {
-            const uint8_t* tri = d + triangles.data + size_t(i) * size_t(triangles.elem_size);
-            if (int16_t(be16(tri)) < 0 || be16(tri) >= positions.count ||
-                int16_t(be16(tri + 2)) < 0 || be16(tri + 2) >= positions.count ||
-                int16_t(be16(tri + 4)) < 0 || be16(tri + 4) >= positions.count)
-                continue;
-            refs.triangle_sections.push_back(be16(tri + 6));
+        const size_t stride = size_t(triangles.elem_size);
+        const size_t block_rows = std::max<size_t>(1, (64 * 1024) / stride);
+        std::vector<uint8_t> block;
+        for (size_t i = 0; i < size_t(triangles.count);) {
+            const size_t rows = std::min(block_rows, size_t(triangles.count) - i);
+            const size_t at = triangles.data + i * stride;
+            const size_t span = (rows - 1) * stride + 8;
+            const uint8_t* bytes;
+            if (in_range(at, span, loaded)) bytes = data + at;
+            else {
+                block.resize(span);
+                if (!read(at, block.data(), block.size())) return;
+                bytes = block.data();
+            }
+            for (size_t j = 0; j < rows; ++j) {
+                const uint8_t* tri = bytes + j * stride;
+                if (int16_t(be16(tri)) < 0 || be16(tri) >= positions.count ||
+                    int16_t(be16(tri + 2)) < 0 || be16(tri + 2) >= positions.count ||
+                    int16_t(be16(tri + 4)) < 0 || be16(tri + 4) >= positions.count)
+                    continue;
+                refs.triangle_sections.push_back(be16(tri + 6));
+            }
+            i += rows;
         }
     }
     pkg.trace_mesh_refs_.emplace(index, std::move(refs));
