@@ -64,6 +64,7 @@ struct AsyncLevelLoader::Impl {
     std::string directory,packages,coalesced,level,file;
     size_t expected=0;
     unsigned format;
+    bool verify_corners;
     Result result;
     BundleConfig bundles=bundle_config();
     uint64_t previous_finish=0, busy_declines=0;
@@ -76,7 +77,8 @@ struct AsyncLevelLoader::Impl {
 #else
     std::thread thread;
 #endif
-    Impl(std::string d,std::string p,std::string c,unsigned f):directory(std::move(d)),packages(std::move(p)),coalesced(std::move(c)),format(f) {
+    Impl(std::string d,std::string p,std::string c,unsigned f,bool verify)
+        :directory(std::move(d)),packages(std::move(p)),coalesced(std::move(c)),format(f),verify_corners(verify) {
 #ifdef __vita__
         // Lower priority than game/render. Core 2 is the third supported user
         // core; no dependency on the reserved fourth core. Skin lanes may contend.
@@ -103,7 +105,7 @@ struct AsyncLevelLoader::Impl {
     void read() {
         const uint64_t begin=clock_us();
         const std::string path=directory+"/"+file;
-        std::unique_ptr<FILE,decltype(&std::fclose)> f(std::fopen(path.c_str(),"rb"),std::fclose);
+        std::unique_ptr<FILE,decltype(&std::fclose)> f(bundles.enabled ? nullptr : std::fopen(path.c_str(),"rb"),std::fclose);
         BundleImage image;std::string bundle_error;
         IoCounters bundle_io;
         if(bundles.enabled && !bundle_load('c',level,expected,&image,&bundle_error,bundles,bundle_io))
@@ -116,7 +118,9 @@ struct AsyncLevelLoader::Impl {
         const uint64_t resident=(uint64_t(expected)+alignof(void*)-1)/alignof(void*)*alignof(void*)+uint64_t(ng)*CollisionGeometry::native_group_size();
         const uint64_t validation_scratch = format==3 ?
             uint64_t(word(h+136))*4 + (uint64_t(word(h+20))+7)/8 + 8192 : 0;
-        if(nk<8 || nk>2*1024*1024 || uint64_t(nk)+160>expected || resident+uint64_t(nk)*2+65536+validation_scratch>kBudget)
+        const uint64_t corner_scratch=verify_corners && format==3 ? 2*uint64_t(word(h+140)) : 0;
+        if(nk<8 || nk>2*1024*1024 || uint64_t(nk)+160>expected ||
+           resident+uint64_t(nk)*2+65536+std::max(validation_scratch,corner_scratch)>kBudget)
             throw std::runtime_error("async collision memory budget/counts");
         std::vector<uint8_t> key(nk);
         if(image.data){if(image.size<160+uint64_t(nk))throw std::runtime_error("bundle collision key size");std::memcpy(key.data(),image.data.get()+160,nk);}
@@ -131,17 +135,41 @@ struct AsyncLevelLoader::Impl {
             "level-collision-1";
         if(text()!=algorithm || text()!=level)throw std::runtime_error("async key algorithm/level");
         uint64_t config_bytes=source_size();
-        if(!file_size(coalesced,config_bytes))throw std::runtime_error("async config size");
+        if(coalesced.empty() ? config_bytes!=0 : !file_size(coalesced,config_bytes))
+            throw std::runtime_error("async config size");
         uint32_t count=u32();if(count>1024)throw std::runtime_error("async source count");
         for(uint32_t i=0;i<count;++i) {
             auto name=text();auto n=source_size();
             if(!safe(name) || !file_size(packages+"/"+name+".upk",n))throw std::runtime_error("async source size: "+name);
             result.sources.push_back(name);
         }
+        if (!image.data) {
+            std::unique_ptr<uint8_t[]> bytes(new uint8_t[size_t(resident)]);
+            std::memcpy(bytes.get(),h,sizeof h);
+            std::memcpy(bytes.get()+sizeof h,key.data(),key.size());
+            size_t at=sizeof h+key.size();
+            while (at<expected) {
+                const size_t count=std::min(expected-at,size_t(64*1024));
+                if (std::fread(bytes.get()+at,1,count,f.get())!=count)
+                    throw std::runtime_error("async collision payload truncated");
+                at+=count;
+            }
+            if (std::fgetc(f.get())!=EOF || std::ferror(f.get()))
+                throw std::runtime_error("async collision payload size");
+            image={std::move(bytes),expected,size_t(resident)};
+        }
+        const uint64_t image_done=clock_us();
         auto g=std::make_unique<CollisionGeometry>();std::string error;
         if(!g->prepare_level_cooked(path,key,&error,&result.cost,std::move(image.data),image.size,image.capacity,format))throw std::runtime_error(error);
+        result.cost.read_allocate_us+=image_done-begin;
+        if (verify_corners && format==3) {
+            const auto corner_start=clock_us();
+            if (!g->instanced_corner_hash(result.stored_corners,result.computed_corners,result.contains_corners,&error))
+                throw std::runtime_error(error);
+            result.corners_us=clock_us()-corner_start;
+        }
         if(stop.load(std::memory_order_acquire))return;
-        result.geometry=std::move(g);result.prepare_us=clock_us()-begin;
+        result.geometry=std::move(g);result.key=std::move(key);result.prepare_us=clock_us()-begin;
     }
     void loop() {
         detmath::configure_fp();
@@ -159,9 +187,10 @@ struct AsyncLevelLoader::Impl {
     }
 };
 AsyncLevelLoader::AsyncLevelLoader(const std::string& directory,const std::string& packages,
-                                 const std::string& coalesced,const std::string& pack_id,unsigned format) {
-    // Text catalog is deployment-bound, fully SHA-verified offline and protected
-    // by an envelope checksum here. Runtime never silently falls back to hashing.
+                                 const std::string& coalesced,const std::string& pack_id,unsigned format,
+                                 bool verify_corners) {
+    // The catalog is only a locator. The owner independently verifies the
+    // exact runtime key before any prepared geometry becomes resident.
     std::unique_ptr<FILE,decltype(&std::fclose)> f(std::fopen((directory+"/async.idx").c_str(),"rb"),std::fclose);
     auto fail=[&](const char* e){error_=e;};
     if(!f){fail("async catalog absent");return;}
@@ -182,7 +211,7 @@ AsyncLevelLoader::AsyncLevelLoader(const std::string& directory,const std::strin
     }
     if(entries_.empty()){fail("async catalog empty");return;}
     if(digest(catalog_bytes)!=catalog_digest){fail("async catalog checksum");return;}
-    impl_=std::make_unique<Impl>(directory,packages,coalesced,format);
+    impl_=std::make_unique<Impl>(directory,packages,coalesced,format,verify_corners);
 }
 AsyncLevelLoader::~AsyncLevelLoader()=default;
 bool AsyncLevelLoader::prefetch(const std::string& level, bool demand) {
