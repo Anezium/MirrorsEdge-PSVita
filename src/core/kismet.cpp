@@ -22,6 +22,7 @@
 #include "matinee.h"
 #include "movement.h"
 #include "natives_engine.h"
+#include "particle_source.h"
 #include "perf.h"
 #include "player.h"
 #include "props.h"
@@ -100,7 +101,8 @@ bool uses_stock_action_handler(const Object* op) {
     if (cls == "AliceGame.SeqAct_ForceResetCamera" ||
         cls == "AliceGame.SeqAct_UpgradeHealth" ||
         cls == "AliceGame.SeqAct_JumpPadGrowing") return true;
-    if (retail_extent_enabled() && cls == "AliceGame.SeqAct_SwitchLand") return true;
+    if (retail_extent_enabled() && (cls == "AliceGame.SeqAct_SwitchLand" ||
+                                    cls == "AliceGame.SeqAct_ChangeWonderlandDress")) return true;
     if (uses_retail_cinematic_handler(op)) return true;
 
     // Preserve the established handlers used by the legacy replay profile.
@@ -1226,7 +1228,8 @@ bool Kismet::activate_input(Object* op, int input_index) {
     } else {
         if (!is_a(op, gfx_open_class_) && kbool(op, KbAutoActivateOutputLinks) &&
             op->cls->path() != "AliceGame.SeqCond_IsPlayTest" &&
-            op->cls->path() != "Engine.SeqAct_RandomSwitch") {
+            op->cls->path() != "Engine.SeqAct_RandomSwitch" &&
+            op->cls->path() != "AliceGame.SeqAct_ToggleRailRide") {
             Property* p = kprop(op, KOutputLinks);
             if (p && p->pk == PropKind::Array) {
                 auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
@@ -1512,6 +1515,17 @@ void Kismet::run_native_activated(Object* op, int input_index) {
                            ui_argument(arguments, data), ui_argument(arguments, data, 1));
         return;
     }
+    if (cls == "GFxUI.GFxAction_SetVariable") {
+        const auto values = named_variables(op, "Value");
+        if (values.empty()) return;
+        Object* value = values.front();
+        bool valid = false;
+        const int32_t number = var_int(value, &valid);
+        if (valid)
+            world_.ui().set_variable(world_.get_object(op, "Movie"),
+                                     str_at(world_.prop_of(op, "Variable"), op->props), number);
+        return;
+    }
     auto targets = [&]() { return var_objects(op, "Targets"); };
     auto player_targets = [&]() {
         std::vector<Object*> result;
@@ -1579,6 +1593,60 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             for (Object* ev : receivers->second)
                 activate_event(ev, instigator, instigator);
         }
+    } else if (retail_extent_enabled() && (cls == "Engine.SeqAct_AddInt" ||
+                                           cls == "Engine.SeqAct_SubtractInt")) {
+        const auto sum = [&](const char* connector, int32_t fallback) {
+            uint32_t result = 0;
+            bool found = false;
+            for (auto* variable : named_variables(op, connector)) {
+                bool valid = false;
+                const int32_t value = var_int(variable, &valid);
+                if (valid) { result += uint32_t(value); found = true; }
+            }
+            return found ? result : uint32_t(fallback);
+        };
+        const uint32_t a = sum("A", kint(op, KValueA));
+        const uint32_t b = sum("B", kint(op, KValueB));
+        const uint32_t bits = cls == "Engine.SeqAct_AddInt" ? a + b : a - b;
+        int32_t result;
+        std::memcpy(&result, &bits, sizeof result);
+        for (auto* variable : named_variables(op, "IntResult")) set_var_int(variable, result);
+        if (auto* p = world_.prop_of(op, "IntResult")) int_put(p, op->props, result);
+        world_.set_float(op, "FloatResult", float(result));
+    } else if (retail_extent_enabled() && cls == "Engine.SeqAct_SubtractFloat") {
+        const auto value = [&](const char* connector, const char* field) {
+            float sum = 0.f;
+            bool found = false;
+            for (auto* variable : named_variables(op, connector)) {
+                if (auto* named = resolve_named(variable)) variable = named;
+                if (kprop(variable, KFloatValue)) {
+                    sum += kfloat(variable, KFloatValue);
+                    found = true;
+                }
+            }
+            return found ? sum : world_.get_float(op, field);
+        };
+        const float result = value("A", "ValueA") - value("B", "ValueB");
+        world_.set_float(op, "FloatResult", result);
+        for (auto* variable : named_variables(op, "FloatResult")) {
+            if (auto* named = resolve_named(variable)) variable = named;
+            if (variable && variable->props) float_put(kprop(variable, KFloatValue), variable->props, result);
+        }
+    } else if (retail_extent_enabled() && cls == "Engine.SeqAct_SetFloat") {
+        float result = 0.f;
+        bool found = false;
+        for (auto* variable : named_variables(op, "Value")) {
+            if (auto* named = resolve_named(variable)) variable = named;
+            if (kprop(variable, KFloatValue)) {
+                result += kfloat(variable, KFloatValue);
+                found = true;
+            }
+        }
+        if (!found) result = world_.get_float(op, "DefaultValue");
+        for (auto* variable : named_variables(op, "Target")) {
+            if (auto* named = resolve_named(variable)) variable = named;
+            if (variable && variable->props) float_put(kprop(variable, KFloatValue), variable->props, result);
+        }
     } else if (retail_extent_enabled() && cls == "Engine.SeqAct_SetInt") {
         int32_t result = 0;
         for (auto* value : named_variables(op, "Value")) {
@@ -1602,6 +1670,57 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             if (ok) value = v;
         }
         for (Object* v : named_variables(op, "Target")) set_var_bool(v, value);
+    } else if (cls == "Engine.SeqAct_SetMesh" && retail_extent_enabled()) {
+        const bool skeletal = world_.get_byte(op, "MeshType") == 1;
+        auto* mesh = world_.get_object(op, skeletal ? "NewSkeletalMesh" : "NewStaticMesh");
+        for (auto* actor : target_objs(op)) {
+            auto* component = apt::property(actor, skeletal ? "SkeletalMeshComponent" : "StaticMeshComponent").object();
+            if (!component && skeletal) component = apt::property(actor, "Mesh").object();
+            if (!component) continue;
+            world_.event_parms(component, skeletal ? "SetSkeletalMesh" : "SetStaticMesh",
+                               [&](Function* fn, uint8_t* parms) {
+                for (auto* p : fn->own_props) {
+                    if ((p->prop_flags & CPF_Parm) && p->pk == PropKind::Object &&
+                        !(p->prop_flags & CPF_ReturnParm)) {
+                        std::memcpy(parms + p->offset, &mesh, sizeof mesh);
+                        break;
+                    }
+                }
+            });
+        }
+    } else if (cls == "AliceGame.SeqAct_ToggleRailRide") {
+        auto bound = var_objects(op, "Target", true);
+        if (bound.empty()) bound = object_array(world_, op, "Targets");
+        auto* actor = bound.empty() ? nullptr : bound.front();
+        if (!has_class(actor, lk_.find_class("AliceGame.RailRideActor")) || !world_.is_live(actor)) {
+            // Return before the ordinary SequenceAction tail if the first
+            // explicit target is null or the wrong type (retail 0x82AF1258).
+            return;
+        }
+        const bool previous = world_.get_bool(actor, "bActived");
+        const bool enabled = input_impulse(0) ||
+            (!input_impulse(1) && (input_impulse(2) ? !previous : previous));
+        world_.set_bool(actor, "bActived", enabled);
+        if (auto* player = world_.local_player()) {
+            auto* controller = player->controller();
+            if (has_class(controller, lk_.find_class("AliceGame.AlicePlayerController")))
+                world_.set_bool(controller, "bInRailRideMode", enabled);
+        }
+        dispatch_action_handlers(op);
+        if (kbool(op, KbAutoActivateOutputLinks)) fire_output(op, 0);
+    } else if (cls == "AliceGame.SeqAct_Fire2DTurret") {
+        // 0x82AF1C48 copies the action state into the typed targets.
+        // It does not synchronously call their cooked Fire function.
+        auto bound = target_objs(op);
+        const auto* turret = lk_.find_class("AliceGame.Alice2DTurret");
+        for (auto* actor : bound) {
+            if (!actor || !actor->is_a(turret) || !world_.is_live(actor)) continue;
+            auto state = world_.turret_fire_state(actor);
+            if (input_impulse(0)) state.shooting = true;
+            else if (input_impulse(1)) state.shooting = false;
+            state.keep_firing = world_.get_bool(op, "bKeepFiring");
+            world_.set_turret_fire_state(actor, state);
+        }
     } else if (cls == "Engine.SeqAct_Toggle") {
         for (Object* v : named_variables(op, "Target")) {
             bool ok = false;
@@ -1612,7 +1731,8 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             for (Object* receiver : target_objs(op)) {
                 const bool volume = receiver->is_a(lk_.find_class("Engine.LevelStreamingVolume"));
                 const bool aim_switch = receiver->is_a(lk_.find_class("AliceGame.AimSwitchActorBase"));
-                if (!volume && !aim_switch) continue;
+                const bool floating_mine = has_class(receiver, lk_.find_class("AliceGame.FloatingMine"));
+                if (!volume && !aim_switch && !floating_mine) continue;
                 if (!world_.call_with_object(receiver, names().make("OnToggle"), op, "OnToggle")) {
                     stop(op, "OnToggle missing on " + receiver->path());
                 }
@@ -1822,7 +1942,25 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         kset_bool(op, KbAutoActivateOutputLinks, false);
         const std::vector<int> indices = int_array(op, KIndices);
         const int link_count = kint(op, KLinkCount);
-        if (!indices.empty()) {
+        if (retail_extent_enabled()) {
+            // Retail 0x826B5658 uses the current one-based value from
+            // Indices before advancing it. The reflected array is runtime state.
+            auto* values = reinterpret_cast<ScriptArray*>(kaddr(op, KIndices));
+            const auto links = named_variables(op, "Index");
+            if (!values || !input_impulse(0)) return;
+            auto* rows = static_cast<int32_t*>(values->data);
+            const bool loop = kbool(op, KbLooping);
+            const int32_t increment = kint(op, KIncrementAmount);
+            for (int32_t i = 0; rows && i < values->num; ++i) {
+                bool linked = false;
+                const int32_t idx = i < int32_t(links.size()) ? var_int(links[i], &linked) : rows[i];
+                if (idx >= 1 && idx <= link_count) fire_output(op, idx - 1);
+                int64_t next = int64_t(idx) + increment;
+                if (loop && link_count > 0) next = ((next - 1) % link_count + link_count) % link_count + 1;
+                rows[i] = int32_t(std::clamp(next, int64_t(INT32_MIN), int64_t(INT32_MAX)));
+                if (linked) set_var_int(links[i], rows[i]);
+            }
+        } else if (!indices.empty()) {
             for (int idx : indices)
                 if (idx >= 0 && (link_count <= 0 || idx < link_count)) fire_output(op, idx);
         } else {
@@ -1947,6 +2085,62 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             if (auto_close > 0 && activate_count >= kint(op, KCurrentCloseCount))
                 kset_bool(op, KbOpen, false);  // closed due to autocount exceeded
         }
+    } else if (retail_extent_enabled() && cls == "Engine.SeqCond_SwitchClass") {
+        kset_bool(op, KbAutoActivateOutputLinks, false);
+        const auto cases = apt::property(op, "ClassArray");
+        std::vector<int32_t> selected;
+        const Name default_case = names().make("Default");
+        for (auto* object : var_objects(op, "Object")) {
+            for (int32_t i = 0; i < cases.array().num; ++i) {
+                const auto row = cases.element(i);
+                const auto key = row.field("ClassName").as<Name>(PropKind::Name);
+                bool matches = key == default_case;
+                for (auto* type = object->cls; !matches && type; type = type->super_class())
+                    matches = type->name == key;
+                if (!matches) continue;
+                if (std::find(selected.begin(), selected.end(), i) == selected.end())
+                    selected.push_back(i);
+                if (key == default_case || !row.field("bFallThru").as<uint8_t>(PropKind::Byte)) break;
+            }
+        }
+        for (const int32_t i : selected) fire_output(op, i);
+    } else if (retail_extent_enabled() && cls == "Engine.SeqAct_IsInObjectList") {
+        kset_bool(op, KbAutoActivateOutputLinks, false);
+        const auto candidates = var_objects(op, "Object(s)ToTest", true);
+        const auto list = linked_object_values(op, "ObjectListVar");
+        const auto contained = [&](Object* object) {
+            return std::find(list.begin(), list.end(), object) != list.end();
+        };
+        const bool found = world_.get_bool(op, "bCheckForAllObjects")
+            ? !candidates.empty() && std::all_of(candidates.begin(), candidates.end(), contained)
+            : std::any_of(candidates.begin(), candidates.end(), contained);
+        world_.set_bool(op, "bObjectFound", found);
+        fire_output(op, found ? 0 : 1);
+    } else if (retail_extent_enabled() && cls == "Engine.SeqAct_ModifyObjectList") {
+        const auto candidates = var_objects(op, "ObjectRef", true);
+        const auto* list_class = lk_.find_class("Engine.SeqVar_ObjectList");
+        int32_t count = 0;
+        for (auto* list : named_variables(op, "ObjectListVar")) {
+            if (auto* named = resolve_named(list)) list = named;
+            if (!list->is_a(list_class)) continue;
+            auto* p = world_.prop_of(list, "ObjList");
+            if (!p || !list->props || stride_of(p) != sizeof(Object*)) continue;
+            auto& field = *reinterpret_cast<ScriptArray*>(list->props + p->offset);
+            auto values = object_array(world_, list, "ObjList");
+            if (input_impulse(0)) {
+                for (auto* candidate : candidates)
+                    if (std::find(values.begin(), values.end(), candidate) == values.end())
+                        values.push_back(candidate);
+            } else if (input_impulse(1)) {
+                for (auto* candidate : candidates)
+                    values.erase(std::remove(values.begin(), values.end(), candidate), values.end());
+            } else if (input_impulse(2)) values.clear();
+            array_resize(field, int32_t(values.size()), sizeof(Object*));
+            if (!values.empty()) std::memcpy(field.data, values.data(), values.size() * sizeof(Object*));
+            count += int32_t(values.size());
+        }
+        if (auto* p = world_.prop_of(op, "ListEntriesCount")) int_put(p, op->props, count);
+        for (auto* variable : named_variables(op, "ListEntriesCount")) set_var_int(variable, count);
     } else if (cls == "Engine.SeqCond_CompareBool") {
         // USeqCond_CompareBool::Activated: bResult is the AND of every linked
         // "Bool" variable; True (0) or False (1) fires from it, and the

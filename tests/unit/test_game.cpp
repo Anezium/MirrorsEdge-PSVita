@@ -291,6 +291,7 @@ struct Synth {
                                  {"bLockDesiredRotation", eng.boolp},
                                  {"bUnlockWhenReached", eng.boolp},
                                  {"Inventory", eng.objp},
+                                 {"InvManager", eng.objp},
                              },
                              {
                                  {"SetAnchor", {{"NewAnchor", eng.objp, PARM}}},
@@ -423,6 +424,7 @@ struct Synth {
             "AlicePawn", eng_pawn,
             {
                 {"CurWonderlandDress", alice.bytep},
+                {"pHobbyHorse", alice.objp},
                 {"AttackInfo", alice.objp},
             },
             {
@@ -749,6 +751,12 @@ TEST(game_natives_transform_and_inventory) {
     CHECK(get_blade.fn && get_horse.fn);
     if (get_blade.fn && get_horse.fn) {
         CHECK(invoke(f, pawn, get_blade) && get_obj(ret(get_blade)) == blade);
+        CHECK(invoke(f, pawn, get_horse) && get_obj(ret(get_horse)) == nullptr);
+        Object* manager = f.make("Engine.InventoryManager");
+        set_obj(manager->props + manager->cls->find_prop(names().make("InventoryChain"))->offset, blade);
+        set_obj(pawn->props + pawn->cls->find_prop(names().make("InvManager"))->offset, manager);
+        CHECK(invoke(f, pawn, get_horse) && get_obj(ret(get_horse)) == horse);
+        set_obj(pawn->props + pawn->cls->find_prop(names().make("InvManager"))->offset, nullptr);
         CHECK(invoke(f, pawn, get_horse) && get_obj(ret(get_horse)) == horse);
     }
 

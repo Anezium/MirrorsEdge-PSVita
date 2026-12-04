@@ -100,7 +100,9 @@ UiAsset ui_movie_asset(World& world, Object* movie) {
     // GFxAction_OpenMovie names the SwfMovie itself, and its cooked UI package
     // can be an unresolved import; the base name identifies the movie.
     Object* info = ui_movie_player(world, movie) ? world.get_object(movie, "MovieInfo") : movie;
-    return info ? ui_asset(names().str(Name{info->name.index, 0})) : UiAsset::Unknown;
+    if (!info) return UiAsset::Unknown;
+    const auto exact = ui_asset(names().str(info->name));
+    return exact != UiAsset::Unknown ? exact : ui_asset(names().str(Name{info->name.index, 0}));
 }
 
 UiBridge::UiBridge(World& world) : world_(world),
@@ -135,6 +137,10 @@ void UiBridge::focus(Object* object, bool focused, bool capture) {
 }
 
 void UiBridge::pause(Object* object, bool paused) { runtime_.pause(find(object), paused); }
+
+bool UiBridge::set_variable(Object* object, std::string_view name, int32_t value) {
+    return runtime_.set_variable(find(object), name, value);
+}
 
 bool UiBridge::invoke(Object* object, std::string_view method, const UiValue& arg,
                       const UiValue& second) {

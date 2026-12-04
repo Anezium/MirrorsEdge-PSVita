@@ -19,7 +19,8 @@ enum class UiChannel : uint8_t { External, Command };
 enum class UiAsset : uint8_t {
     Unknown, Hud, Journal, WeaponFound, Dodge, ShrinkSense, Vents, VorpalBlade,
     FloatCycle, PepperGrinder, Snouts, ClockBombCombat, BlockUmbrella,
-    ClockBombBreakableWall, AimingSwitch, Hysteria, ClockBombPressurePad, Weapons, Title, UpgradePrompt, HobbyHorse, Count
+    ClockBombBreakableWall, AimingSwitch, Hysteria, ClockBombPressurePad, Weapons, Title, UpgradePrompt,
+    HobbyHorse, Gryphon, BoatHud, Count
 };
 
 UiAsset ui_asset(std::string_view name);
@@ -31,6 +32,10 @@ struct UiHud {
     bool hysteria_ready = false, hysteria_active = false;
     int hysteria_count = 0;
     float hysteria_duration = 0.f;
+};
+
+struct UiBoatHud {
+    int32_t hp = 0, max_hp = 0, score = 0;
 };
 
 struct UiView {
@@ -59,6 +64,8 @@ public:
     bool pause(UiMovie id, bool paused);
     bool invoke(UiMovie id, std::string_view method, const UiValue& arg = {},
                 const UiValue& second = {});
+    bool set_variable(UiMovie id, std::string_view name, int32_t value);
+    const UiBoatHud* boat_hud(UiMovie id) const;
     bool key(UiEdge edge, int code);
     void tick();
     bool gameplay_paused() const;
@@ -90,6 +97,7 @@ private:
         bool select_continue = false;
         bool death_dialog = false;
         UiHud hud;
+        UiBoatHud boat_pending, boat_published;
     };
 
     UiValue send(UiMovie id, const char* name, std::initializer_list<UiValue> args = {},

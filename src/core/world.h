@@ -74,6 +74,13 @@ public:
     struct MeleeActivation { float override_damage = 0.f; bool allow_npc_targets = false; int32_t npc_damage = -1; };
     MeleeActivation melee_activation(Object* weapon) const;
     void set_melee_activation(Object* weapon, MeleeActivation activation) { melee_activations_[weapon] = activation; }
+    // Alice2DTurret has two retail-native, unreflected latch bits.
+    struct TurretFireState { bool shooting = false, keep_firing = false; };
+    void set_turret_fire_state(Object* turret, TurretFireState state) { turret_fire_states_[turret] = state; }
+    TurretFireState turret_fire_state(Object* turret) const {
+        auto it = turret_fire_states_.find(turret);
+        return it == turret_fire_states_.end() ? TurretFireState{} : it->second;
+    }
     // Retail pawn +0x898 has no identified reflected property.
     void set_weapon_hit_rumble_damage(Object* pawn, float value) { weapon_hit_rumble_damage_[pawn] = value; }
     float weapon_hit_rumble_damage(Object* pawn) const;
@@ -268,6 +275,7 @@ private:
     ChapterTravel chapter_travel_;
     int chapter_arrival_ = -1;
     std::unordered_map<Object*, MeleeActivation> melee_activations_;
+    std::unordered_map<Object*, TurretFireState> turret_fire_states_;
     std::unordered_map<Object*, float> weapon_hit_rumble_damage_;
     Class* kynapse_world_class_ = nullptr;
     std::unique_ptr<sphinx::WorldService> sphinx_;

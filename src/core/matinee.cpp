@@ -23,6 +23,7 @@
 #include "actor_collision.h"
 #include "kismet.h"
 #include "movement.h"
+#include "player.h"
 #include "perf.h"
 #include "props.h"
 #include "ue_math.h"
@@ -64,6 +65,40 @@ struct MoveAxes {
 
     Vec3 axis(int32_t i) const { return {v[i][0], v[i][1], v[i][2]}; }
 };
+
+// RailRideActor's adjustment is applied to the sampled Matinee pose, not to
+// the previous actor position. Seeks use the current offset without advancing
+// either input integrator.
+Vec3 adjust_rail_move(World& world, Object* actor, Vec3 base, Rot3 rotation, float dt) {
+    if (!world.get_bool(actor, "bActived") ||
+        !actor->is_a(world.linker().find_class("AliceGame.RailRideActor"))) return base;
+    auto* player = world.local_player();
+    auto* controller = player ? player->controller() : nullptr;
+    if (!controller || !controller->is_a(world.linker().find_class("AliceGame.AlicePlayerController")))
+        return base;
+    auto* input = world.get_object(controller, "PlayerInput");
+    const auto adjust = [&](const char* enabled, const char* axis, const char* speed,
+                            const char* limit, const char* velocity, const char* offset) {
+        float position = world.get_float(actor, offset);
+        if (world.get_bool(actor, enabled) && dt > 0.f) {
+            const float target = std::clamp(world.get_float(input, axis), -1.f, 1.f) *
+                world.get_float(actor, speed);
+            float current = world.get_float(actor, velocity);
+            current += (target - current) * std::clamp(world.get_float(actor, "SmoothFactor"), 0.f, 1.f);
+            const float bound = std::abs(world.get_float(actor, limit));
+            position = std::clamp(position + current * dt, -bound, bound);
+            world.set_float(actor, velocity, current);
+            world.set_float(actor, offset, position);
+        }
+        return position;
+    };
+    const float h = adjust("bHorizontalMovement", "RawJoyRight", "HorizontalSpeed",
+                           "HorizontalLimit", "curHSpeed", "HorizontalOffset");
+    const float v = adjust("bVerticalMovement", "RawJoyUp", "VerticalSpeed",
+                           "VerticalLimit", "curVSpeed", "VerticalOffset");
+    const Vec3 delta = MoveAxes(rotation).transform({0.f, h, v});
+    return {base.x + delta.x, base.y + delta.y, base.z + delta.z};
+}
 
 // Property of a struct/class by name.
 Property* prop_of(Struct* s, const char* name) {
@@ -1086,13 +1121,13 @@ bool Matinee::update(Object* op, float dt) {
         // The wrap is two monotonic ranges for the event/visibility cursors.
         if (p.reverse) {
             update_tracks(&p, 0.f, old, false, p.include_initial_position);
-            update_tracks(&p, next, p.length, false, true);
+            update_tracks(&p, next, p.length, false, true, dt);
         } else {
             update_tracks(&p, p.length, old, false, p.include_initial_position);
-            update_tracks(&p, next, 0.f, false, true);
+            update_tracks(&p, next, 0.f, false, true, dt);
         }
     } else {
-        update_tracks(&p, next, old, false, p.include_initial_position && next != old);
+        update_tracks(&p, next, old, false, p.include_initial_position && next != old, dt);
     }
     if (wrapped || next != old) p.include_initial_position = false;
     p.prev_position = old;
@@ -1216,10 +1251,12 @@ void Matinee::fire_output(Play* play, int index) {
 // ---------------------------------------------------------------------------
 // Track evaluation
 // ---------------------------------------------------------------------------
-void Matinee::update_tracks(Play* play, float time, float prev, bool jump, bool include_prev) {
+void Matinee::update_tracks(Play* play, float time, float prev, bool jump, bool include_prev,
+                            float simulation_dt) {
     if (!play) return;
     for (GroupInst& gi : play->groups) {
-        for (TrackInst& ti : gi.tracks) update_track(play, &gi, &ti, time, prev, jump, include_prev);
+        for (TrackInst& ti : gi.tracks)
+            update_track(play, &gi, &ti, time, prev, jump, include_prev, simulation_dt);
     }
 }
 
@@ -1252,7 +1289,7 @@ Object* Matinee::lookup_actor(const Play& play, const TrackInst& ti, float time,
 }
 
 void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time, float prev,
-                           bool jump, bool include_prev) {
+                           bool jump, bool include_prev, float simulation_dt) {
     if (!ti || !ti->track || ti->track->props == nullptr) return;
     if (perf::on) perf::bump(perf::kMatineeTrack);
     const TrackMeta& m = ti->meta;
@@ -1330,7 +1367,11 @@ void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time,
                 }
             }
         }
-        set_move_pose(world_, target, has_pos && !bool_at(ti->track, m.no_move) ? &loc : nullptr,
+        const bool drives_location = has_pos && !bool_at(ti->track, m.no_move);
+        if (drives_location)
+            loc = adjust_rail_move(world_, target, loc, has_rot ? rot : world_.get_rot(target, "Rotation"),
+                                   simulation_dt);
+        set_move_pose(world_, target, drives_location ? &loc : nullptr,
                       has_rot || (rot_mode == 1 && has_pos) ? &rot : nullptr);
         if ((has_pos || has_rot) && target == actor) {
             if (m.actor_physics && target->props)

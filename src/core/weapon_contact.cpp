@@ -143,14 +143,16 @@ Object* notify_weapon(World& world, Object* pawn, Object* notify) {
     Object* selector = nullptr;
     if (auto* property = world.prop_of(notify, "WeaponClass"))
         std::memcpy(&selector, notify->props + property->offset, sizeof selector);
-    auto* npc_class = world.linker().find_class("AliceGame.AliceGameKynapsePawn");
-    if (selector && selector->kind == ObjKind::Class && pawn->is_a(npc_class)) {
+    auto* equipped = world.get_object(pawn, "Weapon");
+    if (selector && selector->kind == ObjKind::Class) {
         auto* want = static_cast<Class*>(selector);
-        for (auto* item = world.get_object(inv, "InventoryChain"); item;
-             item = world.get_object(item, "Inventory"))
+        if (equipped && equipped->is_a(want)) return equipped;
+        auto* item = world.get_object(inv, "InventoryChain");
+        for (int guard = 0; item && guard < 4096; ++guard, item = world.get_object(item, "Inventory"))
             if (item->is_a(want)) return item;
+        return nullptr;
     }
-    return world.get_object(pawn, "Weapon");
+    return equipped;
 }
 
 template<class T> T field(const Struct* type, const uint8_t* data, const char* name,
@@ -1099,6 +1101,12 @@ void inspect_pawn_contacts(World& world, Object* weapon) {
     bool prepared = false;
     for (Object* target : candidates) {
         if (!world.is_live(target)) continue;
+        if (!npc_attack && target->is_a(npc)) {
+            const char* bypass = nullptr;
+            if (weapon->is_a(world.linker().find_class("AliceGame.HobbyHorse"))) bypass = "bSkipCheckHobbyHorse";
+            else if (vorpal && world.get_byte(target, "CollisionType") == 3) bypass = "bSkipCheckVorpalBlade";
+            if (bypass && world.get_bool(target, bypass)) continue;
+        }
         if (world.get_byte(weapon, "SelfCollisionMode") != 1) {
             world.note_once("MeleeAttackPawnCollisionCheck: attacking mode requires a shape handler");
             return;
@@ -1209,11 +1217,12 @@ bool weapon_melee_damage(World& world, Object* weapon, Object* owner, Object* ta
     if (!damage_field || damage_field->pk != PropKind::Int) return false;
     const int32_t bound = field<int32_t>(weapon->cls, weapon->props, "ComboMaxIndex");
     const int32_t combo = world.get_byte(weapon, "CurrentComboState");
-    const int32_t index = combo > 0 && combo <= bound && combo <= damage_field->array_dim ? combo - 1 : 0;
+    const bool combo_valid = combo > 0 && combo <= bound && combo <= damage_field->array_dim;
+    const int32_t index = combo_valid ? combo - 1 : 0;
     int32_t base = field<int32_t>(weapon->cls, weapon->props, "MeleeDamage", index);
     if (active.override_damage > 0.f) {
         base = ue_trunc(active.override_damage);
-    } else {
+    } else if (!weapon->is_a(world.linker().find_class("AliceGame.HobbyHorse"))) {
         const int32_t level = std::max(1, field<int32_t>(weapon->cls, weapon->props, "WeaponLevel"));
         if (const auto* row = weapon_config(world, weapon, "MeleeDamage[" + std::to_string(level - 1) + "]"))
             if (!row->read_int(&base, "DamageVelue[" + std::to_string(index) + "]")) return false;
@@ -1228,8 +1237,10 @@ bool weapon_melee_damage(World& world, Object* weapon, Object* owner, Object* ta
     // IncraseDamagePercent is the Hysteria percentage applied by cooked
     // TakeDamage for an owner in Hysteria. It is not a fractional bonus on
     // the ordinary blade strike (its pawn default is 250).
-    (void)owner;
-    *damage = ue_trunc(float(base) * multiplier);
+    const float owner_multiplier = weapon->is_a(world.linker().find_class("AliceGame.HobbyHorse"))
+        ? field<float>(owner ? owner->cls : nullptr, owner ? owner->props : nullptr, "DamageScaling", 0, 1.f)
+        : 1.f;
+    *damage = ue_trunc(float(base) * owner_multiplier * multiplier);
     return true;
 }
 
@@ -1548,7 +1559,9 @@ void weapon_melee_tick(World& world, Object* weapon, float dt) {
             const auto damage = field<ScriptArray>(weapon->cls, weapon->props, "InstantHitDamage");
             if (npc_weapon) {
                 world.set_byte(weapon, "CurrentFireMode", 1);
-                if (authored_damage > 0.f && damage.data && damage.num > 1)
+                // The typed NPC start lane writes slot 1 even when the
+                // notify inherits zero (e.g. Ice Snark freezing breath).
+                if (damage.data && damage.num > 1)
                     static_cast<float*>(damage.data)[1] = authored_damage;
             }
             trace(world, weapon, "tick consumes type 1");

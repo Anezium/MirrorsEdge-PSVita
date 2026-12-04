@@ -14,6 +14,10 @@ struct Name;
 struct Vec3;
 
 namespace sphinx {
+// Opcode 13 writes the live selector without starting a clip or changing
+// collision. The interpreted runner owns advancing the package cursor.
+void write_anim_tree_branch(World& world, Object* pawn, int32_t branch);
+
 struct SubconditionEvent;
 class WorldService {
 public:

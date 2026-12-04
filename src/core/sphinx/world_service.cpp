@@ -1046,8 +1046,7 @@ struct WorldService::Impl {
                                           fields.integer("Actived") != 0);
                     return true;
                 case 13:
-                    view(pawn, &world()).set("SphinxEventAnimTreeBranchIndex", PropKind::Int,
-                                             fields.integer("BranchIndex"));
+                    write_anim_tree_branch(world(), pawn, fields.integer("BranchIndex"));
                     return true;
                 case 18: {
                     // Authored positive SetHealth lane, e.g. EyePot PowerUp.
@@ -1121,6 +1120,15 @@ struct WorldService::Impl {
                     // and NoCollision lanes. DoomGeneral's existing first-fight
                     // adapter uses its Kismet collision gate to change live flags.
                     const auto family = image->text(pawn_def().family);
+                    if (family == "AliceGameIceSnarkPawn")
+                        world().event_parms(pawn, "SetCollisionType", [&](Function* fn, uint8_t* parms) {
+                            for (auto* p : fn->own_props) {
+                                if ((p->prop_flags & CPF_Parm) && p->pk == PropKind::Byte) {
+                                    parms[p->offset] = mode;
+                                    break;
+                                }
+                            }
+                        });
                     const bool identified_setter = family == "AliceGameDoomGrubPawn" ||
                         family == "AliceGameMadcapPawn" || family == "AliceGameEyePotPawn";
                     if (identified_setter && (mode == 1 || mode == 2)) {
@@ -1596,6 +1604,10 @@ struct WorldService::Impl {
         return nullptr;
     }
 };
+
+void write_anim_tree_branch(World& world, Object* pawn, int32_t branch) {
+    view(pawn, &world).set("SphinxEventAnimTreeBranchIndex", PropKind::Int, branch);
+}
 
 WorldService::WorldService(World& world, Object* actor) : impl_(std::make_unique<Impl>(world, actor)) {}
 WorldService::~WorldService() = default;

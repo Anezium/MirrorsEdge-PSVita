@@ -19,7 +19,8 @@ constexpr AssetInfo assets[] = {
     {"ClockBombBreakableWall", 3, UiEdge::Up}, {"AimingSwitch", 3, UiEdge::Down},
     {"Hysteria", 4, UiEdge::Up}, {"ClockBombPressurePad", 2, UiEdge::Up},
     {"weapons", 0, UiEdge::Up}, {"titlePlayerMenu", 0, UiEdge::Up},
-    {"upgradePrompt", 0, UiEdge::Up}, {"HobbyHorse", 1, UiEdge::Up}
+    {"upgradePrompt", 0, UiEdge::Up}, {"HobbyHorse", 1, UiEdge::Up},
+    {"Gryphon", 1, UiEdge::Up}, {"SideScrollingShooter", 0, UiEdge::Up}
 };
 const AssetInfo& info(UiAsset a) { return assets[static_cast<unsigned>(a)]; }
 
@@ -111,7 +112,7 @@ bool UiRuntime::open(UiMovie id, UiAsset asset, bool focused, bool capture, std:
     layers_.push_back(id);
     record(id, "OpenMovie", {int32_t(asset), std::string(identity)});
     if (focused || capture) focus(id, focused, capture);
-    if (info(asset).pages) send(id, "PlayWeaponPickupSound");
+    if (info(asset).pages && asset != UiAsset::Gryphon) send(id, "PlayWeaponPickupSound");
     return true;
 }
 
@@ -146,12 +147,36 @@ bool UiRuntime::pause(UiMovie id, bool paused) {
     return true;
 }
 
+bool UiRuntime::set_variable(UiMovie id, std::string_view name, int32_t value) {
+    auto it = movies_.find(id);
+    if (it == movies_.end() || it->second.asset != UiAsset::BoatHud) return false;
+    if (name.substr(0, 6) == "_root.") name.remove_prefix(6);
+    auto& pending = it->second.boat_pending;
+    if (name == "HPCurrent") pending.hp = value;
+    else if (name == "HPMax") pending.max_hp = value;
+    else if (name == "Score") pending.score = value;
+    else return false;
+    record(id, std::string(name).c_str(), {value});
+    return true;
+}
+
+const UiBoatHud* UiRuntime::boat_hud(UiMovie id) const {
+    auto it = movies_.find(id);
+    return it != movies_.end() && it->second.asset == UiAsset::BoatHud
+        ? &it->second.boat_published : nullptr;
+}
+
 bool UiRuntime::invoke(UiMovie id, std::string_view method, const UiValue& arg,
                        const UiValue& second) {
     auto it = movies_.find(id);
     if (it == movies_.end()) return false;
     Movie& m = it->second;
     if (method.substr(0, 6) == "_root.") method.remove_prefix(6);
+    if (m.asset == UiAsset::BoatHud && method == "Update") {
+        m.boat_published = m.boat_pending;
+        record(id, "Update");
+        return true;
+    }
     if (m.asset == UiAsset::WeaponFound && method == "found" && !m.closing) {
         const auto* variant = std::get_if<std::string>(&arg);
         if (!variant || variant->size() != 1 || (*variant)[0] < '1' || (*variant)[0] > '4')

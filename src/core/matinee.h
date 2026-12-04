@@ -195,9 +195,10 @@ private:
     void stop_play(Play* play, bool restore);
     void terminate(Play* play, bool restore);
     void fire_output(Play* play, int index);
-    void update_tracks(Play* play, float time, float prev, bool jump, bool include_prev = false);
+    void update_tracks(Play* play, float time, float prev, bool jump, bool include_prev = false,
+                       float simulation_dt = 0.f);
     void update_track(Play* play, GroupInst* gi, TrackInst* ti, float time, float prev, bool jump,
-                      bool include_prev);
+                      bool include_prev, float simulation_dt);
     void fire_events(Play* play, GroupInst* gi, TrackInst* ti, float time, float prev, bool jump,
                      bool include_prev);
     void notify_event(Play* play, const std::string& name);

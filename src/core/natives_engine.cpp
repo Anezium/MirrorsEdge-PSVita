@@ -946,8 +946,10 @@ void n_PlayerConsoleCommand(Vm& vm, Frame& f, Object* controller, uint8_t* r) {
     const std::string command = vm.get_str(f);
     (void)vm.get_bool(f);
     vm.finish(f);
-    const bool trophy = command == "trophy unlock=13" || command == "trophy unlock=14" ||
-                        command == "trophy unlock=15" || command == "trophy unlock=16";
+    constexpr std::string_view trophy_prefix = "trophy unlock=";
+    const bool trophy = command.compare(0, trophy_prefix.size(), trophy_prefix) == 0 &&
+        command.size() > trophy_prefix.size() &&
+        command.find_first_not_of("0123456789", trophy_prefix.size()) == std::string::npos;
     // The local-player FExec route is qualified on standalone. Keep the
     // original diagnostics for listen-server emulation and bare VM probes.
     if (vm.world && vm.world->local_player() && vm.world->get_byte(vm.world->world_info(), "NetMode") == 0) {
@@ -2185,16 +2187,31 @@ Object* inventory_of_class(Vm& vm, Object* self, const char* class_path) {
     return nullptr;
 }
 
-// AAlicePawn::GetVorpalBlade (SUB_82AAD2B8) and GetHobbyHorse (SUB_82AAD300):
-// the weapon in the pawn's inventory chain (Pawn.Inventory, then
-// Inventory.Inventory links).
+// AAlicePawn::GetVorpalBlade (SUB_82AAD2B8).
 void n_GetVorpalBlade(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.finish(f);
     if (r) put_object(r, inventory_of_class(vm, self, "AliceGame.VorpalBlade"));
 }
 void n_GetHobbyHorse(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.finish(f);
-    if (r) put_object(r, inventory_of_class(vm, self, "AliceGame.HobbyHorse"));
+    // AAlicePawn::GetHobbyHorse 0x82AAD300 -> 0x82ADF378. The
+    // compatible cache is authoritative; a miss queries the inventory
+    // manager without granting or selecting a weapon.
+    auto& w = W(vm, f);
+    auto* horse = vm.linker().find_class("AliceGame.HobbyHorse");
+    Object* result = w.get_object(self, "pHobbyHorse");
+    if (!result || !result->is_a(horse)) {
+        result = nullptr;
+        auto* inv = w.get_object(self, "InvManager");
+        auto* cur = w.get_object(inv, "InventoryChain");
+        for (int guard = 0; cur && guard < 4096; ++guard, cur = w.get_object(cur, "Inventory")) {
+            if (!cur->is_a(horse)) continue;
+            result = cur;
+            w.set_object(self, "pHobbyHorse", result);
+            break;
+        }
+    }
+    if (r) put_object(r, result);
 }
 
 // UPlayerController::ClientFlushLevelStreaming (SUB_82577330): flushes the
@@ -3243,6 +3260,14 @@ void n_LoadWonderlandDressPackage(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         pkg = dress_package(w.linker(), name);
     }
     if (apply_wonderland_dress(w, self, dress, outfit, pkg, controller, movie) && r) put_int(r, 1);
+}
+
+void n_IsLoadingWonderlandDressPackage(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    const uint8_t dress = vm.get_byte(f);
+    vm.finish(f);
+    auto& w = W(vm, f);
+    if (r) put_bool(r, w.get_byte(self, "AliceDressLoadStep") != 0 &&
+                      w.get_byte(self, "PendingWonderlandDress") == dress);
 }
 
 // Camera preset getters: zero the out struct and report false; there is no
@@ -6892,6 +6917,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.MaterialInstanceTimeVarying.SetScalarStartTime", n_SetScalarStartTime),
         NATIVE_CASE("AliceGame.AlicePawn.GetUserWonderlandDress", n_GetUserWonderlandDress),
         NATIVE_CASE("AliceGame.AlicePawn.LoadWonderlandDressPackage", n_LoadWonderlandDressPackage),
+        NATIVE_CASE("AliceGame.AlicePawn.IsLoadingWonderlandDressPackage", n_IsLoadingWonderlandDressPackage),
         NATIVE_CASE("AliceGame.AliceGameEngine.GetAliceKeys", n_GetAliceKeys),
         NATIVE_CASE("AliceGame.AliceGameEngine.GetAliceKeyIndex", n_GetAliceKeyIndex),
         NATIVE_CASE("Engine.FaceFXAsset.MountFaceFXAnimSet", n_MountFaceFXAnimSet),

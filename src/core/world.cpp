@@ -1023,6 +1023,7 @@ bool World::destroy(Object* a) {
     if (Object* owner = get_object(a, "Owner")) event(owner, "LostChild", fill_first_object, &a);
     detach_actor_components(a);
     melee_activations_.erase(a);
+    turret_fire_states_.erase(a);
     weapon_hit_rumble_damage_.erase(a);
     for (auto it = spawned_controllers_.begin(); it != spawned_controllers_.end(); ) {
         if (it->second == a) it = spawned_controllers_.erase(it);
@@ -1630,6 +1631,7 @@ void World::remove_level(const std::unordered_set<Object*>& removed) {
     const Class* component = lk_.find_class("Engine.ActorComponent");
     for (Object* object : removed) {
         melee_activations_.erase(object);
+        turret_fire_states_.erase(object);
         weapon_hit_rumble_damage_.erase(object);
         if (object && object->is_a(component)) {
             Object* owner = get_object(object, "Owner");
@@ -1671,6 +1673,7 @@ void World::forget_unloaded_objects(const std::unordered_set<Object*>& removed) 
 void World::prune_level_objects(const std::unordered_set<Object*>& removed) {
     for (Object* object : removed) {
         melee_activations_.erase(object);
+        turret_fire_states_.erase(object);
         weapon_hit_rumble_damage_.erase(object);
     }
     for (auto it = spawned_controllers_.begin(); it != spawned_controllers_.end(); ) {
