@@ -5,9 +5,12 @@
 #include "core/particle_source.h"
 #include "core/player.h"
 #include "core/scenario.h"
+#include "core/sphinx/world_service.h"
 #include "core/streaming.h"
 #include "core/ui_bridge.h"
+#include "core/weapon_contact.h"
 #include "core/world.h"
+#include "sphinx_test_support.h"
 
 #include <chrono>
 #include <cstdlib>
@@ -53,11 +56,14 @@ struct Host final : ScenarioHost {
     void error(const std::string& line) override { std::cerr << line << '\n'; }
 };
 
-Object* at(const ScenarioFrame& f, const std::string& suffix, int index) {
-    const auto name = prefix + suffix;
+Object* in_package(const ScenarioFrame& f, const std::string& name, int index) {
     for (const auto& p : f.linker->packages())
         if (p->name() == name) return f.linker->resolve(p.get(), index);
     return nullptr;
+}
+
+Object* at(const ScenarioFrame& f, const std::string& suffix, int index) {
+    return in_package(f, prefix + suffix, index);
 }
 
 int id(Object* o) { return o ? o->export_index + 1 : 0; }
@@ -131,16 +137,21 @@ double brush_distance(const ScenarioFrame& f, int index, Vec3 point) {
     return nearest;
 }
 
-void graph(const ScenarioFrame& f) {
+void graph(const ScenarioFrame& f, bool completion = false) {
     std::cout << std::setprecision(std::numeric_limits<double>::max_digits10);
     for (const auto& pkg : f.linker->packages()) {
         const auto& name = pkg->name();
-        if (name.rfind(prefix, 0) != 0) continue;
+        const bool crash = completion && name == "Chapter2_W2_P";
+        const bool game = completion && name == "AliceGame" &&
+            f.world->world_info()->package->name() != "Chapter2_W2_P";
+        if (name.rfind(prefix, 0) != 0 && !crash && !game) continue;
         for (size_t i = 1; i <= pkg->exports().size(); ++i) {
             auto* o = f.linker->resolve(pkg.get(), int32_t(i));
             if (!o || !o->props || !o->cls) continue;
             const auto& cls = o->cls->path();
-            if (cls.find("Seq") == std::string::npos && cls.find("Interp") == std::string::npos &&
+            if (game && i != 20637 && i != 17780 && i != 15090 &&
+                i != 18406 && i != 18407 && i != 18410 && i != 18411) continue;
+            if (!game && cls.find("Seq") == std::string::npos && cls.find("Interp") == std::string::npos &&
                 cls.find("Volume") == std::string::npos && cls.find("Trigger") == std::string::npos &&
                 cls.find("PathNode") == std::string::npos && cls.rfind("GFxUI.", 0) != 0 &&
                 cls != "Engine.PlayerStart" && cls != "Engine.WorldInfo" &&
@@ -149,8 +160,12 @@ void graph(const ScenarioFrame& f) {
                 cls != "Engine.PhysicalMaterial" && cls != "AliceGame.AlicePhysicalMaterial" &&
                 cls != "AliceGame.ContextActor" && cls != "AliceGame.JumpPadGrowing" &&
                 cls != "AliceGame.AliceGameIceSnarkPawn" && cls != "Engine.ActorFactorySphinx" &&
-                cls != "Kynapse.ActorFactorySphinx") continue;
-            const auto key = name.substr(prefix.size()) + ' ' + std::to_string(i);
+                cls != "Kynapse.ActorFactorySphinx" &&
+                !(completion && (cls.find("AnimNotify") != std::string::npos ||
+                                 cls.find("Sphinx") != std::string::npos ||
+                                 cls == "AliceGame.GameBreakableActor" ||
+                                 cls == "AliceGame.RailRideActor"))) continue;
+            const auto key = (crash || game ? name : name.substr(prefix.size())) + ' ' + std::to_string(i);
             std::cout << "graph node " << key << ' ' << cls << ' ' << o->path() << '\n';
             prop(o, "OutputLinks").each([&](auto out) {
                 std::cout << "graph out " << key << ' ' << std::quoted(out.field("LinkDesc").text()) << ' '
@@ -196,6 +211,81 @@ void graph(const ScenarioFrame& f) {
                     print_value(row);
                     std::cout << '\n';
                 });
+            if (completion) {
+                for (const char* field : {"Indices", "DamageTypes", "ScriptEvents", "RandomJumpIndexList"})
+                    prop(o, field).each([&](auto row) {
+                        std::cout << "graph array " << key << ' ' << field << ' ';
+                        print_value(row);
+                        std::cout << '\n';
+                    });
+                prop(o, "Notifies").each([&](auto row) {
+                    if (auto* note = row.field("Notify").object()) {
+                        std::cout << "graph notify " << key << ' ' << id(note) << ' '
+                                  << row.field("Time").template as<float>(PropKind::Float) << ' '
+                                  << note->cls->path();
+                        for (const char* field : {"WeaponClass", "Active", "AttackDamage", "RetriggerTime",
+                                                  "MaxTriggerCount", "KnockBackParamConfigID", "DmgStrength",
+                                                  "DamageForNPCs", "ActivateOnWeaponHit", "bAffectDodge"}) {
+                            std::cout << ' ';
+                            const auto value = prop(note, field);
+                            if (value.property && value.data) print_value(value);
+                            else std::cout << '-';
+                        }
+                        std::cout << '\n';
+                    }
+                });
+                int level = 0;
+                prop(o, "WeaponLevelData").each([&](auto row) {
+                    ++level;
+                    std::cout << "graph horselevel " << key << ' ' << level << ' ';
+                    print_value(row.field("WLDP_RunningNoLockMeleeDamage"));
+                    std::cout << ' ';
+                    print_value(row.field("WLDP_SwitchMeleeDamage"));
+                    std::cout << '\n';
+                    row.field("ComboArray").each([&](auto combo) {
+                        std::cout << "graph combo " << key << ' ' << level;
+                        for (const char* field : {"AnimationName", "AnimationTransientName", "CanBreakTransient",
+                                                  "PlayRate", "TransientPlayRate", "BlendInTime", "BlendOutTime",
+                                                  "WeaponAnimationName", "Damage", "RadiusDamage"}) {
+                            std::cout << ' ';
+                            print_value(combo.field(field));
+                        }
+                        std::cout << '\n';
+                    });
+                });
+                int variant = 0;
+                prop(o, "m_ConditionArray").each([&](auto row) {
+                    std::cout << "graph variant " << key << ' ' << variant << ' ';
+                    for (const char* field : {"ConditionNameTag", "MConditionStateAttackDelay", "RConditionStateAttackDelay"}) {
+                        print_value(row.field(field));
+                        std::cout << ' ';
+                    }
+                    std::cout << '\n';
+                    row.field("SubConditionChance").each([&](auto condition) {
+                        std::cout << "graph subcondition " << key << ' ' << variant;
+                        for (const char* field : {"ConditionType", "MiscActionChance", "ParamValue1",
+                                                  "ParamStr1", "ParmWeaponType", "MiscEventIndex",
+                                                  "bActived", "MaxTriggerTimes"}) {
+                            std::cout << ' ';
+                            print_value(condition.field(field));
+                        }
+                        std::cout << '\n';
+                    });
+                    ++variant;
+                });
+                for (const char* field : {"NewStaticMesh", "CollisionType", "FadeTime", "IncrementAmount",
+                                          "LinkCount", "PlayRate", "Variable", "FindVarName", "MaxTriggerCount",
+                                          "ReTriggerDelay", "bPlayerOnly", "DefaultValue", "FloatValue",
+                                          "AliceDress", "LoadChapterName", "BranchIndex", "AnimNameIndex",
+                                          "ConditionIndex", "WaitTime", "PackageNameTag",
+                                          "SequenceType", "bKeepFiring", "CurWonderlandDress",
+                                          "TimeLimitToCountFreezingHit", "FreezingHitTimesToTriggerFrozenState"})
+                    if (const auto p = prop(o, field); p.property && p.data) {
+                        std::cout << "graph field " << key << ' ' << field << ' ';
+                        print_value(p);
+                        std::cout << '\n';
+                    }
+            }
             for (const char* field : {"EventName", "VarName", "FindVarName", "PackageName", "ObjValue",
                                       "Originator", "CollisionComponent", "PostLoadedChapter", "newPhysics",
                                       "LevelName", "bShouldBlockOnLoad", "bOpen", "AutoCloseCount",
@@ -217,6 +307,7 @@ void graph(const ScenarioFrame& f) {
             }
         }
     }
+    if (completion) return;
     const auto camera = f.world->get_vec(at(f, "Cin_221", 8), "Location");
     std::cout << "graph camera Cin_221 208 " << camera.x << ' ' << camera.y << ' ' << camera.z << '\n';
     const Vec3 probes[] = {{113254.2421875f, -76914.140625f, 311.8563537597656f},
@@ -318,6 +409,255 @@ void damage(const ScenarioFrame& f, Object* enemy) {
     std::cout << "probe damage " << enemy->path() << ' ' << integer(enemy, "Health") << '\n';
 }
 
+void packet(World& world, Object* victim, Object* controller, Object* type, int32_t damage) {
+    require(victim && type, "invalid cooked damage fixture");
+    require(world.event_parms(victim, "TakeDamage", [&](Function* fn, uint8_t* data) {
+        const auto write = [&](const char* name, const auto& value) {
+            if (const auto* p = fn->find_prop(names().make(name)))
+                std::memcpy(data + p->offset, &value, sizeof value);
+        };
+        write("Damage", damage);
+        write("DamageAmount", damage);
+        write("DamageType", type);
+        write("EventInstigator", controller);
+        write("InstigatedBy", controller);
+    }), "cooked damage call failed on " + victim->path());
+}
+
+void completion_combat(const ScenarioFrame& f) {
+    auto& w = *f.world;
+    auto* alice = f.game->pawn;
+    auto* player = f.player->controller();
+    auto* cold = f.linker->find_class("AliceGame.DmgType_IceSnark");
+    auto* sharp = f.linker->find_class("AliceGame.DmgType_General_Melee_Sharp1");
+    const int health = integer(alice, "Health");
+    struct Input { int count; float last, now; bool frozen; };
+    const Input examples[] = {{0, 0, 10, false}, {1, 10, 10.05f, false}, {1, 10, 10.2f, false},
+                              {1, 0, .4f, false}, {1, 10, 10.5f, false}, {0, 1, 1.2f, true}};
+    for (size_t i = 0; i < std::size(examples); ++i) {
+        const auto sample = examples[i];
+        require(w.event(alice, "EndFrozen"), "could not reset Frozen state");
+        if (sample.frozen) require(w.event(alice, "StartFrozen"), "could not enter Frozen state");
+        const auto count = prop(alice, "CurFreezingHitTimes");
+        require(count.property && count.data && count.property->pk == PropKind::Int, "missing freeze count");
+        std::memcpy(const_cast<uint8_t*>(count.data), &sample.count, sizeof sample.count);
+        w.set_float(alice, "LastTimeOfFreezingHit", sample.last);
+        w.set_float(w.world_info(), "TimeSeconds", sample.now);
+        packet(w, alice, player, cold, 0);
+        const bool frozen = w.get_bool(alice, "bIsFrozen");
+        require(integer(alice, "Health") == health, "zero Ice Snark packet changed Alice HP");
+        std::cout << "witness freezing " << i << ' '
+                  << w.get_float(alice, "LastTimeOfFreezingHit") << ' '
+                  << integer(alice, "CurFreezingHitTimes") << ' ' << frozen << '\n';
+        if (sample.frozen) {
+            packet(w, alice, player, sharp, 8);
+            require(!w.get_bool(alice, "bIsFrozen"), "positive non-IceSnark hit failed to end Frozen");
+            std::cout << "witness freeze-ended 1\n";
+        }
+    }
+
+    auto* wall = at(f, "Bottle1_01_S", 231);
+    auto* horse = f.linker->find_class("AliceGame.DmgType_HobbyHorse_Melee");
+    for (int32_t damage : {1, 2, 3, 8}) {
+        std::string err;
+        auto* placed = w.spawn(wall->cls, nullptr, {}, {0.f, 0.f, 20000.f}, {}, wall, &err);
+        require(placed, "could not instance cooked wall " + err);
+        packet(w, placed, player, horse, damage);
+        const auto row = integer(placed, "CurrentBreakableStep");
+        const float residual = prop(placed, "BreakableSteps").element(row).field("DamageThreshold")
+            .as<float>(PropKind::Float);
+        std::cout << "witness wall " << damage << ' ' << row << ' ' << residual << ' '
+                  << !w.get_bool(placed, "bCollideActors") << '\n';
+        w.destroy(placed);
+    }
+
+    auto* template_horse = in_package(f, "AliceGame", 20637);
+    std::string err;
+    auto* held = w.spawn(template_horse->cls, alice, {}, {}, {}, template_horse, &err, alice);
+    require(held, "could not instance cooked Hobby Horse " + err);
+    require(w.event_parms(held, "ChangeLevelData", [](Function* fn, uint8_t* data) {
+        const auto* p = fn->find_prop(names().make("Level"));
+        const int32_t level = 1;
+        if (p) std::memcpy(data + p->offset, &level, sizeof level);
+    }), "Hobby Horse cooked ChangeLevelData failed");
+    const auto set_int = [](Object* object, const char* field, int32_t value) {
+        const auto p = prop(object, field);
+        require(p.property && p.property->pk == PropKind::Int, std::string("missing ") + field);
+        std::memcpy(const_cast<uint8_t*>(p.data), &value, sizeof value);
+    };
+    set_int(held, "ComboMaxIndex", 2);
+    auto* game = f.game->game;
+    const auto difficulty = prop(game, "AliceWeaponDamageMultiplier");
+    const int32_t diff_index = int(w.get_float(game, "GameDifficulty"));
+    require(difficulty.property && diff_index >= 0 && diff_index < difficulty.property->array_dim,
+            "expected cooked difficulty multiplier array");
+    auto* diff = const_cast<uint8_t*>(difficulty.data) + diff_index * sizeof(float);
+    float original_factor = 1.f;
+    std::memcpy(&original_factor, diff, sizeof original_factor);
+    int multiplier_sample = 0;
+    for (const auto& factors : {std::pair{1.f, 1.f}, std::pair{1.2f, .8f}, std::pair{1.4f, 1.2f}}) {
+        w.set_float(alice, "DamageScaling", factors.first);
+        std::memcpy(diff, &factors.second, sizeof(float));
+        w.set_byte(held, "CurrentComboState", 1);
+        int32_t amount = -1;
+        require(weapon_melee_damage(w, held, alice, nullptr, false, &amount), "Hobby Horse damage virtual failed");
+        std::cout << "witness horse-damage " << multiplier_sample++ << ' ' << amount << '\n';
+    }
+    w.set_float(alice, "DamageScaling", 1.f);
+    std::memcpy(diff, &original_factor, sizeof(float));
+    w.set_byte(held, "CurrentComboState", 2);
+    int32_t row_two = -1;
+    require(weapon_melee_damage(w, held, alice, nullptr, false, &row_two) && row_two == 8,
+            "Hobby Horse second cooked combo row did not deliver 8");
+    std::cout << "witness horse-row-two " << row_two << '\n';
+
+    auto* inventory = w.get_object(alice, "InvManager");
+    auto* original_chain = w.get_object(inventory, "InventoryChain");
+    auto* original_selection = w.get_object(alice, "Weapon");
+    for (int branch = 0; branch != 3; ++branch) {
+        w.set_object(alice, "pHobbyHorse", branch == 0 ? held : nullptr);
+        w.set_object(inventory, "InventoryChain", branch == 1 ? held : original_chain);
+        Object* result = nullptr;
+        require(w.event_parms(alice, "GetHobbyHorse", {}, [&](Function* fn, const uint8_t* data) {
+            std::memcpy(&result, data + fn->return_prop->offset, sizeof result);
+        }), "GetHobbyHorse native failed");
+        require(w.get_object(alice, "Weapon") == original_selection, "getter changed selection");
+        std::cout << "witness horse-getter " << branch << ' ' << (result == held) << ' '
+                  << (result == nullptr) << '\n';
+    }
+    w.set_object(inventory, "InventoryChain", original_chain);
+    w.set_object(alice, "pHobbyHorse", nullptr);
+
+    // The lab supplies an admitted overlap, not a retail trajectory. Put
+    // the victim cylinder on a nonempty cooked breath bone box and let the
+    // live weapon sample the geometry and own both repeat admissions.
+    auto* template_snark = at(f, "Ice1_NPC_01", 220);
+    auto* snark = w.spawn(template_snark->cls, nullptr, {}, {0.f, 0.f, 20000.f}, {},
+                          template_snark, &err);
+    require(snark, "could not instance cooked Snark " + err);
+    auto* snark_inventory = w.get_object(snark, "InvManager");
+    if (!snark_inventory) {
+        snark_inventory = w.spawn(f.linker->find_class("Engine.InventoryManager"), snark,
+                                  {}, {}, {}, nullptr, &err);
+        require(snark_inventory, "failed to instance NPC inventory " + err);
+        w.set_object(snark, "InvManager", snark_inventory);
+    }
+    if (!w.get_object(snark, "Controller")) w.set_object(snark, "Controller", player);
+    const auto loadout = prop(snark, "WeaponParas").element(1);
+    auto* breath_class = static_cast<Class*>(loadout.field("WeaponClass").object());
+    auto* breath = w.spawn(breath_class, snark, {}, {}, {}, nullptr, &err, snark);
+    require(breath, "could not instance cooked breath weapon " + err);
+    w.set_object(snark, "Weapon", breath);
+    w.set_object(snark_inventory, "InventoryChain", breath);
+    const auto assets = loadout.field("CollisionPhysicsAssets");
+    const auto receiver_assets = prop(breath, "SelfCollisionPhysicsAsset");
+    require(assets.array().num == 2 && receiver_assets.data, "missing breath collision rows");
+    auto& asset_array = *reinterpret_cast<ScriptArray*>(const_cast<uint8_t*>(receiver_assets.data));
+    array_resize(asset_array, assets.array().num, sizeof(Object*));
+    for (int32_t n = 0; n < asset_array.num; ++n)
+        static_cast<Object**>(asset_array.data)[n] = assets.element(n).object();
+    w.set_float(breath, "WeaponMeleeRange", loadout.field("WeaponMeleeRange").as<float>(PropKind::Float));
+    auto* mesh = prop(snark, "Mesh").object();
+    std::vector<MeleeBounds> bounds;
+    require(weapon_melee_bounds(w, snark, mesh, assets.element(0).object(), bounds) && !bounds.empty(),
+            "cooked breath physics asset produced no bone boxes");
+    const auto& box = bounds.front();
+    w.set_vec(alice, "Location", {(box.min.x + box.max.x) * .5f,
+                                (box.min.y + box.max.y) * .5f, (box.min.z + box.max.z) * .5f});
+    set_int(alice, "Health", 35);
+    set_int(alice, "CurFreezingHitTimes", 0);
+    w.set_float(w.world_info(), "TimeSeconds", 10.f);
+    const auto raw = prop(breath, "InstantHitDamage").element(1);
+    require(raw.data, "breath has no fire-mode 1 damage slot");
+    const float prior_damage = 10.f;
+    std::memcpy(const_cast<uint8_t*>(raw.data), &prior_damage, sizeof prior_damage);
+    require(weapon_melee_notify(w, snark, at(f, "Ice1_NPC_01", 72)), "cooked breath notify not recognized");
+    weapon_melee_tick(w, breath, 0.f);
+    auto* hit_info = w.get_object(breath, "MeleeAttackActorList");
+    const auto tracked = prop(hit_info, "AttackPawnList");
+    if (tracked.array().num != 1) {
+        const auto location = w.get_vec(alice, "Location");
+        const auto origin = w.get_vec(snark, "Location");
+        std::cout << "probe breath " << w.get_bool(alice, "bHidden") << ' '
+                  << w.get_bool(breath, "bMeleeWeaponAbility") << ' '
+                  << w.get_bool(breath, "bMeleeAttackCollisionTestActive") << ' '
+                  << w.get_float(breath, "WeaponMeleeRange") << ' '
+                  << location.x - origin.x << ' ' << location.y - origin.y << ' ' << location.z - origin.z
+                  << " hit count " << tracked.array().num << '\n';
+        for (const auto& [frame, line] : w.kismet()->trace_lines())
+            if (line.find("melee") != std::string::npos || line.find("breath") != std::string::npos)
+                std::cout << "probe breath trace " << frame << ' ' << line << '\n';
+    }
+    require(tracked.array().num == 1 && tracked.element(0).field("AttackActor").object() == alice,
+            "the cooked breath bone box failed to admit exactly Alice");
+    const auto remaining = [&] {
+        return tracked.element(0).field("LeftTriggerCount").as<int32_t>(PropKind::Int);
+    };
+    const auto type = prop(breath, "InstantHitDamageTypes").element(1).object();
+    std::cout << "witness breath 0 " << raw.as<float>(PropKind::Float) << ' ' << integer(alice, "Health")
+              << ' ' << integer(alice, "CurFreezingHitTimes") << ' ' << remaining() << ' '
+              << tracked.element(0).field("LeftRetriggerTime").as<float>(PropKind::Float) << ' '
+              << type->path() << ' ' << (loadout.field("ProjectileArchetype").object() != nullptr)
+              << ' ' << assets.element(0).object()->path() << ' ' << assets.element(1).object()->path() << '\n';
+    w.set_float(w.world_info(), "TimeSeconds", 10.2f);
+    weapon_melee_tick(w, breath, .099f);
+    std::cout << "witness repeat 0 " << remaining() << ' ' << integer(alice, "Health") << '\n';
+    weapon_melee_tick(w, breath, .00099f);
+    std::cout << "witness repeat 1 " << remaining() << ' ' << integer(alice, "Health") << '\n';
+    require(w.get_bool(alice, "bIsFrozen"), "second accepted breath did not enter cooked Frozen state");
+
+    namespace sx = amr::sphinx;
+    struct BranchSink final : sx::QueryPort {
+        World& world;
+        Object* pawn;
+        BranchSink(World& w, Object* p) : world(w), pawn(p) {}
+        bool action(sx::Handle, const sx::Image&, const sx::Action& action) override {
+            if (uint8_t(action.opcode) != 13) return false;
+            sx::write_anim_tree_branch(world, pawn, action.argument);
+            return true;
+        }
+    } sink(w, snark);
+    sx::Ports ports{sink}; // No animation port is needed for the non-latent write.
+    for (const int branch : {1, 0, 99}) {
+        const auto opcode = prop(at(f, "Ice1_NPC_01", 1759), "SequenceType").as<uint8_t>(PropKind::Byte);
+        const auto image = sx::test::tape({sx::test::op(sx::Opcode(opcode), 0, branch),
+                                          sx::test::op(sx::Opcode::Exit)});
+        auto brain = sx::Brain::create(image, 0, sx::test::owner);
+        require(brain && brain->start(0), "failed to enter anim branch action");
+        const auto status = brain->step(0.f, {}, ports);
+        const bool advanced = status == sx::Status::Boundary && brain->location().cursor == 3 &&
+                              brain->step(0.f, {}, ports) == sx::Status::Complete;
+        std::cout << "witness anim-branch " << branch << ' '
+                  << integer(snark, "SphinxEventAnimTreeBranchIndex") << ' '
+                  << advanced << '\n';
+    }
+
+    auto* toggle = at(f, "Ride_01_S", 2101);
+    auto* rail = at(f, "Ride_01_S", 1859);
+    for (int branch = 0; branch != 4; ++branch) {
+        const int input = branch == 3 ? 0 : branch;
+        w.set_bool(rail, "bActived", branch == 1);
+        if (branch == 3) {
+            for (int index : {1, 2}) {
+                const auto impulse = prop(toggle, "InputLinks").element(index).field("bHasImpulse");
+                bool_set(impulse.property, const_cast<uint8_t*>(impulse.data), true);
+            }
+        }
+        require(w.kismet()->activate_input(toggle, input), "rail input invalid");
+        std::cout << "witness rail " << branch << ' ' << w.get_bool(rail, "bActived") << ' '
+                  << w.get_bool(player, "bInRailRideMode") << '\n';
+    }
+    auto* fire = at(f, "Ride_01_S", 1988);
+    auto* target = at(f, "Ride_01_S", 2237);
+    auto* turret = at(f, "Ride_01_S", 25);
+    w.set_object(target, "ObjValue", turret);
+    const auto actors = w.actors().size();
+    require(w.kismet()->activate_input(fire, 0), "turret input invalid");
+    const auto state = w.turret_fire_state(turret);
+    std::cout << "witness turret 0 " << state.shooting << ' ' << state.keep_firing << ' '
+              << (w.actors().size() != actors) << '\n';
+}
+
 struct Movie final : BinkMovieBackend {
     bool running = false;
     int starts = 0;
@@ -334,7 +674,7 @@ struct Movie final : BinkMovieBackend {
 int32_t int_row(const Object* obj, const char* field, int row, const int32_t* new_value);
 int inventory_level(const ScenarioFrame& f, const char* weapon);
 
-void routes(ScenarioOptions& opt, bool handoff) {
+void routes(ScenarioOptions& opt, bool handoff, bool completion = false) {
     constexpr auto tun = "Tundra_01_NPC";
     constexpr auto slide = "Slide_01_NPC";
     constexpr auto ice = "Ice1_NPC_01";
@@ -342,17 +682,18 @@ void routes(ScenarioOptions& opt, bool handoff) {
     constexpr auto ice_side = "Ice1_01_S";
     Movie movie;
     opt.bink_backend = &movie;
-    int stage = 0, last = 0, starting_health = 0;
+    int stage = 0, last = 0, starting_health = 0, crash_save_frame = -1;
     std::set<Object*> hit;
     opt.chapter_arrival = handoff ? 13 : 15;
-    opt.follow_chapter_travel = handoff;
+    opt.follow_chapter_travel = handoff || completion;
     if (handoff) {
         opt.levels = {"Chapter2_L1_P"};
         opt.native_retention_file.clear();
     }
-    opt.ticks = handoff ? 10000 : 6000;
+    opt.ticks = completion ? 14500 : handoff ? 10000 : 6000;
     opt.frames.ui_input = [&](const ScenarioFrame& f) {
-        f.world->ui().set_buttons(stage == 16 || stage == 18 ? ui_button(UiButton::Accept) : 0);
+        f.world->ui().set_buttons(stage == 16 || stage == 18 || (completion && stage == 37)
+                                  ? ui_button(UiButton::Accept) : 0);
         return true;
     };
     opt.frames.begin = [&](const ScenarioFrame& f, float*) {
@@ -365,6 +706,43 @@ void routes(ScenarioOptions& opt, bool handoff) {
             ++stage;
             last = f.frame;
         };
+        const auto level_enemies = [&](const char* suffix, const char* type = nullptr) {
+            std::vector<Object*> result;
+            auto* wanted = type ? f.linker->find_class(type) : w.pawn_class();
+            for (auto* ev : w.kismet()->events()) {
+                if (!ev->outer || !ev->outer->package || ev->outer->package->name() != prefix + suffix || !ev->cls ||
+                    ev->cls->path() != "Engine.SeqEvent_Death") continue;
+                auto* pawn = w.get_object(ev, "Originator");
+                if (!pawn || pawn->export_index >= 0 || !pawn->is_a(wanted) ||
+                    !w.is_live(pawn) || integer(pawn, "Health") <= 0 ||
+                    std::find(result.begin(), result.end(), pawn) != result.end()) continue;
+                result.push_back(pawn);
+            }
+            return result;
+        };
+        if (w.world_info()->package->name() == "Chapter2_W2_P") {
+            require(completion && stage == 43 && w.chapter_arrival() == 18, "unexpected Crash arrival");
+            const auto o = [&](int export_id) { return in_package(f, "Chapter2_W2_P", export_id); };
+            const auto activated = [&](int export_id) { return integer(o(export_id), "ActivateCount"); };
+            if (!activated(416)) return true;
+            if (w.get_byte(f.game->pawn, "CurWonderlandDress") != 2 && f.frame < 120) return true;
+            for (const auto& [frame, line] : w.kismet()->trace_lines())
+                if (line.find("Dress") != std::string::npos || line.find("OnSwitchLand") != std::string::npos)
+                    std::cout << "probe crash " << frame << ' ' << line << '\n';
+            require(integer(o(517), "TriggerCount") == 1 && activated(487) == 1 &&
+                    activated(483) == 1 && activated(440) == 1 && activated(503) == 1 &&
+                    activated(444) == 1 && activated(480) == 1 &&
+                    w.get_byte(f.game->pawn, "CurWonderlandDress") == 2,
+                    "Chapter_18 teleport/dress/wait/save mismatch, dress " +
+                    std::to_string(w.get_byte(f.game->pawn, "CurWonderlandDress")) + " story " +
+                    std::to_string(w.get_byte(f.player->controller(), "StoryModeSaveDressID")) +
+                    " dress action " + std::to_string(activated(440)) + " archetype " +
+                    std::to_string(w.get_byte(f.game->pawn, "ArcheTypeID")));
+            for (const char* name : {"Chapter2_W2_Crash_01", "Chapter2_W2_Crash_01_AL", "Chapter2_W2_Cin_232"})
+                require(stream.level_visible(name), std::string("Crash wait omitted ") + name);
+            advance("Chapter_18 WaterDress and three visible levels before Save and PlayCin232");
+            return false;
+        }
         if (w.world_info()->package->name() == "Chapter2_L1_P") {
             if (f.frame == 0) stream.set_view_location({-41575.8f, -9525.95f, 1478.7f});
             if (f.frame == 850) {
@@ -553,34 +931,173 @@ void routes(ScenarioOptions& opt, bool handoff) {
             if (!n("P", 225)) break;
             require(n("P", 245) == 1 && triggers(f, "Bottle2_NPC_01", 3822) == 1,
                     "Bottle2 did not broadcast from Save to its NPC sidecar");
-            stream.set_view_location(location(f, "P", 133));
+            if (!completion) stream.set_view_location(location(f, "P", 133));
             advance("Bottle2 save and encounter broadcast");
             break;
         case 24:
+            if (completion) {
+                constexpr auto snark = "AliceGame.AliceGameIceSnarkPawn";
+                const auto enemies = level_enemies("Bottle2_NPC_01", snark);
+                if (enemies.size() != 2 || f.frame - last < 80) break;
+                require(!triggers(f, "Bottle2_NPC_01", 3867) &&
+                        level_enemies("Bottle2_NPC_01").size() == 2,
+                        "Bottle2 checkpoint admitted the combat lane");
+                contact(f, "Bottle2_NPC_01", 5600);
+                advance("Bottle2 checkpoint spawned only two wandering Snarks, then touched combat trigger");
+                break;
+            }
             if (!level("Cin_223")) break;
             contact(f, "Cin_223", 302);
             advance("Cin_223 trigger contact");
             break;
         case 25:
+            if (completion) {
+                const auto enemies = level_enemies("Bottle2_NPC_01");
+                if (enemies.size() != 3 || f.frame - last < 65) break;
+                require(triggers(f, "Bottle2_NPC_01", 3867) == 1, "Bottle2 physical fight event missing");
+                damage(f, enemies[0]);
+                damage(f, enemies[1]);
+                advance("Bottle2 fight admitted shield and retained both Snark spawns");
+                break;
+            }
             if (!movie.running) break;
             require(movie.starts == 1 && movie.name == "C2_223", "wrong Bink request");
             movie.running = false;
             advance("C2_223 backend playback finished");
             break;
         case 26:
+            if (completion) {
+                const auto enemies = level_enemies("Bottle2_NPC_01");
+                if (enemies.size() != 2 || f.frame - last < 65) break;
+                require(integer(at(f, "Bottle2_NPC_01", 3810), "ValueA") == 2 &&
+                        integer(at(f, "Bottle2_NPC_01", 3811), "ValueA") == 2,
+                        "Bottle2 Mini reinforcement was not the second-death continuation");
+                for (auto* enemy : enemies) damage(f, enemy);
+                advance("Bottle2 Mini admitted at two deaths, remaining two NPCs submitted");
+                break;
+            }
             if (!n("P", 226)) break;
             require(n("P", 273) == 1 && n("P", 293) == 1 && n("P", 240) == 1 &&
                     level("Ride_01") && level("Ride_01_S"), "Ride entered without authored wait and save");
             advance("Ride boundary and StartBoatRide");
             return false;
+        case 27:
+            if (integer(at(f, "Bottle2_NPC_01", 3811), "ValueA") != 4) break;
+            require(!n("P", 258) && !n("P", 239) && !n("Bottle2_01_S", 985),
+                    "fourth death bypassed Bottle2 delay or Matinee");
+            advance("fourth Bottle2 death scheduled delayed gate opening");
+            break;
+        case 28:
+            if (!n("P", 239)) break;
+            require(n("Bottle2_01_S", 984) == 1 && n("P", 258) == 1 &&
+                    !stream.level_loaded(prefix + "Bottle2_NPC_01"),
+                    "Bottle2 checkpoint preceded gate collision change or NPC unload");
+            require(stream.request(prefix + "Ship_NPC", true), "Ship NPC stream missing");
+            advance("Bottle2 gate Matinee completed before collision off, unload and Save");
+            break;
+        case 29:
+            if (!level("Ship_NPC")) break;
+            contact(f, "Ship_NPC", 1523);
+            advance("touched Ship Dynamic Snark lane");
+            break;
+        case 30: {
+            const auto enemies = level_enemies("Ship_NPC");
+            if (enemies.size() != 1 || f.frame - last < 90) break;
+            damage(f, enemies.front());
+            advance("first Ship Snark died through cooked TakeDamage");
+            break;
         }
+        case 31:
+            if (!n("Ship_NPC", 954)) break;
+            require(!n("P", 261) && level("Ship_NPC"), "first Ship completion unloaded the sidecar");
+            contact(f, "Ship_NPC", 1522);
+            advance("first completion kept Ship loaded, then touched Distance-Based lane");
+            break;
+        case 32: {
+            const auto enemies = level_enemies("Ship_NPC");
+            if (enemies.size() != 1 || f.frame - last < 90) break;
+            damage(f, enemies.front());
+            advance("second Ship Snark died through cooked TakeDamage");
+            break;
+        }
+        case 33:
+            if (!n("P", 261) || stream.level_loaded(prefix + "Ship_NPC")) break;
+            require(!n("P", 273) && !n("P", 226), "Ship completion substituted for Cin_223");
+            stream.set_view_location(location(f, "P", 133));
+            advance("second completion unloaded Ship NPC without travel");
+            break;
+        case 34:
+            if (!level("Cin_223")) break;
+            contact(f, "Cin_223", 302);
+            advance("touched Cin_223 entrance");
+            break;
+        case 35:
+            if (!movie.running) break;
+            require(movie.starts == 1 && movie.name == "C2_223", "wrong Bink request");
+            movie.running = false;
+            advance("C2_223 backend playback finished");
+            break;
+        case 36: {
+            if (!n("P", 226)) break;
+            auto* focused = w.ui().focused();
+            if (!focused || !w.ui().runtime().listening(w.ui().runtime().focused())) break;
+            require(n("P", 273) == 1 && n("P", 293) == 1 && n("P", 240) == 1 &&
+                    level("Ride_01") && level("Ride_01_S") &&
+                    ui_movie_asset(w, focused) == UiAsset::Gryphon && !n("Ride_01_S", 2011) &&
+                    !w.get_bool(f.player->controller(), "bInRailRideMode"),
+                    "Ride intro started rail without Gryphon onClose");
+            advance("Ride save and focused Gryphon instruction, no rail yet");
+            break;
+        }
+        case 37:
+            advance("released Gryphon Accept to send onClose from the movie");
+            break;
+        case 38:
+            if (!n("Ride_01_S", 2011) || !w.get_bool(f.player->controller(), "bInRailRideMode")) break;
+            require(n("Ride_01_S", 2101) == 1 &&
+                    w.get_bool(at(f, "Ride_01_S", 1859), "bActived") && !n("Ride_01_S", 2012),
+                    "Gryphon closure did not start live rail");
+            advance("Gryphon onClose started playable Matinee, rail and controller mirror");
+            break;
+        case 39:
+            if (!n("Ride_01_S", 442)) break;
+            advance("Ride HUD Update received following initial open and delay");
+            break;
+        case 40:
+            if (!n("Ride_01_S", 2012)) break;
+            require(!w.get_bool(f.player->controller(), "bInRailRideMode") &&
+                    !n("P", 247) && w.chapter_travel().map.empty(),
+                    "playable rail completion bypassed Crash Matinee");
+            advance("playable rail end disabled rail and started Crash Matinee");
+            break;
+        case 41:
+            if (!n("P", 248)) break;
+            require(n("P", 247) == 1 && !n("P", 236) && w.chapter_travel().map.empty(),
+                    "Crash Matinee did not finish in Save followed by delay");
+            crash_save_frame = f.frame;
+            advance("Crash Matinee Completed reached Save and armed one-second delay");
+            break;
+        case 42:
+            break;
+        }
+        return true;
+    };
+    if (completion) opt.frames.end = [&](const ScenarioFrame& f, double) {
+        const auto& travel = f.world->chapter_travel();
+        if (travel.map.empty()) return true;
+        require(stage == 42 && f.frame - crash_save_frame >= 29 &&
+                count(f, "P", 236) == 1 && travel.index == 18 &&
+                travel.map == "Chapter2_W2_P" && travel.chapter == "C2_W_Crash",
+                "unexpected Chapterpoint travel before Crash delay completed");
+        std::cout << "witness route " << stage++ << ' ' << f.frame
+                  << " native LoadChapter(18) requested Chapter2_W2_P / C2_W_Crash\n";
         return true;
     };
     Host host;
     ScenarioStats stats;
     const auto status = run_scenario(host, opt, &stats);
-    require(!status && host.clean && host.no_reopens && stage == 27 &&
-            host.retention_images == (opt.release_packages ? (handoff ? 2 : 1) : 0),
+    require(!status && host.clean && host.no_reopens && stage == (completion ? 44 : 27) &&
+            host.retention_images == (opt.release_packages ? (handoff || completion ? 2 : 1) : 0),
             "Tundra route failed at stage " + std::to_string(stage));
     if (!opt.save_dir.empty()) require(host.writes >= 5, "Tundra checkpoint writes not observed");
 }
@@ -750,18 +1267,26 @@ int main(int argc, char** argv) try {
     opt.collision_cache_disabled = true;
     opt.release_packages = mode == "nrm1";
     if (opt.release_packages) opt.native_retention_file = retention;
-    if (lane == "route" || lane == "handoff") {
+    if (lane == "route" || lane == "handoff" || lane == "completion") {
         if (const char* save = std::getenv("AMR_CH2_TUNDRA_SAVE")) opt.save_dir = save;
-        routes(opt, lane == "handoff");
+        routes(opt, lane == "handoff", lane == "completion");
         return 0;
     }
     if (lane == "contracts") {
         contracts(opt);
         return 0;
     }
-    require(lane == "graph", "unknown fixture lane");
-    const std::vector<std::string> extra = {"Ice1_01", "Ice1_01_S", "Ice1_NPC_01", "Ice3_01_S",
+    const bool completion_graph = lane == "completion-graph" || lane == "crash-graph";
+    const bool crash = lane == "crash-graph";
+    require(lane == "graph" || completion_graph, "unknown fixture lane");
+    std::vector<std::string> extra = {"Ice1_01", "Ice1_01_S", "Ice1_NPC_01", "Ice3_01_S",
         "Bottle1_01_S", "Bottle2_NPC_01", "Bottle2_01_S", "Ship_NPC", "Ship_S", "Cin_223", "Ride_01_S"};
+    if (completion_graph) extra.insert(extra.end(), {"Bottle2_01", "Ship"});
+    if (crash) {
+        opt.levels = {"Chapter2_W2_P"};
+        opt.native_retention_file.clear();
+        extra.clear();
+    }
     bool complete = false;
     opt.ticks = 36;
     opt.frames.begin = [&](const ScenarioFrame& f, float*) {
@@ -769,7 +1294,8 @@ int main(int argc, char** argv) try {
             for (const auto& suffix : extra)
                 require(streaming_instance()->request(prefix + suffix, false), "graph stream request " + suffix);
         if (f.frame != 20) return true;
-        graph(f);
+        graph(f, completion_graph);
+        if (lane == "completion-graph") completion_combat(f);
         complete = true;
         return false;
     };

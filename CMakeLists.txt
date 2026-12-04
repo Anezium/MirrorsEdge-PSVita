@@ -411,6 +411,7 @@ else()
   set(AMR_W2_FINAL_FACTORIES "" CACHE FILEPATH "Owner's w2-final-wings-factories.json")
   set(AMR_CH2_TUNDRA_VECTORS "" CACHE FILEPATH "Owner's Chapter 2 Tundra vectors")
   set(AMR_CH2_TUNDRA_EVIDENCE "" CACHE FILEPATH "Owner's Chapter 2 Tundra evidence manifest")
+  set(AMR_CH2_W1_COMPLETION_VECTORS "" CACHE FILEPATH "Owner's Chapter 2 W1 completion vectors")
   if(Python3_Interpreter_FOUND AND AMR_CH2_TUNDRA_VECTORS AND AMR_CH2_TUNDRA_EVIDENCE)
     foreach(lane vectors route handoff)
       add_test(NAME ch2_tundra_${lane} COMMAND "${Python3_EXECUTABLE}" -B
@@ -421,6 +422,12 @@ else()
     endforeach()
   endif()
 
+  if(Python3_Interpreter_FOUND AND AMR_CH2_W1_COMPLETION_VECTORS)
+    add_test(NAME ch2_w1_completion COMMAND "${Python3_EXECUTABLE}" -B
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/test_ch2_w1_completion.py"
+      $<TARGET_FILE:amr_ch2_tundra_fixture> "${AMR_CH2_W1_COMPLETION_VECTORS}")
+    set_tests_properties(ch2_w1_completion PROPERTIES LABELS "private-data" SKIP_RETURN_CODE 77)
+  endif()
   set(AMR_CH2_DOCKS_VECTORS "" CACHE FILEPATH "Owner's Chapter 2 London Docks vectors")
   if(Python3_Interpreter_FOUND AND Python3_VERSION VERSION_GREATER_EQUAL 3.9)
     if(AMR_CH2_DOCKS_VECTORS)
