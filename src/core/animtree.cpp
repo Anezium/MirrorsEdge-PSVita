@@ -1662,7 +1662,7 @@ bool skin_pose(AnimTreeRuntime::Impl* im, std::vector<SkelVertex>* out, Vec3* bm
     return true;
 }
 
-bool compose_component_bones(AnimTreeRuntime::Impl* im, std::vector<BoneXform>* out, bool in_place = false) {
+bool compose_component_bones(const AnimTreeRuntime::Impl* im, std::vector<BoneXform>* out, bool in_place = false) {
     const SkelMesh& mesh = im->mesh_entry->mesh;
     if (im->local_pose.size() != mesh.bones.size()) return false;
     out->assign(mesh.bones.size(), BoneXform{});
@@ -1681,7 +1681,8 @@ bool compose_component_bones(AnimTreeRuntime::Impl* im, std::vector<BoneXform>* 
     return true;
 }
 
-bool compose_component_bone(AnimTreeRuntime::Impl* im, size_t index, BoneXform* out) {
+template<bool InPlace = false>
+bool compose_component_bone(const AnimTreeRuntime::Impl* im, size_t index, BoneXform* out) {
     const auto& bones = im->mesh_entry->mesh.bones;
     if (im->local_pose.size() != bones.size() || index >= bones.size()) return false;
     // One socket/bone query only depends on its ancestry. Keep the exact
@@ -1694,15 +1695,21 @@ bool compose_component_bone(AnimTreeRuntime::Impl* im, size_t index, BoneXform* 
         if (parent < 0 || size_t(parent) >= index) break;
         if (length == sizeof(chain) / sizeof(*chain)) {
             std::vector<BoneXform> comp;
-            if (!compose_component_bones(im, &comp)) return false;
+            if (!compose_component_bones(im, &comp, InPlace)) return false;
             *out = comp[chain[0]];
             return true;
         }
         chain[length++] = index;
         index = size_t(parent);
     }
-    BoneXform bone = im->local_pose[index];
-    while (length) bone = xform_mul(bone, im->local_pose[chain[--length]]);
+    auto local = [&](size_t i) {
+        BoneXform bone = im->local_pose[i];
+        if constexpr (InPlace)
+            if (bones[i].name == "Bip01") bone.pos.y = bones[i].ref.pos.y;
+        return bone;
+    };
+    BoneXform bone = local(index);
+    while (length) bone = xform_mul(bone, local(chain[--length]));
     *out = bone;
     return true;
 }
@@ -2219,6 +2226,10 @@ bool AnimTreeRuntime::render_bones(std::vector<BoneXform>* out, bool in_place) {
     return compose_component_bones(impl_, out, in_place);
 }
 
+bool AnimTreeRuntime::live_render_bones(std::vector<BoneXform>* out, bool in_place) const {
+    return impl_->init_ok && compose_component_bones(impl_, out, in_place);
+}
+
 bool AnimTreeRuntime::component_bones(std::vector<BoneXform>* out) {
     if (!init_runtime(impl_)) return false;
     return compose_component_bones(impl_, out);
@@ -2258,6 +2269,28 @@ bool AnimTreeRuntime::bone_transform(Name bone_name, int space, Vec3* location,
 bool AnimTreeRuntime::socket_transform(Name socket_name, int space, Vec3* location,
                                        Rot3* rotation, Quat* orientation, float* uniform_scale) const {
     return socket_transform(socket_name, space, location, rotation, orientation, uniform_scale, 0);
+}
+
+bool AnimTreeRuntime::render_socket_transform(Name socket_name, BoneXform* transform, Vec3* scale,
+                                             bool in_place) const {
+    if (!impl_->init_ok || socket_name.none()) return false;
+    ScriptArray* sockets = get_array(impl_->mesh_object, "Sockets");
+    if (!sockets) return false;
+    for (int32_t i = 0; i < sockets->num; ++i) {
+        Object* socket = array_object(sockets, i);
+        if (!socket || get_name(socket, "SocketName") != socket_name) continue;
+        int index = -1;
+        BoneXform bone;
+        if (!find_bone(impl_->mesh_entry->mesh, get_name(socket, "BoneName"), &index)) return false;
+        if (in_place ? !compose_component_bone<true>(impl_, size_t(index), &bone)
+                     : !compose_component_bone(impl_, size_t(index), &bone)) return false;
+        const BoneXform relative{quat_from_rot(impl_->world->get_rot(socket, "RelativeRotation")),
+                                 get_vec(socket, "RelativeLocation")};
+        *transform = xform_mul(bone, relative);
+        *scale = get_vec(socket, "RelativeScale");
+        return true;
+    }
+    return false;
 }
 
 bool AnimTreeRuntime::socket_transform(Name socket_name, int space, Vec3* location,

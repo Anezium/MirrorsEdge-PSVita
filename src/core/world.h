@@ -121,6 +121,10 @@ public:
     bool destroy(Object* actor);
     void remove_level(const std::unordered_set<Object*>& removed);
     bool is_live(const Object* actor) const;
+    // Read-only visibility/lifetime for render observers. A script-disabled
+    // actor or a visible dying pawn can still be drawn.
+    bool actor_render_visible(const Object* actor) const;
+    const AnimTreeRuntime* find_animtree_runtime(const Object* component) const;
     // The actor loop's filters: live, not bStatic, not in a visibility-pending
     // streamed level and not tick-disabled. Components tick with their actor.
     bool ticks_actor(const Object* actor) const;

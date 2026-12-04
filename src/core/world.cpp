@@ -799,6 +799,15 @@ bool World::is_live(const Object* a) const {
     return !(delete_me_ && bool_get(delete_me_, a->props + delete_me_->offset));
 }
 
+bool World::actor_render_visible(const Object* actor) const {
+    return is_live(actor) && !invisible_streamed_levels_.count(actor->outer);
+}
+
+const AnimTreeRuntime* World::find_animtree_runtime(const Object* component) const {
+    const auto it = animtree_runtimes_.find(const_cast<Object*>(component));
+    return it == animtree_runtimes_.end() ? nullptr : it->second.get();
+}
+
 namespace {
 std::string chapter_entry(World& world, Object* manager, const char* field, int index) {
     const auto* p = world.prop_of(manager, field);

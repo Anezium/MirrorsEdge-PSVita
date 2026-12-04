@@ -128,7 +128,9 @@ public:
     // they are drawn after Alice and independently of her visibility.
     bool upload_npc_meshes(const std::vector<AliceMesh>& meshes,
                            const std::vector<int>& instance_mesh,
-                           const std::string& texture_dir, LogFn log);
+                           const std::string& texture_dir, LogFn log,
+                           const std::vector<size_t>& dynamic_capacity = {});
+    void set_npc_dynamic_mesh(size_t instance, int mesh);
     AliceDrawVertex* npc_vertices(size_t instance);
     size_t npc_vertex_capacity(size_t instance) const;
     size_t npc_instance_count() const { return npc_instance_vertices_.size(); }
@@ -445,7 +447,9 @@ private:
     std::vector<Texture> npc_textures_;
     std::vector<NpcMesh> npc_meshes_;
     std::vector<AliceDrawVertex*> npc_instance_vertices_;
-    std::vector<uint8_t> npc_instance_mesh_;
+    std::vector<int> npc_instance_mesh_;
+    std::vector<size_t> npc_instance_capacity_;
+    size_t npc_dynamic_start_ = 0;
     std::vector<uint8_t> npc_instance_visible_;
     size_t npc_vertex_bytes_ = 0;
     // Character lighting: the baked-irradiance probe grid, one light per NPC

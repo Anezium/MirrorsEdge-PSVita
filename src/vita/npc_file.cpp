@@ -79,6 +79,20 @@ bool parse_npc_manifest(const std::string& text, std::vector<NpcEntry>* out,
         }
         const std::vector<std::string> f = split(line);
         NpcEntry e;
+        if (f[0] == "mesh" || f[0] == "weapon") {
+            if ((f.size() != 3 && f.size() != 6) || f[1].empty() || f[2].empty() ||
+                (f.size() == 6 && (!parse_int(f[3], &e.rot_origin.pitch) ||
+                                  !parse_int(f[4], &e.rot_origin.yaw) ||
+                                  !parse_int(f[5], &e.rot_origin.roll)))) {
+                ++bad;
+                continue;
+            }
+            e.kind = f[0] == "mesh" ? NpcEntry::Kind::Mesh : NpcEntry::Kind::Weapon;
+            e.mesh_file = f[1];
+            e.mesh_path = f[2];
+            out->push_back(std::move(e));
+            continue;
+        }
         if (f.size() < 12 || f[0] != "npc" || f[1].empty() || f[10].empty() || f[11].empty() ||
             !parse_float(f[3], &e.phase) || !parse_float(f[4], &e.rate) ||
             !parse_float(f[5], &e.scale) || !parse_float(f[6], &e.location.x) ||

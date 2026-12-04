@@ -269,6 +269,11 @@ public:
     // in_place suppresses baked Bip01 forward travel for physics locomotion,
     // preserving sway/bob and leaving script bone queries unchanged.
     bool render_bones(std::vector<BoneXform>* out, bool in_place = false);
+    // Observer-only variants. Never initialize a tree, build a pose, or
+    // change the script-facing transform. Socket is in the drawn mesh's space.
+    bool live_render_bones(std::vector<BoneXform>* out, bool in_place = false) const;
+    bool render_socket_transform(Name socket, BoneXform* transform, Vec3* scale,
+                                 bool in_place = false) const;
     bool bone_transform(Name bone_name, int space, Vec3* location, Quat* rotation) const;
     bool socket_transform(Name socket_name, int space, Vec3* location, Rot3* rotation,
                           Quat* orientation = nullptr, float* uniform_scale = nullptr) const;

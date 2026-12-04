@@ -40,9 +40,19 @@ NpcSphere npc_bind_sphere(const AliceMesh& mesh, float margin, float pad) {
 NpcSphere npc_world_sphere(const NpcSphere& local, const Mat4& actor) {
     NpcSphere world;
     world.center = mat4_point(actor, local.center);
-    // Column 0 holds the actor's X axis times the uniform DrawScale.
-    const float sx = actor.m[0], sy = actor.m[1], sz = actor.m[2];
-    world.radius = local.radius * std::sqrt(sx * sx + sy * sy + sz * sz);
+    // Use the largest axis for nonuniform scale. If nested transforms
+    // introduce shear, the maximum absolute row sum of A^T A bounds it.
+    float max_squared = 0.f;
+    for (int i = 0; i < 3; ++i) {
+        float sum = 0.f;
+        for (int j = 0; j < 3; ++j) {
+            const float dot = actor.m[4*i]*actor.m[4*j] + actor.m[4*i+1]*actor.m[4*j+1] +
+                              actor.m[4*i+2]*actor.m[4*j+2];
+            sum += std::abs(dot);
+        }
+        max_squared = std::max(max_squared, sum);
+    }
+    world.radius = local.radius * std::sqrt(max_squared);
     return world;
 }
 

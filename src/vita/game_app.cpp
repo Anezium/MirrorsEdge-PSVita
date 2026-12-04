@@ -16,6 +16,7 @@
 #include <psp2/kernel/threadmgr.h>
 
 #include "core/animtree.h"
+#include "vita/combat_visual.h"
 #include "core/alice_outfit.h"
 #include "core/audio_runtime.h"
 #include "core/game.h"
@@ -124,6 +125,8 @@ struct NpcState {
     std::vector<AliceMesh> meshes;
     std::vector<AliceAnim> anims;
     std::vector<NpcActorState> instances;
+    CombatVisuals combat;
+    CombatFrame combat_frame; // serial path, pipelined frames keep their own copies
     std::vector<BoneXform> bind_pose;
     // Per mesh: the component-space cull sphere (npc_cull.h), and per frame the
     // jobs handed to the skin lanes and the rows the renderer may draw.
@@ -353,18 +356,23 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     // streams in, so the rows are bound lazily (see `bind_npcs`).
     auto load_npcs = [&]() {
         if (options.npc_dir.empty()) return;
-        const std::string manifest = options.npc_dir + "/npc.manifest";
-        if (!host.file_exists(manifest)) {
-            log_line(log, "game npc: no manifest at %s, path disabled", manifest.c_str());
-            return;
-        }
         std::vector<NpcEntry> entries;
-        std::string err;
         int skipped = 0;
-        if (!read_npc_manifest(manifest, &entries, &err, &skipped)) {
-            log_line(log, "game npc: %s", err.c_str());
-            return;
+        // Optional additive combat pack in the same asset directory. Existing
+        // London installs keep their npc.manifest byte-for-byte unchanged.
+        for (const char* file : {"npc.manifest", "combat.manifest"}) {
+            const std::string path = options.npc_dir + "/" + file;
+            if (!host.file_exists(path)) continue;
+            std::vector<NpcEntry> parsed;
+            std::string error;
+            int bad = 0;
+            if (read_npc_manifest(path, &parsed, &error, &bad))
+                for (auto& entry : parsed) entries.push_back(std::move(entry));
+            else
+                log_line(log, "game npc: %s: %s", path.c_str(), error.c_str());
+            skipped += bad;
         }
+        if (entries.empty()) return;
         std::map<std::string, int> mesh_index;
         std::map<std::string, int> anim_index;
         std::vector<int> instance_mesh;
@@ -383,6 +391,10 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                 npcs.triangles += mesh.indices.size() / 3;
                 it = mesh_index.emplace(entry.mesh_file, int(npcs.meshes.size())).first;
                 npcs.meshes.push_back(std::move(mesh));
+            }
+            if (entry.kind != NpcEntry::Kind::Placed) {
+                npcs.combat.add(entry, it->second, npcs.meshes[size_t(it->second)]);
+                continue;
             }
             int anim = -1;
             if (!entry.anim_file.empty()) {
@@ -413,11 +425,16 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             log_line(log, "game npc: no mesh loaded");
             return;
         }
+        std::vector<size_t> dynamic_capacity;
+        if (!npcs.combat.empty())
+            for (size_t i = 0; i < kCombatSlotCount; ++i)
+                dynamic_capacity.push_back(npcs.combat.slot_capacity(i));
         if (!render_owner.call([&] { return renderer.upload_npc_meshes(npcs.meshes, instance_mesh,
-                                        options.npc_dir + "/textures", log); })) {
+                                        options.npc_dir + "/textures", log, dynamic_capacity); })) {
             log_line(log, "game npc: upload failed: %s", renderer.error());
             npcs.meshes.clear();
             npcs.instances.clear();
+            npcs.combat = CombatVisuals{};
             return;
         }
         const AliceMesh& first = npcs.meshes.front();
@@ -441,6 +458,44 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                  unsigned(npcs.anims.size()), unsigned(npcs.vertices),
                  unsigned(npcs.triangles), double(radius_min), double(radius_max));
         st->npc_instances = int(npcs.instances.size());
+        npcs.jobs.reserve(npcs.instances.size() + dynamic_capacity.size());
+        if (!dynamic_capacity.empty())
+            log_line(log, "game combat: %u pawn slots x %u vertices, weapon slot %u vertices",
+                     unsigned(kCombatPawnSlots), unsigned(npcs.combat.slot_capacity(0)),
+                     unsigned(npcs.combat.slot_capacity(kCombatWeaponSlot)));
+    };
+
+    auto snapshot_combat = [&](World& world, Object* pawn, Object* camera_actor,
+                               const Frustum* frustum, CombatFrame& combat,
+                               std::vector<NpcSkinJob>& jobs, std::vector<uint8_t>& visible,
+                               std::vector<size_t>* rows) {
+        if (npcs.combat.empty()) return;
+        const bool show_weapon = alice.tree_body && alice.body_uploaded &&
+            !world.get_bool(camera_actor, "bAliceHidden");
+        npcs.combat.capture(world, pawn, frustum, combat, show_weapon);
+        const size_t first = npcs.instances.size();
+        visible.resize(first + kCombatSlotCount, 0);
+        for (size_t i = 0; i < combat.slots.size(); ++i) {
+            const auto& draw = combat.slots[i];
+            if (draw.mesh < 0) continue;
+            const size_t row = first + i;
+            NpcSkinJob job;
+            job.mesh = &npcs.meshes[size_t(draw.mesh)];
+            job.world = draw.world;
+            job.component_pose = &draw.pose;
+            // Dynamic slots can move between actors, and the ring alternates
+            // buffers. Never retain a previous occupant's normals.
+            job.write_normals = options.skin_normals;
+            if (rows) rows->push_back(row);
+            else job.dst = renderer.npc_vertices(row);
+            jobs.push_back(job);
+            visible[row] = 1;
+        }
+    };
+    auto apply_combat = [&](const CombatFrame& combat) {
+        if (npcs.combat.empty()) return;
+        for (size_t i = 0; i < combat.slots.size(); ++i)
+            renderer.set_npc_dynamic_mesh(npcs.instances.size() + i, combat.slots[i].mesh);
     };
 
     // Looks up the manifest rows' actors in the live world. Cheap enough to run
@@ -801,6 +856,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         std::vector<SceneBindingState> bindings;
         std::vector<BoneXform> body_pose, fallback_pose;
         std::vector<NpcSkinJob> jobs;
+        CombatFrame combat;
         std::vector<UiView> ui;
         std::string language;
         std::vector<size_t> rows;
@@ -999,11 +1055,13 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                 }
                 snap.jobs.push_back(job); snap.rows.push_back(i); snap.visible[i] = 1;
             }
+            snapshot_combat(world, pawn, frame.game ? frame.game->player_camera : nullptr,
+                            camera_ready ? &frustum : nullptr, snap.combat,
+                            snap.jobs, snap.visible, &snap.rows);
+            snap.culled += int(snap.combat.culled_pawns);
             snap.body = pawn && alice.have_mesh && alice.body_uploaded && renderer.character_vertices();
             if (snap.body) {
-                const Vec3 loc = world.get_vec(pawn, "Location");
-                snap.body_world = alice_actor_matrix(Vec3{loc.x,loc.y,loc.z-kDefaultCollisionHalfHeight},
-                    world.get_rot(pawn, "Rotation").yaw);
+                snap.body_world = combat_alice_body_matrix(world, pawn);
                 if (alice.tree_body && tree && tree->render_bones(&snap.body_pose, true)) {
                     snap.tree = true; alice.active = "animtree"; ++out->pose_animtree_frames;
                 } else {
@@ -1034,6 +1092,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                 const auto render_start = now_us();
                 if (!renderer.prepare_skin_slot(unsigned(s.frame) & 1))
                     throw std::runtime_error("pipeline skin ring allocation failed");
+                apply_combat(s.combat);
                 double wait = double(now_us()-render_start)/1000.;
                 const auto skin_start = now_us();
                 for (size_t i=0; i<s.jobs.size(); ++i) s.jobs[i].dst = renderer.npc_vertices(s.rows[i]);
@@ -1080,7 +1139,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                 if (!dispatched && !s.jobs.empty()) alice.skin_workers.skin_npcs(s.jobs);
                 renderer.set_npc_visible(s.visible);
                 const int skinned = int(real_jobs);
-                if (!npcs.instances.empty()) {
+                if (!npcs.instances.empty() || !npcs.combat.empty()) {
                     if (skinned) ++out->npc_draw_frames;
                     ++npcs.stat_frames; npcs.stat_skinned += skinned; npcs.stat_culled += s.culled;
                     npcs.stat_skinned_min = std::min(npcs.stat_skinned_min, skinned);
@@ -1142,6 +1201,8 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             collect_timing();
         }
         const unsigned long long skin_start = now_us();
+        if (!npcs.combat.empty() && !renderer.prepare_skin_slot(unsigned(frame.frame) & 1))
+            throw std::runtime_error("combat skin ring allocation failed");
         alice.skinned = false;
         // Normals are the expensive half of a skinned vertex on the Vita. They
         // rotate on alternate frames per instance (the positions are written
@@ -1159,16 +1220,18 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         // The list is built first so Alice, her outfits and the level's actors
         // all leave through one lane dispatch (one barrier) below.
         int npc_culled = 0;
+        npcs.visible.assign(npcs.instances.size(), 0);
+        npcs.jobs.clear();
+        Frustum npc_frustum{};
+        if (!npcs.instances.empty() || !npcs.combat.empty())
+            npc_frustum = frustum_from_camera(camera, 960.0f / 544.0f);
         if (!npcs.instances.empty()) {
             const Streaming* stream = streaming_instance();
             const StreamingState* streaming = stream ? &stream->state() : nullptr;
-            const Frustum frustum = frustum_from_camera(camera, 960.0f / 544.0f);
-            npcs.visible.assign(npcs.instances.size(), 0);
             if (npcs.visible_prev.size() != npcs.instances.size())
                 npcs.visible_prev.assign(npcs.instances.size(), 0);
             if (npcs.last_clip.size() != npcs.instances.size())
                 npcs.last_clip.assign(npcs.instances.size(), -2);
-            npcs.jobs.clear();
             for (size_t i = 0; i < npcs.instances.size(); ++i) {
                 const NpcActorState& inst = npcs.instances[i];
                 if (!inst.actor || inst.mesh < 0) continue;
@@ -1189,7 +1252,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                 if (camera_ready) {
                     const NpcSphere sphere =
                         npc_world_sphere(npcs.bounds[size_t(inst.mesh)], world_matrix);
-                    if (!sphere_in_frustum(frustum, sphere.center, sphere.radius)) {
+                    if (!sphere_in_frustum(npc_frustum, sphere.center, sphere.radius)) {
                         ++npc_culled;
                         continue;
                     }
@@ -1214,12 +1277,14 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                 npcs.jobs.push_back(job);
             }
         }
+        snapshot_combat(world, pawn, frame.game ? frame.game->player_camera : nullptr,
+                        camera_ready ? &npc_frustum : nullptr, npcs.combat_frame,
+                        npcs.jobs, npcs.visible, nullptr);
+        apply_combat(npcs.combat_frame);
+        npc_culled += int(npcs.combat_frame.culled_pawns);
         const std::vector<NpcSkinJob>* npc_jobs = npcs.jobs.empty() ? nullptr : &npcs.jobs;
         if (pawn && alice.have_mesh && alice.body_uploaded && renderer.character_vertices()) {
-            const Vec3 loc = world.get_vec(pawn, "Location");
-            const Rot3 prot = world.get_rot(pawn, "Rotation");
-            const Vec3 feet{loc.x, loc.y, loc.z - kDefaultCollisionHalfHeight};
-            const Mat4 world_matrix = alice_actor_matrix(feet, prot.yaw);
+            const Mat4 world_matrix = combat_alice_body_matrix(world, pawn);
             AliceDrawVertex* out_verts = renderer.character_vertices();
             const size_t count = std::min(alice.render_body.vertices.size(),
                                           renderer.character_vertex_capacity());
@@ -1295,9 +1360,9 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         }
         // The rows the frustum kept were skinned by the same dispatch as Alice
         // when she was drawn this frame; otherwise they skin on their own.
-        if (!npcs.instances.empty() && !npcs.jobs.empty() && !alice.skinned)
+        if (!npcs.jobs.empty() && !alice.skinned)
             alice.skin_workers.skin_npcs(npcs.jobs);
-        if (!npcs.instances.empty()) {
+        if (!npcs.instances.empty() || !npcs.combat.empty()) {
             // The renderer draws exactly the rows skinned above.
             renderer.set_npc_visible(npcs.visible);
             for (size_t i = 0; i < npcs.instances.size(); ++i) {

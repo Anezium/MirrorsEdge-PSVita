@@ -41,6 +41,9 @@ struct NpcSkinJob {
     // UV are still written). The caller sets it for every instance on its first
     // frame, after a clip change, and on the frames its normal turn falls on.
     bool write_normals = true;
+    // Dynamic tree snapshot. Empty means bind pose. Null keeps the existing
+    // placed actor local-clip path.
+    const std::vector<BoneXform>* component_pose = nullptr;
 };
 
 class SkinWorkers {

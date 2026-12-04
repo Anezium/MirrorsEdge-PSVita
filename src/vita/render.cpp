@@ -1697,16 +1697,22 @@ size_t Renderer::character_part_capacity(size_t part) const {
 
 bool Renderer::upload_npc_meshes(const std::vector<AliceMesh>& meshes,
                                  const std::vector<int>& instance_mesh,
-                                 const std::string& texture_dir, LogFn log) {
-    if (meshes.empty() || instance_mesh.empty()) return true;
+                                 const std::string& texture_dir, LogFn log,
+                                 const std::vector<size_t>& dynamic_capacity) {
+    if (meshes.empty() || (instance_mesh.empty() && dynamic_capacity.empty())) return true;
+    npc_dynamic_start_ = instance_mesh.size();
+    npc_instance_capacity_.clear();
+    for (int m : instance_mesh)
+        npc_instance_capacity_.push_back(m >= 0 && size_t(m) < meshes.size()
+            ? meshes[size_t(m)].vertices.size() : 0);
+    npc_instance_capacity_.insert(npc_instance_capacity_.end(),
+                                  dynamic_capacity.begin(), dynamic_capacity.end());
     size_t index_bytes = 0;
     size_t instance_bytes = 0;
     for (const AliceMesh& mesh : meshes)
         index_bytes += align_up(uint32_t(mesh.indices.size() * sizeof(uint16_t)), 16);
-    for (int m : instance_mesh)
-        if (m >= 0 && size_t(m) < meshes.size())
-            instance_bytes += align_up(
-                uint32_t(meshes[size_t(m)].vertices.size() * sizeof(AliceDrawVertex)), 16);
+    for (size_t count : npc_instance_capacity_)
+        instance_bytes += align_up(uint32_t(count * sizeof(AliceDrawVertex)), 16);
     if (index_bytes + instance_bytes == 0) return true;
     if (!alloc_block(&npc_mem_, index_bytes + instance_bytes,
                      SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, SCE_GXM_MEMORY_ATTRIB_READ,
@@ -1810,21 +1816,12 @@ bool Renderer::upload_npc_meshes(const std::vector<AliceMesh>& meshes,
         }
         npc_meshes_.push_back(std::move(nm));
     }
-    for (int m : instance_mesh) {
-        if (m < 0 || size_t(m) >= meshes.size()) {
-            npc_instance_vertices_.push_back(nullptr);
-            npc_instance_mesh_.push_back(0);
-            continue;
-        }
-        const size_t stride =
-            align_up(uint32_t(meshes[size_t(m)].vertices.size() * sizeof(AliceDrawVertex)), 16);
-        if (size_t(end - cursor) < stride) {
-            npc_instance_vertices_.push_back(nullptr);
-            npc_instance_mesh_.push_back(0);
-            continue;
-        }
-        npc_instance_vertices_.push_back(reinterpret_cast<AliceDrawVertex*>(cursor));
-        npc_instance_mesh_.push_back(uint8_t(m));
+    for (size_t row = 0; row < npc_instance_capacity_.size(); ++row) {
+        const size_t stride = align_up(
+            uint32_t(npc_instance_capacity_[row] * sizeof(AliceDrawVertex)), 16);
+        if (size_t(end - cursor) < stride) return false;
+        npc_instance_vertices_.push_back(stride ? reinterpret_cast<AliceDrawVertex*>(cursor) : nullptr);
+        npc_instance_mesh_.push_back(row < instance_mesh.size() ? instance_mesh[row] : -1);
         cursor += stride;
         npc_vertex_bytes_ += stride;
     }
@@ -1848,9 +1845,14 @@ AliceDrawVertex* Renderer::npc_vertices(size_t instance) {
 }
 
 size_t Renderer::npc_vertex_capacity(size_t instance) const {
-    if (instance >= npc_instance_mesh_.size()) return 0;
-    const size_t mesh = npc_instance_mesh_[instance];
-    return mesh < npc_meshes_.size() ? npc_meshes_[mesh].vertex_count : 0;
+    return instance < npc_instance_capacity_.size() ? npc_instance_capacity_[instance] : 0;
+}
+
+void Renderer::set_npc_dynamic_mesh(size_t instance, int mesh) {
+    if (instance < npc_dynamic_start_ || instance >= npc_instance_mesh_.size()) return;
+    npc_instance_mesh_[instance] = mesh >= 0 && size_t(mesh) < npc_meshes_.size() &&
+        npc_meshes_[size_t(mesh)].vertex_count <= npc_vertex_capacity(instance) ? mesh : -1;
+    npc_lights_ready_[instance] = 0;
 }
 
 void Renderer::set_npc_visible(const std::vector<uint8_t>& visible) {
@@ -2025,7 +2027,9 @@ void Renderer::update_npc_light(size_t instance) {
     if (probes_.empty() || instance >= npc_instance_vertices_.size() ||
         instance >= npc_lights_.size() || instance >= npc_instance_mesh_.size())
         return;
-    const NpcMesh& nm = npc_meshes_[size_t(npc_instance_mesh_[instance])];
+    const int mesh = npc_instance_mesh_[instance];
+    if (mesh < 0) return;
+    const NpcMesh& nm = npc_meshes_[size_t(mesh)];
     float center[3], extent[3];
     if (!character_bounds(npc_instance_vertices_[instance], nm.vertex_count, center, extent)) return;
     npc_lights_[instance] = character_light_from_grid(probes_, center, extent);
@@ -2678,7 +2682,9 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
             if (instance >= npc_instance_mesh_.size()) break;
             if (instance >= npc_instance_visible_.size() || !npc_instance_visible_[instance])
                 continue;
-            const NpcMesh& nm = npc_meshes_[size_t(npc_instance_mesh_[instance])];
+            const int mesh = npc_instance_mesh_[instance];
+            if (mesh < 0) continue;
+            const NpcMesh& nm = npc_meshes_[size_t(mesh)];
             if (!nm.indices || !npc_instance_vertices_[instance]) continue;
             // A placed actor's probe light is sampled once, on the first frame
             // it is drawn; its normals arrive with the skin (skin_workers).

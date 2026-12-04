@@ -5,7 +5,7 @@
 // Alice (`docs/SKELETAL.md`).
 //
 //   amr_npc --packages DIR --levels Pkg... [--tfc DIR] [--out DIR] [--convert]
-//           [--no-textures] [--find Substr]
+//           [--combat] [--no-textures] [--find Substr]
 //
 // Census mode links the base packages and every level package, instantiates
 // them and prints one block per skeletal actor. `--convert` also writes
@@ -51,6 +51,7 @@ struct Options {
     std::vector<std::string> finds;
     std::vector<std::string> dumps;
     bool convert = false;
+    bool combat = false;
     bool list_classes = false;
     bool textures = true;
     int cap = 512;
@@ -75,6 +76,29 @@ bool class_starts(const Object* o, const char* prefix) {
     if (!o || !o->cls) return false;
     const std::string n = names().str(o->cls->name);
     return n.rfind(prefix, 0) == 0;
+}
+
+// Shipping shader caches sometimes strip the material expression objects.
+// In that case accept a single conventionally named diffuse from the same
+// cooked group. Never guess among multiple candidates, use a normal/specular
+// texture, or reach into an unrelated package.
+Object* group_diffuse(const Linker& lk, const Object* material) {
+    if (!material || !material->outer) return nullptr;
+    Object* diffuse = nullptr;
+    for (Object* o : lk.objects()) {
+        if (!o || !o->package || o->outer != material->outer || !class_is(o, "Texture2D"))
+            continue;
+        std::string name = names().str(o->name);
+        for (char& ch : name) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+        const auto ends = [&](const char* suffix) {
+            const size_t n = std::strlen(suffix);
+            return name.size() > n && name.compare(name.size() - n, n, suffix) == 0;
+        };
+        if (!ends("_dm") && !ends("_dma")) continue;
+        if (diffuse && diffuse->name != o->name) return nullptr;
+        diffuse = o;
+    }
+    return diffuse;
 }
 
 Property* find_prop(Object* o, const char* name) {
@@ -152,6 +176,40 @@ bool struct_rot(Object* o, const char* name, int out[3]) {
 }
 
 std::string obj_path(const Object* o) { return o ? o->path() : std::string("None"); }
+
+bool load_rigid_mesh(Linker& lk, Object* asset, SkelMesh* out, std::string* error) {
+    RenderMesh mesh;
+    if (!load_static_mesh(lk, asset, &mesh, error)) return false;
+    if (mesh.vertices.size() > 65536) {
+        *error = "static weapon exceeds VSK1's 16-bit vertex index range";
+        return false;
+    }
+    out->name = mesh.name;
+    out->bones.push_back({"Root", -1, {}});
+    for (const auto& v : mesh.vertices) {
+        SkelVertex rigid;
+        rigid.pos = v.pos;
+        rigid.normal = v.normal;
+        rigid.tangent = v.tangent;
+        rigid.u = v.u;
+        rigid.v = v.v;
+        rigid.weight[0] = 255;
+        out->vertices.push_back(rigid);
+    }
+    out->indices.assign(mesh.indices.begin(), mesh.indices.end());
+    for (const auto& section : mesh.sections) {
+        const auto slot = int32_t(out->materials.size());
+        out->materials.push_back(section.material);
+        out->sections.push_back({section.material, slot, section.first_index, section.index_count});
+    }
+    out->ok = true;
+    return true;
+}
+
+Object* component_asset(Object* component) {
+    if (auto* mesh = prop_object(component, "SkeletalMesh")) return mesh;
+    return prop_object(component, "StaticMesh");
+}
 
 // UE rotation order in the cooked level is (pitch, yaw, roll); only yaw is
 // used for the NPC placement (the actors are upright).
@@ -419,6 +477,7 @@ int main(int argc, char** argv) {
                 at = comma + 1;
             }
         } else if (a == "--convert") opt.convert = true;
+        else if (a == "--combat") opt.combat = true;
         else if (a == "--classes") opt.list_classes = true;
         else if (a == "--no-textures") opt.textures = false;
         else if (a == "--cap") opt.cap = std::stoi(next());
@@ -431,9 +490,10 @@ int main(int argc, char** argv) {
     }
     if (opt.levels.empty()) {
         std::fprintf(stderr,
-                     "usage: amr_npc --packages DIR --levels Pkg,... [--convert] [--out DIR]\n");
+                     "usage: amr_npc --packages DIR --levels Pkg,... [--convert] [--combat] [--out DIR]\n");
         return 2;
     }
+    if (opt.combat) opt.cap = std::clamp(opt.cap, 1, 256);
 
     Linker lk;
     for (const char* name : kBasePackages) {
@@ -487,7 +547,7 @@ int main(int argc, char** argv) {
     };
     std::vector<SkeletalActor> actors;
     for (Object* o : lk.objects()) {
-        if (!o || !o->package || !o->props || !o->cls || !o->package) continue;
+        if (opt.combat || !o || !o->package || !o->props || !o->cls) continue;
         if (o->flags & (RF_ClassDefaultObject | RF_ArchetypeObject)) continue;
         if (!class_is(o, "Actor")) continue;
         Object* comp = skeletal_component(o);
@@ -677,7 +737,9 @@ int main(int argc, char** argv) {
         if (cached != mesh_cache.end()) return !cached->second.vertices.empty();
         SkelMesh mesh;
         std::string err;
-        if (!load_skeletal_mesh(lk, mesh_obj, &mesh, &err)) {
+        const bool ok = class_is(mesh_obj, "StaticMesh") ? load_rigid_mesh(lk, mesh_obj, &mesh, &err)
+                                                       : load_skeletal_mesh(lk, mesh_obj, &mesh, &err);
+        if (!ok || mesh.vertices.empty() || mesh.indices.empty()) {
             std::printf("  mesh decode failed: %s\n", err.c_str());
             mesh_cache.emplace(mesh_obj, std::move(mesh));
             return false;
@@ -698,6 +760,15 @@ int main(int argc, char** argv) {
         std::vector<MaterialInfo> mats;
         for (Object* m : mesh.materials) {
             MaterialInfo info = material_info(m);
+            if (opt.combat && !info.texture) {
+                if (auto* texture = group_diffuse(lk, m)) {
+                    info.texture = texture;
+                    info.rule = "unique diffuse in material group";
+                    info.unresolved = false;
+                }
+            }
+            if (opt.combat && info.texture)
+                info.texture_name = "combat_" + slug(info.texture->path());
             mats.push_back(info);
             std::printf("    material %s -> %s (%s, %s, two-sided %d)\n", info.name.c_str(),
                         info.texture_name.empty() ? "no texture" : info.texture_name.c_str(),
@@ -724,7 +795,7 @@ int main(int argc, char** argv) {
             }
             std::error_code ec;
             std::filesystem::create_directories(opt.out, ec);
-            const std::string file = slug(stored.name) + ".vsk";
+            const std::string file = slug(opt.combat ? mesh_obj->path() : stored.name) + ".vsk";
             const std::string path = opt.out + "/" + file;
             std::string werr;
             if (write_vita_mesh(stored, table, path, &werr)) {
@@ -747,23 +818,78 @@ int main(int argc, char** argv) {
                                     terr.c_str());
                         continue;
                     }
-                    uint64_t bytes = 0;
-                    for (const TextureMip& mip : tex.mips) bytes += mip.data.size();
-                    bytes_textures += size_t(bytes);
                     const std::string tpath =
                         opt.out + "/textures/" + info.texture_name + ".vtex";
                     if (!write_vita_texture(tex, tpath, &terr))
                         std::printf("  write %s: %s\n", tpath.c_str(), terr.c_str());
-                    else
-                        std::printf("  texture %s %dx%d %s -> %s (%llu B)\n",
-                                    info.texture_name.c_str(), tex.width, tex.height,
+                    else {
+                        VitaTextureChain chain;
+                        if (!scan_vita_texture_chain(tpath, &chain, &terr)) continue;
+                        bytes_textures += chain.payload_bytes;
+                        std::printf("  texture %s %dx%d %s -> %s (%llu B, %zu mips)\n",
+                                    info.texture_name.c_str(), chain.levels.front().width,
+                                    chain.levels.front().height,
                                     texture_format_name(tex.format), tpath.c_str(),
-                                    (unsigned long long)bytes);
+                                    (unsigned long long)chain.payload_bytes, chain.levels.size());
+                    }
                 }
             }
         }
         return true;
     };
+
+    // Export templates from the actual cooked pawn/weapon references, not from
+    // spawn instance names. World packages can contain copies of the same
+    // asset, so deduplicate by canonical UE path and sort the output.
+    bool combat_failed = false;
+    if (opt.combat) {
+        std::map<std::pair<std::string, bool>, Object*> templates;
+        auto add = [&](Object* mesh, bool weapon, Object* source) {
+            if (!mesh || !mesh->package) return;
+            if (!class_is(mesh, "SkeletalMesh") && !(weapon && class_is(mesh, "StaticMesh"))) return;
+            if (!templates.emplace(std::make_pair(mesh->path(), weapon), mesh).second) return;
+            std::printf("  %s template %s via %s\n", weapon ? "weapon" : "pawn",
+                        mesh->path().c_str(), source->path().c_str());
+        };
+        for (Object* o : lk.objects()) {
+            if (!o || !o->package || !o->props || !o->cls) continue;
+            if (class_is(o, "AliceGameWeapon")) {
+                add(component_asset(prop_object(o, "Mesh")), true, o);
+                // Weapon upgrades replace Mesh.SkeletalMesh at runtime.
+                const Property* levels = find_prop(o, "WeaponLevelData");
+                const Property* element = levels && levels->pk == PropKind::Array ? prop_inner(levels) : nullptr;
+                const Struct* type = element ? prop_struct_type(element) : nullptr;
+                const Property* asset = type ? type->find_prop(names().make("WLDP_SkeletalMesh")) : nullptr;
+                if (!asset || asset->pk != PropKind::Object) continue;
+                const auto& array = *reinterpret_cast<const ScriptArray*>(o->props + levels->offset);
+                const auto* data = static_cast<const uint8_t*>(array.data);
+                if (!data) continue;
+                for (int i = 0; i < array.num; ++i) {
+                    Object* mesh = nullptr;
+                    std::memcpy(&mesh, data + size_t(i) * prop_element_stride(element) + asset->offset, sizeof mesh);
+                    add(mesh, true, o);
+                }
+            } else if (!(o->flags & RF_ClassDefaultObject) && class_is(o, "Pawn") &&
+                       !class_is(o, "AlicePawn")) {
+                Object* component = prop_object(o, "Mesh");
+                if (!component) component = skeletal_component(o);
+                add(prop_object(component, "SkeletalMesh"), false, o);
+            }
+        }
+        for (const auto& [key, asset] : templates) {
+            if (!ensure_mesh(asset) || (opt.convert && !mesh_file.count(asset))) {
+                combat_failed = true;
+                continue;
+            }
+            if (!opt.convert) continue;
+            const auto& mesh = mesh_cache.at(asset);
+            manifest.push_back(std::string(key.second ? "weapon|" : "mesh|") + mesh_file.at(asset) +
+                               "|" + key.first + "|" + std::to_string(mesh.rot_origin[0]) +
+                               "|" + std::to_string(mesh.rot_origin[1]) + "|" +
+                               std::to_string(mesh.rot_origin[2]));
+        }
+        if (templates.empty()) combat_failed = true;
+    }
 
     // --- grid the actors and pick their Matinee group --------------------
     std::vector<size_t> order(actors.size());
@@ -897,9 +1023,11 @@ int main(int argc, char** argv) {
         }
         std::fprintf(f, "# amr npc manifest 1\n");
         std::fprintf(f, "# npc|vsk|van|phase|rate|scale|x|y|z|yaw|actor|mesh\n");
+        if (opt.combat) std::fprintf(f, "# mesh/weapon|vsk|mesh|pitch|yaw|roll\n");
         for (const std::string& line : manifest) std::fprintf(f, "%s\n", line.c_str());
         std::fclose(f);
-        std::printf("manifest %s: %zu actors\n", path.c_str(), manifest.size());
+        std::printf("manifest %s: %zu %s\n", path.c_str(), manifest.size(),
+                    opt.combat ? "combat templates" : "actors");
     }
-    return 0;
+    return combat_failed ? 1 : 0;
 }

@@ -175,7 +175,7 @@ if(AMR_VITA)
     src/vita/scene_file.cpp src/vita/camera.cpp src/vita/alice_file.cpp
     src/vita/game_app.cpp src/vita/audio_out.cpp src/vita/npc_file.cpp
     src/vita/npc_light.cpp)
-  target_sources(amr_vita PRIVATE src/vita/npc_cull.cpp)
+  target_sources(amr_vita PRIVATE src/vita/npc_cull.cpp src/vita/combat_visual.cpp)
   target_sources(amr_vita PRIVATE src/vita/skin_ring.cpp)
   target_sources(amr_vita PRIVATE src/vita/gpu_timing.cpp)
   set(AMR_VITA_HEAP_MIB 272 CACHE STRING "Newlib heap reservation in MiB")
@@ -262,7 +262,8 @@ else()
   target_link_libraries(amr_natives amr_core)
   add_executable(amr_nav src/host/amr_nav.cpp)
   target_link_libraries(amr_nav amr_core)
-  add_executable(amr_world src/host/amr_world.cpp src/vita/npc_file.cpp)
+  add_executable(amr_world src/host/amr_world.cpp src/vita/npc_file.cpp
+    src/vita/combat_visual.cpp src/vita/npc_cull.cpp src/vita/camera.cpp)
   target_link_libraries(amr_world amr_skin)
   add_executable(amr_instances src/host/amr_instances.cpp)
   target_link_libraries(amr_instances amr_core)
@@ -348,7 +349,7 @@ else()
     tests/unit/test_particle_visual.cpp
     tests/unit/test_npc_manifest.cpp tests/unit/test_npc_skin.cpp
     tests/unit/test_vita_printf.cpp
-    src/vita/npc_file.cpp src/vita/npc_cull.cpp
+    src/vita/npc_file.cpp src/vita/npc_cull.cpp src/vita/combat_visual.cpp
     tests/unit/test_post_grade.cpp
     tests/unit/test_npc_light.cpp src/vita/npc_light.cpp
     tests/unit/test_skin_normals.cpp)

@@ -7,6 +7,8 @@
 //
 //   # amr npc manifest 1
 //   # npc|vsk|van|phase|rate|scale|x|y|z|yaw|actor|mesh
+//   # mesh|vsk|mesh[|pitch|yaw|roll]
+//   # weapon|vsk|mesh[|pitch|yaw|roll]
 //   npc|SK_Orphan_BoyA.vsk|SK_Orphan_BoyA_Kids_LSP_Idle_a.van|0.42|1|1.25|33826|2640|116704|-29696|Chapter1_L1_LSP_DocUp.TheWorld.PersistentLevel.SkeletalMeshActorMAT_0|CH_Kids.CH_Orpha.SK_Orphan_BoyA
 //
 // `van` is "-" when no animation was bound (the bind pose is drawn). `yaw` is
@@ -23,6 +25,8 @@ namespace amr {
 namespace vita {
 
 struct NpcEntry {
+    enum class Kind { Placed, Mesh, Weapon };
+    Kind kind = Kind::Placed;
     std::string mesh_file;  // "<Name>.vsk" inside the NPC directory
     std::string anim_file;  // "<Name>.van" or empty (bind pose)
     float phase = 0.0f;     // start offset as a fraction of the clip
@@ -32,6 +36,7 @@ struct NpcEntry {
     int yaw = 0;            // cooked actor yaw (UE rotator)
     std::string actor_path; // "Chapter1_L1_LSP_DocUp.TheWorld.PersistentLevel...."
     std::string mesh_path;  // "CH_Kids.CH_Orpha.SK_Orphan_BoyA"
+    Rot3 rot_origin{};      // cooked SkeletalMesh mesh-to-component rotation
 };
 
 // The level package an actor path starts with ("Chapter1_L1_LSP_DocUp").

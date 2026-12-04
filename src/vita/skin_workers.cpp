@@ -218,18 +218,31 @@ struct SkinWorkers::Impl {
         std::vector<BoneXform>& pose = npc_pose[lane];
         std::vector<Mat4>& palette = npc_palette[lane];
         std::vector<float>& normal_rot = npc_normal_rot[lane];
-        const std::vector<BoneXform>* src = job.bind;
-        if (job.clip) {
-            alice_pose(mesh, *job.clip, job.time, true, false, &pose);
-            if (pose.size() == mesh.bones.size()) src = &pose;
+        if (job.component_pose) {
+            if (job.component_pose->size() == mesh.bones.size()) {
+                palette.resize(mesh.bones.size());
+                for (size_t i = 0; i < palette.size(); ++i)
+                    palette[i] = mat4_mul(job.world, mat4_mul(
+                        mat4_from_xform((*job.component_pose)[i]), mesh.bones[i].inv_bind));
+            } else {
+                // In bind pose, the component transform and inverse bind
+                // cancel. No sampled pose is needed for a rigid weapon.
+                palette.assign(mesh.bones.size(), job.world);
+            }
+        } else {
+            const std::vector<BoneXform>* src = job.bind;
+            if (job.clip) {
+                alice_pose(mesh, *job.clip, job.time, true, false, &pose);
+                if (pose.size() == mesh.bones.size()) src = &pose;
+            }
+            if (!src || src->size() != mesh.bones.size()) {
+                // Preserve the placed actors' existing local-pose path.
+                pose.resize(mesh.bones.size());
+                for (size_t i = 0; i < pose.size(); ++i) pose[i] = mesh.bones[i].ref;
+                src = &pose;
+            }
+            alice_skin_palette(mesh, *src, job.world, &palette);
         }
-        if (!src || src->size() != mesh.bones.size()) {
-            // No clip and no caller bind pose: the mesh's reference pose.
-            pose.resize(mesh.bones.size());
-            for (size_t i = 0; i < pose.size(); ++i) pose[i] = mesh.bones[i].ref;
-            src = &pose;
-        }
-        alice_skin_palette(mesh, *src, job.world, &palette);
         const bool normals = job.write_normals;
         if (normals) alice_normal_palette(palette, &normal_rot);
         else normal_rot.clear();
