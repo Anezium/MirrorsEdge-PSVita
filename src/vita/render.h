@@ -144,9 +144,41 @@ public:
     // Retires the previous GPU use of the single dynamic streams; queue mode
     // also drains display callbacks. draw_frame skips its own wait this frame.
     void wait_previous_frame();
+    // Also prewarms the W1 core Vorpal trail and combat contact textures into
+    // the 2 MiB particle cache (bounded, see particle_render.cpp), so the first
+    // swing never reads the card. "<texture_dir>/prewarm.txt" (one relative
+    // .vtex path per line) replaces the built-in list when present.
     bool init_particles(const std::string& texture_dir, LogFn log);
     particles::VisualView particle_view(const Camera& camera) const;
     bool load_ui(const std::string& path);
+    // Native UI readiness, render owner only (the AUI1 index is published by the
+    // UI I/O worker; polling never blocks). After load_ui():
+    //   ui_ready():  the SHA-256 verified layout is published and its pinned
+    //                HUD/font pages are in memory; the HUD can draw.
+    //   ui_failed(): load_ui() threw, or the image/index/pinned stage failed.
+    //                Permanent until the next load_ui(); use for `require_ui 1`.
+    //   ui_error():  the fatal reason when ui_failed(), else the latest movie
+    //                staging error, else "". Never null; valid until the next
+    //                load_ui() or frame.
+    // Neither is true before load_ui() or while the worker is still indexing.
+    bool ui_ready() const;
+    bool ui_failed() const;
+    const char* ui_error() const;
+    // Arms the UI prewarm: as soon as the layout publishes, the pinned HUD pages
+    // and the weaponFound (Vorpal Blade chalkboard) pages for `language` are
+    // uploaded into the 3 MiB CDRAM atlas and kept resident while the active
+    // movie leaves room, so neither the first HUD frame nor the chalkboard waits
+    // on a card read or a bulk upload. Non-blocking: progress happens inside
+    // draw_frame() and present_loading_banner(); re-arms itself after a large
+    // menu forces the sticky pages out. Safe to call before ui_ready().
+    void prewarm_ui_pages(const std::string& language = "INT");
+    bool ui_prewarmed() const { return ui_prewarm_ == UiPrewarm::Done; }
+    // One complete frame on the native 960x544 display target: black, with
+    // `text` centred line by line ('\n' separates lines; A-Z 0-9 and basic
+    // punctuation). Independent of render_scale and of the scene/LOD/particle
+    // uploads, so it is valid any time after init(), including before the
+    // scene is ready. Advances the UI prewarm. Render owner only.
+    void present_loading_banner(const char* text);
     void draw_frame(const Camera& camera, const char* overlay_text,
                     const particles::VisualFrame* particles = nullptr, bool particle_probe = false,
                     const std::vector<UiView>* ui = nullptr, const std::string* language = nullptr);
@@ -219,6 +251,7 @@ private:
     bool create_pipelines(LogFn log);
     void prepare_particle_textures(const particles::VisualFrame& frame);
     void admit_particle_texture(const std::string& relative_path);
+    void prewarm_particle_textures();
     void draw_particles(const particles::VisualFrame& frame, const float wvp[16], bool probe);
     bool build_textures(const SceneData& scene, const std::string& texture_dir, LogFn log);
     bool build_ui(LogFn log);
@@ -234,13 +267,17 @@ private:
     bool upload_texture_chain(const TextureData& data, const VitaTextureChain& chain, void* dst,
                               size_t dst_size, size_t* used, Texture* out, const char* label,
                               LogFn log);
-    void draw_text(float x, float y, float scale, const char* text, float r, float g, float b);
+    // `center_width` > 0 centres each line within [x, x + center_width).
+    void draw_text(float x, float y, float scale, const char* text, float r, float g, float b,
+                   float center_width = 0.0f);
     // One textured quad over the whole display, sampling the scene target with
     // linear filtering (the render-scale upscale). Reuses the UI stream.
     void draw_upscale_quad();
     void set_identity_wvp();
     void set_ui_wvp();
-    void prepare_ui(const std::vector<UiView>* ui, const std::string* language);
+    // `prewarm_cap` bounds the prewarm's atlas upload bytes in one frame.
+    void prepare_ui(const std::vector<UiView>* ui, const std::string* language,
+                    size_t prewarm_cap = 512 * 1024);
     void draw_native_ui();
     std::unique_ptr<UiStaging> ui_staging_;
     MemBlock ui_atlas_mem_;
@@ -251,10 +288,23 @@ private:
         bool ready = false;
     };
     bool bind_ui_page(uint16_t id);
+    bool ensure_ui_atlas();
+    // Places one page in the atlas (first fit, compaction when fragmented) and
+    // binds it. The caller guarantees resident + page fit the atlas budget.
+    bool place_ui_page(uint16_t id, const uint8_t* pixels);
+    // Returns true while the prewarm owns the staging worker's movie slot this
+    // frame (the caller then must not request another movie).
+    bool advance_ui_prewarm(UiAsset active, size_t upload_cap);
     std::vector<UiPage> ui_pages_;
     std::vector<uint16_t> ui_needed_, ui_resident_;
     bool ui_atlas_error_logged_ = false;
     bool ui_overflow_logged_ = false;
+    enum class UiPrewarm : uint8_t { Off, Pending, Requested, Done };
+    UiPrewarm ui_prewarm_ = UiPrewarm::Off;
+    std::string ui_prewarm_language_ = "INT";
+    std::vector<uint16_t> ui_sticky_;    // prewarmed pages kept resident when room allows
+    std::string ui_load_error_;
+    bool ui_target_logged_ = false;
     void set_vertex_matrix(const float m[16], bool lit = false);
     // Character draws: one vertex uniform block (WVP plus the instance's probe
     // light) and one fragment block (tint, transfer flag, alpha cutoff).
@@ -410,6 +460,7 @@ private:
     uint64_t particle_copy_us_ = 0;
     double particle_probe_pixels_ = 0;
     bool particle_probe_pending_ = false;
+    bool particle_skip_logged_ = false;
 
     MemBlock texture_mem_;
     std::vector<Texture> textures_;

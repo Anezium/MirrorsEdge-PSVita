@@ -2066,16 +2066,23 @@ void Renderer::set_ui_wvp() {
 }
 
 void Renderer::draw_text(float x, float y, float scale, const char* text, float r, float g,
-                         float b) {
+                         float b, float center_width) {
     if (!text || !ui_vertices_[ui_frame_]) return;
     UiVertex* out = static_cast<UiVertex*>(ui_vertices_[ui_frame_]);
+    // One draw for the whole block: every line shares this frame's UI stream.
+    auto line_x = [&](const char* line) {
+        if (center_width <= 0.0f) return x;
+        size_t n = 0;
+        while (line[n] && line[n] != '\n') ++n;
+        return x + std::max(0.0f, (center_width - float(n) * 8.0f * scale) * 0.5f);
+    };
     int quads = 0;
-    float cx = x;
+    float cx = line_x(text);
     float cy = y;
     for (const char* p = text; *p && quads < kMaxUiQuads; ++p) {
         char ch = *p;
         if (ch == '\n') {
-            cx = x;
+            cx = line_x(p + 1);
             cy += 10.0f * scale;
             continue;
         }
@@ -2111,14 +2118,168 @@ bool Renderer::load_ui(const std::string& path) {
     ui_staging_.reset();
     ui_pages_.clear();
     ui_resident_.clear();
+    ui_sticky_.clear();
+    ui_load_error_.clear();
     ui_atlas_error_logged_ = false;
+    if (ui_prewarm_ != UiPrewarm::Off) ui_prewarm_ = UiPrewarm::Pending;
     try {
         ui_staging_ = std::make_unique<UiStaging>(path);
         return true;
     } catch (const std::exception& e) {
-        if (log_) log_(e.what());
+        ui_load_error_ = std::string("native UI: ") + e.what();
+        if (log_) log_(ui_load_error_.c_str());
         return false;
     }
+}
+
+bool Renderer::ui_ready() const {
+    return ui_staging_ && ui_staging_->layout();
+}
+
+bool Renderer::ui_failed() const {
+    if (!ui_load_error_.empty()) return true;
+    // The worker publishes the layout only after the index and the pinned
+    // pages staged; a failure before that point is permanent.
+    return ui_staging_ && !ui_staging_->layout() && ui_staging_->error();
+}
+
+const char* Renderer::ui_error() const {
+    if (!ui_load_error_.empty()) return ui_load_error_.c_str();
+    if (ui_staging_)
+        if (const auto* error = ui_staging_->error()) return error->c_str();
+    return "";
+}
+
+void Renderer::prewarm_ui_pages(const std::string& language) {
+    ui_prewarm_language_ = language.empty() ? std::string("INT") : language;
+    if (ui_prewarm_ != UiPrewarm::Done) ui_prewarm_ = UiPrewarm::Pending;
+}
+
+bool Renderer::ensure_ui_atlas() {
+    if (ui_atlas_mem_.base) return true;
+    constexpr size_t budget = 3 * 1024 * 1024;
+    if (!alloc_block(&ui_atlas_mem_, budget, SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
+                     SCE_GXM_MEMORY_ATTRIB_READ, "amr_aui", log_))
+        return false;
+    stats_.cdram_bytes += ui_atlas_mem_.size;
+    return true;
+}
+
+bool Renderer::place_ui_page(uint16_t id, const uint8_t* pixels) {
+    // The previous GPU use has retired (draw_frame / present_loading_banner wait
+    // first), so resident ranges may move and free ranges may be rewritten.
+    constexpr size_t budget = 3 * 1024 * 1024;
+    const auto* layout = ui_staging_->layout();
+    auto extent = [&](uint16_t page) {
+        return size_t(align_up(layout->page(page).bytes, SCE_GXM_TEXTURE_ALIGNMENT));
+    };
+    auto& resident = ui_resident_;
+    auto* arena = static_cast<uint8_t*>(ui_atlas_mem_.base);
+    size_t offset = 0;
+    auto slot = resident.begin();
+    for (; slot != resident.end(); ++slot) {
+        const size_t next = ui_pages_[*slot].offset;
+        if (offset + extent(id) <= next) break;
+        offset = next + extent(*slot);
+    }
+    if (offset + extent(id) > budget) {
+        // Fragmentation can prevent a fit even within the byte budget.
+        // Compact the retained GPU bytes without a second upload.
+        offset = 0;
+        for (uint16_t kept : resident) {
+            auto& entry = ui_pages_[kept];
+            if (offset != entry.offset) {
+                const size_t size = layout->page(kept).bytes;
+                if (const auto* source = ui_staging_->pixels(kept))
+                    std::memcpy(arena + offset, source, size);
+                else
+                    std::memmove(arena + offset, arena + entry.offset, size);
+                entry.offset = offset;
+                if (!bind_ui_page(kept)) {
+                    for (uint16_t invalid : resident) ui_pages_[invalid].ready = false;
+                    resident.clear();
+                    ui_sticky_.clear();
+                    return false;
+                }
+            }
+            offset += extent(kept);
+        }
+        slot = resident.end();
+        if (offset + extent(id) > budget) return false;
+    }
+    auto& page = ui_pages_[id];
+    page.offset = offset;
+    std::memcpy(arena + offset, pixels, layout->page(id).bytes);
+    if (!bind_ui_page(id)) return false;
+    page.ready = true;
+    resident.insert(slot, id);
+    return true;
+}
+
+bool Renderer::advance_ui_prewarm(UiAsset active, size_t upload_cap) {
+    if (ui_prewarm_ == UiPrewarm::Off || ui_prewarm_ == UiPrewarm::Done) return false;
+    const auto* layout = ui_staging_->layout();
+    if (!layout) return false;
+    // A real movie owns the staging slot; resume once it closes.
+    if (active != UiAsset::Unknown) {
+        ui_prewarm_ = UiPrewarm::Pending;
+        return false;
+    }
+    const auto& language = ui_prewarm_language_;
+    // Re-issued every frame: request() ignores a busy worker or a repeat.
+    ui_staging_->request(UiAsset::WeaponFound, language);
+    ui_prewarm_ = UiPrewarm::Requested;
+    std::vector<uint16_t> wanted = layout->pinned_pages();
+    for (uint16_t id : layout->movie_pages(UiAsset::WeaponFound, language))
+        if (std::find(wanted.begin(), wanted.end(), id) == wanted.end()) wanted.push_back(id);
+    for (uint16_t id : wanted)
+        if (!ui_pages_[id].ready && !ui_staging_->pixels(id)) {
+            if (const auto* error = ui_staging_->error()) {
+                if (log_) log_(("native UI prewarm skipped: " + *error).c_str());
+                ui_prewarm_ = UiPrewarm::Off;
+                return false;
+            }
+            return true;  // still staging: keep the slot
+        }
+    constexpr size_t budget = 3 * 1024 * 1024;
+    auto extent = [&](uint16_t id) {
+        return size_t(align_up(layout->page(id).bytes, SCE_GXM_TEXTURE_ALIGNMENT));
+    };
+    size_t total = 0;
+    for (uint16_t id : ui_resident_) total += extent(id);
+    for (uint16_t id : wanted)
+        if (!ui_pages_[id].ready) total += extent(id);
+    if (total > budget) return false;  // retry once the active pages shrink
+    if (!ensure_ui_atlas()) {
+        if (log_) log_("native UI prewarm skipped: CDRAM arena allocation failed");
+        ui_prewarm_ = UiPrewarm::Off;
+        return false;
+    }
+    size_t uploaded = 0;
+    for (uint16_t id : wanted) {
+        if (std::find(ui_sticky_.begin(), ui_sticky_.end(), id) == ui_sticky_.end())
+            ui_sticky_.push_back(id);
+        if (ui_pages_[id].ready) continue;
+        if (uploaded >= upload_cap) return true;  // continue next frame, slot held
+        if (!place_ui_page(id, ui_staging_->pixels(id))) {
+            if (log_) log_("native UI prewarm skipped: atlas placement failed");
+            ui_prewarm_ = UiPrewarm::Off;
+            return false;
+        }
+        uploaded += layout->page(id).bytes;
+    }
+    size_t sticky = 0;
+    for (uint16_t id : ui_sticky_) sticky += layout->page(id).bytes;
+    if (log_) {
+        char line[160];
+        std::snprintf(line, sizeof line,
+                      "native UI prewarm: %u sticky pages (HUD + weaponFound %s), %u B resident, "
+                      "%u B CDRAM atlas", unsigned(ui_sticky_.size()), language.c_str(),
+                      unsigned(sticky), unsigned(ui_atlas_mem_.size));
+        log_(line);
+    }
+    ui_prewarm_ = UiPrewarm::Done;
+    return false;
 }
 
 bool Renderer::bind_ui_page(uint16_t id) {
@@ -2137,7 +2298,8 @@ bool Renderer::bind_ui_page(uint16_t id) {
     return true;
 }
 
-void Renderer::prepare_ui(const std::vector<UiView>* ui, const std::string* language) {
+void Renderer::prepare_ui(const std::vector<UiView>* ui, const std::string* language,
+                          size_t prewarm_cap) {
     ui_draws_.clear();
     if (!ui_staging_) return;
     if (const auto* error = ui_staging_->error(); error && !ui_atlas_error_logged_) {
@@ -2153,10 +2315,13 @@ void Renderer::prepare_ui(const std::vector<UiView>* ui, const std::string* lang
     }
 
     UiAsset active = UiAsset::Unknown;
-    if (ui && language) {
+    if (ui && language)
         for (const auto& view : *ui)
             if (view.asset != UiAsset::Hud) active = view.asset;
-        ui_staging_->request(active, *language);
+    // The prewarm may hold the worker's movie slot while weaponFound stages.
+    const bool hold = advance_ui_prewarm(active, prewarm_cap);
+    if (ui && language) {
+        if (!hold) ui_staging_->request(active, *language);
         layout->draws(*ui, *language, ui_draws_);
     }
     // Preserve a previously uploaded outgoing movie during a handoff. A
@@ -2191,72 +2356,49 @@ void Renderer::prepare_ui(const std::vector<UiView>* ui, const std::string* lang
         fail("native UI: active pages exceed 3 MiB CDRAM");
         return;
     }
-    if (bytes && !ui_atlas_mem_.base) {
-        if (!alloc_block(&ui_atlas_mem_, budget, SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
-                         SCE_GXM_MEMORY_ATTRIB_READ, "amr_aui", log_)) {
-            fail("native UI: CDRAM arena allocation failed");
-            return;
-        }
-        stats_.cdram_bytes += ui_atlas_mem_.size;
+    if (bytes && !ensure_ui_atlas()) {
+        fail("native UI: CDRAM arena allocation failed");
+        return;
     }
+    auto is_needed = [&](uint16_t id) {
+        return std::find(needed.begin(), needed.end(), id) != needed.end();
+    };
+    // Prewarmed pages stay resident while the active pages leave room. The
+    // most recently added (the weaponFound movie) leave first; the prewarm
+    // then re-arms and restores them once no movie is open.
+    size_t sticky_bytes = 0;
+    for (uint16_t id : ui_sticky_)
+        if (ui_pages_[id].ready && !is_needed(id)) sticky_bytes += extent(id);
+    bool dropped = false;
+    while (bytes + sticky_bytes > budget && !ui_sticky_.empty()) {
+        const uint16_t id = ui_sticky_.back();
+        ui_sticky_.pop_back();
+        if (ui_pages_[id].ready && !is_needed(id)) sticky_bytes -= extent(id);
+        dropped = true;
+    }
+    if (dropped && ui_prewarm_ == UiPrewarm::Done) ui_prewarm_ = UiPrewarm::Pending;
 
     // draw_frame has retired the previous GPU use. Keep the pages shared
-    // with this frame in place and reclaim only the unused ranges.
+    // with this frame (and the sticky ones) in place; reclaim the rest.
     auto& resident = ui_resident_;
     resident.erase(std::remove_if(resident.begin(), resident.end(), [&](uint16_t id) {
-        if (std::find(needed.begin(), needed.end(), id) != needed.end()) return false;
+        if (is_needed(id) ||
+            std::find(ui_sticky_.begin(), ui_sticky_.end(), id) != ui_sticky_.end()) return false;
         ui_pages_[id].ready = false;
         return true;
     }), resident.end());
-    auto* arena = static_cast<uint8_t*>(ui_atlas_mem_.base);
     size_t uploaded = 0;
     for (uint16_t id : needed) {
-        auto& page = ui_pages_[id];
-        if (page.ready) continue;
-        size_t offset = 0;
-        auto slot = resident.begin();
-        for (; slot != resident.end(); ++slot) {
-            const size_t next = ui_pages_[*slot].offset;
-            if (offset + extent(id) <= next) break;
-            offset = next + extent(*slot);
-        }
-        if (offset + extent(id) > budget) {
-            // Fragmentation can prevent a fit even within the byte budget.
-            // Compact the retained GPU bytes without a second upload.
-            offset = 0;
-            for (uint16_t kept : resident) {
-                auto& entry = ui_pages_[kept];
-                if (offset != entry.offset) {
-                    const size_t size = layout->page(kept).bytes;
-                    if (const auto* pixels = ui_staging_->pixels(kept))
-                        std::memcpy(arena + offset, pixels, size);
-                    else
-                        std::memmove(arena + offset, arena + entry.offset, size);
-                    entry.offset = offset;
-                    if (!bind_ui_page(kept)) {
-                        for (uint16_t invalid : resident) ui_pages_[invalid].ready = false;
-                        resident.clear();
-                        fail("native UI: atlas compaction failed");
-                        return;
-                    }
-                }
-                offset += extent(kept);
-            }
-            slot = resident.end();
-        }
-        page.offset = offset;
+        if (ui_pages_[id].ready) continue;
         const auto* pixels = ui_staging_->pixels(id);
         if (!pixels) {
             ui_draws_.clear();
             return;
         }
-        std::memcpy(arena + offset, pixels, layout->page(id).bytes);
-        if (!bind_ui_page(id)) {
+        if (!place_ui_page(id, pixels)) {
             fail("native UI: atlas upload failed");
             return;
         }
-        page.ready = true;
-        resident.insert(slot, id);
         uploaded += layout->page(id).bytes;
     }
     if (uploaded && log_) {
@@ -2270,6 +2412,18 @@ void Renderer::prepare_ui(const std::vector<UiView>* ui, const std::string* lang
 
 void Renderer::draw_native_ui() {
     if (ui_draws_.empty() || !ui_vertices_[ui_frame_]) return;
+    // Always the display scene: draw_frame ends the render_scale target first,
+    // and set_ui_wvp() maps AUI screen pixels onto width_ x height_.
+    if (!ui_target_logged_ && log_) {
+        ui_target_logged_ = true;
+        char line[160];
+        std::snprintf(line, sizeof line,
+                      "native UI: %u quads on the %dx%d display target (scene %dx%d, render_scale %.2f)",
+                      unsigned(ui_draws_.size()), width_, height_,
+                      scene_target_ ? scene_width_ : width_, scene_target_ ? scene_height_ : height_,
+                      double(render_scale_));
+        log_(line);
+    }
     sceGxmSetVertexProgram(context_, vertex_program_);
     set_ui_wvp();
     bind_material_fragment(0, true, 1);
@@ -2341,6 +2495,60 @@ void Renderer::draw_upscale_quad() {
     // The first six indices of the UI index buffer address one quad.
     sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, ui_indices_, 6);
     ++draw_calls_;
+}
+
+void Renderer::present_loading_banner(const char* text) {
+    if (!context_ || !render_target_ || !clear_vertices_) return;
+    if (!waited_previous_frame_) wait_previous_frame();
+    waited_previous_frame_ = false;
+    draw_calls_ = 0;
+    // No views: retires unused atlas pages and lets the UI prewarm finish in
+    // one go while nothing else competes for the frame.
+    prepare_ui(nullptr, nullptr, size_t(-1));
+
+    const int current = back_;
+    sceGxmBeginScene(context_, 0, render_target_, nullptr, nullptr, display_sync_[current],
+                     &color_surface_[current], &depth_surface_);
+    sceGxmSetDefaultRegionClipAndViewport(context_, unsigned(width_), unsigned(height_));
+    sceGxmSetVertexProgram(context_, vertex_program_);
+    bind_material_fragment(0, false);
+    set_identity_wvp();
+    sceGxmSetCullMode(context_, SCE_GXM_CULL_NONE);
+    sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
+    sceGxmSetFrontDepthFunc(context_, SCE_GXM_DEPTH_FUNC_ALWAYS);
+    sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_DISABLED);
+    const float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    set_fragment_tint(black);
+    sceGxmSetFragmentTexture(context_, texture_unit_, &white_texture_);
+    sceGxmSetVertexStream(context_, 0, clear_vertices_);
+    sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, clear_indices_, 6);
+    ++draw_calls_;
+
+    if (text && text[0]) {
+        unsigned lines = 1, longest = 0, run = 0;
+        for (const char* p = text; *p; ++p) {
+            if (*p == '\n') { ++lines; run = 0; continue; }
+            longest = std::max(longest, ++run);
+        }
+        // The largest integer glyph scale that fits with a 32 px margin.
+        float scale = 3.0f;
+        while (scale > 1.0f && (float(longest) * 8.0f * scale > float(width_ - 64) ||
+                                float(lines) * 10.0f * scale > float(height_ - 64)))
+            scale -= 1.0f;
+        const float y = std::floor((float(height_) - (float(lines) * 10.0f - 2.0f) * scale) * 0.5f);
+        set_ui_wvp();
+        bind_material_fragment(0, true);
+        draw_text(0.0f, y, scale, text, 1.0f, 1.0f, 1.0f, float(width_));
+        ui_frame_ ^= 1;
+    }
+
+    sceGxmEndScene(context_, nullptr, nullptr);
+    DisplayData data{display_buffer_[back_], vsync_, frame_index_ + 1, unsigned(back_), &present_timing_};
+    sceGxmDisplayQueueAddEntry(display_sync_[front_], display_sync_[back_], &data);
+    front_ = back_;
+    back_ = (back_ + 1) % display_buffers_;
+    stats_.draws = draw_calls_;
+    ++frame_index_;
 }
 
 void Renderer::draw_frame(const Camera& camera, const char* overlay_text,

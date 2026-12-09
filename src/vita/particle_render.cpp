@@ -1,7 +1,9 @@
 #include "vita/render.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <psp2/kernel/processmgr.h>
 
@@ -11,6 +13,25 @@ using particles::ParticleVertex;
 constexpr size_t quads = particles::VisualSimulator::quad_capacity;
 constexpr size_t page_bytes = quads * 4 * sizeof(ParticleVertex);
 constexpr size_t texture_bytes = 2 * 1024 * 1024;
+// Prewarm stays within a bounded share of the cache: the rest is left to the
+// frame-driven LRU, and prewarmed entries are evicted first (last_use 0).
+constexpr size_t prewarm_bytes = 768 * 1024;
+constexpr size_t prewarm_entries = 64;
+// W1 fight core set, highest priority first (wave1j t5-ui-fx, validated
+// against the recooked W1 APT1 materials and VTEX chains): Vorpal Lv01 blade
+// trail (pattern, BG light, top edge) and idle FX; Lv01 NPC impact; flesh,
+// Grunt damage/death and blood splashes; default hit dust; block deflect.
+constexpr const char* prewarm_core[] = {
+    "AliceGame/44225.vtex", "AliceGame/44224.vtex", "AliceGame/44227.vtex",
+    "AliceGame/44194.vtex",
+    "AliceGame/44079.vtex", "AliceGame/44219.vtex", "AliceGame/44223.vtex",
+    "AliceGame/44237.vtex", "AliceGame/44240.vtex",
+    "AliceGame/44133.vtex", "AliceGame/44135.vtex", "AliceGame/44244.vtex",
+    "AliceGame/44096.vtex", "AliceGame/44097.vtex", "AliceGame/44233.vtex",
+    "AliceGame/44116.vtex",
+    "AliceGame/44140.vtex", "AliceGame/44230.vtex", "AliceGame/44238.vtex",
+    "AliceGame/44239.vtex", "AliceGame/44268.vtex",
+};
 }
 
 bool Renderer::init_particles(const std::string& texture_dir, LogFn log) {
@@ -77,7 +98,68 @@ bool Renderer::init_particles(const std::string& texture_dir, LogFn log) {
                                 uint16_t(k+2),uint16_t(k+1),uint16_t(k+3)};
         std::copy(std::begin(quad),std::end(quad),out+i*6);
     }
+    prewarm_particle_textures();
     return true;
+}
+
+void Renderer::prewarm_particle_textures() {
+    // init_particles runs before the first particle frame: nothing on the GPU
+    // samples the cache yet, so uploads need no retirement.
+    std::vector<std::string> paths;
+    if (std::FILE* file = std::fopen((particle_texture_dir_ + "/prewarm.txt").c_str(), "r")) {
+        char line[256];
+        while (paths.size() < prewarm_entries && std::fgets(line, sizeof line, file)) {
+            std::string path(line);
+            while (!path.empty() && std::isspace(static_cast<unsigned char>(path.back())))
+                path.pop_back();
+            if (!path.empty() && path[0] != '#') paths.push_back(path);
+        }
+        std::fclose(file);
+    } else {
+        paths.assign(std::begin(prewarm_core), std::end(prewarm_core));
+    }
+    const uint64_t start = sceKernelGetProcessTimeWide();
+    size_t bytes = 0;
+    unsigned loaded = 0, over = 0, failed = 0;
+    std::vector<ParticleTexture*> warmed;
+    for (const auto& path : paths) {
+        auto& item = particle_textures_[path];
+        if (item.texture.width || item.failed) continue;
+        std::string error;
+        if (item.header.levels.empty() &&
+            !scan_vita_texture_chain(particle_texture_dir_ + "/" + path, &item.header, &error)) {
+            // Same silent-after-first-log fallback as a frame admission.
+            item.failed = true;
+            ++failed;
+            if (log_) log_(("render: particle texture " + particle_texture_dir_ + "/" + path +
+                            " skipped: " + error).c_str());
+            continue;
+        }
+        if (bytes + item.header.chain_bytes > prewarm_bytes) {
+            ++over;
+            continue;
+        }
+        admit_particle_texture(path);
+        if (!item.texture.width) {
+            ++failed;
+            continue;
+        }
+        bytes += item.header.chain_bytes;
+        ++loaded;
+        warmed.push_back(&item);
+    }
+    // Unpinned: the frame LRU may reclaim them first if a fight needs room.
+    for (auto* item : warmed) item->last_use = 0;
+    if (log_) {
+        char line[200];
+        std::snprintf(line, sizeof line,
+                      "render: particle prewarm %u/%u textures, %u B of %u B cache (cap %u), "
+                      "%u over cap, %u failed, %.2f ms",
+                      loaded, unsigned(paths.size()), unsigned(bytes), unsigned(texture_bytes),
+                      unsigned(prewarm_bytes), over, failed,
+                      double(sceKernelGetProcessTimeWide() - start) / 1000.0);
+        log_(line);
+    }
 }
 
 particles::VisualView Renderer::particle_view(const Camera& c) const {
@@ -204,7 +286,16 @@ void Renderer::draw_particles(const particles::VisualFrame& frame, const float w
         const unsigned blend = unsigned(batch.material->blend);
         if (!batch.count) continue;
         const auto it = particle_textures_.find(batch.material->texture);
-        if (it == particle_textures_.end() || !it->second.texture.width) continue;
+        if (it == particle_textures_.end() || !it->second.texture.width) {
+            // Missing or not resident this frame: drawn without the batch. A
+            // failed file already logged once on admission; log the first skip.
+            if (!particle_skip_logged_ && log_) {
+                particle_skip_logged_ = true;
+                log_(("render: particle batch skipped, texture not resident: " +
+                      batch.material->texture).c_str());
+            }
+            continue;
+        }
         const auto* texture = &it->second.texture.gxm;
         const auto format = TextureFormat(it->second.header.format);
         const bool rgb_mask = blend != 1 && (format == TextureFormat::DXT1 || format == TextureFormat::G8);
