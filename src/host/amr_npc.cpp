@@ -424,9 +424,12 @@ struct StructRows {
     StructRows sub(int32_t i, const char* name) const;
 };
 
-StructRows struct_rows(const Property* array, const uint8_t* owner) {
+StructRows struct_rows(const Property* array, const uint8_t* owner, int32_t owner_size) {
     StructRows r;
     if (!array || array->pk != PropKind::Array || !owner) return r;
+    if (array->offset < 0 || owner_size < 0 ||
+        size_t(array->offset) + sizeof(ScriptArray) > size_t(owner_size))
+        return r;
     const Property* inner = prop_inner(array);
     r.type = inner ? prop_struct_type(inner) : nullptr;
     r.stride = inner ? prop_element_stride(inner) : 0;
@@ -439,7 +442,7 @@ StructRows struct_rows(const Property* array, const uint8_t* owner) {
 
 StructRows StructRows::sub(int32_t i, const char* name) const {
     if (i < 0 || i >= num) return StructRows{};
-    return struct_rows(field(name), row(i));
+    return struct_rows(field(name), row(i), stride);
 }
 
 // Elements of an array-of-object property stored at `owner` (owner_size bytes).
@@ -498,7 +501,8 @@ bool dressed_combat_mesh(const std::string& path) {
 // deterministic body row) and fills `out`.
 Object* npc_dressing(Object* pawn, NpcDressing* out) {
     const StructRows rows = struct_rows(find_prop(pawn, "NPCAttachmentComponentsArray"),
-                                        pawn ? pawn->props : nullptr);
+                                        pawn ? pawn->props : nullptr,
+                                        pawn ? pawn->props_size : 0);
     // The candidate each row selects on every spawn: an index, -1 for none
     // (the row's CurrentAttachmentMeshComponentIndex keeps its default), or
     // kRandom when the choice depends on a random draw.
@@ -604,7 +608,7 @@ bool color_field(const Property* p, int32_t extent) {
 bool material_vector(Object* material, const char* name, float out[4]) {
     const Name want = names().make(name);
     for (Object* m = material; m; m = material_parent(m)) {
-        const StructRows rows = struct_rows(find_prop(m, "VectorParameterValues"), m->props);
+        const StructRows rows = struct_rows(find_prop(m, "VectorParameterValues"), m->props, m->props_size);
         for (int32_t i = 0; i < rows.num; ++i) {
             if (rows.get<Name>(i, "ParameterName", Name{}) != want) continue;
             const Property* v = rows.field("ParameterValue");
@@ -631,7 +635,7 @@ bool material_vector(Object* material, const char* name, float out[4]) {
 bool material_scalar(Object* material, const char* name, float* out) {
     const Name want = names().make(name);
     for (Object* m = material; m; m = material_parent(m)) {
-        const StructRows rows = struct_rows(find_prop(m, "ScalarParameterValues"), m->props);
+        const StructRows rows = struct_rows(find_prop(m, "ScalarParameterValues"), m->props, m->props_size);
         for (int32_t i = 0; i < rows.num; ++i) {
             if (rows.get<Name>(i, "ParameterName", Name{}) != want) continue;
             *out = rows.get<float>(i, "ParameterValue", *out);
@@ -1124,7 +1128,13 @@ int main(int argc, char** argv) {
                      "usage: amr_npc --packages DIR --levels Pkg,... [--convert] [--combat] [--out DIR]\n");
         return 2;
     }
-    if (opt.combat) opt.cap = std::clamp(opt.cap, 1, 256);
+    if (opt.combat) {
+        if (opt.cap < 4) {
+            std::fprintf(stderr, "invalid --cap %d for --combat (minimum is 4 for DXT1 mips)\n", opt.cap);
+            return 2;
+        }
+        opt.cap = std::min(opt.cap, 256);
+    }
 
     Linker lk;
     for (const char* name : kBasePackages) {

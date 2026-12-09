@@ -171,6 +171,8 @@ public:
     // by the host (player.h); a null pointer keeps the world actor-only.
     void set_local_player(LocalPlayer* player) { local_player_ = player; }
     LocalPlayer* local_player() const { return local_player_; }
+    void require_live_key_rearm(uint32_t mask) { live_rearm_mask_ |= mask; }
+    uint32_t take_live_key_rearm() { const uint32_t m = live_rearm_mask_; live_rearm_mask_ = 0; return m; }
 
     const std::vector<Object*>& actors() const { return actors_; }
     uint64_t actor_list_revision() const { return actor_list_revision_; }
@@ -300,6 +302,7 @@ private:
     Object* world_info_ = nullptr;
     Object* game_engine_ = nullptr;
     LocalPlayer* local_player_ = nullptr;
+    uint32_t live_rearm_mask_ = 0;
     struct LevelRoute { Object* level; std::vector<Object*> actors; };
     std::vector<LevelRoute> level_routes_;
     std::unordered_set<const Object*> invisible_streamed_levels_;

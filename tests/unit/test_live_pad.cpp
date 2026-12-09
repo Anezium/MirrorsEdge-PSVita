@@ -19,7 +19,7 @@
 #define AMR_SOURCE_DIR "."
 #endif
 
-#if !defined(__vita__)
+#if !defined(__vita__) && !defined(_WIN32)
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -327,7 +327,48 @@ TEST(live_pad_square_does_not_double_dispatch_legacy_context) {
 
 // --- Real cooked W1 bindings -------------------------------------------------
 
-#if !defined(__vita__)
+TEST(live_pad_world_unload_clears_pressed_keys_and_rearms_replacement_player) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    Object* pc1 = f.make("Engine.PlayerController");
+    LocalPlayer p1(*f.world, f.vm);
+    std::string why;
+    CHECK(p1.create(pc1, &why));
+    Object* input1 = p1.player_input();
+    CHECK(input1 != nullptr);
+
+    const uint32_t X = kLivePadCross, T = kLivePadTriangle;
+    auto r = p1.apply_live_keys(X | T, true);
+    CHECK_EQ(r.pressed, X | T);
+    CHECK(input_key_is_down(input1, names().make("XboxTypeS_A")));
+    CHECK(input_key_is_down(input1, names().make("XboxTypeS_LeftShoulder")));
+
+    // Unload pc1 while input1 survives: reflected PressedKeys must clear and
+    // a replacement LocalPlayer must require a physical release on its first
+    // active sample.
+    input1->outer = nullptr;  // keep PlayerInput alive while pc1 unloads
+    std::unordered_set<Object*> removed{pc1};
+    f.world->remove_level(removed);
+    f.vm.unload_objects(removed);
+    CHECK(!input_key_is_down(input1, names().make("XboxTypeS_A")));
+    CHECK(!input_key_is_down(input1, names().make("XboxTypeS_LeftShoulder")));
+
+    Object* pc2 = f.make("Engine.PlayerController");
+    LocalPlayer p2(*f.world, f.vm);
+    CHECK(p2.create(pc2, &why));
+    r = p2.apply_live_keys(X | T, true);
+    CHECK_EQ(r.pressed, 0u);
+    CHECK_EQ(r.blocked, X | T);
+    r = p2.apply_live_keys(T, true);  // X released, T still held
+    CHECK_EQ(r.pressed, 0u);
+    CHECK_EQ(r.blocked, T);
+    r = p2.apply_live_keys(X | T, true);  // fresh X fires, T stays blocked
+    CHECK_EQ(r.pressed, X);
+    CHECK_EQ(r.blocked, T);
+}
+
+#if !defined(__vita__) && !defined(_WIN32)
 namespace {
 
 class LiveHost : public ScenarioHost {
@@ -611,6 +652,7 @@ int w1_back_body() {
     int rejected = 0, renamed = 0, unbound = 0;
     size_t errors_before_legacy = 99;
     bool legacy_handled = false;
+    uint64_t live_rejected_vm_calls = 0;
     opt.frames.begin = [&](const ScenarioFrame& f, float* dt) {
         *dt = 1.f / 30.f;
         Object* input = f.player->player_input();
@@ -618,9 +660,17 @@ int w1_back_body() {
             // Retire DPad_Up's own rows first; the last Back row then wins.
             unbound = rename_binding(input, "XboxTypeS_DPad_Up", "AmrUnbound");
             renamed = rename_binding(input, "XboxTypeS_Back", "XboxTypeS_DPad_Up");
+            // Populate CheatManager.CurrentMatinee and toggle bCinematicMode to
+            // prove the live filtered path never touches CheatManager and never
+            // fires notifyInputKey on a binding whose clauses are all rejected.
+            if (Object* cheats = f.world->get_object(f.game->player_controller, "CheatManager"))
+                f.world->set_object(cheats, "CurrentMatinee", f.game->pawn);
+            f.world->set_bool(f.game->player_controller, "bCinematicMode", true);
         }
         const uint32_t mask = f.frame >= 12 && f.frame < 20 ? kLivePadDpadUp : 0;
+        const uint64_t vm_before = f.world->vm().stats().calls;
         const auto r = f.player->apply_live_keys(mask, f.gameplay_tick);
+        if (f.frame == 12) live_rejected_vm_calls = f.world->vm().stats().calls - vm_before;
         handled |= r.handled;
         rejected += r.rejected_clauses;
         if (f.frame == 39) {
@@ -640,6 +690,7 @@ int w1_back_body() {
     CHECK_EQ(renamed, 2);
     CHECK_EQ(rejected, 3);  // CheshireCatAppear, TryToCancelMatinee, togglephysicsmode
     CHECK_EQ(handled, 0u);
+    CHECK_EQ(live_rejected_vm_calls, uint64_t(0));
     CHECK_EQ(errors_before_legacy, size_t(0));
     CHECK(legacy_handled);
     return amrtest::g_failures ? 1 : 0;

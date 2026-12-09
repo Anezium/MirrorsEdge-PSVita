@@ -1592,7 +1592,7 @@ void World::remove_level(const std::unordered_set<Object*>& removed) {
         sphinx_->remove_level(removed);
         if (!sphinx_->active()) sphinx_.reset();
     }
-    if (local_player_ && removed.count(local_player_->controller())) local_player_ = nullptr;
+    if (local_player_ && local_player_->forget_unloaded_objects(removed)) local_player_ = nullptr;
     // The owner can be freed/reused: a reload must validate fresh package refs.
     // forget_unloaded_objects repeats this on the final set.
     for (Object* object : removed) {

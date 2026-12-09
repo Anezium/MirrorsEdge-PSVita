@@ -194,10 +194,14 @@ public:
     // uploads, so it is valid any time after init(), including before the
     // scene is ready: init() creates the font, clear quad, UI streams and the
     // tex_v/tex_f programs it needs. Advances the HUD upload and the UI
-    // prewarm. A frame whose scene begin/end or display-queue add fails is
-    // logged and does not count in submitted_frames() nor rotate buffers.
+    // prewarm. Banners do not advance submitted_frames() and do not record
+    // into presentation timing/histograms. A frame whose scene begin/end or
+    // display-queue add fails is logged and does not rotate buffers.
     // Render owner only.
     void present_loading_banner(const char* text);
+    // Render-owner only: drain any pending startup banner and zero frame-wait
+    // accounting so gameplay/autopilot benchmarks start clean.
+    void reset_frame_metrics();
     void draw_frame(const Camera& camera, const char* overlay_text,
                     const particles::VisualFrame* particles = nullptr, bool particle_probe = false,
                     const std::vector<UiView>* ui = nullptr, const std::string* language = nullptr);

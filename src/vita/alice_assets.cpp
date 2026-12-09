@@ -245,8 +245,17 @@ int main(int argc, char** argv) {
     // the Vita renderer draw the hair solid white.
     std::vector<std::string> generated;
     {
+        const std::string hair_path = opt.skel + "/alice_hair.vsk";
+        std::FILE* hair_probe = std::fopen(hair_path.c_str(), "rb");
+        const bool hair_present = hair_probe != nullptr;
+        if (hair_probe) std::fclose(hair_probe);
         vita::AliceMesh hair;
-        if (vita::load_alice_mesh(opt.skel + "/alice_hair.vsk", &hair, &err)) {
+        if (hair_present && !vita::load_alice_mesh(hair_path, &hair, &err)) {
+            std::fprintf(stderr, "FAIL %s is present but unreadable: %s\n",
+                         hair_path.c_str(), err.c_str());
+            return 1;
+        }
+        if (hair_present) {
             std::printf("alice_hair.vsk %u B: %u bones, %u vertices, %u indices, "
                         "%u materials, %u textures\n",
                         unsigned(hair.file_bytes), unsigned(hair.bones.size()),

@@ -27,12 +27,18 @@ bool LocalPlayer::forget_unloaded_objects(const std::unordered_set<Object*>& rem
         if (*held && removed.count(*held)) { *held = nullptr; lost = true; }
     }
     if (lost) {
+        if (input_ && input_->props) {
+            for (Name key : pressed_keys_)
+                update_input_key_level(input_, key, InputKeyEvent::Released);
+        }
         pressed_keys_.clear();
         left_click_ = false;
         context_down_ = false;
-        // Physical keys still down must be pressed again on the next world.
+        // Physical keys still down must be pressed again on the next world or
+        // replacement LocalPlayer.
         live_held_mask_ = 0;
         live_blocked_mask_ = kLivePadAllButtons;
+        world_.require_live_key_rearm(kLivePadAllButtons);
     }
     if (camera_ && removed.count(camera_)) camera_ = nullptr;
     return lost;
@@ -203,12 +209,12 @@ bool player_script_exec_except(World& world, Object* controller, std::string_vie
         return true;
     }
     auto* pawn = world.get_object(controller, "Pawn");
-    auto* cheats = world.get_object(controller, "CheatManager");
+    auto* cheats = gameplay_only ? nullptr : world.get_object(controller, "CheatManager");
     for (auto* receiver : {world.get_object(controller, "PlayerInput"), controller, pawn,
                            world.get_object(pawn, "InvManager"), world.get_object(pawn, "Weapon"),
                            world.get_object(controller, "myHUD"), world.get_object(world.world_info(), "Game"),
                            cheats})
-        if (receiver != already_tried && !(gameplay_only && receiver && receiver == cheats) &&
+        if (receiver != already_tried &&
             script_console_exec(world, receiver, command, ok)) return true;
     return false;
 }
@@ -265,11 +271,33 @@ bool LocalPlayer::run_binding(Name key, InputKeyPhase phase, BindingRun* run) {
             break;
         }
     }
-    // A skip hint responds to a fresh press. The cooked cheat-manager query
-    // can use CurrentMatinee even when the native cinematic query is gated.
-    if (phase == InputKeyPhase::Pressed &&
-        (world_.get_bool(controller_, "bCinematicMode") ||
-         get_object_on(get_object_on(controller_, "CheatManager"), "CurrentMatinee")))
+    // A skip hint responds to a fresh press. The legacy input_key path also
+    // checks CheatManager.CurrentMatinee; the live filtered path never touches
+    // CheatManager and suppresses notifyInputKey when every pressed clause on
+    // the binding is rejected.
+    bool allow_notify = phase == InputKeyPhase::Pressed;
+    if (allow_notify && run) {
+        bool saw_pressed_clause = false;
+        bool saw_allowed_clause = false;
+        std::string_view scan(commands);
+        while (!scan.empty()) {
+            const auto bar = scan.find('|');
+            auto clause = trim_binding(scan.substr(0, bar));
+            scan = bar == scan.npos ? std::string_view{} : scan.substr(bar + 1);
+            const auto split = clause.find_first_of(" \t");
+            const bool on_release = names().make(std::string(clause.substr(0, split))) == names().make("OnRelease");
+            if (on_release) continue;
+            if (clause.empty()) continue;
+            saw_pressed_clause = true;
+            if (live_pad_clause_allowed(clause)) { saw_allowed_clause = true; break; }
+        }
+        allow_notify = (!saw_pressed_clause || saw_allowed_clause) &&
+                       world_.get_bool(controller_, "bCinematicMode");
+    } else if (allow_notify) {
+        allow_notify = world_.get_bool(controller_, "bCinematicMode") ||
+                       get_object_on(get_object_on(controller_, "CheatManager"), "CurrentMatinee") != nullptr;
+    }
+    if (allow_notify)
         world_.event_parms(controller_, "notifyInputKey", [&](Function* fn, uint8_t* parms) {
             for (auto* p : fn->own_props) {
                 if (!(p->prop_flags & CPF_Parm)) continue;
@@ -372,6 +400,7 @@ bool LocalPlayer::create(Object* controller, std::string* why) {
     if (!camera_) return fail("SpawnPlayerCamera did not create a PlayerCamera");
 
     world_.set_local_player(this);
+    live_blocked_mask_ |= world_.take_live_key_rearm() & kLivePadAllButtons;
     return true;
 }
 

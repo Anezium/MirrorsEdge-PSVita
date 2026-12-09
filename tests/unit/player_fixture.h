@@ -301,6 +301,12 @@ struct Synth {
              {"aTurn", eng.floatp}, {"aLookUp", eng.floatp}, {"aMouseX", eng.floatp},
              {"aMouseY", eng.floatp}},
             {});
+        {
+            const int32_t pk_arr = eng.new_export(eng.arrp, player_input, "PressedKeys");
+            const int32_t pk_inner = eng.add_prop(pk_arr, "PressedKeys", eng.namep);
+            eng.write_prop(pk_arr, eng.arrp, 0, pk_inner);
+            eng.append_field(player_input, pk_arr);
+        }
         camera = eng.add_class("Camera", actor, {}, {});
         player_controller = eng.add_class(
             "PlayerController", controller,

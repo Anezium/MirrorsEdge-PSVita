@@ -1596,6 +1596,8 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st,
         }
         perf::exclusive_on = false;
         const double tick_ms = host.now_ms() - ti;
+        if (opt.live_pad && !opt.root_profile && st->tick_ms.size() >= 3900)
+            st->tick_ms.erase(st->tick_ms.begin(), st->tick_ms.begin() + 300);
         st->tick_ms.push_back(tick_ms);
         ++st->ticks_done;
         if (exclusive_requested && i == 29) {

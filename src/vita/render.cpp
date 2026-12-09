@@ -49,8 +49,10 @@ void display_callback(const void* callback_data) {
     const int set_rc = sceDisplaySetFrameBuf(&framebuffer, data->vsync ?
         SCE_DISPLAY_SETBUF_NEXTFRAME : SCE_DISPLAY_SETBUF_IMMEDIATE);
     const int wait_rc = set_rc == 0 && data->vsync ? sceDisplayWaitSetFrameBuf() : 0;
-    const unsigned vcount = unsigned(sceDisplayGetVcount());
-    data->timing->record(data->frame, data->buffer, vcount, data->vsync, set_rc, wait_rc);
+    if (data->timing) {
+        const unsigned vcount = unsigned(sceDisplayGetVcount());
+        data->timing->record(data->frame, data->buffer, vcount, data->vsync, set_rc, wait_rc);
+    }
 }
 
 // IEEE half bits for a float; the scene file stores UVs as half floats and the
@@ -1964,6 +1966,19 @@ void Renderer::report_presents() {
     log_(line);
 }
 
+void Renderer::reset_frame_metrics() {
+    if (context_) {
+        sceGxmFinish(context_);
+        sceGxmDisplayQueueFinish();
+    }
+    waited_previous_frame_ = true;
+    wait_calls_ = 0;
+    observer_collect_ms_ = 0;
+    present_collect_ms_ = 0;
+    display_wait_ms_ = 0;
+    finish_wait_ms_ = 0;
+}
+
 void Renderer::wait_previous_frame() {
     if (!context_) return;
     // A/B pre-CS queue retirement versus CS's asynchronous display queue.
@@ -2423,8 +2438,24 @@ bool Renderer::advance_ui_prewarm(UiAsset active, size_t upload_cap) {
         if (ui_pages_[id].ready) continue;
         // Hard cap on CPU->CDRAM upload bytes (including any compaction copies);
         // the first page of a frame is always allowed so one large page cannot starve prewarm.
-        const size_t page_bytes = layout->page(id).bytes;
-        if (uploaded && uploaded + page_bytes > upload_cap) return true;  // next frame, slot held
+        size_t est_bytes = layout->page(id).bytes;
+        if (uploaded) {
+            size_t gap_off = 0;
+            for (uint16_t slot_id : ui_resident_) {
+                const size_t next = ui_pages_[slot_id].offset;
+                if (gap_off + extent(id) <= next) break;
+                gap_off = next + extent(slot_id);
+            }
+            if (gap_off + extent(id) > budget) {
+                size_t compact_off = 0;
+                for (uint16_t kept : ui_resident_) {
+                    if (compact_off != ui_pages_[kept].offset && ui_staging_->pixels(kept))
+                        est_bytes += layout->page(kept).bytes;
+                    compact_off += extent(kept);
+                }
+            }
+            if (uploaded + est_bytes > upload_cap) return true;  // next frame, slot held
+        }
         size_t copied = 0;
         if (!place_ui_page(id, ui_staging_->pixels(id), &copied)) {
             if (log_) log_("native UI prewarm failed: atlas placement failed");
@@ -2741,7 +2772,7 @@ void Renderer::present_loading_banner(const char* text) {
         submit_failed(rc, "loading banner sceGxmEndScene");
         return;  // not queued: the same back buffer is reused next frame
     }
-    DisplayData data{display_buffer_[back_], vsync_, frame_index_ + 1, unsigned(back_), &present_timing_};
+    DisplayData data{display_buffer_[back_], vsync_, 0, unsigned(back_), nullptr};
     rc = sceGxmDisplayQueueAddEntry(display_sync_[front_], display_sync_[back_], &data);
     if (rc < 0) {
         // The scene was rendered but never queued for display: it is not a
@@ -2753,7 +2784,6 @@ void Renderer::present_loading_banner(const char* text) {
     front_ = back_;
     back_ = (back_ + 1) % display_buffers_;
     stats_.draws = draw_calls_;
-    ++frame_index_;
 }
 
 void Renderer::draw_frame(const Camera& camera, const char* overlay_text,

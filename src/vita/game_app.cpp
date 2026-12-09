@@ -265,9 +265,9 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     // Live `live_dt fixed`: every tick advances run.cfg's dt, paced to wall time.
     const bool live_fixed = !options.autopilot && options.live_dt_fixed;
     float live_fixed_dt = options.scenario.dt;
-    if (live_fixed && !(std::isfinite(live_fixed_dt) && live_fixed_dt > 0.f &&
+    if (live_fixed && !(std::isfinite(live_fixed_dt) && live_fixed_dt >= kMinFrameDt &&
                         live_fixed_dt <= kMaxFrameDt)) {
-        log_line(log, "game: live_dt fixed needs dt in (0, %.2f] s; using 1/30",
+        log_line(log, "game: live_dt fixed needs dt in [1/240, %.2f] s; using 1/30",
                  double(kMaxFrameDt));
         live_fixed_dt = 1.0f / 30.0f;
     }
@@ -878,15 +878,17 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             live_deadline_us += live_period_us;
         }
         SceCtrlData sample{};
-        if (sceCtrlPeekBufferPositive(0, &sample, 1) > 0) pad = sample;
+        const bool pad_ok = sceCtrlPeekBufferPositive(0, &sample, 1) > 0;
+        if (pad_ok) pad = sample;
         else ++pad_errors;
-        // Clean quit: START+SELECT held together for 1 s of wall time. From
-        // the first frame both are down until both are up again, neither one
-        // reaches the UI (no Journal) nor gameplay (no Select/Hysteria).
+        // Clean quit: START+SELECT held together for 1 s of wall time. A failed
+        // peek preserves the last sample for ordinary input but resets the quit
+        // timer so stale reads cannot complete the chord. From the first frame
+        // both are down until a valid read sees both up, neither reaches UI/gameplay.
         constexpr uint32_t kChord = SCE_CTRL_START | SCE_CTRL_SELECT;
         const uint32_t chord_held = pad.buttons & kChord;
         const unsigned long long now = now_us();
-        if (chord_held == kChord) {
+        if (pad_ok && chord_held == kChord) {
             if (!quit_holding) {
                 quit_holding = true;
                 quit_hold_start_us = now;
@@ -904,7 +906,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             }
         } else {
             quit_holding = false;
-            if (!chord_held) quit_chord_latched = false;
+            if (pad_ok && !chord_held) quit_chord_latched = false;
         }
         pad_buttons = quit_chord_latched ? pad.buttons & ~kChord : pad.buttons;
         uint32_t ui_held = 0;
@@ -1020,7 +1022,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                 // reload, chapter travel); keys held across it need a re-press.
                 const uint32_t generation = frame.world ? frame.world->generation() : 0;
                 if (frame.player != live_player || generation != live_generation) {
-                    if (frame.player == live_player) frame.player->release_live_keys();
+                    frame.player->release_live_keys();
                     frame.player->use_live_buttons(true);
                     live_player = frame.player;
                     live_generation = generation;
@@ -1029,15 +1031,18 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                     log_line(log, "game: live pad armed at frame %d (world generation %u)",
                              frame.frame, unsigned(generation));
                 }
-                if (frame.gameplay_tick && frame.game && frame.game->pawn &&
-                    live_settle_frames < kLiveInputSettleFrames)
-                    ++live_settle_frames;
                 const uint32_t buttons = live_pad_buttons(pad_buttons);
                 if (live_settle_frames < kLiveInputSettleFrames) {
-                    // Startup / reload lock: neutral sticks, and held buttons
-                    // are released and need a fresh press once unlocked.
+                    // Startup / reload lock: 30 full settled gameplay ticks with
+                    // neutral sticks. Run apply_pad with neutral input on gameplay
+                    // ticks so live camera and braking initialize on tick 0, then
+                    // block any held buttons until a fresh press after unlock.
                     live_sample = PadSample{};
                     live_sample.dt = *dt;
+                    if (frame.gameplay_tick) {
+                        frame.player->apply_pad(live_sample);
+                        if (frame.game && frame.game->pawn) ++live_settle_frames;
+                    }
                     frame.player->apply_live_keys(buttons, false);
                 } else {
                     if (!live_input_unlocked) {
@@ -1140,7 +1145,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     auto end = [&](const ScenarioFrame& frame, double tick_ms_value) -> bool {
         const auto join_start = pipeline ? now_us() : 0;
         render_owner.wait(); // tick N already overlapped render N-1; bound lead to one
-        if (pipeline) pipeline_join_ms.push_back(double(now_us()-join_start)/1000.);
+        const double join_ms = pipeline ? double(now_us()-join_start)/1000. : 0.;
         pipeline_windows();
         if (!options.autopilot) {
             // The render owner is idle here (joined above), so its vectors can move.
@@ -1149,6 +1154,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             trimmed_timing += trim_telemetry(fragment_done,
                 {&display_wait, &finish_wait, &vertex_done, &fragment_done});
         }
+        if (pipeline) pipeline_join_ms.push_back(join_ms);
         World& world = *frame.world;
         Object* pawn = frame.game ? frame.game->pawn : nullptr;
         const unsigned long long frame_start = now_us();
@@ -1731,6 +1737,8 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                      s.p99, sub.min, sub.median, sub.p99, w.min, w.median, w.p99, f.min,
                      f.median, f.p99, f.median > 0.0 ? 1000.0 / f.median : 0.0);
         }
+        if (!options.autopilot && frame_cap > 0 && frame.frame + 1 >= frame_cap && frame.player)
+            frame.player->release_live_keys();
         return true;
     };
 
@@ -1747,7 +1755,10 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         "normals every frame; CPU-work-max excludes snapshot/pacing; compare wall throughput too");
     // The world startup blocks for seconds; this banner stays on screen until
     // the first game frame replaces it.
-    render_owner.call([&] { renderer.present_loading_banner("LOADING ALICE..."); });
+    render_owner.call([&] {
+        renderer.present_loading_banner("LOADING ALICE...");
+        renderer.reset_frame_metrics();
+    });
     const unsigned long long run_start = now_us();
     ScenarioStats scenario_stats;
     int rc = 1;
