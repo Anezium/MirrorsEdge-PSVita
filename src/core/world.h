@@ -169,7 +169,14 @@ public:
 
     // The local player whose PlayerTick runs after the actor ticks. It is owned
     // by the host (player.h); a null pointer keeps the world actor-only.
-    void set_local_player(LocalPlayer* player) { local_player_ = player; }
+    void set_local_player(LocalPlayer* player) {
+        if (player && player == pending_unload_player_) pending_unload_player_ = nullptr;
+        local_player_ = player;
+    }
+    void detach_local_player(LocalPlayer* player) {
+        if (local_player_ == player) local_player_ = nullptr;
+        if (pending_unload_player_ == player) pending_unload_player_ = nullptr;
+    }
     LocalPlayer* local_player() const { return local_player_; }
     void require_live_key_rearm(uint32_t mask) { live_rearm_mask_ |= mask; }
     uint32_t take_live_key_rearm() { const uint32_t m = live_rearm_mask_; live_rearm_mask_ = 0; return m; }
@@ -302,6 +309,7 @@ private:
     Object* world_info_ = nullptr;
     Object* game_engine_ = nullptr;
     LocalPlayer* local_player_ = nullptr;
+    LocalPlayer* pending_unload_player_ = nullptr;
     uint32_t live_rearm_mask_ = 0;
     struct LevelRoute { Object* level; std::vector<Object*> actors; };
     std::vector<LevelRoute> level_routes_;

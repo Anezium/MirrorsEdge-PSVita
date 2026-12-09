@@ -337,6 +337,7 @@ TEST(live_pad_world_unload_clears_pressed_keys_and_rearms_replacement_player) {
     CHECK(p1.create(pc1, &why));
     Object* input1 = p1.player_input();
     CHECK(input1 != nullptr);
+    CHECK(p1.player_camera() != nullptr);
 
     const uint32_t X = kLivePadCross, T = kLivePadTriangle;
     auto r = p1.apply_live_keys(X | T, true);
@@ -351,6 +352,7 @@ TEST(live_pad_world_unload_clears_pressed_keys_and_rearms_replacement_player) {
     std::unordered_set<Object*> removed{pc1};
     f.world->remove_level(removed);
     f.vm.unload_objects(removed);
+    CHECK(p1.player_camera() == nullptr);
     CHECK(!input_key_is_down(input1, names().make("XboxTypeS_A")));
     CHECK(!input_key_is_down(input1, names().make("XboxTypeS_LeftShoulder")));
 
@@ -653,6 +655,7 @@ int w1_back_body() {
     size_t errors_before_legacy = 99;
     bool legacy_handled = false;
     uint64_t live_rejected_vm_calls = 0;
+    bool matinee_armed = false;
     opt.frames.begin = [&](const ScenarioFrame& f, float* dt) {
         *dt = 1.f / 30.f;
         Object* input = f.player->player_input();
@@ -663,8 +666,17 @@ int w1_back_body() {
             // Populate CheatManager.CurrentMatinee and toggle bCinematicMode to
             // prove the live filtered path never touches CheatManager and never
             // fires notifyInputKey on a binding whose clauses are all rejected.
-            if (Object* cheats = f.world->get_object(f.game->player_controller, "CheatManager"))
+            Object* cheats = f.world->get_object(f.game->player_controller, "CheatManager");
+            if (!cheats) {
+                if (Class* cc = f.world->linker().find_class("AliceGame.AliceCheatManager")) {
+                    cheats = f.world->new_subobject(cc, f.game->player_controller);
+                    f.world->set_object(f.game->player_controller, "CheatManager", cheats);
+                }
+            }
+            if (cheats) {
                 f.world->set_object(cheats, "CurrentMatinee", f.game->pawn);
+                matinee_armed = f.world->get_object(cheats, "CurrentMatinee") == f.game->pawn;
+            }
             f.world->set_bool(f.game->player_controller, "bCinematicMode", true);
         }
         const uint32_t mask = f.frame >= 12 && f.frame < 20 ? kLivePadDpadUp : 0;
@@ -690,6 +702,7 @@ int w1_back_body() {
     CHECK_EQ(renamed, 2);
     CHECK_EQ(rejected, 3);  // CheshireCatAppear, TryToCancelMatinee, togglephysicsmode
     CHECK_EQ(handled, 0u);
+    CHECK(matinee_armed);
     CHECK_EQ(live_rejected_vm_calls, uint64_t(0));
     CHECK_EQ(errors_before_legacy, size_t(0));
     CHECK(legacy_handled);

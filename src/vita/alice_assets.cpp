@@ -17,6 +17,7 @@
 // them), so this reads the same seven script packages as amr_skel and writes
 // only under --out.
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -246,9 +247,16 @@ int main(int argc, char** argv) {
     std::vector<std::string> generated;
     {
         const std::string hair_path = opt.skel + "/alice_hair.vsk";
+        errno = 0;
         std::FILE* hair_probe = std::fopen(hair_path.c_str(), "rb");
+        const int hair_errno = errno;
         const bool hair_present = hair_probe != nullptr;
         if (hair_probe) std::fclose(hair_probe);
+        if (!hair_present && hair_errno != ENOENT) {
+            std::fprintf(stderr, "FAIL cannot open %s: %s\n",
+                         hair_path.c_str(), std::strerror(hair_errno));
+            return 1;
+        }
         vita::AliceMesh hair;
         if (hair_present && !vita::load_alice_mesh(hair_path, &hair, &err)) {
             std::fprintf(stderr, "FAIL %s is present but unreadable: %s\n",

@@ -304,11 +304,13 @@ private:
     void draw_upscale_quad();
     void set_identity_wvp();
     void set_ui_wvp();
-    // `prewarm_cap` bounds the prewarm's atlas upload bytes in one frame. It is
-    // a hard cap checked before each page: a page that would cross it waits for
-    // the next frame, except that one page is always allowed per frame (so a
-    // single page larger than the cap cannot starve the prewarm). Required
-    // (drawn or pinned HUD) pages are not capped.
+    // `prewarm_cap` bounds the prewarm's CPU->CDRAM upload bytes in one frame
+    // (including any compaction copies needed to place a page). It is a hard cap
+    // checked before every subsequent page: a page whose placement would cross
+    // it waits for the next frame. The first page of a frame (with any
+    // compaction it needs) is always allowed so an oversized page or fragmented
+    // atlas cannot starve the prewarm. Required (drawn or pinned HUD) pages are
+    // not capped.
     void prepare_ui(const std::vector<UiView>* ui, const std::string* language,
                     size_t prewarm_cap = 512 * 1024);
     // Uploads the pinned HUD pages into the CDRAM atlas once per load_ui()

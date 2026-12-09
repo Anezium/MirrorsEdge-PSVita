@@ -1737,8 +1737,6 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                      s.p99, sub.min, sub.median, sub.p99, w.min, w.median, w.p99, f.min,
                      f.median, f.p99, f.median > 0.0 ? 1000.0 / f.median : 0.0);
         }
-        if (!options.autopilot && frame_cap > 0 && frame.frame + 1 >= frame_cap && frame.player)
-            frame.player->release_live_keys();
         return true;
     };
 

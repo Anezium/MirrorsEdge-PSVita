@@ -348,7 +348,7 @@ LocalPlayer::LocalPlayer(World& world, Vm& vm) : world_(world), vm_(vm) {}
 
 LocalPlayer::~LocalPlayer() {
     if (live_pad_) set_pawn_native_braking(get_object_on(controller_, "Pawn"), false);
-    if (world_.local_player() == this) world_.set_local_player(nullptr);
+    world_.detach_local_player(this);
 }
 
 bool LocalPlayer::create(Object* controller, std::string* why) {

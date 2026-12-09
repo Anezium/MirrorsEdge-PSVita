@@ -1438,6 +1438,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st,
     const int first = opt.resume_checkpoint_tape ? completed_checkpoint_frame : 0;
     st->resume_tape_first_frame = first;
     if (first && request_frame < first) request_frame = -1;
+    double startup_tick_ms[3]{};
     for (int i = first; i < opt.ticks; ++i) {
         if (checkpoint_runtime) checkpoint_runtime->poll_write(world);
         // The input device state at the start of the frame: every axis zeroed,
@@ -1596,7 +1597,8 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st,
         }
         perf::exclusive_on = false;
         const double tick_ms = host.now_ms() - ti;
-        if (opt.live_pad && !opt.root_profile && st->tick_ms.size() >= 3900)
+        if (st->ticks_done < 3) startup_tick_ms[st->ticks_done] = tick_ms;
+        if (opt.live_pad && st->tick_ms.size() >= 3900)
             st->tick_ms.erase(st->tick_ms.begin(), st->tick_ms.begin() + 300);
         st->tick_ms.push_back(tick_ms);
         ++st->ticks_done;
@@ -1646,6 +1648,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st,
                 for (const std::string& line : k->spawned_report(i + 1)) host.log(line);
     }
     perf::exclusive_on = false;
+    if (opt.live_pad) local_player.release_live_keys();
     if (checkpoint_runtime) {
         checkpoint_runtime->drain();
         world.checkpoint_runtime = nullptr;
@@ -1663,7 +1666,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st,
         };
         for (size_t i = 0; i < std::min<size_t>(3, roots.size()); ++i) {
             std::string row = format("root profile startup tick %llu total_ms=%.6f",
-                static_cast<unsigned long long>(i+first+1), st->tick_ms[i]);
+                static_cast<unsigned long long>(i+first+1), startup_tick_ms[i]);
             for (int p = 0; p < perf::RootCount; ++p)
                 row += format(" [%s]=%.6f", labels[p], roots[i].ns[p] / 1e6);
             host.log(row);
