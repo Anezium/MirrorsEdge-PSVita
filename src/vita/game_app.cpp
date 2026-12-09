@@ -3,12 +3,15 @@
 
 #include <optional>
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 #include <map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include <psp2/ctrl.h>
@@ -45,13 +48,31 @@ namespace {
 //   right stick left/right aTurn   gamepad look yaw        (right = +)
 //   right stick up/down   aLookUp  gamepad look pitch       (up = -; the
 //                                 script's LookUpScale=-250 supplies pitch up)
-// Shared physical binding conversion is in LocalPlayer::apply_pad. START quits;
-// SQUARE dispatches the shared context-action press/release path.
+// Shared physical binding conversion is in LocalPlayer::apply_pad. Face,
+// shoulder, D-pad and SELECT buttons go to the cooked gameplay bindings as a
+// LivePadButton mask (core/player.h); START opens the Journal/Pause menu.
+// START+SELECT held together for 1 s quits; while both are held neither
+// reaches the UI or gameplay.
 // Engine frame-time clamp: the scene loop and UE3's MaxDeltaTime both fall back
 // to a slow frame; the lower bound keeps a duplicated frame from stalling the
-// world. Fixed-step autopilot uses run.cfg's dt instead.
+// world. Fixed-step autopilot (and live `live_dt fixed`) uses run.cfg's dt instead.
 constexpr float kMinFrameDt = 1.0f / 240.0f;
 constexpr float kMaxFrameDt = 0.1f;
+constexpr unsigned long long kQuitHoldUs = 1000000;  // START+SELECT wall hold
+// Gameplay ticks with a pawn before live buttons/sticks reach the player after
+// a world (re)load: the first frames settle streaming and the camera.
+constexpr int kLiveInputSettleFrames = 30;
+// Startup UI gate: chapter1.aui publish + HUD upload + chalkboard prewarm.
+constexpr unsigned long long kUiGateUs = 6000000;
+constexpr unsigned long long kUiErrorBannerUs = 3000000;
+constexpr unsigned long long kBannerFrameUs = 16667;
+constexpr const char* kUiPath = "ux0:data/amr/ui/chapter1.aui";
+// Live-pad telemetry bound: the per-frame timing vectors keep at most this many
+// samples (below their 4096 reserve, so they never regrow) and drop the oldest
+// whole 300-frame windows, which keeps the n % 300 window cadence unchanged.
+// Autopilot never trims, so its benchmark summaries are unchanged.
+constexpr size_t kLiveTelemetryCap = 3900;
+constexpr size_t kLiveTelemetryKeep = 900;
 
 // Third-person camera defaults from the cooked scripts (read with
 // amr_instances --dump):
@@ -92,7 +113,8 @@ struct Percentiles {
     double min = 0.0, median = 0.0, p95 = 0.0, p99 = 0.0, max = 0.0;
 };
 
-Percentiles percentiles(std::vector<double> values, size_t begin, size_t end) {
+// Copies and sorts only [begin, end), never the whole session vector.
+Percentiles percentiles(const std::vector<double>& values, size_t begin, size_t end) {
     Percentiles p;
     if (begin >= end || end > values.size()) return p;
     std::vector<double> window(values.begin() + long(begin), values.begin() + long(end));
@@ -103,6 +125,56 @@ Percentiles percentiles(std::vector<double> values, size_t begin, size_t end) {
     p.p99 = window[size_t(std::ceil(0.99 * double(window.size()))) - 1];
     p.max = window.back();
     return p;
+}
+
+// Drops the oldest whole 300-sample windows from each vector once `ref`
+// reaches kLiveTelemetryCap; the same count for every vector keeps them aligned.
+size_t trim_telemetry(const std::vector<double>& ref,
+                      std::initializer_list<std::vector<double>*> vectors) {
+    if (ref.size() < kLiveTelemetryCap) return 0;
+    const size_t drop = (ref.size() - kLiveTelemetryKeep) / 300 * 300;
+    for (std::vector<double>* v : vectors)
+        v->erase(v->begin(), v->begin() + long(std::min(drop, v->size())));
+    return drop;
+}
+
+// Loading-banner text: draw_text has A-Z, 0-9 and basic punctuation; anything
+// else becomes a space, and long reasons wrap at 56 columns (6 lines at most).
+std::string banner_text(const std::string& head, const std::string& detail) {
+    std::string out = head;
+    size_t column = 0;
+    int lines = 0;
+    if (!detail.empty()) { out += '\n'; ++lines; }
+    for (char c : detail) {
+        if (c >= 'a' && c <= 'z') c = char(c - 'a' + 'A');
+        const bool keep = (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                          std::strchr(" .,:;!?/-_()'%+=", c) != nullptr;
+        if (column >= 56) {
+            if (++lines > 6) break;
+            out += '\n';
+            column = 0;
+        }
+        out += keep && c != '\0' ? c : ' ';
+        ++column;
+    }
+    return out;
+}
+
+// SCE_CTRL_* -> LivePadButton (core/player.h). START is never a gameplay key;
+// L3 (PS TV) is the same Hysteria substitute as SELECT.
+uint32_t live_pad_buttons(uint32_t sce) {
+    static constexpr std::pair<uint32_t, uint32_t> kMap[] = {
+        {SCE_CTRL_CROSS, kLivePadCross},         {SCE_CTRL_SQUARE, kLivePadSquare},
+        {SCE_CTRL_CIRCLE, kLivePadCircle},       {SCE_CTRL_TRIANGLE, kLivePadTriangle},
+        {SCE_CTRL_LTRIGGER, kLivePadL},          {SCE_CTRL_RTRIGGER, kLivePadR},
+        {SCE_CTRL_DOWN, kLivePadDpadDown},       {SCE_CTRL_LEFT, kLivePadDpadLeft},
+        {SCE_CTRL_RIGHT, kLivePadDpadRight},     {SCE_CTRL_UP, kLivePadDpadUp},
+        {SCE_CTRL_SELECT, kLivePadSelect},       {SCE_CTRL_L3, kLivePadSelect},
+    };
+    uint32_t mask = 0;
+    for (const auto& m : kMap)
+        if (sce & m.first) mask |= m.second;
+    return mask;
 }
 
 // The level's skeletal actors the .vsc does not contain (the orphanage
@@ -190,17 +262,21 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         log_line(log, "game: paced replay requires a finite dt in (0, 1] seconds");
         return 1;
     }
+    // Live `live_dt fixed`: every tick advances run.cfg's dt, paced to wall time.
+    const bool live_fixed = !options.autopilot && options.live_dt_fixed;
+    float live_fixed_dt = options.scenario.dt;
+    if (live_fixed && !(std::isfinite(live_fixed_dt) && live_fixed_dt > 0.f &&
+                        live_fixed_dt <= kMaxFrameDt)) {
+        log_line(log, "game: live_dt fixed needs dt in (0, %.2f] s; using 1/30",
+                 double(kMaxFrameDt));
+        live_fixed_dt = 1.0f / 30.0f;
+    }
+    if (!options.autopilot)
+        log_line(log, "game live: live_dt %s (%.6f s), hud_debug %d, require_ui %d",
+                 live_fixed ? "fixed" : "variable", double(live_fixed ? live_fixed_dt : 0.f),
+                 int(options.hud_debug), int(options.require_ui));
     SceneData scene;
     std::string why;
-    const unsigned long long load_start = now_us();
-    if (!load_scene_file(options.scene_path, &scene, &why)) {
-        log_line(log, "game: %s", why.c_str());
-        return 1;
-    }
-    log_line(log, "game scene %s: %u vertices, %u indices, %u draws, %u textures, load %.1f ms",
-             options.scene_path.c_str(), unsigned(scene.vertices.size()),
-             unsigned(scene.indices.size()), unsigned(scene.draws.size()),
-             unsigned(scene.textures.size()), double(now_us() - load_start) / 1000.0);
 
     Renderer renderer;
     FramePipeline render_owner(pipeline);
@@ -239,6 +315,79 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         log_line(log, "game: renderer init failed: %s", renderer.error());
         return 1;
     }
+    // A loading screen at once instead of the black display the scene, UI and
+    // world loads would otherwise leave for 14+ s; the last banner frame stays
+    // on screen while a blocking load runs.
+    render_owner.call([&] { renderer.present_loading_banner("LOADING ALICE..."); });
+
+    // Native UI first: chapter1.aui publishes on the UI I/O worker and its HUD
+    // upload / chalkboard prewarm advance only inside banner or game frames, so
+    // pump banners until it is ready (bounded), then load the level.
+    {
+        const unsigned long long ui_start = now_us();
+        render_owner.call([&] {
+            renderer.load_ui(kUiPath);
+            renderer.prewarm_ui_pages("INT");
+        });
+        bool ui_ready = false, ui_failed = false, prewarmed = false, prewarm_failed = false;
+        std::string ui_error;  // ui_error() is only valid on the render owner
+        int banners = 0;
+        for (;;) {
+            const unsigned long long iter = now_us();
+            const bool timed_out = iter - ui_start >= kUiGateUs;
+            render_owner.call([&] {
+                ui_failed = renderer.ui_failed();
+                ui_ready = renderer.ui_ready();
+                prewarmed = renderer.ui_prewarmed();
+                prewarm_failed = renderer.ui_prewarm_failed();
+                if (ui_failed || timed_out) ui_error = renderer.ui_error();
+                if (!ui_failed && !timed_out && !(ui_ready && (prewarmed || prewarm_failed))) {
+                    renderer.present_loading_banner("LOADING UI...");
+                    ++banners;
+                }
+            });
+            if (ui_failed || timed_out || (ui_ready && (prewarmed || prewarm_failed))) break;
+            const unsigned long long spent = now_us() - iter;
+            if (spent < kBannerFrameUs) sceKernelDelayThread(unsigned(kBannerFrameUs - spent));
+        }
+        const double ui_ms = double(now_us() - ui_start) / 1000.0;
+        if (ui_failed || !ui_ready) {
+            const std::string reason = ui_failed
+                ? (ui_error.empty() ? std::string("load failed") : ui_error)
+                : "not ready after " + std::to_string(kUiGateUs / 1000000) + " s" +
+                  (ui_error.empty() ? std::string() : ": " + ui_error);
+            log_line(log, "game: %s %s: %s (%.0f ms, %d banner frames)",
+                     options.require_ui ? "require_ui: native UI" : "warning: native UI",
+                     kUiPath, reason.c_str(), ui_ms, banners);
+            if (options.require_ui) {
+                const std::string text = banner_text("UI FAILED TO LOAD", reason) +
+                                         "\n\nCHECK UX0:DATA/AMR/UI/CHAPTER1.AUI";
+                const unsigned long long shown = now_us();
+                while (now_us() - shown < kUiErrorBannerUs) {
+                    const unsigned long long iter = now_us();
+                    render_owner.call([&] { renderer.present_loading_banner(text.c_str()); });
+                    const unsigned long long spent = now_us() - iter;
+                    if (spent < 2 * kBannerFrameUs)
+                        sceKernelDelayThread(unsigned(2 * kBannerFrameUs - spent));
+                }
+                return 1;
+            }
+        } else {
+            log_line(log, "game: native UI ready in %.0f ms (%d banner frames), prewarm %s",
+                     ui_ms, banners, prewarmed ? "done" : "failed (best-effort)");
+        }
+    }
+
+    render_owner.call([&] { renderer.present_loading_banner("LOADING LEVEL..."); });
+    const unsigned long long load_start = now_us();
+    if (!load_scene_file(options.scene_path, &scene, &why)) {
+        log_line(log, "game: %s", why.c_str());
+        return 1;
+    }
+    log_line(log, "game scene %s: %u vertices, %u indices, %u draws, %u textures, load %.1f ms",
+             options.scene_path.c_str(), unsigned(scene.vertices.size()),
+             unsigned(scene.indices.size()), unsigned(scene.draws.size()),
+             unsigned(scene.textures.size()), double(now_us() - load_start) / 1000.0);
     if (!render_owner.call([&] { return renderer.configure_lod(options.lod,options.scene_path,scene) && renderer.upload_scene(scene, options.texture_dir, log); })) {
         log_line(log, "game: scene upload failed: %s", renderer.error());
         render_owner.call([&] { renderer.shutdown(); });
@@ -252,7 +401,6 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         log_line(log,"game: particle renderer init failed: %s",renderer.error());
         return 1;
     }
-    render_owner.call([&] { return renderer.load_ui("ux0:data/amr/ui/chapter1.aui"); });
 
     // Upload owns its copies of draw data and vertices. Release the input
     // image before the world competes with it for the same newlib heap.
@@ -304,16 +452,16 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                  static_cast<unsigned long long>(alice.mesh.indices.size()),
                  static_cast<unsigned long long>(alice.mesh.sections.size()),
                  static_cast<unsigned long long>(alice.mesh.textures.size()));
-        // Outfit: skirt, bow, ribbon and (London) hair are separate meshes
-        // authored in the body bind space. They are skinned with the body's
-        // live pose.
+        // Outfit: skirt, bow, ribbon and hair are separate meshes authored in
+        // the body bind space, for both costumes. They are skinned with the
+        // body's live pose. A missing piece is logged and skipped.
         const char* kOutfitsWonderland[] = {"alice_skirt.vsk", "alice_bow.vsk",
-                                            "alice_ribbon.vsk"};
+                                            "alice_ribbon.vsk", "alice_hair.vsk"};
         const char* kOutfitsLondon[] = {"alice_skirt.vsk", "alice_bow.vsk", "alice_ribbon.vsk",
                                         "alice_hair.vsk"};
         const char* const* outfit_files =
             london ? kOutfitsLondon : kOutfitsWonderland;
-        const size_t outfit_count = london ? 4 : 3;
+        const size_t outfit_count = 4;
         std::vector<AliceMesh> outfit_meshes;
         for (size_t i = 0; i < outfit_count; ++i) {
             OutfitState outfit;
@@ -551,6 +699,9 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     double skin_imbalance = 0, skin_imbalance_max = 0;
     size_t skin_frames = 0;
     std::vector<double> display_wait, finish_wait, vertex_done, fragment_done;
+    // Live pad only: samples dropped from the front of the frame / GPU vectors
+    // (labels add them back so frame numbers stay absolute). 0 on autopilot.
+    size_t trimmed_frames = 0, trimmed_timing = 0;
     auto timing_log = [&](const char* label, size_t from, size_t to) {
         const auto d = percentiles(display_wait, from, to);
         const auto g = percentiles(finish_wait, from, to);
@@ -559,8 +710,8 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         log_line(log, "game GPU %s frames %u..%u: display_queue_finish ms %.2f/%.2f/%.2f "
             "gxm_finish %.2f/%.2f/%.2f submit_to_vertex_done %.2f/%.2f/%.2f "
             "submit_to_fragment_done %.2f/%.2f/%.2f (min/median/p99; CPU-observed "
-            "notification latency, not hardware GPU duration; unavailable=-1)", label, unsigned(from + 1),
-            unsigned(to), d.min,d.median,d.p99,g.min,g.median,g.p99,
+            "notification latency, not hardware GPU duration; unavailable=-1)", label,
+            unsigned(from + trimmed_timing + 1), unsigned(to + trimmed_timing), d.min,d.median,d.p99,g.min,g.median,g.p99,
             v.min,v.median,v.p99,f.min,f.median,f.p99);
     };
     uint32_t last_timing_serial = 0;
@@ -589,6 +740,15 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         opt.route.clear();
         opt.inputs.clear();
         opt.live_pad = true;
+    }
+    // Live pad `ticks 0`: unlimited play, until START+SELECT is held 1 s.
+    const bool live_unlimited = !options.autopilot && opt.ticks == 0;
+    if (live_unlimited) {
+        opt.ticks = INT_MAX;
+        if (opt.root_profile) {
+            log_line(log, "game: root_profile needs a finite ticks count; off for ticks 0");
+            opt.root_profile = false;
+        }
     }
     if (options.max_frames > 0) opt.ticks = std::min(opt.ticks, options.max_frames);
     const int frame_cap = opt.ticks;
@@ -683,22 +843,70 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     std::vector<double> wall_ms;
     wall_ms.reserve(4096);
     unsigned long long wall_last_begin_us = 0, wall_last_sleep_us = 0;
+    // Live pad state. `pad` is the last valid sample (neutral before the
+    // first): a failed peek keeps it instead of inventing a release/press.
     SceCtrlData pad{};
+    pad.lx = pad.ly = pad.rx = pad.ry = 128;
+    uint32_t pad_buttons = 0;          // pad.buttons minus a latched quit chord
+    bool quit_chord_latched = false;   // START+SELECT seen; masked until both released
+    bool quit_holding = false;         // both held right now
+    unsigned long long quit_hold_start_us = 0;
+    // Fixed live step: the wall deadline of the next tick.
+    const unsigned long long live_period_us =
+        static_cast<unsigned long long>(double(live_fixed_dt) * 1.0e6 + 0.5);
+    unsigned long long live_deadline_us = 0;
+    int live_rebases = 0;
+    // The player the live button path was armed on, and for which world.
+    LocalPlayer* live_player = nullptr;
+    uint32_t live_generation = 0;
+    int live_settle_frames = 0;
+    bool live_input_unlocked = false;
     opt.frames.ui_input = [&](const ScenarioFrame& frame) {
         if (options.autopilot) return true;
-        pad = {};
-        const int n = sceCtrlPeekBufferPositive(0, &pad, 1);
-        if (n <= 0) {
-            ++pad_errors;
-            std::memset(&pad, 0, sizeof pad);
-            pad.lx = pad.ly = pad.rx = pad.ry = 128;
+        if (live_fixed) {
+            // Pace before sampling, so the pad is as fresh as possible. A frame
+            // later than one period (startup, a load, a hitch) rebases the
+            // deadline instead of bursting ticks to catch up.
+            const unsigned long long now = now_us();
+            if (!live_deadline_us || now > live_deadline_us + live_period_us) {
+                if (live_deadline_us) ++live_rebases;
+                live_deadline_us = now;
+            } else if (now < live_deadline_us) {
+                sceKernelDelayThread(static_cast<unsigned int>(live_deadline_us - now));
+                wall_last_sleep_us = now_us() - now;
+            }
+            live_deadline_us += live_period_us;
         }
-        if ((pad.buttons & SCE_CTRL_START) && !options.autoexit &&
-            !frame.world->ui().runtime().captures() && !frame.world->ui().has_journal()) {
-            log_line(log, "game: START pressed at frame %d, stopping", frame.frame);
-            frames_stopped = frame.frame;
-            return false;
+        SceCtrlData sample{};
+        if (sceCtrlPeekBufferPositive(0, &sample, 1) > 0) pad = sample;
+        else ++pad_errors;
+        // Clean quit: START+SELECT held together for 1 s of wall time. From
+        // the first frame both are down until both are up again, neither one
+        // reaches the UI (no Journal) nor gameplay (no Select/Hysteria).
+        constexpr uint32_t kChord = SCE_CTRL_START | SCE_CTRL_SELECT;
+        const uint32_t chord_held = pad.buttons & kChord;
+        const unsigned long long now = now_us();
+        if (chord_held == kChord) {
+            if (!quit_holding) {
+                quit_holding = true;
+                quit_hold_start_us = now;
+                if (!quit_chord_latched)
+                    log_line(log, "game: START+SELECT held at frame %d; hold 1 s to quit",
+                             frame.frame);
+            }
+            quit_chord_latched = true;
+            if (now - quit_hold_start_us >= kQuitHoldUs) {
+                log_line(log, "game: START+SELECT held %.2f s at frame %d, stopping",
+                         double(now - quit_hold_start_us) / 1.0e6, frame.frame);
+                frames_stopped = frame.frame;
+                if (frame.player) frame.player->release_live_keys();
+                return false;
+            }
+        } else {
+            quit_holding = false;
+            if (!chord_held) quit_chord_latched = false;
         }
+        pad_buttons = quit_chord_latched ? pad.buttons & ~kChord : pad.buttons;
         uint32_t ui_held = 0;
         const std::pair<UiButton, uint32_t> buttons[] = {
             {UiButton::Accept, SCE_CTRL_CROSS}, {UiButton::Back, SCE_CTRL_CIRCLE},
@@ -709,7 +917,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             {UiButton::Top, SCE_CTRL_TRIANGLE}, {UiButton::LeftFace, SCE_CTRL_SQUARE}
         };
         for (const auto& binding : buttons)
-            if (pad.buttons & binding.second) ui_held |= ui_button(binding.first);
+            if (pad_buttons & binding.second) ui_held |= ui_button(binding.first);
         const auto stick = [&](uint8_t value, UiButton low, UiButton high) {
             if (value < 90) ui_held |= ui_button(low);
             if (value > 166) ui_held |= ui_button(high);
@@ -731,7 +939,10 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             wall_last_begin_us = t;
             wall_last_sleep_us = 0;
         }
-        if (frame.frame >= frame_cap) return false;
+        if (frame.frame >= frame_cap) {
+            if (!options.autopilot && frame.player) frame.player->release_live_keys();
+            return false;
+        }
         if (options.scenario.stream_probe == "warm") {
             if (frame.frame == 60) host.phase_done("warm_initial", 0, host.heap());
             if (frame.frame == 180) host.phase_done("warm_reentry", 0, host.heap());
@@ -796,22 +1007,59 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         if (options.autopilot) {
             *dt = options.scenario.dt;
         } else {
-            float real = float(double(now - last_frame_us) / 1.0e6);
-            if (real < kMinFrameDt) real = kMinFrameDt;
-            if (real > kMaxFrameDt) real = kMaxFrameDt;
-            *dt = real;
+            if (live_fixed) {
+                *dt = live_fixed_dt;  // paced in ui_input; never a catch-up step
+            } else {
+                float real = float(double(now - last_frame_us) / 1.0e6);
+                if (real < kMinFrameDt) real = kMinFrameDt;
+                if (real > kMaxFrameDt) real = kMaxFrameDt;
+                *dt = real;
+            }
             if (frame.player) {
-                live_sample = PadSample{*dt, pad.lx, pad.ly, pad.rx, pad.ry,
-                    (pad.buttons & SCE_CTRL_SQUARE) != 0, (pad.buttons & SCE_CTRL_L3) != 0};
-                if (pad_record) std::fprintf(pad_record.get(), "%.9g %d %d %d %d %d\n",
+                // Arm the full-button path on every new player or world (death
+                // reload, chapter travel); keys held across it need a re-press.
+                const uint32_t generation = frame.world ? frame.world->generation() : 0;
+                if (frame.player != live_player || generation != live_generation) {
+                    if (frame.player == live_player) frame.player->release_live_keys();
+                    frame.player->use_live_buttons(true);
+                    live_player = frame.player;
+                    live_generation = generation;
+                    live_settle_frames = 0;
+                    live_input_unlocked = false;
+                    log_line(log, "game: live pad armed at frame %d (world generation %u)",
+                             frame.frame, unsigned(generation));
+                }
+                if (frame.gameplay_tick && frame.game && frame.game->pawn &&
+                    live_settle_frames < kLiveInputSettleFrames)
+                    ++live_settle_frames;
+                const uint32_t buttons = live_pad_buttons(pad_buttons);
+                if (live_settle_frames < kLiveInputSettleFrames) {
+                    // Startup / reload lock: neutral sticks, and held buttons
+                    // are released and need a fresh press once unlocked.
+                    live_sample = PadSample{};
+                    live_sample.dt = *dt;
+                    frame.player->apply_live_keys(buttons, false);
+                } else {
+                    if (!live_input_unlocked) {
+                        live_input_unlocked = true;
+                        log_line(log, "game: live input unlocked at frame %d", frame.frame);
+                    }
+                    live_sample = PadSample{*dt, pad.lx, pad.ly, pad.rx, pad.ry,
+                                            (buttons & kLivePadSquare) != 0, false};
+                    live_sample.buttons = buttons;
+                    // Gameplay ticks take sticks + buttons; paused / UI-captured
+                    // ticks deliver no press and release every held key.
+                    const auto action = frame.gameplay_tick ? frame.player->apply_pad(live_sample)
+                                                            : ContextActionResult{};
+                    if (!frame.gameplay_tick) frame.player->apply_live_keys(buttons, false);
+                    if (action.changed)
+                        log_line(log, "game: context %s accepted %d dispatched %d script_ok %d started %d",
+                                 action.pressed ? "press" : "release", action.accepted,
+                                 action.dispatched, action.script_ok, action.context_started);
+                }
+                if (pad_record) std::fprintf(pad_record.get(), "%.9g %d %d %d %d %d 0x%x\n",
                     double(*dt), live_sample.lx,live_sample.ly,live_sample.rx,live_sample.ry,
-                    int(live_sample.context_down));
-                const auto action = frame.gameplay_tick ? frame.player->apply_pad(live_sample)
-                                                        : ContextActionResult{};
-                if (action.changed)
-                    log_line(log, "game: context %s accepted %d dispatched %d script_ok %d started %d",
-                             action.pressed ? "press" : "release", action.accepted,
-                             action.dispatched, action.script_ok, action.context_started);
+                    int(live_sample.context_down), unsigned(live_sample.buttons));
             }
         }
         simulation_dt = *dt;
@@ -881,12 +1129,12 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         const auto cycle = percentiles(pipeline_cycle_ms, n-300, n);
         log_line(log, "pipeline frames %u..%u: tick %.2f/%.2f/%.2f skin %.2f/%.2f/%.2f "
             "submit %.2f/%.2f/%.2f wait %.2f/%.2f/%.2f CPU-work-max %.2f/%.2f/%.2f "
-            "(min/median/p99; max(tick,render), excludes pacing and snapshot)", unsigned(n-299), unsigned(n),
+            "(min/median/p99; max(tick,render), excludes pacing and snapshot)", unsigned(n-299+trimmed_frames), unsigned(n+trimmed_frames),
             t.min,t.median,t.p99,s.min,s.median,s.p99,sub.min,sub.median,sub.p99,
             w.min,w.median,w.p99,f.min,f.median,f.p99);
         log_line(log, "pipeline game frames %u..%u snapshot %.3f/%.3f/%.3f join %.3f/%.3f/%.3f "
             "cycle %.3f/%.3f/%.3f ms (min/median/p99; tick+join+snapshot, excludes pacing)",
-            unsigned(n-299),unsigned(n),snapshot.min,snapshot.median,snapshot.p99,
+            unsigned(n-299+trimmed_frames),unsigned(n+trimmed_frames),snapshot.min,snapshot.median,snapshot.p99,
             join.min,join.median,join.p99,cycle.min,cycle.median,cycle.p99);
     };
     auto end = [&](const ScenarioFrame& frame, double tick_ms_value) -> bool {
@@ -894,6 +1142,13 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         render_owner.wait(); // tick N already overlapped render N-1; bound lead to one
         if (pipeline) pipeline_join_ms.push_back(double(now_us()-join_start)/1000.);
         pipeline_windows();
+        if (!options.autopilot) {
+            // The render owner is idle here (joined above), so its vectors can move.
+            trimmed_frames += trim_telemetry(tick_ms, {&tick_ms, &skin_ms, &submit_ms, &wait_ms,
+                &frame_ms, &pipeline_snapshot_ms, &pipeline_join_ms, &pipeline_cycle_ms, &wall_ms});
+            trimmed_timing += trim_telemetry(fragment_done,
+                {&display_wait, &finish_wait, &vertex_done, &fragment_done});
+        }
         World& world = *frame.world;
         Object* pawn = frame.game ? frame.game->pawn : nullptr;
         const unsigned long long frame_start = now_us();
@@ -1173,13 +1428,15 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                 const auto submit_start = now_us();
                 if (s.ready) {
                     char overlay[256];
-                    std::snprintf(overlay,sizeof overlay,
+                    overlay[0] = '\0';
+                    if (options.hud_debug) std::snprintf(overlay,sizeof overlay,
                         "F%d PIPE1 LAG1 SLOT%d\nTICK %.1f SKIN %.1f SUBMIT %.1f WAIT %.1f\n"
                         "POS %.0f %.0f %.0f SPEED %.0f\nPOSE %s DRAWS %d", s.frame,s.frame&1,
                         s.tick,skin,submit_ms.empty()?0.:submit_ms.back(),wait,
                         s.camera.x,s.camera.y,s.camera.z,double(s.speed),s.pose,renderer.stats().draws);
                     renderer.apply_scene_snapshot(s.bindings);
-                    renderer.draw_frame(s.camera,overlay,particle_draw?&particle_frame:nullptr,
+                    renderer.draw_frame(s.camera,options.hud_debug ? overlay : nullptr,
+                                        particle_draw?&particle_frame:nullptr,
                                         options.scenario.particle_vis_probe,&s.ui,&s.language);
                 }
                 const double submit = double(now_us()-submit_start)/1000.;
@@ -1431,7 +1688,8 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                 const Vec3 vel = world.get_vec(pawn, "Velocity");
                 speed = std::sqrt(vel.x * vel.x + vel.y * vel.y + vel.z * vel.z);
             }
-            std::snprintf(overlay, sizeof overlay,
+            overlay[0] = '\0';
+            if (options.hud_debug) std::snprintf(overlay, sizeof overlay,
                           "F%d FPS %.1f %.1fMS\nTICK %.1f SKIN %.1f SUBMIT %.1f WAIT %.1f\n"
                           "POS %.0f %.0f %.0f SPEED %.0f\nPOSE %s DRAWS %d",
                           frame.frame, frame_total > 0.0 ? 1000.0 / frame_total : 0.0, frame_total,
@@ -1446,7 +1704,8 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             const Streaming* stream = streaming_instance();
             renderer.synchronize_scene(world, stream ? &stream->state() : nullptr);
             const auto ui = world.ui().runtime().views();
-            renderer.draw_frame(camera,overlay,particle_draw?&particle_frame:nullptr,
+            renderer.draw_frame(camera,options.hud_debug ? overlay : nullptr,
+                                particle_draw?&particle_frame:nullptr,
                                 options.scenario.particle_vis_probe,&ui,&world.ui().language());
             submit_value = double(now_us() - submit_start) / 1000.0;
         }
@@ -1457,11 +1716,13 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         const int frame_no = frame.frame + 1;
         if (frame_no % 300 == 0) {
             const size_t from = frame_no >= 300 ? size_t(frame_no - 300) : 0;
-            const Percentiles t = percentiles(tick_ms, from, tick_ms.size());
-            const Percentiles s = percentiles(skin_ms, from, skin_ms.size());
-            const Percentiles sub = percentiles(submit_ms, from, submit_ms.size());
-            const Percentiles w = percentiles(wait_ms, from, wait_ms.size());
-            const Percentiles f = percentiles(frame_ms, from, frame_ms.size());
+            // Index into the (live-trimmed) vectors; 0 trimmed on autopilot.
+            const size_t at = from >= trimmed_frames ? from - trimmed_frames : 0;
+            const Percentiles t = percentiles(tick_ms, at, tick_ms.size());
+            const Percentiles s = percentiles(skin_ms, at, skin_ms.size());
+            const Percentiles sub = percentiles(submit_ms, at, submit_ms.size());
+            const Percentiles w = percentiles(wait_ms, at, wait_ms.size());
+            const Percentiles f = percentiles(frame_ms, at, frame_ms.size());
             log_line(log,
                      "game frames %d..%d: tick ms %.2f/%.2f/%.2f skin %.2f/%.2f/%.2f "
                      "submit %.2f/%.2f/%.2f gpu wait %.2f/%.2f/%.2f frame %.2f/%.2f/%.2f "
@@ -1475,13 +1736,18 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
 
     opt.frames.begin = begin;
     opt.frames.end = end;
-    log_line(log, "game mode: %s, ticks %d, dt %.6f, autopilot %s, scene %s, alice %s",
-             options.autopilot ? "fixed-step autopilot" : "live pad + frame time", opt.ticks,
+    log_line(log, "game mode: %s, ticks %d%s, dt %.6f, autopilot %s, scene %s, alice %s",
+             options.autopilot ? "fixed-step autopilot"
+                 : live_fixed ? "live pad + paced fixed step" : "live pad + frame time", opt.ticks,
+             live_unlimited ? " (unlimited, START+SELECT 1 s quits)" : "",
              double(opt.dt), options.pace_autopilot ? "paced" : options.autopilot ? "yes" : "no", options.scene_path.c_str(),
              alice.have_mesh ? "yes" : "no");
 
     if (pipeline) log_line(log, "pipeline 1: render owner thread, snapshots 2, skin slots 2, latency 1 frame; "
         "normals every frame; CPU-work-max excludes snapshot/pacing; compare wall throughput too");
+    // The world startup blocks for seconds; this banner stays on screen until
+    // the first game frame replaces it.
+    render_owner.call([&] { renderer.present_loading_banner("LOADING ALICE..."); });
     const unsigned long long run_start = now_us();
     ScenarioStats scenario_stats;
     int rc = 1;
@@ -1501,17 +1767,30 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     // drain final frame once; no stale/first-frame zero sample
     if (!fragment_done.empty()) timing_log("summary", 0, fragment_done.size());
 
-    if (!options.scenario.startup_profile && tick_ms.size() > 30) {
-        const auto steady_tick = percentiles(tick_ms, 30, tick_ms.size());
-        const auto steady_frame = percentiles(frame_ms, 30, frame_ms.size());
-        const auto steady_submit = percentiles(submit_ms, 30, submit_ms.size());
-        log_line(log, "game steady ticks 31..%u tick %.3f/%.3f/%.3f frame %.3f/%.3f/%.3f "
+    if (trimmed_frames || trimmed_timing)
+        log_line(log, "game live telemetry: summaries cover the last %u frames "
+                      "(%u older frames and %u GPU samples dropped to bound memory)",
+                 unsigned(tick_ms.size()), unsigned(trimmed_frames), unsigned(trimmed_timing));
+    if (live_fixed)
+        log_line(log, "game live pacing: fixed %.6f s step, %d deadline rebases (startup excluded)",
+                 double(live_fixed_dt), live_rebases);
+    // Trimmed live sessions have no startup frames left to skip.
+    const size_t steady_from = trimmed_frames ? 0 : 30;
+    if (!options.scenario.startup_profile && tick_ms.size() > steady_from) {
+        const auto steady_tick = percentiles(tick_ms, steady_from, tick_ms.size());
+        const auto steady_frame = percentiles(frame_ms, steady_from, frame_ms.size());
+        const auto steady_submit = percentiles(submit_ms, steady_from, submit_ms.size());
+        log_line(log, "game steady ticks %u..%u tick %.3f/%.3f/%.3f frame %.3f/%.3f/%.3f "
                  "submit %.3f/%.3f/%.3f ms (p50/p95/p99)",
-                 static_cast<unsigned>(tick_ms.size()), steady_tick.median, steady_tick.p95, steady_tick.p99,
+                 unsigned(steady_from + trimmed_frames + 1),
+                 static_cast<unsigned>(tick_ms.size() + trimmed_frames), steady_tick.median, steady_tick.p95, steady_tick.p99,
                  steady_frame.median, steady_frame.p95, steady_frame.p99,
                  steady_submit.median, steady_submit.p95, steady_submit.p99);
     }
-    if (options.timing_window_first > 0 && size_t(options.timing_window_first) <= tick_ms.size()) {
+    if (trimmed_frames && options.timing_window_first > 0) {
+        log_line(log, "game window ticks %d..%d skipped: live telemetry was trimmed",
+                 options.timing_window_first, options.timing_window_last);
+    } else if (options.timing_window_first > 0 && size_t(options.timing_window_first) <= tick_ms.size()) {
         const size_t from = size_t(options.timing_window_first - 1);
         const size_t to = std::min(tick_ms.size(), size_t(options.timing_window_last));
         const auto wt = percentiles(tick_ms, from, to);
@@ -1528,11 +1807,11 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     const Percentiles w = percentiles(wait_ms, 0, wait_ms.size());
     const Percentiles f = percentiles(frame_ms, 0, frame_ms.size());
     {
-        const size_t n = wall_ms.size(), from = n > 300 ? 300 : 0;
+        const size_t n = wall_ms.size(), from = trimmed_frames ? 0 : n > 300 ? 300 : 0;
         const Percentiles wc = percentiles(wall_ms, from, n);
         log_line(log, "game wall cycle frames %u..%u: %.2f/%.2f/%.2f/%.2f ms "
                       "(min/median/p99/max; begin-to-begin minus pacing sleep; pipeline %d)",
-                 unsigned(from + 1), unsigned(n), wc.min, wc.median, wc.p99, wc.max,
+                 unsigned(from + trimmed_frames + 1), unsigned(n + trimmed_frames), wc.min, wc.median, wc.p99, wc.max,
                  int(pipeline));
         log_line(log, "game wall cycle p95 %.2f ms; worst tick %.2f ms", wc.p95, t.max);
     }
@@ -1567,7 +1846,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                   "(positions every frame)%s",
              out->pose_animtree_frames, out->pose_van_frames, alice.switches, camera_pulls,
              pad_errors,
-             frames_stopped ? " (stopped by START)" : "");
+             frames_stopped ? " (stopped by START+SELECT)" : "");
     if (npcs.stat_frames > 0) {
         const int n = npcs.stat_frames;
         auto median_of = [n](const int* hist) {

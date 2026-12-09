@@ -71,8 +71,19 @@ struct GameAppOptions {
     bool skin_neon = false;
     int skin_stress = 0; // pipeline-only render benchmark: extra NPC copies, never drawn
     bool pad_record = false; // explicit per-frame transcript at ux0:data/amr/pad.txt
+    // run.cfg `live_dt fixed|variable` (live pad only; autopilot ignores it).
+    // fixed: every tick advances ScenarioOptions::dt and the loop paces to a
+    // wall deadline, rebased after startup and after any late frame/hitch.
+    // variable: the measured frame time, clamped to [1/240, 0.1] s.
+    bool live_dt_fixed = true;
+    // run.cfg `hud_debug 0|1`: the top-left frame/timing text overlay.
+    bool hud_debug = true;
+    // run.cfg `require_ui 0|1`: a chapter1.aui load failure (or a UI not ready
+    // within the startup gate) shows an error banner and exits nonzero.
+    bool require_ui = false;
     // 0 = ScenarioOptions::ticks; otherwise cap the frame count (the Vita3K
-    // functional check uses the run file's ticks).
+    // functional check uses the run file's ticks). On the live pad,
+    // ScenarioOptions::ticks 0 means unlimited play (until START+SELECT 1 s).
     int max_frames = 0;
     ScenarioOptions scenario;
 };

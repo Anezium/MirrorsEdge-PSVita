@@ -388,6 +388,21 @@ std::string take_run_mode(std::string* text, std::string* autopilot, bool* profi
             else log_line("run config invalid pipeline %s; retaining default", v.c_str());
             continue;
         }
+        // Live pad only (autopilot ignores them): the tick step, the debug text
+        // overlay and the required native UI gate.
+        if (key == "live_dt") {
+            const std::string v = sep == std::string::npos ? "" : trim(t.substr(sep + 1));
+            if (v == "fixed" || v == "variable") bisect->live_dt_fixed = v == "fixed";
+            else log_line("run config invalid live_dt %s; retaining default (fixed)", v.c_str());
+            continue;
+        }
+        if (key == "hud_debug" || key == "require_ui") {
+            const std::string v = sep == std::string::npos ? "" : trim(t.substr(sep + 1));
+            bool* flag = key == "hud_debug" ? &bisect->hud_debug : &bisect->require_ui;
+            if (v == "0" || v == "1") *flag = v == "1";
+            else log_line("run config invalid %s %s; retaining default", key.c_str(), v.c_str());
+            continue;
+        }
         if (key == "skin_stress") {
             const std::string v = sep == std::string::npos ? "" : trim(t.substr(sep + 1));
             char* end = nullptr; long n = std::strtol(v.c_str(), &end, 10);
