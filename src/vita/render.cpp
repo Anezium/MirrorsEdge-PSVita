@@ -189,6 +189,19 @@ SceGxmTextureFormat vtex_format(uint8_t format, bool* known) {
     }
 }
 
+// Straight alpha blending, shared by the UI pipeline and the scene families.
+SceGxmBlendInfo alpha_blend_info() {
+    SceGxmBlendInfo blend{};
+    blend.colorFunc = SCE_GXM_BLEND_FUNC_ADD;
+    blend.alphaFunc = SCE_GXM_BLEND_FUNC_ADD;
+    blend.colorSrc = SCE_GXM_BLEND_FACTOR_SRC_ALPHA;
+    blend.colorDst = SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    blend.alphaSrc = SCE_GXM_BLEND_FACTOR_SRC_ALPHA;
+    blend.alphaDst = SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    blend.colorMask = SCE_GXM_COLOR_MASK_ALL;
+    return blend;
+}
+
 }  // namespace
 
 bool Renderer::alloc_block(MemBlock* block, size_t size, SceKernelMemBlockType type,
@@ -492,6 +505,85 @@ bool Renderer::init(int width, int height, LogFn log) {
     if (log) log(timing_ready ?
         "render: GPU notification observer enabled; submit-start to vertex/fragment completion (CPU observed, scheduling upper bound; not GPU execution duration)" :
         "render: GPU notification observer unavailable");
+    // The loading banner and the native UI must work before upload_scene():
+    // the font atlas, clear quad, UI streams (build_ui adds them to user_bytes)
+    // and the unlit tex_v/tex_f pipeline are created here, once.
+    // Anything allocated before a failure is released by shutdown().
+    if (!create_ui_pipeline(log) || !build_ui(log)) {
+        if (error_.empty()) error_ = "UI pipeline/resources init failed";
+        return false;
+    }
+    std::snprintf(line, sizeof line, "render: UI/banner resources ready at init (%u B user)",
+                  unsigned(ui_mem_.size));
+    if (log) log(line);
+    return true;
+}
+
+bool Renderer::create_ui_pipeline(LogFn log) {
+    if (vertex_program_ && fragment_opaque_ && fragment_blend_) return true;
+    if ((!prog_tex_v_.id && !load_program("tex_v", "app0:shaders", true, &prog_tex_v_, log)) ||
+        (!prog_tex_f_.id && !load_program("tex_f", "app0:shaders", false, &prog_tex_f_, log)))
+        return false;
+    const SceGxmProgramParameter* pos =
+        sceGxmProgramFindParameterByName(prog_tex_v_.gxm, "aPosition");
+    const SceGxmProgramParameter* uv =
+        sceGxmProgramFindParameterByName(prog_tex_v_.gxm, "aTexcoord");
+    wvp_param_ = sceGxmProgramFindParameterByName(prog_tex_v_.gxm, "wvp");
+    tint_param_ = sceGxmProgramFindParameterByName(prog_tex_f_.gxm, "uTint");
+    alpha_param_ = sceGxmProgramFindParameterByName(prog_tex_f_.gxm, "uAlphaCutoff");
+    texture_param_ = sceGxmProgramFindParameterByName(prog_tex_f_.gxm, "tex");
+    if (texture_param_)
+        texture_unit_ = sceGxmProgramParameterGetResourceIndex(texture_param_);
+    if (!pos || !uv || !wvp_param_ || !tint_param_ || !texture_param_ || !alpha_param_) {
+        error_ = "shader parameter missing (aPosition/aTexcoord/wvp/uTint/tex)";
+        if (log) log(error_.c_str());
+        return false;
+    }
+    int rc = 0;
+    if (!vertex_program_) {
+        SceGxmVertexAttribute attributes[2]{};
+        attributes[0].streamIndex = 0;
+        attributes[0].offset = 0;
+        attributes[0].format = SCE_GXM_ATTRIBUTE_FORMAT_F32;
+        attributes[0].componentCount = 3;
+        attributes[0].regIndex = sceGxmProgramParameterGetResourceIndex(pos);
+        attributes[1].streamIndex = 0;
+        attributes[1].offset = 12;
+        attributes[1].format = SCE_GXM_ATTRIBUTE_FORMAT_F16;
+        attributes[1].componentCount = 2;
+        attributes[1].regIndex = sceGxmProgramParameterGetResourceIndex(uv);
+        SceGxmVertexStream stream{};
+        stream.stride = kVertexStride;
+        stream.indexSource = SCE_GXM_INDEX_SOURCE_INDEX_16BIT;
+        rc = sceGxmShaderPatcherCreateVertexProgram(patcher_, prog_tex_v_.id, attributes, 2,
+                                                    &stream, 1, &vertex_program_);
+        log_gxm(rc, "CreateVertexProgram(tex)", log);
+        if (rc < 0) {
+            vertex_program_ = nullptr;
+            return false;
+        }
+    }
+    if (!fragment_opaque_) {
+        rc = sceGxmShaderPatcherCreateFragmentProgram(
+            patcher_, prog_tex_f_.id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
+            SCE_GXM_MULTISAMPLE_NONE, nullptr, prog_tex_v_.gxm, &fragment_opaque_);
+        log_gxm(rc, "CreateFragmentProgram(opaque)", log);
+        if (rc < 0) {
+            fragment_opaque_ = nullptr;
+            return false;
+        }
+    }
+    if (!fragment_blend_) {
+        const SceGxmBlendInfo blend = alpha_blend_info();
+        rc = sceGxmShaderPatcherCreateFragmentProgram(
+            patcher_, prog_tex_f_.id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
+            SCE_GXM_MULTISAMPLE_NONE, &blend, prog_tex_v_.gxm, &fragment_blend_);
+        log_gxm(rc, "CreateFragmentProgram(blend)", log);
+        if (rc < 0) {
+            fragment_blend_ = nullptr;
+            return false;
+        }
+    }
     return true;
 }
 
@@ -562,9 +654,8 @@ bool Renderer::load_program(const char* name, const std::string& shader_dir, boo
 }
 
 bool Renderer::create_pipelines(LogFn log) {
-    if (!load_program("tex_v", "app0:shaders", true, &prog_tex_v_, log) ||
-        !load_program("tex_f", "app0:shaders", false, &prog_tex_f_, log))
-        return false;
+    // Normally already created by init(); a no-op then.
+    if (!create_ui_pipeline(log)) return false;
     // The level's lit pair samples a second texture (the cooked lightmap) at
     // the second UV set. It is one draw per material, not a second pass.
     if (!load_program("tex_lit_v", "app0:shaders", true, &prog_tex_lit_v_, log) ||
@@ -607,21 +698,6 @@ bool Renderer::create_pipelines(LogFn log) {
             prog_tex_v_.gxm, &fragment_post_);
         if (rc < 0) { error_ = "post fragment patch failed"; return false; }
     }
-    const SceGxmProgramParameter* pos =
-        sceGxmProgramFindParameterByName(prog_tex_v_.gxm, "aPosition");
-    const SceGxmProgramParameter* uv =
-        sceGxmProgramFindParameterByName(prog_tex_v_.gxm, "aTexcoord");
-    wvp_param_ = sceGxmProgramFindParameterByName(prog_tex_v_.gxm, "wvp");
-    tint_param_ = sceGxmProgramFindParameterByName(prog_tex_f_.gxm, "uTint");
-    alpha_param_ = sceGxmProgramFindParameterByName(prog_tex_f_.gxm, "uAlphaCutoff");
-    texture_param_ = sceGxmProgramFindParameterByName(prog_tex_f_.gxm, "tex");
-    if (texture_param_)
-        texture_unit_ = sceGxmProgramParameterGetResourceIndex(texture_param_);
-    if (!pos || !uv || !wvp_param_ || !tint_param_ || !texture_param_ || !alpha_param_) {
-        error_ = "shader parameter missing (aPosition/aTexcoord/wvp/uTint/tex)";
-        if (log) log(error_.c_str());
-        return false;
-    }
     const SceGxmProgramParameter* lit_pos =
         sceGxmProgramFindParameterByName(prog_tex_lit_v_.gxm, "aPosition");
     const SceGxmProgramParameter* lit_uv =
@@ -644,7 +720,8 @@ bool Renderer::create_pipelines(LogFn log) {
     dir_tint_param_ = sceGxmProgramFindParameterByName(prog_tex_lit_f_.gxm, "uDirTint");
     if (!dir_tint_param_) {
         error_ = "irradiance transfer flag missing (rebuild tex_lit_f.gxp)";
-        if (log) log(error_.c_str());return false;
+        if (log) log(error_.c_str());
+        return false;
     }
     if (!lit_pos || !lit_uv || !lit_lm || !lit_wvp || !lit_tint || !lit_tex ||
         !lm_tint_param_ || !lm_texture_param_ || !lit_alpha_param_) {
@@ -652,25 +729,6 @@ bool Renderer::create_pipelines(LogFn log) {
         if (log) log(error_.c_str());
         return false;
     }
-
-    SceGxmVertexAttribute attributes[2]{};
-    attributes[0].streamIndex = 0;
-    attributes[0].offset = 0;
-    attributes[0].format = SCE_GXM_ATTRIBUTE_FORMAT_F32;
-    attributes[0].componentCount = 3;
-    attributes[0].regIndex = sceGxmProgramParameterGetResourceIndex(pos);
-    attributes[1].streamIndex = 0;
-    attributes[1].offset = 12;
-    attributes[1].format = SCE_GXM_ATTRIBUTE_FORMAT_F16;
-    attributes[1].componentCount = 2;
-    attributes[1].regIndex = sceGxmProgramParameterGetResourceIndex(uv);
-    SceGxmVertexStream stream{};
-    stream.stride = kVertexStride;
-    stream.indexSource = SCE_GXM_INDEX_SOURCE_INDEX_16BIT;
-    int rc = sceGxmShaderPatcherCreateVertexProgram(patcher_, prog_tex_v_.id, attributes, 2,
-                                                    &stream, 1, &vertex_program_);
-    log_gxm(rc, "CreateVertexProgram(tex)", log);
-    if (rc < 0) return false;
 
     // One 24-byte stream: position, half diffuse UV and float irradiance UV.
     // Upload reuses the unused packed-normal bytes for the wider UV pair.
@@ -693,7 +751,7 @@ bool Renderer::create_pipelines(LogFn log) {
     SceGxmVertexStream lit_stream{};
     lit_stream.stride = kVertexStride;
     lit_stream.indexSource = SCE_GXM_INDEX_SOURCE_INDEX_16BIT;
-    rc = sceGxmShaderPatcherCreateVertexProgram(patcher_, prog_tex_lit_v_.id, lit_attributes, 3,
+    int rc = sceGxmShaderPatcherCreateVertexProgram(patcher_, prog_tex_lit_v_.id, lit_attributes, 3,
                                                 &lit_stream, 1, &vertex_program_lit_);
     log_gxm(rc, "CreateVertexProgram(tex_lit)", log);
     if (rc < 0) return false;
@@ -783,25 +841,8 @@ bool Renderer::create_pipelines(LogFn log) {
     log_gxm(rc, "CreateVertexProgram(tex_char)", log);
     if (rc < 0) return false;
 
-    SceGxmBlendInfo blend{};
-    blend.colorFunc = SCE_GXM_BLEND_FUNC_ADD;
-    blend.alphaFunc = SCE_GXM_BLEND_FUNC_ADD;
-    blend.colorSrc = SCE_GXM_BLEND_FACTOR_SRC_ALPHA;
-    blend.colorDst = SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-    blend.alphaSrc = SCE_GXM_BLEND_FACTOR_SRC_ALPHA;
-    blend.alphaDst = SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-    blend.colorMask = SCE_GXM_COLOR_MASK_ALL;
-
-    rc = sceGxmShaderPatcherCreateFragmentProgram(
-        patcher_, prog_tex_f_.id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
-        SCE_GXM_MULTISAMPLE_NONE, nullptr, prog_tex_v_.gxm, &fragment_opaque_);
-    log_gxm(rc, "CreateFragmentProgram(opaque)", log);
-    if (rc < 0) return false;
-    rc = sceGxmShaderPatcherCreateFragmentProgram(
-        patcher_, prog_tex_f_.id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
-        SCE_GXM_MULTISAMPLE_NONE, &blend, prog_tex_v_.gxm, &fragment_blend_);
-    log_gxm(rc, "CreateFragmentProgram(blend)", log);
-    if (rc < 0) return false;
+    // fragment_opaque_ / fragment_blend_ come from create_ui_pipeline().
+    const SceGxmBlendInfo blend = alpha_blend_info();
 
     SceGxmBlendInfo additive = blend;
     additive.colorSrc = SCE_GXM_BLEND_FACTOR_ONE;
@@ -1272,6 +1313,7 @@ bool Renderer::build_textures(const SceneData& scene, const std::string& texture
 }
 
 bool Renderer::build_ui(LogFn log) {
+    if (ui_mem_.base && clear_vertices_) return true;
     const size_t font_bytes = size_t(kAtlasW) * kAtlasH * 4;
     const size_t ui_vertices = size_t(kMaxUiQuads) * 4 * sizeof(UiVertex) * 2;
     const size_t ui_indices = size_t(kMaxUiQuads) * 6 * sizeof(uint16_t);
@@ -1321,10 +1363,23 @@ bool Renderer::build_ui(LogFn log) {
             }
         }
     }
+    // A failed texture init leaves nothing half-built: the block is released and
+    // every pointer into it cleared, so a later build_ui() retries from scratch
+    // and shutdown() never sees a dangling stream.
+    auto release = [&] {
+        stats_.user_bytes -= ui_mem_.size;
+        free_block(&ui_mem_);
+        font_data_ = white_data_ = clear_vertices_ = upscale_vertices_ = nullptr;
+        ui_vertices_[0] = ui_vertices_[1] = nullptr;
+        ui_indices_ = clear_indices_ = nullptr;
+    };
     int rc = sceGxmTextureInitLinear(&font_texture_, font_data_,
                                      SCE_GXM_TEXTURE_FORMAT_A8B8G8R8, kAtlasW, kAtlasH, 1);
     log_gxm(rc, "sceGxmTextureInitLinear(font)", log);
-    if (rc < 0) return false;
+    if (rc < 0) {
+        release();
+        return false;
+    }
     sceGxmTextureSetMinFilter(&font_texture_, SCE_GXM_TEXTURE_FILTER_POINT);
     sceGxmTextureSetMagFilter(&font_texture_, SCE_GXM_TEXTURE_FILTER_POINT);
     sceGxmTextureSetUAddrMode(&font_texture_, SCE_GXM_TEXTURE_ADDR_CLAMP);
@@ -1333,7 +1388,10 @@ bool Renderer::build_ui(LogFn log) {
     rc = sceGxmTextureInitLinear(&white_texture_, white_data_,
                                  SCE_GXM_TEXTURE_FORMAT_A8B8G8R8, 8, 8, 1);
     log_gxm(rc, "sceGxmTextureInitLinear(white)", log);
-    if (rc < 0) return false;
+    if (rc < 0) {
+        release();
+        return false;
+    }
 
     UiVertex* clear = static_cast<UiVertex*>(clear_vertices_);
     const float z = 1.0f;
@@ -1414,6 +1472,7 @@ bool Renderer::upload_scene(const SceneData& input, const std::string& texture_d
     }
     if(log){char line[160];std::snprintf(line,sizeof line,"render: lod_merge %d lod_index16 %d lod_merge_extent %.3f",lod_options_.merge,lod_options_.index16,double(lod_options_.merge_extent));log(line);}
     if(log) { char line[192];std::snprintf(line,sizeof line,"render: lod %d bias %.3f clusters %u groups %u sidecar %u B",lod_options_.enabled,double(lod_options_.bias),unsigned(lods_.clusters.size()),unsigned(lods_.groups.size()),unsigned(lods_.file_bytes));log(line); }
+    // Normally created by init() (the loading banner needs it first); no-op then.
     if (!build_ui(log)) return false;
     // Character lighting lives beside the irradiance atlas; a missing file is
     // not an error (the pack may be a pre-BS one), it only keeps them unlit.
@@ -2119,8 +2178,13 @@ bool Renderer::load_ui(const std::string& path) {
     ui_pages_.clear();
     ui_resident_.clear();
     ui_sticky_.clear();
+    ui_draws_.clear();
     ui_load_error_.clear();
     ui_atlas_error_logged_ = false;
+    ui_hud_uploaded_ = false;
+    // A new image invalidates any completed or failed prewarm: re-arm it (for
+    // the last requested language) if it was ever armed, else stay Off.
+    ui_prewarm_done_lang_.clear();
     if (ui_prewarm_ != UiPrewarm::Off) ui_prewarm_ = UiPrewarm::Pending;
     try {
         ui_staging_ = std::make_unique<UiStaging>(path);
@@ -2133,10 +2197,13 @@ bool Renderer::load_ui(const std::string& path) {
 }
 
 bool Renderer::ui_ready() const {
-    return ui_staging_ && ui_staging_->layout();
+    // Published CPU layout is not enough: the HUD only draws once its pinned
+    // pages are in the CDRAM atlas with bound textures (upload_ui_hud()).
+    return ui_load_error_.empty() && ui_staging_ && ui_staging_->layout() && ui_hud_uploaded_;
 }
 
 bool Renderer::ui_failed() const {
+    // load_ui() errors and HUD CDRAM/bind failures (fail_ui()).
     if (!ui_load_error_.empty()) return true;
     // The worker publishes the layout only after the index and the pinned
     // pages staged; a failure before that point is permanent.
@@ -2152,7 +2219,58 @@ const char* Renderer::ui_error() const {
 
 void Renderer::prewarm_ui_pages(const std::string& language) {
     ui_prewarm_language_ = language.empty() ? std::string("INT") : language;
-    if (ui_prewarm_ != UiPrewarm::Done) ui_prewarm_ = UiPrewarm::Pending;
+    // Done for this very language: nothing to do. Anything else (never armed,
+    // failed, in progress, or done for another language) (re)arms it.
+    if (ui_prewarm_ == UiPrewarm::Done && ui_prewarm_done_lang_ == ui_prewarm_language_) return;
+    ui_prewarm_ = UiPrewarm::Pending;
+}
+
+void Renderer::fail_ui(const std::string& reason) {
+    ui_draws_.clear();
+    if (!ui_load_error_.empty()) return;  // keep the first fatal reason
+    ui_load_error_ = reason;
+    if (log_) log_(ui_load_error_.c_str());
+}
+
+void Renderer::upload_ui_hud() {
+    if (ui_hud_uploaded_ || !ui_load_error_.empty()) return;
+    const auto* layout = ui_staging_->layout();
+    if (!layout) return;
+    const std::vector<uint16_t> pinned = layout->pinned_pages();
+    // The worker publishes the layout only after the pinned pages staged.
+    for (uint16_t id : pinned)
+        if (!ui_pages_[id].ready && !ui_staging_->pixels(id)) {
+            fail_ui("native UI: pinned HUD page not staged");
+            return;
+        }
+    if (!ensure_ui_atlas()) {
+        fail_ui("native UI: CDRAM arena allocation failed (HUD atlas)");
+        return;
+    }
+    size_t uploaded = 0;
+    for (uint16_t id : pinned) {
+        // Sticky first: the prewarm and large menus evict from the back, so the
+        // HUD pages are the last to leave.
+        if (std::find(ui_sticky_.begin(), ui_sticky_.end(), id) == ui_sticky_.end())
+            ui_sticky_.insert(ui_sticky_.begin(), id);
+        if (ui_pages_[id].ready) continue;
+        if (!place_ui_page(id, ui_staging_->pixels(id))) {
+            char line[96];
+            std::snprintf(line, sizeof line,
+                          "native UI: HUD page %u CDRAM upload/texture bind failed", unsigned(id));
+            fail_ui(line);
+            return;
+        }
+        uploaded += layout->page(id).bytes;
+    }
+    ui_hud_uploaded_ = true;
+    if (log_) {
+        char line[128];
+        std::snprintf(line, sizeof line,
+                      "native UI: HUD resident, %u pinned pages, %u B uploaded to CDRAM",
+                      unsigned(pinned.size()), unsigned(uploaded));
+        log_(line);
+    }
 }
 
 bool Renderer::ensure_ui_atlas() {
@@ -2217,7 +2335,9 @@ bool Renderer::place_ui_page(uint16_t id, const uint8_t* pixels) {
 }
 
 bool Renderer::advance_ui_prewarm(UiAsset active, size_t upload_cap) {
-    if (ui_prewarm_ == UiPrewarm::Off || ui_prewarm_ == UiPrewarm::Done) return false;
+    if (ui_prewarm_ == UiPrewarm::Off || ui_prewarm_ == UiPrewarm::Done ||
+        ui_prewarm_ == UiPrewarm::Failed)
+        return false;
     const auto* layout = ui_staging_->layout();
     if (!layout) return false;
     // A real movie owns the staging slot; resume once it closes.
@@ -2235,8 +2355,8 @@ bool Renderer::advance_ui_prewarm(UiAsset active, size_t upload_cap) {
     for (uint16_t id : wanted)
         if (!ui_pages_[id].ready && !ui_staging_->pixels(id)) {
             if (const auto* error = ui_staging_->error()) {
-                if (log_) log_(("native UI prewarm skipped: " + *error).c_str());
-                ui_prewarm_ = UiPrewarm::Off;
+                if (log_) log_(("native UI prewarm failed: " + *error).c_str());
+                ui_prewarm_ = UiPrewarm::Failed;
                 return false;
             }
             return true;  // still staging: keep the slot
@@ -2251,22 +2371,26 @@ bool Renderer::advance_ui_prewarm(UiAsset active, size_t upload_cap) {
         if (!ui_pages_[id].ready) total += extent(id);
     if (total > budget) return false;  // retry once the active pages shrink
     if (!ensure_ui_atlas()) {
-        if (log_) log_("native UI prewarm skipped: CDRAM arena allocation failed");
-        ui_prewarm_ = UiPrewarm::Off;
+        if (log_) log_("native UI prewarm failed: CDRAM arena allocation failed");
+        ui_prewarm_ = UiPrewarm::Failed;
         return false;
     }
+    // The sticky set is exactly this language's wanted pages (pinned first):
+    // a previous language's chalkboard pages become evictable.
+    ui_sticky_ = wanted;
     size_t uploaded = 0;
     for (uint16_t id : wanted) {
-        if (std::find(ui_sticky_.begin(), ui_sticky_.end(), id) == ui_sticky_.end())
-            ui_sticky_.push_back(id);
         if (ui_pages_[id].ready) continue;
-        if (uploaded >= upload_cap) return true;  // continue next frame, slot held
+        // Hard cap, checked before the upload; the first page of a frame is
+        // always allowed so one page above the cap cannot starve the prewarm.
+        const size_t page_bytes = layout->page(id).bytes;
+        if (uploaded && uploaded + page_bytes > upload_cap) return true;  // next frame, slot held
         if (!place_ui_page(id, ui_staging_->pixels(id))) {
-            if (log_) log_("native UI prewarm skipped: atlas placement failed");
-            ui_prewarm_ = UiPrewarm::Off;
+            if (log_) log_("native UI prewarm failed: atlas placement failed");
+            ui_prewarm_ = UiPrewarm::Failed;
             return false;
         }
-        uploaded += layout->page(id).bytes;
+        uploaded += page_bytes;
     }
     size_t sticky = 0;
     for (uint16_t id : ui_sticky_) sticky += layout->page(id).bytes;
@@ -2279,6 +2403,7 @@ bool Renderer::advance_ui_prewarm(UiAsset active, size_t upload_cap) {
         log_(line);
     }
     ui_prewarm_ = UiPrewarm::Done;
+    ui_prewarm_done_lang_ = language;
     return false;
 }
 
@@ -2313,6 +2438,9 @@ void Renderer::prepare_ui(const std::vector<UiView>* ui, const std::string* lang
         ui_needed_.reserve(ui_pages_.size());
         ui_resident_.reserve(ui_pages_.size());
     }
+    // Required for ui_ready(): the pinned HUD pages in CDRAM, before anything
+    // optional (the prewarm) competes for the atlas.
+    upload_ui_hud();
 
     UiAsset active = UiAsset::Unknown;
     if (ui && language)
@@ -2357,6 +2485,7 @@ void Renderer::prepare_ui(const std::vector<UiView>* ui, const std::string* lang
         return;
     }
     if (bytes && !ensure_ui_atlas()) {
+        fail_ui("native UI: CDRAM arena allocation failed");
         fail("native UI: CDRAM arena allocation failed");
         return;
     }
@@ -2396,6 +2525,11 @@ void Renderer::prepare_ui(const std::vector<UiView>* ui, const std::string* lang
             return;
         }
         if (!place_ui_page(id, pixels)) {
+            // A pinned HUD page that cannot be re-placed or bound makes the HUD
+            // undrawable: fatal for `require_ui`. Movie pages only drop the frame.
+            const auto pinned = layout->pinned_pages();
+            if (std::find(pinned.begin(), pinned.end(), id) != pinned.end())
+                fail_ui("native UI: HUD page CDRAM upload/texture bind failed");
             fail("native UI: atlas upload failed");
             return;
         }
@@ -2498,20 +2632,36 @@ void Renderer::draw_upscale_quad() {
 }
 
 void Renderer::present_loading_banner(const char* text) {
-    if (!context_ || !render_target_ || !clear_vertices_) return;
+    // Everything below is created by init(); nothing here depends on
+    // upload_scene() (scene programs, HSR variants, render_scale target).
+    if (!context_ || !render_target_ || !clear_vertices_ || !clear_indices_ ||
+        !vertex_program_ || !fragment_opaque_ || !fragment_blend_)
+        return;
     if (!waited_previous_frame_) wait_previous_frame();
     waited_previous_frame_ = false;
     draw_calls_ = 0;
-    // No views: retires unused atlas pages and lets the UI prewarm finish in
-    // one go while nothing else competes for the frame.
+    // No views: uploads the pinned HUD pages, retires unused atlas pages and
+    // lets the UI prewarm finish in one go while nothing else competes.
     prepare_ui(nullptr, nullptr, size_t(-1));
 
+    auto submit_failed = [&](int rc, const char* what) {
+        if (ui_banner_error_logged_) return;
+        ui_banner_error_logged_ = true;
+        log_gxm(rc, what, log_);
+    };
     const int current = back_;
-    sceGxmBeginScene(context_, 0, render_target_, nullptr, nullptr, display_sync_[current],
-                     &color_surface_[current], &depth_surface_);
+    int rc = sceGxmBeginScene(context_, 0, render_target_, nullptr, nullptr,
+                              display_sync_[current], &color_surface_[current], &depth_surface_);
+    if (rc < 0) {
+        submit_failed(rc, "loading banner sceGxmBeginScene");
+        return;  // nothing submitted: buffers and submitted_frames() unchanged
+    }
     sceGxmSetDefaultRegionClipAndViewport(context_, unsigned(width_), unsigned(height_));
     sceGxmSetVertexProgram(context_, vertex_program_);
-    bind_material_fragment(0, false);
+    // The unlit legacy program directly: the HSR variants only exist after
+    // create_pipelines(), and the clear quad must not depend on them.
+    active_hsr_ = false;
+    sceGxmSetFragmentProgram(context_, fragment_opaque_);
     set_identity_wvp();
     sceGxmSetCullMode(context_, SCE_GXM_CULL_NONE);
     sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
@@ -2537,14 +2687,26 @@ void Renderer::present_loading_banner(const char* text) {
             scale -= 1.0f;
         const float y = std::floor((float(height_) - (float(lines) * 10.0f - 2.0f) * scale) * 0.5f);
         set_ui_wvp();
-        bind_material_fragment(0, true);
+        active_hsr_ = false;  // masked text: the legacy opaque program + alpha test
+        sceGxmSetFragmentProgram(context_, fragment_opaque_);
         draw_text(0.0f, y, scale, text, 1.0f, 1.0f, 1.0f, float(width_));
         ui_frame_ ^= 1;
     }
 
-    sceGxmEndScene(context_, nullptr, nullptr);
+    rc = sceGxmEndScene(context_, nullptr, nullptr);
+    if (rc < 0) {
+        submit_failed(rc, "loading banner sceGxmEndScene");
+        return;  // not queued: the same back buffer is reused next frame
+    }
     DisplayData data{display_buffer_[back_], vsync_, frame_index_ + 1, unsigned(back_), &present_timing_};
-    sceGxmDisplayQueueAddEntry(display_sync_[front_], display_sync_[back_], &data);
+    rc = sceGxmDisplayQueueAddEntry(display_sync_[front_], display_sync_[back_], &data);
+    if (rc < 0) {
+        // The scene was rendered but never queued for display: it is not a
+        // presented frame. The next frame's wait retires the GPU work before
+        // the same back buffer is drawn again.
+        submit_failed(rc, "loading banner sceGxmDisplayQueueAddEntry");
+        return;
+    }
     front_ = back_;
     back_ = (back_ + 1) % display_buffers_;
     stats_.draws = draw_calls_;
@@ -3084,7 +3246,16 @@ void Renderer::shutdown() {
     free_block(&ui_atlas_mem_);
     ui_staging_.reset();
     ui_pages_.clear();
+    ui_resident_.clear();
+    ui_sticky_.clear();
+    ui_draws_.clear();
+    ui_hud_uploaded_ = false;
+    // ui_mem_ exists from init() whether or not upload_scene() ran or failed;
+    // free_block() ignores a block that was never allocated.
     free_block(&ui_mem_);
+    font_data_ = white_data_ = clear_vertices_ = upscale_vertices_ = nullptr;
+    ui_vertices_[0] = ui_vertices_[1] = nullptr;
+    ui_indices_ = clear_indices_ = nullptr;
     reset_character();
     for (auto& program : particle_programs_) std::free(program.data);
     free_block(&particle_ring_);

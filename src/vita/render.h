@@ -153,13 +153,18 @@ public:
     bool load_ui(const std::string& path);
     // Native UI readiness, render owner only (the AUI1 index is published by the
     // UI I/O worker; polling never blocks). After load_ui():
-    //   ui_ready():  the SHA-256 verified layout is published and its pinned
-    //                HUD/font pages are in memory; the HUD can draw.
-    //   ui_failed(): load_ui() threw, or the image/index/pinned stage failed.
-    //                Permanent until the next load_ui(); use for `require_ui 1`.
+    //   ui_ready():  the SHA-256 verified layout is published, its pinned
+    //                HUD/font pages are in memory AND have been uploaded into
+    //                the CDRAM atlas and bound as GXM textures; the HUD can
+    //                draw. The upload happens inside draw_frame() or
+    //                present_loading_banner(), so poll with one of them.
+    //   ui_failed(): load_ui() threw, the image/index/pinned stage failed, or
+    //                the CDRAM atlas allocation / a pinned HUD page upload or
+    //                texture bind failed. Permanent until the next load_ui();
+    //                use for `require_ui 1`.
     //   ui_error():  the fatal reason when ui_failed(), else the latest movie
     //                staging error, else "". Never null; valid until the next
-    //                load_ui() or frame.
+    //                load_ui() or frame (copy it before leaving the render owner).
     // Neither is true before load_ui() or while the worker is still indexing.
     bool ui_ready() const;
     bool ui_failed() const;
@@ -170,14 +175,28 @@ public:
     // movie leaves room, so neither the first HUD frame nor the chalkboard waits
     // on a card read or a bulk upload. Non-blocking: progress happens inside
     // draw_frame() and present_loading_banner(); re-arms itself after a large
-    // menu forces the sticky pages out. Safe to call before ui_ready().
+    // menu forces the sticky pages out. Safe to call before ui_ready(). Calling
+    // it with a different language re-arms it for that language (the previous
+    // language's chalkboard pages stop being sticky). Best-effort: a failure
+    // only sets ui_prewarm_failed(); it never sets ui_failed().
     void prewarm_ui_pages(const std::string& language = "INT");
-    bool ui_prewarmed() const { return ui_prewarm_ == UiPrewarm::Done; }
+    // True once the prewarm finished for the language last given to
+    // prewarm_ui_pages() (and no menu has evicted the sticky pages since).
+    bool ui_prewarmed() const {
+        return ui_prewarm_ == UiPrewarm::Done && ui_prewarm_done_lang_ == ui_prewarm_language_;
+    }
+    // The prewarm gave up (staging error, atlas allocation or placement) for
+    // the current load_ui()/language; prewarm_ui_pages() or load_ui() retries.
+    bool ui_prewarm_failed() const { return ui_prewarm_ == UiPrewarm::Failed; }
     // One complete frame on the native 960x544 display target: black, with
     // `text` centred line by line ('\n' separates lines; A-Z 0-9 and basic
     // punctuation). Independent of render_scale and of the scene/LOD/particle
     // uploads, so it is valid any time after init(), including before the
-    // scene is ready. Advances the UI prewarm. Render owner only.
+    // scene is ready: init() creates the font, clear quad, UI streams and the
+    // tex_v/tex_f programs it needs. Advances the HUD upload and the UI
+    // prewarm. A frame whose scene begin/end or display-queue add fails is
+    // logged and does not count in submitted_frames() nor rotate buffers.
+    // Render owner only.
     void present_loading_banner(const char* text);
     void draw_frame(const Camera& camera, const char* overlay_text,
                     const particles::VisualFrame* particles = nullptr, bool particle_probe = false,
@@ -254,7 +273,13 @@ private:
     void prewarm_particle_textures();
     void draw_particles(const particles::VisualFrame& frame, const float wvp[16], bool probe);
     bool build_textures(const SceneData& scene, const std::string& texture_dir, LogFn log);
+    // Font atlas, white texel, clear/upscale quads and the UI vertex/index
+    // streams (ui_mem_). Called by init(); idempotent.
     bool build_ui(LogFn log);
+    // The unlit tex_v/tex_f programs, their uniforms and the opaque/blend
+    // fragment variants: everything present_loading_banner() and draw_text()
+    // bind. Called by init() and again (no-op) by create_pipelines().
+    bool create_ui_pipeline(LogFn log);
     // Picks the GXM layout for one base mip: compressed DXT mips are Morton
     // swizzled (the console rejects linear DXT), G8/RGBA stay linear.
     bool init_texture(const TextureMip& mip, uint8_t container_format,
@@ -275,9 +300,17 @@ private:
     void draw_upscale_quad();
     void set_identity_wvp();
     void set_ui_wvp();
-    // `prewarm_cap` bounds the prewarm's atlas upload bytes in one frame.
+    // `prewarm_cap` bounds the prewarm's atlas upload bytes in one frame. It is
+    // a hard cap checked before each page: a page that would cross it waits for
+    // the next frame, except that one page is always allowed per frame (so a
+    // single page larger than the cap cannot starve the prewarm). Required
+    // (drawn or pinned HUD) pages are not capped.
     void prepare_ui(const std::vector<UiView>* ui, const std::string* language,
                     size_t prewarm_cap = 512 * 1024);
+    // Uploads the pinned HUD pages into the CDRAM atlas once per load_ui()
+    // (they stay sticky); a CDRAM or bind failure becomes ui_failed().
+    void upload_ui_hud();
+    void fail_ui(const std::string& reason);
     void draw_native_ui();
     std::unique_ptr<UiStaging> ui_staging_;
     MemBlock ui_atlas_mem_;
@@ -299,9 +332,13 @@ private:
     std::vector<uint16_t> ui_needed_, ui_resident_;
     bool ui_atlas_error_logged_ = false;
     bool ui_overflow_logged_ = false;
-    enum class UiPrewarm : uint8_t { Off, Pending, Requested, Done };
+    // Off: never armed. Failed: armed, gave up for this load/language.
+    enum class UiPrewarm : uint8_t { Off, Pending, Requested, Done, Failed };
     UiPrewarm ui_prewarm_ = UiPrewarm::Off;
     std::string ui_prewarm_language_ = "INT";
+    std::string ui_prewarm_done_lang_;   // language of the last completed prewarm
+    bool ui_hud_uploaded_ = false;       // pinned HUD pages placed + bound in CDRAM
+    bool ui_banner_error_logged_ = false;
     std::vector<uint16_t> ui_sticky_;    // prewarmed pages kept resident when room allows
     std::string ui_load_error_;
     bool ui_target_logged_ = false;
