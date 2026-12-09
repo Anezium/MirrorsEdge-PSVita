@@ -13,7 +13,9 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
 #include <string>
+#include <string_view>
 #include <unordered_set>
 #include <vector>
 
@@ -23,13 +25,43 @@ namespace amr {
 
 class World;
 
+// Physical PS Vita gameplay buttons, as a device-independent mask. Each bit is
+// fed to the cooked Xe-AliceInput.ini Engine.PlayerInput.Bindings entry of the
+// Xbox key it stands for (the last binding of a key wins, as input_key reads
+// them). XboxTypeS_Back (CheshireCatAppear | TryToCancelMatinee |
+// togglephysicsmode) is deliberately unmapped.
+enum LivePadButton : uint32_t {
+    kLivePadCross     = 1u << 0,   // XboxTypeS_A: Jump / held Float / contextual Umbrella
+    kLivePadSquare    = 1u << 1,   // XboxTypeS_X: Vorpal Blade + StartContextAction
+    kLivePadCircle    = 1u << 2,   // XboxTypeS_RightShoulder: Butterfly Dodge
+    kLivePadTriangle  = 1u << 3,   // XboxTypeS_LeftShoulder: held Shrink / UnShrinking
+    kLivePadL         = 1u << 4,   // XboxTypeS_LeftTrigger: held lock-on / TogglePOI
+    kLivePadR         = 1u << 5,   // XboxTypeS_RightTrigger: Pepper / range weapon fire
+    kLivePadDpadDown  = 1u << 6,   // XboxTypeS_B: Clock Bomb
+    kLivePadDpadLeft  = 1u << 7,   // XboxTypeS_RightThumbstick: FPS aim toggle
+    kLivePadDpadRight = 1u << 8,   // XboxTypeS_Y: secondary / heavy
+    kLivePadDpadUp    = 1u << 9,   // XboxTypeS_DPad_Up: range weapon switch
+    kLivePadSelect    = 1u << 10,  // XboxTypeS_LeftThumbstick: L3 / Hysteria substitute;
+                                   // the caller masks it out during a Start+Select quit chord
+};
+constexpr uint32_t kLivePadAllButtons = (1u << 11) - 1;
+// The cooked key a single LivePadButton bit drives, or nullptr for anything else.
+const char* live_pad_button_key(uint32_t button);
+// Live-mode allowlist for one binding clause (with or without its OnRelease
+// prefix). Only the cooked gameplay verbs of the mapped keys pass; cheat,
+// debug, console, quit and conditional `On <button>` clauses are rejected.
+bool live_pad_clause_allowed(std::string_view clause);
+
 // One physical sample; Vita bytes (centre 128, up 0), and the clamped
-// simulation delta. Host transcripts use: dt lx ly rx ry context_down.
+// simulation delta. Host transcripts use: dt lx ly rx ry context_down
+// [buttons], where the optional 7th column is a LivePadButton mask in decimal
+// or 0x-prefixed hex.
 struct PadSample {
     float dt = 1.f / 30.f;
     int lx = 128, ly = 128, rx = 128, ry = 128;
     bool context_down = false;
     bool left_click = false;
+    uint32_t buttons = 0;  // LivePadButton mask; 0 keeps the legacy context/L3 path
 };
 bool parse_pad_script(const std::string& text, std::vector<PadSample>* out, std::string* why);
 float pad_binding_axis(int value, bool invert, float deadzone, float speed = 1.f);
@@ -53,6 +85,20 @@ struct ContextActionResult {
     bool dispatched = false;    // a press called the state-resolved script event
     bool script_ok = false;     // event returned without VM error, NOT event success
     bool context_started = false; // observed bContextActionStarted after dispatch
+};
+
+// The outcome of one apply_live_keys sample. `context` describes the Square
+// edge (StartContextAction is one clause of the cooked XboxTypeS_X binding).
+struct LiveKeysResult {
+    bool accepted = false;     // usable local controller and input
+    bool active = false;       // gameplay active and no UI capture or pause
+    uint32_t held = 0;         // logical keys held after this sample
+    uint32_t pressed = 0;      // press edges delivered this sample
+    uint32_t released = 0;     // release edges delivered this sample
+    uint32_t blocked = 0;      // physically held, waiting for a fresh press
+    uint32_t handled = 0;      // edges for which an allowed clause found a handler
+    int rejected_clauses = 0;  // clauses refused by the live-mode allowlist
+    ContextActionResult context;
 };
 
 // Device samples contain no transforms, actor pointers or route state. Capture
@@ -104,7 +150,26 @@ public:
     ContextActionResult apply_input(const LocalInputSample& sample);
     // Zeroes every axis, the state of the input device at the start of a frame.
     void begin_frame();
+    // Axes, then buttons. Buttons go through apply_live_keys(held, true) when
+    // sample.buttons != 0, a live key is still held, or use_live_buttons(true);
+    // context_down folds into kLivePadSquare and left_click into kLivePadSelect
+    // there, so a Square press reaches StartContextAction exactly once.
+    // Otherwise the legacy context_down / left_click adapters run unchanged.
     ContextActionResult apply_pad(const PadSample& sample);
+    void use_live_buttons(bool on) { use_live_buttons_ = on; }
+    // Full gameplay buttons: `held` is the LivePadButton mask physically down.
+    // Each press/release edge updates PlayerInput.PressedKeys first, then runs
+    // the cooked binding through the live-mode clause allowlist. While
+    // !gameplay_active, a UI capture or a gameplay pause, no press edge is
+    // delivered and every held key is released (its OnRelease clauses run);
+    // a key still held then needs a physical release before it can press
+    // again. XboxTypeS_Back is never dispatched.
+    LiveKeysResult apply_live_keys(uint32_t held, bool gameplay_active);
+    // Focus loss / world reset: release every live key now. With a live
+    // controller the release edges dispatch; otherwise only key levels clear.
+    // Keys still physically held need a fresh press afterwards.
+    void release_live_keys();
+    uint32_t live_held_mask() const { return live_held_mask_; }
     bool input_key(Name key, InputKeyPhase phase);
     // Same CameraCache.POV read by the cooked GetCameraViewPoint.
     bool camera_pov(PlayerCameraPOV* out) const;
@@ -125,6 +190,18 @@ private:
     // Legacy fixed-step probe POV. Live pad uses the cooked UpdateCamera
     // instead; both movement projection and rendering read CameraCache.POV.
     void sync_camera();
+    struct BindingRun {
+        // A run is a live pad edge: clauses pass the allowlist and never reach
+        // the CheatManager.
+        Name observe;                 // clause verb whose dispatch is recorded
+        bool observed = false;        // `observe` selected a handler
+        bool observed_ok = false;     // ...and its event returned without VM error
+        bool handled = false;
+        int rejected = 0;
+    };
+    bool run_binding(Name key, InputKeyPhase phase, BindingRun* run);
+    // One edge of a live key: PressedKeys level first, then the binding.
+    void live_key_edge(uint32_t button, bool down, LiveKeysResult* result);
 
     World& world_;
     Vm& vm_;
@@ -137,6 +214,9 @@ private:
     bool context_down_ = false;
     bool left_click_ = false;
     bool live_pad_ = false;
+    bool use_live_buttons_ = false;
+    uint32_t live_held_mask_ = 0;     // logical keys whose press was delivered
+    uint32_t live_blocked_mask_ = 0;  // held through an inactive sample; need re-press
 };
 
 }  // namespace amr

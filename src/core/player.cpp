@@ -30,6 +30,9 @@ bool LocalPlayer::forget_unloaded_objects(const std::unordered_set<Object*>& rem
         pressed_keys_.clear();
         left_click_ = false;
         context_down_ = false;
+        // Physical keys still down must be pressed again on the next world.
+        live_held_mask_ = 0;
+        live_blocked_mask_ = kLivePadAllButtons;
     }
     if (camera_ && removed.count(camera_)) camera_ = nullptr;
     return lost;
@@ -96,7 +99,7 @@ void fill_dt(Function* fn, uint8_t* parms, const void* arg) {
 }  // namespace
 
 namespace {
-bool script_console_exec(World& world, Object* receiver, std::string_view command) {
+bool script_console_exec(World& world, Object* receiver, std::string_view command, bool* ok = nullptr) {
     if (!receiver || !receiver->props) return false;
     if (receiver->is_a(world.actor_class()) && !world.is_live(receiver)) return false;
     std::istringstream input{std::string(command)};
@@ -141,6 +144,7 @@ bool script_console_exec(World& world, Object* receiver, std::string_view comman
                 else bool_set(p, parms + p->offset, std::get<bool>(value));
             }
         });
+    if (ok) *ok = dispatched;
     if (dispatched && world.kismet() && world.kismet()->trace_enabled())
         world.kismet()->trace_line("f" + std::to_string(world.frame()) + " exec " +
                                    std::string(command) + " -> " + function->path());
@@ -188,16 +192,24 @@ bool local_player_exec(World& world, Object* controller, std::string_view comman
     return true;
 }
 
+// `gameplay_only` (live pad clauses) never reaches the CheatManager: a cooked
+// gameplay verb must not resolve to a cheat of the same name.
 bool player_script_exec_except(World& world, Object* controller, std::string_view command,
-                               const Object* already_tried) {
+                               const Object* already_tried, bool gameplay_only = false,
+                               bool* ok = nullptr) {
     if (!world.get_object(controller, "Player")) return false;
-    if (local_player_exec(world, controller, command)) return true;
+    if (local_player_exec(world, controller, command)) {
+        if (ok) *ok = true;
+        return true;
+    }
     auto* pawn = world.get_object(controller, "Pawn");
+    auto* cheats = world.get_object(controller, "CheatManager");
     for (auto* receiver : {world.get_object(controller, "PlayerInput"), controller, pawn,
                            world.get_object(pawn, "InvManager"), world.get_object(pawn, "Weapon"),
                            world.get_object(controller, "myHUD"), world.get_object(world.world_info(), "Game"),
-                           world.get_object(controller, "CheatManager")})
-        if (receiver != already_tried && script_console_exec(world, receiver, command)) return true;
+                           cheats})
+        if (receiver != already_tried && !(gameplay_only && receiver && receiver == cheats) &&
+            script_console_exec(world, receiver, command, ok)) return true;
     return false;
 }
 }  // namespace
@@ -216,6 +228,10 @@ void native_should_show_skip_ui(Vm& vm, Frame& frame, Object* controller, uint8_
 }
 
 bool LocalPlayer::input_key(Name key, InputKeyPhase phase) {
+    return run_binding(key, phase, nullptr);
+}
+
+bool LocalPlayer::run_binding(Name key, InputKeyPhase phase, BindingRun* run) {
     if (!input_ || !input_->props || phase == InputKeyPhase::Repeat) return false;
     // The device supplies edges. Track held keys without requiring an
     // observed press for an explicit release (e.g. TV-0055's single events).
@@ -277,9 +293,26 @@ bool LocalPlayer::input_key(Name key, InputKeyPhase phase) {
         const bool on_release = names().make(std::string(clause.substr(0, split))) == names().make("OnRelease");
         if (on_release) clause = split == clause.npos ? std::string_view{} : trim_binding(clause.substr(split));
         if (clause.empty() || on_release != (phase == InputKeyPhase::Released)) continue;
-        handled |= script_console_exec(world_, input_, clause) ||
-                   player_script_exec_except(world_, controller_, clause, input_);
+        if (!run) {
+            handled |= script_console_exec(world_, input_, clause) ||
+                       player_script_exec_except(world_, controller_, clause, input_);
+            continue;
+        }
+        if (!live_pad_clause_allowed(clause)) {
+            ++run->rejected;
+            continue;
+        }
+        bool ok = false;
+        const bool selected = script_console_exec(world_, input_, clause, &ok) ||
+                              player_script_exec_except(world_, controller_, clause, input_, true, &ok);
+        handled |= selected;
+        const auto verb_end = clause.find_first_of(" \t");
+        if (!run->observe.none() && names().make(std::string(clause.substr(0, verb_end))) == run->observe) {
+            run->observed |= selected;
+            run->observed_ok |= selected && ok;
+        }
     }
+    if (run) run->handled = handled;
     return handled;
 }
 
@@ -537,13 +570,23 @@ bool parse_pad_script(const std::string& text, std::vector<PadSample>* out, std:
         if (in.eof()) continue;
         PadSample row;
         int context;
-        std::string extra;
-        if (!(in >> row.dt >> row.lx >> row.ly >> row.rx >> row.ry >> context) ||
-            (in >> extra) || !std::isfinite(row.dt) || row.dt < 1.f/240.f || row.dt > .1f ||
-            row.lx < 0 || row.lx > 255 || row.ly < 0 || row.ly > 255 ||
+        std::string mask, extra;
+        bool ok = bool(in >> row.dt >> row.lx >> row.ly >> row.rx >> row.ry >> context);
+        if (ok && (in >> mask)) {
+            // Optional 7th column: a LivePadButton mask, decimal or 0x hex.
+            const bool hex = mask.size() > 2 && mask[0] == '0' && (mask[1] == 'x' || mask[1] == 'X');
+            const char* first = mask.data() + (hex ? 2 : 0);
+            const char* last = mask.data() + mask.size();
+            const auto parsed = std::from_chars(first, last, row.buttons, hex ? 16 : 10);
+            ok = parsed.ec == std::errc{} && parsed.ptr == last && !(row.buttons & ~kLivePadAllButtons) &&
+                 !(in >> extra);
+        }
+        if (!ok || !std::isfinite(row.dt) || row.dt < 1.f/240.f ||
+            row.dt > .1f || row.lx < 0 || row.lx > 255 || row.ly < 0 || row.ly > 255 ||
             row.rx < 0 || row.rx > 255 || row.ry < 0 || row.ry > 255 ||
             (context != 0 && context != 1)) {
-            if (why) *why = "line " + std::to_string(n) + ": expected dt[1/240..0.1] lx ly rx ry[0..255] context[0|1]";
+            if (why) *why = "line " + std::to_string(n) +
+                ": expected dt[1/240..0.1] lx ly rx ry[0..255] context[0|1] [buttons mask]";
             return false;
         }
         row.context_down = context != 0;
@@ -596,6 +639,22 @@ ContextActionResult LocalPlayer::apply_pad(const PadSample& sample) {
     set_axis("aTurn", pad_binding_axis(sample.rx, false, .2f));
     // Device Y is down-positive; cooked LookUpScale=-250 supplies the inversion.
     set_axis("aLookUp", pad_binding_axis(sample.ry, false, .2f, .8f));
+    // One edge tracker for every button: Square is the context press and L3
+    // the Select key, so neither legacy adapter fires alongside it.
+    uint32_t held = sample.buttons & kLivePadAllButtons;
+    if (sample.context_down) held |= kLivePadSquare;
+    if (sample.left_click) held |= kLivePadSelect;
+    // A physical release re-arms a blocked key on either path.
+    live_blocked_mask_ &= held;
+    if (use_live_buttons_ || sample.buttons || live_held_mask_) {
+        // A press the legacy adapters already delivered is not delivered again.
+        if (context_down_ && !(live_held_mask_ & kLivePadSquare)) live_blocked_mask_ |= kLivePadSquare;
+        if (left_click_) {
+            live_held_mask_ |= kLivePadSelect;
+            left_click_ = false;
+        }
+        return apply_live_keys(held, true).context;
+    }
     if (left_click_ != sample.left_click) {
         left_click_ = sample.left_click;
         const auto key = names().make("XboxTypeS_LeftThumbstick");
@@ -605,6 +664,173 @@ ContextActionResult LocalPlayer::apply_pad(const PadSample& sample) {
             pressed_keys_.erase(std::remove(pressed_keys_.begin(), pressed_keys_.end(), key), pressed_keys_.end());
     }
     return set_context_button(sample.context_down);
+}
+
+namespace {
+struct LiveKeyBinding {
+    uint32_t button;
+    const char* key;
+};
+// Council mapping of the Vita buttons onto the cooked Xbox bindings.
+constexpr LiveKeyBinding kLiveKeys[] = {
+    {kLivePadCross, "XboxTypeS_A"},
+    {kLivePadSquare, "XboxTypeS_X"},
+    {kLivePadCircle, "XboxTypeS_RightShoulder"},
+    {kLivePadTriangle, "XboxTypeS_LeftShoulder"},
+    {kLivePadL, "XboxTypeS_LeftTrigger"},
+    {kLivePadR, "XboxTypeS_RightTrigger"},
+    {kLivePadDpadDown, "XboxTypeS_B"},
+    {kLivePadDpadLeft, "XboxTypeS_RightThumbstick"},
+    {kLivePadDpadRight, "XboxTypeS_Y"},
+    {kLivePadDpadUp, "XboxTypeS_DPad_Up"},
+    {kLivePadSelect, "XboxTypeS_LeftThumbstick"},
+};
+
+// Every verb the shipped Xe-AliceInput.ini binds on the mapped keys' winning
+// (last) entries, minus debug ones. Not here, so refused: XboxTypeS_Back's
+// togglephysicsmode, the RightThumbstick `On <button>` debug chords (Bugit,
+// togglephysicsmode, ToggleGhost, StatUnitAndStatFPS), and every console,
+// cheat or quit command (ghost, fly, walk, slomo, exit, quit, obj, mem, set,
+// viewmode, shot, quicksave, open, disconnect, ...).
+constexpr const char* kLiveClauseVerbs[] = {
+    // XboxTypeS_A
+    "Jump", "JumpButtonReleased", "CycleFloatInputA", "TriggerBlock", "TurretCannonFire",
+    "EjectAliceFromCannon", "DropCarried", "use", "push", "LaunchFromJumpPad", "QuitFPS",
+    "ToggleSonar", "MoveBlockPieceA", "DiscardWatch", "FireGiantWeapon",
+    // XboxTypeS_X
+    "ShootPinball", "ChargePinballCannon", "SwimTurnBack180", "BoostRoll", "PickUpActor", "Pickup",
+    "VorpalBladeFirePress", "VorpalBladeFireRelease", "StartContextAction", "interactInLondonX",
+    "InteractBlockPiece",
+    // XboxTypeS_RightShoulder
+    "SwitchEmotion", "TriggerDodge", "CycleFloatInputRB",
+    // XboxTypeS_LeftShoulder
+    "ChangeShrinkingMode", "UnShrinking", "TiggerSprint",
+    // XboxTypeS_LeftTrigger
+    "TogglePOI", "ChangeCameraMode",
+    // XboxTypeS_RightTrigger
+    "SwimAttack", "RangeWeaponFirePress", "RangeWeaponFireRelease", "Button",
+    // XboxTypeS_B
+    "StartClockBombContextAction", "TurretMineFire", "CloneButtonPressed", "CloneButtonReleased",
+    "GiantStompOnButtonB", "ExitFromCannon", "OnEndUpgradeUI", "HeadSwitchEject", "MoveBlockPieceB",
+    // XboxTypeS_RightThumbstick (its `On <button>` clauses are debug chords)
+    "EnterFPSByRS",
+    // XboxTypeS_Y
+    "GiantStomp", "HobbyHorseFirePress", "HobbyHorseFireRelease",
+    // XboxTypeS_DPad_Up
+    "TryToSwitchRangeWeapon",
+    // XboxTypeS_LeftThumbstick
+    "ToggleCloseFollowCamera", "TriggerHysteria",
+};
+
+bool same_ascii_nocase(std::string_view a, std::string_view b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        const auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? char(c - 'A' + 'a') : c; };
+        if (lower(a[i]) != lower(b[i])) return false;
+    }
+    return true;
+}
+}  // namespace
+
+const char* live_pad_button_key(uint32_t button) {
+    for (const auto& entry : kLiveKeys)
+        if (entry.button == button) return entry.key;
+    return nullptr;
+}
+
+bool live_pad_clause_allowed(std::string_view clause) {
+    clause = trim_binding(clause);
+    auto split = clause.find_first_of(" \t");
+    if (same_ascii_nocase(clause.substr(0, split), "OnRelease")) {
+        clause = split == clause.npos ? std::string_view{} : trim_binding(clause.substr(split));
+        split = clause.find_first_of(" \t");
+    }
+    const auto verb = clause.substr(0, split);
+    if (verb.empty()) return false;
+    for (const char* allowed : kLiveClauseVerbs)
+        if (same_ascii_nocase(verb, allowed)) return true;
+    return false;
+}
+
+void LocalPlayer::live_key_edge(uint32_t button, bool down, LiveKeysResult* result) {
+    const Name key = names().make(live_pad_button_key(button));
+    const auto phase = down ? InputKeyPhase::Pressed : InputKeyPhase::Released;
+    // PressedKeys first: the cooked handlers (held Float, Shrink) read the level.
+    update_input_key_level(input_, key, down ? InputKeyEvent::Pressed : InputKeyEvent::Released);
+    BindingRun run;
+    if (button == kLivePadSquare) run.observe = names().make("StartContextAction");
+    run_binding(key, phase, &run);
+    if (down) {
+        live_held_mask_ |= button;
+        result->pressed |= button;
+    } else {
+        live_held_mask_ &= ~button;
+        result->released |= button;
+    }
+    if (run.handled) result->handled |= button;
+    result->rejected_clauses += run.rejected;
+    if (button != kLivePadSquare) return;
+    auto& context = result->context;
+    context.changed = true;
+    context.pressed = down;
+    if (!down || !run.observed) return;
+    context.dispatched = true;
+    context.script_ok = run.observed_ok;
+    Object* pawn = get_object_on(controller_, "Pawn");
+    Object* actor = get_object_on(pawn, "CurrentContextActor");
+    Property* started = prop_on(actor, "bContextActionStarted");
+    context.context_started = started && started->pk == PropKind::Bool && actor->props &&
+                              bool_get(started, actor->props + started->offset);
+}
+
+LiveKeysResult LocalPlayer::apply_live_keys(uint32_t held, bool gameplay_active) {
+    LiveKeysResult result;
+    held &= kLivePadAllButtons;
+    result.context.pressed = (held & kLivePadSquare) != 0;
+    if (!world_.is_live(controller_) || !input_ || !input_->props) {
+        release_live_keys();
+        live_blocked_mask_ &= held;
+        result.blocked = live_blocked_mask_;
+        context_down_ = result.context.pressed;
+        return result;
+    }
+    result.accepted = result.context.accepted = true;
+    const auto& ui = world_.ui().runtime();
+    result.active = gameplay_active && !ui.captures() && !ui.gameplay_paused();
+    // A physical release re-arms a key; anything down while inactive must be
+    // released before it can press again (no ghost press after a menu).
+    live_blocked_mask_ &= held;
+    if (!result.active) live_blocked_mask_ |= held;
+    const uint32_t want = result.active ? held & ~live_blocked_mask_ : 0;
+    const uint32_t released = live_held_mask_ & ~want;
+    const uint32_t pressed = want & ~live_held_mask_;
+    for (const auto& entry : kLiveKeys)
+        if (released & entry.button) live_key_edge(entry.button, false, &result);
+    for (const auto& entry : kLiveKeys)
+        if (pressed & entry.button) live_key_edge(entry.button, true, &result);
+    result.held = live_held_mask_;
+    result.blocked = live_blocked_mask_;
+    // Keep the legacy context adapter level in step with the physical key.
+    context_down_ = result.context.pressed;
+    return result;
+}
+
+void LocalPlayer::release_live_keys() {
+    const bool live = world_.is_live(controller_) && input_ && input_->props;
+    LiveKeysResult scratch;
+    for (const auto& entry : kLiveKeys) {
+        if (!(live_held_mask_ & entry.button)) continue;
+        if (live) {
+            live_key_edge(entry.button, false, &scratch);
+            continue;
+        }
+        const Name key = names().make(entry.key);
+        if (input_ && input_->props) update_input_key_level(input_, key, InputKeyEvent::Released);
+        pressed_keys_.erase(std::remove(pressed_keys_.begin(), pressed_keys_.end(), key), pressed_keys_.end());
+    }
+    live_held_mask_ = 0;
+    // Pruned to the physically held set by the next sample.
+    live_blocked_mask_ = kLivePadAllButtons;
 }
 
 bool is_first_person_view(Vm& vm, Object* controller) {
