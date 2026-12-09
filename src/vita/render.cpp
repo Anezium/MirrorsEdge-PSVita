@@ -2197,9 +2197,14 @@ bool Renderer::load_ui(const std::string& path) {
 }
 
 bool Renderer::ui_ready() const {
-    // Published CPU layout is not enough: the HUD only draws once its pinned
-    // pages are in the CDRAM atlas with bound textures (upload_ui_hud()).
-    return ui_load_error_.empty() && ui_staging_ && ui_staging_->layout() && ui_hud_uploaded_;
+    // Published CPU layout is not enough: every pinned HUD page must currently
+    // reside in the CDRAM atlas with a bound texture (not merely once in the past).
+    if (!ui_load_error_.empty() || !ui_staging_ || !ui_hud_uploaded_) return false;
+    const auto* layout = ui_staging_->layout();
+    if (!layout) return false;
+    for (uint16_t id : layout->pinned_pages())
+        if (id >= ui_pages_.size() || !ui_pages_[id].ready) return false;
+    return true;
 }
 
 bool Renderer::ui_failed() const {
@@ -2218,10 +2223,18 @@ const char* Renderer::ui_error() const {
 }
 
 void Renderer::prewarm_ui_pages(const std::string& language) {
-    ui_prewarm_language_ = language.empty() ? std::string("INT") : language;
+    const std::string next = language.empty() ? std::string("INT") : language;
+    const bool lang_changed = next != ui_prewarm_language_;
+    ui_prewarm_language_ = next;
     // Done for this very language: nothing to do. Anything else (never armed,
     // failed, in progress, or done for another language) (re)arms it.
     if (ui_prewarm_ == UiPrewarm::Done && ui_prewarm_done_lang_ == ui_prewarm_language_) return;
+    if (lang_changed && ui_staging_) {
+        if (const auto* layout = ui_staging_->layout())
+            ui_sticky_ = layout->pinned_pages();
+        else
+            ui_sticky_.clear();
+    }
     ui_prewarm_ = UiPrewarm::Pending;
 }
 
@@ -2283,7 +2296,7 @@ bool Renderer::ensure_ui_atlas() {
     return true;
 }
 
-bool Renderer::place_ui_page(uint16_t id, const uint8_t* pixels) {
+bool Renderer::place_ui_page(uint16_t id, const uint8_t* pixels, size_t* bytes_copied) {
     // The previous GPU use has retired (draw_frame / present_loading_banner wait
     // first), so resident ranges may move and free ranges may be rewritten.
     constexpr size_t budget = 3 * 1024 * 1024;
@@ -2308,15 +2321,27 @@ bool Renderer::place_ui_page(uint16_t id, const uint8_t* pixels) {
             auto& entry = ui_pages_[kept];
             if (offset != entry.offset) {
                 const size_t size = layout->page(kept).bytes;
-                if (const auto* source = ui_staging_->pixels(kept))
+                if (const auto* source = ui_staging_->pixels(kept)) {
                     std::memcpy(arena + offset, source, size);
-                else
+                    if (bytes_copied) *bytes_copied += size;
+                } else {
                     std::memmove(arena + offset, arena + entry.offset, size);
+                }
                 entry.offset = offset;
                 if (!bind_ui_page(kept)) {
-                    for (uint16_t invalid : resident) ui_pages_[invalid].ready = false;
+                    const auto pinned = layout->pinned_pages();
+                    bool lost_pinned = false;
+                    for (uint16_t invalid : resident) {
+                        ui_pages_[invalid].ready = false;
+                        if (std::find(pinned.begin(), pinned.end(), invalid) != pinned.end())
+                            lost_pinned = true;
+                    }
                     resident.clear();
                     ui_sticky_.clear();
+                    if (lost_pinned) {
+                        ui_hud_uploaded_ = false;
+                        fail_ui("native UI: CDRAM atlas compaction lost pinned HUD page");
+                    }
                     return false;
                 }
             }
@@ -2327,7 +2352,9 @@ bool Renderer::place_ui_page(uint16_t id, const uint8_t* pixels) {
     }
     auto& page = ui_pages_[id];
     page.offset = offset;
-    std::memcpy(arena + offset, pixels, layout->page(id).bytes);
+    const size_t page_bytes = layout->page(id).bytes;
+    std::memcpy(arena + offset, pixels, page_bytes);
+    if (bytes_copied) *bytes_copied += page_bytes;
     if (!bind_ui_page(id)) return false;
     page.ready = true;
     resident.insert(slot, id);
@@ -2365,32 +2392,46 @@ bool Renderer::advance_ui_prewarm(UiAsset active, size_t upload_cap) {
     auto extent = [&](uint16_t id) {
         return size_t(align_up(layout->page(id).bytes, SCE_GXM_TEXTURE_ALIGNMENT));
     };
+    // Make any previous language's non-pinned sticky pages evictable BEFORE the
+    // budget check; since active == Unknown, only wanted pages need sticky status.
+    ui_sticky_ = wanted;
     size_t total = 0;
     for (uint16_t id : ui_resident_) total += extent(id);
     for (uint16_t id : wanted)
         if (!ui_pages_[id].ready) total += extent(id);
-    if (total > budget) return false;  // retry once the active pages shrink
+    if (total > budget) {
+        // Reclaim stale resident pages outside `wanted` (previous language chalkboard)
+        // before giving up on this frame.
+        ui_resident_.erase(std::remove_if(ui_resident_.begin(), ui_resident_.end(), [&](uint16_t id) {
+            if (std::find(wanted.begin(), wanted.end(), id) != wanted.end()) return false;
+            ui_pages_[id].ready = false;
+            return true;
+        }), ui_resident_.end());
+        total = 0;
+        for (uint16_t id : ui_resident_) total += extent(id);
+        for (uint16_t id : wanted)
+            if (!ui_pages_[id].ready) total += extent(id);
+        if (total > budget) return false;
+    }
     if (!ensure_ui_atlas()) {
         if (log_) log_("native UI prewarm failed: CDRAM arena allocation failed");
         ui_prewarm_ = UiPrewarm::Failed;
         return false;
     }
-    // The sticky set is exactly this language's wanted pages (pinned first):
-    // a previous language's chalkboard pages become evictable.
-    ui_sticky_ = wanted;
     size_t uploaded = 0;
     for (uint16_t id : wanted) {
         if (ui_pages_[id].ready) continue;
-        // Hard cap, checked before the upload; the first page of a frame is
-        // always allowed so one page above the cap cannot starve the prewarm.
+        // Hard cap on CPU->CDRAM upload bytes (including any compaction copies);
+        // the first page of a frame is always allowed so one large page cannot starve prewarm.
         const size_t page_bytes = layout->page(id).bytes;
         if (uploaded && uploaded + page_bytes > upload_cap) return true;  // next frame, slot held
-        if (!place_ui_page(id, ui_staging_->pixels(id))) {
+        size_t copied = 0;
+        if (!place_ui_page(id, ui_staging_->pixels(id), &copied)) {
             if (log_) log_("native UI prewarm failed: atlas placement failed");
             ui_prewarm_ = UiPrewarm::Failed;
             return false;
         }
-        uploaded += page_bytes;
+        uploaded += copied;
     }
     size_t sticky = 0;
     for (uint16_t id : ui_sticky_) sticky += layout->page(id).bytes;
@@ -2499,8 +2540,10 @@ void Renderer::prepare_ui(const std::vector<UiView>* ui, const std::string* lang
     for (uint16_t id : ui_sticky_)
         if (ui_pages_[id].ready && !is_needed(id)) sticky_bytes += extent(id);
     bool dropped = false;
+    const auto pinned_hud = layout->pinned_pages();
     while (bytes + sticky_bytes > budget && !ui_sticky_.empty()) {
         const uint16_t id = ui_sticky_.back();
+        if (std::find(pinned_hud.begin(), pinned_hud.end(), id) != pinned_hud.end()) break;
         ui_sticky_.pop_back();
         if (ui_pages_[id].ready && !is_needed(id)) sticky_bytes -= extent(id);
         dropped = true;

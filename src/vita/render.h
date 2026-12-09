@@ -324,7 +324,7 @@ private:
     bool ensure_ui_atlas();
     // Places one page in the atlas (first fit, compaction when fragmented) and
     // binds it. The caller guarantees resident + page fit the atlas budget.
-    bool place_ui_page(uint16_t id, const uint8_t* pixels);
+    bool place_ui_page(uint16_t id, const uint8_t* pixels, size_t* bytes_copied = nullptr);
     // Returns true while the prewarm owns the staging worker's movie slot this
     // frame (the caller then must not request another movie).
     bool advance_ui_prewarm(UiAsset active, size_t upload_cap);
