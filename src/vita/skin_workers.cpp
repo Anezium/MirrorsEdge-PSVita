@@ -1,4 +1,5 @@
 #include <exception>
+#include <system_error>
 #include "core/native_thread.h"
 #include "vita/skin_workers.h"
 #include <algorithm>

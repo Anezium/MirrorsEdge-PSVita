@@ -1,6 +1,7 @@
 // Audio runtime: cue graph evaluation and the software mixer. See
 // audio_runtime.h for the contract.
 #include "audio_runtime.h"
+#include <system_error>
 #include "audio_pcm.h"
 
 #include <algorithm>
