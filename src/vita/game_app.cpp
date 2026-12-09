@@ -63,7 +63,9 @@ constexpr unsigned long long kQuitHoldUs = 1000000;  // START+SELECT wall hold
 // a world (re)load: the first frames settle streaming and the camera.
 constexpr int kLiveInputSettleFrames = 30;
 // Startup UI gate: chapter1.aui publish + HUD upload + chalkboard prewarm.
-constexpr unsigned long long kUiGateUs = 6000000;
+// On hardware the cold AUI worker can publish after six seconds (Gate-3h).
+// Keep require_ui fail-closed, but allow slow storage to finish loading.
+constexpr unsigned long long kUiGateUs = 20000000;
 constexpr unsigned long long kUiErrorBannerUs = 3000000;
 constexpr unsigned long long kBannerFrameUs = 16667;
 constexpr const char* kUiPath = "ux0:data/amr/ui/chapter1.aui";
