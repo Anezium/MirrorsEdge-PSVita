@@ -79,10 +79,13 @@ bool class_starts(const Object* o, const char* prefix) {
     return n.rfind(prefix, 0) == 0;
 }
 
+bool reflection_texture(const std::string& rule, const Object* texture);
+
 // Shipping shader caches sometimes strip the material expression objects.
 // In that case accept a single conventionally named diffuse from the same
 // cooked group. Never guess among multiple candidates, use a normal/specular
-// texture, or reach into an unrelated package.
+// texture or a reflection/environment map (even one named *_DM), or reach
+// into an unrelated package.
 Object* group_diffuse(const Linker& lk, const Object* material) {
     if (!material || !material->outer) return nullptr;
     Object* diffuse = nullptr;
@@ -96,6 +99,7 @@ Object* group_diffuse(const Linker& lk, const Object* material) {
             return name.size() > n && name.compare(name.size() - n, n, suffix) == 0;
         };
         if (!ends("_dm") && !ends("_dma")) continue;
+        if (reflection_texture(std::string(), o)) continue;
         if (diffuse && diffuse->name != o->name) return nullptr;
         diffuse = o;
     }
@@ -438,9 +442,21 @@ StructRows StructRows::sub(int32_t i, const char* name) const {
     return struct_rows(field(name), row(i));
 }
 
-std::vector<Object*> object_array(const Property* array, const uint8_t* owner) {
+// Elements of an array-of-object property stored at `owner` (owner_size bytes).
+// Only an array whose inner property is an Object/Component/Class reference
+// with a pointer-sized stride is read; anything else yields no elements.
+std::vector<Object*> object_array(const Property* array, const uint8_t* owner,
+                                  int32_t owner_size) {
     std::vector<Object*> out;
     if (!array || array->pk != PropKind::Array || !owner) return out;
+    if (array->offset < 0 || owner_size < 0 ||
+        size_t(array->offset) + sizeof(ScriptArray) > size_t(owner_size))
+        return out;
+    const Property* inner = prop_inner(array);
+    if (!inner || (inner->pk != PropKind::Object && inner->pk != PropKind::Component &&
+                   inner->pk != PropKind::Class) ||
+        prop_element_stride(inner) != int32_t(sizeof(Object*)))
+        return out;
     const auto* a = reinterpret_cast<const ScriptArray*>(owner + array->offset);
     for (int32_t i = 0; a->data && i < a->num; ++i)
         out.push_back(static_cast<Object* const*>(a->data)[i]);
@@ -541,7 +557,8 @@ Object* npc_dressing(Object* pawn, NpcDressing* out) {
         }
         std::vector<Object*> materials;
         if (alternatives.num == 1)
-            materials = object_array(alternatives.field("Materails"), alternatives.row(0));
+            materials = object_array(alternatives.field("Materails"), alternatives.row(0),
+                                     alternatives.stride);
         if (kind == 1) {  // Body: CustomNPC writes Mesh.SkeletalMesh and its Materials.
             body = mesh;
             out->body_materials = materials;
@@ -574,6 +591,16 @@ struct BakeParams {
 
 Object* material_parent(Object* m) { return prop_object(m, "Parent"); }
 
+// A LinearColor struct field of at least 16 bytes lying inside a buffer of
+// `extent` bytes: the only shape material_vector copies 16 bytes from.
+bool color_field(const Property* p, int32_t extent) {
+    if (!p || p->pk != PropKind::Struct || p->offset < 0 || extent < 0) return false;
+    const Struct* type = prop_struct_type(p);
+    if (!type || names().str(type->name) != "LinearColor") return false;
+    if (prop_element_stride(p) < 16 || type->props_size < 16) return false;
+    return size_t(p->offset) + 16 <= size_t(extent);
+}
+
 bool material_vector(Object* material, const char* name, float out[4]) {
     const Name want = names().make(name);
     for (Object* m = material; m; m = material_parent(m)) {
@@ -581,17 +608,17 @@ bool material_vector(Object* material, const char* name, float out[4]) {
         for (int32_t i = 0; i < rows.num; ++i) {
             if (rows.get<Name>(i, "ParameterName", Name{}) != want) continue;
             const Property* v = rows.field("ParameterValue");
-            if (!v || v->pk != PropKind::Struct) continue;
+            if (!color_field(v, rows.stride)) continue;
             std::memcpy(out, rows.row(i) + v->offset, 16);
             return true;
         }
         if (class_is(m, "Material")) {
-            for (Object* e : object_array(find_prop(m, "Expressions"), m->props)) {
+            for (Object* e : object_array(find_prop(m, "Expressions"), m->props, m->props_size)) {
                 if (!class_is(e, "MaterialExpressionVectorParameter") ||
                     prop_name(e, "ParameterName") != want)
                     continue;
                 const Property* d = find_prop(e, "DefaultValue");
-                if (!d || d->pk != PropKind::Struct || !e->props) continue;
+                if (!e->props || !color_field(d, e->props_size)) continue;
                 std::memcpy(out, e->props + d->offset, 16);
                 return true;
             }
@@ -611,7 +638,7 @@ bool material_scalar(Object* material, const char* name, float* out) {
             return true;
         }
         if (class_is(m, "Material")) {
-            for (Object* e : object_array(find_prop(m, "Expressions"), m->props)) {
+            for (Object* e : object_array(find_prop(m, "Expressions"), m->props, m->props_size)) {
                 if (!class_is(e, "MaterialExpressionScalarParameter") ||
                     prop_name(e, "ParameterName") != want)
                     continue;
@@ -739,6 +766,19 @@ std::vector<uint8_t> encode_dxt1(const std::vector<uint8_t>& rgb, int w, int h) 
     return out;
 }
 
+// Ruin tar is a glossy near-black liquid. A diffuse-only draw that stored the
+// full hemisphere-averaged sheen read as flat grey-blue clay, so the bake keeps
+// kTarSheen of it (obsidian-charcoal body, stored mean ~12/255) and spends the
+// rest on contrast: deeper pools/drips and sparse wet glints, so the silhouette
+// still separates from dark VoT roots. The real Fresnel/specular returns with
+// the GXM shader of Wave 1.5.
+constexpr float kTarSheen = 0.42f;
+constexpr float kTarBase = 0.22f;
+constexpr float kTarPool = 1.10f;
+constexpr float kTarDrip = 0.55f;
+constexpr float kTarGlint = 2.80f;
+constexpr float kTarFloor = 0.08f;
+
 TextureData bake_tar_texture(const std::string& name, const BakeParams& p, uint32_t seed) {
     constexpr int kSize = 128;
     // Hemisphere averages of the authored terms a diffuse-only draw keeps:
@@ -761,7 +801,15 @@ TextureData bake_tar_texture(const std::string& name, const BakeParams& p, uint3
             const float drip = bake_noise(u, v, 24, 3, seed + 3);
             const float grain = bake_noise(u, v, 64, 64, seed + 4);
             const float pool = std::clamp((blob - 0.30f) * 2.2f, 0.0f, 1.0f);
-            const float level = 0.45f + 0.90f * pool + 0.30f * (drip - 0.5f) + 0.12f * (grain - 0.5f);
+            // Wet glints: the crests of the drip streaks, strongest across
+            // the oil pools, stand in for the glossy highlights the Xbox
+            // specular/cube terms draw on near-black tar.
+            const float crest = std::clamp((drip - 0.70f) * 4.0f, 0.0f, 1.0f);
+            const float glint = crest * crest * (0.35f + 0.65f * pool);
+            const float level = std::max(kTarFloor, kTarBase + kTarPool * pool +
+                                                         kTarDrip * (drip - 0.5f) +
+                                                         0.10f * (grain - 0.5f) +
+                                                         kTarGlint * glint);
             // Oil-slick hue drift between blue-violet and a dark red ink,
             // weighted by the authored rainbow blend. Both ends sit below the
             // cyan Fresnel edge in green so the sludge does not read teal.
@@ -774,7 +822,7 @@ TextureData bake_tar_texture(const std::string& name, const BakeParams& p, uint3
             uint8_t* out = &rgb[(size_t(y) * kSize + size_t(x)) * 3];
             for (int k = 0; k < 3; ++k) {
                 const float tint = 1.0f + hue * (iris[k] - 1.0f);
-                const float lin = p.add_diffuse[k] + sheen[k] * std::max(level, 0.15f) * tint;
+                const float lin = p.add_diffuse[k] + sheen[k] * kTarSheen * level * tint;
                 out[k] = uint8_t(std::lround(xbox_encode(lin) * 255.0f));
             }
         }
@@ -813,75 +861,102 @@ TextureData bake_tar_texture(const std::string& name, const BakeParams& p, uint3
     return tex;
 }
 
-// Appends `part` to `body` as more sections. Bones map by name; a part bone
-// whose bind pose differs from the body's is rebound (single-influence
-// vertices only), otherwise the merge is refused.
-bool merge_part(SkelMesh* body, const SkelMesh& part, const std::vector<Object*>& materials,
-                std::string* report) {
-    std::vector<int> map(part.bones.size(), -1);
-    for (size_t i = 0; i < part.bones.size(); ++i)
-        for (size_t j = 0; j < body->bones.size(); ++j)
-            if (body->bones[j].name == part.bones[i].name) map[i] = int(j);
-    std::vector<BoneXform> body_bind, part_bind;
-    skel_bind_world(*body, &body_bind);
-    skel_bind_world(part, &part_bind);
-    std::vector<Mat4> rebind(part.bones.size());
-    std::vector<bool> moved(part.bones.size(), false);
-    float max_err = 0.0f;
-    size_t same_order = 0;
+// The part must carry the body's exact skeleton: the same bone count and, at
+// every index, the same name, the same parent and a finite local bind
+// transform equal within kBindPosTol / kBindRotTol. Bones are never mapped by
+// name across different orders, skipped or rebound.
+constexpr float kBindPosTol = 1e-3f;   // UU
+constexpr float kBindRotTol = 1e-5f;   // 1 - |cos(half angle)|
+
+bool finite_xform(const BoneXform& x) {
+    return std::isfinite(x.pos.x) && std::isfinite(x.pos.y) && std::isfinite(x.pos.z) &&
+           std::isfinite(x.rot.x) && std::isfinite(x.rot.y) && std::isfinite(x.rot.z) &&
+           std::isfinite(x.rot.w);
+}
+
+bool same_skeleton(const SkelMesh& body, const SkelMesh& part, float* max_offset,
+                   std::string* report) {
+    *max_offset = 0.0f;
+    if (part.bones.size() != body.bones.size()) {
+        *report = "skeleton mismatch: part has " + std::to_string(part.bones.size()) +
+                  " bones, body " + std::to_string(body.bones.size());
+        return false;
+    }
     for (size_t i = 0; i < part.bones.size(); ++i) {
-        if (map[i] < 0) continue;
-        if (map[i] == int(i)) ++same_order;
-        const BoneXform& a = body_bind[size_t(map[i])];
-        const BoneXform& b = part_bind[i];
-        const float dp = std::sqrt((a.pos.x - b.pos.x) * (a.pos.x - b.pos.x) +
-                                   (a.pos.y - b.pos.y) * (a.pos.y - b.pos.y) +
-                                   (a.pos.z - b.pos.z) * (a.pos.z - b.pos.z));
-        const float dq = std::fabs(a.rot.x * b.rot.x + a.rot.y * b.rot.y + a.rot.z * b.rot.z +
-                                   a.rot.w * b.rot.w);
-        max_err = std::max(max_err, dp);
-        if (dp > 0.01f || dq < 0.99999f) {
-            moved[i] = true;
-            rebind[i] = mat4_mul(mat4_from_xform(a), mat4_rigid_inverse(mat4_from_xform(b)));
+        const SkelBone& a = body.bones[i];
+        const SkelBone& b = part.bones[i];
+        const std::string at = "skeleton mismatch at bone " + std::to_string(i) + ": ";
+        if (a.name != b.name) {
+            *report = at + "part " + b.name + ", body " + a.name;
+            return false;
+        }
+        if (a.parent != b.parent) {
+            *report = at + b.name + " parent " + std::to_string(b.parent) + ", body " +
+                      std::to_string(a.parent);
+            return false;
+        }
+        if (!finite_xform(a.ref) || !finite_xform(b.ref)) {
+            *report = at + b.name + " has a non-finite bind transform";
+            return false;
+        }
+        const float dx = a.ref.pos.x - b.ref.pos.x, dy = a.ref.pos.y - b.ref.pos.y,
+                    dz = a.ref.pos.z - b.ref.pos.z;
+        const float dp = std::sqrt(dx * dx + dy * dy + dz * dz);
+        const float na = std::sqrt(a.ref.rot.x * a.ref.rot.x + a.ref.rot.y * a.ref.rot.y +
+                                   a.ref.rot.z * a.ref.rot.z + a.ref.rot.w * a.ref.rot.w);
+        const float nb = std::sqrt(b.ref.rot.x * b.ref.rot.x + b.ref.rot.y * b.ref.rot.y +
+                                   b.ref.rot.z * b.ref.rot.z + b.ref.rot.w * b.ref.rot.w);
+        if (!(na > 1e-6f) || !(nb > 1e-6f)) {
+            *report = at + b.name + " has a degenerate bind rotation";
+            return false;
+        }
+        const float dq = std::fabs(a.ref.rot.x * b.ref.rot.x + a.ref.rot.y * b.ref.rot.y +
+                                   a.ref.rot.z * b.ref.rot.z + a.ref.rot.w * b.ref.rot.w) /
+                         (na * nb);
+        *max_offset = std::max(*max_offset, dp);
+        if (!(dp <= kBindPosTol) || !(dq >= 1.0f - kBindRotTol)) {
+            char line[200];
+            std::snprintf(line, sizeof line,
+                          "%s bind differs (offset %.5f, |q.q| %.7f)", b.name.c_str(),
+                          double(dp), double(dq));
+            *report = at + line;
+            return false;
         }
     }
+    return true;
+}
+
+// Appends `part` to `body` as more sections. The part must share the body's
+// skeleton exactly (same_skeleton) and every vertex bone and every index must
+// be in range; the body is left untouched when the merge is refused.
+bool merge_part(SkelMesh* body, const SkelMesh& part, const std::vector<Object*>& materials,
+                std::string* report) {
+    float max_err = 0.0f;
+    if (!same_skeleton(*body, part, &max_err, report)) return false;
     const size_t base_vertex = body->vertices.size();
     if (base_vertex + part.vertices.size() > 0xFFFF) {
         *report = "merged vertex count exceeds 16-bit indices";
         return false;
     }
-    size_t rebound = 0;
-    for (const SkelVertex& src : part.vertices) {
-        SkelVertex v = src;
-        int used = 0, moved_bone = -1;
-        for (int k = 0; k < 4; ++k) {
-            if (!v.weight[k]) continue;
-            const int b = v.bone[k];
-            if (b >= int(map.size()) || map[size_t(b)] < 0) {
-                *report = "part bone " + std::to_string(b) + " has no body bone";
+    for (const SkelVertex& v : part.vertices)
+        for (int k = 0; k < 4; ++k)
+            if (v.weight[k] && size_t(v.bone[k]) >= part.bones.size()) {
+                *report = "part vertex names bone " + std::to_string(v.bone[k]) + " of " +
+                          std::to_string(part.bones.size());
                 return false;
             }
-            ++used;
-            if (moved[size_t(b)]) moved_bone = b;
-            v.bone[k] = uint8_t(map[size_t(b)]);
+    for (size_t i = 0; i < part.indices.size(); ++i) {
+        const size_t idx = part.indices[i];
+        if (idx >= part.vertices.size() || base_vertex + idx > 0xFFFF) {
+            *report = "part index " + std::to_string(i) + " = " + std::to_string(idx) +
+                      " is out of range (" + std::to_string(part.vertices.size()) +
+                      " part vertices, base " + std::to_string(base_vertex) + ")";
+            return false;
         }
-        if (moved_bone >= 0) {
-            if (used != 1) {
-                *report = "blended vertex on a bone with a different bind pose";
-                return false;
-            }
-            const Mat4& m = rebind[size_t(moved_bone)];
-            v.pos = mat4_point(m, v.pos);
-            const Vec3 o = mat4_point(m, Vec3{0, 0, 0});
-            const Vec3 n = mat4_point(m, v.normal), t = mat4_point(m, v.tangent);
-            v.normal = {n.x - o.x, n.y - o.y, n.z - o.z};
-            v.tangent = {t.x - o.x, t.y - o.y, t.z - o.z};
-            ++rebound;
-        }
-        body->vertices.push_back(v);
     }
+    for (const SkelVertex& v : part.vertices) body->vertices.push_back(v);
     const uint32_t base_index = uint32_t(body->indices.size());
-    for (uint16_t i : part.indices) body->indices.push_back(uint16_t(i + base_vertex));
+    for (uint16_t i : part.indices) body->indices.push_back(uint16_t(size_t(i) + base_vertex));
     // Only the part materials its sections draw, with the component override.
     std::map<int32_t, int32_t> material_slot;
     for (SkelSection s : part.sections) {
@@ -915,13 +990,11 @@ bool merge_part(SkelMesh* body, const SkelMesh& part, const std::vector<Object*>
     }
     body->bounds_origin = {0.5f * (lo[0] + hi[0]), 0.5f * (lo[1] + hi[1]), 0.5f * (lo[2] + hi[2])};
     body->bounds_extent = {0.5f * (hi[0] - lo[0]), 0.5f * (hi[1] - lo[1]), 0.5f * (hi[2] - lo[2])};
-    size_t mapped = 0;
-    for (int m : map) mapped += m >= 0 ? 1 : 0;
     char line[256];
     std::snprintf(line, sizeof line,
-                  "%zu/%zu bones by name (%zu at the same index), bind max offset %.4f, "
-                  "%zu vertices rebound, rot origin part (%d %d %d) body (%d %d %d)",
-                  mapped, part.bones.size(), same_order, double(max_err), rebound,
+                  "%zu/%zu bones equal by index (name, parent, bind), bind max offset %.4f, "
+                  "rot origin part (%d %d %d) body (%d %d %d)",
+                  part.bones.size(), body->bones.size(), double(max_err),
                   part.rot_origin[0], part.rot_origin[1], part.rot_origin[2],
                   body->rot_origin[0], body->rot_origin[1], body->rot_origin[2]);
     *report = line;
@@ -1499,6 +1572,19 @@ int main(int argc, char** argv) {
                     std::string terr;
                     if (baked != baked_textures.end()) {
                         tex = baked->second;
+                        // --cap: start the chain at the first level that fits.
+                        size_t first = 0;
+                        while (first < tex.mips.size() &&
+                               std::max(tex.mips[first].width, tex.mips[first].height) >
+                                   opt.cap)
+                            ++first;
+                        if (first == tex.mips.size()) {
+                            std::printf("  texture %s: no baked level fits --cap %d\n",
+                                        info.texture_name.c_str(), opt.cap);
+                            continue;
+                        }
+                        tex.mips.erase(tex.mips.begin(), tex.mips.begin() + long(first));
+                        tex.first_mip += int(first);
                     } else if (!load_texture(info.texture, caches, opt.cap, &tex, &terr)) {
                         std::printf("  texture %s: %s\n", info.texture_name.c_str(),
                                     terr.c_str());
