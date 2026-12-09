@@ -1682,7 +1682,7 @@ bool material_resource_textures(Linker& lk, Object* material, std::vector<Object
         found.clear();
         for (uint32_t i = 0; i < count; ++i) {
             const int32_t ref = r.i32();
-            if (!r.ok() || ref == 0) return false;
+            if (!r.ok() || ref == 0 || ref == std::numeric_limits<int32_t>::min()) return false;
             Object* texture = lk.resolve(material->package, ref);
             if (!texture || !class_named(texture, "Texture")) return false;
             found.push_back(texture);
@@ -1754,11 +1754,14 @@ void instance_texture_parameters(Object* instance, std::vector<Object*>* out) {
     for (Property* q : type->all_props)
         if (q->name == names().make("ParameterValue")) value = q;
     const auto* a = reinterpret_cast<const ScriptArray*>(instance->props + p->offset);
-    if (!value || !a->data) return;
+    if (!value || (value->pk != PropKind::Object && value->pk != PropKind::Component) ||
+        value->offset < 0 || size_t(value->offset) + sizeof(Object*) > size_t(stride) ||
+        !a->data || a->num <= 0)
+        return;
     for (int32_t i = 0; i < a->num; ++i) {
         Object* texture = nullptr;
         std::memcpy(&texture, static_cast<const uint8_t*>(a->data) + size_t(i) * size_t(stride) +
-                                  value->offset, sizeof texture);
+                                  size_t(value->offset), sizeof texture);
         if (texture) out->push_back(texture);
     }
 }
@@ -1770,7 +1773,9 @@ void instance_texture_parameters(Object* instance, std::vector<Object*>* out) {
 // with the material stem (WaterFall, MacroWaterfall, DustMotes, Stars).
 bool recover_material_texture(Linker& lk, Object* material, MaterialInfo* info) {
     std::vector<Object*> candidates, resource;
-    for (Object* level = material; level; level = prop_object(level, "Parent")) {
+    std::set<Object*> visited;
+    for (Object* level = material; level && visited.insert(level).second && visited.size() <= 64;
+         level = prop_object(level, "Parent")) {
         if (class_named(level, "MaterialInstanceConstant") || class_named(level, "MaterialInstance"))
             instance_texture_parameters(level, &candidates);
         if (material_resource_textures(lk, level, &resource))
@@ -1984,7 +1989,8 @@ bool decode_terrain_section(Linker& lk, Object* component, TerrainSection* out, 
     out->cells_x = prop_int(component, "TrueSectionSizeX", 0);
     out->cells_y = prop_int(component, "TrueSectionSizeY", 0);
     if (out->base_x < 0 || out->base_y < 0 || out->cells_x <= 0 || out->cells_y <= 0 ||
-        out->cells_x > 256 || out->cells_y > 256) {
+        out->cells_x > 256 || out->cells_y > 256 ||
+        uint64_t(out->cells_x + 1) * uint64_t(out->cells_y + 1) > 65535) {
         *why = "section dimensions";
         return false;
     }
@@ -2016,17 +2022,25 @@ bool decode_terrain_section(Linker& lk, Object* component, TerrainSection* out, 
         *why = "BV tree";
         return false;
     }
+    if (r.remaining() < size_t(nodes) * 37) {
+        *why = "BV tree truncated";
+        return false;
+    }
     r.skip(size_t(nodes) * 37);
     const uint32_t bounds = r.u32();
-    if (!r.ok() || bounds > 65536) {
+    if (!r.ok() || bounds > 65536 || r.remaining() < size_t(bounds) * 12) {
         *why = "patch bounds";
         return false;
     }
     r.skip(size_t(bounds) * 12);
     const int32_t type = r.i32();
-    if (!r.ok() || type == 0) return true;  // no precomputed lighting
+    if (!r.ok()) {
+        *why = "light map type truncated";
+        return false;
+    }
+    if (type == 0) return true;  // serialized null lightmap (unlit component)
     const int32_t guids = r.i32();
-    if (type != 2 || guids < 0 || guids > 4096) {
+    if (!r.ok() || type != 2 || guids < 0 || guids > 4096 || r.remaining() < size_t(guids) * 16) {
         *why = "light map type";
         return false;
     }
@@ -2036,6 +2050,15 @@ bool decode_terrain_section(Linker& lk, Object* component, TerrainSection* out, 
         const int32_t ref = r.i32();
         float s[3];
         for (float& v : s) v = r.f32();
+        if (!r.ok() || ref == std::numeric_limits<int32_t>::min()) {
+            *why = "light map slot";
+            return false;
+        }
+        for (float v : s)
+            if (!std::isfinite(v)) {
+                *why = "nonfinite light map scale";
+                return false;
+            }
         Object* texture = ref ? lk.resolve(component->package, ref) : nullptr;
         if (!texture) continue;
         const std::string name = names().str(texture->name);
@@ -2049,7 +2072,13 @@ bool decode_terrain_section(Linker& lk, Object* component, TerrainSection* out, 
     }
     for (float& v : lm.uv_scale) v = r.f32();
     for (float& v : lm.uv_bias) v = r.f32();
-    if (!r.ok() || r.remaining() != 0 || !lm.color) {
+    const bool uv_ok = std::isfinite(lm.uv_scale[0]) && std::isfinite(lm.uv_scale[1]) &&
+                       std::isfinite(lm.uv_bias[0]) && std::isfinite(lm.uv_bias[1]) &&
+                       lm.uv_scale[0] > 0.f && lm.uv_scale[1] > 0.f &&
+                       lm.uv_scale[0] <= 1.001f && lm.uv_scale[1] <= 1.001f &&
+                       lm.uv_bias[0] >= -1.f && lm.uv_bias[0] <= 2.f &&
+                       lm.uv_bias[1] >= -1.f && lm.uv_bias[1] <= 2.f;
+    if (!r.ok() || r.remaining() != 0 || !lm.color || !uv_ok) {
         *why = "light map layout";
         return false;
     }
@@ -2063,33 +2092,43 @@ bool decode_terrain_section(Linker& lk, Object* component, TerrainSection* out, 
 // 32-texel tile (the core untiler only places exactly 16). The placement is
 // proven by the cooked weights summing to 255 at every sample; the other
 // three candidates are only tried, and reported, if that proof fails.
-bool decode_weight_map(Object* texture, int32_t width, int32_t height,
-                       std::vector<std::array<uint8_t, 4>>* out, int* offset_x, int* offset_y,
-                       std::string* why) {
-    TextureCacheSet no_cache("");
-    TextureData tex;
-    if (!texture || !load_texture(texture, no_cache, 0, &tex, why) || tex.mips.empty()) return false;
-    const TextureMip& mip = tex.mips[0];
-    if (tex.format != TextureFormat::A8R8G8B8 || mip.width != width || mip.height != height ||
-        mip.in_tfc || mip.compressed || mip.bulk_size <= 0) {
-        *why = "weight map is not an inline A8R8G8B8 actor grid";
+bool decode_weight_maps(const std::vector<Object*>& textures, int32_t width, int32_t height,
+                        std::vector<std::vector<std::array<uint8_t, 4>>>* out,
+                        int* offset_x, int* offset_y, std::string* why) {
+    if (textures.empty() || width <= 0 || height <= 0) {
+        *why = "no weight maps";
         return false;
     }
-    std::vector<uint8_t> raw(size_t(mip.bulk_size));
-    if (!texture->package->read_range(mip.data_offset, raw.data(), raw.size())) {
-        *why = "weight map bulk read";
-        return false;
-    }
-    swap_texture_words(raw.data(), raw.size(), TextureFormat::A8R8G8B8);
     const int tiled_w = (width + 31) & ~31, tiled_h = (height + 31) & ~31;
-    if (raw.size() < size_t(tiled_w) * size_t(tiled_h) * 4) {
-        *why = "weight map bulk is short";
-        return false;
+    const size_t min_bytes = size_t(tiled_w) * size_t(tiled_h) * 4;
+    std::vector<std::vector<uint8_t>> raws(textures.size());
+    TextureCacheSet no_cache("");
+    for (size_t m = 0; m < textures.size(); ++m) {
+        Object* texture = textures[m];
+        TextureData tex;
+        if (!texture || !load_texture(texture, no_cache, 0, &tex, why) || tex.mips.empty()) return false;
+        const TextureMip& mip = tex.mips[0];
+        if (tex.format != TextureFormat::A8R8G8B8 || mip.width != width || mip.height != height ||
+            mip.in_tfc || mip.compressed || mip.bulk_size <= 0) {
+            *why = "weight map is not an inline A8R8G8B8 actor grid";
+            return false;
+        }
+        raws[m].resize(size_t(mip.bulk_size));
+        if (!texture->package->read_range(mip.data_offset, raws[m].data(), raws[m].size())) {
+            *why = "weight map bulk read";
+            return false;
+        }
+        swap_texture_words(raws[m].data(), raws[m].size(), TextureFormat::A8R8G8B8);
+        if (raws[m].size() < min_bytes) {
+            *why = "weight map bulk is short";
+            return false;
+        }
     }
     const int packed_x = width <= 16 ? 16 : 0;
     const int candidates[4][2] = {{packed_x, 0}, {16 - packed_x, 0}, {packed_x, 16}, {16 - packed_x, 16}};
+    const size_t samples = size_t(width) * size_t(height);
     for (const auto& c : candidates) {
-        out->assign(size_t(width) * size_t(height), {});
+        out->assign(textures.size(), std::vector<std::array<uint8_t, 4>>(samples));
         bool ok = true;
         for (int y = 0; y < height && ok; ++y)
             for (int x = 0; x < width && ok; ++x) {
@@ -2098,9 +2137,14 @@ bool decode_weight_map(Object* texture, int32_t width, int32_t height,
                     ok = false;
                     break;
                 }
-                auto& texel = (*out)[size_t(y) * size_t(width) + size_t(x)];
-                std::memcpy(texel.data(), raw.data() + size_t(at) * 4, 4);  // B, G, R, A
-                ok = texel[0] + texel[1] + texel[2] + texel[3] == 255;
+                const size_t idx = size_t(y) * size_t(width) + size_t(x);
+                int sum = 0;
+                for (size_t m = 0; m < textures.size(); ++m) {
+                    auto& texel = (*out)[m][idx];
+                    std::memcpy(texel.data(), raws[m].data() + size_t(at) * 4, 4);  // B, G, R, A
+                    sum += texel[0] + texel[1] + texel[2] + texel[3];
+                }
+                ok = sum == 255;
             }
         if (ok) {
             *offset_x = c[0];
@@ -2382,8 +2426,14 @@ bool terrain_irradiance(const TerrainPages& pages, const TerrainSection& s, int 
                         int tx, int ty, float rgb[3]) {
     const std::string cname = names().str(s.lightmap.color->name);
     const FloatPage& c = pages.pages.at(cname);
-    const int px = int(std::lround(double(s.lightmap.uv_bias[0]) * c.w)) + r + e + tx;
-    const int py = int(std::lround(double(s.lightmap.uv_bias[1]) * c.h)) + r + e + ty;
+    if (c.w <= 0 || c.h <= 0 || !std::isfinite(s.lightmap.uv_bias[0]) ||
+        !std::isfinite(s.lightmap.uv_bias[1]))
+        return false;
+    const double bx = double(s.lightmap.uv_bias[0]) * c.w;
+    const double by = double(s.lightmap.uv_bias[1]) * c.h;
+    if (!(bx >= -1e6 && bx <= 1e6 && by >= -1e6 && by <= 1e6)) return false;
+    const int px = int(std::lround(bx)) + r + e + tx;
+    const int py = int(std::lround(by)) + r + e + ty;
     if (px < 0 || py < 0 || px >= c.w || py >= c.h) return false;
     float intensity = 1;
     if (s.lightmap.directional) {
@@ -2424,8 +2474,18 @@ bool terrain_light_layout(const Options& opt, const TerrainActor& t, TerrainPage
             }
         }
         const FloatPage& c = pages->pages.at(cname);
+        if (c.w <= 0 || c.h <= 0 || !std::isfinite(s.lightmap.uv_scale[0]) ||
+            !std::isfinite(s.lightmap.uv_scale[1]) || !std::isfinite(s.lightmap.uv_bias[0]) ||
+            !std::isfinite(s.lightmap.uv_bias[1])) {
+            *why = "nonfinite lightmap scale or bias";
+            return false;
+        }
         const double rx = (double(s.lightmap.uv_scale[0]) * c.w - 1) / (s.cells_x + 2);
         const double ry = (double(s.lightmap.uv_scale[1]) * c.h - 1) / (s.cells_y + 2);
+        if (!std::isfinite(rx) || !std::isfinite(ry) || rx < 0.5 || rx > 1024.0 || ry < 0.5 || ry > 1024.0) {
+            *why = "lightmap resolution out of range";
+            return false;
+        }
         const int rr = int(std::lround(rx));
         if (rr < 1 || std::fabs(rx - rr) > 0.1 || std::fabs(ry - rr) > 0.1 || (r && rr != r)) {
             *why = "lightmap chart is not (sections + 2) quads of one resolution";
@@ -3143,7 +3203,8 @@ int main(int argc, char** argv) {
                     ++stats.failures["terrain component: " + why];
                     continue;
                 }
-                if (s.base_x + s.cells_x >= t.width || s.base_y + s.cells_y >= t.height) {
+                if (s.cells_x >= t.width || s.base_x >= t.width - s.cells_x ||
+                    s.cells_y >= t.height || s.base_y >= t.height - s.cells_y) {
                     ++stats.failures["terrain component: outside heightmap"];
                     continue;
                 }
@@ -3225,21 +3286,24 @@ int main(int argc, char** argv) {
             }
             const std::vector<std::vector<int>> formula = alpha_layer_weights(t, alpha_index);
             bool weights_ok = !t.layers.empty() && t.weight_maps.size() * 4 >= t.layers.size();
-            for (size_t m = 0; weights_ok && m < t.weight_maps.size(); ++m) {
-                std::vector<std::array<uint8_t, 4>> texels;
+            if (weights_ok) {
+                std::vector<std::vector<std::array<uint8_t, 4>>> decoded_maps;
                 int ox = 0, oy = 0;
-                if (!decode_weight_map(t.weight_maps[m], t.width, t.height, &texels, &ox, &oy, &why)) {
-                    std::printf("terrain %s: weight map %zu: %s; using the alpha-map formula\n",
-                                label.c_str(), m, why.c_str());
+                if (!decode_weight_maps(t.weight_maps, t.width, t.height, &decoded_maps, &ox, &oy, &why)) {
+                    std::printf("terrain %s: weight maps: %s; using the alpha-map formula\n",
+                                label.c_str(), why.c_str());
                     weights_ok = false;
-                    break;
-                }
-                std::printf("terrain %s: weight map %s %dx%d tile offset (%d,%d), weights sum to 255 at %zu samples\n",
-                            label.c_str(), names().str(t.weight_maps[m]->name).c_str(), t.width, t.height,
-                            ox, oy, texels.size());
-                for (size_t k = m * 4; k < std::min(t.layers.size(), m * 4 + 4); ++k) {
-                    t.layers[k].weight.resize(texels.size());
-                    for (size_t s = 0; s < texels.size(); ++s) t.layers[k].weight[s] = texels[s][k % 4];
+                } else {
+                    for (size_t m = 0; m < decoded_maps.size(); ++m) {
+                        const auto& texels = decoded_maps[m];
+                        std::printf("terrain %s: weight map %s %dx%d tile offset (%d,%d), weights sum to 255 at %zu samples\n",
+                                    label.c_str(), names().str(t.weight_maps[m]->name).c_str(), t.width, t.height,
+                                    ox, oy, texels.size());
+                        for (size_t k = m * 4; k < std::min(t.layers.size(), m * 4 + 4); ++k) {
+                            t.layers[k].weight.resize(texels.size());
+                            for (size_t s = 0; s < texels.size(); ++s) t.layers[k].weight[s] = texels[s][k % 4];
+                        }
+                    }
                 }
             }
             size_t mismatches = 0, compared = 0;
@@ -3427,6 +3491,10 @@ int main(int argc, char** argv) {
                 Slot& slot = get_slot(&slots, &scene, info, albedo_name, label, 0, lightmap);
                 slot_id = slot.material_id;
                 const size_t verts = size_t(s.cells_x + 1) * size_t(s.cells_y + 1);
+                if (verts > 65535) {
+                    ++stats.failures["terrain component: exceeds 16-bit index range"];
+                    continue;
+                }
                 if (slot.verts.size() + verts > 65535) flush_slot(&slot, &scene);
                 const uint32_t first = uint32_t(slot.verts.size());
                 const FloatPage* page = lightmap >= 0 && !opt.bake_irradiance
@@ -3470,13 +3538,18 @@ int main(int argc, char** argv) {
                                 const int cy = int(c[k] / size_t(t.width)) - s.base_y;
                                 idx[k] = uint16_t(first + uint32_t(cy * (s.cells_x + 1) + cx));
                             }
-                            // Scene winding: the face cross product points away
-                            // from the vertex normal, as for the static meshes.
+                            // Scene winding: upward-facing terrain triangles must have negative
+                            // world-space cross.z so SCE_GXM_CULL_CW keeps them front-facing from
+                            // above (matching static-mesh floors); smoothed normals stay for lighting.
                             const Vec3 f = cross(sub(slot.verts[idx[1]].pos, slot.verts[idx[0]].pos),
                                                  sub(slot.verts[idx[2]].pos, slot.verts[idx[0]].pos));
-                            const Vec3 n = add(add(slot.verts[idx[0]].normal, slot.verts[idx[1]].normal),
-                                               slot.verts[idx[2]].normal);
-                            if (dot(f, n) > 0) std::swap(idx[1], idx[2]);
+                            if (f.z > 0.f) {
+                                std::swap(idx[1], idx[2]);
+                            } else if (f.z == 0.f) {
+                                const Vec3 n = add(add(slot.verts[idx[0]].normal, slot.verts[idx[1]].normal),
+                                                   slot.verts[idx[2]].normal);
+                                if (dot(f, n) > 0.f) std::swap(idx[1], idx[2]);
+                            }
                             slot.idx.insert(slot.idx.end(), idx, idx + 3);
                             slot.levels.push_back(t.level);
                             ++actor_tris;
