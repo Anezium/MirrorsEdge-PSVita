@@ -14,6 +14,11 @@ bool fail(std::string* e,const char* s){if(e)*e=s;return false;}
 }
 bool SceneLodOptions::set(const std::string& key,const std::string& value) {
     if(key=="lod"){if(value!="0"&&value!="1")return false;enabled=value=="1";return true;}
+    if(key=="lod_index_cdram") {
+        if(value!="0"&&value!="1")return false;
+        index_cdram=value=="1";
+        return true;
+    }
     if(key=="lod_merge"||key=="lod_index16") {
         if(value!="0"&&value!="1")return false;
         (key=="lod_merge"?merge:index16)=value=="1";return true;

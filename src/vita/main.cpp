@@ -361,7 +361,8 @@ std::string take_run_mode(std::string* text, std::string* autopilot, bool* profi
             else log_line("run config invalid scene_gpu_log %s; retaining current value", v.c_str());
             continue;
         }
-        if (key == "lod" || key == "lod_bias" || key == "lod_merge" || key == "lod_index16" || key == "lod_merge_extent") {
+        if (key == "lod" || key == "lod_bias" || key == "lod_merge" || key == "lod_index16" ||
+            key == "lod_merge_extent" || key == "lod_index_cdram") {
             const std::string v = sep == std::string::npos ? "" : trim(t.substr(sep + 1));
             if (!bisect->lod.set(key,v)) log_line("run config invalid %s %s; retaining current value",key.c_str(),v.c_str());
             continue;

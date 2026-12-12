@@ -30,6 +30,10 @@ TEST(lod_fast_frustum_matches_corner_oracle){
 TEST(lod_grouping_options_validate_without_mutation){
     SceneLodOptions o;CHECK(o.merge);CHECK(!o.index16);CHECK_EQ(o.merge_extent,0.f);
     CHECK(o.set("lod_merge","0"));CHECK(o.set("lod_index16","1"));CHECK(o.set("lod_merge_extent","2048"));
+    CHECK(!o.index_cdram);
+    CHECK(o.set("lod_index_cdram","1")); CHECK(o.index_cdram);
+    CHECK(!o.set("lod_index_cdram","auto")); CHECK(o.index_cdram);
+    CHECK(o.set("lod_index_cdram","0")); CHECK(!o.index_cdram);
     CHECK(!o.set("lod_merge","true"));CHECK(!o.set("lod_index16","2"));CHECK(!o.set("lod_merge_extent","nan"));CHECK(!o.set("lod_merge_extent","-1"));
     CHECK(!o.merge);CHECK(o.index16);CHECK_EQ(o.merge_extent,2048.f);
 }

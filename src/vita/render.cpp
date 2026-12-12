@@ -1485,10 +1485,21 @@ bool Renderer::upload_scene(const SceneData& input, const std::string& texture_d
     if (!alloc_block(&vertex_mem_, stats_.vertex_bytes, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
                      SCE_GXM_MEMORY_ATTRIB_READ, "amr_vertices", log))
         return false;
-    if (!alloc_block(&index_mem_, stats_.index_bytes, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
+    // The extended W1 scene leaves little room for new kernel allocations.
+    // Its 16-bit LOD stream fits in the video memory left after the textures.
+    const bool index_cdram = lod_options_.enabled && lod_options_.index_cdram;
+    const auto index_pool = index_cdram ? SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW
+                                        : SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE;
+    if (!alloc_block(&index_mem_, stats_.index_bytes, index_pool,
                      SCE_GXM_MEMORY_ATTRIB_READ, "amr_indices", log))
         return false;
-    stats_.user_bytes += vertex_mem_.size + index_mem_.size;
+    stats_.user_bytes += vertex_mem_.size;
+    if (index_cdram) {
+        stats_.cdram_bytes += index_mem_.size;
+        if (log) log("render: LOD index buffer in CDRAM");
+    } else {
+        stats_.user_bytes += index_mem_.size;
+    }
     vertex_base_ = vertex_mem_.base;
     index_base_ = static_cast<uint16_t*>(index_mem_.base);
     std::memcpy(vertex_base_, scene.vertices.data(), stats_.vertex_bytes);
