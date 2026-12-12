@@ -622,7 +622,8 @@ void wait_for_start() {
 
 class VitaPlatform : public amr::ScenarioHost {
 public:
-    explicit VitaPlatform(bool phase_kernel_memory) : phase_kernel_memory_(phase_kernel_memory) {}
+    VitaPlatform(bool phase_kernel_memory, bool preload_w1)
+        : phase_kernel_memory_(phase_kernel_memory), preload_w1_(preload_w1) {}
 
     double now_ms() override { return static_cast<double>(now_us()) / 1000.0; }
 
@@ -689,12 +690,26 @@ public:
         if (phase_kernel_memory_) log_kernel_memory(name);
         log_line("phase %-13s %9.1f ms, heap arena %llu used %llu free %llu", name, ms,
                  h.valid ? h.arena : 0ull, h.valid ? h.used : 0ull, h.valid ? h.free : 0ull);
+        // The initial package tables already saturate the card. Only overlap
+        // IMA reads with linking and instance construction, once per launch.
+        if (preload_w1_ && std::strcmp(name, "load") == 0) {
+            preload_w1_ = false;
+            startup_reads_ = amr::start_audio_prefetch();
+        }
+    }
+
+    void finish_preload() {
+        if (!startup_reads_) return;
+        log_line("%s", startup_reads_->summary().c_str());
+        startup_reads_.reset();
     }
 
     void error(const std::string& text) override { log_line("error: %s", text.c_str()); }
 
 private:
     bool phase_kernel_memory_;
+    bool preload_w1_;
+    std::shared_ptr<amr::AudioPrefetch> startup_reads_;
 };
 
 }  // namespace
@@ -904,7 +919,8 @@ int main() {
         };
     }
 
-    VitaPlatform platform(run_mode == "game");
+    const bool game_mode = run_mode == "game";
+    VitaPlatform platform(game_mode, game_mode && !levels.empty() && levels.front() == "Chapter1_W1_P");
 
     // Audio: the converted waves live beside the packages. The output port is
     // optional (Vita3K or a console without a free port logs and continues).
@@ -998,6 +1014,7 @@ int main() {
             log_line("heap high_water_cpp_alloc_bytes %u arena %u probe_mode %u cpp_alloc_failures %u",
                      heap_probe_peak.load(), heap_probe_arena.load(), heap_probe_requested,
                      heap_probe_failures.load());
+        platform.finish_preload();
         log_heap("after_game");
         log_kernel_memory("after_game");
         log_line("game result %s (exit %d), frames %d, %.1f fps, pose frames animtree %d van %d",

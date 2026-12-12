@@ -1889,7 +1889,6 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         renderer.reset_frame_metrics();
     });
     const unsigned long long run_start = now_us();
-    auto ima_prefetch = w1_scene ? start_audio_prefetch() : nullptr;
     ScenarioStats scenario_stats;
     int rc = 1;
     try { rc = run_scenario(host, opt, &scenario_stats); }
@@ -1897,7 +1896,6 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     render_owner.wait();
     pipeline_windows();
     const double seconds = double(now_us() - run_start) / 1.0e6;
-    if (ima_prefetch) log_line(log, "%s", ima_prefetch->summary().c_str());
     if (npcs.cat_mesh >= 0)
         log_line(log, "render meeting: Alice %d frames, Cat %d frames", meeting_alice, meeting_cat);
     render_owner.call([&] { renderer.wait_previous_frame(); collect_timing(); });
