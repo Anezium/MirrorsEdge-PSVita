@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""Replay W1 via the controller and UI on a host. Never connects to a device."""
+import argparse
+import json
+import math
+from pathlib import Path
+import re
+import subprocess
+
+
+CROSS, SQUARE, LEFT = 1, 2, 16  # LivePadButton, not platform masks
+ROUTES = {"wait": 2220, "encounter": 3180}
+
+
+def samples(route):
+    # The script format takes display samples. No pose, camera or world writes.
+    taps = {800, 820, 1210, 1270, 1280, 1300, 1450, 1500, 1510, 1560, 1610, 1630,
+            1770, 1840, 1900, 1920, 2120, 2200, 2400, 2460, 2580}
+    for i in range(ROUTES[route]):
+        x = y = 128
+        buttons = 0
+        if 30 <= i < (54 if route == "wait" else 51):
+            y = 0
+        if route == "encounter":
+            if 840 <= i <= 1220:
+                x = 60 if i < 865 else 128 if i < 973 else 60 if i < 1062 else 155
+                y = 0
+            if 1660 <= i <= 2130 or 2520 <= i <= 2730:
+                y = 0
+            if i in taps:
+                buttons |= CROSS
+            if (1500 <= i < 1584 or 2450 <= i < 3050) and i % 10 < 7:
+                buttons |= LEFT
+            if (1550 <= i <= 1890 or 2510 < i < 3170) and i % 16 < 5:
+                buttons |= SQUARE
+        yield f"{1/30:.10f} {x} {y} 128 128 0 {buttons}\n"
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def wait_camera(log):
+    def xy(pattern):
+        return {int(i): (float(x), float(y)) for i, x, y in re.findall(pattern, log, re.M)}
+
+    player = xy(r"^pose frame (\d+) .*? loc \(([-.\d]+), ([-.\d]+),")
+    camera = xy(r"^pad f(\d+) .*? camera \(([-.\d]+) ([-.\d]+) ")
+    frames = range(810, 2101, 30)
+    require(all(i in player and i in camera for i in frames), "Missing stationary camera samples")
+    gap = min(math.dist(player[i], camera[i]) for i in frames)
+    require(gap > 120, f"Camera pushed into Alice while stationary ({gap:.2f} uu)")
+    return {"samples": len(frames), "min_xy_uu": round(gap, 3)}
+
+
+def verify(route, log):
+    match = re.search(r"^pawn bit hash rows (\d+) digest ([0-9a-f]+)$", log, re.M)
+    require(match and int(match[1]) == ROUTES[route], "Incomplete gameplay trace")
+    require("script error groups 0\n" in log, "Script errors")
+    result = {"samples": int(match[1]), "digest": match[2]}
+    for role, begin, end in (("Alice", 47, 785), ("Cat", 93, 734)):
+        poses = re.findall(rf"^meeting {role} f(\d+) .* hash=([0-9a-f]+)$", log, re.M)
+        require([int(i) for i, _ in poses] == list(range(begin, end + 1)) and
+                len({pose for _, pose in poses}) >= 500, f"Missing, repeated or frozen {role}")
+        result[role] = len(poses)
+    require("stream f1085 Chapter1_W1_Cin_121b loaded 0 visible 0 " in log and
+            "stream f1087 Chapter1_W1_Cin_121b loaded 1 visible 1 " in log,
+            "Meeting level did not unload and return")
+    voices = re.findall(r"^audio f(\d+) start cue=Chapter1_W1_Cin_121b\.\S+ wave=VO_", log, re.M)
+    require(voices == ["123", "467", "543"], "Unexpected voiced cue starts")
+    require(re.search(r"^audio cues .* errors 0;", log, re.M), "Audio errors")
+    if route == "wait":
+        result["camera"] = wait_camera(log)
+    else:
+        weapons = re.findall(r"^combat frame f(\d+) .* weapon=1 .* attached=knife", log, re.M)
+        visible = re.findall(r"^combat frame f(\d+) .* drawn=[1-9]\d* live=[1-9]", log, re.M)
+        require(weapons and weapons[0] == "1552", "Missing first blade attachment")
+        require(visible and visible[0] == "1962" and len(visible) >= 300,
+                "First encounter never became visible or ended early")
+        result.update(blade=int(weapons[0]), first_visible=int(visible[0]), visible=len(visible))
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--build", required=True, type=Path)
+    parser.add_argument("--amr", required=True, type=Path, help="Staged W1 game data")
+    parser.add_argument("--out", required=True, type=Path, help="New directory for scripts and traces")
+    args = parser.parse_args()
+    args.out.mkdir(parents=True, exist_ok=False)
+    stage = args.amr
+    results = {}
+    for route in ROUTES:
+        pad, log = args.out / (route + ".pad"), args.out / (route + ".log")
+        pad.write_text("".join(samples(route)), encoding="ascii")
+        cmd = [args.build / "amr_world", stage / "packages", "--coalesced", stage / "Coalesced_INT.bin",
+               "--level-collision-cache", stage / "collision/levels", "--level-collision", "2",
+               "--release-packages", "--pawn-bit-hash", "--root-profile", "--level", "Chapter1_W1_P",
+               "--start", "w1_blade_approach", "--dt", "1/30", "--collision-source", "cooked_flags",
+               "--pad-script", pad, "--pad-ui", "--every", "30", "--meeting-visual", stage,
+               "--combat-visual", stage / "vita-npc", "--audio-trace"]
+        with log.open("wb") as stream:
+            subprocess.run(cmd, check=True, stdout=stream, stderr=subprocess.STDOUT)
+        results[route] = verify(route, log.read_text(encoding="utf-8", errors="replace"))
+    report = json.dumps(results, indent=2)
+    (args.out / "summary.json").write_text(report + "\n", encoding="utf-8")
+    print(report)
+
+
+if __name__ == "__main__":
+    main()
