@@ -66,6 +66,31 @@ visible at 6,376. The 6,570-row pawn digest is `8e02b389c3f908e1`.
 This verifies entry to the next area. The route ends against a rock and
 provides no coverage of the following platforming section.
 
+For the extended scene, append these settings to a copy of the live
+profile. Use a Vita executable that supports `lod_index_cdram`. Keep
+`lod 1` and `lod_index16 1` from the supplied configuration.
+
+```text
+lod_index_cdram 1
+touch_broadphase 1
+```
+
+The longer scene needs 53,375,016 bytes of vertices and 15,148,500
+bytes of indices. The normal scene left 13 MiB of main memory free
+after actor setup on the console versus 22 MiB free in Vita3K. With
+the additional levels, Vita3K had just 9 MiB free. Moving the streamed
+index buffer into CDRAM raised that to 23 MiB and left 11 MiB of CDRAM
+free. Check for `render: LOD index buffer in CDRAM` in the log. This is
+an explicit memory tradeoff. The default profile keeps its index buffer
+in uncached main memory.
+
+The touch broad phase was also enabled for the extended test. The host
+checked 24,312 ordered queries on the longer route. Six alternating pairs
+on the 6,240-sample route retained the same pawn, UI, camera and level
+records, with a median 16% reduction in collision time across pairs on
+the host. The hardware measurements above used the default setting.
+The extended profile still needs a physical console run.
+
 ### Separate installation
 
 | Build | LiveArea ID | Data and saves |
