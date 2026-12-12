@@ -132,11 +132,15 @@ struct SkelMesh {
     std::string error;
 };
 
+// The GPU tangent and normal words have different byte order on the two cooks.
+enum class SkelPlatform { Xenon, PS3 };
+
 // Parses LOD0. `pos` points at the FBoxSphereBounds inside the export body.
 // `pkg`/`lk` resolve the material refs; pass null for synthetic tests.
 bool read_skeletal_mesh(const uint8_t* data, size_t size, size_t pos, Package* pkg, Linker* lk,
-                        SkelMesh* out, std::string* error);
-bool load_skeletal_mesh(Linker& lk, Object* mesh, SkelMesh* out, std::string* error);
+                        SkelMesh* out, std::string* error, SkelPlatform platform = SkelPlatform::Xenon);
+bool load_skeletal_mesh(Linker& lk, Object* mesh, SkelMesh* out, std::string* error,
+                        SkelPlatform platform = SkelPlatform::Xenon);
 // Decode the native skeleton prefix without allocating render geometry.
 bool load_skeletal_bind_pose(Linker& lk, Object* mesh, SkelMesh* out, std::string* error);
 

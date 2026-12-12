@@ -1,5 +1,6 @@
 // Unit tests for the skeletal animation decoders, the mesh vertex layout, the
 // quaternion/skinning math and the Vita quantisation round trip.
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <vector>
@@ -315,6 +316,7 @@ TEST(anim_skeletal_mesh_lod0) {
     const Vec3 origin{0, 0, 0}, range{2, 2, 2};
     const Vec3 positions[3] = {{0.5f, 1.0f, 1.5f}, {1.5f, 0.5f, 0.5f}, {1.0f, 1.5f, 1.0f}};
     const float uvs[3][2] = {{0.25f, 0.5f}, {0.75f, 0.25f}, {0.5f, 0.75f}};
+    const size_t vertex_start = d.size();
     for (int i = 0; i < 3; ++i) {
         uint8_t n[4];
         encode_packed_normal(Vec3{0, 0, 1}, n);
@@ -342,6 +344,30 @@ TEST(anim_skeletal_mesh_lod0) {
     CHECK_NEAR(mesh.vertices[0].pos.z, 1.5f, 1e-3f);
     CHECK_NEAR(mesh.vertices[1].u, 0.75f, 1e-3f);
     CHECK_EQ(int(mesh.vertices[0].weight[0]), 255);
+    // PS3 stores each basis word in the opposite order. The other fields,
+    // including the two four-byte influence arrays, must remain untouched.
+    for (size_t pos = vertex_start; pos < d.size(); pos += 24) {
+        std::reverse(d.begin() + pos, d.begin() + pos + 4);
+        std::reverse(d.begin() + pos + 4, d.begin() + pos + 8);
+    }
+    SkelMesh ps3;
+    CHECK(read_skeletal_mesh(d.data(), d.size(), 0, nullptr, nullptr, &ps3, &err, SkelPlatform::PS3));
+    CHECK_EQ(ps3.vertices.size(), mesh.vertices.size());
+    if (ps3.vertices.size() == mesh.vertices.size()) {
+        for (size_t i = 0; i < ps3.vertices.size(); ++i) {
+            const auto& a = mesh.vertices[i];
+            const auto& b = ps3.vertices[i];
+            CHECK_EQ(a.normal.x, b.normal.x);
+            CHECK_EQ(a.normal.y, b.normal.y);
+            CHECK_EQ(a.normal.z, b.normal.z);
+            CHECK_EQ(a.tangent.x, b.tangent.x);
+            CHECK_EQ(a.tangent.y, b.tangent.y);
+            CHECK_EQ(a.tangent.z, b.tangent.z);
+            CHECK_EQ(a.pos.x, b.pos.x);
+            CHECK_EQ(a.u, b.u);
+            CHECK_EQ(int(a.weight[0]), int(b.weight[0]));
+        }
+    }
     // A truncated body is rejected instead of reading past the end.
     SkelMesh bad;
     CHECK(!read_skeletal_mesh(d.data(), d.size() - 1, 0, nullptr, nullptr, &bad, &err));

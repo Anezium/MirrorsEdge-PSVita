@@ -3,7 +3,7 @@
 // previews and writes the Vita-ready skeleton, vertex and animation files.
 //
 //   amr_skel [--packages DIR] [--preview DIR] [--vita DIR] [--textures DIR]
-//            [--tfc DIR] [--views N] [--width N] [--height N] [--no-export]
+//            [--tfc DIR] [--ps3] [--views N] [--width N] [--height N] [--no-export]
 //            [--mesh Path] [--extra-package FILE.upk] [--pose LABEL=SEQ@FRAC]
 //            [--list-sequences] [--no-hair] [--compare-hair] [--preview-vtex DIR]
 //
@@ -50,6 +50,7 @@ struct Options {
     std::string vita = "../amr-data/vita-skel";
     std::string textures = "../amr-data/vita-textures";
     std::string tfc = "../mac-run/game/AliceGame/CookedXenon";
+    bool ps3 = false;
     int views = 2;
     int width = 620;
     int height = 820;
@@ -1304,6 +1305,7 @@ int main(int argc, char** argv) {
         else if (a == "--vita") opt.vita = next();
         else if (a == "--textures") opt.textures = next();
         else if (a == "--tfc") opt.tfc = next();
+        else if (a == "--ps3") opt.ps3 = true;
         else if (a == "--views") opt.views = std::stoi(next());
         else if (a == "--width") opt.width = std::stoi(next());
         else if (a == "--height") opt.height = std::stoi(next());
@@ -1323,6 +1325,10 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "unknown option %s\n", a.c_str());
             return 2;
         }
+    }
+    if (opt.ps3 && !ps3_texture_support()) {
+        std::fprintf(stderr, "--ps3 requires a host build with zlib >= 1.2.9\n");
+        return 2;
     }
     const auto t0 = std::chrono::steady_clock::now();
     Linker lk;
@@ -1383,7 +1389,8 @@ int main(int argc, char** argv) {
     const auto t2 = std::chrono::steady_clock::now();
     SkelMesh mesh;
     std::string err;
-    if (!load_skeletal_mesh(lk, mesh_object, &mesh, &err)) {
+    const auto platform = opt.ps3 ? SkelPlatform::PS3 : SkelPlatform::Xenon;
+    if (!load_skeletal_mesh(lk, mesh_object, &mesh, &err, platform)) {
         std::fprintf(stderr, "mesh decode failed: %s\n", err.c_str());
         return 1;
     }
@@ -1486,7 +1493,7 @@ int main(int argc, char** argv) {
     std::vector<MaterialView> materials;
     std::vector<Image> images;
     std::unordered_map<Object*, int> image_of;
-    TextureCacheSet caches(opt.tfc);
+    TextureCacheSet caches(opt.tfc, opt.ps3 ? TexturePlatform::PS3 : TexturePlatform::Xenon);
     int texture_failures = 0;
     for (Object* m : mesh.materials) {
         MaterialView mv;
@@ -1558,7 +1565,7 @@ int main(int argc, char** argv) {
             ExtraPiece piece;
             piece.file = spec.file;
             std::string perr;
-            if (!load_skeletal_mesh(lk, obj, &piece.mesh, &perr)) {
+            if (!load_skeletal_mesh(lk, obj, &piece.mesh, &perr, platform)) {
                 std::printf("piece %s: %s\n", spec.component, perr.c_str());
                 continue;
             }
@@ -1602,7 +1609,7 @@ int main(int argc, char** argv) {
         Object* hair_object = hair_actor ? prop_object(hair_actor, "SkeletalMesh") : nullptr;
         ExtraPiece hair_piece;
         std::string herr;
-        if (hair_object && load_skeletal_mesh(lk, hair_object, &hair_piece.mesh, &herr)) {
+        if (hair_object && load_skeletal_mesh(lk, hair_object, &hair_piece.mesh, &herr, platform)) {
             Object* hair_comp = lk.find("CHAR_ArcheTypes.Archetype_AliceLondon.AliceHairComponent");
             Object* hair_mat = hair_comp ? prop_object(hair_comp, "Material") : nullptr;
             hair_mesh = build_hair_strands(hair_piece.mesh, 2.0f, 0.35f);
@@ -1660,7 +1667,7 @@ int main(int argc, char** argv) {
                     hair_mat ? hair_mat->path().c_str() : "None");
         ExtraPiece hair_piece;
         std::string herr;
-        if (hair_object && load_skeletal_mesh(lk, hair_object, &hair_piece.mesh, &herr)) {
+        if (hair_object && load_skeletal_mesh(lk, hair_object, &hair_piece.mesh, &herr, platform)) {
             const std::vector<HairAnchor> anchors = wonderland_hair_anchors(mesh);
             WonderlandHairStats hs;
             hair_mesh = build_wonderland_hair(hair_piece.mesh, anchors, mesh, &hs);
@@ -2003,7 +2010,7 @@ int main(int argc, char** argv) {
                 }
                 SkelMesh outfit_mesh;
                 std::string outfit_error;
-                if (!load_skeletal_mesh(lk, outfit_mesh_object, &outfit_mesh, &outfit_error)) {
+                if (!load_skeletal_mesh(lk, outfit_mesh_object, &outfit_mesh, &outfit_error, platform)) {
                     std::printf("outfit %s: %s\n", outfit.component, outfit_error.c_str());
                     continue;
                 }
@@ -2055,5 +2062,5 @@ int main(int argc, char** argv) {
         }
     }
     std::printf("anim decode failures %d\n", anim_failures);
-    return anim_failures ? 3 : 0;
+    return anim_failures || (opt.ps3 && texture_failures) ? 3 : 0;
 }

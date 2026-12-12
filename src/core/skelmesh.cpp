@@ -274,7 +274,8 @@ struct ChunkRaw {
 }  // namespace
 
 static bool read_skeletal_mesh_data(const uint8_t* d, size_t n, size_t pos, Package* pkg, Linker* lk,
-                                    SkelMesh* out, std::string* error, bool bones_only) {
+                                    SkelMesh* out, std::string* error, bool bones_only,
+                                    SkelPlatform platform) {
     out->ok = false;
     auto fail = [&](const char* why) {
         out->error = std::string(why) + " at " + std::to_string(pos);
@@ -516,8 +517,17 @@ static bool read_skeletal_mesh_data(const uint8_t* d, size_t n, size_t pos, Pack
         SkelVertex& v = out->vertices[size_t(i)];
         if (gpu_vertices > 0) {
             const uint8_t* vp = d + pos + size_t(i) * size_t(stride);
-            v.tangent = decode_packed_normal(vp);
-            v.normal = decode_packed_normal(vp + 4);
+            if (platform == SkelPlatform::PS3) {
+                // Only the two packed basis vectors are reversed. Bone slots,
+                // weights, positions and UVs have the same order as Xenon.
+                const uint8_t tangent[] = {vp[3], vp[2], vp[1], vp[0]};
+                const uint8_t normal[] = {vp[7], vp[6], vp[5], vp[4]};
+                v.tangent = decode_packed_normal(tangent);
+                v.normal = decode_packed_normal(normal);
+            } else {
+                v.tangent = decode_packed_normal(vp);
+                v.normal = decode_packed_normal(vp + 4);
+            }
             const uint8_t* idx = vp + 8;
             const uint8_t* w = vp + 12;
             const uint8_t* body = vp + 16;
@@ -606,8 +616,8 @@ static bool read_skeletal_mesh_data(const uint8_t* d, size_t n, size_t pos, Pack
 }
 
 bool read_skeletal_mesh(const uint8_t* data, size_t size, size_t pos, Package* pkg, Linker* lk,
-                        SkelMesh* out, std::string* error) {
-    return read_skeletal_mesh_data(data,size,pos,pkg,lk,out,error,false);
+                        SkelMesh* out, std::string* error, SkelPlatform platform) {
+    return read_skeletal_mesh_data(data,size,pos,pkg,lk,out,error,false,platform);
 }
 
 // Retail GetAnimationPose (SPEC-W1-vorpal-slide-and-pose): a mesh with
@@ -620,7 +630,7 @@ static void mark_root_motion_bone(const Object* mesh, SkelMesh* out) {
 }
 
 static bool load_mesh_data(Linker& lk, Object* mesh, SkelMesh* out, std::string* error,
-                           bool bones_only) {
+                           bool bones_only, SkelPlatform platform) {
     out->ok = false;
     if (!mesh || !mesh->package || mesh->export_index < 0) {
         out->error = "not a package export";
@@ -636,7 +646,7 @@ static bool load_mesh_data(Linker& lk, Object* mesh, SkelMesh* out, std::string*
         package.exports()[index].serial_size > int32_t(skeleton_prefix) &&
         read_cooked_body_prefix(package,index,skeleton_prefix,&body)) {
         SkelMesh prefix;
-        if (read_skeletal_mesh_data(body.data,body.size,body.tail,mesh->package,&lk,&prefix,nullptr,true)) {
+        if (read_skeletal_mesh_data(body.data,body.size,body.tail,mesh->package,&lk,&prefix,nullptr,true,platform)) {
             prefix.name = std::move(out->name);
             *out = std::move(prefix);
             mark_root_motion_bone(mesh, out);
@@ -649,18 +659,19 @@ static bool load_mesh_data(Linker& lk, Object* mesh, SkelMesh* out, std::string*
         if (error) *error = out->error;
         return false;
     }
-    if (!read_skeletal_mesh_data(body.data,body.size,body.tail,mesh->package,&lk,out,error,bones_only))
+    if (!read_skeletal_mesh_data(body.data,body.size,body.tail,mesh->package,&lk,out,error,bones_only,platform))
         return false;
     mark_root_motion_bone(mesh, out);
     return true;
 }
 
-bool load_skeletal_mesh(Linker& lk, Object* mesh, SkelMesh* out, std::string* error) {
-    return load_mesh_data(lk,mesh,out,error,false);
+bool load_skeletal_mesh(Linker& lk, Object* mesh, SkelMesh* out, std::string* error,
+                        SkelPlatform platform) {
+    return load_mesh_data(lk,mesh,out,error,false,platform);
 }
 
 bool load_skeletal_bind_pose(Linker& lk, Object* mesh, SkelMesh* out, std::string* error) {
-    return load_mesh_data(lk,mesh,out,error,true);
+    return load_mesh_data(lk,mesh,out,error,true,SkelPlatform::Xenon);
 }
 
 }  // namespace amr

@@ -4,7 +4,7 @@
 // meshes and animations as the same VSK1/VAN1 files `amr_skel` writes for
 // Alice (`docs/SKELETAL.md`).
 //
-//   amr_npc --packages DIR --levels Pkg... [--tfc DIR] [--out DIR] [--convert]
+//   amr_npc --packages DIR --levels Pkg... [--tfc DIR] [--ps3] [--out DIR] [--convert]
 //           [--combat] [--no-textures] [--find Substr]
 //
 // Census mode links the base packages and every level package, instantiates
@@ -53,6 +53,7 @@ struct Options {
     std::vector<std::string> dumps;
     bool convert = false;
     bool combat = false;
+    bool ps3 = false;
     bool list_classes = false;
     bool textures = true;
     int cap = 512;
@@ -1099,6 +1100,7 @@ int main(int argc, char** argv) {
         auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : std::string(); };
         if (a == "--packages") opt.packages = next();
         else if (a == "--tfc") opt.tfc = next();
+        else if (a == "--ps3") opt.ps3 = true;
         else if (a == "--out") opt.out = next();
         else if (a == "--levels") {
             std::string list = next();
@@ -1125,7 +1127,11 @@ int main(int argc, char** argv) {
     }
     if (opt.levels.empty()) {
         std::fprintf(stderr,
-                     "usage: amr_npc --packages DIR --levels Pkg,... [--convert] [--combat] [--out DIR]\n");
+                     "usage: amr_npc --packages DIR --levels Pkg,... [--convert] [--combat] [--ps3] [--out DIR]\n");
+        return 2;
+    }
+    if (opt.ps3 && opt.textures && !ps3_texture_support()) {
+        std::fprintf(stderr, "--ps3 textures require a host build with zlib >= 1.2.9\n");
         return 2;
     }
     if (opt.combat) {
@@ -1212,7 +1218,8 @@ int main(int argc, char** argv) {
     }
 
     std::unordered_map<Object*, MaterialInfo> material_cache;
-    TextureCacheSet caches(opt.tfc);
+    const auto platform = opt.ps3 ? SkelPlatform::PS3 : SkelPlatform::Xenon;
+    TextureCacheSet caches(opt.tfc, opt.ps3 ? TexturePlatform::PS3 : TexturePlatform::Xenon);
 
     std::unordered_map<Object*, SkelMesh> mesh_cache;
     std::unordered_map<Object*, std::vector<MaterialInfo>> mesh_materials;
@@ -1388,7 +1395,7 @@ int main(int argc, char** argv) {
         SkelMesh mesh;
         std::string err;
         const bool ok = class_is(mesh_obj, "StaticMesh") ? load_rigid_mesh(lk, mesh_obj, &mesh, &err)
-                                                       : load_skeletal_mesh(lk, mesh_obj, &mesh, &err);
+                                                       : load_skeletal_mesh(lk, mesh_obj, &mesh, &err, platform);
         if (!ok || mesh.vertices.empty() || mesh.indices.empty()) {
             std::printf("  mesh decode failed: %s\n", err.c_str());
             mesh_cache.emplace(mesh_obj, std::move(mesh));
@@ -1416,7 +1423,7 @@ int main(int argc, char** argv) {
             for (const NpcPart& part : d.parts) {
                 SkelMesh piece;
                 std::string perr;
-                if (!load_skeletal_mesh(lk, part.mesh, &piece, &perr) || piece.vertices.empty()) {
+                if (!load_skeletal_mesh(lk, part.mesh, &piece, &perr, platform) || piece.vertices.empty()) {
                     reports.push_back(obj_path(part.mesh) + ": decode failed: " + perr);
                     complete = false;
                     break;
@@ -1683,7 +1690,7 @@ int main(int argc, char** argv) {
             if (key.second || !class_is(asset, "SkeletalMesh")) continue;
             SkelMesh bare;
             std::string berr;
-            if (load_skeletal_mesh(lk, asset, &bare, &berr))
+            if (load_skeletal_mesh(lk, asset, &bare, &berr, platform))
                 pawn_vertex_budget = std::max(pawn_vertex_budget, bare.vertices.size());
         }
         std::printf("  combat pawn slot budget: %zu vertices\n", pawn_vertex_budget);
