@@ -761,6 +761,7 @@ SkelMesh build_wonderland_hair(const SkelMesh& guide, const std::vector<HairAnch
         points += chain.size();
         longest = std::max(longest, chain.size());
         const uint32_t first = uint32_t(out.vertices.size());
+        Vec3 previous_side{};
         for (size_t k = 0; k < chain.size(); ++k) {
             const Vec3 p_bind = bind[size_t(chain[k])].pos;
             const Vec3 prev = bind[size_t(chain[k == 0 ? 0 : k - 1])].pos;
@@ -773,15 +774,24 @@ SkelMesh build_wonderland_hair(const SkelMesh& guide, const std::vector<HairAnch
             if (vdot(radial, radial) < 1e-6f) radial = v3(0, -1, 0);
             Vec3 side = vcross(tangent, radial);
             const float len = std::sqrt(vdot(side, side));
-            side = len > 1e-6f ? vmul(side, width * 0.5f / len) : v3(width * 0.5f, 0, 0);
+            side = len > 1e-6f ? vmul(side, 1.0f / len) : v3(1, 0, 0);
+            // Keep the two edges on their own sides when the guide bends
+            // over the crown. Swapping them makes a bow-tie with a pinhole.
+            if (vdot(side, previous_side) < 0.0f) side = vmul(side, -1.0f);
+            previous_side = side;
+            // A strip spans only a few pixels in the W1 chase camera. Use
+            // the authored guide lengths to form separate, tapered locks.
+            // Keep the last pair distinct so neither triangle collapses.
+            const float t = float(k) / float(chain.size() - 1);
+            const float taper = 1.0f - 0.86f * smooth01(0.79f, 1.0f, t);
+            side = vmul(side, width * 0.5f * taper);
             const Vec3 n = vnorm(radial);
-            const float v = 0.02f + 0.96f * float(k) / float(chain.size() - 1);
             SkelVertex sv;
             sv.normal = n;
-            sv.v = v;
+            sv.v = 0.02f + 0.96f * t;
             hair_weights(anchors, p_bind.z, &sv);
             // Below the skull the strands are lifted 1 unit off the dress so
-            // the masked hair does not depth-fight the back on the Vita.
+            // the hair does not depth-fight the back on the Vita.
             const float push =
                 anchors.size() > 1 ? smooth01(anchors[0].z, anchors[1].z - 8.0f, p_bind.z) : 0.0f;
             const Vec3 p = vadd(p_bind, vmul(n, push));
@@ -804,14 +814,8 @@ SkelMesh build_wonderland_hair(const SkelMesh& guide, const std::vector<HairAnch
             out.indices.push_back(uint16_t(a + 2));
         }
     }
-    SkelSection strands;
-    strands.first_index = 0;
-    strands.index_count = uint32_t(out.indices.size());
-    strands.material_index = 0;
-    out.sections.push_back(strands);
-    // The cooked scalp cap, entirely on the head anchor. Its UVs point at the
-    // opaque root of the strand texture so the masked cap has no holes.
-    const uint32_t scalp_first = uint32_t(out.indices.size());
+    // The scalp and locks use the same opaque material and depth state.
+    // Append the cap to the same section for a single draw.
     const uint32_t scalp_base = uint32_t(out.vertices.size());
     for (const SkelVertex& sv : guide.vertices) {
         SkelVertex v = sv;
@@ -823,11 +827,11 @@ SkelMesh build_wonderland_hair(const SkelMesh& guide, const std::vector<HairAnch
         grow(v.pos);
     }
     for (uint16_t i : guide.indices) out.indices.push_back(uint16_t(i + scalp_base));
-    SkelSection scalp;
-    scalp.first_index = scalp_first;
-    scalp.index_count = uint32_t(guide.indices.size());
-    scalp.material_index = 0;
-    out.sections.push_back(scalp);
+    SkelSection hair;
+    hair.first_index = 0;
+    hair.index_count = uint32_t(out.indices.size());
+    hair.material_index = 0;
+    out.sections.push_back(hair);
     out.bounds_origin = Vec3{(lo.x + hi.x) * 0.5f, (lo.y + hi.y) * 0.5f, (lo.z + hi.z) * 0.5f};
     out.bounds_extent = Vec3{(hi.x - lo.x) * 0.5f, (hi.y - lo.y) * 0.5f, (hi.z - lo.z) * 0.5f};
     out.bounds_radius = std::max({out.bounds_extent.x, out.bounds_extent.y, out.bounds_extent.z});
@@ -843,37 +847,33 @@ SkelMesh build_wonderland_hair(const SkelMesh& guide, const std::vector<HairAnch
     return out;
 }
 
-// Wonderland strand texture: near-black dark brunette with a soft sheen band
-// near the crown, four strands across the ribbon and tapered, staggered tips.
-// Alpha is 0 or 255 so the masked (alpha-tested, depth-writing) material needs
-// no sorting against the body, dress or bow. Rows run root (v=0) to tip (v=1).
+// Fine strands are tonal detail. Cutting four narrow alpha slots into every
+// ribbon exposed the bright apron through the lower half of the drape and
+// made it sparkle in motion. Keep the opaque character shader eligible.
 void make_wonderland_hair_image(int w, int h, Image* image) {
     image->w = w;
     image->h = h;
     image->rgba.assign(size_t(w) * size_t(h) * 4, 0);
-    const int strands = 4;
+    constexpr float tau = 6.28318530718f;
     for (int y = 0; y < h; ++y) {
         const float v = (float(y) + 0.5f) / float(h);
         for (int x = 0; x < w; ++x) {
             const float u = (float(x) + 0.5f) / float(w);
-            const int k = std::min(strands - 1, int(u * float(strands)));
-            const float f = u * float(strands) - float(k);         // 0..1 inside the strand
-            const float tip = 1.0f - 0.045f * float((k * 7 + 3) % 4);  // staggered lengths
-            const float taper = 1.0f - 0.85f * smooth01(0.62f * tip, tip, v);
-            const float gap = 0.04f + 0.22f * smooth01(0.45f, 1.0f, v);
-            const bool inside = v < tip && std::fabs(f - 0.5f) < 0.5f * taper &&
-                                f > gap * 0.5f && f < 1.0f - gap * 0.5f;
-            const float grain = 0.82f + 0.36f * float((x * 37 + 11 + (y / 9) * 5) % 13) / 12.0f;
-            const float sheen = std::exp(-((v - 0.22f) / 0.07f) * ((v - 0.22f) / 0.07f)) *
-                                (0.6f + 0.4f * float((x * 5 + k) % 3) / 2.0f);
-            const float r = 30.0f * grain + 50.0f * sheen;
-            const float g = 22.0f * grain + 40.0f * sheen;
-            const float b = 20.0f * grain + 39.0f * sheen;
+            // Continuous, periodic strand detail also meets at the U seam.
+            const float phase = tau * (u + 0.055f * std::sin(tau * v));
+            const float lock = 0.5f - 0.5f * std::cos(phase);
+            const float fibre = 0.08f * std::sin(4.0f * phase) + 0.04f * std::cos(7.0f * phase);
+            const float shade = 0.77f + 0.36f * lock + fibre;
+            const float band = (v - 0.21f - 0.04f * lock) / 0.11f;
+            const float sheen = std::exp(-band * band) * (0.42f + 0.58f * lock + fibre);
+            const float r = 33.0f * shade + 36.0f * sheen;
+            const float g = 24.0f * shade + 29.0f * sheen;
+            const float b = 22.0f * shade + 28.0f * sheen;
             uint8_t* p = &image->rgba[(size_t(y) * size_t(w) + size_t(x)) * 4];
             p[0] = uint8_t(std::min(255.0f, r));
             p[1] = uint8_t(std::min(255.0f, g));
             p[2] = uint8_t(std::min(255.0f, b));
-            p[3] = inside ? 255 : 0;
+            p[3] = 255;
         }
     }
 }
@@ -1687,10 +1687,10 @@ int main(int argc, char** argv) {
                                                : "AliceWHair_Mat_INST_TV";
             hair_material.info.texture = nullptr;
             hair_material.info.texture_name = "AliceWHair_DM";
-            hair_material.info.blend = MaterialBlend::Masked;
+            hair_material.info.blend = MaterialBlend::Opaque;
             hair_material.info.two_sided = true;
             hair_material.info.unresolved = false;
-            hair_material.masked = true;
+            hair_material.masked = false;
             hair_material.translucent = false;
             Image hair_img;
             make_wonderland_hair_image(32, 64, &hair_img);
@@ -1710,7 +1710,7 @@ int main(int argc, char** argv) {
                 for (int k = 0; k < 4; ++k)
                     if (v.weight[k]) max_bone = std::max(max_bone, int(v.bone[k]));
             std::printf("wonderland hair: %zu bones (max index %d), %zu vertices, %zu triangles, "
-                        "material %s (masked, two-sided), %d anchors misbound\n",
+                        "material %s (opaque, two-sided), %d anchors misbound\n",
                         hair_mesh.bones.size(), max_bone, hair_mesh.vertices.size(),
                         hair_mesh.indices.size() / 3, hair_material.info.name.c_str(), misbound);
             if (misbound || !hair_mesh.ok || hair_mesh.bones.size() > 255) {
