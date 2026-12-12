@@ -1006,7 +1006,6 @@ void Matinee::activate(Object* op, int input) {
         play.playing = true;
         play.paused = false;
         play.finished = false;
-        for (GroupInst& gi : play.groups)
         ++starts_;
         what = "reverse";
         break;

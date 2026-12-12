@@ -973,6 +973,27 @@ Object* boundary_event_track(Fixture& f, Rig& r, const std::vector<float>& times
 }
 }
 
+TEST(matinee_counts_one_start_per_playback_regardless_of_group_count) {
+    Fixture f;
+    CHECK(load_event_engine(f));
+    if (!f.ok) return;
+    Rig r = make_rig(f, "First");
+    auto* second = f.builder().make("Engine.InterpGroup", r.data, "SecondGroup");
+    CHECK(r.interp && r.group && r.data && second);
+    if (!r.interp || !r.group || !r.data || !second) return;
+    Builder::set_name(second, "GroupName", "Second");
+    Builder::add_object(r.data, "InterpGroups", second);
+    Matinee* m = f.matinee();
+    m->activate(r.interp, 0);  // Play starts both groups.
+    CHECK_EQ(m->starts(), 1);
+    m->activate(r.interp, 3);  // Pause then resume the same playback.
+    m->activate(r.interp, 0);
+    CHECK_EQ(m->starts(), 1);
+    m->stop_input(r.interp);
+    m->activate(r.interp, 1);  // Reverse starts both groups, once.
+    CHECK_EQ(m->starts(), 2);
+}
+
 TEST(matinee_zero_event_once_per_start_not_hold_pause_or_seek) {
     Fixture f;
     CHECK(load_event_engine(f));
