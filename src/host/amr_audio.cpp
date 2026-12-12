@@ -6,6 +6,8 @@
 //     --packages DIR  unpacked package folder      (../amr-data/packages)
 //     --level-prefix P  prefix of streamed package names (Chapter1_L1_)
 //     --locale CODE   voice sources, e.g. FRA, bound to verified INT keys (INT)
+//     --shared-cues FILE  standalone AliceGame IMA supplement for missing cues
+//                         in an amr_world --audio-trace log. Use a fresh --out.
 //     --out DIR       Vita audio output            (../amr-data/vita-audio)
 //     --list          inventory only, decode nothing
 //     --decode        decode every wave, verify duration/RMS/peak, write nothing
@@ -29,6 +31,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -50,6 +53,7 @@ struct Options {
     std::string out = "../amr-data/vita-audio";
     std::string ffmpeg = "ffmpeg";
     std::string trace;
+    std::string shared_cues;
     std::string format = "auto";
     std::vector<std::string> waves;
     std::string compare_ima_dir;
@@ -310,6 +314,55 @@ bool bind_voices(const Options& o, const AudioInventory& voices, AudioInventory&
     return true;
 }
 
+// A trace records only the leaf chosen by this replay. Include every leaf of
+// the same cooked cue so a later random choice has the same source coverage.
+// The trace never supplies an output filename or a package to open.
+bool select_shared_cues(const std::string& path, const AudioInventory& inv,
+                        std::set<size_t>& selected) {
+    std::ifstream input(path);
+    const std::string prefix = " empty cue=AliceGame.";
+    const std::string missing = " (no converted asset for ";
+    std::set<std::string> cues;
+    std::string line;
+    while (std::getline(input, line)) {
+        if (line.compare(0, 7, "audio f")) continue;
+        if (line.back() == '\r') line.pop_back();
+        const auto frame_end = line.find_first_not_of("0123456789", 7);
+        if (frame_end == 7 || frame_end == std::string::npos ||
+            line.compare(frame_end, prefix.size(), prefix)) continue;
+        const size_t start = frame_end + prefix.size();
+        const auto split = line.find(missing, start);
+        if (split == std::string::npos) continue;  // Empty for another reason.
+        const auto name = line.substr(start, split - start);
+        const auto* cue = inv.cue_by_path("AliceGame", name);
+        bool matched = false;
+        if (cue && cue->has_graph() && line.back() == ')') {
+            const auto leaf = line.substr(split + missing.size(), line.size() - split - missing.size() - 1);
+            for (int i : cue->waves) {
+                if (i < 0 || size_t(i) >= inv.waves.size()) return false;
+                const auto& w = inv.waves[size_t(i)];
+                if (w.package != "AliceGame" || w.codec == AudioCodec::Unknown) {
+                    std::fprintf(stderr, "cannot export shared wave %s.%s\n", w.package.c_str(), w.path.c_str());
+                    return false;
+                }
+                if (w.package + "." + w.path == leaf) matched = true;
+                selected.insert(size_t(i));
+            }
+        }
+        if (!matched) {
+            std::fprintf(stderr, "shared cue or leaf does not match AliceGame: %s\n", line.c_str());
+            return false;
+        }
+        cues.insert(name);
+    }
+    if (!input.eof() || selected.empty()) {
+        std::fprintf(stderr, "cannot read missing AliceGame cues from %s\n", path.c_str());
+        return false;
+    }
+    std::printf("shared audio: %zu AliceGame cues, %zu unique waves\n", cues.size(), selected.size());
+    return true;
+}
+
 void print_inventory(const AudioInventory& inv, const Options& o) {
     std::printf("audio inventory: %zu waves, %zu cues, %zu ambient actors, %zu Kismet actions\n",
                 inv.waves.size(), inv.cues.size(), inv.ambients.size(), inv.seq_ops.size());
@@ -472,7 +525,8 @@ bool convert_wave(const Options& o, Package& pkg, const AudioWaveInfo& w, int in
     std::string note;
     const std::string fmt = choose_format(o, w, &note);
     const std::string category = w.category.empty() ? "sfx" : w.category;
-    const std::string rel = "files/w" + std::to_string(index) + (fmt == "ima" ? ".ima" :
+    const std::string rel = (o.shared_cues.empty() ? "files/w" : "files/shared_") +
+                            std::to_string(index) + (fmt == "ima" ? ".ima" :
                                 fmt == "pcm" ? ".pcm" : ".ogg");
     const std::string path = o.out + "/" + rel;
     uint32_t bytes = 0, frames = d.frames;
@@ -588,6 +642,7 @@ int main(int argc, char** argv) {
         }
     }
     Options o;
+    bool explicit_out = false;
     for (int i = 1; i < argc; ++i) {
         const char* a = argv[i];
         auto next = [&](const char* what) -> std::string {
@@ -600,7 +655,14 @@ int main(int argc, char** argv) {
         if (!std::strcmp(a, "--packages")) o.packages = next(a);
         else if (!std::strcmp(a, "--level-prefix")) o.level_prefix = next(a);
         else if (!std::strcmp(a, "--locale")) o.locale = next(a);
-        else if (!std::strcmp(a, "--out")) o.out = next(a);
+        else if (!std::strcmp(a, "--out")) { o.out = next(a); explicit_out = true; }
+        else if (!std::strcmp(a, "--shared-cues")) {
+            o.shared_cues = next(a);
+            if (o.shared_cues.empty()) {
+                std::fprintf(stderr, "--shared-cues requires an audio trace\n");
+                return 2;
+            }
+        }
         else if (!std::strcmp(a, "--ffmpeg")) o.ffmpeg = next(a);
         else if (!std::strcmp(a, "--trace")) o.trace = next(a);
         else if (!std::strcmp(a, "--format")) o.format = next(a);
@@ -626,38 +688,58 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "--locale requires a three-letter uppercase code such as FRA\n");
         return 2;
     }
-    // Include the persistent level and its streamed packages in the inventory.
+    const bool shared = !o.shared_cues.empty();
     std::vector<std::string> level_packages, voice_packages;
     std::error_code ec;
-    for (const auto& e : std::filesystem::directory_iterator(o.packages, ec)) {
-        if (!e.is_regular_file()) continue;
-        const std::string name = e.path().filename().string();
-        if (name.rfind(o.level_prefix, 0) != 0) continue;
-        if (name.size() < 4 || name.substr(name.size() - 4) != ".upk") continue;
-        const auto stem = name.substr(0, name.size() - 4);
-        if (stem.find("_LOC_") == std::string::npos || ends_with(stem, "_LOC_INT"))
-            level_packages.push_back(stem);
-        else if (ends_with(stem, "_LOC_" + o.locale))
-            voice_packages.push_back(stem);
-    }
-    if (o.locale != "INT" && voice_packages.empty()) {
-        std::fprintf(stderr, "no %s packages for %s\n", o.locale.c_str(), o.level_prefix.c_str());
-        return 2;
-    }
-    std::sort(level_packages.begin(), level_packages.end());
-    std::sort(voice_packages.begin(), voice_packages.end());
-
     std::vector<std::string> all = {"Core", "Engine", "GameFramework", "IpDrv", "GFxUI",
                                     "Kynapse", "AliceGame"};
-    for (const std::string& p : level_packages) all.push_back(p);
-    all.insert(all.end(), voice_packages.begin(), voice_packages.end());
+    if (shared) {
+        // AliceGame is already linked. Its effects are independent of the
+        // level's localized voices and use a separate manifest and file prefix.
+        if (!o.waves.empty() || o.limit || !o.compare_ima_dir.empty() ||
+            (o.format != "auto" && o.format != "ima")) {
+            std::fprintf(stderr, "--shared-cues requires complete cues and IMA output\n");
+            return 2;
+        }
+        if (!o.list_only) {
+            const bool exists = std::filesystem::exists(o.out, ec);
+            if (!explicit_out || o.out.empty() || ec || (exists &&
+                (!std::filesystem::is_directory(o.out, ec) || !std::filesystem::is_empty(o.out, ec)))) {
+                std::fprintf(stderr, "--shared-cues requires a fresh --out directory\n");
+                return 2;
+            }
+        }
+        o.format = "ima";
+        level_packages.push_back("AliceGame");
+    } else {
+        // Include the persistent level and its streamed packages in the inventory.
+        for (const auto& e : std::filesystem::directory_iterator(o.packages, ec)) {
+            if (!e.is_regular_file()) continue;
+            const std::string name = e.path().filename().string();
+            if (name.rfind(o.level_prefix, 0) != 0) continue;
+            if (name.size() < 4 || name.substr(name.size() - 4) != ".upk") continue;
+            const auto stem = name.substr(0, name.size() - 4);
+            if (stem.find("_LOC_") == std::string::npos || ends_with(stem, "_LOC_INT"))
+                level_packages.push_back(stem);
+            else if (ends_with(stem, "_LOC_" + o.locale))
+                voice_packages.push_back(stem);
+        }
+        if (o.locale != "INT" && voice_packages.empty()) {
+            std::fprintf(stderr, "no %s packages for %s\n", o.locale.c_str(), o.level_prefix.c_str());
+            return 2;
+        }
+        std::sort(level_packages.begin(), level_packages.end());
+        std::sort(voice_packages.begin(), voice_packages.end());
+        all.insert(all.end(), level_packages.begin(), level_packages.end());
+        all.insert(all.end(), voice_packages.begin(), voice_packages.end());
+    }
 
     Linker lk;
     for (const std::string& name : all) {
         std::string err;
         auto p = Package::load_file(o.packages + "/" + name + ".upk", &err);
         if (!p) {
-            if (o.locale != "INT") {
+            if (shared || o.locale != "INT") {
                 std::fprintf(stderr, "%s: %s\n", name.c_str(), err.c_str());
                 return 1;
             }
@@ -689,6 +771,9 @@ int main(int argc, char** argv) {
         if (!bind_voices(o, voices, inv, sources)) return 1;
     }
     print_inventory(inv, o);
+    std::set<size_t> selected;
+    if (shared && !select_shared_cues(o.shared_cues, inv, selected)) return 1;
+    const size_t wave_count = shared ? selected.size() : inv.waves.size();
 
     if (o.list_only) return 0;
 
@@ -704,11 +789,11 @@ int main(int argc, char** argv) {
         }
         manifest << audio_manifest_header();
     }
-    {
+    if (!shared) {
         std::ofstream cues(o.out + "/audio-cues.txt", std::ios::binary);
         for (const AudioCueInfo& c : inv.cues) cues << audio_cue_tree(c, inv) << "\n";
     }
-    {
+    if (!shared) {
         std::ofstream req(o.out + "/audio-requests.txt", std::ios::binary);
         req << "ambient actors with cues:\n";
         for (const AudioAmbientInfo& a : inv.ambients)
@@ -734,13 +819,14 @@ int main(int argc, char** argv) {
     int duration_mismatches = 0;
     int zero_rms = 0;
     int decoded = 0;
-    std::printf("decoding %zu waves with %s\n", inv.waves.size(), o.ffmpeg.c_str());
+    std::printf("decoding %zu waves with %s\n", wave_count, o.ffmpeg.c_str());
     {
         const std::string version = shell_quote(o.ffmpeg) + " -version 2>/dev/null | head -1";
         std::fflush(stdout);
         std::system(version.c_str());
     }
     for (size_t i = 0; i < inv.waves.size(); ++i) {
+        if (shared && !selected.count(i)) continue;
         if (o.limit > 0 && int(i) >= o.limit) break;
         AudioWaveInfo& w = inv.waves[i];
         auto source = sources.find(i);
@@ -827,7 +913,7 @@ int main(int argc, char** argv) {
     std::printf("decoded %d / %zu waves, %u PCM frames, mean RMS %.1f (min %.1f max %.1f), "
                 "peak %d, clipped samples %llu, silent waves %d, duration mismatches %d, "
                 "failures %zu\n",
-                decoded, inv.waves.size(), total_frames, decoded ? total_rms / decoded : 0.0,
+                decoded, wave_count, total_frames, decoded ? total_rms / decoded : 0.0,
                 decoded ? min_rms : 0.0, max_rms, peak_max,
                 (unsigned long long)clipped_total, zero_rms, duration_mismatches, failed.size());
     if (!failed.empty()) {
@@ -856,5 +942,6 @@ int main(int argc, char** argv) {
     for (const auto& e : std::filesystem::directory_iterator(tmpdir, ec))
         if (e.is_regular_file()) std::filesystem::remove(e.path(), ec);
     std::filesystem::remove(tmpdir, ec);
+    if (shared && (size_t(decoded) != wave_count || (o.convert && !manifest))) return 3;
     return failed.empty() && (o.waves.empty() || decoded > 0) ? 0 : 3;
 }
