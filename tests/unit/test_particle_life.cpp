@@ -347,11 +347,12 @@ TEST(particle_life_tv0022_pool) {
         Property* lp = pool->cls->find_prop(names().make(list));
         auto& arr = *reinterpret_cast<ScriptArray*>(pool->props + lp->offset);
         array_resize(arr, int32_t(items.size()), sizeof(Object*));
-        std::memcpy(arr.data, items.data(), items.size() * sizeof(Object*));
+        if (!items.empty()) std::memcpy(arr.data, items.data(), items.size() * sizeof(Object*));
     };
     auto load = [&](const char* list) {
         Property* lp = pool->cls->find_prop(names().make(list));
         auto& arr = *reinterpret_cast<ScriptArray*>(pool->props + lp->offset);
+        if (!arr.num) return std::vector<Object*>{};
         return std::vector<Object*>(static_cast<Object**>(arr.data), static_cast<Object**>(arr.data) + arr.num);
     };
     std::vector<Object*> active;
