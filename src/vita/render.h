@@ -82,7 +82,10 @@ public:
     }
     void set_hsr_opaque(bool enabled) { hsr_opaque_ = enabled; }
     void set_lightmap_format(const std::string& format) { lightmap_format_ = format; }
-    void set_post_impl(const std::string& impl) { if (impl=="math" || impl=="lut") post_impl_=impl; }
+    void set_post_impl(const std::string& impl, const std::string& scene_path) {
+        if (impl=="math" || impl=="lut") post_impl_=impl;
+        post_volume_ = post_volume_for_scene(scene_path);
+    }
     void set_grade_mode(const std::string& mode) { grade_mode_ = mode; }
     void set_display_gamma(float gamma) { if (gamma >= 1.f && gamma <= 4.f) display_gamma_ = gamma; }
     // run.cfg `scene_mips`: upload every stored scene level and filter across
@@ -226,6 +229,7 @@ private:
     std::string grade_mode_ = "fragment";
     float display_gamma_ = 2.2f;
     std::string post_impl_ = "math";
+    PostVolume post_volume_ = PostVolume::London;
     PostLut post_lut_;
     bool char_light_ = true, grade_ = true, npc_draw_ = true, alice_draw_ = true;
     double display_wait_ms_ = 0, finish_wait_ms_ = 0;

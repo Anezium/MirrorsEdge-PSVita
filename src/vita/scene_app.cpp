@@ -81,7 +81,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     renderer.set_lightmap_format(options.lightmap_format);
     renderer.set_grade_mode(options.grade_mode);
     renderer.set_display_gamma(options.display_gamma);
-    renderer.set_post_impl(options.post_impl);
+    renderer.set_post_impl(options.post_impl, options.scene_path);
     renderer.set_presentation(options.vsync, options.display_buffers);
     renderer.set_present_options(options.presentation);
     if (!renderer.init(960, 544, log)) {

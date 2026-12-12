@@ -131,6 +131,10 @@ int main(void) {
         compile_file("tex_lit_f_post", SHARK_FRAGMENT_SHADER);
         compile_file("tex_char_f_post", SHARK_FRAGMENT_SHADER);
         compile_file("grade_post_lut_f", SHARK_FRAGMENT_SHADER);
+        compile_file("grade_w1_lut_f", SHARK_FRAGMENT_SHADER);
+        compile_file("grade_w1_f", SHARK_FRAGMENT_SHADER);
+        compile_file("tex_char_f_nograde", SHARK_FRAGMENT_SHADER);
+        compile_file("tex_lit_f_nograde", SHARK_FRAGMENT_SHADER);
         compile_file("grade_post_f", SHARK_FRAGMENT_SHADER);
         compile_file("tex_f_opaque", SHARK_FRAGMENT_SHADER);
         compile_file("tex_lit_f_opaque", SHARK_FRAGMENT_SHADER);

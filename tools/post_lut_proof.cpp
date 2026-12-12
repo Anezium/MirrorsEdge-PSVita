@@ -12,6 +12,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr,"%s\n",error.c_str());return 1;
     }
     const std::string out=argv[3];std::filesystem::create_directories(out);
+    const auto volume = vita::post_volume_for_scene(argv[1]);
     vita::Camera camera; camera.x=std::stof(argv[4]);camera.y=std::stof(argv[5]);camera.z=std::stof(argv[6]);
     camera.yaw=std::stof(argv[7])*float(M_PI)/180;camera.pitch=std::stof(argv[8])*float(M_PI)/180;
     camera.fov_y=vita::camera_vertical_fov(std::stof(argv[9]),960.f/544.f);
@@ -53,7 +54,7 @@ int main(int argc, char** argv) {
 
     for(float gamma:{2.2f,3.2752f}) {
         const std::string tag=gamma<3 ? "22" : "32752";
-        render_view(scene,images,cam,out+"/math-"+tag+".png",false,false,nullptr,false,false,"post",gamma,true);
-        render_view(scene,images,cam,out+"/lut-"+tag+".png",false,false,nullptr,false,false,"post_lut",gamma,true);
+        render_view(scene,images,cam,out+"/math-"+tag+".png",false,false,nullptr,false,false,"post",gamma,volume,true);
+        render_view(scene,images,cam,out+"/lut-"+tag+".png",false,false,nullptr,false,false,"post_lut",gamma,volume,true);
     }
 }

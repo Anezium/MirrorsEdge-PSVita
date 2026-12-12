@@ -1287,7 +1287,8 @@ void render_view(const Scene& scene, const std::vector<Image>& images, const Cam
                  const std::string& path, bool cut_ceiling = false, bool lighting_before = false,
                  const std::vector<vita::SceneLightScale>* scales = nullptr,
                  bool reference = false, bool grade_before = false,
-                 const std::string& grade_mode = "fragment", float display_gamma = 2.2f, bool hsr_opaque = false) {
+                 const std::string& grade_mode = "fragment", float display_gamma = 2.2f,
+                 vita::PostVolume volume = vita::PostVolume::London, bool hsr_opaque = false) {
     const int w = cam.width, h = cam.height;
     std::vector<uint8_t> color(size_t(w) * size_t(h) * 4);
     std::vector<int> owners(size_t(w) * size_t(h), -1);
@@ -1534,11 +1535,11 @@ void render_view(const Scene& scene, const std::vector<Image>& images, const Cam
         }
     }
     if ((grade_mode == "post" || grade_mode == "post_lut") && !lighting_before && !grade_before) {
-        vita::PostLut lut; lut.rebuild(display_gamma);
+        vita::PostLut lut; lut.rebuild(display_gamma, volume);
         for (size_t i=0;i<color.size();i+=4) {
             float c[3] = {color[i]/255.f,color[i+1]/255.f,color[i+2]/255.f};
             if (grade_mode == "post_lut") lut.apply(c,c);
-            else vita::pc_post(c, c, display_gamma);
+            else vita::pc_post(c, c, display_gamma, volume);
             for(int k=0;k<3;++k) color[i+k] = uint8_t(std::clamp(c[k]*255.f,0.f,255.f));
         }
     }
@@ -3925,7 +3926,8 @@ int main(int argc, char** argv) {
                         std::tan(opt.cam_hfov * 3.14159265358979f / 360.0f);
             std::printf("camera textures: %d/%zu loaded\n", camera_loaded, scene.textures.size());
             std::filesystem::create_directories(opt.preview, ec);
-            render_view(scene, camera_images, cam, opt.preview + "/" + opt.cam_name + ".png", false, opt.lighting_before, vertex_scales.empty()?nullptr:&vertex_scales, opt.lighting_reference||opt.lighting_reference_batch, opt.grade_before, opt.grade_mode, opt.display_gamma);
+            render_view(scene, camera_images, cam, opt.preview + "/" + opt.cam_name + ".png", false, opt.lighting_before, vertex_scales.empty()?nullptr:&vertex_scales, opt.lighting_reference||opt.lighting_reference_batch, opt.grade_before, opt.grade_mode, opt.display_gamma,
+                        vita::post_volume_for_scene(scene_path));
             std::printf("view %s/%s.png\n", opt.preview.c_str(), opt.cam_name.c_str());
         }
         Object* player_start = nullptr;
@@ -3959,7 +3961,8 @@ int main(int argc, char** argv) {
                 cam.width = opt.width;
                 cam.height = opt.height;
                 cam.focal = float(opt.width) * 0.5f;
-                render_view(scene, images, cam, opt.preview + "/" + name + ".png", false, opt.lighting_before, vertex_scales.empty()?nullptr:&vertex_scales, opt.lighting_reference||opt.lighting_reference_batch, opt.grade_before, opt.grade_mode, opt.display_gamma);
+                render_view(scene, images, cam, opt.preview + "/" + name + ".png", false, opt.lighting_before, vertex_scales.empty()?nullptr:&vertex_scales, opt.lighting_reference||opt.lighting_reference_batch, opt.grade_before, opt.grade_mode, opt.display_gamma,
+                        vita::post_volume_for_scene(scene_path));
                 std::printf("view %s\n", (opt.preview + "/" + name + ".png").c_str());
             };
             if (opt.views >= 1) make_view(rot.yaw, "playerstart_0");
@@ -3976,7 +3979,8 @@ int main(int argc, char** argv) {
                 cam.width = opt.width;
                 cam.height = opt.height;
                 cam.focal = float(opt.width) * 0.5f;
-                render_view(scene, images, cam, opt.preview + "/" + name + ".png", false, opt.lighting_before, vertex_scales.empty()?nullptr:&vertex_scales, opt.lighting_reference||opt.lighting_reference_batch, opt.grade_before, opt.grade_mode, opt.display_gamma);
+                render_view(scene, images, cam, opt.preview + "/" + name + ".png", false, opt.lighting_before, vertex_scales.empty()?nullptr:&vertex_scales, opt.lighting_reference||opt.lighting_reference_batch, opt.grade_before, opt.grade_mode, opt.display_gamma,
+                        vita::post_volume_for_scene(scene_path));
                 std::printf("view %s/%s.png\n", opt.preview.c_str(), name.c_str());
             };
             if (opt.views >= 5) make_center_view(32768, "hallway_center");
@@ -3992,7 +3996,8 @@ int main(int argc, char** argv) {
                 cam.width = opt.width;
                 cam.height = opt.height;
                 cam.focal = float(opt.width) * 0.75f;
-                render_view(scene, images, cam, opt.preview + "/overhead.png", true, opt.lighting_before, vertex_scales.empty()?nullptr:&vertex_scales, opt.lighting_reference||opt.lighting_reference_batch, opt.grade_before, opt.grade_mode, opt.display_gamma);
+                render_view(scene, images, cam, opt.preview + "/overhead.png", true, opt.lighting_before, vertex_scales.empty()?nullptr:&vertex_scales, opt.lighting_reference||opt.lighting_reference_batch, opt.grade_before, opt.grade_mode, opt.display_gamma,
+                        vita::post_volume_for_scene(scene_path));
                 std::printf("view %s/overhead.png\n", opt.preview.c_str());
             }
         } else {

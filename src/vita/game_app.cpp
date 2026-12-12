@@ -300,7 +300,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     renderer.set_lightmap_format(options.lightmap_format);
     renderer.set_grade_mode(options.grade ? options.grade_mode : "off");
     renderer.set_display_gamma(options.display_gamma);
-    renderer.set_post_impl(options.post_impl);
+    renderer.set_post_impl(options.post_impl, options.scene_path);
     log_line(log, "render: display_gamma %.6f (post only)", double(options.display_gamma));
     log_line(log, "render: grade_mode %s", options.grade ? options.grade_mode.c_str() : "off");
     renderer.set_bisect(options.char_light, options.grade, options.npc_draw, options.alice_draw);

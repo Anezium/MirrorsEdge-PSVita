@@ -102,7 +102,8 @@ def cook(build, packages, tfc, out, ps3):
               "--no-obj", "--bake-irradiance", "--irradiance-samples", "1", "--irradiance-divisor", "2",
               "--probe-bounds", *PROBE_BOUNDS,
               "--irradiance-textures", textures, "--preview", out / "preview", "--views", "0",
-              "--width", "960", "--height", "544", "--camera", *CAMERA, "--camera-name", "f1979")
+              "--grade-mode", "post_lut", "--width", "960", "--height", "544",
+              "--camera", *CAMERA, "--camera-name", "f1979")
     validate_scene(log)
     validate_lightbeams(out / "census.csv")
     print(run("lod", build / "amr_scene_lod_build", vsc, mapping, root / "W1Combat.vsc.vsl"), end="")

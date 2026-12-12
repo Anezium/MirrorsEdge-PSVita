@@ -675,10 +675,16 @@ bool Renderer::create_pipelines(LogFn log) {
         return false;
 
     if (grade_mode_ == "post") {
-        if (!load_program(post_impl_ == "lut" ? "grade_post_lut_f" : "grade_post_f", "app0:shaders", false, &prog_grade_post_, log)) return false;
+        const bool w1 = post_volume_ == PostVolume::W1Combat;
+        const bool table = post_impl_ == "lut";
+        const char* program = w1 ? (table ? "grade_w1_lut_f" : "grade_w1_f")
+                                 : (table ? "grade_post_lut_f" : "grade_post_f");
+        if (!load_program(program, "app0:shaders", false, &prog_grade_post_, log)) return false;
         const auto* tex = sceGxmProgramFindParameterByName(prog_grade_post_.gxm, "tex");
         post_gamma_param_ = sceGxmProgramFindParameterByName(prog_grade_post_.gxm, "uInverseDisplayGamma");
-        if (!tex || !post_gamma_param_) { error_ = "post sampler/gamma missing"; return false; }
+        if (!tex || (!(w1 && table) && !post_gamma_param_)) {
+            error_ = "post sampler/gamma missing"; return false;
+        }
         post_texture_unit_ = sceGxmProgramParameterGetResourceIndex(tex);
         if (post_impl_ == "lut") {
             const auto* lut=sceGxmProgramFindParameterByName(prog_grade_post_.gxm,"postLut");
@@ -686,7 +692,7 @@ bool Renderer::create_pipelines(LogFn log) {
             post_lut_unit_=sceGxmProgramParameterGetResourceIndex(lut);
             if (!alloc_block(&post_lut_mem_, sizeof(post_lut_.data), SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
                              SCE_GXM_MEMORY_ATTRIB_READ, "postLut", log)) return false;
-            post_lut_.rebuild(display_gamma_);
+            post_lut_.rebuild(display_gamma_, post_volume_);
             std::memcpy(post_lut_mem_.base,post_lut_.data.data(),sizeof(post_lut_.data));
             if (sceGxmTextureInitLinear(&post_lut_texture_,post_lut_mem_.base,
                 SCE_GXM_TEXTURE_FORMAT_F16F16F16F16_ABGR,PostLut::size,1,1)<0) return false;
@@ -2690,7 +2696,7 @@ void Renderer::draw_upscale_quad() {
     sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_DISABLED);
     const float white[4] = {1.0f, 1.0f, 1.0f, 1.0f};
     if (!fragment_post_) set_fragment_tint(white, false);
-    else {
+    else if (post_gamma_param_) {
         void* uniforms = nullptr;
         sceGxmReserveFragmentDefaultUniformBuffer(context_, &uniforms);
         const float inverse_gamma = 1.f / display_gamma_;
@@ -2792,7 +2798,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                           const std::vector<UiView>* ui, const std::string* language) {
     if (!context_ || !render_target_) return;
     if (fragment_post_ && post_impl_ == "lut") {
-        if (post_lut_.rebuild(display_gamma_)) {
+        if (post_lut_.rebuild(display_gamma_, post_volume_)) {
             // set_display_gamma is called between frames. Drain all reads before
             // replacing a table still referenced by asynchronous GPU work.
             sceGxmFinish(context_);

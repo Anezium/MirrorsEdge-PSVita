@@ -174,3 +174,31 @@ TEST(post_lut_matches_pc_and_rebuilds_gamma) {
     }
     CHECK(!lut.rebuild(0.f)); CHECK(lut.gamma==4.f);
 }
+
+TEST(post_w1_combat_resolves_its_own_volume_and_lut) {
+    using namespace amr::vita;
+    constexpr auto w1 = PostVolume::W1Combat;
+    CHECK(post_volume_for_scene("ux0:data/amr-ps3/W1Combat.vsc") == w1);
+    CHECK(post_volume_for_scene("ux0:data/amr/W1Combat.vsc") == w1);
+    CHECK(post_volume_for_scene("W1Combat.vsc") == w1);
+    CHECK(post_volume_for_scene("ux0:data/amr/Chapter1_L1.vsc") == PostVolume::London);
+    CHECK(post_volume_for_scene("OtherW1Combat.vsc") == PostVolume::London);
+    CHECK(post_volume_for_scene("W1Combat.vsc.vsl") == PostVolume::London);
+    CHECK_NEAR(post_settings(w1).desaturation, 0.f, 1.e-6f);
+    CHECK_NEAR(post_settings(w1).highlights[2], .6f, 1.e-6f);
+    PostLut lut;
+    CHECK(lut.rebuild(2.2f));
+    for (float gamma : {2.2f, 1.f, 3.2752f, 4.f}) {
+        CHECK(lut.rebuild(gamma, w1));
+        CHECK(!lut.rebuild(gamma, w1));
+        for (int i=0; i<4096; ++i) {
+            float c[3]={i/4095.f, ((i*17)%4096)/4095.f, ((i*137)%4096)/4095.f};
+            float ref[3], actual[3];
+            pc_post(c, ref, gamma, w1);
+            lut.apply(c, actual);
+            for (int k=0; k<3; ++k)
+                CHECK(std::fabs(ref[k]-actual[k])*255.f < .07f);
+        }
+    }
+    CHECK(lut.rebuild(4.f, PostVolume::London));
+}

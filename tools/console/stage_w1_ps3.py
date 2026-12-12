@@ -110,7 +110,8 @@ def artwork(args, stage, work, names):
     (stage / "shaders").mkdir()
     for shader in (TOOLS.parent / "shaders").glob("*.gxp"):
         shutil.copyfile(shader, stage / "shaders" / shader.name)
-    require(len(list((stage / "shaders").glob("*.gxp"))) == 27, "Missing Vita shaders")
+    names = {path.stem for path in (stage / "shaders").glob("*.gxp")}
+    require(len(names) == 29 and {"grade_w1_f", "grade_w1_lut_f"} <= names, "Missing Vita shaders")
 
 
 def check_render_inputs(data, log, previous=None):

@@ -12,6 +12,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr,"%s\n",error.c_str());return 1;
     }
     const std::string out=argv[3];std::filesystem::create_directories(out);
+    const auto volume = vita::post_volume_for_scene(argv[1]);
     vita::Camera camera; camera.x=std::stof(argv[4]);camera.y=std::stof(argv[5]);camera.z=std::stof(argv[6]);
     camera.yaw=std::stof(argv[7])*float(M_PI)/180;camera.pitch=std::stof(argv[8])*float(M_PI)/180;
     camera.fov_y=vita::camera_vertical_fov(std::stof(argv[9]),960.f/544.f);
@@ -51,10 +52,10 @@ int main(int argc, char** argv) {
     // Screen coordinates grow down; negative projected area is the GXM CW rejection convention.
     preview_cull="negative"; preview_owners=true;
     OverdrawProof proof;overdraw_proof=&proof;
-    for(bool enabled:{false,true})render_view(scene,images,cam,out+(enabled?"/on.png":"/off.png"),false,false,nullptr,false,false,"post",2.2f,enabled);
+    for(bool enabled:{false,true})render_view(scene,images,cam,out+(enabled?"/on.png":"/off.png"),false,false,nullptr,false,false,"post",2.2f,volume,enabled);
     std::ofstream j(out+"/census.json");
     j<<"{\"draws\":["<<counts[0]<<','<<counts[1]<<','<<counts[2]<<"],\"triangles\":["<<triangles[0]<<','<<triangles[1]<<','<<triangles[2]<<"],\"raster_samples_before_depth\":["<<proof.samples[0]<<','<<proof.samples[1]<<','<<proof.samples[2]<<"],\"masked_projected_union_pixels\":"<<std::count(proof.masked_union.begin(),proof.masked_union.end(),1)<<",\"final_owner_pixels\":["<<proof.final_pixels[0]<<','<<proof.final_pixels[1]<<','<<proof.final_pixels[2]<<"],\"pixels\":"<<816*462<<"}\n";
     // Alpha-one construction: opaque and masked carry exactly the same RGB.
     for(auto& image:images)for(size_t i=3;i<image.rgba.size();i+=4)image.rgba[i]=255;
-    for(bool enabled:{false,true})render_view(scene,images,cam,out+(enabled?"/alpha1-on.png":"/alpha1-off.png"),false,false,nullptr,false,false,"post",2.2f,enabled);
+    for(bool enabled:{false,true})render_view(scene,images,cam,out+(enabled?"/alpha1-on.png":"/alpha1-off.png"),false,false,nullptr,false,false,"post",2.2f,volume,enabled);
 }

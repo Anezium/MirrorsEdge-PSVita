@@ -266,6 +266,8 @@ if(AMR_VITA)
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_lit_f_post.gxp shaders/tex_lit_f_post.gxp
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_char_f_post.gxp shaders/tex_char_f_post.gxp
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/grade_post_lut_f.gxp shaders/grade_post_lut_f.gxp
+    FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/grade_w1_f.gxp shaders/grade_w1_f.gxp
+    FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/grade_w1_lut_f.gxp shaders/grade_w1_lut_f.gxp
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/grade_post_f.gxp shaders/grade_post_f.gxp
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_char_f.gxp shaders/tex_char_f.gxp)
 else()
