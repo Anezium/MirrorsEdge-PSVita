@@ -297,7 +297,11 @@ bool CollisionGeometry::save_cooked(const std::string& path, Linker& lk,
     if (!f) return fail("cannot create file (parent directory must exist)");
     bool ok=std::fwrite(header.data(),1,header.size(),f.get())==header.size();
     CacheHash hash; hash.update(header.data(),128); hash.update(header.data()+136,8);
-    auto write=[&](const void* p,size_t n) { hash.update(p,n); ok=ok && std::fwrite(p,1,n,f.get())==n; };
+    auto write=[&](const void* p,size_t n) {
+        if (!n) return;  // Empty collision blocks may have a null data pointer.
+        hash.update(p,n);
+        ok=ok && std::fwrite(p,1,n,f.get())==n;
+    };
     write(key.data(),key.size()); write(table.data(),table.size());
     for(const Encoded& b:blocks) write(b.stored.data(),b.stored.size());
     const uint64_t digest=hash.digest();
