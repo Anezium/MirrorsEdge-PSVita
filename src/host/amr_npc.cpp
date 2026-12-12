@@ -5,12 +5,14 @@
 // Alice (`docs/SKELETAL.md`).
 //
 //   amr_npc --packages DIR --levels Pkg... [--tfc DIR] [--ps3] [--out DIR] [--convert]
-//           [--combat] [--no-textures] [--find Substr]
+//           [--combat | --cin121b] [--no-textures] [--find Substr]
 //
 // Census mode links the base packages and every level package, instantiates
 // them and prints one block per skeletal actor. `--convert` also writes
 // `amr-data/vita-npc/` (game data, never in git): one .vsk per unique mesh, a
 // .van per actor animation, the .vtex its materials name, and npc.manifest.
+// --convert --cin121b exports just the W1 meeting to its own --out directory.
+// The two Cat meshes share both clips. Alice uses the existing Wonderland VSK.
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -53,6 +55,7 @@ struct Options {
     std::vector<std::string> dumps;
     bool convert = false;
     bool combat = false;
+    bool cin121b = false;
     bool ps3 = false;
     bool list_classes = false;
     bool textures = true;
@@ -1007,6 +1010,151 @@ bool merge_part(SkelMesh* body, const SkelMesh& part, const std::vector<Object*>
 }
 
 
+// --- W1 Cheshire Cat meeting ------------------------------------------------
+// The actor already moves on Matinee's PosTrack. RefBox, Refbox_Align and
+// Bip01 are siblings under Root, so locking only RefBox would still advance
+// the visible body another 242 units. Keep the pelvis sway relative to RefBox.
+bool lock_meeting_walk(const AnimSet& set, AnimSequence& walk) {
+    auto track = [&](const char* name) -> AnimTrack* {
+        const auto it = std::find(set.bone_names.begin(), set.bone_names.end(), name);
+        const size_t i = size_t(it - set.bone_names.begin());
+        return i < walk.tracks.size() ? &walk.tracks[i] : nullptr;
+    };
+    AnimTrack* ref = track("RefBox");
+    AnimTrack* align = track("Refbox_Align");
+    AnimTrack* body = track("Bip01");
+    if (!ref || !align || !body || ref->pos.empty() || align->pos.size() != ref->pos.size() ||
+        body->pos.size() != ref->pos.size()) return false;
+    const Vec3 first = ref->pos.front();
+    for (size_t i = 0; i < ref->pos.size(); ++i) {
+        const Vec3 p = ref->pos[i];
+        for (AnimTrack* t : {body, align, ref}) {
+            t->pos[i].x -= p.x - first.x;
+            t->pos[i].y -= p.y - first.y;
+            t->pos[i].z -= p.z - first.z;
+        }
+    }
+    return true;
+}
+
+bool convert_cin121b(Linker& lk, const Options& opt) {
+    auto fail = [](const std::string& detail) {
+        std::fprintf(stderr, "cin121b: %s\n", detail.c_str());
+        return false;
+    };
+    const auto platform = opt.ps3 ? SkelPlatform::PS3 : SkelPlatform::Xenon;
+    std::string err;
+    auto load_mesh = [&](const char* path, SkelMesh& mesh) {
+        Object* asset = lk.find(path);
+        if (!asset || !load_skeletal_mesh(lk, asset, &mesh, &err, platform))
+            return fail(std::string(path) + ": " + (asset ? err : "missing mesh"));
+        // VSK1 carries mesh-space vertices. The player adds this quarter
+        // turn to the Matinee actor yaw for all three meshes.
+        if (mesh.rot_origin[0] || mesh.rot_origin[1] != -16384 || mesh.rot_origin[2])
+            return fail(std::string(path) + ": unexpected RotOrigin");
+        return true;
+    };
+    SkelMesh cat, head, alice;
+    if (!load_mesh("CH_CheshireCat.SK_CheshireCat", cat) ||
+        !load_mesh("CH_CheshireCat.SK_CHCat_Head_Neutral", head) ||
+        !load_mesh("CH_Alice_Graphic.AliceW.SK_AliceW", alice)) return false;
+    float bind_error = 0;
+    if (!same_skeleton(cat, head, &bind_error, &err)) return fail(err);
+    std::printf("cin121b: shared Cat pose, %zu bones, maximum bind offset %.6f\n",
+                cat.bones.size(), double(bind_error));
+
+    // Generic resolution follows DisappearTexture to MagicLine on this
+    // material. Use the character's own diffuse and eye maps. The cooked
+    // alphas are opaque. Both VSKs reference the same namespaced body map.
+    const VitaMeshMaterial fur{"CheshireCat_Mat_INST", "cin121b_cat"};
+    const VitaMeshMaterial eyes{"CheshireCat_Eyes_Mat_INST", "cin121b_eyes"};
+    std::vector<TextureData> maps;
+    if (opt.textures) {
+        TextureCacheSet caches(opt.tfc, opt.ps3 ? TexturePlatform::PS3 : TexturePlatform::Xenon);
+        auto load_map = [&](const char* path, const VitaMeshMaterial& mat) {
+            Object* asset = lk.find(path);
+            TextureData texture;
+            if (!asset || !load_texture(asset, caches, opt.cap, &texture, &err))
+                return fail(std::string(path) + ": " + (asset ? err : "missing texture"));
+            texture.name = mat.texture;
+            maps.push_back(std::move(texture));
+            return true;
+        };
+        if (!load_map("CH_CheshireCat.CheshireCat_DMA", fur) ||
+            !load_map("CH_CheshireCat.CheshireCat_Eyes_DM", eyes)) return false;
+    }
+
+    std::error_code ec;
+    std::filesystem::create_directories(opt.out + (opt.textures ? "/textures" : ""), ec);
+    if (ec) return fail(opt.out + ": " + ec.message());
+    auto write_mesh = [&](const SkelMesh& mesh, const char* file) {
+        std::vector<VitaMeshMaterial> table;
+        for (const Object* material : mesh.materials) {
+            const std::string name = material ? names().str(material->name) : "";
+            if (name == fur.name) table.push_back(fur);
+            else if (name == eyes.name) table.push_back(eyes);
+            else return fail(mesh.name + ": unexpected material " + name);
+        }
+        return write_vita_mesh(mesh, table, opt.out + "/" + file, &err) || fail(err);
+    };
+    if (!write_mesh(cat, "cat.vsk") || !write_mesh(head, "head.vsk")) return false;
+    for (const TextureData& texture : maps) {
+        const std::string file = opt.out + "/textures/" + texture.name + ".vtex";
+        if (!write_vita_texture(texture, file, &err)) return fail(err);
+    }
+
+    // Select the two cooked sets directly. The generic NPC converter picks
+    // only a group's steady pose, and the head is a separate MAT actor.
+    auto write_clips = [&](const char* path, const SkelMesh& mesh,
+                           const std::map<std::string, std::string>& clips) {
+        Object* asset = lk.find(path);
+        AnimSet set;
+        if (!asset || !load_anim_set(lk, asset, &set, &err))
+            return fail(std::string(path) + ": " + (asset ? err : "missing animation set"));
+        // The Cat's Bone_Eye tracks and Face_Eye bones also use different
+        // local frames. The right eye needs a half turn about X, the left
+        // about Y. Multiply on the left because cooked keys are inverse
+        // local rotations. Renaming alone turns one pupil into the socket.
+        for (size_t i = 0; i < set.bone_names.size(); ++i) {
+            std::string& name = set.bone_names[i];
+            const bool right = name == "Bone_Eye_Right";
+            if (!right && name != "Bone_Eye_Left") continue;
+            name = right ? "Face_Eye_Right" : "Face_Eye_Left";
+            const Quat basis = right ? Quat{-1, 0, 0, 0} : Quat{0, 1, 0, 0};
+            for (AnimSequence& seq : set.sequences) {
+                if (i >= seq.tracks.size()) continue;
+                for (Quat& rot : seq.tracks[i].rot) rot = quat_mul(basis, rot);
+            }
+        }
+        // write_vita_anim skips unmatched tracks. Even the eye bones with
+        // zero weight on the body are needed when the head uses this pose.
+        std::set<std::string> missing;
+        for (const SkelBone& bone : mesh.bones) missing.insert(bone.name);
+        for (const std::string& name : set.bone_names) {
+            if (!missing.erase(name)) return fail(set.name + ": unmatched track " + name);
+        }
+        if (!missing.empty()) return fail(set.name + ": missing track " + *missing.begin());
+        for (const auto& clip : clips) {
+            auto seq = std::find_if(set.sequences.begin(), set.sequences.end(),
+                                    [&](const AnimSequence& q) { return q.name == clip.first; });
+            if (seq == set.sequences.end()) return fail("missing sequence " + clip.first);
+            if (!seq->ok || seq->tracks.size() != mesh.bones.size())
+                return fail(clip.first + ": incomplete animation " + seq->error);
+            if (seq->name == "Alice_CH1_Entry_Walk" && !lock_meeting_walk(set, *seq))
+                return fail(clip.first + ": unexpected root motion tracks");
+            if (!write_vita_anim(mesh, set, *seq, opt.out + "/" + clip.second, &err))
+                return fail(err);
+        }
+        return true;
+    };
+    return write_clips("CH_CheshireCat.AS_CheshireCat", cat,
+                       {{"CHCat_CH1_2_1K_Talk", "cat_talk.van"},
+                        {"CHCat_Chap_Idle", "cat_idle.van"}}) &&
+           write_clips("CH_Alice_Cinematic_AS.AS_Alice_1_2_1_Part2", alice,
+                       {{"Alice_CH1_2_1b_CHCatMeeting", "alice_meet.van"},
+                        {"Alice_CH1_Entry_Walk", "alice_walk.van"}});
+}
+
 // --- property dump ----------------------------------------------------------
 std::string value_text(const Property* p, const uint8_t* v) {
     char b[96];
@@ -1115,6 +1263,7 @@ int main(int argc, char** argv) {
             }
         } else if (a == "--convert") opt.convert = true;
         else if (a == "--combat") opt.combat = true;
+        else if (a == "--cin121b") opt.cin121b = true;
         else if (a == "--classes") opt.list_classes = true;
         else if (a == "--no-textures") opt.textures = false;
         else if (a == "--cap") opt.cap = std::stoi(next());
@@ -1127,7 +1276,14 @@ int main(int argc, char** argv) {
     }
     if (opt.levels.empty()) {
         std::fprintf(stderr,
-                     "usage: amr_npc --packages DIR --levels Pkg,... [--convert] [--combat] [--ps3] [--out DIR]\n");
+                     "usage: amr_npc --packages DIR --levels Pkg,... [--convert] [--combat | --cin121b] [--ps3] [--out DIR]\n");
+        return 2;
+    }
+    if (opt.cin121b && (!opt.convert || opt.combat || opt.out.empty() || opt.cap < 4 ||
+                        std::find(opt.levels.begin(), opt.levels.end(), "Chapter1_W1_Cin_121b")
+                            == opt.levels.end())) {
+        std::fprintf(stderr, "--cin121b requires --convert --levels Chapter1_W1_Cin_121b, "
+                             "a non-empty --out, --cap >= 4 and no --combat\n");
         return 2;
     }
     if (opt.ps3 && opt.textures && !ps3_texture_support()) {
@@ -1185,6 +1341,8 @@ int main(int argc, char** argv) {
                         o->cls ? o->cls->path().c_str() : "?");
         }
     }
+
+    if (opt.cin121b) return convert_cin121b(lk, opt) ? 0 : 1;
 
     // Placed actors of the level set, with a skeletal mesh component.
     struct SkeletalActor {
