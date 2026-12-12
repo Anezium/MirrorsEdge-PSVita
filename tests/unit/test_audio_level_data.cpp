@@ -265,6 +265,18 @@ TEST(audio_route_refreshes_listener_and_respects_cooked_ranges_required_data) {
         CHECK(summary[trace.size() + 2].rfind("audio vorbis: ", 0) == 0);
         CHECK(summary[trace.size() + 3].rfind("audio mix voices: ", 0) == 0);
     }
+    // The London FIFO charges by expanded package size. The PS3 Market
+    // becomes visible six ticks earlier. Require the exact stream event
+    // and every subsequent mixer tick, even though the violin is out of range.
+    const char* cook = std::getenv("AMR_AUDIO_COOK");
+    const bool ps3 = cook && std::string(cook) == "ps3";
+    CHECK(!cook || ps3 || std::string(cook) == "xenon");
+    const int market_frame = ps3 ? 38 : 44;
+    const auto market = "stream f" + std::to_string(market_frame) +
+                        " Chapter1_L1_LSP_Market loaded 1 visible 1 ";
+    CHECK_EQ(std::count_if(host.lines.begin(), host.lines.end(), [&](const std::string& line) {
+        return line.rfind(market, 0) == 0;
+    }), 1);
     int violin_ticks = 0, voices = 0, music_ticks = 0;
     double music_energy = 0;
     double minimum = 1e9, maximum = 0;
@@ -285,12 +297,13 @@ TEST(audio_route_refreshes_listener_and_respects_cooked_ranges_required_data) {
         CHECK_EQ(field(line,"attenuation"),0.0);
         if (line.find("A2_ViolinSolo_Loop_Mono") == std::string::npos) continue;
         ++violin_ticks;
+        CHECK_EQ(field(line, "tick"), double(market_frame + violin_ticks));
         minimum = std::min(minimum,field(line,"distance"));
         maximum = std::max(maximum,field(line,"distance"));
         CHECK_NEAR(field(line,"graph"),0.45*0.75,1e-6);
         CHECK_EQ(field(line,"radius_max"),1500.0);
     }
-    CHECK(voices > 5000); CHECK_EQ(violin_ticks,855);
+    CHECK(voices > 5000); CHECK_EQ(violin_ticks, ps3 ? 861 : 855);
     CHECK(minimum > 3000 && minimum < 3300);
     CHECK(maximum > 4000 && maximum < 4100);
     // The saved delayed activation survives streaming; 44.1kHz Vorbis must

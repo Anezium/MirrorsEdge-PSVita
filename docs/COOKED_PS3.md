@@ -215,6 +215,35 @@ culled, full-detail mean absolute RGB differences range from 6.83 to
 cull option hides the top of the terrain from this camera. This host
 switch leaves the Vita rasterizer unchanged.
 
+## Test London audio
+
+Follow [the audio guide](COOKED_PS3_AUDIO.md) to generate London INT and
+FRA outputs. This layout lets the host test find the matching audio
+directory beside its packages. Keep a real directory for `packages`
+because the test resolves `packages/../vita-audio` through the filesystem.
+
+```bash
+cmake --build "$BUILD" --target amr_audio_level_tests
+for locale in int fra; do
+    testdir="$WORK/check-$locale"
+    mkdir -p "$testdir/packages"
+    ln -s "$WORK"/ps3/*.upk "$testdir/packages/"
+    ln -s "$PS3/COALESCED_INT.BIN" "$testdir/Coalesced_INT.bin"
+    ln -s "$WORK/london-$locale" "$testdir/vita-audio"
+    AMR_PACKAGE_DIR="$testdir/packages" AMR_AUDIO_COOK=ps3 "$BUILD/amr_audio_level_tests"
+done
+```
+
+The four pause and mixer tests passed on Xenon INT, PS3 INT and PS3 FRA.
+The Market ambient violin is outside the audible radius on this route.
+Its mixer trace begins one tick after the Market becomes visible, at
+tick 39 on PS3 or 45 on Xenon. Both run through tick 899. The test
+requires every row in the corresponding interval. The default Xenon
+expectation remains 855 rows. These checks cover gameplay timing and
+the host mix. They cannot establish subjective sound quality on Vita.
+
+## Follow the Ride
+
 For the Chapter 3 camera and checkpoint regression see
 [Matinee](MATINEE.md). The host fixture exercises a neutral live pad and
 the headless path with both retained packages and a fresh NRM1 manifest.
