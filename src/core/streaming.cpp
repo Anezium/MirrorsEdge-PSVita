@@ -1731,6 +1731,7 @@ void StreamingQueue::cancel(size_t index) {
 }
 
 void Streaming::unload_level(size_t index) {
+    const uint64_t begin = wall_us();
     if(package_worker_)package_worker_->cancel(state_.levels()[index].package);
     if(auto* forest=level_collision_world();forest && forest->async_loader)
         forest->async_loader->cancel(state_.levels()[index].package);
@@ -1761,11 +1762,18 @@ void Streaming::unload_level(size_t index) {
     entry.level = nullptr;
     if (entry.streaming) set_object(entry.streaming, "LoadedLevel", nullptr);
     removed = vm_.unload_objects(removed);
+    const uint64_t link_begin = wall_us();
     lk_.unload_package(l.package, removed);
+    const uint64_t link_end = wall_us();
     state_.unloaded(index);
     startup_levels_.erase(std::remove(startup_levels_.begin(), startup_levels_.end(), l.package), startup_levels_.end());
     write_flags(index);
     emit(frame_, index, false, false);
+    package_diagnostics_.push_back(format(
+        "unload detail f%d %s total_us=%llu linker_us=%llu removed=%llu",
+        frame_, l.package.c_str(), static_cast<unsigned long long>(wall_us() - begin),
+        static_cast<unsigned long long>(link_end - link_begin),
+        static_cast<unsigned long long>(removed.size())));
 }
 
 }  // namespace amr
