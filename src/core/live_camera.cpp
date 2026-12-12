@@ -1,4 +1,7 @@
 // Native glue for the cooked Alice camera.
+#include "live_camera.h"
+#include "kismet.h"
+#include "matinee.h"
 #include "player.h"
 #include "props.h"
 #include "movement.h"
@@ -12,6 +15,33 @@
 #include <utility>
 #include <vector>
 namespace amr {
+
+Object* LiveCameraTarget::select(const World& world, Object* current, Object* controller_view,
+                                 Object* pawn, Object* camera, bool handoff) {
+    const bool owned = directed_ && current == directed_;
+    // A handoff may keep the last cut through a queued teleport. It must
+    // never acquire a camera or override an explicit replacement target.
+    if (world.is_live(camera) && (!handoff || (owned && camera == directed_))) {
+        if (!owned) previous_ = current;
+        directed_ = camera;
+        return camera;
+    }
+
+    // SwitchLand can replace the pawn between the first pad sample and the
+    // camera tick. Check the old target again, including on an ordinary tick
+    // with no Director. GetViewTarget may have copied our cut to the owner.
+    Object* target = owned || !world.is_live(current) ? previous_ : current;
+    if (!world.is_live(target) && controller_view != directed_) target = controller_view;
+    if (!world.is_live(target)) target = pawn;
+    previous_ = directed_ = nullptr;
+    return world.is_live(target) ? target : nullptr;
+}
+
+void LiveCameraTarget::clear_references(const std::unordered_set<Object*>& removed) {
+    if (removed.count(previous_)) previous_ = nullptr;
+    if (removed.count(directed_)) directed_ = nullptr;
+}
+
 namespace {
 // SUB_82AAF830 exposes the trace outputs; the cooked PreventCameraPenetration
 // owns the closest threshold, +3 normal offset and Alice hide/translucency rule.
@@ -65,7 +95,10 @@ struct Preset {
     Object* owner = nullptr;
     const Struct* type = nullptr;  // set when bytes hold a copied record
 };
-struct Presets { Preset ability, previous_ability, preset; };
+struct Presets {
+    Preset ability, previous_ability, preset;
+    LiveCameraTarget view;
+};
 std::map<World*, std::map<Object*, Presets>> world_presets;
 void put_bool(uint8_t* out, bool yes) {
     const uint32_t value = yes;
@@ -372,7 +405,7 @@ void apply_modifiers(Vm& vm, Frame& f, Object*, uint8_t*) {
     vm.finish(f);
     vm.world->note_once("live camera: native post-process/shake modifiers are not simulated; pawn CalcCamera and scripted rotation/penetration remain active");
 }
-void check_view_target(Vm& vm, Frame& f, Object*, uint8_t*) {
+void check_view_target(Vm& vm, Frame& f, Object* self, uint8_t*) {
     uint8_t temp[512]{};
     Property* prop = nullptr;
     uint8_t* vt = vm.get_ref(f, temp, &prop);
@@ -382,6 +415,26 @@ void check_view_target(Vm& vm, Frame& f, Object*, uint8_t*) {
     if (!target) return;
     Object* actor = nullptr;
     std::memcpy(&actor, vt + target->offset, sizeof actor);
+    World& world = *vm.world;
+    auto* player = world.local_player();
+    auto* view = world.prop_of(self, "ViewTarget");
+    // CheckViewTarget also accepts a pending blend or a script-local copy.
+    // Only the local player's actual ViewTarget belongs to the Director.
+    if (player && player->player_camera() == self && view && vt == self->props + view->offset) {
+        Object* camera = nullptr;
+        Vec3 location;
+        auto* matinee = world.kismet() ? world.kismet()->matinee() : nullptr;
+        auto mode = matinee ? matinee->director_view(location, &camera) : Matinee::DirectorView::None;
+        auto* owner = world.get_object(self, "PCOwner");
+        auto& state = world_presets[&world][self].view;
+        auto* selected = state.select(world, actor, world.get_object(owner, "ViewTarget"),
+                                      world.get_object(owner, "Pawn"), camera,
+                                      mode == Matinee::DirectorView::Handoff);
+        if (selected && selected != actor) {
+            actor = selected;
+            std::memcpy(vt + target->offset, &actor, sizeof actor);
+        }
+    }
     if (!vm.world->is_live(actor)) vm.fail(&f, "live camera has no valid view target");
 }
 }
@@ -394,6 +447,7 @@ void clear_camera_preset_references(World& world, const std::unordered_set<Objec
             it = presets.erase(it);
             continue;
         }
+        it->second.view.clear_references(removed);
         for (auto* preset : {&it->second.ability, &it->second.previous_ability, &it->second.preset}) {
             if (removed.count(preset->owner)) *preset = {};
             // A copied record can name objects of the unloading level.

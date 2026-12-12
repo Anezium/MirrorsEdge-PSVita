@@ -17,6 +17,7 @@
 #include "core/collision.h"
 #include "core/kismet.h"
 #include "core/linker.h"
+#include "core/live_camera.h"
 #include "core/matinee.h"
 #include "core/movement.h"
 #include "core/natives_engine.h"
@@ -951,7 +952,8 @@ bool load_event_engine(Fixture& f) {
     e.add_class("InterpTrackDirector", object,
         {array_of("CutTrack", cut), {"bDisableTrack", e.boolp}}, {});
     const auto vec = e.add_named_struct("Vector", {{"X", e.floatp}, {"Y", e.floatp}, {"Z", e.floatp}});
-    const auto actor = e.add_class("Actor", object, {{"Location", e.structp, 0, vec}}, {});
+    const auto actor = e.add_class("Actor", object,
+        {{"Location", e.structp, 0, vec}, {"bDeleteMe", e.boolp}}, {});
     e.add_class("CameraActor", actor, {}, {});
     e.add_class("InterpTrackMove", object, {}, {});
     e.add_class("InterpTrackEvent", object,
@@ -1010,7 +1012,7 @@ TEST(matinee_counts_one_start_per_playback_regardless_of_group_count) {
     CHECK_EQ(m->starts(), 2);
 }
 
-TEST(matinee_director_streaming_uses_live_camera_and_bounds_completion_handoff) {
+TEST(matinee_director_selects_live_camera_and_bounds_completion_handoff) {
     Fixture f;
     CHECK(load_event_engine(f));
     if (!f.ok) return;
@@ -1040,16 +1042,21 @@ TEST(matinee_director_streaming_uses_live_camera_and_bounds_completion_handoff) 
     auto* m = f.matinee();
     using View = Matinee::DirectorView;
     Vec3 view{};
+    Object* selected = a;
     m->activate(r.interp, 0);
-    CHECK(m->director_view(view) == View::None); // before the first cut
+    CHECK(m->director_view(view, &selected) == View::None); // before the first cut
+    CHECK(!selected);
     m->set_position(r.interp, 0.1f, true);
-    CHECK(m->director_view(view) == View::Active);
+    CHECK(m->director_view(view, &selected) == View::Active);
+    CHECK(selected == a);
     CHECK_EQ(view.x, 1.f);
     m->set_position(r.interp, 0.4f, true);
-    CHECK(m->director_view(view) == View::None); // unresolved target
+    CHECK(m->director_view(view, &selected) == View::None); // unresolved target
+    CHECK(!selected);
     m->set_position(r.interp, 0.5f, true);
     m->activate(r.interp, 3);
-    CHECK(m->director_view(view) == View::Active);
+    CHECK(m->director_view(view, &selected) == View::Active);
+    CHECK(selected == c);
     CHECK_EQ(view.y, 5.f);
     f.world->set_vec(c, "Location", {7.f, 8.f, 9.f});
     CHECK(m->director_view(view) == View::Active);
@@ -1060,7 +1067,8 @@ TEST(matinee_director_streaming_uses_live_camera_and_bounds_completion_handoff) 
     m->activate(r.interp, 0);
     CHECK(m->update(r.interp, 0.6f));
     m->detach(r.interp);
-    CHECK(m->director_view(view) == View::Handoff);
+    CHECK(m->director_view(view, &selected) == View::Handoff);
+    CHECK(selected == c);
     f.kismet->tick(0.f); // completion output
     CHECK(m->director_view(view) == View::Handoff);
     f.kismet->tick(0.f); // linked action
@@ -1072,6 +1080,61 @@ TEST(matinee_director_streaming_uses_live_camera_and_bounds_completion_handoff) 
     m->activate(r.interp, 1);
     m->remove_level({track});
     CHECK(m->director_view(view) == View::None);
+}
+
+TEST(matinee_live_camera_recovers_replaced_pawn_without_director) {
+    Fixture f;
+    CHECK(load_event_engine(f));
+    if (!f.ok) return;
+    auto b = f.builder();
+    auto* old = b.make("Engine.Actor", nullptr, "PreviousPawn");
+    auto* pawn = b.make("Engine.Actor", nullptr, "NewPawn");
+    auto* view = b.make("Engine.CameraActor", nullptr, "ExplicitView");
+    CHECK(old && pawn && view);
+    if (!old || !pawn || !view) return;
+    LiveCameraTarget state;
+    auto& w = *f.world;
+    CHECK(state.select(w, view, old, pawn, nullptr, false) == view);
+    Builder::set_bool(old, "bDeleteMe", true);
+    CHECK(!w.is_live(old));
+    CHECK(state.select(w, old, view, pawn, nullptr, false) == view);
+    CHECK(state.select(w, old, old, pawn, nullptr, false) == pawn);
+    CHECK(state.select(w, nullptr, old, nullptr, nullptr, false) == nullptr);
+    // A handoff without a preceding cut cannot take over an ordinary camera.
+    CHECK(state.select(w, pawn, pawn, pawn, view, true) == pawn);
+}
+
+TEST(matinee_live_camera_restores_only_owned_and_surviving_targets) {
+    Fixture f;
+    CHECK(load_event_engine(f));
+    if (!f.ok) return;
+    auto b = f.builder();
+    auto* pawn = b.make("Engine.Actor", nullptr, "Pawn");
+    auto* other = b.make("Engine.Actor", nullptr, "Other");
+    auto* a = b.make("Engine.CameraActor", nullptr, "CameraA");
+    auto* c = b.make("Engine.CameraActor", nullptr, "CameraB");
+    CHECK(pawn && other && a && c);
+    if (!pawn || !other || !a || !c) return;
+    LiveCameraTarget state;
+    auto& w = *f.world;
+    CHECK(state.select(w, other, pawn, pawn, a, false) == a);
+    CHECK(state.select(w, a, a, pawn, c, false) == c);
+    CHECK(state.select(w, c, c, pawn, c, true) == c);
+    CHECK(state.select(w, c, c, pawn, nullptr, false) == other);
+    // An explicit switch during completion wins over the previous cut.
+    CHECK(state.select(w, pawn, pawn, pawn, a, false) == a);
+    CHECK(state.select(w, other, pawn, pawn, a, true) == other);
+    // A replaced pawn and a level unload both invalidate old references.
+    CHECK(state.select(w, other, other, other, a, false) == a);
+    Builder::set_bool(other, "bDeleteMe", true);
+    CHECK(state.select(w, a, a, pawn, nullptr, false) == pawn);
+    Builder::set_bool(other, "bDeleteMe", false);
+    CHECK(state.select(w, other, other, pawn, a, false) == a);
+    state.clear_references({other});
+    CHECK(state.select(w, a, a, pawn, nullptr, false) == pawn);
+    CHECK(state.select(w, pawn, pawn, pawn, a, false) == a);
+    state.clear_references({a});
+    CHECK(state.select(w, nullptr, pawn, pawn, nullptr, false) == pawn);
 }
 
 TEST(matinee_zero_event_once_per_start_not_hold_pause_or_seek) {

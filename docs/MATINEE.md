@@ -53,7 +53,7 @@ All 50 Matinees together carry 230 tracks:
 | Engine.InterpTrackSound | 19 | no (audio) |
 | Engine.InterpTrackEvent | 6 | yes |
 | Engine.InterpTrackFaceFX | 4 | no (FaceFX) |
-| Engine.InterpTrackDirector | 3 | camera location for streaming |
+| Engine.InterpTrackDirector | 3 | streaming view and live camera target |
 | Engine.InterpTrackVisibility | 2 | yes |
 | Engine.InterpTrackFade | 1 | no (post process) |
 
@@ -180,6 +180,10 @@ Implemented:
   a group by `TargetCamGroup`. Streaming samples the camera actor's current
   location, including during pause and reverse playback. An explicit streaming
   view override still takes priority.
+- With live pad input, `Engine.Camera.CheckViewTarget` uses that same
+  `CameraActor` as the local camera's active target. Cooked `UpdateCamera`
+  computes the POV and FOV. Pending blends and script-local copies of
+  `ViewTarget` are left alone.
 - Completion/reverse outputs, looping wraps, `PlayRate`, `bReversePlayback`,
   `bRewindOnPlay`, `bRewindIfAlreadyPlaying`, `bNoResetOnRewind`,
   `bForceStartPos`/`ForceStartPosition`, Pause/Change Dir/Stop, `Position` and
@@ -195,6 +199,15 @@ do not consume the handoff. A covered player view takes priority during
 the handoff. Explicit Stop, a disabled track or a missing camera supplies
 no fallback. No level is pinned by a Director.
 
+The live camera remembers the target it held before the first cut.
+During the handoff it can keep its own last cut, but an explicit new
+target takes priority. At release it restores the prior target if still
+live. A missing or destroyed target, including a pawn replaced by
+`SwitchLand` outside a cinematic, falls back to the controller's live
+view target and then its pawn. Unloading a level clears saved references
+to its actors. With no valid replacement, the camera still reports the
+invalid target.
+
 The Chapter 3 London Ride exercises this distinction. Start
 `Chapter3_L1_P` with chapter arrival 27 and a host movie backend.
 Without an explicit view or level request, `Cin_Ride` must stay visible
@@ -202,10 +215,14 @@ after the opening teleport. Check for one `C3_312` start, the authored
 unload of `Cin_Ride`, and the `CP_AfterRide_Done` remote with both
 `Thread_01` and `Thread_01_S` visible. Verify both checkpoint writes
 after draining the worker so I/O timing cannot change the gameplay check.
+For the live path also apply a neutral pad each tick. Compare the cached
+POV with each active camera's location, rotation and `FOVAngle`, then
+check the camera returns to the replacement pawn after teleportation.
 
 Divergences (also listed in `docs/KNOWN_DIVERGENCES.md`):
 
-- Director cuts do not change the rendered view target or blend cameras.
+- Director switches are cuts. Interpolation between camera targets and
+  per-player Director binding are unsupported.
 - Anim-control, sound, FaceFX, fade
   (post-process), particle and toggle tracks are activated, counted and
   dropped by Matinee. This does not describe the separate Alice animation or

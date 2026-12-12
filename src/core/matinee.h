@@ -54,10 +54,10 @@ public:
     // A missing InterpData drops the action; the caller logs and completes it.
     bool has_data(Object* op) const;
 
-    // Streaming only. A handoff is a fallback while Kismet dispatches
-    // the completion output and its linked actions.
+    // Streaming needs the location, the live camera needs the actor as well.
+    // A handoff covers the completion output and its linked Kismet actions.
     enum class DirectorView { None, Active, Handoff };
-    DirectorView director_view(Vec3& location) const;
+    DirectorView director_view(Vec3& location, Object** target = nullptr) const;
 
     // Curve evaluation over the real InterpCurve structs. Public for the unit
     // tests (docs/MATINEE.md describes the point modes).

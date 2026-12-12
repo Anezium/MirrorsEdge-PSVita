@@ -764,9 +764,9 @@ void Matinee::init_play(Object* op, Play* play) {
                 if (gi.director && !play->director && array_count(g, "CutTrack") > 0)
                     play->director = g;
                 note("matinee-director",
-                     "Matinee: Director camera cuts guide level streaming only. Rendered view "
-                     "targets and camera blends are not implemented");
-                divergences_["director rendered view"]++;
+                     "Matinee: Director cuts guide streaming and the live camera without "
+                     "interpolating camera blends");
+                divergences_["director camera blends"]++;
             } else if (cls == "Engine.InterpTrackFade") {
                 note("matinee-fade",
                      "Matinee: InterpTrackFade needs post-process/camera fade; the curve is counted "
@@ -1075,7 +1075,8 @@ void Matinee::start_director(Play& play) {
     directors_.push_back(&play);
 }
 
-Matinee::DirectorView Matinee::director_view(Vec3& location) const {
+Matinee::DirectorView Matinee::director_view(Vec3& location, Object** target) const {
+    if (target) *target = nullptr;
     DirectorView result = DirectorView::None;
     for (auto it = directors_.rbegin(); it != directors_.rend(); ++it) {
         const Play& p = **it;
@@ -1094,13 +1095,15 @@ Matinee::DirectorView Matinee::director_view(Vec3& location) const {
             const Name group = cut.field("TargetCamGroup").as<Name>(PropKind::Name);
             const auto found = p.group_by_name.find(name_key(group));
             if (found == p.group_by_name.end()) break;
-            const Object* camera = p.groups[found->second].actor;
+            Object* camera = p.groups[found->second].actor;
             if (!apt::is_a(camera, "CameraActor") || apt::property(camera, "bDeleteMe").flag()) break;
             const auto pos = apt::property(camera, "Location");
-            if (!pos.data || !pos.property || pos.property->elem_size < int(sizeof(Vec3))) break;
+            if (!pos.data || pos.property->pk != PropKind::Struct ||
+                pos.property->elem_size < int(sizeof(Vec3))) break;
             const Vec3 v = pos.as<Vec3>(PropKind::Struct);
             if (!std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.z)) break;
             location = v;
+            if (target) *target = camera;
             if (p.playing) return DirectorView::Active;
             result = DirectorView::Handoff;
             break;
