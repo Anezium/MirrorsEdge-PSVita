@@ -270,6 +270,9 @@ are unchanged. Loading the first-fight area is not an enemy combat replay.
 
 ## Chapter 1 replays on a POSIX host
 
+For PS3-only unpacking, W1 scenery and the paired `compare_console_cooks.py`
+runner, see [CookedPS3 and CookedXenon](../../docs/COOKED_PS3.md).
+
 `replay_chapter1.py` runs the W1 fight, London route and W2 Hub smoke test
 without a console or a device session. It needs a private Gate-3g kit
 (`*.cfg`, `expected/` and `stage/`), the matching full directory of
