@@ -1,5 +1,6 @@
-// Unit tests for the audio data model: the IMA ADPCM codec, the cooked XMA2
-// header parser and the cue category mapping. Synthetic buffers only.
+// Audio data model, cooked XMA2 and PS3 MSF headers, IMA ADPCM and cue
+// categories. Synthetic buffers only.
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <vector>
@@ -156,6 +157,103 @@ TEST(audio_parse_xma_header_fields) {
     CHECK_EQ(int(bytes), 4096);
     AudioXmaHeader bad;
     CHECK(!audio_parse_xma_header(tail.data(), 100, &bad, &off, &bytes, &err));
+}
+
+namespace {
+// Two variable-rate frame headers, the second with the padding bit set.
+// Zero-filled packet bodies exercise the inventory only, without FFmpeg.
+std::vector<uint8_t> ps3_wave(unsigned channels, bool mpeg2 = false, bool short_last = false) {
+    std::vector<uint8_t> t;
+    const uint32_t first = mpeg2 ? 208 : 417, second = mpeg2 ? 262 : 523;
+    const uint32_t size = 64 + first + second;
+    const uint32_t slots[] = {size, channels == 6 ? size : 0,
+                              channels > 2 ? size - (short_last ? second : 0) : 0, 0};
+    for (unsigned i = 0; i < 4; ++i) {
+        const uint32_t n = i == 3 ? 16 + slots[0] + slots[1] + slots[2] : 0;
+        put_be32v(&t, 0);
+        put_be32v(&t, n);
+        put_be32v(&t, n);
+        put_be32v(&t, 4096 + (i + 1) * 16);
+    }
+    for (auto n : slots) put_be32v(&t, n);
+    for (auto n : slots) {
+        if (!n) continue;
+        t.insert(t.end(), {'M', 'S', 'F', 'C'});
+        put_be32v(&t, 7);
+        put_be32v(&t, channels == 1 ? 1 : 2);
+        put_be32v(&t, n - 64);
+        put_be32v(&t, mpeg2 ? 22050 : 44100);
+        put_be32v(&t, channels == 1 ? 0x30 : 0x70);
+        put_be32v(&t, 0);
+        put_be32v(&t, n - 64);
+        t.resize(t.size() + 32, 0xff);
+        for (auto bytes : {first, second}) {
+            if (bytes == second && n < size) break;
+            t.push_back(0xff);
+            t.push_back(mpeg2 ? 0xf2 : 0xfa);
+            t.push_back(bytes == first ? (mpeg2 ? 0x80 : 0x90) : (mpeg2 ? 0x92 : 0xa2));
+            t.push_back(channels == 1 ? 0xc0 : 0x40);
+            t.resize(t.size() + bytes - 4, 0);
+        }
+    }
+    return t;
+}
+}  // namespace
+
+TEST(audio_ps3_msfs_keep_sparse_channel_groups_and_counts) {
+    for (int channels : {1, 2, 4, 6}) {
+        for (bool mpeg2 : {false, true}) {
+            auto t = ps3_wave(channels, mpeg2);
+            if (channels == 1 && !mpeg2) t[83] = 'D';
+            const int groups = std::max(1, channels / 2);
+            const int payload = mpeg2 ? 470 : 940;
+            AudioWaveInfo w;
+            w.raw_pcm_bytes = channels * 2 * (mpeg2 ? 734 : 1547);
+            CHECK(audio_parse_ps3_wave(t.data(), t.size(), 4096, &w, nullptr));
+            CHECK(w.codec == AudioCodec::Mp3);
+            CHECK_EQ(w.channels, channels);
+            CHECK_EQ(w.sample_rate, mpeg2 ? 22050 : 44100);
+            CHECK_EQ(int(w.payload_offset), 4096 + 144);
+            CHECK_EQ(int(w.payload_bytes), groups * payload);
+            CHECK_EQ(int(w.mp3_frames), mpeg2 ? 1152 : 2304);
+            CHECK_EQ(int(w.mp3_streams.size()), groups);
+            for (size_t i = 0; i < w.mp3_streams.size(); ++i) {
+                CHECK_EQ(int(w.mp3_streams[i].offset), 4096 + 144 + int(i) * (payload + 64));
+                CHECK_EQ(int(w.mp3_streams[i].bytes), payload);
+            }
+        }
+    }
+}
+
+TEST(audio_ps3_rejects_bad_bulk_msf_and_late_mp3_frames) {
+    const auto t = ps3_wave(4);
+    AudioWaveInfo w;
+    std::string err;
+    for (int at : {0, 15, 52, 59, 63, 67, 71, 75, 79, 80, 87, 91, 95, 99, 103, 107, 111,
+                   144, 145, 146, 144 + 417, 144 + 417 + 2, 144 + 1004 + 417}) {
+        auto b = t;
+        b[at] ^= 0xff;
+        CHECK(!audio_parse_ps3_wave(b.data(), b.size(), 4096, &w, &err));
+        CHECK(!err.empty());
+    }
+    for (size_t bytes : {size_t(0), size_t(143), t.size() - 1})
+        CHECK(!audio_parse_ps3_wave(t.data(), bytes, 4096, &w, nullptr));
+    CHECK(!audio_parse_ps3_wave(t.data(), t.size(), UINT32_MAX, &w, nullptr));
+    const auto bad = ps3_wave(4, false, true);
+    CHECK(!audio_parse_ps3_wave(bad.data(), bad.size(), 4096, &w, &err));
+    CHECK(err.find("unaligned") != std::string::npos);
+    w.channels = 2;
+    CHECK(!audio_parse_ps3_wave(t.data(), t.size(), 4096, &w, nullptr));
+    w.channels = 4;
+    w.sample_rate = 22050;
+    CHECK(!audio_parse_ps3_wave(t.data(), t.size(), 4096, &w, nullptr));
+    w.sample_rate = 44100;
+    for (int raw : {-1, 16, 2304 * 8 + 1, 2305 * 8}) {
+        w.raw_pcm_bytes = raw;
+        CHECK(!audio_parse_ps3_wave(t.data(), t.size(), 4096, &w, nullptr));
+    }
+    CHECK(w.mp3_streams.empty());
+    CHECK(w.codec == AudioCodec::Unknown);
 }
 
 TEST(audio_ima_four_channels) {

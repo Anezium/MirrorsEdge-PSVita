@@ -1,10 +1,11 @@
-// Host tool: inventory the first level's audio, decode its XMA2 waves to PCM
+// Host tool: inventory the first level's audio, decode its XMA2 or PS3 MP3 waves to PCM
 // with FFmpeg, and write the Vita audio set (IMA ADPCM, Vorbis, or PCM) plus
 // the manifest the runtime will read.
 //
 //   amr_audio [options]
 //     --packages DIR  unpacked package folder      (../amr-data/packages)
 //     --level-prefix P  prefix of streamed package names (Chapter1_L1_)
+//     --locale CODE   voice sources, e.g. FRA, bound to verified INT keys (INT)
 //     --out DIR       Vita audio output            (../amr-data/vita-audio)
 //     --list          inventory only, decode nothing
 //     --decode        decode every wave, verify duration/RMS/peak, write nothing
@@ -18,7 +19,7 @@
 //                          export source/IMA WAVs under --out (read-only staging)
 //     --quiet         one line per wave is the default; this hides them
 //
-// XMA2 decoding is delegated to FFmpeg (LGPL, version printed at start). The
+// Source decoding is delegated to FFmpeg (LGPL, version printed at start). The
 // tool never links FFmpeg and no decoder source is in the repository.
 #include <algorithm>
 #include <cmath>
@@ -44,6 +45,7 @@ namespace {
 
 struct Options {
     std::string level_prefix = "Chapter1_L1_";
+    std::string locale = "INT";
     std::string packages = "../amr-data/packages";
     std::string out = "../amr-data/vita-audio";
     std::string ffmpeg = "ffmpeg";
@@ -172,56 +174,140 @@ Decoded measure(const std::vector<int16_t>& pcm, int channels, uint32_t sample_r
     return d;
 }
 
-bool decode_wave(const Options& o, Package& pkg, const AudioWaveInfo& w,
-                 const std::string& tmpdir, int seq, Decoded* out, std::string* error) {
-    if (w.codec != AudioCodec::Xma2) {
-        if (error) *error = "codec is " + std::string(audio_codec_name(w.codec)) + ": " +
-                            (w.problem.empty() ? "not XMA2" : w.problem);
-        return false;
-    }
-    std::vector<uint8_t> payload(w.payload_bytes);
-    if (!payload.empty() &&
-        !pkg.read_range(uint64_t(w.payload_offset), payload.data(), payload.size())) {
+bool decode_stream(const Options& o, Package& pkg, const AudioWaveInfo& w, const std::string& stem,
+                   size_t offset, uint32_t length, std::vector<int16_t>* pcm, std::string* error) {
+    std::vector<uint8_t> input(length);
+    if (!length || !pkg.read_range(offset, input.data(), input.size())) {
         if (error) *error = "short payload read";
         return false;
     }
-    const std::vector<uint8_t> wav = make_wav(w, payload);
-    if (wav.empty()) {
+    const bool mp3 = w.codec == AudioCodec::Mp3;
+    if (!mp3) input = make_wav(w, input);
+    if (input.empty()) {
         if (error) *error = "no XMA2 format block stored";
         return false;
     }
-    const std::string in = tmpdir + "/w" + std::to_string(seq) + ".wav";
-    const std::string pcm_path = tmpdir + "/w" + std::to_string(seq) + ".pcm";
-    if (!write_file(in, wav.data(), wav.size())) {
+    const std::string in = stem + (mp3 ? ".mp3" : ".wav");
+    const std::string pcm_path = stem + ".pcm";
+    if (!write_file(in, input.data(), input.size())) {
         if (error) *error = "cannot write " + in;
         return false;
     }
     std::ostringstream args;
-    args << "-hide_banner -loglevel error -y -i " << shell_quote(in)
+    args << "-hide_banner -loglevel error -y ";
+    if (mp3) args << "-xerror -f mp3 ";  // even the shortest UI sounds are only two packets
+    args << "-i " << shell_quote(in)
          << " -f s16le -acodec pcm_s16le " << shell_quote(pcm_path);
-    if (!run_ffmpeg(o.ffmpeg, args.str())) {
-        std::remove(in.c_str());
+    const bool decoded = run_ffmpeg(o.ffmpeg, args.str());
+    std::remove(in.c_str());
+    std::vector<uint8_t> bytes;
+    const bool have_pcm = decoded && read_file(pcm_path, &bytes);
+    std::remove(pcm_path.c_str());
+    if (!decoded) {
         if (error) *error = "ffmpeg failed to decode " + w.package + "." + w.path;
         return false;
     }
-    std::vector<uint8_t> bytes;
-    if (!read_file(pcm_path, &bytes)) {
-        std::remove(in.c_str());
-        if (error) *error = "cannot read decoded PCM";
+    if (!have_pcm || bytes.empty() || (bytes.size() & 1)) {
+        if (error) *error = "missing or incomplete decoded PCM";
         return false;
     }
-    std::vector<int16_t> pcm(bytes.size() / 2);
-    std::memcpy(pcm.data(), bytes.data(), pcm.size() * 2);
-    if (pcm.size() * 2 != bytes.size() && !bytes.empty()) {
-        std::remove(in.c_str());
-        if (error) *error = "decoded PCM has an odd size";
+    pcm->resize(bytes.size() / 2);
+    std::memcpy(pcm->data(), bytes.data(), bytes.size());
+    return true;
+}
+
+bool decode_wave(const Options& o, Package& pkg, const AudioWaveInfo& w,
+                 const std::string& tmpdir, int seq, Decoded* out, std::string* error) {
+    const std::string stem = tmpdir + "/w" + std::to_string(seq);
+    std::vector<int16_t> pcm;
+    if (w.codec == AudioCodec::Xma2) {
+        if (!decode_stream(o, pkg, w, stem, w.payload_offset, w.payload_bytes, &pcm, error)) return false;
+    } else if (w.codec == AudioCodec::Mp3) {
+        // Each nonempty MSF slot is one independently encoded mono or stereo
+        // track. Keep the cooked channel order and the full decoded packets.
+        const int group = std::min(w.channels, 2);
+        if (group <= 0 || w.mp3_streams.size() * group != size_t(w.channels)) {
+            if (error) *error = "invalid CookedPS3 MP3 channel groups";
+            return false;
+        }
+        for (size_t i = 0; i < w.mp3_streams.size(); ++i) {
+            const auto& stream = w.mp3_streams[i];
+            std::vector<int16_t> track;
+            if (!decode_stream(o, pkg, w, stem, stream.offset, stream.bytes, &track, error)) return false;
+            if (track.size() != size_t(w.mp3_frames) * group) {
+                if (error) *error = "decoded PCM length differs from CookedPS3 MP3 frame count";
+                return false;
+            }
+            if (w.mp3_streams.size() == 1) {
+                pcm = std::move(track);
+                break;
+            }
+            if (i == 0) pcm.resize(size_t(w.mp3_frames) * w.channels);
+            for (size_t f = 0; f < w.mp3_frames; ++f)
+                std::copy_n(track.data() + f * group, group, pcm.data() + f * w.channels + i * group);
+        }
+    } else {
+        if (error) *error = "codec is " + std::string(audio_codec_name(w.codec)) + ": " +
+                            (w.problem.empty() ? "unsupported source codec" : w.problem);
         return false;
     }
     *out = measure(pcm, w.channels, uint32_t(w.sample_rate));
-    out->ok = out->frames > 0;
-    std::remove(in.c_str());
-    std::remove(pcm_path.c_str());
     return out->ok;
+}
+
+bool ends_with(const std::string& name, const std::string& suffix) {
+    return name.size() >= suffix.size() && name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+// Keep the runtime's exact INT package|object keys, cue graph and wave order.
+// Match both the package and the localized namespace, never the leaf alone.
+using VoiceSources = std::map<size_t, std::pair<std::string, std::string>>;
+bool bind_voices(const Options& o, const AudioInventory& voices, AudioInventory& inventory,
+                 VoiceSources& sources) {
+    const std::string suffix = "_LOC_" + o.locale;
+    std::map<std::string, const AudioWaveInfo*> by_key;
+    for (const auto& voice : voices.waves) {
+        if (!ends_with(voice.package, suffix)) continue;  // shared assets
+        const auto pos = voice.path.find("_" + o.locale + ".");
+        if (pos == std::string::npos) {
+            std::fprintf(stderr, "missing locale namespace in %s.%s\n", voice.package.c_str(), voice.path.c_str());
+            return false;
+        }
+        std::string path = voice.path;
+        path.erase(pos, o.locale.size() + 1);
+        const std::string key = voice.package.substr(0, voice.package.size() - suffix.size()) + "_LOC_INT|" + path;
+        if (!by_key.emplace(key, &voice).second) {
+            std::fprintf(stderr, "ambiguous voice for %s\n", key.c_str());
+            return false;
+        }
+    }
+    for (size_t i = 0; i < inventory.waves.size(); ++i) {
+        auto& dst = inventory.waves[i];
+        if (!ends_with(dst.package, "_LOC_INT")) continue;
+        const std::string key = dst.package + "|" + dst.path;
+        auto it = by_key.find(key);
+        if (it == by_key.end() || it->second->codec != dst.codec || dst.codec == AudioCodec::Unknown) {
+            std::fprintf(stderr, "missing or incompatible %s voice for %s\n", o.locale.c_str(), key.c_str());
+            return false;
+        }
+        auto src = *it->second;
+        sources.emplace(i, std::make_pair(src.package, src.path));
+        if (!o.quiet) std::printf("voice %s.%s -> %s\n", src.package.c_str(), src.path.c_str(), key.c_str());
+        src.package = dst.package;
+        src.path = dst.path;
+        src.volume = dst.volume;
+        src.pitch = dst.pitch;
+        src.category = dst.category;
+        dst = std::move(src);
+        by_key.erase(it);
+    }
+    if (sources.empty() || !by_key.empty()) {
+        std::fprintf(stderr, "incomplete %s to INT voice mapping (%zu matched, %zu unbound)\n",
+                     o.locale.c_str(), sources.size(), by_key.size());
+        return false;
+    }
+    std::printf("voice locale %s: %zu INT keys matched\n", o.locale.c_str(), sources.size());
+    return true;
 }
 
 void print_inventory(const AudioInventory& inv, const Options& o) {
@@ -513,6 +599,7 @@ int main(int argc, char** argv) {
         };
         if (!std::strcmp(a, "--packages")) o.packages = next(a);
         else if (!std::strcmp(a, "--level-prefix")) o.level_prefix = next(a);
+        else if (!std::strcmp(a, "--locale")) o.locale = next(a);
         else if (!std::strcmp(a, "--out")) o.out = next(a);
         else if (!std::strcmp(a, "--ffmpeg")) o.ffmpeg = next(a);
         else if (!std::strcmp(a, "--trace")) o.trace = next(a);
@@ -535,31 +622,45 @@ int main(int argc, char** argv) {
         return 2;
     }
 
+    if (o.locale.size() != 3 || o.locale.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ") != std::string::npos) {
+        std::fprintf(stderr, "--locale requires a three-letter uppercase code such as FRA\n");
+        return 2;
+    }
     // Include the persistent level and its streamed packages in the inventory.
-    std::vector<std::string> level_packages;
+    std::vector<std::string> level_packages, voice_packages;
     std::error_code ec;
     for (const auto& e : std::filesystem::directory_iterator(o.packages, ec)) {
         if (!e.is_regular_file()) continue;
         const std::string name = e.path().filename().string();
         if (name.rfind(o.level_prefix, 0) != 0) continue;
         if (name.size() < 4 || name.substr(name.size() - 4) != ".upk") continue;
-        // The localized packages hold the dialogue waves; only the INT (the
-        // packages' own locale) is part of this port.
-        if (name.find("_LOC_") != std::string::npos && name.find("_LOC_INT") == std::string::npos)
-            continue;
-        level_packages.push_back(name.substr(0, name.size() - 4));
+        const auto stem = name.substr(0, name.size() - 4);
+        if (stem.find("_LOC_") == std::string::npos || ends_with(stem, "_LOC_INT"))
+            level_packages.push_back(stem);
+        else if (ends_with(stem, "_LOC_" + o.locale))
+            voice_packages.push_back(stem);
+    }
+    if (o.locale != "INT" && voice_packages.empty()) {
+        std::fprintf(stderr, "no %s packages for %s\n", o.locale.c_str(), o.level_prefix.c_str());
+        return 2;
     }
     std::sort(level_packages.begin(), level_packages.end());
+    std::sort(voice_packages.begin(), voice_packages.end());
 
     std::vector<std::string> all = {"Core", "Engine", "GameFramework", "IpDrv", "GFxUI",
                                     "Kynapse", "AliceGame"};
     for (const std::string& p : level_packages) all.push_back(p);
+    all.insert(all.end(), voice_packages.begin(), voice_packages.end());
 
     Linker lk;
     for (const std::string& name : all) {
         std::string err;
         auto p = Package::load_file(o.packages + "/" + name + ".upk", &err);
         if (!p) {
+            if (o.locale != "INT") {
+                std::fprintf(stderr, "%s: %s\n", name.c_str(), err.c_str());
+                return 1;
+            }
             // A set unpacked by an older run may lack a never-loaded sublevel;
             // report it and continue with the packages that exist.
             std::fprintf(stderr, "%s: %s (skipped)\n", name.c_str(), err.c_str());
@@ -578,6 +679,15 @@ int main(int argc, char** argv) {
         return 1;
     }
     inv.linked_packages = int(lk.packages().size());
+    VoiceSources sources;
+    if (!voice_packages.empty()) {
+        AudioInventory voices;
+        if (!audio_build_inventory(lk, voice_packages, &voices, &err)) {
+            std::fprintf(stderr, "voice inventory: %s\n", err.c_str());
+            return 1;
+        }
+        if (!bind_voices(o, voices, inv, sources)) return 1;
+    }
     print_inventory(inv, o);
 
     if (o.list_only) return 0;
@@ -633,10 +743,12 @@ int main(int argc, char** argv) {
     for (size_t i = 0; i < inv.waves.size(); ++i) {
         if (o.limit > 0 && int(i) >= o.limit) break;
         AudioWaveInfo& w = inv.waves[i];
+        auto source = sources.find(i);
         if (!o.waves.empty() && std::none_of(o.waves.begin(), o.waves.end(), [&](const std::string& name) {
-            return w.package + "." + w.path == name;
+            return w.package + "." + w.path == name || (source != sources.end() &&
+                source->second.first + "." + source->second.second == name);
         })) continue;
-        auto it = by_name.find(w.package);
+        auto it = by_name.find(source == sources.end() ? w.package : source->second.first);
         if (it == by_name.end()) {
             w.problem = "package not linked";
             failed.push_back(int(i));
@@ -684,8 +796,7 @@ int main(int argc, char** argv) {
         peak_max = std::max(peak_max, int(d.peak));
         clipped_total += d.clipped;
         if (d.rms <= 0.5) ++zero_rms;
-        // Duration against the tagged value: the XMA decoder emits complete
-        // 512-frame blocks, so allow two blocks of tail.
+        // Both decoders emit complete codec frames, including padding.
         if (w.sample_rate > 0 && w.duration > 0) {
             const double expect = double(w.duration) * double(w.sample_rate);
             if (std::fabs(double(d.frames) - expect) > 2048) {
