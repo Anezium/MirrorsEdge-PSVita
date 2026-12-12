@@ -611,6 +611,11 @@ bool blocks_source(Object* source, Object* actor, Object* component) {
     return bool_prop(actor, BlockActors) && bool_prop(source, BlockActors);
 }
 
+bool projectile_target(Object* actor, const CollisionClass& cls, Object* component) {
+    return cls.types[Pawn] || bool_prop(actor, cls.fields[ProjTarget]) ||
+           (bool_prop(actor, cls.fields[BlockActors]) && trace_flag(component, ComponentBlocksActors));
+}
+
 bool trace_actor_candidate(World& w, Object* other, Object* source, bool only_blocking,
                            const ActorLineTrace* script) {
     if (!other || other == source || !other->props || !other->cls || !w.is_live(other)) return false;
@@ -618,12 +623,19 @@ bool trace_actor_candidate(World& w, Object* other, Object* source, bool only_bl
     if (!bool_prop(other, cls.fields[CollideActors])) return false;
     if (only_blocking && !bool_prop(other, cls.fields[BlockActors])) return false;
     if (!script) return !in_world_geometry(other, cls);
-    if (script->targets == ActorTraceTargets::World && !script->physics_volumes &&
-        !bool_prop(other, cls.fields[WorldGeometry]) && !is_mover(cls) &&
-        !cls.types[DynamicBlockingVolume]) return false;
+    if (cls.types[BlockingVolume]) return false;
+    // Reject non-targets before building their shapes. Physics volumes and
+    // world geometry can pass accepts() independently of the target flags.
+    // A null component leaves BlockActors permissive until the exact check.
+    if (!script->physics_volumes && !cls.types[DynamicBlockingVolume] &&
+        !bool_prop(other, cls.fields[WorldGeometry])) {
+        if (script->targets == ActorTraceTargets::World && !is_mover(cls)) return false;
+        if (script->targets == ActorTraceTargets::Projectile &&
+            !projectile_target(other, cls, nullptr)) return false;
+    }
     const auto* component = object_prop(other, cls.fields[CollisionComponent]);
     const auto* comp_class = component && component->cls ? &collision_class(component->cls) : nullptr;
-    if ((comp_class && comp_class->types[StaticMesh]) || cls.types[BlockingVolume]) return false;
+    if (comp_class && comp_class->types[StaticMesh]) return false;
     if (!comp_class || !comp_class->types[BrushComp]) return true;
     // Only BlockingVolume brushes are cooked into the level collision world
     // (dropped just above). UE3 keeps every other brush in the collision
@@ -716,9 +728,7 @@ bool ActorLineTrace::accepts(Object* actor, Object* component, CollisionSource g
     if (!mover && targets == ActorTraceTargets::World) return false;
     if (pawn_block_override(source, actor)) return false;
     if (targets == ActorTraceTargets::Blocking) return blocks_source(source, actor, component);
-    if (targets != ActorTraceTargets::Projectile || cls.types[Pawn]) return true;
-    return bool_prop(actor, cls.fields[ProjTarget]) ||
-           (bool_prop(actor, cls.fields[BlockActors]) && trace_flag(component, ComponentBlocksActors));
+    return targets != ActorTraceTargets::Projectile || projectile_target(actor, cls, component);
 }
 
 LineTraceQuery ActorLineTrace::geometry_query(std::vector<CollisionHit>* hits) const {
@@ -2217,8 +2227,10 @@ bool sweep_pawn_cylinder(const ActorShape& shape, const Vec3& start, const Vec3&
     return true;
 }
 
-bool line_check_actor_shape(const ActorShape& shape, const Vec3& start, const Vec3& end,
+bool line_check_actor_shape(World& w, Object* actor, const Vec3& start, const Vec3& end,
                             const Vec3& extent, const ActorLineTrace* script, CollisionHit* hit) {
+    const ActorShape shape = actor_shape(w, actor);
+    if (!shape.valid()) return false;
     // UCylinderComponent's initial-overlap lane only admits further inward
     // motion in XY. An upward extent trace can leave a trigger at its origin.
     const bool swept = extent.x != 0.f || extent.y != 0.f || extent.z != 0.f;
@@ -2231,7 +2243,9 @@ bool line_check_actor_shape(const ActorShape& shape, const Vec3& start, const Ve
             if (offset.x * delta.x + offset.y * delta.y >= -0.1f) return false;
         }
     }
-    return shape_sweep(shape, start, end, extent, hit);
+    // Only intersections need the component flags and both ownership walks.
+    return shape_sweep(shape, start, end, extent, hit) &&
+           script_shape_enabled(actor, shape.component, extent, script);
 }
 
 }  // namespace
@@ -2310,10 +2324,8 @@ std::vector<CollisionHit> actor_trace_hits(World& w, Object* self, const Vec3& s
     for (Object* other : w.actors()) {
         if (!trace_actor_candidate(w, other, self, only_blocking, script)) continue;
         if (filter && !filter(other)) continue;
-        const ActorShape os = actor_shape(w, other);
-        if (!os.valid() || !script_shape_enabled(other, os.component, extent, script)) continue;
         CollisionHit h;
-        if (!line_check_actor_shape(os, start, end, extent, script, &h)) continue;
+        if (!line_check_actor_shape(w, other, start, end, extent, script, &h)) continue;
         h.actor = other;
         out.push_back(h);
     }
@@ -2336,10 +2348,8 @@ bool actor_trace(World& w, Object* self, const Vec3& start, const Vec3& end,
         if (perf::on) perf::bump(perf::kTraceCandidate);
         if (!trace_actor_candidate(w, other, self, only_blocking, script)) continue;
         if (filter && !filter(other)) continue;
-        const ActorShape os = actor_shape(w, other);
-        if (!os.valid() || !script_shape_enabled(other, os.component, extent, script)) continue;
         CollisionHit h;
-        if (!line_check_actor_shape(os, start, end, extent, script, &h)) continue;
+        if (!line_check_actor_shape(w, other, start, end, extent, script, &h)) continue;
         if (found && !(h.time < best.time)) continue;
         h.actor = other;
         best = h;

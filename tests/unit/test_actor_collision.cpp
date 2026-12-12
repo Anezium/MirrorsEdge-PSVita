@@ -642,6 +642,49 @@ TEST(actor_projectile_trace_skips_a_passed_through_trigger) {
     CHECK(hit.time > 0.f);
 }
 
+TEST(actor_projectile_trace_checks_live_flags_and_target_exceptions) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    Object* source = f.by_name("ThePawn");
+    Object* volume = f.by_name("PhysicsVolume_0");
+    Object* pawn = f.by_name("Blocker");
+    CHECK(source && volume && pawn);
+    if (!source || !volume || !pawn) return;
+    for (Object* target : {volume, pawn}) {
+        f.component(target, 20.f, 20.f);
+        put_bool(target, "bCollideActors", true);
+        put_bool(target, "bBlockActors", false);
+        put_bool(target, "bProjTarget", false);
+    }
+    put_vec(volume, "Location", {100.f, 0.f, 0.f});
+    put_vec(pawn, "Location", {300.f, 0.f, 0.f});
+    const Vec3 end{400.f, 0.f, 0.f};
+    ActorLineTrace query{source, ActorTraceTargets::Projectile};
+    const auto check = [&](bool include_volume) {
+        CollisionHit hit;
+        CHECK(actor_trace(*f.world, source, {}, end, {}, false, &hit, &query));
+        CHECK(hit.actor == (include_volume ? volume : pawn));
+        const auto hits = actor_trace_hits(*f.world, source, {}, end, {}, false, &query);
+        CHECK_EQ(hits.size(), include_volume ? 2u : 1u);
+        if (!hits.empty()) {
+            CHECK(hits.front().actor == hit.actor);
+            CHECK(hits.back().actor == pawn);
+        }
+    };
+    check(false);  // Pawns are targets even without either flag.
+    query.physics_volumes = true;
+    check(true);
+    query.physics_volumes = false;
+    put_bool(volume, "bWorldGeometry", true);
+    check(true);
+    put_bool(volume, "bWorldGeometry", false);
+    put_bool(volume, "bBlockActors", true);
+    check(true);
+    put_bool(volume, "bBlockActors", false);
+    check(false);
+}
+
 TEST(actor_extent_trace_can_leave_a_trigger_cylinder_upward) {
     Fixture f;
     CHECK(f.ok);
