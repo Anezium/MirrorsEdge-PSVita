@@ -35,18 +35,25 @@ CAMERA = "-149681.95 -87910.14 -130944.27 0.02 0 90".split()
 # 1,000 uu of margin on every side for the character's seven light samples.
 # Distant scenery otherwise stretches a single probe across the entire fight.
 PROBE_BOUNDS = "-157696 -92160 -133120 -147456 -84992 -129024".split()
+# VoT_06b belongs to the approach. The two similarly named packages below
+# become visible together only once the player has passed the combat gate.
+GATE_LEVELS = ("VoT_06", "VoT_06_S")
+GATE_EXTRAS = ("CH_Alice_Graphic.PepperGrinder.PepperGrinderA_DM",
+               "Common.Noise_Clouds_A", "Common.Textures.PulsingMap01")
+GATE_BOUNDS = "-157696 -95232 -133120 -145408 -84992 -129024".split()
 
 
-def validate_scene(log):
+def validate_scene(log, through_gate=False):
     """Catch silent fallbacks even if the command wrote a usable VSC."""
     matches = re.findall(r"^materials: (\d+)/(\d+) unique resolved .*? (\d+) missing texture files$", log, re.M)
-    if len(matches) != 1 or matches[0] != ("188", "188", "0"):
+    materials, terrains, textures = ("250", 6, 115) if through_gate else ("188", 5, 87)
+    if matches != [(materials, materials, "0")]:
         raise ValueError("Incomplete W1 material coverage")
-    if len(re.findall(r"^terrain .*weights sum to 255 at \d+ samples$", log, re.M)) != 5:
+    if len(re.findall(r"^terrain .*weights sum to 255 at \d+ samples$", log, re.M)) != terrains:
         raise ValueError("Missing or invalid W1 terrain weights")
-    if len(re.findall(r"^terrain .* 0 of \d+ differ from the alpha-map formula$", log, re.M)) != 5:
+    if len(re.findall(r"^terrain .* 0 of \d+ differ from the alpha-map formula$", log, re.M)) != terrains:
         raise ValueError("Unexpected W1 terrain blending")
-    if "render textures: 87/87 loaded" not in log:
+    if f"render textures: {textures}/{textures} loaded" not in log.splitlines():
         raise ValueError("Incomplete W1 preview texture set")
     probe = re.search(r"^probes: .*?, ([1-9]\d*) samples, ([1-9]\d*) occupied cells, cell (\d+\.\d+) uu,", log, re.M)
     if not probe or not 0 < float(probe[3]) <= 256:
@@ -64,14 +71,14 @@ def validate_terrain_bake(log):
         raise ValueError("Unexpected combat terrain dimensions or mip chain")
 
 
-def validate_lightbeams(census):
-    """A fully resolved scene can still sample the scrolling dust on all seven cards."""
+def validate_lightbeams(census, through_gate=False):
+    """A resolved material can still sample the scrolling dust on each card."""
     beam = "SunLightBeam_Wisp_Mat_INST"
     with census.open(encoding="utf-8", newline="") as stream:
         actual = Counter((row["material"], row["texture"], row["blend"], row["two_sided"])
                          for row in csv.DictReader(stream)
                          if row["material"] in (beam, beam + "_test"))
-    expected = {(beam, "SunLightBeam_Mask", "additive", "1"): 6,
+    expected = {(beam, "SunLightBeam_Mask", "additive", "1"): 10 if through_gate else 6,
                 (beam + "_test", "SunLightBeam_Mask_test", "additive", "1"): 1}
     if actual != expected:
         raise ValueError(f"Unexpected W1 light beam masks or blend state: {actual}")
@@ -90,7 +97,7 @@ def validate_river(census):
         raise ValueError(f"Unexpected W1 river surfaces: {actual}")
 
 
-def cook(build, packages, tfc, out, ps3):
+def cook(build, packages, tfc, out, ps3, through_gate=False):
     out.mkdir(mode=0o700, parents=True, exist_ok=False)
     root = out / "scene"
     textures = root / "vita-textures"
@@ -98,8 +105,11 @@ def cook(build, packages, tfc, out, ps3):
     source = out / "source"
     extras = out / "extras"
     platform = ["--ps3"] if ps3 else []
-    levels = [arg for suffix in LEVELS for arg in ("--level", "Chapter1_W1_" + suffix)]
-    objects = [arg for path in EXTRAS for arg in ("--texture", path)]
+    suffixes = LEVELS + GATE_LEVELS if through_gate else LEVELS
+    names = EXTRAS + GATE_EXTRAS if through_gate else EXTRAS
+    bounds = GATE_BOUNDS if through_gate else PROBE_BOUNDS
+    levels = [arg for suffix in suffixes for arg in ("--level", "Chapter1_W1_" + suffix)]
+    objects = [arg for path in names for arg in ("--texture", path)]
     base = [*platform, "--packages", packages]
 
     def run(name, *args):
@@ -124,13 +134,13 @@ def cook(build, packages, tfc, out, ps3):
     log = run("scene", build / "amr_meshes", *base, *levels, "--textures", source, "--scene", root,
               "--scene-name", "W1Combat", "--source-map", mapping, "--census", out / "census.csv",
               "--no-obj", "--bake-irradiance", "--irradiance-samples", "1", "--irradiance-divisor", "2",
-              "--probe-bounds", *PROBE_BOUNDS,
+              "--probe-bounds", *bounds,
               "--irradiance-textures", textures, "--preview", out / "preview", "--views", "0",
               "--grade-mode", "post_lut", "--width", "960", "--height", "544",
               "--camera", *CAMERA, "--camera-name", "f1979")
-    validate_scene(log)
+    validate_scene(log, through_gate)
     validate_terrain_bake(log)
-    validate_lightbeams(out / "census.csv")
+    validate_lightbeams(out / "census.csv", through_gate)
     validate_river(out / "census.csv")
     print(run("lod", build / "amr_scene_lod_build", vsc, mapping, root / "W1Combat.vsc.vsl"), end="")
     print(run("qualify", build / "amr_scene_qualify", vsc, *CAMERA, textures), end="")
@@ -142,11 +152,12 @@ def main():
     parser.add_argument("--packages", required=True, type=Path, help="uncompressed UPK directory")
     parser.add_argument("--tfc", required=True, type=Path, help="original platform texture cache directory")
     parser.add_argument("--ps3", action="store_true", help="use CookedPS3 (default CookedXenon)")
+    parser.add_argument("--through-gate", action="store_true", help="include the two levels beyond the arena")
     parser.add_argument("--out", required=True, type=Path, help="new private output directory")
     args = parser.parse_args()
     try:
         cook(args.build.resolve(strict=True), args.packages.resolve(strict=True), args.tfc.resolve(strict=True),
-             args.out.resolve(), args.ps3)
+             args.out.resolve(), args.ps3, args.through_gate)
     except (OSError, ValueError, RuntimeError) as error:
         parser.exit(1, f"{error}\n")
 

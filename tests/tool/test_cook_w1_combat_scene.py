@@ -18,6 +18,16 @@ class W1CombatSceneTest(unittest.TestCase):
     def test_complete(self):
         validate_scene(LOG)
 
+    def test_require_the_whole_extended_scene_only_when_requested(self):
+        extra = "".join(LOG.splitlines(keepends=True)[:2])
+        extended = extra + LOG.replace("188/188", "250/250").replace("87/87", "115/115")
+        validate_scene(extended, through_gate=True)
+        with self.assertRaises(ValueError):
+            validate_scene(extended)
+        for bad in (LOG, extended.replace("115/115", "112/112"), extended[len(extra):]):
+            with self.assertRaises(ValueError):
+                validate_scene(bad, through_gate=True)
+
     def test_silent_fallbacks(self):
         for before, after in (("188/188", "187/188"), ("188/188", "187/187"), ("0 missing", "10 missing"),
                               ("weights sum", "ignored"), ("0 of 162", "1 of 162"),

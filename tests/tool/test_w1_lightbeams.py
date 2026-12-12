@@ -17,6 +17,12 @@ class W1LightbeamTest(unittest.TestCase):
             census.write_text(header + 6 * beam + variant + "Other,DustPanner_01,opaque,0\n",
                               encoding="utf-8")
             validate_lightbeams(census)
+            with self.assertRaises(ValueError):
+                validate_lightbeams(census, through_gate=True)
+            census.write_text(header + 10 * beam + variant, encoding="utf-8")
+            validate_lightbeams(census, through_gate=True)
+            with self.assertRaises(ValueError):
+                validate_lightbeams(census)
             for bad in ("", variant.replace("Mask_test", "Mask"), variant.replace("additive", "opaque"),
                         variant.replace("SunLightBeam_Mask_test", "DustPanner_01_test")):
                 with self.subTest(row=bad), self.assertRaises(ValueError):
