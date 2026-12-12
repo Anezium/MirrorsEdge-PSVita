@@ -59,6 +59,7 @@ struct GameAppOptions {
     std::string render_audit = "normal";
     bool scene_cull = true, scene_cull_flip = false;
     bool char_light = true, grade = true, npc_draw = true, alice_draw = true;
+    bool contact_shadow = true; // W1Combat only
     // run.cfg `scene_mips`: upload the level's stored scene mip chains and
     // filter across them (default). 0 keeps the base levels with the filter off
     // so one console slot can A/B the GPU time and the image.

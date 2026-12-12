@@ -1330,8 +1330,9 @@ bool Renderer::build_ui(LogFn log) {
     const size_t clear_vertices = 4 * sizeof(UiVertex);
     const size_t upscale_vertices = 4 * sizeof(UiVertex);
     const size_t white_bytes = 8 * 8 * 4;
+    const size_t contact_bytes = kContactSize * kContactSize * 4 + 8 * sizeof(UiVertex);
     const size_t block = font_bytes + ui_vertices + ui_indices + clear_indices +
-                         clear_vertices + upscale_vertices + white_bytes + 64;
+                         clear_vertices + upscale_vertices + white_bytes + contact_bytes + 64;
     if (!alloc_block(&ui_mem_, block, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
                      SCE_GXM_MEMORY_ATTRIB_READ, "amr_ui", log))
         return false;
@@ -1353,6 +1354,13 @@ bool Renderer::build_ui(LogFn log) {
     cursor += align_up(upscale_vertices, 16);
     white_data_ = cursor;
     std::memset(white_data_, 255, white_bytes);
+    cursor += white_bytes;
+    contact_vertices_ = cursor;
+    cursor += 8 * sizeof(UiVertex);
+    auto* contact_map = reinterpret_cast<uint32_t*>(cursor);
+    for (int y = 0; y < kContactSize; ++y)
+        for (int x = 0; x < kContactSize; ++x)
+            contact_map[y*kContactSize+x] = uint32_t(contact_alpha(x, y)) << 24;
 
     // Font atlas: one 8x8 cell per ASCII 32..90, 5x7 glyph at +1,+0.
     uint8_t* atlas = static_cast<uint8_t*>(font_data_);
@@ -1379,6 +1387,7 @@ bool Renderer::build_ui(LogFn log) {
         stats_.user_bytes -= ui_mem_.size;
         free_block(&ui_mem_);
         font_data_ = white_data_ = clear_vertices_ = upscale_vertices_ = nullptr;
+        contact_vertices_ = nullptr;
         ui_vertices_[0] = ui_vertices_[1] = nullptr;
         ui_indices_ = clear_indices_ = nullptr;
     };
@@ -1401,6 +1410,18 @@ bool Renderer::build_ui(LogFn log) {
         release();
         return false;
     }
+
+    rc = sceGxmTextureInitLinear(&contact_texture_, contact_map, SCE_GXM_TEXTURE_FORMAT_A8B8G8R8,
+                                 kContactSize, kContactSize, 1);
+    if (rc < 0) {
+        log_gxm(rc, "sceGxmTextureInitLinear(contact)", log);
+        release();
+        return false;
+    }
+    sceGxmTextureSetMinFilter(&contact_texture_, SCE_GXM_TEXTURE_FILTER_LINEAR);
+    sceGxmTextureSetMagFilter(&contact_texture_, SCE_GXM_TEXTURE_FILTER_LINEAR);
+    sceGxmTextureSetUAddrMode(&contact_texture_, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    sceGxmTextureSetVAddrMode(&contact_texture_, SCE_GXM_TEXTURE_ADDR_CLAMP);
 
     UiVertex* clear = static_cast<UiVertex*>(clear_vertices_);
     const float z = 1.0f;
@@ -2793,9 +2814,34 @@ void Renderer::present_loading_banner(const char* text) {
     stats_.draws = draw_calls_;
 }
 
+void Renderer::draw_contact(const ContactShadow& contact, const float wvp[16]) {
+    // Alternate independently of HUD visibility. wait_previous_frame() protects
+    // the slot before reuse, as for the skinned streams.
+    auto* vertices = static_cast<UiVertex*>(contact_vertices_) + 4*(frame_index_ & 1);
+    for (int i = 0; i < 4; ++i) {
+        const float* p = contact.corners[i];
+        vertices[i] = {p[0], p[1], p[2], half_bits(i == 1 || i == 2 ? 1.f : 0.f),
+                       half_bits(i >= 2 ? 1.f : 0.f), 0, 0, 0, 0, 0, 0};
+    }
+    sceGxmSetVertexProgram(context_, vertex_program_);
+    set_vertex_matrix(wvp);
+    bind_material_fragment(0, false, 1);
+    const float tint[4] = {1.f, 1.f, 1.f, contact.opacity};
+    set_fragment_tint(tint, false);
+    sceGxmSetCullMode(context_, SCE_GXM_CULL_NONE);
+    sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
+    sceGxmSetFrontDepthFunc(context_, SCE_GXM_DEPTH_FUNC_LESS_EQUAL);
+    sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_DISABLED);
+    sceGxmSetFragmentTexture(context_, texture_unit_, &contact_texture_);
+    sceGxmSetVertexStream(context_, 0, vertices);
+    sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, ui_indices_, 6);
+    ++draw_calls_;
+}
+
 void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                           const particles::VisualFrame* particle_frame, bool particle_probe,
-                          const std::vector<UiView>* ui, const std::string* language) {
+                          const std::vector<UiView>* ui, const std::string* language,
+                          const ContactShadow* contact) {
     if (!context_ || !render_target_) return;
     if (fragment_post_ && post_impl_ == "lut") {
         if (post_lut_.rebuild(display_gamma_, post_volume_)) {
@@ -3180,6 +3226,10 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
 
     } // material class passes
 
+    if (contact && contact->opacity > 0.f && alice_draw_ && character_visible_ &&
+        character_vertex_base_ && character_index_base_ && contact_vertices_)
+        draw_contact(*contact, wvp);
+
     if (particle_frame && !particle_frame->vertices.empty())
         draw_particles(*particle_frame,wvp,particle_probe);
 
@@ -3334,6 +3384,7 @@ void Renderer::shutdown() {
     // free_block() ignores a block that was never allocated.
     free_block(&ui_mem_);
     font_data_ = white_data_ = clear_vertices_ = upscale_vertices_ = nullptr;
+    contact_vertices_ = nullptr;
     ui_vertices_[0] = ui_vertices_[1] = nullptr;
     ui_indices_ = clear_indices_ = nullptr;
     reset_character();

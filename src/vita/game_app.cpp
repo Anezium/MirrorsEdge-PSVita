@@ -1106,8 +1106,30 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                      unsigned(now_us()-start),unsigned(stats.swing_samples));
         }
     };
+    const bool contact_enabled = options.contact_shadow && options.alice_draw &&
+        post_volume_for_scene(options.scene_path) == PostVolume::W1Combat;
+    log_line(log, "render: player contact shadow %d", int(contact_enabled));
+    auto ground_contact = [](World& world, Object* pawn) -> ContactShadow {
+        const Vec3 loc = world.get_vec(pawn, "Location");
+        CollisionWorld* cw = movement_collision_for(loc);
+        if (!cw) return {};
+        const Property* field = world.prop_of(pawn, "CollisionComponent");
+        Object* component = nullptr;
+        if (field && pawn->props && (field->pk == PropKind::Component || field->pk == PropKind::Object))
+            std::memcpy(&component, pawn->props + field->offset, sizeof component);
+        const float h = component ? world.get_float(component, "CollisionHeight") : 0.f;
+        const float r = component ? world.get_float(component, "CollisionRadius") : 0.f;
+        const float sole = loc.z - (h > .5f ? h : kDefaultCollisionHalfHeight);
+        const Vec3 end{loc.x, loc.y, sole - kContactReach};
+        SweepHit hit;
+        if (!cw->line_trace(loc, end, Vec3{0,0,0}, &hit)) return {};
+        const float point[3] = {hit.location.x, hit.location.y, hit.location.z};
+        const float normal[3] = {hit.normal.x, hit.normal.y, hit.normal.z};
+        return project_contact(point, normal, sole, r > .5f ? r : kDefaultCollisionRadius);
+    };
     struct RenderSnapshot {
         Camera camera;
+        ContactShadow contact;
         std::vector<particles::VisualCommand> particle_commands;
         std::vector<SceneBindingState> bindings;
         std::vector<BoneXform> body_pose, fallback_pose;
@@ -1280,8 +1302,13 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
 
         }
 
+        const ContactShadow contact = contact_enabled && pawn ? ground_contact(world, pawn)
+                                                              : ContactShadow{};
+        if (contact_enabled && opt.root_profile && frame.frame % 300 == 0)
+            log_line(log, "render contact f%d opacity %.3f", frame.frame, double(contact.opacity));
         if (pipeline) {
             RenderSnapshot& snap = snapshots[unsigned(frame.frame) & 1];
+            snap.contact = contact;
             snap.body_pose.clear(); snap.fallback_pose.clear(); snap.jobs.clear(); snap.rows.clear();
             snap.body = snap.tree = snap.fallback = false; snap.culled = 0;
             snap.frame = frame.frame; snap.tick = tick_ms_value;
@@ -1446,7 +1473,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                     renderer.apply_scene_snapshot(s.bindings);
                     renderer.draw_frame(s.camera,options.hud_debug ? overlay : nullptr,
                                         particle_draw?&particle_frame:nullptr,
-                                        options.scenario.particle_vis_probe,&s.ui,&s.language);
+                                        options.scenario.particle_vis_probe,&s.ui,&s.language,&s.contact);
                 }
                 const double submit = double(now_us()-submit_start)/1000.;
                 skin_ms.push_back(skin); wait_ms.push_back(wait); submit_ms.push_back(submit);
@@ -1715,7 +1742,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             const auto ui = world.ui().runtime().views();
             renderer.draw_frame(camera,options.hud_debug ? overlay : nullptr,
                                 particle_draw?&particle_frame:nullptr,
-                                options.scenario.particle_vis_probe,&ui,&world.ui().language());
+                                options.scenario.particle_vis_probe,&ui,&world.ui().language(),&contact);
             submit_value = double(now_us() - submit_start) / 1000.0;
         }
         wait_ms.push_back(wait_value);

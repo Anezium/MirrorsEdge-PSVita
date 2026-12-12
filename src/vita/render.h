@@ -9,6 +9,7 @@
 // shaders/README.md) and loaded from app0:shaders or ux0:data/amr/shaders.
 #pragma once
 #include "vita/post_lut.h"
+#include "vita/contact_shadow.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -207,7 +208,8 @@ public:
     void reset_frame_metrics();
     void draw_frame(const Camera& camera, const char* overlay_text,
                     const particles::VisualFrame* particles = nullptr, bool particle_probe = false,
-                    const std::vector<UiView>* ui = nullptr, const std::string* language = nullptr);
+                    const std::vector<UiView>* ui = nullptr, const std::string* language = nullptr,
+                    const ContactShadow* contact = nullptr);
     void shutdown();
 
     const RenderStats& stats() const { return stats_; }
@@ -280,6 +282,7 @@ private:
     void admit_particle_texture(const std::string& relative_path);
     void prewarm_particle_textures();
     void draw_particles(const particles::VisualFrame& frame, const float wvp[16], bool probe);
+    void draw_contact(const ContactShadow& contact, const float wvp[16]);
     bool build_textures(const SceneData& scene, const std::string& texture_dir, LogFn log);
     // Font atlas, white texel, clear/upscale quads and the UI vertex/index
     // streams (ui_mem_). Called by init(); idempotent.
@@ -520,6 +523,8 @@ private:
     std::vector<int> lightmap_texture_;  // lightmap -> texture slot, -1 none
     std::vector<float> draw_centroid_;   // 3 floats per draw, for blending order
     SceGxmTexture white_texture_{};
+    SceGxmTexture contact_texture_{};
+    void* contact_vertices_ = nullptr;
     void* white_data_ = nullptr;
 
     // Alice: a static index buffer, a per-frame CPU-skinned vertex buffer and

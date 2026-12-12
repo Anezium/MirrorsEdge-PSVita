@@ -379,6 +379,7 @@ else()
     src/vita/npc_file.cpp src/vita/npc_cull.cpp src/vita/combat_visual.cpp
     tests/unit/test_post_grade.cpp
     tests/unit/test_npc_light.cpp src/vita/npc_light.cpp
+    tests/unit/test_contact_shadow.cpp
     tests/unit/test_skin_normals.cpp)
   target_link_libraries(amr_unit_tests amr_core Threads::Threads)
   target_link_libraries(amr_unit_tests amr_skin)
