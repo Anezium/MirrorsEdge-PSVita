@@ -1,6 +1,6 @@
 // Collision geometry: cooked level data -> world-space triangles -> BVH.
 //
-// Layouts implemented (package version 690, engine 6759, Xenon):
+// Layouts implemented (package version 690, engine 6759, Xenon and CookedPS3):
 //   UModel    : bounds 28 B, Vectors/Points bulk (12 B), Nodes bulk (64 B:
 //               FPlane, iVertPool, iSurf, iVertexIndex, component indices,
 //               iChild[3], iCollisionBound, iZone[2], NumVertices, NodeFlags,
@@ -527,13 +527,7 @@ bool parse_static_mesh(Linker& lk, Object* mesh, MeshData* out, bool cache_bound
     for (int32_t s = 0; s < section_count; ++s) {
         if (!in_range(p, 9 * 4, n)) return false;
         p += 9 * 4;
-        if (!in_range(p, 4, n)) return false;
-        const int32_t f30 = bei32(d + p);
-        p += 4;
-        if (f30 < 0 || size_t(f30) * 8 > n - p) return false;
-        p += size_t(f30) * 8;
-        if (!in_range(p, 1, n)) return false;
-        p += 1;  // ArVer >= 618 platform data flag
+        if (!skip_mesh_section_tail(d, n, p)) return false;
     }
     if (!in_range(p, 8, n)) return false;
     p += 8;  // VertexSize, NumVerts

@@ -58,7 +58,16 @@ void write_uv_item(Buf* b, float u, float v, float u2, float v2, const Vec3& nor
     b->u16(float_to_half(v2));
 }
 
-std::vector<uint8_t> make_lod0(int32_t first_material = 0, bool empty = false) {
+void write_platform(Buf& buf, int groups) {
+    buf.d.push_back(groups ? 1 : 0);
+    if (!groups) return;
+    for (int i = 0; i < 8; ++i) {
+        buf.i32(groups);
+        buf.zeros(size_t(groups) * (i < 2 ? 4 : 2));
+    }
+}
+
+std::vector<uint8_t> make_lod0(int32_t first_material = 0, bool empty = false, int groups = 0) {
     Buf b;
     b.i32(1);   // LOD count
     b.i32(0);   // FByteBulkData flags
@@ -77,7 +86,7 @@ std::vector<uint8_t> make_lod0(int32_t first_material = 0, bool empty = false) {
         b.i32(2);
         b.i32(3);   // MaterialIndex is independent of the array ordinal.
         b.i32(0);   // f30 ranges
-        b.d.push_back(0);
+        write_platform(b, groups);
     }
     b.i32(12);  // vertex size
     b.i32(3);   // num verts
@@ -210,6 +219,37 @@ TEST(mesh_position_and_uv_decoders) {
     CHECK_NEAR(v, 1.0, 1e-6);
 }
 
+TEST(mesh_ps3_sections_reach_positions_for_odd_and_even_group_counts) {
+    for (int groups : {1, 2, 5}) {
+        const auto bytes = make_lod0(7, false, groups);
+        RenderMesh mesh;
+        std::string error;
+        CHECK(read_static_mesh_lod0(bytes.data(), bytes.size(), 0, nullptr, nullptr, &mesh, &error));
+        CHECK(mesh.ok && mesh.vertices.size() == 3 && mesh.indices.size() == 3);
+        if (mesh.ok) CHECK_NEAR(mesh.vertices[0].pos.x, 10.0, 1e-5);
+    }
+}
+
+TEST(mesh_platform_rejects_bad_counts_flags_and_truncation) {
+    Buf tail;
+    tail.i32(1);
+    tail.zeros(8);
+    write_platform(tail, 1);
+    for (size_t size = 0; size < tail.d.size(); ++size) {
+        size_t pos = 0;
+        CHECK(!skip_mesh_section_tail(tail.d.data(), size, pos));
+    }
+    size_t pos = 0;
+    CHECK(skip_mesh_section_tail(tail.d.data(), tail.d.size(), pos));
+    CHECK_EQ(pos, tail.d.size());
+    for (size_t i : {0, 12, 13, 24}) {
+        auto broken = tail.d;
+        broken[i] = 0xff; // range count, flag, negative or mismatched array count
+        pos = 0;
+        CHECK(!skip_mesh_section_tail(broken.data(), broken.size(), pos));
+    }
+}
+
 TEST(mesh_lod0_synthetic_parse) {
     const std::vector<uint8_t> bytes = make_lod0();
     RenderMesh mesh;
@@ -334,7 +374,8 @@ TEST(mesh_trace_retention_reads_only_needed_ranges_and_survives_release) {
             native.i32(sections);
             for (int i = 0; i < sections; ++i) {
                 native.i32(material); native.zeros(32);
-                native.i32(malformed ? INT32_MAX : 0); native.zeros(1);
+                native.i32(malformed ? INT32_MAX : 0);
+                write_platform(native, sections == 1 ? 0 : i + 1);
             }
             native.i32(12); native.i32(3);
             native.i32(12); native.i32(3); native.zeros(36);

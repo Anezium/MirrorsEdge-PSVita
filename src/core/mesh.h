@@ -1,9 +1,10 @@
 // Render geometry of the cooked level: UStaticMesh LOD0 vertex/index streams
-// and the UModel BSP surfaces, decoded from the Xbox 360 (big-endian) cook.
+// and the UModel BSP surfaces, decoded from the big-endian console cooks.
 //
 // Static mesh LOD0 (package version 690, ArVer 690) is serialised as:
 //   FByteBulkData (16 bytes; empty for these meshes)
-//   TArray<FStaticMeshSection>   [count][section...]
+//   TArray<FStaticMeshSection>   [count][section...], including optional
+//                                PS3 arrays after each section's ranges
 //   FStaticMeshVertexStream      [VertexSize][NumVerts][bulk 12-byte positions]
 //   FStaticMeshUVStream          [NumTexCoords][ItemSize][NumVerts]
 //                                [bUseFullPrecisionUVs][bulk ItemSize items]
@@ -37,6 +38,10 @@
 namespace amr {
 
 class Linker;
+
+// pos starts just past the 36-byte fixed part of one LOD0 section. Advance
+// past the fragment ranges and platform payload shared by render and kDOP.
+bool skip_mesh_section_tail(const uint8_t* data, size_t size, size_t& pos);
 
 // --- vertex decoders (unit tested on synthetic data) -----------------------
 float half_to_float(uint16_t h);

@@ -145,6 +145,33 @@ Object* resolve_ref(Package* pkg, Linker* lk, int32_t index) {
     return lk->resolve(pkg, index);
 }
 
+template<class Read>
+bool skip_section_data(int32_t ranges, size_t size, size_t& pos, const Read& read) {
+    if (pos > size || ranges < 0 || uint64_t(ranges) * 8 + 1 > size - pos) return false;
+    pos += size_t(ranges) * 8;
+    uint8_t flag;
+    if (!read(pos, &flag, 1)) return false;
+    ++pos;
+    if (!flag) return true;  // Xenon
+    if (flag != 1) return false;
+
+    // CookedPS3 has eight separately counted arrays per section. The two
+    // 32-bit arrays and six 16-bit arrays have the same group count. There
+    // is no padding between arrays, even when the count is odd.
+    int32_t groups = 0;
+    for (int i = 0; i < 8; ++i) {
+        uint8_t header[4];
+        if (!read(pos, header, sizeof header)) return false;
+        pos += sizeof header;
+        const int32_t count = bei32(header);
+        if (i == 0) groups = count;
+        const size_t stride = i < 2 ? 4 : 2;
+        if (count < 0 || count != groups || size_t(count) > (size - pos) / stride) return false;
+        pos += size_t(count) * stride;
+    }
+    return true;
+}
+
 bool read_mesh_lod(const uint8_t* d, size_t n, size_t& pos, Package* pkg, Linker* lk,
                    RenderMesh* out, int32_t* first_material, std::string* error) {
     auto fail = [&](const char* why) {
@@ -183,13 +210,7 @@ bool read_mesh_lod(const uint8_t* d, size_t n, size_t& pos, Package* pkg, Linker
         if (s == 0 && first_material) *first_material = rs.material;
         if (out) raw_sections.push_back(rs);
         pos += 36;
-        if (!in_range(pos, 4, n)) return fail("truncated section tail");
-        const int32_t f30 = bei32(d + pos);
-        pos += 4;
-        if (f30 < 0 || !in_range(pos, size_t(f30) * 8, n)) return fail("truncated section ranges");
-        pos += size_t(f30) * 8;
-        if (!in_range(pos, 1, n)) return fail("truncated section platform byte");
-        ++pos;
+        if (!skip_mesh_section_tail(d, n, pos)) return fail("invalid section tail");
     }
     // Vertex stream (positions).
     if (!in_range(pos, 8, n)) return fail("truncated vertex stream");
@@ -342,6 +363,17 @@ bool static_mesh_models(Object* mesh, std::vector<uint8_t>& owned, const uint8_t
 }
 
 }  // namespace
+
+bool skip_mesh_section_tail(const uint8_t* data, size_t size, size_t& pos) {
+    if (!in_range(pos, 4, size)) return false;
+    const int32_t ranges = bei32(data + pos);
+    pos += 4;
+    return skip_section_data(ranges, size, pos, [&](size_t at, void* dst, size_t len) {
+        if (!in_range(at, len, size)) return false;
+        std::memcpy(dst, data + at, len);
+        return true;
+    });
+}
 
 // --- public decoders -------------------------------------------------------
 float half_to_float(uint16_t h) {
@@ -525,8 +557,7 @@ void retain_static_mesh_trace_data(Object* mesh) {
         refs.sections.push_back(bei32(section));
         const int32_t ranges = bei32(section + 36);
         pos += sizeof section;
-        if (ranges < 0 || uint64_t(ranges) * 8 + 1 > size - pos) return;
-        pos += size_t(ranges) * 8 + 1;
+        if (!skip_section_data(ranges, size, pos, read)) return;
     }
     Bulk positions;
     if (!in_range(pos, 8, size) || !bulk(pos + 8, positions)) return;
