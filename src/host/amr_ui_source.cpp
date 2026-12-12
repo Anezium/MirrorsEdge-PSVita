@@ -76,11 +76,15 @@ std::string export_path(const Object& obj) {
 
 void extract(int argc, char** argv) {
     const fs::path packages = argv[2], output = argv[4];
-    TextureCacheSet caches(argv[3]);
+    const bool ps3 = std::string(argv[5]) == "--ps3";
+    if (ps3 && argc < 7) throw std::runtime_error("expected at least one source package");
+    if (ps3 && !ps3_texture_support())
+        throw std::runtime_error("--ps3 requires a host build with zlib >= 1.2.9");
+    TextureCacheSet caches(argv[3], ps3 ? TexturePlatform::PS3 : TexturePlatform::Xenon);
     Linker linker;
     for (const char* name : {"Core", "Engine", "GameFramework", "IpDrv", "GFxUI", "Kynapse"})
         add_package(linker, packages, name);
-    for (int i = 5; i < argc; ++i) add_package(linker, packages, argv[i]);
+    for (int i = ps3 ? 6 : 5; i < argc; ++i) add_package(linker, packages, argv[i]);
     if (!linker.link()) throw std::runtime_error("cannot link UI source packages");
     InstanceStats stats;
     instantiate_all(linker, &stats);

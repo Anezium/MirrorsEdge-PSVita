@@ -16,10 +16,12 @@ from aui.image import ImageBuilder
 from aui.swf import Reader
 
 
-def load_strings(adapter, directory):
+def load_strings(adapter, directory, ps3=False):
     result = {}
     for language in release.LANGUAGES:
         source = directory / f"Coalesced_{language}.bin"
+        if ps3 and not source.is_file():
+            source = directory / source.name.upper()
         r = Reader(subprocess.check_output([adapter, "strings", source]))
         entries, count = {}, 0
         while r.pos < len(r.data):
@@ -121,11 +123,12 @@ def bind_text(m, keys):
 
 
 def cook(args, path):
-    strings = load_strings(args.adapter, args.coalesced)
+    strings = load_strings(args.adapter, args.coalesced, args.ps3)
     keys = {k: row["key"] for entries in strings.values() for k, row in entries.items()}
     files = [*release.MOVIES.values(), release.FONT_LIBRARY]
     packages = sorted({name.split(".")[0] for name in files})
-    subprocess.run([args.adapter, "extract", args.packages, args.textures, path, *packages],
+    platform = ["--ps3"] if args.ps3 else []
+    subprocess.run([args.adapter, "extract", args.packages, args.textures, path, *platform, *packages],
                    input=("\n".join(files) + "\n").encode(), check=True)
     parsed = {}
     for name, raw_path in (*release.MOVIES.items(), ("fonts", release.FONT_LIBRARY)):
@@ -201,6 +204,7 @@ def main():
     parser.add_argument("--adapter", type=Path, required=True, help="host amr_ui_source executable")
     parser.add_argument("--packages", type=Path, required=True, help="owner's unpacked .upk files")
     parser.add_argument("--textures", type=Path, required=True, help="owner's .tfc directory")
+    parser.add_argument("--ps3", action="store_true", help="use CookedPS3 texture caches and localization")
     parser.add_argument("--coalesced", type=Path, required=True, help="Coalesced_LANGUAGE.bin folder")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()

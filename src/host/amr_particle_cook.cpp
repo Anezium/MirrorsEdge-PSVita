@@ -58,22 +58,26 @@ void publish(const fs::path& path, const Bytes& bytes, const Package& source) {
 int run(int argc, char** argv) {
     if (argc < 3) {
         std::cerr << "usage: amr_particle_cook PACKAGE_DIR OUTPUT_DIR "
-                     "[--fight CSV] [--tfc DIRECTORY] [PACKAGE ...]\n"
+                     "[--fight CSV] [--tfc DIRECTORY] [--ps3] [PACKAGE ...]\n"
                      "Without package names, cook every .upk in PACKAGE_DIR. "
                      "Put the always-loaded packages first when specifying a list.\n";
         return 2;
     }
     const fs::path dir = argv[1], output = argv[2];
     std::string tfc;
+    bool ps3 = false;
     Fight fight;
     std::vector<std::string> files;
     for (int i = 3; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--fight" && i + 1 < argc) fight = read_fight(argv[++i]);
         else if (arg == "--tfc" && i + 1 < argc) tfc = argv[++i];
+        else if (arg == "--ps3") ps3 = true;
         else if (arg.find("--") == 0) throw std::runtime_error("invalid argument: " + arg);
         else files.push_back(arg);
     }
+    if (ps3 && !tfc.empty() && !ps3_texture_support())
+        throw std::runtime_error("--ps3 textures require a host build with zlib >= 1.2.9");
     if (files.empty()) {
         for (const auto& entry : fs::directory_iterator(dir))
             if (entry.path().extension() == ".upk")
@@ -159,7 +163,7 @@ int run(int argc, char** argv) {
 
     size_t texture_failures = 0;
     if (!tfc.empty()) {
-        TextureCacheSet caches(tfc);
+        TextureCacheSet caches(tfc, ps3 ? TexturePlatform::PS3 : TexturePlatform::Xenon);
         for (auto* texture : textures) {
             const auto subdir = output / "textures" / texture->package->name();
             fs::create_directories(subdir);
