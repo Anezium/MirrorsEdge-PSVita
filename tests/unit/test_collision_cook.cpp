@@ -51,7 +51,9 @@ size_t store_raw_blocks(std::vector<uint8_t>& b) {
         const uint32_t raw=u32(b,table+i*12), stored=u32(b,table+i*12+4), method=u32(b,table+i*12+8);
         const size_t record[6]={12,16,4,32,20,1};
         std::vector<uint8_t> block(raw), packed(raw);
-        if(method==0) std::memcpy(block.data(),b.data()+at,stored);
+        if(method==0) {
+            if(stored) std::memcpy(block.data(),b.data()+at,stored);
+        }
         else {
             CHECK(lz4_block_decode(b.data()+at,stored,packed.data(),raw));
             if(method==2) {
