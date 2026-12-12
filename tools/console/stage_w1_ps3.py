@@ -13,6 +13,7 @@ import re
 import shutil
 import sys
 
+import check_w1_pad
 from compare_console_cooks import check_packed_log, controls, replay
 from driver import _set_id, _vsk_textures
 from replay_chapter1 import PROFILES, STREAM_SHA256, run
@@ -20,7 +21,7 @@ from replay_chapter1 import PROFILES, STREAM_SHA256, run
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 from amr_stage_pack import PackError, parse_audio_manifest  # noqa: E402
-from cook_w1_combat_scene import cook as cook_scene  # noqa: E402
+from cook_w1_combat_scene import GATE_LEVELS, cook as cook_scene  # noqa: E402
 from w1_audio_prefetch import write_prefetch_plan  # noqa: E402
 
 PROFILE = "w1fight"
@@ -120,12 +121,12 @@ def artwork(args, stage, work, names):
     build = args.build
     common = ["--ps3", "--packages", args.packages, "--tfc", args.cooked]
     characters(build, common, args.packages, stage, work)
-    cook_scene(build, args.packages, args.cooked, work / "scenery", True)
+    cook_scene(build, args.packages, args.cooked, work / "scenery", True, args.through_gate)
     for part in (work / "scenery/scene").iterdir():
         part.rename(stage / part.name)
     run([build / "amr_particle_cook", args.packages, stage / "particles", "--ps3",
          "--tfc", args.cooked, *names], work / "particles.log")
-    require(len(list((stage / "particles").glob("*.apt"))) == 27, "Incomplete particle cook")
+    require(len(list((stage / "particles").glob("*.apt"))) == len(names), "Incomplete particle cook")
     adapter = build / "amr_ui_source"
     image = work / "chapter1.aui"
     run([sys.executable, "-B", TOOLS / "amr_uicook.py", "--adapter", adapter, "--ps3",
@@ -172,6 +173,40 @@ def check_render_inputs(data, log, previous=None, shared=False):
     return events
 
 
+def cook_gate(exe, work, levels):
+    """The normal 3950-frame route never requests the two extra caches."""
+    pad = work / "gate.pad"
+    pad.write_text("".join(check_w1_pad.samples("gate")), encoding="ascii")
+    extra = work / "gate-alc"
+    extra.mkdir()
+    options = ["--level", STARTUP[-1], "--start", "w1_blade_approach", "--dt", "1/30",
+               "--collision-source", "cooked_flags", "--pad-script", pad, "--pad-ui", "--every", "30",
+               "--kismet-trace-from", "2290"]
+    log = work / "gate-raw.log"
+    run([exe, work / "packages", "--coalesced", work / "Coalesced_INT.bin", "--no-audio",
+         "--pawn-bit-hash", "--cook-level-collision", extra, "--level-collision", "2",
+         "--collision-cache-verify", *options], log, dump=True)
+    data = log.read_bytes()
+    check_w1_pad.check_gate(data.decode(errors="replace"))
+    require(b"script error groups 0\n" in data and b"COLLISION FALLBACK" not in data,
+            "Invalid raw gate replay")
+    traces = {}
+    for key, prefix in (("pawn", b"bits"), ("ui", b"ui-bits"), ("stream", b"stream")):
+        rows = re.findall(rb"^" + prefix + rb" f\d+ .*$", data, re.M)
+        require(len(rows) == (33 if key == "stream" else check_w1_pad.ROUTES["gate"]),
+                f"Incomplete gate {key} trace")
+        traces[key] = rows
+    old = {p.name for p in levels.glob("*.alc")}
+    new = {p.name for p in extra.glob("*.alc")}
+    require(old <= new and sorted(n.rsplit("-", 1)[0] for n in new - old) ==
+            sorted("Chapter1_W1_" + suffix for suffix in GATE_LEVELS), "Unexpected gate caches")
+    for name in old:
+        require((extra / name).read_bytes() == (levels / name).read_bytes(), "Collision cache changed")
+    for name in new - old:
+        (extra / name).rename(levels / name)
+    return options, traces
+
+
 def prepare(args):
     build, out = args.build, args.out
     stage, work = out / "amr", out / "work"
@@ -181,6 +216,8 @@ def prepare(args):
     packages.mkdir(parents=True)
     names = {p.stem for p in (args.kit / "stage" / PROFILE / "amr/packages").glob("*.upk")}
     require(len(names) == 27 and names.issuperset(STARTUP), "Expected the W1 combat kit")
+    if args.through_gate:
+        names.update("Chapter1_W1_" + suffix for suffix in GATE_LEVELS)
     ordered = [*STARTUP[:7], *sorted(names.difference(STARTUP[:7]))]
     for name in ordered:
         shutil.copyfile(args.packages / (name + ".upk"), packages / (name + ".upk"))
@@ -205,6 +242,8 @@ def prepare(args):
     levels = stage / "collision/levels"
     levels.parent.mkdir()
     (work / PROFILE / "alc").rename(levels)
+    if args.through_gate:
+        gate_options, gate_traces = cook_gate(build / "amr_world", work, levels)
     run([build / "amr_body_cook", "--packages", packages, "--out", packages, "--pack-id", identity],
         work / "bodies.log")
     native = stage / "native-retention"
@@ -217,6 +256,7 @@ def prepare(args):
     require(len(list(packages.glob("*.amb"))) == len(names), "Incomplete AMB1 cook")
     files = inventory(stage)
     results = {}
+    gate = {}
     audio_events = None
     for mode in ("sync", "async"):
         cmd = [build / "amr_world", packages, "--coalesced", cfg, "--level-collision-cache", levels,
@@ -238,12 +278,23 @@ def prepare(args):
                     "The two loaders produced different cinematic poses")
         results[mode] = [row for row in data.decode(errors="replace").splitlines()
                          if row.startswith(("pawn bit hash ", "audio cues ", "particle visual: "))]
+        if args.through_gate:
+            log = out / ("gate-" + mode + ".log")
+            run([build / "amr_world", packages, "--coalesced", cfg, "--level-collision-cache", levels,
+                 "--level-collision", "2", "--release-packages", "--pawn-bit-hash", "--root-profile",
+                 "--meeting-visual", stage, "--combat-visual", stage / "vita-npc", "--audio-trace",
+                 *gate_options, *(["--async-load"] if mode == "async" else [])], log, dump=True)
+            data = log.read_bytes()
+            check_packed_log(data, native / (STARTUP[-1] + ".nrm"), gate_traces, mode == "async")
+            gate[mode] = check_w1_pad.verify("gate", data.decode(errors="replace"))
     require(files == inventory(stage), "The replays modified the staged content")
     prefetch = write_prefetch_plan(stage / "vita-audio", (out / "sync.log").read_bytes())
     files = inventory(stage)
     report = dict(pack_id=identity, audio_events=len(audio_events), prefetch=prefetch,
                   file_count=len(files), bytes=sum(f["bytes"] for f in files),
                   raw=info, replays=results, files=files)
+    if gate:
+        report["through_gate"] = gate
     (out / "manifest.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(f"Verified W1 host fixture {identity}, {len(files)} files, {report['bytes']} bytes")
 
@@ -255,10 +306,11 @@ def main():
                             ("audio", "complete W1 amr_audio conversion"), ("out", "new private output")):
         parser.add_argument("--" + name, required=True, type=Path, help=help_text)
     parser.add_argument("--shared-audio", type=Path, help="Optional W1 amr_audio --shared-cues export")
+    parser.add_argument("--through-gate", action="store_true", help="extend the pack beyond the first fight")
     args = parser.parse_args()
     try:
         for name, value in vars(args).items():
-            if value is None:
+            if not isinstance(value, Path):
                 continue
             setattr(args, name, value.resolve(strict=name != "out"))
         prepare(args)
