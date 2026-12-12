@@ -40,6 +40,29 @@ the cooked cue and is still empty. The small startup list covers 24 IMA
 files (9,211,280 bytes). Reading it starts after the startup tables load,
 overlapping the linking phase. Unavailable entries fall back to normal reads.
 
+### Optional route past the gate
+
+Pass `--through-gate` to both staging and controller checks, using two
+new output directories. This adds the gameplay and scenery packages
+`Chapter1_W1_VoT_06` and `Chapter1_W1_VoT_06_S`. The similarly named
+`VoT_06b` is already part of the approach.
+
+The extended cook resolves all 250 materials, loads 115 preview textures
+and checks six terrains and eleven light shafts. It needs three additional
+texture references from AliceGame. Memory pickups now select the glow mask
+for their sprite, keeping the specular lookup in the material audit.
+The output contains 4,077 files. Do a complete replacement on a test
+installation. Mixing the two sets of assets invalidates the package ID.
+
+The original automatic test ends before the new levels load. The longer
+controller recording steers through the gate for another 330 samples.
+Staging compares the 13 original collision files byte for byte, adds the
+two new files, and checks every pawn, UI and streaming row in both loading
+modes against the raw run. Both packages load at tick 6,375 and become
+visible at 6,376. The 6,570-row pawn digest is `8e02b389c3f908e1`.
+This verifies entry to the next area. The route ends against a rock and
+provides no coverage of the following platforming section.
+
 ### Separate installation
 
 | Build | LiveArea ID | Data and saves |
