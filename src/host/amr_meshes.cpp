@@ -1899,6 +1899,24 @@ Object* field_object(Property* array, const uint8_t* element, const char* field)
     return o;
 }
 
+// Lightbeam_Parent_Mat uses DustPanner as a scrolling multiplier. Sampling
+// that alone lights the entire trapezoid. The one available scene sample
+// should carry the beam silhouette, authored on the instance in mesh UV0.
+Object* lightbeam_falloff(const MaterialInfo& info) {
+    if (info.name != "SunLightBeam_Wisp_Mat_INST" &&
+        info.name != "SunLightBeam_Wisp_Mat_INST_test") return nullptr;
+    Object* mask = nullptr;
+    visit_struct_array(info.material, "TextureParameterValues", [&](Property* a, const uint8_t* e) {
+        PropKind kind{};
+        const uint8_t* p = struct_field(a, e, "ParameterName", &kind);
+        if (!p || kind != PropKind::Name) return;
+        Name n;
+        std::memcpy(&n, p, sizeof n);
+        if (n == names().make("FalloffTexture03")) mask = field_object(a, e, "ParameterValue");
+    });
+    return is_level_texture(mask) ? mask : nullptr;
+}
+
 float field_float(Property* array, const uint8_t* element, const char* field, float def) {
     PropKind kind{};
     const uint8_t* v = struct_field(array, element, field, &kind);
@@ -2776,6 +2794,16 @@ int main(int argc, char** argv) {
             std::printf("material recovered: %s -> %s (%s%s)\n", info.name.c_str(),
                         info.texture_name.c_str(), blend_name(info.blend),
                         info.two_sided ? ", two-sided" : "");
+        }
+        if (Object* mask = lightbeam_falloff(info)) {
+            const std::string name = names().str(mask->name);
+            if (!texture_path(opt, name).empty()) {
+                info.texture = mask;
+                info.texture_name = name;
+                info.rule = "instance FalloffTexture03";
+                info.blend = MaterialBlend::Additive;
+                info.unresolved = false;
+            }
         }
         // The window rain shafts sample the G8 Noise_Clouds_A mask in the
         // parent material's opacity chain; the colour texture picker has only

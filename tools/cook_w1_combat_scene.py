@@ -5,6 +5,8 @@ The output includes private assets. Use a new directory outside the checkout.
 The camera is the W1 route's f1979 static scenery probe.
 """
 import argparse
+from collections import Counter
+import csv
 from pathlib import Path
 import re
 import shutil
@@ -44,6 +46,19 @@ def validate_scene(log):
         raise ValueError("Incomplete W1 preview texture set")
 
 
+def validate_lightbeams(census):
+    """A fully resolved scene can still sample the scrolling dust on all seven cards."""
+    beam = "SunLightBeam_Wisp_Mat_INST"
+    with census.open(encoding="utf-8", newline="") as stream:
+        actual = Counter((row["material"], row["texture"], row["blend"], row["two_sided"])
+                         for row in csv.DictReader(stream)
+                         if row["material"] in (beam, beam + "_test"))
+    expected = {(beam, "SunLightBeam_Mask", "additive", "1"): 6,
+                (beam + "_test", "SunLightBeam_Mask_test", "additive", "1"): 1}
+    if actual != expected:
+        raise ValueError(f"Unexpected W1 light beam masks or blend state: {actual}")
+
+
 def cook(build, packages, tfc, out, ps3):
     out.mkdir(mode=0o700, parents=True, exist_ok=False)
     root = out / "scene"
@@ -81,6 +96,7 @@ def cook(build, packages, tfc, out, ps3):
               "--irradiance-textures", textures, "--preview", out / "preview", "--views", "0",
               "--width", "960", "--height", "544", "--camera", *CAMERA, "--camera-name", "f1979")
     validate_scene(log)
+    validate_lightbeams(out / "census.csv")
     print(run("lod", build / "amr_scene_lod_build", vsc, mapping, root / "W1Combat.vsc.vsl"), end="")
     print(run("qualify", build / "amr_scene_qualify", vsc, *CAMERA, textures), end="")
 
