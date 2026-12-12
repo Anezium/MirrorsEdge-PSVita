@@ -105,6 +105,7 @@ struct RunConfig {
     bool particle_blade_probe = false; // play the authored three-clip blade sequence
     bool particle_life = true;  // authoritative particle lifecycle (ARCH7 step 2)
     unsigned level_collision = 0;  // 0 global, 1 per-level ALC1, 2 per-level ALC3
+    bool collision_hash_pipeline = false;
     bool load_bundle = false;
     int loader_cycles = 0; // opt-in Vita worker lifecycle diagnostic (0..50)
     bool collision_cooked_flags = false;
@@ -228,6 +229,7 @@ struct ScenarioOptions {
     bool particle_life = true;
     std::string particle_trace;    // optional per-event lifecycle log
     unsigned level_collision = 0;  // 0 global, 1 per-level ALC1, 2 per-level ALC3
+    bool collision_hash_pipeline = false;
     bool load_bundle = false;
     bool collision_cooked_flags = false;
     int async_load = 0;

@@ -10,6 +10,7 @@
 #include "core/cache_hash.h"
 #include "core/scenario.h"
 #include "collision_revision.h"
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
@@ -83,6 +84,11 @@ TEST(level_collision_config_and_scripted_stream) {
  RunConfig cfg;std::string err;
  CHECK(parse_run_config("level_collision 1\nstream_request 60:Chapter1_W1_VoT_06b\n",&cfg,&err));CHECK(cfg.level_collision);CHECK(cfg.stream_request=="60:Chapter1_W1_VoT_06b");
  CHECK(parse_run_config("level_collision 2\n",&cfg,&err));CHECK_EQ(cfg.level_collision,2u);
+ CHECK(!cfg.collision_hash_pipeline);
+ CHECK(!ScenarioOptions{}.collision_hash_pipeline);
+ CHECK(parse_run_config("level_collision 2\ncollision_hash_pipeline 1\n",&cfg,&err));CHECK(cfg.collision_hash_pipeline);
+ CHECK(parse_run_config("collision_hash_pipeline 0\n",&cfg,&err));CHECK(!cfg.collision_hash_pipeline);
+ CHECK(!parse_run_config("collision_hash_pipeline 2\n",&cfg,&err));
  for(const char* bad:{"level_collision 3\n","stream_request -1:X\n","stream_request 1x:X\n","stream_request 1:\n","stream_request X\n"})CHECK(!parse_run_config(bad,&cfg,&err));
 }
 TEST(level_collision_adopt_drop_keeps_resident_bytes) {
@@ -215,6 +221,90 @@ TEST(level_collision_identity_rejects_duplicate_package_names) {
                                       &identity, &error, nullptr, 3));
     CHECK(error.find("ambiguous collision level: ") == 0);
     CHECK(identity.key.empty());
+}
+TEST(alc3_source_pipeline_handles_short_reads_errors_and_exact_eof) {
+    std::vector<uint8_t> data(1024 * 1024 + 57);
+    uint32_t state = 0x54f7d139;
+    for (auto& b : data) {
+        state = state * 1664525u + 1013904223u;
+        b = uint8_t(state >> 24);
+    }
+    Sha256 sha;
+    sha.update(data.data(), data.size());
+    const auto expected = sha.digest();
+    CollisionSourceRead stream;
+    size_t at = 0;
+    auto short_read = [&](uint8_t* dst, size_t max) -> int64_t {
+        const auto n = std::min(std::min(max, size_t(32719)), data.size()-at);
+        std::memcpy(dst, data.data()+at, n);
+        at += n;
+        return int64_t(n);
+    };
+    for (bool pipeline : {false,true}) {
+        at = 0;
+        CHECK(stream.run(short_read, data.size(), pipeline));
+        CHECK_EQ(stream.pipelined, pipeline);
+        CHECK_EQ(stream.bytes, data.size());
+        CHECK(stream.digest == expected);
+        at = 0;
+        CHECK(!stream.run(short_read, data.size()+1, pipeline));
+        CHECK(stream.digest == Sha256Digest{});
+        at = 0;
+        CHECK(!stream.run(short_read, data.size()-1, pipeline));
+        CHECK(stream.digest == Sha256Digest{});
+        at = 0;
+        CHECK(!stream.run([&](uint8_t* dst, size_t n) -> int64_t {
+            return at ? -1 : short_read(dst, n);
+        }, data.size(), pipeline));
+        CHECK(stream.digest == Sha256Digest{});
+    }
+    // A small request after failure must not inherit state, nor start a worker.
+    at = data.size();
+    CHECK(stream.run(short_read, 0, true));
+    CHECK(!stream.pipelined);
+    CHECK(stream.digest == Sha256{}.digest());
+}
+TEST(alc3_source_pipeline_keeps_key_and_warm_receipt_exact) {
+    File source, receipt;
+    amrtest::PkgBuilder pkg;
+    pkg.add_export(0,0,0,"Level");
+    auto payload = pkg.build();
+    payload.resize(1024 * 1024 + 1, 0x2d);
+    source.write(payload);
+    const std::string seed="AMR-ALC-SOURCE-SEED-1\n", pack(64,'a');
+    receipt.write({seed.begin(),seed.end()});
+    Linker linker;
+    std::string error;
+    auto package = Package::load_file(source.path,&error);
+    CHECK(package);
+    if (!package) return;
+    linker.add_package(std::move(package));
+    CHECK(linker.link());
+    const auto& level=linker.packages()[0]->name();
+    LevelCollisionSourceHashes cold, warm, serial;
+    LevelCollisionIdentity first, second, third;
+    CHECK(cold.open_receipt(receipt.path,pack));
+    CHECK(level_collision_identity(linker,level,{},&first,&error,&cold,3,true));
+    CHECK_EQ(first.cost.pipeline_bytes,payload.size());
+    CHECK_EQ(first.cost.package_bytes,payload.size());
+    cold.save_receipt();
+    CHECK(warm.open_receipt(receipt.path,pack));
+    CHECK(level_collision_identity(linker,level,{},&second,&error,&warm,3,true));
+    CHECK_EQ(second.cost.pipeline_bytes,0u);
+    CHECK_EQ(second.cost.package_bytes,0u);
+    CHECK_EQ(second.cost.receipt_hits,1u);
+    CHECK(second.key == first.key);
+    // The default stays synchronous even for ALC3.
+    CHECK(level_collision_identity(linker,level,{},&third,&error,&serial,3));
+    CHECK_EQ(third.cost.pipeline_bytes,0u);
+    CHECK_EQ(third.cost.package_bytes,payload.size());
+    CHECK(third.key == first.key);
+    payload.back() ^= 1;
+    source.write(payload);
+    CHECK(level_collision_identity(linker,level,{},&second,&error,&warm,3,true));
+    CHECK_EQ(second.cost.pipeline_bytes,payload.size());
+    CHECK_EQ(second.cost.receipt_hits,0u);
+    CHECK(second.key != first.key);
 }
 TEST(alc3_source_receipt_reuses_exact_key_without_reopening_packages) {
     File source, config, receipt, image;

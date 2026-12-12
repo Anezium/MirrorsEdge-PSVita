@@ -42,3 +42,22 @@ what geometry may be used. The owner compares the complete prepared key against
 its independent runtime key before binding relocations. Package instantiation
 and geometry adoption remain owner-synchronous and the owner can still wait for
 an unready payload. Visibility and activation frame ordering are unchanged.
+
+## Testing concurrent reads and hashing
+
+With `level_collision 2`, set `collision_hash_pipeline 1` on Vita or pass
+`--level-collision 2 --collision-hash-pipeline` to `amr_world`. The default
+is serial hashing. On an uncached UPK of at least 1 MiB, the owner reads the
+next 64 KiB while a worker updates the same SHA-256 digest in file order.
+On Vita the worker uses user core 2, a 64 KiB stack and one extra 64 KiB
+buffer. If setup fails, hashing continues synchronously. Configuration files
+and smaller packages stay on the serial path. Receipt hits need no worker.
+
+For an A/B measurement, replay the same route on the same build with the
+option off and on. Use no receipt for either run, or restore a fresh seed
+before each run on a verified installation. Compare `wall_us` in the
+`collision identity detail` lines for matching `package_bytes` totals.
+`pipeline_bytes` counts bytes handled by the worker. `pipeline_overlap_us`
+counts positive overlap after setup and shutdown costs, floored at zero per
+file. It cannot show slowdowns. I/O and SHA times can overlap, so adding them
+overstates elapsed time. Measure warm receipt reuse separately.

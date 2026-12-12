@@ -15,6 +15,7 @@
 #include <stdexcept>
 #include <sys/stat.h>
 #ifdef __vita__
+#include <psp2/kernel/error.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/io/fcntl.h>
 #else
@@ -106,7 +107,180 @@ std::string digest(const std::vector<uint8_t>& key) {
     Sha256 h;h.update(key.data(),key.size());std::string s;
     for(uint8_t c:h.digest()){s+="0123456789abcdef"[c>>4];s+="0123456789abcdef"[c&15];}return s;
 }
+
+constexpr size_t kSourceChunk = 64 * 1024;
+#ifdef __vita__
+// A signal is only a wakeup hint. The atomic count owns the slot. On a
+// kernel error, both sides can still observe progress and shut down safely.
+class HashSignal {
+    Signal gate_;
+    std::atomic<bool> polling_{false};
+public:
+    void post() {
+        const int rc = sceKernelSignalSema(gate_.id, 1);
+        // A notification can already be queued if the waiter saw the
+        // completed slot before sleeping.
+        if (rc < 0 && rc != int(SCE_KERNEL_ERROR_SEMA_OVF)) polling_.store(true);
+    }
+    void wait() {
+        if (!polling_.load()) {
+            SceUInt timeout = 50000;
+            const int rc = sceKernelWaitSema(gate_.id, 1, &timeout);
+            if (rc >= 0 || rc == int(SCE_KERNEL_ERROR_WAIT_TIMEOUT)) return;
+            polling_.store(true);
+        }
+        sceKernelDelayThread(100);
+    }
+};
+#else
+using HashSignal = Signal;
+#endif
+
+// The owner keeps reading the original descriptor. Only the SHA-256 update
+// moves off-thread. The worker borrows one buffer while the owner fills the
+// other, then hands it back before the next submission. No hash tree or
+// digest shortcuts: all bytes are consumed once, in file order.
+class SourceHashWorker {
+    HashSignal wake_, done_;
+    Sha256& sha_;
+    uint8_t alternate_[kSourceChunk];
+    uint8_t* block_ = alternate_;
+    std::atomic<size_t> count_{0};
+    uint64_t sha_us_ = 0;
+    static constexpr size_t stop = size_t(-1);
+    void loop() {
+        for (;;) {
+            wake_.wait();
+            const auto count = count_.load(std::memory_order_acquire);
+            if (count == stop) return;
+            if (!count) continue;
+            const auto start = clock_us();
+            sha_.update(block_, count);
+            sha_us_ += clock_us() - start;
+            count_.store(0, std::memory_order_release);
+            done_.post();
+        }
+    }
+#ifdef __vita__
+    SceUID thread_ = -1;
+    bool attached_ = false;
+    void join() {
+        // Never free borrowed buffers or the semaphores under a live thread.
+        if (sceKernelWaitThreadEnd(thread_, nullptr, nullptr) < 0) std::abort();
+        sceKernelDeleteThread(thread_);
+    }
+    static int entry(SceSize, void* arg) {
+        auto& self = **static_cast<SourceHashWorker**>(arg);
+        auto* slot = static_cast<void* const*>(vitasdk_get_pthread_data(0));
+        // Handshake before reading any bytes: if TLS setup fails the owner
+        // can join this thread and use serial SHA-256 on the same descriptor.
+        const bool ok = detail::attach_native_pte(slot, pte_osInit, pthread_self);
+        self.attached_ = ok;
+        self.count_.store(0, std::memory_order_release);
+        self.done_.post();
+        if (!ok) return -1;
+        NativeThreadScope cleanup(release_native_tls);
+        self.loop();
+        return 0;
+    }
+#else
+    std::thread thread_;
+#endif
+public:
+    explicit SourceHashWorker(Sha256& sha) : sha_(sha) {
+#ifdef __vita__
+        // Same user core and low priority as the ALC loader. There is no
+        // dependency on the reserved fourth core or the render owner.
+        thread_ = sceKernelCreateThread("amr_source_sha", entry, 0x10000110, 64*1024,
+                                         0, SCE_KERNEL_CPU_MASK_USER_2, nullptr);
+        if (thread_ < 0) throw std::runtime_error("collision hash thread unavailable");
+        auto* self = this;
+        count_.store(stop, std::memory_order_relaxed); // non-empty until TLS handshake
+        if (sceKernelStartThread(thread_, sizeof self, &self) < 0) {
+            sceKernelDeleteThread(thread_);
+            throw std::runtime_error("collision hash thread start");
+        }
+        drain();
+        if (!attached_) {
+            join();
+            throw std::runtime_error("collision hash TLS unavailable");
+        }
+#else
+        thread_ = std::thread([this] { loop(); });
+#endif
+    }
+    uint64_t drain() {
+        while (count_.load(std::memory_order_acquire) != 0) done_.wait();
+        return sha_us_;
+    }
+    uint8_t* submit(uint8_t* block, size_t count) {
+        drain();
+        auto* next = block_;
+        block_ = block;
+        count_.store(count, std::memory_order_release);
+        wake_.post();
+        return next;
+    }
+    ~SourceHashWorker() {
+        drain();
+        count_.store(stop, std::memory_order_release);
+        wake_.post();
+#ifdef __vita__
+        join();
+#else
+        thread_.join();
+#endif
+    }
+};
 }
+
+bool CollisionSourceRead::run(const std::function<int64_t(uint8_t*,size_t)>& read,
+                              uint64_t expected, bool allow_pipeline) {
+    *this = {};
+    Sha256 sha;
+    uint8_t first[kSourceChunk];
+    auto* block = first;
+    std::unique_ptr<SourceHashWorker> worker;
+    const auto start = clock_us();
+    // At least sixteen full chunks amortize setup. Receipt hits don't call
+    // this routine, so warm loads reserve neither a worker nor extra memory.
+    if (allow_pipeline && expected >= 16 * kSourceChunk) {
+        try {
+            worker = std::make_unique<SourceHashWorker>(sha);
+        } catch (const std::exception&) {
+            // Setup failed before the first read. Keep the synchronous path.
+        }
+    }
+    pipelined = bool(worker);
+    for (;;) {
+        const auto read_start = clock_us();
+        const int64_t n = read(block, kSourceChunk);
+        io_us += clock_us() - read_start;
+        if (n < 0 || uint64_t(n) > kSourceChunk || uint64_t(n) > expected - bytes) return false;
+        if (!n) break;
+        bytes += uint64_t(n);
+        if (worker) {
+            block = worker->submit(block, size_t(n));
+        } else {
+            const auto update_start = clock_us();
+            sha.update(block, size_t(n));
+            sha_us += clock_us() - update_start;
+        }
+    }
+    if (bytes != expected) return false;
+    if (worker) {
+        sha_us = worker->drain();
+        worker.reset();
+    }
+    const auto final_start = clock_us();
+    digest = sha.digest();
+    const auto end = clock_us();
+    sha_us += end - final_start;
+    // Effective overlap after all setup, synchronization and teardown costs.
+    if (pipelined && sha_us + io_us > end - start) overlap_us = sha_us + io_us - (end - start);
+    return true;
+}
+
 struct AsyncLevelLoader::Impl {
     Signal wake,done;
     std::atomic<bool> stop{false},completed{false},published{false};

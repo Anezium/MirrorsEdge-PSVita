@@ -13,6 +13,7 @@ namespace amr {
 struct LevelCollisionIdentity {
     struct Cost {
         uint64_t package_files=0, package_bytes=0, package_hits=0, package_io_us=0, package_sha_us=0;
+        uint64_t pipeline_bytes=0, pipeline_overlap_us=0;
         uint64_t config_files=0, config_bytes=0, config_io_us=0, config_sha_us=0;
         uint64_t receipt_hits=0, traversal_us=0, key_us=0;
         uint64_t graph_objects=0, graph_classes=0;
@@ -26,7 +27,8 @@ struct LevelCollisionIdentity {
 class LevelCollisionSourceHashes {
 public:
     using Version = std::array<uint64_t, 7>;
-    bool hash(const std::string&, uint64_t*, Sha256Digest*, LevelCollisionIdentity::Cost&, bool config);
+    bool hash(const std::string&, uint64_t*, Sha256Digest*, LevelCollisionIdentity::Cost&, bool config,
+              bool allow_pipeline = false);
     bool open_receipt(const std::string& path, const std::string& pack);
     void save_receipt() const;
 private:
@@ -37,13 +39,15 @@ private:
 };
 bool level_collision_identity(Linker& lk, const std::string& level,
                               const std::string& coalesced, LevelCollisionIdentity* out,
-                              std::string* error, LevelCollisionSourceHashes* hashes = nullptr, unsigned format = 1);
+                              std::string* error, LevelCollisionSourceHashes* hashes = nullptr, unsigned format = 1,
+                              bool hash_pipeline = false);
 class LevelCollisionWorld final : public CollisionWorld {
 public:
     std::string cache_dir, cook_dir, coalesced;
     bool cache_disabled = false;
     bool verify_corners = false;
     bool require_async = false;
+    bool hash_pipeline = false;
     unsigned format = 1;
     std::unique_ptr<AsyncLevelLoader> async_loader;
     std::function<void(const std::string&)> log;

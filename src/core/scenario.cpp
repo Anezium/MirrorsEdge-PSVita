@@ -947,6 +947,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st,
         actor_collision_reset(); actor_collision_bind(lk);
         auto forest=std::make_unique<LevelCollisionWorld>();
         forest->format=opt.level_collision==2 ? 3 : 1;
+        forest->hash_pipeline = opt.collision_hash_pipeline;
         forest->verify_corners=opt.collision_cache_verify;
         forest->require_async=opt.async_load!=0;
         forest->cache_dir=opt.level_collision_cache_dir.empty() ? data_root+"/collision/levels" : opt.level_collision_cache_dir;
@@ -2132,6 +2133,9 @@ bool parse_run_config(const std::string& text, RunConfig* out, std::string* why)
             } else if (key == "level_collision") {
                 if(value!="0" && value!="1" && value!="2") throw std::invalid_argument("expected 0, 1 or 2");
                 cfg.level_collision=unsigned(value[0]-'0');
+            } else if (key == "collision_hash_pipeline") {
+                if (value != "0" && value != "1") throw std::invalid_argument("expected 0 or 1");
+                cfg.collision_hash_pipeline = value == "1";
             } else if (key == "stream_probe") {
                 if(value!="warm" && value!="overlap") throw std::invalid_argument("expected warm or overlap");
                 cfg.stream_probe=value;

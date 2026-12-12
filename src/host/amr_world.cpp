@@ -14,7 +14,7 @@
 //             [--anim-trace DIR] [--anim-every N] [--anim-poses F,F,...]
 //             [--anim-slide FILE] [--anim-inplace] [--anim-legacy-rate]
 //             [--combat-visual COOKED_COMBAT_DIR]
-//             [--level-collision [0|1|2]] [--vm-fastpath 0|1|check] [--touch-broadphase 0|1|check] [--exclusive-profile] [--script-profile FILE] [--tick-csv FILE] [--state-hash FILE] [--async-load|--async-load2] [--begin-route original|legacy]
+//             [--level-collision [0|1|2]] [--collision-hash-pipeline] [--vm-fastpath 0|1|check] [--touch-broadphase 0|1|check] [--exclusive-profile] [--script-profile FILE] [--tick-csv FILE] [--state-hash FILE] [--async-load|--async-load2] [--begin-route original|legacy]
 //             [--vm-log-lines N] [--kismet-trace-from N] [--natives-csv FILE]
 //
 // The local player is created between Login and PostLogin (player.h); every
@@ -212,6 +212,7 @@ int main(int argc, char** argv) {
                      "[--anim-trace DIR] [--anim-every N] [--anim-poses F,F,...] "
                      "[--anim-slide FILE] [--anim-inplace] [--anim-legacy-rate] "
                      "[--vm-fastpath 0|1|check] [--touch-broadphase 0|1|check] [--exclusive-profile] [--script-profile FILE] [--tick-csv FILE] [--state-hash FILE] [--async-load|--async-load2] [--begin-route original|legacy] "
+                     "[--level-collision [0|1|2]] [--collision-hash-pipeline] "
                      "[--vm-log-lines N] [--kismet-trace-from N] [--natives-csv FILE] "
                      "[--chapter-arrival INDEX] [--follow-chapter-travel]\n",
                      argv[0]);
@@ -368,6 +369,7 @@ int main(int argc, char** argv) {
         }
         else if (!std::strcmp(argv[i], "--async-load")) opt.async_load=1;
         else if (!std::strcmp(argv[i], "--async-load2")) opt.async_load=2;
+        else if (!std::strcmp(argv[i], "--collision-hash-pipeline")) opt.collision_hash_pipeline=true;
         else if (!std::strcmp(argv[i], "--collision-source") && i+1<argc) {
             const std::string source=argv[++i];
             if(source!="legacy" && source!="cooked_flags") {std::fprintf(stderr,"invalid collision source\n"); return 2;}

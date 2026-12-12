@@ -1,10 +1,21 @@
 #pragma once
+#include "cache_hash.h"
 #include "collision.h"
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
 #include <vector>
 namespace amr {
+// Read the entire source, including the final EOF check. The caller retains
+// the descriptor and checks its file version before and after this operation.
+struct CollisionSourceRead {
+    uint64_t bytes = 0, io_us = 0, sha_us = 0, overlap_us = 0;
+    bool pipelined = false;
+    Sha256Digest digest{};
+    bool run(const std::function<int64_t(uint8_t*,size_t)>& read, uint64_t expected, bool allow_pipeline);
+};
+
 // Depth-one immutable payload worker. All methods except the private worker
 // run on the game owner. It never sees World/VM/Linker/NameTable pointers.
 class AsyncLevelLoader {

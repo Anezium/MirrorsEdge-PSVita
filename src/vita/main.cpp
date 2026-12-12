@@ -957,6 +957,7 @@ int main() {
         game_opt.scenario.vm_fastpath = run.vm_fastpath;
         game_opt.scenario.touch_broadphase = run.touch_broadphase;
         game_opt.scenario.level_collision = run.level_collision;
+        game_opt.scenario.collision_hash_pipeline = run.collision_hash_pipeline;
         game_opt.scenario.particle_cook = run.particle_cook;
         game_opt.scenario.particle_cook_in_bundles = run.particle_cook_in_bundles;
         game_opt.scenario.particle_life = run.particle_life;
@@ -1077,6 +1078,7 @@ int main() {
     opt.vm_fastpath = run.vm_fastpath;
     opt.touch_broadphase = run.touch_broadphase;
     opt.level_collision = run.level_collision;
+    opt.collision_hash_pipeline = run.collision_hash_pipeline;
     opt.particle_cook = run.particle_cook;
     opt.particle_cook_in_bundles = run.particle_cook_in_bundles;
     opt.particle_life = run.particle_life;

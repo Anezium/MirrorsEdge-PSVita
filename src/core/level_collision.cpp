@@ -115,7 +115,7 @@ static_assert(56 + 4 * (0 COUNTERS(COUNT)) == alc3::kCornerHashOffset, "collisio
 }
 
 bool LevelCollisionSourceHashes::hash(const std::string& path, uint64_t* size, Sha256Digest* digest,
-                                      LevelCollisionIdentity::Cost& cost, bool config) {
+                                      LevelCollisionIdentity::Cost& cost, bool config, bool allow_pipeline) {
     auto& io = config ? cost.config_io_us : cost.package_io_us;
     auto& cpu = config ? cost.config_sha_us : cost.package_sha_us;
     auto& bytes = config ? cost.config_bytes : cost.package_bytes;
@@ -155,29 +155,23 @@ bool LevelCollisionSourceHashes::hash(const std::string& path, uint64_t* size, S
     ++files;
     bool ok=snapshot(opened) && opened==before;
     io+=wall_us()-start;
-    Sha256 sha;
-    uint8_t block[64*1024];
-    *size=0;
-    while (ok) {
-        start=wall_us();
-        const auto n=read(block,sizeof block);
-        io+=wall_us()-start;
-        if (n<=0) { ok=n==0; break; }
-        start=wall_us();
-        *size+=uint64_t(n);
-        bytes+=uint64_t(n);
-        sha.update(block,size_t(n));
-        cpu+=wall_us()-start;
+    CollisionSourceRead stream;
+    ok=ok && stream.run(read,before[0],allow_pipeline && !config);
+    io+=stream.io_us;
+    cpu+=stream.sha_us;
+    bytes+=stream.bytes;
+    if (stream.pipelined) {
+        cost.pipeline_bytes+=stream.bytes;
+        cost.pipeline_overlap_us+=stream.overlap_us;
     }
     start=wall_us();
-    ok=ok && *size==before[0] && snapshot(after) && after==before;
+    ok=ok && stream.bytes==before[0] && snapshot(after) && after==before;
     close();
     ok=ok && file_version(path,after) && after==before;
     io+=wall_us()-start;
     if (!ok) return false;
-    start=wall_us();
-    *digest=sha.digest();
-    cpu+=wall_us()-start;
+    *size=stream.bytes;
+    *digest=stream.digest;
     entries_[path_key]={before,*digest,false};
     dirty_=true;
     return true;
@@ -250,7 +244,8 @@ void LevelCollisionSourceHashes::save_receipt() const try {
 }
 
 bool level_collision_identity(Linker& lk,const std::string& level,const std::string& coalesced,
-                              LevelCollisionIdentity* out,std::string* error,LevelCollisionSourceHashes* hashes,unsigned format) {
+                              LevelCollisionIdentity* out,std::string* error,LevelCollisionSourceHashes* hashes,unsigned format,
+                              bool hash_pipeline) {
     *out={};
     const auto begin=wall_us();
     LevelCollisionSourceHashes local;
@@ -339,7 +334,7 @@ bool level_collision_identity(Linker& lk,const std::string& level,const std::str
             package = p.get();
         }
         if (!package) return fail("collision source absent: "+name);
-        if (package->source_path().empty() || !hashes->hash(package->source_path(),&n,&hash,out->cost,false))
+        if (package->source_path().empty() || !hashes->hash(package->source_path(),&n,&hash,out->cost,false,format==3 && hash_pipeline))
             return fail("cannot hash collision source: "+name);
         if (n!=package->file_size()) return fail("collision source changed: "+name);
         text(key,name);source(key,n,hash);out->sources.push_back(name);
@@ -635,18 +630,19 @@ bool LevelCollisionWorld::add(Linker& lk,const std::string& name,std::string* er
     const uint64_t start=wall_us();
     std::string why,path;
     LevelCollisionIdentity id;
-    const bool identity=level_collision_identity(lk,name,coalesced,&id,&why,&source_hashes_,format);
+    const bool identity=level_collision_identity(lk,name,coalesced,&id,&why,&source_hashes_,format,hash_pipeline);
     const uint64_t identity_end=wall_us();
     const auto& c=id.cost;
     char details[640];
-    std::snprintf(details,sizeof details,"collision identity detail %s package_files=%llu package_bytes=%llu package_hits=%llu package_io_us=%llu package_sha_us=%llu config_files=%llu config_bytes=%llu config_io_us=%llu config_sha_us=%llu traversal_us=%llu key_us=%llu receipt_hits=%llu wall_us=%llu graph_objects=%llu graph_classes=%llu",
+    std::snprintf(details,sizeof details,"collision identity detail %s package_files=%llu package_bytes=%llu package_hits=%llu package_io_us=%llu package_sha_us=%llu config_files=%llu config_bytes=%llu config_io_us=%llu config_sha_us=%llu traversal_us=%llu key_us=%llu receipt_hits=%llu wall_us=%llu graph_objects=%llu graph_classes=%llu pipeline_bytes=%llu pipeline_overlap_us=%llu",
         name.c_str(), (unsigned long long)c.package_files, (unsigned long long)c.package_bytes,
         (unsigned long long)c.package_hits, (unsigned long long)c.package_io_us, (unsigned long long)c.package_sha_us,
         (unsigned long long)c.config_files, (unsigned long long)c.config_bytes,
         (unsigned long long)c.config_io_us, (unsigned long long)c.config_sha_us,
         (unsigned long long)c.traversal_us, (unsigned long long)c.key_us, (unsigned long long)c.receipt_hits,
         (unsigned long long)(identity_end-start), (unsigned long long)c.graph_objects,
-        (unsigned long long)c.graph_classes);
+        (unsigned long long)c.graph_classes, (unsigned long long)c.pipeline_bytes,
+        (unsigned long long)c.pipeline_overlap_us);
     message(details);
     CollisionGeometry::LevelPrepareCost cost;
     auto prepare_details=[&](const CollisionGeometry::LevelPrepareCost& p){
