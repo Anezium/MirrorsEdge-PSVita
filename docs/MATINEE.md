@@ -219,6 +219,33 @@ For the live path also apply a neutral pad each tick. Compare the cached
 POV with each active camera's location, rotation and `FOVAngle`, then
 check the camera returns to the replacement pawn after teleportation.
 
+Run the host regression on either edition with a fresh private output.
+For NRM1, stage `packages/`, the corresponding `pack-id`, and the matching
+`native-retention/Chapter3_L1_P.nrm` together. The retained pass only
+needs the packages and configuration. Use the same build for the
+retention cook and the fixture.
+
+```sh
+cmake --build "$BUILD" --target amr_ch3_ride_fixture amr_native_retention_cook
+mkdir -p "$DATA/native-retention"
+"$BUILD/amr_native_retention_cook" "$DATA/packages" "$CONFIG" "$DATA/pack-id" \
+    "$DATA/native-retention" Chapter3_L1_P
+for storage in retained nrm1; do
+    for mode in live headless; do
+        "$BUILD/amr_ch3_ride_fixture" "$DATA/packages" "$CONFIG" "$storage" "$mode" \
+            "$DATA/save-$storage-$mode" || exit 1
+    done
+done
+```
+
+The fixture refuses an existing save directory. A 45-tick test backend
+stands in for movie playback. With the two measured cooks, each of the
+four runs reaches the remote on frame 3253 and drains two successful
+writes. The live path checks all 3237 active camera samples and the
+return to the controller's current pawn at frame 3245. These are checks
+of camera state, streaming and chapter logic. Movie decoding, fades,
+interpolation and the device renderer need separate qualification.
+
 Divergences (also listed in `docs/KNOWN_DIVERGENCES.md`):
 
 - Director switches are cuts. Interpolation between camera targets and

@@ -410,6 +410,8 @@ else()
   target_link_libraries(amr_ch2_depths_fixture amr_core)
   add_executable(amr_ch2_w3_fixture tests/unit/ch2_w3_fixture.cpp)
   target_link_libraries(amr_ch2_w3_fixture amr_core)
+  add_executable(amr_ch3_ride_fixture tests/unit/ch3_ride_fixture.cpp)
+  target_link_libraries(amr_ch3_ride_fixture amr_core)
   add_executable(amr_w2_final_fixture tests/unit/w2_final_fixture.cpp)
   target_link_libraries(amr_w2_final_fixture amr_core)
 
