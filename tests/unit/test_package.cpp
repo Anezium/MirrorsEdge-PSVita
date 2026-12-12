@@ -17,6 +17,27 @@
 using namespace amr;
 using namespace amrtest;
 
+TEST(script_walk_visits_name_constants_at_the_operand_offset) {
+    const Name expected = names().make("Comparison", 3);
+    std::vector<uint8_t> code(10);
+    code[0] = EX_NameConst;
+    std::memcpy(code.data() + 1, &expected.index, 4);
+    std::memcpy(code.data() + 5, &expected.number, 4);
+    code[9] = EX_EndOfScript;
+    ScriptVisitor visitor;
+    int calls = 0;
+    visitor.on_name_ref = [&](int32_t at, Name value) {
+        CHECK_EQ(at, 1);
+        CHECK(value == expected);
+        ++calls;
+    };
+    CHECK(walk_script(code, visitor, nullptr));
+    CHECK_EQ(calls, 1);
+    code.resize(8);
+    CHECK(!walk_script(code, visitor, nullptr));
+    CHECK_EQ(calls, 1);
+}
+
 namespace {
 
 // A package file in the system temp directory, removed when the test ends.

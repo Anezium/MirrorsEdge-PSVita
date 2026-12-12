@@ -140,6 +140,7 @@ struct ScriptVisitor {
     // context's sub-expression [start, end).
     std::function<void(int32_t at, uint16_t skip, int32_t start, int32_t end, uint8_t sub)> on_context;
     std::function<void(int32_t, uint32_t)> on_object_ref;  // any object operand
+    std::function<void(int32_t, Name)> on_name_ref;  // any FName operand, including labels
     // Serialized branch destinations in memory offsets. For relative skips
     // with an explicit lexical destination, expected is that offset, else -1.
     std::function<void(int32_t at, int64_t target, int32_t expected)> on_branch;

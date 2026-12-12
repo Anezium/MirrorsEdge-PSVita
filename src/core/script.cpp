@@ -325,7 +325,13 @@ struct MemWalker {
         p += Linker::kScriptPtrSize;
         return id;
     }
-    Name name() { if (!need(8)) return Name{}; Name n = mem_name(&code[p]); p += 8; return n; }
+    Name name() {
+        if (!need(8)) return Name{};
+        Name n = mem_name(&code[p]);
+        if (v.on_name_ref) v.on_name_ref(pos(), n);
+        p += 8;
+        return n;
+    }
     void token(int32_t at, uint8_t t) { if (v.on_token) v.on_token(at, t); }
     void native(int32_t at, int i) { if (v.on_native) v.on_native(at, i); }
     void func_ref(int32_t at, uint32_t id) { if (v.on_function_ref) v.on_function_ref(at, id); }

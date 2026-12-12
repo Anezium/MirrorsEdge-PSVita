@@ -3,6 +3,7 @@
 //   amr_inspect <dir> <Pkg>...                  link and print stats + errors
 //   amr_inspect <dir> <Pkg>... --disasm <path>  also list one struct's bytecode
 //   amr_inspect <dir> <Pkg>... --check-script-boundaries  audit bytecode offsets
+//   amr_inspect <dir> <Pkg>... --script-digests  linked scripts by canonical path
 //   amr_inspect <dir> <Pkg>... --read-stats      instantiate, then list the
 //     export body bytes read and never read, per package and per export class
 #include <algorithm>
@@ -14,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include "core/cache_hash.h"
 #include "core/instance.h"
 #include "core/linker.h"
 #include "core/script.h"
@@ -21,6 +23,50 @@
 using namespace amr;
 
 namespace {
+
+// Compare scripts across cooks on one host. Linker ids and interned name
+// indices depend on package order. Keep every other byte, including name
+// numbers, numeric constants and branch operands. Include the position and
+// kind of each substitution so two different operand streams cannot alias.
+bool script_digests(const Linker& lk) {
+    std::vector<std::string> rows;
+    for (const Object* o : lk.objects()) {
+        if (!o || (o->kind != ObjKind::Function && o->kind != ObjKind::State &&
+                   o->kind != ObjKind::Class && o->kind != ObjKind::ScriptStruct)) continue;
+        const auto& code = static_cast<const Struct*>(o)->script;
+        if (code.empty()) continue;
+        auto normalized = code;
+        Sha256 hash;
+        auto reference = [&](int32_t at, char kind, const std::string& path) {
+            std::memset(normalized.data() + at, 0, sizeof(uint32_t));
+            const auto key = NameTable::lower(path);
+            const uint32_t size = uint32_t(key.size());
+            hash.update(&kind, 1);
+            hash.update(&at, sizeof at);
+            hash.update(&size, sizeof size);
+            hash.update(key.data(), key.size());
+        };
+        ScriptVisitor visitor;
+        visitor.on_object_ref = [&](int32_t at, uint32_t id) {
+            const auto* target = lk.object(id);
+            reference(at, 'O', target ? target->path() : "");
+        };
+        visitor.on_name_ref = [&](int32_t at, Name name) {
+            reference(at, 'N', names().text(name.index));
+        };
+        std::string error;
+        if (!walk_script(code, visitor, &error)) {
+            std::fprintf(stderr, "%s: %s\n", o->path().c_str(), error.c_str());
+            return false;
+        }
+        hash.update("\0", 1);
+        hash.update(normalized.data(), normalized.size());
+        rows.push_back(NameTable::lower(o->path()) + "\t" + sha256_hex(hash.digest()));
+    }
+    std::sort(rows.begin(), rows.end());
+    for (const auto& row : rows) std::printf("script-sha256\t%s\n", row.c_str());
+    return true;
+}
 
 bool check_script_boundaries(const Linker& lk) {
     struct Branch {
@@ -102,7 +148,7 @@ bool check_script_boundaries(const Linker& lk) {
 
 int main(int argc, char** argv) {
     if (argc < 3) {
-        std::fprintf(stderr, "usage: %s <dir> <Pkg>... [--disasm Path] [--errors N] [--check-script-boundaries]\n", argv[0]);
+        std::fprintf(stderr, "usage: %s <dir> <Pkg>... [--disasm Path] [--errors N] [--check-script-boundaries] [--script-digests]\n", argv[0]);
         return 2;
     }
     std::string dir = argv[1];
@@ -111,6 +157,7 @@ int main(int argc, char** argv) {
     bool list_natives = false;
     bool tokens = false;
     bool check_boundaries = false;
+    bool digests = false;
     bool read_stats = false;
     for (int i = 2; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--disasm") && i + 1 < argc) disasm.push_back(argv[++i]);
@@ -118,6 +165,7 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--list-natives")) list_natives = true;
         else if (!std::strcmp(argv[i], "--tokens")) tokens = true;
         else if (!std::strcmp(argv[i], "--check-script-boundaries")) check_boundaries = true;
+        else if (!std::strcmp(argv[i], "--script-digests")) digests = true;
         else if (!std::strcmp(argv[i], "--read-stats")) read_stats = true;
         else pkgs.push_back(argv[i]);
     }
@@ -162,6 +210,7 @@ int main(int argc, char** argv) {
     if (lk.errors().size() > max_errors)
         std::printf("  ... %zu more\n", lk.errors().size() - max_errors);
     const bool boundaries_ok = !check_boundaries || check_script_boundaries(lk);
+    if (digests && !script_digests(lk)) return 3;
     if (tokens) {
         // Static histogram of tokens and primitive cast kinds over all bytecode.
         uint64_t hist[256] = {}, casts[256] = {};
