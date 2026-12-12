@@ -4,7 +4,7 @@ Build the host adapter with CMake and run the cook as an offline asset build or
 install step. The adapter uses the engine's UE3 package, Texture2D, localization,
 and GXM texture layout readers. The cook requires Python 3.9 or newer and Pillow
 with DDS block compression support (verified with Pillow 11.3.0). The game inputs
-are the owner's unpacked Xenon packages, cooked Texture File Caches, and Western
+are the owner's unpacked console packages, cooked Texture File Caches, and Western
 coalesced containers. Keep all generated images and previews outside Git.
 
 ```sh
@@ -13,6 +13,11 @@ nice -n 10 python3 tools/amr_uicook.py --adapter build/host/amr_ui_source \
   --packages /owner/unpacked --textures /owner/CookedXenon \
   --coalesced /owner/CookedXenon --output /install/amr/ui/chapter1.aui
 ```
+
+For PS3, pass `--ps3`, use the expanded PS3 UPKs and point both
+`--textures` and `--coalesced` at the matching CookedPS3 directory.
+The adapter needs a zlib-enabled host build. The cooker accepts the disc's
+uppercase localization filenames on a case-sensitive filesystem.
 
 The image includes HUD, inGameMenu, weapons, the title path for new game and
 continue, every Chapter 1 chalkboard, and weaponFound for INT, DEU, FRA, ESN,

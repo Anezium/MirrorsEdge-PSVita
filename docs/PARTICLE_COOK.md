@@ -1,6 +1,6 @@
 # APT1 particle cook
 
-`amr_particle_cook PACKAGE_DIR OUTPUT_DIR [--fight CSV] [--tfc DIRECTORY] [PACKAGE ...]`
+`amr_particle_cook PACKAGE_DIR OUTPUT_DIR [--fight CSV] [--tfc DIRECTORY] [--ps3] [PACKAGE ...]`
 links the selected retail packages and cooks one `<package>.apt` for each owner
 with ParticleSystem templates. Include the always-loaded packages and the
 levels needed by the route so imported materials, textures and meshes can
@@ -10,7 +10,8 @@ object path, and prints one row per template and distinct material. A
 package without templates has no sidecar.
 
 With `--tfc`, the tool also writes particle-only
-`textures/<package>/<export>.vtex` files using the existing Xbox mip decoder.
+`textures/<package>/<export>.vtex` files. Use the default decoder for
+Xenon or pass `--ps3` with PS3 UPKs, matching TFCs and a zlib-enabled host.
 It keeps resident retail mips at or below 128 pixels for sources up to 256
 pixels and at or below 256 pixels for larger sources. Export numbers are
 one-based. The image records the same cap for each texture dependency.

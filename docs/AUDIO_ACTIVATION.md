@@ -1,5 +1,9 @@
 # L1 checkpoint audio activation
 
+The capture below predates [localized import resolution](COOKED_PS3_AUDIO.md).
+The current checkpoint route also plays six DocUp lines at ticks 122,
+140, 370, 388, 465 and 483. The older tables describe the original run.
+
 `SeqAct_PlaySound` completion follows the game-side sample clock. An action
 that owns a `Finished` output fires it when the last leaf ends, on the same
 scenario tick with inline or threaded rendering. The `audio f… callback …

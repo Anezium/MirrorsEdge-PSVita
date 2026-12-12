@@ -132,5 +132,44 @@ For each PS3 test set we combined the translated voice rows with the
 unchanged INT effect and music rows. All manifest keys were preserved.
 The cue and request inventories were byte-identical across the two
 language variants. The W1 graph still reports 50 missing edges on both
-editions. The inventory and decode tests do not establish which sounds
-are triggered during play.
+editions.
+
+## Follow the voice through the mixer
+
+The streaming linker can leave a classless placeholder when a cue
+references a wave in a localized package that is absent from RAM. It
+retains the outer chain and the package import table. Live cue capture
+checks the exact `Engine.SoundNodeWave` import and its full path. The
+mixer looks up that path under the cue's package plus `_LOC_INT`, even
+when the manifest selects French samples. The original attenuation
+node and cue gain still apply. Missing assets remain silent. This also
+works with existing Xenon manifests.
+
+For the directory layout in [the package guide](COOKED_PS3.md), run
+the public checkpoint route without injecting a test sound.
+
+```bash
+for lang in int fra; do
+    "$BUILD/amr_world" "$WORK/check-$lang/packages" --start checkpoint \
+        --route chapter1_progress --ticks 900 --release-packages \
+        --audio-levels --audio-trace --pawn-bit-hash \
+        --audio-wav "$WORK/london-$lang.wav" > "$WORK/london-$lang.log"
+    grep -E '^audio f[0-9]+ start cue=.*DocUp\.VO_' "$WORK/london-$lang.log"
+done
+```
+
+In the earlier run all six DocUp requests lost their wave at capture.
+The host regression now requires six audible starts, the correct import
+paths and the following gains on Xenon INT, PS3 INT and PS3 FRA.
+
+| Speaker | Start ticks | Graph gain | Placement |
+| --- | --- | ---: | --- |
+| Houndsditch children | 122, 370, 465 | 0.4875 | Spatial |
+| Alice | 140, 388, 483 | 0.5625 | Listener relative |
+
+All three runs produced the same 900 pawn rows and digest
+`34cf2385d773d61a`. The duration of the voice varies by recording.
+In a separate 180-tick test, adding `--audio-test 1_1_4_B_Alice_Cue`
+started the cinematic line at tick 30 and ended it at tick 121 in
+French or 123 in English on PS3 data. This forced line is a diagnostic
+for the mixer. The checkpoint route does not replay the intro.
