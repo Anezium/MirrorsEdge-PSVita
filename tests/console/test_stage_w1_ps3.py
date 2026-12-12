@@ -70,6 +70,45 @@ class W1Staging(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     staging.copy_audio(root, root / "partial")
 
+    def test_grouped_audio_preserves_wave_fields_payloads_and_prefetch(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "pack-id").write_bytes(b"c" * 64 + b"\n")
+            directory = root / "vita-audio"
+            (directory / "files").mkdir(parents=True)
+            lines = [b"# conversion\r\n"]
+            for i in range(67):
+                name = f"files/w{i}.ima"
+                (directory / name).write_bytes(bytes([i]))
+                lines.append(f"wave\tP\tw{i}\tima\t22050\t1\t1\t1\t{name}\tsfx\t0\t0\t0.75\t1\r\n".encode())
+            manifest = directory / "audio-manifest.txt"
+            manifest.write_bytes(b"".join(lines))
+            trace = b"ima startup f2 files/w66.ima\nima startup f2 files/w1.ima\n"
+            with self.assertRaises(ValueError):
+                staging.group_audio(directory, ["files/missing.ima"])
+            plan = directory / "w1-prefetch.txt"
+            staging.write_prefetch_plan(directory, trace)
+            original = plan.read_bytes()
+            staging.group_audio(directory, staging.startup_files(trace))
+            self.assertEqual(len(list((directory / "files/00").iterdir())), 64)
+            self.assertEqual((directory / "files/01/w65.ima").read_bytes(), bytes([65]))
+            rows = staging.parse_audio_manifest(manifest)["rows"]
+            self.assertEqual([(directory / r["file"]).read_bytes() for r in rows],
+                             [bytes([i]) for i in range(67)])
+            self.assertEqual(manifest.read_bytes().replace(b"files/00/", b"files/").replace(
+                b"files/01/", b"files/"), b"".join(lines))
+            staging.write_prefetch_plan(directory, trace)
+            self.assertEqual(plan.read_bytes(), original)
+            with self.assertRaises(ValueError):
+                staging.group_audio(directory, staging.startup_files(trace))
+
+    def test_startup_paths_must_be_unique_flat_ima_requests(self):
+        for invalid in [b"", b"ima startup f3 files/w1.ima", b"ima startup f2 files/01/w1.ima",
+                        b"ima startup f1 files/../w.ima", b"ima startup f0 files/w1.ima\n" * 2,
+                        b"".join(f"ima startup f0 files/w{i}.ima\n".encode() for i in range(33))]:
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                staging.startup_files(invalid)
+
     def test_inventory_changes_when_contents_change_at_the_same_length(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

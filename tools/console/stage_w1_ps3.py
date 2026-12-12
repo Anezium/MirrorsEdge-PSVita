@@ -22,7 +22,7 @@ TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 from amr_stage_pack import PackError, parse_audio_manifest  # noqa: E402
 from cook_w1_combat_scene import GATE_LEVELS, cook as cook_scene  # noqa: E402
-from w1_audio_prefetch import write_prefetch_plan  # noqa: E402
+from w1_audio_prefetch import startup_files, write_prefetch_plan  # noqa: E402
 
 PROFILE = "w1fight"
 # LF-terminated observations from the Xenon W1 combat replay. A pawn hash
@@ -76,6 +76,36 @@ def copy_audio(source, dest, shared=None):
                 output.write(line + b"\n")
     require(parse_audio_manifest(dest / name)["waves"] == audio["waves"] + extra["waves"],
             "Incomplete merged audio manifest")
+
+
+def group_audio(directory, startup):
+    """Bound directory scans on the card. Keep startup paths flat for AMR-IMA1."""
+    manifest = directory / "audio-manifest.txt"
+    rows = parse_audio_manifest(manifest)["rows"]
+    require(set(startup) <= {r["file"] for r in rows if r["codec"] == "ima"},
+            "The startup trace uses sounds outside this conversion")
+    paths = {}
+    for row in rows:
+        old = row["file"]
+        require(re.fullmatch(r"files/[A-Za-z0-9_-]+\.(ima|ogg)", old),
+                f"Expected a flat W1 audio conversion, got {old}")
+        if old not in startup:
+            paths[old] = f"files/{len(paths) // 64:02d}/{Path(old).name}"
+    lines = manifest.read_bytes().splitlines(keepends=True)
+    for i, line in enumerate(lines):
+        if not line.startswith(b"wave\t"):
+            continue
+        columns = line.split(b"\t")
+        old = columns[8].decode("ascii")
+        if old in paths:
+            new = directory / paths[old]
+            new.parent.mkdir(exist_ok=True)
+            (directory / old).rename(new)
+            columns[8] = paths[old].encode("ascii")
+            lines[i] = b"\t".join(columns)
+    manifest.write_bytes(b"".join(lines))
+    expected = [dict(row, file=paths.get(row["file"], row["file"])) for row in rows]
+    require(parse_audio_manifest(manifest)["rows"] == expected, "Grouped audio manifest mismatch")
 
 
 def characters(build, common, packages, stage, work):
@@ -225,6 +255,9 @@ def prepare(args):
     cfg = stage / "Coalesced_INT.bin"
     shutil.copyfile(args.cooked / "COALESCED_INT.BIN", cfg)
     copy_audio(args.audio, stage / "vita-audio", args.shared_audio)
+    if args.group_audio_from:
+        startup = startup_files(args.group_audio_from.read_bytes())
+        group_audio(stage / "vita-audio", startup)
     artwork(args, stage, work, ordered)
     identity = _set_id(inventory(stage))
     (stage / "pack-id").write_text(identity + "\n", encoding="ascii")
@@ -288,7 +321,10 @@ def prepare(args):
             check_packed_log(data, native / (STARTUP[-1] + ".nrm"), gate_traces, mode == "async")
             gate[mode] = check_w1_pad.verify("gate", data.decode(errors="replace"))
     require(files == inventory(stage), "The replays modified the staged content")
-    prefetch = write_prefetch_plan(stage / "vita-audio", (out / "sync.log").read_bytes())
+    trace = (out / "sync.log").read_bytes()
+    if args.group_audio_from:
+        require(startup_files(trace) == startup, "Grouped audio changed the W1 startup requests")
+    prefetch = write_prefetch_plan(stage / "vita-audio", trace)
     files = inventory(stage)
     report = dict(pack_id=identity, audio_events=len(audio_events), prefetch=prefetch,
                   file_count=len(files), bytes=sum(f["bytes"] for f in files),
@@ -306,6 +342,8 @@ def main():
                             ("audio", "complete W1 amr_audio conversion"), ("out", "new private output")):
         parser.add_argument("--" + name, required=True, type=Path, help=help_text)
     parser.add_argument("--shared-audio", type=Path, help="Optional W1 amr_audio --shared-cues export")
+    parser.add_argument("--group-audio-from", type=Path,
+                        help="Split cold audio into folders of 64 using the original W1 sync.log")
     parser.add_argument("--through-gate", action="store_true", help="extend the pack beyond the first fight")
     args = parser.parse_args()
     try:
