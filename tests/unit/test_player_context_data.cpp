@@ -2,7 +2,6 @@
 // native subsystem owners; do not run it before unrelated fixture worlds.
 #include <cstdio>
 #include <cstring>
-#include <cstdlib>
 #include "core/scenario.h"
 #include "core/game.h"
 #include "core/kismet.h"
@@ -11,6 +10,7 @@
 #include "core/world.h"
 #include "core/package.h"
 #include "test.h"
+#include "test_package_dir.h"
 using namespace amr;
 using namespace amrtest;
 
@@ -51,9 +51,7 @@ public:
 static void real_context_route(bool release_packages) {
     PlayerDataHost host;
     ScenarioOptions opt;
-    const char* packages = std::getenv("AMR_PACKAGE_DIR");
-    opt.package_dir = packages ? packages :
-        "/Users/anezium/vita-j0/madness-spike/amr-data/packages";
+    opt.package_dir = amrtest::package_data_dir();
     CHECK(host.file_exists(opt.package_dir + "/AliceGame.upk"));
     if (!host.file_exists(opt.package_dir + "/AliceGame.upk")) return;
     opt.release_packages = release_packages;

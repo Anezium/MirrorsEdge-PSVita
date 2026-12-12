@@ -29,12 +29,13 @@
 #include "core/vm.h"
 #include "core/world.h"
 #include "test.h"
+#include "test_package_dir.h"
 
 using namespace amr;
 
 namespace {
 
-const char* kDataDir = "/Users/anezium/vita-j0/madness-spike/amr-data/packages";
+const char* kDataDir = amrtest::package_data_dir();
 
 // A directory holding the unpacked Chapter1_W1_* packages (the VoT terrain
 // cases read one); null when none is present, and those cases SKIP.

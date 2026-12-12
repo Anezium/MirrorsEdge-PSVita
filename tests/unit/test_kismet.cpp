@@ -20,12 +20,13 @@
 #include "core/vm.h"
 #include "core/world.h"
 #include "test.h"
+#include "test_package_dir.h"
 
 using namespace amr;
 
 namespace {
 
-const char* kDataDir = "/Users/anezium/vita-j0/madness-spike/amr-data/packages";
+const char* kDataDir = amrtest::package_data_dir();
 
 bool data_available() {
     std::FILE* f = std::fopen((std::string(kDataDir) + "/Engine.upk").c_str(), "rb");

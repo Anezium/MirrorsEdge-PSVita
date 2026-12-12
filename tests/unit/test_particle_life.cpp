@@ -28,13 +28,14 @@
 #include "core/vm.h"
 #include "core/world.h"
 #include "test.h"
+#include "test_package_dir.h"
 
 using namespace amr;
 using namespace amr::particles;
 
 namespace {
 
-const char* kDataDir = "/Users/anezium/vita-j0/madness-spike/amr-data/packages";
+const char* kDataDir = amrtest::package_data_dir();
 constexpr float kDt = 1.f / 30.f;
 
 bool data_available() {
@@ -713,8 +714,8 @@ TEST(particle_life_lod_transition) {
 // --- retail templates (private data) --------------------------------------------
 //
 // AMR_PARTICLE_DATA_DIR: the unpacked retail packages (packages-all).
-// AMR_PARTICLE_IMAGE_DIR: the APT1 images cooked from them (images-v2/w1).
-// AMR_PARTICLE_MANIFEST: the fight manifest CSV (template path first column).
+// AMR_PARTICLE_IMAGE_DIR: the matching W1 APT1 images (apt1-integ3/w1).
+// AMR_PARTICLE_MANIFEST: the 68-template fight CSV (template path first column).
 // Without them the case prints SKIP. With them it checks the cook's classes
 // for the fight templates, runs every TIME_BOUND template uninterrupted at
 // 30 Hz under the strict T_done cross-check, requires each UNCLASSIFIED
