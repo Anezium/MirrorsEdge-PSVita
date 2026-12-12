@@ -267,3 +267,35 @@ offline driver tests; then pins every file and writes `READY.json`.
 Only the coordinator with a granted slot runs bind/prepare and each install/run,
 inspects the after-exit result, then restores. The slot and restoration checks
 are unchanged. Loading the first-fight area is not an enemy combat replay.
+
+## Chapter 1 replays on a POSIX host
+
+`replay_chapter1.py` runs the W1 fight, London route and W2 Hub smoke test
+without a console or a device session. It needs a private Gate-3g kit
+(`*.cfg`, `expected/` and `stage/`), the matching full directory of
+decompressed UPKs, and a fresh output directory outside those inputs.
+Use one Release build for all three executables.
+
+```sh
+cmake --build "$BUILD" --target amr_world amr_body_cook amr_native_retention_cook
+python3 tools/console/replay_chapter1.py --build "$BUILD" --kit "$KIT" \
+    --packages "$PACKAGES" --out "$OUT" --receipts
+```
+
+The runner links read-only source assets and ALC3 caches into a new profile
+directory, recooks the AMB1 and NRM1 files and creates its own local receipts.
+It checks every pawn row, the digest, package reopens, script errors, cache
+fallbacks, streaming failures and the W2 event order. W1 and London run
+without a receipt. W2 runs cold and warm. `--receipts` adds cold and warm
+passes to W1 and London. To limit a test to one profile, add
+`--profiles w1fight`, `--profiles london` or `--profiles w2`.
+Pass `--collision-hash-pipeline` to test the optional source read/hash
+worker. The runner requires nonzero pipeline bytes on every non-warm
+pass and reports the measured overlap separately, which can be zero.
+
+Cold means a fresh ALC3 source-identity seed, independent of OS file caching.
+The warm pass must reuse the resulting receipt unchanged and hash zero UPK
+bytes. A successful run writes `summary.json` with timings and byte counts.
+All runs preserve logs and tick CSVs under each profile. These instrumented
+CPU samples cover host simulation only. Measure rendering and real frame
+times on a separately coordinated device run.
