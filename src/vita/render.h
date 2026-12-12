@@ -209,7 +209,7 @@ public:
     void draw_frame(const Camera& camera, const char* overlay_text,
                     const particles::VisualFrame* particles = nullptr, bool particle_probe = false,
                     const std::vector<UiView>* ui = nullptr, const std::string* language = nullptr,
-                    const ContactShadow* contact = nullptr);
+                    const ContactFrame* contact = nullptr);
     void shutdown();
 
     const RenderStats& stats() const { return stats_; }
@@ -282,7 +282,7 @@ private:
     void admit_particle_texture(const std::string& relative_path);
     void prewarm_particle_textures();
     void draw_particles(const particles::VisualFrame& frame, const float wvp[16], bool probe);
-    void draw_contact(const ContactShadow& contact, const float wvp[16]);
+    void draw_contacts(const ContactFrame& contacts, const float wvp[16]);
     bool build_textures(const SceneData& scene, const std::string& texture_dir, LogFn log);
     // Font atlas, white texel, clear/upscale quads and the UI vertex/index
     // streams (ui_mem_). Called by init(); idempotent.

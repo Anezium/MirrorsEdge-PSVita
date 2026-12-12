@@ -1122,12 +1122,26 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                      unsigned(now_us()-start),unsigned(stats.swing_samples));
         }
     };
-    const bool contact_enabled = options.contact_shadow && options.alice_draw && w1_scene;
-    log_line(log, "render: player contact shadow %d", int(contact_enabled));
-    auto ground_contact = [](World& world, Object* pawn) -> ContactShadow {
-        const Vec3 loc = world.get_vec(pawn, "Location");
+    const bool contact_enabled = options.contact_shadow && w1_scene;
+    log_line(log, "render: player contact shadow %d", int(contact_enabled && options.alice_draw));
+    auto ground_contact = [](Vec3 loc, float sole, float radius) -> ContactShadow {
         CollisionWorld* cw = movement_collision_for(loc);
         if (!cw) return {};
+        const Vec3 end{loc.x, loc.y, sole - kContactReach};
+        SweepHit hit;
+        if (!cw->line_trace(loc, end, Vec3{0,0,0}, &hit)) return {};
+        const float point[3] = {hit.location.x, hit.location.y, hit.location.z};
+        const float normal[3] = {hit.normal.x, hit.normal.y, hit.normal.z};
+        return project_contact(point, normal, sole, radius);
+    };
+    auto mesh_contact = [&](const Mat4& basis, float radius) {
+        // The meeting tracks and the Doom pawn's mesh origin are at foot
+        // height. The simulation pawn stays behind during the meeting.
+        const float sole = basis.m[14];
+        return ground_contact({basis.m[12], basis.m[13], sole + 64.f}, sole, radius);
+    };
+    auto pawn_contact = [&](World& world, Object* pawn) -> ContactShadow {
+        const Vec3 loc = world.get_vec(pawn, "Location");
         const Property* field = world.prop_of(pawn, "CollisionComponent");
         Object* component = nullptr;
         if (field && pawn->props && (field->pk == PropKind::Component || field->pk == PropKind::Object))
@@ -1135,17 +1149,12 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         const float h = component ? world.get_float(component, "CollisionHeight") : 0.f;
         const float r = component ? world.get_float(component, "CollisionRadius") : 0.f;
         const float sole = loc.z - (h > .5f ? h : kDefaultCollisionHalfHeight);
-        const Vec3 end{loc.x, loc.y, sole - kContactReach};
-        SweepHit hit;
-        if (!cw->line_trace(loc, end, Vec3{0,0,0}, &hit)) return {};
-        const float point[3] = {hit.location.x, hit.location.y, hit.location.z};
-        const float normal[3] = {hit.normal.x, hit.normal.y, hit.normal.z};
-        return project_contact(point, normal, sole, r > .5f ? r : kDefaultCollisionRadius);
+        return ground_contact(loc, sole, r > .5f ? r : kDefaultCollisionRadius);
     };
     struct RenderSnapshot {
         Camera camera;
         MeetingFrame meeting;
-        ContactShadow contact;
+        ContactFrame contact;
         std::vector<particles::VisualCommand> particle_commands;
         std::vector<SceneBindingState> bindings;
         std::vector<BoneXform> body_pose, fallback_pose;
@@ -1370,6 +1379,10 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             ++meeting_alice;
         }
         if (!meeting.cat.empty()) ++meeting_cat;
+        ContactFrame contact;
+        if (contact_enabled && options.alice_draw && pawn)
+            contact.slots[0] = meeting_body ? mesh_contact(meeting.alice_world, kDefaultCollisionRadius)
+                                            : pawn_contact(world, pawn);
         auto meeting_job = [&](size_t row, const Frustum& view, std::vector<NpcSkinJob>& jobs,
                                std::vector<uint8_t>& visible, std::vector<size_t>* rows) {
             if (meeting.cat.empty()) return;
@@ -1381,6 +1394,9 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             NpcSkinJob job;
             job.mesh = &npcs.meshes[mesh];
             job.world = meeting.cat_world;
+            // Both Cat meshes use the same feet. Only the body casts.
+            if (contact_enabled && options.npc_draw && mesh == size_t(npcs.cat_mesh))
+                contact.add(mesh_contact(job.world, 40.f));
             job.component_pose = &meeting.cat;
             job.write_normals = options.skin_normals;
             if (rows) rows->push_back(row);
@@ -1388,12 +1404,19 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             jobs.push_back(job);
             visible[row] = 1;
         };
-        const ContactShadow contact = contact_enabled && pawn && !meeting_body
-            ? ground_contact(world, pawn) : ContactShadow{};
-        if (contact_enabled && opt.root_profile && frame.frame % 300 == 0)
-            log_line(log, "render contact f%d opacity %.3f", frame.frame, double(contact.opacity));
+        auto complete_contacts = [&](const CombatFrame& combat) {
+            if (!contact_enabled) return;
+            if (options.npc_draw && !npcs.combat.empty()) {
+                for (size_t i = 0; i < kCombatPawnSlots && contact.count < ContactFrame::capacity; ++i) {
+                    if (combat.slots[i].mesh < 0) break;
+                    contact.add(mesh_contact(combat.slots[i].world, 50.f));
+                }
+            }
+            if (opt.root_profile && frame.frame % 300 == 0)
+                log_line(log, "render contact f%d opacity %.3f npcs %d", frame.frame,
+                         double(contact.slots[0].opacity), contact.count - 1);
+        };
         if (pipeline) {
-            snap.contact = contact;
             snap.body_pose.clear(); snap.fallback_pose.clear(); snap.jobs.clear(); snap.rows.clear();
             snap.body = snap.tree = snap.fallback = false; snap.culled = 0;
             snap.frame = frame.frame; snap.tick = tick_ms_value;
@@ -1438,6 +1461,8 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             snapshot_combat(world, pawn, frame.game ? frame.game->player_camera : nullptr,
                             camera_ready ? &frustum : nullptr, snap.combat,
                             snap.jobs, snap.visible, &snap.rows);
+            complete_contacts(snap.combat);
+            snap.contact = contact;
             snap.culled += int(snap.combat.culled_pawns);
             snap.body = pawn && alice.have_mesh && alice.body_uploaded && renderer.character_vertices();
             if (snap.body) {
@@ -1673,6 +1698,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         snapshot_combat(world, pawn, frame.game ? frame.game->player_camera : nullptr,
                         camera_ready ? &npc_frustum : nullptr, npcs.combat_frame,
                         npcs.jobs, npcs.visible, nullptr);
+        complete_contacts(npcs.combat_frame);
         apply_combat(npcs.combat_frame);
         npc_culled += int(npcs.combat_frame.culled_pawns);
         const std::vector<NpcSkinJob>* npc_jobs = npcs.jobs.empty() ? nullptr : &npcs.jobs;

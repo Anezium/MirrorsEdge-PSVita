@@ -1,5 +1,5 @@
 // Render-only ground contact for W1. The simulation owns the collision
-// query. Only these four positions and the faded opacity cross threads.
+// queries. Only projected corners and faded opacity cross threads.
 #pragma once
 
 #include <algorithm>
@@ -10,6 +10,17 @@ namespace amr { namespace vita {
 struct ContactShadow {
     float corners[4][3]{};
     float opacity = 0.f;
+};
+
+// W1 has at most two visible combat pawns on the route. Leave an extra
+// slot for the meeting actor. Slot zero follows the player's visibility.
+struct ContactFrame {
+    static constexpr int capacity = 4;
+    ContactShadow slots[capacity]{};
+    int count = 1;
+    void add(const ContactShadow& other) {
+        if (count < capacity && other.opacity > 0.f) slots[count++] = other;
+    }
 };
 
 constexpr int kContactSize = 32;

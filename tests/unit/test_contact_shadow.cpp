@@ -6,6 +6,20 @@
 
 using namespace amr::vita;
 
+TEST(contact_frame_keeps_player_separate_and_bounds_npc_work) {
+    ContactFrame batch;
+    batch.add({});
+    CHECK(batch.count == 1);
+    ContactShadow actor;
+    for (int i = 1; i <= 16; ++i) {
+        actor.opacity = .01f * i;
+        batch.add(actor);
+    }
+    CHECK(batch.count == ContactFrame::capacity);
+    for (int i = 0; i < batch.count; ++i)
+        CHECK_NEAR(batch.slots[i].opacity, .01f * i, 1e-6f);
+}
+
 TEST(contact_shadow_is_centered_on_the_hit_plane) {
     const float hit[3] = {-149024.5f, -87920.f, -131109.f};
     const float normal[3] = {0.f, 0.6f, 0.8f};

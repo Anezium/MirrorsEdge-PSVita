@@ -1330,7 +1330,8 @@ bool Renderer::build_ui(LogFn log) {
     const size_t clear_vertices = 4 * sizeof(UiVertex);
     const size_t upscale_vertices = 4 * sizeof(UiVertex);
     const size_t white_bytes = 8 * 8 * 4;
-    const size_t contact_bytes = kContactSize * kContactSize * 4 + 8 * sizeof(UiVertex);
+    const size_t contact_bytes = kContactSize * kContactSize * 4 +
+                                 8 * ContactFrame::capacity * sizeof(UiVertex);
     const size_t block = font_bytes + ui_vertices + ui_indices + clear_indices +
                          clear_vertices + upscale_vertices + white_bytes + contact_bytes + 64;
     if (!alloc_block(&ui_mem_, block, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
@@ -1356,7 +1357,7 @@ bool Renderer::build_ui(LogFn log) {
     std::memset(white_data_, 255, white_bytes);
     cursor += white_bytes;
     contact_vertices_ = cursor;
-    cursor += 8 * sizeof(UiVertex);
+    cursor += 8 * ContactFrame::capacity * sizeof(UiVertex);
     auto* contact_map = reinterpret_cast<uint32_t*>(cursor);
     for (int y = 0; y < kContactSize; ++y)
         for (int x = 0; x < kContactSize; ++x)
@@ -2814,34 +2815,43 @@ void Renderer::present_loading_banner(const char* text) {
     stats_.draws = draw_calls_;
 }
 
-void Renderer::draw_contact(const ContactShadow& contact, const float wvp[16]) {
+void Renderer::draw_contacts(const ContactFrame& contacts, const float wvp[16]) {
+    const bool player = alice_draw_ && character_visible_ && character_vertex_base_ &&
+                        character_index_base_ && contacts.slots[0].opacity > 0.f;
+    const int first = player ? 0 : 1;
+    const int end = npc_draw_ ? contacts.count : 1;
+    if (first >= end) return;
     // Alternate independently of HUD visibility. wait_previous_frame() protects
     // the slot before reuse, as for the skinned streams.
-    auto* vertices = static_cast<UiVertex*>(contact_vertices_) + 4*(frame_index_ & 1);
-    for (int i = 0; i < 4; ++i) {
-        const float* p = contact.corners[i];
-        vertices[i] = {p[0], p[1], p[2], half_bits(i == 1 || i == 2 ? 1.f : 0.f),
-                       half_bits(i >= 2 ? 1.f : 0.f), 0, 0, 0, 0, 0, 0};
-    }
+    auto* vertices = static_cast<UiVertex*>(contact_vertices_) +
+                     4 * ContactFrame::capacity * (frame_index_ & 1);
     sceGxmSetVertexProgram(context_, vertex_program_);
     set_vertex_matrix(wvp);
     bind_material_fragment(0, false, 1);
-    const float tint[4] = {1.f, 1.f, 1.f, contact.opacity};
-    set_fragment_tint(tint, false);
     sceGxmSetCullMode(context_, SCE_GXM_CULL_NONE);
     sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
     sceGxmSetFrontDepthFunc(context_, SCE_GXM_DEPTH_FUNC_LESS_EQUAL);
     sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_DISABLED);
     sceGxmSetFragmentTexture(context_, texture_unit_, &contact_texture_);
-    sceGxmSetVertexStream(context_, 0, vertices);
-    sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, ui_indices_, 6);
-    ++draw_calls_;
+    for (int row = first; row < end; ++row, vertices += 4) {
+        const ContactShadow& contact = contacts.slots[row];
+        for (int i = 0; i < 4; ++i) {
+            const float* p = contact.corners[i];
+            vertices[i] = {p[0], p[1], p[2], half_bits(i == 1 || i == 2 ? 1.f : 0.f),
+                           half_bits(i >= 2 ? 1.f : 0.f), 0, 0, 0, 0, 0, 0};
+        }
+        const float tint[4] = {1.f, 1.f, 1.f, contact.opacity};
+        set_fragment_tint(tint, false);
+        sceGxmSetVertexStream(context_, 0, vertices);
+        sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, ui_indices_, 6);
+        ++draw_calls_;
+    }
 }
 
 void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                           const particles::VisualFrame* particle_frame, bool particle_probe,
                           const std::vector<UiView>* ui, const std::string* language,
-                          const ContactShadow* contact) {
+                          const ContactFrame* contact) {
     if (!context_ || !render_target_) return;
     if (fragment_post_ && post_impl_ == "lut") {
         if (post_lut_.rebuild(display_gamma_, post_volume_)) {
@@ -3226,9 +3236,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
 
     } // material class passes
 
-    if (contact && contact->opacity > 0.f && alice_draw_ && character_visible_ &&
-        character_vertex_base_ && character_index_base_ && contact_vertices_)
-        draw_contact(*contact, wvp);
+    if (contact && contact_vertices_) draw_contacts(*contact, wvp);
 
     if (particle_frame && !particle_frame->vertices.empty())
         draw_particles(*particle_frame,wvp,particle_probe);
