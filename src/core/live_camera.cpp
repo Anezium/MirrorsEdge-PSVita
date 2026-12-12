@@ -5,6 +5,7 @@
 #include "player.h"
 #include "props.h"
 #include "movement.h"
+#include "package.h"
 #include "actor_collision.h"
 #include "ue_math.h"
 #include <algorithm>
@@ -63,12 +64,22 @@ void penetration_check(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     vm.finish(f);
     SweepHit hit;
     CollisionWorld* cw = collision_world();
-    bool found = cw && cw->line_trace(target, camera, extent, &hit);
+    // On the W1 route a hollow tree's convex movement hull covers the
+    // interior of the passage. Keep the script's desired boom and box size,
+    // but test them against the render-facing mesh instead of that hull.
+    const auto* wi = vm.world ? vm.world->world_info() : nullptr;
+    const bool w1 = wi && wi->package && wi->package->name() == "Chapter1_W1_P";
+    LineTraceQuery sight;
+    sight.complex = w1;
+    bool found = cw && cw->line_trace(target, camera, extent, &hit, nullptr, -2.f, false,
+                                      SweepContact::Any, w1 ? &sight : nullptr);
     if (actors) {
         Object* pc = vm.world->get_object(self, "PCOwner");
         Object* pawn = vm.world->get_object(pc, "Pawn");
         CollisionHit other;
-        if (actor_trace(*vm.world, pawn, target, camera, extent, false, &other) &&
+        // The large W1 Touch cylinders overlap the eye even in open space.
+        // They receive gameplay contacts, but bBlockActors is false.
+        if (actor_trace(*vm.world, pawn, target, camera, extent, w1, &other) &&
             (!found || other.time < hit.time)) { hit = other; found = true; }
     }
     Vec3 position = found ? hit.location : camera;

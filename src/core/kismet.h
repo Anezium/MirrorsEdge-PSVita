@@ -8,6 +8,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "vm.h"
@@ -343,6 +344,9 @@ private:
     std::map<Object*, bool> initialized_seq_;
     std::map<std::string, std::vector<Object*>> remote_events_;
     std::map<Object*, std::vector<Object*>> touch_events_;
+    // A one-shot movie can unload and reload while the pawn is still inside
+    // its trigger. Retain the event path only for the life of this world.
+    std::unordered_set<std::string> spent_movie_touches_;
     std::unordered_map<Object*, std::vector<Object*>> ui_events_;
     std::map<std::string, int> log_once_;
     std::map<std::string, std::map<std::string, int>> stops_;

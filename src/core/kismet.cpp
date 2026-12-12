@@ -742,6 +742,11 @@ void Kismet::register_event(Object* ev) {
     Object* originator = kobject(ev, KOriginator);
     if (originator) {
         if (touch_class_ && ev->is_a(touch_class_)) {
+            if (!spent_movie_touches_.empty() && kint(ev, KMaxTriggerCount) == 1 &&
+                spent_movie_touches_.count(ev->path())) {
+                const int32_t once = 1;
+                if (auto* count = kaddr(ev, KTriggerCount)) std::memcpy(count, &once, sizeof once);
+            }
             // The actor touch pass calls the touch check itself (CheckTouchActivate
             // with its player-only/proximity rules); the event is not put in the
             // actor's GeneratedEvents so the script Trigger.Touch path cannot
@@ -4791,6 +4796,23 @@ void Kismet::print_summary() const {
 
 
 void Kismet::remove_level(const std::unordered_set<Object*>& removed) {
+    // Persist only consumed one-shot touches wired straight to a Matinee.
+    // Reusable triggers, remote events and unrelated pickup logic reset normally.
+    for (auto* ev : events_) {
+        if (!removed.count(ev) || !ev || !touch_class_ || !ev->is_a(touch_class_) ||
+            kint(ev, KMaxTriggerCount) != 1 || kint(ev, KTriggerCount) < 1) continue;
+        const auto first = apt::property(ev, "OutputLinks").element(0).field("Links");
+        bool play = false, cinematic = false;
+        for (int i = 0; i < first.array().num; ++i) {
+            const auto link = first.element(i);
+            auto* op = link.field("LinkedOp").object();
+            if (!op || op->package != ev->package) continue;
+            play |= interp_class_ && op->is_a(interp_class_) &&
+                    link.field("InputLinkIdx").as<int32_t>(PropKind::Int, -1) == 0;
+            cinematic |= apt::is_a(op, "SeqAct_ToggleCinematicMode");
+        }
+        if (play && cinematic) spent_movie_touches_.insert(ev->path());
+    }
     if (!checkpoint_baselines_.empty())
         for (auto* o : removed) checkpoint_baselines_.erase(o);
     // A modded streamed package can define classes and property layouts.
