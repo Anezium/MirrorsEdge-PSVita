@@ -10,7 +10,7 @@ import subprocess
 
 
 CROSS, SQUARE, LEFT = 1, 2, 16  # LivePadButton, not platform masks
-ROUTES = {"wait": 2220, "encounter": 3180, "clear": 6240}
+ROUTES = {"wait": 2220, "encounter": 3180, "clear": 6240, "gate": 6570}
 RECORDING = Path(__file__).resolve().parents[2] / "tests/replays/w1-pad-clear.tsv"
 
 
@@ -33,8 +33,12 @@ def recorded_pad():
 
 def samples(route):
     # The script format takes display samples. No pose, camera or world writes.
-    if route == "clear":
+    if route in ("clear", "gate"):
         yield from recorded_pad()
+        if route == "gate":
+            # Steer right out of the arena, then head down the passage.
+            for i in range(ROUTES["gate"] - ROUTES["clear"]):
+                yield f"{1/30:.10f} {182 if i < 61 else 128} 0 128 128 0 0\n"
         return
     taps = {800, 820, 1210, 1270, 1280, 1300, 1450, 1500, 1510, 1560, 1610, 1630,
             1770, 1840, 1900, 1920, 2120, 2200, 2400, 2460, 2580}
@@ -95,6 +99,17 @@ def check_clear(log):
     return {"hits": len(hits), "deaths": deaths, "gate": 6219}
 
 
+def check_gate(log):
+    """Both the gameplay and scenery packages must be loaded and shown."""
+    events = re.findall(r"^stream f(\d+) Chapter1_W1_VoT_06(_S)? loaded (\d) visible (\d) ", log, re.M)
+    require(events == [(frame, suffix, "1", visible)
+                       for frame, visible in (("6375", "0"), ("6376", "1"))
+                       for suffix in ("", "_S")], "Missing or late W1 gate transition")
+    require("pawn bit hash rows 6570 digest 8e02b389c3f908e1\n" in log and
+            re.search(r"^streaming .* 14 loaded, 0 failed; .* 33 events,", log, re.M),
+            "Incomplete route beyond the first fight")
+
+
 def verify(route, log):
     match = re.search(r"^pawn bit hash rows (\d+) digest ([0-9a-f]+)$", log, re.M)
     require(match and int(match[1]) == ROUTES[route], "Incomplete gameplay trace")
@@ -120,9 +135,13 @@ def verify(route, log):
         require(visible and visible[0] == "1962" and len(visible) >= 300,
                 "First encounter never became visible or ended early")
         result.update(blade=int(weapons[0]), first_visible=int(visible[0]), visible=len(visible))
-        if route == "clear":
+        if route in ("clear", "gate"):
             result.update(check_clear(log))
+        if route == "clear":
             require(result["digest"] == "40a9025557301128", "Player path changed during combat")
+        elif route == "gate":
+            check_gate(log)
+            result["next_visible"] = 6376
     return result
 
 
@@ -131,11 +150,14 @@ def main():
     parser.add_argument("--build", required=True, type=Path)
     parser.add_argument("--amr", required=True, type=Path, help="Staged W1 game data")
     parser.add_argument("--out", required=True, type=Path, help="New directory for scripts and traces")
+    parser.add_argument("--through-gate", action="store_true", help="also check the extended W1 pack")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=False)
     stage = args.amr
     results = {}
     for route in ROUTES:
+        if route == "gate" and not args.through_gate:
+            continue
         pad, log = args.out / (route + ".pad"), args.out / (route + ".log")
         pad.write_text("".join(samples(route)), encoding="ascii")
         cmd = [args.build / "amr_world", stage / "packages", "--coalesced", stage / "Coalesced_INT.bin",
@@ -144,7 +166,7 @@ def main():
                "--start", "w1_blade_approach", "--dt", "1/30", "--collision-source", "cooked_flags",
                "--pad-script", pad, "--pad-ui", "--every", "30", "--meeting-visual", stage,
                "--combat-visual", stage / "vita-npc", "--audio-trace"]
-        if route == "clear":
+        if route in ("clear", "gate"):
             cmd.extend(["--kismet-trace-from", "2290"])
         with log.open("wb") as stream:
             subprocess.run(cmd, check=True, stdout=stream, stderr=subprocess.STDOUT)

@@ -8,6 +8,21 @@ import check_w1_pad as pad
 
 
 class PadTest(unittest.TestCase):
+    def test_gate_requires_both_packages_visible_after_the_clear(self):
+        samples = list(pad.samples("gate"))
+        self.assertEqual(len(samples), 6570)
+        self.assertEqual(samples[:6240], list(pad.samples("clear")))
+        self.assertEqual([row.split()[1] for row in samples[6240:]], ["182"] * 61 + ["128"] * 269)
+        log = "".join(f"stream f{f} Chapter1_W1_VoT_06{s} loaded 1 visible {v} actors 850\n"
+                      for f, v in ((6375, 0), (6376, 1)) for s in ("", "_S"))
+        log += ("pawn bit hash rows 6570 digest 8e02b389c3f908e1\n"
+                "streaming 79 levels (1 initial), 14 loaded, 0 failed; 7 requests, 33 events, 727 actors\n")
+        pad.check_gate(log)
+        for bad in (log.replace("06_S", "06b_S"), log.replace("6376", "6377"),
+                    log.replace("0 failed", "1 failed"), log.replace("visible 1", "visible 0")):
+            with self.assertRaises(ValueError):
+                pad.check_gate(bad)
+
     def test_combat_recording_uses_only_physical_pad_samples(self):
         rows = [row.split() for row in pad.samples("clear")]
         self.assertEqual(len(rows), 6240)
