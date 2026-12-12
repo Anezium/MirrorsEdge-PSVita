@@ -69,57 +69,85 @@ uint32_t checksum(const CheckpointBytes& bytes) {
 void patch_word(CheckpointBytes& bytes, size_t at, uint32_t v) {
     for (unsigned i = 0; i < 4; ++i) bytes[at + i] = uint8_t(v >> (8 * i));
 }
-bool read_checkpoint_file(const std::string&, CheckpointSnapshot&, std::string&);
+// A failed read must never authorize removal of a potentially valid slot.
+int read_checkpoint_file(const std::string&, CheckpointSnapshot&, std::string&);
 
-bool replace_file(const std::string& dir, const CheckpointBytes& bytes) {
+bool io_failure(std::string& error, const char* stage, int code) {
+    char detail[96];
+    std::snprintf(detail, sizeof detail, "stage=%s rc=0x%08x (%d)", stage, unsigned(code), code);
+    if (!error.empty()) error += " ";
+    error += detail;
+    return false;
+}
+
+#ifdef __vita__
+// VitaSDK newlib's __vita_make_sce_errno encodes filesystem errno this way.
+// Match the full result so unrelated SCE errors cannot look like ENOENT.
+constexpr uint32_t sce_errno(int code) { return 0x80010000u | uint32_t(code); }
+#endif
+
+bool replace_file(const std::string& dir, const CheckpointBytes& bytes, std::string& error) {
     const std::string path = dir + "/" + kCheckpointFilename;
 #ifdef __vita__
     // Only the private app save directory is a valid destination on Vita.
-    if (dir != "ux0:data/amr/saves") return false;
-    sceIoMkdir(dir.c_str(), 0777);
+    if (dir != "ux0:data/amr/saves") return io_failure(error, "save-dir", -EINVAL);
+    const int mk = sceIoMkdir(dir.c_str(), 0777);
+    if (mk < 0 && uint32_t(mk) != sce_errno(EEXIST)) return io_failure(error, "mkdir", mk);
     const std::string temp = path + ".tmp";
     const auto fd = sceIoOpen(temp.c_str(), SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0600);
-    if (fd < 0) return false;
-    size_t pos = 0;
-    while (pos < bytes.size()) {
-        const auto n = sceIoWrite(fd, bytes.data() + pos, bytes.size() - pos);
-        if (n <= 0) break;
-        pos += size_t(n);
-    }
-    const bool synced = pos == bytes.size() && sceIoSyncByFd(fd, 0) >= 0;
-    const bool closed = sceIoClose(fd) >= 0;
-    const CheckpointRenameOps ops{
-        [](const std::string& p) { SceIoStat st{}; return sceIoGetstat(p.c_str(), &st) >= 0; },
-        [](const std::string& p) { CheckpointSnapshot s; std::string err; return read_checkpoint_file(p, s, err); },
-        [](const std::string& p) { return sceIoRemove(p.c_str()) >= 0; },
-        [](const std::string& a, const std::string& b) { return sceIoRename(a.c_str(), b.c_str()) >= 0; },
-        [] { return sceIoSync("ux0:", 0) >= 0; }
+    if (fd < 0) return io_failure(error, "open-temp", fd);
+    const CheckpointWriteOps file{
+        [fd](const uint8_t* data, size_t size) { return sceIoWrite(fd, data, size); },
+        [fd] { return sceIoSyncByFd(fd, 0); },
+        [fd] { return sceIoClose(fd); }
     };
-    if (synced && closed && checkpoint_rotate(path, temp, ops)) return true;
-    sceIoRemove(temp.c_str());
+    const CheckpointRenameOps ops{
+        [](const std::string& p) {
+            SceIoStat st{};
+            const int rc = sceIoGetstat(p.c_str(), &st);
+            if (rc < 0) return uint32_t(rc) == sce_errno(ENOENT) ? 0 : rc;
+            return SCE_S_ISREG(st.st_mode) ? 1 : -EISDIR;
+        },
+        [](const std::string& p) {
+            CheckpointSnapshot s;
+            std::string why;
+            return read_checkpoint_file(p, s, why);
+        },
+        [](const std::string& p) { return sceIoRemove(p.c_str()); },
+        [](const std::string& a, const std::string& b) { return sceIoRename(a.c_str(), b.c_str()); },
+        [] { return sceIoSync("ux0:", 0); }
+    };
+    if (checkpoint_write_temp(bytes, file, error) && checkpoint_rotate(path, temp, ops, error))
+        return true;
+    const int removed = sceIoRemove(temp.c_str());
+    // After a failed final device sync the temporary already became the primary.
+    if (removed < 0 && uint32_t(removed) != sce_errno(ENOENT))
+        io_failure(error, "remove-temp", removed);
 #else
-    if (mkdir(dir.c_str(), 0700) && errno != EEXIST) return false;
+    if (mkdir(dir.c_str(), 0700) && errno != EEXIST) return io_failure(error, "mkdir", -errno);
     std::string temp = path + ".tmp.XXXXXX";
     const int fd = mkstemp(temp.data());
-    if (fd < 0) return false;
-    size_t pos = 0;
-    while (pos < bytes.size()) {
-        const auto n = write(fd, bytes.data() + pos, bytes.size() - pos);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) break;
-        pos += size_t(n);
-    }
-    const bool synced = pos == bytes.size() && fsync(fd) == 0;
-    const bool closed = close(fd) == 0;
-    if (synced && closed && std::rename(temp.c_str(), path.c_str()) == 0) {
-        const int parent = open(dir.c_str(), O_RDONLY);
-        if (parent >= 0) {
-            (void)fsync(parent);
-            close(parent);
+    if (fd < 0) return io_failure(error, "open-temp", -errno);
+    const CheckpointWriteOps file{
+        [fd](const uint8_t* data, size_t size) {
+            ssize_t n;
+            do { n = write(fd, data, size); } while (n < 0 && errno == EINTR);
+            return n < 0 ? -errno : int(n);
+        },
+        [fd] { return fsync(fd) ? -errno : 0; },
+        [fd] { return close(fd) ? -errno : 0; }
+    };
+    if (checkpoint_write_temp(bytes, file, error)) {
+        if (std::rename(temp.c_str(), path.c_str()) == 0) {
+            const int parent = open(dir.c_str(), O_RDONLY);
+            if (parent < 0) return io_failure(error, "open-dir", -errno);
+            if (fsync(parent)) io_failure(error, "sync-dir", -errno);
+            if (close(parent)) io_failure(error, "close-dir", -errno);
+            return error.empty();
         }
-        return true;
+        io_failure(error, "rename-primary", -errno);
     }
-    unlink(temp.c_str());
+    if (unlink(temp.c_str())) io_failure(error, "remove-temp", -errno);
 #endif
     return false;
 }
@@ -237,7 +265,9 @@ CheckpointBytes encode_checkpoint(const CheckpointSnapshot& s) {
     return std::move(w.bytes);
 }
 
-bool decode_checkpoint(const CheckpointBytes& bytes, CheckpointSnapshot& record, std::string& error) {
+namespace {
+// 1 is a verified archive, 0 an invalid archive, negative an operational error.
+int decode_status(const CheckpointBytes& bytes, CheckpointSnapshot& record, std::string& error) {
     try {
         if (bytes.size() > kCheckpointMaxBytes || bytes.size() < kCheckpointOffset + 8)
             malformed("invalid checkpoint length");
@@ -272,50 +302,101 @@ bool decode_checkpoint(const CheckpointBytes& bytes, CheckpointSnapshot& record,
         r.end();
         record = std::move(s);
         error.clear();
-        return true;
+        return 1;
+    } catch (const std::runtime_error& e) {
+        error = e.what();
+        return 0;
+    } catch (const std::bad_alloc& e) {
+        error = e.what();
+        return -ENOMEM;
     } catch (const std::exception& e) {
         error = e.what();
-        return false;
+        return -EIO;
     }
 }
 
-namespace {
-bool read_checkpoint_file(const std::string& path, CheckpointSnapshot& record, std::string& error) {
-    std::unique_ptr<FILE, decltype(&fclose)> f(std::fopen(path.c_str(), "rb"), &fclose);
-    if (!f) { error = "checkpoint not readable"; return false; }
-    if (std::fseek(f.get(), 0, SEEK_END)) { error = "checkpoint seek failed"; return false; }
+int read_checkpoint_file(const std::string& path, CheckpointSnapshot& record, std::string& error) {
+    const auto failed = [&](const char* reason) {
+        const int code = errno ? -errno : -EIO;
+        error = reason;
+        return code;
+    };
+    errno = 0;
+    auto close_file = [](FILE* file) { std::fclose(file); };
+    std::unique_ptr<FILE, decltype(close_file)> f(std::fopen(path.c_str(), "rb"), close_file);
+    if (!f) return failed("checkpoint not readable");
+    if (std::fseek(f.get(), 0, SEEK_END)) return failed("checkpoint seek failed");
     const long length = std::ftell(f.get());
-    if (length < 0 || size_t(length) > kCheckpointMaxBytes || std::fseek(f.get(), 0, SEEK_SET)) {
+    if (length < 0) return failed("checkpoint length unavailable");
+    if (size_t(length) > kCheckpointMaxBytes) {
+        if (std::fclose(f.release())) return failed("checkpoint close failed");
         error = "invalid checkpoint length";
-        return false;
+        return 0;
     }
+    if (std::fseek(f.get(), 0, SEEK_SET)) return failed("checkpoint seek failed");
     CheckpointBytes bytes(static_cast<size_t>(length));
-    if (std::fread(bytes.data(), 1, bytes.size(), f.get()) != bytes.size()) {
-        error = "checkpoint read failed";
-        return false;
-    }
-    return decode_checkpoint(bytes, record, error);
+    errno = 0;
+    if (!bytes.empty() && std::fread(bytes.data(), 1, bytes.size(), f.get()) != bytes.size())
+        return failed("checkpoint read failed");
+    if (std::fclose(f.release())) return failed("checkpoint close failed");
+    return decode_status(bytes, record, error);
 }
 
 } // namespace
 
+bool decode_checkpoint(const CheckpointBytes& bytes, CheckpointSnapshot& record, std::string& error) {
+    return decode_status(bytes, record, error) > 0;
+}
+
 bool read_checkpoint(const std::string& dir, CheckpointSnapshot& record, std::string& error) {
     const auto path = dir + "/" + kCheckpointFilename;
-    if (read_checkpoint_file(path, record, error)) return true;
+    if (read_checkpoint_file(path, record, error) > 0) return true;
     std::string backup_error;
-    return read_checkpoint_file(path + ".bak", record, backup_error) && (error.clear(), true);
+    if (read_checkpoint_file(path + ".bak", record, backup_error) <= 0) return false;
+    error.clear();
+    return true;
+}
+
+bool checkpoint_write_temp(const CheckpointBytes& bytes, const CheckpointWriteOps& ops,
+                           std::string& error) {
+    error.clear();
+    size_t pos = 0;
+    int rc = 0;
+    while (pos < bytes.size()) {
+        rc = ops.write(bytes.data() + pos, bytes.size() - pos);
+        if (rc <= 0 || size_t(rc) > bytes.size() - pos) break;
+        pos += size_t(rc);
+    }
+    if (pos == bytes.size()) rc = ops.sync();
+    const int closed = ops.close();
+    if (pos != bytes.size()) {
+        io_failure(error, "write-temp", rc);
+        error += " written=" + std::to_string(pos);
+    } else if (rc < 0) io_failure(error, "sync-fd", rc);
+    if (closed < 0) io_failure(error, "close-temp", closed);
+    return error.empty();
 }
 
 bool checkpoint_rotate(const std::string& path, const std::string& temp,
-                       const CheckpointRenameOps& ops) {
+                       const CheckpointRenameOps& ops, std::string& error) {
+    error.clear();
     const auto backup = path + ".bak";
-    if (ops.exists(path)) {
-        if (ops.valid(path)) {
-            if (ops.exists(backup) && !ops.remove(backup)) return false;
-            if (!ops.rename(path, backup) || !ops.sync()) return false;
-        } else if (!ops.remove(path)) return false;
+    int rc = ops.exists(path);
+    if (rc < 0) return io_failure(error, "stat-primary", rc);
+    if (rc > 0) {
+        rc = ops.valid(path);
+        if (rc < 0) return io_failure(error, "read-primary", rc);
+        if (rc > 0) {
+            rc = ops.exists(backup);
+            if (rc < 0) return io_failure(error, "stat-backup", rc);
+            if (rc > 0 && (rc = ops.remove(backup)) < 0) return io_failure(error, "remove-backup", rc);
+            if ((rc = ops.rename(path, backup)) < 0) return io_failure(error, "rename-backup", rc);
+            if ((rc = ops.sync()) < 0) return io_failure(error, "sync-backup", rc);
+        } else if ((rc = ops.remove(path)) < 0) return io_failure(error, "remove-invalid", rc);
     }
-    return ops.rename(temp, path) && ops.sync();
+    if ((rc = ops.rename(temp, path)) < 0) return io_failure(error, "rename-primary", rc);
+    if ((rc = ops.sync()) < 0) return io_failure(error, "sync-primary", rc);
+    return true;
 }
 
 bool checkpoint_can_finish(unsigned pending, float activation, float now, size_t latent) {
@@ -325,7 +406,14 @@ bool checkpoint_can_finish(unsigned pending, float activation, float now, size_t
 struct CheckpointStore::Worker {
     const std::string dir;
     std::atomic<CheckpointSnapshot*> pending{nullptr};
-    std::atomic<std::string*> receipt{nullptr};
+    // At most the last failure and last success await a poll, regardless of
+    // how long the consumer stalls. Repeated outcomes carry a count.
+    struct Receipts {
+        std::string line[2];
+        unsigned count[2]{};
+        bool latest_ok = false;
+    };
+    std::atomic<Receipts*> receipts{nullptr};
     std::atomic<bool> committed{false};
     std::atomic<bool> closing{false};
 #ifdef __vita__
@@ -368,7 +456,7 @@ struct CheckpointStore::Worker {
         thread = std::thread([this]{ run(); });
 #endif
     }
-    ~Worker() { join(); delete receipt.exchange(nullptr); }
+    ~Worker() { join(); delete receipts.exchange(nullptr); }
     void join() {
         if (closing.exchange(true)) return;
         post();
@@ -380,7 +468,15 @@ struct CheckpointStore::Worker {
         thread.join();
 #endif
     }
-    void publish(std::string s) { delete receipt.exchange(new std::string(std::move(s))); }
+    void publish(bool ok, std::string s) {
+        // The worker is the sole producer. Take ownership before updating.
+        std::unique_ptr<Receipts> batch(receipts.exchange(nullptr));
+        if (!batch) batch = std::make_unique<Receipts>();
+        batch->line[ok] = std::move(s);
+        ++batch->count[ok];
+        batch->latest_ok = ok;
+        receipts.store(batch.release());
+    }
     void run() {
         for (;;) {
             wait();
@@ -388,17 +484,20 @@ struct CheckpointStore::Worker {
                 const auto begin = std::chrono::steady_clock::now();
                 try {
                     const auto bytes = encode_checkpoint(*job);
-                    const bool ok = replace_file(dir, bytes);
+                    std::string error;
+                    const bool ok = replace_file(dir, bytes, error);
                     if (ok) committed.store(true);
                     const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
                         std::chrono::steady_clock::now() - begin).count();
-                    publish(std::string(ok ? "checkpoint write OK " : "checkpoint write FAILED ") +
-                            std::to_string(bytes.size()) + " bytes " + std::to_string(us) + " us");
+                    publish(ok, std::string(ok ? "checkpoint write OK " : "checkpoint write FAILED ") +
+                            std::to_string(bytes.size()) + " bytes " + std::to_string(us) + " us" +
+                            (error.empty() ? "" : " " + error));
                 } catch (const std::exception& e) {
-                    publish(std::string("checkpoint write FAILED: ") + e.what());
+                    publish(false, std::string("checkpoint write FAILED: ") + e.what());
                 }
             }
-            if (closing.load()) return;
+            // submit() can race the last empty exchange just before drain().
+            if (closing.load() && !pending.load()) return;
         }
     }
 };
@@ -410,8 +509,15 @@ void CheckpointStore::submit(CheckpointSnapshot s) {
     worker_->post();
 }
 bool CheckpointStore::report(const Log& log) {
-    std::unique_ptr<std::string> s(worker_->receipt.exchange(nullptr));
-    if (s && log) log(*s);
+    std::unique_ptr<Worker::Receipts> batch(worker_->receipts.exchange(nullptr));
+    if (batch && log) {
+        for (bool ok : {!batch->latest_ok, batch->latest_ok}) {
+            if (!batch->count[ok]) continue;
+            if (batch->count[ok] > 1)
+                batch->line[ok] += " count=" + std::to_string(batch->count[ok]);
+            log(batch->line[ok]);
+        }
+    }
     return worker_->committed.load();
 }
 void CheckpointStore::drain(const Log& log) {

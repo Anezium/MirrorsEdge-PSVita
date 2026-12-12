@@ -13,11 +13,41 @@ tick. Kismet does not wait for the filesystem before emitting Finished.
 There is one I/O worker with at most one waiting snapshot in addition to
 the write in progress. A newer waiting snapshot replaces the older one.
 The worker writes and syncs a sibling temporary file. The host
-atomically replaces the slot and attempts a directory sync. Vita does
+atomically replaces the slot and syncs its directory. Vita does
 not support replacement rename, so it rotates the last valid primary
 to `Alice2Checkpoint.sav.bak`, syncs the device, renames the temporary
 file to the primary, and syncs again. Reading falls back to the backup
-if the primary is absent or fails archive validation. The scenario drains the worker at teardown.
+if the primary is absent or cannot be read or decoded. The scenario drains
+the worker at teardown.
+
+## Diagnosing a failed write
+
+The byte count in `checkpoint write FAILED` is the encoded archive size.
+An older line with only size and elapsed time cannot identify the failed
+operation. The worker now appends `stage` and `rc` for filesystem failures.
+Vita I/O calls preserve their raw hexadecimal result. Host and stdio
+errors use negative errno. A failed cleanup appends its own stage and
+code after the original failure. Until the next poll the worker keeps
+the latest success and the latest failure in completion order. If either
+occurred more than once, its line includes `count`. A later write failure
+does not revoke a previously committed save.
+
+| Stage | What to check |
+| --- | --- |
+| `save-dir`, `mkdir`, `open-temp` | Destination and temporary file creation |
+| `write-temp` | `written` gives the number of bytes accepted before the failure. A return of zero means no progress. |
+| `sync-fd`, `close-temp` | The slot and backup are untouched. On Vita the file sync is `sceIoSyncByFd`. A failed sync stops the commit. |
+| `stat-primary`, `read-primary`, `stat-backup` | An I/O error stops rotation before either slot is removed. Only a confirmed invalid archive permits `remove-invalid`. |
+| `remove-backup`, `rename-backup` | The previous valid primary remains in place. |
+| `sync-backup`, `rename-primary` | On Vita the previous valid primary may already be in `.bak`. Preserve it for recovery. |
+| `sync-primary` | The new primary has been renamed into place but the final `sceIoSync` failed. Durability is unknown. |
+| `open-dir`, `sync-dir`, `close-dir` | The host rename completed before the directory operation failed. |
+| `remove-temp` | Cleanup failed. The loader ignores temporary files. |
+
+For a device check, capture both the first save and a second save in the
+same slot. Record the full worker result for each, then restart and verify
+that Continue restores the newer checkpoint. Host fault injection checks
+the write and rotation decisions independently of the Vita filesystem.
 
 ## File
 

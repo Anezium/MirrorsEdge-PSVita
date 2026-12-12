@@ -67,14 +67,23 @@ constexpr const char* kCheckpointFilename = "Alice2Checkpoint.sav";
 CheckpointBytes encode_checkpoint(const CheckpointSnapshot& record);
 bool decode_checkpoint(const CheckpointBytes& bytes, CheckpointSnapshot& record, std::string& error);
 bool read_checkpoint(const std::string& dir, CheckpointSnapshot& record, std::string& error);
+// The worker and fault-injection tests share the same write and commit paths.
+// Callbacks return a negative error code on failure. A successful write returns
+// the byte count, exists/valid return 1 for yes or 0 for no, other calls return 0.
+struct CheckpointWriteOps {
+    std::function<int(const uint8_t*, size_t)> write;
+    std::function<int()> sync, close;
+};
+bool checkpoint_write_temp(const CheckpointBytes& bytes, const CheckpointWriteOps& ops,
+                           std::string& error);
 // Commit a synced temporary using a filesystem without overwrite-rename.
 struct CheckpointRenameOps {
-    std::function<bool(const std::string&)> exists, valid, remove;
-    std::function<bool(const std::string&, const std::string&)> rename;
-    std::function<bool()> sync;
+    std::function<int(const std::string&)> exists, valid, remove;
+    std::function<int(const std::string&, const std::string&)> rename;
+    std::function<int()> sync;
 };
 bool checkpoint_rotate(const std::string& path, const std::string& temp,
-                       const CheckpointRenameOps& ops);
+                       const CheckpointRenameOps& ops, std::string& error);
 bool checkpoint_can_finish(unsigned pending, float activation, float now, size_t latent);
 
 // Owns one worker, which only receives value data. During a write the newest
@@ -85,6 +94,7 @@ public:
     explicit CheckpointStore(std::string dir);
     ~CheckpointStore();
     void submit(CheckpointSnapshot record);
+    // Emit the latest success and failure since the last poll, with counts.
     // True once this worker has successfully published a slot.
     bool report(const Log& log);
     void drain(const Log& log);

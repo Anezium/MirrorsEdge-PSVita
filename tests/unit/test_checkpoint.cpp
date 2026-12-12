@@ -14,11 +14,14 @@
 #include "test.h"
 
 #include <algorithm>
+#include <cerrno>
+#include <chrono>
 #include <cstdlib>
 #include <ctime>
 #include <filesystem>
 #include <map>
 #include <fstream>
+#include <thread>
 #include <unistd.h>
 
 using namespace amr;
@@ -149,13 +152,19 @@ TEST(checkpoint_tv0029_streaming_name_and_finished_gates) {
     CHECK(!checkpoint_can_finish(5, 20.f, 21.f, 1));
 }
 
+namespace {
+struct SaveDirectory {
+    std::string path = (std::filesystem::temp_directory_path() / "amr-save-XXXXXX").string();
+    SaveDirectory() {
+        if (!mkdtemp(path.data())) throw std::runtime_error("cannot create checkpoint fixture");
+    }
+    ~SaveDirectory() { std::error_code ec; std::filesystem::remove_all(path, ec); }
+};
+} // namespace
+
 TEST(checkpoint_worker_atomically_replaces_slot_and_ignores_temp_files) {
-    std::string temp = (std::filesystem::temp_directory_path() / "amr-save-XXXXXX").string();
-    CHECK(mkdtemp(temp.data()) != nullptr);
-    struct Cleanup {
-        std::string dir;
-        ~Cleanup() { std::error_code ec; std::filesystem::remove_all(dir, ec); }
-    } cleanup{temp};
+    SaveDirectory dir;
+    const auto& temp = dir.path;
     const auto path = temp + "/" + kCheckpointFilename;
     std::ofstream(path + ".tmp", std::ios::binary).put('x');
     CheckpointSnapshot found;
@@ -175,7 +184,100 @@ TEST(checkpoint_worker_atomically_replaces_slot_and_ignores_temp_files) {
     std::ofstream(path, std::ios::binary | std::ios::trunc).put('x');
     CHECK(read_checkpoint(temp, found, why));
     CHECK_EQ(found.chapter_locks[0], 2u);
+}
 
+TEST(checkpoint_worker_reports_failed_publish_and_preserves_backup) {
+    SaveDirectory dir;
+    const auto& temp = dir.path;
+    const auto path = temp + "/" + kCheckpointFilename;
+    const auto bytes = encode_checkpoint(snapshot());
+    std::ofstream(path + ".bak", std::ios::binary).write(
+        reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    // A directory at the slot blocks the real host rename after a full write.
+    CHECK(std::filesystem::create_directory(path));
+    std::string log, why;
+    CheckpointStore store(temp);
+    auto newer = snapshot();
+    ++newer.difficulty;
+    store.submit(newer);
+    store.drain([&](const std::string& line) { log = line; });
+    CHECK(!store.report({}));
+    CHECK(log.find("checkpoint write FAILED " + std::to_string(bytes.size()) + " bytes ") == 0);
+    CHECK(log.find("stage=rename-primary rc=0x") != std::string::npos);
+    CHECK(std::filesystem::is_directory(path));
+    for (const auto& entry : std::filesystem::directory_iterator(temp))
+        CHECK(entry.path() == path || entry.path() == path + ".bak");
+    CheckpointSnapshot found;
+    CHECK(read_checkpoint(temp, found, why));
+    CHECK(encode_checkpoint(found) == bytes);
+}
+
+TEST(checkpoint_worker_reports_success_and_failure_between_polls) {
+    SaveDirectory dir;
+    CheckpointStore store(dir.path);
+    // Observe both renames without consuming the receipts. Before the worker
+    // picks a job up, a newer submission may legitimately replace it.
+    const auto path = dir.path + "/" + kCheckpointFilename;
+    const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    for (int i = 0; i < 2; ++i) {
+        store.submit(snapshot());
+        while (!std::filesystem::exists(path) && std::chrono::steady_clock::now() < limit)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        CHECK(std::filesystem::exists(path));
+        if (!i) std::filesystem::rename(path, path + ".bak");
+    }
+    auto invalid = snapshot();
+    invalid.map.clear();
+    store.submit(invalid);
+    std::vector<std::string> log;
+    store.drain([&](const std::string& line) { log.push_back(line); });
+    CHECK_EQ(log.size(), size_t(2));
+    if (log.size() != 2) return;
+    CHECK(log[0].find("checkpoint write OK ") == 0);
+    CHECK(log[0].find(" count=2") != std::string::npos);
+    CHECK(log[1].find("checkpoint write FAILED") == 0);
+    CHECK(store.report([&](const std::string&) { CHECK(false); }));
+}
+
+TEST(checkpoint_temp_write_closes_once_and_reports_short_write_sync_and_close_faults) {
+    const CheckpointBytes bytes{1, 2, 3, 4, 5};
+    const int sync_error = int(0x80020002u);
+    for (const std::string fault : {"none", "full", "zero", "sync", "close", "sync+close"}) {
+        CheckpointBytes data;
+        int syncs = 0, closes = 0;
+        const CheckpointWriteOps file{
+            [&](const uint8_t* src, size_t remaining) {
+                CHECK(src == bytes.data() + data.size());
+                CHECK_EQ(remaining, bytes.size() - data.size());
+                if (!data.empty() && fault == "full") return -ENOSPC;
+                if (!data.empty() && fault == "zero") return 0;
+                const int n = int(std::min<size_t>(remaining, 2));
+                data.insert(data.end(), src, src + n);
+                return n;
+            },
+            [&] {
+                ++syncs;
+                CHECK(data == bytes);
+                CHECK_EQ(closes, 0);
+                return fault == "sync" || fault == "sync+close" ? sync_error : 0;
+            },
+            [&] { ++closes; return fault == "close" || fault == "sync+close" ? -EIO : 0; }
+        };
+        std::string error = "stale";
+        CHECK_EQ(checkpoint_write_temp(bytes, file, error), fault == "none");
+        CHECK_EQ(error.empty(), fault == "none");
+        CHECK_EQ(closes, 1);
+        const bool short_write = fault == "full" || fault == "zero";
+        CHECK_EQ(syncs, short_write ? 0 : 1);
+        if (short_write) {
+            CHECK(error.find("stage=write-temp ") == 0);
+            CHECK(error.find(" written=2") != std::string::npos);
+        }
+        if (fault == "sync" || fault == "sync+close")
+            CHECK(error.find("stage=sync-fd rc=0x80020002") == 0);
+        if (fault == "close" || fault == "sync+close")
+            CHECK(error.find("stage=close-temp ") != std::string::npos);
+    }
 }
 
 TEST(checkpoint_tv0029_cooked_controller_and_encounter_filters) {
@@ -712,38 +814,89 @@ TEST(checkpoint_tv0047_persistent_wonderland_permissions) {
     }
 }
 
-TEST(checkpoint_rotation_handles_no_overwrite_rename_and_interrupted_commit) {
-    std::map<std::string, int> files{{"slot",1},{"tmp",2}};
-    bool fail_commit = false;
+namespace {
+struct Rotation {
+    std::map<std::string, int> files{{"slot", 1}, {"tmp", 2}};
+    std::string fault, error;
     int syncs = 0;
     CheckpointRenameOps ops{
-        [&](const std::string& p) { return files.count(p) != 0; },
-        [&](const std::string& p) { return files.at(p) > 0; },
-        [&](const std::string& p) { return files.erase(p) != 0; },
-        [&](const std::string& a, const std::string& b) {
-            if (files.count(b) || !files.count(a) || (fail_commit && a == "tmp")) return false;
-            files[b] = files.at(a); files.erase(a); return true;
+        [this](const std::string& p) {
+            if (fault == (p == "slot" ? "stat-primary" : "stat-backup")) return -EIO;
+            return int(files.count(p));
         },
-        [&] { ++syncs; return true; }
+        [this](const std::string& p) {
+            return fault == "read-primary" ? -EIO : int(files.at(p) > 0);
+        },
+        [this](const std::string& p) {
+            if (fault == (p == "slot" ? "remove-invalid" : "remove-backup")) return -EACCES;
+            return files.erase(p) ? 0 : -ENOENT;
+        },
+        [this](const std::string& a, const std::string& b) {
+            if (fault == (a == "tmp" ? "rename-primary" : "rename-backup")) return -EIO;
+            if (files.count(b)) return -EEXIST;
+            if (!files.count(a)) return -ENOENT;
+            files[b] = files.at(a);
+            files.erase(a);
+            return 0;
+        },
+        [this] {
+            ++syncs;
+            return fault == (files.count("tmp") ? "sync-backup" : "sync-primary") ? -EIO : 0;
+        }
     };
-    CHECK(!ops.rename("tmp", "slot")); // old strategy loses the second save
-    CHECK(checkpoint_rotate("slot", "tmp", ops));
-    CHECK_EQ(files.at("slot"), 2);
-    CHECK_EQ(files.at("slot.bak"), 1);
-    CHECK_EQ(syncs, 2);
-    files["tmp"] = 3;
-    fail_commit = true;
-    CHECK(!checkpoint_rotate("slot", "tmp", ops));
-    CHECK(!files.count("slot"));
-    CHECK_EQ(files.at("slot.bak"), 2);
-    fail_commit = false;
-    CHECK(checkpoint_rotate("slot", "tmp", ops));
-    CHECK_EQ(files.at("slot"), 3);
-    files["slot"] = 0;
-    files["tmp"] = 4;
-    CHECK(checkpoint_rotate("slot", "tmp", ops));
-    CHECK_EQ(files.at("slot"), 4);
-    CHECK_EQ(files.at("slot.bak"), 2);
+    bool commit() { return checkpoint_rotate("slot", "tmp", ops, error); }
+};
+} // namespace
+
+TEST(checkpoint_rotation_handles_no_overwrite_rename_and_interrupted_commit) {
+    Rotation r;
+    CHECK_EQ(r.ops.rename("tmp", "slot"), -EEXIST); // old strategy loses the second save
+    CHECK(r.commit());
+    CHECK_EQ(r.files.at("slot"), 2);
+    CHECK_EQ(r.files.at("slot.bak"), 1);
+    CHECK_EQ(r.syncs, 2);
+    r.files["tmp"] = 3;
+    r.fault = "rename-primary";
+    CHECK(!r.commit());
+    CHECK(!r.files.count("slot"));
+    CHECK_EQ(r.files.at("slot.bak"), 2);
+    r.fault.clear();
+    CHECK(r.commit());
+    CHECK(r.error.empty());
+    CHECK_EQ(r.files.at("slot"), 3);
+    r.files["slot"] = 0;
+    r.files["tmp"] = 4;
+    CHECK(r.commit());
+    CHECK_EQ(r.files.at("slot"), 4);
+    CHECK_EQ(r.files.at("slot.bak"), 2);
+}
+
+TEST(checkpoint_rotation_faults_preserve_last_good_slot_and_report_stage) {
+    for (const std::string fault : {"stat-primary", "read-primary", "stat-backup", "remove-backup",
+                                    "rename-backup", "sync-backup", "rename-primary", "sync-primary",
+                                    "remove-invalid"}) {
+        Rotation r;
+        r.files["slot.bak"] = 9;
+        if (fault == "remove-invalid") r.files["slot"] = 0;
+        r.fault = fault;
+        const auto before = r.files;
+        CHECK(!r.commit());
+        CHECK(r.error.find("stage=" + fault + " rc=0x") == 0);
+        if (fault == "sync-primary") {
+            CHECK_EQ(r.files.at("slot"), 2);
+            CHECK_EQ(r.files.at("slot.bak"), 1);
+            CHECK(!r.files.count("tmp"));
+        } else if (fault == "sync-backup" || fault == "rename-primary") {
+            CHECK(!r.files.count("slot"));
+            CHECK_EQ(r.files.at("slot.bak"), 1);
+            CHECK_EQ(r.files.at("tmp"), 2);
+        } else if (fault == "rename-backup") {
+            CHECK_EQ(r.files.at("slot"), 1);
+            CHECK_EQ(r.files.at("tmp"), 2);
+        } else {
+            CHECK(r.files == before);
+        }
+    }
 }
 
 TEST(checkpoint_reflection_rejects_missing_array_element_descriptor) {
