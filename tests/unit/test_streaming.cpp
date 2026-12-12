@@ -4,6 +4,7 @@
 // request, visibility and failure transitions.
 #include <cmath>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "core/checkpoint.h"
@@ -325,6 +326,49 @@ TEST(streaming_linker_unload_reuses_slots_and_clears_bytecode_constants) {
         exports.clear(); CHECK(lk.link_package(Package::load("Room",bytes,&error),&exports,&error));
         CHECK_EQ(lk.objects().size(),slots); CHECK(lk.find("Room.Item")==exports[0]);
         CHECK(lk.unload_package("Room",{exports[0]}));
+    }
+}
+
+TEST(streaming_linker_unload_preserves_survivors_in_a_large_removal_set) {
+    // VM-created objects need not have distinct linker IDs. Only their
+    // addresses identify which references to clear during collection.
+    std::vector<Object> peers(4096);
+    Linker lk;
+    CHECK(lk.link());
+    PkgBuilder builder;
+    const int core = builder.import("Core", "Package", 0, "Core");
+    const int cls = builder.import("Core", "Class", core, "Object");
+    for (int i = 0; i < 128; ++i) {
+        const int e = builder.add_export(cls, 0, 0, "Item" + std::to_string(i));
+        builder.body(e).i32(0);
+        builder.put_name(builder.body(e), "None");
+    }
+    const auto bytes = builder.build();
+    std::string error;
+    std::vector<Object*> keep, drop;
+    CHECK(lk.link_package(Package::load("Keep", bytes, &error), &keep, &error));
+    CHECK(lk.link_package(Package::load("Drop", bytes, &error), &drop, &error));
+    CHECK_EQ(keep.size(), 128u);
+    CHECK_EQ(drop.size(), keep.size());
+    if (keep.size() != 128 || drop.size() != keep.size()) return;
+
+    std::unordered_set<Object*> removed(drop.begin(), drop.end());
+    for (size_t i = 0; i < peers.size(); i += 2) removed.insert(&peers[i]);
+    std::vector<uint32_t> ids;
+    for (size_t i = 0; i < keep.size(); ++i) {
+        ids.push_back(keep[i]->id);
+        keep[i]->outer = &peers[2 * i];
+        keep[i]->archetype = &peers[2 * i + 1];
+    }
+    CHECK(lk.unload_package("Drop", removed));
+    for (size_t i = 0; i < keep.size(); ++i) {
+        CHECK(!lk.find("Drop.Item" + std::to_string(i)));
+        CHECK(lk.find("Keep.Item" + std::to_string(i)) == keep[i]);
+        Object* live = lk.object(ids[i]);
+        CHECK(live == keep[i]);
+        if (!live) continue;
+        CHECK(!live->outer);
+        CHECK(live->archetype == &peers[2 * i + 1]);
     }
 }
 

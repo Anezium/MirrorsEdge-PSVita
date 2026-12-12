@@ -1241,8 +1241,43 @@ MemoryReport Linker::memory_report() const {
 }
 
 
+namespace {
+
+// Most membership checks during an unload concern survivors. Use a 4 KiB
+// bit table to reject misses before probing the hash set. Only the exact set
+// may confirm a removal. Some VM objects have already been freed, so hash
+// the pointer values without reading the objects or their IDs.
+class RemovalFilter {
+public:
+    explicit RemovalFilter(const std::unordered_set<Object*>& objects)
+        : objects_(objects), bits_((1u << kSlotBits) / 32, 0) {
+        for (Object* o : objects_) {
+            const uint32_t i = slot(o);
+            bits_[i >> 5] |= 1u << (i & 31);
+        }
+    }
+
+    bool contains(Object* o) const {
+        const uint32_t i = slot(o);
+        return (bits_[i >> 5] & (1u << (i & 31))) && objects_.count(o);
+    }
+
+private:
+    static constexpr unsigned kSlotBits = 15;
+    static uint32_t slot(const Object* o) {
+        const uint32_t key = uint32_t(reinterpret_cast<uintptr_t>(o));
+        return (key * 0x9e3779b1u) >> (32 - kSlotBits);
+    }
+
+    const std::unordered_set<Object*>& objects_;
+    std::vector<uint32_t> bits_;
+};
+
+}  // namespace
+
 void PathIndex::remove(const std::unordered_set<Object*>& removed) {
     if (removed.empty() || entries_.empty()) return;
+    const RemovalFilter dead(removed);
 
     // Keep insertion order, including the relative order of duplicate
     // candidates. Reuse the pools, with one temporary word per old key.
@@ -1251,11 +1286,11 @@ void PathIndex::remove(const std::unordered_set<Object*>& removed) {
     for (size_t i = 0; i < entries_.size(); ++i) {
         Entry& e = entries_[i];
         if (e.count == 1) {
-            if (removed.count(e.first)) continue;
+            if (dead.contains(e.first)) continue;
         } else {
             uint32_t live = 0;
             for (uint32_t j = 0; j < e.count; ++j) {
-                if (!removed.count(e.more[j])) e.more[live++] = e.more[j];
+                if (!dead.contains(e.more[j])) e.more[live++] = e.more[j];
             }
             if (live != e.count) {
                 Object** old = e.more;
@@ -1321,19 +1356,20 @@ bool Linker::can_unload_package(const std::string& name) const {
 bool Linker::unload_package(const std::string& name, const std::unordered_set<Object*>& removed) {
     if (!can_unload_package(name)) return false;
     by_path_.remove(removed);
+    const RemovalFilter dead(removed);
     ReferenceCleaner cleaner;
     for (Object* o : objects_) {
-        if (!o || removed.count(o)) continue;
+        if (!o || dead.contains(o)) continue;
         cleaner.clear(o->cls, o->props, removed);
-        if (removed.count(o->outer)) o->outer = nullptr;
-        if (o->archetype && removed.count(o->archetype)) o->archetype = nullptr;
+        if (dead.contains(o->outer)) o->outer = nullptr;
+        if (o->archetype && dead.contains(o->archetype)) o->archetype = nullptr;
     }
     // Memory bytecode holds object IDs, not pointers. Clear constants before
     // recycling slots so a stale constant cannot resolve to a reloaded object.
     std::unordered_set<uint32_t> dead_ids;
-    for (Object* o : objects_) if (removed.count(o)) dead_ids.insert(o->id);
+    for (Object* o : objects_) if (dead.contains(o)) dead_ids.insert(o->id);
     for (Object* o : objects_) {
-        if (!o || removed.count(o)) continue;
+        if (!o || dead.contains(o)) continue;
         if (o->kind != ObjKind::Class && o->kind != ObjKind::State &&
             o->kind != ObjKind::Function && o->kind != ObjKind::ScriptStruct) continue;
         auto* s = static_cast<Struct*>(o);
@@ -1349,7 +1385,7 @@ bool Linker::unload_package(const std::string& name, const std::unordered_set<Ob
         }
     }
     const size_t free_start = free_object_ids_.size();
-    for (Object*& o : objects_) if (removed.count(o)) {
+    for (Object*& o : objects_) if (dead.contains(o)) {
         free_object_ids_.push_back(o->id); o = nullptr;
     }
     for (size_t i = 0; i < packages_.size(); ++i) {
@@ -1360,15 +1396,15 @@ bool Linker::unload_package(const std::string& name, const std::unordered_set<Ob
         break;
     }
     for (auto& l : links_) {
-        for (Object*& o : l.imports) if (removed.count(o)) o = nullptr;
-        for (Object*& o : l.exports) if (removed.count(o)) o = nullptr;
+        for (Object*& o : l.imports) if (dead.contains(o)) o = nullptr;
+        for (Object*& o : l.exports) if (dead.contains(o)) o = nullptr;
     }
     for (auto& o : owned_)
-        if (removed.count(o.get()) && o->props) {
+        if (dead.contains(o.get()) && o->props) {
             struct_destroy(o->cls, o->props); std::free(o->props); o->props = nullptr; o->props_size = 0;
         }
     owned_.erase(std::remove_if(owned_.begin(), owned_.end(),
-        [&](const auto& o) { return removed.count(o.get()); }), owned_.end());
+        [&](const auto& o) { return dead.contains(o.get()); }), owned_.end());
     for (size_t i = 0; i < packages_.size(); ++i) {
         if (packages_[i]->name() != name) continue;
         links_.erase(links_.begin() + i);
