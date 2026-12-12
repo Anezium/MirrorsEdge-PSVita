@@ -53,7 +53,7 @@ All 50 Matinees together carry 230 tracks:
 | Engine.InterpTrackSound | 19 | no (audio) |
 | Engine.InterpTrackEvent | 6 | yes |
 | Engine.InterpTrackFaceFX | 4 | no (FaceFX) |
-| Engine.InterpTrackDirector | 3 | no (camera) |
+| Engine.InterpTrackDirector | 3 | camera location for streaming |
 | Engine.InterpTrackVisibility | 2 | yes |
 | Engine.InterpTrackFade | 1 | no (post process) |
 
@@ -175,6 +175,11 @@ Implemented:
   FLinearColor structs).
 - Event tracks (`EventTrack` keys, forward/backward and jump flags, owning
   action's named output links) and visibility tracks (`bHidden`).
+- For level streaming, the latest active Director with a resolvable camera
+  supplies the view. Its last `CutTrack` key at or before `Position` selects
+  a group by `TargetCamGroup`. Streaming samples the camera actor's current
+  location, including during pause and reverse playback. An explicit streaming
+  view override still takes priority.
 - Completion/reverse outputs, looping wraps, `PlayRate`, `bReversePlayback`,
   `bRewindOnPlay`, `bRewindIfAlreadyPlaying`, `bNoResetOnRewind`,
   `bForceStartPos`/`ForceStartPosition`, Pause/Change Dir/Stop, `Position` and
@@ -182,9 +187,26 @@ Implemented:
 - Saved actor state for Stop restore; group actors are released if destroyed
   (`Matinee::remove_actor` hook).
 
+Streaming runs before Kismet. On natural completion a parked player can
+still be outside every streaming volume. In that case the last cut can
+cover the next two streaming passes, one for the completion output and
+one for its linked actions. This bound uses Kismet updates, so menu pauses
+do not consume the handoff. A covered player view takes priority during
+the handoff. Explicit Stop, a disabled track or a missing camera supplies
+no fallback. No level is pinned by a Director.
+
+The Chapter 3 London Ride exercises this distinction. Start
+`Chapter3_L1_P` with chapter arrival 27 and a host movie backend.
+Without an explicit view or level request, `Cin_Ride` must stay visible
+after the opening teleport. Check for one `C3_312` start, the authored
+unload of `Cin_Ride`, and the `CP_AfterRide_Done` remote with both
+`Thread_01` and `Thread_01_S` visible. Verify both checkpoint writes
+after draining the worker so I/O timing cannot change the gameplay check.
+
 Divergences (also listed in `docs/KNOWN_DIVERGENCES.md`):
 
-- Anim-control, sound, FaceFX, director (camera cuts/view target), fade
+- Director cuts do not change the rendered view target or blend cameras.
+- Anim-control, sound, FaceFX, fade
   (post-process), particle and toggle tracks are activated, counted and
   dropped by Matinee. This does not describe the separate Alice animation or
   cue/mixer/audio-output systems, which exist. The ambient Matinees advance

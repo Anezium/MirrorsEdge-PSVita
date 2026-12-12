@@ -23,6 +23,7 @@
 #include "actor_collision.h"
 #include "kismet.h"
 #include "movement.h"
+#include "particle_source.h"
 #include "player.h"
 #include "perf.h"
 #include "props.h"
@@ -760,10 +761,12 @@ void Matinee::init_play(Object* op, Play* play) {
                 save_move_reference(&ti, get_float(op, "Position"));
                 gi.tracks.push_back(std::move(ti));
             } else if (cls == "Engine.InterpTrackDirector") {
+                if (gi.director && !play->director && array_count(g, "CutTrack") > 0)
+                    play->director = g;
                 note("matinee-director",
-                     "Matinee: InterpTrackDirector changes the view target; there is no camera "
-                     "system, so camera cuts are counted and dropped");
-                divergences_["director camera cuts"]++;
+                     "Matinee: Director camera cuts guide level streaming only. Rendered view "
+                     "targets and camera blends are not implemented");
+                divergences_["director rendered view"]++;
             } else if (cls == "Engine.InterpTrackFade") {
                 note("matinee-fade",
                      "Matinee: InterpTrackFade needs post-process/camera fade; the curve is counted "
@@ -1041,6 +1044,7 @@ void Matinee::activate(Object* op, int input) {
         trace("matinee unknown input " + std::to_string(in) + " " + label(op));
         return;
     }
+    start_director(play);
     mset_float(op, MoPosition, play.position);
     mset_bool(op, MoBIsPlaying, play.playing);
     mset_bool(op, MoBPaused, play.paused);
@@ -1062,6 +1066,47 @@ bool Matinee::has_data(Object* op) const {
     auto it = plays_.find(op);
     if (it != plays_.end()) return it->second.data != nullptr;
     return resolve_data(op) != nullptr;
+}
+
+void Matinee::start_director(Play& play) {
+    if (!play.director) return;
+    play.director_finished = -1;
+    directors_.erase(std::remove(directors_.begin(), directors_.end(), &play), directors_.end());
+    directors_.push_back(&play);
+}
+
+Matinee::DirectorView Matinee::director_view(Vec3& location) const {
+    DirectorView result = DirectorView::None;
+    for (auto it = directors_.rbegin(); it != directors_.rend(); ++it) {
+        const Play& p = **it;
+        if (!p.playing) {
+            // Streaming precedes Kismet. On the first pass after completion
+            // the output is still queued. Its remote actions can run on the
+            // following pass. Count Kismet updates so a pause consumes neither.
+            if (result != DirectorView::None || p.director_finished < 0 ||
+                kismet_.frame() - p.director_finished > 1) continue;
+        }
+        if (apt::property(p.director, "bDisableTrack").flag()) continue;
+        const auto cuts = apt::property(p.director, "CutTrack");
+        for (int i = cuts.array().num; i > 0; --i) {
+            const auto cut = cuts.element(i - 1);
+            if (cut.field("Time").as<float>(PropKind::Float, INFINITY) > p.position) continue;
+            const Name group = cut.field("TargetCamGroup").as<Name>(PropKind::Name);
+            const auto found = p.group_by_name.find(name_key(group));
+            if (found == p.group_by_name.end()) break;
+            const Object* camera = p.groups[found->second].actor;
+            if (!apt::is_a(camera, "CameraActor") || apt::property(camera, "bDeleteMe").flag()) break;
+            const auto pos = apt::property(camera, "Location");
+            if (!pos.data || !pos.property || pos.property->elem_size < int(sizeof(Vec3))) break;
+            const Vec3 v = pos.as<Vec3>(PropKind::Struct);
+            if (!std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.z)) break;
+            location = v;
+            if (p.playing) return DirectorView::Active;
+            result = DirectorView::Handoff;
+            break;
+        }
+    }
+    return result;
 }
 
 bool Matinee::update(Object* op, float dt) {
@@ -1135,6 +1180,7 @@ bool Matinee::update(Object* op, float dt) {
     if (complete) {
         p.finished = true;
         p.playing = false;
+        if (p.director) p.director_finished = kismet_.frame();
         p.paused = false;
         mset_bool(op, MoBIsPlaying, false);
         if (p.reverse) {
@@ -1160,6 +1206,7 @@ void Matinee::stop_input(Object* op) {
 
 void Matinee::stop_play(Play* play, bool restore) {
     if (!play) return;
+    play->director_finished = -1;
     play->playing = false;
     play->paused = false;
     play->finished = true;
@@ -1548,6 +1595,7 @@ void Matinee::checkpoint_restore(Object* op, CheckpointReader& r) {
         play->reverse = flags & 4;
         play->looping = flags & 8;
         play->finished = flags & 16;
+        if (play->playing) start_director(*play);
         play->include_initial_position = flags & 32;
         set_bool(op, "bIsPlaying", play->playing);
         set_bool(op, "bPaused", play->paused);
@@ -1666,12 +1714,17 @@ void Matinee::print_summary() const {
 void Matinee::remove_level(const std::unordered_set<Object*>& removed) {
     for (auto it = plays_.begin(); it != plays_.end(); ) {
         auto& p = it->second;
-        bool discard = removed.count(p.op) || removed.count(p.data);
+        bool discard = removed.count(p.op) || removed.count(p.data) ||
+                       (p.director && removed.count(p.director));
         for (const auto& gi : p.groups) {
             discard |= removed.count(gi.group) != 0;
             for (const auto& ti : gi.tracks) discard |= removed.count(ti.track) != 0;
         }
-        if (discard) it = plays_.erase(it);
+        if (discard) {
+            if (p.director)
+                directors_.erase(std::remove(directors_.begin(), directors_.end(), &p), directors_.end());
+            it = plays_.erase(it);
+        }
         else {
             for (auto& gi : p.groups) {
                 if (removed.count(gi.actor)) gi.actor = nullptr;

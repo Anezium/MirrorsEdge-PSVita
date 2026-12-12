@@ -44,7 +44,7 @@ public:
 
     // Engine.SeqAct_Interp natives.
     void checkpoint_capture(Object* op, CheckpointWriter& w) const;
-    void checkpoint_clear() { plays_.clear(); }
+    void checkpoint_clear() { directors_.clear(); plays_.clear(); }
     void checkpoint_restore(Object* op, CheckpointReader& r);
     void advance_for_skip(Object* op, float threshold);
     void set_position(Object* op, float position, bool jump);
@@ -53,6 +53,11 @@ public:
 
     // A missing InterpData drops the action; the caller logs and completes it.
     bool has_data(Object* op) const;
+
+    // Streaming only. A handoff is a fallback while Kismet dispatches
+    // the completion output and its linked actions.
+    enum class DirectorView { None, Active, Handoff };
+    DirectorView director_view(Vec3& location) const;
 
     // Curve evaluation over the real InterpCurve structs. Public for the unit
     // tests (docs/MATINEE.md describes the point modes).
@@ -163,6 +168,10 @@ private:
     struct Play {
         Object* op = nullptr;
         Object* data = nullptr;
+        // A cut only selects an existing group. Unlike actor tracks it has
+        // no per-track state to serialize in a checkpoint.
+        Object* director = nullptr;
+        int director_finished = -1;
         float length = 0.f;
         float position = 0.f;
         float prev_position = 0.f;
@@ -186,6 +195,7 @@ private:
     Object* resolve_data(Object* op) const;
     void bind_group_actors(Object* op, Object* data, Play* play) const;
     void init_play(Object* op, Play* play);
+    void start_director(Play& play);
     float compute_length(Object* data) const;
     void save_actor(GroupInst* gi, TrackInst* ti);
     void save_move_reference(TrackInst* ti, float time) const;
@@ -228,6 +238,7 @@ private:
     Class* group_director_class_ = nullptr;
 
     std::map<Object*, Play> plays_;
+    std::vector<Play*> directors_; // stable map nodes, most recent start last
     std::map<std::string, int> log_once_;
     std::map<std::string, int> divergences_;
     std::map<std::string, int> track_classes_;

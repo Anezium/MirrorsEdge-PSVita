@@ -24,6 +24,7 @@
 
 #include "instance.h"
 #include "kismet.h"
+#include "matinee.h"
 #include "player.h"
 #include "props.h"
 #include "ue_math.h"
@@ -989,7 +990,17 @@ Vec3 Streaming::view_location() const {
 
 void Streaming::apply_volume_coverage() {
     perf::ExclusiveZone volumes(perf::kStreamVolumes);
-    const Vec3 view = view_location();
+    Vec3 view = view_location();
+    if (!view_override_ && world_.kismet() && world_.kismet()->matinee()) {
+        Vec3 camera;
+        const auto director = world_.kismet()->matinee()->director_view(camera);
+        if (director == Matinee::DirectorView::Active ||
+            (director == Matinee::DirectorView::Handoff &&
+             std::none_of(volumes_.begin(), volumes_.end(), [&](const Volume& v) {
+                 return !v.levels.empty() && point_in_volume(v, view);
+             })))
+            view = camera;
+    }
     state_.clear_volume_requests();
     for (const Volume& v : volumes_) {
         if (!point_in_volume(v, view)) continue;

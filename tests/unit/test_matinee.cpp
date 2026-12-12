@@ -252,7 +252,11 @@ struct Builder {
         }
     }
     static void event_key(Object* track, float time, const char* name) {
-        Property* p = prop(track, "EventTrack");
+        named_key(track, "EventTrack", "EventName", time, name);
+    }
+    static void named_key(Object* track, const char* array, const char* field,
+                          float time, const char* name) {
+        Property* p = prop(track, array);
         if (!p) return;
         Property* inner = prop_inner(p);
         Struct* s = prop_struct_type(inner);
@@ -262,7 +266,7 @@ struct Builder {
         array_resize(*arr, at + 1, es);
         uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(at) * size_t(es);
         Property* tp = s->find_prop(names().make("Time"));
-        Property* np = s->find_prop(names().make("EventName"));
+        Property* np = s->find_prop(names().make(field));
         if (tp) std::memcpy(e + tp->offset, &time, 4);
         if (np) {
             Name n = names().make(name);
@@ -635,7 +639,7 @@ TEST(matinee_completed_dispatches_set_physics_before_pawn_tick) {
     CHECK(kismet->activate_input(rig.interp, 0));
     world.tick(0.03125f);
     CHECK_EQ(kismet->frame(), 1);
-    CHECK_EQ(kismet->matinee()->completions(), 1u);
+    CHECK_EQ(kismet->matinee()->completions(), 1);
     CHECK_EQ(get_byte(pawn, "Physics"), PHYS_None);
     CHECK_EQ(get_int(action, "ActivateCount"), 0);
 
@@ -939,7 +943,16 @@ bool load_event_engine(Fixture& f) {
         {{"Position", e.floatp}, {"PlayRate", e.floatp}, {"bLooping", e.boolp},
          {"bIsPlaying", e.boolp}, {"bPaused", e.boolp}, {"bReversePlayback", e.boolp}}, {});
     e.add_class("InterpData", var, {{"InterpLength", e.floatp}, {"InterpGroups", e.arrp, 0, objects}}, {});
-    e.add_class("InterpGroup", object, {{"GroupName", e.namep}, {"InterpTracks", e.arrp, 0, objects}}, {});
+    const auto group = e.add_class("InterpGroup", object,
+        {{"GroupName", e.namep}, {"InterpTracks", e.arrp, 0, objects}}, {});
+    e.add_class("InterpGroupDirector", group, {}, {});
+    const auto cut = e.add_named_struct("DirectorTrackCut",
+        {{"Time", e.floatp}, {"TargetCamGroup", e.namep}});
+    e.add_class("InterpTrackDirector", object,
+        {array_of("CutTrack", cut), {"bDisableTrack", e.boolp}}, {});
+    const auto vec = e.add_named_struct("Vector", {{"X", e.floatp}, {"Y", e.floatp}, {"Z", e.floatp}});
+    const auto actor = e.add_class("Actor", object, {{"Location", e.structp, 0, vec}}, {});
+    e.add_class("CameraActor", actor, {}, {});
     e.add_class("InterpTrackMove", object, {}, {});
     e.add_class("InterpTrackEvent", object,
         {array_of("EventTrack", key), {"bFireEventsWhenForwards", e.boolp},
@@ -985,6 +998,9 @@ TEST(matinee_counts_one_start_per_playback_regardless_of_group_count) {
     Builder::add_object(r.data, "InterpGroups", second);
     Matinee* m = f.matinee();
     m->activate(r.interp, 0);  // Play starts both groups.
+    Vec3 view{12.f, 0.f, 0.f};
+    CHECK(m->director_view(view) == Matinee::DirectorView::None);
+    CHECK_EQ(view.x, 12.f);
     CHECK_EQ(m->starts(), 1);
     m->activate(r.interp, 3);  // Pause then resume the same playback.
     m->activate(r.interp, 0);
@@ -992,6 +1008,70 @@ TEST(matinee_counts_one_start_per_playback_regardless_of_group_count) {
     m->stop_input(r.interp);
     m->activate(r.interp, 1);  // Reverse starts both groups, once.
     CHECK_EQ(m->starts(), 2);
+}
+
+TEST(matinee_director_streaming_uses_live_camera_and_bounds_completion_handoff) {
+    Fixture f;
+    CHECK(load_event_engine(f));
+    if (!f.ok) return;
+    Rig r = make_rig(f, "CamA");
+    auto b = f.builder();
+    auto* a = b.make("Engine.CameraActor", nullptr, "CameraA");
+    auto* c = b.make("Engine.CameraActor", nullptr, "CameraB");
+    auto* group = b.make("Engine.InterpGroup", r.data, "SecondGroup");
+    auto* director = b.make("Engine.InterpGroupDirector", r.data, "Director");
+    auto* track = b.make("Engine.InterpTrackDirector", director, "Cuts");
+    CHECK(a && c && group && director && track && r.interp);
+    if (!a || !c || !group || !director || !track || !r.interp) return;
+    Builder::set_name(group, "GroupName", "CamB");
+    Builder::set_name(director, "GroupName", "Director");
+    Builder::add_object(r.data, "InterpGroups", group);
+    Builder::add_object(r.data, "InterpGroups", director);
+    Builder::add_object(director, "InterpTracks", track);
+    Builder::variable(r.interp, 1, "CamA", a);
+    Builder::variable(r.interp, 2, "CamB", c);
+    Builder::named_key(track, "CutTrack", "TargetCamGroup", 0.1f, "CamA");
+    Builder::named_key(track, "CutTrack", "TargetCamGroup", 0.3f, "Missing");
+    Builder::named_key(track, "CutTrack", "TargetCamGroup", 0.5f, "CamB");
+    f.world->set_vec(a, "Location", {1.f, 2.f, 3.f});
+    f.world->set_vec(c, "Location", {4.f, 5.f, 6.f});
+    std::string why;
+    CHECK(f.kismet->adopt_sequence(r.seq, &why));
+    auto* m = f.matinee();
+    using View = Matinee::DirectorView;
+    Vec3 view{};
+    m->activate(r.interp, 0);
+    CHECK(m->director_view(view) == View::None); // before the first cut
+    m->set_position(r.interp, 0.1f, true);
+    CHECK(m->director_view(view) == View::Active);
+    CHECK_EQ(view.x, 1.f);
+    m->set_position(r.interp, 0.4f, true);
+    CHECK(m->director_view(view) == View::None); // unresolved target
+    m->set_position(r.interp, 0.5f, true);
+    m->activate(r.interp, 3);
+    CHECK(m->director_view(view) == View::Active);
+    CHECK_EQ(view.y, 5.f);
+    f.world->set_vec(c, "Location", {7.f, 8.f, 9.f});
+    CHECK(m->director_view(view) == View::Active);
+    CHECK_EQ(view.z, 9.f);
+    Builder::set_bool(track, "bDisableTrack", true);
+    CHECK(m->director_view(view) == View::None);
+    Builder::set_bool(track, "bDisableTrack", false);
+    m->activate(r.interp, 0);
+    CHECK(m->update(r.interp, 0.6f));
+    m->detach(r.interp);
+    CHECK(m->director_view(view) == View::Handoff);
+    f.kismet->tick(0.f); // completion output
+    CHECK(m->director_view(view) == View::Handoff);
+    f.kismet->tick(0.f); // linked action
+    CHECK(m->director_view(view) == View::None);
+    m->activate(r.interp, 1);
+    CHECK(m->director_view(view) == View::Active);
+    m->stop_input(r.interp);
+    CHECK(m->director_view(view) == View::None); // explicit stop has no handoff
+    m->activate(r.interp, 1);
+    m->remove_level({track});
+    CHECK(m->director_view(view) == View::None);
 }
 
 TEST(matinee_zero_event_once_per_start_not_hold_pause_or_seek) {
