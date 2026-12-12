@@ -76,6 +76,8 @@ struct Options {
     bool bake_irradiance = false;
     int irradiance_samples = 2;
     int irradiance_divisor = 1;
+    bool limit_probes = false;
+    float probe_min[3]{}, probe_max[3]{};
     std::string lightmap_format = "rgb9e5";
     std::string preview_textures, preview_lightmap_encoding;
     std::string irradiance_textures;
@@ -2688,6 +2690,18 @@ int main(int argc, char** argv) {
         }
         else if (a == "--bake-irradiance") opt.bake_irradiance = true;
         else if (a == "--irradiance-divisor") opt.irradiance_divisor = std::stoi(next());
+        else if (a == "--probe-bounds" && i + 6 < argc) {
+            for (float& v : opt.probe_min) v = std::stof(next());
+            for (float& v : opt.probe_max) v = std::stof(next());
+            for (int k = 0; k < 3; ++k) {
+                const float span = opt.probe_max[k] - opt.probe_min[k];
+                if (!std::isfinite(span) || span <= 0.0f) {
+                    std::fprintf(stderr, "expected --probe-bounds minX minY minZ maxX maxY maxZ\n");
+                    return 1;
+                }
+            }
+            opt.limit_probes = true;
+        }
         else if (a == "--irradiance-samples") opt.irradiance_samples = std::stoi(next());
         else if (a == "--irradiance-textures") opt.irradiance_textures = next();
         else if (a == "--lighting-reference") opt.lighting_reference = true;
@@ -3693,11 +3707,11 @@ int main(int argc, char** argv) {
         // lit without a lightmap UV. Written beside the atlas for the device.
         const float probe_min[3]={scene.bmin.x,scene.bmin.y,scene.bmin.z};
         const float probe_max[3]={scene.bmax.x,scene.bmax.y,scene.bmax.z};
-        baked_probes.reset(probe_min,probe_max,96.0f);
+        baked_probes.reset(opt.limit_probes ? opt.probe_min : probe_min,
+                           opt.limit_probes ? opt.probe_max : probe_max, 96.0f);
         {
             std::vector<int> placement_of(scene.lightmaps.size(), -1);
             for(size_t j=0;j<indices.size();++j) placement_of[indices[j]]=int(j);
-            size_t scattered=0;
             for(const SceneDraw& draw:scene.draws) {
                 if(draw.lightmap<0 || size_t(draw.lightmap)>=placement_of.size())continue;
                 const int pj=placement_of[size_t(draw.lightmap)];
@@ -3706,6 +3720,13 @@ int main(int argc, char** argv) {
                 const TextureMip& page=baked.pages[size_t(placement.page)].mips[0];
                 for(uint32_t v=0;v<draw.vertex_count;++v) {
                     const RenderVertex& rv=scene.vertices[size_t(draw.first_vertex)+v];
+                    const float p[3]={rv.pos.x,rv.pos.y,rv.pos.z};
+                    if (opt.limit_probes) {
+                        bool inside = true;
+                        for (int k = 0; k < 3; ++k)
+                            inside &= p[k] >= opt.probe_min[k] && p[k] <= opt.probe_max[k];
+                        if (!inside) continue;
+                    }
                     const float u=rv.u2*placement.scale[0]+placement.bias[0];
                     const float w=rv.v2*placement.scale[1]+placement.bias[1];
                     const int x=std::min(page.width-1,std::max(0,int(u*float(page.width))));
@@ -3715,9 +3736,7 @@ int main(int argc, char** argv) {
                                           (uint32_t(texel[2])<<16)|(uint32_t(texel[3])<<24);
                     float rgb[3]={0,0,0};
                     decode_rgb9e5(packed,rgb);
-                    const float p[3]={rv.pos.x,rv.pos.y,rv.pos.z};
                     baked_probes.add(p,rgb);
-                    ++scattered;
                 }
             }
             baked_probes.finalize();
@@ -3729,7 +3748,7 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr,"probes: %s\n",why.c_str());return 1;
             } else {
                 std::printf("probes: %s, %zu samples, %zu occupied cells, cell %.1f uu, %zu B\n",
-                            probe_path.c_str(),scattered,baked_probes.occupied(),
+                            probe_path.c_str(),size_t(baked_probes.samples),baked_probes.occupied(),
                             double(baked_probes.cell),baked_probes.bytes());
             }
         }

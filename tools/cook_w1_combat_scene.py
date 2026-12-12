@@ -31,6 +31,10 @@ EXTRAS = (
     "Tooth.Tooth_DM",
 )
 CAMERA = "-149681.95 -87910.14 -130944.27 0.02 0 90".split()
+# The approach and arena occupy a narrow strip of VoT_World. Include over
+# 1,000 uu of margin on every side for the character's seven light samples.
+# Distant scenery otherwise stretches a single probe across the entire fight.
+PROBE_BOUNDS = "-157696 -92160 -133120 -147456 -84992 -129024".split()
 
 
 def validate_scene(log):
@@ -44,6 +48,9 @@ def validate_scene(log):
         raise ValueError("Unexpected W1 terrain blending")
     if "render textures: 87/87 loaded" not in log:
         raise ValueError("Incomplete W1 preview texture set")
+    probe = re.search(r"^probes: .*?, ([1-9]\d*) samples, ([1-9]\d*) occupied cells, cell (\d+\.\d+) uu,", log, re.M)
+    if not probe or not 0 < float(probe[3]) <= 256:
+        raise ValueError("Missing or excessively coarse W1 character lighting")
 
 
 def validate_lightbeams(census):
@@ -93,6 +100,7 @@ def cook(build, packages, tfc, out, ps3):
     log = run("scene", build / "amr_meshes", *base, *levels, "--textures", source, "--scene", root,
               "--scene-name", "W1Combat", "--source-map", mapping, "--census", out / "census.csv",
               "--no-obj", "--bake-irradiance", "--irradiance-samples", "1", "--irradiance-divisor", "2",
+              "--probe-bounds", *PROBE_BOUNDS,
               "--irradiance-textures", textures, "--preview", out / "preview", "--views", "0",
               "--width", "960", "--height", "544", "--camera", *CAMERA, "--camera-name", "f1979")
     validate_scene(log)
