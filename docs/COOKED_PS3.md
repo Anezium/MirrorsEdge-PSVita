@@ -215,6 +215,84 @@ culled, full-detail mean absolute RGB differences range from 6.83 to
 cull option hides the top of the terrain from this camera. This host
 switch leaves the Vita rasterizer unchanged.
 
+## Assemble the first combat for host verification
+
+The [W1 staging tool](../tools/console/stage_w1_ps3.py) takes an expanded
+PS3 tree, matching disc files, a full W1 audio conversion and the Gate-3g
+controls. Only the package names and input settings come from the kit. The
+tool reads its executable shaders from this checkout. See the [UI cook
+requirements](AUI1.md) for the Python dependencies. Use absolute paths.
+
+```bash
+cmake --build "$BUILD" --parallel 4 --target amr_world amr_body_cook \
+    amr_native_retention_cook amr_audio amr_skel amr_npc amr_textures \
+    amr_meshes amr_scene_lod_build amr_scene_qualify amr_particle_cook amr_ui_source
+"$BUILD/amr_audio" --packages "$WORK/ps3" --level-prefix Chapter1_W1_ \
+    --locale FRA --convert --out "$WORK/audio-w1-fra"
+python3 -B tools/console/stage_w1_ps3.py --build "$BUILD" --kit "$KIT" \
+    --packages "$WORK/ps3" --cooked "$PS3" --audio "$WORK/audio-w1-fra" \
+    --out "$WORK/ps3-w1"
+```
+
+The output contains private game data. Keep it outside the repository.
+The host runs the original route first and builds the collision caches.
+It then replays the staged subset with synchronous and asynchronous
+collision loading. A successful run writes a file inventory, hashes and
+measurements to `manifest.json`. The two replay logs sit next to the
+`amr` folder. This is a host fixture. No console connection, installation
+or save transfer occurs. Device memory, shader behavior and live input
+still need separate qualification.
+
+On BLES01265 both replays preserved the 3,950 pawn rows, 3,950 UI rows
+and 29 stream events. The combat observer matched 3,950 binding rows
+and 4,051 pose rows from an independent Xenon replay. The first draw
+was at tick 1952, with at least one combat draw on 1,605 ticks. The
+particle worker emitted 100,181 commands and 633,290 quads in aggregate.
+The 325 audio events agreed between the two runs, including Alice's
+line at tick 3543. These are CPU observations. The host scenario does
+not submit the staged scene, UI or effects to a Vita GPU.
+
+### What was checked in the asset cooks
+
+* `amr_skel --ps3` and `amr_npc --ps3` reverse the two four-byte tangent
+  and normal words in the GPU skin stream. Bone indices, weights, positions
+  and UVs retain their original ordering. The automatic default stays Xenon.
+  Alice's three animation sets decode all 285 sequences on both editions.
+* The table compares VSK1 vertex records and oriented triangles by material.
+  A cyclic rotation of a triangle preserves its orientation. The comparison
+  permits different triangle order. Vertex records and triangle multisets
+  matched throughout, and all 14 corresponding VAN1 files matched byte for
+  byte. This check covers exported geometry and clips, excluding textures.
+
+| Selection | Meshes | Vertices | Triangles | Exported clips |
+| --- | ---: | ---: | ---: | ---: |
+| Wonderland outfit | 5 | 6,816 | 10,455 | 3 |
+| London outfit | 5 | 6,085 | 9,403 | 3 |
+| L1 DocUp | 5 | 11,786 | 17,667 | 8 |
+| W1 VoT 05 and 06 NPC packages | 27 | 38,451 | 54,606 | 0 |
+
+The staged combat library uses all 13 Chapter 1 NPC packages. Both cooks
+produced the same 30-template manifest. Particle conversion on the 27 W1
+packages found 462 templates and 436 textures on each edition. The separate
+fight CSV check covered 68 templates and resolved 80/80 materials.
+The interface cook produced 201 display lists and 34 atlas pages on both
+editions, with 14,027 quads on PS3 and 14,024 on Xenon.
+The [UI frame witness](UI_RUNTIME.md) produced 24 identical host PNGs
+and six identical JSONL draw traces. These samples cover part of the UI.
+The two serialized UI images differ.
+
+### Route-specific audio experiment
+
+The full PS3 French W1 conversion contains 3,265 waves and 88,042,316
+encoded bytes. The mixer read 57 unique assets on the recorded path.
+Keeping just those 57 matched the WAV but changed four stop events into
+empty requests. Restoring those four assets brought the payload to
+12,833,122 bytes. All 325 events, 110 requests, 67 finishes, 12 stops
+and the complete 48 kHz stereo WAV then matched the full run. Encoded
+resident bytes only fell from 11,966,240 to 11,943,360. The reduction
+mostly saves storage. The normal staging tool keeps the complete audio
+set because different routes and random choices can request other sounds.
+
 ## Test London audio
 
 Follow [the audio guide](COOKED_PS3_AUDIO.md) to generate London INT and
@@ -243,6 +321,13 @@ expectation remains 855 rows. These checks cover gameplay timing and
 the host mix. They cannot establish subjective sound quality on Vita.
 
 ## Follow the Ride
+
+Nine Chapter 2 checks ran independently on each cook with fresh retention
+data. The result hashes matched for Docks, Depths, Tundra, the completion
+graph and the Coral-to-Ride transition. The last fixture checked 87 cases
+and 348 graph edges over 27 packages. The live path entered Chapter_27 and
+published the arrival checkpoint. This exercises selected transitions.
+It does not establish that the chapters are playable from start to finish.
 
 For the Chapter 3 camera and checkpoint regression see
 [Matinee](MATINEE.md). The host fixture exercises a neutral live pad and
