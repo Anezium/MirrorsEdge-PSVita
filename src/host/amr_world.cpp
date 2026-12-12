@@ -66,6 +66,7 @@
 #include "vita/npc_file.h"
 #include "vita/combat_visual.h"
 #include "vita/w1_meeting.h"
+#include "vita/pad_ui.h"
 #include "core/kismet.h"
 
 #include "heap_probe.h"
@@ -208,7 +209,7 @@ int main(int argc, char** argv) {
     if (argc < 2) {
         std::fprintf(stderr,
                      "usage: %s <dir> [--ticks N] [--dt S] [--level Pkg]... [--errors N] "
-                     "[--input A:F-L[:V],... | --input-file FILE] [--pad-script FILE] [--pad-trace] [--every N] [--coalesced FILE] "
+                     "[--input A:F-L[:V],... | --input-file FILE] [--pad-script FILE [--pad-ui]] [--pad-trace] [--every N] [--coalesced FILE] "
                      "[--save-dir DIR] [--load-checkpoint|--resume-checkpoint-tape] "
                      "[--start checkpoint|playerstart|w1_combat_checkpoint|w1_blade_approach] [--retail-extent] "
                      "[--stream-view X,Y,Z] [--audio-thread 0|1] [--audio-activation-audit FILE] "
@@ -243,6 +244,7 @@ int main(int argc, char** argv) {
     std::string meeting_dir;
     std::vector<std::string> actor_paths;
     bool pad_trace = false;
+    bool pad_ui = false;
     std::string anim_trace_dir;
     int anim_every = 10;
     std::set<int> anim_pose_frames;
@@ -299,6 +301,7 @@ int main(int argc, char** argv) {
         }
         else if (!std::strcmp(argv[i], "--pad-script") && i + 1 < argc) pad_script = argv[++i];
         else if (!std::strcmp(argv[i], "--pad-trace")) pad_trace = true;
+        else if (!std::strcmp(argv[i], "--pad-ui")) pad_ui = true;
         else if (!std::strcmp(argv[i], "--input") && i + 1 < argc) {
             input_text = argv[++i];
             inline_input = true;
@@ -510,6 +513,10 @@ int main(int argc, char** argv) {
     }
 
     std::vector<PadSample> pads;
+    if (pad_ui && pad_script.empty()) {
+        std::fprintf(stderr, "--pad-ui needs --pad-script\n");
+        return 2;
+    }
     if (!pad_script.empty()) {
         if (!input_text.empty() || !opt.route.empty()) {
             std::fprintf(stderr, "--pad-script cannot be combined with --input, --input-file, or --route\n");
@@ -526,10 +533,19 @@ int main(int argc, char** argv) {
         opt.ticks = int(pads.size());
         opt.inputs.clear();
         opt.live_pad = true;
+        if (pad_ui) {
+            opt.frames.ui_input = [&](const ScenarioFrame& frame) {
+                const auto& p = pads[size_t(frame.frame)];
+                frame.world->ui().set_buttons(vita::pad_ui_buttons(
+                    p.buttons, p.lx, p.ly, p.rx, p.ry, false));
+                return true;
+            };
+        }
         opt.frames.begin = [&](const ScenarioFrame& frame, float* dt) {
             const auto& pad = pads[size_t(frame.frame)];
             *dt = pad.dt;
-            frame.player->apply_pad(pad);
+            if (!pad_ui || frame.gameplay_tick) frame.player->apply_pad(pad);
+            else frame.player->apply_live_keys(pad.buttons, false);
             return true;
         };
         opt.frames.end = [&](const ScenarioFrame& frame, double) {

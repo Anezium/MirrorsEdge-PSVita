@@ -13,6 +13,7 @@
 #include "core/package.h"
 #include "core/scenario.h"
 #include "core/ui_runtime.h"
+#include "vita/pad_ui.h"
 #include "player_fixture.h"
 
 #ifndef AMR_SOURCE_DIR
@@ -25,6 +26,21 @@
 #endif
 
 using namespace amr;
+
+TEST(live_pad_ui_preserves_physical_bindings_and_dead_zone) {
+    using vita::pad_ui_buttons;
+    CHECK_EQ(pad_ui_buttons(0, 90, 166, 166, 90, false), 0u);
+    CHECK_EQ(pad_ui_buttons(0, 89, 167, 167, 89, false),
+             ui_button(UiButton::MoveLeft) | ui_button(UiButton::MoveDown) |
+             ui_button(UiButton::CameraRight) | ui_button(UiButton::CameraUp));
+    CHECK_EQ(pad_ui_buttons(kLivePadCross | kLivePadSquare, 128, 128, 128, 128, false),
+             ui_button(UiButton::Accept) | ui_button(UiButton::LeftFace));
+    CHECK_EQ(pad_ui_buttons(kLivePadSelect, 128, 128, 128, 128, true),
+             ui_button(UiButton::Select) | ui_button(UiButton::Start));
+    CHECK_EQ(pad_ui_buttons(kLivePadR | kLivePadL | kLivePadDpadRight, 128, 128, 128, 128, false),
+             ui_button(UiButton::RightShoulder) | ui_button(UiButton::LeftShoulder) |
+             ui_button(UiButton::Right));
+}
 
 TEST(pad_binding_matches_cooked_endpoints_and_dead_zones) {
     CHECK_EQ(pad_binding_axis(128, false, .3f), 0.f);

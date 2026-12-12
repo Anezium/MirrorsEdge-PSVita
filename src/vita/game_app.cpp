@@ -28,6 +28,7 @@
 #include "core/kismet.h"
 #include "core/matinee.h"
 #include "vita/follow_camera.h"
+#include "vita/pad_ui.h"
 #include "vita/w1_meeting.h"
 #include "core/player.h"
 #include "core/props.h"
@@ -944,25 +945,8 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             if (pad_ok && !chord_held) quit_chord_latched = false;
         }
         pad_buttons = quit_chord_latched ? pad.buttons & ~kChord : pad.buttons;
-        uint32_t ui_held = 0;
-        const std::pair<UiButton, uint32_t> buttons[] = {
-            {UiButton::Accept, SCE_CTRL_CROSS}, {UiButton::Back, SCE_CTRL_CIRCLE},
-            {UiButton::Start, SCE_CTRL_START}, {UiButton::Select, SCE_CTRL_SELECT},
-            {UiButton::Left, SCE_CTRL_LEFT}, {UiButton::Right, SCE_CTRL_RIGHT},
-            {UiButton::Up, SCE_CTRL_UP}, {UiButton::Down, SCE_CTRL_DOWN},
-            {UiButton::LeftShoulder, SCE_CTRL_LTRIGGER}, {UiButton::RightShoulder, SCE_CTRL_RTRIGGER},
-            {UiButton::Top, SCE_CTRL_TRIANGLE}, {UiButton::LeftFace, SCE_CTRL_SQUARE}
-        };
-        for (const auto& binding : buttons)
-            if (pad_buttons & binding.second) ui_held |= ui_button(binding.first);
-        const auto stick = [&](uint8_t value, UiButton low, UiButton high) {
-            if (value < 90) ui_held |= ui_button(low);
-            if (value > 166) ui_held |= ui_button(high);
-        };
-        stick(pad.lx, UiButton::MoveLeft, UiButton::MoveRight);
-        stick(pad.ly, UiButton::MoveUp, UiButton::MoveDown);
-        stick(pad.rx, UiButton::CameraLeft, UiButton::CameraRight);
-        stick(pad.ry, UiButton::CameraUp, UiButton::CameraDown);
+        const uint32_t ui_held = pad_ui_buttons(live_pad_buttons(pad_buttons), pad.lx, pad.ly,
+                                                pad.rx, pad.ry, (pad_buttons & SCE_CTRL_START) != 0);
         frame.world->ui().set_buttons(ui_held);
         return true;
     };
