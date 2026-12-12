@@ -10,8 +10,8 @@ from cook_w1_combat_scene import validate_river, validate_terrain_bake
 class W1TerrainTest(unittest.TestCase):
     def test_require_the_component_diffuse_on_the_river_and_its_falls(self):
         header = "material,texture,blend\n"
-        water = "BloodAndWater_Mat,QMeatGround_DM,opaque\n"
-        lip = "BloodWaterfall_Mat,QMeatGround_DM,opaque\n"
+        water = "BloodAndWater_Mat,W1_BloodAndWater,translucent\n"
+        lip = "BloodWaterfall_Mat,W1_BloodAndWater,opaque\n"
         ordinary = "WaterFallBig_Mat,WaterFall,translucent\n"
         valid = header + 2 * water + 2 * lip + 5 * ordinary
         with tempfile.TemporaryDirectory() as tmp:
@@ -20,6 +20,9 @@ class W1TerrainTest(unittest.TestCase):
             validate_river(census)
             for before, after in ((water, ""), (water, "TilingPaper_Mat,TilingPape_DM,opaque\n"),
                                   (water, "BloodAndWater_Mat,T_Base_Tile_DetailNormal,opaque\n"),
+                                  (water, "BloodAndWater_Mat,QMeatGround_DM,opaque\n"),
+                                  (water, water.replace("translucent", "opaque")),
+                                  (lip, lip.replace("opaque", "translucent")),
                                   (lip, ordinary), (ordinary, lip), (lip, water)):
                 with self.subTest(after=after), self.assertRaises(ValueError):
                     census.write_text(valid.replace(before, after, 1), encoding="utf-8")

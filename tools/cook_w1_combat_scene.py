@@ -20,11 +20,11 @@ LEVELS = ("P", "VoT_06b", "VoT_World", "VoT_04_AL", "VoT_04", "VoT_05", "VoT_06b
 EXTRAS = (
     "CH_Alice_Graphic.VorpalBlade.VorpalBlade2_DM",
     "Common.AssetsTest_DM",
+    "Common.Noise_Clouds_C",
     "Common.ParentMaterial.EyeDamage_DM",
     "Common.ParentMaterial.InstanceMat_Default_DM",
     "Engine_MI_Shaders.T_Base_Tile_DetailNormal",
     "GFX_Common.SpawnDistortion",
-    "GFX_WonderlandLight.Lights.DustPanner_01",
     "GiantToys.GiantToys_Marbles_DM",
     "HatterJunk.HatterJunk_DM",
     "Terrain_Glory.Textures.MossGround01_DM",
@@ -83,8 +83,8 @@ def validate_river(census):
     with census.open(encoding="utf-8", newline="") as stream:
         actual = Counter((row["material"], row["texture"], row["blend"]) for row in csv.DictReader(stream)
                          if row["material"] in materials)
-    expected = {("BloodAndWater_Mat", "QMeatGround_DM", "opaque"): 2,
-                ("BloodWaterfall_Mat", "QMeatGround_DM", "opaque"): 2,
+    expected = {("BloodAndWater_Mat", "W1_BloodAndWater", "translucent"): 2,
+                ("BloodWaterfall_Mat", "W1_BloodAndWater", "opaque"): 2,
                 ("WaterFallBig_Mat", "WaterFall", "translucent"): 5}
     if actual != expected:
         raise ValueError(f"Unexpected W1 river surfaces: {actual}")

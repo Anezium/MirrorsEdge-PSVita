@@ -2453,6 +2453,79 @@ bool write_generated_texture(const std::string& dir, const TextureData& tex, std
     return write_vita_texture(tex, path, why);
 }
 
+// BC3 eight-alpha mode. Each 4x4 block stores its own coverage range and
+// sixteen little-endian 3-bit selectors. Uniform blocks only use index 0.
+void encode_bc3_alpha(const uint8_t alpha[16], uint8_t* dst) {
+    const auto range = std::minmax_element(alpha, alpha + 16);
+    dst[0] = *range.second;
+    dst[1] = *range.first;
+    int palette[8] = {dst[0], dst[1]};
+    for (int i = 1; i <= 6; ++i) palette[i + 1] = ((7 - i) * dst[0] + i * dst[1]) / 7;
+    uint64_t bits = 0;
+    for (int i = 0; i < 16; ++i) {
+        int best = 0;
+        for (int j = 1; j < 8; ++j)
+            if (std::abs(palette[j] - alpha[i]) < std::abs(palette[best] - alpha[i])) best = j;
+        bits |= uint64_t(best) << (3 * i);
+    }
+    for (int i = 0; i < 6; ++i) dst[2 + i] = uint8_t(bits >> (8 * i));
+}
+
+// The two river materials reference a BC1 diffuse and a G8 noise map.
+// The opacity expression was stripped. Approximate the fraction of light
+// transmitted through the water with the raw G8 sample (straight alpha).
+// Bake it once into the existing color sample so the GPU needs no extra
+// texture unit. The waterfall lip shares the color but stays depth-writing.
+bool bake_river_texture(const Options& opt, const std::string& diffuse, const std::string& noise,
+                        const std::string& name, std::string* why) {
+    TextureData color, mask;
+    if (!read_vita_texture(diffuse, &color, why) || !read_vita_texture(noise, &mask, why)) return false;
+    if (color.format != TextureFormat::DXT1 || mask.format != TextureFormat::G8 ||
+        color.mips.size() != mask.mips.size() + 1 || mask.mips.empty()) {
+        *why = "unexpected river color or noise format or mip count";
+        return false;
+    }
+    for (size_t level = 0; level < color.mips.size(); ++level) {
+        auto& m = color.mips[level];
+        const auto& g = mask.mips[level ? level - 1 : 0];
+        const int scale = level ? 1 : 2;
+        const size_t blocks = size_t((m.width + 3) / 4) * size_t((m.height + 3) / 4);
+        if (m.width != scale * g.width || m.height != scale * g.height ||
+            g.data.size() != size_t(g.width) * size_t(g.height) || m.data.size() != blocks * 8) {
+            *why = "incompatible river color and noise grids";
+            return false;
+        }
+        std::vector<uint8_t> rgba;
+        if (!decode_texture_mip(m, color.format, &rgba, why)) return false;
+        std::vector<uint8_t> bc3(blocks * 16);
+        size_t block = 0;
+        for (int by = 0; by < m.height; by += 4)
+            for (int bx = 0; bx < m.width; bx += 4, ++block) {
+                uint8_t alpha[16], rgb[16][3];
+                for (int i = 0; i < 16; ++i) {
+                    const int x = std::min(bx + i % 4, m.width - 1);
+                    const int y = std::min(by + i / 4, m.height - 1);
+                    alpha[i] = 255 - g.data[size_t(y / scale) * g.width + x / scale];
+                    std::memcpy(rgb[i], &rgba[4 * (size_t(y) * m.width + x)], 3);
+                }
+                auto* dst = bc3.data() + block * 16;
+                encode_bc3_alpha(alpha, dst);
+                const auto* src = m.data.data() + block * 8;
+                // BC3 always uses the four-color palette. Only three-color
+                // BC1 blocks need to be refitted for that representation.
+                if ((src[0] | src[1] << 8) > (src[2] | src[3] << 8))
+                    std::memcpy(dst + 8, src, 8);
+                else
+                    encode_bc1_block(rgb, dst + 8);
+            }
+        m.data = std::move(bc3);
+        m.bulk_count = m.bulk_size = int32_t(m.data.size());
+    }
+    color.name = color.path = name;
+    color.format = TextureFormat::DXT5;
+    return write_generated_texture(opt.textures, color, why);
+}
+
 struct FloatPage {
     int w = 0, h = 0;
     std::vector<float> px;  // RGBA
@@ -2874,29 +2947,41 @@ int main(int argc, char** argv) {
         material_cache.emplace(material, info);
         return info;
     };
+    bool river_attempted = false, river_baked = false;
+    const std::string river_texture = "W1_BloodAndWater";
     auto mesh_material = [&](Object* component, const RenderSection& section) {
         // VoT uses a paper plane for the river and generic white falls at
         // its lip. Each component selects the matching blood material. Both
         // expression lists expose only normals and a cube, so take the
-        // diffuse from the compiled resource for the opaque color proxy.
-        const bool plane = section.material && section.material->name == names().make("TilingPaper_Mat");
-        const bool falls = section.material && section.material->name == names().make("WaterFallBig_Mat");
-        if (opt.material_recovery && (plane || falls)) {
-            const auto* overrides = prop_array(component, "Materials");
-            const int32_t i = section.source_index;
-            if (overrides && overrides->data && i >= 0 && i < overrides->num) {
-                Object* water = reinterpret_cast<Object* const*>(overrides->data)[i];
-                if (water && water->name == names().make(plane ? "BloodAndWater_Mat" : "BloodWaterfall_Mat")) {
-                    MaterialInfo info = material_for(water);
-                    if (recover_material_texture(lk, water, &info) && diffuse_suffix(info.texture) &&
-                        !texture_path(opt, info.texture_name).empty()) {
-                        info.blend = MaterialBlend::Opaque;
-                        return info;
-                    }
-                }
+        // diffuse from the compiled resource.
+        if (!opt.material_recovery || !section.material || !component || !component->package ||
+            component->package->name() != "Chapter1_W1_VoT_04") return material_for(section.material);
+        const bool plane = section.material->name == names().make("TilingPaper_Mat");
+        const bool falls = section.material->name == names().make("WaterFallBig_Mat");
+        if (!plane && !falls) return material_for(section.material);
+        const auto* overrides = prop_array(component, "Materials");
+        const int32_t i = section.source_index;
+        if (!overrides || !overrides->data || i < 0 || i >= overrides->num) return material_for(section.material);
+        Object* water = reinterpret_cast<Object* const*>(overrides->data)[i];
+        if (!water || water->name != names().make(plane ? "BloodAndWater_Mat" : "BloodWaterfall_Mat"))
+            return material_for(section.material);
+        MaterialInfo info = material_for(water);
+        if (!recover_material_texture(lk, water, &info) || info.texture_name != "QMeatGround_DM")
+            return material_for(section.material);
+        const auto diffuse = texture_path(opt, info.texture_name);
+        if (diffuse.empty()) return material_for(section.material);
+        if (!river_attempted) {
+            river_attempted = true;
+            const auto noise = texture_path(opt, "Noise_Clouds_C");
+            if (!noise.empty()) {
+                std::string why;
+                river_baked = bake_river_texture(opt, diffuse, noise, river_texture, &why);
+                if (!river_baked) note(&stats, "river alpha unavailable: " + why);
             }
         }
-        return material_for(section.material);
+        if (river_baked) info.texture_name = river_texture;
+        if (falls || !river_baked) info.blend = MaterialBlend::Opaque;
+        return info;
     };
     std::unordered_set<std::string> missing_textures;
     std::unordered_map<std::string, host::SceneTextureAlpha> texture_alpha;
