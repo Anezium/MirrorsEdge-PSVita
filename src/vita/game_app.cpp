@@ -25,6 +25,8 @@
 #include "core/audio_runtime.h"
 #include "core/game.h"
 #include "core/movement.h"
+#include "core/kismet.h"
+#include "core/matinee.h"
 #include "vita/follow_camera.h"
 #include "core/player.h"
 #include "core/props.h"
@@ -759,6 +761,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
 
     GameAppStats* out = st;
     int camera_pulls = 0;
+    bool directed_last_frame = false;
     int pad_errors = 0;
     int frames_stopped = 0;
     unsigned long long last_frame_us = now_us();
@@ -1251,8 +1254,36 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                 const Vec3 pivot{loc.x, loc.y, loc.z + eye};
                 Vec3 desired = camera_offset_position(pivot, yaw, pitch, kViewOffsetBack,
                                                        kViewOffsetRight, kViewOffsetUp);
-                CollisionWorld* cw = movement_collision_for(pivot);
-                if (w1_scene && cw) {
+                // Autopilot otherwise keeps following Alice throughout a cut.
+                // Take the live Director's transform without changing the POV
+                // cache used for movement and streaming. Live pad already runs
+                // the cooked camera scripts above.
+                bool directed = false;
+                if (w1_scene && world.kismet()) {
+                    Matinee* matinee = world.kismet()->matinee();
+                    Object* target = nullptr;
+                    Vec3 position{};
+                    if (matinee && matinee->director_view(position, &target) != Matinee::DirectorView::None &&
+                        target && world.is_live(target)) {
+                        const float angle = world.get_float(target, "FOVAngle");
+                        if (angle > 1.f && angle < 179.f) {
+                            const Rot3 rot = world.get_rot(target, "Rotation");
+                            desired = position;
+                            yaw = ue_rotator_to_radians(rot.yaw);
+                            pitch = ue_rotator_to_radians(rot.pitch);
+                            fov_horizontal = angle;
+                            directed = true;
+                        }
+                    }
+                }
+                if (directed != directed_last_frame) {
+                    log_line(log, "render director f%d active %d", frame.frame, int(directed));
+                    directed_last_frame = directed;
+                }
+                CollisionWorld* cw = directed ? nullptr : movement_collision_for(pivot);
+                if (directed) {
+                    renderer.set_character_visible(!world.get_bool(pawn, "bHidden"));
+                } else if (w1_scene && cw) {
                     const auto view = w1_follow_view(*cw, pivot, yaw, pitch, kViewOffsetBack,
                                                      kViewOffsetRight, kViewOffsetUp);
                     desired = view.position;
