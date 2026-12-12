@@ -37,6 +37,8 @@ DEFAULT_DEC = os.path.normpath(os.path.join(
 def read_fstring(d, p):
     n = struct.unpack_from(">i", d, p)[0]
     p += 4
+    if (n if n >= 0 else -2 * n) > len(d) - p:
+        raise ValueError("truncated folder name")
     if n < 0:
         return d[p:p - 2 * n].decode("utf-16-be").rstrip("\0"), p - 2 * n
     return d[p:p + n].decode("latin-1").rstrip("\0"), p + n
@@ -53,9 +55,13 @@ def summary_layout(d):
     _, p = read_fstring(d, p)
     p += 4 + 4 * 7 + 4 * 4 + 16  # flags, name..depends, 3 guid fields, thumb, guid
     gens = struct.unpack_from(">i", d, p)[0]
+    if gens < 0 or 12 * gens + 20 > len(d) - p:
+        raise ValueError("invalid generation count")
     p += 4 + 12 * gens + 8  # generations, engine, cooker
     comp_off = p
     nchunks = struct.unpack_from(">i", d, p + 4)[0]
+    if nchunks < 0 or 16 * nchunks > len(d) - p - 8:
+        raise ValueError("invalid chunk count")
     chunks = [struct.unpack_from(">iiii", d, p + 8 + 16 * i) for i in range(nchunks)]
     return comp_off, chunks
 
