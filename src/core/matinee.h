@@ -172,6 +172,12 @@ private:
         std::vector<TrackInst> tracks;
     };
 
+    struct SoundTrack {
+        Object* track = nullptr;
+        bool dialogue = false;
+        uint32_t instance = 0; // mixer handle, never serialized
+    };
+
     struct Play {
         Object* op = nullptr;
         Object* data = nullptr;
@@ -191,6 +197,7 @@ private:
         // Include the initial event position once when playback first advances.
         bool include_initial_position = false;
         std::vector<GroupInst> groups;
+        std::vector<SoundTrack> sounds;
         std::map<std::string, size_t> group_index;
         // Name-key index of the same groups: lookup_actor resolves a track's
         // GroupName every tick, and building a lower-case std::string for the
@@ -219,6 +226,8 @@ private:
     void fire_events(Play* play, GroupInst* gi, TrackInst* ti, float time, float prev, bool jump,
                      bool include_prev);
     void notify_event(Play* play, const std::string& name);
+    void stop_sounds(Play* play, bool finishing);
+    void play_sounds(Play* play, float time, float prev, bool include_prev);
 
     // Track helpers.
     CurveRef curve(Object* owner, const char* struct_prop) const;

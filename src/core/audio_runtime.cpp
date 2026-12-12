@@ -2437,6 +2437,17 @@ Object* AudioRuntime::actor_play_sound(Object* actor, Object* cue, const Vec3* l
     return nullptr;  // AActor::PlaySound returns nothing in this cook
 }
 
+uint32_t AudioRuntime::play_director_cue(Object* cue, float volume, float pitch) {
+    return start_cue(cue, nullptr, nullptr, nullptr, nullptr, volume, pitch, false, false,
+                     "Matinee");
+}
+
+void AudioRuntime::stop_director_cue(uint32_t instance) {
+    if (!instance || !bindings_.count(instance)) return;
+    mixer_.stop(instance);
+    stop_binding(instance, true);
+}
+
 void AudioRuntime::play_ui_sound(Object* cue) {
     start_cue(cue, nullptr, nullptr, nullptr, nullptr, 1.f, 1.f, false, false,
               "PlayMenuSound", nullptr, true);

@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "actor_collision.h"
+#include "audio_runtime.h"
 #include "kismet.h"
 #include "movement.h"
 #include "particle_source.h"
@@ -773,19 +774,16 @@ void Matinee::init_play(Object* op, Play* play) {
                      "and dropped");
                 divergences_["camera fade"]++;
             } else if (cls == "Engine.InterpTrackSound") {
-                note("matinee-sound",
-                     "Matinee: InterpTrackSound needs an audio device; its SoundCue keys are counted "
-                     "and dropped");
-                divergences_["sound cues"]++;
+                if (array_count(g, "Sounds") > 0) play->sounds.push_back({g, false});
             } else if (!kMatineeConsumesAnimControl && cls == "Engine.InterpTrackAnimControl") {
                 note("matinee-anim",
                      "Matinee: InterpTrackAnimControl drives the skeletal animation system, which is "
                      "not simulated; its slots and sequences are counted and dropped");
                 divergences_["anim control"]++;
             } else if (cls == "Engine.InterpTrackFaceFX") {
+                if (array_count(g, "FaceFXSeqs") > 0) play->sounds.push_back({g, true});
                 note("matinee-facefx",
-                     "Matinee: InterpTrackFaceFX needs the FaceFX runtime; its keys are counted and "
-                     "dropped");
+                     "Matinee: Director dialogue uses the paired SoundCue keys without facial morphs");
                 divergences_["FaceFX"]++;
             } else if (cls == "Engine.InterpTrackParticleReplay" ||
                        cls == "Engine.InterpTrackEventPPEffect" ||
@@ -805,6 +803,9 @@ void Matinee::init_play(Object* op, Play* play) {
             }
         }
     }
+    // Only directed sequences have a listener-relative cinematic mix. Leave
+    // looping ambient sounds to the existing spatial audio path.
+    if (!play->director || play->looping) play->sounds.clear();
     play->initialized = true;
 }
 
@@ -1228,6 +1229,7 @@ void Matinee::stop_play(Play* play, bool restore) {
 
 void Matinee::terminate(Play* play, bool restore) {
     if (!play) return;
+    stop_sounds(play, true);
     std::set<Object*> finished;
     for (GroupInst& gi : play->groups) {
         for (TrackInst& ti : gi.tracks) {
@@ -1303,9 +1305,53 @@ void Matinee::fire_output(Play* play, int index) {
 // ---------------------------------------------------------------------------
 // Track evaluation
 // ---------------------------------------------------------------------------
+void Matinee::stop_sounds(Play* play, bool finishing) {
+    if (play->sounds.empty()) return;
+    auto* audio = audio_instance(vm_);
+    for (auto& lane : play->sounds) {
+        if (!lane.instance) continue;
+        if (audio && (!finishing || !apt::property(lane.track, "bContinueSoundOnMatineeEnd").flag()))
+            audio->stop_director_cue(lane.instance);
+        lane.instance = 0;
+    }
+}
+
+void Matinee::play_sounds(Play* play, float time, float prev, bool include_prev) {
+    auto* audio = audio_instance(vm_);
+    if (!audio || time <= prev) return;
+    for (auto& lane : play->sounds) {
+        auto* track = lane.track;
+        if (apt::property(track, "bDisableTrack").flag() ||
+            apt::property(track, "bPlayOnReverse").flag()) continue;
+        const auto keys = apt::property(track, lane.dialogue ? "FaceFXSeqs" : "Sounds");
+        const auto cues = apt::property(track, "FaceFXSoundCueKeys");
+        // FaceFX stores times and references as parallel arrays. Do not guess
+        // a voice from a localized clip name, or pair a truncated table.
+        if (lane.dialogue && keys.array().num != cues.array().num) continue;
+        for (int i = 0; i < keys.array().num; ++i) {
+            const auto key = keys.element(i);
+            const float at = key.field(lane.dialogue ? "StartTime" : "Time")
+                                .as<float>(PropKind::Float, INFINITY);
+            if (!(at <= time && (at > prev || (include_prev && at == prev)))) continue;
+            auto* cue = lane.dialogue ? cues.element(i).field("FaceFXSoundCue").object()
+                                      : key.field("Sound").object();
+            if (!apt::is_a(cue, "SoundCue")) continue;
+            const float volume = key.field("Volume").as<float>(PropKind::Float, 1.f);
+            const float pitch = key.field("Pitch").as<float>(PropKind::Float, 1.f);
+            if (!std::isfinite(volume) || !std::isfinite(pitch) || pitch <= 0.f) continue;
+            audio->stop_director_cue(lane.instance);
+            lane.instance = audio->play_director_cue(cue, volume, pitch);
+        }
+    }
+}
+
 void Matinee::update_tracks(Play* play, float time, float prev, bool jump, bool include_prev,
                             float simulation_dt) {
     if (!play) return;
+    if (!play->sounds.empty()) {
+        if (jump || time < prev) stop_sounds(play, false);
+        else if (simulation_dt > 0.f) play_sounds(play, time, prev, include_prev);
+    }
     for (GroupInst& gi : play->groups) {
         for (TrackInst& ti : gi.tracks)
             update_track(play, &gi, &ti, time, prev, jump, include_prev, simulation_dt);
@@ -1722,11 +1768,13 @@ void Matinee::remove_level(const std::unordered_set<Object*>& removed) {
         auto& p = it->second;
         bool discard = removed.count(p.op) || removed.count(p.data) ||
                        (p.director && removed.count(p.director));
+        for (const auto& lane : p.sounds) discard |= removed.count(lane.track) != 0;
         for (const auto& gi : p.groups) {
             discard |= removed.count(gi.group) != 0;
             for (const auto& ti : gi.tracks) discard |= removed.count(ti.track) != 0;
         }
         if (discard) {
+            stop_sounds(&p, false);
             if (p.director)
                 directors_.erase(std::remove(directors_.begin(), directors_.end(), &p), directors_.end());
             it = plays_.erase(it);
