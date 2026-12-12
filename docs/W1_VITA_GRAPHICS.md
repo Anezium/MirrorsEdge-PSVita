@@ -6,6 +6,9 @@ three enemies and the scripted gate at the end of the fight. Progression
 from the title screen, later chapters, checkpoint recovery and free
 exploration outside this section have separate requirements.
 
+See the [physical console measurements](W1_VITA_HARDWARE.md) for timings,
+the controller recording and outstanding audio issues.
+
 ## Build and stage
 
 Start with the [BLES01265 host cook](COOKED_PS3.md#assemble-the-first-combat-for-host-verification).
