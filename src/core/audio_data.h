@@ -18,6 +18,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -246,7 +247,11 @@ bool audio_read_wave_payload(const Package& pkg, int32_t export_index, AudioWave
 // `wave_package`/`wave_object` (plus volume, pitch, duration and the looping
 // flag) instead of an inventory index, so the runtime can resolve them against
 // audio-manifest.txt. Returns false when `cue` is not an Engine.SoundCue.
-bool audio_capture_cue(Object* cue, AudioCueInfo* out);
+// For an imported Engine.SoundNodeWave with no loaded export, the resolver
+// receives the exact localized package and object path. Return false to leave
+// the import unresolved. It must not retain pointers into the level.
+using AudioImportedWave = std::function<bool(AudioNodeInfo&)>;
+bool audio_capture_cue(Object* cue, AudioCueInfo* out, const AudioImportedWave& resolve = {});
 
 // Locates the end of the tagged property list inside an instance body and
 // returns the offset of the cooked native tail. Handles the state frame of

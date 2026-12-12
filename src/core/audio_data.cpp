@@ -978,6 +978,8 @@ struct Builder {
 // every node keeps its wave object reference in wave_package/wave_object.
 struct LiveCapture {
     AudioCueInfo* cue = nullptr;
+    const Package* package = nullptr;
+    AudioImportedWave resolve;
     std::unordered_set<Object*> visited;
 
     static bool class_chain_has(const Object* o, const char* name) {
@@ -997,11 +999,39 @@ struct LiveCapture {
         return path;
     }
 
+    // Streaming leaves a synthesized, classless import when the localized
+    // UPK is absent. Its outer chain still carries the full wave path. Check
+    // the import class before looking it up in the converter's INT keyspace.
+    int imported_wave(Object* o, int parent, int depth) {
+        if (!resolve || !package || !o->synthesized || o->package ||
+            o->kind != ObjKind::Object) return -1;
+        const auto& imports = package->imports();
+        const auto path = o->path();
+        for (size_t i = 0; i < imports.size(); ++i) {
+            const auto& im = imports[i];
+            if (im.name != o->name || names().str(im.class_package) != "Engine" ||
+                names().str(im.class_name) != "SoundNodeWave" ||
+                package->path_of(-int32_t(i) - 1) != path) continue;
+            AudioNodeInfo n;
+            n.cls = "SoundNodeWave";
+            n.depth = depth;
+            n.parent = parent;
+            n.wave_package = cue->package + "_LOC_INT";
+            n.path = n.wave_object = path;
+            if (!resolve(n)) return -1;
+            ++cue->node_classes[n.cls];
+            cue->max_depth = std::max(cue->max_depth, depth);
+            cue->nodes.push_back(std::move(n));
+            return int(cue->nodes.size()) - 1;
+        }
+        return -1;
+    }
+
     int capture(Object* o, int parent, int depth) {
         if (!o || depth > 64) return -1;
         if (visited.count(o)) return -1;
         visited.insert(o);
-        if (!o->cls) return -1;
+        if (!o->cls) return imported_wave(o, parent, depth);
         AudioNodeInfo n;
         n.path = object_path(o);
         n.cls = class_name(o);
@@ -1056,7 +1086,7 @@ struct LiveCapture {
 
 }  // namespace
 
-bool audio_capture_cue(Object* cue, AudioCueInfo* out) {
+bool audio_capture_cue(Object* cue, AudioCueInfo* out, const AudioImportedWave& resolve) {
     if (!cue || !cue->cls || !out) return false;
     if (!LiveCapture::is_cue(cue)) return false;
     *out = AudioCueInfo();
@@ -1079,6 +1109,8 @@ bool audio_capture_cue(Object* cue, AudioCueInfo* out) {
     out->category = audio_category_for_class(out->sound_class);
     LiveCapture cap;
     cap.cue = out;
+    cap.package = cue->package;
+    cap.resolve = resolve;
     if (Object* first = get_object(cue, "FirstNode")) out->first_node = cap.capture(first, -1, 0);
     return true;
 }

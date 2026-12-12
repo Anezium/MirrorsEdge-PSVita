@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <map>
 #include <string>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -278,11 +279,40 @@ TEST(audio_route_refreshes_listener_and_respects_cooked_ranges_required_data) {
         return line.rfind(market, 0) == 0;
     }), 1);
     int violin_ticks = 0, voices = 0, music_ticks = 0;
+    // Two visits to Touch_4 and one to Touch_6. The voice duration varies
+    // with the locale and codec. The six starts and the gains do not.
+    const std::string kids = "VO_HoundsditchKids.1_1_A_";
+    const std::string alice = "VO_Alice.1_1_B_";
+    const std::string key = " asset=Chapter1_L1_LSP_DocUp_LOC_INT|";
+    std::map<int, std::string> starts{
+        {122, kids + "1_HoundsditchKids"}, {140, alice + "1_Alice"},
+        {370, kids + "1_HoundsditchKids"}, {388, alice + "1_Alice"},
+        {465, kids + "2_HoundsditchKids"}, {483, alice + "2_Alice"}};
+    std::map<int, double> dialogue_peak;
     double music_energy = 0;
     double minimum = 1e9, maximum = 0;
     for (const auto& line : trace) {
         if (line.rfind("level voice ",0) != 0) continue;
         ++voices;
+        const auto at = line.find(key);
+        if (at != line.npos) {
+            const int id = int(field(line, "id"));
+            const auto first = at + key.size();
+            const auto wave = line.substr(first, line.find(' ', first) - first);
+            if (!dialogue_peak.count(id)) {
+                auto it = starts.find(int(field(line, "tick")));
+                CHECK(it != starts.end());
+                if (it != starts.end()) {
+                    CHECK(wave == it->second);
+                    starts.erase(it);
+                }
+            }
+            const bool spatial = wave.rfind(kids, 0) == 0;
+            CHECK_EQ(field(line, "spatial"), spatial ? 1.0 : 0.0);
+            CHECK_NEAR(field(line, "graph"), (spatial ? 0.65 : 0.75) * 0.75, 1e-6);
+            dialogue_peak[id] = std::max(dialogue_peak[id], field(line, "peak_r"));
+            continue;
+        }
         if (line.find("Mystery_AMB_1_LOOP_PnoCello") != std::string::npos) {
             if (!music_ticks) {
                 CHECK_EQ(field(line,"tick"),284.0);
@@ -303,6 +333,9 @@ TEST(audio_route_refreshes_listener_and_respects_cooked_ranges_required_data) {
         CHECK_NEAR(field(line,"graph"),0.45*0.75,1e-6);
         CHECK_EQ(field(line,"radius_max"),1500.0);
     }
+    CHECK(starts.empty());
+    CHECK_EQ(dialogue_peak.size(), size_t(6));
+    for (const auto& voice : dialogue_peak) CHECK(voice.second > 100.0);
     CHECK(voices > 5000); CHECK_EQ(violin_ticks, ps3 ? 861 : 855);
     CHECK(minimum > 3000 && minimum < 3300);
     CHECK(maximum > 4000 && maximum < 4100);

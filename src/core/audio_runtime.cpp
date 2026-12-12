@@ -1900,7 +1900,17 @@ AudioRuntime::CueEntry* AudioRuntime::cue_entry(Object* cue) {
     auto it = cues_.find(cue);
     if (it != cues_.end()) return &it->second;
     CueEntry entry;
-    if (audio_capture_cue(cue, &entry.info)) {
+    auto imported = [this](AudioNodeInfo& n) {
+        const auto* asset = lookup_asset(n.wave_package, n.wave_object);
+        if (!asset || !std::isfinite(asset->volume) || !std::isfinite(asset->pitch) ||
+            asset->volume < 0 || asset->pitch <= 0) return false;
+        n.wave_volume = asset->volume;
+        n.wave_pitch = asset->pitch;
+        n.wave_duration = float(asset_seconds(*asset));
+        n.wave_looping = asset->loop_length != 0;
+        return true;
+    };
+    if (audio_capture_cue(cue, &entry.info, imported)) {
         entry.captured = true;
         entry.random_used.assign(0, 0);
         ++stats_.cues;
