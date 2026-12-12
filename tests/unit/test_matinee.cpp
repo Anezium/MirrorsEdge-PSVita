@@ -2,7 +2,8 @@
 // float property tracks, event tracks, completion/reverse/loop/stop, plus one
 // real-level case over the cooked Cin_114 camera Matinee.
 //
-// Without the user's unpacked packages every case prints SKIP and passes.
+// AMR_PACKAGE_DIR selects a complete unpacked package set. Event boundary
+// cases also run without game data, using a minimal reflected Engine package.
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -23,24 +24,42 @@
 #include "core/props.h"
 #include "core/vm.h"
 #include "core/world.h"
+#include "synthetic_package.h"
 #include "test.h"
+
+#ifndef AMR_SOURCE_DIR
+#define AMR_SOURCE_DIR "."
+#endif
 
 using namespace amr;
 
 namespace {
 
-const char* kDataDir = "/Users/anezium/vita-j0/madness-spike/amr-data/packages";
+const char* configured_dir(const char* key) {
+    const char* dir = std::getenv(key);
+    return dir && *dir ? dir : nullptr;
+}
 
-bool data_available() {
-    std::FILE* f = std::fopen((std::string(kDataDir) + "/Engine.upk").c_str(), "rb");
+const char* package_dir() {
+    if (const char* dir = configured_dir("AMR_PACKAGE_DIR")) return dir;
+    return AMR_SOURCE_DIR "/../amr-data/packages";
+}
+
+bool has_package(const std::string& name) {
+    std::FILE* f = std::fopen((std::string(package_dir()) + "/" + name + ".upk").c_str(), "rb");
     if (!f) return false;
     std::fclose(f);
     return true;
 }
 
+bool data_available() {
+    // An explicitly configured but missing or incomplete dataset must fail.
+    return configured_dir("AMR_PACKAGE_DIR") || has_package("Core") || has_package("Engine");
+}
+
 bool skip_if_no_data() {
     if (data_available()) return false;
-    std::printf("    SKIP: %s is not present\n", kDataDir);
+    std::printf("    SKIP: set AMR_PACKAGE_DIR to unpacked game data (default %s)\n", package_dir());
     return true;
 }
 
@@ -48,8 +67,13 @@ bool load_and_link(const std::vector<std::string>& names, Linker* lk, InstanceSt
                    std::unique_ptr<Package> extra = {}) {
     for (const std::string& n : names) {
         std::string err;
-        auto p = Package::load_file(std::string(kDataDir) + "/" + n + ".upk", &err);
-        if (!p) return false;
+        const auto path = std::string(package_dir()) + "/" + n + ".upk";
+        auto p = Package::load_file(path, &err);
+        if (!p) {
+            std::printf("    Matinee: %s: %s\n", path.c_str(), err.c_str());
+            CHECK(p);
+            return false;
+        }
         lk->add_package(std::move(p));
     }
     if (extra) lk->add_package(std::move(extra));
@@ -256,7 +280,6 @@ struct Fixture {
     bool ok = false;
 
     bool load(const std::vector<std::string>& packages, std::unique_ptr<Package> extra = {}) {
-        if (!data_available()) return false;
         if (!load_and_link(packages, &lk, &inst, std::move(extra))) return false;
         vm = std::make_unique<Vm>(lk);
         vm->register_core_natives();
@@ -458,11 +481,15 @@ TEST(matinee_move_track_moves_actor_and_completes) {
 
 TEST(matinee_move_track_carries_dollhouse_brush_into_live_sweeps) {
     if (skip_if_no_data()) return;
-    const char* dir = std::getenv("AMR_W1_FIGHT_PACKAGES");
-    if (!dir) { std::puts("    SKIP: AMR_W1_FIGHT_PACKAGES is not set"); return; }
+    const std::string level = "Chapter1_W1_VoT_06_S";
+    const char* dir = configured_dir("AMR_W1_FIGHT_PACKAGES");
+    if (!dir && !configured_dir("AMR_PACKAGE_DIR") && !has_package(level)) {
+        std::puts("    SKIP: set AMR_W1_FIGHT_PACKAGES to the W1 packages");
+        return;
+    }
+    if (!dir) dir = package_dir();
     Fixture f;
     std::string err;
-    const std::string level = "Chapter1_W1_VoT_06_S";
     auto package = Package::load_file(std::string(dir) + "/" + level + ".upk", &err);
     CHECK(package);
     if (!package) return;
@@ -878,6 +905,52 @@ TEST(matinee_event_track_fires_own_named_output) {
 }
 
 namespace {
+// Run the same Matinee and Kismet code, including reflected nested arrays
+// and named output dispatch, on machines without any retail packages.
+bool load_event_engine(Fixture& f) {
+    if (data_available()) return f.load(kEnginePackages);
+    amrtest::Pkg e;
+    const auto object = e.imp("Core", "Class", "Object");
+    const auto objects = e.add_prop(0, "ObjectRef", e.objp);
+    auto array_of = [&](const char* name, int32_t type) {
+        return amrtest::PropSpec{name, e.arrp, 0, e.add_prop(0, name, e.structp, 0, type)};
+    };
+    const auto link = e.add_named_struct("SeqOpOutputInputLink",
+        {{"LinkedOp", e.objp}, {"InputLinkIdx", e.intp}});
+    const auto output = e.add_named_struct("SeqOpOutputLink",
+        {{"LinkDesc", e.strp}, {"bHasImpulse", e.boolp}, {"bDisabled", e.boolp},
+         array_of("Links", link)});
+    const auto variable = e.add_named_struct("SeqVarLink",
+        {{"LinkDesc", e.strp}, {"LinkedVariables", e.arrp, 0, objects}});
+    const auto key = e.add_named_struct("EventTrackKey", {{"Time", e.floatp}, {"EventName", e.namep}});
+    const auto seq_obj = e.add_class("SequenceObject", object, {{"ParentSequence", e.objp}}, {});
+    const auto op = e.add_class("SequenceOp", seq_obj,
+        {{"bActive", e.boolp}, {"ActivateCount", e.intp}, array_of("OutputLinks", output),
+         array_of("VariableLinks", variable)}, {});
+    const auto action = e.add_class("SequenceAction", op, {}, {});
+    const auto latent = e.add_class("SeqAct_Latent", action, {}, {});
+    const auto event = e.add_class("SequenceEvent", op, {{"TriggerCount", e.intp}}, {});
+    const auto var = e.add_class("SequenceVariable", seq_obj, {}, {});
+    e.add_class("Sequence", op, {{"SequenceObjects", e.arrp, 0, objects}}, {});
+    e.add_class("SeqEvent_RemoteEvent", event, {{"EventName", e.namep}}, {});
+    e.add_class("SeqVar_Bool", var, {{"bValue", e.intp}}, {});
+    e.add_class("SeqAct_SetBool", action, {{"DefaultValue", e.boolp}}, {});
+    e.add_class("SeqAct_Interp", latent,
+        {{"Position", e.floatp}, {"PlayRate", e.floatp}, {"bLooping", e.boolp},
+         {"bIsPlaying", e.boolp}, {"bPaused", e.boolp}, {"bReversePlayback", e.boolp}}, {});
+    e.add_class("InterpData", var, {{"InterpLength", e.floatp}, {"InterpGroups", e.arrp, 0, objects}}, {});
+    e.add_class("InterpGroup", object, {{"GroupName", e.namep}, {"InterpTracks", e.arrp, 0, objects}}, {});
+    e.add_class("InterpTrackMove", object, {}, {});
+    e.add_class("InterpTrackEvent", object,
+        {array_of("EventTrack", key), {"bFireEventsWhenForwards", e.boolp},
+         {"bFireEventsWhenBackwards", e.boolp}, {"bFireEventsWhenJumpingForwards", e.boolp}}, {});
+    auto engine = Package::load("Engine", e.b.build(), nullptr);
+    if (!engine || !f.load({}, std::move(engine))) return false;
+    CHECK(f.lk.errors().empty());
+    CHECK_EQ(f.inst.failures, 0);
+    return true;
+}
+
 Object* boundary_event_track(Fixture& f, Rig& r, const std::vector<float>& times,
                              bool backwards = false) {
     Builder b = f.builder();
@@ -902,7 +975,7 @@ Object* boundary_event_track(Fixture& f, Rig& r, const std::vector<float>& times
 
 TEST(matinee_zero_event_once_per_start_not_hold_pause_or_seek) {
     Fixture f;
-    CHECK(f.load(kEnginePackages));
+    CHECK(load_event_engine(f));
     if (!f.ok) return;
     Rig r = make_rig(f, "Actor");
     Builder b = f.builder();
@@ -943,7 +1016,7 @@ TEST(matinee_zero_event_once_per_start_not_hold_pause_or_seek) {
 
 TEST(matinee_forward_seek_respects_the_authored_event_track_flags) {
     Fixture f;
-    CHECK(f.load(kEnginePackages));
+    CHECK(load_event_engine(f));
     if (!f.ok) return;
     Rig r = make_rig(f, "Actor");
     Object* track = boundary_event_track(f, r, {.25f}, true);
@@ -970,7 +1043,7 @@ TEST(matinee_forward_seek_respects_the_authored_event_track_flags) {
 
 TEST(matinee_zero_event_repeats_only_on_forward_wrap) {
     Fixture f;
-    CHECK(f.load(kEnginePackages));
+    CHECK(load_event_engine(f));
     if (!f.ok) return;
     Rig r = make_rig(f, "Actor", true);
     CHECK(boundary_event_track(f, r, {0.f}));
@@ -987,7 +1060,7 @@ TEST(matinee_zero_event_repeats_only_on_forward_wrap) {
 
 TEST(matinee_reverse_includes_start_and_arrival_boundaries_once) {
     Fixture f;
-    CHECK(f.load(kEnginePackages));
+    CHECK(load_event_engine(f));
     if (!f.ok) return;
     Rig r = make_rig(f, "Actor");
     CHECK(boundary_event_track(f, r, {0.f, 1.f}, true));
@@ -1003,7 +1076,7 @@ TEST(matinee_reverse_includes_start_and_arrival_boundaries_once) {
 
 TEST(matinee_event_does_not_fire_early_near_upper_boundary) {
     Fixture f;
-    CHECK(f.load(kEnginePackages));
+    CHECK(load_event_engine(f));
     if (!f.ok) return;
     Rig r = make_rig(f, "Actor");
     CHECK(boundary_event_track(f, r, {.25f}));
