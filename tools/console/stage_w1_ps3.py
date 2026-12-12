@@ -21,6 +21,7 @@ TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 from amr_stage_pack import PackError, parse_audio_manifest  # noqa: E402
 from cook_w1_combat_scene import cook as cook_scene  # noqa: E402
+from w1_audio_prefetch import write_prefetch_plan  # noqa: E402
 
 PROFILE = "w1fight"
 # LF-terminated observations from the Xenon W1 combat replay. A pawn hash
@@ -87,6 +88,14 @@ def characters(build, common, packages, stage, work):
     require(len(list(alice.glob("*.vsk"))) == 5 and len(list(alice.glob("*.van"))) == 3,
             "Incomplete Wonderland character conversion")
     require(len(list(npc.glob("*.vsk"))) == 30, "Incomplete Chapter 1 combat conversion")
+    meeting = work / "meeting"
+    run([build / "amr_npc", *common, "--convert", "--cin121b", "--cap", "512",
+         "--levels", "Chapter1_W1_Cin_121b", "--out", meeting], work / "meeting.log")
+    for rel in ("cat.vsk", "head.vsk", "cat_talk.van", "cat_idle.van", "alice_meet.van",
+                "alice_walk.van", "textures/cin121b_cat.vtex", "textures/cin121b_eyes.vtex"):
+        require((meeting / rel).is_file() and not (npc / rel).exists(),
+                f"Missing or conflicting 121b export {rel}")
+        (meeting / rel).rename(npc / rel)
 
 
 def artwork(args, stage, work, names):
@@ -116,6 +125,12 @@ def artwork(args, stage, work, names):
 
 def check_render_inputs(data, log, previous=None):
     """Verify combat binding and pose rows plus sound and particle activity."""
+    for role, bones, first, last in ((b"Alice", 104, 42, 780), (b"Cat", 63, 88, 729)):
+        poses = re.findall(rb"^meeting " + role + rb" f(\d+) .* bones=(\d+) hash=([0-9a-f]+)$",
+                           data, re.M)
+        require([int(frame) for frame, _, _ in poses] == list(range(first, last + 1)) and
+                all(int(count) == bones for _, count, _ in poses) and
+                len({pose for _, _, pose in poses}) >= 500, f"Missing or frozen {role!r} in {log}")
     for kind, (count, digest) in COMBAT.items():
         lines = re.findall(rb"^combat " + kind + rb" .*\n", data, re.M)
         require(len(lines) == count and hashlib.sha256(b"".join(lines)).hexdigest() == digest,
@@ -180,6 +195,7 @@ def prepare(args):
         cmd = [build / "amr_world", packages, "--coalesced", cfg, "--level-collision-cache", levels,
                "--level-collision", "2", "--release-packages", "--pawn-bit-hash", "--kismet-trace",
                "--memory", "--root-profile", "--audio-trace", "--combat-visual", stage / "vita-npc",
+               "--meeting-visual", stage,
                "--particle-life", "1", "--particle-cook", stage / "particles", "--particle-vis", "1",
                *options]
         if mode == "async":
@@ -189,10 +205,16 @@ def prepare(args):
         data = log.read_bytes()
         check_packed_log(data, native / (STARTUP[-1] + ".nrm"), traces, mode == "async")
         audio_events = check_render_inputs(data, log, audio_events)
+        if mode == "async":
+            require(re.findall(rb"^meeting .+$", data, re.M) ==
+                    re.findall(rb"^meeting .+$", (out / "sync.log").read_bytes(), re.M),
+                    "The two loaders produced different cinematic poses")
         results[mode] = [row for row in data.decode(errors="replace").splitlines()
                          if row.startswith(("pawn bit hash ", "audio cues ", "particle visual: "))]
     require(files == inventory(stage), "The replays modified the staged content")
-    report = dict(pack_id=identity, audio_events=len(audio_events),
+    prefetch = write_prefetch_plan(stage / "vita-audio", (out / "sync.log").read_bytes())
+    files = inventory(stage)
+    report = dict(pack_id=identity, audio_events=len(audio_events), prefetch=prefetch,
                   file_count=len(files), bytes=sum(f["bytes"] for f in files),
                   raw=info, replays=results, files=files)
     (out / "manifest.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

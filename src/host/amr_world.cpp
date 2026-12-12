@@ -14,6 +14,7 @@
 //             [--anim-trace DIR] [--anim-every N] [--anim-poses F,F,...]
 //             [--anim-slide FILE] [--anim-inplace] [--anim-legacy-rate]
 //             [--combat-visual COOKED_COMBAT_DIR]
+//             [--meeting-visual STAGE_DIR]
 //             [--level-collision [0|1|2]] [--collision-hash-pipeline] [--vm-fastpath 0|1|check] [--touch-broadphase 0|1|check] [--exclusive-profile] [--script-profile FILE] [--tick-csv FILE] [--state-hash FILE] [--async-load|--async-load2] [--begin-route original|legacy]
 //             [--vm-log-lines N] [--kismet-trace-from N] [--natives-csv FILE]
 //
@@ -64,6 +65,8 @@
 #include "core/streaming.h"
 #include "vita/npc_file.h"
 #include "vita/combat_visual.h"
+#include "vita/w1_meeting.h"
+#include "core/kismet.h"
 
 #include "heap_probe.h"
 
@@ -237,6 +240,7 @@ int main(int argc, char** argv) {
     std::string pad_script;
     std::string audio_activation_audit;
     std::string combat_visual_dir;
+    std::string meeting_dir;
     std::vector<std::string> actor_paths;
     bool pad_trace = false;
     std::string anim_trace_dir;
@@ -259,6 +263,7 @@ int main(int argc, char** argv) {
     bool anim_legacy_rate = false;
     for (int i = 2; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--combat-visual") && i + 1 < argc) combat_visual_dir = argv[++i];
+        else if (!std::strcmp(argv[i], "--meeting-visual") && i + 1 < argc) meeting_dir = argv[++i];
         else if (!std::strcmp(argv[i], "--ticks") && i + 1 < argc) opt.ticks = std::atoi(argv[++i]);
         else if (!std::strcmp(argv[i], "--dt") && i + 1 < argc) {
             // Same grammar as run.cfg `dt`: "1/30" is the exact float the
@@ -970,6 +975,48 @@ int main(int argc, char** argv) {
             return 2;
         }
         perf::exclusive_on = true;
+    }
+    // Validate the same shot selector and component-space poses that the two
+    // Vita render paths consume. The data disappears when the level unloads.
+    vita::MeetingClips meeting_clips;
+    vita::AliceMesh meeting_alice, meeting_cat, meeting_head;
+    vita::MeetingFrame meeting_frame;
+    if (!meeting_dir.empty()) {
+        std::string error;
+        if (!meeting_clips.load(meeting_dir + "/vita-npc", &meeting_cat, &meeting_head, &error) ||
+            !vita::load_alice_mesh(meeting_dir + "/alice/alice.vsk", &meeting_alice, &error)) {
+            std::fprintf(stderr, "meeting visual: %s\n", error.c_str());
+            return 2;
+        }
+        const auto previous = opt.frames.end;
+        opt.frames.end = [&, previous](const ScenarioFrame& f, double ms) {
+            if (previous && !previous(f, ms)) return false;
+            auto* m = f.world->kismet() ? f.world->kismet()->matinee() : nullptr;
+            Matinee::DirectorSample shot;
+            Vec3 camera{};
+            if (!m || m->director_view(camera, nullptr, &shot) == Matinee::DirectorView::None)
+                return true;
+            vita::sample_meeting(*m, shot, meeting_clips, meeting_alice, meeting_cat, &meeting_frame);
+            auto trace = [&](const char* actor, const std::vector<BoneXform>& pose, const Mat4& world) {
+                if (pose.empty()) return;
+                uint64_t hash = 14695981039346656037ull;
+                for (const auto& bone : pose) {
+                    for (float v : {bone.pos.x, bone.pos.y, bone.pos.z, bone.rot.x, bone.rot.y,
+                                    bone.rot.z, bone.rot.w}) {
+                        uint32_t bits;
+                        std::memcpy(&bits, &v, sizeof bits);
+                        hash = (hash ^ bits) * 1099511628211ull;
+                    }
+                }
+                std::printf("meeting %s f%d time=%.4f pos=%.2f,%.2f,%.2f bones=%zu hash=%016llx\n",
+                            actor, f.frame, double(shot.position), double(world.m[12]),
+                            double(world.m[13]), double(world.m[14]), pose.size(),
+                            static_cast<unsigned long long>(hash));
+            };
+            trace("Alice", meeting_frame.alice, meeting_frame.alice_world);
+            trace("Cat", meeting_frame.cat, meeting_frame.cat_world);
+            return true;
+        };
     }
     script_profile::Session script_session(script_file.get());
     ScenarioStats stats;

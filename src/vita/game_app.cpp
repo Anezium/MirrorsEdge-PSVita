@@ -28,6 +28,7 @@
 #include "core/kismet.h"
 #include "core/matinee.h"
 #include "vita/follow_camera.h"
+#include "vita/w1_meeting.h"
 #include "core/player.h"
 #include "core/props.h"
 #include "core/world.h"
@@ -189,6 +190,7 @@ uint32_t live_pad_buttons(uint32_t sce) {
 // skins each instance into its own dynamic vertex buffer (docs/NPC.md).
 struct NpcActorState {
     Object* actor = nullptr;
+    bool meeting = false;   // driven directly by the shot, without an actor lookup
     std::string actor_path;  // manifest key; the actor appears when its level streams
     int mesh = -1;
     int anim = -1;
@@ -203,6 +205,8 @@ struct NpcState {
     std::vector<AliceMesh> meshes;
     std::vector<AliceAnim> anims;
     std::vector<NpcActorState> instances;
+    MeetingClips meeting;
+    int cat_mesh = -1;
     CombatVisuals combat;
     CombatFrame combat_frame; // serial path, pipelined frames keep their own copies
     std::vector<BoneXform> bind_pose;
@@ -508,6 +512,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     // NPC actors: read the converter's manifest and load the unique meshes and
     // clips. The actors themselves only enter the world when their level
     // streams in, so the rows are bound lazily (see `bind_npcs`).
+    const bool w1_scene = post_volume_for_scene(options.scene_path) == PostVolume::W1Combat;
     auto load_npcs = [&]() {
         if (options.npc_dir.empty()) return;
         std::vector<NpcEntry> entries;
@@ -575,6 +580,27 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             npcs.instances.push_back(std::move(inst));
             instance_mesh.push_back(it->second);
         }
+        if (w1_scene && host.file_exists(options.npc_dir + "/cat.vsk")) {
+            std::string err;
+            AliceMesh cat, head;
+            if (npcs.meeting.load(options.npc_dir, &cat, &head, &err)) {
+                npcs.cat_mesh = int(npcs.meshes.size());
+                for (AliceMesh* part : {&cat, &head}) {
+                    NpcActorState row;
+                    row.mesh = int(npcs.meshes.size());
+                    row.meeting = true;
+                    npcs.vertices += part->vertices.size();
+                    npcs.triangles += part->indices.size() / 3;
+                    instance_mesh.push_back(row.mesh);
+                    npcs.instances.push_back(std::move(row));
+                    npcs.meshes.push_back(std::move(*part));
+                }
+                log_line(log, "render meeting: body, head, four clips loaded");
+            } else {
+                log_line(log, "render meeting disabled: %s", err.c_str());
+                npcs.meeting = {};
+            }
+        }
         if (npcs.meshes.empty()) {
             log_line(log, "game npc: no mesh loaded");
             return;
@@ -588,6 +614,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             log_line(log, "game npc: upload failed: %s", renderer.error());
             npcs.meshes.clear();
             npcs.instances.clear();
+            npcs.cat_mesh = -1;
             npcs.combat = CombatVisuals{};
             return;
         }
@@ -676,6 +703,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         int bound = 0;
         std::map<std::string, Object*> by_path;
         for (NpcActorState& inst : npcs.instances) {
+            if (inst.meeting) { ++bound; continue; }
             if (!inst.actor) {
                 if (by_path.empty()) {
                     for (Object* candidate : world.actors())
@@ -1110,7 +1138,6 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                      unsigned(now_us()-start),unsigned(stats.swing_samples));
         }
     };
-    const bool w1_scene = post_volume_for_scene(options.scene_path) == PostVolume::W1Combat;
     const bool contact_enabled = options.contact_shadow && options.alice_draw && w1_scene;
     log_line(log, "render: player contact shadow %d", int(contact_enabled));
     auto ground_contact = [](World& world, Object* pawn) -> ContactShadow {
@@ -1133,6 +1160,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     };
     struct RenderSnapshot {
         Camera camera;
+        MeetingFrame meeting;
         ContactShadow contact;
         std::vector<particles::VisualCommand> particle_commands;
         std::vector<SceneBindingState> bindings;
@@ -1150,6 +1178,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         double tick = 0;
         const char* pose = "none";
     } snapshots[2];
+    int meeting_alice = 0, meeting_cat = 0;
     auto pipeline_windows = [&] {
         const size_t n = skin_ms.size();
         if (!pipeline || !n || n % 300) return;
@@ -1192,6 +1221,12 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         // Look up Alice after the tick and keep the pointer on the game thread.
         AnimTreeRuntime* tree = alice.tree_body_uploaded
             ? pawn_tree(world, pawn) : nullptr;
+
+        Matinee* matinee = w1_scene && world.kismet() ? world.kismet()->matinee() : nullptr;
+        Matinee::DirectorSample shot;
+        Object* target = nullptr;
+        Vec3 position{};
+        if (matinee) matinee->director_view(position, &target, &shot);
 
         if (!options.autopilot && frame.player) {
             PlayerCameraPOV pov;
@@ -1259,21 +1294,15 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                 // cache used for movement and streaming. Live pad already runs
                 // the cooked camera scripts above.
                 bool directed = false;
-                if (w1_scene && world.kismet()) {
-                    Matinee* matinee = world.kismet()->matinee();
-                    Object* target = nullptr;
-                    Vec3 position{};
-                    if (matinee && matinee->director_view(position, &target) != Matinee::DirectorView::None &&
-                        target && world.is_live(target)) {
-                        const float angle = world.get_float(target, "FOVAngle");
-                        if (angle > 1.f && angle < 179.f) {
-                            const Rot3 rot = world.get_rot(target, "Rotation");
-                            desired = position;
-                            yaw = ue_rotator_to_radians(rot.yaw);
-                            pitch = ue_rotator_to_radians(rot.pitch);
-                            fov_horizontal = angle;
-                            directed = true;
-                        }
+                if (target && world.is_live(target)) {
+                    const float angle = world.get_float(target, "FOVAngle");
+                    if (angle > 1.f && angle < 179.f) {
+                        const Rot3 rot = world.get_rot(target, "Rotation");
+                        desired = position;
+                        yaw = ue_rotator_to_radians(rot.yaw);
+                        pitch = ue_rotator_to_radians(rot.pitch);
+                        fov_horizontal = angle;
+                        directed = true;
                     }
                 }
                 if (directed != directed_last_frame) {
@@ -1342,12 +1371,44 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
 
         }
 
-        const ContactShadow contact = contact_enabled && pawn ? ground_contact(world, pawn)
-                                                              : ContactShadow{};
+        RenderSnapshot& snap = snapshots[unsigned(frame.frame) & 1];
+        auto& meeting = snap.meeting;
+        meeting.alice.clear();
+        meeting.cat.clear();
+        if (matinee && shot.data && npcs.cat_mesh >= 0) {
+            sample_meeting(*matinee, shot, npcs.meeting, alice.render_body,
+                           npcs.meshes[size_t(npcs.cat_mesh)], &meeting);
+        }
+        const bool meeting_body = !meeting.alice.empty() && alice.tree_body && tree &&
+                                  tree->mesh() && meeting.alice.size() == tree->mesh()->bones.size();
+        if (meeting_body) {
+            renderer.set_character_visible(true);
+            ++meeting_alice;
+        }
+        if (!meeting.cat.empty()) ++meeting_cat;
+        auto meeting_job = [&](size_t row, const Frustum& view, std::vector<NpcSkinJob>& jobs,
+                               std::vector<uint8_t>& visible, std::vector<size_t>* rows) {
+            if (meeting.cat.empty()) return;
+            const size_t mesh = size_t(npcs.instances[row].mesh);
+            const auto sphere = npc_world_sphere(npcs.bounds[mesh], meeting.cat_world);
+            if (camera_ready && !sphere_in_frustum(view, sphere.center, sphere.radius)) return;
+            if (!renderer.npc_vertices(row) ||
+                renderer.npc_vertex_capacity(row) < npcs.meshes[mesh].vertices.size()) return;
+            NpcSkinJob job;
+            job.mesh = &npcs.meshes[mesh];
+            job.world = meeting.cat_world;
+            job.component_pose = &meeting.cat;
+            job.write_normals = options.skin_normals;
+            if (rows) rows->push_back(row);
+            else job.dst = renderer.npc_vertices(row);
+            jobs.push_back(job);
+            visible[row] = 1;
+        };
+        const ContactShadow contact = contact_enabled && pawn && !meeting_body
+            ? ground_contact(world, pawn) : ContactShadow{};
         if (contact_enabled && opt.root_profile && frame.frame % 300 == 0)
             log_line(log, "render contact f%d opacity %.3f", frame.frame, double(contact.opacity));
         if (pipeline) {
-            RenderSnapshot& snap = snapshots[unsigned(frame.frame) & 1];
             snap.contact = contact;
             snap.body_pose.clear(); snap.fallback_pose.clear(); snap.jobs.clear(); snap.rows.clear();
             snap.body = snap.tree = snap.fallback = false; snap.culled = 0;
@@ -1364,6 +1425,10 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             snap.visible.assign(npcs.instances.size(), 0);
             for (size_t i = 0; i < npcs.instances.size(); ++i) {
                 const auto& inst = npcs.instances[i];
+                if (inst.meeting) {
+                    meeting_job(i, frustum, snap.jobs, snap.visible, &snap.rows);
+                    continue;
+                }
                 if (!inst.actor || inst.mesh < 0 ||
                     (streaming && !inst.level.empty() && !streaming->is_visible(inst.level)) ||
                     world.get_bool(inst.actor, "bHidden") || world.get_bool(inst.actor, "bHiddenGame")) continue;
@@ -1392,8 +1457,11 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             snap.culled += int(snap.combat.culled_pawns);
             snap.body = pawn && alice.have_mesh && alice.body_uploaded && renderer.character_vertices();
             if (snap.body) {
-                snap.body_world = combat_alice_body_matrix(world, pawn);
-                if (alice.tree_body && tree && tree->render_bones(&snap.body_pose, true)) {
+                snap.body_world = meeting_body ? meeting.alice_world : combat_alice_body_matrix(world, pawn);
+                if (meeting_body) {
+                    snap.body_pose.swap(meeting.alice);
+                    snap.tree = true; alice.active = "meeting"; ++out->pose_van_frames;
+                } else if (alice.tree_body && tree && tree->render_bones(&snap.body_pose, true)) {
                     snap.tree = true; alice.active = "animtree"; ++out->pose_animtree_frames;
                 } else {
                     if (alice.tree_body)
@@ -1570,6 +1638,10 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                 npcs.last_clip.assign(npcs.instances.size(), -2);
             for (size_t i = 0; i < npcs.instances.size(); ++i) {
                 const NpcActorState& inst = npcs.instances[i];
+                if (inst.meeting) {
+                    meeting_job(i, npc_frustum, npcs.jobs, npcs.visible, nullptr);
+                    continue;
+                }
                 if (!inst.actor || inst.mesh < 0) continue;
                 if (streaming && !inst.level.empty() && !streaming->is_visible(inst.level)) continue;
                 if (world.get_bool(inst.actor, "bHidden") ||
@@ -1621,12 +1693,17 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         npc_culled += int(npcs.combat_frame.culled_pawns);
         const std::vector<NpcSkinJob>* npc_jobs = npcs.jobs.empty() ? nullptr : &npcs.jobs;
         if (pawn && alice.have_mesh && alice.body_uploaded && renderer.character_vertices()) {
-            const Mat4 world_matrix = combat_alice_body_matrix(world, pawn);
+            const Mat4 world_matrix = meeting_body ? meeting.alice_world : combat_alice_body_matrix(world, pawn);
             AliceDrawVertex* out_verts = renderer.character_vertices();
             const size_t count = std::min(alice.render_body.vertices.size(),
                                           renderer.character_vertex_capacity());
             bool drawn = false;
-            if (alice.tree_body && tree &&
+            if (meeting_body) {
+                alice.body_pose.swap(meeting.alice);
+                drawn = true;
+                alice.active = "meeting";
+                ++out->pose_van_frames;
+            } else if (alice.tree_body && tree &&
                 tree->render_bones(&alice.body_pose, true)) {
                 drawn = true;
                 alice.active = "animtree";
@@ -1828,6 +1905,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         renderer.reset_frame_metrics();
     });
     const unsigned long long run_start = now_us();
+    auto ima_prefetch = w1_scene ? start_audio_prefetch() : nullptr;
     ScenarioStats scenario_stats;
     int rc = 1;
     try { rc = run_scenario(host, opt, &scenario_stats); }
@@ -1835,6 +1913,9 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     render_owner.wait();
     pipeline_windows();
     const double seconds = double(now_us() - run_start) / 1.0e6;
+    if (ima_prefetch) log_line(log, "%s", ima_prefetch->summary().c_str());
+    if (npcs.cat_mesh >= 0)
+        log_line(log, "render meeting: Alice %d frames, Cat %d frames", meeting_alice, meeting_cat);
     render_owner.call([&] { renderer.wait_previous_frame(); collect_timing(); });
     log_render_memory("render_end");
     // The opt-in resident-byte report (memory 1), labeled after startup and
