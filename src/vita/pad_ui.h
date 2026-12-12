@@ -3,8 +3,33 @@
 
 #include "core/player.h"
 #include "core/ui_bridge.h"
+#include <cmath>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace amr::vita {
+
+// Accept fixed-step controller recordings only. The live player still owns
+// the normal settle interval, key releases, pause and UI capture.
+inline bool fixed_pad_recording(const std::string& text, int ticks, float dt,
+                                std::vector<PadSample>* out, std::string* why) {
+    std::vector<PadSample> samples;
+    if (!parse_pad_script(text, &samples, why)) return false;
+    if (ticks <= 0 || samples.size() != size_t(ticks)) {
+        if (why) *why = "pad sample count must match a positive ticks value";
+        return false;
+    }
+    for (auto& sample : samples) {
+        if (!std::isfinite(dt) || std::fabs(sample.dt - dt) > 1.e-6f) {
+            if (why) *why = "pad sample duration differs from live_dt fixed";
+            return false;
+        }
+        if (sample.context_down) sample.buttons |= kLivePadSquare;
+    }
+    *out = std::move(samples);
+    return true;
+}
 
 inline uint32_t pad_ui_buttons(uint32_t held, int lx, int ly, int rx, int ry, bool start) {
     constexpr struct { UiButton ui; uint32_t pad; } bindings[] = {

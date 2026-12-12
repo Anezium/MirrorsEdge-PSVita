@@ -73,6 +73,7 @@ struct GameAppOptions {
     bool skin_neon = false;
     int skin_stress = 0; // pipeline-only render benchmark: extra NPC copies, never drawn
     bool pad_record = false; // explicit per-frame transcript at ux0:data/amr/pad.txt
+    bool pad_replay = false; // read-only fixed-step test with pad-replay.txt
     // run.cfg `live_dt fixed|variable` (live pad only; autopilot ignores it).
     // fixed: every tick advances ScenarioOptions::dt and the loop paces to a
     // wall deadline, rebased after startup and after any late frame/hitch.

@@ -27,6 +27,25 @@
 
 using namespace amr;
 
+TEST(live_pad_fixed_recording_validates_duration_count_and_context) {
+    const std::string rows =
+        "0.0333333333 128 0 128 128 0 0x10\n"
+        "0.0333333333 128 128 128 128 1\n";
+    std::vector<PadSample> samples;
+    std::string why;
+    CHECK(vita::fixed_pad_recording(rows, 2, 1.f/30, &samples, &why));
+    CHECK(samples.size() == 2);
+    if (samples.size() == 2) {
+        CHECK(samples[0].buttons == kLivePadL && samples[0].ly == 0);
+        CHECK(samples[1].buttons == kLivePadSquare);
+    }
+    CHECK(!vita::fixed_pad_recording(rows, 0, 1.f/30, &samples, &why));
+    CHECK(!vita::fixed_pad_recording(rows, 3, 1.f/30, &samples, &why));
+    CHECK(!vita::fixed_pad_recording(rows, 2, 1.f/60, &samples, &why));
+    CHECK(!vita::fixed_pad_recording(rows + "bad\n", 3, 1.f/30, &samples, &why));
+    CHECK(samples.size() == 2);
+}
+
 TEST(live_pad_ui_preserves_physical_bindings_and_dead_zone) {
     using vita::pad_ui_buttons;
     CHECK_EQ(pad_ui_buttons(0, 90, 166, 166, 90, false), 0u);

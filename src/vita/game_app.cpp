@@ -288,6 +288,31 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                  int(options.hud_debug), int(options.require_ui));
     SceneData scene;
     std::string why;
+    std::vector<PadSample> recorded;
+    if (options.pad_replay) {
+        if (!live_fixed || options.pad_record || !options.scenario.save_dir.empty()) {
+            log_line(log, "game: pad_replay needs fixed live input with recording and saves off");
+            return 1;
+        }
+        std::unique_ptr<FILE, decltype(&std::fclose)> input(
+            std::fopen(AMR_VITA_DATA_ROOT "/pad-replay.txt", "rb"), &std::fclose);
+        if (!input || std::fseek(input.get(), 0, SEEK_END) != 0) {
+            log_line(log, "game: cannot open pad-replay.txt");
+            return 1;
+        }
+        const long bytes = std::ftell(input.get());
+        if (bytes <= 0 || bytes > 1024*1024 || std::fseek(input.get(), 0, SEEK_SET) != 0) {
+            log_line(log, "game: expected a nonempty pad recording up to 1 MiB");
+            return 1;
+        }
+        std::string text(size_t(bytes), '\0');
+        if (std::fread(text.data(), 1, text.size(), input.get()) != text.size() ||
+            !fixed_pad_recording(text, options.scenario.ticks, live_fixed_dt, &recorded, &why)) {
+            log_line(log, "game: invalid pad recording: %s", why.c_str());
+            return 1;
+        }
+        log_line(log, "game: fixed controller replay %u samples, saves off", unsigned(recorded.size()));
+    }
 
     Renderer renderer;
     FramePipeline render_owner(pipeline);
@@ -883,7 +908,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     // first): a failed peek keeps it instead of inventing a release/press.
     SceCtrlData pad{};
     pad.lx = pad.ly = pad.rx = pad.ry = 128;
-    uint32_t pad_buttons = 0;          // pad.buttons minus a latched quit chord
+    PadSample controller;              // after quit-chord filtering or replay
     bool quit_chord_latched = false;   // START+SELECT seen; masked until both released
     bool quit_holding = false;         // both held right now
     unsigned long long quit_hold_start_us = 0;
@@ -944,9 +969,21 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             quit_holding = false;
             if (pad_ok && !chord_held) quit_chord_latched = false;
         }
-        pad_buttons = quit_chord_latched ? pad.buttons & ~kChord : pad.buttons;
-        const uint32_t ui_held = pad_ui_buttons(live_pad_buttons(pad_buttons), pad.lx, pad.ly,
-                                                pad.rx, pad.ry, (pad_buttons & SCE_CTRL_START) != 0);
+        // The hardware quit chord remains available during a replay. Every
+        // other control comes from one source for both UI and gameplay.
+        bool start = false;
+        if (recorded.empty()) {
+            const uint32_t held = quit_chord_latched ? pad.buttons & ~kChord : pad.buttons;
+            controller.lx = pad.lx; controller.ly = pad.ly;
+            controller.rx = pad.rx; controller.ry = pad.ry;
+            controller.buttons = live_pad_buttons(held);
+            start = (held & SCE_CTRL_START) != 0;
+        } else {
+            if (size_t(frame.frame) >= recorded.size()) return false;
+            controller = recorded[size_t(frame.frame)];
+        }
+        const uint32_t ui_held = pad_ui_buttons(controller.buttons, controller.lx, controller.ly,
+                                                controller.rx, controller.ry, start);
         frame.world->ui().set_buttons(ui_held);
         return true;
     };
@@ -1050,7 +1087,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                     log_line(log, "game: live pad armed at frame %d (world generation %u)",
                              frame.frame, unsigned(generation));
                 }
-                const uint32_t buttons = live_pad_buttons(pad_buttons);
+                const uint32_t buttons = controller.buttons;
                 if (live_settle_frames < kLiveInputSettleFrames) {
                     // Startup / reload lock: 30 full settled gameplay ticks with
                     // neutral sticks. Run apply_pad with neutral input on gameplay
@@ -1068,7 +1105,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                         live_input_unlocked = true;
                         log_line(log, "game: live input unlocked at frame %d", frame.frame);
                     }
-                    live_sample = PadSample{*dt, pad.lx, pad.ly, pad.rx, pad.ry,
+                    live_sample = PadSample{*dt, controller.lx, controller.ly, controller.rx, controller.ry,
                                             (buttons & kLivePadSquare) != 0, false};
                     live_sample.buttons = buttons;
                     // Gameplay ticks take sticks + buttons; paused / UI-captured

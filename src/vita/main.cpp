@@ -435,6 +435,7 @@ std::string take_run_mode(std::string* text, std::string* autopilot, bool* profi
             key == "grade" ? &bisect->grade : key == "npc_draw" ? &bisect->npc_draw :
             key == "alice_draw" ? &bisect->alice_draw :
             key == "contact_shadow" ? &bisect->contact_shadow :
+            key == "pad_replay" ? &bisect->pad_replay :
             key == "scene_mips" ? &bisect->scene_mips :
             key == "skin_normals" ? &bisect->skin_normals :
             key == "wait_before_skin" ? &bisect->wait_before_skin : nullptr;
@@ -952,7 +953,8 @@ int main() {
             log_line("game: render_scale %.2f from %s (GPU A/B only; overlay stays full size)",
                      double(run_render_scale), kRunConfigPath);
         game_opt.scenario.package_dir = kPackageDir;
-        if (!autopilot) game_opt.scenario.save_dir = AMR_VITA_DATA_ROOT "/saves";
+        if (!autopilot && !game_opt.pad_replay)
+            game_opt.scenario.save_dir = AMR_VITA_DATA_ROOT "/saves";
         game_opt.scenario.packages = names;
         game_opt.scenario.levels = levels;
         game_opt.scenario.coalesced = kCoalescedPath;
