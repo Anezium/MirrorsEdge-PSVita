@@ -127,6 +127,19 @@ counts and hashes match on all 42 distinct activated levels.
 | London | 900 | 16 in order, 10 shifted | 215,912,591 | 158,263,520 |
 | W2 hub smoke | 120 | 22 equal | 186,344,791 | 137,722,174 |
 
+The packed synchronous runs also recorded the host engine's memory
+accounting with `--memory`. Each cell lists bytes at startup and at the
+last tick. The engine releases package images and keeps selected bodies,
+so the smaller PS3 packages did not reduce these totals. These are CPU
+accounting snapshots from the simulation. Neither GPU memory nor the
+peak process footprint is measured here.
+
+| Route | Xenon startup / end | PS3 startup / end | PS3 end delta |
+| --- | ---: | ---: | ---: |
+| W1 fight | 77,055,039 / 86,270,538 | 77,109,538 / 86,327,598 | +57,060 |
+| London | 82,591,994 / 84,095,706 | 82,659,499 / 84,163,211 | +67,505 |
+| W2 hub smoke | 70,324,288 / 84,794,614 | 70,373,992 / 84,850,590 | +55,976 |
+
 London's simulated FIFO charges one frame plus one per started 4 MiB of
 UPK input. Doctor_Ins2 is ready at frame 26 on PS3 and 28 on Xenon.
 The largest cumulative lead is nine frames. All 438 Kismet rows have the
