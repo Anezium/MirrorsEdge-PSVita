@@ -203,6 +203,7 @@ class Package {
     // independently unloadable package. They survive release_bytes.
     struct TraceMeshRefs {
         int32_t body = 0;
+        bool wide_indices = false;
         std::vector<int32_t> sections;
         std::vector<uint16_t> triangle_sections;
     };
@@ -210,6 +211,7 @@ class Package {
     friend void retain_static_mesh_trace_data(Object*);
     friend Object* static_mesh_trace_body(Linker&, Object*);
     friend size_t static_mesh_trace_slots(Object*);
+    friend bool static_mesh_may_use_wide_indices(Object*);
     friend int32_t static_mesh_trace_section(Object*, int32_t);
     friend Object* static_mesh_trace_slot(Linker&, Object*, size_t);
     friend bool cached_static_mesh_bounds(const Object*, Vec3&, Vec3&);

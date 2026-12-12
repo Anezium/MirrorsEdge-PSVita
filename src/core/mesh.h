@@ -93,6 +93,8 @@ bool load_static_mesh(Linker& lk, Object* mesh, RenderMesh* out, std::string* er
 void retain_static_mesh_trace_data(Object* mesh);
 Object* static_mesh_trace_body(Linker& lk, Object* mesh);
 size_t static_mesh_trace_slots(Object* mesh);
+// True if signed kDOP decoding could have dropped legitimate triangles.
+bool static_mesh_may_use_wide_indices(Object* mesh);
 int32_t static_mesh_trace_section(Object* mesh, int32_t triangle);
 Object* static_mesh_trace_slot(Linker& lk, Object* mesh, size_t slot);
 Object* static_mesh_first_material(Linker& lk, Object* mesh);

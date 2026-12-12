@@ -349,7 +349,8 @@ TEST(mesh_bsp_rejects_truncated_surface) {
 
 TEST(mesh_trace_retention_reads_only_needed_ranges_and_survives_release) {
     const amrtest::TempDir tmp{"amr-trace-mesh-XXXXXX"};
-    for (const int sections : {1, 2}) {
+    for (const int sections : {1, 2, 3}) {
+        const int vertices = sections == 3 ? 32769 : 3;
         for (const bool malformed : {false, true}) {
             amrtest::PkgBuilder fixture;
             const int core = fixture.import("Core", "Package", 0, "Core");
@@ -365,8 +366,8 @@ TEST(mesh_trace_retention_reads_only_needed_ranges_and_survives_release) {
             native.i32(setup);
             native.i32(8); native.i32(65536); native.zeros(8 * 65536); // unused KDOP nodes
             native.i32(8); native.i32(3);
-            native.u16(0); native.u16(1); native.u16(2); native.u16(1);
-            native.u16(0); native.u16(3); native.u16(2); native.u16(7); // invalid vertex
+            native.u16(0); native.u16(1); native.u16(uint16_t(vertices - 1)); native.u16(1);
+            native.u16(0); native.u16(uint16_t(vertices)); native.u16(2); native.u16(7); // invalid vertex
             native.u16(1); native.u16(2); native.u16(0); native.u16(0);
             native.i32(0); // InternalVersion
             native.i32(1); // LOD count
@@ -377,8 +378,8 @@ TEST(mesh_trace_retention_reads_only_needed_ranges_and_survives_release) {
                 native.i32(malformed ? INT32_MAX : 0);
                 write_platform(native, sections == 1 ? 0 : i + 1);
             }
-            native.i32(12); native.i32(3);
-            native.i32(12); native.i32(3); native.zeros(36);
+            native.i32(12); native.i32(vertices);
+            native.i32(12); native.i32(vertices); native.zeros(size_t(vertices) * 12);
             native.zeros(1024 * 1024); // unused render payload
             body.b.insert(body.b.end(), native.d.begin(), native.d.end());
             auto image = fixture.build();
@@ -401,6 +402,7 @@ TEST(mesh_trace_retention_reads_only_needed_ranges_and_survives_release) {
             package->release_bytes();
             const auto released = io_counters();
             CHECK_EQ(static_mesh_trace_slots(object), malformed ? 0u : unsigned(sections));
+            CHECK(static_mesh_may_use_wide_indices(object) == (malformed || vertices > 32768));
             CHECK(static_mesh_trace_body(linker, object) == (malformed ? nullptr : linker.resolve(package, setup)));
             CHECK(static_mesh_trace_slot(linker, object, 0) == (malformed ? nullptr : linker.resolve(package, material)));
             if (!malformed && sections > 1) {

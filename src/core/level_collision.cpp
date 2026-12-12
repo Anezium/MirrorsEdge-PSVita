@@ -6,6 +6,7 @@
 #include "collision_cook.h"
 #include "collision_revision.h"
 #include "linker.h"
+#include "mesh.h"
 #include "perf.h"
 #include "props.h"
 #include <algorithm>
@@ -270,6 +271,7 @@ bool level_collision_identity(Linker& lk,const std::string& level,const std::str
     const std::array<Name, 4> names_ref{names().make("StaticMesh"), names().make("BodySetup"),
                                        names().make("Brush"), names().make("BrushComponent")};
     const Name components = names().make("StaticMeshComponents");
+    bool wide_indices = false;
     struct Props {
         std::array<Property*, 4> refs{};
         Property* array = nullptr;
@@ -289,6 +291,8 @@ bool level_collision_identity(Linker& lk,const std::string& level,const std::str
             ++out->cost.graph_objects;
             if (o->package && visited_packages.insert(o->package).second)
                 sources.insert(o->package->name());
+            if (!wide_indices && o->cls && o->cls->name == names_ref[0])
+                wide_indices = static_mesh_may_use_wide_indices(o);
             if (!o->cls || !o->props) continue;
             auto [entry, added] = properties.try_emplace(o->cls);
             auto& bindings = entry->second;
@@ -341,6 +345,9 @@ bool level_collision_identity(Linker& lk,const std::string& level,const std::str
     }
     const auto key_start=wall_us();
     collision_cache_inputs(lk,{level},&key,true);
+    // Keep existing ALC1/ALC3 keys for levels unaffected by the signed
+    // index bug. Older bakes of large meshes can be missing whole faces.
+    if (wide_indices) text(key, "kdop-u16-1");
     while(key.size()%8) key.push_back(0);
     Sha256 sha;sha.update(key.data(),key.size());out->digest=hex(sha.digest());
     out->cost.key_us=wall_us()-key_start;

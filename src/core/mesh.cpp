@@ -561,6 +561,7 @@ void retain_static_mesh_trace_data(Object* mesh) {
     }
     Bulk positions;
     if (!in_range(pos, 8, size) || !bulk(pos + 8, positions)) return;
+    refs.wide_indices = positions.count > 32768 && triangles.count > 0;
     // Triangle material is only consumed for meshes with more than one
     // section. Never pull KDOP nodes, vertices, render LODs or textures here.
     if (count > 1 && triangles.elem_size >= 8) {
@@ -581,9 +582,8 @@ void retain_static_mesh_trace_data(Object* mesh) {
             }
             for (size_t j = 0; j < rows; ++j) {
                 const uint8_t* tri = bytes + j * stride;
-                if (int16_t(be16(tri)) < 0 || be16(tri) >= positions.count ||
-                    int16_t(be16(tri + 2)) < 0 || be16(tri + 2) >= positions.count ||
-                    int16_t(be16(tri + 4)) < 0 || be16(tri + 4) >= positions.count)
+                if (be16(tri) >= positions.count || be16(tri + 2) >= positions.count ||
+                    be16(tri + 4) >= positions.count)
                     continue;
                 refs.triangle_sections.push_back(be16(tri + 6));
             }
@@ -599,6 +599,19 @@ Object* static_mesh_trace_body(Linker& lk, Object* mesh) {
     const auto& refs = mesh->package->trace_mesh_refs_;
     const auto it = refs.find(size_t(mesh->export_index));
     return it != refs.end() ? lk.resolve(mesh->package, it->second.body) : nullptr;
+}
+
+bool static_mesh_may_use_wide_indices(Object* mesh) {
+    if (!mesh || !mesh->package || mesh->export_index < 0) return false;
+    auto& pkg = *mesh->package;
+    const size_t index = size_t(mesh->export_index);
+    // A wide LOD0 requires at least this many position bytes. Small meshes
+    // therefore need no extra reads during source-key construction.
+    if (index >= pkg.exports().size() || pkg.exports()[index].serial_size < 32769 * 12) return false;
+    retain_static_mesh_trace_data(mesh);
+    const auto it = pkg.trace_mesh_refs_.find(index);
+    // If metadata is unavailable, never accept a potentially stale key.
+    return it == pkg.trace_mesh_refs_.end() || it->second.wide_indices;
 }
 
 size_t static_mesh_trace_slots(Object* mesh) {

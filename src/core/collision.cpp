@@ -13,7 +13,7 @@
 //               ShadowMapScale, LightingChannels, LightmassSettings (36 B),
 //               RulesetVariation (8 B) -> 132 + 12*NumVertices bytes.
 //   StaticMesh: FBoxSphereBounds, BodySetup, kDOP nodes bulk, kDOP triangles
-//               bulk (4 x int16: i0,i1,i2, material), InternalVersion, LODs.
+//               bulk (4 x uint16: i0,i1,i2, material), InternalVersion, LODs.
 //               LOD0: bulk data header, sections, VertexStream (12 B positions)
 //               and UV stream. The kDOP triangle indices address LOD0 positions.
 //   KAggregateGeom (from RB_BodySetup, via the instance layer): ConvexElems
@@ -540,17 +540,16 @@ bool parse_static_mesh(Linker& lk, Object* mesh, MeshData* out, bool cache_bound
         out->verts.push_back(bevec(v));
     }
 
-    // kDOP triangles are 4 x int16; indices address the LOD0 vertex stream.
+    // kDOP uses the full unsigned LOD0 index range on both console cooks.
     const int32_t kdop_elem = kdop_tris.elem_size;
     const int32_t kdop_count = kdop_tris.count;
     if (kdop_elem >= 8) {
         out->tris.reserve(size_t(kdop_count));
         for (int32_t i = 0; i < kdop_count; ++i) {
             const uint8_t* t = d + kdop_tris.data + size_t(i) * size_t(kdop_elem);
-            const int16_t a = int16_t((uint16_t(t[0]) << 8) | t[1]);
-            const int16_t b = int16_t((uint16_t(t[2]) << 8) | t[3]);
-            const int16_t c = int16_t((uint16_t(t[4]) << 8) | t[5]);
-            if (a < 0 || b < 0 || c < 0) continue;
+            const uint16_t a = uint16_t((uint16_t(t[0]) << 8) | t[1]);
+            const uint16_t b = uint16_t((uint16_t(t[2]) << 8) | t[3]);
+            const uint16_t c = uint16_t((uint16_t(t[4]) << 8) | t[5]);
             if (size_t(a) >= out->verts.size() || size_t(b) >= out->verts.size() ||
                 size_t(c) >= out->verts.size())
                 continue;
