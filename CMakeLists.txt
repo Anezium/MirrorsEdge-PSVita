@@ -3,6 +3,7 @@ cmake_minimum_required(VERSION 3.16)
 # Host build (tests and tools):   cmake -S . -B build/host && cmake --build build/host
 # Vita build:                     cmake -S . -B build/vita -DAMR_VITA=ON  (needs VITASDK)
 option(AMR_VITA "Build the PS Vita app with VitaSDK" OFF)
+option(AMR_VITA_PS3_DATA "Use an isolated ux0:data/amr-ps3 installation on Vita" OFF)
 # Measurement only: the pre-determinism baseline (platform libm and the
 # compiler's default FMA contraction). Never use it for host/Vita comparisons.
 option(AMR_DET_BASELINE "Build the non-deterministic baseline for timing" OFF)
@@ -184,6 +185,9 @@ if(AMR_VITA)
   # its scheduler, the VFPv3/NEON unit as the toolchain already selects it,
   # and 32-bit Thumb-2. Host builds never enter this branch.
   target_compile_options(amr_core PRIVATE -mcpu=cortex-a9)
+  if(AMR_VITA_PS3_DATA)
+    target_compile_definitions(amr_core PUBLIC AMR_VITA_PS3_DATA=1)
+  endif()
   add_executable(amr_vita src/vita/main.cpp src/vita/scene_app.cpp src/vita/render.cpp src/vita/particle_render.cpp
     src/vita/scene_file.cpp src/vita/camera.cpp src/vita/alice_file.cpp
     src/vita/game_app.cpp src/vita/audio_out.cpp src/vita/npc_file.cpp

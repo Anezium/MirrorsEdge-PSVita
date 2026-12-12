@@ -1,4 +1,5 @@
 #include "checkpoint_store.h"
+#include "core/vita_paths.h"
 
 #include <atomic>
 #include <cerrno>
@@ -90,7 +91,7 @@ bool replace_file(const std::string& dir, const CheckpointBytes& bytes, std::str
     const std::string path = dir + "/" + kCheckpointFilename;
 #ifdef __vita__
     // Only the private app save directory is a valid destination on Vita.
-    if (dir != "ux0:data/amr/saves") return io_failure(error, "save-dir", -EINVAL);
+    if (dir != AMR_VITA_DATA_ROOT "/saves") return io_failure(error, "save-dir", -EINVAL);
     const int mk = sceIoMkdir(dir.c_str(), 0777);
     if (mk < 0 && uint32_t(mk) != sce_errno(EEXIST)) return io_failure(error, "mkdir", mk);
     const std::string temp = path + ".tmp";

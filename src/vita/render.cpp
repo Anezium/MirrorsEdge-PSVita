@@ -1,4 +1,5 @@
 #include "vita/render.h"
+#include "core/vita_paths.h"
 #include "vita/scene_batch.h"
 
 #include <algorithm>
@@ -592,7 +593,7 @@ bool Renderer::create_ui_pipeline(LogFn log) {
 bool Renderer::load_program(const char* name, const std::string& shader_dir, bool vertex,
                             Program* out, LogFn log) {
     std::string paths[2] = {shader_dir + "/" + name + ".gxp",
-                            std::string("ux0:data/amr/shaders/") + name + ".gxp"};
+                            std::string(AMR_VITA_DATA_ROOT "/shaders/") + name + ".gxp"};
     std::FILE* f = nullptr;
     std::string path;
     for (const std::string& p : paths) {
@@ -1439,7 +1440,7 @@ bool Renderer::upload_scene(const SceneData& input, const std::string& texture_d
         return false;
     }
     log_ = log;
-    if (std::FILE* marker = std::fopen("ux0:data/amr/render-audit", "rb")) {
+    if (std::FILE* marker = std::fopen(AMR_VITA_DATA_ROOT "/render-audit", "rb")) {
         audit_enabled_ = true;
         std::fclose(marker);
     }

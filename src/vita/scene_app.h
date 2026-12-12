@@ -4,6 +4,7 @@
 #pragma once
 
 #include <string>
+#include "core/vita_paths.h"
 #include "vita/scene_lod.h"
 #include <vector>
 #include "vita/presentation_options.h"
@@ -31,8 +32,8 @@ struct SceneAppOptions {
     bool vsync = true;
     int display_buffers = 3;
     PresentationOptions presentation;
-    std::string scene_path = "ux0:data/amr/Chapter1_L1.vsc";
-    std::string texture_dir = "ux0:data/amr/vita-textures";
+    std::string scene_path = AMR_VITA_DATA_ROOT "/Chapter1_L1.vsc";
+    std::string texture_dir = AMR_VITA_DATA_ROOT "/vita-textures";
     std::string shader_dir = "app0:shaders";
     bool autoexit = false;   // exit after max_frames instead of waiting for START
     int max_frames = 300;    // used only with autoexit

@@ -1,4 +1,5 @@
 #include "core/particle_life.h"
+#include "core/vita_paths.h"
 #include "vita/game_app.h"
 
 #include <optional>
@@ -68,7 +69,7 @@ constexpr int kLiveInputSettleFrames = 30;
 constexpr unsigned long long kUiGateUs = 20000000;
 constexpr unsigned long long kUiErrorBannerUs = 3000000;
 constexpr unsigned long long kBannerFrameUs = 16667;
-constexpr const char* kUiPath = "ux0:data/amr/ui/chapter1.aui";
+constexpr const char* kUiPath = AMR_VITA_DATA_ROOT "/ui/chapter1.aui";
 // Live-pad telemetry bound: the per-frame timing vectors keep at most this many
 // samples (below their 4096 reserve, so they never regrow) and drop the oldest
 // whole 300-frame windows, which keeps the n % 300 window cadence unchanged.
@@ -398,7 +399,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
 
     const bool particle_draw = options.scenario.particle_vis == 1 || options.scenario.particle_vis_probe;
     const std::string texture_dir = options.scenario.particle_cook_dir.empty()
-        ? "ux0:data/amr/particles/textures" : options.scenario.particle_cook_dir + "/textures";
+        ? AMR_VITA_DATA_ROOT "/particles/textures" : options.scenario.particle_cook_dir + "/textures";
     if (particle_draw && !render_owner.call([&] { return renderer.init_particles(texture_dir,log); })) {
         log_line(log,"game: particle renderer init failed: %s",renderer.error());
         return 1;
@@ -768,7 +769,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     PadSample live_sample;
     double next_pad_log = 0.;
     std::unique_ptr<FILE, decltype(&std::fclose)> pad_record(
-        options.pad_record && !options.autopilot ? std::fopen("ux0:data/amr/pad.txt", "wb") : nullptr,
+        options.pad_record && !options.autopilot ? std::fopen(AMR_VITA_DATA_ROOT "/pad.txt", "wb") : nullptr,
         &std::fclose);
     if (options.pad_record && !options.autopilot && !pad_record) {
         log_line(log, "game: could not open requested pad transcript");

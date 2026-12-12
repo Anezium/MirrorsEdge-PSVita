@@ -1,4 +1,5 @@
 #include "core/native_thread.h"
+#include "core/vita_paths.h"
 #include "core/native_probe.h"
 #include "core/async_package_loader.h"
 #include "core/async_level_loader.h"
@@ -118,15 +119,15 @@ struct SceTickPmu {
 };
 amr::vita::TickPmu<SceTickPmu> tick_pmu;
 
-constexpr const char* kLogPath = "ux0:data/amr/amr.log";
-constexpr const char* kListPath = "ux0:data/amr/packages.txt";
-constexpr const char* kRunConfigPath = "ux0:data/amr/run.cfg";
+constexpr const char* kLogPath = AMR_VITA_DATA_ROOT "/amr.log";
+constexpr const char* kListPath = AMR_VITA_DATA_ROOT "/packages.txt";
+constexpr const char* kRunConfigPath = AMR_VITA_DATA_ROOT "/run.cfg";
 // When this file exists the program exits after logging instead of waiting for
 // START. Used by tools/vita3k_run.py: Vita3K only writes a log file to the
 // host once the guest closes it.
-constexpr const char* kAutoExitPath = "ux0:data/amr/autoexit";
-constexpr const char* kPackageDir = "ux0:data/amr/packages";
-constexpr const char* kCoalescedPath = "ux0:data/amr/Coalesced_INT.bin";
+constexpr const char* kAutoExitPath = AMR_VITA_DATA_ROOT "/autoexit";
+constexpr const char* kPackageDir = AMR_VITA_DATA_ROOT "/packages";
+constexpr const char* kCoalescedPath = AMR_VITA_DATA_ROOT "/Coalesced_INT.bin";
 
 // Used when packages.txt is missing. Same set as the host amr_world runs.
 const char* const kDefaultPackages[] = {
@@ -699,7 +700,7 @@ private:
 
 int main() {
     sceIoMkdir("ux0:data", 0777);
-    sceIoMkdir("ux0:data/amr", 0777);
+    sceIoMkdir(AMR_VITA_DATA_ROOT, 0777);
     g_log = std::fopen(kLogPath, "w");
     if (!g_log) return 1;
 
@@ -783,7 +784,7 @@ int main() {
                  run.ticks, double(run.dt), run.input.c_str());
     }
     if (run.loader_cycles) {
-        const std::string root = "ux0:data/amr";
+        const std::string root = AMR_VITA_DATA_ROOT;
         std::string pack_id;
         read_text_file((root + "/pack-id").c_str(), &pack_id);
         while (!pack_id.empty() && (pack_id.back() == '\n' || pack_id.back() == '\r')) pack_id.pop_back();
@@ -907,7 +908,7 @@ int main() {
     // Audio: the converted waves live beside the packages. The output port is
     // optional (Vita3K or a console without a free port logs and continues).
     amr::AudioRuntimeOptions audio_opt;
-    audio_opt.asset_dir = "ux0:data/amr/vita-audio";
+    audio_opt.asset_dir = AMR_VITA_DATA_ROOT "/vita-audio";
     audio_opt.trace = run.audio_diagnostics;
     audio_opt.timing = run.audio_diagnostics;
     if (!run.audio_diagnostics) log_line("audio diagnostics off");
@@ -934,7 +935,7 @@ int main() {
             log_line("game: render_scale %.2f from %s (GPU A/B only; overlay stays full size)",
                      double(run_render_scale), kRunConfigPath);
         game_opt.scenario.package_dir = kPackageDir;
-        if (!autopilot) game_opt.scenario.save_dir = "ux0:data/amr/saves";
+        if (!autopilot) game_opt.scenario.save_dir = AMR_VITA_DATA_ROOT "/saves";
         game_opt.scenario.packages = names;
         game_opt.scenario.levels = levels;
         game_opt.scenario.coalesced = kCoalescedPath;
@@ -977,7 +978,7 @@ int main() {
         game_opt.scenario.release_packages = true;
         game_opt.scenario.continue_on_package_error = true;
         game_opt.scenario.memory_report = run.memory_report ||
-            (run.startup_profile && platform.file_exists("ux0:data/amr/memory"));
+            (run.startup_profile && platform.file_exists(AMR_VITA_DATA_ROOT "/memory"));
         log_line("game mode: autopilot %s, ticks %d, dt %.6f, input %s, route %s, start %s",
                  game_opt.pace_autopilot ? "paced" : autopilot ? "yes" : "no", run.ticks, double(run.dt), run.input.c_str(),
                  run.route.c_str(), run.start.c_str());
@@ -1095,7 +1096,7 @@ int main() {
     opt.continue_on_package_error = true;
     // The category report is opt-in on the console and in the media folder:
     // creating ux0:data/amr/memory adds the resident-byte lines to the log.
-    opt.memory_report = run.memory_report || platform.file_exists("ux0:data/amr/memory");
+    opt.memory_report = run.memory_report || platform.file_exists(AMR_VITA_DATA_ROOT "/memory");
 
     heap_probe_mode = heap_probe_requested;
     heap_probe_peak = 0;

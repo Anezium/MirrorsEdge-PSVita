@@ -9,6 +9,7 @@
 #pragma once
 
 #include <cstddef>
+#include "core/vita_paths.h"
 #include <string>
 #include "vita/scene_lod.h"
 
@@ -19,19 +20,19 @@ namespace amr {
 namespace vita {
 
 struct GameAppOptions {
-    std::string scene_path = "ux0:data/amr/Chapter1_L1.vsc";
-    std::string texture_dir = "ux0:data/amr/vita-textures";
-    std::string alice_dir = "ux0:data/amr/alice";
-    std::string alice_texture_dir = "ux0:data/amr/alice/textures";
+    std::string scene_path = AMR_VITA_DATA_ROOT "/Chapter1_L1.vsc";
+    std::string texture_dir = AMR_VITA_DATA_ROOT "/vita-textures";
+    std::string alice_dir = AMR_VITA_DATA_ROOT "/alice";
+    std::string alice_texture_dir = AMR_VITA_DATA_ROOT "/alice/textures";
     // The London costume the checkpoint archetype selects. It is loaded at the
     // first tick, after the world says which archetype it is; the Wonderland
     // directory above stays the fallback when this one is not staged.
-    std::string alice_dir_london = "ux0:data/amr/alice-london";
-    std::string alice_texture_dir_london = "ux0:data/amr/alice-london/textures";
+    std::string alice_dir_london = AMR_VITA_DATA_ROOT "/alice-london";
+    std::string alice_texture_dir_london = AMR_VITA_DATA_ROOT "/alice-london/textures";
     // The level's skeletal actors (the orphanage children): npc.manifest, the
     // converted VSK1/VAN1 files and their textures (docs/NPC.md). Empty disables
     // the path; a missing manifest is logged and skipped.
-    std::string npc_dir = "ux0:data/amr/vita-npc";
+    std::string npc_dir = AMR_VITA_DATA_ROOT "/vita-npc";
     // Read the pad and tick with the frame time (false), or replay the
     // scenario's input schedule at ScenarioOptions::dt (true).
     bool autopilot = false;
