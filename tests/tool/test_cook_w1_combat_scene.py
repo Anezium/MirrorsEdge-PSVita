@@ -9,7 +9,7 @@ from cook_w1_combat_scene import cook, validate_scene
 
 LOG = ("terrain example: weights sum to 255 at 81 samples\n"
        "terrain example: 2 layer weights, 0 of 162 differ from the alpha-map formula\n") * 5 + (
-       "materials: 187/187 unique resolved (100.0%); 0 missing texture files\n"
+       "materials: 188/188 unique resolved (100.0%); 0 missing texture files\n"
        "probes: irradiance.probes, 227270 samples, 10668 occupied cells, cell 213.3 uu, 433160 B\n"
        "render textures: 87/87 loaded\n")
 
@@ -19,7 +19,7 @@ class W1CombatSceneTest(unittest.TestCase):
         validate_scene(LOG)
 
     def test_silent_fallbacks(self):
-        for before, after in (("187/187", "186/187"), ("0 missing", "10 missing"),
+        for before, after in (("188/188", "187/188"), ("188/188", "187/187"), ("0 missing", "10 missing"),
                               ("weights sum", "ignored"), ("0 of 162", "1 of 162"),
                               ("87/87 loaded", "86/87 loaded"), ("probes:", "missing:"),
                               ("213.3 uu", "8929.8 uu"), ("10668 occupied", "0 occupied")):

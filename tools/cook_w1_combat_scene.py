@@ -40,7 +40,7 @@ PROBE_BOUNDS = "-157696 -92160 -133120 -147456 -84992 -129024".split()
 def validate_scene(log):
     """Catch silent fallbacks even if the command wrote a usable VSC."""
     matches = re.findall(r"^materials: (\d+)/(\d+) unique resolved .*? (\d+) missing texture files$", log, re.M)
-    if len(matches) != 1 or matches[0] != ("187", "187", "0"):
+    if len(matches) != 1 or matches[0] != ("188", "188", "0"):
         raise ValueError("Incomplete W1 material coverage")
     if len(re.findall(r"^terrain .*weights sum to 255 at \d+ samples$", log, re.M)) != 5:
         raise ValueError("Missing or invalid W1 terrain weights")
@@ -78,12 +78,16 @@ def validate_lightbeams(census):
 
 
 def validate_river(census):
-    """Both VoT planes must use the component material and its cooked color map."""
+    """Keep the four authored overrides and leave the other five falls alone."""
+    materials = ("TilingPaper_Mat", "BloodAndWater_Mat", "BloodWaterfall_Mat", "WaterFallBig_Mat")
     with census.open(encoding="utf-8", newline="") as stream:
-        planes = [(row["material"], row["texture"], row["blend"]) for row in csv.DictReader(stream)
-                  if row["material"] in ("TilingPaper_Mat", "BloodAndWater_Mat")]
-    if planes != [("BloodAndWater_Mat", "QMeatGround_DM", "opaque")] * 2:
-        raise ValueError(f"Unexpected W1 river surfaces: {planes}")
+        actual = Counter((row["material"], row["texture"], row["blend"]) for row in csv.DictReader(stream)
+                         if row["material"] in materials)
+    expected = {("BloodAndWater_Mat", "QMeatGround_DM", "opaque"): 2,
+                ("BloodWaterfall_Mat", "QMeatGround_DM", "opaque"): 2,
+                ("WaterFallBig_Mat", "WaterFall", "translucent"): 5}
+    if actual != expected:
+        raise ValueError(f"Unexpected W1 river surfaces: {actual}")
 
 
 def cook(build, packages, tfc, out, ps3):

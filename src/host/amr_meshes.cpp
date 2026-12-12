@@ -1658,7 +1658,7 @@ bool read_native_export(const Object* o, NativeExport* out) {
 // compiled shader samples: compile errors (FStrings), the texture dependency
 // map (object, int), the longest dependency chain, the material GUID,
 // NumUserTexCoords, then UniformExpressionTextures. The header is validated
-// field by field and every reference must resolve to a Texture, so a tagged
+// field by field and every populated slot must resolve to a Texture, so a tagged
 // list that hides its true end is found by scanning forward from it.
 bool material_resource_textures(Linker& lk, Object* material, std::vector<Object*>* out) {
     out->clear();
@@ -1687,6 +1687,11 @@ bool material_resource_textures(Linker& lk, Object* material, std::vector<Object
         found.clear();
         for (uint32_t i = 0; i < count; ++i) {
             const int32_t ref = r.i32();
+            // Both editions store the river's five texture references and
+            // a final empty slot on the waterfall. Accept that exact layout
+            // only at the parsed resource boundary, never on a scan hit.
+            if (r.ok() && !ref && at == body.tail && count == 6 && i == 5 &&
+                material->name == names().make("BloodWaterfall_Mat")) continue;
             if (!r.ok() || ref == 0 || ref == std::numeric_limits<int32_t>::min()) return false;
             Object* texture = lk.resolve(material->package, ref);
             if (!texture || !class_named(texture, "Texture")) return false;
@@ -2870,18 +2875,18 @@ int main(int argc, char** argv) {
         return info;
     };
     auto mesh_material = [&](Object* component, const RenderSection& section) {
-        // The VoT river planes share a generic paper mesh. Their component
-        // overrides the section with BloodAndWater. Its expression list
-        // exposes only a detail normal and a cube, but the compiled resource
-        // retains the actual diffuse. The opaque single-sample surface
-        // approximates the color only, without ripples or translucency.
-        if (opt.material_recovery && section.material &&
-            names().str(section.material->name) == "TilingPaper_Mat") {
+        // VoT uses a paper plane for the river and generic white falls at
+        // its lip. Each component selects the matching blood material. Both
+        // expression lists expose only normals and a cube, so take the
+        // diffuse from the compiled resource for the opaque color proxy.
+        const bool plane = section.material && section.material->name == names().make("TilingPaper_Mat");
+        const bool falls = section.material && section.material->name == names().make("WaterFallBig_Mat");
+        if (opt.material_recovery && (plane || falls)) {
             const auto* overrides = prop_array(component, "Materials");
             const int32_t i = section.source_index;
             if (overrides && overrides->data && i >= 0 && i < overrides->num) {
                 Object* water = reinterpret_cast<Object* const*>(overrides->data)[i];
-                if (water && names().str(water->name) == "BloodAndWater_Mat") {
+                if (water && water->name == names().make(plane ? "BloodAndWater_Mat" : "BloodWaterfall_Mat")) {
                     MaterialInfo info = material_for(water);
                     if (recover_material_texture(lk, water, &info) && diffuse_suffix(info.texture) &&
                         !texture_path(opt, info.texture_name).empty()) {
