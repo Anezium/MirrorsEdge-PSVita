@@ -1,0 +1,225 @@
+#include "audio_prefetch.h"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <utility>
+
+#include "cache_hash.h"
+#include "native_retention.h"
+
+#ifdef __vita__
+#include "native_thread.h"
+#include <psp2/kernel/cpu.h>
+#include <psp2/kernel/threadmgr.h>
+#else
+#include <thread>
+#endif
+
+namespace amr {
+namespace {
+
+constexpr uint32_t kMaxBytes = 10 * 1024 * 1024;
+constexpr size_t kMaxFiles = 32;
+constexpr size_t kMaxPlan = 6144;
+constexpr size_t kReadBlock = 64 * 1024;
+using File = std::unique_ptr<std::FILE, decltype(&std::fclose)>;
+
+bool valid_path(const std::string& path) {
+    if (path.size() < 11 || path.size() > 74 || path.compare(0, 6, "files/") ||
+        path.compare(path.size() - 4, 4, ".ima")) return false;
+    return path.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-",
+                                  6) == path.size() - 4;
+}
+
+enum class State { Pending, Ready, Invalid, Closed };
+
+struct Entry {
+    std::string path, hash;
+    uint32_t size = 0;
+    std::vector<uint8_t> data;
+    std::atomic<State> state{State::Pending};
+};
+
+}  // namespace
+
+struct AudioPrefetch::Impl {
+    std::array<Entry, kMaxFiles> entries;
+    size_t count = 0;
+    uint32_t bytes = 0, hits = 0, hit_bytes = 0, misses = 0, discarded = 0;
+    std::atomic<uint32_t> invalid{0}, elapsed_ms{0};
+    std::atomic<bool> done{false};
+
+    // Parse the small, pack-bound plan before creating any worker. No paths
+    // are taken from the audio graph or resolved by the worker.
+    bool plan(const std::string& dir) {
+        File file(std::fopen((dir + "/w1-prefetch.txt").c_str(), "rb"), std::fclose);
+        if (!file) return false;
+        std::string text(kMaxPlan + 1, '\0');
+        const size_t n = std::fread(text.data(), 1, text.size(), file.get());
+        if (!n || n > kMaxPlan || std::ferror(file.get()) || text[n - 1] != '\n') return false;
+        text.resize(n);
+        const size_t slash = dir.find_last_of("/\\");
+        if (slash == std::string::npos) return false;
+        const std::string pack = read_pack_stamp(dir.substr(0, slash + 1) + "pack-id");
+        if (pack.empty()) return false;
+        const size_t first = text.find('\n') + 1;
+        Sha256 hash;
+        hash.update(text.data() + first, n - first);
+        if (text.substr(0, first - 1) != "AMR-IMA1 Chapter1_W1_P " + pack + " " +
+                                        sha256_hex(hash.digest())) return false;
+        for (size_t pos = first; pos < n;) {
+            if (count == entries.size()) return false;
+            const size_t end = text.find('\n', pos);
+            const auto row = text.substr(pos, end - pos);
+            pos = end + 1;
+            const size_t space = row.find(' ');
+            if (!space || space > 8 || row.size() <= space + 66 || row[space + 65] != ' ') return false;
+            Entry& entry = entries[count];
+            for (size_t j = 0; j < space; ++j) {
+                if (row[j] < '0' || row[j] > '9') return false;
+                entry.size = entry.size * 10 + uint32_t(row[j] - '0');
+            }
+            if (!entry.size || entry.size > kMaxBytes - bytes) return false;
+            entry.hash = row.substr(space + 1, 64);
+            const auto rel = row.substr(space + 66);
+            if (entry.hash.find_first_not_of("0123456789abcdef") != std::string::npos ||
+                !valid_path(rel)) return false;
+            entry.path = dir + "/" + rel;
+            for (size_t j = 0; j < count; ++j)
+                if (entries[j].path == entry.path) return false;
+            bytes += entry.size;
+            ++count;
+        }
+        return count != 0;
+    }
+
+    static bool read(Entry& entry) {
+        File file(std::fopen(entry.path.c_str(), "rb"), std::fclose);
+        if (!file) return false;
+        Sha256 hash;
+        entry.data.resize(entry.size);
+        for (size_t pos = 0; pos < entry.size;) {
+            if (entry.state.load(std::memory_order_acquire) != State::Pending) return false;
+            const size_t n = std::min(kReadBlock, entry.size - pos);
+            if (std::fread(entry.data.data() + pos, 1, n, file.get()) != n) return false;
+            hash.update(entry.data.data() + pos, n);
+            pos += n;
+        }
+        return std::fgetc(file.get()) == EOF && !std::ferror(file.get()) &&
+               sha256_hex(hash.digest()) == entry.hash;
+    }
+
+    void run() {
+        const auto start = std::chrono::steady_clock::now();
+        for (size_t i = 0; i < count; ++i) {
+            Entry& e = entries[i];
+            if (e.state.load(std::memory_order_acquire) != State::Pending) continue;
+            bool ok = false;
+            try { ok = read(e); } catch (...) { /* Fall back to the original loader. */ }
+            State expected = State::Pending;
+            // Only a successful release transfers ownership of data. If a
+            // request arrived during I/O the consumer closed the slot already.
+            if (e.state.compare_exchange_strong(expected, ok ? State::Ready : State::Invalid,
+                                                std::memory_order_release) && ok) continue;
+            if (expected == State::Pending) ++invalid;
+            std::vector<uint8_t>().swap(e.data);
+        }
+        const auto elapsed = std::chrono::steady_clock::now() - start;
+        elapsed_ms.store(uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count()));
+        done.store(true, std::memory_order_release);
+    }
+
+#ifdef __vita__
+    SceUID thread = -1;
+    static int entry(SceSize, void* arg) {
+        NativeThreadScope cleanup;
+        (**static_cast<Impl**>(arg)).run();
+        return 0;
+    }
+    bool launch() {
+        thread = sceKernelCreateThread("amr_ima_read", entry, 0x10000110, 64 * 1024, 0,
+                                       SCE_KERNEL_CPU_MASK_USER_ALL, nullptr);
+        if (thread < 0) return false;
+        auto* self = this;
+        if (sceKernelStartThread(thread, sizeof self, &self) >= 0) return true;
+        sceKernelDeleteThread(thread);
+        thread = -1;
+        return false;
+    }
+    ~Impl() {
+        if (thread < 0) return;
+        sceKernelWaitThreadEnd(thread, nullptr, nullptr);
+        sceKernelDeleteThread(thread);
+    }
+#else
+    std::thread thread;
+    bool launch() {
+        thread = std::thread([this] { run(); });
+        return true;
+    }
+    ~Impl() { if (thread.joinable()) thread.join(); }
+#endif
+};
+
+AudioPrefetch::AudioPrefetch(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+AudioPrefetch::~AudioPrefetch() { discard(); }
+
+std::shared_ptr<AudioPrefetch> AudioPrefetch::start(const std::string& directory) {
+    if (directory.empty()) return {};
+    try {
+        auto impl = std::make_unique<Impl>();
+        if (!impl->plan(directory)) return {};
+        auto result = std::shared_ptr<AudioPrefetch>(new AudioPrefetch(std::move(impl)));
+        return result->impl_->launch() ? result : nullptr;
+    } catch (...) {
+        return {};
+    }
+}
+
+bool AudioPrefetch::take(const std::string& path, uint32_t bytes, std::vector<uint8_t>& output) {
+    for (size_t i = 0; i < impl_->count; ++i) {
+        Entry& e = impl_->entries[i];
+        if (e.path != path) continue;
+        const auto state = e.state.exchange(State::Closed, std::memory_order_acq_rel);
+        if (state == State::Ready) {
+            if (e.size == bytes) {
+                output = std::move(e.data);
+                ++impl_->hits;
+                impl_->hit_bytes += bytes;
+                return true;
+            }
+            std::vector<uint8_t>().swap(e.data);
+        }
+        ++impl_->misses;
+        break;
+    }
+    return false;
+}
+
+void AudioPrefetch::discard() {
+    for (size_t i = 0; i < impl_->count; ++i) {
+        Entry& e = impl_->entries[i];
+        if (e.state.exchange(State::Closed, std::memory_order_acq_rel) == State::Ready) {
+            ++impl_->discarded;
+            std::vector<uint8_t>().swap(e.data);
+        }
+    }
+}
+
+bool AudioPrefetch::finished() const { return impl_->done.load(std::memory_order_acquire); }
+
+std::string AudioPrefetch::summary() const {
+    return "IMA prefetch planned=" + std::to_string(impl_->count) +
+           " bytes=" + std::to_string(impl_->bytes) +
+           " hits=" + std::to_string(impl_->hits) +
+           " hit_bytes=" + std::to_string(impl_->hit_bytes) +
+           " misses=" + std::to_string(impl_->misses) +
+           " invalid=" + std::to_string(impl_->invalid.load()) +
+           " unused=" + std::to_string(impl_->discarded) +
+           " worker_ms=" + std::to_string(impl_->elapsed_ms.load());
+}
+
+}  // namespace amr

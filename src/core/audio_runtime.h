@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "audio_data.h"
+#include "audio_prefetch.h"
 #include "vm.h"
 
 namespace amr {
@@ -325,6 +326,7 @@ struct AudioRuntimeOptions {
     int test_frame = -1;
     bool test_request = false;  // host: activate the first SeqAct_PlaySound at test_frame
     bool capture = false;  // host: keep the mixed blocks for write_wav
+    std::weak_ptr<AudioPrefetch> startup_reads;  // owned by the scenario caller
 };
 
 struct AudioRuntimeStats {
@@ -525,6 +527,8 @@ void audio_tick(float dt, bool paused);
 void audio_shutdown_output();
 void audio_set_options(const AudioRuntimeOptions& options);
 const AudioRuntimeOptions& audio_options();
+// Keep the handle alive across run_scenario. No plan means no worker.
+std::shared_ptr<AudioPrefetch> start_audio_prefetch();
 // Installs the platform output (Vita audio_out.cpp). Safe before the runtime
 // exists: the sink is applied when register_audio_runtime creates it.
 void audio_set_output_sink(std::function<void(const int16_t*, size_t)> sink);

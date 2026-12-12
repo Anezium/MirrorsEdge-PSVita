@@ -2068,10 +2068,18 @@ bool AudioRuntime::load_encoded(const AudioAsset& asset) {
     if (asset.codec != "ima") return true;
     if (loaded_assets_.count(asset.key())) return true;
     std::vector<uint8_t> bytes;
-    if (!read_file(asset.file, &bytes)) {
+    const auto reads = options_.startup_reads.lock();
+    if ((!reads || !reads->take(asset.file, asset.bytes, bytes)) && !read_file(asset.file, &bytes)) {
         ++stats_.errors;
         return false;
     }
+#ifndef __vita__
+    // Trace actual requests, including leaves stopped before their first mix.
+    // Keep these separate from the sample-accurate playback event stream.
+    if (trace_ && world_.frame() <= 2)
+        trace_line("ima startup f" + std::to_string(world_.frame()) + " " +
+                   asset.file.substr(options_.asset_dir.size() + 1));
+#endif
     if (options_.level_trace) {
         std::vector<int16_t> pcm;
         if (ima_decode(bytes.data(), bytes.size(), asset.channels, asset.frames, &pcm)) {
@@ -2288,7 +2296,11 @@ void AudioRuntime::set_listener(const Vec3& position, float yaw, float pitch) {
 }
 
 void AudioRuntime::tick(float dt, bool paused) {
-    if (!ready_) return;
+    if (!ready_) {
+        if (auto reads = options_.startup_reads.lock()) reads->discard();
+        options_.startup_reads.reset();
+        return;
+    }
     frame_ = world_.frame() > 0 ? world_.frame() - 1 : 0;
     paused_ = paused;
     if (paused) {
@@ -2300,6 +2312,12 @@ void AudioRuntime::tick(float dt, bool paused) {
     deferred_finishes_.clear();
     make_listener();
     scan_ambients();
+    if (frame_ >= 1) {
+        if (auto reads = options_.startup_reads.lock()) {
+            reads->discard();
+            options_.startup_reads.reset();
+        }
+    }
     if (!test_cue_.empty() && !test_played_ && test_frame_ >= 0 && frame_ >= test_frame_) {
         test_played_ = true;
         if (Object* cue = find_cue(test_cue_)) {
@@ -2711,6 +2729,11 @@ std::function<void(const int16_t*, size_t)> g_output_sink;
 
 void audio_set_options(const AudioRuntimeOptions& options) { g_options = options; }
 const AudioRuntimeOptions& audio_options() { return g_options; }
+std::shared_ptr<AudioPrefetch> start_audio_prefetch() {
+    auto reads = AudioPrefetch::start(g_options.asset_dir);
+    g_options.startup_reads = reads;
+    return reads;
+}
 void audio_set_output_sink(std::function<void(const int16_t*, size_t)> sink) {
     g_output_sink = std::move(sink);
 }
