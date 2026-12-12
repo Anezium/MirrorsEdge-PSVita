@@ -14,17 +14,26 @@
 
 namespace amr {
 
-namespace {
-void clear_reference(const Property* p, uint8_t* value,
-                     const std::unordered_set<Object*>& removed) {
+static bool can_reference(PropKind kind) {
+    switch (kind) {
+    case PropKind::Object: case PropKind::Component: case PropKind::Class:
+    case PropKind::Delegate: case PropKind::Interface:
+    case PropKind::Struct: case PropKind::Array: return true;
+    default: return false;
+    }
+}
+
+void ReferenceCleaner::clear_property(const Property* p, uint8_t* value,
+                                      const std::unordered_set<Object*>& removed) {
+    const int32_t step = p->array_dim > 1 ? prop_element_stride(p) : 0;
     for (int32_t i = 0; i < p->array_dim; ++i) {
-        uint8_t* v = value + size_t(i) * prop_element_stride(p);
+        uint8_t* v = value + size_t(i) * step;
         switch (p->pk) {
         case PropKind::Object: case PropKind::Component: case PropKind::Class:
         case PropKind::Delegate: case PropKind::Interface: {
             Object* o = nullptr;
             std::memcpy(&o, v, sizeof o);
-            if (removed.count(o)) {
+            if (o && removed.count(o)) {
                 if (p->pk == PropKind::Delegate) std::memset(v, 0, sizeof(ScriptDelegate));
                 else if (p->pk == PropKind::Interface) std::memset(v, 0, sizeof(ScriptInterface));
                 else { o = nullptr; std::memcpy(v, &o, sizeof o); }
@@ -32,27 +41,41 @@ void clear_reference(const Property* p, uint8_t* value,
             break;
         }
         case PropKind::Struct:
-            struct_clear_references(prop_struct_type(p), v, removed);
+            clear(prop_struct_type(p), v, removed);
             break;
         case PropKind::Array: {
             auto& a = *reinterpret_cast<ScriptArray*>(v);
+            if (a.num <= 0) break;
             Property* inner = prop_inner(p);
-            const int32_t stride = inner ? prop_element_stride(inner) : 0;
+            if (!inner || !can_reference(inner->pk)) break;
+            const int32_t stride = prop_element_stride(inner);
             if (stride > 0)
                 for (int32_t j = 0; j < a.num; ++j)
-                    clear_reference(inner, static_cast<uint8_t*>(a.data) + size_t(j)*stride, removed);
+                    clear_property(inner, static_cast<uint8_t*>(a.data) + size_t(j)*stride, removed);
             break;
         }
         default: break;
         }
     }
 }
+
+void ReferenceCleaner::clear(const Struct* s, uint8_t* value,
+                             const std::unordered_set<Object*>& removed) {
+    if (!s || !value) return;
+    auto [it, inserted] = fields_.try_emplace(s);
+    if (inserted) {
+        for (const Property* p : s->all_props)
+            if (can_reference(p->pk)) it->second.push_back(p);
+    }
+    // Visiting nested types may rehash fields_. References to its values
+    // (unlike map iterators) remain valid across those insertions.
+    const auto& fields = it->second;
+    for (const Property* p : fields) clear_property(p, value + p->offset, removed);
 }
 
 void struct_clear_references(const Struct* s, uint8_t* value,
                              const std::unordered_set<Object*>& removed) {
-    if (!s || !value) return;
-    for (Property* p : s->all_props) clear_reference(p, value + p->offset, removed);
+    ReferenceCleaner{}.clear(s, value, removed);
 }
 
 namespace {

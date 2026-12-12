@@ -257,6 +257,54 @@ TEST(streaming_path_index_collects_duplicates_and_allows_same_path_reload) {
     p.add("pkg.room.actor",&a);refs=p.lookup("pkg.room.actor",&n);CHECK_EQ(n,size_t(1));CHECK(refs[0]==&a);
 }
 
+TEST(streaming_path_index_repairs_wrapping_clusters_and_keeps_candidate_order) {
+    // These keys all start probing at slot 1023 in the initial table.
+    PathIndex p;
+    Object a, b, c, d;
+    p.add("key502", &a);
+    p.add("key1149", &b);
+    p.add("key1422", &a);
+    p.add("key1422", &a);
+    for (auto* object : {&a, &c, &a, &b, &d}) p.add("key1691", object);
+    p.add("key1978", &c);
+    p.compact();
+    p.remove({&a});
+    CHECK_EQ(p.size(), size_t(3));
+    CHECK(!p.contains("key502") && !p.contains("key1422"));
+    CHECK(p.contains("key1149") && p.contains("key1978"));
+    size_t n = 0;
+    auto refs = p.lookup("key1691", &n);
+    CHECK(refs && n == 3 && refs[0] == &c && refs[1] == &b && refs[2] == &d);
+    p.add("key2445", &a);
+    p.remove({&d});  // only the candidate list shrinks
+    refs = p.lookup("key1691", &n);
+    CHECK(refs && n == 2 && refs[0] == &c && refs[1] == &b);
+    p.remove({&c, &b});
+    CHECK_EQ(p.size(), size_t(1));
+    CHECK(p.contains("key2445"));
+    p.remove({&a});
+    CHECK_EQ(p.size(), size_t(0));
+    p.add("key502", &d);
+    CHECK(p.contains("key502"));
+}
+
+TEST(streaming_path_index_reuses_pools_across_growth_and_multiple_unloads) {
+    PathIndex p;
+    Object group[7];
+    for (size_t i = 0; i < 4096; ++i)
+        p.add("map." + std::to_string(i), &group[i % 7]);
+    for (size_t pass = 0; pass < 7; ++pass) {
+        p.remove({&group[pass]});
+        for (size_t i = 0; i < 4096; ++i) {
+            auto refs = p.lookup("map." + std::to_string(i), nullptr);
+            if (i % 7 <= pass) CHECK(!refs);
+            else CHECK(refs && *refs == &group[i % 7]);
+        }
+        p.compact();
+    }
+    CHECK_EQ(p.size(), size_t(0));
+}
+
 TEST(streaming_linker_unload_reuses_slots_and_clears_bytecode_constants) {
     Linker lk; CHECK(lk.link());
     amrtest::PkgBuilder b;

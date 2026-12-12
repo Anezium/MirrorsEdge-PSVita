@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <string_view>
 
 #include "perf.h"
 #include "props.h"
@@ -176,7 +177,7 @@ Class* Linker::own_class_shim(std::unique_ptr<Class> shim) {
 // ---------------------------------------------------------------------------
 namespace {
 
-uint64_t path_hash(const std::string& s) {
+uint64_t path_hash(std::string_view s) {
     uint64_t h = 1469598103934665603ull;  // FNV-1a
     for (char c : s) {
         h ^= uint64_t(static_cast<unsigned char>(c));
@@ -1241,18 +1242,70 @@ MemoryReport Linker::memory_report() const {
 
 
 void PathIndex::remove(const std::unordered_set<Object*>& removed) {
-    PathIndex fresh;
-    for (const Entry& e : entries_) {
-        const std::string path(text_.data() + e.text);
-        for (uint32_t i = 0; i < e.count; ++i) {
-            Object* o = e.count == 1 ? e.first : e.more[i];
-            if (!removed.count(o)) fresh.add(path, o);
+    if (removed.empty() || entries_.empty()) return;
+
+    // Keep insertion order, including the relative order of duplicate
+    // candidates. Reuse the pools, with one temporary word per old key.
+    std::vector<uint32_t> remap(entries_.size());
+    size_t kept = 0, bytes = 0;
+    for (size_t i = 0; i < entries_.size(); ++i) {
+        Entry& e = entries_[i];
+        if (e.count == 1) {
+            if (removed.count(e.first)) continue;
+        } else {
+            uint32_t live = 0;
+            for (uint32_t j = 0; j < e.count; ++j) {
+                if (!removed.count(e.more[j])) e.more[live++] = e.more[j];
+            }
+            if (live != e.count) {
+                Object** old = e.more;
+                e.more = nullptr;
+                if (live == 1) e.first = old[0];
+                if (live > 1) {
+                    e.more = new Object*[live];
+                    std::copy_n(old, live, e.more);
+                }
+                delete[] old;
+                if (!live) continue;
+                e.count = live;
+            }
+        }
+        const size_t end = i + 1 < entries_.size() ? entries_[i + 1].text : text_.size();
+        const size_t len = end - e.text;
+        if (bytes != e.text) std::memmove(text_.data() + bytes, text_.data() + e.text, len);
+        e.text = uint32_t(bytes);
+        bytes += len;
+        entries_[kept] = e;
+        remap[i] = uint32_t(++kept);
+    }
+    if (kept == entries_.size()) return;
+    entries_.resize(kept);
+    text_.resize(bytes);
+
+    // Start just past an empty slot so even a wrapping probe cluster is
+    // visited in order. Only keys after a hole in the same cluster need
+    // rehashing. Their new slots can never be ahead of the current slot.
+    const size_t mask = slots_.size() - 1;
+    size_t start = 0;
+    while (slots_[start]) ++start;  // load factor <= 0.5
+    bool hole = false;
+    for (size_t step = 1; step < slots_.size(); ++step) {
+        const size_t pos = (start + step) & mask;
+        if (!slots_[pos]) {
+            hole = false;
+            continue;
+        }
+        const uint32_t v = remap[slots_[pos] - 1];
+        slots_[pos] = v;
+        if (!v) {
+            hole = true;
+        } else if (hole) {
+            slots_[pos] = 0;
+            size_t dst = path_hash(text_.data() + entries_[v - 1].text) & mask;
+            while (slots_[dst]) dst = (dst + 1) & mask;
+            slots_[dst] = v;
         }
     }
-    entries_.swap(fresh.entries_);
-    text_.swap(fresh.text_);
-    slots_.swap(fresh.slots_);
-    compact();
 }
 
 bool Linker::can_unload_package(const std::string& name) const {
@@ -1268,11 +1321,12 @@ bool Linker::can_unload_package(const std::string& name) const {
 bool Linker::unload_package(const std::string& name, const std::unordered_set<Object*>& removed) {
     if (!can_unload_package(name)) return false;
     by_path_.remove(removed);
+    ReferenceCleaner cleaner;
     for (Object* o : objects_) {
         if (!o || removed.count(o)) continue;
-        struct_clear_references(o->cls, o->props, removed);
+        cleaner.clear(o->cls, o->props, removed);
         if (removed.count(o->outer)) o->outer = nullptr;
-        if (removed.count(o->archetype)) o->archetype = nullptr;
+        if (o->archetype && removed.count(o->archetype)) o->archetype = nullptr;
     }
     // Memory bytecode holds object IDs, not pointers. Clear constants before
     // recycling slots so a stale constant cannot resolve to a reloaded object.
@@ -1291,7 +1345,7 @@ bool Linker::unload_package(const std::string& name, const std::unordered_set<Ob
         walk_script(s->script, visitor, nullptr);
         if (o->kind == ObjKind::ScriptStruct) {
             auto* ss = static_cast<ScriptStruct*>(o);
-            if (!ss->defaults.empty()) struct_clear_references(ss, ss->defaults.data(), removed);
+            if (!ss->defaults.empty()) cleaner.clear(ss, ss->defaults.data(), removed);
         }
     }
     const size_t free_start = free_object_ids_.size();

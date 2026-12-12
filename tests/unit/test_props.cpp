@@ -641,6 +641,27 @@ TEST(instance_inherited_struct_owns_its_default_string) {
     }
 }
 
+TEST(props_gc_reuses_field_lists_without_caching_values) {
+    Object dead, live;
+    struct Row { ScriptArray ints; Object* component; Object* cls; };
+    int32_t numbers[] = {42, 0, 7};
+    Row a{{numbers, 3, 3}, &dead, &live}, b{{numbers, 3, 3}, &live, &dead};
+    Property item = make_prop("Number", PropKind::Int, sizeof(int32_t), 0);
+    Property ints = make_prop("Numbers", PropKind::Array, sizeof(ScriptArray), offsetof(Row, ints));
+    ints.ref = &item;
+    Property component = make_prop("Comp", PropKind::Component, sizeof(Object*), offsetof(Row, component));
+    Property cls = make_prop("Type", PropKind::Class, sizeof(Object*), offsetof(Row, cls));
+    Class root;
+    root.all_props = {&ints, &component, &cls};
+    ReferenceCleaner cleaner;
+    cleaner.clear(&root, reinterpret_cast<uint8_t*>(&a), {&dead});
+    cleaner.clear(&root, reinterpret_cast<uint8_t*>(&b), {&dead});
+    CHECK(!a.component && a.cls == &live);
+    CHECK(b.component == &live && !b.cls);
+    CHECK(a.ints.data == numbers && b.ints.num == 3);
+    CHECK(numbers[0] == 42 && numbers[1] == 0 && numbers[2] == 7);
+}
+
 TEST(props_gc_clears_nested_arrays_delegates_interfaces_and_static_refs) {
     Object dead, live;
     struct Values { Object* refs[2]; ScriptDelegate delegate; ScriptInterface iface; };

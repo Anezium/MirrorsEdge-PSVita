@@ -10,7 +10,9 @@
 #include <cstring>
 #include <functional>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 #include "objects.h"
 
@@ -67,6 +69,16 @@ inline bool prop_requires_destroy(const Property* p) {
 void struct_copy(const Struct* s, uint8_t* dst, const uint8_t* src);
 void struct_destroy(const Struct* s, uint8_t* value);
 // GC reference fixup, including nested structs, arrays, interfaces and delegates.
+// Share the filtered field lists only within a single unload. They borrow
+// the linked metadata and must not survive a change of package set.
+class ReferenceCleaner {
+public:
+    void clear(const Struct* s, uint8_t* value, const std::unordered_set<Object*>& removed);
+private:
+    void clear_property(const Property* p, uint8_t* value, const std::unordered_set<Object*>& removed);
+    std::unordered_map<const Struct*, std::vector<const Property*>> fields_;
+};
+
 void struct_clear_references(const Struct* s, uint8_t* value,
                              const std::unordered_set<Object*>& removed);
 bool struct_identical(const Struct* s, const uint8_t* a, const uint8_t* b);

@@ -31,7 +31,7 @@ public:
     void add(const std::string& path, Object* object);
     bool contains(const std::string& path) const { return lookup(path, nullptr) != nullptr; }
     // The candidates for `path`, nullptr when unknown. The list stays valid
-    // until the next add().
+    // until the next add(), remove() or compact().
     Object* const* lookup(const std::string& path, size_t* count) const;
     size_t size() const { return entries_.size(); }
     // Gives the backing stores back their spare capacity (after a burst of

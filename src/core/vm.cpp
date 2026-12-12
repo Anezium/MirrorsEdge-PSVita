@@ -2224,11 +2224,12 @@ std::unordered_set<Object*> Vm::unload_objects(const std::unordered_set<Object*>
     for (const auto& entry : unload_listeners_) entry.second(removed);
     for (Object* o : removed) forget_state(o);
     prop_addr = nullptr; prop = nullptr; prop_object = nullptr;
+    ReferenceCleaner cleaner;
     for (auto& o : created_) {
         if (removed.count(o.get())) {
             if (o->props) { struct_destroy(o->cls, o->props); std::free(o->props); o->props = nullptr; o->props_size = 0; }
         } else {
-            struct_clear_references(o->cls, o->props, removed);
+            cleaner.clear(o->cls, o->props, removed);
             if (removed.count(o->archetype)) o->archetype = nullptr;
         }
     }
