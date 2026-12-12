@@ -2402,6 +2402,43 @@ int pow2_ceil(int x) {
     return n;
 }
 
+// The W1 fight covers 36x32 quads. Power-of-two rounding used to spend
+// 2048 texels across it but only 1024 along Y, reducing all three layers
+// to mip 1 before filtering. Keep the original 32 texels/quad everywhere
+// and distribute the extra 1024 rows by the painted coverage above moss.
+// Each 4-quad component stays affine, even on its simplified triangles.
+// Return texel boundaries for both the mesh UVs and the inverse bake map.
+std::vector<int> combat_terrain_rows(const TerrainActor& t) {
+    constexpr int band = 4, minimum = 32, extra = 1024;
+    if (t.level != "Chapter1_W1_VoT_05" || t.name != "Terrain_0" ||
+        t.width != 37 || t.height != 33 || t.layers.empty() ||
+        t.layers.back().info.texture_name != "MossGround01_DM") return {};
+    for (const auto& s : t.sections)
+        if (s.base_y % band || s.cells_y != band) return {};
+
+    const auto& moss = t.layers.back().weight;
+    if (moss.size() != size_t(t.width * t.height)) return {};
+    std::vector<int> coverage(t.height);
+    for (int y = 0; y < t.height; ++y)
+        for (int x = 0; x < t.width; ++x)
+            coverage[y] += 255 - moss[size_t(y * t.width + x)];
+    // Integrate the bilinear weights over each row of quads.
+    std::vector<int> prefix(t.height);
+    for (int y = 1; y < t.height; ++y)
+        prefix[y] = prefix[y - 1] + coverage[y - 1] + coverage[y];
+    if (prefix.back() == 0) return {};
+
+    std::vector<int> rows(t.height);
+    constexpr int blocks = extra / (4 * band); // whole BC1 blocks per quad
+    for (int y = band; y < t.height; y += band) {
+        const int cumulative = (blocks * prefix[y] + prefix.back() / 2) / prefix.back();
+        const int end = minimum * y + cumulative * (4 * band);
+        const int step = (end - rows[y - band]) / band;
+        for (int i = y - band + 1; i <= y; ++i) rows[i] = rows[i - 1] + step;
+    }
+    return rows;
+}
+
 // Writes a generated texture beside the source textures. An existing entry
 // (possibly a symlink into a shared pack) is removed first, never written through.
 bool write_generated_texture(const std::string& dir, const TextureData& tex, std::string* why) {
@@ -3385,8 +3422,20 @@ int main(int argc, char** argv) {
             // Offline albedo: every layer's diffuse at its terrain-local
             // mapping, blended in linear light by the bilinear weights.
             const int cells_w = t.width - 1, cells_h = t.height - 1;
+            const auto rows = combat_terrain_rows(t);
             const int sx = std::clamp(pow2_ceil(cells_w * 32), 64, 2048);
-            const int sy = std::clamp(pow2_ceil(cells_h * 32), 64, 2048);
+            const int sy = rows.empty() ? std::clamp(pow2_ceil(cells_h * 32), 64, 2048) : rows.back();
+            std::vector<float> sample_y(size_t(sy) * 2);
+            int row = 0;
+            for (int j = 0; j < sy * 2; ++j) {
+                const float y = (float(j) + 0.5f) * 0.5f;
+                if (rows.empty()) {
+                    sample_y[j] = y / float(sy) * float(cells_h);
+                } else {
+                    while (y >= float(rows[row + 1])) ++row;
+                    sample_y[j] = float(row) + (y - float(rows[row])) / float(rows[row + 1] - rows[row]);
+                }
+            }
             std::vector<float> albedo(size_t(sx) * size_t(sy) * 3, 0.f);
             {
                 std::vector<LinearPyramid> pyramids(t.layers.size());
@@ -3424,7 +3473,7 @@ int main(int argc, char** argv) {
                         for (int sub_y = 0; sub_y < 2; ++sub_y)
                             for (int sub_x = 0; sub_x < 2; ++sub_x) {
                                 const float gx = (float(i) + (float(sub_x) + 0.5f) * 0.5f) / float(sx) * float(cells_w);
-                                const float gy = (float(j) + (float(sub_y) + 0.5f) * 0.5f) / float(sy) * float(cells_h);
+                                const float gy = sample_y[2 * j + sub_y];
                                 const int x0 = std::min(int(gx), cells_w - 1), y0 = std::min(int(gy), cells_h - 1);
                                 const float fx = gx - float(x0), fy = gy - float(y0);
                                 const size_t s00 = size_t(y0) * size_t(t.width) + size_t(x0);
@@ -3571,7 +3620,7 @@ int main(int argc, char** argv) {
                         tangent = sub(tangent, mul(v.normal, dot(tangent, v.normal)));
                         v.tangent = normalize(tangent);
                         v.u = float(gx) / float(cells_w);
-                        v.v = float(gy) / float(cells_h);
+                        v.v = rows.empty() ? float(gy) / float(cells_h) : float(rows[gy]) / float(sy);
                         if (lightmap >= 0 && opt.bake_irradiance) {
                             v.u2 = (float(gx * layout.texels_per_quad) + 0.5f) / float(light_w);
                             v.v2 = (float(gy * layout.texels_per_quad) + 0.5f) / float(light_h);

@@ -53,6 +53,17 @@ def validate_scene(log):
         raise ValueError("Missing or excessively coarse W1 character lighting")
 
 
+def validate_terrain_bake(log):
+    """Keep the combat trail at full source detail within one 2048-square BC1 chain."""
+    terrain = "terrain Chapter1_W1_VoT_05.Terrain_0: "
+    rows = [line[len(terrain):] for line in log.splitlines() if line.startswith(terrain)]
+    layers = [row for row in rows if row.startswith("layer ")]
+    if len(layers) != 3 or not all(row.endswith("source mip 0 (512x512)") for row in layers):
+        raise ValueError("Missing or downsampled combat terrain layers")
+    if not any(row.endswith("albedo 2048x2048 (10 mips)") for row in rows):
+        raise ValueError("Unexpected combat terrain dimensions or mip chain")
+
+
 def validate_lightbeams(census):
     """A fully resolved scene can still sample the scrolling dust on all seven cards."""
     beam = "SunLightBeam_Wisp_Mat_INST"
@@ -105,6 +116,7 @@ def cook(build, packages, tfc, out, ps3):
               "--grade-mode", "post_lut", "--width", "960", "--height", "544",
               "--camera", *CAMERA, "--camera-name", "f1979")
     validate_scene(log)
+    validate_terrain_bake(log)
     validate_lightbeams(out / "census.csv")
     print(run("lod", build / "amr_scene_lod_build", vsc, mapping, root / "W1Combat.vsc.vsl"), end="")
     print(run("qualify", build / "amr_scene_qualify", vsc, *CAMERA, textures), end="")
