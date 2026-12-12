@@ -49,6 +49,19 @@ class ConsoleComparison(unittest.TestCase):
         log.write_bytes(data)
         return runner.inspect(log, "test")
 
+    def test_packed_log_requires_expected_loader_and_sidecars(self):
+        _, traces = self.simulate("raw", LOG)
+        extra = (b"native retention: Map.nrm\n"
+                 b"body blob: 9/9 packages use AMB1 (example), no fallbacks\n")
+        data = LOG + extra
+        runner.check_packed_log(data, "Map.nrm", traces, False)
+        runner.check_packed_log(data + b"async loader core 2\n", "Map.nrm", traces, True)
+        for bad in (data.replace(b"9/9", b"8/9"), data.replace(b"bits f1", b"bits f2"),
+                    data.replace(b"Map.nrm", b"wrong.nrm"), data + b"async loader core 2\n",
+                    data.replace(b"per-level fallbacks 0", b"per-level fallbacks 1")):
+            with self.assertRaises(RuntimeError):
+                runner.check_packed_log(bad, "Map.nrm", traces, False)
+
     def test_isolated_stages_and_shared_steering(self):
         (self.root / "amr_world").write_bytes(b"mock")
         (self.root / "test.cfg").write_text("level Map\nticks 1\ninput forward:1-1\nasync_load 2\n", encoding="utf-8")
