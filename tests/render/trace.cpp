@@ -506,6 +506,13 @@ int run_trace() {
         check(present_lines[1].find("render cadence 25,")==0);
         check(present_lines[batches-1].find(" 8192,"+std::to_string(before+8192)+",5000008192")!=std::string::npos);
         check(present_lines[batches+1]=="render present dropped 0");
+        if (const char* path=std::getenv("AMR_TRACE_CADENCE_LOG")) {
+            std::FILE* output=std::fopen(path,"w"); check(output);
+            std::fprintf(output,"render: vsync 1 display_buffers 3 maxQueuedSwaps 2\n");
+            std::fprintf(output,"render: present_sync gpu present_log cadence\n");
+            for (const auto& line : present_lines) std::fprintf(output,"%s\n",line.c_str());
+            check(std::fclose(output)==0);
+        }
         telemetry.present_timing_.record(8193,0,vcount+1,true,0,0,5000008193ULL);
         telemetry.collect_presents();
         check(telemetry.deferred_dropped_==1 && telemetry.cadence_.capacity()==capacity);

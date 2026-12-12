@@ -4,6 +4,7 @@ Extracts the unmodified production submission methods, stubs GXM command sinks,
 and checks program/uniform ownership at each draw (not GPU rasterization).
 """
 import argparse
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -40,7 +41,12 @@ subprocess.run(['clang++', '-std=c++17', '-Isrc', '-I' + str(build), '-idirafter
                 'src/vita/frame_pipeline.cpp', 'src/vita/skin_ring.cpp', 'src/core/detmath.cpp', '-pthread',
                 '-o', str(build / 'render_trace')], cwd=root, check=True)
 subprocess.run([str(build / 'render_trace')], cwd=root, check=True,
-               env={**os.environ, 'AMR_TRACE_PRESENT_LOG': str(build / 'present_trace.log')})
+               env={**os.environ, 'AMR_TRACE_PRESENT_LOG': str(build / 'present_trace.log'),
+                    'AMR_TRACE_CADENCE_LOG': str(build / 'cadence_trace.log')})
+cadence = json.loads(subprocess.check_output(
+    ['python3', 'tools/console/display_cadence.py', str(build / 'cadence_trace.log')], cwd=root))
+if cadence['intervals'] != 8191 or cadence['vblank_deltas'] != {'1': 8191} or cadence['p99_ms'] != .001:
+    raise RuntimeError('Unexpected callback timing from the synthetic process clock')
 subprocess.run(['python3', 'tools/present_histogram.py', str(build / 'present_trace.log'),
                 '--first', '301', '--last', '900'], cwd=root, check=True)
 
