@@ -370,3 +370,64 @@ experiment. On the host, a cached 77 MB input took 377.6 ms serially and
 443.8 ms with the worker. Injecting a 250 μs delay per 64 KiB read changed
 the pair to 719.3 ms and 453.8 ms. A warm identity receipt skips the
 source hash altogether. Use the same receipt state when comparing runs.
+
+## Vita W1 measurements on the Xenon data
+
+The device ran a separate experiment on the existing Gate-3h Xenon pack.
+The PS3 W1 fixture above was exercised on the host only. These numbers
+measure engine changes on the same console and storage. Switching to
+the PS3 data was not part of this test.
+
+Each pass used a 3,950-tick fixed input trace, paced at 1/30 s, with
+the 720×408 scene, 960×544 UI, LOD, threaded audio, GPU pipeline and
+root profiling. The reported CPU and GPU clocks were 444 and 222 MHz.
+The reduced audio manifest had 23 assets. The device ran A, B, P, B2,
+A2 in that order. A2 and B2 repeat A and B. Matching AMB1 and NRM1
+outputs were rebuilt for each executable.
+
+- B used `efedd18`. A used the same sources with the five unload-related
+  files from `e35c60c` (linker and props headers and implementations,
+  plus vm.cpp). The only change for P was `collision_hash_pipeline 1`
+  on B. The usual render pipeline remained enabled for every pass.
+- Each launch began without an identity receipt. The source checks
+  covered 214,687,693 package bytes across 14 activations. Identity
+  time sums those checks throughout the run. Collision startup and
+  tick 2 each include some of them. These times overlap.
+- The window covers frames 1531–3902. Game time comes from the
+  `game frames` summary. It excludes part of startup. It is not a
+  launch-to-exit measurement.
+
+| Run | f1080 unload ms | f1936 unload ms | Identity s | Collision startup s | Tick 2 s | Window median ms | Window max ms | Game s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 1974.4 | 2113.2 | 37.351 | 28.979 | 23.697 | 31.577 | 2289.4 | 229.26 |
+| B | 1181.3 | 1204.8 | 37.278 | 28.855 | 22.034 | 31.433 | 1376.7 | 224.11 |
+| P | 1202.1 | 1204.4 | 21.123 | 17.800 | 16.907 | 31.467 | 1374.8 | 208.02 |
+| B2 | 1178.3 | 1223.7 | 37.175 | 28.774 | 22.041 | 31.448 | 1395.9 | 224.39 |
+| A2 | 1974.3 | 1998.4 | 37.261 | 28.847 | 22.039 | 31.544 | 2171.6 | 226.67 |
+
+Averaging the two runs of each build, unloading Cin_121b fell by
+40.2% and unloading VoT_04 by 40.9%. The maximum frame duration
+in the combat window decreased by 37.8%. The two unloads still
+take over a second each. Cin_121b loads again one tick after its
+unload. The end-of-run CPU accounting rose from 69,283,451 to
+69,365,219 bytes, an increase of 81,768 bytes.
+
+In the single P pass, the worker overlapped reads and hashing for
+213,393,351 bytes. Source checks saved 16.10 s
+(43.3%) against the mean of the surrounding B runs. Five levels
+activate together at tick 2. Streaming and collision activation still
+took 14.18 s of that tick, including 8.04 s of collision work. Audio
+took another 2.40 s. Testing a verified warm receipt, scheduling those
+five activations earlier and reducing audio stalls are useful follow-ups.
+The hashing worker remains opt-in.
+
+All five runs reproduced the 3,950-row pawn digest
+`1325c0ef1c661beb` and the same 29 stream events. None reported
+script errors, collision fallbacks or gameplay package reopens.
+The frame median was equivalent to about 30 fps. There were long
+stalls and the audio output logged both underruns and overruns.
+The scripted test did not exercise live saves.
+
+The subsequent empty-block ACC1 writer fix changes the build's cache
+revision. Regenerate AMB1 and NRM1 for that build. The device measurements
+above belong to the measured builds and their matching caches.
