@@ -57,7 +57,14 @@ public:
     // Streaming needs the location, the live camera needs the actor as well.
     // A handoff covers the completion output and its linked Kismet actions.
     enum class DirectorView { None, Active, Handoff };
-    DirectorView director_view(Vec3& location, Object** target = nullptr) const;
+    // Sampled together with the cut. The data belongs to the streamed level
+    // and may only be inspected on the game thread during this tick.
+    struct DirectorSample {
+        Object* data = nullptr;
+        float position = 0.f;
+    };
+    DirectorView director_view(Vec3& location, Object** target = nullptr,
+                               DirectorSample* sample = nullptr) const;
 
     // Curve evaluation over the real InterpCurve structs. Public for the unit
     // tests (docs/MATINEE.md describes the point modes).

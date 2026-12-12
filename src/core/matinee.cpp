@@ -1075,7 +1075,9 @@ void Matinee::start_director(Play& play) {
     directors_.push_back(&play);
 }
 
-Matinee::DirectorView Matinee::director_view(Vec3& location, Object** target) const {
+Matinee::DirectorView Matinee::director_view(Vec3& location, Object** target,
+                                             DirectorSample* sample) const {
+    if (sample) *sample = {};
     if (target) *target = nullptr;
     DirectorView result = DirectorView::None;
     for (auto it = directors_.rbegin(); it != directors_.rend(); ++it) {
@@ -1104,6 +1106,7 @@ Matinee::DirectorView Matinee::director_view(Vec3& location, Object** target) co
             if (!std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.z)) break;
             location = v;
             if (target) *target = camera;
+            if (sample) *sample = {p.data, p.position};
             if (p.playing) return DirectorView::Active;
             result = DirectorView::Handoff;
             break;

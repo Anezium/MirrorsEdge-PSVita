@@ -1047,15 +1047,22 @@ TEST(matinee_director_selects_live_camera_and_bounds_completion_handoff) {
     CHECK(m->director_view(view, &selected) == View::None); // before the first cut
     CHECK(!selected);
     m->set_position(r.interp, 0.1f, true);
-    CHECK(m->director_view(view, &selected) == View::Active);
+    Matinee::DirectorSample sample;
+    CHECK(m->director_view(view, &selected, &sample) == View::Active);
+    CHECK(sample.data == r.data);
+    CHECK_EQ(sample.position, 0.1f);
     CHECK(selected == a);
     CHECK_EQ(view.x, 1.f);
     m->set_position(r.interp, 0.4f, true);
-    CHECK(m->director_view(view, &selected) == View::None); // unresolved target
+    CHECK(m->director_view(view, &selected, &sample) == View::None); // unresolved target
+    CHECK(!sample.data);
+    CHECK_EQ(sample.position, 0.f);
     CHECK(!selected);
     m->set_position(r.interp, 0.5f, true);
     m->activate(r.interp, 3);
-    CHECK(m->director_view(view, &selected) == View::Active);
+    CHECK(m->director_view(view, &selected, &sample) == View::Active);
+    CHECK(sample.data == r.data);
+    CHECK_EQ(sample.position, 0.5f);
     CHECK(selected == c);
     CHECK_EQ(view.y, 5.f);
     f.world->set_vec(c, "Location", {7.f, 8.f, 9.f});
@@ -1067,7 +1074,9 @@ TEST(matinee_director_selects_live_camera_and_bounds_completion_handoff) {
     m->activate(r.interp, 0);
     CHECK(m->update(r.interp, 0.6f));
     m->detach(r.interp);
-    CHECK(m->director_view(view, &selected) == View::Handoff);
+    CHECK(m->director_view(view, &selected, &sample) == View::Handoff);
+    CHECK(sample.data == r.data);
+    CHECK(sample.position > 0.5f);
     CHECK(selected == c);
     f.kismet->tick(0.f); // completion output
     CHECK(m->director_view(view) == View::Handoff);
