@@ -241,7 +241,16 @@ if(AMR_VITA)
         CACHE STRING "vita-mksfoex flags" FORCE)
   endif()
   vita_create_self(eboot.bin amr_vita UNSAFE)
-  vita_create_vpk(amr_vita.vpk AMRV00001 eboot.bin VERSION 01.00 NAME "AMR runtime probe"
+  # A separate LiveArea entry also keeps app0:shaders and the executable
+  # independent when both data variants are installed on the same device.
+  if(AMR_VITA_PS3_DATA)
+    set(AMR_VPK_ID AMRP30001)
+    set(AMR_VPK_NAME "AMR PS3 W1")
+  else()
+    set(AMR_VPK_ID AMRV00001)
+    set(AMR_VPK_NAME "AMR runtime probe")
+  endif()
+  vita_create_vpk(amr_vita.vpk ${AMR_VPK_ID} eboot.bin VERSION 01.00 NAME "${AMR_VPK_NAME}"
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_f_opaque.gxp shaders/tex_f_opaque.gxp
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_lit_f_opaque.gxp shaders/tex_lit_f_opaque.gxp
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_lit_f_lean_opaque.gxp shaders/tex_lit_f_lean_opaque.gxp
