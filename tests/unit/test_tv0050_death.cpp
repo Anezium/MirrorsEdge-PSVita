@@ -8,6 +8,7 @@
 #include "core/vm.h"
 #include "core/world.h"
 #include "test.h"
+#include "suite_fixture.h"
 
 #include <cstdlib>
 #include <cstring>
@@ -22,7 +23,7 @@ Linker* death_packages() {
         std::puts("    SKIP: TV-0050 requires AMR_PACKAGE_DIR");
         return nullptr;
     }
-    static Linker linker;
+    auto& linker = amrtest::suite_fixture<Linker>();
     static const bool ready = [&] {
         for (const char* name : {"Core", "Engine", "GameFramework", "IpDrv", "GFxUI", "Kynapse", "AliceGame"}) {
             std::string error;

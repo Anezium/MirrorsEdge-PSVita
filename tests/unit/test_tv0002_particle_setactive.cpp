@@ -32,6 +32,7 @@
 #include "core/vm.h"
 #include "core/world.h"
 #include "test.h"
+#include "suite_fixture.h"
 #include "test_package_dir.h"
 
 using namespace amr;
@@ -175,7 +176,7 @@ TEST(tv0002_particle_set_active_table) {
         std::printf("    SKIP: %s is not present\n", kDataDir);
         return;
     }
-    static TvWorld r;
+    auto& r = amrtest::suite_fixture<TvWorld>();
     static bool loaded = false;
     if (!loaded) {
         loaded = true;

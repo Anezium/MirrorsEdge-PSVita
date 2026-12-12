@@ -29,6 +29,7 @@
 #include "core/vm.h"
 #include "core/world.h"
 #include "test.h"
+#include "suite_fixture.h"
 #include "test_package_dir.h"
 
 using namespace amr;
@@ -80,7 +81,7 @@ struct RealWorld {
 };
 
 RealWorld& shared() {
-    static RealWorld w;
+    auto& w = amrtest::suite_fixture<RealWorld>();
     static bool loaded = false;
     if (!loaded) {
         loaded = true;

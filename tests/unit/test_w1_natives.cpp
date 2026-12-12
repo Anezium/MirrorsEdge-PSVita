@@ -29,6 +29,7 @@
 #include "core/vm.h"
 #include "core/world.h"
 #include "test.h"
+#include "suite_fixture.h"
 #include "test_package_dir.h"
 
 using namespace amr;
@@ -117,7 +118,7 @@ struct W1World {
 };
 
 W1World& shared() {
-    static W1World w;
+    auto& w = amrtest::suite_fixture<W1World>();
     static bool loaded = false;
     if (!loaded) {
         loaded = true;

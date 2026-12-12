@@ -24,6 +24,7 @@
 #include "core/vm.h"
 #include "core/world.h"
 #include "test.h"
+#include "suite_fixture.h"
 #include "test_package_dir.h"
 
 using namespace amr;
@@ -75,7 +76,7 @@ struct Rig {
 };
 
 Rig& rig() {
-    static Rig r;
+    auto& r = amrtest::suite_fixture<Rig>();
     static bool loaded = false;
     if (!loaded) {
         loaded = true;

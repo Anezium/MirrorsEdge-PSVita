@@ -28,6 +28,7 @@
 #include "core/vm.h"
 #include "core/world.h"
 #include "test.h"
+#include "suite_fixture.h"
 #include "test_package_dir.h"
 
 using namespace amr;
@@ -86,7 +87,7 @@ struct Fixture {
 };
 
 Fixture* fixture() {
-    static Fixture f;
+    auto& f = amrtest::suite_fixture<Fixture>();
     static bool tried = false;
     if (!tried) {
         tried = true;

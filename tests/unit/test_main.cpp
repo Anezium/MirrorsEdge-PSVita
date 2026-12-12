@@ -2,6 +2,7 @@
 #include <cstring>
 
 #include "test.h"
+#include "suite_fixture.h"
 
 namespace amrtest {
 std::vector<Case>& registry() {
@@ -9,6 +10,19 @@ std::vector<Case>& registry() {
     return r;
 }
 int g_failures = 0;
+
+static std::vector<void (*)()> cleanups;
+void register_fixture_cleanup(void (*cleanup)()) {
+    cleanups.push_back(cleanup);
+}
+
+static void release_fixtures() {
+    while (!cleanups.empty()) {
+        auto cleanup = cleanups.back();
+        cleanups.pop_back();
+        cleanup();
+    }
+}
 }  // namespace amrtest
 
 int main(int argc, char** argv) {
@@ -26,6 +40,7 @@ int main(int argc, char** argv) {
         if (!ok) ++failed_cases;
         std::printf("%s %s\n", ok ? "PASS" : "FAIL", c.name);
     }
+    amrtest::release_fixtures();
     std::printf("%d cases, %d failed, %d checks failed\n", run, failed_cases, amrtest::g_failures);
     return failed_cases ? 1 : 0;
 }

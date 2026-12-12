@@ -16,6 +16,7 @@
 #include "core/script.h"
 #include "core/vm.h"
 #include "test.h"
+#include "suite_fixture.h"
 #include "test_package_dir.h"
 
 using namespace amr;
@@ -65,7 +66,7 @@ struct Ui {
 };
 
 Ui& shared() {
-    static Ui u;
+    auto& u = amrtest::suite_fixture<Ui>();
     static bool loaded = false;
     if (!loaded) {
         loaded = true;
