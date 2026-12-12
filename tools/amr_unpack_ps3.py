@@ -9,7 +9,7 @@ from pathlib import Path
 import struct
 import zlib
 
-from amr_unpack import TAG, summary_layout
+from amr_unpack import TAG, read_fstring, summary_layout
 
 
 BLOCK_SIZE = 65536
@@ -74,6 +74,34 @@ def expand(data):
     return raw
 
 
+def package_case(raw, stem):
+    """Recover a disc filename's case from its own name table on case-sensitive hosts."""
+    # A cooked FName can store the numeric suffix separately. Keep the digits
+    # from the file, and never let a package choose a different output path.
+    prefix, _, digits = stem.rpartition("_")
+    numbered = digits.isascii() and digits.isdecimal()
+    fallback = stem
+    try:
+        _, pos = read_fstring(raw, 12)
+        count, pos = struct.unpack_from(">ii", raw, pos + 4)
+        if pos < 0 or count < 0 or count > (len(raw) - pos) // 12:
+            raise ValueError("invalid name table")
+        for _ in range(count):
+            entry, pos = read_fstring(raw, pos)
+            pos += 8  # object flags
+            if pos > len(raw):
+                raise ValueError("truncated name flags")
+            if not entry.isascii():
+                continue
+            if entry.lower() == stem.lower():
+                return entry
+            if numbered and entry.lower() == prefix.lower():
+                fallback = entry + stem[len(prefix):]
+    except struct.error as exc:
+        raise ValueError("truncated name table") from exc
+    return fallback
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cooked", type=Path)
@@ -91,11 +119,11 @@ def main():
     args.out.mkdir(parents=True, exist_ok=False)
     total = 0
     for path in files:
-        name = names.get(path.stem.casefold(), path.stem)
         try:
             if path.stat().st_size > MAX_PACKAGE:
                 raise ValueError("oversized package")
             raw = expand(path.read_bytes())
+            name = names.get(path.stem.casefold()) or package_case(raw, path.stem)
         except ValueError as exc:
             raise ValueError(f"{path.name}: {exc}") from exc
         with (args.out / (name + ".upk")).open("xb") as output:

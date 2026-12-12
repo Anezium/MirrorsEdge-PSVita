@@ -38,6 +38,30 @@ def package(*chunks):
 
 
 class CookedPS3(unittest.TestCase):
+    def test_self_named_packages_include_numbered_and_wide_names(self):
+        data = bytearray(header(0, 0))
+        struct.pack_into(">ii", data, 25, 3, len(data))
+        for name in ("../../Example", "Example", "Example_12"):
+            data += struct.pack(">i", -len(name)-1) + (name + "\0").encode("utf-16-be") + bytes(8)
+        self.assertEqual(ps3.package_case(data, "EXAMPLE"), "Example")
+        self.assertEqual(ps3.package_case(data, "EXAMPLE_12"), "Example_12")
+        self.assertEqual(ps3.package_case(data, "EXAMPLE_023"), "Example_023")
+        self.assertEqual(ps3.package_case(data, "EXAMPLE_OTHER"), "EXAMPLE_OTHER")
+        struct.pack_into(">i", data, 29, -1)
+        with self.assertRaisesRegex(ValueError, "name table"):
+            ps3.package_case(data, "EXAMPLE")
+
+    def test_cli_without_any_other_edition(self):
+        data = bytearray(header(0, 0))
+        struct.pack_into(">ii", data, 25, 1, len(data))
+        data += struct.pack(">i", 8) + b"DemoMap\0" + bytes(8)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "DEMOMAP_42.XXX").write_bytes(data)
+            subprocess.run([sys.executable, "-B", str(TOOLS / "amr_unpack_ps3.py"), str(root),
+                            "--out", str(root / "out")], check=True, capture_output=True)
+            self.assertEqual([p.name for p in (root / "out").iterdir()], ["DemoMap_42.upk"])
+
     def test_multi_chunk_raw_tail_and_disc_padding(self):
         block = b"A" * ps3.BLOCK_SIZE
         last = b"B" * 1234
