@@ -6,9 +6,21 @@
 #include <cstdio>
 #include <cstring>
 
+#ifdef AMR_TEXTURE_PS3_ZLIB
+#include <zlib.h>
+#endif
+
 #include "props.h"
 
 namespace amr {
+
+bool ps3_texture_support() {
+#ifdef AMR_TEXTURE_PS3_ZLIB
+    return true;
+#else
+    return false;
+#endif
+}
 
 namespace {
 
@@ -874,6 +886,154 @@ size_t inline_chunk_size(Reader& r) {
     return size_t(r.pos() - start) + size_t(compressed);
 }
 
+#ifdef AMR_TEXTURE_PS3_ZLIB
+constexpr size_t kPs3Block = 65536;
+
+size_t ps3_header_bytes(size_t bytes) {
+    return 16 + 8 * ((bytes + kPs3Block - 1) / kPs3Block);
+}
+
+// Each block is its own zlib stream, except an incompressible block stored
+// verbatim. Bound both the compressed table and the output by the DXT grid.
+bool unpack_ps3_chunk(const std::vector<uint8_t>& raw, TextureMip& m) {
+    const size_t bytes = size_t(m.bulk_count);
+    const size_t header = ps3_header_bytes(bytes);
+    if (raw.size() < header) return false;
+    Reader r(raw.data(), raw.size(), true);
+    if (r.u32() != kChunkTag || r.u32() != kPs3Block ||
+        r.u32() != raw.size() - header || r.u32() != bytes) return false;
+    m.data.resize(bytes);
+    size_t pos = header;
+    for (size_t off = 0; off < bytes; off += kPs3Block) {
+        const size_t packed = r.u32(), plain = r.u32();
+        if (!packed || packed > plain || packed > raw.size() - pos ||
+            plain != std::min(kPs3Block, bytes - off)) return false;
+        if (packed == plain) {
+            std::memcpy(m.data.data() + off, raw.data() + pos, plain);
+        } else {
+            uLong in = packed;
+            uLongf out = plain;
+            if (uncompress2(m.data.data() + off, &out, raw.data() + pos, &in) != Z_OK ||
+                in != packed || out != plain) return false;
+        }
+        pos += packed;
+    }
+    return pos == raw.size();
+}
+
+// RSX power-of-two pixel grids use Morton order, X bit first. For a
+// rectangle the longer axis supplies the remaining high bits. A8R8G8B8
+// is already stored as B,G,R,A bytes.
+void unpack_ps3_pixels(const uint8_t* src, unsigned stride, TextureMip& m) {
+    m.data.resize(size_t(m.bulk_count));
+    const unsigned w = unsigned(m.width), h = unsigned(m.height);
+    for (unsigned y = 0; y < h; ++y) {
+        for (unsigned x = 0; x < w; ++x) {
+            unsigned index = 0;
+            unsigned dest = 0;
+            for (unsigned mask = 1; mask < w || mask < h; mask <<= 1) {
+                if (mask < w) index |= unsigned((x & mask) != 0) << dest++;
+                if (mask < h) index |= unsigned((y & mask) != 0) << dest++;
+            }
+            std::memcpy(m.data.data() + stride * (y * w + x), src + stride * index, stride);
+        }
+    }
+}
+
+bool read_ps3_mips(Reader& r, int32_t serial_offset, int32_t count, TextureCacheSet& caches,
+                   int max_dim, TextureData& tex, std::string* error) {
+    auto fail = [&](const char* msg) {
+        if (error) *error = msg;
+        return false;
+    };
+    const bool dxt = tex.format == TextureFormat::DXT1 || tex.format == TextureFormat::DXT5;
+    const bool weights = tex.class_name == "TerrainWeightMapTexture";
+    const bool power_of_two = !(tex.width & (tex.width - 1)) && !(tex.height & (tex.height - 1));
+    if (weights || caches.platform() == TexturePlatform::PS3TerrainWeights) {
+        if (!weights || tex.format != TextureFormat::A8R8G8B8 || count != 1 || !tex.tfc_name.empty())
+            return fail("expected one inline CookedPS3 TerrainWeightMapTexture in PF_A8R8G8B8");
+        if (power_of_two && tex.width != tex.height)
+            return fail("unsupported rectangular power-of-two CookedPS3 weights");
+    } else if (!dxt) {
+        if (tex.format != TextureFormat::G8 && tex.format != TextureFormat::A8R8G8B8)
+            return fail("unsupported CookedPS3 texture format");
+        if (!power_of_two) return fail("CookedPS3 pixel grids require power-of-two dimensions");
+    }
+    // Xenon exports can have the same dimensions and byte counts. Require
+    // the CookedPS3 marker for separately stored mip levels.
+    if (tex.mip_tail_base_idx != 255)
+        return fail("CookedPS3 requires MipTailBaseIdx 255");
+    if (tex.width > 4096 || tex.height > 4096)
+        return fail("oversized CookedPS3 texture");
+    int w = tex.width, h = tex.height;
+    bool stored = false;
+    for (int32_t i = 0; i < count; ++i) {
+        TextureMip m;
+        m.flags = r.u32();
+        m.bulk_count = r.i32();
+        m.bulk_size = r.i32();
+        m.bulk_offset = r.i32();
+        const bool unused = m.flags == (kBulkStoreInSeparateFile | kBulkUnused);
+        const bool external = m.flags == (kBulkStoreInSeparateFile | kBulkCompressedZlib);
+        if (!r.ok() || (m.flags != 0 && (weights || (!unused && !external))))
+            return fail("bad CookedPS3 mip flags");
+        const size_t bytes = vita_texture_level_bytes(uint8_t(tex.format), w, h);
+        const uint8_t* payload = r.here();
+        if (unused) {
+            if (stored || m.bulk_count != 0 || m.bulk_size != -1 || m.bulk_offset != -1)
+                return fail("invalid CookedPS3 unused mip");
+        } else {
+            stored = true;
+            if (m.bulk_count != int32_t(bytes) || m.bulk_offset < 0)
+                return fail("CookedPS3 mip size or offset mismatch");
+            if (external) {
+                if (tex.tfc_name.empty() || m.bulk_size <= 0 ||
+                    size_t(m.bulk_size) <= ps3_header_bytes(bytes) ||
+                    size_t(m.bulk_size) > ps3_header_bytes(bytes) + bytes)
+                    return fail("invalid CookedPS3 external mip");
+                m.in_tfc = m.compressed = true;
+            } else {
+                m.data_offset = uint64_t(serial_offset) + r.pos();
+                if (m.bulk_size != m.bulk_count || uint64_t(m.bulk_offset) != m.data_offset ||
+                    bytes > r.remaining()) return fail("invalid CookedPS3 inline mip");
+                r.skip(bytes);
+            }
+        }
+        m.width = r.i32();
+        m.height = r.i32();
+        const int block = dxt ? 4 : 1;
+        if (!r.ok() || m.width != std::max(block, w) || m.height != std::max(block, h))
+            return fail("bad CookedPS3 mip dimensions");
+        // DXT uses a minimum 4x4 physical grid. The VTX1 level records the
+        // logical extent, so narrow images and the final 2x2/1x1 levels
+        // remain distinct. The payload still contains complete BC blocks.
+        m.width = w;
+        m.height = h;
+        if (!unused && (max_dim <= 0 || std::max(w, h) <= max_dim)) {
+            if (external) {
+                std::vector<uint8_t> raw;
+                if (!caches.read(tex.tfc_name, m.bulk_offset, m.bulk_size, &raw, error)) return false;
+                if (!unpack_ps3_chunk(raw, m)) return fail("invalid CookedPS3 zlib chunk");
+            }
+            if (!dxt && power_of_two) {
+                const auto swizzled = std::move(m.data);
+                unpack_ps3_pixels(external ? swizzled.data() : payload,
+                                  tex.format == TextureFormat::G8 ? 1 : 4, m);
+            } else if (!external) {
+                m.data.assign(payload, payload + bytes);
+            }
+            if (tex.mips.empty()) tex.first_mip = i;
+            tex.mips.push_back(std::move(m));
+        }
+        if (i + 1 < count && w == 1 && h == 1) return fail("too many CookedPS3 mips");
+        w = std::max(1, w / 2);
+        h = std::max(1, h / 2);
+    }
+    if (tex.mips.empty()) return fail("no stored CookedPS3 mip after the cap");
+    return true;
+}
+#endif
+
 bool class_is_texture(const Object* o) {
     if (!o || !o->cls) return false;
     for (const Struct* s = o->cls; s; s = s->super) {
@@ -902,6 +1062,11 @@ bool load_texture(Object* object, TextureCacheSet& caches, int max_dim, TextureD
     Package& pkg = *object->package;
     const ExportEntry& ex = pkg.exports()[size_t(object->export_index)];
     if (ex.serial_size <= 0) return fail("empty texture export");
+    const bool ps3 = caches.platform() != TexturePlatform::Xenon;
+    if (ps3 && !ps3_texture_support()) return fail("CookedPS3 requires host zlib support");
+    if (ps3 && (ex.serial_size > 64 * 1024 * 1024 || ex.serial_offset < 0 ||
+                uint64_t(ex.serial_offset) + size_t(ex.serial_size) > pkg.file_size()))
+        return fail("invalid CookedPS3 texture export range");
     std::vector<uint8_t> body(size_t(ex.serial_size));
     if (!pkg.read_range(uint64_t(ex.serial_offset), body.data(), body.size()))
         return fail("cannot read the texture export body");
@@ -970,6 +1135,14 @@ bool load_texture(Object* object, TextureCacheSet& caches, int max_dim, TextureD
 
     const int32_t mip_count = r.i32();
     if (!r.ok() || mip_count <= 0 || mip_count > 64) return fail("bad mip count");
+
+#ifdef AMR_TEXTURE_PS3_ZLIB
+    if (ps3) {
+        if (!read_ps3_mips(r, ex.serial_offset, mip_count, caches, max_dim, tex, error)) return false;
+        *out = std::move(tex);
+        return true;
+    }
+#endif
 
     struct Pending {
         TextureMip mip;
@@ -1199,11 +1372,30 @@ bool TextureCacheSet::read(const std::string& cache_name, int32_t offset, int32_
     }
     std::string path = dir_;
     if (!path.empty() && path.back() != '/') path += '/';
-    path += cache_name;
-    if (path.size() < 4 || path.compare(path.size() - 4, 4, ".tfc") != 0) path += ".tfc";
+    if (platform_ == TexturePlatform::PS3) {
+        // Disc files use uppercase names even on case-sensitive hosts.
+        for (char c : cache_name) {
+            if (c >= 'a' && c <= 'z') c = char(c - 'a' + 'A');
+            if (!(c >= 'A' && c <= 'Z') && !(c >= '0' && c <= '9') && c != '_') {
+                if (error) *error = "invalid CookedPS3 cache name";
+                return false;
+            }
+            path += c;
+        }
+        path += ".TFC";
+    } else {
+        path += cache_name;
+        if (path.size() < 4 || path.compare(path.size() - 4, 4, ".tfc") != 0) path += ".tfc";
+    }
     std::FILE* f = std::fopen(path.c_str(), "rb");
     if (!f) {
         if (error) *error = "cannot open " + path;
+        return false;
+    }
+    if (platform_ == TexturePlatform::PS3 &&
+        (std::fseek(f, 0, SEEK_END) != 0 || std::ftell(f) < int64_t(offset) + size)) {
+        std::fclose(f);
+        if (error) *error = "CookedPS3 mip outside " + path;
         return false;
     }
     if (std::fseek(f, long(offset), SEEK_SET) != 0) {

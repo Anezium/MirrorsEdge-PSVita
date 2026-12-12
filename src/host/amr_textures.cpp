@@ -1,9 +1,10 @@
 // Host tool: converts the first level's baked textures into the Vita container.
 // Reads the same packages the runtime reads, instantiates their properties,
 // then reads each Texture2D's cooked native tail (mip table, TFC bulk data,
-// LZX, Xenos tiling) and writes one .vtex per texture plus PNG previews.
+// platform-specific compression and tiling) and writes one .vtex per texture plus PNG previews.
 //
 //   amr_textures [options]
+//     --ps3            CookedPS3 DXT1/DXT5, G8 and A8R8G8B8 (default CookedXenon)
 //     --packages DIR   package folder          (../amr-data/packages)
 //     --tfc DIR        texture cache folder    (../mac-run/game/AliceGame/CookedXenon)
 //     --out DIR        container output        (../amr-data/vita-textures)
@@ -42,6 +43,7 @@ struct Options {
     int cap = 512;
     int sample = 20;
     bool list_only = false;
+    bool ps3 = false;
     bool quiet = false;
 };
 
@@ -163,6 +165,7 @@ int main(int argc, char** argv) {
         const std::string a = argv[i];
         auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : std::string(); };
         if (a == "--packages") opt.packages = next();
+        else if (a == "--ps3") opt.ps3 = true;
         else if (a == "--level") opt.levels.push_back(next());
         else if (a == "--texture") {
             const std::string path = next();
@@ -183,6 +186,11 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "unknown option %s\n", a.c_str());
             return 2;
         }
+    }
+
+    if (opt.ps3 && !ps3_texture_support()) {
+        std::fprintf(stderr, "--ps3 requires a host build with zlib >= 1.2.9\n");
+        return 2;
     }
 
     Linker lk;
@@ -239,7 +247,7 @@ int main(int argc, char** argv) {
     std::printf("packages %zu, objects %zu, textures %zu\n", lk.packages().size(),
                 lk.objects().size(), textures.size());
 
-    TextureCacheSet caches(opt.tfc);
+    TextureCacheSet caches(opt.tfc, opt.ps3 ? TexturePlatform::PS3 : TexturePlatform::Xenon);
     std::vector<TextureData> converted;
     converted.reserve(textures.size());
     Totals totals;

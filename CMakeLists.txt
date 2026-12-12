@@ -290,6 +290,14 @@ else()
   target_link_libraries(amr_body_cook amr_core)
   add_executable(amr_textures src/host/amr_textures.cpp)
   target_link_libraries(amr_textures amr_core)
+  # CookedPS3 texture caches use UE3 chunks of independent zlib streams.
+  # uncompress2 reports the consumed input length as well as output size.
+  find_package(ZLIB 1.2.9 QUIET)
+  if(ZLIB_FOUND)
+    target_link_libraries(amr_core PRIVATE ZLIB::ZLIB)
+    set_property(SOURCE src/core/texture.cpp tests/unit/test_texture.cpp
+                 APPEND PROPERTY COMPILE_DEFINITIONS AMR_TEXTURE_PS3_ZLIB)
+  endif()
   add_executable(amr_meshes src/host/amr_meshes.cpp src/vita/alice_file.cpp)
   target_sources(amr_meshes PRIVATE src/vita/scene_file.cpp src/vita/scene_batch.cpp)
   target_sources(amr_meshes PRIVATE src/vita/npc_light.cpp)

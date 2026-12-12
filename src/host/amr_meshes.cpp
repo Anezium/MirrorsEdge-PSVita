@@ -5,6 +5,7 @@
 //   amr_meshes [--packages DIR] [--scene DIR] [--preview DIR]
 //              [--textures DIR] [--views N] [--width N] [--height N]
 //              [--no-obj] [--no-render] [--no-terrain] [--no-material-recovery]
+//              [--ps3]  decode CookedPS3 terrain weights in the texture loader
 //
 // Engine.Terrain actors draw as one composited draw each (see "terrain"
 // below); --no-terrain and --no-material-recovery reproduce the cook without
@@ -103,6 +104,7 @@ struct Options {
     // FMaterialResource texture table for materials the expression rule
     // cannot resolve. Both default on; the switches reproduce older cooks.
     bool terrain = true;
+    bool ps3 = false;
     bool material_recovery = true;
 };
 
@@ -2087,12 +2089,12 @@ bool decode_terrain_section(Linker& lk, Object* component, TerrainSection* out, 
     return true;
 }
 
-// Xenos 32-bit weight map, read raw so the packed small-surface placement is
+// CookedPS3 returns decoded weights. Read Xenos weight maps raw so placement is
 // explicit: a surface no wider than 16 texels sits in the right half of its
 // 32-texel tile (the core untiler only places exactly 16). The placement is
 // proven by the cooked weights summing to 255 at every sample; the other
 // three candidates are only tried, and reported, if that proof fails.
-bool decode_weight_maps(const std::vector<Object*>& textures, int32_t width, int32_t height,
+bool decode_weight_maps(const std::vector<Object*>& textures, int32_t width, int32_t height, bool ps3,
                         std::vector<std::vector<std::array<uint8_t, 4>>>* out,
                         int* offset_x, int* offset_y, std::string* why) {
     if (textures.empty() || width <= 0 || height <= 0) {
@@ -2102,7 +2104,7 @@ bool decode_weight_maps(const std::vector<Object*>& textures, int32_t width, int
     const int tiled_w = (width + 31) & ~31, tiled_h = (height + 31) & ~31;
     const size_t min_bytes = size_t(tiled_w) * size_t(tiled_h) * 4;
     std::vector<std::vector<uint8_t>> raws(textures.size());
-    TextureCacheSet no_cache("");
+    TextureCacheSet no_cache("", ps3 ? TexturePlatform::PS3TerrainWeights : TexturePlatform::Xenon);
     for (size_t m = 0; m < textures.size(); ++m) {
         Object* texture = textures[m];
         TextureData tex;
@@ -2112,6 +2114,14 @@ bool decode_weight_maps(const std::vector<Object*>& textures, int32_t width, int
             mip.in_tfc || mip.compressed || mip.bulk_size <= 0) {
             *why = "weight map is not an inline A8R8G8B8 actor grid";
             return false;
+        }
+        if (ps3) {
+            if (mip.data.size() != size_t(width) * size_t(height) * 4) {
+                *why = "invalid linear PS3 weight grid";
+                return false;
+            }
+            raws[m] = std::move(tex.mips[0].data);
+            continue;
         }
         raws[m].resize(size_t(mip.bulk_size));
         if (!texture->package->read_range(mip.data_offset, raws[m].data(), raws[m].size())) {
@@ -2128,16 +2138,17 @@ bool decode_weight_maps(const std::vector<Object*>& textures, int32_t width, int
     const int candidates[4][2] = {{packed_x, 0}, {16 - packed_x, 0}, {packed_x, 16}, {16 - packed_x, 16}};
     const size_t samples = size_t(width) * size_t(height);
     for (const auto& c : candidates) {
+        if (ps3 && (c[0] || c[1])) continue;
         out->assign(textures.size(), std::vector<std::array<uint8_t, 4>>(samples));
         bool ok = true;
         for (int y = 0; y < height && ok; ++y)
             for (int x = 0; x < width && ok; ++x) {
-                const uint32_t at = xbox360_tiled_offset(x + c[0], y + c[1], tiled_w, 2);
-                if (at >= uint32_t(tiled_w) * uint32_t(tiled_h)) {
+                const size_t idx = size_t(y) * size_t(width) + size_t(x);
+                const size_t at = ps3 ? idx : xbox360_tiled_offset(x + c[0], y + c[1], tiled_w, 2);
+                if (at >= (ps3 ? samples : size_t(tiled_w) * size_t(tiled_h))) {
                     ok = false;
                     break;
                 }
-                const size_t idx = size_t(y) * size_t(width) + size_t(x);
                 int sum = 0;
                 for (size_t m = 0; m < textures.size(); ++m) {
                     auto& texel = (*out)[m][idx];
@@ -2686,6 +2697,7 @@ int main(int argc, char** argv) {
         else if (a == "--census") opt.census = next();
         else if (a == "--source-map") opt.source_map = next();
         else if (a == "--no-terrain") opt.terrain = false;
+        else if (a == "--ps3") opt.ps3 = true;
         else if (a == "--no-material-recovery") opt.material_recovery = false;
         else {
             std::fprintf(stderr, "unknown option %s\n", a.c_str());
@@ -2693,6 +2705,10 @@ int main(int argc, char** argv) {
         }
     }
 
+    if (opt.ps3 && !ps3_texture_support()) {
+        std::fprintf(stderr, "CookedPS3 requires host zlib support\n");
+        return 2;
+    }
     const std::vector<std::string> levels =
         opt.levels.empty() ? std::vector<std::string>{"Chapter1_L1_P", "Chapter1_L1_Doctor_Ins"}
                            : opt.levels;
@@ -3289,7 +3305,7 @@ int main(int argc, char** argv) {
             if (weights_ok) {
                 std::vector<std::vector<std::array<uint8_t, 4>>> decoded_maps;
                 int ox = 0, oy = 0;
-                if (!decode_weight_maps(t.weight_maps, t.width, t.height, &decoded_maps, &ox, &oy, &why)) {
+                if (!decode_weight_maps(t.weight_maps, t.width, t.height, opt.ps3, &decoded_maps, &ox, &oy, &why)) {
                     std::printf("terrain %s: weight maps: %s; using the alpha-map formula\n",
                                 label.c_str(), why.c_str());
                     weights_ok = false;

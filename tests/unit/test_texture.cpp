@@ -7,6 +7,11 @@
 #include <vector>
 
 #include "core/texture.h"
+#ifdef AMR_TEXTURE_PS3_ZLIB
+#include "pkg_builder.h"
+#include "temp_dir.h"
+#include <fstream>
+#endif
 #include "test.h"
 #include <unistd.h>
 
@@ -378,6 +383,211 @@ TEST(texture_lzx_rejects_truncated_input) {
     CHECK(!lzx_decompress(&byte, 1, 16, &out, &err));
     CHECK(!decompress_bulk_chunk(&byte, 1, 16, &out, &err));
 }
+
+#ifdef AMR_TEXTURE_PS3_ZLIB
+namespace {
+using amrtest::Bytes;
+struct Ps3TestMip {
+    int w, h, flags, count, size, offset;
+    Bytes payload;
+};
+
+// Build a real tagged export. Patch inline offsets after the name and export
+// tables have their final widths, as they are absolute package positions.
+bool load_ps3_fixture(const std::string& dir, const char* format, std::vector<Ps3TestMip> levels,
+                      TextureData* result, std::string* err, int cap = 0, int tail = 255,
+                      const char* cache = "WorldTextures", const char* cls_name = "Texture2D",
+                      TexturePlatform platform = TexturePlatform::PS3) {
+    amrtest::PkgBuilder b;
+    const int id = b.add_export(0, 0, 0, "Example");
+    Bytes& body = b.body(id);
+    body.i32(0);
+    auto tag = [&](const char* name, const char* type, int size) {
+        b.put_name(body, name);
+        b.put_name(body, type);
+        body.i32(size).i32(0);
+    };
+    tag("SizeX", "IntProperty", 4); body.i32(levels[0].w);
+    tag("SizeY", "IntProperty", 4); body.i32(levels[0].h);
+    tag("MipTailBaseIdx", "IntProperty", 4); body.i32(tail);
+    tag("Format", "ByteProperty", 8);
+    b.put_name(body, "EPixelFormat");
+    b.put_name(body, format);
+    tag("TextureFileCacheName", "NameProperty", 8);
+    b.put_name(body, cache);
+    b.put_name(body, "None");
+    body.i32(0).i32(0).i32(0).i32(0).i32(int32_t(levels.size()));
+    std::vector<size_t> offsets;
+    for (const auto& m : levels) {
+        body.i32(m.flags).i32(m.count).i32(m.size).i32(m.offset);
+        if (!m.flags && m.offset == -1) offsets.push_back(body.size());
+        body.raw(m.payload).i32(m.w).i32(m.h);
+    }
+    auto data = b.build();
+    for (size_t offset : offsets) {
+        const auto pos = data.size() - body.size() + offset;
+        for (int j = 0; j < 4; ++j) data[pos - 4 + j] = uint8_t(pos >> (24 - 8 * j));
+    }
+    auto pkg = Package::load("Test", std::move(data), err);
+    if (!pkg) return false;
+    Class base, cls;
+    base.name = names().make("Texture2D");
+    cls.name = names().make(cls_name);
+    cls.super = &base;
+    Object o;
+    o.name = pkg->exports()[0].name;
+    o.package = pkg.get();
+    o.export_index = 0;
+    o.cls = &cls;
+    TextureCacheSet caches(dir, platform);
+    return load_texture(&o, caches, cap, result, err);
+}
+}  // namespace
+
+TEST(texture_ps3_linear_dxt_keeps_original_words_and_complete_levels) {
+    CHECK(ps3_texture_support());
+    CHECK(TextureCacheSet("").platform() == TexturePlatform::Xenon);
+    Ps3TestMip large{8, 8, 0, 32, 32, -1, {}}, small{4, 4, 0, 8, 8, -1, {}};
+    for (int i = 0; i < 32; ++i) large.payload.u8(uint8_t(i));
+    small.payload.u32(0x0011aabb).u32(0x11223344);
+    TextureData result;
+    std::string err;
+    CHECK(load_ps3_fixture("", "PF_DXT1", {large, small, small, small}, &result, &err));
+    CHECK_EQ(result.mips.size(), 4u);
+    if (result.mips.size() != 4) return;
+    CHECK(result.mips[0].data == large.payload.b);
+    CHECK(result.mips[1].data == small.payload.b);
+    CHECK_EQ(result.mips[2].width, 2);
+    CHECK_EQ(result.mips[3].height, 1);
+    CHECK(result.mips[3].data == small.payload.b);
+    CHECK(load_ps3_fixture("", "PF_DXT1", {{4, 8, 33, 0, -1, -1, {}}, small}, &result, &err));
+    CHECK_EQ(result.first_mip, 1);
+    if (!result.mips.empty()) {
+        CHECK_EQ(result.mips[0].width, 2);
+        CHECK_EQ(result.mips[0].height, 4);
+        CHECK(result.mips[0].data == small.payload.b);
+    }
+    CHECK(load_ps3_fixture("", "PF_DXT1", {large, small}, &result, &err, 4));
+    CHECK_EQ(result.first_mip, 1);
+    CHECK_EQ(result.mips.size(), 1u);
+    CHECK(load_ps3_fixture("", "PF_DXT1", {{8, 8, 33, 0, -1, -1, {}}, small}, &result, &err));
+    CHECK_EQ(result.first_mip, 1);
+    CHECK(!load_ps3_fixture("", "PF_DXT1", {large, small}, &result, &err, 2));
+    CHECK(!load_ps3_fixture("", "PF_DXT1", {large, large}, &result, &err));
+    CHECK(!load_ps3_fixture("", "PF_DXT1", {large}, &result, &err, 0, 2));
+    CHECK(!load_ps3_fixture("", "PF_DXT3", {large}, &result, &err));
+    CHECK(err.find("unsupported CookedPS3") != std::string::npos);
+    large.offset = 7;
+    CHECK(!load_ps3_fixture("", "PF_DXT1", {large}, &result, &err));
+    large.offset = -1;
+    large.size = 29;
+    CHECK(!load_ps3_fixture("", "PF_DXT1", {large}, &result, &err));
+    large.size = 32;
+    large.payload.b.resize(3);
+    CHECK(!load_ps3_fixture("", "PF_DXT1", {large}, &result, &err));
+}
+
+TEST(texture_ps3_rectangular_morton_pixels_preserve_channels) {
+    TextureData result;
+    std::string err;
+    Ps3TestMip gray{4, 2, 0, 8, 8, -1, {}};
+    gray.payload.b = {0, 1, 4, 5, 2, 3, 6, 7};
+    CHECK(load_ps3_fixture("", "PF_G8", {gray}, &result, &err));
+    const std::vector<uint8_t> linear{0, 1, 2, 3, 4, 5, 6, 7};
+    if (!result.mips.empty()) CHECK(result.mips[0].data == linear);
+    Ps3TestMip color{2, 4, 0, 32, 32, -1, {}};
+    for (int i = 0; i < 8; ++i) color.payload.u8(uint8_t(i)).u8(11).u8(22).u8(33);
+    CHECK(load_ps3_fixture("", "PF_A8R8G8B8", {color}, &result, &err));
+    if (!result.mips.empty()) CHECK(result.mips[0].data == color.payload.b);
+    gray.w = 3;
+    CHECK(!load_ps3_fixture("", "PF_G8", {gray}, &result, &err));
+}
+
+TEST(texture_ps3_terrain_weights_require_one_inline_bgra_level) {
+    TextureData result;
+    std::string err;
+    Ps3TestMip m{3, 5, 0, 60, 60, -1, {}};
+    for (int i = 0; i < 15; ++i) m.payload.u8(1).u8(2).u8(4).u8(uint8_t(i));
+    const auto weights = TexturePlatform::PS3TerrainWeights;
+    const char* cls = "TerrainWeightMapTexture";
+    CHECK(load_ps3_fixture("", "PF_A8R8G8B8", {m}, &result, &err, 0, 255, "None", cls, weights));
+    CHECK_EQ(result.mips.size(), 1u);
+    if (!result.mips.empty()) CHECK(result.mips[0].data == m.payload.b);
+    CHECK(load_ps3_fixture("", "PF_A8R8G8B8", {m}, &result, &err, 0, 255, "None", cls));
+    CHECK(!load_ps3_fixture("", "PF_A8R8G8B8", {m}, &result, &err, 0, 255, "None", "Texture2D", weights));
+    CHECK(!load_ps3_fixture("", "PF_B8G8R8A8", {m}, &result, &err, 0, 255, "None", cls, weights));
+    CHECK(!load_ps3_fixture("", "PF_A8R8G8B8", {m, m}, &result, &err, 0, 255, "None", cls, weights));
+    m.flags = 3;
+    CHECK(!load_ps3_fixture("", "PF_A8R8G8B8", {m}, &result, &err, 0, 255, "None", cls, weights));
+
+    Ps3TestMip square{8, 8, 0, 256, 256, -1, {}};
+    for (int i = 0; i < 64; ++i) square.payload.u8(uint8_t(i)).u8(11).u8(22).u8(33);
+    CHECK(load_ps3_fixture("", "PF_A8R8G8B8", {square}, &result, &err, 0, 255, "None", cls, weights));
+    if (result.mips.empty() || result.mips[0].data.size() != 256) { CHECK(false); return; }
+    const auto& pixels = result.mips[0].data;
+    CHECK_EQ(pixels[4 * 2], 4);
+    CHECK_EQ(pixels[4 * 8], 2);
+    CHECK_EQ(pixels[4 * 32], 32);
+    CHECK_EQ(pixels[4 * 63 + 3], 33);
+    square.h = 4;
+    square.count = square.size = 128;
+    square.payload.b.resize(128);
+    CHECK(!load_ps3_fixture("", "PF_A8R8G8B8", {square}, &result, &err, 0, 255, "None", cls, weights));
+}
+
+TEST(texture_ps3_tfc_zlib_exact_stream_and_two_verbatim_blocks) {
+    amrtest::TempDir tmp("amr-ps3-texture-XXXXXX");
+    TextureData result;
+    std::string err;
+    auto load = [&](const Bytes& bytes, int w, int h, int extra = 0) {
+        std::ofstream file(tmp.path + "/WORLDTEXTURES.TFC", std::ios::binary);
+        file.write("pad", 3);
+        file.write(reinterpret_cast<const char*>(bytes.b.data()), bytes.size());
+        file.close();
+        return load_ps3_fixture(tmp.path, "PF_DXT5",
+            {{w, h, 3, w * h, int(bytes.size()) + extra, 3, {}}}, &result, &err);
+    };
+    // zlib-compressed sequence 00..07 repeated eight times.
+    Bytes z;
+    z.b = {0x78, 0x9c, 0x63, 0x60, 0x64, 0x62, 0x66, 0x61, 0x65, 0x63,
+           0x67, 0x20, 0x93, 0x06, 0x00, 0x1b, 0x60, 0x00, 0xe1};
+    Bytes chunk;
+    chunk.u32(0x9e2a83c1).u32(65536).u32(z.size()).u32(64).u32(z.size()).u32(64).raw(z);
+    CHECK(load(chunk, 8, 8));
+    if (result.mips.empty()) return;
+    CHECK_EQ(result.mips[0].data.size(), 64u);
+    for (size_t i = 0; i < result.mips[0].data.size(); ++i)
+        CHECK_EQ(result.mips[0].data[i], i % 8);
+    CHECK(!load(chunk, 8, 8, 1));
+    for (size_t index : {0, 7, 11, 15, 19, 23, 24, 42}) {
+        Bytes bad = chunk;
+        bad.b[index] ^= 1;
+        CHECK(!load(bad, 8, 8));
+    }
+    // A valid zlib stream with extra data inside the declared block.
+    chunk.u8(0);
+    ++chunk.b[11];
+    ++chunk.b[19];
+    CHECK(!load(chunk, 8, 8));
+    Bytes raw;
+    raw.u32(0x9e2a83c1).u32(65536).u32(131072).u32(131072);
+    for (int i = 0; i < 2; ++i) raw.u32(65536).u32(65536);
+    raw.b.insert(raw.b.end(), 65536, 0x31);
+    raw.b.insert(raw.b.end(), 65536, 0x42);
+    CHECK(load(raw, 512, 256));
+    if (!result.mips.empty() && result.mips[0].data.size() == 131072) {
+        CHECK_EQ(result.mips[0].data[65535], 0x31);
+        CHECK_EQ(result.mips[0].data[65536], 0x42);
+    } else CHECK(false);
+    raw.b[31] ^= 1;
+    CHECK(!load(raw, 512, 256));
+}
+#else
+TEST(texture_ps3_unavailable_without_host_zlib) {
+    CHECK(!ps3_texture_support());
+    CHECK(TextureCacheSet("").platform() == TexturePlatform::Xenon);
+}
+#endif
 
 TEST(texture_rgba16f_preserves_hdr_and_rejects_nonfinite) {
     TextureData tex;tex.name="hdr";tex.format=TextureFormat::RGBA16F;tex.width=tex.height=1;

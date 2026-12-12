@@ -51,7 +51,7 @@ struct TextureMip {
     int width = 0;
     int height = 0;
     uint32_t flags = 0;
-    int32_t bulk_count = 0;    // uncompressed bytes in the bulk (tiled)
+    int32_t bulk_count = 0;    // uncompressed bytes in the bulk
     int32_t bulk_size = 0;     // bytes on disk
     int32_t bulk_offset = 0;   // TFC offset, or package offset for kSeparateData
     bool in_tfc = false;
@@ -74,23 +74,33 @@ struct TextureData {
     std::vector<TextureMip> mips;  // stored mips only, largest first
 };
 
+// CookedPS3 is opt-in and requires a host build with zlib. The mesh cooker
+// has a separate mode for single-level, inline terrain weight maps.
+enum class TexturePlatform { Xenon, PS3, PS3TerrainWeights };
+bool ps3_texture_support();
+
 // One folder of <Name>.tfc caches. read() returns the raw bytes at an offset;
 // decompression is done by load_texture().
 class TextureCacheSet {
 public:
-    explicit TextureCacheSet(std::string dir) : dir_(std::move(dir)) {}
+    explicit TextureCacheSet(std::string dir, TexturePlatform platform = TexturePlatform::Xenon)
+        : dir_(std::move(dir)), platform_(platform) {}
     bool read(const std::string& cache_name, int32_t offset, int32_t size,
               std::vector<uint8_t>* out, std::string* error) const;
     const std::string& dir() const { return dir_; }
+    TexturePlatform platform() const { return platform_; }
 
 private:
     std::string dir_;
+    TexturePlatform platform_;
 };
 
 // Reads one texture object (class Texture2D or LightMapTexture2D) whose tagged
 // properties were already instantiated. `max_dim` keeps mips whose larger
 // dimension is <= max_dim (0 keeps all). Mips flagged unused are skipped; the
-// sub-16 texel mips packed into the last tile are not decoded (documented).
+// Xenon sub-16 texel mips packed into the last tile are skipped. CookedPS3
+// has independent levels, linear DXT1/5 blocks and Morton-ordered G8/BGRA
+// pixels. Terrain weights with non-power-of-two dimensions are linear.
 bool load_texture(Object* object, TextureCacheSet& caches, int max_dim, TextureData* out,
                   std::string* error);
 
