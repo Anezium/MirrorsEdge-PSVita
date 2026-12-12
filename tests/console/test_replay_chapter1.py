@@ -1,5 +1,6 @@
 """Synthetic checks of the Chapter 1 host replay gates. No game files needed."""
 import contextlib
+import hashlib
 import io
 from pathlib import Path
 import tempfile
@@ -25,12 +26,15 @@ class ReplayTest(unittest.TestCase):
         self.receipt = self.root / "collision/levels/identity.receipt"
         self.receipt.parent.mkdir(parents=True)
         self.receipt.write_bytes(runner.RECEIPT + b"example\n")
+        self.events = b"stream f1 L loaded 1 visible 1 actors 2\n"
+        self.ticks = b"frame,tick_ms\n1,0.2\n"
         self.log = (f"native retention: {self.root}/native-retention/L.nrm\n"
                     "body blob: 9/9 packages use AMB1 (example), no fallbacks\n"
                     "bits f1 A\npawn bit hash rows 1 digest 1234567890abcdef\n"
                     "script error groups 0\ngameplay package reopens 0\n"
                     "collision: 1 resident level; per-level fallbacks 0\n"
                     "phase collision 5.6 ms\n"
+                    f"{self.events.decode()}"
                     "streaming 2 levels, 1 loaded, 0 failed\n"
                     "collision identity detail L package_files=0 package_bytes=0 package_hits=1 "
                     "receipt_hits=1 wall_us=18 pipeline_bytes=0 pipeline_overlap_us=0\n")
@@ -41,12 +45,14 @@ class ReplayTest(unittest.TestCase):
             self.assertLess(cmd.index("--level-collision-cache"), cmd.index("--level-collision"))
             self.assertEqual(self.args.collision_hash_pipeline, "--collision-hash-pipeline" in cmd)
             log.write_bytes(self.log.encode())
-            cmd[cmd.index("--tick-csv") + 1].write_bytes(b"frame,tick_ms\n1,0.2\n")
+            cmd[cmd.index("--tick-csv") + 1].write_bytes(self.ticks)
             if change_receipt:
                 self.receipt.write_bytes(runner.RECEIPT + b"other\n")
 
         profile = ("arm", "L", 1, "1234567890abcdef", 1)
-        with patch.dict(runner.PROFILES, {"london": profile}), patch.object(runner, "run", fake):
+        events = {"london": hashlib.sha256(self.events).hexdigest()}
+        with patch.dict(runner.PROFILES, {"london": profile}), patch.dict(runner.STREAM_SHA256, events), \
+                patch.object(runner, "run", fake):
             with contextlib.redirect_stdout(io.StringIO()):
                 return runner.replay(self.args, "london", self.root, mode)
 
@@ -79,6 +85,16 @@ class ReplayTest(unittest.TestCase):
     def test_multiple_failed_loads(self):
         self.log = self.log.replace("0 failed", "10 failed")
         with self.assertRaisesRegex(RuntimeError, "Streaming failed"):
+            self.replay()
+
+    def test_stream_sequence_must_match_even_when_pawn_matches(self):
+        self.log = self.log.replace("actors 2", "actors 3")
+        with self.assertRaisesRegex(RuntimeError, "Stream sequence"):
+            self.replay()
+
+    def test_tick_order_must_match_frame_numbers(self):
+        self.ticks = b"frame,tick_ms\n2,0.2\n"
+        with self.assertRaisesRegex(RuntimeError, "Unexpected tick order"):
             self.replay()
 
 

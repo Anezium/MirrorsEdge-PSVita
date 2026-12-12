@@ -285,7 +285,9 @@ python3 tools/console/replay_chapter1.py --build "$BUILD" --kit "$KIT" \
 The runner links read-only source assets and ALC3 caches into a new profile
 directory, recooks the AMB1 and NRM1 files and creates its own local receipts.
 It checks every pawn row, the digest, package reopens, script errors, cache
-fallbacks, streaming failures and the W2 event order. W1 and London run
+fallbacks, streaming failures and event order. W2 uses the kit's reference.
+W1 and London use SHA-256 of all lines starting with `stream f` including
+LF, recorded with the Linux host at e35c60c. W1 and London run
 without a receipt. W2 runs cold and warm. `--receipts` adds cold and warm
 passes to W1 and London. To limit a test to one profile, add
 `--profiles w1fight`, `--profiles london` or `--profiles w2`.
@@ -296,6 +298,8 @@ pass and reports the measured overlap separately, which can be zero.
 Cold means a fresh ALC3 source-identity seed, independent of OS file caching.
 The warm pass must reuse the resulting receipt unchanged and hash zero UPK
 bytes. A successful run writes `summary.json` with timings and byte counts.
+The W1 field `unload_tick_ms` gives the full tick duration at frames 1080
+and 1936, including other work in the tick.
 All runs preserve logs and tick CSVs under each profile. These instrumented
 CPU samples cover host simulation only. Measure rendering and real frame
 times on a separately coordinated device run.

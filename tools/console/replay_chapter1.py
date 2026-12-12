@@ -2,6 +2,7 @@
 """Replay Chapter 1 from a private Gate-3g kit on a POSIX host. No device I/O."""
 import argparse
 import csv
+import hashlib
 import json
 import math
 import os
@@ -16,6 +17,12 @@ PROFILES = {
     "w1fight": ("w1-fight-bits", "Chapter1_W1_P", 3950, "1325c0ef1c661beb", 14),
     "london": ("london-alc3-bits", "Chapter1_L1_P", 900, "34cf2385d773d61a", 17),
     "w2": ("w2-hub-smoke", "Chapter1_W2_P", 120, "0aa81c0ed72a4792", 12),
+}
+# Gate-3g has a stream.txt reference for W2 only. For the other two maps
+# pin all "stream f" lines, including LF, from the e35c60c Linux control.
+STREAM_SHA256 = {
+    "w1fight": "5f486ea1082596a35e9ac325c6dee02f0d12dc154f9ab5fa380d2aaacf0cc4e0",
+    "london": "9ee2d43c8e85456f6089982313eec3e2444c9d6f6d01d78f117dd130141dd62a",
 }
 SEED = b"AMR-ALC-SOURCE-SEED-1\n"
 RECEIPT = b"AMR-ALC-SOURCE-RECEIPT-1\n"
@@ -117,10 +124,12 @@ def replay(args, profile, root, mode):
           "AMB1 unavailable")
     check(b"native retention: " + os.fsencode(root / f"native-retention/{level}.nrm") + b"\n" in data,
           "NRM1 unavailable")
+    events = b"".join(re.findall(rb"^stream f\d+ .*\n", data, re.M))
     if profile == "w2":
-        events = b"".join(re.findall(rb"^stream f\d+ Chapter1_W2_.*\n", data, re.M))
         check(events == (expected / arm / "stream.txt").read_bytes(), "Stream sequence differs")
         check(b"stream f2 Chapter1_W2_HUB_01 loaded 1 visible 1" in events, "Missing Hub at f2")
+    else:
+        check(hashlib.sha256(events).hexdigest() == STREAM_SHA256[profile], "Stream sequence differs")
     hits = re.findall(rb"^collision identity detail .* package_bytes=(\d+) .* receipt_hits=(\d+)", data, re.M)
     check(len(hits) == count, "Unexpected number of ALC identities")
     hashed = sum(int(n) for n, _ in hits)
@@ -130,13 +139,21 @@ def replay(args, profile, root, mode):
     else:
         check(hashed > 0, "Expected real source verification")
     with ticks.open(encoding="utf-8", newline="") as f:
-        times = [float(row["tick_ms"]) for row in csv.DictReader(f)]
+        times = []
+        for frame, row in enumerate(csv.DictReader(f), 1):
+            check(int(row["frame"]) == frame, "Unexpected tick order")
+            times.append(float(row["tick_ms"]))
     check(len(times) == rows and all(math.isfinite(x) and x >= 0 for x in times), "Invalid timings")
     startup = re.search(rb"^phase collision +([\d.]+) ms", data, re.M)
     check(startup, "Missing collision startup timing")
     result = dict(profile=profile, mode=mode, rows=rows, digest=digest, package_bytes_hashed=hashed,
                   collision_startup_ms=float(startup[1]), tick_median_ms=statistics.median(times),
                   tick_p95_ms=sorted(times)[math.ceil(.95 * rows) - 1], tick_max_ms=max(times))
+    if profile == "w1fight":
+        unloads = re.findall(rb"^stream f(\d+) (\S+) loaded 0 visible 0 ", events, re.M)
+        check(unloads == [(b"1080", b"Chapter1_W1_Cin_121b"), (b"1936", b"Chapter1_W1_VoT_04")],
+              "Unexpected W1 unloads")
+        result["unload_tick_ms"] = {frame.decode(): times[int(frame) - 1] for frame, _ in unloads}
     for metric in ("wall_us", "pipeline_bytes", "pipeline_overlap_us"):
         samples = re.findall(rb"^collision identity detail .* " + metric.encode() + rb"=(\d+)", data, re.M)
         if samples:
