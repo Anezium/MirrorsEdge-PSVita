@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import statistics
 import subprocess
+import sys
 
 
 # Arm name, persistent map, pawn rows, digest and collision identity count.
@@ -48,7 +49,10 @@ def stage(args, profile):
     levels.mkdir(parents=True)
     for name in ("Coalesced_INT.bin", "pack-id"):
         (root / name).symlink_to((src / name).resolve(strict=True))
-    for directory, pattern in ((packages, "*.upk"), (levels, "*.alc"), (levels, "async.idx")):
+    inputs = [(packages, "*.upk")]
+    if profile != "w2":
+        inputs += [(levels, "*.alc"), (levels, "async.idx")]
+    for directory, pattern in inputs:
         for path in (src / directory.relative_to(root)).glob(pattern):
             (directory / path.name).symlink_to(path.resolve(strict=True))
 
@@ -61,6 +65,14 @@ def stage(args, profile):
         (assets / "npc.manifest").symlink_to((src / "vita-npc/combat.manifest").resolve(strict=True))
 
     pack = (root / "pack-id").read_text(encoding="ascii").strip()
+    if profile == "w2":
+        # Gate-3g predates the unsigned index fix. Its HUB_01 cache lacks
+        # valid faces. Bake in the new output tree, never through a symlink.
+        run(command(args, profile, root, root / "cook.csv", cook=True), root / "cook.log")
+        catalog = Path(__file__).resolve().parents[1] / "async_level_catalog.py"
+        run([sys.executable, "-B", catalog, "--caches", levels, "--packages", packages,
+             "--coalesced", root / "Coalesced_INT.bin", "--pack-id", pack,
+             "--out", levels / "async.idx"], root / "catalog.log")
     run([args.build / "amr_body_cook", "--packages", packages, "--out", packages,
          "--pack-id", pack], root / "body.log")
     native = root / "native-retention"
@@ -70,23 +82,24 @@ def stage(args, profile):
     return root
 
 
-def command(args, profile, root, ticks):
+def command(args, profile, root, ticks, *, cook=False):
     arm = PROFILES[profile][0]
     cfg = dict(line.split(maxsplit=1) for line in
                (args.kit / f"{arm}.cfg").read_text(encoding="utf-8").splitlines() if line.strip())
     cmd = [args.build / "amr_world", root / "packages", "--coalesced", root / "Coalesced_INT.bin",
-           "--level-collision-cache", root / "collision/levels", "--memory", "--release-packages",
+           "--cook-level-collision" if cook else "--level-collision-cache", root / "collision/levels",
+           "--memory", "--no-audio" if cook else "--release-packages",
            "--pawn-bit-hash", "--kismet-trace", "--root-profile", "--tick-csv", ticks]
     # --level-collision-cache sets level_collision to 1, so apply the profile afterwards.
     for key in ("level", "start", "dt", "ticks", "every", "level_collision", "collision_source",
                 "input", "vm_fastpath", "audio_thread", "stream_request", "route"):
         if cfg.get(key, "none") != "none":
             cmd += ["--" + key.replace("_", "-"), cfg[key]]
-    if cfg.get("collision_verify") == "1":
+    if cook or cfg.get("collision_verify") == "1":
         cmd.append("--collision-cache-verify")
-    if cfg.get("async_load") in ("1", "2"):
+    if not cook and cfg.get("async_load") in ("1", "2"):
         cmd.append("--async-load" if cfg["async_load"] == "1" else "--async-load2")
-    if args.collision_hash_pipeline:
+    if not cook and args.collision_hash_pipeline:
         cmd.append("--collision-hash-pipeline")
     if profile == "w1fight":
         cmd += ["--combat-visual", root / "combat"]

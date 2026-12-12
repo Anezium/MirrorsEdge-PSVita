@@ -15,6 +15,18 @@ import replay_chapter1 as runner
 
 
 class ReplayTest(unittest.TestCase):
+    def test_w2_cook_never_consumes_the_old_cache(self):
+        cfg = self.root / "w2-hub-smoke.cfg"
+        cfg.write_bytes(b"level_collision 2\nasync_load 2\n")
+        self.args.collision_hash_pipeline = True
+        cmd = runner.command(self.args, "w2", self.root, self.root / "cook.csv", cook=True)
+        self.assertIn("--cook-level-collision", cmd)
+        self.assertIn("--collision-cache-verify", cmd)
+        self.assertLess(cmd.index("--cook-level-collision"), cmd.index("--level-collision"))
+        for flag in ("--level-collision-cache", "--release-packages", "--async-load2",
+                     "--collision-hash-pipeline"):
+            self.assertNotIn(flag, cmd)
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -28,7 +40,7 @@ class ReplayTest(unittest.TestCase):
         self.receipt.write_bytes(runner.RECEIPT + b"example\n")
         self.events = b"stream f1 L loaded 1 visible 1 actors 2\n"
         self.ticks = b"frame,tick_ms\n1,0.2\n"
-        self.log = (f"native retention: {self.root}/native-retention/L.nrm\n"
+        self.log = (f"native retention: {self.root / 'native-retention/L.nrm'}\n"
                     "body blob: 9/9 packages use AMB1 (example), no fallbacks\n"
                     "bits f1 A\npawn bit hash rows 1 digest 1234567890abcdef\n"
                     "script error groups 0\ngameplay package reopens 0\n"

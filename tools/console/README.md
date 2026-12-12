@@ -282,8 +282,11 @@ python3 tools/console/replay_chapter1.py --build "$BUILD" --kit "$KIT" \
     --packages "$PACKAGES" --out "$OUT" --receipts
 ```
 
-The runner links read-only source assets and ALC3 caches into a new profile
-directory, recooks the AMB1 and NRM1 files and creates its own local receipts.
+The runner links read-only source assets into a new profile directory,
+recooks the AMB1 and NRM1 files and creates its own local receipts.
+London and W1 reuse the kit's ALC3 caches. W2 rebuilds its ALC3 files
+and catalog in the output directory because the original HUB_01 cache
+omitted collision faces with vertex indices above 32767.
 It checks every pawn row, the digest, package reopens, script errors, cache
 fallbacks, streaming failures and event order. W2 uses the kit's reference.
 W1 and London use SHA-256 of all lines starting with `stream f` including
