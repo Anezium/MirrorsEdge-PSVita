@@ -5,7 +5,19 @@
 #include "vita/scene_lod.h"
 #include <fstream>
 int main(int argc,char**argv){
-    if(argc!=12 && argc!=15){std::fprintf(stderr,"usage: amr_scene_lod_proof scene textures out x y z yaw pitch hfov global bias [merge index16 extent]\n");return 2;}
+    // Keep the historical view for existing qualifications. W1's terrain
+    // needs the other screen-area sign to show the ground from above.
+    preview_cull = "negative";
+    if (argc >= 3 && std::string(argv[argc - 2]) == "--render-cull") {
+        preview_cull = argv[argc - 1];
+        argc -= 2;
+    }
+    if ((argc != 12 && argc != 15) ||
+        (preview_cull != "none" && preview_cull != "positive" && preview_cull != "negative")) {
+        std::fprintf(stderr, "usage: amr_scene_lod_proof scene textures out x y z yaw pitch hfov global bias "
+                             "[merge index16 extent] [--render-cull none|positive|negative]\n");
+        return 2;
+    }
     vita::SceneData input,mapped,baseline;vita::SceneLods lods;std::string error;
     if(!vita::load_scene_file(argv[1],&input,&error)||!vita::batch_irradiance_scene(input,&mapped,&error,true)||!vita::batch_irradiance_scene(input,&baseline,&error,!std::atoi(argv[10]))||!vita::load_scene_lods(std::string(argv[1])+".vsl",argv[1],input,&lods,&error)){std::fprintf(stderr,"%s\n",error.c_str());return 1;}
     std::string out=argv[3];std::filesystem::create_directories(out);
@@ -50,7 +62,7 @@ int main(int argc,char**argv){
                 for(uint32_t j=0;j<d.index_count;j+=3){if(remap.size()+3>65535)flush();for(int k=0;k<3;++k){uint32_t vi=d.first_vertex+indices[d.first_index+j+k];auto f=remap.find(vi);uint16_t local;if(f==remap.end()){local=uint16_t(remap.size());remap[vi]=local;scene.vertices.push_back(vertex(vi));}else local=f->second;scene.indices.push_back(local);}}flush();}}
         std::vector<Image> images(scene.textures.size());for(size_t t=0;t<images.size();++t)if(!load_image(argv[2],scene.textures[t],&images[t]))return 1;
         Camera cam;cam.eye={camera.x,camera.y,camera.z};cam.fwd={std::cos(camera.yaw)*std::cos(camera.pitch),std::sin(camera.yaw)*std::cos(camera.pitch),std::sin(camera.pitch)};cam.right={-std::sin(camera.yaw),std::cos(camera.yaw),0};cam.up=cross(cam.fwd,cam.right);cam.width=960;cam.height=544;cam.focal=960.f*.5f/std::tan(std::stof(argv[9])*float(M_PI)/360);
-        preview_cull="negative";render_view(scene,images,cam,out+(enabled?"/on.png":"/off.png"),false,false,nullptr,false,false,"post",2.2f,true);
+        render_view(scene,images,cam,out+(enabled?"/on.png":"/off.png"),false,false,nullptr,false,false,"post",2.2f,true);
     }
     std::ofstream json(out+"/counts.json");json<<"{\"triangles\":["<<totals[0]<<','<<totals[1]<<"],\"batches\":["<<drawcounts[0]<<','<<drawcounts[1]<<"],\"lod_clusters\":["<<hist[0]<<','<<hist[1]<<','<<hist[2]<<"],\"vsc_bytes\":"<<input.file_bytes<<",\"sidecar_bytes\":"<<lods.file_bytes<<",\"gpu_geometry_bytes_off\":"<<input.vertices.size()*24+input.indices.size()*2<<",\"gpu_geometry_bytes_on\":"<<input.vertices.size()*24+input.indices.size()*(options.index16?2:4)<<"}\n";
     std::ofstream choices(out+"/choices.csv");choices<<"cluster,lod,error0,error1,error2\n";for(size_t i=0;i<selection.size();++i)choices<<i<<','<<selection[i]<<','<<lods.clusters[i].error[0]<<','<<lods.clusters[i].error[1]<<','<<lods.clusters[i].error[2]<<'\n';
