@@ -36,7 +36,7 @@ The check also accepts a staged pack. Pass `amr/vita-npc` first and
 | `textures/cin121b_cat.vtex` | `CheshireCat_DMA` | 512×512 |
 | `textures/cin121b_eyes.vtex` | `CheshireCat_Eyes_DM` | 256×256 |
 
-The dimensions above use the PS3 cook and %--cap 512%. Explicit diffuse
+The dimensions above use the PS3 cook and `--cap 512`. Explicit diffuse
 selection avoids the material's `DisappearTexture` effect map `MagicLine`.
 Both diffuse maps use opaque sRGB DXT1 data. Unique export names let the
 maps coexist with combat textures.

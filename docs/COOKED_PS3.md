@@ -230,6 +230,9 @@ switch leaves the Vita rasterizer unchanged.
 
 ## Assemble the first combat for host verification
 
+For the full controller test, supplemental effects and standalone Vita
+package, continue with [W1 on Vita](W1_VITA_GRAPHICS.md) after staging.
+
 The [W1 staging tool](../tools/console/stage_w1_ps3.py) takes an expanded
 PS3 tree, matching disc files, a full W1 audio conversion and the Gate-3g
 controls. Only the package names and input settings come from the kit. The
@@ -261,8 +264,9 @@ and 29 stream events. The combat observer matched 3,950 binding rows
 and 4,051 pose rows from an independent Xenon replay. The first draw
 was at tick 1952, with at least one combat draw on 1,605 ticks. The
 particle worker emitted 100,181 commands and 633,290 quads in aggregate.
-The 325 audio events agreed between the two runs, including Alice's
-line at tick 3543. These are CPU observations. The host scenario does
+The two runs agree on 372 audio events with the base bank, or 542
+with the shared effects, including Alice's line at tick 3543. These
+are CPU observations. The host scenario does
 not submit the staged scene, UI or effects to a Vita GPU.
 
 ### What was checked in the asset cooks
@@ -374,7 +378,7 @@ source hash altogether. Use the same receipt state when comparing runs.
 ## Vita W1 measurements on the Xenon data
 
 The device ran a separate experiment on the existing Gate-3h Xenon pack.
-The PS3 W1 fixture above was exercised on the host only. These numbers
+The PS3 W1 fixture was exercised on the host only in this series. These numbers
 measure engine changes on the same console and storage. Switching to
 the PS3 data was not part of this test.
 

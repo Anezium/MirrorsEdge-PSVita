@@ -22,6 +22,8 @@ under WSL, use a Windows-mounted working directory and a relative output path.
 The cook rejects a missing or empty selection, mismatched cue and leaf names,
 partial wave filters and non-IMA formats.
 
+Pass the output to `stage_w1_ps3.py --shared-audio shared-w1` to do the
+merge and recook as shown in [W1 on Vita](W1_VITA_GRAPHICS.md).
 The output contains audio-manifest.txt and files/shared_N.ima. Each N is the
 wave's index in the AliceGame inventory, independent of trace order and
 locale. Keep the original manifest header once, check package/object keys
