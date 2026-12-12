@@ -45,7 +45,7 @@ def inventory(root):
             for p in sorted(root.rglob("*")) if p.is_file()]
 
 
-def copy_audio(source, dest):
+def copy_audio(source, dest, shared=None):
     name = "audio-manifest.txt"
     audio = parse_audio_manifest(source / name)
     require(audio["waves"] == 3265, "Expected the complete W1 audio conversion")
@@ -57,6 +57,24 @@ def copy_audio(source, dest):
                 f"Invalid W1 audio payload {rel}")
         (dest / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source / rel, dest / rel)
+    if shared is None:
+        return
+    extra = parse_audio_manifest(shared / name)
+    require(extra["waves"] == 21, "Expected the W1 shared cue closure")
+    for row in extra["rows"]:
+        rel = row["file"]
+        require(row["package"] == "AliceGame" and row["codec"] == "ima" and
+                re.fullmatch(r"files/shared_[0-9]+\.ima", rel) and not (dest / rel).exists() and
+                (shared / rel).stat().st_size == row["bytes"], f"Invalid shared sound {rel}")
+        shutil.copyfile(shared / rel, dest / rel)
+    with (dest / name).open("ab") as output:
+        if not (source / name).read_bytes().endswith(b"\n"):
+            output.write(b"\n")
+        for line in (shared / name).read_bytes().splitlines():
+            if line.startswith(b"wave\t"):
+                output.write(line + b"\n")
+    require(parse_audio_manifest(dest / name)["waves"] == audio["waves"] + extra["waves"],
+            "Incomplete merged audio manifest")
 
 
 def characters(build, common, packages, stage, work):
@@ -123,7 +141,7 @@ def artwork(args, stage, work, names):
     require(len(names) == 29 and {"grade_w1_f", "grade_w1_lut_f"} <= names, "Missing Vita shaders")
 
 
-def check_render_inputs(data, log, previous=None):
+def check_render_inputs(data, log, previous=None, shared=False):
     """Verify combat binding and pose rows plus sound and particle activity."""
     for role, bones, first, last in ((b"Alice", 104, 42, 780), (b"Cat", 63, 88, 729)):
         poses = re.findall(rb"^meeting " + role + rb" f(\d+) .* bones=(\d+) hash=([0-9a-f]+)$",
@@ -136,9 +154,18 @@ def check_render_inputs(data, log, previous=None):
         require(len(lines) == count and hashlib.sha256(b"".join(lines)).hexdigest() == digest,
                 f"Unexpected combat {kind.decode()} trace in {log}")
     events = re.findall(rb"^audio f\d+ .*$", data, re.M)
-    require(len(events) == 325 and (previous is None or previous == events),
+    require(len(events) == (542 if shared else 372) and (previous is None or previous == events),
             f"Unexpected audio events in {log}")
-    require(re.search(rb"^audio cues .* assets 3265; .* errors 0;", data, re.M),
+    if shared:
+        require(sum(b" start cue=AliceGame." in event for event in events) == 83 and
+                not any(b" empty cue=AliceGame." in event for event in events),
+                f"Shared cues missing in {log}")
+    dialogue = re.findall(rb"^audio f(\d+) start cue=Chapter1_W1_Cin_121b\.\S+ wave=(VO_\S+) ",
+                          data, re.M)
+    require(dialogue == [(b"118", b"VO_Cat.1_2_1_K_Cat"), (b"462", b"VO_Alice.1_2_1_L_Alice"),
+                         (b"538", b"VO_Cat.1_2_1_M_Cat")], f"Missing or mistimed dialogue in {log}")
+    assets = b"3286" if shared else b"3265"
+    require(re.search(rb"^audio cues .* assets " + assets + rb"; .* errors 0;", data, re.M),
             f"Audio validation failed in {log}")
     require(re.search(rb"^particle visual: .* quads [1-9]", data, re.M),
             f"Particle validation failed in {log}")
@@ -160,7 +187,7 @@ def prepare(args):
     (stage / "packages.txt").write_text("\n".join(STARTUP) + "\n", encoding="ascii")
     cfg = stage / "Coalesced_INT.bin"
     shutil.copyfile(args.cooked / "COALESCED_INT.BIN", cfg)
-    copy_audio(args.audio, stage / "vita-audio")
+    copy_audio(args.audio, stage / "vita-audio", args.shared_audio)
     artwork(args, stage, work, ordered)
     identity = _set_id(inventory(stage))
     (stage / "pack-id").write_text(identity + "\n", encoding="ascii")
@@ -204,7 +231,7 @@ def prepare(args):
         run(cmd, log, dump=True)
         data = log.read_bytes()
         check_packed_log(data, native / (STARTUP[-1] + ".nrm"), traces, mode == "async")
-        audio_events = check_render_inputs(data, log, audio_events)
+        audio_events = check_render_inputs(data, log, audio_events, shared=args.shared_audio is not None)
         if mode == "async":
             require(re.findall(rb"^meeting .+$", data, re.M) ==
                     re.findall(rb"^meeting .+$", (out / "sync.log").read_bytes(), re.M),
@@ -227,9 +254,12 @@ def main():
                             ("packages", "expanded PS3 UPKs"), ("cooked", "original CookedPS3 directory"),
                             ("audio", "complete W1 amr_audio conversion"), ("out", "new private output")):
         parser.add_argument("--" + name, required=True, type=Path, help=help_text)
+    parser.add_argument("--shared-audio", type=Path, help="Optional W1 amr_audio --shared-cues export")
     args = parser.parse_args()
     try:
         for name, value in vars(args).items():
+            if value is None:
+                continue
             setattr(args, name, value.resolve(strict=name != "out"))
         prepare(args)
     except (OSError, ValueError, RuntimeError, PackError) as error:

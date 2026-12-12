@@ -20,12 +20,26 @@ class W1Staging(unittest.TestCase):
             f"meeting {who} f{i} time=0 bones={count} hash={i:016x}\n".encode("ascii")
             for who, count, frames in (("Alice", 104, range(42, 781)), ("Cat", 63, range(88, 730)))
             for i in frames)
-        data = (frame + pose + meeting + b"audio f2 start cue=example\n" * 325 +
+        dialogue = b"".join(
+            f"audio f{i} start cue=Chapter1_W1_Cin_121b.example wave={name} spatial=0\n".encode("ascii")
+            for i, name in ((118, "VO_Cat.1_2_1_K_Cat"), (462, "VO_Alice.1_2_1_L_Alice"),
+                            (538, "VO_Cat.1_2_1_M_Cat")))
+        data = (frame + pose + meeting + dialogue + b"audio f2 start cue=example\n" * 369 +
                 b"audio cues 1 nodes 1 assets 3265; requests 1 errors 0;\n"
                 b"particle visual: workers 1 commands 4 peak_live 1 quads 1\n")
         with patch.object(staging, "COMBAT", expected):
             events = staging.check_render_inputs(data, "first")
+            with self.assertRaisesRegex(ValueError, "dialogue"):
+                staging.check_render_inputs(data.replace(b"audio f462 ", b"audio f460 "), "mistimed")
             self.assertEqual(staging.check_render_inputs(data, "second", events), events)
+            shared = (data.replace(b"assets 3265", b"assets 3286") +
+                      b"audio f2 start cue=AliceGame.foo\n" * 83 + b"audio f3 stop cue=foo\n" * 87)
+            self.assertEqual(len(staging.check_render_inputs(shared, "plus", shared=True)), 542)
+            for bad in (data, shared.replace(b"3286;", b"3265;"),
+                        shared.replace(b"start cue=AliceGame.", b"empty cue=AliceGame.", 1),
+                        shared.replace(b"stop cue=foo", b"empty cue=AliceGame.foo", 1)):
+                with self.assertRaises(ValueError):
+                    staging.check_render_inputs(bad, "incomplete", shared=True)
             for before, after in ((frame, b""), (pose, pose + pose), (b"audio f2", b"audio f3"),
                                   (b"Cat f88 ", b"Cat f89 "), (b"bones=104", b"bones=100"),
                                   (b"errors 0", b"errors 1"), (b"quads 1", b"quads 0")):
