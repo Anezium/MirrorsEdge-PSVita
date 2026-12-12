@@ -148,6 +148,16 @@ ParticleMaterial resolve_particle_material(Linker& linker, Object* material) {
     else if (result.resource_read && refs.empty()) result.status = "resource has no texture references";
     else if (result.resource_read) result.status = "resource has no linked 2D texture";
     else result.status = "unreadable material resource and no linked texture expression";
+    // The W1 memory pickup lists its specular lookup before its sprite mask.
+    // Sampling the lookup over the whole quad makes a bright rectangle.
+    // Preserve the serialized order in resource_textures for the source audit.
+    if (material == root && material->path() == "Memories.MemoryGlow_Mat" &&
+        !after_generic && result.textures.size() == 2 &&
+        result.textures[0]->path() == "OakTreeGeared.RainbowSpecular" &&
+        result.textures[1]->path() == "Memories.MemoryGlow_Tex") {
+        std::swap(result.textures[0], result.textures[1]);
+        result.status = "memory pickup glow mask";
+    }
     return result;
 }
 

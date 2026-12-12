@@ -255,6 +255,36 @@ TEST(particle_material_resource_uses_counted_texture_refs) {
     CHECK(!material_resource_refs(Reader(tail.data(), tail.size()), &refs));
 }
 
+TEST(particle_retail_memory_glow_uses_sprite_mask) {
+    const char* env = std::getenv("AMR_PARTICLE_DATA_DIR");
+    CHECK(env);
+    if (!env) return;
+    Linker linker;
+    for (const char* name : {"Core", "Engine", "GameFramework", "IpDrv", "GFxUI", "Kynapse",
+                             "Startup", "AliceGame", "Chapter1_W1_VoT_05_S"}) {
+        auto package = load(env, name);
+        if (!package) return;
+        linker.add_package(std::move(package));
+    }
+    CHECK(linker.link());
+    CHECK(instantiate_all(linker, nullptr));
+    Object* glow = linker.find("Memories.MemoryGlow_Mat");
+    CHECK(glow);
+    if (!glow) return;
+    const auto material = resolve_particle_material(linker, glow);
+    CHECK(material.resource_read);
+    CHECK_EQ(material.blend, uint8_t(2));
+    CHECK_EQ(material.textures.size(), size_t(2));
+    if (material.textures.size() != 2) return;
+    CHECK(material.textures[0]->path() == "Memories.MemoryGlow_Tex");
+    CHECK(material.textures[1]->path() == "OakTreeGeared.RainbowSpecular");
+    CHECK_EQ(material.resource_textures.size(), size_t(2));
+    if (material.resource_textures.size() == 2) {
+        CHECK(material.resource_textures[0] == material.textures[1]);
+        CHECK(material.resource_textures[1] == material.textures[0]);
+    }
+}
+
 TEST(particle_retail_cook_templates_distributions_and_materials) {
     const char* env = std::getenv("AMR_PARTICLE_DATA_DIR");
     CHECK(env);
