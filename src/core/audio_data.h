@@ -10,9 +10,10 @@
 // the tagged SampleRate, and the tagged value is the one the WAVEFORMATEX was
 // built from, so the decoder uses it.
 //
-// This file is engine-independent data handling. Decoding XMA2 is an offline
-// host job (amr_audio calls FFmpeg); the Vita side only sees the converted
-// files and the cue graph below.
+// CookedPS3 has a fourth inline bulk record with one or more MSF containers.
+// Each type-7 MSF holds an independent MP3 bitstream. Decoding both platforms
+// is an offline host job (amr_audio calls FFmpeg). The Vita side sees only the
+// converted files and the cue graph below.
 #pragma once
 
 #include <cstddef>
@@ -34,6 +35,7 @@ enum class AudioCodec : uint8_t {
     Xma2 = 1,
     Pcm16 = 2,
     OggVorbis = 3,
+    Mp3 = 4,
 };
 
 const char* audio_codec_name(AudioCodec c);
@@ -56,6 +58,11 @@ struct AudioXmaHeader {
     uint32_t loop_begin = 0;
     uint32_t loop_length = 0;
     uint32_t loop_count = 0;
+};
+
+struct AudioMp3Stream {
+    size_t offset;   // absolute package offset, excluding the MSF header
+    uint32_t bytes;
 };
 
 // One SoundNodeWave object and its cooked payload.
@@ -82,8 +89,10 @@ struct AudioWaveInfo {
     AudioXmaHeader xma;
     std::vector<uint8_t> format;  // 52-byte XMA2WAVEFORMATEX, big-endian, as cooked
     size_t tail_offset = 0;     // from the export body start
-    size_t payload_offset = 0;  // absolute package-file offset
-    uint32_t payload_bytes = 0; // encoded bytes on disk
+    size_t payload_offset = 0;  // absolute offset of the first encoded byte
+    uint32_t payload_bytes = 0; // total encoded bytes, excluding all headers
+    std::vector<AudioMp3Stream> mp3_streams;  // ordered channel groups for CookedPS3
+    uint32_t mp3_frames = 0;    // expected decoded sample frames per channel
     std::string problem;        // why the codec is Unknown
     std::string category;       // music / ambience / dialogue / sfx
 
@@ -251,6 +260,12 @@ bool audio_native_tail_offset(const Package& pkg, int32_t export_index, size_t* 
 bool audio_parse_xma_header(const uint8_t* tail, size_t bytes, AudioXmaHeader* header,
                             uint32_t* payload_offset, uint32_t* payload_bytes,
                             std::string* error);
+
+// Check the absolute bulk offsets, MSF spans and every MPEG frame before
+// handing any compressed data to the offline decoder. Validate tagged
+// SampleRate, NumChannels and RawPCMDataSize when supplied by the caller.
+bool audio_parse_ps3_wave(const uint8_t* tail, size_t bytes, size_t tail_offset,
+                          AudioWaveInfo* wave, std::string* error);
 
 // Category from a cue's SoundClass name: "music", "ambience", "dialogue" or
 // "sfx". The engine's own class names are Ambient, Music, ActVO, VO, ...

@@ -219,6 +219,30 @@ bool walk_tag_list(const Package& pkg, const uint8_t* b, size_t n, size_t start,
     return false;
 }
 
+// The PS3 cook uses CRC-protected MPEG-1 or MPEG-2 Layer III frames with
+// variable bit rates. MSF lengths are in bytes and include no ID3 tags.
+uint32_t mp3_frame_count(const uint8_t* p, size_t bytes, unsigned channels, unsigned rate) {
+    static constexpr unsigned rates[] = {44100, 48000, 32000, 0};
+    static constexpr unsigned kbps[2][16] = {
+        {0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0},
+        {0,  8, 16, 24, 32, 40, 48, 56, 64,  80,  96, 112, 128, 144, 160, 0}
+    };
+    uint64_t frames = 0;
+    while (bytes) {
+        if (bytes < 4 || p[0] != 0xff || (p[1] != 0xfa && p[1] != 0xf2)) return 0;
+        const unsigned mpeg2 = p[1] == 0xf2;
+        const unsigned bitrate = kbps[mpeg2][p[2] >> 4];
+        const unsigned hz = rates[(p[2] >> 2) & 3] >> mpeg2;
+        if (!bitrate || !hz || hz != rate || ((p[3] >> 6) == 3 ? 1u : 2u) != channels) return 0;
+        const unsigned size = ((144000u >> mpeg2) * bitrate / hz) + ((p[2] >> 1) & 1);
+        if (size > bytes) return 0;
+        frames += 1152u >> mpeg2;
+        bytes -= size;
+        p += size;
+    }
+    return frames <= UINT32_MAX ? uint32_t(frames) : 0;
+}
+
 }  // namespace
 
 const char* audio_codec_name(AudioCodec c) {
@@ -226,6 +250,7 @@ const char* audio_codec_name(AudioCodec c) {
     case AudioCodec::Xma2: return "xma2";
     case AudioCodec::Pcm16: return "pcm16";
     case AudioCodec::OggVorbis: return "vorbis";
+    case AudioCodec::Mp3: return "mp3";
     default: return "unknown";
     }
 }
@@ -327,9 +352,81 @@ bool audio_parse_xma_header(const uint8_t* tail, size_t bytes, AudioXmaHeader* h
     return true;
 }
 
+bool audio_parse_ps3_wave(const uint8_t* tail, size_t bytes, size_t tail_offset,
+                          AudioWaveInfo* wave, std::string* error) {
+    auto fail = [&](const char* reason) {
+        if (error) *error = reason;
+        return false;
+    };
+    if (!tail || !wave || bytes < 144 || bytes > UINT32_MAX || tail_offset > UINT32_MAX - bytes)
+        return fail("invalid CookedPS3 wave range");
+    // The first three FUntypedBulkData records are empty. The fourth
+    // contains four big-endian byte lengths, followed by the nonempty MSFs.
+    for (size_t i = 0; i < 64; i += 16) {
+        const size_t count = i == 48 ? bytes - 64 : 0;
+        if (be32(tail + i) || be32(tail + i + 4) != count || be32(tail + i + 8) != count ||
+            be32(tail + i + 12) != tail_offset + i + 16)
+            return fail("invalid CookedPS3 wave bulk record");
+    }
+    // Mono/stereo use slot 0. Quad uses 0 and 2, surround uses 0, 1 and 2.
+    if (!be32(tail + 64) || (be32(tail + 68) && !be32(tail + 72)) || be32(tail + 76))
+        return fail("unsupported CookedPS3 channel layout");
+    const bool paired = be32(tail + 72) != 0;
+    std::vector<AudioMp3Stream> streams;
+    uint32_t total = 0, frames = 0, channels = 0, rate = 0;
+    size_t pos = 80;
+    for (size_t i = 64; i < 76; i += 4) {
+        const uint32_t size = be32(tail + i);
+        if (!size) continue;
+        if (size <= 64 || size > bytes - pos) return fail("invalid CookedPS3 MSF length");
+        const uint8_t* msf = tail + pos;
+        if ((std::memcmp(msf, "MSFC", 4) && std::memcmp(msf, "MSFD", 4)) || be32(msf + 4) != 7)
+            return fail("expected CookedPS3 MSF type 7");
+        const uint32_t ch = be32(msf + 8), hz = be32(msf + 16), payload = size - 64;
+        if ((ch != 2 && (ch != 1 || paired)) || (rate && hz != rate) ||
+            be32(msf + 12) != payload || be32(msf + 20) != (ch == 1 ? 0x30u : 0x70u) ||
+            be32(msf + 24) != 0 || be32(msf + 28) != payload)
+            return fail("inconsistent CookedPS3 MSF header");
+        const uint32_t count = mp3_frame_count(msf + 64, payload, ch, hz);
+        if (!count || (frames && frames != count))
+            return fail("invalid or unaligned CookedPS3 MP3 stream");
+        streams.push_back({tail_offset + pos + 64, payload});
+        channels += ch;
+        rate = hz;
+        total += payload;
+        frames = count;
+        pos += size;
+    }
+    if (pos != bytes || uint64_t(frames) * channels * 2 > UINT32_MAX)
+        return fail("invalid CookedPS3 payload size");
+    if ((wave->channels && wave->channels != int(channels)) ||
+        (wave->sample_rate && wave->sample_rate != int(rate)))
+        return fail("CookedPS3 channel count or sample rate differs from tags");
+    if (wave->raw_pcm_bytes) {
+        const uint32_t stride = channels * 2;
+        const uint32_t expected = uint32_t(wave->raw_pcm_bytes) / stride;
+        if (wave->raw_pcm_bytes < 0 || wave->raw_pcm_bytes % stride ||
+            frames < expected || frames - expected > 2048)
+            return fail("CookedPS3 MP3 frame count differs from RawPCMDataSize");
+    }
+    wave->codec = AudioCodec::Mp3;
+    wave->xma = {};
+    wave->format.clear();
+    wave->sample_rate = int(rate);
+    wave->channels = int(channels);
+    wave->payload_offset = streams.front().offset;
+    wave->payload_bytes = total;
+    wave->mp3_streams = std::move(streams);
+    wave->mp3_frames = frames;
+    wave->problem.clear();
+    return true;
+}
+
 bool audio_read_wave_payload(const Package& pkg, int32_t export_index, AudioWaveInfo* wave,
                              std::string* error) {
     if (!wave) return false;
+    wave->mp3_streams.clear();
+    wave->mp3_frames = 0;
     size_t tail = 0;
     std::string why;
     if (!audio_native_tail_offset(pkg, export_index, &tail, &why)) {
@@ -355,6 +452,17 @@ bool audio_read_wave_payload(const Package& pkg, int32_t export_index, AudioWave
         wave->payload_bytes = count;
         wave->problem.clear();
         return true;
+    }
+    if (n >= 84 && !std::memcmp(t + 80, "MSF", 3)) {
+        if (audio_parse_ps3_wave(t, n, size_t(ex.serial_offset) + tail, wave, &why)) return true;
+        wave->problem = why;
+        if (error) *error = why;
+        return false;
+    }
+    if (n == 64 && be32(t + 52) == 0 && be32(t + 56) == 0) {
+        wave->problem = "empty SoundNodeWave bulk data";
+        if (error) *error = wave->problem;
+        return false;
     }
     if (n >= 4 && !std::memcmp(t, "OggS", 4)) {
         wave->codec = AudioCodec::OggVorbis;
