@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Build a standalone W1 combat scene from one edition on a POSIX host.
+
+The output includes private assets. Use a new directory outside the checkout.
+The camera is the W1 route's f1979 static scenery probe.
+"""
+import argparse
+from pathlib import Path
+import re
+import shutil
+import subprocess
+
+
+LEVELS = ("P", "VoT_06b", "VoT_World", "VoT_04_AL", "VoT_04", "VoT_05", "VoT_06b_S",
+          "VoT_06_NPC", "VoT_04_S", "VoT_05_S", "VoT_04_AL_S", "Cin_121b")
+# Material references outside the twelve level packages. Resolve only these
+# objects from AliceGame, keeping the same edition for terrain, cache and maps.
+EXTRAS = (
+    "CH_Alice_Graphic.VorpalBlade.VorpalBlade2_DM",
+    "Common.AssetsTest_DM",
+    "Common.ParentMaterial.EyeDamage_DM",
+    "Common.ParentMaterial.InstanceMat_Default_DM",
+    "Engine_MI_Shaders.T_Base_Tile_DetailNormal",
+    "GFX_Common.SpawnDistortion",
+    "GFX_WonderlandLight.Lights.DustPanner_01",
+    "GiantToys.GiantToys_Marbles_DM",
+    "HatterJunk.HatterJunk_DM",
+    "Terrain_Glory.Textures.MossGround01_DM",
+    "Tooth.Tooth_DM",
+)
+CAMERA = "-149681.95 -87910.14 -130944.27 0.02 0 90".split()
+
+
+def validate_scene(log):
+    """Catch silent fallbacks even if the command wrote a usable VSC."""
+    matches = re.findall(r"^materials: (\d+)/(\d+) unique resolved .*? (\d+) missing texture files$", log, re.M)
+    if len(matches) != 1 or matches[0] != ("187", "187", "0"):
+        raise ValueError("Incomplete W1 material coverage")
+    if len(re.findall(r"^terrain .*weights sum to 255 at \d+ samples$", log, re.M)) != 5:
+        raise ValueError("Missing or invalid W1 terrain weights")
+    if len(re.findall(r"^terrain .* 0 of \d+ differ from the alpha-map formula$", log, re.M)) != 5:
+        raise ValueError("Unexpected W1 terrain blending")
+    if "render textures: 87/87 loaded" not in log:
+        raise ValueError("Incomplete W1 preview texture set")
+
+
+def cook(build, packages, tfc, out, ps3):
+    out.mkdir(mode=0o700, parents=True, exist_ok=False)
+    root = out / "scene"
+    textures = root / "vita-textures"
+    textures.mkdir(parents=True)
+    source = out / "source"
+    extras = out / "extras"
+    platform = ["--ps3"] if ps3 else []
+    levels = [arg for suffix in LEVELS for arg in ("--level", "Chapter1_W1_" + suffix)]
+    objects = [arg for path in EXTRAS for arg in ("--texture", path)]
+    base = [*platform, "--packages", packages]
+
+    def run(name, *args):
+        path = out / (name + ".log")
+        with path.open("xb") as log:
+            result = subprocess.run(args, cwd=out, stdout=log, stderr=subprocess.STDOUT)
+        if result.returncode:
+            raise RuntimeError(f"{args[0]} exited {result.returncode}, see {path}")
+        return path.read_text(encoding="utf-8", errors="replace")
+
+    convert = [build / "amr_textures", *base, "--tfc", tfc, "--cap", "512", "--sample", "0", "--quiet"]
+    run("textures", *convert, "--out", source, *levels)
+    run("extras", *convert, "--out", extras, "--level", "Chapter1_W1_P", *objects)
+    for path in extras.glob("*.vtex"):
+        dest = source / path.name
+        if dest.exists():
+            raise ValueError(f"Unexpected duplicate external texture {path.name}")
+        shutil.copyfile(path, dest)
+
+    vsc = root / "W1Combat.vsc"
+    mapping = out / "levels.csv"
+    log = run("scene", build / "amr_meshes", *base, *levels, "--textures", source, "--scene", root,
+              "--scene-name", "W1Combat", "--source-map", mapping, "--census", out / "census.csv",
+              "--no-obj", "--bake-irradiance", "--irradiance-samples", "1", "--irradiance-divisor", "2",
+              "--irradiance-textures", textures, "--preview", out / "preview", "--views", "0",
+              "--width", "960", "--height", "544", "--camera", *CAMERA, "--camera-name", "f1979")
+    validate_scene(log)
+    print(run("lod", build / "amr_scene_lod_build", vsc, mapping, root / "W1Combat.vsc.vsl"), end="")
+    print(run("qualify", build / "amr_scene_qualify", vsc, *CAMERA, textures), end="")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--build", required=True, type=Path, help="host build directory")
+    parser.add_argument("--packages", required=True, type=Path, help="uncompressed UPK directory")
+    parser.add_argument("--tfc", required=True, type=Path, help="original platform texture cache directory")
+    parser.add_argument("--ps3", action="store_true", help="use CookedPS3 (default CookedXenon)")
+    parser.add_argument("--out", required=True, type=Path, help="new private output directory")
+    args = parser.parse_args()
+    try:
+        cook(args.build.resolve(strict=True), args.packages.resolve(strict=True), args.tfc.resolve(strict=True),
+             args.out.resolve(), args.ps3)
+    except (OSError, ValueError, RuntimeError) as error:
+        parser.exit(1, f"{error}\n")
+
+
+if __name__ == "__main__":
+    main()
