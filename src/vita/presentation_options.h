@@ -8,7 +8,7 @@ namespace amr { namespace vita {
 // update-relative callback wait for scanout safety.
 struct PresentationOptions {
     enum class Sync { Queue, Gpu };
-    enum class Log { Deferred, Immediate, Summary };
+    enum class Log { Deferred, Immediate, Summary, Cadence };
     Sync sync = Sync::Gpu;
     Log log = Log::Summary;
     bool set(const std::string& key, const std::string& value) {
@@ -20,12 +20,14 @@ struct PresentationOptions {
             if (value == "deferred") log = Log::Deferred;
             else if (value == "immediate") log = Log::Immediate;
             else if (value == "summary") log = Log::Summary;
+            else if (value == "cadence") log = Log::Cadence;
             else return false;
         } else return false;
         return true;
     }
     const char* sync_name() const { return sync == Sync::Queue ? "queue" : "gpu"; }
     const char* log_name() const {
+        if (log == Log::Cadence) return "cadence";
         return log == Log::Deferred ? "deferred" : log == Log::Immediate ? "immediate" : "summary";
     }
 };

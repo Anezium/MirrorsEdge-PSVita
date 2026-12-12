@@ -23,6 +23,7 @@
 #include "vita/combat_visual.h"
 #include "core/alice_outfit.h"
 #include "core/audio_runtime.h"
+#include "vita/audio_out.h"
 #include "core/game.h"
 #include "core/movement.h"
 #include "core/kismet.h"
@@ -1209,6 +1210,16 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         const char* pose = "none";
     } snapshots[2];
     int meeting_alice = 0, meeting_cat = 0;
+    // At shutdown the output thread can keep submitting silence while the game
+    // serializes the replay. Sample during play to separate those two effects.
+    struct OutputSample {
+        int tick;
+        unsigned long long us;
+        AudioOutStats stats;
+    };
+    std::vector<OutputSample> output_samples;
+    const bool cadence = options.presentation.log == PresentationOptions::Log::Cadence;
+    if (cadence) output_samples.reserve(Renderer::kCadenceFrames / 30 + 2);
     auto pipeline_windows = [&] {
         const size_t n = skin_ms.size();
         if (!pipeline || !n || n % 300) return;
@@ -1231,6 +1242,10 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             join.min,join.median,join.p99,cycle.min,cycle.median,cycle.p99);
     };
     auto end = [&](const ScenarioFrame& frame, double tick_ms_value) -> bool {
+        const int tick = frame.frame + 1;
+        if (cadence && (tick == 1 || tick % 30 == 0 || tick == opt.ticks) &&
+            output_samples.size() < output_samples.capacity())
+            output_samples.push_back({tick, now_us(), audio_out_stats()});
         const auto join_start = pipeline ? now_us() : 0;
         render_owner.wait(); // tick N already overlapped render N-1; bound lead to one
         const double join_ms = pipeline ? double(now_us()-join_start)/1000. : 0.;
@@ -2105,6 +2120,15 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                  scenario_stats.pawn_rotation.yaw, scenario_stats.pawn_rotation.roll);
 
     render_owner.call([&] { renderer.shutdown(); });
+    for (const auto& point : output_samples) {
+        const auto& a = point.stats;
+        using Count = unsigned long long;
+        log_line(log, "audio cadence tick %d us %llu open %d rate %d submitted %llu played %llu "
+                      "dropped %llu shortage %llu reprime %llu queued %llu errors %d",
+                 point.tick, point.us, int(a.opened), a.rate, Count(a.frames_submitted),
+                 Count(a.frames_played), Count(a.frames_dropped), Count(a.shortage_frames),
+                 Count(a.reprime_frames), Count(a.frames_queued), a.output_errors);
+    }
     return rc;
 }
 

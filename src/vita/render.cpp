@@ -34,6 +34,7 @@ struct DisplayData {
     bool vsync;
     unsigned frame, buffer;
     PresentTiming* timing;
+    bool cadence = false;
 };
 
 void display_callback(const void* callback_data) {
@@ -52,7 +53,8 @@ void display_callback(const void* callback_data) {
     const int wait_rc = set_rc == 0 && data->vsync ? sceDisplayWaitSetFrameBuf() : 0;
     if (data->timing) {
         const unsigned vcount = unsigned(sceDisplayGetVcount());
-        data->timing->record(data->frame, data->buffer, vcount, data->vsync, set_rc, wait_rc);
+        const auto us = data->cadence ? sceKernelGetProcessTimeWide() : 0;
+        data->timing->record(data->frame, data->buffer, vcount, data->vsync, set_rc, wait_rc, us);
     }
 }
 
@@ -501,6 +503,8 @@ bool Renderer::init(int width, int height, LogFn log) {
     if (log) log(line);
     if (present_options_.log == PresentationOptions::Log::Deferred)
         deferred_presents_.reserve(kDeferredPresents);
+    if (present_options_.log == PresentationOptions::Log::Cadence)
+        cadence_.reserve(kCadenceFrames);
     std::snprintf(line, sizeof line, "render: present_sync %s present_log %s (final-scene fragment sync retained)",
                   present_options_.sync_name(), present_options_.log_name());
     if (log) log(line);
@@ -1975,6 +1979,10 @@ void Renderer::collect_presents() {
                 deferred_presents_.size() < deferred_presents_.capacity())
                 deferred_presents_.push_back(sample);
             else ++deferred_dropped_;
+        } else if (present_options_.log == PresentationOptions::Log::Cadence) {
+            if (cadence_.size() < kCadenceFrames && cadence_.size() < cadence_.capacity())
+                cadence_.push_back({sample.frame, sample.vcount, sample.flip_us});
+            else ++deferred_dropped_;
         }
     }
 }
@@ -1994,6 +2002,26 @@ void Renderer::report_presents() {
     // measurements. Preserve the histogram tool's existing per-frame format.
     for (const auto& sample : deferred_presents_) log_present(sample);
     if (!log_) return;
+    // Log in batches after the final flip. Each triple is at most 43 bytes
+    // including spaces. Keep every frame ID so gaps can be rejected offline.
+    for (size_t i = 0; i < cadence_.size();) {
+        char batch[1152] = "render cadence";
+        size_t used = std::strlen(batch);
+        const size_t end = std::min(i + 24, cadence_.size());
+        for (; i < end; ++i) {
+            const auto& s = cadence_[i];
+            const int n = std::snprintf(batch + used, sizeof batch - used, " %u,%u,%llu",
+                                        s.frame, s.vcount, s.us);
+            if (n <= 0 || size_t(n) >= sizeof batch - used) {
+                deferred_dropped_ += unsigned(end - i);
+                batch[used] = '\0';
+                break;
+            }
+            used += size_t(n);
+        }
+        i = end;
+        log_(batch);
+    }
     char line[256];
     std::snprintf(line, sizeof line, "render present summary count %u errors %u delta 0:%u 1:%u 2:%u 3:%u 4:%u 5plus:%u",
         present_count_, present_errors_, present_deltas_[0], present_deltas_[1], present_deltas_[2],
@@ -3285,7 +3313,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     sceGxmEndScene(context_, notify_final ? gpu_timing_.vertex() : nullptr,
                    notify_final ? gpu_timing_.fragment() : nullptr);
     gpu_timing_.submitted();
-    DisplayData data{display_buffer_[back_], vsync_, frame_index_ + 1, unsigned(back_), &present_timing_};
+    DisplayData data{display_buffer_[back_], vsync_, frame_index_ + 1, unsigned(back_), &present_timing_,
+                     present_options_.log == PresentationOptions::Log::Cadence};
     sceGxmDisplayQueueAddEntry(display_sync_[front_], display_sync_[back_], &data);
     front_ = back_;
     back_ = (back_ + 1) % display_buffers_;

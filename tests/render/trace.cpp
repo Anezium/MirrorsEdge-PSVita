@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <sstream>
 #include <string>
 #include <vector>
 #include <thread>
@@ -185,10 +186,22 @@ int sceGxmDisplayQueueFinish() { ++queue_drains; retirement_order.push_back('D')
 void sceGxmFinish(SceGxmContext*) { context_owned(); ++finish_calls; ++gpu_finishes; retirement_order.push_back('G'); }
 }
 namespace amr {
+// The command trace submits no UI movies, particles or contact meshes. Fail
+// if the fixture accidentally starts exercising any of these stubbed paths.
+struct UiStaging::Worker {};
+UiStaging::~UiStaging() = default;
 void scene_matrix_multiply(const float a[16],const float b[16],float out[16]) {
     for(int c=0;c<4;++c) for(int r=0;r<4;++r) { out[c*4+r]=0; for(int k=0;k<4;++k) out[c*4+r]+=a[k*4+r]*b[c*4+k]; }
 }
 namespace vita {
+void Renderer::prepare_ui(const std::vector<UiView>* u,const std::string* lang,size_t) {
+    check(!u && !lang && !ui_staging_);
+}
+void Renderer::draw_native_ui() { check(ui_draws_.empty()); }
+void Renderer::prepare_particle_textures(const particles::VisualFrame&) { check(false); }
+void Renderer::draw_particles(const particles::VisualFrame&,const float*,bool) { check(false); }
+void Renderer::draw_contacts(const ContactFrame&,const float*) { check(false); }
+void Renderer::free_block(MemBlock* b) { context_owned(); std::free(b->base); *b={}; }
 bool Renderer::alloc_block(MemBlock* b,size_t bytes,SceKernelMemBlockType,unsigned int,const char*,LogFn) {
     context_owned(); b->size=(bytes+4095)&~size_t(4095); b->base=std::calloc(1,b->size); return b->base;
 }
@@ -381,10 +394,10 @@ int run_trace() {
         check(post_draws==1 && begins==2 && ends==2 && draws==5);
         check(fp==r.fragment_opaque_); // Overlay follows post, never graded.
     }
-    r.set_post_impl("lut");r.post_lut_unit_=1;r.post_lut_.rebuild(3.2752f);
+    r.set_post_impl("lut","test.vsc");r.post_lut_unit_=1;r.post_lut_.rebuild(3.2752f);
     draws=post_draws=0;draw(camera,"A");
     check(post_draws==1 && samplers[1]==&r.post_lut_texture_);
-    r.set_post_impl("math");
+    r.set_post_impl("math","test.vsc");
     std::puts("PASS LUT quad: independent sampler, exact gamma uniform, one post draw");
     r.scene_target_=nullptr; r.fragment_post_=nullptr;
     std::puts("PASS post at scale1/.85: two scenes, one quad, sampler and overlay ownership");
@@ -465,6 +478,40 @@ int run_trace() {
         }
     }
     std::puts("PASS 900 deferred presents, summary/immediate controls, measured logging cost, errors and bounded overflow");
+    {
+        auto& telemetry=*new Renderer;
+        check(telemetry.present_options_.set("present_log","cadence"));
+        check(std::string(telemetry.present_options_.log_name())=="cadence");
+        telemetry.cadence_.reserve(Renderer::kCadenceFrames);
+        const auto capacity=telemetry.cadence_.capacity();
+        telemetry.log_=slow_log;
+        present_lines.clear();
+        const auto initial=clock_us;
+        clock_us=5000000000ULL;
+        const unsigned before=vcount;
+        for (unsigned i=1;i<=Renderer::kCadenceFrames;++i) {
+            DisplayData data{token<void>(1),true,i,i%3,&telemetry.present_timing_,true};
+            display_callback(&data);
+            telemetry.collect_presents();
+        }
+        check(present_lines.empty() && telemetry.present_errors_==0 && telemetry.deferred_dropped_==0);
+        check(telemetry.cadence_.size()==Renderer::kCadenceFrames);
+        check(telemetry.cadence_.front().us==5000000001ULL);
+        check(telemetry.cadence_[6569].frame==6570 && telemetry.cadence_[6569].vcount==before+6570);
+        check(telemetry.cadence_[6569].us==5000006570ULL);
+        telemetry.report_presents();
+        const size_t batches=(Renderer::kCadenceFrames+23)/24;
+        check(present_lines.size()==batches+3);
+        check(present_lines[0].find("render cadence 1,"+std::to_string(before+1)+",5000000001 ")==0);
+        check(present_lines[1].find("render cadence 25,")==0);
+        check(present_lines[batches-1].find(" 8192,"+std::to_string(before+8192)+",5000008192")!=std::string::npos);
+        check(present_lines[batches+1]=="render present dropped 0");
+        telemetry.present_timing_.record(8193,0,vcount+1,true,0,0,5000008193ULL);
+        telemetry.collect_presents();
+        check(telemetry.deferred_dropped_==1 && telemetry.cadence_.capacity()==capacity);
+        clock_us=initial;
+    }
+    std::puts("PASS 8192 post-wait callback stamps, 64-bit time, deferred batches and bounded overflow");
     const float tint[4]={1,1,1,1};
     sceGxmSetFragmentProgram(r.context_,r.fragment_lit_opaque_);
     r.set_fragment_tints(tint,tint,tint,false); check(alpha_cutoff<0 && !(0.f<alpha_cutoff));
@@ -518,18 +565,20 @@ int run_trace() {
     // Actual production LOD draw path: U32 preserves indices above 65535,
     // all material classes still use the same programs/depth/sampler gates.
     uint32_t lod_buffer[9]{};r.index_mem_.base=lod_buffer;r.index_base_=reinterpret_cast<uint16_t*>(lod_buffer);
-    r.lod_options_.enabled=true;r.lod_source_=r.scene_draws_;r.lod_source_centers_=r.draw_centroid_;
+    r.lod_options_.enabled=true;
     r.lods_.groups={0,1,2};r.lods_.levels={"test"};
     for(unsigned i=0;i<3;++i){SceneLodCluster c;c.draw=i;c.group=i;c.bounds={{100,-1,-1},{102,1,1}};for(int l=0;l<3;++l){c.first[l]=unsigned(r.lods_.indices.size());c.count[l]=3;r.lods_.indices.insert(r.lods_.indices.end(),{70000,70001,70002});}r.lods_.clusters.push_back(c);}
+    check(r.lod_stream_.reset(r.lods_,r.scene_draws_,&r.draw_centroid_,r.lod_options_,lod_buffer,sizeof lod_buffer));
     Camera lod_camera;trace_lod=true;auto finish_before=finish_calls;draw(lod_camera,"A");
     check(finish_calls>finish_before && r.stats_.scene_draws==3 && r.stats_.scene_triangles==3);
     lod_camera.yaw=3.14159265f;draw(lod_camera,"A");check(r.stats_.scene_draws==0);
-    r.lod_options_.index16=true;r.lod_options_.merge=true;r.lod_selection_.clear();
+    r.lod_options_.index16=true;r.lod_options_.merge=true;
     std::memset(lod_buffer,0xa5,sizeof lod_buffer);
+    check(r.lod_stream_.reset(r.lods_,r.scene_draws_,&r.draw_centroid_,r.lod_options_,lod_buffer,sizeof lod_buffer));
     expected_lod_vertex=static_cast<const uint8_t*>(r.vertex_base_)+70000*24;
     trace_lod16=true;lod_camera.yaw=0;draw(lod_camera,"A");
     check(r.stats_.scene_draws==3 && r.stats_.scene_triangles==3);
-    for(const auto& d:r.scene_draws_)check(d.first_vertex==70000);
+    for(const auto& d:r.lod_stream_.draws())check(d.first_vertex==70000);
     const auto* packed=reinterpret_cast<const uint16_t*>(lod_buffer);
     for(unsigned i=0;i<9;++i)check(packed[i]==i%3);
     for(unsigned i=9;i<18;++i)check(packed[i]==0xa5a5);

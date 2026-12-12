@@ -70,6 +70,7 @@ public:
     void set_presentation(bool vsync, int buffers) {
         vsync_ = vsync; display_buffers_ = buffers == 2 ? 2 : 3;
     }
+    static constexpr size_t kCadenceFrames = 8192;
     void set_present_options(const PresentationOptions& options) { present_options_ = options; }
     unsigned submitted_frames() const { return frame_index_; }
     const GpuTiming& gpu_timing() const { return gpu_timing_; }
@@ -410,6 +411,9 @@ private:
     // Preallocated before the frame loop, bounded even in an uncapped live run.
     static constexpr size_t kDeferredPresents = 4096;
     std::vector<PresentSample> deferred_presents_;
+    // 128 KiB only in cadence mode, enough to cross the first combat gate.
+    struct FlipStamp { unsigned frame, vcount; unsigned long long us; };
+    std::vector<FlipStamp> cadence_;
     unsigned present_count_ = 0, present_errors_ = 0, deferred_dropped_ = 0;
     unsigned present_deltas_[6]{}; // 0..4, >=5; first interval excluded.
     unsigned wait_calls_ = 0;

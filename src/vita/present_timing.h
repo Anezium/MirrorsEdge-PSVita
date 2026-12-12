@@ -7,15 +7,16 @@ namespace amr { namespace vita {
 struct PresentSample {
     unsigned frame, buffer, vcount, delta, valid, vsync;
     int set_rc, wait_rc;
+    unsigned long long flip_us;
 };
 class PresentTiming {
 public:
     void record(unsigned frame, unsigned buffer, unsigned vcount, bool vsync,
-                int set_rc, int wait_rc) {
+                int set_rc, int wait_rc, unsigned long long flip_us = 0) {
         const unsigned w = write_.load(std::memory_order_relaxed);
         const PresentSample sample{frame, buffer, vcount,
             have_previous_ ? vcount - previous_ : 0, unsigned(have_previous_),
-            unsigned(vsync), set_rc, wait_rc};
+            unsigned(vsync), set_rc, wait_rc, flip_us};
         previous_ = vcount; have_previous_ = true;
         if (w - read_.load(std::memory_order_acquire) == kCapacity) {
             dropped_.fetch_add(1, std::memory_order_relaxed); return;
