@@ -146,12 +146,13 @@ Object* resolve_ref(Package* pkg, Linker* lk, int32_t index) {
 }
 
 template<class Read>
-bool skip_section_data(int32_t ranges, size_t size, size_t& pos, const Read& read) {
+bool skip_section_data(int32_t ranges, size_t size, size_t& pos, const Read& read, bool* ps3 = nullptr) {
     if (pos > size || ranges < 0 || uint64_t(ranges) * 8 + 1 > size - pos) return false;
     pos += size_t(ranges) * 8;
     uint8_t flag;
     if (!read(pos, &flag, 1)) return false;
     ++pos;
+    if (ps3) *ps3 = flag == 1;
     if (!flag) return true;  // Xenon
     if (flag != 1) return false;
 
@@ -199,6 +200,7 @@ bool read_mesh_lod(const uint8_t* d, size_t n, size_t& pos, Package* pkg, Linker
         int32_t index = 0;
     };
     std::vector<RawSection> raw_sections;
+    bool ps3 = false;
     if (out) raw_sections.reserve(size_t(section_count));
     for (int32_t s = 0; s < section_count; ++s) {
         if (!in_range(pos, 36, n)) return fail("truncated section");
@@ -210,7 +212,10 @@ bool read_mesh_lod(const uint8_t* d, size_t n, size_t& pos, Package* pkg, Linker
         if (s == 0 && first_material) *first_material = rs.material;
         if (out) raw_sections.push_back(rs);
         pos += 36;
-        if (!skip_mesh_section_tail(d, n, pos)) return fail("invalid section tail");
+        bool platform = false;
+        if (!skip_mesh_section_tail(d, n, pos, &platform)) return fail("invalid section tail");
+        if (s && platform != ps3) return fail("inconsistent section platforms");
+        ps3 = platform;
     }
     // Vertex stream (positions).
     if (!in_range(pos, 8, n)) return fail("truncated vertex stream");
@@ -278,8 +283,15 @@ bool read_mesh_lod(const uint8_t* d, size_t n, size_t& pos, Package* pkg, Linker
         RenderVertex& v = out->vertices[size_t(i)];
         v.pos = decode_position_f32(vp);
         const uint8_t* up = d + uv_bulk.data + size_t(i) * size_t(item_size);
-        v.tangent = decode_packed_normal(up);
-        v.normal = decode_packed_normal(up + 4);
+        if (ps3) {
+            const uint8_t tangent[] = {up[3], up[2], up[1], up[0]};
+            const uint8_t normal[] = {up[7], up[6], up[5], up[4]};
+            v.tangent = decode_packed_normal(tangent);
+            v.normal = decode_packed_normal(normal);
+        } else {
+            v.tangent = decode_packed_normal(up);
+            v.normal = decode_packed_normal(up + 4);
+        }
         const uint8_t* uv = up + 8;
         auto read_uv = [&](int32_t index, float* u, float* w) {
             if (index >= uv_count) {
@@ -315,6 +327,9 @@ bool read_mesh_lod(const uint8_t* d, size_t n, size_t& pos, Package* pkg, Linker
             const uint32_t a = raw_indices[size_t(i)];
             const uint32_t b = raw_indices[size_t(i + 1)];
             const uint32_t c = raw_indices[size_t(i + 2)];
+            // PS3 sections pad groups with repeated-index triangles. Keep
+            // section offsets in source units until after the range lookup.
+            if (ps3 && (a == b || b == c || c == a)) continue;
             if (a >= uint32_t(num_verts) || b >= uint32_t(num_verts) || c >= uint32_t(num_verts))
                 continue;
             out->indices.push_back(a);
@@ -364,7 +379,7 @@ bool static_mesh_models(Object* mesh, std::vector<uint8_t>& owned, const uint8_t
 
 }  // namespace
 
-bool skip_mesh_section_tail(const uint8_t* data, size_t size, size_t& pos) {
+bool skip_mesh_section_tail(const uint8_t* data, size_t size, size_t& pos, bool* ps3) {
     if (!in_range(pos, 4, size)) return false;
     const int32_t ranges = bei32(data + pos);
     pos += 4;
@@ -372,7 +387,7 @@ bool skip_mesh_section_tail(const uint8_t* data, size_t size, size_t& pos) {
         if (!in_range(at, len, size)) return false;
         std::memcpy(dst, data + at, len);
         return true;
-    });
+    }, ps3);
 }
 
 // --- public decoders -------------------------------------------------------

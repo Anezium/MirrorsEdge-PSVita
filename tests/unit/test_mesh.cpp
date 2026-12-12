@@ -81,7 +81,7 @@ std::vector<uint8_t> make_lod0(int32_t first_material = 0, bool empty = false, i
         b.i32(1);
         b.i32(1);
         b.i32(0);   // FirstIndex
-        b.i32(1);   // NumFaces
+        b.i32(groups ? 2 : 1);   // NumFaces, including the PS3 pad
         b.i32(0);
         b.i32(2);
         b.i32(3);   // MaterialIndex is independent of the array ordinal.
@@ -104,14 +104,23 @@ std::vector<uint8_t> make_lod0(int32_t first_material = 0, bool empty = false, i
     write_uv_item(&b, 0.25f, 0.5f, -1.0f, 2.0f, Vec3{0, 0, 1});
     write_uv_item(&b, 0.75f, 0.125f, 1.0f, 0.0f, Vec3{0, 1, 0});
     write_uv_item(&b, 0.0f, 1.0f, 0.5f, 0.5f, Vec3{1, 0, 0});
+    if (groups) {
+        for (size_t i = b.d.size() - 3 * 16; i < b.d.size(); i += 16) {
+            for (size_t j : {i, i + 4}) {
+                std::swap(b.d[j], b.d[j + 3]);
+                std::swap(b.d[j + 1], b.d[j + 2]);
+            }
+        }
+    }
     b.i32(0);   // colour item size
     b.i32(0);   // colour verts
     b.i32(3);   // LOD NumVerts
     b.i32(2);   // index revision
-    b.i32(3);   // index count
+    b.i32(groups ? 6 : 3);   // index count
     b.u16(0);
     b.u16(1);
     b.u16(2);
+    if (groups) { b.u16(2); b.u16(2); b.u16(1); }
     return b.d;
 }
 
@@ -226,7 +235,14 @@ TEST(mesh_ps3_sections_reach_positions_for_odd_and_even_group_counts) {
         std::string error;
         CHECK(read_static_mesh_lod0(bytes.data(), bytes.size(), 0, nullptr, nullptr, &mesh, &error));
         CHECK(mesh.ok && mesh.vertices.size() == 3 && mesh.indices.size() == 3);
-        if (mesh.ok) CHECK_NEAR(mesh.vertices[0].pos.x, 10.0, 1e-5);
+        if (mesh.ok && !mesh.vertices.empty()) {
+            const auto& v = mesh.vertices[0];
+            CHECK_NEAR(v.pos.x, 10.0, 1e-5);
+            CHECK_NEAR(v.normal.z, 1.0, 0.01);
+            CHECK_NEAR(v.tangent.x, 1.0, 0.01);
+            CHECK_NEAR(v.u, 0.25, 1e-5);
+            CHECK_NEAR(v.v2, 2.0, 1e-5);
+        }
     }
 }
 

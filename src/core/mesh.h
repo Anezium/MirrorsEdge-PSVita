@@ -15,8 +15,8 @@
 // UV pairs (half floats, or float pairs when bUseFullPrecisionUVs is set).
 // Positions are three big-endian float32. Indices are big-endian uint16.
 //
-// FPackedNormal stores x in byte 3, y in byte 2, z in byte 1 (byte 0 is the
-// unused/sign byte of the console layout); each component is byte/127.5 - 1.
+// Xenon FPackedNormal stores x in byte 3, y in byte 2, z in byte 1. The
+// PS3 LOD0 stream reverses each normal word. UVs retain big-endian order.
 //
 // UModel BSP: Nodes (64 bytes) fan-triangulate Verts[pVertex] -> Points. Each
 // node names a 60-byte surface record. The record in this cook holds the
@@ -41,7 +41,7 @@ class Linker;
 
 // pos starts just past the 36-byte fixed part of one LOD0 section. Advance
 // past the fragment ranges and platform payload shared by render and kDOP.
-bool skip_mesh_section_tail(const uint8_t* data, size_t size, size_t& pos);
+bool skip_mesh_section_tail(const uint8_t* data, size_t size, size_t& pos, bool* ps3 = nullptr);
 
 // --- vertex decoders (unit tested on synthetic data) -----------------------
 float half_to_float(uint16_t h);
