@@ -8,6 +8,14 @@ import check_w1_pad as pad
 
 
 class PadTest(unittest.TestCase):
+    def test_combat_recording_uses_only_physical_pad_samples(self):
+        rows = [row.split() for row in pad.samples("clear")]
+        self.assertEqual(len(rows), 6240)
+        self.assertTrue(all(row[3:6] == ["128", "128", "0"] for row in rows))
+        self.assertTrue(all(row[-1] == "0" for row in rows[6000:]))
+        with self.assertRaisesRegex(ValueError, "damage"):
+            pad.check_clear("combat frame f6239 camera=1 bound=0 drawn=0 live=0 \n")
+
     def test_idle_uses_only_the_initial_stick_push(self):
         rows = [row.split() for row in pad.samples("wait")]
         self.assertEqual(len(rows), 2220)

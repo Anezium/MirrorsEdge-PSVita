@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Replay W1 via the controller and UI on a host. Never connects to a device."""
 import argparse
+import csv
 import json
 import math
 from pathlib import Path
@@ -9,11 +10,32 @@ import subprocess
 
 
 CROSS, SQUARE, LEFT = 1, 2, 16  # LivePadButton, not platform masks
-ROUTES = {"wait": 2220, "encounter": 3180}
+ROUTES = {"wait": 2220, "encounter": 3180, "clear": 6240}
+RECORDING = Path(__file__).resolve().parents[2] / "tests/replays/w1-pad-clear.tsv"
+
+
+def recorded_pad():
+    # Run-length encoded display samples, neutral right stick. No targeting
+    # logic or feedback from the replay is needed to reproduce this route.
+    remaining = ROUTES["clear"]
+    with RECORDING.open(encoding="ascii", newline="") as stream:
+        rows = csv.DictReader(stream, delimiter="\t")
+        require(rows.fieldnames == ["frames", "lx", "ly", "buttons"], "Wrong pad header")
+        for row in rows:
+            length, x, y, buttons = (int(row[key]) for key in rows.fieldnames)
+            require(0 < length <= remaining and 0 <= x <= 255 and 0 <= y <= 255 and
+                    not buttons & ~(CROSS | SQUARE | LEFT), "Invalid recorded pad input")
+            remaining -= length
+            for _ in range(length):
+                yield f"{1/30:.10f} {x} {y} 128 128 0 {buttons}\n"
+    require(remaining == 0, "Truncated pad recording")
 
 
 def samples(route):
     # The script format takes display samples. No pose, camera or world writes.
+    if route == "clear":
+        yield from recorded_pad()
+        return
     taps = {800, 820, 1210, 1270, 1280, 1300, 1450, 1500, 1510, 1560, 1610, 1630,
             1770, 1840, 1900, 1920, 2120, 2200, 2400, 2460, 2580}
     for i in range(ROUTES[route]):
@@ -54,6 +76,25 @@ def wait_camera(log):
     return {"samples": len(frames), "min_xy_uu": round(gap, 3)}
 
 
+def check_clear(log):
+    hits = re.findall(r"^ *f(\d+) melee \S+ TakeDamage \S+\.AlicePawn_\d+ -> "
+                      r"\S+\.AliceGameDoomGeneralPawn_(\d+) damage=4 health=(\d+) -> (-?\d+)$",
+                      log, re.M)
+    deaths = [int(f) for f, _, _, after in hits if int(after) <= 0]
+    require(len(hits) == 21 and deaths == [3298, 5445, 5912], "Unexpected W1 damage trace")
+    require(len({actor for _, actor, _, _ in hits}) == 3, "Missing combat pawn")
+    for actor in {actor for _, actor, _, _ in hits}:
+        hp = [(int(before), int(after)) for _, who, before, after in hits if who == actor]
+        require(hp == [(n, n - 4) for n in range(25, 0, -4)], "Broken damage sequence")
+    events = re.findall(r"^ *f(\d+) event Engine\.SeqEvent_Death \S+ \[W_DoomGrunt_", log, re.M)
+    require(list(map(int, events)) == deaths, "Missing scripted deaths")
+    require(re.search(r"^ *f5975 event Engine\.SeqEvent_RemoteEvent \S+ \[CombatGating\]", log, re.M)
+            and re.search(r"^ *f6219 out Engine\.SeqAct_Destroy \S+ \[CombatGating\]", log, re.M)
+            and "combat frame f6239 camera=1 bound=0 drawn=0 live=0 " in log,
+            "Encounter did not release its gate")
+    return {"hits": len(hits), "deaths": deaths, "gate": 6219}
+
+
 def verify(route, log):
     match = re.search(r"^pawn bit hash rows (\d+) digest ([0-9a-f]+)$", log, re.M)
     require(match and int(match[1]) == ROUTES[route], "Incomplete gameplay trace")
@@ -79,6 +120,9 @@ def verify(route, log):
         require(visible and visible[0] == "1962" and len(visible) >= 300,
                 "First encounter never became visible or ended early")
         result.update(blade=int(weapons[0]), first_visible=int(visible[0]), visible=len(visible))
+        if route == "clear":
+            result.update(check_clear(log))
+            require(result["digest"] == "40a9025557301128", "Player path changed during combat")
     return result
 
 
@@ -100,6 +144,8 @@ def main():
                "--start", "w1_blade_approach", "--dt", "1/30", "--collision-source", "cooked_flags",
                "--pad-script", pad, "--pad-ui", "--every", "30", "--meeting-visual", stage,
                "--combat-visual", stage / "vita-npc", "--audio-trace"]
+        if route == "clear":
+            cmd.extend(["--kismet-trace-from", "2290"])
         with log.open("wb") as stream:
             subprocess.run(cmd, check=True, stdout=stream, stderr=subprocess.STDOUT)
         results[route] = verify(route, log.read_text(encoding="utf-8", errors="replace"))
