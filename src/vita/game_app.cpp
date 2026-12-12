@@ -25,6 +25,7 @@
 #include "core/audio_runtime.h"
 #include "core/game.h"
 #include "core/movement.h"
+#include "vita/follow_camera.h"
 #include "core/player.h"
 #include "core/props.h"
 #include "core/world.h"
@@ -1106,8 +1107,8 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                      unsigned(now_us()-start),unsigned(stats.swing_samples));
         }
     };
-    const bool contact_enabled = options.contact_shadow && options.alice_draw &&
-        post_volume_for_scene(options.scene_path) == PostVolume::W1Combat;
+    const bool w1_scene = post_volume_for_scene(options.scene_path) == PostVolume::W1Combat;
+    const bool contact_enabled = options.contact_shadow && options.alice_draw && w1_scene;
     log_line(log, "render: player contact shadow %d", int(contact_enabled));
     auto ground_contact = [](World& world, Object* pawn) -> ContactShadow {
         const Vec3 loc = world.get_vec(pawn, "Location");
@@ -1250,7 +1251,15 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                 const Vec3 pivot{loc.x, loc.y, loc.z + eye};
                 Vec3 desired = camera_offset_position(pivot, yaw, pitch, kViewOffsetBack,
                                                        kViewOffsetRight, kViewOffsetUp);
-                if (CollisionWorld* cw = movement_collision_for(pivot)) {
+                CollisionWorld* cw = movement_collision_for(pivot);
+                if (w1_scene && cw) {
+                    const auto view = w1_follow_view(*cw, pivot, yaw, pitch, kViewOffsetBack,
+                                                     kViewOffsetRight, kViewOffsetUp);
+                    desired = view.position;
+                    pitch = view.pitch;
+                    renderer.set_character_visible(!view.hide_player);
+                    if (view.fraction < 1.f) ++camera_pulls;
+                } else if (cw) {
                     SweepHit hit;
                     if (cw->line_trace(pivot, desired, Vec3{0, 0, 0}, &hit)) {
                         float t = hit.time - 0.03f;
@@ -1274,7 +1283,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                 const float dx = desired.x - pivot.x, dy = desired.y - pivot.y,
                             dz = desired.z - pivot.z;
                 const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
-                if (dist > 1e-3f && dist < closest) {
+                if (!w1_scene && dist > 1e-3f && dist < closest) {
                     const float s = closest / dist;
                     desired = Vec3{pivot.x + dx * s, pivot.y + dy * s, pivot.z + dz * s};
                 }
