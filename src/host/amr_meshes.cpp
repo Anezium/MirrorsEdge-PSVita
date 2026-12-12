@@ -2869,6 +2869,30 @@ int main(int argc, char** argv) {
         material_cache.emplace(material, info);
         return info;
     };
+    auto mesh_material = [&](Object* component, const RenderSection& section) {
+        // The VoT river planes share a generic paper mesh. Their component
+        // overrides the section with BloodAndWater. Its expression list
+        // exposes only a detail normal and a cube, but the compiled resource
+        // retains the actual diffuse. The opaque single-sample surface
+        // approximates the color only, without ripples or translucency.
+        if (opt.material_recovery && section.material &&
+            names().str(section.material->name) == "TilingPaper_Mat") {
+            const auto* overrides = prop_array(component, "Materials");
+            const int32_t i = section.source_index;
+            if (overrides && overrides->data && i >= 0 && i < overrides->num) {
+                Object* water = reinterpret_cast<Object* const*>(overrides->data)[i];
+                if (water && names().str(water->name) == "BloodAndWater_Mat") {
+                    MaterialInfo info = material_for(water);
+                    if (recover_material_texture(lk, water, &info) && diffuse_suffix(info.texture) &&
+                        !texture_path(opt, info.texture_name).empty()) {
+                        info.blend = MaterialBlend::Opaque;
+                        return info;
+                    }
+                }
+            }
+        }
+        return material_for(section.material);
+    };
     std::unordered_set<std::string> missing_textures;
     std::unordered_map<std::string, host::SceneTextureAlpha> texture_alpha;
     auto texture_for = [&](MaterialInfo& info, std::string* texture) {
@@ -3162,7 +3186,7 @@ int main(int argc, char** argv) {
                     ++stats.sections_no_material;
                     continue;
                 }
-                MaterialInfo info = material_for(section.material);
+                MaterialInfo info = mesh_material(comp, section);
                 if (skip_material(info.name)) continue;
                 if (info.unresolved && info.texture_name.empty()) continue;
                 std::string texture;
@@ -3240,7 +3264,7 @@ int main(int argc, char** argv) {
                 ++stats.sections_no_material;
                 continue;
             }
-            MaterialInfo info = material_for(section.material);
+            MaterialInfo info = mesh_material(o, section);
             if (skip_material(info.name)) continue;
             if (info.unresolved && info.texture_name.empty()) continue;
             std::string texture;

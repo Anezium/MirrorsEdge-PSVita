@@ -77,6 +77,15 @@ def validate_lightbeams(census):
         raise ValueError(f"Unexpected W1 light beam masks or blend state: {actual}")
 
 
+def validate_river(census):
+    """Both VoT planes must use the component material and its cooked color map."""
+    with census.open(encoding="utf-8", newline="") as stream:
+        planes = [(row["material"], row["texture"], row["blend"]) for row in csv.DictReader(stream)
+                  if row["material"] in ("TilingPaper_Mat", "BloodAndWater_Mat")]
+    if planes != [("BloodAndWater_Mat", "QMeatGround_DM", "opaque")] * 2:
+        raise ValueError(f"Unexpected W1 river surfaces: {planes}")
+
+
 def cook(build, packages, tfc, out, ps3):
     out.mkdir(mode=0o700, parents=True, exist_ok=False)
     root = out / "scene"
@@ -118,6 +127,7 @@ def cook(build, packages, tfc, out, ps3):
     validate_scene(log)
     validate_terrain_bake(log)
     validate_lightbeams(out / "census.csv")
+    validate_river(out / "census.csv")
     print(run("lod", build / "amr_scene_lod_build", vsc, mapping, root / "W1Combat.vsc.vsl"), end="")
     print(run("qualify", build / "amr_scene_qualify", vsc, *CAMERA, textures), end="")
 
