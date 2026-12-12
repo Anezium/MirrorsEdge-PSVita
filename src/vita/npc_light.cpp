@@ -60,10 +60,11 @@ void LightProbeGrid::reset(const float bounds_min_in[3], const float bounds_max_
     }
     rgb.assign(size_t(dims[0]) * size_t(dims[1]) * size_t(dims[2]) * 3, 0.0f);
     count.assign(size_t(dims[0]) * size_t(dims[1]) * size_t(dims[2]), 0);
+    sample_counts_.assign(count.size(), 0);
 }
 
 void LightProbeGrid::add(const float p[3], const float rgb_in[3]) {
-    if (count.empty()) return;
+    if (sample_counts_.empty()) return;
     int c[3];
     for (int k = 0; k < 3; ++k) {
         const float f = std::floor((p[k] - bounds_min[k]) / cell);
@@ -80,16 +81,18 @@ void LightProbeGrid::add(const float p[3], const float rgb_in[3]) {
                       size_t(c[0]);
     float* dst = &rgb[at * 3];
     for (int k = 0; k < 3; ++k) dst[k] += rgb_in[k];
-    if (count[at] < 255) ++count[at];
+    count[at] = 1;
+    ++sample_counts_[at];
     ++samples;
 }
 
 void LightProbeGrid::finalize() {
-    for (size_t i = 0; i < count.size(); ++i) {
-        if (!count[i]) continue;
-        const float inv = 1.0f / float(count[i]);
+    for (size_t i = 0; i < sample_counts_.size(); ++i) {
+        if (!sample_counts_[i]) continue;
+        const float inv = 1.0f / float(sample_counts_[i]);
         for (int k = 0; k < 3; ++k) rgb[i * 3 + size_t(k)] *= inv;
     }
+    std::vector<uint32_t>().swap(sample_counts_);
 }
 
 bool LightProbeGrid::sample(const float p[3], float out[3]) const {

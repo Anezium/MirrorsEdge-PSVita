@@ -64,6 +64,31 @@ TEST(npc_light_grid_cells_and_samples) {
     CHECK_NEAR(out[2], 0.125, 1e-5);
 }
 
+TEST(npc_light_dense_cells_average_every_sample_before_serialization) {
+    LightProbeGrid grid = make_grid();
+    const float p[3] = {48, 48, 48};
+    const float dim[3] = {0.25f, 0.125f, 0.0f};
+    const float bright[3] = {1.25f, 0.375f, 0.25f};
+    // Both an 8-bit and a 16-bit saturating denominator fail this case.
+    // Truncating the input would also miss the second half of the samples.
+    for (int i = 0; i < 131072; ++i) grid.add(p, i < 65536 ? dim : bright);
+    grid.finalize();
+    const std::string path = temp_path("dense");
+    std::string error;
+    CHECK(grid.save(path, &error));
+    LightProbeGrid loaded;
+    CHECK(loaded.load(path, &error));
+    std::remove(path.c_str());
+    for (const LightProbeGrid* g : {&grid, &loaded}) {
+        CHECK_EQ(g->samples, 131072u);
+        CHECK_EQ(g->occupied(), size_t(1));
+        float out[3]{};
+        CHECK(g->sample(p, out));
+        for (int k = 0; k < 3; ++k)
+            CHECK_NEAR(out[k], (dim[k] + bright[k]) * 0.5f, 1e-6);
+    }
+}
+
 TEST(npc_light_grid_rejects_outside_points) {
     LightProbeGrid grid = make_grid();
     CHECK(grid.empty());

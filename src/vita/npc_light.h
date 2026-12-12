@@ -29,7 +29,7 @@ struct LightProbeGrid {
     float cell = 0.0f;
     int dims[3] = {0, 0, 0};
     std::vector<float> rgb;       // 3 sums per cell, then means after finalize()
-    std::vector<uint8_t> count;   // samples per cell, 0 = empty
+    std::vector<uint8_t> count;   // occupancy only, also on the device
     uint32_t samples = 0;
 
     bool empty() const { return count.empty() || samples == 0; }
@@ -46,6 +46,10 @@ struct LightProbeGrid {
     bool sample(const float p[3], float out[3]) const;
     bool save(const std::string& path, std::string* error) const;
     bool load(const std::string& path, std::string* error);
+
+private:
+    // Only the offline scatter needs multiplicities. AMRP1 stores means.
+    std::vector<uint32_t> sample_counts_;
 };
 
 // Per-instance character light. `ambient` is in the baked irradiance's units,
