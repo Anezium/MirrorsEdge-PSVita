@@ -197,6 +197,39 @@ void check_cast(World& world, const char* path, const PlayerCameraPOV& camera) {
                 arms.size(), legs.size(), npc.size(), far_z - near_z);
 }
 
+void check_intro(MeWorld& session, const GameStartup& game, MeHud& hud) {
+    auto& w = session.world;
+    int last_track = -1, last_move = -1;
+    std::string previous;
+    auto tick = [&](uint32_t buttons) {
+        PadSample pad{};
+        pad.dt = .025f;
+        pad.buttons = buttons;
+        hud.tick(25);
+        session.tick_pad(pad);
+        if (!w.event_errors().empty()) throw std::runtime_error(w.event_errors().begin()->first);
+        if (!w.vm().missing_natives().empty()) throw std::runtime_error(*w.vm().missing_natives().begin());
+        const int track = w.get_byte(game.game, "ActiveMovementChallenge");
+        const int move = w.get_byte(game.pawn, "MovementState");
+        const auto& prompt = hud.state().prompt;
+        if (last_track != track || last_move != move || previous != prompt) {
+            std::printf("intro frame=%d track=%d move=%d prompt=%s\n", w.kismet()->frame(), track, move, prompt.c_str());
+            last_track = track;
+            last_move = move;
+            previous = prompt;
+        }
+    };
+    for (int i = 0; i < 720 && previous.empty(); ++i) tick(0);
+    require(last_track == 36 && previous.find("[L]") != std::string::npos,
+            "pan did not lead to the first French button prompt");
+    for (int i = 0; i < 30; ++i) tick(0);
+    require(last_track == 36 && previous.find("[L]") != std::string::npos, "jump completed without input");
+    for (int i = 0; i < 8; ++i) tick(MeL1);
+    require(last_move == 11, "L did not produce a jump");
+    for (int i = 0; i < 100; ++i) tick(0);
+    require(previous.find("[R]") != std::string::npos, "jump did not advance the button tutorial");
+}
+
 void trace_pad(MeWorld& session, const GameStartup& game, const std::vector<PadSample>& samples) {
     auto& w = session.world;
     auto* pawn = game.pawn;
@@ -337,8 +370,9 @@ void check_world(MeWorld& session, const char* scene_path) {
 
 int main(int argc, char** argv) try {
     const bool pad = argc == 5 && !std::strcmp(argv[4], "--pad");
-    if ((argc != 4 && argc != 5) || (argc == 5 && !pad && std::strcmp(argv[4], "--play"))) {
-        std::fprintf(stderr, "usage: me_world <data> <ALC3 dir> <scene.vsc> [--play | --pad < samples.txt]\n");
+    const bool intro = argc == 5 && !std::strcmp(argv[4], "--intro");
+    if ((argc != 4 && argc != 5) || (argc == 5 && !pad && !intro && std::strcmp(argv[4], "--play"))) {
+        std::fprintf(stderr, "usage: me_world <data> <ALC3 dir> <scene.vsc> [--play | --intro | --pad < samples.txt]\n");
         return 2;
     }
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
@@ -379,6 +413,7 @@ int main(int argc, char** argv) try {
                 audio_tick(1.f/60, !gameplay);
             }
             check_audio(*runtime.vm, game.player_controller);
+            if (intro) check_intro(session, game, *hud);
             if (pad && world.event_errors().empty() && runtime.vm->missing_natives().empty())
                 trace_pad(session, game, samples);
         }
@@ -413,7 +448,7 @@ int main(int argc, char** argv) try {
                     memory.mesh.decoded_bytes + memory.sequence.decoded_bytes, session.near_clip());
         require(memory.mesh.decoded >= 2 && memory.sequence.decoded > 0, "player pose was not decoded");
         if (const auto* path = std::getenv("ME_CHARACTER_DIR")) check_cast(world, path, view);
-        if (audio_options().capture && !pad) {
+        if (audio_options().capture && !pad && !intro) {
             check_ambient_range(runtime, world);
             check_presentation(runtime, world, *hud);
         }

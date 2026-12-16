@@ -220,7 +220,7 @@ VolumeModelBounds model_bounds(Object* model) {
     // and keep the first whose tag list terminates in a plausible bounds.
     for (size_t base : {size_t(0), size_t(4), size_t(8), size_t(12), size_t(16), size_t(20),
                         size_t(24)}) {
-        Reader t(data, size, true);
+        Reader t(data, size, pkg.summary().big_endian());
         if (base + 4 > size) continue;
         t.seek(base + 4);  // NetIndex (4) then the tag list
         size_t end = 0;
@@ -240,13 +240,13 @@ VolumeModelBounds model_bounds(Object* model) {
             if (!t.ok() || tsize < 0) break;
             const std::string tn = names().str(type);
             if (tn == "StructProperty") pkg.read_name(t);
-            else if (tn == "BoolProperty") t.u8();
-            else if (tn == "ByteProperty") pkg.read_name(t);
+            else if (tn == "BoolProperty") pkg.summary().read_bool_tag(t);
+            else if (tn == "ByteProperty" && !pkg.summary().is_me()) pkg.read_name(t);
             if (!t.ok() || size_t(tsize) > t.remaining()) break;
             t.skip(size_t(tsize));
         }
         if (!terminated || end + 28 > size) continue;
-        Reader b(data, size, true);
+        Reader b(data, size, pkg.summary().big_endian());
         b.seek(end);
         Vec3 origin{b.f32(), b.f32(), b.f32()};
         Vec3 extent{b.f32(), b.f32(), b.f32()};
@@ -301,6 +301,7 @@ uint64_t g_touch_epoch = 0;
 Class* g_volume_class = nullptr;
 Class* g_physics_volume_class = nullptr;
 Class* g_trigger_volume_class = nullptr;
+Class* g_checkpoint_volume_class = nullptr;
 
 void touching_add(Object* a, Object* b) {
     if (!a || !b || !a->props) return;
@@ -409,6 +410,12 @@ bool is_level_streaming_volume(Object* o) {
 }
 
 bool is_volume(Object* o) { return has_class(o, g_volume_class); }
+
+// TdCheckpointVolume derives from Volume, not TriggerVolume. Its script
+// dispatches Touch to the checkpoint listeners and queries Pawn.Touching.
+bool is_touch_volume(Object* o) {
+    return has_class(o, g_trigger_volume_class) || has_class(o, g_checkpoint_volume_class);
+}
 
 // The actors UE3 gates on TRACE_Movers: InterpActor, and the rigid-body KActor
 // and KAsset, which answer ShouldTrace with the same mover test
@@ -1591,6 +1598,7 @@ void actor_collision_reset() {
     g_volume_class = nullptr;
     g_physics_volume_class = nullptr;
     g_trigger_volume_class = nullptr;
+    g_checkpoint_volume_class = nullptr;
 }
 
 void actor_collision_bind(Linker& linker) {
@@ -1598,6 +1606,8 @@ void actor_collision_bind(Linker& linker) {
     g_volume_class = linker.find_class("Engine.Volume");
     g_physics_volume_class = linker.find_class("Engine.PhysicsVolume");
     g_trigger_volume_class = linker.find_class("Engine.TriggerVolume");
+    g_checkpoint_volume_class = linker.profile() == GameProfile::MirrorsEdge
+        ? linker.find_class("TdGame.TdCheckpointVolume") : nullptr;
 }
 
 namespace {
@@ -1780,7 +1790,7 @@ void volume_pass(World& w, Object* pawn, const std::set<Object*>& inside,
                 fill_object(fn, p, "NewVolume", vol);
             });
         }
-        if (g_trigger_volume_class && vol->is_a(g_trigger_volume_class)) {
+        if (is_touch_volume(vol)) {
             touching_add(pawn, vol);
             touching_add(vol, pawn);
             send_touch(w, vol, pawn, Vec3{0.f, 0.f, 1.f}, "Touch");
@@ -1833,7 +1843,7 @@ void restore_actor_contacts(World& w, Object* pawn, const PawnContacts& saved) {
     }
     for (auto* vol : saved.volumes) if (vol != pawn && live_actor(vol) && is_volume(vol)) {
         volumes.insert(vol);
-        if (g_trigger_volume_class && vol->is_a(g_trigger_volume_class)) {
+        if (is_touch_volume(vol)) {
             touching_add(pawn, vol);
             touching_add(vol, pawn);
         }
@@ -1907,7 +1917,7 @@ void tick_actor_collision(World& w, Object* pawn) {
                 fill_object(fn, p, "NewVolume", nullptr);
             });
         }
-        if (g_trigger_volume_class && vol->is_a(g_trigger_volume_class)) {
+        if (is_touch_volume(vol)) {
             touching_remove(pawn, vol);
             touching_remove(vol, pawn);
             send_touch(w, vol, pawn, Vec3{0.f, 0.f, 1.f}, "UnTouch");

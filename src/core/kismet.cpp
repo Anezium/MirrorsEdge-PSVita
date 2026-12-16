@@ -242,7 +242,7 @@ static_assert(sizeof(kFieldNames) / sizeof(kFieldNames[0]) == size_t(KFieldCount
 enum KUpdateKind : uint8_t {
     KindOther, KindDelay, KindMultiLevelStreaming, KindLevelStreaming,
     KindWaitForLevelsVisible, KindPlaySound, KindInterp, KindCameraFade,
-    KindChapterpoint, KindActorFactory, KindPlayBink
+    KindChapterpoint, KindActorFactory, KindPlayBink, KindTdFade
 };
 
 struct KClassFields {
@@ -288,6 +288,7 @@ const KClassFields& kismet_class(Class* cls) {
             fields.update_kind = KindPlaySound;
         else if (path == "Engine.SeqAct_Interp") fields.update_kind = KindInterp;
         else if (path == "Engine.SeqAct_CameraFade") fields.update_kind = KindCameraFade;
+        else if (path == "TdGame.SeqAct_TdFadeEffect") fields.update_kind = KindTdFade;
         else if (path == "AliceGame.SeqAct_Chapterpoint") fields.update_kind = KindChapterpoint;
         else if (path == "Engine.SeqAct_ActorFactory") fields.update_kind = KindActorFactory;
         else if (path == "Engine.SeqAct_PlayBinkMovie") fields.update_kind = KindPlayBink;
@@ -1242,6 +1243,8 @@ bool Kismet::activate_input(Object* op, int input_index) {
         a.op = op;
         a.input = input_index;
         a.activated_frame = frame_;
+        // TdHUD normally calls the fade delegate after the authored interval.
+        if (kismet_class(op->cls).update_kind == KindTdFade) a.delay = kfloat(op, KFadeTime);
         if (seq) active_ops_[seq].push_back(a);
     } else {
         if (!is_a(op, gfx_open_class_) && kbool(op, KbAutoActivateOutputLinks) &&
@@ -2741,6 +2744,11 @@ void Kismet::run_native_update(Object* op, int input, float dt, bool* finished, 
         *finished = done;
         break;
     }
+    case KindTdFade:
+        world_.event(op, "FadeCompleted");
+        *produced_output = activate_named_output_link(op, "Completed");
+        *finished = true;
+        break;
     case KindCameraFade: {
         const float remaining = kfloat(op, KFadeTimeRemaining) - dt;
         float_put(kprop(op, KFadeTimeRemaining), op->props, remaining);

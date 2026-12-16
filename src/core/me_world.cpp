@@ -6,6 +6,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "actor_collision.h"
 #include "animtree.h"
 #include "audio_runtime.h"
 #include "kismet.h"
@@ -255,7 +256,10 @@ MeWorld::~MeWorld() {
     }
     player_.reset();
     if (runtime_.vm->me_state == &state_) runtime_.vm->me_state = nullptr;
-    if (collision_world() == &collision) set_collision_world(nullptr);
+    if (collision_world() == &collision) {
+        set_collision_world(nullptr);
+        actor_collision_reset();
+    }
 }
 
 bool MeWorld::prepare(const std::string& directory, std::string& error) {
@@ -298,6 +302,9 @@ bool MeWorld::prepare(const std::string& directory, std::string& error) {
         return false;
     }
     if (!world.adopt_levels(levels_, &error)) return false;
+    // TouchingActors reads the live trigger bounds after package release.
+    // The separate ALC3 query hulls are not part of the actor touch pass.
+    world.capture_volume_model_bounds(world.actors());
 #ifdef __vita__
     world.configure_touch_broadphase(TouchBroadphaseMode::On);
 #else
@@ -313,6 +320,8 @@ bool MeWorld::prepare(const std::string& directory, std::string& error) {
     }
     for (const auto& package : lk.packages()) package->release_bytes();
 
+    actor_collision_reset();
+    actor_collision_bind(lk);
     set_collision_world(&collision);
     world.register_natives();
     register_engine_actor_natives(*runtime_.vm, world);
