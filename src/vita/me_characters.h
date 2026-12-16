@@ -1,9 +1,11 @@
 #pragma once
 
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "vita/alice_file.h"
+#include "vita/skin_workers.h"
 
 namespace amr {
 class World;
@@ -26,8 +28,9 @@ private:
     std::vector<BoneXform> pose_, npc_pose_;
     Mat4 placement_, npc_placement_;
     float npc_time_ = 0;
-    std::vector<Mat4> palette_;
-    std::vector<float> normals_;
+    std::vector<Mat4> palette_, npc_palette_;
+    std::vector<float> normals_, npc_normals_;
+    std::unique_ptr<SkinWorkers> workers_;
     uint64_t revision_ = ~uint64_t(0);
     Object* celeste_ = nullptr;
     void bind_celeste(World& world);

@@ -70,6 +70,7 @@ bool MeCharacters::load(World& w, const std::string& dir, std::string& error) {
             }
         }
     }
+    workers_ = std::make_unique<SkinWorkers>(2);
     return true;
 }
 
@@ -96,16 +97,22 @@ bool MeCharacters::skin(AliceDrawVertex* arms, AliceDrawVertex* legs, AliceDrawV
     for (size_t i = 0; i < pose_.size(); ++i)
         palette_[i] = mat4_mul(placement_, mat4_mul(mat4_from_xform(pose_[i]), upper.bones[i].inv_bind));
     alice_normal_palette(palette_, &normals_);
-    alice_skin_vertices_range(upper, palette_, normals_, arms, 0, upper.vertices.size());
-    alice_skin_vertices_range(parts[0], palette_, normals_, legs, 0, parts[0].vertices.size());
-
-    if (!visible[0]) return true;
-    // The placed NPC has no active route at login. Use the cooked idle at
-    // her authored transform, never an offset from the player.
-    alice_pose(npcs[0], stand_, npc_time_, true, false, &npc_pose_);
-    alice_skin_palette(npcs[0], npc_pose_, npc_placement_, &palette_);
-    alice_normal_palette(palette_, &normals_);
-    alice_skin_vertices_range(npcs[0], palette_, normals_, npc, 0, npcs[0].vertices.size());
+    const auto player = [&] {
+        alice_skin_vertices_range(upper, palette_, normals_, arms, 0, upper.vertices.size());
+        alice_skin_vertices_range(parts[0], palette_, normals_, legs, 0, parts[0].vertices.size());
+    };
+    if (!visible[0]) {
+        player();
+        return true;
+    }
+    // Disjoint streams and scratch. The render owner joins before submitting
+    // this slot to GXM, including on worker failure or single-lane fallback.
+    workers_->run_auxiliary(player, [&] {
+        alice_pose(npcs[0], stand_, npc_time_, true, false, &npc_pose_);
+        alice_skin_palette(npcs[0], npc_pose_, npc_placement_, &npc_palette_);
+        alice_normal_palette(npc_palette_, &npc_normals_);
+        alice_skin_vertices_range(npcs[0], npc_palette_, npc_normals_, npc, 0, npcs[0].vertices.size());
+    });
     return true;
 }
 }  // namespace amr::vita
