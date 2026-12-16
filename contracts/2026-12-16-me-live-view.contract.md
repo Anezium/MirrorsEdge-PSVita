@@ -1,7 +1,7 @@
 ---
 task: me-live-view
 date: 2026-12-16
-status: active
+status: host-verified-vpk-built
 scope_globs: ["CMakeLists.txt", "src/core/anim.*", "src/core/skelmesh.*", "src/core/animtree.*", "src/core/me_*", "src/core/player.cpp", "src/core/natives_anim.cpp", "src/vita/me_main.cpp", "src/vita/scene_app.*", "tools/me_*", "tests/unit/test_me_*", "docs/ME*.md", "contracts/2026-12-16-me-live-view.contract.md"]
 forbidden_globs: ["src/run/**", "**/*.upk", "**/*.vsc", "**/*.alc", "**/*.vpk"]
 test_commands:
@@ -28,3 +28,11 @@ the same input path on host. D and OUT are as in the input contract.
   Cross-compilation does not demonstrate a running title or FPS.
 - No console actions in this build step. Device qualification requires
   the separate shared-slot reservation and FTP check.
+
+## Evidence
+`$D/reports/me-j3-live1-{build,tests,play,replay,smoke,vita}.log`:
+1134 tests passed including the GOG assets, 60 stationary ticks with no
+script errors and 212 identical pawn and camera rows across two processes.
+The pre-change cache failed the first pitch sample (requested 197, observed
+0). The VitaSDK build completed 79/79 and the VPK passed ZIP and title checks.
+This step does not verify a physical run, parkour, character draws or audio.

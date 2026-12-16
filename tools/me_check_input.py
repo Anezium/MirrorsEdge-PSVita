@@ -7,6 +7,19 @@ from pathlib import Path
 from typing import NamedTuple
 
 
+class View(NamedTuple):
+    tick: int
+    x: float
+    y: float
+    z: float
+    pitch: int
+    yaw: int
+    roll: int
+    fov: float
+    control_pitch: int
+    control_yaw: int
+
+
 class Frame(NamedTuple):
     tick: int
     ly: int
@@ -36,33 +49,51 @@ def require(ok, why):
 
 
 def run(cmd, stick):
-    text = "".join(f"0.016666667 128 {ly} 128 128 0\n" for ly in stick)
+    text = "".join(f"0.016666667 {lx} {ly} {rx} {ry} 0\n" for lx, ly, rx, ry in stick)
     result = subprocess.run(cmd, input=text, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             encoding="utf-8", errors="replace", timeout=150)
     lines = result.stdout.splitlines()
     if result.returncode:
         raise ValueError(f"me_world exited {result.returncode}:\n" + "\n".join(lines[-12:]))
     rows = [line for line in lines if line.startswith("pad ")]
+    views = [line for line in lines if line.startswith("view ")]
     require(len(rows) == len(stick), f"expected {len(stick)} samples, got {len(rows)}")
-    frames = []
+    require(len(views) == len(rows), "missing scripted camera frames")
+    frames, cameras = [], []
     for i, line in enumerate(rows):
         parts = line.split()[1:]
         require(len(parts) == len(Frame._fields), f"bad pad row: {line}")
         frame = Frame(*map(int, parts[:2]), *map(float, parts[2:12]), *map(int, parts[12:]))
         require(all(map(math.isfinite, frame)), f"nonfinite state: {line}")
-        require(frame.tick == 61 + i and frame.ly == stick[i], f"lost input: {line}")
+        require(frame.tick == 61 + i and frame.ly == stick[i][1], f"lost input: {line}")
+        data = views[i].split()[1:]
+        require(len(data) == len(View._fields), f"bad view row: {views[i]}")
+        view = View(int(data[0]), *map(float, data[1:4]), *map(int, data[4:7]),
+                    float(data[7]), *map(int, data[8:]))
+        require(view.tick == frame.tick and all(map(math.isfinite, view)) and 1 < view.fov < 179,
+                f"invalid camera: {view}")
+        require(math.hypot(view.x - frame.x, view.y - frame.y) < 50 and 30 < view.z - frame.z < 100,
+                f"camera detached from player: {view}")
         frames.append(frame)
-    return frames
+        cameras.append(view)
+    return frames, cameras
+
+
+def angle_delta(end, start):
+    return (end - start + 32768) % 65536 - 32768
 
 
 def check(cmd):
     # Start inside the dead zone, push forward for half a second, release.
     start, release = 6, 36
-    stick = [116] * start + [0] * (release - start) + [128] * 90
-    frames = run(cmd, stick)
-    for i in (start - 1, start, release - 1, release, -1):
-        print(frames[i])
-    idle, moving, stopped = frames[:start], frames[start:release], frames[release:]
+    neutral = (128, 128, 128, 128)
+    stick = [(128, 116, 128, 128)] * start + [(128, 0, 128, 128)] * (release - start) + [neutral] * 90
+    turn = len(stick)
+    stick += [(128, 128, 224, 40)] * 12
+    strafe = len(stick)
+    stick += [(236, 128, 128, 128)] * 14 + [neutral] * 60
+    frames, views = run(cmd, stick)
+    idle, moving, stopped = frames[:start], frames[start:release], frames[release:turn]
     require(all(f.forward == 0 and f.speed < 1 for f in idle), "motion inside dead zone")
     require(all(f.forward > 0 for f in moving), "lost forward axis after PlayerInput")
     require(moving[0].speed < 1 and math.hypot(moving[0].ax, moving[0].ay) > 1,
@@ -76,10 +107,26 @@ def check(cmd):
     require(all(abs(f.z - idle[-1].z) < 3 and f.physics == 1 for f in frames), "lost spawn floor")
     require(stopped[0].forward == 0 and stopped[0].speed > 1, "lost stick release or braking phase")
     require(all(f.forward == 0 and f.speed < 1 for f in stopped[-6:]), "stick release did not stop pawn")
-    replay = run(cmd, stick)
-    for first, second in zip(frames, replay):
+    before, after = views[turn - 1], views[strafe - 1]
+    for v in views[turn:strafe]:
+        for axis in ("pitch", "yaw"):
+            control = "control_" + axis
+            requested = angle_delta(getattr(v, control), getattr(before, control))
+            observed = angle_delta(getattr(v, axis), getattr(before, axis))
+            require(requested > 0 and abs(observed - requested) < 64,
+                    f"lost or delayed {axis}: requested={requested}, observed={observed}")
+    side_yaw = after.control_yaw * math.tau / 65536
+    dx = frames[-1].x - frames[strafe - 1].x
+    dy = frames[-1].y - frames[strafe - 1].y
+    side = dy * math.cos(side_yaw) - dx * math.sin(side_yaw)
+    require(side > 40 and abs(dx * math.cos(side_yaw) + dy * math.sin(side_yaw)) < 2,
+            f"incorrect strafe after turn: dx={dx}, dy={dy}")
+    require(frames[-1].speed < 1, "did not brake after strafe")
+    replay, camera_replay = run(cmd, stick)
+    for first, second in zip(frames + views, replay + camera_replay):
         require(first == second, f"replay diverged: {first} vs {second}")
-    print(f"PASS: {len(frames)} identical ticks, forward={distance:.2f}, final speed={frames[-1].speed:.3f}")
+    print(f"PASS: {len(frames)} identical pawn and camera ticks, forward={distance:.2f}, "
+          f"strafe={side:.2f}, pitch={after.pitch}, yaw={after.yaw}, final speed={frames[-1].speed:.3f}")
 
 
 if __name__ == "__main__":

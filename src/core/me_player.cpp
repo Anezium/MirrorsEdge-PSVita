@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "actor_collision.h"
 #include "animtree.h"
 #include "linker.h"
 #include "movement.h"
@@ -501,6 +502,160 @@ void update_player_navigation(Vm& vm, Frame& f, Object* manager, uint8_t*) {
     }
 }
 
+template<bool on_controller>
+void set_view_target(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Object* target = vm.get_object(f);
+    uint8_t transition[64]{};
+    Property* params = nullptr;
+    const auto* value = vm.get_ref(f, transition, &params);
+    vm.finish(f);
+    auto& w = *vm.world;
+    auto* pc = on_controller ? self : w.get_object(self, "PCOwner");
+    auto* camera = on_controller ? w.get_object(pc, "PlayerCamera") : self;
+    if (!pc) vm.fail(&f, "view target without camera owner");
+    if (!target) target = pc;
+    if (!camera) {
+        w.set_object(pc, "ViewTarget", target);
+        return;
+    }
+    auto* vt = field(camera->cls, "ViewTarget", PropKind::Struct);
+    auto* type = prop_struct_type(vt);
+    auto* actor = field(type, "Target", PropKind::Object);
+    auto* current = camera->props + vt->offset;
+    Object* previous;
+    std::memcpy(&previous, current + actor->offset, sizeof previous);
+    if (previous != target) {
+        if (value && params && params->pk == PropKind::Struct) {
+            auto* duration = field(prop_struct_type(params), "BlendTime", PropKind::Float);
+            float seconds;
+            std::memcpy(&seconds, value + duration->offset, sizeof seconds);
+            if (seconds > 0.f) vm.fail(&f, "timed PC camera blend not implemented");
+        }
+        // ACamera::AssignViewTarget (0x00e70ba0) resets the lens and
+        // notifies the new target before ending the previous view.
+        std::memcpy(current + actor->offset, &target, sizeof target);
+        auto* pov = field(type, "POV", PropKind::Struct);
+        auto* fov = field(prop_struct_type(pov), "FOV", PropKind::Float);
+        auto* aspect = field(type, "AspectRatio", PropKind::Float);
+        const float lens = w.get_float(camera, "DefaultFOV");
+        const float ratio = w.get_float(camera, "DefaultAspectRatio");
+        std::memcpy(current + pov->offset + fov->offset, &lens, sizeof lens);
+        std::memcpy(current + aspect->offset, &ratio, sizeof ratio);
+        auto notify = [&](Object* object, const char* name) {
+            if (!w.event_parms(object, name, [&](Function* fn, uint8_t* args) {
+                    auto* owner = field(fn, "PC", PropKind::Object);
+                    std::memcpy(args + owner->offset, &pc, sizeof pc);
+                })) vm.fail(&f, std::string("failed camera callback: ") + name);
+        };
+        notify(target, "BecomeViewTarget");
+        if (previous) notify(previous, "EndViewTarget");
+    }
+    auto* pending = field(camera->cls, "PendingViewTarget", PropKind::Struct);
+    Object* none = nullptr;
+    std::memcpy(camera->props + pending->offset + actor->offset, &none, sizeof none);
+    w.set_object(pc, "ViewTarget", target);
+}
+
+template<bool extended>
+void trace_for_blocking(Vm& vm, Frame& f, Object* move, uint8_t* result) {
+    Vec3 end, start, extent;
+    vm.get_struct(f, &end, sizeof end);
+    vm.get_struct(f, &start, sizeof start);
+    vm.get_struct(f, &extent, sizeof extent);
+    uint8_t location[sizeof(Vec3)]{}, normal[sizeof(Vec3)]{};
+    auto* out_location = extended ? vm.get_ref(f, location) : nullptr;
+    auto* out_normal = extended ? vm.get_ref(f, normal) : nullptr;
+    vm.finish(f);
+    auto& w = *vm.world;
+    auto* pawn = w.get_object(move, "PawnOwner");
+    auto* collision = collision_world();
+    if (!pawn || !collision) vm.fail(&f, "blocking trace requires a pawn and level collision");
+    // Both PC wrappers pass 0x22ce to the same check. Ex writes its two
+    // out parameters only on contact, retaining the caller's values on miss.
+    ActorLineTrace policy{pawn, ActorTraceTargets::Blocking};
+    policy.flags = 0x22ce;
+    auto query = policy.geometry_query();
+    const auto filter = blocking_volume_trace_filter(pawn, policy.flags);
+    query.filter = &filter;
+    SweepHit hit, actor;
+    bool blocked = collision->line_trace(start, end, extent, &hit, nullptr, -2.f, false,
+                                         SweepContact::Any, &query);
+    if (actor_trace(w, pawn, start, end, extent, true, &actor, &policy) &&
+        (!blocked || actor.time < hit.time)) {
+        hit = actor;
+        blocked = true;
+    }
+    if (extended && blocked) {
+        std::memcpy(out_location, &hit.location, sizeof hit.location);
+        std::memcpy(out_normal, &hit.normal, sizeof hit.normal);
+    }
+    const uint32_t value = blocked;
+    if (result) std::memcpy(result, &value, sizeof value);
+}
+
+void swan_neck_position(Vm& vm, Frame& f, Object* neck, uint8_t* result) {
+    Rot3 frame{};
+    vm.get_struct(f, &frame, sizeof frame);
+    vm.finish(f);
+    // 0x011b3a00 projects the forward reach on XY; the neck script
+    // already computed the vertical drop independently of the forward axis.
+    const auto reach = vm.world->get_vec(neck, "Translation");
+    float forward[3];
+    rot_to_vector(frame.pitch, frame.yaw, forward);
+    const Vec3 offset{forward[0]*reach.x, forward[1]*reach.x, -reach.y};
+    if (result) std::memcpy(result, &offset, sizeof offset);
+}
+
+Rot3 camera_angles(const Mat4& transform) {
+    // The camera joints use a different Euler order from FRotator::Vector
+    // (GOG 0x012b0670). At full roll, pitch is folded into yaw.
+    const auto* m = transform.m;
+    auto angle = [](float value) { return int32_t(std::nearbyint(value * 10430.378f)); };
+    auto axis = [](float y, float x) {
+        return std::abs(x) < 1.e-8f && std::abs(y) < 1.e-8f ? 0.f : detmath::atan2(y, x);
+    };
+    if (std::abs(m[9]) >= 1.f) {
+        const int sign = m[9] > 0.f ? 1 : -1;
+        return {0, sign * angle(axis(m[2], m[0])), sign * 16384};
+    }
+    return {angle(axis(-m[8], m[10])), angle(axis(m[1], m[5])), angle(detmath::asin(m[9]))};
+}
+
+void camera_animation(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
+    uint8_t location[sizeof(Vec3)]{}, rotation[sizeof(Rot3)]{};
+    vm.get_ref(f, location);  // 0x012b5690 leaves the incoming location untouched.
+    auto* out = vm.get_ref(f, rotation);
+    vm.finish(f);
+    auto& w = *vm.world;
+    auto* component = field(pawn->cls, "Mesh1p", PropKind::Component);
+    Object* mesh;
+    std::memcpy(&mesh, pawn->props + component->offset, sizeof mesh);
+    if (!mesh) return;
+    auto* tree = animtree_runtime(w, mesh);
+    auto joint = [&](const char* name) {
+        BoneXform pose;
+        if (!tree || !tree->bone_transform(names().make(name), 1, &pose.pos, &pose.rot))
+            vm.fail(&f, std::string("missing camera joint: ") + name);
+        return mat4_from_xform(pose);
+    };
+    const auto eye = joint("EyeJoint");
+    const auto relative = mat4_mul(mat4_rigid_inverse(eye), joint("CameraJoint"));
+    Rot3 angles = camera_angles(eye);
+    bool add = false;
+    if (!w.event_parms(pawn, "AddCameraDeltaAnimations", {}, [&](Function* fn, const uint8_t* args) {
+            if (!fn->return_prop || fn->return_prop->pk != PropKind::Bool)
+                vm.fail(&f, "unexpected AddCameraDeltaAnimations result");
+            add = bool_get(fn->return_prop, args + fn->return_prop->offset);
+        })) vm.fail(&f, "AddCameraDeltaAnimations failed");
+    if (add) {
+        const auto delta = camera_angles(relative);
+        angles.pitch += delta.pitch;
+        angles.yaw += delta.yaw;
+        angles.roll += delta.roll;
+    }
+    std::memcpy(out, &angles, sizeof angles);
+}
+
 void flush_timeline(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.finish(f);
     // 0x012c9d80 clears diagnostic history, not sequence playback positions.
@@ -870,6 +1025,12 @@ void register_me_player_natives(Vm& vm) {
         {"TdGame.TdPawn.GetMobilityMultiplier", mobility},
         {"TdGame.TdPawn.GetWalkAcceleration", movement_acceleration<false>},
         {"TdGame.TdPawn.GetSprintAcceleration", movement_acceleration<true>},
+        {"Engine.Camera.SetViewTarget", set_view_target<false>},
+        {"Engine.PlayerController.SetViewTarget", set_view_target<true>},
+        {"TdGame.TdPawn.GetCameraAnimation", camera_animation},
+        {"TdGame.TdSwanNeck.GetSwanNeckPos", swan_neck_position},
+        {"TdGame.TdMove.MovementTraceForBlockingEx", trace_for_blocking<true>},
+        {"TdGame.TdMove.MovementTraceForBlocking", trace_for_blocking<false>},
         {"TdGame.TdPawn.StopCustomAnim", stop_custom_anim},
         {"TdGame.TdPawn.UpdateVelocityVariables", velocity_variables},
         {"TdGame.TdPawn.UpdateWalkingState", walking_state},

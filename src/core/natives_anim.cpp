@@ -306,7 +306,10 @@ void n_GetBoneLocation(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (!vm.last_parm_given()) space = 0;
     vm.finish(f);
     Vec3 loc{0, 0, 0};
-    if (AnimTreeRuntime* rt = runtime(vm, self)) rt->bone_transform(bone, space, &loc, nullptr);
+    auto* rt = runtime(vm, self);
+    const bool found = rt && rt->bone_transform(bone, space, &loc, nullptr);
+    if (!found && vm.me_state && bone == names().make("EyeJoint"))
+        vm.fail(&f, "no PC eye joint transform for " + self->path());
     if (r) put_vec(r, loc);
 }
 void n_GetBoneQuaternion(Vm& vm, Frame& f, Object* self, uint8_t* r) {

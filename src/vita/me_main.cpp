@@ -2,6 +2,7 @@
 #include <cstring>
 #include <exception>
 #include <malloc.h>
+#include <memory>
 #include <string>
 
 #include <psp2/io/stat.h>
@@ -9,8 +10,10 @@
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/power.h>
 
+#include "core/animtree.h"
 #include "core/me_post.h"
 #include "core/me_runtime.h"
+#include "core/me_world.h"
 #include "core/vita_paths.h"
 #include "vita/scene_app.h"
 
@@ -69,33 +72,13 @@ void report(FILE* file, const std::string& line) {
 
 void render_log(const char* line) {
     // Keep per-frame samples buffered, and sample memory at stage boundaries.
-    if (!std::strncmp(line, "render totals:", 14) || !std::strncmp(line, "scene view ", 11))
+    if (!std::strncmp(line, "render totals:", 14) || !std::strncmp(line, "scene view ", 11) ||
+        !std::strncmp(line, "SP00 live ", 10))
         report(scene_log, line);
     else std::fprintf(scene_log, "%s\n", line);
 }
 
-bool render_sp00(FILE* file, amr::Linker& linker) {
-    amr::MePost post;
-    std::string why;
-    if (!amr::read_me_post(linker, "Tutorial_p", post, why)) {
-        report(file, why);
-        return false;
-    }
-    amr::vita::SceneAppOptions options;
-    options.scene_path = std::string(root) + "/sp00/SP00.vsc";
-    options.texture_dir = std::string(root) + "/sp00";
-    options.qualification = true;
-    options.me_post = &post;
-    options.far_clip = 1000000.f;  // The SP00 sky dome reaches 868k UE units.
-    options.render_scale = 2.f / 3.f;
-    options.lod.bias = 1.f;
-    report(file, "SP00 WorldInfo curves, fixed outdoor exposure " + std::to_string(post.low * post.low));
-    options.gpu_deferred = true;
-    options.presentation.log = amr::vita::PresentationOptions::Log::Cadence;
-    options.lod.enabled = true;
-    options.lod.index16 = true;
-    options.lod.index_cdram = true;
-    options.lod.vertex_cdram = true;
+bool read_views(FILE* file, amr::vita::SceneAppOptions& options) {
     FILE* views = std::fopen((options.scene_path + ".views").c_str(), "r");
     if (!views) {
         report(file, "missing SP00 qualification views");
@@ -113,8 +96,59 @@ bool render_sp00(FILE* file, amr::Linker& linker) {
     }
     const bool valid = !std::ferror(views) && !options.views.empty();
     std::fclose(views);
-    if (!valid) return false;
+    return valid;
+}
+
+bool render_sp00(FILE* file, amr::MeRuntime& runtime, bool live) {
+    amr::MePost post;
+    std::string why;
+    if (!amr::read_me_post(runtime.linker, "Tutorial_p", post, why)) {
+        report(file, why);
+        return false;
+    }
+    amr::vita::SceneAppOptions options;
+    options.scene_path = std::string(root) + "/sp00/SP00.vsc";
+    options.texture_dir = std::string(root) + "/sp00";
+    options.qualification = !live;
+    options.me_post = &post;
+    options.far_clip = 1000000.f;  // The SP00 sky dome reaches 868k UE units.
+    options.render_scale = 2.f / 3.f;
+    options.lod.bias = 1.f;
+    report(file, "SP00 WorldInfo curves, fixed outdoor exposure " + std::to_string(post.low * post.low));
+    options.gpu_deferred = !live;
+    options.presentation.log = amr::vita::PresentationOptions::Log::Cadence;
+    options.lod.enabled = true;
+    options.lod.index16 = true;
+    options.lod.index_cdram = true;
+    options.lod.vertex_cdram = true;
+    if (!live && !read_views(file, options)) return false;
     SceneClocks clocks(file);
+    std::unique_ptr<amr::MeWorld> session;
+    if (live) {
+        session = std::make_unique<amr::MeWorld>(runtime);
+        if (!session->prepare(std::string(root) + "/sp00/collision", why)) {
+            report(file, "SP00 prepare failed: " + why);
+            return false;
+        }
+        report(file, "SP00 live adopted seven levels; package streams released");
+        const auto game = session->start();
+        if (!game.error.empty() || !game.pawn || !game.player_controller || !game.player_input || !game.player_camera) {
+            report(file, "SP00 login failed: " + game.error);
+            return false;
+        }
+        amr::PadSample neutral;
+        neutral.dt = 1.f / 60.f;
+        session->tick_pad(neutral);
+        amr::PlayerCameraPOV view;
+        if (!session->player_view(view, why)) {
+            report(file, "SP00 first view failed: " + why);
+            return false;
+        }
+        const auto mem = amr::animtree_asset_memory(runtime.linker);
+        report(file, "SP00 live animation retained=" + std::to_string(mem.mesh.retained_bytes + mem.sequence.retained_bytes)
+                     + " decoded=" + std::to_string(mem.mesh.decoded_bytes + mem.sequence.decoded_bytes));
+        options.me_world = session.get();
+    }
     scene_log = file;
     const int rc = amr::vita::run_scene_app(options, render_log, nullptr);
     scene_log = nullptr;
@@ -131,11 +165,13 @@ int main() {
     amr::MeRuntime runtime;
     bool ok = false;
     try {
-        ok = runtime.boot(root, "FRA", log);
-        log(ok ? "SP00 loaded" : "SP00 failed");
         SceIoStat stat{};
-        if (ok && sceIoGetstat(AMR_VITA_DATA_ROOT "/sp00/SP00.vsc", &stat) == 0) {
-            ok = render_sp00(file, runtime.linker);
+        const bool live = sceIoGetstat(AMR_VITA_DATA_ROOT "/sp00/live.flag", &stat) == 0;
+        log(live ? "SP00 live stick mode" : "SP00 loader / fixed views");
+        ok = runtime.boot(root, "FRA", log, live ? amr::MeRuntime::Use::PrepareWorld : amr::MeRuntime::Use::Runtime);
+        log(ok ? "SP00 loaded" : "SP00 failed");
+        if (ok && (live || sceIoGetstat(AMR_VITA_DATA_ROOT "/sp00/SP00.vsc", &stat) == 0)) {
+            ok = render_sp00(file, runtime, live);
             log(ok ? "SP00 renderer finished" : "SP00 renderer failed");
         }
     } catch (const amr::VmError& error) {

@@ -570,12 +570,16 @@ void commit_stopped_fast_turn(World& world, Object* controller, Object* input, O
 
 void LocalPlayer::tick(float dt) {
     if (!controller_) return;
-    if (!live_pad_) sync_camera();
+    // The PC camera owns its cache, including pitch and the animated eye.
+    // The headless fallback would replace it with last tick's control yaw.
+    if (!live_pad_ && !vm_.me_state) sync_camera();
     ++ticks_;
     world_.event(controller_, "PlayerTick", fill_dt, &dt);
     commit_stopped_fast_turn(world_, controller_, input_, get_object_on(controller_, "Pawn"));
-    if (live_pad_) world_.event(camera_, "UpdateCamera", fill_dt, &dt);
-    else if (is_first_person_view(vm_, controller_)) sync_camera();
+    if (live_pad_ || vm_.me_state) {
+        if (!world_.event(camera_, "UpdateCamera", fill_dt, &dt) && vm_.me_state && world_.event_errors().empty())
+            throw VmError{"missing PC camera update"};
+    } else if (is_first_person_view(vm_, controller_)) sync_camera();
 }
 
 float pad_binding_axis(int value, bool invert, float deadzone, float speed) {

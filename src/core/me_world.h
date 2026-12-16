@@ -36,6 +36,8 @@ public:
     bool prepare(const std::string& directory, std::string& error);
     GameStartup start();
     bool tick_pad(const PadSample& sample);
+    bool player_view(PlayerCameraPOV& view, std::string& error);
+    float near_clip() const { return state_.near_clip; }
 
     LevelCollisionWorld collision, volumes;
     World world;

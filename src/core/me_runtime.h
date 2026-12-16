@@ -19,7 +19,9 @@ struct MeRuntime {
     std::unique_ptr<Vm> vm;
 
     using Log = std::function<void(const std::string&)>;
-    enum class Use { Runtime, OfflineCook };
+    // PrepareWorld keeps streams until MeWorld::prepare has staged level
+    // actors and animation bodies; the renderer never needs open packages.
+    enum class Use { Runtime, OfflineCook, PrepareWorld };
     bool boot(const std::string& root, const std::string& language, const Log& log,
               Use use = Use::Runtime);
 };

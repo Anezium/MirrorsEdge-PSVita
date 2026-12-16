@@ -98,3 +98,27 @@ speed curve, inverts it, and estimates acceleration at eleven speeds.
 The fourth sample reaches the custom animation stop path. An inactive
 slot has no blend to cancel; this result does not test an animated pose.
 This is a host check of forward movement, not camera or hardware validation.
+
+## Live view (GOG 41238)
+
+The extended gate also reads `view` rows (tick, eye XYZ, pitch/yaw/roll,
+horizontal FOV, controller pitch/yaw). It turns both axes for 12 ticks,
+strafes for 14, then brakes for 60. Two new processes matched across all
+212 player and camera samples. Travel was 141.08 forward and 85.37 sideways.
+The camera follows the current input rather than a one-frame-old yaw with
+zero pitch. CheckViewTarget now sees the possessed pawn, not the controller.
+The script reads EyeJoint with mesh import, component and actor transforms;
+the blocking query uses the seven ALC3 levels and live actors. Camera cuts
+are supported, not timed blends. The renderer still ignores camera roll.
+
+At 60 ticks the host had decoded two meshes and three clips (1,099,082
+bytes decoded, 7,588,435 retained). This is not a character rendering test.
+Player bodies are staged from the tutorial pawn defaults before streams
+close. The previous fixed-view path does not stage them.
+
+On MEDG00001 only, `ux0:data/me/sp00/live.flag` selects stick control.
+The matching scene, VSL and VTX files belong in `sp00`, and all eight
+ALC3 files in `sp00/collision`. No `.views` sequence or free camera runs
+in this mode. START ends the render loop. Without the marker the earlier
+loader / fixed-view behavior remains available. The first live build uses
+eboot SHA-256 `71498c005179f626614281b57de94415f573ae62e13d41ade26517f871641bed`.

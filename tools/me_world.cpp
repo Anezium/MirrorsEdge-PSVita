@@ -9,6 +9,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "core/animtree.h"
 #include "core/audio_runtime.h"
 #include "core/kismet.h"
 #include "core/me_placement.h"
@@ -105,6 +106,7 @@ void trace_pad(MeWorld& session, const GameStartup& game, const std::vector<PadS
     auto* player = w.local_player();
     require(player && input && player->player_input() == input, "unbound PC input");
     int expected_tick = player->ticks();
+    std::string why;
     for (const auto& sample : samples) {
         const bool active = session.tick_pad(sample);
         if (!w.event_errors().empty()) break;
@@ -117,6 +119,13 @@ void trace_pad(MeWorld& session, const GameStartup& game, const std::vector<PadS
         const auto vel = w.get_vec(pawn, "Velocity");
         const auto acc = w.get_vec(pawn, "Acceleration");
         const auto rot = w.get_rot(pawn, "Rotation");
+        PlayerCameraPOV view;
+        require(session.player_view(view, why), why);
+        const auto control = w.get_rot(pc, "Rotation");
+        std::printf("view %d %.9g %.9g %.9g %d %d %d %.9g %d %d\n",
+                    player->ticks(), view.location.x, view.location.y, view.location.z,
+                    view.rotation.pitch, view.rotation.yaw, view.rotation.roll, view.fov,
+                    control.pitch, control.yaw);
         std::printf("pad %d %d %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %d %d %d %d\n",
                     player->ticks(), sample.ly, w.get_float(input, "aForward"),
                     pos.x, pos.y, pos.z, vel.x, vel.y, vel.z, acc.x, acc.y, acc.z, rot.yaw,
@@ -199,7 +208,7 @@ int main(int argc, char** argv) try {
     }
     MeRuntime runtime;
     if (!runtime.boot(argv[1], "FRA", [](const auto& s) { std::puts(s.c_str()); },
-                      MeRuntime::Use::OfflineCook)) return 1;
+                      MeRuntime::Use::PrepareWorld)) return 1;
     MeWorld session(runtime);
     require(session.prepare(argv[2], why), why);
     for (const auto& pkg : runtime.linker.packages()) require(pkg->released(), "package bytes retained");
@@ -243,6 +252,17 @@ int main(int argc, char** argv) try {
     require(world.event_errors().empty() && runtime.vm->missing_natives().empty(), "script execution incomplete");
     if (play) require(game.error.empty() && game.pawn && game.player_controller && game.player_input &&
                       k.activations() && k.frame() >= 60 + int(samples.size()), "tutorial did not reach player tick");
+    if (play) {
+        PlayerCameraPOV view;
+        require(session.player_view(view, why), why);
+        require(world.get_object(game.player_controller, "ViewTarget") == game.pawn, "incorrect camera target");
+        const auto memory = animtree_asset_memory(runtime.linker);
+        std::printf("animation mesh=%zu clips=%zu retained=%zu decoded=%zu near=%.2f\n",
+                    memory.mesh.decoded, memory.sequence.decoded,
+                    memory.mesh.retained_bytes + memory.sequence.retained_bytes,
+                    memory.mesh.decoded_bytes + memory.sequence.decoded_bytes, session.near_clip());
+        require(memory.mesh.decoded >= 2 && memory.sequence.decoded > 0, "player pose was not decoded");
+    }
     return 0;
 } catch (const amr::VmError& e) {
     std::fprintf(stderr, "me_world VM: %s\n", e.message.c_str());

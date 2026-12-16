@@ -11,6 +11,9 @@
 #include <psp2/ctrl.h>
 #include <psp2/kernel/processmgr.h>
 
+#ifdef ME_VITA
+#include "core/me_world.h"
+#endif
 #include "vita/camera.h"
 #include "vita/render.h"
 #include "vita/scene_file.h"
@@ -44,6 +47,32 @@ void log_line(LogFn log, const char* fmt, ...) {
     va_end(ap);
     log(buf);
 }
+
+#ifdef ME_VITA
+bool live_view(MeWorld& session, Renderer& renderer, Camera& camera, LogFn log) {
+    PlayerCameraPOV view;
+    std::string error;
+    if (!session.player_view(view, error)) {
+        log_line(log, "SP00 live view failed: %s", error.c_str());
+        return false;
+    }
+    const auto bindings = renderer.capture_scene(session.world, nullptr);
+    if (bindings.size() != 29 || std::any_of(bindings.begin(), bindings.end(),
+                                            [](const auto& binding) { return !binding.resolved; })) {
+        log_line(log, "SP00 live unresolved or stale scene bindings (%u)", unsigned(bindings.size()));
+        return false;
+    }
+    renderer.apply_scene_snapshot(bindings);
+    camera.x = view.location.x;
+    camera.y = view.location.y;
+    camera.z = view.location.z;
+    camera.yaw = ue_rotator_to_radians(view.rotation.yaw);
+    camera.pitch = ue_rotator_to_radians(view.rotation.pitch);
+    camera.fov_y = camera_vertical_fov(view.fov, 960.f / 544.f);
+    camera.znear = session.near_clip();
+    return true;
+}
+#endif
 
 }  // namespace
 
@@ -106,6 +135,11 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
 
     Camera camera;
     if (options.far_clip > camera.znear) camera.zfar = options.far_clip;
+#ifdef ME_VITA
+    if (options.me_world) {
+        if (scripted || options.qualification || !live_view(*options.me_world, renderer, camera, log)) return 1;
+    } else
+#endif
     if (scripted) {
         const auto& start = options.views.front();
         camera.x = start.x; camera.y = start.y; camera.z = start.z;
@@ -167,7 +201,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
 #ifdef ME_VITA
         // Inspect the authored full-strength LOI tint without simulating the
         // tutorial controller's distance, hint or checkpoint state.
-        renderer.set_runner_vision((pad.buttons & SCE_CTRL_SQUARE) != 0);
+        if (!options.me_world) renderer.set_runner_vision((pad.buttons & SCE_CTRL_SQUARE) != 0);
 #endif
         const unsigned long long tick = now_us();
         float dt = float(double(tick - last) / 1.0e6);
@@ -175,6 +209,21 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         if (dt < 0.0005f) dt = 0.0005f;
         last = tick;
 
+#ifdef ME_VITA
+        if (options.me_world) {
+            PadSample sample;
+            sample.dt = std::max(dt, 1.f / 240.f);
+            sample.lx = pad.lx;
+            sample.ly = pad.ly;
+            sample.rx = pad.rx;
+            sample.ry = pad.ry;
+            options.me_world->tick_pad(sample);
+            if (!live_view(*options.me_world, renderer, camera, log)) return 1;
+            if (frames % 300 == 0)
+                log_line(log, "SP00 live frame %d pos %.2f %.2f %.2f yaw %.4f pitch %.4f near %.2f",
+                         frames + 1, camera.x, camera.y, camera.z, camera.yaw, camera.pitch, camera.znear);
+        } else
+#endif
         if(scripted) {
             view=size_t(frames/options.view_frames);
             const auto& p=options.views[view];
@@ -207,7 +256,13 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         observe();
         renderer.draw_frame(camera, overlay);
         const double drawn_ms = double(now_us() - draw_start) / 1000.0;
-        frame_ms.push_back(drawn_ms);
+#ifdef ME_VITA
+        // Unlike the finite view benchmark, a pad session may run indefinitely.
+        if (options.me_world && frame_ms.size() == 4096)
+            frame_ms[size_t(frames) % frame_ms.size()] = drawn_ms;
+        else
+#endif
+            frame_ms.push_back(drawn_ms);
         if(scripted && frames%options.view_frames>=options.warmup_frames) {
             view_ms.push_back(drawn_ms);
             if(frames%options.view_frames>options.warmup_frames) intervals.push_back(double(tick-last_tick)/1000.0);

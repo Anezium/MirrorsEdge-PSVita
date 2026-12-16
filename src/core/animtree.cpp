@@ -2286,7 +2286,25 @@ bool AnimTreeRuntime::bone_transform(Name bone_name, int space, Vec3* location,
     } else if (!compose_component_bone(impl_, size_t(index), &x)) {
         return false;
     }
-    if (space == 0 && impl_->owner) {
+    if (space == 0 && impl_->world->linker().profile() == GameProfile::MirrorsEdge) {
+        // SpaceBases are in the PC mesh frame (-Y up), before the import
+        // transform, component translation and owning actor transform.
+        auto& w = *impl_->world;
+        auto* component = impl_->component;
+        auto* owner = impl_->owner;
+        if (!owner) return false;
+        const auto& mesh = impl_->mesh_entry->mesh;
+        const auto& o = mesh.mesh_origin;
+        const auto* r = mesh.rot_origin;
+        const Quat basis = quat_from_rot({r[0], r[1], r[2]});
+        x.pos = quat_rotate(basis, {x.pos.x + o.x, x.pos.y + o.y, x.pos.z + o.z});
+        if (!animtree_component_to_world(w, component, owner, &x.pos, false)) return false;
+        if (rotation) {
+            const Quat actor = quat_from_rot(w.get_rot(owner, "Rotation"));
+            const Quat local = quat_from_rot(w.get_rot(component, "Rotation"));
+            x.rot = quat_mul(quat_mul(actor, local), quat_mul(basis, x.rot));
+        }
+    } else if (space == 0 && impl_->owner) {
         BoneXform actor;
         actor.pos = get_vec(impl_->owner, "Location");
         Rot3 r = Rot3{0, 0, 0};
@@ -2658,6 +2676,30 @@ void retain_native_asset_selection(AnimCache& c, const std::vector<Object*>& ass
 void animtree_preload(Linker& lk, bool defer_optional_clips, bool blade_probe, bool retain_deferred_clips) {
     AnimCache& c = cache(lk);
     if (c.preloaded) return;
+    if (lk.profile() == GameProfile::MirrorsEdge) {
+        // The player does not exist until after the package streams close.
+        // Retain only the bodies reachable through the tutorial pawn defaults.
+        Class* pawn = lk.find_class("TdGame.TdTutorialPawn");
+        std::vector<Object*> assets;
+        std::unordered_set<Object*> seen;
+        auto add = [&](Object* asset) {
+            if (asset && seen.insert(asset).second) assets.push_back(asset);
+        };
+        for (auto name : {"Mesh1p", "Mesh1pLowerBody", "Mesh3p"}) {
+            auto* component = pawn ? get_object(pawn->cdo, name) : nullptr;
+            auto* mesh = get_object(component, "SkeletalMesh");
+            if (!mesh) throw VmError{std::string("missing PC player mesh: ") + name};
+            add(mesh);
+            auto* sets = get_array(component, "AnimSets");
+            for (int i = 0; sets && i < sets->num; ++i) {
+                auto* clips = get_array(array_object(sets, i), "Sequences");
+                for (int j = 0; clips && j < clips->num; ++j) add(array_object(clips, j));
+            }
+        }
+        retain_native_asset_selection(c, assets, "Tutorial_p");
+        c.preloaded = true;
+        return;
+    }
     c.preloaded = true;
     // The checkpoint can point the pawn at the London archetype component,
     // whose mesh (SK_AliceL) and AnimSet (AS_AliceL_Movement_MB) are not the
@@ -3087,12 +3129,15 @@ void animtree_world_tick(World& world, float dt) {
         // UE3 ticks an actor's components only when the actor itself ticked,
         // so a SetTickIsDisabled pawn's mesh does not animate either.
         if (world.get_bool(a, "bTickIsDisabled")) continue;
-        Object* comp = get_object(a, "Mesh");
-        if (!comp || seen.count(comp)) continue;
-        if (!get_object(comp, "AnimTreeTemplate")) continue;
-        seen.insert(comp);
-        AnimTreeRuntime* rt = animtree_runtime(world, comp);
-        if (rt) rt->tick(dt);
+        auto tick_component = [&](Object* comp) {
+            if (!comp || !get_object(comp, "AnimTreeTemplate") || !seen.insert(comp).second) return;
+            if (auto* rt = animtree_runtime(world, comp)) rt->tick(dt);
+        };
+        tick_component(get_object(a, "Mesh"));
+        if (world.linker().profile() == GameProfile::MirrorsEdge) {
+            tick_component(get_object(a, "Mesh1p"));
+            tick_component(get_object(a, "Mesh3p"));
+        }
     }
 }
 

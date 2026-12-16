@@ -1,5 +1,6 @@
 #include "me_world.h"
 
+#include <cmath>
 #include <cstring>
 #include <stdexcept>
 #include <utility>
@@ -291,6 +292,12 @@ bool MeWorld::prepare(const std::string& directory, std::string& error) {
         return false;
     }
     if (!world.adopt_levels(levels_, &error)) return false;
+    animtree_preload(lk);
+    const auto failures = take_native_export_errors();
+    if (!failures.empty()) {
+        error = failures.front();
+        return false;
+    }
     for (const auto& package : lk.packages()) package->release_bytes();
 
     set_collision_world(&collision);
@@ -331,6 +338,25 @@ bool MeWorld::tick_pad(const PadSample& sample) {
     });
     audio_tick(sample.dt, !gameplay);
     return gameplay;
+}
+
+bool MeWorld::player_view(PlayerCameraPOV& view, std::string& error) {
+    if (!world.event_errors().empty()) error = world.event_errors().begin()->first;
+    else if (!runtime_.vm->missing_natives().empty()) error = "missing " + *runtime_.vm->missing_natives().begin();
+    else if (auto failures = take_native_export_errors(); !failures.empty()) error = failures.front();
+    else if (!player_ || world.local_player() != player_.get()) error = "missing active player";
+    else {
+        auto* pc = player_->controller();
+        auto* pawn = world.get_object(pc, "Pawn");
+        if (!world.is_live(pc) || !world.is_live(pawn) || world.get_object(pc, "myPawn") != pawn ||
+            world.get_object(pawn, "Controller") != pc ||
+            world.get_object(player_->player_camera(), "PCOwner") != pc)
+            error = "lost tutorial possession or camera owner";
+        else if (!player_->camera_pov(&view) || !std::isfinite(state_.near_clip) || state_.near_clip <= 0)
+            error = "invalid player camera cache or near clip";
+        else return true;
+    }
+    return false;
 }
 
 }  // namespace amr

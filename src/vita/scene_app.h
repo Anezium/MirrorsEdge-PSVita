@@ -12,6 +12,9 @@
 #include "vita/scene_qualification.h"
 
 namespace amr {
+#ifdef ME_VITA
+class MeWorld;
+#endif
 namespace vita {
 
 using LogFn = void (*)(const char*);
@@ -24,6 +27,9 @@ struct SceneAppOptions {
     int draw_percent = 100;
     float render_scale = 1.f, display_gamma = 2.2f;
     const MePost* me_post = nullptr;
+#ifdef ME_VITA
+    MeWorld* me_world = nullptr;
+#endif
     float far_clip = 0;
     SceneLodOptions lod;
     bool hsr_opaque = true; // default since the DL console A/B (00:40, 2026-11-16); `hsr_opaque 0` opts out
