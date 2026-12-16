@@ -19,6 +19,7 @@
 #include "core/props.h"
 #include "core/scene_binding.h"
 #include "core/skelmesh.h"
+#include "vita/me_characters.h"
 #include "vita/scene_file.h"
 
 namespace {
@@ -156,6 +157,36 @@ void check_presentation(MeRuntime& runtime, World& world, MeHud& hud) {
     mix->stop_director_cue(id);
     require(hud.state().subtitle.empty(), "subtitle survived voice stop");
     std::puts("SP00 isolated Kismet prompt, pause, voice start and stop passed");
+}
+
+void check_cast(World& world, const char* path, const PlayerCameraPOV& camera) {
+    vita::MeCharacters cast;
+    std::string why;
+    require(cast.load(world, path, why), why);
+    std::vector<vita::AliceDrawVertex> arms(cast.upper.vertices.size()), legs(cast.parts[0].vertices.size()),
+        npc(cast.npcs[0].vertices.size());
+    auto* actor = world.linker().find("Tutorial_p.TheWorld.PersistentLevel.SkeletalMeshActor_0");
+    require(actor && world.get_bool(actor, "bHidden"), "unexpected initial Celeste visibility");
+    const auto skin = [&] { return cast.skin(world, arms.data(), legs.data(), npc.data()); };
+    require(skin() && !cast.visible[0], "missing first-person pose or incorrect NPC visibility");
+    world.set_bool(actor, "bHidden", false);
+    const bool shown = skin() && cast.visible[0];
+    world.set_bool(actor, "bHidden", true);
+    require(shown && skin() && !cast.visible[0], "Celeste visibility did not follow the actor");
+    double near_z = 1.e9, far_z = -1.e9;
+    for (const auto* stream : {&arms, &legs, &npc}) {
+        const auto center = stream == &npc ? world.get_vec(actor, "Location") : camera.location;
+        for (const auto& v : *stream) {
+            require(std::abs(v.x-center.x) < 300 && std::abs(v.y-center.y) < 300 &&
+                    std::abs(v.z-center.z) < 300, "skinned vertex outside its actor");
+            if (stream == &npc) continue;
+            near_z = std::min(near_z, double(v.z));
+            far_z = std::max(far_z, double(v.z));
+        }
+    }
+    require(far_z - near_z > 100., "collapsed first-person pose");
+    std::printf("SP00 skin upper=%zu lower=%zu celeste=%zu height=%.2f visibility passed\n",
+                arms.size(), legs.size(), npc.size(), far_z - near_z);
 }
 
 void trace_pad(MeWorld& session, const GameStartup& game, const std::vector<PadSample>& samples) {
@@ -373,6 +404,7 @@ int main(int argc, char** argv) try {
                     memory.mesh.retained_bytes + memory.sequence.retained_bytes,
                     memory.mesh.decoded_bytes + memory.sequence.decoded_bytes, session.near_clip());
         require(memory.mesh.decoded >= 2 && memory.sequence.decoded > 0, "player pose was not decoded");
+        if (const auto* path = std::getenv("ME_CHARACTER_DIR")) check_cast(world, path, view);
         if (audio_options().capture && !pad) {
             check_ambient_range(runtime, world);
             check_presentation(runtime, world, *hud);

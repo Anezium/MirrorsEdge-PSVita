@@ -1,0 +1,107 @@
+#include "vita/me_characters.h"
+
+#include <algorithm>
+#include <cstring>
+
+#include "core/animtree.h"
+#include "core/linker.h"
+#include "core/player.h"
+#include "core/world.h"
+
+namespace amr::vita {
+namespace {
+Object* first_person(World& w) {
+    auto* player = w.local_player();
+    auto* pawn = player ? w.get_object(player->controller(), "Pawn") : nullptr;
+    if (!w.is_live(pawn)) return nullptr;
+    auto* p = w.prop_of(pawn, "Mesh1p");
+    Object* mesh = nullptr;
+    if (p && p->pk == PropKind::Component) std::memcpy(&mesh, pawn->props + p->offset, sizeof mesh);
+    return mesh && mesh->outer == pawn ? mesh : nullptr;
+}
+
+bool mesh_matrix(World& w, Object* component, Vec3 origin, Rot3 angles, Mat4& out) {
+    const auto basis = quat_from_rot(angles);
+    Vec3 columns[] = {{1,0,0}, {0,1,0}, {0,0,1}, origin};
+    for (int i = 0; i < 4; ++i) {
+        auto v = quat_rotate(basis, columns[i]);
+        if (!animtree_component_to_world(w, component, component->outer, &v, i != 3)) return false;
+        out.m[i*4] = v.x;
+        out.m[i*4+1] = v.y;
+        out.m[i*4+2] = v.z;
+    }
+    return true;
+}
+}  // namespace
+
+void MeCharacters::bind_celeste(World& w) {
+    revision_ = w.actor_list_revision();
+    celeste_ = nullptr;
+    auto* comp = w.linker().find("Tutorial_p.TheWorld.PersistentLevel.SkeletalMeshActor_0.SkeletalMeshComponent_1");
+    const auto& actors = w.actors();
+    if (!comp || std::find(actors.begin(), actors.end(), comp->outer) == actors.end()) return;
+    auto* mesh = w.get_object(comp, "SkeletalMesh");
+    if (mesh && mesh->path() == "CH_Celeste.SK_Celeste") celeste_ = comp;
+}
+
+bool MeCharacters::load(World& w, const std::string& dir, std::string& error) {
+    parts.resize(1);
+    npcs.resize(1);
+    visible.assign(1, 0);
+    if (!load_alice_mesh(dir + "/faith-upper.vsk", &upper, &error) ||
+        !load_alice_mesh(dir + "/faith-lower.vsk", &parts[0], &error) ||
+        !load_alice_mesh(dir + "/celeste.vsk", &npcs[0], &error) ||
+        !load_alice_anim(dir + "/celeste-stand.van", &stand_, &error)) return false;
+    bind_celeste(w);
+    auto* component = first_person(w);
+    auto* tree = component ? animtree_runtime(w, component) : nullptr;
+    const auto* mesh = tree ? tree->mesh() : nullptr;
+    if (!celeste_ || !mesh || mesh->bones.size() != upper.bones.size() ||
+        parts[0].bones.size() != upper.bones.size() || npcs[0].bones.size() != 102 ||
+        stand_.tracks.size() != npcs[0].bones.size()) {
+        error = "SP00 character rig or actor mismatch";
+        return false;
+    }
+    for (size_t i = 0; i < mesh->bones.size(); ++i) {
+        for (const auto* m : {&upper, &parts[0]}) {
+            if (m->bones[i].name != mesh->bones[i].name || m->bones[i].parent != mesh->bones[i].parent) {
+                error = "incompatible first-person bone " + std::to_string(i);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool MeCharacters::skin(World& w, AliceDrawVertex* arms, AliceDrawVertex* legs, AliceDrawVertex* npc) {
+    auto* component = first_person(w);
+    auto* tree = component ? animtree_runtime(w, component) : nullptr;
+    const auto* mesh = tree ? tree->mesh() : nullptr;
+    if (!mesh || !arms || !legs || !npc || !tree->live_render_bones(&pose_) ||
+        pose_.size() != upper.bones.size()) return false;
+    Mat4 placement;
+    const auto* r = mesh->rot_origin;
+    if (!mesh_matrix(w, component, mesh->mesh_origin, {r[0],r[1],r[2]}, placement)) return false;
+    // The live tree already composed parents. Re-composing them here would
+    // double every joint rotation, including the camera's EyeJoint.
+    palette_.resize(pose_.size());
+    for (size_t i = 0; i < pose_.size(); ++i)
+        palette_[i] = mat4_mul(placement, mat4_mul(mat4_from_xform(pose_[i]), upper.bones[i].inv_bind));
+    alice_normal_palette(palette_, &normals_);
+    alice_skin_vertices_range(upper, palette_, normals_, arms, 0, upper.vertices.size());
+    alice_skin_vertices_range(parts[0], palette_, normals_, legs, 0, parts[0].vertices.size());
+
+    if (revision_ != w.actor_list_revision()) bind_celeste(w);
+    visible[0] = celeste_ && w.actor_render_visible(celeste_->outer) &&
+                 !w.get_bool(celeste_->outer, "bHidden") && !w.get_bool(celeste_, "HiddenGame");
+    if (!visible[0]) return true;
+    // The placed NPC has no active route at login. Use the cooked idle at
+    // her authored transform, never an offset from the player.
+    if (!mesh_matrix(w, celeste_, {0,94,0}, {0,-16384,16384}, placement)) return false;
+    alice_pose(npcs[0], stand_, float(w.time()), true, false, &pose_);
+    alice_skin_palette(npcs[0], pose_, placement, &palette_);
+    alice_normal_palette(palette_, &normals_);
+    alice_skin_vertices_range(npcs[0], palette_, normals_, npc, 0, npcs[0].vertices.size());
+    return true;
+}
+}  // namespace amr::vita

@@ -15,6 +15,7 @@
 #include "core/me_world.h"
 #include "core/perf.h"
 #include "vita/me_audio_bridge.h"
+#include "vita/me_characters.h"
 #include "vita/me_hud_gxm.h"
 #endif
 #include "vita/camera.h"
@@ -143,8 +144,11 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     if (options.far_clip > camera.znear) camera.zfar = options.far_clip;
 #ifdef ME_VITA
     MeHudGxm hud_stream;
+    MeCharacters cast;
     auto* hud = options.me_hud;
     uint32_t previous_buttons = 0;
+    int previous_move = -1;
+    bool npc_visible = false;
     double hud_ms = 0;
     if (options.me_world) {
         if (scripted || options.qualification || !live_view(*options.me_world, plan, renderer, camera, log)) return 1;
@@ -154,6 +158,20 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         }
         renderer.me_hud = &hud_stream;
         log_line(log, "SP00 live HUD FRA batches=%u", unsigned(hud_stream.batch_count()));
+        const auto dir = options.texture_dir + "/characters";
+        set_skin_impl(SkinImpl::Neon);
+        if (!cast.load(options.me_world->world, dir, why) ||
+            !renderer.upload_character(cast.upper, dir, log) ||
+            !renderer.upload_character_parts(cast.parts, dir, log) ||
+            !renderer.upload_npc_meshes(cast.npcs, {0}, dir, log)) {
+            log_line(log, "SP00 characters failed: %s %s", why.c_str(), renderer.error());
+            return 1;
+        }
+        renderer.set_character_visible(true);
+        renderer.set_npc_visible(cast.visible);
+        log_line(log, "SP00 live rigs upper=%u lower=%u celeste=%u",
+                 unsigned(cast.upper.vertices.size()), unsigned(cast.parts[0].vertices.size()),
+                 unsigned(cast.npcs[0].vertices.size()));
     } else
 #endif
     if (scripted) {
@@ -180,7 +198,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     int pad_errors = 0;
 #ifdef ME_VITA
     perf::RootTick phases{};
-    uint64_t tick_us = 0, sync_us = 0;
+    uint64_t tick_us = 0, sync_us = 0, skin_us = 0;
+    double previous_wait_ms = 0;
 #endif
     struct Observation { unsigned serial; double vertex, fragment; };
     std::vector<Observation> observations;
@@ -275,6 +294,14 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             if (!live_view(*options.me_world, plan, renderer, camera, log)) return 1;
             tick_us += simulated - tick;
             sync_us += now_us() - simulated;
+            auto& w = options.me_world->world;
+            auto* pawn = w.get_object(w.local_player()->controller(), "Pawn");
+            const int move = w.get_byte(pawn, "MovementState");
+            if (move != previous_move) {
+                log_line(log, "SP00 move frame=%d state=%d pos=%.1f,%.1f,%.1f buttons=%u",
+                         frames + 1, move, camera.x, camera.y, camera.z, unsigned(sample.buttons));
+                previous_move = move;
+            }
             if ((frames + 1) % 60 == 0) {
                 auto ms = [&](perf::RootPhase phase) { return phases.ns[phase] / 60.e6; };
                 log_line(log, "SP00 live cost %d mean ms tick %.3f world %.3f anim %.3f script %.3f "
@@ -330,6 +357,24 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             if (!hud_stream.sync(*hud)) {
                 log_line(log, "SP00 HUD update failed");
                 return 1;
+            }
+            previous_wait_ms += renderer.finish_wait_ms() + renderer.display_wait_ms();
+            const auto skin_start = now_us();
+            if (!cast.skin(options.me_world->world, renderer.character_vertices(),
+                           renderer.character_part_vertices(0), renderer.npc_vertices(0))) {
+                log_line(log, "SP00 live skin failed");
+                return 1;
+            }
+            if (npc_visible != bool(cast.visible[0])) {
+                npc_visible = cast.visible[0];
+                renderer.set_npc_visible(cast.visible);
+                log_line(log, "SP00 Celeste visible=%d frame=%d", int(npc_visible), frames + 1);
+            }
+            skin_us += now_us() - skin_start;
+            if ((frames + 1) % 60 == 0) {
+                log_line(log, "SP00 skin %.3f ms previous wait %.3f ms", skin_us / 60000., previous_wait_ms / 60.);
+                previous_wait_ms = 0;
+                skin_us = 0;
             }
             debug = nullptr;
         }
