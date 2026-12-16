@@ -5,4 +5,14 @@ build/
 *.xxx
 *.tfc
 *.bik
+*.umap
+*.me1
+*.exe
+*.rar
+*.dmp
+*.vpk
+*.mdmp
+*.bin
+captures/
+dumps/
 __pycache__/
