@@ -24,6 +24,7 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -76,7 +77,7 @@ struct TextureData {
 
 // CookedPS3 is opt-in and requires a host build with zlib. The mesh cooker
 // has a separate mode for single-level, inline terrain weight maps.
-enum class TexturePlatform { Xenon, PS3, PS3TerrainWeights };
+enum class TexturePlatform { Xenon, PS3, PS3TerrainWeights, GogPC };
 bool ps3_texture_support();
 
 // One folder of <Name>.tfc caches. read() returns the raw bytes at an offset;
@@ -87,12 +88,16 @@ public:
         : dir_(std::move(dir)), platform_(platform) {}
     bool read(const std::string& cache_name, int32_t offset, int32_t size,
               std::vector<uint8_t>* out, std::string* error) const;
+    // Original PC .upk files, not the expanded level packages. Duplicate
+    // basenames remain ambiguous instead of depending on directory order.
+    void add_pc_owner(const std::string& stem, const std::string& path);
     const std::string& dir() const { return dir_; }
     TexturePlatform platform() const { return platform_; }
 
 private:
     std::string dir_;
     TexturePlatform platform_;
+    std::map<std::string, std::string> pc_owners_;
 };
 
 // Reads one texture object (class Texture2D or LightMapTexture2D) whose tagged

@@ -112,7 +112,7 @@ bool load_scene_file(const std::string& path, SceneData* out, std::string* error
     }
     const uint16_t version = rd16(&d[4]);
     const uint16_t header_size = rd16(&d[6]);
-    if ((version != 1 && version != 2 && version != 3) || header_size < 96) {
+    if ((version != 1 && version != 2 && version != 3) || header_size < 96 || header_size > d.size()) {
         if (error) {
             *error = "unsupported VSC1 version " + std::to_string(version) + " header " +
                      std::to_string(header_size);
@@ -175,12 +175,36 @@ bool load_scene_file(const std::string& path, SceneData* out, std::string* error
         return false;
     }
     const size_t strings_end = size_t(off_strings) + size_t(string_bytes);
+    // VSC1 writers may order the tables differently. No nonempty table can
+    // alias the header or another table, including the optional v3 bindings.
+    struct Span { uint64_t begin, end; };
+    Span spans[8];
+    size_t used = 0;
+    auto distinct = [&](uint32_t start, uint64_t bytes) {
+        if (!bytes) return true;
+        const auto end = uint64_t(start) + bytes;
+        if (start < header_size || end > d.size()) return false;
+        for (size_t i = 0; i < used; ++i)
+            if (start < spans[i].end && spans[i].begin < end) return false;
+        spans[used++] = {start, end};
+        return true;
+    };
+    if (!distinct(off_vertices, uint64_t(vertex_count) * 24) ||
+        !distinct(off_indices, uint64_t(index_count) * 2) ||
+        !distinct(off_draws, uint64_t(draw_count) * 32) ||
+        !distinct(off_materials, uint64_t(material_count) * 24) ||
+        !distinct(off_textures, uint64_t(texture_count) * 4) ||
+        !distinct(off_lightmaps, uint64_t(lightmap_count) * 56) ||
+        !distinct(off_strings, string_bytes)) {
+        if (error) *error = "overlapping VSC1 tables or header";
+        return false;
+    }
 
     if (version == 3) {
         const uint32_t off = rd32(&d[92]);
         if (uint64_t(off) + 4 > d.size()) { if(error) *error="binding header outside file"; return false; }
         const uint32_t count = rd32(&d[off]);
-        if (count > 1 || uint64_t(off)+4+uint64_t(count)*76 > d.size()) {
+        if (count > 65535 || !distinct(off, 4 + uint64_t(count) * 76)) {
             if(error) *error="unsupported or truncated bounded binding table"; return false;
         }
         scene.bindings.resize(count);
@@ -188,7 +212,8 @@ bool load_scene_file(const std::string& path, SceneData* out, std::string* error
             const uint8_t* p=d.data()+off+4+size_t(i)*76;
             auto& b=scene.bindings[i];
             std::string* texts[]={&b.actor,&b.component,&b.level};
-            for(int k=0;k<3;++k) if(!cstring_at(d,size_t(off_strings)+rd32(p+4*k),strings_end,texts[k]) || texts[k]->empty()) {
+            for(int k=0;k<3;++k) if(rd32(p+4*k) >= string_bytes ||
+                !cstring_at(d,size_t(off_strings)+rd32(p+4*k),strings_end,texts[k]) || texts[k]->empty()) {
                 if(error) *error="invalid binding identity"; return false;
             }
             for(int k=0;k<16;++k) {
@@ -246,6 +271,12 @@ bool load_scene_file(const std::string& path, SceneData* out, std::string* error
             if (error) *error = "draw " + std::to_string(i) + " index count is not a multiple of 3";
             return false;
         }
+        for (uint32_t j = 0; j < dr.index_count; ++j) {
+            if (scene.indices[dr.first_index + j] >= dr.vertex_count) {
+                if (error) *error = "draw " + std::to_string(i) + " local vertex index out of range";
+                return false;
+            }
+        }
         if (dr.material_index < -1 || dr.material_index >= int32_t(material_count)) {
             if (error) *error = "draw " + std::to_string(i) + " material index out of range";
             return false;
@@ -263,11 +294,21 @@ bool load_scene_file(const std::string& path, SceneData* out, std::string* error
         m.texture_index = rdi32(p);
         m.flags = rd32(p + 4);
         const uint32_t name_offset = rd32(p + 8);
+        if (m.flags & kMaterialRunnerVision) {
+            for (int k = 0; k < 3; ++k) {
+                const float c = rdf(p + 12 + k * 4);
+                if (version < 3 || !std::isfinite(c) || c < 0) {
+                    if (error) *error = "invalid Runner Vision color";
+                    return false;
+                }
+                m.loi_color[k] = c;
+            }
+        }
         if (m.texture_index < -1 || m.texture_index >= int32_t(texture_count)) {
             if (error) *error = "material " + std::to_string(i) + " texture index out of range";
             return false;
         }
-        if (!cstring_at(d, size_t(off_strings) + name_offset, strings_end, &m.name)) {
+        if (name_offset >= string_bytes || !cstring_at(d, size_t(off_strings) + name_offset, strings_end, &m.name)) {
             if (error) *error = "material " + std::to_string(i) + " name outside the string blob";
             return false;
         }
@@ -293,7 +334,7 @@ bool load_scene_file(const std::string& path, SceneData* out, std::string* error
             if (error) *error = "lightmap " + std::to_string(i) + " texture index out of range";
             return false;
         }
-        if (!cstring_at(d, size_t(off_strings) + name_offset, strings_end, &lm.name)) {
+        if (name_offset >= string_bytes || !cstring_at(d, size_t(off_strings) + name_offset, strings_end, &lm.name)) {
             if (error) *error = "lightmap " + std::to_string(i) + " name outside the string blob";
             return false;
         }
@@ -302,7 +343,7 @@ bool load_scene_file(const std::string& path, SceneData* out, std::string* error
     scene.textures.resize(texture_count);
     for (uint32_t i = 0; i < texture_count; ++i) {
         const uint32_t name_offset = rd32(d.data() + off_textures + size_t(i) * 4);
-        if (!cstring_at(d, size_t(off_strings) + name_offset, strings_end, &scene.textures[i])) {
+        if (name_offset >= string_bytes || !cstring_at(d, size_t(off_strings) + name_offset, strings_end, &scene.textures[i])) {
             if (error) *error = "texture " + std::to_string(i) + " name outside the string blob";
             return false;
         }

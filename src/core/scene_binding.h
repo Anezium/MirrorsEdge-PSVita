@@ -1,4 +1,4 @@
-// Bounded world-to-render binding for the Doctor_Ins door. No SDK dependency.
+// World-to-render bindings for the console door and PC InterpActors.
 #pragma once
 #include <string>
 #include <vector>

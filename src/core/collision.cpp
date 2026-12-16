@@ -115,7 +115,6 @@ constexpr float kGrazeFraction = 1e-3f;
 // pawn's floor snap stays bit-identical; the graze rule is for walls, jambs and
 // the furniture corners a walking pawn slides along.
 constexpr float kWalkableFaceZ = 0.7f;
-constexpr uint64_t kRfHasStack = 0x0200000000000000ull;
 
 inline Vec3 v3(float x, float y, float z) { return Vec3{x, y, z}; }
 inline Vec3 add(const Vec3& a, const Vec3& b) { return v3(a.x + b.x, a.y + b.y, a.z + b.z); }
@@ -197,7 +196,7 @@ bool known_tag_type(const Name& t) {
 bool parse_tags_at(const Package& pkg, const uint8_t* data, size_t size, size_t start,
                    std::vector<RawTag>* tags, size_t* end) {
     tags->clear();
-    Reader r(data, size, true);
+    Reader r(data, size, pkg.summary().big_endian());
     if (start > size) return false;
     r.seek(start);
     bool terminated = false;
@@ -225,10 +224,10 @@ bool parse_tags_at(const Package& pkg, const uint8_t* data, size_t size, size_t 
             t.struct_name = pkg.read_name(r);
             if (!r.ok()) return false;
         } else if (type == names().make("BoolProperty")) {
-            t.bool_value = r.u8() != 0;
+            t.bool_value = pkg.summary().read_bool_tag(r);
             t.has_bool = true;
             if (!r.ok()) return false;
-        } else if (type == names().make("ByteProperty")) {
+        } else if (type == names().make("ByteProperty") && !pkg.summary().is_me()) {
             t.struct_name = pkg.read_name(r);  // enum name; unused here
             t.has_enum = true;
             if (!r.ok()) return false;
@@ -252,7 +251,7 @@ bool parse_body_tags(const Package& pkg, size_t export_index, const Object* owne
     if (pkg.released()) {
         if (!pkg.retained_native_export_bytes(export_index) ||
             !pkg.read_native_export(export_index, out->owned)) return false;
-        r = Reader(out->owned.data(), out->owned.size(), true);
+        r = Reader(out->owned.data(), out->owned.size(), pkg.summary().big_endian());
     } else {
         r = pkg.export_reader(export_index);
     }
@@ -265,25 +264,19 @@ bool parse_body_tags(const Package& pkg, size_t export_index, const Object* owne
         out->owned.resize(r.size());
         if (!pkg.read_range(uint64_t(ex.serial_offset), out->owned.data(), out->owned.size()))
             return false;
-        r = Reader(out->owned.data(), out->owned.size(), true);
+        r = Reader(out->owned.data(), out->owned.size(), pkg.summary().big_endian());
         if (!r.ok()) return false;
     }
     size_t base = 0;
-    if (ex.object_flags & kRfHasStack) {
-        r.i32();  // Node
+    if (pkg.summary().has_state_frame(ex.object_flags)) {
+        const int32_t node = r.i32();
         r.i32();  // StateNode
         r.u64();  // ProbeMask
-        r.u16();  // LatentAction
+        r.skip(pkg.summary().latent_bytes());
         const int32_t n = r.i32();
         if (!r.ok() || n < 0 || n > 4096) return false;
         r.skip(size_t(n) * 12);
         if (!r.ok()) return false;
-        if (r.size() >= 4) {
-            // Node was read before the skip; re-read the first word to test it.
-        }
-        // The Offset field follows the stack only when Node != 0. The first
-        // word was consumed above, so read it from the body instead.
-        const int32_t node = bei32(r.data());
         if (node != 0) r.skip(4);
     }
     r.i32();  // NetIndex
@@ -296,7 +289,7 @@ bool parse_body_tags(const Package& pkg, size_t export_index, const Object* owne
     size_t best_score = 0;
     std::vector<RawTag> best_tags;
     const size_t offsets[] = {0, 4, 8, 12, 16};
-    const size_t count = subobject ? 5 : 1;
+    const size_t count = subobject && !pkg.summary().is_me() ? 5 : 1;
     for (size_t k = 0; k < count; ++k) {
         const size_t start = base + offsets[k];
         if (start > r.loaded()) continue;
@@ -456,10 +449,11 @@ struct Bulk {
     size_t end = 0;
 };
 
-bool read_bulk(const uint8_t* d, size_t n, size_t pos, Bulk* b) {
+bool read_bulk(const uint8_t* d, size_t n, size_t pos, Bulk* b, bool big_endian = true) {
     if (!in_range(pos, 8, n)) return false;
-    b->elem_size = bei32(d + pos);
-    b->count = bei32(d + pos + 4);
+    Reader header(d + pos, 8, big_endian);
+    b->elem_size = header.i32();
+    b->count = header.i32();
     b->data = pos + 8;
     if (b->elem_size <= 0 || b->count < 0) return false;
     const uint64_t bytes = uint64_t(b->elem_size) * uint64_t(b->count);
@@ -472,18 +466,51 @@ bool read_bulk(const uint8_t* d, size_t n, size_t pos, Bulk* b) {
 // Collision source parsing
 // ---------------------------------------------------------------------------
 
+// Both cooks use the first LOD0 position stream for the kDOP triangles.
+bool parse_pc_collision(Linker& lk, Package& pkg, const BodyTags& tags, MeshData* out,
+                        bool material_only) {
+    const auto* data = tags.data;
+    const size_t n = tags.size;
+    Bulk nodes, triangles;
+    if (!in_range(tags.end, 32, n) ||
+        !read_bulk(data, n, tags.end + 32, &nodes, false) || nodes.elem_size != 32 ||
+        !read_bulk(data, n, nodes.end, &triangles, false) || triangles.elem_size != 8)
+        return false;
+    Reader r(data, n, false);
+    r.seek(tags.end + 28);
+    const auto body = r.i32();
+    out->body_setup = lk.resolve(&pkg, body);
+    if (body && !out->body_setup) return false;
+    r.seek(triangles.end);
+    if (r.i32() != 16) return false;
+    const auto lod_start = r.pos();
+    r.skip(20);
+    if (r.u32()) out->first_material = r.i32();
+    if (!r.ok() || material_only) return r.ok();
+
+    RenderMesh lod;
+    if (!read_static_mesh_lod0(data, n, lod_start, &pkg, &lk, &lod, nullptr)) return false;
+    out->verts.reserve(lod.vertices.size());
+    for (const auto& v : lod.vertices) out->verts.push_back(v.pos);
+    out->tris.reserve(size_t(triangles.count));
+    r.seek(triangles.data);
+    for (int32_t i = 0; i < triangles.count; ++i) {
+        const auto a = r.u16(), b = r.u16(), c = r.u16(), section = r.u16();
+        if (a >= out->verts.size() || b >= out->verts.size() || c >= out->verts.size() ||
+            section >= lod.sections.size()) return false;
+        out->tris.push_back({a, b, c, CollisionSource::StaticMesh});
+    }
+    return r.ok();
+}
+
 // Reads a UStaticMesh body and keeps the kDOP triangles, LOD0 positions and
 // the simple-collision primitives.
-bool parse_static_mesh(Linker& lk, Object* mesh, MeshData* out, bool cache_bounds = false, bool material_only = false) {
-    if (!mesh || !mesh->package || mesh->export_index < 0) return false;
-    Package& pkg = *mesh->package;
-    BodyTags tags;
-    if (!parse_body_tags(pkg, size_t(mesh->export_index), mesh, &tags)) return false;
+bool parse_console_collision(Linker& lk, Package& pkg, const BodyTags& tags, MeshData* out,
+                             bool material_only) {
     const uint8_t* d = tags.data;
     const size_t n = tags.size;
     size_t p = tags.end;
     if (!in_range(p, 28, n)) return false;
-    if (cache_bounds) CollisionAssetCache::seed_bounds(pkg, size_t(mesh->export_index), d + p);
     p += 28;  // FBoxSphereBounds
     if (!in_range(p, 4, n)) return false;
     const int32_t body_idx = bei32(d + p);
@@ -559,6 +586,20 @@ bool parse_static_mesh(Linker& lk, Object* mesh, MeshData* out, bool cache_bound
             out->tris.push_back(tri);
         }
     }
+
+    return true;
+}
+
+bool parse_static_mesh(Linker& lk, Object* mesh, MeshData* out, bool cache_bounds = false, bool material_only = false) {
+    if (!mesh || !mesh->package || mesh->export_index < 0) return false;
+    Package& pkg = *mesh->package;
+    BodyTags tags;
+    if (!parse_body_tags(pkg, size_t(mesh->export_index), mesh, &tags) ||
+        !in_range(tags.end, 28, tags.size)) return false;
+    if (cache_bounds) CollisionAssetCache::seed_bounds(pkg, size_t(mesh->export_index), tags.data + tags.end);
+    const bool ok = pkg.summary().is_me() ? parse_pc_collision(lk, pkg, tags, out, material_only)
+                                          : parse_console_collision(lk, pkg, tags, out, material_only);
+    if (!ok || material_only) return ok;
 
     // Simple collision: KAggregateGeom lives on RB_BodySetup and the instancer
     // has already decoded its struct binary into property storage.
@@ -758,32 +799,36 @@ bool parse_polys(Linker& lk, Object* polys, Object* actor, CollisionGeometry* ge
     const size_t n = tags.size;
     size_t p = tags.end;
     if (!in_range(p, 12, n)) return false;
-    const int32_t count = bei32(d + p);
+    const bool pc = pkg.summary().is_me();
+    auto vector_at = [&](const uint8_t* at) {
+        Reader v(at, 12, !pc);
+        return Vec3{v.f32(), v.f32(), v.f32()};
+    };
+    const int32_t count = Reader(d + p, 4, !pc).i32();
     p += 12;  // Num, Max, ElementOwner
     if (count < 0 || count > 100000) return false;
     size_t added = 0;
-    for (int32_t i = 0; i < count; ++i) {
+    int32_t parsed = 0;
+    for (; parsed < count; ++parsed) {
         if (!in_range(p, 48 + 4, n)) break;
         const size_t poly_start = p;
-        const Vec3 normal = bevec(d + poly_start + 12);
+        const Vec3 normal = vector_at(d + poly_start + 12);
         p += 48;  // Base, Normal, TextureU, TextureV
-        const int32_t nv = bei32(d + p);
+        const int32_t nv = Reader(d + p, 4, !pc).i32();
         p += 4;
         if (nv < 3 || nv > 4096 || !in_range(p, size_t(nv) * 12, n)) break;
         const uint8_t* verts = d + p;
         p += size_t(nv) * 12;
-        if (!in_range(p, 4, n)) break;
-        const uint32_t flags = be32(d + p);  // PolyFlags
-        p += 80;  // flags/actor/item/material/link/brush/shadow/light/ruleset tail
-        if (p > n) break;
+        const size_t tail = pc ? 36 : 80;
+        if (!in_range(p, tail, n)) break;
+        p += tail;
         // PolyFlags PF_Invisible/PF_Hidden do not remove collision: brushes in
         // this level are intentionally invisible blocker volumes.
-        (void)flags;
         std::vector<Vec3> world;
         world.reserve(size_t(nv));
         for (int32_t k = 0; k < nv; ++k) {
             Vec3 w;
-            transform_point(tr.m, tr.scale, bevec(verts + size_t(k) * 12), &w);
+            transform_point(tr.m, tr.scale, vector_at(verts + size_t(k) * 12), &w);
             world.push_back(w);
         }
         const Vec3 wn = normalize(v3(normal.x * tr.m[0] + normal.y * tr.m[4] + normal.z * tr.m[8],
@@ -798,6 +843,7 @@ bool parse_polys(Linker& lk, Object* polys, Object* actor, CollisionGeometry* ge
             if (geom->triangle_count() != before) ++added;
         }
     }
+    if (pc && (parsed != count || p != n)) { ++*bad; return false; }
     stats->brush_triangles += added;
     return true;
 }
@@ -807,6 +853,19 @@ bool parse_bsp(Linker& lk, Object* model, CollisionGeometry* geom, CollisionStat
     (void)lk;
     if (!model || !model->package || model->export_index < 0) return false;
     Package& pkg = *model->package;
+    if (pkg.summary().is_me()) {
+        BspMesh bsp;
+        if (!load_bsp(lk, model, &bsp, nullptr)) { ++*bad; return false; }
+        const auto before = geom->triangle_count();
+        for (size_t i = 0; i < bsp.indices.size(); i += 3) {
+            auto position = [&](size_t k) { return bsp.vertices[bsp.indices[i + k]].pos; };
+            geom->add_triangle(position(0), position(1), position(2), model->outer, nullptr,
+                               CollisionSource::Bsp, true, true);
+        }
+        stats->bsp_triangles += geom->triangle_count() - before;
+        ++stats->bsp_models;
+        return true;
+    }
     BodyTags tags;
     if (!parse_body_tags(pkg, size_t(model->export_index), model, &tags)) {
         ++*bad;
@@ -2560,6 +2619,31 @@ bool CollisionGeometry::build_level(Linker& lk, const std::string& level, std::s
     return true;
 }
 
+bool CollisionGeometry::build_me_volumes(Linker& lk, const std::string& level, std::string* error) {
+    clear();
+    for (size_t i = 0; i < lk.packages().size(); ++i) {
+        const auto& pkg = *lk.packages()[i];
+        if (pkg.name() != level || !pkg.summary().is_me()) continue;
+        for (Object* polys : lk.package_exports(i)) {
+            if (!class_named(polys, "Polys") || !polys->outer) continue;
+            auto* actor = polys->outer->outer;
+            if (!class_named(actor, "TdMoveVolume") && !class_named(actor, "TdCheckpointVolume") &&
+                !class_named(actor, "TdLadderVolume") && !class_named(actor, "TdZiplineVolume")) continue;
+            auto* component = prop_object(actor, "BrushComponent");
+            if (!component || !parse_polys(lk, polys, actor, this, &stats_, &stats_.bad_exports,
+                                            actor_transform(actor), component)) {
+                if (error) *error = "cannot decode movement brush: " + actor->path();
+                return false;
+            }
+            ++stats_.brush_models;
+        }
+        finalize();
+        return true;
+    }
+    if (error) *error = "missing PC level " + level;
+    return false;
+}
+
 bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string>& level_packages,
                                        std::string* error, bool finish_bvh, bool stable,
                                        alc3::Cook* cook, Object* only_mesh_component) {
@@ -2802,6 +2886,19 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
         if (collection_components.count(o)) continue;
         Object* mesh = prop_object(o, "StaticMesh");
         if (!mesh) continue;
+        if (o->package && o->package->summary().is_me()) {
+            if (class_named(o->outer, "TdTutorialCheckpoint") || class_named(o->outer, "CameraActor"))
+                continue;
+            float m[16], parent[3];
+            collision_component_parent_transform(o->outer, o, m, parent);
+            for (int k = 0; k < 3; ++k)
+                for (int j = 0; j < 3; ++j) m[k*4+j] *= parent[k];
+            Vec3 component_scale;
+            collision_compose_collection_transform(o, m, &component_scale);
+            add_mesh(mesh, o, m, component_scale, prop_bool(o, "BlockZeroExtent", true),
+                     prop_bool(o, "BlockNonZeroExtent", true));
+            continue;
+        }
         const InstanceTransform tr = actor_transform(o->outer);
         const Vec3 comp_scale = prop_vec(o, "Scale3D", v3(1, 1, 1));
         const Vec3 scale = v3(tr.scale.x * comp_scale.x, tr.scale.y * comp_scale.y,
@@ -3006,8 +3103,9 @@ bool collision_static_mesh_bounds(Object* mesh, Vec3& center, Vec3& extent) {
 }
 
 void CollisionAssetCache::seed_bounds(Package& package, size_t index, const uint8_t* bounds) {
-    const auto origin = bevec(bounds);
-    const auto size = bevec(bounds + 12);
+    Reader r(bounds, 24, package.summary().big_endian());
+    const Vec3 origin{r.f32(), r.f32(), r.f32()};
+    const Vec3 size{r.f32(), r.f32(), r.f32()};
     if (!std::isfinite(origin.x) || !std::isfinite(origin.y) || !std::isfinite(origin.z) ||
         !std::isfinite(size.x) || !std::isfinite(size.y) || !std::isfinite(size.z) ||
         size.x < 0.f || size.y < 0.f || size.z < 0.f) return;

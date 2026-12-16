@@ -25,6 +25,7 @@
 // normal and plane W, a lightmap scale and two unread ints. See docs/SCENE.md.
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -79,6 +80,11 @@ struct RenderMesh {
     uint32_t num_tex_coords = 0;
     bool full_precision_uvs = false;
     bool ok = false;
+    // PC meshes may select channel 2 as their atlas UV. Do not expand the
+    // shared RenderVertex layout (also used for the console BSP).
+    std::vector<std::array<float, 2>> uv3;
+    std::vector<uint32_t> vertex_colors;
+    int32_t lightmap_channel = 0;
 };
 
 // Parses LOD0. `pos` points at the LOD count (after InternalVersion) inside one
@@ -88,6 +94,21 @@ struct RenderMesh {
 bool read_static_mesh_lod0(const uint8_t* data, size_t size, size_t pos, Package* pkg,
                            Linker* lk, RenderMesh* out, std::string* error);
 bool load_static_mesh(Linker& lk, Object* mesh, RenderMesh* out, std::string* error);
+
+// PC Beast data is not interchangeable with the console's two-texture bind.
+// Keep each coefficient and its RGB scale in serialized order until shading.
+struct MeLightMap {
+    enum class Type : uint32_t { None, Vertex, Atlas };
+    Type type = Type::None;
+    Object* planes[4] = {};
+    float scales[4][3] = {};
+    float uv_scale[2] = {};
+    float uv_bias[2] = {};
+    std::vector<std::array<uint32_t, 3>> directional;
+    std::vector<uint32_t> simple;
+};
+bool read_me_lightmaps(Linker& lk, Object* component, std::vector<MeLightMap>* lods,
+                       std::string* error);
 // The first native LOD0 element in cook order, gated by the separate LODInfo count.
 // Retain compact collision-material references, not native mesh bodies.
 void retain_static_mesh_trace_data(Object* mesh);

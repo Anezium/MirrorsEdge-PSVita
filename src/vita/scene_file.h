@@ -18,6 +18,7 @@ namespace vita {
 struct SceneVertex {
     float x = 0, y = 0, z = 0;      // world position, UE units (cm), Z up
     uint16_t u = 0, v = 0;          // diffuse UV, half float bits
+    // For kMaterialVertexLight the final eight bytes are RGBA halfs instead.
     uint8_t nx = 0, ny = 0, nz = 0; // packed normal, byte/127.5 - 1
     uint8_t reserved = 0;
     uint16_t u2 = 0, v2 = 0;        // second UV set (lightmap candidate)
@@ -35,6 +36,9 @@ struct SceneDraw {
     int32_t lightmap_index = -1;  // into SceneData::lightmaps, -1 = unlit
 };
 
+// Hidden InterpActors still need their baked pose when gameplay unhides them.
+constexpr uint32_t kSceneInitiallyHidden = 1u << 1;
+
 // Material flags in the scene file.
 enum : uint32_t {
     kMaterialTwoSided = 1,
@@ -42,6 +46,8 @@ enum : uint32_t {
     kMaterialTranslucent = 4,
     kMaterialAdditive = 8,
     kMaterialModulate = 16,
+    kMaterialVertexLight = 32,
+    kMaterialRunnerVision = 64,
 };
 
 // Coefficient scenes retain the cooked binding/affine as metadata: source UV2
@@ -63,6 +69,7 @@ struct SceneMaterial {
     int32_t texture_index = -1;  // into SceneData::textures, -1 = none
     uint32_t flags = 0;
     std::string name;
+    float loi_color[3] = {};  // v3 material bytes 12..23, when kMaterialRunnerVision is set
 };
 
 // Scene file header flags.
@@ -72,6 +79,7 @@ enum : uint32_t {
     kSceneBakedWorldTransforms = 4,
     kSceneBakedIrradiance = 8, // LM UV scale/bias remaps the original half UV2
     kSceneGpuIrradianceUv = 16, // runtime only: offsets 16/20 are float32 UV2
+    kSceneDistinctMaterials = 32, // preserve material identity even with shared textures
 };
 
 struct SceneData {

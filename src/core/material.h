@@ -55,6 +55,8 @@ struct MaterialInfo {
     // the BSP world projection are the untransformed source coordinate; the
     // converter multiplies them by this factor before baking the scene UV.
     float uv_scale[2] = {1.0f, 1.0f};
+    bool has_loi_strength = false, has_loi_color = false;
+    float loi_color[3] = {};
     MaterialBlend blend = MaterialBlend::Opaque;
     bool unresolved = true;
     std::string rule;               // which parameter/sample supplied the texture

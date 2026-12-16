@@ -73,6 +73,8 @@ bool load_scene_lods(const std::string& path,const std::string& vsc,const SceneD
             auto tex=[&](int lm){return lm<0?-1:scene.lightmaps[size_t(lm)].texture_index;};
             const auto* m=dr.material_index<0?nullptr:&scene.materials[size_t(dr.material_index)];
             const auto* r=rep.material_index<0?nullptr:&scene.materials[size_t(rep.material_index)];
+            if ((scene.flags & kSceneDistinctMaterials) && dr.material_index != rep.material_index)
+                return fail(error, "far merge changes material identity");
             if((m?m->texture_index:-1)!=(r?r->texture_index:-1)||(m?m->flags:0)!=(r?r->flags:0)||dr.binding_index!=rep.binding_index||tex(dr.lightmap_index)!=tex(rep.lightmap_index))return fail(error,"unsafe far merge state");
             for(int l=0;l<3;++l)for(uint32_t j=0;j<c.count[l];++j){uint32_t vi=s.indices[c.first[l]+j];if(vi<dr.first_vertex||vi>=uint64_t(dr.first_vertex)+dr.vertex_count)return fail(error,"LOD crosses vertex/chart ownership");
                 const auto&v=scene.vertices[vi];float p[]={v.x,v.y,v.z};for(int k=0;k<3;++k)if(!std::isfinite(p[k])||p[k]<c.bounds.lo[k]||p[k]>c.bounds.hi[k])return fail(error,"nonconservative cluster bounds");}

@@ -50,7 +50,8 @@ int main(int argc,char**argv){
         for(unsigned i=0;i<d.vertex_count;++i){auto&v=scene.vertices[d.first_vertex+i];attributes[i*4]=half_to_float(v.u);attributes[i*4+1]=half_to_float(v.v);attributes[i*4+2]=half_to_float(v.u2);attributes[i*4+3]=half_to_float(v.v2);}
         for(auto&entry:cells){auto&src=entry.second;SceneLodCluster c;c.draw=uint32_t(di);c.level=std::get<0>(entry.first);
             int page=d.lightmap_index<0?-1:scene.lightmaps[d.lightmap_index].texture_index;
-            Group key{m?m->texture_index:-1,int(flags),page,d.binding_index,exact?int(di)+1:0};
+            const int material_key = (scene.flags & kSceneDistinctMaterials) ? d.material_index : m ? m->texture_index : -1;
+            Group key{material_key,int(flags),page,d.binding_index,exact?int(di)+1:0};
             auto found=groups.find(key);if(found==groups.end()){c.group=uint32_t(s.groups.size());s.groups.push_back(uint32_t(di));groups[key]=c.group;}else c.group=found->second;
             c.bounds={{INFINITY,INFINITY,INFINITY},{-INFINITY,-INFINITY,-INFINITY}};
             for(unsigned index:src){auto&v=scene.vertices[d.first_vertex+index];float a[]={v.x,v.y,v.z};for(int k=0;k<3;++k){c.bounds.lo[k]=std::min(c.bounds.lo[k],a[k]);c.bounds.hi[k]=std::max(c.bounds.hi[k],a[k]);}}

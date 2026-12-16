@@ -1,4 +1,5 @@
 #include <cstdio>
+#include <cstring>
 #include <exception>
 #include <malloc.h>
 #include <string>
@@ -8,6 +9,8 @@
 #include <psp2/kernel/threadmgr.h>
 
 #include "core/me_runtime.h"
+#include "core/vita_paths.h"
+#include "vita/scene_app.h"
 
 extern "C" {
 unsigned int _newlib_heap_size_user = AMR_VITA_HEAP_MIB * 1024u * 1024u;
@@ -15,7 +18,8 @@ unsigned int sceUserMainThreadStackSize = 1024u * 1024u;
 }
 
 namespace {
-constexpr const char* root = "ux0:data/me";
+constexpr const char* root = AMR_VITA_DATA_ROOT;
+FILE* scene_log = nullptr;
 
 void report(FILE* file, const std::string& line) {
     SceKernelFreeMemorySizeInfo mem{};
@@ -28,11 +32,54 @@ void report(FILE* file, const std::string& line) {
                  unsigned(heap.uordblks), unsigned(heap.fordblks), unsigned(heap.arena));
     std::fflush(file);
 }
+
+void render_log(const char* line) {
+    // Keep per-frame samples buffered, and sample memory at stage boundaries.
+    if (!std::strncmp(line, "render totals:", 14) || !std::strncmp(line, "scene view ", 11))
+        report(scene_log, line);
+    else std::fprintf(scene_log, "%s\n", line);
+}
+
+bool render_sp00(FILE* file) {
+    amr::vita::SceneAppOptions options;
+    options.scene_path = std::string(root) + "/sp00/SP00.vsc";
+    options.texture_dir = std::string(root) + "/sp00";
+    options.qualification = true;
+    options.grade_mode = "off";
+    options.gpu_deferred = true;
+    options.presentation.log = amr::vita::PresentationOptions::Log::Cadence;
+    options.lod.enabled = true;
+    options.lod.index16 = true;
+    options.lod.index_cdram = true;
+    options.lod.vertex_cdram = true;
+    FILE* views = std::fopen((options.scene_path + ".views").c_str(), "r");
+    if (!views) {
+        report(file, "missing SP00 qualification views");
+        return false;
+    }
+    char line[192];
+    while (std::fgets(line, sizeof line, views)) {
+        amr::vita::ScenePose pose;
+        if (!amr::vita::parse_scene_pose(line, pose) || options.views.size() >= 16) {
+            std::fclose(views);
+            report(file, "invalid SP00 qualification views");
+            return false;
+        }
+        options.views.push_back(pose);
+    }
+    const bool valid = !std::ferror(views) && !options.views.empty();
+    std::fclose(views);
+    if (!valid) return false;
+    scene_log = file;
+    const int rc = amr::vita::run_scene_app(options, render_log, nullptr);
+    scene_log = nullptr;
+    return rc == 0;
+}
 }  // namespace
 
 int main() {
     sceIoMkdir(root, 0777);
-    FILE* file = std::fopen("ux0:data/me/boot.log", "a");
+    FILE* file = std::fopen(AMR_VITA_DATA_ROOT "/boot.log", "a");
     if (!file) return 1;
     auto log = [file](const std::string& message) { report(file, message); };
     log("MEDG00001 boot v536/43");
@@ -40,12 +87,19 @@ int main() {
     bool ok = false;
     try {
         ok = runtime.boot(root, "FRA", log);
+        log(ok ? "SP00 loaded" : "SP00 failed");
+        SceIoStat stat{};
+        if (ok && sceIoGetstat(AMR_VITA_DATA_ROOT "/sp00/SP00.vsc", &stat) == 0) {
+            ok = render_sp00(file);
+            log(ok ? "SP00 renderer finished" : "SP00 renderer failed");
+        }
     } catch (const amr::VmError& error) {
+        ok = false;
         log("VM error: " + error.message);
     } catch (const std::exception& error) {
+        ok = false;
         log(std::string("exception: ") + error.what());
     }
-    log(ok ? "SP00 loaded" : "SP00 failed");
     std::fclose(file);
     if (!ok) return 1;
     // Keep the world resident for sampling until the user exits the title.

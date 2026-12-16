@@ -1,6 +1,7 @@
 #include "scene_binding.h"
 #include "collision.h"
 #include "linker.h"
+#include "package.h"
 #include "props.h"
 #include "streaming.h"
 #include "world.h"
@@ -40,11 +41,16 @@ const char* scene_door_path() {
     return "Chapter1_L1_Doctor_Ins.TheWorld.PersistentLevel.InterpActor_0";
 }
 bool scene_binding_target(Object* c) {
-    return c && c->outer && c->outer->path() == scene_door_path() &&
-        c->cls && names().str(c->cls->name) == "StaticMeshComponent";
+    if (!c || !c->outer || !c->cls || names().str(c->cls->name) != "StaticMeshComponent") return false;
+    if (c->package && c->package->summary().is_me())
+        return c->outer->cls && c->outer->cls->name == names().make("InterpActor");
+    return c->outer->path() == scene_door_path();
 }
 bool capture_scene_binding(Object* c, SceneBinding* out) {
-    if (!out || !scene_binding_target(c) || !c->outer->outer || !supported_component(c)) return false;
+    if (!out || !scene_binding_target(c) || !c->outer->outer) return false;
+    // PC vertices already include the component-local pose and PrePivot.
+    // A world-space actor delta moves that entire baked pose together.
+    if ((!c->package || !c->package->summary().is_me()) && !supported_component(c)) return false;
     out->actor = c->outer->path(); out->component = c->path();
     out->level = c->outer->outer->path(); actor_matrix(c->outer, out->baked_actor);
     return true;
@@ -79,15 +85,17 @@ std::vector<SceneBindingState> sync_scene_bindings(const std::vector<SceneBindin
     for(size_t i=0;i<bs.size();++i) {
         const auto& b=bs[i]; auto& s=states[i];
         Object* a=nullptr;
+        const auto short_name = b.actor.substr(b.actor.find_last_of('.') + 1);
         for (Object* candidate : w.actors())
-            if (candidate && names().str(candidate->name)=="InterpActor_0" && candidate->path()==b.actor) { a=candidate; break; }
+            if (candidate && names().str(candidate->name)==short_name && candidate->path()==b.actor) { a=candidate; break; }
         Object* c=nullptr;
         Property* cp=a && a->cls ? a->cls->find_prop(names().make("StaticMeshComponent")) : nullptr;
         if (cp && a->props && (cp->pk==PropKind::Component || cp->pk==PropKind::Object))
             std::memcpy(&c,a->props+cp->offset,sizeof c);
         Object* l=a ? a->outer : nullptr;
         if(!a || !c || !l || c->path()!=b.component || l->path()!=b.level || c->outer!=a || a->outer!=l || !scene_binding_target(c) ||
-           !supported_component(c) || !w.is_live(a) || !a->props || !c->props || !l->package) continue;
+           !w.is_live(a) || !a->props || !c->props || !l->package) continue;
+        if (!l->package->summary().is_me() && !supported_component(c)) continue;
         float live[16]; actor_matrix(a, live);
         s.resolved=scene_binding_delta(b.baked_actor,live,s.delta);
         const bool level_visible = !stream || (stream->is_loaded(l->package->name()) &&

@@ -83,6 +83,7 @@ public:
         return !options.enabled || load_scene_lods(path+".vsl",path,scene,&lods_,&error_);
     }
     void set_hsr_opaque(bool enabled) { hsr_opaque_ = enabled; }
+    void set_runner_vision(bool enabled) { runner_vision_ = enabled; }
     void set_lightmap_format(const std::string& format) { lightmap_format_ = format; }
     void set_post_impl(const std::string& impl, const std::string& scene_path) {
         if (impl=="math" || impl=="lut") post_impl_=impl;
@@ -107,7 +108,7 @@ public:
     // Uploads the scene and reads "<texture_dir>/irradiance.probes" (written by
     // `amr_meshes --bake-irradiance`). Without that file the characters draw
     // unlit, exactly as before the character light existed.
-    bool upload_scene(const SceneData& scene, const std::string& texture_dir, LogFn log);
+    bool upload_scene(SceneData scene, const std::string& texture_dir, LogFn log);
     // Render owner only. Retires the previous GPU use before releasing Alice
     // and invalidating the skin ring; NPC mesh/texture uploads survive.
     void reset_character();
@@ -226,6 +227,7 @@ private:
     GpuTiming gpu_timing_;
     std::string scene_audit_ = "normal";
     bool scene_cull_ = true, scene_cull_flip_ = false;
+    bool runner_vision_ = false;
     bool scene_mips_ = true;
     bool hsr_opaque_ = false, active_hsr_ = false;
     std::string lightmap_format_ = "rgb9e5";
@@ -356,7 +358,7 @@ private:
     std::vector<uint16_t> ui_sticky_;    // prewarmed pages kept resident when room allows
     std::string ui_load_error_;
     bool ui_target_logged_ = false;
-    void set_vertex_matrix(const float m[16], bool lit = false);
+    void set_vertex_matrix(const float m[16], bool lit = false, bool vertex_light = false);
     // Character draws: one vertex uniform block (WVP plus the instance's probe
     // light) and one fragment block (tint, transfer flag, alpha cutoff).
     void set_character_uniforms(const float m[16], const CharacterLight& light);
@@ -467,6 +469,7 @@ private:
     SceGxmFragmentProgram* fragment_char_blend_ = nullptr;
     const SceGxmProgramParameter* wvp_param_ = nullptr;
     const SceGxmProgramParameter* lit_wvp_param_ = nullptr;
+    const SceGxmProgramParameter* vc_wvp_param_ = nullptr;
     const SceGxmProgramParameter* tint_param_ = nullptr;
     const SceGxmProgramParameter* lit_tint_param_ = nullptr;
     const SceGxmProgramParameter* lm_tint_param_ = nullptr;

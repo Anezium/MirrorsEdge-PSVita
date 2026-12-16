@@ -190,6 +190,8 @@ public:
     bool byte_identical(const CollisionGeometry& other, std::string* error) const;
 
     bool build_level(Linker& lk, const std::string& level, std::string* error);
+    // Query-only brush hulls. Never add this index to blocking world sweeps.
+    bool build_me_volumes(Linker& lk, const std::string& level, std::string* error);
 
     bool cook_level_instanced(const std::string& path, Linker& lk, const std::string& level,
                               const std::vector<uint8_t>& key,

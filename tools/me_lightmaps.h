@@ -1,0 +1,188 @@
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstring>
+#include <filesystem>
+#include <map>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "core/mesh.h"
+#include "core/package.h"
+#include "core/texture.h"
+#include "vita/scene_file.h"
+
+namespace amr::me {
+
+inline std::string asset_name(const Object* obj) {
+    if (!obj || !obj->package || obj->export_index < 0) throw std::runtime_error("missing local export");
+    return obj->package->name() + "-" + std::to_string(obj->export_index + 1) + ".vtex";
+}
+
+inline void vertex_light(vita::SceneVertex& v, const MeLightMap& lm, size_t index) {
+    // SM3 FDirectionalVertexLightMapPolicy expands three packed FColors with
+    // pow(x, 2.2). tex_vc_v/tex_f multiply in display space, so encode the
+    // flat-normal contribution back to that space, retaining HDR headroom.
+    uint16_t color[4] = {0, 0, 0, float_to_half(1.f)};
+    for (int c = 0; c < 3; ++c) {
+        float linear = 0;
+        for (int p = 0; p < 3; ++p) {
+            const unsigned value = (lm.directional.at(index)[p] >> (8 * (2 - c))) & 255;
+            linear += std::pow(std::max(0.0001f, value / 255.f), 2.2f) * lm.scales[p][c];
+        }
+        if (!std::isfinite(linear) || linear < 0) throw std::runtime_error("invalid vertex lighting");
+        color[c] = float_to_half(std::pow(linear / 3.f, 1.f / 2.2f));
+    }
+    std::memcpy(reinterpret_cast<uint8_t*>(&v) + 16, color, sizeof color);
+}
+
+// Repack only the sampled portions of the three directional pages. Charts
+// sharing a source page have independent scales, including at their borders.
+class LightPages {
+    struct Image {
+        int w, h;
+        std::vector<uint8_t> rgba;
+    };
+    struct Chart {
+        const Image* planes[3];
+        float scales[3][3];
+        int left, top, w, h;
+        size_t binding;
+    };
+    struct Page {
+        int x = 0, y = 0, row_height = 0;
+        std::vector<uint32_t> pixels;
+    };
+    static constexpr int side = 1024;
+    std::filesystem::path dir_;
+    std::map<std::string, Image> images_;
+    std::vector<Chart> charts_;
+
+    const Image* plane(Object* obj) {
+        const auto key = asset_name(obj);
+        auto [it, added] = images_.try_emplace(key);
+        if (added) {
+            TextureData tex;
+            std::string why;
+            if (!read_vita_texture((dir_ / key).string(), &tex, &why) || tex.mips.empty() || tex.srgb)
+                throw std::runtime_error(key + ": expected linear lightmap " + why);
+            const auto& mip = tex.mips[tex.mips.size() > 1 ? 1 : 0];
+            auto& image = it->second;
+            image.w = mip.width;
+            image.h = mip.height;
+            if (!decode_texture_mip(mip, tex.format, &image.rgba, &why))
+                throw std::runtime_error(key + ": " + why);
+        }
+        return &it->second;
+    }
+
+public:
+    explicit LightPages(const std::filesystem::path& dir) : dir_(dir) {}
+
+    int append(vita::SceneData& scene, const MeLightMap& lm, const std::string& name,
+               size_t first_vertex) {
+        Chart chart{};
+        for (int p = 0; p < 3; ++p) {
+            chart.planes[p] = plane(lm.planes[p]);
+            if (chart.planes[p]->w != chart.planes[0]->w || chart.planes[p]->h != chart.planes[0]->h)
+                throw std::runtime_error(name + ": mismatched directional pages");
+            std::copy_n(lm.scales[p], 3, chart.scales[p]);
+        }
+        const int width = chart.planes[0]->w, height = chart.planes[0]->h;
+        int lo[2] = {width, height}, hi[2] = {-1, -1};
+        for (size_t i = first_vertex; i < scene.vertices.size(); ++i) {
+            const auto& v = scene.vertices[i];
+            const float uv[] = {half_to_float(v.u2), half_to_float(v.v2)};
+            for (int k = 0; k < 2; ++k) {
+                const float x = (uv[k] * lm.uv_scale[k] + lm.uv_bias[k]) * (k ? height : width) - .5f;
+                if (!std::isfinite(x) || std::abs(x) > 4096)
+                    throw std::runtime_error(name + ": invalid lightmap coordinates");
+                lo[k] = std::min(lo[k], int(std::floor(x)));
+                hi[k] = std::max(hi[k], int(std::floor(x)) + 1);
+            }
+        }
+        chart.left = lo[0]; chart.top = lo[1];
+        chart.w = hi[0] - lo[0] + 3;
+        chart.h = hi[1] - lo[1] + 3;
+        if (chart.w > side || chart.h > side || chart.w < 4 || chart.h < 4)
+            throw std::runtime_error(name + ": invalid lightmap footprint " + std::to_string(chart.left) +
+                "," + std::to_string(chart.top) + " " + std::to_string(chart.w) + "x" + std::to_string(chart.h));
+        chart.binding = scene.lightmaps.size();
+        charts_.push_back(chart);
+        vita::SceneLightmap binding;
+        binding.name = name;
+        binding.flags = 2;
+        for (int k = 0; k < 2; ++k) {
+            const float ratio = float(k ? height : width) / side;
+            binding.uv_scale[k] = lm.uv_scale[k] * ratio;
+            binding.uv_bias[k] = lm.uv_bias[k] * ratio + float(1 - lo[k]) / side;
+        }
+        scene.lightmaps.push_back(binding);
+        return int(chart.binding);
+    }
+
+    void bake(vita::SceneData& scene, const std::filesystem::path& dst) {
+        std::stable_sort(charts_.begin(), charts_.end(), [](const Chart& a, const Chart& b) {
+            return a.h > b.h;
+        });
+        std::vector<Page> pages;
+        const int base = int(scene.textures.size());
+        for (const auto& chart : charts_) {
+            size_t i = 0;
+            for (;; ++i) {
+                if (i == pages.size()) {
+                    pages.emplace_back();
+                    pages.back().pixels.resize(side * side);
+                }
+                auto& page = pages[i];
+                if (page.x + chart.w <= side && page.y + chart.h <= side) break;
+                if (page.y + page.row_height + chart.h <= side) {
+                    page.y += page.row_height;
+                    page.row_height = page.x = 0;
+                    break;
+                }
+            }
+            auto& page = pages[i];
+            auto& bind = scene.lightmaps[chart.binding];
+            bind.texture_index = base + int(i);
+            bind.uv_bias[0] += float(page.x) / side;
+            bind.uv_bias[1] += float(page.y) / side;
+            const auto& src = *chart.planes[0];
+            for (int y = 0; y < chart.h; ++y) {
+                for (int x = 0; x < chart.w; ++x) {
+                    const int sx = std::clamp(chart.left + std::clamp(x - 1, 0, chart.w - 3), 0, src.w - 1);
+                    const int sy = std::clamp(chart.top + std::clamp(y - 1, 0, chart.h - 3), 0, src.h - 1);
+                    // The flat tangent-space normal gives 1/3 for each of
+                    // the three SM3 directional samples, not the 1x1 fallback.
+                    float rgb[3]{};
+                    for (int p = 0; p < 3; ++p)
+                        for (int k = 0; k < 3; ++k)
+                            rgb[k] += chart.planes[p]->rgba[(sy * src.w + sx) * 4 + k] *
+                                      chart.scales[p][k] / (3.f * 255.f);
+                    page.pixels[(page.y + y) * side + page.x + x] = encode_rgb9e5(rgb[0], rgb[1], rgb[2]);
+                }
+            }
+            page.x += chart.w;
+            page.row_height = std::max(page.row_height, chart.h);
+        }
+        for (size_t i = 0; i < pages.size(); ++i) {
+            TextureData tex;
+            tex.name = "Beast-" + std::to_string(i);
+            tex.width = tex.height = side;
+            tex.format = TextureFormat::RGB9E5;
+            auto& m = tex.mips.emplace_back();
+            m.width = m.height = side;
+            m.data.resize(side * side * 4);
+            std::memcpy(m.data.data(), pages[i].pixels.data(), m.data.size());
+            scene.textures.push_back(tex.name + ".vtex");
+            std::string why;
+            if (!write_vita_texture(tex, (dst / scene.textures.back()).string(), &why))
+                throw std::runtime_error(why);
+        }
+    }
+};
+
+}  // namespace amr::me

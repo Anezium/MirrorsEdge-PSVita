@@ -26,6 +26,7 @@ struct SceneLodOptions {
     bool merge=true, index16=false;
     float merge_extent=0; // world units; zero means unlimited
     bool index_cdram=false; // Reserve the LOD index buffer in video memory.
+    bool vertex_cdram=false;
     bool set(const std::string& key,const std::string& value);
 };
 int scene_lod_choice(const SceneLodCluster& cluster,const Camera& camera,float viewport_width,float bias,int previous,float aspect=960.f/544.f);

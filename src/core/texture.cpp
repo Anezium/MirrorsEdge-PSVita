@@ -9,6 +9,9 @@
 #ifdef AMR_TEXTURE_PS3_ZLIB
 #include <zlib.h>
 #endif
+#ifdef ME_TEXTURE_LZO
+#include <lzo/lzo1x.h>
+#endif
 
 #include "props.h"
 
@@ -805,8 +808,8 @@ bool read_texture_props(Package& pkg, Reader& r, ParsedTextureProps* out, std::s
         if (type == "StructProperty") {
             pkg.read_name(r);
         } else if (type == "BoolProperty") {
-            bool_value = r.u8() != 0;
-        } else if (type == "ByteProperty") {
+            bool_value = pkg.summary().is_me() ? r.u32() != 0 : r.u8() != 0;
+        } else if (type == "ByteProperty" && !pkg.summary().is_me()) {
             pkg.read_name(r);  // EnumName
         }
         if (!r.ok() || size_t(size) > r.remaining()) {
@@ -1034,6 +1037,92 @@ bool read_ps3_mips(Reader& r, int32_t serial_offset, int32_t count, TextureCache
 }
 #endif
 
+bool pc_lzo(const std::vector<uint8_t>& packed, TextureMip& mip, std::string* error) {
+#ifdef ME_TEXTURE_LZO
+    auto fail = [&](const char* why) { if (error) *error = why; return false; };
+    Reader r(packed.data(), packed.size(), false);
+    constexpr uint32_t block = 131072;
+    if (r.u32() != kPackageTag || r.u32() != block) return fail("PC LZO chunk magic or block size");
+    const auto payload = r.u32(), size = r.u32();
+    if (!r.ok() || !size || size != uint32_t(mip.bulk_count)) return fail("PC LZO chunk extent");
+    const auto count = (size + block - 1) / block;
+    if (16ull + count * 8ull + payload != packed.size()) return fail("PC LZO payload extent");
+    size_t offset = 16 + count * 8;
+    mip.data.resize(size);
+    for (uint32_t i = 0; i < count; ++i) {
+        const auto n = r.u32(), raw = r.u32();
+        if (!n || n > packed.size() - offset || raw != std::min(block, size - i * block))
+            return fail("PC LZO block extent");
+        lzo_uint actual = raw;
+        if (lzo1x_decompress_safe(packed.data() + offset, n, mip.data.data() + i * block,
+                                  &actual, nullptr) != LZO_E_OK || actual != raw)
+            return fail("PC LZO block decode failed");
+        offset += n;
+    }
+    return offset == packed.size() || fail("PC LZO payload trailing bytes");
+#else
+    if (error) *error = "external PC mips require host liblzo2-dev";
+    return false;
+#endif
+}
+
+bool read_pc_mips(Reader& r, const ExportEntry& ex, const Object& object, TextureCacheSet& caches,
+                  int max_dim, TextureData& tex, std::string* error) {
+    auto fail = [&](const char* why) { if (error) *error = why; return false; };
+    if (tex.width > 16384 || tex.height > 16384 || ex.serial_offset < 0)
+        return fail("PC texture dimensions or offset");
+    const auto base = uint64_t(ex.serial_offset);
+    if (r.u32() || r.u32() || r.u32()) return fail("PC SourceArt is not empty");
+    const auto source = r.u32();
+    if (source != base + r.pos()) return fail("PC SourceArt offset");
+    const auto count = r.u32();
+    if (!r.ok() || !count || count > 32) return fail("PC mip count");
+    const auto info = format_info(tex.format);
+    if (!info.bytes_per_block) return fail("PC texture format");
+    const Object* owner = &object;
+    // Walk local UE3 exports only. The next outer is the map's synthetic
+    // package object, not the original .upk containing the bulk payload.
+    for (int i = 0; owner->outer && owner->outer->package == object.package; ++i) {
+        if (i == 64) return fail("PC texture outer chain");
+        owner = owner->outer;
+    }
+    const auto name = names().str(owner->name);
+    for (uint32_t i = 0; i < count; ++i) {
+        TextureMip m;
+        m.flags = r.u32();
+        m.bulk_count = r.i32();
+        m.bulk_size = r.i32();
+        m.bulk_offset = r.i32();
+        if (!r.ok() || (m.flags != 0 && m.flags != 0x11) || m.bulk_offset < 0 ||
+            m.bulk_count <= 0 || m.bulk_count > 1 << 28 || m.bulk_size <= 0 || m.bulk_size > 1 << 28)
+            return fail("PC mip header");
+        m.compressed = m.flags == 0x11;
+        const auto* inline_data = r.here();
+        if (!m.compressed) {
+            m.data_offset = base + r.pos();
+            if (m.data_offset != uint32_t(m.bulk_offset) || m.bulk_count != m.bulk_size ||
+                size_t(m.bulk_size) > r.remaining()) return fail("PC inline mip extent");
+            r.skip(size_t(m.bulk_size));
+        }
+        m.width = r.i32();
+        m.height = r.i32();
+        if (!r.ok() || m.width != std::max(info.block_w, tex.width >> i) ||
+            m.height != std::max(info.block_h, tex.height >> i) ||
+            vita_texture_level_bytes(uint8_t(tex.format), m.width, m.height) != size_t(m.bulk_count))
+            return fail("PC mip dimensions");
+        if (max_dim > 0 && std::max(m.width, m.height) > max_dim && i + 1 < count) continue;
+        if (m.compressed) {
+            std::vector<uint8_t> bytes;
+            if (!caches.read(name, m.bulk_offset, m.bulk_size, &bytes, error) ||
+                !pc_lzo(bytes, m, error)) return false;
+        } else m.data.assign(inline_data, inline_data + m.bulk_size);
+        if (tex.mips.empty()) tex.first_mip = int(i);
+        tex.mips.push_back(std::move(m));
+    }
+    tex.mip_tail_base_idx = -1;
+    return r.remaining() == 0 || fail("unexpected PC mip tail");
+}
+
 bool class_is_texture(const Object* o) {
     if (!o || !o->cls) return false;
     for (const Struct* s = o->cls; s; s = s->super) {
@@ -1062,7 +1151,9 @@ bool load_texture(Object* object, TextureCacheSet& caches, int max_dim, TextureD
     Package& pkg = *object->package;
     const ExportEntry& ex = pkg.exports()[size_t(object->export_index)];
     if (ex.serial_size <= 0) return fail("empty texture export");
-    const bool ps3 = caches.platform() != TexturePlatform::Xenon;
+    const bool pc = pkg.summary().is_me();
+    if (pc != (caches.platform() == TexturePlatform::GogPC)) return fail("texture profile mismatch");
+    const bool ps3 = !pc && caches.platform() != TexturePlatform::Xenon;
     if (ps3 && !ps3_texture_support()) return fail("CookedPS3 requires host zlib support");
     if (ps3 && (ex.serial_size > 64 * 1024 * 1024 || ex.serial_offset < 0 ||
                 uint64_t(ex.serial_offset) + size_t(ex.serial_size) > pkg.file_size()))
@@ -1071,7 +1162,7 @@ bool load_texture(Object* object, TextureCacheSet& caches, int max_dim, TextureD
     if (!pkg.read_range(uint64_t(ex.serial_offset), body.data(), body.size()))
         return fail("cannot read the texture export body");
 
-    Reader r(body.data(), body.size(), true);
+    Reader r(body.data(), body.size(), pkg.summary().big_endian());
     r.i32();  // NetIndex
     ParsedTextureProps parsed;
     if (!read_texture_props(pkg, r, &parsed, error)) return false;
@@ -1113,6 +1204,11 @@ bool load_texture(Object* object, TextureCacheSet& caches, int max_dim, TextureD
     tex.height = height;
     tex.mip_tail_base_idx = tail;
     tex.srgb = srgb;
+    if (pc) {
+        if (!read_pc_mips(r, ex, *object, caches, max_dim, tex, error)) return false;
+        *out = std::move(tex);
+        return true;
+    }
 
     // SourceArt: empty in the cooked packages, but keep the reader aligned.
     const uint32_t source_flags = r.u32();
@@ -1364,6 +1460,11 @@ bool decode_texture_mip(const TextureMip& mip, TextureFormat format,
     return true;
 }
 
+void TextureCacheSet::add_pc_owner(const std::string& stem, const std::string& path) {
+    auto entry = pc_owners_.emplace(NameTable::lower(stem), path);
+    if (!entry.second && entry.first->second != path) entry.first->second.clear();
+}
+
 bool TextureCacheSet::read(const std::string& cache_name, int32_t offset, int32_t size,
                            std::vector<uint8_t>* out, std::string* error) const {
     if (!out || cache_name.empty() || offset < 0 || size < 0) {
@@ -1372,7 +1473,14 @@ bool TextureCacheSet::read(const std::string& cache_name, int32_t offset, int32_
     }
     std::string path = dir_;
     if (!path.empty() && path.back() != '/') path += '/';
-    if (platform_ == TexturePlatform::PS3) {
+    if (platform_ == TexturePlatform::GogPC) {
+        const auto owner = pc_owners_.find(NameTable::lower(cache_name));
+        if (owner == pc_owners_.end() || owner->second.empty()) {
+            if (error) *error = "missing or ambiguous PC mip owner: " + cache_name;
+            return false;
+        }
+        path = owner->second;
+    } else if (platform_ == TexturePlatform::PS3) {
         // Disc files use uppercase names even on case-sensitive hosts.
         for (char c : cache_name) {
             if (c >= 'a' && c <= 'z') c = char(c - 'a' + 'A');
@@ -1392,10 +1500,10 @@ bool TextureCacheSet::read(const std::string& cache_name, int32_t offset, int32_
         if (error) *error = "cannot open " + path;
         return false;
     }
-    if (platform_ == TexturePlatform::PS3 &&
+    if ((platform_ == TexturePlatform::PS3 || platform_ == TexturePlatform::GogPC) &&
         (std::fseek(f, 0, SEEK_END) != 0 || std::ftell(f) < int64_t(offset) + size)) {
         std::fclose(f);
-        if (error) *error = "CookedPS3 mip outside " + path;
+        if (error) *error = "external mip outside " + path;
         return false;
     }
     if (std::fseek(f, long(offset), SEEK_SET) != 0) {

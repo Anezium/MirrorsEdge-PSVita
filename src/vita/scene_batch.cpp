@@ -30,7 +30,8 @@ bool batch_lit_scene(const SceneData& input, SceneData* output,
         // Blending is distance sorted per original draw; merging it would
         // change the centroid and hence alpha/modulate ordering.
         const bool blended=flags&(kMaterialTranslucent|kMaterialAdditive|kMaterialModulate);
-        Key key={m?m->texture_index:-1,int64_t(flags),int64_t(d.flags),d.binding_index,
+        const int material_key = (input.flags & kSceneDistinctMaterials) ? d.material_index : m ? m->texture_index : -1;
+        Key key={material_key,int64_t(flags),int64_t(d.flags),d.binding_index,
                  lm?lm->texture_index:-1,lm?lm->directional_texture_index:-1,
                  blended?int64_t(di)+1:0};
         auto found=keys.find(key);
@@ -76,14 +77,19 @@ void irradiance_vertex_uv(const SceneVertex& v,float* u,float* w) {
     const auto* bytes=reinterpret_cast<const uint8_t*>(&v);
     std::memcpy(u,bytes+16,4);std::memcpy(w,bytes+20,4);
 }
-bool batch_irradiance_scene(const SceneData& input,SceneData* output,std::string* error,bool preserve_draws) {
+bool batch_irradiance_scene(SceneData input,SceneData* output,std::string* error,bool preserve_draws) {
     auto fail=[&](const char* why){if(error)*error=why;return false;};
+    if (!output) return fail("missing irradiance output");
     if(!(input.flags & kSceneBakedIrradiance) || (input.flags & kSceneGpuIrradianceUv))
         return fail("renderer requires a --bake-irradiance scene (unmapped UV2)");
-    SceneData mapped=input;
     std::vector<bool> visited(input.vertices.size(),false);
     for(const auto& draw:input.draws) {
         if(uint64_t(draw.first_vertex)+draw.vertex_count>input.vertices.size())return fail("irradiance draw outside vertices");
+        if (draw.material_index < -1 || draw.material_index >= int64_t(input.materials.size()))
+            return fail("irradiance material index invalid");
+        const bool vertex_light = draw.material_index >= 0 &&
+            (input.materials[size_t(draw.material_index)].flags & kMaterialVertexLight);
+        if (vertex_light && draw.lightmap_index >= 0) return fail("mixed vertex and atlas lighting");
         const SceneLightmap* lm=nullptr;
         if(draw.lightmap_index>=0) {
             if(size_t(draw.lightmap_index)>=input.lightmaps.size())return fail("irradiance lightmap index invalid");
@@ -94,16 +100,17 @@ bool batch_irradiance_scene(const SceneData& input,SceneData* output,std::string
         for(uint32_t j=0;j<draw.vertex_count;++j) {
             const size_t i=size_t(draw.first_vertex)+j;
             if(visited[i])return fail("irradiance draws share vertex ownership");visited[i]=true;
+            if (vertex_light) continue;
             const auto& source=input.vertices[i];float u=half_to_float(source.u2),v=half_to_float(source.v2);
             if(lm){u=u*lm->uv_scale[0]+lm->uv_bias[0];v=v*lm->uv_scale[1]+lm->uv_bias[1];}
             if(!std::isfinite(u)||!std::isfinite(v))return fail("nonfinite irradiance UV");
-            auto* bytes=reinterpret_cast<uint8_t*>(&mapped.vertices[i]);
+            auto* bytes=reinterpret_cast<uint8_t*>(&input.vertices[i]);
             std::memcpy(bytes+16,&u,4);std::memcpy(bytes+20,&v,4);
         }
     }
-    mapped.flags|=kSceneGpuIrradianceUv;
-    if(preserve_draws){*output=std::move(mapped);return true;}
-    return batch_lit_scene(mapped,output,nullptr,error);
+    input.flags|=kSceneGpuIrradianceUv;
+    if(preserve_draws){*output=std::move(input);return true;}
+    return batch_lit_scene(input,output,nullptr,error);
 }
 
 }}

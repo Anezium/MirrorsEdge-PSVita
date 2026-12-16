@@ -41,10 +41,11 @@ struct Bulk {
     size_t end = 0;
 };
 
-bool read_bulk(const uint8_t* d, size_t n, size_t pos, Bulk* b) {
+bool read_bulk(const uint8_t* d, size_t n, size_t pos, Bulk* b, bool big_endian = true) {
     if (!in_range(pos, 8, n)) return false;
-    b->elem_size = bei32(d + pos);
-    b->count = bei32(d + pos + 4);
+    Reader header(d + pos, 8, big_endian);
+    b->elem_size = header.i32();
+    b->count = header.i32();
     b->data = pos + 8;
     if (b->elem_size <= 0 || b->count < 0) return false;
     const uint64_t bytes = uint64_t(b->elem_size) * uint64_t(b->count);
@@ -377,6 +378,151 @@ bool static_mesh_models(Object* mesh, std::vector<uint8_t>& owned, const uint8_t
     return true;
 }
 
+// Use the exact v536 tag sizes and component prelude rather than trying
+// console-native offsets until a plausible count is found.
+bool me_tail(Object& object, bool component, std::vector<uint8_t>& bytes, Reader& r,
+             std::string* error, int32_t* lightmap_channel = nullptr) {
+    auto& pkg = *object.package;
+    const auto index = size_t(object.export_index);
+    if (!pkg.read_native_export(index, bytes, error)) return false;
+    r = Reader(bytes.data(), bytes.size(), false);
+    if (pkg.summary().has_state_frame(object.flags)) {
+        const int32_t node = r.i32();
+        r.skip(16);
+        const auto count = r.u32();
+        if (count > r.remaining() / 12) return false;
+        r.skip(count * 12);
+        if (node) r.skip(4);
+    }
+    if (component) r.skip(object.outer && (object.outer->flags & RF_ClassDefaultObject) ? 12 : 4);
+    r.skip(4);
+    while (r.ok() && r.remaining() >= 8) {
+        const Name name = pkg.read_name(r);
+        if (r.ok() && name.none() && !name.number) return true;
+        const Name type = pkg.read_name(r);
+        const auto size = r.u32();
+        r.skip(4);
+        if (type == names().make("StructProperty")) r.skip(8);
+        if (type == names().make("BoolProperty")) r.skip(4);
+        if (size > r.remaining()) break;
+        // The cooked UStaticMesh tag is present even when the stripped
+        // reflected class does not expose the editor's UV channel property.
+        if (lightmap_channel && name == names().make("LightMapCoordinateIndex")) {
+            if (type != names().make("IntProperty") || size != 4) break;
+            *lightmap_channel = r.i32();
+            continue;
+        }
+        r.skip(size);
+    }
+    if (error) *error = "invalid PC mesh tag list";
+    return false;
+}
+
+bool me_bulk(Reader& r, uint32_t stride, uint32_t& count, Reader& data) {
+    const auto element_size = r.u32();
+    count = r.u32();
+    if (!r.ok() || !stride || element_size != stride || count > r.remaining() / stride) return false;
+    data = Reader(r.here(), count * stride, false);
+    r.skip(count * stride);
+    return true;
+}
+
+bool me_lod(Reader& r, Package& pkg, Linker* lk, RenderMesh& mesh, std::string* error,
+            int32_t serial_offset = -1) {
+    auto fail = [&](const char* why) {
+        if (error) *error = std::string(why) + " at " + std::to_string(r.pos());
+        return false;
+    };
+    const auto lods = r.u32();
+    if (!lods || lods > 3 || r.u32() || r.u32() || r.u32()) return fail("unexpected PC LOD header");
+    const auto offset = r.u32();
+    if (serial_offset >= 0 && offset != uint64_t(serial_offset) + r.pos()) return fail("raw triangle offset");
+    const auto sections = r.u32();
+    if (!r.ok() || sections > r.remaining() / 40 || sections > 4096) return fail("PC section count");
+    struct Range { uint32_t lo, hi; };
+    std::vector<Range> ranges;
+    mesh.sections.clear();
+    for (uint32_t i = 0; i < sections; ++i) {
+        RenderSection s;
+        const auto ref = r.i32();
+        s.material = resolve_ref(&pkg, lk, ref);
+        if (ref && lk && !s.material) return fail("PC material reference");
+        r.skip(12);
+        s.first_index = r.u32();
+        const auto faces = r.u32();
+        if (faces > UINT32_MAX / 3) return fail("PC face count");
+        s.index_count = 3 * faces;
+        ranges.push_back({r.u32(), r.u32()});
+        s.source_index = r.i32();
+        const auto fragments = r.u32();
+        if (!r.ok() || fragments > r.remaining() / 8) return fail("PC section fragments");
+        r.skip(fragments * 8);
+        mesh.sections.push_back(s);
+    }
+    Reader positions, attribs, aux, indices;
+    uint32_t count;
+    const auto stride = r.u32(), stored = r.u32();
+    if (stride != 12 || !me_bulk(r, 12, count, positions) || count != stored)
+        return fail("PC position stream");
+    const auto channels = r.u32(), width = r.u32(), uv_count = r.u32(), full = r.u32();
+    if (!channels || channels > 3 || full > 1 || width != 12 + channels * (full ? 8 : 4) ||
+        uv_count != stored || !me_bulk(r, width, count, attribs) || count != stored)
+        return fail("PC attribute stream");
+    if (r.u32() != 4 || r.u32() != stored || !me_bulk(r, 4, count, aux) || count != stored)
+        return fail("PC auxiliary stream");
+    const auto vertices = r.u32();
+    if (!vertices || vertices > 65536 || stored != 2 * vertices ||
+        !me_bulk(r, 2, count, indices) || count % 3) return fail("PC render counts");
+    // The position/attribute arrays include a second copy which is never
+    // indexed by a render section. Check every range before discarding it.
+    uint32_t covered = 0;
+    mesh.indices.clear();
+    mesh.indices.reserve(count);
+    for (size_t i = 0; i < sections; ++i) {
+        const auto& s = mesh.sections[i];
+        if (s.first_index > count) return fail("PC first index");
+        if (!s.index_count) continue;
+        if (s.first_index != covered || s.index_count > count - covered || ranges[i].hi >= vertices)
+            return fail("PC section bounds");
+        for (uint32_t j = 0; j < s.index_count; ++j) {
+            const auto index = indices.u16();
+            if (index < ranges[i].lo || index > ranges[i].hi) return fail("PC vertex index");
+            mesh.indices.push_back(index);
+        }
+        covered += s.index_count;
+    }
+    if (covered != count) return fail("PC uncovered triangle");
+    mesh.num_tex_coords = channels;
+    mesh.full_precision_uvs = full != 0;
+    mesh.vertices.assign(vertices, {});
+    mesh.vertex_colors.resize(vertices);
+    mesh.uv3.resize(channels == 3 ? vertices : 0);
+    auto basis = [&] {
+        const auto bits = attribs.u32();
+        auto unit = [&](int shift) { return float((bits >> shift) & 255) / 127.5f - 1.0f; };
+        return Vec3{unit(0), unit(8), unit(16)};
+    };
+    auto coord = [&] { return full ? attribs.f32() : half_to_float(attribs.u16()); };
+    for (uint32_t i = 0; i < vertices; ++i) {
+        auto& v = mesh.vertices[i];
+        v.pos = {positions.f32(), positions.f32(), positions.f32()};
+        if (!std::isfinite(v.pos.x) || !std::isfinite(v.pos.y) || !std::isfinite(v.pos.z))
+            return fail("non-finite PC vertex");
+        v.tangent = basis();
+        v.normal = basis();
+        mesh.vertex_colors[i] = attribs.u32();
+        for (uint32_t c = 0; c < channels; ++c) {
+            const float u = coord(), w = coord();
+            if (!std::isfinite(u) || !std::isfinite(w)) return fail("non-finite PC UV");
+            if (c == 0) { v.u = u; v.v = w; }
+            else if (c == 1) { v.u2 = u; v.v2 = w; }
+            else mesh.uv3[i] = {u, w};
+        }
+    }
+    mesh.ok = positions.ok() && attribs.ok() && indices.ok();
+    return mesh.ok;
+}
+
 }  // namespace
 
 bool skip_mesh_section_tail(const uint8_t* data, size_t size, size_t& pos, bool* ps3) {
@@ -470,12 +616,33 @@ void decode_uv_float2(const uint8_t* p, float* u, float* v) {
 bool read_static_mesh_lod0(const uint8_t* data, size_t size, size_t pos, Package* pkg,
                            Linker* lk, RenderMesh* out, std::string* error) {
     out->ok = false;
+    if (pkg && pkg->summary().is_me()) {
+        Reader r(data, size, false);
+        r.seek(pos);
+        return me_lod(r, *pkg, lk, *out, error);
+    }
     return load_lod0(data, size, pos, pkg, lk, out, error);
 }
 
 bool load_static_mesh(Linker& lk, Object* mesh, RenderMesh* out, std::string* error) {
     out->ok = false;
+    out->lightmap_channel = 0;
     std::vector<uint8_t> owned;
+    if (mesh && mesh->package && mesh->package->summary().is_me()) {
+        Reader r, nodes, triangles;
+        if (!me_tail(*mesh, false, owned, r, error, &out->lightmap_channel)) return false;
+        r.skip(32);  // bounds and BodySetup
+        uint32_t count;
+        if (!me_bulk(r, 32, count, nodes) || !me_bulk(r, 8, count, triangles) || r.u32() != 16) {
+            if (error) *error = "invalid PC kDOP or mesh revision";
+            return false;
+        }
+        out->name = names().str(mesh->name);
+        return me_lod(r, *mesh->package, &lk, *out, error,
+                      mesh->package->exports()[mesh->export_index].serial_offset);
+    }
+    out->uv3.clear();
+    out->vertex_colors.clear();
     const uint8_t* d = nullptr;
     size_t n = 0;
     size_t pos = 0;
@@ -485,6 +652,77 @@ bool load_static_mesh(Linker& lk, Object* mesh, RenderMesh* out, std::string* er
     }
     out->name = names().str(mesh->name);
     return load_lod0(d, n, pos, mesh->package, &lk, out, error);
+}
+
+bool read_me_lightmaps(Linker& lk, Object* component, std::vector<MeLightMap>* lods,
+                       std::string* error) {
+    if (!component || !component->package || !component->package->summary().is_me() || !lods)
+        return false;
+    Reader r;
+    std::vector<uint8_t> owned;
+    if (!me_tail(*component, true, owned, r, error)) return false;
+    auto& pkg = *component->package;
+    const auto base = pkg.exports()[component->export_index].serial_offset;
+    auto fail = [&](const char* why) {
+        if (error) *error = std::string(why) + " at " + std::to_string(r.pos());
+        return false;
+    };
+    const auto count = r.u32();
+    if (!r.ok() || count > 3) return fail("PC lightmap LOD count");
+    std::vector<MeLightMap> result(count);
+    auto skip_array = [&](size_t stride) {
+        const auto n = r.u32();
+        if (!r.ok() || n > r.remaining() / stride) return false;
+        r.skip(stride * n);
+        return true;
+    };
+    auto samples = [&](auto& out) {
+        const auto flags = r.u32(), n = r.u32(), size = r.u32(), offset = r.u32();
+        if (!r.ok() || flags || n > 65536 || offset != uint64_t(base) + r.pos() ||
+            size != n * sizeof(out[0]) || size > r.remaining()) return false;
+        out.resize(n);
+        for (auto& sample : out) {
+            if constexpr (sizeof(sample) == 4) sample = r.u32();
+            else for (auto& coefficient : sample) coefficient = r.u32();
+        }
+        return true;
+    };
+    for (auto& lm : result) {
+        if (!skip_array(4) || !skip_array(4)) return fail("PC shadow arrays");
+        const auto type = r.u32();
+        if (!r.ok() || type > 2) return fail("PC lightmap type");
+        lm.type = MeLightMap::Type(type);
+        if (!type) continue;
+        if (!skip_array(16)) return fail("PC light GUIDs");
+        if (type == 1 && (r.i32() != component->export_index + 1 || !samples(lm.directional)))
+            return fail("PC vertex lightmap");
+        for (size_t i = 0; i < 4; ++i) {
+            if (type == 2) {
+                const auto ref = r.i32();
+                auto* plane = lk.resolve(&pkg, ref);
+                if (!plane || !plane->cls || plane->cls->name != names().make("LightMapTexture2D"))
+                    return fail("PC lightmap plane");
+                lm.planes[i] = plane;
+            }
+            for (float& scale : lm.scales[i]) {
+                scale = r.f32();
+                if (!std::isfinite(scale)) return fail("non-finite PC lightmap scale");
+            }
+        }
+        if (type == 1) {
+            if (!samples(lm.simple) || lm.simple.size() != lm.directional.size())
+                return fail("PC simple vertex lightmap");
+        } else {
+            for (float& v : lm.uv_scale) v = r.f32();
+            for (float& v : lm.uv_bias) v = r.f32();
+            for (int k = 0; k < 2; ++k)
+                if (!std::isfinite(lm.uv_scale[k]) || !std::isfinite(lm.uv_bias[k]))
+                    return fail("non-finite PC atlas UVs");
+        }
+    }
+    if (!r.ok() || r.remaining()) return fail("PC lightmap extent");
+    *lods = std::move(result);
+    return true;
 }
 
 void retain_static_mesh_trace_data(Object* mesh) {
@@ -807,6 +1045,7 @@ struct BspRaw {
 
 bool decode_bsp(const uint8_t* d, size_t n, size_t pos, Package* pkg, Linker* lk, BspRaw* raw,
                 std::string* error) {
+    const bool pc = pkg && pkg->summary().is_me();
     if (!in_range(pos, 28, n)) {
         if (error) *error = "truncated BSP bounds";
         return false;
@@ -815,17 +1054,17 @@ bool decode_bsp(const uint8_t* d, size_t n, size_t pos, Package* pkg, Linker* lk
     Bulk vectors;
     Bulk points;
     Bulk nodes;
-    if (!read_bulk(d, n, pos, &vectors) || vectors.elem_size != 12) {
+    if (!read_bulk(d, n, pos, &vectors, !pc) || vectors.elem_size != 12) {
         if (error) *error = "bad BSP vectors";
         return false;
     }
     pos = vectors.end;
-    if (!read_bulk(d, n, pos, &points) || points.elem_size != 12) {
+    if (!read_bulk(d, n, pos, &points, !pc) || points.elem_size != 12) {
         if (error) *error = "bad BSP points";
         return false;
     }
     pos = points.end;
-    if (!read_bulk(d, n, pos, &nodes) || nodes.elem_size != 64) {
+    if (!read_bulk(d, n, pos, &nodes, !pc) || nodes.elem_size != 64) {
         if (error) *error = "bad BSP nodes";
         return false;
     }
@@ -839,41 +1078,43 @@ bool decode_bsp(const uint8_t* d, size_t n, size_t pos, Package* pkg, Linker* lk
         if (error) *error = "truncated BSP surface count";
         return false;
     }
-    const int32_t surface_count = bei32(d + pos);
+    const int32_t surface_count = Reader(d + pos, 4, !pc).i32();
+    const size_t surface_size = pc ? 56 : 60;
     pos += 4;
     if (surface_count < 0 || surface_count > 100000 ||
-        !in_range(pos, size_t(surface_count) * 60, n)) {
+        !in_range(pos, size_t(surface_count) * surface_size, n)) {
         if (error) *error = "bad BSP surface array";
         return false;
     }
     raw->surfaces.resize(size_t(surface_count));
     for (int32_t s = 0; s < surface_count; ++s) {
-        const uint8_t* sp = d + pos + size_t(s) * 60;
+        Reader sp(d + pos + size_t(s) * surface_size, surface_size, !pc);
         BspSurfaceData& su = raw->surfaces[size_t(s)];
-        su.material = resolve_ref(pkg, lk, bei32(sp));
-        su.poly_flags = be32(sp + 4);
-        su.base_point = bei32(sp + 8);
-        su.normal_vector = bei32(sp + 12);
-        su.tex_u_vector = bei32(sp + 16);
-        su.tex_v_vector = bei32(sp + 20);
-        su.brush_poly = bei32(sp + 24);
-        su.brush_actor = bei32(sp + 28);
-        su.normal = bevec(sp + 32);
-        su.plane_w = bef32(sp + 44);
-        su.shadow_map_scale = bef32(sp + 48);
+        su.material = resolve_ref(pkg, lk, sp.i32());
+        su.poly_flags = sp.u32();
+        su.base_point = sp.i32();
+        su.normal_vector = sp.i32();
+        su.tex_u_vector = sp.i32();
+        su.tex_v_vector = sp.i32();
+        su.brush_poly = sp.i32();
+        su.brush_actor = sp.i32();
+        su.normal = {sp.f32(), sp.f32(), sp.f32()};
+        su.plane_w = sp.f32();
+        su.shadow_map_scale = sp.f32();
     }
-    pos += size_t(surface_count) * 60;
+    pos += size_t(surface_count) * surface_size;
     Bulk verts;
-    if (!read_bulk(d, n, pos, &verts) || verts.elem_size < 8) {
+    if (!read_bulk(d, n, pos, &verts, !pc) || verts.elem_size < 8 || (pc && verts.elem_size != 24)) {
         if (error) *error = "bad BSP vertex pool";
         return false;
     }
-    raw->vectors.resize(size_t(vectors.count));
-    for (int32_t i = 0; i < vectors.count; ++i)
-        raw->vectors[size_t(i)] = bevec(d + vectors.data + size_t(i) * 12);
-    raw->points.resize(size_t(points.count));
-    for (int32_t i = 0; i < points.count; ++i)
-        raw->points[size_t(i)] = bevec(d + points.data + size_t(i) * 12);
+    auto read_vectors = [&](const Bulk& bulk, std::vector<Vec3>& target) {
+        Reader r(d + bulk.data, bulk.end - bulk.data, !pc);
+        target.resize(size_t(bulk.count));
+        for (auto& v : target) v = {r.f32(), r.f32(), r.f32()};
+    };
+    read_vectors(vectors, raw->vectors);
+    read_vectors(points, raw->points);
     raw->nodes = d + nodes.data;
     raw->node_count = nodes.count;
     raw->verts = d + verts.data;
@@ -889,6 +1130,8 @@ bool read_bsp_model(const uint8_t* data, size_t size, size_t pos, Package* pkg, 
     out->ok = false;
     BspRaw raw;
     if (!decode_bsp(data, size, pos, pkg, lk, &raw, error)) return false;
+    const bool pc = pkg && pkg->summary().is_me();
+    auto invalid = [&](const char* why) { if (error) *error = why; return false; };
     out->surfaces = raw.surfaces.size();
     out->nodes = size_t(raw.node_count);
     auto vertex_in_range = [&](int32_t v) {
@@ -899,14 +1142,16 @@ bool read_bsp_model(const uint8_t* data, size_t size, size_t pos, Package* pkg, 
     };
     for (int32_t ni = 0; ni < raw.node_count; ++ni) {
         const uint8_t* node = raw.nodes + size_t(ni) * 64;
-        const int32_t i_vert_pool = bei32(node + 16);
-        const int32_t i_surf = bei32(node + 20);
+        Reader nr(node + 16, 8, !pc);
+        const int32_t i_vert_pool = nr.i32();
+        const int32_t i_surf = nr.i32();
         const int num_vertices = node[54];
         if (num_vertices < 3) continue;
-        if (i_surf < 0 || size_t(i_surf) >= raw.surfaces.size()) continue;
-        if (i_vert_pool < 0 ||
-            size_t(i_vert_pool) + size_t(num_vertices) > size_t(raw.vert_count))
+        if (i_surf < 0 || size_t(i_surf) >= raw.surfaces.size() || i_vert_pool < 0 ||
+            size_t(i_vert_pool) + size_t(num_vertices) > size_t(raw.vert_count)) {
+            if (pc) return invalid("PC BSP node outside surface or vertex pool");
             continue;
+        }
         const BspSurfaceData& su = raw.surfaces[size_t(i_surf)];
         const Vec3 plane_normal = su.normal;
         // Pressure the texture basis. The six surface indices point at the
@@ -929,8 +1174,10 @@ bool read_bsp_model(const uint8_t* data, size_t size, size_t pos, Package* pkg, 
         bool valid = true;
         for (int k = 0; k < num_vertices; ++k) {
             const uint8_t* vp = raw.verts + size_t(i_vert_pool + k) * size_t(raw.vert_stride);
-            const int32_t pv = bei32(vp);
+            Reader vr(vp, size_t(raw.vert_stride), !pc);
+            const int32_t pv = vr.i32();
             if (!vertex_in_range(pv)) {
+                if (pc) return invalid("PC BSP point outside position array");
                 valid = false;
                 break;
             }
@@ -946,9 +1193,9 @@ bool read_bsp_model(const uint8_t* data, size_t size, size_t pos, Package* pkg, 
             v.u2 = 0.0f;
             v.v2 = 0.0f;
             if (raw.vert_stride >= 16) {
-                const uint8_t* uv = vp + 8;
-                v.u2 = bef32(uv);
-                v.v2 = bef32(uv + 4);
+                vr.skip(4);
+                v.u2 = vr.f32();
+                v.v2 = vr.f32();
             }
         }
         if (!valid) continue;
@@ -1120,6 +1367,13 @@ bool load_bsp(Linker& lk, Object* model, BspMesh* out, std::string* error) {
     }
     Package& pkg = *model->package;
     std::vector<uint8_t> owned;
+    if (pkg.summary().is_me()) {
+        Reader r;
+        if (!me_tail(*model, false, owned, r, error)) return false;
+        *out = BspMesh{};
+        out->name = names().str(model->name);
+        return read_bsp_model(owned.data(), owned.size(), r.pos(), &pkg, &lk, out, error);
+    }
     const uint8_t* d = nullptr;
     size_t n = 0;
     size_t pos = 0;

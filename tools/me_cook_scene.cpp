@@ -1,0 +1,381 @@
+// Static scene pass for the supplied PC packages. Link once; use the actual
+// component defaults, local overrides and cross-level material references.
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <map>
+#include <stdexcept>
+#include <string>
+#include <tuple>
+#include <vector>
+
+#include "core/collision.h"
+#include "core/material.h"
+#include "core/me_runtime.h"
+#include "core/props.h"
+#include "me_lightmaps.h"
+#include "me_scene_writer.h"
+#include "vita/scene_batch.h"
+#include "vita/scene_qualification.h"
+
+namespace fs = std::filesystem;
+namespace amr::me {
+
+template<class T>
+T value(const Object* obj, const char* field, PropKind kind) {
+    T result{};
+    if (!obj || !obj->props || !obj->cls) return result;
+    const auto* p = obj->cls->find_prop(names().make(field));
+    if (p && p->pk == kind && p->elem_size >= int(sizeof(T)))
+        std::memcpy(&result, obj->props + p->offset, sizeof result);
+    return result;
+}
+
+bool flag(const Object* obj, const char* field) {
+    const auto* p = obj && obj->cls && obj->props ? obj->cls->find_prop(names().make(field)) : nullptr;
+    return p && p->pk == PropKind::Bool && bool_get(p, obj->props + p->offset);
+}
+
+struct Transform {
+    float m[16]{};
+    bool mirrored = false;
+
+    explicit Transform(Object* component) {
+        float parent[3];
+        collision_component_parent_transform(component->outer, component, m, parent);
+        for (int k = 0; k < 3; ++k)
+            for (int j = 0; j < 3; ++j) m[4*k+j] *= parent[k];
+        Vec3 scale;
+        collision_compose_collection_transform(component, m, &scale);
+        for (int j = 0; j < 3; ++j) {
+            m[j] *= scale.x;
+            m[4+j] *= scale.y;
+            m[8+j] *= scale.z;
+        }
+        mirrored = m[0] * (m[5]*m[10] - m[6]*m[9]) - m[1] * (m[4]*m[10] - m[6]*m[8]) +
+                   m[2] * (m[4]*m[9] - m[5]*m[8]) < 0;
+    }
+    Vec3 point(const Vec3& p) const {
+        auto axis = [&](int i) { return p.x*m[i] + p.y*m[i+4] + p.z*m[i+8] + m[i+12]; };
+        return {axis(0), axis(1), axis(2)};
+    }
+};
+
+struct Cook {
+    Linker& lk;
+    fs::path assets, dst;
+    LightPages pages;
+    TextureCacheSet owners;
+    vita::SceneData scene;
+    std::ofstream levels, views, manifest;
+    std::map<Object*, RenderMesh> meshes;
+    std::map<Object*, MaterialInfo> materials;
+    std::map<std::tuple<Object*, bool, bool>, int> slots;
+    std::map<std::string, int> textures;
+    int placed = 0, hidden = 0, absent = 0, overrides = 0, vertex_lit = 0, atlas_lit = 0;
+    int models = 0, bsp_faces = 0, num_views = 0, starts = 0, override_lists = 0;
+    int override_slots = 0, non_null_slots = 0, loi_actors = 0, loi_draws = 0;
+
+    Cook(Linker& linker, const fs::path& input, const fs::path& output)
+        : lk(linker), assets(input), dst(output), pages(input), owners("", TexturePlatform::GogPC) {
+        scene.flags = vita::kScene16BitLocalIndices | vita::kSceneZUp |
+                      vita::kSceneBakedWorldTransforms | vita::kSceneBakedIrradiance |
+                      vita::kSceneDistinctMaterials;
+        std::fill_n(scene.bounds_min, 3, INFINITY);
+        std::fill_n(scene.bounds_max, 3, -INFINITY);
+        for (auto* file : {&levels, &views, &manifest})
+            file->exceptions(std::ios::failbit | std::ios::badbit);
+        levels.open(dst / "source-map.csv");
+        levels << "first_index,index_count,level\n";
+        views.open(dst / "SP00.vsc.views");
+        views << std::setprecision(9);
+        manifest.open(dst / "materials.tsv");
+        manifest << "material\tflags\ttexture\trule\n";
+    }
+
+    int texture(Object* obj) {
+        if (!obj || !obj->package || obj->export_index < 0) return -1;
+        const auto name = asset_name(obj);
+        auto [it, fresh] = textures.emplace(name, int(scene.textures.size()));
+        if (!fresh) return it->second;
+        TextureData t;
+        std::string error;
+        // Script packages also export shared assets such as DefaultDiffuse.
+        // Those are outside the seven map packages covered by me_cook_assets.
+        const bool level = obj->package->name().compare(0, 9, "Tutorial_") == 0;
+        if (level ? !read_vita_texture((assets / name).string(), &t, &error)
+                  : !load_texture(obj, owners, 256, &t, &error))
+            throw std::runtime_error(obj->path() + ": " + error);
+        size_t first = 0;
+        while (first + 1 < t.mips.size() && std::max(t.mips[first].width, t.mips[first].height) > 256)
+            ++first;
+        t.first_mip += int(first);
+        t.mips.erase(t.mips.begin(), t.mips.begin() + first);
+        if (!write_vita_texture(t, (dst / name).string(), &error)) throw std::runtime_error(error);
+        scene.textures.push_back(name);
+        return it->second;
+    }
+
+    int material(Object* obj, bool lit, bool loi_actor) {
+        auto [entry, added] = materials.try_emplace(obj);
+        auto& info = entry->second;
+        if (added) info = resolve_material(lk, obj);
+        const bool loi = loi_actor && info.has_loi_strength && info.has_loi_color;
+        if (loi) ++loi_draws;
+        auto [it, fresh] = slots.emplace(std::make_tuple(obj, lit, loi), int(scene.materials.size()));
+        if (!fresh) return it->second;
+        vita::SceneMaterial mat;
+        mat.name = obj ? obj->path() : "None";
+        mat.texture_index = texture(info.texture);
+        if (info.two_sided) mat.flags |= vita::kMaterialTwoSided;
+        if (lit) mat.flags |= vita::kMaterialVertexLight;
+        if (loi) {
+            mat.flags |= vita::kMaterialRunnerVision;
+            std::copy_n(info.loi_color, 3, mat.loi_color);
+        }
+        switch (info.blend) {
+        case MaterialBlend::Masked: mat.flags |= vita::kMaterialMasked; break;
+        case MaterialBlend::Translucent: mat.flags |= vita::kMaterialTranslucent; break;
+        case MaterialBlend::Additive: mat.flags |= vita::kMaterialAdditive; break;
+        case MaterialBlend::Modulate: mat.flags |= vita::kMaterialModulate; break;
+        case MaterialBlend::Opaque: break;
+        }
+        manifest << mat.name << '\t' << mat.flags << '\t'
+                 << (mat.texture_index < 0 ? "-" : scene.textures[mat.texture_index]) << '\t' << info.rule << '\n';
+        scene.materials.push_back(std::move(mat));
+        return it->second;
+    }
+
+    void emit(const std::string& level, const std::vector<RenderVertex>& verts,
+              const std::vector<uint32_t>& indices, uint32_t first, uint32_t count, Object* mat,
+              const Transform* pose, const MeLightMap* light = nullptr, int channel = 0,
+              const RenderMesh* mesh = nullptr, bool loi_actor = false) {
+        if (!count) return;
+        const bool vertex = light && light->type == MeLightMap::Type::Vertex;
+        vita::SceneDraw draw;
+        draw.flags = pose ? 0 : 1;
+        draw.first_vertex = uint32_t(scene.vertices.size());
+        draw.first_index = uint32_t(scene.indices.size());
+        draw.index_count = count;
+        draw.material_index = material(mat, vertex, loi_actor);
+        const auto& info = materials.at(mat);
+        std::vector<int32_t> local(verts.size(), -1);
+        for (size_t j = first; j < size_t(first) + count; ++j) {
+            const uint32_t id = indices.at(j);
+            int32_t& index = local.at(id);
+            if (index < 0) {
+                if (draw.vertex_count >= 65535) throw std::runtime_error("section exceeds local index limit");
+                index = int32_t(draw.vertex_count++);
+                const auto& src = verts[id];
+                const auto pos = pose ? pose->point(src.pos) : src.pos;
+                const float xyz[] = {pos.x, pos.y, pos.z};
+                for (int k = 0; k < 3; ++k) {
+                    if (!std::isfinite(xyz[k])) throw std::runtime_error("nonfinite world coordinate");
+                    scene.bounds_min[k] = std::min(scene.bounds_min[k], xyz[k]);
+                    scene.bounds_max[k] = std::max(scene.bounds_max[k], xyz[k]);
+                }
+                vita::SceneVertex v;
+                v.x = pos.x; v.y = pos.y; v.z = pos.z;
+                v.u = float_to_half(src.u * info.uv_scale[0]);
+                v.v = float_to_half(src.v * info.uv_scale[1]);
+                if (vertex) vertex_light(v, *light, id);
+                else if (light && light->type == MeLightMap::Type::Atlas) {
+                    v.u2 = float_to_half(channel == 0 ? src.u : channel == 1 ? src.u2 : mesh->uv3.at(id)[0]);
+                    v.v2 = float_to_half(channel == 0 ? src.v : channel == 1 ? src.v2 : mesh->uv3.at(id)[1]);
+                }
+                scene.vertices.push_back(v);
+            }
+            scene.indices.push_back(uint16_t(index));
+            if (pose && pose->mirrored && (j - first) % 3 == 2)
+                std::iter_swap(scene.indices.end() - 1, scene.indices.end() - 2);
+        }
+        levels << draw.first_index << ',' << count << ',' << level << '\n';
+        scene.draws.push_back(draw);
+    }
+
+    void component(Object* obj) {
+        auto* asset = value<Object*>(obj, "StaticMesh", PropKind::Object);
+        if (!asset || !obj->outer || !obj->outer->cls) { ++absent; return; }
+        const auto owner = obj->outer->cls->name;
+        const auto array = value<ScriptArray>(obj, "Materials", PropKind::Array);
+        if (array.num > 0) ++override_lists;
+        override_slots += array.num;
+        for (int i = 0; i < array.num; ++i)
+            if (static_cast<Object**>(array.data)[i]) ++non_null_slots;
+        const bool mobile = owner == names().make("InterpActor");
+        const bool hidden_game = flag(obj, "HiddenGame") || flag(obj->outer, "bHidden");
+        if ((!mobile && hidden_game) || owner == names().make("CameraActor")) {
+            ++hidden;
+            return;
+        }
+        auto& mesh = meshes[asset];
+        std::string why;
+        if (!mesh.ok && !load_static_mesh(lk, asset, &mesh, &why))
+            throw std::runtime_error(asset->path() + ": " + why);
+        std::vector<MeLightMap> lods;
+        if (!read_me_lightmaps(lk, obj, &lods, &why)) throw std::runtime_error(obj->path() + ": " + why);
+        const auto* light = lods.empty() ? nullptr : &lods[0];
+        const auto channel = mesh.lightmap_channel;
+        if (light && light->type == MeLightMap::Type::Atlas &&
+            (channel < 0 || uint32_t(channel) >= mesh.num_tex_coords))
+            throw std::runtime_error(asset->path() + ": missing lightmap UV channel");
+        if (light && light->type == MeLightMap::Type::Vertex) {
+            if (light->directional.size() != mesh.vertices.size())
+                throw std::runtime_error(obj->path() + ": FLightMap1D count differs from LOD0");
+            ++vertex_lit;
+        }
+        const auto first_draw = scene.draws.size(), first_vertex = scene.vertices.size();
+        const Transform pose(obj);
+        const bool loi_actor = flag(obj->outer, "bLOIObject");
+        if (loi_actor) ++loi_actors;
+        for (const auto& s : mesh.sections) {
+            Object* mat = s.material;
+            if (array.data && s.source_index >= 0 && s.source_index < array.num) {
+                auto* replacement = static_cast<Object**>(array.data)[s.source_index];
+                if (replacement) { mat = replacement; ++overrides; }
+            }
+            emit(obj->package->name(), mesh.vertices, mesh.indices, s.first_index, s.index_count,
+                 mat, &pose, light, channel, &mesh, loi_actor);
+        }
+        if (scene.draws.size() == first_draw) throw std::runtime_error(obj->path() + ": empty mesh");
+        if (mobile) {
+            SceneBinding binding;
+            if (!capture_scene_binding(obj, &binding))
+                throw std::runtime_error(obj->path() + ": unsupported InterpActor binding");
+            for (size_t j = first_draw; j < scene.draws.size(); ++j) {
+                scene.draws[j].binding_index = int32_t(scene.bindings.size());
+                if (hidden_game) scene.draws[j].flags |= vita::kSceneInitiallyHidden;
+            }
+            scene.bindings.push_back(std::move(binding));
+        }
+        if (light && light->type == MeLightMap::Type::Atlas) {
+            const int binding = pages.append(scene, *light, asset->path() + " UV" +
+                std::to_string(channel) + " " + obj->path(), first_vertex);
+            for (size_t j = first_draw; j < scene.draws.size(); ++j) scene.draws[j].lightmap_index = binding;
+            ++atlas_lit;
+        }
+        ++placed;
+    }
+
+    void collect(Object* obj) {
+        if (!obj || !obj->cls || !obj->package || obj->export_index < 0) return;
+        const auto kind = obj->cls->name;
+        if (kind == names().make("StaticMeshComponent")) component(obj);
+        if (kind == names().make("Model") && obj->outer && obj->outer->cls &&
+            obj->outer->cls->name == names().make("Level")) {
+            BspMesh bsp;
+            std::string why;
+            if (!load_bsp(lk, obj, &bsp, &why)) throw std::runtime_error(obj->path() + ": " + why);
+            for (const auto& d : bsp.draws)
+                emit(obj->package->name(), bsp.vertices, bsp.indices, d.first_index, d.index_count, d.material, nullptr);
+            ++models;
+            bsp_faces += int(bsp.triangles);
+        }
+        // Qualification views use the authored start checkpoint and two
+        // tutorial starts. These are not gameplay spawn/eye transforms.
+        if (kind == names().make("TdCheckpoint") ||
+            (kind == names().make("TdTutorialStart") && starts++ < 2)) {
+            const auto pos = value<Vec3>(obj, "Location", PropKind::Struct);
+            const auto rot = value<Rot3>(obj, "Rotation", PropKind::Struct);
+            views << pos.x << ' ' << pos.y << ' ' << pos.z << ' ' << int16_t(rot.yaw) * (360. / 65536)
+                  << ' ' << int16_t(rot.pitch) * (360. / 65536) << " 90\n";
+            ++num_views;
+        }
+    }
+
+    void finish() {
+        levels.close(); views.close(); manifest.close();
+        std::printf("placements=%d absent=%d hidden=%d overrides=%d atlas=%d vertex=%d BSP=%d/%d views=%d\n",
+                    placed, absent, hidden, overrides, atlas_lit, vertex_lit, models, bsp_faces, num_views);
+        std::printf("SP00 bindings=%zu material_lists=%d\n", scene.bindings.size(), override_lists);
+        std::printf("SP00 slots=%d non_null=%d LOI actors=%d draws=%d\n",
+                    override_slots, non_null_slots, loi_actors, loi_draws);
+        if (models != 7 || num_views != 3 || atlas_lit != 1492 || !vertex_lit || !overrides ||
+            scene.bindings.size() != 27 || override_lists != 480 || override_slots != 608 ||
+            non_null_slots != 552 || overrides != 533)
+            throw std::runtime_error("incomplete SP00 graph");
+        pages.bake(scene, dst);
+        const auto path = dst / "SP00.vsc";
+        write_scene(path, scene);
+        vita::SceneData reread, mapped;
+        std::string error;
+        if (!vita::load_scene_file(path.string(), &reread, &error) ||
+            !vita::batch_irradiance_scene(reread, &mapped, &error))
+            throw std::runtime_error("scene validation: " + error);
+        if (scene.triangle_count() != mapped.triangle_count() || scene.indices != reread.indices)
+            throw std::runtime_error("draw topology lost in roundtrip");
+        if (scene.bindings.size() != reread.bindings.size() || scene.draws.size() != reread.draws.size())
+            throw std::runtime_error("draw or binding count changed in roundtrip");
+        for (size_t i = 0; i < scene.materials.size(); ++i) {
+            const auto& a = scene.materials[i];
+            const auto& b = reread.materials.at(i);
+            if (a.name != b.name || a.flags != b.flags || a.texture_index != b.texture_index ||
+                std::memcmp(a.loi_color, b.loi_color, sizeof a.loi_color))
+                throw std::runtime_error("changed material: " + a.name);
+        }
+        for (size_t i = 0; i < scene.bindings.size(); ++i) {
+            const auto& a = scene.bindings[i];
+            const auto& b = reread.bindings[i];
+            if (a.actor != b.actor || a.component != b.component || a.level != b.level ||
+                std::memcmp(a.baked_actor, b.baked_actor, sizeof a.baked_actor))
+                throw std::runtime_error("changed binding: " + a.actor);
+        }
+        for (size_t i = 0; i < scene.draws.size(); ++i) {
+            const auto& a = scene.draws[i];
+            const auto& b = reread.draws[i];
+            if (a.material_index != b.material_index || a.binding_index != b.binding_index ||
+                a.lightmap_index != b.lightmap_index || a.flags != b.flags ||
+                a.first_index != b.first_index || a.index_count != b.index_count ||
+                a.first_vertex != b.first_vertex || a.vertex_count != b.vertex_count)
+                throw std::runtime_error("changed draw: " + std::to_string(i));
+        }
+        size_t arena = 0;
+        for (const auto& name : reread.textures) {
+            vita_check(name, arena);
+        }
+        std::printf("VSC1 vertices=%zu triangles=%zu draws=%zu textured=%zu batches=%zu materials=%zu "
+                    "masked=%zu translucent=%zu additive=%zu two_sided=%zu VTX1=%zu arena=%zu\n",
+                    scene.vertices.size(), scene.triangle_count(), scene.draws.size(), scene.textured_draws(),
+                    mapped.draws.size(), scene.materials.size(), scene.masked_draws(), scene.translucent_draws(),
+                    scene.additive_draws(), scene.two_sided_draws(), scene.textures.size(), arena);
+    }
+
+    void vita_check(const std::string& name, size_t& arena) const {
+        VitaTextureChain chain;
+        std::string why;
+        if (!scan_vita_texture_chain((dst / name).string(), &chain, &why))
+            throw std::runtime_error(name + ": " + why);
+        arena += vita_texture_scene_arena_bytes(chain, true);
+    }
+};
+}  // namespace amr::me
+
+int main(int argc, char** argv) try {
+    if (argc != 4) {
+        std::fprintf(stderr, "usage: me_cook_scene <data root> <full VTX1 dir> <new output dir>\n");
+        return 2;
+    }
+    if (!fs::is_directory(argv[2]) || !fs::create_directory(argv[3]))
+        throw std::runtime_error("expected existing VTX1 directory and new external destination");
+    amr::MeRuntime runtime;
+    const auto log = [](const std::string& message) { std::puts(message.c_str()); };
+    if (!runtime.boot(argv[1], "INT", log, amr::MeRuntime::Use::OfflineCook)) return 1;
+    amr::me::Cook cook(runtime.linker, argv[2], argv[3]);
+    for (const auto& file : fs::recursive_directory_iterator(fs::path(argv[1]) / "game/TdGame/CookedPC")) {
+        if (file.is_regular_file() && amr::NameTable::lower(file.path().extension().string()) == ".upk")
+            cook.owners.add_pc_owner(file.path().stem().string(), file.path().string());
+    }
+    for (size_t n = 0; n < runtime.linker.packages().size(); ++n) {
+        if (runtime.linker.packages()[n]->name().compare(0, 9, "Tutorial_") != 0) continue;
+        for (auto* obj : runtime.linker.package_exports(n)) cook.collect(obj);
+    }
+    cook.finish();
+    return 0;
+} catch (const std::exception& e) {
+    std::fprintf(stderr, "me_cook_scene: %s\n", e.what());
+    return 1;
+}

@@ -142,6 +142,48 @@ std::vector<Candidate> material_candidates(Object* material) {
 
 Object* parent_of(Object* material);
 
+// PC Runner Vision is driven by the actor and named parameters, not the
+// material's display name. The closest MIC's vector override wins.
+void collect_loi(Object* material, MaterialInfo& info) {
+    if (!material->props) return;
+    const auto read_color = [&](const uint8_t* src, const Property* p) {
+        if (info.has_loi_color || !p || p->pk != PropKind::Struct || p->elem_size < 12) return;
+        float rgb[3];
+        std::memcpy(rgb, src + p->offset, sizeof rgb);
+        for (float c : rgb) if (!std::isfinite(c) || c < 0) return;
+        std::memcpy(info.loi_color, rgb, sizeof rgb);
+        info.has_loi_color = true;
+    };
+    auto* vp = find_prop(material, "VectorParameterValues");
+    auto* inner = vp && vp->pk == PropKind::Array ? prop_inner(vp) : nullptr;
+    auto* type = inner ? prop_struct_type(inner) : nullptr;
+    if (type && inner->elem_size > 0) {
+        const auto* name = type->find_prop(names().make("ParameterName"));
+        const auto* color = type->find_prop(names().make("ParameterValue"));
+        const auto& values = *reinterpret_cast<const ScriptArray*>(material->props + vp->offset);
+        if (name && name->pk == PropKind::Name && values.data) {
+            for (int i = 0; i < values.num; ++i) {
+                const auto* row = static_cast<const uint8_t*>(values.data) + size_t(i) * inner->elem_size;
+                Name n;
+                std::memcpy(&n, row + name->offset, sizeof n);
+                if (n == names().make("LOI_Color")) read_color(row, color);
+            }
+        }
+    }
+    const auto* ep = find_prop(material, "Expressions");
+    if (!ep || ep->pk != PropKind::Array) return;
+    const auto& expressions = *reinterpret_cast<const ScriptArray*>(material->props + ep->offset);
+    for (int i = 0; expressions.data && i < expressions.num; ++i) {
+        auto* e = static_cast<Object* const*>(expressions.data)[i];
+        if (!e || !e->props) continue;
+        const auto param = lower(expression_parameter(e));
+        if (param == "loi_strength" && class_named(e, "MaterialExpressionScalarParameter"))
+            info.has_loi_strength = true;
+        if (param == "loi_color" && class_named(e, "MaterialExpressionVectorParameter"))
+            read_color(e->props, find_prop(e, "DefaultValue"));
+    }
+}
+
 // One scalar parameter value from an instance, walking the parent chain.
 bool scalar_parameter(Object* material, const char* name, float* out) {
     const Name want = names().make(name);
@@ -353,6 +395,7 @@ MaterialInfo resolve_material(Linker& lk, Object* material) {
         Object* walk = material;
         for (int depth = 0; walk && depth < 16; ++depth) {
             inherit_flags(walk, &info);
+            if (lk.profile() == GameProfile::MirrorsEdge) collect_loi(walk, info);
             walk = parent_of(walk);
         }
     }

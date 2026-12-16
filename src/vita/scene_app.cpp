@@ -5,6 +5,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <utility>
 #include <vector>
 
 #include <psp2/ctrl.h>
@@ -88,12 +89,12 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         log_line(log, "scene: renderer init failed: %s", renderer.error());
         return 1;
     }
-    if (!renderer.configure_lod(options.lod,options.scene_path,scene) || !renderer.upload_scene(scene, options.texture_dir, log)) {
+    if (!renderer.configure_lod(options.lod,options.scene_path,scene) ||
+        !renderer.upload_scene(std::move(scene), options.texture_dir, log)) {
         log_line(log, "scene: upload failed: %s", renderer.error());
         renderer.shutdown();
         return 1;
     }
-    if(options.qualification) scene = SceneData{}; // CPU source is no longer needed after upload.
     const RenderStats& rs = renderer.stats();
     log_line(log,
              "render totals: %d textures %u B, vertex %u B, index %u B, cdram %u B, "
@@ -103,7 +104,13 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
              rs.shader_bytes, rs.draws, rs.triangles);
 
     Camera camera;
-    camera_at_player_start(&camera);
+    if (scripted) {
+        const auto& start = options.views.front();
+        camera.x = start.x; camera.y = start.y; camera.z = start.z;
+        camera.yaw = start.yaw * kPi / 180;
+        camera.pitch = start.pitch * kPi / 180;
+        camera.fov_y = camera_vertical_fov(start.hfov, 960.f / 544.f);
+    } else camera_at_player_start(&camera);
     log_line(log, "camera start (%.0f %.0f %.0f) yaw %.2f deg pitch %.2f deg, fov %.0f, "
                   "near %.0f far %.0f UE units",
              camera.x, camera.y, camera.z, camera.yaw * 180.0f / kPi,
@@ -155,6 +162,11 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             log_line(log, "scene: START pressed, stopping");
             break;
         }
+#ifdef ME_VITA
+        // Inspect the authored full-strength LOI tint without simulating the
+        // tutorial controller's distance, hint or checkpoint state.
+        renderer.set_runner_vision((pad.buttons & SCE_CTRL_SQUARE) != 0);
+#endif
         const unsigned long long tick = now_us();
         float dt = float(double(tick - last) / 1.0e6);
         if (dt > 0.1f) dt = 0.1f;
