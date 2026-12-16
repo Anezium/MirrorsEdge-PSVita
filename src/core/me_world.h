@@ -20,6 +20,7 @@ struct MeNativeState {
     };
     std::unordered_map<Object*, Tilt> tilt;
     Object* ts_system = nullptr;
+    float near_clip = 10.f;
 };
 
 inline void me_volume_key(std::vector<uint8_t>& key) {

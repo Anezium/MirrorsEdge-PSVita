@@ -46,5 +46,32 @@ The original play probe crashed on a write to `TimerTimeDilation`. The PC
 `Engine.Actor.TimerData` exports only TimerObj, Count, Rate, FuncName and
 bLoop. Both the set and tick paths now support that layout. The next probe
 reached `TdSPTutorialGame` and `TdPlayerController` login but failed during
-InitInputSystem; this is not playable. No device metrics in `ME_SP00.md`
-apply to the corrected assets until another physical qualification.
+InitInputSystem. No device metrics in `ME_SP00.md` apply to the corrected
+assets until another physical qualification.
+
+## Stationary startup (host)
+
+`$D/reports/me-j3-fresh-*.log` covers the 1131 unit cases, loader smoke,
+collision, scene, LOD and both world runs. All eight ALC images, VSC and
+LOD in `$D/world-qual-3/fresh` match the previous cook by SHA-256.
+Offline registration plus the rotation check: 232 VM calls, zero errors.
+
+`--play` selected `TdSPTutorialGame`, created the local player, input and
+camera, then ran the script's PostLogin/RestartPlayer. At frame 60:
+
+- 35 sequences, 231 events, 41 activations, 16847 VM calls and 310571
+  steps including the checks. No failed events or missing natives.
+- `TdTutorialPawn` at (-4813.6, -7903.8, 5850.0), `MOVE_Walking`.
+  The test checks both Pawn and myPawn: the parent Possess can set Pawn
+  and fail before its override assigns myPawn. In that case PlayerMove
+  used to access a null context for GetWalkAcceleration at offset 908.
+- 94 movement slots, 61 private move objects. Right, left and generic
+  wall-run states (4, 5, 40) share the instance created from class 40.
+  CacheAnimNodes found both private MasterSync nodes. Graph lookup
+  precedes mesh decoding; these checks do not certify a skinned pose.
+
+No audio manifest was configured (`ready=0`). Group gain was exercised
+on the mixer, not on a speaker. The unexercised arm material/pose path
+and team formations still fail explicitly if requested. No controller
+motion, parkour, replay, checkpoint completion or Vita FPS is inferred
+from this run.

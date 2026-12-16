@@ -2,6 +2,7 @@
 #include "me_world.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <limits>
 #include <stdexcept>
@@ -189,6 +190,149 @@ void set_aim_profile(Vm& vm, Frame& f, Object* node, uint8_t*) {
     }
 }
 
+void set_difficulty(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
+    const int level = vm.get_int(f);
+    vm.finish(f);
+    if (level < 0 || level > 2) return;
+    // 0x012b25c0 selects the same column in the six per-pawn settings.
+    const char* columns[] = {"Easy", "Medium", "Hard"};
+    for (const char* key : {"ArmorBulletsHead", "ArmorBulletsBody", "ArmorBulletsLegs",
+                            "ArmorMeleeHead", "ArmorMeleeBody", "ArmorMeleeLegs"}) {
+        const auto settings = std::string(key) + "Settings";
+        auto* table = field(pawn->cls, settings.c_str(), PropKind::Struct);
+        auto* src = field(prop_struct_type(table), columns[level], PropKind::Float);
+        auto* dest = field(pawn->cls, key, PropKind::Float);
+        std::memcpy(pawn->props + dest->offset, pawn->props + table->offset + src->offset, sizeof(float));
+    }
+}
+
+void mobility(Vm& vm, Frame& f, Object* pawn, uint8_t* result) {
+    vm.finish(f);
+    const float level = vm.world->get_float(pawn, "TaserDamageLevel");
+    const float value = std::clamp(1.f - level * .01f, 0.f, 1.f);
+    if (result) std::memcpy(result, &value, sizeof value);
+}
+
+void regenerate_health(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
+    const float dt = vm.get_float(f);
+    vm.finish(f);
+    auto& w = *vm.world;
+    const float elapsed = w.get_float(pawn, "TimeSinceLastDamage") + dt;
+    const float recovery = w.get_float(pawn, "TimeSinceLastTaserDamage") + dt;
+    w.set_float(pawn, "TimeSinceLastDamage", elapsed);
+    w.set_float(pawn, "TimeSinceLastTaserDamage", recovery);
+    const auto health = read_int(pawn, "Health");
+    const auto maximum = read_int(pawn, "MaxHealth");
+    if (elapsed >= w.get_float(pawn, "RegenerateDelay") && health >= 0 && health < maximum) {
+        float fraction = w.get_float(pawn, "HealthFrac") + dt*w.get_float(pawn, "RegenerateHealthPerSecond");
+        // 0x012b195f sets MXCSR to 0x3f80 (round down) for this conversion.
+        const int points = ue_trunc(std::floor(fraction));
+        if (points > 0) {
+            fraction -= float(points);
+            const int updated = health + std::min(points, maximum - health);
+            std::memcpy(pawn->props + field(pawn->cls, "Health", PropKind::Int)->offset, &updated, sizeof updated);
+        }
+        w.set_float(pawn, "HealthFrac", fraction);
+    }
+    auto decay = [&](const char* amount, const char* rate) {
+        const auto previous = w.get_float(pawn, amount);
+        if (previous > 0.f) w.set_float(pawn, amount, std::max(0.f, previous - dt*w.get_float(pawn, rate)));
+    };
+    decay("StunDamageLevel", "RegenerateFromStunPerSecond");
+    if (recovery >= w.get_float(pawn, "TaserRegenerateDelay"))
+        decay("TaserDamageLevel", "RegenerateFromTaserPerSecond");
+}
+
+void velocity_variables(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
+    vm.finish(f);
+    auto& w = *vm.world;
+    auto velocity = w.get_vec(pawn, "Velocity");
+    auto update = [&](const char* magnitude, const char* direction) {
+        const float speed = detmath::sqrt(length_squared(velocity));
+        if (speed <= 1.e-8f) {
+            w.set_float(pawn, magnitude, 0.f);
+            w.set_vec(pawn, direction, {});
+        } else {
+            const float scale = 1.f / speed;
+            w.set_float(pawn, magnitude, speed);
+            w.set_vec(pawn, direction, {velocity.x * scale, velocity.y * scale, velocity.z * scale});
+        }
+    };
+    update("VelocityMagnitude", "VelocityDir");
+    velocity.z = 0.f;
+    update("VelocityMagnitude2D", "VelocityDir2D");
+}
+
+void walk_acceleration(Vm& vm, Frame& f, Object* pawn, uint8_t* result) {
+    const float forward = vm.get_float(f);
+    const float strafe = vm.get_float(f);
+    vm.get_int(f);  // DeltaRotation is consumed, but not used by 0x012b57f0.
+    const float dt = vm.get_float(f);
+    vm.finish(f);
+    auto& w = *vm.world;
+    const auto rot = w.get_rot(pawn, "Rotation");
+    float x[3], y[3], z[3];
+    rot_axes(rot.pitch, rot.yaw, rot.roll, x, y, z);
+    Vec3 direction{forward*x[0] + strafe*y[0], forward*x[1] + strafe*y[1], forward*x[2] + strafe*y[2]};
+    const float size2 = length_squared(direction);
+    Vec3 acc{};
+    if (size2 < 1.e-8f) {
+        w.set_float(pawn, "SpeedSprintEnergy", 0.f);
+    } else {
+        const float scale = 1.f / detmath::sqrt(size2);
+        direction = {direction.x*scale, direction.y*scale, direction.z*scale};
+        auto dot = [](const float* axis, Vec3 v) { return axis[0]*v.x + axis[1]*v.y + axis[2]*v.z; };
+        const float along = dot(x, direction);
+        const float base = w.get_float(pawn, "SpeedMaxBaseVelocity");
+        const float minimum = w.get_float(pawn, "SpeedMinBaseVelocity");
+        float energy = w.get_float(pawn, "SpeedSprintEnergy");
+        if (energy > 0.f) {
+            const auto decay = w.get_float(pawn, "SpeedEnergyDecelerationTime");
+            if (!(decay > 0.f)) vm.fail(&f, "invalid sprint deceleration time");
+            const float alignment = std::clamp(along, 0.f, .9f);
+            const float loss = 1.f - detmath::pow(alignment, w.get_float(pawn, "SpeedEnergyDecelerationExponent"));
+            energy = std::max(0.f, energy - (w.get_float(pawn, "GroundSpeed") - base) * loss / decay * dt);
+            w.set_float(pawn, "SpeedSprintEnergy", energy);
+        }
+        // Keep the minimum speed in the normalized direction; scale only
+        // the remaining speed by stick deflection. Ground drag is absent in air.
+        const float extra = base - minimum + energy;
+        const Vec3 v = w.get_vec(pawn, "Velocity");
+        const float ax = (along*minimum + forward*extra - dot(x, v)) *
+                         w.get_float(pawn, "SpeedWalkVelocityAccelerationFactor");
+        const float ay = (dot(y, direction)*minimum + strafe*extra - dot(y, v)) *
+                         w.get_float(pawn, "SpeedStrafeVelocityAccelerationFactor");
+        float drag = 0.f;
+        if (w.get_byte(pawn, "Physics") != PHYS_Falling) {
+            auto* volume = w.get_object(pawn, "PhysicsVolume");
+            if (!volume) volume = w.get_object(w.world_info(), "DefaultPhysicsVolume");
+            drag = .1f * (volume ? w.get_float(volume, "GroundFriction") : kDefaultGroundFriction);
+        }
+        auto axis = [&](int i, float speed) {
+            return .1f * std::floor((ax*x[i] + ay*y[i] + drag*speed) * 10.f + .5f);
+        };
+        acc = {axis(0, v.x), axis(1, v.y), axis(2, v.z)};
+    }
+    if (result) std::memcpy(result, &acc, sizeof acc);
+}
+
+void update_arms(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
+    vm.get_float(f);
+    vm.finish(f);
+    // 0x012b48c0 operates only when the active Mesh has a constant
+    // material instance at index zero. Do not mutate a shared asset.
+    auto* p = field(pawn->cls, "Mesh", PropKind::Component);
+    Object* mesh;
+    std::memcpy(&mesh, pawn->props + p->offset, sizeof mesh);
+    if (!mesh) return;
+    Array materials(mesh, "Materials", PropKind::Object);
+    if (!materials.values.num) return;
+    Object* material;
+    std::memcpy(&material, materials.at(0), sizeof material);
+    if (!material || !material->is_a(vm.linker().find_class("Engine.MaterialInstanceConstant"))) return;
+    vm.fail(&f, "first-person material requires a decoded arm pose");
+}
+
 void update_player_navigation(Vm& vm, Frame& f, Object* manager, uint8_t*) {
     vm.finish(f);
     auto& w = *vm.world;
@@ -271,6 +415,88 @@ void get_equipment_type(Vm& vm, Frame& f, Object* pawn, uint8_t* result) {
     if (result) *result = equipment_type(*vm.world, pawn);
 }
 
+void walking_state(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
+    vm.finish(f);
+    auto& w = *vm.world;
+    auto state = w.get_byte(pawn, "OverrideWalkingState");
+    if (state == 6) {  // WAS_None: use horizontal speed and the pawn's thresholds.
+        const auto v = w.get_vec(pawn, "Velocity");
+        const auto speed = detmath::sqrt(v.x*v.x + v.y*v.y);
+        state = 0;
+        for (auto* threshold : {"SneakVelocity", "WalkVelocity", "JogVelocity", "RunVelocity", "SprintVelocity"}) {
+            if (speed < w.get_float(pawn, threshold)) break;
+            ++state;
+        }
+        if (equipment_type(w, pawn) == 1) {
+            if (state == 1) state = 2;
+            if (state == 5) state = 4;
+        }
+    }
+    w.set_byte(pawn, "CurrentWalkingState", state);
+}
+
+void set_material_scalar(Object* instance, Name key, float value) {
+    Array scalars(instance, "ScalarParameterValues", PropKind::Struct);
+    auto* type = prop_struct_type(scalars.inner);
+    auto* name = field(type, "ParameterName", PropKind::Name);
+    auto* amount = field(type, "ParameterValue", PropKind::Float);
+    int i = 0;
+    for (; i < scalars.values.num; ++i) {
+        Name current;
+        std::memcpy(&current, scalars.at(i) + name->offset, sizeof current);
+        if (current == key) break;
+    }
+    if (i == scalars.values.num) {
+        scalars.resize(i + 1);
+        std::memcpy(scalars.at(i) + name->offset, &key, sizeof key);
+    }
+    std::memcpy(scalars.at(i) + amount->offset, &value, sizeof value);
+}
+
+void hud_post_process(Vm& vm, Frame& f, Object* hud, uint8_t*) {
+    const float dt = vm.get_float(f);
+    const float real = vm.get_float(f);
+    vm.finish(f);
+    auto& w = *vm.world;
+    auto* effect = w.get_object(hud, "FadeEffect");
+    if (!effect || !w.get_bool(effect, "bShowInGame")) return;
+    const bool in = w.get_bool(hud, "bIsFadingIn");
+    const float previous = w.get_float(hud, "FadeAmount");
+    if (!in && previous <= 0.f) return;
+    const float delta = std::min(.066f, w.get_bool(hud, "bUseRealTimeFade") ? real : dt);
+    const char* duration = in ? "FadeInTime" : "FadeOutTime";
+    const float seconds = w.get_float(hud, duration);
+    const float step = seconds > 0.f ? delta / seconds : 1.f;
+    const auto t = std::clamp(previous + (in ? step : -step), 0.f, 1.f);
+    w.set_float(hud, "FadeAmount", t);
+    if ((in && t == 1.f) || (!in && t == 0.f)) {
+        if (in) w.set_bool(effect, "bShowInGame", false);
+        auto* defaults = vm.linker().find_class("TdGame.TdHUD")->cdo;
+        w.set_float(hud, duration, w.get_float(defaults, duration));
+        const float latent = w.get_float(hud, "LatentFadeIn");
+        const bool reverse = !in && latent > 0.f;
+        auto* callback = field(hud->cls, reverse ? "__OnMaxFade__Delegate" : "__OnDoneFade__Delegate",
+                               PropKind::Delegate);
+        ScriptDelegate d;
+        std::memcpy(&d, hud->props + callback->offset, sizeof d);
+        if (d.object && !d.function.none()) {
+            w.event(d.object, names().str(d.function).c_str());
+            prop_destroy(callback, hud->props + callback->offset);
+        }
+        if (reverse) {
+            w.set_bool(hud, "bIsFadingIn", true);
+            w.set_float(hud, "FadeInTime", std::max(.0166f, latent));
+            w.set_float(hud, "FadeOutTime", 0.f);
+            w.set_float(hud, "LatentFadeIn", 0.f);
+        }
+        if (in) return;
+    }
+    auto* instance = w.get_object(hud, "FadeEffectMaterialInstance");
+    if (!instance || instance->package) vm.fail(&f, "missing private HUD fade material");
+    // PC 0x01267330 evaluates a cubic with zero tangents.
+    set_material_scalar(instance, names().make("FadeInAmount"), t*t*(3.f - 2.f*t));
+}
+
 // 0x012b4f10: two hand sweeps, offset to either side of the body. The
 // velocity projection extends the reach when running towards a wall.
 uint8_t wall_contact(World& w, Object* pawn) {
@@ -335,6 +561,26 @@ void update_wall(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
     high.pitch = 32768;
     w.set_rot(pawn, "MinLookConstraint", low);
     w.set_rot(pawn, "MaxLookConstraint", high);
+}
+
+void local_enemies(Vm& vm, Frame& f, Object* pc, uint8_t*) {
+    uint8_t scratch[sizeof(Object*)]{};
+    auto* out = vm.get_ref(f, scratch);
+    vm.finish(f);
+    Array list(pc, "LocalEnemies", PropKind::Struct);
+    const auto* enemy = field(prop_struct_type(list.inner), "Enemy", PropKind::Object);
+    const int count = list.values.num;
+    int i = 0;
+    vm.iterate(f, [&] {
+        Object* other = nullptr;
+        while (i < count && i < list.values.num) {
+            std::memcpy(&other, list.at(i++) + enemy->offset, sizeof other);
+            if (vm.world->is_live(other)) break;
+            other = nullptr;
+        }
+        if (out) std::memcpy(out, &other, sizeof other);
+        return other != nullptr;
+    });
 }
 
 void maintain_enemies(Vm& vm, Frame& f, Object* pc, uint8_t*) {
@@ -415,6 +661,16 @@ void register_me_player_natives(Vm& vm) {
         {"TdGame.TdPawn.IsInMove", is_in_move},
         {"TdGame.TdPawn.SyncLegMovement", sync_legs},
         {"TdGame.TdPawn.SetRootOffset", set_root_offset},
+        {"TdGame.TdPawn.SetArmorDifficultyLevel", set_difficulty},
+        {"TdGame.TdPawn.GetMobilityMultiplier", mobility},
+        {"TdGame.TdPawn.GetWalkAcceleration", walk_acceleration},
+        {"TdGame.TdPawn.UpdateVelocityVariables", velocity_variables},
+        {"TdGame.TdPawn.UpdateWalkingState", walking_state},
+        {"TdGame.TdPawn.RegenerateHealth", regenerate_health},
+        {"TdGame.TdHUD.SetPostProcessVars", hud_post_process},
+        {"TdGame.TdPlayerController.LocalEnemyActors", local_enemies},
+        {"TdGame.TdPlayerPawn.GetMobilityMultiplier", mobility},
+        {"TdGame.TdPlayerPawn.Update1pArms", update_arms},
         {"TdGame.TdPawn.GetWeaponType", get_equipment_type},
         {"TdGame.TdPlayerPawn.CheckAgainstWall", check_wall},
         {"TdGame.TdPlayerPawn.UpdateAgainstWall", update_wall},

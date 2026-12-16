@@ -113,6 +113,56 @@ void set_audio_group_volume(Vm& vm, Frame& f, Object*, uint8_t*) {
     if (auto* audio = audio_instance(vm)) audio->set_group_volume(names().str(group), gain);
 }
 
+void set_near_clip(Vm& vm, Frame& f, Object*, uint8_t*) {
+    const float value = vm.get_float(f);
+    vm.finish(f);
+    state(vm, f).near_clip = value;
+}
+
+void modified_post(Vm& vm, Frame& f, Object* info, uint8_t* result) {
+    vm.finish(f);
+    if (!result) return;
+    auto* base = vm.world->prop_of(info, "DefaultPostProcessSettings");
+    auto* pc = vm.world->prop_of(info, "DefaultPostProcessSettingsModifierPC");
+    auto* settings = prop_struct_type(base);
+    auto* modifier = prop_struct_type(pc);
+    if (!settings || !modifier) vm.fail(&f, "missing PC post-process settings");
+    const auto* src = info->props + base->offset;
+    const auto* changes = info->props + pc->offset;
+    struct_copy(settings, result, src);
+    // GOG 0x00c0f820: offsets are additive; the 16 RGB slopes have
+    // identity 1 rather than 0. Never accumulate changes on WorldInfo.
+    auto add = [](uint8_t* dst, const uint8_t* delta, int count, float identity) {
+        for (int i = 0; i < count; ++i) {
+            float a, b;
+            std::memcpy(&a, dst + i*4, 4);
+            std::memcpy(&b, delta + i*4, 4);
+            a = a + b - identity;
+            std::memcpy(dst + i*4, &a, 4);
+        }
+    };
+    for (auto* p : modifier->all_props) {
+        auto* target = settings->find_prop(p->name);
+        if (!target || target->pk != p->pk || target->size() != p->size())
+            vm.fail(&f, "invalid PC post-process modifier: " + names().str(p->name));
+        auto* dst = result + target->offset;
+        const auto* delta = changes + p->offset;
+        if (p->name == names().make("Curves")) {
+            auto* curve = prop_struct_type(p);
+            if (!curve || curve != prop_struct_type(target)) vm.fail(&f, "incompatible curve types");
+            for (const char* name : {"Ms", "Bs"}) {
+                auto* part = curve->find_prop(names().make(name));
+                if (!part || part->size() < 16 * 12) vm.fail(&f, "invalid PC color curves");
+                add(dst + part->offset, delta + part->offset, 16*3, name[0] == 'M' ? 1.f : 0.f);
+            }
+        } else if (p->pk == PropKind::Float || (p->pk == PropKind::Struct && p->size() == 12)) {
+            add(dst, delta, p->size()/4, 0.f);
+        } else {
+            vm.fail(&f, "unknown PC post-process modifier type");
+        }
+    }
+}
+
 void set_sound_mode(Vm& vm, Frame& f, Object*, uint8_t*) {
     const uint8_t mode = vm.get_byte(f);
     const float fade = vm.get_float(f);
@@ -144,6 +194,8 @@ void register_pc_startup(Vm& vm) {
         {"Core.Object.QuatFromRotator", from_rotator},
         {"Engine.Camera.CheckViewTarget", check_view_target},
         {"Engine.GameInfo.IsPhysXEnhanced", physx_enhanced},
+        {"Engine.WorldInfo.GetModifiedPostProcessSettings", modified_post},
+        {"TdGame.TdPlayerController.SetNearClippingPlane", set_near_clip},
         {"Engine.PlayerController.SetAudioGroupVolume", set_audio_group_volume},
         {"TdGame.TdPlayerController.SetSoundModeNative", set_sound_mode},
         {"Engine.GameEngine.GetOnlineSubsystem", online_subsystem},

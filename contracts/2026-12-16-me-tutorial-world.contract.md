@@ -1,7 +1,7 @@
 ---
 task: me-tutorial-world
 date: 2026-12-16
-status: active
+status: host-startup-verified
 scope_globs: ["CMakeLists.txt", "src/core/me_*", "src/core/world.cpp", "src/core/game.*", "src/core/kismet.cpp", "src/core/natives_engine.cpp", "src/core/collision.cpp", "src/core/level_collision.cpp", "src/core/animtree.cpp", "src/core/animtree.h", "src/core/vm.h", "tools/me_*", "tests/unit/test_me_*", "docs/ME*.md", "contracts/2026-12-16-me-tutorial-world.contract.md"]
 forbidden_globs: ["src/run/**", "**/*.upk", "**/*.vsc", "**/*.alc", "**/*.vpk"]
 test_commands:
@@ -42,3 +42,11 @@ OUT is a fresh directory under D.
   actual offline subsystem and target capabilities, not fabricated services.
 - Preserve other profiles. No device operations for this host gate; a host
   pass does not validate parkour, animation, replay or campaign progression.
+
+## Host evidence
+
+All nine commands passed with `OUT=$D/world-qual-3/fresh`. See
+`$D/reports/me-j3-fresh-*.log` and `docs/ME_WORLD.md`. This is the
+stationary 60-tick gate only. The separate audio-startup contract covers
+the dependency of scripted Possess on audio, including the mixer setter
+outside this contract's source list (commits f0b8d74 and b027660).
