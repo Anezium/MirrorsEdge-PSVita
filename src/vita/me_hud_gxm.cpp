@@ -60,16 +60,28 @@ bool MeHudGxm::init() {
 }
 
 bool MeHudGxm::sync(const MeHud& hud) {
+    stage(hud);
+    return flush();
+}
+
+void MeHudGxm::stage(const MeHud& hud) {
     const auto& s = hud.state();
     const auto& d = displayed_;
     if (displayed_valid_ && s.menu == d.menu && s.selection == d.selection &&
         s.reticle == d.reticle && s.title == d.title && s.items == d.items &&
         s.prompt == d.prompt && s.subtitle == d.subtitle && s.objective == d.objective &&
-        s.checkpoint == d.checkpoint) return true;
-    if (!update(hud)) return false;
+        s.checkpoint == d.checkpoint) return;
+    hud.draw(spans_);
     displayed_ = s;
+    pending_ = true;
     displayed_valid_ = true;
-    return true;
+}
+
+bool MeHudGxm::flush() {
+    if (!pending_) return displayed_valid_;
+    const bool ok = update(spans_.data(), spans_.size());
+    displayed_valid_ = ok;
+    return ok;
 }
 
 bool MeHudGxm::update(const MeHud& hud) {
@@ -82,6 +94,7 @@ bool MeHudGxm::update(const MeHud& hud) {
 
 bool MeHudGxm::update(const MeHudRect* rects, size_t count) {
     displayed_valid_ = false;
+    pending_ = false;
     if (!vertices_ || (!rects && count)) return false;
 #ifdef __vita__
     if (!renderer_->me_hud_resources().retired) return false;
@@ -149,6 +162,7 @@ int MeHudGxm::draw_frame(const Renderer& renderer) const {
 
 void MeHudGxm::shutdown() {
     displayed_valid_ = false;
+    pending_ = false;
     if (!vertices_) return;
 #ifdef __vita__
     const auto r = renderer_->me_hud_resources();

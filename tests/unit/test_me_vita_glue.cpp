@@ -64,7 +64,7 @@ TEST(me_vita_glue_hud_matches_french_spans_and_pause) {
     CHECK(stream.init());
     const auto* v = stream.vertices();
     auto compare = [&] {
-        CHECK(stream.update(hud));
+        CHECK(stream.sync(hud));
         std::vector<MeHudRect> expected;
         hud.draw(expected);
         size_t next = 0;
@@ -85,6 +85,12 @@ TEST(me_vita_glue_hud_matches_french_spans_and_pause) {
     CHECK_EQ(stream.batch_count(), 2u);
     CHECK(hud.prompt("Jump", 2000));
     hud.set_progress("Objectif", "01");
+    stream.stage(hud);
+    CHECK_EQ(stream.batch_count(), 2u);
+    hud.press(MeHudKey::Start);
+    CHECK(stream.flush());
+    CHECK(stream.batch_count() > 2u);
+    hud.press(MeHudKey::Start);
     compare();
     hud.press(MeHudKey::Start);
     compare();

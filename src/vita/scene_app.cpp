@@ -5,6 +5,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -14,6 +15,7 @@
 #ifdef ME_VITA
 #include "core/me_world.h"
 #include "core/perf.h"
+#include "vita/frame_pipeline.h"
 #include "vita/me_audio_bridge.h"
 #include "vita/me_characters.h"
 #include "vita/me_hud_gxm.h"
@@ -198,7 +200,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     int pad_errors = 0;
 #ifdef ME_VITA
     perf::RootTick phases{};
-    uint64_t tick_us = 0, sync_us = 0, skin_us = 0;
+    uint64_t tick_us = 0, sync_us = 0, skin_us = 0, join_us = 0;
     double previous_wait_ms = 0;
 #endif
     struct Observation { unsigned serial; double vertex, fragment; };
@@ -222,6 +224,14 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             values[size_t(std::ceil(values.size()*.99))-1],values.back());
     };
     bool done = false;
+#ifdef ME_VITA
+    // Destroy the owner first on every exit, including an exception from the VM.
+    FramePipeline render_owner(options.me_world != nullptr);
+    auto record_interval = [&](double ms) {
+        if (frame_ms.size() < 4096) frame_ms.push_back(ms);
+        else frame_ms[size_t(frames - 1) % frame_ms.size()] = ms;
+    };
+#endif
     while (!done) {
         if(options.qualification && now_us()-load_start > 210000000ULL) {
             log_line(log,"scene: qualification exceeded 210 s wall cap");renderer.shutdown();return 1;
@@ -255,6 +265,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
 
 #ifdef ME_VITA
         if (options.me_world) {
+            if (frames) record_interval(wall_ms);
             const uint32_t pressed = pad.buttons & ~previous_buttons;
             previous_buttons = pad.buttons;
             const bool was_paused = hud->state().menu == MeHudMenu::Pause;
@@ -292,9 +303,30 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 options.me_world->tick_pad(sample);
             }
             const auto simulated = now_us();
+            // N+1 may simulate during N's skin and submission. Do not mutate
+            // any render-owned snapshot or read renderer stats until it joins.
+            render_owner.wait();
+            const auto joined = now_us();
+            join_us += joined - simulated;
+            if (frames && frames % 60 == 0) {
+                log_line(log, "SP00 skin %.3f ms previous wait %.3f ms join %.3f ms",
+                         skin_us / 60000., previous_wait_ms / 60., join_us / 60000.);
+                skin_us = join_us = 0;
+                previous_wait_ms = 0;
+            }
             if (!live_view(*options.me_world, plan, renderer, camera, log)) return 1;
+            if (!cast.capture(options.me_world->world)) {
+                log_line(log, "SP00 live pose capture failed");
+                return 1;
+            }
+            hud_stream.stage(*hud);
+            if (npc_visible != bool(cast.visible[0])) {
+                npc_visible = cast.visible[0];
+                renderer.set_npc_visible(cast.visible);
+                log_line(log, "SP00 Celeste visible=%d frame=%d", int(npc_visible), frames + 1);
+            }
             tick_us += simulated - tick;
-            sync_us += now_us() - simulated;
+            sync_us += now_us() - joined;
             auto& w = options.me_world->world;
             auto* pawn = w.get_object(w.local_player()->controller(), "Pawn");
             const int move = w.get_byte(pawn, "MovementState");
@@ -345,50 +377,37 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         interval_ms = interval_ms * 0.9 + wall_ms * 0.1;
         const double fps = interval_ms > 0.0 ? 1000.0 / interval_ms : 0.0;
 
-        char overlay[192];
-        std::snprintf(overlay, sizeof overlay,
-                      "FPS %.1f %.1fMS\nX %.0f Y %.0f Z %.0f\nDRAWS %d TRIS %d", fps,
-                      interval_ms, camera.x, camera.y, camera.z, rs.scene_draws, rs.scene_triangles);
-        const unsigned long long draw_start = now_us();
-        renderer.wait_previous_frame();
-        observe();
-        const char* debug = overlay;
+        double drawn_ms = wall_ms;
 #ifdef ME_VITA
         if (hud) {
-            if (!hud_stream.sync(*hud)) {
-                log_line(log, "SP00 HUD update failed");
-                return 1;
-            }
-            previous_wait_ms += renderer.finish_wait_ms() + renderer.display_wait_ms();
-            const auto skin_start = now_us();
-            if (!cast.skin(options.me_world->world, renderer.character_vertices(),
-                           renderer.character_part_vertices(0), renderer.npc_vertices(0))) {
-                log_line(log, "SP00 live skin failed");
-                return 1;
-            }
-            if (npc_visible != bool(cast.visible[0])) {
-                npc_visible = cast.visible[0];
-                renderer.set_npc_visible(cast.visible);
-                log_line(log, "SP00 Celeste visible=%d frame=%d", int(npc_visible), frames + 1);
-            }
-            skin_us += now_us() - skin_start;
-            if ((frames + 1) % 60 == 0) {
-                log_line(log, "SP00 skin %.3f ms previous wait %.3f ms", skin_us / 60000., previous_wait_ms / 60.);
-                previous_wait_ms = 0;
-                skin_us = 0;
-            }
-            debug = nullptr;
-        }
+            render_owner.submit([&renderer, &cast, &hud_stream, &skin_us, &previous_wait_ms,
+                                 camera, slot = unsigned(frames) & 1u] {
+                if (!renderer.prepare_skin_slot(slot))
+                    throw std::runtime_error("SP00 skin ring allocation failed");
+                const auto skin_start = now_us();
+                if (!cast.skin(renderer.character_vertices(), renderer.character_part_vertices(0),
+                               renderer.npc_vertices(0)))
+                    throw std::runtime_error("SP00 live skin failed");
+                skin_us += now_us() - skin_start;
+                renderer.wait_previous_frame();
+                previous_wait_ms += renderer.finish_wait_ms() + renderer.display_wait_ms();
+                if (!hud_stream.flush()) throw std::runtime_error("SP00 HUD update failed");
+                renderer.draw_frame(camera, nullptr);
+            });
+        } else
 #endif
-        renderer.draw_frame(camera, debug);
-        const double drawn_ms = double(now_us() - draw_start) / 1000.0;
-#ifdef ME_VITA
-        // Unlike the finite view benchmark, a pad session may run indefinitely.
-        if (options.me_world && frame_ms.size() == 4096)
-            frame_ms[size_t(frames) % frame_ms.size()] = drawn_ms;
-        else
-#endif
+        {
+            char overlay[192];
+            std::snprintf(overlay, sizeof overlay,
+                          "FPS %.1f %.1fMS\nX %.0f Y %.0f Z %.0f\nDRAWS %d TRIS %d", fps,
+                          interval_ms, camera.x, camera.y, camera.z, rs.scene_draws, rs.scene_triangles);
+            const auto draw_start = now_us();
+            renderer.wait_previous_frame();
+            observe();
+            renderer.draw_frame(camera, overlay);
+            drawn_ms = double(now_us() - draw_start) / 1000.0;
             frame_ms.push_back(drawn_ms);
+        }
         if(scripted && frames%options.view_frames>=options.warmup_frames) {
             view_ms.push_back(drawn_ms);
             if(frames%options.view_frames>options.warmup_frames) intervals.push_back(double(tick-last_tick)/1000.0);
@@ -410,6 +429,13 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         if (!scripted && options.autoexit && frames >= options.max_frames) done = true;
     }
 
+#ifdef ME_VITA
+    if (options.me_world) {
+        render_owner.wait();
+        renderer.wait_previous_frame();
+        if (frames) record_interval(double(now_us() - last) / 1000.);
+    }
+#endif
     const double seconds = double(now_us() - start) / 1.0e6;
     std::sort(frame_ms.begin(), frame_ms.end());
     if (!frame_ms.empty()) {
@@ -431,7 +457,11 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             stats->fps = seconds > 0.0 ? double(frames) / seconds : 0.0;
         }
     }
-    renderer.wait_previous_frame(); observe();
+#ifdef ME_VITA
+    if (!options.me_world)
+#endif
+        renderer.wait_previous_frame();
+    observe();
     if (options.gpu_deferred) {
         for (const auto& gpu : observations)
             log_line(log,"scene gpu frame %u submit_to_vertex_done %.3f submit_to_fragment_done %.3f ms CPU-observed notification latency",gpu.serial,gpu.vertex,gpu.fragment);

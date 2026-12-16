@@ -40,6 +40,9 @@ public:
 #endif
     bool update(const MeHud& hud);
     bool sync(const MeHud& hud);
+    // Stage on the game thread. Only flush touches the mapped GPU stream.
+    void stage(const MeHud& hud);
+    bool flush();
     bool update(const MeHudRect* rects, size_t count);
     void shutdown();
 
@@ -53,6 +56,7 @@ private:
     size_t count_ = 0;
     MeHudState displayed_;
     bool displayed_valid_ = false;
+    bool pending_ = false;
     std::vector<MeHudRect> spans_;
     SceneVertex* vertices_ = nullptr;
 #ifdef __vita__

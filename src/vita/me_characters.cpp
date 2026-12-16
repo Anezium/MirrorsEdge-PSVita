@@ -73,33 +73,37 @@ bool MeCharacters::load(World& w, const std::string& dir, std::string& error) {
     return true;
 }
 
-bool MeCharacters::skin(World& w, AliceDrawVertex* arms, AliceDrawVertex* legs, AliceDrawVertex* npc) {
+bool MeCharacters::capture(World& w) {
     auto* component = first_person(w);
     auto* tree = component ? animtree_runtime(w, component) : nullptr;
     const auto* mesh = tree ? tree->mesh() : nullptr;
-    if (!mesh || !arms || !legs || !npc || !tree->live_render_bones(&pose_) ||
+    if (!mesh || !tree->live_render_bones(&pose_) ||
         pose_.size() != upper.bones.size()) return false;
-    Mat4 placement;
     const auto* r = mesh->rot_origin;
-    if (!mesh_matrix(w, component, mesh->mesh_origin, {r[0],r[1],r[2]}, placement)) return false;
+    if (!mesh_matrix(w, component, mesh->mesh_origin, {r[0],r[1],r[2]}, placement_)) return false;
+    if (revision_ != w.actor_list_revision()) bind_celeste(w);
+    visible[0] = celeste_ && w.actor_render_visible(celeste_->outer) &&
+                 !w.get_bool(celeste_->outer, "bHidden") && !w.get_bool(celeste_, "HiddenGame");
+    npc_time_ = float(w.time());
+    return !visible[0] || mesh_matrix(w, celeste_, {0,94,0}, {0,-16384,16384}, npc_placement_);
+}
+
+bool MeCharacters::skin(AliceDrawVertex* arms, AliceDrawVertex* legs, AliceDrawVertex* npc) {
+    if (!arms || !legs || !npc || pose_.empty()) return false;
     // The live tree already composed parents. Re-composing them here would
     // double every joint rotation, including the camera's EyeJoint.
     palette_.resize(pose_.size());
     for (size_t i = 0; i < pose_.size(); ++i)
-        palette_[i] = mat4_mul(placement, mat4_mul(mat4_from_xform(pose_[i]), upper.bones[i].inv_bind));
+        palette_[i] = mat4_mul(placement_, mat4_mul(mat4_from_xform(pose_[i]), upper.bones[i].inv_bind));
     alice_normal_palette(palette_, &normals_);
     alice_skin_vertices_range(upper, palette_, normals_, arms, 0, upper.vertices.size());
     alice_skin_vertices_range(parts[0], palette_, normals_, legs, 0, parts[0].vertices.size());
 
-    if (revision_ != w.actor_list_revision()) bind_celeste(w);
-    visible[0] = celeste_ && w.actor_render_visible(celeste_->outer) &&
-                 !w.get_bool(celeste_->outer, "bHidden") && !w.get_bool(celeste_, "HiddenGame");
     if (!visible[0]) return true;
     // The placed NPC has no active route at login. Use the cooked idle at
     // her authored transform, never an offset from the player.
-    if (!mesh_matrix(w, celeste_, {0,94,0}, {0,-16384,16384}, placement)) return false;
-    alice_pose(npcs[0], stand_, float(w.time()), true, false, &pose_);
-    alice_skin_palette(npcs[0], pose_, placement, &palette_);
+    alice_pose(npcs[0], stand_, npc_time_, true, false, &npc_pose_);
+    alice_skin_palette(npcs[0], npc_pose_, npc_placement_, &palette_);
     alice_normal_palette(palette_, &normals_);
     alice_skin_vertices_range(npcs[0], palette_, normals_, npc, 0, npcs[0].vertices.size());
     return true;

@@ -9,12 +9,13 @@ namespace amr {
 class World;
 namespace vita {
 
-// The renderer owns all three output streams. Call skin only after retiring
-// the previous frame; the same path runs against ordinary RAM on the host.
+// Capture the completed world tick on the game thread. The render owner
+// consumes only the copied pose, never the tree or the actor pointers.
 class MeCharacters {
 public:
     bool load(World& world, const std::string& dir, std::string& error);
-    bool skin(World& world, AliceDrawVertex* arms, AliceDrawVertex* legs, AliceDrawVertex* npc);
+    bool capture(World& world);
+    bool skin(AliceDrawVertex* arms, AliceDrawVertex* legs, AliceDrawVertex* npc);
 
     AliceMesh upper;
     std::vector<AliceMesh> parts, npcs;
@@ -22,7 +23,9 @@ public:
 
 private:
     AliceAnim stand_;
-    std::vector<BoneXform> pose_;
+    std::vector<BoneXform> pose_, npc_pose_;
+    Mat4 placement_, npc_placement_;
+    float npc_time_ = 0;
     std::vector<Mat4> palette_;
     std::vector<float> normals_;
     uint64_t revision_ = ~uint64_t(0);

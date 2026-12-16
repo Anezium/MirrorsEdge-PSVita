@@ -19,6 +19,7 @@
 #include "core/props.h"
 #include "core/scene_binding.h"
 #include "core/skelmesh.h"
+#include "vita/frame_pipeline.h"
 #include "vita/me_characters.h"
 #include "vita/scene_file.h"
 
@@ -167,12 +168,19 @@ void check_cast(World& world, const char* path, const PlayerCameraPOV& camera) {
         npc(cast.npcs[0].vertices.size());
     auto* actor = world.linker().find("Tutorial_p.TheWorld.PersistentLevel.SkeletalMeshActor_0");
     require(actor && world.get_bool(actor, "bHidden"), "unexpected initial Celeste visibility");
-    const auto skin = [&] { return cast.skin(world, arms.data(), legs.data(), npc.data()); };
-    require(skin() && !cast.visible[0], "missing first-person pose or incorrect NPC visibility");
+    vita::FramePipeline pipeline(true);
+    const auto skin = [&] { return cast.skin(arms.data(), legs.data(), npc.data()); };
+    require(cast.capture(world) && !cast.visible[0] && pipeline.call(skin),
+            "missing first-person pose or incorrect NPC visibility");
+    const auto initial = arms;
     world.set_bool(actor, "bHidden", false);
-    const bool shown = skin() && cast.visible[0];
+    const bool shown = cast.capture(world) && cast.visible[0];
     world.set_bool(actor, "bHidden", true);
-    require(shown && skin() && !cast.visible[0], "Celeste visibility did not follow the actor");
+    require(shown && pipeline.call(skin) && cast.visible[0], "snapshot lost NPC after actor changed");
+    require(!std::memcmp(initial.data(), arms.data(), arms.size() * sizeof(arms[0])),
+            "NPC visibility changed the captured first-person pose");
+    require(cast.capture(world) && !cast.visible[0] && pipeline.call(skin),
+            "Celeste visibility did not follow the actor");
     double near_z = 1.e9, far_z = -1.e9;
     for (const auto* stream : {&arms, &legs, &npc}) {
         const auto center = stream == &npc ? world.get_vec(actor, "Location") : camera.location;
