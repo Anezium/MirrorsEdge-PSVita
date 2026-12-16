@@ -272,8 +272,9 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             sample.ly = pad.ly;
             sample.rx = pad.rx;
             sample.ry = pad.ry;
-            if (pad.buttons & SCE_CTRL_L1) sample.buttons |= MeL1;
-            if (pad.buttons & SCE_CTRL_R1) sample.buttons |= MeL2;
+            // Standard polling returns TRIGGER; L1/R1 are Ext2-only bits.
+            if (pad.buttons & SCE_CTRL_LTRIGGER) sample.buttons |= MeL1;
+            if (pad.buttons & SCE_CTRL_RTRIGGER) sample.buttons |= MeL2;
             if (pad.buttons & SCE_CTRL_RIGHT) sample.buttons |= MeR1;
             if (pad.buttons & SCE_CTRL_LEFT) sample.buttons |= MeR2;
             if (pad.buttons & SCE_CTRL_CROSS) sample.buttons |= MeCross;
