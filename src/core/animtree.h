@@ -229,10 +229,13 @@ class AnimTreeRuntime {
 public:
     ~AnimTreeRuntime();
     bool valid() const;
+    bool graph_ready() const;
     Object* component() const;
     Object* owner() const;
     const SkelMesh* mesh() const;
     void tick(float dt);
+    void reset_trace_clock();
+    void clear_trace_weights();
 
     const std::vector<Object*>& nodes() const;
     Object* find_node(Name node_name) const;

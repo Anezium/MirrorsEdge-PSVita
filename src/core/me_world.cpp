@@ -206,8 +206,10 @@ bool MeWorld::prepare(const std::string& directory, std::string& error) {
     set_collision_world(&collision);
     world.register_natives();
     register_engine_actor_natives(*runtime_.vm, world);
+    register_anim_natives(*runtime_.vm, world);
     register_kismet_natives(*runtime_.vm, world);
     register_pc_startup(*runtime_.vm);
+    register_me_player_natives(*runtime_.vm);
     runtime_.vm->me_state = &state_;
     return true;
 }

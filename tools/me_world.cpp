@@ -10,6 +10,7 @@
 #include "core/me_placement.h"
 #include "core/me_runtime.h"
 #include "core/me_world.h"
+#include "core/props.h"
 #include "core/scene_binding.h"
 #include "core/skelmesh.h"
 #include "vita/scene_file.h"
@@ -18,6 +19,55 @@ namespace {
 using namespace amr;
 void require(bool ok, const std::string& why) {
     if (!ok) throw std::runtime_error(why);
+}
+
+void check_player(World& world, const GameStartup& game) {
+    auto* pawn = game.pawn;
+    auto* pc = game.player_controller;
+    require(world.is_live(pawn) && world.is_live(pc) && world.get_object(pc, "Pawn") == pawn &&
+            world.get_object(pawn, "Controller") == pc, "player possession missing");
+    require(game.player_camera && world.get_object(game.player_camera, "PCOwner") == pc,
+            "player camera ownership missing");
+    const auto pos = world.get_vec(pawn, "Location");
+    auto array = [&](const char* name) {
+        auto* p = world.prop_of(pawn, name);
+        require(p && p->pk == PropKind::Array && prop_element_stride(prop_inner(p)) == sizeof(Object*),
+                std::string("unexpected player array: ") + name);
+        ScriptArray a;
+        std::memcpy(&a, pawn->props + p->offset, sizeof a);
+        return a;
+    };
+    auto classes = array("MoveClasses");
+    auto moves = array("Moves");
+    auto* first = world.get_object(pawn, "MasterSync1p");
+    auto* third = world.get_object(pawn, "MasterSync3p");
+    std::printf("player %s location=%.1f,%.1f,%.1f movement=%u moves=%d/%d sync=%d/%d\n",
+                pawn->cls->path().c_str(), pos.x, pos.y, pos.z, unsigned(world.get_byte(pawn, "MovementState")),
+                moves.num, classes.num, int(first != nullptr), int(third != nullptr));
+    require(classes.num > 40 && classes.num == moves.num && classes.data && moves.data,
+            "player movement table incomplete");
+    auto** types = static_cast<Object**>(classes.data);
+    auto** instances = static_cast<Object**>(moves.data);
+    require(instances[4] && instances[4] == instances[5] && instances[4] == instances[40],
+            "wall-run states lost shared instance");
+    std::unordered_set<Object*> unique;
+    for (int i = 0; i < classes.num; ++i) {
+        auto* move = instances[i];
+        if (!types[i]) {
+            require(!move, "move created for empty slot");
+            continue;
+        }
+        const int source = i == 4 || i == 5 ? 40 : i;
+        require(move && move->cls == types[source] && move->outer == pawn &&
+                world.get_object(move, "PawnOwner") == pawn, "invalid move at slot " + std::to_string(i));
+        if (i != 5 && i != 40) require(unique.insert(move).second, "unrelated move instances aliased");
+    }
+    std::printf("player unique moves=%zu\n", unique.size());
+    require(classes.num == 94 && unique.size() == 61, "unexpected tutorial move coverage");
+    require(first && third && first != third && !first->package && !third->package &&
+            world.get_name(first, "NodeName") == names().make("MasterSync") &&
+            world.get_name(third, "NodeName") == names().make("MasterSync"),
+            "script did not cache both live MasterSync nodes");
 }
 
 void check_rotation(Vm& vm) {
@@ -115,6 +165,7 @@ int main(int argc, char** argv) try {
                 world.event_errors().size(), runtime.vm->missing_natives().size());
     for (const auto& e : world.event_errors()) std::printf("event %dx %s\n", e.second, e.first.c_str());
     for (const auto& name : runtime.vm->missing_natives()) std::printf("missing %s\n", name.c_str());
+    if (play && game.pawn) check_player(world, game);
     // The level graph contains both Engine SeqEvent_* (127) and Td SeqEvt_* (104).
     const auto td_events = std::count_if(k.events().begin(), k.events().end(), [](const auto* event) {
         return names().str(event->cls->name).compare(0, 7, "SeqEvt_") == 0;

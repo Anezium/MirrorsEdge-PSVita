@@ -12,6 +12,7 @@
 
 namespace amr {
 struct MeRuntime;
+void register_me_player_natives(Vm& vm);
 
 struct MeNativeState {
     struct Tilt {

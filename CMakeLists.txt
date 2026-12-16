@@ -142,7 +142,7 @@ list(APPEND AMR_CORE_SOURCES
   src/core/sphinx/fight.cpp src/core/sphinx/motion.cpp src/core/sphinx/world_service.cpp)
 
 add_library(amr_core STATIC ${AMR_CORE_SOURCES} third_party/stb_vorbis_amr.c)
-target_sources(amr_core PRIVATE src/core/me_runtime.cpp src/core/me_world.cpp)
+target_sources(amr_core PRIVATE src/core/me_runtime.cpp src/core/me_world.cpp src/core/me_player.cpp)
 if(NOT AMR_VITA)
   target_sources(amr_core PRIVATE src/core/script_profile.cpp)
 endif()

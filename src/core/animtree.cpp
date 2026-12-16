@@ -290,6 +290,8 @@ bool is_anim_object(AnimCache& c, Object* o) {
     if (!o || !o->cls) return false;
     if (Class* base = anim_node_class(c))
         if (o->is_a(base)) return true;
+    if (c.lk->profile() == GameProfile::MirrorsEdge)
+        return o->is_a(c.lk->find_class("Engine.SkelControlBase"));
     const std::string cn = names().str(o->cls->name);
     return cn.compare(0, 4, "Skel") == 0;
 }
@@ -892,6 +894,36 @@ void mark_subtree(AnimTreeRuntime::Impl* im, Object* node, bool locomotion, bool
         mark_subtree(im, child, locomotion, scale, base_speed, scale_value, depth + 1);
 }
 
+bool init_graph(AnimTreeRuntime::Impl* im) {
+    if (im->tree_root) return true;
+    im->tree_root = get_object(im->component, "AnimTreeTemplate");
+    if (!im->tree_root) {
+        im->world->note_once("animtree: component has no AnimTreeTemplate");
+        return false;
+    }
+    // A spawned component must never write to another player's template.
+    Object* owner = im->component->outer;
+    if (im->tree_root->cls && owner && owner->is_a(im->world->actor_class()) &&
+        !owner->package && !(owner->flags & (RF_ClassDefaultObject | RF_ArchetypeObject))) {
+        Object* instance = get_object(im->component, "Animations");
+        if (!instance || instance->outer != im->component || instance->archetype != im->tree_root) {
+            instance = im->world->new_subobject(im->tree_root->cls, im->component, im->tree_root);
+            im->world->instance_template_children(instance, im->tree_root);
+        }
+        im->tree_root = instance;
+        if (im->world->linker().profile() == GameProfile::MirrorsEdge)
+            set_object(im->component, "Animations", instance);
+    }
+    collect_nodes(*im->anim_cache, im->tree_root, &im->nodes);
+    auto* control = im->world->linker().profile() == GameProfile::MirrorsEdge ?
+        im->world->linker().find_class("Engine.SkelControlBase") : nullptr;
+    for (Object* n : im->nodes) {
+        im->kinds[n] = control && n->is_a(control) ? Kind::SkelControl : kind_of(n);
+        if (control && !n->package) set_object(n, "SkelComponent", im->component);
+    }
+    return true;
+}
+
 bool init_runtime(AnimTreeRuntime::Impl* im) {
     if (im->init_done) return im->init_ok;
     im->init_done = true;
@@ -915,26 +947,9 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
             entry->mesh.bones.size() == im->mesh_entry->mesh.bones.size())
             im->alternate_reference = entry;
     }
-    im->tree_root = get_object(im->component, "AnimTreeTemplate");
-    if (!im->tree_root) {
-        im->world->note_once("animtree: component has no AnimTreeTemplate");
-        return false;
-    }
-    // Spawned components need their own mutable tree and sequence nodes as
-    // well as separate skeletal component storage.
-    if (Object* owner = im->component->outer; im->tree_root->cls && owner && owner->is_a(im->world->actor_class()) &&
-        !owner->package && !(owner->flags & (RF_ClassDefaultObject | RF_ArchetypeObject))) {
-        Object* instance = get_object(im->component, "Animations");
-        if (!instance || instance->outer != im->component || instance->archetype != im->tree_root) {
-            instance = im->world->new_subobject(im->tree_root->cls, im->component, im->tree_root);
-            im->world->instance_template_children(instance, im->tree_root);
-        }
-        if (instance) im->tree_root = instance;
-    }
+    if (!init_graph(im)) return false;
     build_seq_associations(*im->anim_cache, im->component);
-    collect_nodes(*im->anim_cache, im->tree_root, &im->nodes);
     for (Object* n : im->nodes) {
-        im->kinds[n] = kind_of(n);
         std::vector<Object*> ch;
         std::vector<float> w;
         read_children(n, &ch, &w);
@@ -1802,6 +1817,15 @@ bool animtree_drives_pawn_physics(World& world, Object* pawn) {
            get_object(mesh, "AnimTreeTemplate") && world.is_live(pawn);
 }
 
+void AnimTreeRuntime::reset_trace_clock() {
+    impl_->trace_time = 0.f;
+    impl_->frame = 0;
+}
+
+void AnimTreeRuntime::clear_trace_weights() {
+    impl_->leaves.clear();
+}
+
 void AnimTreeRuntime::tick(float dt) {
     if (!init_runtime(impl_)) return;
     post_init_tree(impl_);
@@ -1835,15 +1859,23 @@ void AnimTreeRuntime::tick(float dt) {
     }
 }
 
+// PC login looks up graph nodes before a skinned pose is available. A graph
+// alone is not enough for valid(), tick(), or any geometry query.
+bool AnimTreeRuntime::graph_ready() const {
+    if (impl_->component && impl_->world->linker().profile() == GameProfile::MirrorsEdge)
+        return init_graph(impl_);
+    return init_runtime(impl_);
+}
+
 Object* AnimTreeRuntime::find_node(Name node_name) const {
-    if (!init_runtime(impl_)) return nullptr;
+    if (!graph_ready()) return nullptr;
     for (Object* n : impl_->nodes)
         if (get_name(n, "NodeName") == node_name) return n;
     return nullptr;
 }
 
 Object* AnimTreeRuntime::find_skel_control(Name control_name) const {
-    if (!init_runtime(impl_)) return nullptr;
+    if (!graph_ready()) return nullptr;
     for (Object* n : impl_->nodes) {
         if (impl_->kinds.at(n) != Kind::SkelControl) continue;
         if (get_name(n, "ControlName") == control_name) return n;
