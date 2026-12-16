@@ -114,6 +114,7 @@ struct SkelMesh {
     std::vector<SkelSection> sections;
     std::vector<Object*> materials;
     Vec3 bounds_origin{0, 0, 0};
+    Vec3 mesh_origin{0, 0, 0};  // PC component-space offset, before RotOrigin
     int32_t rot_origin[3]{};  // RotOrigin (pitch, yaw, roll), the mesh-to-component rotation
     int32_t root_motion_bone = 0;  // RefBox when the mesh sets bUseRefBoxBone, else bone 0
     Vec3 bounds_extent{0, 0, 0};
@@ -132,10 +133,11 @@ struct SkelMesh {
     std::string error;
 };
 
-// The GPU tangent and normal words have different byte order on the two cooks.
-enum class SkelPlatform { Xenon, PS3 };
+// GOG v536/43 has a distinct LOD layout. Package-backed calls select it
+// automatically; the explicit value also allows testing a native tail alone.
+enum class SkelPlatform { Xenon, PS3, GogPC };
 
-// Parses LOD0. `pos` points at the FBoxSphereBounds inside the export body.
+// Parses LOD0. `pos` points at the native tail (a word before bounds on PC).
 // `pkg`/`lk` resolve the material refs; pass null for synthetic tests.
 bool read_skeletal_mesh(const uint8_t* data, size_t size, size_t pos, Package* pkg, Linker* lk,
                         SkelMesh* out, std::string* error, SkelPlatform platform = SkelPlatform::Xenon);
