@@ -805,6 +805,14 @@ struct AnimTreeRuntime::Impl {
     std::map<Object*, std::vector<Object*>> children;
     std::map<Object*, std::vector<float>> base_weights;
     std::map<Object*, std::vector<float>> per_bone;
+    // PC per-bone masks form a DAG. Only the unit-weight input pose is
+    // shared, never the parent's blend, sequence advancement or notifies.
+    struct MaskInput {
+        PoseAcc pose;
+        bool valid = false;
+        bool evaluating = false;
+    };
+    std::map<Object*, MaskInput> mask_inputs;
     std::map<Object*, AnimBlendState> blends;
     std::map<Object*, AnimSequenceState> seq_states;
     std::map<Object*, Object*> node_sequences;
@@ -1531,19 +1539,36 @@ void eval_pose(AnimTreeRuntime::Impl* im, Object* node, float weight, PoseAcc* a
             eval_pose(im, (*ch)[0], weight, acc, depth + 1);
             return;
         }
-        PoseAcc a;
-        PoseAcc b;
-        a.reset(im->mesh_entry->mesh.bones.size());
-        b.reset(im->mesh_entry->mesh.bones.size());
-        eval_pose(im, (*ch)[0], 1.0f, &a, depth + 1);
-        eval_pose(im, (*ch)[1], 1.0f, &b, depth + 1);
+        const SkelMesh& mesh = im->mesh_entry->mesh;
+        const bool pc = im->world->linker().profile() == GameProfile::MirrorsEdge;
+        auto input = [&](Object* child, PoseAcc& local) -> const PoseAcc& {
+            auto* cached = pc ? &im->mask_inputs[child] : nullptr;
+            if (cached && cached->valid) return cached->pose;
+            if (cached && cached->evaluating) throw VmError{"cycle in PC per-bone mask graph"};
+            auto& pose = cached ? cached->pose : local;
+            if (cached) cached->evaluating = true;
+            pose.reset(mesh.bones.size());
+            eval_pose(im, child, 1.0f, &pose, depth + 1);
+            if (cached) {
+                cached->evaluating = false;
+                cached->valid = true;
+            }
+            return pose;
+        };
+        PoseAcc local_a, local_b;
+        const auto& a = input((*ch)[0], local_a);
+        const auto& b = input((*ch)[1], local_b);
         const float child2 = std::max(0.0f, std::min(1.0f, get_float(node, "Child2Weight", 0.0f)));
         auto pit = im->per_bone.find(node);
-        const SkelMesh& mesh = im->mesh_entry->mesh;
         for (size_t bone = 0; bone < mesh.bones.size(); ++bone) {
             float per = child2;
             if (pit != im->per_bone.end() && bone < pit->second.size())
                 per = child2 * pit->second[bone];
+            if (pc && (per == 0.f || per == 1.f)) {
+                const auto selected = (per == 0.f ? a : b).bone(bone, im->reference(bone));
+                acc->add_bone(bone, selected.pos, selected.rot, weight);
+                continue;
+            }
             BoneXform xa = a.bone(bone, im->reference(bone));
             BoneXform xb = b.bone(bone, im->reference(bone));
             BoneXform x;
@@ -1584,6 +1609,7 @@ void eval_pose(AnimTreeRuntime::Impl* im, Object* node, float weight, PoseAcc* a
 
 void build_pose(AnimTreeRuntime::Impl* im) {
     im->particle_bones_current = false;
+    for (auto& entry : im->mask_inputs) entry.second.valid = false;
     const SkelMesh& mesh = im->mesh_entry->mesh;
     PoseAcc acc;
     acc.reset(mesh.bones.size());

@@ -126,6 +126,26 @@ errors. Median draw/wait interval 12.35 ms, p99 23.65 ms, excluding the
 world and binding pass. The HUD's 10 FPS was invalid: the estimator reused
 the 100 ms simulation cap. START stopped the renderer. Clocks restored,
 title closed, LiveArea verified, no new dumps, slot released at 17:04:16.
+
+## Live CPU trial (2d4b5bd, 2026-12-16)
+
+Same on-device data as f93a482. `reports/me-j3-opt1-device.log` records
+377 presents, no present errors. The first and last timestamps were
+109351125 and 130972731 us: 376 intervals at 17.39 FPS. At frame 300
+the last 60 frames averaged 42.146 ms for the simulation (26.444 ms
+animation) and 2.949 ms for scene sync. Nested timings overlap.
+
+The view turned. The following sprint exited the title on an unbound
+`ParticleSystemComponent.SetFloatParameter` in `UpdateStreakEffect`.
+Clocks restored, LiveArea Start verified, no new dump, slot released
+at 17:26:00. This is a failed sprint and frame-budget trial.
+
+Host follow-up: `tools/me_check_input.py` reproduced the exit at tick 125.
+With particle parameters registered, both the 212-sample input trace
+and the new 94-sample sprint replay (peak speed 720) passed twice. After
+sharing per-bone inputs the original 212 pawn and camera samples still
+matched the pre-change executable exactly. The suite reported 1145 cases,
+0 failed and 463 optional fixture skips. Hardware retest still required.
 One run does not establish leak freedom.
 
 Square pressed and released in views 0 and 2. The same obstacle turns red

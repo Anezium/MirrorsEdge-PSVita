@@ -293,6 +293,12 @@ bool MeWorld::prepare(const std::string& directory, std::string& error) {
         return false;
     }
     if (!world.adopt_levels(levels_, &error)) return false;
+#ifdef __vita__
+    world.configure_touch_broadphase(TouchBroadphaseMode::On);
+#else
+    // Compare ordered touch and volume queries with full scans on the host.
+    world.configure_touch_broadphase(TouchBroadphaseMode::Check);
+#endif
     animtree_preload(lk);
     const auto failures = take_native_export_errors();
     if (!failures.empty()) {
