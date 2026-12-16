@@ -4,6 +4,7 @@
 
 #include "core/audio_data.h"
 #include "core/package.h"
+#include "core/props.h"
 #include "test.h"
 
 using namespace amr;
@@ -116,4 +117,43 @@ TEST(me_audio_pc_raw_pcm_skips_padded_riff_chunks) {
     CHECK_EQ(wave.sample_rate, 22050);
     pc.patch(riff + 50, 5);
     CHECK(!pc.read(wave));
+}
+
+TEST(me_audio_pc_cue_uses_sound_group_and_float_distributions) {
+    std::string error;
+    auto pkg = Package::load("TestPC", PcWave().bytes, &error);
+    CHECK(pkg != nullptr);
+    Class cue_type, node_type, uniform_type;
+    cue_type.name = names().make("SoundCue");
+    node_type.name = names().make("SoundNodeModulator");
+    uniform_type.name = names().make("DistributionFloatUniform");
+    Property first, group, pitch, distribution, low, high;
+    first.name = names().make("FirstNode"); first.pk = PropKind::Object;
+    group.name = names().make("SoundGroup"); group.pk = PropKind::Name; group.offset = sizeof(Object*);
+    cue_type.own_props = {&first, &group};
+    ScriptStruct raw;
+    raw.kind = ObjKind::ScriptStruct;
+    distribution.name = names().make("Distribution"); distribution.pk = PropKind::Object;
+    raw.own_props = {&distribution};
+    pitch.name = names().make("PitchModulation"); pitch.pk = PropKind::Struct; pitch.ref = &raw;
+    node_type.own_props = {&pitch};
+    low.name = names().make("Min"); low.pk = PropKind::Float;
+    high.name = names().make("Max"); high.pk = PropKind::Float; high.offset = sizeof(float);
+    uniform_type.own_props = {&low, &high};
+    float range[] = {0.8f, 1.2f};
+    Object uniform, node, cue;
+    uniform.cls = &uniform_type; uniform.props = reinterpret_cast<uint8_t*>(range);
+    Object* ref = &uniform;
+    node.cls = &node_type; node.package = pkg.get(); node.props = reinterpret_cast<uint8_t*>(&ref);
+    struct { Object* first; Name group; } values{&node, names().make("InGameMusic")};
+    cue.cls = &cue_type; cue.package = pkg.get(); cue.props = reinterpret_cast<uint8_t*>(&values);
+    AudioCueInfo captured;
+    CHECK(audio_capture_cue(&cue, &captured));
+    CHECK(captured.sound_group == "InGameMusic");
+    CHECK(captured.sound_class == "Music");
+    CHECK(captured.category == "music");
+    CHECK_EQ(captured.nodes.size(), 1u);
+    if (captured.nodes.empty()) return;
+    CHECK_NEAR(captured.nodes[0].pitch_min, 0.8, 1e-5);
+    CHECK_NEAR(captured.nodes[0].pitch_max, 1.2, 1e-5);
 }

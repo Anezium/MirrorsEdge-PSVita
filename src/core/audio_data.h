@@ -68,6 +68,11 @@ struct AudioMp3Stream {
     uint32_t bytes;
 };
 
+struct AudioSubtitle {
+    std::string text;
+    float time = 0;
+};
+
 // One SoundNodeWave object and its cooked payload.
 struct AudioWaveInfo {
     std::string package;
@@ -87,6 +92,7 @@ struct AudioWaveInfo {
     int32_t compression_quality = 0;
     std::string spoken_text;
     int32_t subtitle_count = 0;
+    std::vector<AudioSubtitle> subtitles;
 
     AudioCodec codec = AudioCodec::Unknown;
     AudioXmaHeader xma;
@@ -216,6 +222,7 @@ struct AudioInventory {
     int wave_problems = 0;
     int graph_nodes = 0;
     int graph_missing = 0;  // graph edges to None or to a missing object
+    int empty_slots = 0;    // explicit null PC ChildNodes, not unresolved references
     int shared_waves = 0;   // waves pulled in from outside the level packages
 
     std::map<std::string, int> waves_per_package;
