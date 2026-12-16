@@ -71,7 +71,7 @@ void scene(Triangles& out, const Player& p) {
         box(out, {x,-2832,4991}, {x+70,-2758,5106}, white, ice);
     // Take-off stripes on the ramp and on the second roof.
     for (float y : {-4610.f, -4680.f}) {
-        float z = 4750 + (y + 4620) * 0.61f;
+        float z = 4771 + (y + 4620) * 0.61f;
         quad(out, {2060,y,z}, {2560,y,z}, {2560,y+33,z+21}, {2060,y+33,z+21}, red);
     }
     for (float x : {-240.f, -165.f})
@@ -156,8 +156,14 @@ void Frame::build(const Player& p, bool vita) {
     const char* cues[] = {"JUMP THE RED RAIL", "JUMP ON THE STRIPES", "HOLD JUMP / FENCE",
                           "JUMP ON THE STRIPES", "VAULT THE DUCT", "HOLD JUMP / WALL"};
     const char* cue = p.wall ? "WALL RUN" : p.vaultTime > 0 ? "VAULT" : cues[p.gate];
-    if (!p.started) cue = vita ? "STICKS / MOVE AND LOOK     X / JUMP" :
-                                 "ZQSD OR WASD / MOVE    MOUSE / LOOK    SPACE / JUMP";
+    if (!p.started) cue = vita ? "STICKS / MOVE AND LOOK    X / JUMP    R / AIM" :
+                                 "ZQSD OR WASD / MOVE    SPACE / JUMP    SHIFT / AIM";
+    const bool takeoff = p.grounded && ((p.gate == 1 && p.pos.y < -4430 && p.pos.y > -4950) ||
+                                         (p.gate == 3 && p.pos.x < -90 && p.pos.x > -430));
+    if (takeoff) {
+        rect(hud, 396, 345, 168, 37, red);
+        text(hud, 419, 354, 4, "JUMP NOW", white);
+    }
     rect(hud, 22, 483, 916, 40, dark);
     text(hud, 38, 496, 3, cue, white);
     std::snprintf(buf, sizeof buf, "%02d KM/H", int(p.speed() * 0.036f));

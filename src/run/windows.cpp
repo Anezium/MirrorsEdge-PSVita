@@ -87,6 +87,7 @@ Input poll() {
     in.turn = (keys[VK_RIGHT] - keys[VK_LEFT]) * 2.65f + mouseX / tick;
     in.tilt = (keys[VK_UP] - keys[VK_DOWN]) * 1.7f + mouseY / tick;
     in.jump = keys[VK_SPACE] || jumpPressed;
+    in.aim = keys[VK_SHIFT];
     in.restart = restart;
     in.retry = retry;
     mouseX = mouseY = 0;

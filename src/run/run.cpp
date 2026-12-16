@@ -72,6 +72,16 @@ void Player::step(const Terrain& terrain, Input in) {
     if (in.retry) { spawn(); return; }
     yaw += in.turn * tick;
     pitch = std::clamp(pitch + in.tilt * tick, -1.37f, 1.37f);
+    if (in.aim) {
+        Vec to = route[gate + 1].feet - pos;
+        // Keep facing down the approach while passing above a gate.
+        const float heading = !grounded && to.x * to.x + to.y * to.y < 230 * 230
+                                  ? route[gate].yaw : std::atan2(to.y, to.x);
+        const float error = std::remainder(heading - yaw, 4 * halfPi);
+        yaw += std::clamp(error, -9 * tick, 9 * tick);
+        float targetPitch = gate == 1 ? -0.42f : -0.18f;
+        pitch += (targetPitch - pitch) * (9 * tick);
+    }
     const Vec forward{std::cos(yaw), std::sin(yaw), 0}, right{-forward.y, forward.x, 0};
     Vec wish = forward * in.forward + right * in.side;
     if (wish.length() > 1) wish = wish * (1 / wish.length());
@@ -151,8 +161,9 @@ void Player::step(const Terrain& terrain, Input in) {
     if (pos.z < std::min(route[gate].feet.z, route[gate + 1].feet.z) - 460) {
         ++falls;
         spawn();
-    } else if (grounded && (pos - route[gate + 1].feet).length() < 230) {
-        ++gate;
+    } else if (grounded) {
+        Vec to = route[gate + 1].feet - pos;
+        if (std::abs(to.z) < 180 && to.x * to.x + to.y * to.y < 230 * 230) ++gate;
     }
 }
 

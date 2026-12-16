@@ -64,7 +64,7 @@ constexpr float tick = 1.f / 120;
 
 struct Input {
     float forward = 0, side = 0, turn = 0, tilt = 0;
-    bool jump = false, restart = false, retry = false;
+    bool jump = false, restart = false, retry = false, aim = false;
 };
 
 struct Player {
@@ -80,5 +80,6 @@ struct Player {
 };
 
 bool testCourse(const Terrain& terrain);
+Input courseInput(const Player& p);
 
 }  // namespace run

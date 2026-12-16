@@ -271,6 +271,7 @@ Input poll() {
     input.turn = axis(pad.rx) * 2.65f;
     input.tilt = -axis(pad.ry) * 1.7f;
     input.jump = pad.buttons & (SCE_CTRL_CROSS | SCE_CTRL_LTRIGGER);
+    input.aim = pad.buttons & SCE_CTRL_RTRIGGER;
     input.retry = pad.buttons & SCE_CTRL_SELECT;
     input.restart = pad.buttons & SCE_CTRL_START;
     return input;
@@ -300,10 +301,12 @@ int main() {
     gpu.upload(world);
     report("arena_used=%u mapped_user=%u mapped_cdram=%u newlib_reserved=%u",
            used, mappedBytes, cdramBytes, _newlib_heap_size_user);
-    bool proof = false;
+    bool proof = false, replay = false;
     if (FILE* f = std::fopen("ux0:data/roofrun/probe", "rb")) {
+        replay = std::fgetc(f) == 'R';
         std::fclose(f);
         proof = true;
+        report("input=%s", replay ? "replay" : "pad");
         report("course_test=%s", testCourse(world.terrain) ? "pass" : "fail");
     }
     CHECK(sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG));
@@ -311,20 +314,22 @@ int main() {
     Frame frame;
     float debt = 0;
     uint64_t previous = sceKernelGetProcessTimeWide(), interval = previous;
-    bool captured = false;
     for (unsigned i = 0; ; ++i) {
         const uint64_t now = sceKernelGetProcessTimeWide();
-        debt += std::min(0.1f, float(now - previous) * 1e-6f);
+        if (replay) {
+            if (i >= 10)
+                for (int j = 0; j < 5; ++j) player.step(world.terrain, courseInput(player));
+        } else {
+            debt += std::min(0.1f, float(now - previous) * 1e-6f);
+            Input input = poll();
+            while (debt >= tick) { player.step(world.terrain, input); debt -= tick; }
+        }
         previous = now;
-        Input input = poll();
-        while (debt >= tick) { player.step(world.terrain, input); debt -= tick; }
         frame.build(player, true);
         gpu.render(i & 1, world, frame);
-        if (proof && i == 5) capture("ux0:data/roofrun/start.rgba", gpu.display[i & 1]);
-        if (proof && player.jumps && !captured) {
-            capture("ux0:data/roofrun/jump.rgba", gpu.display[i & 1]);
-            captured = true;
-        }
+        if (replay && i == 5) capture("ux0:data/roofrun/start.rgba", gpu.display[i & 1]);
+        if (replay && i == 103) capture("ux0:data/roofrun/jump.rgba", gpu.display[i & 1]);
+        if (replay && i == 355) capture("ux0:data/roofrun/finish.rgba", gpu.display[i & 1]);
         if (i == 0 || (i+1) % 60 == 0) {
             uint64_t end = sceKernelGetProcessTimeWide();
             report("frame=%u draws=%u ticks=%d pos=%.1f,%.1f,%.1f yaw=%.3f jumps=%d gate=%d interval_us=%llu",
