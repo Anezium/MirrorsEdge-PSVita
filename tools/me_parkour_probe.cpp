@@ -294,7 +294,7 @@ constexpr Case cases[] = {
     {"roll", MeL2, 80, 3, 91, "TdTutorialStart_22", 11},
     {"spring", MeL1, 60, 20, 7, "TdTutorialStart_16", 21},
     {"beam", 0, 410, 0, 29, "TdTutorialStart_9", 10},
-    {"zip", MeL1, 12, 14, 28, "TdTutorialStart_12", 18},
+    {"zip", MeL1, 12, 14, 28, "TdTutorialStart_12", 18, 19},
     {"challenge", MeL1, 44, 10, 11, "TdTutorialStart_1", 1}
 };
 
@@ -400,25 +400,28 @@ bool check_challenge(World& w, const Case& test, size_t baseline) {
     };
     const auto started = event("SeqEvt_TdMovementChallengeStarted", test.challenge, baseline);
     if (started == lines.size()) return false;
+    auto cursor = started + 1;
     if (test.next_challenge) {
-        const auto done = event("SeqEvt_TdMovementChallengeCompleted", test.challenge, started + 1);
+        const auto done = event("SeqEvt_TdMovementChallengeCompleted", test.challenge, cursor);
         const auto next = event("SeqEvt_TdMovementChallengeStarted", test.next_challenge, done + 1);
         const auto active = w.get_byte(w.get_object(w.world_info(), "Game"), "ActiveMovementChallenge");
         std::printf("challenge %d completed=%d next=%d\n", test.challenge, done < lines.size(), active);
-        return next < lines.size() && active == test.next_challenge;
+        if (next == lines.size() || active != test.next_challenge) return false;
+        cursor = next + 1;
     }
     auto checkpoint = [&](int origin, int message) {
-        const auto cp = event("SeqEvt_TdTutorialCheckpointCompleted", origin, started + 1);
+        const auto cp = event("SeqEvt_TdTutorialCheckpointCompleted", origin, cursor);
         const auto action = find(" activate TdGame.SeqAct_TdTutorialMessage SeqAct_TdTutorialMessage_" +
                                  std::to_string(message) + " ", cp + 1);
-        std::printf("challenge %d checkpoint=%d message=%d fired=%d\n",
-                    test.challenge, origin, message, action < lines.size());
+        std::printf("checkpoint=%d message=%d fired=%d\n", origin, message, action < lines.size());
+        cursor = action + 1;
         return action < lines.size();
     };
     if (test.challenge == 1) return checkpoint(106, 68);
     if (test.challenge == 11 && test.expected != 91) return checkpoint(24, 3);
+    if (test.challenge == 18) return checkpoint(64, 16) && checkpoint(43, 56);
     if (test.challenge == 21) return checkpoint(85, 20) && checkpoint(78, 23);
-    std::printf("challenge %d started\n", test.challenge);
+    if (!test.next_challenge) std::printf("challenge %d started\n", test.challenge);
     return true;
 }
 

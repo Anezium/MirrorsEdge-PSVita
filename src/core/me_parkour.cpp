@@ -46,6 +46,10 @@ float me_closest_spline_point(const Vec3* points, int count, Vec3 pos, Vec3& clo
 }
 
 namespace {
+constexpr uint8_t PHYS_Flying = 4;
+constexpr uint8_t PHYS_WallRunning = 12;
+constexpr uint8_t PHYS_WallClimbing = 13;
+
 // GOG 41238 DefaultInput.ini, gameplay clauses of GBA_* only. Keep the
 // face-button aliases used by MeHud; move ReactionTime to the logical R2.
 constexpr struct Binding {
@@ -933,7 +937,7 @@ void check_auto_moves(World& w, Object* pawn, Object* move) {
 }
 
 void advance_wall_climb(World& w, Object* pawn, Object* move, float dt) {
-    if (w.get_byte(pawn, "Physics") != 13) return;
+    if (w.get_byte(pawn, "Physics") != PHYS_WallClimbing) return;
     const auto pos = w.get_vec(pawn, "Location");
     const auto n = w.get_vec(pawn, "MoveNormal");
     const auto extent = actor_shape(w, pawn).half_extent;
@@ -975,13 +979,13 @@ void advance_wall_climb(World& w, Object* pawn, Object* move, float dt) {
 
 void advance_wall_run(World& w, Object* pawn, Object* move, float dt) {
     // 0x012073c0: PHYS_WallRunning (12) is not integrated by physWalking.
-    if (w.get_byte(pawn, "Physics") != 12) {
+    if (w.get_byte(pawn, "Physics") != PHYS_WallRunning) {
         if (w.get_byte(pawn, "Physics") == PHYS_Falling) set_move(w, pawn, 2);
         return;
     }
     auto fall = [&] {
         w.event(pawn, "FallingOffWall");
-        if (w.get_byte(pawn, "Physics") == 12) actor_set_physics(w, pawn, PHYS_Falling);
+        if (w.get_byte(pawn, "Physics") == PHYS_WallRunning) actor_set_physics(w, pawn, PHYS_Falling);
     };
     const auto pos = w.get_vec(pawn, "Location");
     const auto shape = actor_shape(w, pawn);
@@ -1062,7 +1066,7 @@ void align_falling(World& w, Object* pawn, Object* move, float dt) {
 void advance_precise(World& w, Object* pawn, Object* move, float dt) {
     // The shared integrator skips PHYS_Flying. Follow the script's legs
     // and honor its collision flag, including the cable approach.
-    if (w.get_byte(pawn, "Physics") != 4 ||
+    if (w.get_byte(pawn, "Physics") != PHYS_Flying ||
         !w.get_bool(move, "bUsePreciseLocation") || w.get_bool(move, "bReachedPreciseLocation")) return;
     const auto mode = w.get_byte(move, "PreciseLocationInterpMode");
     if (mode != 0 && mode != 1 && mode != 2) return;
@@ -1573,7 +1577,12 @@ bool MeParkourInput::tick(MeWorld& session, const PadSample& sample) {
         if (physics != PHYS_Falling && w.get_byte(pawn, "Physics") == PHYS_Falling)
             w.set_float(pawn, "EnterFallingHeight", origin.z);
         apply_root_motion(w, pawn);
-        check_checkpoints(session, pawn);
+        // tick_pawn skips flying and the TdGame wall modes. Their swept motion
+        // still has to touch ordinary actors (e.g. the zipline checkpoint).
+        const auto mode = w.get_byte(pawn, "Physics");
+        if (mode == PHYS_Flying || mode == PHYS_WallRunning || mode == PHYS_WallClimbing)
+            tick_actor_collision(w, pawn);
+        if (w.is_live(pawn)) check_checkpoints(session, pawn);
     }
     audio_tick(sample.dt, !gameplay);
     return gameplay;
