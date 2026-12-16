@@ -1,10 +1,16 @@
+#include <algorithm>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
 #include "core/audio_data.h"
+#include "core/audio_runtime.h"
+#include "core/me_runtime.h"
 #include "core/package.h"
 #include "core/props.h"
+#include "core/world.h"
 #include "test.h"
 
 using namespace amr;
@@ -156,4 +162,80 @@ TEST(me_audio_pc_cue_uses_sound_group_and_float_distributions) {
     if (captured.nodes.empty()) return;
     CHECK_NEAR(captured.nodes[0].pitch_min, 0.8, 1e-5);
     CHECK_NEAR(captured.nodes[0].pitch_max, 1.2, 1e-5);
+}
+
+TEST(me_audio_pc_random_keeps_weights_aligned_across_empty_and_shared_slots) {
+    std::string error;
+    auto pkg = Package::load("TestPC", PcWave().bytes, &error);
+    CHECK(pkg != nullptr);
+    Class cue_type, random_type, wave_type;
+    cue_type.name = names().make("SoundCue");
+    random_type.name = names().make("SoundNodeRandom");
+    wave_type.name = names().make("SoundNodeWave");
+    Property first, children, weights, child, weight;
+    first.name = names().make("FirstNode"); first.pk = PropKind::Object;
+    cue_type.own_props = {&first};
+    child.kind = weight.kind = ObjKind::Property;
+    child.pk = PropKind::Object; weight.pk = PropKind::Float;
+    children.name = names().make("ChildNodes"); children.pk = PropKind::Array; children.ref = &child;
+    weights.name = names().make("Weights"); weights.pk = PropKind::Array; weights.ref = &weight;
+    weights.offset = sizeof(ScriptArray);
+    random_type.own_props = {&children, &weights};
+    Object wave, random, cue;
+    wave.cls = &wave_type; wave.package = pkg.get();
+    Object* inputs[] = {&wave, nullptr, &wave};
+    float gains[] = {1.f, 100.f, 3.f};
+    ScriptArray values[] = {{inputs, 3, 3}, {gains, 3, 3}};
+    random.cls = &random_type; random.package = pkg.get(); random.props = reinterpret_cast<uint8_t*>(values);
+    Object* ref = &random;
+    cue.cls = &cue_type; cue.package = pkg.get(); cue.props = reinterpret_cast<uint8_t*>(&ref);
+    AudioCueInfo captured;
+    CHECK(audio_capture_cue(&cue, &captured));
+    CHECK(!captured.nodes.empty());
+    if (captured.nodes.empty()) return;
+    CHECK_EQ(captured.nodes[0].children.size(), 2u);
+    CHECK(captured.nodes[0].weights == std::vector<float>({1.f, 3.f}));
+}
+
+TEST(me_audio_retail_localized_playback_without_streaming_loc_packages) {
+    const char* root = std::getenv("ME_AUDIO_DATA_ROOT");
+    const char* banks = std::getenv("ME_AUDIO_BANKS");
+    if (!root || !banks) {
+        std::printf("    SKIP: ME_AUDIO_DATA_ROOT or ME_AUDIO_BANKS unset\n");
+        return;
+    }
+    std::vector<int16_t> french;
+    for (const std::string lang : {"FRA", "INT"}) {
+        MeRuntime runtime;
+        const bool booted = runtime.boot(root, lang, [](const auto& s) {
+            if (s.rfind("ERROR", 0) == 0) std::puts(s.c_str());
+        });
+        CHECK(booted);
+        if (!booted) return;
+        {
+            World world(runtime.linker, *runtime.vm);
+            const auto saved = audio_options();
+            AudioRuntimeOptions options;
+            options.asset_dir = std::string(banks) + "/" + lang;
+            options.capture = true;
+            audio_set_options(options);
+            register_audio_natives(*runtime.vm, world);
+            audio_set_options(saved);
+            auto* audio = audio_instance(*runtime.vm);
+            CHECK(audio && audio->ready());
+            if (!audio || !audio->ready()) return;
+            auto* cue = audio->find_cue("A_VO_SP00_CUE.Single.A_VO_SP00_Hint_5_1_Celeste_Cue");
+            CHECK(audio->play_director_cue(cue, 1, 1) != 0);
+            for (int i = 0; i < 540; ++i) audio->tick(1.f / 60);
+            audio->flush_output();
+            const auto& pcm = audio->mixer().captured();
+            CHECK_EQ(pcm.size(), 9u * 48000 * 2);
+            CHECK(std::any_of(pcm.begin(), pcm.end(), [](int16_t v) { return v != 0; }));
+            CHECK_EQ(audio->stats().errors, 0);
+            CHECK(!audio->stats().output_failed);
+            if (lang == "FRA") french = pcm;
+            else CHECK(pcm != french);
+        }
+        CHECK(audio_instance() == nullptr);
+    }
 }
