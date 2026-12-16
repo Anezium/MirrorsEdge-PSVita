@@ -1334,7 +1334,81 @@ public:
         return true;
     }
 };
+// WalkThrough.IsTouchingCheckpoint iterates TouchingActors again when the
+// move changes. Sending Touch alone loses the contact during the approach.
+void set_checkpoint_touch(World& w, Object* actor, Object* other, bool inside) {
+    auto* p = w.prop_of(actor, "Touching");
+    auto* inner = p && p->pk == PropKind::Array ? prop_inner(p) : nullptr;
+    if (!inner || inner->pk != PropKind::Object || prop_element_stride(inner) != sizeof(Object*))
+        throw VmError{"unexpected Actor.Touching ABI"};
+    ScriptArray a;
+    std::memcpy(&a, actor->props + p->offset, sizeof a);
+    auto** entries = static_cast<Object**>(a.data);
+    int index = 0;
+    while (index < a.num && entries[index] != other) ++index;
+    if (inside == (index < a.num)) return;
+    if (inside) {
+        array_resize(a, a.num + 1, sizeof(Object*));
+        static_cast<Object**>(a.data)[index] = other;
+    } else {
+        std::move(entries + index + 1, entries + a.num, entries + index);
+        array_resize(a, a.num - 1, sizeof(Object*));
+    }
+    std::memcpy(actor->props + p->offset, &a, sizeof a);
+}
 }  // namespace
+
+void MeParkourInput::check_checkpoints(MeWorld& session, Object* pawn) {
+    auto& w = session.world;
+    auto* game = w.get_object(w.world_info(), "Game");
+    const auto challenge = w.get_byte(game, "ActiveMovementChallenge");
+    if (challenge != challenge_ || pawn != checkpoint_pawn_) {
+        for (const auto& cp : checkpoints_) {
+            if (!cp.inside) continue;
+            if (w.is_live(checkpoint_pawn_)) set_checkpoint_touch(w, checkpoint_pawn_, cp.volume, false);
+            if (w.is_live(cp.volume)) set_checkpoint_touch(w, cp.volume, checkpoint_pawn_, false);
+        }
+        checkpoints_.clear();
+        checkpoint_pawn_ = pawn;
+        challenge_ = challenge;
+        auto* cp = w.linker().find_class("TdGame.TdTutorialCheckpoint");
+        if (!cp || !challenge) return;
+        for (auto* a : w.actors()) {
+            if (!a || !a->is_a(cp) || !w.get_bool(a, "bActive")) continue;
+            auto* volume = w.get_object(a, "TouchVolume");
+            // Leave primitives the shared touch pass understands to that pass.
+            if (!volume || actor_shape(w, volume).valid()) continue;
+            auto* brush = component(w, volume, "BrushComponent");
+            if (brush && std::none_of(checkpoints_.begin(), checkpoints_.end(),
+                                      [&](const auto& c) { return c.brush == brush; }))
+                checkpoints_.push_back({volume, brush, false});
+        }
+    }
+    if (checkpoints_.empty()) return;
+    const auto body = actor_shape(w, pawn);
+    if (!body.valid()) return;
+    const auto pos = body.location;
+    for (auto& cp : checkpoints_) {
+        if (!w.is_live(cp.volume)) continue;
+        // A surface contact also counts when the cylinder centre is outside.
+        // A cylinder wholly inside a closed SP00 brush intersects no triangle.
+        const bool inside = session.volumes.trace(pos, pos, body.half_extent, cp.brush).hit ||
+            (session.volumes.trace(pos, {pos.x,pos.y,pos.z+32768}, {}, cp.brush).hit &&
+             session.volumes.trace(pos, {pos.x,pos.y,pos.z-32768}, {}, cp.brush).hit);
+        if (inside == cp.inside) continue;
+        cp.inside = inside;
+        set_checkpoint_touch(w, pawn, cp.volume, inside);
+        set_checkpoint_touch(w, cp.volume, pawn, inside);
+        // TdCheckpointVolume.Touch notifies its registered listeners. The game
+        // checks order and completion criteria, not the movement layer.
+        w.event_parms(cp.volume, inside ? "Touch" : "UnTouch", [&](Function* fn, uint8_t* args) {
+            auto* other = fn->find_prop(names().make("Other"));
+            if (!other || other->pk != PropKind::Object) throw VmError{"unexpected checkpoint Touch ABI"};
+            std::memcpy(args + other->offset, &pawn, sizeof pawn);
+        });
+        if (!w.is_live(pawn) || w.get_byte(game, "ActiveMovementChallenge") != challenge) break;
+    }
+}
 
 void MeParkourInput::check_traversal(MeWorld& session, Object* pawn, float dt) {
     auto& w = session.world;
@@ -1499,6 +1573,7 @@ bool MeParkourInput::tick(MeWorld& session, const PadSample& sample) {
         if (physics != PHYS_Falling && w.get_byte(pawn, "Physics") == PHYS_Falling)
             w.set_float(pawn, "EnterFallingHeight", origin.z);
         apply_root_motion(w, pawn);
+        check_checkpoints(session, pawn);
     }
     audio_tick(sample.dt, !gameplay);
     return gameplay;

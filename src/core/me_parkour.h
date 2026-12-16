@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <functional>
 #include <unordered_map>
+#include <vector>
 
 #include "anim.h"
 
@@ -36,6 +37,15 @@ public:
 private:
     void apply_root_motion(World& w, Object* pawn);
     void check_traversal(MeWorld& session, Object* pawn, float dt);
+    void check_checkpoints(MeWorld& session, Object* pawn);
+    struct CheckpointBrush {
+        Object* volume;
+        Object* brush;
+        bool inside;
+    };
+    std::vector<CheckpointBrush> checkpoints_;
+    Object* checkpoint_pawn_ = nullptr;
+    uint8_t challenge_ = 0;
     Object* beam_ = nullptr;
     Object* zip_ = nullptr;
     bool volumes_ready_ = false;
