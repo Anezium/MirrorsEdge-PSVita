@@ -460,6 +460,8 @@ private:
         bool use_location = false;
         uint32_t instance = 0;
         bool ambient_checked = false;
+        bool ambient_pending = false;
+        float ambient_radius_sq = 0;
         std::map<std::string, Object*> wave_parameters;
         float volume = 1.0f;
         float pitch = 1.0f;
@@ -472,6 +474,7 @@ private:
                        const Vec3* location, float volume, float pitch, bool spatial, bool ambient,
                        const char* label, Object* origin = nullptr, bool ui = false);
     void scan_ambients();
+    void update_ambient_ranges();
     void make_listener();
     std::string cue_label(Object* cue) const;
     std::string wave_name(const std::string& asset_key) const;
@@ -504,6 +507,7 @@ private:
     AudioRandom rng_{0x51ED2701u};
     bool scanned_ambients_ = false;
     size_t ambient_actor_count_ = 0;
+    std::vector<Object*> ranged_ambients_;
     int frame_ = 0;
     AudioMixer::OutputSink sink_;
     std::string test_cue_;

@@ -2164,6 +2164,24 @@ uint32_t AudioRuntime::start_cue(Object* cue, Object* owner, Object* component, 
         trace_line(std::string("level policy cue=") + cue_label(cue) + " allow_spatial=" +
             (allow_spatialization ? "1" : "0") + " source_rule=" +
             (!location ? "listener-relative" : (allow_spatialization ? "located" : "component-2d")));
+    // SP00 auto-plays 81 emitters before the first mix. A silent emitter
+    // must not evict a nearby voice or load its IMA data from the card.
+    if (ambient && component && allow_spatialization && lk_.profile() == GameProfile::MirrorsEdge) {
+        auto& state = components_.at(component);
+        float radius = 0.f;
+        for (const auto& leaf : plan.leaves) {
+            if (!leaf.attenuate || !std::isfinite(leaf.radius_max)) { radius = 0.f; break; }
+            radius = std::max(radius, leaf.radius_max);
+        }
+        state.ambient_radius_sq = radius * radius;
+        if (radius > 0.f && have_listener_) {
+            const auto dx = location->x - listener_.x, dy = location->y - listener_.y, dz = location->z - listener_.z;
+            if (dx*dx + dy*dy + dz*dz >= state.ambient_radius_sq) {
+                state.ambient_pending = true;
+                return 0;
+            }
+        }
+    }
     for (const AudioLeaf& leaf : plan.leaves) {
         auto it = assets_.find(leaf.asset_key);
         if (it != assets_.end() && !load_encoded(it->second)) {
@@ -2226,6 +2244,13 @@ void AudioRuntime::scan_ambients() {
         const float volume = obj_float(comp, "VolumeMultiplier", 1.0f);
         const uint32_t id = start_cue(cue, actor, comp, nullptr, &loc, volume, 1.0f, true, true,
                                       "ambient");
+        if (state.ambient_radius_sq > 0.f) {
+            state.cue = cue;
+            state.owner = actor;
+            state.location = loc;
+            state.volume = volume;
+            ranged_ambients_.push_back(comp);
+        }
         if (id) {
             ++stats_.ambient_started;
             ComponentState& c = components_[comp];
@@ -2236,6 +2261,30 @@ void AudioRuntime::scan_ambients() {
             c.volume = volume;
             world_.set_bool(actor, "bIsPlaying", true);
             world_.set_bool(comp, "bIsPlaying", true);
+        }
+    }
+}
+
+void AudioRuntime::update_ambient_ranges() {
+    if (!have_listener_) return;
+    // Keep actor-list order when several emitters come into range together.
+    for (auto* comp : ranged_ambients_) {
+        auto& state = components_.at(comp);
+        if (!state.ambient_radius_sq || (!state.ambient_pending && !state.instance)) continue;
+        if (!world_.is_live(state.owner)) continue;
+        const auto& p = state.location;
+        const float dx = p.x - listener_.x, dy = p.y - listener_.y, dz = p.z - listener_.z;
+        const bool inside = dx*dx + dy*dy + dz*dz < state.ambient_radius_sq;
+        if (!inside && state.instance) {
+            mixer_.stop(state.instance);
+            state.ambient_pending = true;
+        } else if (inside && state.ambient_pending) {
+            state.ambient_pending = false;
+            if (start_cue(state.cue, state.owner, comp, nullptr, &p, state.volume, 1.f, true, true, "ambient")) {
+                ++stats_.ambient_started;
+                state.use_location = true;
+                world_.set_bool(comp, "bIsPlaying", true);
+            }
         }
     }
 }
@@ -2276,6 +2325,7 @@ void AudioRuntime::make_listener() {
         }
     }
     if (!got) {
+        have_listener_ = false;
         mixer_.clear_listener();
         return;
     }
@@ -2311,6 +2361,7 @@ void AudioRuntime::tick(float dt, bool paused) {
     for (uint32_t instance : deferred_finishes_) finish_binding(instance);
     deferred_finishes_.clear();
     make_listener();
+    update_ambient_ranges();
     scan_ambients();
     if (frame_ >= 1) {
         if (auto reads = options_.startup_reads.lock()) {
@@ -2508,6 +2559,8 @@ void AudioRuntime::component_play(Object* component) {
     ComponentState& c = components_[component];
     Object* cue = obj_object(component, "SoundCue");
     if (!cue) return;
+    c.ambient_pending = false;
+    c.ambient_radius_sq = 0.f;
     if (c.instance) {
         mixer_.stop(c.instance);
         bindings_.erase(c.instance);
@@ -2541,7 +2594,9 @@ void AudioRuntime::component_stop(Object* component) {
     ++stats_.native_calls;
     if (!component) return;
     auto it = components_.find(component);
-    if (it == components_.end() || it->second.instance == 0) return;
+    if (it == components_.end()) return;
+    it->second.ambient_pending = false;
+    if (it->second.instance == 0) return;
     const uint32_t id = it->second.instance;
     mixer_.stop(id);
     bindings_.erase(id); // Also cancel a finish deferred from a paused UI frame.
@@ -2921,6 +2976,11 @@ bool audio_read_wav(const std::string& path, std::vector<int16_t>* samples, int*
 
 
 void AudioRuntime::remove_level(const std::unordered_set<Object*>& removed) {
+    ranged_ambients_.erase(std::remove_if(ranged_ambients_.begin(), ranged_ambients_.end(),
+        [&](Object* comp) {
+            const auto& state = components_.at(comp);
+            return removed.count(comp) || removed.count(state.owner) || removed.count(state.cue);
+        }), ranged_ambients_.end());
     std::vector<uint32_t> stop;
     for (auto& kv : bindings_) {
         auto& b = kv.second;

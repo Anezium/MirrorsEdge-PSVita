@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <iterator>
@@ -80,6 +81,19 @@ void check_audio(Vm& vm, Object* controller) {
     auto* audio = audio_instance(vm);
     require(audio, "missing session audio runtime");
     std::printf("audio ready=%d %s\n", int(audio->ready()), audio->error().c_str());
+    if (audio_options().capture) {
+        audio->flush_output();
+        const auto& stats = audio->stats();
+        const auto& pcm = audio->mixer().captured();
+        const auto nonzero = std::count_if(pcm.begin(), pcm.end(), [](int16_t s) { return s != 0; });
+        std::printf("SP00 mix samples=%zu nonzero=%td ambient=%d requests=%d steals=%d errors=%d\n",
+                    pcm.size(), nonzero, stats.ambient_started, stats.requests,
+                    audio->mixer().stats().voice_steals, stats.errors);
+        require(stats.output_threaded && !stats.output_failed && stats.errors == 0 &&
+                audio->mixer().stats().voice_steals == 0 &&
+                pcm.size() == 96000 && nonzero > 0, "silent or incomplete SP00 startup mix");
+        audio->set_capture(false);
+    }
     const Name music = names().make("Music");
     const auto previous = audio->mixer().sound_class_volume("Music");
     const auto apply = [&](float gain) {
@@ -96,6 +110,31 @@ void check_audio(Vm& vm, Object* controller) {
     };
     apply(previous == .375f ? .625f : .375f);
     apply(previous);
+}
+
+void check_ambient_range(MeRuntime& runtime, World& world) {
+    auto* audio = audio_instance(*runtime.vm);
+    auto* emitter = runtime.linker.find("Tutorial_Aud.TheWorld.PersistentLevel.AmbientSound_125");
+    auto* component = runtime.linker.find("Tutorial_Aud.TheWorld.PersistentLevel.AmbientSound_125.AudioComponent_148");
+    require(audio && world.is_live(emitter) && component && component->outer == emitter, "missing city/wind emitter");
+    const auto p = world.get_vec(emitter, "Location");
+    auto listen = [&](float distance, bool playing) {
+        audio->set_listener({p.x + distance, p.y, p.z}, 0, 0);
+        audio->tick(1.f / 60);
+        require(audio->component_is_playing(component) == playing,
+                "incorrect ambient range at " + std::to_string(distance) + ", active starts=" +
+                std::to_string(audio->stats().ambient_started));
+    };
+    listen(2100, false);
+    listen(1900, true);
+    const auto starts = audio->stats().ambient_started;
+    listen(1900, true);
+    require(audio->stats().ambient_started == starts, "ambient restarted without leaving range");
+    listen(2100, false);
+    listen(1900, true);
+    audio->flush_output();
+    require(!audio->stats().output_failed && !audio->stats().errors, "ambient mix failed");
+    std::puts("SP00 ambient enter, hold, leave and re-enter passed");
 }
 
 void trace_pad(MeWorld& session, const GameStartup& game, const std::vector<PadSample>& samples) {
@@ -235,6 +274,13 @@ int main(int argc, char** argv) try {
     MeRuntime runtime;
     if (!runtime.boot(argv[1], "FRA", [](const auto& s) { std::puts(s.c_str()); },
                       MeRuntime::Use::PrepareWorld)) return 1;
+    if (const char* banks = std::getenv("ME_AUDIO_BANKS"); banks && *banks && argc == 5) {
+        auto options = audio_options();
+        options.asset_dir = std::string(banks) + "/FRA";
+        options.threaded = true;
+        options.capture = true;
+        audio_set_options(options);
+    }
     MeWorld session(runtime);
     require(session.prepare(argv[2], why), why);
     for (const auto& pkg : runtime.linker.packages()) require(pkg->released(), "package bytes retained");
@@ -288,6 +334,7 @@ int main(int argc, char** argv) try {
                     memory.mesh.retained_bytes + memory.sequence.retained_bytes,
                     memory.mesh.decoded_bytes + memory.sequence.decoded_bytes, session.near_clip());
         require(memory.mesh.decoded >= 2 && memory.sequence.decoded > 0, "player pose was not decoded");
+        if (audio_options().capture && !pad) check_ambient_range(runtime, world);
     }
     return 0;
 } catch (const amr::VmError& e) {

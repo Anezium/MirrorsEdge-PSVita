@@ -2,7 +2,7 @@
 task: me-live-glue
 date: 2026-12-16
 status: active
-scope_globs: ["CMakeLists.txt", "src/core/config.cpp", "src/core/linker.*", "src/core/package.*", "src/core/me_hud.*", "src/core/me_world.*", "src/vita/me_*", "src/vita/render.*", "src/vita/scene_app.*", "tests/unit/test_me_*", "tools/me_boot.cpp", "tools/me_world.cpp", "docs/ME_*"]
+scope_globs: ["CMakeLists.txt", "src/core/config.cpp", "src/core/linker.*", "src/core/package.*", "src/core/audio_runtime.*", "src/core/kismet.*", "src/core/me_hud.*", "src/core/me_world.*", "src/vita/me_*", "src/vita/render.*", "src/vita/scene_app.*", "tests/unit/test_me_*", "tools/me_boot.cpp", "tools/me_world.cpp", "docs/ME_*"]
 forbidden_globs: ["src/run/**", "**/*.vpk", "**/*.amb", "**/*.upk", "**/*.alc"]
 test_commands:
   - "cmake --build $D/host-me --target me_boot me_world amr_body_cook amr_unit_tests"
@@ -20,6 +20,10 @@ Own the port across prepare, start and rendering, with a single audio tick.
 Draw the HUD in the display pass. Retire GPU reads before rewriting spans;
 pause must freeze world time without stopping output. Do not invent
 tutorial events, play a test tone or silently drop a failed bind.
+The first real-mix probe produced zero nonzero samples out of 320000:
+81 autoplay components stole the 32-slot pool from the player. Keep the
+budget, spatialization rules and other game profiles unchanged. Check
+audibility at spawn and delayed entry into an ambient's authored radius.
 
 Do not write into other worktrees. Never deploy during someone else's
 reservation. Stop on mismatched title, source hashes or a new dump. Keep
