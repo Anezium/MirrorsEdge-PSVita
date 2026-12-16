@@ -153,6 +153,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     int previous_track = -1;
     uint64_t moving_us = 0, moving_frames = 0;
     bool was_moving = false;
+    bool have_position = false;
+    Vec3 last_position{};
     std::string previous_prompt, previous_subtitle;
     bool npc_visible = false;
     double hud_ms = 0;
@@ -357,9 +359,15 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 ++moving_frames;
                 moving_us += uint64_t(wall_ms * 1000. + .5);
             }
-            const auto velocity = w.get_vec(pawn, "Velocity");
-            was_moving = !paused && !was_paused &&
-                (move != 1 || velocity.x*velocity.x + velocity.y*velocity.y > 1.f);
+            // A held crouch can be stationary for minutes; conversely,
+            // root motion can move the pawn without reporting velocity.
+            const auto pos = w.get_vec(pawn, "Location");
+            const auto dx = pos.x - last_position.x, dy = pos.y - last_position.y, dz = pos.z - last_position.z;
+            const float distance_sq = dx*dx + dy*dy + dz*dz;
+            was_moving = have_position && !paused && !was_paused &&
+                         distance_sq > .01f && distance_sq < 1024.f * 1024.f;
+            last_position = pos;
+            have_position = true;
             if (move != previous_move) {
                 log_line(log, "SP00 move frame=%d state=%d pos=%.1f,%.1f,%.1f buttons=%u",
                          frames + 1, move, camera.x, camera.y, camera.z, unsigned(sample.buttons));
