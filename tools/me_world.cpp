@@ -227,10 +227,21 @@ void check_intro(MeWorld& session, const GameStartup& game, MeHud& hud) {
             "pan did not lead to the first French button prompt");
     for (int i = 0; i < 30; ++i) tick(0);
     require(last_track == 36 && previous.find("[L]") != std::string::npos, "jump completed without input");
+    auto* audio = audio_instance(w.vm());
+    const auto before_jump = audio->mixer().encoded_bytes();
+    const int starts = audio->mixer().stats().voices_started;
     for (int i = 0; i < 8; ++i) tick(MeL1);
     require(last_move == 11, "L did not produce a jump");
     for (int i = 0; i < 100; ++i) tick(0);
     require(previous.find("[R]") != std::string::npos, "jump did not advance the button tutorial");
+    if (audio->ready()) {
+        const auto& mix = audio->mixer().stats();
+        std::printf("intro landing new_bytes=%zu voices=%d steals=%d errors=%d\n",
+                    audio->mixer().encoded_bytes() - before_jump, mix.voices_started - starts,
+                    mix.voice_steals, audio->stats().errors);
+        require(audio->mixer().encoded_bytes() == before_jump && mix.voices_started > starts &&
+                !mix.voice_steals && !audio->stats().errors, "cold or missing first landing audio");
+    }
     for (int i = 0; i < 20; ++i) tick(MeL2);
     require(last_move == 15, "R did not crouch");
     for (int i = 0; i < 12; ++i) tick(0);

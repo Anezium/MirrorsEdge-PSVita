@@ -338,6 +338,15 @@ bool MeWorld::prepare(const std::string& directory, std::string& error) {
     register_anim_natives(*runtime_.vm, world);
     register_kismet_natives(*runtime_.vm, world);
     register_audio_natives(*runtime_.vm, world);
+    // SP00's first landing can request two different IMA leaves within
+    // two ticks. Keep those cold file opens off the live frame path.
+    if (auto* audio = audio_instance(*runtime_.vm); audio && audio->ready()) {
+        auto* landing = lk.find("A_Material_Footstep.Concrete._08_Female_FootStepLandSoft", "SoundCue");
+        if (!landing || !audio->preload_cue(landing)) {
+            error = landing ? "cannot preload SP00 concrete landing waves" : "missing SP00 concrete landing cue";
+            return false;
+        }
+    }
     register_pc_startup(*runtime_.vm);
     register_me_player_natives(*runtime_.vm);
     register_me_parkour_natives(world, *runtime_.vm);

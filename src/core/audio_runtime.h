@@ -434,6 +434,8 @@ public:
 
     // Cue lookup by asset path (package-prefixed or bare), for diagnostics.
     Object* find_cue(const std::string& name) const;
+    // Warm the authored alternatives without playing a voice or advancing RNG.
+    bool preload_cue(Object* cue);
 
     // The Engine.AudioDevice object Engine.Engine.GetAudioDevice hands out
     // while this runtime exists. The VM owns the object and the runtime is

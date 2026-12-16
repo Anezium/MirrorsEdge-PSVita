@@ -2457,6 +2457,19 @@ void AudioRuntime::set_test_cue(const std::string& name, int frame) {
     test_played_ = false;
 }
 
+bool AudioRuntime::preload_cue(Object* cue) {
+    auto* entry = cue_entry(cue);
+    if (!entry || !entry->captured) return false;
+    bool found = false;
+    for (const auto& node : entry->info.nodes) {
+        if (node.wave_package.empty() || node.wave_object.empty()) continue;
+        const auto* asset = lookup_asset(node.wave_package, node.wave_object);
+        if (!asset || !load_encoded(*asset)) return false;
+        found = true;
+    }
+    return found;
+}
+
 Object* AudioRuntime::find_cue(const std::string& name) const {
     const std::string want = lower(name);
     for (Object* o : lk_.objects()) {
