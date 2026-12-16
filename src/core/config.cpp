@@ -17,6 +17,7 @@
 #include <string>
 #include <vector>
 
+#include "activation_timing.h"
 #include "props.h"
 
 namespace amr {
@@ -1342,6 +1343,9 @@ void apply_pass(Linker& lk, const ConfigDb& db, bool localized, const std::vecto
 }  // namespace
 
 ConfigStats apply_config(Linker& lk, const ConfigDb& game_ini, const ConfigDb& loc) {
+#ifndef __vita__
+    ActivationCounter timer(lk.boot_timing.enabled ? &lk.boot_timing.apply_config_us : nullptr);
+#endif
     ConfigStats st;
     std::vector<Class*> classes;
     for (Object* o : lk.objects()) {

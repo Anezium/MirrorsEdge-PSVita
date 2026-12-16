@@ -6,6 +6,7 @@
 #include <map>
 #include <string_view>
 
+#include "activation_timing.h"
 #include "perf.h"
 #include "props.h"
 #include "script.h"
@@ -740,7 +741,14 @@ bool Linker::parse_field(Package* p, size_t e, Object* o) {
         if (r.ok() && s->script_size_disk > 0) {
             ++stats_.scripts;
             std::string err;
-            if (!transcode_script(*p, *this, r, s->script_size_disk, s->script, &err)) {
+#ifndef __vita__
+            const uint64_t start = boot_timing.enabled ? activation_clock() : 0;
+#endif
+            const bool ok = transcode_script(*p, *this, r, s->script_size_disk, s->script, &err);
+#ifndef __vita__
+            if (boot_timing.enabled) boot_timing.transcode_us += activation_clock() - start;
+#endif
+            if (!ok) {
                 ++stats_.scripts_failed;
                 error(o->path() + ": bytecode: " + err);
                 return false;
