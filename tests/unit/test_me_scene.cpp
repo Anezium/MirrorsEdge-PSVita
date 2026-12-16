@@ -7,9 +7,33 @@
 
 #include "../../tools/me_scene_writer.h"
 #include "test.h"
+#include "vita/post_lut.h"
 #include "vita/scene_batch.h"
 
 using namespace amr::vita;
+
+TEST(me_post_applies_authored_channels_after_gamma_without_london_desaturation) {
+    amr::MePost post;
+    for (int i = 0; i <= post.segments; ++i) {
+        post.slope[i][0] = 1;
+        post.slope[i][1] = .5f;
+        post.intercept[i][2] = .25f;
+    }
+    post.intercept[15][2] = 1;
+    CHECK(post.evaluate(1, 2) == 1);
+    CHECK(post.evaluate(.999f, 2) == .25f);
+    PostLut lut;
+    lut.build_me(post, 2.f);
+    const float gray = xbox_linear_to_gamma_fast(.25f);
+    const float sample[] = {gray, gray, gray};
+    float out[3];
+    lut.apply(sample, out);
+    CHECK(std::abs(out[0] - .5f) < .005f);
+    CHECK(std::abs(out[1] - .25f) < .005f);
+    CHECK(out[2] == .25f);
+    CHECK(lut.rebuild(2.f, PostVolume::London));
+    CHECK(!lut.me_curves);
+}
 
 TEST(me_scene_roundtrip_multiple_actors_and_reject_invalid_tables) {
     SceneData source, loaded;

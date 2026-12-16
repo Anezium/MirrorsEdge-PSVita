@@ -2,6 +2,7 @@
 // mixing and final display exponent remain exact for London. W1Combat has
 // no cross-channel mixing and folds display gamma into the half-float table.
 #pragma once
+#include "core/me_post.h"
 #include "vita/pc_post_math.h"
 #include <algorithm>
 #include <array>
@@ -15,6 +16,7 @@ public:
     std::array<Row,size> data{};
     float gamma = 0;
     PostVolume volume = PostVolume::London;
+    bool me_curves = false;
     static uint16_t half(float x) {
         uint32_t u; std::memcpy(&u,&x,4);
         int e=int((u>>23)&255)-127+15;
@@ -30,8 +32,21 @@ public:
         return std::ldexp(float(h&1023),-24) * (h<1024 ? 1.f : 0.f)
             + (h>=1024 ? std::ldexp(1.f+float(h&1023)/1024.f,int(h>>10)-15) : 0.f);
     }
+    void build_me(const MePost& post, float g) {
+        // The colour target stores exposed linear light through the GXM
+        // piecewise transfer. Undo it before applying PC gamma and the curves.
+        for (unsigned i = 0; i < size; ++i) {
+            const float linear = xbox_gamma_to_linear_fast(float(i) / (size - 1));
+            const float x = std::pow(std::max(.0001f, linear), 1.f / g);
+            for (int k = 0; k < 3; ++k) data[i][k] = half(post.evaluate(x, k));
+            data[i][3] = half(1.f);
+        }
+        gamma = g;
+        me_curves = true;
+    }
     bool rebuild(float g, PostVolume next = PostVolume::London) {
-        if (!(g>=1.f && g<=4.f) || (gamma==g && volume==next)) return false;
+        if (!(g>=1.f && g<=4.f) || (!me_curves && gamma==g && volume==next)) return false;
+        me_curves = false;
         const auto& s=post_settings(next);
         for(unsigned i=0;i<size;++i) {
             float tone=1.f-std::exp2(-1.7f*xbox_gamma_to_linear_fast(float(i)/(size-1)));
@@ -52,7 +67,7 @@ public:
             float x=grade::saturate(in[k])*(size-1);unsigned a=unsigned(x),b=std::min(a+1,size-1);float f=x-a;
             q[k]=unhalf(data[a][k])*(1-f)+unhalf(data[b][k])*f;
         }
-        if (volume==PostVolume::W1Combat) {
+        if (me_curves || volume==PostVolume::W1Combat) {
             std::copy_n(q,3,out);
             return;
         }

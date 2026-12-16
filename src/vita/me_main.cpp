@@ -8,6 +8,7 @@
 #include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/threadmgr.h>
 
+#include "core/me_post.h"
 #include "core/me_runtime.h"
 #include "core/vita_paths.h"
 #include "vita/scene_app.h"
@@ -40,12 +41,22 @@ void render_log(const char* line) {
     else std::fprintf(scene_log, "%s\n", line);
 }
 
-bool render_sp00(FILE* file) {
+bool render_sp00(FILE* file, amr::Linker& linker) {
+    amr::MePost post;
+    std::string why;
+    if (!amr::read_me_post(linker, "Tutorial_p", post, why)) {
+        report(file, why);
+        return false;
+    }
     amr::vita::SceneAppOptions options;
     options.scene_path = std::string(root) + "/sp00/SP00.vsc";
     options.texture_dir = std::string(root) + "/sp00";
     options.qualification = true;
-    options.grade_mode = "off";
+    options.me_post = &post;
+    options.far_clip = 1000000.f;  // The SP00 sky dome reaches 868k UE units.
+    options.render_scale = 2.f / 3.f;
+    options.lod.bias = 1.f;
+    report(file, "SP00 WorldInfo curves, fixed outdoor exposure " + std::to_string(post.low * post.low));
     options.gpu_deferred = true;
     options.presentation.log = amr::vita::PresentationOptions::Log::Cadence;
     options.lod.enabled = true;
@@ -90,7 +101,7 @@ int main() {
         log(ok ? "SP00 loaded" : "SP00 failed");
         SceIoStat stat{};
         if (ok && sceIoGetstat(AMR_VITA_DATA_ROOT "/sp00/SP00.vsc", &stat) == 0) {
-            ok = render_sp00(file);
+            ok = render_sp00(file, runtime.linker);
             log(ok ? "SP00 renderer finished" : "SP00 renderer failed");
         }
     } catch (const amr::VmError& error) {

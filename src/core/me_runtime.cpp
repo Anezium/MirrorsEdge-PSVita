@@ -1,9 +1,57 @@
 #include "me_runtime.h"
+#include "me_post.h"
+#include "props.h"
 
 #include <chrono>
+#include <cmath>
 #include <cstring>
 
 namespace amr {
+bool read_me_post(Linker& linker, const std::string& level, MePost& out, std::string& error) {
+    auto fail = [&](const char* field) {
+        error = level + ": invalid WorldInfo." + field;
+        return false;
+    };
+    for (size_t i = 0; i < linker.packages().size(); ++i) {
+        const auto& pkg = *linker.packages()[i];
+        if (pkg.name() != level || !pkg.summary().is_me()) continue;
+        for (const auto* obj : linker.package_exports(i)) {
+            if (!obj || !obj->props || !obj->cls || obj->cls->name != names().make("WorldInfo"))
+                continue;
+            const auto* settings = obj->cls->find_prop(names().make("DefaultPostProcessSettings"));
+            auto* type = settings && settings->pk == PropKind::Struct ? prop_struct_type(settings) : nullptr;
+            if (!type) return fail("DefaultPostProcessSettings");
+            const auto* data = obj->props + settings->offset;
+            MePost post;
+            auto scalar = [&](const char* name, float& value) {
+                const auto* p = type->find_prop(names().make(name));
+                if (!p || p->pk != PropKind::Float || p->elem_size != 4) return false;
+                std::memcpy(&value, data + p->offset, sizeof value);
+                return std::isfinite(value) && value > 0;
+            };
+            if (!scalar("Scene_ExposureLow", post.low) || !scalar("Scene_ExposureHigh", post.high) ||
+                post.low > post.high) return fail("Scene_ExposureLow/High");
+            const auto* curves = type->find_prop(names().make("Curves"));
+            auto* curve = curves && curves->pk == PropKind::Struct ? prop_struct_type(curves) : nullptr;
+            if (!curve) return fail("Curves");
+            auto coefficients = [&](const char* name, auto& dst) {
+                const auto* p = curve->find_prop(names().make(name));
+                if (!p || p->pk != PropKind::Struct || p->array_dim != MePost::segments + 1 ||
+                    p->elem_size != sizeof dst[0]) return false;
+                std::memcpy(dst, data + curves->offset + p->offset, sizeof dst);
+                for (const auto& row : dst)
+                    for (float c : row) if (!std::isfinite(c)) return false;
+                return true;
+            };
+            if (!coefficients("Ms", post.slope)) return fail("Curves.Ms");
+            if (!coefficients("Bs", post.intercept)) return fail("Curves.Bs");
+            out = post;
+            return true;
+        }
+    }
+    return fail("missing");
+}
+
 
 bool MeRuntime::boot(const std::string& root, const std::string& language, const Log& log, Use use) {
     using std::to_string;

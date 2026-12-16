@@ -4,6 +4,7 @@
 #pragma once
 
 #include <string>
+#include "core/me_post.h"
 #include "core/vita_paths.h"
 #include "vita/scene_lod.h"
 #include <vector>
@@ -22,6 +23,8 @@ struct SceneAppOptions {
     bool spatial_cull = true;
     int draw_percent = 100;
     float render_scale = 1.f, display_gamma = 2.2f;
+    const MePost* me_post = nullptr;
+    float far_clip = 0;
     SceneLodOptions lod;
     bool hsr_opaque = true; // default since the DL console A/B (00:40, 2026-11-16); `hsr_opaque 0` opts out
     bool gpu_deferred = false;

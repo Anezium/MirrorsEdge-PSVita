@@ -15,10 +15,12 @@
 
 #include "core/collision.h"
 #include "core/material.h"
+#include "core/me_post.h"
 #include "core/me_runtime.h"
 #include "core/props.h"
 #include "me_lightmaps.h"
 #include "me_scene_writer.h"
+#include "me_sky.h"
 #include "vita/scene_batch.h"
 #include "vita/scene_qualification.h"
 
@@ -120,7 +122,7 @@ struct Cook {
         return it->second;
     }
 
-    int material(Object* obj, bool lit, bool loi_actor) {
+    int material(Object* obj, bool lit, bool loi_actor, const RenderMesh* mesh) {
         auto [entry, added] = materials.try_emplace(obj);
         auto& info = entry->second;
         if (added) info = resolve_material(lk, obj);
@@ -130,7 +132,18 @@ struct Cook {
         if (!fresh) return it->second;
         vita::SceneMaterial mat;
         mat.name = obj ? obj->path() : "None";
-        mat.texture_index = texture(info.texture);
+        if (mat.name == "L_Skydome.Materials.M_OscarSkyVert") {
+            TextureData clouds;
+            std::string why;
+            if (!mesh || !read_vita_texture((assets / asset_name(info.texture)).string(), &clouds, &why))
+                throw std::runtime_error("missing sky mesh or clouds: " + why);
+            auto sky = bake_dome(obj, *mesh, info.texture, clouds);
+            const std::string filename = sky.name + ".vtex";
+            if (!write_vita_texture(sky, (dst / filename).string(), &why)) throw std::runtime_error(why);
+            mat.texture_index = int(scene.textures.size());
+            scene.textures.push_back(filename);
+            info.rule = "emissive cloud and dome vertex gradient";
+        } else mat.texture_index = texture(info.texture);
         if (info.two_sided) mat.flags |= vita::kMaterialTwoSided;
         if (lit) mat.flags |= vita::kMaterialVertexLight;
         if (loi) {
@@ -161,7 +174,7 @@ struct Cook {
         draw.first_vertex = uint32_t(scene.vertices.size());
         draw.first_index = uint32_t(scene.indices.size());
         draw.index_count = count;
-        draw.material_index = material(mat, vertex, loi_actor);
+        draw.material_index = material(mat, vertex, loi_actor, mesh);
         const auto& info = materials.at(mat);
         std::vector<int32_t> local(verts.size(), -1);
         for (size_t j = first; j < size_t(first) + count; ++j) {
@@ -364,6 +377,11 @@ int main(int argc, char** argv) try {
     amr::MeRuntime runtime;
     const auto log = [](const std::string& message) { std::puts(message.c_str()); };
     if (!runtime.boot(argv[1], "INT", log, amr::MeRuntime::Use::OfflineCook)) return 1;
+    amr::MePost post;
+    std::string why;
+    if (!amr::read_me_post(runtime.linker, "Tutorial_p", post, why)) throw std::runtime_error(why);
+    std::printf("WorldInfo exposure %.3f..%.3f curve(0.5) %.5f %.5f %.5f\n",
+                post.low, post.high, post.evaluate(.5f, 0), post.evaluate(.5f, 1), post.evaluate(.5f, 2));
     amr::me::Cook cook(runtime.linker, argv[2], argv[3]);
     for (const auto& file : fs::recursive_directory_iterator(fs::path(argv[1]) / "game/TdGame/CookedPC")) {
         if (file.is_regular_file() && amr::NameTable::lower(file.path().extension().string()) == ".upk")

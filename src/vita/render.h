@@ -84,6 +84,15 @@ public:
     }
     void set_hsr_opaque(bool enabled) { hsr_opaque_ = enabled; }
     void set_runner_vision(bool enabled) { runner_vision_ = enabled; }
+    void set_me_post(const MePost& post) {
+        grade_mode_ = "post";
+        post_impl_ = "lut";
+        post_lut_.build_me(post, display_gamma_);
+        // Bright exterior qualification: fix the exposure shader at its
+        // lower clamp. Apply before the first UNORM target, never afterwards.
+        exposure_ = post.low * post.low;
+        vertex_exposure_ = std::pow(exposure_, 1.f / display_gamma_);
+    }
     void set_lightmap_format(const std::string& format) { lightmap_format_ = format; }
     void set_post_impl(const std::string& impl, const std::string& scene_path) {
         if (impl=="math" || impl=="lut") post_impl_=impl;
@@ -228,6 +237,7 @@ private:
     std::string scene_audit_ = "normal";
     bool scene_cull_ = true, scene_cull_flip_ = false;
     bool runner_vision_ = false;
+    float exposure_ = 1, vertex_exposure_ = 1;
     bool scene_mips_ = true;
     bool hsr_opaque_ = false, active_hsr_ = false;
     std::string lightmap_format_ = "rgb9e5";

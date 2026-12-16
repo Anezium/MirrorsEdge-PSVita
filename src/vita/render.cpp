@@ -678,14 +678,15 @@ bool Renderer::create_pipelines(LogFn log) {
         return false;
 
     if (grade_mode_ == "post") {
-        const bool w1 = post_volume_ == PostVolume::W1Combat;
+        // The separable LUT shader only reads our table; it has no level constants.
+        const bool independent = post_lut_.me_curves || post_volume_ == PostVolume::W1Combat;
         const bool table = post_impl_ == "lut";
-        const char* program = w1 ? (table ? "grade_w1_lut_f" : "grade_w1_f")
+        const char* program = independent ? (table ? "grade_w1_lut_f" : "grade_w1_f")
                                  : (table ? "grade_post_lut_f" : "grade_post_f");
         if (!load_program(program, "app0:shaders", false, &prog_grade_post_, log)) return false;
         const auto* tex = sceGxmProgramFindParameterByName(prog_grade_post_.gxm, "tex");
         post_gamma_param_ = sceGxmProgramFindParameterByName(prog_grade_post_.gxm, "uInverseDisplayGamma");
-        if (!tex || (!(w1 && table) && !post_gamma_param_)) {
+        if (!tex || (!(independent && table) && !post_gamma_param_)) {
             error_ = "post sampler/gamma missing"; return false;
         }
         post_texture_unit_ = sceGxmProgramParameterGetResourceIndex(tex);
@@ -695,7 +696,7 @@ bool Renderer::create_pipelines(LogFn log) {
             post_lut_unit_=sceGxmProgramParameterGetResourceIndex(lut);
             if (!alloc_block(&post_lut_mem_, sizeof(post_lut_.data), SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
                              SCE_GXM_MEMORY_ATTRIB_READ, "postLut", log)) return false;
-            post_lut_.rebuild(display_gamma_, post_volume_);
+            if (!post_lut_.me_curves) post_lut_.rebuild(display_gamma_, post_volume_);
             std::memcpy(post_lut_mem_.base,post_lut_.data.data(),sizeof(post_lut_.data));
             if (sceGxmTextureInitLinear(&post_lut_texture_,post_lut_mem_.base,
                 SCE_GXM_TEXTURE_FORMAT_F16F16F16F16_ABGR,PostLut::size,1,1)<0) return false;
@@ -1265,7 +1266,8 @@ bool Renderer::build_textures(const SceneData& scene, const std::string& texture
         scene_files += headers[i].file_bytes;
         cursor += align_up(uint32_t(used), 16);
     }
-    if (qualification_ && std::find(slot_of_name.begin(), slot_of_name.end(), -1) != slot_of_name.end()) {
+    if (qualification_ && (scene.flags & kSceneDistinctMaterials) &&
+        std::find(slot_of_name.begin(), slot_of_name.end(), -1) != slot_of_name.end()) {
         error_ = "incomplete qualification texture set";
         return false;
     }
@@ -2910,7 +2912,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                           const ContactFrame* contact) {
     if (!context_ || !render_target_) return;
     if (fragment_post_ && post_impl_ == "lut") {
-        if (post_lut_.rebuild(display_gamma_, post_volume_)) {
+        if (!post_lut_.me_curves && post_lut_.rebuild(display_gamma_, post_volume_)) {
             // set_display_gamma is called between frames. Drain all reads before
             // replacing a table still referenced by asynchronous GPU work.
             sceGxmFinish(context_);
@@ -2938,7 +2940,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     waited_previous_frame_ = false;
     if (lod_options_.enabled) {
         // The previous scene has retired. Publish dirty slices before BeginScene.
-        lod_stream_.select(camera, float(width_), float(width_)/height_, lod_options_.bias);
+        const int pixels = scene_target_ && post_lut_.me_curves ? scene_width_ : width_;
+        lod_stream_.select(camera, float(pixels), float(width_)/height_, lod_options_.bias);
         lod_stream_.upload();
     }
     const auto& scene_draws = lod_options_.enabled ? lod_stream_.draws() : scene_draws_;
@@ -3020,8 +3023,9 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     };
     auto material_tint = [&](const SceneMaterial* m, int slot, float tint[4]) {
         const bool highlight = runner_vision_ && m && (m->flags & kMaterialRunnerVision);
+        const float gain = m && (m->flags & kMaterialVertexLight) ? vertex_exposure_ : exposure_;
         for (int k = 0; k < 3; ++k)
-            tint[k] = highlight ? m->loi_color[k] : slot >= 0 ? 1.f : .1f;
+            tint[k] = gain * (highlight ? m->loi_color[k] : slot >= 0 ? 1.f : .1f);
         tint[3] = 1.f;
     };
 

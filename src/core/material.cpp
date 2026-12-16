@@ -79,6 +79,13 @@ bool skip_texture_name(const std::string& name) {
     return false;
 }
 
+bool pc_non_color(const std::string& name) {
+    const auto at = name.rfind('_');
+    if (at == std::string::npos) return false;
+    const auto suffix = lower(name.substr(at + 1));
+    return suffix == "n" || suffix == "s" || suffix == "m";
+}
+
 // Ranks a diffuse candidate: an exact "DiffuseMap" beats "TilingDiffuseMap".
 int diffuse_rank(const std::string& name) {
     const std::string low = lower(name);
@@ -421,6 +428,7 @@ MaterialInfo resolve_material(Linker& lk, Object* material) {
         }
         if (class_named(current, "Material")) {
             const std::vector<Candidate> candidates = material_candidates(current);
+            const bool pc = lk.profile() == GameProfile::MirrorsEdge;
             // Diffuse-named samples first.
             const Candidate* best = nullptr;
             int best_rank = 0;
@@ -432,8 +440,23 @@ MaterialInfo resolve_material(Linker& lk, Object* material) {
                     best_rank = rank;
                 }
             }
+            // PC graphs often list a normal sample before the unlabelled
+            // diffuse. Only rank samples actually referenced by this graph.
+            if (pc && !best) {
+                for (const auto& c : candidates) {
+                    const auto name = lower(name_of(c.texture->name));
+                    const auto at = name.rfind('_');
+                    if (at == std::string::npos || skip_texture_name(c.parameter)) continue;
+                    const auto suffix = name.substr(at + 1);
+                    if (suffix == "d" || suffix == "da" || suffix == "diffuse") {
+                        best = &c;
+                        break;
+                    }
+                }
+            }
             if (!best) {
                 for (const Candidate& c : candidates) {
+                    if (pc && pc_non_color(name_of(c.texture->name))) continue;
                     const std::string both = c.parameter + " " + name_of(c.texture->name);
                     if (!skip_texture_name(both)) {
                         best = &c;
@@ -441,7 +464,7 @@ MaterialInfo resolve_material(Linker& lk, Object* material) {
                     }
                 }
             }
-            if (!best && !candidates.empty()) best = &candidates.front();
+            if (!best && !candidates.empty() && !pc) best = &candidates.front();
             if (best) {
                 info.texture = best->texture;
                 info.texture_name = name_of(best->texture->name);

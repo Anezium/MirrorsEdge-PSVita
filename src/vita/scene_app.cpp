@@ -83,6 +83,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     renderer.set_grade_mode(options.grade_mode);
     renderer.set_display_gamma(options.display_gamma);
     renderer.set_post_impl(options.post_impl, options.scene_path);
+    if (options.me_post) renderer.set_me_post(*options.me_post);
     renderer.set_presentation(options.vsync, options.display_buffers);
     renderer.set_present_options(options.presentation);
     if (!renderer.init(960, 544, log)) {
@@ -104,6 +105,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
              rs.shader_bytes, rs.draws, rs.triangles);
 
     Camera camera;
+    if (options.far_clip > camera.znear) camera.zfar = options.far_clip;
     if (scripted) {
         const auto& start = options.views.front();
         camera.x = start.x; camera.y = start.y; camera.z = start.z;
@@ -199,7 +201,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         char overlay[192];
         std::snprintf(overlay, sizeof overlay,
                       "FPS %.1f %.1fMS\nX %.0f Y %.0f Z %.0f\nDRAWS %d TRIS %d", fps,
-                      interval_ms, camera.x, camera.y, camera.z, rs.draws, rs.triangles);
+                      interval_ms, camera.x, camera.y, camera.z, rs.scene_draws, rs.scene_triangles);
         const unsigned long long draw_start = now_us();
         renderer.wait_previous_frame();
         observe();

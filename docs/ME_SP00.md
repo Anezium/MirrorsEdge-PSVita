@@ -39,3 +39,39 @@ and large areas clip white. No PC grade in this build.
 Evidence under `$D/reports`: `me-j2-device.log`, `me-j2-deploy.log`,
 `me-check8-tests.log`, `me-col1.log`, `me-scene-7.log` and
 `shots/20261216-1347{30,40,50}-me-j2-view{0,1,2}.png` respectively.
+
+## Outdoor pass, 2026-12-16 14:04 +01:00
+
+Three independent issues in the first pass:
+
+* The 20000-unit far plane clipped the 816k-868k unit skydome. The far plane
+  is now 1M. The offline pass checks the supplied `M_OscarSkyVert` graph and
+  bakes the cloud alpha blend and mesh color gradient into linear RGB9E5.
+* The unlabeled sample fallback used `_N`, `_S` or `_M` maps as albedo on
+  233534 triangles. The new census finds none. 20 draws have no resolved
+  diffuse texture; they are not omitted. This is not a general graph evaluator.
+* A post pass alone cannot undo UNORM clipping. Apply the lower outdoor
+  exposure clamp squared (0.25) before the first target. The v536 WorldInfo
+  supplies 16 RGB slope/intercept pairs. `FTdToneMappingPixelShader` in the
+  supplied SM3 cache at 0x6a061c8 samples them at 15/16 of the gamma-corrected
+  coordinate. The existing independent-channel GXP consumes the new table
+  without a London or W1 grade. No frame-dependent exposure adaptation yet.
+
+Physical MEDG00001, 640x363 internal, 960x544 display, bias +1. Same views
+and warmup. 289 textures, 41588592 B uploaded. Eboot SHA-256
+`5961268e1f33098be75b37b151b48f9fcfe4a7bf3927808970899cbb15a5626d`.
+Package load 29.607 s, scene read 3.932 s. At view 0: heap used 100779776 B,
+user free 77594624 B, CDRAM free 15728640 B.
+
+| View | Interval median / p99 ms | Draws | Triangles | Vertex / fragment median ms |
+|---|---:|---:|---:|---:|
+| 0 | 30.055 / 30.597 | 630 | 208531 | 15.259 / 30.022 |
+| 1 | 37.291 / 37.854 | 956 | 267987 | 19.922 / 37.230 |
+| 2 | 27.277 / 27.669 | 552 | 162527 | 12.926 / 27.237 |
+
+The sky is visible. Pixels with all three channels above 249 fell to
+12.18%, 18.69%, 0.50%; some highlights remain clipped. 900 frames in
+28.74 s, 31.3 FPS overall. **View 1 still fails.** Zero presentation errors,
+zero new dumps, title closed, LiveArea verified. Evidence: `$D/reports/`
+`me-j2b-{device,deploy,run}.log`, `me-check9-tests.log` (1131 cases),
+`me-scene-9.log`, `shots/20261216-1406{03,13,23}-me-j2b-view{0,1,2}.png`.
