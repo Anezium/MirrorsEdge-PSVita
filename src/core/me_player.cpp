@@ -164,6 +164,31 @@ int read_int(Object* o, const char* name) {
     return value;
 }
 
+void set_aim_profile(Vm& vm, Frame& f, Object* node, uint8_t*) {
+    const Name requested = vm.get_name(f);
+    vm.finish(f);
+    auto& w = *vm.world;
+    // 0x00cef790 searches the template when present, but writes the index
+    // and invalidates the bone mapping only on the live node (0x00cf6330).
+    auto* model = w.get_object(node, "TemplateNode");
+    Array profiles(model ? model : node, "Profiles", PropKind::Struct);
+    auto* name = field(prop_struct_type(profiles.inner), "ProfileName", PropKind::Name);
+    for (int i = 0; i < profiles.values.num; ++i) {
+        Name candidate;
+        std::memcpy(&candidate, profiles.at(i) + name->offset, sizeof candidate);
+        if (candidate != requested) continue;
+        if (i == read_int(node, "CurrentProfileIndex")) return;
+        if (node->package) vm.fail(&f, "aim profile would modify a template");
+        auto* index = field(node->cls, "CurrentProfileIndex", PropKind::Int);
+        std::memcpy(node->props + index->offset, &i, sizeof i);
+        Array(node, "RequiredBones", PropKind::Byte).resize(0);
+        Array(node, "BoneToAimCpnt", PropKind::Int).resize(0);
+        // Graph-only startup has no decoded reference skeleton. Never
+        // present a stale mapping as the bone indices of the new profile.
+        return;
+    }
+}
+
 void update_player_navigation(Vm& vm, Frame& f, Object* manager, uint8_t*) {
     vm.finish(f);
     auto& w = *vm.world;
@@ -396,6 +421,7 @@ void register_me_player_natives(Vm& vm) {
         {"TdGame.TdSkeletalMeshComponent.FlushAnimSequenceTimeLine", flush_timeline},
         {"TdGame.TdSkeletalMeshComponent.FlushAnimSequenceWeightBoxes", flush_weights},
         {"Engine.SkeletalMeshComponent.AllAnimNodes", all_anim_nodes},
+        {"Engine.AnimNodeAimOffset.SetActiveProfileByName", set_aim_profile},
         {"TdGame.TdAIManager.UpdatePlayerNavigationPoint", update_player_navigation},
         {"TdGame.TdPlayerController.MaintainEnemyList", maintain_enemies},
         {"Engine.PrimitiveComponent.SetOwnerNoSee", set_owner_no_see<false>},

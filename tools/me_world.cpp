@@ -63,6 +63,7 @@ void check_player(World& world, const GameStartup& game) {
         if (i != 5 && i != 40) require(unique.insert(move).second, "unrelated move instances aliased");
     }
     std::printf("player unique moves=%zu\n", unique.size());
+    require(world.get_object(pc, "myPawn") == pawn, "TdPlayerController.Possess did not bind myPawn");
     require(classes.num == 94 && unique.size() == 61, "unexpected tutorial move coverage");
     require(first && third && first != third && !first->package && !third->package &&
             world.get_name(first, "NodeName") == names().make("MasterSync") &&

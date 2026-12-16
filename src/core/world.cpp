@@ -277,7 +277,9 @@ bool World::dispatch_event(Object* o, Function* fn, const char* name,
         vm_.call(o, fn, parms.data);
     } catch (const VmError& e) {
         ok = false;
-        std::string key = std::string(name) + ": " + e.message.substr(0, e.message.find(" in "));
+        // Keep the failing bytecode location for PC startup diagnostics.
+        const auto end = lk_.profile() == GameProfile::MirrorsEdge ? std::string::npos : e.message.find(" in ");
+        std::string key = std::string(name) + ": " + e.message.substr(0, end);
         ++event_errors_[key];
     }
     for (Property* p : fn->own_props)
