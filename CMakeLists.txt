@@ -788,6 +788,7 @@ else()
   target_sources(amr_unit_tests PRIVATE tests/unit/test_scene_lod.cpp tests/unit/test_scene_lod_stream.cpp src/vita/scene_lod.cpp src/vita/scene_lod_stream.cpp src/vita/scene_file.cpp src/vita/camera.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_scene.cpp src/vita/scene_batch.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_skelmesh.cpp)
+  target_sources(amr_unit_tests PRIVATE tests/unit/test_me_boot_perf.cpp)
 endif()
 if(NOT AMR_VITA)
   add_executable(amr_scene_lod_bench tools/scene_lod_bench.cpp src/vita/scene_lod.cpp

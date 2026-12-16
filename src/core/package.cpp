@@ -124,6 +124,25 @@ namespace {
 // reproduces the pre-CB geometry exactly.
 constexpr size_t kReadGap = 4 * 1024;
 
+// v536 maps list dense runs of small exports in file order interspersed
+// with very large native payloads. Include the next tag prefix, not the
+// rest of its pixels/audio. The map is only a hint: never assume ordering.
+constexpr size_t kRunWindow = 64 * 1024;
+size_t export_run_bytes(const ExportEntry* run, size_t count) {
+    size_t bytes = 0;
+    for (size_t i = 0; i < count && bytes < kRunWindow; ++i) {
+        if (size_t(run[i].serial_offset) != size_t(run->serial_offset) + bytes) break;
+        const size_t size = size_t(run[i].serial_size);
+        if (!size) break;
+        if (size > 10 * 1024) {
+            bytes += 3 * 1024;
+            break;
+        }
+        bytes += size;
+    }
+    return std::min(bytes, kRunWindow);
+}
+
 // The host tools have no run.cfg: AMR_READ_WINDOW=<KiB> sets the same window
 // there, so a before/after pair can be measured from one build.
 void set_read_window(PackageLoadContext& context, size_t window_bytes) {
@@ -211,11 +230,15 @@ BodyIoCounters body_io_delta(const BodyIoCounters& before) {
 
 // Reads one window starting at `offset` into the buffer. False on a short read.
 bool PackageFile::fill(uint64_t offset, size_t n) {
-    if (window_.size() != context_->window) window_.resize(context_->window);
+    if (window_.size() < n)
+        window_.resize(n > context_->window ? kRunWindow : context_->window);
     // The game's packages are far below 2 GiB, so long holds the offset on the
     // Vita as well (32-bit long, no large-file offsets needed).
     ActivationCounter read_timer(&context_->io.read_us);
-    if (std::fseek(file_, long(offset), SEEK_SET) != 0) {
+    // A valid window also records the current stdio cursor. Direct reads
+    // invalidate it, so a contiguous refill can safely skip the seek.
+    if ((!window_len_ || offset != window_off_ + window_len_) &&
+        std::fseek(file_, long(offset), SEEK_SET) != 0) {
         window_len_ = 0;
         return false;
     }
@@ -225,11 +248,15 @@ bool PackageFile::fill(uint64_t offset, size_t n) {
     context_->io.disk_bytes += uint64_t(got);
     ++context_->io.hist[size_bucket(n)];
     window_off_ = offset;
-    window_len_ = got;
+    window_len_ = got == n ? got : 0;
     return got == n;
 }
 
 bool PackageFile::read(uint64_t offset, void* dst, size_t n) {
+    return read(offset, dst, n, nullptr, 0);
+}
+
+bool PackageFile::read(uint64_t offset, void* dst, size_t n, const ExportEntry* run, size_t count) {
     if (n == 0) return true;
     std::optional<perf::Zone> zone;
     if (context_->profile) zone.emplace(perf::kIo);
@@ -263,7 +290,13 @@ bool PackageFile::read(uint64_t offset, void* dst, size_t n) {
         offset >= window_off_ && offset <= window_off_ + window_len_ + kReadGap;
     if (!forward) ++context_->io.jump_reads;
     // At least the caller's n, which can be up to the window after a jump.
-    const size_t pull = std::max(forward ? context_->window : context_->block, n);
+    size_t ahead = forward ? context_->window : context_->block;
+    if (run && offset >= window_off_) {
+        // Pull a run only at its first byte. A longer tag list extends in
+        // short steps, and a backwards archetype lookup stays a jump.
+        ahead = offset == uint64_t(run->serial_offset) ? export_run_bytes(run, count) : 4096;
+    }
+    const size_t pull = std::max(ahead, n);
     const size_t want = size_t(std::min<uint64_t>(pull, size_ - offset));
     if (!fill(offset, want)) return false;
     std::memcpy(dst, window_.data(), n);
@@ -620,6 +653,13 @@ bool Package::export_is_field(size_t e) const {
     return false;
 }
 
+bool Package::read_export_bytes(size_t e, size_t offset, void* dst, size_t n) const {
+    const auto& ex = exports_[e];
+    const bool scan = summary_.is_me() && !bodies_released_;
+    return file_->read(uint64_t(ex.serial_offset) + offset, dst, n,
+                       scan ? &ex : nullptr, exports_.size() - e);
+}
+
 // The prefix of an instance body: [state frame][NetIndex][tagged list]. The
 // scan walks tag headers only (name, type, size, array index, the struct or
 // enum name a struct/byte tag carries) and steps over each value by its Size,
@@ -641,8 +681,7 @@ bool Package::read_instance_prefix(size_t e, std::vector<uint8_t>* bytes) const 
         const uint64_t grow = std::min<uint64_t>(size, std::max(end, bytes->size() + step));
         const size_t old = bytes->size();
         bytes->resize(size_t(grow));
-        if (!file_->read(uint64_t(ex.serial_offset) + old, bytes->data() + old,
-                         size_t(grow - old))) {
+        if (!read_export_bytes(e, old, bytes->data() + old, size_t(grow - old))) {
             io_error_ = "short read of " + name_ + " export " + std::to_string(e);
             return false;
         }
@@ -772,7 +811,7 @@ bool Package::read_instance_prefix(size_t e, std::vector<uint8_t>* bytes) const 
             const uint64_t n = std::min<uint64_t>(512, size - off);
             win.resize(size_t(n));
             win_off = off;
-            if (!file_->read(uint64_t(ex.serial_offset) + off, win.data(), win.size()))
+            if (!read_export_bytes(e, size_t(off), win.data(), win.size()))
                 return false;
         }
         const uint8_t* b = win.data() + (off - win_off);
@@ -822,7 +861,7 @@ bool Package::cooked_body(size_t e, std::vector<uint8_t>* bytes, bool* whole) co
             return true;
         }
         bytes->resize(want);
-        if (want > 0 && (!file_ || !file_->read(uint64_t(ex.serial_offset), bytes->data(), want))) {
+        if (want > 0 && (!file_ || !read_export_bytes(e, 0, bytes->data(), want))) {
             io_error_ = "short read of " + name_ + " export " + std::to_string(e);
             bytes->clear();
             return false;
@@ -881,7 +920,7 @@ const Package::BodyRef& Package::body(size_t e) const {
         // Whole body: a field (the linker parses all of it) or an instance
         // whose tag list the scan could not walk.
         scratch_.resize(want);
-        if (want > 0 && !file_->read(uint64_t(ex.serial_offset), scratch_.data(), want)) {
+        if (want > 0 && !read_export_bytes(e, 0, scratch_.data(), want)) {
             io_error_ = "short read of " + name_ + " export " + std::to_string(e);
             scratch_.clear();
         }
@@ -917,7 +956,8 @@ const Package::BodyRef& Package::body(size_t e) const {
 }
 
 const uint8_t* Package::arena_store(const uint8_t* src, size_t n) const {
-    constexpr size_t kBlock = 256 * 1024;
+    // Smaller v536 blocks bound the per-package unused tail as the window grows.
+    const size_t kBlock = summary_.is_me() ? kRunWindow : 256 * 1024;
     if (n > kBlock) {
         // A body larger than a block gets its own allocation.
         std::unique_ptr<uint8_t[]> big(new uint8_t[n]);
