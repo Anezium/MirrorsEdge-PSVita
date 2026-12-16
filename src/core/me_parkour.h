@@ -22,23 +22,30 @@ enum MeButton : uint32_t {
 Vec3 me_vault_velocity(Vec3 remaining, float speed, float vertical, float gravity,
                        float dt, bool arc);
 
+// TdMovementVolume uses segment units for projection, normalized time for slope.
+float me_closest_spline_point(const Vec3* points, int count, Vec3 pos, Vec3& closest, int hint = 0);
+
 class MeParkourInput {
 public:
     MeParkourInput() = default;
-    // Capture the two root tracks before MeWorld::prepare releases package bytes.
+    // Retain the parkour root tracks before MeWorld::prepare releases package bytes.
     explicit MeParkourInput(Linker& linker);
     void update(uint32_t buttons, const std::function<void(const char*)>& send);
     bool tick(MeWorld& session, const PadSample& sample);
 
 private:
-    void apply_root_turn(World& w, Object* pawn);
-    struct Turn {
+    void apply_root_motion(World& w, Object* pawn);
+    void check_traversal(MeWorld& session, Object* pawn, float dt);
+    Object* beam_ = nullptr;
+    Object* zip_ = nullptr;
+    bool volumes_ready_ = false;
+    struct Clip {
         AnimTrack root;
         float length;
     };
-    std::unordered_map<Object*, Turn> turns_;
-    Object* turn_node_ = nullptr;
-    int last_yaw_ = 0;
+    std::unordered_map<Object*, Clip> roots_;
+    Object* last_clip_ = nullptr;
+    float last_time_ = 0;
     uint32_t held_ = 0;
 };
 

@@ -24,6 +24,13 @@ std::string label(Object* obj) {
     return obj ? names().str(obj->name) : "-";
 }
 
+Object* brush_component(World& w, Object* volume) {
+    Object* comp = nullptr;
+    auto* p = w.prop_of(volume, "BrushComponent");
+    if (p && p->pk == PropKind::Component) std::memcpy(&comp, volume->props + p->offset, sizeof comp);
+    return comp;
+}
+
 std::string text(World& w, Object* o, const char* key) {
     auto* p = w.prop_of(o, key);
     if (!o->props || !p || p->pk != PropKind::Str) return {};
@@ -62,6 +69,13 @@ void fields(World& w, Object* o) {
             std::memcpy(&a, v, sizeof a);
             auto* inner = prop_inner(p);
             std::printf("%d", a.num);
+            if (key == "SplineLocations" && inner->pk == PropKind::Struct &&
+                prop_element_stride(inner) == sizeof(Vec3)) {
+                for (int i = 0; i < a.num; ++i) {
+                    const auto pt = static_cast<const Vec3*>(a.data)[i];
+                    std::printf(" [%.2f,%.2f,%.2f]", pt.x, pt.y, pt.z);
+                }
+            }
             if (key != "BelongToTracks" && key != "BelongToChallenge") break;
             for (int i = 0; i < a.num; ++i) {
                 const auto* row = static_cast<uint8_t*>(a.data) + i * prop_element_stride(inner);
@@ -148,8 +162,27 @@ void audit(MeWorld& session, Object* pawn) {
                     v.x, v.y, v.z, w.get_rot(a, "Rotation").yaw, names().str(w.get_name(a, "Tag")).c_str());
         if (name.compare(0, 2, "Td") == 0) fields(w, a);
         if (name == "TdTutorialStart") survey(session, a);
+        if (name == "TdBalanceWalkVolume" || name == "TdZiplineVolume") {
+            const auto from = w.get_vec(a, "Start"), to = w.get_vec(a, "End");
+            const auto mid = w.get_vec(a, "Middle");
+            auto* comp = brush_component(w, a);
+            if (!comp) throw std::runtime_error("missing spline brush");
+            for (int j = -3; j <= 103; ++j) {
+                const float t = j * .01f, u = 1 - t;
+                const Vec3 p{u*u*from.x + 2*u*t*mid.x + t*t*to.x, u*u*from.y + 2*u*t*mid.y + t*t*to.y,
+                             u*u*from.z + 2*u*t*mid.z + t*t*to.z};
+                const auto floor = session.collision.trace({p.x,p.y,p.z+(name == "TdBalanceWalkVolume" ? 100 : -20)},
+                                                           {p.x,p.y,p.z-2600});
+                const auto vol = session.volumes.trace({p.x,p.y,p.z+500}, {p.x,p.y,p.z-500}, {}, comp);
+                std::printf("line %s %d %.0f,%.0f,%.0f floor=%s:%.1f brush=%s:%.1f\n", name.c_str(), j,
+                            p.x,p.y,p.z,label(floor.actor).c_str(),floor.location.z,label(vol.actor).c_str(),vol.location.z);
+            }
+        }
     }
     fields(w, pawn);
+    auto* pc = w.get_object(pawn, "Controller");
+    auto* effects = w.get_object(w.get_object(pc, "myHUD"), "EffectManager");
+    if (auto* effect = w.get_object(effects, "ReactionTimeEffect")) fields(w, effect);
     auto* p = w.prop_of(pawn, "Moves");
     ScriptArray moves;
     if (!p || p->pk != PropKind::Array || prop_element_stride(prop_inner(p)) != sizeof(Object*))
@@ -177,6 +210,8 @@ void audit(MeWorld& session, Object* pawn) {
         if (obj->kind != ObjKind::Function) continue;
         const auto cls = label(obj->outer);
         if (cls.compare(0, 6, "TdMove") && cls.compare(0, 10, "TdTutorial") &&
+            cls != "TdPhysicsMove" && cls != "TdPlayerController" && cls != "TdPlayerPawn" && cls != "TdPlayerInput" &&
+            label(obj) != "CanHeaveOverLedgeFullyExtented" && label(obj) != "FindFloorOverLedge" &&
             cls != "TdSPTutorialGame" && cls != "TdPawn" && cls != "TdPlayerMoveManager" &&
             label(obj->outer->outer) != "TdSPTutorialGame") continue;
         const auto* fn = static_cast<Function*>(obj);
@@ -185,8 +220,22 @@ void audit(MeWorld& session, Object* pawn) {
         visit.on_token = [&](int32_t at, uint8_t token) {
             if (token == EX_ByteConst || token == EX_IntConstByte)
                 std::printf(" %d:%u", at, unsigned(fn->script.at(at + 1)));
+            if (token == EX_FloatConst && at + 5 <= int(fn->script.size())) {
+                float value;
+                std::memcpy(&value, &fn->script[at + 1], sizeof value);
+                std::printf(" %d:%gf", at, value);
+            }
         };
         visit.on_virtual_call = [&](int32_t at, Name n) { std::printf(" %d:%s", at, names().str(n).c_str()); };
+        visit.on_name_ref = [&](int32_t at, Name n) {
+            if (cls == "TdMove_GrabPullUp" || cls == "TdMove_SkillRoll")
+                std::printf(" %d:'%s'", at, names().str(n).c_str());
+        };
+        visit.on_object_ref = [&](int32_t at, uint32_t id) {
+            const auto name = label(w.linker().object(id));
+            if (name == "RollTriggerTime" || name == "RollTriggerPressed" || name == "ReactionTimeEnergy")
+                std::printf(" %d:%s", at, name.c_str());
+        };
         visit.on_function_ref = [&](int32_t at, uint32_t id) {
             std::printf(" %d:%s", at, label(w.linker().object(id)).c_str());
         };
@@ -214,18 +263,48 @@ constexpr Case cases[] = {
     {"gap", MeL1, 130, 22, 40, "TdTutorialStart_7", 8},
     {"grab", MeL1, 32, 6, 3, "TdTutorialStart_22", 11},
     {"climb", MeL1, 32, 6, 10, "TdTutorialStart_22", 11},
-    {"roll", MeL2, 74, 6, 91, "TdTutorialStart_22", 11},
-    {"spring", MeL1, 60, 20, 33, "TdTutorialStart_16", 21},
+    {"roll", MeL2, 80, 3, 91, "TdTutorialStart_22", 11},
+    {"spring", MeL1, 60, 20, 7, "TdTutorialStart_16", 21},
+    {"beam", 0, 410, 0, 29, "TdTutorialStart_9", 10},
+    {"zip", MeL1, 12, 14, 28, "TdTutorialStart_12", 18},
     {"challenge", MeL1, 44, 10, 11, "TdTutorialStart_1", 1}
 };
 
 bool begin_case(MeWorld& session, Object* pawn, const Case& test) {
     auto& w = session.world;
+    if (test.button == MeR2)
+        return w.event(w.get_object(pawn, "Controller"), "ForceFullReactionTimeEnergy");
     if (test.start) {
         auto* start = w.linker().find(std::string("Tutorial_p.TheWorld.PersistentLevel.") + test.start);
         if (!start || !w.is_live(start)) throw std::runtime_error("missing tutorial start");
         auto rot = w.get_rot(start, "Rotation");
         auto location = w.get_vec(start, "Location");
+        // Keep the cylinder between the duct support and the next roof fitting.
+        if (test.challenge == 2) location.y -= 14;
+        if (test.expected == 7) {
+            auto* cp = w.linker().find("Tutorial_p.TheWorld.PersistentLevel.TdTutorialCheckpoint_30");
+            if (!cp || !w.is_live(cp)) throw std::runtime_error("missing springboard checkpoint");
+            location.y = w.get_vec(cp, "Location").y;
+            rot.yaw = 0;
+        }
+        if (test.expected == 29 || test.expected == 28) {
+            const bool beam = test.expected == 29;
+            auto* volume = w.linker().find(beam ?
+                "Tutorial_p.TheWorld.PersistentLevel.TdBalanceWalkVolume_0" :
+                "Tutorial_p.TheWorld.PersistentLevel.TdZiplineVolume_0");
+            if (!volume) throw std::runtime_error("missing spline");
+            const auto a = w.get_vec(volume, "Start"), b = w.get_vec(volume, "End");
+            const float dir = detmath::atan2(b.y - a.y, b.x - a.x);
+            rot.yaw = ue_round(dir * (32768.f / 3.14159265f)) + (beam ? 32768 : 0);
+            location = beam ? b : a;
+            const float approach = beam ? -160.f : 125.f;
+            location.x += approach * UeMath::get().cos_u(rot.yaw);
+            location.y += approach * UeMath::get().sin_u(rot.yaw);
+            const auto support = session.collision.trace({location.x, location.y, location.z + (beam ? 100 : -20.f)},
+                {location.x, location.y, location.z - 700});
+            if (!support.hit) throw std::runtime_error("missing approach floor");
+            location.z = support.location.z + actor_shape(w, pawn).half_extent.z + 4;
+        }
         if (test.challenge == 6 || test.challenge == 8) {
             auto* cp = w.linker().find(test.challenge == 6 ?
                 "Tutorial_p.TheWorld.PersistentLevel.TdTutorialCheckpoint_77" :
@@ -251,7 +330,8 @@ bool begin_case(MeWorld& session, Object* pawn, const Case& test) {
         w.set_rot(pawn, "DesiredRotation", rot);
         w.set_rot(w.get_object(pawn, "Controller"), "Rotation", rot);
         if (!place_pawn_on_floor(w, pawn)) throw std::runtime_error("no walkable start");
-        for (int i = 0; i < 3; ++i) session.tick_pad({1.f / 60});
+        for (int i = 0; i < 3; ++i)
+            if (!session.tick_pad({1.f / 60})) return false;
     }
     if (test.challenge) {
         auto* game = w.get_object(w.world_info(), "Game");
@@ -286,26 +366,51 @@ bool replay(MeWorld& session, Object* pawn, const Case& test) {
     bool over = false;
     bool cleared = false;
     bool into_grab = false;
+    bool jumped_off = false;
+    float roll_distance = 0;
+    float min_game_speed = 1;
     int hang_frames = 0, wall_frames = 0;
     float along_wall = 0;
+    int spline_frames = 0;
+    float spline_distance = 0;
+    bool mounted = false, dismounted = false;
+    bool soft = false, launched = false;
+    ScriptArray moves;
+    std::memcpy(&moves, pawn->props + w.prop_of(pawn, "Moves")->offset, sizeof moves);
+    if (!moves.data || moves.num < 92) throw std::runtime_error("missing move slots");
+    auto** slots = static_cast<Object**>(moves.data);
     Vec3 previous = start;
     Object* volume = nullptr;
+    std::vector<Object*> brushes;
+    if (test.challenge) {
+        for (auto* a : w.actors()) {
+            if (!a || !a->props || (label(a->cls) != "TdCheckpointVolume" && label(a->cls) != "TdZiplineVolume"))
+                continue;
+            if (auto* brush = brush_component(w, a)) brushes.push_back(brush);
+        }
+    }
     Object* obstacle = nullptr;
     const float forward_x = UeMath::get().cos_u(yaw), forward_y = UeMath::get().sin_u(yaw);
     Vec3 edge{};
     bool passed_under = false;
     float obstruction_end = 0;
-    const int end = test.run + test.hold + (test.expected == 3 || test.expected == 40 ||
-                                             test.expected == 10 || test.expected == 91 ? 180 : 110);
+    float compression = 0;
+    const bool long_recovery = test.expected == 3 || test.expected == 40 || test.expected == 7 ||
+                               test.expected == 10 || test.expected == 91;
+    const int end = test.expected == 28 ? 460 : test.run + test.hold + (long_recovery ? 180 : 110);
     for (int i = 0; i < end; ++i) {
         PadSample sample;
         sample.dt = 1.f / 60;
         if (test.run && i < test.run + test.hold) sample.ly = 0;
         if (i >= test.run && i < test.run + test.hold) sample.buttons = test.button;
-        if (test.expected == 91 && i >= 35) sample.ly = 128;
+        if (test.expected == 91 && i >= 30) sample.ly = 128;
+        if (test.challenge == 8 && i >= 165 && i < 172) sample.buttons = MeL1;
+        if (test.expected == 28 && i >= 195 && i < 201) sample.buttons = MeL2;
+        if (test.expected == 7 && i >= 182 && i < 199) sample.ly = 255;
+        if (test.expected == 10 && i >= test.run + 70 && i < test.run + 105) sample.ly = 0;
         if (test.expected == 10 && i >= test.run + 80 && i < test.run + 86) sample.buttons = MeL1;
         if (test.expected == 3 && i >= test.run + 80 && i < test.run + 86) sample.buttons = MeL2;
-        if (test.expected == 3 || test.expected == 40) {
+        if (test.expected == 3 || test.challenge == 17) {
             const int back = i - test.run - (test.expected == 3 ? 118 : 75);
             if (back >= 0 && back < 16) sample.ly = 255;
         }
@@ -313,15 +418,76 @@ bool replay(MeWorld& session, Object* pawn, const Case& test) {
         const auto pos = w.get_vec(pawn, "Location");
         const auto vel = w.get_vec(pawn, "Velocity");
         const auto move = w.get_byte(pawn, "MovementState");
+        if (move == 7 && !launched && w.get_byte(pawn, "Physics") == PHYS_Falling &&
+            vel.z > w.get_float(slots[7], "SpringBoardJumpZ") * .95f) {
+            const auto first = w.get_vec(slots[7], "IntermediateFootPlantLedgeLocation");
+            const auto last = w.get_vec(slots[7], "SpringBoardFootPlantLedgeLocation");
+            std::printf("spring plants=%.2f,%.2f launch=%.2f\n", first.z, last.z, vel.z);
+            launched = first.z < last.z && last.x > first.x && pos.x >= last.x - 1;
+        }
+        if (dismounted && !soft && move == 20) {
+            const auto floor = session.collision.trace(pos, {pos.x, pos.y, pos.z - shape.half_extent.z - 10});
+            auto* mesh = w.get_object(floor.component, "StaticMesh");
+            auto* body = mesh ? w.linker().find_export_child(mesh, names().make("RB_BodySetup")) : nullptr;
+            auto* material = w.get_object(body, "PhysMaterial");
+            auto* node = w.get_object(slots[20], "CurrentCustomAnimNode");
+            soft = floor.hit && floor.actor && w.get_bool(w.get_object(material, "PhysicalMaterialProperty"),
+                                                           "bEnableSoftLanding") &&
+                   w.get_name(node, "AnimSeqName") == names().make("fallinglandsoftlanding");
+            if (move != prev)
+                std::printf("landing %s z=%.2f material=%s soft=%d clip=%s\n", label(floor.actor).c_str(),
+                            floor.location.z, label(material).c_str(), soft,
+                            names().str(w.get_name(node, "AnimSeqName")).c_str());
+        }
+        if (move == 91) roll_distance += (pos.x - previous.x) * forward_x + (pos.y - previous.y) * forward_y;
+        if (move == 12 && (prev == 4 || prev == 5)) jumped_off = true;
+        if (test.button == MeR2 && (i < 2 || i % 25 == 0)) {
+            auto* pc = w.get_object(pawn, "Controller");
+            min_game_speed = std::min(min_game_speed, w.get_float(w.get_object(w.world_info(), "Game"), "GameSpeed"));
+            std::printf("reaction %d energy=%.2f active=%d speed=%.2f\n", i,
+                        w.get_float(pc, "ReactionTimeEnergy"), w.get_bool(pc, "bReactionTime"),
+                        w.get_float(w.get_object(w.world_info(), "Game"), "GameSpeed"));
+        }
         if (!std::isfinite(pos.x) || !std::isfinite(pos.y) || !std::isfinite(pos.z) ||
             !std::isfinite(vel.x) || !std::isfinite(vel.y) || !std::isfinite(vel.z))
             throw std::runtime_error("non-finite player pose");
-        if (test.challenge) {
-            CollisionHit touch;
-            session.volumes.point_check(pos, actor_shape(w, pawn).half_extent, &touch);
-            if (touch.actor && touch.actor != volume)
-                std::printf("volume %d %s state=%d\n", i, label(touch.actor).c_str(), move);
-            volume = touch.actor;
+        if (!brushes.empty()) {
+            Object* touch = nullptr;
+            for (auto* brush : brushes) {
+                const auto hit = session.volumes.trace(previous, pos, actor_shape(w, pawn).half_extent, brush);
+                if (hit.hit) {
+                    touch = hit.actor;
+                    break;
+                }
+            }
+            if (touch && touch != volume) std::printf("volume %d %s state=%d\n", i, label(touch).c_str(), move);
+            volume = touch;
+        }
+        if (move == 27 && prev == 11) mounted = true;
+        if (move == 2 && prev == 28) dismounted = true;
+        if (move == 28 || move == 29) {
+            auto* path = w.get_object(pawn, "ActiveMovementVolume");
+            if (label(path ? path->cls : nullptr) != (move == 28 ? "TdZiplineVolume" : "TdBalanceWalkVolume"))
+                return false;
+            const auto a = w.get_vec(path, "Start"), b = w.get_vec(path, "End");
+            const float dx = b.x - a.x, dy = b.y - a.y;
+            const float length = detmath::sqrt(dx*dx + dy*dy);
+            const float lateral = std::fabs((pos.x-a.x)*dy - (pos.y-a.y)*dx) / length;
+            if (!(lateral < shape.half_extent.x * 2)) return false;
+            bool supported = true;
+            if (move == 28) {
+                const auto hit = session.volumes.trace({pos.x,pos.y,pos.z+300},pos,{},brush_component(w,path));
+                if (hit.actor != path) return false;
+            } else {
+                const auto floor = session.collision.trace(pos, {pos.x,pos.y,pos.z-shape.half_extent.z-40},
+                                                            {shape.half_extent.x,shape.half_extent.y,0});
+                supported = floor.hit && pawn_movement_info(pawn).on_floor;
+            }
+            if (supported) {
+                if (prev == move) spline_distance += ((pos.x-previous.x)*dx + (pos.y-previous.y)*dy) *
+                                                     (move == 28 ? 1.f : -1.f) / length;
+                ++spline_frames;
+            }
         }
         if (move == 14) into_grab = true;
         if (move == 3) {
@@ -347,10 +513,14 @@ bool replay(MeWorld& session, Object* pawn, const Case& test) {
             }
         }
         previous = pos;
+        if (move == 15 || move == 16) {
+            const auto low = actor_shape(w, pawn);
+            compression = std::max(compression, shape.half_extent.z - low.half_extent.z);
+        }
         if (move == 16 && test.challenge == 2) {
             const auto low = actor_shape(w, pawn);
             const Vec3 head{pos.x, pos.y, pos.z + low.half_extent.z};
-            const Vec3 stand{pos.x, pos.y, start.z + shape.half_extent.z};
+            const Vec3 stand{pos.x, pos.y, pos.z - low.half_extent.z + 2 * shape.half_extent.z};
             const auto ceiling = session.collision.trace(pos, {pos.x, pos.y, stand.z + 100});
             if (ceiling.hit && ceiling.location.z > head.z && ceiling.location.z < stand.z) {
                 if (!passed_under)
@@ -368,12 +538,16 @@ bool replay(MeWorld& session, Object* pawn, const Case& test) {
             std::printf("vault %s edge=%.2f,%.2f,%.2f\n", label(obstacle).c_str(), edge.x, edge.y, edge.z);
         }
         if (obstacle) {
-            const auto below = session.collision.trace(pos, {pos.x, pos.y, start.z - shape.half_extent.z});
+            const float bottom = std::min(pos.z, start.z) - shape.half_extent.z - w.get_float(pawn, "MaxStepHeight");
+            const auto below = session.collision.trace(pos, {pos.x, pos.y, bottom});
             const float along = (pos.x - edge.x) * forward_x + (pos.y - edge.y) * forward_y;
             if (move == 9 && along >= 0 && below.hit && below.actor == obstacle && pos.z > below.location.z)
                 over = true;
-            if (over && move == 1 && along > shape.half_extent.x && below.hit && below.actor != obstacle &&
-                below.location.z < edge.z) cleared = true;
+            if (!cleared && over && move == 1 && along > shape.half_extent.x && below.hit &&
+                below.actor != obstacle && below.location.z < edge.z && pawn_movement_info(pawn).on_floor) {
+                std::printf("land %s z=%.2f beyond=%.2f\n", label(below.actor).c_str(), below.location.z, along);
+                cleared = true;
+            }
         }
         peak = std::max(peak, pos.z - start.z);
         const bool failed = !w.event_errors().empty() || !w.vm().missing_natives().empty();
@@ -390,6 +564,9 @@ bool replay(MeWorld& session, Object* pawn, const Case& test) {
     const int turn = std::abs(((w.get_rot(pawn, "Rotation").yaw - yaw + 32768) & 65535) - 32768);
     std::printf("contact hang=%d wall=%d distance=%.2f over=%d cleared=%d\n",
                 hang_frames, wall_frames, along_wall, over, cleared);
+    if (test.expected == 28 || test.expected == 29)
+        std::printf("spline frames=%d distance=%.2f mounted=%d dismounted=%d\n",
+                    spline_frames, spline_distance, mounted, dismounted);
     std::printf("result %s delta=%.2f,%.2f,%.2f peak=%.2f dip=%.2f yaw=%.2f observed=%d\n", test.name,
                 pos.x - start.x, pos.y - start.y, pos.z - start.z, peak, drop, turn * 360.f / 65536, observed);
     std::printf("finish initial=%d final=%d phys=%d floor=%d\n", initial, prev, w.get_byte(pawn, "Physics"),
@@ -409,17 +586,30 @@ bool replay(MeWorld& session, Object* pawn, const Case& test) {
     }
     if (test.challenge == 2 && (!passed_under || pos.x <= obstruction_end)) return false;
     if (test.expected == 3) return into_grab && hang_frames >= 15 && peak > 100;
-    if (test.expected == 40) return wall_frames >= 10 && along_wall > 100 && peak > 50;
+    if (test.expected == 40) return wall_frames >= 10 && along_wall > 100 && peak > 50 &&
+                                   (test.challenge != 8 || (jumped_off && pos.x - start.x < -1700));
     if (test.expected == 10) return into_grab && hang_frames && pos.z > start.z + 200;
-    if (test.expected == 91) return drop > 200;
-    if (test.expected == 33) return peak > 300;
+    if (test.expected == 91) {
+        std::printf("roll distance=%.2f\n", roll_distance);
+        return drop > 200 && roll_distance > 100;
+    }
+    if (test.expected == 7) return launched && peak > 500 && pos.x > start.x + 1000;
+    if (test.expected == 29) return spline_frames > 60 && spline_distance > 1000 && pos.x < start.x - 1300;
+    if (test.expected == 28) return mounted && dismounted && spline_distance > 2000 && drop > 1500 && soft;
     if (test.expected == 9) return cleared;
     if (test.expected == 24) return turn > 32000;
-    if (test.button == MeR2) return w.get_bool(w.get_object(pawn, "Controller"), "bReactionTime");
+    if (test.button == MeR2)
+        return min_game_speed > 0 && min_game_speed < 1 && w.get_bool(w.get_object(pawn, "Controller"), "bReactionTime");
     if (test.expected == 11) return peak > 100 && (!test.run || pos.x - start.x > 500);
-    if (test.expected == 15 || test.expected == 16)
-        return drop >= 25 && std::fabs(pos.z - start.z) < 1;
-    return true;
+    if (test.expected == 15 || test.expected == 16) {
+        // Compare cylinders, not world Z: the exit roof need not be level with the start.
+        const float restored = actor_shape(w, pawn).half_extent.z;
+        std::printf("cylinder half-height=%.2f reduction=%.2f restored=%.2f\n",
+                    shape.half_extent.z, compression, restored);
+        return compression >= 25 && std::fabs(restored - shape.half_extent.z) < 1 &&
+               (test.expected != 16 || pos.x - start.x > 100);
+    }
+    return false;
 }
 
 }  // namespace
@@ -430,7 +620,10 @@ int main(int argc, char** argv) try {
         return 2;
     }
     MeRuntime runtime;
-    if (!runtime.boot(argv[1], "INT", [](const auto& s) { std::puts(s.c_str()); },
+    if (!runtime.boot(argv[1], "INT", [](const auto& s) {
+                          // Boot I/O timings vary even for a bit-identical replay.
+                          if (s.compare(0, 9, "IO reads=") != 0) std::puts(s.c_str());
+                      },
                       MeRuntime::Use::PrepareWorld)) return 1;
     MeWorld session(runtime);
     std::string why;
