@@ -319,8 +319,10 @@ bool MeWorld::prepare(const std::string& directory, std::string& error) {
     // Compare ordered touch and volume queries with full scans on the host.
     world.configure_touch_broadphase(TouchBroadphaseMode::Check);
 #endif
-    animtree_preload(lk);
+    // Root extraction reads the export once. Do it before preload reserves
+    // the one-shot native bodies for the pose graph after package release.
     input_ = MeParkourInput(lk);
+    animtree_preload(lk);
     const auto failures = take_native_export_errors();
     if (!failures.empty()) {
         error = failures.front();
