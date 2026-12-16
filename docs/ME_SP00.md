@@ -75,3 +75,38 @@ The sky is visible. Pixels with all three channels above 249 fell to
 zero new dumps, title closed, LiveArea verified. Evidence: `$D/reports/`
 `me-j2b-{device,deploy,run}.log`, `me-check9-tests.log` (1131 cases),
 `me-scene-9.log`, `shots/20261216-1406{03,13,23}-me-j2b-view{0,1,2}.png`.
+
+## Game clock pass, 2026-12-16 14:09 +01:00
+
+Same outdoor assets, resolution, camera sequence and LOD. Only the eboot
+changed (SHA-256 `26d490efeba3721f6917a78cccb0d16cf3c11fb6e7bf411300acec23eb344c6d`).
+The separate ME entry point had not requested game clocks. ScePower read
+ARM/bus/GPU/crossbar 333/222/41/111 MHz before, 444/222/222/111 while
+rendering and 333/222/41/111 afterwards. The crossbar request was rejected
+(-2144665600); timings are for **111**, not 222 MHz crossbar.
+
+| View | Interval median / p99 ms | Presented FPS | Draws / triangles | Vertex / fragment median ms |
+|---|---:|---:|---:|---:|
+| 0 | 17.538 / 17.832 | 56.85 | 630 / 208531 | 9.953 / 17.507 |
+| 1 | 21.911 / 22.589 | 45.48 | 956 / 267987 | 13.039 / 21.877 |
+| 2 | 16.683 / 16.730 | 59.94 | 552 / 162527 | 8.500 / 16.658 |
+
+Per-view FPS uses 239 display intervals after warmup, not the overlay. All
+900 frame IDs present, zero presentation errors or dropped measurements.
+The abrupt camera cuts at frames 301 and 601 each cost five vblanks (83 ms).
+The whole run took 17.16 s (52.5 FPS). This passes the **static-view**
+throughput target, not a guarantee of 30 FPS in motion. Package load 29.462 s,
+scene read 3.510 s. First view observed about 69 s after launch. View 0
+heap used 100779776 B, user free 77594624 B and CDRAM free 15728640 B.
+After renderer shutdown: 72373360 B heap used, 117440512 B CDRAM free.
+One run does not establish leak freedom.
+
+Square pressed and released in views 0 and 2. The same obstacle turns red
+in both captures; below row 90 the count of pixels with R>145 and G,B<60
+went from 0 to 343 and from 0 to 616. This checks the material switch, not
+automatic tutorial hints. Visual parity, moving gameplay, scripts, audio,
+animation and streaming performance remain unverified. Title closed,
+LiveArea verified, zero new dumps, FTP free, slot released at 14:11:38.
+Evidence: `$D/reports/me-j2c-{code,run,device}.log`, `shots/20261216-`
+`141047-me-j2c-view0.png`, `141048-me-j2c-loi0.png`, `141053-me-j2c-view1.png`,
+`141059-me-j2c-view2.png`, `141100-me-j2c-loi2.png`, `141122-me-j2c-closed.png`.

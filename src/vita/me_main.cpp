@@ -7,6 +7,7 @@
 #include <psp2/io/stat.h>
 #include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/threadmgr.h>
+#include <psp2/power.h>
 
 #include "core/me_post.h"
 #include "core/me_runtime.h"
@@ -21,6 +22,38 @@ unsigned int sceUserMainThreadStackSize = 1024u * 1024u;
 namespace {
 constexpr const char* root = AMR_VITA_DATA_ROOT;
 FILE* scene_log = nullptr;
+
+// Use the same application clock requests as the main GXM entry point.
+// Restore the previous settings before idling, including on setup failures.
+struct SceneClocks {
+    struct Clock {
+        const char* name;
+        int (*get)();
+        int (*set)(int);
+        int target, original;
+    };
+    Clock clocks[4] = {
+        {"arm", scePowerGetArmClockFrequency, scePowerSetArmClockFrequency, 444, 0},
+        {"bus", scePowerGetBusClockFrequency, scePowerSetBusClockFrequency, 222, 0},
+        {"gpu", scePowerGetGpuClockFrequency, scePowerSetGpuClockFrequency, 222, 0},
+        {"xbar", scePowerGetGpuXbarClockFrequency, scePowerSetGpuXbarClockFrequency, 222, 0},
+    };
+    FILE* file;
+    explicit SceneClocks(FILE* f) : file(f) {
+        for (auto& c : clocks) c.original = c.get();
+        for (auto& c : clocks) {
+            const int rc = c.original > 0 && c.original < c.target ? c.set(c.target) : 0;
+            std::fprintf(file, "clock %s before %d target %d rc %d actual %d MHz\n",
+                         c.name, c.original, c.target, rc, c.get());
+        }
+    }
+    ~SceneClocks() {
+        for (auto& c : clocks) {
+            const int rc = c.original > 0 && c.get() != c.original ? c.set(c.original) : 0;
+            std::fprintf(file, "clock %s restore rc %d actual %d MHz\n", c.name, rc, c.get());
+        }
+    }
+};
 
 void report(FILE* file, const std::string& line) {
     SceKernelFreeMemorySizeInfo mem{};
@@ -81,6 +114,7 @@ bool render_sp00(FILE* file, amr::Linker& linker) {
     const bool valid = !std::ferror(views) && !options.views.empty();
     std::fclose(views);
     if (!valid) return false;
+    SceneClocks clocks(file);
     scene_log = file;
     const int rc = amr::vita::run_scene_app(options, render_log, nullptr);
     scene_log = nullptr;
