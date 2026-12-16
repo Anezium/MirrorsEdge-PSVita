@@ -26,6 +26,7 @@ uint32_t be32(const uint8_t* p) {
     return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3];
 }
 uint16_t le16(const uint8_t* p) { return uint16_t(p[0]) | uint16_t(p[1]) << 8; }
+uint32_t le32(const uint8_t* p) { return le16(p) | (uint32_t(le16(p + 2)) << 16); }
 void put_le16(std::vector<uint8_t>* v, uint16_t x) {
     v->push_back(uint8_t(x));
     v->push_back(uint8_t(x >> 8));
@@ -168,15 +169,7 @@ std::string class_name(Object* o) {
 
 // ---------------------------------------------------------------- XMA / tail
 
-Name name_at(const Package& pkg, uint32_t idx) {
-    const auto& map = pkg.name_map();
-    if (idx >= map.size()) return Name{};
-    return map[size_t(idx)];
-}
-
-bool walk_tag_list(const Package& pkg, const uint8_t* b, size_t n, size_t start,
-                   size_t* end, bool* typed, size_t* reach) {
-    const uint32_t none = names().find("None");
+bool walk_tag_list(const Package& pkg, Reader r, size_t* end) {
     const uint32_t struct_idx = names().find("StructProperty");
     const uint32_t bool_idx = names().find("BoolProperty");
     const uint32_t byte_idx = names().find("ByteProperty");
@@ -189,32 +182,22 @@ bool walk_tag_list(const Package& pkg, const uint8_t* b, size_t n, size_t start,
         const uint32_t i = names().find(t);
         if (i != UINT32_MAX) known.insert(i);
     }
-    uint64_t p = start;
-    *typed = true;
-    *reach = start;
     for (int guard = 0; guard < 100000; ++guard) {
-        if (p + 8 > n) return false;
-        const Name tag = name_at(pkg, be32(b + p));
-        if (tag.index == none && tag.number == 0) {
-            *end = size_t(p + 8);
-            *reach = std::max(*reach, size_t(p + 8));
+        const Name tag = pkg.read_name(r);
+        if (!r.ok()) return false;
+        if (tag.none()) {
+            *end = r.pos();
             return true;
         }
-        if (p + 24 > n) return false;
-        const Name type = name_at(pkg, be32(b + p + 8));
-        if (type.none() || !known.count(type.index)) *typed = false;
-        const int32_t size = int32_t(be32(b + p + 16));
-        if (size < 0) return false;
-        uint64_t vstart = p + 24;
-        uint64_t extra = 0;
-        if (type.index == struct_idx || type.index == byte_idx) extra = 8;
-        else if (type.index == bool_idx) extra = 1;
-        if (vstart + extra > n) return false;
-        vstart += extra;
-        *reach = std::max<size_t>(*reach, size_t(vstart));
-        if (uint64_t(size) > n - vstart) return false;
-        p = vstart + uint64_t(size);
-        *reach = std::max(*reach, size_t(p));
+        const Name type = pkg.read_name(r);
+        if (!known.count(type.index)) return false;
+        const int32_t size = r.i32();
+        r.i32();  // ArrayIndex
+        if (type.index == struct_idx || (type.index == byte_idx && !pkg.summary().is_me()))
+            r.skip(8);
+        else if (type.index == bool_idx) r.skip(pkg.summary().bool_tag_bytes());
+        if (!r.ok() || size < 0 || size_t(size) > r.remaining()) return false;
+        r.skip(size_t(size));
     }
     return false;
 }
@@ -255,8 +238,8 @@ const char* audio_codec_name(AudioCodec c) {
     }
 }
 
-bool audio_native_tail_offset(const Package& pkg, int32_t export_index, size_t* tail,
-                              std::string* error) {
+static bool read_audio_body(const Package& pkg, int32_t export_index, std::vector<uint8_t>& body,
+                            size_t* tail, std::string* error) {
     auto fail = [&](const std::string& why) {
         if (error) *error = why;
         return false;
@@ -265,40 +248,32 @@ bool audio_native_tail_offset(const Package& pkg, int32_t export_index, size_t* 
         return fail("export index out of range");
     const ExportEntry& ex = pkg.exports()[size_t(export_index)];
     if (ex.serial_size <= 0) return fail("empty export body");
-    std::vector<uint8_t> body(size_t(ex.serial_size));
+    body.resize(size_t(ex.serial_size));
     if (!pkg.read_range(uint64_t(ex.serial_offset), body.data(), body.size()))
         return fail("short read of the export body");
     if (body.size() < 4) return fail("body shorter than NetIndex");
-    size_t after = 0;
-    if (ex.object_flags & RF_HasStack) {
-        if (body.size() < 22) return fail("body shorter than the state frame");
-        const int32_t node = int32_t(be32(body.data()));
-        const int32_t stack = int32_t(be32(body.data() + 18));
-        if (stack < 0 || stack > 4096) return fail("state stack count out of range");
-        after = 22 + size_t(stack) * 12;
-        if (node != 0) after += 4;
-        if (after + 4 > body.size()) return fail("state stack past the body");
+    Reader r(body.data(), body.size(), pkg.summary().big_endian());
+    if (pkg.summary().has_state_frame(ex.object_flags)) {
+        const int32_t node = r.i32();
+        r.skip(12 + pkg.summary().latent_bytes());
+        const int32_t stack = r.i32();
+        if (!r.ok() || stack < 0 || stack > 4096) return fail("state stack count out of range");
+        r.skip(size_t(stack) * 12 + (node ? 4 : 0));
     }
-    after += 4;  // NetIndex
-    if (after + 8 > body.size()) return fail("no room for a tagged list");
-
-    size_t end = 0, reach = 0;
-    bool typed = false;
-    if (walk_tag_list(pkg, body.data(), body.size(), after, &end, &typed, &reach) && typed) {
-        *tail = end;
-        return true;
-    }
+    r.skip(4);  // NetIndex
+    if (!r.ok() || r.remaining() < 8) return fail("no room for a tagged list");
     // Level subobjects carry a small template record before the tagged list.
-    for (size_t off : {size_t(4), size_t(8), size_t(12), size_t(16)}) {
-        if (after + off + 8 > body.size()) break;
-        size_t e2 = 0, r2 = 0;
-        bool t2 = false;
-        if (walk_tag_list(pkg, body.data(), body.size(), after + off, &e2, &t2, &r2) && t2) {
-            *tail = e2;
-            return true;
-        }
+    for (int i = 0; i <= 4 && r.remaining() >= 8; ++i) {
+        if (walk_tag_list(pkg, r, tail)) return true;
+        r.skip(4);
     }
     return fail("no terminated tagged property list");
+}
+
+bool audio_native_tail_offset(const Package& pkg, int32_t export_index, size_t* tail,
+                              std::string* error) {
+    std::vector<uint8_t> body;
+    return tail && read_audio_body(pkg, export_index, body, tail, error);
 }
 
 bool audio_parse_xma_header(const uint8_t* tail, size_t bytes, AudioXmaHeader* header,
@@ -422,6 +397,79 @@ bool audio_parse_ps3_wave(const uint8_t* tail, size_t bytes, size_t tail_offset,
     return true;
 }
 
+static bool parse_pc_wave(const uint8_t* tail, size_t bytes, size_t base, AudioWaveInfo& wave) {
+    auto fail = [&](const char* why) {
+        wave.problem = why;
+        return false;
+    };
+    if (bytes > UINT32_MAX || base > UINT32_MAX - bytes) return fail("PC wave range overflow");
+    // FByteBulkData: RawData, CompressedPCData, Xbox360, PS3. Offsets are
+    // absolute in the expanded package, including for zero-length records.
+    size_t pos = 0, start = 0, size = 0;
+    for (int i = 0; i < 4; ++i) {
+        if (bytes - pos < 16) return fail("short PC wave bulk header");
+        const uint8_t* h = tail + pos;
+        const uint32_t n = le32(h + 8);
+        pos += 16;
+        if (le32(h) || le32(h + 4) != n || le32(h + 12) != base + pos || n > bytes - pos)
+            return fail("invalid PC wave inline bulk");
+        if (i < 2 && n) {
+            start = pos;
+            size = n;
+        }
+        pos += n;
+    }
+    if (pos != bytes || !size) return fail("invalid PC wave tail extent");
+    const uint8_t* p = tail + start;
+    int channels = 0, rate = 0;
+    AudioCodec codec;
+    if (size >= 58 && !std::memcmp(p, "OggS", 4)) {
+        if (p[4] || !(p[5] & 2) || p[26] != 1 || p[27] != 30 ||
+            std::memcmp(p + 28, "\x01vorbis", 7) || le32(p + 35))
+            return fail("invalid Vorbis identification packet");
+        channels = p[39];
+        rate = int(le32(p + 40));
+        codec = AudioCodec::OggVorbis;
+    } else if (size >= 12 && !std::memcmp(p, "RIFF", 4) && le32(p + 4) == size - 8 &&
+               !std::memcmp(p + 8, "WAVE", 4)) {
+        size_t data = 0, length = 0;
+        for (size_t at = 12; at < size;) {
+            if (size - at < 8) return fail("short WAV chunk");
+            const uint8_t* chunk = p + at;
+            const size_t n = le32(chunk + 4);
+            at += 8;
+            if (n > size - at || (n & 1) > size - at - n) return fail("invalid WAV chunk");
+            if (!std::memcmp(chunk, "fmt ", 4)) {
+                if (n < 16 || le16(p + at) != 1 || le16(p + at + 14) != 16)
+                    return fail("expected PCM16 WAV");
+                channels = le16(p + at + 2);
+                rate = int(le32(p + at + 4));
+                if (le16(p + at + 12) != channels * 2) return fail("invalid PCM16 block alignment");
+            } else if (!std::memcmp(chunk, "data", 4)) {
+                data = at;
+                length = n;
+            }
+            at += n + (n & 1);
+        }
+        if (!channels || !length || length % (channels * 2)) return fail("invalid PCM16 frames");
+        start += data;
+        size = length;
+        codec = AudioCodec::Pcm16;
+    } else {
+        return fail("unknown PC wave container");
+    }
+    if (channels < 1 || channels > 8 || rate <= 0 ||
+        (wave.channels && channels != wave.channels) || (wave.sample_rate && rate != wave.sample_rate))
+        return fail("PC wave channel count or sample rate mismatch");
+    wave.channels = channels;
+    wave.sample_rate = rate;
+    wave.codec = codec;
+    wave.payload_offset = base + start;
+    wave.payload_bytes = uint32_t(size);
+    wave.problem.clear();
+    return true;
+}
+
 bool audio_read_wave_payload(const Package& pkg, int32_t export_index, AudioWaveInfo* wave,
                              std::string* error) {
     if (!wave) return false;
@@ -429,19 +477,21 @@ bool audio_read_wave_payload(const Package& pkg, int32_t export_index, AudioWave
     wave->mp3_frames = 0;
     size_t tail = 0;
     std::string why;
-    if (!audio_native_tail_offset(pkg, export_index, &tail, &why)) {
+    std::vector<uint8_t> body;
+    if (!read_audio_body(pkg, export_index, body, &tail, &why)) {
         wave->problem = why;
+        if (error) *error = why;
         return false;
     }
     const ExportEntry& ex = pkg.exports()[size_t(export_index)];
-    std::vector<uint8_t> body(size_t(ex.serial_size));
-    if (!pkg.read_range(uint64_t(ex.serial_offset), body.data(), body.size())) {
-        wave->problem = "short read of the export body";
-        return false;
-    }
     wave->tail_offset = tail;
     const uint8_t* t = body.data() + tail;
     const size_t n = body.size() - tail;
+    if (pkg.summary().is_me()) {
+        const bool ok = parse_pc_wave(t, n, size_t(ex.serial_offset) + tail, *wave);
+        if (!ok && error) *error = wave->problem;
+        return ok;
+    }
     AudioXmaHeader h;
     uint32_t off = 0, count = 0;
     if (audio_parse_xma_header(t, n, &h, &off, &count, &why)) {

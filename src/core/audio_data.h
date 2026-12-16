@@ -13,7 +13,9 @@
 // CookedPS3 has a fourth inline bulk record with one or more MSF containers.
 // Each type-7 MSF holds an independent MP3 bitstream. Decoding both platforms
 // is an offline host job (amr_audio calls FFmpeg). The Vita side sees only the
-// converted files and the cue graph below.
+// converted files and the cue graph below. Mirror's Edge PC v536/43 instead
+// uses four inline LE byte bulks. For Vorbis the payload includes the Ogg
+// container; for a PCM16 WAVE it is just the interleaved LE sample data.
 #pragma once
 
 #include <cstddef>
