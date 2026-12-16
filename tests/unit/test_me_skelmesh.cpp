@@ -1,0 +1,290 @@
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <vector>
+
+#include "core/anim.h"
+#include "core/animtree.h"
+#include "core/me_runtime.h"
+#include "core/props.h"
+#include "core/world.h"
+#include "test.h"
+
+using namespace amr;
+
+namespace {
+struct Bytes {
+    std::vector<uint8_t> data;
+    void u16(uint16_t n) {
+        data.push_back(uint8_t(n));
+        data.push_back(uint8_t(n >> 8));
+    }
+    void u32(uint32_t n) { u16(uint16_t(n)); u16(uint16_t(n >> 16)); }
+    void f32(float v) {
+        uint32_t n;
+        std::memcpy(&n, &v, 4);
+        u32(n);
+    }
+    void zeros(size_t n) { data.resize(data.size() + n); }
+};
+}  // namespace
+
+TEST(me_skel_pc_constant_and_fixed48_keys) {
+    AnimSequenceSource src;
+    src.package_version = 536;
+    src.metadata.track_count = 2;
+    src.metadata.num_frames = 2;
+    src.metadata.length = 1;
+    src.metadata.rot_format = kAcfFixed48NoW;
+    src.track_offsets = {0, 2, 24, 2, 60, 1, 72, 1};
+    Bytes b;
+    b.u32(84);  // No native RawAnimData count on PC.
+    for (float x : {1.f, 2.f, 3.f, 5.f, 4.f, -1.f}) b.f32(x);
+    b.zeros(24);  // Pre-761 bounds, even for Fixed48NoW.
+    for (int i = 0; i < 5; ++i) b.u16(32767);
+    b.u16(65534);
+    b.f32(-6); b.zeros(8);
+    b.f32(0.5f); b.zeros(8);  // Single rotations always use Float96NoW.
+    src.cooked = b.data;
+    AnimSequence clip;
+    std::string error;
+    CHECK(read_anim_sequence(src, &clip, &error));
+    if (!clip.ok) return;
+    std::vector<BoneXform> pose;
+    CHECK(sample_sequence(clip, 0.25f, false, &pose));
+    CHECK_NEAR(pose[0].pos.x, 3, 1e-5);
+    CHECK_NEAR(pose[0].pos.z, 1, 1e-5);
+    CHECK_NEAR(std::fabs(pose[0].rot.z), 0.70710678, 1e-5);
+    CHECK_NEAR(pose[1].pos.x, -6, 1e-5);
+    CHECK_NEAR(pose[1].rot.x, -0.5f, 1e-5);
+    src.track_offsets[6] = 80;
+    CHECK(!read_anim_sequence(src, &clip, &error));
+    src.track_offsets[6] = 72;
+    src.cooked.pop_back();
+    CHECK(!read_anim_sequence(src, &clip, &error));
+}
+
+TEST(me_skel_pc_chunk_local_influences) {
+    Bytes b;
+    b.u32(1);
+    b.zeros(12); b.f32(3); b.f32(4); b.f32(5); b.f32(9);
+    b.u32(1); b.u32(0);
+    b.zeros(24);
+    b.u32(2);
+    for (int i = 0; i < 2; ++i) {
+        b.zeros(24); b.f32(1); b.zeros(12);
+        b.u32(1-i); b.u32(0); b.u32(UINT32_MAX);
+    }
+    b.u32(2); b.u32(1); b.u32(1);  // depth, LODs, sections
+    b.zeros(8); b.u16(1);
+    b.u32(2);  // RawIndexBuffer element size
+    for (int i = 0; i < 2; ++i) {
+        b.u32(3); b.u16(0); b.u16(1); b.u16(2);
+    }
+    b.u32(2); b.u16(0); b.u16(1);
+    b.u32(1); b.data.push_back(1);
+    b.u32(1); b.u32(0);
+    b.u32(2); b.zeros(2 * 49); b.u32(1); b.zeros(56);
+    b.u32(2); b.u16(1); b.u16(0);  // reversed chunk palette
+    b.u32(2); b.u32(1); b.u32(2);
+    b.u32(0); b.u32(3);
+    b.u32(1); b.zeros(16);  // one shadow edge
+    b.u32(2); b.data.push_back(0); b.data.push_back(1);
+    b.zeros(16);
+    b.u32(1); b.u32(0); b.u32(32); b.u32(3);
+    for (int i = 0; i < 3; ++i) {
+        b.f32(float(i)); b.f32(0); b.f32(2);
+        b.u32(0x808080ff); b.u32(0xffff8080);
+        b.u32(0x100); b.u32(i == 2 ? 0x7f80 : 255);
+        b.u16(0x3800); b.u16(0x3c00);
+    }
+    auto read = [&](SkelMesh& mesh) {
+        return read_skeletal_mesh(b.data.data(), b.data.size(), 0, nullptr, nullptr,
+                                  &mesh, nullptr, SkelPlatform::GogPC);
+    };
+    SkelMesh mesh;
+    CHECK(read(mesh));
+    if (!mesh.ok) return;
+    CHECK_EQ(mesh.vertices.size(), 3u);
+    CHECK_NEAR(mesh.bounds_extent.y, 4, 1e-6);
+    CHECK_NEAR(mesh.bounds_radius, 9, 1e-6);
+    const auto& v = mesh.vertices.at(2);
+    CHECK_NEAR(v.normal.z, 1, 1e-6);
+    CHECK_NEAR(v.u, 0.5f, 1e-6);
+    CHECK_EQ(v.bone[0], 1);
+    CHECK_EQ(v.bone[1], 0);
+    std::vector<Mat4> palette(2);
+    palette[1].m[12] = 2;
+    CHECK_NEAR(skin_vertex_position(v, palette).x, 2 + 256.f/255.f, 1e-5);
+    b.data[b.data.size()-12] = 2;
+    CHECK(!read(mesh));
+    b.data[b.data.size()-12] = 0;
+    b.data.pop_back();
+    CHECK(!read(mesh));
+}
+
+namespace {
+// A one-leaf graph isolates UE3 track-to-bone mapping from game-specific
+// blend selectors. Use fresh instances so the test never edits cooked defaults.
+void check_tree(World& world, MeRuntime& runtime, Object* mesh, Object* set, bool socket) {
+    auto make = [&](const char* type, Object* outer) {
+        return runtime.vm->new_object(runtime.linker.find_class(type), outer, names().make("TestNode"));
+    };
+    auto* component = make("Engine.SkeletalMeshComponent", nullptr);
+    auto* root = make("Engine.AnimTree", component);
+    auto* leaf = make("Engine.AnimNodeSequence", root);
+    world.set_object(component, "SkeletalMesh", mesh);
+    world.set_object(component, "AnimTreeTemplate", root);
+    auto element = [](Object* o, const char* name) {
+        auto* p = o->cls->find_prop(names().make(name));
+        auto& array = *reinterpret_cast<ScriptArray*>(o->props + p->offset);
+        array_resize(array, 1, prop_element_stride(prop_inner(p)));
+        return static_cast<uint8_t*>(array.data);
+    };
+    std::memcpy(element(component, "AnimSets"), &set, sizeof set);
+    auto* child = element(root, "Children");
+    auto* type = prop_struct_type(prop_inner(root->cls->find_prop(names().make("Children"))));
+    const float weight = 1;
+    std::memcpy(child + type->find_prop(names().make("Anim"))->offset, &leaf, sizeof leaf);
+    std::memcpy(child + type->find_prop(names().make("Weight"))->offset, &weight, sizeof weight);
+    auto* tree = animtree_runtime(world, component);
+    CHECK(tree->valid());
+    CHECK(tree->set_anim(leaf, names().make("runfwd")));
+    CHECK(tree->set_position(leaf, 0.125f, false));
+    std::vector<SkelVertex> vertices;
+    Vec3 lo{}, hi{};
+    CHECK(tree->skinned_vertices(&vertices, &lo, &hi));
+    if (vertices.empty()) return;
+    CHECK_EQ(vertices.size(), tree->mesh()->vertices.size());
+    CHECK(hi.y - lo.y > 30 && hi.y - lo.y < 225);
+    float motion = 0;
+    for (size_t i = 0; i < vertices.size(); ++i)
+        motion = std::max(motion, std::abs(vertices[i].pos.y - tree->mesh()->vertices[i].pos.y));
+    CHECK(motion > 1);
+    if (socket) {
+        BoneXform transform;
+        Vec3 scale;
+        CHECK(tree->render_socket_transform(names().make("WeaponSocket"), &transform, &scale));
+        CHECK(std::isfinite(transform.pos.y));
+    }
+}
+
+void check_pose(const SkelMesh& mesh, const AnimSet& set) {
+    const auto run = std::find_if(set.sequences.begin(), set.sequences.end(), [](const auto& s) {
+        return NameTable::lower(s.name) == "runfwd";
+    });
+    CHECK(run != set.sequences.end());
+    if (run == set.sequences.end()) return;
+    std::vector<BoneXform> bind;
+    skel_bind_world(mesh, &bind);
+    std::vector<Vec3> previous;
+    for (float t : {0.f, 0.35f}) {
+        std::vector<BoneXform> local;
+        CHECK(sample_sequence(*run, t * run->length, true, &local));
+        std::vector<BoneXform> world;
+        std::vector<Mat4> skin;
+        for (size_t i = 0; i < mesh.bones.size(); ++i) {
+            const auto& bone = mesh.bones[i];
+            const auto it = std::find(set.bone_names.begin(), set.bone_names.end(), bone.name);
+            CHECK(it != set.bone_names.end());
+            if (it == set.bone_names.end()) return;
+            const auto& pose = local.at(it - set.bone_names.begin());
+            world.push_back(i ? xform_mul(world.at(bone.parent), pose) : pose);
+            skin.push_back(mat4_mul(mat4_from_xform(world.back()),
+                                    mat4_rigid_inverse(mat4_from_xform(bind[i]))));
+            for (float x : skin.back().m) CHECK(std::isfinite(x));
+        }
+        float lo = 1e6f, hi = -1e6f, motion = 0;
+        for (size_t i = 0; i < mesh.vertices.size(); ++i) {
+            const auto p = skin_vertex_position(mesh.vertices[i], skin);
+            if (!(std::abs(p.x) < 300 && std::abs(p.y) < 300 && std::abs(p.z) < 300)) {
+                CHECK(false);
+                return;
+            }
+            lo = std::min(lo, p.y);
+            hi = std::max(hi, p.y);
+            if (t == 0) previous.push_back(p);
+            else motion = std::max(motion, std::abs(p.y - previous[i].y));
+        }
+        // In the PC mesh frame, up is -Y (before RotOrigin).
+        CHECK(hi - lo > 30 && hi - lo < 225);
+        if (t != 0) CHECK(motion > 1);
+    }
+}
+}  // namespace
+
+TEST(me_skel_pc_sp00) {
+    const char* root = std::getenv("D");
+    if (!root || !std::filesystem::exists(std::filesystem::path(root) / "plain/Tutorial_p.upk")) {
+        std::puts("    SKIP: set D to the expanded GOG data root");
+        return;
+    }
+    MeRuntime runtime;
+    auto log = [](const std::string& s) { std::puts(s.c_str()); };
+    const bool booted = runtime.boot(root, "INT", log, MeRuntime::Use::OfflineCook);
+    CHECK(booted);
+    if (!booted) return;
+    auto& lk = runtime.linker;
+    std::string error;
+    struct Expected {
+        const char* name;
+        size_t bones, vertices, triangles;
+        Object* object = nullptr;
+    } meshes[] = {{"SK_UpperBody", 74, 4037, 6876}, {"SK_LowerBody", 74, 3120, 5378},
+                  {"SK_Celeste", 102, 8689, 15050}, {"SK_TKY_Crim_Fixer", 108, 12001, 19997}};
+    Object *faith = nullptr, *celeste = nullptr;
+    size_t count = 0;
+    for (size_t i = 0; i < lk.packages().size(); ++i) {
+        for (auto* obj : lk.package_exports(i)) {
+            if (!obj || !obj->cls || (obj->flags & RF_ClassDefaultObject)) continue;
+            if (obj->cls->name == names().make("SkeletalMesh")) {
+                for (auto& m : meshes) if (obj->name == names().make(m.name)) m.object = obj;
+            }
+            if (obj->cls->name == names().make("TdAnimSet")) {
+                if (obj->name == names().make("AS_C1P_Unarmed")) faith = obj;
+                if (obj->name == names().make("AS_AI_Celeste_Unarmed")) celeste = obj;
+            }
+            if (obj->cls->name != names().make("AnimSequence")) continue;
+            AnimSequence clip;
+            if (!load_anim_sequence(obj, &clip, &error)) {
+                std::printf("    %s: %s\n", obj->path().c_str(), error.c_str());
+                CHECK(clip.ok);
+                return;
+            }
+            ++count;
+        }
+    }
+    CHECK_EQ(count, 1491u);
+    AnimSet first_person, ai;
+    CHECK(load_anim_set(lk, faith, &first_person, &error));
+    CHECK(load_anim_set(lk, celeste, &ai, &error));
+    CHECK_EQ(first_person.sequences.size(), 281u);
+    CHECK_EQ(ai.sequences.size(), 51u);
+    World world(lk, *runtime.vm);
+    for (const auto& m : meshes) {
+        SkelMesh mesh, bind;
+        if (!load_skeletal_mesh(lk, m.object, &mesh, &error)) {
+            std::printf("    %s: %s\n", m.name, error.c_str());
+            CHECK(mesh.ok);
+            continue;
+        }
+        CHECK(load_skeletal_bind_pose(lk, m.object, &bind, &error));
+        CHECK_EQ(bind.bones.size(), mesh.bones.size());
+        CHECK(bind.vertices.empty());
+        CHECK_EQ(mesh.bones.size(), m.bones);
+        CHECK_EQ(mesh.vertices.size(), m.vertices);
+        CHECK_EQ(mesh.indices.size(), m.triangles * 3);
+        CHECK_EQ(mesh.bones.front().parent, -1);
+        CHECK_NEAR(mesh.mesh_origin.y, 94, 1e-5);
+        CHECK_EQ(mesh.rot_origin[1], -16384);
+        for (size_t i = 1; i < mesh.bones.size(); ++i)
+            CHECK(size_t(mesh.bones[i].parent) < i);
+        if (m.bones == 74 || m.bones == 102) {
+            check_pose(mesh, m.bones == 74 ? first_person : ai);
+            check_tree(world, runtime, m.object, m.bones == 74 ? faith : celeste,
+                       m.object->name != names().make("SK_LowerBody"));
+        }
+    }
+}

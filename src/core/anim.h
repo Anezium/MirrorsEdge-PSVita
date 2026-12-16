@@ -1,10 +1,12 @@
-// Animation decoder: UAnimSet and UAnimSequence from the Alice cook.
+// Animation decoder: UAnimSet and UAnimSequence from the console and PC cooks.
+// GOG v536/43 uses LE, no native RawAnimData array, and four offsets/counts
+// per track. Multi-key rotations include a 24-byte range even for Fixed48NoW.
 //
 // An AnimSet carries TrackBoneNames (a name per track) and an array of
 // AnimSequence objects. A sequence's tagged properties hold SequenceName,
 // NumFrames, SequenceLength, RateScale, the three compression format bytes and
 // the CompressedTrackOffsets array. The native tail after the tagged list is
-// the deprecated RawAnimData array (empty in this cook) followed by the
+// (on v690) the deprecated RawAnimData array (empty in this cook) followed by the
 // CompressedByteStream TArray<uint8> (count, then bytes).
 //
 // Each bone track owns four ints in CompressedTrackOffsets: translation offset,

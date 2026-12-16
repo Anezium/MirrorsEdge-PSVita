@@ -271,11 +271,191 @@ struct ChunkRaw {
     std::vector<CpuVertex> soft;
 };
 
+// GOG 41238 retains the CPU arrays as well as the draw buffer. Use the
+// latter for LOD0: it has the final tangent basis and the half UVs to upload.
+bool read_pc_mesh(const uint8_t* data, size_t size, size_t pos, Package* pkg, Linker* lk,
+                  SkelMesh* out, std::string* error, bool bones_only) {
+    Reader r(data, size, false);
+    r.seek(pos);
+    SkelMesh mesh;
+    auto fail = [&](const char* what) {
+        out->ok = false;
+        out->error = std::string("v536 ") + what + " at " + std::to_string(r.pos());
+        if (error) *error = out->error;
+        return false;
+    };
+    auto finish = [&] {
+        mesh.name = std::move(out->name);
+        mesh.ok = true;
+        *out = std::move(mesh);
+        if (error) error->clear();
+        return true;
+    };
+    auto vec = [&] { return Vec3{r.f32(), r.f32(), r.f32()}; };
+    auto finite = [](Vec3 v) {
+        return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+    };
+    auto skip_array = [&](size_t stride) {
+        const uint32_t count = r.u32();
+        if (count > r.remaining() / stride) r.fail();
+        else r.skip(size_t(count) * stride);
+        return count;
+    };
+    if (r.u32() != 1) return fail("bad native prefix");
+    mesh.bounds_origin = vec();
+    mesh.bounds_extent = vec();
+    mesh.bounds_radius = r.f32();
+    if (!finite(mesh.bounds_origin) || !finite(mesh.bounds_extent) ||
+        !std::isfinite(mesh.bounds_radius)) return fail("bad bounds");
+    const uint32_t materials = r.u32();
+    if (materials > 1024) return fail("bad material count");
+    for (uint32_t i = 0; i < materials; ++i) {
+        const int32_t ref = r.i32();
+        mesh.materials.push_back(pkg && lk ? lk->resolve(pkg, ref) : nullptr);
+    }
+    mesh.mesh_origin = vec();
+    for (auto& angle : mesh.rot_origin) angle = r.i32();
+    const uint32_t bones = r.u32();
+    if (!bones || bones > 256 || bones > r.remaining() / 52) return fail("bad skeleton size");
+    mesh.bytes_bones = bones * 52;
+    mesh.bones.resize(bones);
+    for (uint32_t i = 0; i < bones; ++i) {
+        SkelBone& b = mesh.bones[i];
+        if (pkg) b.name = names().str(pkg->read_name(r));
+        else {
+            r.skip(8);
+            b.name = "Bone" + std::to_string(i);
+        }
+        r.skip(4);
+        const Quat q{r.f32(), r.f32(), r.f32(), r.f32()};
+        b.ref.pos = vec();
+        r.skip(4);  // child count
+        b.parent = r.i32();
+        r.skip(4);
+        if (!r.ok() || !finite(b.ref.pos) ||
+            !(std::fabs(q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w - 1) < 0.01f))
+            return fail("bad bind transform");
+        if (i == 0 && b.parent == 0) b.parent = -1;
+        if (i ? (b.parent < 0 || uint32_t(b.parent) >= i) : b.parent != -1)
+            return fail("bad bone parent");
+        b.ref.rot = quat_normalize(q);
+    }
+    mesh.skeletal_depth = r.i32();
+    if (!r.ok() || mesh.skeletal_depth < 1 || mesh.skeletal_depth > int32_t(bones))
+        return fail("bad skeleton depth");
+    if (bones_only) return finish();
+
+    const uint32_t lods = r.u32(), sections = r.u32();
+    if (!lods || lods > 16 || !sections || sections > 4096) return fail("bad LOD header");
+    std::vector<uint16_t> section_chunks;
+    for (uint32_t i = 0; i < sections; ++i) {
+        SkelSection section;
+        section.material_index = r.u16();
+        section_chunks.push_back(r.u16());
+        section.first_index = r.u32();
+        section.index_count = 3u * r.u16();
+        if (uint32_t(section.material_index) >= materials) return fail("bad material index");
+        section.material = mesh.materials[section.material_index];
+        mesh.sections.push_back(section);
+    }
+    if (r.u32() != 2) return fail("bad index stride");
+    const uint32_t indices = r.u32();
+    if (!indices || indices % 3 || indices > r.remaining() / 2) return fail("bad index count");
+    mesh.bytes_indices = size_t(indices) * 2;
+    mesh.indices.resize(indices);
+    for (auto& index : mesh.indices) index = r.u16();
+    skip_array(2);  // shadow indices, without a bulk stride
+    skip_array(2);  // active bones
+    skip_array(1);  // triangle shadow flags
+    const uint32_t count = r.u32();
+    if (!count || count > 256) return fail("bad chunk count");
+    struct Chunk {
+        uint32_t first, end;
+        std::vector<uint8_t> palette;
+    };
+    std::vector<Chunk> chunks(count);
+    uint32_t total = 0;
+    for (auto& chunk : chunks) {
+        chunk.first = r.u32();
+        // Position, three normals, float2 UV, 16 licensee bytes, influences.
+        const uint32_t rigid = skip_array(49), soft = skip_array(56);
+        const uint32_t mapped = r.u32();
+        if (!r.ok() || mapped > bones) return fail("bad chunk palette");
+        for (uint32_t j = 0; j < mapped; ++j) {
+            const uint16_t bone = r.u16();
+            if (bone >= bones) return fail("bad palette entry");
+            chunk.palette.push_back(uint8_t(bone));
+        }
+        const uint32_t nr = r.u32(), ns = r.u32(), influences = r.u32();
+        if (chunk.first != total || nr != rigid || ns != soft || influences > 4 ||
+            nr > 65536 - total || ns > 65536 - total - nr) return fail("bad chunk range");
+        total += nr + ns;
+        chunk.end = total;
+    }
+    r.skip(4);  // LOD size
+    if (!total || r.u32() != total) return fail("bad vertex count");
+    skip_array(16);  // shadow edges
+    skip_array(1);   // required bones
+    const uint32_t flags = r.u32();
+    r.skip(4);  // raw point count
+    const uint32_t bulk_bytes = r.u32();
+    r.skip(4);  // absolute file offset
+    if (!r.ok() || flags || bulk_bytes > r.remaining()) return fail("bad raw point bulk");
+    r.skip(bulk_bytes);
+    if (r.u32() != 1 || r.u32() != 0 || r.u32() != 32 || r.u32() != total ||
+        total > r.remaining() / 32) return fail("bad GPU vertex buffer");
+    mesh.bytes_positions = total * 12;
+    mesh.bytes_uvs = total * 4;
+    mesh.bytes_influences = total * 8;
+    mesh.vertices.resize(total);
+    auto basis = [&] {
+        const uint8_t* p = r.here();
+        const uint8_t reversed[] = {p[3], p[2], p[1], p[0]};
+        r.skip(4);
+        return decode_packed_normal(reversed);
+    };
+    for (const auto& chunk : chunks) {
+        for (uint32_t i = chunk.first; i < chunk.end; ++i) {
+            auto& v = mesh.vertices[i];
+            v.pos = vec();
+            v.tangent = basis();
+            v.normal = basis();
+            uint8_t local[4];
+            r.bytes(local, 4);
+            r.bytes(v.weight, 4);
+            int sum = 0;
+            for (int j = 0; j < 4; ++j) {
+                if (!v.weight[j]) continue;
+                if (local[j] >= chunk.palette.size()) return fail("bad local influence");
+                v.bone[j] = chunk.palette[local[j]];
+                sum += v.weight[j];
+            }
+            v.u = half_to_float(r.u16());
+            v.v = half_to_float(r.u16());
+            if (sum != 255 || !finite(v.pos) || !std::isfinite(v.u) || !std::isfinite(v.v))
+                return fail("bad GPU vertex");
+        }
+    }
+    for (size_t i = 0; i < sections; ++i) {
+        const auto& s = mesh.sections[i];
+        if (section_chunks[i] >= count || s.first_index > indices ||
+            s.index_count > indices - s.first_index) return fail("bad section range");
+        const auto& chunk = chunks[section_chunks[i]];
+        for (uint32_t j = 0; j < s.index_count; ++j) {
+            const uint16_t index = mesh.indices[s.first_index + j];
+            if (index < chunk.first || index >= chunk.end) return fail("index outside chunk");
+        }
+    }
+    return finish();
+}
+
 }  // namespace
 
 static bool read_skeletal_mesh_data(const uint8_t* d, size_t n, size_t pos, Package* pkg, Linker* lk,
                                     SkelMesh* out, std::string* error, bool bones_only,
                                     SkelPlatform platform) {
+    if (pkg ? pkg->summary().is_me() : platform == SkelPlatform::GogPC)
+        return read_pc_mesh(d, n, pos, pkg, lk, out, error, bones_only);
     out->ok = false;
     auto fail = [&](const char* why) {
         out->error = std::string(why) + " at " + std::to_string(pos);

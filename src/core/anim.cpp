@@ -189,14 +189,17 @@ bool read_cooked_body_prefix(const Package& pkg, size_t export_index, size_t lim
     }
 
     size_t base = 0;
-    if (ex.object_flags & RF_HasStack) {
-        if (!in_range(0, 22, n)) {
+    const auto& profile = pkg.summary();
+    if (profile.has_state_frame(ex.object_flags)) {
+        Reader frame(d, n, profile.big_endian());
+        const int32_t node = frame.i32();
+        frame.skip(12 + profile.latent_bytes());
+        const int32_t count = frame.i32();
+        if (!frame.ok()) {
             out->error = "truncated stack prefix";
             return false;
         }
-        const int32_t node = bei32(d);
-        const int32_t count = bei32(d + 18);
-        base = 22;
+        base = frame.pos();
         if (count < 0 || count > 4096 || !in_range(base, size_t(count) * 12, n)) {
             out->error = "bad stack prefix";
             return false;
@@ -220,7 +223,7 @@ bool read_cooked_body_prefix(const Package& pkg, size_t export_index, size_t lim
     for (size_t k = 0; k < 5; ++k) {
         const size_t start = base + offsets[k];
         if (start > n) continue;
-        Reader r(d, n, true);
+        Reader r(d, n, profile.big_endian());
         r.seek(start);
         size_t tags = 0;
         bool ended = false;
@@ -239,8 +242,8 @@ bool read_cooked_body_prefix(const Package& pkg, size_t export_index, size_t lim
             if (type == names().make("StructProperty")) {
                 pkg.read_name(r);
             } else if (type == names().make("BoolProperty")) {
-                r.u8();
-            } else if (type == names().make("ByteProperty")) {
+                profile.read_bool_tag(r);
+            } else if (!profile.is_me() && type == names().make("ByteProperty")) {
                 pkg.read_name(r);
             }
             if (!r.ok() || size < 0) break;
@@ -392,8 +395,67 @@ bool prepare_anim_sequence(Object* sequence, AnimSequenceSource* source, std::st
     return true;
 }
 
+// PC streams are contiguous, with 4-byte alignment after each rotation array.
+// Check every offset against the cursor: a wrong codec must not silently read
+// keys from the next track, even when both arrays fit in the export.
+static bool read_pc_tracks(const AnimSequenceSource& source, AnimSequence* out, std::string* error) {
+    auto fail = [&](const char* why) {
+        out->error = why;
+        if (error) *error = why;
+        return false;
+    };
+    if (out->key_format || out->trans_format != kAcfNone ||
+        (out->rot_format != kAcfFixed48NoW && out->rot_format != kAcfFloat96NoW))
+        return fail("unsupported v536 animation format");
+    Reader body(source.cooked.data(), source.cooked.size(), false);
+    body.seek(source.tail);
+    const uint32_t bytes = body.u32();
+    if (!body.ok() || bytes != body.remaining()) return fail("bad v536 compressed stream size");
+    Reader r(body.here(), bytes, false);
+    out->compressed_bytes = bytes;
+    out->key_bytes = 0;
+    out->tracks.resize(size_t(out->track_count));
+    for (size_t i = 0; i < out->tracks.size(); ++i) {
+        auto& track = out->tracks[i];
+        const auto* offsets = source.track_offsets.data() + 4 * i;
+        const int32_t np = offsets[1], nq = offsets[3];
+        if (np <= 0 || np > out->num_frames || size_t(offsets[0]) != r.pos() ||
+            size_t(np) > r.remaining() / 12) return fail("bad v536 translation span");
+        track.pos.reserve(size_t(np));
+        for (int32_t k = 0; k < np; ++k) {
+            const Vec3 v{r.f32(), r.f32(), r.f32()};
+            if (!std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.z))
+                return fail("nonfinite v536 translation");
+            track.pos.push_back(v);
+        }
+        if (nq <= 0 || nq > out->num_frames || size_t(offsets[2]) != r.pos())
+            return fail("bad v536 rotation offset");
+        if (nq > 1) r.skip(24);
+        const bool fixed = nq > 1 && out->rot_format == kAcfFixed48NoW;
+        const size_t stride = fixed ? 6 : 12;
+        if (!r.ok() || size_t(nq) > r.remaining() / stride) return fail("bad v536 rotation span");
+        track.rot.reserve(size_t(nq));
+        for (int32_t k = 0; k < nq; ++k) {
+            if (fixed) {
+                const uint16_t x = r.u16(), y = r.u16(), z = r.u16();
+                track.rot.push_back(decode_quat_fixed48no(x, y, z));
+            } else {
+                const float x = r.f32(), y = r.f32(), z = r.f32();
+                if (!(x*x + y*y + z*z <= 1.001f)) return fail("bad v536 Float96NoW key");
+                track.rot.push_back(decode_quat_float96no(x, y, z));
+            }
+        }
+        r.seek(align4(r.pos()));
+        out->key_bytes += size_t(np) * 12 + size_t(nq) * stride;
+    }
+    if (!r.ok() || r.remaining()) return fail("bad v536 stream end");
+    out->ok = true;
+    return true;
+}
+
 bool read_anim_sequence(AnimSequenceSource source, AnimSequence* out, std::string* error) {
     *out = std::move(source.metadata);
+    out->ok = false;
     auto fail = [&](const std::string& why) {
         out->error = why;
         if (error) *error = why;
@@ -405,6 +467,7 @@ bool read_anim_sequence(AnimSequenceSource source, AnimSequence* out, std::strin
     const auto& track_offsets = source.track_offsets;
     if (out->track_count <= 0 || track_offsets.size() != size_t(out->track_count) * 4)
         return fail("track offset count is not 4 per bone");
+    if (source.package_version == 536) return read_pc_tracks(source, out, error);
     if (!in_range(pos, 4, n)) return fail("truncated raw animation count");
     const int32_t raw_count = bei32(d + pos);
     pos += 4;
