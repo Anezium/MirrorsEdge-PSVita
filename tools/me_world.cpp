@@ -287,6 +287,9 @@ void check_intro(MeWorld& session, const GameStartup& game, MeHud& hud) {
     std::printf("intro fall=%d reset=%d track=%d x=%.1f new_bytes=%zu\n", fell, reset, last_track,
                 w.get_vec(game.pawn, "Location").x, audio->mixer().encoded_bytes() - fall_bytes);
     require(fell && reset, "missed jump did not restore the first course");
+    if (audio->ready())
+        require(audio->mixer().encoded_bytes() == fall_bytes && !audio->stats().errors &&
+                !audio->mixer().stats().voice_steals, "cold or failed audio during gap recovery");
     // A full restart clears the old scene. Only crossing checkpoint 106
     // again should bring back the instruction.
     for (int i = 0; i < 12; ++i) tick(0);

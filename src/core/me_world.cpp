@@ -394,13 +394,18 @@ bool MeWorld::prepare(const std::string& directory, std::string& error) {
     register_anim_natives(*runtime_.vm, world);
     register_kismet_natives(*runtime_.vm, world);
     register_audio_natives(*runtime_.vm, world);
-    // SP00's first landing can request two different IMA leaves within
-    // two ticks. Keep those cold file opens off the live frame path.
+    // A missed jump enters the lower wind and construction volumes in
+    // quick succession. Warm the compressed leaves, not the voices: range
+    // checks and the authored random selection still run at playback.
     if (auto* audio = audio_instance(*runtime_.vm); audio && audio->ready()) {
-        auto* landing = lk.find("A_Material_Footstep.Concrete._08_Female_FootStepLandSoft", "SoundCue");
-        if (!landing || !audio->preload_cue(landing)) {
-            error = landing ? "cannot preload SP00 concrete landing waves" : "missing SP00 concrete landing cue";
-            return false;
+        for (const char* path : {"A_Material_Footstep.Concrete._08_Female_FootStepLandSoft",
+                                 "A_Ambience_Wind.Wind.WindHard",
+                                 "A_Ambience_Construction.Hammering.Hammering_02",
+                                 "A_Character_Female_01.Oral_Impact.Hard"}) {
+            if (!audio->preload_cue(lk.find(path, "SoundCue"))) {
+                error = std::string("cannot preload SP00 cue: ") + path;
+                return false;
+            }
         }
     }
     register_pc_startup(*runtime_.vm);
