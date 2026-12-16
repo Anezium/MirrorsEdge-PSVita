@@ -11,6 +11,7 @@
 #include "me_placement.h"
 #include "me_runtime.h"
 #include "natives_engine.h"
+#include "particle_life.h"
 
 namespace amr {
 namespace {
@@ -304,6 +305,9 @@ bool MeWorld::prepare(const std::string& directory, std::string& error) {
     world.register_natives();
     register_engine_actor_natives(*runtime_.vm, world);
     register_anim_natives(*runtime_.vm, world);
+    // TdHudEffectManager drives particle parameters as sprint speed rises.
+    world.enable_particle_life({});
+    register_particle_natives(*runtime_.vm, world);
     register_kismet_natives(*runtime_.vm, world);
     register_audio_natives(*runtime_.vm, world);
     register_pc_startup(*runtime_.vm);

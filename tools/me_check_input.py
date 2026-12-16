@@ -48,8 +48,8 @@ def require(ok, why):
         raise ValueError(why)
 
 
-def run(cmd, stick):
-    text = "".join(f"0.016666667 {lx} {ly} {rx} {ry} 0\n" for lx, ly, rx, ry in stick)
+def run(cmd, stick, dt=0.016666667):
+    text = "".join(f"{dt} {lx} {ly} {rx} {ry} 0\n" for lx, ly, rx, ry in stick)
     result = subprocess.run(cmd, input=text, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             encoding="utf-8", errors="replace", timeout=150)
     lines = result.stdout.splitlines()
@@ -127,6 +127,14 @@ def check(cmd):
         require(first == second, f"replay diverged: {first} vs {second}")
     print(f"PASS: {len(frames)} identical pawn and camera ticks, forward={distance:.2f}, "
           f"strafe={side:.2f}, pitch={after.pitch}, yaw={after.yaw}, final speed={frames[-1].speed:.3f}")
+    # The longer physical stick hold crosses the HUD streak threshold. The
+    # half-second test stops too early to reach UpdateStreakEffect.
+    live = [(128, 128, 211, 70)] * 15 + [neutral] * 36 + [(128, 0, 128, 128)] * 15 + [neutral] * 28
+    sprint, camera = run(cmd, live, .0567)
+    require(max(f.speed for f in sprint) > 600, "device sprint never reached streak speed")
+    require(sprint[-1].speed < 1 and all(f.physics == 1 for f in sprint), "lost floor or braking after sprint")
+    require((sprint, camera) == run(cmd, live, .0567), "device sprint replay diverged")
+    print(f"PASS: {len(live)} device-cadence ticks, peak speed={max(f.speed for f in sprint):.2f}")
 
 
 if __name__ == "__main__":
