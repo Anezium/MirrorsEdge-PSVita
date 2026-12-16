@@ -1,4 +1,4 @@
-// UnrealScript bytecode for package version 690.
+// UnrealScript bytecode for console v690 and PC v536/43.
 //
 // The token grammar was checked against the game's own data: every function,
 // state and struct of Core, Engine, GameFramework, GFxUI, Kynapse, IpDrv and
@@ -10,7 +10,7 @@
 //
 // Memory layout used by the VM (host endianness):
 //   token        u8
-//   object ref   u32 object id (0 = None) + 4 zero bytes
+//   object ref   u32 object id (0 = None), padded to 8 bytes only on v690
 //   name         u32 global name index + i32 number
 //   WORD/INT/FLOAT as stored, byte-swapped to host order
 #pragma once
@@ -120,6 +120,7 @@ enum Tok : uint8_t {
 };
 
 const char* tok_name(uint8_t t);
+int script_ptr_size(const Struct* node);
 
 constexpr uint16_t kNoSkip = 0xFFFF;  // MAXWORD: EX_Case default label
 
@@ -146,9 +147,10 @@ struct ScriptVisitor {
     std::function<void(int32_t at, int64_t target, int32_t expected)> on_branch;
 };
 bool walk_script(const std::vector<uint8_t>& code, const ScriptVisitor& v, std::string* err);
+bool walk_script(const Struct& node, const ScriptVisitor& v, std::string* err);
 // Offset just past the one expression that starts at `at`, or -1 if it does
 // not parse. Used to skip an expression without running it.
-int32_t script_expr_end(const uint8_t* code, int32_t size, int32_t at);
+int32_t script_expr_end(const uint8_t* code, int32_t size, int32_t at, const Struct* node = nullptr);
 
 // Human-readable listing of a struct's bytecode (one token per line).
 std::string disassemble(const Linker& lk, const Struct* s);

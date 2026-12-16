@@ -10,6 +10,7 @@
 #include "core/linker.h"
 #include "core/native_retention.h"
 #include "core/script.h"
+#include "core/vm.h"
 #include "pkg_builder.h"
 #include "test.h"
 #include "fixtures.h"
@@ -131,6 +132,83 @@ TEST(package_rejects_other_versions) {
     std::string err;
     CHECK(!Package::load("V", bytes, &err));
     CHECK(err.find("691") != std::string::npos);
+}
+
+TEST(package_pc536_stream_and_whole_keep_script_offsets) {
+    // A synthetic class with one component-map entry and an expression that
+    // reads through a context. The PC skip is relative to the 4-byte header.
+    std::vector<uint8_t> bytes;
+    auto u16 = [&](uint16_t x) {
+        bytes.push_back(uint8_t(x));
+        bytes.push_back(uint8_t(x >> 8));
+    };
+    auto word = [&](uint32_t x) { u16(uint16_t(x)); u16(uint16_t(x >> 16)); };
+    auto patch = [&](size_t at, uint32_t x) {
+        for (int i = 0; i < 4; ++i) bytes[at + i] = uint8_t(x >> (8 * i));
+    };
+    word(kPackageTag); word(536 | (43 << 16)); word(0); word(0); word(8);
+    const size_t tables = bytes.size();
+    bytes.resize(tables + 28 + 16, 0);
+    word(0); word(3716); word(60); word(0); word(0); word(0); word(0);
+    patch(tables, 2); patch(tables + 4, bytes.size());
+    for (std::string name : {"None", "Probe"}) {
+        word(name.size() + 1);
+        bytes.insert(bytes.end(), name.begin(), name.end());
+        bytes.push_back(0);
+        word(0); word(0);
+    }
+    patch(tables + 8, 1); patch(tables + 12, bytes.size()); patch(tables + 20, bytes.size());
+    const size_t ex = bytes.size();
+    word(0); word(0); word(0); word(1); word(0); word(0); word(0); word(0);
+    word(0); word(0);
+    word(1); word(1); word(0); word(1);
+    bytes.resize(ex + 84, 0);
+    const size_t body = bytes.size();
+    patch(8, body); patch(ex + 36, body); patch(tables + 24, body);
+    bytes.resize(body + 32, 0);
+    word(16);
+    bytes.push_back(EX_Context);
+    bytes.push_back(EX_ObjectConst); word(1);
+    u16(5); u16(4);
+    bytes.push_back(EX_IntConst); word(42);
+    bytes.push_back(EX_EndOfScript);
+    bytes.resize(bytes.size() + 26 + 37, 0);  // state and class tails
+    patch(ex + 32, bytes.size() - body);
+    TempPackage file("pc536", bytes);
+    std::string err;
+    for (auto mode : {Package::Mode::kWhole, Package::Mode::kStream}) {
+        auto p = Package::load_file(file.path(), mode, &err);
+        CHECK(p != nullptr);
+        if (!p) return;
+        Linker lk;
+        auto* pkg = p.get();
+        lk.add_package(std::move(p));
+        lk.link();
+        CHECK_EQ(lk.stats().fields_failed, 0);
+        CHECK_EQ(lk.stats().scripts_ok, 1);
+        auto* node = static_cast<Class*>(lk.resolve(pkg, 1));
+        CHECK(node && node->script.size() == 16);
+        if (!node || node->script.size() != 16) return;
+        CHECK_EQ(script_expr_end(node->script.data(), 16, 0, node), 15);
+        Vm vm(lk);
+        Frame f;
+        f.node = node;
+        f.code = node->script.data();
+        f.code_size = int32_t(node->script.size());
+        int32_t result = 0;
+        vm.step(f, node, reinterpret_cast<uint8_t*>(&result));
+        CHECK_EQ(result, 42);
+        CHECK_EQ(f.ip, 15);
+    }
+    patch(ex + 40, 0x7fffffff);
+    CHECK(!Package::load("BadComponents", bytes, &err));
+    patch(ex + 40, 1);
+    patch(4, 536 | (42 << 16));
+    CHECK(!Package::load("WrongLicensee", bytes, &err));
+    patch(4, 536 | (43 << 16));
+    patch(tables + 28 + 16 + 12, 2);
+    CHECK(!Package::load("Compressed", bytes, &err));
+    CHECK(err.find("me_unpack.py") != std::string::npos);
 }
 
 TEST(package_reads_tables) {

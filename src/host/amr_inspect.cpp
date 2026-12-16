@@ -55,7 +55,7 @@ bool script_digests(const Linker& lk) {
             reference(at, 'N', names().text(name.index));
         };
         std::string error;
-        if (!walk_script(code, visitor, &error)) {
+        if (!walk_script(*static_cast<const Struct*>(o), visitor, &error)) {
             std::fprintf(stderr, "%s: %s\n", o->path().c_str(), error.c_str());
             return false;
         }
@@ -99,12 +99,13 @@ bool check_script_boundaries(const Linker& lk) {
             if (start + skip != end) ignored_context_targets.push_back(start + skip);
         };
         visitor.on_object_ref = [&](int32_t at, uint32_t) {
+            if (script_ptr_size(static_cast<const Struct*>(o)) == 4) return;
             if (!mem_u32(code.data() + at + 4)) return;
             std::printf("  ! %s @%d: nonzero object operand padding\n", o->path().c_str(), at);
             ++errors;
         };
         std::string err;
-        if (!walk_script(code, visitor, &err)) {
+        if (!walk_script(*static_cast<const Struct*>(o), visitor, &err)) {
             std::printf("  ! %s: %s\n", o->path().c_str(), err.c_str());
             ++errors;
             continue;
@@ -148,13 +149,14 @@ bool check_script_boundaries(const Linker& lk) {
 
 int main(int argc, char** argv) {
     if (argc < 3) {
-        std::fprintf(stderr, "usage: %s <dir> <Pkg>... [--disasm Path] [--errors N] [--check-script-boundaries] [--script-digests]\n", argv[0]);
+        std::fprintf(stderr, "usage: %s <dir> <Pkg>... [--disasm Path] [--errors N] [--check-script-boundaries] [--script-digests] [--list-synthesized]\n", argv[0]);
         return 2;
     }
     std::string dir = argv[1];
     std::vector<std::string> pkgs, disasm;
     size_t max_errors = 40;
     bool list_natives = false;
+    bool list_synthesized = false;
     bool tokens = false;
     bool check_boundaries = false;
     bool digests = false;
@@ -163,6 +165,7 @@ int main(int argc, char** argv) {
         if (!std::strcmp(argv[i], "--disasm") && i + 1 < argc) disasm.push_back(argv[++i]);
         else if (!std::strcmp(argv[i], "--errors") && i + 1 < argc) max_errors = std::stoul(argv[++i]);
         else if (!std::strcmp(argv[i], "--list-natives")) list_natives = true;
+        else if (!std::strcmp(argv[i], "--list-synthesized")) list_synthesized = true;
         else if (!std::strcmp(argv[i], "--tokens")) tokens = true;
         else if (!std::strcmp(argv[i], "--check-script-boundaries")) check_boundaries = true;
         else if (!std::strcmp(argv[i], "--script-digests")) digests = true;
@@ -202,6 +205,10 @@ int main(int argc, char** argv) {
                 st.scripts, st.scripts_ok, st.scripts_failed, (long long)st.script_bytes_disk,
                 (long long)st.script_bytes_mem);
     std::printf("native indices: %zu\n", lk.natives_by_index().size());
+    if (list_synthesized) {
+        for (const Object* o : lk.objects())
+            if (o && o->synthesized) std::printf("synthesized %s\n", o->path().c_str());
+    }
     size_t shown = 0;
     for (const auto& e : lk.errors()) {
         if (shown++ >= max_errors) break;
@@ -216,6 +223,7 @@ int main(int argc, char** argv) {
         uint64_t hist[256] = {}, casts[256] = {};
         std::map<int, std::array<uint64_t, 3>> ctx_hist;
         std::map<int, uint64_t> ctx_diff;
+        std::map<int, size_t> switch_sizes, new_operands;
         for (Object* o : lk.objects()) {
             if (!o || (o->kind != ObjKind::Function && o->kind != ObjKind::State &&
                        o->kind != ObjKind::Class && o->kind != ObjKind::ScriptStruct))
@@ -226,6 +234,20 @@ int main(int argc, char** argv) {
             v.on_token = [&](int32_t at, uint8_t t) {
                 ++hist[t < 0x60 ? t : (t < 0x70 ? 0x60 : 0x70)];
                 if (t == EX_PrimitiveCast) ++casts[st->script[size_t(at) + 1]];
+                if (st->package && st->package->summary().is_me()) {
+                    const auto& code = st->script;
+                    if (t == EX_Switch) {
+                        const auto size = mem_u16(code.data() + at + 1);
+                        ++switch_sizes[size];
+                        if (!size) std::printf("zero-size switch %s @%d\n", o->path().c_str(), at);
+                    }
+                    if (t == EX_New) {
+                        int32_t p = at + 1;
+                        for (int i = 0; i < 4 && p >= 0; ++i)
+                            p = script_expr_end(code.data(), int32_t(code.size()), p, st);
+                        if (size_t(p) < code.size()) ++new_operands[code[p]];
+                    }
+                }
             };
             v.on_context = [&](int32_t, uint16_t skip, int32_t a, int32_t b, uint8_t sub) {
                 int32_t size = b - a;
@@ -233,10 +255,12 @@ int main(int argc, char** argv) {
                 ++ctx_hist[sub][bucket];
                 if (skip != size) ++ctx_diff[int(skip) - size];
             };
-            walk_script(st->script, v, nullptr);
+            walk_script(*st, v, nullptr);
         }
         for (auto& kv : ctx_diff)
             std::printf("context skip-size %+d: %llu\n", kv.first, (unsigned long long)kv.second);
+        for (const auto& kv : switch_sizes) std::printf("switch size %d: %zu\n", kv.first, kv.second);
+        for (const auto& kv : new_operands) std::printf("new operand 5 %02X: %zu\n", kv.first, kv.second);
         for (auto& kv : ctx_hist)
             std::printf("context sub %02X %-20s skip==size %6llu  skip==size-1 %6llu  other %6llu\n", kv.first,
                         tok_name(kv.first), (unsigned long long)kv.second[0],

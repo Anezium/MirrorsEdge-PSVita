@@ -1,7 +1,7 @@
 // Tagged property parsing and object instantiation (instance.h).
 //
 // The on-disk shapes handled here were checked against the game's package
-// version 690 exports:
+// version 690 exports (v536 stores a DWORD bool and omits the enum tag name):
 //   - an instance body is: [state frame][NetIndex][template record] tagged
 //     property list, then native data that this parser records but never
 //     interprets;
@@ -341,8 +341,8 @@ int parse_tags(Linker& lk, Package& pkg, Reader& r, Struct* cls, uint8_t* value,
         } else if (tag_type == kStruct) {
             pkg.read_name(r);  // StructName: the property's ref already names the type
         } else if (tag_type == kBool) {
-            bool_value = r.u8();
-        } else if (tag_type == kByte) {
+            bool_value = pkg.summary().read_bool_tag(r);
+        } else if (tag_type == kByte && !pkg.summary().is_me()) {
             pkg.read_name(r);  // EnumName
         }
         if (!r.ok()) return -1;
@@ -362,7 +362,7 @@ int parse_tags(Linker& lk, Package& pkg, Reader& r, Struct* cls, uint8_t* value,
             r.fail();
             return -1;
         }
-        Reader vr(r.here(), size_t(size), true);
+        Reader vr(r.here(), size_t(size), pkg.summary().big_endian());
         Property* pr = value && cls ? cls->find_prop(tag_name) : nullptr;
         bool parsed = false;
         bool skipped = false;
@@ -633,6 +633,17 @@ bool Instancer::parse_list(Object* o, size_t after, const Reader& body, uint8_t*
         const Name n = o->package->read_name(t);
         return t.ok() && !n.none() && o->cls->find_prop(n) != nullptr;
     };
+    // PC component instances precede NetIndex with an object reference
+    // and, on a default template, an FName. A valid list may be empty.
+    if (o->package->summary().is_me() && !(o->flags & RF_ClassDefaultObject) &&
+        o->is_a(lk_.find_class("Core.Component"))) {
+        const size_t prefix = o->outer && (o->outer->flags & RF_ClassDefaultObject) ? 12 : 4;
+        const int n = parse_at(prefix, out, ended);
+        if (clean(*out, n)) {
+            ++st_->subobject_preludes;
+            return true;
+        }
+    }
     // The plain layout: NetIndex, then the tagged list.
     int tags = parse_at(0, out, ended);
     if (clean(*out, tags)) return true;
@@ -670,11 +681,11 @@ bool Instancer::parse_body(Object* o, uint8_t* buf, const Struct* src_cls, const
     if (perf::on) perf::add_us(perf::kInstanceBodyRead, perf::now_us() - t_read);
     InstanceStats::PackageStats& ps = st_->packages[o->package->name()];
     bool header_ok = true;
-    if (o->flags & RF_HasStack) {
+    if (o->package->summary().has_state_frame(o->flags)) {
         const int32_t node = r.i32();  // Node
         r.i32();                       // StateNode
         r.u64();                       // ProbeMask
-        r.u16();                       // LatentAction
+        r.skip(o->package->summary().latent_bytes());
         const int32_t n = r.i32();
         if (!r.ok() || n < 0 || n > 4096) {
             header_ok = false;

@@ -18,6 +18,10 @@ namespace amr {
 
 namespace {
 
+bool pc_script(const Struct* node) {
+    return node && node->package && node->package->summary().is_me();
+}
+
 #ifdef AMR_FIGHT_DIAGNOSTICS
 void trace_lock_dispatch(World* world, Object* receiver, Function* fn) {
     static const bool enabled = std::getenv("AMR_LOCK_TRACE") != nullptr;
@@ -289,9 +293,10 @@ uint16_t Vm::read_u16(Frame& f) {
 }
 
 inline Object* Vm::obj_at(Frame& f) {
-    if (f.ip + Linker::kScriptPtrSize > f.code_size) fail(&f, "code overrun");
+    const int width = script_ptr_size(f.node);
+    if (f.ip + width > f.code_size) fail(&f, "code overrun");
     const uint8_t* operand = f.code + f.ip;
-    f.ip += Linker::kScriptPtrSize;
+    f.ip += width;
     return lk_.object(mem_u32(operand));
 }
 
@@ -822,8 +827,10 @@ void Vm::call(Object* self, Function* fn, uint8_t* parms, bool native_buffer) {
     perf::RootZone<perf::RootScript> root;
     if (!fn) fail(nullptr, "call: null function");
 #ifdef AMR_FIGHT_DIAGNOSTICS
-    trace_lock_dispatch(world, self, fn);
-    trace_breakable_dispatch(world, self, fn);
+    if (!pc_script(fn)) {
+        trace_lock_dispatch(world, self, fn);
+        trace_breakable_dispatch(world, self, fn);
+    }
 #endif
     ++stats_.calls;
     if (perf::on) perf::bump(perf::kVmCalls);
@@ -911,8 +918,10 @@ void Vm::call_native(Frame& caller, Object* self, Function* fn, uint8_t* result)
 
 void Vm::call_function(Frame& caller, Object* self, Function* fn, uint8_t* result) {
 #ifdef AMR_FIGHT_DIAGNOSTICS
-    trace_lock_dispatch(world, self, fn);
-    trace_breakable_dispatch(world, self, fn);
+    if (!pc_script(fn)) {
+        trace_lock_dispatch(world, self, fn);
+        trace_breakable_dispatch(world, self, fn);
+    }
 #endif
     ++stats_.calls;
     if (perf::on) perf::bump(perf::kVmCalls);
@@ -1416,7 +1425,7 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
         step(f, ctx, reinterpret_cast<uint8_t*>(&nc));
         if (t == EX_ClassContext && nc && nc->kind != ObjKind::Class) fail(&f, "class context is not a class");
         if (nc) {
-            f.ip += 2 + Linker::kScriptPtrSize + 1;
+            f.ip += pc_script(f.node) ? 4 : 2 + Linker::kScriptPtrSize + 1;
             step(f, t == EX_ClassContext ? static_cast<Class*>(nc)->cdo : nc, result);
         } else {
             none_context(f, result);
@@ -1606,8 +1615,7 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
     }
     case EX_DelegateProperty: {
         Name fname = name_at(f);
-        Object* dp = obj_at(f);
-        (void)dp;
+        if (!pc_script(f.node)) obj_at(f);
         if (result) {
             ScriptDelegate d;
             d.object = fname.none() ? nullptr : ctx;
@@ -1696,12 +1704,21 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
 void Vm::none_context(Frame& f, uint8_t* result) {
     warn(f, std::string("Accessed None") + (prop ? " '" + names().str(prop->name) + "'" : ""));
     read_u16(f);  // stored skip: not reliable in this game's bytecode, see below
-    Object* field = obj_at(f);
-    uint8_t kind = f.code[f.ip++];
+    const bool pc = pc_script(f.node);
+    Object* field = pc ? nullptr : obj_at(f);
+    const uint8_t kind = pc ? 0 : f.code[f.ip++];
+    const uint16_t result_size = pc ? read_u16(f) : 0;
+    if (pc && f.ip + 5 <= f.code_size) {
+        // v536 stores a PC byte count, not a reflected field. Prefer the
+        // actual host type for object pointers and owning return values.
+        const auto tok = f.code[f.ip];
+        if (tok == EX_InstanceVariable || tok == EX_DefaultVariable || tok == EX_FinalFunction)
+            field = lk_.object(mem_u32(f.code + f.ip + 1));
+    }
     // The compiler's skip disagrees with the sub-expression size in 421 of
     // 22,174 contexts of the game (docs/KNOWN_DIVERGENCES.md), so skip the
     // exact expression by parsing it.
-    int32_t end = script_expr_end(f.code, f.code_size, f.ip);
+    int32_t end = script_expr_end(f.code, f.code_size, f.ip, f.node);
     if (end < 0) fail(&f, "cannot skip the expression of a None context");
     f.ip = end;
     prop_addr = nullptr;
@@ -1714,7 +1731,10 @@ void Vm::none_context(Frame& f, uint8_t* result) {
         if (property_field) zero_result(static_cast<Property*>(field), 0, result);
         else if (field && field->kind == ObjKind::Function && static_cast<Function*>(field)->return_prop)
             zero_result(static_cast<Function*>(field)->return_prop, 0, result);
-        else zero_result(nullptr, kind, result);
+        else if (!pc) zero_result(nullptr, kind, result);
+        else if (result_size == 1 || result_size == 4 || result_size == 8)
+            std::memset(result, 0, result_size);
+        else if (result_size) fail(&f, "untyped PC context result");
     }
 }
 
@@ -1772,7 +1792,7 @@ int32_t Vm::iterator_exit(Frame& f) {
 void Vm::step_cold(Frame& f, Object* ctx, uint8_t t, uint8_t* result) {
     switch (t) {
     case EX_Iterator: {
-        const int32_t end_operand = script_expr_end(f.code, f.code_size, f.ip);
+        const int32_t end_operand = script_expr_end(f.code, f.code_size, f.ip, f.node);
         if (end_operand < 0) fail(&f, "invalid iterator expression");
         step(f, ctx, result);
         // The native consumes the loop end and runs the body. A None context
@@ -1788,7 +1808,7 @@ void Vm::step_cold(Frame& f, Object* ctx, uint8_t t, uint8_t* result) {
         Property* ap = prop;
         auto* arr = reinterpret_cast<ScriptArray*>(prop_addr);
         if (!ap || ap->pk != PropKind::Array || !arr) {
-            const int32_t header_end = script_expr_end(f.code, f.code_size, at);
+            const int32_t header_end = script_expr_end(f.code, f.code_size, at, f.node);
             if (header_end < 0) fail(&f, "invalid array iterator expression");
             f.ip = header_end - 2;  // the iterator header ends with its loop offset
             f.ip = iterator_exit(f);
@@ -1857,12 +1877,17 @@ void Vm::step_cold(Frame& f, Object* ctx, uint8_t t, uint8_t* result) {
         return;
     }
     case EX_Switch: {
-        Object* field = obj_at(f);
-        uint8_t kind = f.code[f.ip++];
+        const bool pc = pc_script(f.node);
+        Object* field = pc ? nullptr : obj_at(f);
+        uint8_t kind = pc ? 0 : f.code[f.ip++];
         Property* sp = field && field->kind == ObjKind::Property ? static_cast<Property*>(field) : nullptr;
         if (field && field->kind == ObjKind::Function) sp = static_cast<Function*>(field)->return_prop;
         int32_t size = sp ? sp->elem_size : 0;
-        if (!sp) {
+        if (pc) {
+            size = read_u16(f);
+            // TdAIController.SetMeleeType uses size zero for string cases.
+            if (!size) kind = 13;
+        } else if (!sp) {
             switch (kind) {
             case 1: size = 1; break;
             case 2: case 3: case 4: size = 4; break;
@@ -1928,13 +1953,18 @@ void Vm::step_cold(Frame& f, Object* ctx, uint8_t t, uint8_t* result) {
         step(f, ctx, instance_name.data());
         step(f, ctx, reinterpret_cast<uint8_t*>(&flags));
         step(f, ctx, reinterpret_cast<uint8_t*>(&cls));
+        if (pc_script(f.node)) {
+            Object* archetype = nullptr;
+            step(f, ctx, reinterpret_cast<uint8_t*>(&archetype));
+            if (archetype) fail(&f, "explicit PC object template not implemented");
+        }
         if (!cls || cls->kind != ObjKind::Class) fail(&f, "new with a non-class");
         Object* o = new_object(static_cast<Class*>(cls), outer,
                                names().make_split(str_get(instance_name.a)));
         // These cooked subobjects read the controller through reflected
         // Core.Object.Outer, not the native object header.
         if (o->is_a(lk_.find_class("Engine.CheatManager")) ||
-            o->is_a(lk_.find_class("AliceGame.AlicePersistentDataManager")))
+            (!pc_script(f.node) && o->is_a(lk_.find_class("AliceGame.AlicePersistentDataManager"))))
             if (auto* property = o->cls->find_prop(names().make("Outer"));
                 property && property->pk == PropKind::Object)
                 put_object(o->props + property->offset, outer);
@@ -1957,9 +1987,16 @@ void Vm::dyn_array_op(Frame& f, Object* ctx, uint8_t t, uint8_t* result) {
                           t == EX_DynArrayInsertItem || t == EX_DynArrayFind ||
                           t == EX_DynArrayFindStruct;
     uint16_t skip = has_skip ? read_u16(f) : 0;
+    const bool pc = pc_script(f.node);
     if (!arr) {
         if (has_skip) f.ip += skip;
-        else {
+        else if (pc) {
+            for (int i = 0; i < (t == EX_DynArrayAdd ? 1 : 2); ++i) {
+                const int end = script_expr_end(f.code, f.code_size, f.ip, f.node);
+                if (end < 0) fail(&f, "cannot skip PC array operand");
+                f.ip = end;
+            }
+        } else {
             Temp scratch(nullptr, 64);
             while (f.ip < f.code_size && f.code[f.ip] != EX_EndFunctionParms) step(f, ctx, scratch.data());
             ++f.ip;
@@ -1990,7 +2027,7 @@ void Vm::dyn_array_op(Frame& f, Object* ctx, uint8_t t, uint8_t* result) {
     case EX_DynArrayAdd: {
         int32_t count = 0;
         step(f, ctx, reinterpret_cast<uint8_t*>(&count));
-        finish(f);
+        if (!pc) finish(f);
         int32_t at = arr->num;
         if (count > 0) insert_zeroed(at, count);
         if (result) put_int(result, at);
@@ -2000,7 +2037,7 @@ void Vm::dyn_array_op(Frame& f, Object* ctx, uint8_t t, uint8_t* result) {
         int32_t at = 0, count = 0;
         step(f, ctx, reinterpret_cast<uint8_t*>(&at));
         step(f, ctx, reinterpret_cast<uint8_t*>(&count));
-        finish(f);
+        if (!pc) finish(f);
         if (count <= 0) return;
         at = std::clamp(at, 0, arr->num);
         insert_zeroed(at, count);
@@ -2010,7 +2047,7 @@ void Vm::dyn_array_op(Frame& f, Object* ctx, uint8_t t, uint8_t* result) {
         int32_t at = 0, count = 0;
         step(f, ctx, reinterpret_cast<uint8_t*>(&at));
         step(f, ctx, reinterpret_cast<uint8_t*>(&count));
-        finish(f);
+        if (!pc) finish(f);
         if (count <= 0 || at < 0 || at + count > arr->num) {
             if (count > 0) warn(f, "array remove out of bounds");
             return;
@@ -2024,7 +2061,7 @@ void Vm::dyn_array_op(Frame& f, Object* ctx, uint8_t t, uint8_t* result) {
         if (t == EX_DynArrayInsertItem) step(f, ctx, reinterpret_cast<uint8_t*>(&at));
         Temp item(inner, inner->elem_size);
         step(f, ctx, item.data());
-        finish(f);
+        if (!pc) finish(f);
         at = std::clamp(at, 0, arr->num);
         insert_zeroed(at, 1);
         prop_copy_elem(inner, elem(at), item.data());
@@ -2034,7 +2071,7 @@ void Vm::dyn_array_op(Frame& f, Object* ctx, uint8_t t, uint8_t* result) {
     case EX_DynArrayRemoveItem: {
         Temp item(inner, inner->elem_size);
         step(f, ctx, item.data());
-        finish(f);
+        if (!pc) finish(f);
         for (int32_t i = 0; i < arr->num;) {
             if (prop_identical_elem(inner, elem(i), item.data())) remove(i, 1);
             else ++i;
@@ -2044,7 +2081,7 @@ void Vm::dyn_array_op(Frame& f, Object* ctx, uint8_t t, uint8_t* result) {
     case EX_DynArrayFind: {
         Temp item(inner, inner->elem_size);
         step(f, ctx, item.data());
-        finish(f);
+        if (!pc) finish(f);
         int32_t found = -1;
         for (int32_t i = 0; i < arr->num; ++i)
             if (prop_identical_elem(inner, elem(i), item.data())) { found = i; break; }
@@ -2059,7 +2096,7 @@ void Vm::dyn_array_op(Frame& f, Object* ctx, uint8_t t, uint8_t* result) {
         if (!mp) fail(&f, "Find: struct has no member " + names().str(member));
         Temp item(mp, mp->elem_size);
         step(f, ctx, item.data());
-        finish(f);
+        if (!pc) finish(f);
         int32_t found = -1;
         for (int32_t i = 0; i < arr->num; ++i)
             if (prop_identical_elem(mp, elem(i) + mp->offset, item.data())) { found = i; break; }

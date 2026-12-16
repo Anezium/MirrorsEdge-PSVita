@@ -189,7 +189,7 @@ int main(int argc, char** argv) {
             e.second.insert(caller);
         };
         std::string err;
-        if (!walk_script(s->script, v, &err)) ++walks_failed;
+        if (!walk_script(*s, v, &err)) ++walks_failed;
     }
 
     // Attribute virtual-name calls to natives with that name. Several classes can

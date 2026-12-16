@@ -37,12 +37,15 @@ Package::Package(PackageLoadContext& context) : context_(&context) {}
 NameTable& Package::name_table() const { return context_->names; }
 
 static bool parse_summary(Reader& r, PackageSummary& s, std::string* err) {
+    const bool le = r.size() >= 4 && Reader(r.data(), 4, false).u32() == kPackageTag;
+    r = Reader(r.data(), r.size(), !le);
     if (r.u32() != kPackageTag) { *err = "bad package tag"; return false; }
     uint32_t v = r.u32();
     s.version = int(v & 0xFFFF);
     s.licensee = int(v >> 16);
-    if (s.version != kSupportedVersion) {
-        *err = "package version " + std::to_string(s.version) + " (only 690 is supported)";
+    if (le ? !s.is_me() : s.version != kSupportedVersion) {
+        *err = "unsupported package version " + std::to_string(s.version) + "/" +
+               std::to_string(s.licensee) + " or byte order";
         return false;
     }
     s.header_size = r.i32();
@@ -55,8 +58,10 @@ static bool parse_summary(Reader& r, PackageSummary& s, std::string* err) {
     s.import_count = r.i32();
     s.import_offset = r.i32();
     s.depends_offset = r.i32();
-    r.skip(4 * 3);  // import/export guid table offset and counts (v623+)
-    r.skip(4);      // thumbnail table offset
+    if (!s.is_me()) {
+        r.skip(4 * 3);  // import/export guid table offset and counts (v623+)
+        r.skip(4);      // thumbnail table offset
+    }
     r.bytes(s.guid.data(), s.guid.size());
     int32_t gens = r.i32();
     if (gens < 0 || gens > 1024) { *err = "bad generation count"; return false; }
@@ -66,7 +71,8 @@ static bool parse_summary(Reader& r, PackageSummary& s, std::string* err) {
     s.compression_flags = r.u32();
     if (!r.ok()) { *err = "truncated summary"; return false; }
     if (s.compression_flags != 0) {
-        *err = "package is still compressed; run tools/amr_unpack.py";
+        *err = s.is_me() ? "package is still compressed; run tools/me_unpack.py"
+                         : "package is still compressed; run tools/amr_unpack.py";
         return false;
     }
     return true;
@@ -292,7 +298,10 @@ Package::MapStatus Package::parse_maps(Reader& r, uint64_t base, int32_t limit,
     PackageSummary& s = summary_;
     if (s.name_count < 0 || s.import_count < 0 || s.export_count < 0 || s.name_offset < 0 ||
         s.import_offset < 0 || s.export_offset < 0 || s.name_offset > limit ||
-        s.import_offset > limit || s.export_offset > limit) {
+        s.import_offset > limit || s.export_offset > limit ||
+        s.name_count > (limit - s.name_offset) / 12 ||
+        s.import_count > (limit - s.import_offset) / 28 ||
+        s.export_count > (limit - s.export_offset) / (s.is_me() ? 72 : 68)) {
         *err = "bad table counts/offsets";
         return MapStatus::kInvalid;
     }
@@ -334,6 +343,11 @@ Package::MapStatus Package::parse_maps(Reader& r, uint64_t base, int32_t limit,
         ex.object_flags = r.u64();
         ex.serial_size = r.i32();
         ex.serial_offset = r.i32();
+        if (s.is_me()) {
+            const int32_t components = r.i32();
+            if (components < 0 || size_t(components) > r.remaining() / 12) { r.fail(); break; }
+            r.skip(size_t(components) * 12);  // FName and component index
+        }
         ex.export_flags = r.u32();
         int32_t net = r.i32();  // generation net object counts
         if (net < 0 || net > 4096) { r.fail(); break; }
@@ -347,8 +361,18 @@ Package::MapStatus Package::parse_maps(Reader& r, uint64_t base, int32_t limit,
         }
     }
     if (!r.ok()) { *err = "truncated or invalid export map"; return MapStatus::kTruncated; }
+    if (s.is_me() && base + r.pos() != uint64_t(s.depends_offset)) {
+        *err = "v536 export table does not end at the depends map";
+        return MapStatus::kInvalid;
+    }
+    auto bad = [&](int32_t i) { return i > s.export_count || i < -s.import_count; };
+    for (const auto& im : imports_) {
+        if (bad(im.outer)) {
+            *err = "import outer out of range";
+            return MapStatus::kInvalid;
+        }
+    }
     for (const auto& ex : exports_) {
-        auto bad = [&](int32_t i) { return i > s.export_count || -i > s.import_count; };
         if (bad(ex.class_index) || bad(ex.super_index) || bad(ex.outer) || bad(ex.archetype)) {
             *err = "export references an index out of range";
             return MapStatus::kInvalid;
@@ -490,7 +514,7 @@ std::unique_ptr<Package> Package::open_stream_raw(const std::string& name, const
             size_t table = 0;
             const uint8_t* tab = blob->tables(&table);
             if (tab && table > 0) {
-                Reader r(tab, table, true);
+                Reader r(tab, table, p->summary_.big_endian());
                 const MapStatus st = p->parse_maps(r, base, int32_t(p->file_size_), &why);
                 if (st == MapStatus::kOk && blob->bind(p->exports_, &why)) {
                     p->table_bytes_ += uint64_t(table);
@@ -515,7 +539,7 @@ std::unique_ptr<Package> Package::open_stream_raw(const std::string& name, const
                 return nullptr;
             }
             p->table_bytes_ += want;
-            Reader r(tab.data(), tab.size(), true);
+            Reader r(tab.data(), tab.size(), p->summary_.big_endian());
             std::string why;
             const MapStatus st = p->parse_maps(r, base, int32_t(p->file_size_), &why);
             if (st == MapStatus::kOk) break;
@@ -564,7 +588,7 @@ bool Package::load_activation(std::string* error) {
     Reader summary(b+at,ns,true);if(!parse_summary(summary,summary_,error))return false;at+=ns;
     uint64_t expected_base=0,end=0;table_region(file_size_,summary_,&expected_base,&end);
     if(base!=expected_base||nt!=end-expected_base)return fail("package table range");
-    Reader tables(b+at,nt,true);if(parse_maps(tables,base,int32_t(file_size_),error)!=MapStatus::kOk||exports_.size()!=ne)return false;at+=nt;
+    Reader tables(b+at,nt,summary_.big_endian());if(parse_maps(tables,base,int32_t(file_size_),error)!=MapStatus::kOk||exports_.size()!=ne)return false;at+=nt;
     bodies_.resize(ne);reads_.assign(ne,0);
     for(size_t e=0;e<ne;++e){uint32_t n=bundle_word(b+16+e*4);
         if(n>uint32_t(std::max(0,exports_[e].serial_size))||n>image.size-at)return fail("package body range");
@@ -627,7 +651,7 @@ bool Package::read_instance_prefix(size_t e, std::vector<uint8_t>* bytes) const 
     auto u32_at = [&](uint64_t off, uint32_t* v) {
         if (!ensure(off + 4)) return false;
         const uint8_t* b = bytes->data() + off;
-        *v = (uint32_t(b[0]) << 24 | uint32_t(b[1]) << 16 | uint32_t(b[2]) << 8 | b[3]);
+        *v = Reader(b, 4, summary_.big_endian()).u32();
         return true;
     };
     auto i32_at = [&](uint64_t off, int32_t* v) {
@@ -639,13 +663,12 @@ bool Package::read_instance_prefix(size_t e, std::vector<uint8_t>* bytes) const 
 
     // Body header, as Instancer::parse_body reads it.
     uint64_t after = 0;
-    if (ex.object_flags & RF_HasStack) {
+    if (summary_.has_state_frame(ex.object_flags)) {
         int32_t node = 0, stack = 0;
-        uint32_t probe = 0;
-        if (!i32_at(0, &node) || !u32_at(16, &probe) || !i32_at(18, &stack)) return false;
-        (void)probe;
+        const size_t stack_at = 16 + summary_.latent_bytes();
+        if (!i32_at(0, &node) || !i32_at(stack_at, &stack)) return false;
         if (stack < 0 || stack > 4096) return false;
-        after = 22 + uint64_t(stack) * 12;
+        after = stack_at + 4 + uint64_t(stack) * 12;
         if (node != 0) after += 4;
     }
     after += 4;  // NetIndex
@@ -687,7 +710,7 @@ bool Package::read_instance_prefix(size_t e, std::vector<uint8_t>* bytes) const 
     // it did not find the terminating None: a failed attempt in the instancer
     // reads that far, so the body must hold it. The reach counts the tag header
     // fields the parser would have read successfully. `read` supplies one
-    // big-endian word; the plain layout reads through the prefix buffer, the
+    // package-order word; the plain layout reads through the prefix buffer, the
     // template-record probes through a small window that is thrown away.
     auto walk = [&](uint64_t start, auto&& read) {
         Walk w;
@@ -725,8 +748,8 @@ bool Package::read_instance_prefix(size_t e, std::vector<uint8_t>* bytes) const 
             // The parser reads the struct or enum type name, or the bool value.
             uint64_t extra = 0;
             if (same(type_idx, type_num, struct_name)) extra = 8;
-            else if (same(type_idx, type_num, bool_name)) extra = 1;
-            else if (same(type_idx, type_num, byte_name)) extra = 8;
+            else if (same(type_idx, type_num, bool_name)) extra = summary_.bool_tag_bytes();
+            else if (!summary_.is_me() && same(type_idx, type_num, byte_name)) extra = 8;
             if (extra > 0) {
                 if (vstart + extra > size) break;
                 vstart += extra;
@@ -753,7 +776,7 @@ bool Package::read_instance_prefix(size_t e, std::vector<uint8_t>* bytes) const 
                 return false;
         }
         const uint8_t* b = win.data() + (off - win_off);
-        *v = (uint32_t(b[0]) << 24 | uint32_t(b[1]) << 16 | uint32_t(b[2]) << 8 | b[3]);
+        *v = Reader(b, 4, summary_.big_endian()).u32();
         return true;
     };
 
@@ -929,10 +952,10 @@ Reader Package::export_reader(size_t i) const {
     Reader r;
     if (mode_ == Mode::kWhole) {
         if (int64_t(e.serial_offset) + e.serial_size <= int64_t(bytes_.size()))
-            r = Reader(bytes_.data() + e.serial_offset, size_t(e.serial_size), true);
+            r = Reader(bytes_.data() + e.serial_offset, size_t(e.serial_size), summary_.big_endian());
     } else {
         const BodyRef& b = body(i);
-        r = Reader(b.data, size_t(e.serial_size > 0 ? e.serial_size : 0), true);
+        r = Reader(b.data, size_t(e.serial_size > 0 ? e.serial_size : 0), summary_.big_endian());
         r.set_loaded(b.size);
     }
     if (trace) r.trace(trace);
@@ -1236,8 +1259,8 @@ bool Package::prepare_tags(std::string* error, size_t budget) {
         if (export_is_field(e)) { *error = "stage2 requires instance-only level packages: " + class_name_of_export(e); return false; }
         Reader body = export_reader(e);
         if (!io_error_.empty()) { *error = io_error_; return false; }
-        if (exports_[e].object_flags & RF_HasStack) {
-            const int32_t node = body.i32(); body.i32(); body.u64(); body.u16();
+        if (summary_.has_state_frame(exports_[e].object_flags)) {
+            const int32_t node = body.i32(); body.i32(); body.u64(); body.skip(summary_.latent_bytes());
             const int32_t count = body.i32();
             if (count < 0 || count > 4096) continue;
             body.skip(size_t(count) * 12); if (node) body.i32();
@@ -1257,8 +1280,8 @@ bool Package::prepare_tags(std::string* error, size_t budget) {
                     break;
                 }
                 tag.type = read_name(r); tag.size = r.i32(); tag.array_index = r.i32();
-                if (tag.type == structure || tag.type == byte) read_name(r);
-                else if (tag.type == boolean) tag.boolean = r.u8();
+                if (tag.type == structure || (!summary_.is_me() && tag.type == byte)) read_name(r);
+                else if (tag.type == boolean) tag.boolean = summary_.read_bool_tag(r);
                 if (!r.ok() || tag.size < 0 || size_t(tag.size) > r.remaining()) break;
                 const std::string type = name_table().str(tag.type);
                 if (type.size() < 8 || type.substr(type.size()-8) != "Property") break;

@@ -8,6 +8,10 @@
 
 namespace amr {
 
+int script_ptr_size(const Struct* node) {
+    return node && node->package && node->package->summary().is_me() ? 4 : Linker::kScriptPtrSize;
+}
+
 const char* tok_name(uint8_t t) {
     static const char* const n[0x60] = {
         "LocalVariable", "InstanceVariable", "DefaultVariable", "StateVariable", "Return", "Switch",
@@ -122,8 +126,8 @@ int expr(S& s, int depth = 0) {
     case EX_Context: {
         expr(s, depth + 1);
         uint16_t skip = s.u16();
-        s.ptr();
-        s.u8();
+        if (s.me()) s.u16();  // result size in the 32-bit PC layout
+        else { s.ptr(); s.u8(); }
         int32_t start = s.pos();
         int sub = expr(s, depth + 1);
         s.context(at, skip, start, s.pos(), uint8_t(sub));
@@ -139,10 +143,13 @@ int expr(S& s, int depth = 0) {
     case EX_ArrayElement:
     case EX_DynArrayElement: expr(s, depth + 1); expr(s, depth + 1); break;
     case EX_DynArrayLength: expr(s, depth + 1); break;
-    case EX_DynArrayAdd: expr(s, depth + 1); expr(s, depth + 1); expr(s, depth + 1); break;
+    case EX_DynArrayAdd:
     case EX_DynArrayInsert:
     case EX_DynArrayRemove:
-        expr(s, depth + 1); expr(s, depth + 1); expr(s, depth + 1); expr(s, depth + 1);
+        expr(s, depth + 1);
+        expr(s, depth + 1);
+        if (t != EX_DynArrayAdd) expr(s, depth + 1);
+        if (!s.me()) expr(s, depth + 1);  // EX_EndFunctionParms
         break;
     case EX_DynArrayAddItem:
     case EX_DynArrayRemoveItem:
@@ -155,7 +162,7 @@ int expr(S& s, int depth = 0) {
         const int32_t start = s.pos();
         expr(s, depth + 1);
         if (t == EX_DynArrayInsertItem || t == EX_DynArrayFindStruct) expr(s, depth + 1);
-        expr(s, depth + 1);  // EX_EndFunctionParms
+        if (!s.me()) expr(s, depth + 1);  // EX_EndFunctionParms
         s.branch(at, start + skip, s.pos());
         break;
     }
@@ -173,6 +180,7 @@ int expr(S& s, int depth = 0) {
     }
     case EX_New:
         expr(s, depth + 1); expr(s, depth + 1); expr(s, depth + 1); expr(s, depth + 1);
+        if (s.me()) expr(s, depth + 1);
         break;
     case EX_IntConst: s.i32(); break;
     case EX_FloatConst: s.f32(); break;
@@ -198,7 +206,11 @@ int expr(S& s, int depth = 0) {
     case EX_DynamicCast: s.ptr(); expr(s, depth + 1); break;
     case EX_JumpIfNot: s.branch(at, s.u16()); expr(s, depth + 1); break;
     case EX_Iterator: expr(s, depth + 1); s.branch(at, s.u16()); break;
-    case EX_Switch: s.ptr(); s.u8(); expr(s, depth + 1); break;
+    case EX_Switch:
+        if (s.me()) s.u16();
+        else { s.ptr(); s.u8(); }
+        expr(s, depth + 1);
+        break;
     case EX_Assert: s.u16(); s.u8(); expr(s, depth + 1); break;
     case EX_Case: {
         uint16_t w = s.u16();
@@ -233,7 +245,7 @@ int expr(S& s, int depth = 0) {
     case EX_StructCmpEq:
     case EX_StructCmpNe: s.ptr(); expr(s, depth + 1); expr(s, depth + 1); break;
     case EX_StructMember: s.ptr(); s.ptr(); s.u8(); s.u8(); expr(s, depth + 1); break;
-    case EX_DelegateProperty: s.name(); s.ptr(); break;
+    case EX_DelegateProperty: s.name(); if (!s.me()) s.ptr(); break;
     case EX_InstanceDelegate: s.name(); break;
     case EX_EqualEqual_DelDel:
     case EX_NotEqual_DelDel:
@@ -258,6 +270,7 @@ struct Transcoder {
     bool good = true;
 
     bool ok() const { return good && r.ok(); }
+    bool me() const { return pkg.summary().is_me(); }
     void fail(const char* m) {
         if (good) err = m;
         good = false;
@@ -274,11 +287,21 @@ struct Transcoder {
     float f32() { float v = r.f32(); put(&v, 4); return v; }
     uint32_t ptr() {
         int32_t idx = r.i32();
+        if (me() && (idx > pkg.summary().export_count || idx < -pkg.summary().import_count)) {
+            fail("script reference outside package tables");
+            return 0;
+        }
         Object* o = lk.resolve(&pkg, idx);
+        if (me() && idx && !o) {
+            fail("unresolved script object");
+            return 0;
+        }
         uint32_t id = o ? o->id : 0;
         put(&id, 4);
-        static const uint8_t zero[Linker::kScriptPtrSize - 4] = {};
-        put(zero, sizeof zero);
+        if (!pkg.summary().is_me()) {
+            static const uint8_t zero[Linker::kScriptPtrSize - 4] = {};
+            put(zero, sizeof zero);
+        }
         return id;
     }
     Name name() {
@@ -299,6 +322,8 @@ struct MemWalker {
     const uint8_t* code;
     size_t size;
     const ScriptVisitor& v;
+    int ptr_size;
+    bool me() const { return ptr_size == 4; }
     size_t p = 0;
     std::string err;
     bool good = true;
@@ -319,10 +344,10 @@ struct MemWalker {
     int32_t i32() { return int32_t(u32()); }
     float f32() { if (!need(4)) return 0; float x = mem_f32(&code[p]); p += 4; return x; }
     uint32_t ptr() {
-        if (!need(Linker::kScriptPtrSize)) return 0;
+        if (!need(ptr_size)) return 0;
         uint32_t id = mem_u32(&code[p]);
         if (v.on_object_ref) v.on_object_ref(pos(), id);
-        p += Linker::kScriptPtrSize;
+        p += ptr_size;
         return id;
     }
     Name name() {
@@ -349,28 +374,42 @@ struct MemWalker {
 bool transcode_script(const Package& pkg, const Linker& lk, Reader& r, int32_t disk_size,
                       std::vector<uint8_t>& out, std::string* err) {
     out.clear();
-    const size_t start = r.pos();
-    const size_t end = start + size_t(disk_size);
-    Transcoder t{pkg, lk, r, out, {}, true};
-    while (t.ok() && r.pos() < end) expr(t);
-    if (t.ok() && r.pos() != end) t.fail("bytecode overran its stored size");
-    if (!t.ok()) {
-        if (err) *err = t.err.empty() ? "read past end of export" : t.err;
+    if (disk_size < 0 || size_t(disk_size) > r.remaining() || r.pos() + size_t(disk_size) > r.loaded()) {
+        if (err) *err = "bytecode exceeds export";
         return false;
     }
+    Reader script(r.here(), size_t(disk_size), pkg.summary().big_endian());
+    Transcoder t{pkg, lk, script, out, {}, true};
+    while (t.ok() && script.remaining()) expr(t);
+    if (!t.ok()) {
+        if (err) *err = (t.err.empty() ? "read past end of script" : t.err) +
+                        " (offset " + std::to_string(script.pos()) + ")";
+        out.clear();
+        return false;
+    }
+    r.skip(size_t(disk_size));
     return true;
 }
 
-bool walk_script(const std::vector<uint8_t>& code, const ScriptVisitor& v, std::string* err) {
-    MemWalker w{code.data(), code.size(), v, 0, {}, true};
+static bool walk_code(const std::vector<uint8_t>& code, int ptr_size,
+                      const ScriptVisitor& v, std::string* err) {
+    MemWalker w{code.data(), code.size(), v, ptr_size, 0, {}, true};
     while (w.ok() && w.p < code.size()) expr(w);
     if (!w.ok() && err) *err = w.err;
     return w.ok();
 }
 
-int32_t script_expr_end(const uint8_t* code, int32_t size, int32_t at) {
+bool walk_script(const std::vector<uint8_t>& code, const ScriptVisitor& v, std::string* err) {
+    return walk_code(code, Linker::kScriptPtrSize, v, err);
+}
+
+bool walk_script(const Struct& node, const ScriptVisitor& v, std::string* err) {
+    return walk_code(node.script, script_ptr_size(&node), v, err);
+}
+
+int32_t script_expr_end(const uint8_t* code, int32_t size, int32_t at, const Struct* node) {
     static const ScriptVisitor none;
-    MemWalker w{code, size_t(size), none, size_t(at), {}, true};
+    MemWalker w{code, size_t(size), none, script_ptr_size(node), size_t(at), {}, true};
     expr(w);
     return w.ok() ? int32_t(w.p) : -1;
 }
@@ -402,7 +441,7 @@ std::string disassemble(const Linker& lk, const Struct* s) {
     };
     v.on_virtual_call = [&](int32_t, Name n) { out += "         -> ." + names().str(n) + "\n"; };
     std::string err;
-    if (!walk_script(s->script, v, &err)) out += "  !! " + err + "\n";
+    if (!walk_script(*s, v, &err)) out += "  !! " + err + "\n";
     return out;
 }
 

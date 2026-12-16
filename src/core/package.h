@@ -1,5 +1,5 @@
-// UE3 package file (version 690, licensee 0, big-endian, already decompressed
-// by tools/amr_unpack.py). Reads the summary, name, import and export maps.
+// Offline-expanded UE3 packages: console v690 BE and GOG v536/43 LE.
+// Reads the summary, name, import and export maps.
 // Object bodies are parsed by the linker and by instantiation.
 //
 // Bodies come from one of two loaders:
@@ -50,6 +50,15 @@ constexpr uint64_t RF_HasStack = 0x0200000000000000ull;
 struct PackageSummary {
     int version = 0;
     int licensee = 0;
+    bool is_me() const { return version == 536 && licensee == 43; }
+    bool big_endian() const { return !is_me(); }
+    bool has_state_frame(uint64_t flags) const {
+        // Both TpSystem defaults carry HasStack but consist of NetIndex and None.
+        return (flags & RF_HasStack) && !(is_me() && (flags & RF_ClassDefaultObject));
+    }
+    size_t latent_bytes() const { return is_me() ? 4 : 2; }
+    size_t bool_tag_bytes() const { return is_me() ? 4 : 1; }
+    uint8_t read_bool_tag(Reader& r) const { return is_me() ? r.u32() != 0 : r.u8(); }
     int32_t header_size = 0;
     std::string folder;
     uint32_t package_flags = 0;

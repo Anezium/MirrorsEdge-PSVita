@@ -451,7 +451,8 @@ void Linker::create_intrinsics() {
     Object* core_pkg = package_objects_[core];
     for (const char* n : intrinsic) {
         std::string path = std::string("core.") + NameTable::lower(n);
-        if (by_path_.contains(path)) continue;
+        // Core.MetaData also names a metadata instance in the PC package.
+        if (find_class(path)) continue;
         Class* c = static_cast<Class*>(make_object(ObjKind::Class, PropKind::None));
         c->name = names().make(n);
         c->outer = core_pkg;
@@ -649,19 +650,20 @@ void Linker::resolve_classes() {
 }
 
 // ---------------------------------------------------------------------------
-// Field bodies (package version 690, console cooked).
+// Field bodies. GOG retains editor metadata even in cooked script packages.
 // ---------------------------------------------------------------------------
 bool Linker::parse_field(Package* p, size_t e, Object* o) {
     Reader r = p->export_reader(e);
+    const bool me = p->summary().is_me();
     auto obj = [&](int32_t idx) { return resolve(p, idx); };
     std::string why;
 
     // UObject: state frame, net index, tagged properties (none for fields).
-    if (o->flags & RF_HasStack) {
+    if (p->summary().has_state_frame(o->flags)) {
         r.i32();          // Node
         r.i32();          // StateNode
         r.u64();          // ProbeMask (QWORD before v691)
-        r.u16();          // LatentAction (WORD since v566)
+        r.skip(p->summary().latent_bytes());
         int32_t n = r.i32();
         if (n < 0 || n > 64) r.fail();
         r.skip(size_t(n > 0 ? n : 0) * 12);  // StateStack: State, Node, Offset
@@ -695,6 +697,10 @@ bool Linker::parse_field(Package* p, size_t e, Object* o) {
         auto* pr = static_cast<Property*>(o);
         pr->array_dim = r.i32();
         pr->prop_flags = r.u64();
+        if (me) {
+            p->read_name(r);  // category
+            r.i32();          // legacy property metadata
+        }
         if (pr->prop_flags & CPF_Net) pr->rep_offset = r.u16();
         switch (pr->pk) {
         case PropKind::Byte:
@@ -725,9 +731,11 @@ bool Linker::parse_field(Package* p, size_t e, Object* o) {
             s->super = static_cast<Struct*>(super_field);
         else if (super_field)
             why = "SuperField is not a struct";
+        if (me) r.i32();  // script text
         s->children = static_cast<Field*>(obj(r.i32()));
+        if (me) r.skip(12);  // C++ text, line, text position
         s->script_size_mem = r.i32();
-        s->script_size_disk = r.i32();
+        s->script_size_disk = me ? s->script_size_mem : r.i32();
         if (s->script_size_disk < 0 || size_t(s->script_size_disk) > r.remaining()) r.fail();
         if (r.ok() && s->script_size_disk > 0) {
             ++stats_.scripts;
@@ -735,8 +743,6 @@ bool Linker::parse_field(Package* p, size_t e, Object* o) {
             if (!transcode_script(*p, *this, r, s->script_size_disk, s->script, &err)) {
                 ++stats_.scripts_failed;
                 error(o->path() + ": bytecode: " + err);
-                // Skip to the end of the stored bytecode to keep parsing the header.
-                r = p->export_reader(e);
                 return false;
             }
             if (int32_t(s->script.size()) != s->script_size_mem) {
@@ -765,7 +771,7 @@ bool Linker::parse_field(Package* p, size_t e, Object* o) {
             fn->oper_precedence = r.u8();
             fn->func_flags = r.u32();
             if (fn->func_flags & FUNC_Net) fn->rep_offset = r.u16();
-            fn->friendly = fn->name;
+            fn->friendly = me ? p->read_name(r) : fn->name;
             ++stats_.functions;
             break;
         }
@@ -788,8 +794,15 @@ bool Linker::parse_field(Package* p, size_t e, Object* o) {
             }
             auto* c = static_cast<Class*>(o);
             c->class_flags = r.u32();
+            if (me) r.u8();
             c->within = obj(r.i32());
             c->config_name = p->read_name(r);
+            auto read_categories = [&] {
+                int32_t count = r.i32();
+                if (count < 0 || size_t(count) > r.remaining() / 8) r.fail();
+                for (int32_t i = 0; r.ok() && i < count; ++i) p->read_name(r);
+            };
+            if (me) read_categories();
             n = r.i32();
             if (n < 0 || n > 65536) r.fail();
             for (int32_t i = 0; r.ok() && i < n; ++i) {
@@ -802,7 +815,8 @@ bool Linker::parse_field(Package* p, size_t e, Object* o) {
                 Object* ic = obj(r.i32());
                 c->interfaces.emplace_back(ic, obj(r.i32()));
             }
-            c->dll_bind_name = p->read_name(r);
+            if (me) read_categories();
+            else c->dll_bind_name = p->read_name(r);
             c->cdo = obj(r.i32());
             ++stats_.classes;
             break;
@@ -1376,9 +1390,9 @@ bool Linker::unload_package(const std::string& name, const std::unordered_set<Ob
         ScriptVisitor visitor;
         visitor.on_token = [&](int32_t at, uint8_t token) {
             if (token == EX_ObjectConst && dead_ids.count(mem_u32(s->script.data() + at + 1)))
-                std::memset(s->script.data() + at + 1, 0, kScriptPtrSize);
+                std::memset(s->script.data() + at + 1, 0, script_ptr_size(s));
         };
-        walk_script(s->script, visitor, nullptr);
+        walk_script(*s, visitor, nullptr);
         if (o->kind == ObjKind::ScriptStruct) {
             auto* ss = static_cast<ScriptStruct*>(o);
             if (!ss->defaults.empty()) cleaner.clear(ss, ss->defaults.data(), removed);
