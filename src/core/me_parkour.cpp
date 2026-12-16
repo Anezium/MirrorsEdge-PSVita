@@ -726,12 +726,48 @@ bool trace_lip(World& w, Object* pawn, Vec3 start, Vec3 end, Vec3 extent, Lip& l
     const float reach = relative_extent(extent.x, n.x, n.y) / dot;
     const float depth = w.get_float(pawn, "LedgeFindDepth");
     Vec3 edge{wall.location.x + dx * reach, wall.location.y + dy * reach, wall.location.z};
+    // Result 1 is a wall without a reachable top. It can still start a climb.
+    lip = {edge, n, {}, wall.actor, wall.time * detmath::sqrt(dx*dx + dy*dy)};
     const Vec3 a{edge.x - n.x * depth, edge.y - n.y * depth, edge.z + extent.z};
     if (!movement_hit(w, pawn, a, {a.x, a.y, edge.z - extent.z}, {}, 0x24ce, top) ||
         top.time <= 0 || top.normal.z <= 0) return false;
-    edge.z = top.location.z;
-    lip = {edge, n, top.normal, top.actor, wall.time * detmath::sqrt(dx*dx + dy*dy)};
+    lip.edge.z = top.location.z;
+    lip.up = top.normal;
+    lip.actor = top.actor;
     return true;
+}
+
+bool hand_plant(World& w, Object* pawn, Object* move, Vec3 origin, Lip& lip) {
+    const auto yaw = w.get_rot(pawn, "Rotation").yaw;
+    const float distance = w.get_float(move, "HandPlantCheckDistance");
+    const float width = .5f * w.get_float(move, "HandPlantExtentCheckWidth");
+    origin.z += w.get_float(move, "HandPlantCheckHeight") - actor_shape(w, pawn).half_extent.z;
+    const Vec3 end{origin.x + UeMath::get().cos_u(yaw) * distance,
+                   origin.y + UeMath::get().sin_u(yaw) * distance, origin.z};
+    return trace_lip(w, pawn, origin, end, {width, width, w.get_float(move, "HandPlantExtentCheckHeight")}, lip);
+}
+
+void set_ledge_result(World& w, Object* pawn, int32_t value) {
+    auto* p = w.prop_of(pawn, "MoveLedgeResult");
+    if (!p || p->pk != PropKind::Int) throw VmError{"unexpected TdPawn.MoveLedgeResult"};
+    std::memcpy(pawn->props + p->offset, &value, sizeof value);
+}
+
+void detect_hand_plant(Vm& vm, Frame& f, Object* move, uint8_t* result) {
+    vm.finish(f);
+    auto& w = *vm.world;
+    auto* pawn = w.get_object(move, "PawnOwner");
+    const auto edge = w.get_vec(pawn, "MoveLedgeLocation");
+    const auto n = w.get_vec(pawn, "MoveNormal");
+    const float r = actor_shape(w, pawn).half_extent.x;
+    // 0x012062c0 reuses the hand box one radius out and 215 uu above contact.
+    const Vec3 origin{edge.x + n.x*r, edge.y + n.y*r, edge.z + n.z*r + 215.f};
+    Lip lip{};
+    const uint32_t found = hand_plant(w, pawn, move, origin, lip) &&
+                           lip.up.z >= w.get_float(move, "MinLegdeZNormal");
+    set_ledge_result(w, pawn, found ? 2 : lip.actor ? 1 : 0);
+    if (found) w.set_vec(move, "PossibleEdgeDestination", lip.edge);
+    if (result) std::memcpy(result, &found, sizeof found);
 }
 
 void find_ledge(Vm& vm, Frame& f, Object* move, uint8_t* result) {
@@ -797,6 +833,38 @@ void grab_transfer(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     if (result) std::memcpy(result, &yes, sizeof yes);
 }
 
+bool try_wall_climb(World& w, Object* pawn, const Lip& lip, bool has_top) {
+    // UTdMove_WallClimb vtable +0x128 (0x011f5000) is not the inherited
+    // CanDoMove script. Require an up hint and an ascending frontal approach.
+    auto* pc = w.get_object(pawn, "Controller");
+    auto* climb = move_at(w, pawn, 6);
+    if (!pc || !climb || w.get_byte(pawn, "MoveActionHint") != 3) return false;
+    const auto pos = w.get_vec(pawn, "Location");
+    const auto v = w.get_vec(pawn, "Velocity");
+    const float dx = lip.edge.x - pos.x, dy = lip.edge.y - pos.y;
+    const float reach = w.get_float(climb, "WallClimbingMaxDistance2D");
+    const float speed = detmath::sqrt(v.x*v.x + v.y*v.y);
+    if (dx*dx + dy*dy > reach*reach || speed <= 0 || speed < w.get_float(climb, "WallClimbingVelocityStartLimit") ||
+        v.z <= 0) return false;
+    const auto& math = UeMath::get();
+    const int view = w.get_rot(pc, "Rotation").yaw;
+    const int angle = int(w.get_float(climb, "WallClimbingVerticalStartAngle") * (65536.f/360));
+    if (v.x*math.cos_u(view) + v.y*math.sin_u(view) < 0 ||
+        -(v.x*lip.normal.x + v.y*lip.normal.y) < speed*math.cos_u(angle)) return false;
+    const auto extent = actor_shape(w, pawn).half_extent;
+    if (has_top && lip.edge.z - pos.z + extent.z < w.get_float(climb, "MinWallHeight")) return false;
+    const float z = pos.z + extent.z - 64.f;
+    SweepHit face;
+    if (!movement_hit(w, pawn, {pos.x,pos.y,z}, {lip.edge.x - 8*lip.normal.x,lip.edge.y - 8*lip.normal.y,z},
+                      {}, 0x24ce, face) || std::fabs(face.normal.z) > .2f ||
+        w.get_bool(face.actor, "bExludeFootMoves") || w.get_bool(face.component, "bExludeFootMoves")) return false;
+    w.set_vec(pawn, "MoveNormal", lip.normal);
+    w.set_vec(pawn, "MoveLedgeLocation", lip.edge);
+    w.set_vec(pawn, "MoveLedgeNormal", lip.up);
+    w.set_object(pawn, "MovementActor", face.actor);
+    return set_move(w, pawn, 6);
+}
+
 void check_auto_moves(World& w, Object* pawn, Object* move) {
     // The native physics-move check (0x01206f60) tests 81 and 9 on
     // ledge result 2, even for the challenge named "SpeedVault".
@@ -808,27 +876,32 @@ void check_auto_moves(World& w, Object* pawn, Object* move) {
         }
     }
     if (w.get_float(move, "MoveActiveTime") <= w.get_float(move, "bDelayTimeCheckAutoMoves")) return;
-    auto* cylinder = component(w, pawn, "CylinderComponent");
     const auto pos = w.get_vec(pawn, "Location");
     const auto velocity = w.get_vec(pawn, "Velocity");
     const int yaw = w.get_rot(pawn, "Rotation").yaw;
     const float x = UeMath::get().cos_u(yaw), y = UeMath::get().sin_u(yaw);
     if (velocity.x * x + velocity.y * y < 0) return;
-    const float width = w.get_float(move, "HandPlantExtentCheckWidth");
-    const float height = w.get_float(move, "HandPlantExtentCheckHeight");
-    const float distance = w.get_float(move, "HandPlantCheckDistance");
-    const float z = pos.z - w.get_float(cylinder, "CollisionHeight") + w.get_float(move, "HandPlantCheckHeight");
-    const Vec3 start{pos.x, pos.y, z};
-    const Vec3 end{pos.x + x * distance, pos.y + y * distance, z};
     Lip lip{};
-    if (!trace_lip(w, pawn, start, end, {width, width, height}, lip) || lip.up.z < .98f) return;
+    bool top = hand_plant(w, pawn, move, pos, lip);
+    const bool vertical = w.get_byte(pawn, "MovementState") == 6;
+    const bool can_climb = w.get_bool(move, "bCheckForWallClimb");
+    if (top && can_climb && lip.up.z < w.get_float(move_at(w, pawn, 6), "MinLegdeZNormal")) {
+        // A downward ray can clip the bevel on the wall itself, not a top.
+        lip.edge.z = pos.z - actor_shape(w, pawn).half_extent.z + w.get_float(move, "HandPlantCheckHeight");
+        lip.up = {};
+        top = false;
+    }
+    set_ledge_result(w, pawn, top ? 2 : lip.actor ? 1 : 0);
+    if (lip.actor && can_climb) {
+        if (try_wall_climb(w, pawn, lip, top)) return;
+    }
+    if (!top || lip.up.z < .98f) return;
     const float dot = -(lip.normal.x * x + lip.normal.y * y);
     w.set_vec(pawn, "MoveNormal", lip.normal);
     w.set_vec(pawn, "MoveLedgeLocation", lip.edge);
     w.set_vec(pawn, "MoveLedgeNormal", lip.up);
     w.set_object(pawn, "MovementActor", lip.actor);
     w.set_bool(pawn, "bFoundLedge", true);
-    w.set_byte(pawn, "MoveLedgeResult", 2);
     if (w.get_bool(move, "bCheckForVaultOver") &&
         (request_move(w, pawn, 81) || request_move(w, pawn, 9))) return;
     if (!w.get_bool(move, "bCheckForGrab")) return;
@@ -836,12 +909,13 @@ void check_auto_moves(World& w, Object* pawn, Object* move) {
     if (!grab) return;
     const auto offset = w.get_vec(grab, "GrabDesiredLedgeOffset");
     const float dz = lip.edge.z - pos.z;
-    if (velocity.z <= w.get_float(grab, "IntoGrabZVelocityThreshold") && dz > 0 && dz <= offset.z &&
+    if ((vertical || velocity.z <= w.get_float(grab, "IntoGrabZVelocityThreshold")) && dz > 0 && dz <= offset.z &&
         lip.distance <= w.get_float(grab, "IntoGrabMaxDistance") &&
         dot >= UeMath::get().cos_u(int(w.get_float(grab, "IntoGrabMaxAngle") * 65536.f / 360))) {
         // The hand box can undercut a bevel. Check the full body below
         // the lip too, or the upward pull-up sweep starts inside the wall.
         auto extent = actor_shape(w, pawn).half_extent;
+        const float width = w.get_float(move, "HandPlantExtentCheckWidth");
         const float radius = relative_extent(extent.x, lip.normal.x, lip.normal.y);
         const float mid = .5f * (extent.z - offset.z);
         extent.z += .5f * (extent.z + offset.z);
@@ -856,6 +930,47 @@ void check_auto_moves(World& w, Object* pawn, Object* move) {
         }
         request_move(w, pawn, 14);
     }
+}
+
+void advance_wall_climb(World& w, Object* pawn, Object* move, float dt) {
+    if (w.get_byte(pawn, "Physics") != 13) return;
+    const auto pos = w.get_vec(pawn, "Location");
+    const auto n = w.get_vec(pawn, "MoveNormal");
+    const auto extent = actor_shape(w, pawn).half_extent;
+    const float reach = w.get_float(move, "WallClimbingMaxDistance2D") + extent.x;
+    SweepHit face;
+    auto v = w.get_vec(pawn, "Velocity");
+    if (v.z <= 0 || !movement_hit(w, pawn, pos, {pos.x - n.x*reach, pos.y - n.y*reach, pos.z},
+                                   {}, 0x24ce, face) || face.normal.x*n.x + face.normal.y*n.y < .96f) {
+        w.event(pawn, "FallingOffWall");
+        return;
+    }
+    const float gap = std::max(0.f, face.time*reach - relative_extent(extent.x,n.x,n.y));
+    const float approach = std::max(0.f, -(v.x*n.x + v.y*n.y));
+    const bool contact = gap <= approach*dt + kContactSkin;
+    const float step = std::min(gap, approach*dt);
+    const Vec3 delta{-n.x*step, -n.y*step, v.z*dt};
+    const Vec3 next{pos.x + delta.x, pos.y + delta.y, pos.z + delta.z};
+    SweepHit block;
+    const auto filter = blocking_volume_trace_filter(pawn);
+    LineTraceQuery q{};
+    q.filter = &filter;
+    if (collision_world()->sweep_cylinder(pos, next, extent.x, extent.z, &block, &delta, &q)) {
+        w.event(pawn, "FallingOffWall");
+        return;
+    }
+    w.set_vec(pawn, "Location", next);
+    if (contact) {
+        v.x = v.y = 0;
+        w.set_vec(pawn, "Floor", face.normal);
+    }
+    v.z -= w.get_float(move, "WallClimbingGravity") * dt;
+    w.set_vec(pawn, "Velocity", v);
+    // ReachedWall owns the impulse (approach speed, incoming Z, gravity)
+    // and the animation rate; never synthesize a jump or a grab here.
+    if (contact && !w.get_bool(move, "bHasReachedWall")) w.event(move, "ReachedWall");
+    if (move == active_move(w, pawn) && w.get_bool(move, "bHasReachedWall"))
+        check_auto_moves(w, pawn, move);
 }
 
 void advance_wall_run(World& w, Object* pawn, Object* move, float dt) {
@@ -1005,6 +1120,7 @@ void tick_move(World& w, Object* pawn, float dt) {
     if (state == 7 || state == 8 || state == 9 || state == 11 || state == 27)
         advance_precise(w, pawn, active_move(w, pawn), dt);
     if (state == 4 || state == 5) advance_wall_run(w, pawn, active_move(w, pawn), dt);
+    if (state == 6) advance_wall_climb(w, pawn, active_move(w, pawn), dt);
     // The shared walking integrator brakes by (1 - friction * dt) with
     // zero acceleration. Apply the slide's factor without changing the
     // shared PhysicsVolume, so other actors keep their own friction.
@@ -1400,6 +1516,7 @@ void register_me_parkour_natives(World& world, Vm& vm) {
         {"TdGame.TdMovementVolume.GetSlopeOnSpline", spline_slope},
         {"TdGame.TdMove.FindLedgeInFrontOfPlayer", find_ledge_in_front},
         {"TdGame.TdMove.FindLedge", find_ledge},
+        {"TdGame.TdMove_WallClimb.DetectPossibleHandPlant", detect_hand_plant},
         {"TdGame.TdMove.MovementTrace", movement_trace},
         {"TdGame.TdMove.CalculateRelativeExtent", calculate_relative_extent},
         {"TdGame.TdMove.GetMovementExclusionVolume", exclusion_volume},

@@ -134,6 +134,17 @@ void survey(MeWorld& session, Object* start) {
     }
 }
 
+ScriptArray pawn_moves(World& w, Object* pawn) {
+    auto* p = w.prop_of(pawn, "Moves");
+    auto* inner = p && p->pk == PropKind::Array ? prop_inner(p) : nullptr;
+    if (!inner || inner->pk != PropKind::Object || prop_element_stride(inner) != sizeof(Object*))
+        throw std::runtime_error("invalid Moves");
+    ScriptArray moves;
+    std::memcpy(&moves, pawn->props + p->offset, sizeof moves);
+    if (!moves.data || moves.num != 94) throw std::runtime_error("missing move slots");
+    return moves;
+}
+
 void audit(MeWorld& session, Object* pawn) {
     auto& w = session.world;
     auto* k = w.kismet();
@@ -183,11 +194,7 @@ void audit(MeWorld& session, Object* pawn) {
     auto* pc = w.get_object(pawn, "Controller");
     auto* effects = w.get_object(w.get_object(pc, "myHUD"), "EffectManager");
     if (auto* effect = w.get_object(effects, "ReactionTimeEffect")) fields(w, effect);
-    auto* p = w.prop_of(pawn, "Moves");
-    ScriptArray moves;
-    if (!p || p->pk != PropKind::Array || prop_element_stride(prop_inner(p)) != sizeof(Object*))
-        throw std::runtime_error("invalid Moves");
-    std::memcpy(&moves, pawn->props + p->offset, sizeof moves);
+    const auto moves = pawn_moves(w, pawn);
     for (int i = 0; i < moves.num; ++i) {
         auto* move = static_cast<Object**>(moves.data)[i];
         if (move) std::printf("slot %d %s\n", i, label(move->cls).c_str());
@@ -210,6 +217,7 @@ void audit(MeWorld& session, Object* pawn) {
         if (obj->kind != ObjKind::Function) continue;
         const auto cls = label(obj->outer);
         if (cls.compare(0, 6, "TdMove") && cls.compare(0, 10, "TdTutorial") &&
+            cls.compare(0, 21, "TdPlaceableCheckpoint") && cls != "TdCheckpointVolume" &&
             cls != "TdPhysicsMove" && cls != "TdPlayerController" && cls != "TdPlayerPawn" && cls != "TdPlayerInput" &&
             label(obj) != "CanHeaveOverLedgeFullyExtented" && label(obj) != "FindFloorOverLedge" &&
             cls != "TdSPTutorialGame" && cls != "TdPawn" && cls != "TdPlayerMoveManager" &&
@@ -255,14 +263,16 @@ struct Case {
 
 constexpr Case cases[] = {
     {"jump", MeL1, 0, 5, 11}, {"runjump", MeL1, 35, 5, 11}, {"slide", MeL2, 45, 45, 16},
-    {"crouch", MeL2, 0, 30, 15}, {"turn", MeR1, 0, 1, 24}, {"reaction", MeR2, 0, 1, 1},
+    {"crouch", MeL2, 0, 30, 15}, {"reaction", MeR2, 0, 1, 1},
+    {"turn", MeR1, 0, 1, 24, "TdTutorialStart_10", 15},
     {"vent", MeL2, 84, 50, 16, "TdTutorialStart_3", 2},
     {"vault", MeL1, 84, 15, 9, "TdTutorialStart_8", 4},
     {"fence", MeL1, 101, 25, 9, "TdTutorialStart_0", 6},
     {"wall", MeL1, 103, 32, 40, "TdTutorialStart_11", 17},
     {"gap", MeL1, 130, 22, 40, "TdTutorialStart_7", 8},
-    {"grab", MeL1, 32, 6, 3, "TdTutorialStart_22", 11},
-    {"climb", MeL1, 32, 6, 10, "TdTutorialStart_22", 11},
+    {"grab", MeL1, 32, 3, 3, "TdTutorialStart_22", 11},
+    {"vertical", MeL1, 35, 10, 6, "TdTutorialStart_22", 11},
+    {"climb", MeL1, 32, 3, 10, "TdTutorialStart_22", 11},
     {"roll", MeL2, 80, 3, 91, "TdTutorialStart_22", 11},
     {"spring", MeL1, 60, 20, 7, "TdTutorialStart_16", 21},
     {"beam", 0, 410, 0, 29, "TdTutorialStart_9", 10},
@@ -313,7 +323,7 @@ bool begin_case(MeWorld& session, Object* pawn, const Case& test) {
             location.y = w.get_vec(cp, "Location").y;
             if (test.challenge == 8) rot.yaw -= 1110;
         }
-        if (test.expected == 3 || test.expected == 10 || test.expected == 91) {
+        if (test.challenge == 11) {
             auto* cp = w.linker().find("Tutorial_p.TheWorld.PersistentLevel.TdTutorialCheckpoint_20");
             if (!cp || !w.is_live(cp)) throw std::runtime_error("missing wall checkpoint");
             location.x = w.get_vec(cp, "Location").x;
@@ -350,6 +360,33 @@ bool begin_case(MeWorld& session, Object* pawn, const Case& test) {
     return true;
 }
 
+bool check_challenge(World& w, uint8_t challenge, size_t baseline) {
+    const auto& lines = w.kismet()->trace_lines();
+    auto fired = [&](const std::string& token) {
+        for (size_t i = baseline; i < lines.size(); ++i)
+            if (lines[i].second.find(token) != std::string::npos) return true;
+        return false;
+    };
+    // EMC_AnyMovementChallenge fires as well. It is not evidence that the
+    // authored event for this particular challenge was dispatched.
+    bool activated = false, checkpoint = false;
+    for (auto* e : w.kismet()->events()) {
+        if (!e || !e->props) continue;
+        const auto cls = label(e->cls);
+        if (cls == "SeqEvt_TdMovementChallengeStarted" && w.get_byte(e, "MovementChallenge") == challenge)
+            activated |= fired(" event TdGame." + cls + " " + label(e) + " ");
+        if (cls == "SeqEvt_TdTutorialCheckpointCompleted" &&
+            fired(" event TdGame." + cls + " " + label(e) + " ")) {
+            const auto origin = label(w.get_object(e, "Originator"));
+            std::printf("checkpoint %s origin=%s\n", label(e).c_str(), origin.c_str());
+            checkpoint |= challenge != 1 || origin == "TdTutorialCheckpoint_106";
+        }
+    }
+    std::printf("challenge event=%d checkpoint=%d\n", activated, checkpoint);
+    return activated && (challenge != 1 || (checkpoint &&
+        fired(" activate TdGame.SeqAct_TdTutorialMessage SeqAct_TdTutorialMessage_68 ")));
+}
+
 bool replay(MeWorld& session, Object* pawn, const Case& test) {
     auto& w = session.world;
     const size_t baseline = w.kismet()->trace_lines().size();
@@ -371,15 +408,15 @@ bool replay(MeWorld& session, Object* pawn, const Case& test) {
     float min_game_speed = 1;
     int hang_frames = 0, wall_frames = 0;
     float along_wall = 0;
+    float up_wall = 0;
     int spline_frames = 0;
     float spline_distance = 0;
     bool mounted = false, dismounted = false;
     bool soft = false, launched = false;
-    ScriptArray moves;
-    std::memcpy(&moves, pawn->props + w.prop_of(pawn, "Moves")->offset, sizeof moves);
-    if (!moves.data || moves.num < 92) throw std::runtime_error("missing move slots");
-    auto** slots = static_cast<Object**>(moves.data);
+    auto** slots = static_cast<Object**>(pawn_moves(w, pawn).data);
     Vec3 previous = start;
+    auto* game = w.get_object(w.world_info(), "Game");
+    auto* last_checkpoint = w.get_object(game, "LastCheckPoint");
     Object* volume = nullptr;
     std::vector<Object*> brushes;
     if (test.challenge) {
@@ -395,7 +432,7 @@ bool replay(MeWorld& session, Object* pawn, const Case& test) {
     bool passed_under = false;
     float obstruction_end = 0;
     float compression = 0;
-    const bool long_recovery = test.expected == 3 || test.expected == 40 || test.expected == 7 ||
+    const bool long_recovery = test.expected == 3 || test.expected == 6 || test.expected == 40 || test.expected == 7 ||
                                test.expected == 10 || test.expected == 91;
     const int end = test.expected == 28 ? 460 : test.run + test.hold + (long_recovery ? 180 : 110);
     for (int i = 0; i < end; ++i) {
@@ -407,8 +444,10 @@ bool replay(MeWorld& session, Object* pawn, const Case& test) {
         if (test.challenge == 8 && i >= 165 && i < 172) sample.buttons = MeL1;
         if (test.expected == 28 && i >= 195 && i < 201) sample.buttons = MeL2;
         if (test.expected == 7 && i >= 182 && i < 199) sample.ly = 255;
-        if (test.expected == 10 && i >= test.run + 70 && i < test.run + 105) sample.ly = 0;
-        if (test.expected == 10 && i >= test.run + 80 && i < test.run + 86) sample.buttons = MeL1;
+        if (test.expected == 10 || test.expected == 6) {
+            if (i >= test.run + 70 && i < test.run + 105) sample.ly = 0;
+            if (i >= test.run + 80 && i < test.run + 86) sample.buttons = MeL1;
+        }
         if (test.expected == 3 && i >= test.run + 80 && i < test.run + 86) sample.buttons = MeL2;
         if (test.expected == 3 || test.challenge == 17) {
             const int back = i - test.run - (test.expected == 3 ? 118 : 75);
@@ -418,6 +457,10 @@ bool replay(MeWorld& session, Object* pawn, const Case& test) {
         const auto pos = w.get_vec(pawn, "Location");
         const auto vel = w.get_vec(pawn, "Velocity");
         const auto move = w.get_byte(pawn, "MovementState");
+        if (test.challenge && last_checkpoint != w.get_object(game, "LastCheckPoint")) {
+            last_checkpoint = w.get_object(game, "LastCheckPoint");
+            std::printf("progress %d checkpoint=%s state=%d\n", i, label(last_checkpoint).c_str(), move);
+        }
         if (move == 7 && !launched && w.get_byte(pawn, "Physics") == PHYS_Falling &&
             vel.z > w.get_float(slots[7], "SpringBoardJumpZ") * .95f) {
             const auto first = w.get_vec(slots[7], "IntermediateFootPlantLedgeLocation");
@@ -490,6 +533,16 @@ bool replay(MeWorld& session, Object* pawn, const Case& test) {
             }
         }
         if (move == 14) into_grab = true;
+        if (move == 6 && w.get_byte(pawn, "Physics") == 13 && w.get_bool(slots[6], "bHasReachedWall")) {
+            const auto n = w.get_vec(pawn, "MoveNormal");
+            const auto face = session.collision.trace(pos, {pos.x - 80*n.x, pos.y - 80*n.y, pos.z});
+            if (face.hit && std::fabs(face.normal.z) < .2f) {
+                if (!wall_frames) std::printf("vertical %s z=%.2f plant=%d\n", label(face.actor).c_str(), pos.z,
+                                              w.get_bool(slots[6], "bFoundPossibleHandPlant"));
+                if (prev == 6) up_wall += pos.z - previous.z;
+                ++wall_frames;
+            }
+        }
         if (move == 3) {
             const auto ledge = w.get_vec(pawn, "MoveLedgeLocation");
             const auto n = w.get_vec(pawn, "MoveNormal");
@@ -573,19 +626,13 @@ bool replay(MeWorld& session, Object* pawn, const Case& test) {
                 pawn_movement_info(pawn).on_floor);
     if (!observed || initial != 1 || prev != 1 || w.get_byte(pawn, "Physics") != PHYS_Walking ||
         !pawn_movement_info(pawn).on_floor) return false;
-    if (test.challenge) {
-        bool activated = false, checkpoint = false;
-        const auto& lines = w.kismet()->trace_lines();
-        for (size_t i = baseline; i < lines.size(); ++i) {
-            const auto& line = lines[i].second;
-            activated |= line.find(" event TdGame.SeqEvt_TdMovementChallengeStarted ") != std::string::npos;
-            checkpoint |= line.find(" event TdGame.SeqEvt_TdTutorialCheckpointCompleted ") != std::string::npos;
-        }
-        std::printf("challenge event=%d checkpoint=%d\n", activated, checkpoint);
-        if (!activated || (test.challenge == 1 && !checkpoint)) return false;
-    }
+    if (test.challenge && !check_challenge(w, test.challenge, baseline)) return false;
     if (test.challenge == 2 && (!passed_under || pos.x <= obstruction_end)) return false;
     if (test.expected == 3) return into_grab && hang_frames >= 15 && peak > 100;
+    if (test.expected == 6) {
+        std::printf("vertical contact=%d rise=%.2f\n", wall_frames, up_wall);
+        return wall_frames > 5 && up_wall > 50 && into_grab && hang_frames && pos.z > start.z + 200;
+    }
     if (test.expected == 40) return wall_frames >= 10 && along_wall > 100 && peak > 50 &&
                                    (test.challenge != 8 || (jumped_off && pos.x - start.x < -1700));
     if (test.expected == 10) return into_grab && hang_frames && pos.z > start.z + 200;
