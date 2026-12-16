@@ -107,8 +107,12 @@ void lowered_path(const Object* o, std::string* out) {
     out->clear();
     for (int i = depth - 1; i >= 0; --i) {
         if (!out->empty()) out->push_back('.');
-        const std::string part = names().str(chain[i]->name);
-        for (char c : part) out->push_back(c >= 'A' && c <= 'Z' ? char(c - 'A' + 'a') : c);
+        const Name name = chain[i]->name;
+        const auto append = [&](const std::string& part) {
+            for (char c : part) out->push_back(c >= 'A' && c <= 'Z' ? char(c - 'A' + 'a') : c);
+        };
+        if (!name.number && name.index < names().size()) append(names().text(name.index));
+        else append(names().str(name));
     }
 }
 }  // namespace
@@ -193,21 +197,21 @@ PathIndex::~PathIndex() {
     for (Entry& e : entries_) delete[] e.more;
 }
 
-PathIndex::Entry* PathIndex::find_entry(const std::string& path) {
-    return const_cast<Entry*>(static_cast<const PathIndex*>(this)->find_entry(path));
+void PathIndex::reserve(size_t paths) {
+    entries_.reserve(paths);
+    if (paths * 2 > slots_.size()) rehash(paths * 2);
 }
 
-const PathIndex::Entry* PathIndex::find_entry(const std::string& path) const {
-    if (slots_.empty()) return nullptr;
+// Reuse the miss slot for insertion. The table is always at most half full.
+size_t PathIndex::find_slot(const std::string& path, uint64_t hash) const {
     const size_t mask = slots_.size() - 1;
-    const uint64_t h = path_hash(path);
-    for (size_t probe = 0; probe < slots_.size(); ++probe) {
-        const uint32_t v = slots_[(h + probe) & mask];
-        if (!v) return nullptr;
-        const Entry& e = entries_[v - 1];
-        if (std::strcmp(text_.data() + e.text, path.c_str()) == 0) return &e;
+    size_t slot = hash & mask;
+    while (slots_[slot]) {
+        const Entry& e = entries_[slots_[slot] - 1];
+        if (std::strcmp(text_.data() + e.text, path.c_str()) == 0) break;
+        slot = (slot + 1) & mask;
     }
-    return nullptr;
+    return slot;
 }
 
 void PathIndex::rehash(size_t capacity) {
@@ -225,7 +229,11 @@ void PathIndex::rehash(size_t capacity) {
 }
 
 void PathIndex::add(const std::string& path, Object* object) {
-    if (Entry* e = find_entry(path)) {
+    if (slots_.empty()) rehash(1);
+    const uint64_t hash = path_hash(path);
+    size_t slot = find_slot(path, hash);
+    if (slots_[slot]) {
+        Entry* e = &entries_[slots_[slot] - 1];
         if (e->count == 1) {
             Object** more = new Object*[2];
             more[0] = e->first;
@@ -243,7 +251,10 @@ void PathIndex::add(const std::string& path, Object* object) {
         }
         return;
     }
-    if (entries_.size() * 2 >= slots_.size()) rehash((entries_.size() + 1) * 2);
+    if (entries_.size() * 2 >= slots_.size()) {
+        rehash((entries_.size() + 1) * 2);
+        slot = find_slot(path, hash);
+    }
     Entry e;
     e.text = uint32_t(text_.size());
     e.count = 1;
@@ -251,16 +262,14 @@ void PathIndex::add(const std::string& path, Object* object) {
     text_.insert(text_.end(), path.begin(), path.end());
     text_.push_back('\0');
     entries_.push_back(e);
-    const size_t mask = slots_.size() - 1;
-    const uint64_t h = path_hash(path);
-    size_t probe = 0;
-    while (slots_[(h + probe) & mask] != 0) ++probe;
-    slots_[(h + probe) & mask] = uint32_t(entries_.size());
+    slots_[slot] = uint32_t(entries_.size());
 }
 
 Object* const* PathIndex::lookup(const std::string& path, size_t* count) const {
-    const Entry* e = find_entry(path);
-    if (!e) return nullptr;
+    if (slots_.empty()) return nullptr;
+    const uint32_t index = slots_[find_slot(path, path_hash(path))];
+    if (!index) return nullptr;
+    const Entry* e = &entries_[index - 1];
     if (count) *count = e->count;
     return e->count == 1 ? &e->first : e->more;
 }
@@ -465,6 +474,8 @@ void Linker::create_intrinsics() {
 }
 
 void Linker::register_paths() {
+    if (profile() == GameProfile::MirrorsEdge)
+        by_path_.reserve(objects_.size() + size_t(stats_.imports));
     for (auto& kv : package_objects_) by_path_.add(kv.first, kv.second);
     std::string key;
     for (auto& L : links_)

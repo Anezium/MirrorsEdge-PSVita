@@ -12,6 +12,7 @@
 #include <zstd.h>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 
 namespace amr {
 
@@ -662,7 +663,11 @@ bool Package::load_activation(std::string* error) {
 // whole body and requires that nothing is left. Everything else is an
 // instance: a tagged property list followed by cooked native data.
 bool Package::export_is_field(size_t e) const {
-    const std::string c = class_name_of_export(e);
+    const int32_t index = exports_[e].class_index;
+    if (!index) return true;
+    const Name name = index_name(index);
+    if (name.number) return false;  // No numbered spelling is a field meta-class.
+    const std::string& c = name_table().text(name.index);
     static const char* const kField[] = {
         "Class", "Function", "State", "ScriptStruct", "Struct", "Enum", "Const", "Package",
         "Field", "Property", "ByteProperty", "IntProperty", "BoolProperty", "FloatProperty",
@@ -736,7 +741,6 @@ bool Package::read_instance_prefix(size_t e, std::vector<uint8_t>* bytes) const 
     if (!ensure(after)) return false;
 
     auto& table = name_table();
-    const uint32_t none_index = table.find("None");
     const Name struct_name = table.make("StructProperty");
     const Name bool_name = table.make("BoolProperty");
     const Name byte_name = table.make("ByteProperty");
@@ -749,17 +753,18 @@ bool Package::read_instance_prefix(size_t e, std::vector<uint8_t>* bytes) const 
         "ByteProperty", "IntProperty", "BoolProperty", "FloatProperty", "ObjectProperty",
         "ClassProperty", "ComponentProperty", "NameProperty", "StrProperty", "StructProperty",
         "ArrayProperty", "MapProperty", "DelegateProperty", "InterfaceProperty"};
-    uint32_t tag_types[sizeof(kTagTypes) / sizeof(kTagTypes[0])];
-    size_t tag_type_count = 0;
-    for (const char* t : kTagTypes) {
-        const uint32_t idx = table.find(t);
-        if (idx != UINT32_MAX) tag_types[tag_type_count++] = idx;
+    // Every name this package can reference was interned by parse_maps.
+    // Names added later cannot turn a miss into a local tag type.
+    if (!tag_types_) {
+        auto& ids = tag_types_.emplace();
+        static_assert(std::size(kTagTypes) == TagTypeIds{}.size());
+        for (size_t i = 0; i < ids.size(); ++i) ids[i] = table.find(kTagTypes[i]);
     }
     auto known_type = [&](uint32_t idx, uint32_t num) {
         if (num != 0 || idx >= names_.size()) return false;
         const uint32_t g = names_[size_t(idx)].index;
-        for (size_t i = 0; i < tag_type_count; ++i)
-            if (tag_types[i] == g) return true;
+        for (uint32_t id : *tag_types_)
+            if (id == g) return true;
         return false;
     };
     struct Walk {
@@ -787,7 +792,7 @@ bool Package::read_instance_prefix(size_t e, std::vector<uint8_t>* bytes) const 
             reach = std::max(reach, p + 8);
             if (name_idx >= names_.size()) break;
             const Name tag{names_[size_t(name_idx)].index, int32_t(name_num)};
-            if (tag.index == none_index && tag.number == 0) {
+            if (tag.none()) {
                 w.end = p + 8;
                 w.terminated = true;
                 return w;
@@ -1307,6 +1312,7 @@ void Package::adopt_prepared() {
     for (auto& im : imports_) { fix(im.class_package); fix(im.class_name); fix(im.name); }
     for (auto& ex : exports_) fix(ex.name);
     for (auto& kv : prepared_tags_) { fix(kv.second.name); fix(kv.second.type); }
+    tag_types_.reset();
     context_ = &owner;
     if (file_) file_->use_context(owner);
     if (blob_) blob_->use_context(owner);

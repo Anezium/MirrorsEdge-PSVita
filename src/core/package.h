@@ -418,6 +418,9 @@ private:
     PackageSummary summary_;
     std::vector<uint8_t> bytes_;
     std::vector<Name> names_;
+    // IDs in this package's current NameTable, not the process singleton.
+    using TagTypeIds = std::array<uint32_t, 14>;
+    mutable std::optional<TagTypeIds> tag_types_;
     std::vector<ImportEntry> imports_;
     std::vector<ExportEntry> exports_;
     struct RetainedNativeExport {

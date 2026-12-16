@@ -30,6 +30,7 @@ public:
     PathIndex& operator=(const PathIndex&) = delete;
     ~PathIndex();
 
+    void reserve(size_t paths);
     void add(const std::string& path, Object* object);
     bool contains(const std::string& path) const { return lookup(path, nullptr) != nullptr; }
     // The candidates for `path`, nullptr when unknown. The list stays valid
@@ -56,8 +57,7 @@ private:
         Object* first = nullptr;
         Object** more = nullptr;  // count > 1 only
     };
-    Entry* find_entry(const std::string& path);
-    const Entry* find_entry(const std::string& path) const;
+    size_t find_slot(const std::string& path, uint64_t hash) const;
     void rehash(size_t capacity);
 
     std::vector<Entry> entries_;
