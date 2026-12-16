@@ -504,6 +504,8 @@ bool Linker::link_package(std::unique_ptr<Package> p, std::vector<Object*>* expo
         return false;
     };
     if (!p) return fail("null package");
+    if (!packages_.empty() && p->summary().is_me() != (profile() == GameProfile::MirrorsEdge))
+        return fail("mixed game profiles: " + p->name());
     const std::string key = NameTable::lower(p->name());
     for (const auto& have : packages_)
         if (have && NameTable::lower(have->name()) == key)

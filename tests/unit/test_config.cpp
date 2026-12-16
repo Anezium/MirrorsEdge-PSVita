@@ -418,6 +418,44 @@ TEST(config_parses_coalesced_container) {
     CHECK_EQ(int(db.files[0].keys), 21);
 }
 
+TEST(config_pc_source_merges_arrays_and_overrides_base) {
+    ConfigDb db;
+    std::string err;
+    const std::string base = "[Input]\r\nAxis=One\r\nAxis=Two\r\nScale=1.f\r\n+Old=gone\r\n";
+    const std::string defaults =
+        "# header\n[input]\n+Axis=Two\n-Axis=One\n.Axis=Two\n+Axis=Three\n"
+        "!Old=ClearArray\nscale = 0.75f;\nLimit=30.0f # seconds\nMessage=\"a=b;#c\"\n";
+    CHECK(merge_pc_config("BaseInput.ini", base, &db, &err));
+    CHECK(merge_pc_config("DefaultInput.ini", defaults, &db, &err));
+    const auto* input = db.section("Input.ini", "INPUT");
+    CHECK(input != nullptr);
+    if (!input) return;
+    CHECK_EQ(input->count("Axis"), 3);
+    CHECK_EQ(input->count("Old"), 0);
+    CHECK_EQ(input->count("Scale"), 1);
+    CHECK(input->find("Axis") && input->find("Axis")->value == "Two");
+    CHECK(input->find("Message") && input->find("Message")->value == "\"a=b;#c\"");
+    float scale = 0;
+    CHECK(input->find("Scale") && input->find("Scale")->read_float(&scale));
+    CHECK(scale == 0.75f);
+    int32_t limit = 0;
+    CHECK(input->find("Limit") && input->find("Limit")->read_int(&limit) && limit == 30);
+}
+
+TEST(config_pc_french_translation_preserves_int_fallback) {
+    ConfigDb db;
+    std::string err;
+    CHECK(merge_pc_config("TdGame.int", "[UI]\nTitle=Start\nHint=Jump", &db, &err));
+    const char16_t translated[] = u"\ufeff[ui]\r\ntitle=D\u00e9marrer";
+    const std::string bytes(reinterpret_cast<const char*>(translated), sizeof translated - 2);
+    CHECK(merge_pc_config("tdgame.fra", bytes, &db, &err));
+    const auto* loc = db.localization_file("TdGame");
+    const auto* ui = loc ? loc->section("UI") : nullptr;
+    CHECK(ui && ui->find("Hint") && ui->find("Hint")->value == "Jump");
+    CHECK(ui && ui->find("Title") && ui->find("Title")->value == "D\xc3\xa9marrer");
+    CHECK(!merge_pc_config("tdgame.fra", bytes.substr(0, bytes.size() - 1), &db, &err));
+}
+
 TEST(config_parses_ansi_strings_and_operators) {
     IniBlob ini;
     ini.i32(1);
@@ -735,4 +773,3 @@ TEST(config_applies_before_level_objects) {
     CHECK(level_object != nullptr && level_object->props != nullptr);
     if (level_object) CHECK_EQ(count_of(level_object), 42);
 }
-

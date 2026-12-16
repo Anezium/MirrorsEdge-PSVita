@@ -1062,6 +1062,12 @@ Function* Linker::find_function(const Class* cls, Name name) const {
 }
 
 bool Linker::link() {
+    for (const auto& p : packages_) {
+        if (p->summary().is_me() != (profile() == GameProfile::MirrorsEdge)) {
+            error("mixed game profiles: " + p->name());
+            return false;
+        }
+    }
     create_shells();
     register_paths();
     create_intrinsics();

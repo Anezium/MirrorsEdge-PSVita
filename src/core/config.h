@@ -1,4 +1,4 @@
-// UE3 config and localization: reads the console's coalesced ini container and
+// UE3 config and localization: reads loose PC files or a coalesced container and
 // applies `config` / `localized` class default object properties from it.
 //
 // The container is the Xbox 360 "coalesced" file (CookedXenon/Coalesced_INT.bin
@@ -27,7 +27,7 @@
 namespace amr {
 
 // One key=value line. `op` is the UE3 source operator that prefixed the key
-// ('+' append, '.' append-if-missing, '-' remove, '!' clear). Cooked files hold
+// ('+' append-if-missing, '.' append, '-' remove, '!' clear). Cooked files hold
 // the merged values, so the operator is normally absent; one '+' line survives
 // in the game's data and is treated as an append.
 struct ConfigKey {
@@ -63,6 +63,7 @@ struct ConfigDb {
     int sections = 0;
     int keys = 0;
     int comments = 0;  // ';' lines the cooker kept as data
+    int sources = 0;   // loose files merged, before localization fallback
 
     // File by basename or stem (case-insensitive).
     const ConfigFile* file(const std::string& name) const;
@@ -81,6 +82,13 @@ struct ConfigDb {
 bool load_coalesced(const std::string& path, ConfigDb* db, std::string* err,
                     Sha256Digest* digest = nullptr);
 bool parse_coalesced(const void* data, size_t size, ConfigDb* db, std::string* err);
+
+// Loose PC config, in precedence order. Merge BaseX/DefaultX into X.ini.
+// A selected translation overlays INT by key, not by replacing whole files.
+bool merge_pc_config(const std::string& path, const std::string& bytes,
+                     ConfigDb* db, std::string* err);
+bool load_pc_config(const std::string& game_root, const std::string& language,
+                    ConfigDb* db, std::string* err);
 
 struct ConfigStats {
     int classes = 0;              // classes with a CDO whose values were visited

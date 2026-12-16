@@ -16,6 +16,8 @@
 
 namespace amr {
 
+enum class GameProfile { Alice, MirrorsEdge };
+
 // Case-insensitive dotted-path to objects index. The linker's own table, not a
 // gameplay map: keys are pooled once in lower-case and the table is
 // open-addressed, so a path costs its text plus 20 bytes instead of a node, a
@@ -140,6 +142,12 @@ class Linker {
 public:
     Linker();
     ~Linker();
+
+    // One reflected class graph cannot mix PC and console package layouts.
+    GameProfile profile() const {
+        return !packages_.empty() && packages_.front()->summary().is_me()
+                   ? GameProfile::MirrorsEdge : GameProfile::Alice;
+    }
 
     // Packages must be added before link(); order matters only for diagnostics.
     void add_package(std::unique_ptr<Package> p);

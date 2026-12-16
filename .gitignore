@@ -14,6 +14,8 @@ build/
 *.mdmp
 *.bin
 *.mep
+*.vtex
+*.vsc
 *.dds
 captures/
 dumps/

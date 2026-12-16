@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <dirent.h>
 #include <memory>
 #include <set>
 #include <string>
@@ -102,6 +103,7 @@ private:
         return unit;
     }
 
+public:
     static void append_utf8(std::string& out, uint32_t cp) {
         if (cp < 0x80) {
             out.push_back(char(cp));
@@ -121,6 +123,7 @@ private:
         out.push_back(char(0x80 | (cp & 0x3f)));
     }
 
+private:
     bool need(size_t k) {
         if (!ok_ || k > n_ || p_ > n_ - k) {
             ok_ = false;
@@ -268,18 +271,29 @@ bool parse_int_text(const std::string& text, int32_t* out) {
     errno = 0;
     char* end = nullptr;
     const long v = std::strtol(s.c_str(), &end, hex ? 16 : 10);
+    // GOG 41238 uses integral float literals for some reflected IntProperties.
+    if (!hex && end != s.c_str() && *end == '.') {
+        ++end;
+        while (*end == '0') ++end;
+        if (*end == 'f' || *end == 'F') ++end;
+    }
     if (end == s.c_str() || *end != '\0' || errno == ERANGE) return false;
     if (v < INT32_MIN || v > INT32_MAX) return false;
     *out = int32_t(v);
     return true;
 }
 
-bool parse_float_text(const std::string& text, float* out) {
+bool parse_float_text(const std::string& text, float* out, bool pc_import = false) {
     const std::string s = trim_copy(text);
     if (s.empty()) return false;
     errno = 0;
     char* end = nullptr;
     const double v = std::strtod(s.c_str(), &end);
+    // GOG 41238 VA 0x0115a950: _wtof reads the numeric prefix, then a
+    // separate cursor consumes signs, digits and dots (e.g. "33.5.0f").
+    if (pc_import && end != s.c_str())
+        while (*end == '+' || *end == '-' || *end == '.' || (*end >= '0' && *end <= '9')) ++end;
+    if (end != s.c_str() && (*end == 'f' || *end == 'F')) ++end;
     if (end == s.c_str() || *end != '\0' || errno == ERANGE) return false;
     *out = float(v);
     return true;
@@ -446,14 +460,14 @@ bool ConfigKey::read_float(float* out, const std::string& member) const {
 
 const ConfigKey* ConfigSection::find(const std::string& key) const {
     for (const ConfigKey& kv : keys)
-        if (iequals(kv.key, key)) return &kv;
+        if (kv.op != '!' && iequals(kv.key, key)) return &kv;
     return nullptr;
 }
 
 int ConfigSection::count(const std::string& key) const {
     int n = 0;
     for (const ConfigKey& kv : keys)
-        if (iequals(kv.key, key)) ++n;
+        if (kv.op != '!' && iequals(kv.key, key)) ++n;
     return n;
 }
 
@@ -473,9 +487,9 @@ const ConfigFile* ConfigDb::file_for_config(const std::string& config_name) cons
     std::string want = lower_copy(trim_copy(config_name));
     // A config name can be a dotted path ("Kynapse.KynapsePawn"); only the last
     // part names a file. A trailing ".ini" is tolerated.
+    if (ends_with(want, ".ini")) want = want.substr(0, want.size() - 4);
     const size_t dot = want.rfind('.');
     if (dot != std::string::npos) want = want.substr(dot + 1);
-    if (ends_with(want, ".ini")) want = want.substr(0, want.size() - 4);
     if (want.empty() || want == "none") return nullptr;
     const ConfigFile* best = nullptr;
     for (const ConfigFile& f : files) {
@@ -512,6 +526,184 @@ const ConfigSection* ConfigDb::section(const std::string& file_name,
 // ---------------------------------------------------------------------------
 // Parsing.
 // ---------------------------------------------------------------------------
+
+namespace {
+
+bool pc_text(const std::string& bytes, std::string& text) {
+    if (bytes.compare(0, 3, "\xef\xbb\xbf") == 0) {
+        text = bytes.substr(3);
+    } else if (bytes.compare(0, 2, "\xff\xfe") == 0) {
+        if (bytes.size() % 2) return false;
+        auto unit = [&](size_t i) {
+            return uint32_t(uint8_t(bytes[i])) | uint32_t(uint8_t(bytes[i + 1])) << 8;
+        };
+        for (size_t i = 2; i < bytes.size(); i += 2) {
+            uint32_t c = unit(i);
+            if (c >= 0xd800 && c <= 0xdbff) {
+                if (i + 4 > bytes.size()) return false;
+                const auto low = unit(i + 2);
+                if (low < 0xdc00 || low > 0xdfff) return false;
+                c = 0x10000 + ((c - 0xd800) << 10) + low - 0xdc00;
+                i += 2;
+            } else if (c >= 0xdc00 && c <= 0xdfff) return false;
+            IniReader::append_utf8(text, c);
+        }
+    } else {
+        // Unmarked Western-language files in 41238 are Windows ANSI.
+        static constexpr uint16_t high[] = {
+            0x20ac,0xfffd,0x201a,0x0192,0x201e,0x2026,0x2020,0x2021,
+            0x02c6,0x2030,0x0160,0x2039,0x0152,0xfffd,0x017d,0xfffd,
+            0xfffd,0x2018,0x2019,0x201c,0x201d,0x2022,0x2013,0x2014,
+            0x02dc,0x2122,0x0161,0x203a,0x0153,0xfffd,0x017e,0x0178};
+        for (unsigned char c : bytes)
+            IniReader::append_utf8(text, c >= 128 && c < 160 ? high[c - 128] : c);
+    }
+    while (!text.empty() && !text.back()) text.pop_back();
+    return text.find('\0') == std::string::npos;
+}
+
+void merge_key(ConfigSection& section, const ConfigKey& kv, bool replace) {
+    auto& keys = section.keys;
+    auto same = [&](const ConfigKey& k) { return iequals(k.key, kv.key); };
+    auto exact = [&](const ConfigKey& k) { return same(k) && k.value == kv.value && k.op != '!'; };
+    if (kv.op == '-') {
+        auto it = std::find_if(keys.begin(), keys.end(), exact);
+        if (it == keys.end()) return;
+        keys.erase(it);
+        if (std::none_of(keys.begin(), keys.end(), same)) keys.push_back({kv.key, {}, '!'});
+        return;
+    }
+    if (kv.op == '+' && std::any_of(keys.begin(), keys.end(), exact)) return;
+    if (replace || kv.op == '!') keys.erase(std::remove_if(keys.begin(), keys.end(), same), keys.end());
+    // Preserve an explicit empty array so the applier also clears its CDO.
+    keys.push_back({kv.key, kv.value, char(kv.op == '!' ? '!' : 0)});
+}
+
+}  // namespace
+
+bool merge_pc_config(const std::string& path, const std::string& bytes,
+                     ConfigDb* db, std::string* err) {
+    std::string text;
+    if (!pc_text(bytes, text)) {
+        if (err) *err = "invalid text encoding: " + path;
+        return false;
+    }
+    const auto name = basename_of(path);
+    auto stem = stem_of(name);
+    const auto ext = lower_copy(name.substr(stem.size()));
+    const bool ini = ext == ".ini";
+    if (ini && iequals(stem.substr(0, 4), "base")) stem.erase(0, 4);
+    else if (ini && iequals(stem.substr(0, 7), "default")) stem.erase(0, 7);
+    ConfigFile* file = nullptr;
+    for (auto& f : db->files)
+        if (iequals(f.stem, stem) && ends_with(f.name, ".ini") == ini) file = &f;
+    if (!file) {
+        db->files.emplace_back();
+        file = &db->files.back();
+        file->stem = stem;
+    }
+    file->name = file->stem + ext;
+    file->path = path;
+    ++db->sources;
+    ConfigSection* section = nullptr;
+    std::set<std::pair<std::string, std::string>> seen;
+    for (size_t pos = 0; pos < text.size();) {
+        const auto end = text.find('\n', pos);
+        auto line = trim_copy(text.substr(pos, end - pos));
+        pos = end == std::string::npos ? text.size() : end + 1;
+        if (line.empty()) continue;
+        if (line[0] == ';' || line[0] == '#' || line.compare(0, 2, "//") == 0) {
+            ++db->comments;
+            continue;
+        }
+        if (line[0] == '[' && line.find(']') != std::string::npos) {
+            auto label = trim_copy(line.substr(1, line.find(']') - 1));
+            section = nullptr;
+            for (auto& s : file->sections)
+                if (iequals(s.name, label)) { section = &s; break; }
+            if (!section) {
+                file->sections.push_back({label, {}});
+                section = &file->sections.back();
+                ++db->sections;
+            }
+            continue;
+        }
+        const auto eq = line.find('=');
+        if (!section || eq == std::string::npos) continue;
+        ConfigKey kv;
+        kv.op = key_operator(trim_copy(line.substr(0, eq)), &kv.key);
+        kv.key = trim_copy(kv.key);
+        if (kv.key.empty()) continue;
+        kv.value = trim_copy(line.substr(eq + 1));
+        if (ini) {
+            bool quoted = false;
+            for (size_t i = 0; i < kv.value.size(); ++i) {
+                if (quoted && kv.value[i] == '\\') { ++i; continue; }
+                if (kv.value[i] == '"') quoted = !quoted;
+                const bool spaced = i && (kv.value[i - 1] == ' ' || kv.value[i - 1] == '\t');
+                if (!quoted && ((kv.value[i] == ';' && i + 1 == kv.value.size()) ||
+                                (spaced && (kv.value[i] == '#' || kv.value[i] == ';' ||
+                                            kv.value.compare(i, 2, "//") == 0)))) {
+                    kv.value = trim_copy(kv.value.substr(0, i));
+                    break;
+                }
+            }
+        }
+        // A source may repeat plain array keys (e.g. BaseInput.Bindings).
+        const bool first = seen.emplace(lower_copy(section->name), lower_copy(kv.key)).second;
+        const int before = int(section->keys.size());
+        merge_key(*section, kv, first && !kv.op);
+        const int delta = int(section->keys.size()) - before;
+        file->keys += delta;
+        db->keys += delta;
+    }
+    return true;
+}
+
+bool load_pc_config(const std::string& game_root, const std::string& language,
+                    ConfigDb* db, std::string* err) {
+    ConfigDb merged;
+    auto fail = [&](const std::string& msg) { if (err) *err = msg; return false; };
+    auto load = [&](const std::string& folder, const std::string& prefix, const std::string& ext) {
+        const auto path = game_root + "/" + folder;
+        DIR* dir = opendir(path.c_str());
+        if (!dir) return fail("cannot open " + path);
+        std::vector<std::string> files;
+        while (auto* entry = readdir(dir)) {
+            const auto name = lower_copy(entry->d_name);
+            if (name.compare(0, prefix.size(), prefix) == 0 && ends_with(name, ext))
+                files.emplace_back(entry->d_name);
+        }
+        closedir(dir);
+        if (files.empty()) return fail("no " + ext + " files in " + path);
+        std::sort(files.begin(), files.end());
+        for (const auto& name : files) {
+            const auto source = path + "/" + name;
+            std::unique_ptr<FILE, decltype(&std::fclose)> f(std::fopen(source.c_str(), "rb"), std::fclose);
+            if (!f) return fail("cannot open " + source);
+            std::string bytes;
+            char block[8192];
+            while (const auto n = std::fread(block, 1, sizeof block, f.get())) {
+                bytes.append(block, n);
+                if (bytes.size() > 16 * 1024 * 1024) return fail("oversize config: " + source);
+            }
+            if (std::ferror(f.get())) return fail("read failed: " + source);
+            if (!merge_pc_config(source, bytes, &merged, err)) return false;
+        }
+        return true;
+    };
+    if (!iequals(language, "INT") && !iequals(language, "FRA"))
+        return fail("unsupported PC language: " + language);
+    if (!load("Engine/Config", "base", ".ini") || !load("TdGame/Config", "default", ".ini"))
+        return false;
+    for (std::string lang : {"INT", "FRA"}) {
+        for (std::string owner : {"Engine", "TdGame"})
+            if (!load(owner + "/Localization/" + lang, "", "." + lower_copy(lang))) return false;
+        if (iequals(lang, language)) break;
+    }
+    *db = std::move(merged);
+    return true;
+}
 
 bool parse_coalesced(const void* data, size_t size, ConfigDb* db, std::string* err) {
     auto fail = [&](const std::string& why, size_t at) {
@@ -693,7 +885,7 @@ bool Applier::apply_value(const Property* p, const std::string& text, uint8_t* d
     }
     case PropKind::Float: {
         float v = 0;
-        if (!parse_float_text(text, &v)) {
+        if (!parse_float_text(text, &v, lk_.profile() == GameProfile::MirrorsEdge)) {
             fail("float: not a number");
             return false;
         }

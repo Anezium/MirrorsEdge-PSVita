@@ -55,7 +55,7 @@ repeatable native inventory and select a tutorial map by observed content.
 4. Check script branches, inventory native declarations and document evidence.
 
 # Context
-`D=/mnt/e/MirrorsEdge-Data` under WSL Ubuntu_24_04. `PKGS` is the measured
+`D=/mnt/e/PSVita/Mirrors-Edge/MirrorsEdge-Data` under WSL Ubuntu_24_04. `PKGS` is the measured
 dependency set, not a hardcoded list of three files. The inherited assumptions
 are in `package.cpp:39`, `linker.cpp:654`, `script.cpp:253`, `instance.cpp:319`.
 Scope follow-up: `objects.h` needs the Outer header-property discriminator;

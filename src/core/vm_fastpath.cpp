@@ -118,7 +118,7 @@ bool parse_vm_fastpath(std::string_view value, VmFastPath& mode) {
 
 void Vm::configure_fast_paths(VmFastPath mode) {
     fast_path_mode_ = VmFastPath::Off;
-    if (mode == VmFastPath::Off) return;
+    if (mode == VmFastPath::Off || lk_.profile() != GameProfile::Alice) return;
     fast_bodies_ = {};
     for (size_t i = 0; i < std::size(specs); ++i) {
         const auto& spec = specs[i];

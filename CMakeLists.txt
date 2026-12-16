@@ -4,6 +4,13 @@ cmake_minimum_required(VERSION 3.16)
 # Vita build:                     cmake -S . -B build/vita -DAMR_VITA=ON  (needs VITASDK)
 option(AMR_VITA "Build the PS Vita app with VitaSDK" OFF)
 option(AMR_VITA_PS3_DATA "Use an isolated ux0:data/amr-ps3 installation on Vita" OFF)
+option(ME_VITA "Build only the Mirror's Edge application with VitaSDK" OFF)
+if(ME_VITA)
+  if(AMR_VITA_PS3_DATA)
+    message(FATAL_ERROR "ME_VITA cannot use the PS3 data profile")
+  endif()
+  set(AMR_VITA ON)
+endif()
 # Measurement only: the pre-determinism baseline (platform libm and the
 # compiler's default FMA contraction). Never use it for host/Vita comparisons.
 option(AMR_DET_BASELINE "Build the non-deterministic baseline for timing" OFF)
@@ -135,6 +142,7 @@ list(APPEND AMR_CORE_SOURCES
   src/core/sphinx/fight.cpp src/core/sphinx/motion.cpp src/core/sphinx/world_service.cpp)
 
 add_library(amr_core STATIC ${AMR_CORE_SOURCES} third_party/stb_vorbis_amr.c)
+target_sources(amr_core PRIVATE src/core/me_runtime.cpp)
 if(NOT AMR_VITA)
   target_sources(amr_core PRIVATE src/core/script_profile.cpp)
 endif()
@@ -189,30 +197,34 @@ if(AMR_VITA)
   if(AMR_VITA_PS3_DATA)
     target_compile_definitions(amr_core PUBLIC AMR_VITA_PS3_DATA=1)
   endif()
-  add_executable(amr_vita src/vita/main.cpp src/vita/scene_app.cpp src/vita/render.cpp src/vita/particle_render.cpp
-    src/vita/scene_file.cpp src/vita/camera.cpp src/vita/alice_file.cpp
-    src/vita/game_app.cpp src/vita/audio_out.cpp src/vita/npc_file.cpp
-    src/vita/npc_light.cpp)
-  target_sources(amr_vita PRIVATE src/vita/npc_cull.cpp src/vita/combat_visual.cpp src/vita/w1_meeting.cpp)
-  target_sources(amr_vita PRIVATE src/vita/skin_ring.cpp)
-  target_sources(amr_vita PRIVATE src/vita/gpu_timing.cpp)
+  if(ME_VITA)
+    set(vita_app me_vita)
+    add_executable(me_vita src/vita/me_main.cpp)
+    target_compile_options(amr_core PRIVATE -ffunction-sections -fdata-sections)
+    target_link_options(me_vita PRIVATE -Wl,--gc-sections)
+  else()
+    set(vita_app amr_vita)
+    add_executable(amr_vita src/vita/main.cpp src/vita/scene_app.cpp src/vita/render.cpp src/vita/particle_render.cpp
+      src/vita/scene_file.cpp src/vita/camera.cpp src/vita/alice_file.cpp
+      src/vita/game_app.cpp src/vita/audio_out.cpp src/vita/npc_file.cpp
+      src/vita/npc_light.cpp src/vita/npc_cull.cpp src/vita/combat_visual.cpp src/vita/w1_meeting.cpp
+      src/vita/skin_ring.cpp src/vita/gpu_timing.cpp src/vita/scene_batch.cpp)
+  endif()
   set(AMR_VITA_HEAP_MIB 272 CACHE STRING "Newlib heap reservation in MiB")
   if(NOT AMR_VITA_HEAP_MIB MATCHES "^[1-9][0-9]*$" OR AMR_VITA_HEAP_MIB GREATER 356)
     message(FATAL_ERROR "AMR_VITA_HEAP_MIB must be an integer from 1 to 356")
   endif()
-  target_compile_definitions(amr_vita PRIVATE AMR_VITA_HEAP_MIB=${AMR_VITA_HEAP_MIB})
-  target_compile_options(amr_vita PRIVATE -mcpu=cortex-a9)
-  target_sources(amr_vita PRIVATE src/vita/scene_batch.cpp)
-  target_link_libraries(amr_vita amr_core
+  target_compile_definitions(${vita_app} PRIVATE AMR_VITA_HEAP_MIB=${AMR_VITA_HEAP_MIB})
+  target_compile_options(${vita_app} PRIVATE -mcpu=cortex-a9)
+  target_link_libraries(${vita_app} amr_core
     SceDisplay_stub SceCtrl_stub SceSysmodule_stub SceKernelThreadMgr_stub
     SceAppMgr_stub SceIofilemgr_stub SceSysmem_stub SceLibKernel_stub SceGxm_stub
     SceAudio_stub ScePower_stub m)
-  target_link_libraries(amr_vita amr_skin)
-  target_link_libraries(amr_vita ScePerf_stub)
+  target_link_libraries(${vita_app} amr_skin ScePerf_stub)
   # Native sceKernel threads still need GCC's emulated TLS. Weak pthread
   # references alone resolve to zero and silently share every thread_local.
   # Keep every formerly weak gthread reference strong; audit the final ELF.
-  target_link_options(amr_vita PRIVATE
+  target_link_options(${vita_app} PRIVATE
     -Wl,-u,pthread_cancel
     -Wl,-u,pthread_once
     -Wl,-u,pthread_getspecific
@@ -226,31 +238,42 @@ if(AMR_VITA)
     -Wl,-u,pthread_cond_wait
     -Wl,-u,pthread_cond_broadcast
   )
-  target_link_libraries(amr_vita pthread)
+  target_link_libraries(${vita_app} pthread)
   # vita-elf-create appends its SCE data (module info, exports, relocations)
   # to the end of segment 0 and fails if it runs into segment 1. The default
   # script leaves only the gap to the next 64 KiB boundary, which can shrink
   # to a few bytes as code grows. Reserve a full page before the RW segment;
   # the VitaSDK linker script reads __sce_headroom (armvita.x:132).
-  target_link_options(amr_vita PRIVATE -Wl,--defsym=__sce_headroom=0x10000)
+  target_link_options(${vita_app} PRIVATE -Wl,--defsym=__sce_headroom=0x10000)
   # ATTRIBUTE2=12 is the community convention for the extended-memory budget
   # (365 MiB instead of 256 MiB); the SDK headers do not document the field.
   # Written to the cache so CMake 3.16 and newer both pass it to mksfoex.
+  if(ME_VITA AND VITA_MKSFOEX_FLAGS MATCHES "ATTRIBUTE2=" AND
+     NOT VITA_MKSFOEX_FLAGS MATCHES "ATTRIBUTE2=12( |$)")
+    message(FATAL_ERROR "MEDG00001 requires ATTRIBUTE2=12")
+  endif()
   if(NOT VITA_MKSFOEX_FLAGS MATCHES "ATTRIBUTE2=")
     set(VITA_MKSFOEX_FLAGS "${VITA_MKSFOEX_FLAGS} -d ATTRIBUTE2=12"
         CACHE STRING "vita-mksfoex flags" FORCE)
   endif()
-  vita_create_self(eboot.bin amr_vita UNSAFE)
+  if(ME_VITA)
+    vita_create_self(eboot.bin me_vita)
+  else()
+    vita_create_self(eboot.bin amr_vita UNSAFE)
+  endif()
   # A separate LiveArea entry also keeps app0:shaders and the executable
   # independent when both data variants are installed on the same device.
-  if(AMR_VITA_PS3_DATA)
+  if(ME_VITA)
+    set(AMR_VPK_ID MEDG00001)
+    set(AMR_VPK_NAME "Mirror's Edge")
+  elseif(AMR_VITA_PS3_DATA)
     set(AMR_VPK_ID AMRP30001)
     set(AMR_VPK_NAME "AMR PS3 W1")
   else()
     set(AMR_VPK_ID AMRV00001)
     set(AMR_VPK_NAME "AMR runtime probe")
   endif()
-  vita_create_vpk(amr_vita.vpk ${AMR_VPK_ID} eboot.bin VERSION 01.00 NAME "${AMR_VPK_NAME}"
+  vita_create_vpk(${vita_app}.vpk ${AMR_VPK_ID} eboot.bin VERSION 01.00 NAME "${AMR_VPK_NAME}"
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_f_opaque.gxp shaders/tex_f_opaque.gxp
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_lit_f_opaque.gxp shaders/tex_lit_f_opaque.gxp
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_lit_f_lean_opaque.gxp shaders/tex_lit_f_lean_opaque.gxp
@@ -286,6 +309,8 @@ else()
   add_executable(amr_inspect src/host/amr_inspect.cpp)
   target_link_libraries(amr_inspect amr_core)
   add_executable(me_smoke src/host/me_smoke.cpp)
+  add_executable(me_boot tools/me_boot.cpp)
+  target_link_libraries(me_boot PRIVATE amr_core)
   target_link_libraries(me_smoke amr_core)
   add_executable(amr_post_grade src/host/amr_post_grade.cpp)
   target_link_libraries(amr_post_grade amr_core)
@@ -736,7 +761,7 @@ endif()
 
 # DM: optional offline LOD sidecar and host quality proof; no core/VM changes.
 if(AMR_VITA)
-  target_sources(amr_vita PRIVATE src/vita/scene_lod.cpp src/vita/scene_lod_stream.cpp)
+  target_sources(${vita_app} PRIVATE src/vita/scene_lod.cpp src/vita/scene_lod_stream.cpp)
   # Native index packing and BVH selection are render-only hot loops.
   set_source_files_properties(src/vita/scene_lod_stream.cpp PROPERTIES COMPILE_OPTIONS "-O3")
 else()
@@ -775,6 +800,8 @@ endif()
 # DY activation bundles: portable LZ4 package blocks and zstd-3 ALC1 blocks.
 if(AMR_VITA)
   find_library(AMR_ZSTD_LIBRARY zstd REQUIRED)
+  find_path(AMR_ZSTD_INCLUDE zstd.h REQUIRED)
+  target_include_directories(amr_core PRIVATE ${AMR_ZSTD_INCLUDE})
 else()
   find_path(AMR_LZ4_INCLUDE lz4hc.h HINTS /opt/homebrew/include REQUIRED)
   find_library(AMR_LZ4_LIBRARY lz4 HINTS /opt/homebrew/lib REQUIRED)

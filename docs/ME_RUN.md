@@ -7,8 +7,9 @@ Kismet, character animation, audio or the 469 unbound TdGame natives.
 
 ## Play
 
-On the prepared machine, run `E:\MirrorsEdge-Data\Play-Vita3K.cmd` for the
-emulated Vita build, or `E:\MirrorsEdge-Data\RoofRun.exe` for native Windows.
+Historical experiment only. Use [the UE3 boot target](ME_BOOT.md) for engine
+work. The archived builds are `E:\PSVita\Mirrors-Edge\MirrorsEdge-Data\Play-Vita3K.cmd`
+and `E:\PSVita\Mirrors-Edge\MirrorsEdge-Data\RoofRun.exe`.
 The emulator uses its own portable tree and the title ID `MERR00001`.
 
 | Action | Windows | Vita | Vita3K keyboard (US physical positions) |
@@ -35,7 +36,7 @@ run from the checkout. All outputs, including proof images, stay outside it.
 Windows PowerShell, MinGW-w64, Python 3.10+, NumPy and Pillow:
 
 ```powershell
-$D = 'E:\MirrorsEdge-Data'
+$D = 'E:\PSVita\Mirrors-Edge\MirrorsEdge-Data'
 $env:PYTHONUTF8 = '1'
 $env:PYTHONIOENCODING = 'utf-8'
 python -B tools/me_run_cook.py "$D\tutorial.mep" "$D\plain\Tutorial_p.upk" "$D\run.mep"
@@ -58,7 +59,7 @@ This standalone project uses two existing GXP shaders. Do not build the
 inherited AMR app or run its deployment scripts for this trial.
 
 ```bash
-D=/mnt/e/MirrorsEdge-Data
+D=/mnt/e/PSVita/Mirrors-Edge/MirrorsEdge-Data
 export VITASDK="$D/vitasdk"
 export PATH="$VITASDK/bin:$PATH"
 cmake -S src/run -B "$D/run-vita" -G Ninja \

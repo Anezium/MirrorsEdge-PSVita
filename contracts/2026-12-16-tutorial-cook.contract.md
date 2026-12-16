@@ -20,7 +20,7 @@ Measure and cook the persistent SP00 tutorial's PC geometry, 2D lighting
 bindings and texture buffers offline as a first input for a Vita renderer.
 
 # Constraints and non-goals
-- Use only local data in `D=/mnt/e/MirrorsEdge-Data`, never the physical Vita.
+- Use only local data in `D=/mnt/e/PSVita/Mirrors-Edge/MirrorsEdge-Data`, never the physical Vita.
 - Keep original inputs read-only; no game-derived content in git.
 - Do not infer the shading equation, gameplay, actual draw calls or Vita RAM
   from counts or a successful pack build.
