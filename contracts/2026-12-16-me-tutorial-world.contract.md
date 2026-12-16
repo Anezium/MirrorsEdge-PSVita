@@ -2,7 +2,7 @@
 task: me-tutorial-world
 date: 2026-12-16
 status: active
-scope_globs: ["CMakeLists.txt", "src/core/me_*", "src/core/world.cpp", "src/core/game.*", "src/core/kismet.cpp", "src/core/natives_engine.cpp", "src/core/collision.cpp", "src/core/level_collision.cpp", "tools/me_*", "tests/unit/test_me_*", "docs/ME*.md", "contracts/2026-12-16-me-tutorial-world.contract.md"]
+scope_globs: ["CMakeLists.txt", "src/core/me_*", "src/core/world.cpp", "src/core/game.*", "src/core/kismet.cpp", "src/core/natives_engine.cpp", "src/core/collision.cpp", "src/core/level_collision.cpp", "src/core/animtree.cpp", "src/core/animtree.h", "src/core/vm.h", "tools/me_*", "tests/unit/test_me_*", "docs/ME*.md", "contracts/2026-12-16-me-tutorial-world.contract.md"]
 forbidden_globs: ["src/run/**", "**/*.upk", "**/*.vsc", "**/*.alc", "**/*.vpk"]
 test_commands:
   - "git diff --check"
@@ -37,5 +37,8 @@ OUT is a fresh directory under D.
 - Use the configured GameMode and preserve v536 bytecode. For --play require
   the real controller and pawn, Kismet activation, and no missing natives
   or event failures. Report the first actual dependency if startup fails.
+- Bind only verified PC natives. Test QuatFromRotator against the positive
+  quarter-turn yaw, using the existing animation conversion. Check the
+  actual offline subsystem and target capabilities, not fabricated services.
 - Preserve other profiles. No device operations for this host gate; a host
   pass does not validate parkour, animation, replay or campaign progression.

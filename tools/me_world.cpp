@@ -11,12 +11,30 @@
 #include "core/me_runtime.h"
 #include "core/me_world.h"
 #include "core/scene_binding.h"
+#include "core/skelmesh.h"
 #include "vita/scene_file.h"
 
 namespace {
 using namespace amr;
 void require(bool ok, const std::string& why) {
     if (!ok) throw std::runtime_error(why);
+}
+
+void check_rotation(Vm& vm) {
+    auto* base = vm.linker().find_class("Core.Object");
+    auto* fn = base ? vm.find_function(base->cdo, names().make("QuatFromRotator")) : nullptr;
+    auto* input = fn ? fn->find_prop(names().make("A")) : nullptr;
+    require(input && input->size() == sizeof(Rot3) && fn->return_prop &&
+            fn->return_prop->size() == sizeof(Quat), "unexpected rotator ABI");
+    std::vector<uint8_t> args(size_t(fn->props_size));
+    const Rot3 yaw{0, 16384, 0};
+    std::memcpy(args.data() + input->offset, &yaw, sizeof yaw);
+    vm.call(base->cdo, fn, args.data(), true);
+    Quat q;
+    std::memcpy(&q, args.data() + fn->return_prop->offset, sizeof q);
+    const auto dir = quat_rotate(q, {1, 0, 0});
+    require(std::abs(dir.x) < .0001f && std::abs(dir.y - 1.f) < .0001f && std::abs(dir.z) < .0001f,
+            "PC rotation lost axis or handedness");
 }
 
 void check_world(MeWorld& session, const char* scene_path) {
@@ -75,6 +93,7 @@ int main(int argc, char** argv) try {
     require(session.prepare(argv[2], why), why);
     for (const auto& pkg : runtime.linker.packages()) require(pkg->released(), "package bytes retained");
     check_world(session, argv[3]);
+    check_rotation(*runtime.vm);
     auto& world = session.world;
     auto& k = *world.kismet();
     const bool play = argc == 5;

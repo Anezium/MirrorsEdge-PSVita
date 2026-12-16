@@ -2,6 +2,7 @@
 
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "game.h"
@@ -11,6 +12,14 @@
 
 namespace amr {
 struct MeRuntime;
+
+struct MeNativeState {
+    struct Tilt {
+        bool only = false, forward_back = false, desired = false;
+    };
+    std::unordered_map<Object*, Tilt> tilt;
+    Object* ts_system = nullptr;
+};
 
 inline void me_volume_key(std::vector<uint8_t>& key) {
     key.insert(key.end(), {'M','E','V','O','L','0','0','1'});
@@ -31,6 +40,7 @@ public:
 
 private:
     MeRuntime& runtime_;
+    MeNativeState state_;
     std::vector<std::string> levels_;
     std::unique_ptr<LocalPlayer> player_;
 };

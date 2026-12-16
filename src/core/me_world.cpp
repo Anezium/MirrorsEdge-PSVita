@@ -1,14 +1,133 @@
 #include "me_world.h"
 
+#include <cstring>
 #include <stdexcept>
 #include <utility>
 
+#include "animtree.h"
 #include "kismet.h"
 #include "me_placement.h"
 #include "me_runtime.h"
 #include "natives_engine.h"
 
 namespace amr {
+namespace {
+void from_rotator(Vm& vm, Frame& f, Object*, uint8_t* result) {
+    Rot3 angles{};
+    vm.get_struct(f, &angles, sizeof angles);
+    vm.finish(f);
+    // PC 0x01147d10 constructs a rotation matrix, then an XYZW quaternion.
+    static_assert(sizeof(Quat) == 16);
+    const Quat value = quat_from_rot(angles);
+    if (result) std::memcpy(result, &value, sizeof value);
+}
+
+void online_subsystem(Vm& vm, Frame& f, Object*, uint8_t* result) {
+    vm.finish(f);
+    if (!vm.world) vm.fail(&f, "missing game world for online subsystem query");
+    auto* engine = vm.world->game_engine();
+    auto* value = vm.world->get_object(engine, "OnlineSubsystem");
+    if (result) std::memcpy(result, &value, sizeof value);
+}
+
+void physx_enhanced(Vm& vm, Frame& f, Object*, uint8_t* result) {
+    vm.finish(f);
+    // 0x00eedf10 returns the hardware PhysX flag. Our CPU collision provider
+    // does not implement the optional accelerated PC effects backend.
+    const uint32_t available = 0;
+    if (result) std::memcpy(result, &available, sizeof available);
+}
+
+MeNativeState& state(Vm& vm, Frame& f) {
+    if (!vm.me_state) vm.fail(&f, "no active PC session");
+    return *vm.me_state;
+}
+
+// The PC wrappers at 0x01198690/0x01198700 store/load the same pointer
+// (0x020553d0). Keep the script-selected service local to its owning VM.
+void set_ts(Vm& vm, Frame& f, Object*, uint8_t*) {
+    auto* system = vm.get_object(f);
+    vm.finish(f);
+    state(vm, f).ts_system = system;
+}
+
+void get_ts(Vm& vm, Frame& f, Object*, uint8_t* result) {
+    vm.finish(f);
+    auto* system = state(vm, f).ts_system;
+    if (result) std::memcpy(result, &system, sizeof system);
+}
+
+template<bool MeNativeState::Tilt::*option>
+void tilt_option(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const bool requested = vm.get_bool(f);
+    vm.finish(f);
+    state(vm, f).tilt[self].*option = requested;
+}
+
+void tilt_active(Vm& vm, Frame& f, Object*, uint8_t* result) {
+    vm.finish(f);
+    // The current input path supplies SceCtrl axes, not SceMotion samples.
+    const uint32_t active = 0;
+    if (result) std::memcpy(result, &active, sizeof active);
+}
+
+void activate_tilt(Vm& vm, Frame& f, Object*, uint8_t*) {
+    const bool enabled = vm.get_bool(f);
+    vm.finish(f);
+    if (enabled) vm.fail(&f, "tilt activation requested without a motion provider");
+}
+
+void check_view_target(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    uint8_t scratch[512]{};
+    Property* ref = nullptr;
+    auto* value = vm.get_ref(f, scratch, &ref);
+    vm.finish(f);
+    auto* type = ref && ref->pk == PropKind::Struct ? prop_struct_type(ref) : nullptr;
+    auto* target = type ? type->find_prop(names().make("Target")) : nullptr;
+    if (!value || !target || target->pk != PropKind::Object || !vm.world)
+        vm.fail(&f, "expected Camera.TViewTarget by reference");
+    auto& world = *vm.world;
+    auto* controller = world.get_object(self, "PCOwner");
+    Object* actor = nullptr;
+    std::memcpy(&actor, value + target->offset, sizeof actor);
+    // Same offline fallback as PlayerController.GetViewTarget. During the
+    // first camera update the owner has not yet possessed a pawn.
+    if (!world.is_live(actor)) {
+        auto* pawn = world.get_object(controller, "Pawn");
+        actor = world.is_live(pawn) ? pawn : controller;
+        if (!world.is_live(actor)) vm.fail(&f, "no live camera owner or target");
+        std::memcpy(value + target->offset, &actor, sizeof actor);
+    }
+    auto* current = world.prop_of(self, "ViewTarget");
+    if (current && self->props && value == self->props + current->offset)
+        world.set_object(controller, "ViewTarget", actor);
+}
+
+void register_pc_startup(Vm& vm) {
+    const struct { const char* path; NativeFn fn; } entries[] = {
+        {"Core.Object.QuatFromRotator", from_rotator},
+        {"Engine.Camera.CheckViewTarget", check_view_target},
+        {"Engine.GameInfo.IsPhysXEnhanced", physx_enhanced},
+        {"Engine.GameEngine.GetOnlineSubsystem", online_subsystem},
+        {"Tp.TpSystemBase.Get", online_subsystem},
+        {"Ts.TsSystem.GetTsSystem", get_ts},
+        {"Ts.TsSystem.SetTsSystem", set_ts},
+    };
+    for (const auto& entry : entries)
+        if (!vm.register_native(entry.path, entry.fn))
+            throw std::runtime_error(std::string("missing PC declaration: ") + entry.path);
+    // Both classes register the same five PC wrappers (0x00ade710..950).
+    using Tilt = MeNativeState::Tilt;
+    for (const std::string owner : {"Engine.PlayerController.", "TdGame.TdPlayerController."}) {
+        if (!vm.register_native(owner + "SetOnlyUseControllerTiltInput", tilt_option<&Tilt::only>) ||
+            !vm.register_native(owner + "SetUseTiltForwardAndBack", tilt_option<&Tilt::forward_back>) ||
+            !vm.register_native(owner + "SetControllerTiltDesiredIfAvailable", tilt_option<&Tilt::desired>) ||
+            !vm.register_native(owner + "SetControllerTiltActive", activate_tilt) ||
+            !vm.register_native(owner + "IsControllerTiltActive", tilt_active))
+            throw std::runtime_error("incomplete PC tilt input bindings for " + owner);
+    }
+}
+}  // namespace
 
 void instance_me_meshes(World& world) {
     auto& lk = world.linker();
@@ -38,6 +157,7 @@ MeWorld::MeWorld(MeRuntime& runtime)
 
 MeWorld::~MeWorld() {
     player_.reset();
+    if (runtime_.vm->me_state == &state_) runtime_.vm->me_state = nullptr;
     if (collision_world() == &collision) set_collision_world(nullptr);
 }
 
@@ -87,6 +207,8 @@ bool MeWorld::prepare(const std::string& directory, std::string& error) {
     world.register_natives();
     register_engine_actor_natives(*runtime_.vm, world);
     register_kismet_natives(*runtime_.vm, world);
+    register_pc_startup(*runtime_.vm);
+    runtime_.vm->me_state = &state_;
     return true;
 }
 

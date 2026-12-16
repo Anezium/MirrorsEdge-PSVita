@@ -33,6 +33,7 @@ namespace amr {
 
 class Vm;
 class World;
+struct MeNativeState;
 struct Frame;
 enum class CoreOp : uint8_t;
 
@@ -229,6 +230,7 @@ public:
 
     double now = 0.0;  // game time in seconds, advanced by the host loop
     World* world = nullptr;  // set by World's constructor; engine natives need it
+    MeNativeState* me_state = nullptr;  // owned by the active PC session only
 
 private:
     friend Object::~Object();

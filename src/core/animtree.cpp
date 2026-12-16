@@ -136,6 +136,8 @@ std::vector<float> float_array(Object* o, const char* name) {
     return out;
 }
 
+}  // namespace
+
 Quat quat_from_rot(const Rot3& r) {
     const UeMath& m = UeMath::get();
     const float sr = m.sin_u(r.roll), sp = m.sin_u(r.pitch), sy = m.sin_u(r.yaw);
@@ -174,6 +176,7 @@ Quat quat_from_rot(const Rot3& r) {
     return quat_normalize(q);
 }
 
+namespace {
 Rot3 rot_from_quat(const Quat& q) {
     const Quat n = quat_normalize(q);
     const float x = n.x, y = n.y, z = n.z, w = n.w;
