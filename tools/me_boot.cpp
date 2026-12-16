@@ -10,6 +10,7 @@
 #endif
 
 #include "core/activation_timing.h"
+#include "core/body_blob.h"
 #include "core/cache_hash.h"
 #include "core/me_runtime.h"
 #include "core/props.h"
@@ -123,6 +124,9 @@ struct Profile {
         std::printf("boot_us=%" PRIu64 " mean_read=%.2f heap_sample_max=%" PRIu64 " rss_peak_kib=%ld histogram=%s\n",
                     previous - start, io.reads ? double(io.disk_bytes) / io.reads : 0,
                     heap_max, rss, io_histogram(io).c_str());
+        const auto b = body_blob_counters();
+        std::printf("amb1=%" PRIu64 " bodies=%" PRIu64 " decode_cpu_us=%" PRIu64 " misses=%s\n",
+                    b.used, b.bodies, b.decode_us[0] + b.decode_us[1] + b.decode_us[2], b.misses.c_str());
         std::printf("graph_sha256=%s\n", BootDigest{}.run(linker).c_str());
     }
 };

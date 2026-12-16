@@ -1,7 +1,9 @@
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <unistd.h>
 
+#include "core/body_blob_cook.h"
 #include "core/package_load_context.h"
 #include "test.h"
 
@@ -123,5 +125,45 @@ TEST(me_boot_unordered_offsets_and_released_bodies) {
         CHECK(package->io_error().empty());
         package->release_bodies();
     }
+}
+
+TEST(me_boot_stamped_blobs_are_directory_local_and_optional) {
+    StreamFixture file(2);
+    auto dir = file.path;
+    dir.replace_extension(".stage");
+    if (!std::filesystem::create_directory(dir)) {
+        CHECK(false);
+        return;
+    }
+    file.path = dir / "Probe.upk";
+    file.body(0, 32, false);
+    file.body(1, 1024, true);
+    NameTable local(false);
+    PackageLoadContext context(local, false);
+    context.blob_env_read = true;
+    CHECK(file.open(context));
+    const auto blob = dir / "Probe.amb";
+    const auto stamp = dir / "me-boot.id";
+    std::string error;
+    const std::string id(64, 'a');
+    CHECK(body_cook_package(file.path.string(), id, "", blob.string(), true, nullptr, &error));
+    for (const auto& text : {std::string(64, 'b') + "\n", id + "\n", id}) {
+        std::ofstream(stamp, std::ios::binary) << text;
+        auto p = Package::load_stream(file.path.string(), &error, context);
+        CHECK(p);
+        if (!p) continue;
+        CHECK_EQ(p->has_body_blob(), text == id + "\n");
+        CHECK(context.pack_id.empty());
+        CHECK_EQ(p->export_reader(0).u32(), 42u);
+        CHECK_EQ(p->export_reader(1).u32(), 43u);
+        CHECK_EQ(p->body_bytes_loaded(1), 44u);
+        p->release_bodies();
+        CHECK_EQ(p->export_reader(1).u32(), 43u);
+        CHECK(p->io_error().empty());
+    }
+    std::filesystem::remove(stamp);
+    std::filesystem::remove(blob);
+    std::filesystem::remove(file.path);
+    std::filesystem::remove(dir);
 }
 }  // namespace

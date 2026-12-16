@@ -4,6 +4,7 @@
 #include "package_load_context.h"
 #include <optional>
 #include "activation_bundle.h"
+#include "native_retention.h"
 #include "perf.h"
 
 #include <algorithm>
@@ -503,6 +504,31 @@ std::unique_ptr<Package> Package::open_stream(const std::string& name, const std
     return open_stream_raw(name, path, err, context);
 }
 
+// Unlike ScenarioHost, the PC runtime has no global deployment stamp. Use
+// only an explicitly staged sibling stamp, never a previous directory's ID.
+static std::unique_ptr<BodyBlob> open_body_blob(const Package& p, PackageLoadContext& context) {
+    if (!package_body_blob_enabled(context)) return nullptr;
+    const auto& path = p.source_path();
+    auto open = [&] {
+        std::string why;
+        return BodyBlob::open(p.name(), body_blob_path(path), p.file_size(), &why, context);
+    };
+    if (!context.pack_id.empty()) return open();
+    if (!p.summary().is_me()) return nullptr;
+    const auto start = activation_clock();
+    auto id = read_pack_stamp(path.substr(0, path.find_last_of("/\\:") + 1) + "me-boot.id");
+    if (id.empty()) return nullptr;
+    package_account_read(context.io, id.size() + 1, activation_clock() - start);
+    // The context belongs to one worker. BodyBlob only needs the ID while
+    // checking its header; don't change the caller's configuration.
+    struct Restore {
+        std::string& id;
+        ~Restore() { id.clear(); }
+    } restore{context.pack_id};
+    context.pack_id = std::move(id);
+    return open();
+}
+
 std::unique_ptr<Package> Package::open_stream_raw(const std::string& name, const std::string& path,
                                                   std::string* err, PackageLoadContext& context) {
     auto file = PackageFile::open(path, err, context);
@@ -539,21 +565,17 @@ std::unique_ptr<Package> Package::open_stream_raw(const std::string& name, const
     // AMB1: the cooked tables and bodies, when this package has a blob that
     // passes the identity check. The tables come from section 0, so the table
     // read below does not happen; the parsers see the same bytes as before.
-    if (package_body_blob_enabled(context) && !context.pack_id.empty()) {
+    if (auto blob = open_body_blob(*p, context)) {
         std::string why;
-        std::unique_ptr<BodyBlob> blob =
-            BodyBlob::open(name, body_blob_path(path), p->file_size_, &why, context);
-        if (blob) {
-            size_t table = 0;
-            const uint8_t* tab = blob->tables(&table);
-            if (tab && table > 0) {
-                Reader r(tab, table, p->summary_.big_endian());
-                const MapStatus st = p->parse_maps(r, base, int32_t(p->file_size_), &why);
-                if (st == MapStatus::kOk && blob->bind(p->exports_, &why)) {
-                    p->table_bytes_ += uint64_t(table);
-                    blob->release_tables();
-                    p->blob_ = std::move(blob);
-                }
+        size_t table = 0;
+        const uint8_t* tab = blob->tables(&table);
+        if (tab && table > 0) {
+            Reader r(tab, table, p->summary_.big_endian());
+            const MapStatus st = p->parse_maps(r, base, int32_t(p->file_size_), &why);
+            if (st == MapStatus::kOk && blob->bind(p->exports_, &why)) {
+                p->table_bytes_ += uint64_t(table);
+                blob->release_tables();
+                p->blob_ = std::move(blob);
             }
         }
         // A rejected blob is logged once by the load phase line (the counters
