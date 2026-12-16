@@ -69,6 +69,85 @@ struct Transform {
     }
 };
 
+// Opaque BC1 range fit for the almost neutral rooftop. Keep a complete
+// filtered chain without paying for an uncompressed 8x8 repeat on device.
+void roof_block(const uint8_t rgb[16][3], uint8_t* dst) {
+    int lo = 0, hi = 0;
+    auto luma = [&](int i) { return rgb[i][0] + 2 * rgb[i][1] + rgb[i][2]; };
+    for (int i = 1; i < 16; ++i) {
+        if (luma(i) < luma(lo)) lo = i;
+        if (luma(i) > luma(hi)) hi = i;
+    }
+    auto pack = [&](int i) {
+        auto q = [&](int c, int top) { return (rgb[i][c] * top + 127) / 255; };
+        return uint16_t(q(0, 31) << 11 | q(1, 63) << 5 | q(2, 31));
+    };
+    auto a = pack(hi), b = pack(lo);
+    if (a < b) { std::swap(a, b); std::swap(lo, hi); }
+    uint32_t indices = 0;
+    if (a != b) {
+        const int span = luma(hi) - luma(lo);
+        const int selectors[] = {1, 3, 2, 0};
+        for (int i = 0; i < 16; ++i) {
+            const int t = (3 * (luma(i) - luma(lo)) + span / 2) / span;
+            indices |= uint32_t(selectors[t]) << (2 * i);
+        }
+    }
+    std::memcpy(dst, &a, 2);
+    std::memcpy(dst + 2, &b, 2);
+    std::memcpy(dst + 4, &indices, 4);
+}
+
+TextureData bake_roof(const TextureData& base, const TextureData& dirt, const TextureData& mask) {
+    TextureData result;
+    result.name = "RoofLayers";
+    result.format = TextureFormat::DXT1;
+    result.srgb = true;
+    result.width = result.height = 1024;
+    float linear[256];
+    for (int i = 0; i < 256; ++i) linear[i] = std::pow(i / 255.f, 2.2f);
+    for (int side = result.width; side >= 4; side /= 2) {
+        struct Plane {
+            int width, repeats;
+            std::vector<uint8_t> pixels;
+            const uint8_t* at(int x, int y, int size) const {
+                auto coord = [&](int i) { return ((2*i+1) * width * repeats / (2*size)) % width; };
+                return pixels.data() + 4 * (coord(y)*width + coord(x));
+            }
+        };
+        auto plane = [&](const TextureData& tex, int repeats) {
+            const auto it = std::find_if(tex.mips.begin(), tex.mips.end(), [&](const auto& m) {
+                return m.width <= std::max(4, side / repeats);
+            });
+            if (!tex.srgb || it == tex.mips.end() || it->width != it->height)
+                throw std::runtime_error("invalid roof layer " + tex.name);
+            Plane p{it->width, repeats, {}};
+            std::string why;
+            if (!decode_texture_mip(*it, tex.format, &p.pixels, &why)) throw std::runtime_error(why);
+            return p;
+        };
+        const auto d = plane(base, 8), sand = plane(dirt, 16), coverage = plane(mask, 1);
+        auto& mip = result.mips.emplace_back();
+        mip.width = mip.height = side;
+        mip.data.resize(side * side / 2);
+        for (int y = 0; y < side; y += 4) for (int x = 0; x < side; x += 4) {
+            uint8_t rgb[16][3];
+            for (int i = 0; i < 16; ++i) {
+                const int u = x + i % 4, v = y + i / 4;
+                const auto* a = d.at(u, v, side);
+                const auto* b = sand.at(u, v, side);
+                const float mix = (b[3] / 255.f) * (1 - linear[coverage.at(u, v, side)[1]]);
+                for (int c = 0; c < 3; ++c) {
+                    const float value = linear[a[c]] + mix * (linear[b[c]] - linear[a[c]]);
+                    rgb[i][c] = uint8_t(std::lround(255 * std::pow(value, 1.f / 2.2f)));
+                }
+            }
+            roof_block(rgb, mip.data.data() + (y / 4 * (side / 4) + x / 4) * 8);
+        }
+    }
+    return result;
+}
+
 // Preserve the BC colour block and supply explicit 4-bit alpha (GXM UBC2).
 // Map the authored threshold onto the existing fragment shader's 0.5 test.
 // Direct DXT3/5 diffuse alpha never passes through this conversion.
@@ -201,7 +280,24 @@ struct Cook {
         if (!fresh) return it->second;
         vita::SceneMaterial mat;
         mat.name = obj ? obj->path() : "None";
-        if (mat.name == "L_Skydome.Materials.M_OscarSkyVert") {
+        if (mat.name == "M_Rooftops.M_C_RooftopsMat_01") {
+            Object *dirt = nullptr, *mask = nullptr;
+            if (!me_roof_inputs(info, dirt, mask)) throw std::runtime_error("unexpected PC roof graph");
+            // Tutorial_p and Tutorial_Bac export the same material and
+            // identical layers. Share their 8x8 repeat on the GPU.
+            const std::string filename = "RoofLayers.vtex";
+            auto [id, insert] = textures.emplace(filename, int(scene.textures.size()));
+            if (insert) {
+                auto roof = bake_roof(source(info.texture), source(dirt), source(mask));
+                std::string why;
+                if (!write_vita_texture(roof, (dst / filename).string(), &why)) throw std::runtime_error(why);
+                scene.textures.push_back(filename);
+            }
+            mat.texture_index = id->second;
+            info.uv_channel = 1;
+            info.uv_scale[0] = info.uv_scale[1] = .125f;
+            info.rule = "UV1 lerp(DiffuseMap, Dirtmap, Dirtmap.a * (1-MaskDirt.g))";
+        } else if (mat.name == "L_Skydome.Materials.M_OscarSkyVert") {
             TextureData clouds;
             std::string why;
             if (!mesh || !read_vita_texture((assets / asset_name(info.texture)).string(), &clouds, &why))

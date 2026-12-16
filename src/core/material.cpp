@@ -473,6 +473,36 @@ bool is_level_texture(const Object* texture) {
 
 bool is_material_object(const Object* object) { return is_material_class(object); }
 
+bool me_roof_inputs(const MaterialInfo& info, Object*& dirt, Object*& mask) {
+    auto* enabled = pc_input(info.material, "DiffuseColor");
+    auto* lerp = pc_input(enabled, "A");
+    auto* alpha = pc_input(lerp, "Alpha");
+    auto* inverse = pc_input(alpha, "B");
+    int a = 0, g = 0;
+    auto* base = pc_input(lerp, "A");
+    auto* sand = pc_input(lerp, "B");
+    auto* coverage = pc_input(inverse, "Input", &g);
+    if (!class_named(enabled, "MaterialExpressionStaticSwitchParameter") ||
+        !get_bool(enabled, "DefaultValue", false) ||
+        !class_named(lerp, "MaterialExpressionLinearInterpolate") ||
+        !class_named(alpha, "MaterialExpressionMultiply") ||
+        !class_named(inverse, "MaterialExpressionOneMinus") ||
+        pc_input(alpha, "A", &a) != sand || a != 3 || g != 1 ||
+        texture_of_expression(base) != info.texture) return false;
+    auto* selector = pc_input(pc_input(base, "Coordinates"), "B");
+    if (!class_named(selector, "MaterialExpressionStaticSwitchParameter") ||
+        get_bool(selector, "DefaultValue", true) ||
+        pc_value(pc_input(selector, "B"), "CoordinateIndex", PropKind::Int, -1) != 1) return false;
+    auto tiled = [&](Object* sample, float factor) {
+        auto* uv = pc_input(sample, "Coordinates");
+        return class_named(uv, "MaterialExpressionMultiply") && pc_input(uv, "B") == selector &&
+               pc_value(pc_input(uv, "A"), "DefaultValue", PropKind::Float, 0.f) == factor;
+    };
+    dirt = texture_of_expression(sand);
+    mask = texture_of_expression(coverage);
+    return texture_is_2d(dirt) && texture_is_2d(mask) && tiled(base, 1) && tiled(sand, 2) && tiled(coverage, .125f);
+}
+
 MaterialInfo resolve_material(Linker& lk, Object* material) {
     MaterialInfo info;
     info.material = material;

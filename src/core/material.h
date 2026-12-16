@@ -72,6 +72,10 @@ struct MaterialInfo {
 // a lightmap; those are not diffuse colour.
 MaterialInfo resolve_material(Linker& lk, Object* material);
 
+// Verify the SP00 roof's active static switches, source UV and tile rates
+// before replacing its three samples with one periodic offline composite.
+bool me_roof_inputs(const MaterialInfo& info, Object*& dirt, Object*& mask);
+
 // True when the object is a Texture2D export (not an import, not a lightmap,
 // not a cube). Such a texture can have a .vtex container in
 // ../amr-data/vita-textures/.

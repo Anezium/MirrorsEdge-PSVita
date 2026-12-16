@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -8,6 +10,7 @@
 
 #include "../../tools/me_scene_writer.h"
 #include "core/material.h"
+#include "core/mesh.h"
 #include "core/me_runtime.h"
 #include "core/texture.h"
 #include "test.h"
@@ -15,6 +18,104 @@
 #include "vita/scene_batch.h"
 
 using namespace amr::vita;
+
+// Sample one point per 16x16 world units on the horizontal roof surfaces
+// under the qualification cameras. This is not a visibility/frame histogram.
+TEST(me_sp00_roof_irradiance_and_display_histogram) {
+    using namespace amr;
+    const char* root = std::getenv("ME_DATA_ROOT");
+    const char* dir = std::getenv("ME_SCENE_DIR");
+    if (!root || !dir) return;
+    MeRuntime runtime;
+    std::string error;
+    MePost post;
+    SceneData scene;
+    const auto path = std::string(dir) + "/";
+    const bool ready = runtime.boot(root, "INT", [](const auto&) {}) &&
+        read_me_post(runtime.linker, "Tutorial_p", post, error) &&
+        load_scene_file(path + "SP00.vsc", &scene, &error);
+    CHECK(ready);
+    if (!ready) return;
+    CHECK(post.low == .5f && post.high == 1.5f);
+    PostLut lut;
+    lut.build_me(post, 2.2f);
+    int roofs = 0;
+    for (const auto& draw : scene.draws) {
+        if (draw.lightmap_index < 0 || draw.material_index < 0) continue;
+        const auto& mat = scene.materials.at(draw.material_index);
+        if (mat.name != "M_Rooftops.M_C_RooftopsMat_01") continue;
+        const auto& lm = scene.lightmaps.at(draw.lightmap_index);
+        const bool start = lm.name.find("StaticMeshActor_162.") != std::string::npos;
+        if (!start && lm.name.find("StaticMeshActor_172.") == std::string::npos) continue;
+        TextureData color, light;
+        std::vector<uint8_t> albedo;
+        std::vector<float> hdr;
+        const bool loaded = read_vita_texture(path + scene.textures.at(mat.texture_index), &color, &error) &&
+            read_vita_texture(path + scene.textures.at(lm.texture_index), &light, &error) &&
+            decode_texture_mip(color.mips.at(0), color.format, &albedo, &error) &&
+            decode_texture_mip_float(light.mips.at(0), light.format, &hdr, &error);
+        CHECK(loaded);
+        if (!loaded) return;
+        ++roofs;
+        size_t samples = 0, saturated = 0, white = 0, bright = 0;
+        int peak = 0;
+        auto sample = [](const TextureMip& mip, const auto& rgba, float u, float v) {
+            const float x = (u - std::floor(u))*mip.width - .5f, y = (v - std::floor(v))*mip.height - .5f;
+            const int ix = int(std::floor(x)), iy = int(std::floor(y));
+            const float fx = x - ix, fy = y - iy;
+            std::array<float, 3> rgb{};
+            for (int j = 0; j < 2; ++j) for (int i = 0; i < 2; ++i) {
+                const int col = (ix+i+mip.width) % mip.width, row = (iy+j+mip.height) % mip.height;
+                const float weight = (i ? fx : 1-fx) * (j ? fy : 1-fy);
+                for (int k = 0; k < 3; ++k) rgb[k] += weight * rgba.at((row*mip.width+col)*4+k);
+            }
+            return rgb;
+        };
+        for (unsigned j = 0; j < draw.index_count; j += 3) {
+            auto vertex = [&](unsigned k) {
+                return scene.vertices.at(draw.first_vertex + scene.indices.at(draw.first_index + j + k));
+            };
+            const auto a = vertex(0), b = vertex(1), c = vertex(2);
+            if (a.z != b.z || a.z != c.z || std::abs(a.z - (start ? 5760 : 4224)) > 1) continue;
+            const float det = (b.x-a.x)*(c.y-a.y) - (c.x-a.x)*(b.y-a.y);
+            if (std::abs(det) < 1) continue;
+            for (float y = std::min({a.y,b.y,c.y}) + 8; y < std::max({a.y,b.y,c.y}); y += 16)
+                for (float x = std::min({a.x,b.x,c.x}) + 8; x < std::max({a.x,b.x,c.x}); x += 16) {
+                    const float s = ((x-a.x)*(c.y-a.y) - (y-a.y)*(c.x-a.x)) / det;
+                    const float t = ((y-a.y)*(b.x-a.x) - (x-a.x)*(b.y-a.y)) / det;
+                    if (s < 0 || t < 0 || s+t >= 1) continue;
+                    auto uv = [&](uint16_t SceneVertex::*field) {
+                        return (1-s-t)*half_to_float(a.*field) + s*half_to_float(b.*field) + t*half_to_float(c.*field);
+                    };
+                    const auto tex = sample(color.mips[0], albedo, uv(&SceneVertex::u), uv(&SceneVertex::v));
+                    const auto lm_rgb = sample(light.mips[0], hdr, uv(&SceneVertex::u2)*lm.uv_scale[0]+lm.uv_bias[0],
+                                               uv(&SceneVertex::v2)*lm.uv_scale[1]+lm.uv_bias[1]);
+                    float target[3], display[3];
+                    for (int k = 0; k < 3; ++k) {
+                        float diffuse = tex[k] / 255.f;
+                        if (color.srgb) diffuse = xbox_gamma_to_linear_fast(diffuse);
+                        const float linear = diffuse * lm_rgb[k] * post.low * post.low;
+                        target[k] = std::round(xbox_linear_to_gamma_fast(linear) * 255) / 255;
+                    }
+                    lut.apply(target, display);
+                    saturated += *std::min_element(target, target+3) == 1;
+                    const int minimum = int(std::round(*std::min_element(display, display+3) * 255));
+                    white += minimum > 249;
+                    bright += minimum > 225;
+                    peak = std::max(peak, minimum);
+                    ++samples;
+                }
+        }
+        std::printf("SP00 roof %d: samples=%zu all-UNORM-max=%zu post-white=%zu bright=%zu peak=%d\n",
+                    start ? 162 : 172, samples, saturated, white, bright, peak);
+        CHECK(samples > 100);
+        CHECK(white < samples / 100);
+        CHECK(saturated == 0);
+        // The unlayered UV0 cook produced 1496/11552 and 3440/16696.
+        CHECK(bright > 0 && bright * (start ? 11552 : 16696) < samples * (start ? 1496 : 3440));
+    }
+    CHECK(roofs == 2);
+}
 
 // Opt in with the external GOG root and/or the result of me_cook_scene.
 TEST(me_sp00_wire_fence_uses_the_authored_opacity_input) {
