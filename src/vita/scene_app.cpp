@@ -13,6 +13,7 @@
 
 #ifdef ME_VITA
 #include "core/me_world.h"
+#include "core/perf.h"
 #endif
 #include "vita/camera.h"
 #include "vita/render.h"
@@ -162,6 +163,10 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     double interval_ms = 16.7;
     int frames = 0;
     int pad_errors = 0;
+#ifdef ME_VITA
+    perf::RootTick phases{};
+    uint64_t tick_us = 0, sync_us = 0;
+#endif
     struct Observation { unsigned serial; double vertex, fragment; };
     std::vector<Observation> observations;
     if (options.gpu_deferred) observations.reserve(scripted ? options.views.size()*size_t(options.view_frames) : 10000);
@@ -204,7 +209,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         if (!options.me_world) renderer.set_runner_vision((pad.buttons & SCE_CTRL_SQUARE) != 0);
 #endif
         const unsigned long long tick = now_us();
-        float dt = float(double(tick - last) / 1.0e6);
+        const double wall_ms = double(tick - last) / 1000.0;
+        float dt = float(wall_ms / 1000.0);
         if (dt > 0.1f) dt = 0.1f;
         if (dt < 0.0005f) dt = 0.0005f;
         last = tick;
@@ -217,8 +223,23 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             sample.ly = pad.ly;
             sample.rx = pad.rx;
             sample.ry = pad.ry;
-            options.me_world->tick_pad(sample);
+            {
+                perf::RootTickScope scope(&phases);
+                options.me_world->tick_pad(sample);
+            }
+            const auto simulated = now_us();
             if (!live_view(*options.me_world, renderer, camera, log)) return 1;
+            tick_us += simulated - tick;
+            sync_us += now_us() - simulated;
+            if ((frames + 1) % 60 == 0) {
+                auto ms = [&](perf::RootPhase phase) { return phases.ns[phase] / 60.e6; };
+                log_line(log, "SP00 live cost %d mean ms tick %.3f world %.3f anim %.3f script %.3f "
+                              "collision %.3f kismet %.3f sync %.3f",
+                         frames + 1, tick_us / 60000., ms(perf::RootWorld), ms(perf::RootAnimTree),
+                         ms(perf::RootScript), ms(perf::RootCollision), ms(perf::RootKismet), sync_us / 60000.);
+                phases = {};
+                tick_us = sync_us = 0;
+            }
             if (frames % 300 == 0)
                 log_line(log, "SP00 live frame %d pos %.2f %.2f %.2f yaw %.4f pitch %.4f near %.2f",
                          frames + 1, camera.x, camera.y, camera.z, camera.yaw, camera.pitch, camera.znear);
@@ -244,7 +265,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         camera_move(&camera, axis(pad.ly), axis(pad.lx), up, dt, kMoveSpeed);
 
         }
-        interval_ms = interval_ms * 0.9 + double(dt) * 1000.0 * 0.1;
+        // Only the simulation step is capped; slow frames still count in full.
+        interval_ms = interval_ms * 0.9 + wall_ms * 0.1;
         const double fps = interval_ms > 0.0 ? 1000.0 / interval_ms : 0.0;
 
         char overlay[192];

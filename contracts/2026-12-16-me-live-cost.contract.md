@@ -2,7 +2,7 @@
 task: me-live-cost
 status: active
 date: 2026-12-16
-scope_globs: ["src/core/scene_binding.*", "src/core/animtree.cpp", "src/core/me_*", "src/vita/scene_app.cpp", "src/vita/me_main.cpp", "tools/me_world.cpp", "docs/ME_SP00.md"]
+scope_globs: ["src/core/scene_binding.*", "src/core/animtree.cpp", "src/core/natives_audio.cpp", "src/core/me_*", "src/vita/scene_app.cpp", "src/vita/me_main.cpp", "tools/me_world.cpp", "docs/ME_SP00.md"]
 forbidden_globs: ["src/run/**", "**/*.vpk", "**/*.vsc", "**/*.alc"]
 test_commands:
   - "cd $D && bash reports/me-j3-cost.sh baseline"

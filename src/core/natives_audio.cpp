@@ -297,7 +297,10 @@ void audio_poll_kismet() {
     // changes once per input pulse, and their Out fires at activation as the
     // engine does. PlaySound goes through its Activated override instead.
     const Linker* lk = &a->linker();
-    if (g_poll_ops.empty() || g_poll_object_count != lk->objects().size()) {
+    // SP00 has neither action. An empty result is still valid until an
+    // object is added or registration / level removal invalidates the count.
+    if (g_poll_object_count != lk->objects().size() ||
+        (g_poll_ops.empty() && lk->profile() != GameProfile::MirrorsEdge)) {
         g_poll_ops.clear();
         g_poll_object_count = lk->objects().size();
         for (Object* o : lk->objects()) {

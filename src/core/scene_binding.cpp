@@ -5,6 +5,7 @@
 #include "props.h"
 #include "streaming.h"
 #include "world.h"
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 namespace amr {
@@ -85,9 +86,19 @@ std::vector<SceneBindingState> sync_scene_bindings(const std::vector<SceneBindin
     for(size_t i=0;i<bs.size();++i) {
         const auto& b=bs[i]; auto& s=states[i];
         Object* a=nullptr;
-        const auto short_name = b.actor.substr(b.actor.find_last_of('.') + 1);
-        for (Object* candidate : w.actors())
-            if (candidate && names().str(candidate->name)==short_name && candidate->path()==b.actor) { a=candidate; break; }
+        // A PC package path also indexes templates and unloaded actors.
+        // Confirm membership by pointer before using the linked object.
+        if (w.linker().profile() == GameProfile::MirrorsEdge) {
+            auto* linked = w.linker().find(b.actor);
+            const auto& actors = w.actors();
+            if (linked && std::find(actors.begin(), actors.end(), linked) != actors.end() &&
+                linked->path() == b.actor) a = linked;
+        }
+        if (!a) {
+            const auto short_name = b.actor.substr(b.actor.find_last_of('.') + 1);
+            for (Object* candidate : w.actors())
+                if (candidate && names().str(candidate->name)==short_name && candidate->path()==b.actor) { a=candidate; break; }
+        }
         Object* c=nullptr;
         Property* cp=a && a->cls ? a->cls->find_prop(names().make("StaticMeshComponent")) : nullptr;
         if (cp && a->props && (cp->pk==PropKind::Component || cp->pk==PropKind::Object))
