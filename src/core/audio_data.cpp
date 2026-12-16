@@ -26,6 +26,7 @@ uint32_t be32(const uint8_t* p) {
     return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3];
 }
 uint16_t le16(const uint8_t* p) { return uint16_t(p[0]) | uint16_t(p[1]) << 8; }
+uint32_t le32(const uint8_t* p) { return le16(p) | (uint32_t(le16(p + 2)) << 16); }
 void put_le16(std::vector<uint8_t>* v, uint16_t x) {
     v->push_back(uint8_t(x));
     v->push_back(uint8_t(x >> 8));
@@ -168,15 +169,7 @@ std::string class_name(Object* o) {
 
 // ---------------------------------------------------------------- XMA / tail
 
-Name name_at(const Package& pkg, uint32_t idx) {
-    const auto& map = pkg.name_map();
-    if (idx >= map.size()) return Name{};
-    return map[size_t(idx)];
-}
-
-bool walk_tag_list(const Package& pkg, const uint8_t* b, size_t n, size_t start,
-                   size_t* end, bool* typed, size_t* reach) {
-    const uint32_t none = names().find("None");
+bool walk_tag_list(const Package& pkg, Reader r, size_t* end) {
     const uint32_t struct_idx = names().find("StructProperty");
     const uint32_t bool_idx = names().find("BoolProperty");
     const uint32_t byte_idx = names().find("ByteProperty");
@@ -189,32 +182,22 @@ bool walk_tag_list(const Package& pkg, const uint8_t* b, size_t n, size_t start,
         const uint32_t i = names().find(t);
         if (i != UINT32_MAX) known.insert(i);
     }
-    uint64_t p = start;
-    *typed = true;
-    *reach = start;
     for (int guard = 0; guard < 100000; ++guard) {
-        if (p + 8 > n) return false;
-        const Name tag = name_at(pkg, be32(b + p));
-        if (tag.index == none && tag.number == 0) {
-            *end = size_t(p + 8);
-            *reach = std::max(*reach, size_t(p + 8));
+        const Name tag = pkg.read_name(r);
+        if (!r.ok()) return false;
+        if (tag.none()) {
+            *end = r.pos();
             return true;
         }
-        if (p + 24 > n) return false;
-        const Name type = name_at(pkg, be32(b + p + 8));
-        if (type.none() || !known.count(type.index)) *typed = false;
-        const int32_t size = int32_t(be32(b + p + 16));
-        if (size < 0) return false;
-        uint64_t vstart = p + 24;
-        uint64_t extra = 0;
-        if (type.index == struct_idx || type.index == byte_idx) extra = 8;
-        else if (type.index == bool_idx) extra = 1;
-        if (vstart + extra > n) return false;
-        vstart += extra;
-        *reach = std::max<size_t>(*reach, size_t(vstart));
-        if (uint64_t(size) > n - vstart) return false;
-        p = vstart + uint64_t(size);
-        *reach = std::max(*reach, size_t(p));
+        const Name type = pkg.read_name(r);
+        if (!known.count(type.index)) return false;
+        const int32_t size = r.i32();
+        r.i32();  // ArrayIndex
+        if (type.index == struct_idx || (type.index == byte_idx && !pkg.summary().is_me()))
+            r.skip(8);
+        else if (type.index == bool_idx) r.skip(pkg.summary().bool_tag_bytes());
+        if (!r.ok() || size < 0 || size_t(size) > r.remaining()) return false;
+        r.skip(size_t(size));
     }
     return false;
 }
@@ -255,8 +238,8 @@ const char* audio_codec_name(AudioCodec c) {
     }
 }
 
-bool audio_native_tail_offset(const Package& pkg, int32_t export_index, size_t* tail,
-                              std::string* error) {
+static bool read_audio_body(const Package& pkg, int32_t export_index, std::vector<uint8_t>& body,
+                            size_t* tail, std::string* error) {
     auto fail = [&](const std::string& why) {
         if (error) *error = why;
         return false;
@@ -265,40 +248,32 @@ bool audio_native_tail_offset(const Package& pkg, int32_t export_index, size_t* 
         return fail("export index out of range");
     const ExportEntry& ex = pkg.exports()[size_t(export_index)];
     if (ex.serial_size <= 0) return fail("empty export body");
-    std::vector<uint8_t> body(size_t(ex.serial_size));
+    body.resize(size_t(ex.serial_size));
     if (!pkg.read_range(uint64_t(ex.serial_offset), body.data(), body.size()))
         return fail("short read of the export body");
     if (body.size() < 4) return fail("body shorter than NetIndex");
-    size_t after = 0;
-    if (ex.object_flags & RF_HasStack) {
-        if (body.size() < 22) return fail("body shorter than the state frame");
-        const int32_t node = int32_t(be32(body.data()));
-        const int32_t stack = int32_t(be32(body.data() + 18));
-        if (stack < 0 || stack > 4096) return fail("state stack count out of range");
-        after = 22 + size_t(stack) * 12;
-        if (node != 0) after += 4;
-        if (after + 4 > body.size()) return fail("state stack past the body");
+    Reader r(body.data(), body.size(), pkg.summary().big_endian());
+    if (pkg.summary().has_state_frame(ex.object_flags)) {
+        const int32_t node = r.i32();
+        r.skip(12 + pkg.summary().latent_bytes());
+        const int32_t stack = r.i32();
+        if (!r.ok() || stack < 0 || stack > 4096) return fail("state stack count out of range");
+        r.skip(size_t(stack) * 12 + (node ? 4 : 0));
     }
-    after += 4;  // NetIndex
-    if (after + 8 > body.size()) return fail("no room for a tagged list");
-
-    size_t end = 0, reach = 0;
-    bool typed = false;
-    if (walk_tag_list(pkg, body.data(), body.size(), after, &end, &typed, &reach) && typed) {
-        *tail = end;
-        return true;
-    }
+    r.skip(4);  // NetIndex
+    if (!r.ok() || r.remaining() < 8) return fail("no room for a tagged list");
     // Level subobjects carry a small template record before the tagged list.
-    for (size_t off : {size_t(4), size_t(8), size_t(12), size_t(16)}) {
-        if (after + off + 8 > body.size()) break;
-        size_t e2 = 0, r2 = 0;
-        bool t2 = false;
-        if (walk_tag_list(pkg, body.data(), body.size(), after + off, &e2, &t2, &r2) && t2) {
-            *tail = e2;
-            return true;
-        }
+    for (int i = 0; i <= 4 && r.remaining() >= 8; ++i) {
+        if (walk_tag_list(pkg, r, tail)) return true;
+        r.skip(4);
     }
     return fail("no terminated tagged property list");
+}
+
+bool audio_native_tail_offset(const Package& pkg, int32_t export_index, size_t* tail,
+                              std::string* error) {
+    std::vector<uint8_t> body;
+    return tail && read_audio_body(pkg, export_index, body, tail, error);
 }
 
 bool audio_parse_xma_header(const uint8_t* tail, size_t bytes, AudioXmaHeader* header,
@@ -422,6 +397,79 @@ bool audio_parse_ps3_wave(const uint8_t* tail, size_t bytes, size_t tail_offset,
     return true;
 }
 
+static bool parse_pc_wave(const uint8_t* tail, size_t bytes, size_t base, AudioWaveInfo& wave) {
+    auto fail = [&](const char* why) {
+        wave.problem = why;
+        return false;
+    };
+    if (bytes > UINT32_MAX || base > UINT32_MAX - bytes) return fail("PC wave range overflow");
+    // FByteBulkData: RawData, CompressedPCData, Xbox360, PS3. Offsets are
+    // absolute in the expanded package, including for zero-length records.
+    size_t pos = 0, start = 0, size = 0;
+    for (int i = 0; i < 4; ++i) {
+        if (bytes - pos < 16) return fail("short PC wave bulk header");
+        const uint8_t* h = tail + pos;
+        const uint32_t n = le32(h + 8);
+        pos += 16;
+        if (le32(h) || le32(h + 4) != n || le32(h + 12) != base + pos || n > bytes - pos)
+            return fail("invalid PC wave inline bulk");
+        if (i < 2 && n) {
+            start = pos;
+            size = n;
+        }
+        pos += n;
+    }
+    if (pos != bytes || !size) return fail("invalid PC wave tail extent");
+    const uint8_t* p = tail + start;
+    int channels = 0, rate = 0;
+    AudioCodec codec;
+    if (size >= 58 && !std::memcmp(p, "OggS", 4)) {
+        if (p[4] || !(p[5] & 2) || p[26] != 1 || p[27] != 30 ||
+            std::memcmp(p + 28, "\x01vorbis", 7) || le32(p + 35))
+            return fail("invalid Vorbis identification packet");
+        channels = p[39];
+        rate = int(le32(p + 40));
+        codec = AudioCodec::OggVorbis;
+    } else if (size >= 12 && !std::memcmp(p, "RIFF", 4) && le32(p + 4) == size - 8 &&
+               !std::memcmp(p + 8, "WAVE", 4)) {
+        size_t data = 0, length = 0;
+        for (size_t at = 12; at < size;) {
+            if (size - at < 8) return fail("short WAV chunk");
+            const uint8_t* chunk = p + at;
+            const size_t n = le32(chunk + 4);
+            at += 8;
+            if (n > size - at || (n & 1) > size - at - n) return fail("invalid WAV chunk");
+            if (!std::memcmp(chunk, "fmt ", 4)) {
+                if (n < 16 || le16(p + at) != 1 || le16(p + at + 14) != 16)
+                    return fail("expected PCM16 WAV");
+                channels = le16(p + at + 2);
+                rate = int(le32(p + at + 4));
+                if (le16(p + at + 12) != channels * 2) return fail("invalid PCM16 block alignment");
+            } else if (!std::memcmp(chunk, "data", 4)) {
+                data = at;
+                length = n;
+            }
+            at += n + (n & 1);
+        }
+        if (!channels || !length || length % (channels * 2)) return fail("invalid PCM16 frames");
+        start += data;
+        size = length;
+        codec = AudioCodec::Pcm16;
+    } else {
+        return fail("unknown PC wave container");
+    }
+    if (channels < 1 || channels > 8 || rate <= 0 ||
+        (wave.channels && channels != wave.channels) || (wave.sample_rate && rate != wave.sample_rate))
+        return fail("PC wave channel count or sample rate mismatch");
+    wave.channels = channels;
+    wave.sample_rate = rate;
+    wave.codec = codec;
+    wave.payload_offset = base + start;
+    wave.payload_bytes = uint32_t(size);
+    wave.problem.clear();
+    return true;
+}
+
 bool audio_read_wave_payload(const Package& pkg, int32_t export_index, AudioWaveInfo* wave,
                              std::string* error) {
     if (!wave) return false;
@@ -429,19 +477,21 @@ bool audio_read_wave_payload(const Package& pkg, int32_t export_index, AudioWave
     wave->mp3_frames = 0;
     size_t tail = 0;
     std::string why;
-    if (!audio_native_tail_offset(pkg, export_index, &tail, &why)) {
+    std::vector<uint8_t> body;
+    if (!read_audio_body(pkg, export_index, body, &tail, &why)) {
         wave->problem = why;
+        if (error) *error = why;
         return false;
     }
     const ExportEntry& ex = pkg.exports()[size_t(export_index)];
-    std::vector<uint8_t> body(size_t(ex.serial_size));
-    if (!pkg.read_range(uint64_t(ex.serial_offset), body.data(), body.size())) {
-        wave->problem = "short read of the export body";
-        return false;
-    }
     wave->tail_offset = tail;
     const uint8_t* t = body.data() + tail;
     const size_t n = body.size() - tail;
+    if (pkg.summary().is_me()) {
+        const bool ok = parse_pc_wave(t, n, size_t(ex.serial_offset) + tail, *wave);
+        if (!ok && error) *error = wave->problem;
+        return ok;
+    }
     AudioXmaHeader h;
     uint32_t off = 0, count = 0;
     if (audio_parse_xma_header(t, n, &h, &off, &count, &why)) {
@@ -724,6 +774,121 @@ void fill_wave_ref(Object* o, AudioNodeInfo* n) {
     n->wave_looping = get_bool(o, "bLoopingSound", false);
 }
 
+bool pc_audio(const Object* o) {
+    return o->package && o->package->summary().is_me();
+}
+
+void read_subtitles(Object* o, AudioWaveInfo& w) {
+    Property* p = find_prop(o, "Subtitles");
+    Property* inner = prop_inner(p);
+    Struct* type = prop_struct_type(inner);
+    if (!type || !o->props || p->pk != PropKind::Array) return;
+    const Property* text = type->find_prop(names().make("Text"));
+    const Property* time = type->find_prop(names().make("Time"));
+    if (!text || text->pk != PropKind::Str || !time || time->pk != PropKind::Float) return;
+    const auto* a = reinterpret_cast<const ScriptArray*>(o->props + p->offset);
+    for (int i = 0; a->data && i < a->num; ++i) {
+        const auto* entry = static_cast<const uint8_t*>(a->data) + size_t(i) * prop_element_stride(inner);
+        AudioSubtitle sub;
+        sub.text = str_get(*reinterpret_cast<const ScriptArray*>(entry + text->offset));
+        std::memcpy(&sub.time, entry + time->offset, sizeof sub.time);
+        w.subtitles.push_back(std::move(sub));
+    }
+}
+
+void read_sound_group(Object* o, AudioCueInfo& cue) {
+    cue.sound_group = get_name(o, "SoundGroup");
+    cue.sound_class = get_name(o, "SoundClass");
+    cue.category = audio_category_for_class(cue.sound_class);
+    if (!pc_audio(o)) return;
+    // v536 has leaf groups, not SoundClass. Login adjusts the parent gain.
+    const auto group = NameTable::lower(cue.sound_group);
+    if (group.find("music") != std::string::npos) {
+        cue.sound_class = "Music";
+        cue.category = "music";
+    } else if (group.rfind("dialogue", 0) == 0 || group.rfind("vo", 0) == 0) {
+        cue.sound_class = "VO";
+        cue.category = "dialogue";
+    } else {
+        cue.sound_class = "SFX";
+        cue.category = group.find("ambient") != std::string::npos ? "ambience" : "sfx";
+    }
+}
+
+// SP00 uses FRawDistributionFloat pointing at DistributionFloatUniform
+// objects, not the later scalar Min/Max tags.
+void pc_range(Object* o, const char* key, float& low, float& high) {
+    Object* dist = struct_object(o, key, "Distribution");
+    if (!dist) return;
+    const float constant = get_float(dist, "Constant", low);
+    low = get_float(dist, "Min", constant);
+    high = get_float(dist, "Max", constant);
+    if (high < low) std::swap(low, high);
+}
+
+float pc_midpoint(Object* o, const char* key) {
+    float low = 0, high = 0;
+    pc_range(o, key, low, high);
+    return (low + high) * 0.5f;
+}
+
+std::vector<Object*> read_node(Object* o, AudioNodeInfo& n, int* empty_slots = nullptr) {
+    n.weights = float_array(o, "Weights");
+    n.input_volume = float_array(o, "InputVolume");
+    n.randomize_without_replacement = get_bool(o, "bRandomizeWithoutReplacement", false);
+    n.cross_fade_inputs = array_count(o, "CrossFadeInput");
+    n.loop_indefinitely = get_bool(o, "bLoopIndefinitely", false);
+    n.falloff_distance = get_float(o, "FalloffDistance", 0);
+    n.db_attenuation_at_max = get_float(o, "dBAttenuationAtMax", 0);
+    n.attenuate = get_bool(o, "bAttenuate", true);
+    n.spatialize = get_bool(o, "bSpatialize", true);
+    n.wave_parameter = get_name(o, "WaveParameterName");
+    auto children = object_array(o, "ChildNodes");
+    if (!pc_audio(o)) {
+        n.volume_min = get_float(o, "VolumeMin", n.volume_min);
+        n.volume_max = get_float(o, "VolumeMax", n.volume_max);
+        n.pitch_min = get_float(o, "PitchMin", n.pitch_min);
+        n.pitch_max = get_float(o, "PitchMax", n.pitch_max);
+        n.loop_count = get_float(o, "LoopCountMax", get_float(o, "LoopCountMin", 0));
+        n.delay_min = get_float(o, "DelayMin", 0);
+        n.delay_max = get_float(o, "DelayMax", 0);
+        n.radius_min = get_float(o, "RadiusMin", 0);
+        n.radius_max = get_float(o, "RadiusMax", 0);
+        n.lpf_radius_min = get_float(o, "LPFRadiusMin", 0);
+        n.lpf_radius_max = get_float(o, "LPFRadiusMax", 0);
+        n.distance_model = n.distance_algorithm = get_int(o, "DistanceAlgorithm", 0);
+        return children;
+    }
+    if (n.cls == "SoundNodeModulator") {
+        pc_range(o, "VolumeModulation", n.volume_min, n.volume_max);
+        pc_range(o, "PitchModulation", n.pitch_min, n.pitch_max);
+    } else if (n.cls == "SoundNodeDelay") {
+        pc_range(o, "DelayDuration", n.delay_min, n.delay_max);
+    } else if (n.cls == "SoundNodeLooping") {
+        n.loop_count = pc_midpoint(o, "LoopCount");
+    } else if (n.cls == "SoundNodeAttenuation") {
+        n.radius_min = pc_midpoint(o, "MinRadius");
+        n.radius_max = pc_midpoint(o, "MaxRadius");
+        if (get_bool(o, "bAttenuateWithLowPassFilter")) {
+            n.lpf_radius_min = pc_midpoint(o, "LPFMinRadius");
+            n.lpf_radius_max = pc_midpoint(o, "LPFMaxRadius");
+        }
+        n.distance_model = n.distance_algorithm = get_int(o, "DistanceModel");
+    }
+    // Silent input sockets are serialized as index 0. Compact their matching
+    // coefficients too, otherwise Random can pick a nonexistent child.
+    if (n.cls == "SoundNodeRandom") n.weights.resize(children.size(), 1.f);
+    if (!n.input_volume.empty()) n.input_volume.resize(children.size(), 1.f);
+    for (size_t i = children.size(); i-- > 0;) {
+        if (children[i]) continue;
+        if (empty_slots) ++*empty_slots;
+        children.erase(children.begin() + i);
+        if (i < n.weights.size()) n.weights.erase(n.weights.begin() + i);
+        if (i < n.input_volume.size()) n.input_volume.erase(n.input_volume.begin() + i);
+    }
+    return children;
+}
+
 struct Builder {
     explicit Builder(Linker& l) : lk(l) {}
     Linker& lk;
@@ -771,7 +936,7 @@ struct Builder {
         w.sample_rate = int(get_int(o, "SampleRate", 0));
         w.channels = int(get_int(o, "NumChannels", 0));
         w.duration = get_float(o, "Duration", 0);
-        w.raw_pcm_bytes = get_int(o, "RawPCMDataSize", 0);
+        w.raw_pcm_bytes = get_int(o, pc_audio(o) ? "SampleDataSize" : "RawPCMDataSize", 0);
         w.looping_sound = get_bool(o, "bLoopingSound", false);
         w.procedural = get_bool(o, "bProcedural", false);
         w.mature = get_bool(o, "bMature", false);
@@ -780,6 +945,7 @@ struct Builder {
         w.compression_quality = get_int(o, "CompressionQuality", 0);
         w.spoken_text = get_str(o, "SpokenText");
         w.subtitle_count = array_count(o, "Subtitles") + array_count(o, "LocalizedSubtitles");
+        if (pc_audio(o) && w.subtitle_count) read_subtitles(o, w);
         if (w.channels <= 0 && w.xma.channels > 0) w.channels = w.xma.channels;
         std::string err;
         if (!audio_read_wave_payload(*o->package, o->export_index, &w, &err)) {
@@ -800,6 +966,12 @@ struct Builder {
 
     int capture_node(Object* o, int parent, int depth, AudioCueInfo* cue) {
         if (!o || depth > 64) return -1;
+        // The offline cook streams localization after MeRuntime::boot. The
+        // original child still points at the linker's import placeholder.
+        if (o->synthesized && lk.profile() == GameProfile::MirrorsEdge) {
+            Object* wave = lk.find(o->path(), "SoundNodeWave");
+            if (wave && wave->is_a(wave_class)) o = wave;
+        }
         if (visited_nodes.count(o)) return -1;
         visited_nodes.insert(o);
         if (!o->cls) { ++out->graph_missing; return -1; }
@@ -808,30 +980,7 @@ struct Builder {
         n.cls = class_name(o);
         n.parent = parent;
         n.depth = depth;
-        // Common scalar parameters, present on the classes that use them.
-        n.volume_min = get_float(o, "VolumeMin", n.volume_min);
-        n.volume_max = get_float(o, "VolumeMax", n.volume_max);
-        n.pitch_min = get_float(o, "PitchMin", n.pitch_min);
-        n.pitch_max = get_float(o, "PitchMax", n.pitch_max);
-        n.weights = float_array(o, "Weights");
-        n.input_volume = float_array(o, "InputVolume");
-        n.randomize_without_replacement = get_bool(o, "bRandomizeWithoutReplacement", false);
-        n.cross_fade_inputs = array_count(o, "CrossFadeInput");
-        n.loop_indefinitely = get_bool(o, "bLoopIndefinitely", false);
-        n.loop_count = get_float(o, "LoopCountMax", get_float(o, "LoopCountMin", 0));
-        n.delay_min = get_float(o, "DelayMin", 0);
-        n.delay_max = get_float(o, "DelayMax", 0);
-        n.radius_min = get_float(o, "RadiusMin", 0);
-        n.radius_max = get_float(o, "RadiusMax", 0);
-        n.lpf_radius_min = get_float(o, "LPFRadiusMin", 0);
-        n.lpf_radius_max = get_float(o, "LPFRadiusMax", 0);
-        n.falloff_distance = get_float(o, "FalloffDistance", 0);
-        n.db_attenuation_at_max = get_float(o, "dBAttenuationAtMax", 0);
-        n.distance_algorithm = get_int(o, "DistanceAlgorithm", 0);
-        n.distance_model = n.distance_algorithm;
-        n.attenuate = get_bool(o, "bAttenuate", true);
-        n.spatialize = get_bool(o, "bSpatialize", true);
-        n.wave_parameter = get_name(o, "WaveParameterName");
+        const auto children = read_node(o, n, &out->empty_slots);
 
         if (!n.loop_indefinitely && n.loop_count > 0 && cue->loop_count < 0)
             cue->loop_count = int32_t(n.loop_count);
@@ -860,7 +1009,6 @@ struct Builder {
         ++out->graph_nodes;
         cue->max_depth = std::max(cue->max_depth, depth);
 
-        std::vector<Object*> children = object_array(o, "ChildNodes");
         for (Object* child : children) {
             if (!child) {
                 ++out->graph_missing;
@@ -869,6 +1017,7 @@ struct Builder {
             const int ci = capture_node(child, index, depth + 1, cue);
             if (ci >= 0) cue->nodes[size_t(index)].children.push_back(ci);
         }
+        if (pc_audio(o)) visited_nodes.erase(o);  // shared leaves can occupy multiple slots
         return index;
     }
 
@@ -878,8 +1027,7 @@ struct Builder {
         c.package = pkg_of(o);
         c.path = object_path(o);
         c.name = names().str(o->name);
-        c.sound_class = get_name(o, "SoundClass");
-        c.sound_group = get_name(o, "SoundGroup");
+        read_sound_group(o, c);
         c.volume_multiplier = get_float(o, "VolumeMultiplier", 1.0f);
         c.pitch_multiplier = get_float(o, "PitchMultiplier", 1.0f);
         c.duration = get_float(o, "Duration", 0);
@@ -888,7 +1036,6 @@ struct Builder {
         c.override_attenuation = get_bool(o, "bOverrideAttenuation", false);
         c.facefx_group = get_str(o, "FaceFXGroupName");
         c.facefx_anim = get_str(o, "FaceFXAnimName");
-        c.category = audio_category_for_class(c.sound_class);
         visited_nodes.clear();
         if (Object* first = get_object(o, "FirstNode")) {
             c.first_node = capture_node(first, -1, 0, &c);
@@ -1001,7 +1148,8 @@ struct LiveCapture {
 
     // Streaming leaves a synthesized, classless import when the localized
     // UPK is absent. Its outer chain still carries the full wave path. Check
-    // the import class before looking it up in the converter's INT keyspace.
+    // the import class before looking it up. PC selects the language by
+    // manifest directory; both languages use the same logical LOC key.
     int imported_wave(Object* o, int parent, int depth) {
         if (!resolve || !package || !o->synthesized || o->package ||
             o->kind != ObjKind::Object) return -1;
@@ -1016,7 +1164,7 @@ struct LiveCapture {
             n.cls = "SoundNodeWave";
             n.depth = depth;
             n.parent = parent;
-            n.wave_package = cue->package + "_LOC_INT";
+            n.wave_package = cue->package + (package->summary().is_me() ? "_LOC" : "_LOC_INT");
             n.path = n.wave_object = path;
             if (!resolve(n)) return -1;
             ++cue->node_classes[n.cls];
@@ -1031,35 +1179,16 @@ struct LiveCapture {
         if (!o || depth > 64) return -1;
         if (visited.count(o)) return -1;
         visited.insert(o);
-        if (!o->cls) return imported_wave(o, parent, depth);
+        if (!o->cls) {
+            if (package && package->summary().is_me()) visited.erase(o);
+            return imported_wave(o, parent, depth);
+        }
         AudioNodeInfo n;
         n.path = object_path(o);
         n.cls = class_name(o);
         n.parent = parent;
         n.depth = depth;
-        n.volume_min = get_float(o, "VolumeMin", n.volume_min);
-        n.volume_max = get_float(o, "VolumeMax", n.volume_max);
-        n.pitch_min = get_float(o, "PitchMin", n.pitch_min);
-        n.pitch_max = get_float(o, "PitchMax", n.pitch_max);
-        n.weights = float_array(o, "Weights");
-        n.input_volume = float_array(o, "InputVolume");
-        n.randomize_without_replacement = get_bool(o, "bRandomizeWithoutReplacement", false);
-        n.cross_fade_inputs = array_count(o, "CrossFadeInput");
-        n.loop_indefinitely = get_bool(o, "bLoopIndefinitely", false);
-        n.loop_count = get_float(o, "LoopCountMax", get_float(o, "LoopCountMin", 0));
-        n.delay_min = get_float(o, "DelayMin", 0);
-        n.delay_max = get_float(o, "DelayMax", 0);
-        n.radius_min = get_float(o, "RadiusMin", 0);
-        n.radius_max = get_float(o, "RadiusMax", 0);
-        n.lpf_radius_min = get_float(o, "LPFRadiusMin", 0);
-        n.lpf_radius_max = get_float(o, "LPFRadiusMax", 0);
-        n.falloff_distance = get_float(o, "FalloffDistance", 0);
-        n.db_attenuation_at_max = get_float(o, "dBAttenuationAtMax", 0);
-        n.distance_algorithm = get_int(o, "DistanceAlgorithm", 0);
-        n.distance_model = n.distance_algorithm;
-        n.attenuate = get_bool(o, "bAttenuate", true);
-        n.spatialize = get_bool(o, "bSpatialize", true);
-        n.wave_parameter = get_name(o, "WaveParameterName");
+        const auto children = read_node(o, n);
         if (!n.loop_indefinitely && n.loop_count > 0 && cue->loop_count < 0)
             cue->loop_count = int32_t(n.loop_count);
         if (is_wave(o)) {
@@ -1074,12 +1203,12 @@ struct LiveCapture {
         cue->nodes.push_back(n);
         ++cue->node_classes[n.cls];
         cue->max_depth = std::max(cue->max_depth, depth);
-        std::vector<Object*> children = object_array(o, "ChildNodes");
         for (Object* child : children) {
             if (!child) continue;
             const int ci = capture(child, index, depth + 1);
             if (ci >= 0) cue->nodes[size_t(index)].children.push_back(ci);
         }
+        if (pc_audio(o)) visited.erase(o);
         return index;
     }
 };
@@ -1096,8 +1225,7 @@ bool audio_capture_cue(Object* cue, AudioCueInfo* out, const AudioImportedWave& 
         path = path.substr(out->package.size() + 1);
     out->path = path;
     out->name = names().str(cue->name);
-    out->sound_class = get_name(cue, "SoundClass");
-    out->sound_group = get_name(cue, "SoundGroup");
+    read_sound_group(cue, *out);
     out->volume_multiplier = get_float(cue, "VolumeMultiplier", 1.0f);
     out->pitch_multiplier = get_float(cue, "PitchMultiplier", 1.0f);
     out->duration = get_float(cue, "Duration", 0);
@@ -1106,7 +1234,6 @@ bool audio_capture_cue(Object* cue, AudioCueInfo* out, const AudioImportedWave& 
     out->override_attenuation = get_bool(cue, "bOverrideAttenuation", false);
     out->facefx_group = get_str(cue, "FaceFXGroupName");
     out->facefx_anim = get_str(cue, "FaceFXAnimName");
-    out->category = audio_category_for_class(out->sound_class);
     LiveCapture cap;
     cap.cue = out;
     cap.package = cue->package;

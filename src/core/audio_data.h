@@ -13,7 +13,9 @@
 // CookedPS3 has a fourth inline bulk record with one or more MSF containers.
 // Each type-7 MSF holds an independent MP3 bitstream. Decoding both platforms
 // is an offline host job (amr_audio calls FFmpeg). The Vita side sees only the
-// converted files and the cue graph below.
+// converted files and the cue graph below. Mirror's Edge PC v536/43 instead
+// uses four inline LE byte bulks. For Vorbis the payload includes the Ogg
+// container; for a PCM16 WAVE it is just the interleaved LE sample data.
 #pragma once
 
 #include <cstddef>
@@ -66,6 +68,11 @@ struct AudioMp3Stream {
     uint32_t bytes;
 };
 
+struct AudioSubtitle {
+    std::string text;
+    float time = 0;
+};
+
 // One SoundNodeWave object and its cooked payload.
 struct AudioWaveInfo {
     std::string package;
@@ -85,6 +92,7 @@ struct AudioWaveInfo {
     int32_t compression_quality = 0;
     std::string spoken_text;
     int32_t subtitle_count = 0;
+    std::vector<AudioSubtitle> subtitles;
 
     AudioCodec codec = AudioCodec::Unknown;
     AudioXmaHeader xma;
@@ -214,6 +222,7 @@ struct AudioInventory {
     int wave_problems = 0;
     int graph_nodes = 0;
     int graph_missing = 0;  // graph edges to None or to a missing object
+    int empty_slots = 0;    // explicit null PC ChildNodes, not unresolved references
     int shared_waves = 0;   // waves pulled in from outside the level packages
 
     std::map<std::string, int> waves_per_package;

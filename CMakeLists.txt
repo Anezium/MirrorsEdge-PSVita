@@ -317,6 +317,8 @@ else()
   target_link_libraries(me_boot PRIVATE amr_core)
   add_executable(me_cook_assets tools/me_cook_assets.cpp)
   target_link_libraries(me_cook_assets PRIVATE amr_core)
+  add_executable(me_cook_audio tools/me_cook_audio.cpp)
+  target_link_libraries(me_cook_audio PRIVATE amr_core)
   add_executable(me_cook_scene tools/me_cook_scene.cpp src/vita/scene_file.cpp src/vita/scene_batch.cpp)
   target_link_libraries(me_cook_scene PRIVATE amr_core)
   add_executable(me_cook_collision tools/me_cook_collision.cpp)
@@ -422,6 +424,7 @@ else()
     tests/unit/test_anim.cpp tests/unit/test_animtree.cpp tests/unit/test_actor_collision.cpp
     tests/unit/test_gxm_swizzle.cpp
     tests/unit/test_audio.cpp
+    tests/unit/test_me_audio.cpp
     tests/unit/test_audio_runtime.cpp
     tests/unit/test_audio_prefetch.cpp
     tests/unit/test_audio_ring.cpp

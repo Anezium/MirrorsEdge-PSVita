@@ -1,0 +1,241 @@
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <vector>
+
+#include "core/audio_data.h"
+#include "core/audio_runtime.h"
+#include "core/me_runtime.h"
+#include "core/package.h"
+#include "core/props.h"
+#include "core/world.h"
+#include "test.h"
+
+using namespace amr;
+
+namespace {
+
+// One synthetic v536/43 export. Include the two tag layouts that differ from
+// the console cook, and use absolute logical offsets for all four bulks.
+struct PcWave {
+    std::vector<uint8_t> bytes;
+    size_t tail, data;
+
+    void word(uint32_t n) {
+        for (int i = 0; i < 4; ++i) bytes.push_back(uint8_t(n >> (8 * i)));
+    }
+    void patch(size_t at, uint32_t n) {
+        for (int i = 0; i < 4; ++i) bytes[at + i] = uint8_t(n >> (8 * i));
+    }
+    void bulk(uint32_t n) {
+        word(0); word(n); word(n); word(bytes.size() + 4);
+    }
+    PcWave() {
+        word(kPackageTag); word(536 | (43 << 16)); word(0); word(0); word(8);
+        const size_t tables = bytes.size();
+        bytes.resize(tables + 28 + 16, 0);
+        word(0); word(3716); word(60); word(0); word(0); word(0); word(0);
+        patch(tables, 4); patch(tables + 4, bytes.size());
+        for (std::string name : {"None", "Probe", "BoolProperty", "ByteProperty"}) {
+            word(name.size() + 1);
+            bytes.insert(bytes.end(), name.begin(), name.end());
+            bytes.push_back(0);
+            word(0); word(0);
+        }
+        const size_t ex = bytes.size();
+        patch(tables + 8, 1); patch(tables + 12, ex); patch(tables + 20, ex);
+        bytes.resize(ex + 72, 0);
+        const size_t body = bytes.size();
+        patch(8, body); patch(ex + 12, 1); patch(ex + 36, body); patch(tables + 24, body);
+        word(0);
+        word(1); word(0); word(2); word(0); word(0); word(0); word(1);
+        word(1); word(0); word(3); word(0); word(1); word(0); bytes.push_back(7);
+        word(0); word(0);
+        tail = bytes.size();
+        bulk(0); bulk(58);
+        data = bytes.size();
+        bytes.insert(bytes.end(), {'O','g','g','S',0,2});
+        bytes.resize(data + 26, 0);
+        bytes.insert(bytes.end(), {1,30,1,'v','o','r','b','i','s'});
+        word(0); bytes.push_back(2); word(44100);
+        bytes.resize(data + 58, 0);
+        bulk(0); bulk(0);
+        patch(ex + 32, bytes.size() - body);
+    }
+
+    bool read(AudioWaveInfo& wave) const {
+        std::string error;
+        auto pkg = Package::load("TestPC", bytes, &error);
+        CHECK(pkg != nullptr);
+        return pkg && audio_read_wave_payload(*pkg, 0, &wave, &error);
+    }
+};
+
+}  // namespace
+
+TEST(me_audio_pc_wave_uses_logical_bulk_offsets_and_vorbis_info) {
+    PcWave pc;
+    AudioWaveInfo wave;
+    CHECK(pc.read(wave));
+    CHECK(wave.codec == AudioCodec::OggVorbis);
+    CHECK_EQ(wave.payload_offset, pc.data);
+    CHECK_EQ(wave.payload_bytes, 58u);
+    CHECK_EQ(wave.channels, 2);
+    CHECK_EQ(wave.sample_rate, 44100);
+}
+
+TEST(me_audio_pc_wave_rejects_bad_extents_and_conflicting_tags) {
+    for (size_t off : {0u, 12u, 16u, 20u, 24u, 28u, 90u, 118u}) {
+        PcWave pc;
+        pc.patch(pc.tail + off, UINT32_MAX);
+        AudioWaveInfo wave;
+        CHECK(!pc.read(wave));
+        CHECK(!wave.problem.empty());
+    }
+    PcWave pc;
+    AudioWaveInfo wave;
+    wave.sample_rate = 22050;
+    CHECK(!pc.read(wave));
+    wave.sample_rate = 44100;
+    pc.bytes[pc.data + 29] = 'X';
+    CHECK(!pc.read(wave));
+}
+
+TEST(me_audio_pc_raw_pcm_skips_padded_riff_chunks) {
+    PcWave pc;
+    pc.bytes.resize(pc.tail);
+    pc.bulk(58);
+    const size_t riff = pc.bytes.size();
+    pc.word(0x46464952); pc.word(50); pc.word(0x45564157);  // RIFF, WAVE
+    pc.word(0x20746d66); pc.word(16);  // fmt
+    pc.word(0x00010001); pc.word(22050); pc.word(44100); pc.word(0x00100002);
+    pc.word(0x4b4e554a); pc.word(1); pc.bytes.insert(pc.bytes.end(), {42, 0});
+    pc.word(0x61746164); pc.word(4); pc.word(0x80007fff);
+    pc.bulk(0); pc.bulk(0); pc.bulk(0);
+    AudioWaveInfo wave;
+    CHECK(pc.read(wave));
+    CHECK(wave.codec == AudioCodec::Pcm16);
+    CHECK_EQ(wave.payload_offset, riff + 54);
+    CHECK_EQ(wave.payload_bytes, 4u);
+    CHECK_EQ(wave.channels, 1);
+    CHECK_EQ(wave.sample_rate, 22050);
+    pc.patch(riff + 50, 5);
+    CHECK(!pc.read(wave));
+}
+
+TEST(me_audio_pc_cue_uses_sound_group_and_float_distributions) {
+    std::string error;
+    auto pkg = Package::load("TestPC", PcWave().bytes, &error);
+    CHECK(pkg != nullptr);
+    Class cue_type, node_type, uniform_type;
+    cue_type.name = names().make("SoundCue");
+    node_type.name = names().make("SoundNodeModulator");
+    uniform_type.name = names().make("DistributionFloatUniform");
+    Property first, group, pitch, distribution, low, high;
+    first.name = names().make("FirstNode"); first.pk = PropKind::Object;
+    group.name = names().make("SoundGroup"); group.pk = PropKind::Name; group.offset = sizeof(Object*);
+    cue_type.own_props = {&first, &group};
+    ScriptStruct raw;
+    raw.kind = ObjKind::ScriptStruct;
+    distribution.name = names().make("Distribution"); distribution.pk = PropKind::Object;
+    raw.own_props = {&distribution};
+    pitch.name = names().make("PitchModulation"); pitch.pk = PropKind::Struct; pitch.ref = &raw;
+    node_type.own_props = {&pitch};
+    low.name = names().make("Min"); low.pk = PropKind::Float;
+    high.name = names().make("Max"); high.pk = PropKind::Float; high.offset = sizeof(float);
+    uniform_type.own_props = {&low, &high};
+    float range[] = {0.8f, 1.2f};
+    Object uniform, node, cue;
+    uniform.cls = &uniform_type; uniform.props = reinterpret_cast<uint8_t*>(range);
+    Object* ref = &uniform;
+    node.cls = &node_type; node.package = pkg.get(); node.props = reinterpret_cast<uint8_t*>(&ref);
+    struct { Object* first; Name group; } values{&node, names().make("InGameMusic")};
+    cue.cls = &cue_type; cue.package = pkg.get(); cue.props = reinterpret_cast<uint8_t*>(&values);
+    AudioCueInfo captured;
+    CHECK(audio_capture_cue(&cue, &captured));
+    CHECK(captured.sound_group == "InGameMusic");
+    CHECK(captured.sound_class == "Music");
+    CHECK(captured.category == "music");
+    CHECK_EQ(captured.nodes.size(), 1u);
+    if (captured.nodes.empty()) return;
+    CHECK_NEAR(captured.nodes[0].pitch_min, 0.8, 1e-5);
+    CHECK_NEAR(captured.nodes[0].pitch_max, 1.2, 1e-5);
+}
+
+TEST(me_audio_pc_random_keeps_weights_aligned_across_empty_and_shared_slots) {
+    std::string error;
+    auto pkg = Package::load("TestPC", PcWave().bytes, &error);
+    CHECK(pkg != nullptr);
+    Class cue_type, random_type, wave_type;
+    cue_type.name = names().make("SoundCue");
+    random_type.name = names().make("SoundNodeRandom");
+    wave_type.name = names().make("SoundNodeWave");
+    Property first, children, weights, child, weight;
+    first.name = names().make("FirstNode"); first.pk = PropKind::Object;
+    cue_type.own_props = {&first};
+    child.kind = weight.kind = ObjKind::Property;
+    child.pk = PropKind::Object; weight.pk = PropKind::Float;
+    children.name = names().make("ChildNodes"); children.pk = PropKind::Array; children.ref = &child;
+    weights.name = names().make("Weights"); weights.pk = PropKind::Array; weights.ref = &weight;
+    weights.offset = sizeof(ScriptArray);
+    random_type.own_props = {&children, &weights};
+    Object wave, random, cue;
+    wave.cls = &wave_type; wave.package = pkg.get();
+    Object* inputs[] = {&wave, nullptr, &wave};
+    float gains[] = {1.f, 100.f, 3.f};
+    ScriptArray values[] = {{inputs, 3, 3}, {gains, 3, 3}};
+    random.cls = &random_type; random.package = pkg.get(); random.props = reinterpret_cast<uint8_t*>(values);
+    Object* ref = &random;
+    cue.cls = &cue_type; cue.package = pkg.get(); cue.props = reinterpret_cast<uint8_t*>(&ref);
+    AudioCueInfo captured;
+    CHECK(audio_capture_cue(&cue, &captured));
+    CHECK(!captured.nodes.empty());
+    if (captured.nodes.empty()) return;
+    CHECK_EQ(captured.nodes[0].children.size(), 2u);
+    CHECK(captured.nodes[0].weights == std::vector<float>({1.f, 3.f}));
+}
+
+TEST(me_audio_retail_localized_playback_without_streaming_loc_packages) {
+    const char* root = std::getenv("ME_AUDIO_DATA_ROOT");
+    const char* banks = std::getenv("ME_AUDIO_BANKS");
+    if (!root || !banks) {
+        std::printf("    SKIP: ME_AUDIO_DATA_ROOT or ME_AUDIO_BANKS unset\n");
+        return;
+    }
+    std::vector<int16_t> french;
+    for (const std::string lang : {"FRA", "INT"}) {
+        MeRuntime runtime;
+        const bool booted = runtime.boot(root, lang, [](const auto& s) {
+            if (s.rfind("ERROR", 0) == 0) std::puts(s.c_str());
+        });
+        CHECK(booted);
+        if (!booted) return;
+        {
+            World world(runtime.linker, *runtime.vm);
+            const auto saved = audio_options();
+            AudioRuntimeOptions options;
+            options.asset_dir = std::string(banks) + "/" + lang;
+            options.capture = true;
+            audio_set_options(options);
+            register_audio_natives(*runtime.vm, world);
+            audio_set_options(saved);
+            auto* audio = audio_instance(*runtime.vm);
+            CHECK(audio && audio->ready());
+            if (!audio || !audio->ready()) return;
+            auto* cue = audio->find_cue("A_VO_SP00_CUE.Single.A_VO_SP00_Hint_5_1_Celeste_Cue");
+            CHECK(audio->play_director_cue(cue, 1, 1) != 0);
+            for (int i = 0; i < 540; ++i) audio->tick(1.f / 60);
+            audio->flush_output();
+            const auto& pcm = audio->mixer().captured();
+            CHECK_EQ(pcm.size(), 9u * 48000 * 2);
+            CHECK(std::any_of(pcm.begin(), pcm.end(), [](int16_t v) { return v != 0; }));
+            CHECK_EQ(audio->stats().errors, 0);
+            CHECK(!audio->stats().output_failed);
+            if (lang == "FRA") french = pcm;
+            else CHECK(pcm != french);
+        }
+        CHECK(audio_instance() == nullptr);
+    }
+}
