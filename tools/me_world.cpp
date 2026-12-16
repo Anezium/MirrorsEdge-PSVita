@@ -266,6 +266,38 @@ void check_intro(MeWorld& session, const GameStartup& game, MeHud& hud) {
     std::printf("intro checkpoint x=%.1f -> %.1f track=%d\n", before.x, after.x, last_track);
     require(last_track == 1 && last_move == 1 && after.x < before.x - 100 &&
             previous.find("franchir ce vide") != std::string::npos, "checkpoint restart did not restore the course");
+
+    // Jump too early. The long fall uses the full scripted restart, unlike
+    // the pause command which only invokes ReStartCurrentMovementChallengeLight.
+    for (int i = 0; i < 140 && w.get_vec(game.pawn, "Location").x < -1750.f; ++i) tick(0, 0);
+    const auto takeoff = w.get_vec(game.pawn, "Location");
+    require(takeoff.x >= -1750.f && takeoff.x < -1700.f, "missed the early takeoff window");
+    const auto fall_bytes = audio->mixer().encoded_bytes();
+    bool fell = false, reset = false;
+    for (int i = 0; i < 380; ++i) {
+        tick(i < 12 ? MeL1 : 0, i < 105 ? 0 : 128);
+        const auto pos = w.get_vec(game.pawn, "Location");
+        if (last_move == 2 && pos.z < takeoff.z - 1000.f) fell = true;
+        if (fell && last_track == 1 && last_move == 1 && std::abs(pos.x - after.x) < 25.f &&
+            std::abs(pos.z - after.z) < 25.f && previous.empty()) {
+            reset = true;
+            break;
+        }
+    }
+    std::printf("intro fall=%d reset=%d track=%d x=%.1f new_bytes=%zu\n", fell, reset, last_track,
+                w.get_vec(game.pawn, "Location").x, audio->mixer().encoded_bytes() - fall_bytes);
+    require(fell && reset, "missed jump did not restore the first course");
+    // A full restart clears the old scene. Only crossing checkpoint 106
+    // again should bring back the instruction.
+    for (int i = 0; i < 12; ++i) tick(0);
+    for (int i = 0; i < 140 && w.get_vec(game.pawn, "Location").x < -1650.f; ++i) tick(0, 0);
+    require(w.get_vec(game.pawn, "Location").x >= -1650.f, "input locked after fall");
+    require(previous.find("franchir ce vide") != std::string::npos, "missing prompt on second approach");
+    for (int i = 0; i < 105; ++i) tick(i < 12 ? MeL1 : 0, 0);
+    for (int i = 0; i < 12; ++i) tick(0);
+    std::printf("intro gap track=%d move=%d x=%.1f\n", last_track, last_move, w.get_vec(game.pawn, "Location").x);
+    require(last_track == 2 && last_move == 1 && previous.find("glisser") != std::string::npos,
+            "successful retry did not start the slide challenge");
 }
 
 void trace_pad(MeWorld& session, const GameStartup& game, const std::vector<PadSample>& samples) {

@@ -62,6 +62,57 @@ void get_ts(Vm& vm, Frame& f, Object*, uint8_t* result) {
     if (result) std::memcpy(result, &system, sizeof system);
 }
 
+void get_scene_client(Vm& vm, Frame& f, Object*, uint8_t* result) {
+    vm.finish(f);
+    auto* client = state(vm, f).scene_client;
+    if (result) std::memcpy(result, &client, sizeof client);
+}
+
+// Kismet renders tutorial messages through MeHud, not the PC scene stack.
+// Keep a single VM-owned scene handle for the script's find/close sequence.
+bool message_active(const MeNativeState& s) {
+    return s.hud && !s.hud->state().prompt.empty();
+}
+
+void find_scene(Vm& vm, Frame& f, Object* client, uint8_t* result) {
+    const auto tag = vm.get_name(f);
+    auto* owner = vm.get_object(f);
+    vm.finish(f);
+    const auto& s = state(vm, f);
+    Object* scene = nullptr;
+    if (client == s.scene_client && !owner && tag == names().make("TutorialMessage") && message_active(s))
+        scene = s.tutorial_message;
+    if (result) std::memcpy(result, &scene, sizeof scene);
+}
+
+void scene_active(Vm& vm, Frame& f, Object* scene, uint8_t* result) {
+    const bool top = vm.get_bool(f);
+    vm.finish(f);
+    const auto& s = state(vm, f);
+    const uint32_t active = scene == s.tutorial_message && message_active(s) &&
+                            (!top || s.hud->state().menu == MeHudMenu::None);
+    if (result) std::memcpy(result, &active, sizeof active);
+}
+
+void previous_scene(Vm& vm, Frame& f, Object* scene, uint8_t* result) {
+    vm.get_bool(f);  // bRequireMatchingPlayerOwner
+    vm.finish(f);
+    // The training overlay is the only scene. Pause and objectives are
+    // menu states in the same HUD, not underlying PC scene instances.
+    if (scene != state(vm, f).tutorial_message) vm.fail(&f, "unknown PC scene stack");
+    Object* previous = nullptr;
+    if (result) std::memcpy(result, &previous, sizeof previous);
+}
+
+void close_scene(Vm& vm, Frame& f, Object* client, uint8_t* result) {
+    auto* scene = vm.get_object(f);
+    vm.finish(f);
+    const auto& s = state(vm, f);
+    const uint32_t closed = client == s.scene_client && scene == s.tutorial_message && message_active(s);
+    if (closed) s.hud->clear_prompt();
+    if (result) std::memcpy(result, &closed, sizeof closed);
+}
+
 template<bool MeNativeState::Tilt::*option>
 void tilt_option(Vm& vm, Frame& f, Object* self, uint8_t*) {
     const bool requested = vm.get_bool(f);
@@ -204,6 +255,11 @@ void register_pc_startup(Vm& vm) {
     const struct { const char* path; NativeFn fn; } entries[] = {
         {"Core.Object.QuatFromRotator", from_rotator},
         {"Engine.Camera.CheckViewTarget", check_view_target},
+        {"Engine.UIRoot.GetSceneClient", get_scene_client},
+        {"Engine.GameUISceneClient.FindSceneByTag", find_scene},
+        {"Engine.UIScene.IsSceneActive", scene_active},
+        {"Engine.UIScene.GetPreviousScene", previous_scene},
+        {"Engine.UISceneClient.CloseScene", close_scene},
         {"Engine.GameInfo.IsPhysXEnhanced", physx_enhanced},
         {"Engine.WorldInfo.GetModifiedPostProcessSettings", modified_post},
         {"TdGame.TdPlayerController.SetNearClippingPlane", set_near_clip},
@@ -360,6 +416,13 @@ MeHud& MeWorld::enable_hud(MeHudLanguage language) {
     if (!audio || !messages || !world.kismet() || hud_ || player_)
         throw std::logic_error("HUD requires a prepared tutorial before login");
     hud_ = std::make_unique<MeHud>(runtime_.config, language);
+    auto* client = runtime_.linker.find_class("TdGame.TdGameUISceneClient");
+    auto* message = runtime_.linker.find_class("TdGame.TdUIScene_TutorialHUDMessage");
+    if (!client || !message) throw std::runtime_error("missing tutorial HUD classes");
+    state_.scene_client = runtime_.vm->new_object(client, world.game_engine(), names().make("SceneClient"));
+    state_.tutorial_message = runtime_.vm->new_object(message, state_.scene_client, names().make("TutorialMessage"));
+    world.set_object(state_.tutorial_message, "SceneClient", state_.scene_client);
+    state_.hud = hud_.get();
     hud_->enter_game();
     hud_->set_resume_only(true);
     auto milliseconds = [](double seconds) -> uint32_t {

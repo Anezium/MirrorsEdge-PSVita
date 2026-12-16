@@ -22,6 +22,9 @@ struct MeNativeState {
     };
     std::unordered_map<Object*, Tilt> tilt;
     Object* ts_system = nullptr;
+    MeHud* hud = nullptr;
+    Object* scene_client = nullptr;
+    Object* tutorial_message = nullptr;
     float near_clip = 10.f;
 };
 
