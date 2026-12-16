@@ -6,6 +6,20 @@
 
 using namespace amr;
 
+TEST(me_parkour_projects_in_3d_and_returns_segment_units) {
+    const Vec3 samples[]{{0,0,0}, {0,0,0}, {0,0,8}, {6,0,8}};
+    Vec3 p{2,0,3};
+    CHECK(me_closest_spline_point(samples, 4, p, p) == 1.375f);
+    CHECK(p.x == 0 && p.z == 3);
+    CHECK(me_closest_spline_point(samples, 4, {3,1,8}, p) == 2.5f);
+    CHECK(p.x == 3 && p.y == 0 && p.z == 8);
+    CHECK(me_closest_spline_point(samples, 4, {12,0,8}, p) == 3);
+    CHECK(p.x == 6 && p.z == 8);
+    CHECK(me_closest_spline_point(samples, 4, {0,0,1}, p, 2) == 2);
+    CHECK(p.z == 8);
+    CHECK(me_closest_spline_point(nullptr, 0, {}, p) < 0);
+}
+
 TEST(me_parkour_vault_respects_script_speed_and_lands_on_target) {
     const auto first = me_vault_velocity({-60, 0, 80}, 250, 0, -800, .1f, false);
     CHECK(first.x == -150 && first.y == 0 && first.z == 200);

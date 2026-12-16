@@ -22,6 +22,9 @@ enum MeButton : uint32_t {
 Vec3 me_vault_velocity(Vec3 remaining, float speed, float vertical, float gravity,
                        float dt, bool arc);
 
+// TdMovementVolume uses segment units for projection, normalized time for slope.
+float me_closest_spline_point(const Vec3* points, int count, Vec3 pos, Vec3& closest, int hint = 0);
+
 class MeParkourInput {
 public:
     MeParkourInput() = default;
@@ -32,6 +35,10 @@ public:
 
 private:
     void apply_root_motion(World& w, Object* pawn);
+    void check_traversal(MeWorld& session, Object* pawn, float dt);
+    Object* beam_ = nullptr;
+    Object* zip_ = nullptr;
+    bool volumes_ready_ = false;
     struct Clip {
         AnimTrack root;
         float length;

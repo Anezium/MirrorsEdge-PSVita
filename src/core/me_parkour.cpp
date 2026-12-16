@@ -17,6 +17,34 @@
 #include "ue_math.h"
 
 namespace amr {
+float me_closest_spline_point(const Vec3* points, int count, Vec3 pos, Vec3& closest, int hint) {
+    if (!points || count < 1) {
+        closest = {};
+        return -1;
+    }
+    const int first = std::clamp(hint, 0, std::max(0, count - 2));
+    float param = float(first), best = -1;
+    Vec3 nearest = points[first];
+    for (int i = first; i + 1 < count; ++i) {
+        const auto a = points[i], b = points[i+1];
+        const float x = b.x - a.x, y = b.y - a.y, z = b.z - a.z;
+        const float len2 = x*x + y*y + z*z;
+        if (len2 <= 0) continue;
+        const float dot = (pos.x - a.x)*x + (pos.y - a.y)*y + (pos.z - a.z)*z;
+        const float t = std::clamp(dot / len2, 0.f, 1.f);
+        const Vec3 p{a.x + t*x, a.y + t*y, a.z + t*z};
+        const float dx = pos.x-p.x, dy = pos.y-p.y, dz = pos.z-p.z;
+        const float d2 = dx*dx + dy*dy + dz*dz;
+        if (best < 0 || d2 < best) {
+            best = d2;
+            nearest = p;
+            param = float(i) + t;
+        }
+    }
+    closest = nearest;
+    return param;
+}
+
 namespace {
 // GOG 41238 DefaultInput.ini, gameplay clauses of GBA_* only. Keep the
 // face-button aliases used by MeHud; move ReactionTime to the logical R2.
@@ -255,7 +283,15 @@ void landing_surface(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     SweepHit hit;
     uint32_t soft = 0;
     if (movement_hit(w, pawn, pos, end, {5.f, 5.f, 5.f}, 0x24c6, hit) && hit.normal.z > .9f) {
-        auto* phys = hit.producer_phys_material;
+        auto* phys = w.get_object(hit.component, "PhysMaterialOverride");
+        if (!phys) phys = hit.producer_phys_material;
+        // ALC3 primitive hits retain the component, not the PC body material.
+        if (!phys && (hit.source == CollisionSource::Convex || hit.source == CollisionSource::Box ||
+                      hit.source == CollisionSource::Sphere)) {
+            auto* mesh = w.get_object(hit.component, "StaticMesh");
+            auto* body = mesh ? w.linker().find_export_child(mesh, names().make("RB_BodySetup")) : nullptr;
+            phys = w.get_object(body, "PhysMaterial");
+        }
         if (!phys) phys = w.get_object(hit.material_interface, "PhysMaterial");
         auto* property = w.get_object(phys, "PhysicalMaterialProperty");
         if (w.get_bool(property, "bEnableSoftLanding")) {
@@ -452,6 +488,53 @@ bool request_move(World& w, Object* pawn, uint8_t index) {
     return can_do_move(w, move_at(w, pawn, index)) && set_move(w, pawn, index);
 }
 
+struct Spline {
+    const Vec3* points;
+    int count;
+
+    Spline(World& w, Object* volume) {
+        auto* p = w.prop_of(volume, "SplineLocations");
+        auto* inner = p && p->pk == PropKind::Array ? prop_inner(p) : nullptr;
+        if (!inner || inner->pk != PropKind::Struct || prop_element_stride(inner) != sizeof(Vec3))
+            throw VmError{"unexpected movement spline layout"};
+        ScriptArray a;
+        std::memcpy(&a, volume->props + p->offset, sizeof a);
+        points = static_cast<const Vec3*>(a.data);
+        count = a.num;
+        if (count < 2 || !points) throw VmError{"missing movement spline samples"};
+    }
+};
+
+// v536 0x012a9580: derivative of the quadratic through Start/Middle/End.
+Vec3 slope(World& w, Object* volume, float t) {
+    const auto a = w.get_vec(volume, "Start"), b = w.get_vec(volume, "Middle"), c = w.get_vec(volume, "End");
+    Vec3 d{(1-t)*(b.x-a.x) + t*(c.x-b.x), (1-t)*(b.y-a.y) + t*(c.y-b.y),
+           (1-t)*(b.z-a.z) + t*(c.z-b.z)};
+    const float len = detmath::sqrt(d.x*d.x + d.y*d.y + d.z*d.z);
+    return len > 0 ? Vec3{d.x/len, d.y/len, d.z/len} : Vec3{};
+}
+
+void spline_slope(Vm& vm, Frame& f, Object* volume, uint8_t* result) {
+    const float param = vm.get_float(f);
+    vm.finish(f);
+    const auto d = slope(*vm.world, volume, param);
+    if (result) std::memcpy(result, &d, sizeof d);
+}
+
+void closest_on_spline(Vm& vm, Frame& f, Object* volume, uint8_t*) {
+    Vec3 pos{}, point{};
+    float t = 0;
+    vm.get_struct(f, &pos, sizeof pos);
+    auto* out = vm.get_ref(f, reinterpret_cast<uint8_t*>(&point));
+    auto* param = vm.get_ref(f, reinterpret_cast<uint8_t*>(&t));
+    const int hint = vm.get_int(f);
+    vm.finish(f);
+    const Spline path(*vm.world, volume);
+    t = me_closest_spline_point(path.points, path.count, pos, point, hint);
+    if (out != reinterpret_cast<uint8_t*>(&point)) std::memcpy(out, &point, sizeof point);
+    if (param != reinterpret_cast<uint8_t*>(&t)) std::memcpy(param, &t, sizeof t);
+}
+
 float relative_extent(float base, float x, float y) {
     const float dominant = std::max(std::fabs(x), std::fabs(y));
     return base * (1.f + .8284270167350769f * dominant *
@@ -549,8 +632,26 @@ void exclusion_volume(Vm& vm, Frame& f, Object*, uint8_t* result) {
     if (result) std::memcpy(result, &found, sizeof found);
 }
 
-// The out struct contains pointers and packed bools. Its offsets differ
-// between host and Vita, so don't marshal a C++ copy of LedgeHitInfo.
+// Marshal the reflected struct: pointers and packed bools have different
+// offsets on host and Vita.
+void write_ledge(Vm& vm, Frame& f, Struct* type, uint8_t* out, Object* actor,
+                 Vec3 normal, Vec3 edge, Vec3 up) {
+    auto put = [&](const char* key, const auto& value) {
+        auto* p = type->find_prop(names().make(key));
+        if (!p || p->size() != int(sizeof value)) vm.fail(&f, "invalid ledge hit field");
+        std::memcpy(out + p->offset, &value, sizeof value);
+    };
+    put("MoveActor", actor);
+    put("MoveNormal", normal);
+    put("LedgeLocation", edge);
+    put("LedgeNormal", up);
+    for (auto* key : {"FeetExcluded", "HandsExcluded"}) {
+        auto* p = type->find_prop(names().make(key));
+        if (!p || p->pk != PropKind::Bool) vm.fail(&f, "invalid ledge exclusion");
+        bool_set(p, out + p->offset, vm.world->get_bool(actor, key[0] == 'F' ? "bExludeFootMoves" : "bExludeHandMoves"));
+    }
+}
+
 template<bool Side>
 void find_wall(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     uint8_t side = Side ? vm.get_byte(f) : 0;
@@ -604,20 +705,7 @@ void find_wall(Vm& vm, Frame& f, Object* move, uint8_t* result) {
                       extent, 0x24ce, upper) || upper.normal.x * n.x + upper.normal.y * n.y < .96f) return;
     Vec3 contact{hit.location.x - extent.x * n.x, hit.location.y - extent.y * n.y, pos.z};
     if (radius <= 0 || n.x * v.x + n.y * v.y >= 0) return;
-    auto put = [&](const char* key, const auto& value) {
-        auto* p = type->find_prop(names().make(key));
-        if (!p || p->size() != int(sizeof value)) vm.fail(&f, "invalid wall hit field");
-        std::memcpy(out + p->offset, &value, sizeof value);
-    };
-    put("MoveActor", hit.actor);
-    put("MoveNormal", n);
-    put("LedgeLocation", contact);
-    put("LedgeNormal", upper.normal);
-    for (auto* key : {"FeetExcluded", "HandsExcluded"}) {
-        auto* p = type->find_prop(names().make(key));
-        if (!p || p->pk != PropKind::Bool) vm.fail(&f, "invalid wall exclusion");
-        bool_set(p, out + p->offset, w.get_bool(hit.actor, key[0] == 'F' ? "bExludeFootMoves" : "bExludeHandMoves"));
-    }
+    write_ledge(vm, f, type, out, hit.actor, n, contact, upper.normal);
     if (result) *result = Side ? 1 : side;
 }
 
@@ -644,6 +732,23 @@ bool trace_lip(World& w, Object* pawn, Vec3 start, Vec3 end, Vec3 extent, Lip& l
     edge.z = top.location.z;
     lip = {edge, n, top.normal, top.actor, wall.time * detmath::sqrt(dx*dx + dy*dy)};
     return true;
+}
+
+void find_ledge(Vm& vm, Frame& f, Object* move, uint8_t* result) {
+    auto* type = static_cast<Struct*>(vm.linker().find("TdGame.TdPawn.LedgeHitInfo", "ScriptStruct"));
+    uint8_t tmp[128]{};
+    if (!type || type->props_size > int(sizeof tmp)) vm.fail(&f, "unexpected LedgeHitInfo");
+    auto* out = vm.get_ref(f, tmp);
+    Vec3 start{}, end{}, extent{};
+    vm.get_struct(f, &start, sizeof start);
+    vm.get_struct(f, &end, sizeof end);
+    vm.get_struct(f, &extent, sizeof extent);
+    vm.finish(f);
+    auto& w = *vm.world;
+    Lip lip{};
+    const uint32_t found = trace_lip(w, w.get_object(move, "PawnOwner"), start, end, extent, lip);
+    if (found) write_ledge(vm, f, type, out, lip.actor, lip.normal, lip.edge, lip.up);
+    if (result) std::memcpy(result, &found, sizeof found);
 }
 
 void grab_transfer(Vm& vm, Frame& f, Object* move, uint8_t* result) {
@@ -839,13 +944,13 @@ void align_falling(World& w, Object* pawn, Object* move, float dt) {
     w.set_vec(pawn, "Acceleration", {});
 }
 
-void advance_vault(World& w, Object* pawn, Object* move, float dt) {
-    // physWalking/physFalling deliberately skip PHYS_Flying. The vault
-    // script disables collision only after its onto/over/floor traces pass.
-    if (w.get_byte(pawn, "Physics") != 4 || !w.get_bool(move, "bDisableCollision") ||
+void advance_precise(World& w, Object* pawn, Object* move, float dt) {
+    // The shared integrator skips PHYS_Flying. Follow the script's legs
+    // and honor its collision flag, including the cable approach.
+    if (w.get_byte(pawn, "Physics") != 4 ||
         !w.get_bool(move, "bUsePreciseLocation") || w.get_bool(move, "bReachedPreciseLocation")) return;
     const auto mode = w.get_byte(move, "PreciseLocationInterpMode");
-    if (mode != 0 && mode != 2) return;
+    if (mode != 0 && mode != 1 && mode != 2) return;
     const auto pos = w.get_vec(pawn, "Location");
     const auto goal = w.get_vec(move, "PreciseLocation");
     const Vec3 delta{goal.x - pos.x, goal.y - pos.y, goal.z - pos.z};
@@ -853,6 +958,15 @@ void advance_vault(World& w, Object* pawn, Object* move, float dt) {
                                      w.get_vec(pawn, "Velocity").z, actor_gravity_z(w, pawn), dt, mode == 2);
     w.set_vec(pawn, "Velocity", v);
     const Vec3 next{pos.x + v.x * dt, pos.y + v.y * dt, pos.z + v.z * dt};
+    if (w.get_bool(pawn, "bCollideWorld")) {
+        const auto extent = actor_shape(w, pawn).half_extent;
+        SweepHit hit;
+        if (collision_world()->sweep_cylinder(pos, next, extent.x, extent.z, &hit)) {
+            w.set_bool(move, "bUsePreciseLocation", false);
+            w.event(move, "FailedToReachPreciseLocation");
+            return;
+        }
+    }
     w.set_vec(pawn, "Location", next);
     if (std::fabs(goal.x - next.x) < .01f && std::fabs(goal.y - next.y) < .01f &&
         std::fabs(goal.z - next.z) < .01f) {
@@ -888,7 +1002,8 @@ void tick_move(World& w, Object* pawn, float dt) {
     const auto state = w.get_byte(pawn, "MovementState");
     if ((state == 14 || state == 8 || state == 9) && w.get_byte(pawn, "Physics") == PHYS_Falling)
         align_falling(w, pawn, active_move(w, pawn), dt);
-    if (state == 8 || state == 9) advance_vault(w, pawn, active_move(w, pawn), dt);
+    if (state == 7 || state == 8 || state == 9 || state == 11 || state == 27)
+        advance_precise(w, pawn, active_move(w, pawn), dt);
     if (state == 4 || state == 5) advance_wall_run(w, pawn, active_move(w, pawn), dt);
     // The shared walking integrator brakes by (1 - friction * dt) with
     // zero acceleration. Apply the slide's factor without changing the
@@ -1063,6 +1178,145 @@ void MeParkourInput::apply_root_motion(World& w, Object* pawn) {
     }
 }
 
+namespace {
+// Some PC decks have reversed winding. A one-sided floor query then lands
+// inside the deck and reports its seams as walls. Keep the same ALC3 and
+// filters; include the upper face for vertical, walkable support tests.
+class DeckContacts final : public CollisionWorld {
+    CollisionWorld& base_;
+    float step_;
+public:
+    DeckContacts(CollisionWorld& base, float step) : base_(base), step_(step) {
+        if (collision_world() != &base_) throw std::logic_error("inactive ME collision world");
+        set_collision_world(this);
+    }
+    ~DeckContacts() override { set_collision_world(&base_); }
+    const CollisionStats& stats() const override { return base_.stats(); }
+    bool contains(const Vec3& p, float margin) const override { return base_.contains(p, margin); }
+    bool point_check(const Vec3& p, const Vec3& box, SweepHit* h, bool complex) const override {
+        return base_.point_check(p, box, h, complex);
+    }
+    bool sweep_cylinder(const Vec3& a, const Vec3& b, float r, float z, SweepHit* h,
+                        const Vec3* delta, const LineTraceQuery* q) override {
+        return base_.sweep_cylinder(a, b, r, z, h, delta, q);
+    }
+    bool line_trace(const Vec3& a, const Vec3& b, const Vec3& e, SweepHit* out, const Object* only,
+                    float min_z, bool cull, SweepContact contact, const LineTraceQuery* q) override {
+        const bool hit = base_.line_trace(a,b,e,out,only,min_z,cull,contact,q);
+        if (!out || !cull || min_z <= 0 || contact != SweepContact::Blocking || e.z <= 0 ||
+            a.x != b.x || a.y != b.y || a.z <= b.z || only || (q && q->hits)) return hit;
+        SweepHit cap;
+        const Vec3 feet{b.x,b.y,b.z-e.z};
+        if (!base_.line_trace(a,feet,{},&cap,nullptr,-2,false,SweepContact::Any,q) ||
+            cap.source != CollisionSource::Convex || cap.normal.z > -.98f) return hit;
+        const float z = cap.location.z + e.z;
+        if (z > a.z + step_ || z < b.z || (hit && z <= out->location.z + kContactSkin)) return hit;
+        cap.location.z = z;
+        cap.time = std::max(0.f,(a.z-z)/(a.z-b.z));
+        cap.normal = {-cap.normal.x,-cap.normal.y,-cap.normal.z};
+        *out = cap;
+        return true;
+    }
+};
+}  // namespace
+
+void MeParkourInput::check_traversal(MeWorld& session, Object* pawn, float dt) {
+    auto& w = session.world;
+    if (!volumes_ready_) {
+        // SP00 has one of each. Cache the actors, not a per-frame actor search.
+        auto* beam = w.linker().find_class("TdGame.TdBalanceWalkVolume");
+        auto* zip = w.linker().find_class("TdGame.TdZiplineVolume");
+        for (auto* a : w.actors()) {
+            if (a && beam && a->is_a(beam)) beam_ = a;
+            if (a && zip && a->is_a(zip)) zip_ = a;
+        }
+        volumes_ready_ = true;
+    }
+    const auto state = w.get_byte(pawn, "MovementState");
+    const auto pos = w.get_vec(pawn, "Location");
+    const auto extent = actor_shape(w, pawn).half_extent;
+    if ((state == 1 || state == 29) && beam_ && w.is_live(beam_)) {
+        // The SP00 volume cook excludes balance brushes. Require the authored
+        // spline AND walkable geometry at the foot of the moving cylinder.
+        const Spline beam(w, beam_);
+        Vec3 nearest;
+        const float t = me_closest_spline_point(beam.points, beam.count, pos, nearest);
+        const float x = pos.x - nearest.x, y = pos.y - nearest.y;
+        const float feet = pos.z - extent.z;
+        const float step = w.get_float(pawn, "MaxStepHeight");
+        const bool on_beam = t > 0 && t < beam.count - 1 && x*x + y*y <= extent.x*extent.x &&
+            std::fabs(feet - nearest.z) <= step && pawn_movement_info(pawn).on_floor &&
+            session.collision.trace(pos, {pos.x, pos.y, feet - step}, {extent.x,extent.y,0}, nullptr, .7f).hit;
+        auto* move = move_at(w, pawn, 29);
+        if (on_beam && state == 1 && w.get_byte(pawn, "Physics") == PHYS_Walking) {
+            w.set_object(move, "Volume", beam_);
+            if (request_move(w, pawn, 29)) w.set_object(pawn, "ActiveMovementVolume", beam_);
+            else w.set_object(move, "Volume", nullptr);
+        } else if (state == 29 && w.get_object(move, "Volume") == beam_) {
+            if (on_beam) {
+                w.set_float(move, "CurrentParamOnCurve", t);
+                const auto v = w.get_vec(pawn, "Velocity");
+                const float max_speed = w.get_float(pawn, "GroundSpeed") * w.get_float(move, "SpeedModifier");
+                const float speed = detmath::sqrt(v.x*v.x + v.y*v.y);
+                if (max_speed > 0 && speed > max_speed)
+                    w.set_vec(pawn, "Velocity", {v.x*max_speed/speed, v.y*max_speed/speed, v.z});
+            } else {
+                set_move(w, pawn, w.get_byte(pawn, "Physics") == PHYS_Falling ? 2 : 1);
+                w.set_object(pawn, "ActiveMovementVolume", nullptr);
+                w.set_object(move, "Volume", nullptr);
+            }
+        }
+        return;
+    }
+    if (!zip_ || !w.is_live(zip_)) return;
+    if (state != 28 && w.get_object(pawn, "ActiveMovementVolume") == zip_ && state != 27)
+        w.set_object(pawn, "ActiveMovementVolume", nullptr);
+    if (state != 11 && state != 2 && state != 28) return;
+    const auto vel = w.get_vec(pawn, "Velocity");
+    const Spline zip(w, zip_);
+    auto* move = move_at(w, pawn, state == 28 ? 28 : 27);
+    const auto offset = w.get_vec(move, "HangOffset");
+    const Vec3 hands{pos.x, pos.y, pos.z - offset.z};
+    Vec3 cable;
+    const float t = me_closest_spline_point(zip.points, zip.count, hands, cable);
+    if (state != 28) {
+        const float dx = hands.x-cable.x, dy = hands.y-cable.y, dz = hands.z-cable.z;
+        if (dx*dx + dy*dy + dz*dz > extent.x*extent.x ||
+            vel.z < w.get_float(move, "ZVelocityFallLimit")) return;
+        auto* brush = component(w, zip_, "BrushComponent");
+        if (!brush) return;
+        // Nonblocking brushes do not participate in a generic world trace.
+        const Vec3 above{hands.x, hands.y, hands.z + extent.z*2};
+        const Vec3 below{hands.x, hands.y, hands.z - extent.z*2};
+        const auto top = session.volumes.trace(above, below, {}, brush);
+        const auto base = session.volumes.trace(below, above, {}, brush);
+        if (!top.hit || !base.hit || hands.z > top.location.z || hands.z < base.location.z) return;
+        w.set_object(move, "ZipLine", zip_);
+        if (request_move(w, pawn, 27)) w.set_object(pawn, "ActiveMovementVolume", zip_);
+        else w.set_object(move, "ZipLine", nullptr);
+        return;
+    }
+    // PlayForwardImpact arms the script's release timer. A second impact
+    // must not restart that timer on every tick at the terminal post.
+    if (w.get_object(move, "ZipLine") != zip_ || w.get_float(move, "Timer") > 0) return;
+    const auto d = slope(w, zip_, t / (zip.count - 1));
+    const float accel = std::max(w.get_float(move, "MinZipAcceleration"), actor_gravity_z(w, pawn)*d.z);
+    const float speed = std::max(w.get_float(move, "MinZipVelocity"), vel.x*d.x + vel.y*d.y + vel.z*d.z) + accel*dt;
+    const Vec3 target{cable.x + speed*dt*d.x, cable.y + speed*dt*d.y, cable.z + speed*dt*d.z};
+    const float next = me_closest_spline_point(zip.points, zip.count, target, cable);
+    const Vec3 end{cable.x, cable.y, cable.z + offset.z};
+    SweepHit hit;
+    if (collision_world()->sweep_cylinder(pos, end, extent.x, extent.z, &hit)) {
+        w.set_vec(pawn, "Velocity", {});
+        w.event(move, "PlayForwardImpact");
+        return;
+    }
+    w.set_float(move, "CurrentParamOnCurve", next);
+    w.set_vec(pawn, "Velocity", {speed*d.x, speed*d.y, speed*d.z});
+    w.set_vec(pawn, "Location", end);
+    if (next >= zip.count - 1) set_move(w, pawn, 2);
+}
+
 void MeParkourInput::update(uint32_t buttons, const std::function<void(const char*)>& send) {
     const uint32_t released = held_ & ~buttons;
     const uint32_t pressed = buttons & ~held_;
@@ -1078,6 +1332,7 @@ bool MeParkourInput::tick(MeWorld& session, const PadSample& sample) {
     auto* player = w.local_player();
     if (!player || !player->player_input()) throw std::logic_error("no active ME player");
     auto* pawn = w.get_object(player->controller(), "Pawn");
+    DeckContacts contacts(session.collision, w.get_float(pawn, "MaxStepHeight"));
     const uint8_t physics = w.get_byte(pawn, "Physics");
     const auto origin = w.get_vec(pawn, "Location");
     Object* free_fall = nullptr;
@@ -1095,7 +1350,11 @@ bool MeParkourInput::tick(MeWorld& session, const PadSample& sample) {
             if (!player_script_exec(w, player->controller(), command))
                 throw std::runtime_error(std::string("unhandled ME input: ") + command);
         });
-        if (active) tick_move(w, w.get_object(player->controller(), "Pawn"), dt);
+        if (active) {
+            auto* current = w.get_object(player->controller(), "Pawn");
+            if (current && dt > 0) check_traversal(session, current, dt);
+            tick_move(w, current, dt);
+        }
         // The shared falling solver always sweeps. During an over-vault
         // the script has explicitly disabled collision until its timer.
         // Retain the unconstrained step only for that precise falling leg.
@@ -1137,7 +1396,10 @@ void register_me_parkour_natives(World& world, Vm& vm) {
     register_particle_natives(vm, world);
     const struct { const char* path; NativeFn fn; } entries[] = {
         {"TdGame.TdMove_Jump.IsOkToJump", is_ok_to_jump},
+        {"TdGame.TdMovementVolume.FindClosestPointOnDSpline", closest_on_spline},
+        {"TdGame.TdMovementVolume.GetSlopeOnSpline", spline_slope},
         {"TdGame.TdMove.FindLedgeInFrontOfPlayer", find_ledge_in_front},
+        {"TdGame.TdMove.FindLedge", find_ledge},
         {"TdGame.TdMove.MovementTrace", movement_trace},
         {"TdGame.TdMove.CalculateRelativeExtent", calculate_relative_extent},
         {"TdGame.TdMove.GetMovementExclusionVolume", exclusion_volume},
