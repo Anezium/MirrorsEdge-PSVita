@@ -8,6 +8,7 @@
 #include "game.h"
 #include "level_collision.h"
 #include "me_hud.h"
+#include "me_parkour.h"
 #include "player.h"
 #include "world.h"
 
@@ -50,6 +51,7 @@ private:
     MeNativeState state_;
     std::vector<std::string> levels_;
     std::unique_ptr<LocalPlayer> player_;
+    MeParkourInput input_;
     std::unique_ptr<MeHud> hud_;
     uint32_t caption_instance_ = 0;
     int caption_leaf_ = -1;

@@ -253,6 +253,14 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             sample.ly = pad.ly;
             sample.rx = pad.rx;
             sample.ry = pad.ry;
+            if (pad.buttons & SCE_CTRL_L1) sample.buttons |= MeL1;
+            if (pad.buttons & SCE_CTRL_R1) sample.buttons |= MeL2;
+            if (pad.buttons & SCE_CTRL_RIGHT) sample.buttons |= MeR1;
+            if (pad.buttons & SCE_CTRL_LEFT) sample.buttons |= MeR2;
+            if (pad.buttons & SCE_CTRL_CROSS) sample.buttons |= MeCross;
+            if (pad.buttons & SCE_CTRL_CIRCLE) sample.buttons |= MeCircle;
+            if (pad.buttons & SCE_CTRL_SQUARE) sample.buttons |= MeSquare;
+            if (pad.buttons & SCE_CTRL_TRIANGLE) sample.buttons |= MeTriangle;
             if (paused || was_paused) {
                 if (!options.me_audio->pump(sample.dt)) return 1;
             } else {

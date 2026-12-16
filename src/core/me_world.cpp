@@ -12,7 +12,6 @@
 #include "me_placement.h"
 #include "me_runtime.h"
 #include "natives_engine.h"
-#include "particle_life.h"
 #include "props.h"
 
 namespace amr {
@@ -306,6 +305,7 @@ bool MeWorld::prepare(const std::string& directory, std::string& error) {
     world.configure_touch_broadphase(TouchBroadphaseMode::Check);
 #endif
     animtree_preload(lk);
+    input_ = MeParkourInput(lk);
     const auto failures = take_native_export_errors();
     if (!failures.empty()) {
         error = failures.front();
@@ -317,13 +317,11 @@ bool MeWorld::prepare(const std::string& directory, std::string& error) {
     world.register_natives();
     register_engine_actor_natives(*runtime_.vm, world);
     register_anim_natives(*runtime_.vm, world);
-    // TdHudEffectManager drives particle parameters as sprint speed rises.
-    world.enable_particle_life({});
-    register_particle_natives(*runtime_.vm, world);
     register_kismet_natives(*runtime_.vm, world);
     register_audio_natives(*runtime_.vm, world);
     register_pc_startup(*runtime_.vm);
     register_me_player_natives(*runtime_.vm);
+    register_me_parkour_natives(world, *runtime_.vm);
     runtime_.vm->me_state = &state_;
     return true;
 }
@@ -376,22 +374,9 @@ GameStartup MeWorld::start() {
 bool MeWorld::tick_pad(const PadSample& sample) {
     if (!player_ || world.local_player() != player_.get() || !player_->player_input())
         throw std::logic_error("no active PC input");
-    if (sample.buttons || sample.context_down || sample.left_click)
-        throw std::invalid_argument("PC stick replay does not handle buttons");
-    const bool gameplay = world.tick(sample.dt, [&](bool active, float&) {
-        player_->begin_frame();
-        if (active) {
-            // TdGame DefaultInput.ini: all four GBA_*_Gamepad axes use
-            // speed 1 and dead zone .3. LookUpScale supplies the pitch sign.
-            player_->set_axis("aBaseY", pad_binding_axis(sample.ly, true, .3f));
-            player_->set_axis("aStrafe", pad_binding_axis(sample.lx, false, .3f));
-            player_->set_axis("aTurn", pad_binding_axis(sample.rx, false, .3f));
-            player_->set_axis("aLookUp", pad_binding_axis(sample.ry, false, .3f));
-        }
-        return true;
-    });
-    audio_tick(sample.dt, !gameplay);
-    return gameplay;
+    if (sample.context_down || sample.left_click)
+        throw std::invalid_argument("expected ME pad buttons, not legacy pointer input");
+    return input_.tick(*this, sample);
 }
 
 bool MeWorld::player_view(PlayerCameraPOV& view, std::string& error) {

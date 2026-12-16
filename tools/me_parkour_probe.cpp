@@ -270,7 +270,7 @@ bool begin_case(MeWorld& session, Object* pawn, const Case& test) {
     return true;
 }
 
-bool replay(MeWorld& session, Object* pawn, const Case& test, MeParkourInput& input) {
+bool replay(MeWorld& session, Object* pawn, const Case& test) {
     auto& w = session.world;
     const size_t baseline = w.kismet()->trace_lines().size();
     if (!begin_case(session, pawn, test)) return false;
@@ -309,7 +309,7 @@ bool replay(MeWorld& session, Object* pawn, const Case& test, MeParkourInput& in
             const int back = i - test.run - (test.expected == 3 ? 118 : 75);
             if (back >= 0 && back < 16) sample.ly = 255;
         }
-        if (!input.tick(session, sample)) return false;
+        if (!session.tick_pad(sample)) return false;
         const auto pos = w.get_vec(pawn, "Location");
         const auto vel = w.get_vec(pawn, "Velocity");
         const auto move = w.get_byte(pawn, "MovementState");
@@ -432,12 +432,10 @@ int main(int argc, char** argv) try {
     MeRuntime runtime;
     if (!runtime.boot(argv[1], "INT", [](const auto& s) { std::puts(s.c_str()); },
                       MeRuntime::Use::PrepareWorld)) return 1;
-    MeParkourInput input(runtime.linker);
     MeWorld session(runtime);
     std::string why;
     if (!session.prepare(argv[2], why)) throw std::runtime_error(why);
     auto& w = session.world;
-    register_me_parkour_natives(w, *runtime.vm);
     auto& k = *w.kismet();
     k.set_trace(true);
     const auto game = session.start();
@@ -452,7 +450,7 @@ int main(int argc, char** argv) try {
         const auto* t = std::find_if(std::begin(cases), std::end(cases),
                                      [&](const Case& c) { return !std::strcmp(c.name, argv[3]); });
         if (t == std::end(cases)) throw std::runtime_error("unknown case");
-        ok = ok && replay(session, game.pawn, *t, input);
+        ok = ok && replay(session, game.pawn, *t);
     }
     for (size_t i = first; i < k.trace_lines().size(); ++i)
         std::printf("k %s\n", k.trace_lines()[i].second.c_str());
