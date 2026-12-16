@@ -73,6 +73,11 @@ public:
     static constexpr size_t kCadenceFrames = 8192;
     void set_present_options(const PresentationOptions& options) { present_options_ = options; }
     unsigned submitted_frames() const { return frame_index_; }
+#ifdef ME_VITA
+    // Optional, borrowed display-pass stream. No ownership of HUD resources.
+    const class MeHudGxm* me_hud = nullptr;
+    struct MeHudGxmResources me_hud_resources() const;
+#endif
     const GpuTiming& gpu_timing() const { return gpu_timing_; }
     double display_wait_ms() const { return display_wait_ms_; }
     double finish_wait_ms() const { return finish_wait_ms_; }
