@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -19,6 +20,7 @@
 
 #include "core/linker.h"
 #include "core/script.h"
+#include "core/vm.h"
 
 using namespace amr;
 
@@ -96,14 +98,16 @@ bool is_struct_kind(ObjKind k) {
 
 int main(int argc, char** argv) {
     if (argc < 3) {
-        std::fprintf(stderr, "usage: %s <dir> <Pkg>... [--csv out.csv]\n", argv[0]);
+        std::fprintf(stderr, "usage: %s <dir> <Pkg>... [--csv out.csv] [--core-bindings]\n", argv[0]);
         return 2;
     }
     std::string dir = argv[1];
     std::vector<std::string> pkgs;
     std::string csv_path;
+    bool core_bindings = false;
     for (int i = 2; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--csv") && i + 1 < argc) csv_path = argv[++i];
+        else if (!std::strcmp(argv[i], "--core-bindings")) core_bindings = true;
         else pkgs.push_back(argv[i]);
     }
 
@@ -313,6 +317,11 @@ int main(int argc, char** argv) {
 
     // ---- CSV -------------------------------------------------------------
     if (!csv_path.empty()) {
+        std::unique_ptr<Vm> vm;
+        if (core_bindings) {
+            vm = std::make_unique<Vm>(lk);
+            vm->register_core_natives();
+        }
         std::vector<size_t> rows(natives.size());
         for (size_t i = 0; i < rows.size(); ++i) rows[i] = i;
         std::sort(rows.begin(), rows.end(), [&](size_t a, size_t b) {
@@ -329,18 +338,27 @@ int main(int argc, char** argv) {
             return 1;
         }
         std::fprintf(f, "package,class,function,inative,flags,params,index_calls,final_calls,"
-                        "virtual_name_calls,distinct_callers\n");
+                        "virtual_name_calls,distinct_callers%s\n",
+                        vm ? ",core_registry,static_evidence" : "");
         for (size_t i : rows) {
             const Native& n = natives[i];
-            std::fprintf(f, "%s,%s,%s,%d,%s,%s,%llu,%llu,%llu,%zu\n",
+            std::fprintf(f, "%s,%s,%s,%d,%s,%s,%llu,%llu,%llu,%zu",
                          csv_field(n.package).c_str(), csv_field(n.owner).c_str(),
                          csv_field(n.name).c_str(), n.inative, csv_field(n.flags).c_str(),
                          csv_field(n.params).c_str(), (unsigned long long)n.index_calls,
                          (unsigned long long)n.final_calls, (unsigned long long)n.virtual_calls,
                          n.callers.size());
+            if (vm) {
+                const char* evidence = n.index_calls || n.final_calls ? "direct" :
+                                       n.virtual_calls ? "name_candidate" : "declaration";
+                std::fprintf(f, ",%s,%s", vm->native_of(n.fn) ? "bound" : "unbound", evidence);
+            }
+            std::fputc('\n', f);
         }
-        std::fclose(f);
+        const bool failed = std::ferror(f);
+        if (std::fclose(f) || failed) return 1;
         std::printf("csv: %s (%zu rows)\n", csv_path.c_str(), natives.size());
     }
-    return 0;
+    return core_bindings && (walks_failed || unresolved_index_calls || !lk.errors().empty() ||
+                             st.fields_failed || st.scripts_failed || st.imports_unresolved) ? 3 : 0;
 }
