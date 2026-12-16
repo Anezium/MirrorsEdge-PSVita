@@ -30,6 +30,7 @@ public:
     PathIndex& operator=(const PathIndex&) = delete;
     ~PathIndex();
 
+    void reserve(size_t paths);
     void add(const std::string& path, Object* object);
     bool contains(const std::string& path) const { return lookup(path, nullptr) != nullptr; }
     // The candidates for `path`, nullptr when unknown. The list stays valid
@@ -56,8 +57,7 @@ private:
         Object* first = nullptr;
         Object** more = nullptr;  // count > 1 only
     };
-    Entry* find_entry(const std::string& path);
-    const Entry* find_entry(const std::string& path) const;
+    size_t find_slot(const std::string& path, uint64_t hash) const;
     void rehash(size_t capacity);
 
     std::vector<Entry> entries_;
@@ -172,6 +172,15 @@ public:
     // Changes when a link/unlink can affect reflected lookups, including misses.
     uint64_t binding_revision() const { return binding_revision_; }
     const LinkStats& stats() const { return stats_; }
+#ifndef __vita__
+    // Optional subphase timings for host boot profiling. No global clock
+    // switches: other linkers and package workers remain uninstrumented.
+    struct BootTiming {
+        bool enabled = false;
+        uint64_t transcode_us = 0;
+        uint64_t apply_config_us = 0;
+    } boot_timing;
+#endif
     const std::vector<std::string>& errors() const { return errors_; }
     const std::vector<std::unique_ptr<Package>>& packages() const { return packages_; }
     const std::vector<Object*>& objects() const { return objects_; }

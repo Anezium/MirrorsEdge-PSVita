@@ -17,6 +17,7 @@
 #include <string>
 #include <vector>
 
+#include "activation_timing.h"
 #include "props.h"
 
 namespace amr {
@@ -1245,6 +1246,7 @@ void apply_pass(Linker& lk, const ConfigDb& db, bool localized, const std::vecto
                 ConfigStats* st) {
     Applier applier(lk, st, localized);
     std::map<const Class*, InheritMap> inherit;
+    const InheritMap empty;
     for (Class* c : classes) {
         Object* cdo = c->cdo;
         if (!cdo || !cdo->props) continue;
@@ -1262,8 +1264,6 @@ void apply_pass(Linker& lk, const ConfigDb& db, bool localized, const std::vecto
             if (f) sec = f->section(section_name_of(c));
             else if (applier.has_props(c)) ++st->classes_without_file;
         }
-        const std::string label = sec ? sec->name : section_name_of(c);
-
         // Properties the class's own section names.
         std::set<const Property*> own;
         if (sec) {
@@ -1283,12 +1283,12 @@ void apply_pass(Linker& lk, const ConfigDb& db, bool localized, const std::vecto
         for (const Property* p : own) value_capture(p, props + p->offset, &orig[p]);
 
         std::set<const Property*> applied;
-        if (sec) applier.section(*sec, c, props, label, &applied);
+        if (sec) applier.section(*sec, c, props, sec->name, &applied);
 
         // The superclass's config values this class inherits for everything its
         // own section did not set.
-        InheritMap parent;
-        if (auto it = inherit.find(c->super_class()); it != inherit.end()) parent = it->second;
+        const auto super = inherit.find(c->super_class());
+        const auto& parent = super == inherit.end() ? empty : super->second;
         InheritMap next;
         std::set<const Property*> inherited;
         for (const auto& kv : parent) {
@@ -1342,6 +1342,9 @@ void apply_pass(Linker& lk, const ConfigDb& db, bool localized, const std::vecto
 }  // namespace
 
 ConfigStats apply_config(Linker& lk, const ConfigDb& game_ini, const ConfigDb& loc) {
+#ifndef __vita__
+    ActivationCounter timer(lk.boot_timing.enabled ? &lk.boot_timing.apply_config_us : nullptr);
+#endif
     ConfigStats st;
     std::vector<Class*> classes;
     for (Object* o : lk.objects()) {

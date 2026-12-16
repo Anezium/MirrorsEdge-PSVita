@@ -167,8 +167,10 @@ public:
     bool read(uint64_t offset, void* dst, size_t n);
 
 private:
+    friend class Package;
     explicit PackageFile(PackageLoadContext& context) : context_(&context) {}
     PackageLoadContext* context_;
+    bool read(uint64_t offset, void* dst, size_t n, const ExportEntry* run, size_t count);
     bool fill(uint64_t offset, size_t n);
     std::FILE* file_ = nullptr;
     uint64_t size_ = 0;
@@ -398,6 +400,7 @@ private:
     bool load_activation(std::string* error);
     MapStatus parse_maps(Reader& r, uint64_t base, int32_t limit, std::string* error);
     const BodyRef& body(size_t export_index) const;
+    bool read_export_bytes(size_t e, size_t offset, void* dst, size_t n) const;
     // Copies n bytes into the body arena and returns their stable address.
     const uint8_t* arena_store(const uint8_t* src, size_t n) const;
     // Keeps the fread total before release_bytes() drops the file handle.
@@ -415,6 +418,9 @@ private:
     PackageSummary summary_;
     std::vector<uint8_t> bytes_;
     std::vector<Name> names_;
+    // IDs in this package's current NameTable, not the process singleton.
+    using TagTypeIds = std::array<uint32_t, 14>;
+    mutable std::optional<TagTypeIds> tag_types_;
     std::vector<ImportEntry> imports_;
     std::vector<ExportEntry> exports_;
     struct RetainedNativeExport {
