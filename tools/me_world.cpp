@@ -301,6 +301,18 @@ void check_intro(MeWorld& session, const GameStartup& game, MeHud& hud) {
     std::printf("intro gap track=%d move=%d x=%.1f\n", last_track, last_move, w.get_vec(game.pawn, "Location").x);
     require(last_track == 2 && last_move == 1 && previous.find("glisser") != std::string::npos,
             "successful retry did not start the slide challenge");
+    for (int i = 0; i < 60 && w.get_vec(game.pawn, "Location").x < 945.f; ++i) tick(0, 0);
+    bool slid = false;
+    for (int i = 0; i < 34; ++i) {
+        tick(MeL2, 0);
+        slid |= last_move == 16;
+    }
+    for (int i = 0; i < 24; ++i) tick(0);
+    const auto exit = w.get_vec(game.pawn, "Location");
+    std::printf("intro slide=%d track=%d move=%d xyz=%.1f,%.1f,%.1f\n", slid, last_track, last_move,
+                exit.x, exit.y, exit.z);
+    require(slid && last_move == 1 && last_track == 3 && exit.x > 1300.f,
+            "slide did not clear the first vent and start the next jump");
 }
 
 void trace_pad(MeWorld& session, const GameStartup& game, const std::vector<PadSample>& samples) {
