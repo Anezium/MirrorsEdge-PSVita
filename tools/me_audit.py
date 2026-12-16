@@ -4,11 +4,41 @@ import io
 import struct
 from collections import Counter
 from pathlib import Path
+from typing import NamedTuple
 
 from me_unpack import Summary, check, expand
 
 
-def census(path):
+class Export(NamedTuple):
+    kind: int
+    name: str
+    start: int
+    size: int
+    outer: int
+    archetype: int
+    flags: int
+
+
+class Package(NamedTuple):
+    data: memoryview
+    names: list
+    imports: list
+    roots: list
+    exports: list
+
+    def class_name(self, export):
+        kind = export.kind
+        check(-len(self.imports) <= kind <= len(self.exports), "bad class index")
+        if kind < 0:
+            return self.imports[-kind - 1]
+        return self.exports[kind - 1].name if kind else "Class"
+
+    def at(self, index):
+        check(1 <= index <= len(self.exports), f"not a local export: {index}")
+        return self.exports[index - 1]
+
+
+def read_package(path):
     plain = io.BytesIO()
     with path.open("rb") as f:
         expand(f, plain)
@@ -39,7 +69,8 @@ def census(path):
     for _ in range(s.exports):
         kind, name, size, start = word(p), word(p + 12), word(p + 32), word(p + 36)
         check(0 <= start <= start + size <= len(data), "bad export extent")
-        exports.append((kind, names[name], start, size))
+        flags, = struct.unpack_from("<Q", data, p + 24)
+        exports.append(Export(kind, names[name], start, size, word(p + 8), word(p + 20), flags))
         count = word(p + 40)
         check(0 <= count <= 65536, "bad component count")
         p += 48 + 12 * count
@@ -47,16 +78,22 @@ def census(path):
         check(0 <= net <= 4096, "bad generation count")
         p += 24 + 4 * net
     check(p == s.depends_at, "export table boundary mismatch")
+    return Package(data, names, imports, roots, exports)
+
+
+def census(path):
+    pkg = read_package(path)
+    data = pkg.data
     counts = Counter()
-    for kind, name, start, size in exports:
-        check(-len(imports) <= kind <= len(exports), "bad class index")
-        cls = imports[-kind - 1] if kind < 0 else exports[kind - 1][1] if kind else "Class"
+    for export in pkg.exports:
+        name, start, size = export.name, export.start, export.size
+        cls = pkg.class_name(export)
         counts[cls] += 1
         if cls not in ("Function", "Class", "State", "ScriptStruct"):
             continue
         # This census deliberately does not use the runtime's script walker.
         header = 36 if cls == "Class" else 44
-        length = word(start + header - 4)
+        length, = struct.unpack_from("<i", data, start + header - 4)
         end = start + header + length
         check(length >= 0 and end <= start + size, f"{name}: script extent")
         if length:
@@ -70,7 +107,7 @@ def census(path):
             if flags & 0x400:
                 counts["native"] += 1
                 counts["indexed"] += bool(native)
-    return counts, roots
+    return counts, pkg.roots
 
 
 def audit(root):
