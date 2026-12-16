@@ -5,6 +5,10 @@ Runtime Unreal Engine 3 C++17 et chaîne de cooking offline pour porter **Mirror
 **GOG 41238 host baseline:** [reproduce the PC audit, VM checks and SP00 geometry cook](docs/ME_GOG_41238.md).
 The original AMR renderer, deployment scripts and performance reports are not Mirror's Edge results.
 
+**Playable prototype:** [Roof Run on Windows and Vita3K](docs/ME_RUN.md) is a six-gate
+time trial on user-supplied SP00 geometry. It uses a separate C++ controller, not the
+original tutorial scripts. No game data is included.
+
 ## Origine du fork
 
 Ce dépôt est un fork autonome issu de la branche vérifiée `amr/ps3-streaming-20261212` (commit `1e8d609`) du portage PS Vita d'*Alice: Madness Returns*.
