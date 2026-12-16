@@ -203,11 +203,12 @@ void check_intro(MeWorld& session, const GameStartup& game, MeHud& hud) {
     auto& w = session.world;
     int last_track = -1, last_move = -1;
     std::string previous;
-    auto tick = [&](uint32_t buttons, uint8_t ly = 128) {
+    auto tick = [&](uint32_t buttons, uint8_t ly = 128, uint8_t rx = 128) {
         PadSample pad{};
         pad.dt = .025f;
         pad.buttons = buttons;
         pad.ly = ly;
+        pad.rx = rx;
         hud.tick(25);
         session.tick_pad(pad);
         if (!w.event_errors().empty()) throw std::runtime_error(w.event_errors().begin()->first);
@@ -313,6 +314,24 @@ void check_intro(MeWorld& session, const GameStartup& game, MeHud& hud) {
                 exit.x, exit.y, exit.z);
     require(slid && last_move == 1 && last_track == 3 && exit.x > 1300.f,
             "slide did not clear the first vent and start the next jump");
+
+    // Reproduce the left-hand approach that used to land on the rail.
+    // Clearing it is distinct from reaching the lower roof on this line.
+    for (int i = 0; i < 95 && w.get_vec(game.pawn, "Location").x < 2270.f; ++i) tick(0, 0);
+    for (int i = 0; i < 30; ++i) tick(0);
+    for (int i = 0; i < 50 && w.get_rot(game.player_controller, "Rotation").yaw < 15600; ++i)
+        tick(0, 128, 255);
+    for (int i = 0; i < 16; ++i) tick(0);
+    bool vaulted = false;
+    for (int i = 0; i <= 60; ++i) {
+        tick((i >= 22 && i < 37 ? MeL1 : 0) | (i >= 14 && i < 58 ? MeCircle : 0), 0);
+        vaulted |= last_move == 9;
+    }
+    const auto beyond = w.get_vec(game.pawn, "Location");
+    std::printf("intro rail vault=%d track=%d move=%d y=%.1f z=%.1f\n",
+                vaulted, last_track, last_move, beyond.y, beyond.z);
+    require(vaulted && last_track == 3 && last_move == 2 && beyond.y > -7300.f && beyond.z < exit.z,
+            "third course vault did not clear the rail into free fall");
 }
 
 void trace_pad(MeWorld& session, const GameStartup& game, const std::vector<PadSample>& samples) {

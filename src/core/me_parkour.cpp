@@ -1548,8 +1548,6 @@ bool MeParkourInput::tick(MeWorld& session, const PadSample& sample) {
                           w.get_byte(pawn, "MovementState") == 29);
     const uint8_t physics = w.get_byte(pawn, "Physics");
     const auto origin = w.get_vec(pawn, "Location");
-    Object* free_fall = nullptr;
-    Vec3 step{}, velocity{};
     const bool gameplay = w.tick(sample.dt, [&](bool active, float& dt) {
         player->begin_frame();
         if (active) {
@@ -1568,29 +1566,9 @@ bool MeParkourInput::tick(MeWorld& session, const PadSample& sample) {
             if (current && dt > 0) check_traversal(session, current, dt);
             tick_move(w, current, dt);
         }
-        // The shared falling solver always sweeps. During an over-vault
-        // the script has explicitly disabled collision until its timer.
-        // Retain the unconstrained step only for that precise falling leg.
-        if (active && pawn && w.get_byte(pawn, "MovementState") == 9 &&
-            w.get_byte(pawn, "Physics") == PHYS_Falling && !w.get_bool(pawn, "bCollideWorld")) {
-            auto* move = active_move(w, pawn);
-            if (move && w.get_bool(move, "bUsePreciseLocation") &&
-                w.get_byte(move, "PreciseLocationInterpMode") == 4) {
-                free_fall = move;
-                velocity = w.get_vec(pawn, "Velocity");
-                velocity.z += actor_gravity_z(w, pawn) * dt;
-                auto p = w.get_vec(pawn, "Location");
-                step = {p.x + velocity.x * dt, p.y + velocity.y * dt, p.z + velocity.z * dt};
-            }
-        }
         return true;
     });
     if (gameplay && pawn && w.is_live(pawn)) {
-        if (free_fall && active_move(w, pawn) == free_fall && !w.get_bool(pawn, "bCollideWorld") &&
-            w.get_byte(pawn, "Physics") == PHYS_Falling) {
-            w.set_vec(pawn, "Location", step);
-            w.set_vec(pawn, "Velocity", velocity);
-        }
         // TdPawn::SetPhysics (0x012b0d13) records Z on entry, not the
         // trajectory apex. Landed/CanSkillRoll compare it with the floor.
         if (physics != PHYS_Falling && w.get_byte(pawn, "Physics") == PHYS_Falling)

@@ -1061,6 +1061,11 @@ float phys_falling(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
     const Vec3 start = loc;
     Vec3 delta{vel.x * dt, vel.y * dt, vel.z * dt};
     CollisionWorld* cw = movement_collision_for(start);
+    // A PC over-vault starts falling before the cylinder clears the rail.
+    // Honor the script's flag before either sweep can dispatch HitWall or
+    // Landed. Actor blocking and touches are independent of world geometry.
+    if (w.linker().profile() == GameProfile::MirrorsEdge && !w.get_bool(pawn, "bCollideWorld"))
+        cw = nullptr;
     SlideResult slide;
     if (vlen(delta) > 1e-4f) {
         slide = slide_move(w, cw, pawn, s, &loc, &vel, delta, false);
