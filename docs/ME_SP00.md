@@ -157,3 +157,42 @@ LiveArea verified, zero new dumps, FTP free, slot released at 14:11:38.
 Evidence: `$D/reports/me-j2c-{code,run,device}.log`, `shots/20261216-`
 `141047-me-j2c-view0.png`, `141048-me-j2c-loi0.png`, `141053-me-j2c-view1.png`,
 `141059-me-j2c-view2.png`, `141100-me-j2c-loi2.png`, `141122-me-j2c-closed.png`.
+
+## Live pad, GXM and SceAudio, 2026-12-16
+
+`MEDG00001`, physical console, same SP00 scene (286 textures, 773 masked
+draws) and 13 AMB1 files in both runs. The new cook, eight collision files,
+character set, FRA bank and stamp were read back. The two host graph hashes
+matched the raw path independently for FRA and INT. The Vita accepted all
+114431 cached bodies with no miss. This is not a measure of time to first
+control: opening the ALC3 inputs and uploading the scene still take time.
+
+| Build | Frames | Seconds | FPS | Notes |
+|---|---:|---:|---:|---|
+| df89d77, cast1 | 3647 | 141.54 | 25.8 | Includes a short FRA pause/resume check. Standard L/R masks were wrong. |
+| e0d0d4c, pipe1 | 6836 | 170.88 | 40.0 | No pause. Includes idle, look, sprint, jumps, crouch, slide and landings. |
+
+Pipe1 runs the next world tick alongside rendering the last captured pose.
+It alternates two skin slots (+380928 user bytes, no extra CDRAM). Skin
+itself still costs about 9.4 ms; that work is overlapped, not eliminated.
+The last 4096 frame intervals had median 24.25, p99 43.44, max 92.12 ms.
+These are wall intervals, not cast1's CPU draw timings. There were no pad
+or presentation errors, no new dumps, and all four clocks were restored.
+SceAudio accepted 8006 nonzero grains with no dropped frames or output
+errors. There were **three underruns** around the first jump. This fails
+the no-shortage audio check, and is not acoustic proof of dialogue.
+
+Use L to jump, R to crouch or slide, START for pause, START+SELECT to exit
+the renderer. With this vitacompanion build use `press l1` and `press r1`;
+`press l` and `press r` succeeded as commands but did not exercise these
+buttons. Standard `sceCtrlPeekBufferPositive` reads LTRIGGER/RTRIGGER.
+Pipe1 recorded move 11 (jump), 15 (crouch), 16 (slide), then walking.
+No claim of sustained 30 FPS in every area, natural challenge progression,
+visible Celeste routes or completion of the tutorial. The isolated host
+challenge probe explicitly starts a track, unlike the device runs.
+
+Evidence in `$D/reports`: `me-j3-{cast1,pipe1}-device.log`,
+`me-j3-cast1-readback.tsv`, `me-pipe1-{play,tests,verdict}.log`, and
+`shots/20261216-1906{12,19}-me-j3-pipe1-{slide,landing}.png` respectively.
+Pipe1 eboot SHA-256:
+`cad9f951602e66b9e16a6dd623b13152a58e18f1f6c04ecd6a66cd1c17eda6b5`.
