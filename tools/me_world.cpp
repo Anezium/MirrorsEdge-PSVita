@@ -3,8 +3,11 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <iostream>
+#include <iterator>
 #include <stdexcept>
 #include <unordered_set>
+#include <vector>
 
 #include "core/audio_runtime.h"
 #include "core/kismet.h"
@@ -94,6 +97,34 @@ void check_audio(Vm& vm, Object* controller) {
     apply(previous);
 }
 
+void trace_pad(MeWorld& session, const GameStartup& game, const std::vector<PadSample>& samples) {
+    auto& w = session.world;
+    auto* pawn = game.pawn;
+    auto* pc = game.player_controller;
+    auto* input = game.player_input;
+    auto* player = w.local_player();
+    require(player && input && player->player_input() == input, "unbound PC input");
+    int expected_tick = player->ticks();
+    for (const auto& sample : samples) {
+        const bool active = session.tick_pad(sample);
+        if (!w.event_errors().empty()) break;
+        ++expected_tick;
+        require(active && player->ticks() == expected_tick,
+                "pad sample did not reach PlayerTick");
+        require(w.is_live(pawn) && w.get_object(pc, "Pawn") == pawn && w.get_object(pc, "myPawn") == pawn &&
+                w.get_object(pc, "PlayerInput") == input, "player changed during stick replay");
+        const auto pos = w.get_vec(pawn, "Location");
+        const auto vel = w.get_vec(pawn, "Velocity");
+        const auto acc = w.get_vec(pawn, "Acceleration");
+        const auto rot = w.get_rot(pawn, "Rotation");
+        std::printf("pad %d %d %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %d %d %d %d\n",
+                    player->ticks(), sample.ly, w.get_float(input, "aForward"),
+                    pos.x, pos.y, pos.z, vel.x, vel.y, vel.z, acc.x, acc.y, acc.z, rot.yaw,
+                    int(w.get_byte(pawn, "Physics")), int(w.get_byte(pawn, "MovementState")),
+                    w.kismet()->activations());
+    }
+}
+
 void check_rotation(Vm& vm) {
     auto* base = vm.linker().find_class("Core.Object");
     auto* fn = base ? vm.find_function(base->cdo, names().make("QuatFromRotator")) : nullptr;
@@ -154,16 +185,22 @@ void check_world(MeWorld& session, const char* scene_path) {
 }  // namespace
 
 int main(int argc, char** argv) try {
-    if ((argc != 4 && argc != 5) || (argc == 5 && std::strcmp(argv[4], "--play"))) {
-        std::fprintf(stderr, "usage: me_world <data> <ALC3 dir> <scene.vsc> [--play]\n");
+    const bool pad = argc == 5 && !std::strcmp(argv[4], "--pad");
+    if ((argc != 4 && argc != 5) || (argc == 5 && !pad && std::strcmp(argv[4], "--play"))) {
+        std::fprintf(stderr, "usage: me_world <data> <ALC3 dir> <scene.vsc> [--play | --pad < samples.txt]\n");
         return 2;
     }
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
+    std::vector<PadSample> samples;
+    std::string why;
+    if (pad) {
+        const std::string text(std::istreambuf_iterator<char>(std::cin), {});
+        require(parse_pad_script(text, &samples, &why), why);
+    }
     MeRuntime runtime;
     if (!runtime.boot(argv[1], "FRA", [](const auto& s) { std::puts(s.c_str()); },
                       MeRuntime::Use::OfflineCook)) return 1;
     MeWorld session(runtime);
-    std::string why;
     require(session.prepare(argv[2], why), why);
     for (const auto& pkg : runtime.linker.packages()) require(pkg->released(), "package bytes retained");
     check_world(session, argv[3]);
@@ -183,6 +220,8 @@ int main(int argc, char** argv) try {
                 audio_tick(1.f/60, !gameplay);
             }
             check_audio(*runtime.vm, game.player_controller);
+            if (pad && world.event_errors().empty() && runtime.vm->missing_natives().empty())
+                trace_pad(session, game, samples);
         }
     } else {
         require(k.initialize(session.levels(), &why), why);
@@ -203,7 +242,7 @@ int main(int argc, char** argv) try {
             "Kismet graph incomplete");
     require(world.event_errors().empty() && runtime.vm->missing_natives().empty(), "script execution incomplete");
     if (play) require(game.error.empty() && game.pawn && game.player_controller && game.player_input &&
-                      k.activations() && k.frame() >= 60, "tutorial did not reach player tick");
+                      k.activations() && k.frame() >= 60 + int(samples.size()), "tutorial did not reach player tick");
     return 0;
 } catch (const amr::VmError& e) {
     std::fprintf(stderr, "me_world VM: %s\n", e.message.c_str());

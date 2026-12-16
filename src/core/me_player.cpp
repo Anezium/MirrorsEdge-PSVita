@@ -7,6 +7,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "animtree.h"
 #include "linker.h"
@@ -263,10 +264,139 @@ void velocity_variables(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
     update("VelocityMagnitude2D", "VelocityDir2D");
 }
 
-void walk_acceleration(Vm& vm, Frame& f, Object* pawn, uint8_t* result) {
+struct CurvePoint {
+    float in, out;
+};
+
+float interpolate(const std::vector<CurvePoint>& points, float x) {
+    if (x <= points.front().in) return points.front().out;
+    for (size_t i = 1; i < points.size(); ++i) {
+        const auto a = points[i-1], b = points[i];
+        if (x < b.in) return a.out + (b.out - a.out) * ((x - a.in) / (b.in - a.in));
+    }
+    return points.back().out;
+}
+
+// The PC speed curves are linear. AccelCurve_* is transient, so reconstruct
+// it on the private pawn, never on its class default or the shared template.
+struct PawnCurve {
+    ScriptArray* points;
+    int stride, x, y, mode;
+
+    PawnCurve(Object* pawn, const char* name) {
+        auto* curve = field(pawn->cls, name, PropKind::Struct);
+        auto* array = field(prop_struct_type(curve), "Points", PropKind::Array);
+        points = reinterpret_cast<ScriptArray*>(pawn->props + curve->offset + array->offset);
+        auto* inner = prop_inner(array);
+        auto* type = prop_struct_type(inner);
+        x = field(type, "InVal", PropKind::Float)->offset;
+        y = field(type, "OutVal", PropKind::Float)->offset;
+        mode = field(type, "InterpMode", PropKind::Byte)->offset;
+        stride = prop_element_stride(inner);
+        if (stride <= mode || stride < std::max(x,y) + 4 || points->num < 0 ||
+            (points->num && !points->data)) throw VmError{"invalid pawn curve layout"};
+    }
+
+    uint8_t* at(int index) const {
+        return static_cast<uint8_t*>(points->data) + size_t(index) * stride;
+    }
+
+    CurvePoint read(int index) const {
+        auto* p = at(index);
+        if (p[mode] != 0) throw VmError{"unsupported non-linear pawn speed curve"};
+        CurvePoint point;
+        std::memcpy(&point.in, p + x, sizeof(float));
+        std::memcpy(&point.out, p + y, sizeof(float));
+        return point;
+    }
+
+    void derive(const PawnCurve& speed) {
+        // GOG 0x012c2db0: invert ten samples per source point, then
+        // finite-difference speed at uniformly spaced velocity thresholds.
+        constexpr int steps = 10;
+        constexpr float dt = .5f / steps;
+        if (speed.points->num < 2 || speed.points->num > std::numeric_limits<int>::max()/steps)
+            throw VmError{"missing or invalid pawn speed curve"};
+        std::vector<CurvePoint> source, inverse;
+        for (int i = 0; i < speed.points->num; ++i) {
+            const auto point = speed.read(i);
+            if (!std::isfinite(point.in) || !std::isfinite(point.out) ||
+                (i && (point.in <= source.back().in || point.out <= source.back().out)))
+                throw VmError{"non-invertible pawn speed curve"};
+            source.push_back(point);
+        }
+        const int samples = speed.points->num * steps;
+        for (int i = 0; i <= samples; ++i) {
+            const float t = float(i) * source.back().in / float(samples);
+            inverse.push_back({interpolate(source, t), t});
+        }
+        array_resize(*points, steps + 1, stride);
+        if (points->num != steps + 1) throw VmError{"pawn curve allocation failed"};
+        for (int i = 0; i <= steps; ++i) {
+            const float v = float(i) * source.back().out / steps;
+            const float t = interpolate(inverse, v);
+            const float a = (interpolate(source, t + dt) - interpolate(source, t)) * (1.f / dt);
+            std::memcpy(at(i) + x, &v, sizeof v);
+            std::memcpy(at(i) + y, &a, sizeof a);
+        }
+    }
+
+    float acceleration(float speed, bool limited) const {
+        auto a = read(0);
+        if (speed <= a.in) return a.out;
+        for (int i = 1; i < points->num; ++i) {
+            const auto b = read(i);
+            if (speed < b.in) return a.out + (b.out - a.out) * ((speed - a.in) / (b.in - a.in));
+            a = b;
+        }
+        return limited && speed > a.in ? a.in - speed : a.out;
+    }
+};
+
+float ground_drag(World& w, Object* pawn) {
+    auto* volume = w.get_object(pawn, "PhysicsVolume");
+    if (!volume) volume = w.get_object(w.world_info(), "DefaultPhysicsVolume");
+    return .1f * (volume ? w.get_float(volume, "GroundFriction") : kDefaultGroundFriction);
+}
+
+float quantize(float value) {
+    return .1f * std::floor(value * 10.f + .5f);
+}
+
+uint8_t equipment_type(World& w, Object* pawn);
+
+Vec3 sprint_acceleration(World& w, Object* pawn, Vec3 dir, int turn, float dt) {
+    const Vec3 v = w.get_vec(pawn, "Velocity");
+    const float speed = detmath::sqrt(v.x*v.x + v.y*v.y);
+    w.set_float(pawn, "SpeedSprintEnergy", std::max(0.f, speed - w.get_float(pawn, "SpeedMaxBaseVelocity")));
+    const bool limited = equipment_type(w, pawn) == 1;
+    PawnCurve curve(pawn, limited ? "AccelCurve_HeavyWeapon" : "AccelCurve_LightWeapon");
+    if (!curve.points->num)
+        curve.derive(PawnCurve(pawn, limited ? "SpeedCurve_HeavyWeapon" : "SpeedCurve_LightWeapon"));
+    const float thrust = curve.acceleration(speed, limited);
+    Vec3 acc{dir.x*thrust, dir.y*thrust, dir.z*thrust};
+    // 0x012bd920 redirects horizontal velocity over at least one frame.
+    if (w.get_byte(pawn, "Physics") != PHYS_Falling) {
+        const float dx = dir.x*speed - v.x, dy = dir.y*speed - v.y;
+        if (dx*dx + dy*dy >= 1.e-8f) {
+            const float rate = std::min(w.get_float(pawn, "SpeedSprintVelocityAccelerationFactor"), 1.f/dt);
+            acc.x += dx * rate;
+            acc.y += dy * rate;
+        }
+        const float drag = ground_drag(w, pawn);
+        acc.x += v.x*drag;
+        acc.y += v.y*drag;
+        acc.z += v.z*drag;
+    }
+    const float loss = w.get_float(pawn, "SpeedTurnDecelerationFactor") * std::fabs(float(turn)) / 32768.f;
+    return {quantize(acc.x - v.x*loss), quantize(acc.y - v.y*loss), quantize(acc.z - v.z*loss)};
+}
+
+template<bool sprint>
+void movement_acceleration(Vm& vm, Frame& f, Object* pawn, uint8_t* result) {
     const float forward = vm.get_float(f);
     const float strafe = vm.get_float(f);
-    vm.get_int(f);  // DeltaRotation is consumed, but not used by 0x012b57f0.
+    const int turn = vm.get_int(f);
     const float dt = vm.get_float(f);
     vm.finish(f);
     auto& w = *vm.world;
@@ -281,6 +411,12 @@ void walk_acceleration(Vm& vm, Frame& f, Object* pawn, uint8_t* result) {
     } else {
         const float scale = 1.f / detmath::sqrt(size2);
         direction = {direction.x*scale, direction.y*scale, direction.z*scale};
+        if (sprint) {
+            if (!(dt > 0.f)) vm.fail(&f, "invalid sprint delta");
+            acc = sprint_acceleration(w, pawn, direction, turn, dt);
+            if (result) std::memcpy(result, &acc, sizeof acc);
+            return;
+        }
         auto dot = [](const float* axis, Vec3 v) { return axis[0]*v.x + axis[1]*v.y + axis[2]*v.z; };
         const float along = dot(x, direction);
         const float base = w.get_float(pawn, "SpeedMaxBaseVelocity");
@@ -302,14 +438,9 @@ void walk_acceleration(Vm& vm, Frame& f, Object* pawn, uint8_t* result) {
                          w.get_float(pawn, "SpeedWalkVelocityAccelerationFactor");
         const float ay = (dot(y, direction)*minimum + strafe*extra - dot(y, v)) *
                          w.get_float(pawn, "SpeedStrafeVelocityAccelerationFactor");
-        float drag = 0.f;
-        if (w.get_byte(pawn, "Physics") != PHYS_Falling) {
-            auto* volume = w.get_object(pawn, "PhysicsVolume");
-            if (!volume) volume = w.get_object(w.world_info(), "DefaultPhysicsVolume");
-            drag = .1f * (volume ? w.get_float(volume, "GroundFriction") : kDefaultGroundFriction);
-        }
+        const float drag = w.get_byte(pawn, "Physics") == PHYS_Falling ? 0.f : ground_drag(w, pawn);
         auto axis = [&](int i, float speed) {
-            return .1f * std::floor((ax*x[i] + ay*y[i] + drag*speed) * 10.f + .5f);
+            return quantize(ax*x[i] + ay*y[i] + drag*speed);
         };
         acc = {axis(0, v.x), axis(1, v.y), axis(2, v.z)};
     }
@@ -379,6 +510,80 @@ void flush_timeline(Vm& vm, Frame& f, Object* self, uint8_t*) {
 void flush_weights(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.finish(f);
     animtree_runtime(*vm.world, self)->clear_trace_weights();
+}
+
+Object* stop_slot(World& w, Object* node, float blend) {
+    if (!node) return nullptr;
+    if (node->package) throw VmError{"cannot stop a shared animation slot"};
+    Array children(node, "Children", PropKind::Struct);
+    auto* child = prop_struct_type(children.inner);
+    const int index = read_int(node, "CustomChildIndex");
+    Object* sequence = nullptr;
+    if (index > 0 && index < children.values.num) {
+        auto* anim = field(child, "Anim", PropKind::Object);
+        std::memcpy(&sequence, children.at(index) + anim->offset, sizeof sequence);
+        if (sequence && !sequence->is_a(w.linker().find_class("Engine.AnimNodeSequence"))) sequence = nullptr;
+    }
+    // 0x00cf3180 leaves inactive slots alone. For a partial blend, only
+    // the weight still missing from the base child contributes to time.
+    if (!w.get_bool(node, "bIsPlayingCustomAnim")) return sequence;
+    if (!children.values.num) throw VmError{"active animation slot without children"};
+    auto* weight = field(child, "Weight", PropKind::Float);
+    float base;
+    std::memcpy(&base, children.at(0) + weight->offset, sizeof base);
+    blend *= 1.f - base;
+    if (blend < 1.e-5f) blend = 0.f;
+    Array targets(node, "TargetWeight", PropKind::Float);
+    targets.resize(children.values.num);
+    for (int i = 0; i < children.values.num; ++i) {
+        const float target = i == 0 ? 1.f : 0.f;
+        std::memcpy(targets.at(i), &target, sizeof target);
+        if (!blend) std::memcpy(children.at(i) + weight->offset, &target, sizeof target);
+    }
+    w.set_bool(node, "bIsPlayingCustomAnim", false);
+    w.set_float(node, "BlendTimeToGo", blend);
+    const int target = 0;
+    std::memcpy(node->props + field(node->cls, "TargetChildIndex", PropKind::Int)->offset, &target, sizeof target);
+    auto* tree = animtree_runtime_for_object(w, node);
+    if (tree && tree->valid() && !tree->set_active_child(node, 0, blend))
+        throw VmError{"missing active slot in pose graph"};
+    return sequence;
+}
+
+void stop_custom_anim(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
+    const auto type = vm.get_byte(f);
+    const float blend = vm.get_float(f);
+    vm.finish(f);
+    auto& w = *vm.world;
+    // TdPawn 0x012bab30: stop both views, but notify the current move
+    // once, preferring the first-person sequence when both are present.
+    static constexpr struct { const char* first; const char* third; } slots[] = {
+        {"CustomCannedNode1p", "CustomCannedNode3p"},
+        {"CustomCannedUpperBodyNode1p", "CustomCannedUpperBodyNode3p"},
+        {"CustomFullBodyNode1p", "CustomFullBodyNode3p"},
+        {"CustomFullBodyDirNode1p", "CustomFullBodyDirNode3p"},
+        {"CustomUpperBodyNode1p", "CustomUpperBodyNode3p"},
+        {"CustomLowerBodyNode1p", "CustomLowerBodyNode3p"},
+        {"CustomCameraNode", nullptr},
+        {"CustomWeaponNode1p", "CustomWeaponNode3p"},
+        {nullptr, "CustomFaceNode"},
+    };
+    if (type >= std::size(slots)) return;
+    const auto& slot = slots[type];
+    auto* first = slot.first ? stop_slot(w, w.get_object(pawn, slot.first), blend) : nullptr;
+    auto* third = slot.third ? stop_slot(w, w.get_object(pawn, slot.third), blend) : nullptr;
+    auto* sequence = first ? first : third;
+    if (!sequence) return;
+    Array moves(pawn, "Moves", PropKind::Object);
+    const int index = w.get_byte(pawn, "MovementState");
+    if (index >= moves.values.num) vm.fail(&f, "missing current move for animation stop");
+    Object* move;
+    std::memcpy(&move, moves.at(index), sizeof move);
+    if (!move || w.get_name(move, "CurrentCustomAnimName") != w.get_name(sequence, "AnimSeqName")) return;
+    if (!w.event_parms(move, "OnAnimationStopped", [&](Function* fn, uint8_t* args) {
+            auto* seq = field(fn, "SeqNode", PropKind::Object);
+            std::memcpy(args + seq->offset, &sequence, sizeof sequence);
+        }, {})) vm.fail(&f, "OnAnimationStopped failed");
 }
 
 void all_anim_nodes(Vm& vm, Frame& f, Object* component, uint8_t*) {
@@ -663,7 +868,9 @@ void register_me_player_natives(Vm& vm) {
         {"TdGame.TdPawn.SetRootOffset", set_root_offset},
         {"TdGame.TdPawn.SetArmorDifficultyLevel", set_difficulty},
         {"TdGame.TdPawn.GetMobilityMultiplier", mobility},
-        {"TdGame.TdPawn.GetWalkAcceleration", walk_acceleration},
+        {"TdGame.TdPawn.GetWalkAcceleration", movement_acceleration<false>},
+        {"TdGame.TdPawn.GetSprintAcceleration", movement_acceleration<true>},
+        {"TdGame.TdPawn.StopCustomAnim", stop_custom_anim},
         {"TdGame.TdPawn.UpdateVelocityVariables", velocity_variables},
         {"TdGame.TdPawn.UpdateWalkingState", walking_state},
         {"TdGame.TdPawn.RegenerateHealth", regenerate_health},

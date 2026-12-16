@@ -35,6 +35,7 @@ public:
     ~MeWorld();
     bool prepare(const std::string& directory, std::string& error);
     GameStartup start();
+    bool tick_pad(const PadSample& sample);
 
     LevelCollisionWorld collision, volumes;
     World world;

@@ -75,3 +75,26 @@ on the mixer, not on a speaker. The unexercised arm material/pose path
 and team formations still fail explicitly if requested. No controller
 motion, parkour, replay, checkpoint completion or Vita FPS is inferred
 from this run.
+
+## PC stick replay (host)
+
+`me_world <data> <collision> <scene.vsc> --pad` reads `PadSample` rows on
+stdin after parsing `dt lx ly rx ry context [mask]`. The stick gate uses
+no buttons. Each row applies to the real player after the 60 startup ticks.
+`pad` output columns are player tick, raw LY, script aForward, XYZ position,
+XYZ velocity, XYZ acceleration, pawn yaw, physics, movement and Kismet count.
+
+`python3 tools/me_check_input.py "$D/host-me/me_world" "$D" "$OUT"` launches
+two processes and compares every row. No transform or velocity is replayed.
+On the fresh SP00 cook, six samples inside the dead zone held the spawn.
+Thirty full forward samples at 60 Hz moved 141.08 units along heading, with
+485.40 units/s at tick 96 (above SpeedMaxBaseVelocity 400). After 90 neutral
+samples speed was 0.00146 units/s. Z stayed 5850. All 126 rows matched.
+
+The first two forward samples exercise both GetWalkAcceleration and
+GetSprintAcceleration. The latter reads a transient curve, not a serialized
+acceleration table. The PC builder (0x012c2db0) samples the supplied linear
+speed curve, inverts it, and estimates acceleration at eleven speeds.
+The fourth sample reaches the custom animation stop path. An inactive
+slot has no blend to cancel; this result does not test an animated pose.
+This is a host check of forward movement, not camera or hardware validation.

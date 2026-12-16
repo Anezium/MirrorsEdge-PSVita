@@ -312,4 +312,25 @@ GameStartup MeWorld::start() {
     return start_game(world, *runtime_.vm, "?Name=Player", player_.get());
 }
 
+bool MeWorld::tick_pad(const PadSample& sample) {
+    if (!player_ || world.local_player() != player_.get() || !player_->player_input())
+        throw std::logic_error("no active PC input");
+    if (sample.buttons || sample.context_down || sample.left_click)
+        throw std::invalid_argument("PC stick replay does not handle buttons");
+    const bool gameplay = world.tick(sample.dt, [&](bool active, float&) {
+        player_->begin_frame();
+        if (active) {
+            // TdGame DefaultInput.ini: all four GBA_*_Gamepad axes use
+            // speed 1 and dead zone .3. LookUpScale supplies the pitch sign.
+            player_->set_axis("aBaseY", pad_binding_axis(sample.ly, true, .3f));
+            player_->set_axis("aStrafe", pad_binding_axis(sample.lx, false, .3f));
+            player_->set_axis("aTurn", pad_binding_axis(sample.rx, false, .3f));
+            player_->set_axis("aLookUp", pad_binding_axis(sample.ry, false, .3f));
+        }
+        return true;
+    });
+    audio_tick(sample.dt, !gameplay);
+    return gameplay;
+}
+
 }  // namespace amr
