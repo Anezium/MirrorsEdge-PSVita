@@ -1,5 +1,7 @@
 build/
+.local-data/
 *.upk
+*.u
 *.xxx
 *.tfc
 *.bik

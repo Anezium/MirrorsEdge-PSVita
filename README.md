@@ -1,0 +1,33 @@
+# Mirror's Edge PSVita
+
+Runtime Unreal Engine 3 C++17 et chaîne de cooking offline pour porter **Mirror's Edge (2008)** sur **PlayStation Vita**.
+
+## Origine du fork
+
+Ce dépôt est un fork autonome issu de la branche vérifiée `amr/ps3-streaming-20261212` (commit `1e8d609`) du portage PS Vita d'*Alice: Madness Returns*.
+
+Il réutilise le socle UE3 déjà éprouvé sur vraie PS Vita :
+- lecteur de packages UE3, linker, propriétés taguées et VM UnrealScript (`src/core/`),
+- Kismet, Matinee, AnimTree, level streaming, collisions BVH et audio,
+- renderer PS Vita GXM/vitaGL, skinning NEON multi-core, cooking offline et banc de tests déterministes (`src/vita/`, `src/host/`, `tools/`).
+
+## Écarts techniques cibles (AMR → Mirror's Edge)
+
+| Élément | Base AMR (héritée) | Cible Mirror's Edge (2008) |
+|---|---|---|
+| Version UE3 | Package **v690 / licensee 0** (engine 6759) | Package **v536 / licensee 43** (custom DICE) |
+| Données sources | Big-endian (Xbox 360 / PS3) | **PC (little-endian)** en priorité, PS3 en option |
+| Module jeu | `AliceGame` + Kynapse/Sphinx | **`TdGame`** (`TdMove_*` parkour, caméra FPS corps complet, IA, désarmement, Reaction Time) |
+| Éclairage | Lightmaps UE3 (`FLightMap2D`) | Lightmaps statiques **Beast** (`FLightMap2D` format v536/lic43) + **Runner Vision** |
+| UI | Scaleform GFx / SWF | UE3 `UIScene` / `TdUIScene` |
+
+## Feuille de route d'adaptation
+
+1. **Isolation du cœur UE3** : extraire les dépendances spécifiques Alice hors du socle commun `src/core/`.
+2. **Support package UE3 v536 / licensee 43** : lecture des headers, tables, `UField`/`UStruct`/`UState`, propriétés et transcodage à 100 % du bytecode `TdGame`.
+3. **Preuve visuelle PS Vita** : extraction/cooking d'une carte (ex. *Prologue* / tutoriel sur les toits) avec lightmaps Beast et mesure RAM/FPS sur Vita3K puis vraie Vita.
+4. **Preuve gameplay `TdGame`** : mouvement de base, requêtes de géométrie parkour et premiers `TdMove_*` (saut, vault, wallrun, climb, slide) + Kismet du tutoriel.
+
+## Données du jeu
+
+Aucune donnée propriétaire du jeu (`.upk`, `.u`, `.xxx`, `.tfc`, `.bik`, exécutables, captures) ne doit entrer dans ce dépôt ; tout reste dans un dossier local séparé hors git.
