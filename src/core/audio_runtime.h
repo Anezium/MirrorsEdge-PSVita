@@ -18,6 +18,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "audio_data.h"
@@ -405,6 +406,10 @@ public:
     void remove_level(const std::unordered_set<Object*>& removed);
     void set_listener(const Vec3& position, float yaw, float pitch);
     void set_output_sink(AudioMixer::OutputSink sink);
+    // Game-thread notification; does not replace the mixer's finish callbacks.
+    void set_voice_observer(std::function<void(const AudioMixer::Event&)> fn) {
+        voice_observer_ = std::move(fn);
+    }
     void set_trace(bool on) { trace_ = on; }
     const std::vector<std::string>& trace_lines() const { return trace_lines_; }
     void clear_trace() { trace_lines_.clear(); }
@@ -510,6 +515,7 @@ private:
     std::vector<Object*> ranged_ambients_;
     int frame_ = 0;
     AudioMixer::OutputSink sink_;
+    std::function<void(const AudioMixer::Event&)> voice_observer_;
     std::string test_cue_;
     int test_frame_ = -1;
     bool test_played_ = false;

@@ -7,6 +7,7 @@
 
 #include "game.h"
 #include "level_collision.h"
+#include "me_hud.h"
 #include "player.h"
 #include "world.h"
 
@@ -34,6 +35,7 @@ public:
     explicit MeWorld(MeRuntime& runtime);
     ~MeWorld();
     bool prepare(const std::string& directory, std::string& error);
+    MeHud& enable_hud(MeHudLanguage language);
     GameStartup start();
     bool tick_pad(const PadSample& sample);
     bool player_view(PlayerCameraPOV& view, std::string& error);
@@ -48,5 +50,8 @@ private:
     MeNativeState state_;
     std::vector<std::string> levels_;
     std::unique_ptr<LocalPlayer> player_;
+    std::unique_ptr<MeHud> hud_;
+    uint32_t caption_instance_ = 0;
+    int caption_leaf_ = -1;
 };
 }  // namespace amr

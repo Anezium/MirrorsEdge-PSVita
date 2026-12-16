@@ -1,5 +1,6 @@
 #include "me_world.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <stdexcept>
@@ -12,6 +13,7 @@
 #include "me_runtime.h"
 #include "natives_engine.h"
 #include "particle_life.h"
+#include "props.h"
 
 namespace amr {
 namespace {
@@ -248,6 +250,10 @@ MeWorld::MeWorld(MeRuntime& runtime)
 }
 
 MeWorld::~MeWorld() {
+    if (hud_) {
+        world.kismet()->set_action_observer({});
+        if (auto* audio = audio_instance(*runtime_.vm)) audio->set_voice_observer({});
+    }
     player_.reset();
     if (runtime_.vm->me_state == &state_) runtime_.vm->me_state = nullptr;
     if (collision_world() == &collision) set_collision_world(nullptr);
@@ -320,6 +326,44 @@ bool MeWorld::prepare(const std::string& directory, std::string& error) {
     register_me_player_natives(*runtime_.vm);
     runtime_.vm->me_state = &state_;
     return true;
+}
+
+MeHud& MeWorld::enable_hud(MeHudLanguage language) {
+    auto* audio = audio_instance(*runtime_.vm);
+    auto* messages = runtime_.linker.find_class("TdGame.SeqAct_TdTutorialMessage");
+    if (!audio || !messages || !world.kismet() || hud_ || player_)
+        throw std::logic_error("HUD requires a prepared tutorial before login");
+    hud_ = std::make_unique<MeHud>(runtime_.config, language);
+    hud_->enter_game();
+    hud_->set_resume_only(true);
+    auto milliseconds = [](double seconds) -> uint32_t {
+        // The tutorial uses very long durations for prompts cleared by another action.
+        if (!(seconds > 0) || seconds > UINT32_MAX / 1000.) return 0;
+        return uint32_t(std::max(1., std::round(seconds * 1000.)));
+    };
+    world.kismet()->set_action_observer([this, messages, milliseconds](Object* op, int input) {
+        if (!op || op->cls != messages || !op->props) return;
+        auto* p = world.prop_of(op, "TutorialMessage");
+        if (!p || p->pk != PropKind::Str) return;
+        const auto key = str_get(*reinterpret_cast<const ScriptArray*>(op->props + p->offset));
+        if (input != 0 || key.empty()) hud_->clear_prompt();
+        else if (hud_->state().prompt.empty() || world.get_bool(op, "bReplaceCurrentMessage"))
+            hud_->prompt(key, milliseconds(world.get_float(op, "Duration")));
+    });
+    audio->set_voice_observer([this, milliseconds](const AudioMixer::Event& e) {
+        using Kind = AudioMixer::Event::Kind;
+        if (e.kind == Kind::Start) {
+            if (e.wave.compare(0, 10, "A_VO_SP00.") != 0) return;
+            if (hud_->voice(e.wave.substr(e.wave.find_last_of('.') + 1), milliseconds(e.duration))) {
+                caption_instance_ = e.instance;
+                caption_leaf_ = e.leaf;
+            }
+        } else if (e.instance == caption_instance_ && (e.leaf < 0 || e.leaf == caption_leaf_)) {
+            hud_->stop_subtitles();
+            caption_instance_ = 0;
+        }
+    });
+    return *hud_;
 }
 
 GameStartup MeWorld::start() {

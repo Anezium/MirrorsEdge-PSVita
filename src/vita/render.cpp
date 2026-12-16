@@ -1,6 +1,9 @@
 #include "vita/render.h"
 #include "core/vita_paths.h"
 #include "vita/scene_batch.h"
+#ifdef ME_VITA
+#include "vita/me_hud_gxm.h"
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -3326,6 +3329,9 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     }
 
     draw_native_ui();
+#ifdef ME_VITA
+    if (me_hud) draw_calls_ += me_hud->draw_frame(*this);
+#endif
 
     // Debug overlay: no depth, no culling, point-sampled font atlas.
     if (overlay_text && overlay_text[0]) {

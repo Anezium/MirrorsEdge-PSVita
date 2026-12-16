@@ -39,6 +39,7 @@ public:
     bool init();
 #endif
     bool update(const MeHud& hud);
+    bool sync(const MeHud& hud);
     bool update(const MeHudRect* rects, size_t count);
     void shutdown();
 
@@ -50,6 +51,8 @@ private:
     // Each extra color run can cost one partially filled batch.
     std::array<Batch, max_quads / batch_quads + 16> batches_{};
     size_t count_ = 0;
+    MeHudState displayed_;
+    bool displayed_valid_ = false;
     std::vector<MeHudRect> spans_;
     SceneVertex* vertices_ = nullptr;
 #ifdef __vita__

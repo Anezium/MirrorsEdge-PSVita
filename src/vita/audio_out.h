@@ -38,6 +38,7 @@ struct AudioOutStats {
     uint64_t underruns = 0;        // all silent or padded grains (shortage + re-prime)
     int open_error = 0;
     int output_errors = 0;
+    uint64_t nonzero_grains = 0;   // accepted by the port, excluding test tones
 
     // Explicit accounting added with the SPSC ring. All frame counts are
     // stereo frames; multiply by two for int16 samples.

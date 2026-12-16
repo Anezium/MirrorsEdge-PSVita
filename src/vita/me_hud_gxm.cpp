@@ -59,6 +59,19 @@ bool MeHudGxm::init() {
     return true;
 }
 
+bool MeHudGxm::sync(const MeHud& hud) {
+    const auto& s = hud.state();
+    const auto& d = displayed_;
+    if (displayed_valid_ && s.menu == d.menu && s.selection == d.selection &&
+        s.reticle == d.reticle && s.title == d.title && s.items == d.items &&
+        s.prompt == d.prompt && s.subtitle == d.subtitle && s.objective == d.objective &&
+        s.checkpoint == d.checkpoint) return true;
+    if (!update(hud)) return false;
+    displayed_ = s;
+    displayed_valid_ = true;
+    return true;
+}
+
 bool MeHudGxm::update(const MeHud& hud) {
     if (!vertices_) return false;
     // MeHud owns UTF-8 decoding and uses temporary strings. Never run that
@@ -68,6 +81,7 @@ bool MeHudGxm::update(const MeHud& hud) {
 }
 
 bool MeHudGxm::update(const MeHudRect* rects, size_t count) {
+    displayed_valid_ = false;
     if (!vertices_ || (!rects && count)) return false;
 #ifdef __vita__
     if (!renderer_->me_hud_resources().retired) return false;
@@ -134,6 +148,7 @@ int MeHudGxm::draw_frame(const Renderer& renderer) const {
 #endif
 
 void MeHudGxm::shutdown() {
+    displayed_valid_ = false;
     if (!vertices_) return;
 #ifdef __vita__
     const auto r = renderer_->me_hud_resources();

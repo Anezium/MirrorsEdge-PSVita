@@ -53,6 +53,7 @@ public:
     void tick(uint32_t elapsed_ms);
     void main_menu(bool sp01_available);
     void enter_game();
+    void set_resume_only(bool value) { resume_only_ = value; refresh_menu(); }
     MeHudAction press(MeHudKey pressed_edge);
     void draw(std::vector<MeHudRect>& out) const;
     static std::string button(const std::string& action_or_key, MeHudLanguage language);
@@ -69,6 +70,7 @@ private:
     Catalog catalogs_[2];
     std::string prompt_key_, subtitle_key_;
     bool sp01_ = false, caption_ = false;
+    bool resume_only_ = false;
     std::vector<Cue> cues_;
     uint32_t position_ = 0, duration_ = 0;
     const Catalog& catalog() const { return catalogs_[int(state_.language)]; }

@@ -11,10 +11,12 @@
 #include <psp2/power.h>
 
 #include "core/animtree.h"
+#include "core/body_blob.h"
 #include "core/me_post.h"
 #include "core/me_runtime.h"
 #include "core/me_world.h"
 #include "core/vita_paths.h"
+#include "vita/me_audio_bridge.h"
 #include "vita/scene_app.h"
 
 extern "C" {
@@ -124,12 +126,25 @@ bool render_sp00(FILE* file, amr::MeRuntime& runtime, bool live) {
     if (!live && !read_views(file, options)) return false;
     SceneClocks clocks(file);
     std::unique_ptr<amr::MeWorld> session;
+    amr::vita::MeAudioBridge audio;
     if (live) {
         session = std::make_unique<amr::MeWorld>(runtime);
+        if (!audio.init(std::string(root) + "/audio/FRA")) {
+            report(file, "SP00 audio open failed: " + std::to_string(audio.stats().output.open_error));
+            return false;
+        }
         if (!session->prepare(std::string(root) + "/sp00/collision", why)) {
             report(file, "SP00 prepare failed: " + why);
             return false;
         }
+        if (!audio.bind()) {
+            auto* mix = amr::audio_instance(*runtime.vm);
+            report(file, "SP00 audio bind failed: " + (mix ? mix->error() : std::string("missing mixer")));
+            return false;
+        }
+        options.me_audio = &audio;
+        options.me_hud = &session->enable_hud(amr::MeHudLanguage::FRA);
+        report(file, "SP00 FRA audio bound to 48 kHz threaded SceAudio");
         report(file, "SP00 live adopted seven levels; package streams released");
         const auto game = session->start();
         if (!game.error.empty() || !game.pawn || !game.player_controller || !game.player_input || !game.player_camera) {
@@ -152,6 +167,15 @@ bool render_sp00(FILE* file, amr::MeRuntime& runtime, bool live) {
     scene_log = file;
     const int rc = amr::vita::run_scene_app(options, render_log, nullptr);
     scene_log = nullptr;
+    if (live) {
+        audio.shutdown();
+        const auto out = audio.stats().output;
+        report(file, "SP00 audio played=" + std::to_string(out.frames_played) +
+                     " nonzero_grains=" + std::to_string(out.nonzero_grains) +
+                     " dropped=" + std::to_string(out.frames_dropped) +
+                     " underruns=" + std::to_string(out.underruns) +
+                     " errors=" + std::to_string(out.output_errors));
+    }
     return rc == 0;
 }
 }  // namespace
@@ -169,6 +193,9 @@ int main() {
         const bool live = sceIoGetstat(AMR_VITA_DATA_ROOT "/sp00/live.flag", &stat) == 0;
         log(live ? "SP00 live stick mode" : "SP00 loader / fixed views");
         ok = runtime.boot(root, "FRA", log, live ? amr::MeRuntime::Use::PrepareWorld : amr::MeRuntime::Use::Runtime);
+        const auto blobs = amr::body_blob_counters();
+        log("SP00 amb1=" + std::to_string(blobs.used) + " bodies=" + std::to_string(blobs.bodies) +
+            " misses=" + blobs.misses);
         log(ok ? "SP00 loaded" : "SP00 failed");
         if (ok && (live || sceIoGetstat(AMR_VITA_DATA_ROOT "/sp00/SP00.vsc", &stat) == 0)) {
             ok = render_sp00(file, runtime, live);

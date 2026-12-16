@@ -14,6 +14,8 @@
 #ifdef ME_VITA
 #include "core/me_world.h"
 #include "core/perf.h"
+#include "vita/me_audio_bridge.h"
+#include "vita/me_hud_gxm.h"
 #endif
 #include "vita/camera.h"
 #include "vita/render.h"
@@ -140,8 +142,18 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     Camera camera;
     if (options.far_clip > camera.znear) camera.zfar = options.far_clip;
 #ifdef ME_VITA
+    MeHudGxm hud_stream;
+    auto* hud = options.me_hud;
+    uint32_t previous_buttons = 0;
+    double hud_ms = 0;
     if (options.me_world) {
         if (scripted || options.qualification || !live_view(*options.me_world, plan, renderer, camera, log)) return 1;
+        if (!hud || !options.me_audio || !hud_stream.init(renderer) || !hud_stream.sync(*hud)) {
+            log_line(log, "SP00 HUD init failed");
+            return 1;
+        }
+        renderer.me_hud = &hud_stream;
+        log_line(log, "SP00 live HUD FRA batches=%u", unsigned(hud_stream.batch_count()));
     } else
 #endif
     if (scripted) {
@@ -202,7 +214,11 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             std::memset(&pad, 0, sizeof pad);
             pad.lx = pad.ly = pad.rx = pad.ry = 128;
         }
-        if (pad.buttons & SCE_CTRL_START) {
+        bool stop = (pad.buttons & SCE_CTRL_START) != 0;
+#ifdef ME_VITA
+        if (hud) stop = stop && (pad.buttons & SCE_CTRL_SELECT);
+#endif
+        if (stop) {
             log_line(log, "scene: START pressed, stopping");
             break;
         }
@@ -220,13 +236,30 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
 
 #ifdef ME_VITA
         if (options.me_world) {
+            const uint32_t pressed = pad.buttons & ~previous_buttons;
+            previous_buttons = pad.buttons;
+            const bool was_paused = hud->state().menu == MeHudMenu::Pause;
+            if (pressed & SCE_CTRL_START) hud->press(MeHudKey::Start);
+            else if (was_paused && (pressed & (SCE_CTRL_CROSS | SCE_CTRL_CIRCLE)))
+                hud->press(MeHudKey::Circle);
+            const bool paused = hud->state().menu == MeHudMenu::Pause;
+            if (paused != was_paused) {
+                options.me_audio->set_paused(paused);
+                log_line(log, "SP00 live pause=%d", int(paused));
+            }
             PadSample sample;
             sample.dt = std::max(dt, 1.f / 240.f);
             sample.lx = pad.lx;
             sample.ly = pad.ly;
             sample.rx = pad.rx;
             sample.ry = pad.ry;
-            {
+            if (paused || was_paused) {
+                if (!options.me_audio->pump(sample.dt)) return 1;
+            } else {
+                hud_ms += double(sample.dt) * 1000.;
+                const auto elapsed = uint32_t(hud_ms);
+                hud_ms -= elapsed;
+                hud->tick(elapsed);
                 perf::RootTickScope scope(&phases);
                 options.me_world->tick_pad(sample);
             }
@@ -242,6 +275,10 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                          ms(perf::RootScript), ms(perf::RootCollision), ms(perf::RootKismet), sync_us / 60000.);
                 phases = {};
                 tick_us = sync_us = 0;
+                const auto audio = options.me_audio->stats();
+                log_line(log, "SP00 audio voices=%d nonzero_grains=%llu underruns=%llu errors=%d",
+                         audio.active_voices, (unsigned long long)audio.output.nonzero_grains,
+                         (unsigned long long)audio.output.underruns, audio.output.output_errors);
             }
             if (frames % 300 == 0)
                 log_line(log, "SP00 live frame %d pos %.2f %.2f %.2f yaw %.4f pitch %.4f near %.2f",
@@ -279,7 +316,17 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         const unsigned long long draw_start = now_us();
         renderer.wait_previous_frame();
         observe();
-        renderer.draw_frame(camera, overlay);
+        const char* debug = overlay;
+#ifdef ME_VITA
+        if (hud) {
+            if (!hud_stream.sync(*hud)) {
+                log_line(log, "SP00 HUD update failed");
+                return 1;
+            }
+            debug = nullptr;
+        }
+#endif
+        renderer.draw_frame(camera, debug);
         const double drawn_ms = double(now_us() - draw_start) / 1000.0;
 #ifdef ME_VITA
         // Unlike the finite view benchmark, a pad session may run indefinitely.
@@ -345,6 +392,10 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             view = v; summary("vertex_latency_ms",vertex); summary("fragment_latency_ms",fragment);
         }
     }
+#ifdef ME_VITA
+    renderer.me_hud = nullptr;
+    hud_stream.shutdown();
+#endif
     renderer.shutdown();
     return 0;
 }

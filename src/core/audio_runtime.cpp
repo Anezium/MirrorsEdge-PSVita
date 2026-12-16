@@ -1982,6 +1982,7 @@ void AudioRuntime::trace_line(const std::string& line) {
 }
 
 void AudioRuntime::on_audio_event(const AudioMixer::Event& e) {
+    if (voice_observer_) voice_observer_(e);
     if (e.kind == AudioMixer::Event::Kind::Start) {
         char buf[512];
         std::snprintf(buf, sizeof buf, "audio f%d start cue=%s wave=%s volume=%d spatial=%d",

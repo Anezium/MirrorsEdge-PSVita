@@ -1208,6 +1208,7 @@ bool Kismet::activate_input(Object* op, int input_index) {
     ++activations_;
     ++op_class_counts_[op->cls ? op->cls->path() : "?"];
     trace("f" + std::to_string(frame_) + " activate " + op_label(op));
+    if (action_observer_) action_observer_(op, input_index);
     // USequenceOp: the activated input carries bHasImpulse while the op runs
     // its Activated step (scripts such as SeqAct_Checkpoint.Activated branch
     // on InputLinks[i].bHasImpulse); the sequence clears the inputs after the

@@ -4,11 +4,13 @@
 // (docs/KISMET.md records the evidence and the order).
 #pragma once
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "vm.h"
@@ -69,6 +71,7 @@ public:
     void set_checkpoint_boot(bool on) { checkpoint_boot_ = on; }
 
     void set_bink_backend(BinkMovieBackend* backend);
+    void set_action_observer(std::function<void(Object*, int)> fn) { action_observer_ = std::move(fn); }
     void request_bink_skip() { bink_skip_requested_ = true; }
 
     void set_tutorial_standin(bool enabled) { tutorial_standin_ = enabled; }
@@ -374,6 +377,7 @@ private:
     std::map<std::string, int> event_class_counts_;
     std::map<std::string, int> op_class_counts_;
     std::vector<std::pair<int, std::string>> trace_lines_;
+    std::function<void(Object*, int)> action_observer_;
     std::vector<Spawned> spawned_;
     std::vector<std::string> log_;
 };

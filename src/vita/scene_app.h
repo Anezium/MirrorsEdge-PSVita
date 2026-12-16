@@ -14,6 +14,7 @@
 namespace amr {
 #ifdef ME_VITA
 class MeWorld;
+class MeHud;
 #endif
 namespace vita {
 
@@ -29,6 +30,8 @@ struct SceneAppOptions {
     const MePost* me_post = nullptr;
 #ifdef ME_VITA
     MeWorld* me_world = nullptr;
+    MeHud* me_hud = nullptr;
+    class MeAudioBridge* me_audio = nullptr;
 #endif
     float far_clip = 0;
     SceneLodOptions lod;

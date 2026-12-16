@@ -214,6 +214,7 @@ void MeHud::refresh_menu() {
         state_.items = {labels[Resume], labels[Checkpoint], labels[Restart],
                         labels[Language] + (state_.language == MeHudLanguage::FRA ? " : FRA" : " : INT"),
                         labels[Quit]};
+        if (resume_only_) state_.items.resize(1);
     } else if (state_.menu == MeHudMenu::Main) {
         state_.title = labels[Main];
         state_.items = {"SP00  " + labels[Training]};

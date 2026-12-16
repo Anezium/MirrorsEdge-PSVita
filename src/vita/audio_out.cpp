@@ -36,6 +36,7 @@ std::atomic<int> g_last_port{-1};
 std::atomic<int> g_rate{48000};
 std::atomic<int> g_open_error{0};
 std::atomic<int> g_output_errors{0};
+std::atomic<uint64_t> g_nonzero_grains{0};
 std::atomic<uint64_t> g_frames_discarded{0};
 std::atomic<uint64_t> g_reprime_grains{0};
 size_t g_prefill = kGrain;
@@ -96,8 +97,11 @@ int drain_thread(SceSize, void*) {
             g_reprime_grains.fetch_add(1, std::memory_order_relaxed);
         }
         playback_started = true;
+        const bool nonzero = std::any_of(grain, grain + kGrain * 2, [](int16_t s) { return s != 0; });
         if (sceAudioOutOutput(g_port.load(std::memory_order_relaxed), grain) < 0)
             g_output_errors.fetch_add(1, std::memory_order_relaxed);
+        else if (nonzero)
+            g_nonzero_grains.fetch_add(1, std::memory_order_relaxed);
     }
     // Finish playback before the stack-backed grains are released.
     if (sceAudioOutOutput(g_port.load(std::memory_order_relaxed), nullptr) < 0)
@@ -120,6 +124,7 @@ AudioOutStats snapshot() {
     s.grain = kGrain;
     s.open_error = g_open_error.load(std::memory_order_relaxed);
     s.output_errors = g_output_errors.load(std::memory_order_relaxed);
+    s.nonzero_grains = g_nonzero_grains.load(std::memory_order_relaxed);
     s.capacity_frames = kRingFrames;
     s.capacity_samples = kRingFrames * AudioRing<kRingFrames>::kChannels;
 
@@ -155,6 +160,7 @@ bool audio_out_open(int rate, void (*log)(const char*), bool test_tone, bool thr
     g_rate.store(rate > 0 ? rate : 48000, std::memory_order_relaxed);
     g_open_error.store(0, std::memory_order_relaxed);
     g_output_errors.store(0, std::memory_order_relaxed);
+    g_nonzero_grains.store(0, std::memory_order_relaxed);
     g_frames_discarded.store(0, std::memory_order_relaxed);
     g_reprime_grains.store(0, std::memory_order_relaxed);
     g_opened.store(false, std::memory_order_relaxed);

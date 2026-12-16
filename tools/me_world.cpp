@@ -137,6 +137,27 @@ void check_ambient_range(MeRuntime& runtime, World& world) {
     std::puts("SP00 ambient enter, hold, leave and re-enter passed");
 }
 
+void check_presentation(MeRuntime& runtime, World& world, MeHud& hud) {
+    auto* op = runtime.linker.find("Tutorial_p.TheWorld.PersistentLevel.Main_Sequence.SeqAct_TdTutorialMessage_60");
+    require(op && world.kismet()->activate_input(op, 0), "cannot activate jump prompt");
+    require(hud.state().prompt.find("[L] pour") == 0, "missing localized Kismet prompt");
+    require(hud.press(MeHudKey::Start) == MeHudAction::Pause && hud.state().items.size() == 1 &&
+            hud.state().items.front() == "REPRENDRE", "missing live pause action");
+    require(hud.press(MeHudKey::Cross) == MeHudAction::Resume, "cannot resume");
+    auto* mix = audio_instance(*runtime.vm);
+    auto* cue = mix->find_cue("A_VO_SP00_CUE.Single.A_VO_SP00_Hint_5_1_Celeste_Cue");
+    const auto id = mix->play_director_cue(cue, 1, 1);
+    require(id != 0, "missing Celeste cue");
+    for (int i = 0; i < 40; ++i) {
+        hud.tick(100);
+        mix->tick(.1f);
+    }
+    require(hud.state().subtitle.find("Salut Faith") == 0, "missing FRA speech subtitle");
+    mix->stop_director_cue(id);
+    require(hud.state().subtitle.empty(), "subtitle survived voice stop");
+    std::puts("SP00 isolated Kismet prompt, pause, voice start and stop passed");
+}
+
 void trace_pad(MeWorld& session, const GameStartup& game, const std::vector<PadSample>& samples) {
     auto& w = session.world;
     auto* pawn = game.pawn;
@@ -290,6 +311,7 @@ int main(int argc, char** argv) try {
     auto& k = *world.kismet();
     const bool play = argc == 5;
     GameStartup game;
+    auto* hud = play ? &session.enable_hud(MeHudLanguage::FRA) : nullptr;
     if (play) {
         k.set_trace(true);
         game = session.start();
@@ -334,7 +356,10 @@ int main(int argc, char** argv) try {
                     memory.mesh.retained_bytes + memory.sequence.retained_bytes,
                     memory.mesh.decoded_bytes + memory.sequence.decoded_bytes, session.near_clip());
         require(memory.mesh.decoded >= 2 && memory.sequence.decoded > 0, "player pose was not decoded");
-        if (audio_options().capture && !pad) check_ambient_range(runtime, world);
+        if (audio_options().capture && !pad) {
+            check_ambient_range(runtime, world);
+            check_presentation(runtime, world, *hud);
+        }
     }
     return 0;
 } catch (const amr::VmError& e) {
