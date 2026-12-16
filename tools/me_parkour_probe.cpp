@@ -12,6 +12,7 @@
 #include "core/me_runtime.h"
 #include "core/me_world.h"
 #include "core/movement.h"
+#include "core/package.h"
 #include "core/props.h"
 #include "core/script.h"
 #include "core/ue_math.h"
@@ -176,6 +177,16 @@ void audit(MeWorld& session, Object* pawn) {
                         names().str(w.get_name(node, "EventName")).c_str(),
                         text(w, node, "ObjComment").c_str());
             if (label(node->cls).find("Td") != std::string::npos) fields(w, node);
+            // Print authored edges, not an assumed ordering of the EMC enum.
+            // The spelling MovementChallege is the action's v536 property.
+            const bool completed = label(node->cls) == "SeqEvt_TdMovementChallengeCompleted";
+            for (auto* next : k->linked_ops(node, nullptr, false)) {
+                const bool starts = label(next->cls) == "SeqAct_TdStartMovementChallenge";
+                if (!completed && !starts) continue;
+                std::printf("link %s(%d) -> %s(%d)\n", label(node).c_str(),
+                            completed ? w.get_byte(node, "MovementChallenge") : -1,
+                            label(next).c_str(), starts ? w.get_byte(next, "MovementChallege") : -1);
+            }
         }
     }
     for (auto* a : w.actors()) {
@@ -293,7 +304,7 @@ constexpr Case cases[] = {
     {"climb", MeL1, 32, 3, 10, "TdTutorialStart_22", 11},
     {"roll", MeL2, 80, 3, 91, "TdTutorialStart_22", 11},
     {"spring", MeL1, 60, 20, 7, "TdTutorialStart_16", 21},
-    {"beam", 0, 410, 0, 29, "TdTutorialStart_9", 10},
+    {"beam", 0, 395, 0, 29, "TdTutorialStart_9", 10, 11},
     {"zip", MeL1, 12, 14, 28, "TdTutorialStart_12", 18, 19},
     {"challenge", MeL1, 44, 10, 11, "TdTutorialStart_1", 1}
 };
@@ -322,16 +333,28 @@ bool begin_case(MeWorld& session, Object* pawn, const Case& test) {
                 "Tutorial_p.TheWorld.PersistentLevel.TdZiplineVolume_0");
             if (!volume) throw std::runtime_error("missing spline");
             const auto a = w.get_vec(volume, "Start"), b = w.get_vec(volume, "End");
-            const float dir = detmath::atan2(b.y - a.y, b.x - a.x);
-            rot.yaw = ue_round(dir * (32768.f / 3.14159265f)) + (beam ? 32768 : 0);
-            location = beam ? b : a;
-            const float approach = beam ? -160.f : 125.f;
-            location.x += approach * UeMath::get().cos_u(rot.yaw);
-            location.y += approach * UeMath::get().sin_u(rot.yaw);
-            const auto support = session.collision.trace({location.x, location.y, location.z + (beam ? 100 : -20.f)},
-                {location.x, location.y, location.z - 700});
-            if (!support.hit) throw std::runtime_error("missing approach floor");
-            location.z = support.location.z + actor_shape(w, pawn).half_extent.z + 4;
+            if (beam) {
+                // Start_9 already overlaps checkpoint 10. Enter it from
+                // outside after the track has been activated.
+                auto* gate = w.linker().find("Tutorial_p.TheWorld.PersistentLevel.TdTutorialCheckpoint_10");
+                if (!gate || !w.is_live(gate)) throw std::runtime_error("missing beam approach");
+                const auto shape = actor_shape(w, gate);
+                location.x = shape.location.x + shape.half_extent.x + 2 * actor_shape(w, pawn).half_extent.x;
+                location.y = shape.location.y;
+                // Aim slightly into the beam while Balance turns onto its tangent.
+                const float dir = detmath::atan2(b.y + .03f * (a.y - b.y) - location.y,
+                                                 b.x + .03f * (a.x - b.x) - location.x);
+                rot.yaw = ue_round(dir * (32768.f / 3.14159265f));
+            } else {
+                rot.yaw = ue_round(detmath::atan2(b.y - a.y, b.x - a.x) * (32768.f / 3.14159265f));
+                location = a;
+                location.x += 125.f * UeMath::get().cos_u(rot.yaw);
+                location.y += 125.f * UeMath::get().sin_u(rot.yaw);
+                const auto support = session.collision.trace({location.x, location.y, location.z - 20.f},
+                    {location.x, location.y, location.z - 700});
+                if (!support.hit) throw std::runtime_error("missing approach floor");
+                location.z = support.location.z + actor_shape(w, pawn).half_extent.z + 4;
+            }
         }
         if (test.challenge == 6 || test.challenge == 8) {
             auto* cp = w.linker().find(test.challenge == 6 ?
@@ -448,6 +471,8 @@ bool replay(MeWorld& session, Object* pawn, const Case& test) {
     float along_wall = 0;
     float up_wall = 0;
     int spline_frames = 0;
+    int beam_entries = 0;
+    bool crossed_beam = false;
     float spline_distance = 0;
     bool mounted = false, dismounted = false;
     bool soft = false, launched = false;
@@ -539,9 +564,12 @@ bool replay(MeWorld& session, Object* pawn, const Case& test) {
                 const auto hit = session.volumes.trace({pos.x,pos.y,pos.z+300},pos,{},brush_component(w,path));
                 if (hit.actor != path) return false;
             } else {
+                if (prev != 29) ++beam_entries;
+                const float remaining = ((pos.x-a.x)*dx + (pos.y-a.y)*dy) / length;
                 const auto floor = session.collision.trace(pos, {pos.x,pos.y,pos.z-shape.half_extent.z-40},
                                                             {shape.half_extent.x,shape.half_extent.y,0});
                 supported = floor.hit && pawn_movement_info(pawn).on_floor;
+                if (supported && remaining < shape.half_extent.x) crossed_beam = true;
             }
             if (supported) {
                 if (prev == move) spline_distance += ((pos.x-previous.x)*dx + (pos.y-previous.y)*dy) *
@@ -660,7 +688,8 @@ bool replay(MeWorld& session, Object* pawn, const Case& test) {
         return drop > 200 && roll_distance > 100;
     }
     if (test.expected == 7) return launched && peak > 500 && pos.x > start.x + 1000;
-    if (test.expected == 29) return spline_frames > 60 && spline_distance > 1000 && pos.x < start.x - 1300;
+    if (test.expected == 29)
+        return beam_entries == 1 && crossed_beam && spline_frames > 60 && spline_distance > 1000;
     if (test.expected == 28) return mounted && dismounted && spline_distance > 2000 && drop > 1500 && soft;
     if (test.expected == 9) return cleared;
     if (test.expected == 24) return turn > 32000;
@@ -715,6 +744,10 @@ int main(int argc, char** argv) try {
         std::printf("k %s\n", k.trace_lines()[i].second.c_str());
     for (const auto& [msg, count] : w.event_errors()) std::printf("event %dx %s\n", count, msg.c_str());
     for (const auto& name : runtime.vm->missing_natives()) std::printf("missing %s\n", name.c_str());
+    for (const auto& failure : take_native_export_errors()) {
+        std::printf("export error %s\n", failure.c_str());
+        ok = false;
+    }
     std::printf("VM errors=%zu missing=%zu Kismet=%d\n", w.event_errors().size(),
                 runtime.vm->missing_natives().size(), k.activations());
     return ok && w.event_errors().empty() && runtime.vm->missing_natives().empty() ? 0 : 1;
