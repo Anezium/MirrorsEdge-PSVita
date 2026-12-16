@@ -5,7 +5,6 @@
 #include <cstring>
 #include <stdexcept>
 #include <string>
-#include <vector>
 
 #include "core/actor_collision.h"
 #include "core/kismet.h"
@@ -89,6 +88,22 @@ void fields(World& w, Object* o) {
                         int n;
                         std::memcpy(&n, data, sizeof n);
                         std::printf("%s:%d ", label(member).c_str(), n);
+                    }
+                    if (member->pk == PropKind::Array) {
+                        ScriptArray values;
+                        std::memcpy(&values, data, sizeof values);
+                        const auto* element = prop_inner(member);
+                        std::printf("%s:%d", label(member).c_str(), values.num);
+                        if (element && element->pk == PropKind::Struct) {
+                            for (int j = 0; j < values.num; ++j) {
+                                const auto* criteria = static_cast<const uint8_t*>(values.data) +
+                                                       j * prop_element_stride(element);
+                                for (auto* field : prop_struct_type(element)->all_props)
+                                    if (field->pk == PropKind::Byte)
+                                        std::printf(":%s=%u", label(field).c_str(), unsigned(criteria[field->offset]));
+                            }
+                        }
+                        std::printf(" ");
                     }
                 }
                 std::printf("]");
@@ -241,7 +256,9 @@ void audit(MeWorld& session, Object* pawn) {
         };
         visit.on_object_ref = [&](int32_t at, uint32_t id) {
             const auto name = label(w.linker().object(id));
-            if (name == "RollTriggerTime" || name == "RollTriggerPressed" || name == "ReactionTimeEnergy")
+            if (name == "RollTriggerTime" || name == "RollTriggerPressed" || name == "ReactionTimeEnergy" ||
+                label(obj) == "IsTouchingCheckpoint" || label(obj) == "CanCompleteCheckpoint" ||
+                label(obj) == "OnTouchedVolume")
                 std::printf(" %d:%s", at, name.c_str());
         };
         visit.on_function_ref = [&](int32_t at, uint32_t id) {
@@ -259,17 +276,18 @@ struct Case {
     int run, hold, expected;
     const char* start = nullptr;
     uint8_t challenge = 0;
+    uint8_t next_challenge = 0;
 };
 
 constexpr Case cases[] = {
     {"jump", MeL1, 0, 5, 11}, {"runjump", MeL1, 35, 5, 11}, {"slide", MeL2, 45, 45, 16},
     {"crouch", MeL2, 0, 30, 15}, {"reaction", MeR2, 0, 1, 1},
     {"turn", MeR1, 0, 1, 24, "TdTutorialStart_10", 15},
-    {"vent", MeL2, 84, 50, 16, "TdTutorialStart_3", 2},
-    {"vault", MeL1, 84, 15, 9, "TdTutorialStart_8", 4},
-    {"fence", MeL1, 101, 25, 9, "TdTutorialStart_0", 6},
+    {"vent", MeL2, 84, 50, 16, "TdTutorialStart_3", 2, 3},
+    {"vault", MeL1, 84, 15, 9, "TdTutorialStart_8", 4, 9},
+    {"fence", MeL1, 101, 25, 9, "TdTutorialStart_0", 6, 8},
     {"wall", MeL1, 103, 32, 40, "TdTutorialStart_11", 17},
-    {"gap", MeL1, 130, 22, 40, "TdTutorialStart_7", 8},
+    {"gap", MeL1, 130, 22, 40, "TdTutorialStart_7", 8, 4},
     {"grab", MeL1, 32, 3, 3, "TdTutorialStart_22", 11},
     {"vertical", MeL1, 35, 10, 6, "TdTutorialStart_22", 11},
     {"climb", MeL1, 32, 3, 10, "TdTutorialStart_22", 11},
@@ -360,31 +378,48 @@ bool begin_case(MeWorld& session, Object* pawn, const Case& test, MeParkourInput
     return true;
 }
 
-bool check_challenge(World& w, uint8_t challenge, size_t baseline) {
+bool check_challenge(World& w, const Case& test, size_t baseline) {
     const auto& lines = w.kismet()->trace_lines();
-    auto fired = [&](const std::string& token) {
-        for (size_t i = baseline; i < lines.size(); ++i)
-            if (lines[i].second.find(token) != std::string::npos) return true;
-        return false;
+    auto find = [&](const std::string& token, size_t from) {
+        for (size_t i = from; i < lines.size(); ++i)
+            if (lines[i].second.find(token) != std::string::npos) return i;
+        return lines.size();
     };
-    // EMC_AnyMovementChallenge fires as well. It is not evidence that the
-    // authored event for this particular challenge was dispatched.
-    bool activated = false, checkpoint = false;
-    for (auto* e : w.kismet()->events()) {
-        if (!e || !e->props) continue;
-        const auto cls = label(e->cls);
-        if (cls == "SeqEvt_TdMovementChallengeStarted" && w.get_byte(e, "MovementChallenge") == challenge)
-            activated |= fired(" event TdGame." + cls + " " + label(e) + " ");
-        if (cls == "SeqEvt_TdTutorialCheckpointCompleted" &&
-            fired(" event TdGame." + cls + " " + label(e) + " ")) {
-            const auto origin = label(w.get_object(e, "Originator"));
-            std::printf("checkpoint %s origin=%s\n", label(e).c_str(), origin.c_str());
-            checkpoint |= challenge != 1 || origin == "TdTutorialCheckpoint_106";
+    // Node suffixes are not challenge IDs. Never count a wildcard start or
+    // a checkpoint belonging to a different track as progress.
+    auto event = [&](const std::string& cls, int index, size_t from) {
+        size_t first = lines.size();
+        for (auto* e : w.kismet()->events()) {
+            if (!e || !e->props || label(e->cls) != cls) continue;
+            if (cls == "SeqEvt_TdTutorialCheckpointCompleted") {
+                if (label(w.get_object(e, "Originator")) != "TdTutorialCheckpoint_" + std::to_string(index)) continue;
+            } else if (w.get_byte(e, "MovementChallenge") != index) continue;
+            first = std::min(first, find(" event TdGame." + cls + " " + label(e) + " ", from));
         }
+        return first;
+    };
+    const auto started = event("SeqEvt_TdMovementChallengeStarted", test.challenge, baseline);
+    if (started == lines.size()) return false;
+    if (test.next_challenge) {
+        const auto done = event("SeqEvt_TdMovementChallengeCompleted", test.challenge, started + 1);
+        const auto next = event("SeqEvt_TdMovementChallengeStarted", test.next_challenge, done + 1);
+        const auto active = w.get_byte(w.get_object(w.world_info(), "Game"), "ActiveMovementChallenge");
+        std::printf("challenge %d completed=%d next=%d\n", test.challenge, done < lines.size(), active);
+        return next < lines.size() && active == test.next_challenge;
     }
-    std::printf("challenge event=%d checkpoint=%d\n", activated, checkpoint);
-    return activated && (challenge != 1 || (checkpoint &&
-        fired(" activate TdGame.SeqAct_TdTutorialMessage SeqAct_TdTutorialMessage_68 ")));
+    auto checkpoint = [&](int origin, int message) {
+        const auto cp = event("SeqEvt_TdTutorialCheckpointCompleted", origin, started + 1);
+        const auto action = find(" activate TdGame.SeqAct_TdTutorialMessage SeqAct_TdTutorialMessage_" +
+                                 std::to_string(message) + " ", cp + 1);
+        std::printf("challenge %d checkpoint=%d message=%d fired=%d\n",
+                    test.challenge, origin, message, action < lines.size());
+        return action < lines.size();
+    };
+    if (test.challenge == 1) return checkpoint(106, 68);
+    if (test.challenge == 11 && test.expected != 91) return checkpoint(24, 3);
+    if (test.challenge == 21) return checkpoint(85, 20) && checkpoint(78, 23);
+    std::printf("challenge %d started\n", test.challenge);
+    return true;
 }
 
 bool replay(MeWorld& session, Object* pawn, const Case& test, MeParkourInput& input) {
@@ -402,7 +437,7 @@ bool replay(MeWorld& session, Object* pawn, const Case& test, MeParkourInput& in
     bool observed = false;
     bool over = false;
     bool cleared = false;
-    bool into_grab = false;
+    bool into_grab = false, pulled_up = false, planted = false;
     bool jumped_off = false;
     float roll_distance = 0;
     float min_game_speed = 1;
@@ -417,15 +452,6 @@ bool replay(MeWorld& session, Object* pawn, const Case& test, MeParkourInput& in
     Vec3 previous = start;
     auto* game = w.get_object(w.world_info(), "Game");
     auto* last_checkpoint = w.get_object(game, "LastCheckPoint");
-    Object* volume = nullptr;
-    std::vector<Object*> brushes;
-    if (test.challenge) {
-        for (auto* a : w.actors()) {
-            if (!a || !a->props || (label(a->cls) != "TdCheckpointVolume" && label(a->cls) != "TdZiplineVolume"))
-                continue;
-            if (auto* brush = brush_component(w, a)) brushes.push_back(brush);
-        }
-    }
     Object* obstacle = nullptr;
     const float forward_x = UeMath::get().cos_u(yaw), forward_y = UeMath::get().sin_u(yaw);
     Vec3 edge{};
@@ -494,18 +520,6 @@ bool replay(MeWorld& session, Object* pawn, const Case& test, MeParkourInput& in
         if (!std::isfinite(pos.x) || !std::isfinite(pos.y) || !std::isfinite(pos.z) ||
             !std::isfinite(vel.x) || !std::isfinite(vel.y) || !std::isfinite(vel.z))
             throw std::runtime_error("non-finite player pose");
-        if (!brushes.empty()) {
-            Object* touch = nullptr;
-            for (auto* brush : brushes) {
-                const auto hit = session.volumes.trace(previous, pos, actor_shape(w, pawn).half_extent, brush);
-                if (hit.hit) {
-                    touch = hit.actor;
-                    break;
-                }
-            }
-            if (touch && touch != volume) std::printf("volume %d %s state=%d\n", i, label(touch).c_str(), move);
-            volume = touch;
-        }
         if (move == 27 && prev == 11) mounted = true;
         if (move == 2 && prev == 28) dismounted = true;
         if (move == 28 || move == 29) {
@@ -533,12 +547,13 @@ bool replay(MeWorld& session, Object* pawn, const Case& test, MeParkourInput& in
             }
         }
         if (move == 14) into_grab = true;
+        if (move == 10 && prev == 3) pulled_up = true;
         if (move == 6 && w.get_byte(pawn, "Physics") == 13 && w.get_bool(slots[6], "bHasReachedWall")) {
             const auto n = w.get_vec(pawn, "MoveNormal");
             const auto face = session.collision.trace(pos, {pos.x - 80*n.x, pos.y - 80*n.y, pos.z});
             if (face.hit && std::fabs(face.normal.z) < .2f) {
-                if (!wall_frames) std::printf("vertical %s z=%.2f plant=%d\n", label(face.actor).c_str(), pos.z,
-                                              w.get_bool(slots[6], "bFoundPossibleHandPlant"));
+                planted |= w.get_bool(slots[6], "bFoundPossibleHandPlant");
+                if (!wall_frames) std::printf("vertical %s z=%.2f plant=%d\n", label(face.actor).c_str(), pos.z, planted);
                 if (prev == 6) up_wall += pos.z - previous.z;
                 ++wall_frames;
             }
@@ -626,16 +641,17 @@ bool replay(MeWorld& session, Object* pawn, const Case& test, MeParkourInput& in
                 pawn_movement_info(pawn).on_floor);
     if (!observed || initial != 1 || prev != 1 || w.get_byte(pawn, "Physics") != PHYS_Walking ||
         !pawn_movement_info(pawn).on_floor) return false;
-    if (test.challenge && !check_challenge(w, test.challenge, baseline)) return false;
+    if (test.challenge && !check_challenge(w, test, baseline)) return false;
     if (test.challenge == 2 && (!passed_under || pos.x <= obstruction_end)) return false;
     if (test.expected == 3) return into_grab && hang_frames >= 15 && peak > 100;
     if (test.expected == 6) {
         std::printf("vertical contact=%d rise=%.2f\n", wall_frames, up_wall);
-        return wall_frames > 5 && up_wall > 50 && into_grab && hang_frames && pos.z > start.z + 200;
+        return wall_frames > 5 && up_wall > 50 && planted && into_grab && hang_frames && pulled_up &&
+               pos.z > start.z + 200;
     }
     if (test.expected == 40) return wall_frames >= 10 && along_wall > 100 && peak > 50 &&
                                    (test.challenge != 8 || (jumped_off && pos.x - start.x < -1700));
-    if (test.expected == 10) return into_grab && hang_frames && pos.z > start.z + 200;
+    if (test.expected == 10) return into_grab && hang_frames && pulled_up && pos.z > start.z + 200;
     if (test.expected == 91) {
         std::printf("roll distance=%.2f\n", roll_distance);
         return drop > 200 && roll_distance > 100;
