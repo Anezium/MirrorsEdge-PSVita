@@ -938,11 +938,13 @@ bool Linker::link_struct(Struct* s, int depth) {
             align = std::max(align, ea);
         }
         pr->header = HeaderProperty::None;
-        if ((pr->pk == PropKind::Class || pr->pk == PropKind::Name) &&
+        const bool pc_object = pr->pk == PropKind::Object && pr->package && pr->package->summary().is_me();
+        if ((pr->pk == PropKind::Class || pr->pk == PropKind::Name || pc_object) &&
             pr->outer && pr->outer->path() == "Core.Object") {
             const std::string& field = names().str(pr->name);
             if (pr->pk == PropKind::Class && field == "Class") pr->header = HeaderProperty::Class;
             if (pr->pk == PropKind::Name && field == "Name") pr->header = HeaderProperty::Name;
+            if (pc_object && field == "Outer") pr->header = HeaderProperty::Outer;
         }
         prev_bool = packable ? pr : nullptr;
         s->own_props.push_back(pr);

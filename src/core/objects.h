@@ -15,7 +15,7 @@ namespace amr {
 class Package;
 struct Class;
 struct Property;
-enum class HeaderProperty : uint8_t { Unlinked, None, Class, Name };
+enum class HeaderProperty : uint8_t { Unlinked, None, Class, Name, Outer };
 struct StateFrame;
 struct Object;
 struct Frame;

@@ -9,6 +9,7 @@ scope_globs:
   - "docs/ME*.md"
   - "docs/UE3_COMPATIBILITY_MATRIX.md"
   - "src/core/{package,stream,linker,instance,script,vm}.*"
+  - "src/core/objects.h"
   - "src/host/{amr_inspect,amr_natives,amr_instances,me_*}.cpp"
   - "CMakeLists.txt"
   - "tools/me_*.py"
@@ -57,6 +58,8 @@ repeatable native inventory and select a tutorial map by observed content.
 `D=/mnt/e/MirrorsEdge-Data` under WSL Ubuntu_24_04. `PKGS` is the measured
 dependency set, not a hardcoded list of three files. The inherited assumptions
 are in `package.cpp:39`, `linker.cpp:654`, `script.cpp:253`, `instance.cpp:319`.
+Scope follow-up: `objects.h` needs the Outer header-property discriminator;
+the real `Core.Object.GetPackageName` failed on a nested object without it.
 
 # Escalation and autonomy
 After two failures inspect raw evidence before changing approach. Report any

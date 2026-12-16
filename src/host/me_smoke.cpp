@@ -72,6 +72,29 @@ void smoke(Linker& lk) {
     auto* base = create("TdGame.TdMove");
     auto* jump = create("TdGame.TdMove_Jump");
     auto* wall = create("TdGame.TdMove_WallRun");
+    auto* nested = vm.new_object(wall->cls, base, names().make("ChildProbe"));
+    auto* package_name = vm.find_function(nested, names().make("GetPackageName"));
+    require(package_name && package_name->return_prop &&
+            package_name->return_prop->pk == PropKind::Name, "GetPackageName signature");
+    std::vector<uint8_t> frame(size_t(package_name->props_size));
+    vm.call(nested, package_name, frame.data());
+    require(mem_name(frame.data() + package_name->return_prop->offset) == base->name,
+            "Core.Object.GetPackageName did not walk Outer");
+
+    // This operator is script in v536 but a native on the console branch.
+    auto* mod = vm.find_function(base, names().make("Percent_IntInt"));
+    require(mod && mod->return_prop && mod->return_prop->pk == PropKind::Int &&
+            !vm.native_of(mod), "Percent_IntInt must dispatch to PC bytecode");
+    frame.assign(size_t(mod->props_size), 0);
+    auto operand = [&](const char* name, int32_t value) {
+        auto* p = mod->find_prop(names().make(name));
+        require(p && p->pk == PropKind::Int && (p->prop_flags & CPF_Parm), name);
+        std::memcpy(frame.data() + p->offset, &value, sizeof value);
+    };
+    operand("A", 17);
+    operand("B", 5);
+    vm.call(base, mod, frame.data());
+    require(mem_u32(frame.data() + mod->return_prop->offset) == 2, "PC integer remainder");
     auto* yaw = wall->cls->find_prop(names().make("MinContraintWorld"));
     require(yaw && yaw->pk == PropKind::Int, "missing reflected wall-run constraint");
     for (int32_t sentinel : {173, -941}) {
@@ -82,7 +105,7 @@ void smoke(Linker& lk) {
                 invoke(vm, jump, "IsThisMoveStringable") &&
                 invoke(vm, wall, "IsThisMoveStringable"), "move override dispatch");
     }
-    std::printf("TdMove VM: %llu calls, %llu steps, %zu Core bindings\n",
+    std::printf("Core/TdMove VM: %llu calls, %llu steps, %zu Core bindings\n",
                 (unsigned long long)vm.stats().calls, (unsigned long long)vm.stats().steps,
                 vm.native_count());
 }

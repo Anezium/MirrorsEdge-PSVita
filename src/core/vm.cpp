@@ -201,6 +201,7 @@ bool Vm::bind_native(const std::string& path, NativeFn fn, CoreOp op) {
     Object* o = lk_.find(path, "Function");
     if (!o || o->kind != ObjKind::Function) return false;
     auto* f = static_cast<Function*>(o);
+    if (pc_script(f) && !(f->func_flags & FUNC_Native)) return false;
     if (native_fn_by_index_.size() < by_index_.size())
         native_fn_by_index_.resize(by_index_.size(), nullptr);
     // A replacement may change the effects of any audited call.
@@ -1231,6 +1232,7 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
         switch (p->header) {
         case HeaderProperty::Class: prop_addr = reinterpret_cast<uint8_t*>(&ctx->cls); break;
         case HeaderProperty::Name: prop_addr = reinterpret_cast<uint8_t*>(&ctx->name); break;
+        case HeaderProperty::Outer: prop_addr = reinterpret_cast<uint8_t*>(&ctx->outer); break;
         case HeaderProperty::Unlinked: prop_addr = unlinked_instance_operand(f, ctx, p); break;
         case HeaderProperty::None:
             if (!ctx->props) fail(&f, "instance variable on an object without storage");
@@ -1963,8 +1965,8 @@ void Vm::step_cold(Frame& f, Object* ctx, uint8_t t, uint8_t* result) {
                                names().make_split(str_get(instance_name.a)));
         // These cooked subobjects read the controller through reflected
         // Core.Object.Outer, not the native object header.
-        if (o->is_a(lk_.find_class("Engine.CheatManager")) ||
-            (!pc_script(f.node) && o->is_a(lk_.find_class("AliceGame.AlicePersistentDataManager"))))
+        if (!pc_script(f.node) && (o->is_a(lk_.find_class("Engine.CheatManager")) ||
+                                  o->is_a(lk_.find_class("AliceGame.AlicePersistentDataManager"))))
             if (auto* property = o->cls->find_prop(names().make("Outer"));
                 property && property->pk == PropKind::Object)
                 put_object(o->props + property->offset, outer);
