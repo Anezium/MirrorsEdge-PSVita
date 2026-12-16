@@ -150,6 +150,9 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     auto* hud = options.me_hud;
     uint32_t previous_buttons = 0;
     int previous_move = -1;
+    int previous_track = -1;
+    uint64_t moving_us = 0, moving_frames = 0;
+    bool was_moving = false;
     std::string previous_prompt, previous_subtitle;
     bool npc_visible = false;
     double hud_ms = 0;
@@ -343,6 +346,20 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             auto& w = options.me_world->world;
             auto* pawn = w.get_object(w.local_player()->controller(), "Pawn");
             const int move = w.get_byte(pawn, "MovementState");
+            const int track = w.get_byte(w.get_object(w.world_info(), "Game"), "ActiveMovementChallenge");
+            if (track != previous_track) {
+                log_line(log, "SP00 live challenge frame=%d track=%d", frames + 1, track);
+                previous_track = track;
+            }
+            // Charge a wall interval to the frame that just finished, not
+            // to the input sampled at the end of that interval.
+            if (was_moving) {
+                ++moving_frames;
+                moving_us += uint64_t(wall_ms * 1000. + .5);
+            }
+            const auto velocity = w.get_vec(pawn, "Velocity");
+            was_moving = !paused && !was_paused &&
+                (move != 1 || velocity.x*velocity.x + velocity.y*velocity.y > 1.f);
             if (move != previous_move) {
                 log_line(log, "SP00 move frame=%d state=%d pos=%.1f,%.1f,%.1f buttons=%u",
                          frames + 1, move, camera.x, camera.y, camera.z, unsigned(sample.buttons));
@@ -357,9 +374,15 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 phases = {};
                 tick_us = sync_us = 0;
                 const auto audio = options.me_audio->stats();
-                log_line(log, "SP00 audio voices=%d nonzero_grains=%llu underruns=%llu errors=%d",
+                const auto* mix = audio_instance(w.vm());
+                log_line(log, "SP00 audio voices=%d nonzero_grains=%llu underruns=%llu errors=%d "
+                              "queued=%llu shortage=%llu reprime=%llu steals=%d assets_failed=%d",
                          audio.active_voices, (unsigned long long)audio.output.nonzero_grains,
-                         (unsigned long long)audio.output.underruns, audio.output.output_errors);
+                         (unsigned long long)audio.output.underruns, audio.output.output_errors,
+                         (unsigned long long)audio.output.frames_queued,
+                         (unsigned long long)audio.output.shortage_grains,
+                         (unsigned long long)audio.output.reprime_grains,
+                         mix->mixer().stats().voice_steals, mix->stats().errors);
             }
             if (frames % 300 == 0)
                 log_line(log, "SP00 live frame %d pos %.2f %.2f %.2f yaw %.4f pitch %.4f near %.2f",
@@ -447,6 +470,10 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         render_owner.wait();
         renderer.wait_previous_frame();
         if (frames) record_interval(double(now_us() - last) / 1000.);
+        if (moving_us)
+            log_line(log, "SP00 motion frames=%llu wall_us=%llu fps=%.2f",
+                     (unsigned long long)moving_frames, (unsigned long long)moving_us,
+                     double(moving_frames) * 1.e6 / double(moving_us));
     }
 #endif
     const double seconds = double(now_us() - start) / 1.0e6;
