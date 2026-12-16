@@ -6,6 +6,17 @@
 
 using namespace amr;
 
+TEST(me_parkour_vault_respects_script_speed_and_lands_on_target) {
+    const auto first = me_vault_velocity({-60, 0, 80}, 250, 0, -800, .1f, false);
+    CHECK(first.x == -150 && first.y == 0 && first.z == 200);
+    const auto last = me_vault_velocity({0, 3, 4}, 250, 0, -800, .1f, false);
+    CHECK(last.x == 0 && last.y == 30 && last.z == 40);
+    const auto down = me_vault_velocity({60, 80, -20}, 500, 0, -800, .1f, true);
+    CHECK(down.x == 300 && down.y == 400 && down.z < 0 && down.z > -200);
+    const auto paused = me_vault_velocity({1, 0, 1}, 250, 0, -800, 0, true);
+    CHECK(paused.x == 0 && paused.z == 0);
+}
+
 TEST(me_parkour_routes_edges_not_repeats_and_pauses_on_release) {
     MeParkourInput input;
     std::vector<std::string> events;

@@ -7,8 +7,7 @@
 #include <string>
 #include <vector>
 
-#include "core/anim.h"
-#include "core/animtree.h"
+#include "core/actor_collision.h"
 #include "core/kismet.h"
 #include "core/me_parkour.h"
 #include "core/me_runtime.h"
@@ -16,7 +15,6 @@
 #include "core/movement.h"
 #include "core/props.h"
 #include "core/script.h"
-#include "core/skelmesh.h"
 #include "core/ue_math.h"
 
 namespace {
@@ -94,6 +92,20 @@ void survey(MeWorld& session, Object* start) {
     const auto pos = w.get_vec(start, "Location");
     const int yaw = w.get_rot(start, "Rotation").yaw;
     const auto& math = UeMath::get();
+    if (label(start) == "TdTutorialStart_7" || label(start) == "TdTutorialStart_11" ||
+        label(start) == "TdTutorialStart_22") {
+        for (int d = 0; d < 2400; d += 100) {
+            Vec3 at{pos.x + d * math.cos_u(yaw), pos.y + d * math.sin_u(yaw), pos.z + 100};
+            std::printf("lane %s %d %.0f %.0f", label(start).c_str(), d, at.x, at.y);
+            for (int sign : {-1, 1}) {
+                auto h = session.collision.trace(at, {at.x, at.y + sign * 520, at.z});
+                Vec3 above{at.x, h.location.y + sign * 4, pos.z + 920};
+                auto cap = session.collision.trace(above, {above.x, above.y, pos.z - 120});
+                std::printf(" %s:%.0f/%.0f", label(h.actor).c_str(), h.location.y, cap.location.z);
+            }
+            std::puts("");
+        }
+    }
     Object* last = nullptr;
     for (int i = 0; i <= 1600; i += 8) {
         Vec3 a{pos.x + i * math.cos_u(yaw), pos.y + i * math.sin_u(yaw), pos.z + 256};
@@ -192,14 +204,15 @@ struct Case {
 constexpr Case cases[] = {
     {"jump", MeL1, 0, 5, 11}, {"runjump", MeL1, 35, 5, 11}, {"slide", MeL2, 45, 45, 16},
     {"crouch", MeL2, 0, 30, 15}, {"turn", MeR1, 0, 1, 24}, {"reaction", MeR2, 0, 1, 1},
-    {"vent", MeL2, 84, 50, 16, "TdTutorialStart_3"},
-    {"vault", MeL1, 84, 15, 8, "TdTutorialStart_8"},
-    {"fence", MeL1, 96, 20, 9, "TdTutorialStart_0"},
-    {"wall", MeL1, 101, 32, 40, "TdTutorialStart_7"},
+    {"vent", MeL2, 84, 50, 16, "TdTutorialStart_3", 2},
+    {"vault", MeL1, 84, 15, 9, "TdTutorialStart_8", 4},
+    {"fence", MeL1, 96, 20, 9, "TdTutorialStart_0", 6},
+    {"wall", MeL1, 101, 32, 40, "TdTutorialStart_7", 8},
+    {"grab", MeL1, 132, 35, 3, "TdTutorialStart_11", 17},
     {"challenge", MeL1, 44, 10, 11, "TdTutorialStart_1", 1}
 };
 
-void begin_case(MeWorld& session, Object* pawn, const Case& test) {
+bool begin_case(MeWorld& session, Object* pawn, const Case& test) {
     auto& w = session.world;
     if (test.start) {
         auto* start = w.linker().find(std::string("Tutorial_p.TheWorld.PersistentLevel.") + test.start);
@@ -223,20 +236,32 @@ void begin_case(MeWorld& session, Object* pawn, const Case& test) {
         const auto* state = w.script_state(game);
         std::printf("challenge started=%d state=%s active=%d\n", ok,
                     label(state ? state->state : nullptr).c_str(), w.get_byte(game, "ActiveMovementChallenge"));
+        return ok && state && label(state->state) == "WalkThrough" &&
+               w.get_byte(game, "ActiveMovementChallenge") == test.challenge;
     }
+    return true;
 }
 
-bool replay(MeWorld& session, Object* pawn, const Case& test) {
+bool replay(MeWorld& session, Object* pawn, const Case& test, MeParkourInput& input) {
     auto& w = session.world;
-    MeParkourInput input;
-    begin_case(session, pawn, test);
+    const size_t baseline = w.kismet()->trace_lines().size();
+    if (!begin_case(session, pawn, test)) return false;
     const auto start = w.get_vec(pawn, "Location");
+    const auto shape = actor_shape(w, pawn);
+    if (!shape.valid()) throw std::runtime_error("missing player collision");
     const auto yaw = w.get_rot(pawn, "Rotation").yaw;
     auto prev = w.get_byte(pawn, "MovementState");
     const auto initial = prev;
     float peak = 0;
     float drop = 0;
     bool observed = false;
+    bool over = false;
+    bool cleared = false;
+    Object* obstacle = nullptr;
+    const float forward_x = UeMath::get().cos_u(yaw), forward_y = UeMath::get().sin_u(yaw);
+    Vec3 edge{};
+    bool passed_under = false;
+    float obstruction_end = 0;
     const int end = test.run + test.hold + 110;
     for (int i = 0; i < end; ++i) {
         PadSample sample;
@@ -247,18 +272,41 @@ bool replay(MeWorld& session, Object* pawn, const Case& test) {
         const auto pos = w.get_vec(pawn, "Location");
         const auto vel = w.get_vec(pawn, "Velocity");
         const auto move = w.get_byte(pawn, "MovementState");
-        if (move == 24 && i % 4 == 0) {
-            for (auto* key : {"CustomFullBodyNode1p", "CustomFullBodyNode3p"}) {
-                auto* slot = w.get_object(pawn, key);
-                auto* tree = animtree_runtime_for_object(w, slot);
-                std::vector<BoneXform> pose;
-                if (!tree || !tree->component_bones(&pose) || pose.empty()) continue;
-                auto* seq = tree->custom_sequence(slot);
-                const auto& q = pose.at(tree->mesh()->root_motion_bone).rot;
-                std::printf("turn %d %s %s t=%g use=%d bone=%s root=%.3f,%.3f,%.3f,%.3f\n", i, key,
-                            names().str(w.get_name(seq, "AnimSeqName")).c_str(), w.get_float(seq, "CurrentTime"),
-                            w.get_bool(pawn, "bIsUsingRootRotation"),
-                            tree->mesh()->bones.at(tree->mesh()->root_motion_bone).name.c_str(), q.x, q.y, q.z, q.w);
+        if (move == 16 && test.challenge == 2) {
+            const auto low = actor_shape(w, pawn);
+            const Vec3 head{pos.x, pos.y, pos.z + low.half_extent.z};
+            const Vec3 stand{pos.x, pos.y, start.z + shape.half_extent.z};
+            const auto ceiling = session.collision.trace(pos, {pos.x, pos.y, stand.z + 100});
+            if (ceiling.hit && ceiling.location.z > head.z && ceiling.location.z < stand.z) {
+                if (!passed_under)
+                    std::printf("under %s head=%.2f ceiling=%.2f standing=%.2f\n",
+                                label(ceiling.actor).c_str(), head.z, ceiling.location.z, stand.z);
+                passed_under = true;
+                obstruction_end = pos.x + shape.half_extent.x;
+            }
+        }
+        if (move == 9 && !obstacle) {
+            edge = w.get_vec(pawn, "MoveLedgeLocation");
+            obstacle = w.get_object(pawn, "MovementActor");
+            if (!obstacle || (edge.x - pos.x) * forward_x + (edge.y - pos.y) * forward_y <= 0)
+                return false;
+            std::printf("vault %s edge=%.2f,%.2f,%.2f\n", label(obstacle).c_str(), edge.x, edge.y, edge.z);
+        }
+        if (obstacle) {
+            const auto below = session.collision.trace(pos, {pos.x, pos.y, start.z - shape.half_extent.z});
+            const float along = (pos.x - edge.x) * forward_x + (pos.y - edge.y) * forward_y;
+            if (move == 9 && along >= 0 && below.hit && below.actor == obstacle && pos.z > below.location.z)
+                over = true;
+            if (over && move == 1 && along > shape.half_extent.x && below.hit && below.actor != obstacle &&
+                below.location.z < edge.z) cleared = true;
+        }
+        if ((test.expected == 40 || test.expected == 3) && i % 10 == 0) {
+            const float x = UeMath::get().cos_u(yaw), y = UeMath::get().sin_u(yaw);
+            for (int side : {-1, 0, 1}) {
+                Vec3 to{pos.x + (side ? -side * y : x) * 400, pos.y + (side ? side * x : y) * 400, pos.z};
+                auto h = session.collision.trace(pos, to);
+                if (h.hit) std::printf("near %d side=%d d=%.1f normal=%.2f,%.2f,%.2f %s\n", i, side,
+                                       h.time * 400, h.normal.x, h.normal.y, h.normal.z, label(h.actor).c_str());
             }
         }
         peak = std::max(peak, pos.z - start.z);
@@ -278,34 +326,27 @@ bool replay(MeWorld& session, Object* pawn, const Case& test) {
                 pos.x - start.x, pos.y - start.y, pos.z - start.z, peak, drop, turn * 360.f / 65536, observed);
     if (!observed || initial != 1 || prev != 1 || w.get_byte(pawn, "Physics") != PHYS_Walking ||
         !pawn_movement_info(pawn).on_floor) return false;
+    if (test.challenge) {
+        bool activated = false, checkpoint = false;
+        const auto& lines = w.kismet()->trace_lines();
+        for (size_t i = baseline; i < lines.size(); ++i) {
+            const auto& line = lines[i].second;
+            activated |= line.find(" event TdGame.SeqEvt_TdMovementChallengeStarted ") != std::string::npos;
+            checkpoint |= line.find(" event TdGame.SeqEvt_TdTutorialCheckpointCompleted ") != std::string::npos;
+        }
+        std::printf("challenge event=%d checkpoint=%d\n", activated, checkpoint);
+        if (!activated || (test.challenge == 1 && !checkpoint)) return false;
+    }
+    if (test.challenge == 2 && (!passed_under || pos.x <= obstruction_end)) return false;
+    if (test.expected == 9) return cleared;
     if (test.expected == 24) return turn > 32000;
+    if (test.button == MeR2) return w.get_bool(w.get_object(pawn, "Controller"), "bReactionTime");
     if (test.expected == 11) return peak > 100 && (!test.run || pos.x - start.x > 500);
     if (test.expected == 15 || test.expected == 16)
-        return drop >= 25 && std::fabs(pos.z - start.z) < 1 && (!test.start || pos.x > 1160);
+        return drop >= 25 && std::fabs(pos.z - start.z) < 1;
     return true;
 }
 
-void inspect_turn(MeRuntime& runtime) {
-    for (auto* o : runtime.linker.objects()) {
-        if (!o || !o->cls || !o->props || label(o->cls).find("AnimSequence") == std::string::npos) continue;
-        auto* p = o->cls->find_prop(names().make("SequenceName"));
-        if (!p || p->pk != PropKind::Name) continue;
-        Name name;
-        std::memcpy(&name, o->props + p->offset, sizeof name);
-        if (name != names().make("StandTurn180Right")) continue;
-        AnimSequence seq;
-        std::string why;
-        if (!load_anim_sequence(o, &seq, &why)) throw std::runtime_error(why);
-        std::printf("clip %s length=%g tracks=%zu\n", o->path().c_str(), seq.length, seq.tracks.size());
-        for (size_t i = 0; i < std::min<size_t>(8, seq.tracks.size()); ++i) {
-            const auto& t = seq.tracks[i];
-            if (t.rot.empty()) continue;
-            auto a = t.rot.front(), b = t.rot.back();
-            std::printf("track %zu keys=%zu %.3f,%.3f,%.3f,%.3f to %.3f,%.3f,%.3f,%.3f\n",
-                        i, t.rot.size(), a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w);
-        }
-    }
-}
 }  // namespace
 
 int main(int argc, char** argv) try {
@@ -316,7 +357,7 @@ int main(int argc, char** argv) try {
     MeRuntime runtime;
     if (!runtime.boot(argv[1], "INT", [](const auto& s) { std::puts(s.c_str()); },
                       MeRuntime::Use::PrepareWorld)) return 1;
-    if (!std::strcmp(argv[3], "turn")) inspect_turn(runtime);
+    MeParkourInput input(runtime.linker);
     MeWorld session(runtime);
     std::string why;
     if (!session.prepare(argv[2], why)) throw std::runtime_error(why);
@@ -336,7 +377,7 @@ int main(int argc, char** argv) try {
         const auto* t = std::find_if(std::begin(cases), std::end(cases),
                                      [&](const Case& c) { return !std::strcmp(c.name, argv[3]); });
         if (t == std::end(cases)) throw std::runtime_error("unknown case");
-        ok = ok && replay(session, game.pawn, *t);
+        ok = ok && replay(session, game.pawn, *t, input);
     }
     for (size_t i = first; i < k.trace_lines().size(); ++i)
         std::printf("k %s\n", k.trace_lines()[i].second.c_str());

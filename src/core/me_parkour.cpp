@@ -11,6 +11,7 @@
 #include "audio_runtime.h"
 #include "me_world.h"
 #include "movement.h"
+#include "natives_engine.h"
 #include "particle_life.h"
 #include "props.h"
 #include "ue_math.h"
@@ -49,6 +50,30 @@ Object* component(World& w, Object* owner, const char* key) {
     if (p && p->pk == PropKind::Component && owner->props)
         std::memcpy(&object, owner->props + p->offset, sizeof object);
     return object;
+}
+
+void offset_mesh_xy(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
+    Vec3 offset{};
+    vm.get_struct(f, &offset, sizeof offset);
+    const bool world_space = vm.get_bool(f);
+    vm.finish(f);
+    auto& w = *vm.world;
+    if (world_space) {
+        const auto r = w.get_rot(pawn, "Rotation");
+        float x[3], y[3], z[3];
+        rot_axes(r.pitch, r.yaw, r.roll, x, y, z);
+        offset = {offset.x * x[0] + offset.y * x[1] + offset.z * x[2],
+                  offset.x * y[0] + offset.y * y[1] + offset.z * y[2], 0};
+    }
+    // 0x012ba050 clamps the accumulated offset, not the input vector.
+    for (const auto* key : {"Mesh1p", "Mesh3p"}) {
+        auto* mesh = component(w, pawn, key);
+        if (!mesh) continue;
+        auto t = w.get_vec(mesh, "Translation");
+        t.x = std::clamp(t.x + offset.x, -32.f, 32.f);
+        t.y = std::clamp(t.y + offset.y, -32.f, 32.f);
+        w.set_vec(mesh, "Translation", t);
+    }
 }
 
 void set_target_mesh_z(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
@@ -153,7 +178,45 @@ bool movement_hit(World& w, Object* pawn, Vec3 start, Vec3 end, Vec3 extent,
         hit = actor;
         found = true;
     }
+    // Two-sided ALC3 rays retain the triangle's winding. TdMove needs
+    // the contact facing the cast origin (the vent and rail have opposite
+    // winding to their walkable side).
+    if (found && hit.normal.x * (end.x - start.x) + hit.normal.y * (end.y - start.y) +
+                 hit.normal.z * (end.z - start.z) > 0.f)
+        hit.normal = {-hit.normal.x, -hit.normal.y, -hit.normal.z};
     return found;
+}
+
+void movement_trace(Vm& vm, Frame& f, Object* move, uint8_t* result) {
+    uint8_t place[sizeof(Vec3)]{}, normal[sizeof(Vec3)]{};
+    auto* out_place = vm.get_ref(f, place);
+    auto* out_normal = vm.get_ref(f, normal);
+    Vec3 end{}, start{}, extent{};
+    vm.get_struct(f, &end, sizeof end);
+    vm.get_struct(f, &start, sizeof start);
+    vm.get_struct(f, &extent, sizeof extent);
+    const bool closest = vm.get_bool(f);
+    vm.finish(f);
+    auto& w = *vm.world;
+    auto* pawn = w.get_object(move, "PawnOwner");
+    if (!pawn || !collision_world()) vm.fail(&f, "MovementTrace needs pawn and collision");
+    SweepHit hit;
+    // 0x011f9760 uses 0x22ce + 0x200 when FindClosest is supplied and true.
+    const uint32_t found = movement_hit(w, pawn, start, end, extent, closest ? 0x24ce : 0x22ce, hit);
+    if (found) {
+        std::memcpy(out_place, &hit.location, sizeof hit.location);
+        std::memcpy(out_normal, &hit.normal, sizeof hit.normal);
+    }
+    if (result) std::memcpy(result, &found, sizeof found);
+}
+
+void is_overlapping(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    auto* other = vm.get_object(f);
+    vm.finish(f);
+    auto& w = *vm.world;
+    const uint32_t hit = self != other && w.is_live(self) && w.is_live(other) &&
+                         shapes_overlap(actor_shape(w, self), actor_shape(w, other));
+    if (result) std::memcpy(result, &hit, sizeof hit);
 }
 
 void landing_surface(Vm& vm, Frame& f, Object* move, uint8_t* result) {
@@ -232,14 +295,90 @@ void move_actor(Vm& vm, Frame& f, Object* actor, uint8_t* result) {
     if (result) std::memcpy(result, &moved, sizeof moved);
 }
 
-Object* active_move(World& w, Object* pawn) {
+Object* move_at(World& w, Object* pawn, uint8_t index) {
     auto* p = w.prop_of(pawn, "Moves");
     if (!p || p->pk != PropKind::Array || prop_element_stride(prop_inner(p)) != sizeof(Object*))
         return nullptr;
-    const auto index = w.get_byte(pawn, "MovementState");
     ScriptArray moves;
     std::memcpy(&moves, pawn->props + p->offset, sizeof moves);
     return moves.data && index < moves.num ? static_cast<Object**>(moves.data)[index] : nullptr;
+}
+
+Object* active_move(World& w, Object* pawn) {
+    return move_at(w, pawn, w.get_byte(pawn, "MovementState"));
+}
+
+// Keep the history on the live pawn, never on its CDO or in a global map.
+struct SpeedSamples {
+    float* times;
+    float* distances;
+    int32_t& cursor;
+    int count;
+    float window;
+
+    SpeedSamples(World& w, Object* pawn)
+        : times(nullptr), distances(nullptr), cursor(integer(w, pawn, "ASSlotPointer")),
+          count(integer(w, pawn, "ASPollSlots")), window(w.get_float(pawn, "ASFilterTime")) {
+        if (count <= 0 || count > 4096 || !(window > 0) || cursor < 0 || cursor >= count)
+            throw std::runtime_error("invalid TdPawn speed history");
+        auto values = [&](const char* key) {
+            auto* p = w.prop_of(pawn, key);
+            if (!p || p->pk != PropKind::Array || !prop_inner(p) || prop_inner(p)->pk != PropKind::Float)
+                throw std::runtime_error("invalid TdPawn speed array");
+            auto& a = *reinterpret_cast<ScriptArray*>(pawn->props + p->offset);
+            if (a.num != count) array_resize(a, count, sizeof(float));
+            if (!a.data || a.num != count) throw std::runtime_error("cannot allocate TdPawn speed history");
+            return static_cast<float*>(a.data);
+        };
+        times = values("ASTimeData");
+        distances = values("ASDistanceData");
+    }
+
+    static int32_t& integer(World& w, Object* pawn, const char* name) {
+        auto* p = w.prop_of(pawn, name);
+        if (!p || p->pk != PropKind::Int) throw std::runtime_error("invalid TdPawn poll index");
+        return *reinterpret_cast<int32_t*>(pawn->props + p->offset);
+    }
+
+    float average(float duration) const {
+        // 0x012ba620 sums whole slots, starting at the current cursor.
+        const int slots = int(count * std::clamp(duration, 0.f, window) / window);
+        float t = 0, d = 0;
+        for (int i = 0, j = cursor; i < slots; ++i, j = j ? j - 1 : count - 1) {
+            t += times[j];
+            d += distances[j];
+        }
+        return t > 0 ? d / t : 0;
+    }
+};
+
+void sample_speed(World& w, Object* pawn, float dt) {
+    SpeedSamples samples(w, pawn);
+    float interval = w.get_float(pawn, "ASPollInterval");
+    if (interval <= 0) {
+        interval = samples.window / samples.count;
+        w.set_float(pawn, "ASPollInterval", interval);
+    }
+    const float t = w.get_float(pawn, "ASPollTimer") + dt;
+    const auto v = w.get_vec(pawn, "Velocity");
+    const float d = w.get_float(pawn, "ASDistanceAccum") +
+                    (w.get_bool(pawn, "bGoingForward") ? detmath::sqrt(v.x * v.x + v.y * v.y) * dt : 0.f);
+    // 0x012bee40 commits on strictly greater-than, then advances the ring.
+    if (t > interval) {
+        samples.times[samples.cursor] = t;
+        samples.distances[samples.cursor] = d;
+        samples.cursor = (samples.cursor + 1) % samples.count;
+        w.set_float(pawn, "AverageSpeed", samples.average(samples.window));
+    }
+    w.set_float(pawn, "ASPollTimer", t > interval ? 0 : t);
+    w.set_float(pawn, "ASDistanceAccum", t > interval ? 0 : d);
+}
+
+void average_speed(Vm& vm, Frame& f, Object* pawn, uint8_t* result) {
+    const float duration = vm.get_float(f);
+    vm.finish(f);
+    const float speed = SpeedSamples(*vm.world, pawn).average(duration);
+    if (result) std::memcpy(result, &speed, sizeof speed);
 }
 
 int signed_yaw(int yaw) {
@@ -247,9 +386,93 @@ int signed_yaw(int yaw) {
     return wrapped >= 32768 ? wrapped - 65536 : wrapped;
 }
 
+bool request_move(World& w, Object* pawn, uint8_t index) {
+    auto* move = move_at(w, pawn, index);
+    if (!move) return false;
+    bool allowed = false;
+    w.event_parms(move, "CanDoMove", {}, [&](Function* fn, const uint8_t* args) {
+        auto* p = fn->return_prop;
+        if (p && p->pk == PropKind::Bool) allowed = bool_get(p, args + p->offset);
+    });
+    if (!allowed) return false;
+    return w.event_parms(pawn, "SetMove", [&](Function* fn, uint8_t* args) {
+        auto* p = fn->find_prop(names().make("NewMove"));
+        if (!p || p->pk != PropKind::Byte) throw std::runtime_error("unexpected TdPawn.SetMove ABI");
+        args[p->offset] = index;
+    }) && w.get_byte(pawn, "MovementState") == index;
+}
+
+float relative_extent(float base, float x, float y) {
+    const float dominant = std::max(std::fabs(x), std::fabs(y));
+    return base * (1.f + .8284270167350769f * dominant *
+                           detmath::sqrt(std::max(0.f, 1.f - dominant * dominant)));
+}
+
+void check_vault(World& w, Object* pawn, Object* move) {
+    // The native physics-move check (0x01206f60) tests 81 and 9 on
+    // ledge result 2, even for the challenge named "SpeedVault".
+    if (!w.get_bool(move, "bCheckForVaultOver") ||
+        w.get_float(move, "MoveActiveTime") <= w.get_float(move, "bDelayTimeCheckAutoMoves")) return;
+    auto* cylinder = component(w, pawn, "CylinderComponent");
+    const auto pos = w.get_vec(pawn, "Location");
+    const auto velocity = w.get_vec(pawn, "Velocity");
+    const int yaw = w.get_rot(pawn, "Rotation").yaw;
+    const float x = UeMath::get().cos_u(yaw), y = UeMath::get().sin_u(yaw);
+    if (velocity.x * x + velocity.y * y <= 0) return;
+    const float width = w.get_float(move, "HandPlantExtentCheckWidth");
+    const float height = w.get_float(move, "HandPlantExtentCheckHeight");
+    const float distance = w.get_float(move, "HandPlantCheckDistance");
+    const float z = pos.z - w.get_float(cylinder, "CollisionHeight") + w.get_float(move, "HandPlantCheckHeight");
+    SweepHit wall, top;
+    const Vec3 start{pos.x, pos.y, z};
+    const Vec3 end{pos.x + x * distance, pos.y + y * distance, z};
+    if (!movement_hit(w, pawn, start, end, {width, width, height}, 0x24ce, wall) ||
+        wall.time <= 0 || std::fabs(wall.normal.z) > .2f) return;
+    const float dot = -(wall.normal.x * x + wall.normal.y * y);
+    if (dot <= 0) return;
+    const float reach = relative_extent(width, wall.normal.x, wall.normal.y) / dot;
+    const float depth = w.get_float(pawn, "LedgeFindDepth");
+    Vec3 edge{wall.location.x + x * reach, wall.location.y + y * reach, z};
+    Vec3 a{edge.x - wall.normal.x * depth, edge.y - wall.normal.y * depth, z + height};
+    if (!movement_hit(w, pawn, a, {a.x, a.y, z - height}, {}, 0x24ce, top) || top.time <= 0) return;
+    if (top.normal.z < .98f) return;
+    edge.z = top.location.z;
+    w.set_vec(pawn, "MoveNormal", wall.normal);
+    w.set_vec(pawn, "MoveLedgeLocation", edge);
+    w.set_vec(pawn, "MoveLedgeNormal", top.normal);
+    w.set_object(pawn, "MovementActor", top.actor);
+    w.set_bool(pawn, "bFoundLedge", true);
+    w.set_byte(pawn, "MoveLedgeResult", 2);
+    if (!request_move(w, pawn, 81)) request_move(w, pawn, 9);
+}
+
+void advance_vault(World& w, Object* pawn, Object* move, float dt) {
+    // physWalking/physFalling deliberately skip PHYS_Flying. The vault
+    // script disables collision only after its onto/over/floor traces pass.
+    if (w.get_byte(pawn, "Physics") != 4 || !w.get_bool(move, "bDisableCollision") ||
+        !w.get_bool(move, "bUsePreciseLocation") || w.get_bool(move, "bReachedPreciseLocation")) return;
+    const auto mode = w.get_byte(move, "PreciseLocationInterpMode");
+    if (mode != 0 && mode != 2) return;
+    const auto pos = w.get_vec(pawn, "Location");
+    const auto goal = w.get_vec(move, "PreciseLocation");
+    const Vec3 delta{goal.x - pos.x, goal.y - pos.y, goal.z - pos.z};
+    const auto v = me_vault_velocity(delta, w.get_float(move, "PreciseLocationSpeed"),
+                                     w.get_vec(pawn, "Velocity").z, actor_gravity_z(w, pawn), dt, mode == 2);
+    w.set_vec(pawn, "Velocity", v);
+    const Vec3 next{pos.x + v.x * dt, pos.y + v.y * dt, pos.z + v.z * dt};
+    w.set_vec(pawn, "Location", next);
+    if (std::fabs(goal.x - next.x) < .01f && std::fabs(goal.y - next.y) < .01f &&
+        std::fabs(goal.z - next.z) < .01f) {
+        w.set_bool(move, "bReachedPreciseLocation", true);
+        w.set_bool(move, "bUsePreciseLocation", false);
+        w.event(move, "ReachedPreciseLocation");
+    }
+}
+
 void tick_move(World& w, Object* pawn, float dt) {
     auto* move = active_move(w, pawn);
     if (!move) return;
+    sample_speed(w, pawn, dt);
     // TdMove 0x011f2cf0 dispatches the script timer before advancing age.
     const float timer = w.get_float(move, "Timer");
     if (timer > 0.f) {
@@ -257,6 +480,23 @@ void tick_move(World& w, Object* pawn, float dt) {
         if (timer <= dt) w.event(move, "OnTimer");
     }
     w.set_float(move, "MoveActiveTime", w.get_float(move, "MoveActiveTime") + dt);
+    if (w.get_byte(pawn, "MovementState") == 11 && move == active_move(w, pawn)) check_vault(w, pawn, move);
+    const auto state = w.get_byte(pawn, "MovementState");
+    if (state == 8 || state == 9) advance_vault(w, pawn, active_move(w, pawn), dt);
+    // The shared walking integrator brakes by (1 - friction * dt) with
+    // zero acceleration. Apply the slide's factor without changing the
+    // shared PhysicsVolume, so other actors keep their own friction.
+    if (move == active_move(w, pawn) && w.get_byte(pawn, "MovementState") == 16 &&
+        w.get_byte(pawn, "Physics") == PHYS_Walking) {
+        const auto a = w.get_vec(pawn, "Acceleration");
+        auto* volume = w.get_object(pawn, "PhysicsVolume");
+        const float drag = dt * (volume ? w.get_float(volume, "GroundFriction") : kDefaultGroundFriction);
+        if (a.x == 0 && a.y == 0 && drag > 0 && drag < 1) {
+            auto v = w.get_vec(pawn, "Velocity");
+            const float scale = (1 - drag * w.get_float(move, "FrictionModifier")) / (1 - drag);
+            w.set_vec(pawn, "Velocity", {v.x * scale, v.y * scale, v.z});
+        }
+    }
     if (move != active_move(w, pawn) || !w.get_bool(move, "bUsePreciseRotation") ||
         w.get_bool(move, "bReachedPreciseRotation")) return;
 
@@ -284,12 +524,6 @@ void tick_move(World& w, Object* pawn, float dt) {
     if (w.get_bool(move, "bUsePreciseLocation"))
         w.set_bool(move, "bDelayRotationAndLocationCallback", true);
     w.event(move, "ReachedPreciseRotation");
-}
-
-float relative_extent(float base, float x, float y) {
-    const float dominant = std::max(std::fabs(x), std::fabs(y));
-    return base * (1.f + .8284270167350769f * dominant *
-                           detmath::sqrt(std::max(0.f, 1.f - dominant * dominant)));
 }
 
 // PC 0x012050f0 -> 0x011f4160. Sweep the tall search box, then probe
@@ -336,6 +570,75 @@ void find_ledge_in_front(Vm& vm, Frame& f, Object* move, uint8_t* result) {
 }
 }  // namespace
 
+Vec3 me_vault_velocity(Vec3 d, float speed, float vertical, float gravity, float dt, bool arc) {
+    if (!(dt > 0 && speed > 0)) return {};
+    // 0x011fcee3 caps full 3D speed; 0x011fd24c instead caps XY and
+    // solves for vertical acceleration over the remaining horizontal time.
+    const float distance = detmath::sqrt(d.x * d.x + d.y * d.y + (arc ? 0.f : d.z * d.z));
+    const float time = std::max(dt, distance / speed);
+    Vec3 v{d.x / time, d.y / time, d.z / time};
+    if (arc && time > dt) {
+        if (d.z >= 0)
+            v.z = std::min(d.z / dt, 2.f * d.z / time);
+        else {
+            const float acceleration = 2.f * (d.z - vertical * time) / (time * time);
+            v.z = std::max(d.z / dt, vertical + std::min(acceleration, gravity) * dt);
+        }
+    }
+    return v;
+}
+
+MeParkourInput::MeParkourInput(Linker& linker) {
+    auto* type = linker.find_class("Engine.AnimSequence");
+    if (!type) throw std::runtime_error("missing AnimSequence");
+    const auto standing = names().make("StandTurn180Right");
+    const auto running = names().make("RunTurn180");
+    auto* p = type->find_prop(names().make("SequenceName"));
+    if (!p || p->pk != PropKind::Name) throw std::runtime_error("missing SequenceName");
+    for (auto* o : linker.objects()) {
+        if (!o || !o->props || !o->is_a(type)) continue;
+        Name name;
+        std::memcpy(&name, o->props + p->offset, sizeof name);
+        if (name != standing && name != running) continue;
+        AnimSequence seq;
+        std::string why;
+        if (!load_anim_sequence(o, &seq, &why) || seq.tracks.empty() || seq.tracks[0].rot.empty())
+            throw std::runtime_error("cannot read turn root: " + why);
+        turns_.emplace(o, Turn{std::move(seq.tracks[0]), seq.length});
+    }
+}
+
+void MeParkourInput::apply_root_turn(World& w, Object* pawn) {
+    if (!w.get_bool(pawn, "bIsUsingRootRotation") || w.get_byte(pawn, "MovementState") != 24) {
+        turn_node_ = nullptr;
+        last_yaw_ = 0;
+        return;
+    }
+    auto* move = active_move(w, pawn);
+    auto* node = w.get_object(move, "CurrentCustomAnimNode");
+    if (!node) return;
+    auto* tree = animtree_runtime_for_object(w, node);
+    auto* clip = tree ? tree->find_sequence(w.get_name(node, "AnimSeqName")) : nullptr;
+    const auto it = turns_.find(clip);
+    if (it == turns_.end()) throw std::runtime_error("no retained turn track");
+    const auto& turn = it->second;
+    Vec3 pos{};
+    Quat q{};
+    sample_track(turn.root, w.get_float(node, "CurrentTime"), turn.length, false, &pos, &q);
+    // Both PC turn clips use the authored root's Y axis. Integrate the
+    // sampled delta only while UseRootRotation is enabled by the script.
+    const int yaw = ue_round(detmath::atan2(q.y, q.w) * (65536.f / 3.1415926535897932f));
+    const int delta = signed_yaw(yaw - (node == turn_node_ ? last_yaw_ : 0));
+    for (auto* actor : {pawn, w.get_object(pawn, "Controller")}) {
+        if (!actor) continue;
+        auto r = w.get_rot(actor, "Rotation");
+        r.yaw = signed_yaw(r.yaw + delta);
+        w.set_rot(actor, "Rotation", r);
+    }
+    turn_node_ = node;
+    last_yaw_ = yaw;
+}
+
 void MeParkourInput::update(uint32_t buttons, const std::function<void(const char*)>& send) {
     const uint32_t released = held_ & ~buttons;
     const uint32_t pressed = buttons & ~held_;
@@ -366,6 +669,7 @@ bool MeParkourInput::tick(MeWorld& session, const PadSample& sample) {
         if (active) tick_move(w, w.get_object(player->controller(), "Pawn"), dt);
         return true;
     });
+    if (gameplay) apply_root_turn(w, w.get_object(player->controller(), "Pawn"));
     audio_tick(sample.dt, !gameplay);
     return gameplay;
 }
@@ -379,12 +683,16 @@ void register_me_parkour_natives(World& world, Vm& vm) {
     const struct { const char* path; NativeFn fn; } entries[] = {
         {"TdGame.TdMove_Jump.IsOkToJump", is_ok_to_jump},
         {"TdGame.TdMove.FindLedgeInFrontOfPlayer", find_ledge_in_front},
+        {"TdGame.TdMove.MovementTrace", movement_trace},
         {"TdGame.TdMove_Landing.IsLandingOnSoftObject", landing_surface},
         {"TdGame.TdPawn.SetTargetMeshZ", set_target_mesh_z},
+        {"TdGame.TdPawn.OffsetMeshXY", offset_mesh_xy},
+        {"TdGame.TdPawn.GetAverageSpeed", average_speed},
         {"TdGame.TdPawn.PlayCustomAnim", play_custom_anim},
         {"TdGame.TdPawn.GetCustomAnimation", get_custom_animation},
         {"Engine.Actor.PlaySound", play_sound},
         {"Engine.Actor.Move", move_actor},
+        {"Engine.Actor.IsOverlapping", is_overlapping},
     };
     for (const auto& e : entries)
         if (!vm.register_native(e.path, e.fn))
