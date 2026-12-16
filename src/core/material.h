@@ -60,11 +60,21 @@ struct MaterialInfo {
     MaterialBlend blend = MaterialBlend::Opaque;
     bool unresolved = true;
     std::string rule;               // which parameter/sample supplied the texture
+    // PC only: a single-sampler cutout needs the selected component baked
+    // into diffuse alpha. An unconnected mask is not a texture reference.
+    Object* opacity_texture = nullptr;
+    int opacity_channel = 3;         // RGBA
+    float opacity_clip = .5f;
+    int uv_channel = 0;
 };
 
 // Resolves one material object. Never returns a texture from a cube sample or
 // a lightmap; those are not diffuse colour.
 MaterialInfo resolve_material(Linker& lk, Object* material);
+
+// Verify the SP00 roof's active static switches, source UV and tile rates
+// before replacing its three samples with one periodic offline composite.
+bool me_roof_inputs(const MaterialInfo& info, Object*& dirt, Object*& mask);
 
 // True when the object is a Texture2D export (not an import, not a lightmap,
 // not a cube). Such a texture can have a .vtex container in

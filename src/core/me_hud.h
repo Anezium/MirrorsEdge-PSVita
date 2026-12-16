@@ -1,0 +1,81 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "config.h"
+
+namespace amr {
+
+enum class MeHudLanguage { FRA, INT };
+enum class MeHudMenu { None, Pause, Main };
+enum class MeHudKey { Up, Down, Left, Right, Cross, Circle, Start };
+enum class MeHudAction {
+    None, Pause, Resume, LastCheckpoint, Restart, Language, QuitToMenu, StartSP00, StartSP01
+};
+
+struct MeHudState {
+    enum class Reticle { Off, Dot };
+    Reticle reticle = Reticle::Dot;
+    MeHudLanguage language = MeHudLanguage::INT;
+    MeHudMenu menu = MeHudMenu::None;
+    int selection = 0;
+    std::string title, prompt, subtitle, objective, checkpoint;
+    std::vector<std::string> items;
+    uint32_t prompt_ms = 0, subtitle_ms = 0;
+};
+
+// Solid spans in a 960x544 top-left canvas, straight 0xRRGGBBAA in painter's
+// order. The same list can feed a software overlay or a GXM quad batch.
+struct MeHudRect {
+    int16_t x, y, w, h;
+    uint32_t rgba;
+};
+
+class MeHud {
+public:
+    // Copy just the HUD sections. No references to the runtime or its VM.
+    MeHud(const ConfigDb& db, MeHudLanguage language);
+    void load_catalog(const ConfigDb& db, MeHudLanguage language);
+    const MeHudState& state() const { return state_; }
+    void set_reticle(MeHudState::Reticle mode) { state_.reticle = mode; }
+    void set_progress(const std::string& objective, const std::string& checkpoint);
+    // TdTutorialMessages key or TdTuContent MCDesc[n]. Zero holds until cleared.
+    bool prompt(const std::string& key, uint32_t duration_ms = 0);
+    void clear_prompt();
+    // SoundNodeWave export name (without class) or Subtitles.SceneXX[n].
+    // Cue times are offsets; the caller supplies the end of the sound/line.
+    bool voice(const std::string& wave, uint32_t duration_ms);
+    bool caption(const std::string& key, uint32_t duration_ms);
+    void stop_subtitles();
+    void tick(uint32_t elapsed_ms);
+    void main_menu(bool sp01_available);
+    void enter_game();
+    MeHudAction press(MeHudKey pressed_edge);
+    void draw(std::vector<MeHudRect>& out) const;
+    static std::string button(const std::string& action_or_key, MeHudLanguage language);
+
+private:
+    struct Catalog {
+        std::array<std::string, 9> labels;
+        ConfigSection tutorial, legacy, feedback, captions;
+        ConfigFile voices;
+        bool loaded = false;
+    };
+    struct Cue { uint32_t at; std::string text; };
+    MeHudState state_;
+    Catalog catalogs_[2];
+    std::string prompt_key_, subtitle_key_;
+    bool sp01_ = false, caption_ = false;
+    std::vector<Cue> cues_;
+    uint32_t position_ = 0, duration_ = 0;
+    const Catalog& catalog() const { return catalogs_[int(state_.language)]; }
+    void refresh_menu();
+    bool refresh_prompt();
+    bool refresh_subtitles();
+    void select_cue();
+};
+
+}  // namespace amr
