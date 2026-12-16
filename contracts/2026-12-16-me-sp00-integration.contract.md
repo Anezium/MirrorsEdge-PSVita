@@ -32,3 +32,9 @@ audio and both first-person body parts. Preserve the existing benchmark.
   verified readback. Only MEDG00001 and ux0:data/me may change. Stop on a
   new dump, unexpected device state, lost lock or unknown prior asset.
 - Report remaining gaps and separate host and physical measurements.
+
+## Host evidence
+`reports/me-j3-int1-*`: 1145 passing cases with both languages and retail
+skeletal data. Seven maps and 62 trigger volumes re-cooked (12066105 bytes).
+The merged scene resolved 29/29 actors. The 60-tick startup and 212-tick
+two-process replay passed. This does not test display or audio output.

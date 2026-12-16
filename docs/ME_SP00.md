@@ -99,6 +99,33 @@ throughput target, not a guarantee of 30 FPS in motion. Package load 29.462 s,
 scene read 3.510 s. First view observed about 69 s after launch. View 0
 heap used 100779776 B, user free 77594624 B and CDRAM free 15728640 B.
 After renderer shutdown: 72373360 B heap used, 117440512 B CDRAM free.
+
+## First live camera run (f93a482, 2026-12-16)
+
+MEDG00001 on the physical Vita, before the masked-material and audio merges.
+Preflight saved the prior eboot and found no shader mismatch. Readback
+verified 295 data files (284 textures, VSC, views, VSL and eight collision
+files) and the live eboot. `reports/me-j3-live1-device.log` is the full log.
+Boot reported 29.201 s for the package stage, not the entire time to control.
+
+The first camera was (-4805.43,-7903.79,5914.20), near 10. First-frame heap
+used 118724608 B, free user memory 75497472 B and free CDRAM 22020096 B.
+The 284 textures had zero missing levels. `vitacompanion` 1.07 accepted
+`right-stick` (211,70) followed by `left-stick` (128,0), each held 0.85 s
+and released. The view turned, then moved to approximately (-4728,-7894,5915).
+This tests the pad path on hardware, not a hands-on tutorial playthrough.
+Captures in `reports/shots/`:
+
+- `20261216-170141-me-j3-live1-spawn.png`
+- `20261216-170327-me-j3-live1-turn.png`
+- `20261216-170331-me-j3-live1-move.png`
+- `20261216-170400-me-j3-live1-closed.png`
+
+**Performance failed:** 274 frames in 126.40 s (2.2 FPS), no pad or present
+errors. Median draw/wait interval 12.35 ms, p99 23.65 ms, excluding the
+world and binding pass. The HUD's 10 FPS was invalid: the estimator reused
+the 100 ms simulation cap. START stopped the renderer. Clocks restored,
+title closed, LiveArea verified, no new dumps, slot released at 17:04:16.
 One run does not establish leak freedom.
 
 Square pressed and released in views 0 and 2. The same obstacle turns red
