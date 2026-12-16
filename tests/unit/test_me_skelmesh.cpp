@@ -6,7 +6,10 @@
 #include <vector>
 
 #include "core/anim.h"
+#include "core/animtree.h"
 #include "core/me_runtime.h"
+#include "core/props.h"
+#include "core/world.h"
 #include "test.h"
 
 using namespace amr;
@@ -123,6 +126,51 @@ TEST(me_skel_pc_chunk_local_influences) {
 }
 
 namespace {
+// A one-leaf graph isolates UE3 track-to-bone mapping from game-specific
+// blend selectors. Use fresh instances so the test never edits cooked defaults.
+void check_tree(World& world, MeRuntime& runtime, Object* mesh, Object* set, bool socket) {
+    auto make = [&](const char* type, Object* outer) {
+        return runtime.vm->new_object(runtime.linker.find_class(type), outer, names().make("TestNode"));
+    };
+    auto* component = make("Engine.SkeletalMeshComponent", nullptr);
+    auto* root = make("Engine.AnimTree", component);
+    auto* leaf = make("Engine.AnimNodeSequence", root);
+    world.set_object(component, "SkeletalMesh", mesh);
+    world.set_object(component, "AnimTreeTemplate", root);
+    auto element = [](Object* o, const char* name) {
+        auto* p = o->cls->find_prop(names().make(name));
+        auto& array = *reinterpret_cast<ScriptArray*>(o->props + p->offset);
+        array_resize(array, 1, prop_element_stride(prop_inner(p)));
+        return static_cast<uint8_t*>(array.data);
+    };
+    std::memcpy(element(component, "AnimSets"), &set, sizeof set);
+    auto* child = element(root, "Children");
+    auto* type = prop_struct_type(prop_inner(root->cls->find_prop(names().make("Children"))));
+    const float weight = 1;
+    std::memcpy(child + type->find_prop(names().make("Anim"))->offset, &leaf, sizeof leaf);
+    std::memcpy(child + type->find_prop(names().make("Weight"))->offset, &weight, sizeof weight);
+    auto* tree = animtree_runtime(world, component);
+    CHECK(tree->valid());
+    CHECK(tree->set_anim(leaf, names().make("runfwd")));
+    CHECK(tree->set_position(leaf, 0.125f, false));
+    std::vector<SkelVertex> vertices;
+    Vec3 lo{}, hi{};
+    CHECK(tree->skinned_vertices(&vertices, &lo, &hi));
+    if (vertices.empty()) return;
+    CHECK_EQ(vertices.size(), tree->mesh()->vertices.size());
+    CHECK(hi.y - lo.y > 30 && hi.y - lo.y < 225);
+    float motion = 0;
+    for (size_t i = 0; i < vertices.size(); ++i)
+        motion = std::max(motion, std::abs(vertices[i].pos.y - tree->mesh()->vertices[i].pos.y));
+    CHECK(motion > 1);
+    if (socket) {
+        BoneXform transform;
+        Vec3 scale;
+        CHECK(tree->render_socket_transform(names().make("WeaponSocket"), &transform, &scale));
+        CHECK(std::isfinite(transform.pos.y));
+    }
+}
+
 void check_pose(const SkelMesh& mesh, const AnimSet& set) {
     const auto run = std::find_if(set.sequences.begin(), set.sequences.end(), [](const auto& s) {
         return NameTable::lower(s.name) == "runfwd";
@@ -214,6 +262,7 @@ TEST(me_skel_pc_sp00) {
     CHECK(load_anim_set(lk, celeste, &ai, &error));
     CHECK_EQ(first_person.sequences.size(), 281u);
     CHECK_EQ(ai.sequences.size(), 51u);
+    World world(lk, *runtime.vm);
     for (const auto& m : meshes) {
         SkelMesh mesh, bind;
         if (!load_skeletal_mesh(lk, m.object, &mesh, &error)) {
@@ -232,7 +281,10 @@ TEST(me_skel_pc_sp00) {
         CHECK_EQ(mesh.rot_origin[1], -16384);
         for (size_t i = 1; i < mesh.bones.size(); ++i)
             CHECK(size_t(mesh.bones[i].parent) < i);
-        if (m.bones == 74) check_pose(mesh, first_person);
-        if (m.bones == 102) check_pose(mesh, ai);
+        if (m.bones == 74 || m.bones == 102) {
+            check_pose(mesh, m.bones == 74 ? first_person : ai);
+            check_tree(world, runtime, m.object, m.bones == 74 ? faith : celeste,
+                       m.object->name != names().make("SK_LowerBody"));
+        }
     }
 }
