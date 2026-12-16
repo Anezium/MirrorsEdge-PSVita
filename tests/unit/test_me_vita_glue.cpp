@@ -1,7 +1,16 @@
+#include <algorithm>
+#include <cstdlib>
+#include <fstream>
+#include <limits>
 #include <string>
 #include <vector>
 
+#include "core/audio_ring.h"
+#include "core/me_runtime.h"
+#include "core/world.h"
+#include "temp_dir.h"
 #include "test.h"
+#include "vita/me_audio_bridge.h"
 #include "vita/me_hud_gxm.h"
 
 using namespace amr;
@@ -84,4 +93,152 @@ TEST(me_vita_glue_hud_matches_french_spans_and_pause) {
     hud.set_reticle(MeHudState::Reticle::Off);
     compare();
     CHECK_EQ(stream.batch_count(), 0u);
+}
+
+// Replace only the Vita port. The real runtime worker pushes through the same
+// SPSC implementation; the test controls when the consumer takes a grain.
+namespace amr::vita {
+namespace {
+AudioRing<kAudioOutputRingFrames> ring;
+bool port_open = false, last_open = false, fail_open = false;
+}
+
+bool audio_out_open(int rate, void (*)(const char*), bool tone, bool threaded) {
+    ring.reset();
+    port_open = !fail_open && rate == 48000 && !tone && threaded;
+    last_open = port_open;
+    return port_open;
+}
+
+void audio_out_push(const int16_t* frames, size_t count) {
+    ring.push(frames, count);
+}
+
+AudioOutStats audio_out_stats() {
+    AudioOutStats out;
+    const auto s = ring.stats();
+    out.opened = last_open;
+    out.open_error = fail_open ? -1 : 0;
+    out.frames_submitted = s.submitted_frames;
+    out.frames_queued = s.queued_frames;
+    out.frames_dropped = s.dropped_frames;
+    out.underruns = s.underrun_grains;
+    return out;
+}
+
+void audio_out_close(AudioOutStats* out) {
+    if (out) *out = audio_out_stats();
+    port_open = false;
+}
+}  // namespace amr::vita
+
+TEST(me_vita_glue_audio_ownership_and_cleanup) {
+    const auto saved = audio_options();
+    MeAudioBridge bridge;
+    CHECK(!bridge.pump(1.f / 30));
+    CHECK(!bridge.init(""));
+    fail_open = true;
+    CHECK(!bridge.init("ux0:data/me/audio/FRA"));
+    CHECK_EQ(bridge.stats().output.open_error, -1);
+    CHECK(audio_options().asset_dir == saved.asset_dir);
+    fail_open = false;
+    {
+        MeAudioBridge owner;
+        CHECK(owner.init("ux0:data/me/audio/INT"));
+        CHECK(!owner.bind());
+        CHECK(!bridge.init("ux0:data/me/audio/FRA"));
+        bridge.shutdown();
+        CHECK(port_open && audio_options().threaded);
+        CHECK(audio_options().asset_dir == "ux0:data/me/audio/INT");
+    }
+    CHECK(!port_open && audio_options().asset_dir == saved.asset_dir);
+    CHECK(audio_options().threaded == saved.threaded);
+    CHECK(bridge.init("ux0:data/me/audio/FRA"));
+    bridge.shutdown();
+    CHECK(!port_open && !bridge.stats().output.opened);
+}
+
+TEST(me_vita_glue_audio_threaded_frames_pause_and_ring_pressure) {
+    amrtest::TempDir bank("me-glue-XXXXXX");
+    std::ofstream(bank.path + "/audio-manifest.txt")
+        << "wave\tTest\tA\tima\t48000\t1\t512\t260\tunused.ima\tsfx\t0\t0\t1\t1\n";
+    Linker linker;
+    Vm vm(linker);
+    World world(linker, vm);
+    MeAudioBridge bridge;
+    CHECK(bridge.init(bank.path));
+    bridge.set_master_volume(1.5f);
+    CHECK_EQ(bridge.master_volume(), 1.f);
+    register_audio_runtime(vm, world);
+    const bool ready = bridge.bind();
+    CHECK(ready);
+    if (!ready) return;
+    CHECK(audio_instance()->stats().output_threaded);
+    bridge.set_master_volume(std::numeric_limits<float>::quiet_NaN());
+    CHECK_EQ(bridge.master_volume(), 0.f);
+    CHECK(!bridge.pump(0));
+    CHECK(!bridge.pump(std::numeric_limits<float>::infinity()));
+    CHECK(bridge.pump(1.f / 30));
+    bridge.set_paused(true);
+    CHECK(bridge.paused() && bridge.pump(1.f / 60));
+    audio_instance()->flush_output();
+    CHECK_EQ(bridge.stats().samples_mixed, 4800u);
+    CHECK_EQ(bridge.stats().active_voices, 0);
+    std::vector<int16_t> pcm(2500 * 2, -1);
+    CHECK_EQ(ring.pop(pcm.data(), 2500), 2400u);
+    CHECK(std::all_of(pcm.begin(), pcm.end(), [](int16_t x) { return x == 0; }));
+    CHECK_EQ(bridge.stats().output.underruns, 1u);
+    for (int i = 0; i < 25; ++i) CHECK(bridge.pump(1.f / 60));
+    // No explicit flush: shutdown must join the producer before port close.
+    bridge.shutdown();
+    bridge.shutdown();
+    CHECK(!bridge.stats().output.opened && !port_open && !bridge.paused());
+    CHECK_EQ(bridge.stats().samples_mixed, 44800u);
+    CHECK_EQ(bridge.stats().output.frames_dropped, 20000u - kAudioOutputRingFrames);
+    CHECK(!bridge.pump(1.f / 60));
+}
+
+TEST(me_vita_glue_audio_localized_sp00) {
+    const char* root = std::getenv("ME_AUDIO_DATA_ROOT");
+    const char* banks = std::getenv("ME_AUDIO_BANKS");
+    if (!root || !banks) return;
+    for (const std::string lang : {"FRA", "INT"}) {
+        MeRuntime runtime;
+        const bool booted = runtime.boot(root, lang, [](const auto&) {});
+        CHECK(booted);
+        if (!booted) return;
+        World world(runtime.linker, *runtime.vm);
+        MeAudioBridge bridge;
+        CHECK(bridge.init(std::string(banks) + "/" + lang));
+        register_audio_natives(*runtime.vm, world);
+        const bool ready = bridge.bind();
+        CHECK(ready);
+        if (!ready) return;
+        auto* audio = audio_instance();
+        auto* cue = audio->find_cue("A_VO_SP00_CUE.Single.A_VO_SP00_Hint_5_1_Celeste_Cue");
+        const auto id = audio->play_director_cue(cue, 1, 1);
+        CHECK(id != 0);
+        auto audible = [&] {
+            for (int i = 0; i < 8; ++i) CHECK(bridge.pump(1.f / 30));
+            audio->flush_output();
+            std::vector<int16_t> pcm(12800 * 2);
+            CHECK_EQ(ring.pop(pcm.data(), 12800), 12800u);
+            return std::any_of(pcm.begin(), pcm.end(), [](int16_t x) { return x != 0; });
+        };
+        bridge.set_paused(true);
+        CHECK(!audible());
+        CHECK_EQ(audio->mixer().stats().voices_started, 0);
+        bridge.set_paused(false);
+        bridge.set_master_volume(0);
+        CHECK(!audible());
+        bridge.set_master_volume(1);
+        bool played = false;
+        for (int i = 0; i < 12 && !played; ++i) played = audible();
+        CHECK(played && bridge.stats().active_voices > 0);
+        audio->stop_director_cue(id);
+        CHECK_EQ(bridge.stats().active_voices, 0);
+        CHECK_EQ(bridge.stats().output.frames_dropped, 0u);
+        CHECK_EQ(bridge.stats().output.underruns, 0u);
+        CHECK_EQ(audio->stats().errors, 0);
+    }
 }
