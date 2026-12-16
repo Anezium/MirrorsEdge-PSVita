@@ -37,6 +37,7 @@ public:
     ~MeWorld();
     bool prepare(const std::string& directory, std::string& error);
     MeHud& enable_hud(MeHudLanguage language);
+    MeHudAction press_hud(MeHudKey key);
     GameStartup start();
     bool tick_pad(const PadSample& sample);
     bool player_view(PlayerCameraPOV& view, std::string& error);

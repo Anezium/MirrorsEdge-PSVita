@@ -705,6 +705,30 @@ Object* stop_slot(World& w, Object* node, float blend) {
     return sequence;
 }
 
+constexpr struct { const char* first; const char* third; } custom_slots[] = {
+    {"CustomCannedNode1p", "CustomCannedNode3p"},
+    {"CustomCannedUpperBodyNode1p", "CustomCannedUpperBodyNode3p"},
+    {"CustomFullBodyNode1p", "CustomFullBodyNode3p"},
+    {"CustomFullBodyDirNode1p", "CustomFullBodyDirNode3p"},
+    {"CustomUpperBodyNode1p", "CustomUpperBodyNode3p"},
+    {"CustomLowerBodyNode1p", "CustomLowerBodyNode3p"},
+    {"CustomCameraNode", nullptr},
+    {"CustomWeaponNode1p", "CustomWeaponNode3p"},
+    {nullptr, "CustomFaceNode"},
+};
+
+void stop_all_custom_animations(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
+    const float blend = vm.get_float(f);
+    vm.finish(f);
+    auto& w = *vm.world;
+    for (const auto& slot : custom_slots) {
+        for (const char* key : {slot.first, slot.third}) {
+            auto* node = key ? w.get_object(pawn, key) : nullptr;
+            if (node && w.get_bool(node, "bIsPlayingCustomAnim")) stop_slot(w, node, blend);
+        }
+    }
+}
+
 void stop_custom_anim(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
     const auto type = vm.get_byte(f);
     const float blend = vm.get_float(f);
@@ -712,19 +736,8 @@ void stop_custom_anim(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
     auto& w = *vm.world;
     // TdPawn 0x012bab30: stop both views, but notify the current move
     // once, preferring the first-person sequence when both are present.
-    static constexpr struct { const char* first; const char* third; } slots[] = {
-        {"CustomCannedNode1p", "CustomCannedNode3p"},
-        {"CustomCannedUpperBodyNode1p", "CustomCannedUpperBodyNode3p"},
-        {"CustomFullBodyNode1p", "CustomFullBodyNode3p"},
-        {"CustomFullBodyDirNode1p", "CustomFullBodyDirNode3p"},
-        {"CustomUpperBodyNode1p", "CustomUpperBodyNode3p"},
-        {"CustomLowerBodyNode1p", "CustomLowerBodyNode3p"},
-        {"CustomCameraNode", nullptr},
-        {"CustomWeaponNode1p", "CustomWeaponNode3p"},
-        {nullptr, "CustomFaceNode"},
-    };
-    if (type >= std::size(slots)) return;
-    const auto& slot = slots[type];
+    if (type >= std::size(custom_slots)) return;
+    const auto& slot = custom_slots[type];
     auto* first = slot.first ? stop_slot(w, w.get_object(pawn, slot.first), blend) : nullptr;
     auto* third = slot.third ? stop_slot(w, w.get_object(pawn, slot.third), blend) : nullptr;
     auto* sequence = first ? first : third;
@@ -1032,6 +1045,7 @@ void register_me_player_natives(Vm& vm) {
         {"TdGame.TdMove.MovementTraceForBlockingEx", trace_for_blocking<true>},
         {"TdGame.TdMove.MovementTraceForBlocking", trace_for_blocking<false>},
         {"TdGame.TdPawn.StopCustomAnim", stop_custom_anim},
+        {"TdGame.TdPawn.StopAllCustomAnimations", stop_all_custom_animations},
         {"TdGame.TdPawn.UpdateVelocityVariables", velocity_variables},
         {"TdGame.TdPawn.UpdateWalkingState", walking_state},
         {"TdGame.TdPawn.RegenerateHealth", regenerate_health},

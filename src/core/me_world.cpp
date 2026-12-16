@@ -117,6 +117,13 @@ void set_audio_group_volume(Vm& vm, Frame& f, Object*, uint8_t*) {
     if (auto* audio = audio_instance(vm)) audio->set_group_volume(names().str(group), gain);
 }
 
+void stop_sounds(Vm& vm, Frame& f, Object*, uint8_t*) {
+    const float fade = vm.get_float(f);
+    const auto group = vm.get_name(f);
+    vm.finish(f);
+    if (auto* audio = audio_instance(vm)) audio->stop_group(group, fade);
+}
+
 void set_near_clip(Vm& vm, Frame& f, Object*, uint8_t*) {
     const float value = vm.get_float(f);
     vm.finish(f);
@@ -202,6 +209,7 @@ void register_pc_startup(Vm& vm) {
         {"TdGame.TdPlayerController.SetNearClippingPlane", set_near_clip},
         {"Engine.PlayerController.SetAudioGroupVolume", set_audio_group_volume},
         {"TdGame.TdPlayerController.SetSoundModeNative", set_sound_mode},
+        {"TdGame.TdPlayerController.StopSounds", stop_sounds},
         {"Engine.GameEngine.GetOnlineSubsystem", online_subsystem},
         {"Tp.TpSystemBase.Get", online_subsystem},
         {"Ts.TsSystem.GetTsSystem", get_ts},
@@ -371,6 +379,33 @@ MeHud& MeWorld::enable_hud(MeHudLanguage language) {
         }
     });
     return *hud_;
+}
+
+MeHudAction MeWorld::press_hud(MeHudKey key) {
+    if (!hud_ || !player_) throw std::logic_error("no active ME HUD");
+    auto* game = world.get_object(world.world_info(), "Game");
+    if (key == MeHudKey::Start && hud_->state().menu == MeHudMenu::None) {
+        const auto track = world.get_byte(game, "ActiveMovementChallenge");
+        hud_->set_checkpoint_available(track && track != 36 && world.get_object(game, "LastCheckPoint"));
+    }
+    const auto action = hud_->press(key);
+    if (action == MeHudAction::Objectives) {
+        auto* pawn = world.get_object(player_->controller(), "Pawn");
+        // ETutorialEvents.ETE_ObjectivesShown is an int in the v536 pawn ABI.
+        // Let the listener test its own checkpoint, including volume membership.
+        if (!world.event_parms(pawn, "OnTutorialEvent", [](Function* fn, uint8_t* args) {
+            auto* p = fn->find_prop(names().make("TutorialEvent"));
+            if (!p || p->pk != PropKind::Int) throw std::runtime_error("invalid tutorial event ABI");
+            constexpr int32_t shown = 20;
+            std::memcpy(args + p->offset, &shown, sizeof shown);
+        })) throw std::runtime_error("could not notify the tutorial of the objectives screen");
+    } else if (action == MeHudAction::LastCheckpoint) {
+        hud_->press(MeHudKey::Circle);
+        hud_->clear_prompt();
+        if (!world.event(game, "ReStartCurrentMovementChallengeLight"))
+            throw std::runtime_error("tutorial checkpoint restart failed");
+    }
+    return action;
 }
 
 GameStartup MeWorld::start() {

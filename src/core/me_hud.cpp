@@ -7,7 +7,7 @@
 
 namespace amr {
 namespace {
-enum Label { Pause, Resume, Checkpoint, Restart, Language, Quit, Main, Training, Prologue };
+enum Label { Pause, Resume, Checkpoint, Restart, Language, Quit, Main, Training, Prologue, Objectives };
 
 std::string unquote(const std::string& text) {
     if (text.size() < 2 || text.front() != '"' || text.back() != '"') return text;
@@ -86,6 +86,12 @@ void MeHud::load_catalog(const ConfigDb& db, MeHudLanguage language) {
     label(Main, "TdMainMenu", "StoryCaptionText");
     label(Training, "TrainingArea UIDataProvider_TdMaps", "MapName", "TdGame");
     label(Prologue, "SP01a UIDataProvider_TdMaps", "MapName", "TdGame");
+    label(Objectives, "TdTrainingChallenges", "TitleText");
+    for (size_t i = 0; i < c.challenges.size(); ++i) {
+        const auto section = "CHALLENGE" + std::to_string(i + 1) + " UIDataProvider_TdTutorialChallenge";
+        if (const auto* s = db.section("TdGame", section))
+            if (const auto* title = s->find("FriendlyName")) c.challenges[i] = unquote(title->value);
+    }
     if (auto* s = db.section("TdGameUI", "TdTutorialMessages")) c.tutorial = *s;
     if (auto* s = db.section("TdTuContent", "TdTutorialMessage")) c.legacy = *s;
     if (auto* s = db.section("TdTuContent", "TdTutorialFeedbackMessage")) c.feedback = *s;
@@ -214,7 +220,13 @@ void MeHud::refresh_menu() {
         state_.items = {labels[Resume], labels[Checkpoint], labels[Restart],
                         labels[Language] + (state_.language == MeHudLanguage::FRA ? " : FRA" : " : INT"),
                         labels[Quit]};
-        if (resume_only_) state_.items.resize(1);
+        if (resume_only_) state_.items.resize(checkpoint_available_ ? 2 : 1);
+    } else if (state_.menu == MeHudMenu::Objectives) {
+        state_.title = labels[Objectives];
+        for (const auto& title : catalog().challenges)
+            if (!title.empty()) state_.items.push_back(title);
+        state_.items.push_back("[SELECT] " + labels[Resume]);
+        state_.selection = int(state_.items.size()) - 1;
     } else if (state_.menu == MeHudMenu::Main) {
         state_.title = labels[Main];
         state_.items = {"SP00  " + labels[Training]};
@@ -242,6 +254,11 @@ MeHudAction MeHud::press(MeHudKey key) {
     using Key = MeHudKey;
     using Action = MeHudAction;
     if (state_.menu == MeHudMenu::None) {
+        if (key == Key::Select) {
+            state_.menu = MeHudMenu::Objectives;
+            refresh_menu();
+            return Action::Objectives;
+        }
         if (key != Key::Start) return Action::None;
         state_.menu = MeHudMenu::Pause;
         state_.selection = 0;
@@ -250,6 +267,14 @@ MeHudAction MeHud::press(MeHudKey key) {
     }
     const int count = int(state_.items.size());
     int& row = state_.selection;
+    if (state_.menu == MeHudMenu::Objectives) {
+        if (key != Key::Select && key != Key::Circle && key != Key::Start && key != Key::Cross)
+            return Action::None;
+        state_.menu = MeHudMenu::None;
+        row = 0;
+        refresh_menu();
+        return Action::Resume;
+    }
     if (key == Key::Up || key == Key::Down) row = (row + (key == Key::Up ? count - 1 : 1)) % count;
     if (state_.menu == MeHudMenu::Main) {
         if (key == Key::Cross) return row ? Action::StartSP01 : Action::StartSP00;

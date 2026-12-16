@@ -201,10 +201,11 @@ void check_intro(MeWorld& session, const GameStartup& game, MeHud& hud) {
     auto& w = session.world;
     int last_track = -1, last_move = -1;
     std::string previous;
-    auto tick = [&](uint32_t buttons) {
+    auto tick = [&](uint32_t buttons, uint8_t ly = 128) {
         PadSample pad{};
         pad.dt = .025f;
         pad.buttons = buttons;
+        pad.ly = ly;
         hud.tick(25);
         session.tick_pad(pad);
         if (!w.event_errors().empty()) throw std::runtime_error(w.event_errors().begin()->first);
@@ -228,6 +229,30 @@ void check_intro(MeWorld& session, const GameStartup& game, MeHud& hud) {
     require(last_move == 11, "L did not produce a jump");
     for (int i = 0; i < 100; ++i) tick(0);
     require(previous.find("[R]") != std::string::npos, "jump did not advance the button tutorial");
+    for (int i = 0; i < 20; ++i) tick(MeL2);
+    require(last_move == 15, "R did not crouch");
+    for (int i = 0; i < 12; ++i) tick(0);
+    require(last_track == 36 && previous.find("[SELECT]") != std::string::npos, "no objectives request");
+    require(session.press_hud(MeHudKey::Select) == MeHudAction::Objectives &&
+            hud.state().menu == MeHudMenu::Objectives && hud.state().items.size() == 5 &&
+            hud.state().items.front() == "MOUVEMENTS DE BASE", "no French training objectives");
+    require(session.press_hud(MeHudKey::Select) == MeHudAction::Resume, "cannot dismiss objectives");
+    for (int i = 0; i < 12; ++i) tick(0);
+    require(last_track == 1 && previous.empty(), "button challenge did not unlock the first course");
+    for (int i = 0; i < 130; ++i) tick(0, 0);
+    const auto before = w.get_vec(game.pawn, "Location");
+    require(before.x > -3100 && previous.find("franchir ce vide") != std::string::npos,
+            "first course failed to trigger the gap prompt");
+    require(session.press_hud(MeHudKey::Start) == MeHudAction::Pause && hud.state().items.size() == 2,
+            "no checkpoint command in pause");
+    session.press_hud(MeHudKey::Down);
+    require(session.press_hud(MeHudKey::Cross) == MeHudAction::LastCheckpoint &&
+            hud.state().menu == MeHudMenu::None, "checkpoint did not resume");
+    for (int i = 0; i < 12; ++i) tick(0);
+    const auto after = w.get_vec(game.pawn, "Location");
+    std::printf("intro checkpoint x=%.1f -> %.1f track=%d\n", before.x, after.x, last_track);
+    require(last_track == 1 && last_move == 1 && after.x < before.x - 100 &&
+            previous.find("franchir ce vide") != std::string::npos, "checkpoint restart did not restore the course");
 }
 
 void trace_pad(MeWorld& session, const GameStartup& game, const std::vector<PadSample>& samples) {

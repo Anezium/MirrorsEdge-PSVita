@@ -10,10 +10,10 @@
 namespace amr {
 
 enum class MeHudLanguage { FRA, INT };
-enum class MeHudMenu { None, Pause, Main };
-enum class MeHudKey { Up, Down, Left, Right, Cross, Circle, Start };
+enum class MeHudMenu { None, Pause, Main, Objectives };
+enum class MeHudKey { Up, Down, Left, Right, Cross, Circle, Start, Select };
 enum class MeHudAction {
-    None, Pause, Resume, LastCheckpoint, Restart, Language, QuitToMenu, StartSP00, StartSP01
+    None, Pause, Resume, LastCheckpoint, Restart, Language, QuitToMenu, StartSP00, StartSP01, Objectives
 };
 
 struct MeHudState {
@@ -54,13 +54,15 @@ public:
     void main_menu(bool sp01_available);
     void enter_game();
     void set_resume_only(bool value) { resume_only_ = value; refresh_menu(); }
+    void set_checkpoint_available(bool value) { checkpoint_available_ = value; refresh_menu(); }
     MeHudAction press(MeHudKey pressed_edge);
     void draw(std::vector<MeHudRect>& out) const;
     static std::string button(const std::string& action_or_key, MeHudLanguage language);
 
 private:
     struct Catalog {
-        std::array<std::string, 9> labels;
+        std::array<std::string, 10> labels;
+        std::array<std::string, 4> challenges;
         ConfigSection tutorial, legacy, feedback, captions;
         ConfigFile voices;
         bool loaded = false;
@@ -71,6 +73,7 @@ private:
     std::string prompt_key_, subtitle_key_;
     bool sp01_ = false, caption_ = false;
     bool resume_only_ = false;
+    bool checkpoint_available_ = false;
     std::vector<Cue> cues_;
     uint32_t position_ = 0, duration_ = 0;
     const Catalog& catalog() const { return catalogs_[int(state_.language)]; }

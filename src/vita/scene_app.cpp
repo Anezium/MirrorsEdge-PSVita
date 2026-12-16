@@ -150,6 +150,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     auto* hud = options.me_hud;
     uint32_t previous_buttons = 0;
     int previous_move = -1;
+    std::string previous_prompt, previous_subtitle;
     bool npc_visible = false;
     double hud_ms = 0;
     if (options.me_world) {
@@ -268,11 +269,17 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             if (frames) record_interval(wall_ms);
             const uint32_t pressed = pad.buttons & ~previous_buttons;
             previous_buttons = pad.buttons;
-            const bool was_paused = hud->state().menu == MeHudMenu::Pause;
-            if (pressed & SCE_CTRL_START) hud->press(MeHudKey::Start);
-            else if (was_paused && (pressed & (SCE_CTRL_CROSS | SCE_CTRL_CIRCLE)))
-                hud->press(MeHudKey::Circle);
-            const bool paused = hud->state().menu == MeHudMenu::Pause;
+            const bool was_paused = hud->state().menu != MeHudMenu::None;
+            auto menu_key = [&](MeHudKey key) { options.me_world->press_hud(key); };
+            if (pressed & SCE_CTRL_START) menu_key(MeHudKey::Start);
+            else if (pressed & SCE_CTRL_SELECT) menu_key(MeHudKey::Select);
+            else if (was_paused) {
+                if (pressed & SCE_CTRL_CROSS) menu_key(MeHudKey::Cross);
+                else if (pressed & SCE_CTRL_CIRCLE) menu_key(MeHudKey::Circle);
+                else if (pressed & SCE_CTRL_UP) menu_key(MeHudKey::Up);
+                else if (pressed & SCE_CTRL_DOWN) menu_key(MeHudKey::Down);
+            }
+            const bool paused = hud->state().menu != MeHudMenu::None;
             if (paused != was_paused) {
                 options.me_audio->set_paused(paused);
                 log_line(log, "SP00 live pause=%d", int(paused));
@@ -301,6 +308,12 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 hud->tick(elapsed);
                 perf::RootTickScope scope(&phases);
                 options.me_world->tick_pad(sample);
+            }
+            if (previous_prompt != hud->state().prompt || previous_subtitle != hud->state().subtitle) {
+                previous_prompt = hud->state().prompt;
+                previous_subtitle = hud->state().subtitle;
+                log_line(log, "SP00 live HUD frame=%d prompt=%.116s voice=%.76s",
+                         frames + 1, previous_prompt.c_str(), previous_subtitle.c_str());
             }
             const auto simulated = now_us();
             // N+1 may simulate during N's skin and submission. Do not mutate

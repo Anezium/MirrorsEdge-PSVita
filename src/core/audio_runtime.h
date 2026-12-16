@@ -376,6 +376,7 @@ public:
     // Listener-relative, with the original sound class and pause semantics.
     uint32_t play_director_cue(Object* cue, float volume, float pitch);
     void stop_director_cue(uint32_t instance);
+    void stop_group(Name group, float fade_seconds);
     Object* create_component(Object* actor, Object* cue, bool play, bool use_location,
                              const Vec3* location);
     Object* pooled_component(Object* actor, Object* cue, const Vec3* location);

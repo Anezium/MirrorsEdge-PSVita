@@ -2494,6 +2494,17 @@ uint32_t AudioRuntime::play_director_cue(Object* cue, float volume, float pitch)
                      "Matinee");
 }
 
+void AudioRuntime::stop_group(Name group, float fade_seconds) {
+    // Mixer stop events can erase the binding synchronously.
+    std::vector<uint32_t> ids;
+    for (const auto& item : bindings_)
+        if (group.none() || names().make(item.second.sound_class) == group) ids.push_back(item.first);
+    for (auto id : ids) {
+        if (fade_seconds > 0) mixer_.fade(id, fade_seconds, 0);
+        else mixer_.stop(id);
+    }
+}
+
 void AudioRuntime::stop_director_cue(uint32_t instance) {
     if (!instance || !bindings_.count(instance)) return;
     mixer_.stop(instance);
