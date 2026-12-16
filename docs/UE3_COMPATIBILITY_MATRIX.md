@@ -1,5 +1,29 @@
 # UE3 compatibility matrix
 
+## Mirror's Edge PC (GOG 41238)
+
+These results use the six-package script closure, **not** the console data below.
+See [ME_GOG_41238.md](ME_GOG_41238.md) for commands, limitations and pack coverage.
+
+| Area | Evidence | Status |
+|---|---|---|
+| Summary / package maps | 3,270 LE headers, 536/43, engine 3716, cooker 60; 81,601 exports in script closure | MATCH for audited PC paths |
+| Imports | 2,668 references, no null resolution; 35 references to 32 synthesized objects | PARTIAL_MATCH, shells are not implementations |
+| Fields | 51,977 exact, including 2,082 classes, 187 states and 11,581 functions | VERSION_DIVERGENCE, parsed |
+| Script | 11,816 exact bodies, 1,061,666 bytes in both layouts, 20,282 checked branches | VERSION_DIVERGENCE, 4-byte IDs, 304 context skip discrepancies |
+| Tagged values | 233,003 tags, no unknown properties or size failures; 8,275 base ObjectProperty tags for derived property kinds | MATCH for parsed instances |
+| TdGame | 916 classes, 6,276 functions, 148 states, 6,438 scripts / 751,314 bytes | GAME_CUSTOM, transcode verified, not full VM execution |
+| TdGame natives | 469 named, 0 indexed; 92 direct, 218 additional name candidates, 159 declaration only | GAME_CUSTOM, 0 bound by the host Core registry |
+| SP00 | LOD0 geometry, PC DXT1/DXT5/BGRA mips, four-plane FLightMap2D records | PARTIAL_MATCH, no Beast shader or Vita renderer proof |
+
+`tools/me_verify.py` emits the per-symbol `native_matrix.csv` and
+`tdgame_matrix.csv` **outside Git**. `direct` means a resolved indexed or
+final call. A virtual name can match unrelated classes; it is not proof of
+runtime reachability. `core_registry` checks the actual Core-only probe and
+does not claim behavioural equivalence. No dynamic hit counts are inferred.
+
+## Inherited AMR baseline
+
 Columns: symbol, subsystem, UE3 source file (reference build 10897, read-only, outside the repo),
 target evidence (what in the game's own data or recompiled binary supports the row), version
 compatibility, implementation status, runtime status (registry), hit levels, priority, tests,

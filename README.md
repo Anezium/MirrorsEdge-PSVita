@@ -2,6 +2,9 @@
 
 Runtime Unreal Engine 3 C++17 et chaîne de cooking offline pour porter **Mirror's Edge (2008)** sur **PlayStation Vita**.
 
+**GOG 41238 host baseline:** [reproduce the PC audit, VM checks and SP00 geometry cook](docs/ME_GOG_41238.md).
+The original AMR renderer, deployment scripts and performance reports are not Mirror's Edge results.
+
 ## Origine du fork
 
 Ce dépôt est un fork autonome issu de la branche vérifiée `amr/ps3-streaming-20261212` (commit `1e8d609`) du portage PS Vita d'*Alice: Madness Returns*.
