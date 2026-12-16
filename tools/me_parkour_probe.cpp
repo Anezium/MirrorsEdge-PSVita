@@ -12,6 +12,7 @@
 #include "core/me_runtime.h"
 #include "core/me_world.h"
 #include "core/movement.h"
+#include "core/package.h"
 #include "core/props.h"
 #include "core/script.h"
 #include "core/ue_math.h"
@@ -176,6 +177,16 @@ void audit(MeWorld& session, Object* pawn) {
                         names().str(w.get_name(node, "EventName")).c_str(),
                         text(w, node, "ObjComment").c_str());
             if (label(node->cls).find("Td") != std::string::npos) fields(w, node);
+            // Print authored edges, not an assumed ordering of the EMC enum.
+            // The spelling MovementChallege is the action's v536 property.
+            const bool completed = label(node->cls) == "SeqEvt_TdMovementChallengeCompleted";
+            for (auto* next : k->linked_ops(node, nullptr, false)) {
+                const bool starts = label(next->cls) == "SeqAct_TdStartMovementChallenge";
+                if (!completed && !starts) continue;
+                std::printf("link %s(%d) -> %s(%d)\n", label(node).c_str(),
+                            completed ? w.get_byte(node, "MovementChallenge") : -1,
+                            label(next).c_str(), starts ? w.get_byte(next, "MovementChallege") : -1);
+            }
         }
     }
     for (auto* a : w.actors()) {
@@ -735,6 +746,10 @@ int main(int argc, char** argv) try {
         std::printf("k %s\n", k.trace_lines()[i].second.c_str());
     for (const auto& [msg, count] : w.event_errors()) std::printf("event %dx %s\n", count, msg.c_str());
     for (const auto& name : runtime.vm->missing_natives()) std::printf("missing %s\n", name.c_str());
+    for (const auto& failure : take_native_export_errors()) {
+        std::printf("export error %s\n", failure.c_str());
+        ok = false;
+    }
     std::printf("VM errors=%zu missing=%zu Kismet=%d\n", w.event_errors().size(),
                 runtime.vm->missing_natives().size(), k.activations());
     return ok && w.event_errors().empty() && runtime.vm->missing_natives().empty() ? 0 : 1;
