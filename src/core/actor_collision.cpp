@@ -1033,6 +1033,50 @@ class TouchBroadphase {
 public:
     explicit TouchBroadphase(TouchBroadphaseMode mode) : mode(mode) {}
 
+    const std::vector<Object*>& motion_candidates(World& w) {
+        // ALC3 owns static meshes. Both actor sweeps and script traces reject
+        // those components, and also every actor without bCollideActors.
+        // Watch just the word that proved exclusion; retained actors still
+        // pass through the original live filters and tie-breaking order.
+        if (motion_revision_ == w.actor_list_revision() && motion_epoch_ == g_touch_epoch &&
+            motion_generation_ == linker_generation()) {
+            bool changed = false;
+            for (const auto& guard : motion_guards_) {
+                uint32_t word;
+                std::memcpy(&word, guard.address, sizeof word);
+                if ((word & guard.mask) != guard.value) { changed = true; break; }
+            }
+            if (!changed) return motion_;
+        }
+        motion_.clear();
+        motion_guards_.clear();
+        for (auto* actor : w.actors()) {
+            if (actor && actor->cls && actor->props) {
+                const auto& cls = collision_class(actor->cls);
+                auto* flag = cls.fields[CollideActors];
+                if (flag && flag->pk == PropKind::Bool && !bool_prop(actor, flag)) {
+                    motion_guards_.push_back({actor->props + flag->offset, flag->bool_mask, 0});
+                    continue;
+                }
+                auto* p = cls.fields[CollisionComponent];
+                if (class_contains(object_prop(actor, p), StaticMesh)) {
+                    for (int i = 0; i < kPointerWords; ++i) {
+                        const auto* address = actor->props + p->offset + 4*i;
+                        uint32_t word;
+                        std::memcpy(&word, address, sizeof word);
+                        motion_guards_.push_back({address, ~0u, word});
+                    }
+                    continue;
+                }
+            }
+            motion_.push_back(actor);
+        }
+        motion_revision_ = w.actor_list_revision();
+        motion_epoch_ = g_touch_epoch;
+        motion_generation_ = linker_generation();
+        return motion_;
+    }
+
     // Candidate actor-list slots for one query, ascending and unique. False
     // means the caller must scan the whole list.
     bool collect(World& w, const ActorShape& query, bool volumes,
@@ -1092,6 +1136,9 @@ private:
     // CollisionHeight, BoxExtent, Brush. Pointers take two words on a 64-bit
     // host.
     static constexpr int kPointerWords = int(sizeof(void*) / 4);
+    uint64_t motion_revision_ = ~uint64_t(0), motion_epoch_ = 0, motion_generation_ = 0;
+    std::vector<Word> motion_guards_;
+    std::vector<Object*> motion_;
     static constexpr int kMaxWords = 12 + 5 * kPointerWords;
 
     struct Entry {
@@ -1399,6 +1446,11 @@ void World::configure_touch_broadphase(TouchBroadphaseMode mode) {
 
 uint64_t World::touch_broadphase_checks() const {
     return touch_broadphase_ ? touch_broadphase_->checks : 0;
+}
+
+const std::vector<Object*>& World::motion_candidates() {
+    if (!touch_broadphase_ || linker().profile() != GameProfile::MirrorsEdge) return actors();
+    return touch_broadphase_->motion_candidates(*this);
 }
 
 void capture_actor_brush_bounds(Object* actor) {
@@ -2282,7 +2334,7 @@ bool actor_blocking_sweep(World& w, Object* self, const Vec3& start, const Vec3&
     const bool moving_pawn = class_contains(self, Pawn);
     bool found = false;
     CollisionHit best;
-    for (Object* other : w.actors()) {
+    for (Object* other : w.motion_candidates()) {
         if (!other || other == self || !other->props || !other->cls || !w.is_live(other)) continue;
         const auto& cls = collision_class(other->cls);
         if (!bool_prop(other, cls.fields[BlockActors]) || !bool_prop(other, cls.fields[CollideActors])) continue;
@@ -2321,7 +2373,7 @@ std::vector<CollisionHit> actor_trace_hits(World& w, Object* self, const Vec3& s
                                            bool only_blocking, const ActorLineTrace* script) {
     std::vector<CollisionHit> out;
     const auto filter = script ? CollisionActorFilter{} : blocking_volume_trace_filter(self);
-    for (Object* other : w.actors()) {
+    for (Object* other : w.motion_candidates()) {
         if (!trace_actor_candidate(w, other, self, only_blocking, script)) continue;
         if (filter && !filter(other)) continue;
         CollisionHit h;
@@ -2344,7 +2396,7 @@ bool actor_trace(World& w, Object* self, const Vec3& start, const Vec3& end,
     bool found = false;
     CollisionHit best;
     const auto filter = script ? CollisionActorFilter{} : blocking_volume_trace_filter(self);
-    for (Object* other : w.actors()) {
+    for (Object* other : w.motion_candidates()) {
         if (perf::on) perf::bump(perf::kTraceCandidate);
         if (!trace_actor_candidate(w, other, self, only_blocking, script)) continue;
         if (filter && !filter(other)) continue;

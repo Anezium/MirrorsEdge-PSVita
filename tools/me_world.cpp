@@ -240,6 +240,23 @@ void check_world(MeWorld& session, const char* scene_path) {
     for (const auto& binding : scene.bindings)
         require(movers.erase(binding.actor) == 1, "duplicate or unplaced binding: " + binding.actor);
     require(movers.empty() && resolved == 29 && visible == 28, "unresolved or hidden binding mismatch");
+    auto& candidates = world.motion_candidates();
+    std::printf("SP00 motion candidates=%zu of %zu\n", candidates.size(), world.actors().size());
+    auto contains = [](const auto& list, auto* actor) {
+        return std::find(list.begin(), list.end(), actor) != list.end();
+    };
+    auto* floor_actor = world.linker().find("Tutorial_p.TheWorld.PersistentLevel.StaticMeshActor_162");
+    require(floor_actor && !contains(candidates, floor_actor), "cooked floor not excluded");
+    auto* prop = world.prop_of(floor_actor, "CollisionComponent");
+    require(prop && (prop->pk == PropKind::Component || prop->pk == PropKind::Object) &&
+            world.get_bool(floor_actor, "bCollideActors"), "unexpected floor collider");
+    auto* slot = floor_actor->props + prop->offset;
+    Object* old = nullptr;
+    std::memcpy(&old, slot, sizeof old);
+    std::memset(slot, 0, sizeof old);
+    const bool invalidated = contains(world.motion_candidates(), floor_actor);
+    std::memcpy(slot, &old, sizeof old);
+    require(invalidated, "live component change not observed by motion filter");
     SceneBindingPlan plan(scene.bindings);
     const auto& live = plan.sync(world, nullptr);
     for (size_t i = 0; i < states.size(); ++i)
