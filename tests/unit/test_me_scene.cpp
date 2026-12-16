@@ -1,4 +1,5 @@
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <string>
@@ -6,11 +7,76 @@
 #include <utility>
 
 #include "../../tools/me_scene_writer.h"
+#include "core/material.h"
+#include "core/me_runtime.h"
+#include "core/texture.h"
 #include "test.h"
 #include "vita/post_lut.h"
 #include "vita/scene_batch.h"
 
 using namespace amr::vita;
+
+// Opt in with the external GOG root and/or the result of me_cook_scene.
+TEST(me_sp00_wire_fence_uses_the_authored_opacity_input) {
+    using namespace amr;
+    if (const char* root = std::getenv("ME_DATA_ROOT")) {
+        MeRuntime runtime;
+        const bool booted = runtime.boot(root, "INT", [](const auto&) {}, MeRuntime::Use::OfflineCook);
+        CHECK(booted);
+        if (!booted) return;
+        int fences = 0;
+        for (size_t i = 0; i < runtime.linker.packages().size(); ++i) {
+            for (auto* obj : runtime.linker.package_exports(i)) {
+                if (!obj || obj->name != names().make("M_TestFence_01") || !is_material_object(obj)) continue;
+                const auto m = resolve_material(runtime.linker, obj);
+                CHECK(m.blend == MaterialBlend::Masked && m.two_sided);
+                CHECK(m.texture_name == "T_WireFence_01_D");
+                CHECK(m.opacity_texture && names().str(m.opacity_texture->name) == "T_WireFence_01_A");
+                CHECK(m.opacity_channel == 1 && m.uv_channel == 0);
+                CHECK(m.uv_scale[0] == 30 && m.uv_scale[1] == 30);
+                ++fences;
+            }
+        }
+        CHECK(fences == 2);
+    }
+    if (const char* dir = std::getenv("ME_SCENE_DIR")) {
+        SceneData scene;
+        std::string error;
+        const auto root = std::string(dir) + "/";
+        CHECK(load_scene_file(root + "SP00.vsc", &scene, &error));
+        int wires = 0;
+        for (const auto& m : scene.materials) {
+            if (m.name == "P_Generic.Fences.M_FenceMetal_01")
+                CHECK(!(m.flags & (kMaterialMasked | kMaterialTranslucent)));
+            if (m.name == "P_Generic.Fences.M_RazorWire_01")
+                CHECK((m.flags & kMaterialMasked) && (m.flags & kMaterialTwoSided));
+            if (m.name == "G_PlazaTemplates.M_PlazaWallDetails_01")
+                CHECK(m.texture_index >= 0);
+            if (m.name != "P_Generic.Fences.M_TestFence_01") continue;
+            ++wires;
+            CHECK((m.flags & kMaterialMasked) && (m.flags & kMaterialTwoSided));
+            CHECK(!(m.flags & kMaterialTranslucent));
+            TextureData tex;
+            CHECK(m.texture_index >= 0);
+            if (m.texture_index < 0) continue;
+            CHECK(read_vita_texture(root + scene.textures.at(m.texture_index), &tex, &error));
+            CHECK(tex.mips.size() >= 4);
+            for (const auto& mip : tex.mips) {
+                if (mip.width < 16) break;
+                std::vector<uint8_t> rgba;
+                CHECK(decode_texture_mip(mip, tex.format, &rgba, &error));
+                size_t visible = 0;
+                for (size_t i = 3; i < rgba.size(); i += 4) visible += rgba[i] >= 128;
+                const size_t pixels = size_t(mip.width) * mip.height;
+                CHECK(visible > pixels / 10 && visible < pixels / 3);
+                // The raw alpha plane would keep 3426; the authored sRGB G
+                // channel has different coverage even at the largest mip.
+                if (mip.width == 128) CHECK(visible == 3263);
+            }
+        }
+        CHECK(wires == 3);
+    }
+}
 
 TEST(me_post_applies_authored_channels_after_gamma_without_london_desaturation) {
     amr::MePost post;

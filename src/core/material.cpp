@@ -119,6 +119,7 @@ std::string expression_parameter(Object* expression) {
 
 struct Candidate {
     Object* texture = nullptr;
+    Object* sample = nullptr;
     std::string parameter;
     std::string class_name;
 };
@@ -140,6 +141,7 @@ std::vector<Candidate> material_candidates(Object* material) {
         if (!texture_is_2d(texture)) continue;
         Candidate c;
         c.texture = texture;
+        c.sample = e;
         c.parameter = expression_parameter(e);
         c.class_name = e->cls ? name_of(e->cls->name) : std::string();
         out.push_back(c);
@@ -289,6 +291,92 @@ bool texture_parameter_value(Object* material, Object** texture, std::string* pa
 }
 
 Object* parent_of(Object* material) { return get_object(material, "Parent"); }
+
+template<class T>
+T pc_value(Object* obj, const char* key, PropKind kind, T fallback) {
+    const auto* p = find_prop(obj, key);
+    if (!p || !obj->props || p->pk != kind || p->elem_size != int(sizeof(T))) return fallback;
+    T result;
+    std::memcpy(&result, obj->props + p->offset, sizeof result);
+    return result;
+}
+
+// FExpressionInput in the 536/43 script package stores Mask/R/G/B/A as
+// integers, not packed bool properties. A scalar pin takes the first output.
+Object* pc_input(Object* node, const char* port, int* channel = nullptr) {
+    auto* p = find_prop(node, port);
+    auto* type = p && p->pk == PropKind::Struct ? prop_struct_type(p) : nullptr;
+    auto* ref = type ? type->find_prop(names().make("Expression")) : nullptr;
+    if (!ref || ref->pk != PropKind::Object || !node->props) return nullptr;
+    const auto* data = node->props + p->offset;
+    Object* expression = nullptr;
+    std::memcpy(&expression, data + ref->offset, sizeof expression);
+    if (channel) {
+        auto bit = [&](const char* key) {
+            const auto* field = type->find_prop(names().make(key));
+            int value = 0;
+            if (field && field->pk == PropKind::Int)
+                std::memcpy(&value, data + field->offset, sizeof value);
+            return value != 0;
+        };
+        *channel = !bit("Mask") || bit("MaskR") ? 0 : bit("MaskG") ? 1 : bit("MaskB") ? 2 : 3;
+    }
+    return expression;
+}
+
+bool pc_coordinates(Object* sample, MaterialInfo& info) {
+    auto* uv = pc_input(sample, "Coordinates");
+    if (!uv) return true;
+    if (!class_named(uv, "MaterialExpressionTextureCoordinate")) return false;
+    const int channel = pc_value(uv, "CoordinateIndex", PropKind::Int, 0);
+    const float u = pc_value(uv, "UTiling", PropKind::Float, 1.f);
+    const float v = pc_value(uv, "VTiling", PropKind::Float, 1.f);
+    if (channel < 0 || channel > 2 || !std::isfinite(u) || !std::isfinite(v)) return false;
+    info.uv_channel = channel;
+    info.uv_scale[0] = u;
+    info.uv_scale[1] = v;
+    return true;
+}
+
+void pc_cutout(Object* material, MaterialInfo& info) {
+    if (!info.texture) return;
+    int channel = 0;
+    if (info.blend == MaterialBlend::Masked) {
+        auto* sample = pc_input(material, "OpacityMask", &channel);
+        auto* mask = texture_of_expression(sample);
+        if (!texture_is_2d(mask) || !pc_coordinates(sample, info)) return;
+        info.opacity_texture = mask;
+        info.opacity_channel = channel;
+        info.opacity_clip = pc_value(material, "OpacityMaskClipValue", PropKind::Float, .5f);
+        return;
+    }
+    if (info.blend != MaterialBlend::Translucent) return;
+    // The wire mesh is NOT BLEND_Masked on PC. Its paired colour/opacity
+    // lerps share two UVs and one depth fade. Use the near pair for the
+    // static GXM cutout; never promote ordinary glass or a single alpha fade.
+    auto* opacity = pc_input(material, "Opacity");
+    auto* color = pc_input(pc_input(material, "DiffuseColor"), "B");
+    if (!class_named(opacity, "MaterialExpressionLinearInterpolate") ||
+        !class_named(color, "MaterialExpressionLinearInterpolate") ||
+        !pc_input(opacity, "Alpha") || pc_input(opacity, "Alpha") != pc_input(color, "Alpha")) return;
+    int far_channel = 0;
+    auto* near = pc_input(opacity, "A", &channel);
+    auto* far = pc_input(opacity, "B", &far_channel);
+    auto* mask = texture_of_expression(near);
+    if (!texture_is_2d(mask) || mask == info.texture || mask != texture_of_expression(far) ||
+        channel != far_channel) return;
+    for (auto* port : {"A", "B"}) {
+        auto* diffuse = pc_input(color, port);
+        if (texture_of_expression(diffuse) != info.texture ||
+            pc_input(diffuse, "Coordinates") != pc_input(pc_input(opacity, port), "Coordinates")) return;
+    }
+    if (!pc_coordinates(near, info)) return;
+    info.opacity_texture = mask;
+    info.opacity_channel = channel;
+    info.blend = MaterialBlend::Masked;
+    info.two_sided = true;
+    info.rule = "paired opacity/diffuse lerps (near cutout)";
+}
 
 std::string normalized_name(const std::string& s) {
     std::string r;
@@ -464,6 +552,20 @@ MaterialInfo resolve_material(Linker& lk, Object* material) {
                     }
                 }
             }
+            if (pc && !best) {
+                // A colour sample can have "Details" in its asset stem.
+                // Require the material's own stem, not a shared DirtMask_C.
+                auto stem = lower(name_of(current->name));
+                if (stem.compare(0, 2, "m_") == 0) {
+                    const auto color = "t_" + stem.substr(2) + "_c";
+                    for (const auto& c : candidates) {
+                        if (lower(name_of(c.texture->name)) != color) continue;
+                        best = &c;
+                        pc_coordinates(c.sample, info);
+                        break;
+                    }
+                }
+            }
             if (!best && !candidates.empty() && !pc) best = &candidates.front();
             if (best) {
                 info.texture = best->texture;
@@ -479,6 +581,7 @@ MaterialInfo resolve_material(Linker& lk, Object* material) {
             } else {
                 info.rule = "no texture expression";
             }
+            if (pc) pc_cutout(current, info);
             return info;
         }
         current = parent_of(current);

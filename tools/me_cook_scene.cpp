@@ -69,6 +69,45 @@ struct Transform {
     }
 };
 
+// Preserve the BC colour block and supply explicit 4-bit alpha (GXM UBC2).
+// Map the authored threshold onto the existing fragment shader's 0.5 test.
+// Direct DXT3/5 diffuse alpha never passes through this conversion.
+void pack_cutout(TextureData& color, const TextureData& mask, int channel, float clip) {
+    if (mask.mips.empty() || !(clip > 0 && clip < 1) || channel < 0 || channel > 3 ||
+        (color.format != TextureFormat::DXT1 && color.format != TextureFormat::DXT3 &&
+         color.format != TextureFormat::DXT5))
+        throw std::runtime_error("unsupported cutout: " + color.name);
+    uint8_t alpha[256];
+    for (int i = 0; i < 256; ++i) {
+        const float a = mask.srgb && channel != 3 ? std::pow(i / 255.f, 2.2f) : i / 255.f;
+        const float mapped = a < clip ? a / clip : 1 + (a - clip) / (1 - clip);
+        alpha[i] = uint8_t(std::lround(mapped * 7.5f));
+    }
+    const int stride = color.format == TextureFormat::DXT1 ? 8 : 16;
+    for (size_t level = 0; level < color.mips.size(); ++level) {
+        auto& m = color.mips[level];
+        const auto& src = mask.mips[std::min(level, mask.mips.size() - 1)];
+        std::vector<uint8_t> rgba;
+        std::string why;
+        if (!decode_texture_mip(src, mask.format, &rgba, &why)) throw std::runtime_error(why);
+        const int bw = (m.width + 3) / 4, bh = (m.height + 3) / 4;
+        if (m.data.size() != size_t(bw * bh * stride)) throw std::runtime_error("bad BC extent");
+        std::vector<uint8_t> data(size_t(bw * bh) * 16);
+        for (int block = 0; block < bw * bh; ++block) {
+            auto* dst = data.data() + block * 16;
+            std::memcpy(dst + 8, m.data.data() + block * stride + stride - 8, 8);
+            for (int i = 0; i < 16; ++i) {
+                const int x = std::min(m.width - 1, block % bw * 4 + i % 4);
+                const int y = std::min(m.height - 1, block / bw * 4 + i / 4);
+                const int u = x * src.width / m.width, v = y * src.height / m.height;
+                dst[i / 2] |= alpha[rgba[(v * src.width + u) * 4 + channel]] << (4 * (i % 2));
+            }
+        }
+        m.data.swap(data);
+    }
+    color.format = TextureFormat::DXT3;
+}
+
 struct Cook {
     Linker& lk;
     fs::path assets, dst;
@@ -101,11 +140,8 @@ struct Cook {
         manifest << "material\tflags\ttexture\trule\n";
     }
 
-    int texture(Object* obj) {
-        if (!obj || !obj->package || obj->export_index < 0) return -1;
+    TextureData source(Object* obj) {
         const auto name = asset_name(obj);
-        auto [it, fresh] = textures.emplace(name, int(scene.textures.size()));
-        if (!fresh) return it->second;
         TextureData t;
         std::string error;
         // Script packages also export shared assets such as DefaultDiffuse.
@@ -119,7 +155,38 @@ struct Cook {
             ++first;
         t.first_mip += int(first);
         t.mips.erase(t.mips.begin(), t.mips.begin() + first);
+        return t;
+    }
+
+    int texture(const MaterialInfo& info) {
+        auto* obj = info.texture;
+        if (!obj || !obj->package || obj->export_index < 0) return -1;
+        auto name = asset_name(obj);
+        const bool pack = info.opacity_texture &&
+            (info.opacity_texture != obj || info.opacity_channel != 3);
+        if (pack) {
+            name = fs::path(name).stem().string() + "-" + "RGBA"[info.opacity_channel] +
+                   std::to_string(info.opacity_clip) + "-" + asset_name(info.opacity_texture);
+        }
+        auto [it, fresh] = textures.emplace(name, int(scene.textures.size()));
+        if (!fresh) return it->second;
+        auto t = source(obj);
+        if (pack) pack_cutout(t, source(info.opacity_texture), info.opacity_channel, info.opacity_clip);
+        std::string error;
         if (!write_vita_texture(t, (dst / name).string(), &error)) throw std::runtime_error(error);
+        if (pack) {
+            TextureData result;
+            std::vector<uint8_t> rgba;
+            if (!read_vita_texture((dst / name).string(), &result, &error) || result.mips.empty() ||
+                !decode_texture_mip(result.mips.front(), result.format, &rgba, &error))
+                throw std::runtime_error("cutout readback: " + error);
+            size_t kept = 0;
+            for (size_t i = 3; i < rgba.size(); i += 4) kept += rgba[i] >= 128;
+            std::printf("Masked %s %s %s.%c UV%d x%.3g,%.3g alpha>=128 %zu/%zu\n",
+                        info.name.c_str(), name.c_str(), names().str(info.opacity_texture->name).c_str(),
+                        "RGBA"[info.opacity_channel], info.uv_channel, info.uv_scale[0], info.uv_scale[1],
+                        kept, rgba.size() / 4);
+        }
         scene.textures.push_back(name);
         return it->second;
     }
@@ -145,7 +212,7 @@ struct Cook {
             mat.texture_index = int(scene.textures.size());
             scene.textures.push_back(filename);
             info.rule = "emissive cloud and dome vertex gradient";
-        } else mat.texture_index = texture(info.texture);
+        } else mat.texture_index = texture(info);
         if (info.two_sided) mat.flags |= vita::kMaterialTwoSided;
         if (lit) mat.flags |= vita::kMaterialVertexLight;
         if (loi) {
@@ -178,6 +245,8 @@ struct Cook {
         draw.index_count = count;
         draw.material_index = material(mat, vertex, loi_actor, mesh);
         const auto& info = materials.at(mat);
+        if (info.uv_channel && (!mesh || unsigned(info.uv_channel) >= mesh->num_tex_coords))
+            throw std::runtime_error(info.name + ": missing cutout or colour UV channel");
         std::vector<int32_t> local(verts.size(), -1);
         for (size_t j = first; j < size_t(first) + count; ++j) {
             const uint32_t id = indices.at(j);
@@ -195,8 +264,9 @@ struct Cook {
                 }
                 vita::SceneVertex v;
                 v.x = pos.x; v.y = pos.y; v.z = pos.z;
-                v.u = float_to_half(src.u * info.uv_scale[0]);
-                v.v = float_to_half(src.v * info.uv_scale[1]);
+                const int uv = info.uv_channel;
+                v.u = float_to_half((uv == 0 ? src.u : uv == 1 ? src.u2 : mesh->uv3.at(id)[0]) * info.uv_scale[0]);
+                v.v = float_to_half((uv == 0 ? src.v : uv == 1 ? src.v2 : mesh->uv3.at(id)[1]) * info.uv_scale[1]);
                 if (vertex) vertex_light(v, *light, id);
                 else if (light && light->type == MeLightMap::Type::Atlas) {
                     v.u2 = float_to_half(channel == 0 ? src.u : channel == 1 ? src.u2 : mesh->uv3.at(id)[0]);
