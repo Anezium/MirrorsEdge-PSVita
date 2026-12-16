@@ -41,6 +41,7 @@
 #include <vector>
 
 #include "linker.h"
+#include "me_placement.h"
 #include "mesh.h"
 #include "names.h"
 #include "package.h"
@@ -2882,7 +2883,12 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
     }
 
     for (Object* o : objects) {
-        if (!o || !is_in_levels(o, levels) || !class_named(o, "StaticMeshComponent")) continue;
+        if (!o || !is_in_levels(o, levels)) continue;
+        if (o->package->summary().is_me()) {
+            if (auto* inherited = me_inherited_mesh(o)) o = inherited;
+            if (!me_placed_actor(o->outer) || (o->flags & RF_ArchetypeObject)) continue;
+        }
+        if (!class_named(o, "StaticMeshComponent")) continue;
         if (collection_components.count(o)) continue;
         Object* mesh = prop_object(o, "StaticMesh");
         if (!mesh) continue;
@@ -3023,6 +3029,10 @@ void collision_cache_inputs(Linker& lk, const std::vector<std::string>& level_na
     std::unordered_map<const Class*, int> roles;
     for (Object* o : *objects) {
         if (!o || !o->cls || (!stable && !is_in_levels(o, levels))) continue;
+        if (o->package && o->package->summary().is_me()) {
+            if (auto* inherited = me_inherited_mesh(o)) o = inherited;
+            if (o->flags & (RF_ClassDefaultObject | RF_ArchetypeObject)) continue;
+        }
         auto [role, added] = roles.try_emplace(o->cls, Other);
         if (added) {
             // Mesh component determines the transform even if another class

@@ -443,8 +443,9 @@ std::vector<Object*> World::cooked_actors(Object* level, const std::vector<Objec
     }
     const auto& ex = pkg.exports()[size_t(level->export_index)];
     Reader tags = pkg.export_reader(size_t(level->export_index));
-    if (level->flags & RF_HasStack) {
-        const int32_t node = tags.i32(); tags.i32(); tags.u64(); tags.u16();
+    const auto& format = pkg.summary();
+    if (format.has_state_frame(level->flags)) {
+        const int32_t node = tags.i32(); tags.i32(); tags.u64(); tags.skip(format.latent_bytes());
         const int32_t stack = tags.i32();
         if (stack < 0 || stack > 4096) tags.fail();
         else tags.skip(size_t(stack) * 12);
@@ -456,15 +457,17 @@ std::vector<Object*> World::cooked_actors(Object* level, const std::vector<Objec
         if (pkg.read_name(tags).none()) { terminated = tags.ok(); break; }
         const Name type = pkg.read_name(tags);
         const int32_t size = tags.i32(); tags.i32();
-        if (type == names().make("StructProperty") || type == names().make("ByteProperty")) pkg.read_name(tags);
-        else if (type == names().make("BoolProperty")) tags.u8();
+        if (type == names().make("StructProperty") ||
+            (!format.is_me() && type == names().make("ByteProperty"))) pkg.read_name(tags);
+        else if (type == names().make("BoolProperty")) format.read_bool_tag(tags);
         if (size < 0) tags.fail(); else tags.skip(size_t(size));
     }
     uint8_t owner_bytes[4];
     const size_t tail = terminated ? tags.pos() : 0;
-    if (!tail || !pkg.read_range(uint64_t(ex.serial_offset) + tail, owner_bytes, 4))
+    if (!tail || ex.serial_size < 8 || tail > size_t(ex.serial_size) - 8 ||
+        !pkg.read_range(uint64_t(ex.serial_offset) + tail, owner_bytes, 4))
         throw VmError{"unreadable level actor-array owner: " + level->path()};
-    Reader owner(owner_bytes, 4);
+    Reader owner(owner_bytes, 4, format.big_endian());
     if (lk_.resolve(&pkg, owner.i32()) != level)
         throw VmError{"invalid level actor-array owner: " + level->path()};
     const size_t offset = tail + 4;
@@ -472,13 +475,13 @@ std::vector<Object*> World::cooked_actors(Object* level, const std::vector<Objec
     if (!offset || offset + 4 > size_t(ex.serial_size) ||
         !pkg.read_range(uint64_t(ex.serial_offset) + offset, count_bytes, 4))
         throw VmError{"unreadable cooked level actor array: " + level->path()};
-    Reader count(count_bytes, 4); const int32_t n = count.i32();
+    Reader count(count_bytes, 4, format.big_endian()); const int32_t n = count.i32();
     if (n < 0 || size_t(n) > (size_t(ex.serial_size) - offset - 4) / 4)
         throw VmError{"invalid cooked level actor count: " + level->path()};
     std::vector<uint8_t> bytes(size_t(n) * 4);
     if (!pkg.read_range(uint64_t(ex.serial_offset) + offset + 4, bytes.data(), bytes.size()))
         throw VmError{"unreadable cooked level actor entries: " + level->path()};
-    Reader refs(bytes.data(), bytes.size());
+    Reader refs(bytes.data(), bytes.size(), format.big_endian());
     std::vector<Object*> result;
     std::vector<int32_t> ordinals;
     ordinals.reserve(size_t(n));
@@ -1279,9 +1282,13 @@ void World::update_timers(Object* actor, float dt) {
         std::memmove(el(i), el(i + 1), size_t((arr->num - i - 1) * es));
         array_resize(*arr, arr->num - 1, es);
     };
-    for (int32_t i = 0; i < arr->num; ++i)
-        if (!bool_get(t_paused_, el(i) + t_paused_->offset))
-            setf(el(i), t_count_, getf(el(i), t_count_) + dt * getf(el(i), t_dilation_));
+    // v536 TimerData has neither bPaused nor TimerTimeDilation. Its Count
+    // advances by actor delta, without a separate per-timer multiplier.
+    for (int32_t i = 0; i < arr->num; ++i) {
+        if (t_paused_ && bool_get(t_paused_, el(i) + t_paused_->offset)) continue;
+        const float scale = t_dilation_ ? getf(el(i), t_dilation_) : 1.f;
+        setf(el(i), t_count_, getf(el(i), t_count_) + dt * scale);
+    }
     for (int32_t i = 0; i < arr->num && is_live(actor); ++i) {
         Object* obj;
         std::memcpy(&obj, el(i) + t_obj_->offset, sizeof obj);
@@ -1350,7 +1357,7 @@ void World::set_timer(Object* actor, float rate, bool loop, Name func, Object* o
                 std::memcpy(e + t_rate_->offset, &rate, 4);
                 std::memcpy(e + t_count_->offset, &zero, 4);
             }
-            bool_set(t_paused_, e + t_paused_->offset, false);
+            if (t_paused_) bool_set(t_paused_, e + t_paused_->offset, false);
             return;
         }
     }
@@ -1362,7 +1369,7 @@ void World::set_timer(Object* actor, float rate, bool loop, Name func, Object* o
     std::memcpy(e + t_func_->offset, &func, sizeof func);
     bool_set(t_loop_, e + t_loop_->offset, loop);
     std::memcpy(e + t_rate_->offset, &rate, 4);
-    std::memcpy(e + t_dilation_->offset, &one, 4);
+    if (t_dilation_) std::memcpy(e + t_dilation_->offset, &one, 4);
 }
 
 template <class F>
@@ -1398,6 +1405,7 @@ void World::clear_all_timers(Object* actor, Object* obj) {
     });
 }
 void World::pause_timer(Object* actor, bool pause, Name func, Object* obj) {
+    if (!t_paused_) return;
     for_matching(*this, timers_prop_, actor, func, false, obj, t_func_, t_obj_, [&](uint8_t* e) {
         bool_set(t_paused_, e + t_paused_->offset, pause);
         return false;

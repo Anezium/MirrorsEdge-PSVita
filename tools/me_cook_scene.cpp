@@ -15,9 +15,11 @@
 
 #include "core/collision.h"
 #include "core/material.h"
+#include "core/me_placement.h"
 #include "core/me_post.h"
 #include "core/me_runtime.h"
 #include "core/props.h"
+#include "core/world.h"
 #include "me_lightmaps.h"
 #include "me_scene_writer.h"
 #include "me_sky.h"
@@ -230,7 +232,8 @@ struct Cook {
         if (!mesh.ok && !load_static_mesh(lk, asset, &mesh, &why))
             throw std::runtime_error(asset->path() + ": " + why);
         std::vector<MeLightMap> lods;
-        if (!read_me_lightmaps(lk, obj, &lods, &why)) throw std::runtime_error(obj->path() + ": " + why);
+        auto* source = obj->export_index < 0 ? obj->archetype : obj;
+        if (!read_me_lightmaps(lk, source, &lods, &why)) throw std::runtime_error(obj->path() + ": " + why);
         const auto* light = lods.empty() ? nullptr : &lods[0];
         const auto channel = mesh.lightmap_channel;
         if (light && light->type == MeLightMap::Type::Atlas &&
@@ -277,7 +280,9 @@ struct Cook {
     void collect(Object* obj) {
         if (!obj || !obj->cls || !obj->package || obj->export_index < 0) return;
         const auto kind = obj->cls->name;
-        if (kind == names().make("StaticMeshComponent")) component(obj);
+        if (kind == names().make("StaticMeshComponent") && me_placed_actor(obj->outer) &&
+            !(obj->flags & RF_ArchetypeObject)) component(obj);
+        if (auto* inherited = me_inherited_mesh(obj)) component(inherited);
         if (kind == names().make("Model") && obj->outer && obj->outer->cls &&
             obj->outer->cls->name == names().make("Level")) {
             BspMesh bsp;
@@ -308,7 +313,7 @@ struct Cook {
         std::printf("SP00 slots=%d non_null=%d LOI actors=%d draws=%d\n",
                     override_slots, non_null_slots, loi_actors, loi_draws);
         if (models != 7 || num_views != 3 || atlas_lit != 1492 || !vertex_lit || !overrides ||
-            scene.bindings.size() != 27 || override_lists != 480 || override_slots != 608 ||
+            scene.bindings.size() != 29 || override_lists != 480 || override_slots != 608 ||
             non_null_slots != 552 || overrides != 533)
             throw std::runtime_error("incomplete SP00 graph");
         pages.bake(scene, dst);
@@ -377,6 +382,8 @@ int main(int argc, char** argv) try {
     amr::MeRuntime runtime;
     const auto log = [](const std::string& message) { std::puts(message.c_str()); };
     if (!runtime.boot(argv[1], "INT", log, amr::MeRuntime::Use::OfflineCook)) return 1;
+    amr::World world(runtime.linker, *runtime.vm);
+    amr::instance_me_meshes(world);
     amr::MePost post;
     std::string why;
     if (!amr::read_me_post(runtime.linker, "Tutorial_p", post, why)) throw std::runtime_error(why);

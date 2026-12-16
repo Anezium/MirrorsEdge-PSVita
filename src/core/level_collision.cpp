@@ -6,6 +6,7 @@
 #include "collision_cook.h"
 #include "collision_revision.h"
 #include "linker.h"
+#include "me_placement.h"
 #include "mesh.h"
 #include "perf.h"
 #include "props.h"
@@ -326,6 +327,7 @@ bool level_collision_identity(Linker& lk,const std::string& level,const std::str
     auto& key=out->key;
     text(key, format == 3 ? (level_has_terrain(lk, level) ? alc3::kTerrainAlgorithm : "level-collision-3") :
                            "level-collision-1");
+    if (lk.profile() == GameProfile::MirrorsEdge) text(key, "pc-placed-components-1");
     text(key,level);
     uint64_t n=0;Sha256 empty;Sha256Digest hash=empty.digest();
     if (!coalesced.empty() && !hashes->hash(coalesced,&n,&hash,out->cost,true)) return fail("cannot hash collision config");
@@ -393,7 +395,10 @@ bool CollisionGeometry::write_level_image(std::vector<uint8_t>& b,const std::str
         put(b,uint32_t(it-sources.begin()));put(b,uint32_t(o->export_index));return true;
     };
     for (const Group& g:groups_) {
-        if(!reference(g.actor) || !reference(g.component)) return fail("unrelocatable group");
+        auto* component = g.component;
+        if (lk.profile() == GameProfile::MirrorsEdge && component && component->export_index < 0 &&
+            me_inherited_mesh(g.actor) == component) component = component->archetype;
+        if(!reference(g.actor) || !reference(component)) return fail("unrelocatable group");
         put(b,uint32_t(g.source)|(uint32_t(g.blocks)<<8));
     }
     const size_t max_bytes = b[3] == '3' ? 256u * 1024u * 1024u : size_t(INT32_MAX);
@@ -554,6 +559,12 @@ bool CollisionGeometry::bind_level_cooked(Linker& lk,
     for(size_t i=0;i<stats_.groups;++i,at+=20) {
         Group g;g.actor=resolve(b+at);g.component=resolve(b+at+8);
         if(!valid)return fail();
+        if (lk.profile() == GameProfile::MirrorsEdge && g.component &&
+            (g.component->flags & RF_ArchetypeObject)) {
+            auto* instance = me_inherited_mesh(g.actor);
+            if (!instance || instance->archetype != g.component) return fail();
+            g.component = instance;
+        }
         uint32_t flags=u32(b+at+16);g.source=uint8_t(flags);g.blocks=uint8_t(flags>>8);
         bind_group_properties(g);
         level_groups_[i]=g;

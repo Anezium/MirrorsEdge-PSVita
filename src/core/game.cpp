@@ -1,6 +1,7 @@
 // Game startup in the engine's order (game.h).
 #include "game.h"
 #include "checkpoint_runtime.h"
+#include "config.h"
 
 #include <cstring>
 #include <string>
@@ -62,8 +63,28 @@ std::string value_of_str_prop(Object* o, const char* name) {
 // GameInfo.DefaultGameType (config string) names the class, exactly as
 // UGameInfo::GetDefaultGameClassPath reads it. Empty or unresolved falls back
 // to Engine.GameInfo so the level still starts.
-Class* pick_game_class(Linker& lk, GameStartup* out) {
+Class* pick_game_class(Linker& lk, World& world, GameStartup* out) {
     Class* base = lk.find_class("Engine.GameInfo");
+    if (lk.profile() == GameProfile::MirrorsEdge) {
+        const auto* config = world.game_config();
+        const auto* wi = world.world_info();
+        const auto* file = config ? config->file("Game.ini") : nullptr;
+        if (file && wi && wi->package) {
+            for (const auto& section : file->sections) {
+                const auto* map = section.find("FileName");
+                const auto* mode = section.find("GameMode");
+                if (!map || !mode || NameTable::lower(map->value) != NameTable::lower(wi->package->name()))
+                    continue;
+                auto* cls = lk.find_class(mode->value);
+                if (!cls || !base || !class_is_a(cls, base)) break;
+                out->game_class = cls->path();
+                out->steps.push_back("game class: " + out->game_class + " (" + section.name + ")");
+                return cls;
+            }
+        }
+        out->error = "no loaded GameMode for the PC map";
+        return nullptr;
+    }
     std::string path = base && base->cdo ? value_of_str_prop(base->cdo, "DefaultGameType") : "";
     if (path.empty() || path == "None") path = "Engine.GameInfo";
     out->game_class = path;
@@ -96,12 +117,13 @@ GameStartup start_game(World& world, Vm& vm, const std::string& options,
     // W2 boots offline: cooked PostBeginPlay/AddCheats needs NM_Standalone.
     // Preserve the established listen-server emulation of the older routes,
     // where it also supports the legacy RestartPlayer path.
-    const bool standalone = wi && wi->package && wi->package->name() == "Chapter1_W2_P";
+    const bool standalone = lk.profile() == GameProfile::MirrorsEdge ||
+        (wi && wi->package && wi->package->name() == "Chapter1_W2_P");
     world.set_byte(wi, "NetMode", standalone ? 0 : 2);
 
-    Class* game_class = pick_game_class(lk, &out);
+    Class* game_class = pick_game_class(lk, world, &out);
     if (!game_class) {
-        out.error = "no Engine.GameInfo class in the linked packages";
+        if (out.error.empty()) out.error = "no Engine.GameInfo class in the linked packages";
         return out;
     }
 

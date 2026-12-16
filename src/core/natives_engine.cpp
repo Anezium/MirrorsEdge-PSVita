@@ -6759,12 +6759,14 @@ void register_checkpoint_natives(Vm& vm) {
 }
 
 void register_engine_actor_natives(Vm& vm, World& world) {
-    register_previous_ability_camera_natives(vm);
-    register_weapon_melee_natives(vm);
-    register_npc_projectile_natives(vm);
-    register_clock_bomb_natives(vm);
-    vm.register_native("AliceGame.AlicePlayerController.ShouldShowSkipUI", native_should_show_skip_ui);
-
+    const bool pc = vm.linker().profile() == GameProfile::MirrorsEdge;
+    if (!pc) {
+        register_previous_ability_camera_natives(vm);
+        register_weapon_melee_natives(vm);
+        register_npc_projectile_natives(vm);
+        register_clock_bomb_natives(vm);
+        vm.register_native("AliceGame.AlicePlayerController.ShouldShowSkipUI", native_should_show_skip_ui);
+    }
 
     if (vm.world != &world) vm.log().push_back("engine natives bound to a different World than the Vm");
     struct Entry {
@@ -7084,9 +7086,10 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.ParticleSystemComponent.SetColorParameter", n_SetColorParameter),
     };
     for (const Entry& e : table)
-        if (!vm.register_native(e.path, e.fn))
+        if (!vm.register_native(e.path, e.fn) && !pc)
             vm.log().push_back(std::string("engine native not found: ") + e.path);
 
+    if (pc) return;  // Do not clear PC script bodies for console-only direct calls.
     // Direct host calls use reflected parameters. These cooked wrappers have
     // native-argument tokens without the end token that script callers supply.
     static const Entry direct_calls[] = {

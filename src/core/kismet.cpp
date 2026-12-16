@@ -665,6 +665,13 @@ void Kismet::discover(const std::vector<std::string>& packages) {
         if (!pkgs.count(o->package->name())) continue;
         if (!o->is_a(seq_class_)) continue;
         if (o->flags & (RF_ClassDefaultObject | RF_ArchetypeObject)) continue;
+        if (lk_.profile() == GameProfile::MirrorsEdge) {
+            // PC packages also export prefab graphs and UI sequence subclasses.
+            // Match start_level: only graphs owned by an adopted level run here.
+            auto* owner = o->outer;
+            while (owner && owner->is_a(seq_class_)) owner = owner->outer;
+            if (!world_.level_associated(owner)) continue;
+        }
         sequences_.push_back(o);
     }
     for (Object* s : sequences_) collect_objects(s);
@@ -4457,6 +4464,7 @@ void Kismet::register_natives() {
     // nothing for the instance GeneratedEvents this runtime builds. The engine
     // function is the C++ event scan, so the registered native replaces the
     // script body (as the audio shim does for SeqAct_PlaySound.Activated).
+    if (lk_.profile() == GameProfile::MirrorsEdge) return;
     if (Object* o = lk_.find("Engine.Actor.FindEventsOfClass", "Function")) {
         Function* fn = static_cast<Function*>(o);
         fn->func_flags |= FUNC_Native;

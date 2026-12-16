@@ -6,7 +6,9 @@
 
 #include "core/collision.h"
 #include "core/level_collision.h"
+#include "core/me_placement.h"
 #include "core/me_runtime.h"
+#include "core/me_world.h"
 
 namespace fs = std::filesystem;
 namespace {
@@ -20,7 +22,7 @@ size_t verify(const fs::path& path, Linker& lk, const LevelCollisionIdentity& id
     bool enclosed = false;
     if (!loaded.load_level_cooked(path.string(), lk, id.key, id.sources, &why, 3) ||
         !loaded.instanced_corner_hash(stored, computed, enclosed, &why) ||
-        !enclosed || stored != computed || loaded.triangle_count() != source.triangle_count())
+        !enclosed || stored != computed || !source.same_triangles(loaded, &why))
         throw std::runtime_error(path.string() + ": ALC3 geometry mismatch " + why);
     return fs::file_size(path);
 }
@@ -37,6 +39,8 @@ int main(int argc, char** argv) try {
     if (!runtime.boot(argv[1], "INT", [](const auto& s) { std::puts(s.c_str()); },
                       MeRuntime::Use::OfflineCook)) return 1;
     auto& lk = runtime.linker;
+    World placements(lk, *runtime.vm);
+    instance_me_meshes(placements);
     LevelCollisionSourceHashes hashes;
     size_t maps = 0, bytes = 0, bsp = 0, blockers = 0, moves = 0, instances = 0;
     for (const auto& pkg : lk.packages()) {
@@ -66,7 +70,7 @@ int main(int argc, char** argv) try {
         if (!triggers.triangle_count()) continue;
         // Identical source packages, different use. A trigger-only cache
         // must never satisfy a request for the blocking collision image.
-        id.key.insert(id.key.end(), {'M','E','V','O','L','0','0','1'});
+        me_volume_key(id.key);
         const auto volume_file = dst / (level + ".volumes.alc");
         if (!triggers.save_level_instanced(volume_file.string(), lk, id.key, id.sources, &why))
             throw std::runtime_error(level + ": " + why);
@@ -77,7 +81,7 @@ int main(int argc, char** argv) try {
     }
     std::printf("SP00 ALC3 maps=%zu BSP=%zu blockers=%zu meshes=%zu triggers=%zu bytes=%zu\n",
                 maps, bsp, blockers, instances, moves, bytes);
-    return maps == 7 && bsp == 113 && blockers == 73 && instances == 2601 && moves >= 62 ? 0 : 1;
+    return maps == 7 && bsp == 113 && blockers == 73 && instances == 2411 && moves == 62 ? 0 : 1;
 } catch (const std::exception& e) {
     std::fprintf(stderr, "me_cook_collision: %s\n", e.what());
     return 1;
