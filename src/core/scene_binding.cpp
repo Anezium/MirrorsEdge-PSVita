@@ -37,6 +37,57 @@ void actor_matrix(Object* o, float m[16]) {
     float s[3]; collision_actor_transform(o, m, s);
     for (int c=0;c<3;++c) for(int row=0;row<3;++row) m[4*c+row] *= s[c];
 }
+Object* resolve_actor(const SceneBinding& b, World& w, size_t* slot = nullptr) {
+    const auto& actors = w.actors();
+    if (w.linker().profile() == GameProfile::MirrorsEdge) {
+        // The package path index can also contain templates or unloaded actors.
+        auto* linked = w.linker().find(b.actor);
+        auto it = std::find(actors.begin(), actors.end(), linked);
+        if (linked && it != actors.end() && linked->path() == b.actor) {
+            if (slot) *slot = size_t(it - actors.begin());
+            return linked;
+        }
+    }
+    const auto short_name = b.actor.substr(b.actor.find_last_of('.') + 1);
+    for (size_t i = 0; i < actors.size(); ++i) {
+        Object* candidate = actors[i];
+        if (candidate && names().str(candidate->name) == short_name && candidate->path() == b.actor) {
+            if (slot) *slot = i;
+            return candidate;
+        }
+    }
+    return nullptr;
+}
+Object* mesh_component(Object* a) {
+    Object* c = nullptr;
+    Property* p = a && a->cls ? a->cls->find_prop(names().make("StaticMeshComponent")) : nullptr;
+    if (p && a->props && (p->pk == PropKind::Component || p->pk == PropKind::Object))
+        std::memcpy(&c, a->props + p->offset, sizeof c);
+    return c;
+}
+bool matches_path(Object* o, const std::vector<Name>& path) {
+    for (Name part : path) {
+        if (!o || o->name != part) return false;
+        o = o->outer;
+    }
+    return !o;
+}
+SceneBindingState binding_state(const SceneBinding& b, World& w, const StreamingState* stream,
+                                Object* a, Object* c) {
+    auto* level = a->outer;
+    if (!level || !level->package || c->outer != a || !scene_binding_target(c) ||
+        !w.is_live(a) || !c->props) return {};
+    if (!level->package->summary().is_me() && !supported_component(c)) return {};
+    float live[16];
+    actor_matrix(a, live);
+    SceneBindingState s;
+    s.resolved = scene_binding_delta(b.baked_actor, live, s.delta);
+    const auto& name = level->package->name();
+    const bool level_visible = !stream || (stream->is_loaded(name) && stream->is_visible(name));
+    s.visible = s.resolved && level_visible && !flag(a,"bHidden") && !flag(a,"bDeleteMe") &&
+                !flag(c,"HiddenGame");
+    return s;
+}
 }
 const char* scene_door_path() {
     return "Chapter1_L1_Doctor_Ins.TheWorld.PersistentLevel.InterpActor_0";
@@ -84,36 +135,39 @@ std::vector<SceneBindingState> sync_scene_bindings(const std::vector<SceneBindin
     World& w, const StreamingState* stream) {
     std::vector<SceneBindingState> states(bs.size());
     for(size_t i=0;i<bs.size();++i) {
-        const auto& b=bs[i]; auto& s=states[i];
-        Object* a=nullptr;
-        // A PC package path also indexes templates and unloaded actors.
-        // Confirm membership by pointer before using the linked object.
-        if (w.linker().profile() == GameProfile::MirrorsEdge) {
-            auto* linked = w.linker().find(b.actor);
-            const auto& actors = w.actors();
-            if (linked && std::find(actors.begin(), actors.end(), linked) != actors.end() &&
-                linked->path() == b.actor) a = linked;
-        }
-        if (!a) {
-            const auto short_name = b.actor.substr(b.actor.find_last_of('.') + 1);
-            for (Object* candidate : w.actors())
-                if (candidate && names().str(candidate->name)==short_name && candidate->path()==b.actor) { a=candidate; break; }
-        }
-        Object* c=nullptr;
-        Property* cp=a && a->cls ? a->cls->find_prop(names().make("StaticMeshComponent")) : nullptr;
-        if (cp && a->props && (cp->pk==PropKind::Component || cp->pk==PropKind::Object))
-            std::memcpy(&c,a->props+cp->offset,sizeof c);
-        Object* l=a ? a->outer : nullptr;
-        if(!a || !c || !l || c->path()!=b.component || l->path()!=b.level || c->outer!=a || a->outer!=l || !scene_binding_target(c) ||
-           !w.is_live(a) || !a->props || !c->props || !l->package) continue;
-        if (!l->package->summary().is_me() && !supported_component(c)) continue;
-        float live[16]; actor_matrix(a, live);
-        s.resolved=scene_binding_delta(b.baked_actor,live,s.delta);
-        const bool level_visible = !stream || (stream->is_loaded(l->package->name()) &&
-                                                               stream->is_visible(l->package->name()));
-        s.visible=s.resolved && level_visible && !flag(a,"bHidden") && !flag(a,"bDeleteMe") &&
-            !flag(c,"HiddenGame");
+        const auto& b=bs[i];
+        auto* a = resolve_actor(b, w);
+        auto* c = mesh_component(a);
+        if (a && c && a->outer && c->path()==b.component && a->outer->path()==b.level)
+            states[i] = binding_state(b, w, stream, a, c);
     }
     return states;
+}
+
+SceneBindingPlan::SceneBindingPlan(const std::vector<SceneBinding>& bindings)
+    : bindings_(bindings), targets_(bindings.size()), states_(bindings.size()) {}
+
+const std::vector<SceneBindingState>& SceneBindingPlan::sync(World& w, const StreamingState* stream) {
+    const auto& actors = w.actors();
+    for (size_t i = 0; i < bindings_.size(); ++i) {
+        const auto& b = bindings_[i];
+        auto& target = targets_[i];
+        Object* a = target.slot < actors.size() ? actors[target.slot] : nullptr;
+        Object* c = mesh_component(a);
+        if (generation_ != w.generation() || !c || c->outer != a ||
+            !matches_path(c, target.component_path)) {
+            states_[i] = {};
+            target.component_path.clear();
+            a = resolve_actor(b, w, &target.slot);
+            c = mesh_component(a);
+            if (!a || !c || c->outer != a || !a->outer || c->path() != b.component ||
+                a->outer->path() != b.level) continue;
+            for (Object* o = c; o && target.component_path.size() < 64; o = o->outer)
+                target.component_path.push_back(o->name);
+        }
+        states_[i] = binding_state(b, w, stream, a, c);
+    }
+    generation_ = w.generation();
+    return states_;
 }
 }

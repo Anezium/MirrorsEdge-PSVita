@@ -50,14 +50,14 @@ void log_line(LogFn log, const char* fmt, ...) {
 }
 
 #ifdef ME_VITA
-bool live_view(MeWorld& session, Renderer& renderer, Camera& camera, LogFn log) {
+bool live_view(MeWorld& session, SceneBindingPlan& plan, Renderer& renderer, Camera& camera, LogFn log) {
     PlayerCameraPOV view;
     std::string error;
     if (!session.player_view(view, error)) {
         log_line(log, "SP00 live view failed: %s", error.c_str());
         return false;
     }
-    const auto bindings = renderer.capture_scene(session.world, nullptr);
+    const auto& bindings = plan.sync(session.world, nullptr);
     if (bindings.size() != 29 || std::any_of(bindings.begin(), bindings.end(),
                                             [](const auto& binding) { return !binding.resolved; })) {
         log_line(log, "SP00 live unresolved or stale scene bindings (%u)", unsigned(bindings.size()));
@@ -105,6 +105,9 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
              unsigned(scene.two_sided_draws()), unsigned(scene.masked_draws()),
              unsigned(scene.translucent_draws()));
 
+#ifdef ME_VITA
+    SceneBindingPlan plan(scene.bindings);
+#endif
     Renderer renderer;
     renderer.set_qualification(options.qualification, options.spatial_cull, options.draw_percent, options.global_batch);
     renderer.set_render_scale(options.render_scale);
@@ -138,7 +141,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     if (options.far_clip > camera.znear) camera.zfar = options.far_clip;
 #ifdef ME_VITA
     if (options.me_world) {
-        if (scripted || options.qualification || !live_view(*options.me_world, renderer, camera, log)) return 1;
+        if (scripted || options.qualification || !live_view(*options.me_world, plan, renderer, camera, log)) return 1;
     } else
 #endif
     if (scripted) {
@@ -228,7 +231,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 options.me_world->tick_pad(sample);
             }
             const auto simulated = now_us();
-            if (!live_view(*options.me_world, renderer, camera, log)) return 1;
+            if (!live_view(*options.me_world, plan, renderer, camera, log)) return 1;
             tick_us += simulated - tick;
             sync_us += now_us() - simulated;
             if ((frames + 1) % 60 == 0) {

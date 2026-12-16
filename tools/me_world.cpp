@@ -180,6 +180,32 @@ void check_world(MeWorld& session, const char* scene_path) {
     for (const auto& binding : scene.bindings)
         require(movers.erase(binding.actor) == 1, "duplicate or unplaced binding: " + binding.actor);
     require(movers.empty() && resolved == 29 && visible == 28, "unresolved or hidden binding mismatch");
+    SceneBindingPlan plan(scene.bindings);
+    const auto& live = plan.sync(world, nullptr);
+    for (size_t i = 0; i < states.size(); ++i)
+        require(live[i].resolved && live[i].visible == states[i].visible &&
+                !std::memcmp(live[i].delta, states[i].delta, sizeof live[i].delta),
+                "live binding differs from full resolution");
+    const auto index = size_t(std::find_if(live.begin(), live.end(), [](const auto& s) {
+        return s.visible;
+    }) - live.begin());
+    require(index < live.size(), "no visible mover to exercise");
+    auto* mover = world.linker().find(scene.bindings[index].actor);
+    require(mover && world.is_live(mover), "missing mover for live binding check");
+    const auto location = world.get_vec(mover, "Location");
+    const auto x = live[index].delta[12];
+    world.set_vec(mover, "Location", {location.x + 30.f, location.y, location.z});
+    world.set_bool(mover, "bHidden", true);
+    const auto shifted = plan.sync(world, nullptr)[index];
+    world.set_bool(mover, "bHidden", false);
+    world.set_vec(mover, "Location", location);
+    require(shifted.resolved && !shifted.visible && std::abs(shifted.delta[12] - x - 30.f) < .02f &&
+            plan.sync(world, nullptr)[index].visible, "live binding cached transform or visibility");
+    const auto name = mover->name;
+    mover->name = {};
+    const bool stale = plan.sync(world, nullptr)[index].resolved;
+    mover->name = name;
+    require(!stale && plan.sync(world, nullptr)[index].resolved, "stale or unrecoverable actor slot");
     require(session.volumes.stats().triangles == 744 && session.collision.size() == 7, "ALC3 coverage");
     Vec3 point = world.get_vec(start, "Location");
     const auto floor = session.collision.trace({point.x,point.y,point.z+100},
