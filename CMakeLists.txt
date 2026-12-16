@@ -143,7 +143,7 @@ list(APPEND AMR_CORE_SOURCES
 
 add_library(amr_core STATIC ${AMR_CORE_SOURCES} third_party/stb_vorbis_amr.c)
 target_sources(amr_core PRIVATE src/core/me_runtime.cpp src/core/me_world.cpp src/core/me_player.cpp
-  src/core/me_hud.cpp)
+  src/core/me_hud.cpp src/core/me_parkour.cpp)
 if(NOT AMR_VITA)
   target_sources(amr_core PRIVATE src/core/script_profile.cpp)
 endif()
@@ -327,6 +327,8 @@ else()
   target_link_libraries(me_cook_collision PRIVATE amr_core)
   add_executable(me_world tools/me_world.cpp src/vita/scene_file.cpp)
   target_link_libraries(me_world PRIVATE amr_core)
+  add_executable(me_parkour_probe tools/me_parkour_probe.cpp)
+  target_link_libraries(me_parkour_probe PRIVATE amr_core)
   find_path(ME_LZO_INCLUDE lzo/lzo1x.h)
   find_library(ME_LZO_LIBRARY lzo2)
   if(ME_LZO_INCLUDE AND ME_LZO_LIBRARY)
@@ -448,6 +450,7 @@ else()
     tests/unit/test_follow_camera.cpp src/vita/camera.cpp
     tests/unit/test_skin_normals.cpp)
   target_link_libraries(amr_unit_tests amr_core Threads::Threads)
+  target_sources(amr_unit_tests PRIVATE tests/unit/test_me_parkour.cpp)
   target_link_libraries(amr_unit_tests amr_skin)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_skin_neon.cpp)
   target_compile_definitions(amr_unit_tests PRIVATE
