@@ -1,7 +1,7 @@
 ---
 task: me-audio-startup
 date: 2026-12-16
-status: active
+status: verified-startup-only
 scope_globs: ["src/core/audio_runtime.h", "src/core/me_world.cpp", "tools/me_world.cpp", "contracts/2026-12-16-me-audio-startup.contract.md"]
 forbidden_globs: ["src/run/**", "**/*.upk", "**/*.vsc", "**/*.alc", "**/*.vpk"]
 test_commands:
@@ -25,3 +25,10 @@ playback qualification. D and OUT are as in the tutorial-world contract.
   missing SetAudioGroupVolume or CreateAudioComponent. Keep the overall
   failure if any other script event still fails. Preserve other profiles.
 - No console operations, new codecs or generated files in this step.
+
+Host evidence: `me-j3-p-{build,tests,play}.log` under `$D/reports`.
+1131 unit cases passed. The group round trip succeeded, sound mode and
+component creation resolved, and the script assigned myPawn. `ready=0`
+because no manifest was configured. No PCM playback, effect interpolation
+or device performance is claimed. The full play probe remained red on
+SetArmorDifficultyLevel, GetMobilityMultiplier and Update1pArms.

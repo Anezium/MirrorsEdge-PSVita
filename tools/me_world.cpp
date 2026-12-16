@@ -6,6 +6,7 @@
 #include <stdexcept>
 #include <unordered_set>
 
+#include "core/audio_runtime.h"
 #include "core/kismet.h"
 #include "core/me_placement.h"
 #include "core/me_runtime.h"
@@ -69,6 +70,28 @@ void check_player(World& world, const GameStartup& game) {
             world.get_name(first, "NodeName") == names().make("MasterSync") &&
             world.get_name(third, "NodeName") == names().make("MasterSync"),
             "script did not cache both live MasterSync nodes");
+}
+
+void check_audio(Vm& vm, Object* controller) {
+    auto* audio = audio_instance(vm);
+    require(audio, "missing session audio runtime");
+    std::printf("audio ready=%d %s\n", int(audio->ready()), audio->error().c_str());
+    const Name music = names().make("Music");
+    const auto previous = audio->mixer().sound_class_volume("Music");
+    const auto apply = [&](float gain) {
+        const bool called = vm.world->event_parms(controller, "SetAudioGroupVolume",
+            [&](Function* fn, uint8_t* args) {
+                auto* group = fn->find_prop(names().make("GroupName"));
+                auto* volume = fn->find_prop(names().make("Volume"));
+                require(group && group->pk == PropKind::Name && volume && volume->pk == PropKind::Float,
+                        "unexpected SetAudioGroupVolume ABI");
+                std::memcpy(args + group->offset, &music, sizeof music);
+                std::memcpy(args + volume->offset, &gain, sizeof gain);
+            }, {}, true);
+        require(called && audio->mixer().sound_class_volume("Music") == gain, "lost PC music gain");
+    };
+    apply(previous == .375f ? .625f : .375f);
+    apply(previous);
 }
 
 void check_rotation(Vm& vm) {
@@ -154,8 +177,13 @@ int main(int argc, char** argv) try {
         game = session.start();
         for (const auto& line : game.steps) std::printf("startup %s\n", line.c_str());
         if (!game.error.empty()) std::printf("startup error: %s\n", game.error.c_str());
-        if (game.pawn && game.player_controller && game.error.empty())
-            for (int i = 0; i < 60; ++i) world.tick(1.f/60);
+        if (game.pawn && game.player_controller && game.error.empty()) {
+            for (int i = 0; i < 60; ++i) {
+                const bool gameplay = world.tick(1.f/60);
+                audio_tick(1.f/60, !gameplay);
+            }
+            check_audio(*runtime.vm, game.player_controller);
+        }
     } else {
         require(k.initialize(session.levels(), &why), why);
     }

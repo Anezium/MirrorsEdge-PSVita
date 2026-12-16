@@ -386,6 +386,10 @@ public:
     void component_adjust(Object* component, float duration, float target);
     void set_wave_parameter(Object* component, Name name, Object* wave);
     void set_sound_mode(const std::string& mode);
+    void set_group_volume(const std::string& group, float gain) {
+        if (group == "Master") mixer_.set_master_volume(gain);
+        else mixer_.set_sound_class_volume(group, gain);
+    }
     float cue_duration(Object* cue);
 
     // Kismet audio actions: the SeqAct_* classes are engine C++ in the game, so

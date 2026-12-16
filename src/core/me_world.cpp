@@ -5,6 +5,7 @@
 #include <utility>
 
 #include "animtree.h"
+#include "audio_runtime.h"
 #include "kismet.h"
 #include "me_placement.h"
 #include "me_runtime.h"
@@ -103,11 +104,48 @@ void check_view_target(Vm& vm, Frame& f, Object* self, uint8_t*) {
         world.set_object(controller, "ViewTarget", actor);
 }
 
+void set_audio_group_volume(Vm& vm, Frame& f, Object*, uint8_t*) {
+    const auto group = vm.get_name(f);
+    const float gain = vm.get_float(f);
+    vm.finish(f);
+    // PC 0x00fa2e30 forwards the group and gain to the current audio device.
+    // Updating mixer settings does not make an unconfigured backend ready.
+    if (auto* audio = audio_instance(vm)) audio->set_group_volume(names().str(group), gain);
+}
+
+void set_sound_mode(Vm& vm, Frame& f, Object*, uint8_t*) {
+    const uint8_t mode = vm.get_byte(f);
+    const float fade = vm.get_float(f);
+    vm.finish(f);
+    // 0x011c2980 does not create a device when sound is disabled.
+    auto* audio = audio_instance(vm);
+    if (!audio || !audio->ready()) return;
+    auto& w = *vm.world;
+    Object* device = audio->device_object();
+    if (!device && !w.event_parms(w.game_engine(), "GetAudioDevice", {},
+            [&](Function* fn, const uint8_t* args) {
+                std::memcpy(&device, args + fn->return_prop->offset, sizeof device);
+            }, true)) vm.fail(&f, "cannot resolve active audio device");
+    if (!device) vm.fail(&f, "missing active audio device");
+    if (w.get_byte(device, "CurrentMode") == mode) return;
+    // The PC device stores absolute double-precision fade endpoints.
+    const double start = w.time(), end = start + fade;
+    auto* a = w.prop_of(device, "SoundModeStartTime");
+    auto* b = w.prop_of(device, "SoundModeEndTime");
+    if (!a || !b || a->size() != sizeof start || b->size() != sizeof end)
+        vm.fail(&f, "unexpected PC sound mode clock");
+    std::memcpy(device->props + a->offset, &start, sizeof start);
+    std::memcpy(device->props + b->offset, &end, sizeof end);
+    w.set_byte(device, "CurrentMode", mode);
+}
+
 void register_pc_startup(Vm& vm) {
     const struct { const char* path; NativeFn fn; } entries[] = {
         {"Core.Object.QuatFromRotator", from_rotator},
         {"Engine.Camera.CheckViewTarget", check_view_target},
         {"Engine.GameInfo.IsPhysXEnhanced", physx_enhanced},
+        {"Engine.PlayerController.SetAudioGroupVolume", set_audio_group_volume},
+        {"TdGame.TdPlayerController.SetSoundModeNative", set_sound_mode},
         {"Engine.GameEngine.GetOnlineSubsystem", online_subsystem},
         {"Tp.TpSystemBase.Get", online_subsystem},
         {"Ts.TsSystem.GetTsSystem", get_ts},
@@ -208,6 +246,7 @@ bool MeWorld::prepare(const std::string& directory, std::string& error) {
     register_engine_actor_natives(*runtime_.vm, world);
     register_anim_natives(*runtime_.vm, world);
     register_kismet_natives(*runtime_.vm, world);
+    register_audio_natives(*runtime_.vm, world);
     register_pc_startup(*runtime_.vm);
     register_me_player_natives(*runtime_.vm);
     runtime_.vm->me_state = &state_;
