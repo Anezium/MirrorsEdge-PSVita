@@ -1303,10 +1303,12 @@ namespace {
 // inside the deck and reports its seams as walls. Keep the same ALC3 and
 // filters; include the upper face for vertical, walkable support tests.
 class DeckContacts final : public CollisionWorld {
-    CollisionWorld& base_;
+    LevelCollisionWorld& base_;
     float step_;
+    bool balancing_;
 public:
-    DeckContacts(CollisionWorld& base, float step) : base_(base), step_(step) {
+    DeckContacts(LevelCollisionWorld& base, float step, bool balancing)
+        : base_(base), step_(step), balancing_(balancing) {
         if (collision_world() != &base_) throw std::logic_error("inactive ME collision world");
         set_collision_world(this);
     }
@@ -1318,7 +1320,23 @@ public:
     }
     bool sweep_cylinder(const Vec3& a, const Vec3& b, float r, float z, SweepHit* h,
                         const Vec3* delta, const LineTraceQuery* q) override {
-        return base_.sweep_cylinder(a, b, r, z, h, delta, q);
+        const bool hit = base_.sweep_cylinder(a, b, r, z, h, delta, q);
+        if (!hit || !balancing_ || !h || a.z != b.z || h->source != CollisionSource::StaticMesh ||
+            h->triangle < 0 || std::fabs(h->normal.z) > .2f) return hit;
+        // The beam's detail mesh projects a fraction of a unit above its
+        // convex deck. A level step-down is rejected by the walking solver,
+        // sending HitWall to TdMove_Balance. Retry only a sub-unit seam,
+        // with the full cylinder and a separate headroom sweep.
+        Vec3 tri[3];
+        if (!base_.triangle_vertices(h->triangle, tri)) return true;
+        const float rise = std::max({tri[0].z, tri[1].z, tri[2].z}) - (a.z - z) + kContactSkin;
+        if (rise <= 0 || rise > std::min(1.f, step_)) return true;
+        const Vec3 up{0,0,rise}, from{a.x,a.y,a.z+rise}, to{b.x,b.y,b.z+rise};
+        SweepHit block;
+        if (base_.sweep_cylinder(a, from, r, z, &block, &up, q) ||
+            base_.sweep_cylinder(from, to, r, z, &block, delta, q)) return true;
+        *h = {};
+        return false;
     }
     bool line_trace(const Vec3& a, const Vec3& b, const Vec3& e, SweepHit* out, const Object* only,
                     float min_z, bool cull, SweepContact contact, const LineTraceQuery* q) override {
@@ -1526,7 +1544,8 @@ bool MeParkourInput::tick(MeWorld& session, const PadSample& sample) {
     auto* player = w.local_player();
     if (!player || !player->player_input()) throw std::logic_error("no active ME player");
     auto* pawn = w.get_object(player->controller(), "Pawn");
-    DeckContacts contacts(session.collision, w.get_float(pawn, "MaxStepHeight"));
+    DeckContacts contacts(session.collision, w.get_float(pawn, "MaxStepHeight"),
+                          w.get_byte(pawn, "MovementState") == 29);
     const uint8_t physics = w.get_byte(pawn, "Physics");
     const auto origin = w.get_vec(pawn, "Location");
     Object* free_fall = nullptr;
