@@ -76,6 +76,12 @@ void is_ok_to_jump(Vm& vm, Frame& f, Object*, uint8_t* result) {
     if (result) std::memcpy(result, &value, sizeof value);
 }
 
+void display_hit(Vm& vm, Frame& f, Object*, uint8_t*) {
+    vm.finish(f);
+    // Landing impact is purely a HUD/camera effect. The Vita port has no
+    // TdHudEffect rendering yet, but scripts require the native to exist.
+}
+
 void activate_charged(Vm& vm, Frame& f, Object* effect, uint8_t*) {
     vm.finish(f);
     auto& w = *vm.world;
@@ -1608,6 +1614,7 @@ void register_me_parkour_natives(World& world, Vm& vm) {
         {"TdGame.TdMove_GrabTransfer.CheckContextMove", grab_transfer},
         {"TdGame.TdAnimNodeBlendList.SetActiveMove", set_active_move},
         {"TdGame.TdHudEffect_ReactionTime.ActivateCharged", activate_charged},
+        {"TdGame.TdHudEffectManager.DisplayHit", display_hit},
         {"TdGame.TdMove_Landing.IsLandingOnSoftObject", landing_surface},
         {"TdGame.TdPawn.SetTargetMeshZ", set_target_mesh_z},
         {"TdGame.TdPawn.UpdateLegToWorldMatrix", update_leg_matrix},
