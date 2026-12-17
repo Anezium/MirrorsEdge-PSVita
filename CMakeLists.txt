@@ -450,7 +450,8 @@ else()
     tests/unit/test_npc_light.cpp src/vita/npc_light.cpp
     tests/unit/test_contact_shadow.cpp
     tests/unit/test_follow_camera.cpp src/vita/camera.cpp
-    tests/unit/test_skin_normals.cpp)
+    tests/unit/test_skin_normals.cpp
+    tests/unit/test_me_sim_perf.cpp)
   target_link_libraries(amr_unit_tests amr_core Threads::Threads)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_parkour.cpp)
   target_link_libraries(amr_unit_tests amr_skin)

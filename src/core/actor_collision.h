@@ -79,6 +79,9 @@ const char* actor_shape_kind_name(ActorShape::Kind kind);
 
 // Forgets the runtime touch/volume state (a new world or a test).
 void actor_collision_reset();
+// Signals a write to a property the motion-candidate exclusions read
+// (CollideActors, CollisionComponent); the snapshot rebuilds at the next query.
+void actor_collision_note_write();
 void actor_collision_remove(World& world, const std::unordered_set<Object*>& removed);
 void actor_collision_forget_objects(const std::unordered_set<Object*>& removed);
 // Binds the engine classes the pass tests (Volume, PhysicsVolume,

@@ -47,7 +47,6 @@ namespace {
 
 constexpr float kTiny = 1e-4f;
 
-float vlen(const Vec3& v) { return detmath::sqrt(v.x * v.x + v.y * v.y + v.z * v.z); }
 Vec3 vsub(const Vec3& a, const Vec3& b) { return Vec3{a.x - b.x, a.y - b.y, a.z - b.z}; }
 Vec3 vadd(const Vec3& a, const Vec3& b) { return Vec3{a.x + b.x, a.y + b.y, a.z + b.z}; }
 Vec3 vmul(const Vec3& a, float s) { return Vec3{a.x * s, a.y * s, a.z * s}; }
@@ -298,6 +297,12 @@ std::map<Object*, std::set<Object*>> g_volumes;   // pawn -> volumes it is insid
 std::map<Object*, ActorShape> g_volume_shapes;    // static volume primitives
 uint64_t g_volume_shape_generation = 0;           // bumped when a cached shape is dropped
 uint64_t g_touch_epoch = 0;
+// Bumped by every write path that can flip a motion-candidate exclusion word
+// (the actor's CollideActors bit or CollisionComponent pointer): the VM's bool
+// and object stores, World::set_bool/set_object, and any Kismet activation
+// (SeqAct_SetCollision writes through its own helpers). The motion candidate
+// snapshot keys on it instead of re-reading thousands of guard words per query.
+uint64_t g_motion_write_epoch = 0;
 Class* g_volume_class = nullptr;
 Class* g_physics_volume_class = nullptr;
 Class* g_trigger_volume_class = nullptr;
@@ -661,6 +666,8 @@ bool script_shape_enabled(Object* actor, Object* component, const Vec3& extent,
 }
 
 }  // namespace
+
+void actor_collision_note_write() { ++g_motion_write_epoch; }
 
 uint32_t retail_script_trace_flags(bool actors, bool hit_info, int32_t extra, bool ignores_destruction) {
     uint32_t flags = actors ? (extra & 8 ? 0x20DFu : 0x20BFu) : 0x2086u;
@@ -1043,44 +1050,38 @@ public:
     const std::vector<Object*>& motion_candidates(World& w) {
         // ALC3 owns static meshes. Both actor sweeps and script traces reject
         // those components, and also every actor without bCollideActors.
-        // Watch just the word that proved exclusion; retained actors still
-        // pass through the original live filters and tie-breaking order.
+        // Retained actors still pass through the original live filters and
+        // tie-breaking order, so the snapshot only has to rebuild when an
+        // exclusion can flip: a write to CollideActors or CollisionComponent
+        // (signalled through actor_collision_note_write by the VM and the
+        // World setters) or a Kismet activation (SeqAct_SetCollision writes
+        // through Kismet's own helpers). Kismet increments its activation
+        // counter before the op runs, so any query after the write keys on
+        // the new count.
+        const uint64_t activations = w.kismet() ? uint64_t(w.kismet()->activations()) : 0;
         if (motion_revision_ == w.actor_list_revision() && motion_epoch_ == g_touch_epoch &&
-            motion_generation_ == linker_generation()) {
-            bool changed = false;
-            for (const auto& guard : motion_guards_) {
-                uint32_t word;
-                std::memcpy(&word, guard.address, sizeof word);
-                if ((word & guard.mask) != guard.value) { changed = true; break; }
-            }
-            if (!changed) return motion_;
+            motion_write_epoch_ == g_motion_write_epoch && motion_generation_ == linker_generation() &&
+            motion_activations_ == activations) {
+            return motion_;
         }
         motion_.clear();
-        motion_guards_.clear();
         for (auto* actor : w.actors()) {
             if (actor && actor->cls && actor->props) {
                 const auto& cls = collision_class(actor->cls);
                 auto* flag = cls.fields[CollideActors];
-                if (flag && flag->pk == PropKind::Bool && !bool_prop(actor, flag)) {
-                    motion_guards_.push_back({actor->props + flag->offset, flag->bool_mask, 0});
+                if (flag && flag->pk == PropKind::Bool && !bool_prop(actor, flag))
                     continue;
-                }
                 auto* p = cls.fields[CollisionComponent];
-                if (class_contains(object_prop(actor, p), StaticMesh)) {
-                    for (int i = 0; i < kPointerWords; ++i) {
-                        const auto* address = actor->props + p->offset + 4*i;
-                        uint32_t word;
-                        std::memcpy(&word, address, sizeof word);
-                        motion_guards_.push_back({address, ~0u, word});
-                    }
+                if (class_contains(object_prop(actor, p), StaticMesh))
                     continue;
-                }
             }
             motion_.push_back(actor);
         }
         motion_revision_ = w.actor_list_revision();
         motion_epoch_ = g_touch_epoch;
+        motion_write_epoch_ = g_motion_write_epoch;
         motion_generation_ = linker_generation();
+        motion_activations_ = activations;
         return motion_;
     }
 
@@ -1144,7 +1145,7 @@ private:
     // host.
     static constexpr int kPointerWords = int(sizeof(void*) / 4);
     uint64_t motion_revision_ = ~uint64_t(0), motion_epoch_ = 0, motion_generation_ = 0;
-    std::vector<Word> motion_guards_;
+    uint64_t motion_write_epoch_ = 0, motion_activations_ = ~uint64_t(0);
     std::vector<Object*> motion_;
     static constexpr int kMaxWords = 12 + 5 * kPointerWords;
 

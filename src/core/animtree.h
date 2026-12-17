@@ -91,6 +91,15 @@ struct AnimSequenceState {
     float clip_speed = 0.0f;
     bool speed_scaled = false;
 
+    // Lazily-resolved property addresses for the per-tick sync reads. Class
+    // layouts never change once linked, so the lookup result is stable; the
+    // values themselves are re-read from the object every tick.
+    Property* p_playing = nullptr;
+    Property* p_looping = nullptr;
+    Property* p_rate = nullptr;
+    Property* p_time = nullptr;
+    bool props_resolved = false;
+
     // Advances by dt * rate * global_rate. Returns true when a non-looping
     // sequence reached its end during this tick.
     bool tick(float dt, float global_rate);

@@ -208,6 +208,13 @@ void World::set_bool(Object* o, const char* n, bool v) {
     Property* p = prop_of(o, n);
     if (!o || !o->props || !p || p->pk != PropKind::Bool) return;
     bool_set(p, o->props + p->offset, v);
+    // The motion candidate snapshot is keyed on writes to the two fields its
+    // exclusions read. Names intern case-insensitively, so the index compare
+    // catches every spelling.
+    static const uint32_t collide = names().make("CollideActors").index;
+    static const uint32_t bcollide = names().make("bCollideActors").index;
+    if (p->name.index == collide || p->name.index == bcollide)
+        actor_collision_note_write();
 }
 uint8_t World::get_byte(Object* o, const char* n) {
     uint8_t* a = field(o, n, PropKind::Byte);
@@ -230,7 +237,13 @@ Object* World::get_object(Object* o, const char* n) {
     return v;
 }
 void World::set_object(Object* o, const char* n, Object* v) {
-    if (uint8_t* a = field(o, n, PropKind::Object)) std::memcpy(a, &v, sizeof v);
+    if (uint8_t* a = field(o, n, PropKind::Object)) {
+        std::memcpy(a, &v, sizeof v);
+        if ((n[0] | 32) == 'c' && (n[1] | 32) == 'o') {
+            static const uint32_t component = names().make("CollisionComponent").index;
+            if (names().make(n).index == component) actor_collision_note_write();
+        }
+    }
 }
 Name World::get_name(Object* o, const char* n) {
     Name v;

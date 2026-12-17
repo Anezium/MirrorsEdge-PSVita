@@ -1,4 +1,5 @@
 #include "vm.h"
+#include "actor_collision.h"
 #include "core_operators.h"
 #include "script_profile.h"
 
@@ -1176,6 +1177,18 @@ inline uint8_t* checked_prop_addr(Object* obj, const Property* p) {
     const int32_t bytes = p->size();
     return (p->offset >= 0 && bytes >= 0 && p->offset <= limit - bytes) ? obj->props + p->offset : nullptr;
 }
+
+// The motion candidate snapshot keys on the writes that can flip its
+// exclusions; the store opcodes report them here. Interned names compare by
+// index, so two integer tests price the common non-collision store.
+inline void note_collision_write(const Property* p) {
+    static const uint32_t collide = names().make("CollideActors").index;
+    static const uint32_t bcollide = names().make("bCollideActors").index;
+    static const uint32_t component = names().make("CollisionComponent").index;
+    const uint32_t index = p->name.index;
+    if (index == collide || index == bcollide || index == component)
+        actor_collision_note_write();
+}
 }  // namespace
 
 void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
@@ -1306,11 +1319,14 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
             return;
         }
         uint8_t* var = prop_addr;
+        Property* let_prop = prop;
         if (!var) {
             missing_assignment(f, ctx);
             return;
         }
         step(f, ctx, var);
+        if (let_prop && (let_prop->pk == PropKind::Object || let_prop->pk == PropKind::Component))
+            note_collision_write(let_prop);
         return;
     }
     case EX_LetBool: {
@@ -1321,8 +1337,10 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
         Property* vp = prop;
         uint32_t v = 0;
         step(f, ctx, reinterpret_cast<uint8_t*>(&v));
-        if (var && vp && vp->pk == PropKind::Bool) bool_set(vp, var, v != 0);
-        else if (!var) warn(f, "bool assignment through None");
+        if (var && vp && vp->pk == PropKind::Bool) {
+            bool_set(vp, var, v != 0);
+            note_collision_write(vp);
+        } else if (!var) warn(f, "bool assignment through None");
         return;
     }
     case EX_Jump: f.ip = read_u16(f); return;

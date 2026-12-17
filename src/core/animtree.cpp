@@ -12,6 +12,7 @@
 #include <cmath>
 #include <limits>
 #include <cstring>
+#include <cstdlib>
 #include <cstdio>
 #include <map>
 #include <memory>
@@ -46,6 +47,21 @@ bool get_bool(Object* o, const char* name, bool fallback = false) {
     Property* p = prop(o, name);
     if (!p || p->pk != PropKind::Bool || !o->props) return fallback;
     return bool_get(p, o->props + p->offset);
+}
+// Same reads/writes through a previously resolved Property (see the per-node
+// cache in AnimSequenceState): same kinds and fallback rules as above.
+bool read_bool(Object* o, const Property* p, bool fallback) {
+    if (!p || p->pk != PropKind::Bool || !o->props) return fallback;
+    return bool_get(p, o->props + p->offset);
+}
+float read_float(Object* o, const Property* p, float fallback) {
+    if (!p || p->pk != PropKind::Float || !o->props) return fallback;
+    float v;
+    std::memcpy(&v, o->props + p->offset, 4);
+    return v;
+}
+void write_float(Object* o, const Property* p, float v) {
+    if (p && p->pk == PropKind::Float && o->props) std::memcpy(o->props + p->offset, &v, 4);
 }
 void set_bool(Object* o, const char* name, bool v) {
     if (Property* p = prop(o, name))
@@ -1384,9 +1400,19 @@ void advance_sequences(AnimTreeRuntime::Impl* im, float dt) {
         AnimSequenceState& st = kv.second;
         auto wit = im->tick_weights.find(node);
         const float w = wit != im->tick_weights.end() ? wit->second : 0.0f;
-        st.playing = get_bool(node, "bPlaying", st.playing);
-        st.looping = get_bool(node, "bLooping", st.looping);
-        const float node_rate = get_float(node, "Rate", 1.0f);
+        // The four sync reads below resolve their Property once per node and
+        // then re-read the object memory directly: identical values, without
+        // the per-tick name lookup and property scan.
+        if (!st.props_resolved) {
+            st.p_playing = prop(node, "bPlaying");
+            st.p_looping = prop(node, "bLooping");
+            st.p_rate = prop(node, "Rate");
+            st.p_time = prop(node, "CurrentTime");
+            st.props_resolved = true;
+        }
+        st.playing = read_bool(node, st.p_playing, st.playing);
+        st.looping = read_bool(node, st.p_looping, st.looping);
+        const float node_rate = read_float(node, st.p_rate, 1.0f);
         st.rate = node_rate;
         if (w <= kEpsilon) continue;
         Object* seq_object = sequence_for_node(im, node);
@@ -1429,7 +1455,7 @@ void advance_sequences(AnimTreeRuntime::Impl* im, float dt) {
                 excess = dt - played;
             }
         }
-        set_float(node, "CurrentTime", st.time);
+        write_float(node, st.p_time, st.time);
         if (st.playing || ended) {
             // Notifies crossed this tick (including the wrapped range).
             dispatch_notifies(im, node, seq_object, old, st.time, st.length, st.looping);
