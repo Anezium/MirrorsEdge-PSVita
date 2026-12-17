@@ -85,22 +85,168 @@ void trace_calls(Linker& linker) {
     check(checkpoint_calls > 0, "story bytecode bypassed FindCurrentCheckpoint");
 }
 
+
+Object* pawn_move(World& w, Object* pawn, int index) {
+    auto* p = w.prop_of(pawn, "Moves");
+    if (!p || p->pk != PropKind::Array || prop_element_stride(prop_inner(p)) != sizeof(Object*)) return nullptr;
+    ScriptArray moves;
+    std::memcpy(&moves, pawn->props + p->offset, sizeof moves);
+    return moves.data && index >= 0 && index < moves.num ? static_cast<Object**>(moves.data)[index] : nullptr;
+}
+
+std::string pawn_move_class(World& w, Object* pawn, int index) {
+    auto* move = pawn_move(w, pawn, index);
+    return move && move->cls ? move->cls->path() : std::string();
+}
+
 void position(World& w, Object* pawn, const char* label) {
     const auto p = w.get_vec(pawn, "Location");
-    std::printf("%s xyz=%.3f,%.3f,%.3f state=%d physics=%d\n", label, p.x, p.y, p.z,
-                w.get_byte(pawn, "MovementState"), w.get_byte(pawn, "Physics"));
+    const int state = w.get_byte(pawn, "MovementState");
+    const auto move = pawn_move_class(w, pawn, state);
+    std::printf("%s xyz=%.3f,%.3f,%.3f state=%d physics=%d move=%s\n", label, p.x, p.y, p.z,
+                state, w.get_byte(pawn, "Physics"), move.c_str());
 }
+
+Object* persistent_export(World& w, int one_based) {
+    for (auto* obj : w.actors())
+        if (obj && obj->package == w.world_info()->package && obj->export_index + 1 == one_based) return obj;
+    return nullptr;
+}
+
+int count_live(World& w, const char* type) {
+    auto* cls = w.linker().find_class(type);
+    if (!cls) return -1;
+    int count = 0;
+    for (auto* actor : w.actors())
+        if (actor && actor->is_a(cls)) ++count;
+    return count;
+}
+
+void place_near_trigger(sp01::Session& session, World& w, Object* pawn, Object* anchor) {
+    auto at = w.get_vec(anchor, "Location");
+    const Vec3 start{at.x, at.y, at.z + 256.f};
+    const Vec3 end{at.x, at.y, at.z - 4096.f};
+    const auto floor = session.scene.collision.trace(start, end);
+    if (floor.hit) at.z = floor.location.z + 91.f;
+    else at.z += 96.f;
+    w.set_vec(pawn, "Location", at);
+    w.set_vec(pawn, "Velocity", Vec3{});
+    // The teleport is a Kismet/AI stimulus harness, not a fall-damage test.
+    // Start each phase in the walking move instead of manufacturing a Landed
+    // event from an arbitrary height above the trigger volume.
+    w.set_byte(pawn, "Physics", 1);
+    w.set_byte(pawn, "MovementState", 1);
+}
+
+void epilogue(sp01::Session& session, Object* pawn) {
+    auto& w = session.scene.world;
+    auto& k = *w.kismet();
+    PadSample neutral;
+    neutral.dt = 1.f / 60;
+    bool complete = true;
+    auto snapshot = [&](const char* label) {
+        const auto p = w.get_vec(pawn, "Location");
+        std::cout << "epilogue " << label << " frame=" << k.frame() << " checkpoint=" << session.active_checkpoint()
+                  << " actors=" << w.actors().size() << " xyz=" << p.x << ',' << p.y << ',' << p.z
+                  << " ai=" << count_live(w, "TdGame.TdAIController")
+                  << " bots=" << count_live(w, "TdGame.TdBotPawn")
+                  << " cover=" << count_live(w, "TdGame.TdCover")
+                  << " touch=" << k.touch_activations()
+                  << " errors=" << w.event_errors().size() << " missing=" << w.vm().missing_natives().size() << '\n';
+    };
+    auto ticks = [&](int count, const char* label) {
+        for (int i = 0; i < count; ++i) {
+            try {
+                if (!session.tick(neutral)) {
+                    std::cout << "epilogue " << label << " stopped player tick at frame=" << k.frame() << '\n';
+                    complete = false;
+                    return false;
+                }
+            } catch (const std::exception& e) {
+                std::cout << "epilogue " << label << " exception frame=" << k.frame() << " what=" << e.what() << '\n';
+                complete = false;
+                return false;
+            }
+        }
+        return true;
+    };
+    auto touch = [&](int id, int frames, const char* label) {
+        auto* actor = persistent_export(w, id);
+        std::cout << "epilogue stimulus " << label << " export=" << id << " actor="
+                  << (actor ? actor->path() : "missing") << '\n';
+        if (!actor) {
+            complete = false;
+            return;
+        }
+        place_near_trigger(session, w, pawn, actor);
+        const int before = k.touch_activations();
+        k.notify_touch(actor, pawn, true);
+        if (ticks(2, label)) {
+            k.notify_touch(actor, pawn, false);
+            ticks(std::max(0, frames - 2), label);
+        }
+        std::cout << "epilogue stimulus " << label << " accepted=" << (k.touch_activations() - before) << '\n';
+        snapshot(label);
+    };
+    auto remote = [&](const char* name, int frames, const char* label) {
+        const bool accepted = k.send_remote(names().make(name), pawn);
+        std::cout << "epilogue remote " << name << " accepted=" << accepted << '\n';
+        ticks(frames, label);
+        snapshot(label);
+    };
+    auto factories = [&] {
+        auto* base = w.linker().find_class("Engine.SeqAct_ActorFactory");
+        int found = 0, accepted = 0;
+        for (auto* seq : k.sequences()) {
+            for (auto* node : k.sequence_objects(seq)) {
+                if (!base || !node || !node->cls || !node->is_a(base)) continue;
+                ++found;
+                const bool fired = k.activate_input(node, 0);
+                accepted += fired;
+                std::cout << "epilogue factory " << node->path() << " accepted=" << fired;
+                std::cout.put(10);
+            }
+        }
+        std::cout << "epilogue factories found=" << found << " accepted=" << accepted;
+        std::cout.put(10);
+        ticks(240, "Actor_Factories");
+        snapshot("Actor_Factories");
+    };
+
+    if (ticks(60, "pt2-settle")) snapshot("pt2-settle");
+    touch(1996, 180, "Cops");
+    touch(1930, 180, "Rooftop_Action");
+    touch(1995, 180, "SWAT_Response");
+    remote("Activate_SWAT2_Checkpoint", 180, "SWAT_Response2");
+    factories();
+    touch(1999, 120, "Finish_Trigger");
+    remote("Final_VO_Finished", 120, "Final_VO");
+    remote("Finish_Level", 180, "Finish_Level");
+    std::cout << "epilogue_complete=" << complete << " frame=" << k.frame()
+              << " errors=" << w.event_errors().size() << " missing=" << w.vm().missing_natives().size() << '\n';
+    trace_calls(w.linker());
+    std::cout << "epilogue kismet_log=" << k.log().size();
+    std::cout.put(10);
+    for (const auto& line : k.log()) {
+        std::cout << "kismet-log " << line;
+        std::cout.put(10);
+    }
+    report(w);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) try {
-    if (argc < 3 || argc > 4) {
-        std::cerr << "usage: me_sp01_play <data root> <stage> [FRA|INT]\n";
+    if (argc < 3 || argc > 5) {
+        std::cerr << "usage: me_sp01_play <data root> <stage> [FRA|INT] [--epilogue]\n";
         return 2;
     }
     std::cout << std::unitbuf;
     const std::string root = argv[2];
-    const std::string language = argc == 4 ? argv[3] : "FRA";
+    const std::string language = argc >= 4 ? argv[3] : "FRA";
+    const bool run_epilogue = argc == 5 && std::string(argv[4]) == "--epilogue";
     check(language == "FRA" || language == "INT", "expected FRA or INT");
+    check(argc < 5 || run_epilogue, "expected --epilogue");
     const auto levels = sp01::read_levels(root + "/zone0.levels");
     MeRuntime rt;
     const auto before = body_blob_counters();
@@ -148,22 +294,41 @@ int main(int argc, char** argv) try {
     check(std::abs(spawn.x - 32206.53f) < .01f && std::abs(spawn.y + 4798.87f) < .01f &&
           std::abs(spawn.z - 15277.21f) < .01f, "wrong Edge_Start position");
     report(w);
-    for (int i = 0; i < 90; ++i) {
+    float peak_z = spawn.z;
+    bool saw_jump = false, saw_slide = false;
+    int land_frame = -1;
+    for (int i = 0; i < 220; ++i) {
         PadSample pad;
         pad.dt = 1.f / 60;
-        if (i >= 60) pad.ly = 0;
-        if (i >= 72 && i < 76) pad.buttons = MeL1;
+        if (i >= 30) pad.ly = 0;
+        if (i >= 50 && i < 55) pad.buttons |= MeL1;
+        if (land_frame >= 0 && i >= land_frame + 2 && i < land_frame + 18) pad.buttons |= MeL2;
         const int before = w.local_player()->ticks();
         const bool active = session.tick(pad);
         clean(w);
         check(active && w.local_player()->ticks() == before + 1, "pad did not reach PlayerTick");
         check(w.is_live(game.pawn) && w.get_object(game.player_controller, "Pawn") == game.pawn,
               "pawn changed during replay");
-        if (i == 59 || i == 71 || i == 72 || i == 89) position(w, game.pawn, "pad");
+        const auto now = w.get_vec(game.pawn, "Location");
+        peak_z = std::max(peak_z, now.z);
+        const int move_state = w.get_byte(game.pawn, "MovementState");
+        const auto move_class = pawn_move_class(w, game.pawn, move_state);
+        saw_jump = saw_jump || move_class.find("TdMove_Jump") != std::string::npos;
+        saw_slide = saw_slide || move_class.find("TdMove_Slide") != std::string::npos;
+        if (land_frame < 0 && saw_jump && w.get_byte(game.pawn, "Physics") == 1) {
+            land_frame = i;
+            std::cout << "pad landing frame=" << i << " move=" << move_class;
+            std::cout.put(10);
+        }
+        if (i == 29 || i == 49 || i == 51 || i == 89 || i == 99 || i == 101 || i == 115 || i == 139 ||
+            i == land_frame || i == land_frame + 17 || i == 219)
+            position(w, game.pawn, "pad");
     }
+    check(saw_jump, "rooftop jump input did not enter MOVE_Jump");
+    check(saw_slide, "rooftop crouch input did not enter slide");
     report(w);
     const auto moved = w.get_vec(game.pawn, "Location");
-    check(moved.x < spawn.x - 10 && moved.z > spawn.z + 20, "no stick displacement or jump");
+    check(moved.x < spawn.x - 10 && peak_z > spawn.z + 20, "no stick displacement or jump");
     PlayerCameraPOV view;
     if (!session.player_view(view, why)) throw std::runtime_error(why);
     check(std::isfinite(view.location.x) && std::isfinite(view.location.y) && std::isfinite(view.location.z) &&
@@ -257,6 +422,7 @@ int main(int argc, char** argv) try {
     check(!audio->stats().errors && !audio->stats().output_failed, "stream audio error");
     std::cout << "player_ticks=" << w.local_player()->ticks() << " Pt2_loaded_hidden=" << hidden << '\n';
     report(w);
+    if (run_epilogue) epilogue(session, game.pawn);
     return 0;
 } catch (const std::exception& e) {
     std::cerr << "me_sp01_play: " << e.what() << '\n';

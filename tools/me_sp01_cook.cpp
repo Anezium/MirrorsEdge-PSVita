@@ -220,14 +220,15 @@ struct Cook {
     std::set<Object*> planes;
     int max_diffuse;
     Object* start;
+    std::string stem;
     int placed = 0, hidden = 0, absent = 0, overrides = 0, vertex_lit = 0, atlas_lit = 0;
     int models = 0, bsp_faces = 0, num_views = 0, override_lists = 0;
     int override_slots = 0, non_null_slots = 0, loi_actors = 0, loi_draws = 0;
 
     Cook(Linker& linker, const fs::path& input, const fs::path& output,
-         const fs::path& cooked, int limit, Object* checkpoint)
+         const fs::path& cooked, int limit, Object* checkpoint, std::string scene_stem)
         : lk(linker), assets(input), dst(output), pages(input), owners(cooked.string(), TexturePlatform::GogPC),
-          max_diffuse(limit), start(checkpoint) {
+          max_diffuse(limit), start(checkpoint), stem(std::move(scene_stem)) {
         fs::create_directories(assets);
         for (const auto& file : fs::recursive_directory_iterator(cooked))
             if (file.is_regular_file() && NameTable::lower(file.path().extension().string()) == ".upk")
@@ -241,7 +242,7 @@ struct Cook {
             file->exceptions(std::ios::failbit | std::ios::badbit);
         levels.open(dst / "source-map.csv");
         levels << "first_index,index_count,level\n";
-        views.open(dst / "Edge_p.vsc.views");
+        views.open(dst / (stem + ".vsc.views"));
         views << std::setprecision(9);
         manifest.open(dst / "materials.tsv");
         manifest << "material\tflags\ttexture\trule\n";
@@ -512,7 +513,7 @@ struct Cook {
             !overrides || scene.bindings.empty() || !scene.masked_draws() || !loi_draws)
             throw std::runtime_error("incomplete Edge graph");
         pages.bake(scene, dst);
-        const auto path = dst / "Edge_p.vsc";
+        const auto path = dst / (stem + ".vsc");
         write_scene(path, scene);
         vita::SceneData reread, mapped;
         std::string error;
@@ -681,9 +682,9 @@ void collisions(Linker& lk, const Levels& levels, const fs::path& dir) {
 
 // Run the same topology-preserving LOD writer and self-check as the renderer
 // tools. No shell interpretation of user-provided directories.
-void lod(const fs::path& bin, const fs::path& scene) {
+void lod(const fs::path& bin, const fs::path& scene, const std::string& stem) {
     std::string tool = (bin / "amr_scene_lod_build").string();
-    std::string file = (scene / "Edge_p.vsc").string(), csv = (scene / "source-map.csv").string();
+    std::string file = (scene / (stem + ".vsc")).string(), csv = (scene / "source-map.csv").string();
     std::string output = file + ".vsl";
 #ifdef _WIN32
     tool += ".exe";
@@ -702,15 +703,16 @@ void lod(const fs::path& bin, const fs::path& scene) {
 }
 
 void cook_scene(MeRuntime& rt, World& w, const fs::path& data, const fs::path& input,
-                const fs::path& scene, const Levels& levels, int limit) {
+                const fs::path& scene, const Levels& levels, int limit,
+                const std::string& checkpoint_name, const std::string& stem) {
     auto& lk = rt.linker;
-    auto* start = sp01::checkpoint(w, "Edge_Start");
-    require(sp01::restore_levels(w, start) == levels, "Edge_Start manifest mismatch");
+    auto* start = sp01::checkpoint(w, checkpoint_name);
+    require(start && sp01::restore_levels(w, start) == levels, checkpoint_name + " manifest mismatch");
     MePost post;
     std::string why;
     if (!read_me_post(lk, levels.front(), post, why)) throw std::runtime_error(why);
     fs::create_directories(scene);
-    me::Cook cook(lk, input / "light-planes", scene, data / "game/TdGame/CookedPC", limit, start);
+    me::Cook cook(lk, input / "light-planes", scene, data / "game/TdGame/CookedPC", limit, start, stem);
     for (size_t n = 0; n < lk.packages().size(); ++n) {
         if (std::find(levels.begin(), levels.end(), lk.packages()[n]->name()) == levels.end()) continue;
         for (auto* obj : lk.package_exports(n)) cook.collect(obj);
@@ -760,12 +762,12 @@ std::vector<uint8_t> encode(const Package& pkg, AudioWaveInfo& wave) {
     return ima;
 }
 
-void audio(const fs::path& data, const fs::path& input, const fs::path& stage,
-           const Levels& levels, const std::string& language) {
+void audio(const fs::path& data, const fs::path& input, const fs::path& boot_stage,
+           const fs::path& stage, const Levels& levels, const std::string& language) {
     const auto dir = stage / "audio" / language;
     fs::create_directories(dir);
     MeRuntime rt;
-    sp01::boot(rt, data.string(), (stage / "plain").string(), levels, language);
+    sp01::boot(rt, data.string(), (boot_stage / "plain").string(), levels, language);
     auto& lk = rt.linker;
     World w(lk, *rt.vm);
     Streaming stream(lk, *rt.vm, w);
@@ -777,14 +779,17 @@ void audio(const fs::path& data, const fs::path& input, const fs::path& stage,
     });
     Levels sources = levels;
     sources.emplace_back("TdGame");
+    size_t localized_count = 0;
     for (const auto& level : levels) {
         const auto name = level + "_LOC";
         if (!fs::exists(localized(name))) continue;
         require(stream.load_asset_package(name), "failed to link " + name);
         sources.push_back(name);
+        ++localized_count;
     }
-    require(!stream.stats().tags_failed && sources.size() == levels.size() + 7,
-            "expected TdGame and six localized packages");
+    require(!stream.stats().tags_failed && localized_count &&
+            sources.size() == levels.size() + 1 + localized_count,
+            "localized package census mismatch");
     AudioInventory inv;
     std::string why;
     if (!audio_build_inventory(lk, sources, &inv, &why)) throw std::runtime_error(why);
@@ -837,27 +842,33 @@ void audio(const fs::path& data, const fs::path& input, const fs::path& stage,
 int main(int argc, char** argv) try {
     if (argc < 3 || (argc - 3) % 2) {
         std::cerr << "usage: me_sp01_cook <data root> <graph output> [--max-diffuse 128|256] "
-                     "[--only boot|collision|scene|audio]\n";
+                     "[--only boot|collision|scene|audio] [--zone z0|pt2|all]\n";
         return 2;
     }
     std::cout << std::unitbuf;
-    const fs::path data(argv[1]), input(argv[2]), stage = input / "sp01_z0";
+    const fs::path data(argv[1]), input(argv[2]), stage = input / "sp01_z0", pt2_stage = input / "sp01_z2";
     const auto plain = (stage / "plain").string();
     int limit = 128;
-    std::string only;
+    std::string only, zone = "z0";
     for (int i = 3; i < argc; i += 2) {
         const std::string key = argv[i], value = argv[i + 1];
         if (key == "--max-diffuse" && (value == "128" || value == "256")) limit = std::stoi(value);
         else if (key == "--only" && (value == "boot" || value == "collision" || value == "scene" ||
                                      value == "audio")) only = value;
+        else if (key == "--zone" && (value == "z0" || value == "pt2" || value == "all")) zone = value;
         else throw std::runtime_error("invalid option: " + key + " " + value);
     }
     const auto run = [&](const char* task) { return only.empty() || only == task; };
+    const bool cook_z0 = zone != "pt2", cook_pt2 = zone != "z0";
     const auto first = sp01::read_levels((input / "zone0.levels").string());
     const auto last = sp01::read_levels((input / "zone2.levels").string());
     require(first.size() == 19 && last.size() == 15, "expected the GOG Edge checkpoint sets");
     if (run("boot")) stage_packages(input, stage, first, last);
-    if (run("scene") || run("collision")) {
+    if (cook_pt2) {
+        fs::create_directories(pt2_stage);
+        fs::copy_file(input / "zone2.levels", pt2_stage / "zone2.levels", fs::copy_options::overwrite_existing);
+    }
+    if (cook_z0 && (run("scene") || run("collision"))) {
         MeRuntime rt;
         sp01::boot(rt, data.string(), plain, first, "FRA");
         World w(rt.linker, *rt.vm);
@@ -868,8 +879,8 @@ int main(int argc, char** argv) try {
                   << " graph=" << rt.linker.memory_report().accounted() << '\n';
         if (run("collision")) collisions(rt.linker, first, stage / "zone0");
         if (run("scene")) {
-            cook_scene(rt, w, data, input, stage / "scene", first, limit);
-            lod(fs::absolute(argv[0]).parent_path(), stage / "scene");
+            cook_scene(rt, w, data, input, stage / "scene", first, limit, "Edge_Start", "Edge_p");
+            lod(fs::absolute(argv[0]).parent_path(), stage / "scene", "Edge_p");
         }
     }
     if (run("collision")) {
@@ -882,8 +893,24 @@ int main(int argc, char** argv) try {
             if (std::find(first.begin(), first.end(), name) == first.end()) arriving.push_back(name);
         collisions(rt.linker, arriving, stage / "zone2");
     }
-    if (run("audio"))
-        for (const char* lang : {"FRA", "INT"}) audio(data, input, stage, first, lang);
+    if (cook_pt2 && run("scene")) {
+        MeRuntime rt;
+        sp01::boot(rt, data.string(), plain, last, "FRA");
+        World w(rt.linker, *rt.vm);
+        instance_me_meshes(w);
+        std::string why;
+        if (!w.adopt_levels(last, &why)) throw std::runtime_error(why);
+        std::cout << "News_Chopper actors=" << w.actors().size()
+                  << " graph=" << rt.linker.memory_report().accounted() << '\n';
+        cook_scene(rt, w, data, input, pt2_stage / "scene", last, limit, "News_Chopper", "Edge_Pt2");
+        lod(fs::absolute(argv[0]).parent_path(), pt2_stage / "scene", "Edge_Pt2");
+    }
+    if (run("audio")) {
+        for (const char* lang : {"FRA", "INT"}) {
+            if (cook_z0) audio(data, input, stage, stage, first, lang);
+            if (cook_pt2) audio(data, input, stage, pt2_stage, last, lang);
+        }
+    }
     return 0;
 } catch (const std::exception& e) {
     std::fprintf(stderr, "me_sp01_cook: %s\n", e.what());
