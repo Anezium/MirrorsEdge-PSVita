@@ -77,7 +77,10 @@ and size: Zone 0 ALC3 19 files / 15,873,277 B, 2,588 instances, 72 blockers,
 The Pt2 scene was cooked from the 15-level `News_Chopper` restore set with
 checkpoint `News_Chopper`, output stem `Edge_Pt2` and `--max-diffuse 128`.
 The persistent checkpoint camera view is `Edge_Pt2.vsc.views`; the scene is
-not a second simultaneous resident scene.
+not a second simultaneous resident scene. Its cook-time host linker receipt
+is **4,304 actors and 89,039,775 accounted graph bytes (84.915 MiB)**. This
+is a host object-graph census before any Vita renderer/runtime overlays, not
+a device memory measurement.
 
 | Output / counter | Value | Bytes | MiB |
 |---|---:|---:|---:|
