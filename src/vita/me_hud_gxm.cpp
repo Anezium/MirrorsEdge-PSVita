@@ -71,7 +71,7 @@ void MeHudGxm::stage(const MeHud& hud) {
         s.reticle == d.reticle && s.language == d.language && s.title == d.title &&
         s.items == d.items && s.prompt == d.prompt && s.subtitle == d.subtitle &&
         s.objective == d.objective && s.checkpoint == d.checkpoint &&
-        s.save_toast_ms == d.save_toast_ms) return;
+        (s.save_toast_ms != 0) == (d.save_toast_ms != 0)) return;
     hud.draw(spans_);
     displayed_ = s;
     pending_ = true;

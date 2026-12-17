@@ -188,6 +188,8 @@ bool decode_profile(const uint8_t* bytes, size_t size, MeProfile& out, std::stri
     p.current_chapter = MeChapter(payload[6]);
     p.total_play_seconds = get32(payload + 8);
     p.last_checkpoint_name.assign(reinterpret_cast<const char*>(payload + 16), payload[12]);
+    if (p.last_checkpoint_name.find('\0') != std::string::npos)
+        return malformed(error, "checkpoint name contains NUL");
     if (payload[3] & flag_saved_pos) {
         p.saved_pawn_pos.x = get_float(payload + 80);
         p.saved_pawn_pos.y = get_float(payload + 84);
@@ -326,8 +328,6 @@ bool rename_overwrite(const std::string& from, const std::string& to, std::strin
         return fail(error, "remove-destination", removed);
     const int rc = sceIoRename(from.c_str(), to.c_str());
     if (rc < 0) return fail(error, stage, rc);
-    const int sync = sceIoSync("ux0:", 0);
-    if (sync < 0) return fail(error, "sync-device", sync);
     return true;
 #else
     if (std::rename(from.c_str(), to.c_str())) return fail(error, stage, -errno);
