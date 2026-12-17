@@ -68,9 +68,10 @@ void MeHudGxm::stage(const MeHud& hud) {
     const auto& s = hud.state();
     const auto& d = displayed_;
     if (displayed_valid_ && s.menu == d.menu && s.selection == d.selection &&
-        s.reticle == d.reticle && s.title == d.title && s.items == d.items &&
-        s.prompt == d.prompt && s.subtitle == d.subtitle && s.objective == d.objective &&
-        s.checkpoint == d.checkpoint) return;
+        s.reticle == d.reticle && s.language == d.language && s.title == d.title &&
+        s.items == d.items && s.prompt == d.prompt && s.subtitle == d.subtitle &&
+        s.objective == d.objective && s.checkpoint == d.checkpoint &&
+        s.save_toast_ms == d.save_toast_ms) return;
     hud.draw(spans_);
     displayed_ = s;
     pending_ = true;

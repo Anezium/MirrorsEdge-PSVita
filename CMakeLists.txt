@@ -143,7 +143,7 @@ list(APPEND AMR_CORE_SOURCES
 
 add_library(amr_core STATIC ${AMR_CORE_SOURCES} third_party/stb_vorbis_amr.c)
 target_sources(amr_core PRIVATE src/core/me_runtime.cpp src/core/me_world.cpp src/core/me_player.cpp
-  src/core/me_hud.cpp src/core/me_parkour.cpp)
+  src/core/me_hud.cpp src/core/me_save.cpp src/core/me_parkour.cpp)
 if(NOT AMR_VITA)
   target_sources(amr_core PRIVATE src/core/script_profile.cpp)
 endif()
@@ -797,7 +797,8 @@ else()
   add_executable(amr_scene_lod_build tools/scene_lod_build.cpp src/vita/scene_lod.cpp src/vita/scene_file.cpp src/vita/camera.cpp third_party/meshoptimizer/simplifier.cpp third_party/meshoptimizer/allocator.cpp)
   target_link_libraries(amr_scene_lod_build amr_core)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_scene_lod.cpp tests/unit/test_scene_lod_stream.cpp src/vita/scene_lod.cpp src/vita/scene_lod_stream.cpp src/vita/scene_file.cpp src/vita/camera.cpp)
-  target_sources(amr_unit_tests PRIVATE tests/unit/test_me_scene.cpp tests/unit/test_me_hud.cpp src/vita/scene_batch.cpp)
+  target_sources(amr_unit_tests PRIVATE tests/unit/test_me_scene.cpp tests/unit/test_me_hud.cpp
+    tests/unit/test_me_save_hud.cpp src/vita/scene_batch.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_vita_glue.cpp
     src/vita/me_hud_gxm.cpp src/vita/me_audio_bridge.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_skelmesh.cpp)

@@ -1,0 +1,356 @@
+#include <cmath>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+#include "core/me_hud.h"
+#include "core/me_save.h"
+#include "temp_dir.h"
+#include "test.h"
+#include "vita/me_hud_gxm.h"
+
+using namespace amr;
+
+namespace {
+
+std::vector<uint8_t> read_bytes(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+void write_bytes(const std::string& path, const std::vector<uint8_t>& bytes) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
+}
+
+void check_same_profile(const MeProfile& a, const MeProfile& b) {
+    CHECK(a.perf_mode == b.perf_mode);
+    CHECK(a.language == b.language);
+    CHECK_NEAR(a.look_sensitivity, b.look_sensitivity, 0.00001);
+    CHECK(a.invert_y == b.invert_y);
+    CHECK(a.reticle == b.reticle);
+    CHECK(a.subtitles_enabled == b.subtitles_enabled);
+    CHECK_EQ(a.audio_volume, b.audio_volume);
+    CHECK(a.sp00_completed == b.sp00_completed);
+    CHECK_EQ(a.sp00_best_challenge, b.sp00_best_challenge);
+    CHECK(a.current_chapter == b.current_chapter);
+    CHECK(a.last_checkpoint_name == b.last_checkpoint_name);
+    CHECK(a.saved_pawn_pos.valid == b.saved_pawn_pos.valid);
+    CHECK_NEAR(a.saved_pawn_pos.x, b.saved_pawn_pos.x, 0.00001);
+    CHECK_NEAR(a.saved_pawn_pos.y, b.saved_pawn_pos.y, 0.00001);
+    CHECK_NEAR(a.saved_pawn_pos.z, b.saved_pawn_pos.z, 0.00001);
+    CHECK_NEAR(a.saved_pawn_pos.yaw, b.saved_pawn_pos.yaw, 0.00001);
+    CHECK_EQ(a.total_play_seconds, b.total_play_seconds);
+}
+
+void check_rects_in_bounds(const std::vector<MeHudRect>& rects) {
+    CHECK(!rects.empty());
+    CHECK(rects.size() < vita::MeHudGxm::max_quads);
+    for (const auto& r : rects) {
+        CHECK(r.x >= 0 && r.y >= 0 && r.w > 0 && r.h > 0);
+        CHECK(r.x + r.w <= 960 && r.y + r.h <= 544);
+    }
+}
+
+void open_options_from_main(MeHud& hud) {
+    hud.press(MeHudKey::Down);
+    hud.press(MeHudKey::Down);
+    hud.press(MeHudKey::Down);
+    CHECK(hud.press(MeHudKey::Cross) == MeHudAction::Options);
+    CHECK(hud.state().menu == MeHudMenu::Options);
+}
+
+}  // namespace
+
+TEST(me_save_profile_roundtrip_binary_layout_and_reset) {
+    amrtest::TempDir root("me-save-round-XXXXXX");
+    const std::string dir = root.path + "/nested/save";
+    MeProfile p = default_me_profile();
+    CHECK(p.perf_mode == MePerfMode::Performance60);
+    CHECK(p.language == MeHudLanguage::FRA);
+    CHECK_NEAR(p.look_sensitivity, 1.0, 0.00001);
+    CHECK(!p.invert_y && p.reticle == MeReticle::Dot);
+    CHECK(p.subtitles_enabled && p.audio_volume == 100);
+    CHECK(!p.sp00_completed && p.current_chapter == MeChapter::SP00);
+    const auto performance = me_perf_video_mode(MePerfMode::Performance60);
+    const auto quality = me_perf_video_mode(MePerfMode::Quality30);
+    CHECK_EQ(performance.width, 640);
+    CHECK_EQ(performance.height, 363);
+    CHECK_EQ(performance.fps_cap, 60);
+    CHECK_EQ(quality.width, 960);
+    CHECK_EQ(quality.height, 544);
+    CHECK_EQ(quality.fps_cap, 30);
+
+    p.perf_mode = MePerfMode::Quality30;
+    p.language = MeHudLanguage::INT;
+    p.look_sensitivity = 1.7f;
+    p.invert_y = true;
+    p.reticle = MeReticle::Off;
+    p.subtitles_enabled = false;
+    p.audio_volume = 80;
+    p.sp00_completed = true;
+    p.sp00_best_challenge = 3;
+    p.current_chapter = MeChapter::SP01;
+    p.last_checkpoint_name = "CP-04 roof";
+    p.saved_pawn_pos = {-123.5f, 42.25f, 900.75f, 1.75f, true};
+    p.total_play_seconds = 123456;
+
+    std::string error;
+    CHECK(save_me_profile(dir, p, error));
+    CHECK(error.empty());
+    const auto path = me_profile_path(dir);
+    CHECK(std::filesystem::exists(path));
+    CHECK(!std::filesystem::exists(path + ".tmp"));
+    CHECK_EQ(std::filesystem::file_size(path), kMeProfileFileBytes);
+
+    const auto bytes = read_bytes(path);
+    CHECK_EQ(bytes.size(), kMeProfileFileBytes);
+    CHECK(bytes[0] == 'M' && bytes[1] == 'E' && bytes[2] == 'P' && bytes[3] == '1');
+    CHECK_EQ(bytes[4], 1u);
+    CHECK_EQ(bytes[8], uint8_t(kMeProfileFileBytes));
+    MeProfile loaded;
+    CHECK(load_me_profile(dir, loaded, error));
+    CHECK(error.empty());
+    check_same_profile(p, loaded);
+
+    amrtest::TempDir second_root("me-save-deterministic-XXXXXX");
+    const std::string second = second_root.path + "/save";
+    CHECK(save_me_profile(second, p, error));
+    CHECK(read_bytes(path) == read_bytes(me_profile_path(second)));
+
+    reset_me_profile_progress(loaded);
+    CHECK(!loaded.sp00_completed && loaded.sp00_best_challenge == 0);
+    CHECK(loaded.current_chapter == MeChapter::SP00);
+    CHECK(loaded.last_checkpoint_name.empty() && !loaded.saved_pawn_pos.valid);
+    CHECK_EQ(loaded.total_play_seconds, 0u);
+    CHECK(loaded.perf_mode == MePerfMode::Quality30);
+    CHECK_NEAR(loaded.look_sensitivity, 1.7, 0.00001);
+    CHECK_EQ(loaded.audio_volume, 80u);
+}
+
+TEST(me_save_corruption_uses_backup_then_defaults) {
+    amrtest::TempDir root("me-save-corrupt-XXXXXX");
+    const std::string dir = root.path + "/save";
+    const auto path = me_profile_path(dir);
+    std::string error;
+
+    MeProfile first = default_me_profile();
+    first.audio_volume = 80;
+    first.look_sensitivity = 1.3f;
+    CHECK(save_me_profile(dir, first, error));
+    MeProfile newer = first;
+    newer.audio_volume = 90;
+    newer.look_sensitivity = 1.4f;
+    CHECK(save_me_profile(dir, newer, error));
+    CHECK(std::filesystem::exists(path + ".bak"));
+
+    auto corrupted = read_bytes(path);
+    corrupted[40] ^= 0x5a;
+    write_bytes(path, corrupted);
+    MeProfile loaded;
+    CHECK(load_me_profile(dir, loaded, error));
+    check_same_profile(first, loaded);
+
+    std::filesystem::resize_file(path, 20);
+    loaded = default_me_profile();
+    CHECK(load_me_profile(dir, loaded, error));
+    check_same_profile(first, loaded);
+
+    corrupted = read_bytes(path + ".bak");
+    corrupted[0] = 'X';
+    write_bytes(path + ".bak", corrupted);
+    CHECK(!load_me_profile(dir, loaded, error));
+    CHECK(!error.empty());
+    MeProfile defaults = default_me_profile();
+    check_same_profile(defaults, loaded);
+
+    amrtest::TempDir empty_root("me-save-empty-XXXXXX");
+    error.clear();
+    CHECK(!load_me_profile(empty_root.path + "/missing", loaded, error));
+    CHECK(!error.empty());
+    check_same_profile(defaults, loaded);
+}
+
+TEST(me_save_rejects_out_of_range_profiles) {
+    amrtest::TempDir root("me-save-invalid-XXXXXX");
+    std::string error;
+    MeProfile p = default_me_profile();
+    p.look_sensitivity = 0.49f;
+    CHECK(!save_me_profile(root.path, p, error));
+    p = default_me_profile();
+    p.look_sensitivity = 1.75f;
+    CHECK(!save_me_profile(root.path, p, error));
+    p = default_me_profile();
+    p.audio_volume = 55;
+    CHECK(!save_me_profile(root.path, p, error));
+    p = default_me_profile();
+    p.last_checkpoint_name.assign(65, 'x');
+    CHECK(!save_me_profile(root.path, p, error));
+    p = default_me_profile();
+    p.perf_mode = MePerfMode(7);
+    CHECK(!save_me_profile(root.path, p, error));
+    CHECK(!std::filesystem::exists(me_profile_path(root.path)));
+}
+
+TEST(me_save_hud_options_navigation_fra_int_and_pause) {
+    ConfigDb db;
+    MeProfile profile = default_me_profile();
+    MeHud hud(db, MeHudLanguage::FRA);
+    hud.bind_profile(&profile);
+    hud.main_menu(true);
+
+    CHECK(hud.state().menu == MeHudMenu::Main);
+    CHECK_EQ(hud.state().items.size(), 4u);
+    CHECK(hud.state().items[0] == "Continuer");
+    CHECK(hud.state().items[1] == "SP00 - Entraînement");
+    CHECK(hud.state().items[2] == "SP01 - Prologue");
+    CHECK(hud.state().items[3] == "Options");
+    CHECK(hud.press(MeHudKey::Cross) == MeHudAction::Continue);
+    hud.press(MeHudKey::Down);
+    CHECK(hud.press(MeHudKey::Cross) == MeHudAction::StartSP00);
+    hud.press(MeHudKey::Down);
+    CHECK(hud.press(MeHudKey::Cross) == MeHudAction::StartSP01);
+    hud.press(MeHudKey::Down);
+    CHECK(hud.press(MeHudKey::Cross) == MeHudAction::Options);
+    CHECK(hud.state().menu == MeHudMenu::Options);
+    CHECK_EQ(hud.state().items.size(), 7u);
+    CHECK(hud.state().items[0].find("Mode graphique : Performance (60 FPS)") == 0);
+    CHECK(hud.state().items[1].find("Langue : Français (FRA)") == 0);
+
+    CHECK(hud.press(MeHudKey::Cross) == MeHudAction::PerformanceMode);
+    CHECK(profile.perf_mode == MePerfMode::Quality30);
+    CHECK(hud.state().items[0].find("Qualité (30 FPS)") != std::string::npos);
+    hud.press(MeHudKey::Down);
+    CHECK(hud.press(MeHudKey::Cross) == MeHudAction::Language);
+    CHECK(profile.language == MeHudLanguage::INT);
+    CHECK(hud.state().language == MeHudLanguage::INT);
+    CHECK(hud.state().items[1].find("Language : English (INT)") == 0);
+
+    hud.press(MeHudKey::Down);
+    CHECK(hud.press(MeHudKey::Right) == MeHudAction::OptionChanged);
+    CHECK_NEAR(profile.look_sensitivity, 1.1, 0.00001);
+    for (int i = 0; i < 10; ++i) hud.press(MeHudKey::Right);
+    CHECK_NEAR(profile.look_sensitivity, 2.0, 0.00001);
+    for (int i = 0; i < 20; ++i) hud.press(MeHudKey::Left);
+    CHECK_NEAR(profile.look_sensitivity, 0.5, 0.00001);
+    CHECK(hud.press(MeHudKey::Left) == MeHudAction::None);
+    CHECK_NEAR(profile.look_sensitivity, 0.5, 0.00001);
+    CHECK(hud.state().items[2].find("50%") != std::string::npos);
+
+    hud.press(MeHudKey::Down);
+    hud.press(MeHudKey::Cross);
+    CHECK(profile.invert_y);
+    hud.press(MeHudKey::Down);
+    hud.press(MeHudKey::Cross);
+    CHECK(!profile.subtitles_enabled);
+    hud.press(MeHudKey::Down);
+    hud.press(MeHudKey::Cross);
+    CHECK(profile.reticle == MeReticle::Off);
+    CHECK(hud.state().reticle == MeHudState::Reticle::Off);
+    hud.press(MeHudKey::Down);
+    CHECK(hud.press(MeHudKey::Right) == MeHudAction::None);
+    CHECK_EQ(profile.audio_volume, 100u);
+    CHECK(hud.press(MeHudKey::Left) == MeHudAction::OptionChanged);
+    CHECK_EQ(profile.audio_volume, 90u);
+
+    hud.press(MeHudKey::Circle);
+    CHECK(hud.state().menu == MeHudMenu::Main);
+    CHECK(hud.state().items[0] == "Continue");
+    hud.enter_game();
+    CHECK(hud.press(MeHudKey::Start) == MeHudAction::Pause);
+    CHECK_EQ(hud.state().items.size(), 5u);
+    CHECK(hud.state().items[3] == "Options");
+    hud.press(MeHudKey::Down);
+    hud.press(MeHudKey::Down);
+    hud.press(MeHudKey::Down);
+    CHECK(hud.press(MeHudKey::Cross) == MeHudAction::Options);
+    CHECK(hud.state().menu == MeHudMenu::Options);
+    hud.press(MeHudKey::Circle);
+    CHECK(hud.state().menu == MeHudMenu::Pause);
+
+    hud.main_menu(false);
+    CHECK_EQ(hud.state().items.size(), 3u);
+    CHECK(hud.state().items[1] == "SP00 - Training");
+    CHECK(hud.state().items[2] == "Options");
+    hud.press(MeHudKey::Down);
+    hud.press(MeHudKey::Down);
+    CHECK(hud.press(MeHudKey::Cross) == MeHudAction::Options);
+    hud.bind_profile(nullptr);
+    CHECK(hud.state().menu == MeHudMenu::Main);
+    CHECK(hud.press(MeHudKey::Down) == MeHudAction::None);
+}
+
+TEST(me_save_hud_immediate_persistence_and_toast) {
+    amrtest::TempDir root("me-save-hud-write-XXXXXX");
+    ConfigDb db;
+    MeProfile profile = default_me_profile();
+    MeHud hud(db, MeHudLanguage::FRA);
+    hud.bind_profile(&profile, root.path + "/save");
+    hud.main_menu(true);
+    open_options_from_main(hud);
+    for (int i = 0; i < 6; ++i) hud.press(MeHudKey::Down);
+    hud.press(MeHudKey::Left);
+
+    CHECK_EQ(profile.audio_volume, 90u);
+    CHECK(hud.save_error().empty());
+    CHECK(hud.state().save_toast_ms == 900u);
+    MeProfile loaded;
+    std::string error;
+    CHECK(load_me_profile(root.path + "/save", loaded, error));
+    CHECK_EQ(loaded.audio_volume, 90u);
+    hud.tick(400);
+    CHECK_EQ(hud.state().save_toast_ms, 500u);
+    hud.tick(500);
+    CHECK_EQ(hud.state().save_toast_ms, 0u);
+
+    hud.notify_saved(120);
+    CHECK_EQ(hud.state().save_toast_ms, 120u);
+    hud.tick(121);
+    CHECK_EQ(hud.state().save_toast_ms, 0u);
+}
+
+TEST(me_save_hud_main_options_pause_draw_and_gxm_capacity) {
+    ConfigDb db;
+    MeProfile profile = default_me_profile();
+    profile.sp00_completed = true;
+    profile.sp00_best_challenge = 2;
+    profile.last_checkpoint_name = "CP-07-atrium";
+    MeHud hud(db, MeHudLanguage::FRA);
+    hud.bind_profile(&profile);
+    hud.main_menu(true);
+    hud.notify_saved(500);
+
+    std::vector<MeHudRect> spans;
+    hud.draw(spans);
+    check_rects_in_bounds(spans);
+    bool paper = false, runner_red = false;
+    for (const auto& r : spans) {
+        paper = paper || r.rgba == 0xf7f7f2f4;
+        runner_red = runner_red || r.rgba == 0xd91e2aff;
+    }
+    CHECK(paper && runner_red);
+    CHECK(hud.state().items[1].find("[OK]") != std::string::npos);
+
+    vita::MeHudGxm stream;
+    CHECK(stream.init());
+    CHECK(stream.sync(hud));
+    CHECK(stream.batch_count() > 0);
+
+    open_options_from_main(hud);
+    hud.draw(spans);
+    check_rects_in_bounds(spans);
+    CHECK(stream.sync(hud));
+
+    hud.press(MeHudKey::Circle);
+    hud.enter_game();
+    hud.press(MeHudKey::Start);
+    hud.notify_saved(100);
+    hud.draw(spans);
+    check_rects_in_bounds(spans);
+    CHECK(stream.sync(hud));
+    hud.tick(100);
+    CHECK_EQ(hud.state().save_toast_ms, 0u);
+    stream.shutdown();
+}

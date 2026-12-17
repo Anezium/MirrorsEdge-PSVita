@@ -6,14 +6,15 @@
 #include <vector>
 
 #include "config.h"
+#include "me_save.h"
 
 namespace amr {
 
-enum class MeHudLanguage { FRA, INT };
-enum class MeHudMenu { None, Pause, Main, Objectives };
+enum class MeHudMenu { None, Pause, Main, Objectives, Options };
 enum class MeHudKey { Up, Down, Left, Right, Cross, Circle, Start, Select };
 enum class MeHudAction {
-    None, Pause, Resume, LastCheckpoint, Restart, Language, QuitToMenu, StartSP00, StartSP01, Objectives
+    None, Pause, Resume, LastCheckpoint, Restart, Language, QuitToMenu, StartSP00, StartSP01, Objectives,
+    Continue, Options, PerformanceMode, OptionChanged
 };
 
 struct MeHudState {
@@ -25,6 +26,7 @@ struct MeHudState {
     std::string title, prompt, subtitle, objective, checkpoint;
     std::vector<std::string> items;
     uint32_t prompt_ms = 0, subtitle_ms = 0;
+    uint32_t save_toast_ms = 0;
 };
 
 // Solid spans in a 960x544 top-left canvas, straight 0xRRGGBBAA in painter's
@@ -59,6 +61,17 @@ public:
     void draw(std::vector<MeHudRect>& out) const;
     static std::string button(const std::string& action_or_key, MeHudLanguage language);
 
+    // Optional persistent-profile UX. Binding is non-owning and deliberately
+    // opt-in: an unbound HUD keeps the exact legacy menu shape used by the
+    // original runtime tests. With a directory, option edits are written
+    // through me_save.cpp immediately and notify_saved() confirms success.
+    void bind_profile(MeProfile* profile, std::string save_dir = {});
+    MeProfile* profile() { return profile_; }
+    const MeProfile* profile() const { return profile_; }
+    const std::string& save_dir() const { return save_dir_; }
+    const std::string& save_error() const { return save_error_; }
+    void notify_saved(uint32_t duration_ms);
+
 private:
     struct Catalog {
         std::array<std::string, 10> labels;
@@ -76,11 +89,20 @@ private:
     bool checkpoint_available_ = false;
     std::vector<Cue> cues_;
     uint32_t position_ = 0, duration_ = 0;
+    MeProfile* profile_ = nullptr;
+    std::string save_dir_, save_error_;
+    MeHudMenu options_return_ = MeHudMenu::Main;
+    std::vector<MeHudAction> menu_actions_;
     const Catalog& catalog() const { return catalogs_[int(state_.language)]; }
     void refresh_menu();
     bool refresh_prompt();
     bool refresh_subtitles();
     void select_cue();
+    void apply_profile_identity();
+    void enter_options();
+    void leave_options();
+    MeHudAction edit_option(int row, bool increase);
+    bool persist_options();
 };
 
 }  // namespace amr

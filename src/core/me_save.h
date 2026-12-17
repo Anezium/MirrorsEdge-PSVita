@@ -1,0 +1,91 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+
+namespace amr {
+
+// Mirror's Edge profile format v1. The enum storage values are part of the
+// on-disk format; never reorder them.
+enum class MeHudLanguage : uint8_t { FRA = 0, INT = 1 };
+enum class MePerfMode : uint8_t { Performance60 = 0, Quality30 = 1 };
+enum class MeReticle : uint8_t { Off = 0, Dot = 1 };
+enum class MeChapter : uint8_t { SP00 = 0, SP01 = 1 };
+
+struct MePerfVideoMode {
+    int width, height;
+    int fps_cap;
+    float render_scale;
+};
+
+inline MePerfVideoMode me_perf_video_mode(MePerfMode mode) {
+    return mode == MePerfMode::Quality30
+        ? MePerfVideoMode{960, 544, 30, 1.0f}
+        : MePerfVideoMode{640, 363, 60, 2.0f / 3.0f};
+}
+
+struct MeSavedPawnPos {
+    float x = 0, y = 0, z = 0, yaw = 0;
+    bool valid = false;
+};
+
+struct MeProfile {
+    MePerfMode perf_mode = MePerfMode::Performance60;
+    MeHudLanguage language = MeHudLanguage::FRA;
+    float look_sensitivity = 1.0f;  // 0.5..2.0 in steps of 0.1
+    bool invert_y = false;
+    MeReticle reticle = MeReticle::Dot;
+    bool subtitles_enabled = true;
+    uint8_t audio_volume = 100;  // 0..100 in steps of 10
+
+    bool sp00_completed = false;
+    uint8_t sp00_best_challenge = 0;
+    MeChapter current_chapter = MeChapter::SP00;
+    std::string last_checkpoint_name;  // at most kMeCheckpointNameMax bytes
+    MeSavedPawnPos saved_pawn_pos;
+    uint32_t total_play_seconds = 0;
+};
+
+constexpr const char* kMeVitaSaveDir = "ux0:data/me/save";
+constexpr const char* kMeProfileFilename = "profile.sav";
+constexpr size_t kMeCheckpointNameMax = 64;
+constexpr uint32_t kMeProfileFormatVersion = 1;
+constexpr size_t kMeProfileFileBytes = 144;
+
+MeProfile default_me_profile();
+void reset_me_profile_progress(MeProfile& profile);
+std::string me_profile_path(const std::string& dir);
+
+// Creates every missing parent component. On Vita use ux0:data/me/save.
+bool ensure_me_save_dir(const std::string& dir, std::string& error);
+
+// Saving is atomic with respect to profile.sav: profile.sav.tmp is fully
+// written and synced before the primary is replaced. A valid previous primary
+// is copied to profile.sav.bak first. Loading accepts the backup whenever the
+// primary is absent, truncated, malformed, or CRC-invalid.
+bool save_me_profile(const std::string& dir, const MeProfile& profile, std::string& error);
+bool load_me_profile(const std::string& dir, MeProfile& out, std::string& error);
+
+// std::string* convenience overloads matching the codebase's usual error-out
+// style. nullptr discards the diagnostic.
+inline bool ensure_me_save_dir(const std::string& dir, std::string* error) {
+    std::string text;
+    const bool ok = ensure_me_save_dir(dir, text);
+    if (error) *error = text;
+    return ok;
+}
+inline bool save_me_profile(const std::string& dir, const MeProfile& profile, std::string* error) {
+    std::string text;
+    const bool ok = save_me_profile(dir, profile, text);
+    if (error) *error = text;
+    return ok;
+}
+inline bool load_me_profile(const std::string& dir, MeProfile& out, std::string* error) {
+    std::string text;
+    const bool ok = load_me_profile(dir, out, text);
+    if (error) *error = text;
+    return ok;
+}
+
+}  // namespace amr

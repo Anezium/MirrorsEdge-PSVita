@@ -9,6 +9,23 @@ namespace amr {
 namespace {
 enum Label { Pause, Resume, Checkpoint, Restart, Language, Quit, Main, Training, Prologue, Objectives };
 
+const char* default_label(Label id, MeHudLanguage language) {
+    const bool fr = language == MeHudLanguage::FRA;
+    switch (id) {
+        case Pause: return fr ? "JEU EN PAUSE" : "GAME PAUSED";
+        case Resume: return fr ? "REPRENDRE" : "RESUME GAME";
+        case Checkpoint: return fr ? "DERNIER POINT DE CONTRÔLE" : "LOAD CHECKPOINT";
+        case Restart: return fr ? "REDÉMARRER" : "RESTART";
+        case Language: return fr ? "LANGUE" : "LANGUAGE";
+        case Quit: return fr ? "QUITTER" : "QUIT";
+        case Main: return fr ? "HISTOIRE" : "STORY";
+        case Training: return fr ? "ENTRAÎNEMENT" : "TRAINING";
+        case Prologue: return fr ? "LE FIL" : "THE EDGE";
+        case Objectives: return fr ? "OBJECTIFS" : "OBJECTIVES";
+    }
+    return "";
+}
+
 std::string unquote(const std::string& text) {
     if (text.size() < 2 || text.front() != '"' || text.back() != '"') return text;
     return text.substr(1, text.size() - 2);
@@ -66,6 +83,13 @@ std::string MeHud::button(const std::string& key, MeHudLanguage language) {
 
 MeHud::MeHud(const ConfigDb& db, MeHudLanguage language) {
     state_.language = language;
+    // Even before a localization database is loaded, both menu catalogs carry
+    // the port's built-in strings. `loaded` still means real config sections
+    // were copied; options can therefore switch language without ever facing
+    // an empty fallback catalog.
+    for (int i = 0; i < 2; ++i)
+        for (int id = 0; id < int(catalogs_[i].labels.size()); ++id)
+            catalogs_[i].labels[id] = default_label(Label(id), MeHudLanguage(i));
     load_catalog(db, language);
 }
 
@@ -75,7 +99,7 @@ void MeHud::load_catalog(const ConfigDb& db, MeHudLanguage language) {
     auto label = [&](Label id, const char* section, const char* key, const char* file = "TdGameUI") {
         const auto* s = db.section(file, section);
         const auto* k = s ? s->find(key) : nullptr;
-        c.labels[id] = k ? unquote(k->value) : key;
+        c.labels[id] = k ? unquote(k->value) : default_label(id, language);
     };
     label(Pause, "TdPause", "GamePausedText");
     label(Resume, "TdPause", "ResumeGameText");
@@ -152,6 +176,10 @@ bool MeHud::caption(const std::string& key, uint32_t duration_ms) {
 
 bool MeHud::refresh_subtitles() {
     cues_.clear();
+    if (profile_ && !profile_->subtitles_enabled) {
+        stop_subtitles();
+        return false;
+    }
     if (caption_) {
         if (const auto* key = catalog().captions.find(subtitle_key_))
             cues_.push_back({0, unquote(key->value)});
@@ -199,6 +227,10 @@ void MeHud::stop_subtitles() {
 }
 
 void MeHud::tick(uint32_t elapsed_ms) {
+    if (state_.save_toast_ms) {
+        if (elapsed_ms >= state_.save_toast_ms) state_.save_toast_ms = 0;
+        else state_.save_toast_ms -= elapsed_ms;
+    }
     if (state_.menu != MeHudMenu::None) return;
     if (state_.prompt_ms) {
         if (elapsed_ms >= state_.prompt_ms) clear_prompt();
@@ -213,14 +245,28 @@ void MeHud::tick(uint32_t elapsed_ms) {
 
 void MeHud::refresh_menu() {
     const auto& labels = catalog().labels;
+    const bool fr = state_.language == MeHudLanguage::FRA;
     state_.items.clear();
     state_.title.clear();
+    menu_actions_.clear();
+    auto add = [&](const std::string& item, MeHudAction action) {
+        state_.items.push_back(item);
+        menu_actions_.push_back(action);
+    };
     if (state_.menu == MeHudMenu::Pause) {
         state_.title = labels[Pause];
-        state_.items = {labels[Resume], labels[Checkpoint], labels[Restart],
-                        labels[Language] + (state_.language == MeHudLanguage::FRA ? " : FRA" : " : INT"),
-                        labels[Quit]};
-        if (resume_only_) state_.items.resize(checkpoint_available_ ? 2 : 1);
+        if (!profile_) {
+            state_.items = {labels[Resume], labels[Checkpoint], labels[Restart],
+                            labels[Language] + (fr ? " : FRA" : " : INT"),
+                            labels[Quit]};
+            if (resume_only_) state_.items.resize(checkpoint_available_ ? 2 : 1);
+            return;
+        }
+        add(labels[Resume], MeHudAction::Resume);
+        if (!resume_only_ || checkpoint_available_) add(labels[Checkpoint], MeHudAction::LastCheckpoint);
+        if (!resume_only_) add(labels[Restart], MeHudAction::Restart);
+        add("Options", MeHudAction::Options);
+        if (!resume_only_) add(labels[Quit], MeHudAction::QuitToMenu);
     } else if (state_.menu == MeHudMenu::Objectives) {
         state_.title = labels[Objectives];
         for (const auto& title : catalog().challenges)
@@ -228,9 +274,43 @@ void MeHud::refresh_menu() {
         state_.items.push_back("[SELECT] " + labels[Resume]);
         state_.selection = int(state_.items.size()) - 1;
     } else if (state_.menu == MeHudMenu::Main) {
-        state_.title = labels[Main];
-        state_.items = {"SP00  " + labels[Training]};
-        if (sp01_) state_.items.push_back("SP01  " + labels[Prologue]);
+        if (!profile_) {
+            state_.title = labels[Main];
+            state_.items = {"SP00  " + labels[Training]};
+            if (sp01_) state_.items.push_back("SP01  " + labels[Prologue]);
+            return;
+        }
+        state_.title = "MIRROR'S EDGE";
+        add(fr ? "Continuer" : "Continue", MeHudAction::Continue);
+        std::string sp00 = fr ? "SP00 - Entraînement" : "SP00 - Training";
+        if (profile_->sp00_completed) sp00 += " [OK]";
+        add(sp00, MeHudAction::StartSP00);
+        if (sp01_) add("SP01 - Prologue", MeHudAction::StartSP01);
+        add("Options", MeHudAction::Options);
+    } else if (state_.menu == MeHudMenu::Options) {
+        state_.title = "OPTIONS";
+        if (!profile_) return;
+        const bool quality = profile_->perf_mode == MePerfMode::Quality30;
+        add((fr ? "Mode graphique : " : "Graphics mode : ") +
+            std::string(quality ? (fr ? "Qualité (30 FPS)" : "Quality (30 FPS)")
+                                : "Performance (60 FPS)"),
+            MeHudAction::PerformanceMode);
+        add((fr ? "Langue : " : "Language : ") +
+            std::string(fr ? "Français (FRA)" : "English (INT)"), MeHudAction::Language);
+        add((fr ? "Sensibilité : " : "Sensitivity : ") +
+            std::to_string(int(std::lround(profile_->look_sensitivity * 100.0f))) + "%",
+            MeHudAction::OptionChanged);
+        add((fr ? "Axe Y inversé : " : "Invert Y axis : ") +
+            std::string(profile_->invert_y ? (fr ? "Oui" : "On") : (fr ? "Non" : "Off")),
+            MeHudAction::OptionChanged);
+        add((fr ? "Sous-titres : " : "Subtitles : ") +
+            std::string(profile_->subtitles_enabled ? (fr ? "Oui" : "On") : (fr ? "Non" : "Off")),
+            MeHudAction::OptionChanged);
+        add((fr ? "Réticule : " : "Reticle : ") +
+            std::string(profile_->reticle == MeReticle::Dot ? (fr ? "Point" : "Dot") : (fr ? "Aucun" : "Off")),
+            MeHudAction::OptionChanged);
+        add((fr ? "Volume audio : " : "Audio volume : ") +
+            std::to_string(profile_->audio_volume) + "%", MeHudAction::OptionChanged);
     }
 }
 
@@ -248,6 +328,107 @@ void MeHud::main_menu(bool sp01_available) {
     sp01_ = sp01_available;
     state_.menu = MeHudMenu::Main;
     refresh_menu();
+}
+
+void MeHud::bind_profile(MeProfile* profile, std::string save_dir) {
+    profile_ = profile;
+    save_dir_ = std::move(save_dir);
+    save_error_.clear();
+    if (!profile_ && state_.menu == MeHudMenu::Options) state_.menu = options_return_;
+    apply_profile_identity();
+    refresh_menu();
+}
+
+void MeHud::apply_profile_identity() {
+    if (!profile_) return;
+    state_.language = profile_->language;
+    state_.reticle = profile_->reticle == MeReticle::Dot ? MeHudState::Reticle::Dot
+                                                         : MeHudState::Reticle::Off;
+    refresh_prompt();
+    refresh_subtitles();
+}
+
+void MeHud::notify_saved(uint32_t duration_ms) {
+    state_.save_toast_ms = duration_ms;
+}
+
+void MeHud::enter_options() {
+    options_return_ = state_.menu == MeHudMenu::Pause ? MeHudMenu::Pause : MeHudMenu::Main;
+    state_.menu = MeHudMenu::Options;
+    state_.selection = 0;
+    refresh_menu();
+}
+
+void MeHud::leave_options() {
+    state_.menu = options_return_;
+    state_.selection = 0;
+    refresh_menu();
+}
+
+bool MeHud::persist_options() {
+    if (!profile_) return false;
+    if (save_dir_.empty()) return true;
+    std::string error;
+    if (!save_me_profile(save_dir_, *profile_, error)) {
+        save_error_ = error;
+        return false;
+    }
+    save_error_.clear();
+    notify_saved(900);
+    return true;
+}
+
+MeHudAction MeHud::edit_option(int row, bool increase) {
+    using Action = MeHudAction;
+    if (!profile_) return Action::None;
+    Action action = Action::OptionChanged;
+    switch (row) {
+        case 0:
+            profile_->perf_mode = profile_->perf_mode == MePerfMode::Performance60
+                ? MePerfMode::Quality30 : MePerfMode::Performance60;
+            action = Action::PerformanceMode;
+            break;
+        case 1:
+            profile_->language = profile_->language == MeHudLanguage::FRA ? MeHudLanguage::INT
+                                                                          : MeHudLanguage::FRA;
+            state_.language = profile_->language;
+            refresh_prompt();
+            refresh_subtitles();
+            action = Action::Language;
+            break;
+        case 2: {
+            const int before = int(std::lround(profile_->look_sensitivity * 10.0f));
+            int tenths = before + (increase ? 1 : -1);
+            tenths = std::max(5, std::min(20, tenths));
+            if (tenths == before) return Action::None;
+            profile_->look_sensitivity = tenths / 10.0f;
+            break;
+        }
+        case 3:
+            profile_->invert_y = !profile_->invert_y;
+            break;
+        case 4:
+            profile_->subtitles_enabled = !profile_->subtitles_enabled;
+            if (!profile_->subtitles_enabled) stop_subtitles();
+            break;
+        case 5:
+            profile_->reticle = profile_->reticle == MeReticle::Dot ? MeReticle::Off : MeReticle::Dot;
+            state_.reticle = profile_->reticle == MeReticle::Dot ? MeHudState::Reticle::Dot
+                                                                 : MeHudState::Reticle::Off;
+            break;
+        case 6: {
+            int volume = profile_->audio_volume + (increase ? 10 : -10);
+            volume = std::max(0, std::min(100, volume));
+            if (volume == profile_->audio_volume) return Action::None;
+            profile_->audio_volume = uint8_t(volume);
+            break;
+        }
+        default:
+            return Action::None;
+    }
+    persist_options();
+    refresh_menu();
+    return action;
 }
 
 MeHudAction MeHud::press(MeHudKey key) {
@@ -275,7 +456,41 @@ MeHudAction MeHud::press(MeHudKey key) {
         refresh_menu();
         return Action::Resume;
     }
+    if (!count) return Action::None;
     if (key == Key::Up || key == Key::Down) row = (row + (key == Key::Up ? count - 1 : 1)) % count;
+    if (profile_ && state_.menu == MeHudMenu::Options) {
+        if (key == Key::Circle || key == Key::Start) {
+            leave_options();
+            return Action::None;
+        }
+        if (key == Key::Left || key == Key::Right || key == Key::Cross)
+            return edit_option(row, key != Key::Left);
+        return Action::None;
+    }
+    if (profile_ && state_.menu == MeHudMenu::Main) {
+        if (key != Key::Cross || row >= int(menu_actions_.size())) return Action::None;
+        const auto action = menu_actions_[row];
+        if (action == Action::Options) enter_options();
+        return action;
+    }
+    if (profile_ && state_.menu == MeHudMenu::Pause) {
+        if (key == Key::Circle || key == Key::Start) {
+            state_.menu = MeHudMenu::None;
+            row = 0;
+            refresh_menu();
+            return Action::Resume;
+        }
+        if (key != Key::Cross || row >= int(menu_actions_.size())) return Action::None;
+        const auto action = menu_actions_[row];
+        if (action == Action::Resume) {
+            state_.menu = MeHudMenu::None;
+            row = 0;
+            refresh_menu();
+        } else if (action == Action::Options) {
+            enter_options();
+        }
+        return action;
+    }
     if (state_.menu == MeHudMenu::Main) {
         if (key == Key::Cross) return row ? Action::StartSP01 : Action::StartSP00;
         return Action::None;
@@ -387,11 +602,12 @@ Glyph glyph(char32_t c) {
 
 void MeHud::draw(std::vector<MeHudRect>& out) const {
     out.clear();
-    constexpr uint32_t white = 0xffffffff, red = 0xe32132ff, ink = 0x081623e0;
+    constexpr uint32_t white = 0xffffffff, legacy_red = 0xe32132ff, ink = 0x081623e0;
+    constexpr uint32_t runner_red = 0xd91e2aff, charcoal = 0x20242aff, paper = 0xf7f7f2f4;
     auto rect = [&](int x, int y, int w, int h, uint32_t rgba) {
         out.push_back({int16_t(x), int16_t(y), int16_t(w), int16_t(h), rgba});
     };
-    auto line = [&](std::u32string_view text, int x, int y, int scale) {
+    auto line = [&](std::u32string_view text, int x, int y, int scale, uint32_t color = 0xffffffff) {
         for (char32_t c : text) {
             if (x + scale * 5 > 944) break;
             const auto rows = glyph(c);
@@ -400,22 +616,86 @@ void MeHud::draw(std::vector<MeHudRect>& out) const {
                     if (!(rows[j] & (16 >> i))) { ++i; continue; }
                     const int start = i++;
                     while (i < 5 && (rows[j] & (16 >> i))) ++i;
-                    rect(x + start*scale, y + j*scale, (i-start)*scale, scale, white);
+                    rect(x + start*scale, y + j*scale, (i-start)*scale, scale, color);
                 }
             }
             x += 6 * scale;
         }
     };
+    auto toast = [&] {
+        if (!state_.save_toast_ms) return;
+        const bool fr = state_.language == MeHudLanguage::FRA;
+        const auto text = letters(fr ? "SAUVEGARDE..." : "SAVING...");
+        const int width = int(text.size()) * 12 + 28;
+        const int x = 960 - 24 - width;
+        rect(x, 16, width, 34, ink);
+        rect(x, 16, 4, 34, runner_red);
+        line(text, x + 14, 22, 2);
+    };
+
+    if (profile_ && state_.menu == MeHudMenu::Main) {
+        const bool fr = state_.language == MeHudLanguage::FRA;
+        rect(0, 0, 960, 544, 0x06111dd8);
+        rect(66, 74, 848, 416, 0x00000038);
+        rect(56, 64, 848, 416, paper);
+        rect(56, 64, 848, 10, runner_red);
+        rect(56, 64, 10, 416, runner_red);
+        line(letters(state_.title), 96, 94, 4, charcoal);
+        line(letters(fr ? "COURSE LIBRE" : "RUNNER NETWORK"), 98, 146, 1, runner_red);
+        int y = 194;
+        for (int i = 0; i < int(state_.items.size()); ++i, y += 62) {
+            const bool selected = state_.selection == i;
+            if (selected) {
+                rect(88, y - 8, 756, 50, runner_red);
+                rect(88, y - 8, 8, 50, charcoal);
+            } else {
+                rect(88, y - 8, 756, 50, 0xffffff70);
+                rect(88, y - 8, 8, 50, runner_red);
+            }
+            line(letters(state_.items[i]), 112, y + 6, 2, selected ? white : charcoal);
+        }
+        if (profile_->sp00_completed) {
+            line(letters((fr ? "SP00 TERMINE  MEILLEUR DEFI " : "SP00 COMPLETE  BEST CHALLENGE ") +
+                         std::to_string(profile_->sp00_best_challenge)), 96, 448, 1, runner_red);
+        }
+        if (!profile_->last_checkpoint_name.empty()) {
+            line(letters((fr ? "POINT DE CONTROLE " : "CHECKPOINT ") + profile_->last_checkpoint_name),
+                 96, 464, 1, charcoal);
+        } else {
+            line(letters(fr ? "SELECTIONNER UN CHAPITRE" : "SELECT A CHAPTER"), 96, 464, 1, charcoal);
+        }
+        toast();
+        return;
+    }
+
+    if (state_.menu == MeHudMenu::Options) {
+        const bool fr = state_.language == MeHudLanguage::FRA;
+        rect(0, 0, 960, 544, 0x061525ab);
+        rect(56, 58, 620, 452, ink);
+        rect(56, 58, 8, 66, runner_red);
+        line(letters(state_.title), 88, 74, 3);
+        int y = 132;
+        for (int i = 0; i < int(state_.items.size()); ++i, y += 42) {
+            if (state_.selection == i) rect(72, y, 552, 34, runner_red);
+            line(letters(state_.items[i]), 88, y + 7, 2);
+        }
+        line(letters(fr ? "[GAUCHE]/[DROITE] MODIFIER  [ROND] RETOUR"
+                        : "[LEFT]/[RIGHT] CHANGE  [CIRCLE] BACK"), 88, 480, 1);
+        toast();
+        return;
+    }
+
     if (state_.menu != MeHudMenu::None) {
         rect(0, 0, 960, 544, 0x061525ab);
         rect(56, 88, 566, 356, ink);
-        rect(56, 88, 8, 68, red);
+        rect(56, 88, 8, 68, legacy_red);
         line(letters(state_.title), 88, 104, 3);
         int y = 170;
         for (int i = 0; i < int(state_.items.size()); ++i, y += 50) {
-            if (state_.selection == i) rect(72, y, 534, 42, red);
+            if (state_.selection == i) rect(72, y, 534, 42, legacy_red);
             line(letters(state_.items[i]), 88, y+10, 2);
         }
+        toast();
         return;
     }
     auto panel = [&](const std::string& text, int top, bool bottom) {
@@ -440,7 +720,7 @@ void MeHud::draw(std::vector<MeHudRect>& out) const {
         const int height = count*24 + 16;
         if (bottom) top -= height;
         rect(464-width/2, top, width+32, height, ink);
-        if (!bottom) rect(464-width/2, top, 4, height, red);
+        if (!bottom) rect(464-width/2, top, 4, height, legacy_red);
         for (int i = 0; i < count; ++i)
             line(lines[i], 480-int(lines[i].size())*6, top+8+24*i, 2);
     };
@@ -454,6 +734,7 @@ void MeHud::draw(std::vector<MeHudRect>& out) const {
         rect(477, 269, 6, 6, ink);
         rect(478, 270, 4, 4, white);
     }
+    toast();
 }
 
 }  // namespace amr

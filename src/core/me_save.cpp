@@ -1,0 +1,480 @@
+#include "me_save.h"
+
+#include <algorithm>
+#include <array>
+#include <cerrno>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+#ifndef __vita__
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
+#ifdef _WIN32
+#include <direct.h>
+#endif
+#else
+#include <psp2/io/fcntl.h>
+#include <psp2/io/stat.h>
+#endif
+
+namespace amr {
+namespace {
+
+constexpr uint8_t magic[4] = {'M', 'E', 'P', '1'};
+constexpr size_t header_bytes = 16;
+constexpr size_t payload_bytes = 128;
+static_assert(header_bytes + payload_bytes == kMeProfileFileBytes, "profile layout size");
+constexpr uint8_t flags_mask = 0x1f;
+constexpr uint8_t flag_invert_y = 0x01;
+constexpr uint8_t flag_subtitles = 0x02;
+constexpr uint8_t flag_reticle_dot = 0x04;
+constexpr uint8_t flag_sp00_completed = 0x08;
+constexpr uint8_t flag_saved_pos = 0x10;
+
+#ifdef __vita__
+constexpr uint32_t sce_errno(int code) { return 0x80010000u | uint32_t(code); }
+#endif
+
+void put16(std::vector<uint8_t>& out, size_t at, uint16_t v) {
+    out[at] = uint8_t(v);
+    out[at + 1] = uint8_t(v >> 8);
+}
+void put32(std::vector<uint8_t>& out, size_t at, uint32_t v) {
+    for (unsigned i = 0; i < 4; ++i) out[at + i] = uint8_t(v >> (8 * i));
+}
+uint16_t get16(const uint8_t* p) { return uint16_t(p[0]) | uint16_t(p[1]) << 8; }
+uint32_t get32(const uint8_t* p) {
+    return uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24;
+}
+void put_float_at(uint8_t* out, float v) {
+    uint32_t bits;
+    std::memcpy(&bits, &v, sizeof bits);
+    for (unsigned i = 0; i < 4; ++i) out[i] = uint8_t(bits >> (8 * i));
+}
+float get_float(const uint8_t* p) {
+    const uint32_t bits = get32(p);
+    float v;
+    std::memcpy(&v, &bits, sizeof v);
+    return v;
+}
+
+uint32_t crc32(const uint8_t* data, size_t size) {
+    static const auto table = [] {
+        std::array<uint32_t, 256> t{};
+        for (unsigned i = 0; i < t.size(); ++i) {
+            uint32_t x = i;
+            for (int b = 0; b < 8; ++b) x = (x >> 1) ^ (0xedb88320u & (0u - (x & 1u)));
+            t[i] = x;
+        }
+        return t;
+    }();
+    uint32_t crc = 0xffffffffu;
+    for (size_t i = 0; i < size; ++i) {
+        const uint8_t v = i >= 12 && i < 16 ? 0 : data[i];
+        crc = (crc >> 8) ^ table[(crc ^ v) & 255];
+    }
+    return ~crc;
+}
+
+bool fail(std::string& error, const char* stage, int code) {
+    char detail[96];
+    std::snprintf(detail, sizeof detail, "%s rc=%d", stage, code);
+    if (!error.empty()) error += "; ";
+    error += detail;
+    return false;
+}
+
+bool malformed(std::string& error, const char* detail) {
+    if (!error.empty()) error += "; ";
+    error += detail;
+    return false;
+}
+
+bool validate_profile(const MeProfile& p, std::string& error) {
+    if ((p.perf_mode != MePerfMode::Performance60 && p.perf_mode != MePerfMode::Quality30) ||
+        (p.language != MeHudLanguage::FRA && p.language != MeHudLanguage::INT) ||
+        (p.reticle != MeReticle::Off && p.reticle != MeReticle::Dot) ||
+        (p.current_chapter != MeChapter::SP00 && p.current_chapter != MeChapter::SP01))
+        return malformed(error, "bad enum value");
+    if (!std::isfinite(p.look_sensitivity) || p.look_sensitivity < 0.5f || p.look_sensitivity > 2.0f)
+        return malformed(error, "look sensitivity outside 0.5..2.0");
+    const int step = int(std::lround(p.look_sensitivity * 10.0f));
+    if (std::fabs(p.look_sensitivity - step / 10.0f) > 0.0001f)
+        return malformed(error, "look sensitivity is not a 0.1 step");
+    if (p.audio_volume > 100 || p.audio_volume % 10)
+        return malformed(error, "audio volume outside 0..100 step 10");
+    if (p.last_checkpoint_name.size() > kMeCheckpointNameMax ||
+        p.last_checkpoint_name.find('\0') != std::string::npos)
+        return malformed(error, "checkpoint name contains NUL or is over 64 bytes");
+    if (p.saved_pawn_pos.valid &&
+        (!std::isfinite(p.saved_pawn_pos.x) || !std::isfinite(p.saved_pawn_pos.y) ||
+         !std::isfinite(p.saved_pawn_pos.z) || !std::isfinite(p.saved_pawn_pos.yaw)))
+        return malformed(error, "saved pawn pose is not finite");
+    return true;
+}
+
+std::vector<uint8_t> encode_profile(const MeProfile& p) {
+    std::vector<uint8_t> out(kMeProfileFileBytes, 0);
+    std::copy_n(magic, 4, out.begin());
+    put16(out, 4, uint16_t(kMeProfileFormatVersion));
+    put32(out, 8, uint32_t(out.size()));
+    auto* payload = out.data() + header_bytes;
+    payload[0] = uint8_t(p.perf_mode);
+    payload[1] = uint8_t(p.language);
+    payload[2] = uint8_t(std::lround(p.look_sensitivity * 10.0f));
+    payload[3] = uint8_t((p.invert_y ? flag_invert_y : 0) |
+                         (p.subtitles_enabled ? flag_subtitles : 0) |
+                         (p.reticle == MeReticle::Dot ? flag_reticle_dot : 0) |
+                         (p.sp00_completed ? flag_sp00_completed : 0) |
+                         (p.saved_pawn_pos.valid ? flag_saved_pos : 0));
+    payload[4] = p.audio_volume;
+    payload[5] = p.sp00_best_challenge;
+    payload[6] = uint8_t(p.current_chapter);
+    payload[8] = uint8_t(p.total_play_seconds);
+    payload[9] = uint8_t(p.total_play_seconds >> 8);
+    payload[10] = uint8_t(p.total_play_seconds >> 16);
+    payload[11] = uint8_t(p.total_play_seconds >> 24);
+    payload[12] = uint8_t(p.last_checkpoint_name.size());
+    std::copy(p.last_checkpoint_name.begin(), p.last_checkpoint_name.end(), payload + 16);
+    if (p.saved_pawn_pos.valid) {
+        put_float_at(payload + 80, p.saved_pawn_pos.x);
+        put_float_at(payload + 84, p.saved_pawn_pos.y);
+        put_float_at(payload + 88, p.saved_pawn_pos.z);
+        put_float_at(payload + 92, p.saved_pawn_pos.yaw);
+    }
+    put32(out, 12, crc32(out.data(), out.size()));
+    return out;
+}
+
+bool zeroes(const uint8_t* p, size_t n) {
+    for (size_t i = 0; i < n; ++i)
+        if (p[i]) return false;
+    return true;
+}
+
+bool decode_profile(const uint8_t* bytes, size_t size, MeProfile& out, std::string& error) {
+    if (size != kMeProfileFileBytes) return malformed(error, "bad profile length");
+    if (!std::equal(magic, magic + 4, bytes)) return malformed(error, "bad profile magic");
+    if (get16(bytes + 4) != kMeProfileFormatVersion) return malformed(error, "unsupported profile version");
+    if (get16(bytes + 6) != 0) return malformed(error, "nonzero header flags");
+    if (get32(bytes + 8) != size) return malformed(error, "profile length word mismatch");
+    if (get32(bytes + 12) != crc32(bytes, size)) return malformed(error, "profile CRC mismatch");
+    const uint8_t* payload = bytes + header_bytes;
+    if (payload[0] > uint8_t(MePerfMode::Quality30) || payload[1] > uint8_t(MeHudLanguage::INT) ||
+        payload[6] > uint8_t(MeChapter::SP01)) return malformed(error, "bad enum value");
+    if (payload[2] < 5 || payload[2] > 20) return malformed(error, "bad sensitivity byte");
+    if (payload[3] & ~flags_mask) return malformed(error, "unknown profile flags");
+    if (payload[4] > 100 || payload[4] % 10) return malformed(error, "bad volume byte");
+    if (payload[12] > kMeCheckpointNameMax) return malformed(error, "bad checkpoint length");
+    if (!zeroes(payload + 7, 1) || !zeroes(payload + 13, 3) || !zeroes(payload + 96, 32))
+        return malformed(error, "nonzero reserved bytes");
+    if (!zeroes(payload + 16 + payload[12], kMeCheckpointNameMax - payload[12]))
+        return malformed(error, "nonzero checkpoint padding");
+
+    MeProfile p = default_me_profile();
+    p.perf_mode = MePerfMode(payload[0]);
+    p.language = MeHudLanguage(payload[1]);
+    p.look_sensitivity = payload[2] / 10.0f;
+    p.invert_y = (payload[3] & flag_invert_y) != 0;
+    p.subtitles_enabled = (payload[3] & flag_subtitles) != 0;
+    p.reticle = (payload[3] & flag_reticle_dot) ? MeReticle::Dot : MeReticle::Off;
+    p.sp00_completed = (payload[3] & flag_sp00_completed) != 0;
+    p.audio_volume = payload[4];
+    p.sp00_best_challenge = payload[5];
+    p.current_chapter = MeChapter(payload[6]);
+    p.total_play_seconds = get32(payload + 8);
+    p.last_checkpoint_name.assign(reinterpret_cast<const char*>(payload + 16), payload[12]);
+    if (payload[3] & flag_saved_pos) {
+        p.saved_pawn_pos.x = get_float(payload + 80);
+        p.saved_pawn_pos.y = get_float(payload + 84);
+        p.saved_pawn_pos.z = get_float(payload + 88);
+        p.saved_pawn_pos.yaw = get_float(payload + 92);
+        p.saved_pawn_pos.valid = true;
+        if (!std::isfinite(p.saved_pawn_pos.x) || !std::isfinite(p.saved_pawn_pos.y) ||
+            !std::isfinite(p.saved_pawn_pos.z) || !std::isfinite(p.saved_pawn_pos.yaw))
+            return malformed(error, "non-finite saved pawn pose");
+    } else if (!zeroes(payload + 80, 16)) {
+        return malformed(error, "nonzero invalid pawn pose");
+    }
+    out = p;
+    return true;
+}
+
+bool read_file(const std::string& path, std::vector<uint8_t>& out, std::string& error) {
+    out.clear();
+#ifdef __vita__
+    const auto fd = sceIoOpen(path.c_str(), SCE_O_RDONLY, 0);
+    if (fd < 0) return fail(error, "open-read", fd);
+    std::array<uint8_t, 512> buffer{};
+    for (;;) {
+        const int n = sceIoRead(fd, buffer.data(), buffer.size());
+        if (n < 0) {
+            fail(error, "read", n);
+            sceIoClose(fd);
+            out.clear();
+            return false;
+        }
+        if (!n) break;
+        out.insert(out.end(), buffer.begin(), buffer.begin() + n);
+        if (out.size() > 4096) {
+            sceIoClose(fd);
+            out.clear();
+            return malformed(error, "profile read exceeds size limit");
+        }
+    }
+    const int rc = sceIoClose(fd);
+    if (rc < 0) {
+        out.clear();
+        return fail(error, "close-read", rc);
+    }
+    return true;
+#else
+    const int fd = open(path.c_str(), O_RDONLY);
+    if (fd < 0) return fail(error, "open-read", -errno);
+    std::array<uint8_t, 512> buffer{};
+    for (;;) {
+        ssize_t n;
+        do { n = read(fd, buffer.data(), buffer.size()); } while (n < 0 && errno == EINTR);
+        if (n < 0) {
+            const int rc = -errno;
+            close(fd);
+            out.clear();
+            return fail(error, "read", rc);
+        }
+        if (!n) break;
+        out.insert(out.end(), buffer.begin(), buffer.begin() + n);
+        if (out.size() > 4096) {
+            close(fd);
+            out.clear();
+            return malformed(error, "profile read exceeds size limit");
+        }
+    }
+    if (close(fd)) {
+        out.clear();
+        return fail(error, "close-read", -errno);
+    }
+    return true;
+#endif
+}
+
+bool write_file_synced(const std::string& path, const std::vector<uint8_t>& bytes, std::string& error) {
+#ifdef __vita__
+    const auto fd = sceIoOpen(path.c_str(), SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0600);
+    if (fd < 0) return fail(error, "open-temp", fd);
+    size_t done = 0;
+    while (done < bytes.size()) {
+        const int n = sceIoWrite(fd, bytes.data() + done, bytes.size() - done);
+        if (n <= 0) {
+            fail(error, "write-temp", n ? n : -EIO);
+            sceIoClose(fd);
+            return false;
+        }
+        done += size_t(n);
+    }
+    int rc = sceIoSyncByFd(fd, 0);
+    if (rc < 0) {
+        fail(error, "sync-file", rc);
+        sceIoClose(fd);
+        return false;
+    }
+    rc = sceIoClose(fd);
+    if (rc < 0) return fail(error, "close-temp", rc);
+    return true;
+#else
+    const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0) return fail(error, "open-temp", -errno);
+    size_t done = 0;
+    while (done < bytes.size()) {
+        ssize_t n;
+        do { n = write(fd, bytes.data() + done, bytes.size() - done); } while (n < 0 && errno == EINTR);
+        if (n <= 0) {
+            const int rc = n < 0 ? -errno : -EIO;
+            fail(error, "write-temp", rc);
+            close(fd);
+            return false;
+        }
+        done += size_t(n);
+    }
+    if (fsync(fd)) {
+        const int rc = -errno;
+        fail(error, "sync-file", rc);
+        close(fd);
+        return false;
+    }
+    if (close(fd)) return fail(error, "close-temp", -errno);
+    return true;
+#endif
+}
+
+void remove_file(const std::string& path) {
+#ifdef __vita__
+    sceIoRemove(path.c_str());
+#else
+    unlink(path.c_str());
+#endif
+}
+
+bool rename_overwrite(const std::string& from, const std::string& to, std::string& error,
+                      const char* stage) {
+#ifdef __vita__
+    const int removed = sceIoRemove(to.c_str());
+    if (removed < 0 && uint32_t(removed) != sce_errno(ENOENT))
+        return fail(error, "remove-destination", removed);
+    const int rc = sceIoRename(from.c_str(), to.c_str());
+    if (rc < 0) return fail(error, stage, rc);
+    const int sync = sceIoSync("ux0:", 0);
+    if (sync < 0) return fail(error, "sync-device", sync);
+    return true;
+#else
+    if (std::rename(from.c_str(), to.c_str())) return fail(error, stage, -errno);
+    return true;
+#endif
+}
+
+bool copy_file_atomic(const std::string& from, const std::string& to, std::string& error) {
+    std::vector<uint8_t> bytes;
+    if (!read_file(from, bytes, error)) return false;
+    const std::string temp = to + ".tmp";
+    if (!write_file_synced(temp, bytes, error)) return false;
+    if (rename_overwrite(temp, to, error, "rename-backup")) return true;
+    remove_file(temp);
+    return false;
+}
+
+bool is_directory(const std::string& path) {
+#ifdef __vita__
+    SceIoStat st{};
+    return sceIoGetstat(path.c_str(), &st) >= 0 && SCE_S_ISDIR(st.st_mode);
+#else
+    struct stat st {};
+    return stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+#endif
+}
+
+bool mkdir_one(const std::string& path, std::string& error) {
+    if (is_directory(path)) return true;
+#ifdef __vita__
+    const int rc = sceIoMkdir(path.c_str(), 0777);
+    if (rc >= 0 || uint32_t(rc) == sce_errno(EEXIST))
+        return is_directory(path) || malformed(error, "mkdir path is not a directory");
+    return fail(error, "mkdir", rc);
+#else
+#ifdef _WIN32
+    const int rc = _mkdir(path.c_str());
+#else
+    const int rc = mkdir(path.c_str(), 0700);
+#endif
+    if (!rc || errno == EEXIST)
+        return is_directory(path) || malformed(error, "mkdir path is not a directory");
+    return fail(error, "mkdir", -errno);
+#endif
+}
+
+bool sync_directory(const std::string& dir, std::string& error) {
+#ifdef __vita__
+    const int rc = sceIoSync("ux0:", 0);
+    return rc >= 0 || fail(error, "sync-device", rc);
+#else
+    const int fd = open(dir.c_str(), O_RDONLY);
+    if (fd < 0) return fail(error, "open-dir", -errno);
+    bool ok = true;
+    if (fsync(fd)) ok = fail(error, "sync-dir", -errno);
+    if (close(fd)) ok = fail(error, "close-dir", -errno) && ok;
+    return ok;
+#endif
+}
+
+bool decode_file(const std::string& path, MeProfile& out, std::string& error) {
+    std::vector<uint8_t> bytes;
+    if (!read_file(path, bytes, error)) return false;
+    if (bytes.empty()) return malformed(error, "empty profile");
+    return decode_profile(bytes.data(), bytes.size(), out, error);
+}
+
+}  // namespace
+
+MeProfile default_me_profile() { return {}; }
+
+void reset_me_profile_progress(MeProfile& p) {
+    p.sp00_completed = false;
+    p.sp00_best_challenge = 0;
+    p.current_chapter = MeChapter::SP00;
+    p.last_checkpoint_name.clear();
+    p.saved_pawn_pos = {};
+    p.total_play_seconds = 0;
+}
+
+std::string me_profile_path(const std::string& dir) {
+    if (dir.empty() || dir.back() == '/') return dir + kMeProfileFilename;
+    return dir + "/" + kMeProfileFilename;
+}
+
+bool ensure_me_save_dir(const std::string& dir, std::string& error) {
+    error.clear();
+    if (dir.empty()) return malformed(error, "empty save directory");
+    for (size_t i = 1; i <= dir.size(); ++i) {
+        if (i != dir.size() && dir[i] != '/') continue;
+        const std::string prefix = dir.substr(0, i);
+        if (prefix.empty() || prefix == "/" || prefix.back() == ':') continue;
+        if (!mkdir_one(prefix, error)) return false;
+    }
+    return true;
+}
+
+bool save_me_profile(const std::string& dir, const MeProfile& profile, std::string& error) {
+    error.clear();
+    if (!validate_profile(profile, error)) return false;
+    if (!ensure_me_save_dir(dir, error)) return false;
+    const std::string path = me_profile_path(dir);
+    const std::string temp = path + ".tmp";
+    const std::string backup = path + ".bak";
+    const auto bytes = encode_profile(profile);
+    if (!write_file_synced(temp, bytes, error)) {
+        remove_file(temp);
+        return false;
+    }
+
+    // Only a complete, valid current primary may replace the recovery backup.
+    MeProfile previous;
+    std::string ignored;
+    if (decode_file(path, previous, ignored) && !copy_file_atomic(path, backup, error)) {
+        remove_file(temp);
+        return false;
+    }
+
+    if (!rename_overwrite(temp, path, error, "rename-primary")) {
+        remove_file(temp);
+        return false;
+    }
+    return sync_directory(dir, error);
+}
+
+bool load_me_profile(const std::string& dir, MeProfile& out, std::string& error) {
+    error.clear();
+    const std::string path = me_profile_path(dir);
+    MeProfile loaded;
+    std::string primary_error;
+    if (decode_file(path, loaded, primary_error)) {
+        out = loaded;
+        return true;
+    }
+    std::string backup_error;
+    if (decode_file(path + ".bak", loaded, backup_error)) {
+        out = loaded;
+        return true;
+    }
+    out = default_me_profile();
+    if (!primary_error.empty()) error += "primary: " + primary_error;
+    if (!backup_error.empty()) {
+        if (!error.empty()) error += "; ";
+        error += "backup: " + backup_error;
+    }
+    if (error.empty()) error = "no readable profile";
+    return false;
+}
+
+}  // namespace amr
