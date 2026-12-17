@@ -28,7 +28,8 @@ namespace {
 constexpr const char* root = AMR_VITA_DATA_ROOT;
 FILE* scene_log = nullptr;
 
-// Use the same application clock requests as the main GXM entry point.
+// Request the maximum application clocks. ScePower rejects a 222 MHz GPU
+// crossbar (rc -2144665600, left at 111); 166 is the highest accepted step.
 // Restore the previous settings before idling, including on setup failures.
 struct SceneClocks {
     struct Clock {
@@ -41,7 +42,7 @@ struct SceneClocks {
         {"arm", scePowerGetArmClockFrequency, scePowerSetArmClockFrequency, 444, 0},
         {"bus", scePowerGetBusClockFrequency, scePowerSetBusClockFrequency, 222, 0},
         {"gpu", scePowerGetGpuClockFrequency, scePowerSetGpuClockFrequency, 222, 0},
-        {"xbar", scePowerGetGpuXbarClockFrequency, scePowerSetGpuXbarClockFrequency, 222, 0},
+        {"xbar", scePowerGetGpuXbarClockFrequency, scePowerSetGpuXbarClockFrequency, 166, 0},
     };
     FILE* file;
     explicit SceneClocks(FILE* f) : file(f) {

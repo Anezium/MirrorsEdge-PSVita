@@ -1,6 +1,7 @@
 #include "vita/me_characters.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 #include "core/animtree.h"
@@ -31,6 +32,36 @@ bool mesh_matrix(World& w, Object* component, Vec3 origin, Rot3 angles, Mat4& ou
         out.m[i*4+2] = v.z;
     }
     return true;
+}
+
+constexpr float kNpcNearSq = 1500.f * 1500.f;
+constexpr float kNpcFarRate = 20.f;
+
+struct SkinSegment {
+    const AliceMesh* mesh;
+    const std::vector<Mat4>* palette;
+    const std::vector<float>* normals;
+    AliceDrawVertex* out;
+    size_t count;
+};
+
+// Skin [lo, hi) of the concatenated segment vertex list.
+void skin_span(const SkinSegment* segments, size_t count, size_t lo, size_t hi) {
+    size_t base = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const auto& s = segments[i];
+        const size_t b = std::max(lo, base), e = std::min(hi, base + s.count);
+        if (b < e) alice_skin_vertices_range(*s.mesh, *s.palette, *s.normals, s.out, b - base, e - base);
+        base += s.count;
+    }
+}
+
+// Copy exactly the fields the skinner owns (position, UV, normal bytes).
+void copy_skinned(const AliceDrawVertex* src, AliceDrawVertex* dst, size_t n) {
+    for (size_t i = 0; i < n; ++i) {
+        std::memcpy(dst + i, src + i, 16);
+        std::memcpy(&dst[i].nx, &src[i].nx, 3);
+    }
 }
 }  // namespace
 
@@ -97,22 +128,51 @@ bool MeCharacters::skin(AliceDrawVertex* arms, AliceDrawVertex* legs, AliceDrawV
     for (size_t i = 0; i < pose_.size(); ++i)
         palette_[i] = mat4_mul(placement_, mat4_mul(mat4_from_xform(pose_[i]), upper.bones[i].inv_bind));
     alice_normal_palette(palette_, &normals_);
-    const auto player = [&] {
-        alice_skin_vertices_range(upper, palette_, normals_, arms, 0, upper.vertices.size());
-        alice_skin_vertices_range(parts[0], palette_, normals_, legs, 0, parts[0].vertices.size());
+    SkinSegment segments[3] = {
+        {&upper, &palette_, &normals_, arms, upper.vertices.size()},
+        {&parts[0], &palette_, &normals_, legs, parts[0].vertices.size()},
+        {},
     };
-    if (!visible[0]) {
-        player();
-        return true;
+    size_t count = 2;
+    NpcSlot* slot = nullptr;
+    if (visible[0]) {
+        // A distant idle Celeste samples her clip at a fixed rate; near the
+        // player (or after any placement change) every frame gets a new pose.
+        float key = npc_time_;
+        const float dx = npc_placement_.m[12] - placement_.m[12];
+        const float dy = npc_placement_.m[13] - placement_.m[13];
+        const float dz = npc_placement_.m[14] - placement_.m[14];
+        if (dx*dx + dy*dy + dz*dz > kNpcNearSq) key = std::floor(npc_time_ * kNpcFarRate) / kNpcFarRate;
+        if (!stage_serial_ || key != stage_time_ ||
+            std::memcmp(&npc_placement_, &stage_placement_, sizeof(Mat4))) {
+            alice_pose(npcs[0], stand_, key, true, false, &npc_pose_);
+            alice_skin_palette(npcs[0], npc_pose_, npc_placement_, &npc_palette_);
+            alice_normal_palette(npc_palette_, &npc_normals_);
+            npc_stage_.resize(npcs[0].vertices.size());
+            segments[count++] = {&npcs[0], &npc_palette_, &npc_normals_, npc_stage_.data(), npc_stage_.size()};
+            stage_time_ = key;
+            stage_placement_ = npc_placement_;
+            ++stage_serial_;
+        }
+        slot = &npc_slots_[npc_slots_[0].dst == npc ? 0 : npc_slots_[1].dst == npc ? 1 :
+                           npc_slots_[0].use <= npc_slots_[1].use ? 0 : 1];
     }
-    // Disjoint streams and scratch. The render owner joins before submitting
-    // this slot to GXM, including on worker failure or single-lane fallback.
-    workers_->run_auxiliary(player, [&] {
-        alice_pose(npcs[0], stand_, npc_time_, true, false, &npc_pose_);
-        alice_skin_palette(npcs[0], npc_pose_, npc_placement_, &npc_palette_);
-        alice_normal_palette(npc_palette_, &npc_normals_);
-        alice_skin_vertices_range(npcs[0], npc_palette_, npc_normals_, npc, 0, npcs[0].vertices.size());
-    });
+    size_t total = 0;
+    for (size_t i = 0; i < count; ++i) total += segments[i].count;
+    const size_t half = total / 2;
+    // Disjoint vertex ranges of disjoint streams; the palettes are read-only.
+    // The render owner joins before submitting this slot to GXM, including on
+    // worker failure or the single-lane fallback.
+    workers_->run_auxiliary([&] { skin_span(segments, count, 0, half); },
+                            [&] { skin_span(segments, count, half, total); });
+    if (slot) {
+        if (slot->dst != npc || slot->serial != stage_serial_) {
+            copy_skinned(npc_stage_.data(), npc, npc_stage_.size());
+            slot->dst = npc;
+            slot->serial = stage_serial_;
+        }
+        slot->use = ++use_clock_;
+    }
     return true;
 }
 }  // namespace amr::vita

@@ -31,6 +31,14 @@ private:
     std::vector<Mat4> palette_, npc_palette_;
     std::vector<float> normals_, npc_normals_;
     std::unique_ptr<SkinWorkers> workers_;
+    // Celeste is skinned once per pose key into cached staging, then copied
+    // into each GPU-visible ring slot that still holds an older key.
+    struct NpcSlot { AliceDrawVertex* dst = nullptr; uint64_t serial = 0, use = 0; };
+    std::vector<AliceDrawVertex> npc_stage_;
+    Mat4 stage_placement_;
+    float stage_time_ = 0;
+    uint64_t stage_serial_ = 0, use_clock_ = 0;
+    NpcSlot npc_slots_[2];
     uint64_t revision_ = ~uint64_t(0);
     Object* celeste_ = nullptr;
     void bind_celeste(World& world);
