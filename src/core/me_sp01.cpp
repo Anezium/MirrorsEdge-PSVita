@@ -380,6 +380,8 @@ Session::Session(MeRuntime& runtime)
 
 Session::~Session() {
     if (scene.world.kismet()) scene.world.kismet()->set_action_observer({});
+    if (hud_)
+        if (auto* audio = audio_instance(*runtime_.vm)) audio->set_voice_observer({});
     player_.reset();
     streaming.reset();
     set_retail_extent(previous_extent_);
@@ -456,16 +458,19 @@ void Session::prepare(const Levels& levels, const std::string& root) {
     for (const auto& pkg : lk.packages()) pkg->release_bytes();
     streaming->set_event_sink([this](const StreamingEvent& change) { stream_changed(change); });
     w.kismet()->set_action_observer([this](Object* op, int pin) {
-        if (op->package != scene.world.world_info()->package) return;
-        if (op->cls->name == names().make("SeqAct_MultiLevelStreaming") ||
-            op->cls->name == names().make("SeqAct_DisableLoadFromLastCheckpoint") ||
-            op->cls->name == names().make("SeqAct_TdCheckpoint"))
-            actions.emplace_back(op->export_index + 1, pin);
-        if (op->cls->name == names().make("SeqAct_TdCheckpoint")) {
-            auto targets = scene.world.kismet()->linked_object_values(op, "Checkpoint");
-            if (targets.size() != 1 || !targets.front()) throw std::runtime_error("invalid checkpoint link");
-            select_checkpoint(targets.front());
+        if (op->package == scene.world.world_info()->package) {
+            if (op->cls->name == names().make("SeqAct_MultiLevelStreaming") ||
+                op->cls->name == names().make("SeqAct_DisableLoadFromLastCheckpoint") ||
+                op->cls->name == names().make("SeqAct_TdCheckpoint"))
+                actions.emplace_back(op->export_index + 1, pin);
+            if (op->cls->name == names().make("SeqAct_TdCheckpoint")) {
+                auto targets = scene.world.kismet()->linked_object_values(op, "Checkpoint");
+                if (targets.size() != 1 || !targets.front()) throw std::runtime_error("invalid checkpoint link");
+                select_checkpoint(targets.front());
+            }
         }
+        tutorial_action(op, pin);
+        if (action_observer_) action_observer_(op, pin);
     });
 }
 
@@ -506,6 +511,63 @@ void Session::select_checkpoint(Object* start) {
     if (!weight || !active || weight->pk != PropKind::Int || active->pk != PropKind::Int)
         throw std::runtime_error("invalid checkpoint weight fields");
     std::memcpy(state_.manager->props + active->offset, start->props + weight->offset, sizeof(int32_t));
+    if (checkpoint_observer_) checkpoint_observer_(active_checkpoint());
+}
+
+namespace {
+uint32_t hud_milliseconds(double seconds) {
+    if (!(seconds > 0) || seconds > UINT32_MAX / 1000.) return 0;
+    return uint32_t(std::max(1., std::round(seconds * 1000.)));
+}
+}  // namespace
+
+void Session::tutorial_action(Object* op, int input) {
+    if (!hud_ || !op || op->cls != tutorial_messages_ || !op->props) return;
+    auto* p = scene.world.prop_of(op, "TutorialMessage");
+    if (!p || p->pk != PropKind::Str) return;
+    const auto key = str_get(*reinterpret_cast<const ScriptArray*>(op->props + p->offset));
+    if (input != 0 || key.empty()) hud_->clear_prompt();
+    else if (hud_->state().prompt.empty() || scene.world.get_bool(op, "bReplaceCurrentMessage"))
+        hud_->prompt(key, hud_milliseconds(scene.world.get_float(op, "Duration")));
+}
+
+MeHud& Session::enable_hud(MeHudLanguage language) {
+    auto* audio = audio_instance(*runtime_.vm);
+    auto* messages = runtime_.linker.find_class("TdGame.SeqAct_TdTutorialMessage");
+    if (!audio || !messages || !scene.world.kismet() || hud_ || player_)
+        throw std::logic_error("HUD requires a prepared Edge story before login");
+    hud_ = std::make_unique<MeHud>(runtime_.config, language);
+    tutorial_messages_ = messages;
+    auto* client = runtime_.linker.find_class("TdGame.TdGameUISceneClient");
+    auto* message = runtime_.linker.find_class("TdGame.TdUIScene_TutorialHUDMessage");
+    if (!client || !message) throw std::runtime_error("missing tutorial HUD classes");
+    state_.scene_client = runtime_.vm->new_object(client, scene.world.game_engine(), names().make("SceneClient"));
+    state_.tutorial_message = runtime_.vm->new_object(message, state_.scene_client, names().make("TutorialMessage"));
+    scene.world.set_object(state_.tutorial_message, "SceneClient", state_.scene_client);
+    state_.hud = hud_.get();
+    hud_->enter_game();
+    hud_->set_resume_only(true);
+    audio->set_voice_observer([this](const AudioMixer::Event& e) {
+        using Kind = AudioMixer::Event::Kind;
+        if (e.kind == Kind::Start) {
+            // SP01 voices live in several A_VO banks rather than the single
+            // SP00 package prefix. MeHud::voice rejects rows without captions.
+            if (e.wave.compare(0, 4, "A_VO") != 0) return;
+            if (hud_->voice(e.wave.substr(e.wave.find_last_of('.') + 1), hud_milliseconds(e.duration))) {
+                caption_instance_ = e.instance;
+                caption_leaf_ = e.leaf;
+            }
+        } else if (e.instance == caption_instance_ && (e.leaf < 0 || e.leaf == caption_leaf_)) {
+            hud_->stop_subtitles();
+            caption_instance_ = 0;
+        }
+    });
+    return *hud_;
+}
+
+MeHudAction Session::press_hud(MeHudKey key) {
+    if (!hud_ || !player_) throw std::logic_error("no active Edge HUD");
+    return hud_->press(key);
 }
 
 GameStartup Session::start() {

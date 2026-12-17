@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <iosfwd>
 #include <memory>
 #include <string>
@@ -37,6 +38,14 @@ public:
     bool player_view(PlayerCameraPOV& view, std::string& error) const;
     float near_clip() const { return state_.near_clip; }
 
+    using CheckpointObserver = std::function<void(const std::string&)>;
+    using ActionObserver = std::function<void(Object*, int)>;
+    void set_checkpoint_observer(CheckpointObserver observer) { checkpoint_observer_ = std::move(observer); }
+    void set_action_observer(ActionObserver observer) { action_observer_ = std::move(observer); }
+    MeHud& enable_hud(MeHudLanguage language);
+    MeHudAction press_hud(MeHudKey key);
+    MeHud* hud() { return hud_.get(); }
+
     MeWorld scene;
     std::unique_ptr<Streaming> streaming;
     std::vector<StreamingEvent> changes;
@@ -53,6 +62,13 @@ private:
     std::unique_ptr<MeParkourInput> pt2_input_;
     uint32_t held_ = 0;
     std::unique_ptr<LocalPlayer> player_;
+    std::unique_ptr<MeHud> hud_;
+    Class* tutorial_messages_ = nullptr;
+    uint32_t caption_instance_ = 0;
+    int caption_leaf_ = -1;
+    CheckpointObserver checkpoint_observer_;
+    ActionObserver action_observer_;
+    void tutorial_action(Object* op, int input);
     void stream_changed(const StreamingEvent& change);
     void load_collision(const std::string& level, const std::string& directory);
     void select_checkpoint(Object* start);
