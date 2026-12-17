@@ -30,6 +30,7 @@ struct SceneAppOptions {
     const MePost* me_post = nullptr;
 #ifdef ME_VITA
     MeWorld* me_world = nullptr;
+    class Sp01VitaSession* me_sp01 = nullptr;
     MeHud* me_hud = nullptr;
     class MeAudioBridge* me_audio = nullptr;
 #endif

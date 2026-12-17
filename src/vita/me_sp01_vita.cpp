@@ -57,6 +57,24 @@ bool pt1_only_map(const std::string& name) {
     return std::find(std::begin(names), std::end(names), name) != std::end(names);
 }
 
+struct Sp01SkinSegment {
+    const AliceMesh* mesh;
+    const std::vector<Mat4>* palette;
+    const std::vector<float>* normals;
+    AliceDrawVertex* out;
+    size_t count;
+};
+
+void skin_sp01_span(const Sp01SkinSegment* segments, size_t count, size_t lo, size_t hi) {
+    size_t base = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const auto& s = segments[i];
+        const size_t b = std::max(lo, base), e = std::min(hi, base + s.count);
+        if (b < e) alice_skin_vertices_range(*s.mesh, *s.palette, *s.normals, s.out, b - base, e - base);
+        base += s.count;
+    }
+}
+
 bool pt2_arrival(const std::string& name) {
     static const char* const names[] = {
         "Edge_Pt2", "Edge_Pt2_Art", "Edge_Pt2_Lw", "Edge_Pt2_Bac", "Edge_Pt2_Aud",
@@ -149,21 +167,24 @@ bool Sp01VitaCharacters::skin(AliceDrawVertex* arms, AliceDrawVertex* legs, Alic
     for (size_t i = 0; i < pose_.size(); ++i)
         palette_[i] = mat4_mul(placement_, mat4_mul(mat4_from_xform(pose_[i]), upper.bones[i].inv_bind));
     alice_normal_palette(palette_, &normals_);
-    const auto player = [&] {
-        alice_skin_vertices_range(upper, palette_, normals_, arms, 0, upper.vertices.size());
-        alice_skin_vertices_range(parts[0], palette_, normals_, legs, 0, parts[0].vertices.size());
+    Sp01SkinSegment segments[3] = {
+        {&upper, &palette_, &normals_, arms, upper.vertices.size()},
+        {&parts[0], &palette_, &normals_, legs, parts[0].vertices.size()},
+        {},
     };
-    if (!npc_available() || !visible[0]) {
-        player();
-        return true;
-    }
-    if (!npc) return false;
-    workers_->run_auxiliary(player, [&] {
+    size_t count = 2;
+    if (npc_available() && visible[0]) {
+        if (!npc) return false;
         alice_pose(npcs[0], stand_, npc_time_, true, false, &npc_pose_);
         alice_skin_palette(npcs[0], npc_pose_, npc_placement_, &npc_palette_);
         alice_normal_palette(npc_palette_, &npc_normals_);
-        alice_skin_vertices_range(npcs[0], npc_palette_, npc_normals_, npc, 0, npcs[0].vertices.size());
-    });
+        segments[count++] = {&npcs[0], &npc_palette_, &npc_normals_, npc, npcs[0].vertices.size()};
+    }
+    size_t total = 0;
+    for (size_t i = 0; i < count; ++i) total += segments[i].count;
+    const size_t half = total / 2;
+    workers_->run_auxiliary([&] { skin_sp01_span(segments, count, 0, half); },
+                            [&] { skin_sp01_span(segments, count, half, total); });
     return true;
 }
 

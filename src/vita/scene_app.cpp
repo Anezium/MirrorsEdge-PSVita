@@ -19,6 +19,7 @@
 #include "vita/me_audio_bridge.h"
 #include "vita/me_characters.h"
 #include "vita/me_hud_gxm.h"
+#include "vita/me_sp01_vita.h"
 #endif
 #include "vita/camera.h"
 #include "vita/render.h"
@@ -55,27 +56,49 @@ void log_line(LogFn log, const char* fmt, ...) {
 }
 
 #ifdef ME_VITA
-bool live_view(MeWorld& session, SceneBindingPlan& plan, Renderer& renderer, Camera& camera, LogFn log) {
+uint8_t shape_look_axis(uint8_t value, float sensitivity, bool invert) {
+    const int centered = int(value) - 128;
+    const int scaled = int(std::lround(centered * sensitivity * (invert ? -1.0f : 1.0f)));
+    return uint8_t(std::max(0, std::min(255, 128 + scaled)));
+}
+
+bool live_view_me(const SceneAppOptions& options, SceneBindingPlan& plan, Renderer& renderer,
+                  Camera& camera, LogFn log) {
     PlayerCameraPOV view;
     std::string error;
-    if (!session.player_view(view, error)) {
-        log_line(log, "SP00 live view failed: %s", error.c_str());
-        return false;
+    if (options.me_sp01) {
+        if (!options.me_sp01->player_view(view, error)) {
+            log_line(log, "SP01 live view failed: %s", error.c_str());
+            return false;
+        }
+        const auto& bindings = options.me_sp01->sync_bindings(plan);
+        if (!options.me_sp01->bindings_complete()) {
+            log_line(log, "SP01 live unresolved or stale scene bindings (%u)", unsigned(bindings.size()));
+            return false;
+        }
+        renderer.apply_scene_snapshot(bindings);
+        camera.znear = options.me_sp01->near_clip();
+    } else {
+        auto& session = *options.me_world;
+        if (!session.player_view(view, error)) {
+            log_line(log, "SP00 live view failed: %s", error.c_str());
+            return false;
+        }
+        const auto& bindings = plan.sync(session.world, nullptr);
+        if (bindings.size() != 29 || std::any_of(bindings.begin(), bindings.end(),
+                                                [](const auto& binding) { return !binding.resolved; })) {
+            log_line(log, "SP00 live unresolved or stale scene bindings (%u)", unsigned(bindings.size()));
+            return false;
+        }
+        renderer.apply_scene_snapshot(bindings);
+        camera.znear = session.near_clip();
     }
-    const auto& bindings = plan.sync(session.world, nullptr);
-    if (bindings.size() != 29 || std::any_of(bindings.begin(), bindings.end(),
-                                            [](const auto& binding) { return !binding.resolved; })) {
-        log_line(log, "SP00 live unresolved or stale scene bindings (%u)", unsigned(bindings.size()));
-        return false;
-    }
-    renderer.apply_scene_snapshot(bindings);
     camera.x = view.location.x;
     camera.y = view.location.y;
     camera.z = view.location.z;
     camera.yaw = ue_rotator_to_radians(view.rotation.yaw);
     camera.pitch = ue_rotator_to_radians(view.rotation.pitch);
     camera.fov_y = camera_vertical_fov(view.fov, 960.f / 544.f);
-    camera.znear = session.near_clip();
     return true;
 }
 #endif
@@ -145,6 +168,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     Camera camera;
     if (options.far_clip > camera.znear) camera.zfar = options.far_clip;
 #ifdef ME_VITA
+    const bool live_me = options.me_world != nullptr || options.me_sp01 != nullptr;
+    const char* live_tag = options.me_sp01 ? "SP01" : "SP00";
     MeHudGxm hud_stream;
     MeCharacters cast;
     auto* hud = options.me_hud;
@@ -158,28 +183,47 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     std::string previous_prompt, previous_subtitle;
     bool npc_visible = false;
     double hud_ms = 0;
-    if (options.me_world) {
-        if (scripted || options.qualification || !live_view(*options.me_world, plan, renderer, camera, log)) return 1;
+    if (live_me) {
+        if (scripted || options.qualification || !live_view_me(options, plan, renderer, camera, log)) return 1;
         if (!hud || !options.me_audio || !hud_stream.init(renderer) || !hud_stream.sync(*hud)) {
-            log_line(log, "SP00 HUD init failed");
+            log_line(log, "%s HUD init failed", live_tag);
             return 1;
         }
         renderer.me_hud = &hud_stream;
-        log_line(log, "SP00 live HUD FRA batches=%u", unsigned(hud_stream.batch_count()));
+        log_line(log, "%s live HUD %s batches=%u", live_tag,
+                 hud->state().language == MeHudLanguage::FRA ? "FRA" : "INT",
+                 unsigned(hud_stream.batch_count()));
         const auto dir = options.texture_dir + "/characters";
         set_skin_impl(SkinImpl::Neon);
-        if (!cast.load(options.me_world->world, dir, why) ||
-            !renderer.upload_character(cast.upper, dir, log) ||
-            !renderer.upload_character_parts(cast.parts, dir, log) ||
-            !renderer.upload_npc_meshes(cast.npcs, {0}, dir, log)) {
-            log_line(log, "SP00 characters failed: %s %s", why.c_str(), renderer.error());
-            return 1;
+        if (options.me_sp01) {
+            auto& sp01_cast = options.me_sp01->characters();
+            if (!options.me_sp01->load_characters(why) ||
+                !renderer.upload_character(sp01_cast.upper, dir, log) ||
+                !renderer.upload_character_parts(sp01_cast.parts, dir, log) ||
+                (sp01_cast.npc_available() && !renderer.upload_npc_meshes(sp01_cast.npcs, {0}, dir, log))) {
+                log_line(log, "SP01 characters failed: %s %s", why.c_str(), renderer.error());
+                return 1;
+            }
+            renderer.set_character_visible(true);
+            if (sp01_cast.npc_available()) renderer.set_npc_visible(sp01_cast.visible);
+            log_line(log, "SP01 live rigs upper=%u lower=%u celeste=%u",
+                     unsigned(sp01_cast.upper.vertices.size()),
+                     unsigned(sp01_cast.parts[0].vertices.size()),
+                     sp01_cast.npc_available() ? unsigned(sp01_cast.npcs[0].vertices.size()) : 0u);
+        } else {
+            if (!cast.load(options.me_world->world, dir, why) ||
+                !renderer.upload_character(cast.upper, dir, log) ||
+                !renderer.upload_character_parts(cast.parts, dir, log) ||
+                !renderer.upload_npc_meshes(cast.npcs, {0}, dir, log)) {
+                log_line(log, "SP00 characters failed: %s %s", why.c_str(), renderer.error());
+                return 1;
+            }
+            renderer.set_character_visible(true);
+            renderer.set_npc_visible(cast.visible);
+            log_line(log, "SP00 live rigs upper=%u lower=%u celeste=%u",
+                     unsigned(cast.upper.vertices.size()), unsigned(cast.parts[0].vertices.size()),
+                     unsigned(cast.npcs[0].vertices.size()));
         }
-        renderer.set_character_visible(true);
-        renderer.set_npc_visible(cast.visible);
-        log_line(log, "SP00 live rigs upper=%u lower=%u celeste=%u",
-                 unsigned(cast.upper.vertices.size()), unsigned(cast.parts[0].vertices.size()),
-                 unsigned(cast.npcs[0].vertices.size()));
     } else
 #endif
     if (scripted) {
@@ -232,7 +276,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     bool done = false;
 #ifdef ME_VITA
     // Destroy the owner first on every exit, including an exception from the VM.
-    FramePipeline render_owner(options.me_world != nullptr);
+    FramePipeline render_owner(live_me);
     auto record_interval = [&](double ms) {
         if (frame_ms.size() < 4096) frame_ms.push_back(ms);
         else frame_ms[size_t(frames - 1) % frame_ms.size()] = ms;
@@ -260,7 +304,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
 #ifdef ME_VITA
         // Inspect the authored full-strength LOI tint without simulating the
         // tutorial controller's distance, hint or checkpoint state.
-        if (!options.me_world) renderer.set_runner_vision((pad.buttons & SCE_CTRL_SQUARE) != 0);
+        if (!live_me) renderer.set_runner_vision((pad.buttons & SCE_CTRL_SQUARE) != 0);
 #endif
         const unsigned long long tick = now_us();
         const double wall_ms = double(tick - last) / 1000.0;
@@ -270,12 +314,17 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         last = tick;
 
 #ifdef ME_VITA
-        if (options.me_world) {
+        if (live_me) {
             if (frames) record_interval(wall_ms);
             const uint32_t pressed = pad.buttons & ~previous_buttons;
             previous_buttons = pad.buttons;
             const bool was_paused = hud->state().menu != MeHudMenu::None;
-            auto menu_key = [&](MeHudKey key) { options.me_world->press_hud(key); };
+            auto menu_key = [&](MeHudKey key) {
+                const auto action = options.me_sp01 ? options.me_sp01->press_hud(key)
+                                                    : options.me_world->press_hud(key);
+                if (action == MeHudAction::OptionChanged && hud->profile())
+                    options.me_audio->set_master_volume(hud->profile()->audio_volume / 100.0f);
+            };
             if (pressed & SCE_CTRL_START) menu_key(MeHudKey::Start);
             else if (pressed & SCE_CTRL_SELECT) menu_key(MeHudKey::Select);
             else if (was_paused) {
@@ -283,11 +332,13 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 else if (pressed & SCE_CTRL_CIRCLE) menu_key(MeHudKey::Circle);
                 else if (pressed & SCE_CTRL_UP) menu_key(MeHudKey::Up);
                 else if (pressed & SCE_CTRL_DOWN) menu_key(MeHudKey::Down);
+                else if (pressed & SCE_CTRL_LEFT) menu_key(MeHudKey::Left);
+                else if (pressed & SCE_CTRL_RIGHT) menu_key(MeHudKey::Right);
             }
             const bool paused = hud->state().menu != MeHudMenu::None;
             if (paused != was_paused) {
                 options.me_audio->set_paused(paused);
-                log_line(log, "SP00 live pause=%d", int(paused));
+                log_line(log, "%s live pause=%d", live_tag, int(paused));
             }
             PadSample sample;
             sample.dt = std::max(dt, 1.f / 240.f);
@@ -295,6 +346,10 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             sample.ly = pad.ly;
             sample.rx = pad.rx;
             sample.ry = pad.ry;
+            if (const auto* profile = hud->profile()) {
+                sample.rx = shape_look_axis(sample.rx, profile->look_sensitivity, false);
+                sample.ry = shape_look_axis(sample.ry, profile->look_sensitivity, profile->invert_y);
+            }
             // Standard polling returns TRIGGER; L1/R1 are Ext2-only bits.
             if (pad.buttons & SCE_CTRL_LTRIGGER) sample.buttons |= MeL1;
             if (pad.buttons & SCE_CTRL_RTRIGGER) sample.buttons |= MeL2;
@@ -305,20 +360,29 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             if (pad.buttons & SCE_CTRL_SQUARE) sample.buttons |= MeSquare;
             if (pad.buttons & SCE_CTRL_TRIANGLE) sample.buttons |= MeTriangle;
             if (paused || was_paused) {
-                if (!options.me_audio->pump(sample.dt)) return 1;
-            } else {
                 hud_ms += double(sample.dt) * 1000.;
                 const auto elapsed = uint32_t(hud_ms);
                 hud_ms -= elapsed;
                 hud->tick(elapsed);
-                perf::RootTickScope scope(&phases);
-                options.me_world->tick_pad(sample);
+                if (!options.me_audio->pump(sample.dt)) return 1;
+            } else {
+                if (options.me_sp01) {
+                    perf::RootTickScope scope(&phases);
+                    if (!options.me_sp01->tick_pad(sample)) return 1;
+                } else {
+                    hud_ms += double(sample.dt) * 1000.;
+                    const auto elapsed = uint32_t(hud_ms);
+                    hud_ms -= elapsed;
+                    hud->tick(elapsed);
+                    perf::RootTickScope scope(&phases);
+                    options.me_world->tick_pad(sample);
+                }
             }
             if (previous_prompt != hud->state().prompt || previous_subtitle != hud->state().subtitle) {
                 previous_prompt = hud->state().prompt;
                 previous_subtitle = hud->state().subtitle;
-                log_line(log, "SP00 live HUD frame=%d prompt=%.116s voice=%.76s",
-                         frames + 1, previous_prompt.c_str(), previous_subtitle.c_str());
+                log_line(log, "%s live HUD frame=%d prompt=%.116s voice=%.76s",
+                         live_tag, frames + 1, previous_prompt.c_str(), previous_subtitle.c_str());
             }
             const auto simulated = now_us();
             // N+1 may simulate during N's skin and submission. Do not mutate
@@ -327,31 +391,46 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             const auto joined = now_us();
             join_us += joined - simulated;
             if (frames && frames % 60 == 0) {
-                log_line(log, "SP00 skin %.3f ms previous wait %.3f ms join %.3f ms",
-                         skin_us / 60000., previous_wait_ms / 60., join_us / 60000.);
+                log_line(log, "%s skin %.3f ms previous wait %.3f ms join %.3f ms",
+                         live_tag, skin_us / 60000., previous_wait_ms / 60., join_us / 60000.);
                 skin_us = join_us = 0;
                 previous_wait_ms = 0;
             }
-            if (!live_view(*options.me_world, plan, renderer, camera, log)) return 1;
-            if (!cast.capture(options.me_world->world)) {
-                log_line(log, "SP00 live pose capture failed");
-                return 1;
+            if (!live_view_me(options, plan, renderer, camera, log)) return 1;
+            if (options.me_sp01) {
+                if (!options.me_sp01->capture_characters(why)) {
+                    log_line(log, "SP01 live pose capture failed: %s", why.c_str());
+                    return 1;
+                }
+                auto& sp01_cast = options.me_sp01->characters();
+                if (sp01_cast.npc_available() && npc_visible != bool(sp01_cast.visible[0])) {
+                    npc_visible = sp01_cast.visible[0];
+                    renderer.set_npc_visible(sp01_cast.visible);
+                    log_line(log, "SP01 Celeste visible=%d frame=%d", int(npc_visible), frames + 1);
+                }
+            } else {
+                if (!cast.capture(options.me_world->world)) {
+                    log_line(log, "SP00 live pose capture failed");
+                    return 1;
+                }
+                if (npc_visible != bool(cast.visible[0])) {
+                    npc_visible = cast.visible[0];
+                    renderer.set_npc_visible(cast.visible);
+                    log_line(log, "SP00 Celeste visible=%d frame=%d", int(npc_visible), frames + 1);
+                }
             }
             hud_stream.stage(*hud);
-            if (npc_visible != bool(cast.visible[0])) {
-                npc_visible = cast.visible[0];
-                renderer.set_npc_visible(cast.visible);
-                log_line(log, "SP00 Celeste visible=%d frame=%d", int(npc_visible), frames + 1);
-            }
             tick_us += simulated - tick;
             sync_us += now_us() - joined;
-            auto& w = options.me_world->world;
+            auto& w = options.me_sp01 ? options.me_sp01->story().scene.world : options.me_world->world;
             auto* pawn = w.get_object(w.local_player()->controller(), "Pawn");
             const int move = w.get_byte(pawn, "MovementState");
-            const int track = w.get_byte(w.get_object(w.world_info(), "Game"), "ActiveMovementChallenge");
-            if (track != previous_track) {
-                log_line(log, "SP00 live challenge frame=%d track=%d", frames + 1, track);
-                previous_track = track;
+            if (options.me_world) {
+                const int track = w.get_byte(w.get_object(w.world_info(), "Game"), "ActiveMovementChallenge");
+                if (track != previous_track) {
+                    log_line(log, "SP00 live challenge frame=%d track=%d", frames + 1, track);
+                    previous_track = track;
+                }
             }
             // Charge a wall interval to the frame that just finished, not
             // to the input sampled at the end of that interval.
@@ -369,23 +448,23 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             last_position = pos;
             have_position = true;
             if (move != previous_move) {
-                log_line(log, "SP00 move frame=%d state=%d pos=%.1f,%.1f,%.1f buttons=%u",
-                         frames + 1, move, camera.x, camera.y, camera.z, unsigned(sample.buttons));
+                log_line(log, "%s move frame=%d state=%d pos=%.1f,%.1f,%.1f buttons=%u",
+                         live_tag, frames + 1, move, camera.x, camera.y, camera.z, unsigned(sample.buttons));
                 previous_move = move;
             }
             if ((frames + 1) % 60 == 0) {
                 auto ms = [&](perf::RootPhase phase) { return phases.ns[phase] / 60.e6; };
-                log_line(log, "SP00 live cost %d mean ms tick %.3f world %.3f anim %.3f script %.3f "
+                log_line(log, "%s live cost %d mean ms tick %.3f world %.3f anim %.3f script %.3f "
                               "collision %.3f kismet %.3f sync %.3f",
-                         frames + 1, tick_us / 60000., ms(perf::RootWorld), ms(perf::RootAnimTree),
+                         live_tag, frames + 1, tick_us / 60000., ms(perf::RootWorld), ms(perf::RootAnimTree),
                          ms(perf::RootScript), ms(perf::RootCollision), ms(perf::RootKismet), sync_us / 60000.);
                 phases = {};
                 tick_us = sync_us = 0;
                 const auto audio = options.me_audio->stats();
                 const auto* mix = audio_instance(w.vm());
-                log_line(log, "SP00 audio voices=%d nonzero_grains=%llu underruns=%llu errors=%d "
+                log_line(log, "%s audio voices=%d nonzero_grains=%llu underruns=%llu errors=%d "
                               "queued=%llu shortage=%llu reprime=%llu steals=%d assets_failed=%d",
-                         audio.active_voices, (unsigned long long)audio.output.nonzero_grains,
+                         live_tag, audio.active_voices, (unsigned long long)audio.output.nonzero_grains,
                          (unsigned long long)audio.output.underruns, audio.output.output_errors,
                          (unsigned long long)audio.output.frames_queued,
                          (unsigned long long)audio.output.shortage_grains,
@@ -393,8 +472,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                          mix->mixer().stats().voice_steals, mix->stats().errors);
             }
             if (frames % 300 == 0)
-                log_line(log, "SP00 live frame %d pos %.2f %.2f %.2f yaw %.4f pitch %.4f near %.2f",
-                         frames + 1, camera.x, camera.y, camera.z, camera.yaw, camera.pitch, camera.znear);
+                log_line(log, "%s live frame %d pos %.2f %.2f %.2f yaw %.4f pitch %.4f near %.2f",
+                         live_tag, frames + 1, camera.x, camera.y, camera.z, camera.yaw, camera.pitch, camera.znear);
         } else
 #endif
         if(scripted) {
@@ -425,17 +504,21 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
 #ifdef ME_VITA
         if (hud) {
             render_owner.submit([&renderer, &cast, &hud_stream, &skin_us, &previous_wait_ms,
-                                 camera, slot = unsigned(frames) & 1u] {
+                                 sp01 = options.me_sp01, camera, slot = unsigned(frames) & 1u] {
                 if (!renderer.prepare_skin_slot(slot))
-                    throw std::runtime_error("SP00 skin ring allocation failed");
+                    throw std::runtime_error("ME skin ring allocation failed");
                 const auto skin_start = now_us();
-                if (!cast.skin(renderer.character_vertices(), renderer.character_part_vertices(0),
-                               renderer.npc_vertices(0)))
-                    throw std::runtime_error("SP00 live skin failed");
+                const bool skinned = sp01
+                    ? sp01->characters().skin(
+                          renderer.character_vertices(), renderer.character_part_vertices(0),
+                          sp01->characters().npc_available() ? renderer.npc_vertices(0) : nullptr)
+                    : cast.skin(renderer.character_vertices(), renderer.character_part_vertices(0),
+                                renderer.npc_vertices(0));
+                if (!skinned) throw std::runtime_error("ME live skin failed");
                 skin_us += now_us() - skin_start;
                 renderer.wait_previous_frame();
                 previous_wait_ms += renderer.finish_wait_ms() + renderer.display_wait_ms();
-                if (!hud_stream.flush()) throw std::runtime_error("SP00 HUD update failed");
+                if (!hud_stream.flush()) throw std::runtime_error("ME HUD update failed");
                 renderer.draw_frame(camera, nullptr);
             });
         } else
@@ -474,12 +557,12 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     }
 
 #ifdef ME_VITA
-    if (options.me_world) {
+    if (live_me) {
         render_owner.wait();
         renderer.wait_previous_frame();
         if (frames) record_interval(double(now_us() - last) / 1000.);
         if (moving_us)
-            log_line(log, "SP00 motion frames=%llu wall_us=%llu fps=%.2f",
+            log_line(log, "%s motion frames=%llu wall_us=%llu fps=%.2f", live_tag,
                      (unsigned long long)moving_frames, (unsigned long long)moving_us,
                      double(moving_frames) * 1.e6 / double(moving_us));
     }
@@ -506,7 +589,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         }
     }
 #ifdef ME_VITA
-    if (!options.me_world)
+    if (!live_me)
 #endif
         renderer.wait_previous_frame();
     observe();

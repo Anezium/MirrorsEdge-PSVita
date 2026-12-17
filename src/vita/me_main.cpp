@@ -14,9 +14,11 @@
 #include "core/body_blob.h"
 #include "core/me_post.h"
 #include "core/me_runtime.h"
+#include "core/me_save.h"
 #include "core/me_world.h"
 #include "core/vita_paths.h"
 #include "vita/me_audio_bridge.h"
+#include "vita/me_sp01_vita.h"
 #include "vita/scene_app.h"
 
 extern "C" {
@@ -76,7 +78,7 @@ void report(FILE* file, const std::string& line) {
 void render_log(const char* line) {
     // Keep per-frame samples buffered, and sample memory at stage boundaries.
     if (!std::strncmp(line, "render totals:", 14) || !std::strncmp(line, "scene view ", 11) ||
-        !std::strncmp(line, "SP00 live ", 10))
+        !std::strncmp(line, "SP00 live ", 10) || !std::strncmp(line, "SP01 live ", 10))
         report(scene_log, line);
     else std::fprintf(scene_log, "%s\n", line);
 }
@@ -102,7 +104,66 @@ bool read_views(FILE* file, amr::vita::SceneAppOptions& options) {
     return valid;
 }
 
-bool render_sp00(FILE* file, amr::MeRuntime& runtime, bool live) {
+bool render_sp01(FILE* file, amr::MeProfile& profile) {
+    amr::vita::Sp01VitaSession session;
+    amr::vita::Sp01VitaOptions boot;
+    boot.root = root;
+    boot.stage = std::string(root) + "/sp01_z0";
+    boot.language = profile.language == amr::MeHudLanguage::INT ? "INT" : "FRA";
+    std::string why;
+    if (!session.boot(boot, why) || !session.start(why)) {
+        report(file, "SP01 boot failed: " + why);
+        return false;
+    }
+    if (auto* hud = session.hud()) hud->bind_profile(&profile, amr::kMeVitaSaveDir);
+    session.audio().set_master_volume(profile.audio_volume / 100.0f);
+    amr::PadSample neutral;
+    neutral.dt = 1.f / 60.f;
+    if (!session.tick_pad(neutral)) {
+        report(file, "SP01 first tick failed");
+        return false;
+    }
+    amr::PlayerCameraPOV first_view;
+    if (!session.player_view(first_view, why)) {
+        report(file, "SP01 first view failed: " + why);
+        return false;
+    }
+    const auto video = amr::me_perf_video_mode(profile.perf_mode);
+    amr::vita::SceneAppOptions options;
+    options.scene_path = session.stage() + "/scene/Edge_p.vsc";
+    options.texture_dir = session.stage() + "/scene";
+    options.qualification = false;
+    options.me_post = &session.post();
+    options.me_hud = session.hud();
+    options.me_audio = &session.audio();
+    options.me_sp01 = &session;
+    options.far_clip = 1000000.f;
+    options.render_scale = video.render_scale;
+    options.lod.bias = 1.f;
+    options.lod.enabled = true;
+    options.lod.index16 = true;
+    options.lod.index_cdram = true;
+    options.lod.vertex_cdram = true;
+    options.presentation.log = amr::vita::PresentationOptions::Log::Cadence;
+    options.presentation.sync = profile.perf_mode == amr::MePerfMode::Quality30
+        ? amr::vita::PresentationOptions::Sync::Queue
+        : amr::vita::PresentationOptions::Sync::Gpu;
+
+    SceneClocks clocks(file);
+    scene_log = file;
+    const int rc = amr::vita::run_scene_app(options, render_log, nullptr);
+    scene_log = nullptr;
+    session.audio().shutdown();
+    const auto out = session.audio().stats().output;
+    report(file, "SP01 audio played=" + std::to_string(out.frames_played) +
+                 " nonzero_grains=" + std::to_string(out.nonzero_grains) +
+                 " dropped=" + std::to_string(out.frames_dropped) +
+                 " underruns=" + std::to_string(out.underruns) +
+                 " errors=" + std::to_string(out.output_errors));
+    return rc == 0;
+}
+
+bool render_sp00(FILE* file, amr::MeRuntime& runtime, bool live, amr::MeProfile& profile) {
     amr::MePost post;
     std::string why;
     if (!amr::read_me_post(runtime.linker, "Tutorial_p", post, why)) {
@@ -115,7 +176,15 @@ bool render_sp00(FILE* file, amr::MeRuntime& runtime, bool live) {
     options.qualification = !live;
     options.me_post = &post;
     options.far_clip = 1000000.f;  // The SP00 sky dome reaches 868k UE units.
-    options.render_scale = 2.f / 3.f;
+    if (live) {
+        const auto video = amr::me_perf_video_mode(profile.perf_mode);
+        options.render_scale = video.render_scale;
+        options.presentation.sync = profile.perf_mode == amr::MePerfMode::Quality30
+            ? amr::vita::PresentationOptions::Sync::Queue
+            : amr::vita::PresentationOptions::Sync::Gpu;
+    } else {
+        options.render_scale = 2.f / 3.f;
+    }
     options.lod.bias = 1.f;
     report(file, "SP00 WorldInfo curves, fixed outdoor exposure " + std::to_string(post.low * post.low));
     options.gpu_deferred = !live;
@@ -130,7 +199,9 @@ bool render_sp00(FILE* file, amr::MeRuntime& runtime, bool live) {
     amr::vita::MeAudioBridge audio;
     if (live) {
         session = std::make_unique<amr::MeWorld>(runtime);
-        if (!audio.init(std::string(root) + "/audio/FRA")) {
+        const char* audio_lang = profile.language == amr::MeHudLanguage::INT ? "INT" : "FRA";
+        if (!audio.init(std::string(root) + "/audio/" + audio_lang) &&
+            (profile.language != amr::MeHudLanguage::INT || !audio.init(std::string(root) + "/audio/FRA"))) {
             report(file, "SP00 audio open failed: " + std::to_string(audio.stats().output.open_error));
             return false;
         }
@@ -144,7 +215,9 @@ bool render_sp00(FILE* file, amr::MeRuntime& runtime, bool live) {
             return false;
         }
         options.me_audio = &audio;
-        options.me_hud = &session->enable_hud(amr::MeHudLanguage::FRA);
+        options.me_hud = &session->enable_hud(profile.language);
+        options.me_hud->bind_profile(&profile, amr::kMeVitaSaveDir);
+        audio.set_master_volume(profile.audio_volume / 100.0f);
         report(file, "SP00 FRA audio bound to 48 kHz threaded SceAudio");
         report(file, "SP00 live adopted seven levels; package streams released");
         const auto game = session->start();
@@ -187,20 +260,32 @@ int main() {
     if (!file) return 1;
     auto log = [file](const std::string& message) { report(file, message); };
     log("MEDG00001 boot v536/43");
+    amr::MeProfile profile = amr::default_me_profile();
+    std::string profile_error;
+    const bool loaded_profile = amr::load_me_profile(amr::kMeVitaSaveDir, profile, profile_error);
+    log(loaded_profile ? "ME profile loaded from ux0:data/me/save/profile.sav"
+                       : ("ME profile defaults (" + profile_error + ")"));
     amr::MeRuntime runtime;
     bool ok = false;
     try {
-        SceIoStat stat{};
-        const bool live = sceIoGetstat(AMR_VITA_DATA_ROOT "/sp00/live.flag", &stat) == 0;
-        log(live ? "SP00 live stick mode" : "SP00 loader / fixed views");
-        ok = runtime.boot(root, "FRA", log, live ? amr::MeRuntime::Use::PrepareWorld : amr::MeRuntime::Use::Runtime);
-        const auto blobs = amr::body_blob_counters();
-        log("SP00 amb1=" + std::to_string(blobs.used) + " bodies=" + std::to_string(blobs.bodies) +
-            " misses=" + blobs.misses);
-        log(ok ? "SP00 loaded" : "SP00 failed");
-        if (ok && (live || sceIoGetstat(AMR_VITA_DATA_ROOT "/sp00/SP00.vsc", &stat) == 0)) {
-            ok = render_sp00(file, runtime, live);
-            log(ok ? "SP00 renderer finished" : "SP00 renderer failed");
+        if (amr::vita::sp01_live_flag_present(root)) {
+            log("SP01 live stick mode");
+            ok = render_sp01(file, profile);
+            log(ok ? "SP01 renderer finished" : "SP01 renderer failed");
+        } else {
+            SceIoStat stat{};
+            const bool live = sceIoGetstat(AMR_VITA_DATA_ROOT "/sp00/live.flag", &stat) == 0;
+            log(live ? "SP00 live stick mode" : "SP00 loader / fixed views");
+            const char* boot_lang = profile.language == amr::MeHudLanguage::INT ? "INT" : "FRA";
+            ok = runtime.boot(root, boot_lang, log, live ? amr::MeRuntime::Use::PrepareWorld : amr::MeRuntime::Use::Runtime);
+            const auto blobs = amr::body_blob_counters();
+            log("SP00 amb1=" + std::to_string(blobs.used) + " bodies=" + std::to_string(blobs.bodies) +
+                " misses=" + blobs.misses);
+            log(ok ? "SP00 loaded" : "SP00 failed");
+            if (ok && (live || sceIoGetstat(AMR_VITA_DATA_ROOT "/sp00/SP00.vsc", &stat) == 0)) {
+                ok = render_sp00(file, runtime, live, profile);
+                log(ok ? "SP00 renderer finished" : "SP00 renderer failed");
+            }
         }
     } catch (const amr::VmError& error) {
         ok = false;
