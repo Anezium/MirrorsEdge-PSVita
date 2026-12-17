@@ -1,0 +1,891 @@
+// Host-only Edge cook. Keep the SP00 reference cook and its gates unchanged.
+#include <algorithm>
+#include <cerrno>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <map>
+#include <memory>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <tuple>
+#include <vector>
+
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
+#include "core/audio_data.h"
+#include "core/audio_runtime.h"
+#include "core/body_blob.h"
+#include "core/body_blob_cook.h"
+#include "core/cache_hash.h"
+#include "core/collision.h"
+#include "core/material.h"
+#include "core/me_placement.h"
+#include "core/me_post.h"
+#include "core/me_sp01.h"
+#include "core/props.h"
+#include "core/world.h"
+#include "me_lightmaps.h"
+#include "me_scene_writer.h"
+#include "me_sky.h"
+#include "vita/scene_batch.h"
+
+#define STB_VORBIS_HEADER_ONLY
+#include "../third_party/stb_vorbis.c"
+
+namespace fs = std::filesystem;
+namespace amr::me {
+
+template<class T>
+T value(const Object* obj, const char* field, PropKind kind) {
+    T result{};
+    if (!obj || !obj->props || !obj->cls) return result;
+    const auto* p = obj->cls->find_prop(names().make(field));
+    if (p && p->pk == kind && p->elem_size >= int(sizeof(T)))
+        std::memcpy(&result, obj->props + p->offset, sizeof result);
+    return result;
+}
+
+bool flag(const Object* obj, const char* field) {
+    const auto* p = obj && obj->cls && obj->props ? obj->cls->find_prop(names().make(field)) : nullptr;
+    return p && p->pk == PropKind::Bool && bool_get(p, obj->props + p->offset);
+}
+
+struct Transform {
+    float m[16]{};
+    bool mirrored = false;
+
+    explicit Transform(Object* component) {
+        float parent[3];
+        collision_component_parent_transform(component->outer, component, m, parent);
+        for (int k = 0; k < 3; ++k)
+            for (int j = 0; j < 3; ++j) m[4*k+j] *= parent[k];
+        Vec3 scale;
+        collision_compose_collection_transform(component, m, &scale);
+        for (int j = 0; j < 3; ++j) {
+            m[j] *= scale.x;
+            m[4+j] *= scale.y;
+            m[8+j] *= scale.z;
+        }
+        mirrored = m[0] * (m[5]*m[10] - m[6]*m[9]) - m[1] * (m[4]*m[10] - m[6]*m[8]) +
+                   m[2] * (m[4]*m[9] - m[5]*m[8]) < 0;
+    }
+    Vec3 point(const Vec3& p) const {
+        auto axis = [&](int i) { return p.x*m[i] + p.y*m[i+4] + p.z*m[i+8] + m[i+12]; };
+        return {axis(0), axis(1), axis(2)};
+    }
+};
+
+// Opaque BC1 range fit for the almost neutral rooftop. Keep a complete
+// filtered chain without paying for an uncompressed 8x8 repeat on device.
+void roof_block(const uint8_t rgb[16][3], uint8_t* dst) {
+    int lo = 0, hi = 0;
+    auto luma = [&](int i) { return rgb[i][0] + 2 * rgb[i][1] + rgb[i][2]; };
+    for (int i = 1; i < 16; ++i) {
+        if (luma(i) < luma(lo)) lo = i;
+        if (luma(i) > luma(hi)) hi = i;
+    }
+    auto pack = [&](int i) {
+        auto q = [&](int c, int top) { return (rgb[i][c] * top + 127) / 255; };
+        return uint16_t(q(0, 31) << 11 | q(1, 63) << 5 | q(2, 31));
+    };
+    auto a = pack(hi), b = pack(lo);
+    if (a < b) { std::swap(a, b); std::swap(lo, hi); }
+    uint32_t indices = 0;
+    if (a != b) {
+        const int span = luma(hi) - luma(lo);
+        const int selectors[] = {1, 3, 2, 0};
+        for (int i = 0; i < 16; ++i) {
+            const int t = (3 * (luma(i) - luma(lo)) + span / 2) / span;
+            indices |= uint32_t(selectors[t]) << (2 * i);
+        }
+    }
+    std::memcpy(dst, &a, 2);
+    std::memcpy(dst + 2, &b, 2);
+    std::memcpy(dst + 4, &indices, 4);
+}
+
+TextureData bake_roof(const TextureData& base, const TextureData& dirt, const TextureData& mask) {
+    TextureData result;
+    result.name = "RoofLayers";
+    result.format = TextureFormat::DXT1;
+    result.srgb = true;
+    result.width = result.height = 1024;
+    float linear[256];
+    for (int i = 0; i < 256; ++i) linear[i] = std::pow(i / 255.f, 2.2f);
+    for (int side = result.width; side >= 4; side /= 2) {
+        struct Plane {
+            int width, repeats;
+            std::vector<uint8_t> pixels;
+            const uint8_t* at(int x, int y, int size) const {
+                auto coord = [&](int i) { return ((2*i+1) * width * repeats / (2*size)) % width; };
+                return pixels.data() + 4 * (coord(y)*width + coord(x));
+            }
+        };
+        auto plane = [&](const TextureData& tex, int repeats) {
+            const auto it = std::find_if(tex.mips.begin(), tex.mips.end(), [&](const auto& m) {
+                return m.width <= std::max(4, side / repeats);
+            });
+            if (!tex.srgb || it == tex.mips.end() || it->width != it->height)
+                throw std::runtime_error("invalid roof layer " + tex.name);
+            Plane p{it->width, repeats, {}};
+            std::string why;
+            if (!decode_texture_mip(*it, tex.format, &p.pixels, &why)) throw std::runtime_error(why);
+            return p;
+        };
+        const auto d = plane(base, 8), sand = plane(dirt, 16), coverage = plane(mask, 1);
+        auto& mip = result.mips.emplace_back();
+        mip.width = mip.height = side;
+        mip.data.resize(side * side / 2);
+        for (int y = 0; y < side; y += 4) for (int x = 0; x < side; x += 4) {
+            uint8_t rgb[16][3];
+            for (int i = 0; i < 16; ++i) {
+                const int u = x + i % 4, v = y + i / 4;
+                const auto* a = d.at(u, v, side);
+                const auto* b = sand.at(u, v, side);
+                const float mix = (b[3] / 255.f) * (1 - linear[coverage.at(u, v, side)[1]]);
+                for (int c = 0; c < 3; ++c) {
+                    const float value = linear[a[c]] + mix * (linear[b[c]] - linear[a[c]]);
+                    rgb[i][c] = uint8_t(std::lround(255 * std::pow(value, 1.f / 2.2f)));
+                }
+            }
+            roof_block(rgb, mip.data.data() + (y / 4 * (side / 4) + x / 4) * 8);
+        }
+    }
+    return result;
+}
+
+// Preserve the BC colour block and supply explicit 4-bit alpha (GXM UBC2).
+// Map the authored threshold onto the existing fragment shader's 0.5 test.
+// Direct DXT3/5 diffuse alpha never passes through this conversion.
+void pack_cutout(TextureData& color, const TextureData& mask, int channel, float clip) {
+    if (mask.mips.empty() || !(clip > 0 && clip < 1) || channel < 0 || channel > 3 ||
+        (color.format != TextureFormat::DXT1 && color.format != TextureFormat::DXT3 &&
+         color.format != TextureFormat::DXT5))
+        throw std::runtime_error("unsupported cutout: " + color.name);
+    uint8_t alpha[256];
+    for (int i = 0; i < 256; ++i) {
+        const float a = mask.srgb && channel != 3 ? std::pow(i / 255.f, 2.2f) : i / 255.f;
+        const float mapped = a < clip ? a / clip : 1 + (a - clip) / (1 - clip);
+        alpha[i] = uint8_t(std::lround(mapped * 7.5f));
+    }
+    const int stride = color.format == TextureFormat::DXT1 ? 8 : 16;
+    for (size_t level = 0; level < color.mips.size(); ++level) {
+        auto& m = color.mips[level];
+        const auto& src = mask.mips[std::min(level, mask.mips.size() - 1)];
+        std::vector<uint8_t> rgba;
+        std::string why;
+        if (!decode_texture_mip(src, mask.format, &rgba, &why)) throw std::runtime_error(why);
+        const int bw = (m.width + 3) / 4, bh = (m.height + 3) / 4;
+        if (m.data.size() != size_t(bw * bh * stride)) throw std::runtime_error("bad BC extent");
+        std::vector<uint8_t> data(size_t(bw * bh) * 16);
+        for (int block = 0; block < bw * bh; ++block) {
+            auto* dst = data.data() + block * 16;
+            std::memcpy(dst + 8, m.data.data() + block * stride + stride - 8, 8);
+            for (int i = 0; i < 16; ++i) {
+                const int x = std::min(m.width - 1, block % bw * 4 + i % 4);
+                const int y = std::min(m.height - 1, block / bw * 4 + i / 4);
+                const int u = x * src.width / m.width, v = y * src.height / m.height;
+                dst[i / 2] |= alpha[rgba[(v * src.width + u) * 4 + channel]] << (4 * (i % 2));
+            }
+        }
+        m.data.swap(data);
+    }
+    color.format = TextureFormat::DXT3;
+}
+
+struct Cook {
+    Linker& lk;
+    fs::path assets, dst;
+    LightPages pages;
+    TextureCacheSet owners;
+    vita::SceneData scene;
+    std::ofstream levels, views, manifest;
+    std::map<Object*, RenderMesh> meshes;
+    std::map<Object*, MaterialInfo> materials;
+    std::map<std::tuple<Object*, bool, bool>, int> slots;
+    std::map<std::string, int> textures;
+    std::map<Sha256Digest, int> roof_layers;
+    std::set<Object*> planes;
+    int max_diffuse;
+    Object* start;
+    int placed = 0, hidden = 0, absent = 0, overrides = 0, vertex_lit = 0, atlas_lit = 0;
+    int models = 0, bsp_faces = 0, num_views = 0, override_lists = 0;
+    int override_slots = 0, non_null_slots = 0, loi_actors = 0, loi_draws = 0;
+
+    Cook(Linker& linker, const fs::path& input, const fs::path& output,
+         const fs::path& cooked, int limit, Object* checkpoint)
+        : lk(linker), assets(input), dst(output), pages(input), owners(cooked.string(), TexturePlatform::GogPC),
+          max_diffuse(limit), start(checkpoint) {
+        fs::create_directories(assets);
+        for (const auto& file : fs::recursive_directory_iterator(cooked))
+            if (file.is_regular_file() && NameTable::lower(file.path().extension().string()) == ".upk")
+                owners.add_pc_owner(file.path().stem().string(), file.path().string());
+        scene.flags = vita::kScene16BitLocalIndices | vita::kSceneZUp |
+                      vita::kSceneBakedWorldTransforms | vita::kSceneBakedIrradiance |
+                      vita::kSceneDistinctMaterials;
+        std::fill_n(scene.bounds_min, 3, INFINITY);
+        std::fill_n(scene.bounds_max, 3, -INFINITY);
+        for (auto* file : {&levels, &views, &manifest})
+            file->exceptions(std::ios::failbit | std::ios::badbit);
+        levels.open(dst / "source-map.csv");
+        levels << "first_index,index_count,level\n";
+        views.open(dst / "Edge_p.vsc.views");
+        views << std::setprecision(9);
+        manifest.open(dst / "materials.tsv");
+        manifest << "material\tflags\ttexture\trule\n";
+    }
+
+    TextureData source(Object* obj, int limit = -1) {
+        if (!obj) throw std::runtime_error("missing texture source");
+        TextureData t;
+        std::string error;
+        if (!load_texture(obj, owners, limit < 0 ? max_diffuse : limit, &t, &error))
+            throw std::runtime_error(obj->path() + ": " + error);
+        return t;
+    }
+
+    int texture(const MaterialInfo& info) {
+        auto* obj = info.texture;
+        if (!obj || !obj->package || obj->export_index < 0) return -1;
+        auto name = asset_name(obj);
+        const bool pack = info.opacity_texture &&
+            (info.opacity_texture != obj || info.opacity_channel != 3);
+        if (pack) {
+            name = fs::path(name).stem().string() + "-" + "RGBA"[info.opacity_channel] +
+                   std::to_string(info.opacity_clip) + "-" + asset_name(info.opacity_texture);
+        }
+        auto [it, fresh] = textures.emplace(name, int(scene.textures.size()));
+        if (!fresh) return it->second;
+        auto t = source(obj);
+        if (pack) pack_cutout(t, source(info.opacity_texture), info.opacity_channel, info.opacity_clip);
+        std::string error;
+        if (!write_vita_texture(t, (dst / name).string(), &error)) throw std::runtime_error(error);
+        if (pack) {
+            TextureData result;
+            std::vector<uint8_t> rgba;
+            if (!read_vita_texture((dst / name).string(), &result, &error) || result.mips.empty() ||
+                !decode_texture_mip(result.mips.front(), result.format, &rgba, &error))
+                throw std::runtime_error("cutout readback: " + error);
+            size_t kept = 0;
+            for (size_t i = 3; i < rgba.size(); i += 4) kept += rgba[i] >= 128;
+            std::printf("Masked %s %s %s.%c UV%d x%.3g,%.3g alpha>=128 %zu/%zu\n",
+                        info.name.c_str(), name.c_str(), names().str(info.opacity_texture->name).c_str(),
+                        "RGBA"[info.opacity_channel], info.uv_channel, info.uv_scale[0], info.uv_scale[1],
+                        kept, rgba.size() / 4);
+        }
+        scene.textures.push_back(name);
+        return it->second;
+    }
+
+    int material(Object* obj, bool lit, bool loi_actor, const RenderMesh* mesh) {
+        auto [entry, added] = materials.try_emplace(obj);
+        auto& info = entry->second;
+        if (added) info = resolve_material(lk, obj);
+        const bool loi = loi_actor && info.has_loi_strength && info.has_loi_color;
+        if (loi) ++loi_draws;
+        auto [it, fresh] = slots.emplace(std::make_tuple(obj, lit, loi), int(scene.materials.size()));
+        if (!fresh) return it->second;
+        vita::SceneMaterial mat;
+        mat.name = obj ? obj->path() : "None";
+        if (mat.name == "M_Rooftops.M_C_RooftopsMat_01") {
+            Object *dirt = nullptr, *mask = nullptr;
+            if (!me_roof_inputs(info, dirt, mask)) throw std::runtime_error("unexpected PC roof graph");
+            // Forced exports repeat this 8x8 tile across several maps.
+            // Share only bit-identical baked BC1 chains, not material names.
+            auto roof = bake_roof(source(info.texture), source(dirt), source(mask));
+            Sha256 hash;
+            for (const auto& mip : roof.mips) hash.update(mip.data.data(), mip.data.size());
+            auto [id, insert] = roof_layers.emplace(hash.digest(), int(scene.textures.size()));
+            if (insert) {
+                const std::string filename = "Roof-" + asset_name(obj);
+                std::string why;
+                if (!write_vita_texture(roof, (dst / filename).string(), &why)) throw std::runtime_error(why);
+                scene.textures.push_back(filename);
+            }
+            mat.texture_index = id->second;
+            info.uv_channel = 1;
+            info.uv_scale[0] = info.uv_scale[1] = .125f;
+            info.rule = "UV1 lerp(DiffuseMap, Dirtmap, Dirtmap.a * (1-MaskDirt.g))";
+        } else if (mat.name == "L_Skydome.Materials.M_OscarSkyVert") {
+            std::string why;
+            if (!mesh) throw std::runtime_error("missing sky mesh");
+            auto clouds = source(info.texture, 0);
+            auto sky = bake_dome(obj, *mesh, info.texture, clouds);
+            const std::string filename = sky.name + ".vtex";
+            if (!write_vita_texture(sky, (dst / filename).string(), &why)) throw std::runtime_error(why);
+            mat.texture_index = int(scene.textures.size());
+            scene.textures.push_back(filename);
+            info.rule = "emissive cloud and dome vertex gradient";
+        } else mat.texture_index = texture(info);
+        if (info.two_sided) mat.flags |= vita::kMaterialTwoSided;
+        if (lit) mat.flags |= vita::kMaterialVertexLight;
+        if (loi) {
+            mat.flags |= vita::kMaterialRunnerVision;
+            std::copy_n(info.loi_color, 3, mat.loi_color);
+        }
+        switch (info.blend) {
+        case MaterialBlend::Masked: mat.flags |= vita::kMaterialMasked; break;
+        case MaterialBlend::Translucent: mat.flags |= vita::kMaterialTranslucent; break;
+        case MaterialBlend::Additive: mat.flags |= vita::kMaterialAdditive; break;
+        case MaterialBlend::Modulate: mat.flags |= vita::kMaterialModulate; break;
+        case MaterialBlend::Opaque: break;
+        }
+        manifest << mat.name << '\t' << mat.flags << '\t'
+                 << (mat.texture_index < 0 ? "-" : scene.textures[mat.texture_index]) << '\t' << info.rule << '\n';
+        scene.materials.push_back(std::move(mat));
+        return it->second;
+    }
+
+    void emit(const std::string& level, const std::vector<RenderVertex>& verts,
+              const std::vector<uint32_t>& indices, uint32_t first, uint32_t count, Object* mat,
+              const Transform* pose, const MeLightMap* light = nullptr, int channel = 0,
+              const RenderMesh* mesh = nullptr, bool loi_actor = false) {
+        if (!count) return;
+        const bool vertex = light && light->type == MeLightMap::Type::Vertex;
+        vita::SceneDraw draw;
+        draw.flags = pose ? 0 : 1;
+        draw.first_vertex = uint32_t(scene.vertices.size());
+        draw.first_index = uint32_t(scene.indices.size());
+        draw.index_count = count;
+        draw.material_index = material(mat, vertex, loi_actor, mesh);
+        const auto& info = materials.at(mat);
+        int uv = info.uv_channel;
+        if (uv && (!mesh || unsigned(uv) >= mesh->num_tex_coords)) {
+            // Only the two shared tree masks lack UV1 on one-channel meshes.
+            // Keep their cutout on UV0; don't silently alias other materials.
+            if (!mesh || mesh->num_tex_coords != 1 || uv != 1 || !info.opacity_texture ||
+                (info.name != "M_TreeA_Leaves_White_01" && info.name != "M_TreeA_Branch_01"))
+                throw std::runtime_error(info.name + ": missing colour or mask UV channel");
+            uv = 0;
+            std::cout << "UV alias " << info.name << " 1 -> 0\n";
+        }
+        std::vector<int32_t> local(verts.size(), -1);
+        for (size_t j = first; j < size_t(first) + count; ++j) {
+            const uint32_t id = indices.at(j);
+            int32_t& index = local.at(id);
+            if (index < 0) {
+                if (draw.vertex_count >= 65535) throw std::runtime_error("section exceeds local index limit");
+                index = int32_t(draw.vertex_count++);
+                const auto& src = verts[id];
+                const auto pos = pose ? pose->point(src.pos) : src.pos;
+                const float xyz[] = {pos.x, pos.y, pos.z};
+                for (int k = 0; k < 3; ++k) {
+                    if (!std::isfinite(xyz[k])) throw std::runtime_error("nonfinite world coordinate");
+                    scene.bounds_min[k] = std::min(scene.bounds_min[k], xyz[k]);
+                    scene.bounds_max[k] = std::max(scene.bounds_max[k], xyz[k]);
+                }
+                vita::SceneVertex v;
+                v.x = pos.x; v.y = pos.y; v.z = pos.z;
+                v.u = float_to_half((uv == 0 ? src.u : uv == 1 ? src.u2 : mesh->uv3.at(id)[0]) * info.uv_scale[0]);
+                v.v = float_to_half((uv == 0 ? src.v : uv == 1 ? src.v2 : mesh->uv3.at(id)[1]) * info.uv_scale[1]);
+                if (vertex) vertex_light(v, *light, id);
+                else if (light && light->type == MeLightMap::Type::Atlas) {
+                    v.u2 = float_to_half(channel == 0 ? src.u : channel == 1 ? src.u2 : mesh->uv3.at(id)[0]);
+                    v.v2 = float_to_half(channel == 0 ? src.v : channel == 1 ? src.v2 : mesh->uv3.at(id)[1]);
+                }
+                scene.vertices.push_back(v);
+            }
+            scene.indices.push_back(uint16_t(index));
+            if (pose && pose->mirrored && (j - first) % 3 == 2)
+                std::iter_swap(scene.indices.end() - 1, scene.indices.end() - 2);
+        }
+        levels << draw.first_index << ',' << count << ',' << level << '\n';
+        scene.draws.push_back(draw);
+    }
+
+    void component(Object* obj) {
+        auto* asset = value<Object*>(obj, "StaticMesh", PropKind::Object);
+        if (!asset || !obj->outer || !obj->outer->cls) { ++absent; return; }
+        const auto owner = obj->outer->cls->name;
+        const auto array = value<ScriptArray>(obj, "Materials", PropKind::Array);
+        if (array.num > 0) ++override_lists;
+        override_slots += array.num;
+        for (int i = 0; i < array.num; ++i)
+            if (static_cast<Object**>(array.data)[i]) ++non_null_slots;
+        const bool mobile = owner == names().make("InterpActor");
+        const bool hidden_game = flag(obj, "HiddenGame") || flag(obj->outer, "bHidden");
+        if ((!mobile && hidden_game) || owner == names().make("CameraActor")) {
+            ++hidden;
+            return;
+        }
+        auto& mesh = meshes[asset];
+        std::string why;
+        if (!mesh.ok && !load_static_mesh(lk, asset, &mesh, &why))
+            throw std::runtime_error(asset->path() + ": " + why);
+        std::vector<MeLightMap> lods;
+        auto* light_source = obj->export_index < 0 ? obj->archetype : obj;
+        if (!read_me_lightmaps(lk, light_source, &lods, &why)) throw std::runtime_error(obj->path() + ": " + why);
+        const auto* light = lods.empty() ? nullptr : &lods[0];
+        const auto channel = mesh.lightmap_channel;
+        if (light && light->type == MeLightMap::Type::Atlas &&
+            (channel < 0 || uint32_t(channel) >= mesh.num_tex_coords))
+            throw std::runtime_error(asset->path() + ": missing lightmap UV channel");
+        if (light && light->type == MeLightMap::Type::Vertex) {
+            if (light->directional.size() != mesh.vertices.size())
+                throw std::runtime_error(obj->path() + ": FLightMap1D count differs from LOD0");
+            ++vertex_lit;
+        }
+        const auto first_draw = scene.draws.size(), first_vertex = scene.vertices.size();
+        const Transform pose(obj);
+        const bool loi_actor = flag(obj->outer, "bLOIObject");
+        if (loi_actor) ++loi_actors;
+        for (const auto& s : mesh.sections) {
+            Object* mat = s.material;
+            if (array.data && s.source_index >= 0 && s.source_index < array.num) {
+                auto* replacement = static_cast<Object**>(array.data)[s.source_index];
+                if (replacement) { mat = replacement; ++overrides; }
+            }
+            emit(obj->package->name(), mesh.vertices, mesh.indices, s.first_index, s.index_count,
+                 mat, &pose, light, channel, &mesh, loi_actor);
+        }
+        if (scene.draws.size() == first_draw) throw std::runtime_error(obj->path() + ": empty mesh");
+        if (mobile) {
+            SceneBinding binding;
+            if (!capture_scene_binding(obj, &binding))
+                throw std::runtime_error(obj->path() + ": unsupported InterpActor binding");
+            for (size_t j = first_draw; j < scene.draws.size(); ++j) {
+                scene.draws[j].binding_index = int32_t(scene.bindings.size());
+                if (hidden_game) scene.draws[j].flags |= vita::kSceneInitiallyHidden;
+            }
+            scene.bindings.push_back(std::move(binding));
+        }
+        if (light && light->type == MeLightMap::Type::Atlas) {
+            for (int i = 0; i < 3; ++i) {
+                auto* plane = light->planes[i];
+                if (planes.insert(plane).second &&
+                    !write_vita_texture(source(plane, 0), (assets / asset_name(plane)).string(), &why))
+                    throw std::runtime_error(why);
+            }
+            const int binding = pages.append(scene, *light, asset->path() + " UV" +
+                std::to_string(channel) + " " + obj->path(), first_vertex);
+            for (size_t j = first_draw; j < scene.draws.size(); ++j) scene.draws[j].lightmap_index = binding;
+            ++atlas_lit;
+        }
+        ++placed;
+    }
+
+    void collect(Object* obj) {
+        if (!obj || !obj->cls || !obj->package || obj->export_index < 0) return;
+        const auto kind = obj->cls->name;
+        if (kind == names().make("StaticMeshComponent") && me_placed_actor(obj->outer) &&
+            !(obj->flags & RF_ArchetypeObject)) component(obj);
+        if (auto* inherited = me_inherited_mesh(obj)) component(inherited);
+        if (kind == names().make("Model") && obj->outer && obj->outer->cls &&
+            obj->outer->cls->name == names().make("Level")) {
+            BspMesh bsp;
+            std::string why;
+            if (!load_bsp(lk, obj, &bsp, &why)) throw std::runtime_error(obj->path() + ": " + why);
+            for (const auto& d : bsp.draws)
+                emit(obj->package->name(), bsp.vertices, bsp.indices, d.first_index, d.index_count, d.material, nullptr);
+            ++models;
+            bsp_faces += int(bsp.triangles);
+        }
+        if (obj == start) {
+            const auto pos = value<Vec3>(obj, "Location", PropKind::Struct);
+            const auto rot = value<Rot3>(obj, "Rotation", PropKind::Struct);
+            views << pos.x << ' ' << pos.y << ' ' << pos.z << ' ' << int16_t(rot.yaw) * (360. / 65536)
+                  << ' ' << int16_t(rot.pitch) * (360. / 65536) << " 90\n";
+            ++num_views;
+        }
+    }
+
+    void finish(size_t map_count) {
+        levels.close(); views.close(); manifest.close();
+        std::printf("placements=%d absent=%d hidden=%d overrides=%d atlas=%d vertex=%d BSP=%d/%d views=%d\n",
+                    placed, absent, hidden, overrides, atlas_lit, vertex_lit, models, bsp_faces, num_views);
+        std::printf("Edge bindings=%zu material_lists=%d\n", scene.bindings.size(), override_lists);
+        std::printf("Edge slots=%d non_null=%d LOI actors=%d draws=%d\n",
+                    override_slots, non_null_slots, loi_actors, loi_draws);
+        if (size_t(models) != map_count || num_views != 1 || !atlas_lit || !vertex_lit ||
+            !overrides || scene.bindings.empty() || !scene.masked_draws() || !loi_draws)
+            throw std::runtime_error("incomplete Edge graph");
+        pages.bake(scene, dst);
+        const auto path = dst / "Edge_p.vsc";
+        write_scene(path, scene);
+        vita::SceneData reread, mapped;
+        std::string error;
+        if (!vita::load_scene_file(path.string(), &reread, &error) ||
+            !vita::batch_irradiance_scene(reread, &mapped, &error))
+            throw std::runtime_error("scene validation: " + error);
+        if (scene.triangle_count() != mapped.triangle_count() || scene.indices != reread.indices)
+            throw std::runtime_error("draw topology lost in roundtrip");
+        if (scene.bindings.size() != reread.bindings.size() || scene.draws.size() != reread.draws.size())
+            throw std::runtime_error("draw or binding count changed in roundtrip");
+        for (size_t i = 0; i < scene.materials.size(); ++i) {
+            const auto& a = scene.materials[i];
+            const auto& b = reread.materials.at(i);
+            if (a.name != b.name || a.flags != b.flags || a.texture_index != b.texture_index ||
+                std::memcmp(a.loi_color, b.loi_color, sizeof a.loi_color))
+                throw std::runtime_error("changed material: " + a.name);
+        }
+        for (size_t i = 0; i < scene.bindings.size(); ++i) {
+            const auto& a = scene.bindings[i];
+            const auto& b = reread.bindings[i];
+            if (a.actor != b.actor || a.component != b.component || a.level != b.level ||
+                std::memcmp(a.baked_actor, b.baked_actor, sizeof a.baked_actor))
+                throw std::runtime_error("changed binding: " + a.actor);
+        }
+        for (size_t i = 0; i < scene.draws.size(); ++i) {
+            const auto& a = scene.draws[i];
+            const auto& b = reread.draws[i];
+            if (a.material_index != b.material_index || a.binding_index != b.binding_index ||
+                a.lightmap_index != b.lightmap_index || a.flags != b.flags ||
+                a.first_index != b.first_index || a.index_count != b.index_count ||
+                a.first_vertex != b.first_vertex || a.vertex_count != b.vertex_count)
+                throw std::runtime_error("changed draw: " + std::to_string(i));
+        }
+        size_t arena = 0, bytes = 0;
+        for (const auto& name : reread.textures) {
+            vita_check(name, arena);
+            bytes += fs::file_size(dst / name);
+        }
+        const auto block = [](size_t n) { return (n + 262143) / 262144 * 262144; };
+        const auto vb = 24 * scene.vertices.size(), ib = 2 * scene.indices.size();
+        const auto gpu = block(vb) + block(ib) + block(arena + 16);
+        std::cout << "VSC_bytes=" << fs::file_size(path) << " VTX_bytes=" << bytes
+                  << " geometry=" << vb + ib << " static_CDRAM=" << gpu
+                  << " max_diffuse=" << max_diffuse << '\n';
+        if (max_diffuse == 128 && gpu > 85u * 1024 * 1024)
+            throw std::runtime_error("static scene exceeds 85 MiB CDRAM budget");
+        std::printf("VSC1 vertices=%zu triangles=%zu draws=%zu textured=%zu batches=%zu materials=%zu "
+                    "masked=%zu translucent=%zu additive=%zu two_sided=%zu VTX1=%zu arena=%zu\n",
+                    scene.vertices.size(), scene.triangle_count(), scene.draws.size(), scene.textured_draws(),
+                    mapped.draws.size(), scene.materials.size(), scene.masked_draws(), scene.translucent_draws(),
+                    scene.additive_draws(), scene.two_sided_draws(), scene.textures.size(), arena);
+    }
+
+    void vita_check(const std::string& name, size_t& arena) const {
+        VitaTextureChain chain;
+        TextureData image;
+        const auto path = (dst / name).string();
+        std::string why;
+        if (!scan_vita_texture_chain(path, &chain, &why) || !read_vita_texture(path, &image, &why))
+            throw std::runtime_error(name + ": " + why);
+        if (chain.levels.empty() || chain.levels.size() != image.mips.size() ||
+            chain.format != uint8_t(image.format) || chain.file_bytes != fs::file_size(path))
+            throw std::runtime_error(name + ": VTX1 chain mismatch");
+        for (size_t i = 0; i < image.mips.size(); ++i) {
+            const auto& level = chain.levels[i];
+            const auto& mip = image.mips[i];
+            if (level.width != mip.width || level.height != mip.height || level.bytes != mip.data.size())
+                throw std::runtime_error(name + ": VTX1 payload mismatch");
+        }
+        arena += vita_texture_scene_arena_bytes(chain, true);
+    }
+};
+}  // namespace amr::me
+
+namespace {
+using namespace amr;
+using sp01::Levels;
+
+void require(bool ok, const std::string& why) {
+    if (!ok) throw std::runtime_error(why);
+}
+
+void stage_packages(const fs::path& input, const fs::path& stage, const Levels& first, const Levels& last) {
+    const auto plain = stage / "plain";
+    fs::create_directories(plain);
+    auto copy = [&](const fs::path& src) {
+        const auto dst = plain / src.filename();
+        if (!fs::exists(dst)) fs::copy_file(src, dst);
+        uint64_t n = 0, m = 0;
+        Sha256Digest a, b;
+        require(sha256_file(src.string(), &n, &a) && sha256_file(dst.string(), &m, &b) &&
+                n == m && a == b, "staged package differs, use a new output: " + src.string());
+        return a;
+    };
+    Sha256 pack;
+    const auto all = sp01::packages(first);
+    for (const auto& name : all) {
+        const auto hash = copy(input / "plain" / (name + ".upk"));
+        pack.update(hash.data(), hash.size());
+    }
+    for (const auto& name : last)
+        if (std::find(first.begin(), first.end(), name) == first.end())
+            copy(input / "stream" / (name + ".upk"));
+    const auto id = sha256_hex(pack.digest());
+    uint64_t bytes = 0;
+    for (const auto& name : all) {
+        BodyCookInfo info;
+        std::string why;
+        const auto file = (plain / (name + ".upk")).string();
+        if (!body_cook_package(file, id, "", body_blob_path(file), true, &info, &why))
+            throw std::runtime_error(name + ": " + why);
+        bytes += info.file_bytes;
+    }
+    for (const char* file : {"zone0.levels", "zone2.levels"})
+        fs::copy_file(input / file, stage / file, fs::copy_options::overwrite_existing);
+    std::ofstream stamp(plain / "me-boot.id", std::ios::binary);
+    stamp << id << '\n';
+    stamp.close();
+    require(bool(stamp), "cannot publish boot stamp");
+    std::cout << "AMB1=" << all.size() << " bytes=" << bytes << " id=" << id << '\n';
+}
+
+void collisions(Linker& lk, const Levels& levels, const fs::path& dir) {
+    fs::create_directories(dir);
+    LevelCollisionSourceHashes hashes;
+    uint64_t bytes = 0, resident = 0;
+    size_t blockers = 0, instances = 0, triggers = 0, trigger_tris = 0;
+    for (const auto& level : levels) {
+        std::string why;
+        LevelCollisionIdentity id;
+        if (!level_collision_identity(lk, level, "", &id, &why, &hashes, 3))
+            throw std::runtime_error(level + ": " + why);
+        auto verify = [&](const std::string& file, const CollisionGeometry& original) {
+            CollisionGeometry check;
+            uint64_t stored = 0, computed = 0;
+            bool enclosed = false;
+            if (!check.load_level_cooked(file, lk, id.key, id.sources, &why, 3) ||
+                !check.instanced_corner_hash(stored, computed, enclosed, &why) || !enclosed ||
+                stored != computed || !original.same_triangles(check, &why))
+                throw std::runtime_error(file + ": ALC3 roundtrip: " + why);
+            bytes += fs::file_size(file);
+            resident += check.stats().bytes;
+        };
+        CollisionGeometry scene, brushes;
+        const auto file = (dir / (level + ".alc")).string();
+        if (!scene.cook_level_instanced(file, lk, level, id.key, id.sources, &why) ||
+            scene.stats().bad_exports || scene.stats().missing_meshes)
+            throw std::runtime_error(level + ": incomplete collision " + why);
+        verify(file, scene);
+        blockers += scene.stats().brush_models;
+        instances += scene.stats().mesh_instances;
+        if (!brushes.build_me_volumes(lk, level, &why)) throw std::runtime_error(why);
+        if (!brushes.triangle_count()) continue;
+        me_volume_key(id.key);
+        const auto volumes = (dir / (level + ".volumes.alc")).string();
+        if (!brushes.save_level_instanced(volumes, lk, id.key, id.sources, &why))
+            throw std::runtime_error(level + ": " + why);
+        verify(volumes, brushes);
+        triggers += brushes.stats().brush_models;
+        trigger_tris += brushes.triangle_count();
+    }
+    std::cout << dir.filename().string() << " ALC3=" << levels.size() << " bytes=" << bytes
+              << " resident=" << resident << " instances=" << instances << " blockers=" << blockers
+              << " triggers=" << triggers << " trigger_tris=" << trigger_tris << '\n';
+}
+
+// Run the same topology-preserving LOD writer and self-check as the renderer
+// tools. No shell interpretation of user-provided directories.
+void lod(const fs::path& bin, const fs::path& scene) {
+    std::string tool = (bin / "amr_scene_lod_build").string();
+    std::string file = (scene / "Edge_p.vsc").string(), csv = (scene / "source-map.csv").string();
+    std::string output = file + ".vsl";
+#ifdef _WIN32
+    tool += ".exe";
+    const auto quote = [](const std::string& path) { return "\"" + path + "\""; };
+    require(_spawnl(_P_WAIT, tool.c_str(), quote(tool).c_str(), quote(file).c_str(),
+                    quote(csv).c_str(), quote(output).c_str(), nullptr) == 0, "LOD cook failed");
+#else
+    char* args[]{tool.data(), file.data(), csv.data(), output.data(), nullptr};
+    pid_t pid;
+    require(posix_spawn(&pid, tool.c_str(), nullptr, nullptr, args, environ) == 0, "cannot launch " + tool);
+    int status;
+    pid_t done;
+    do { done = waitpid(pid, &status, 0); } while (done < 0 && errno == EINTR);
+    require(done == pid && WIFEXITED(status) && !WEXITSTATUS(status), "LOD cook failed");
+#endif
+}
+
+void cook_scene(MeRuntime& rt, World& w, const fs::path& data, const fs::path& input,
+                const fs::path& scene, const Levels& levels, int limit) {
+    auto& lk = rt.linker;
+    auto* start = sp01::checkpoint(w, "Edge_Start");
+    require(sp01::restore_levels(w, start) == levels, "Edge_Start manifest mismatch");
+    MePost post;
+    std::string why;
+    if (!read_me_post(lk, levels.front(), post, why)) throw std::runtime_error(why);
+    fs::create_directories(scene);
+    me::Cook cook(lk, input / "light-planes", scene, data / "game/TdGame/CookedPC", limit, start);
+    for (size_t n = 0; n < lk.packages().size(); ++n) {
+        if (std::find(levels.begin(), levels.end(), lk.packages()[n]->name()) == levels.end()) continue;
+        for (auto* obj : lk.package_exports(n)) cook.collect(obj);
+    }
+    cook.finish(levels.size());
+}
+
+std::vector<uint8_t> read_file(const fs::path& path) {
+    const auto size = fs::file_size(path);
+    require(size && size <= INT32_MAX, "invalid file size: " + path.string());
+    std::vector<uint8_t> data(size);
+    std::ifstream in(path, std::ios::binary);
+    require(bool(in.read(reinterpret_cast<char*>(data.data()), size)), "cannot read " + path.string());
+    return data;
+}
+
+std::vector<uint8_t> encode(const Package& pkg, AudioWaveInfo& wave) {
+    const auto label = wave.package + ":" + wave.path;
+    require(wave.problem.empty() && wave.payload_bytes && wave.payload_bytes <= INT32_MAX &&
+            wave.channels >= 1 && wave.channels <= 2 && wave.sample_rate > 0, label + ": " + wave.problem);
+    std::vector<uint8_t> bytes(wave.payload_bytes);
+    require(pkg.read_range(wave.payload_offset, bytes.data(), bytes.size()), label + ": short payload");
+    std::vector<int16_t> pcm;
+    if (wave.codec == AudioCodec::OggVorbis) {
+        int error = 0;
+        std::unique_ptr<stb_vorbis, decltype(&stb_vorbis_close)> stream(
+            stb_vorbis_open_memory(bytes.data(), int(bytes.size()), &error, nullptr), stb_vorbis_close);
+        require(bool(stream), label + ": Vorbis open failed " + std::to_string(error));
+        const auto info = stb_vorbis_get_info(stream.get());
+        const auto frames = stb_vorbis_stream_length_in_samples(stream.get());
+        require(info.channels == wave.channels && info.sample_rate == unsigned(wave.sample_rate) &&
+                frames && frames <= unsigned(INT32_MAX / wave.channels), label + ": Vorbis header");
+        pcm.resize(size_t(frames) * wave.channels);
+        const int got = stb_vorbis_get_samples_short_interleaved(stream.get(), wave.channels, pcm.data(), int(pcm.size()));
+        require(got == int(frames) && !stb_vorbis_get_error(stream.get()), label + ": incomplete decode");
+    } else {
+        require(wave.codec == AudioCodec::Pcm16 && bytes.size() % (2 * wave.channels) == 0,
+                label + ": unsupported PC audio format");
+        pcm.resize(bytes.size() / 2);
+        for (size_t i = 0; i < pcm.size(); ++i) pcm[i] = int16_t(bytes[2*i] | (bytes[2*i+1] << 8));
+    }
+    require(!wave.raw_pcm_bytes || 2 * pcm.size() == size_t(wave.raw_pcm_bytes), label + ": PCM size");
+    wave.pcm_frames = uint32_t(pcm.size() / wave.channels);
+    std::vector<uint8_t> ima;
+    require(ima_encode(pcm.data(), wave.pcm_frames, wave.channels, &ima) &&
+            ima.size() == ima_encoded_size(wave.pcm_frames, wave.channels), label + ": IMA encoding");
+    return ima;
+}
+
+void audio(const fs::path& data, const fs::path& input, const fs::path& stage,
+           const Levels& levels, const std::string& language) {
+    const auto dir = stage / "audio" / language;
+    fs::create_directories(dir);
+    MeRuntime rt;
+    sp01::boot(rt, data.string(), (stage / "plain").string(), levels, language);
+    auto& lk = rt.linker;
+    World w(lk, *rt.vm);
+    Streaming stream(lk, *rt.vm, w);
+    const auto localized = [&](const std::string& name) {
+        return input / "loc" / (name + "_" + (language == "INT" ? "int" : language) + ".upk");
+    };
+    stream.set_loader([&](const std::string& name, std::string* why) {
+        return Package::load(name, read_file(localized(name)), why);
+    });
+    Levels sources = levels;
+    sources.emplace_back("TdGame");
+    for (const auto& level : levels) {
+        const auto name = level + "_LOC";
+        if (!fs::exists(localized(name))) continue;
+        require(stream.load_asset_package(name), "failed to link " + name);
+        sources.push_back(name);
+    }
+    require(!stream.stats().tags_failed && sources.size() == levels.size() + 7,
+            "expected TdGame and six localized packages");
+    AudioInventory inv;
+    std::string why;
+    if (!audio_build_inventory(lk, sources, &inv, &why)) throw std::runtime_error(why);
+    std::cout << language << " cues=" << inv.cue_objects << " waves=" << inv.wave_objects
+              << " graph_missing=" << inv.graph_missing << " problems=" << inv.wave_problems << '\n';
+    require(!inv.graph_missing && !inv.wave_problems, "incomplete audio graph");
+    std::map<std::string, Package*> packages;
+    for (auto& p : lk.packages()) packages.emplace(p->name(), p.get());
+    std::map<Sha256Digest, std::string> files;
+    uint64_t total = 0, raw = 0, subs = 0;
+    std::string manifest = audio_manifest_header();
+    for (auto& wave : inv.waves) {
+        auto bytes = encode(*packages.at(wave.package), wave);
+        subs += wave.subtitles.size();
+        raw += bytes.size();
+        Sha256 hash;
+        hash.update(bytes.data(), bytes.size());
+        auto [it, added] = files.try_emplace(hash.digest());
+        if (added) {
+            const auto id = files.size() - 1;
+            char path[64];
+            std::snprintf(path, sizeof path, "files/%03zu/%03zu.ima", id / 128, id % 128);
+            it->second = path;
+            if (!(id % 128)) fs::create_directories((dir / path).parent_path());
+            std::ofstream out(dir / path, std::ios::binary);
+            out.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+            out.close();
+            require(out && read_file(dir / path) == bytes, wave.path + ": IMA readback failed");
+            total += bytes.size();
+        }
+        const auto line = audio_manifest_line(wave, "ima", wave.category, it->second, uint32_t(bytes.size()));
+        require(!line.empty() && line.back() == '\n', wave.path + ": invalid manifest row");
+        manifest += line;
+    }
+    std::ofstream list(dir / "audio-manifest.txt", std::ios::binary);
+    list << manifest;
+    list.close();
+    require(bool(list), "audio manifest write failed");
+    AudioRuntime runtime(lk, w, *rt.vm);
+    if (!runtime.initialize(AudioRuntimeOptions{dir.string()}, &why)) throw std::runtime_error(why);
+    require(runtime.ready() && runtime.stats().assets == inv.wave_objects &&
+            runtime.stats().assets_resident == inv.wave_objects, "audio bank census mismatch");
+    for (const auto& wave : inv.waves)
+        require(runtime.mixer().has_asset(wave.package + "|" + wave.path), "missing audio key " + wave.path);
+    std::cout << language << " files=" << files.size() << " bytes=" << total + manifest.size()
+              << " encoded=" << total << " undeduplicated=" << raw << " subtitles=" << subs << '\n';
+}
+}  // namespace
+
+int main(int argc, char** argv) try {
+    if (argc < 3 || (argc - 3) % 2) {
+        std::cerr << "usage: me_sp01_cook <data root> <graph output> [--max-diffuse 128|256] "
+                     "[--only boot|collision|scene|audio]\n";
+        return 2;
+    }
+    std::cout << std::unitbuf;
+    const fs::path data(argv[1]), input(argv[2]), stage = input / "sp01_z0";
+    const auto plain = (stage / "plain").string();
+    int limit = 128;
+    std::string only;
+    for (int i = 3; i < argc; i += 2) {
+        const std::string key = argv[i], value = argv[i + 1];
+        if (key == "--max-diffuse" && (value == "128" || value == "256")) limit = std::stoi(value);
+        else if (key == "--only" && (value == "boot" || value == "collision" || value == "scene" ||
+                                     value == "audio")) only = value;
+        else throw std::runtime_error("invalid option: " + key + " " + value);
+    }
+    const auto run = [&](const char* task) { return only.empty() || only == task; };
+    const auto first = sp01::read_levels((input / "zone0.levels").string());
+    const auto last = sp01::read_levels((input / "zone2.levels").string());
+    require(first.size() == 19 && last.size() == 15, "expected the GOG Edge checkpoint sets");
+    if (run("boot")) stage_packages(input, stage, first, last);
+    if (run("scene") || run("collision")) {
+        MeRuntime rt;
+        sp01::boot(rt, data.string(), plain, first, "FRA");
+        World w(rt.linker, *rt.vm);
+        instance_me_meshes(w);
+        std::string why;
+        if (!w.adopt_levels(first, &why)) throw std::runtime_error(why);
+        std::cout << "Edge_Start actors=" << w.actors().size()
+                  << " graph=" << rt.linker.memory_report().accounted() << '\n';
+        if (run("collision")) collisions(rt.linker, first, stage / "zone0");
+        if (run("scene")) {
+            cook_scene(rt, w, data, input, stage / "scene", first, limit);
+            lod(fs::absolute(argv[0]).parent_path(), stage / "scene");
+        }
+    }
+    if (run("collision")) {
+        MeRuntime rt;
+        sp01::boot(rt, data.string(), plain, last, "FRA");
+        World w(rt.linker, *rt.vm);
+        instance_me_meshes(w);
+        Levels arriving;
+        for (const auto& name : last)
+            if (std::find(first.begin(), first.end(), name) == first.end()) arriving.push_back(name);
+        collisions(rt.linker, arriving, stage / "zone2");
+    }
+    if (run("audio"))
+        for (const char* lang : {"FRA", "INT"}) audio(data, input, stage, first, lang);
+    return 0;
+} catch (const std::exception& e) {
+    std::fprintf(stderr, "me_sp01_cook: %s\n", e.what());
+    return 1;
+}
