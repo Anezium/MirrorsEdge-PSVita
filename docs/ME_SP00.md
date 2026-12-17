@@ -196,3 +196,26 @@ Evidence in `$D/reports`: `me-j3-{cast1,pipe1}-device.log`,
 `shots/20261216-1906{12,19}-me-j3-pipe1-{slide,landing}.png` respectively.
 Pipe1 eboot SHA-256:
 `cad9f951602e66b9e16a6dd623b13152a58e18f1f6c04ecd6a66cd1c17eda6b5`.
+
+## Integrated pass (course8, c9face0, 2026-12-17)
+
+Physical `MEDG00001` with 166 MHz GPU crossbar (`rc 0`, restored to 111 MHz),
+balanced two-lane skinning + 20 Hz distant Celeste staging, write-keyed
+collision candidate validation, cached AnimTree sequence properties, persistent
+`MEP1` profile + Options menu (`Performance 60 FPS` / `Quality 30 FPS`), and
+the SP01 Vita adapter linked in. Host: 1,170/1,170 unit tests passed, 19/19
+parkour probes passed, and `me_sim_perf` matched the bit-exact golden hashes.
+
+* Deployed eboot SHA-256 `bf165344901e76eaf6a8a345dd96498891e8f172556410687881374ccc5a67a7`
+  plus 13 AMB1 + 8 ALC3 files (SHA-256 readback match). `amb1=13 bodies=114431 misses=`.
+* Skinning: **4.99–5.07 ms** Faith 1P alone (down from 9.3 ms) and **10.4–11.2 ms**
+  with Celeste visible (down from 17.3 ms).
+* Simulation tick: **16.3–16.5 ms** idle/spawn (script 3.46 ms, collision 4.47 ms,
+  anim 4.94 ms) and **17.7–19.0 ms** in motion.
+* Overall: 2,372 frames in 61.58 s (**38.5 FPS**, median **25.58 ms**, 1,107
+  1-vblank frames, **0 present errors**, **0 dropped present observations**,
+  0 pad errors). Audio: 2,950,144 samples, 2,649 nonzero grains, **0 underruns**,
+  **0 shortages**, **0 errors**.
+* Pause → Options menu rendered cleanly on hardware (`reports/shots/20261217-232146-me-j3-course8-options.png`).
+  0 new dumps, clocks restored 333/222/41/111 MHz, LiveArea verified, slot released.
+  Evidence: `$D/reports/me-j3-course8-device.log`, `$D/reports/me-j3-course8.vpk`.
