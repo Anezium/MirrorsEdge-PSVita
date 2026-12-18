@@ -8,6 +8,7 @@
 #include "weapon_contact.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <limits>
@@ -77,12 +78,6 @@ float get_float(Object* o, const char* name, float fallback = 0.0f) {
 }
 // PlayerWalking's analogue branch sets the requested GroundSpeed cap without
 // setting UE's bIsWalking flag. Original London uses its Walk clip at this cap.
-bool requests_walk(Object* owner) {
-    const float walking = get_float(owner, "MaxWalkingSpeed");
-    const float requested = get_float(owner, "GroundSpeed");
-    return get_bool(owner, "bIsWalking") ||
-           (walking > 0.f && requested > 0.f && requested <= walking);
-}
 void set_float(Object* o, const char* name, float v) {
     if (Property* p = prop(o, name))
         if (p->pk == PropKind::Float && o->props) std::memcpy(o->props + p->offset, &v, 4);
@@ -803,6 +798,36 @@ void AnimSequenceState::set_position(float t) {
 }
 
 // --- runtime ----------------------------------------------------------------
+enum class SelectorKind : uint8_t {
+    Script,
+    Movement,
+    WeaponType,
+    Stance,
+    ClockBomb,
+    ShieldBlock,
+    InLondon,
+    Shrunk,
+    TeapotCharging,
+    Slide,
+    Float,
+};
+
+SelectorKind selector_kind_of(Object* node) {
+    if (!node || !node->cls) return SelectorKind::Script;
+    const std::string cn = names().str(node->cls->name);
+    if (cn.find("BlendByMovement") != std::string::npos) return SelectorKind::Movement;
+    if (cn.find("BlendByAliceWeaponType") != std::string::npos) return SelectorKind::WeaponType;
+    if (cn.find("BlendByStance") != std::string::npos) return SelectorKind::Stance;
+    if (cn.find("IsClockBombCountingDown") != std::string::npos) return SelectorKind::ClockBomb;
+    if (cn.find("IsShieldBlocking") != std::string::npos) return SelectorKind::ShieldBlock;
+    if (cn.find("IsInLondon") != std::string::npos) return SelectorKind::InLondon;
+    if (cn.find("IsShrunk") != std::string::npos) return SelectorKind::Shrunk;
+    if (cn.find("IsTeapotCharging") != std::string::npos) return SelectorKind::TeapotCharging;
+    if (cn.find("BlendBySlide") != std::string::npos) return SelectorKind::Slide;
+    if (cn.find("BlendByFloat") != std::string::npos) return SelectorKind::Float;
+    return SelectorKind::Script;
+}
+
 struct AnimTreeRuntime::Impl {
     World* world = nullptr;
     AnimCache* anim_cache = nullptr;
@@ -825,6 +850,21 @@ struct AnimTreeRuntime::Impl {
     std::vector<Kind> kinds;
     std::vector<std::vector<Object*>> children;
     std::vector<std::vector<int>> child_indices;
+    std::vector<SelectorKind> selector_kinds;
+    struct NodeProps {
+        Property* blend_times = nullptr;
+        Property* blend_time = nullptr;
+        Property* child2_weight = nullptr;
+        Property* anim_seq_name = nullptr;
+        Property* root_bone_option = nullptr;
+    };
+    std::vector<NodeProps> node_props;
+    struct ObjectPropCacheEntry {
+        Object* object = nullptr;
+        const char* literal = nullptr;
+        Property* prop = nullptr;
+    };
+    std::array<ObjectPropCacheEntry, 128> object_prop_cache{};
     std::vector<std::vector<float>> base_weights;
     std::vector<std::vector<float>> per_bone;
     // PC per-bone masks form a DAG. Only the unit-weight input pose is
@@ -900,6 +940,9 @@ void resize_node_tables(AnimTreeRuntime::Impl* im) {
     im->kinds.assign(count, Kind::Other);
     im->children.assign(count, {});
     im->child_indices.assign(count, {});
+    im->selector_kinds.assign(count, SelectorKind::Script);
+    im->node_props.assign(count, {});
+    im->object_prop_cache = {};
     im->base_weights.assign(count, {});
     im->per_bone.assign(count, {});
     im->mask_inputs.assign(count, {});
@@ -923,6 +966,57 @@ void resize_node_tables(AnimTreeRuntime::Impl* im) {
     im->scale_rate_value.assign(count, 0.0f);
     im->has_scale_rate.assign(count, 0);
     im->locomotion_nodes.assign(count, 0);
+}
+
+Property* cached_object_prop(AnimTreeRuntime::Impl* im, Object* object, const char* literal) {
+    if (!object || !object->cls) return nullptr;
+    const uintptr_t object_key = reinterpret_cast<uintptr_t>(object) >> 4;
+    const uintptr_t literal_key = reinterpret_cast<uintptr_t>(literal) >> 3;
+    const size_t slot = (object_key * 0x9e3779b1u + literal_key * 0x85ebca77u) &
+                        (im->object_prop_cache.size() - 1);
+    auto& entry = im->object_prop_cache[slot];
+    if (entry.object == object && entry.literal == literal) return entry.prop;
+    Property* value = prop(object, literal);
+    entry = {object, literal, value};
+    return value;
+}
+
+bool cached_bool(AnimTreeRuntime::Impl* im, Object* object, const char* literal, bool fallback = false) {
+    return read_bool(object, cached_object_prop(im, object, literal), fallback);
+}
+
+float cached_float(AnimTreeRuntime::Impl* im, Object* object, const char* literal, float fallback = 0.0f) {
+    return read_float(object, cached_object_prop(im, object, literal), fallback);
+}
+
+uint8_t cached_byte(AnimTreeRuntime::Impl* im, Object* object, const char* literal, uint8_t fallback = 0) {
+    const Property* p = cached_object_prop(im, object, literal);
+    if (!p || p->pk != PropKind::Byte || !object || !object->props) return fallback;
+    return *(object->props + p->offset);
+}
+
+Vec3 cached_vec(AnimTreeRuntime::Impl* im, Object* object, const char* literal) {
+    Vec3 v{0, 0, 0};
+    const Property* p = cached_object_prop(im, object, literal);
+    if (p && p->pk == PropKind::Struct && object && object->props) {
+        Struct* type = prop_struct_type(p);
+        if (!type || type->props_size >= int32_t(sizeof v)) std::memcpy(&v, object->props + p->offset, sizeof v);
+    }
+    return v;
+}
+
+Name read_name(Object* object, const Property* p) {
+    Name value;
+    if (p && p->pk == PropKind::Name && object && object->props)
+        std::memcpy(&value, object->props + p->offset, sizeof value);
+    return value;
+}
+
+bool requests_walk(AnimTreeRuntime::Impl* im, Object* owner) {
+    const float walking = cached_float(im, owner, "MaxWalkingSpeed");
+    const float requested = cached_float(im, owner, "GroundSpeed");
+    return cached_bool(im, owner, "bIsWalking") ||
+           (walking > 0.f && requested > 0.f && requested <= walking);
 }
 
 AnimTreeRuntime::AnimTreeRuntime(World& world, Object* component) : impl_(new Impl) {
@@ -1037,6 +1131,12 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
         im->children[ni] = ch;
         im->child_indices[ni].reserve(ch.size());
         for (Object* child : ch) im->child_indices[ni].push_back(node_index(im, child));
+        im->selector_kinds[ni] = selector_kind_of(n);
+        im->node_props[ni].blend_times = prop(n, "BlendTimes");
+        im->node_props[ni].blend_time = prop(n, "BlendTime");
+        im->node_props[ni].child2_weight = prop(n, "Child2Weight");
+        im->node_props[ni].anim_seq_name = prop(n, "AnimSeqName");
+        im->node_props[ni].root_bone_option = prop(n, "RootBoneOption");
         im->base_weights[ni] = w;
         if (im->kinds[ni] == Kind::PerBone) im->per_bone[ni] = float_array(n, "Child2PerBoneWeight");
         if (im->kinds[ni] == Kind::SkelControl) {
@@ -1142,14 +1242,14 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
     // Attach the instance to the component and its nodes.
     if (!im->owner) im->owner = find_owner(*im->world, im->component);
     if (im->owner) {
-        const Vec3 v = get_vec(im->owner, "Velocity");
+        const Vec3 v = cached_vec(im, im->owner, "Velocity");
         im->speed = detmath::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
         im->ground_speed = detmath::sqrt(v.x * v.x + v.y * v.y);
-        int m = int(get_byte(im->owner, "BasicMovementState", 0));
+        int m = int(cached_byte(im, im->owner, "BasicMovementState", 0));
         if (m == 0 && im->speed > 20.0f)
-            m = get_bool(im->owner, "bIsSprinting")
+            m = cached_bool(im, im->owner, "bIsSprinting")
                     ? 3
-                    : (requests_walk(im->owner) ? 1 : 2);
+                    : (requests_walk(im, im->owner) ? 1 : 2);
         im->movement = m;
     }
     // Selector nodes start on the child the pawn's state asks for; the cooked
@@ -1219,12 +1319,11 @@ int weapon_type(Object* owner) {
 }
 
 int choose_child(AnimTreeRuntime::Impl* im, int ni) {
-    Object* node = node_object(im, ni);
     const int count = int(im->children[size_t(ni)].size());
     if (count <= 0) return -1;
-    const std::string cn = node->cls ? names().str(node->cls->name) : std::string();
     auto clamp = [&](int v) { return std::max(0, std::min(count - 1, v)); };
-    if (cn.find("BlendByMovement") != std::string::npos) {
+    switch (im->selector_kinds[size_t(ni)]) {
+    case SelectorKind::Movement: {
         int idx = clamp(im->movement);
         // A child with no AnimNode is not a valid target.
         for (int tries = 0; tries < count; ++tries) {
@@ -1234,24 +1333,29 @@ int choose_child(AnimTreeRuntime::Impl* im, int ni) {
         }
         return 0;
     }
-    if (cn.find("BlendByAliceWeaponType") != std::string::npos)
+    case SelectorKind::WeaponType:
         return clamp(weapon_type(im->owner));
-    if (cn.find("BlendByStance") != std::string::npos)
-        return clamp(im->owner ? int(get_byte(im->owner, "PawnStance", 0)) : 0);
-    if (cn.find("IsClockBombCountingDown") != std::string::npos)
-        return get_bool(im->owner, "bClockBombCountingDown") ? 1 : 0;
-    if (cn.find("IsShieldBlocking") != std::string::npos)
-        return get_bool(im->owner, "bBlockingWithShield") ? 1 : 0;
-    if (cn.find("IsInLondon") != std::string::npos)
-        return get_bool(im->owner, "bInLondon") ? 1 : 0;
-    if (cn.find("IsShrunk") != std::string::npos)
-        return get_bool(im->owner, "bShrinkingModeActive") ? 1 : 0;
-    if (cn.find("IsTeapotCharging") != std::string::npos)
-        return get_bool(im->owner, "bDoingTeapotCannonFireSpecialMove") ? 1 : 0;
-    if (cn.find("BlendBySlide") != std::string::npos)
-        return (get_bool(im->owner, "bSlidingToTarget") || get_bool(im->owner, "bSlideJump")) ? 1 : 0;
-    if (cn.find("BlendByFloat") != std::string::npos) return 0;
-    return -1;  // selected by script (SetActiveChild)
+    case SelectorKind::Stance:
+        return clamp(im->owner ? int(cached_byte(im, im->owner, "PawnStance", 0)) : 0);
+    case SelectorKind::ClockBomb:
+        return cached_bool(im, im->owner, "bClockBombCountingDown") ? 1 : 0;
+    case SelectorKind::ShieldBlock:
+        return cached_bool(im, im->owner, "bBlockingWithShield") ? 1 : 0;
+    case SelectorKind::InLondon:
+        return cached_bool(im, im->owner, "bInLondon") ? 1 : 0;
+    case SelectorKind::Shrunk:
+        return cached_bool(im, im->owner, "bShrinkingModeActive") ? 1 : 0;
+    case SelectorKind::TeapotCharging:
+        return cached_bool(im, im->owner, "bDoingTeapotCannonFireSpecialMove") ? 1 : 0;
+    case SelectorKind::Slide:
+        return (cached_bool(im, im->owner, "bSlidingToTarget") ||
+                cached_bool(im, im->owner, "bSlideJump")) ? 1 : 0;
+    case SelectorKind::Float:
+        return 0;
+    case SelectorKind::Script:
+        return -1;  // selected by script (SetActiveChild)
+    }
+    return -1;
 }
 
 void update_selectors(AnimTreeRuntime::Impl* im) {
@@ -1279,7 +1383,9 @@ void update_selectors(AnimTreeRuntime::Impl* im) {
         int idx = choose_child(im, int(ni));
         if (idx < 0) continue;
         Object* n = im->nodes[ni];
-        float blend = get_float(n, "BlendTimes", get_float(n, "BlendTime", 0.2f));
+        const auto& props = im->node_props[ni];
+        const float fallback = read_float(n, props.blend_time, 0.2f);
+        const float blend = read_float(n, props.blend_times, fallback);
         b.set_target(idx, std::max(0.0f, blend));
     }
 }
@@ -1420,7 +1526,7 @@ void dispatch_notifies(AnimTreeRuntime::Impl* im, Object* node, Object* seq_obje
 
 Object* sequence_for_node(AnimTreeRuntime::Impl* im, int ni) {
     Object* node = node_object(im, ni);
-    Name current = get_name(node, "AnimSeqName");
+    Name current = read_name(node, im->node_props[size_t(ni)].anim_seq_name);
     if (im->node_sequences[size_t(ni)] &&
         im->node_sequence_name[size_t(ni)] == current)
         return im->node_sequences[size_t(ni)];
@@ -1559,7 +1665,7 @@ void eval_pose(AnimTreeRuntime::Impl* im, int ni, float weight, PoseAcc* acc, in
         // through the mesh RotOrigin). The root-motion bone is RefBox on a
         // mesh with bUseRefBoxBone (SPEC-W1-vorpal-slide-and-pose), else 0.
         uint8_t options[3]{};
-        if (const Property* p = prop(node, "RootBoneOption"); p && node->props)
+        if (const Property* p = im->node_props[size_t(ni)].root_bone_option; p && node->props)
             std::memcpy(options, node->props + p->offset, 3);
         const bool lock_root = options[0] || options[1] || options[2];
         const bool extract = options[0] == 2 || options[1] == 2 || options[2] == 2;
@@ -1650,7 +1756,8 @@ void eval_pose(AnimTreeRuntime::Impl* im, int ni, float weight, PoseAcc* acc, in
         PoseAcc local_a, local_b;
         const auto& a = input(ch[0], local_a);
         const auto& b = input(ch[1], local_b);
-        const float child2 = std::max(0.0f, std::min(1.0f, get_float(node, "Child2Weight", 0.0f)));
+        const float child2 = std::max(0.0f, std::min(1.0f,
+            read_float(node, im->node_props[size_t(ni)].child2_weight, 0.0f)));
         const auto& per_bone = im->per_bone[size_t(ni)];
         for (size_t bone = 0; bone < mesh.bones.size(); ++bone) {
             float per = child2;
@@ -1685,7 +1792,8 @@ void eval_pose(AnimTreeRuntime::Impl* im, int ni, float weight, PoseAcc* acc, in
     case Kind::Additive: {
         eval_pose(im, ch[0], weight, acc, depth + 1);
         if (ch.size() > 1) {
-            const float w2 = std::max(0.0f, std::min(1.0f, get_float(node, "Child2Weight", 0.0f)));
+            const float w2 = std::max(0.0f, std::min(1.0f,
+                read_float(node, im->node_props[size_t(ni)].child2_weight, 0.0f)));
             eval_pose(im, ch[1], weight * w2, acc, depth + 1);
         }
         break;
@@ -1742,20 +1850,20 @@ void build_pose(AnimTreeRuntime::Impl* im) {
 void update_owner_state(AnimTreeRuntime::Impl* im) {
     im->speed = 0.0f;
     im->movement = 0;
-    im->global_rate = get_float(im->component, "GlobalAnimRateScale", 1.0f);
+    im->global_rate = cached_float(im, im->component, "GlobalAnimRateScale", 1.0f);
     if (im->global_rate <= 0.0f) im->global_rate = 1.0f;
     Object* owner = im->owner;
     if (!owner) return;
-    const Vec3 v = get_vec(owner, "Velocity");
+    const Vec3 v = cached_vec(im, owner, "Velocity");
     im->speed = detmath::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
     im->ground_speed = detmath::sqrt(v.x * v.x + v.y * v.y);
-    int m = int(get_byte(owner, "BasicMovementState", 0));
+    int m = int(cached_byte(im, owner, "BasicMovementState", 0));
     // The player movement states write BasicMovementState, but the entry
     // transitions of the orphanage run never reach SetPlayerBasicMovementState
     // before the velocity changes. The native node then falls back to the
     // requested walking/running cap and flags; bIsSprinting is the fourth child.
     if (m == 0 && im->speed > 20.0f)
-        m = get_bool(owner, "bIsSprinting") ? 3 : (requests_walk(owner) ? 1 : 2);
+        m = cached_bool(im, owner, "bIsSprinting") ? 3 : (requests_walk(im, owner) ? 1 : 2);
     else if (m >= 1 && m <= 3 && im->speed < 5.0f)
         m = 0;
     im->movement = m;
