@@ -940,6 +940,7 @@ struct AnimTreeRuntime::Impl {
     // Sequence iteration keeps the pointer ordering of the original std::map.
     std::vector<int> sequence_order;
     std::vector<Object*> node_sequences;
+    std::vector<SeqEntry*> sequence_entries;
     std::vector<Name> node_sequence_name;
     std::vector<float> tick_weights;
     std::vector<float> last_weights;
@@ -948,6 +949,8 @@ struct AnimTreeRuntime::Impl {
     // Root motion extracted by the last pose, in mesh space.
     Vec3 root_motion{0, 0, 0};
     bool has_root_motion = false;
+    Property* root_motion_delta = nullptr;
+    Property* root_motion_translation = nullptr;
     struct ConfiguredSequence {
         Object* slot = nullptr;
         int32_t anim_type = 0;
@@ -1010,6 +1013,7 @@ void resize_node_tables(AnimTreeRuntime::Impl* im) {
     im->has_sequence.assign(count, 0);
     im->sequence_order.clear();
     im->node_sequences.assign(count, nullptr);
+    im->sequence_entries.assign(count, nullptr);
     im->node_sequence_name.assign(count, {});
     im->tick_weights.assign(count, -1.0f);
     im->last_weights.assign(count, 0.0f);
@@ -1173,6 +1177,9 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
                                           im->mesh_entry->mesh.rot_origin[2]});
     im->comp_to_mesh = Quat{-im->mesh_to_comp.x, -im->mesh_to_comp.y,
                             -im->mesh_to_comp.z, im->mesh_to_comp.w};
+    im->root_motion_delta = prop(im->component, "RootMotionDelta");
+    const Struct* atom_type = im->root_motion_delta ? prop_struct_type(im->root_motion_delta) : nullptr;
+    im->root_motion_translation = atom_type ? atom_type->find_prop(names().make("Translation")) : nullptr;
     // CustomNPC selects the body component's alternate ref skeleton from
     // the selected Head row only when the bone counts agree.
     if (!im->owner) im->owner = find_owner(*im->world, im->component);
@@ -1596,7 +1603,20 @@ Object* sequence_for_node(AnimTreeRuntime::Impl* im, int ni) {
     Object* seq = find_sequence_object(im->component, current);
     im->node_sequence_name[size_t(ni)] = current;
     im->node_sequences[size_t(ni)] = seq;
+    im->sequence_entries[size_t(ni)] = nullptr;
     return seq;
+}
+
+bool ensure_node_sequence(AnimTreeRuntime::Impl* im, int ni, Object* seq_object, SeqEntry** out) {
+    if (ni >= 0 && im->sequence_entries[size_t(ni)]) {
+        *out = im->sequence_entries[size_t(ni)];
+        return (*out)->ok;
+    }
+    SeqEntry* entry = nullptr;
+    const bool ok = ensure_sequence(*im->anim_cache, seq_object, nullptr, im->mesh_entry, &entry, im->world);
+    if (ni >= 0) im->sequence_entries[size_t(ni)] = entry;
+    *out = entry;
+    return ok;
 }
 
 void request_configured_child(AnimTreeRuntime::Impl* im, int slot, int child, float blend) {
@@ -1656,7 +1676,7 @@ void advance_sequences(AnimTreeRuntime::Impl* im, float dt) {
         Object* seq_object = sequence_for_node(im, ni);
         if (!seq_object) continue;
         SeqEntry* entry = nullptr;
-        if (!ensure_sequence(*im->anim_cache, seq_object, nullptr, im->mesh_entry, &entry, im->world)) continue;
+        if (!ensure_node_sequence(im, ni, seq_object, &entry)) continue;
         st.length = entry->seq.length;
         if (st.length <= 0.0f) continue;
         st.clip_speed = entry->root_travel / st.length;
@@ -1717,7 +1737,7 @@ void eval_pose(AnimTreeRuntime::Impl* im, int ni, float weight, PoseAcc* acc, in
         if (!seq_object) return;
         if (!im->has_sequence[size_t(ni)]) return;
         SeqEntry* entry = nullptr;
-        if (!ensure_sequence(*im->anim_cache, seq_object, nullptr, im->mesh_entry, &entry, im->world) || !entry->ok) return;
+        if (!ensure_node_sequence(im, ni, seq_object, &entry) || !entry->ok) return;
         if (entry->tracks_of_bone.empty()) return;  // sequence from an unloaded AnimSet
         const AnimSequenceState& st = im->seq_states[size_t(ni)];
         const SkelMesh& mesh = im->mesh_entry->mesh;
@@ -2062,15 +2082,14 @@ void process_root_motion(AnimTreeRuntime::Impl* im, float dt) {
     Object* mesh = im->component;
     World* world = im->world;
     if (!mesh || !world || !mesh->props || dt <= 0.0f) return;
-    const uint8_t pending = get_byte(mesh, "PendingRMM", kRmmIgnore);
-    if (pending != get_byte(mesh, "OldPendingRMM", kRmmIgnore)) {
-        if (get_byte(mesh, "RootMotionMode") != pending) world->set_byte(mesh, "RootMotionMode", pending);
+    const uint8_t pending = cached_byte(im, mesh, "PendingRMM", kRmmIgnore);
+    if (pending != cached_byte(im, mesh, "OldPendingRMM", kRmmIgnore)) {
+        if (cached_byte(im, mesh, "RootMotionMode") != pending) world->set_byte(mesh, "RootMotionMode", pending);
         world->set_byte(mesh, "OldPendingRMM", pending);
     }
-    const uint8_t mode = get_byte(mesh, "RootMotionMode");
-    const Property* atom = prop(mesh, "RootMotionDelta");
-    const Struct* atom_type = atom ? prop_struct_type(const_cast<Property*>(atom)) : nullptr;
-    const Property* translation = atom_type ? atom_type->find_prop(names().make("Translation")) : nullptr;
+    const uint8_t mode = cached_byte(im, mesh, "RootMotionMode");
+    const Property* atom = im->root_motion_delta;
+    const Property* translation = im->root_motion_translation;
     Vec3 accumulated{0, 0, 0};
     if (translation) std::memcpy(&accumulated, mesh->props + atom->offset + translation->offset, sizeof accumulated);
     Vec3 velocity{0, 0, 0};
@@ -2083,13 +2102,13 @@ void process_root_motion(AnimTreeRuntime::Impl* im, float dt) {
                         v.x * x[2] + v.y * y[2] + v.z * z[2]};
         };
         auto scaled = [](Vec3 v, Vec3 s, float k) { return Vec3{v.x * s.x * k, v.y * s.y * k, v.z * s.z * k}; };
-        Vec3 delta = scaled(im->root_motion, get_vec(mesh, "Scale3D"), get_float(mesh, "Scale", 1.0f));
+        Vec3 delta = scaled(im->root_motion, cached_vec(im, mesh, "Scale3D"), cached_float(im, mesh, "Scale", 1.0f));
         delta = rotate(world->get_rot(mesh, "Rotation"), delta);
         if (owner) {
-            delta = scaled(delta, get_vec(owner, "DrawScale3D"), get_float(owner, "DrawScale", 1.0f));
+            delta = scaled(delta, cached_vec(im, owner, "DrawScale3D"), cached_float(im, owner, "DrawScale", 1.0f));
             delta = rotate(world->get_rot(owner, "Rotation"), delta);
         }
-        const Vec3 accel_scale = get_vec(mesh, "RootMotionAccelScale");
+        const Vec3 accel_scale = cached_vec(im, mesh, "RootMotionAccelScale");
         delta = Vec3{delta.x * accel_scale.x, delta.y * accel_scale.y, delta.z * accel_scale.z};
         accumulated = Vec3{accumulated.x + delta.x, accumulated.y + delta.y, accumulated.z + delta.z};
         velocity = Vec3{delta.x / dt, delta.y / dt, delta.z / dt};
@@ -2200,7 +2219,7 @@ void sync_sequence_length(AnimTreeRuntime::Impl* im, Object* node, AnimSequenceS
         return;
     }
     SeqEntry* entry = nullptr;
-    if (ensure_sequence(*im->anim_cache, seq_object, nullptr, im->mesh_entry, &entry, im->world) && entry->ok)
+    if (ensure_node_sequence(im, node_index(im, node), seq_object, &entry) && entry->ok)
         st->length = entry->seq.length;
 }
 
@@ -2244,6 +2263,7 @@ bool AnimTreeRuntime::set_anim(Object* node, Name sequence_name) {
     const int ni = node_index(impl_, node);
     impl_->node_sequence_name[size_t(ni)] = sequence_name;
     impl_->node_sequences[size_t(ni)] = nullptr;
+    impl_->sequence_entries[size_t(ni)] = nullptr;
     Object* seq_object = find_sequence_object(impl_->component, sequence_name);
     impl_->node_sequences[size_t(ni)] = seq_object;
     st->time = 0.0f;
@@ -3470,8 +3490,11 @@ void animtree_remove_level(World& world, const std::unordered_set<Object*>& remo
             it = world.animtree_runtimes_.erase(it);
             continue;
         }
-        for (auto& binding : runtime.node_sequences)
-            if (removed.count(binding)) binding = nullptr;
+        for (size_t ni = 0; ni < runtime.node_sequences.size(); ++ni)
+            if (removed.count(runtime.node_sequences[ni])) {
+                runtime.node_sequences[ni] = nullptr;
+                if (ni < runtime.sequence_entries.size()) runtime.sequence_entries[ni] = nullptr;
+            }
         ++it;
     }
     for (World* other : live_worlds())
