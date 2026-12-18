@@ -209,6 +209,8 @@ Rot3 rot_from_quat(const Quat& q) {
 struct SeqEntry {
     AnimSequence seq;
     std::vector<std::vector<int>> tracks_of_bone;  // mesh bone -> track indices
+    std::vector<int> bone_track_offsets;           // bone -> range in bone_tracks
+    std::vector<int> bone_tracks;                  // flattened tracks_of_bone
     Object* startup_mesh = nullptr;
     float root_travel = 0.0f;  // net horizontal root motion over one loop (uu)
     bool attempted = false;
@@ -522,6 +524,12 @@ bool ensure_sequence(AnimCache& c, Object* seq_object, Object* set_hint, MeshEnt
             if (bit == mesh->bone_by_name.end()) continue;
             e.tracks_of_bone[size_t(bit->second)].push_back(int(t));
         }
+        e.bone_track_offsets.assign(e.tracks_of_bone.size() + 1, 0);
+        for (size_t b = 0; b < e.tracks_of_bone.size(); ++b)
+            e.bone_track_offsets[b + 1] = e.bone_track_offsets[b] + int(e.tracks_of_bone[b].size());
+        e.bone_tracks.reserve(size_t(e.bone_track_offsets.back()));
+        for (const auto& tracks : e.tracks_of_bone)
+            e.bone_tracks.insert(e.bone_tracks.end(), tracks.begin(), tracks.end());
         // The locomotion root's translation track is the clip's baked
         // travel. Alice's is Bip01 (a child of the skeleton's Root bone);
         // fall back to the largest travel on any other bone for another
@@ -797,6 +805,54 @@ void AnimSequenceState::set_position(float t) {
     prev_time = time;
 }
 
+// Same interpolation as anim.cpp's sample_track, kept inline in the pose pass.
+// The arithmetic statements and evaluation order are intentionally identical;
+// this only removes one cross-TU call per bone track sample.
+inline void sample_track_fast(const AnimTrack& track, float time, float duration, bool loop,
+                              Vec3* pos, Quat* rot) {
+    auto index = [&](size_t keys, float* frac) -> size_t {
+        if (keys <= 1) {
+            *frac = 0.0f;
+            return 0;
+        }
+        if (duration <= 1e-9f) {
+            *frac = 0.0f;
+            return 0;
+        }
+        float u = time / duration * float(keys);
+        if (loop) {
+            u -= std::floor(u / float(keys)) * float(keys);
+        } else {
+            u = std::max(0.0f, std::min(u, float(keys) - 1e-6f));
+        }
+        size_t k = size_t(std::floor(u));
+        if (k >= keys) k = keys - 1;
+        *frac = u - float(k);
+        return k;
+    };
+    if (!track.pos.empty()) {
+        float f = 0.0f;
+        const size_t k0 = index(track.pos.size(), &f);
+        size_t k1 = k0 + 1;
+        if (k1 >= track.pos.size()) k1 = loop ? 0 : k0;
+        const Vec3 a = track.pos[k0];
+        const Vec3 b = track.pos[k1];
+        *pos = Vec3{a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f, a.z + (b.z - a.z) * f};
+    }
+    if (!track.rot.empty()) {
+        float f = 0.0f;
+        const size_t k0 = index(track.rot.size(), &f);
+        size_t k1 = k0 + 1;
+        if (k1 >= track.rot.size()) k1 = loop ? 0 : k0;
+        const Quat q = quat_slerp(track.rot[k0], track.rot[k1], f);
+        // The cooked animation keys store the inverse of the local rotation
+        // (the ref skeleton is stored in the other convention). Conjugating
+        // here is what makes an idle frame stand upright; it is a no-op for
+        // the identity root track and for slerp on two negated inputs.
+        *rot = Quat{-q.x, -q.y, -q.z, q.w};
+    }
+}
+
 // --- runtime ----------------------------------------------------------------
 enum class SelectorKind : uint8_t {
     Script,
@@ -837,6 +893,8 @@ struct AnimTreeRuntime::Impl {
     Object* tree_root = nullptr;
     MeshEntry* mesh_entry = nullptr;
     MeshEntry* alternate_reference = nullptr;
+    Quat mesh_to_comp{0, 0, 0, 1};
+    Quat comp_to_mesh{0, 0, 0, 1};
     const BoneXform& reference(size_t index) const {
         return (alternate_reference ? alternate_reference : mesh_entry)->mesh.bones[index].ref;
     }
@@ -1110,6 +1168,11 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
                              ": " + im->mesh_entry->error);
         return false;
     }
+    im->mesh_to_comp = quat_from_rot(Rot3{im->mesh_entry->mesh.rot_origin[0],
+                                          im->mesh_entry->mesh.rot_origin[1],
+                                          im->mesh_entry->mesh.rot_origin[2]});
+    im->comp_to_mesh = Quat{-im->mesh_to_comp.x, -im->mesh_to_comp.y,
+                            -im->mesh_to_comp.z, im->mesh_to_comp.w};
     // CustomNPC selects the body component's alternate ref skeleton from
     // the selected Head row only when the bone counts agree.
     if (!im->owner) im->owner = find_owner(*im->world, im->component);
@@ -1672,21 +1735,28 @@ void eval_pose(AnimTreeRuntime::Impl* im, int ni, float weight, PoseAcc* acc, in
         const size_t root_bone = size_t(mesh.root_motion_bone);
         auto root_at = [&](float t) {
             BoneXform r = root_bone < mesh.bones.size() ? im->reference(root_bone) : BoneXform{};
-            if (root_bone < entry->tracks_of_bone.size())
-                for (int track : entry->tracks_of_bone[root_bone])
+            if (root_bone + 1 < entry->bone_track_offsets.size())
+                for (int ti = entry->bone_track_offsets[root_bone]; ti < entry->bone_track_offsets[root_bone + 1]; ++ti) {
+                    const int track = entry->bone_tracks[size_t(ti)];
                     if (size_t(track) < entry->seq.tracks.size())
-                        sample_track(entry->seq.tracks[size_t(track)], t, st.length, st.looping, &r.pos, &r.rot);
+                        sample_track_fast(entry->seq.tracks[size_t(track)], t, st.length, st.looping, &r.pos, &r.rot);
+                }
             return r.pos;
         };
-        const Quat mesh_to_comp = quat_from_rot(Rot3{mesh.rot_origin[0], mesh.rot_origin[1], mesh.rot_origin[2]});
-        const Quat comp_to_mesh{-mesh_to_comp.x, -mesh_to_comp.y, -mesh_to_comp.z, mesh_to_comp.w};
+        const Quat mesh_to_comp = im->mesh_to_comp;
+        const Quat comp_to_mesh = im->comp_to_mesh;
         BoneXform x;
         for (size_t b = 0; b < mesh.bones.size(); ++b) {
             x = im->reference(b);
-            for (int t : entry->tracks_of_bone[b]) {
+            if (b + 1 >= entry->bone_track_offsets.size()) {
+                acc->add_bone(b, x.pos, x.rot, weight);
+                continue;
+            }
+            for (int ti = entry->bone_track_offsets[b]; ti < entry->bone_track_offsets[b + 1]; ++ti) {
+                const int t = entry->bone_tracks[size_t(ti)];
                 if (size_t(t) >= entry->seq.tracks.size()) continue;
-                sample_track(entry->seq.tracks[size_t(t)], st.time, st.length, st.looping, &x.pos,
-                             &x.rot);
+                sample_track_fast(entry->seq.tracks[size_t(t)], st.time, st.length, st.looping, &x.pos,
+                                  &x.rot);
             }
             if (b == root_bone && lock_root) {
                 const Vec3 first = quat_rotate(mesh_to_comp, root_at(0.0f));
