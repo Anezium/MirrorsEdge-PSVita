@@ -158,6 +158,14 @@ float float_on(Object* o, const char* name, float def) {
     return v;
 }
 
+int32_t int_on(Object* o, const char* name, int32_t def = 0) {
+    Property* p = class_prop(o, name);
+    if (!p || p->pk != PropKind::Int || !o->props) return def;
+    int32_t v = def;
+    std::memcpy(&v, o->props + p->offset, 4);
+    return v;
+}
+
 ScriptArray* object_array(Object* owner, const char* field) {
     Property* ap = class_prop(owner, field);
     if (!ap || ap->pk != PropKind::Array || !owner->props) return nullptr;
@@ -1013,6 +1021,130 @@ void n_AllControllers(Vm& vm, Frame& f, Object*, uint8_t*) {
 }
 void n_AllNavigationPoints(Vm& vm, Frame& f, Object*, uint8_t*) {
     actor_iterator(vm, f, "Engine.WorldInfo.AllNavigationPoints", false);
+}
+
+// UWorldInfo::AllPawns (SUB_826A4E30 in the PC recompilation notes): the same
+// actor-list foreach as AllActors, plus the optional centre/radius filter.
+void n_AllPawns(Vm& vm, Frame& f, Object*, uint8_t*) {
+    World& w = W(vm, f);
+    Object* base_obj = vm.get_object(f);
+    uint8_t temp[sizeof(Object*)] = {0};
+    Property* out_prop = nullptr;
+    uint8_t* out = vm.get_ref(f, temp, &out_prop);
+    Vec3 test_location{};
+    vm.get_struct(f, &test_location, sizeof test_location);
+    const bool have_location = vm.last_parm_given();
+    const float test_radius = vm.get_float(f);
+    const bool have_radius = vm.last_parm_given();
+    vm.finish(f);
+    Class* base = base_obj && base_obj->kind == ObjKind::Class ? static_cast<Class*>(base_obj) : nullptr;
+    const bool radius_filter = have_location && have_radius && test_radius > 0.f;
+    const float radius2 = test_radius * test_radius;
+    size_t next = 0;
+    vm.iterate(f, [&]() -> bool {
+        while (Object* a = w.next_actor_of_class(base, &next)) {
+            if (!a || !w.is_live(a)) continue;
+            if (radius_filter) {
+                const Vec3 loc = w.get_vec(a, "Location");
+                const float dx = loc.x - test_location.x;
+                const float dy = loc.y - test_location.y;
+                const float dz = loc.z - test_location.z;
+                if (dx * dx + dy * dy + dz * dz > radius2) continue;
+            }
+            std::memcpy(out, &a, sizeof a);
+            return true;
+        }
+        return false;
+    });
+}
+
+float cylinder_member(Object* owner, const char* struct_name, const char* member) {
+    Property* sp = class_prop(owner, struct_name);
+    if (!sp || sp->pk != PropKind::Struct || !sp->ref || !owner || !owner->props) return 0.f;
+    auto* type = static_cast<Struct*>(sp->ref);
+    Property* fp = type->find_prop(names().make(member));
+    if (!fp || fp->pk != PropKind::Float || fp->elem_size < 4) return 0.f;
+    float value = 0.f;
+    std::memcpy(&value, owner->props + sp->offset + fp->offset, 4);
+    return value;
+}
+
+// UNavigationPoint::GetAllNavInRadius: queries the navigation actors around a
+// point. The retail native normally uses the navigation octree; the runtime's
+// actor list is the same authoritative set, walked in spawn order. The query
+// clears the out array, filters blocked nodes/networks/path size when those
+// optional arguments are supplied, and reports whether anything was found.
+void n_GetAllNavInRadius(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    World& w = W(vm, f);
+    Object* chk_actor = vm.get_object(f);
+    Vec3 point{};
+    vm.get_struct(f, &point, sizeof point);
+    const float radius = vm.get_float(f);
+    ScriptArray tmp{};
+    Property* out_prop = nullptr;
+    uint8_t* out = vm.get_ref(f, reinterpret_cast<uint8_t*>(&tmp), &out_prop);
+    const bool skip_blocked = vm.get_bool(f);
+    const bool skip_blocked_given = vm.last_parm_given();
+    const int32_t network_id = vm.get_int(f);
+    const bool network_given = vm.last_parm_given();
+    float min_size[2] = {0.f, 0.f};
+    vm.get_struct(f, min_size, sizeof min_size);
+    const bool min_size_given = vm.last_parm_given();
+    vm.finish(f);
+    array_free(tmp);
+
+    struct Hit {
+        Object* nav = nullptr;
+        float distance2 = 0.f;
+    };
+    std::vector<Hit> found;
+    Class* nav_class = vm.linker().find_class("Engine.NavigationPoint");
+    if (!nav_class) {
+        if (r) put_bool(r, false);
+        return;
+    }
+    const float radius2 = radius * radius;
+    size_t next = 0;
+    while (Object* nav = w.next_actor_of_class(nav_class, &next)) {
+        if (!nav || !w.is_live(nav)) continue;
+        const Vec3 loc = w.get_vec(nav, "Location");
+        const float dx = loc.x - point.x;
+        const float dy = loc.y - point.y;
+        const float dz = loc.z - point.z;
+        const float distance2 = dx * dx + dy * dy + dz * dz;
+        if (distance2 > radius2) continue;
+        if (skip_blocked_given && skip_blocked && w.get_bool(nav, "bBlocked")) continue;
+        if (network_given && network_id >= 0 && int_on(nav, "NetworkID", -1) != network_id) continue;
+        if (min_size_given && (min_size[0] > 0.f || min_size[1] > 0.f)) {
+            const float max_radius = cylinder_member(nav, "MaxPathSize", "Radius");
+            const float max_height = cylinder_member(nav, "MaxPathSize", "Height");
+            if (max_radius < min_size[0] || max_height < min_size[1]) continue;
+        }
+        // The PC implementation never uses ChkActor after parsing it; the
+        // network, blocked and MaxPathSize filters above are its only tests.
+        (void)chk_actor;
+        found.push_back({nav, distance2});
+    }
+    // The octree implementation inserts each hit before the first farther
+    // entry, so script sees the points sorted nearest-first.
+    std::stable_sort(found.begin(), found.end(), [](const Hit& a, const Hit& b) {
+        return a.distance2 < b.distance2;
+    });
+
+    if (out && out_prop && out_prop->pk == PropKind::Array) {
+        Property* inner = prop_inner(out_prop);
+        if (inner && inner->pk == PropKind::Object && inner->elem_size >= int32_t(sizeof(Object*))) {
+            auto* arr = reinterpret_cast<ScriptArray*>(out);
+            array_resize(*arr, 0, inner->elem_size);
+            array_resize(*arr, int32_t(found.size()), inner->elem_size);
+            for (size_t i = 0; i < found.size(); ++i) {
+                Object* nav = found[i].nav;
+                std::memcpy(static_cast<uint8_t*>(arr->data) + i * size_t(inner->elem_size), &nav,
+                            sizeof nav);
+            }
+        }
+    }
+    if (r) put_bool(r, !found.empty());
 }
 
 // UWorldInfo::GetMapName (SUB_82585DA8): the persistent level's package name.
@@ -4305,6 +4437,38 @@ void n_IsDoingSpecialMove(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 // Health float and returns whether it is above zero (the compat matrix marks it
 // a partial match; bDeleteMe is the only other test the engine interface adds,
 // and a deleted pawn is not in the live actor list anyway).
+// Engine.Pawn.IsValidEnemyTargetFor(PRI, bNoPRIisEnemy): melee/aim targeting
+// query. In Mirror's Edge the only pawn matchups are Faith vs TdBotPawn
+// enemies (no allied pawns exist in SP01), so a pawn is a valid enemy target
+// when it is a live, healthy pawn other than the querier itself.
+void n_IsValidEnemyTargetFor(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Object* target = vm.get_object(f);
+    vm.get_bool(f);  // bNoPRIisEnemy: single-faction melee needs no PRI fallback
+    vm.finish(f);
+    World& w = W(vm, f);
+    bool valid = false;
+    if (target && target != self && w.is_live(target)) {
+        double health = 1.0;
+        if (Property* p = w.prop_of(target, "Health"); p && target->props) {
+            uint8_t* a = target->props + p->offset;
+            if (p->pk == PropKind::Float) {
+                float v = 0.f;
+                std::memcpy(&v, a, 4);
+                health = v;
+            } else if (p->pk == PropKind::Int) {
+                int32_t v = 0;
+                std::memcpy(&v, a, 4);
+                health = v;
+            } else if (p->pk == PropKind::Byte) {
+                health = *a;
+            }
+        }
+        Class* pawn_cls = vm.linker().find_class("Engine.Pawn");
+        valid = health > 0.0 && pawn_cls && target->is_a(pawn_cls);
+    }
+    if (r) put_bool(r, valid);
+}
+
 void n_IsAliveAndWell(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.finish(f);
     World& w = W(vm, f);
@@ -5889,9 +6053,23 @@ void n_LineOfSightTo(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (r) put_bool(r, los);
 }
 
+bool reached_destination_test(World& w, Object* self, Object* goal) {
+    if (!goal || !self) return false;
+    const Vec3 dir = vec_sub(w.get_vec(goal, "Location"), w.get_vec(self, "Location"));
+    if (array_contains(self, "Touching", goal)) return true;
+    float gr = 0.f, gh = 0.f, pr = 0.f, ph = 0.f;
+    bounding_cylinder(w, goal, &gr, &gh);
+    bounding_cylinder(w, self, &pr, &ph);
+    const float dest_offset = float_on(self, "DestinationOffset", 0.f);
+    const float up = gh + ph;
+    const float down = gh + ph;
+    const float threshold = gr + pr + dest_offset;
+    return dir.z <= up && dir.z >= -down && vec_size2d_sq(dir) <= threshold * threshold;
+}
+
 // AController::MoveToward (native 502, latent): records MoveTarget/Focus, the
-// walk flag, DesiredSpeed and DestinationPosition. The latent move poll and
-// path following need navigation/physics this runtime does not simulate.
+// walk flag, DesiredSpeed and DestinationPosition. The latent poll drives the
+// possessed pawn toward the destination until APawn::ReachedDestination passes.
 void n_MoveToward(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Object* goal = vm.get_object(f);
     Object* view_focus = vm.get_object(f);
@@ -5938,9 +6116,44 @@ void n_MoveToward(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Object* goal_base = obj_ref(w, goal, "Base");
     set_based_position(self, "DestinationPosition", pawn_base == goal_base ? pawn_base : nullptr,
                        w.get_vec(goal, "Location"));
+    vm.state_of(self).latent = [&w, pawn, goal](float dt) mutable {
+        if (!w.is_live(pawn) || !w.is_live(goal)) return true;
+        if (reached_destination_test(w, pawn, goal)) {
+            w.set_vec(pawn, "Acceleration", Vec3{});
+            return true;
+        }
+        const Vec3 from = w.get_vec(pawn, "Location");
+        const Vec3 to = w.get_vec(goal, "Location");
+        Vec3 delta = vec_sub(to, from);
+        const uint8_t physics = w.get_byte(pawn, "Physics");
+        if (physics == PHYS_Walking) delta.z = 0.f;
+        const float len = std::sqrt(vec_dot(delta, delta));
+        if (len <= 0.001f) return true;
+        const Vec3 dir = vec_scale(delta, 1.f / len);
+        float rot_v[3] = {dir.x, dir.y, physics == PHYS_Walking ? 0.f : dir.z};
+        int32_t rot_out[3] = {0, 0, 0};
+        vector_to_rot(rot_v, rot_out);
+        Rot3 rot = w.get_rot(pawn, "Rotation");
+        rot.yaw = rot_out[1];
+        if (physics != PHYS_Walking) rot.pitch = rot_out[0];
+        w.set_rot(pawn, "Rotation", rot);
+        if (physics == PHYS_Walking) {
+            const float rate = std::max(1.f, std::fabs(w.get_float(pawn, "AccelRate")));
+            w.set_vec(pawn, "Acceleration", vec_scale(dir, rate));
+        } else {
+            const float ground = std::fabs(w.get_float(pawn, "GroundSpeed"));
+            const float air = std::fabs(w.get_float(pawn, "AirSpeed"));
+            float speed = std::max(ground, air);
+            if (speed <= 0.f) speed = 220.f;
+            speed *= std::max(0.1f, w.get_float(pawn, "DesiredSpeed"));
+            const float step = std::min(len, speed * dt);
+            w.set_vec(pawn, "Location", vec_add(from, vec_scale(dir, step)));
+        }
+        return false;
+    };
     log_once(vm, "Engine.Controller.MoveToward",
-             "the latent move poll, path following and AdjustPosition need navigation/physics; "
-             "MoveTarget, Focus, the walk flag, DesiredSpeed and DestinationPosition are written");
+             "direct latent movement replaces navigation path following and AdjustPosition; "
+             "walking pawns use acceleration, other physics modes move kinematically");
 }
 
 // AController::ActorReachable (native 520): reachability through the
@@ -5952,8 +6165,9 @@ void n_ActorReachable(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Object* pawn = obj_ref(w, self, "Pawn");
     if (actor && pawn)
         log_once(vm, "Engine.Controller.ActorReachable",
-                 "navigation reachability is not simulated (no navigation graph); false is returned");
-    if (r) put_bool(r, false);
+                 "navigation reachability is not simulated (no navigation graph); a live pawn and "
+                 "goal count as directly reachable");
+    if (r) put_bool(r, actor && pawn && w.is_live(actor) && w.is_live(pawn));
 }
 
 // AController::BeyondFogDistance: the base implementation returns false, and
@@ -6015,25 +6229,11 @@ void n_ReachedDestination(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Object* goal = vm.get_object(f);
     vm.finish(f);
     World& w = W(vm, f);
-    bool reached = false;
-    if (goal && self) {
-        const Vec3 dir = vec_sub(w.get_vec(goal, "Location"), w.get_vec(self, "Location"));
-        if (array_contains(self, "Touching", goal)) {
-            reached = true;
-        } else {
-            float gr = 0.f, gh = 0.f, pr = 0.f, ph = 0.f;
-            bounding_cylinder(w, goal, &gr, &gh);
-            bounding_cylinder(w, self, &pr, &ph);
-            const float dest_offset = float_on(self, "DestinationOffset", 0.f);  // APawn::DestinationOffset
-            const float up = gh + ph;   // UpAdjust + 2*PawnFullHeight - CylHeight with PawnFullHeight == ph
-            const float down = gh + ph;
-            const float threshold = gr + pr + dest_offset;
-            reached = dir.z <= up && dir.z >= -down && vec_size2d_sq(dir) <= threshold * threshold;
-        }
+    const bool reached = goal && self && reached_destination_test(w, self, goal);
+    if (goal && self)
         log_once(vm, "Engine.Pawn.ReachedDestination",
                  "the navigation handle's ReachedDestination check is not simulated; the touching and "
                  "cylinder-threshold tests are used");
-    }
     if (r) put_bool(r, reached);
 }
 
@@ -6802,9 +7002,12 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.Actor.CollidingActors", n_CollidingActors),
         NATIVE_CASE("Engine.Actor.VisibleCollidingActors", n_VisibleCollidingActors),
         NATIVE_CASE("Engine.WorldInfo.GetLocalPlayerPawn", n_GetLocalPlayerPawn),
+        NATIVE_CASE("Engine.Pawn.IsValidEnemyTargetFor", n_IsValidEnemyTargetFor),
         NATIVE_CASE("Engine.Pawn.IsAliveAndWell", n_IsAliveAndWell),
         NATIVE_CASE("Engine.WorldInfo.AllControllers", n_AllControllers),
         NATIVE_CASE("Engine.WorldInfo.AllNavigationPoints", n_AllNavigationPoints),
+        NATIVE_CASE("Engine.WorldInfo.AllPawns", n_AllPawns),
+        NATIVE_CASE("Engine.NavigationPoint.GetAllNavInRadius", n_GetAllNavInRadius),
         NATIVE_CASE("Engine.WorldInfo.GetMapName", n_GetMapName),
         NATIVE_CASE("Engine.GameEngine.GetOnlineSubsystem", n_GetOnlineSubsystem),
         NATIVE_CASE("Engine.Engine.GetAudioDevice", n_GetAudioDevice),

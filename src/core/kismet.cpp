@@ -128,6 +128,7 @@ bool uses_stock_action_handler(const Object* op) {
 // ---------------------------------------------------------------------------
 #define AMR_KISMET_FIELDS(X)          \
     X(BrushComponent)                 \
+    X(bAborted)                 \
     X(bActive)                        \
     X(bAutoActivateOutputLinks)       \
     X(bCallHandler)                   \
@@ -242,7 +243,7 @@ static_assert(sizeof(kFieldNames) / sizeof(kFieldNames[0]) == size_t(KFieldCount
 enum KUpdateKind : uint8_t {
     KindOther, KindDelay, KindMultiLevelStreaming, KindLevelStreaming,
     KindWaitForLevelsVisible, KindPlaySound, KindInterp, KindCameraFade,
-    KindChapterpoint, KindActorFactory, KindPlayBink, KindTdFade
+    KindChapterpoint, KindActorFactory, KindAIMoveToActor, KindPlayBink, KindTdFade
 };
 
 struct KClassFields {
@@ -290,8 +291,18 @@ const KClassFields& kismet_class(Class* cls) {
         else if (path == "Engine.SeqAct_CameraFade") fields.update_kind = KindCameraFade;
         else if (path == "TdGame.SeqAct_TdFadeEffect") fields.update_kind = KindTdFade;
         else if (path == "AliceGame.SeqAct_Chapterpoint") fields.update_kind = KindChapterpoint;
-        else if (path == "Engine.SeqAct_ActorFactory") fields.update_kind = KindActorFactory;
-        else if (path == "Engine.SeqAct_PlayBinkMovie") fields.update_kind = KindPlayBink;
+        else {
+            bool actor_factory = false;
+            bool ai_move = false;
+            for (Class* base = cls; base; base = base->super_class()) {
+                const std::string bp = base->path();
+                if (bp == "Engine.SeqAct_ActorFactory") actor_factory = true;
+                if (bp == "Engine.SeqAct_AIMoveToActor") ai_move = true;
+            }
+            if (actor_factory) fields.update_kind = KindActorFactory;
+            else if (ai_move) fields.update_kind = KindAIMoveToActor;
+            else if (path == "Engine.SeqAct_PlayBinkMovie") fields.update_kind = KindPlayBink;
+        }
         it = g_kismet_classes.emplace(cls, fields).first;
     }
     g_kismet_last_class = cls;
@@ -2410,8 +2421,10 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         }
         if (made == 0 && !attachees.empty() && !events.empty())
             stop(op, "AttachToEvent could not create the event duplicate");
-    } else if (cls == "Engine.SeqAct_ActorFactory") {
+    } else if (kismet_class(op->cls).update_kind == KindActorFactory) {
         actor_factory_activated(op, input_index);
+    } else if (kismet_class(op->cls).update_kind == KindAIMoveToActor) {
+        ai_move_to_actor_activated(op, input_index);
     } else if (cls == "Engine.SeqAct_FinishSequence") {
         // USeqAct_FinishSequence::Activated: every enabled output of the
         // parent sequence whose LinkedOp is this action fires; the parent's
@@ -2774,6 +2787,9 @@ void Kismet::run_native_update(Object* op, int input, float dt, bool* finished, 
     case KindActorFactory:
         *finished = actor_factory_update(op, dt, produced_output);
         break;
+    case KindAIMoveToActor:
+        *finished = ai_move_to_actor_update(op, dt, produced_output);
+        break;
     case KindOther:
     default:
         if (latent(op)) {
@@ -2977,6 +2993,12 @@ Object* object_ref(World& w, Object* o, const char* name) {
     return v;
 }
 
+std::string str_field(World& w, Object* o, const char* name) {
+    Property* p = w.prop_of(o, name);
+    if (!p || !o || !o->props || p->pk != PropKind::Str) return {};
+    return str_get(*reinterpret_cast<ScriptArray*>(o->props + p->offset));
+}
+
 int32_t int_field(World& w, Object* o, const char* name) {
     Property* p = w.prop_of(o, name);
     int32_t v = 0;
@@ -3009,6 +3031,16 @@ void Kismet::actor_factory_activated(Object* op, int input_index) {
     if (input_index == 1) kset_bool(op, KbEnabled, true);
     else if (input_index == 2) kset_bool(op, KbEnabled, false);
     else if (input_index == 3) kset_bool(op, KbEnabled, !kbool(op, KbEnabled));
+    else if (input_index == 4) {
+        if (!world_.event(op, "Reset")) {
+            set_int_field(world_, op, "DeathCount", 0);
+            set_int_field(world_, op, "SpawnedCount", 0);
+            world_.set_float(op, "RemainingDelay", 0.f);
+            set_int_field(world_, op, "LastSpawnIdx", 0);
+            world_.set_bool(op, "bIsSpawning", false);
+            kset_bool(op, KbEnabled, true);
+        }
+    }
 }
 
 bool Kismet::actor_factory_update(Object* op, float dt, bool* produced_output) {
@@ -3075,30 +3107,232 @@ bool Kismet::actor_factory_update(Object* op, float dt, bool* produced_output) {
         trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " SpawnedByKismet " +
               spawned->path());
         world_.event(spawned, "SpawnedByKismet");
-        set_int_field(world_, op, "SpawnedCount", int_field(world_, op, "SpawnedCount") + 1);
-        // USeqAct_ActorFactory::Spawned: every "Spawned" variable gets the
-        // actor, then the first output ("Finished" in the cooked class) fires.
-        for (Object* v : named_variables(op, "Spawned")) {
-            Object* target = v;
-            if (!kprop(v, KObjValue)) target = resolve_named(v);
-            if (target) kset_object(target, KObjValue, spawned);
-            trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " Spawned -> " +
-                  (target ? target->path() : std::string("unresolved ") + v->path()));
-        }
-        if (fire_output(op, 0) && produced_output) *produced_output = true;
+        const int32_t spawn_number = int_field(world_, op, "SpawnedCount") + 1;
+        set_int_field(world_, op, "SpawnedCount", spawn_number);
+        auto write_spawned = [&](const std::string& desc) {
+            bool wrote = false;
+            for (Object* v : named_variables(op, desc.c_str())) {
+                Object* target = v;
+                if (!kprop(v, KObjValue)) target = resolve_named(v);
+                if (target) kset_object(target, KObjValue, spawned);
+                wrote = true;
+                trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " " + desc + " -> " +
+                      (target ? target->path() : std::string("unresolved ") + v->path()));
+            }
+            return wrote;
+        };
+        const std::string numbered = "Spawned " + std::to_string(spawn_number);
+        if (!write_spawned(numbered)) write_spawned("Spawned");
+        bool fired = activate_named_output_link(op, numbered);
+        if (!fired) fired = activate_named_output_link(op, "Spawned");
+        if (!fired) fired = fire_output(op, 0);
+        if (fired && produced_output) *produced_output = true;
         set_int_field(world_, op, "LastSpawnIdx", idx);
     }
     world_.set_float(op, "RemainingDelay", world_.get_float(op, "SpawnDelay"));
-    return int_field(world_, op, "SpawnedCount") >= int_field(world_, op, "SpawnCount");
+    const bool done = int_field(world_, op, "SpawnedCount") >= int_field(world_, op, "SpawnCount");
+    if (done && activate_named_output_link(op, "Finished") && produced_output) *produced_output = true;
+    return done;
 }
 
 Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot3& rot, Object* op) {
     const std::string fcls = factory->cls ? factory->cls->path() : std::string("?");
-    if (fcls != "AliceGame.AliceActorFactoryArchetypeAI") {
+    const bool td_ai = fcls == "TdGame.TdActorFactoryAI";
+    const bool td_heli = fcls == "TdGame.TdActorFactoryHelicopter";
+    if (fcls != "AliceGame.AliceActorFactoryArchetypeAI" && !td_ai && !td_heli) {
         log_once("factory:" + fcls, "Kismet actor factory: CreateActor of " + fcls +
                                         " is not implemented; no actor is created");
         return nullptr;
     }
+
+    auto class_field = [&](Object* owner, const char* name) -> Class* {
+        Object* v = object_ref(world_, owner, name);
+        return v && v->kind == ObjKind::Class ? static_cast<Class*>(v) : nullptr;
+    };
+    auto possess = [&](Object* ctrl, Object* pawn) {
+        return world_.event_parms(ctrl, "Possess", [&](Function* fn, uint8_t* parms) {
+            bool first = true;
+            for (Property* p : fn->own_props) {
+                if (!(p->prop_flags & CPF_Parm) || (p->prop_flags & CPF_ReturnParm)) continue;
+                if (first && p->pk == PropKind::Object)
+                    std::memcpy(parms + p->offset, &pawn, sizeof pawn);
+                else if (p->pk == PropKind::Bool) bool_set(p, parms + p->offset, false);
+                first = false;
+            }
+        });
+    };
+    auto append_unique_object = [](Object* owner, const char* name, Object* value) {
+        if (!owner || !owner->props || !value) return;
+        Property* p = owner->cls ? owner->cls->find_prop(names().make(name)) : nullptr;
+        if (!p || p->pk != PropKind::Array) return;
+        Property* inner = prop_inner(p);
+        const int32_t es = inner ? prop_element_stride(inner) : 0;
+        auto* arr = reinterpret_cast<ScriptArray*>(owner->props + p->offset);
+        if (!inner || inner->pk != PropKind::Object || es <= 0) return;
+        for (int32_t i = 0; arr->data && i < arr->num; ++i) {
+            Object* at = nullptr;
+            std::memcpy(&at, static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es), sizeof at);
+            if (at == value) return;
+        }
+        const int32_t at = arr->num;
+        array_resize(*arr, at + 1, es);
+        std::memcpy(static_cast<uint8_t*>(arr->data) + size_t(at) * size_t(es), &value, sizeof value);
+    };
+
+    if (td_ai || td_heli) {
+        auto class_from_path = [&](const std::string& path) -> Class* {
+            if (path.empty()) return nullptr;
+            if (Class* cls = lk_.find_class(path)) return cls;
+            const size_t dot = path.find('.');
+            if (Streaming* streaming = streaming_instance(); streaming && dot != std::string::npos)
+                streaming->load_asset_package(path.substr(0, dot));
+            return lk_.find_class(path);
+        };
+        Object* tmpl = nullptr;
+        if (td_ai) {
+            Object* template_class_obj = object_ref(world_, op, "BotTemplate");
+            if (!template_class_obj) template_class_obj = object_ref(world_, factory, "Template");
+            Class* template_cls = template_class_obj && template_class_obj->kind == ObjKind::Class
+                                      ? static_cast<Class*>(template_class_obj)
+                                      : nullptr;
+            tmpl = object_ref(world_, factory, "LastTemplate");
+            if (template_cls && (!tmpl || tmpl->cls != template_cls)) {
+                tmpl = vm_.new_object(template_cls, factory, template_cls->name);
+                tmpl->outer = factory;
+                world_.set_object(factory, "LastTemplate", tmpl);
+            }
+        }
+        Class* actor_cls = nullptr;
+        if (td_ai) {
+            if (tmpl) actor_cls = class_from_path(str_field(world_, tmpl, "PawnClass"));
+            if (!actor_cls) actor_cls = class_field(factory, "PawnClass");
+            if (!actor_cls) actor_cls = class_field(factory, "NewActorClass");
+        } else {
+            actor_cls = class_field(factory, "VehicleClass");
+            if (!actor_cls) actor_cls = class_field(factory, "NewActorClass");
+        }
+        if (!actor_cls) {
+            stop(op, "Td actor factory has no actor class");
+            return nullptr;
+        }
+        std::string why;
+        Object* pawn = world_.spawn(actor_cls, nullptr, Name{}, loc, rot, nullptr, &why);
+        if (!pawn) {
+            stop(op, "Td actor spawn refused: " + why);
+            log_once("factory-spawn:" + actor_cls->path(), "Kismet actor factory: spawning " +
+                                                              actor_cls->path() + " was refused (" + why + ")");
+            return nullptr;
+        }
+        trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " spawn " + pawn->path() +
+              " class " + pawn->cls->path() +
+              format_string(" at (%.2f, %.2f, %.2f) yaw %d", double(loc.x), double(loc.y),
+                            double(loc.z), int(rot.yaw)));
+        spawned_.push_back({pawn, nullptr});
+
+        Object* ctrl = nullptr;
+        Class* ctrl_cls = nullptr;
+        if (td_ai && tmpl) ctrl_cls = class_from_path(str_field(world_, tmpl, "ControllerClass"));
+        if (!ctrl_cls) ctrl_cls = class_field(factory, "ControllerClass");
+        if (ctrl_cls) ctrl = world_.spawn(ctrl_cls, nullptr, Name{}, loc, rot, nullptr, &why);
+        if (!ctrl) {
+            stop(op, ctrl_cls ? "Td controller spawn refused: " + why
+                              : "Td actor factory has no ControllerClass");
+        } else {
+            trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " controller " +
+                  ctrl->path() + " class " + ctrl_cls->path() + " Possess " + pawn->path());
+            spawned_.back().controller = ctrl;
+            if (!possess(ctrl, pawn)) stop(op, "Td factory controller Possess failed");
+            world_.associate_spawned_controller(pawn, ctrl);
+        }
+
+        if (td_ai) {
+            if (!tmpl) {
+                stop(op, "TdActorFactoryAI has no usable AI template");
+                log_once("factory-template:" + op->path(),
+                         "Kismet Td actor factory: no BotTemplate object could be created; pawn and "
+                         "controller template setup is skipped");
+            } else {
+                const bool give_inventory = world_.get_bool(factory, "bGiveDefaultInventory");
+                if (!world_.event_parms(pawn, "SetupTemplate", [&](Function* fn, uint8_t* parms) {
+                        for (Property* p : fn->own_props) {
+                            if (!(p->prop_flags & CPF_Parm) || (p->prop_flags & CPF_ReturnParm)) continue;
+                            const std::string pn = names().str(p->name);
+                            if (pn == "TheTemplate" && p->pk == PropKind::Object)
+                                std::memcpy(parms + p->offset, &tmpl, sizeof tmpl);
+                            else if (pn == "bGiveDefaultInventory" && p->pk == PropKind::Bool)
+                                bool_set(p, parms + p->offset, give_inventory);
+                        }
+                    }))
+                    stop(op, "TdBotPawn.SetupTemplate failed");
+                if (ctrl && !world_.event_parms(ctrl, "SetupTemplate", [&](Function* fn, uint8_t* parms) {
+                        for (Property* p : fn->own_props) {
+                            if (!(p->prop_flags & CPF_Parm) || (p->prop_flags & CPF_ReturnParm)) continue;
+                            if (p->pk == PropKind::Object)
+                                std::memcpy(parms + p->offset, &tmpl, sizeof tmpl);
+                        }
+                    }))
+                    stop(op, "TdAIController.SetupTemplate failed");
+            }
+
+            if (ctrl) {
+                if (Object* team = object_ref(world_, op, "Team")) {
+                    world_.set_object(ctrl, "Team", team);
+                    append_unique_object(team, "Members", ctrl);
+                    world_.event_parms(team, "OnMemberAdded", [&](Function* fn, uint8_t* parms) {
+                        for (Property* p : fn->own_props) {
+                            if (!(p->prop_flags & CPF_Parm) || (p->prop_flags & CPF_ReturnParm) ||
+                                p->pk != PropKind::Object) continue;
+                            std::memcpy(parms + p->offset, &ctrl, sizeof ctrl);
+                            break;
+                        }
+                    });
+                }
+                if (world_.get_bool(op, "bChaseAI")) world_.set_bool(pawn, "bChaseAI", true);
+                world_.set_bool(pawn, "SpawnedFromKismet", true);
+                if (world_.get_bool(op, "SpawnIntoKismetState"))
+                    log_once("factory-kismet-state", "Kismet Td actor factory: SpawnIntoKismetState "
+                                                     "is only represented by the scripted-move state; "
+                                                     "combat scripting release remains approximate");
+            }
+
+            if (!world_.event_parms(op, "OnSpawn", [&](Function* fn, uint8_t* parms) {
+                    for (Property* p : fn->own_props) {
+                        if (!(p->prop_flags & CPF_Parm) || (p->prop_flags & CPF_ReturnParm) ||
+                            p->pk != PropKind::Object) continue;
+                        std::memcpy(parms + p->offset, &pawn, sizeof pawn);
+                        break;
+                    }
+                }))
+                stop(op, "SeqAct_TdActorFactory.OnSpawn failed");
+
+            if (ctrl && world_.get_bool(op, "bSeePlayerOnSpawn")) {
+                Object* player_pawn = nullptr;
+                if (auto* player = world_.local_player())
+                    player_pawn = world_.get_object(player->controller(), "Pawn");
+                if (player_pawn)
+                    world_.event_parms(ctrl, "SeePlayer", [&](Function* fn, uint8_t* parms) {
+                        for (Property* p : fn->own_props) {
+                            if (!(p->prop_flags & CPF_Parm) || (p->prop_flags & CPF_ReturnParm) ||
+                                p->pk != PropKind::Object) continue;
+                            std::memcpy(parms + p->offset, &player_pawn, sizeof player_pawn);
+                            break;
+                        }
+                    });
+            }
+        } else if (Object* mesh = object_ref(world_, factory, "HelicopterSkeletalMesh")) {
+            (void)mesh;
+            log_once("factory-heli-mesh", "Kismet helicopter factory: HelicopterSkeletalMesh is "
+                                          "authored, but skeletal mesh component replacement is not "
+                                          "implemented; the class mesh is kept");
+        }
+
+        const auto points = object_array(world_, op, "SpawnPoints");
+        if (!points.empty() && points.front())
+            world_.set_object(pawn, "SteamingLevel", points.front()->outer);
+        for (const std::string& line : spawned_report(frame_)) trace(line);
+        return pawn;
+    }
+
     // AliceActorFactoryArchetypeAI.CreateActor (retail 0x82ACA180): spawn the
     // ArchetypePawn's class with the archetype as template at the point, then
     // the ControllerClass (the factory CDO's when the instance leaves it
@@ -3133,16 +3367,7 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
         trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " controller " +
               ctrl->path() + " class " + ctrl_cls->path() + " Possess " + pawn->path());
         spawned_.back().controller = ctrl;
-        if (!world_.event_parms(ctrl, "Possess", [&](Function* fn, uint8_t* parms) {
-                bool first = true;
-                for (Property* p : fn->own_props) {
-                    if (!(p->prop_flags & CPF_Parm) || (p->prop_flags & CPF_ReturnParm)) continue;
-                    if (first && p->pk == PropKind::Object)
-                        std::memcpy(parms + p->offset, &pawn, sizeof pawn);
-                    else if (p->pk == PropKind::Bool) bool_set(p, parms + p->offset, false);
-                    first = false;
-                }
-            }))
+        if (!possess(ctrl, pawn))
             stop(op, "factory controller Possess failed");
         world_.associate_spawned_controller(pawn, ctrl);
         if (auto* service = world_.sphinx_service()) service->possession(pawn);
@@ -3170,6 +3395,140 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
         world_.set_object(pawn, "SteamingLevel", points.front()->outer);
     for (const std::string& line : spawned_report(frame_)) trace(line);
     return pawn;
+}
+// ---------------------------------------------------------------------------
+// SeqAct_AIMoveToActor
+// ---------------------------------------------------------------------------
+namespace {
+
+ScriptArray* object_array_field(Object* owner, const char* name, Property** out_prop = nullptr,
+                                int32_t* out_stride = nullptr) {
+    if (!owner || !owner->props || !owner->cls) return nullptr;
+    Property* p = owner->cls->find_prop(names().make(name));
+    if (!p || p->pk != PropKind::Array) return nullptr;
+    Property* inner = prop_inner(p);
+    const int32_t es = inner ? prop_element_stride(inner) : 0;
+    if (!inner || inner->pk != PropKind::Object || es <= 0) return nullptr;
+    if (out_prop) *out_prop = p;
+    if (out_stride) *out_stride = es;
+    return reinterpret_cast<ScriptArray*>(owner->props + p->offset);
+}
+
+bool object_array_contains(ScriptArray* arr, int32_t es, Object* value) {
+    for (int32_t i = 0; arr && arr->data && i < arr->num; ++i) {
+        Object* at = nullptr;
+        std::memcpy(&at, static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es), sizeof at);
+        if (at == value) return true;
+    }
+    return false;
+}
+
+void object_array_add_unique(Object* owner, const char* name, Object* value) {
+    int32_t es = 0;
+    ScriptArray* arr = object_array_field(owner, name, nullptr, &es);
+    if (!arr || !value || object_array_contains(arr, es, value)) return;
+    const int32_t at = arr->num;
+    array_resize(*arr, at + 1, es);
+    std::memcpy(static_cast<uint8_t*>(arr->data) + size_t(at) * size_t(es), &value, sizeof value);
+}
+
+bool object_array_remove(Object* owner, const char* name, Object* value) {
+    int32_t es = 0;
+    ScriptArray* arr = object_array_field(owner, name, nullptr, &es);
+    if (!arr || !arr->data) return false;
+    for (int32_t i = 0; i < arr->num; ++i) {
+        uint8_t* at = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es);
+        Object* cur = nullptr;
+        std::memcpy(&cur, at, sizeof cur);
+        if (cur != value) continue;
+        if (i + 1 < arr->num)
+            std::memmove(at, at + es, size_t(arr->num - i - 1) * size_t(es));
+        array_resize(*arr, arr->num - 1, es);
+        return true;
+    }
+    return false;
+}
+
+std::vector<Object*> object_array_values(Object* owner, const char* name) {
+    std::vector<Object*> out;
+    int32_t es = 0;
+    ScriptArray* arr = object_array_field(owner, name, nullptr, &es);
+    for (int32_t i = 0; arr && arr->data && i < arr->num; ++i) {
+        Object* at = nullptr;
+        std::memcpy(&at, static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es), sizeof at);
+        out.push_back(at);
+    }
+    return out;
+}
+
+Object* ai_controller_for(Object* actor) {
+    if (!actor || !actor->props || !actor->cls) return nullptr;
+    if (actor->cls->find_prop(names().make("Pawn"))) return actor;
+    if (Property* p = actor->cls->find_prop(names().make("Controller"));
+        p && (p->pk == PropKind::Object || p->pk == PropKind::Component)) {
+        Object* ctrl = nullptr;
+        std::memcpy(&ctrl, actor->props + p->offset, sizeof ctrl);
+        return ctrl;
+    }
+    return nullptr;
+}
+
+}  // namespace
+
+void Kismet::ai_move_to_actor_activated(Object* op, int input_index) {
+    if (input_index != 0) return;
+    world_.set_bool(op, "bAborted", false);
+    if (ScriptArray* arr = object_array_field(op, "LatentActors")) {
+        Property* p = nullptr;
+        int32_t es = 0;
+        arr = object_array_field(op, "LatentActors", &p, &es);
+        array_resize(*arr, 0, es);
+    }
+    activate_named_output_link(op, "Out");
+    int started = 0;
+    for (Object* target : target_objs(op)) {
+        Object* controller = ai_controller_for(target);
+        if (!controller) {
+            stop(op, "AIMoveToActor target has no controller");
+            continue;
+        }
+        object_array_add_unique(controller, "LatentActions", op);
+        object_array_add_unique(op, "LatentActors", controller);
+        ++started;
+        trace("f" + std::to_string(frame_) + " ai move " + op_label(op) + " controller " +
+              controller->path());
+        if (!world_.event_parms(controller, "OnAIMoveToActor", [&](Function* fn, uint8_t* parms) {
+                for (Property* p : fn->own_props) {
+                    if (!(p->prop_flags & CPF_Parm) || (p->prop_flags & CPF_ReturnParm) ||
+                        p->pk != PropKind::Object) continue;
+                    std::memcpy(parms + p->offset, &op, sizeof op);
+                    break;
+                }
+            }))
+            stop(op, "AIController.OnAIMoveToActor failed");
+    }
+    if (!started) stop(op, "AIMoveToActor has no controllable target");
+}
+
+bool Kismet::ai_move_to_actor_update(Object* op, float dt, bool* produced_output) {
+    (void)dt;
+    bool keep = false;
+    const std::vector<Object*> actors = object_array_values(op, "LatentActors");
+    for (Object* controller : actors) {
+        bool active = controller && world_.is_live(controller);
+        if (active) {
+            int32_t es = 0;
+            ScriptArray* actions = object_array_field(controller, "LatentActions", nullptr, &es);
+            active = actions && object_array_contains(actions, es, op);
+        }
+        if (active) keep = true;
+        else object_array_remove(op, "LatentActors", controller);
+    }
+    if (keep) return false;
+    const bool aborted = world_.get_bool(op, "bAborted");
+    if (activate_named_output_link(op, aborted ? "Aborted" : "Finished") && produced_output)
+        *produced_output = true;
+    return true;
 }
 
 std::vector<std::string> Kismet::spawned_report(int frame) {
@@ -4332,9 +4691,10 @@ void n_ResetDelayActive(Vm& vm, Frame& f, Object* self, uint8_t*) {
     kset_bool(self, KbDelayActive, true);
 }
 
-void n_AbortFor(Vm& vm, Frame& f, Object*, uint8_t*) {
+void n_AbortFor(Vm& vm, Frame& f, Object* self, uint8_t*) {
     Object* actor = vm.get_object(f);
     vm.finish(f);
+    if (object_array_remove(self, "LatentActors", actor)) kset_bool(self, KbAborted, true);
     K(vm, f).abort_for(actor);
 }
 
