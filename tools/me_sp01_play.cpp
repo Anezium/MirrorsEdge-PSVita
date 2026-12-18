@@ -122,6 +122,22 @@ int count_live(World& w, const char* type) {
     return count;
 }
 
+int active_ai_moves(World& w) {
+    auto* base = w.linker().find_class("Engine.SeqAct_AIMoveToActor");
+    if (!base || !w.kismet()) return -1;
+    int count = 0;
+    for (auto* seq : w.kismet()->sequences()) {
+        for (auto* node : w.kismet()->sequence_objects(seq)) {
+            if (!node || !node->cls || !node->is_a(base)) continue;
+            Property* p = node->cls->find_prop(names().make("LatentActors"));
+            if (!p || p->pk != PropKind::Array || !node->props) continue;
+            const auto* arr = reinterpret_cast<const ScriptArray*>(node->props + p->offset);
+            if (arr->num > 0) ++count;
+        }
+    }
+    return count;
+}
+
 void place_near_trigger(sp01::Session& session, World& w, Object* pawn, Object* anchor) {
     auto at = w.get_vec(anchor, "Location");
     const Vec3 start{at.x, at.y, at.z + 256.f};
@@ -150,6 +166,9 @@ void epilogue(sp01::Session& session, Object* pawn) {
                   << " actors=" << w.actors().size() << " xyz=" << p.x << ',' << p.y << ',' << p.z
                   << " ai=" << count_live(w, "TdGame.TdAIController")
                   << " bots=" << count_live(w, "TdGame.TdBotPawn")
+                  << " heli=" << count_live(w, "TdGame.TdVehicle_Helicopter")
+                  << " heli_ai=" << count_live(w, "TdGame.TdAI_HeliController")
+                  << " aimove=" << active_ai_moves(w)
                   << " cover=" << count_live(w, "TdGame.TdCover")
                   << " touch=" << k.touch_activations()
                   << " errors=" << w.event_errors().size() << " missing=" << w.vm().missing_natives().size() << '\n';
@@ -401,6 +420,8 @@ int main(int argc, char** argv) try {
     check(session.scene.volumes.level("Edge_Pt2") && !session.scene.volumes.level("Edge_Pt1"),
           "movement triggers not replaced");
     auto expected = sp01::packages(z2);
+    expected.push_back("TdSharedContent");
+    expected.push_back("TdSpContent");
     for (const auto& p : lk.packages()) {
         check(p && p->released(), "open stream package");
         const auto found = std::find(expected.begin(), expected.end(), p->name());

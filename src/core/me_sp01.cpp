@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <cstdio>
 #include <fstream>
 #include <set>
 #include <stdexcept>
@@ -15,6 +16,7 @@
 #include "me_placement.h"
 #include "natives_engine.h"
 #include "props.h"
+#include "ue_math.h"
 
 namespace amr::sp01 {
 namespace {
@@ -203,9 +205,402 @@ void set_sound_mode(Vm& vm, Frame& f, Object*, uint8_t*) {
     w.set_byte(device, "CurrentMode", mode);
 }
 
+void dynamic_load_object(Vm& vm, Frame& f, Object*, uint8_t* result) {
+    const std::string name = vm.get_str(f);
+    Object* want = vm.get_object(f);
+    const bool may_fail = vm.get_bool(f);
+    vm.finish(f);
+    Object* value = vm.linker().find(name);
+    if (!value) {
+        const size_t dot = name.find('.');
+        if (Streaming* streaming = streaming_instance(); streaming && dot != std::string::npos) {
+            const std::string package = name.substr(0, dot);
+            if (streaming->load_asset_package(package)) value = vm.linker().find(name);
+        }
+    }
+    if (value && want && want->kind == ObjKind::Class && !value->is_a(static_cast<Class*>(want)))
+        value = nullptr;
+    if (!value)
+        vm.log().push_back("DynamicLoadObject(" + name + (may_fail ? ", MayFail" : "") +
+                           ") -> None after on-demand package loading");
+    if (result) std::memcpy(result, &value, sizeof value);
+}
+
+// TdAIController's cooked base declarations have no parameter byte-code and
+// the PC native lookup entries for these anchor hooks are null. Retail calls
+// therefore fall through the empty native body; preserve that no-op instead
+// of inventing anchor behaviour the base class does not have.
+void empty_no_parm_native(Vm& vm, Frame& f, Object*, uint8_t*) {
+    vm.finish(f);
+}
+
+// TdBotPawn's PC wrappers are byte-identical virtual forwarders to the same
+// implementation pointers used by TdPawn. Reuse the already ported TdPawn
+// bodies through their registered native, rather than duplicating movement
+// object construction or walking-state selection here.
+void forward_td_pawn_native(Vm& vm, Frame& f, Object* self, uint8_t* result,
+                            const char* base_path) {
+    Object* obj = vm.linker().find(base_path, "Function");
+    auto* base_fn = obj && obj->kind == ObjKind::Function ? static_cast<Function*>(obj) : nullptr;
+    if (NativeFn implementation = vm.native_of(base_fn)) {
+        implementation(vm, f, self, result);
+        return;
+    }
+    vm.fail(&f, std::string("missing base native for TdBotPawn forwarder: ") + base_path);
+}
+
+void td_bot_init_move_objects(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    forward_td_pawn_native(vm, f, self, result, "TdGame.TdPawn.InitMoveObjects");
+}
+
+void td_bot_update_walking_state(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    forward_td_pawn_native(vm, f, self, result, "TdGame.TdPawn.UpdateWalkingState");
+}
+
+int32_t read_int(World& w, Object* object, const char* name) {
+    auto* p = w.prop_of(object, name);
+    if (!p || p->pk != PropKind::Int || !object || !object->props)
+        throw VmError{std::string("unexpected PC int field: ") + name};
+    int32_t value = 0;
+    std::memcpy(&value, object->props + p->offset, sizeof value);
+    return value;
+}
+
+void write_int(World& w, Object* object, const char* name, int32_t value) {
+    auto* p = w.prop_of(object, name);
+    if (!p || p->pk != PropKind::Int || !object || !object->props)
+        throw VmError{std::string("unexpected PC int field: ") + name};
+    std::memcpy(object->props + p->offset, &value, sizeof value);
+}
+
+Property* struct_field(Struct* type, const char* name, PropKind kind) {
+    auto* p = type ? type->find_prop(names().make(name)) : nullptr;
+    if (!p || p->pk != kind) throw VmError{std::string("unexpected PC struct field: ") + name};
+    return p;
+}
+
+// PC 0x00cf3270 reads the active child of an AnimNodeSlot and dynamic-casts
+// it to AnimNodeSequence. The first child is the default pose, hence the
+// strict `index > 0` test in retail.
+Object* active_slot_sequence(World& w, Object* slot) {
+    if (!slot) return nullptr;
+    auto* children_prop = w.prop_of(slot, "Children");
+    if (!children_prop || children_prop->pk != PropKind::Array) return nullptr;
+    auto* inner = prop_inner(children_prop);
+    auto* child_type = inner && inner->pk == PropKind::Struct ? prop_struct_type(inner) : nullptr;
+    if (!child_type) return nullptr;
+    auto* anim = struct_field(child_type, "Anim", PropKind::Object);
+    const int32_t stride = prop_element_stride(inner);
+    ScriptArray children{};
+    std::memcpy(&children, slot->props + children_prop->offset, sizeof children);
+    const int32_t index = read_int(w, slot, "CustomChildIndex");
+    if (index <= 0 || index >= children.num || stride <= 0 || !children.data) return nullptr;
+    Object* sequence = nullptr;
+    const auto* child = static_cast<const uint8_t*>(children.data) + size_t(index) * size_t(stride);
+    std::memcpy(&sequence, child + anim->offset, sizeof sequence);
+    auto* sequence_class = w.linker().find_class("Engine.AnimNodeSequence");
+    if (sequence && sequence_class && !sequence->is_a(sequence_class)) sequence = nullptr;
+    return sequence;
+}
+
+// PC 0x0120d170, through TdBotPawn's virtual forwarder. A bot is busy
+// crouching while its full-body custom slot is playing either direction of
+// the crouch transition; it is not a test of the pawn's crouch state itself.
+uint32_t busy_crouching(World& w, Object* pawn) {
+    if (!pawn) return 0;
+    Object* mesh = w.get_object(pawn, "Mesh");
+    Object* mesh1p = w.get_object(pawn, "Mesh1p");
+    const bool first_person = mesh && mesh == mesh1p;
+    Object* slot = w.get_object(pawn, first_person ? "CustomFullBodyNode1p" : "CustomFullBodyNode3p");
+    Object* sequence = active_slot_sequence(w, slot);
+    uint32_t busy = 0;
+    if (sequence && w.get_bool(sequence, "bPlaying")) {
+        const Name animation = w.get_name(sequence, "AnimSeqName");
+        busy = animation == names().make("CrouchIntoStand") ||
+               animation == names().make("StandIntoCrouch");
+    }
+    return busy;
+}
+
+void td_bot_is_busy_crouching(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    vm.finish(f);
+    const uint32_t busy = busy_crouching(*vm.world, self);
+    if (result) std::memcpy(result, &busy, sizeof busy);
+}
+
+// TdAIAnimationController::IsBusyCrouching forwards to its AiPawn (the
+// controller is a plain actor owning no mesh of its own).
+void td_ai_anim_is_busy_crouching(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    vm.finish(f);
+    auto& w = *vm.world;
+    const uint32_t busy = busy_crouching(w, w.get_object(self, "AiPawn"));
+    if (result) std::memcpy(result, &busy, sizeof busy);
+}
+
+float average_speed(World& w, Object* pawn, float duration) {
+    const int32_t count = read_int(w, pawn, "ASPollSlots");
+    const int32_t cursor = read_int(w, pawn, "ASSlotPointer");
+    const float window = w.get_float(pawn, "ASFilterTime");
+    if (count <= 0 || count > 4096 || !(window > 0) || cursor < 0 || cursor >= count)
+        throw VmError{"invalid TdPawn speed history"};
+    auto values = [&](const char* key) {
+        auto* p = w.prop_of(pawn, key);
+        if (!p || p->pk != PropKind::Array || !prop_inner(p) || prop_inner(p)->pk != PropKind::Float)
+            throw VmError{"invalid TdPawn speed array"};
+        auto& a = *reinterpret_cast<ScriptArray*>(pawn->props + p->offset);
+        if (a.num != count) array_resize(a, count, sizeof(float));
+        if (!a.data || a.num != count) throw VmError{"cannot allocate TdPawn speed history"};
+        return static_cast<float*>(a.data);
+    };
+    float* times = values("ASTimeData");
+    float* distances = values("ASDistanceData");
+    // PC 0x012ba620 sums whole slots backwards from the current cursor. The
+    // duration is clamped to the filter window before choosing the slot count.
+    const int slots = int(count * std::clamp(duration, 0.f, window) / window);
+    float time = 0, distance = 0;
+    for (int i = 0, j = cursor; i < slots; ++i, j = j ? j - 1 : count - 1) {
+        time += times[j];
+        distance += distances[j];
+    }
+    return time > 0 ? distance / time : 0;
+}
+
+int signed_yaw(int yaw) {
+    const int wrapped = yaw & 65535;
+    return wrapped >= 32768 ? wrapped - 65536 : wrapped;
+}
+
+// PC 0x01236220. The lean amount combines yaw rate with the recent average
+// speed; the comparison in retail deliberately applies a lower bound of one
+// before the cosine curve, rather than clamping the curve input downward.
+void td_bot_update_leaning(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const float dt = vm.get_float(f);
+    vm.finish(f);
+    auto& w = *vm.world;
+    const int32_t old_yaw = read_int(w, self, "OldYaw");
+    const int32_t yaw = w.get_rot(self, "Rotation").yaw;
+    const float yaw_rate = float(signed_yaw(old_yaw - yaw)) / dt;
+    write_int(w, self, "OldYaw", yaw);
+    const float sign = !(0.f > yaw_rate) ? -1.f : 1.f;
+    float magnitude = average_speed(w, self, 0.15f);
+    magnitude /= w.get_float(self, "AnimationRunSpeed");
+    magnitude /= w.get_float(self, "RotationSpeedForMaxLean");
+    magnitude = std::fabs(magnitude * yaw_rate);
+    float curved = 1.f;
+    if (1.f < magnitude) curved = magnitude;
+    const float curve = (1.f - std::cos(curved * 1.5707963705062866f)) * sign;
+    w.set_float(self, "CurveSteepness", curve);
+}
+
+// PC 0x011eb3f0: preserve the previous non-null move target in OldMoveTarget,
+// then replace MoveTarget. It intentionally does not clear the old value when
+// the previous target or the new target is None.
+void td_ai_set_move_target(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Object* target = vm.get_object(f);
+    vm.finish(f);
+    auto& w = *vm.world;
+    Object* previous = w.get_object(self, "MoveTarget");
+    if (previous) w.set_object(self, "OldMoveTarget", previous);
+    w.set_object(self, "MoveTarget", target);
+}
+
+// PC 0x01171a70, the shared ease helper: linear interpolation toward the
+// target by clamp(dt*rate, 0, 1) of the remaining difference, snapping to the
+// target once the squared difference falls below 1e-4.
+float retail_ease(float current, float target, float dt, float rate) {
+    if (!(dt != 0.f) || current == target) return current;
+    const float diff = target - current;
+    if (diff * diff < 0.0001f) return target;
+    return current + diff * std::clamp(dt * rate, 0.f, 1.f);
+}
+
+// TdBotPawn::InterpolateSlope. The PC body derives the slope angle from the
+// Floor normal pitch relative to the pawn facing (positive uphill, negative
+// downhill) and eases InterpolatedSlope toward it at a rate of 5/s with the
+// shared helper above. Floor is authored as a zero vector until the movement
+// code first resolves a contact; retail runs the same math either way.
+void td_bot_interpolate_slope(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const float dt = vm.get_float(f);
+    vm.finish(f);
+    auto& w = *vm.world;
+    const Vec3 floorv = w.get_vec(self, "Floor");
+    const Rot3 rotation = w.get_rot(self, "Rotation");
+    float forward[3];
+    rot_to_vector(rotation.pitch, rotation.yaw, forward);
+    int32_t floor_rot[3];
+    vector_to_rot(&floorv.x, floor_rot);
+    const float pitch_deg = float(floor_rot[0]) * (360.f / 65536.f);
+    float angle = 90.f - pitch_deg;
+    const float dot = floorv.x * forward[0] + floorv.y * forward[1] + floorv.z * forward[2];
+    if (dot >= 0.f) angle = -angle;
+    const float current = w.get_float(self, "InterpolatedSlope");
+    w.set_float(self, "InterpolatedSlope", retail_ease(current, angle, dt, 5.f));
+}
+
+// TdMove_BotTurnStanding::CalculateLegTurnAngle. CanDoMove compares
+// abs(angle) against the turn-in-place threshold to decide whether the bot
+// must rotate toward the focus point. The PC implementation sits in the
+// layout-shifted half of the retail binary (cooked property offsets do not
+// match the code layout there), so this follows the authored semantics: the
+// signed yaw delta from the pawn facing to FocusPoint, in degrees, normalized
+// to [-180, 180].
+void bot_turn_standing_leg_turn_angle(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    vm.finish(f);
+    auto& w = *vm.world;
+    float angle = 0.f;
+    Object* pawn = w.get_object(self, "PawnOwner");
+    if (pawn) {
+        const Vec3 focus = w.get_vec(self, "FocusPoint");
+        const Vec3 loc = w.get_vec(pawn, "Location");
+        const float dx = focus.x - loc.x;
+        const float dy = focus.y - loc.y;
+        if (dx != 0.f || dy != 0.f) {
+            const float target = detmath::atan2(dy, dx) * (180.f / 3.1415926535897932f);
+            const float yaw = float(w.get_rot(pawn, "Rotation").yaw) * (360.f / 65536.f);
+            angle = std::remainder(target - yaw, 360.f);
+        }
+    }
+    if (result) std::memcpy(result, &angle, sizeof angle);
+}
+
+// TdAIController::IsAIBlockingPath. Script movement code asks which pawn, if
+// any, obstructs the straight path to pos so the bot can stop or pick another
+// lane. The PC implementation is in the layout-shifted region as well; this
+// follows the parameter contract: project every other live pawn onto the
+// segment, reject those farther than minDistFromLine (falling back to the sum
+// of collision radii when the optional argument is zero) and, when
+// minTimeToCollision is positive, those the controller's pawn could not reach
+// within that time at its current speed.
+float pawn_collision_radius(World& w, Object* pawn) {
+    Object* cylinder = w.get_object(pawn, "CollisionCylinder");
+    if (!cylinder) cylinder = w.get_object(pawn, "Cylinder");
+    const float radius = cylinder ? w.get_float(cylinder, "CollisionRadius") : 0.f;
+    return radius > 0.f ? radius : 33.f;
+}
+
+void td_ai_is_blocking_path(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    Vec3 pos{};
+    vm.get_struct(f, &pos, sizeof pos);
+    const float min_time = vm.get_float(f);
+    const float min_dist = vm.get_float(f);
+    vm.finish(f);
+    auto& w = *vm.world;
+    Object* mine = w.get_object(self, "Pawn");
+    Object* hit = nullptr;
+    if (mine && w.is_live(mine)) {
+        const Vec3 start = w.get_vec(mine, "Location");
+        const Vec3 seg{pos.x - start.x, pos.y - start.y, pos.z - start.z};
+        const float len2 = seg.x * seg.x + seg.y * seg.y + seg.z * seg.z;
+        const Vec3 vel = w.get_vec(mine, "Velocity");
+        const float speed = detmath::sqrt(vel.x * vel.x + vel.y * vel.y + vel.z * vel.z);
+        const float my_radius = pawn_collision_radius(w, mine);
+        auto* pawn_class = vm.linker().find_class("Engine.Pawn");
+        size_t next = 0;
+        Object* best = nullptr;
+        float best_along = 0.f;
+        while (pawn_class) {
+            Object* pawn = w.next_actor_of_class(pawn_class, &next);
+            if (!pawn) break;
+            if (pawn == mine || !w.is_live(pawn)) continue;
+            const Vec3 loc = w.get_vec(pawn, "Location");
+            const Vec3 rel{loc.x - start.x, loc.y - start.y, loc.z - start.z};
+            float t = 0.f;
+            if (len2 > 0.f)
+                t = std::clamp((rel.x * seg.x + rel.y * seg.y + rel.z * seg.z) / len2, 0.f, 1.f);
+            const float cx = rel.x - seg.x * t;
+            const float cy = rel.y - seg.y * t;
+            const float cz = rel.z - seg.z * t;
+            const float perp = detmath::sqrt(cx * cx + cy * cy + cz * cz);
+            float threshold = min_dist;
+            if (!(threshold > 0.f)) threshold = my_radius + pawn_collision_radius(w, pawn);
+            if (!(perp < threshold)) continue;
+            const float along = t * detmath::sqrt(len2);
+            if (min_time > 0.f) {
+                if (!(speed > 0.01f) || along / speed > min_time) continue;
+            }
+            if (!best || along < best_along) {
+                best = pawn;
+                best_along = along;
+            }
+        }
+        hit = best;
+    }
+    if (result) std::memcpy(result, &hit, sizeof hit);
+}
+
+// TdBotPawn::IsCrouching: the turn/cover state machines ask whether the bot
+// is in the crouched pose to pick animations. The PC body is in the
+// layout-shifted region; the authored answer is the pawn crouch state bit.
+void td_bot_is_crouching(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    vm.finish(f);
+    auto& w = *vm.world;
+    const uint32_t crouching = w.get_bool(self, "bIsCrouched") ? 1u : 0u;
+    if (result) std::memcpy(result, &crouching, sizeof crouching);
+}
+
+// TdBotPawn::GetViewpointLocation. Tick caches the standing and crouching
+// viewpoints every frame for aiming and cover queries. TdPawn's scripted
+// override returns a mesh bone location; the bot native is in the
+// layout-shifted region of the PC binary, so this follows the authored
+// contract with the cooked heights: BaseEyeHeight above the feet, scaled by
+// the crouch/collision height ratio when crouched or forced.
+void td_bot_get_viewpoint_location(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    const bool force_crouch = vm.get_bool(f);
+    vm.finish(f);
+    auto& w = *vm.world;
+    Vec3 out = w.get_vec(self, "Location");
+    float height = w.get_float(self, "BaseEyeHeight");
+    if (!(height > 0.f)) height = 76.f;
+    if (force_crouch || w.get_bool(self, "bIsCrouched")) {
+        const float crouch = w.get_float(self, "CrouchHeight");
+        Object* cylinder = w.get_object(self, "CollisionCylinder");
+        const float full = cylinder ? 2.f * w.get_float(cylinder, "CollisionHeight") : 0.f;
+        if (crouch > 0.f && full > 0.f)
+            height *= crouch / full;
+        else
+            height *= 0.5f;
+    }
+    out.z += height;
+    if (result) std::memcpy(result, &out, sizeof out);
+}
+
+// TdBotPawn::TdSetRotation. The force-walk timer redirects the bot through
+// this wrapper instead of the actor rotation setter. The PC body (again in
+// the layout-shifted region) returns whether the rotation was applied; the
+// runtime applies it to the Rotation property, which is what the movement
+// and animation code then reads.
+void td_bot_td_set_rotation(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    Rot3 rotation{};
+    vm.get_struct(f, &rotation, sizeof rotation);
+    vm.finish(f);
+    auto& w = *vm.world;
+    w.set_rot(self, "Rotation", rotation);
+    const uint32_t applied = 1;
+    if (result) std::memcpy(result, &applied, sizeof applied);
+}
+
+// TdBotPawn::UpdateHitReaction advances the two hit-reaction relay weights
+// the aim-offset nodes consume. Scripts never read the relays; the visible
+// flinch itself is combat animation, which this runtime documents as a
+// boundary. The certain part of the contract is the decay: both relays fall
+// back to zero over the blend-out time once the hit impulse ends.
+void td_bot_update_hit_reaction(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const float dt = vm.get_float(f);
+    vm.finish(f);
+    auto& w = *vm.world;
+    for (const char* key : {"HitReactionRelay1", "HitReactionRelay2"}) {
+        const float relay = w.get_float(self, key);
+        if (relay == 0.f) continue;
+        float next = relay - dt / 0.6f * (relay > 0.f ? 1.f : -1.f);
+        if ((relay > 0.f) != (next > 0.f)) next = 0.f;
+        w.set_float(self, key, next);
+    }
+}
+
 void register_pc_startup(Vm& vm) {
     const struct { const char* path; NativeFn fn; } entries[] = {
         {"Core.Object.QuatFromRotator", from_rotator},
+        {"Core.Object.DynamicLoadObject", dynamic_load_object},
         {"Engine.Camera.CheckViewTarget", check_view_target},
         {"Engine.GameInfo.IsPhysXEnhanced", physx_enhanced},
         {"Engine.WorldInfo.GetModifiedPostProcessSettings", modified_post},
@@ -217,6 +612,21 @@ void register_pc_startup(Vm& vm) {
         {"Tp.TpSystemBase.Get", online_subsystem},
         {"Ts.TsSystem.GetTsSystem", get_ts},
         {"Ts.TsSystem.SetTsSystem", set_ts},
+        {"TdGame.TdAIController.SetBestAnchor", empty_no_parm_native},
+        {"TdGame.TdAIController.UpdateAnchor", empty_no_parm_native},
+        {"TdGame.TdAIController.SetMoveTarget", td_ai_set_move_target},
+        {"TdGame.TdBotPawn.InitMoveObjects", td_bot_init_move_objects},
+        {"TdGame.TdBotPawn.UpdateWalkingState", td_bot_update_walking_state},
+        {"TdGame.TdBotPawn.IsBusyCrouching", td_bot_is_busy_crouching},
+        {"TdGame.TdBotPawn.UpdateLeaning", td_bot_update_leaning},
+        {"TdGame.TdBotPawn.InterpolateSlope", td_bot_interpolate_slope},
+        {"TdGame.TdMove_BotTurnStanding.CalculateLegTurnAngle", bot_turn_standing_leg_turn_angle},
+        {"TdGame.TdAIController.IsAIBlockingPath", td_ai_is_blocking_path},
+        {"TdGame.TdBotPawn.IsCrouching", td_bot_is_crouching},
+        {"TdGame.TdBotPawn.GetViewpointLocation", td_bot_get_viewpoint_location},
+        {"TdGame.TdBotPawn.TdSetRotation", td_bot_td_set_rotation},
+        {"TdGame.TdAIAnimationController.IsBusyCrouching", td_ai_anim_is_busy_crouching},
+        {"TdGame.TdBotPawn.UpdateHitReaction", td_bot_update_hit_reaction},
     };
     for (const auto& entry : entries)
         if (!vm.register_native(entry.path, entry.fn))
@@ -267,10 +677,18 @@ void boot(MeRuntime& rt, const std::string& data, const std::string& plain,
     auto& lk = rt.linker;
     if (!lk.packages().empty() || levels.empty() || levels.front() != "Edge_p")
         throw std::logic_error("expected fresh Edge runtime");
+    rt.data_root = data;
+    (void)take_native_export_errors();  // drop any previous runtime's leftovers
     if (!load_pc_config(data + "/game", language, &rt.config, &why)) throw std::runtime_error(why);
     for (const auto& name : packages(levels)) {
         auto p = Package::load_file(plain + "/" + name + ".upk", Package::Mode::kStream, &why);
         if (!p || !p->summary().is_me()) throw std::runtime_error(name + ": expected v536/43 " + why);
+        lk.add_package(std::move(p));
+    }
+    for (const char* name : {"TdSharedContent", "TdSpContent"}) {
+        auto p = Package::load_file(plain + "/" + name + ".upk", Package::Mode::kStream, &why);
+        if (!p) p = Package::load_file(data + "/plain/" + name + ".upk", Package::Mode::kStream, &why);
+        if (!p || !p->summary().is_me()) throw std::runtime_error(std::string(name) + ": expected v536/43 " + why);
         lk.add_package(std::move(p));
     }
     const bool linked = lk.link();
@@ -407,6 +825,38 @@ void Session::load_collision(const std::string& level, const std::string& direct
     }
 }
 
+namespace {
+
+// Bot animation sets are assigned to the spawned meshes by script at runtime
+// (no cooked object references them statically), so neither the dependency
+// walk nor the cooked per-level manifests can select them. They all follow
+// the AS_AI* naming convention in the startup packages; retain every sequence
+// of those sets while the package bodies are still available.
+void collect_factory_ai_sequences(Linker& lk, std::vector<Object*>& out) {
+    Class* anim_set = lk.find_class("Engine.AnimSet");
+    if (!anim_set) return;
+    for (auto* object : lk.objects()) {
+        if (!object || object->export_index < 0 || !object->props || !object->cls ||
+            !object->is_a(anim_set))
+            continue;
+        if (names().str(object->name).find("AS_AI") != 0) continue;
+        const auto* prop = object->cls->find_prop(names().make("Sequences"));
+        if (!prop) continue;
+        const auto* arr = reinterpret_cast<const ScriptArray*>(object->props + prop->offset);
+        if (!arr || !arr->data) continue;
+        for (int32_t i = 0; i < arr->num; ++i) {
+            Object* seq = nullptr;
+            std::memcpy(&seq, static_cast<const uint8_t*>(arr->data) + size_t(i) * sizeof seq,
+                        sizeof seq);
+            if (seq) out.push_back(seq);
+        }
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+}
+
+}  // namespace
+
 void Session::prepare(const Levels& levels, const std::string& root) {
     auto& w = scene.world;
     auto& vm = *runtime_.vm;
@@ -427,6 +877,33 @@ void Session::prepare(const Levels& levels, const std::string& root) {
     w.configure_touch_broadphase(TouchBroadphaseMode::Check);
 #endif
     animtree_preload(lk);
+    // Kismet factories spawn bot pawns and the helicopter long after the
+    // startup packages are released: their class defaults are Pawn instances,
+    // so the level-asset dependency walk reaches every mesh, animation set
+    // and tree-referenced sequence they can ever play. Retain those bodies
+    // now; a later spawn cannot reread TdGame/TdSpContent after release.
+    {
+        Class* bot = lk.find_class("TdGame.TdBotPawn");
+        Class* vehicle = lk.find_class("TdGame.TdVehicle");
+        std::vector<Object*> factory_defaults;
+        for (auto* o : lk.objects())
+            if (o && o->kind == ObjKind::Class) {
+                auto* cls = static_cast<Class*>(o);
+                if ((bot && class_is_a(cls, bot)) || (vehicle && class_is_a(cls, vehicle)))
+                    if (cls->cdo) factory_defaults.push_back(cls->cdo);
+            }
+        if (!factory_defaults.empty()) {
+            animtree_retain_level_assets(lk, factory_defaults, {}, "TdFactories");
+            // The dependency walk only keeps clips whose names appear in
+            // animation trees. Bots also play clips their scripts look up by
+            // name at runtime (hit reactions, move anims), and their sets are
+            // assigned by script, so no static scan can enumerate them.
+            std::vector<Object*> sequences;
+            collect_factory_ai_sequences(lk, sequences);
+            if (!sequences.empty())
+                animtree_retain_native_assets(lk, sequences, "TdFactoryMoves", true);
+        }
+    }
     input_ = MeParkourInput(lk);
     // Keep the root tracks before releasing package bytes, but not the
     // zipline and beam pointers that the first input tick caches from Pt1.
@@ -444,8 +921,11 @@ void Session::prepare(const Levels& levels, const std::string& root) {
     register_me_player_natives(vm);
     register_me_parkour_natives(w, vm);
     vm.me_state = &state_;
-    streaming = register_streaming(vm, w, [root](const std::string& name, std::string* error) {
-        return Package::load_file(root + "/plain/" + name + ".upk", Package::Mode::kStream, error);
+    streaming = register_streaming(vm, w, [root, data_root = runtime_.data_root](const std::string& name, std::string* error) {
+        auto pkg = Package::load_file(root + "/plain/" + name + ".upk", Package::Mode::kStream, error);
+        if (!pkg && !data_root.empty())
+            pkg = Package::load_file(data_root + "/plain/" + name + ".upk", Package::Mode::kStream, error);
+        return pkg;
     }, false);
     streaming->set_stock_kismet_actions(true);
     register_audio_natives(vm, w);
