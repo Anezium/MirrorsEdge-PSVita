@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string_view>
 
 namespace amr {
 
@@ -132,6 +133,74 @@ struct StrTemp {
     uint8_t* data() { return reinterpret_cast<uint8_t*>(&a); }
 };
 
+// Interpreter-local inline forms for the hottest trivial Core operators.
+// Values 0x80+ cannot collide with the shared CoreOp enumerators. They are
+// installed only while register_core_natives binds the canonical Core.Object
+// implementations; a later register_native replacement keeps the ordinary
+// function-pointer path.
+constexpr CoreOp InlineMultiplyFloat = static_cast<CoreOp>(0x80);
+constexpr CoreOp InlineAddFloat = static_cast<CoreOp>(0x81);
+constexpr CoreOp InlineSubtractFloat = static_cast<CoreOp>(0x82);
+constexpr CoreOp InlineEqualFloat = static_cast<CoreOp>(0x83);
+constexpr CoreOp InlineNotEqualFloat = static_cast<CoreOp>(0x84);
+constexpr CoreOp InlineEqualInt = static_cast<CoreOp>(0x85);
+constexpr CoreOp InlineNotEqualInt = static_cast<CoreOp>(0x86);
+constexpr CoreOp InlineGreaterInt = static_cast<CoreOp>(0x87);
+constexpr CoreOp InlineLessInt = static_cast<CoreOp>(0x88);
+constexpr CoreOp InlineLessEqualInt = static_cast<CoreOp>(0x89);
+constexpr CoreOp InlineGreaterEqualInt = static_cast<CoreOp>(0x8a);
+constexpr CoreOp InlineMultiplyEqualFloat = static_cast<CoreOp>(0x8b);
+constexpr CoreOp InlineAddEqualFloat = static_cast<CoreOp>(0x8c);
+constexpr CoreOp InlineSubtractEqualFloat = static_cast<CoreOp>(0x8d);
+constexpr CoreOp InlineAddVector = static_cast<CoreOp>(0x8e);
+constexpr CoreOp InlineSubtractVector = static_cast<CoreOp>(0x8f);
+constexpr CoreOp InlineMultiplyVectorFloat = static_cast<CoreOp>(0x90);
+constexpr CoreOp InlineMultiplyFloatVector = static_cast<CoreOp>(0x91);
+constexpr CoreOp InlineMultiplyVector = static_cast<CoreOp>(0x92);
+constexpr CoreOp InlineEqualBool = static_cast<CoreOp>(0x93);
+constexpr CoreOp InlineNotEqualBool = static_cast<CoreOp>(0x94);
+constexpr CoreOp InlineSubtractPreFloat = static_cast<CoreOp>(0x95);
+constexpr CoreOp InlineAbs = static_cast<CoreOp>(0x96);
+constexpr CoreOp InlineSquare = static_cast<CoreOp>(0x97);
+
+CoreOp inline_core_op(const std::string& path, CoreOp op) {
+    if (op != CoreOp::None) return op;
+    constexpr char prefix[] = "Core.Object.";
+    if (path.compare(0, sizeof(prefix) - 1, prefix) != 0) return CoreOp::None;
+    const std::string_view name(path.c_str() + sizeof(prefix) - 1);
+    if (name == "Multiply_FloatFloat") return InlineMultiplyFloat;
+    if (name == "Add_FloatFloat") return InlineAddFloat;
+    if (name == "Subtract_FloatFloat") return InlineSubtractFloat;
+    if (name == "EqualEqual_FloatFloat") return InlineEqualFloat;
+    if (name == "NotEqual_FloatFloat") return InlineNotEqualFloat;
+    if (name == "EqualEqual_IntInt") return InlineEqualInt;
+    if (name == "NotEqual_IntInt") return InlineNotEqualInt;
+    if (name == "Greater_IntInt") return InlineGreaterInt;
+    if (name == "Less_IntInt") return InlineLessInt;
+    if (name == "LessEqual_IntInt") return InlineLessEqualInt;
+    if (name == "GreaterEqual_IntInt") return InlineGreaterEqualInt;
+    if (name == "MultiplyEqual_FloatFloat") return InlineMultiplyEqualFloat;
+    if (name == "AddEqual_FloatFloat") return InlineAddEqualFloat;
+    if (name == "SubtractEqual_FloatFloat") return InlineSubtractEqualFloat;
+    if (name == "Add_VectorVector") return InlineAddVector;
+    if (name == "Subtract_VectorVector") return InlineSubtractVector;
+    if (name == "Multiply_VectorFloat") return InlineMultiplyVectorFloat;
+    if (name == "Multiply_FloatVector") return InlineMultiplyFloatVector;
+    if (name == "Multiply_VectorVector") return InlineMultiplyVector;
+    if (name == "EqualEqual_BoolBool") return InlineEqualBool;
+    if (name == "NotEqual_BoolBool") return InlineNotEqualBool;
+    if (name == "Subtract_PreFloat") return InlineSubtractPreFloat;
+    if (name == "Abs") return InlineAbs;
+    if (name == "Square") return InlineSquare;
+    return CoreOp::None;
+}
+
+inline Vec3 inline_vec(Vm& vm, Frame& f) {
+    Vec3 v{};
+    vm.get_struct(f, &v, sizeof v);
+    return v;
+}
+
 std::string fmt_float(float f, int digits = 4) {
     char b[64];
     std::snprintf(b, sizeof b, "%.*f", digits, double(f));
@@ -195,10 +264,10 @@ void Vm::warn(const Frame& f, const std::string& msg) {
 }
 
 bool Vm::register_native(const std::string& path, NativeFn fn) {
-    return bind_native(path, fn, CoreOp::None);
+    return bind_native(path, fn, CoreOp::None, false);
 }
 
-bool Vm::bind_native(const std::string& path, NativeFn fn, CoreOp op) {
+bool Vm::bind_native(const std::string& path, NativeFn fn, CoreOp op, bool core_registration) {
     Object* o = lk_.find(path, "Function");
     if (!o || o->kind != ObjKind::Function) return false;
     auto* f = static_cast<Function*>(o);
@@ -214,7 +283,7 @@ bool Vm::bind_native(const std::string& path, NativeFn fn, CoreOp op) {
     f->native_fn = fn;
     if (f->inative && f->inative < by_index_.size()) {
         by_index_[f->inative] = fn;
-        inline_core_by_index_[f->inative] = op;
+        inline_core_by_index_[f->inative] = core_registration ? inline_core_op(path, op) : op;
         native_fn_by_index_[f->inative] = f;
     }
     return true;
@@ -1161,6 +1230,32 @@ inline void copy_var(const Property* p, uint8_t* dst, const uint8_t* src) {
         case PropKind::Byte:
             if (p->elem_size == 1) { *dst = *src; return; }
             break;
+        case PropKind::Bool:
+            if (p->elem_size == 4) {
+                const uint32_t mask = p->bool_mask ? p->bool_mask : 1u;
+                uint32_t sv = 0, dv = 0;
+                std::memcpy(&sv, src, 4);
+                std::memcpy(&dv, dst, 4);
+                dv = (dv & ~mask) | (sv & mask);
+                std::memcpy(dst, &dv, 4);
+                return;
+            }
+            break;
+        case PropKind::Struct:
+            if (dst != src) {
+                Struct* type = prop_struct_type(p);
+                if (type && type->kind == ObjKind::ScriptStruct &&
+                    static_cast<ScriptStruct*>(type)->trivial_copy) {
+                    const uintptr_t a = reinterpret_cast<uintptr_t>(dst);
+                    const uintptr_t b = reinterpret_cast<uintptr_t>(src);
+                    const size_t size = size_t(type->props_size);
+                    if ((a < b ? b - a : a - b) >= size) {
+                        std::memcpy(dst, src, size);
+                        return;
+                    }
+                }
+            }
+            break;
         case PropKind::Map:
             break;
         default:
@@ -1219,6 +1314,157 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
             case CoreOp::EqualEqual_ObjectObject: core_op::EqualEqual_ObjectObject(*this, f, result); return;
             case CoreOp::NotEqual_ObjectObject: core_op::NotEqual_ObjectObject(*this, f, result); return;
             case CoreOp::VSize: core_op::VSize(*this, f, result); return;
+            case InlineMultiplyFloat: {
+                const float a = get_float(f);
+                const float b = get_float(f);
+                finish(f);
+                if (result) put_float(result, a * b);
+                return;
+            }
+            case InlineAddFloat: {
+                const float a = get_float(f);
+                const float b = get_float(f);
+                finish(f);
+                if (result) put_float(result, a + b);
+                return;
+            }
+            case InlineSubtractFloat: {
+                const float a = get_float(f);
+                const float b = get_float(f);
+                finish(f);
+                if (result) put_float(result, a - b);
+                return;
+            }
+            case InlineEqualFloat: {
+                const float a = get_float(f);
+                const float b = get_float(f);
+                finish(f);
+                if (result) put_bool(result, a == b);
+                return;
+            }
+            case InlineNotEqualFloat: {
+                const float a = get_float(f);
+                const float b = get_float(f);
+                finish(f);
+                if (result) put_bool(result, a != b);
+                return;
+            }
+            case InlineEqualInt: {
+                const int32_t a = get_int(f);
+                const int32_t b = get_int(f);
+                finish(f);
+                if (result) put_bool(result, a == b);
+                return;
+            }
+            case InlineNotEqualInt: {
+                const int32_t a = get_int(f);
+                const int32_t b = get_int(f);
+                finish(f);
+                if (result) put_bool(result, a != b);
+                return;
+            }
+            case InlineGreaterInt: {
+                const int32_t a = get_int(f);
+                const int32_t b = get_int(f);
+                finish(f);
+                if (result) put_bool(result, a > b);
+                return;
+            }
+            case InlineLessInt: {
+                const int32_t a = get_int(f);
+                const int32_t b = get_int(f);
+                finish(f);
+                if (result) put_bool(result, a < b);
+                return;
+            }
+            case InlineLessEqualInt: {
+                const int32_t a = get_int(f);
+                const int32_t b = get_int(f);
+                finish(f);
+                if (result) put_bool(result, a <= b);
+                return;
+            }
+            case InlineGreaterEqualInt: {
+                const int32_t a = get_int(f);
+                const int32_t b = get_int(f);
+                finish(f);
+                if (result) put_bool(result, a >= b);
+                return;
+            }
+            case InlineMultiplyEqualFloat:
+            case InlineAddEqualFloat:
+            case InlineSubtractEqualFloat: {
+                float temp = 0;
+                float* a = reinterpret_cast<float*>(get_ref(f, reinterpret_cast<uint8_t*>(&temp)));
+                const float b = get_float(f);
+                finish(f);
+                if (inline_core_by_index_[size_t(idx)] == InlineMultiplyEqualFloat) *a *= b;
+                else if (inline_core_by_index_[size_t(idx)] == InlineAddEqualFloat) *a += b;
+                else *a -= b;
+                if (result) put_float(result, *a);
+                return;
+            }
+            case InlineAddVector:
+            case InlineSubtractVector:
+            case InlineMultiplyVector: {
+                const Vec3 a = inline_vec(*this, f);
+                const Vec3 b = inline_vec(*this, f);
+                finish(f);
+                if (!result) return;
+                if (inline_core_by_index_[size_t(idx)] == InlineAddVector)
+                    put_vec(result, Vec3{a.x + b.x, a.y + b.y, a.z + b.z});
+                else if (inline_core_by_index_[size_t(idx)] == InlineSubtractVector)
+                    put_vec(result, Vec3{a.x - b.x, a.y - b.y, a.z - b.z});
+                else
+                    put_vec(result, Vec3{a.x * b.x, a.y * b.y, a.z * b.z});
+                return;
+            }
+            case InlineMultiplyVectorFloat: {
+                const Vec3 a = inline_vec(*this, f);
+                const float b = get_float(f);
+                finish(f);
+                if (result) put_vec(result, Vec3{a.x * b, a.y * b, a.z * b});
+                return;
+            }
+            case InlineMultiplyFloatVector: {
+                const float a = get_float(f);
+                const Vec3 b = inline_vec(*this, f);
+                finish(f);
+                if (result) put_vec(result, Vec3{b.x * a, b.y * a, b.z * a});
+                return;
+            }
+            case InlineEqualBool: {
+                const bool a = get_bool(f);
+                const bool b = get_bool(f);
+                finish(f);
+                if (result) put_bool(result, a == b);
+                return;
+            }
+            case InlineNotEqualBool: {
+                const bool a = get_bool(f);
+                const bool b = get_bool(f);
+                finish(f);
+                if (result) put_bool(result, a != b);
+                return;
+            }
+            case InlineSubtractPreFloat: {
+                const float a = get_float(f);
+                finish(f);
+                if (result) put_float(result, -a);
+                return;
+            }
+            case InlineAbs: {
+                const float a = get_float(f);
+                finish(f);
+                if (result) put_float(result, std::fabs(a));
+                return;
+            }
+            case InlineSquare: {
+                const float a = get_float(f);
+                finish(f);
+                if (result) put_float(result, a * a);
+                return;
+            }
             }
         }
         const Function* nfn = idx < int(native_fn_by_index_.size())

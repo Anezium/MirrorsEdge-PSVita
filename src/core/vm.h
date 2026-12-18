@@ -321,7 +321,7 @@ private:
     // allocated on the first call of that Function.
     // Per-native call counts and time live in perf.h: they outlive the linker
     // and are only filled when profiling is on.
-    bool bind_native(const std::string& path, NativeFn fn, CoreOp op);
+    bool bind_native(const std::string& path, NativeFn fn, CoreOp op, bool core_registration = true);
     void run_native(const Function* fn, NativeFn nf, Frame& f, Object* self, uint8_t* result);
     // Assignment to a dynamic array's Length (EX_DynArrayLength as l-value).
     ScriptArray* length_target_ = nullptr;
