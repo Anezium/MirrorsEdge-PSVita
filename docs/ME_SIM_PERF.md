@@ -145,3 +145,86 @@ for c in jump runjump slide crouch reaction turn vent vault fence wall gap \
   ./me_parkour_probe $D/me-course7-pack $D/me-course7-alc $c
 done
 ```
+
+## Pass 2: AnimTree flat tables and VM operator inlining
+
+Branch `t3/animtree-vm-collision-optimization` from `84ec5ef`. Same harness,
+same golden hashes; all figures bit-exact on the replay above.
+
+### 3. AnimTree: dense node tables (`animtree.cpp`)
+
+`AnimTreeRuntime::Impl` kept ~20 `std::map<Object*, ...>` / `std::set<Object*>`
+containers (`kinds`, `children`, `blends`, `seq_states`, `tick_weights`,
+`mask_inputs`, `per_bone` ...) that pointer-chased through a red-black tree on
+every weight visit, sequence tick and pose build. Every node now gets a dense
+index at tree bind time and all hot per-node state lives in flat vectors
+indexed by it (`node_indices` keeps a compact `Object* -> int` lookup only for
+the external/init entry points). Child traversal uses dense child index lists.
+No floating-point arithmetic was touched; the same values are read in the same
+order.
+
+### 4. AnimTree: selector/owner property cache and sequence bindings
+
+Selector nodes re-resolved `bPlaying`, rate and owner properties through the
+name table on every tick. Pass 2 adds a per-object direct-mapped property
+cache (`cached_object_prop` / `cached_float` / `cached_bool` / `cached_byte` /
+`cached_vec`) so repeated lookups are one array probe, and caches the sequence
+binding resolution (`node_sequence_name`, `mesh_to_comp` / `comp_to_mesh`
+quaternions) instead of recomputing them per evaluation. Values are still
+re-read from the live objects, so script-side writes keep their exact
+semantics.
+
+### 5. VM: inline hot Core operators (`vm.cpp`, `vm.h`)
+
+In the unprofiled interpreter path the hottest trivial Core natives now have
+an inline fast form in the dispatch switch: float `Multiply/Add/Subtract` and
+comparisons, int comparisons, `MultiplyEqual/AddEqual/SubtractEqual_Float`,
+vector add/subtract/multiply, `Multiply_VectorFloat`, `Multiply_FloatVector`,
+bool equality, unary minus, `Abs`, `Square`. The inline forms read their
+operands through the same `get_float`/`get_int`/`get_struct` step machinery
+(same bytecode traversal, same `stats_.steps` increments) and only skip the
+indirect native-call frame. `steps`, `calls` and `native_calls` are unchanged
+(the `vm` FNV hash covers them every tick). `copy_var` also gained memcpy
+fast paths for trivially copyable structs and scalar/bool/byte copies.
+The inlining is compiled out of the profiled path (`perf::on` /
+`perf::exclusive_on`) so per-native profiling keeps working.
+
+### Pass 2 measured host impact
+
+Interleaved medians of 4+4 runs, frozen `84ec5ef` baseline binary vs optimized
+binary, each on its own cooked pack (`me-course8-*` vs `wt-sim60-p2-opt-*`):
+
+```
+phase        baseline   optimized   delta
+tick total    0.3766     0.3349      -11.1%
+world         0.3702     0.3289      -11.2%
+collision     0.1036     0.0982       -5.2%  (unchanged code; noise)
+anim          0.1073     0.0813      -24.3%
+script        0.1065     0.1020       -4.2%
+kismet        0.0333     0.0296      -10.9%  (unchanged code; noise)
+```
+
+Golden hashes after pass 2: unchanged, bit-for-bit, on freshly recooked AMB1
+and ALC3 packages. As in pass 1, the eliminated work is pointer chasing and
+indirect calls, which cost several times more on the Cortex-A9 than on the
+host.
+
+### Pass 2: what was tried and rejected
+
+* **Spatial broadphase for actor traces** (`actor_collision.cpp`): a grid
+  index over actor AABBs, refreshed by watch-word polling, filtering the
+  motion-candidate scan per swept query volume. Measured a clear regression
+  (collision ~0.22-0.24 ms/tick vs ~0.10 ms baseline) and was reverted.
+  Reasons: the scan it replaced is already short (~13 candidates per query
+  after the pass-1 snapshot filter), most collision actors near the pawn are
+  brush/model geometry that had to stay in the always-tested fallback lane
+  (their AABB depends on rotation, which no write hook covers), and the
+  per-query watch-word poll cost more than the scan it saved. A correct
+  epoch-based invalidation does not exist because script writes to `Location`
+  are not hooked anywhere; adding that hooking is a world/VM-owner change,
+  not a collision-local one.
+* **Level BVH memory layout**: the remaining collision cost is dominated by
+  legitimate narrow-phase FP work (52 of 54 collision queries per tick are
+  level geometry traces). Reordering triangles or the BVH traversal changes
+  hit-selection tie-breaks and FP rounding, so the kernel was left untouched
+  by design, same as the pose kernel.

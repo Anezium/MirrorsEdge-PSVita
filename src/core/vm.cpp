@@ -138,60 +138,60 @@ struct StrTemp {
 // installed only while register_core_natives binds the canonical Core.Object
 // implementations; a later register_native replacement keeps the ordinary
 // function-pointer path.
-constexpr CoreOp InlineMultiplyFloat = static_cast<CoreOp>(0x80);
-constexpr CoreOp InlineAddFloat = static_cast<CoreOp>(0x81);
-constexpr CoreOp InlineSubtractFloat = static_cast<CoreOp>(0x82);
-constexpr CoreOp InlineEqualFloat = static_cast<CoreOp>(0x83);
-constexpr CoreOp InlineNotEqualFloat = static_cast<CoreOp>(0x84);
-constexpr CoreOp InlineEqualInt = static_cast<CoreOp>(0x85);
-constexpr CoreOp InlineNotEqualInt = static_cast<CoreOp>(0x86);
-constexpr CoreOp InlineGreaterInt = static_cast<CoreOp>(0x87);
-constexpr CoreOp InlineLessInt = static_cast<CoreOp>(0x88);
-constexpr CoreOp InlineLessEqualInt = static_cast<CoreOp>(0x89);
-constexpr CoreOp InlineGreaterEqualInt = static_cast<CoreOp>(0x8a);
-constexpr CoreOp InlineMultiplyEqualFloat = static_cast<CoreOp>(0x8b);
-constexpr CoreOp InlineAddEqualFloat = static_cast<CoreOp>(0x8c);
-constexpr CoreOp InlineSubtractEqualFloat = static_cast<CoreOp>(0x8d);
-constexpr CoreOp InlineAddVector = static_cast<CoreOp>(0x8e);
-constexpr CoreOp InlineSubtractVector = static_cast<CoreOp>(0x8f);
-constexpr CoreOp InlineMultiplyVectorFloat = static_cast<CoreOp>(0x90);
-constexpr CoreOp InlineMultiplyFloatVector = static_cast<CoreOp>(0x91);
-constexpr CoreOp InlineMultiplyVector = static_cast<CoreOp>(0x92);
-constexpr CoreOp InlineEqualBool = static_cast<CoreOp>(0x93);
-constexpr CoreOp InlineNotEqualBool = static_cast<CoreOp>(0x94);
-constexpr CoreOp InlineSubtractPreFloat = static_cast<CoreOp>(0x95);
-constexpr CoreOp InlineAbs = static_cast<CoreOp>(0x96);
-constexpr CoreOp InlineSquare = static_cast<CoreOp>(0x97);
+constexpr int InlineMultiplyFloat = 0x80;
+constexpr int InlineAddFloat = 0x81;
+constexpr int InlineSubtractFloat = 0x82;
+constexpr int InlineEqualFloat = 0x83;
+constexpr int InlineNotEqualFloat = 0x84;
+constexpr int InlineEqualInt = 0x85;
+constexpr int InlineNotEqualInt = 0x86;
+constexpr int InlineGreaterInt = 0x87;
+constexpr int InlineLessInt = 0x88;
+constexpr int InlineLessEqualInt = 0x89;
+constexpr int InlineGreaterEqualInt = 0x8a;
+constexpr int InlineMultiplyEqualFloat = 0x8b;
+constexpr int InlineAddEqualFloat = 0x8c;
+constexpr int InlineSubtractEqualFloat = 0x8d;
+constexpr int InlineAddVector = 0x8e;
+constexpr int InlineSubtractVector = 0x8f;
+constexpr int InlineMultiplyVectorFloat = 0x90;
+constexpr int InlineMultiplyFloatVector = 0x91;
+constexpr int InlineMultiplyVector = 0x92;
+constexpr int InlineEqualBool = 0x93;
+constexpr int InlineNotEqualBool = 0x94;
+constexpr int InlineSubtractPreFloat = 0x95;
+constexpr int InlineAbs = 0x96;
+constexpr int InlineSquare = 0x97;
 
 CoreOp inline_core_op(const std::string& path, CoreOp op) {
     if (op != CoreOp::None) return op;
     constexpr char prefix[] = "Core.Object.";
     if (path.compare(0, sizeof(prefix) - 1, prefix) != 0) return CoreOp::None;
     const std::string_view name(path.c_str() + sizeof(prefix) - 1);
-    if (name == "Multiply_FloatFloat") return InlineMultiplyFloat;
-    if (name == "Add_FloatFloat") return InlineAddFloat;
-    if (name == "Subtract_FloatFloat") return InlineSubtractFloat;
-    if (name == "EqualEqual_FloatFloat") return InlineEqualFloat;
-    if (name == "NotEqual_FloatFloat") return InlineNotEqualFloat;
-    if (name == "EqualEqual_IntInt") return InlineEqualInt;
-    if (name == "NotEqual_IntInt") return InlineNotEqualInt;
-    if (name == "Greater_IntInt") return InlineGreaterInt;
-    if (name == "Less_IntInt") return InlineLessInt;
-    if (name == "LessEqual_IntInt") return InlineLessEqualInt;
-    if (name == "GreaterEqual_IntInt") return InlineGreaterEqualInt;
-    if (name == "MultiplyEqual_FloatFloat") return InlineMultiplyEqualFloat;
-    if (name == "AddEqual_FloatFloat") return InlineAddEqualFloat;
-    if (name == "SubtractEqual_FloatFloat") return InlineSubtractEqualFloat;
-    if (name == "Add_VectorVector") return InlineAddVector;
-    if (name == "Subtract_VectorVector") return InlineSubtractVector;
-    if (name == "Multiply_VectorFloat") return InlineMultiplyVectorFloat;
-    if (name == "Multiply_FloatVector") return InlineMultiplyFloatVector;
-    if (name == "Multiply_VectorVector") return InlineMultiplyVector;
-    if (name == "EqualEqual_BoolBool") return InlineEqualBool;
-    if (name == "NotEqual_BoolBool") return InlineNotEqualBool;
-    if (name == "Subtract_PreFloat") return InlineSubtractPreFloat;
-    if (name == "Abs") return InlineAbs;
-    if (name == "Square") return InlineSquare;
+    if (name == "Multiply_FloatFloat") return static_cast<CoreOp>(InlineMultiplyFloat);
+    if (name == "Add_FloatFloat") return static_cast<CoreOp>(InlineAddFloat);
+    if (name == "Subtract_FloatFloat") return static_cast<CoreOp>(InlineSubtractFloat);
+    if (name == "EqualEqual_FloatFloat") return static_cast<CoreOp>(InlineEqualFloat);
+    if (name == "NotEqual_FloatFloat") return static_cast<CoreOp>(InlineNotEqualFloat);
+    if (name == "EqualEqual_IntInt") return static_cast<CoreOp>(InlineEqualInt);
+    if (name == "NotEqual_IntInt") return static_cast<CoreOp>(InlineNotEqualInt);
+    if (name == "Greater_IntInt") return static_cast<CoreOp>(InlineGreaterInt);
+    if (name == "Less_IntInt") return static_cast<CoreOp>(InlineLessInt);
+    if (name == "LessEqual_IntInt") return static_cast<CoreOp>(InlineLessEqualInt);
+    if (name == "GreaterEqual_IntInt") return static_cast<CoreOp>(InlineGreaterEqualInt);
+    if (name == "MultiplyEqual_FloatFloat") return static_cast<CoreOp>(InlineMultiplyEqualFloat);
+    if (name == "AddEqual_FloatFloat") return static_cast<CoreOp>(InlineAddEqualFloat);
+    if (name == "SubtractEqual_FloatFloat") return static_cast<CoreOp>(InlineSubtractEqualFloat);
+    if (name == "Add_VectorVector") return static_cast<CoreOp>(InlineAddVector);
+    if (name == "Subtract_VectorVector") return static_cast<CoreOp>(InlineSubtractVector);
+    if (name == "Multiply_VectorFloat") return static_cast<CoreOp>(InlineMultiplyVectorFloat);
+    if (name == "Multiply_FloatVector") return static_cast<CoreOp>(InlineMultiplyFloatVector);
+    if (name == "Multiply_VectorVector") return static_cast<CoreOp>(InlineMultiplyVector);
+    if (name == "EqualEqual_BoolBool") return static_cast<CoreOp>(InlineEqualBool);
+    if (name == "NotEqual_BoolBool") return static_cast<CoreOp>(InlineNotEqualBool);
+    if (name == "Subtract_PreFloat") return static_cast<CoreOp>(InlineSubtractPreFloat);
+    if (name == "Abs") return static_cast<CoreOp>(InlineAbs);
+    if (name == "Square") return static_cast<CoreOp>(InlineSquare);
     return CoreOp::None;
 }
 
@@ -1302,18 +1302,19 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
         ++stats_.native_calls;
         if (perf::on) perf::bump(perf::kNativeCalls);
         if (!perf::exclusive_on && !perf::on) {
-            switch (inline_core_by_index_[size_t(idx)]) {
-            case CoreOp::None: nf(*this, f, ctx, result); return;
-            case CoreOp::Not_PreBool: core_op::Not_PreBool(*this, f, result); return;
-            case CoreOp::AndAnd_BoolBool: core_op::AndAnd_BoolBool(*this, f, result); return;
-            case CoreOp::OrOr_BoolBool: core_op::OrOr_BoolBool(*this, f, result); return;
-            case CoreOp::Greater_FloatFloat: core_op::Greater_FloatFloat(*this, f, result); return;
-            case CoreOp::Less_FloatFloat: core_op::Less_FloatFloat(*this, f, result); return;
-            case CoreOp::LessEqual_FloatFloat: core_op::LessEqual_FloatFloat(*this, f, result); return;
-            case CoreOp::GreaterEqual_FloatFloat: core_op::GreaterEqual_FloatFloat(*this, f, result); return;
-            case CoreOp::EqualEqual_ObjectObject: core_op::EqualEqual_ObjectObject(*this, f, result); return;
-            case CoreOp::NotEqual_ObjectObject: core_op::NotEqual_ObjectObject(*this, f, result); return;
-            case CoreOp::VSize: core_op::VSize(*this, f, result); return;
+            const int inline_op = static_cast<int>(inline_core_by_index_[size_t(idx)]);
+            switch (inline_op) {
+            case static_cast<int>(CoreOp::None): nf(*this, f, ctx, result); return;
+            case static_cast<int>(CoreOp::Not_PreBool): core_op::Not_PreBool(*this, f, result); return;
+            case static_cast<int>(CoreOp::AndAnd_BoolBool): core_op::AndAnd_BoolBool(*this, f, result); return;
+            case static_cast<int>(CoreOp::OrOr_BoolBool): core_op::OrOr_BoolBool(*this, f, result); return;
+            case static_cast<int>(CoreOp::Greater_FloatFloat): core_op::Greater_FloatFloat(*this, f, result); return;
+            case static_cast<int>(CoreOp::Less_FloatFloat): core_op::Less_FloatFloat(*this, f, result); return;
+            case static_cast<int>(CoreOp::LessEqual_FloatFloat): core_op::LessEqual_FloatFloat(*this, f, result); return;
+            case static_cast<int>(CoreOp::GreaterEqual_FloatFloat): core_op::GreaterEqual_FloatFloat(*this, f, result); return;
+            case static_cast<int>(CoreOp::EqualEqual_ObjectObject): core_op::EqualEqual_ObjectObject(*this, f, result); return;
+            case static_cast<int>(CoreOp::NotEqual_ObjectObject): core_op::NotEqual_ObjectObject(*this, f, result); return;
+            case static_cast<int>(CoreOp::VSize): core_op::VSize(*this, f, result); return;
             case InlineMultiplyFloat: {
                 const float a = get_float(f);
                 const float b = get_float(f);
@@ -1398,8 +1399,8 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
                 float* a = reinterpret_cast<float*>(get_ref(f, reinterpret_cast<uint8_t*>(&temp)));
                 const float b = get_float(f);
                 finish(f);
-                if (inline_core_by_index_[size_t(idx)] == InlineMultiplyEqualFloat) *a *= b;
-                else if (inline_core_by_index_[size_t(idx)] == InlineAddEqualFloat) *a += b;
+                if (inline_op == InlineMultiplyEqualFloat) *a *= b;
+                else if (inline_op == InlineAddEqualFloat) *a += b;
                 else *a -= b;
                 if (result) put_float(result, *a);
                 return;
@@ -1411,9 +1412,9 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
                 const Vec3 b = inline_vec(*this, f);
                 finish(f);
                 if (!result) return;
-                if (inline_core_by_index_[size_t(idx)] == InlineAddVector)
+                if (inline_op == InlineAddVector)
                     put_vec(result, Vec3{a.x + b.x, a.y + b.y, a.z + b.z});
-                else if (inline_core_by_index_[size_t(idx)] == InlineSubtractVector)
+                else if (inline_op == InlineSubtractVector)
                     put_vec(result, Vec3{a.x - b.x, a.y - b.y, a.z - b.z});
                 else
                     put_vec(result, Vec3{a.x * b.x, a.y * b.y, a.z * b.z});
