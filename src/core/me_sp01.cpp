@@ -939,6 +939,56 @@ void Session::prepare(const Levels& levels, const std::string& root) {
             if (!sequences.empty())
                 animtree_retain_native_assets(lk, sequences, "TdFactoryMoves", true);
         }
+        // animtree_world_tick also advances attached weapon meshes. Retain
+        // startup TdWeapon skeletal meshes and component weapon sequences
+        // before package release so spawned SP01 bots never hit unretained
+        // weapon exports.
+        if (Class* weapon = lk.find_class("TdGame.TdWeapon")) {
+            std::vector<Object*> weapon_assets;
+            std::set<Object*> seen;
+            auto keep = [&](Object* asset) {
+                if (asset && seen.insert(asset).second) weapon_assets.push_back(asset);
+            };
+            auto read_obj_array = [](Object* obj, const char* field, std::vector<Object*>& out) {
+                if (!obj || !obj->props || !obj->cls) return;
+                const auto* prop = obj->cls->find_prop(names().make(field));
+                if (!prop) return;
+                const auto* arr = reinterpret_cast<const ScriptArray*>(obj->props + prop->offset);
+                if (!arr || !arr->data) return;
+                for (int32_t i = 0; i < arr->num; ++i) {
+                    Object* elem = nullptr;
+                    std::memcpy(&elem, static_cast<const uint8_t*>(arr->data) + size_t(i) * sizeof elem, sizeof elem);
+                    if (elem) out.push_back(elem);
+                }
+            };
+            auto read_obj = [](Object* obj, const char* field) -> Object* {
+                if (!obj || !obj->props || !obj->cls) return nullptr;
+                const auto* prop = obj->cls->find_prop(names().make(field));
+                if (!prop || (prop->pk != PropKind::Object && prop->pk != PropKind::Component)) return nullptr;
+                Object* value = nullptr;
+                std::memcpy(&value, obj->props + prop->offset, sizeof value);
+                return value;
+            };
+            for (auto* o : lk.objects()) {
+                if (!o || o->kind != ObjKind::Class) continue;
+                auto* cls = static_cast<Class*>(o);
+                if (!cls->cdo || !class_is_a(cls, weapon)) continue;
+                for (auto* key : {"Mesh", "Mesh1p", "Mesh3p"}) {
+                    Object* component = read_obj(cls->cdo, key);
+                    if (!component) continue;
+                    keep(read_obj(component, "SkeletalMesh"));
+                    std::vector<Object*> sets;
+                    read_obj_array(component, "AnimSets", sets);
+                    for (Object* set : sets) {
+                        std::vector<Object*> seqs;
+                        read_obj_array(set, "Sequences", seqs);
+                        for (Object* seq : seqs) keep(seq);
+                    }
+                }
+            }
+            if (!weapon_assets.empty())
+                animtree_retain_native_assets(lk, weapon_assets, "TdFactoryWeapons", true);
+        }
     }
     // Keep the root tracks before releasing package bytes, but not the
     // zipline and beam pointers that the first input tick caches from Pt1.
