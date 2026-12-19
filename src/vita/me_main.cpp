@@ -261,6 +261,8 @@ bool render_sp01(FILE* file, amr::MeProfile& profile, amr::MeHudAction* exit_act
     options.lod.bias = 1.45f;
     options.lod.cull_pixels = 14.0f;
     options.lod.cull_min_distance = 2500.0f;
+    options.lod.camera_pos_epsilon = 12.0f;
+    options.lod.camera_ang_epsilon = 0.01f;
     options.lod.enabled = true;
     options.lod.index16 = true;
     options.lod.index_cdram = true;
@@ -343,6 +345,10 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
         options.render_scale = 2.f / 3.f;
     }
     options.lod.bias = 1.f;
+    if (live) {
+        options.lod.camera_pos_epsilon = 12.0f;
+        options.lod.camera_ang_epsilon = 0.01f;
+    }
     report(file, "SP00 WorldInfo curves, fixed outdoor exposure " + std::to_string(post.low * post.low));
     options.gpu_deferred = !live;
     options.presentation.log = amr::vita::PresentationOptions::Log::Cadence;

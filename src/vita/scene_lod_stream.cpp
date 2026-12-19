@@ -1,6 +1,7 @@
 #include "vita/scene_lod_stream.h"
 
 #include <cassert>
+#include <cmath>
 #include <cstring>
 #include <limits>
 
@@ -14,10 +15,20 @@ void grow(SceneBounds& b, const SceneBounds& other) {
     }
 }
 
-bool same_camera(const Camera& a, const Camera& b) {
-    return a.x == b.x && a.y == b.y && a.z == b.z &&
-           a.yaw == b.yaw && a.pitch == b.pitch && a.fov_y == b.fov_y &&
-           a.znear == b.znear && a.zfar == b.zfar;
+float bounds_diam2(const SceneBounds& b) {
+    const float ex = b.hi[0] - b.lo[0], ey = b.hi[1] - b.lo[1], ez = b.hi[2] - b.lo[2];
+    return ex * ex + ey * ey + ez * ez;
+}
+
+bool same_camera(const Camera& a, const Camera& b, const SceneLodOptions& opt) {
+    if (a.fov_y != b.fov_y || a.znear != b.znear || a.zfar != b.zfar) return false;
+    if (opt.camera_pos_epsilon <= 0.f && opt.camera_ang_epsilon <= 0.f) {
+        return a.x == b.x && a.y == b.y && a.z == b.z && a.yaw == b.yaw && a.pitch == b.pitch;
+    }
+    const float dx = a.x - b.x, dy = a.y - b.y, dz = a.z - b.z;
+    if (dx * dx + dy * dy + dz * dz > opt.camera_pos_epsilon * opt.camera_pos_epsilon) return false;
+    return std::fabs(a.yaw - b.yaw) <= opt.camera_ang_epsilon &&
+           std::fabs(a.pitch - b.pitch) <= opt.camera_ang_epsilon;
 }
 
 } // namespace
@@ -40,27 +51,32 @@ struct SceneLodStream::View {
         }
         return true;
     }
-    bool too_small(const SceneBounds& b, float distance2, float px2) const {
-        if (px2 <= 0.f || distance2 <= cull_dist2) return false;
-        const float ex = b.hi[0] - b.lo[0], ey = b.hi[1] - b.lo[1], ez = b.hi[2] - b.lo[2];
-        const float diam2 = ex * ex + ey * ey + ez * ez;
-        return diam2 * focal2 < distance2 * px2;
-    }
-    int8_t choose(const SceneLodCluster& c, int8_t previous) const {
-        float distance2 = 0;
+    float distance2(const SceneBounds& b) const {
+        float d2 = 0.f;
         for (int k = 0; k < 3; ++k) {
-            float d = std::max({c.bounds.lo[k] - position[k], position[k] - c.bounds.hi[k], 0.f});
-            distance2 += d*d;
+            const float d = std::max({b.lo[k] - position[k], position[k] - b.hi[k], 0.f});
+            d2 += d * d;
         }
-        if (distance2 < near2) return 0;
-        if (cull_px2 > 0.f && too_small(c.bounds, distance2, previous < 0 ? cull_px2 * 1.44f : cull_px2))
-            return -1;
+        return d2;
+    }
+    bool node_too_small(const SceneBounds& b, float diam2) const {
+        if (cull_px2 <= 0.f) return false;
+        const float d2 = distance2(b);
+        if (d2 < near2 || d2 <= cull_dist2) return false;
+        return diam2 * focal2 < d2 * cull_px2;
+    }
+    int8_t choose_leaf(const Leaf& leaf, int8_t previous) const {
+        const float d2 = distance2(leaf.bounds);
+        if (d2 < near2) return 0;
+        if (cull_px2 > 0.f && d2 > cull_dist2) {
+            const float px2 = previous < 0 ? cull_px2 * 1.44f : cull_px2;
+            if (leaf.diam2 * focal2 < d2 * px2) return -1;
+        }
         int8_t choice = 0;
-        for (int8_t l = 1; l < 3; ++l) {
-            float threshold2 = limit2;
-            if (previous >= 0) threshold2 *= l > previous ? .64f : 1.44f;
-            if (c.error[l]*c.error[l]*focal2 <= distance2*threshold2) choice = l;
-        }
+        const float t1 = previous >= 0 ? limit2 * (1 > previous ? .64f : 1.44f) : limit2;
+        if (leaf.err1_sq * focal2 <= d2 * t1) choice = 1;
+        const float t2 = previous >= 0 ? limit2 * (2 > previous ? .64f : 1.44f) : limit2;
+        if (leaf.err2_sq * focal2 <= d2 * t2) choice = 2;
         return choice;
     }
 };
@@ -123,6 +139,14 @@ bool SceneLodStream::reset(const SceneLods& lods, const std::vector<SceneDraw>& 
     if (options.index16) stage16_.resize(biggest);
     else stage32_.resize(biggest);
     if (!spatial_.empty()) build_node(0, uint32_t(spatial_.size()));
+    leaves_.resize(spatial_.size());
+    leaf_desired_.assign(spatial_.size(), -2);
+    for (size_t j = 0; j < spatial_.size(); ++j) {
+        const uint32_t i = spatial_[j];
+        const auto& c = lods.clusters[i];
+        leaves_[j] = {c.bounds, bounds_diam2(c.bounds),
+                      c.error[1] * c.error[1], c.error[2] * c.error[2], i};
+    }
 
     // Publish a complete, unculled LOD0 seed before the first frame; the
     // first camera pass is subject to exactly the same budget as later passes.
@@ -133,6 +157,8 @@ bool SceneLodStream::reset(const SceneLods& lods, const std::vector<SceneDraw>& 
     // The LOD0 seed does not participate in camera hysteresis. Bound members
     // stay at LOD0 throughout and are not present in the spatial hierarchy.
     for (auto i : spatial_) desired_[i] = -2;
+    spatial_.clear();
+    spatial_.shrink_to_fit();
     flatten();
     return true;
 }
@@ -142,7 +168,7 @@ uint32_t SceneLodStream::build_node(uint32_t begin, uint32_t end) {
     const auto& clusters = lods_->clusters;
     SceneBounds bounds = clusters[spatial_[begin]].bounds;
     for (uint32_t i = begin + 1; i < end; ++i) grow(bounds, clusters[spatial_[i]].bounds);
-    nodes_.push_back({bounds, begin, end});
+    nodes_.push_back({bounds, bounds_diam2(bounds), begin, end});
     if (end - begin > 8) {
         int axis = 0;
         for (int k = 1; k < 3; ++k)
@@ -182,9 +208,14 @@ void SceneLodStream::set_choice(uint32_t i, int8_t level) {
 
 void SceneLodStream::visit(uint32_t index, const View& view, bool inside) {
     auto& node = nodes_[index];
-    if (!inside && view.outside(node.bounds)) {
+    if ((!inside && view.outside(node.bounds)) || view.node_too_small(node.bounds, node.diam2)) {
         if (!node.was_outside) {
-            for (uint32_t j = node.begin; j < node.end; ++j) set_choice(spatial_[j], -1);
+            for (uint32_t j = node.begin; j < node.end; ++j) {
+                if (leaf_desired_[j] != -1) {
+                    leaf_desired_[j] = -1;
+                    set_choice(leaves_[j].cluster, -1);
+                }
+            }
             // Descendants may retain stale "outside" flags. Already culled
             // selections are still -1; a later visit re-tests their bounds.
             node.was_outside = true;
@@ -198,22 +229,35 @@ void SceneLodStream::visit(uint32_t index, const View& view, bool inside) {
         visit(node.right, view, inside);
     } else {
         for (uint32_t j = node.begin; j < node.end; ++j) {
-            const auto i = spatial_[j];
-            const auto& c = lods_->clusters[i];
-            set_choice(i, !inside && view.outside(c.bounds) ? -1 : view.choose(c, desired_[i]));
+            const auto& leaf = leaves_[j];
+            const int8_t prev = leaf_desired_[j];
+            const int8_t level = (!inside && view.outside(leaf.bounds)) ? int8_t(-1) : view.choose_leaf(leaf, prev);
+            if (level != prev) {
+                leaf_desired_[j] = level;
+                set_choice(leaf.cluster, level);
+            }
         }
     }
 }
 
 void SceneLodStream::select(const Camera& cam, float width, float aspect, float bias,
                             bool force_rebuild) {
-    if (!has_view_ || !same_camera(cam, camera_) || width != width_ || aspect != aspect_ || bias != bias_) {
+    if (!has_view_ || !same_camera(cam, camera_, options_) || width != width_ || aspect != aspect_ || bias != bias_) {
         View view{};
+        Camera cull_cam = cam;
+        if (options_.camera_ang_epsilon > 0.f)
+            cull_cam.fov_y = std::min(cam.fov_y + 4.f * options_.camera_ang_epsilon, 2.6f);
         float m[16];
-        camera_view_projection(cam, aspect, m);
-        for (int k = 0; k < 3; ++k) for (int side = 0; side < 2; ++side)
+        camera_view_projection(cull_cam, aspect, m);
+        for (int k = 0; k < 3; ++k) for (int side = 0; side < 2; ++side) {
+            float* p = view.planes[k * 2 + side];
             for (int j = 0; j < 4; ++j)
-                view.planes[k*2+side][j] = m[j*4+3]+(side ? -1.f : 1.f)*m[j*4+k];
+                p[j] = m[j * 4 + 3] + (side ? -1.f : 1.f) * m[j * 4 + k];
+            if (options_.camera_pos_epsilon > 0.f) {
+                const float len = std::sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
+                if (len > 1e-8f) p[3] += options_.camera_pos_epsilon * len;
+            }
+        }
         const float focal = width/(2*std::tan(cam.fov_y*.5f)*aspect), limit = std::exp2(bias);
         view.focal2 = focal*focal;
         view.limit2 = limit*limit;

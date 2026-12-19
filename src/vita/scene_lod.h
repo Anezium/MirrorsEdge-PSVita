@@ -29,6 +29,8 @@ struct SceneLodOptions {
     bool vertex_cdram=false;
     float cull_pixels=0.f;        // Opt-in screen-diameter cull for distant micro-clusters.
     float cull_min_distance=2500.f; // Never screen-cull within this distance (UE units).
+    float camera_pos_epsilon=0.f; // Skip re-select if camera moved less than this (UE units).
+    float camera_ang_epsilon=0.f; // Skip re-select if yaw/pitch changed less than this (rad).
     bool set(const std::string& key,const std::string& value);
 };
 int scene_lod_choice(const SceneLodCluster& cluster,const Camera& camera,float viewport_width,float bias,int previous,float aspect=960.f/544.f);

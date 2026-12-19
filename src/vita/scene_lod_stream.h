@@ -47,8 +47,16 @@ private:
     };
     struct Node {
         SceneBounds bounds;
+        float diam2 = 0.f;
         uint32_t begin, end, left = 0, right = 0;
         bool was_outside = false;
+    };
+    struct Leaf {
+        SceneBounds bounds;
+        float diam2 = 0.f;
+        float err1_sq = 0.f;
+        float err2_sq = 0.f;
+        uint32_t cluster = 0;
     };
     struct View;
     uint32_t build_node(uint32_t begin, uint32_t end);
@@ -72,6 +80,8 @@ private:
     std::vector<std::array<Range, 3>> ranges_;
     std::vector<uint32_t> spatial_;
     std::vector<Node> nodes_;
+    std::vector<Leaf> leaves_;
+    std::vector<int8_t> leaf_desired_;
     std::vector<int8_t> desired_, applied_;
     std::vector<SceneDraw> draws_;
     std::vector<float> centers_;

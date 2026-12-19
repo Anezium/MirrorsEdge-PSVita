@@ -269,7 +269,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
 #ifdef ME_VITA
     perf::RootTick phases{};
     uint64_t tick_us = 0, sync_us = 0, skin_us = 0, draw_us = 0, join_us = 0;
-    uint64_t draw_lod_us = 0, draw_sort_us = 0, draw_submit_us = 0, draw_end_us = 0;
+    uint64_t draw_sel_us = 0, draw_lod_us = 0, draw_sort_us = 0, draw_submit_us = 0, draw_end_us = 0;
     double previous_wait_ms = 0;
 #endif
     struct Observation { unsigned serial; double vertex, fragment; };
@@ -433,11 +433,11 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             const auto joined = now_us();
             join_us += joined - simulated;
             if (frames && frames % 60 == 0) {
-                log_line(log, "%s skin %.3f ms prev %.3f ms draw %.3f ms (lod %.2f sort %.2f sub %.2f end %.2f) join %.3f ms draws=%d tris=%d",
-                         live_tag, skin_us / 60000., previous_wait_ms / 60., draw_us / 60000.,
+                log_line(log, "%s skin %.3f ms sel %.2f prev %.3f ms draw %.3f ms (up %.2f sort %.2f sub %.2f end %.2f) join %.3f ms draws=%d tris=%d",
+                         live_tag, skin_us / 60000., draw_sel_us / 60000., previous_wait_ms / 60., draw_us / 60000.,
                          draw_lod_us / 60000., draw_sort_us / 60000., draw_submit_us / 60000., draw_end_us / 60000.,
                          join_us / 60000., rs.scene_draws, rs.scene_triangles);
-                skin_us = draw_us = draw_lod_us = draw_sort_us = draw_submit_us = draw_end_us = join_us = 0;
+                skin_us = draw_us = draw_sel_us = draw_lod_us = draw_sort_us = draw_submit_us = draw_end_us = join_us = 0;
                 previous_wait_ms = 0;
             }
             if (!live_view_me(options, plan, renderer, camera, log)) return 1;
@@ -567,7 +567,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
 #ifdef ME_VITA
         if (hud) {
             render_owner.submit([&renderer, &cast, &hud_stream, &skin_us, &draw_us,
-                                 &draw_lod_us, &draw_sort_us, &draw_submit_us, &draw_end_us, &previous_wait_ms,
+                                 &draw_sel_us, &draw_lod_us, &draw_sort_us, &draw_submit_us, &draw_end_us, &previous_wait_ms,
                                  sp01 = options.me_sp01, camera, slot = unsigned(frames) & 1u] {
                 if (!renderer.prepare_skin_slot(slot))
                     throw std::runtime_error("ME skin ring allocation failed");
@@ -587,6 +587,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 }
                 if (!skinned) throw std::runtime_error("ME live skin failed");
                 skin_us += now_us() - skin_start;
+                renderer.prepare_lod(camera);
                 renderer.wait_previous_frame();
                 previous_wait_ms += renderer.finish_wait_ms() + renderer.display_wait_ms();
                 if (!hud_stream.flush()) throw std::runtime_error("ME HUD update failed");
@@ -594,6 +595,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 renderer.draw_frame(camera, nullptr);
                 draw_us += now_us() - draw_start;
                 const auto dp = renderer.last_draw_phases();
+                draw_sel_us += dp.select;
                 draw_lod_us += dp.lod;
                 draw_sort_us += dp.sort;
                 draw_submit_us += dp.submit;

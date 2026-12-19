@@ -1335,6 +1335,8 @@ bool Renderer::build_textures(const SceneData& scene, const std::string& texture
             draw_centroid_[d * 3 + 2] = float(z / draw.vertex_count);
         }
     }
+    lod_selected_ = false;
+    lod_select_us_ = 0;
     return true;
 }
 
@@ -2969,6 +2971,15 @@ void Renderer::draw_contacts(const ContactFrame& contacts, const float wvp[16]) 
     }
 }
 
+void Renderer::prepare_lod(const Camera& camera) {
+    if (!lod_options_.enabled || !context_) return;
+    const uint64_t t0 = sceKernelGetProcessTimeWide();
+    const int pixels = scene_target_ && post_lut_.me_curves ? scene_width_ : width_;
+    lod_stream_.select(camera, float(pixels), float(width_) / height_, lod_options_.bias);
+    lod_select_us_ = sceKernelGetProcessTimeWide() - t0;
+    lod_selected_ = true;
+}
+
 void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                           const particles::VisualFrame* particle_frame, bool particle_probe,
                           const std::vector<UiView>* ui, const std::string* language,
@@ -3002,10 +3013,17 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     if (!waited_previous_frame_) wait_previous_frame();
     waited_previous_frame_ = false;
     const uint64_t t_draw0 = sceKernelGetProcessTimeWide();
+    uint64_t pre_select_us = 0;
     if (lod_options_.enabled) {
         // The previous scene has retired. Publish dirty slices before BeginScene.
-        const int pixels = scene_target_ && post_lut_.me_curves ? scene_width_ : width_;
-        lod_stream_.select(camera, float(pixels), float(width_)/height_, lod_options_.bias);
+        if (lod_selected_) {
+            pre_select_us = lod_select_us_;
+        } else {
+            const int pixels = scene_target_ && post_lut_.me_curves ? scene_width_ : width_;
+            lod_stream_.select(camera, float(pixels), float(width_)/height_, lod_options_.bias);
+        }
+        lod_selected_ = false;
+        lod_select_us_ = 0;
         lod_stream_.upload();
     }
     const uint64_t t_after_lod = sceKernelGetProcessTimeWide();
@@ -3588,7 +3606,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                      present_options_.log == PresentationOptions::Log::Cadence, vsync_interval_};
     sceGxmDisplayQueueAddEntry(display_sync_[front_], display_sync_[back_], &data);
     const uint64_t t_after_end = sceKernelGetProcessTimeWide();
-    last_draw_phases_ = {t_after_lod - t_draw0,
+    last_draw_phases_ = {pre_select_us,
+                         t_after_lod - t_draw0,
                          t_after_sort > t_after_lod ? t_after_sort - t_after_lod : 0,
                          t_before_end > t_after_sort ? t_before_end - t_after_sort : 0,
                          t_after_end > t_before_end ? t_after_end - t_before_end : 0};

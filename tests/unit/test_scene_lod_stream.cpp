@@ -273,3 +273,36 @@ TEST(lod_stream_cull_pixels_protects_near_and_culls_micro_clusters) {
     stream.upload(SIZE_MAX);
     CHECK(stream.draws().size() < near_draws);
 }
+
+TEST(lod_stream_camera_epsilon_skips_micro_jitter_and_triggers_on_motion) {
+    Fixture f;
+    SceneLodOptions opt;
+    opt.index16 = true;
+    opt.camera_pos_epsilon = 12.f;
+    opt.camera_ang_epsilon = 0.01f;
+    std::vector<uint16_t> gpu(f.capacity);
+    SceneLodStream stream;
+    CHECK(stream.reset(f.lods, f.source, &f.centers, opt, gpu.data(), gpu.size() * 2));
+
+    Camera cam;
+    stream.select(cam, 960, 960.f / 544.f, 0);
+    stream.upload(SIZE_MAX);
+    const auto base_sel = stream.selection();
+
+    // Micro jitter inside epsilon must not trigger a re-select or dirty any group.
+    Camera jitter = cam;
+    jitter.x += 2.f;
+    jitter.z -= 1.f;
+    jitter.yaw += 0.004f;
+    jitter.pitch -= 0.003f;
+    stream.select(jitter, 960, 960.f / 544.f, 0);
+    CHECK_EQ(stream.pending(), 0u);
+    CHECK(stream.selection() == base_sel);
+
+    // Turning away past epsilon triggers a full re-select.
+    Camera turned = cam;
+    turned.yaw += 3.14159f;
+    stream.select(turned, 960, 960.f / 544.f, 0);
+    CHECK(stream.pending() > 0u);
+    CHECK(stream.selection() != base_sel);
+}
