@@ -272,15 +272,29 @@ struct Run {
             });
             require(on_steps && !moves[9] && track == 3, "missed stair opening");
         } else {
-            const float launch = -7750.f + vary(32);
+            const float launch = -7660.f + vary(18);
             drive("planks", 3, [&]{return pos.y >= launch;}, [&]{forward(rail, true);});
             const float leave = elapsed + .36f + .01f * vary(9);
-            drive("rail", 3, [&]{return pos.y >= -7000.f && pos.z > 5360 && move == 1;},
-                  [&]{ forward(rail, true, elapsed < leave ? me_key::l : 0); });
+            // The fall from the rail may end on the planks or hanging
+            // from their lip. Wait out the hang animation before a fresh
+            // L press. A short approach can also land below the planks.
+            bool pulled = false, retried = false;
+            drive("rail", 9, [&]{return pos.y >= -7000.f && pos.z > 5360 && move == 1;}, [&]{
+                if (move == 3 && !pulled) {
+                    hold(1.5f);
+                    hold(.25f, me_key::l, 128, 0);
+                    pulled = true;
+                } else if (move == 1 && pos.z < 5110.f && !retried) {
+                    hold(.53f, 0, 128, 255);
+                    hold(.44f, 0, 128, 0);
+                    hold(.35f, me_key::l, 128, 0);
+                    retried = true;
+                } else forward(rail, true, elapsed < leave ? me_key::l : 0);
+            });
             require(moves[9] && track == 3, "no rail vault");
         }
         if (goal("rail")) return;
-        const float second = 2780.f + vary(65);
+        const float second = 2845.f + vary(52);
         // The intermediate roof narrows near the left lane. Run or
         // jump across the step before lining up the last takeoff.
         if (opt.shelf < 0.f) {
