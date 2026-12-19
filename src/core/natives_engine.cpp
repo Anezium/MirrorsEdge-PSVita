@@ -6284,8 +6284,13 @@ void n_PickTarget(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (!controllers || !cls) return;
     auto* own = w.get_object(self, "Pawn");
     auto* pri = w.get_object(self, "PlayerReplicationInfo");
-    const float floor = 3.f * threshold - 2.f;
-    const float horizontal = detmath::sqrt(dir.x * dir.x + dir.y * dir.y);
+    const float pitch_floor = 3.f * threshold - 2.f;
+    // PC FVector::Normalize (0x4250e0) leaves a nearly vertical shot's
+    // horizontal projection unchanged below the squared-length tolerance.
+    Vec3 horizontal{dir.x, dir.y, 0.f};
+    const float xy_squared = vec_dot(horizontal, horizontal);
+    if (xy_squared > 1e-8f)
+        horizontal = vec_scale(horizontal, 1.f / detmath::sqrt(xy_squared));
     Object* best = nullptr;
     size_t cursor = 0;
     while (auto* controller = w.next_actor_of_class(controllers, &cursor)) {
@@ -6299,15 +6304,16 @@ void n_PickTarget(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         const float squared = vec_dot(delta, delta);
         if (!(dot > 0.f && squared < range * range)) continue;
         const float distance = detmath::sqrt(squared);
-        const float score = dot / distance;
+        const float inv_distance = 1.f / distance;
+        const float score = dot * inv_distance;
         const bool direct = score > threshold;
-        if (!direct && (best || score <= floor || horizontal <= 0.f ||
-            (dir.x * delta.x + dir.y * delta.y) / horizontal / distance <= threshold)) continue;
+        if (!direct && (best || score <= pitch_floor ||
+                        vec_dot(horizontal, delta) * inv_distance <= threshold)) continue;
         Vec3 eyes = center;
         eyes.z += w.get_float(pawn, "BaseEyeHeight");
         CollisionHit hit;
-        if (trace_geometry(&hit, direct ? eyes : center, start, {}) &&
-            trace_geometry(&hit, direct ? center : eyes, start, {})) continue;
+        if (trace_geometry(&hit, start, direct ? eyes : center, {}) &&
+            trace_geometry(&hit, start, direct ? center : eyes, {})) continue;
         if (direct) {
             threshold = score;
             std::memcpy(aim, &score, sizeof score);

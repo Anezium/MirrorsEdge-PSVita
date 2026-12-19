@@ -250,17 +250,21 @@ TEST(me_training_sp00_combat_from_checkpoint) {
         // Invoke the cooked signature against the live sparring partner.
         // Misses preserve both out parameters, pitch assistance only writes distance.
         const auto center = w.get_vec(partner, "Location");
+        auto origin = [&](Vec3 offset) {
+            return Vec3{center.x - offset.x, center.y - offset.y, center.z - offset.z};
+        };
         auto pick = [&](Vec3 offset, Vec3 dir, float range, Object* expected,
-                        float expected_aim, float expected_distance) {
-            Vec3 start{center.x - offset.x, center.y - offset.y, center.z - offset.z};
+                        float expected_aim, float expected_distance,
+                        float min_aim = .95f, Class* target_class = nullptr) {
+            const auto start = origin(offset);
             auto field = [](Function* fn, const char* key) {
                 auto* p = fn->find_prop(names().make(key));
                 if (!p) throw std::runtime_error(key);
                 return p->offset;
             };
             CHECK(w.event_parms(player, "PickTarget", [&](Function* fn, uint8_t* args) {
-                put_object(args + field(fn, "TargetClass"), partner->cls);
-                put_float(args + field(fn, "bestAim"), .95f);
+                put_object(args + field(fn, "TargetClass"), target_class);
+                put_float(args + field(fn, "bestAim"), min_aim);
                 put_float(args + field(fn, "bestDist"), -1.f);
                 std::memcpy(args + field(fn, "FireDir"), &dir, sizeof dir);
                 std::memcpy(args + field(fn, "projStart"), &start, sizeof start);
@@ -276,11 +280,31 @@ TEST(me_training_sp00_combat_from_checkpoint) {
                 CHECK_NEAR(distance, expected_distance, .001f);
             }, true));
         };
-        pick({100,0,0}, {1,0,0}, 200, partner, 1.f, 100.f);
+        pick({100,0,0}, {1,0,0}, 200, partner, 1.f, 100.f, .95f, partner->cls);
+        pick({100,0,0}, {1,0,0}, 200, nullptr, .95f, -1.f, .95f, game.pawn->cls);
+        pick({100,0,0}, {1,0,0}, 200, nullptr, 1.f, -1.f, 1.f);
         pick({100,0,0}, {.9f,0,.43589f}, 200, partner, .95f, 100.f);
+        pick({100,0,0}, {.9f,.43589f,0}, 200, nullptr, .95f, -1.f);
+        pick({100,0,0}, {.8f,0,.6f}, 200, nullptr, .95f, -1.f);
+        // A near-vertical shot has no reliable yaw for pitch assistance.
+        pick({80,0,60}, {.00005f,0,1}, 200, nullptr, .75f, -1.f, .75f);
+        pick({}, {1,0,0}, 200, nullptr, .95f, -1.f);
         pick({100,0,0}, {-1,0,0}, 200, nullptr, .95f, -1.f);
         pick({100,0,0}, {1,0,0}, 100, nullptr, .95f, -1.f);
+        // Verify the obstruction itself as well as the result. A pitch
+        // fallback tests the centre first, a direct hit tests the eyes first.
+        const Vec3 eyes{center.x, center.y, center.z + w.get_float(partner, "BaseEyeHeight")};
+        const Vec3 low_cover{1000,0,-25}, high_cover{0,3200,100};
+        CHECK(session.collision.trace(origin(low_cover), center).hit);
+        CHECK(!session.collision.trace(origin(low_cover), eyes).hit);
+        pick(low_cover, {.9f,0,.43589f}, 1200, partner, .95f, std::hypot(low_cover.x, low_cover.z));
+        CHECK(!session.collision.trace(origin(high_cover), center).hit);
+        CHECK(session.collision.trace(origin(high_cover), eyes).hit);
+        const float distance = std::hypot(high_cover.y, high_cover.z);
+        pick(high_cover, {0,1,0}, 3500, partner, high_cover.y / distance, distance);
         // Both rays cross the roof from below.
+        CHECK(session.collision.trace(origin({0,0,300}), center).hit);
+        CHECK(session.collision.trace(origin({0,0,300}), eyes).hit);
         pick({0,0,300}, {0,0,1}, 400, nullptr, .95f, -1.f);
 
         auto read_int = [&](Object* actor, const char* key) {
