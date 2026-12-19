@@ -327,7 +327,7 @@ bool level_collision_identity(Linker& lk,const std::string& level,const std::str
     auto& key=out->key;
     text(key, format == 3 ? (level_has_terrain(lk, level) ? alc3::kTerrainAlgorithm : "level-collision-3") :
                            "level-collision-1");
-    if (lk.profile() == GameProfile::MirrorsEdge) text(key, "pc-placed-components-1");
+    if (lk.profile() == GameProfile::MirrorsEdge) text(key, "pc-placed-components-2");
     text(key,level);
     uint64_t n=0;Sha256 empty;Sha256Digest hash=empty.digest();
     if (!coalesced.empty() && !hashes->hash(coalesced,&n,&hash,out->cost,true)) return fail("cannot hash collision config");

@@ -714,11 +714,18 @@ bool parse_static_mesh(Linker& lk, Object* mesh, MeshData* out, bool cache_bound
                     // transform baked in.
                     const Vec3 axes[3] = {v3(m[0], m[1], m[2]), v3(m[4], m[5], m[6]),
                                           v3(m[8], m[9], m[10])};
+                    // The face indices below follow the perimeter on each
+                    // Z plane. Binary corner order instead joins opposite
+                    // corners and creates two walls through the box centre.
+                    // Preserve the established non-PC collision caches.
+                    constexpr int perimeter[8] = {0, 1, 3, 2, 4, 5, 7, 6};
+                    const bool me_box = pkg.summary().is_me();
                     Vec3 corner[8];
                     for (int c = 0; c < 8; ++c) {
-                        const float sx = (c & 1) ? 1.0f : -1.0f;
-                        const float sy = (c & 2) ? 1.0f : -1.0f;
-                        const float sz = (c & 4) ? 1.0f : -1.0f;
+                        const int bits = me_box ? perimeter[c] : c;
+                        const float sx = (bits & 1) ? 1.0f : -1.0f;
+                        const float sy = (bits & 2) ? 1.0f : -1.0f;
+                        const float sz = (bits & 4) ? 1.0f : -1.0f;
                         corner[c] = add(center, add(add(mul(axes[0], sx * half.x),
                                                         mul(axes[1], sy * half.y)),
                                                     mul(axes[2], sz * half.z)));
