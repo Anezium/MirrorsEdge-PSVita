@@ -1,13 +1,27 @@
 #include "vita/me_hud_gxm.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstring>
 #include <new>
 
+#include "core/mesh.h"
+
 #ifdef __vita__
+#include "core/gxm_swizzle.h"
+#include "core/vita_paths.h"
 #include "vita/render.h"
 #endif
 
 namespace amr::vita {
+namespace {
+
+std::string join_ui_file(const std::string& directory, const std::string& file) {
+    if (directory.empty() || directory.back() == '/') return directory + file;
+    return directory + "/" + file;
+}
+
+}  // namespace
 
 #ifdef __vita__
 struct MeHudGxmResources {
@@ -25,6 +39,81 @@ MeHudGxmResources Renderer::me_hud_resources() const {
     return {context_, vertex_program_, fragment_blend_, wvp_param_, tint_param_, alpha_param_,
             &white_texture_, ui_indices_, texture_unit_, finished_frames_ == frame_index_};
 }
+
+namespace {
+
+constexpr uint32_t align_up(uint32_t value, uint32_t alignment) {
+    return (value + alignment - 1) / alignment * alignment;
+}
+
+SceGxmTextureFormat hud_vtex_format(uint8_t format, bool* known) {
+    *known = true;
+    switch (format) {
+    case 1: return SCE_GXM_TEXTURE_FORMAT_UBC1;
+    case 2: return SCE_GXM_TEXTURE_FORMAT_UBC2;
+    case 3: return SCE_GXM_TEXTURE_FORMAT_UBC3;
+    case 4: return SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_BGRA;
+    case 5: return SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ARGB;
+    case 6: return SCE_GXM_TEXTURE_FORMAT_L8;
+    default:
+        *known = false;
+        return SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR;
+    }
+}
+
+bool upload_ui_base(const TextureData& data, uint8_t container_format, void* dst,
+                    size_t dst_size, SceGxmTexture* out, std::string* error) {
+    if (!dst || !out || data.mips.empty()) {
+        if (error) *error = "empty UI texture";
+        return false;
+    }
+    bool known = false;
+    const SceGxmTextureFormat format = hud_vtex_format(container_format, &known);
+    if (!known) {
+        if (error) *error = "unsupported UI texture format";
+        return false;
+    }
+    const TextureMip& mip = data.mips.front();
+    const bool compressed = container_format >= 1 && container_format <= 3;
+    const uint32_t element_bytes = container_format == 1 ? 8u : 16u;
+    const uint32_t block_w = unsigned((mip.width + 3) / 4);
+    const uint32_t block_h = unsigned((mip.height + 3) / 4);
+    const bool swizzle = compressed && gxm_pot_size(block_w) && gxm_pot_size(block_h);
+    if (compressed && !swizzle) {
+        if (error) *error = "compressed UI texture dimensions are not powers of two";
+        return false;
+    }
+    std::vector<uint8_t> swizzled;
+    const uint8_t* upload = mip.data.data();
+    size_t upload_bytes = mip.data.size();
+    if (swizzle) {
+        if (!gxm_swizzle_mip(mip.data.data(), mip.data.size(), block_w, block_h,
+                             element_bytes, &swizzled, error))
+            return false;
+        upload = swizzled.data();
+        upload_bytes = swizzled.size();
+    }
+    if (upload_bytes > dst_size) {
+        if (error) *error = "UI texture arena slot is too small";
+        return false;
+    }
+    std::memcpy(dst, upload, upload_bytes);
+    const int rc = swizzle
+        ? sceGxmTextureInitSwizzled(out, dst, format, unsigned(mip.width), unsigned(mip.height), 1)
+        : sceGxmTextureInitLinear(out, dst, format, unsigned(mip.width), unsigned(mip.height), 1);
+    if (rc < 0) {
+        if (error) *error = "sceGxmTextureInit failed for a UI texture";
+        return false;
+    }
+    sceGxmTextureSetMinFilter(out, SCE_GXM_TEXTURE_FILTER_LINEAR);
+    sceGxmTextureSetMagFilter(out, SCE_GXM_TEXTURE_FILTER_LINEAR);
+    sceGxmTextureSetMipFilter(out, SCE_GXM_TEXTURE_MIP_FILTER_DISABLED);
+    sceGxmTextureSetUAddrMode(out, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    sceGxmTextureSetVAddrMode(out, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    return true;
+}
+
+}  // namespace
 
 bool MeHudGxm::init(const Renderer& renderer) {
     if (vertices_) return renderer_ == &renderer;
@@ -52,10 +141,17 @@ bool MeHudGxm::init() {
 #endif
     try {
         spans_.reserve(max_quads);
+        sprites_.reserve(max_quads);
     } catch (const std::bad_alloc&) {
         shutdown();
         return false;
     }
+#ifdef __vita__
+    // The cooked directory is optional. Failure is deliberately quiet here:
+    // the legacy span renderer remains the complete fallback on a card that
+    // predates the retail UI pack.
+    load_ui_pack(AMR_VITA_DATA_ROOT "/ui");
+#endif
     return true;
 }
 
@@ -67,12 +163,23 @@ bool MeHudGxm::sync(const MeHud& hud) {
 void MeHudGxm::stage(const MeHud& hud) {
     const auto& s = hud.state();
     const auto& d = displayed_;
+    const bool spin_same = !s.save_toast_ms ||
+        std::fabs(s.save_spin_deg - d.save_spin_deg) < 0.20f;
     if (displayed_valid_ && s.menu == d.menu && s.selection == d.selection &&
         s.reticle == d.reticle && s.language == d.language && s.title == d.title &&
         s.items == d.items && s.prompt == d.prompt && s.subtitle == d.subtitle &&
         s.objective == d.objective && s.checkpoint == d.checkpoint &&
-        (s.save_toast_ms != 0) == (d.save_toast_ms != 0)) return;
-    hud.draw(spans_);
+        (s.save_toast_ms != 0) == (d.save_toast_ms != 0) &&
+        s.health_ratio == d.health_ratio && s.hit_flash == d.hit_flash &&
+        s.reaction_ratio == d.reaction_ratio && s.enemy_targeted == d.enemy_targeted &&
+        spin_same && s.chapter_id == d.chapter_id) return;
+
+    pending_textured_ = false;
+    if (ui_pack_loaded_ && hud.draw_textured(ui_pack_, sprites_)) {
+        pending_textured_ = true;
+    } else {
+        hud.draw(spans_);
+    }
     displayed_ = s;
     pending_ = true;
     displayed_valid_ = true;
@@ -80,7 +187,8 @@ void MeHudGxm::stage(const MeHud& hud) {
 
 bool MeHudGxm::flush() {
     if (!pending_) return displayed_valid_;
-    const bool ok = update(spans_.data(), spans_.size());
+    const bool ok = pending_textured_ ? update_textured(sprites_.data(), sprites_.size())
+                                      : update(spans_.data(), spans_.size());
     displayed_valid_ = ok;
     return ok;
 }
@@ -89,6 +197,8 @@ bool MeHudGxm::update(const MeHud& hud) {
     if (!vertices_) return false;
     // MeHud owns UTF-8 decoding and uses temporary strings. Never run that
     // work inside the GXM display pass, or for a timer-only change.
+    if (ui_pack_loaded_ && hud.draw_textured(ui_pack_, sprites_))
+        return update_textured(sprites_.data(), sprites_.size());
     hud.draw(spans_);
     return update(spans_.data(), spans_.size());
 }
@@ -96,6 +206,7 @@ bool MeHudGxm::update(const MeHud& hud) {
 bool MeHudGxm::update(const MeHudRect* rects, size_t count) {
     displayed_valid_ = false;
     pending_ = false;
+    pending_textured_ = false;
     if (!vertices_ || (!rects && count)) return false;
 #ifdef __vita__
     if (!renderer_->me_hud_resources().retired) return false;
@@ -109,13 +220,15 @@ bool MeHudGxm::update(const MeHudRect* rects, size_t count) {
         const float x1 = std::min(960, r.x + r.w), y1 = std::min(544, r.y + r.h);
         const uint32_t c = r.rgba;
         if (x1 <= x0 || y1 <= y0 || !(c & 255)) continue;
-        if (!count_ || batches_[count_ - 1].rgba != c || batches_[count_ - 1].quads == batch_quads) {
+        if (!count_ || batches_[count_ - 1].rgba != c || batches_[count_ - 1].quads == batch_quads ||
+            batches_[count_ - 1].texture_id != 0xffff) {
             if (count_ == batches_.size()) {
                 count_ = 0;  // Never display a partial list on overflow.
                 return false;
             }
             batches_[count_++] = {quads, 0, c, {(c >> 24) / 255.f, ((c >> 16) & 255) / 255.f,
-                                                ((c >> 8) & 255) / 255.f, (c & 255) / 255.f}};
+                                                ((c >> 8) & 255) / 255.f, (c & 255) / 255.f},
+                                  0xffff};
         }
         SceneVertex* q = vertices_ + 4 * quads++;
         q[0] = {x0, y0};
@@ -125,6 +238,198 @@ bool MeHudGxm::update(const MeHudRect* rects, size_t count) {
         ++batches_[count_ - 1].quads;
     }
     return true;
+}
+
+bool MeHudGxm::update_textured(const MeHudSprite* sprites, size_t count) {
+    displayed_valid_ = false;
+    pending_ = false;
+    pending_textured_ = false;
+    if (!vertices_ || (!sprites && count)) return false;
+#ifdef __vita__
+    if (!renderer_->me_hud_resources().retired) return false;
+#endif
+    count_ = 0;
+    if (count > max_quads) return false;
+    size_t quads = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const MeHudSprite& s = sprites[i];
+        const uint32_t c = s.rgba;
+        if (!(c & 255) || s.w <= 0 || s.h <= 0) continue;
+        float x0 = s.x, y0 = s.y, x1 = s.x + s.w, y1 = s.y + s.h;
+        float u0 = s.u0, v0 = s.v0, u1 = s.u1, v1 = s.v1;
+        if (x0 < 0) {
+            u0 += (0.0f - x0) / s.w * (u1 - u0);
+            x0 = 0;
+        }
+        if (y0 < 0) {
+            v0 += (0.0f - y0) / s.h * (v1 - v0);
+            y0 = 0;
+        }
+        if (x1 > 960) {
+            u1 -= (x1 - 960.0f) / s.w * (u1 - u0);
+            x1 = 960;
+        }
+        if (y1 > 544) {
+            v1 -= (y1 - 544.0f) / s.h * (v1 - v0);
+            y1 = 544;
+        }
+        if (x1 <= x0 || y1 <= y0 || u1 <= u0 || v1 <= v0) continue;
+        if (!count_ || batches_[count_ - 1].rgba != c ||
+            batches_[count_ - 1].texture_id != s.texture_id ||
+            batches_[count_ - 1].quads == batch_quads) {
+            if (count_ == batches_.size()) {
+                count_ = 0;
+                return false;
+            }
+            batches_[count_++] = {quads, 0, c, {(c >> 24) / 255.f, ((c >> 16) & 255) / 255.f,
+                                                ((c >> 8) & 255) / 255.f, (c & 255) / 255.f},
+                                  s.texture_id};
+        }
+
+        float px[4] = {x0, x1, x1, x0};
+        float py[4] = {y0, y0, y1, y1};
+        if (s.rotation_deg != 0.0f) {
+            const float cx = x0 + (x1 - x0) * s.pivot_x;
+            const float cy = y0 + (y1 - y0) * s.pivot_y;
+            const float radians = s.rotation_deg * 0.01745329251994329577f;
+            const float sn = std::sin(radians), cs = std::cos(radians);
+            for (int corner = 0; corner < 4; ++corner) {
+                const float dx = px[corner] - cx, dy = py[corner] - cy;
+                const float rx = cx + dx * cs - dy * sn;
+                const float ry = cy + dx * sn + dy * cs;
+                px[corner] = rx;
+                py[corner] = ry;
+            }
+        }
+        const float uu[4] = {u0, u1, u1, u0};
+        const float vv[4] = {v0, v0, v1, v1};
+        SceneVertex* q = vertices_ + 4 * quads++;
+        for (int corner = 0; corner < 4; ++corner) {
+            SceneVertex vertex{};
+            vertex.x = px[corner];
+            vertex.y = py[corner];
+            vertex.u = float_to_half(uu[corner]);
+            vertex.v = float_to_half(vv[corner]);
+            q[corner] = vertex;
+        }
+        ++batches_[count_ - 1].quads;
+    }
+    return true;
+}
+
+void MeHudGxm::unload_ui_pack() {
+#ifdef __vita__
+    if (ui_block_ >= 0) {
+        if (renderer_) {
+            const auto r = renderer_->me_hud_resources();
+            if (r.context && !r.retired) sceGxmFinish(r.context);
+        }
+        sceGxmUnmapMemory(ui_base_);
+        sceKernelFreeMemBlock(ui_block_);
+        ui_block_ = -1;
+        ui_base_ = nullptr;
+        ui_block_bytes_ = 0;
+    }
+    ui_textures_.clear();
+    ui_texture_valid_.clear();
+#endif
+    ui_pack_.clear();
+    ui_pack_loaded_ = false;
+    ui_error_.clear();
+}
+
+bool MeHudGxm::load_ui_pack(const std::string& directory) {
+    unload_ui_pack();
+    MeUiPack candidate;
+    std::string error;
+    if (!candidate.load(join_ui_file(directory, "me_ui.pak"), &error)) {
+        ui_error_ = error;
+        return false;
+    }
+#ifndef __vita__
+    ui_pack_ = std::move(candidate);
+    ui_pack_loaded_ = true;
+    return true;
+#else
+    if (!renderer_) {
+        ui_error_ = "UI pack requires an initialized Vita renderer";
+        return false;
+    }
+    uint16_t texture_count = 0;
+    for (const auto& desc : candidate.textures()) texture_count = std::max(texture_count, uint16_t(desc.id + 1));
+    if (!texture_count) {
+        ui_error_ = "MEUI1 has no textures";
+        return false;
+    }
+
+    struct Source {
+        const MeUiTextureDesc* desc;
+        VitaTextureChain chain;
+        std::string path;
+    };
+    std::vector<Source> sources;
+    sources.reserve(candidate.textures().size());
+    size_t total = 16;
+    for (const auto& desc : candidate.textures()) {
+        Source source{&desc, {}, join_ui_file(directory, desc.file)};
+        if (!scan_vita_texture_chain(source.path, &source.chain, &error) || source.chain.levels.empty()) {
+            ui_error_ = desc.file + ": " + error;
+            return false;
+        }
+        total += align_up(source.chain.levels.front().bytes, 16);
+        sources.push_back(std::move(source));
+    }
+
+    const uint32_t bytes = align_up(uint32_t(total), 256u * 1024u);
+    const int uid = sceKernelAllocMemBlock("me_hud_ui", SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
+                                           bytes, nullptr);
+    if (uid < 0) {
+        ui_error_ = "cannot allocate the UI texture CDRAM block";
+        return false;
+    }
+    void* base = nullptr;
+    if (sceKernelGetMemBlockBase(uid, &base) < 0 ||
+        sceGxmMapMemory(base, bytes, SCE_GXM_MEMORY_ATTRIB_READ) < 0) {
+        sceKernelFreeMemBlock(uid);
+        ui_error_ = "cannot map the UI texture CDRAM block";
+        return false;
+    }
+    ui_block_ = uid;
+    ui_base_ = base;
+    ui_block_bytes_ = bytes;
+    ui_textures_.resize(texture_count);
+    ui_texture_valid_.assign(texture_count, 0);
+
+    uint8_t* cursor = static_cast<uint8_t*>(base);
+    uint8_t* const end = cursor + total;
+    for (const auto& source : sources) {
+        TextureData data;
+        if (!read_vita_texture(source.path, &data, &error) || data.mips.empty()) {
+            ui_error_ = source.desc->file + ": " + error;
+            const std::string kept = ui_error_;
+            unload_ui_pack();
+            ui_error_ = kept;
+            return false;
+        }
+        const size_t padded = align_up(uint32_t(data.mips.front().data.size()), 16);
+        if (data.mips.front().data.size() != size_t(source.chain.levels.front().bytes) ||
+            cursor + padded > end ||
+            !upload_ui_base(data, source.chain.format, cursor, size_t(end - cursor),
+                            &ui_textures_[source.desc->id], &error)) {
+            ui_error_ = source.desc->file + ": " + (error.empty() ? "UI texture arena overflow" : error);
+            const std::string kept = ui_error_;
+            unload_ui_pack();
+            ui_error_ = kept;
+            return false;
+        }
+        ui_texture_valid_[source.desc->id] = 1;
+        cursor += padded;
+    }
+    ui_pack_ = std::move(candidate);
+    ui_pack_loaded_ = true;
+    ui_error_.clear();
+    return true;
+#endif
 }
 
 #ifdef __vita__
@@ -142,14 +447,18 @@ int MeHudGxm::draw_frame(const Renderer& renderer) const {
     sceGxmSetFrontDepthWriteEnable(ctx, SCE_GXM_DEPTH_WRITE_DISABLED);
     void* uniforms = nullptr;
     if (sceGxmReserveVertexDefaultUniformBuffer(ctx, &uniforms) < 0 || !uniforms ||
-        sceGxmSetUniformDataF(uniforms, r.wvp, 0, 16, ortho) < 0 ||
-        sceGxmSetFragmentTexture(ctx, r.unit, r.white) < 0) return 0;
+        sceGxmSetUniformDataF(uniforms, r.wvp, 0, 16, ortho) < 0) return 0;
 
     const float cutoff = -1.f;
     int draws = 0;
     for (size_t i = 0; i < count_; ++i) {
         const auto& b = batches_[i];
-        if (sceGxmReserveFragmentDefaultUniformBuffer(ctx, &uniforms) < 0 || !uniforms ||
+        const SceGxmTexture* texture = r.white;
+        if (ui_pack_loaded_ && b.texture_id != 0xffff && b.texture_id < ui_texture_valid_.size() &&
+            ui_texture_valid_[b.texture_id])
+            texture = &ui_textures_[b.texture_id];
+        if (sceGxmSetFragmentTexture(ctx, r.unit, texture) < 0 ||
+            sceGxmReserveFragmentDefaultUniformBuffer(ctx, &uniforms) < 0 || !uniforms ||
             sceGxmSetUniformDataF(uniforms, r.tint, 0, 4, b.tint.data()) < 0 ||
             sceGxmSetUniformDataF(uniforms, r.cutoff, 0, 1, &cutoff) < 0 ||
             sceGxmSetVertexStream(ctx, 0, vertices_ + b.first_quad * 4) < 0 ||
@@ -162,8 +471,10 @@ int MeHudGxm::draw_frame(const Renderer& renderer) const {
 #endif
 
 void MeHudGxm::shutdown() {
+    unload_ui_pack();
     displayed_valid_ = false;
     pending_ = false;
+    pending_textured_ = false;
     if (!vertices_) return;
 #ifdef __vita__
     const auto r = renderer_->me_hud_resources();
@@ -178,6 +489,7 @@ void MeHudGxm::shutdown() {
     vertices_ = nullptr;
     count_ = 0;
     std::vector<MeHudRect>().swap(spans_);
+    std::vector<MeHudSprite>().swap(sprites_);
 }
 
 }  // namespace amr::vita

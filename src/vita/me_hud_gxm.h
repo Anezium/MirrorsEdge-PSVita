@@ -3,10 +3,16 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include "core/me_hud.h"
+#include "core/me_ui_pack.h"
 #include "vita/scene_file.h"
+
+#ifdef __vita__
+#include <psp2/gxm.h>
+#endif
 
 namespace amr::vita {
 
@@ -20,6 +26,7 @@ public:
         size_t first_quad, quads;
         uint32_t rgba;
         std::array<float, 4> tint;
+        uint16_t texture_id = 0xffff;  // 0xffff: legacy solid white texture
     };
 
     // Two 5x68 panels, a 76-character progress line, three runs per 5-bit
@@ -44,6 +51,17 @@ public:
     void stage(const MeHud& hud);
     bool flush();
     bool update(const MeHudRect* rects, size_t count);
+    bool update_textured(const MeHudSprite* sprites, size_t count);
+
+    // Loads MEUI1 metadata everywhere. On Vita the companion VTX1 base levels
+    // are uploaded to one CDRAM block; a missing or malformed pack leaves the
+    // legacy vector-only path fully intact.
+    bool load_ui_pack(const std::string& directory);
+    void unload_ui_pack();
+    bool textured_ui() const { return ui_pack_loaded_; }
+    const MeUiPack* ui_pack() const { return ui_pack_loaded_ ? &ui_pack_ : nullptr; }
+    const std::string& ui_error() const { return ui_error_; }
+
     void shutdown();
 
     size_t batch_count() const { return count_; }
@@ -51,17 +69,27 @@ public:
     const SceneVertex* vertices() const { return vertices_; }
 
 private:
-    // Each extra color run can cost one partially filled batch.
+    // Each extra color/texture run can cost one partially filled batch.
     std::array<Batch, max_quads / batch_quads + 16> batches_{};
     size_t count_ = 0;
     MeHudState displayed_;
     bool displayed_valid_ = false;
     bool pending_ = false;
+    bool pending_textured_ = false;
     std::vector<MeHudRect> spans_;
+    std::vector<MeHudSprite> sprites_;
     SceneVertex* vertices_ = nullptr;
+    MeUiPack ui_pack_;
+    bool ui_pack_loaded_ = false;
+    std::string ui_error_;
 #ifdef __vita__
     const Renderer* renderer_ = nullptr;
     int block_ = -1;
+    int ui_block_ = -1;
+    void* ui_base_ = nullptr;
+    size_t ui_block_bytes_ = 0;
+    std::vector<SceGxmTexture> ui_textures_;
+    std::vector<uint8_t> ui_texture_valid_;
 #endif
 };
 
