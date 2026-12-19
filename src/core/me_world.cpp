@@ -520,9 +520,8 @@ bool MeWorld::prepare(const std::string& directory, std::string& error) {
     register_anim_natives(*runtime_.vm, world);
     register_kismet_natives(*runtime_.vm, world);
     register_audio_natives(*runtime_.vm, world);
-    // A missed jump enters the lower wind and construction volumes in
-    // quick succession. Warm the compressed leaves, not the voices: range
-    // checks and the authored random selection still run at playback.
+    // Warm compressed leaves before the first jump. Range checks and the
+    // authored random selection still run at playback.
     if (auto* audio = audio_instance(*runtime_.vm); audio && audio->ready()) {
         for (const char* path : {"A_Material_Footstep.Concrete._08_Female_FootStepLandSoft",
                                  "A_Ambience_Wind.Wind.WindHard",
@@ -532,6 +531,24 @@ bool MeWorld::prepare(const std::string& directory, std::string& error) {
                 error = std::string("cannot preload SP00 cue: ") + path;
                 return false;
             }
+        }
+        // The fall, vent and lower stair routes cross several ambient radii
+        // in one tick. Celeste's dialogue and movement also start together.
+        // Keep partial banks playable if one of these optional cues is absent.
+        for (const char* path : {"A_Ambience_Animals.Dogs.Bark_Distance_02",
+                                 "A_Ambience_Animals.Pigeons.Pigeons",
+                                 "A_Prop_AC.A_Prop_ACSmallRattle",
+                                 "A_Material_Footstep.Concrete._11_Female_FootStepSlide",
+                                 "A_Prop_AirValve.A_Prop_AirValve",
+                                 "A_Prop_Cistern.A_Prop_Cistern",
+                                 "A_Prop_Vend.A_Prop_Vend",
+                                 "A_Prop_AC.A_Prop_FanLarge200",
+                                 "A_VO_SP00_CUE.Single.A_VO_SP00_Hint_4_1_Celeste_Cue",
+                                 "A_VO_SP00_CUE.Single.A_VO_SP00_Hint_4_2_Merc_Cue",
+                                 "A_VO_SP00_CUE.Single.A_VO_SP00_Hint_5_1_Celeste_Cue",
+                                 "A_SP00.Celeste.Animation01"}) {
+            if (!audio->preload_cue(lk.find(path, "SoundCue")))
+                world.note_once(std::string("SP00 optional audio preload missed ") + path);
         }
     }
     register_me_pc_startup_natives(*runtime_.vm);

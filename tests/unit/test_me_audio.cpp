@@ -8,6 +8,7 @@
 #include "core/audio_data.h"
 #include "core/audio_runtime.h"
 #include "core/me_runtime.h"
+#include "core/me_world.h"
 #include "core/package.h"
 #include "core/props.h"
 #include "core/world.h"
@@ -237,5 +238,61 @@ TEST(me_audio_retail_localized_playback_without_streaming_loc_packages) {
             else CHECK(pcm != french);
         }
         CHECK(audio_instance() == nullptr);
+    }
+}
+
+TEST(me_audio_sp00_first_course_has_no_cold_wave_variants) {
+    const char* pack = std::getenv("ME_SIM_PERF_PACK");
+    const char* alc = std::getenv("ME_SIM_PERF_ALC");
+    const char* banks = std::getenv("ME_AUDIO_BANKS");
+    if (!pack || !alc || !banks) {
+        std::puts("    SKIP: SP00 packages, collision or audio banks unset");
+        return;
+    }
+    for (const std::string lang : {"FRA", "INT"}) {
+        MeRuntime runtime;
+        const bool booted = runtime.boot(pack, lang, [](const auto&) {}, MeRuntime::Use::PrepareWorld);
+        CHECK(booted);
+        if (!booted) return;
+        MeWorld session(runtime);
+        const auto saved = audio_options();
+        AudioRuntimeOptions options;
+        options.asset_dir = std::string(banks) + "/" + lang;
+        audio_set_options(options);
+        std::string why;
+        const bool prepared = session.prepare(alc, why);
+        audio_set_options(saved);
+        CHECK(prepared);
+        if (!prepared) {
+            std::puts(why.c_str());
+            return;
+        }
+        auto* audio = audio_instance(*runtime.vm);
+        CHECK(audio && audio->ready());
+        if (!audio || !audio->ready()) return;
+        const auto resident = audio->mixer().encoded_bytes();
+        CHECK_EQ(audio->stats().requests, 0);
+        CHECK_EQ(audio->mixer().stats().voices_started, 0);
+        // Use the owning packages observed on the course. Several packages
+        // export identically named cues. Revisit all random leaves, including
+        // those a single scripted run would miss.
+        for (const char* label : {"Tutorial_LW.A_Ambience_Animals.Dogs.Bark_Distance_02",
+                                  "Tutorial_Spt.A_Ambience_Animals.Pigeons.Pigeons",
+                                  "Tutorial_p.A_Prop_AC.A_Prop_ACSmallRattle",
+                                  "TdGame.A_Material_Footstep.Concrete._11_Female_FootStepSlide",
+                                  "Tutorial_Art.A_Prop_AirValve.A_Prop_AirValve",
+                                  "Tutorial_p.A_Prop_Cistern.A_Prop_Cistern",
+                                  "Tutorial_p.A_Prop_Vend.A_Prop_Vend",
+                                  "Tutorial_p.A_Prop_AC.A_Prop_FanLarge200",
+                                  "Tutorial_p.A_VO_SP00_CUE.Single.A_VO_SP00_Hint_4_1_Celeste_Cue",
+                                  "Tutorial_p.A_VO_SP00_CUE.Single.A_VO_SP00_Hint_4_2_Merc_Cue",
+                                  "Tutorial_p.A_VO_SP00_CUE.Single.A_VO_SP00_Hint_5_1_Celeste_Cue",
+                                  "Tutorial_p.A_SP00.Celeste.Animation01"}) {
+            auto* cue = audio->find_cue(label);
+            CHECK(cue && audio->preload_cue(cue));
+            if (audio->mixer().encoded_bytes() != resident) std::puts(label);
+            CHECK_EQ(audio->mixer().encoded_bytes(), resident);
+        }
+        CHECK_EQ(audio->stats().errors, 0);
     }
 }
