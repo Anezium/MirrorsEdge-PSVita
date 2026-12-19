@@ -295,6 +295,58 @@ TEST(me_ladder_sp00_direct_pipe_to_ledge) {
     });
 }
 
+TEST(me_ladder_sp00_turn_and_jump_off) {
+    at_both_rates([](LadderRun& t) {
+        auto& w = t.w;
+        auto* pipe = t.actor("TdLadderVolume_5");
+        const auto top = last_grip(w, pipe);
+        const float distance = actor_shape(w, pipe).half_extent.y + t.body.x + 8;
+        t.start(pipe, distance, t.hz == 30 ? -8 : 19, top.z + 74, -200, false);
+        t.play(45, stick(0), 21);
+        t.play(36);
+        t.mounted(pipe);
+        const auto hold = t.pos();
+        CHECK(hold.z < top.z);
+        t.play(2, stick(128, MeR1));
+        t.play(14);
+        const auto yaw = w.get_rot(t.pc, "Rotation").yaw - w.get_rot(t.pawn, "Rotation").yaw;
+        CHECK(std::abs(int16_t(yaw)) > 16384);
+        // GetAimMode prevents a new step when looking back over a shoulder.
+        t.play(8, stick(0));
+        check_position(t.pos(), hold);
+        t.play(2, stick(128, MeL1));
+        CHECK_EQ(t.state(), 13);
+        t.play(10);
+        const auto n = w.get_vec(pipe, "WallNormal"), p = t.pos();
+        CHECK((p.x - hold.x)*n.x + (p.y - hold.y)*n.y > t.body.x && p.z > hold.z);
+        CHECK(!w.get_object(t.moves[21], "Ladder"));
+        check_position(actor_shape(w, t.pawn).half_extent, t.body);
+        CHECK(w.get_bool(t.pawn, "bCollideWorld") && w.get_byte(t.pawn, "Physics") == PHYS_Falling);
+    });
+}
+
+TEST(me_ladder_sp00_hard_catch_and_slide_to_ground) {
+    at_both_rates([](LadderRun& t) {
+        auto& w = t.w;
+        auto* pipe = t.actor("TdLadderVolume_5");
+        const float distance = actor_shape(w, pipe).half_extent.y + t.body.x + 29;
+        t.start(pipe, distance, -18, last_grip(w, pipe).z + 192, -800, false);
+        t.play(44, stick(0), 22);
+        CHECK(w.get_vec(t.pawn, "Velocity").z < -800);
+        CHECK(w.get_name(t.moves[22], "CurrentCustomAnimName") == names().make("PipeClimbHangStartHard"));
+        t.play(25, {}, 21);
+        t.play(40);
+        t.mounted(pipe);
+        const auto hold = t.pos();
+        t.play(8, stick(255));
+        CHECK(w.get_bool(t.pawn, "bClimbDownFast"));
+        t.play(64, stick(255), 1);
+        t.play(15);
+        t.released();
+        CHECK(t.pos().z < hold.z - t.body.z);
+    });
+}
+
 TEST(me_ladder_sp00_ladder_top_and_descent) {
     at_both_rates([](LadderRun& t) {
         auto& w = t.w;
