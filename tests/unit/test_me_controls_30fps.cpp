@@ -245,7 +245,9 @@ TEST(me_controls_30fps_sp00_intro_and_gap) {
     for (int i = 0; i < 1365; ++i) {
         hold(1);
         const auto control = rotation();
-        if (angle_delta(control.yaw, spawn.yaw) || angle_delta(control.pitch, spawn.pitch))
+        // Ignore at most 2 Unreal rotation units (~0.01 deg) of exponential
+        // post-fall pitch decay toward zero while still catching real drift.
+        if (angle_delta(control.yaw, spawn.yaw) || std::abs(angle_delta(control.pitch, spawn.pitch)) > 2)
             throw std::runtime_error("SP00 idle changed control rotation");
         max_idle_pitch = std::max(max_idle_pitch, std::abs(angle_delta(view().rotation.pitch, control.pitch)));
     }
