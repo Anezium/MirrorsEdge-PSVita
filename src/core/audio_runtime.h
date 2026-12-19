@@ -436,6 +436,9 @@ public:
     Object* find_cue(const std::string& name) const;
     // Warm the authored alternatives without playing a voice or advancing RNG.
     bool preload_cue(Object* cue);
+    // Resolve package-qualified labels together, including same-path exports
+    // in different streamed levels. Missing optional cues remain nonfatal.
+    void preload_optional_cues(std::set<std::string> labels);
 
     // The Engine.AudioDevice object Engine.Engine.GetAudioDevice hands out
     // while this runtime exists. The VM owns the object and the runtime is

@@ -8,6 +8,7 @@
 #include "core/audio_data.h"
 #include "core/audio_runtime.h"
 #include "core/me_runtime.h"
+#include "core/me_sp01.h"
 #include "core/me_world.h"
 #include "core/package.h"
 #include "core/props.h"
@@ -296,6 +297,72 @@ TEST(me_audio_sp00_first_course_has_no_cold_wave_variants) {
             auto* cue = audio->find_cue(label);
             CHECK(cue && audio->preload_cue(cue));
             if (audio->mixer().encoded_bytes() != resident) std::puts(label);
+            CHECK_EQ(audio->mixer().encoded_bytes(), resident);
+        }
+        CHECK_EQ(audio->stats().errors, 0);
+    }
+}
+
+TEST(me_audio_sp01_rooftop_uses_resident_waves_after_intro) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_SP01_STAGE");
+    if (!data && !stage) {
+        std::puts("    SKIP: SP01 packages and stage unset");
+        return;
+    }
+    CHECK(data && stage);
+    if (!data || !stage) return;
+    const std::string root(stage);
+    const auto levels = sp01::read_levels(root + "/zone0.levels");
+    for (const std::string lang : {"FRA", "INT"}) {
+        MeRuntime runtime;
+        sp01::boot(runtime, data, root + "/plain", levels, lang);
+        sp01::Session story(runtime);
+        const auto saved = audio_options();
+        AudioRuntimeOptions options;
+        options.asset_dir = root + "/audio/" + lang;
+        audio_set_options(options);
+        story.prepare(levels, root);
+        audio_set_options(saved);
+        auto* audio = audio_instance(*runtime.vm);
+        CHECK(audio && audio->ready());
+        if (!audio || !audio->ready()) return;
+        CHECK_EQ(audio->stats().requests, 0);
+        CHECK_EQ(audio->mixer().stats().voices_started, 0);
+        const auto game = story.start();
+        CHECK(game.error.empty() && game.pawn);
+        if (!game.error.empty() || !game.pawn) return;
+        std::string why;
+        const bool playable = story.advance_to_playable_start(why);
+        CHECK(playable);
+        if (!playable) {
+            std::puts(why.c_str());
+            return;
+        }
+        const auto resident = audio->mixer().encoded_bytes();
+        const auto requests = audio->stats().requests;
+        // Include the music at the third tick and approach the first gap
+        // from opposite sides, varying the steering during the jump.
+        const int side = lang == "FRA" ? -1 : 1;
+        for (int i = -15; i < 145; ++i) {
+            PadSample pad{};
+            pad.dt = 1.f / 30;
+            if (i >= 0) pad.ly = 0;
+            if (i >= 0 && i < 24) pad.lx = 128 + side * 48;
+            if (i >= 24 && i < 61) pad.lx = 128 + side * 64;
+            if (i >= 24 && i < 27) pad.buttons = MeL1;
+            if (i >= 62 && i < 70) pad.buttons = MeL2;
+            CHECK(story.tick(pad));
+        }
+        CHECK(audio->stats().requests > requests);
+        CHECK_EQ(audio->mixer().encoded_bytes(), resident);
+        // Some sounds are delayed past the listener's exit from their
+        // radius. Also exercise both exports sharing an object path.
+        for (const char* label : {"Edge_Pt1_Aud.A_Ambience_Vehicles.TruckReverse.TruckReverse_01",
+                                  "Edge_Pt1_Aud.A_Ambience_Construction.JackHammer.JackHammer_01",
+                                  "Edge_Pt1_Aud.A_Prop_AC.A_Prop_ACLargeRattle",
+                                  "Edge_Pt1.A_Prop_AC.A_Prop_ACLargeRattle"}) {
+            CHECK(audio->preload_cue(audio->find_cue(label)));
             CHECK_EQ(audio->mixer().encoded_bytes(), resident);
         }
         CHECK_EQ(audio->stats().errors, 0);

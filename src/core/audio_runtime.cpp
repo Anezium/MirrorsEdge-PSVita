@@ -2481,6 +2481,21 @@ bool AudioRuntime::preload_cue(Object* cue) {
     return found;
 }
 
+void AudioRuntime::preload_optional_cues(std::set<std::string> labels) {
+    if (!ready_) return;
+    // The linker indexes object paths without the cooked package name.
+    // Scan once so that each ambient warms its actual package's wave keys.
+    const auto* type = lk_.find_class("Engine.SoundCue");
+    for (auto* object : lk_.objects()) {
+        if (labels.empty()) break;
+        if (!object || !object->is_a(type)) continue;
+        auto it = labels.find(cue_label(object));
+        if (it != labels.end() && preload_cue(object)) labels.erase(it);
+    }
+    for (const auto& label : labels)
+        world_.note_once("optional audio preload missed " + label);
+}
+
 Object* AudioRuntime::find_cue(const std::string& name) const {
     const std::string want = lower(name);
     for (Object* o : lk_.objects()) {
