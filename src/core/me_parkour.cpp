@@ -10,7 +10,6 @@
 #include "animtree.h"
 #include "audio_runtime.h"
 #include "me_training.h"
-#include "me_swing.h"
 #include "me_world.h"
 #include "movement.h"
 #include "natives_engine.h"
@@ -1972,43 +1971,11 @@ bool MeParkourInput::check_ledgewalk(World& w, Object* pawn, Vec3 pos, Vec3 exte
     return false;
 }
 
-bool MeParkourInput::check_swing(World& w, Object* pawn, uint8_t state, float dt) {
-    if (swing_pawn_ != pawn) {
-        swing_pawn_ = pawn;
-        swing_contact_ = nullptr;
-    }
-    if (state == 60) {
-        advance_me_swing(w, pawn, active_move(w, pawn), dt);
-        return true;
-    }
-    if (swing_volumes_.empty()) return false;
-    // TdMovementVolume.PawnEnteredVolume activates the latent volume. TdPawn.Tick
-    // calls PawnUpdate until the approach passes TdMove_Swing.CanDoMove. A grab
-    // consumes ActiveMovementVolume, so re-arm only after leaving the brush.
-    Object* contact = nullptr;
-    if ((state == 73 || w.get_byte(pawn, "Physics") == PHYS_Falling) && w.get_bool(pawn, "bCollideActors")) {
-        for (auto* volume : swing_volumes_) {
-            if (w.is_live(volume) && w.get_bool(volume, "bCollideActors") && volume_encompasses(w, volume, pawn)) {
-                contact = volume;
-                break;
-            }
-        }
-    }
-    if (contact != swing_contact_) {
-        if (w.is_live(swing_contact_))
-            w.call_with_object(swing_contact_, names().make("PawnLeavingVolume"), pawn, "PawnLeavingVolume");
-        swing_contact_ = contact;
-        if (contact) w.call_with_object(contact, names().make("PawnEnteredVolume"), pawn, "PawnEnteredVolume");
-    }
-    return false;
-}
-
 void MeParkourInput::check_traversal(MeWorld& session, Object* pawn, float dt) {
     auto& w = session.world;
     if (!volumes_ready_) {
-        // SP00 has multiple ledges and bars, one beam and one zipline.
+        // SP00 has multiple ledges, one beam and one zipline.
         auto* ledge = w.linker().find_class("TdGame.TdLedgeWalkVolume");
-        auto* swing = w.linker().find_class("TdGame.TdSwingVolume");
         auto* beam = w.linker().find_class("TdGame.TdBalanceWalkVolume");
         auto* zip = w.linker().find_class("TdGame.TdZiplineVolume");
         for (auto* a : w.actors()) {
@@ -2017,15 +1984,14 @@ void MeParkourInput::check_traversal(MeWorld& session, Object* pawn, float dt) {
                 if (shape.valid())
                     ledges_.push_back({a, shape.location, shape.half_extent, w.get_bool(a, "bPhysicsOnContact")});
             }
-            if (a && swing && a->is_a(swing)) swing_volumes_.push_back(a);
             if (a && beam && a->is_a(beam)) beam_ = a;
             if (a && zip && a->is_a(zip)) zip_ = a;
         }
         volumes_ready_ = true;
     }
     const auto state = w.get_byte(pawn, "MovementState");
-    if (check_swing(w, pawn, state, dt)) return;
     const auto body = actor_shape(w, pawn);
+    if (swings_.check(session, pawn, body, state == 60 ? active_move(w, pawn) : nullptr, dt)) return;
     if (ladders_.check(session, pawn, body, state)) return;
     const auto pos = w.get_vec(pawn, "Location");
     const auto extent = body.half_extent;

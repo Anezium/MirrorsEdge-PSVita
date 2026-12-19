@@ -6,8 +6,8 @@
 #include <stdexcept>
 #include <string>
 
-#include "actor_collision.h"
 #include "animtree.h"
+#include "me_world.h"
 #include "movement.h"
 #include "particle_source.h"
 #include "props.h"
@@ -30,11 +30,11 @@ Vec3 location(World& w, Object* move, float angle) {
 // AActor::SetLocation checks placement on PC. A bar moves the same flying
 // cylinder every frame, so sweep the displacement and let the normal flying
 // touch pass update contacts once. FarMoveActor would rescan the entire map.
-void move_cylinder(World& w, Object* pawn, Vec3 target) {
-    const auto p = w.get_vec(pawn, "Location");
+void move_cylinder(World& w, Object* pawn, const ActorShape& body, Vec3 target) {
+    const auto p = body.location;
     const Vec3 delta{target.x - p.x, target.y - p.y, target.z - p.z};
     if (delta.x == 0.f && delta.y == 0.f && delta.z == 0.f) return;
-    const auto ext = actor_shape(w, pawn).half_extent;
+    const auto ext = body.half_extent;
     auto end = target;
     if (auto* cw = collision_world(); cw && w.get_bool(pawn, "bCollideWorld")) {
         const auto filter = blocking_volume_trace_filter(pawn);
@@ -204,12 +204,8 @@ Vec3 me_swing_transfer_velocity(Vec3 delta, float speed, float vertical, float g
     return velocity;
 }
 
-void advance_me_swing(World& w, Object* pawn, Object* move, float dt) {
-    auto* volume = w.get_object(move, "Volume");
-    if (!w.is_live(volume)) {
-        w.event(move, "LetGo");
-        return;
-    }
+namespace {
+void advance_me_swing(World& w, Object* pawn, const ActorShape& body, Object* move, Object* volume, float dt) {
     const bool turning = w.get_bool(move, "bIsTurning");
     const bool blending = w.get_bool(move, "bIsInterpolatingInto");
     const int hint = turning || w.get_bool(move, "bIsShimmying") ? 0 : w.get_byte(pawn, "MoveActionHint");
@@ -238,12 +234,77 @@ void advance_me_swing(World& w, Object* pawn, Object* move, float dt) {
         const Vec3 d{center.x - grip.x, center.y - grip.y, center.z - grip.z};
         if (d.x*d.x + d.y*d.y > 1.e-16f) w.set_vec(move, "SwingLocation", offset(grip, d, 2.f * dt));
     }
-    move_cylinder(w, pawn, target);
+    move_cylinder(w, pawn, body, target);
     w.event_parms(move, "SetPawnRotation", [&](Function* fn, uint8_t* args) {
         auto* p = fn->find_prop(names().make("RadAngle"));
         if (!p || p->pk != PropKind::Float) throw VmError{"unexpected TdMove_Swing.SetPawnRotation ABI"};
         std::memcpy(args + p->offset, &angle, sizeof angle);
     });
+}
+
+}  // namespace
+
+void MeSwingVolumes::refresh(MeWorld& session) {
+    auto& w = session.world;
+    const auto revision = w.linker().binding_revision();
+    const auto levels = session.volumes.size();
+    if (revision == revision_ && levels == levels_) return;
+    bars_.clear();
+    if (auto* type = w.linker().find_class("TdGame.TdSwingVolume")) {
+        size_t slot = 0;
+        while (auto* bar = w.next_actor_of_class(type, &slot))
+            bars_.push_back({bar, actor_shape(w, bar)});
+    }
+    const auto same_bar = [&](const Bar& b) { return b.volume == contact_; };
+    if (contact_ && std::none_of(bars_.begin(), bars_.end(), same_bar)) {
+        // The level that owned the old brush has already gone away.
+        if (w.get_object(pawn_, "ActiveMovementVolume") == contact_)
+            w.set_object(pawn_, "ActiveMovementVolume", nullptr);
+        contact_ = nullptr;
+    }
+    revision_ = revision;
+    levels_ = levels;
+}
+
+bool MeSwingVolumes::check(MeWorld& session, Object* pawn, const ActorShape& body, Object* move, float dt) {
+    auto& w = session.world;
+    if (pawn_ != pawn) {
+        pawn_ = pawn;
+        contact_ = nullptr;
+    }
+    refresh(session);
+    if (move) {
+        auto* volume = w.get_object(move, "Volume");
+        const auto attached = [&](const Bar& b) { return b.volume == volume; };
+        // Most frames retain the same grip. After a level switch, compare
+        // identities before dereferencing a potentially released volume.
+        if ((volume != contact_ && std::none_of(bars_.begin(), bars_.end(), attached)) || !w.is_live(volume)) {
+            w.set_object(move, "Volume", nullptr);
+            w.event(move, "LetGo");
+        } else {
+            advance_me_swing(w, pawn, body, move, volume, dt);
+        }
+        return true;
+    }
+
+    // TdPawn.Tick calls PawnUpdate while the brush is active. The script
+    // tests approach and velocity, then consumes ActiveMovementVolume on
+    // a grab. Only a physical exit and re-entry should re-arm the brush.
+    Object* contact = nullptr;
+    for (const auto& bar : bars_) {
+        if (shapes_overlap(body, bar.bounds) && w.is_live(bar.volume) &&
+            w.get_bool(bar.volume, "bCollideActors") && w.get_bool(pawn, "bCollideActors")) {
+            contact = bar.volume;
+            break;
+        }
+    }
+    if (contact != contact_) {
+        if (w.is_live(contact_))
+            w.call_with_object(contact_, names().make("PawnLeavingVolume"), pawn, "PawnLeavingVolume");
+        contact_ = contact;
+        if (contact) w.call_with_object(contact, names().make("PawnEnteredVolume"), pawn, "PawnEnteredVolume");
+    }
+    return contact && w.get_object(pawn, "ActiveMovementVolume") == contact;
 }
 
 void register_me_swing_natives(Vm& vm) {
