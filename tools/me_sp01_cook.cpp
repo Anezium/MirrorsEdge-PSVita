@@ -216,19 +216,36 @@ struct Cook {
     std::map<Object*, MaterialInfo> materials;
     std::map<std::tuple<Object*, bool, bool>, int> slots;
     std::map<std::string, int> textures;
+    std::map<Sha256Digest, int> texture_hashes;
     std::map<Sha256Digest, int> roof_layers;
+    int texture_dedups = 0;
     std::set<Object*> planes;
     int max_diffuse;
+    int max_backdrop;
     Object* start;
     std::string stem;
     int placed = 0, hidden = 0, absent = 0, overrides = 0, vertex_lit = 0, atlas_lit = 0;
     int models = 0, bsp_faces = 0, num_views = 0, override_lists = 0;
     int override_slots = 0, non_null_slots = 0, loi_actors = 0, loi_draws = 0;
 
+    static bool is_backdrop_texture(const Object* obj, const std::string& mat_name) {
+        if (mat_name.compare(0, 16, "M_Advertisement.") == 0 ||
+            mat_name.compare(0, 8, "M_Logos.") == 0 ||
+            mat_name.compare(0, 6, "M_ads.") == 0 ||
+            mat_name.compare(0, 13, "P_Commercial.") == 0)
+            return false;
+        if (mat_name.compare(0, 8, "B_Vista.") == 0 ||
+            mat_name.compare(0, 5, "B_BD_") == 0)
+            return true;
+        if (obj && obj->package && obj->package->name().find("_Bac") != std::string::npos)
+            return true;
+        return false;
+    }
+
     Cook(Linker& linker, const fs::path& input, const fs::path& output,
          const fs::path& cooked, int limit, Object* checkpoint, std::string scene_stem)
         : lk(linker), assets(input), dst(output), pages(input), owners(cooked.string(), TexturePlatform::GogPC),
-          max_diffuse(limit), start(checkpoint), stem(std::move(scene_stem)) {
+          max_diffuse(limit), max_backdrop(std::min(limit, 256)), start(checkpoint), stem(std::move(scene_stem)) {
         fs::create_directories(assets);
         for (const auto& file : fs::recursive_directory_iterator(cooked))
             if (file.is_regular_file() && NameTable::lower(file.path().extension().string()) == ".upk")
@@ -257,7 +274,19 @@ struct Cook {
         return t;
     }
 
-    int texture(const MaterialInfo& info) {
+    static Sha256Digest texture_digest(const TextureData& t) {
+        Sha256 hash;
+        const uint8_t meta[2] = {uint8_t(t.format), uint8_t(t.srgb ? 1 : 0)};
+        hash.update(meta, sizeof meta);
+        for (const auto& m : t.mips) {
+            const uint32_t wh[2] = {uint32_t(m.width), uint32_t(m.height)};
+            hash.update(wh, sizeof wh);
+            hash.update(m.data.data(), m.data.size());
+        }
+        return hash.digest();
+    }
+
+    int texture(const MaterialInfo& info, const std::string& mat_name) {
         auto* obj = info.texture;
         if (!obj || !obj->package || obj->export_index < 0) return -1;
         auto name = asset_name(obj);
@@ -267,10 +296,16 @@ struct Cook {
             name = fs::path(name).stem().string() + "-" + "RGBA"[info.opacity_channel] +
                    std::to_string(info.opacity_clip) + "-" + asset_name(info.opacity_texture);
         }
-        auto [it, fresh] = textures.emplace(name, int(scene.textures.size()));
-        if (!fresh) return it->second;
-        auto t = source(obj);
-        if (pack) pack_cutout(t, source(info.opacity_texture), info.opacity_channel, info.opacity_clip);
+        if (auto it = textures.find(name); it != textures.end()) return it->second;
+        const int cap = is_backdrop_texture(obj, mat_name) ? max_backdrop : max_diffuse;
+        auto t = source(obj, cap);
+        if (pack) pack_cutout(t, source(info.opacity_texture, cap), info.opacity_channel, info.opacity_clip);
+        const auto digest = texture_digest(t);
+        if (auto hit = texture_hashes.find(digest); hit != texture_hashes.end()) {
+            textures.emplace(name, hit->second);
+            ++texture_dedups;
+            return hit->second;
+        }
         std::string error;
         if (!write_vita_texture(t, (dst / name).string(), &error)) throw std::runtime_error(error);
         if (pack) {
@@ -286,8 +321,11 @@ struct Cook {
                         "RGBA"[info.opacity_channel], info.uv_channel, info.uv_scale[0], info.uv_scale[1],
                         kept, rgba.size() / 4);
         }
+        const int idx = int(scene.textures.size());
+        textures.emplace(name, idx);
+        texture_hashes.emplace(digest, idx);
         scene.textures.push_back(name);
-        return it->second;
+        return idx;
     }
 
     int material(Object* obj, bool lit, bool loi_actor, const RenderMesh* mesh) {
@@ -329,7 +367,7 @@ struct Cook {
             mat.texture_index = int(scene.textures.size());
             scene.textures.push_back(filename);
             info.rule = "emissive cloud and dome vertex gradient";
-        } else mat.texture_index = texture(info);
+        } else mat.texture_index = texture(info, mat.name);
         if (info.two_sided) mat.flags |= vita::kMaterialTwoSided;
         if (lit) mat.flags |= vita::kMaterialVertexLight;
         if (loi) {
@@ -555,11 +593,16 @@ struct Cook {
         const auto block = [](size_t n) { return (n + 262143) / 262144 * 262144; };
         const auto vb = 24 * scene.vertices.size(), ib = 2 * scene.indices.size();
         const auto gpu = block(vb) + block(ib) + block(arena + 16);
+        const auto gpu_user_vb = block(ib) + block(arena + 16);
         std::cout << "VSC_bytes=" << fs::file_size(path) << " VTX_bytes=" << bytes
                   << " geometry=" << vb + ib << " static_CDRAM=" << gpu
-                  << " max_diffuse=" << max_diffuse << '\n';
+                  << " tex_ib_CDRAM=" << gpu_user_vb
+                  << " max_diffuse=" << max_diffuse << " max_backdrop=" << max_backdrop
+                  << " dedup=" << texture_dedups << '\n';
         if (max_diffuse == 128 && gpu > 85u * 1024 * 1024)
             throw std::runtime_error("static scene exceeds 85 MiB CDRAM budget");
+        if (max_diffuse > 128 && gpu_user_vb > 85u * 1024 * 1024)
+            throw std::runtime_error("HD texture+index CDRAM exceeds 85 MiB budget");
         std::printf("VSC1 vertices=%zu triangles=%zu draws=%zu textured=%zu batches=%zu materials=%zu "
                     "masked=%zu translucent=%zu additive=%zu two_sided=%zu VTX1=%zu arena=%zu\n",
                     scene.vertices.size(), scene.triangle_count(), scene.draws.size(), scene.textured_draws(),
@@ -844,7 +887,7 @@ void audio(const fs::path& data, const fs::path& input, const fs::path& boot_sta
 
 int main(int argc, char** argv) try {
     if (argc < 3 || (argc - 3) % 2) {
-        std::cerr << "usage: me_sp01_cook <data root> <graph output> [--max-diffuse 128|256] "
+        std::cerr << "usage: me_sp01_cook <data root> <graph output> [--max-diffuse 128|256|512] "
                      "[--only boot|collision|scene|audio] [--zone z0|pt2|all]\n";
         return 2;
     }
@@ -855,7 +898,7 @@ int main(int argc, char** argv) try {
     std::string only, zone = "z0";
     for (int i = 3; i < argc; i += 2) {
         const std::string key = argv[i], value = argv[i + 1];
-        if (key == "--max-diffuse" && (value == "128" || value == "256")) limit = std::stoi(value);
+        if (key == "--max-diffuse" && (value == "128" || value == "256" || value == "512")) limit = std::stoi(value);
         else if (key == "--only" && (value == "boot" || value == "collision" || value == "scene" ||
                                      value == "audio")) only = value;
         else if (key == "--zone" && (value == "z0" || value == "pt2" || value == "all")) zone = value;

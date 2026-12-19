@@ -44,7 +44,7 @@ public:
 
     // Engine.SeqAct_Interp natives.
     void checkpoint_capture(Object* op, CheckpointWriter& w) const;
-    void checkpoint_clear() { directors_.clear(); plays_.clear(); }
+    void checkpoint_clear() { directors_.clear(); plays_.clear(); invalidate_base_cache(); }
     void checkpoint_restore(Object* op, CheckpointReader& r);
     void advance_for_skip(Object* op, float threshold);
     void set_position(Object* op, float position, bool jump);
@@ -239,6 +239,19 @@ private:
     void set_actor_transform(Object* actor, const Vec3& loc, const Rot3& rot);
     void call_actor_event(Object* actor, const char* name);
 
+    // Cached Engine.Actor field offsets and per-frame reverse Base index so
+    // TrackMove updates do not rescan world.actors() for every moving actor.
+    void ensure_actor_fields();
+    void invalidate_base_cache() { base_cache_valid_ = false; }
+    void ensure_base_cache();
+    Vec3 actor_loc(Object* actor);
+    Rot3 actor_rot(Object* actor);
+    void set_actor_loc(Object* actor, const Vec3& v);
+    void set_actor_rot(Object* actor, const Rot3& r);
+    Vec3 adjust_rail_move(Object* actor, Vec3 base, Rot3 rotation, float dt);
+    void move_hard_attached(Object* base, Vec3 location, Rot3 rotation);
+    void set_move_pose(Object* target, const Vec3* loc, const Rot3* rot);
+
     void note(const std::string& key, const std::string& text);
     void trace(const std::string& text);
     void count_track(const std::string& cls);
@@ -252,6 +265,27 @@ private:
     Class* data_class_ = nullptr;
     Class* group_class_ = nullptr;
     Class* group_director_class_ = nullptr;
+    Class* actor_class_ = nullptr;
+    Class* rail_ride_class_ = nullptr;
+    Class* alice_pc_class_ = nullptr;
+    bool actor_fields_bound_ = false;
+    Property* p_location_ = nullptr;
+    Property* p_rotation_ = nullptr;
+    Property* p_base_ = nullptr;
+    Property* p_attached_ = nullptr;
+    int32_t p_attached_stride_ = 0;
+    Property* p_base_skel_ = nullptr;
+    Property* p_physics_ = nullptr;
+    Property* p_hard_attach_ = nullptr;
+    Property* p_block_actors_ = nullptr;
+    Property* p_rel_location_ = nullptr;
+    Property* p_rel_rotation_ = nullptr;
+    Property* p_ignore_base_rot_ = nullptr;
+    bool base_cache_valid_ = false;
+    int base_cache_frame_ = -1;
+    uint64_t base_cache_rev_ = 0;
+    uint64_t base_cache_vm_ops_ = 0;
+    std::unordered_map<Object*, std::vector<Object*>> base_children_;
 
     std::map<Object*, Play> plays_;
     std::vector<Play*> directors_; // stable map nodes, most recent start last

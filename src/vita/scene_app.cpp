@@ -145,7 +145,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     renderer.set_display_gamma(options.display_gamma);
     renderer.set_post_impl(options.post_impl, options.scene_path);
     if (options.me_post) renderer.set_me_post(*options.me_post);
-    renderer.set_presentation(options.vsync, options.display_buffers);
+    renderer.set_presentation(options.vsync, options.display_buffers, options.vsync_interval);
     renderer.set_present_options(options.presentation);
     if (!renderer.init(960, 544, log)) {
         log_line(log, "scene: renderer init failed: %s", renderer.error());

@@ -246,6 +246,39 @@ void apply_uv_scale(Object* instance, const std::string& parameter, MaterialInfo
     info->uv_scale[1] = v;
 }
 
+// Looks for a specific named 2D texture parameter override on one material instance.
+bool named_texture_parameter(Object* material, const std::string& want_param, Object** texture) {
+    if (want_param.empty()) return false;
+    Property* p = find_prop(material, "TextureParameterValues");
+    if (!p || p->pk != PropKind::Array || !material->props) return false;
+    Property* inner = prop_inner(p);
+    Struct* ss = inner ? prop_struct_type(inner) : nullptr;
+    const int32_t stride = inner ? prop_element_stride(inner) : 0;
+    if (!ss || stride <= 0) return false;
+    ScriptArray* a = reinterpret_cast<ScriptArray*>(material->props + p->offset);
+    if (!a || !a->data || a->num <= 0) return false;
+    Property* name_prop = nullptr;
+    Property* value_prop = nullptr;
+    for (Property* q : ss->all_props) {
+        if (q->name == names().make("ParameterName")) name_prop = q;
+        else if (q->name == names().make("ParameterValue")) value_prop = q;
+    }
+    if (!name_prop || !value_prop) return false;
+    const Name want = names().make(want_param);
+    for (int32_t i = 0; i < a->num; ++i) {
+        const uint8_t* e = static_cast<const uint8_t*>(a->data) + size_t(i) * size_t(stride);
+        Name n;
+        std::memcpy(&n, e + name_prop->offset, sizeof n);
+        if (n != want) continue;
+        Object* tex = nullptr;
+        std::memcpy(&tex, e + value_prop->offset, sizeof tex);
+        if (!texture_is_2d(tex)) continue;
+        *texture = tex;
+        return true;
+    }
+    return false;
+}
+
 // Looks for a diffuse texture parameter on one material instance.
 bool texture_parameter_value(Object* material, Object** texture, std::string* parameter) {
     Property* p = find_prop(material, "TextureParameterValues");
@@ -598,6 +631,28 @@ MaterialInfo resolve_material(Linker& lk, Object* material) {
             }
             if (!best && !candidates.empty() && !pc) best = &candidates.front();
             if (best) {
+                // If the base Material's selected diffuse expression is a
+                // named parameter (for example Mirror's Edge billboards use
+                // `AdTexture`, whose master default is a Dr. Dave placeholder),
+                // honour the closest MaterialInstanceConstant override for that
+                // exact parameter name before falling back to the base default.
+                if (!best->parameter.empty() && material != current) {
+                    Object* override_tex = nullptr;
+                    Object* walk = material;
+                    for (int d = 0; walk && walk != current && d < 16; walk = parent_of(walk), ++d) {
+                        if ((class_named(walk, "MaterialInstanceConstant") ||
+                             class_named(walk, "MaterialInstance")) &&
+                            named_texture_parameter(walk, best->parameter, &override_tex)) {
+                            info.texture = override_tex;
+                            info.texture_name = name_of(override_tex->name);
+                            info.rule = "parameter " + best->parameter;
+                            info.unresolved = false;
+                            apply_uv_scale(walk, best->parameter, &info);
+                            if (pc) pc_cutout(current, info);
+                            return info;
+                        }
+                    }
+                }
                 info.texture = best->texture;
                 info.texture_name = name_of(best->texture->name);
                 info.rule = best->parameter.empty() ? "first texture sample"

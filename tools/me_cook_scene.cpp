@@ -19,6 +19,7 @@
 #include "core/me_post.h"
 #include "core/me_runtime.h"
 #include "core/props.h"
+#include "core/cache_hash.h"
 #include "core/world.h"
 #include "me_lightmaps.h"
 #include "me_scene_writer.h"
@@ -198,12 +199,33 @@ struct Cook {
     std::map<Object*, MaterialInfo> materials;
     std::map<std::tuple<Object*, bool, bool>, int> slots;
     std::map<std::string, int> textures;
+    std::map<Sha256Digest, int> texture_hashes;
+    int texture_dedups = 0;
     int placed = 0, hidden = 0, absent = 0, overrides = 0, vertex_lit = 0, atlas_lit = 0;
     int models = 0, bsp_faces = 0, num_views = 0, starts = 0, override_lists = 0;
     int override_slots = 0, non_null_slots = 0, loi_actors = 0, loi_draws = 0;
 
-    Cook(Linker& linker, const fs::path& input, const fs::path& output)
-        : lk(linker), assets(input), dst(output), pages(input), owners("", TexturePlatform::GogPC) {
+    int max_diffuse = 256;
+    int max_backdrop = 256;
+
+    static bool is_backdrop_texture(const Object* obj, const std::string& mat_name) {
+        if (mat_name.compare(0, 16, "M_Advertisement.") == 0 ||
+            mat_name.compare(0, 8, "M_Logos.") == 0 ||
+            mat_name.compare(0, 6, "M_ads.") == 0 ||
+            mat_name.compare(0, 10, "P_SP00.Ad_") == 0 ||
+            mat_name.compare(0, 13, "P_Commercial.") == 0)
+            return false;
+        if (mat_name.compare(0, 8, "B_Vista.") == 0 ||
+            mat_name.compare(0, 5, "B_BD_") == 0)
+            return true;
+        if (obj && obj->package && obj->package->name().find("_Bac") != std::string::npos)
+            return true;
+        return false;
+    }
+
+    Cook(Linker& linker, const fs::path& input, const fs::path& output, int diffuse_limit = 256)
+        : lk(linker), assets(input), dst(output), pages(input), owners("", TexturePlatform::GogPC),
+          max_diffuse(diffuse_limit), max_backdrop(std::min(diffuse_limit, 256)) {
         scene.flags = vita::kScene16BitLocalIndices | vita::kSceneZUp |
                       vita::kSceneBakedWorldTransforms | vita::kSceneBakedIrradiance |
                       vita::kSceneDistinctMaterials;
@@ -219,7 +241,8 @@ struct Cook {
         manifest << "material\tflags\ttexture\trule\n";
     }
 
-    TextureData source(Object* obj) {
+    TextureData source(Object* obj, int limit = -1) {
+        const int cap = limit > 0 ? limit : max_diffuse;
         const auto name = asset_name(obj);
         TextureData t;
         std::string error;
@@ -227,17 +250,29 @@ struct Cook {
         // Those are outside the seven map packages covered by me_cook_assets.
         const bool level = obj->package->name().compare(0, 9, "Tutorial_") == 0;
         if (level ? !read_vita_texture((assets / name).string(), &t, &error)
-                  : !load_texture(obj, owners, 256, &t, &error))
+                  : !load_texture(obj, owners, cap, &t, &error))
             throw std::runtime_error(obj->path() + ": " + error);
         size_t first = 0;
-        while (first + 1 < t.mips.size() && std::max(t.mips[first].width, t.mips[first].height) > 256)
+        while (first + 1 < t.mips.size() && std::max(t.mips[first].width, t.mips[first].height) > cap)
             ++first;
         t.first_mip += int(first);
         t.mips.erase(t.mips.begin(), t.mips.begin() + first);
         return t;
     }
 
-    int texture(const MaterialInfo& info) {
+    static Sha256Digest texture_digest(const TextureData& t) {
+        Sha256 hash;
+        const uint8_t meta[2] = {uint8_t(t.format), uint8_t(t.srgb ? 1 : 0)};
+        hash.update(meta, sizeof meta);
+        for (const auto& m : t.mips) {
+            const uint32_t wh[2] = {uint32_t(m.width), uint32_t(m.height)};
+            hash.update(wh, sizeof wh);
+            hash.update(m.data.data(), m.data.size());
+        }
+        return hash.digest();
+    }
+
+    int texture(const MaterialInfo& info, const std::string& mat_name) {
         auto* obj = info.texture;
         if (!obj || !obj->package || obj->export_index < 0) return -1;
         auto name = asset_name(obj);
@@ -247,10 +282,16 @@ struct Cook {
             name = fs::path(name).stem().string() + "-" + "RGBA"[info.opacity_channel] +
                    std::to_string(info.opacity_clip) + "-" + asset_name(info.opacity_texture);
         }
-        auto [it, fresh] = textures.emplace(name, int(scene.textures.size()));
-        if (!fresh) return it->second;
-        auto t = source(obj);
-        if (pack) pack_cutout(t, source(info.opacity_texture), info.opacity_channel, info.opacity_clip);
+        if (auto it = textures.find(name); it != textures.end()) return it->second;
+        const int cap = is_backdrop_texture(obj, mat_name) ? max_backdrop : max_diffuse;
+        auto t = source(obj, cap);
+        if (pack) pack_cutout(t, source(info.opacity_texture, cap), info.opacity_channel, info.opacity_clip);
+        const auto digest = texture_digest(t);
+        if (auto hit = texture_hashes.find(digest); hit != texture_hashes.end()) {
+            textures.emplace(name, hit->second);
+            ++texture_dedups;
+            return hit->second;
+        }
         std::string error;
         if (!write_vita_texture(t, (dst / name).string(), &error)) throw std::runtime_error(error);
         if (pack) {
@@ -266,8 +307,11 @@ struct Cook {
                         "RGBA"[info.opacity_channel], info.uv_channel, info.uv_scale[0], info.uv_scale[1],
                         kept, rgba.size() / 4);
         }
+        const int idx = int(scene.textures.size());
+        textures.emplace(name, idx);
+        texture_hashes.emplace(digest, idx);
         scene.textures.push_back(name);
-        return it->second;
+        return idx;
     }
 
     int material(Object* obj, bool lit, bool loi_actor, const RenderMesh* mesh) {
@@ -308,7 +352,7 @@ struct Cook {
             mat.texture_index = int(scene.textures.size());
             scene.textures.push_back(filename);
             info.rule = "emissive cloud and dome vertex gradient";
-        } else mat.texture_index = texture(info);
+        } else mat.texture_index = texture(info, mat.name);
         if (info.two_sided) mat.flags |= vita::kMaterialTwoSided;
         if (lit) mat.flags |= vita::kMaterialVertexLight;
         if (loi) {
@@ -522,10 +566,10 @@ struct Cook {
             vita_check(name, arena);
         }
         std::printf("VSC1 vertices=%zu triangles=%zu draws=%zu textured=%zu batches=%zu materials=%zu "
-                    "masked=%zu translucent=%zu additive=%zu two_sided=%zu VTX1=%zu arena=%zu\n",
+                    "masked=%zu translucent=%zu additive=%zu two_sided=%zu VTX1=%zu dedup=%d arena=%zu\n",
                     scene.vertices.size(), scene.triangle_count(), scene.draws.size(), scene.textured_draws(),
                     mapped.draws.size(), scene.materials.size(), scene.masked_draws(), scene.translucent_draws(),
-                    scene.additive_draws(), scene.two_sided_draws(), scene.textures.size(), arena);
+                    scene.additive_draws(), scene.two_sided_draws(), scene.textures.size(), texture_dedups, arena);
     }
 
     void vita_check(const std::string& name, size_t& arena) const {
@@ -539,9 +583,18 @@ struct Cook {
 }  // namespace amr::me
 
 int main(int argc, char** argv) try {
-    if (argc != 4) {
-        std::fprintf(stderr, "usage: me_cook_scene <data root> <full VTX1 dir> <new output dir>\n");
+    if (argc != 4 && argc != 6) {
+        std::fprintf(stderr, "usage: me_cook_scene <data root> <full VTX1 dir> <new output dir> [--max-diffuse 256|512]\n");
         return 2;
+    }
+    int max_diffuse = 256;
+    if (argc == 6) {
+        const std::string key = argv[4], value = argv[5];
+        if (key != "--max-diffuse" || (value != "256" && value != "512")) {
+            std::fprintf(stderr, "invalid option: %s %s\n", key.c_str(), value.c_str());
+            return 2;
+        }
+        max_diffuse = std::stoi(value);
     }
     if (!fs::is_directory(argv[2]) || !fs::create_directory(argv[3]))
         throw std::runtime_error("expected existing VTX1 directory and new external destination");
@@ -555,7 +608,7 @@ int main(int argc, char** argv) try {
     if (!amr::read_me_post(runtime.linker, "Tutorial_p", post, why)) throw std::runtime_error(why);
     std::printf("WorldInfo exposure %.3f..%.3f curve(0.5) %.5f %.5f %.5f\n",
                 post.low, post.high, post.evaluate(.5f, 0), post.evaluate(.5f, 1), post.evaluate(.5f, 2));
-    amr::me::Cook cook(runtime.linker, argv[2], argv[3]);
+    amr::me::Cook cook(runtime.linker, argv[2], argv[3], max_diffuse);
     for (const auto& file : fs::recursive_directory_iterator(fs::path(argv[1]) / "game/TdGame/CookedPC")) {
         if (file.is_regular_file() && amr::NameTable::lower(file.path().extension().string()) == ".upk")
             cook.owners.add_pc_owner(file.path().stem().string(), file.path().string());

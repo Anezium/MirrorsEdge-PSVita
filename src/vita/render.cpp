@@ -38,6 +38,7 @@ struct DisplayData {
     unsigned frame, buffer;
     PresentTiming* timing;
     bool cadence = false;
+    unsigned vsync_interval = 1;
 };
 
 void display_callback(const void* callback_data) {
@@ -53,7 +54,10 @@ void display_callback(const void* callback_data) {
     // framebuffer update, including when this callback runs inside vblank.
     const int set_rc = sceDisplaySetFrameBuf(&framebuffer, data->vsync ?
         SCE_DISPLAY_SETBUF_NEXTFRAME : SCE_DISPLAY_SETBUF_IMMEDIATE);
-    const int wait_rc = set_rc == 0 && data->vsync ? sceDisplayWaitSetFrameBuf() : 0;
+    const int wait_rc = (set_rc == 0 && data->vsync)
+        ? (data->vsync_interval > 1 ? sceDisplayWaitSetFrameBufMulti(data->vsync_interval)
+                                    : sceDisplayWaitSetFrameBuf())
+        : 0;
     if (data->timing) {
         const unsigned vcount = unsigned(sceDisplayGetVcount());
         const auto us = data->cadence ? sceKernelGetProcessTimeWide() : 0;
@@ -501,8 +505,8 @@ bool Renderer::init(int width, int height, LogFn log) {
     std::snprintf(line, sizeof line, "render: gxm init %dx%d, cdram %u B, user %u B", width,
                   height, unsigned(stats_.cdram_bytes), unsigned(stats_.user_bytes));
     if (log) log(line);
-    std::snprintf(line, sizeof line, "render: vsync %u display_buffers %d maxQueuedSwaps %d",
-                  unsigned(vsync_), display_buffers_, display_buffers_ - 1);
+    std::snprintf(line, sizeof line, "render: vsync %u interval %u display_buffers %d maxQueuedSwaps %d",
+                  unsigned(vsync_), vsync_interval_, display_buffers_, display_buffers_ - 1);
     if (log) log(line);
     if (present_options_.log == PresentationOptions::Log::Deferred)
         deferred_presents_.reserve(kDeferredPresents);
@@ -2862,7 +2866,7 @@ void Renderer::present_loading_banner(const char* text) {
         submit_failed(rc, "loading banner sceGxmEndScene");
         return;  // not queued: the same back buffer is reused next frame
     }
-    DisplayData data{display_buffer_[back_], vsync_, 0, unsigned(back_), nullptr};
+    DisplayData data{display_buffer_[back_], vsync_, 0, unsigned(back_), nullptr, false, 1u};
     rc = sceGxmDisplayQueueAddEntry(display_sync_[front_], display_sync_[back_], &data);
     if (rc < 0) {
         // The scene was rendered but never queued for display: it is not a
@@ -3351,7 +3355,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                    notify_final ? gpu_timing_.fragment() : nullptr);
     gpu_timing_.submitted();
     DisplayData data{display_buffer_[back_], vsync_, frame_index_ + 1, unsigned(back_), &present_timing_,
-                     present_options_.log == PresentationOptions::Log::Cadence};
+                     present_options_.log == PresentationOptions::Log::Cadence, vsync_interval_};
     sceGxmDisplayQueueAddEntry(display_sync_[front_], display_sync_[back_], &data);
     front_ = back_;
     back_ = (back_ + 1) % display_buffers_;

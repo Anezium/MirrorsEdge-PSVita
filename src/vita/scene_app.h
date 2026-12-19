@@ -43,6 +43,7 @@ struct SceneAppOptions {
     std::string grade_mode = "fragment";
     bool qualification = false;
     bool vsync = true;
+    unsigned vsync_interval = 1;
     int display_buffers = 3;
     PresentationOptions presentation;
     std::string scene_path = AMR_VITA_DATA_ROOT "/Chapter1_L1.vsc";

@@ -105,14 +105,21 @@ bool read_views(FILE* file, amr::vita::SceneAppOptions& options) {
 }
 
 bool render_sp01(FILE* file, amr::MeProfile& profile) {
+    SceneClocks clocks(file);
+    report(file, "SP01 booting 27 packages at 444 MHz");
     amr::vita::Sp01VitaSession session;
     amr::vita::Sp01VitaOptions boot;
     boot.root = root;
     boot.stage = std::string(root) + "/sp01_z0";
     boot.language = profile.language == amr::MeHudLanguage::INT ? "INT" : "FRA";
     std::string why;
-    if (!session.boot(boot, why) || !session.start(why)) {
+    if (!session.boot(boot, why)) {
         report(file, "SP01 boot failed: " + why);
+        return false;
+    }
+    report(file, "SP01 packages linked; starting Edge_Start");
+    if (!session.start(why)) {
+        report(file, "SP01 start failed: " + why);
         return false;
     }
     if (auto* hud = session.hud()) hud->bind_profile(&profile, amr::kMeVitaSaveDir);
@@ -139,17 +146,15 @@ bool render_sp01(FILE* file, amr::MeProfile& profile) {
     options.me_sp01 = &session;
     options.far_clip = 1000000.f;
     options.render_scale = video.render_scale;
+    options.vsync_interval = profile.perf_mode == amr::MePerfMode::Quality30 ? 2u : 1u;
     options.lod.bias = 1.f;
     options.lod.enabled = true;
     options.lod.index16 = true;
     options.lod.index_cdram = true;
-    options.lod.vertex_cdram = true;
+    options.lod.vertex_cdram = false;
     options.presentation.log = amr::vita::PresentationOptions::Log::Cadence;
-    options.presentation.sync = profile.perf_mode == amr::MePerfMode::Quality30
-        ? amr::vita::PresentationOptions::Sync::Queue
-        : amr::vita::PresentationOptions::Sync::Gpu;
+    options.presentation.sync = amr::vita::PresentationOptions::Sync::Gpu;
 
-    SceneClocks clocks(file);
     scene_log = file;
     const int rc = amr::vita::run_scene_app(options, render_log, nullptr);
     scene_log = nullptr;
@@ -179,9 +184,8 @@ bool render_sp00(FILE* file, amr::MeRuntime& runtime, bool live, amr::MeProfile&
     if (live) {
         const auto video = amr::me_perf_video_mode(profile.perf_mode);
         options.render_scale = video.render_scale;
-        options.presentation.sync = profile.perf_mode == amr::MePerfMode::Quality30
-            ? amr::vita::PresentationOptions::Sync::Queue
-            : amr::vita::PresentationOptions::Sync::Gpu;
+        options.vsync_interval = profile.perf_mode == amr::MePerfMode::Quality30 ? 2u : 1u;
+        options.presentation.sync = amr::vita::PresentationOptions::Sync::Gpu;
     } else {
         options.render_scale = 2.f / 3.f;
     }
@@ -192,7 +196,7 @@ bool render_sp00(FILE* file, amr::MeRuntime& runtime, bool live, amr::MeProfile&
     options.lod.enabled = true;
     options.lod.index16 = true;
     options.lod.index_cdram = true;
-    options.lod.vertex_cdram = true;
+    options.lod.vertex_cdram = false;
     if (!live && !read_views(file, options)) return false;
     SceneClocks clocks(file);
     std::unique_ptr<amr::MeWorld> session;
@@ -265,6 +269,16 @@ int main() {
     const bool loaded_profile = amr::load_me_profile(amr::kMeVitaSaveDir, profile, profile_error);
     log(loaded_profile ? "ME profile loaded from ux0:data/me/save/profile.sav"
                        : ("ME profile defaults (" + profile_error + ")"));
+    {
+        SceIoStat mode_stat{};
+        if (sceIoGetstat(AMR_VITA_DATA_ROOT "/quality30.flag", &mode_stat) == 0) {
+            profile.perf_mode = amr::MePerfMode::Quality30;
+            log("ME video override: quality30.flag (960x544 @ 30 FPS)");
+        } else if (sceIoGetstat(AMR_VITA_DATA_ROOT "/perf60.flag", &mode_stat) == 0) {
+            profile.perf_mode = amr::MePerfMode::Performance60;
+            log("ME video override: perf60.flag (640x363 @ 60 FPS)");
+        }
+    }
     amr::MeRuntime runtime;
     bool ok = false;
     try {

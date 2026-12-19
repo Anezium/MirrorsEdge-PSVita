@@ -67,8 +67,10 @@ public:
         char_light_ = char_light; grade_ = grade; npc_draw_ = npc_draw; alice_draw_ = alice_draw;
     }
     // Call before init. Two buffers are retained only for the controlled A/B.
-    void set_presentation(bool vsync, int buffers) {
-        vsync_ = vsync; display_buffers_ = buffers == 2 ? 2 : 3;
+    void set_presentation(bool vsync, int buffers, unsigned vsync_interval = 1) {
+        vsync_ = vsync;
+        display_buffers_ = buffers == 2 ? 2 : 3;
+        vsync_interval_ = vsync_interval > 1 ? vsync_interval : 1u;
     }
     static constexpr size_t kCadenceFrames = 8192;
     void set_present_options(const PresentationOptions& options) { present_options_ = options; }
@@ -438,6 +440,7 @@ private:
     int front_ = 0;
     int back_ = 1;
     bool vsync_ = true;
+    unsigned vsync_interval_ = 1;
     int display_buffers_ = 3;
 
     // Family 0: plain, 1: lit, 2: character. Blend 0..3: solid/alpha/add/modulate.
