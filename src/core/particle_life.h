@@ -51,6 +51,7 @@ public:
     void deactivate(Object* component);
     void set_active(Object* component, bool active);
     void set_template(Object* component, Object* system);
+    void rewind_emitters(Object* component);
     void kill_forced(Object* component);
     void set_lod(Object* component, int32_t lod);
     // ParamType 1 Float, 2 Vector, 3 Color, 4 Actor; value points at the raw
@@ -171,7 +172,7 @@ private:
 // Read the immutable component-space geometry already baked into the notify.
 particles::TrailSamples load_anim_trail_samples(const Object* notify, float duration);
 
-// Binds the fifteen particle natives to this world's ParticleLife. Call after
+// Binds the particle natives to this world's ParticleLife. Call after
 // register_engine_actor_natives and before the VM fast paths are configured.
 void register_particle_natives(Vm& vm, World& world);
 

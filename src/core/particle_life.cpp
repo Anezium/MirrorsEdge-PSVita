@@ -167,6 +167,9 @@ struct ParticleLife::Instance {
     bool halt = false, kill_on_deactivate = false, kill_on_completed = false, fov_marker = false;
     std::vector<float> durations;
     std::vector<std::vector<uint8_t>> fired;
+    void reset_bursts() {
+        for (auto& level : fired) std::fill(level.begin(), level.end(), 0);
+    }
     struct Particle {
         float relative = 0, inv_life = 0;
         Vec3 location{}, velocity{}, base_velocity{}, acceleration{};
@@ -705,7 +708,7 @@ void ParticleLife::activate(Object* component, bool just_attached) {
         set_flag(c, "bSkipUpdateDynamicDataDuringTick", true);
         set_flag(c, "bWarmingUp", true);
         for (auto& e : r.instances)
-            if (e) for (auto& fired : e->fired) std::fill(fired.begin(), fired.end(), 0);
+            if (e) e->reset_bursts();
         float step = kWarmupStep;
         const float rate = r.program ? r.program->warmup_rate : 0.f;
         if (rate > 0) step = rate <= warmup ? rate : warmup;
@@ -759,6 +762,20 @@ void ParticleLife::set_template(Object* component, Object* system) {
     if (!system) return;
     if (get_flag(component, "bAutoActivate") || was_active) activate(component, false);
     else initialize_system(r);
+}
+
+// PC 0xd56660 -> 0x1092030. Rewind only the existing instance clocks and
+// bursts. HideShellEject must leave the live particles and activation intact.
+void ParticleLife::rewind_emitters(Object* component) {
+    auto* r = record(component, false);
+    if (!r) return;
+    for (auto& instance : r->instances) {
+        if (!instance) continue;
+        instance->seconds = instance->time = 0.f;
+        instance->loops = 0;
+        instance->reset_bursts();
+    }
+    event(r, "rewind");
 }
 
 void ParticleLife::kill_forced(Object* component) {
@@ -1307,7 +1324,7 @@ void ParticleLife::tick_instance(Record& r, size_t slot, float dt, bool suppress
     float delay = e.delay;
     if (looped) {
         ++e.loops;
-        for (auto& fired : e.fired) std::fill(fired.begin(), fired.end(), 0);
+        e.reset_bursts();
         if (!lod.legacy) e.time -= e.duration;
         if (lod.recalc || (lod.delay_first && e.loops == 1)) setup_duration(r, e, slot);
         for (size_t i = 0; i < lod.modules.size() && i < e.module_streams.size(); ++i) {
@@ -1841,6 +1858,11 @@ void n_set_template(Vm& vm, Frame& f, Object* self, uint8_t*) {
     else particle_legacy_set_template(self, system);
 }
 
+void n_rewind_emitters(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    if (auto* life = life_of(vm)) life->rewind_emitters(self);
+}
+
 void n_kill_forced(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.finish(f);
     ParticleLife* life = life_of(vm);
@@ -1950,6 +1972,7 @@ void register_particle_natives(Vm& vm, World& world) {
         {"ParticleSystemComponent.DeactivateSystem", n_deactivate},
         {"ParticleSystemComponent.SetActive", n_set_active},
         {"ParticleSystemComponent.SetTemplate", n_set_template},
+        {"ParticleSystemComponent.RewindEmitterInstances", n_rewind_emitters},
         {"ParticleSystemComponent.KillParticlesForced", n_kill_forced},
         {"ParticleSystemComponent.SetLODLevel", n_set_lod},
         {"ParticleSystemComponent.SetFloatParameter", n_float_parameter},

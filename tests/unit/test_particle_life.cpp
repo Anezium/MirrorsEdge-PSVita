@@ -7,11 +7,12 @@
 // exactly-once completion. Templates are hand-built particles::Program values
 // keyed by a ParticleSystem object, so each case states its own clock.
 //
-// The classes come from the user's unpacked packages (kDataDir); without them
-// every case prints SKIP and passes, like test_tv0002_particle_setactive.cpp.
+// The classes come from the user's unpacked packages (kDataDir). The rewind
+// test also accepts the Mirror's Edge tutorial packages via ME_SIM_PERF_PACK.
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -53,11 +54,10 @@ struct Fixture {
     std::unique_ptr<World> world;
     bool ok = false;
 
-    bool load() {
-        if (!data_available()) return false;
+    bool load(const std::string& dir, std::initializer_list<const char*> packages) {
         std::string error;
-        for (const char* name : {"Core", "Engine", "GameFramework", "IpDrv", "GFxUI", "Kynapse", "AliceGame"}) {
-            auto p = Package::load_file(std::string(kDataDir) + "/" + name + ".upk", &error);
+        for (const char* name : packages) {
+            auto p = Package::load_file(dir + "/" + name + ".upk", &error);
             if (!p) return false;
             lk.add_package(std::move(p));
         }
@@ -91,7 +91,8 @@ Fixture* fixture() {
     static bool tried = false;
     if (!tried) {
         tried = true;
-        f.load();
+        if (data_available())
+            f.load(kDataDir, {"Core", "Engine", "GameFramework", "IpDrv", "GFxUI", "Kynapse", "AliceGame"});
     }
     if (!f.ok) {
         std::printf("    SKIP: %s is not present\n", kDataDir);
@@ -456,6 +457,49 @@ TEST(particle_life_tv0022_lod_lighting_trail2) {
     // Exact capacity keeps the final slot: cap 6, live 4, request 2.
     CHECK_EQ(ParticleLife::blade_admit(4, 2, 6, false, &removed), size_t(1));
     CHECK_EQ(ParticleLife::blade_admit(4, 2, 6, true, &removed), size_t(1));
+}
+
+TEST(particle_life_rewind_emitter_instances) {
+    // Exercise the same native stub as TdWeapon.HideShellEject when the
+    // tutorial pack is available. The emitter clocks belong to Engine.
+    Fixture me;
+    Fixture* f = nullptr;
+    if (const char* pack = std::getenv("ME_SIM_PERF_PACK")) {
+        CHECK(me.load(std::string(pack) + "/plain", {"Core", "Engine", "GameFramework", "Ts", "Tp", "TdGame"}));
+        if (me.ok) f = &me;
+    } else {
+        f = fixture();
+    }
+    if (!f) return;
+    auto& life = f->life();
+    auto rewind = [&](Object* c) {
+        CHECK(f->world->event_parms(c, "RewindEmitterInstances", {}, {}, true));
+    };
+    auto* empty = f->psc("EmptyRewind");
+    rewind(empty);
+    CHECK_EQ(life.instance_slots(empty), 0u);
+
+    Lod burst = lod(1, 1.f, 0, 2.f);
+    burst.bursts.push_back({.25f, 2, -1});
+    Lod legacy = burst;
+    legacy.legacy = true;
+    auto* c = start(*f, program({{burst}, {}, {legacy}}), "Rewind").psc;
+    life.tick(.25f);
+    CHECK_EQ(life.live_particles(c), 4u);
+    rewind(c);
+    CHECK_EQ(life.instance_lod(c, 1), -1);
+    CHECK_EQ(life.live_particles(c), 4u);
+    life.tick(.125f);
+    CHECK_EQ(life.live_particles(c), 4u);
+    life.tick(.125f);
+    CHECK_EQ(life.live_particles(c), 8u);
+    life.deactivate(c);
+    rewind(c);
+    life.tick(.25f);
+    CHECK(flag(c, "bWasDeactivated") && flag(c, "bSuppressSpawning"));
+    CHECK_EQ(life.live_particles(c), 8u);
+    CHECK_EQ(life.generation(c), 1u);
+    CHECK_EQ(life.finish_dispatches(c), 0u);
 }
 
 // --- completion --------------------------------------------------------------
