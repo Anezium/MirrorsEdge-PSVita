@@ -931,16 +931,18 @@ static void check_playable_story_roof(const char* data, const char* stage, int h
     CHECK(unpossessed && current() && current() != first && w.is_live(current()));
     if (!current() || current() == first) return;
 
-    // The first pass uses the pawn just respawned by gameplay. The next
-    // two use the same checkpoint reload path as the pause menu.
-    for (int side : {1, -1, 0}) {
+    // The first pass uses the pawn just respawned by gameplay. Later runs
+    // use the same checkpoint reload path as the pause menu.
+    struct Run { int side; bool roll; };
+    const Run runs[] = {{1, false}, {-1, false}, {0, false}, {0, true}};
+    for (auto [side, roll] : runs) {
         if (side != 1 && !session.reload_last_checkpoint())
             throw std::runtime_error("SP01 checkpoint reload failed");
         settle();
         auto* runner = current();
         const int run = 24 * scale;
-        int landed = -1, slide = -1, gap = -1, hard = -1;
-        float launch_side = 0.f, flight_side = 0.f, slide_start = 0.f;
+        int landed = -1, slide = -1, gap = -1, roll_press = -1, impact = -1;
+        float launch_side = 0.f, flight_side = 0.f, slide_start = 0.f, impact_pos = 0.f;
         bool stood = false, recovered = false, fence = false;
         for (int i = 0; i < 12 * hz; ++i) {
             // Steer on the run-up and add a distinct airborne correction.
@@ -949,6 +951,9 @@ static void check_playable_story_roof(const char* data, const char* stage, int h
             if (landed >= 0 && i >= landed + scale && i < landed + 9 * scale) pad.buttons = MeL2;
             if (stood && gap < 0 && progress(location()) >= 1650.f) gap = i;
             if (gap >= 0 && i < gap + 3 * scale) pad.buttons = MeL1;
+            // Tap down in the last part of the fall, before the second roof.
+            if (roll && gap >= 0 && roll_press < 0 && location().z < 7700.f) roll_press = i;
+            if (roll_press >= 0 && i < roll_press + 3 * scale) pad.buttons = MeL2;
             CHECK(session.tick(pad));
             CHECK(current() == runner);
             if (current() != runner) return;
@@ -979,12 +984,21 @@ static void check_playable_story_roof(const char* data, const char* stage, int h
                 stood = true;
             }
             if (i == gap) CHECK(state == 11);
-            if (gap >= 0 && state == 20 && hard < 0) {
-                hard = i;
-                CHECK(progress(pos) > 2600.f && pos.z > 7400.f);
+            if (gap >= 0 && state == (roll ? 91 : 20) && impact < 0) {
+                impact = i;
+                impact_pos = progress(pos);
+                CHECK(impact_pos > 2600.f && pos.z > 7400.f);
+                if (roll) CHECK(roll_press > gap && roll_press < impact && w.get_byte(pc, "bIgnoreMoveInput"));
             }
-            if (hard >= 0 && state == 1 && !w.get_byte(pc, "bIgnoreMoveInput") &&
-                progress(pos) > 2900.f) recovered = true;
+            if (impact >= 0 && state == 1 && !w.get_byte(pc, "bIgnoreMoveInput") && !recovered) {
+                // FallingLandRoll must drive the root and release input via
+                // its animation end, even after the package streams close.
+                if (roll) {
+                    CHECK(i - impact < 2 * hz);
+                    CHECK(progress(pos) - impact_pos > 200.f);
+                }
+                recovered = progress(pos) > 2900.f;
+            }
             if (recovered && side) break;
             if (recovered && !side && progress(pos) > 4150.f) {
                 // This fence extends 264 units above the roof. Running
@@ -997,8 +1011,9 @@ static void check_playable_story_roof(const char* data, const char* stage, int h
             }
         }
         CHECK(landed > run && slide == landed + scale && stood && gap > slide);
-        CHECK(hard > gap && recovered && (side || fence));
+        CHECK(impact > gap && recovered && (side || fence));
         CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
+        CHECK(take_native_export_errors().empty());
     }
 }
 

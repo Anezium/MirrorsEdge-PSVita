@@ -908,6 +908,10 @@ void Session::prepare(const Levels& levels, const std::string& root) {
 #else
     w.configure_touch_broadphase(TouchBroadphaseMode::Check);
 #endif
+    // Extract parkour root tracks before retaining the one-shot native
+    // bodies. Otherwise the root read consumes clips such as FallingLandRoll
+    // and the pose graph cannot finish the move after package release.
+    input_ = MeParkourInput(lk);
     animtree_preload(lk);
     // Kismet factories spawn bot pawns and the helicopter long after the
     // startup packages are released: their class defaults are Pawn instances,
@@ -936,7 +940,6 @@ void Session::prepare(const Levels& levels, const std::string& root) {
                 animtree_retain_native_assets(lk, sequences, "TdFactoryMoves", true);
         }
     }
-    input_ = MeParkourInput(lk);
     // Keep the root tracks before releasing package bytes, but not the
     // zipline and beam pointers that the first input tick caches from Pt1.
     pt2_input_ = std::make_unique<MeParkourInput>(input_);
