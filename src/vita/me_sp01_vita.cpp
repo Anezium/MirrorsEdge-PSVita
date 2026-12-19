@@ -121,11 +121,8 @@ bool hidden_npc(World& w, Object* actor, Object* component) {
 }
 
 void copy_skinned(const AliceDrawVertex* src, AliceDrawVertex* dst, size_t n) {
-    if (!src || !dst) return;
-    for (size_t i = 0; i < n; ++i) {
-        std::memcpy(dst + i, src + i, 16);
-        std::memcpy(&dst[i].nx, &src[i].nx, 3);
-    }
+    if (!src || !dst || !n) return;
+    std::memcpy(dst, src, n * sizeof(AliceDrawVertex));
 }
 
 bool pt1_only_map(const std::string& name) {
@@ -739,12 +736,14 @@ bool Sp01VitaSession::restart_audio(const std::string& dir, std::string& error) 
         error = "missing SP01 story";
         return false;
     }
+    const float saved_volume = audio_.master_volume();
     audio_.shutdown();
     release_world_audio(story_->scene.world);
     if (!audio_.init(dir)) {
         error = "SP01 zone audio open failed: " + std::to_string(audio_.stats().output.open_error);
         return false;
     }
+    audio_.set_master_volume(saved_volume);
     register_audio_runtime(*runtime_.vm, story_->scene.world);
     if (!audio_.bind()) {
         auto* mix = audio_instance(*runtime_.vm);

@@ -35,6 +35,7 @@ struct SceneAppOptions {
     MeHud* me_hud = nullptr;
     class MeAudioBridge* me_audio = nullptr;
     MeHudAction* me_exit_action = nullptr;
+    bool* me_sp01_zone_swap = nullptr;
 #endif
     float far_clip = 0;
     SceneLodOptions lod;

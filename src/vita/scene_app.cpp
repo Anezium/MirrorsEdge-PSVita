@@ -183,6 +183,9 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     Vec3 last_position{};
     std::string previous_prompt, previous_subtitle;
     bool npc_visible = false;
+    std::vector<int> sp01_npc_meshes;
+    std::vector<uint8_t> sp01_npc_vis;
+    size_t sp01_prev_visible_npcs = 0;
     double hud_ms = 0;
     if (live_me) {
         if (scripted || options.qualification || !live_view_me(options, plan, renderer, camera, log)) return 1;
@@ -195,23 +198,36 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                  hud->state().language == MeHudLanguage::FRA ? "FRA" : "INT",
                  int(hud_stream.textured_ui()), unsigned(hud_stream.batch_count()),
                  hud_stream.ui_error().empty() ? "" : " err=", hud_stream.ui_error().c_str());
-        const auto dir = options.texture_dir + "/characters";
+        const auto dir = options.me_sp01 ? (options.me_sp01->stage() + "/scene/characters")
+                                         : (options.texture_dir + "/characters");
         set_skin_impl(SkinImpl::Neon);
         if (options.me_sp01) {
             auto& sp01_cast = options.me_sp01->characters();
-            if (!options.me_sp01->load_characters(why) ||
-                !renderer.upload_character(sp01_cast.upper, dir, log) ||
+            if (sp01_cast.upper.vertices.empty() && !options.me_sp01->load_characters(why)) {
+                log_line(log, "SP01 characters load failed: %s", why.c_str());
+                return 1;
+            }
+            size_t max_npc_verts = 0;
+            for (const auto& nm : sp01_cast.npcs) max_npc_verts = std::max(max_npc_verts, nm.vertices.size());
+            std::vector<size_t> dynamic_caps;
+            if (sp01_cast.npc_available() && max_npc_verts > 0)
+                dynamic_caps.assign(Sp01VitaCharacters::kMaxLiveNpcs, max_npc_verts);
+            if (!renderer.upload_character(sp01_cast.upper, dir, log) ||
                 !renderer.upload_character_parts(sp01_cast.parts, dir, log) ||
-                (sp01_cast.npc_available() && !renderer.upload_npc_meshes(sp01_cast.npcs, {0}, dir, log))) {
+                (!dynamic_caps.empty() && !renderer.upload_npc_meshes(sp01_cast.npcs, {}, dir, log, dynamic_caps))) {
                 log_line(log, "SP01 characters failed: %s %s", why.c_str(), renderer.error());
                 return 1;
             }
             renderer.set_character_visible(true);
-            if (sp01_cast.npc_available()) renderer.set_npc_visible(sp01_cast.visible);
-            log_line(log, "SP01 live rigs upper=%u lower=%u celeste=%u",
+            sp01_npc_meshes.assign(dynamic_caps.size(), -1);
+            sp01_npc_vis.assign(dynamic_caps.size(), 0);
+            if (!sp01_npc_vis.empty()) renderer.set_npc_visible(sp01_npc_vis);
+            log_line(log, "SP01 live rigs upper=%u lower=%u npc_meshes=%u dynamic_slots=%u max_npc_verts=%u",
                      unsigned(sp01_cast.upper.vertices.size()),
                      unsigned(sp01_cast.parts[0].vertices.size()),
-                     sp01_cast.npc_available() ? unsigned(sp01_cast.npcs[0].vertices.size()) : 0u);
+                     unsigned(sp01_cast.npcs.size()),
+                     unsigned(dynamic_caps.size()),
+                     unsigned(max_npc_verts));
         } else {
             if (!cast.load(options.me_world->world, dir, why) ||
                 !renderer.upload_character(cast.upper, dir, log) ||
@@ -389,6 +405,12 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 if (options.me_sp01) {
                     perf::RootTickScope scope(&phases);
                     if (!options.me_sp01->tick_pad(sample)) return 1;
+                    if (options.me_sp01_zone_swap && options.me_sp01->pending_zone_swap()) {
+                        *options.me_sp01_zone_swap = true;
+                        done = true;
+                        log_line(log, "SP01 Pt1->Pt2 zone swap triggered at frame=%d", frames + 1);
+                        break;
+                    }
                 } else {
                     hud_ms += double(sample.dt) * 1000.;
                     const auto elapsed = uint32_t(hud_ms);
@@ -425,10 +447,29 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     return 1;
                 }
                 auto& sp01_cast = options.me_sp01->characters();
-                if (sp01_cast.npc_available() && npc_visible != bool(sp01_cast.visible[0])) {
-                    npc_visible = sp01_cast.visible[0];
-                    renderer.set_npc_visible(sp01_cast.visible);
-                    log_line(log, "SP01 Celeste visible=%d frame=%d", int(npc_visible), frames + 1);
+                if (!sp01_npc_vis.empty()) {
+                    const size_t n_slots = sp01_npc_vis.size();
+                    const size_t n_live = std::min(sp01_cast.live_npc_count(), n_slots);
+                    size_t visible_now = 0;
+                    for (size_t i = 0; i < n_slots; ++i) {
+                        if (i < n_live && sp01_cast.live_npc(i).visible && sp01_cast.live_npc(i).mesh >= 0) {
+                            const int mesh = sp01_cast.live_npc(i).mesh;
+                            if (sp01_npc_meshes[i] != mesh) {
+                                renderer.set_npc_dynamic_mesh(i, mesh);
+                                sp01_npc_meshes[i] = mesh;
+                            }
+                            sp01_npc_vis[i] = 1;
+                            ++visible_now;
+                        } else {
+                            sp01_npc_vis[i] = 0;
+                        }
+                    }
+                    renderer.set_npc_visible(sp01_npc_vis);
+                    if (visible_now != sp01_prev_visible_npcs) {
+                        sp01_prev_visible_npcs = visible_now;
+                        log_line(log, "SP01 live NPCs visible=%u/%u frame=%d",
+                                 unsigned(visible_now), unsigned(n_live), frames + 1);
+                    }
                 }
             } else {
                 if (!cast.capture(options.me_world->world)) {
@@ -531,12 +572,19 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 if (!renderer.prepare_skin_slot(slot))
                     throw std::runtime_error("ME skin ring allocation failed");
                 const auto skin_start = now_us();
-                const bool skinned = sp01
-                    ? sp01->characters().skin(
-                          renderer.character_vertices(), renderer.character_part_vertices(0),
-                          sp01->characters().npc_available() ? renderer.npc_vertices(0) : nullptr)
-                    : cast.skin(renderer.character_vertices(), renderer.character_part_vertices(0),
-                                renderer.npc_vertices(0));
+                bool skinned = false;
+                if (sp01) {
+                    AliceDrawVertex* npc_out[Sp01VitaCharacters::kMaxLiveNpcs] = {};
+                    const size_t npc_slots = std::min(renderer.npc_instance_count(),
+                                                      Sp01VitaCharacters::kMaxLiveNpcs);
+                    for (size_t i = 0; i < npc_slots; ++i) npc_out[i] = renderer.npc_vertices(i);
+                    skinned = sp01->characters().skin_multi(
+                        renderer.character_vertices(), renderer.character_part_vertices(0),
+                        npc_slots ? npc_out : nullptr, npc_slots);
+                } else {
+                    skinned = cast.skin(renderer.character_vertices(), renderer.character_part_vertices(0),
+                                        renderer.npc_vertices(0));
+                }
                 if (!skinned) throw std::runtime_error("ME live skin failed");
                 skin_us += now_us() - skin_start;
                 renderer.wait_previous_frame();

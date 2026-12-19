@@ -21,12 +21,14 @@
 #include "core/me_runtime.h"
 #include "core/me_save.h"
 #include "core/me_world.h"
+#include "core/scene_binding.h"
 #include "core/vita_paths.h"
 #include "vita/me_audio_bridge.h"
 #include "vita/me_hud_gxm.h"
 #include "vita/me_sp01_vita.h"
 #include "vita/render.h"
 #include "vita/scene_app.h"
+#include "vita/scene_file.h"
 
 extern "C" {
 unsigned int _newlib_heap_size_user = AMR_VITA_HEAP_MIB * 1024u * 1024u;
@@ -245,7 +247,7 @@ bool render_sp01(FILE* file, amr::MeProfile& profile, amr::MeHudAction* exit_act
     }
     const auto video = amr::me_perf_video_mode(profile.perf_mode);
     amr::vita::SceneAppOptions options;
-    options.scene_path = session.stage() + "/scene/Edge_p.vsc";
+    options.scene_path = session.zone_scene_path(amr::vita::Sp01RenderZone::Zone0);
     options.texture_dir = session.stage() + "/scene";
     options.qualification = false;
     options.me_post = &session.post();
@@ -266,9 +268,33 @@ bool render_sp01(FILE* file, amr::MeProfile& profile, amr::MeHudAction* exit_act
     options.presentation.log = amr::vita::PresentationOptions::Log::Cadence;
     options.presentation.sync = amr::vita::PresentationOptions::Sync::Gpu;
 
-    scene_log = file;
-    const int rc = amr::vita::run_scene_app(options, render_log, nullptr);
-    scene_log = nullptr;
+    int rc = 0;
+    while (true) {
+        bool zone_swap = false;
+        options.me_sp01_zone_swap = &zone_swap;
+        scene_log = file;
+        rc = amr::vita::run_scene_app(options, render_log, nullptr);
+        scene_log = nullptr;
+        if (rc != 0 || !zone_swap) break;
+        const std::string pt2_vsc = session.zone_scene_path(amr::vita::Sp01RenderZone::Zone2);
+        amr::vita::SceneData pt2_scene;
+        if (!amr::vita::load_scene_file(pt2_vsc, &pt2_scene, &why)) {
+            report(file, "SP01 Pt2 scene load failed: " + why);
+            rc = 1;
+            break;
+        }
+        amr::SceneBindingPlan pt2_plan(pt2_scene.bindings);
+        if (!session.commit_zone_swap(amr::vita::Sp01RenderZone::Zone2, pt2_plan, why)) {
+            report(file, "SP01 Pt2 zone swap failed: " + why);
+            rc = 1;
+            break;
+        }
+        if (auto* hud = session.hud()) hud->set_chapter_id("SP01B");
+        options.scene_path = pt2_vsc;
+        const size_t slash = pt2_vsc.find_last_of('/');
+        options.texture_dir = slash == std::string::npos ? session.stage() + "/scene" : pt2_vsc.substr(0, slash);
+        report(file, "SP01 Pt1->Pt2 zone swap committed: " + options.scene_path);
+    }
     session.audio().shutdown();
     const auto out = session.audio().stats().output;
     report(file, "SP01 audio played=" + std::to_string(out.frames_played) +

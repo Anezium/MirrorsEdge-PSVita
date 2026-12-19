@@ -249,3 +249,27 @@ TEST(lod_stream_dirty_single_group_and_reverted_requests) {
     }
     CHECK(found);
 }
+
+TEST(lod_stream_cull_pixels_protects_near_and_culls_micro_clusters) {
+    Fixture f;
+    SceneLodOptions opt;
+    opt.index16 = true;
+    opt.cull_pixels = 80.f;
+    opt.cull_min_distance = 50.f;
+    std::vector<uint16_t> gpu(f.capacity);
+    SceneLodStream stream;
+    CHECK(stream.reset(f.lods, f.source, &f.centers, opt, gpu.data(), gpu.size() * 2));
+
+    Camera near_cam;
+    near_cam.x = 0; near_cam.y = 0; near_cam.z = 0;
+    stream.select(near_cam, 960, 960.f / 544.f, 0);
+    stream.upload(SIZE_MAX);
+    const size_t near_draws = stream.draws().size();
+    CHECK(near_draws > 0u);
+
+    Camera far_cam;
+    far_cam.x = -50000.f; far_cam.y = 0; far_cam.z = 0;
+    stream.select(far_cam, 960, 960.f / 544.f, 0);
+    stream.upload(SIZE_MAX);
+    CHECK(stream.draws().size() < near_draws);
+}
