@@ -56,14 +56,28 @@ void log_line(LogFn log, const char* fmt, ...) {
 }
 
 #ifdef ME_VITA
-uint8_t shape_look_axis(uint8_t value, float sensitivity, bool invert) {
-    // MeParkourInput applies a 30% deadzone. Scale only the active range
-    // and encode it back into the byte that pad_binding_axis will consume.
-    constexpr float deadzone = .3f;
-    const float axis = pad_binding_axis(value, invert, deadzone, sensitivity);
-    if (axis == 0.f) return 128;
-    const float magnitude = deadzone + (1.f - deadzone) * std::min(1.f, std::fabs(axis));
-    return uint8_t(128 + std::lround((axis < 0.f ? -128.f : 127.f) * magnitude));
+void shape_look_stick(int& rx, int& ry, float sensitivity, bool invert_y) {
+    // Match me_stick's 15% radial deadzone, scale the active deflection by
+    // sensitivity, and encode back into bytes so me_stick recovers the scaled
+    // radial pair without clipping diagonals or jumping past a 30% band.
+    constexpr float deadzone = .15f;
+    const float x = float(rx - 128) / (rx < 128 ? 128.f : 127.f);
+    const float y = float(ry - 128) / (ry < 128 ? 128.f : 127.f) * (invert_y ? -1.f : 1.f);
+    const auto stick = me_stick(x, y);
+    const float sx = stick[0] * sensitivity;
+    const float sy = stick[1] * sensitivity;
+    const float mag = std::sqrt(sx * sx + sy * sy);
+    if (mag <= 1e-6f) {
+        rx = ry = 128;
+        return;
+    }
+    const float clamped = std::min(mag, 1.f);
+    const float encoded = deadzone + (1.f - deadzone) * clamped;
+    const float scale = encoded / mag;
+    const float ex = std::clamp(sx * scale, -1.f, 1.f);
+    const float ey = std::clamp(sy * scale, -1.f, 1.f);
+    rx = std::clamp(128 + int(std::lround((ex < 0.f ? 128.f : 127.f) * ex)), 0, 255);
+    ry = std::clamp(128 + int(std::lround((ey < 0.f ? 128.f : 127.f) * ey)), 0, 255);
 }
 
 // At 30 Hz a complete press and release can occur between rendered frames.
@@ -490,10 +504,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             sample.ly = pad.ly;
             sample.rx = pad.rx;
             sample.ry = pad.ry;
-            if (const auto* profile = hud->profile()) {
-                sample.rx = shape_look_axis(sample.rx, profile->look_sensitivity, false);
-                sample.ry = shape_look_axis(sample.ry, profile->look_sensitivity, profile->invert_y);
-            }
+            if (const auto* profile = hud->profile())
+                shape_look_stick(sample.rx, sample.ry, profile->look_sensitivity, profile->invert_y);
             // Resume on this tick. Suppress only the menu key until release.
             const auto buttons = live_pad.gameplay(paused, was_paused);
             // Standard polling returns TRIGGER; L1/R1 are Ext2-only bits.

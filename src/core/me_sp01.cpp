@@ -780,6 +780,7 @@ void Session::load_collision(const std::string& level, const std::string& direct
         me_volume_key(id.key);
         load(scene.volumes, ".volumes.alc");
     }
+    hashes_.save_receipt();
 }
 
 namespace {
@@ -826,7 +827,17 @@ void Session::prepare(const Levels& levels, const std::string& root) {
     if (!w.adopt_levels(levels, &why)) throw std::runtime_error(why);
     if (restore_levels(w, checkpoint(w, "Edge_Start")) != levels)
         throw std::runtime_error("manifest disagrees with Edge_Start");
+    {
+        std::ifstream stamp(root + "/plain/me-boot.id");
+        std::string pack_id;
+        if (std::getline(stamp, pack_id)) {
+            while (!pack_id.empty() && (pack_id.back() == '\r' || pack_id.back() == '\n'))
+                pack_id.pop_back();
+            hashes_.open_receipt(root + "/alc3.receipt", pack_id);
+        }
+    }
     for (const auto& level : levels) load_collision(level, root + "/zone0");
+    hashes_.save_receipt();
     w.capture_volume_model_bounds(w.actors());
 #ifdef __vita__
     w.configure_touch_broadphase(TouchBroadphaseMode::On);

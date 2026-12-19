@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <fstream>
 #include <stdexcept>
 #include <utility>
 
@@ -445,6 +446,19 @@ bool MeWorld::prepare(const std::string& directory, std::string& error) {
     instance_me_meshes(world);
     LevelCollisionSourceHashes hashes;
     for (const auto& package : lk.packages()) {
+        const auto& src = package->source_path();
+        const auto slash = src.find_last_of("/\\");
+        if (slash == std::string::npos) continue;
+        std::ifstream stamp(src.substr(0, slash) + "/me-boot.id");
+        std::string pack_id;
+        if (std::getline(stamp, pack_id)) {
+            while (!pack_id.empty() && (pack_id.back() == '\r' || pack_id.back() == '\n'))
+                pack_id.pop_back();
+            hashes.open_receipt(directory + "/alc3.receipt", pack_id);
+        }
+        break;
+    }
+    for (const auto& package : lk.packages()) {
         const auto& name = package->name();
         if (name.compare(0, 9, "Tutorial_")) continue;
         if (package->released()) {
@@ -471,6 +485,7 @@ bool MeWorld::prepare(const std::string& directory, std::string& error) {
         }
         levels_.push_back(name);
     }
+    hashes.save_receipt();
     if (levels_.size() != 7 || levels_.front() != "Tutorial_p") {
         error = "incomplete SP00 level closure";
         return false;
