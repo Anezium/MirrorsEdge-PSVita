@@ -363,6 +363,87 @@ TEST(me_parkour_sp00_falling_ledge) {
         for (bool near : {false, true}) check_sp00_falling_ledge(data, alc, hz, near);
 }
 
+enum class GapPress { EarlyGrab, LastStep, NextStep };
+
+static void check_sp00_gap_press(const char* data, const char* alc, int hz, GapPress press) {
+    MeRuntime runtime;
+    if (!runtime.boot(data, "INT", [](const auto&) {}, MeRuntime::Use::PrepareWorld))
+        throw std::runtime_error("SP00 gap boot failed");
+    MeWorld session(runtime);
+    std::string why;
+    if (!session.prepare(alc, why)) throw std::runtime_error(why);
+    const auto game = session.start();
+    auto* pawn = game.pawn;
+    if (!game.error.empty() || !pawn || !game.player_input) throw std::runtime_error("SP00 gap start failed");
+    auto& w = session.world;
+    PadSample pad{};
+    pad.dt = 1.f / hz;
+    auto step = [&] { CHECK(session.tick_pad(pad)); };
+    auto position = [&] { return w.get_vec(pawn, "Location"); };
+    auto state = [&] { return w.get_byte(pawn, "MovementState"); };
+    for (int i = 0; i < hz; ++i) step();
+    const bool early = press == GapPress::EarlyGrab;
+    w.set_vec(pawn, "Location", {-2120.f, early ? -7893.f : -7886.f, 5915.f});
+    w.set_rot(pawn, "Rotation", {});
+    w.set_rot(pawn, "DesiredRotation", {});
+    w.set_rot(game.player_controller, "Rotation", {});
+    CHECK(place_pawn_on_floor(w, pawn));
+    for (int i = 0; i < 4; ++i) step();
+    pad.ly = 0;
+    // At ~580 u/s the final supported step ends at x = -884.82.
+    // Run the same approach and move only the L edge by one pad tick.
+    const float trigger = (early ? -990.f : -890.f) - 580.f * pad.dt;
+    for (int i = 0; i < 4 * hz && position().x < trigger; ++i) step();
+    if (press == GapPress::NextStep) {
+        step();
+        CHECK_NEAR(position().x, -884.82f, 1.f);
+    }
+    CHECK(state() == 1 && pawn_movement_info(pawn).on_floor);
+    pad.buttons = MeL1;
+    step();
+    pad.buttons = 0;
+    const auto takeoff = position();
+    if (press == GapPress::NextStep) {
+        CHECK(state() == 2 && !pawn_movement_info(pawn).on_floor);
+        CHECK(w.get_vec(pawn, "Velocity").z <= 0);
+        for (int i = 0; i < hz / 3; ++i) {
+            step();
+            CHECK(state() != 11);
+        }
+        CHECK(position().z < takeoff.z - 70.f);
+    } else {
+        CHECK(state() == 11);
+        CHECK_NEAR(takeoff.x, early ? -980.70f : -884.82f, 1.f);
+        CHECK_NEAR(w.get_vec(pawn, "Velocity").z, 630.f, .01f);
+        int hang = -1;
+        bool pulled = false;
+        for (int i = 0; i < 5 * hz && state() != 1; ++i) {
+            if (state() == 3 && hang < 0) {
+                hang = i;
+                CHECK_NEAR(w.get_vec(pawn, "MoveLedgeLocation").z, 5800.f, .1f);
+            }
+            pad.buttons = hang >= 0 && i - hang == hz / 2 ? MeL1 : 0u;
+            step();
+            pulled |= state() == 10;
+        }
+        CHECK((hang >= 0) == early && pulled == early);
+        const auto landed = position();
+        CHECK(state() == 1 && landed.x > -378.f && landed.z >= 5889.f);
+        for (int i = 0; i < hz / 2; ++i) step();
+        CHECK(state() == 1 && pawn_movement_info(pawn).on_floor && position().x > landed.x + 80.f);
+    }
+    CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
+}
+
+TEST(me_parkour_sp00_gap_press) {
+    const char* data = std::getenv("ME_SP00_DATA");
+    const char* alc = std::getenv("ME_SP00_ALC");
+    if (!data || !alc) return;
+    for (int hz : {30, 60})
+        for (auto press : {GapPress::EarlyGrab, GapPress::LastStep, GapPress::NextStep})
+            check_sp00_gap_press(data, alc, hz, press);
+}
+
 static void check_sp00_roof_run(const char* data, const char* alc, int hz, float edge) {
     MeRuntime runtime;
     if (!runtime.boot(data, "INT", [](const auto& s) { std::puts(s.c_str()); }, MeRuntime::Use::PrepareWorld))
