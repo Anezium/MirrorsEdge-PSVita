@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "core/actor_collision.h"
 #include "core/kismet.h"
 #include "core/me_parkour.h"
 #include "core/me_sp01.h"
@@ -17,7 +18,7 @@
 using namespace amr;
 
 namespace {
-void check_sp00_arc(int hz, bool running, const char* data, const char* alc) {
+void check_sp00_arc(int hz, int run_ticks, const char* data, const char* alc) {
     MeRuntime runtime;
     if (!runtime.boot(data, "INT", [](const auto& s) { std::puts(s.c_str()); }, MeRuntime::Use::PrepareWorld))
         throw std::runtime_error("SP00 jump boot failed");
@@ -32,9 +33,9 @@ void check_sp00_arc(int hz, bool running, const char* data, const char* alc) {
     PadSample pad{};
     pad.dt = 1.f / hz;
     for (int i = 0; i < hz; ++i) CHECK(session.tick_pad(pad));
-    if (running) {
+    if (run_ticks) {
         pad.ly = 0;
-        for (int i = 0; i < hz / 2; ++i) CHECK(session.tick_pad(pad));
+        for (int i = 0; i < run_ticks; ++i) CHECK(session.tick_pad(pad));
     }
     const auto approach = w.get_vec(pawn, "Velocity");
     const auto landings = pawn_movement_info(pawn).landings;
@@ -44,13 +45,17 @@ void check_sp00_arc(int hz, bool running, const char* data, const char* alc) {
     CHECK(w.get_byte(pawn, "Physics") == PHYS_Falling);
     const Vec3 launch = w.get_vec(pawn, "Velocity"), start = w.get_vec(pawn, "Location");
     CHECK_NEAR(launch.z, 630, .01);
-    if (running) CHECK(approach.x > 400 && launch.x >= approach.x);
+    if (run_ticks == 2 * hz) {
+        CHECK_NEAR(approach.x, 720, .01);
+        CHECK_NEAR(launch.x, 820, .01);
+    } else if (run_ticks) CHECK(approach.x > 400 && launch.x >= approach.x);
     else CHECK_NEAR(launch.x, 0, .01);
     PlayerCameraPOV view;
     if (!session.player_view(view, why)) throw std::runtime_error(why);
     float last = start.z, peak = 0, max_dz = 0, max_camera_dz = 0;
     bool down = false;
     int landed = 0;
+    float distance = 0;
     for (int i = 1; i <= 2 * hz; ++i) {
         if (i * 10 >= hz) {
             pad.buttons = 0;
@@ -74,8 +79,11 @@ void check_sp00_arc(int hz, bool running, const char* data, const char* alc) {
         last = pos.z;
         if (std::getenv("ME_PARKOUR_TRACE"))
             std::printf("jump hz=%d run=%d i=%d x=%.3f z=%.3f dz=%.3f camera=%.3f vx=%.2f vz=%.2f\n",
-                        hz, running, i, pos.x, pos.z, dz, view.location.z, vel.x, vel.z);
-        if (!landed && w.get_byte(pawn, "Physics") == PHYS_Walking) landed = i;
+                        hz, run_ticks, i, pos.x, pos.z, dz, view.location.z, vel.x, vel.z);
+        if (!landed && w.get_byte(pawn, "Physics") == PHYS_Walking) {
+            landed = i;
+            distance = pos.x - start.x;
+        }
         if (!landed) {
             CHECK(vel.x >= launch.x - .1f);
             CHECK_NEAR(vel.z, launch.z - 1600.f * t, .1);
@@ -83,13 +91,17 @@ void check_sp00_arc(int hz, bool running, const char* data, const char* alc) {
         }
         if (landed && i >= landed + hz / 4) break;
     }
-    CHECK(down && peak > 123 && peak < 125);
+    CHECK(down);
+    CHECK_NEAR(peak, 124.f, .05);
+    // Air steering on the first input samples adds less than one unit
+    // of travel before the full landing tick at 0.8 seconds.
+    CHECK_NEAR(distance, launch.x * .8f, run_ticks ? 1.f : .01f);
     CHECK(landed == int(std::ceil(2.f * launch.z * hz / 1600.f)));
     CHECK(w.get_byte(pawn, "MovementState") == 1 && pawn_movement_info(pawn).on_floor);
     CHECK(pawn_movement_info(pawn).landings == landings + 1);
     CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
-    std::printf("SP00 jump %d Hz running=%d peak=%.3f max dz=%.3f camera=%.3f landing=%d\n",
-                hz, running, peak, max_dz, max_camera_dz, landed);
+    std::printf("SP00 jump %d Hz run=%d vx=%.3f distance=%.3f peak=%.3f max dz=%.3f camera=%.3f landing=%d\n",
+                hz, run_ticks, launch.x, distance, peak, max_dz, max_camera_dz, landed);
 }
 }  // namespace
 
@@ -100,7 +112,7 @@ TEST(me_parkour_sp00_jump_trajectories) {
     CHECK(data && alc);
     if (!data || !alc) return;
     for (int hz : {30, 60})
-        for (bool run : {false, true}) check_sp00_arc(hz, run, data, alc);
+        for (int ticks : {0, hz / 2, 2 * hz}) check_sp00_arc(hz, ticks, data, alc);
 }
 
 static void check_sp00_roof_run(const char* data, const char* alc, int hz, float edge) {
@@ -139,7 +151,7 @@ static void check_sp00_roof_run(const char* data, const char* alc, int hz, float
     CHECK(w.get_byte(pawn, "MovementState") == 11);
     CHECK(w.get_vec(pawn, "Velocity").x >= 700);
     const auto takeoff = w.get_vec(pawn, "Location");
-    if (edge == -1400) CHECK_NEAR(takeoff.x, -1395.82f, .5f);
+    CHECK(takeoff.x >= edge - 5 && takeoff.x < edge + 25);
     pos = takeoff;
     pad.buttons = 0;
     bool landed = false;
@@ -155,9 +167,9 @@ static void check_sp00_roof_run(const char* data, const char* alc, int hz, float
             break;
         }
     }
-    CHECK(landed && pos.x > -400 && pos.x - takeoff.x > (edge < -1300 ? 1200 : 650));
+    CHECK(landed && pos.x > -400 && pos.x - takeoff.x > 570 && pos.z >= 5880);
     CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
-    if (hz != 30 || edge < -1300) return;
+    if (hz != 30 || edge != -1040) return;
     // Keep the pawn between the two duct supports (the tutorial's vent).
     auto* vent = w.linker().find("Tutorial_p.TheWorld.PersistentLevel.TdTutorialStart_3");
     CHECK(vent && w.is_live(vent));
@@ -188,10 +200,120 @@ TEST(me_parkour_sp00_roof_run) {
     const char* data = std::getenv("ME_SP00_DATA");
     const char* alc = std::getenv("ME_SP00_ALC");
     if (!data || !alc) return;
-    // Take off directly against a ramp seam and after running up the trim.
-    for (int hz : {30, 60}) check_sp00_roof_run(data, alc, hz, -1400);
-    check_sp00_roof_run(data, alc, 60, -1387);
-    check_sp00_roof_run(data, alc, 30, -1040);
+    // A full sprint travels about 646 units in the air. Launch on the
+    // ramp near its lip to clear the first gap, including the trim.
+    for (int hz : {30, 60})
+        for (float edge : {-1040.f, -1000.f}) check_sp00_roof_run(data, alc, hz, edge);
+}
+
+// Replay the authored tutorial approaches with the same button timings in
+// seconds at both rates. The move manager must enter and leave each move.
+static void check_sp00_traversal(const char* data, const char* alc, int hz, int target) {
+    MeRuntime runtime;
+    if (!runtime.boot(data, "INT", [](const auto&) {}, MeRuntime::Use::PrepareWorld))
+        throw std::runtime_error("SP00 traversal boot failed");
+    MeWorld session(runtime);
+    std::string why;
+    if (!session.prepare(alc, why)) throw std::runtime_error(why);
+    const auto game = session.start();
+    auto& w = session.world;
+    auto* pawn = game.pawn;
+    CHECK(game.error.empty() && pawn && game.player_input);
+    if (!game.error.empty() || !pawn || !game.player_input) return;
+    PadSample pad{};
+    pad.dt = 1.f / hz;
+    for (int i = 0; i < hz; ++i) CHECK(session.tick_pad(pad));
+    const bool zip = target == 28, wall = target == 5;
+    const std::string level = "Tutorial_p.TheWorld.PersistentLevel.";
+    auto* start = w.linker().find(level + (zip ? "TdZiplineVolume_0" :
+                                          wall ? "TdTutorialStart_11" : "TdTutorialStart_8"));
+    if (!start || !w.is_live(start)) throw std::runtime_error("missing SP00 approach");
+    auto pos = w.get_vec(start, "Location");
+    auto rot = w.get_rot(start, "Rotation");
+    if (zip) {
+        pos = w.get_vec(start, "Start");
+        const auto end = w.get_vec(start, "End");
+        rot.yaw = ue_round(std::atan2(end.y - pos.y, end.x - pos.x) * (32768.f / 3.14159265f));
+        pos.x += 125 * UeMath::get().cos_u(rot.yaw);
+        pos.y += 125 * UeMath::get().sin_u(rot.yaw);
+        auto floor = session.collision.trace({pos.x, pos.y, pos.z - 20}, {pos.x, pos.y, pos.z - 700});
+        CHECK(floor.hit);
+        pos.z = floor.location.z + actor_shape(w, pawn).half_extent.z + 4;
+    }
+    w.set_vec(pawn, "Location", pos);
+    w.set_rot(pawn, "Rotation", rot);
+    w.set_rot(pawn, "DesiredRotation", rot);
+    w.set_rot(game.player_controller, "Rotation", rot);
+    CHECK(place_pawn_on_floor(w, pawn));
+    const int press = zip ? 12 : wall ? 103 : 84;
+    const int release = press + (zip ? 14 : wall ? 32 : 15);
+    int frames = 0;
+    for (int i = -4; i < (zip ? 460 : 300); i += 60 / hz) {
+        pad.ly = i >= 0 && i < release ? 0 : wall && i >= 178 && i < 194 ? 255 : 128;
+        pad.buttons = i >= press && i < release ? MeL1 : zip && i >= 195 && i < 201 ? MeL2 : 0;
+        CHECK(session.tick_pad(pad));
+        if (w.get_byte(pawn, "MovementState") == target) ++frames;
+    }
+    const auto end = w.get_vec(pawn, "Location");
+    CHECK(frames >= (zip ? hz : hz / 6));
+    CHECK(zip ? end.x - pos.x > 2000 && pos.z - end.z > 1500 : pos.x - end.x > 1000);
+    CHECK(w.get_byte(pawn, "MovementState") == 1 && pawn_movement_info(pawn).on_floor);
+    CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
+}
+
+TEST(me_parkour_sp00_traversal) {
+    const char* data = std::getenv("ME_SP00_DATA");
+    const char* alc = std::getenv("ME_SP00_ALC");
+    if (!data || !alc) return;
+    for (int hz : {30, 60})
+        for (int target : {9, 5, 28}) check_sp00_traversal(data, alc, hz, target);
+}
+
+static void check_sp00_curb(const char* data, const char* alc, int hz) {
+    MeRuntime runtime;
+    if (!runtime.boot(data, "INT", [](const auto&) {}, MeRuntime::Use::PrepareWorld))
+        throw std::runtime_error("SP00 curb boot failed");
+    MeWorld session(runtime);
+    std::string why;
+    if (!session.prepare(alc, why)) throw std::runtime_error(why);
+    const auto game = session.start();
+    auto& w = session.world;
+    auto* pawn = game.pawn;
+    CHECK(game.error.empty() && pawn && game.player_input);
+    if (!game.error.empty() || !pawn || !game.player_input) return;
+    PadSample pad{};
+    pad.dt = 1.f / hz;
+    for (int i = 0; i < hz; ++i) CHECK(session.tick_pad(pad));
+    for (Vec3 start : {Vec3{-3323, -7915, 5915}, Vec3{-3097, -7949.5f, 5930}, Vec3{-3028, -7938.5f, 5926}}) {
+        // Walk, crouch from rest, then build speed before holding slide.
+        for (int target : {1, 15, 16}) {
+            w.set_vec(pawn, "Location", {start.x - (target == 16 ? 200.f : 0.f), start.y, start.z});
+            w.set_vec(pawn, "Velocity", {});
+            w.set_vec(pawn, "Acceleration", {});
+            w.set_rot(pawn, "Rotation", {});
+            w.set_rot(pawn, "DesiredRotation", {});
+            w.set_rot(game.player_controller, "Rotation", {});
+            CHECK(place_pawn_on_floor(w, pawn));
+            bool observed = false;
+            for (int i = -3; i < hz * 4 / 3; ++i) {
+                pad.ly = i >= 0 && i < hz * 7 / 6 ? 0 : 128;
+                pad.buttons = ((target == 15 && i < hz) || (target == 16 && i >= hz / 2 && i < hz)) ? MeL2 : 0;
+                CHECK(session.tick_pad(pad));
+                if (i >= 0) observed |= w.get_byte(pawn, "MovementState") == target;
+            }
+            CHECK(observed);
+            CHECK(w.get_vec(pawn, "Location").x > start.x + 75);
+            CHECK(w.get_byte(pawn, "MovementState") == 1 && pawn_movement_info(pawn).on_floor);
+        }
+    }
+    CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
+}
+
+TEST(me_parkour_sp00_curb) {
+    const char* data = std::getenv("ME_SP00_DATA");
+    const char* alc = std::getenv("ME_SP00_ALC");
+    if (!data || !alc) return;
+    for (int hz : {30, 60}) check_sp00_curb(data, alc, hz);
 }
 
 TEST(me_parkour_projects_in_3d_and_returns_segment_units) {

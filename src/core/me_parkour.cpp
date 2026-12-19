@@ -1165,7 +1165,7 @@ void align_falling(World& w, Object* pawn, Object* move, float dt) {
     v.x = dx * scale;
     v.y = dy * scale;
     if (v.z < 0 && distance < speed * dt)
-        v.z = std::max(v.z, dz / dt - actor_gravity_z(w, pawn) * dt);
+        v.z = std::max(v.z, dz / dt - me_pawn_gravity_z(w, pawn) * dt);
     w.set_vec(pawn, "Velocity", v);
     w.set_vec(pawn, "Acceleration", {});
 }
@@ -1181,7 +1181,7 @@ void advance_precise(World& w, Object* pawn, Object* move, float dt) {
     const auto goal = w.get_vec(move, "PreciseLocation");
     const Vec3 delta{goal.x - pos.x, goal.y - pos.y, goal.z - pos.z};
     const auto v = me_vault_velocity(delta, w.get_float(move, "PreciseLocationSpeed"),
-                                     w.get_vec(pawn, "Velocity").z, actor_gravity_z(w, pawn), dt, mode == 2);
+                                     w.get_vec(pawn, "Velocity").z, me_pawn_gravity_z(w, pawn), dt, mode == 2);
     w.set_vec(pawn, "Velocity", v);
     const Vec3 next{pos.x + v.x * dt, pos.y + v.y * dt, pos.z + v.z * dt};
     if (w.get_bool(pawn, "bCollideWorld")) {
@@ -1206,6 +1206,12 @@ void tick_move(World& w, Object* pawn, float dt) {
     if (!pawn || !(dt > 0)) return;
     auto* move = active_move(w, pawn);
     if (!move) return;
+    // ATdPawn 0x012c466f resets a timed modifier when it goes negative.
+    const float gravity_time = w.get_float(pawn, "GravityModifierTimer");
+    if (gravity_time > 0.f) {
+        w.set_float(pawn, "GravityModifierTimer", gravity_time - dt);
+        if (gravity_time < dt) w.set_float(pawn, "GravityModifier", 1.f);
+    }
     sample_speed(w, pawn, dt);
     // TdMove 0x011f2cf0 dispatches the script timer before advancing age.
     const float timer = w.get_float(move, "Timer");
@@ -1290,19 +1296,21 @@ void find_ledge_in_front(Vm& vm, Frame& f, Object* move, uint8_t* result) {
 }
 }  // namespace
 
-float me_jump_gravity_scale(World& w, Object* pawn) {
+float me_pawn_gravity_z(World& w, Object* pawn) {
+    // ATdPawn::GetGravityZ (GOG 0x012b0e90) multiplies the actor/volume
+    // gravity by TdPawn.GravityModifier (+0x4e8, default 1).
+    return actor_gravity_z(w, pawn) * w.get_float(pawn, "GravityModifier");
+}
+
+bool me_jump_at_wall(World& w, Object* pawn) {
     auto* jump = move_at(w, pawn, 11);
-    if (!jump) return 1.f;
-    // Keep the full reach of fast long jumps and hand plants. Ordinary
-    // free jumps keep StartJump's impulse but use a shorter ballistic arc.
-    const float speed = w.get_float(jump, "PreJumpMomentum");
-    if (speed >= w.get_float(jump, "LongJumpFastThreshold")) return 1.f;
+    if (!jump || !collision_world() || w.get_float(jump, "PreJumpMomentum") <= 0.f) return false;
     Lip lip{};
-    if (speed > 0 && collision_world()) {
-        hand_plant(w, pawn, jump, w.get_vec(pawn, "Location"), lip);
-        if (lip.actor) return 1.f;
-    }
-    return 2.f;
+    // Retain the existing hand-plant approach for a high grab target.
+    // Low trim and the takeoff ramp must never extend a running jump.
+    const auto origin = w.get_vec(pawn, "Location");
+    hand_plant(w, pawn, jump, origin, lip);
+    return lip.actor && lip.edge.z > origin.z + actor_shape(w, pawn).half_extent.z;
 }
 
 float me_slide_friction(World& w, Object* pawn) {
@@ -1688,7 +1696,7 @@ void MeParkourInput::check_traversal(MeWorld& session, Object* pawn, float dt) {
     // must not restart that timer on every tick at the terminal post.
     if (w.get_object(move, "ZipLine") != zip_ || w.get_float(move, "Timer") > 0) return;
     const auto d = slope(w, zip_, t / (zip.count - 1));
-    const float accel = std::max(w.get_float(move, "MinZipAcceleration"), actor_gravity_z(w, pawn)*d.z);
+    const float accel = std::max(w.get_float(move, "MinZipAcceleration"), me_pawn_gravity_z(w, pawn)*d.z);
     const float speed = std::max(w.get_float(move, "MinZipVelocity"), vel.x*d.x + vel.y*d.y + vel.z*d.z) + accel*dt;
     const Vec3 target{cable.x + speed*dt*d.x, cable.y + speed*dt*d.y, cable.z + speed*dt*d.z};
     const float next = me_closest_spline_point(zip.points, zip.count, target, cable);

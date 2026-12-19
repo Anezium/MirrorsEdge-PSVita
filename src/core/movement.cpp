@@ -704,7 +704,7 @@ SlideResult slide_move(World& w, CollisionWorld* cw, Object* pawn, const PawnSha
 // between two walls is still climbed.
 bool try_step_up(World& w, CollisionWorld& cw, Object* pawn, const PawnShape& s,
                  const Vec3& loc, const Vec3& delta, Vec3* out, Vec3* vel = nullptr,
-                 SlideResult* slide = nullptr) {
+                 SlideResult* slide = nullptr, bool foot_overlap = false) {
     const float max_step = max_step_height(w, pawn);
     const float walkable = walkable_floor_z(w, pawn);
     const Vec3 desired_up{loc.x, loc.y, loc.z + max_step};
@@ -715,8 +715,20 @@ bool try_step_up(World& w, CollisionWorld& cw, Object* pawn, const PawnShape& s,
     SweepHit raised, actor_hit;
     const auto filter = blocking_volume_trace_filter(pawn);
     const auto query = pawn_collision_query(w, pawn, filter);
-    const bool world_blocked = cw.line_trace(loc, desired_up, pawn_extent(s), &raised,
-                                             nullptr, -2.f, true, SweepContact::Clearance, &query);
+    bool world_blocked = cw.line_trace(loc, desired_up, pawn_extent(s), &raised,
+                                       nullptr, -2.f, true, SweepContact::Clearance, &query);
+    // Low trim already touching the feet can mask the real overhead
+    // clearance. On an ME step retry, exclude just the step-height band
+    // from the upward sweep. The raised move and drop still use full size.
+    if (foot_overlap && world_blocked && raised.time == 0.f &&
+        (raised.source == CollisionSource::StaticMesh || raised.source == CollisionSource::Convex) &&
+        s.half_height > max_step) {
+        const Vec3 offset{0, 0, max_step * .5f};
+        SweepHit upper;
+        if (!cw.line_trace(vadd(loc, offset), vadd(desired_up, offset), vsub(pawn_extent(s), offset),
+                           &upper, nullptr, -2.f, true, SweepContact::Clearance, &query))
+            world_blocked = false;
+    }
     const bool actor_blocked = actor_blocking_sweep(w, pawn, loc, desired_up, s.radius,
                                                    s.half_height, &actor_hit);
     const bool actor_first = actor_blocked && (!world_blocked || actor_hit.time <= raised.time);
@@ -965,10 +977,21 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
             // Cornered on the flat: the way on may be up a step beside a wall.
             Vec3 raised_speed = speed;
             SlideResult raised;
-            const bool ramp_wall = w.linker().profile() == GameProfile::MirrorsEdge &&
-                                   slide.floor && slide.walls && vlen_xy(slide.moved) < vlen_xy(delta) - kContactSkin;
-            if (cw && (slide.cornered || ramp_wall) && !(slide.wall.actor && slide.wall.source == CollisionSource::Synthetic) &&
-                try_step_up(w, *cw, pawn, s, start, delta, &stepped, &raised_speed, &raised)) {
+            const bool me_wall = w.linker().profile() == GameProfile::MirrorsEdge && slide.walls;
+            const bool ramp_wall = me_wall && slide.floor && vlen_xy(slide.moved) < vlen_xy(delta) - kContactSkin;
+            // A corner can push the pawn sideways or even backwards by
+            // the contact skin. Measure progress along the attempted move.
+            // Convex trim or a bevel underfoot can deflect the pawn off
+            // a narrow beam even before forward motion stops. Preserve
+            // tangential motion along glancing vertical mesh contacts.
+            const float length = vlen_xy(delta);
+            const bool stalled = vdot(slide.moved, delta) < kContactSkin * length;
+            const bool facing = vdot(first.normal, delta) < -.7f * length;
+            const bool trim = first.source == CollisionSource::Convex || first.normal.z > .5f;
+            const bool foot_overlap = me_wall && first.time == 0.f && (trim || (stalled && (!slide.floor || facing)));
+            if (cw && (slide.cornered || ramp_wall || foot_overlap) &&
+                !(slide.wall.actor && slide.wall.source == CollisionSource::Synthetic) &&
+                try_step_up(w, *cw, pawn, s, start, delta, &stepped, &raised_speed, &raised, foot_overlap)) {
                 loc = stepped;
                 vel = raised_speed;
                 slide = raised;
@@ -1067,10 +1090,16 @@ float phys_falling(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
     const auto state = me ? w.get_byte(pawn, "MovementState") : 0;
     const bool walking = me && state == 1;
     const auto previous = me ? w.get_byte(pawn, "OldMovementState") : 0;
-    const bool jumping = state == 11 || (state == 2 && previous == 11);
-    if (state == 11 && info->on_floor) info->jump_gravity_scale = me_jump_gravity_scale(w, pawn);
-    const float scale = jumping ? info->jump_gravity_scale : 1.f;
-    const float gz = me ? actor_gravity_z(w, pawn) * scale : gravity_z(w, pawn);
+    // ATdPlayerPawn::physFalling (GOG 0x012c0980) moves with v + g*dt
+    // (0x012c125a..0x012c1576), then stores 2*displacement/dt - oldV
+    // (0x012c2561..0x012c2677). In free flight this is exactly midpoint
+    // integration with 2*g. Avoid differencing rounded world coordinates.
+    const auto launch = state == 2 ? previous : state;
+    if (state == 11 && info->on_floor) info->wall_approach = me_jump_at_wall(w, pawn);
+    const bool free_jump = (launch == 33 || (launch == 11 && !info->wall_approach)) &&
+                           pawn->is_a(w.linker().find_class("TdGame.TdPlayerPawn"));
+    const float gz = free_jump ? 2.f * me_pawn_gravity_z(w, pawn)
+                               : me ? actor_gravity_z(w, pawn) : gravity_z(w, pawn);
     const float terminal = terminal_velocity(w, pawn);
     const bool spring = state == 7 || (state == 2 && previous == 7);
     const float air_control = spring && vlen_xy(vel) < .5f * w.get_float(pawn, "GroundSpeed")

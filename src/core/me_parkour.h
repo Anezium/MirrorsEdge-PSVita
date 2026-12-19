@@ -14,7 +14,8 @@ class World;
 struct Object;
 struct PadSample;
 
-float me_jump_gravity_scale(World& world, Object* pawn);
+float me_pawn_gravity_z(World& world, Object* pawn);
+bool me_jump_at_wall(World& world, Object* pawn);
 float me_slide_friction(World& world, Object* pawn);
 
 // ME-only mask; L2 and R2 are logical triggers, not physical Vita key codes.
