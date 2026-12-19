@@ -1,14 +1,17 @@
-// The streaming state machine, without packages or engine objects. The full
-// host/Vita path (package load, linker, tagged properties, actor adoption) is
-// exercised by amr_world and the Vita3K run (REPORT-N); these cases pin the
-// request, visibility and failure transitions.
+// Streaming request, visibility and failure transitions, package loading
+// and collection. The SP00 late-load case uses the optional PC data stage.
 #include <cmath>
+#include <cstdlib>
 #include <string>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
+#include "core/actor_collision.h"
 #include "core/checkpoint.h"
+#include "core/instance.h"
 #include "core/streaming.h"
+#include "core/world.h"
 #include "test.h"
 #include "pkg_builder.h"
 #include "core/script.h"
@@ -304,6 +307,43 @@ TEST(streaming_path_index_reuses_pools_across_growth_and_multiple_unloads) {
         p.compact();
     }
     CHECK_EQ(p.size(), size_t(0));
+}
+
+TEST(streaming_me_sp00_late_swing_volume_reads_the_pc_state_frame) {
+    const char* data = std::getenv("ME_SP00_DATA");
+    if (!data) return;
+    const std::string plain = std::string(data) + "/plain/";
+    const auto load = [&](const std::string& name, std::string* error) {
+        return Package::load_file(plain + name + ".upk", Package::Mode::kStream, error);
+    };
+    // Load only the script classes at startup so the real SP00 actors pass
+    // through StreamInstancer instead of the startup property reader.
+    Linker lk;
+    for (const char* name : {"Core", "Engine", "GameFramework", "Ts", "Tp", "TdGame"}) {
+        std::string error;
+        auto pkg = load(name, &error);
+        CHECK(pkg);
+        if (!pkg) return;
+        lk.add_package(std::move(pkg));
+    }
+    const bool ready = lk.link() && instantiate_all(lk, nullptr);
+    CHECK(ready);
+    if (!ready) return;
+    Vm vm(lk);
+    World world(lk, vm);
+    Streaming stream(lk, vm, world);
+    stream.set_loader(load);
+    CHECK(stream.load_asset_package("Tutorial_p"));
+    auto* bar = lk.find("Tutorial_p.TheWorld.PersistentLevel.TdSwingVolume_2");
+    CHECK(bar && (bar->flags & RF_HasStack));
+    if (!bar) return;
+    // Reading LatentAction as a 16-bit field leaves these properties at
+    // class defaults even though the package itself linked successfully.
+    const auto n = world.get_vec(bar, "WallNormal");
+    CHECK_NEAR(n.x*n.x + n.y*n.y + n.z*n.z, 1.f, .001f);
+    const auto shape = actor_shape(world, bar);
+    CHECK(shape.kind == ActorShape::Kind::Bounds);
+    CHECK(shape.component && shape.component->outer == bar);
 }
 
 TEST(streaming_linker_unload_reuses_slots_and_clears_bytecode_constants) {

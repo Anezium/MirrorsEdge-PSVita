@@ -299,11 +299,12 @@ bool StreamInstancer::parse_body(Object* o, uint8_t* buf, const Struct* src_cls,
     const uint64_t t_read = perf::on ? perf::now_us() : 0;
     Reader r = o->package->export_reader(size_t(o->export_index));
     if (perf::on) perf::add_us(perf::kInstanceBodyRead, perf::now_us() - t_read);
-    if (o->flags & RF_HasStack) {
+    const auto& summary = o->package->summary();
+    if (summary.has_state_frame(o->flags)) {
         const int32_t node = r.i32();
         r.i32();
         r.u64();
-        r.u16();
+        r.skip(summary.latent_bytes());
         const int32_t n = r.i32();
         if (!r.ok() || n < 0 || n > 4096) return false;
         r.skip(size_t(n) * 12);
