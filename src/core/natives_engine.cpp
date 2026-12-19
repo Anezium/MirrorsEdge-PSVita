@@ -7108,6 +7108,11 @@ void pawn_set_slide_base(World& w, Object* pawn, Object* base, Vec3 floor) {
 
 bool actor_set_physics(World& w, Object* actor, uint8_t physics) {
     if (!actor || !w.is_live(actor)) return false;
+    // ATdPawn::SetPhysics (0x012b0cdf) also cancels a pending edge
+    // recheck on an explicit request for the current non-walking mode.
+    if (physics != PHYS_Walking && w.linker().profile() == GameProfile::MirrorsEdge &&
+        actor->is_a(w.linker().find_class("TdGame.TdPlayerPawn")))
+        w.clear_timer(actor, names().make("SlideOffLedge"), actor);
     if (get_byte(w, actor, "Physics", 0) == physics) return false;
     set_byte(w, actor, "Physics", physics);
     if (physics == PHYS_Slide && w.get_object(actor, "Base")) {

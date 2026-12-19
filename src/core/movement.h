@@ -161,6 +161,9 @@ void retail_move_notify_blocking_hit(World&, Object* mover, const SweepHit&);
 float retail_step_pullback(float distance, bool accurate);
 constexpr float retail_step_height(float max_step) { return max_step + 2.f; }
 
+// Shared by the PC landing check and the delayed SlideOffLedge script.
+bool me_check_valid_floor(World&, Object* pawn, Vec3 direction, Vec3 normal, bool slide);
+
 constexpr float kDefaultCollisionRadius = 34.0f;
 constexpr float kDefaultCollisionHalfHeight = 78.0f;
 

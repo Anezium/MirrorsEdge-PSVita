@@ -232,7 +232,11 @@ void offset_mesh_xy(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
     vm.get_struct(f, &offset, sizeof offset);
     const bool world_space = vm.get_bool(f);
     vm.finish(f);
-    auto& w = *vm.world;
+    me_offset_mesh_xy(*vm.world, pawn, offset, world_space);
+}
+}  // namespace
+
+void me_offset_mesh_xy(World& w, Object* pawn, Vec3 offset, bool world_space) {
     if (world_space) {
         const auto r = w.get_rot(pawn, "Rotation");
         float x[3], y[3], z[3];
@@ -251,6 +255,7 @@ void offset_mesh_xy(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
     }
 }
 
+namespace {
 void set_target_mesh_z(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
     const float target = vm.get_float(f);
     const bool force = vm.get_bool(f);
@@ -461,6 +466,16 @@ void is_overlapping(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     if (result) std::memcpy(result, &hit, sizeof hit);
 }
 
+void check_valid_floor(Vm& vm, Frame& f, Object* pawn, uint8_t* result) {
+    Vec3 direction{}, normal{};
+    vm.get_struct(f, &direction, sizeof direction);
+    vm.get_struct(f, &normal, sizeof normal);
+    const bool slide = vm.get_bool(f);
+    vm.finish(f);
+    const uint32_t valid = me_check_valid_floor(*vm.world, pawn, direction, normal, slide);
+    if (result) std::memcpy(result, &valid, sizeof valid);
+}
+
 void landing_surface(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     vm.finish(f);
     auto& w = *vm.world;
@@ -533,11 +548,6 @@ void move_actor(Vm& vm, Frame& f, Object* actor, uint8_t* result) {
             SweepHit hit;
             if (collision_world()->sweep_cylinder(pos, end, radius, height, &hit, &delta, &query))
                 end = hit.location;
-            // EnlargeCollision calls Move twice. The second delta is
-            // -Floor*MaxStepHeight. Walking stores the contact *point* in
-            // Floor, but this script needs the measured contact normal.
-            const auto& info = pawn_movement_info(actor);
-            if (info.on_floor) w.set_vec(actor, "Floor", info.floor_normal);
         }
         w.set_vec(actor, "Location", end);
         moved = end.x != pos.x || end.y != pos.y || end.z != pos.z;
@@ -2189,6 +2199,7 @@ void register_me_parkour_natives(World& world, Vm& vm) {
         {"TdGame.TdHudEffect_ReactionTime.ActivateCharged", activate_charged},
         {"TdGame.TdHudEffectManager.DisplayHit", display_hit},
         {"TdGame.TdMove_Landing.IsLandingOnSoftObject", landing_surface},
+        {"TdGame.TdPlayerPawn.CheckValidFloor", check_valid_floor},
         {"TdGame.TdPawn.SetTargetMeshZ", set_target_mesh_z},
         {"TdGame.TdPawn.UpdateLegToWorldMatrix", update_leg_matrix},
         {"TdGame.TdPawn.OffsetMeshXY", offset_mesh_xy},

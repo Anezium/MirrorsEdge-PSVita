@@ -1956,9 +1956,10 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
     uint32_t best_rank = UINT32_MAX;
     const bool ray = std::fabs(extent.x) + std::fabs(extent.y) + std::fabs(extent.z) < 1e-6f;
     const uint8_t block = ray ? 1 : 2;
+    // Include the short, one-sided rays in TdPlayerPawn::CheckValidFloor.
     // Projectiles also use Clearance, with two-sided contacts.
-    const bool pawn_sweep = !ray && !only &&
-        (contact == SweepContact::Blocking || (contact == SweepContact::Clearance && cull));
+    const bool pawn_sweep = !only && ((contact == SweepContact::Blocking && (!ray || cull)) ||
+                                        (contact == SweepContact::Clearance && !ray && cull));
     const bool collect = query && query->hits;
     const bool filter_normal = cull || min_z > -2.0f;
     const SlabDirection slabs(dir);

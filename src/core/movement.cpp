@@ -787,7 +787,10 @@ bool try_step_up(World& w, CollisionWorld& cw, Object* pawn, const PawnShape& s,
 
 // --- property writes -------------------------------------------------------
 void set_floor(World& w, Object* pawn, const PawnShape& s, const SweepHit& floor) {
-    w.set_vec(pawn, "Floor", box_contact(floor, s.half_height));
+    // Both EnlargeCollision and SlideOffLedge read the normal stored by
+    // ATdPawn::physWalking (GOG 0x12bfc91). Other profiles use the point.
+    const bool me = w.linker().profile() == GameProfile::MirrorsEdge;
+    w.set_vec(pawn, "Floor", me ? floor.normal : box_contact(floor, s.half_height));
     update_actor_base(w, pawn, floor.actor);
 }
 
@@ -970,6 +973,7 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
     // that happen during this move. A checkpoint may have left the flag set.
     if (me_player_walk) w.set_bool(pawn, "bJustTeleported", false);
     Vec3 delta{vel.x * dt, vel.y * dt, 0.f};
+    const bool me = w.linker().profile() == GameProfile::MirrorsEdge;
     CollisionWorld* cw = movement_collision_for(start);
     SlideResult slide;
     if (vlen(delta) > 1e-4f) {
@@ -977,7 +981,6 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
         first.hit = trace_move(w, cw, pawn, start, delta, s, &first);
         // GOG physWalking (0x12bf9f8) has already moved to the contact.
         // Only the remaining displacement may pass over a step or ramp.
-        const bool me = w.linker().profile() == GameProfile::MirrorsEdge;
         const Vec3 step_from = me && first.hit ? first.location : start;
         const Vec3 remaining = me && first.hit ? vmul(delta, 1.f - first.time) : delta;
         const bool can_step = first.hit &&
@@ -1070,6 +1073,7 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
         // falling, and the next tick integrates gravity.
         info->on_floor = false;
         update_actor_base(w, pawn, nullptr);
+        if (me) w.clear_timer(pawn, names().make("SlideOffLedge"), pawn);
         w.set_byte(pawn, "Physics", PHYS_Falling);
     }
 
@@ -1261,6 +1265,38 @@ float phys_falling(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
             loc.z = floor.location.z;
         }
         w.set_vec(pawn, "Location", loc);
+        // ATdPlayerPawn::physFalling (0x12c1691..0x12c194b) gives a
+        // short landing time to recover. A hard fall or an excluded
+        // surface must clear the edge before accepting Landed.
+        if (me && !walking && state != 72 && delta.z < 0.f &&
+            pawn->is_a(w.linker().find_class("TdGame.TdPlayerPawn"))) {
+            const auto* landing = w.linker().find_class("TdGame.TdMove_Landing");
+            const float drop = w.get_float(pawn, "EnterFallingHeight") - loc.z;
+            const bool hard = landing && drop > w.get_float(landing->cdo, "HardLandingHeight");
+            const bool feet = w.get_bool(floor.actor, "bExludeFootMoves") ||
+                              w.get_bool(floor.component, "bDenyFootMoves");
+            const bool hands = w.get_bool(floor.actor, "bExludeHandMoves") ||
+                               w.get_bool(floor.component, "bDenyHandMoves");
+            const bool slide_now = hard || (feet && hands) || state == 25;
+            if (!me_check_valid_floor(w, pawn, delta, floor.normal, slide_now)) {
+                w.set_timer(pawn, .2f, false, names().make("SlideOffLedge"), pawn);
+                if (slide_now) {
+                    // The PC retries the unspent part of this fall once
+                    // (0x12c1901..0x12c194b, 0x12c251d). slide_move has
+                    // already slid the horizontal delta along the floor.
+                    Vec3 released = w.get_vec(pawn, "Location");
+                    const Vec3 down{0, 0, start.z + delta.z - loc.z};
+                    if (down.z < 0.f) {
+                        SweepHit next;
+                        released = trace_move(w, cw, pawn, released, down, s, &next)
+                            ? next.location : vadd(released, down);
+                        w.set_vec(pawn, "Location", released);
+                    }
+                    w.set_vec(pawn, "Velocity", {vel.x, vel.y, fall_speed});
+                    return vlen(vsub(released, start));
+                }
+            }
+        }
         const bool alice_landing = pawn->is_a(w.linker().find_class("AliceGame.AlicePawn"));
         const bool kynapse_landing = pawn->is_a(w.linker().find_class("AliceGame.AliceGameKynapsePawn"));
         if (!alice_landing && !kynapse_landing) {
@@ -1938,6 +1974,82 @@ bool predict_jump_landing(World& world, Object* pawn, Object* move, float dt) {
 }  // namespace
 
 void alice_lockon_walking_tail(World& w, Object* pawn) { lockon_walking_tail(w, pawn); }
+
+bool me_check_valid_floor(World& w, Object* pawn, Vec3 direction, Vec3 normal, bool slide) {
+    // GOG TdPlayerPawn::CheckValidFloor (0x12b6ac0) checks along and
+    // across travel. Velocity can be zero when SlideOffLedge retries.
+    const Vec3 loc = w.get_vec(pawn, "Location");
+    auto* cw = movement_collision_for(loc);
+    const float walkable = walkable_floor_z(w, pawn);
+    if (!cw || normal.z < walkable || !w.get_bool(pawn, "bCollideWorld")) return true;
+    const auto shape = pawn_shape(w, pawn);
+    direction = unit_vector({direction.x, direction.y, 0.f});
+    if (vlen_xy(direction) == 0.f) {
+        const auto yaw = w.get_rot(pawn, "Rotation").yaw;
+        const auto& math = UeMath::get();
+        direction = {math.cos_u(yaw), math.sin_u(yaw), 0.f};
+    }
+    const auto max_axis = [](Vec3 v) { return std::max(std::fabs(v.x), std::fabs(v.y)); };
+    Vec3 foot = loc;
+    foot.z -= shape.half_height + 4.f;
+    if (max_axis(normal) > 0.f)
+        foot.z -= shape.radius * (normal.x * normal.x + normal.y * normal.y) / (max_axis(normal) * normal.z);
+    const auto filter = blocking_volume_trace_filter(pawn);
+    const auto query = pawn_collision_query(w, pawn, filter);
+    auto edge = [&](Vec3 axis, Vec3& offset) {
+        // 0x12b5eb0 traces from both ends of a diameter, ten units
+        // past the cylinder on each side. Opposing faces identify a
+        // narrow cap. A single side must be outside the central band.
+        const Vec3 tangent = unit_vector(vsub(axis, vmul(normal, vdot(normal, axis))));
+        const Vec3 half = vmul(tangent, shape.radius / max_axis(direction) + 10.f);
+        const Vec3 a = vsub(foot, half), b = vadd(foot, half);
+        auto side = [&](Vec3 from, Vec3 to, SweepHit& hit) {
+            return cw->line_trace(from, to, {}, &hit, nullptr, -2.f, true, SweepContact::Blocking, &query)
+                && hit.time > 0.f && hit.normal.z < walkable;
+        };
+        SweepHit first, second;
+        const bool front = side(a, b, first), back = side(b, a, second);
+        if (!front && !back) return false;
+        const bool opposed = front && back && vdot(first.normal, second.normal) < 0.f;
+        if (opposed) {
+            const auto across = unit_vector(vsub(first.normal, second.normal));
+            if (vdot(vsub(first.location, second.location), across) >= 20.f) return false;
+            if (vlen_xy(vsub(second.location, loc)) < vlen_xy(vsub(first.location, loc))) first = second;
+        } else if (!front) first = second;
+        const Vec3 out = unit_vector({first.normal.x, first.normal.y, 0.f});
+        const float gap = vdot(vsub(loc, first.location), out);
+        if (!opposed && gap <= 10.f) return false;
+        // The PC clearance interpolates between the radius on an axis
+        // and the diagonal support of the same box (0x12b67e3).
+        const float reach = shape.radius * (1.f + .828427f * std::fabs(out.x * out.y)) + 2.f;
+        if (reach <= gap) return false;
+        offset = vmul(out, reach - gap);
+        return true;
+    };
+    Vec3 offset{};
+    if (!edge(direction, offset) && !edge({direction.y, -direction.x, 0}, offset)) return true;
+
+    // Check for a neighbouring tread or roof within the step range,
+    // then sweep the proposed move against both geometry and actors.
+    const auto dest = vadd(loc, offset);
+    const auto end = vsub(dest, {0, 0, retail_step_height(max_step_height(w, pawn))});
+    SweepHit hit;
+    const Vec3 extent{shape.radius, shape.radius, shape.half_height};
+    if (cw->line_trace(dest, end, extent, &hit, nullptr, -2.f, true, SweepContact::Blocking, &query) &&
+        (hit.time <= 0.f || hit.normal.z >= walkable)) return true;
+    if (slide) {
+        if (trace_move(w, cw, pawn, loc, offset, shape, &hit)) return true;
+        w.set_vec(pawn, "Location", dest);
+        // A hard fall can still be airborne when SlideOffLedge runs.
+        // Only a new contact may supply a walkable normal for that retry.
+        w.set_vec(pawn, "Floor", {});
+        g_pawn_info[pawn].on_floor = false;
+        update_actor_base(w, pawn, nullptr);
+        me_offset_mesh_xy(w, pawn, vmul(offset, -1.f), true);
+        w.set_float(pawn, "EvadeTimer", .2f);
+    }
+    return false;
+}
 
 Vec3 retail_step_project(Vec3 delta, Vec3 normal, float time) {
     normal.z = 0.f;
