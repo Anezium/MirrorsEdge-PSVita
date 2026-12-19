@@ -66,6 +66,11 @@ struct Course {
             hud.tick((frame + 1) * 1000 / hz - frame * 1000 / hz);
             ++frame;
             if (!session.tick_pad(pad)) throw std::runtime_error("SP00 tick stopped");
+            // After the initial camera turn, check the whole descent and the
+            // vault handoff, including the time between pose snapshots.
+            if (frame % 4 == 0 && focus() && runner.time() > .25f &&
+                (playing("movementtutorial_route1") || playing("movementtutorial_route2")))
+                check_view(.90f);
         }
     }
     void run_x(float x) {
@@ -127,15 +132,17 @@ struct Course {
         CHECK(high - low > 100.f);
         CHECK(std::abs(low - root.z) < 70.f);
     }
-    float alignment() const {
+    void check_view(float minimum = .96f) const {
         PlayerCameraPOV view;
         std::string error;
         if (!session.player_view(view, error)) throw std::runtime_error(error);
         const auto head = bone("Neck");
         float forward[3];
         rot_to_vector(view.rotation.pitch, view.rotation.yaw, forward);
-        return ((head.x - view.location.x) * forward[0] + (head.y - view.location.y) * forward[1] +
-                (head.z - view.location.z) * forward[2]) / distance(head, view.location);
+        const float dot = (head.x - view.location.x) * forward[0] + (head.y - view.location.y) * forward[1] +
+                          (head.z - view.location.z) * forward[2];
+        CHECK(dot > minimum * distance(head, view.location));
+        CHECK(!session.collision.trace(view.location, head, {}, g.pawn).hit);
     }
     void check_later_route(int number, const char* event) {
         const auto run = "movementtutorial_route" + std::to_string(number);
@@ -220,7 +227,7 @@ TEST(me_celeste_sp00_drop_and_camera_from_checkpoint) {
         r.check_controls(true);
         r.hold(70);
         r.check_visible();
-        CHECK(r.alignment() > .96f);
+        r.check_view();
         CHECK(distance(start, r.bone("root")) < 250.f);
         const auto anchor = r.pawn();
         CHECK(distance(anchor, start) < 280.f);
@@ -231,7 +238,7 @@ TEST(me_celeste_sp00_drop_and_camera_from_checkpoint) {
         CHECK(r.playing("movementtutorial_route1"));
         r.check_controls(true);
         CHECK(distance(r.pawn(), anchor) < 2.f);
-        CHECK(r.alignment() > .96f);
+        r.check_view();
         r.check_visible();
         const auto down = r.bone("root");
         CHECK(down.z < start.z - 600.f);
@@ -278,7 +285,7 @@ TEST(me_celeste_sp00_drop_and_camera_from_checkpoint) {
         r.hold(70);
         CHECK_EQ(r.challenge(), 8);
         CHECK(r.playing("movementtutorial_route2"));
-        CHECK(r.alignment() > .96f);
+        r.check_view();
         CHECK(r.bone("root").x < end.x - 700.f);
         r.check_controls(true);
         r.check_visible();
@@ -355,7 +362,7 @@ TEST(me_celeste_sp00_direct_approach_30hz) {
         CHECK_EQ(r.challenge(), 5);
         r.check_controls(true);
         CHECK(r.playing("movementtutorial_route1"));
-        CHECK(r.alignment() > .96f);
+        r.check_view();
         r.check_visible();
         // A light restart while watching the demonstration must keep the
         // active run and its release event, even though the view has moved.
@@ -363,7 +370,7 @@ TEST(me_celeste_sp00_direct_approach_30hz) {
         r.hold(280);
         r.check_controls(true);
         CHECK(r.playing("movementtutorial_route1"));
-        CHECK(r.alignment() > .96f);
+        r.check_view();
         r.check_visible();
         r.hold(176);
         CHECK(r.playing("movementtutorial_stand2"));
@@ -377,7 +384,7 @@ TEST(me_celeste_sp00_direct_approach_30hz) {
         CHECK_EQ(r.challenge(), 5);
         CHECK(r.playing("movementtutorial_stand2"));
         CHECK(distance(r.bone("root"), end) < 3.f);
-        CHECK(r.alignment() > .96f);
+        r.check_view();
         r.check_controls(false);
         r.check_visible();
     });
