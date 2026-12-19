@@ -48,6 +48,7 @@ enum : uint32_t {
     kMaterialModulate = 16,
     kMaterialVertexLight = 32,
     kMaterialRunnerVision = 64,
+    kMaterialConstantOpacity = 128,  // VSC1 v3: flags bits 8..15 hold UNORM8 alpha
 };
 
 // Coefficient scenes retain the cooked binding/affine as metadata: source UV2
@@ -70,6 +71,10 @@ struct SceneMaterial {
     uint32_t flags = 0;
     std::string name;
     float loi_color[3] = {};  // v3 material bytes 12..23, when kMaterialRunnerVision is set
+
+    float opacity() const {
+        return (flags & kMaterialConstantOpacity) ? float((flags >> 8) & 255) / 255.f : 1.f;
+    }
 };
 
 // Scene file header flags.

@@ -14,6 +14,7 @@
 #include "core/me_runtime.h"
 #include "core/texture.h"
 #include "test.h"
+#include "vita/me_scene_material.h"
 #include "vita/post_lut.h"
 #include "vita/scene_batch.h"
 
@@ -176,6 +177,104 @@ TEST(me_sp00_wire_fence_uses_the_authored_opacity_input) {
             }
         }
         CHECK(wires == 3);
+    }
+}
+
+TEST(me_scene_literal_opacity_preserves_material_and_binding) {
+    SceneData scene, loaded;
+    scene.flags = kScene16BitLocalIndices | kSceneBakedIrradiance | kSceneDistinctMaterials;
+    scene.vertices.resize(3);
+    scene.indices = {0, 1, 2};
+    scene.draws = {{0, 0, 3, 0, 3, 0}};
+    auto& binding = scene.bindings.emplace_back();
+    binding.actor = "Mover";
+    binding.component = "Mover.Mesh";
+    binding.level = "Level";
+    for (int i = 0; i < 4; ++i) binding.baked_actor[5*i] = 1.f;
+    scene.materials = {{-1, kMaterialTranslucent | kMaterialConstantOpacity, "Transparent"},
+                       {-1, kMaterialTranslucent, "No literal"},
+                       {0, kMaterialTranslucent | kMaterialConstantOpacity | (64u << 8), "Glass"}};
+    scene.textures = {"Shared.vtex"};
+    amr::vita::apply_me_opacity(scene.materials[1], nullptr);
+    char path[] = "/tmp/me-opacity-XXXXXX";
+    const int fd = mkstemp(path);
+    CHECK(fd >= 0);
+    if (fd < 0) return;
+    close(fd);
+    std::string error;
+    amr::me::write_scene(path, scene);
+    CHECK(load_scene_file(path, &loaded, &error));
+    if (loaded.materials.size() == 3 && loaded.draws.size() == 1) {
+        CHECK(loaded.materials[0].opacity() == 0.f && loaded.draws[0].binding_index == 0);
+        CHECK(loaded.materials[1].opacity() == 1.f);
+        CHECK(loaded.materials[2].texture_index == 0);
+        CHECK_NEAR(loaded.materials[2].opacity(), .25f, .002f);
+    } else CHECK(false);
+    scene.materials[0].flags = kMaterialConstantOpacity;  // never hide opaque geometry
+    amr::me::write_scene(path, scene);
+    CHECK(!load_scene_file(path, &loaded, &error));
+    std::remove(path);
+}
+
+TEST(me_sp00_slide_preserves_the_duct_and_transparent_mover) {
+    using namespace amr;
+    const char* dir = std::getenv("ME_SCENE_DIR");
+    if (!dir) return;
+    SceneData scene;
+    std::string error;
+    CHECK(load_scene_file(std::string(dir) + "/SP00.vsc", &scene, &error));
+    // The supplied route looks along +X. Intersect the actual draw triangles
+    // at the sliding eye and at standing height, not just their bounds.
+    auto hit = [&](const SceneDraw& d, float x, float y, float z) {
+        auto vertex = [&](size_t i) -> const SceneVertex& {
+            return scene.vertices.at(d.first_vertex + scene.indices.at(d.first_index + i));
+        };
+        for (size_t i = 0; i < d.index_count; i += 3) {
+            const auto& a = vertex(i);
+            const auto& b = vertex(i + 1);
+            const auto& c = vertex(i + 2);
+            const float det = (b.y-a.y)*(c.z-a.z) - (b.z-a.z)*(c.y-a.y);
+            if (std::abs(det) < 1.e-6f) continue;
+            const float u = ((y-a.y)*(c.z-a.z) - (z-a.z)*(c.y-a.y)) / det;
+            const float v = ((z-a.z)*(b.y-a.y) - (y-a.y)*(b.z-a.z)) / det;
+            const float at = a.x + u*(b.x-a.x) + v*(c.x-a.x);
+            if (u >= 0 && v >= 0 && u+v <= 1 && x < at && at < 1450) return true;
+        }
+        return false;
+    };
+    int proxies = 0, slide = 0, standing = 0;
+    for (const auto& d : scene.draws) {
+        if (d.material_index < 0) continue;
+        const auto& m = scene.materials.at(d.material_index);
+        if (m.name == "PX_LightBlockMeshes.Materials.BlankBsp") {
+            CHECK(d.binding_index >= 0 && (m.flags & kMaterialTranslucent));
+            CHECK(m.opacity() == 0 && m.texture_index == -1);
+            ++proxies;
+        }
+        if (hit(d, 979.22f, -7947.51f, 5843.04f)) {
+            CHECK(m.opacity() == 0);
+            ++slide;
+        }
+        if (hit(d, 390.03f, -7951.45f, 5914.22f)) {
+            CHECK(m.opacity() == 1 && (m.flags & kMaterialRunnerVision));
+            CHECK(m.loi_color[0] == 1.5f && m.loi_color[1] == 0 && m.loi_color[2] == 0);
+            ++standing;
+        }
+        if (m.name == "VH_Stationary.S_Crane_01.M_Crane_Glass")
+            CHECK_NEAR(m.opacity(), .25f, .002f);
+    }
+    CHECK(proxies == 2 && slide == 1 && standing == 1);
+
+    if (const char* root = std::getenv("ME_DATA_ROOT")) {
+        MeRuntime runtime;
+        const bool ok = runtime.boot(root, "INT", [](const auto&) {}, MeRuntime::Use::Runtime);
+        CHECK(ok);
+        if (!ok) return;
+        const auto cooked = scene.materials;
+        for (auto& m : scene.materials) m.flags &= ~(kMaterialConstantOpacity | (255u << 8));
+        restore_me_opacity(scene, runtime.linker);
+        for (size_t i = 0; i < cooked.size(); ++i)
+            CHECK(scene.materials[i].flags == cooked[i].flags);
     }
 }
 

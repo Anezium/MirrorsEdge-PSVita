@@ -506,6 +506,21 @@ bool is_level_texture(const Object* texture) {
 
 bool is_material_object(const Object* object) { return is_material_class(object); }
 
+std::optional<float> me_constant_opacity(Object* material) {
+    for (int depth = 0; material && depth < 16; ++depth, material = parent_of(material)) {
+        if (!class_named(material, "Material")) continue;
+        if (get_byte(material, "BlendMode", 0) != int(MaterialBlend::Translucent)) break;
+        auto* literal = pc_input(material, "Opacity");
+        if (!class_named(literal, "MaterialExpressionConstant")) break;
+        // Zero is a valid inherited CDO value. A missing field must never
+        // turn an unresolved material into an invisible one.
+        const float value = pc_value(literal, "R", PropKind::Float, NAN);
+        if (std::isfinite(value)) return std::clamp(value, 0.f, 1.f);
+        break;
+    }
+    return std::nullopt;
+}
+
 bool me_roof_inputs(const MaterialInfo& info, Object*& dirt, Object*& mask) {
     auto* enabled = pc_input(info.material, "DiffuseColor");
     auto* lerp = pc_input(enabled, "A");

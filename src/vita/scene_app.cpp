@@ -20,6 +20,7 @@
 #include "vita/me_characters.h"
 #include "vita/me_hud_gxm.h"
 #include "vita/me_pad_replay.h"
+#include "vita/me_scene_material.h"
 #include "vita/me_sp01_vita.h"
 #endif
 #include "vita/camera.h"
@@ -147,6 +148,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
              unsigned(scene.translucent_draws()));
 
 #ifdef ME_VITA
+    if (options.me_world) restore_me_opacity(scene, options.me_world->world.linker());
+    if (options.me_sp01) restore_me_opacity(scene, options.me_sp01->story().scene.world.linker());
     SceneBindingPlan plan(scene.bindings);
 #endif
     const auto init_start = now_us();

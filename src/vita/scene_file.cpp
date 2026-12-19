@@ -360,6 +360,12 @@ bool load_scene_impl(const std::string& path, SceneData* out_scene,
         m.texture_index = rdi32(p);
         m.flags = rd32(p + 4);
         const uint32_t name_offset = rd32(p + 8);
+        if ((m.flags & kMaterialConstantOpacity) &&
+            (version != 3 || !(m.flags & kMaterialTranslucent) ||
+             (m.flags & (kMaterialMasked | kMaterialAdditive | kMaterialModulate)))) {
+            if (error) *error = "invalid constant opacity material";
+            return false;
+        }
         if (m.flags & kMaterialRunnerVision) {
             for (int k = 0; k < 3; ++k) {
                 const float c = rdf(p + 12 + k * 4);

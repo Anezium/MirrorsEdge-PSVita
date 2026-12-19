@@ -1427,6 +1427,27 @@ bool Renderer::build_textures(const SceneData& scene, const std::string& texture
         for (size_t n = 0; n < names.size(); ++n) {
             if (names[n] == scene.textures[size_t(ti)]) {
                 material_texture_[m] = slot_of_name[n];
+                // A constant Opacity pin replaces sampled alpha. Make a
+                // descriptor over the same bytes so other uses of the
+                // diffuse (including masked draws) keep their own alpha.
+                if (slot_of_name[n] >= 0 && (scene.materials[m].flags & kMaterialConstantOpacity)) {
+                    Texture view = textures_[size_t(slot_of_name[n])];
+                    auto format = sceGxmTextureGetFormat(&view.gxm);
+                    switch (format) {
+                    case SCE_GXM_TEXTURE_FORMAT_UBC1: format = SCE_GXM_TEXTURE_FORMAT_UBC1_1BGR; break;
+                    case SCE_GXM_TEXTURE_FORMAT_UBC2: format = SCE_GXM_TEXTURE_FORMAT_UBC2_1BGR; break;
+                    case SCE_GXM_TEXTURE_FORMAT_UBC3: format = SCE_GXM_TEXTURE_FORMAT_UBC3_1BGR; break;
+                    case SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_BGRA: format = SCE_GXM_TEXTURE_FORMAT_U8U8U8X8_BGR1; break;
+                    case SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ARGB: format = SCE_GXM_TEXTURE_FORMAT_X8U8U8U8_1RGB; break;
+                    default: break;
+                    }
+                    if (sceGxmTextureSetFormat(&view.gxm, format) < 0) {
+                        error_ = "could not bind constant opacity: " + scene.materials[m].name;
+                        return false;
+                    }
+                    material_texture_[m] = int(textures_.size());
+                    textures_.push_back(view);
+                }
                 break;
             }
         }
@@ -3265,7 +3286,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         const float gain = m && (m->flags & kMaterialVertexLight) ? vertex_exposure_ : exposure_;
         for (int k = 0; k < 3; ++k)
             tint[k] = gain * (highlight ? m->loi_color[k] : slot >= 0 ? 1.f : .1f);
-        tint[3] = 1.f;
+        tint[3] = m ? m->opacity() : 1.f;
     };
 
     // Classify visible scene draws once into opaque, masked and blended buckets
@@ -3282,6 +3303,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
             material = &scene_materials_[size_t(draw.material_index)];
         const uint32_t flags = material ? material->flags : 0;
         if (flags & (kMaterialTranslucent | kMaterialAdditive | kMaterialModulate)) {
+            // Straight alpha with depth writes off has no effect at zero.
+            if ((flags & kMaterialConstantOpacity) && material->opacity() == 0.f) continue;
             const float* c = &draw_centers[i * 3];
             float moved[3];
             if (!qualification_ && draw.binding_index >= 0) {

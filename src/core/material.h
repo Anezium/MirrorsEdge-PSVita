@@ -23,6 +23,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -71,6 +72,10 @@ struct MaterialInfo {
 // Resolves one material object. Never returns a texture from a cube sample or
 // a lightmap; those are not diffuse colour.
 MaterialInfo resolve_material(Linker& lk, Object* material);
+
+// Only an actual scalar literal connected to the PC Opacity pin. An absent
+// pin, a parameter, and a texture sample all have different semantics.
+std::optional<float> me_constant_opacity(Object* material);
 
 // Verify the SP00 roof's active static switches, source UV and tile rates
 // before replacing its three samples with one periodic offline composite.
