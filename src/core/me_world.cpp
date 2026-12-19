@@ -105,6 +105,18 @@ void previous_scene(Vm& vm, Frame& f, Object* scene, uint8_t* result) {
     if (result) std::memcpy(result, &previous, sizeof previous);
 }
 
+// MeHud has no PC scene instances for chapter supers. InstantOpenScene
+// checks the output handle before it installs delegates or calls OpenScene.
+void initialize_scene(Vm& vm, Frame& f, Object*, uint8_t* result) {
+    vm.get_object(f);  // SceneToOpen
+    vm.get_object(f);  // Player
+    Object* scene = nullptr;
+    auto* out = vm.get_ref(f, reinterpret_cast<uint8_t*>(&scene));
+    vm.finish(f);
+    if (out) put_object(out, nullptr);
+    if (result) put_bool(result, false);
+}
+
 void close_scene(Vm& vm, Frame& f, Object* client, uint8_t* result) {
     auto* scene = vm.get_object(f);
     vm.finish(f);
@@ -334,7 +346,9 @@ void get_aa_target(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     if (result) put_object(result, target);
 }
 
-void register_pc_startup(Vm& vm) {
+}  // namespace
+
+void register_me_pc_startup_natives(Vm& vm) {
     const struct { const char* path; NativeFn fn; } entries[] = {
         {"Core.Object.QuatFromRotator", from_rotator},
         {"Engine.Camera.CheckViewTarget", check_view_target},
@@ -342,6 +356,7 @@ void register_pc_startup(Vm& vm) {
         {"Engine.GameUISceneClient.FindSceneByTag", find_scene},
         {"Engine.UIScene.IsSceneActive", scene_active},
         {"Engine.UIScene.GetPreviousScene", previous_scene},
+        {"Engine.UISceneClient.InitializeScene", initialize_scene},
         {"Engine.UISceneClient.CloseScene", close_scene},
         {"Engine.GameInfo.IsPhysXEnhanced", physx_enhanced},
         {"Engine.WorldInfo.GetModifiedPostProcessSettings", modified_post},
@@ -370,7 +385,6 @@ void register_pc_startup(Vm& vm) {
             throw std::runtime_error("incomplete PC tilt input bindings for " + owner);
     }
 }
-}  // namespace
 
 void instance_me_meshes(World& world) {
     auto& lk = world.linker();
@@ -493,7 +507,7 @@ bool MeWorld::prepare(const std::string& directory, std::string& error) {
             }
         }
     }
-    register_pc_startup(*runtime_.vm);
+    register_me_pc_startup_natives(*runtime_.vm);
     register_me_player_natives(*runtime_.vm);
     register_me_parkour_natives(world, *runtime_.vm);
     runtime_.vm->me_state = &state_;
@@ -557,7 +571,7 @@ MeHudAction MeWorld::press_hud(MeHudKey key) {
         auto* pawn = world.get_object(player_->controller(), "Pawn");
         // ETutorialEvents.ETE_ObjectivesShown is an int in the v536 pawn ABI.
         // Let the listener test its own checkpoint, including volume membership.
-        if (!world.event_parms(pawn, "OnTutorialEvent", [](Function* fn, uint8_t* args) {
+        if (pawn && !world.event_parms(pawn, "OnTutorialEvent", [](Function* fn, uint8_t* args) {
             auto* p = fn->find_prop(names().make("TutorialEvent"));
             if (!p || p->pk != PropKind::Int) throw std::runtime_error("invalid tutorial event ABI");
             constexpr int32_t shown = 20;
@@ -595,8 +609,8 @@ bool MeWorld::player_view(PlayerCameraPOV& view, std::string& error) {
     else {
         auto* pc = player_->controller();
         auto* pawn = world.get_object(pc, "Pawn");
-        if (!world.is_live(pc) || !world.is_live(pawn) || world.get_object(pc, "myPawn") != pawn ||
-            world.get_object(pawn, "Controller") != pc ||
+        if (!world.is_live(pc) || (pawn && (!world.is_live(pawn) ||
+            world.get_object(pc, "myPawn") != pawn || world.get_object(pawn, "Controller") != pc)) ||
             world.get_object(player_->player_camera(), "PCOwner") != pc)
             error = "lost tutorial possession or camera owner";
         else if (!player_->camera_pov(&view) || !std::isfinite(state_.near_clip) || state_.near_clip <= 0)

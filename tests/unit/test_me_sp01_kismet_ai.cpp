@@ -2,8 +2,10 @@
 // possessed bots and the helicopter, and ticking the world must stay free of
 // VM errors and missing natives. The test is gated on ME_SP01_DATA/STAGE like
 // the other SP01 receipts; without retail data it passes vacuously.
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <stdexcept>
 #include <string>
 
 #include "core/kismet.h"
@@ -31,6 +33,61 @@ int live_count(World& w, const char* type) {
 }
 
 }  // namespace
+
+TEST(me_sp01_playable_start_and_pause_reload) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_SP01_STAGE");
+    if (!data && !stage) return;
+    CHECK(data && stage);
+    if (!data || !stage) return;
+    const std::string root(stage);
+    const auto levels = sp01::read_levels(root + "/zone0.levels");
+    MeRuntime rt;
+    sp01::boot(rt, data, root + "/plain", levels, "FRA");
+    sp01::Session session(rt);
+    session.prepare(levels, root);
+    auto& hud = session.enable_hud(MeHudLanguage::FRA);
+    const auto game = session.start();
+    CHECK(game.error.empty());
+    auto& w = session.scene.world;
+    bool supers = false;
+    session.set_action_observer([&](Object* node, int) {
+        if (node && node->cls == rt.linker.find_class("TdGame.SeqAct_TdSupersMessage")) supers = true;
+    });
+    std::string why;
+    if (!session.advance_to_playable_start(why)) throw std::runtime_error(why);
+    auto pawn = [&] { return w.get_object(game.player_controller, "Pawn"); };
+    auto* rooftop = pawn();
+    CHECK(rooftop && rooftop != game.pawn);
+    CHECK(session.active_checkpoint() == "After_Intro");
+    CHECK(!session.scene.collision.level("Edge_Pt1_CS"));
+    const auto pos = w.get_vec(rooftop, "Location");
+    std::printf("    After_Intro %.2f %.2f %.2f\n", pos.x, pos.y, pos.z);
+    CHECK(std::abs(pos.x - 19309.4f) < 1.f && std::abs(pos.y + 3009.49f) < 1.f);
+    CHECK(std::abs(pos.z - 8520.f) < 5.f);
+    PadSample pad;
+    pad.dt = 1.f / 60;
+    pad.ly = 0;
+    for (int i = 0; i < 180; ++i) CHECK(session.tick(pad));
+    CHECK(supers);
+    CHECK(pawn() == rooftop);
+    CHECK(w.get_vec(rooftop, "Location").x < pos.x - 100.f);
+    for (const auto& e : w.event_errors()) std::printf("    error %s\n", e.first.c_str());
+    for (const auto& n : w.vm().missing_natives()) std::printf("    missing %s\n", n.c_str());
+    CHECK(session.press_hud(MeHudKey::Select) == MeHudAction::Objectives);
+    CHECK(session.press_hud(MeHudKey::Circle) == MeHudAction::Resume);
+    const auto key = names().make("XboxTypeS_A");
+    CHECK(update_input_key_level(game.player_input, key, InputKeyEvent::Pressed));
+    CHECK(session.press_hud(MeHudKey::Start) == MeHudAction::Pause);
+    session.press_hud(MeHudKey::Down);
+    CHECK(session.press_hud(MeHudKey::Cross) == MeHudAction::LastCheckpoint);
+    CHECK(hud.state().menu == MeHudMenu::None);
+    CHECK(!input_key_is_down(game.player_input, key));
+    CHECK(w.is_live(pawn()) && pawn() != rooftop);
+    CHECK(std::abs(w.get_vec(pawn(), "Location").x - pos.x) < 1.f);
+    CHECK(w.event_errors().empty());
+    CHECK(w.vm().missing_natives().empty());
+}
 
 TEST(me_sp01_td_factories_spawn_possessed_bots_and_helicopter) {
     const char* data = std::getenv("ME_SP01_DATA");

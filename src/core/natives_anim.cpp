@@ -629,6 +629,8 @@ void register_anim_natives(Vm& vm, World& world) {
         {"Engine.AnimNodeSequence.GetNormalizedPosition", n_GetNormalizedPosition},
         {"Engine.AnimNodeSequence.GetTimeLeft", n_GetTimeLeft},
         {"Engine.AnimNodeSequence.GetGlobalPlayRate", n_GetGlobalPlayRate},
+        {"Engine.AnimNodeSlot.SetRootBoneAxisOption", n_SetRootBoneAxisOption},
+        {"Engine.AnimNodeSlot.SetRootBoneRotationOption", n_SetRootBoneRotationOption},
         {"Engine.AnimNodeSequence.SetRootBoneAxisOption", n_SetRootBoneAxisOption},
         {"Engine.AnimNodeSequence.SetRootBoneRotationOption", n_SetRootBoneRotationOption},
         {"Engine.AnimNode.FindAnimNode", n_FindAnimNode},

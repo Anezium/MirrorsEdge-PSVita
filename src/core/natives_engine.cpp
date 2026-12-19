@@ -2673,7 +2673,7 @@ void n_BreakableIsValidDamageType(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 
 // SPEC-particles: initialize the breakable's channel mask before copying it
 // to the component. The cooked break script owns the spawn and template.
-void n_BreakableSetParticlesLighting(Vm& vm, Frame& f, Object* self, uint8_t*) {
+[[maybe_unused]] void n_BreakableSetParticlesLighting(Vm& vm, Frame& f, Object* self, uint8_t*) {
     Object* emitter = vm.get_object(f);
     vm.finish(f);
     if (!self || !self->props || !emitter) return;
@@ -4350,7 +4350,7 @@ void n_EnableTranslateIK(Vm& vm, Frame& f, Object* self, uint8_t*) {
 
 // GameBreakableActor's authored DamageTypes array is an exact class
 // allowlist. Visibility and break-step selection stay in TakeDamage.
-void n_IsValidBreakableDamageType(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+[[maybe_unused]] void n_IsValidBreakableDamageType(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     Object* damage_type = vm.get_object(f);
     vm.finish(f);
     World& world = W(vm, f);
@@ -4836,7 +4836,7 @@ Vec3 vec_sub(const Vec3& a, const Vec3& b) { return Vec3{a.x - b.x, a.y - b.y, a
 Vec3 vec_scale(const Vec3& a, float s) { return Vec3{a.x * s, a.y * s, a.z * s}; }
 float vec_dot(const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
 float vec_size2d_sq(const Vec3& a) { return a.x * a.x + a.y * a.y; }
-Vec3 vec_on(Object* o, const char* name) {
+[[maybe_unused]] Vec3 vec_on(Object* o, const char* name) {
     Vec3 v{};
     Property* p = class_prop(o, name);
     if (p && p->pk == PropKind::Struct && o && o->props) std::memcpy(&v, o->props + p->offset, 12);
@@ -5841,7 +5841,7 @@ void psc_set_param(Object* self, Name pname, uint8_t param_type, const uint8_t* 
 Object* pawn_controller(World& w, Object* self, Object* opt) {
     return opt ? opt : obj_ref(w, self, "Controller");
 }
-bool is_player_controller(Vm& vm, Object* c) {
+[[maybe_unused]] bool is_player_controller(Vm& vm, Object* c) {
     if (!c) return false;
     Class* pc = vm.linker().find_class("Engine.PlayerController");
     return pc && c->is_a(pc);
@@ -6649,6 +6649,19 @@ void n_ResolveRBState(Vm& vm, Frame& f, Object*, uint8_t*) {
     vm.finish(f);
 }
 
+void n_ResetInput(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    auto* player = vm.world->local_player();
+    if (player && player->player_input() == self) {
+        player->release_live_keys();
+        player->begin_frame();
+    }
+    auto* p = vm.world->prop_of(self, "PressedKeys");
+    auto* inner = p && p->pk == PropKind::Array ? prop_inner(p) : nullptr;
+    if (inner && inner->pk == PropKind::Name)
+        array_resize(*reinterpret_cast<ScriptArray*>(self->props + p->offset), 0, sizeof(Name));
+}
+
 void n_SetRBPosition(Vm& vm, Frame& f, Object*, uint8_t*) {
     Vec3 position{};
     vm.get_struct(f, &position, sizeof position);
@@ -6778,7 +6791,7 @@ void n_CanBecomeDynamic(Vm& vm, Frame& f, Object* self, uint8_t* result) {
 // sister portal (or a scene-capture portal component) the input is returned
 // unchanged, exactly as the engine does; with both, the source->sister
 // rotation/translation is applied (the hit location with the X mirror).
-void n_TransformVectorDir(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+[[maybe_unused]] void n_TransformVectorDir(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Vec3 v{};
     vm.get_struct(f, &v, sizeof v);
     vm.finish(f);
@@ -6804,7 +6817,7 @@ void n_TransformVectorDir(Vm& vm, Frame& f, Object* self, uint8_t* r) {
                    local.x * dx[2] + local.y * dy[2] + local.z * dz[2]};
     if (r) put_vec(r, out);
 }
-void n_TransformHitLocation(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+[[maybe_unused]] void n_TransformHitLocation(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Vec3 hit{};
     vm.get_struct(f, &hit, sizeof hit);
     vm.finish(f);
@@ -7067,7 +7080,10 @@ void register_checkpoint_natives(Vm& vm) {
 
 void register_engine_actor_natives(Vm& vm, World& world) {
     const bool pc = vm.linker().profile() == GameProfile::MirrorsEdge;
-    if (!pc) {
+    if (pc) {
+        vm.register_native("Engine.Input.ResetInput", n_ResetInput);
+        vm.register_native("Engine.KActor.ResolveRBState", n_ResolveRBState);
+    } else {
         register_previous_ability_camera_natives(vm);
         register_weapon_melee_natives(vm);
         register_npc_projectile_natives(vm);

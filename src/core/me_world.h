@@ -15,6 +15,7 @@
 
 namespace amr {
 struct MeRuntime;
+void register_me_pc_startup_natives(Vm& vm);
 void register_me_player_natives(Vm& vm);
 
 struct MeNativeState {

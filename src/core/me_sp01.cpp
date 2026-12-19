@@ -19,189 +19,9 @@
 
 namespace amr::sp01 {
 namespace {
-// PC startup bindings from me_world.cpp are private to its SP00 loader.
-// Keep the same wrappers here until the two loaders share a registration API.
-void from_rotator(Vm& vm, Frame& f, Object*, uint8_t* result) {
-    Rot3 angles{};
-    vm.get_struct(f, &angles, sizeof angles);
-    vm.finish(f);
-    // PC 0x01147d10 constructs a rotation matrix, then an XYZW quaternion.
-    static_assert(sizeof(Quat) == 16);
-    const Quat value = quat_from_rot(angles);
-    if (result) std::memcpy(result, &value, sizeof value);
-}
-
-void online_subsystem(Vm& vm, Frame& f, Object*, uint8_t* result) {
-    vm.finish(f);
-    if (!vm.world) vm.fail(&f, "missing game world for online subsystem query");
-    auto* engine = vm.world->game_engine();
-    auto* value = vm.world->get_object(engine, "OnlineSubsystem");
-    if (result) std::memcpy(result, &value, sizeof value);
-}
-
-void physx_enhanced(Vm& vm, Frame& f, Object*, uint8_t* result) {
-    vm.finish(f);
-    // 0x00eedf10 returns the hardware PhysX flag. Our CPU collision provider
-    // does not implement the optional accelerated PC effects backend.
-    const uint32_t available = 0;
-    if (result) std::memcpy(result, &available, sizeof available);
-}
-
-MeNativeState& state(Vm& vm, Frame& f) {
-    if (!vm.me_state) vm.fail(&f, "no active PC session");
-    return *vm.me_state;
-}
-
-// The PC wrappers at 0x01198690/0x01198700 store/load the same pointer
-// (0x020553d0). Keep the script-selected service local to its owning VM.
-void set_ts(Vm& vm, Frame& f, Object*, uint8_t*) {
-    auto* system = vm.get_object(f);
-    vm.finish(f);
-    state(vm, f).ts_system = system;
-}
-
-void get_ts(Vm& vm, Frame& f, Object*, uint8_t* result) {
-    vm.finish(f);
-    auto* system = state(vm, f).ts_system;
-    if (result) std::memcpy(result, &system, sizeof system);
-}
-
-template<bool MeNativeState::Tilt::*option>
-void tilt_option(Vm& vm, Frame& f, Object* self, uint8_t*) {
-    const bool requested = vm.get_bool(f);
-    vm.finish(f);
-    state(vm, f).tilt[self].*option = requested;
-}
-
-void tilt_active(Vm& vm, Frame& f, Object*, uint8_t* result) {
-    vm.finish(f);
-    // The current input path supplies SceCtrl axes, not SceMotion samples.
-    const uint32_t active = 0;
-    if (result) std::memcpy(result, &active, sizeof active);
-}
-
-void activate_tilt(Vm& vm, Frame& f, Object*, uint8_t*) {
-    const bool enabled = vm.get_bool(f);
-    vm.finish(f);
-    if (enabled) vm.fail(&f, "tilt activation requested without a motion provider");
-}
-
-void check_view_target(Vm& vm, Frame& f, Object* self, uint8_t*) {
-    uint8_t scratch[512]{};
-    Property* ref = nullptr;
-    auto* value = vm.get_ref(f, scratch, &ref);
-    vm.finish(f);
-    auto* type = ref && ref->pk == PropKind::Struct ? prop_struct_type(ref) : nullptr;
-    auto* target = type ? type->find_prop(names().make("Target")) : nullptr;
-    if (!value || !target || target->pk != PropKind::Object || !vm.world)
-        vm.fail(&f, "expected Camera.TViewTarget by reference");
-    auto& world = *vm.world;
-    auto* controller = world.get_object(self, "PCOwner");
-    Object* actor = nullptr;
-    std::memcpy(&actor, value + target->offset, sizeof actor);
-    // Same offline fallback as PlayerController.GetViewTarget. During the
-    // first camera update the owner has not yet possessed a pawn.
-    if (!world.is_live(actor)) {
-        auto* pawn = world.get_object(controller, "Pawn");
-        actor = world.is_live(pawn) ? pawn : controller;
-        if (!world.is_live(actor)) vm.fail(&f, "no live camera owner or target");
-        std::memcpy(value + target->offset, &actor, sizeof actor);
-    }
-    auto* current = world.prop_of(self, "ViewTarget");
-    if (current && self->props && value == self->props + current->offset)
-        world.set_object(controller, "ViewTarget", actor);
-}
-
-void set_audio_group_volume(Vm& vm, Frame& f, Object*, uint8_t*) {
-    const auto group = vm.get_name(f);
-    const float gain = vm.get_float(f);
-    vm.finish(f);
-    // PC 0x00fa2e30 forwards the group and gain to the current audio device.
-    // Updating mixer settings does not make an unconfigured backend ready.
-    if (auto* audio = audio_instance(vm)) audio->set_group_volume(names().str(group), gain);
-}
-
-void stop_sounds(Vm& vm, Frame& f, Object*, uint8_t*) {
-    const float fade = vm.get_float(f);
-    const auto group = vm.get_name(f);
-    vm.finish(f);
-    if (auto* audio = audio_instance(vm)) audio->stop_group(group, fade);
-}
-
-void set_near_clip(Vm& vm, Frame& f, Object*, uint8_t*) {
-    const float value = vm.get_float(f);
-    vm.finish(f);
-    state(vm, f).near_clip = value;
-}
-
-void modified_post(Vm& vm, Frame& f, Object* info, uint8_t* result) {
-    vm.finish(f);
-    if (!result) return;
-    auto* base = vm.world->prop_of(info, "DefaultPostProcessSettings");
-    auto* pc = vm.world->prop_of(info, "DefaultPostProcessSettingsModifierPC");
-    auto* settings = prop_struct_type(base);
-    auto* modifier = prop_struct_type(pc);
-    if (!settings || !modifier) vm.fail(&f, "missing PC post-process settings");
-    const auto* src = info->props + base->offset;
-    const auto* changes = info->props + pc->offset;
-    struct_copy(settings, result, src);
-    // GOG 0x00c0f820: offsets are additive; the 16 RGB slopes have
-    // identity 1 rather than 0. Never accumulate changes on WorldInfo.
-    auto add = [](uint8_t* dst, const uint8_t* delta, int count, float identity) {
-        for (int i = 0; i < count; ++i) {
-            float a, b;
-            std::memcpy(&a, dst + i*4, 4);
-            std::memcpy(&b, delta + i*4, 4);
-            a = a + b - identity;
-            std::memcpy(dst + i*4, &a, 4);
-        }
-    };
-    for (auto* p : modifier->all_props) {
-        auto* target = settings->find_prop(p->name);
-        if (!target || target->pk != p->pk || target->size() != p->size())
-            vm.fail(&f, "invalid PC post-process modifier: " + names().str(p->name));
-        auto* dst = result + target->offset;
-        const auto* delta = changes + p->offset;
-        if (p->name == names().make("Curves")) {
-            auto* curve = prop_struct_type(p);
-            if (!curve || curve != prop_struct_type(target)) vm.fail(&f, "incompatible curve types");
-            for (const char* name : {"Ms", "Bs"}) {
-                auto* part = curve->find_prop(names().make(name));
-                if (!part || part->size() < 16 * 12) vm.fail(&f, "invalid PC color curves");
-                add(dst + part->offset, delta + part->offset, 16*3, name[0] == 'M' ? 1.f : 0.f);
-            }
-        } else if (p->pk == PropKind::Float || (p->pk == PropKind::Struct && p->size() == 12)) {
-            add(dst, delta, p->size()/4, 0.f);
-        } else {
-            vm.fail(&f, "unknown PC post-process modifier type");
-        }
-    }
-}
-
-void set_sound_mode(Vm& vm, Frame& f, Object*, uint8_t*) {
-    const uint8_t mode = vm.get_byte(f);
-    const float fade = vm.get_float(f);
-    vm.finish(f);
-    // 0x011c2980 does not create a device when sound is disabled.
-    auto* audio = audio_instance(vm);
-    if (!audio || !audio->ready()) return;
-    auto& w = *vm.world;
-    Object* device = audio->device_object();
-    if (!device && !w.event_parms(w.game_engine(), "GetAudioDevice", {},
-            [&](Function* fn, const uint8_t* args) {
-                std::memcpy(&device, args + fn->return_prop->offset, sizeof device);
-            }, true)) vm.fail(&f, "cannot resolve active audio device");
-    if (!device) vm.fail(&f, "missing active audio device");
-    if (w.get_byte(device, "CurrentMode") == mode) return;
-    // The PC device stores absolute double-precision fade endpoints.
-    const double start = w.time(), end = start + fade;
-    auto* a = w.prop_of(device, "SoundModeStartTime");
-    auto* b = w.prop_of(device, "SoundModeEndTime");
-    if (!a || !b || a->size() != sizeof start || b->size() != sizeof end)
-        vm.fail(&f, "unexpected PC sound mode clock");
-    std::memcpy(device->props + a->offset, &start, sizeof start);
-    std::memcpy(device->props + b->offset, &end, sizeof end);
-    w.set_byte(device, "CurrentMode", mode);
+StoryState& story_state(Vm& vm, Frame& f) {
+    if (!vm.me_state) vm.fail(&f, "no active story session");
+    return static_cast<StoryState&>(*vm.me_state);
 }
 
 Object* resolve_streamed_object(Vm& vm, const std::string& name) {
@@ -736,23 +556,14 @@ void td_bot_update_hit_reaction(Vm& vm, Frame& f, Object* self, uint8_t*) {
     }
 }
 
-void register_pc_startup(Vm& vm) {
+void register_story_natives(Vm& vm) {
     const struct { const char* path; NativeFn fn; } entries[] = {
-        {"Core.Object.QuatFromRotator", from_rotator},
         {"Core.Object.DynamicLoadObject", dynamic_load_object},
-        {"Engine.Camera.CheckViewTarget", check_view_target},
-        {"Engine.GameInfo.IsPhysXEnhanced", physx_enhanced},
-        {"Engine.WorldInfo.GetModifiedPostProcessSettings", modified_post},
-        {"TdGame.TdPlayerController.SetNearClippingPlane", set_near_clip},
-        {"Engine.PlayerController.SetAudioGroupVolume", set_audio_group_volume},
-        {"TdGame.TdPlayerController.SetSoundModeNative", set_sound_mode},
-        {"TdGame.TdPlayerController.StopSounds", stop_sounds},
-        {"Engine.GameEngine.GetOnlineSubsystem", online_subsystem},
-        {"Tp.TpSystemBase.Get", online_subsystem},
-        {"Ts.TsSystem.GetTsSystem", get_ts},
-        {"Ts.TsSystem.SetTsSystem", set_ts},
         {"TdGame.TdBotPawn.OnContentLoaded", empty_no_parm_native},
         {"TdGame.AITemplate.GetClassFromName", td_template_get_class_from_name},
+        // No native AI timeline is allocated here. Let Destroyed continue
+        // through the scripted manager, team and cover-controller cleanup.
+        {"TdGame.TdAIController.RemoveFromTimeline", empty_no_parm_native},
         {"TdGame.TdAIController.SetBestAnchor", empty_no_parm_native},
         {"TdGame.TdAIController.UpdateAnchor", empty_no_parm_native},
         {"TdGame.TdAIController.SetMoveTarget", td_ai_set_move_target},
@@ -779,16 +590,6 @@ void register_pc_startup(Vm& vm) {
     for (const auto& entry : entries)
         if (!vm.register_native(entry.path, entry.fn))
             throw std::runtime_error(std::string("missing PC declaration: ") + entry.path);
-    // Both classes register the same five PC wrappers (0x00ade710..950).
-    using Tilt = MeNativeState::Tilt;
-    for (const std::string owner : {"Engine.PlayerController.", "TdGame.TdPlayerController."}) {
-        if (!vm.register_native(owner + "SetOnlyUseControllerTiltInput", tilt_option<&Tilt::only>) ||
-            !vm.register_native(owner + "SetUseTiltForwardAndBack", tilt_option<&Tilt::forward_back>) ||
-            !vm.register_native(owner + "SetControllerTiltDesiredIfAvailable", tilt_option<&Tilt::desired>) ||
-            !vm.register_native(owner + "SetControllerTiltActive", activate_tilt) ||
-            !vm.register_native(owner + "IsControllerTiltActive", tilt_active))
-            throw std::runtime_error("incomplete PC tilt input bindings for " + owner);
-    }
 }
 }  // namespace
 
@@ -884,7 +685,7 @@ Object* checkpoint(World& world, const std::string& name) {
 namespace {
 void get_client(Vm& vm, Frame& f, Object*, uint8_t* result) {
     vm.finish(f);
-    auto* client = static_cast<StoryState&>(state(vm, f)).client;
+    auto* client = story_state(vm, f).client;
     if (result) std::memcpy(result, &client, sizeof client);
 }
 
@@ -894,7 +695,7 @@ void find_store(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     const auto tag = vm.get_name(f);
     vm.get_object(f);
     vm.finish(f);
-    auto& story = static_cast<StoryState&>(state(vm, f));
+    auto& story = story_state(vm, f);
     Object* store = self == story.client && tag == vm.world->get_name(story.data, "Tag")
                         ? story.data : nullptr;
     if (result) std::memcpy(result, &store, sizeof store);
@@ -1062,7 +863,8 @@ void Session::prepare(const Levels& levels, const std::string& root) {
     register_engine_actor_natives(vm, w);
     register_anim_natives(vm, w);
     register_kismet_natives(vm, w);
-    register_pc_startup(vm);
+    register_me_pc_startup_natives(vm);
+    register_story_natives(vm);
     register_me_player_natives(vm);
     register_me_parkour_natives(w, vm);
     vm.me_state = &state_;
@@ -1198,7 +1000,14 @@ MeHud& Session::enable_hud(MeHudLanguage language) {
 
 MeHudAction Session::press_hud(MeHudKey key) {
     if (!hud_ || !player_) throw std::logic_error("no active Edge HUD");
-    return hud_->press(key);
+    if (key == MeHudKey::Start && hud_->state().menu == MeHudMenu::None)
+        hud_->set_checkpoint_available(!active_checkpoint().empty());
+    const auto action = hud_->press(key);
+    if (action == MeHudAction::LastCheckpoint) {
+        hud_->press(MeHudKey::Circle);
+        if (!reload_last_checkpoint()) throw std::runtime_error("story checkpoint restart failed");
+    }
+    return action;
 }
 
 GameStartup Session::start() {
@@ -1229,6 +1038,47 @@ GameStartup Session::start() {
     return game;
 }
 
+bool Session::finish_checkpoint_reload() {
+    auto& w = scene.world;
+    auto* info = w.world_info();
+    if (!w.get_bool(info, "bReloadScriptLevels")) return false;
+    w.set_bool(info, "bReloadScriptLevels", false);
+    held_ = 0;
+    input_.update(0, [](const char*) {});
+    if (hud_) hud_->clear_prompt();
+    auto* game = w.get_object(info, "Game");
+    if (!w.event(game, "OnScriptLevelsReloaded")) return false;
+    // Resetting a live controller calls PawnDied, which schedules another
+    // ResetLevel. The replacement pawn has already been possessed here.
+    w.clear_timer(game, names().make("ResetLevel"), game);
+    return w.is_live(w.get_object(player_->controller(), "Pawn"));
+}
+
+bool Session::reload_last_checkpoint() {
+    if (!player_ || active_checkpoint().empty()) return false;
+    auto& w = scene.world;
+    return w.event(w.get_object(w.world_info(), "Game"), "ResetLevel") && finish_checkpoint_reload();
+}
+
+bool Session::advance_to_playable_start(std::string& error) {
+    auto& w = scene.world;
+    PadSample pad;
+    pad.dt = 1.f / 60;
+    if (!player_ || active_checkpoint() != "Edge_Start" || !tick(pad) ||
+        !w.kismet()->send_remote(names().make("IntroCS_Finished"), w.get_object(player_->controller(), "Pawn"))) {
+        error = "cannot finish Edge intro";
+        return false;
+    }
+    for (int i = 0; i < 120; ++i) {
+        if (!tick(pad) || streaming->stats().failed || streaming->stats().tags_failed) break;
+        if (active_checkpoint() != "After_Intro" || scene.collision.level("Edge_Pt1_CS")) continue;
+        if (reload_last_checkpoint()) return true;
+        break;
+    }
+    error = w.event_errors().empty() ? "failed to reach After_Intro" : w.event_errors().begin()->first;
+    return false;
+}
+
 bool Session::tick(const PadSample& pad) {
     if (!player_ || scene.world.local_player() != player_.get()) throw std::logic_error("no active player");
     if (pt2_input_ && !scene.collision.level("Edge_Pt1")) {
@@ -1239,6 +1089,8 @@ bool Session::tick(const PadSample& pad) {
     }
     const bool active = input_.tick(scene, pad);
     held_ = active ? pad.buttons : pad.buttons & MeStart;
+    if (scene.world.get_bool(scene.world.world_info(), "bReloadScriptLevels") && !finish_checkpoint_reload())
+        return false;
     return active;
 }
 

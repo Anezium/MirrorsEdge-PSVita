@@ -34,6 +34,8 @@ public:
     ~Session();
     void prepare(const Levels& levels, const std::string& root);
     GameStartup start();
+    bool advance_to_playable_start(std::string& error);
+    bool reload_last_checkpoint();
     bool tick(const PadSample& pad);
     bool player_view(PlayerCameraPOV& view, std::string& error) const;
     MeHudLiveTelemetry hud_telemetry();
@@ -69,6 +71,7 @@ private:
     int caption_leaf_ = -1;
     CheckpointObserver checkpoint_observer_;
     ActionObserver action_observer_;
+    bool finish_checkpoint_reload();
     void tutorial_action(Object* op, int input);
     void stream_changed(const StreamingEvent& change);
     void load_collision(const std::string& level, const std::string& directory);
