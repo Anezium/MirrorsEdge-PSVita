@@ -1273,6 +1273,16 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
 #endif
         animtree_world_tick(*this, dt);
     }
+    // TdPlayerPawn queries EyeJoint and CameraJoint in UpdateCamera. Sample
+    // the same completed pose the renderer will use, including a slot change
+    // made by this frame's PlayerTick.
+    if (local_player_ && vm_.me_state) {
+        perf::Zone z(perf::kPlayer);
+#ifndef __vita__
+        script_profile::Origin profile_origin(script_profile::Phase::Player);
+#endif
+        local_player_->update_camera(dt);
+    }
     // Emitter and pool components tick in TG_DuringAsyncWork, after the
     // pre-async actors; this runtime's Kismet update closes the frame.
     if (particle_life_) particle_life_->tick(dt);

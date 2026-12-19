@@ -597,6 +597,11 @@ void LocalPlayer::tick(float dt) {
     ++ticks_;
     world_.event(controller_, "PlayerTick", fill_dt, &dt);
     commit_stopped_fast_turn(world_, controller_, input_, get_object_on(controller_, "Pawn"));
+    if (!vm_.me_state) update_camera(dt);
+}
+
+void LocalPlayer::update_camera(float dt) {
+    if (!controller_) return;
     if (live_pad_ || vm_.me_state) {
         if (!world_.event(camera_, "UpdateCamera", fill_dt, &dt) && vm_.me_state && world_.event_errors().empty())
             throw VmError{"missing PC camera update"};

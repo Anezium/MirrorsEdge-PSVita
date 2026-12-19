@@ -270,6 +270,9 @@ public:
     // which dispatches to the controller state's PlayerTick (AlicePlayerController
     // overrides it and calls its super).
     void tick(float dt);
+    // The ME first-person camera reads the animated eye and camera joints.
+    // World calls this after evaluating the pawn's animation for the frame.
+    void update_camera(float dt);
 
 private:
     // Legacy fixed-step probe POV. Live pad uses the cooked UpdateCamera
