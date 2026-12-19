@@ -100,12 +100,13 @@ struct SwingTrial {
         const auto p = pos(), origin = w.get_vec(bar, "Location"), n = w.get_vec(bar, "WallNormal");
         return (origin.x - p.x)*n.x + (origin.y - p.y)*n.y;
     }
-    void hold(int frames, uint32_t buttons = 0, int ly = 128, int lx = 128) {
+    void hold(int frames, uint32_t buttons = 0, int ly = 128, int lx = 128, int rx = 128) {
         PadSample pad;
         pad.dt = 1.f / hz;
         pad.buttons = buttons;
         pad.ly = ly;
         pad.lx = lx;
+        pad.rx = rx;
         for (int i = 0; i < frames; ++i) {
             hud.tick((frame + 1) * 1000 / hz - frame * 1000 / hz);
             ++frame;
@@ -152,6 +153,16 @@ struct SwingTrial {
         const auto p = w.get_vec(spawn, "Location");
         CHECK_NEAR(pos().x, p.x, 5);
         CHECK_NEAR(pos().y, p.y, 5);
+
+        // Matinee can turn the camera to watch the demonstration. Face
+        // down the run-up again with the right stick after input unlocks.
+        const int yaw = w.get_rot(spawn, "Rotation").yaw;
+        const auto error = [&] { return int16_t(yaw - w.get_rot(pawn(), "Rotation").yaw); };
+        for (int i = 0; i < 2 * hz && std::abs(error()) > 45; ++i) {
+            const int deflection = std::abs(error()) > 300 ? 92 : 42;
+            hold(1, 0, 128, 128, 128 + (error() > 0 ? deflection : -deflection));
+        }
+        CHECK_NEAR(error(), 0, 45);
     }
     void approach(float distance, int lx = 128, int strafe_frames = 0) {
         hold(strafe_frames ? strafe_frames : hz / 10, 0, 0, lx);
