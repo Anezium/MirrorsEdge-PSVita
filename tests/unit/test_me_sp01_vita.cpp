@@ -510,6 +510,21 @@ TEST(me_sp01_vita_continue_story) {
                 !session.commit_zone_swap(Sp01RenderZone::Zone2, SceneBindingPlan(scene.bindings), why))
                 throw std::runtime_error(why);
         }
+        // Continue primes the camera with one neutral sample. The first
+        // audible tick must run against the restored checkpoint's bank.
+        auto* audio = audio_instance(*session.runtime().vm);
+        CHECK(audio && audio->ready());
+        if (!audio || !audio->ready()) return;
+        if (pt2) CHECK_EQ(audio->stats().requests, 0);
+        PadSample neutral{};
+        neutral.dt = 1.f / 60;
+        CHECK(session.tick_pad(neutral));
+        PlayerCameraPOV first_view;
+        if (!session.player_view(first_view, why)) throw std::runtime_error(why);
+        audio->flush_output();
+        CHECK_EQ(session.audio().stats().output.frames_submitted, 800u);
+        CHECK(audio->stats().requests > 0);
+        CHECK_EQ(audio->stats().errors, 0);
         auto& w = story.scene.world;
         auto* pc = w.local_player()->controller();
         auto pawn = [&] { return w.get_object(pc, "Pawn"); };
