@@ -49,6 +49,10 @@ public:
         }
     }
     ~TempBlobPackage() {
+        // The PC chapter loader uses the stamp beside each package when
+        // no owner stamp is set. Never leak a synthetic ID into its boot.
+        package_body_pack_id(previous_id_);
+        package_body_blob_enabled(previous_enabled_);
         std::error_code ec;
         std::filesystem::remove(amb_, ec);
         std::filesystem::remove(upk_, ec);
@@ -61,6 +65,8 @@ public:
     const std::string& error() const { return err_; }
 
 private:
+    const std::string previous_id_ = package_body_pack_id();
+    const bool previous_enabled_ = package_body_blob_enabled();
     std::filesystem::path dir_, upk_, amb_;
     bool cooked_ = false;
     std::string err_;

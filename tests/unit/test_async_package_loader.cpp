@@ -182,7 +182,17 @@ TEST(async_package_blob_and_corrupt_blob_file_fallback_match) {
      if(!r.package)return;CHECK(r.package->has_body_blob());Reader b=r.package->export_reader(0);reference.assign(b.data(),b.data()+b.loaded());}
     // A bad header CRC is rejected and the ordinary file path still produces
     // exactly the same prepared body and owner-local names.
-    {std::fstream file(f.dir+"/Level.amb",std::ios::in|std::ios::out|std::ios::binary);file.seekp(172);file.put(char(99));}
+    {
+        std::fstream file(f.dir+"/Level.amb",std::ios::in|std::ios::out|std::ios::binary);
+        // The CRC depends on the cook revision and can already contain 99.
+        file.seekg(172);
+        char byte = 0;
+        file.get(byte);
+        CHECK(file.good());
+        file.seekp(172);
+        file.put(char(byte ^ 1));
+        CHECK(file.good());
+    }
     {AsyncPackageLoader worker(f.dir,stamp);auto r=worker.take("Level");CHECK(r.package!=nullptr);
      if(!r.package)return;CHECK(!r.package->has_body_blob());Reader b=r.package->export_reader(0);
      CHECK_EQ(b.loaded(),reference.size());CHECK(std::memcmp(b.data(),reference.data(),reference.size())==0);}

@@ -661,6 +661,9 @@ TEST(me_ui_pack_retail_stage_and_previews) {
     const size_t title_batches = gxm.batch_count();
 
     hud.enter_game();
+    // Capture the full pause menu. The checkpoint row is only available
+    // after a checkpoint has actually been registered.
+    hud.set_checkpoint_available(true);
     CHECK(hud.press(MeHudKey::Start) == MeHudAction::Pause);
     CHECK(write_hud_preview(hud, pack, images, previews, "pause.png", &pause_quads));
     CHECK(gxm.update(hud));
@@ -670,6 +673,7 @@ TEST(me_ui_pack_retail_stage_and_previews) {
     hud.press(MeHudKey::Down);
     hud.press(MeHudKey::Down);
     CHECK(hud.press(MeHudKey::Cross) == MeHudAction::Options);
+    CHECK(hud.state().menu == MeHudMenu::Options);
     CHECK(write_hud_preview(hud, pack, images, previews, "options.png", &options_quads));
     CHECK(gxm.update(hud));
     const size_t options_batches = gxm.batch_count();
