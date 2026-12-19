@@ -583,6 +583,14 @@ TEST(me_sp01_vita_pt2_probe_and_pause_reload) {
             !session.commit_zone_swap(Sp01RenderZone::Zone2, SceneBindingPlan(scene.bindings), why))
             throw std::runtime_error(why);
     }
+    // The swap replaces the mixer. Warm the new bank without starting any
+    // voices, then play through the music change and checkpoint reload.
+    auto* audio = audio_instance(*session.runtime().vm);
+    CHECK(audio && audio->ready());
+    if (!audio || !audio->ready()) return;
+    const auto resident = audio->mixer().encoded_bytes();
+    CHECK(resident > 0);
+    CHECK_EQ(audio->stats().requests, 0);
     if (!session.finish_pt2_probe(why)) throw std::runtime_error(why);
     for (int i = 0; i < 120; ++i) CHECK(session.tick_pad(pad));
     if (!session.load_characters(why) || !session.capture_characters(why)) throw std::runtime_error(why);
@@ -601,6 +609,10 @@ TEST(me_sp01_vita_pt2_probe_and_pause_reload) {
     CHECK(session.hud()->state().menu == MeHudMenu::None);
     for (int i = 0; i < 60; ++i) CHECK(session.tick_pad(pad));
     CHECK(w.get_object(pc, "Pawn") == pawn);
+    audio->flush_output();
+    CHECK(audio->stats().requests > 0);
+    CHECK_EQ(audio->stats().errors, 0);
+    CHECK_EQ(audio->mixer().encoded_bytes(), resident);
     PlayerCameraPOV view;
     if (!session.player_view(view, why)) throw std::runtime_error(why);
     CHECK(w.event_errors().empty());

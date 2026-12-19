@@ -865,8 +865,25 @@ bool Sp01VitaSession::restart_audio(const std::string& dir, std::string& error) 
     }
     audio_.set_master_volume(saved_volume);
     register_audio_runtime(*runtime_.vm, story_->scene.world);
+    // Pt1 releases its mixer at the zone swap. Load the new music, wind
+    // and delayed ambients before the first News_Chopper ticks.
+    auto* mix = audio_instance(*runtime_.vm);
+    if (mix && mix->ready() && dir == zone_audio_dir(Sp01RenderZone::Zone2)) {
+        mix->preload_optional_cues({
+            "Edge_SB01_Mus_.A_M_SP01A.Music.ambience_011",
+            "Edge_Pt1-Pt2_Aud.A_Ambience_Wind.Wind.WindHard",
+            "Edge_Pt1-Pt2_Aud.A_Prop_AirVent.A_Prop_AirVent_Indoor",
+            "Edge_Pt1-Pt2_Aud.A_Prop_AirVent.A_Prop_AirVent_Low_Indoor",
+            "Edge_Pt1-Pt2_Aud.A_SpeedPreFab.A_Pillars.Big",
+            "Edge_Pt1-Pt2_Slc_Lgts.A_Prop_ElecHum.A_Prop_LightHum",
+            "Edge_Pt2_Art.A_Prop_Vend.A_Prop_Vend",
+            "Edge_Pt2_Aud.A_Ambience_Vehicles.VehiclePacks.VehiclePack_01",
+            "Edge_Pt2_Aud.A_Ambience_Cops.Sirens_Distance.Sirens_Distance_01",
+            "Edge_Pt2_Spt.A_Props_Interactive.Doors.Door_Hit",
+            "TdGame.A_Character_Effects.Movement.RunWind",
+        });
+    }
     if (!audio_.bind()) {
-        auto* mix = audio_instance(*runtime_.vm);
         error = "SP01 zone audio bind failed: " + (mix ? mix->error() : std::string("missing mixer"));
         return false;
     }
