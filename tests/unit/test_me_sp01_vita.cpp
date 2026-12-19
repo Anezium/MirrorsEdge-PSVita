@@ -8,9 +8,11 @@
 #include <string>
 #include <vector>
 
+#include "core/actor_collision.h"
 #include "core/anim.h"
 #include "core/animtree.h"
 #include "core/audio_runtime.h"
+#include "core/body_blob.h"
 #include "core/kismet.h"
 #include "core/me_sp01.h"
 #include "core/scene_binding.h"
@@ -66,7 +68,144 @@ bool finite_vertex(const AliceDrawVertex& v) {
     return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
 }
 
+// Live frame logs record the camera. Find the supporting roof at each XY
+// instead of treating the eye height as the centre of a collision cylinder.
+void probe_roof(MeWorld& scene, Object* pawn, Vec3 centre, int nx, int ny, int step) {
+    auto& w = scene.world;
+    auto& collision = scene.collision;
+    const float radius = actor_shape(w, pawn).half_extent.x;
+    CHECK(radius > 0);
+    if (!(radius > 0)) return;
+    const auto filter = blocking_volume_trace_filter(pawn);
+    LineTraceQuery query;
+    query.filter = filter ? &filter : nullptr;
+    query.complex = cooked_collision_flags() && w.get_bool(pawn, "bCollideComplex");
+    query.retail_move_extent = retail_extent_enabled();
+    const float floor_radius = query.retail_move_extent ? radius : radius * .70710678f;
+    constexpr Vec3 directions[] = {{12,0,0}, {8,8,0}, {0,12,0}, {-8,8,0},
+                                   {-12,0,0}, {-8,-8,0}, {0,-12,0}, {8,-8,0}};
+    for (float height : {90.f, 61.f}) {
+        int starts = 0, contacts = 0, trapped = 0;
+        auto check_escape = [&](Vec3 p) {
+            SweepHit hit;
+            for (const auto& d : directions) {
+                if (!collision.sweep_cylinder(p, {p.x+d.x,p.y+d.y,p.z}, radius, height, &hit, &d, &query)
+                    || hit.time > 0.f) return;
+            }
+            if (++trapped <= 3)
+                std::printf("    trapped (%.3f %.3f %.3f) h=%.0f triangle=%d depth=%.3f\n",
+                            p.x, p.y, p.z, height, hit.triangle, hit.depth);
+        };
+        for (int i = -nx; i <= nx; ++i) for (int j = -ny; j <= ny; ++j) {
+            const float x = centre.x + i*step, y = centre.y + j*step;
+            SweepHit floor;
+            const bool landed = collision.line_trace({x,y,centre.z+height+250}, {x,y,centre.z+height-180},
+                {floor_radius,floor_radius,height}, &floor, nullptr, kDefaultWalkableFloorZ, true,
+                SweepContact::Blocking, &query);
+            if (!i && !j) {
+                CHECK(landed);
+                auto* mesh = floor.component ? w.get_object(floor.component, "StaticMesh") : nullptr;
+                std::printf("    support %s %s triangle=%d floor=%.2f radius=%.2f\n",
+                            collision_source_name(floor.source), mesh ? mesh->path().c_str() : "-",
+                            floor.triangle, floor.location.z - height, radius);
+            }
+            if (!landed) continue;
+            Vec3 p = floor.location;
+            p.z += 2.15f;
+            // A walkable-only cast can see a roof through a parapet. Reject
+            // such initial placements, never the swept contacts below.
+            const bool occupied = collision.point_check(p, {floor_radius, floor_radius, height});
+            if (!i && !j) CHECK(!occupied);
+            if (occupied) continue;
+            ++starts;
+            check_escape(p);
+            // End right against the lip, then try to leave it. These are
+            // reachable contacts, unlike a grid of starts inside solid props.
+            for (const auto& d : directions) {
+                SweepHit hit;
+                if (!collision.sweep_cylinder(p, {p.x+d.x,p.y+d.y,p.z}, radius, height, &hit, &d, &query))
+                    continue;
+                ++contacts;
+                check_escape(hit.location);
+            }
+        }
+        std::printf("    roof %.0f %.0f h=%.0f starts=%d contacts=%d trapped=%d\n",
+                    centre.x, centre.y, height, starts, contacts, trapped);
+        CHECK(starts > nx * ny);
+        CHECK_EQ(trapped, 0);
+    }
+}
+
 }  // namespace
+
+TEST(me_sp01_vita_rooftop_escape_sp00) {
+    const char* data = std::getenv("ME_SP00_DATA");
+    const char* alc = std::getenv("ME_SP00_ALC");
+    if (!data && !alc) return;
+    CHECK(data && alc);
+    if (!data || !alc) return;
+    MeRuntime runtime;
+    if (!runtime.boot(data, "FRA", [](const std::string&) {}, MeRuntime::Use::PrepareWorld))
+        throw std::runtime_error("SP00 roof boot failed");
+    MeWorld scene(runtime);
+    std::string why;
+    if (!scene.prepare(alc, why)) throw std::runtime_error(why);
+    const auto game = scene.start();
+    CHECK(game.error.empty() && game.pawn);
+    if (!game.pawn) return;
+    for (Vec3 centre : {Vec3{-3097,-7950,5750}, Vec3{-3028,-7938,5750},
+                        Vec3{-3049,-7994,5750}, Vec3{-3323,-7915,5750}})
+        probe_roof(scene, game.pawn, centre, 12, 12, 4);
+    probe_roof(scene, game.pawn, {-2625,-8125,5750}, 113, 16, 20);
+
+    // The slide duct spans X=1057..1121, underside Z=5888. A 61-unit
+    // cylinder can pass below it but must not be able to stand up inside.
+    auto& collision = scene.collision;
+    const float radius = actor_shape(scene.world, game.pawn).half_extent.x;
+    SweepHit hit;
+    int passages = 0;
+    for (float y = -8220; y <= -7800; y += 6) {
+        const Vec3 entry{1000,y,5823.15f}, under{1089,y,5823.15f}, exit{1180,y,5823.15f};
+        const Vec3 extent{radius * .70710678f, radius * .70710678f, 61};
+        if (collision.point_check(entry, extent) || collision.point_check(under, extent) ||
+            collision.sweep_cylinder(entry, under, radius, 61, &hit)) continue;
+        CHECK(collision.sweep_cylinder(under, {under.x,y,under.z+58}, radius, 61, &hit));
+        const bool forward = !collision.sweep_cylinder(under, exit, radius, 61, &hit);
+        const bool backward = !collision.sweep_cylinder(under, entry, radius, 61, &hit);
+        CHECK(forward || backward);
+        if (forward && backward) ++passages;
+    }
+    CHECK(passages > 0);
+}
+
+TEST(me_sp01_vita_rooftop_escape_after_intro) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_SP01_STAGE");
+    if (!data && !stage) return;
+    CHECK(data && stage);
+    if (!data || !stage) return;
+    const auto levels = sp01::read_levels(std::string(stage) + "/zone0.levels");
+    MeRuntime runtime;
+    const auto before = body_blob_counters();
+    sp01::boot(runtime, data, std::string(stage) + "/plain", levels, "FRA");
+    const auto blobs = body_blob_delta(before);
+    CHECK_EQ(blobs.packages, 27u);
+    CHECK_EQ(blobs.used, 27u);
+    CHECK(blobs.bodies > 0 && blobs.misses.empty());
+    sp01::Session story(runtime);
+    story.prepare(levels, stage);
+    const auto game = story.start();
+    CHECK(game.error.empty() && game.pawn);
+    if (!game.pawn) return;
+    std::string why;
+    if (!story.advance_to_playable_start(why)) throw std::runtime_error(why);
+    CHECK(story.active_checkpoint() == "After_Intro");
+    auto* pawn = story.scene.world.get_object(game.player_controller, "Pawn");
+    CHECK(story.scene.world.is_live(pawn));
+    if (!pawn) return;
+    probe_roof(story.scene, pawn, {19301,-3010,8400}, 48, 44, 12);
+    probe_roof(story.scene, pawn, {19479,-2379,8424}, 12, 12, 6);
+}
 
 TEST(me_sp01_vita_live_flag_is_opt_in) {
     amrtest::TempDir root("me-sp01-flag-XXXXXX");
