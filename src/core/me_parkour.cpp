@@ -1762,8 +1762,7 @@ void MeParkourInput::check_checkpoints(MeWorld& session, Object* pawn) {
                 cp.release_contact = false;
                 continue;
             }
-            const auto volume = actor_shape(w, cp.volume);
-            const bool touching = shapes_overlap(body, volume);
+            const bool touching = volume_encompasses(w, cp.volume, pawn);
             const bool keep = dropping && cp.release_contact && !touching;
             if (keep != cp.inside && !touching) set_checkpoint_touch(w, pawn, cp.volume, keep);
             cp.release_contact = dropping && touching;

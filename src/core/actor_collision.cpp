@@ -1937,10 +1937,14 @@ void tick_actor_collision(World& w, Object* pawn) {
 // is only a broad phase. Test each cooked plane against the pawn support
 // extent (a cylinder for Pawns), in the brush actor's local frame.
 bool trigger_brush_overlap(World& w, Object* volume, const ActorShape& shape, bool fallback) {
-    if (w.chapter_arrival() < 0 || !g_trigger_volume_class ||
-        !volume->is_a(g_trigger_volume_class)) return fallback;
-    Object* component = w.get_object(volume, "CollisionComponent");
-    if (!component) component = w.get_object(volume, "BrushComponent");
+    // ME checkpoints are Volumes, not TriggerVolumes. Some enclosing boxes
+    // reach back into the previous challenge. An early Touch there consumes
+    // the entry before the checkpoint's listener has been activated.
+    const bool checkpoint = has_class(volume, g_checkpoint_volume_class);
+    if (!checkpoint && (w.chapter_arrival() < 0 || !has_class(volume, g_trigger_volume_class)))
+        return fallback;
+    Object* component = object_prop(volume, CollisionComponent);
+    if (!component) component = object_prop(volume, w.prop_of(volume, "BrushComponent"));
     const auto hulls = apt::property(component, "BrushAggGeom").field("ConvexElems");
     if (!hulls.array().num) return fallback;
     const auto origin = w.get_vec(volume, "Location");

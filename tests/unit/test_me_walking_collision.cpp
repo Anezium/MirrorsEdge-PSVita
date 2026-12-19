@@ -115,6 +115,26 @@ TEST(me_walking_sp00_planks_ramp_and_open_edge) {
     }, hz);
 }
 
+TEST(me_walking_sp00_checkpoint_entry_after_offset_slide) {
+    on_sp00([](Walk& r) {
+        auto* cp = r.w.linker().find("Tutorial_p.TheWorld.PersistentLevel.TdTutorialCheckpoint_4");
+        auto* volume = cp ? r.w.get_object(cp, "TouchVolume") : nullptr;
+        if (!volume) throw std::runtime_error("missing SP00 rail checkpoint volume");
+        // The model bounds overlap the right-hand exit from the pipe.
+        // The cooked brush starts further ahead, on approach to the rail.
+        const auto bounds = actor_shape(r.w, volume);
+        for (auto outside : {Vec3{1347, -7817, 5850}, Vec3{2766, -7829, 5850}}) {
+            r.w.set_vec(r.game.pawn, "Location", outside);
+            CHECK(shapes_overlap(bounds, actor_shape(r.w, r.game.pawn)));
+            CHECK(!volume_encompasses(r.w, volume, r.game.pawn));
+        }
+        r.w.set_vec(r.game.pawn, "Location", {2772, -7720, 5875});
+        CHECK(volume_encompasses(r.w, volume, r.game.pawn));
+        r.w.set_vec(r.game.pawn, "Location", {2785, -7443, 5912});
+        CHECK(volume_encompasses(r.w, volume, r.game.pawn));
+    });
+}
+
 TEST(me_walking_sp00_stairs_in_both_directions) {
     on_sp00([](Walk& r) {
         // The narrow opening is between two real railings. The first
