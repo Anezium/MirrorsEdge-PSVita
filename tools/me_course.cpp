@@ -133,7 +133,7 @@ struct Run {
         if (opt.trace || old_move != move || old_track != track || old_lock != lock || frame % opt.hz == 0)
             mark("step");
 
-        if (stalls.update(sample, last, pos, move, !paused && !lock && phys == 1)) {
+        if (stalls.update(sample, last, pos, move, phys, !paused && !lock)) {
             ++alerts;
             mark("stationary");
         }

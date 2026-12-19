@@ -18,19 +18,24 @@ constexpr uint32_t l = 256, r = 512, triangle = 4096, circle = 8192, cross = 163
 constexpr uint32_t all = select | start | up | right | down | left | l | r | triangle | circle | cross | square;
 }  // namespace me_key
 
-// Require sustained pressure on the ground, outside motions where a script
-// owns the controller. Never carry the wait through landing or respawn.
+// Count sustained pressure without movement. A wedged pawn can alternate
+// Walking and Falling every tick on the same edge. Real falls and respawns
+// reset the window through displacement or loss of control.
 struct MeStallMonitor {
     float held = 0, longest = 0;
     Vec3 origin{};
     int last_move = -1;
 
-    bool update(const PadSample& sample, Vec3 from, Vec3 to, int move, bool can_walk) {
-        const bool changed = last_move != move;
+    bool update(const PadSample& sample, Vec3 from, Vec3 to, int move, int physics, bool controlled) {
+        const bool grounded = physics == 1;
+        const bool falling = physics == 2 && move == 2;
+        const bool transition = (last_move == 1 && move == 2) || (last_move == 2 && move == 1);
+        const bool changed = last_move != move && !transition;
         last_move = move;
         if (held == 0) origin = from;
         const float dx = to.x - origin.x, dy = to.y - origin.y;
-        if (!can_walk || changed || dx*dx + dy*dy >= 25.f || std::abs(to.z - origin.z) >= 5.f ||
+        if (!controlled || (!grounded && !falling) || changed ||
+            dx*dx + dy*dy >= 25.f || std::abs(to.z - origin.z) >= 5.f ||
             (std::abs(sample.lx - 128) < 40 && std::abs(sample.ly - 128) < 40)) {
             held = 0;
             return false;

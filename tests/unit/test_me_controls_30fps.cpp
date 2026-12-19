@@ -101,6 +101,38 @@ TEST(me_controls_replay_input_and_bounds) {
     std::filesystem::remove(path);
 }
 
+TEST(me_controls_detect_stationary_footing_changes) {
+    for (int hz : {30, 60}) {
+        vita::MeStallMonitor stalls;
+        PadSample sample{};
+        sample.dt = 1.f / hz;
+        sample.ly = 0;
+        // A 0.25 unit oscillation between a slanted face and a vertical
+        // side used to reset the detector on every single frame.
+        int alerts = 0;
+        Vec3 pos{2800, -7003, 5409};
+        for (int i = 0; i < hz; ++i) {
+            const int mode = 1 + (i & 1);
+            Vec3 to{pos.x, pos.y, 5409.f + .25f * (i & 1)};
+            alerts += stalls.update(sample, pos, to, mode, mode, true);
+            pos = to;
+        }
+        CHECK_EQ(alerts, 1);
+        CHECK(stalls.longest > .9f);
+        for (int i = 0; i < hz; ++i) {
+            Vec3 to{pos.x, pos.y, pos.z - 1.f};
+            CHECK(!stalls.update(sample, pos, to, 2, 2, true));
+            pos = to;
+        }
+        for (int i = 0; i < hz; ++i)
+            CHECK(!stalls.update(sample, pos, pos, 1, 1, false));
+        sample.ly = 128;
+        for (int i = 0; i < hz; ++i)
+            CHECK(!stalls.update(sample, pos, pos, 1, 1, true));
+        CHECK_EQ(stalls.held, 0.f);
+    }
+}
+
 TEST(me_controls_30fps_history) {
     MeLivePad<Reading> pad;
     Reading level{};

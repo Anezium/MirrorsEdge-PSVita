@@ -576,9 +576,9 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                          distance_sq > .01f && distance_sq < 1024.f * 1024.f;
             const bool pending = have_position && pawn && !paused && horizontal_sq < 25.f &&
                                  (std::abs(sample.lx - 128) >= 40 || std::abs(sample.ly - 128) >= 40);
-            const bool can_walk = pending && w.get_byte(pawn, "Physics") == 1 &&
-                                  !w.get_byte(pc, "bIgnoreMoveInput");
-            if (stalls.update(sample, last_position, pos, move, can_walk)) {
+            const bool controlled = pending && !w.get_byte(pc, "bIgnoreMoveInput");
+            if (stalls.update(sample, last_position, pos, move,
+                              controlled ? w.get_byte(pawn, "Physics") : 0, controlled)) {
                 ++stationary;
                 const auto vel = w.get_vec(pawn, "Velocity");
                 log_line(log, "%s stationary frame=%d pawn=%.1f,%.1f,%.1f state=%d "
