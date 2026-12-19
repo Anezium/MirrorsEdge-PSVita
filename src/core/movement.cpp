@@ -1118,7 +1118,10 @@ float phys_falling(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
     // Walking off the roof enters the same free fall without a jump
     // impulse. Keep move-specific handling for vaults and wall approaches.
     const bool walk_off = state == 2 && previous == 1;
-    const bool free_fall = (walk_off || launch == 33 || (launch == 11 && !info->wall_approach)) &&
+    // SwingJump (73) sets a timed GravityModifier as the bar is released.
+    // It stays in effect through the transition to Falling (PC GetGravityZ).
+    const bool free_fall = (walk_off || launch == 33 || launch == 73 ||
+                            (launch == 11 && !info->wall_approach)) &&
                            pawn->is_a(w.linker().find_class("TdGame.TdPlayerPawn"));
     const float gz = free_fall ? 2.f * me_pawn_gravity_z(w, pawn)
                                : me ? actor_gravity_z(w, pawn) : gravity_z(w, pawn);
