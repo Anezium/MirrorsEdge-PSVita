@@ -1018,3 +1018,68 @@ TEST(vm_instance_variable_bounds_checked_against_props_size) {
     w.vm.step(frame, &tiny, nullptr);
     CHECK_EQ(single_byte, uint8_t(0x5Au));
 }
+
+TEST(vm_copy_var_deep_copies_nontrivial_struct) {
+    Fixture f;
+    int32_t sstruct_cls = f.b.import("Core", "Class", f.core, "ScriptStruct");
+    int32_t structp = f.b.import("Core", "Class", f.core, "StructProperty");
+    int32_t s_exp = f.b.add_export(sstruct_cls, 0, f.object, "Pair");
+    int32_t s_str = f.b.add_export(f.strp, 0, s_exp, "Label");
+    f.prop_body(s_str, 0, 0);
+    {
+        Bytes& c = f.b.body(s_exp);
+        c.i32(0);
+        f.b.put_name(c, "None");
+        c.i32(0).i32(0).i32(s_str).i32(0).i32(0).u32(0);
+    }
+    int32_t thing = f.b.add_export(0, 0, 0, "Thing");
+    int32_t fn = f.b.add_export(f.fn_class, 0, thing, "CopyStruct");
+    int32_t p_a = f.b.add_export(structp, 0, fn, "A");
+    int32_t p_b = f.b.add_export(structp, 0, fn, "B");
+    f.prop_body(p_a, p_b, 0, s_exp, true);
+    f.prop_body(p_b, 0, 0, s_exp, true);
+    Asm code(f.b);
+    // B = A; A = A; (exercises both non-trivial struct copy and self-copy)
+    code.t(EX_Let).local(p_b).local(p_a);
+    code.t(EX_Let).local(p_a).local(p_a);
+    code.t(EX_Return).t(EX_Nothing).t(EX_EndOfScript);
+    f.func_body(fn, p_a, &code, FUNC_Defined);
+    f.class_body(f.object, 0, 0);
+    f.class_body(thing, f.object, fn);
+
+    TestWorld tw(f.b.build());
+    Function* copy_fn = tw.fn("CopyStruct");
+    CHECK(copy_fn != nullptr);
+    if (!copy_fn) return;
+    Property* pa = copy_fn->find_prop(names().make("A"));
+    Property* pb = copy_fn->find_prop(names().make("B"));
+    CHECK(pa && pb);
+    if (!pa || !pb) return;
+    auto* ss = static_cast<ScriptStruct*>(prop_struct_type(pa));
+    CHECK(ss && !ss->trivial_copy);
+
+    std::vector<uint8_t> locals(size_t(copy_fn->props_size), 0);
+    auto* arr_a = reinterpret_cast<ScriptArray*>(locals.data() + pa->offset);
+    auto* arr_b = reinterpret_cast<ScriptArray*>(locals.data() + pb->offset);
+    str_set(*arr_a, "runner-vision");
+    str_set(*arr_b, "old-value");
+
+    Frame sf;
+    sf.node = copy_fn;
+    sf.object = tw.self;
+    sf.code = copy_fn->script.data();
+    sf.code_size = int32_t(copy_fn->script.size());
+    sf.locals = locals.data();
+    tw.vm.step(sf, tw.self, nullptr);
+    tw.vm.step(sf, tw.self, nullptr);
+
+    CHECK(str_get(*arr_a) == "runner-vision");
+    CHECK(str_get(*arr_b) == "runner-vision");
+    CHECK(arr_a->data != nullptr && arr_b->data != nullptr && arr_a->data != arr_b->data);
+
+    str_set(*arr_a, "mutated");
+    CHECK(str_get(*arr_b) == "runner-vision");
+
+    prop_destroy(pa, locals.data() + pa->offset);
+    prop_destroy(pb, locals.data() + pb->offset);
+}

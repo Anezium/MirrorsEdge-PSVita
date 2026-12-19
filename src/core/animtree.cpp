@@ -2473,8 +2473,9 @@ Object* AnimTreeRuntime::configured_sequence(Object* slot) const {
 
 bool AnimTreeRuntime::stop_configured_slot(Object* slot, float blend_out, bool force_stop, bool force_end) {
     if (!get_bool(slot, "bIsPlayingCustomAnim")) return true;
+    if (!init_runtime(impl_)) return false;
     const int slot_id = node_index(impl_, slot);
-    if (!init_runtime(impl_) || slot_id < 0 || !impl_->has_blend[size_t(slot_id)]) return false;
+    if (slot_id < 0 || !impl_->has_blend[size_t(slot_id)]) return false;
     Object* sequence = configured_sequence(slot);
     if (sequence && force_stop) {
         auto* playback = seq_state(impl_, sequence);
@@ -2521,8 +2522,9 @@ bool AnimTreeRuntime::stop_config_anim(Object* pawn, const ScriptArray* clips, f
 
 bool AnimTreeRuntime::play_weapon_slot(Object* slot, Name name, float rate, bool loop,
                                        float blend_in, float blend_out) {
+    if (!init_runtime(impl_)) return false;
     const int slot_id = node_index(impl_, slot);
-    if (!init_runtime(impl_) || slot_id < 0 || !impl_->has_blend[size_t(slot_id)]) return false;
+    if (slot_id < 0 || !impl_->has_blend[size_t(slot_id)]) return false;
     const int child = next_dynamic_child(slot, impl_->children[size_t(slot_id)]);
     if (child < 0) return false;
     set_int(slot, "CurrentDynamicAnimIndex", child);

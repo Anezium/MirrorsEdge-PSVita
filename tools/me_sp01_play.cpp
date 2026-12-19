@@ -420,8 +420,6 @@ int main(int argc, char** argv) try {
     check(session.scene.volumes.level("Edge_Pt2") && !session.scene.volumes.level("Edge_Pt1"),
           "movement triggers not replaced");
     auto expected = sp01::packages(z2);
-    expected.push_back("TdSharedContent");
-    expected.push_back("TdSpContent");
     for (const auto& p : lk.packages()) {
         check(p && p->released(), "open stream package");
         const auto found = std::find(expected.begin(), expected.end(), p->name());

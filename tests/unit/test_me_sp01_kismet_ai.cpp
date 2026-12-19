@@ -84,16 +84,68 @@ TEST(me_sp01_td_factories_spawn_possessed_bots_and_helicopter) {
     CHECK(live_count(w, "TdGame.TdVehicle_Helicopter") >= 1);
     CHECK(live_count(w, "TdGame.TdAI_HeliController") >= 1);
 
-    // The cooked Pt2 graphs wire AIMoveToActor actions; the latent move kind
-    // must be part of the sequence object set rather than falling through to
-    // the generic no-op completion.
+    // The cooked Pt2 graphs wire AIMoveToActor actions; verify activation,
+    // LatentActors tracking, and Input 1 ("Abort") cancellation.
     auto* move_base = w.linker().find_class("Engine.SeqAct_AIMoveToActor");
     CHECK(move_base);
+    Object* move_node = nullptr;
     int moves = 0;
     for (auto* seq : k.sequences())
         for (auto* node : k.sequence_objects(seq))
-            if (move_base && node && node->cls && node->is_a(move_base)) ++moves;
+            if (move_base && node && node->cls && node->is_a(move_base)) {
+                if (!move_node) move_node = node;
+                ++moves;
+            }
     CHECK(moves >= 1);
+    if (move_node) {
+        CHECK(k.activate_input(move_node, 1));  // Abort input link
+        CHECK(w.get_bool(move_node, "bAborted"));
+        if (Property* lp = w.prop_of(move_node, "LatentActors"); lp && lp->pk == PropKind::Array) {
+            const auto* arr = reinterpret_cast<const ScriptArray*>(move_node->props + lp->offset);
+            CHECK(arr->num == 0);
+        }
+    }
+
+    // Verify Engine.Pawn.IsValidEnemyTargetFor uses `self` as the target Pawn
+    // and arg 0 as the querier's PlayerReplicationInfo (not a Pawn).
+    Object* bot = nullptr;
+    auto* bot_cls = w.linker().find_class("TdGame.TdBotPawn");
+    for (const auto& pair : k.spawned())
+        if (pair.pawn && bot_cls && pair.pawn->is_a(bot_cls)) {
+            bot = pair.pawn;
+            break;
+        }
+    CHECK(bot != nullptr && game.pawn != nullptr);
+    if (bot && game.pawn) {
+        Object* player_pri = w.get_object(game.pawn, "PlayerReplicationInfo");
+        if (!player_pri && w.local_player() && w.local_player()->controller())
+            player_pri = w.get_object(w.local_player()->controller(), "PlayerReplicationInfo");
+        Function* fn_valid = w.linker().find_function(bot->cls, names().make("IsValidEnemyTargetFor"));
+        CHECK(fn_valid != nullptr);
+        auto call_valid = [&](Object* target_pawn, Object* pri, bool no_pri_is_enemy) -> bool {
+            std::vector<uint8_t> parms(size_t(fn_valid->props_size), 0);
+            Property* ret_prop = nullptr;
+            for (Property* p : fn_valid->own_props) {
+                if (!(p->prop_flags & CPF_Parm)) continue;
+                if (p->prop_flags & CPF_ReturnParm) {
+                    ret_prop = p;
+                    continue;
+                }
+                if (p->pk == PropKind::Object) std::memcpy(parms.data() + p->offset, &pri, sizeof pri);
+                else if (p->pk == PropKind::Bool) bool_set(p, parms.data() + p->offset, no_pri_is_enemy);
+            }
+            rt.vm->call(target_pawn, fn_valid, parms.data(), true);
+            return ret_prop && bool_get(ret_prop, parms.data() + ret_prop->offset);
+        };
+        if (fn_valid) {
+            // Bot with player's PRI (and bNoPRIisEnemy=true when bot has no PRI) must be a valid enemy.
+            CHECK(call_valid(bot, player_pri, true));
+            CHECK(call_valid(bot, nullptr, true));
+            CHECK(!call_valid(bot, nullptr, false));
+            // Player pawn must not be a valid enemy target for its own PRI.
+            if (player_pri) CHECK(!call_valid(game.pawn, player_pri, true));
+        }
+    }
 
     for (const auto& err : w.event_errors()) std::printf("    event-error %dx %s\n", err.second, err.first.c_str());
     for (const auto& miss : rt.vm->missing_natives()) std::printf("    missing-native %s\n", miss.c_str());

@@ -13,7 +13,8 @@ TEST(me_sp01_manifest_preserves_order_and_music_suffix) {
     const auto levels = sp01::parse_levels(rows);
     CHECK(levels == sp01::Levels({"Edge_p", "Edge_Pt1-Pt2_Slc", "Edge_Pt2_Spt", "Edge_SB01_Mus_"}));
     const auto order = sp01::packages(levels);
-    CHECK(order.size() == 10 && order[5] == "TdGame" && order[6] == "Edge_p" &&
+    CHECK(order.size() == 12 && order[5] == "TdGame" && order[6] == "TdSharedContent" &&
+          order[7] == "TdSpContent" && order[8] == "Edge_p" &&
           order.back() == "Edge_SB01_Mus_");
 }
 

@@ -4437,20 +4437,21 @@ void n_IsDoingSpecialMove(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 // Health float and returns whether it is above zero (the compat matrix marks it
 // a partial match; bDeleteMe is the only other test the engine interface adds,
 // and a deleted pawn is not in the live actor list anyway).
-// Engine.Pawn.IsValidEnemyTargetFor(PRI, bNoPRIisEnemy): melee/aim targeting
-// query. In Mirror's Edge the only pawn matchups are Faith vs TdBotPawn
-// enemies (no allied pawns exist in SP01), so a pawn is a valid enemy target
-// when it is a live, healthy pawn other than the querier itself.
+// Engine.Pawn.IsValidEnemyTargetFor(const PlayerReplicationInfo PRI, bool bNoPRIisEnemy):
+// `self` is the candidate enemy Pawn and `pri` is the querier's PlayerReplicationInfo.
+// Follows UE3 APawn::IsValidEnemyTargetFor: reject dead/non-live pawns and self-PRI;
+// when either side lacks a PRI honor bNoPRIisEnemy; otherwise compare Team refs.
 void n_IsValidEnemyTargetFor(Vm& vm, Frame& f, Object* self, uint8_t* r) {
-    Object* target = vm.get_object(f);
-    vm.get_bool(f);  // bNoPRIisEnemy: single-faction melee needs no PRI fallback
+    Object* pri = vm.get_object(f);
+    const bool no_pri_is_enemy = vm.get_bool(f);
     vm.finish(f);
     World& w = W(vm, f);
     bool valid = false;
-    if (target && target != self && w.is_live(target)) {
+    Class* pawn_cls = vm.linker().find_class("Engine.Pawn");
+    if (self && w.is_live(self) && pawn_cls && self->is_a(pawn_cls)) {
         double health = 1.0;
-        if (Property* p = w.prop_of(target, "Health"); p && target->props) {
-            uint8_t* a = target->props + p->offset;
+        if (Property* p = w.prop_of(self, "Health"); p && self->props) {
+            uint8_t* a = self->props + p->offset;
             if (p->pk == PropKind::Float) {
                 float v = 0.f;
                 std::memcpy(&v, a, 4);
@@ -4463,8 +4464,22 @@ void n_IsValidEnemyTargetFor(Vm& vm, Frame& f, Object* self, uint8_t* r) {
                 health = *a;
             }
         }
-        Class* pawn_cls = vm.linker().find_class("Engine.Pawn");
-        valid = health > 0.0 && pawn_cls && target->is_a(pawn_cls);
+        if (health > 0.0) {
+            Object* self_pri = obj_ref(w, self, "PlayerReplicationInfo");
+            if (!self_pri) {
+                if (Object* ctrl = obj_ref(w, self, "Controller"))
+                    self_pri = obj_ref(w, ctrl, "PlayerReplicationInfo");
+            }
+            if (!pri || !self_pri) {
+                valid = no_pri_is_enemy;
+            } else if (self_pri == pri) {
+                valid = false;
+            } else {
+                Object* my_team = obj_ref(w, self_pri, "Team");
+                Object* other_team = obj_ref(w, pri, "Team");
+                valid = (!my_team || !other_team || my_team != other_team);
+            }
+        }
     }
     if (r) put_bool(r, valid);
 }
@@ -6127,7 +6142,7 @@ void n_MoveToward(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         Vec3 delta = vec_sub(to, from);
         const uint8_t physics = w.get_byte(pawn, "Physics");
         if (physics == PHYS_Walking) delta.z = 0.f;
-        const float len = std::sqrt(vec_dot(delta, delta));
+        const float len = detmath::sqrt(vec_dot(delta, delta));
         if (len <= 0.001f) return true;
         const Vec3 dir = vec_scale(delta, 1.f / len);
         float rot_v[3] = {dir.x, dir.y, physics == PHYS_Walking ? 0.f : dir.z};

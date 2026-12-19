@@ -1240,22 +1240,23 @@ inline void copy_var(const Property* p, uint8_t* dst, const uint8_t* src) {
                 std::memcpy(dst, &dv, 4);
                 return;
             }
-            break;
+            prop_copy(p, dst, src);
+            return;
         case PropKind::Struct:
-            if (dst != src) {
-                Struct* type = prop_struct_type(p);
-                if (type && type->kind == ObjKind::ScriptStruct &&
-                    static_cast<ScriptStruct*>(type)->trivial_copy) {
-                    const uintptr_t a = reinterpret_cast<uintptr_t>(dst);
-                    const uintptr_t b = reinterpret_cast<uintptr_t>(src);
-                    const size_t size = size_t(type->props_size);
-                    if ((a < b ? b - a : a - b) >= size) {
-                        std::memcpy(dst, src, size);
-                        return;
-                    }
+            if (dst == src) return;
+            if (Struct* type = prop_struct_type(p);
+                type && type->kind == ObjKind::ScriptStruct &&
+                static_cast<ScriptStruct*>(type)->trivial_copy) {
+                const uintptr_t a = reinterpret_cast<uintptr_t>(dst);
+                const uintptr_t b = reinterpret_cast<uintptr_t>(src);
+                const size_t size = size_t(type->props_size);
+                if ((a < b ? b - a : a - b) >= size) {
+                    std::memcpy(dst, src, size);
+                    return;
                 }
             }
-            break;
+            prop_copy(p, dst, src);
+            return;
         case PropKind::Map:
             break;
         default:

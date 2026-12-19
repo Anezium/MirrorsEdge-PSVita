@@ -596,7 +596,7 @@ void require(bool ok, const std::string& why) {
     if (!ok) throw std::runtime_error(why);
 }
 
-void stage_packages(const fs::path& input, const fs::path& stage, const Levels& first, const Levels& last) {
+void stage_packages(const fs::path& data, const fs::path& input, const fs::path& stage, const Levels& first, const Levels& last) {
     const auto plain = stage / "plain";
     fs::create_directories(plain);
     auto copy = [&](const fs::path& src) {
@@ -611,7 +611,10 @@ void stage_packages(const fs::path& input, const fs::path& stage, const Levels& 
     Sha256 pack;
     const auto all = sp01::packages(first);
     for (const auto& name : all) {
-        const auto hash = copy(input / "plain" / (name + ".upk"));
+        fs::path src = input / "plain" / (name + ".upk");
+        if (!fs::exists(src) && (name == "TdSharedContent" || name == "TdSpContent"))
+            src = data / "plain" / (name + ".upk");
+        const auto hash = copy(src);
         pack.update(hash.data(), hash.size());
     }
     for (const auto& name : last)
@@ -863,7 +866,7 @@ int main(int argc, char** argv) try {
     const auto first = sp01::read_levels((input / "zone0.levels").string());
     const auto last = sp01::read_levels((input / "zone2.levels").string());
     require(first.size() == 19 && last.size() == 15, "expected the GOG Edge checkpoint sets");
-    if (run("boot")) stage_packages(input, stage, first, last);
+    if (run("boot")) stage_packages(data, input, stage, first, last);
     if (cook_pt2) {
         fs::create_directories(pt2_stage);
         fs::copy_file(input / "zone2.levels", pt2_stage / "zone2.levels", fs::copy_options::overwrite_existing);

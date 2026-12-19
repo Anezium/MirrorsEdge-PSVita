@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <cstdio>
 #include <fstream>
 #include <set>
 #include <stdexcept>
@@ -370,25 +369,29 @@ int signed_yaw(int yaw) {
     return wrapped >= 32768 ? wrapped - 65536 : wrapped;
 }
 
-// PC 0x01236220. The lean amount combines yaw rate with the recent average
-// speed; the comparison in retail deliberately applies a lower bound of one
-// before the cosine curve, rather than clamping the curve input downward.
+// PC 0x01236220: combine yaw rate and recent average speed into a bounded [0, 1]
+// cosine lean curve, guarding against zero dt or unconfigured speed divisors.
 void td_bot_update_leaning(Vm& vm, Frame& f, Object* self, uint8_t*) {
     const float dt = vm.get_float(f);
     vm.finish(f);
     auto& w = *vm.world;
     const int32_t old_yaw = read_int(w, self, "OldYaw");
     const int32_t yaw = w.get_rot(self, "Rotation").yaw;
-    const float yaw_rate = float(signed_yaw(old_yaw - yaw)) / dt;
     write_int(w, self, "OldYaw", yaw);
+    const float run_speed = w.get_float(self, "AnimationRunSpeed");
+    const float max_rot = w.get_float(self, "RotationSpeedForMaxLean");
+    if (!(dt > 0.f) || !(run_speed > 0.f) || !(max_rot > 0.f)) {
+        w.set_float(self, "CurveSteepness", 0.f);
+        return;
+    }
+    const float yaw_rate = float(signed_yaw(old_yaw - yaw)) / dt;
     const float sign = !(0.f > yaw_rate) ? -1.f : 1.f;
     float magnitude = average_speed(w, self, 0.15f);
-    magnitude /= w.get_float(self, "AnimationRunSpeed");
-    magnitude /= w.get_float(self, "RotationSpeedForMaxLean");
+    magnitude /= run_speed;
+    magnitude /= max_rot;
     magnitude = std::fabs(magnitude * yaw_rate);
-    float curved = 1.f;
-    if (1.f < magnitude) curved = magnitude;
-    const float curve = (1.f - std::cos(curved * 1.5707963705062866f)) * sign;
+    const float curved = std::min(magnitude, 1.f);
+    const float curve = (1.f - detmath::cos(curved * 1.5707963705062866f)) * sign;
     w.set_float(self, "CurveSteepness", curve);
 }
 
@@ -666,7 +669,8 @@ Levels read_levels(const std::string& file) {
 }
 
 Levels packages(const Levels& levels) {
-    Levels names{"Core", "Engine", "GameFramework", "Ts", "Tp", "TdGame"};
+    Levels names{"Core", "Engine", "GameFramework", "Ts", "Tp", "TdGame",
+                 "TdSharedContent", "TdSpContent"};
     names.insert(names.end(), levels.begin(), levels.end());
     return names;
 }
@@ -682,13 +686,9 @@ void boot(MeRuntime& rt, const std::string& data, const std::string& plain,
     if (!load_pc_config(data + "/game", language, &rt.config, &why)) throw std::runtime_error(why);
     for (const auto& name : packages(levels)) {
         auto p = Package::load_file(plain + "/" + name + ".upk", Package::Mode::kStream, &why);
+        if (!p && (name == "TdSharedContent" || name == "TdSpContent"))
+            p = Package::load_file(data + "/plain/" + name + ".upk", Package::Mode::kStream, &why);
         if (!p || !p->summary().is_me()) throw std::runtime_error(name + ": expected v536/43 " + why);
-        lk.add_package(std::move(p));
-    }
-    for (const char* name : {"TdSharedContent", "TdSpContent"}) {
-        auto p = Package::load_file(plain + "/" + name + ".upk", Package::Mode::kStream, &why);
-        if (!p) p = Package::load_file(data + "/plain/" + name + ".upk", Package::Mode::kStream, &why);
-        if (!p || !p->summary().is_me()) throw std::runtime_error(std::string(name) + ": expected v536/43 " + why);
         lk.add_package(std::move(p));
     }
     const bool linked = lk.link();

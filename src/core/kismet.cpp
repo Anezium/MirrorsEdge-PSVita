@@ -3088,6 +3088,7 @@ bool Kismet::actor_factory_update(Object* op, float dt, bool* produced_output) {
         }
     }
     Object* spawned = nullptr;
+    bool fired_fallback = false;
     int32_t idx = int_field(world_, op, "LastSpawnIdx");
     for (size_t count = 0; count < points.size() && !spawned; ++count) {
         if (++idx >= int32_t(points.size())) idx = 0;
@@ -3125,13 +3126,17 @@ bool Kismet::actor_factory_update(Object* op, float dt, bool* produced_output) {
         if (!write_spawned(numbered)) write_spawned("Spawned");
         bool fired = activate_named_output_link(op, numbered);
         if (!fired) fired = activate_named_output_link(op, "Spawned");
-        if (!fired) fired = fire_output(op, 0);
+        if (!fired) {
+            fired = fire_output(op, 0);
+            fired_fallback = fired;
+        }
         if (fired && produced_output) *produced_output = true;
         set_int_field(world_, op, "LastSpawnIdx", idx);
     }
     world_.set_float(op, "RemainingDelay", world_.get_float(op, "SpawnDelay"));
     const bool done = int_field(world_, op, "SpawnedCount") >= int_field(world_, op, "SpawnCount");
-    if (done && activate_named_output_link(op, "Finished") && produced_output) *produced_output = true;
+    if (done && !fired_fallback && activate_named_output_link(op, "Finished") && produced_output)
+        *produced_output = true;
     return done;
 }
 
@@ -3476,6 +3481,18 @@ Object* ai_controller_for(Object* actor) {
 }  // namespace
 
 void Kismet::ai_move_to_actor_activated(Object* op, int input_index) {
+    if (input_index == 1) {
+        // Input 1 ("Abort"): cancel every active controller move on this action.
+        world_.set_bool(op, "bAborted", true);
+        for (Object* controller : object_array_values(op, "LatentActors")) {
+            object_array_remove(controller, "LatentActions", op);
+            if (controller) vm_.state_of(controller).latent = {};
+        }
+        int32_t es = 0;
+        if (ScriptArray* arr = object_array_field(op, "LatentActors", nullptr, &es))
+            array_resize(*arr, 0, es);
+        return;
+    }
     if (input_index != 0) return;
     world_.set_bool(op, "bAborted", false);
     if (ScriptArray* arr = object_array_field(op, "LatentActors")) {

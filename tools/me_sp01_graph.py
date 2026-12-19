@@ -258,7 +258,8 @@ def prepare(data, dest, edge_only=False):
         for name, levels in zones.items():
             (dest / (name + ".levels")).write_text("\n".join(levels) + "\n", encoding="utf-8")
     files = {path.stem.lower(): path for path in root.glob("*.me1")}
-    scripts = ("Core", "Engine", "GameFramework", "Ts", "Tp", "TdGame")
+    scripts = ("Core", "Engine", "GameFramework", "Ts", "Tp", "TdGame",
+               "TdSharedContent", "TdSpContent")
     for script in scripts:
         unpack(cooked / (script + ".u"), dest / "plain")
     if not edge_only:
