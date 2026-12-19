@@ -896,6 +896,8 @@ enum class SelectorKind : uint8_t {
     TdAgainstWall,
     TdDirSwitch,
     TdDirectional,
+    TdBalanceWalk,
+    TdBalanceBlend,
 };
 
 SelectorKind selector_kind_of(Object* node) {
@@ -908,6 +910,8 @@ SelectorKind selector_kind_of(Object* node) {
     if (cn == "TdAnimNodeAgainstWallState") return SelectorKind::TdAgainstWall;
     if (cn == "TdAnimNodeDirSwitch") return SelectorKind::TdDirSwitch;
     if (cn == "TdAnimNodeBlendDirectional") return SelectorKind::TdDirectional;
+    if (cn == "TdAnimNodeBalanceWalk") return SelectorKind::TdBalanceWalk;
+    if (cn == "TdAnimNodeBalanceBlend") return SelectorKind::TdBalanceBlend;
     if (cn.find("BlendByMovement") != std::string::npos) return SelectorKind::Movement;
     if (cn.find("BlendByAliceWeaponType") != std::string::npos) return SelectorKind::WeaponType;
     if (cn.find("BlendByStance") != std::string::npos) return SelectorKind::Stance;
@@ -1477,6 +1481,15 @@ int td_child(AnimTreeRuntime::Impl* im, size_t ni) {
     case SelectorKind::TdAgainstWall: state = cached_byte(im, pawn, "AgainstWallState"); break;
     case SelectorKind::TdDirSwitch:
         return im->td_direction.forward || im->children[ni].size() < 2 ? 0 : 1;
+    case SelectorKind::TdBalanceWalk: {
+        // GOG 0x012132b0. Only the two danger poses interrupt the
+        // continuous walk blend. The fourth (crouch) input is unused.
+        auto* move = array_object(get_array(pawn, "Moves"), 29);
+        if (!move || im->children[ni].size() != 4) return -1;
+        if (!cached_bool(im, move, "bIsInDangerMode")) return 1;
+        const float factor = cached_float(im, move, "BalanceFactor");
+        return factor < 0.f ? 0 : factor > 0.f ? 2 : 1;
+    }
     default: return -1;
     }
     Property* p = cached_object_prop(im, n, "StateMapping");
@@ -1506,9 +1519,38 @@ void update_td_directional(AnimTreeRuntime::Impl* im, size_t ni, bool relevant) 
     }
 }
 
+// TdAnimNodeBalanceBlend::TickAnim, GOG 0x012135c0. The small random
+// lean belongs to this pose only. It never feeds back into the move.
+void update_td_balance(AnimTreeRuntime::Impl* im, size_t ni, bool relevant) {
+    auto& weights = im->blends[ni].weight;
+    auto* move = array_object(get_array(im->owner, "Moves"), 29);
+    if (!move || weights.size() != 3) return;
+    auto* node = im->nodes[ni];
+    if (!relevant) im->world->event(node, "OnBecomeRelevant");
+    const float dt = im->tick_dt;
+    float target = cached_float(im, node, "RandomLeanTarget");
+    switch (core_natives_crt_rand() % 10) {
+    case 1: target += .25f; break;
+    case 2: target -= .25f; break;
+    default: target -= target * dt * .5f; break;
+    }
+    float lean = cached_float(im, node, "RandomLean");
+    lean += (target - lean) * dt * .5f;
+    float factor = cached_float(im, node, "BalanceFactor");
+    factor += (cached_float(im, move, "BalanceFactor") + lean - factor) * std::min(dt * 3.5f, 1.f);
+    set_float(node, "RandomLeanTarget", target);
+    set_float(node, "RandomLean", lean);
+    set_float(node, "BalanceFactor", factor);
+    weights[0] = std::max(-factor, 0.f);
+    weights[1] = 1.f - std::abs(factor);
+    weights[2] = std::max(factor, 0.f);
+}
+
 void update_td_selector(AnimTreeRuntime::Impl* im, size_t ni, bool relevant) {
     if (im->selector_kinds[ni] == SelectorKind::TdDirectional)
         return update_td_directional(im, ni, relevant);
+    if (im->selector_kinds[ni] == SelectorKind::TdBalanceBlend)
+        return update_td_balance(im, ni, relevant);
     auto& blend = im->blends[ni];
     const int child = td_child(im, ni);
     if (child < 0 || (relevant && child == blend.target)) return;

@@ -4,7 +4,9 @@
 #include <cstring>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
+#include "core/animtree.h"
 #include "core/me_sp01.h"
 #include "core/movement.h"
 #include "core/props.h"
@@ -13,6 +15,34 @@
 using namespace amr;
 
 namespace {
+// Observe the clips contributing to the first-person pose. The movement
+// factor alone cannot tell whether the cooked tree still shows a left lean.
+struct BalanceView {
+    Object* mesh = nullptr;
+    std::vector<AnimLeaf> leaves;
+
+    BalanceView(World& w, Object* pawn) {
+        auto* p = w.prop_of(pawn, "Mesh1p");
+        if (!p || p->pk != PropKind::Component) throw std::runtime_error("missing Mesh1p");
+        std::memcpy(&mesh, pawn->props + p->offset, sizeof mesh);
+        animtree_set_trace_options(false, 1);
+        animtree_set_frame_observer([this](const AnimFrameTrace& trace) {
+            if (trace.component == mesh) leaves = trace.leaves;
+        });
+    }
+
+    ~BalanceView() {
+        animtree_set_frame_observer({});
+        animtree_set_trace_options(false, 10);
+    }
+
+    float weight(const char* name) const {
+        for (const auto& leaf : leaves)
+            if (leaf.sequence == name) return leaf.weight;
+        return 0.f;
+    }
+};
+
 Object* balance_move(World& w, Object* pawn) {
     auto* p = w.prop_of(pawn, "Moves");
     auto* inner = p && p->pk == PropKind::Array ? prop_inner(p) : nullptr;
@@ -108,19 +138,33 @@ void play_balance(int hz, bool fall) {
     if (fall) {
         // Enter off centre. Catch a lean, then deliberately overcorrect
         // and hold it through the second, independent counter window.
+        BalanceView view(w, pawn());
+        auto roll = [&] {
+            PlayerCameraPOV camera;
+            if (!session.player_view(camera, why)) throw std::runtime_error(why);
+            return int16_t(camera.rotation.roll);
+        };
         hold(hz*2/5, 0, 0);
         CHECK_EQ(state(), 29);
+        CHECK(view.weight("walkbalancefwd") > .5f);
+        CHECK(!view.weight("walkbalancelosebalanceleft") && !view.weight("walkbalancelosebalanceright"));
         const int first = hz == 30 ? 0 : 255;
         until("first lean", hz, danger, 0, first);
         CHECK_EQ(factor(), first ? 1.f : -1.f);
         CHECK_EQ(w.get_float(move, "CounterTimer"), 0.f);
+        CHECK(view.weight(first ? "walkbalancefwdleanright" : "walkbalancefwdleanleft") > .05f);
         hold(hz/3, 0, 0, first);
+        CHECK(view.weight(first ? "walkbalancelosebalanceright" : "walkbalancelosebalanceleft") > .5f);
+        CHECK(roll() * factor() > 0);
         until("recovery", hz/3, [&] { return !danger(); }, 0, 255 - first);
         CHECK(!fallen() && std::fabs(factor()) <= .9f);
         until("opposite lean", hz, danger, 0, 255 - first);
         CHECK_EQ(factor(), first ? -1.f : 1.f);
         CHECK_EQ(w.get_float(move, "CounterTimer"), 0.f);
         const float window = w.get_float(move, "TimeToCounter");
+        hold(hz/2, 0, 0, 255 - first);
+        CHECK(!fallen() && roll() * factor() > 0);
+        CHECK(view.weight(first ? "walkbalancelosebalanceleft" : "walkbalancelosebalanceright") > .5f);
         until("fall animation", hz*2, fallen, 0, 255 - first);
         const float counter = w.get_float(move, "CounterTimer");
         CHECK(counter > window && counter <= window + 1.f/hz + .00001f);
