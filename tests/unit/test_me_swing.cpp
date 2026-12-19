@@ -186,6 +186,7 @@ struct SwingTrial {
         CHECK(w.get_object(swing(), "Volume") == bar);
         CHECK(!w.get_object(pawn(), "ActiveMovementVolume"));
         CHECK(w.get_bool(swing(), "bIsInterpolatingInto"));
+        CHECK_EQ(w.get_byte(g.player_controller, "bIgnoreLookInput"), 1);
         CHECK_EQ(w.get_byte(pawn(), "Physics"), w.get_byte(swing(), "PawnPhysics"));
         CHECK_NEAR(w.get_float(swing(), "SwingVelocity"), w.get_float(swing(), "MaxSwingVelocity"), .01);
         // StartMove passes its float angle to UE3's integer Clamp(-1.2, -.7).
@@ -235,6 +236,25 @@ struct SwingTrial {
             if (lx == 255) CHECK(distance > 25 && distance < 45);
             else CHECK_NEAR(distance, 0, 2);
         }
+        // Continue toward the nearer end. The grip must stop inside the
+        // brush even while held, and the opposite input must still work.
+        const auto bounds = actor_shape(w, bar);
+        const auto offset = [&] {
+            const auto c = w.get_vec(swing(), "SwingLocation");
+            return (c.x - bounds.location.x)*axis.x + (c.y - bounds.location.y)*axis.y;
+        };
+        const float span = std::fabs(axis.x)*bounds.half_extent.x + std::fabs(axis.y)*bounds.half_extent.y;
+        const int outward = offset() > 0 ? 255 : 0;
+        hold(5 * hz, 0, 128, outward);
+        const float edge = std::fabs(offset());
+        CHECK(edge <= span && edge > span - 2.f);
+        CHECK(!w.get_bool(swing(), "bIsShimmying"));
+        hold(hz / 2, 0, 128, outward);
+        CHECK_NEAR(std::fabs(offset()), edge, .01);
+        hold(hz / 10, 0, 128, 255 - outward);
+        CHECK(w.get_bool(swing(), "bIsShimmying"));
+        hold(hz * 3 / 2);
+        CHECK(std::fabs(offset()) < edge - 25);
         CHECK_EQ(move(), 60);
         CHECK(checkpoint("TdTutorialCheckpoint_134"));
         hold(1, MeL2);
@@ -296,7 +316,11 @@ struct SwingTrial {
             }
             CHECK(mounting);
             CHECK_EQ(move(), 21);
-            // A lower grab still has to climb into the last checkpoint.
+            // A hard catch locks movement during the hang-start animation.
+            // A low catch still has to climb into the last checkpoint.
+            for (int i = 0; i < hz && w.get_byte(g.player_controller, "bIgnoreMoveInput"); ++i)
+                hold(1, 0, 0);
+            CHECK_EQ(w.get_byte(g.player_controller, "bIgnoreMoveInput"), 0);
             const auto start = pos();
             hold(hz / 2, 0, 0);
             CHECK(pos().z > start.z);
