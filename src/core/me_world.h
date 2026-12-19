@@ -18,6 +18,7 @@ namespace amr {
 struct MeRuntime;
 void register_me_pc_startup_natives(Vm& vm);
 void register_me_player_natives(Vm& vm);
+void me_walk_off_ledge(World& w, Object* pawn);
 
 // Unit-disc response for a pair of normalized Vita stick axes.
 std::array<float, 2> me_stick(float x, float y);

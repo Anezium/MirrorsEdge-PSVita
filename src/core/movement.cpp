@@ -2,6 +2,7 @@
 // the level collision world.
 #include "movement.h"
 #include "me_parkour.h"
+#include "me_world.h"
 #include "level_collision.h"
 
 #include "perf.h"
@@ -2250,13 +2251,20 @@ float tick_pawn(World& w, Object* pawn, float dt, int iterations) {
 
     PawnMovementInfo& info = g_pawn_info[pawn];
     info.wall_hits = 0;
+    const bool me = w.linker().profile() == GameProfile::MirrorsEdge;
+    auto walk = [&](float step) {
+        const float distance = phys_walking(w, pawn, step, shape, &info);
+        if (me && !info.on_floor && w.is_live(pawn) && w.get_byte(pawn, "Physics") == PHYS_Falling)
+            me_walk_off_ledge(w, pawn);
+        return distance;
+    };
 
     float moved = 0.f;
     {
         perf::Zone z(perf::kPhysWalk);
         if (sliding) moved = phys_slide(w, pawn, dt, shape, &info, iterations);
         else if (floating) moved = phys_float(w, pawn, dt, shape, &info, iterations);
-        else if (w.linker().profile() == GameProfile::MirrorsEdge &&
+        else if (me &&
                  ((dt > 1.f / 40 && w.get_byte(pawn, "MovementState") == 1) ||
                   (dt > 1.f / 60 && physics == PHYS_Walking && w.get_byte(pawn, "MovementState") == 16))) {
             const int count = std::clamp(int(std::round(dt * 60.f)), 2, 6);
@@ -2264,13 +2272,13 @@ float tick_pawn(World& w, Object* pawn, float dt, int iterations) {
             for (int i = 0; i < count; ++i) {
                 if (i && w.get_byte(pawn, "MovementState") == 1) resample_forward_run(w, pawn, step);
                 const auto mode = w.get_byte(pawn, "Physics");
-                if (mode == PHYS_Walking) moved += phys_walking(w, pawn, step, shape, &info);
+                if (mode == PHYS_Walking) moved += walk(step);
                 else if (mode == PHYS_Falling) moved += phys_falling(w, pawn, step, shape, &info);
                 else break;
                 if (!w.is_live(pawn)) break;
             }
         } else if (physics == PHYS_Falling) moved = phys_falling(w, pawn, dt, shape, &info);
-        else moved = phys_walking(w, pawn, dt, shape, &info);
+        else moved = walk(dt);
     }
     if (!w.is_live(pawn)) return moved;
     {

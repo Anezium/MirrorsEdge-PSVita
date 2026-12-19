@@ -157,6 +157,81 @@ TEST(me_parkour_sp00_jump_trajectories) {
         for (int ticks : {0, hz / 2, 2 * hz}) check_sp00_arc(hz, ticks, data, alc);
 }
 
+static void check_sp00_falling_ledge(const char* data, const char* alc, int hz, bool near) {
+    MeRuntime runtime;
+    if (!runtime.boot(data, "INT", [](const auto&) {}, MeRuntime::Use::PrepareWorld))
+        throw std::runtime_error("SP00 ledge boot failed");
+    MeWorld session(runtime);
+    std::string why;
+    if (!session.prepare(alc, why)) throw std::runtime_error(why);
+    const auto game = session.start();
+    auto* pawn = game.pawn;
+    if (!game.error.empty() || !pawn || !game.player_input) throw std::runtime_error("SP00 ledge start failed");
+    auto& w = session.world;
+    PadSample pad{};
+    pad.dt = 1.f / hz;
+    for (int i = 0; i < hz; ++i) CHECK(session.tick_pad(pad));
+
+    // Drop beside the far lip at (-378, -7893, 5800). Both starts are
+    // within the 200-unit hand trace, but with no approach velocity the
+    // native reach is only 80. Let the loss of support start Falling.
+    w.set_vec(pawn, "Location", {near ? -410.f : -480.f, -7893.f, 5890.f});
+    w.set_rot(pawn, "Rotation", {});
+    w.set_rot(pawn, "DesiredRotation", {});
+    w.set_rot(game.player_controller, "Rotation", {});
+    int fall = -1, align = -1, hang = -1, climb = -1, landed = -1;
+    for (int i = 0; i < 4 * hz; ++i) {
+        // Even an L edge on the step losing ground must see Falling.
+        // Once hanging, a separate edge asks the manager to pull up.
+        const bool pull = hang >= 0 && i - hang >= hz / 2;
+        pad.ly = pull ? 0 : 128;
+        pad.buttons = (i == 0 || (pull && i - hang < 2 * hz / 3)) ? MeL1 : 0u;
+        CHECK(session.tick_pad(pad));
+        const auto state = w.get_byte(pawn, "MovementState");
+        CHECK(state != 11);
+        const auto pos = w.get_vec(pawn, "Location");
+        if (state == 2 && fall < 0) fall = i;
+        if (state == 14 && align < 0) align = i;
+        if (state == 3 && hang < 0) {
+            hang = i;
+            CHECK_NEAR(w.get_vec(pawn, "MoveLedgeLocation").z, 5800.f, .1f);
+            CHECK_NEAR(pos.z, 5800.f - 92.8f, .1f);
+            CHECK_NEAR(w.get_vec(pawn, "Velocity").z, 0.f, .01f);
+        }
+        if (state == 10 && climb < 0) climb = i;
+        if (climb >= 0 && state == 1 && w.get_byte(pawn, "Physics") == PHYS_Walking) {
+            landed = i;
+            break;
+        }
+        if (pos.z < 5650.f) break;
+    }
+    CHECK(fall == 0);
+    const auto end = w.get_vec(pawn, "Location");
+    if (near) {
+        CHECK(align > fall && hang > align && climb > hang && landed > climb);
+        CHECK(end.x > -378.f && end.z >= 5889.f);
+        // The script switches back to walking at the end of the pull-up.
+        // Give the walking sweep the next tick to acquire floor support.
+        pad.buttons = 0;
+        pad.ly = 0;
+        for (int i = 0; i < hz / 3; ++i) CHECK(session.tick_pad(pad));
+        CHECK(w.get_vec(pawn, "Location").x > end.x + 25.f);
+        CHECK(w.get_byte(pawn, "MovementState") == 1 && pawn_movement_info(pawn).on_floor);
+    } else {
+        CHECK(align < 0 && hang < 0 && climb < 0 && landed < 0);
+        CHECK(end.z < 5650.f && w.get_vec(pawn, "Velocity").z < 0);
+    }
+    CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
+}
+
+TEST(me_parkour_sp00_falling_ledge) {
+    const char* data = std::getenv("ME_SP00_DATA");
+    const char* alc = std::getenv("ME_SP00_ALC");
+    if (!data || !alc) return;
+    for (int hz : {30, 60})
+        for (bool near : {false, true}) check_sp00_falling_ledge(data, alc, hz, near);
+}
+
 static void check_sp00_roof_run(const char* data, const char* alc, int hz, float edge) {
     MeRuntime runtime;
     if (!runtime.boot(data, "INT", [](const auto& s) { std::puts(s.c_str()); }, MeRuntime::Use::PrepareWorld))

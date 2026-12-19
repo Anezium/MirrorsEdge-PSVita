@@ -721,25 +721,23 @@ void hanging_free(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     if (result) std::memcpy(result, &free, sizeof free);
 }
 
+Object* volume_at(World& w, Vec3 loc, const char* type) {
+    const auto* cls = w.linker().find_class(type);
+    if (!cls) return nullptr;
+    ActorShape point;
+    point.kind = ActorShape::Kind::Box;
+    point.location = loc;
+    size_t i = 0;
+    while (auto* a = w.next_actor_of_class(cls, &i))
+        if (w.is_live(a) && shapes_overlap(point, actor_shape(w, a))) return a;
+    return nullptr;
+}
+
 void exclusion_volume(Vm& vm, Frame& f, Object*, uint8_t* result) {
     Vec3 loc{};
     vm.get_struct(f, &loc, sizeof loc);
     vm.finish(f);
-    auto& w = *vm.world;
-    const auto* cls = w.linker().find_class("TdGame.TdMovementExclusionVolume");
-    Object* found = nullptr;
-    ActorShape point;
-    point.kind = ActorShape::Kind::Box;
-    point.location = loc;
-    if (cls) {
-        size_t cursor = 0;
-        while (auto* a = w.next_actor_of_class(cls, &cursor)) {
-            if (shapes_overlap(point, actor_shape(w, a))) {
-                found = a;
-                break;
-            }
-        }
-    }
+    auto* found = volume_at(*vm.world, loc, "TdGame.TdMovementExclusionVolume");
     if (result) std::memcpy(result, &found, sizeof found);
 }
 
@@ -823,7 +821,7 @@ void find_wall(Vm& vm, Frame& f, Object* move, uint8_t* result) {
 struct Lip {
     Vec3 edge, normal, up;
     Object* actor;
-    float distance;
+    bool excludes_hands = false, excludes_feet = false;
 };
 
 bool trace_lip(World& w, Object* pawn, Vec3 start, Vec3 end, Vec3 extent, Lip& lip) {
@@ -838,13 +836,21 @@ bool trace_lip(World& w, Object* pawn, Vec3 start, Vec3 end, Vec3 extent, Lip& l
     const float depth = w.get_float(pawn, "LedgeFindDepth");
     Vec3 edge{wall.location.x + dx * reach, wall.location.y + dy * reach, wall.location.z};
     // Result 1 is a wall without a reachable top. It can still start a climb.
-    lip = {edge, n, {}, wall.actor, wall.time * detmath::sqrt(dx*dx + dy*dy)};
-    const Vec3 a{edge.x - n.x * depth, edge.y - n.y * depth, edge.z + extent.z};
-    if (!movement_hit(w, pawn, a, {a.x, a.y, edge.z - extent.z}, {}, 0x24ce, top) ||
-        top.time <= 0 || top.normal.z <= 0) return false;
+    lip = {edge, n, {}, wall.actor};
+    Vec3 a{edge.x - n.x * depth, edge.y - n.y * depth, edge.z + extent.z};
+    const Vec3 b{a.x, a.y, edge.z - extent.z};
+    if (!movement_hit(w, pawn, a, b, {}, 0x24ce, top)) return false;
+    if (top.time <= 0) {
+        // 0x011f4eb5 retries a start contact from halfway down the box.
+        a.z = edge.z;
+        if (!movement_hit(w, pawn, a, b, {}, 0x24ce, top) || top.time <= 0) return false;
+    }
+    if (top.normal.z <= 0) return false;
     lip.edge.z = top.location.z;
     lip.up = top.normal;
     lip.actor = top.actor;
+    lip.excludes_hands = w.get_bool(top.actor, "bExludeHandMoves") || w.get_bool(top.component, "bExludeHandMoves");
+    lip.excludes_feet = w.get_bool(top.actor, "bExludeFootMoves") || w.get_bool(top.component, "bExludeFootMoves");
     return true;
 }
 
@@ -856,6 +862,51 @@ bool hand_plant(World& w, Object* pawn, Object* move, Vec3 origin, Lip& lip) {
     const Vec3 end{origin.x + UeMath::get().cos_u(yaw) * distance,
                    origin.y + UeMath::get().sin_u(yaw) * distance, origin.z};
     return trace_lip(w, pawn, origin, end, {width, width, w.get_float(move, "HandPlantExtentCheckHeight")}, lip);
+}
+
+float dot3(Vec3 a, Vec3 b) {
+    return a.x*b.x + a.y*b.y + a.z*b.z;
+}
+
+// TdPhysicsMove 0x012053a0: both hand boxes must find the same kind of
+// contact. A corner or a thin post under one hand is not a two-hand ledge.
+bool hand_pair(World& w, Object* pawn, Object* move, Vec3 pos, float x, float y, Lip& lip) {
+    const auto shape = actor_shape(w, pawn).half_extent;
+    const float width = .5f * w.get_float(move, "HandPlantExtentCheckWidth");
+    const float span = shape.x - width;
+    const Vec3 left{pos.x - y*span, pos.y + x*span, pos.z};
+    const Vec3 right{pos.x + y*span, pos.y - x*span, pos.z};
+    Lip a{}, b{};
+    const bool top = hand_plant(w, pawn, move, left, a);
+    if (!a.actor || a.excludes_hands) return false;
+    if (w.get_float(pawn, "bIllegalLedgeTimer") > 0 &&
+        dot3(a.normal, w.get_vec(pawn, "IllegalLedgeNormal")) > .98f) return false;
+    if (hand_plant(w, pawn, move, right, b) != top || !b.actor || b.excludes_hands) return false;
+    // The thin upward sweep in 0x011f4b1f rejects a blocked approach.
+    // Defer it until both forward probes hit, avoiding four casts in open air.
+    const float height = pos.z + w.get_float(move, "HandPlantCheckHeight") - shape.z;
+    const float half = w.get_float(move, "HandPlantExtentCheckHeight") - 1.f;
+    for (const Vec3 p : {left, right}) {
+        SweepHit block;
+        if (movement_hit(w, pawn, {p.x, p.y, height - half}, {p.x, p.y, height + half},
+                         {width, width, 1}, 0x24c6, block) && block.time > 0) return false;
+    }
+    const Vec3 delta{b.edge.x - a.edge.x, b.edge.y - a.edge.y, b.edge.z - a.edge.z};
+    const float length = detmath::sqrt(dot3(delta, delta));
+    const float horizontal = detmath::sqrt(delta.x*delta.x + delta.y*delta.y);
+    if (std::fabs(dot3(a.normal, b.normal)) < .95f ||
+        std::fabs(a.normal.x*delta.x + a.normal.y*delta.y) > .25f*horizontal ||
+        (top && (std::fabs(dot3(a.up, b.up)) < .99f || std::fabs(dot3(a.up, delta)) > .25f*length)))
+        return false;
+    lip = a;
+    lip.edge = {a.edge.x + .5f*delta.x, a.edge.y + .5f*delta.y, a.edge.z + .5f*delta.z};
+    if (auto* volume = volume_at(w, lip.edge, "TdGame.TdMovementExclusionVolume")) {
+        if (w.get_bool(volume, top ? "bExcludeHandMoves" : "bExcludeFootMoves")) {
+            lip = {};
+            return false;
+        }
+    }
+    return top;
 }
 
 void set_ledge_result(World& w, Object* pawn, int32_t value) {
@@ -976,26 +1027,49 @@ bool try_wall_climb(World& w, Object* pawn, const Lip& lip, bool has_top) {
     return set_move(w, pawn, 6);
 }
 
+bool can_reach_grab(World& w, Object* pawn, Object* grab, const Lip& lip, Vec3 pos, Vec3 v, float facing) {
+    // UTdMove_IntoGrab::CanDoMove (0x011f9c30) measures to the hanging
+    // height, including the vertical distance left to descend. The forward
+    // approach speed controls reach even after contact kills horizontal speed.
+    if (w.get_float(pawn, "EvadeTimer") > 0) return false;
+    const float dx = lip.edge.x - pos.x, dy = lip.edge.y - pos.y;
+    const float dz = lip.edge.z - pos.z;
+    const float hang = dz - w.get_vec(grab, "GrabDesiredLedgeOffset").z;
+    const float d2 = dx*dx + dy*dy;
+    const float approach = d2 < 1.e-8f ? 0.f : (v.x*dx + v.y*dy) / detmath::sqrt(d2);
+    const float reach = w.get_float(grab, "IntoGrabMaxDistance") * std::clamp(.005f*approach, .4f, 1.f);
+    if (d2 + hang*hang > reach*reach || dz < 0 || lip.up.z < w.get_float(grab, "GrabMinGrabableZNormal"))
+        return false;
+    if (v.z >= 0) {
+        if (w.get_byte(pawn, "MovementState") != 6 || dz > actor_shape(w, pawn).half_extent.z) return false;
+    } else if (hang > 0) return false;
+    if (facing < UeMath::get().cos_u(int(w.get_float(grab, "IntoGrabMaxAngle") * 65536.f / 360)) ||
+        -dot3(v, lip.normal) < w.get_float(grab, "IntoGrabMinInitialAlignSpeed")) return false;
+    return !volume_at(w, lip.edge, "TdGame.TdMovementVolume");
+}
+
 void check_auto_moves(World& w, Object* pawn, Object* move) {
     // The native physics-move check (0x01206f60) tests 81 and 9 on
     // ledge result 2, even for the challenge named "SpeedVault".
-    if (w.get_bool(move, "bCheckForWallClimb")) {
+    const auto velocity = w.get_vec(pawn, "Velocity");
+    if (std::fabs(velocity.x) < .0001f && std::fabs(velocity.y) < .0001f && std::fabs(velocity.z) < .0001f)
+        return;
+    if (w.get_byte(w.get_object(pawn, "MyWeapon"), "WeaponType") == 1) return;
+    const bool can_climb = w.get_bool(move, "bCheckForWallClimb");
+    if (can_climb) {
         auto* run = move_at(w, pawn, 40);
         if (can_do_move(w, run)) {
             const auto side = w.get_byte(run, "NextMove");
             if ((side == 4 || side == 5) && set_move(w, pawn, side)) return;
         }
     }
+    set_ledge_result(w, pawn, 0);
     if (w.get_float(move, "MoveActiveTime") <= w.get_float(move, "bDelayTimeCheckAutoMoves")) return;
     const auto pos = w.get_vec(pawn, "Location");
-    const auto velocity = w.get_vec(pawn, "Velocity");
     const int yaw = w.get_rot(pawn, "Rotation").yaw;
     const float x = UeMath::get().cos_u(yaw), y = UeMath::get().sin_u(yaw);
-    if (velocity.x * x + velocity.y * y < 0) return;
     Lip lip{};
-    bool top = hand_plant(w, pawn, move, pos, lip);
-    const bool vertical = w.get_byte(pawn, "MovementState") == 6;
-    const bool can_climb = w.get_bool(move, "bCheckForWallClimb");
+    bool top = hand_pair(w, pawn, move, pos, x, y, lip);
     if (top && can_climb && lip.up.z < w.get_float(move_at(w, pawn, 6), "MinLegdeZNormal")) {
         // A downward ray can clip the bevel on the wall itself, not a top.
         lip.edge.z = pos.z - actor_shape(w, pawn).half_extent.z + w.get_float(move, "HandPlantCheckHeight");
@@ -1006,23 +1080,22 @@ void check_auto_moves(World& w, Object* pawn, Object* move) {
     if (lip.actor && can_climb) {
         if (try_wall_climb(w, pawn, lip, top)) return;
     }
-    if (!top || lip.up.z < .98f) return;
+    if (!top) return;
     const float dot = -(lip.normal.x * x + lip.normal.y * y);
     w.set_vec(pawn, "MoveNormal", lip.normal);
     w.set_vec(pawn, "MoveLedgeLocation", lip.edge);
     w.set_vec(pawn, "MoveLedgeNormal", lip.up);
     w.set_object(pawn, "MovementActor", lip.actor);
+    w.set_bool(pawn, "bFoundLedgeExcludesHandMoves", lip.excludes_hands);
+    w.set_bool(pawn, "bFoundLedgeExcludesFootMoves", lip.excludes_feet);
     w.set_bool(pawn, "bFoundLedge", true);
     if (w.get_bool(move, "bCheckForVaultOver") &&
         (request_move(w, pawn, 81) || request_move(w, pawn, 9))) return;
     if (!w.get_bool(move, "bCheckForGrab")) return;
     auto* grab = move_at(w, pawn, 14);
     if (!grab) return;
-    const auto offset = w.get_vec(grab, "GrabDesiredLedgeOffset");
-    const float dz = lip.edge.z - pos.z;
-    if ((vertical || velocity.z <= w.get_float(grab, "IntoGrabZVelocityThreshold")) && dz > 0 && dz <= offset.z &&
-        lip.distance <= w.get_float(grab, "IntoGrabMaxDistance") &&
-        dot >= UeMath::get().cos_u(int(w.get_float(grab, "IntoGrabMaxAngle") * 65536.f / 360))) {
+    if (can_reach_grab(w, pawn, grab, lip, pos, velocity, dot)) {
+        const auto offset = w.get_vec(grab, "GrabDesiredLedgeOffset");
         // The hand box can undercut a bevel. Check the full body below
         // the lip too, or the upward pull-up sweep starts inside the wall.
         auto extent = actor_shape(w, pawn).half_extent;
@@ -1207,6 +1280,11 @@ void tick_move(World& w, Object* pawn, float dt) {
     if (!pawn || !(dt > 0)) return;
     auto* move = active_move(w, pawn);
     if (!move) return;
+    // ATdPawn 0x012bed52 counts down the two temporary grab exclusions.
+    for (auto* key : {"EvadeTimer", "bIllegalLedgeTimer"}) {
+        const float left = w.get_float(pawn, key);
+        if (left > 0) w.set_float(pawn, key, std::max(0.f, left - dt));
+    }
     // ATdPawn 0x012c466f resets a timed modifier when it goes negative.
     const float gravity_time = w.get_float(pawn, "GravityModifierTimer");
     if (gravity_time > 0.f) {
@@ -1222,15 +1300,17 @@ void tick_move(World& w, Object* pawn, float dt) {
     }
     w.set_float(move, "MoveActiveTime", w.get_float(move, "MoveActiveTime") + dt);
     if (move == active_move(w, pawn) && w.get_byte(pawn, "Physics") == PHYS_Falling) {
+        // 0x012b2d73 checks automatic moves before the exit gate. Jump
+        // and Falling both inherit this check, including after a walk-off.
+        const auto state = w.get_byte(pawn, "MovementState");
+        if (state == 11 || state == 2) check_auto_moves(w, pawn, move);
         // TdPhysicsMove 0x01206e92: this gate is a signed Z velocity, not
         // a time since launch. The transition itself stays in TdPawn.SetMove.
-        if (w.get_byte(pawn, "MovementState") == 1 && w.get_vec(pawn, "Velocity").z < 0)
+        if (state == 1 && w.get_vec(pawn, "Velocity").z < 0)
             request_move(w, pawn, 2);
-        else if (w.get_bool(move, "bCheckExitToFalling") &&
+        else if (move == active_move(w, pawn) && w.get_bool(move, "bCheckExitToFalling") &&
             w.get_vec(pawn, "Velocity").z < w.get_float(move, "ExitToFallingZSpeed"))
             set_move(w, pawn, 2);
-        else if (w.get_byte(pawn, "MovementState") == 11)
-            check_auto_moves(w, pawn, move);
     }
     const auto state = w.get_byte(pawn, "MovementState");
     if ((state == 14 || state == 8 || state == 9) && w.get_byte(pawn, "Physics") == PHYS_Falling)
@@ -1296,6 +1376,13 @@ void find_ledge_in_front(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     if (result) std::memcpy(result, &found, sizeof found);
 }
 }  // namespace
+
+void me_walk_off_ledge(World& w, Object* pawn) {
+    // GOG 0x012c06dd..0x012c085a switches the player to Falling before
+    // ProcessMove can handle L. Only TdBotPawn gets a separate drop test.
+    if (w.get_byte(pawn, "MovementState") == 1 && pawn->is_a(w.linker().find_class("TdGame.TdPlayerPawn")))
+        set_move(w, pawn, 2);
+}
 
 float me_pawn_gravity_z(World& w, Object* pawn) {
     // ATdPawn::GetGravityZ (GOG 0x012b0e90) multiplies the actor/volume
