@@ -402,7 +402,8 @@ private:
                          CollisionSource source, bool blocks_ray, bool blocks_box,
                          uint8_t complex_mask = 0);
     uint32_t build_node(uint32_t start, uint32_t count, const std::vector<Vec3>& centroids);
-    bool trace_node(uint32_t node, const Vec3& start, const Vec3& dir, const Vec3& extent,
+    bool trace_node(uint32_t node, const Vec3& start, const Vec3& dir,
+                    const struct SlabDirection& slabs, const Vec3& extent,
                     float max_time, float* best, CollisionHit* hit,
                     const Object* only_component, float min_normal_z,
                     bool cull_backfaces, SweepContact contact,
