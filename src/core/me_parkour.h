@@ -42,6 +42,7 @@ public:
 private:
     void apply_root_motion(World& w, Object* pawn);
     void check_traversal(MeWorld& session, Object* pawn, float dt);
+    bool check_ledgewalk(World& w, Object* pawn, Vec3 pos, Vec3 extent, float dt);
     void check_checkpoints(MeWorld& session, Object* pawn);
     struct CheckpointBrush {
         Object* volume;
@@ -54,6 +55,14 @@ private:
     uint8_t challenge_ = 0;
     Object* beam_ = nullptr;
     Object* zip_ = nullptr;
+    struct LedgeVolume {
+        Object* actor;
+        Vec3 center, extent;
+        bool on_contact;
+    };
+    std::vector<LedgeVolume> ledges_;
+    Object* ledge_pawn_ = nullptr;
+    Object* ledge_contact_ = nullptr;
     bool volumes_ready_ = false;
     struct Clip {
         AnimTrack root;
