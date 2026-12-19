@@ -314,7 +314,8 @@ Object* active_special_move(World& world, Object* pawn) {
 // --- queries ---------------------------------------------------------------
 LineTraceQuery pawn_collision_query(World& w, Object* pawn, const CollisionActorFilter& filter) {
     LineTraceQuery query;
-    query.complex = cooked_collision_flags() && w.get_bool(pawn, "bCollideComplex");
+    query.complex = (cooked_collision_flags() || w.linker().profile() == GameProfile::MirrorsEdge) &&
+                    w.get_bool(pawn, "bCollideComplex");
     query.filter = filter ? &filter : nullptr;
     return query;
 }
@@ -695,19 +696,24 @@ SlideResult slide_move(World& w, CollisionWorld* cw, Object* pawn, const PawnSha
     return out;
 }
 
-// APawn::MoveSmooth's step-up: raise by MaxStepHeight, move the delta
-// horizontally, then drop onto a walkable floor no more than MaxStepHeight
-// below the raised start. Each leg is swept, so the step cannot pass through
-// a ceiling or a slope. Used only when the flat move is blocked by a wall.
+// Sweep up, forward and back down onto a walkable floor. ATdPawn also
+// uses this path on an uphill contact to preserve horizontal travel.
 // With `slide`, the raised move slides along walls like any other, and the
 // step counts only if it ends higher than it began: a step in a corner
 // between two walls is still climbed.
 bool try_step_up(World& w, CollisionWorld& cw, Object* pawn, const PawnShape& s,
-                 const Vec3& loc, const Vec3& delta, Vec3* out, Vec3* vel = nullptr,
+                 const Vec3& loc, const Vec3& delta, const SweepHit& contact, Vec3* out, Vec3* vel = nullptr,
                  SlideResult* slide = nullptr, bool foot_overlap = false) {
     const float max_step = max_step_height(w, pawn);
     const float walkable = walkable_floor_z(w, pawn);
-    const Vec3 desired_up{loc.x, loc.y, loc.z + max_step};
+    // GOG ATdPawn::stepUp (0x12b7886) adds two units to the sweeps.
+    // The extra clearance lets a full-height step have a real down hit.
+    const bool me = w.linker().profile() == GameProfile::MirrorsEdge;
+    const float probe = me ? retail_step_height(max_step) : max_step;
+    // At 0x12b79c2 the lift moves 0.1 uu away from the contact. Even a
+    // barely tilted plank edge can block a strictly vertical sweep at t=0.
+    const Vec3 away = me ? vmul(contact.normal, .1f) : Vec3{};
+    const Vec3 desired_up = vadd(Vec3{loc.x, loc.y, loc.z + probe}, away);
     auto refuse = [&](const char* why, const SweepHit& hit) {
         trace_contact(why, 0, hit, delta, Vec3{0.f, 0.f, 0.f});
         return false;
@@ -737,35 +743,38 @@ bool try_step_up(World& w, CollisionWorld& cw, Object* pawn, const PawnShape& s,
     if (world_blocked || actor_blocked) {
         // UE3's upward MoveActor may stop short. The horizontal move starts
         // at the actual raised position, even under a low lintel.
-        up.z = std::clamp(raised.location.z, loc.z, desired_up.z);
+        up = raised.location;
+        up.z = std::clamp(up.z, loc.z, desired_up.z);
         const float rise = up.z - loc.z;
         if (rise <= kContactSkin) return refuse("step-ceiling", raised);
         // The actor box sweep includes touching faces. Leave a skin gap
         // so the horizontal retry can move tangentially under that face.
         if (actor_first) up.z -= kContactSkin;
     }
-    Vec3 top = vadd(up, delta);
+    // Sweep back to the requested horizontal destination. The separation
+    // needed while lifting must not shave speed off every uphill tick.
+    const Vec3 forward{delta.x + (loc.x - up.x), delta.y + (loc.y - up.y), delta.z};
+    Vec3 top = vadd(up, forward);
     Vec3 speed = vel ? *vel : Vec3{0.f, 0.f, 0.f};
     SlideResult moved;
     if (slide) {
         top = up;
-        moved = slide_move(w, &cw, pawn, s, &top, &speed, delta, true);
-    } else if (trace_move(w, &cw, pawn, up, delta, s, &raised)) {
+        moved = slide_move(w, &cw, pawn, s, &top, &speed, forward, true);
+        if (me) moved.moved = vadd(moved.moved, Vec3{up.x - loc.x, up.y - loc.y, 0.f});
+    } else if (trace_move(w, &cw, pawn, up, forward, s, &raised)) {
         return refuse("step-blocked", raised);
     }
     SweepHit floor;
     // Stock stepUp reuses its full Down vector even after a truncated lift.
-    if (!drop_to_floor(w, pawn, cw, s, top, max_step + 1.f, walkable, &floor))
+    if (!drop_to_floor(w, pawn, cw, s, top, probe + (me ? away.z + kContactSkin : 1.f), walkable, &floor))
         return refuse("step-no-floor", floor);
-    // A step's top is flat; a sloped hull is a wall, not a stair. The landing
-    // x/y are the target x/y, so a sloped contact cannot drag the pawn back.
-    if (floor.normal.z < std::max(walkable, 0.9f)) return refuse("step-sloped", floor);
+    if (floor.normal.z < (me ? walkable : std::max(walkable, 0.9f))) return refuse("step-sloped", floor);
     const float drop = top.z - floor.location.z;
-    if (drop <= 0.01f || drop > max_step + 0.5f) return refuse("step-drop", floor);
+    if (drop <= 0.01f || drop > probe + 0.5f || (me && floor.location.z > loc.z + max_step + kContactSkin))
+        return refuse("step-drop", floor);
     if (actor_blocking_sweep(w, pawn, top, floor.location, s.radius, s.half_height, &raised))
         return refuse("step-actor", raised);
-    if (slide && floor.location.z <= loc.z + kContactSkin &&
-        !(w.linker().profile() == GameProfile::MirrorsEdge && moved.full))
+    if (slide && floor.location.z <= loc.z + kContactSkin && !(me && moved.full))
         return refuse("step-level", floor);
     *out = Vec3{top.x, top.y, floor.location.z};
     if (slide) {
@@ -955,19 +964,24 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
     CollisionWorld* cw = movement_collision_for(start);
     SlideResult slide;
     if (vlen(delta) > 1e-4f) {
-        // Try the step first when the flat move is blocked by a steep surface:
-        // APawn::MoveSmooth's raised retry.
         SweepHit first;
         first.hit = trace_move(w, cw, pawn, start, delta, s, &first);
+        // GOG physWalking (0x12bf9f8) has already moved to the contact.
+        // Only the remaining displacement may pass over a step or ramp.
+        const bool me = w.linker().profile() == GameProfile::MirrorsEdge;
+        const Vec3 step_from = me && first.hit ? first.location : start;
+        const Vec3 remaining = me && first.hit ? vmul(delta, 1.f - first.time) : delta;
+        const bool can_step = first.hit &&
+            (me ? first.normal.z < .08f || first.normal.z >= walkable_floor_z(w, pawn)
+                : first.normal.z < walkable_floor_z(w, pawn));
         Vec3 stepped;
         if (use_retail_extent) {
             slide = slide_move(w, cw, pawn, s, &loc, &vel, delta, true, &first, true);
             if (!slide.retail_stepped) w.set_float(pawn, "fStepUpAccumZ", 0.f);
             else if (!w.is_live(pawn) || w.get_byte(pawn, "Physics") != PHYS_Walking)
                 return vlen(vsub(loc, start));
-        } else if (cw && first.hit && !(first.actor && first.source == CollisionSource::Synthetic) &&
-            first.normal.z < walkable_floor_z(w, pawn) &&
-            try_step_up(w, *cw, pawn, s, start, delta, &stepped)) {
+        } else if (cw && can_step && !(first.actor && first.source == CollisionSource::Synthetic) &&
+                   try_step_up(w, *cw, pawn, s, step_from, remaining, first, &stepped)) {
             loc = stepped;
             slide.full = true;
             slide.moved = delta;
@@ -977,7 +991,7 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
             // Cornered on the flat: the way on may be up a step beside a wall.
             Vec3 raised_speed = speed;
             SlideResult raised;
-            const bool me_wall = w.linker().profile() == GameProfile::MirrorsEdge && slide.walls;
+            const bool me_wall = me && slide.walls;
             const bool ramp_wall = me_wall && slide.floor && vlen_xy(slide.moved) < vlen_xy(delta) - kContactSkin;
             // A corner can push the pawn sideways or even backwards by
             // the contact skin. Measure progress along the attempted move.
@@ -989,12 +1003,14 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
             const bool facing = vdot(first.normal, delta) < -.7f * length;
             const bool trim = first.source == CollisionSource::Convex || first.normal.z > .5f;
             const bool foot_overlap = me_wall && first.time == 0.f && (trim || (stalled && (!slide.floor || facing)));
-            if (cw && (slide.cornered || ramp_wall || foot_overlap) &&
+            if (cw && (!me || can_step) && (slide.cornered || ramp_wall || foot_overlap) &&
                 !(slide.wall.actor && slide.wall.source == CollisionSource::Synthetic) &&
-                try_step_up(w, *cw, pawn, s, start, delta, &stepped, &raised_speed, &raised, foot_overlap)) {
+                try_step_up(w, *cw, pawn, s, step_from, remaining, first, &stepped, &raised_speed,
+                            &raised, foot_overlap)) {
                 loc = stepped;
                 vel = raised_speed;
                 slide = raised;
+                if (me) slide.moved = vadd(vsub(step_from, start), slide.moved);
             }
         }
     } else {

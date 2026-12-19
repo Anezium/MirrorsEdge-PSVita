@@ -1951,33 +1951,32 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         if (!eligible || (!bounds_checked && !query && !intersects(in.box))) return false;
         const auto& mesh = view.meshes[in.mesh()];
         const auto* positions = view.vertices + mesh.vertex;
-        // The PC kDOP and legacy FaceTriData use the opposite winding to
-        // cross(b-a,c-a). A reflected placement already reverses it. Culling
-        // the top of a thin plank lands the pawn on its underside, between
-        // opposing side faces. Correct the sweep without changing ALC3 IDs,
-        // ordinary script traces, generated boxes or console package cooks.
-        // A kDOP alone may be an open, deliberately one-sided detail mesh.
+        // Legacy PC ALC3 stores both the kDOP and BodySetup as blocking.
+        // GOG UStaticMeshComponent::LineCheck (0xbb48d7) selects one.
+        // The PC meshes use the default UseSimpleBoxCollision, including
+        // detail meshes with no BodySetup, which miss at 0xdbafae.
+        // Keep ordinary traces, explicit complex checks and marked cooks
+        // on their own policies.
         bool reverse_pc_faces = false;
         const auto kdop = in.groups[uint8_t(CollisionSource::StaticMesh)];
-        const bool solid = in.groups[uint8_t(CollisionSource::Convex)] != alc3::kNoGroup ||
-                           in.groups[uint8_t(CollisionSource::Box)] != alc3::kNoGroup;
-        if (cull && contact == SweepContact::Blocking && !ray && !in.identity() &&
-            solid && kdop != alc3::kNoGroup) {
-            const auto& group = level_groups_[kdop];
+        const auto convex = in.groups[uint8_t(CollisionSource::Convex)];
+        const auto mesh_group = kdop != alc3::kNoGroup ? kdop : convex;
+        if (contact != SweepContact::Any && !ray && !only && mesh_group != alc3::kNoGroup) {
+            const auto& group = level_groups_[mesh_group];
             const auto* component = group.component;
-            // Legacy inscribed-box walking uses the original face order on
-            // broad platforms. A low prop narrower than the footprint can
-            // put both side walls inside that box at once. Retail movement
-            // uses the full cylinder and needs outward faces on all solids.
-            const auto size = sub(in.box.hi, in.box.lo);
-            const bool straddled = size.z < extent.z &&
-                                   (size.x <= 2.f * extent.x || size.y <= 2.f * extent.y);
             if (!(group.blocks & Group::MeshPolicy) && component && component->package &&
-                component->package->summary().is_me() && (straddled || retail_extent_enabled())) {
-                const auto* m = in.matrix;
-                const float det = dot(v3(m[0], m[1], m[2]),
-                                      cross(v3(m[3], m[4], m[5]), v3(m[6], m[7], m[8])));
-                reverse_pc_faces = det * in.scale.x * in.scale.y * in.scale.z > 0.f;
+                component->package->summary().is_me()) {
+                if (!(query && query->complex)) eligible &= ~(1u << uint8_t(CollisionSource::StaticMesh));
+                if (!eligible) return false;
+                // FaceTriData and the PC kDOP wind opposite to cross(b-a,c-a).
+                // Reflected placements already reverse that winding. This
+                // applies equally to roofs, ramps and narrow planks.
+                if (cull && !in.identity()) {
+                    const auto* m = in.matrix;
+                    const float det = dot(v3(m[0], m[1], m[2]),
+                                          cross(v3(m[3], m[4], m[5]), v3(m[6], m[7], m[8])));
+                    reverse_pc_faces = det * in.scale.x * in.scale.y * in.scale.z > 0.f;
+                }
             }
         }
         auto triangles = [&](uint32_t first, uint32_t count) {
