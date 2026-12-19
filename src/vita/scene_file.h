@@ -109,5 +109,10 @@ struct SceneData {
 // Reads and validates one .vsc file. On failure sets *error and returns false.
 bool load_scene_file(const std::string& path, SceneData* out, std::string* error);
 
+// Reads only the v3 mover binding table from a .vsc file without allocating
+// vertex or index buffers (avoids peak heap spikes during zone swaps).
+bool load_scene_bindings(const std::string& path, std::vector<SceneBinding>* out,
+                         std::string* error);
+
 }  // namespace vita
 }  // namespace amr

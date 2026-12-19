@@ -290,13 +290,13 @@ bool render_sp01(FILE* file, amr::MeProfile& profile, amr::MeHudAction* exit_act
         if (rc != 0 || !zone_swap) break;
         const std::string pt2_vsc = session.zone_scene_path(amr::vita::Sp01RenderZone::Zone2);
         {
-            amr::vita::SceneData pt2_scene;
-            if (!amr::vita::load_scene_file(pt2_vsc, &pt2_scene, &why)) {
+            std::vector<amr::SceneBinding> pt2_bindings;
+            if (!amr::vita::load_scene_bindings(pt2_vsc, &pt2_bindings, &why)) {
                 report(file, "SP01 Pt2 scene load failed: " + why);
                 rc = 1;
                 break;
             }
-            amr::SceneBindingPlan pt2_plan(pt2_scene.bindings);
+            amr::SceneBindingPlan pt2_plan(pt2_bindings);
             if (!session.commit_zone_swap(amr::vita::Sp01RenderZone::Zone2, pt2_plan, why)) {
                 report(file, "SP01 Pt2 zone swap failed: " + why);
                 rc = 1;

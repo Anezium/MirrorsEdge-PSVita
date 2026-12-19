@@ -1555,7 +1555,9 @@ bool Renderer::upload_scene(SceneData input, const std::string& texture_dir,
     index_base_ = static_cast<uint16_t*>(index_mem_.base);
     std::memcpy(vertex_base_, scene.vertices.data(), stats_.vertex_bytes);
     if(!lod_options_.enabled) std::memcpy(index_base_, scene.indices.data(), stats_.index_bytes);
+    std::vector<uint16_t>().swap(scene.indices);
     if (!build_textures(scene, texture_dir, log)) return false;
+    std::vector<SceneVertex>().swap(scene.vertices);
     if (lod_options_.enabled &&
         !lod_stream_.reset(lods_, scene.draws, &draw_centroid_, lod_options_,
                            index_mem_.base, stats_.index_bytes)) {

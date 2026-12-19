@@ -1,4 +1,5 @@
 #include "vita/scene_lod.h"
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
@@ -42,28 +43,54 @@ bool write_scene_lods(const std::string& path,const std::string& vsc,const Scene
     bool ok=std::fwrite(b.data(),1,b.size(),f)==b.size();ok=std::fclose(f)==0&&ok;return ok||fail(error,"short LOD write");
 }
 bool load_scene_lods(const std::string& path,const std::string& vsc,const SceneData& scene,SceneLods* out,std::string* error){
-    FILE* f=std::fopen(path.c_str(),"rb");if(!f)return fail(error,"lod 1 requires a VSL1 sidecar");
-    std::fseek(f,0,SEEK_END);long n=std::ftell(f);std::rewind(f);
-    if(n<56||n>512*1024*1024){std::fclose(f);return fail(error,"invalid sidecar size");}
-    std::vector<uint8_t>b(size_t(n),0);bool ok=std::fread(b.data(),1,b.size(),f)==b.size();std::fclose(f);
+    struct FileClose { FILE* f=nullptr; ~FileClose(){ if(f) std::fclose(f); } } fc{std::fopen(path.c_str(),"rb")};
+    if(!fc.f)return fail(error,"lod 1 requires a VSL1 sidecar");
+    std::fseek(fc.f,0,SEEK_END);long n=std::ftell(fc.f);std::rewind(fc.f);
+    if(n<56||n>512*1024*1024)return fail(error,"invalid sidecar size");
+    const size_t file_size=size_t(n);
+    uint8_t hdr[56]={};
     uint64_t bytes;Sha256Digest hash;
-    if(!ok||std::memcmp(b.data(),"VSL1",4)||u32(b.data()+4)!=1||!sha256_file(vsc,&bytes,&hash)||std::memcmp(b.data()+8,hash.data(),32))return fail(error,"sidecar version/source digest mismatch");
-    SceneLods s;s.file_bytes=b.size();size_t at=56;
-    uint32_t nl=u32(b.data()+40),ng=u32(b.data()+44),nc=u32(b.data()+48),ni=u32(b.data()+52);
+    if(std::fread(hdr,1,56,fc.f)!=56||std::memcmp(hdr,"VSL1",4)||u32(hdr+4)!=1||!sha256_file(vsc,&bytes,&hash)||std::memcmp(hdr+8,hash.data(),32))return fail(error,"sidecar version/source digest mismatch");
+    SceneLods s;s.file_bytes=file_size;size_t at=56;
+    uint32_t nl=u32(hdr+40),ng=u32(hdr+44),nc=u32(hdr+48),ni=u32(hdr+52);
     if(nl>4096||ng>scene.indices.size()/3||nc>scene.indices.size()/3||ni>scene.indices.size()*3ull)return fail(error,"sidecar counts exceed source bounds");
-    for(uint32_t i=0;i<nl;++i){if(at+4>b.size())return fail(error,"truncated level");uint32_t len=u32(b.data()+at);at+=4;
-        if(!len||len>1024||at+len>b.size())return fail(error,"invalid level");s.levels.emplace_back(reinterpret_cast<char*>(b.data()+at),len);at+=len;}
-    if(uint64_t(at)+ng*4ull+nc*72ull+ni*4ull!=b.size())return fail(error,"sidecar tables truncated/trailing");
+    for(uint32_t i=0;i<nl;++i){
+        if(at+4>file_size)return fail(error,"truncated level");
+        uint8_t lbuf[4]={};if(std::fread(lbuf,1,4,fc.f)!=4)return fail(error,"truncated level");
+        uint32_t len=u32(lbuf);at+=4;
+        if(!len||len>1024||at+len>file_size)return fail(error,"invalid level");
+        std::string level(len,'\0');if(std::fread(&level[0],1,len,fc.f)!=len)return fail(error,"invalid level");
+        s.levels.push_back(std::move(level));at+=len;
+    }
+    if(uint64_t(at)+ng*4ull+nc*72ull+ni*4ull!=file_size)return fail(error,"sidecar tables truncated/trailing");
     s.groups.reserve(ng);s.clusters.reserve(nc);s.indices.reserve(ni);
-    for(uint32_t i=0;i<ng;++i){uint32_t d=u32(b.data()+at);at+=4;if(d>=scene.draws.size())return fail(error,"group draw invalid");s.groups.push_back(d);}
+    std::vector<uint8_t> chunk(65536);
+    for(uint32_t done=0;done<ng;){
+        const uint32_t batch=std::min<uint32_t>(ng-done,16384u);
+        if(std::fread(chunk.data(),1,size_t(batch)*4u,fc.f)!=size_t(batch)*4u)return fail(error,"sidecar tables truncated/trailing");
+        for(uint32_t j=0;j<batch;++j){uint32_t d=u32(chunk.data()+size_t(j)*4u);if(d>=scene.draws.size())return fail(error,"group draw invalid");s.groups.push_back(d);}
+        done+=batch;
+    }
     std::vector<uint64_t> counts(scene.draws.size(),0);
-    for(uint32_t i=0;i<nc;++i){const uint8_t*p=b.data()+at;at+=72;SceneLodCluster c;c.draw=u32(p);c.group=u32(p+4);c.level=u32(p+8);
-        if(c.draw>=scene.draws.size()||c.group>=ng||c.level>=nl)return fail(error,"cluster reference invalid");
-        for(int k=0;k<3;++k){c.bounds.lo[k]=f32(p+12+k*4);c.bounds.hi[k]=f32(p+24+k*4);if(!std::isfinite(c.bounds.lo[k])||!std::isfinite(c.bounds.hi[k])||c.bounds.lo[k]>c.bounds.hi[k])return fail(error,"cluster bounds invalid");}
-        for(int k=0;k<3;++k){c.first[k]=u32(p+36+12*k);c.count[k]=u32(p+40+12*k);c.error[k]=f32(p+44+12*k);
-            if(c.count[k]%3||uint64_t(c.first[k])+c.count[k]>ni||!std::isfinite(c.error[k])||c.error[k]<0||c.count[k]>c.count[0])return fail(error,"cluster LOD range invalid");}
-        if(!c.count[0]||c.error[0]!=0||c.count[2]>c.count[1]||c.error[2]<c.error[1])return fail(error,"empty/nonexact LOD0");counts[c.draw]+=c.count[0];if(counts[c.draw]>scene.draws[c.draw].index_count)return fail(error,"duplicate LOD0 coverage");s.clusters.push_back(c);}
-    for(uint32_t i=0;i<ni;++i){uint32_t v=u32(b.data()+at);at+=4;if(v>=scene.vertices.size())return fail(error,"LOD index invalid");s.indices.push_back(v);}
+    for(uint32_t done=0;done<nc;){
+        const uint32_t batch=std::min<uint32_t>(nc-done,512u);
+        if(std::fread(chunk.data(),1,size_t(batch)*72u,fc.f)!=size_t(batch)*72u)return fail(error,"sidecar tables truncated/trailing");
+        for(uint32_t j=0;j<batch;++j){const uint8_t*p=chunk.data()+size_t(j)*72u;SceneLodCluster c;c.draw=u32(p);c.group=u32(p+4);c.level=u32(p+8);
+            if(c.draw>=scene.draws.size()||c.group>=ng||c.level>=nl)return fail(error,"cluster reference invalid");
+            for(int k=0;k<3;++k){c.bounds.lo[k]=f32(p+12+k*4);c.bounds.hi[k]=f32(p+24+k*4);if(!std::isfinite(c.bounds.lo[k])||!std::isfinite(c.bounds.hi[k])||c.bounds.lo[k]>c.bounds.hi[k])return fail(error,"cluster bounds invalid");}
+            for(int k=0;k<3;++k){c.first[k]=u32(p+36+12*k);c.count[k]=u32(p+40+12*k);c.error[k]=f32(p+44+12*k);
+                if(c.count[k]%3||uint64_t(c.first[k])+c.count[k]>ni||!std::isfinite(c.error[k])||c.error[k]<0||c.count[k]>c.count[0])return fail(error,"cluster LOD range invalid");}
+            if(!c.count[0]||c.error[0]!=0||c.count[2]>c.count[1]||c.error[2]<c.error[1])return fail(error,"empty/nonexact LOD0");counts[c.draw]+=c.count[0];if(counts[c.draw]>scene.draws[c.draw].index_count)return fail(error,"duplicate LOD0 coverage");s.clusters.push_back(c);}
+        done+=batch;
+    }
+    for(uint32_t done=0;done<ni;){
+        const uint32_t batch=std::min<uint32_t>(ni-done,16384u);
+        if(std::fread(chunk.data(),1,size_t(batch)*4u,fc.f)!=size_t(batch)*4u)return fail(error,"sidecar tables truncated/trailing");
+        for(uint32_t j=0;j<batch;++j){uint32_t v=u32(chunk.data()+size_t(j)*4u);if(v>=scene.vertices.size())return fail(error,"LOD index invalid");s.indices.push_back(v);}
+        done+=batch;
+    }
+    std::fclose(fc.f);fc.f=nullptr;
+    chunk.clear();chunk.shrink_to_fit();
     // Independently prove exact source triangle order/multiset per draw, including duplicates.
     for(size_t d=0;d<scene.draws.size();++d){const auto&dr=scene.draws[d];if(counts[d]!=dr.index_count)return fail(error,"LOD0 source coverage mismatch");
         std::vector<std::array<uint32_t,3>> a,btris;

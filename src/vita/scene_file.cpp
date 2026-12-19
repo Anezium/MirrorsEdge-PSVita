@@ -1,5 +1,6 @@
 #include "vita/scene_file.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <cmath>
@@ -21,40 +22,39 @@ float rdf(const uint8_t* p) {
 }
 int32_t rdi32(const uint8_t* p) { return int32_t(rd32(p)); }
 
-bool read_all(const std::string& path, std::vector<uint8_t>* out, std::string* error) {
-    std::FILE* f = std::fopen(path.c_str(), "rb");
-    if (!f) {
-        if (error) *error = "cannot open " + path;
-        return false;
+struct FileCloser {
+    std::FILE* f = nullptr;
+    ~FileCloser() {
+        if (f) std::fclose(f);
     }
-    if (std::fseek(f, 0, SEEK_END) != 0) {
-        std::fclose(f);
+};
+
+bool read_exact(std::FILE* f, uint64_t offset, void* dst, size_t bytes, const std::string& path,
+                std::string* error) {
+    if (!bytes) return true;
+    if (std::fseek(f, long(offset), SEEK_SET) != 0) {
         if (error) *error = "cannot seek " + path;
         return false;
     }
-    const long size = std::ftell(f);
-    if (size <= 0) {
-        std::fclose(f);
-        if (error) *error = "empty file " + path;
-        return false;
-    }
-    std::rewind(f);
-    out->assign(size_t(size), 0);
-    const size_t got = std::fread(out->data(), 1, out->size(), f);
-    std::fclose(f);
-    if (got != out->size()) {
+    if (std::fread(dst, 1, bytes, f) != bytes) {
         if (error) *error = "short read " + path;
         return false;
     }
     return true;
 }
 
-bool cstring_at(const std::vector<uint8_t>& d, size_t base, size_t end, std::string* out) {
-    if (base >= end || end > d.size()) return false;
+bool read_table(std::FILE* f, uint64_t offset, size_t bytes, std::vector<uint8_t>* out,
+                const std::string& path, std::string* error) {
+    out->resize(bytes);
+    return read_exact(f, offset, out->data(), bytes, path, error);
+}
+
+bool cstring_at(const std::vector<uint8_t>& strings, size_t base, std::string* out) {
+    if (base >= strings.size()) return false;
     size_t e = base;
-    while (e < end && d[e] != 0) ++e;
-    if (e == end) return false;
-    out->assign(reinterpret_cast<const char*>(d.data() + base), e - base);
+    while (e < strings.size() && strings[e] != 0) ++e;
+    if (e == strings.size()) return false;
+    out->assign(reinterpret_cast<const char*>(strings.data() + base), e - base);
     return true;
 }
 
@@ -102,41 +102,63 @@ size_t SceneData::lightmapped_draws() const {
     return n;
 }
 
-bool load_scene_file(const std::string& path, SceneData* out, std::string* error) {
-    SceneData scene;
-    std::vector<uint8_t> d;
-    if (!read_all(path, &d, error)) return false;
-    if (d.size() < 96 || std::memcmp(d.data(), "VSC1", 4) != 0) {
+namespace {
+bool load_scene_impl(const std::string& path, SceneData* out_scene,
+                     std::vector<SceneBinding>* out_bindings, std::string* error) {
+    FileCloser file{std::fopen(path.c_str(), "rb")};
+    if (!file.f) {
+        if (error) *error = "cannot open " + path;
+        return false;
+    }
+    if (std::fseek(file.f, 0, SEEK_END) != 0) {
+        if (error) *error = "cannot seek " + path;
+        return false;
+    }
+    const long raw_size = std::ftell(file.f);
+    if (raw_size <= 0) {
+        if (error) *error = "empty file " + path;
+        return false;
+    }
+    const size_t file_size = size_t(raw_size);
+    if (file_size < 96) {
         if (error) *error = "not a VSC1 file: " + path;
         return false;
     }
-    const uint16_t version = rd16(&d[4]);
-    const uint16_t header_size = rd16(&d[6]);
-    if ((version != 1 && version != 2 && version != 3) || header_size < 96 || header_size > d.size()) {
+    uint8_t hdr[96] = {};
+    if (!read_exact(file.f, 0, hdr, sizeof hdr, path, error)) return false;
+    if (std::memcmp(hdr, "VSC1", 4) != 0) {
+        if (error) *error = "not a VSC1 file: " + path;
+        return false;
+    }
+    const uint16_t version = rd16(&hdr[4]);
+    const uint16_t header_size = rd16(&hdr[6]);
+    if ((version != 1 && version != 2 && version != 3) || header_size < 96 ||
+        header_size > file_size) {
         if (error) {
             *error = "unsupported VSC1 version " + std::to_string(version) + " header " +
                      std::to_string(header_size);
         }
         return false;
     }
-    scene.flags = rd32(&d[8]);
-    const uint32_t vertex_count = rd32(&d[12]);
-    const uint32_t index_count = rd32(&d[16]);
-    const uint32_t draw_count = rd32(&d[20]);
-    const uint32_t material_count = rd32(&d[24]);
-    const uint32_t texture_count = rd32(&d[28]);
-    for (int i = 0; i < 3; ++i) scene.bounds_min[i] = rdf(&d[32 + 4 * i]);
-    for (int i = 0; i < 3; ++i) scene.bounds_max[i] = rdf(&d[44 + 4 * i]);
-    const uint32_t off_vertices = rd32(&d[56]);
-    const uint32_t off_indices = rd32(&d[60]);
-    const uint32_t off_draws = rd32(&d[64]);
-    const uint32_t off_materials = rd32(&d[68]);
-    const uint32_t off_textures = rd32(&d[72]);
-    const uint32_t off_strings = rd32(&d[76]);
-    const uint32_t string_bytes = rd32(&d[80]);
-    const uint32_t lightmap_count = version >= 2 ? rd32(&d[84]) : 0;
-    const uint32_t off_lightmaps = version >= 2 ? rd32(&d[88]) : 0;
-    scene.file_bytes = d.size();
+    SceneData scene;
+    scene.flags = rd32(&hdr[8]);
+    const uint32_t vertex_count = rd32(&hdr[12]);
+    const uint32_t index_count = rd32(&hdr[16]);
+    const uint32_t draw_count = rd32(&hdr[20]);
+    const uint32_t material_count = rd32(&hdr[24]);
+    const uint32_t texture_count = rd32(&hdr[28]);
+    for (int i = 0; i < 3; ++i) scene.bounds_min[i] = rdf(&hdr[32 + 4 * i]);
+    for (int i = 0; i < 3; ++i) scene.bounds_max[i] = rdf(&hdr[44 + 4 * i]);
+    const uint32_t off_vertices = rd32(&hdr[56]);
+    const uint32_t off_indices = rd32(&hdr[60]);
+    const uint32_t off_draws = rd32(&hdr[64]);
+    const uint32_t off_materials = rd32(&hdr[68]);
+    const uint32_t off_textures = rd32(&hdr[72]);
+    const uint32_t off_strings = rd32(&hdr[76]);
+    const uint32_t string_bytes = rd32(&hdr[80]);
+    const uint32_t lightmap_count = version >= 2 ? rd32(&hdr[84]) : 0;
+    const uint32_t off_lightmaps = version >= 2 ? rd32(&hdr[88]) : 0;
+    scene.file_bytes = file_size;
 
     if (!(scene.flags & kScene16BitLocalIndices)) {
         if (error) *error = "VSC1 without 16-bit local indices";
@@ -145,36 +167,35 @@ bool load_scene_file(const std::string& path, SceneData* out, std::string* error
     // Every table must sit inside the file; string offsets are checked against
     // string_bytes, not the whole file, so a malformed table cannot read code.
     const uint64_t need = uint64_t(off_vertices) + uint64_t(vertex_count) * 24;
-    if (need > d.size()) {
+    if (need > file_size) {
         if (error) *error = "vertex table outside the file";
         return false;
     }
-    if (uint64_t(off_indices) + uint64_t(index_count) * 2 > d.size()) {
+    if (uint64_t(off_indices) + uint64_t(index_count) * 2 > file_size) {
         if (error) *error = "index table outside the file";
         return false;
     }
-    if (uint64_t(off_draws) + uint64_t(draw_count) * 32 > d.size()) {
+    if (uint64_t(off_draws) + uint64_t(draw_count) * 32 > file_size) {
         if (error) *error = "draw table outside the file";
         return false;
     }
-    if (uint64_t(off_materials) + uint64_t(material_count) * 24 > d.size()) {
+    if (uint64_t(off_materials) + uint64_t(material_count) * 24 > file_size) {
         if (error) *error = "material table outside the file";
         return false;
     }
-    if (uint64_t(off_textures) + uint64_t(texture_count) * 4 > d.size()) {
+    if (uint64_t(off_textures) + uint64_t(texture_count) * 4 > file_size) {
         if (error) *error = "texture table outside the file";
         return false;
     }
     if (version >= 2 && lightmap_count > 0 &&
-        (uint64_t(off_lightmaps) + uint64_t(lightmap_count) * 56 > d.size())) {
+        (uint64_t(off_lightmaps) + uint64_t(lightmap_count) * 56 > file_size)) {
         if (error) *error = "lightmap table outside the file";
         return false;
     }
-    if (uint64_t(off_strings) + uint64_t(string_bytes) > d.size()) {
+    if (uint64_t(off_strings) + uint64_t(string_bytes) > file_size) {
         if (error) *error = "string blob outside the file";
         return false;
     }
-    const size_t strings_end = size_t(off_strings) + size_t(string_bytes);
     // VSC1 writers may order the tables differently. No nonempty table can
     // alias the header or another table, including the optional v3 bindings.
     struct Span { uint64_t begin, end; };
@@ -183,7 +204,7 @@ bool load_scene_file(const std::string& path, SceneData* out, std::string* error
     auto distinct = [&](uint32_t start, uint64_t bytes) {
         if (!bytes) return true;
         const auto end = uint64_t(start) + bytes;
-        if (start < header_size || end > d.size()) return false;
+        if (start < header_size || end > file_size) return false;
         for (size_t i = 0; i < used; ++i)
             if (start < spans[i].end && spans[i].begin < end) return false;
         spans[used++] = {start, end};
@@ -200,56 +221,119 @@ bool load_scene_file(const std::string& path, SceneData* out, std::string* error
         return false;
     }
 
+    std::vector<uint8_t> strings;
+    if (!read_table(file.f, off_strings, string_bytes, &strings, path, error)) return false;
+
     if (version == 3) {
-        const uint32_t off = rd32(&d[92]);
-        if (uint64_t(off) + 4 > d.size()) { if(error) *error="binding header outside file"; return false; }
-        const uint32_t count = rd32(&d[off]);
-        if (count > 65535 || !distinct(off, 4 + uint64_t(count) * 76)) {
-            if(error) *error="unsupported or truncated bounded binding table"; return false;
+        const uint32_t off = rd32(&hdr[92]);
+        if (uint64_t(off) + 4 > file_size) {
+            if (error) *error = "binding header outside file";
+            return false;
         }
+        uint8_t count_buf[4] = {};
+        if (!read_exact(file.f, off, count_buf, 4, path, error)) return false;
+        const uint32_t count = rd32(count_buf);
+        if (count > 65535 || !distinct(off, 4 + uint64_t(count) * 76)) {
+            if (error) *error = "unsupported or truncated bounded binding table";
+            return false;
+        }
+        std::vector<uint8_t> table;
+        if (!read_table(file.f, uint64_t(off) + 4, size_t(count) * 76, &table, path, error))
+            return false;
         scene.bindings.resize(count);
-        for (uint32_t i=0;i<count;++i) {
-            const uint8_t* p=d.data()+off+4+size_t(i)*76;
-            auto& b=scene.bindings[i];
-            std::string* texts[]={&b.actor,&b.component,&b.level};
-            for(int k=0;k<3;++k) if(rd32(p+4*k) >= string_bytes ||
-                !cstring_at(d,size_t(off_strings)+rd32(p+4*k),strings_end,texts[k]) || texts[k]->empty()) {
-                if(error) *error="invalid binding identity"; return false;
+        for (uint32_t i = 0; i < count; ++i) {
+            const uint8_t* p = table.data() + size_t(i) * 76;
+            auto& b = scene.bindings[i];
+            std::string* texts[] = {&b.actor, &b.component, &b.level};
+            for (int k = 0; k < 3; ++k) {
+                const uint32_t soff = rd32(p + 4 * k);
+                if (soff >= string_bytes || !cstring_at(strings, soff, texts[k]) ||
+                    texts[k]->empty()) {
+                    if (error) *error = "invalid binding identity";
+                    return false;
+                }
             }
-            for(int k=0;k<16;++k) {
-                b.baked_actor[k]=rdf(p+12+4*k);
-                if(!std::isfinite(b.baked_actor[k])) { if(error) *error="nonfinite binding pose"; return false; }
+            for (int k = 0; k < 16; ++k) {
+                b.baked_actor[k] = rdf(p + 12 + 4 * k);
+                if (!std::isfinite(b.baked_actor[k])) {
+                    if (error) *error = "nonfinite binding pose";
+                    return false;
+                }
             }
             float delta[16];
-            if(!scene_binding_delta(b.baked_actor,b.baked_actor,delta)) {
-                if(error) *error="invalid baked actor transform"; return false;
+            if (!scene_binding_delta(b.baked_actor, b.baked_actor, delta)) {
+                if (error) *error = "invalid baked actor transform";
+                return false;
             }
         }
     }
 
-    scene.vertices.resize(vertex_count);
-    for (uint32_t i = 0; i < vertex_count; ++i) {
-        const uint8_t* p = d.data() + off_vertices + size_t(i) * 24;
-        SceneVertex& v = scene.vertices[i];
-        v.x = rdf(p);
-        v.y = rdf(p + 4);
-        v.z = rdf(p + 8);
-        v.u = rd16(p + 12);
-        v.v = rd16(p + 14);
-        v.nx = p[16];
-        v.ny = p[17];
-        v.nz = p[18];
-        v.reserved = p[19];
-        v.u2 = rd16(p + 20);
-        v.v2 = rd16(p + 22);
+    if (out_bindings) {
+        *out_bindings = std::move(scene.bindings);
+        return true;
     }
-    scene.indices.resize(index_count);
-    for (uint32_t i = 0; i < index_count; ++i)
-        scene.indices[i] = rd16(d.data() + off_indices + size_t(i) * 2);
 
+    // Stream vertices and indices in 64 KB chunks directly into SceneData so
+    // Vita never holds both the raw .vsc file and parsed arrays on the heap.
+    std::vector<uint8_t> chunk(65536);
+    scene.vertices.resize(vertex_count);
+    if (vertex_count > 0) {
+        if (std::fseek(file.f, long(off_vertices), SEEK_SET) != 0) {
+            if (error) *error = "cannot seek " + path;
+            return false;
+        }
+        for (uint32_t done = 0; done < vertex_count;) {
+            const uint32_t batch = std::min<uint32_t>(vertex_count - done, 2048u);
+            const size_t bytes = size_t(batch) * 24u;
+            if (std::fread(chunk.data(), 1, bytes, file.f) != bytes) {
+                if (error) *error = "short read " + path;
+                return false;
+            }
+            for (uint32_t j = 0; j < batch; ++j) {
+                const uint8_t* p = chunk.data() + size_t(j) * 24u;
+                SceneVertex& v = scene.vertices[done + j];
+                v.x = rdf(p);
+                v.y = rdf(p + 4);
+                v.z = rdf(p + 8);
+                v.u = rd16(p + 12);
+                v.v = rd16(p + 14);
+                v.nx = p[16];
+                v.ny = p[17];
+                v.nz = p[18];
+                v.reserved = p[19];
+                v.u2 = rd16(p + 20);
+                v.v2 = rd16(p + 22);
+            }
+            done += batch;
+        }
+    }
+
+    scene.indices.resize(index_count);
+    if (index_count > 0) {
+        if (std::fseek(file.f, long(off_indices), SEEK_SET) != 0) {
+            if (error) *error = "cannot seek " + path;
+            return false;
+        }
+        for (uint32_t done = 0; done < index_count;) {
+            const uint32_t batch = std::min<uint32_t>(index_count - done, 32768u);
+            const size_t bytes = size_t(batch) * 2u;
+            if (std::fread(chunk.data(), 1, bytes, file.f) != bytes) {
+                if (error) *error = "short read " + path;
+                return false;
+            }
+            for (uint32_t j = 0; j < batch; ++j)
+                scene.indices[done + j] = rd16(chunk.data() + size_t(j) * 2u);
+            done += batch;
+        }
+    }
+    chunk.clear();
+    chunk.shrink_to_fit();
+
+    std::vector<uint8_t> table;
+    if (!read_table(file.f, off_draws, size_t(draw_count) * 32, &table, path, error)) return false;
     scene.draws.resize(draw_count);
     for (uint32_t i = 0; i < draw_count; ++i) {
-        const uint8_t* p = d.data() + off_draws + size_t(i) * 32;
+        const uint8_t* p = table.data() + size_t(i) * 32;
         SceneDraw& dr = scene.draws[i];
         dr.first_index = rd32(p);
         dr.index_count = rd32(p + 4);
@@ -258,9 +342,12 @@ bool load_scene_file(const std::string& path, SceneData* out, std::string* error
         dr.material_index = rdi32(p + 16);
         dr.flags = rd32(p + 20);
         dr.lightmap_index = rdi32(p + 24);
-        const uint32_t binding = version == 3 ? rd32(p+28) : 0;
-        if (binding > scene.bindings.size()) { if(error) *error="draw binding out of range"; return false; }
-        dr.binding_index = int32_t(binding)-1;
+        const uint32_t binding = version == 3 ? rd32(p + 28) : 0;
+        if (binding > scene.bindings.size()) {
+            if (error) *error = "draw binding out of range";
+            return false;
+        }
+        dr.binding_index = int32_t(binding) - 1;
         if (dr.first_index > index_count || dr.index_count > index_count - dr.first_index ||
             dr.first_vertex > vertex_count ||
             dr.vertex_count > vertex_count - dr.first_vertex) {
@@ -287,9 +374,11 @@ bool load_scene_file(const std::string& path, SceneData* out, std::string* error
         }
     }
 
+    if (!read_table(file.f, off_materials, size_t(material_count) * 24, &table, path, error))
+        return false;
     scene.materials.resize(material_count);
     for (uint32_t i = 0; i < material_count; ++i) {
-        const uint8_t* p = d.data() + off_materials + size_t(i) * 24;
+        const uint8_t* p = table.data() + size_t(i) * 24;
         SceneMaterial& m = scene.materials[i];
         m.texture_index = rdi32(p);
         m.flags = rd32(p + 4);
@@ -308,15 +397,17 @@ bool load_scene_file(const std::string& path, SceneData* out, std::string* error
             if (error) *error = "material " + std::to_string(i) + " texture index out of range";
             return false;
         }
-        if (name_offset >= string_bytes || !cstring_at(d, size_t(off_strings) + name_offset, strings_end, &m.name)) {
+        if (name_offset >= string_bytes || !cstring_at(strings, name_offset, &m.name)) {
             if (error) *error = "material " + std::to_string(i) + " name outside the string blob";
             return false;
         }
     }
 
+    if (!read_table(file.f, off_lightmaps, size_t(lightmap_count) * 56, &table, path, error))
+        return false;
     scene.lightmaps.resize(lightmap_count);
     for (uint32_t i = 0; i < lightmap_count; ++i) {
-        const uint8_t* p = d.data() + off_lightmaps + size_t(i) * 56;
+        const uint8_t* p = table.data() + size_t(i) * 56;
         SceneLightmap& lm = scene.lightmaps[i];
         lm.texture_index = rdi32(p);
         lm.directional_texture_index = rdi32(p + 4);
@@ -334,23 +425,35 @@ bool load_scene_file(const std::string& path, SceneData* out, std::string* error
             if (error) *error = "lightmap " + std::to_string(i) + " texture index out of range";
             return false;
         }
-        if (name_offset >= string_bytes || !cstring_at(d, size_t(off_strings) + name_offset, strings_end, &lm.name)) {
+        if (name_offset >= string_bytes || !cstring_at(strings, name_offset, &lm.name)) {
             if (error) *error = "lightmap " + std::to_string(i) + " name outside the string blob";
             return false;
         }
     }
 
+    if (!read_table(file.f, off_textures, size_t(texture_count) * 4, &table, path, error))
+        return false;
     scene.textures.resize(texture_count);
     for (uint32_t i = 0; i < texture_count; ++i) {
-        const uint32_t name_offset = rd32(d.data() + off_textures + size_t(i) * 4);
-        if (name_offset >= string_bytes || !cstring_at(d, size_t(off_strings) + name_offset, strings_end, &scene.textures[i])) {
+        const uint32_t name_offset = rd32(table.data() + size_t(i) * 4);
+        if (name_offset >= string_bytes || !cstring_at(strings, name_offset, &scene.textures[i])) {
             if (error) *error = "texture " + std::to_string(i) + " name outside the string blob";
             return false;
         }
     }
 
-    *out = std::move(scene);
+    if (out_scene) *out_scene = std::move(scene);
     return true;
+}
+}  // namespace
+
+bool load_scene_file(const std::string& path, SceneData* out, std::string* error) {
+    return load_scene_impl(path, out, nullptr, error);
+}
+
+bool load_scene_bindings(const std::string& path, std::vector<SceneBinding>* out,
+                         std::string* error) {
+    return load_scene_impl(path, nullptr, out, error);
 }
 
 }  // namespace vita
