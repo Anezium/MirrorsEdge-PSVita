@@ -703,6 +703,23 @@ bool Sp01VitaSession::resume_checkpoint(const std::string& name, std::string& er
     }
     try {
         if (!story_->resume_checkpoint(name, error)) return false;
+        // These checkpoints enter the middle of the first roof. Warm
+        // their approach only when a save starts beside the balance beam.
+        if (auto* mix = audio_instance(*runtime_.vm); mix && mix->ready()) {
+            if (name == "Before_Balance_Walk") {
+                mix->preload_optional_cues({
+                    "Edge_Pt1_Bac.A_Prop_AC.A_Prop_ACLargeRattle",
+                    "Edge_Pt1_Bac.A_Prop_AC.A_Prop_FanLarge230",
+                    "Edge_Pt1_Bac.A_Prop_Vend.A_Prop_Vend",
+                    "TdGame.A_Material_Footstep.Metal._08_Female_FootStepLandSoft",
+                });
+            } else if (name == "After_Balance_Walk") {
+                mix->preload_optional_cues({
+                    "Edge_Pt1_Art.A_Prop_Cistern.A_Prop_Cistern",
+                    "Edge_Pt1.A_Prop_ElecHum.A_Prop_ElecTransformerInt",
+                });
+            }
+        }
         poll_stream_events();
         if (story_->streaming->level_loaded("Edge_Pt2") && !pending_zone_swap()) {
             error = "Incomplete SP01 Pt2 residency";
@@ -877,6 +894,8 @@ bool Sp01VitaSession::restart_audio(const std::string& dir, std::string& error) 
             "Edge_Pt2_Aud.A_Ambience_Cops.Sirens_Distance.Sirens_Distance_01",
             "TdGame.A_Character_Effects.Movement.RunWind",
             "TdGame.A_Character_Female_01.Oral_Impact.Hard",
+            "TdGame.A_Material_Footstep.Concrete._08_Female_FootStepLandSoft",
+            "TdGame.A_Material_Footstep.Concrete._11_Female_FootStepSlide",
         };
         if (checkpoint == "Cops") {
             cues.insert({
@@ -884,6 +903,7 @@ bool Sp01VitaSession::restart_audio(const std::string& dir, std::string& error) 
                 "Edge_SB01_Mus_.A_M_SP01A.Music.chase_01",
                 "Edge_Pt1-Pt2_Aud.A_Prop_AirVent.A_Prop_AirVent_Indoor",
                 "Edge_Pt1-Pt2_Aud.A_Prop_AirVent.A_Prop_AirVent_Low_Indoor",
+                "Edge_Pt1-Pt2_Aud.A_Prop_AirVent.A_Prop_AirVentRattle",
                 "Edge_Pt1-Pt2_Slc.A_Prop_ElecHum.A_Prop_LightHum",
                 "Edge_Pt2_Art.A_Prop_ElecHum.A_Prop_ADHum",
                 "Edge_Pt2_Art.A_Prop_Vend.A_Prop_Vend",
@@ -893,6 +913,9 @@ bool Sp01VitaSession::restart_audio(const std::string& dir, std::string& error) 
             cues.insert({
                 "Edge_SB01_Mus_.A_M_SP01A.Music.chase_01",
                 "Edge_Pt1-Pt2_Aud.A_Prop_AirVent.A_Prop_AirVent_Low_Indoor",
+                "Edge_Pt2.A_Prop_Cistern.A_Prop_Cistern",
+                "Edge_Pt2.A_Prop_AC.A_Prop_ACBoxy",
+                "Edge_Pt2.A_Prop_AC.A_Prop_FanLarge200",
                 "Edge_Pt2_Art.A_Prop_AirVent.A_Prop_AirVent",
                 "Edge_Pt2_Art.A_Prop_AirVent.A_Prop_AirVentTonal",
                 "Edge_Pt2_Art.A_Prop_Vend.A_Prop_Vend",
@@ -902,6 +925,8 @@ bool Sp01VitaSession::restart_audio(const std::string& dir, std::string& error) 
         } else if (checkpoint == "SWAT_Response" || checkpoint == "SWAT_Response2") {
             cues.insert({
                 "Edge_SB01_Mus_.A_M_SP01A.Music.ambience_01",
+                "Edge_Pt2.A_Material_Footstep.MetalGantry._08_Female_FootStepLandSoft",
+                "Edge_Pt2.A_Material_Footstep.MetalGantry._11_Female_FootStepSlide",
                 "Edge_Pt2.A_Prop_AC.A_Prop_ACLargeRattle_Indoor",
                 "Edge_Pt2_Art.A_Prop_AC.A_Prop_ACLargeRattle",
                 "Edge_Pt2_Art.A_Prop_AC.A_Prop_FanLarge200",
@@ -918,6 +943,8 @@ bool Sp01VitaSession::restart_audio(const std::string& dir, std::string& error) 
                 "Edge_Pt1-Pt2_Aud.A_Prop_AirVent.A_Prop_AirVent_Low_Indoor",
                 "Edge_Pt1-Pt2_Aud.A_SpeedPreFab.A_Pillars.Big",
                 "Edge_Pt1-Pt2_Slc_Lgts.A_Prop_ElecHum.A_Prop_LightHum",
+                "Edge_Pt2_Art.A_Prop_AC.A_Prop_FanLarge200",
+                "Edge_Pt2_Art.A_Prop_ElecHum.A_Prop_ADHum",
                 "Edge_Pt2_Art.A_Prop_Vend.A_Prop_Vend",
                 "Edge_Pt2_Spt.A_Props_Interactive.Doors.Door_Hit",
             });
