@@ -1019,17 +1019,23 @@ bool AudioMixer::ensure_block(Voice& v, uint32_t frame) {
     const uint32_t first = block * uint32_t(kImaSamplesPerBlock);
     const size_t frames = first < a.frames ? std::min<size_t>(kImaSamplesPerBlock, a.frames - first) : 0;
     if (!frames) return false;
-    // Files are channel-major: all blocks of L, then all blocks of R, etc.
-    // Decode one channel block at a time and interleave into the voice cache.
-    std::vector<int16_t> pcm(frames * channels), mono;
-    for (size_t c = 0; c < channels; ++c) {
-        const size_t offset = (c * blocks + block) * 260;
-        if (offset + 260 > v.asset->encoded.size() ||
-            !ima_decode(v.asset->encoded.data() + offset, 260, 1, frames, &mono))
-            return false;
-        for (size_t i = 0; i < frames; ++i) pcm[i * channels + c] = mono[i];
+    // Keep the decoded storage across refills. A busy landing can require
+    // over 60 block decodes per tick, mostly mono ambience.
+    constexpr size_t block_bytes = 260;
+    constexpr size_t max_channels = 8;  // ima_decode format limit
+    const auto& encoded = v.asset->encoded;
+    if (channels > max_channels || (channels - 1) * blocks + block >= encoded.size() / block_bytes)
+        return false;
+    const uint8_t* src = encoded.data() + size_t(block) * block_bytes;
+    // Files store all blocks of each channel together. Gather just one
+    // compressed block per channel for the decoder's interleaving pass.
+    uint8_t packed[max_channels * block_bytes];
+    if (channels > 1) {
+        for (size_t c = 0; c < channels; ++c)
+            std::memcpy(packed + c * block_bytes, src + c * blocks * block_bytes, block_bytes);
+        src = packed;
     }
-    v.block = std::move(pcm);
+    if (!ima_decode(src, block_bytes * channels, int(channels), frames, &v.block)) return false;
     v.block_index = block;
     ++stats_.ima_blocks;
     return true;

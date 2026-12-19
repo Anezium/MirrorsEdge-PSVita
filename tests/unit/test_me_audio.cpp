@@ -279,6 +279,8 @@ TEST(me_audio_sp00_first_course_has_no_cold_wave_variants) {
         for (const char* label : {"Tutorial_LW.A_Ambience_Animals.Dogs.Bark_Distance_02",
                                   "Tutorial_Spt.A_Ambience_Animals.Pigeons.Pigeons",
                                   "Tutorial_p.A_Prop_AC.A_Prop_ACSmallRattle",
+                                  "Tutorial_p.A_Prop_AC.A_Prop_ACFridgeLiteQuiet",
+                                  "Tutorial_p.A_Prop_AC.A_Prop_ACAiry",
                                   "TdGame.A_Material_Footstep.Concrete._11_Female_FootStepSlide",
                                   "Tutorial_Art.A_Prop_AirValve.A_Prop_AirValve",
                                   "Tutorial_p.A_Prop_Cistern.A_Prop_Cistern",

@@ -546,6 +546,8 @@ bool MeWorld::prepare(const std::string& directory, std::string& error) {
         for (const char* path : {"A_Ambience_Animals.Dogs.Bark_Distance_02",
                                  "A_Ambience_Animals.Pigeons.Pigeons",
                                  "A_Prop_AC.A_Prop_ACSmallRattle",
+                                 "A_Prop_AC.A_Prop_ACFridgeLiteQuiet",
+                                 "A_Prop_AC.A_Prop_ACAiry",
                                  "A_Material_Footstep.Concrete._11_Female_FootStepSlide",
                                  "A_Prop_AirValve.A_Prop_AirValve",
                                  "A_Prop_Cistern.A_Prop_Cistern",
