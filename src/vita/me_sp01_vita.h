@@ -30,6 +30,8 @@ struct Sp01VitaOptions {
     bool hud = true;
 };
 
+enum class Sp01RenderZone { Zone0, Zone2 };
+
 struct Sp01VitaTelemetry {
     std::vector<std::string> active_maps;
     std::vector<std::string> visible_maps;
@@ -47,33 +49,92 @@ struct Sp01VitaTelemetry {
     uint64_t audio_frames_queued = 0;
     int audio_voices = 0;
     std::string checkpoint;
+    Sp01RenderZone active_zone = Sp01RenderZone::Zone0;
+    bool pending_zone_swap = false;
+    size_t zone_mover_bindings = 0;
+    size_t zone_resolved_movers = 0;
 };
 
-// SP01 first-person rig capture. Unlike the SP00 helper, the Celeste NPC is
-// optional both as an actor and as a cooked asset pair; Faith remains required
-// once load() is requested.
+enum class Sp01NpcMeshKind {
+    Celeste,
+    PatrolCop,
+    PatrolCopHead4,
+    PatrolCopHead5,
+    Swat,
+    Helicopter,
+};
+
+// One live actor currently occupying a skinnable NPC slot. `mesh` indexes the
+// dense `npcs` vector; use npc_mesh_kind()/npc_mesh_name() for its rig identity.
+struct Sp01LiveNpc {
+    Object* actor = nullptr;
+    Object* component = nullptr;
+    int mesh = -1;
+    Sp01NpcMeshKind kind = Sp01NpcMeshKind::Celeste;
+    Mat4 placement;
+    float distance_sq = 0;
+    bool visible = false;
+    bool live_pose = false;
+    bool fallback_pose = false;
+};
+
+// SP01 first-person and NPC rig capture. Faith remains required once load() is
+// requested. Celeste, the factory cops and the helicopter are optional cooked
+// assets; missing rigs are simply not bound, while incomplete pairs are
+// reported instead of silently drawing the wrong skeleton.
 class Sp01VitaCharacters {
 public:
+    static constexpr size_t kMaxLiveBots = 8;
+    static constexpr size_t kMaxLiveNpcs = 10;  // 8 bots + helicopter + Celeste
+
     bool load(World& world, const std::string& dir, std::string& error);
     bool capture(World& world);
     bool skin(AliceDrawVertex* arms, AliceDrawVertex* legs, AliceDrawVertex* npc);
+    bool skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs,
+                    AliceDrawVertex* const* npc_outputs, size_t npc_output_count);
     bool npc_available() const { return !npcs.empty(); }
+    size_t npc_mesh_count() const { return npcs.size(); }
+    size_t live_npc_count() const { return live_npcs_.size(); }
+    const Sp01LiveNpc& live_npc(size_t index) const { return live_npcs_[index]; }
+    const std::vector<Sp01LiveNpc>& live_npcs() const { return live_npcs_; }
+    Sp01NpcMeshKind npc_mesh_kind(size_t mesh) const;
+    const std::string& npc_mesh_name(size_t mesh) const;
 
     AliceMesh upper;
     std::vector<AliceMesh> parts, npcs;
     std::vector<uint8_t> visible;
 
 private:
-    AliceAnim stand_;
-    std::vector<BoneXform> pose_, npc_pose_;
-    Mat4 placement_, npc_placement_;
-    float npc_time_ = 0;
-    std::vector<Mat4> palette_, npc_palette_;
-    std::vector<float> normals_, npc_normals_;
+    struct NpcRig {
+        Sp01NpcMeshKind kind;
+        std::string mesh_file;
+        std::string anim_file;
+        AliceAnim anim;
+        bool has_anim = false;
+    };
+    struct NpcRuntime {
+        std::vector<BoneXform> pose;
+        std::vector<Mat4> palette;
+        std::vector<float> normals;
+        std::vector<AliceDrawVertex> cached;
+        uint64_t pose_serial = 0;
+        uint64_t skinned_serial = 0;
+        double next_capture = 0;
+        bool component_pose = false;
+        bool mesh_reset = false;
+    };
+
+    std::vector<NpcRig> npc_rigs_;
+    std::vector<Sp01LiveNpc> live_npcs_;
+    std::vector<NpcRuntime> npc_runtime_;
+    std::vector<BoneXform> pose_;
+    Mat4 placement_;
+    std::vector<Mat4> palette_;
+    std::vector<float> normals_;
     std::unique_ptr<SkinWorkers> workers_;
     uint64_t revision_ = ~uint64_t(0);
-    Object* celeste_ = nullptr;
-    void bind_celeste(World& world);
+    int npc_rescan_frames_ = 0;
+    void bind_npcs(World& world, bool force = false);
 };
 
 // Owning SP01 story adapter. It keeps the boot order in one place so the
@@ -110,6 +171,11 @@ public:
     // of SP00's fixed 29-mover gate.
     const std::vector<SceneBindingState>& sync_bindings(SceneBindingPlan& plan);
     bool bindings_complete() const;
+    Sp01RenderZone active_zone() const { return active_zone_; }
+    bool pending_zone_swap() const;
+    std::string zone_scene_path(Sp01RenderZone zone) const;
+    std::string zone_audio_dir(Sp01RenderZone zone) const;
+    bool commit_zone_swap(Sp01RenderZone zone, const SceneBindingPlan& plan, std::string& error);
     Sp01VitaTelemetry telemetry() const;
 
     bool load_characters(std::string& error);
@@ -132,11 +198,18 @@ private:
     Sp01VitaCharacters characters_;
     MePost post_;
     std::string stage_;
+    std::string language_ = "FRA";
+    Sp01RenderZone active_zone_ = Sp01RenderZone::Zone0;
     bool started_ = false;
     size_t stream_cursor_ = 0;
     std::function<void(const StreamingEvent&)> stream_observer_;
     double hud_ms_ = 0;
     size_t mover_bindings_ = 0, resolved_movers_ = 0, visible_movers_ = 0;
+    size_t zone_mover_bindings_ = 0, zone_resolved_movers_ = 0;
+    uint32_t caption_instance_ = 0;
+    int caption_leaf_ = -1;
+    bool restart_audio(const std::string& dir, std::string& error);
+    void install_caption_observer();
 };
 
 }  // namespace amr::vita

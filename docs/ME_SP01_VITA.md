@@ -29,12 +29,13 @@ cmake -S . -B "$B" -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_CXX_FLAGS_RELEASE=-O2 -DCMAKE_PREFIX_PATH="$D/deps/usr" \
   -DCMAKE_CXX_FLAGS="-I$D/deps/usr/include"
 cmake --build "$B" -j 8 --target \
-  me_sp01_audit me_sp01_cook me_sp01_play me_cook_characters amr_unit_tests
+  me_sp01_audit me_sp01_cook me_sp01_play me_cook_characters amr_body_cook amr_unit_tests
 python3 -B tools/me_sp01_graph.py "$D" "$O" --edge-only
 "$B/me_sp01_cook" "$D" "$O" --max-diffuse 128 --zone all
-"$B/me_cook_characters" "$D" "$O/sp01_z0/scene/characters"
-cp "$O/sp01_z0/scene/characters/celeste-Tutorial_p-317.van" \
-   "$O/sp01_z0/scene/characters/celeste-stand.van"
+"$B/me_cook_characters" --sp01 "$D" "$O/sp01_z0" \
+  "$O/sp01_z0/scene/characters"
+cp "$O/sp01_z0/plain/me-boot.id" "$O/sp01_z0/pack-id"
+"$B/amr_body_cook" --packages "$O/sp01_z0/plain" --out "$O/sp01_z0/plain" --pack-id "$(cat "$O/sp01_z0/pack-id")"
 "$B/me_sp01_play" "$D" "$O/sp01_z0" FRA
 "$B/me_sp01_play" "$D" "$O/sp01_z0" INT
 "$B/me_sp01_play" "$D" "$O/sp01_z0" FRA --epilogue
@@ -119,22 +120,48 @@ cooked and indexed bank awaiting the separate scene/bank streaming step.
 
 ### Characters
 
-`me_cook_characters` was run into `sp01_z0/scene/characters`. Faith's
-first-person upper/lower meshes are mandatory for the adapter; Celeste is
-optional at runtime. The cook verified three poses per clip per mesh and
-produced:
+`me_cook_characters --sp01` was run into `sp01_z0/scene/characters`. The mode
+keeps the legacy two-argument SP00 invocation unchanged, boots the SP01
+package closure, and takes its enemy mesh/animation references from the real
+`Edge_Pt2_Spt` factory templates rather than hardcoded object names. The
+factory census was exactly 10 PatrolCop head-2, 6 PatrolCop head-4, 4
+PatrolCop head-5, 1 Assault/SWAT and 1 helicopter factory, with zero
+unexpected template or mesh references.
 
-- `faith-upper.vsk`: 74 bones, 4,037 vertices, 6,876 triangles;
-- `faith-lower.vsk`: 74 bones, 3,120 vertices, 5,378 triangles;
-- `celeste.vsk`: 102 bones, 8,689 vertices, 15,050 triangles;
-- Faith: 19 sets / 609 clips, Celeste: 7 sets / 96 clips;
-- total binary output 16,802,299 B; maximum source-vs-VAN1 vertex error
-  0.0555878 and zero CPU-vs-portable-NEON delta.
+Faith's first-person upper/lower meshes remain mandatory for the adapter.
+Celeste, patrol cops, SWAT and the helicopter are optional runtime rigs:
+missing meshes are simply not bound, while malformed or mismatched loaded
+pairs are rejected by `load_characters`. Enemy and helicopter diffuse
+textures are capped at 256 pixels; Faith/Celeste retain the existing 512 cap.
+The helicopter window material is preserved as untextured because its source
+material has no diffuse texture expression.
 
-`celeste-Tutorial_p-317.van` is the authored 90-frame `Stand` clip and is
-copied to the adapter's fixed optional filename `celeste-stand.van` (SHA-256
-matches the existing SP00 character pack copy). The adapter accepts the pair
-being absent, but rejects a half-present pair or a bone-count mismatch.
+| Rig | Bones | Vertices | Triangles | `.vsk` bytes |
+|---|---:|---:|---:|---:|
+| `faith-upper.vsk` | 74 | 4,037 | 6,876 | 161,765 |
+| `faith-lower.vsk` | 74 | 3,120 | 5,378 | 127,122 |
+| `celeste.vsk` | 102 | 8,689 | 15,050 | 344,000 |
+| `cop-patrol.vsk` | 88 | 7,253 | 11,416 | 280,443 |
+| `cop-patrol-head4.vsk` | 88 | 7,067 | 11,316 | 274,635 |
+| `cop-patrol-head5.vsk` | 88 | 7,055 | 11,316 | 274,299 |
+| `cop-swat.vsk` | 88 | 7,776 | 12,413 | 300,973 |
+| `helicopter.vsk` | 6 | 6,914 | 6,997 | 236,726 |
+
+The patrol meshes merge the body with the authored head attachment after
+verifying an identical 88-bone skeleton and bind frame. The cook wrote five
+patrol clips (`stand`, `walk`, `run`, `fire`, `hit`), five equivalent SWAT
+clips, six helicopter clips including the fixed `helicopter-hover.van`, and
+Celeste's SP01 loop as `celeste-stand.van`: **17 sequences total**. Faith is
+driven from the live first-person AnimTree in SP01, so the SP01 character
+pack does not duplicate her cinematic clip set.
+
+Aggregate receipt: 8 meshes, 18 textures, VSK1 **1,999,963 B**, VAN1
+**256,226 B**, VTX1 **1,491,552 B**, total binary output **3,747,741 B**.
+Enemy plus helicopter cost is VSK1 **1,367,076 B** + VTX1 **353,728 B** =
+**1,720,804 B** against the **8,388,608 B** budget: **PASS**. The exact
+manifest is `sp01-characters.txt`; verification covered three poses per clip
+per mesh, with maximum source-vs-VAN1 vertex L1 error **0.111084** and zero
+CPU-vs-portable-NEON delta.
 
 ## Host runtime receipts
 
@@ -143,18 +170,29 @@ Final command outputs are retained outside Git in
 
 ### Unit tests
 
-- Public/no-data run: **1,163 cases, 0 failed, 0 checks failed**.
-- Real-data adapter filter (`me_sp01_vita`): **3 cases, 0 failed,
+- Public/no-data run: **1,174 cases, 0 failed, 0 checks failed**.
+- Real-data adapter filter (`me_sp01_vita`): **5 cases, 0 failed,
   0 checks failed**.
-- Full real-data run: **1,163 cases, 0 failed, 0 checks failed**.
+- Full real-data run: **1,174 cases, 0 failed, 0 checks failed**.
 
-The real adapter test boots `Edge_Start`, starts login, verifies the initial
-checkpoint observer, loads `Edge_p.vsc`, synchronizes **101/101** mover
-bindings, ticks the pad, reads a finite FOV-90 camera and positive near clip,
-checks telemetry, loads/captures/skins Faith, and accepts the cooked optional
-Celeste pair. Initial telemetry is 19 active and 19 visible maps: persistent
-`Edge_p` plus the 18 streamed sublevels. Nine Pt1-phase maps and zero Pt2
-arrival maps are resident at that point; there are no pending loads/unloads.
+The real adapter tests boot `Edge_Start`, start login, verify the initial
+checkpoint observer, load `Edge_p.vsc`, synchronize **101/101** mover
+bindings, tick the pad, read a finite FOV-90 camera and positive near clip,
+check telemetry, and load/capture/skin Faith. Initial telemetry is 19 active
+and 19 visible maps: persistent `Edge_p` plus the 18 streamed sublevels. Nine
+Pt1-phase maps and zero Pt2 arrival maps are resident at that point; there
+are no pending loads/unloads.
+
+The multi-NPC/zone-swap test activates every actor factory, observes exactly
+25 live `TdBotPawn` actors and one `TdVehicle_Helicopter`, and binds ten NPC
+rows (eight bots, the helicopter and Celeste). After moving the pawn beside a
+bound cop for one capture and restoring its exact story position, the receipt
+is **9 visible rows, 8 live AnimTree poses and 1 cooked fallback pose**; the
+fallback is the meshless helicopter component using `helicopter-hover.van`.
+`skin_multi` then emits finite vertices for every visible row on the balanced
+two-lane path. The same world drives the Pt1 retirement/Pt2 residency
+transition and `commit_zone_swap()`: **80/80 Pt2 mover bindings resolved, 0
+audio errors**, with pawn, HUD, streaming state and NPC rows preserved.
 
 ### Zone 0 replay and physical movement probe
 
@@ -272,9 +310,23 @@ file. Its responsibilities are:
   unloads, resolved/visible movers, Pt1-phase residents, Pt2 arrivals, linker
   graph bytes, collision bytes, movement-volume bytes, audio queue counters
   and checkpoint name;
-- Faith upper/lower rig load, live AnimTree capture, parallel CPU skinning,
-  and optional Celeste mesh/stand load plus actor binding by
-  `CH_Celeste.SK_Celeste` rather than SP00's Tutorial actor path.
+- Faith upper/lower rig load, live AnimTree capture and parallel two-lane
+  CPU skinning;
+- optional multi-NPC rig loading for Celeste, the three patrol-cop head
+  variants, SWAT and the helicopter. Live `TdBotPawn` actors are bound by
+  their actual pawn mesh and patrol-head attachment, up to eight bots plus
+  one helicopter and Celeste. Component-property mesh fields are read with
+  the UE3 component ABI, mismatched factory AnimTrees are reinitialised once
+  after `SetupTemplate` swaps the class-default Fixer mesh, distant NPC pose
+  capture is throttled to 20 Hz, and missing animation input falls back to
+  the cooked clip or reference pose;
+- forward-only Pt1-to-Pt2 render-zone state: `pending_zone_swap()` becomes
+  true only when no Pt1 map remains resident and at least one Pt2 arrival is
+  loaded; `zone_scene_path()`/`zone_audio_dir()` expose the sibling `sp01_z2`
+  assets; `commit_zone_swap()` validates all 80 Pt2 mover bindings against
+  the live streaming world, restarts the mixer on the Pt2 localized bank with
+  rollback on failure, reinstalls the HUD caption observer, and preserves the
+  world, pawn, HUD, Kismet state and spawned NPCs.
 
 The small core additions in `me_sp01` are observer chaining and HUD support.
 They are SP01-local: `Session::set_action_observer` runs after the existing
@@ -369,14 +421,19 @@ deliberately explicit about ownership because `Sp01VitaSession` owns its own
    | `me_world.near_clip()` | `me_sp01->near_clip()` |
    | `plan.sync(me_world.world, streaming)` + fixed 29 count | `me_sp01->sync_bindings(plan)` + `bindings_complete()` |
    | `cast.capture(me_world.world)` | `me_sp01->capture_characters(why)` |
-   | `cast.skin(...)` | `me_sp01->characters().skin(...)` |
+   | `cast.skin(...)` | `me_sp01->characters().skin_multi(...)` |
    | `cast.visible` | `me_sp01->characters().visible` |
 
    `MeHud`, `MeHudGxm`, `MeAudioBridge`, `AliceMesh` and the renderer upload
    calls are already shared types. Use `options.texture_dir + "/characters"`
-   for the rig files. For Celeste, pass `npcs.empty() ? std::vector<int>{} :
-   std::vector<int>{0}` to `upload_npc_meshes` and only read
-   `renderer.npc_vertices(0)` when `npc_available()` is true.
+   for the rig files. For SP01 NPCs, upload every `sp01_cast.npcs` mesh once
+   and allocate `Sp01VitaCharacters::kMaxLiveNpcs` dynamic rows with a
+   capacity at least the largest cooked NPC vertex count. After each capture,
+   call `set_npc_dynamic_mesh(row, live_npc(row).mesh)` for bound rows, push
+   the row visibility through `set_npc_visible(sp01_cast.visible)`, gather
+   one `renderer.npc_vertices(row)` pointer per row and pass that array to
+   `skin_multi`. Rows with no live actor remain hidden; never skin a row into
+   a static mesh slot merely because it happens to be index zero.
 
 4. One honest integration note: the current `scene_app.cpp` is concretely
    typed around `MeWorld` and `MeCharacters`, including the skin-owner
@@ -395,12 +452,14 @@ deliberately explicit about ownership because `Sp01VitaSession` owns its own
    story-checkpoint behavior instead of copying the tutorial's
    `ActiveMovementChallenge` logic.
 
-6. Pt2 rendering is intentionally **not** wired by this patch. The current
-   scene renderer owns one uploaded static scene. Before opening
-   `Edge_Pt2.vsc` on device, the integration must retire Pt1
-   draw/binding/GPU references and add a tested handoff for the second scene
-   and Pt2 audio bank. The cooked Pt2 static budget above is evidence that
-   the asset can fit, not proof of live scene swapping.
+6. Pt2 rendering is intentionally **not** wired by this patch. The adapter
+   now has a host-tested streaming, mover-binding and audio-bank handoff, but
+   the scene renderer still owns one uploaded static scene. Before opening
+   `Edge_Pt2.vsc` on device, the integration must retire Pt1 draw/binding/GPU
+   references, upload the second scene within the CDRAM budget, and then call
+   `commit_zone_swap()` only after `pending_zone_swap()` reports Pt1
+   retirement plus Pt2 residency. The cooked Pt2 static budget above is
+   evidence that the asset can fit, not proof of live GPU scene swapping.
 
 ## VitaSDK cross-compile
 
@@ -410,16 +469,17 @@ Use the VitaSDK zstd static library, not the host dependency prefix:
 export VITASDK="$D/vitasdk"
 export PATH="$VITASDK/bin:$PATH"
 Z="$D/zstd-1.5.7/lib"
-V="$D/wt-sp01-vita-target"
+V="$D/wt-sp01-3d-vita"
 cmake -S . -B "$V" -G Ninja -DME_VITA=ON -DCMAKE_BUILD_TYPE=Release \
   -DAMR_ZSTD_INCLUDE="$Z" -DAMR_ZSTD_LIBRARY="$Z/libzstd.a"
 cmake --build "$V" -j 8 --target me_vita.vpk-vpk
 ```
 
 The final incremental Release cross-compile completed with zero compile or
-link errors: `me_sp01_vita.cpp` rebuilt, `me_vita` linked, `me_vita.velf`,
-`eboot.bin`, `param.sfo` and `me_vita.vpk` generated. Final artifact:
-`$D/wt-sp01-vita-target/me_vita.vpk`, **2,781,927 bytes**. This proves only
+link errors and no warnings in the modified files: `me_sp01_vita.cpp`
+rebuilt, `me_vita` linked, `me_vita.velf`, `eboot.bin`, `param.sfo` and
+`me_vita.vpk` generated. Final artifact:
+`$D/wt-sp01-3d-vita/me_vita.vpk`, **2,923,109 bytes**. This proves only
 that the SP01 sources link into the VPK; without the wiring patch above the
 entry point still follows the SP00 path.
 
@@ -437,6 +497,6 @@ entry point still follows the SP00 path.
 - The epilogue stimulates the authored checkpoint/AI/finale events after
   teleporting the pawn to their trigger positions. It is useful native/VM
   coverage beyond tick 248, but not a gameplay completion proof.
-- Pt2 scene and bank streaming are cooked assets plus a budget receipt, not
-  yet a live scene swap. Never keep Zone 0 and Pt2 static scenes resident
-  together.
+- Pt2 scene and bank streaming have a host-tested adapter contract, but no
+  live GPU scene swap is wired in the renderer. Never keep Zone 0 and Pt2
+  static scenes resident together.
