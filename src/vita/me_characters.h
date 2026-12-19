@@ -29,17 +29,18 @@ private:
     bool first_person_visible_ = false;
     bool npc_component_pose_ = false;
     std::vector<BoneXform> next_pose_;
-    std::vector<BoneXform> pose_, npc_pose_;
+    std::vector<BoneXform> pose_, npc_pose_, npc_composed_;
     Mat4 placement_, npc_placement_;
     float npc_time_ = 0;
     uint32_t npc_clip_ = 0, stage_clip_ = 0;
     std::vector<Mat4> palette_, npc_palette_;
     std::vector<float> normals_, npc_normals_;
     std::unique_ptr<SkinWorkers> workers_;
-    // Celeste is skinned once per pose key into cached staging, then copied
-    // into each GPU-visible ring slot that still holds an older key.
+    // A distant pose can outlive a ring slot. Stage it once and copy the
+    // owned fields into older slots. A near pose writes directly to GXM.
     struct NpcSlot { AliceDrawVertex* dst = nullptr; uint64_t serial = 0, use = 0; };
     std::vector<AliceDrawVertex> npc_stage_;
+    bool stage_direct_ = false;
     Mat4 stage_placement_;
     float stage_time_ = 0;
     uint64_t stage_serial_ = 0, use_clock_ = 0;
