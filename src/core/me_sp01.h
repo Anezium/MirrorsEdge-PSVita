@@ -26,6 +26,7 @@ struct StoryState : MeNativeState {
     Object* client = nullptr;
     Object* data = nullptr;
     Object* manager = nullptr;
+    Levels map_files;
 };
 
 class Session {

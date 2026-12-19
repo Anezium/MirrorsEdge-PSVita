@@ -701,6 +701,17 @@ void find_store(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     if (result) std::memcpy(result, &store, sizeof store);
 }
 
+// TdSPGame.OnLevelCompleted looks up the current package in the ordered
+// UIDataProvider_TdMaps list (including the training map at index zero).
+void map_index(Vm& vm, Frame& f, Object*, uint8_t* result) {
+    const auto filename = NameTable::lower(vm.get_str(f));
+    vm.finish(f);
+    const auto& files = story_state(vm, f).map_files;
+    const auto found = std::find(files.begin(), files.end(), filename);
+    const int32_t index = found == files.end() ? -1 : int32_t(found - files.begin());
+    if (result) std::memcpy(result, &index, sizeof index);
+}
+
 // 41238: 011a0ea0 -> 012a4a90. Empty FString yields None, otherwise
 // return the first world checkpoint matching ActiveCheckpoint (_wcsicmp).
 void find_current(Vm& vm, Frame& f, Object* self, uint8_t* result) {
@@ -876,8 +887,16 @@ void Session::prepare(const Levels& levels, const std::string& root) {
     }, false);
     streaming->set_stock_kismet_actions(true);
     register_audio_natives(vm, w);
+    if (const auto* config = runtime_.config.file_for_config("Game")) {
+        for (const auto& section : config->sections) {
+            if (section.name.find(" UIDataProvider_TdMaps") == std::string::npos) continue;
+            if (const auto* file = section.find("FileName"))
+                state_.map_files.push_back(NameTable::lower(file->value));
+        }
+    }
     if (!vm.register_native("Engine.UIInteraction.GetDataStoreClient", get_client) ||
         !vm.register_native("Engine.DataStoreClient.FindDataStore", find_store) ||
+        !vm.register_native("TdGame.UIDataStore_TdGameData.GetMapIndexFromFileName", map_index) ||
         !vm.register_native("TdGame.TdCheckpointManager.FindCurrentCheckpoint", find_current) ||
         !vm.register_native("Engine.SkeletalMeshComponent.SetEnableClothSimulation", set_cloth))
         throw std::runtime_error("missing SP01 native declaration");
@@ -1045,7 +1064,10 @@ bool Session::finish_checkpoint_reload() {
     w.set_bool(info, "bReloadScriptLevels", false);
     held_ = 0;
     input_.update(0, [](const char*) {});
-    if (hud_) hud_->clear_prompt();
+    if (hud_) {
+        hud_->clear_prompt();
+        if (hud_->state().dying) hud_->checkpoint_blackout();
+    }
     auto* game = w.get_object(info, "Game");
     if (!w.event(game, "OnScriptLevelsReloaded")) return false;
     // Resetting a live controller calls PawnDied, which schedules another

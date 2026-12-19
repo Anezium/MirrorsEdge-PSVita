@@ -12,7 +12,7 @@ namespace amr {
 
 class MeUiPack;
 
-enum class MeHudMenu { None, Pause, Main, Objectives, Options };
+enum class MeHudMenu { None, Pause, Main, Objectives, Options, Complete };
 enum class MeHudKey { Up, Down, Left, Right, Cross, Circle, Start, Select };
 enum class MeHudAction {
     None, Pause, Resume, LastCheckpoint, Restart, Language, QuitToMenu, StartSP00, StartSP01, Objectives,
@@ -31,6 +31,9 @@ struct MeHudState {
     uint32_t save_toast_ms = 0;
     float health_ratio = 1.0f;
     float hit_flash = 0.0f;
+    float death_fade = 0.0f;
+    bool dying = false;
+    bool disarm_window = false;
     float reaction_ratio = 0.0f;
     bool enemy_targeted = false;
     float save_spin_deg = 0.0f;
@@ -73,11 +76,15 @@ public:
     void stop_subtitles();
     void tick(uint32_t elapsed_ms);
     void main_menu(bool sp01_available);
+    void chapter_complete(MeChapter chapter);
     void enter_game();
     void set_resume_only(bool value) { resume_only_ = value; refresh_menu(); }
     void set_checkpoint_available(bool value) { checkpoint_available_ = value; refresh_menu(); }
     void set_health_ratio(float value);
     void set_hit_flash(float value);
+    void update_death(bool dying, float seconds, float speed);
+    void checkpoint_blackout();
+    void set_disarm_window(bool open) { state_.disarm_window = open; }
     void set_reaction_ratio(float value);
     void set_enemy_targeted(bool value) { state_.enemy_targeted = value; }
     void set_save_spin_deg(float value) { state_.save_spin_deg = value; }
@@ -120,6 +127,7 @@ private:
     bool checkpoint_available_ = false;
     std::vector<Cue> cues_;
     uint32_t position_ = 0, duration_ = 0;
+    float blackout_hold_ = 0.f;
     MeProfile* profile_ = nullptr;
     std::string save_dir_, save_error_;
     MeHudMenu options_return_ = MeHudMenu::Main;

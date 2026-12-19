@@ -145,6 +145,29 @@ void MeHud::set_hit_flash(float value) {
     state_.hit_flash = std::max(0.0f, std::min(1.0f, value));
 }
 
+void MeHud::checkpoint_blackout() {
+    state_.dying = true;
+    state_.disarm_window = false;
+    state_.death_fade = 1.f;
+    blackout_hold_ = .25f;
+}
+
+void MeHud::update_death(bool dying, float seconds, float speed) {
+    // DisplayDeath initializes DeathAmount to 0.25. Keep the last value
+    // across the unpossessed interval and reveal the new pawn gradually.
+    if (blackout_hold_ > 0.f) {
+        blackout_hold_ = std::max(0.f, blackout_hold_ - seconds);
+        return;
+    }
+    if (dying && !state_.dying) {
+        state_.death_fade = 0.25f;
+        state_.disarm_window = false;
+    }
+    state_.dying = dying;
+    const float step = std::max(0.f, seconds) * (dying ? speed : 3.f);
+    state_.death_fade = std::clamp(state_.death_fade + (dying ? step : -step), 0.f, 1.f);
+}
+
 void MeHud::set_reaction_ratio(float value) {
     state_.reaction_ratio = std::max(0.0f, std::min(1.0f, value));
 }
@@ -270,7 +293,13 @@ void MeHud::refresh_menu() {
         state_.items.push_back(item);
         menu_actions_.push_back(action);
     };
-    if (state_.menu == MeHudMenu::Pause) {
+    if (state_.menu == MeHudMenu::Complete) {
+        const bool tutorial = state_.chapter_id == "SP00";
+        state_.title = tutorial ? (fr ? "ENTRAÎNEMENT TERMINÉ" : "TRAINING COMPLETE")
+                                : (fr ? "PROLOGUE TERMINÉ" : "PROLOGUE COMPLETE");
+        add(tutorial ? (fr ? "Menu principal - Prologue" : "Main menu - Prologue")
+                     : (fr ? "Menu principal" : "Main menu"), MeHudAction::QuitToMenu);
+    } else if (state_.menu == MeHudMenu::Pause) {
         state_.title = labels[Pause];
         if (!profile_) {
             state_.items = {labels[Resume], labels[Checkpoint], labels[Restart],
@@ -351,11 +380,29 @@ void MeHud::refresh_menu() {
 }
 
 void MeHud::enter_game() {
+    blackout_hold_ = 0.f;
+    state_.death_fade = 0.f;
+    state_.dying = state_.disarm_window = false;
     clear_prompt();
     stop_subtitles();
     set_progress({}, {});
     state_.menu = MeHudMenu::None;
     state_.selection = 0;
+    refresh_menu();
+}
+
+void MeHud::chapter_complete(MeChapter chapter) {
+    if (state_.menu == MeHudMenu::Complete) return;
+    enter_game();
+    state_.chapter_id = chapter == MeChapter::SP00 ? "SP00" : "SP01";
+    if (profile_ && chapter == MeChapter::SP00) {
+        profile_->sp00_completed = true;
+        // Continue opens the prologue when installed. The title screen owns
+        // the availability check and the switch between live renderers.
+        profile_->current_chapter = MeChapter::SP01;
+        persist_options();
+    }
+    state_.menu = MeHudMenu::Complete;
     refresh_menu();
 }
 
@@ -470,6 +517,8 @@ MeHudAction MeHud::edit_option(int row, bool increase) {
 MeHudAction MeHud::press(MeHudKey key) {
     using Key = MeHudKey;
     using Action = MeHudAction;
+    if (state_.menu == MeHudMenu::Complete)
+        return key == Key::Cross || key == Key::Start ? Action::QuitToMenu : Action::None;
     if (state_.menu == MeHudMenu::None) {
         if (key == Key::Select) {
             state_.menu = MeHudMenu::Objectives;
@@ -634,6 +683,26 @@ Glyph glyph(char32_t c) {
     }
     return g;
 }
+float damage_amount(const MeHudState& state) {
+    const float low_health = std::max(0.0f, 0.85f - state.health_ratio) / 0.85f;
+    return std::min(1.0f, state.hit_flash + low_health * 0.45f);
+}
+
+// Draw after captions and checkpoint notifications so a fully opaque
+// frame also covers the checkpoint swap. Both renderers use straight RGBA.
+template<class Fill>
+void draw_player_effects(const MeHudState& state, Fill fill) {
+    if (state.disarm_window && !state.dying) {
+        constexpr uint32_t red = 0xe31b23ff;
+        fill(466, 267, 3, 10, red);
+        fill(491, 267, 3, 10, red);
+    }
+    if (state.death_fade <= 0.f) return;
+    const float t = state.death_fade;
+    const auto alpha = uint32_t(std::lround(255.f * t * t * (3.f - 2.f * t)));
+    const auto red = uint32_t(std::lround(128.f * (1.f - t)));
+    fill(0, 0, 960, 544, (red << 24) | alpha);
+}
 }  // namespace
 
 void MeHud::draw(std::vector<MeHudRect>& out) const {
@@ -764,13 +833,27 @@ void MeHud::draw(std::vector<MeHudRect>& out) const {
         rect(24, 16, 912, 34, ink);
         line(letters(state_.checkpoint + "  " + state_.objective), 36, 22, 2);
     }
+    // The fallback renderer has no PlayerHitBlood texture. Fade four
+    // narrow bands into the scene instead of obscuring the centre.
+    const float damage = damage_amount(state_);
+    if (damage > .01f) {
+        for (int i = 0; i < 4; ++i) {
+            const int d = 8 * i;
+            const uint32_t color = 0xe31b2300 | uint32_t((4 - i) * 32 * damage);
+            rect(d, d, 960 - 2*d, 8, color);
+            rect(d, 536 - d, 960 - 2*d, 8, color);
+            rect(d, d + 8, 8, 528 - 2*d, color);
+            rect(952 - d, d + 8, 8, 528 - 2*d, color);
+        }
+    }
     panel(state_.prompt, 68, false);
     panel(state_.subtitle, 516, true);
-    if (state_.reticle == MeHudState::Reticle::Dot) {
+    if (!state_.dying && state_.reticle == MeHudState::Reticle::Dot) {
         rect(477, 269, 6, 6, ink);
-        rect(478, 270, 4, 4, white);
+        rect(478, 270, 4, 4, state_.enemy_targeted ? legacy_red : white);
     }
     toast();
+    draw_player_effects(state_, rect);
 }
 
 namespace {
@@ -856,7 +939,10 @@ std::vector<UiAtom> ui_atoms(const MeUiPack& pack, const MeUiFont& font,
         const size_t close = text.find(']', i + 1);
         if (close == std::string::npos || close - i > 28) { ++i; continue; }
         const std::string keys = ui_button_token(text.substr(i + 1, close - i - 1));
-        if (keys.empty() || !buttons) { ++i; continue; }
+        if (keys.empty() || !buttons || !pack.glyph(*buttons, uint32_t(keys.front()))) {
+            ++i;
+            continue;
+        }
         flush(i);
         for (const char key : keys) {
             if (const MeUiGlyph* glyph = pack.glyph(*buttons, uint32_t(key)))
@@ -1080,7 +1166,7 @@ bool MeHud::draw_textured(const MeUiPack& pack, std::vector<MeHudSprite>& out) c
         return true;
     }
 
-    if (state_.menu == MeHudMenu::Pause) {
+    if (state_.menu == MeHudMenu::Pause || state_.menu == MeHudMenu::Complete) {
         ui_emit_fill(pack, out, 0, 0, 960, 544, paper_soft);
         ui_emit_fill(pack, out, 0, 0, 12, 544, deep_red);
         ui_emit_sprite(pack, out, MeUiSpriteId::Panel1024x128, 0, 48, 960, 96,
@@ -1088,7 +1174,10 @@ bool MeHud::draw_textured(const MeUiPack& pack, std::vector<MeHudSprite>& out) c
         ui_emit_text(pack, out, *headline, buttons, state_.title, 82, 82, headline_scale, charcoal);
         ui_emit_fill(pack, out, 82, 134, 292, 4, red);
         menu_rows(112, 176, 560, 48, true);
-        button_bar(fr ? "[CROIX] CHOISIR   [ROND] REPRENDRE" : "[CROSS] SELECT   [CIRCLE] RESUME", true);
+        if (state_.menu == MeHudMenu::Complete)
+            button_bar(fr ? "[CROIX] CONTINUER" : "[CROSS] CONTINUE", true);
+        else
+            button_bar(fr ? "[CROIX] CHOISIR   [ROND] REPRENDRE" : "[CROSS] SELECT   [CIRCLE] RESUME", true);
         save_toast();
         return true;
     }
@@ -1149,8 +1238,7 @@ bool MeHud::draw_textured(const MeUiPack& pack, std::vector<MeHudSprite>& out) c
                               top + 7.0f + leading * float(i), small_scale, white, 0);
     };
 
-    const float low_health = std::max(0.0f, 0.85f - state_.health_ratio) / 0.85f;
-    const float damage = std::min(1.0f, state_.hit_flash + low_health * 0.45f);
+    const float damage = damage_amount(state_);
     if (damage > 0.01f) {
         const uint32_t alpha = uint32_t(std::min(230.0f, 30.0f + damage * 190.0f));
         ui_emit_sprite(pack, out, MeUiSpriteId::PlayerHitBlood, 0, 0, 960, 544,
@@ -1175,12 +1263,15 @@ bool MeHud::draw_textured(const MeUiPack& pack, std::vector<MeHudSprite>& out) c
     }
     centered_panel(state_.prompt, 66, false);
     centered_panel(state_.subtitle, 516, true);
-    if (state_.reticle == MeHudState::Reticle::Dot) {
+    if (!state_.dying && state_.reticle == MeHudState::Reticle::Dot) {
         const uint32_t color = state_.enemy_targeted ? red : ui_rgba(255, 255, 255, 232);
         ui_emit_fill(pack, out, 477, 269, 6, 6, ui_rgba(8, 22, 35, 130));
         ui_emit_fill(pack, out, 478, 270, 4, 4, color);
     }
     save_toast();
+    draw_player_effects(state_, [&](int x, int y, int w, int h, uint32_t color) {
+        ui_emit_fill(pack, out, x, y, w, h, color);
+    });
     return true;
 }
 

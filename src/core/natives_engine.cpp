@@ -41,6 +41,7 @@
 #include "detmath.h"
 #include "kismet.h"
 #include "mesh.h"
+#include "me_world.h"
 #include "movement.h"
 #include "npc_notifies.h"
 #include "package.h"
@@ -354,7 +355,43 @@ void n_Move(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (r) put_bool(r, true);
 }
 
+constexpr uint8_t me_uncontrolled_fall = 72;
+
+// The generic blend tree doesn't select the Td movement branch. Use the
+// live slots so the authored camera joints follow the pose. On recovery,
+// never interrupt FallingLandDie or another clip that replaced the loop.
+void me_fall_pose(World& w, Object* pawn, bool play) {
+    const auto clip = names().make("fallinguncontrolled");
+    for (const char* key : {"CustomCannedNode1p", "CustomCannedNode3p"}) {
+        auto* slot = w.get_object(pawn, key);
+        auto* tree = slot ? animtree_runtime_for_object(w, slot) : nullptr;
+        if (!tree) continue;
+        if (play && tree->find_sequence(clip))
+            tree->play_custom_anim(slot, clip, 1.f, .2f, .2f, true, true, 0.f);
+        else if (!play && tree->played_animation(slot) == clip &&
+                 w.get_bool(tree->custom_sequence(slot), "bPlaying"))
+            tree->stop_custom_anim(slot, .2f);
+    }
+}
+
+void me_fall_impact(Vm& vm, Object* pawn) {
+    if (auto* audio = audio_instance(vm); audio && audio->ready()) {
+        auto* cue = vm.linker().find("A_Bodyfalls.Faith.Death_Impact", "SoundCue");
+        if (cue) audio->actor_play_sound(pawn, cue, nullptr, false, nullptr);
+    }
+}
+
 void n_SetLocation(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    // SP00 PreventDeath resets the same pawn synchronously inside Landed.
+    // Health has already been restored when Landed tests it for Death_Impact.
+    // Play that cue at the old location, before ResetPlayer moves the pawn.
+    if (vm.me_state && f.node && f.node->name == names().make("ResetPlayer") &&
+        f.node->outer == vm.linker().find_class("TdGame.TdSPTutorialGame") &&
+        vm.world->get_byte(self, "MovementState") == me_uncontrolled_fall) {
+        if (auto* hud = vm.me_state->hud) hud->checkpoint_blackout();
+        me_fall_pose(*vm.world, self, false);
+        me_fall_impact(vm, self);
+    }
     set_location(vm, f, self, r, "Engine.Actor.SetLocation", false);
 }
 void n_SetLocationNoCheck(Vm& vm, Frame& f, Object* self, uint8_t* r) {
@@ -1427,6 +1464,21 @@ void n_GetDataStoreClient(Vm& vm, Frame& f, Object*, uint8_t* r) {
     log_once(vm, "Engine.UIInteraction.GetDataStoreClient",
              "the UI data store is not implemented (the GFx natives keep a script-side movie "
              "state only, natives_gfx.cpp); returning None");
+    if (r) put_object(r, nullptr);
+}
+
+// Both completion actions reach TryWriteProfeile after OnLevelCompleted
+// has notified the player. There is no UE3 UIInteraction or online profile
+// service on Vita. Hand off to the local profile and modal chapter screen.
+void n_GetCurrentUIController(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.finish(f);
+    if (vm.me_state && vm.me_state->hud && f.node && f.node->name == names().make("TryWriteProfeile") &&
+        f.node->outer == vm.linker().find_class("TdGame.TdSPGame")) {
+        auto* game = vm.world->get_object(vm.world->world_info(), "Game");
+        auto* tutorial = vm.linker().find_class("TdGame.TdSPTutorialGame");
+        if (game) vm.me_state->hud->chapter_complete(tutorial && game->is_a(tutorial)
+                                                        ? MeChapter::SP00 : MeChapter::SP01);
+    }
     if (r) put_object(r, nullptr);
 }
 
@@ -5846,6 +5898,95 @@ Object* pawn_controller(World& w, Object* self, Object* opt) {
     Class* pc = vm.linker().find_class("Engine.PlayerController");
     return pc && c->is_a(pc);
 }
+// TdPhysicsMove's native exit test is absent from the cooked Tick script.
+// Run it before pawn physics so UncontrolledFall.Landed owns the impact,
+// including the soft-surface exception in TdPlayerPawn.TakeFallingDamage.
+void me_check_fall(Vm& vm, Object* pawn) {
+    auto& w = *vm.world;
+    constexpr uint8_t uncontrolled = me_uncontrolled_fall;
+    const auto state = w.get_byte(pawn, "MovementState");
+    if (state != uncontrolled && w.get_byte(pawn, "OldMovementState") == uncontrolled)
+        me_fall_pose(w, pawn, false);  // survived a soft landing
+    if (w.get_byte(pawn, "Physics") != PHYS_Falling || w.get_vec(pawn, "Velocity").z >= 0.f) return;
+    if (state == uncontrolled) {
+        // A genuine void has no collision to dispatch Landed. Pass the
+        // damage class so Pawn.FellOutOfWorld leaves the death pose visible.
+        auto* info = w.world_info();
+        if (info && w.get_vec(pawn, "Location").z < w.get_float(info, "KillZ")) {
+            Object* type = w.linker().find_class("Engine.KillZDamageType");
+            w.event_parms(pawn, "FellOutOfWorld", [&](Function* fn, uint8_t* args) {
+                auto* p = fn->find_prop(names().make("dmgType"));
+                if (p && p->pk == PropKind::Class) std::memcpy(args + p->offset, &type, sizeof type);
+            });
+            // Tutorial PreventDeath has already moved the pawn and played
+            // the impact. Only an actual death still needs it here.
+            if (int_on(pawn, "Health") <= 0) me_fall_impact(vm, pawn);
+        }
+        return;
+    }
+    const float limit = w.get_float(pawn, "FallingUncontrolledHeight");
+    const float drop = w.get_float(pawn, "EnterFallingHeight") - w.get_vec(pawn, "Location").z;
+    if (!(limit > 0.f && drop >= limit)) return;
+    auto* moves = object_array(pawn, "Moves");
+    if (!moves || !moves->data || state >= moves->num || uncontrolled >= moves->num ||
+        !w.get_bool(object_array_at(*moves, state), "bCheckExitToUncontrolledFalling") ||
+        !object_array_at(*moves, uncontrolled)) return;
+    w.event_parms(pawn, "SetMove", [](Function* fn, uint8_t* args) {
+        auto* next = fn->find_prop(names().make("NewMove"));
+        if (next && next->pk == PropKind::Byte) args[next->offset] = uncontrolled;
+    });
+    if (w.get_byte(pawn, "MovementState") == uncontrolled) me_fall_pose(w, pawn, true);
+}
+
+bool me_disarm_window(World& w, Object* pc, Object* pawn) {
+    // Reuse the live LOS/range selection and ask the actual AI subclass.
+    // QueryDisarmState owns the attack timing and difficulty multiplier.
+    Object* target = nullptr;
+    const float range = float_on(pc, "CloseCombatMaxRange", 300.f);
+    w.event_parms(pc, "GetMeleeTarget", [&](Function* fn, uint8_t* args) {
+        auto* p = fn->find_prop(names().make("MaxDistance"));
+        if (p && p->pk == PropKind::Float) std::memcpy(args + p->offset, &range, sizeof range);
+    }, [&](Function* fn, const uint8_t* args) {
+        std::memcpy(&target, args + fn->return_prop->offset, sizeof target);
+    }, true);
+    if (!target || !w.get_object(target, "Weapon") || w.get_byte(target, "MovementState") != 17)
+        return false;
+    auto* ai = w.get_object(target, "Controller");
+    bool open = false;
+    if (ai) w.event_parms(ai, "QueryDisarmState", [&](Function* fn, uint8_t* args) {
+        auto* p = fn->find_prop(names().make("Disarmer"));
+        if (p && p->pk == PropKind::Object) std::memcpy(args + p->offset, &pawn, sizeof pawn);
+    }, [&](Function* fn, const uint8_t* args) {
+        open = args[fn->return_prop->offset] == 2;
+    });
+    return open;
+}
+
+void me_tick_local_pawn(Vm& vm, Object* pawn, Object* pc) {
+    auto& w = *vm.world;
+    // Prime compressed leaves before the missed jump. In SP00 the same
+    // descent can also select the Tutorial_LW jet flyby (405340 bytes).
+    if (w.frame() == 1) {
+        if (auto* audio = audio_instance(vm); audio && audio->ready()) {
+            for (const char* path : {"A_Bodyfalls.Faith.Death_Fall", "A_Bodyfalls.Faith.Death_Impact",
+                                     "A_Ambience_Vehicles.JetPack_01"})
+                if (auto* cue = vm.linker().find(path, "SoundCue")) audio->preload_cue(cue);
+        }
+    }
+    const bool dying = int_on(pawn, "Health") <= 0 || w.get_bool(pawn, "bPlayedDeath");
+    if (!dying) me_check_fall(vm, pawn);
+    auto* hud = vm.me_state->hud;
+    if (!hud) return;
+    const bool tutorial_fall = w.get_byte(pawn, "MovementState") == me_uncontrolled_fall &&
+        pawn->is_a(vm.linker().find_class("TdGame.TdTutorialPawn"));
+    auto* effects = w.get_object(w.get_object(pc, "myHUD"), "EffectManager");
+    const float speed = w.get_float(effects, "DeathEffectSpeed");
+    hud->update_death(dying || tutorial_fall, w.get_float(w.world_info(), "DeltaSeconds"),
+                      tutorial_fall ? .4f : std::max(1.f, speed));
+    hud->set_disarm_window(!hud->state().dying && hud->state().enemy_targeted &&
+                           me_disarm_window(w, pc, pawn));
+}
+
 void n_IsLocallyControlled(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Object* opt = vm.get_object(f);
     if (!vm.last_parm_given()) opt = nullptr;
@@ -5860,6 +6001,12 @@ void n_IsLocallyControlled(Vm& vm, Frame& f, Object* self, uint8_t* r) {
             Class* lp = vm.linker().find_class("Engine.LocalPlayer");
             local = player && (!lp || player->is_a(lp));
         }
+    // TdPawn.Tick calls this once after RegenerateHealth and before physics.
+    // Other callers, including TdPlayerPawn.Tick's two queries, are pure.
+    if (local && vm.me_state && f.object == self && f.node && f.node->name == names().make("Tick") &&
+        f.node->outer == vm.linker().find_class("TdGame.TdPawn") && w.local_player() &&
+        c == w.local_player()->controller() && w.get_object(c, "Pawn") == self)
+        me_tick_local_pawn(vm, self, c);
     if (r) put_bool(r, local);
 }
 
@@ -7082,6 +7229,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
     const bool pc = vm.linker().profile() == GameProfile::MirrorsEdge;
     if (pc) {
         vm.register_native("Engine.Input.ResetInput", n_ResetInput);
+        vm.register_native("Engine.UIRoot.GetCurrentUIController", n_GetCurrentUIController);
         vm.register_native("Engine.KActor.ResolveRBState", n_ResolveRBState);
     } else {
         register_previous_ability_camera_natives(vm);
