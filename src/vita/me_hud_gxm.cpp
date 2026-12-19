@@ -174,6 +174,8 @@ void MeHudGxm::stage(const MeHud& hud) {
         s.objective == d.objective && s.checkpoint == d.checkpoint &&
         (s.save_toast_ms != 0) == (d.save_toast_ms != 0) &&
         s.health_ratio == d.health_ratio && s.hit_flash == d.hit_flash &&
+        s.death_fade == d.death_fade && s.dying == d.dying &&
+        s.disarm_window == d.disarm_window &&
         s.reaction_ratio == d.reaction_ratio && s.enemy_targeted == d.enemy_targeted &&
         spin_same && s.chapter_id == d.chapter_id) return;
 
