@@ -127,10 +127,14 @@ TEST(test_me_stuck_playtest2_respawn_and_last_checkpoint) {
         CHECK(r.lock());
         until(459);
         CHECK_EQ(r.move(), 72);
-        CHECK_NEAR(r.eye().x, -381, 6);
+        // The fall pose puts EyeJoint behind the pawn. Keep the original
+        // path and respawn coordinates separate from the animated view.
+        CHECK_NEAR(r.pos().x, -390, 2);
+        CHECK_NEAR(r.eye().x, -401, 6);
         until(512);
         CHECK_EQ(r.move(), 1);
-        CHECK_NEAR(r.eye().x, -4826, 3);
+        CHECK_NEAR(r.pos().x, -4814, 2);
+        CHECK_NEAR(r.eye().x, -4823, 3);
         CHECK_NEAR(r.eye().z, 5931, 3);
         until(611, 0, 0);
         CHECK(r.lock());
