@@ -13,12 +13,14 @@
 #include "core/animtree.h"
 #include "core/audio_runtime.h"
 #include "core/kismet.h"
+#include "core/me_matinee.h"
 #include "core/me_placement.h"
 #include "core/me_runtime.h"
 #include "core/me_world.h"
 #include "core/props.h"
 #include "core/scene_binding.h"
 #include "core/skelmesh.h"
+#include "core/ue_math.h"
 #include "vita/frame_pipeline.h"
 #include "vita/me_characters.h"
 #include "vita/scene_file.h"
@@ -166,7 +168,8 @@ void check_cast(World& world, const char* path, const PlayerCameraPOV& camera, b
     require(cast.load(world, path, why), why);
     std::vector<vita::AliceDrawVertex> arms(cast.upper.vertices.size()), legs(cast.parts[0].vertices.size()),
         npc(cast.npcs[0].vertices.size());
-    auto* actor = world.linker().find("Tutorial_p.TheWorld.PersistentLevel.SkeletalMeshActor_0");
+    const auto& celeste = *world.vm().me_state->matinee_cast->celeste();
+    auto* actor = celeste.component()->outer;
     require(actor && world.get_bool(actor, "bHidden") == !on_course, "unexpected scripted Celeste visibility");
     vita::FramePipeline pipeline(true);
     const auto skin = [&] { return cast.skin(arms.data(), legs.data(), npc.data()); };
@@ -184,8 +187,10 @@ void check_cast(World& world, const char* path, const PlayerCameraPOV& camera, b
                 "Celeste visibility did not follow the actor");
     }
     double near_z = 1.e9, far_z = -1.e9;
+    BoneXform root;
+    require(celeste.bone_transform(world, names().make("root"), 0, root), "missing Celeste root");
     for (const auto* stream : {&arms, &legs, &npc}) {
-        const auto center = stream == &npc ? world.get_vec(actor, "Location") : camera.location;
+        const auto center = stream == &npc ? root.pos : camera.location;
         for (const auto& v : *stream) {
             require(std::abs(v.x-center.x) < 300 && std::abs(v.y-center.y) < 300 &&
                     std::abs(v.z-center.z) < 300, "skinned vertex outside its actor");
@@ -270,15 +275,15 @@ void check_intro(MeWorld& session, const GameStartup& game, MeHud& hud, bool lat
 
     // Jump too early. The long fall uses the full scripted restart, unlike
     // the pause command which only invokes ReStartCurrentMovementChallengeLight.
-    for (int i = 0; i < 140 && w.get_vec(game.pawn, "Location").x < -1750.f; ++i) tick(0, 0);
+    for (int i = 0; i < 160 && w.get_vec(game.pawn, "Location").x < -1400.f; ++i) tick(0, 0);
     const auto takeoff = w.get_vec(game.pawn, "Location");
-    require(takeoff.x >= -1750.f && takeoff.x < -1700.f, "missed the early takeoff window");
+    require(takeoff.x >= -1400.f && takeoff.x < -1350.f, "missed the early takeoff window");
     const auto fall_bytes = audio->mixer().encoded_bytes();
     bool fell = false, reset = false;
     for (int i = 0; i < 380; ++i) {
         tick(i < 12 ? MeL1 : 0, i < 105 ? 0 : 128);
         const auto pos = w.get_vec(game.pawn, "Location");
-        if (last_move == 2 && pos.z < takeoff.z - 1000.f) fell = true;
+        if ((last_move == 2 || last_move == 72) && pos.z < takeoff.z - 1000.f) fell = true;
         if (fell && last_track == 1 && last_move == 1 && std::abs(pos.x - after.x) < 25.f &&
             std::abs(pos.z - after.z) < 25.f && previous.empty()) {
             reset = true;
@@ -294,21 +299,23 @@ void check_intro(MeWorld& session, const GameStartup& game, MeHud& hud, bool lat
     // A full restart clears the old scene. Only crossing checkpoint 106
     // again should bring back the instruction.
     for (int i = 0; i < 12; ++i) tick(0);
-    for (int i = 0; i < 140 && w.get_vec(game.pawn, "Location").x < -1650.f; ++i) tick(0, 0);
-    require(w.get_vec(game.pawn, "Location").x >= -1650.f, "input locked after fall");
+    for (int i = 0; i < 200 && w.get_vec(game.pawn, "Location").x < -950.f; ++i) tick(0, 0);
+    require(w.get_vec(game.pawn, "Location").x >= -950.f, "input locked after fall");
     require(previous.find("franchir ce vide") != std::string::npos, "missing prompt on second approach");
-    for (int i = 0; i < 105; ++i) tick(i < 12 ? MeL1 : 0, 0);
-    for (int i = 0; i < 12; ++i) tick(0);
+    for (int i = 0; i < 105 && last_track != 2; ++i) tick(i < 12 ? MeL1 : 0, 0);
+    for (int i = 0; i < 30 && previous.find("glisser") == std::string::npos; ++i) tick(0, 0);
     std::printf("intro gap track=%d move=%d x=%.1f\n", last_track, last_move, w.get_vec(game.pawn, "Location").x);
     require(last_track == 2 && last_move == 1 && previous.find("glisser") != std::string::npos,
             "successful retry did not start the slide challenge");
-    for (int i = 0; i < 60 && w.get_vec(game.pawn, "Location").x < 945.f; ++i) tick(0, 0);
+    for (int i = 0; i < 120 && w.get_vec(game.pawn, "Location").x < 945.f; ++i) tick(0, 0);
     bool slid = false;
     for (int i = 0; i < 34; ++i) {
         tick(MeL2, 0);
         slid |= last_move == 16;
     }
-    for (int i = 0; i < 24; ++i) tick(0);
+    for (int i = 0; i < 34; ++i) tick(0);
+    // Keep running out of the vent after the slide releases movement.
+    for (int i = 0; i < 45 && last_track != 3; ++i) tick(0, 0);
     const auto exit = w.get_vec(game.pawn, "Location");
     std::printf("intro slide=%d track=%d move=%d xyz=%.1f,%.1f,%.1f\n", slid, last_track, last_move,
                 exit.x, exit.y, exit.z);
@@ -356,12 +363,11 @@ void probe_late(MeWorld& session, const GameStartup& game, MeHud& hud) {
             if (!w.vm().missing_natives().empty()) throw std::runtime_error(*w.vm().missing_natives().begin());
         }
     };
-    step(10);
-    for (int i = 0; i < 90 && pos().x < 2690.f; ++i) step(1, 0, 0);
+    for (int i = 0; i < 145 && pos().x < 2690.f; ++i) step(1, 0, 0);
     step(30);
     step(22, 0, 128, 255);
     step(16);
-    step(22, 0, 0);
+    for (int i = 0; i < 50 && pos().y < -7748.f; ++i) step(1, 0, 0);
     step(15, MeL1, 0);
     require(track() == 3 && move() == 9 && std::abs(pos().x - 2800.f) < 40.f,
             "missed the rail vault into the stepped lane");
@@ -369,19 +375,56 @@ void probe_late(MeWorld& session, const GameStartup& game, MeHud& hud) {
     const auto shelf = pos();
     require(move() == 1 && shelf.y > -7000 && shelf.y < -6700 && std::abs(shelf.z - 5482.f) < 5,
             "missed the lower shelf after the vault");
-    for (int i = 0; i < 100 && pos().y < -5360.f; ++i) step(1, 0, 0);
+    for (int i = 0; i < 104 && pos().y < -5445.f; ++i) step(1, 0, 0);
     const auto lip = pos();
     const auto* cp = w.get_object(game.game, "LastCheckPoint");
     require(cp && cp->name == names().make_split("TdTutorialCheckpoint_46") && move() == 1 &&
             lip.y < -5300 && std::abs(lip.z - 5132.f) < 5, "missed checkpoint 46 at the gap");
     step(14, MeL1, 0);
-    step(53, 0, 0);
+    for (int i = 0; i < 95 && track() == 3; ++i) step(1, 0, 0);
     step(20);
     const auto landing = pos();
     std::printf("late vault shelf=%.1f,%.1f,%.1f cp46=%.1f,%.1f,%.1f landing=%.1f,%.1f,%.1f track=%d\n",
                 shelf.x, shelf.y, shelf.z, lip.x, lip.y, lip.z, landing.x, landing.y, landing.z, track());
-    require(track() == 5 && move() == 1 && landing.y > -4200 && std::abs(landing.z - 5082.f) < 5,
-            "JumpTimingTwo did not complete into JumpTimingThree");
+    const auto& celeste = *w.vm().me_state->matinee_cast->celeste();
+    auto clip = [&](const char* name) { return celeste.sequence() && celeste.sequence()->name == name; };
+    auto root = [&] {
+        BoneXform pose;
+        require(celeste.bone_transform(w, names().make("root"), 0, pose), "missing SP00 runner root");
+        return pose.pos;
+    };
+    auto focus = [&] { return w.get_object(game.player_controller, "CurrentForcedLookAtPoint"); };
+    require(track() == 5 && move() == 1 && clip("movementtutorial_route1") && focus() &&
+            w.get_byte(game.player_controller, "bIgnoreMoveInput"),
+            "JumpTimingTwo did not start Celeste's demonstration");
+    const auto start = root();
+    step(480);
+    const auto lower = root();
+    require(clip("movementtutorial_route1") && focus() && lower.z < start.z - 600 &&
+            !w.get_bool(celeste.component()->outer, "bHidden"), "Celeste did not descend to the lower roof");
+    PlayerCameraPOV view;
+    std::string why;
+    require(session.player_view(view, why), why);
+    BoneXform neck;
+    require(celeste.bone_transform(w, names().make("Neck"), 0, neck), "missing Celeste neck");
+    float forward[3];
+    rot_to_vector(view.rotation.pitch, view.rotation.yaw, forward);
+    const auto dx = neck.pos.x - view.location.x, dy = neck.pos.y - view.location.y,
+               dz = neck.pos.z - view.location.z;
+    require(dx * forward[0] + dy * forward[1] + dz * forward[2] > .96f * std::sqrt(dx*dx + dy*dy + dz*dz),
+            "camera lost Celeste during the drop");
+    if (const auto* path = std::getenv("ME_CHARACTER_DIR")) check_cast(w, path, view, true);
+    step(140);
+    require(clip("movementtutorial_route1") && !focus() &&
+            !w.get_byte(game.player_controller, "bIgnoreMoveInput") &&
+            !w.get_byte(game.player_controller, "bIgnoreButtonInput") &&
+            !w.get_byte(game.player_controller, "bIgnoreLookInput"), "route event did not restore input");
+    step(100);
+    const auto end = root();
+    std::printf("late Celeste start=%.1f,%.1f,%.1f lower=%.1f,%.1f,%.1f end=%.1f,%.1f,%.1f\n",
+                start.x, start.y, start.z, lower.x, lower.y, lower.z, end.x, end.y, end.z);
+    require(clip("movementtutorial_stand2") && end.x < lower.x - 400 &&
+            std::abs(end.z - lower.z) < 12.f, "Celeste did not wait beyond the vault");
 
     // Test the attack inputs and recovery from the authored starts. The
     // separate training test closes the distance and checks real hits.

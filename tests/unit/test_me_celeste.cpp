@@ -1,0 +1,385 @@
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "core/kismet.h"
+#include "core/me_matinee.h"
+#include "core/me_sp01.h"
+#include "core/ue_math.h"
+#include "test.h"
+#include "vita/me_characters.h"
+
+using namespace amr;
+
+namespace {
+float distance(Vec3 a, Vec3 b) {
+    const float x = a.x - b.x, y = a.y - b.y, z = a.z - b.z;
+    return std::sqrt(x*x + y*y + z*z);
+}
+
+// Use the same input bindings, menu actions, camera cache and skinning path
+// as the game. The initial rooftop and the drop both come from SP00.
+struct Course {
+    MeWorld& session;
+    World& w;
+    MeHud& hud;
+    GameStartup g;
+    const MeMatineeActor& runner;
+    int hz;
+    int frame = 0;
+    vita::MeCharacters cast;
+    std::vector<vita::AliceDrawVertex> arms, legs, npc;
+
+    Course(MeWorld& session, MeHud& hud, GameStartup g, int hz)
+        : session(session), w(session.world), hud(hud), g(g),
+          runner(*w.vm().me_state->matinee_cast->celeste()), hz(hz) {}
+
+    int challenge() const { return w.get_byte(g.game, "ActiveMovementChallenge"); }
+    Vec3 pawn() const { return w.get_vec(w.get_object(g.player_controller, "Pawn"), "Location"); }
+    Object* focus() const { return w.get_object(g.player_controller, "CurrentForcedLookAtPoint"); }
+    void check_controls(bool locked) const {
+        CHECK(w.get_object(g.player_controller, "Pawn") == g.pawn);
+        CHECK(w.get_object(g.player_controller, "ViewTarget") == g.pawn);
+        for (const auto* key : {"bIgnoreMoveInput", "bIgnoreLookInput", "bIgnoreButtonInput"})
+            CHECK((w.get_byte(g.player_controller, key) != 0) == locked);
+        CHECK((focus() != nullptr) == locked);
+    }
+    bool playing(const char* sequence) const {
+        return runner.sequence() && runner.sequence()->name == sequence;
+    }
+    Vec3 bone(const char* name) const {
+        BoneXform transform;
+        if (!runner.bone_transform(w, names().make(name), 0, transform))
+            throw std::runtime_error(std::string("missing Celeste bone ") + name);
+        return transform.pos;
+    }
+    void hold(int frames, uint32_t buttons = 0, int ly = 128, int rx = 128) {
+        PadSample pad{};
+        pad.dt = 1.f / hz;
+        pad.buttons = buttons;
+        pad.ly = ly;
+        pad.rx = rx;
+        for (int i = 0; i < frames; ++i) {
+            hud.tick((frame + 1) * 1000 / hz - frame * 1000 / hz);
+            ++frame;
+            if (!session.tick_pad(pad)) throw std::runtime_error("SP00 tick stopped");
+        }
+    }
+    void run_x(float x) {
+        for (int i = 0; i < hz * 12 && pawn().x < x; ++i) hold(1, 0, 0);
+        if (pawn().x < x) throw std::runtime_error("SP00 missed X approach " + std::to_string(x));
+    }
+    void run_y(float y) {
+        for (int i = 0; i < hz * 5 && pawn().y < y; ++i) hold(1, 0, 0);
+        if (pawn().y < y) throw std::runtime_error("SP00 missed Y approach " + std::to_string(y));
+    }
+    void downstairs() {
+        run_x(2690);
+        hold(30);
+        hold(22, 0, 128, 255);
+        hold(16);
+        CHECK_EQ(challenge(), 3);
+        run_y(-7748);
+        hold(15, MeL1, 0);
+        hold(45, 0, 0);
+        run_y(-5445);
+        const auto* cp = w.get_object(g.game, "LastCheckPoint");
+        CHECK(cp && cp->name == names().make_split("TdTutorialCheckpoint_46"));
+        CHECK(playing("movementtutorial_stand1"));
+        check_controls(false);
+        check_visible();
+    }
+    void checkpoint() {
+        CHECK(session.press_hud(MeHudKey::Start) == MeHudAction::Pause);
+        session.press_hud(MeHudKey::Down);
+        CHECK(session.press_hud(MeHudKey::Cross) == MeHudAction::LastCheckpoint);
+        CHECK(hud.state().menu == MeHudMenu::None);
+    }
+    void load_cast() {
+        const auto* dir = std::getenv("ME_CHARACTER_DIR");
+        if (!dir) return;
+        std::string error;
+        if (!cast.load(w, dir, error)) throw std::runtime_error(error);
+        arms.resize(cast.upper.vertices.size());
+        legs.resize(cast.parts[0].vertices.size());
+        npc.resize(cast.npcs[0].vertices.size());
+    }
+    void check_visible() {
+        auto* component = runner.component();
+        CHECK(w.actor_render_visible(component->outer));
+        CHECK(!w.get_bool(component->outer, "bHidden"));
+        CHECK(!w.get_bool(component, "HiddenGame"));
+        if (npc.empty()) return;
+        if (!cast.capture(w) || !cast.visible[0] || !cast.skin(arms.data(), legs.data(), npc.data()))
+            throw std::runtime_error("missing SP00 character snapshot");
+        const auto root = bone("root");
+        float low = 1.e9f, high = -1.e9f, radius = 0.f;
+        for (const auto& v : npc) {
+            if (!std::isfinite(v.x + v.y + v.z)) throw std::runtime_error("invalid Celeste vertex");
+            low = std::min(low, v.z);
+            high = std::max(high, v.z);
+            radius = std::max(radius, distance(root, {v.x, v.y, v.z}));
+        }
+        CHECK(radius < 260.f);
+        CHECK(high - low > 100.f);
+        CHECK(std::abs(low - root.z) < 70.f);
+    }
+    float alignment() const {
+        PlayerCameraPOV view;
+        std::string error;
+        if (!session.player_view(view, error)) throw std::runtime_error(error);
+        const auto head = bone("Neck");
+        float forward[3];
+        rot_to_vector(view.rotation.pitch, view.rotation.yaw, forward);
+        return ((head.x - view.location.x) * forward[0] + (head.y - view.location.y) * forward[1] +
+                (head.z - view.location.z) * forward[2]) / distance(head, view.location);
+    }
+    void check_later_route(int number, const char* event) {
+        const auto run = "movementtutorial_route" + std::to_string(number);
+        const auto idle = "movementtutorial_stand" + std::to_string(number + 1);
+        const auto from = bone("root");
+        CHECK(w.kismet()->send_remote(names().make(event), g.pawn));
+        hold(hz);
+        CHECK(playing(run.c_str()));
+        for (int i = 0; i < hz * 30 && !playing(idle.c_str()); ++i) hold(1);
+        CHECK(playing(idle.c_str()));
+        CHECK(distance(from, bone("root")) > 500.f);
+        check_controls(false);
+        check_visible();
+    }
+};
+
+template<typename Run>
+void play_course(int hz, Run run) {
+    const auto* pack = std::getenv("ME_SIM_PERF_PACK");
+    const auto* alc = std::getenv("ME_SIM_PERF_ALC");
+    if (!pack && !alc) return;
+    if (!pack || !alc) throw std::runtime_error("expected both ME_SIM_PERF_PACK and ME_SIM_PERF_ALC");
+    MeRuntime runtime;
+    if (!runtime.boot(pack, "FRA", [](const auto&) {}, MeRuntime::Use::PrepareWorld))
+        throw std::runtime_error("SP00 boot failed");
+    MeProfile profile;
+    MeWorld session(runtime);
+    std::string error;
+    if (!session.prepare(alc, error)) throw std::runtime_error(error);
+    auto& w = session.world;
+    w.configure_touch_broadphase(TouchBroadphaseMode::On);
+    auto& hud = session.enable_hud(MeHudLanguage::FRA);
+    hud.bind_profile(&profile);
+    hud.set_resume_only(false);
+    auto g = session.start();
+    if (!g.pawn || !g.error.empty()) throw std::runtime_error("SP00 startup " + g.error);
+    Course route(session, hud, g, hz);
+    route.load_cast();
+    route.hold(1);
+    CHECK(w.get_bool(route.runner.component()->outer, "bHidden"));
+    for (int i = 0; i < hz * 18 && hud.state().prompt.empty(); ++i) route.hold(1);
+    CHECK_EQ(route.challenge(), 36);
+    CHECK(route.playing("movementtutorial_stand1"));
+    route.check_visible();
+    run(route);
+    CHECK(w.event_errors().empty());
+    CHECK(w.vm().missing_natives().empty());
+}
+
+TEST(me_celeste_sp00_drop_and_camera_from_checkpoint) {
+    play_course(40, [](Course& r) {
+        r.hold(30);
+        r.hold(8, MeL1);
+        r.hold(100);
+        r.hold(20, MeL2);
+        r.hold(12);
+        CHECK(r.session.press_hud(MeHudKey::Select) == MeHudAction::Objectives);
+        CHECK(r.session.press_hud(MeHudKey::Select) == MeHudAction::Resume);
+        r.hold(12);
+        r.hold(130, 0, 0);
+        r.checkpoint();
+        r.hold(12);
+        CHECK_EQ(r.challenge(), 1);
+        r.run_x(-950);
+        r.hold(12, MeL1, 0);
+        r.run_x(945);
+        CHECK_EQ(r.challenge(), 2);
+        r.hold(34, MeL2, 0);
+        r.hold(34);
+        r.downstairs();
+        // The last-checkpoint menu restarts this challenge before the rail.
+        // Passing the stairs a second time must still trigger the first run.
+        r.checkpoint();
+        r.hold(30);
+        CHECK(r.pawn().x < 2000.f);
+        r.downstairs();
+        const auto start = r.bone("root");
+        r.hold(14, MeL1, 0);
+        r.hold(53, 0, 0);
+        CHECK_EQ(r.challenge(), 5);
+        CHECK(r.playing("movementtutorial_route1"));
+        r.check_controls(true);
+        r.hold(70);
+        r.check_visible();
+        CHECK(r.alignment() > .96f);
+        CHECK(distance(start, r.bone("root")) < 250.f);
+        const auto anchor = r.pawn();
+        CHECK(distance(anchor, start) < 280.f);
+
+        // A held input during the cinematic must leave the demonstration
+        // visible. The actor origin alone never moves off the upper roof.
+        r.hold(400, 0, 0, 255);
+        CHECK(r.playing("movementtutorial_route1"));
+        r.check_controls(true);
+        CHECK(distance(r.pawn(), anchor) < 2.f);
+        CHECK(r.alignment() > .96f);
+        r.check_visible();
+        const auto down = r.bone("root");
+        CHECK(down.z < start.z - 600.f);
+        CHECK(distance(start, down) > 1600.f);
+        CHECK(r.focus() && distance(r.w.get_vec(r.focus(), "Location"), r.bone("Neck")) < 40.f);
+        r.hold(160);
+        r.check_controls(false);
+        CHECK(r.playing("movementtutorial_route1"));
+        r.hold(80);
+        CHECK(r.playing("movementtutorial_stand2"));
+        r.check_visible();
+        const auto end = r.bone("root");
+        CHECK_NEAR(end.x, 431.7f, 2.f);
+        CHECK_NEAR(end.y, -6435.1f, 2.f);
+        CHECK_NEAR(end.z, 4224.1f, 2.f);
+        r.hold(160);
+        CHECK(distance(r.bone("root"), end) < 3.f);
+        CHECK(r.playing("movementtutorial_stand2"));
+
+        // Follow her down. The real turn and two jumps exercise all three
+        // released input gates and the player's clearance from the puppet.
+        r.hold(4, 0, 128, 255);
+        r.hold(15);
+        r.hold(25, 0, 0);
+        r.hold(12, MeL1, 0);
+        for (int i = 0; i < 80 && r.pawn().y > -5315.f; ++i) r.hold(1, 0, 0);
+        CHECK(r.pawn().z < anchor.z - 300.f);
+        r.hold(13, MeL1, 0);
+        r.hold(50, 0, 0);
+        r.hold(60);
+        CHECK_EQ(r.challenge(), 6);
+        CHECK(r.pawn().z < anchor.z - 700.f);
+        r.check_controls(false);
+        CHECK(r.playing("movementtutorial_stand2"));
+        r.check_visible();
+
+        // The vault itself overlaps the next demonstration. Both input
+        // locks must be gone when its four-second event fires.
+        r.hold(21, 0, 128, 0);
+        r.hold(18);
+        for (int i = 0; i < 100 && r.pawn().x > 1130.f; ++i) r.hold(1, 0, 0);
+        r.hold(16, MeL1, 0);
+        r.hold(45, 0, 0);
+        r.hold(70);
+        CHECK_EQ(r.challenge(), 8);
+        CHECK(r.playing("movementtutorial_route2"));
+        CHECK(r.alignment() > .96f);
+        CHECK(r.bone("root").x < end.x - 700.f);
+        r.check_controls(true);
+        r.check_visible();
+        r.hold(55);
+        CHECK(r.playing("movementtutorial_route2"));
+        r.check_controls(false);
+        r.hold(340);
+        CHECK(r.playing("movementtutorial_stand3"));
+        CHECK_NEAR(r.bone("root").x, -5161.9f, 3.f);
+        r.check_controls(false);
+        r.check_visible();
+
+        // Challenge numbers are not sequential. The horizontal wall run
+        // leads into SpeedVault (4), with Celeste still waiting ahead.
+        r.hold(2, 0, 128, 0);
+        r.hold(14);
+        for (int i = 0; i < 100 && r.pawn().x > -150.f; ++i) r.hold(1, 0, 0);
+        r.hold(36, MeL1, 0);
+        const auto* cp = r.w.get_object(r.g.game, "LastCheckPoint");
+        CHECK(cp && cp->name == names().make_split("TdTutorialCheckpoint_63"));
+        r.hold(45, 0, 0);
+        r.hold(36);
+        CHECK_EQ(r.challenge(), 4);
+        CHECK(r.playing("movementtutorial_stand3"));
+        r.check_controls(false);
+        r.check_visible();
+        const auto landing = r.pawn();
+        CHECK(r.w.event(r.g.game, "ReStartCurrentMovementChallenge"));
+        r.hold(85);
+        CHECK_EQ(r.challenge(), 4);
+        CHECK(distance(landing, r.pawn()) < 500.f);
+        CHECK(r.playing("movementtutorial_stand3"));
+        r.check_controls(false);
+        r.check_visible();
+
+        // The rest of the cast coverage exercises the supplied Kismet
+        // remote events directly, independently of later player traversal.
+        r.check_later_route(3, "ANIM_balance_vwallrun");
+        r.check_later_route(4, "ANIM_swing_pipeclimb_transfer_shimmy");
+        r.check_later_route(5, "ANIM_ljump_ledgewalk");
+        r.check_later_route(6, "ANIM_zipline_softlanding");
+        r.check_later_route(7, "ANIM_coil_finish");
+    });
+}
+
+TEST(me_celeste_sp00_direct_approach_30hz) {
+    play_course(30, [](Course& r) {
+        r.hold(25);
+        r.hold(6, MeL1);
+        r.hold(58);
+        r.hold(16, MeL2);
+        r.hold(12);
+        CHECK(r.session.press_hud(MeHudKey::Select) == MeHudAction::Objectives);
+        CHECK(r.session.press_hud(MeHudKey::Select) == MeHudAction::Resume);
+        r.hold(24);
+        r.run_x(-955);
+        r.hold(10, MeL1, 0);
+        r.run_x(915);
+        CHECK_EQ(r.challenge(), 2);
+        r.hold(25, MeL2, 0);
+        r.hold(25);
+        r.run_x(2710);
+        r.hold(26);
+        r.hold(16, 0, 128, 255);
+        r.hold(12);
+        CHECK_EQ(r.challenge(), 3);
+        r.run_y(-7755);
+        r.hold(13, MeL1, 0);
+        r.hold(23, 0, 0);
+        r.run_y(-5445);
+        r.hold(11, MeL1, 0);
+        r.hold(43, 0, 0);
+        r.hold(84);
+        CHECK_EQ(r.challenge(), 5);
+        r.check_controls(true);
+        CHECK(r.playing("movementtutorial_route1"));
+        CHECK(r.alignment() > .96f);
+        r.check_visible();
+        // A light restart while watching the demonstration must keep the
+        // active run and its release event, even though the view has moved.
+        r.checkpoint();
+        r.hold(280);
+        r.check_controls(true);
+        CHECK(r.playing("movementtutorial_route1"));
+        CHECK(r.alignment() > .96f);
+        r.check_visible();
+        r.hold(176);
+        CHECK(r.playing("movementtutorial_stand2"));
+        r.check_controls(false);
+        r.check_visible();
+        const auto end = r.bone("root");
+
+        // The script's full restart takes the already-shown branch.
+        CHECK(r.w.event(r.g.game, "ReStartCurrentMovementChallenge"));
+        r.hold(60);
+        CHECK_EQ(r.challenge(), 5);
+        CHECK(r.playing("movementtutorial_stand2"));
+        CHECK(distance(r.bone("root"), end) < 3.f);
+        CHECK(r.alignment() > .96f);
+        r.check_controls(false);
+        r.check_visible();
+    });
+}
+}  // namespace
