@@ -11,6 +11,7 @@
 #include "core/audio_runtime.h"
 #include "core/me_runtime.h"
 #include "core/me_world.h"
+#include "core/movement.h"
 #include "vita/me_pad_replay.h"
 
 using namespace amr;
@@ -24,8 +25,8 @@ void require(bool ok, const std::string& message) {
 struct Options {
     unsigned seed = 0;
     int hz = 30;
-    bool jitter = false, restart = false, realtime = false, trace = false;
-    float lane = 0, jump = -940, slide = 842, rail = 2790, lip = -5410;
+    bool jitter = false, restart = false, realtime = false, trace = false, stairs = false;
+    float lane = 0, jump = -940, slide = 842, rail = 2790, shelf = -6410, lip = -5445;
     const char* output = nullptr;
     const char* input = nullptr;
     const char* goal = "meet";
@@ -224,8 +225,12 @@ struct Run {
         do forward(lane, false, me_key::l); while (elapsed < jump_end);
         require(moves[11] && track == 1, "no takeoff");
         if (goal("fall")) {
-            hold(2.5f, 0, 128, 0);
-            hold(5.5f);
+            const auto glide = elapsed + 2.5f;
+            drive("drop", 15, [&]{ return moves[72] && move == 1 && !lock; }, [&] {
+                if (move == 3) step(me_key::r);
+                else step(0, 128, elapsed < glide ? 0 : 128);
+            });
+            hold(.4f);
             require(moves[72] && !lock && pos.x < -2600 && track == 1 && move == 1, "no fall recovery");
             const auto x = pos.x;
             hold(1.0f, 0, 128, 0);
@@ -257,14 +262,32 @@ struct Run {
         });
         hold(.35f);
         const auto rail = opt.rail;
-        const float launch = -7750.f + vary(32);
-        drive("planks", 3, [&]{return pos.y >= launch;}, [&]{forward(rail, true);});
-        const float leave = elapsed + .36f + .01f * vary(9);
-        drive("rail", 3, [&]{return pos.y >= -7000.f && pos.z > 5360 && move == 1;},
-              [&]{ forward(rail, true, elapsed < leave ? me_key::l : 0); });
-        require(moves[9] && track == 3, "no rail vault");
+        if (opt.stairs) {
+            // Require contact with the sloped treads between the posts.
+            bool on_steps = false;
+            drive("stairs", 4, [&]{return pos.y >= -7000.f && move == 1;}, [&]{
+                forward(rail, true);
+                const auto& info = pawn_movement_info(pawn);
+                on_steps |= pos.y > -7550 && pos.y < -7100 && info.on_floor && info.floor_normal.z < .9f;
+            });
+            require(on_steps && !moves[9] && track == 3, "missed stair opening");
+        } else {
+            const float launch = -7750.f + vary(32);
+            drive("planks", 3, [&]{return pos.y >= launch;}, [&]{forward(rail, true);});
+            const float leave = elapsed + .36f + .01f * vary(9);
+            drive("rail", 3, [&]{return pos.y >= -7000.f && pos.z > 5360 && move == 1;},
+                  [&]{ forward(rail, true, elapsed < leave ? me_key::l : 0); });
+            require(moves[9] && track == 3, "no rail vault");
+        }
         if (goal("rail")) return;
         const float second = 2780.f + vary(65);
+        // The intermediate roof narrows near the left lane. Run or
+        // jump across the step before lining up the last takeoff.
+        if (opt.shelf < 0.f) {
+            drive("step", 3, [&]{return pos.y >= opt.shelf;}, [&]{forward(second, true);});
+            const float jump = elapsed + .25f + .01f * vary(8);
+            do forward(second, true, me_key::l); while (elapsed < jump);
+        }
         drive("shelf", 5, [&]{return pos.y >= opt.lip;}, [&]{forward(second, true);});
         require(move == 1 && track == 3 && std::abs(pos.z - 5132) < 10, "missed second takeoff");
         const float release2 = elapsed + .31f + .01f * vary(14);
@@ -295,9 +318,9 @@ struct Run {
     void result(const char* status) {
         mark(status);
         std::printf("result seed=%u hz=%d jitter=%d restart=%d lane=%.0f jump=%.0f slide=%.0f rail=%.0f "
-                    "lip=%.0f status=%s phase=%s frames=%u track=%d max_still=%.3f alerts=%d\n",
+                    "lip=%.0f status=%s phase=%s frames=%u track=%d max_still=%.3f alerts=%d shelf=%.0f stairs=%d\n",
                     tape.seed(), opt.hz, int(opt.jitter), int(opt.restart), opt.lane, opt.jump, opt.slide,
-                    opt.rail, opt.lip, status, stage, frame, track, stalls.longest, alerts);
+                    opt.rail, opt.lip, status, stage, frame, track, stalls.longest, alerts, opt.shelf, int(opt.stairs));
         if (opt.output) require(tape.save(opt.output), "could not save replay");
     }
 };
@@ -311,6 +334,7 @@ float number(const char* text) {
 
 Options parse(int argc, char** argv) {
     Options o;
+    bool custom_rail = false;
     for (int i = 1; i < argc; ++i) {
         std::string key = argv[i];
         auto value = [&]() {
@@ -325,7 +349,9 @@ Options parse(int argc, char** argv) {
         else if (key == "--lane") o.lane = number(value());
         else if (key == "--jump") o.jump = number(value());
         else if (key == "--slide") o.slide = number(value());
-        else if (key == "--rail") o.rail = number(value());
+        else if (key == "--rail") { o.rail = number(value()); custom_rail = true; }
+        else if (key == "--stairs") o.stairs = true;
+        else if (key == "--shelf") o.shelf = number(value());
         else if (key == "--lip") o.lip = number(value());
         else if (key == "--out") o.output = value();
         else if (key == "--in") o.input = value();
@@ -336,6 +362,7 @@ Options parse(int argc, char** argv) {
         else if (key == "--trace") o.trace = true;
         else throw std::runtime_error("unknown option " + key);
     }
+    if (o.stairs && !custom_rail) o.rail = 2950.f;
     require(o.hz == 30 || o.hz == 40 || o.hz == 60, "expected --hz 30, 40 or 60");
     const std::string goal = o.goal;
     require(goal == "intro" || goal == "fall" || goal == "gap" || goal == "slide" ||
