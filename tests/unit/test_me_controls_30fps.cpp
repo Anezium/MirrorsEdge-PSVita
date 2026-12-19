@@ -452,7 +452,7 @@ TEST(me_controls_30fps_sp00_intro_and_gap) {
     hold(1);
     CHECK_EQ(w.get_float(game.player_input, "aForward"), 0.f);
 
-    // Run to the lip, turn right past the obstruction and miss the jump.
+    // Run off the lip and drop any lower handhold with R.
     // The log's -3324 is the eye, not the pawn origin. Let ResetPlayer
     // restore both rotations once, then ensure idle never resets control.
     hold(1, 128, 167);
@@ -465,10 +465,11 @@ TEST(me_controls_30fps_sp00_intro_and_gap) {
     std::printf("    SP00 lip %.1f %.1f edge %.1f %.1f yaw %d\n",
                 lip.x, lip.y, edge.x, edge.y, rotation().yaw);
     bool fell = false, respawned = false;
-    for (int n = 0; n < 210; ++n) {
+    for (int n = 0; n < 300; ++n) {
         PadSample pad;
         pad.dt = 1.f / 30;
         if (n < 30) pad.lx = 255;
+        if (w.get_byte(game.pawn, "MovementState") == 3) pad.buttons = MeL2;
         tick(pad);
         const auto pos = location();
         if (pos.z < 5600) fell = true;
