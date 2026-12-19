@@ -5,7 +5,9 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <set>
 #include <stdexcept>
+#include <utility>
 
 #include "core/animtree.h"
 #include "core/kismet.h"
@@ -865,23 +867,62 @@ bool Sp01VitaSession::restart_audio(const std::string& dir, std::string& error) 
     }
     audio_.set_master_volume(saved_volume);
     register_audio_runtime(*runtime_.vm, story_->scene.world);
-    // Pt1 releases its mixer at the zone swap. Load the new music, wind
-    // and delayed ambients before the first News_Chopper ticks.
+    // Continue may open Pt2 at any checkpoint. Each music track takes
+    // nearly 3 MB. Warm the ones the restored sequences actually request.
     auto* mix = audio_instance(*runtime_.vm);
     if (mix && mix->ready() && dir == zone_audio_dir(Sp01RenderZone::Zone2)) {
-        mix->preload_optional_cues({
-            "Edge_SB01_Mus_.A_M_SP01A.Music.ambience_011",
-            "Edge_Pt1-Pt2_Aud.A_Ambience_Wind.Wind.WindHard",
-            "Edge_Pt1-Pt2_Aud.A_Prop_AirVent.A_Prop_AirVent_Indoor",
-            "Edge_Pt1-Pt2_Aud.A_Prop_AirVent.A_Prop_AirVent_Low_Indoor",
-            "Edge_Pt1-Pt2_Aud.A_SpeedPreFab.A_Pillars.Big",
-            "Edge_Pt1-Pt2_Slc_Lgts.A_Prop_ElecHum.A_Prop_LightHum",
-            "Edge_Pt2_Art.A_Prop_Vend.A_Prop_Vend",
+        const auto checkpoint = story_->active_checkpoint();
+        std::set<std::string> cues{
             "Edge_Pt2_Aud.A_Ambience_Vehicles.VehiclePacks.VehiclePack_01",
             "Edge_Pt2_Aud.A_Ambience_Cops.Sirens_Distance.Sirens_Distance_01",
-            "Edge_Pt2_Spt.A_Props_Interactive.Doors.Door_Hit",
             "TdGame.A_Character_Effects.Movement.RunWind",
-        });
+            "TdGame.A_Character_Female_01.Oral_Impact.Hard",
+        };
+        if (checkpoint == "Cops") {
+            cues.insert({
+                "Edge_SB01_Mus_.A_M_SP01A.Music.ambience_01",
+                "Edge_SB01_Mus_.A_M_SP01A.Music.chase_01",
+                "Edge_Pt1-Pt2_Aud.A_Prop_AirVent.A_Prop_AirVent_Indoor",
+                "Edge_Pt1-Pt2_Aud.A_Prop_AirVent.A_Prop_AirVent_Low_Indoor",
+                "Edge_Pt1-Pt2_Slc.A_Prop_ElecHum.A_Prop_LightHum",
+                "Edge_Pt2_Art.A_Prop_ElecHum.A_Prop_ADHum",
+                "Edge_Pt2_Art.A_Prop_Vend.A_Prop_Vend",
+                "Edge_Pt2_Spt.A_VO_SP01_1_CUE.Single.A_VO_SP01_1_7_1_Cop_Cue",
+            });
+        } else if (checkpoint == "Rooftop_Action") {
+            cues.insert({
+                "Edge_SB01_Mus_.A_M_SP01A.Music.chase_01",
+                "Edge_Pt1-Pt2_Aud.A_Prop_AirVent.A_Prop_AirVent_Low_Indoor",
+                "Edge_Pt2_Art.A_Prop_AirVent.A_Prop_AirVent",
+                "Edge_Pt2_Art.A_Prop_AirVent.A_Prop_AirVentTonal",
+                "Edge_Pt2_Art.A_Prop_Vend.A_Prop_Vend",
+                "Edge_Pt2_Aud.A_Ambience_Wind.Wind.Wind",
+                "Edge_Pt2_Spt.A_Props_Interactive.Doors.Door_Hit",
+            });
+        } else if (checkpoint == "SWAT_Response" || checkpoint == "SWAT_Response2") {
+            cues.insert({
+                "Edge_SB01_Mus_.A_M_SP01A.Music.ambience_01",
+                "Edge_Pt2.A_Prop_AC.A_Prop_ACLargeRattle_Indoor",
+                "Edge_Pt2_Art.A_Prop_AC.A_Prop_ACLargeRattle",
+                "Edge_Pt2_Art.A_Prop_AC.A_Prop_FanLarge200",
+                "Edge_Pt2_Art.A_Prop_AC.A_Prop_FanLarge230",
+                "Edge_Pt2_Aud.A_Prop_AC.A_Prop_FanLarge230",
+                "Edge_Pt2_Spt.A_VO_SP01_1_CUE.Single.A_VO_SP01_1_13_1_Merc_Cue",
+                "Edge_Pt2_Spt.A_VO_SP01_1_CUE.Single.A_VO_SP01_1_14_1_Celeste_Cue",
+            });
+        } else {
+            cues.insert({
+                "Edge_SB01_Mus_.A_M_SP01A.Music.ambience_011",
+                "Edge_Pt1-Pt2_Aud.A_Ambience_Wind.Wind.WindHard",
+                "Edge_Pt1-Pt2_Aud.A_Prop_AirVent.A_Prop_AirVent_Indoor",
+                "Edge_Pt1-Pt2_Aud.A_Prop_AirVent.A_Prop_AirVent_Low_Indoor",
+                "Edge_Pt1-Pt2_Aud.A_SpeedPreFab.A_Pillars.Big",
+                "Edge_Pt1-Pt2_Slc_Lgts.A_Prop_ElecHum.A_Prop_LightHum",
+                "Edge_Pt2_Art.A_Prop_Vend.A_Prop_Vend",
+                "Edge_Pt2_Spt.A_Props_Interactive.Doors.Door_Hit",
+            });
+        }
+        mix->preload_optional_cues(std::move(cues));
     }
     if (!audio_.bind()) {
         error = "SP01 zone audio bind failed: " + (mix ? mix->error() : std::string("missing mixer"));

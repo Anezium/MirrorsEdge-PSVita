@@ -990,6 +990,7 @@ void Session::prepare(const Levels& levels, const std::string& root) {
             "Edge_SB01_Mus_.A_M_SP01A.Music.ambience_01",
             "Edge_Pt1_Spt.A_VO_SP01_1_CUE.Single.A_VO_SP01_1_2_1_Merc_Cue",
             "Edge_Pt1_Spt.A_VO_SP01_1_CUE.Single.A_VO_SP01_1_2_2_Merc_Cue",
+            "Edge_Pt1_Aud.A_VO_SP01_1_CUE.Single.A_VO_SP01_1_3_1_Merc_Cue",
             "Edge_Pt1_Aud.A_Ambience_Wind.Wind.WindHard",
             "Edge_Pt1_Aud.A_Ambience_Construction.Hammering.Hammering_01",
             "Edge_Pt1_Aud.A_Ambience_Construction.JackHammer.JackHammer_01",

@@ -525,6 +525,7 @@ TEST(me_sp01_vita_continue_story) {
         CHECK_EQ(session.audio().stats().output.frames_submitted, 800u);
         CHECK(audio->stats().requests > 0);
         CHECK_EQ(audio->stats().errors, 0);
+        const auto resident = audio->mixer().encoded_bytes();
         auto& w = story.scene.world;
         auto* pc = w.local_player()->controller();
         auto pawn = [&] { return w.get_object(pc, "Pawn"); };
@@ -555,6 +556,8 @@ TEST(me_sp01_vita_continue_story) {
         CHECK_NEAR(location().y, start.y, 1.f);
         CHECK(story.active_checkpoint() == name);
         CHECK(!session.pending_zone_swap());
+        CHECK_EQ(audio->mixer().encoded_bytes(), resident);
+        CHECK_EQ(audio->stats().errors, 0);
     }
 }
 
