@@ -1639,6 +1639,14 @@ void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time,
         set_move_pose(target, drives_location ? &loc : nullptr,
                       has_rot || (rot_mode == 1 && has_pos) ? &rot : nullptr);
         if ((has_pos || has_rot) && target == actor) {
+            // An inactive relative seek (including SeqAct_Interp.Reset) is
+            // not the start of playback. Another action may move this actor
+            // before Play, so retain the key, not the pose at seek time.
+            if (frame == 1 && !play->playing && world_.linker().profile() == GameProfile::MirrorsEdge) {
+                save_move_reference(ti, time);
+                ti->saved = false;
+                break;
+            }
             if (m.actor_physics && target->props)
                 target->props[m.actor_physics->offset] = kPhysInterpolating;
             if (!ti->saved) save_actor(nullptr, ti);

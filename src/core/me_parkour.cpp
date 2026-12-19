@@ -119,6 +119,60 @@ void bone_material(Vm& vm, Frame& f, Object* mesh, uint8_t* result) {
     if (result) put_object(result, material);
 }
 
+// TdMove_Barge::FindAdditionalTargets (PC 0x011fa370). CalcBargeDamage
+// already accepted the centre ray. Only then does the wider sweep append
+// other interactable actors, leaving damage and its timing to the move.
+void barge_targets(Vm& vm, Frame& f, Object* move, uint8_t*) {
+    Vec3 start{}, end{};
+    vm.get_struct(f, &start, sizeof start);
+    vm.get_struct(f, &end, sizeof end);
+    auto* ignore = vm.get_object(f);
+    Property* list = nullptr;
+    auto* out = vm.get_ref(f, nullptr, &list);
+    vm.finish(f);
+    auto& w = *vm.world;
+    auto* pawn = w.get_object(move, "PawnOwner");
+    auto* inner = list && list->pk == PropKind::Array ? prop_inner(list) : nullptr;
+    auto* info = inner && inner->pk == PropKind::Struct ? prop_struct_type(inner) : nullptr;
+    auto* actor = info ? info->find_prop(names().make("BargeActor")) : nullptr;
+    auto* normal = info ? info->find_prop(names().make("HitNormal")) : nullptr;
+    auto* location = info ? info->find_prop(names().make("HitLocation")) : nullptr;
+    if (!pawn || !collision_world() || !out || !actor || actor->pk != PropKind::Object ||
+        !normal || normal->pk != PropKind::Struct || normal->size() != sizeof(Vec3) ||
+        !location || location->pk != PropKind::Struct || location->size() != sizeof(Vec3))
+        vm.fail(&f, "invalid FindAdditionalTargets context or BargeHitInfo");
+
+    constexpr Vec3 extent{20.f, 20.f, 20.f};
+    ActorLineTrace policy{pawn, ActorTraceTargets::All};
+    policy.flags = 0x209f;
+    auto hits = actor_trace_hits(w, pawn, start, end, extent, false, &policy);
+    auto query = policy.geometry_query(&hits);
+    const auto filter = blocking_volume_trace_filter(pawn, policy.flags);
+    query.filter = &filter;
+    SweepHit nearest;
+    collision_world()->line_trace(start, end, extent, &nearest, nullptr, -2.f, false,
+                                  SweepContact::Any, &query);
+    std::stable_sort(hits.begin(), hits.end(),
+                     [](const auto& a, const auto& b) { return a.time < b.time; });
+    const int stride = prop_element_stride(inner);
+    ScriptArray targets;
+    std::memcpy(&targets, out, sizeof targets);
+    for (const auto& hit : hits) {
+        if (!hit.actor || hit.actor == ignore || !w.get_bool(hit.actor, "bInteractable")) continue;
+        const int index = targets.num;
+        array_resize(targets, index + 1, stride);
+        if (targets.num != index + 1) vm.fail(&f, "BargeHitInfo allocation failed");
+        std::memcpy(out, &targets, sizeof targets);
+        auto* row = static_cast<uint8_t*>(targets.data) + size_t(index) * stride;
+        const float xy = hit.normal.x * hit.normal.x + hit.normal.y * hit.normal.y;
+        const float scale = xy < 1.e-8f ? 0.f : 1.f / detmath::sqrt(xy);
+        const Vec3 direction{hit.normal.x * scale, hit.normal.y * scale, 0.f};
+        std::memcpy(row + actor->offset, &hit.actor, sizeof hit.actor);
+        std::memcpy(row + normal->offset, &direction, sizeof direction);
+        std::memcpy(row + location->offset, &hit.location, sizeof hit.location);
+    }
+}
+
 void is_ok_to_jump(Vm& vm, Frame& f, Object*, uint8_t* result) {
     vm.finish(f);
     // 0x011ac0f0 calls 0x011f3620, which returns zero. In StartMove
@@ -1798,6 +1852,7 @@ void register_me_parkour_natives(World& world, Vm& vm) {
     }
     const struct { const char* path; NativeFn fn; } entries[] = {
         {"TdGame.TdMove_Jump.IsOkToJump", is_ok_to_jump},
+        {"TdGame.TdMove_Barge.FindAdditionalTargets", barge_targets},
         {"TdGame.TdSkeletalMeshComponent.GetPhysicalMaterialFromBone", bone_material},
         {"TdGame.TdMovementVolume.FindClosestPointOnDSpline", closest_on_spline},
         {"TdGame.TdMovementVolume.GetSlopeOnSpline", spline_slope},
