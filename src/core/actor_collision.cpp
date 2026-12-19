@@ -1936,13 +1936,7 @@ void tick_actor_collision(World& w, Object* pawn) {
 // A trigger brush is a union of convex hulls. The enclosing Model box
 // is only a broad phase. Test each cooked plane against the pawn support
 // extent (a cylinder for Pawns), in the brush actor's local frame.
-bool trigger_brush_overlap(World& w, Object* volume, const ActorShape& shape, bool fallback) {
-    // ME checkpoints are Volumes, not TriggerVolumes. Some enclosing boxes
-    // reach back into the previous challenge. An early Touch there consumes
-    // the entry before the checkpoint's listener has been activated.
-    const bool checkpoint = has_class(volume, g_checkpoint_volume_class);
-    if (!checkpoint && (w.chapter_arrival() < 0 || !has_class(volume, g_trigger_volume_class)))
-        return fallback;
+static bool brush_hull_overlap(World& w, Object* volume, const ActorShape& shape, bool fallback) {
     Object* component = object_prop(volume, CollisionComponent);
     if (!component) component = object_prop(volume, w.prop_of(volume, "BrushComponent"));
     const auto hulls = apt::property(component, "BrushAggGeom").field("ConvexElems");
@@ -1985,11 +1979,25 @@ bool trigger_brush_overlap(World& w, Object* volume, const ActorShape& shape, bo
     return valid ? false : fallback;
 }
 
+bool volume_contains_point(World& w, Object* volume, Vec3 location) {
+    ActorShape point;
+    point.kind = ActorShape::Kind::Box;
+    point.location = location;
+    const auto bounds = cached_volume_shape(w, volume);
+    return bounds.valid() && shapes_overlap(point, bounds) && brush_hull_overlap(w, volume, point, true);
+}
+
 bool volume_encompasses(World& w, Object* volume, Object* actor) {
     const ActorShape vs = cached_volume_shape(w, volume);
     const ActorShape as = actor_shape(w, actor);
-    if (!vs.valid() || !as.valid()) return false;
-    return shapes_overlap(vs, as) && trigger_brush_overlap(w, volume, as, true);
+    if (!vs.valid() || !as.valid() || !shapes_overlap(vs, as)) return false;
+    // ME checkpoints are Volumes, not TriggerVolumes. Some enclosing boxes
+    // reach back into the previous challenge. An early Touch there consumes
+    // the entry before the checkpoint's listener has been activated.
+    const bool checkpoint = has_class(volume, g_checkpoint_volume_class);
+    if (!checkpoint && (w.chapter_arrival() < 0 || !has_class(volume, g_trigger_volume_class)))
+        return true;
+    return brush_hull_overlap(w, volume, as, true);
 }
 
 namespace {

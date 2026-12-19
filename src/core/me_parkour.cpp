@@ -837,12 +837,11 @@ void hanging_free(Vm& vm, Frame& f, Object* move, uint8_t* result) {
 Object* volume_at(World& w, Vec3 loc, const char* type) {
     const auto* cls = w.linker().find_class(type);
     if (!cls) return nullptr;
-    ActorShape point;
-    point.kind = ActorShape::Kind::Box;
-    point.location = loc;
+    // PC 0x011f9ba0 tests the ledge point with zero extent. The bounding
+    // box of a diagonal cable can also cover unrelated rooftops.
     size_t i = 0;
     while (auto* a = w.next_actor_of_class(cls, &i))
-        if (w.is_live(a) && shapes_overlap(point, actor_shape(w, a))) return a;
+        if (w.is_live(a) && volume_contains_point(w, a, loc)) return a;
     return nullptr;
 }
 
@@ -976,6 +975,15 @@ bool trace_lip(World& w, Object* pawn, Vec3 start, Vec3 end, Vec3 extent, Lip& l
         if (!movement_hit(w, pawn, a, b, {}, 0x24ce, top) || top.time <= 0) return false;
     }
     if (top.normal.z <= 0) return false;
+    // A two-sided ray can start inside the parapet and find the floor
+    // behind it. If the original wall still covers that floor, this is a
+    // wall hit, not a reachable top. Keep looking as the hands rise.
+    if (wall.component != top.component) {
+        const float h = top.location.z + kContactSkin;
+        SweepHit cover;
+        if (movement_hit(w, pawn, {start.x, start.y, h}, {a.x, a.y, h}, {}, 0x24ce, cover) &&
+            cover.component == wall.component) return false;
+    }
     lip.edge.z = top.location.z;
     lip.up = top.normal;
     lip.set_contact(w, top);

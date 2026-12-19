@@ -160,6 +160,8 @@ bool actor_trace(World& world, Object* self, const Vec3& start, const Vec3& end,
 // Model is the exact volume for the convex brushes this level uses; a
 // non-convex brush is approximated by that box.
 bool volume_encompasses(World& world, Object* volume, Object* actor);
+// Zero-extent test against the cooked convex brush, including slanted volumes.
+bool volume_contains_point(World& world, Object* volume, Vec3 point);
 
 // AActor::OverlappingActors (SUB_826AAE10): the actors whose collision overlaps
 // `self`, optionally limited to a class, to a radius around a point (Loc, or
