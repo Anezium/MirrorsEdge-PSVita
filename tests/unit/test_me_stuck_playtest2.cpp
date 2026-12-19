@@ -239,15 +239,16 @@ TEST(test_me_stuck_playtest2_slide_crouch_on_trim) {
         r.hold(1, MeL1 | MeL2);
         r.hold(7, MeL2);
         CHECK_EQ(r.move(), 15);
-        // Align the actor with the logged eye, including its forward bone
-        // offset. A few units sideways changes which trim triangle is hit.
+        // Keep the original trim contact. A few units sideways changes
+        // which triangle is hit. The old log used a standing eye in crouch.
         face(0);
         r.w.set_vec(r.g.pawn, "Location", {-3106.7f, -7949.45f, 5836.5f});
         r.hold(50, MeL2);
         CHECK_EQ(r.move(), 15);
         CHECK_NEAR(r.eye().x, -3097, 3);
         CHECK_NEAR(r.eye().y, -7950, 3);
-        CHECK_NEAR(r.eye().z, 5930, 3);
+        CHECK_NEAR(r.pos().z, 5836.5f, 1.f);
+        CHECK_NEAR(r.eye().z, 5883, 3);  // CrouchStill, about 46 above the pawn
         CHECK_NEAR(actor_shape(r.w, r.g.pawn).half_extent.z, 61, .1);
         // Check the release before any later action can mask a stuck crouch.
         r.hold(2);

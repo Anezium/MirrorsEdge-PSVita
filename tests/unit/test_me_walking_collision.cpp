@@ -1,0 +1,263 @@
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <stdexcept>
+
+#include "core/actor_collision.h"
+#include "core/me_sp01.h"
+#include "core/movement.h"
+#include "test.h"
+
+using namespace amr;
+
+namespace {
+// The playtest logged pawn centres and intermittent pad samples. Start on
+// the approach and let real input acquire support. Several old Z samples
+// are underneath the upper surface of the corresponding PC collision hull.
+struct Walk {
+    MeWorld& session;
+    World& w;
+    GameStartup game;
+    float dt;
+
+    Vec3 pos() const { return w.get_vec(game.pawn, "Location"); }
+    Vec3 velocity() const { return w.get_vec(game.pawn, "Velocity"); }
+    const PawnMovementInfo& info() const { return pawn_movement_info(game.pawn); }
+    bool walking() const { return w.get_byte(game.pawn, "Physics") == PHYS_Walking && info().on_floor; }
+
+    void tick(int lx = 128, int ly = 0, uint32_t buttons = 0) {
+        PadSample pad{};
+        pad.dt = dt;
+        pad.lx = lx;
+        pad.ly = ly;
+        pad.buttons = buttons;
+        if (!session.tick_pad(pad)) throw std::runtime_error("SP00 walking replay paused");
+    }
+
+    void start(Vec3 above, float degrees) {
+        const Rot3 rot{0, int(std::lround(degrees * (65536.f / 360.f))), 0};
+        auto place = [&](Vec3 p) {
+            w.set_vec(game.pawn, "Location", p);
+            w.set_vec(game.pawn, "Velocity", {});
+            w.set_vec(game.pawn, "Acceleration", {});
+            w.set_rot(game.pawn, "Rotation", rot);
+            w.set_rot(game.pawn, "DesiredRotation", rot);
+            w.set_rot(game.player_controller, "Rotation", rot);
+        };
+        place(above);
+        if (!place_pawn_on_floor(w, game.pawn)) throw std::runtime_error("missing SP00 approach floor");
+        const Vec3 anchor = pos();
+        for (int i = 0; i < 3; ++i) tick(128, 128);
+        place(anchor);
+        CHECK_EQ(w.get_byte(game.player_controller, "bIgnoreMoveInput"), 0);
+        CHECK_EQ(w.get_byte(game.pawn, "MovementState"), 1);
+        CHECK(walking());
+    }
+};
+
+template<class Replay>
+void on_sp00(Replay replay, int hz = 30) {
+    const char* data = std::getenv("ME_SP00_DATA");
+    const char* alc = std::getenv("ME_SP00_ALC");
+    if (!data && !alc) {
+        data = std::getenv("ME_SIM_PERF_PACK");
+        alc = std::getenv("ME_SIM_PERF_ALC");
+    }
+    if (!data && !alc) return;
+    if (!data || !alc) throw std::runtime_error("SP00 needs both the package and collision directories");
+    MeRuntime runtime;
+    if (!runtime.boot(data, "FRA", [](const auto&) {}, MeRuntime::Use::PrepareWorld))
+        throw std::runtime_error("SP00 walking boot failed");
+    MeWorld session(runtime);
+    std::string why;
+    if (!session.prepare(alc, why)) throw std::runtime_error(why);
+    auto& w = session.world;
+    w.configure_touch_broadphase(TouchBroadphaseMode::On);
+    Walk r{session, w, session.start(), 1.f / hz};
+    if (!r.game.error.empty() || !r.game.pawn || !r.game.player_controller)
+        throw std::runtime_error("SP00 walking startup " + r.game.error);
+    for (int i = 0; i < 30; ++i) r.tick(128, 128);
+    replay(r);
+    CHECK(w.event_errors().empty());
+    CHECK(w.vm().missing_natives().empty());
+}
+
+TEST(me_walking_sp00_planks_ramp_and_open_edge) {
+    for (int hz : {30, 60}) on_sp00([&](Walk& r) {
+        // Different starting phases used to stop at either end of the
+        // same piece of litter near the plank (playtest frame 3798).
+        for (auto start : {Vec3{-4813, -7926, 5890}, Vec3{-2700, -7924.5f, 5880}}) {
+            r.start(start, 0);
+            for (int i = 0; i < 5 * hz && r.pos().x < -1970; ++i) r.tick();
+            CHECK(r.pos().x >= -1970);
+            CHECK(r.velocity().x > 500);
+            CHECK(r.walking());
+        }
+
+        // No jump. The sloping launch ramp must carry the runner all the
+        // way to its lip and then lose support over the actual gap.
+        r.start({-2120, -7886, 5890}, 0);
+        float approach = 0;
+        int uphill = 0;
+        for (int i = 0; i < 3 * hz && r.pos().x < -810; ++i) {
+            r.tick();
+            if (r.pos().x < -1150) approach = r.velocity().x;
+            if (r.pos().x > -1060 && r.pos().x < -940 && r.walking()) {
+                CHECK(r.velocity().x > .95f * approach);
+                CHECK(r.info().floor_normal.z > .95f && r.info().floor_normal.z < .999f);
+                ++uphill;
+            }
+        }
+        CHECK(uphill >= 3);
+        CHECK(r.pos().x >= -810 && !r.info().on_floor);
+        CHECK_EQ(r.w.get_byte(r.game.pawn, "Physics"), PHYS_Falling);
+        CHECK(r.velocity().z < 0);
+    }, hz);
+}
+
+TEST(me_walking_sp00_stairs_in_both_directions) {
+    on_sp00([](Walk& r) {
+        // The narrow opening is between two real railings. The first
+        // raised roof is 32 units above the roof on the approach.
+        r.start({2989.5f, -7900, 5880}, 90);
+        const float roof = r.pos().z;
+        float highest = roof;
+        bool on_stairs = false;
+        for (int i = 0; i < 50 && r.pos().y < -7300; ++i) {
+            r.tick();
+            highest = std::max(highest, r.pos().z);
+            on_stairs |= r.walking() && r.info().floor_normal.z < .9f;
+        }
+        CHECK_NEAR(highest - roof, 32, .1f);
+        CHECK(on_stairs && r.walking() && r.pos().y >= -7300 && r.pos().z < roof - 80);
+
+        r.start({2989.5f, -7355, 5800}, -90);
+        for (int i = 0; i < 40 && r.pos().y > -7720; ++i) r.tick();
+        CHECK(r.walking() && r.pos().y <= -7720);
+        CHECK_NEAR(r.pos().z, roof, .1f);
+
+        // Frames 4198 and 4339. Exercise the recorded forward and partial
+        // sticks with the logged view angle, including the raised plank.
+        r.start({2989.5f, -7700, 5890}, 100.42f);
+        for (int i = 0; i < 35 && r.pos().y < -7340; ++i) r.tick(103, 0);
+        CHECK(r.walking() && r.pos().y >= -7340);
+        r.start({2989.6f, -7610, 5910}, 100.42f);
+        for (int i = 0; i < 35 && r.pos().y < -7490; ++i) r.tick(132, 68);
+        CHECK(r.walking() && r.pos().y >= -7490);
+
+        // Cross the diagonal plank off centre in both directions. An
+        // in-plane triangle edge used to act as a wall on its top face.
+        for (int side : {1, -1}) {
+            if (side > 0) r.start({2955.657f, -7811.867f, 5980}, 93.635f);
+            else r.start({2974.638f, -7355, 5810}, -89.016f);
+            const float target = side > 0 ? -7470.f : -7640.f;
+            bool hit_wall = false;
+            for (int i = 0; i < 40 && (target - r.pos().y) * side > 0; ++i) {
+                r.tick();
+                hit_wall |= r.info().wall_hits > 0;
+            }
+            CHECK(!hit_wall && r.walking());
+            CHECK((r.pos().y - target) * side >= 0);
+        }
+
+        for (float x : {2820.f, 3060.f}) {
+            r.start({x, -7770, 5900}, 90);
+            for (int i = 0; i < 34; ++i) r.tick();
+            CHECK(r.walking() && r.info().wall_hits > 0);
+            CHECK_NEAR(r.pos().y, -7553.2f, 1.f);
+            CHECK(r.info().last_wall_normal.y < -.9f);
+            for (int i = 0; i < 18; ++i) r.tick(128, 255);
+            CHECK(r.pos().y < -7600);
+        }
+    });
+}
+
+TEST(me_walking_sp00_sloped_roof) {
+    on_sp00([](Walk& r) {
+        // Challenge 5 restart, looking along the authored spawn yaw.
+        // The old pawn ended up inside the roof after 42 forward ticks.
+        r.start({2221.7f, -3884.2f, 5086}, -19443 * (360.f / 65536.f));
+        for (int i = 0; i < 42; ++i) r.tick();
+        CHECK(r.walking() && r.pos().y < -4450 && r.velocity().y < -500);
+
+        // Frames 4889, 5042 and 5143 meet the same sloping roof from
+        // different directions. Its 0.853 normal is walkable on the PC.
+        r.start({2995, -4748, 4880}, 180);
+        for (int i = 0; i < 35 && r.pos().x > 2500; ++i) r.tick(111);
+        CHECK(r.pos().x <= 2500 && r.walking());
+        r.start({1788.8f, -4890, 4850}, 90);
+        const float low = r.pos().z;
+        for (int i = 0; i < 28 && r.pos().y < -4600; ++i) r.tick(114);
+        CHECK(r.pos().y >= -4600 && r.pos().z > low + 100 && r.walking());
+        r.start({1840.1f, -4650, 4880}, -90);
+        for (int i = 0; i < 26 && r.pos().y > -4870; ++i) r.tick(110);
+        CHECK(r.pos().y <= -4870 && r.pos().z < low + 10 && r.walking());
+
+        // 5042 and the extra log sample at 5203 are airborne. Verify
+        // actual launches and landings in both directions.
+        for (int side : {1, -1}) {
+            r.start(side > 0 ? Vec3{1788.8f, -4776.3f, 4850} : Vec3{1840.1f, -4768.9f, 4850}, 90 * side);
+            const auto start = r.pos();
+            const int landings = r.info().landings;
+            for (int i = 0; i < 45; ++i) {
+                r.tick(side > 0 ? 114 : 110, 0, i < 6 ? MeL1 : 0);
+                if (i == 5) CHECK(r.pos().z > start.z + 60 && r.velocity().z > 0);
+            }
+            CHECK(r.info().landings > landings && r.walking());
+            CHECK((r.pos().y - start.y) * side > 120);
+        }
+
+        // 5621 was a release beside the roof, with no walkable surface
+        // at the recorded height. Do not invent a floor or step through
+        // the adjacent wall. The pawn must continue down past the seam.
+        r.w.set_vec(r.game.pawn, "Location", {2649.3f, -4977.2f, 4314});
+        r.w.set_vec(r.game.pawn, "Velocity", {-2.8f, 0, 0});
+        r.w.set_rot(r.game.player_controller, "Rotation", {0, 32768, 0});
+        for (int i = 0; i < 18; ++i) r.tick(122);
+        CHECK_EQ(r.w.get_byte(r.game.pawn, "Physics"), PHYS_Falling);
+        CHECK(r.pos().z < 4250 && r.velocity().z < 0);
+    });
+}
+
+TEST(me_walking_sp00_step_limits_and_headroom) {
+    on_sp00([](Walk& r) {
+        // Isolate the height and clearance boundaries with the same live
+        // pawn, physics and shape as the level replays.
+        auto* pawn = r.game.pawn;
+        const auto shape = actor_shape(r.w, pawn).half_extent;
+        const float step = r.w.get_float(pawn, "MaxStepHeight");
+        CHECK_NEAR(shape.x, 30, .01);
+        CHECK_NEAR(shape.z, 90, .01);
+        CHECK_NEAR(step, 35, .01);
+        auto cross = [&](float height, float clearance, bool pass) {
+            GeometryCollisionWorld scene;
+            scene.geometry.add_box({0, 0, -20}, {600, 300, 20});
+            scene.geometry.add_box({200, 0, height / 2}, {200, 300, height / 2});
+            if (clearance > 0) {
+                const float ceiling = 2 * shape.z + clearance;
+                scene.geometry.add_box({0, 0, ceiling + 10}, {300, 300, 10});
+            }
+            scene.geometry.finalize();
+            struct Restore {
+                CollisionWorld* world = collision_world();
+                ~Restore() { set_collision_world(world); }
+            } restore;
+            set_collision_world(&scene);
+            r.w.set_vec(pawn, "Location", {-80, 0, shape.z});
+            r.w.set_vec(pawn, "Velocity", {450, 0, 0});
+            CHECK(place_pawn_on_floor(r.w, pawn));
+            for (int i = 0; i < 12; ++i) {
+                r.w.set_vec(pawn, "Acceleration", {1200, 0, 0});
+                tick_pawn(r.w, pawn, r.dt);
+            }
+            CHECK(r.walking());
+            CHECK(pass ? r.pos().x > 60 : r.pos().x < -20);
+            CHECK_NEAR(r.pos().z, shape.z + (pass ? height : 0), .1f);
+        };
+        cross(step, 0, true);
+        cross(step + 1, 0, false);
+        cross(15, 20, true);
+        cross(25, 20, false);
+    });
+}
+}  // namespace
