@@ -11,7 +11,11 @@ namespace amr {
 class MeWorld;
 class Vm;
 class World;
+struct Object;
 struct PadSample;
+
+float me_jump_gravity_scale(World& world, Object* pawn);
+float me_slide_friction(World& world, Object* pawn);
 
 // ME-only mask; L2 and R2 are logical triggers, not physical Vita key codes.
 enum MeButton : uint32_t {
@@ -42,6 +46,7 @@ private:
         Object* volume;
         Object* brush;
         bool inside;
+        bool release_contact = false;
     };
     std::vector<CheckpointBrush> checkpoints_;
     Object* checkpoint_pawn_ = nullptr;

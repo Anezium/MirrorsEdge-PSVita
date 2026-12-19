@@ -1,6 +1,7 @@
 // Pawn physics and rotation (movement.h): the APawn walking/falling pass over
 // the level collision world.
 #include "movement.h"
+#include "me_parkour.h"
 #include "level_collision.h"
 
 #include "perf.h"
@@ -373,21 +374,23 @@ bool drop_to_floor(World& w, Object* pawn, CollisionWorld& cw, const PawnShape& 
            other.time >= out->time || other.normal.z >= walkable;
 }
 
-// Finds the walkable floor under the pawn (APawn::FindFloor): a downward box
-// sweep of CollisionHeight + MaxStepHeight, rejected when the surface is
-// steeper than WalkableFloorZ or higher than a step.
+// The sweep starts at the centre but already extends down to the feet.
 bool find_floor(World& w, CollisionWorld& cw, Object* pawn, const PawnShape& s,
-                const Vec3& loc, SweepHit* out) {
+                const Vec3& loc, SweepHit* out, float fall_distance = -1.f) {
     perf::RootZone<perf::RootCollision> root;
     perf::Zone zone(perf::kMoveFloor);
     const float max_step = max_step_height(w, pawn);
     const float walkable = walkable_floor_z(w, pawn);
     SweepHit hit;
-    if (!drop_to_floor(w, pawn, cw, s, loc, s.half_height + max_step + 0.1f, walkable, &hit)) return false;
+    const bool me = w.linker().profile() == GameProfile::MirrorsEdge;
+    const bool falling = me && fall_distance >= 0.f;
+    const float distance = me ? (falling ? fall_distance : max_step) + kContactSkin
+                              : s.half_height + max_step + .1f;
+    if (!drop_to_floor(w, pawn, cw, s, loc, distance, walkable, &hit)) return false;
     if (hit.normal.z < walkable) return false;
     // A walkable surface up to MaxStepHeight below the centre is the floor
     // (a ramp or a step the horizontal move reached).
-    if (hit.location.z > loc.z + max_step + 0.05f) return false;
+    if (hit.location.z > loc.z + (falling ? kContactSkin : max_step) + 0.05f) return false;
     // The floor probe only repairs resting contact. Recovery from a deep
     // spawn overlap belongs to the swept move, never to an unswept snap.
     if (hit.depth > 0.f && hit.depth <= kMaxLift) hit.location.z += hit.depth / hit.normal.z;
@@ -573,6 +576,19 @@ SlideResult slide_move(World& w, CollisionWorld* cw, Object* pawn, const PawnSha
         } else {
             blocked = trace_move(w, cw, pawn, *loc, move, s, &hit);
         }
+        // A jumping cylinder can start against a vertical seam in its
+        // takeoff ramp. Try the same displacement Z first, without adding
+        // any lift. Both legs must clear the full cylinder and actors.
+        if (blocked && !walking && iteration == 0 && move.z > 0 && hit.time == 0 &&
+            (hit.source == CollisionSource::StaticMesh || hit.source == CollisionSource::Convex) &&
+            std::fabs(hit.normal.z) < .1f &&
+            w.linker().profile() == GameProfile::MirrorsEdge && w.get_byte(pawn, "MovementState") == 11) {
+            const Vec3 rise{0, 0, move.z};
+            SweepHit obstacle;
+            if (!trace_move(w, cw, pawn, *loc, rise, s, &obstacle) &&
+                !trace_move(w, cw, pawn, vadd(*loc, rise), {move.x, move.y, 0}, s, &obstacle))
+                blocked = false;
+        }
         if (!blocked) {
             *loc = vadd(*loc, move);
             out.moved = vadd(out.moved, move);
@@ -736,7 +752,9 @@ bool try_step_up(World& w, CollisionWorld& cw, Object* pawn, const PawnShape& s,
     if (drop <= 0.01f || drop > max_step + 0.5f) return refuse("step-drop", floor);
     if (actor_blocking_sweep(w, pawn, top, floor.location, s.radius, s.half_height, &raised))
         return refuse("step-actor", raised);
-    if (slide && floor.location.z <= loc.z + kContactSkin) return refuse("step-level", floor);
+    if (slide && floor.location.z <= loc.z + kContactSkin &&
+        !(w.linker().profile() == GameProfile::MirrorsEdge && moved.full))
+        return refuse("step-level", floor);
     *out = Vec3{top.x, top.y, floor.location.z};
     if (slide) {
         *vel = speed;
@@ -911,7 +929,9 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
             if (ground_speed > 0.f && braking_speed > ground_speed)
                 vel = vmul(vel, ground_speed / braking_speed);
         } else if (speed > 0.0001f) {
-            const float left = std::max(0.f, speed * (1.f - friction * dt));
+            const float modifier = w.linker().profile() == GameProfile::MirrorsEdge &&
+                                   w.get_byte(pawn, "MovementState") == 16 ? me_slide_friction(w, pawn) : 1.f;
+            const float left = std::max(0.f, speed * (1.f - friction * modifier * dt));
             const float k = left / speed;
             vel.x *= k;
             vel.y *= k;
@@ -945,7 +965,9 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
             // Cornered on the flat: the way on may be up a step beside a wall.
             Vec3 raised_speed = speed;
             SlideResult raised;
-            if (cw && slide.cornered && !(slide.wall.actor && slide.wall.source == CollisionSource::Synthetic) &&
+            const bool ramp_wall = w.linker().profile() == GameProfile::MirrorsEdge &&
+                                   slide.floor && slide.walls && vlen_xy(slide.moved) < vlen_xy(delta) - kContactSkin;
+            if (cw && (slide.cornered || ramp_wall) && !(slide.wall.actor && slide.wall.source == CollisionSource::Synthetic) &&
                 try_step_up(w, *cw, pawn, s, start, delta, &stepped, &raised_speed, &raised)) {
                 loc = stepped;
                 vel = raised_speed;
@@ -988,6 +1010,7 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
 
     SweepHit floor;
     if (cw && find_floor(w, *cw, pawn, s, loc, &floor)) {
+        if (info->landing_deck != floor.component) info->landing_deck = nullptr;
         loc.z = floor.location.z;
         info->on_floor = true;
         info->floor_normal = floor.normal;
@@ -1040,9 +1063,18 @@ float phys_falling(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
     Vec3 vel = w.get_vec(pawn, "Velocity");
     if (waiting_for_jump_rise(w, pawn, vel)) return 0.f;
     Vec3 acc = w.get_vec(pawn, "Acceleration");
-    const float gz = gravity_z(w, pawn);
+    const bool me = w.linker().profile() == GameProfile::MirrorsEdge;
+    const auto state = me ? w.get_byte(pawn, "MovementState") : 0;
+    const bool walking = me && state == 1;
+    const auto previous = me ? w.get_byte(pawn, "OldMovementState") : 0;
+    const bool jumping = state == 11 || (state == 2 && previous == 11);
+    if (state == 11 && info->on_floor) info->jump_gravity_scale = me_jump_gravity_scale(w, pawn);
+    const float scale = jumping ? info->jump_gravity_scale : 1.f;
+    const float gz = me ? actor_gravity_z(w, pawn) * scale : gravity_z(w, pawn);
     const float terminal = terminal_velocity(w, pawn);
-    const float air_control = kDefaultAirControl;
+    const bool spring = state == 7 || (state == 2 && previous == 7);
+    const float air_control = spring && vlen_xy(vel) < .5f * w.get_float(pawn, "GroundSpeed")
+                            ? 1.f : kDefaultAirControl;
 
     // APawn::physFalling: RMM_Accel owns horizontal velocity while gravity
     // still controls Z. SlideToTarget is consumed by walking's CalcVelocity.
@@ -1055,16 +1087,17 @@ float phys_falling(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
         vel.x += acc.x * air_control * dt;
         vel.y += acc.y * air_control * dt;
     }
+    const float old_z = vel.z;
     vel.z += gz * dt;
     if (vel.z < -terminal) vel.z = -terminal;
     const float fall_speed = vel.z;
     const Vec3 start = loc;
-    Vec3 delta{vel.x * dt, vel.y * dt, vel.z * dt};
+    Vec3 delta{vel.x * dt, vel.y * dt, (me ? .5f * (old_z + vel.z) : vel.z) * dt};
     CollisionWorld* cw = movement_collision_for(start);
     // A PC over-vault starts falling before the cylinder clears the rail.
     // Honor the script's flag before either sweep can dispatch HitWall or
     // Landed. Actor blocking and touches are independent of world geometry.
-    if (w.linker().profile() == GameProfile::MirrorsEdge && !w.get_bool(pawn, "bCollideWorld"))
+    if (me && !w.get_bool(pawn, "bCollideWorld"))
         cw = nullptr;
     SlideResult slide;
     if (vlen(delta) > 1e-4f) {
@@ -1090,11 +1123,25 @@ float phys_falling(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
     }
 
     SweepHit floor;
-    const bool landed = use_retail_extent
-                            ? slide.floor && slide.floor_hit.time < 1.f
-                            : cw && find_floor(w, *cw, pawn, s, loc, &floor) && vel.z <= 0.01f;
+    const bool swept = use_retail_extent && slide.floor && slide.floor_hit.time < 1.f;
+    bool landed = swept;
+    if (!use_retail_extent && cw && vel.z <= 0.01f) {
+        if (me && !walking) {
+            // Reversed convex deck caps are visible only to DeckContacts'
+            // vertical trace. Probe just the interval the feet traversed.
+            const Vec3 from{loc.x, loc.y, std::max(start.z, loc.z)};
+            landed = find_floor(w, *cw, pawn, s, from, &floor, from.z - loc.z);
+            if (!landed && slide.floor && fall_speed <= 0.f) {
+                floor = slide.floor_hit;
+                floor.location = loc;
+                landed = true;
+            }
+        } else {
+            landed = find_floor(w, *cw, pawn, s, loc, &floor);
+        }
+    }
     if (landed) {
-        if (use_retail_extent) {
+        if (swept) {
             floor = slide.floor_hit;
             trace_contact("fall-landed", 0, floor, delta, vel);
         } else {
@@ -1106,10 +1153,20 @@ float phys_falling(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
         if (!alice_landing && !kynapse_landing) {
             info->on_floor = true;
             info->floor_normal = floor.normal;
+            if (me) info->landing_deck = floor.source == CollisionSource::StaticMesh ? floor.component : nullptr;
             ++info->landings;
             w.set_byte(pawn, "Physics", PHYS_Walking);
             set_floor(w, pawn, s, floor);
             w.set_vec(pawn, "Velocity", {vel.x, vel.y, 0.f});
+            // Landed sees end-of-tick TimeSeconds. Preserve a roll input
+            // still valid at the start of this impact step. CanSkillRoll
+            // uses a strict 0.2 s comparison on single-precision timestamps.
+            if (me && state == 2 && previous == 1) {
+                const float trigger = w.get_float(pawn, "RollTriggerTime");
+                const float age = w.time() - trigger;
+                if (trigger > 0 && age >= .2f && age <= .2f + dt + .0001f)
+                    w.set_float(pawn, "RollTriggerTime", w.time() - .1999f);
+            }
             report_landed(w, pawn, floor, false);
             return vlen(vsub(loc, start));
         }
@@ -1129,7 +1186,7 @@ float phys_falling(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
     // the speed it could not apply.
     const float wanted = vlen(delta);
     const float got = info->native_braking ? vlen(slide.moved) : vlen(vsub(loc, start));
-    if (wanted > 1e-3f && got < wanted - 1e-3f) {
+    if (!me && wanted > 1e-3f && got < wanted - 1e-3f) {
         const float k = got / wanted;
         vel.x *= k;
         vel.y *= k;
@@ -2110,6 +2167,35 @@ void tick_alice_special_move(World& world, Object* pawn, float dt) {
     world.event(active, "PlayFall");
 }
 
+// A full forward stick starts with GetWalkAcceleration, then switches to
+// the speed-dependent sprint curve. Reusing the first sample for 33 ms
+// doubles the launch impulse. Resample the cooked native on substeps,
+// without running a second PlayerTick or replaying the button edges.
+static void resample_forward_run(World& w, Object* pawn, float dt) {
+    auto* player = w.local_player();
+    if (!player || w.get_object(player->controller(), "Pawn") != pawn ||
+        player->axis("aBaseY") < .999f || player->axis("aStrafe") || player->axis("aTurn") ||
+        vlen_xy(w.get_vec(pawn, "Acceleration")) == 0.f) return;
+    const bool walking = vlen_xy(w.get_vec(pawn, "Velocity")) < w.get_float(pawn, "SpeedMinBaseVelocity");
+    w.event_parms(pawn, walking ? "GetWalkAcceleration" : "GetSprintAcceleration",
+        [&](Function* fn, uint8_t* args) {
+            const float forward = 1.f;
+            auto* input = fn->find_prop(names().make("aForward"));
+            auto* delta = fn->find_prop(names().make("DeltaTime"));
+            if (!input || !delta || input->pk != PropKind::Float || delta->pk != PropKind::Float)
+                throw VmError{"invalid TdPawn acceleration parameters"};
+            std::memcpy(args + input->offset, &forward, sizeof forward);
+            std::memcpy(args + delta->offset, &dt, sizeof dt);
+        },
+        [&](Function* fn, const uint8_t* args) {
+            Vec3 acc;
+            if (!fn->return_prop || fn->return_prop->size() != sizeof acc)
+                throw VmError{"invalid TdPawn acceleration result"};
+            std::memcpy(&acc, args + fn->return_prop->offset, sizeof acc);
+            w.set_vec(pawn, "Acceleration", acc);
+        }, true);
+}
+
 float tick_pawn(World& w, Object* pawn, float dt, int iterations) {
     if (!pawn || !pawn->props || dt <= 0.f) return 0.f;
     const uint8_t physics = w.get_byte(pawn, "Physics");
@@ -2127,8 +2213,20 @@ float tick_pawn(World& w, Object* pawn, float dt, int iterations) {
         perf::Zone z(perf::kPhysWalk);
         if (sliding) moved = phys_slide(w, pawn, dt, shape, &info, iterations);
         else if (floating) moved = phys_float(w, pawn, dt, shape, &info, iterations);
-        else
-        if (physics == PHYS_Falling) moved = phys_falling(w, pawn, dt, shape, &info);
+        else if (w.linker().profile() == GameProfile::MirrorsEdge &&
+                 ((dt > 1.f / 40 && w.get_byte(pawn, "MovementState") == 1) ||
+                  (dt > 1.f / 60 && physics == PHYS_Walking && w.get_byte(pawn, "MovementState") == 16))) {
+            const int count = std::clamp(int(std::round(dt * 60.f)), 2, 6);
+            const float step = dt / count;
+            for (int i = 0; i < count; ++i) {
+                if (i && w.get_byte(pawn, "MovementState") == 1) resample_forward_run(w, pawn, step);
+                const auto mode = w.get_byte(pawn, "Physics");
+                if (mode == PHYS_Walking) moved += phys_walking(w, pawn, step, shape, &info);
+                else if (mode == PHYS_Falling) moved += phys_falling(w, pawn, step, shape, &info);
+                else break;
+                if (!w.is_live(pawn)) break;
+            }
+        } else if (physics == PHYS_Falling) moved = phys_falling(w, pawn, dt, shape, &info);
         else moved = phys_walking(w, pawn, dt, shape, &info);
     }
     if (!w.is_live(pawn)) return moved;

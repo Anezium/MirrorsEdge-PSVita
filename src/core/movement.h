@@ -237,6 +237,8 @@ struct PawnMovementInfo {
     float last_wall_time = 0.f;
     int landings = 0;
     int falling_ticks = 0;
+    float jump_gravity_scale = 1.f;
+    Object* landing_deck = nullptr;
 };
 void set_pawn_kynapse_rotation(Object* pawn, bool enabled);
 void forget_pawn_movement(const Object* pawn);
