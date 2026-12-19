@@ -573,9 +573,10 @@ void td_bot_update_hit_reaction(Vm& vm, Frame& f, Object* self, uint8_t*) {
     }
 }
 
-void register_story_natives(Vm& vm) {
+}  // namespace
+
+void register_bot_natives(Vm& vm) {
     const struct { const char* path; NativeFn fn; } entries[] = {
-        {"Core.Object.DynamicLoadObject", dynamic_load_object},
         {"TdGame.TdBotPawn.OnContentLoaded", empty_no_parm_native},
         {"TdGame.AITemplate.GetClassFromName", td_template_get_class_from_name},
         // No native AI timeline is allocated here. Let Destroyed continue
@@ -608,7 +609,6 @@ void register_story_natives(Vm& vm) {
         if (!vm.register_native(entry.path, entry.fn))
             throw std::runtime_error(std::string("missing PC declaration: ") + entry.path);
 }
-}  // namespace
 
 Levels parse_levels(std::istream& stream) {
     Levels levels;
@@ -950,7 +950,9 @@ void Session::prepare(const Levels& levels, const std::string& root) {
     register_anim_natives(vm, w);
     register_kismet_natives(vm, w);
     register_me_pc_startup_natives(vm);
-    register_story_natives(vm);
+    if (!vm.register_native("Core.Object.DynamicLoadObject", dynamic_load_object))
+        throw std::runtime_error("missing SP01 DynamicLoadObject declaration");
+    register_bot_natives(vm);
     register_me_player_natives(vm);
     register_me_parkour_natives(w, vm);
     vm.me_state = &state_;

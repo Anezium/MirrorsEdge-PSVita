@@ -14,6 +14,8 @@
 namespace amr::sp01 {
 using Levels = std::vector<std::string>;
 
+// SP00's sparring partner uses the same TdBotPawn and AI setup as story bots.
+void register_bot_natives(Vm& vm);
 Levels parse_levels(std::istream& stream);
 Levels read_levels(const std::string& file);
 Levels packages(const Levels& levels);

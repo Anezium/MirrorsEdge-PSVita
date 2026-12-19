@@ -21,6 +21,7 @@
 
 #include "audio_runtime.h"
 #include "matinee.h"
+#include "me_training.h"
 #include "movement.h"
 #include "natives_engine.h"
 #include "particle_source.h"
@@ -245,7 +246,7 @@ enum KUpdateKind : uint8_t {
     KindOther, KindDelay, KindMultiLevelStreaming, KindLevelStreaming,
     KindWaitForLevelsVisible, KindPlaySound, KindInterp, KindCameraFade,
     KindChapterpoint, KindActorFactory, KindAIMoveToActor, KindPlayBink, KindTdFade,
-    KindCrossFadeMusic
+    KindCrossFadeMusic, KindTdAIPlayAnimation
 };
 
 struct KClassFields {
@@ -290,6 +291,7 @@ const KClassFields& kismet_class(Class* cls) {
         else if (path == "Engine.SeqAct_Interp") fields.update_kind = KindInterp;
         else if (path == "Engine.SeqAct_CameraFade") fields.update_kind = KindCameraFade;
         else if (path == "TdGame.SeqAct_TdFadeEffect") fields.update_kind = KindTdFade;
+        else if (path == "TdGame.SeqAct_TdAIPlayAnimation") fields.update_kind = KindTdAIPlayAnimation;
         else if (path == "AliceGame.SeqAct_Chapterpoint") fields.update_kind = KindChapterpoint;
         else {
             bool actor_factory = false;
@@ -1200,6 +1202,11 @@ bool Kismet::activate_input(Object* op, int input_index) {
     if (seq) {
         for (ActiveOp& a : active_ops_[seq])
             if (a.op == op) {
+                if (input_index == 1 && kismet_class(op->cls).update_kind == KindTdAIPlayAnimation &&
+                    world_.get_bool(op, "bStartedAnimation")) {
+                    a.input = input_index;
+                    return true;
+                }
                 if (bink) {
                     auto it = bink_actions_.find(op);
                     if (it != bink_actions_.end()) {
@@ -1262,6 +1269,13 @@ bool Kismet::activate_input(Object* op, int input_index) {
         a.activated_frame = frame_;
         // TdHUD normally calls the fade delegate after the authored interval.
         if (kismet_class(op->cls).update_kind == KindTdFade) a.delay = kfloat(op, KFadeTime);
+        if (kismet_class(op->cls).update_kind == KindTdAIPlayAnimation && input_index == 0) {
+            for (auto* target : target_objs(op)) {
+                if (!target->is_a(lk_.find_class("TdGame.TdBotPawn_Tutorial"))) continue;
+                start_me_training_anim(world_, op, target);
+                break;
+            }
+        }
         if (seq) active_ops_[seq].push_back(a);
     } else {
         if (!is_a(op, gfx_open_class_) && kbool(op, KbAutoActivateOutputLinks) &&
@@ -1953,7 +1967,8 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             if (auto* named = resolve_named(variable)) variable = named;
             if (variable && variable->props) float_put(kprop(variable, KFloatValue), variable->props, result);
         }
-    } else if (retail_extent_enabled() && cls == "Engine.SeqAct_SetInt") {
+    } else if (cls == "Engine.SeqAct_SetInt" &&
+               (retail_extent_enabled() || lk_.profile() == GameProfile::MirrorsEdge)) {
         int32_t result = 0;
         const auto values = named_variables(op, "Value");
         if (!values.empty()) {
@@ -2251,7 +2266,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
                  "mode is unchanged (docs/AUDIO.md)");
     } else if (cls == "Engine.SeqAct_Switch") {
         kset_bool(op, KbAutoActivateOutputLinks, false);
-        if (retail_extent_enabled()) {
+        if (retail_extent_enabled() || lk_.profile() == GameProfile::MirrorsEdge) {
             // Retail reads the current one-based slot, fires that link, then
             // advances it. The authored Index variable and auto-disable are
             // orthogonal; preserve both when they appear on the same action.
@@ -2484,6 +2499,18 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         }
         if (auto* p = world_.prop_of(op, "ListEntriesCount")) int_put(p, op->props, count);
         for (auto* variable : named_variables(op, "ListEntriesCount")) set_var_int(variable, count);
+    } else if (cls == "Engine.SeqCond_CompareObject") {
+        // A linked SeqVar_Object may deliberately hold None. The tutorial
+        // compares the retained "Spawned 1" variable to an empty variable
+        // before deciding whether to reuse the sparring partner.
+        auto value = [&](const char* pin) -> Object* {
+            const auto objects = var_objects(op, pin, true);
+            return objects.empty() ? nullptr : objects.front();
+        };
+        const bool same = value("A") == value("B");
+        trace("f" + std::to_string(frame_) + " compare object " + op_label(op) +
+              (same ? " equal" : " different"));
+        fire_output(op, same ? 0 : 1);
     } else if (cls == "Engine.SeqCond_CompareBool") {
         // USeqCond_CompareBool::Activated: bResult is the AND of every linked
         // "Bool" variable; True (0) or False (1) fires from it, and the
@@ -3092,6 +3119,15 @@ void Kismet::run_native_update(Object* op, int input, float dt, bool* finished, 
     case KindAIMoveToActor:
         *finished = ai_move_to_actor_update(op, dt, produced_output);
         break;
+    case KindTdAIPlayAnimation:
+        if (world_.get_bool(op, "bStartedAnimation") || world_.get_bool(op, "bStoppedAnimation")) {
+            const auto state = update_me_training_anim(world_, op, input == 1);
+            if (state == MeTrainingAnim::Playing) break;
+            *produced_output = fire_output(op, state == MeTrainingAnim::Finished ? 0 : 1);
+            *finished = true;
+            break;
+        }
+        [[fallthrough]];
     case KindOther:
     default:
         if (latent(op)) {
@@ -3613,6 +3649,12 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
                         }
                     });
                 }
+                // Possess initializes the pawn. The tutorial controller's
+                // own Initialize event consumes the completed template,
+                // binds its focus controls and registers TutorialListener.
+                if (ctrl->is_a(lk_.find_class("TdGame.TdAI_Tutorial")) &&
+                    !world_.event(ctrl, "Initialize"))
+                    stop(op, "TdAI_Tutorial.Initialize failed");
                 if (world_.get_bool(op, "bChaseAI")) world_.set_bool(pawn, "bChaseAI", true);
                 world_.set_bool(pawn, "SpawnedFromKismet", true);
                 if (world_.get_bool(op, "SpawnIntoKismetState"))
@@ -3635,15 +3677,24 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
                 Object* player_pawn = nullptr;
                 if (auto* player = world_.local_player())
                     player_pawn = world_.get_object(player->controller(), "Pawn");
-                if (player_pawn)
-                    world_.event_parms(ctrl, "SeePlayer", [&](Function* fn, uint8_t* parms) {
+                if (player_pawn) {
+                    const auto fill_player = [&](Function* fn, uint8_t* parms) {
                         for (Property* p : fn->own_props) {
                             if (!(p->prop_flags & CPF_Parm) || (p->prop_flags & CPF_ReturnParm) ||
                                 p->pk != PropKind::Object) continue;
                             std::memcpy(parms + p->offset, &player_pawn, sizeof player_pawn);
                             break;
                         }
-                    });
+                    };
+                    // This factory has bSeePlayerOnSpawn and no team. Its
+                    // SeePlayer override is empty, so Initialize cannot get
+                    // an opponent from Team.Enemy. Run the normal setter to
+                    // bind both the melee target and the focus handler.
+                    if (!world_.get_object(ctrl, "Team") && ctrl->is_a(lk_.find_class("TdGame.TdAI_Tutorial")) &&
+                        !world_.event_parms(ctrl, "SetEnemy", fill_player))
+                        stop(op, "TdAI_Tutorial.SetEnemy failed");
+                    world_.event_parms(ctrl, "SeePlayer", fill_player);
+                }
             }
         } else if (Object* mesh = object_ref(world_, factory, "HelicopterSkeletalMesh")) {
             (void)mesh;

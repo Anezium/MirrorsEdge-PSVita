@@ -383,8 +383,8 @@ void probe_late(MeWorld& session, const GameStartup& game, MeHud& hud) {
     require(track() == 5 && move() == 1 && landing.y > -4200 && std::abs(landing.z - 5082.f) < 5,
             "JumpTimingTwo did not complete into JumpTimingThree");
 
-    // Exercise the combat inputs without manufacturing hits or tutorial
-    // events. With no sparring bot these include the disarm miss animation.
+    // Test the attack inputs and recovery from the authored starts. The
+    // separate training test closes the distance and checks real hits.
     for (const auto& test : {std::pair{24, 17}, {25, 63}, {26, 32}, {27, 48}, {30, 18}, {31, 18}}) {
         const int32_t index = test.first;
         auto fill = [&](Function* fn, uint8_t* args) {
@@ -401,6 +401,13 @@ void probe_late(MeWorld& session, const GameStartup& game, MeHud& hud) {
         require(w.event_parms(game.game, "StartMovementChallenge", fill) &&
                 w.event(game.game, "ReStartCurrentMovementChallenge"), "combat challenge setup failed");
         step(60);
+        // The punch and rear disarm have first-time demonstrations.
+        // Let their actual animation-end events release the controls.
+        for (int i = 0; i < 420 && w.get_byte(game.player_controller, "bIgnoreMoveInput"); ++i)
+            step(1);
+        require(!w.get_byte(game.player_controller, "bIgnoreMoveInput") &&
+                !w.get_byte(game.player_controller, "bIgnoreLookInput"),
+                "combat demonstration did not release controls");
         require(track() == index && move() == 1, "combat challenge did not start");
         switch (index) {
         case 24: step(5, MeSquare); break;

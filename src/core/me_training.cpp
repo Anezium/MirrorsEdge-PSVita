@@ -1,0 +1,283 @@
+#include "me_training.h"
+
+#include <algorithm>
+#include <cstring>
+#include <stdexcept>
+#include <vector>
+
+#include "actor_collision.h"
+#include "animtree.h"
+#include "me_sp01.h"
+#include "natives_engine.h"
+#include "particle_source.h"
+#include "ue_math.h"
+
+namespace amr {
+namespace {
+
+void set_lighting_channels(Vm& vm, Frame& frame, Object* component, uint8_t*) {
+    auto* channels = vm.world->prop_of(component, "LightingChannels");
+    uint32_t mask = 0;
+    if (!channels || channels->pk != PropKind::Struct || channels->size() != sizeof mask ||
+        !component->props)
+        vm.fail(&frame, "SetLightingChannels requires a primitive component");
+    // SetupTemplate disables dynamic lighting on the partner's mesh. Evaluate
+    // the argument first: it may read the component's previous channel mask.
+    vm.get_struct(frame, &mask, sizeof mask);
+    vm.finish(frame);
+    std::memcpy(component->props + channels->offset, &mask, sizeof mask);
+}
+
+void tick_head_focus(Vm& vm, Frame& frame, Object* focus, uint8_t*) {
+    vm.get_float(frame);
+    vm.finish(frame);
+    auto& w = *vm.world;
+    // TdHeadFocusHandler.Tick (PC 0x1227930). Keep the scripted focus target
+    // and local head angles in sync even for the teamless tutorial controller.
+    w.set_bool(focus, "bHasBeenUpdatedThisFrame", false);
+    auto* control = w.get_object(focus, "HeadControl");
+    auto* pawn = w.get_object(focus, "AiPawn");
+    if (!control || !w.get_bool(control, "bInitialized") || !w.is_live(pawn)) return;
+    if (!w.get_bool(focus, "bIsActivated")) {
+        w.set_rot(focus, "HeadOffset", {});
+        return;
+    }
+    Vec3 point{};
+    if (auto* actor = w.get_object(focus, "FocusActor"); actor && w.is_live(actor)) {
+        auto at = w.get_vec(actor, "Location");
+        auto offset = w.get_vec(focus, "ActorOffset");
+        point = {at.x + offset.x, at.y + offset.y, at.z + offset.z};
+    } else if (auto* player = w.get_object(focus, "FocusPlayer"); player && w.is_live(player)) {
+        point = w.get_vec(player, "Location");
+        point.z += w.get_float(player, "BaseEyeHeight");
+    } else {
+        return;
+    }
+    w.set_vec(focus, "PointOfInterest", point);
+    for (const char* key : {"EyeControl", "LeftEyeControl", "RightEyeControl"})
+        if (auto* eye = w.get_object(control, key)) w.set_vec(eye, "TargetLocation", point);
+
+    // Use eye height for the head origin so this pre-pose tick does not build
+    // a second skeletal pose. Initialize converts the template limits to UU.
+    auto at = w.get_vec(pawn, "Location");
+    at.z += w.get_float(pawn, "BaseEyeHeight");
+    const auto facing = w.get_rot(pawn, "Rotation");
+    const float dir[] = {point.x - at.x, point.y - at.y, point.z - at.z};
+    int32_t aim[3];
+    vector_to_rot(dir, aim);
+    auto limit = [&](int32_t delta, const char* low, const char* high) {
+        const auto min = apt::property(focus, low).as<int32_t>(PropKind::Int);
+        const auto max = apt::property(focus, high).as<int32_t>(PropKind::Int);
+        return std::clamp(int32_t(int16_t(delta)), min, max);
+    };
+    w.set_rot(focus, "HeadOffset", {
+        limit(aim[0] - facing.pitch, "MinPitchLimit", "MaxPitchLimit"),
+        limit(aim[1] - facing.yaw, "MinYawLimit", "MaxYawLimit"), 0});
+}
+
+void is_child_bone_of(Vm& vm, Frame& frame, Object* component, uint8_t* result) {
+    const auto child = names().str(vm.get_name(frame));
+    const auto parent = names().str(vm.get_name(frame));
+    vm.finish(frame);
+    // UTdSkeletalMeshComponent::IsChildBoneOf follows the reference
+    // skeleton's parent indices. The same bone is not its own descendant.
+    const auto* tree = animtree_runtime(*vm.world, component);
+    const auto* mesh = tree ? tree->mesh() : nullptr;
+    uint32_t found = 0;
+    if (mesh) {
+        const auto& bones = mesh->bones;
+        for (int i = 0; i < int(bones.size()); ++i) {
+            if (bones[i].name != child) continue;
+            int current = i;
+            while (current > 0) {
+                const int next = bones[current].parent;
+                if (next < 0 || next >= current) break;
+                if (bones[next].name == parent) {
+                    found = 1;
+                    break;
+                }
+                current = next;
+            }
+            break;
+        }
+    }
+    if (result) std::memcpy(result, &found, sizeof found);
+}
+
+Vec3 normalized(Vec3 value) {
+    const float n2 = value.x * value.x + value.y * value.y + value.z * value.z;
+    if (n2 < 1.e-8f) return {};
+    const float scale = 1.f / detmath::sqrt(n2);
+    return {value.x * scale, value.y * scale, value.z * scale};
+}
+
+}  // namespace
+
+void tick_me_melee(World& w, Object* pawn, Object* move) {
+    if (!move || !w.get_bool(move, "bHitDetection")) return;
+    auto* victim = w.get_object(move, "TargetPawn");
+    if (!victim || !w.is_live(victim) || w.get_bool(victim, "bHidden")) return;
+    // UTdMove_MeleeBase::tick, PC 0x1208a10. Rotate the trace
+    // offset into world space, starting at the animated attack bone.
+    auto* mesh = apt::property(pawn, "Mesh1p").object();
+    auto* tree = mesh ? animtree_runtime(w, mesh) : nullptr;
+    Vec3 point{};
+    if (!tree || !tree->bone_transform(w.get_name(move, "HitDetectionBone"), 0, &point, nullptr))
+        return;
+    const auto r = w.get_rot(pawn, "Rotation");
+    float x[3], y[3], z[3];
+    rot_axes(r.pitch, r.yaw, r.roll, x, y, z);
+    const auto offset = w.get_vec(move, "TraceOffset");
+    point.x += x[0] * offset.x + y[0] * offset.y + z[0] * offset.z;
+    point.y += x[1] * offset.x + y[1] * offset.y + z[1] * offset.z;
+    point.z += x[2] * offset.x + y[2] * offset.y + z[2] * offset.z;
+    const auto last = w.get_vec(move, "HitDetectionLastStart");
+    w.set_vec(move, "HitDetectionStart", point);
+    // 0x11f2eb0 constrains the recent bone displacement about the pawn's
+    // forward axis before the ten-unit trace with the move's own extent.
+    const Vec3 delta{point.x - last.x, point.y - last.y, point.z - last.z};
+    auto dir = normalized(delta);
+    constexpr float limit = 35.f * 0.01745329238474369f;
+    if (dir.x * x[0] + dir.y * x[1] + dir.z * x[2] < limit) {
+        const float dot = delta.x * x[0] + delta.y * x[1] + delta.z * x[2];
+        const Vec3 side = normalized({delta.x - dot * x[0], delta.y - dot * x[1], delta.z - dot * x[2]});
+        const float s = detmath::sin(limit);
+        dir = normalized({x[0] + s * side.x, x[1] + s * side.y, x[2] + s * side.z});
+    }
+    const Vec3 end{point.x + 10.f * dir.x, point.y + 10.f * dir.y, point.z + 10.f * dir.z};
+    CollisionHit hit;
+    if (actor_trace(w, pawn, point, end, w.get_vec(move, "TraceExtent"), true, &hit) &&
+        hit.actor == victim) {
+        // The script checks the attack cone, distance and attack type,
+        // builds the actual damage packet and closes its own hit window.
+        w.event_parms(move, "TriggerDamage", [&](Function* fn, uint8_t* args) {
+            for (auto* p : fn->own_props) {
+                if (p->pk != PropKind::Object || !(p->prop_flags & CPF_Parm)) continue;
+                std::memcpy(args + p->offset, &victim, sizeof victim);
+                break;
+            }
+        });
+    }
+    w.set_vec(move, "HitDetectionLastStart", point);
+}
+
+void retain_me_training_assets(World& world) {
+    // TdBotPawn.SetupTemplate loads these by string when the factory fires,
+    // long after the tutorial packages released their export bytes.
+    auto& lk = world.linker();
+    auto* cls = lk.find_class("TdGame.AITemplate_Tutorial");
+    if (!cls || !cls->cdo) return;
+    std::vector<Object*> assets;
+    const auto mesh = apt::property(cls->cdo, "SkeletalMesh").as<ScriptArray>(PropKind::Str);
+    if (auto* skel = lk.find(str_get(mesh), "SkeletalMesh")) assets.push_back(skel);
+    // AnimationSets is a fixed array of strings on AITemplate.
+    const auto* sets = world.prop_of(cls->cdo, "AnimationSets");
+    if (!sets || sets->pk != PropKind::Str || sets->elem_size != sizeof(ScriptArray))
+        throw std::runtime_error("unexpected tutorial bot animation set layout");
+    for (int i = 0; i < sets->array_dim; ++i) {
+        ScriptArray path;
+        std::memcpy(&path, cls->cdo->props + sets->offset + i * sets->elem_size, sizeof path);
+        if (!path.data || path.num <= 1) continue;
+        auto* set = lk.find(str_get(path), "AnimSet");
+        if (!set) continue;
+        const auto sequences = apt::property(set, "Sequences");
+        for (int j = 0; j < sequences.array().num; ++j)
+            if (auto* seq = sequences.element(j).object()) assets.push_back(seq);
+    }
+    animtree_retain_native_assets(lk, assets, "TdTutorial", true);
+}
+
+void update_me_training_opponent(World& world) {
+    auto* game = world.get_object(world.world_info(), "Game");
+    auto* ai = world.get_object(game, "AiTutorialController");
+    if (!ai || !world.is_live(ai) || world.get_object(ai, "Team")) return;
+    // TdAIController.Tick returns before PreSuperTick when Team is None.
+    // IsFacingPlayer still uses EnemyDot to distinguish a hit from behind.
+    // Use the ordinary combat-distance native, including its facing test.
+    world.event(ai, "UpdateCombatDistances");
+}
+
+namespace {
+
+constexpr uint8_t kWalking = 1;
+constexpr uint8_t kAnimationPlayback = 74;
+
+bool set_training_move(World& w, Object* pawn, uint8_t state) {
+    return w.event_parms(pawn, "SetMove", [&](Function* fn, uint8_t* args) {
+        auto* p = fn->find_prop(names().make("NewMove"));
+        if (!p || p->pk != PropKind::Byte) throw VmError{"unexpected TdPawn.SetMove ABI"};
+        args[p->offset] = state;
+    }) && w.get_byte(pawn, "MovementState") == state;
+}
+
+}  // namespace
+
+void start_me_training_anim(World& w, Object* action, Object* pawn) {
+    w.set_bool(action, "bStartedAnimation", false);
+    w.set_bool(action, "bStoppedAnimation", true);
+    auto* ai = w.get_object(pawn, "Controller");
+    if (!w.is_live(ai) || w.get_object(ai, "myPawn") != pawn) return;
+    if (w.get_byte(pawn, "MovementState") == kAnimationPlayback &&
+        !set_training_move(w, pawn, kWalking)) return;
+    if (w.get_bool(action, "bOverridePosition") &&
+        !actor_checked_far_move(w, pawn, w.get_vec(action, "PawnLocation"))) return;
+    if (w.get_bool(action, "bOverrideRotation")) {
+        const auto rotation = w.get_rot(action, "PawnRotation");
+        w.set_rot(pawn, "Rotation", rotation);
+        w.set_rot(pawn, "DesiredRotation", rotation);
+    }
+    // SetAnimationProperties configures TdMove_AnimationPlayback from
+    // the authored action. SetMove then plays the actual custom slot and
+    // the animation end event returns the pawn to walking.
+    if (!w.event_parms(ai, "SetAnimationProperties", [&](Function* fn, uint8_t* args) {
+            for (auto* p : fn->own_props) {
+                if (!(p->prop_flags & CPF_Parm) || (p->prop_flags & CPF_ReturnParm)) continue;
+                auto* source = action->cls->find_prop(p->name);
+                if (!source) throw VmError{"missing tutorial animation argument"};
+                const auto* data = action->props + source->offset;
+                if (p->pk == PropKind::Bool && source->pk == PropKind::Bool)
+                    bool_set(p, args + p->offset, bool_get(source, data));
+                else if (p->pk == PropKind::Int && source->pk == PropKind::Byte) {
+                    const int32_t state = *data;
+                    std::memcpy(args + p->offset, &state, sizeof state);
+                } else if (p->pk == source->pk && p->size() == source->size())
+                    std::memcpy(args + p->offset, data, p->size());
+                else
+                    throw VmError{"unexpected tutorial animation argument"};
+            }
+        })) return;
+    if (!set_training_move(w, pawn, kAnimationPlayback)) return;
+    w.set_bool(action, "bStartedAnimation", true);
+    w.set_bool(action, "bStoppedAnimation", false);
+}
+
+MeTrainingAnim update_me_training_anim(World& w, Object* action, bool stop) {
+    auto* game = w.get_object(w.world_info(), "Game");
+    auto* ai = w.get_object(game, "AiTutorialController");
+    auto* pawn = w.get_object(ai, "myPawn");
+    auto* slot = w.get_object(pawn, "CustomCannedNode3p");
+    auto* tree = slot ? animtree_runtime_for_object(w, slot) : nullptr;
+    auto* seq = tree ? tree->custom_sequence(slot) : nullptr;
+    bool complete = false;
+    if (w.is_live(pawn) && seq && w.get_bool(action, "bStartedAnimation") &&
+        tree->played_animation(slot) == w.get_name(action, "AnimationName")) {
+        if (w.get_byte(pawn, "MovementState") == kAnimationPlayback) {
+            if (!stop && w.get_bool(seq, "bPlaying")) return MeTrainingAnim::Playing;
+            set_training_move(w, pawn, kWalking);
+        }
+        complete = !stop && !w.get_bool(seq, "bPlaying") &&
+                   tree->normalized_position(seq) >= 1.f - 1.e-4f;
+    }
+    w.set_bool(action, "bStartedAnimation", false);
+    w.set_bool(action, "bStoppedAnimation", true);
+    return complete ? MeTrainingAnim::Finished : MeTrainingAnim::Aborted;
+}
+
+void register_me_training_natives(Vm& vm) {
+    sp01::register_bot_natives(vm);
+    if (!vm.register_native("Engine.PrimitiveComponent.SetLightingChannels", set_lighting_channels) ||
+        !vm.register_native("TdGame.TdSkeletalMeshComponent.IsChildBoneOf", is_child_bone_of) ||
+        !vm.register_native("TdGame.TdHeadFocusHandler.Tick", tick_head_focus))
+        throw std::runtime_error("missing SP00 training native declaration");
+}
+}  // namespace amr

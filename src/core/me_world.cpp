@@ -13,6 +13,7 @@
 #include "kismet.h"
 #include "me_placement.h"
 #include "me_runtime.h"
+#include "me_training.h"
 #include "natives_engine.h"
 #include "props.h"
 #include "ue_math.h"
@@ -505,6 +506,7 @@ bool MeWorld::prepare(const std::string& directory, std::string& error) {
     // the one-shot native bodies for the pose graph after package release.
     input_ = MeParkourInput(lk);
     animtree_preload(lk);
+    retain_me_training_assets(world);
     const auto failures = take_native_export_errors();
     if (!failures.empty()) {
         error = failures.front();
@@ -552,6 +554,7 @@ bool MeWorld::prepare(const std::string& directory, std::string& error) {
         }
     }
     register_me_pc_startup_natives(*runtime_.vm);
+    register_me_training_natives(*runtime_.vm);
     register_me_player_natives(*runtime_.vm);
     register_me_parkour_natives(world, *runtime_.vm);
     runtime_.vm->me_state = &state_;
@@ -669,6 +672,7 @@ bool MeWorld::tick_pad(const PadSample& sample) {
         throw std::logic_error("no active PC input");
     if (sample.context_down || sample.left_click)
         throw std::invalid_argument("expected ME pad buttons, not legacy pointer input");
+    update_me_training_opponent(world);
     return input_.tick(*this, sample);
 }
 

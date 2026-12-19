@@ -1,0 +1,155 @@
+#include <cstdlib>
+#include <cstring>
+#include <stdexcept>
+#include <string>
+
+#include "core/animtree.h"
+#include "core/audio_runtime.h"
+#include "core/kismet.h"
+#include "core/me_runtime.h"
+#include "core/me_world.h"
+#include "test.h"
+
+using namespace amr;
+
+namespace {
+
+struct AudioScope {
+    AudioRuntimeOptions previous = audio_options();
+    AudioScope() {
+        AudioRuntimeOptions options;
+        if (const char* banks = std::getenv("ME_AUDIO_BANKS"))
+            options.asset_dir = std::string(banks) + "/FRA";
+        audio_set_options(options);
+    }
+    ~AudioScope() { audio_set_options(previous); }
+};
+
+}  // namespace
+
+TEST(me_training_sp00_combat_from_checkpoint) {
+    const char* data = std::getenv("ME_SIM_PERF_PACK");
+    const char* alc = std::getenv("ME_SIM_PERF_ALC");
+    if (!data || !alc) return;
+    AudioScope audio;
+    MeRuntime runtime;
+    if (!runtime.boot(data, "FRA", [](const auto&) {}, MeRuntime::Use::PrepareWorld))
+        throw std::runtime_error("SP00 training boot failed");
+    MeWorld session(runtime);
+    std::string error;
+    if (!session.prepare(alc, error)) throw std::runtime_error(error);
+    MeProfile profile = default_me_profile();
+    auto& hud = session.enable_hud(MeHudLanguage::FRA);
+    hud.bind_profile(&profile);
+    hud.set_resume_only(false);
+    const auto game = session.start();
+    if (!game.error.empty() || !game.pawn)
+        throw std::runtime_error("SP00 training start failed " + game.error);
+    auto& w = session.world;
+    auto* player = game.player_controller;
+    auto challenge = [&] { return w.get_byte(game.game, "ActiveMovementChallenge"); };
+    auto controller = [&] { return w.get_object(game.game, "AiTutorialController"); };
+    auto move = [&] { return w.get_byte(game.pawn, "MovementState"); };
+    auto locked = [&] { return w.get_byte(player, "bIgnoreMoveInput") ||
+                               w.get_byte(player, "bIgnoreLookInput"); };
+    int frames = 0;
+    auto step = [&](int count, uint32_t buttons = 0, uint8_t ly = 128, uint8_t lx = 128) {
+        PadSample pad{};
+        pad.dt = 1.f / 30.f;
+        pad.buttons = buttons;
+        pad.ly = ly;
+        pad.lx = lx;
+        for (int i = 0; i < count; ++i) {
+            hud.tick((frames + 1) * 1000 / 30 - frames * 1000 / 30);
+            ++frames;
+            if (!session.tick_pad(pad)) throw std::runtime_error("SP00 training unexpectedly paused");
+            PlayerCameraPOV view;
+            if (!session.player_view(view, error)) throw std::runtime_error(error);
+        }
+    };
+    // Finish the button tutorial first so no pending input action outlives
+    // the checkpoint change.
+    for (int i = 0; i < 720 && hud.state().prompt.find("[L]") == std::string::npos; ++i) step(1);
+    step(20);
+    step(5, MeL1);
+    step(65);
+    step(15, MeL2);
+    step(12);
+    CHECK(session.press_hud(MeHudKey::Select) == MeHudAction::Objectives);
+    CHECK(session.press_hud(MeHudKey::Select) == MeHudAction::Resume);
+    step(15);
+    CHECK(challenge() == 1);
+
+    // The only challenge selection in the test. Every subsequent transition
+    // must come from the hit and the authored tutorial graph.
+    const int32_t index = 24;
+    CHECK(w.event_parms(game.game, "StartMovementChallenge", [&](Function* fn, uint8_t* args) {
+        auto* p = fn->find_prop(names().make("Index"));
+        if (!p || p->pk != PropKind::Int) throw std::runtime_error("invalid challenge index");
+        std::memcpy(args + p->offset, &index, sizeof index);
+    }));
+    CHECK(w.event(game.game, "ReStartCurrentMovementChallenge"));
+    step(20);
+    auto* ai = controller();
+    auto* partner = w.get_object(ai, "Pawn");
+    if (!w.is_live(ai) || !w.is_live(partner))
+        throw std::runtime_error("SP00 combat factory did not launch");
+    CHECK(w.get_object(partner, "Controller") == ai);
+    CHECK(w.get_object(ai, "Enemy") == game.pawn);
+    CHECK(w.get_float(ai, "EnemyDot") > .9f);
+    CHECK(w.get_byte(partner, "MovementState") == 74 && locked());
+    auto* node = w.get_object(partner, "CustomCannedNode3p");
+    auto* tree = node ? animtree_runtime_for_object(w, node) : nullptr;
+    if (!tree) throw std::runtime_error("missing combat demonstration tree");
+    CHECK(tree->played_animation(node) == names().make("combattutorial_a1punch"));
+    auto* clip = tree->custom_sequence(node);
+    if (!clip) throw std::runtime_error("missing combat demonstration sequence");
+    const float initial = tree->normalized_position(clip);
+    step(15, MeSquare);
+    CHECK(move() == 1 && locked() && tree->normalized_position(clip) > initial);
+    for (int i = 0; i < 330 && locked(); ++i) step(1);
+    CHECK(challenge() == 24 && !locked() && w.get_byte(partner, "MovementState") == 1);
+
+    // A punch from the spawn point is short. Retrying must reuse the bot
+    // (A != B) and take the second switch output without replaying the demo.
+    step(3, MeSquare);
+    CHECK(move() == 17);
+    step(24);
+    CHECK(challenge() == 24 && move() == 1);
+    CHECK(w.event(game.game, "ReStartCurrentMovementChallenge"));
+    step(20);
+    CHECK(controller() == ai && w.get_object(ai, "Pawn") == partner);
+    CHECK(!locked() && w.get_byte(partner, "MovementState") == 1);
+
+    // Normal punch, crouched punch, jump kick and slide kick. The melee
+    // animations must actually touch their target for the course to advance.
+    step(14, 0, 0);
+    step(3, MeSquare);
+    CHECK(move() == 17);
+    step(105);
+    CHECK(challenge() == 25 && !locked());
+    step(8, MeL2, 0);
+    step(3, MeL2 | MeSquare, 0);
+    CHECK(move() == 63);
+    step(5, MeL2);
+    step(35);
+    CHECK(challenge() == 26 && !locked());
+    step(18, 0, 0);
+    step(8, MeL1, 0);
+    step(3, MeSquare, 0);
+    CHECK(move() == 32);
+    step(45);
+    CHECK(challenge() == 27 && !locked());
+    step(24, 0, 0);
+    step(3, MeL2, 0);
+    step(3, MeL2 | MeSquare, 0);
+    CHECK(move() == 48);
+    step(20, MeL2);
+    step(90);
+    CHECK(challenge() == 30 && locked());
+    CHECK(tree->played_animation(node) == names().make("combattutorial_c1_reardisarm"));
+    step(205);
+    CHECK(challenge() == 30 && !locked() && controller() == ai);
+    CHECK(tree->played_animation(node) == names().make("Stand"));
+    CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
+}

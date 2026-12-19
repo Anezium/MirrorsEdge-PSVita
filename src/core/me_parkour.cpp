@@ -9,6 +9,7 @@
 #include "actor_collision.h"
 #include "animtree.h"
 #include "audio_runtime.h"
+#include "me_training.h"
 #include "me_world.h"
 #include "movement.h"
 #include "natives_engine.h"
@@ -295,6 +296,17 @@ void get_custom_animation(Vm& vm, Frame& f, Object* pawn, uint8_t* result) {
             if (auto* rt = animtree_runtime_for_object(w, node)) seq = rt->custom_sequence(node);
     }
     if (result) std::memcpy(result, &seq, sizeof seq);
+}
+
+void set_custom_anims_blend_out_time(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
+    const auto type = vm.get_byte(f);
+    const float seconds = vm.get_float(f);
+    vm.finish(f);
+    if (type >= std::size(slots)) return;
+    auto& w = *vm.world;
+    for (auto* key : {slots[type].first, slots[type].third})
+        if (auto* node = key ? w.get_object(pawn, key) : nullptr)
+            w.set_float(node, "CurrentPendingBlendOutTime", seconds);
 }
 
 void play_custom_anim(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
@@ -1816,6 +1828,7 @@ bool MeParkourInput::tick(MeWorld& session, const PadSample& sample) {
                 if (speed > 0) cable_time = dt - detmath::sqrt(x*x + y*y) / speed;
             }
             tick_move(w, current, dt);
+            if (w.is_live(current)) tick_me_melee(w, current, active_move(w, current));
             if (cable_time > 0 && w.is_live(current) && w.get_byte(current, "MovementState") == 28)
                 check_traversal(session, current, cable_time);
         }
@@ -1877,6 +1890,7 @@ void register_me_parkour_natives(World& world, Vm& vm) {
         {"TdGame.TdPawn.OffsetMeshXY", offset_mesh_xy},
         {"TdGame.TdPawn.GetAverageSpeed", average_speed},
         {"TdGame.TdPawn.PlayCustomAnim", play_custom_anim},
+        {"TdGame.TdPawn.SetCustomAnimsBlendOutTime", set_custom_anims_blend_out_time},
         {"TdGame.TdPawn.GetCustomAnimation", get_custom_animation},
         {"Engine.Actor.PlaySound", play_sound},
         {"Engine.Actor.Move", move_actor},
