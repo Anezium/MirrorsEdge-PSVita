@@ -736,6 +736,55 @@ TEST(vm_intrinsic_class_reads_dynamic_header) {
     obj->cls = cls;
 }
 
+TEST(vm_dynamic_cast_inherited_interface_receiver) {
+    Fixture x;
+    auto& b = x.b;
+    const int base = b.add_export(0, x.object, 0, "Controller");
+    const int child = b.add_export(0, base, 0, "Thing");
+    const int listener = b.add_export(0, x.object, 0, "Listener");
+    const int derived = b.add_export(0, listener, 0, "MoveListener");
+    const int other = b.add_export(0, x.object, 0, "Unrelated");
+    x.class_body(x.object, 0, 0);
+    x.class_body(base, x.object, 0);
+    x.class_body(child, base, 0);
+    x.class_body(listener, x.object, 0);
+    x.class_body(derived, listener, 0);
+    x.class_body(other, x.object, 0);
+    TestWorld w(b.build());
+    auto* controller = w.lk.find_class("TCore.Controller");
+    auto* parent = w.lk.find_class("TCore.Listener");
+    auto* iface = w.lk.find_class("TCore.MoveListener");
+    auto* unrelated = w.lk.find_class("TCore.Unrelated");
+    CHECK(controller && parent && iface && unrelated && w.self);
+    if (!controller || !parent || !iface || !unrelated || !w.self) return;
+    parent->class_flags |= 0x4000;
+    iface->class_flags |= 0x4000;
+    unrelated->class_flags |= 0x4000;
+    auto cast = [&](Class* target) {
+        uint8_t code[10] = {EX_DynamicCast};
+        uint32_t id = 0;
+        while (id < w.lk.objects().size() && w.lk.object(id) != target) ++id;
+        std::memcpy(code + 1, &id, sizeof id);
+        code[9] = EX_Self;
+        Frame frame;
+        frame.object = w.self;
+        frame.code = code;
+        frame.code_size = sizeof code;
+        Object* result[2] = {w.self, w.self};
+        w.vm.step(frame, w.self, reinterpret_cast<uint8_t*>(result));
+        CHECK(result[1] == w.self);
+        return result[0];
+    };
+    CHECK(cast(controller) == w.self);
+    CHECK(cast(iface) == nullptr);
+    controller->interfaces.emplace_back(nullptr, nullptr);
+    controller->interfaces.emplace_back(iface, nullptr);
+    CHECK(cast(iface) == w.self);
+    CHECK(cast(parent) == w.self);
+    CHECK(cast(unrelated) == nullptr);
+    CHECK(!w.self->is_a(iface));
+}
+
 TEST(vm_intrinsic_name_reads_header_without_property_storage) {
     Fixture x;
     auto& b = x.b;

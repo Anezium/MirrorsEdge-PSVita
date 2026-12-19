@@ -24,6 +24,24 @@ bool pc_script(const Struct* node) {
     return node && node->package && node->package->summary().is_me();
 }
 
+// v536 emits DynamicCast, with a single object result, even for an
+// interface receiver (e.g. TdPhysicsMove.ChangeMovementState). An
+// implemented interface isn't part of the controller's class hierarchy.
+bool dynamic_cast_matches(Object* object, const Class* target) {
+    if (object->is_a(target)) return true;
+    constexpr uint32_t class_interface = 0x4000;
+    if (!(target->class_flags & class_interface)) return false;
+    for (auto* type = object->cls; type; type = type->super_class()) {
+        for (const auto& entry : type->interfaces) {
+            if (!entry.first || entry.first->kind != ObjKind::Class) continue;
+            auto* iface = static_cast<Class*>(entry.first);
+            for (; iface; iface = iface->super_class())
+                if (iface == target) return true;
+        }
+    }
+    return false;
+}
+
 #ifdef AMR_FIGHT_DIAGNOSTICS
 void trace_lock_dispatch(World* world, Object* receiver, Function* fn) {
     static const bool enabled = std::getenv("AMR_LOCK_TRACE") != nullptr;
@@ -1831,7 +1849,7 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
         step(f, ctx, reinterpret_cast<uint8_t*>(&o));
         bool ok = false;
         if (o && cls && cls->kind == ObjKind::Class) {
-            if (t == EX_DynamicCast) ok = o->is_a(static_cast<Class*>(cls));
+            if (t == EX_DynamicCast) ok = dynamic_cast_matches(o, static_cast<Class*>(cls));
             else if (o->kind == ObjKind::Class)
                 for (Class* c = static_cast<Class*>(o); c; c = c->super_class())
                     if (c == cls) { ok = true; break; }
