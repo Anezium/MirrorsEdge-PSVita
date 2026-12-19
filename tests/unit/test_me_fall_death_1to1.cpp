@@ -61,12 +61,22 @@ TEST(me_fall_death_hud_covers_prompts_and_releases_after_respawn) {
         CHECK(!sprites.empty() && sprites.back().rgba == 0xe31b23ff);
         const auto* buttons = pack.font(MeUiFontRole::Buttons);
         if (!buttons) throw std::runtime_error("missing button font");
-        for (const char code : {'0', '2', '4'}) {
-            const auto* glyph = pack.glyph(*buttons, code);
-            CHECK(glyph && std::any_of(sprites.begin(), sprites.end(), [&](const MeHudSprite& s) {
-                return s.texture_id == glyph->texture &&
-                       std::abs(s.u0 * pack.texture(s.texture_id)->width - glyph->u) < .01f &&
-                       std::abs(s.v0 * pack.texture(s.texture_id)->height - glyph->v) < .01f;
+        // Physical Vita L/R use Helvetica shoulder badges (see 5dd5f91);
+        // Select remains a PS3 MultiFont glyph ('4').
+        const auto* glyph = pack.glyph(*buttons, '4');
+        CHECK(glyph && std::any_of(sprites.begin(), sprites.end(), [&](const MeHudSprite& s) {
+            return s.texture_id == glyph->texture &&
+                   std::abs(s.u0 * pack.texture(s.texture_id)->width - glyph->u) < .01f &&
+                   std::abs(s.v0 * pack.texture(s.texture_id)->height - glyph->v) < .01f;
+        }));
+        const auto* small_bold = pack.font(MeUiFontRole::SmallBold);
+        if (!small_bold) throw std::runtime_error("missing SmallBold font");
+        for (const char label : {'L', 'R'}) {
+            const auto* letter = pack.glyph(*small_bold, label);
+            CHECK(letter && std::any_of(sprites.begin(), sprites.end(), [&](const MeHudSprite& s) {
+                return s.rgba == 0x101b2cffu && s.texture_id == letter->texture &&
+                       std::abs(s.u0 * pack.texture(s.texture_id)->width - letter->u) < .01f &&
+                       std::abs(s.v0 * pack.texture(s.texture_id)->height - letter->v) < .01f;
             }));
         }
         hud.checkpoint_blackout();
