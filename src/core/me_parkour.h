@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "anim.h"
+#include "me_ladder.h"
 
 namespace amr {
 class MeWorld;
@@ -53,6 +54,7 @@ private:
     std::vector<CheckpointBrush> checkpoints_;
     Object* checkpoint_pawn_ = nullptr;
     uint8_t challenge_ = 0;
+    MeLadders ladders_;
     Object* beam_ = nullptr;
     Object* zip_ = nullptr;
     struct LedgeVolume {

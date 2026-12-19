@@ -145,6 +145,7 @@ add_library(amr_core STATIC ${AMR_CORE_SOURCES} third_party/stb_vorbis_amr.c)
 target_sources(amr_core PRIVATE src/core/me_runtime.cpp src/core/me_world.cpp src/core/me_player.cpp
   src/core/me_training.cpp src/core/me_matinee.cpp
   src/core/me_hud.cpp src/core/me_ui_pack.cpp src/core/me_save.cpp src/core/me_parkour.cpp src/core/me_sp01.cpp)
+target_sources(amr_core PRIVATE src/core/me_ladder.cpp)
 if(NOT AMR_VITA)
   target_sources(amr_core PRIVATE src/core/script_profile.cpp)
 endif()

@@ -328,8 +328,12 @@ void play_custom_anim(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
         if (!node) return;
         auto* rt = animtree_runtime_for_object(w, node);
         if (!rt) vm.fail(&f, "missing animation runtime for " + node->path());
+        // TdMove_Climb reuses an ascent clip in reverse for a downward
+        // step. Starting at zero would immediately end the sequence.
+        const float start = rate < 0.f && w.get_byte(pawn, "MovementState") == 21
+                                ? w.get_float(rt->find_sequence(name), "SequenceLength") : 0.f;
         // 0x012baa50 sets root options only after successful slot playback.
-        if (!rt->play_custom_anim(node, name, rate, in, out, loop, override_anim, 0.f)) return;
+        if (!rt->play_custom_anim(node, name, rate, in, out, loop, override_anim, start)) return;
         auto* seq = rt->custom_sequence(node);
         if (!seq) vm.fail(&f, "missing custom animation sequence");
         const auto options = [&](const char* field, uint8_t option) {
@@ -340,6 +344,8 @@ void play_custom_anim(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
         const bool active = component(w, pawn, "Mesh") == component(w, pawn, mesh);
         options("RootBoneOption", motion && active ? 2 : 0);
         options("RootRotationOption", rotation ? 2 : 1);
+        if (motion && active && w.get_byte(pawn, "MovementState") == 21)
+            w.set_bool(seq, "bCauseActorCeaseRelevant", true);
         w.set_bool(seq, "bCauseActorAnimEnd", true);
         w.set_bool(node, "bIsPlayingCustomAnim", true);
     };
@@ -627,6 +633,28 @@ bool can_do_move(World& w, Object* move) {
 int signed_yaw(int yaw) {
     const int wrapped = yaw & 65535;
     return wrapped >= 32768 ? wrapped - 65536 : wrapped;
+}
+
+void get_aim_mode(Vm& vm, Frame& f, Object* move, uint8_t* result) {
+    const bool check_view = vm.get_bool(f);
+    vm.finish(f);
+    auto& w = *vm.world;
+    // UTdMove (0x011f2d70) normally returns the configured AimMode.
+    // UTdMove_Climb (0x011f30e0) also checks for looking over a shoulder.
+    auto mode = w.get_byte(move, "AimMode");
+    if (check_view && move->is_a(w.linker().find_class("TdGame.TdMove_Climb"))) {
+        auto* pawn = w.get_object(move, "PawnOwner");
+        if (auto* controller = w.get_object(pawn, "Controller")) {
+            const int yaw = signed_yaw(w.get_rot(controller, "Rotation").yaw - w.get_rot(pawn, "Rotation").yaw);
+            auto* p = w.prop_of(move, "StartTurningAngle");
+            if (!p || p->pk != PropKind::Int) vm.fail(&f, "missing TdMove_Climb.StartTurningAngle");
+            int32_t turn;
+            std::memcpy(&turn, move->props + p->offset, sizeof turn);
+            if (yaw > turn) mode = 1;
+            if (yaw < -turn) mode = 0;
+        }
+    }
+    if (result) *result = mode;
 }
 
 void update_leg_matrix(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
@@ -1015,6 +1043,45 @@ void find_ledge(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     if (result) std::memcpy(result, &found, sizeof found);
 }
 
+// CheckContextMove runs inside PlayerTick. Give the native the current
+// world's nonblocking brushes only for the lifetime of that input tick.
+struct LadderQueries {
+    MeWorld& session;
+    const MeLadders& ladders;
+    static thread_local const LadderQueries* current;
+    const LadderQueries* previous;
+    LadderQueries(MeWorld& s, const MeLadders& l) : session(s), ladders(l), previous(current) { current = this; }
+    ~LadderQueries() { current = previous; }
+};
+thread_local const LadderQueries* LadderQueries::current = nullptr;
+
+// UTdMove_GrabTransfer 0x01208060 -> 0x012053a0. A ladder has no source
+// ledge. Find both handholds from the current grip, even if a previous
+// transfer left a look-at point in MoveLedgeLocation.
+bool ladder_exit_lip(World& w, Object* pawn, Object* move, uint8_t hint, int yaw, Lip& lip) {
+    const auto body = actor_shape(w, pawn->cls->cdo).half_extent;
+    const float width = .5f * w.get_float(move, "HandPlantExtentCheckWidth");
+    const float reach = hint == 3 ? 2 * body.x : w.get_float(move, "Allowed2DTransferDistance");
+    const Vec3 extent{width, width, w.get_float(move, "HandPlantExtentCheckHeight")};
+    const float x = UeMath::get().cos_u(yaw), y = UeMath::get().sin_u(yaw);
+    auto pos = w.get_vec(pawn, "Location");
+    pos.z += w.get_float(move, "HandPlantCheckHeight") + (hint == 3 ? body.z : -body.z);
+    const auto hand = [&](float offset, Lip& out) {
+        const Vec3 a{pos.x - y*offset, pos.y + x*offset, pos.z};
+        return trace_lip(w, pawn, a, {a.x + x*reach, a.y + y*reach, a.z}, extent, out);
+    };
+    Lip other{};
+    if (!hand(width - body.x, lip) || !hand(body.x - width, other)) return false;
+    const auto dot = [](Vec3 a, Vec3 b) { return a.x*b.x + a.y*b.y + a.z*b.z; };
+    const Vec3 delta{other.edge.x - lip.edge.x, other.edge.y - lip.edge.y, other.edge.z - lip.edge.z};
+    if (std::fabs(dot(lip.up, other.up)) < .99f ||
+        std::fabs(dot(lip.up, delta)) > .25f * detmath::sqrt(dot(delta, delta))) return false;
+    lip.edge = {lip.edge.x + .5f*delta.x, lip.edge.y + .5f*delta.y, lip.edge.z + .5f*delta.z};
+    if (hint != 3) return dot(lip.normal, w.get_vec(pawn, "MoveNormal")) <= .99f;
+    const float rise = lip.edge.z - w.get_vec(pawn, "MoveLedgeLocation").z;
+    return rise >= 1.f && rise <= w.get_float(move, "AllowedZTransferDistance");
+}
+
 void grab_transfer(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     Vec3 scratch[4]{};
     uint8_t* out[4];
@@ -1033,6 +1100,34 @@ void grab_transfer(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     auto hint = w.get_byte(pawn, "MoveActionHint");
     if ((hint == 3 && std::abs(yaw) > 8192) || (hint == 1 && (yaw < -16384 || yaw > 8192)) ||
         (hint == 2 && (yaw < -8192 || yaw > 16384)) || hint > 3) hint = 0;
+    Vec3 ladder[3];
+    auto* q = LadderQueries::current;
+    if (q && &q->session.world == &w && q->ladders.transfer(q->session, pawn, move, hint, ladder)) {
+        w.set_byte(move, "TransferHint", hint);
+        for (int i = 0; i < 3; ++i) std::memcpy(out[i], &ladder[i], sizeof(Vec3));
+        if (result) put_bool(result, true);
+        return;
+    }
+    const auto to_ledge = [&](const Lip& lip, float radius, float height) {
+        const float distance = relative_extent(radius, lip.normal.x, lip.normal.y);
+        const Vec3 dest{lip.edge.x + distance * lip.normal.x, lip.edge.y + distance * lip.normal.y,
+                        lip.edge.z - height};
+        const Vec3 values[]{dest, lip.normal, lip.edge, lip.up};
+        for (int i = 0; i < 4; ++i) std::memcpy(out[i], &values[i], sizeof(Vec3));
+        w.set_byte(move, "TransferMove", 14);
+        if (result) put_bool(result, true);
+    };
+    if (w.get_byte(pawn, "MovementState") == 21) {
+        if (!hint && signed_yaw(view.pitch - facing.pitch) > 4096 && std::abs(yaw) < 8192) hint = 3;
+        w.set_byte(move, "TransferHint", hint);
+        const int angle = hint ? facing.yaw + (hint == 1 ? -16384 : hint == 2 ? 16384 : 0) : view.yaw;
+        Lip lip{};
+        if (ladder_exit_lip(w, pawn, move, hint, angle, lip)) {
+            const auto body = actor_shape(w, pawn->cls->cdo).half_extent;
+            to_ledge(lip, body.x, w.get_vec(move_at(w, pawn, 3), "GrabDesiredLedgeOffset").z);
+        }
+        return;
+    }
     if (!hint && signed_yaw(view.pitch - facing.pitch) > 4096 && std::abs(yaw) < 16382) hint = 3;
     w.set_byte(move, "TransferHint", hint);
     if (!hint) return;
@@ -1051,14 +1146,7 @@ void grab_transfer(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     if (!trace_lip(w, pawn, start, end, {width, width, hint == 3 ? rise * .5f : rise}, lip) ||
         std::fabs(lip.edge.z - edge.z) > rise || (hint == 3 && lip.edge.z <= edge.z + width)) return;
     const auto offset = w.get_vec(move_at(w, pawn, 14), "GrabDesiredLedgeOffset");
-    const float distance = relative_extent(offset.x, lip.normal.x, lip.normal.y);
-    const Vec3 dest{lip.edge.x + distance * lip.normal.x, lip.edge.y + distance * lip.normal.y,
-                    lip.edge.z - offset.z};
-    const Vec3 values[]{dest, lip.normal, lip.edge, lip.up};
-    for (int i = 0; i < 4; ++i) std::memcpy(out[i], &values[i], sizeof(Vec3));
-    w.set_byte(move, "TransferMove", 14);
-    const uint32_t yes = 1;
-    if (result) std::memcpy(result, &yes, sizeof yes);
+    to_ledge(lip, offset.x, offset.z);
 }
 
 bool try_wall_climb(World& w, Object* pawn, const Lip& lip, bool has_top) {
@@ -1329,7 +1417,10 @@ void advance_precise(World& w, Object* pawn, Object* move, float dt) {
         SweepHit hit;
         if (collision_world()->sweep_cylinder(pos, next, extent.x, extent.z, &hit)) {
             w.set_bool(move, "bUsePreciseLocation", false);
-            w.event(move, "FailedToReachPreciseLocation");
+            if (w.get_byte(pawn, "MovementState") == 21) {
+                w.set_vec(pawn, "Location", hit.location);
+                w.event(move, "HitWall");
+            } else w.event(move, "FailedToReachPreciseLocation");
             return;
         }
     }
@@ -1383,9 +1474,11 @@ void tick_move(World& w, Object* pawn, float dt) {
             set_move(w, pawn, 2);
     }
     const auto state = w.get_byte(pawn, "MovementState");
-    if ((state == 14 || state == 8 || state == 9) && w.get_byte(pawn, "Physics") == PHYS_Falling)
+    if (state == 21) me_tick_climb(w, pawn, active_move(w, pawn), dt);
+    if ((state == 14 || state == 8 || state == 9 || state == 22) && w.get_byte(pawn, "Physics") == PHYS_Falling)
         align_falling(w, pawn, active_move(w, pawn), dt);
-    if (state == 7 || state == 8 || state == 9 || state == 11 || state == 18 || state == 27)
+    if (state == 7 || state == 8 || state == 9 || state == 11 || state == 18 || state == 27 ||
+        state == 21 || state == 22 || state == 31)
         advance_precise(w, pawn, active_move(w, pawn), dt);
     if (state == 4 || state == 5) advance_wall_run(w, pawn, active_move(w, pawn), dt);
     if (state == 6) advance_wall_climb(w, pawn, active_move(w, pawn), dt);
@@ -1498,6 +1591,9 @@ MeParkourInput::MeParkourInput(Linker& linker) {
     auto* type = linker.find_class("Engine.AnimSequence");
     if (!type) throw std::runtime_error("missing AnimSequence");
     const Name retain[]{names().make("StandTurn180Right"), names().make("RunTurn180"),
+                        names().make("LadderEnterTop"), names().make("LadderExitTopLeftHand"),
+                        names().make("LadderExitTopRightHand"), names().make("PipeExitTopLeftHand"),
+                        names().make("PipeExitTopRightHand"),
                         names().make("fallinglandroll"), names().make("landingroll"),
                         names().make("HangHeaveUp"), names().make("HangFreeHeaveUp"),
                         names().make("HangFoldedHeaveUp"), names().make("HangHeaveUpToCrouch"),
@@ -1535,7 +1631,8 @@ void MeParkourInput::apply_root_motion(World& w, Object* pawn) {
     const auto state = w.get_byte(pawn, "MovementState");
     const bool turning = state == 24 && w.get_bool(pawn, "bIsUsingRootRotation");
     auto* mesh = component(w, pawn, "Mesh");
-    if (!turning && !((state == 10 || state == 91) && mesh && w.get_byte(mesh, "RootMotionMode") == 3)) {
+    const bool ladder = state == 21 || state == 22;
+    if (!turning && !((state == 10 || state == 91 || ladder) && mesh && w.get_byte(mesh, "RootMotionMode") == 3)) {
         last_clip_ = nullptr;
         return;
     }
@@ -1560,7 +1657,10 @@ void MeParkourInput::apply_root_motion(World& w, Object* pawn) {
         // the missing slot delta, in the PC rig's (+Z forward, -Y up) axes.
         const auto v = w.get_vec(mesh, "RootMotionVelocity");
         if (state == 91 && (v.x || v.y || v.z)) return;
-        const auto yaw = w.get_rot(pawn, "Rotation").yaw;
+        // LadderEnterTop's translation stays in its starting frame as the
+        // root turns the pawn through 180 degrees to face the ladder.
+        const auto yaw = state == 22 ? w.get_rot(w.get_object(move, "Ladder"), "Rotation").yaw + 32768
+                                     : w.get_rot(pawn, "Rotation").yaw;
         const float x = UeMath::get().cos_u(yaw), y = UeMath::get().sin_u(yaw);
         const float forward = to.z - from.z, right = to.x - from.x;
         const Vec3 delta{x*forward - y*right, y*forward + x*right, state == 91 ? 0.f : from.y - to.y};
@@ -1576,9 +1676,13 @@ void MeParkourInput::apply_root_motion(World& w, Object* pawn) {
                 end = hit.location;
         }
         w.set_vec(pawn, "Location", end);
-        return;
+        // The PC top exit changes to Walking through the sequence's
+        // OnCeaseRelevant -> TdPawn -> TdMove_Climb callback.
+        if (state == 21 && !w.get_bool(node, "bPlaying"))
+            w.event(node, "OnCeaseRelevant");
+        if (state != 22 || !w.get_bool(pawn, "bIsUsingRootRotation")) return;
     }
-    // Both PC turn clips use the authored root's Y axis. Integrate the
+    // The PC turn clips use the authored root's Y axis. Integrate the
     // sampled delta only while UseRootRotation is enabled by the script.
     auto root_yaw = [](Quat q) { return ue_round(detmath::atan2(q.y, q.w) * (65536.f / 3.1415926535897932f)); };
     const int delta = signed_yaw(root_yaw(q1) - root_yaw(q0));
@@ -1809,8 +1913,9 @@ bool MeParkourInput::check_ledgewalk(World& w, Object* pawn, Vec3 pos, Vec3 exte
 void MeParkourInput::check_traversal(MeWorld& session, Object* pawn, float dt) {
     auto& w = session.world;
     if (!volumes_ready_) {
-        // SP00 has multiple ledges, one beam and one zipline.
+        // SP00 has multiple ledges and ladders, one beam and one zipline.
         auto* ledge = w.linker().find_class("TdGame.TdLedgeWalkVolume");
+        auto* ladder = w.linker().find_class("TdGame.TdLadderVolume");
         auto* beam = w.linker().find_class("TdGame.TdBalanceWalkVolume");
         auto* zip = w.linker().find_class("TdGame.TdZiplineVolume");
         for (auto* a : w.actors()) {
@@ -1819,15 +1924,18 @@ void MeParkourInput::check_traversal(MeWorld& session, Object* pawn, float dt) {
                 if (shape.valid())
                     ledges_.push_back({a, shape.location, shape.half_extent, w.get_bool(a, "bPhysicsOnContact")});
             }
+            if (a && ladder && a->is_a(ladder)) ladders_.add(w, a);
             if (a && beam && a->is_a(beam)) beam_ = a;
             if (a && zip && a->is_a(zip)) zip_ = a;
         }
         volumes_ready_ = true;
     }
-    const auto pos = w.get_vec(pawn, "Location");
-    const auto extent = actor_shape(w, pawn).half_extent;
-    if (!ledges_.empty() && check_ledgewalk(w, pawn, pos, extent, dt)) return;
     const auto state = w.get_byte(pawn, "MovementState");
+    const auto body = actor_shape(w, pawn);
+    if (ladders_.check(session, pawn, body, state)) return;
+    const auto pos = body.location;
+    const auto extent = body.half_extent;
+    if (!ledges_.empty() && check_ledgewalk(w, pawn, pos, extent, dt)) return;
     if ((state == 1 || state == 29) && beam_ && w.is_live(beam_)) {
         // The SP00 volume cook excludes balance brushes. Require the authored
         // spline AND walkable geometry at the foot of the moving cylinder.
@@ -1928,6 +2036,7 @@ bool MeParkourInput::tick(MeWorld& session, const PadSample& sample) {
     auto* pawn = w.get_object(player->controller(), "Pawn");
     const uint8_t physics = w.get_byte(pawn, "Physics");
     const auto origin = w.get_vec(pawn, "Location");
+    const LadderQueries queries(session, ladders_);
     const bool gameplay = w.tick(sample.dt, [&](bool active, float& dt) {
         player->begin_frame();
         if (active) {
@@ -1984,6 +2093,7 @@ void register_me_parkour_natives(World& world, Vm& vm) {
     // parameters while running. Use the existing engine lifecycle for both.
     if (!world.particle_life()) world.enable_particle_life({});
     register_particle_natives(vm, world);
+    register_me_ladder_natives(vm);
     // SP00 installs its own line-of-sight queries before registering moves.
     for (const char* path : {"TdGame.TdPlayerController.GetMeleeTarget", "TdGame.TdPlayerController.GetAATarget"}) {
         auto* fn = static_cast<Function*>(vm.linker().find(path, "Function"));
@@ -2003,6 +2113,7 @@ void register_me_parkour_natives(World& world, Vm& vm) {
         {"TdGame.TdMove.MovementTraceForBlockingBetweenActors", trace_between_actors},
         {"TdGame.TdMove.CalculateRelativeExtent", calculate_relative_extent},
         {"TdGame.TdMove.GetMovementExclusionVolume", exclusion_volume},
+        {"TdGame.TdMove.GetAimMode", get_aim_mode},
         {"TdGame.TdMove_WallRun.FindWallForward", find_wall<false>},
         {"TdGame.TdMove_WallRun.FindWallSide", find_wall<true>},
         {"TdGame.TdMove_Grab.CheckWallLegPlacement", check_legs},
