@@ -208,10 +208,13 @@ void set_difficulty(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
     }
 }
 
+float mobility_multiplier(World& w, Object* pawn) {
+    return std::clamp(1.f - w.get_float(pawn, "TaserDamageLevel") * .01f, 0.f, 1.f);
+}
+
 void mobility(Vm& vm, Frame& f, Object* pawn, uint8_t* result) {
     vm.finish(f);
-    const float level = vm.world->get_float(pawn, "TaserDamageLevel");
-    const float value = std::clamp(1.f - level * .01f, 0.f, 1.f);
+    const float value = mobility_multiplier(*vm.world, pawn);
     if (result) std::memcpy(result, &value, sizeof value);
 }
 
@@ -354,10 +357,10 @@ struct PawnCurve {
     }
 };
 
-float ground_drag(World& w, Object* pawn) {
+float ground_friction(World& w, Object* pawn) {
     auto* volume = w.get_object(pawn, "PhysicsVolume");
     if (!volume) volume = w.get_object(w.world_info(), "DefaultPhysicsVolume");
-    return .1f * (volume ? w.get_float(volume, "GroundFriction") : kDefaultGroundFriction);
+    return volume ? w.get_float(volume, "GroundFriction") : kDefaultGroundFriction;
 }
 
 float quantize(float value) {
@@ -384,7 +387,7 @@ Vec3 sprint_acceleration(World& w, Object* pawn, Vec3 dir, int turn, float dt) {
             acc.x += dx * rate;
             acc.y += dy * rate;
         }
-        const float drag = ground_drag(w, pawn);
+        const float drag = .1f * ground_friction(w, pawn);
         acc.x += v.x*drag;
         acc.y += v.y*drag;
         acc.z += v.z*drag;
@@ -393,15 +396,10 @@ Vec3 sprint_acceleration(World& w, Object* pawn, Vec3 dir, int turn, float dt) {
     return {quantize(acc.x - v.x*loss), quantize(acc.y - v.y*loss), quantize(acc.z - v.z*loss)};
 }
 
-template<bool sprint>
-void movement_acceleration(Vm& vm, Frame& f, Object* pawn, uint8_t* result) {
-    const float forward = vm.get_float(f);
-    const float strafe = vm.get_float(f);
-    const int turn = vm.get_int(f);
-    const float dt = vm.get_float(f);
-    vm.finish(f);
-    auto& w = *vm.world;
-    const auto rot = w.get_rot(pawn, "Rotation");
+Vec3 player_acceleration(World& w, Object* pawn, const MeNativeState::WalkInput& input,
+                         float dt, bool sprint, bool substep) {
+    const auto rot = input.rotation;
+    const float forward = input.forward, strafe = input.strafe;
     float x[3], y[3], z[3];
     rot_axes(rot.pitch, rot.yaw, rot.roll, x, y, z);
     Vec3 direction{forward*x[0] + strafe*y[0], forward*x[1] + strafe*y[1], forward*x[2] + strafe*y[2]};
@@ -412,20 +410,21 @@ void movement_acceleration(Vm& vm, Frame& f, Object* pawn, uint8_t* result) {
     } else {
         const float scale = 1.f / detmath::sqrt(size2);
         direction = {direction.x*scale, direction.y*scale, direction.z*scale};
-        if (sprint) {
-            if (!(dt > 0.f)) vm.fail(&f, "invalid sprint delta");
-            acc = sprint_acceleration(w, pawn, direction, turn, dt);
-            if (result) std::memcpy(result, &acc, sizeof acc);
-            return;
-        }
+        const Vec3 v = w.get_vec(pawn, "Velocity");
+        // PlayerWalking.PlayerMove tests forward velocity along WalkDirection.
+        // A held sprint from rest can cross that threshold on the first step.
+        if (substep)
+            sprint = input.sprint_allowed && v.x*direction.x + v.y*direction.y + v.z*direction.z > 0.f;
+        if (sprint) return sprint_acceleration(w, pawn, direction, input.turn, dt);
         auto dot = [](const float* axis, Vec3 v) { return axis[0]*v.x + axis[1]*v.y + axis[2]*v.z; };
         const float along = dot(x, direction);
         const float base = w.get_float(pawn, "SpeedMaxBaseVelocity");
         const float minimum = w.get_float(pawn, "SpeedMinBaseVelocity");
         float energy = w.get_float(pawn, "SpeedSprintEnergy");
-        if (energy > 0.f) {
+        // The script's native already applied the entire frame of decay.
+        if (energy > 0.f && !substep) {
             const auto decay = w.get_float(pawn, "SpeedEnergyDecelerationTime");
-            if (!(decay > 0.f)) vm.fail(&f, "invalid sprint deceleration time");
+            if (!(decay > 0.f)) throw VmError{"invalid sprint deceleration time"};
             const float alignment = std::clamp(along, 0.f, .9f);
             const float loss = 1.f - detmath::pow(alignment, w.get_float(pawn, "SpeedEnergyDecelerationExponent"));
             energy = std::max(0.f, energy - (w.get_float(pawn, "GroundSpeed") - base) * loss / decay * dt);
@@ -434,18 +433,46 @@ void movement_acceleration(Vm& vm, Frame& f, Object* pawn, uint8_t* result) {
         // Keep the minimum speed in the normalized direction; scale only
         // the remaining speed by stick deflection. Ground drag is absent in air.
         const float extra = base - minimum + energy;
-        const Vec3 v = w.get_vec(pawn, "Velocity");
         const float ax = (along*minimum + forward*extra - dot(x, v)) *
                          w.get_float(pawn, "SpeedWalkVelocityAccelerationFactor");
         const float ay = (dot(y, direction)*minimum + strafe*extra - dot(y, v)) *
                          w.get_float(pawn, "SpeedStrafeVelocityAccelerationFactor");
-        const float drag = w.get_byte(pawn, "Physics") == PHYS_Falling ? 0.f : ground_drag(w, pawn);
+        const float drag = w.get_byte(pawn, "Physics") == PHYS_Falling ? 0.f : .1f * ground_friction(w, pawn);
         auto axis = [&](int i, float speed) {
             return quantize(ax*x[i] + ay*y[i] + drag*speed);
         };
         acc = {axis(0, v.x), axis(1, v.y), axis(2, v.z)};
     }
-    if (result) std::memcpy(result, &acc, sizeof acc);
+    return acc;
+}
+
+template<bool sprint>
+void movement_acceleration(Vm& vm, Frame& f, Object* pawn, uint8_t* result) {
+    MeNativeState::WalkInput input;
+    input.forward = vm.get_float(f);
+    input.strafe = vm.get_float(f);
+    input.turn = vm.get_int(f);
+    const float dt = vm.get_float(f);
+    vm.finish(f);
+    if (sprint && !(dt > 0.f)) vm.fail(&f, "invalid sprint delta");
+    auto& w = *vm.world;
+    input.rotation = w.get_rot(pawn, "Rotation");
+    input.acceleration = player_acceleration(w, pawn, input, dt, sprint, false);
+    if (result) std::memcpy(result, &input.acceleration, sizeof input.acceleration);
+
+    auto* player = w.local_player();
+    if (!vm.me_state || !player || w.get_object(player->controller(), "Pawn") != pawn) return;
+    auto& walk = vm.me_state->walk;
+    walk = {};
+    if (w.get_byte(pawn, "Physics") != PHYS_Walking || w.get_byte(pawn, "MovementState") != 1 ||
+        (!input.forward && !input.strafe)) return;
+    input.controller = player->controller();
+    input.pawn = pawn;
+    input.frame = w.frame();
+    input.origin = w.get_vec(pawn, "Location");
+    input.sprint_allowed = input.forward > w.get_float(input.controller, "InputMaxSprintHeightLimit") &&
+        w.get_float(input.controller, "InputSize") > w.get_float(input.controller, "InputMaxSprintRaduisLimit");
+    walk = input;
 }
 
 void update_arms(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
@@ -1318,6 +1345,64 @@ void td_ai_get_combat_distance(Vm& vm, Frame& f, Object* controller, uint8_t* re
     if (result) std::memcpy(result, &distance, sizeof distance);
 }
 }  // namespace
+
+void me_resample_walk(World& w, Object* pawn, Vec3 origin, float dt) {
+    auto* session = w.vm().me_state;
+    auto* player = w.local_player();
+    if (!session || !player) return;
+    auto& input = session->walk;
+    if (input.frame != w.frame() - 1 || input.pawn != pawn || input.controller != player->controller() ||
+        w.get_object(input.controller, "Pawn") != pawn || w.get_object(pawn, "Controller") != input.controller ||
+        w.get_bool(input.controller, "bIsStopping")) return;
+    // A restart can reuse the same pawn. Never resurrect an input after a
+    // teleport, a script acceleration override or a change of possession.
+    const auto acc = w.get_vec(pawn, "Acceleration");
+    if (origin.x != input.origin.x || origin.y != input.origin.y || origin.z != input.origin.z ||
+        acc.x != input.acceleration.x || acc.y != input.acceleration.y || acc.z != input.acceleration.z) return;
+    input.acceleration = player_acceleration(w, pawn, input, dt, false, true);
+    w.set_vec(pawn, "Acceleration", input.acceleration);
+}
+
+Vec3 me_walk_velocity(World& w, Object* pawn, Vec3 v, Vec3 acc, Vec3 floor, float ground_speed, float dt) {
+    // ATdPlayerPawn::physWalking (0x012bf102..0x012bf30d) projects the
+    // floor gradient onto the current heading before calling CalcVelocity.
+    // Floor stores the contact point in this port, so use the sweep normal.
+    const float speed2 = v.x*v.x + v.y*v.y;
+    const float slope2 = floor.x*floor.x + floor.y*floor.y;
+    float grade = 0.f;
+    if (speed2 >= 1.e-8f && slope2 >= 1.e-8f) {
+        const float uphill = -(v.x*floor.x + v.y*floor.y) / detmath::sqrt(speed2*slope2);
+        grade = uphill * detmath::sqrt(std::max(0.f, 1.f - floor.z*floor.z));
+    }
+    Array moves(pawn, "Moves", PropKind::Object);
+    auto* move = moves.values.num > 1 ? static_cast<Object**>(moves.values.data)[1] : nullptr;
+    const float mobility = mobility_multiplier(w, pawn) * (move ? w.get_float(move, "SpeedModifier") : 1.f);
+    const float modifier = move ? w.get_float(move, "FrictionModifier") : 1.f;
+    const float scale = w.get_float(pawn, grade >= 0.f ? "UpwardWalkFrictionScale" : "DownwardWalkFrictionScale");
+    const float friction = ground_friction(w, pawn) * std::clamp((1.f + grade*scale) * modifier,
+        w.get_float(pawn, "MinWalkFrictionModify"), w.get_float(pawn, "MaxWalkFrictionModify"));
+
+    // The acceleration natives include +0.1 * GroundFriction * v. The
+    // matching subtraction in 0x012b3ac3 is essential to follow the cooked
+    // speed curve. Braking instead uses the normal substepped stop rule.
+    const float size2 = acc.x*acc.x + acc.y*acc.y;
+    if (size2 > 0.f) {
+        const float rate = mobility * w.get_float(pawn, "AccelRate");
+        const float force = size2 > rate*rate ? rate / detmath::sqrt(size2) : 1.f;
+        v.x = v.x - v.x*friction*dt*.1f + acc.x*force*dt;
+        v.y = v.y - v.y*friction*dt*.1f + acc.y*force*dt;
+    } else {
+        v = brake_walking_velocity(v, dt, friction * w.get_float(pawn, "BrakingFrictionStrength"));
+    }
+    const float maximum = ground_speed * mobility;
+    const float final2 = v.x*v.x + v.y*v.y;
+    if (final2 > maximum*maximum) {
+        const float factor = maximum / detmath::sqrt(final2);
+        v.x *= factor;
+        v.y *= factor;
+    }
+    return v;
+}
 
 void register_me_player_natives(Vm& vm) {
     const struct { const char* name; NativeFn fn; } entries[] = {

@@ -46,16 +46,19 @@ void check_sp00_arc(int hz, int run_ticks, const char* data, const char* alc) {
     const Vec3 launch = w.get_vec(pawn, "Velocity"), start = w.get_vec(pawn, "Location");
     CHECK_NEAR(launch.z, 630, .01);
     if (run_ticks == 2 * hz) {
-        CHECK_NEAR(approach.x, 720, .01);
-        CHECK_NEAR(launch.x, 820, .01);
-    } else if (run_ticks) CHECK(approach.x > 400 && launch.x >= approach.x);
+        // PlayerMove supplies the next tick's acceleration. The final
+        // walking step precedes Jump, which adds 100 to the two-second
+        // light-weapon curve speed, not to the seven-second speed cap.
+        CHECK_NEAR(approach.x, hz == 30 ? 598.72f : 599.55f, .05);
+        CHECK_NEAR(launch.x, 600.37f + 100.f, .05);
+    } else if (run_ticks) CHECK_NEAR(launch.x, 428.39f + 100.f, .05);
     else CHECK_NEAR(launch.x, 0, .01);
     PlayerCameraPOV view;
     if (!session.player_view(view, why)) throw std::runtime_error(why);
     float last = start.z, peak = 0, max_dz = 0, max_camera_dz = 0;
     bool down = false;
     int landed = 0;
-    float distance = 0;
+    float distance = 0, travel = 0, vx = launch.x;
     for (int i = 1; i <= 2 * hz; ++i) {
         if (i * 10 >= hz) {
             pad.buttons = 0;
@@ -64,6 +67,13 @@ void check_sp00_arc(int hz, int run_ticks, const char* data, const char* alc) {
         CHECK(session.tick_pad(pad));
         const auto pos = w.get_vec(pawn, "Location");
         const auto vel = w.get_vec(pawn, "Velocity");
+        if (!landed) {
+            // The landing event can brake after moving. By then the stick
+            // is neutral, so the final airborne step still uses the old vx.
+            const float next = w.get_byte(pawn, "Physics") == PHYS_Walking ? vx : vel.x;
+            travel += .5f * (vx + next) * pad.dt;
+            vx = next;
+        }
         const float dz = pos.z - last;
         const float camera = view.location.z;
         if (!session.player_view(view, why)) throw std::runtime_error(why);
@@ -93,9 +103,8 @@ void check_sp00_arc(int hz, int run_ticks, const char* data, const char* alc) {
     }
     CHECK(down);
     CHECK_NEAR(peak, 124.f, .05);
-    // Air steering on the first input samples adds less than one unit
-    // of travel before the full landing tick at 0.8 seconds.
-    CHECK_NEAR(distance, launch.x * .8f, run_ticks ? 1.f : .01f);
+    // Include the remaining forward input in the airborne displacement.
+    CHECK_NEAR(distance, travel, .05f);
     CHECK(landed == int(std::ceil(2.f * launch.z * hz / 1600.f)));
     CHECK(w.get_byte(pawn, "MovementState") == 1 && pawn_movement_info(pawn).on_floor);
     CHECK(pawn_movement_info(pawn).landings == landings + 1);
@@ -155,6 +164,87 @@ TEST(me_parkour_sp00_jump_trajectories) {
     if (!data || !alc) return;
     for (int hz : {30, 60})
         for (int ticks : {0, hz / 2, 2 * hz}) check_sp00_arc(hz, ticks, data, alc);
+}
+
+static void check_sp00_run_input(const char* data, const char* alc, int hz) {
+    MeRuntime runtime;
+    if (!runtime.boot(data, "INT", [](const auto&) {}, MeRuntime::Use::PrepareWorld))
+        throw std::runtime_error("SP00 run boot failed");
+    MeWorld session(runtime);
+    std::string why;
+    if (!session.prepare(alc, why)) throw std::runtime_error(why);
+    const auto game = session.start();
+    auto* pawn = game.pawn;
+    auto* pc = game.player_controller;
+    if (!game.error.empty() || !pawn || !game.player_input || !pc) throw std::runtime_error("SP00 run start failed");
+    auto& w = session.world;
+    PadSample pad{};
+    pad.dt = 1.f / hz;
+    for (int i = 0; i < hz; ++i) CHECK(session.tick_pad(pad));
+    w.set_vec(pawn, "Location", {-4813.f, -7900.f, 5850.f});
+    w.set_rot(pawn, "Rotation", {});
+    w.set_rot(pawn, "DesiredRotation", {});
+    w.set_rot(pc, "Rotation", {});
+    CHECK(place_pawn_on_floor(w, pawn));
+    auto speed = [&] { return w.get_vec(pawn, "Velocity").x; };
+    auto hold = [&](int ly, int ticks) {
+        pad.ly = ly;
+        for (int i = 0; i < ticks; ++i) CHECK(session.tick_pad(pad));
+    };
+    // Neighbouring pad bytes straddle PlayerWalking's strict 0.7 gate.
+    // The light curve gives 387.42 and 524.11 after 24 and 60 steps.
+    hold(32, 1 + 2 * hz / 5);
+    CHECK_NEAR(w.get_float(game.player_input, "aForward"), .70588f, .0001f);
+    CHECK_NEAR(speed(), 387.42f, .05f);
+    hold(32, 3 * hz / 5);
+    CHECK_NEAR(speed(), 524.11f, .05f);
+    hold(128, hz);
+    CHECK_NEAR(speed(), 0.f, .01f);
+    CHECK_NEAR(w.get_float(pawn, "SpeedSprintEnergy"), 0.f, .01f);
+    hold(33, hz + 1);
+    CHECK_NEAR(w.get_float(game.player_input, "aForward"), .69669f, .0001f);
+    CHECK_NEAR(speed(), 281.55f, .05f);
+
+    // A diagonal run must also be steerable and stoppable at both rates.
+    pad.lx = 142;
+    hold(12, hz);
+    CHECK(speed() > 500.f && w.get_vec(pawn, "Velocity").y > 40.f);
+    pad.lx = 128;
+    hold(255, hz / 2);
+    CHECK(speed() < -300.f);
+    hold(128, hz);
+    CHECK_NEAR(speed(), 0.f, .01f);
+    CHECK_NEAR(w.get_vec(pawn, "Velocity").y, 0.f, .01f);
+
+    // Keep an actual pending PlayerMove sample, then exercise the cases
+    // where it must not be used by a second physics substep.
+    hold(12, hz / 2);
+    const auto origin = w.get_vec(pawn, "Location");
+    const auto acc = w.get_vec(pawn, "Acceleration");
+    CHECK(acc.x > 0.f);
+    CHECK(!w.tick(pad.dt, [](bool, float&) { return false; }));
+    w.set_vec(pawn, "Velocity", {});
+    w.set_object(pawn, "Controller", nullptr);
+    me_resample_walk(w, pawn, origin, 1.f / 60);
+    CHECK_NEAR(w.get_vec(pawn, "Acceleration").x, acc.x, .001f);
+    w.set_object(pawn, "Controller", pc);
+    auto respawn = origin;
+    respawn.x += 100.f;
+    w.set_vec(pawn, "Location", respawn);
+    me_resample_walk(w, pawn, respawn, 1.f / 60);
+    CHECK_NEAR(w.get_vec(pawn, "Acceleration").x, acc.x, .001f);
+    w.set_vec(pawn, "Location", origin);
+    w.set_vec(pawn, "Acceleration", {});
+    me_resample_walk(w, pawn, origin, 1.f / 60);
+    CHECK_NEAR(w.get_vec(pawn, "Acceleration").x, 0.f, .001f);
+    CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
+}
+
+TEST(me_parkour_sp00_run_input) {
+    const char* data = std::getenv("ME_SP00_DATA");
+    const char* alc = std::getenv("ME_SP00_ALC");
+    if (!data || !alc) return;
+    for (int hz : {30, 60}) check_sp00_run_input(data, alc, hz);
 }
 
 static void check_sp00_falling_ledge(const char* data, const char* alc, int hz, bool near) {
@@ -303,7 +393,9 @@ static void check_sp00_roof_run(const char* data, const char* alc, int hz, float
     CHECK(place_pawn_on_floor(w, pawn));
     bool sliding = false;
     for (int i = -3; i < 100; ++i) {
-        pad.ly = i >= 0 && i < 67 ? 0 : 128;
+        // Continue walking on release. The PC sprint curve reaches the
+        // vent at ~570 u/s and leaves the slide just past its far edge.
+        pad.ly = i >= 0 && i < 82 ? 0 : 128;
         pad.buttons = i >= 42 && i < 67 ? MeL2 : 0;
         CHECK(session.tick_pad(pad));
         sliding |= w.get_byte(pawn, "MovementState") == 16;
@@ -362,7 +454,9 @@ static void check_sp00_traversal(const char* data, const char* alc, int hz, int 
     w.set_rot(pawn, "DesiredRotation", rot);
     w.set_rot(game.player_controller, "Rotation", rot);
     CHECK(place_pawn_on_floor(w, pawn));
-    const int press = zip ? 12 : wall ? 103 : 84;
+    // At 1.6 s the vault approach reaches x = -2366. The earlier 1.4 s
+    // takeoff reaches the rail only while descending, below vault height.
+    const int press = zip ? 12 : wall ? 103 : 96;
     const int release = press + (zip ? 14 : wall ? 32 : 15);
     int frames = 0;
     for (int i = -4; i < (zip ? 460 : 300); i += 60 / hz) {

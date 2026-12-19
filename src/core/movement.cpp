@@ -921,6 +921,9 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
         const Vec3 slide = take_slide_velocity(w, pawn, dt);
         vel = Vec3{root.translation.x / dt + slide.x, root.translation.y / dt + slide.y, 0.f};
         w.set_vec(pawn, "Acceleration", Vec3{vel.x / dt, vel.y / dt, 0.f});
+    } else if (!root.velocity_mode && w.linker().profile() == GameProfile::MirrorsEdge &&
+               w.get_byte(pawn, "MovementState") == 1 && pawn->is_a(w.linker().find_class("TdGame.TdPlayerPawn"))) {
+        vel = me_walk_velocity(w, pawn, vel, acc, info->floor_normal, ground_speed, dt);
     } else if (acc_size > 0.0001f) {
         // Acceleration is a force in uu/s^2, as APawn::physWalking integrates
         // it. The script already capped its size at Pawn.AccelRate.
@@ -2211,35 +2214,6 @@ void tick_alice_special_move(World& world, Object* pawn, float dt) {
     world.event(active, "PlayFall");
 }
 
-// A full forward stick starts with GetWalkAcceleration, then switches to
-// the speed-dependent sprint curve. Reusing the first sample for 33 ms
-// doubles the launch impulse. Resample the cooked native on substeps,
-// without running a second PlayerTick or replaying the button edges.
-static void resample_forward_run(World& w, Object* pawn, float dt) {
-    auto* player = w.local_player();
-    if (!player || w.get_object(player->controller(), "Pawn") != pawn ||
-        player->axis("aBaseY") < .999f || player->axis("aStrafe") || player->axis("aTurn") ||
-        vlen_xy(w.get_vec(pawn, "Acceleration")) == 0.f) return;
-    const bool walking = vlen_xy(w.get_vec(pawn, "Velocity")) < w.get_float(pawn, "SpeedMinBaseVelocity");
-    w.event_parms(pawn, walking ? "GetWalkAcceleration" : "GetSprintAcceleration",
-        [&](Function* fn, uint8_t* args) {
-            const float forward = 1.f;
-            auto* input = fn->find_prop(names().make("aForward"));
-            auto* delta = fn->find_prop(names().make("DeltaTime"));
-            if (!input || !delta || input->pk != PropKind::Float || delta->pk != PropKind::Float)
-                throw VmError{"invalid TdPawn acceleration parameters"};
-            std::memcpy(args + input->offset, &forward, sizeof forward);
-            std::memcpy(args + delta->offset, &dt, sizeof dt);
-        },
-        [&](Function* fn, const uint8_t* args) {
-            Vec3 acc;
-            if (!fn->return_prop || fn->return_prop->size() != sizeof acc)
-                throw VmError{"invalid TdPawn acceleration result"};
-            std::memcpy(&acc, args + fn->return_prop->offset, sizeof acc);
-            w.set_vec(pawn, "Acceleration", acc);
-        }, true);
-}
-
 float tick_pawn(World& w, Object* pawn, float dt, int iterations) {
     if (!pawn || !pawn->props || dt <= 0.f) return 0.f;
     const uint8_t physics = w.get_byte(pawn, "Physics");
@@ -2264,14 +2238,15 @@ float tick_pawn(World& w, Object* pawn, float dt, int iterations) {
         perf::Zone z(perf::kPhysWalk);
         if (sliding) moved = phys_slide(w, pawn, dt, shape, &info, iterations);
         else if (floating) moved = phys_float(w, pawn, dt, shape, &info, iterations);
-        else if (me &&
-                 ((dt > 1.f / 40 && w.get_byte(pawn, "MovementState") == 1) ||
+        else if (me && ((dt > 1.f / 40 && w.get_byte(pawn, "MovementState") == 1) ||
                   (dt > 1.f / 60 && physics == PHYS_Walking && w.get_byte(pawn, "MovementState") == 16))) {
             const int count = std::clamp(int(std::round(dt * 60.f)), 2, 6);
             const float step = dt / count;
+            const auto origin = w.get_vec(pawn, "Location");
             for (int i = 0; i < count; ++i) {
-                if (i && w.get_byte(pawn, "MovementState") == 1) resample_forward_run(w, pawn, step);
                 const auto mode = w.get_byte(pawn, "Physics");
+                if (i && mode == PHYS_Walking && w.get_byte(pawn, "MovementState") == 1)
+                    me_resample_walk(w, pawn, origin, step);
                 if (mode == PHYS_Walking) moved += walk(step);
                 else if (mode == PHYS_Falling) moved += phys_falling(w, pawn, step, shape, &info);
                 else break;
