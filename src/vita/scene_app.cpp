@@ -56,83 +56,6 @@ void log_line(LogFn log, const char* fmt, ...) {
 }
 
 #ifdef ME_VITA
-void shape_look_stick(int& rx, int& ry, float sensitivity, bool invert_y) {
-    // Match me_stick's 15% radial deadzone, scale the active deflection by
-    // sensitivity, and encode back into bytes so me_stick recovers the scaled
-    // radial pair without clipping diagonals or jumping past a 30% band.
-    constexpr float deadzone = .15f;
-    const float x = float(rx - 128) / (rx < 128 ? 128.f : 127.f);
-    const float y = float(ry - 128) / (ry < 128 ? 128.f : 127.f) * (invert_y ? -1.f : 1.f);
-    const auto stick = me_stick(x, y);
-    const float sx = stick[0] * sensitivity;
-    const float sy = stick[1] * sensitivity;
-    const float mag = std::sqrt(sx * sx + sy * sy);
-    if (mag <= 1e-6f) {
-        rx = ry = 128;
-        return;
-    }
-    const float clamped = std::min(mag, 1.f);
-    const float encoded = deadzone + (1.f - deadzone) * clamped;
-    const float scale = encoded / mag;
-    const float ex = std::clamp(sx * scale, -1.f, 1.f);
-    const float ey = std::clamp(sy * scale, -1.f, 1.f);
-    rx = std::clamp(128 + int(std::lround((ex < 0.f ? 128.f : 127.f) * ex)), 0, 255);
-    ry = std::clamp(128 + int(std::lround((ey < 0.f ? 128.f : 127.f) * ey)), 0, 255);
-}
-
-// At 30 Hz a complete press and release can occur between rendered frames.
-// Keep the latest analog position, but also deliver new button edges once.
-// Use actual simultaneous holds (never the union of taps) for the exit chord.
-struct LivePad {
-    SceCtrlData last{};
-    int failures = 0;
-    uint32_t pressed = 0;
-    uint32_t menu_consumed = 0;
-    uint32_t delivered = 0;
-    uint32_t deferred = 0;
-
-    LivePad() { last.lx = last.ly = last.rx = last.ry = 128; }
-
-    bool poll(SceCtrlData& pad) {
-        SceCtrlData history[8]{};
-        const int n = sceCtrlPeekBufferPositive(0, history, last.timeStamp ? 8 : 1);
-        pressed = 0;
-        if (n <= 0) {
-            if (++failures == 3) {
-                last.buttons = 0;
-                last.lx = last.ly = last.rx = last.ry = 128;
-            }
-            pad = last;
-            return false;
-        }
-        failures = 0;
-        const bool reversed = history[0].timeStamp > history[n - 1].timeStamp;
-        for (int i = 0; i < n; ++i) {
-            const auto& next = history[reversed ? n - 1 - i : i];
-            if (last.timeStamp && next.timeStamp <= last.timeStamp) continue;
-            pressed |= next.buttons & ~last.buttons;
-            last = next;
-        }
-        menu_consumed &= last.buttons & ~pressed;
-        pad = last;
-        return true;
-    }
-
-    uint32_t gameplay(bool paused, bool was_paused) {
-        if (paused) {
-            if (!was_paused) deferred |= pressed;
-            return 0;
-        }
-        // tick_pad detects changes against its last simulated frame. If a
-        // held button was released and re-pressed during a hitch or pause,
-        // report the release now and the second press on the next tick.
-        const uint32_t active = (last.buttons | pressed | deferred) & ~menu_consumed;
-        deferred = delivered & (pressed | deferred) & active;
-        delivered = active & ~deferred;
-        return delivered;
-    }
-};
-
 bool live_view_me(const SceneAppOptions& options, SceneBindingPlan& plan, Renderer& renderer,
                   Camera& camera, LogFn log, size_t* sp01_last_resolved) {
     PlayerCameraPOV view;
@@ -277,7 +200,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     MeHudGxm hud_stream;
     MeCharacters cast;
     auto* hud = options.me_hud;
-    LivePad live_pad;
+    MeLivePad<SceCtrlData> live_pad;
     uint32_t previous_menu_stick = 0;
     int previous_move = -1;
     int previous_track = -1;
@@ -285,6 +208,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     bool was_moving = false;
     bool have_position = false;
     Vec3 last_position{};
+    Vec3 stuck_origin{};
+    int stuck_frames = 0, next_stuck_log = 0;
     std::string previous_prompt, previous_subtitle, prev_sp01_checkpoint;
     bool npc_visible = false;
     bool first_person_visible = true;
@@ -422,7 +347,9 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         SceCtrlData pad{};
 #ifdef ME_VITA
         if (live_me) {
-            if (!live_pad.poll(pad)) ++pad_errors;
+            if (!live_pad.poll(pad, [](SceCtrlData* history, int count) {
+                    return sceCtrlPeekBufferPositive(0, history, count);
+                })) ++pad_errors;
         } else
 #endif
         if (sceCtrlPeekBufferPositive(0, &pad, 1) <= 0) {
@@ -508,7 +435,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 shape_look_stick(sample.rx, sample.ry, profile->look_sensitivity, profile->invert_y);
             // Resume on this tick. Suppress only the menu key until release.
             const auto buttons = live_pad.gameplay(paused, was_paused);
-            // Standard polling returns TRIGGER; L1/R1 are Ext2-only bits.
+            // Standard polling uses TRIGGER. Positive2 and Ext2 remap L/R to L1/R1.
             if (buttons & SCE_CTRL_LTRIGGER) sample.buttons |= MeL1;
             if (buttons & SCE_CTRL_RTRIGGER) sample.buttons |= MeL2;
             if (buttons & SCE_CTRL_RIGHT) sample.buttons |= MeR1;
@@ -632,7 +559,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             tick_us += simulated - tick;
             sync_us += now_us() - joined;
             auto& w = options.me_sp01 ? options.me_sp01->story().scene.world : options.me_world->world;
-            auto* pawn = w.get_object(w.local_player()->controller(), "Pawn");
+            auto* pc = w.local_player()->controller();
+            auto* pawn = w.get_object(pc, "Pawn");
             const int move = pawn ? w.get_byte(pawn, "MovementState") : -1;
             if (options.me_world) {
                 const int track = w.get_byte(w.get_object(w.world_info(), "Game"), "ActiveMovementChallenge");
@@ -658,14 +586,37 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             // root motion can move the pawn without reporting velocity.
             const auto pos = pawn ? w.get_vec(pawn, "Location") : last_position;
             const auto dx = pos.x - last_position.x, dy = pos.y - last_position.y, dz = pos.z - last_position.z;
-            const float distance_sq = dx*dx + dy*dy + dz*dz;
+            const float horizontal_sq = dx*dx + dy*dy;
+            const float distance_sq = horizontal_sq + dz*dz;
             was_moving = pawn && have_position && !paused && !was_paused &&
                          distance_sq > .01f && distance_sq < 1024.f * 1024.f;
+            // Reuse the movement telemetry. Only fetch reflected diagnostics
+            // on a log frame. Measure drift from the start of the hold so
+            // slow walking under five units per tick still counts as travel.
+            if (horizontal_sq >= 25.f || !log || !pawn || paused ||
+                (std::abs(sample.lx - 128) <= 32 && std::abs(sample.ly - 128) <= 32)) {
+                stuck_frames = 0;
+            } else {
+                if (!stuck_frames) stuck_origin = have_position ? last_position : pos;
+                const float x = pos.x - stuck_origin.x, y = pos.y - stuck_origin.y;
+                if (x*x + y*y >= 25.f) stuck_frames = 0;
+                else if (++stuck_frames >= 30 && frames >= next_stuck_log) {
+                    const auto vel = w.get_vec(pawn, "Velocity");
+                    log_line(log, "%s stuck frame=%d pos=%.1f,%.1f,%.1f state=%u phys=%u "
+                                  "ignMove=%u ignLook=%u stick=%d,%d btn=%u vel=%.1f,%.1f,%.1f",
+                             live_tag, frames + 1, pos.x, pos.y, pos.z, unsigned(move),
+                             unsigned(w.get_byte(pawn, "Physics")), unsigned(w.get_byte(pc, "bIgnoreMoveInput")),
+                             unsigned(w.get_byte(pc, "bIgnoreLookInput")), sample.lx, sample.ly,
+                             unsigned(sample.buttons), vel.x, vel.y, vel.z);
+                    next_stuck_log = frames + 60;
+                }
+            }
             last_position = pos;
             have_position = pawn != nullptr;
             if (move != previous_move) {
-                log_line(log, "%s move frame=%d state=%d pos=%.1f,%.1f,%.1f buttons=%u",
-                         live_tag, frames + 1, move, camera.x, camera.y, camera.z, unsigned(sample.buttons));
+                log_line(log, "%s move frame=%d state=%d pos=%.1f,%.1f,%.1f buttons=%u ign=%u",
+                         live_tag, frames + 1, move, camera.x, camera.y, camera.z, unsigned(sample.buttons),
+                         unsigned(w.get_byte(pc, "bIgnoreMoveInput")));
                 previous_move = move;
             }
             if ((frames + 1) % 60 == 0) {

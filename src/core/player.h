@@ -71,6 +71,84 @@ struct PadBindingAxis {
     operator float() const;
 };
 PadBindingAxis pad_binding_axis(int value, bool invert, float deadzone, float speed = 1.f);
+void shape_look_stick(int& rx, int& ry, float sensitivity, bool invert_y);
+
+// The Vita peeks overlapping histories at 30 Hz. Keep hardware levels separate
+// from levels observed by the last unpaused MeParkourInput::update. Sample is
+// SceCtrlData on device, or the same fields in a host replay.
+template<class Sample>
+struct MeLivePad {
+    Sample last{};
+    uint32_t pressed = 0, menu_consumed = 0;
+
+    MeLivePad() { neutral(); }
+
+    template<class Peek>
+    bool poll(Sample& pad, Peek peek) {
+        Sample history[8]{};
+        int n = peek(history, initialized ? 8 : 1);
+        pressed = 0;
+        // A tied history has no identifiable newest end. Ask for the
+        // current level alone instead of replaying ambiguous old edges.
+        if (n > 1 && history[0].timeStamp == history[n - 1].timeStamp)
+            n = peek(history, 1);
+        if (n <= 0) {
+            if (++failures == 3) {
+                neutral();
+                initialized = false;
+                deferred = menu_consumed = 0;
+            }
+            pad = last;
+            return false;
+        }
+        failures = 0;
+        const bool reversed = newer(history[0].timeStamp, history[n - 1].timeStamp);
+        for (int i = 0; i < n; ++i) {
+            const auto& next = history[reversed ? n - 1 - i : i];
+            // Only the newest level can correct a duplicate timestamp.
+            // Replaying the tail of an overlapping peek would invent taps.
+            if (initialized && !newer(next.timeStamp, last.timeStamp) &&
+                !(i == n - 1 && next.timeStamp == last.timeStamp)) continue;
+            pressed |= next.buttons & ~last.buttons;
+            last = next;
+            initialized = true;
+        }
+        menu_consumed &= last.buttons & ~pressed;
+        pad = last;
+        return true;
+    }
+
+    uint32_t gameplay(bool paused, bool was_paused) {
+        if (paused) {
+            // No simulation tick during the menu. A release must survive
+            // even if the same key is held again before resuming.
+            released_in_menu |= delivered & (~last.buttons | pressed);
+            deferred = 0;
+            return 0;
+        }
+        // Ignore completed menu taps. Resume with physical holds, except
+        // for the menu key itself, which stays consumed until released.
+        const uint32_t taps = was_paused ? 0 : pressed;
+        const uint32_t active = (last.buttons | taps | deferred) & ~menu_consumed;
+        deferred = delivered & (pressed | released_in_menu) & active;
+        released_in_menu = 0;
+        delivered = active & ~deferred;
+        return delivered;
+    }
+
+private:
+    static bool newer(uint64_t a, uint64_t b) {
+        return a != b && (a - b) < (uint64_t{1} << 63);
+    }
+    void neutral() {
+        last.buttons = 0;
+        last.lx = last.ly = last.rx = last.ry = 128;
+    }
+    bool initialized = false;
+    int failures = 0;
+    uint32_t delivered = 0, deferred = 0, released_in_menu = 0;
+};
+
 struct PlayerCameraPOV { Vec3 location{}; Rot3 rotation{}; float fov = 0.f; };
 bool read_camera_cache(Object* camera, PlayerCameraPOV* out);
 bool is_first_person_view(Vm& vm, Object* controller);

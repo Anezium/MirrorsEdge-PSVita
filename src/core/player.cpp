@@ -609,6 +609,33 @@ PadBindingAxis pad_binding_axis(int value, bool invert, float deadzone, float sp
     return {invert ? -v : v, deadzone, speed};
 }
 
+void shape_look_stick(int& rx, int& ry, float sensitivity, bool invert_y) {
+    // Default settings already reach me_stick unchanged. Avoid quantizing
+    // diagonals twice and doing extra square roots in the frame loop.
+    if (sensitivity == 1.f && !invert_y) return;
+    // Match me_stick's 15% radial deadzone, scale the active deflection by
+    // sensitivity, and encode back into bytes so me_stick recovers the scaled
+    // radial pair without clipping diagonals or jumping past a 30% band.
+    constexpr float deadzone = .15f;
+    const float x = pad_binding_axis(rx, false, 0).raw;
+    const float y = pad_binding_axis(ry, invert_y, 0).raw;
+    const auto stick = me_stick(x, y);
+    const float sx = stick[0] * sensitivity;
+    const float sy = stick[1] * sensitivity;
+    const float mag = std::sqrt(sx * sx + sy * sy);
+    if (mag <= 1e-6f) {
+        rx = ry = 128;
+        return;
+    }
+    const float clamped = std::min(mag, 1.f);
+    const float encoded = deadzone + (1.f - deadzone) * clamped;
+    const float scale = encoded / mag;
+    const float ex = std::clamp(sx * scale, -1.f, 1.f);
+    const float ey = std::clamp(sy * scale, -1.f, 1.f);
+    rx = std::clamp(128 + int(std::lround((ex < 0.f ? 128.f : 127.f) * ex)), 0, 255);
+    ry = std::clamp(128 + int(std::lround((ey < 0.f ? 128.f : 127.f) * ey)), 0, 255);
+}
+
 PadBindingAxis::operator float() const {
     if (std::fabs(raw) <= deadzone) return 0.f;
     return std::copysign((std::fabs(raw) - deadzone) / (1.f - deadzone), raw) * speed;

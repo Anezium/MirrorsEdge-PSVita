@@ -8,6 +8,7 @@
 
 #include "core/actor_collision.h"
 #include "core/me_sp01.h"
+#include "core/props.h"
 #include "core/ue_math.h"
 #include "test.h"
 
@@ -16,6 +17,125 @@ using namespace amr;
 namespace {
 int angle_delta(int current, int previous) {
     return ((current - previous + 32768) & 65535) - 32768;
+}
+
+struct Reading {
+    uint64_t timeStamp;
+    uint32_t buttons;
+    int lx = 128, ly = 128, rx = 128, ry = 128;
+};
+
+TEST(me_controls_30fps_history) {
+    MeLivePad<Reading> pad;
+    Reading level{};
+    auto poll = [&](std::initializer_list<Reading> samples) {
+        return pad.poll(level, [&](Reading* out, int count) {
+            if (samples.size() == 0) return -1;
+            if (count == 1) {
+                *out = *(samples.end() - 1);
+                return 1;
+            }
+            std::copy(samples.begin(), samples.end(), out);
+            return int(samples.size());
+        });
+    };
+    CHECK(poll({{UINT64_MAX - 2, 0}}));
+    // Newest first across a wrap, then the same overlapping peek oldest first.
+    CHECK(poll({{0, 0, 255}, {UINT64_MAX, MeL2}, {UINT64_MAX - 1, 0}}));
+    CHECK_EQ(level.lx, 255);
+    CHECK_EQ(level.buttons, 0u);
+    CHECK_EQ(pad.gameplay(false, false), MeL2);
+    CHECK(poll({{UINT64_MAX, MeL2}, {0, 0, 255}}));
+    CHECK_EQ(pad.gameplay(false, false), 0u);
+    CHECK(poll({{1, MeL1}, {1, 0, 64}}));
+    CHECK_EQ(level.lx, 64);
+    CHECK_EQ(pad.gameplay(false, false), 0u);
+    CHECK(poll({{1, MeL2}}));
+    CHECK_EQ(pad.gameplay(false, false), MeL2);
+    for (int i = 1; i <= 3; ++i) {
+        CHECK(!poll({}));
+        CHECK_EQ(pad.gameplay(false, false), i == 3 ? 0u : uint32_t(MeL2));
+    }
+    CHECK_EQ(level.lx, 128);
+    CHECK(poll({{0, MeL1}}));
+    CHECK_EQ(pad.gameplay(false, false), MeL1);
+}
+
+TEST(me_controls_30fps_gameplay_edges) {
+    MeLivePad<Reading> pad;
+    MeParkourInput input;
+    std::vector<std::string> events;
+    uint64_t stamp = 0;
+    bool paused = false;
+    auto frame = [&](std::initializer_list<uint32_t> levels, bool menu = false, uint32_t consumed = 0) {
+        Reading level{};
+        CHECK(pad.poll(level, [&](Reading* out, int count) {
+            CHECK(int(levels.size()) <= count);
+            for (auto mask : levels) *out++ = Reading{++stamp, mask};
+            return int(levels.size());
+        }));
+        pad.menu_consumed |= consumed;
+        const auto buttons = pad.gameplay(menu, paused);
+        paused = menu;
+        if (!menu) input.update(buttons, [&](const char* command) { events.emplace_back(command); });
+        return buttons;
+    };
+    frame({MeL2});
+    frame({MeL2}, true);
+    frame({MeL2 | MeCross}, false, MeCross);
+    frame({MeCross});
+    frame({0});
+    CHECK(events == std::vector<std::string>({"Crouch", "StopCrouch"}));
+    events.clear();
+    constexpr uint32_t chord = MeL1 | MeL2 | MeSquare;
+    static_assert(chord == 82);
+    frame({chord});
+    frame({chord});
+    frame({0, chord});
+    frame({chord});
+    frame({0});
+    CHECK(events == std::vector<std::string>({"Jump", "Crouch", "AttackPress",
+          "StopJump", "StopCrouch", "AttackRelease", "Jump", "Crouch", "AttackPress",
+          "StopJump", "StopCrouch", "AttackRelease"}));
+    events.clear();
+    frame({MeL1 | MeL2});
+    frame({0}, true);
+    frame({MeL1 | MeL2}, true);
+    frame({MeL1 | MeL2 | MeCircle}, false, MeCircle);
+    frame({MeL1 | MeL2 | MeCircle});
+    frame({0});
+    CHECK(events == std::vector<std::string>({"Jump", "Crouch", "StopJump", "StopCrouch",
+          "Jump", "Crouch", "StopJump", "StopCrouch"}));
+    events.clear();
+    frame({MeL2, 0}, true);
+    frame({0}, true);
+    frame({0});
+    CHECK(events.empty());
+    // Releasing and re-pressing a consumed menu key restores gameplay.
+    frame({0}, true);
+    frame({MeCross}, false, MeCross);
+    frame({0, MeCross});
+    frame({0});
+    CHECK(events == std::vector<std::string>({"UsePress", "UseRelease"}));
+}
+
+TEST(me_controls_30fps_look_round_trip) {
+    for (float sensitivity : {.5f, 1.f, 2.f}) for (bool invert : {false, true}) {
+        for (int x : {0, 38, 64, 109, 128, 147, 192, 218, 255}) {
+            for (int y : {0, 38, 64, 109, 128, 147, 192, 218, 255}) {
+                const auto raw = me_stick(pad_binding_axis(x, false, 0).raw,
+                                          pad_binding_axis(y, invert, 0).raw);
+                const float scale = sensitivity / std::max(1.f, sensitivity * std::hypot(raw[0], raw[1]));
+                int rx = x, ry = y;
+                shape_look_stick(rx, ry, sensitivity, invert);
+                CHECK(rx >= 0 && rx <= 255 && ry >= 0 && ry <= 255);
+                const auto out = me_stick(pad_binding_axis(rx, false, 0).raw,
+                                          pad_binding_axis(ry, false, 0).raw);
+                CHECK_NEAR(out[0], scale * raw[0], .006f);
+                CHECK_NEAR(out[1], scale * raw[1], .006f);
+            }
+        }
+    }
 }
 
 TEST(me_controls_30fps_vita_stick_response) {
@@ -179,6 +299,7 @@ TEST(me_controls_30fps_sp00_intro_and_gap) {
     };
     for (int i = 0; i < 600 && hud.state().prompt.find("[L]") == std::string::npos; ++i) hold(1);
     CHECK_EQ(track(), 36);
+    CHECK_EQ(w.get_byte(pc, "bIgnoreMoveInput"), 1);
     const auto start = location();
     const int yaw = rotation().yaw;
     hold(12, 0, 255);
@@ -194,8 +315,14 @@ TEST(me_controls_30fps_sp00_intro_and_gap) {
     hold(6, 128, 128, MeL1);
     hold(60);
     CHECK(hud.state().prompt.find("[R]") != std::string::npos);
+    // OnPlayerSetMove reapplies the walkthrough lock on landing. GOG
+    // reaches two here, then StopMove clears it for the next transition.
+    CHECK_EQ(w.get_byte(pc, "bIgnoreMoveInput"), 2);
     hold(12, 128, 128, MeL2);
+    CHECK_EQ(w.get_byte(pc, "bDuck"), 1);
     hold(15);
+    CHECK_EQ(w.get_byte(pc, "bDuck"), 0);
+    CHECK_EQ(w.get_byte(pc, "bIgnoreMoveInput"), 1);
     CHECK(hud.state().prompt.find("[SELECT]") != std::string::npos);
     CHECK(session.press_hud(MeHudKey::Select) == MeHudAction::Objectives);
     CHECK_EQ(track(), 0);
@@ -203,6 +330,19 @@ TEST(me_controls_30fps_sp00_intro_and_gap) {
     hold(12);
     CHECK_EQ(track(), 1);
     CHECK(!w.get_byte(pc, "bIgnoreMoveInput"));
+
+    // Reach the first checkpoint before requesting the light restart.
+    hold(100, 0);
+    CHECK(w.get_object(game.game, "LastCheckPoint"));
+    CHECK(session.press_hud(MeHudKey::Start) == MeHudAction::Pause);
+    session.press_hud(MeHudKey::Down);
+    CHECK(session.press_hud(MeHudKey::Cross) == MeHudAction::LastCheckpoint);
+    hold(12, 0);
+    CHECK_EQ(w.get_byte(pc, "bIgnoreMoveInput"), 0);
+    CHECK_EQ(w.get_byte(pc, "bIgnoreLookInput"), 0);
+    CHECK_EQ(w.get_float(game.player_input, "aForward"), 1.f);
+    hold(1);
+    CHECK_EQ(w.get_float(game.player_input, "aForward"), 0.f);
 
     // Run to the lip, turn right past the obstruction and miss the jump.
     // The log's -3324 is the eye, not the pawn origin. Let ResetPlayer
@@ -233,6 +373,9 @@ TEST(me_controls_30fps_sp00_intro_and_gap) {
     if (!respawned) return;
     // Allow the 0.2 s fallinguncontrolled blend-out to settle after respawn.
     hold(10);
+    CHECK_EQ(w.get_byte(pc, "bIgnoreMoveInput"), 0);
+    CHECK_EQ(w.get_byte(pc, "bIgnoreLookInput"), 0);
+    CHECK_EQ(w.get_byte(pc, "bDuck"), 0);
     const auto eye = view().location;
     CHECK_NEAR(eye.x, -3328, 10);
     CHECK_NEAR(eye.y, -7914.6f, 4);
@@ -270,6 +413,44 @@ TEST(me_controls_30fps_sp00_intro_and_gap) {
     CHECK_NEAR(angle_delta(camera.yaw, aimed.yaw), 0, 50);
     CHECK_NEAR(angle_delta(camera.pitch, aimed.pitch), 0, 50);
     exercise_sticks(w, tick);
+
+    // Owner frames 1378 and 1395: the chord gives way to Triangle.
+    // Keep forward held across the release, then return both axes to rest.
+    hold(1, 0, 128, MeL1 | MeL2 | MeSquare);
+    CHECK_EQ(w.get_byte(pc, "bDuck"), 1);
+    hold(1, 0, 128, MeTriangle);
+    CHECK_EQ(w.get_byte(pc, "bDuck"), 0);
+    CHECK_EQ(w.get_float(game.player_input, "RawJoyUp"), 1.f);
+    hold(60);
+    CHECK_EQ(w.get_float(game.player_input, "aBaseY"), 0.f);
+    CHECK_EQ(w.get_float(game.player_input, "aStrafe"), 0.f);
+    CHECK_EQ(w.get_float(game.player_input, "aForward"), 0.f);
+    CHECK(!w.get_bool(game.player_input, "bEdgeForward"));
+    CHECK_EQ(w.get_byte(pc, "bIgnoreMoveInput"), 0);
+    CHECK_EQ(w.get_byte(pc, "bIgnoreLookInput"), 0);
+
+    // GOG v536 uses reference-counted PlayerController functions. A global
+    // flatten-to-bool workaround would prematurely release another owner.
+    for (const char* kind : {"Move", "Look"}) {
+        const std::string fn = std::string("Ignore") + kind + "Input";
+        const std::string flag = "b" + fn, param = std::string("bNew") + kind + "Input";
+        auto ignore = [&](bool on) {
+            CHECK(w.event_parms(pc, fn.c_str(), [&](Function* f, uint8_t* args) {
+                auto* p = f->find_prop(names().make(param.c_str()));
+                if (!p || p->pk != PropKind::Bool) throw std::runtime_error("unexpected " + fn);
+                bool_set(p, args + p->offset, on);
+            }));
+        };
+        ignore(true);
+        ignore(true);
+        CHECK_EQ(w.get_byte(pc, flag.c_str()), 2);
+        ignore(false);
+        CHECK_EQ(w.get_byte(pc, flag.c_str()), 1);
+        CHECK(w.event(pc, "ResetPlayerMovementInput"));
+        CHECK_EQ(w.get_byte(pc, flag.c_str()), 0);
+        ignore(false);
+        CHECK_EQ(w.get_byte(pc, flag.c_str()), 0);
+    }
 }
 
 TEST(me_controls_30fps_sp01_after_intro) {
