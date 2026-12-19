@@ -18,13 +18,21 @@ bool file_present(const std::string& path) {
     return bool(in);
 }
 
+Object* object_or_component(World& w, Object* obj, const char* name) {
+    Property* p = w.prop_of(obj, name);
+    if (!obj || !obj->props || !p ||
+        (p->pk != PropKind::Object && p->pk != PropKind::Component && p->pk != PropKind::Class))
+        return nullptr;
+    Object* out = nullptr;
+    std::memcpy(&out, obj->props + p->offset, sizeof out);
+    return out;
+}
+
 Object* first_person(World& w) {
     auto* player = w.local_player();
     auto* pawn = player ? w.get_object(player->controller(), "Pawn") : nullptr;
     if (!w.is_live(pawn)) return nullptr;
-    auto* p = w.prop_of(pawn, "Mesh1p");
-    Object* mesh = nullptr;
-    if (p && p->pk == PropKind::Component) std::memcpy(&mesh, pawn->props + p->offset, sizeof mesh);
+    Object* mesh = object_or_component(w, pawn, "Mesh1p");
     return mesh && mesh->outer == pawn ? mesh : nullptr;
 }
 
@@ -43,10 +51,81 @@ bool mesh_matrix(World& w, Object* component, Vec3 origin, Rot3 angles, Mat4& ou
 
 Object* skeletal_component(World& w, Object* actor) {
     for (const char* field : {"SkeletalMeshComponent", "Mesh"}) {
-        auto* component = w.get_object(actor, field);
+        auto* component = object_or_component(w, actor, field);
         if (component && component->outer == actor) return component;
     }
     return nullptr;
+}
+
+Object* component_mesh(World& w, Object* component) {
+    return component ? object_or_component(w, component, "SkeletalMesh") : nullptr;
+}
+
+std::string lower_path(const Object* obj);
+
+Object* npc_mesh_component(World& w, Object* actor, bool helicopter) {
+    if (!actor) return nullptr;
+    if (helicopter) {
+        // TdActorFactoryHelicopter authors the real SK_VH_Helicopter_01 override,
+        // but the runtime currently leaves that component without a mesh while
+        // the hidden SVehicleMesh placeholder remains present. Prefer the real
+        // skeletal component even before its mesh exists; the cooked hover clip
+        // is the intended fallback pose. Never bind the placeholder merely
+        // because its name happens to contain "helicopter".
+        Object* skeletal = object_or_component(w, actor, "HelicopterSkeletalMesh");
+        if (skeletal && skeletal->outer == actor) return skeletal;
+        for (const char* field : {"SVehicleMesh", "Mesh"}) {
+            Object* component = object_or_component(w, actor, field);
+            Object* mesh = component_mesh(w, component);
+            if (component && component->outer == actor && mesh &&
+                lower_path(mesh).find("placeholder") == std::string::npos)
+                return component;
+        }
+        return nullptr;
+    }
+    for (const char* field : {"Mesh3p", "Mesh", "SkeletalMeshComponent"}) {
+        Object* component = object_or_component(w, actor, field);
+        if (component && component->outer == actor && component_mesh(w, component)) return component;
+    }
+    Object* fallback = skeletal_component(w, actor);
+    return fallback && component_mesh(w, fallback) ? fallback : nullptr;
+}
+
+std::string lower_path(const Object* obj) {
+    return obj ? NameTable::lower(obj->path()) : std::string();
+}
+
+Object* patrol_head_component(World& w, Object* actor, Object* primary) {
+    if (!actor || !actor->props) return nullptr;
+    Property* p = w.prop_of(actor, "Components");
+    if (!p || p->pk != PropKind::Array) return nullptr;
+    Property* inner = prop_inner(p);
+    const int32_t stride = inner ? prop_element_stride(inner) : 0;
+    if (!inner || (inner->pk != PropKind::Component && inner->pk != PropKind::Object) ||
+        stride < int32_t(sizeof(Object*))) return nullptr;
+    const auto* components = reinterpret_cast<const ScriptArray*>(actor->props + p->offset);
+    for (int32_t i = 0; components->data && i < components->num; ++i) {
+        Object* component = nullptr;
+        std::memcpy(&component, static_cast<const uint8_t*>(components->data) + size_t(i) * size_t(stride),
+                    sizeof component);
+        if (!component || component == primary) continue;
+        const std::string mesh = lower_path(component_mesh(w, component));
+        if (mesh.find("sk_tky_cop_patrol_head") != std::string::npos) return component;
+    }
+    return nullptr;
+}
+
+bool hidden_npc(World& w, Object* actor, Object* component) {
+    return !actor || !w.actor_render_visible(actor) || w.get_bool(actor, "bHidden") ||
+           (component && w.get_bool(component, "HiddenGame"));
+}
+
+void copy_skinned(const AliceDrawVertex* src, AliceDrawVertex* dst, size_t n) {
+    if (!src || !dst) return;
+    for (size_t i = 0; i < n; ++i) {
+        std::memcpy(dst + i, src + i, 16);
+        std::memcpy(&dst[i].nx, &src[i].nx, 3);
+    }
 }
 
 bool pt1_only_map(const std::string& name) {
@@ -63,6 +142,7 @@ struct Sp01SkinSegment {
     const std::vector<float>* normals;
     AliceDrawVertex* out;
     size_t count;
+    const AliceDrawVertex* copy = nullptr;
 };
 
 void skin_sp01_span(const Sp01SkinSegment* segments, size_t count, size_t lo, size_t hi) {
@@ -70,7 +150,13 @@ void skin_sp01_span(const Sp01SkinSegment* segments, size_t count, size_t lo, si
     for (size_t i = 0; i < count; ++i) {
         const auto& s = segments[i];
         const size_t b = std::max(lo, base), e = std::min(hi, base + s.count);
-        if (b < e) alice_skin_vertices_range(*s.mesh, *s.palette, *s.normals, s.out, b - base, e - base);
+        if (b < e) {
+            if (s.copy) {
+                std::copy(s.copy + (b - base), s.copy + (e - base), s.out + (b - base));
+            } else {
+                alice_skin_vertices_range(*s.mesh, *s.palette, *s.normals, s.out, b - base, e - base);
+            }
+        }
         base += s.count;
     }
 }
@@ -88,43 +174,227 @@ bool sp01_live_flag_present(const std::string& root) {
     return file_present(root + "/sp01_z0/live.flag");
 }
 
-void Sp01VitaCharacters::bind_celeste(World& w) {
-    revision_ = w.actor_list_revision();
-    celeste_ = nullptr;
-    for (auto* actor : w.actors()) {
-        auto* component = skeletal_component(w, actor);
-        if (!component) continue;
-        auto* mesh = w.get_object(component, "SkeletalMesh");
-        if (mesh && mesh->path() == "CH_Celeste.SK_Celeste") {
-            celeste_ = component;
-            return;
-        }
+constexpr float kSp01NpcNearSq = 1500.f * 1500.f;
+constexpr float kSp01NpcDrawSq = 15000.f * 15000.f;
+constexpr double kSp01NpcFarRate = 20.0;
+
+bool cooked_skeleton_matches(const AliceMesh& cooked, const SkelMesh& live) {
+    if (cooked.bones.size() != live.bones.size()) return false;
+    for (size_t i = 0; i < cooked.bones.size(); ++i)
+        if (cooked.bones[i].name != live.bones[i].name || cooked.bones[i].parent != live.bones[i].parent)
+            return false;
+    return true;
+}
+
+Mat4 fallback_actor_matrix(World& w, Object* actor) {
+    BoneXform x;
+    x.rot = quat_from_rot(w.get_rot(actor, "Rotation"));
+    x.pos = w.get_vec(actor, "Location");
+    Mat4 out = mat4_from_xform(x);
+    const Vec3 axes = w.get_vec(actor, "DrawScale3D");
+    const float uniform = w.get_float(actor, "DrawScale");
+    const float scale[] = {axes.x * uniform, axes.y * uniform, axes.z * uniform};
+    for (int column = 0; column < 3; ++column)
+        for (int row = 0; row < 3; ++row)
+            out.m[column * 4 + row] *= scale[column];
+    const Vec3 pivot = w.get_vec(actor, "PrePivot");
+    const Vec3 origin = mat4_point(out, {-pivot.x, -pivot.y, -pivot.z});
+    out.m[12] = origin.x;
+    out.m[13] = origin.y;
+    out.m[14] = origin.z;
+    return out;
+}
+
+Sp01NpcMeshKind Sp01VitaCharacters::npc_mesh_kind(size_t mesh) const {
+    return mesh < npc_rigs_.size() ? npc_rigs_[mesh].kind : Sp01NpcMeshKind::Celeste;
+}
+
+const std::string& Sp01VitaCharacters::npc_mesh_name(size_t mesh) const {
+    static const std::string empty;
+    return mesh < npc_rigs_.size() ? npc_rigs_[mesh].mesh_file : empty;
+}
+
+void Sp01VitaCharacters::bind_npcs(World& w, bool force) {
+    if (!force && revision_ == w.actor_list_revision()) {
+        if (npc_rescan_frames_ <= 0) return;
+        if (--npc_rescan_frames_ > 0) return;
     }
+    revision_ = w.actor_list_revision();
+    live_npcs_.clear();
+    if (npcs.empty()) {
+        npc_runtime_.clear();
+        visible.assign(1, 0);
+        return;
+    }
+
+    auto slot_for = [&](Sp01NpcMeshKind kind) -> int {
+        for (size_t i = 0; i < npc_rigs_.size(); ++i)
+            if (npc_rigs_[i].kind == kind) return int(i);
+        return -1;
+    };
+    Vec3 anchor{0, 0, 0};
+    if (auto* player = w.local_player()) {
+        if (Object* pawn = w.get_object(player->controller(), "Pawn")) anchor = w.get_vec(pawn, "Location");
+    }
+    auto distance = [&](Object* actor) {
+        const Vec3 p = w.get_vec(actor, "Location");
+        const float x = p.x - anchor.x, y = p.y - anchor.y, z = p.z - anchor.z;
+        return x*x + y*y + z*z;
+    };
+
+    struct Candidate {
+        Object* actor = nullptr;
+        Object* component = nullptr;
+        int mesh = -1;
+        Sp01NpcMeshKind kind = Sp01NpcMeshKind::Celeste;
+        float distance_sq = 0;
+        bool helicopter = false;
+    };
+    std::vector<Candidate> bots, helicopters;
+    Candidate celeste;
+    size_t potential_bots = 0, potential_helicopters = 0;
+    auto* bot_class = w.linker().find_class("TdGame.TdBotPawn");
+    auto* helicopter_class = w.linker().find_class("TdGame.TdVehicle_Helicopter");
+    for (Object* actor : w.actors()) {
+        if (!actor || !w.is_live(actor)) continue;
+        Object* any_component = npc_mesh_component(w, actor, false);
+        if (component_mesh(w, any_component) && lower_path(component_mesh(w, any_component)) == "ch_celeste.sk_celeste") {
+            const int slot = slot_for(Sp01NpcMeshKind::Celeste);
+            if (slot >= 0) {
+                celeste.actor = actor;
+                celeste.component = any_component;
+                celeste.mesh = slot;
+                celeste.kind = Sp01NpcMeshKind::Celeste;
+                celeste.distance_sq = distance(actor);
+            }
+            continue;
+        }
+        const bool heli_actor = helicopter_class && actor->is_a(helicopter_class);
+        const bool bot_actor = !heli_actor && bot_class && actor->is_a(bot_class);
+        if (bot_actor) ++potential_bots;
+        if (heli_actor) ++potential_helicopters;
+        if (!bot_actor && !heli_actor) continue;
+
+        Object* component = npc_mesh_component(w, actor, heli_actor);
+        Object* mesh_object = component_mesh(w, component);
+        if (!component || (!mesh_object && !heli_actor)) continue;
+        const std::string mesh_path = lower_path(mesh_object);
+        Sp01NpcMeshKind kind = Sp01NpcMeshKind::Celeste;
+        bool known = false;
+        if (heli_actor) {
+            kind = Sp01NpcMeshKind::Helicopter;
+            known = true;
+        } else if (mesh_path == "ch_tky_cop_patrol.sk_tky_cop_patrol" || mesh_path.find("cop_patrol") != std::string::npos) {
+            kind = Sp01NpcMeshKind::PatrolCop;
+            Object* additional = patrol_head_component(w, actor, component);
+            const std::string head = lower_path(component_mesh(w, additional));
+            if (head.find("head_4") != std::string::npos) kind = Sp01NpcMeshKind::PatrolCopHead4;
+            else if (head.find("head_5") != std::string::npos) kind = Sp01NpcMeshKind::PatrolCopHead5;
+            known = true;
+        } else if (mesh_path == "ch_tky_cop_swat.ch_tky_cop_swat" || mesh_path.find("cop_swat") != std::string::npos) {
+            kind = Sp01NpcMeshKind::Swat;
+            known = true;
+        } else if (mesh_path == "vh_helicopter_01.sk_vh_helicopter_01" ||
+                   mesh_path.find("helicopter") != std::string::npos) {
+            kind = Sp01NpcMeshKind::Helicopter;
+            known = true;
+        }
+        if (!known) continue;
+        const int slot = slot_for(kind);
+        if (slot < 0) continue;
+        Candidate row;
+        row.actor = actor;
+        row.component = component;
+        row.mesh = slot;
+        row.kind = kind;
+        row.distance_sq = distance(actor);
+        row.helicopter = heli_actor;
+        (heli_actor ? helicopters : bots).push_back(row);
+    }
+
+    auto by_distance = [](const Candidate& a, const Candidate& b) { return a.distance_sq < b.distance_sq; };
+    std::sort(bots.begin(), bots.end(), by_distance);
+    std::sort(helicopters.begin(), helicopters.end(), by_distance);
+    if (celeste.component) {
+        live_npcs_.push_back(Sp01LiveNpc{celeste.actor, celeste.component, celeste.mesh, celeste.kind,
+                                         Mat4{}, celeste.distance_sq, false, false, false});
+    }
+    for (size_t i = 0; i < bots.size() && i < kMaxLiveBots && live_npcs_.size() < kMaxLiveNpcs; ++i) {
+        const auto& c = bots[i];
+        live_npcs_.push_back(Sp01LiveNpc{c.actor, c.component, c.mesh, c.kind, Mat4{}, c.distance_sq,
+                                         false, false, false});
+    }
+    if (!helicopters.empty() && live_npcs_.size() < kMaxLiveNpcs) {
+        const auto& c = helicopters.front();
+        live_npcs_.push_back(Sp01LiveNpc{c.actor, c.component, c.mesh, c.kind, Mat4{}, c.distance_sq,
+                                         false, false, false});
+    }
+
+    const size_t wanted_bots = std::min(potential_bots, kMaxLiveBots);
+    size_t bound_bots = 0;
+    for (const auto& row : live_npcs_)
+        if (row.kind != Sp01NpcMeshKind::Celeste && row.kind != Sp01NpcMeshKind::Helicopter) ++bound_bots;
+    const bool helicopter_missing = potential_helicopters != 0 && helicopters.empty();
+    if (bound_bots < wanted_bots || helicopter_missing) npc_rescan_frames_ = 30;
+    else npc_rescan_frames_ = potential_bots > kMaxLiveBots ? 300 : 0;
+    npc_runtime_.assign(live_npcs_.size(), NpcRuntime{});
+    visible.assign(std::max<size_t>(1, live_npcs_.size()), 0);
 }
 
 bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& error) {
     parts.resize(1);
     npcs.clear();
+    npc_rigs_.clear();
+    live_npcs_.clear();
+    npc_runtime_.clear();
     visible.clear();
     if (!load_alice_mesh(dir + "/faith-upper.vsk", &upper, &error) ||
         !load_alice_mesh(dir + "/faith-lower.vsk", &parts[0], &error)) return false;
-    const bool mesh_file = file_present(dir + "/celeste.vsk");
-    const bool stand_file = file_present(dir + "/celeste-stand.van");
-    if (mesh_file != stand_file) {
-        error = "incomplete optional Celeste rig";
-        return false;
-    }
-    if (mesh_file) {
-        npcs.resize(1);
-        visible.assign(1, 0);
-        if (!load_alice_mesh(dir + "/celeste.vsk", &npcs[0], &error) ||
-            !load_alice_anim(dir + "/celeste-stand.van", &stand_, &error)) return false;
-        if (npcs[0].bones.size() != 102 || stand_.tracks.size() != npcs[0].bones.size()) {
+
+    struct Spec {
+        Sp01NpcMeshKind kind;
+        const char* mesh;
+        const char* anim;
+        bool anim_required;
+    };
+    const Spec specs[] = {
+        {Sp01NpcMeshKind::Celeste, "celeste.vsk", "celeste-stand.van", true},
+        {Sp01NpcMeshKind::PatrolCop, "cop-patrol.vsk", "cop-patrol-stand.van", false},
+        {Sp01NpcMeshKind::PatrolCopHead4, "cop-patrol-head4.vsk", "cop-patrol-stand.van", false},
+        {Sp01NpcMeshKind::PatrolCopHead5, "cop-patrol-head5.vsk", "cop-patrol-stand.van", false},
+        {Sp01NpcMeshKind::Swat, "cop-swat.vsk", "cop-swat-stand.van", false},
+        {Sp01NpcMeshKind::Helicopter, "helicopter.vsk", "helicopter-hover.van", true},
+    };
+    for (const Spec& spec : specs) {
+        const bool mesh_file = file_present(dir + "/" + spec.mesh);
+        const bool anim_file = spec.anim && file_present(dir + "/" + spec.anim);
+        if (!mesh_file) continue;
+        if (spec.anim_required && !anim_file) {
+            error = std::string("incomplete optional SP01 rig: ") + spec.mesh;
+            return false;
+        }
+        npcs.emplace_back();
+        NpcRig rig;
+        rig.kind = spec.kind;
+        rig.mesh_file = spec.mesh;
+        rig.anim_file = spec.anim ? spec.anim : "";
+        if (!load_alice_mesh(dir + "/" + spec.mesh, &npcs.back(), &error)) return false;
+        if (anim_file &&
+            !load_alice_anim(dir + "/" + spec.anim, &rig.anim, &error)) return false;
+        rig.has_anim = anim_file;
+        if (rig.has_anim && rig.anim.tracks.size() != npcs.back().bones.size()) {
+            error = "SP01 NPC animation/skeleton mismatch: " + rig.anim_file;
+            return false;
+        }
+        if (spec.kind == Sp01NpcMeshKind::Celeste && npcs.back().bones.size() != 102) {
             error = "SP01 Celeste rig mismatch";
             return false;
         }
+        npc_rigs_.push_back(std::move(rig));
     }
-    bind_celeste(w);
+    if (!npcs.empty()) visible.assign(1, 0);
+
+    bind_npcs(w, true);
     auto* component = first_person(w);
     auto* tree = component ? animtree_runtime(w, component) : nullptr;
     const auto* mesh = tree ? tree->mesh() : nullptr;
@@ -151,41 +421,154 @@ bool Sp01VitaCharacters::capture(World& w) {
     if (!mesh || !tree->live_render_bones(&pose_) || pose_.size() != upper.bones.size()) return false;
     const auto* r = mesh->rot_origin;
     if (!mesh_matrix(w, component, mesh->mesh_origin, {r[0],r[1],r[2]}, placement_)) return false;
-    if (npc_available()) {
-        if (revision_ != w.actor_list_revision()) bind_celeste(w);
-        visible[0] = celeste_ && w.actor_render_visible(celeste_->outer) &&
-                     !w.get_bool(celeste_->outer, "bHidden") && !w.get_bool(celeste_, "HiddenGame");
-        npc_time_ = float(w.time());
-        return !visible[0] || mesh_matrix(w, celeste_, {0,94,0}, {0,-16384,16384}, npc_placement_);
+    if (!npc_available()) return true;
+
+    bind_npcs(w);
+    const double now = w.time();
+    Vec3 anchor{0, 0, 0};
+    if (auto* player = w.local_player())
+        if (Object* pawn = w.get_object(player->controller(), "Pawn")) anchor = w.get_vec(pawn, "Location");
+    for (size_t i = 0; i < live_npcs_.size(); ++i) {
+        Sp01LiveNpc& row = live_npcs_[i];
+        NpcRuntime& runtime = npc_runtime_[i];
+        if (row.actor) {
+            const Vec3 p = w.get_vec(row.actor, "Location");
+            const float x = p.x - anchor.x, y = p.y - anchor.y, z = p.z - anchor.z;
+            row.distance_sq = x*x + y*y + z*z;
+        }
+        row.live_pose = !runtime.pose.empty() && runtime.component_pose;
+        row.fallback_pose = !runtime.pose.empty() && !runtime.component_pose;
+        row.visible = row.mesh >= 0 && size_t(row.mesh) < npcs.size() && row.actor && row.component &&
+                      !hidden_npc(w, row.actor, row.component) &&
+                      (row.kind == Sp01NpcMeshKind::Helicopter || row.distance_sq <= kSp01NpcDrawSq);
+        if (i < visible.size()) visible[i] = row.visible ? 1 : 0;
+        if (!row.visible) continue;
+
+        const bool due = row.distance_sq <= kSp01NpcNearSq || runtime.pose.empty() || now >= runtime.next_capture;
+        if (!due) continue;
+        AliceMesh& cooked = npcs[size_t(row.mesh)];
+        NpcRig& rig = npc_rigs_[size_t(row.mesh)];
+        auto* live_tree = component_mesh(w, row.component) ? animtree_runtime(w, row.component) : nullptr;
+        const SkelMesh* live_mesh = live_tree ? live_tree->mesh() : nullptr;
+        if (!runtime.mesh_reset && live_mesh && !cooked_skeleton_matches(cooked, *live_mesh)) {
+            // Factory pawns spawn with the class-default Fixer mesh before
+            // SetupTemplate swaps in the cop/SWAT mesh. If that script swap
+            // happened after the first animation tick, the cached tree still
+            // holds the old 108-bone mesh; reinitialise it once against the
+            // component's current mesh instead of permanently falling back.
+            runtime.mesh_reset = true;
+            animtree_reset_component(w, row.component);
+            live_tree = animtree_runtime(w, row.component);
+            live_mesh = live_tree ? live_tree->mesh() : nullptr;
+        }
+        bool live = false;
+        if (live_tree && live_mesh && cooked_skeleton_matches(cooked, *live_mesh) &&
+            live_tree->render_bones(&runtime.pose) && runtime.pose.size() == cooked.bones.size()) {
+            live = true;
+            runtime.component_pose = true;
+            row.live_pose = true;
+        } else if (rig.has_anim) {
+            alice_pose(cooked, rig.anim, float(now), true, false, &runtime.pose);
+            runtime.component_pose = false;
+            row.fallback_pose = true;
+        } else {
+            runtime.pose.resize(cooked.bones.size());
+            for (size_t bone = 0; bone < cooked.bones.size(); ++bone) runtime.pose[bone] = cooked.bones[bone].ref;
+            runtime.component_pose = false;
+            row.fallback_pose = true;
+        }
+        if (runtime.pose.size() != cooked.bones.size()) {
+            row.visible = false;
+            if (i < visible.size()) visible[i] = 0;
+            continue;
+        }
+
+        bool placed = false;
+        if (live_mesh) {
+            const auto* mr = live_mesh->rot_origin;
+            placed = mesh_matrix(w, row.component, live_mesh->mesh_origin, {mr[0], mr[1], mr[2]}, row.placement);
+        }
+        if (!placed) {
+            row.placement = fallback_actor_matrix(w, row.actor);
+            placed = true;
+        }
+        if (!placed) {
+            row.visible = false;
+            if (i < visible.size()) visible[i] = 0;
+            continue;
+        }
+        ++runtime.pose_serial;
+        if (row.distance_sq > kSp01NpcNearSq)
+            runtime.next_capture = std::floor(now * kSp01NpcFarRate) / kSp01NpcFarRate + 1.0 / kSp01NpcFarRate;
+    }
+    return true;
+}
+
+bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs,
+                                    AliceDrawVertex* const* npc_outputs, size_t npc_output_count) {
+    if (!arms || !legs || pose_.empty() || !workers_) return false;
+    palette_.resize(pose_.size());
+    for (size_t i = 0; i < pose_.size(); ++i)
+        palette_[i] = mat4_mul(placement_, mat4_mul(mat4_from_xform(pose_[i]), upper.bones[i].inv_bind));
+    alice_normal_palette(palette_, &normals_);
+
+    std::vector<Sp01SkinSegment> segments;
+    segments.reserve(2 + live_npcs_.size());
+    segments.push_back({&upper, &palette_, &normals_, arms, upper.vertices.size(), nullptr});
+    segments.push_back({&parts[0], &palette_, &normals_, legs, parts[0].vertices.size(), nullptr});
+    struct Dirty {
+        size_t instance;
+        const AliceDrawVertex* out;
+    };
+    std::vector<Dirty> dirty;
+    const size_t rows = std::min(live_npcs_.size(), npc_output_count);
+    for (size_t i = 0; i < rows; ++i) {
+        Sp01LiveNpc& row = live_npcs_[i];
+        if (!row.visible) continue;
+        AliceDrawVertex* out = npc_outputs ? npc_outputs[i] : nullptr;
+        if (!out) return false;
+        if (row.mesh < 0 || size_t(row.mesh) >= npcs.size() || i >= npc_runtime_.size()) return false;
+        AliceMesh& mesh = npcs[size_t(row.mesh)];
+        NpcRuntime& runtime = npc_runtime_[i];
+        if (runtime.pose.empty() || runtime.pose_serial == 0) continue;
+        if (runtime.cached.size() != mesh.vertices.size()) {
+            runtime.cached.resize(mesh.vertices.size());
+            runtime.skinned_serial = 0;
+        }
+        if (runtime.skinned_serial != runtime.pose_serial) {
+            runtime.palette.resize(mesh.bones.size());
+            if (runtime.component_pose) {
+                for (size_t bone = 0; bone < mesh.bones.size(); ++bone)
+                    runtime.palette[bone] = mat4_mul(row.placement, mat4_mul(mat4_from_xform(runtime.pose[bone]),
+                                                                           mesh.bones[bone].inv_bind));
+            } else {
+                alice_skin_palette(mesh, runtime.pose, row.placement, &runtime.palette);
+            }
+            alice_normal_palette(runtime.palette, &runtime.normals);
+            segments.push_back({&mesh, &runtime.palette, &runtime.normals, out, mesh.vertices.size(), nullptr});
+            dirty.push_back({i, out});
+        } else {
+            segments.push_back({&mesh, &runtime.palette, &runtime.normals, out, mesh.vertices.size(),
+                                runtime.cached.data()});
+        }
+    }
+
+    size_t total = 0;
+    for (const auto& segment : segments) total += segment.count;
+    const size_t half = total / 2;
+    workers_->run_auxiliary([&] { skin_sp01_span(segments.data(), segments.size(), 0, half); },
+                            [&] { skin_sp01_span(segments.data(), segments.size(), half, total); });
+    for (const Dirty& row : dirty) {
+        NpcRuntime& runtime = npc_runtime_[row.instance];
+        copy_skinned(row.out, runtime.cached.data(), runtime.cached.size());
+        runtime.skinned_serial = runtime.pose_serial;
     }
     return true;
 }
 
 bool Sp01VitaCharacters::skin(AliceDrawVertex* arms, AliceDrawVertex* legs, AliceDrawVertex* npc) {
-    if (!arms || !legs || pose_.empty()) return false;
-    palette_.resize(pose_.size());
-    for (size_t i = 0; i < pose_.size(); ++i)
-        palette_[i] = mat4_mul(placement_, mat4_mul(mat4_from_xform(pose_[i]), upper.bones[i].inv_bind));
-    alice_normal_palette(palette_, &normals_);
-    Sp01SkinSegment segments[3] = {
-        {&upper, &palette_, &normals_, arms, upper.vertices.size()},
-        {&parts[0], &palette_, &normals_, legs, parts[0].vertices.size()},
-        {},
-    };
-    size_t count = 2;
-    if (npc_available() && visible[0]) {
-        if (!npc) return false;
-        alice_pose(npcs[0], stand_, npc_time_, true, false, &npc_pose_);
-        alice_skin_palette(npcs[0], npc_pose_, npc_placement_, &npc_palette_);
-        alice_normal_palette(npc_palette_, &npc_normals_);
-        segments[count++] = {&npcs[0], &npc_palette_, &npc_normals_, npc, npcs[0].vertices.size()};
-    }
-    size_t total = 0;
-    for (size_t i = 0; i < count; ++i) total += segments[i].count;
-    const size_t half = total / 2;
-    workers_->run_auxiliary([&] { skin_sp01_span(segments, count, 0, half); },
-                            [&] { skin_sp01_span(segments, count, half, total); });
-    return true;
+    AliceDrawVertex* outputs[] = {npc};
+    return skin_multi(arms, legs, npc ? outputs : nullptr, npc ? 1 : 0);
 }
 
 Sp01VitaSession::~Sp01VitaSession() {
@@ -203,6 +586,9 @@ bool Sp01VitaSession::boot(const Sp01VitaOptions& options, std::string& error) {
         return false;
     }
     stage_ = options.stage.empty() ? options.root + "/sp01_z0" : options.stage;
+    language_ = options.language;
+    active_zone_ = Sp01RenderZone::Zone0;
+    zone_mover_bindings_ = zone_resolved_movers_ = 0;
     try {
         levels_ = sp01::read_levels(stage_ + "/zone0.levels");
         sp01::boot(runtime_, options.root, stage_ + "/plain", levels_, options.language);
@@ -310,11 +696,146 @@ bool Sp01VitaSession::bindings_complete() const {
     return mover_bindings_ && mover_bindings_ == resolved_movers_;
 }
 
+namespace {
+std::string sp01_zone_root(const std::string& stage, Sp01RenderZone zone) {
+    const char* leaf = zone == Sp01RenderZone::Zone0 ? "sp01_z0" : "sp01_z2";
+    const size_t slash = stage.find_last_of('/');
+    const std::string name = slash == std::string::npos ? stage : stage.substr(slash + 1);
+    if (name == "sp01_z0" || name == "sp01_z2") {
+        const std::string prefix = slash == std::string::npos ? std::string() : stage.substr(0, slash + 1);
+        return prefix + leaf;
+    }
+    return stage + "/../" + leaf;
+}
+
+uint32_t sp01_hud_milliseconds(double seconds) {
+    if (!(seconds > 0) || seconds > UINT32_MAX / 1000.) return 0;
+    return uint32_t(std::max(1., std::round(seconds * 1000.)));
+}
+}  // namespace
+
+bool Sp01VitaSession::pending_zone_swap() const {
+    if (!started_ || !story_ || !story_->streaming || active_zone_ != Sp01RenderZone::Zone0) return false;
+    size_t pt1 = 0, pt2 = 0;
+    for (const auto& level : story_->streaming->state().levels()) {
+        if (!level.loaded) continue;
+        pt1 += pt1_only_map(level.name) ? 1 : 0;
+        pt2 += pt2_arrival(level.name) ? 1 : 0;
+    }
+    return pt1 == 0 && pt2 != 0;
+}
+
+std::string Sp01VitaSession::zone_scene_path(Sp01RenderZone zone) const {
+    return sp01_zone_root(stage_, zone) + (zone == Sp01RenderZone::Zone0 ? "/scene/Edge_p.vsc" :
+                                                                             "/scene/Edge_Pt2.vsc");
+}
+
+std::string Sp01VitaSession::zone_audio_dir(Sp01RenderZone zone) const {
+    return sp01_zone_root(stage_, zone) + "/audio/" + language_;
+}
+
+bool Sp01VitaSession::restart_audio(const std::string& dir, std::string& error) {
+    if (!story_) {
+        error = "missing SP01 story";
+        return false;
+    }
+    audio_.shutdown();
+    release_world_audio(story_->scene.world);
+    if (!audio_.init(dir)) {
+        error = "SP01 zone audio open failed: " + std::to_string(audio_.stats().output.open_error);
+        return false;
+    }
+    register_audio_runtime(*runtime_.vm, story_->scene.world);
+    if (!audio_.bind()) {
+        auto* mix = audio_instance(*runtime_.vm);
+        error = "SP01 zone audio bind failed: " + (mix ? mix->error() : std::string("missing mixer"));
+        return false;
+    }
+    install_caption_observer();
+    return true;
+}
+
+void Sp01VitaSession::install_caption_observer() {
+    auto* target = hud();
+    auto* audio = story_ ? audio_instance(*runtime_.vm) : nullptr;
+    if (!target || !audio) return;
+    caption_instance_ = 0;
+    caption_leaf_ = -1;
+    audio->set_voice_observer([this](const AudioMixer::Event& e) {
+        using Kind = AudioMixer::Event::Kind;
+        auto* target = hud();
+        if (!target) return;
+        if (e.kind == Kind::Start) {
+            if (e.wave.compare(0, 4, "A_VO") != 0) return;
+            if (target->voice(e.wave.substr(e.wave.find_last_of('.') + 1), sp01_hud_milliseconds(e.duration))) {
+                caption_instance_ = e.instance;
+                caption_leaf_ = e.leaf;
+            }
+        } else if (e.instance == caption_instance_ && (e.leaf < 0 || e.leaf == caption_leaf_)) {
+            target->stop_subtitles();
+            caption_instance_ = 0;
+        }
+    });
+}
+
+bool Sp01VitaSession::commit_zone_swap(Sp01RenderZone zone, const SceneBindingPlan& plan, std::string& error) {
+    if (!started_ || !story_ || !story_->streaming) {
+        error = "SP01 zone swap requires a started story";
+        return false;
+    }
+    if (zone == active_zone_) return true;
+    if (zone != Sp01RenderZone::Zone2) {
+        error = "SP01 only supports the forward Pt1 -> Pt2 zone swap";
+        return false;
+    }
+    if (!pending_zone_swap()) {
+        error = "SP01 Pt2 streaming residency is not complete";
+        return false;
+    }
+    if (!file_present(zone_scene_path(zone))) {
+        error = "missing Pt2 scene: " + zone_scene_path(zone);
+        return false;
+    }
+    if (!file_present(zone_audio_dir(zone) + "/audio-manifest.txt")) {
+        error = "missing Pt2 audio bank: " + zone_audio_dir(zone);
+        return false;
+    }
+
+    SceneBindingPlan validation(plan);
+    const auto& states = validation.sync(story_->scene.world, &story_->streaming->state());
+    const size_t resolved = size_t(std::count_if(states.begin(), states.end(), [](const auto& b) { return b.resolved; }));
+    if (states.size() != 80 || resolved != states.size()) {
+        error = "Pt2 mover binding mismatch: " + std::to_string(resolved) + "/" + std::to_string(states.size());
+        return false;
+    }
+
+    const std::string previous_audio = zone_audio_dir(active_zone_);
+    std::string audio_error;
+    if (!restart_audio(zone_audio_dir(zone), audio_error)) {
+        std::string rollback_error;
+        const bool rolled_back = restart_audio(previous_audio, rollback_error);
+        error = audio_error;
+        if (!rolled_back) error += "; Zone0 audio rollback failed: " + rollback_error;
+        return false;
+    }
+    active_zone_ = zone;
+    zone_mover_bindings_ = states.size();
+    zone_resolved_movers_ = resolved;
+    mover_bindings_ = states.size();
+    resolved_movers_ = resolved;
+    visible_movers_ = size_t(std::count_if(states.begin(), states.end(), [](const auto& b) { return b.visible; }));
+    return true;
+}
+
 Sp01VitaTelemetry Sp01VitaSession::telemetry() const {
     Sp01VitaTelemetry out;
     out.mover_bindings = mover_bindings_;
     out.resolved_movers = resolved_movers_;
     out.visible_movers = visible_movers_;
+    out.active_zone = active_zone_;
+    out.pending_zone_swap = pending_zone_swap();
+    out.zone_mover_bindings = zone_mover_bindings_;
+    out.zone_resolved_movers = zone_resolved_movers_;
     if (!story_) return out;
     out.linker_graph_bytes = runtime_.linker.memory_report().accounted();
     out.collision_bytes = story_->scene.collision.stats().bytes;
