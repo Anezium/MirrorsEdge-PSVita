@@ -15,6 +15,7 @@ namespace amr {
 #ifdef ME_VITA
 class MeWorld;
 class MeHud;
+enum class MeHudAction;
 #endif
 namespace vita {
 
@@ -33,6 +34,7 @@ struct SceneAppOptions {
     class Sp01VitaSession* me_sp01 = nullptr;
     MeHud* me_hud = nullptr;
     class MeAudioBridge* me_audio = nullptr;
+    MeHudAction* me_exit_action = nullptr;
 #endif
     float far_clip = 0;
     SceneLodOptions lod;

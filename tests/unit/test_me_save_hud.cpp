@@ -68,7 +68,7 @@ TEST(me_save_profile_roundtrip_binary_layout_and_reset) {
     amrtest::TempDir root("me-save-round-XXXXXX");
     const std::string dir = root.path + "/nested/save";
     MeProfile p = default_me_profile();
-    CHECK(p.perf_mode == MePerfMode::Performance60);
+    CHECK(p.perf_mode == MePerfMode::Quality30);
     CHECK(p.language == MeHudLanguage::FRA);
     CHECK_NEAR(p.look_sensitivity, 1.0, 0.00001);
     CHECK(!p.invert_y && p.reticle == MeReticle::Dot);
@@ -83,7 +83,7 @@ TEST(me_save_profile_roundtrip_binary_layout_and_reset) {
     CHECK_EQ(quality.height, 544);
     CHECK_EQ(quality.fps_cap, 30);
 
-    p.perf_mode = MePerfMode::Quality30;
+    p.perf_mode = MePerfMode::Performance60;
     p.language = MeHudLanguage::INT;
     p.look_sensitivity = 1.7f;
     p.invert_y = true;
@@ -125,7 +125,7 @@ TEST(me_save_profile_roundtrip_binary_layout_and_reset) {
     CHECK(loaded.current_chapter == MeChapter::SP00);
     CHECK(loaded.last_checkpoint_name.empty() && !loaded.saved_pawn_pos.valid);
     CHECK_EQ(loaded.total_play_seconds, 0u);
-    CHECK(loaded.perf_mode == MePerfMode::Quality30);
+    CHECK(loaded.perf_mode == MePerfMode::Performance60);
     CHECK_NEAR(loaded.look_sensitivity, 1.7, 0.00001);
     CHECK_EQ(loaded.audio_volume, 80u);
 }
@@ -216,12 +216,12 @@ TEST(me_save_hud_options_navigation_fra_int_and_pause) {
     CHECK(hud.press(MeHudKey::Cross) == MeHudAction::Options);
     CHECK(hud.state().menu == MeHudMenu::Options);
     CHECK_EQ(hud.state().items.size(), 7u);
-    CHECK(hud.state().items[0].find("Mode graphique : Performance (60 FPS)") == 0);
+    CHECK(hud.state().items[0].find("Mode graphique : Qualité (30 FPS)") == 0);
     CHECK(hud.state().items[1].find("Langue : Français (FRA)") == 0);
 
     CHECK(hud.press(MeHudKey::Cross) == MeHudAction::PerformanceMode);
-    CHECK(profile.perf_mode == MePerfMode::Quality30);
-    CHECK(hud.state().items[0].find("Qualité (30 FPS)") != std::string::npos);
+    CHECK(profile.perf_mode == MePerfMode::Performance60);
+    CHECK(hud.state().items[0].find("Performance (60 FPS)") != std::string::npos);
     hud.press(MeHudKey::Down);
     CHECK(hud.press(MeHudKey::Cross) == MeHudAction::Language);
     CHECK(profile.language == MeHudLanguage::INT);

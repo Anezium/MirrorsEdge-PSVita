@@ -31,7 +31,7 @@ struct MeSavedPawnPos {
 };
 
 struct MeProfile {
-    MePerfMode perf_mode = MePerfMode::Performance60;
+    MePerfMode perf_mode = MePerfMode::Quality30;
     MeHudLanguage language = MeHudLanguage::FRA;
     float look_sensitivity = 1.0f;  // 0.5..2.0 in steps of 0.1
     bool invert_y = false;

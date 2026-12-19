@@ -79,6 +79,9 @@ public:
     // Optional, borrowed display-pass stream. No ownership of HUD resources.
     const class MeHudGxm* me_hud = nullptr;
     struct MeHudGxmResources me_hud_resources() const;
+    // Presents a standalone 960x544 Mirror's Edge HUD/title frame without an
+    // uploaded 3D scene. Caller retires GPU work and flushes me_hud first.
+    void present_me_hud_frame();
 #endif
     const GpuTiming& gpu_timing() const { return gpu_timing_; }
     double display_wait_ms() const { return display_wait_ms_; }

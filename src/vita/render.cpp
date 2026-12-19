@@ -2880,6 +2880,57 @@ void Renderer::present_loading_banner(const char* text) {
     stats_.draws = draw_calls_;
 }
 
+#ifdef ME_VITA
+void Renderer::present_me_hud_frame() {
+    if (!context_ || !render_target_ || !clear_vertices_ || !clear_indices_ ||
+        !vertex_program_ || !fragment_opaque_ || !fragment_blend_)
+        return;
+    if (!waited_previous_frame_) wait_previous_frame();
+    waited_previous_frame_ = false;
+    draw_calls_ = 0;
+
+    const int current = back_;
+    int rc = sceGxmBeginScene(context_, 0, render_target_, nullptr, nullptr,
+                              display_sync_[current], &color_surface_[current], &depth_surface_);
+    if (rc < 0) {
+        log_gxm(rc, "me_hud sceGxmBeginScene", log_);
+        return;
+    }
+    sceGxmSetDefaultRegionClipAndViewport(context_, unsigned(width_), unsigned(height_));
+    sceGxmSetVertexProgram(context_, vertex_program_);
+    active_hsr_ = false;
+    sceGxmSetFragmentProgram(context_, fragment_opaque_);
+    set_identity_wvp();
+    sceGxmSetCullMode(context_, SCE_GXM_CULL_NONE);
+    sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
+    sceGxmSetFrontDepthFunc(context_, SCE_GXM_DEPTH_FUNC_ALWAYS);
+    sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_DISABLED);
+    const float paper[4] = {0.9686f, 0.9686f, 0.9490f, 1.0f};
+    set_fragment_tint(paper);
+    sceGxmSetFragmentTexture(context_, texture_unit_, &white_texture_);
+    sceGxmSetVertexStream(context_, 0, clear_vertices_);
+    sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, clear_indices_, 6);
+    ++draw_calls_;
+    if (me_hud) draw_calls_ += me_hud->draw_frame(*this);
+
+    rc = sceGxmEndScene(context_, nullptr, nullptr);
+    if (rc < 0) {
+        log_gxm(rc, "me_hud sceGxmEndScene", log_);
+        return;
+    }
+    DisplayData data{display_buffer_[back_], vsync_, 0, unsigned(back_), nullptr, false, vsync_interval_};
+    rc = sceGxmDisplayQueueAddEntry(display_sync_[front_], display_sync_[back_], &data);
+    if (rc < 0) {
+        log_gxm(rc, "me_hud sceGxmDisplayQueueAddEntry", log_);
+        return;
+    }
+    front_ = back_;
+    back_ = (back_ + 1) % display_buffers_;
+    ++frame_index_;
+    stats_.draws = draw_calls_;
+}
+#endif
+
 void Renderer::draw_contacts(const ContactFrame& contacts, const float wvp[16]) {
     const bool player = alice_draw_ && character_visible_ && character_vertex_base_ &&
                         character_index_base_ && contacts.slots[0].opacity > 0.f;

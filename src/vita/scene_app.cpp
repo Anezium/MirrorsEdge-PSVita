@@ -174,6 +174,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     MeCharacters cast;
     auto* hud = options.me_hud;
     uint32_t previous_buttons = 0;
+    uint32_t previous_menu_stick = 0;
     int previous_move = -1;
     int previous_track = -1;
     uint64_t moving_us = 0, moving_frames = 0;
@@ -190,9 +191,10 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             return 1;
         }
         renderer.me_hud = &hud_stream;
-        log_line(log, "%s live HUD %s batches=%u", live_tag,
+        log_line(log, "%s live HUD %s textured=%d batches=%u%s%s", live_tag,
                  hud->state().language == MeHudLanguage::FRA ? "FRA" : "INT",
-                 unsigned(hud_stream.batch_count()));
+                 int(hud_stream.textured_ui()), unsigned(hud_stream.batch_count()),
+                 hud_stream.ui_error().empty() ? "" : " err=", hud_stream.ui_error().c_str());
         const auto dir = options.texture_dir + "/characters";
         set_skin_impl(SkinImpl::Neon);
         if (options.me_sp01) {
@@ -318,22 +320,39 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             if (frames) record_interval(wall_ms);
             const uint32_t pressed = pad.buttons & ~previous_buttons;
             previous_buttons = pad.buttons;
+            uint32_t menu_stick = 0;
+            if (pad.ly < 48) menu_stick |= SCE_CTRL_UP;
+            else if (pad.ly > 208) menu_stick |= SCE_CTRL_DOWN;
+            if (pad.lx < 48) menu_stick |= SCE_CTRL_LEFT;
+            else if (pad.lx > 208) menu_stick |= SCE_CTRL_RIGHT;
+            const uint32_t stick_pressed = menu_stick & ~previous_menu_stick;
+            previous_menu_stick = menu_stick;
             const bool was_paused = hud->state().menu != MeHudMenu::None;
             auto menu_key = [&](MeHudKey key) {
                 const auto action = options.me_sp01 ? options.me_sp01->press_hud(key)
                                                     : options.me_world->press_hud(key);
                 if (action == MeHudAction::OptionChanged && hud->profile())
                     options.me_audio->set_master_volume(hud->profile()->audio_volume / 100.0f);
+                if ((action == MeHudAction::QuitToMenu || action == MeHudAction::Restart) &&
+                    options.me_exit_action) {
+                    *options.me_exit_action = action;
+                    done = true;
+                }
             };
             if (pressed & SCE_CTRL_START) menu_key(MeHudKey::Start);
             else if (pressed & SCE_CTRL_SELECT) menu_key(MeHudKey::Select);
             else if (was_paused) {
+                const uint32_t nav = pressed | stick_pressed;
                 if (pressed & SCE_CTRL_CROSS) menu_key(MeHudKey::Cross);
                 else if (pressed & SCE_CTRL_CIRCLE) menu_key(MeHudKey::Circle);
-                else if (pressed & SCE_CTRL_UP) menu_key(MeHudKey::Up);
-                else if (pressed & SCE_CTRL_DOWN) menu_key(MeHudKey::Down);
-                else if (pressed & SCE_CTRL_LEFT) menu_key(MeHudKey::Left);
-                else if (pressed & SCE_CTRL_RIGHT) menu_key(MeHudKey::Right);
+                else if (nav & SCE_CTRL_UP) menu_key(MeHudKey::Up);
+                else if (nav & SCE_CTRL_DOWN) menu_key(MeHudKey::Down);
+                else if (nav & SCE_CTRL_LEFT) menu_key(MeHudKey::Left);
+                else if (nav & SCE_CTRL_RIGHT) menu_key(MeHudKey::Right);
+            }
+            if (done) {
+                options.me_audio->set_paused(true);
+                break;
             }
             const bool paused = hud->state().menu != MeHudMenu::None;
             if (paused != was_paused) {
