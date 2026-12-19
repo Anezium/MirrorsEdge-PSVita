@@ -312,6 +312,17 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     int pad_errors = 0;
 #ifdef ME_VITA
     perf::RootTick phases{};
+    // Keep diagnostics off the critical path. A pad replay has a bounded
+    // length, so the owner can write to a stable slot without a queue or
+    // logging while the next frame is running on the simulation thread.
+    struct ReplayCost {
+        uint64_t start;
+        uint32_t tick, join, snapshot, skin, prepare, wait, draw;
+        uint32_t world, anim, script, collision, kismet, audio;
+    };
+    std::vector<ReplayCost> costs;
+    if (options.me_replay && log) costs.resize(options.me_replay->size());
+    perf::RootTick previous_phases{};
     uint64_t tick_us = 0, sync_us = 0, skin_us = 0, draw_us = 0, join_us = 0;
     uint64_t draw_sel_us = 0, draw_lod_us = 0, draw_sort_us = 0, draw_submit_us = 0, draw_end_us = 0;
     double previous_wait_ms = 0;
@@ -403,7 +414,9 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         last = tick;
 
 #ifdef ME_VITA
+        ReplayCost* cost = size_t(frames) < costs.size() ? &costs[frames] : nullptr;
         if (live_me) {
+            if (cost) previous_phases = phases;
             if (frames) record_interval(wall_ms);
             if (replay_dt > 0.f) {
                 ++fixed_frames;
@@ -471,6 +484,20 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             render_owner.wait();
             const auto joined = now_us();
             join_us += joined - simulated;
+            if (cost) {
+                cost->start = tick;
+                cost->tick = uint32_t(simulated - tick);
+                cost->join = uint32_t(joined - simulated);
+                auto us = [&](perf::RootPhase p) {
+                    return uint32_t((phases.ns[p] - previous_phases.ns[p]) / 1000);
+                };
+                cost->world = us(perf::RootWorld);
+                cost->anim = us(perf::RootAnimTree);
+                cost->script = us(perf::RootScript);
+                cost->collision = us(perf::RootCollision);
+                cost->kismet = us(perf::RootKismet);
+                cost->audio = us(perf::RootAudio);
+            }
             if (frames && frames % 60 == 0) {
                 log_line(log, "%s skin %.3f ms sel %.2f prev %.3f ms draw %.3f ms (up %.2f sort %.2f sub %.2f end %.2f) join %.3f ms draws=%d tris=%d",
                          live_tag, skin_us / 60000., draw_sel_us / 60000., previous_wait_ms / 60., draw_us / 60000.,
@@ -649,7 +676,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         double drawn_ms = wall_ms;
 #ifdef ME_VITA
         if (hud) {
-            render_owner.submit([&renderer, &cast, &hud_stream, &skin_us, &draw_us,
+            if (cost) cost->snapshot = uint32_t(now_us() - tick) - cost->tick - cost->join;
+            render_owner.submit([cost, &renderer, &cast, &hud_stream, &skin_us, &draw_us,
                                  &draw_sel_us, &draw_lod_us, &draw_sort_us, &draw_submit_us, &draw_end_us, &previous_wait_ms,
                                  sp01 = options.me_sp01, camera, slot = unsigned(frames) & 1u] {
                 if (!renderer.prepare_skin_slot(slot))
@@ -669,14 +697,23 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                                         renderer.npc_vertices(0));
                 }
                 if (!skinned) throw std::runtime_error("ME live skin failed");
-                skin_us += now_us() - skin_start;
+                const auto skinned_at = now_us();
+                skin_us += skinned_at - skin_start;
                 renderer.prepare_lod(camera);
+                const auto prepared_at = cost ? now_us() : 0;
                 renderer.wait_previous_frame();
                 previous_wait_ms += renderer.finish_wait_ms() + renderer.display_wait_ms();
                 if (!hud_stream.flush()) throw std::runtime_error("ME HUD update failed");
                 const auto draw_start = now_us();
                 renderer.draw_frame(camera, nullptr);
-                draw_us += now_us() - draw_start;
+                const auto submitted_at = now_us();
+                draw_us += submitted_at - draw_start;
+                if (cost) {
+                    cost->skin = uint32_t(skinned_at - skin_start);
+                    cost->prepare = uint32_t(prepared_at - skinned_at);
+                    cost->wait = uint32_t(draw_start - prepared_at);
+                    cost->draw = uint32_t(submitted_at - draw_start);
+                }
                 const auto dp = renderer.last_draw_phases();
                 draw_sel_us += dp.select;
                 draw_lod_us += dp.lod;
@@ -777,6 +814,15 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         }
     }
 #ifdef ME_VITA
+    // Both lanes have joined. Keep the report out of the measured
+    // duration, including when a replay was interrupted by the user.
+    for (size_t i = 0; i < costs.size() && i < size_t(frames); ++i) {
+        const auto& c = costs[i];
+        log_line(log, "ME costs_us %u %llu %u %u %u %u %u %u %u %u %u %u %u %u %u",
+                 unsigned(i + 1), (unsigned long long)c.start, c.tick, c.join, c.snapshot,
+                 c.skin, c.prepare, c.wait, c.draw, c.world, c.anim, c.script, c.collision,
+                 c.kismet, c.audio);
+    }
     renderer.me_hud = nullptr;
     hud_stream.shutdown();
 #endif
