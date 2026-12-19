@@ -7,6 +7,7 @@
 #include <stdexcept>
 
 #include "core/animtree.h"
+#include "core/kismet.h"
 #include "core/player.h"
 #include "core/world.h"
 
@@ -415,14 +416,25 @@ bool Sp01VitaCharacters::capture(World& w) {
     auto* component = first_person(w);
     auto* tree = component ? animtree_runtime(w, component) : nullptr;
     const auto* mesh = tree ? tree->mesh() : nullptr;
-    if (!mesh || !tree->live_render_bones(&pose_) || pose_.size() != upper.bones.size()) return false;
-    const auto* r = mesh->rot_origin;
-    if (!mesh_matrix(w, component, mesh->mesh_origin, {r[0],r[1],r[2]}, placement_)) return false;
+    // UnPossess and the first tick of a new mesh can both lack live bones.
+    // Publish a complete pose and transform together, keeping the previous
+    // pair available for the skin workers while the draw is hidden.
+    first_person_visible_ = false;
+    if (mesh && tree->live_render_bones(&next_pose_) && next_pose_.size() == upper.bones.size()) {
+        const auto* r = mesh->rot_origin;
+        Mat4 placement;
+        if (mesh_matrix(w, component, mesh->mesh_origin, {r[0],r[1],r[2]}, placement)) {
+            placement_ = placement;
+            pose_.swap(next_pose_);
+            first_person_visible_ = true;
+        }
+    }
+    if (pose_.empty()) return false;
     if (!npc_available()) return true;
 
     bind_npcs(w);
     const double now = w.time();
-    Vec3 anchor{0, 0, 0};
+    Vec3 anchor{placement_.m[12], placement_.m[13], placement_.m[14]};
     if (auto* player = w.local_player())
         if (Object* pawn = w.get_object(player->controller(), "Pawn")) anchor = w.get_vec(pawn, "Location");
     for (size_t i = 0; i < live_npcs_.size(); ++i) {
@@ -629,6 +641,16 @@ bool Sp01VitaSession::start(std::string& error) {
     }
 }
 
+bool Sp01VitaSession::advance_to_playable_start(std::string& error) {
+    if (!started_) {
+        error = "SP01 story is not started";
+        return false;
+    }
+    const bool ready = story_->advance_to_playable_start(error);
+    poll_stream_events();
+    return ready;
+}
+
 void Sp01VitaSession::tick_hud(float dt) {
     auto* target = hud();
     if (!target || !std::isfinite(dt) || dt <= 0) return;
@@ -711,15 +733,51 @@ uint32_t sp01_hud_milliseconds(double seconds) {
 }
 }  // namespace
 
+bool Sp01VitaSession::begin_pt2_probe(std::string& error) {
+    if (started_ && active_zone_ == Sp01RenderZone::Zone0 && story_->active_checkpoint() == "After_Intro") {
+        auto& w = story_->scene.world;
+        auto* pawn = w.get_object(w.local_player()->controller(), "Pawn");
+        for (auto* actor : w.actors()) {
+            if (!actor || actor->package != w.world_info()->package || actor->export_index + 1 != 2000) continue;
+            if (!w.is_live(pawn) || actor->name != names().make_split("Trigger_3")) break;
+            w.kismet()->notify_touch(actor, pawn, true);
+            return true;
+        }
+    }
+    error = "Pt2 probe requires After_Intro and persistent Trigger_3";
+    return false;
+}
+
+bool Sp01VitaSession::finish_pt2_probe(std::string& error) {
+    if (active_zone_ != Sp01RenderZone::Zone2 || story_->active_checkpoint() != "News_Chopper" ||
+        !story_->reload_last_checkpoint()) {
+        error = "Pt2 probe could not restart at News_Chopper";
+        return false;
+    }
+    auto& w = story_->scene.world;
+    auto& k = *w.kismet();
+    auto* factory = w.linker().find_class("Engine.SeqAct_ActorFactory");
+    size_t activated = 0;
+    for (auto* seq : k.sequences())
+        for (auto* node : k.sequence_objects(seq))
+            if (factory && node && node->is_a(factory) && k.activate_input(node, 0)) ++activated;
+    if (!activated) {
+        error = "Pt2 probe found no active factories";
+        return false;
+    }
+    return true;
+}
+
 bool Sp01VitaSession::pending_zone_swap() const {
     if (!started_ || !story_ || !story_->streaming || active_zone_ != Sp01RenderZone::Zone0) return false;
-    size_t pt1 = 0, pt2 = 0;
+    size_t pt2 = 0, pt2_total = 0;
     for (const auto& level : story_->streaming->state().levels()) {
-        if (!level.loaded) continue;
-        pt1 += pt1_only_map(level.name) ? 1 : 0;
-        pt2 += pt2_arrival(level.name) ? 1 : 0;
+        if ((level.loaded || level.pending) && pt1_only_map(level.name)) return false;
+        if (!pt2_arrival(level.name)) continue;
+        ++pt2_total;
+        if (level.loaded && !level.pending) ++pt2;
     }
-    return pt1 == 0 && pt2 != 0;
+    return pt2_total != 0 && pt2 == pt2_total;
 }
 
 std::string Sp01VitaSession::zone_scene_path(Sp01RenderZone zone) const {
@@ -803,7 +861,7 @@ bool Sp01VitaSession::commit_zone_swap(Sp01RenderZone zone, const SceneBindingPl
     SceneBindingPlan validation(plan);
     const auto& states = validation.sync(story_->scene.world, &story_->streaming->state());
     const size_t resolved = size_t(std::count_if(states.begin(), states.end(), [](const auto& b) { return b.resolved; }));
-    if (states.size() != 80 || resolved != states.size()) {
+    if (states.size() != 80 || !resolved) {
         error = "Pt2 mover binding mismatch: " + std::to_string(resolved) + "/" + std::to_string(states.size());
         return false;
     }

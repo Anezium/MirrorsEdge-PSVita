@@ -188,6 +188,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     Vec3 last_position{};
     std::string previous_prompt, previous_subtitle, prev_sp01_checkpoint;
     bool npc_visible = false;
+    bool first_person_visible = true;
     std::vector<int> sp01_npc_meshes;
     std::vector<uint8_t> sp01_npc_vis;
     size_t sp01_prev_visible_npcs = 0;
@@ -489,6 +490,12 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     log_line(log, "SP00 Celeste visible=%d frame=%d", int(npc_visible), frames + 1);
                 }
             }
+            const bool show_body = options.me_sp01 ? options.me_sp01->characters().first_person_visible()
+                                                   : cast.first_person_visible();
+            if (show_body != first_person_visible) {
+                first_person_visible = show_body;
+                renderer.set_character_visible(show_body);
+            }
             const auto telemetry = options.me_sp01 ? options.me_sp01->story().hud_telemetry()
                                                    : options.me_world->hud_telemetry();
             hud->set_health_ratio(telemetry.health_ratio);
@@ -512,7 +519,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             sync_us += now_us() - joined;
             auto& w = options.me_sp01 ? options.me_sp01->story().scene.world : options.me_world->world;
             auto* pawn = w.get_object(w.local_player()->controller(), "Pawn");
-            const int move = w.get_byte(pawn, "MovementState");
+            const int move = pawn ? w.get_byte(pawn, "MovementState") : -1;
             if (options.me_world) {
                 const int track = w.get_byte(w.get_object(w.world_info(), "Game"), "ActiveMovementChallenge");
                 if (track != previous_track) {
@@ -535,13 +542,13 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             }
             // A held crouch can be stationary for minutes; conversely,
             // root motion can move the pawn without reporting velocity.
-            const auto pos = w.get_vec(pawn, "Location");
+            const auto pos = pawn ? w.get_vec(pawn, "Location") : last_position;
             const auto dx = pos.x - last_position.x, dy = pos.y - last_position.y, dz = pos.z - last_position.z;
             const float distance_sq = dx*dx + dy*dy + dz*dz;
-            was_moving = have_position && !paused && !was_paused &&
+            was_moving = pawn && have_position && !paused && !was_paused &&
                          distance_sq > .01f && distance_sq < 1024.f * 1024.f;
             last_position = pos;
-            have_position = true;
+            have_position = pawn != nullptr;
             if (move != previous_move) {
                 log_line(log, "%s move frame=%d state=%d pos=%.1f,%.1f,%.1f buttons=%u",
                          live_tag, frames + 1, move, camera.x, camera.y, camera.z, unsigned(sample.buttons));

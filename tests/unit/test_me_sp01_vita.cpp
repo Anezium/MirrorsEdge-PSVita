@@ -4,6 +4,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -42,6 +43,20 @@ bool tick_until_sp01_levels(Sp01VitaSession& session, const sp01::Levels& want) 
             return true;
     }
     return false;
+}
+
+void lethal_damage(World& w, Object* victim) {
+    CHECK(w.event_parms(victim, "TakeDamage", [&](Function* fn, uint8_t* args) {
+        const int damage = 10000;
+        const Vec3 loc = w.get_vec(victim, "Location");
+        Object* type = w.linker().find_class("Engine.DamageType");
+        for (auto* p : fn->own_props) {
+            const auto key = names().str(p->name);
+            if (key == "Damage" || key == "DamageAmount") std::memcpy(args + p->offset, &damage, sizeof damage);
+            if (key == "HitLocation") std::memcpy(args + p->offset, &loc, sizeof loc);
+            if (key == "DamageType") std::memcpy(args + p->offset, &type, sizeof type);
+        }
+    }));
 }
 
 bool finite_vertex(const AliceDrawVertex& v) {
@@ -165,6 +180,170 @@ TEST(me_sp01_vita_adapter_boots_edge_start_on_host) {
     std::vector<AliceDrawVertex> arms(cast.upper.vertices.size()), legs(cast.parts[0].vertices.size()), npc;
     if (cast.npc_available() && !cast.npcs.empty()) npc.resize(cast.npcs[0].vertices.size());
     CHECK(cast.skin(arms.data(), legs.data(), npc.empty() ? nullptr : npc.data()));
+}
+
+TEST(me_sp00_tutorial_camera_survives_death) {
+    const char* data = std::getenv("ME_SIM_PERF_PACK");
+    const char* alc = std::getenv("ME_SIM_PERF_ALC");
+    if (!data || !alc) return;
+    MeRuntime runtime;
+    if (!runtime.boot(data, "FRA", [](const std::string&) {}, MeRuntime::Use::PrepareWorld))
+        throw std::runtime_error("SP00 boot failed");
+    MeWorld session(runtime);
+    std::string why;
+    if (!session.prepare(alc, why)) throw std::runtime_error(why);
+    auto& hud = session.enable_hud(MeHudLanguage::FRA);
+    const auto game = session.start();
+    CHECK(game.error.empty() && game.pawn);
+    PadSample pad;
+    pad.dt = 1.f / 60;
+    for (int i = 0; i < 720 && hud.state().prompt.empty(); ++i) CHECK(session.tick_pad(pad));
+    auto& w = session.world;
+    // Exercise the gap explicitly even when the tutorial script resets
+    // the challenge in place and retains the original pawn.
+    w.set_object(game.player_controller, "Pawn", nullptr);
+    PlayerCameraPOV gap;
+    CHECK(session.player_view(gap, why));
+    w.set_object(game.player_controller, "Pawn", game.pawn);
+    lethal_damage(w, game.pawn);
+    for (int i = 0; i < 360; ++i) {
+        CHECK(session.tick_pad(pad));
+        PlayerCameraPOV view;
+        if (!session.player_view(view, why)) throw std::runtime_error(why);
+    }
+    auto* pawn = w.get_object(game.player_controller, "Pawn");
+    std::printf("    SP00 pawn=%d new=%d reload=%d\n", pawn != nullptr, pawn != game.pawn,
+                w.get_bool(w.world_info(), "bReloadScriptLevels"));
+    CHECK(w.is_live(pawn));
+    CHECK(w.event_errors().empty());
+    CHECK(w.vm().missing_natives().empty());
+}
+
+TEST(me_sp01_vita_death_and_checkpoint_respawn) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_SP01_STAGE");
+    if (!data && !stage) return;
+    CHECK(data && stage);
+    if (!data || !stage) return;
+    Sp01VitaSession session;
+    Sp01VitaOptions options;
+    options.root = data;
+    options.stage = stage;
+    options.language = "FRA";
+    std::string why;
+    if (!session.boot(options, why) || !session.start(why) || !session.advance_to_playable_start(why))
+        throw std::runtime_error(why);
+    auto& w = session.story().scene.world;
+    auto* pc = w.local_player()->controller();
+    auto pawn = [&] { return w.get_object(pc, "Pawn"); };
+    auto* victim = pawn();
+    PadSample pad;
+    pad.dt = 1.f / 60;
+    for (int i = 0; i < 60; ++i) CHECK(session.tick_pad(pad));
+    CHECK(victim && pawn() == victim);
+    if (!session.load_characters(why) || !session.capture_characters(why)) throw std::runtime_error(why);
+    auto& cast = session.characters();
+    CHECK(cast.first_person_visible());
+    std::vector<AliceDrawVertex> arms(cast.upper.vertices.size()), legs(cast.parts[0].vertices.size());
+    lethal_damage(w, victim);
+    int unpossessed = 0;
+    bool dying = false, dead = false;
+    for (int frame = 0; frame < 600; ++frame) {
+        const auto* sf = w.script_state(pc);
+        if (sf && sf->state) {
+            dying |= sf->state->name == names().make("PlayerDying");
+            dead |= sf->state->name == names().make("Dead");
+        }
+        CHECK(session.tick_pad(pad));
+        PlayerCameraPOV view;
+        if (!session.player_view(view, why)) throw std::runtime_error(why);
+        if (!session.capture_characters(why)) throw std::runtime_error(why);
+        if (!pawn()) {
+            ++unpossessed;
+            CHECK(!cast.first_person_visible());
+            CHECK(cast.skin_multi(arms.data(), legs.data(), nullptr, 0));
+        } else if (pawn() != victim && cast.first_person_visible()) break;
+    }
+    std::printf("    death dying=%d dead=%d hidden=%d new=%d visible=%d\n", dying, dead, unpossessed,
+                pawn() && pawn() != victim, cast.first_person_visible());
+    CHECK(dying && dead && unpossessed > 0);
+    CHECK(pawn() && pawn() != victim && w.is_live(pawn()));
+    CHECK(cast.first_person_visible());
+    CHECK(!w.get_bool(w.world_info(), "bReloadScriptLevels"));
+    CHECK(std::abs(w.get_vec(pawn(), "Location").x - 19309.4f) < 1.f);
+    pad.ly = 0;
+    for (int i = 0; i < 60; ++i) CHECK(session.tick_pad(pad));
+    const auto velocity = w.get_vec(pawn(), "Velocity");
+    CHECK(velocity.x * velocity.x + velocity.y * velocity.y > 10000.f);
+    pad.buttons = MeL1;
+    for (int i = 0; i < 5; ++i) CHECK(session.tick_pad(pad));
+    CHECK(w.get_vec(pawn(), "Velocity").z > 0);
+    CHECK(w.event_errors().empty());
+    CHECK(w.vm().missing_natives().empty());
+}
+
+TEST(me_sp01_vita_pt2_probe_and_pause_reload) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_SP01_STAGE");
+    if (!data && !stage) return;
+    CHECK(data && stage);
+    if (!data || !stage) return;
+    Sp01VitaSession session;
+    Sp01VitaOptions options;
+    options.root = data;
+    options.stage = stage;
+    options.language = "FRA";
+    std::string why;
+    if (!session.boot(options, why) || !session.start(why) || !session.advance_to_playable_start(why) ||
+        !session.begin_pt2_probe(why)) throw std::runtime_error(why);
+    auto& w = session.story().scene.world;
+    PadSample pad;
+    pad.dt = 1.f / 60;
+    bool partial = false;
+    // The host can load all five maps within a single frame. Observe the
+    // intermediate states from the package loader before each next arrival.
+    session.story().streaming->set_loader([&](const std::string& name, std::string* error) {
+        const auto& stream = *session.story().streaming;
+        if (!stream.level_loaded("Edge_Pt1") && stream.level_loaded("Edge_Pt2") &&
+            !stream.level_loaded("Edge_Pt2_Aud")) {
+            partial = true;
+            CHECK(!session.pending_zone_swap());
+        }
+        return Package::load_file(std::string(stage) + "/plain/" + name + ".upk", Package::Mode::kStream, error);
+    });
+    for (int i = 0; i < 120 && !session.pending_zone_swap(); ++i) CHECK(session.tick_pad(pad));
+    CHECK(partial);
+    CHECK(session.pending_zone_swap());
+    CHECK_EQ(session.telemetry().pt2_arrivals_resident, 5u);
+    CHECK(session.story().active_checkpoint() == "News_Chopper");
+    {
+        SceneData scene;
+        if (!load_scene_file(session.zone_scene_path(Sp01RenderZone::Zone2), &scene, &why) ||
+            !session.commit_zone_swap(Sp01RenderZone::Zone2, SceneBindingPlan(scene.bindings), why))
+            throw std::runtime_error(why);
+    }
+    if (!session.finish_pt2_probe(why)) throw std::runtime_error(why);
+    for (int i = 0; i < 120; ++i) CHECK(session.tick_pad(pad));
+    if (!session.load_characters(why) || !session.capture_characters(why)) throw std::runtime_error(why);
+    CHECK_EQ(session.characters().npc_mesh_count(), 6u);
+    CHECK_EQ(session.characters().live_npc_count(), 10u);
+    auto* pc = w.local_player()->controller();
+    auto* before = w.get_object(pc, "Pawn");
+    CHECK(session.press_hud(MeHudKey::Start) == MeHudAction::Pause);
+    session.press_hud(MeHudKey::Down);
+    CHECK(session.press_hud(MeHudKey::Cross) == MeHudAction::LastCheckpoint);
+    auto* pawn = w.get_object(pc, "Pawn");
+    CHECK(w.is_live(pawn) && pawn != before);
+    const auto at = w.get_vec(sp01::checkpoint(w, "News_Chopper"), "Location");
+    const auto pos = w.get_vec(pawn, "Location");
+    CHECK(std::abs(pos.x - at.x) < 1.f && std::abs(pos.y - at.y) < 1.f);
+    CHECK(session.hud()->state().menu == MeHudMenu::None);
+    for (int i = 0; i < 60; ++i) CHECK(session.tick_pad(pad));
+    CHECK(w.get_object(pc, "Pawn") == pawn);
+    PlayerCameraPOV view;
+    if (!session.player_view(view, why)) throw std::runtime_error(why);
+    CHECK(w.event_errors().empty());
+    CHECK(w.vm().missing_natives().empty());
 }
 
 TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {

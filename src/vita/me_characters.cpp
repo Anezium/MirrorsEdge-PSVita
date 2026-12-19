@@ -109,10 +109,20 @@ bool MeCharacters::capture(World& w) {
     auto* component = first_person(w);
     auto* tree = component ? animtree_runtime(w, component) : nullptr;
     const auto* mesh = tree ? tree->mesh() : nullptr;
-    if (!mesh || !tree->live_render_bones(&pose_) ||
-        pose_.size() != upper.bones.size()) return false;
-    const auto* r = mesh->rot_origin;
-    if (!mesh_matrix(w, component, mesh->mesh_origin, {r[0],r[1],r[2]}, placement_)) return false;
+    // UnPossess and the first tick of a new mesh can both lack live bones.
+    // Publish a complete pose and transform together, keeping the previous
+    // pair available for the skin workers while the draw is hidden.
+    first_person_visible_ = false;
+    if (mesh && tree->live_render_bones(&next_pose_) && next_pose_.size() == upper.bones.size()) {
+        const auto* r = mesh->rot_origin;
+        Mat4 placement;
+        if (mesh_matrix(w, component, mesh->mesh_origin, {r[0],r[1],r[2]}, placement)) {
+            placement_ = placement;
+            pose_.swap(next_pose_);
+            first_person_visible_ = true;
+        }
+    }
+    if (pose_.empty()) return false;
     if (revision_ != w.actor_list_revision()) bind_celeste(w);
     visible[0] = celeste_ && w.actor_render_visible(celeste_->outer) &&
                  !w.get_bool(celeste_->outer, "bHidden") && !w.get_bool(celeste_, "HiddenGame");

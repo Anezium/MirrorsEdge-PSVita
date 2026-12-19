@@ -17,6 +17,7 @@ class MeCharacters {
 public:
     bool load(World& world, const std::string& dir, std::string& error);
     bool capture(World& world);
+    bool first_person_visible() const { return first_person_visible_; }
     bool skin(AliceDrawVertex* arms, AliceDrawVertex* legs, AliceDrawVertex* npc);
 
     AliceMesh upper;
@@ -25,6 +26,8 @@ public:
 
 private:
     AliceAnim stand_;
+    bool first_person_visible_ = false;
+    std::vector<BoneXform> next_pose_;
     std::vector<BoneXform> pose_, npc_pose_;
     Mat4 placement_, npc_placement_;
     float npc_time_ = 0;

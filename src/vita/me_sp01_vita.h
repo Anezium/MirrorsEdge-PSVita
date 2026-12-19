@@ -89,6 +89,7 @@ public:
 
     bool load(World& world, const std::string& dir, std::string& error);
     bool capture(World& world);
+    bool first_person_visible() const { return first_person_visible_; }
     bool skin(AliceDrawVertex* arms, AliceDrawVertex* legs, AliceDrawVertex* npc);
     bool skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs,
                     AliceDrawVertex* const* npc_outputs, size_t npc_output_count);
@@ -127,6 +128,8 @@ private:
     std::vector<NpcRig> npc_rigs_;
     std::vector<Sp01LiveNpc> live_npcs_;
     std::vector<NpcRuntime> npc_runtime_;
+    bool first_person_visible_ = false;
+    std::vector<BoneXform> next_pose_;
     std::vector<BoneXform> pose_;
     Mat4 placement_;
     std::vector<Mat4> palette_;
@@ -153,6 +156,7 @@ public:
     // half-signed-in player behind. A failed object is not reusable.
     bool boot(const Sp01VitaOptions& options, std::string& error);
     bool start(std::string& error);
+    bool advance_to_playable_start(std::string& error);
     bool started() const { return started_; }
 
     bool tick_pad(const PadSample& sample);
@@ -173,6 +177,9 @@ public:
     bool bindings_complete() const;
     Sp01RenderZone active_zone() const { return active_zone_; }
     bool pending_zone_swap() const;
+    // Explicit qualification path only. Streaming still runs in the normal frame loop.
+    bool begin_pt2_probe(std::string& error);
+    bool finish_pt2_probe(std::string& error);
     std::string zone_scene_path(Sp01RenderZone zone) const;
     std::string zone_audio_dir(Sp01RenderZone zone) const;
     bool commit_zone_swap(Sp01RenderZone zone, const SceneBindingPlan& plan, std::string& error);
