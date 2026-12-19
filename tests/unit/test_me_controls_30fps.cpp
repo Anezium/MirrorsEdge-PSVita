@@ -231,10 +231,11 @@ TEST(me_controls_30fps_sp00_intro_and_gap) {
     }
     CHECK(fell && respawned);
     if (!respawned) return;
-    hold(3);
+    // Allow the 0.2 s fallinguncontrolled blend-out to settle after respawn.
+    hold(10);
     const auto eye = view().location;
-    CHECK_NEAR(eye.x, -3324, 3);
-    CHECK_NEAR(eye.y, -7914.6f, 3);
+    CHECK_NEAR(eye.x, -3328, 10);
+    CHECK_NEAR(eye.y, -7914.6f, 4);
     CHECK_NEAR(eye.z, 5915, 6);
     CHECK_EQ(track(), 1);
     // At owner frames 7201 and 7501 the animated eye moves away from

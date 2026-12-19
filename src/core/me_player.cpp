@@ -578,9 +578,19 @@ void trace_for_blocking(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     const auto filter = blocking_volume_trace_filter(pawn, policy.flags);
     query.filter = &filter;
     SweepHit hit, actor;
-    bool blocked = collision->line_trace(start, end, extent, &hit, nullptr, -2.f, false,
-                                         SweepContact::Any, &query);
-    if (actor_trace(w, pawn, start, end, extent, true, &actor, &policy) &&
+    // Pawn movement sweeps the inscribed box (radius / sqrt(2)), so Faith can
+    // lawfully rest 21.2..29.9 uu from a vertical wall or curb. Purely upward
+    // headroom checks (Landing / Walking.CanDoMove) pass the full cylinder
+    // radius and must use the same horizontal cross-section with blocking
+    // contact so an adjacent vertical wall at t=0 does not trap her in crouch.
+    const bool headroom = start.x == end.x && start.y == end.y && end.z > start.z &&
+                          extent.x > 0.f && extent.y > 0.f;
+    const Vec3 trace_extent = headroom ? Vec3{extent.x * 0.70710678f, extent.y * 0.70710678f, extent.z}
+                                       : extent;
+    const SweepContact contact = headroom ? SweepContact::Blocking : SweepContact::Any;
+    bool blocked = collision->line_trace(start, end, trace_extent, &hit, nullptr, -2.f, false,
+                                         contact, &query);
+    if (actor_trace(w, pawn, start, end, trace_extent, true, &actor, &policy) &&
         (!blocked || actor.time < hit.time)) {
         hit = actor;
         blocked = true;
