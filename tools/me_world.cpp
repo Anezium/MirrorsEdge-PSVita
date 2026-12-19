@@ -426,13 +426,22 @@ void check_world(MeWorld& session, const char* scene_path) {
     auto* prop = world.prop_of(floor_actor, "CollisionComponent");
     require(prop && (prop->pk == PropKind::Component || prop->pk == PropKind::Object) &&
             world.get_bool(floor_actor, "bCollideActors"), "unexpected floor collider");
-    auto* slot = floor_actor->props + prop->offset;
-    Object* old = nullptr;
-    std::memcpy(&old, slot, sizeof old);
-    std::memset(slot, 0, sizeof old);
-    const bool invalidated = contains(world.motion_candidates(), floor_actor);
-    std::memcpy(slot, &old, sizeof old);
-    require(invalidated, "live component change not observed by motion filter");
+    // The motion candidate snapshot is keyed on hooked writes: the VM stores,
+    // the World setters and any Kismet activation. Exercise that contract
+    // through World::set_bool on a retained actor rather than a raw memory
+    // write, which the write-keyed design intentionally no longer scans for.
+    auto* retained = floor_actor;
+    for (auto* actor : world.actors())
+        if (contains(candidates, actor) && world.get_bool(actor, "bCollideActors")) {
+            retained = actor;
+            break;
+        }
+    require(retained && contains(candidates, retained), "no retained actor to exercise");
+    world.set_bool(retained, "bCollideActors", false);
+    const bool invalidated = !contains(world.motion_candidates(), retained);
+    world.set_bool(retained, "bCollideActors", true);
+    require(invalidated && contains(world.motion_candidates(), retained),
+            "live component change not observed by motion filter");
     SceneBindingPlan plan(scene.bindings);
     const auto& live = plan.sync(world, nullptr);
     for (size_t i = 0; i < states.size(); ++i)
