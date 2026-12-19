@@ -2498,6 +2498,12 @@ Object* AnimTreeRuntime::find_sequence(Name sequence_name) const {
     return find_sequence_object(impl_->component, sequence_name, impl_->anim_cache);
 }
 
+float AnimTreeRuntime::node_weight(Object* node) const {
+    const int ni = node_index(impl_, node);
+    if (ni < 0 || size_t(ni) >= impl_->tick_weights.size()) return 0.f;
+    return std::max(0.f, impl_->tick_weights[size_t(ni)]);
+}
+
 namespace {
 
 AnimSequenceState* seq_state(AnimTreeRuntime::Impl* im, Object* node) {

@@ -14,6 +14,7 @@
 #include "movement.h"
 #include "natives_engine.h"
 #include "particle_life.h"
+#include "particle_source.h"
 #include "props.h"
 #include "ue_math.h"
 
@@ -799,9 +800,7 @@ void set_active_move(Vm& vm, Frame& f, Object* node, uint8_t* result) {
     if (result) std::memcpy(result, &changed, sizeof changed);
 }
 
-void check_legs(Vm& vm, Frame& f, Object* move, uint8_t* result) {
-    vm.finish(f);
-    auto& w = *vm.world;
+uint8_t wall_leg_placement(World& w, Object* move) {
     auto* pawn = w.get_object(move, "PawnOwner");
     const auto pos = w.get_vec(pawn, "Location");
     const auto n = w.get_vec(pawn, "MoveNormal");
@@ -823,7 +822,13 @@ void check_legs(Vm& vm, Frame& f, Object* move, uint8_t* result) {
             break;
         }
     }
-    if (result) *result = free;
+    return free;
+}
+
+void check_legs(Vm& vm, Frame& f, Object* move, uint8_t* result) {
+    vm.finish(f);
+    const auto type = wall_leg_placement(*vm.world, move);
+    if (result) *result = type;
 }
 
 void hanging_free(Vm& vm, Frame& f, Object* move, uint8_t* result) {
@@ -990,14 +995,18 @@ bool trace_lip(World& w, Object* pawn, Vec3 start, Vec3 end, Vec3 extent, Lip& l
     return true;
 }
 
-bool hand_plant(World& w, Object* pawn, Object* move, Vec3 origin, Lip& lip) {
-    const auto yaw = w.get_rot(pawn, "Rotation").yaw;
-    const float distance = w.get_float(move, "HandPlantCheckDistance");
+bool hand_plant(World& w, Object* pawn, Object* move, Vec3 origin, Lip& lip,
+                float x, float y, float distance) {
     const float width = .5f * w.get_float(move, "HandPlantExtentCheckWidth");
     origin.z += w.get_float(move, "HandPlantCheckHeight") - actor_shape(w, pawn).half_extent.z;
-    const Vec3 end{origin.x + UeMath::get().cos_u(yaw) * distance,
-                   origin.y + UeMath::get().sin_u(yaw) * distance, origin.z};
+    const Vec3 end{origin.x + x * distance, origin.y + y * distance, origin.z};
     return trace_lip(w, pawn, origin, end, {width, width, w.get_float(move, "HandPlantExtentCheckHeight")}, lip);
+}
+
+bool hand_plant(World& w, Object* pawn, Object* move, Vec3 origin, Lip& lip) {
+    const int yaw = w.get_rot(pawn, "Rotation").yaw;
+    return hand_plant(w, pawn, move, origin, lip, UeMath::get().cos_u(yaw), UeMath::get().sin_u(yaw),
+                      w.get_float(move, "HandPlantCheckDistance"));
 }
 
 float dot3(Vec3 a, Vec3 b) {
@@ -1006,14 +1015,15 @@ float dot3(Vec3 a, Vec3 b) {
 
 // TdPhysicsMove 0x012053a0: both hand boxes must find the same kind of
 // contact. A corner or a thin post under one hand is not a two-hand ledge.
-bool hand_pair(World& w, Object* pawn, Object* move, Vec3 pos, float x, float y, Lip& lip) {
+bool hand_pair(World& w, Object* pawn, Object* move, Vec3 pos, float x, float y, Lip& lip, float reach = 0.f) {
     const auto shape = actor_shape(w, pawn).half_extent;
     const float width = .5f * w.get_float(move, "HandPlantExtentCheckWidth");
     const float span = shape.x - width;
     const Vec3 left{pos.x - y*span, pos.y + x*span, pos.z};
     const Vec3 right{pos.x + y*span, pos.y - x*span, pos.z};
     Lip a{}, b{};
-    const bool top = hand_plant(w, pawn, move, left, a);
+    if (reach <= 0.f) reach = w.get_float(move, "HandPlantCheckDistance");
+    const bool top = hand_plant(w, pawn, move, left, a, x, y, reach);
     if (!a.actor || (top ? a.excludes_hands : a.excludes_feet)) return false;
     // 0x01205b42 tests the first contact, before averaging the two
     // hand positions. A wall-only hit reads the inherited actor bit.
@@ -1021,7 +1031,7 @@ bool hand_pair(World& w, Object* pawn, Object* move, Vec3 pos, float x, float y,
     if (a.volume && w.get_bool(a.volume, top ? "bExcludeHandMoves" : "bExludeFootMoves")) return false;
     if (w.get_float(pawn, "bIllegalLedgeTimer") > 0 &&
         dot3(a.normal, w.get_vec(pawn, "IllegalLedgeNormal")) > .98f) return false;
-    if (hand_plant(w, pawn, move, right, b) != top || !b.actor) return false;
+    if (hand_plant(w, pawn, move, right, b, x, y, reach) != top || !b.actor) return false;
     // The thin upward sweep in 0x011f4b1f rejects a blocked approach.
     // Defer it until both forward probes hit, avoiding four casts in open air.
     const float height = pos.z + w.get_float(move, "HandPlantCheckHeight") - shape.z;
@@ -1314,6 +1324,113 @@ void check_auto_moves(World& w, Object* pawn, Object* move) {
     }
 }
 
+// UTdMove_Grab (0x01207a70, 0x011f7d60). The script starts and stops the
+// animation. Its blend weight controls lateral speed along the current face.
+void advance_shimmy(World& w, Object* pawn, Object* move, float dt) {
+    if (!move) return;
+    const auto shimmy = w.get_byte(move, "CurrentShimmyMove");
+    if (shimmy == 2) return;  // corner motion comes from the animation root
+    const float speed = w.get_float(move, "ShimmyVelocity");
+    if (speed == 0.f) return;
+    auto anim_weight = [&] {
+        auto* node = w.get_object(move, "CustomAnimNode");
+        auto* tree = node ? animtree_runtime_for_object(w, node) : nullptr;
+        return tree ? tree->node_weight(node) : 0.f;
+    };
+    // AbortShimmy can leave a fading strafe with a nonzero signed speed.
+    // Once idle, don't probe the wall or reuse the slot for the next clip.
+    if (shimmy == 3 && (w.get_byte(pawn, "Physics") != PHYS_Flying || anim_weight() <= 0.f)) {
+        w.set_float(move, "ShimmyVelocity", 0.f);
+        w.set_vec(pawn, "Velocity", {});
+        return;
+    }
+    auto abort = [&](bool force) {
+        if (force) w.set_float(move, "ShimmyVelocity", 0.f);
+        w.event_parms(move, "AbortShimmy", [&](Function* fn, uint8_t* params) {
+            auto* p = fn->find_prop(names().make("bForceVelStop"));
+            if (!p || p->pk != PropKind::Bool) throw VmError{"unexpected AbortShimmy signature"};
+            bool_set(p, params + p->offset, force);
+        });
+    };
+    const bool left = speed < 0.f;
+    const uint8_t action = left ? 12 : 14;
+    const auto old_type = w.get_byte(move, "GrabType");
+    const auto type = wall_leg_placement(w, move);
+    if (type != old_type) {
+        w.set_byte(move, "PreviousGrabType", old_type);
+        w.set_byte(move, "GrabType", type);
+        w.event_parms(move, "UpdateGrabType", [&](Function* fn, uint8_t* params) {
+            auto* p = fn->find_prop(names().make("bMovingLeft"));
+            if (!p || p->pk != PropKind::Bool) throw VmError{"unexpected UpdateGrabType signature"};
+            bool_set(p, params + p->offset, left);
+        });
+    }
+    const auto yaw = w.get_rot(pawn, "Rotation").yaw;
+    const float x = UeMath::get().cos_u(yaw), y = UeMath::get().sin_u(yaw);
+    const auto pos = w.get_vec(pawn, "Location");
+    const float check = left ? -5.f : 5.f;
+    const Vec3 from{pos.x - y*check, pos.y + x*check, pos.z};
+    auto publish = [&](const Lip& lip) {
+        // CanShimmy sweeps from the handhold on the next input tick.
+        // Leave the start of that trace on the outside of the wall.
+        auto edge = lip.edge;
+        edge.x += lip.normal.x * kContactSkin;
+        edge.y += lip.normal.y * kContactSkin;
+        w.set_vec(pawn, "MoveLedgeLocation", edge);
+        w.set_vec(pawn, "MoveLedgeNormal", lip.up);
+        w.set_vec(pawn, "MoveNormal", lip.normal);
+    };
+    Lip lip{};
+    if (!hand_pair(w, pawn, move, from, x, y, lip, 30.f)) {
+        auto corner_action = [&](Function* fn, uint8_t* params) {
+            auto* p = fn->find_prop(names().make("ShimmyAction"));
+            if (!p || p->pk != PropKind::Byte) throw VmError{"unexpected ShimmyAction signature"};
+            params[p->offset] = action;
+        };
+        bool can = false;
+        w.event_parms(move, "CanShimmyAroundCorner", corner_action, [&](Function* fn, const uint8_t* params) {
+            if (auto* p = fn->return_prop) can = bool_get(p, params + p->offset);
+        });
+        if (can) {
+            auto target = w.get_vec(move, "TargetLocation");
+            const auto turn = apt::property(move, "TargetYaw").as<int32_t>(PropKind::Int);
+            if (hand_pair(w, pawn, move, target, UeMath::get().cos_u(turn), UeMath::get().sin_u(turn), lip)) {
+                publish(lip);
+                const auto offset = w.get_vec(move, "GrabDesiredLedgeOffset");
+                const float extent = offset.x + w.get_float(move, "RelativeExtent");
+                target = {lip.edge.x + extent * lip.normal.x, lip.edge.y + extent * lip.normal.y,
+                          lip.edge.z + extent * lip.normal.z - offset.z};
+                w.set_vec(move, "TargetLocation", target);
+                abort(false);
+                w.event_parms(move, "StartShimmyAroundCorner", corner_action);
+                return;
+            }
+        }
+        abort(true);
+        return;
+    }
+    if (dot3(lip.normal, w.get_vec(pawn, "MoveNormal")) < .98f) {
+        abort(true);
+        return;
+    }
+    publish(lip);
+    const float weight = anim_weight();
+    const Vec3 velocity{-y * speed * weight, x * speed * weight, 0.f};
+    w.set_vec(pawn, "Velocity", velocity);
+    const float remaining = w.get_float(move, "ShimmyTime") - dt;
+    w.set_float(move, "ShimmyTime", remaining);
+    if (shimmy != 3 && remaining < 0.f && speed < .0001f) abort(false);
+    const Vec3 delta{velocity.x * dt, velocity.y * dt, 0.f};
+    // PHYS_Flying skips the shared integrator. Actor.Move uses the same
+    // swept cylinder and blocking-volume filter as scripted moves.
+    if (weight > 0.f) w.event_parms(pawn, "Move", [&](Function* fn, uint8_t* args) {
+        auto* p = fn->find_prop(names().make("Delta"));
+        if (!p || p->pk != PropKind::Struct || p->size() != sizeof delta)
+            throw VmError{"unexpected Actor.Move ABI"};
+        std::memcpy(args + p->offset, &delta, sizeof delta);
+    }, {}, true);
+}
+
 void advance_wall_climb(World& w, Object* pawn, Object* move, float dt) {
     if (w.get_byte(pawn, "Physics") != PHYS_WallClimbing) return;
     const auto pos = w.get_vec(pawn, "Location");
@@ -1558,6 +1675,7 @@ void tick_move(World& w, Object* pawn, float dt) {
         state == 21 || state == 22 || state == 31 || state == 73)
         advance_precise(w, pawn, active_move(w, pawn), dt);
     if (state == 4 || state == 5) advance_wall_run(w, pawn, active_move(w, pawn), dt);
+    if (state == 3) advance_shimmy(w, pawn, active_move(w, pawn), dt);
     if (state == 6) advance_wall_climb(w, pawn, active_move(w, pawn), dt);
     tick_precise_rotation(w, pawn, move, dt);
 }
@@ -1676,6 +1794,8 @@ MeParkourInput::MeParkourInput(Linker& linker) {
                         names().make("LadderExitTopRightHand"), names().make("PipeExitTopLeftHand"),
                         names().make("PipeExitTopRightHand"),
                         names().make("Swing180"),
+                        names().make("HangCornerOutSideLeft"), names().make("HangCornerOutSideRight"),
+                        names().make("HangFreeCornerOutSideLeft"), names().make("HangFreeCornerOutSideRight"),
                         names().make("fallinglandroll"), names().make("landingroll"),
                         names().make("HangHeaveUp"), names().make("HangFreeHeaveUp"),
                         names().make("HangFoldedHeaveUp"), names().make("HangHeaveUpToCrouch"),
@@ -1715,13 +1835,20 @@ void MeParkourInput::apply_root_motion(World& w, Object* pawn) {
     const bool turning = (state == 24 || state == 60) && w.get_bool(pawn, "bIsUsingRootRotation");
     auto* mesh = component(w, pawn, "Mesh");
     const bool ladder = state == 21 || state == 22;
-    if (!turning && !((state == 10 || state == 91 || ladder) && mesh && w.get_byte(mesh, "RootMotionMode") == 3)) {
+    const bool corner = state == 3 && w.get_byte(active_move(w, pawn), "CurrentShimmyMove") == 2;
+    if (!turning && !((state == 10 || state == 91 || ladder || corner) &&
+                      mesh && w.get_byte(mesh, "RootMotionMode") == 3)) {
         last_clip_ = nullptr;
         return;
     }
     auto* move = active_move(w, pawn);
     auto* node = w.get_object(move, "CurrentCustomAnimNode");
-    if (!node) return;
+    // StartShimmyAroundCorner sets root motion before its timer replaces
+    // the previous strafe. Only integrate the pending corner sequence.
+    if (!node || (corner && w.get_name(node, "AnimSeqName") != w.get_name(move, "PendingShimmyCornerAnimation"))) {
+        last_clip_ = nullptr;
+        return;
+    }
     auto* tree = animtree_runtime_for_object(w, node);
     auto* clip = tree ? tree->find_sequence(w.get_name(node, "AnimSeqName")) : nullptr;
     const auto it = roots_.find(clip);
@@ -1735,6 +1862,7 @@ void MeParkourInput::apply_root_motion(World& w, Object* pawn) {
     sample_track(anim.root, time, anim.length, false, &to, &q1);
     last_clip_ = clip;
     last_time_ = time;
+    auto root_yaw = [](Quat q) { return ue_round(detmath::atan2(q.y, q.w) * (65536.f / 3.1415926535897932f)); };
     if (!turning) {
         // The shared pose graph can already consume RMM_Accel. Only supply
         // the missing slot delta, in the PC rig's (+Z forward, -Y up) axes.
@@ -1742,10 +1870,13 @@ void MeParkourInput::apply_root_motion(World& w, Object* pawn) {
         if (state == 91 && (v.x || v.y || v.z)) return;
         // LadderEnterTop's translation stays in its starting frame as the
         // root turns the pawn through 180 degrees to face the ladder.
-        const auto yaw = state == 22 ? w.get_rot(w.get_object(move, "Ladder"), "Rotation").yaw + 32768
-                                     : w.get_rot(pawn, "Rotation").yaw;
+        auto yaw = state == 22 ? w.get_rot(w.get_object(move, "Ladder"), "Rotation").yaw + 32768
+                               : w.get_rot(pawn, "Rotation").yaw;
+        // Corner clips translate in the original facing frame, with +X
+        // towards the left. Remove the rotation already applied to the pawn.
+        if (corner) yaw -= root_yaw(q0);
         const float x = UeMath::get().cos_u(yaw), y = UeMath::get().sin_u(yaw);
-        const float forward = to.z - from.z, right = to.x - from.x;
+        const float forward = to.z - from.z, right = corner ? from.x - to.x : to.x - from.x;
         const Vec3 delta{x*forward - y*right, y*forward + x*right, state == 91 ? 0.f : from.y - to.y};
         const auto pos = w.get_vec(pawn, "Location");
         Vec3 end{pos.x + delta.x, pos.y + delta.y, pos.z + delta.z};
@@ -1763,11 +1894,10 @@ void MeParkourInput::apply_root_motion(World& w, Object* pawn) {
         // OnCeaseRelevant -> TdPawn -> TdMove_Climb callback.
         if (state == 21 && !w.get_bool(node, "bPlaying"))
             w.event(node, "OnCeaseRelevant");
-        if (state != 22 || !w.get_bool(pawn, "bIsUsingRootRotation")) return;
+        if ((!corner && state != 22) || !w.get_bool(pawn, "bIsUsingRootRotation")) return;
     }
     // The PC turn clips use the authored root's Y axis. Integrate the
     // sampled delta only while UseRootRotation is enabled by the script.
-    auto root_yaw = [](Quat q) { return ue_round(detmath::atan2(q.y, q.w) * (65536.f / 3.1415926535897932f)); };
     const int delta = signed_yaw(root_yaw(q1) - root_yaw(q0));
     for (auto* actor : {pawn, w.get_object(pawn, "Controller")}) {
         if (!actor) continue;

@@ -1,3 +1,4 @@
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -80,6 +81,62 @@ void check_training_grab(const char* data, const char* alc, int hz, int strafe_f
     CHECK(spline.array().num > 1);
     CHECK(volume_contains_point(w, cable, spline.element(1).as<Vec3>(PropKind::Struct)));
     CHECK(!volume_contains_point(w, cable, lip));
+
+    auto* corner = w.linker().find(level + "TdTutorialCheckpoint_15");
+    auto* climb = w.linker().find(level + "TdTutorialCheckpoint_69");
+    auto* grab = apt::property(pawn, "Moves").element(3).object();
+    auto* controller = w.get_object(pawn, "Controller");
+    if (!corner || !climb || !grab || !controller) throw std::runtime_error("missing SP00 shimmy data");
+    auto at = [&](Object* checkpoint) { return w.get_object(game.game, "LastCheckPoint") == checkpoint; };
+    auto position = [&] { return w.get_vec(pawn, "Location"); };
+    auto yaw = [&] { return w.get_rot(pawn, "Rotation").yaw; };
+    const int initial = yaw();
+    auto angle = [&] { return int(int16_t(yaw() - initial)); };
+    auto traverse = [&](int lx, auto reached) {
+        bool root_turn = false, smooth = true;
+        for (int i = 0; i < 12 * hz && state() == 3 && !reached(); ++i) {
+            const auto prior = position();
+            play(1, 0, 128, lx);
+            const auto now = position();
+            const auto dx = now.x - prior.x, dy = now.y - prior.y;
+            smooth &= dx * dx + dy * dy < 10.f * 10.f;
+            if (angle() > 4000 && angle() < 12000 && w.get_byte(grab, "CurrentShimmyMove") == 2 &&
+                w.get_bool(pawn, "bIsUsingRootRotation")) {
+                root_turn = true;
+                smooth &= std::abs(int(int16_t(yaw() - w.get_rot(controller, "Rotation").yaw))) < 64;
+            }
+        }
+        CHECK(root_turn && smooth);
+        CHECK(reached() && state() == 3 && challenge() == 15);
+    };
+    traverse(0, [&] { return at(corner); });
+    if (strafe_frames) {
+        // Reverse the corner and come back. The checkpoint remains active
+        // while the animation and both yaw deltas must run in reverse.
+        play(3 * hz / 2, 0, 128, 0);
+        play(3 * hz / 2);
+        CHECK_NEAR(angle(), 16384, 64);
+        const auto start = position();
+        traverse(255, [&] { return position().x < start.x - 149.f; });
+        play(3 * hz / 2);
+        CHECK_NEAR(angle(), 0, 64);
+        traverse(0, [&] { return at(climb); });
+    } else {
+        for (int i = 0; i < 6 * hz && state() == 3 && !at(climb); ++i) play(1, 0, 128, 0);
+    }
+    CHECK(at(climb) && state() == 3);
+    play(hz, 0, 128, 0);
+    play(3 * hz / 2);
+    const auto stopped = position();
+    play(hz);
+    CHECK_NEAR(position().x, stopped.x, .1f);
+    CHECK_NEAR(position().y, stopped.y, .1f);
+    CHECK_NEAR(angle(), 16384, 64);
+    CHECK_NEAR(w.get_float(grab, "ShimmyVelocity"), 0.f, .001f);
+    play(2 * hz / 3, MeL1, 0);
+    CHECK(state() == 10);
+    play(hz, 0, 0);
+    CHECK(challenge() == 17 && state() == 1);
     CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
 }
 
