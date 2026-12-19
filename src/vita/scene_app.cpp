@@ -332,6 +332,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     uint64_t tick_us = 0, sync_us = 0, skin_us = 0, draw_us = 0, join_us = 0;
     uint64_t draw_sel_us = 0, draw_lod_us = 0, draw_sort_us = 0, draw_submit_us = 0, draw_end_us = 0;
     double previous_wait_ms = 0;
+    unsigned present_interval = options.vsync_interval;
 #endif
     struct Observation { unsigned serial; double vertex, fragment; };
     std::vector<Observation> observations;
@@ -490,6 +491,14 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             render_owner.wait();
             const auto joined = now_us();
             join_us += joined - simulated;
+            if (const auto* profile = hud->profile()) {
+                const auto next = me_present_interval(profile->perf_mode);
+                if (present_interval != next) {
+                    present_interval = next;
+                    renderer.set_present_interval(next);
+                    log_line(log, "%s live present interval=%u at 960x544", live_tag, next);
+                }
+            }
             if (cost) {
                 cost->start = tick;
                 cost->tick = uint32_t(simulated - tick);

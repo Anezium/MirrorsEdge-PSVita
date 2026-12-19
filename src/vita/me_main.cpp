@@ -301,7 +301,7 @@ bool render_sp01(FILE* file, amr::MeProfile& profile, amr::MeHudAction* exit_act
     options.me_exit_action = exit_action;
     options.far_clip = 1000000.f;
     options.render_scale = video.render_scale;
-    options.vsync_interval = profile.perf_mode == amr::MePerfMode::Quality30 ? 2u : 1u;
+    options.vsync_interval = amr::me_present_interval(profile.perf_mode);
     options.lod.bias = 1.45f;
     options.lod.cull_pixels = 14.0f;
     options.lod.cull_min_distance = 2500.0f;
@@ -417,7 +417,7 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
     if (live) {
         const auto video = amr::me_perf_video_mode(profile.perf_mode);
         options.render_scale = video.render_scale;
-        options.vsync_interval = profile.perf_mode == amr::MePerfMode::Quality30 ? 2u : 1u;
+        options.vsync_interval = amr::me_present_interval(profile.perf_mode);
         options.presentation.sync = amr::vita::PresentationOptions::Sync::Gpu;
     } else {
         options.render_scale = 2.f / 3.f;
@@ -517,7 +517,7 @@ int main() {
             log("ME video override: quality30.flag (960x544 @ 30 FPS)");
         } else if (sceIoGetstat(AMR_VITA_DATA_ROOT "/perf60.flag", &mode_stat) == 0) {
             profile.perf_mode = amr::MePerfMode::Performance60;
-            log("ME video override: perf60.flag (640x363 @ 60 FPS)");
+            log("ME video override: perf60.flag (960x544, 60 FPS cap)");
         }
     }
     const bool sp01_available = sp01_stage_present();

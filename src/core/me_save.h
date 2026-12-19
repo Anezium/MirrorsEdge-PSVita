@@ -19,10 +19,14 @@ struct MePerfVideoMode {
     float render_scale;
 };
 
-inline MePerfVideoMode me_perf_video_mode(MePerfMode mode) {
-    return mode == MePerfMode::Quality30
-        ? MePerfVideoMode{960, 544, 30, 1.0f}
-        : MePerfVideoMode{640, 363, 60, 2.0f / 3.0f};
+// Both modes render the scene and HUD at panel resolution. The cap only
+// selects how many display refreshes each queued frame waits for.
+constexpr MePerfVideoMode me_perf_video_mode(MePerfMode mode) {
+    return {960, 544, mode == MePerfMode::Quality30 ? 30 : 60, 1.0f};
+}
+
+constexpr unsigned me_present_interval(MePerfMode mode) {
+    return 60u / unsigned(me_perf_video_mode(mode).fps_cap);
 }
 
 struct MeSavedPawnPos {

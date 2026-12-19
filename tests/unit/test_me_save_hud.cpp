@@ -76,8 +76,12 @@ TEST(me_save_profile_roundtrip_binary_layout_and_reset) {
     CHECK(!p.sp00_completed && p.current_chapter == MeChapter::SP00);
     const auto performance = me_perf_video_mode(MePerfMode::Performance60);
     const auto quality = me_perf_video_mode(MePerfMode::Quality30);
-    CHECK_EQ(performance.width, 640);
-    CHECK_EQ(performance.height, 363);
+    CHECK_EQ(performance.width, 960);
+    CHECK_EQ(performance.height, 544);
+    CHECK_NEAR(performance.render_scale, 1.0, 0.00001);
+    CHECK_NEAR(quality.render_scale, 1.0, 0.00001);
+    CHECK_EQ(me_present_interval(MePerfMode::Performance60), 1u);
+    CHECK_EQ(me_present_interval(MePerfMode::Quality30), 2u);
     CHECK_EQ(performance.fps_cap, 60);
     CHECK_EQ(quality.width, 960);
     CHECK_EQ(quality.height, 544);

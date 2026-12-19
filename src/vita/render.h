@@ -88,6 +88,11 @@ public:
     void set_presentation(bool vsync, int buffers, unsigned vsync_interval = 1) {
         vsync_ = vsync;
         display_buffers_ = buffers == 2 ? 2 : 3;
+        set_present_interval(vsync_interval);
+    }
+    // A queued DisplayData holds its own interval. Only update the setting
+    // between render jobs, while the submitter is idle.
+    void set_present_interval(unsigned vsync_interval) {
         vsync_interval_ = vsync_interval > 1 ? vsync_interval : 1u;
     }
     static constexpr size_t kCadenceFrames = 8192;

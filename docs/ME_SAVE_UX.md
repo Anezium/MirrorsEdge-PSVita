@@ -51,8 +51,12 @@ mismatches are rejected.
 
 | Mode | Internal target | Frame pacing |
 | --- | --- | --- |
-| `Performance60` | 640×363 (`render_scale = 2/3`) | GPU/unlocked 60 FPS presentation |
-| `Quality30` | 960×544 (`render_scale = 1`) | Queue/two-vblank 30 FPS presentation |
+| `Performance60` | 960×544 | One refresh per frame, up to 60 FPS |
+| `Quality30` | 960×544 | Two refreshes per frame, up to 30 FPS |
+
+Both modes use the native 3D target and the same HUD. A change in the pause
+menu takes effect on the next render job. Frames already queued keep the
+previous interval. Actual cadence depends on simulation and GPU load.
 
 ## Atomic write and recovery contract
 
