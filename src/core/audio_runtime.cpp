@@ -2224,12 +2224,17 @@ uint32_t AudioRuntime::start_cue(Object* cue, Object* owner, Object* component, 
 }
 
 void AudioRuntime::scan_ambients() {
-    size_t count = world_.actors().size();
-    if (scanned_ambients_ && count == ambient_actor_count_) return;
+    // Streaming can replace a set of actors without changing its size.
+    // Use the world's ordered slots, avoiding name walks on non-audio actors.
+    const auto revision = world_.actor_list_revision();
+    if (scanned_ambients_ && revision == ambient_actor_revision_) return;
     scanned_ambients_ = true;
-    ambient_actor_count_ = count;
-    for (Object* actor : world_.actors()) {
-        if (!actor || !actor->props || !class_has(actor, "AmbientSound")) continue;
+    ambient_actor_revision_ = revision;
+    auto* ambient = lk_.find_class("Engine.AmbientSound");
+    size_t cursor = 0;
+    while (cursor < world_.actors().size()) {
+        auto* actor = world_.next_actor_of_class(ambient, &cursor);
+        if (!actor || !actor->props || (!ambient && !class_has(actor, "AmbientSound"))) continue;
         Object* comp = obj_object(actor, "AudioComponent");
         if (!comp) continue;
         auto known = components_.find(comp);

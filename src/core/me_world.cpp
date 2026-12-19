@@ -325,8 +325,9 @@ Object* best_melee_target(World& w, Object* controller, float max_distance) {
     rot_to_vector(rotation.pitch, rotation.yaw, forward);
     float best_score = 0.f;
     Object* best = nullptr;
-    for (Object* enemy : w.actors()) {
-        if (!enemy || enemy == pawn || !enemy->is_a(enemy_class) || !w.is_live(enemy)) continue;
+    size_t cursor = 0;
+    while (auto* enemy = w.next_actor_of_class(enemy_class, &cursor)) {
+        if (enemy == pawn || !w.is_live(enemy)) continue;
         if (object_int(enemy, "Health", 1) <= 0) continue;
         const Vec3 at = w.get_vec(enemy, "Location");
         const float dx = at.x - origin.x, dy = at.y - origin.y, dz = at.z - origin.z;

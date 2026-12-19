@@ -514,7 +514,7 @@ private:
     AudioRuntimeStats stats_;
     AudioRandom rng_{0x51ED2701u};
     bool scanned_ambients_ = false;
-    size_t ambient_actor_count_ = 0;
+    uint64_t ambient_actor_revision_ = 0;
     std::vector<Object*> ranged_ambients_;
     int frame_ = 0;
     AudioMixer::OutputSink sink_;

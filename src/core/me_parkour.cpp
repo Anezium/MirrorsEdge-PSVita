@@ -732,8 +732,9 @@ void exclusion_volume(Vm& vm, Frame& f, Object*, uint8_t* result) {
     point.kind = ActorShape::Kind::Box;
     point.location = loc;
     if (cls) {
-        for (auto* a : w.actors()) {
-            if (a && a->is_a(cls) && shapes_overlap(point, actor_shape(w, a))) {
+        size_t cursor = 0;
+        while (auto* a = w.next_actor_of_class(cls, &cursor)) {
+            if (shapes_overlap(point, actor_shape(w, a))) {
                 found = a;
                 break;
             }
@@ -1560,8 +1561,9 @@ void MeParkourInput::check_checkpoints(MeWorld& session, Object* pawn) {
         challenge_ = challenge;
         auto* cp = w.linker().find_class("TdGame.TdTutorialCheckpoint");
         if (!cp || !challenge) return;
-        for (auto* a : w.actors()) {
-            if (!a || !a->is_a(cp) || !w.get_bool(a, "bActive")) continue;
+        size_t cursor = 0;
+        while (auto* a = w.next_actor_of_class(cp, &cursor)) {
+            if (!w.get_bool(a, "bActive")) continue;
             auto* volume = w.get_object(a, "TouchVolume");
             if (!volume) continue;
             const bool primitive = actor_shape(w, volume).valid();
