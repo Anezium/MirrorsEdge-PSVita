@@ -889,6 +889,7 @@ struct UiAtom {
     float scale = 1.0f;
     float advance = 0.0f;
     bool button = false;
+    float shoulder_height = 0.f;
 };
 
 void ui_append_codepoint(const MeUiPack& pack, const MeUiFont& font, uint32_t cp,
@@ -920,9 +921,9 @@ std::string ui_button_token(const std::string& token) {
     if (key == "ROND" || key == "CIRCLE" || key == "B") return "B";
     if (key == "CARRE" || key == "SQUARE" || key == "X") return "X";
     if (key == "TRIANGLE" || key == "Y") return "Y";
-    if (key == "L" || key == "L1" || key == "LEFTBUMPER") return "0";
+    if (key == "L1" || key == "LEFTBUMPER") return "0";
     if (key == "R1" || key == "RIGHTBUMPER") return "1";
-    if (key == "R" || key == "L2" || key == "LEFTTRIGGER") return "2";
+    if (key == "L2" || key == "LEFTTRIGGER") return "2";
     if (key == "R2" || key == "RIGHTTRIGGER") return "3";
     if (key == "SELECT" || key == "BACK") return "4";
     if (key == "START") return "5";
@@ -931,8 +932,6 @@ std::string ui_button_token(const std::string& token) {
     if (key == "RSTICK" || key == "STICKD" || key == "RIGHTSTICK") return "R";
     if (key == "HSTICK" || key == "HORIZONTALSTICK") return "H";
     if (key == "VSTICK" || key == "VERTICALSTICK") return "V";
-    if (key == "LEFT" || key == "GAUCHE") return "H";
-    if (key == "RIGHT" || key == "DROITE") return "H";
     if (key == "DISARM") return "D";
     if (key == "BALANCEWALK") return "W";
     if (key == "SKILLROLL") return "S";
@@ -960,7 +959,20 @@ std::vector<UiAtom> ui_atoms(const MeUiPack& pack, const MeUiFont& font,
         if (text[i] != '[') { ++i; continue; }
         const size_t close = text.find(']', i + 1);
         if (close == std::string::npos || close - i > 28) { ++i; continue; }
-        const std::string keys = ui_button_token(text.substr(i + 1, close - i - 1));
+        // The PC button font contains L1 / R1 / L2 / R2. The Vita has
+        // just two shoulders. Draw their physical labels using the text
+        // font so Crouch never asks the player to hold L2.
+        const auto token = text.substr(i + 1, close - i - 1);
+        if (token == "L" || token == "R") {
+            if (const auto* glyph = pack.glyph(font, uint32_t(token[0]))) {
+                flush(i);
+                const float h = font.line_height * scale;
+                atoms.push_back({glyph, scale, h * 1.5f, false, h});
+                segment = i = close + 1;
+                continue;
+            }
+        }
+        const std::string keys = ui_button_token(token);
         if (keys.empty() || !buttons || !pack.glyph(*buttons, uint32_t(keys.front()))) {
             ++i;
             continue;
@@ -1077,6 +1089,16 @@ float ui_emit_atoms(const MeUiPack& pack, std::vector<MeHudSprite>& out,
         quad.v1 = float(glyph->v + glyph->h) / float(texture->height);
         quad.rgba = atom.button ? 0xffffffffu : color;
         quad.texture_id = glyph->texture;
+        if (atom.shoulder_height > 0) {
+            const float h = atom.shoulder_height;
+            const float w = atom.advance;
+            const float edge = std::max(1.f, std::round(h * .09f));
+            const uint32_t white = 0xffffff00u | (color & 255);
+            ui_emit_fill(pack, out, pen + edge, y, w - edge * 2.f, h, white);
+            ui_emit_fill(pack, out, pen, y + edge, w, h - edge * 2.f, white);
+            quad.x = pen + .5f * (w - quad.w);
+            quad.rgba = 0x101b2c00u | (color & 255);
+        }
         out.push_back(quad);
         pen += atom.advance;
     }

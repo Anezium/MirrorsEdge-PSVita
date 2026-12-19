@@ -447,15 +447,39 @@ TEST(me_hud_textured_buttons_telemetry_and_idle_rebuild) {
     CHECK(pack.valid());
 
     ConfigDb db;
-    CHECK(merge_pc_config("TdGameUI.int", "[TdTutorialMessages]\nStep=<StringAliasBindings:GBA_Jump> up\n", &db, &error));
+    CHECK(merge_pc_config("TdGameUI.int", "[TdTutorialMessages]\n"
+                          "Step=<StringAliasBindings:GBA_Jump> up\n"
+                          "Slide=<StringAliasBindings:GBA_Crouch> down\n"
+                          "Use=<StringAliasBindings:GBA_Use> open\n", &db, &error));
     MeHud hud(db, MeHudLanguage::INT);
     MeHud empty_hud(db, MeHudLanguage::INT);
     MeUiPack invalid;
     std::vector<MeHudSprite> sprites;
     CHECK(!empty_hud.draw_textured(invalid, sprites));
 
+    CHECK(hud.prompt("Use", 1200));
+    CHECK(hud.draw_textured(pack, sprites));
+    CHECK(has_texture(sprites, kSyntheticButtonsTexture));
+    auto shoulder = [&](char label) {
+        CHECK(hud.draw_textured(pack, sprites));
+        CHECK(!has_texture(sprites, kSyntheticButtonsTexture));
+        // The text atlas gives L and R distinct widths. Confirm both the
+        // actual letter and the contrasting shoulder behind it.
+        const auto it = std::find_if(sprites.begin(), sprites.end(), [](const auto& q) {
+            return q.rgba == 0x101b2cffu;
+        });
+        CHECK(it != sprites.end());
+        if (it != sprites.end()) {
+            CHECK_NEAR(it->w / it->h, float(7 + label % 5) / 14.f, .001f);
+            CHECK(it != sprites.begin() && (it-1)->texture_id == kSyntheticWhiteTexture);
+        }
+    };
+    CHECK(hud.prompt("Slide", 1200));
+    CHECK(hud.state().prompt == "[R] down");
+    shoulder('R');
     CHECK(hud.prompt("Step", 1200));
     CHECK(hud.state().prompt == "[L] up");
+    shoulder('L');
     hud.set_progress("Reach the relay", "CP 01");
     hud.set_health_ratio(0.55f);
     hud.set_hit_flash(0.8f);
@@ -465,7 +489,6 @@ TEST(me_hud_textured_buttons_telemetry_and_idle_rebuild) {
     hud.notify_saved(1000);
     CHECK(hud.draw_textured(pack, sprites));
     CHECK(!sprites.empty());
-    CHECK(has_texture(sprites, kSyntheticButtonsTexture));
     CHECK(has_texture(sprites, kSyntheticBloodTexture));
     CHECK(has_texture(sprites, kSyntheticRingTexture));
     bool rotated_ring = false;
