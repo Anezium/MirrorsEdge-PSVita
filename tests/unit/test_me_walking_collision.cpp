@@ -6,11 +6,22 @@
 #include "core/actor_collision.h"
 #include "core/me_sp01.h"
 #include "core/movement.h"
+#include "core/natives_engine.h"
 #include "test.h"
 
 using namespace amr;
 
 namespace {
+struct TestScene {
+    CollisionWorld* previous = collision_world();
+    GeometryCollisionWorld scene;
+    void use() {
+        scene.geometry.finalize();
+        set_collision_world(&scene);
+    }
+    ~TestScene() { set_collision_world(previous); }
+};
+
 // The playtest logged pawn centres and intermittent pad samples. Start on
 // the approach and let real input acquire support. Several old Z samples
 // are underneath the upper surface of the corresponding PC collision hull.
@@ -250,19 +261,15 @@ TEST(me_walking_sp00_step_limits_and_headroom) {
         CHECK_NEAR(shape.z, 90, .01);
         CHECK_NEAR(step, 35, .01);
         auto cross = [&](float height, float clearance, bool pass) {
-            GeometryCollisionWorld scene;
-            scene.geometry.add_box({0, 0, -20}, {600, 300, 20});
-            scene.geometry.add_box({200, 0, height / 2}, {200, 300, height / 2});
+            TestScene test;
+            auto& geometry = test.scene.geometry;
+            geometry.add_box({0, 0, -20}, {600, 300, 20});
+            geometry.add_box({200, 0, height / 2}, {200, 300, height / 2});
             if (clearance > 0) {
                 const float ceiling = 2 * shape.z + clearance;
-                scene.geometry.add_box({0, 0, ceiling + 10}, {300, 300, 10});
+                geometry.add_box({0, 0, ceiling + 10}, {300, 300, 10});
             }
-            scene.geometry.finalize();
-            struct Restore {
-                CollisionWorld* world = collision_world();
-                ~Restore() { set_collision_world(world); }
-            } restore;
-            set_collision_world(&scene);
+            test.use();
             r.w.set_vec(pawn, "Location", {-80, 0, shape.z});
             r.w.set_vec(pawn, "Velocity", {450, 0, 0});
             CHECK(place_pawn_on_floor(r.w, pawn));
@@ -278,6 +285,105 @@ TEST(me_walking_sp00_step_limits_and_headroom) {
         cross(step + 1, 0, false);
         cross(15, 20, true);
         cross(25, 20, false);
+    });
+}
+
+TEST(me_walking_sp00_edge_support_and_escape) {
+    on_sp00([](Walk& r) {
+        auto* pawn = r.game.pawn;
+        // A pending check must inspect the current floor. Simulate a
+        // recovery onto the solid approach before the deadline.
+        r.start({-2120, -7886, 5890}, 0);
+        const auto timer = names().make("SlideOffLedge");
+        r.w.set_timer(pawn, .01f, false, timer, pawn);
+        const auto roof = r.pos();
+        r.tick(128, 128);
+        CHECK(r.walking() && !r.w.is_timer_active(pawn, timer, pawn));
+        CHECK_NEAR(r.pos().x, roof.x, .01f);
+        CHECK_NEAR(r.pos().z, roof.z, .01f);
+
+        const auto shape = actor_shape(r.w, pawn).half_extent;
+        // A narrow cap needs both a clear path off the edge and no
+        // neighbouring support within stepping distance.
+        enum Neighbour { Open, Tread, Wall, SecondRail };
+        auto check = [&](float width, float x, Neighbour neighbour, bool leave) {
+            TestScene test;
+            auto& geometry = test.scene.geometry;
+            geometry.add_box({0, 0, -100}, {width / 2, 150, 100});
+            if (neighbour == Tread) geometry.add_box({-90, 0, -40}, {75, 150, 20});
+            if (neighbour == Wall) geometry.add_box({-48, 0, 80}, {5, 150, 70});
+            if (neighbour == SecondRail) geometry.add_box({-36, 0, -100}, {1, 150, 100});
+            test.use();
+            r.w.set_vec(pawn, "Location", {x, 0, shape.z});
+            CHECK(place_pawn_on_floor(r.w, pawn));
+            const Vec3 up{0, 0, 1};
+            // Travelling along the cap must probe its transverse axis.
+            const bool valid = me_check_valid_floor(r.w, pawn, {0, 1, 0}, up, false);
+            CHECK_EQ(valid, !leave && neighbour != Wall);
+            CHECK_NEAR(r.pos().x, x, .01f);
+            CHECK_EQ(me_check_valid_floor(r.w, pawn, {1, 0, 0}, up, true), !leave);
+            CHECK_NEAR(r.pos().x, leave ? -(shape.x + width / 2 + 2) : x, .01f);
+            CHECK_NEAR(r.pos().z, shape.z, .01f);
+        };
+        check(20, 0, Open, false);
+        check(2, -18, Tread, false);
+        check(2, -18, Wall, false);
+        check(2, -18, SecondRail, false);
+        check(2, -18, Open, true);
+    });
+}
+
+TEST(me_walking_sp00_scaffold_landing) {
+    enum Approach { Standing, Crouching, HardFall };
+    for (auto approach : {Standing, Crouching, HardFall}) on_sp00([&](Walk& r) {
+        const bool hard = approach == HardFall;
+        auto* pawn = r.game.pawn;
+        auto& w = r.w;
+        const auto timer = names().make("SlideOffLedge");
+        r.start({-940, -7886, 5970}, 0);
+        for (int i = 0; i < 30 && w.get_byte(pawn, "MovementState") != 2; ++i) r.tick();
+        CHECK_EQ(w.get_byte(pawn, "Physics"), PHYS_Falling);
+        CHECK_EQ(w.get_byte(pawn, "MovementState"), 2);
+
+        // Seed the last approach to the plastic cover, independently of
+        // launch speed. The thin scaffold below it tops out at Z=5409.
+        const int before = r.info().landings;
+        w.set_vec(pawn, "Location", {-375, -7886, 5514});
+        w.set_vec(pawn, "Velocity", {410, 0, -1200});
+        w.set_float(pawn, "EnterFallingHeight", hard ? 6110.f : 5876.f);
+        r.tick();
+        CHECK_EQ(r.info().landings - before, hard ? 0 : 1);
+        if (hard) {
+            CHECK(r.velocity().z < -1100);
+            CHECK_NEAR(r.pos().z, 5514.f + .5f * r.dt * (r.velocity().z - 1200.f), .1f);
+        } else {
+            CHECK_NEAR(r.pos().z, 5499.f, .1f);
+            CHECK(r.walking());
+            CHECK_NEAR(w.get_vec(pawn, "Floor").z, 1.f, .01f);
+            CHECK_NEAR(w.timer_rate(pawn, timer, pawn), .2f, .001f);
+            const uint32_t buttons = approach == Crouching ? uint32_t(MeL2) : 0u;
+            r.tick();
+            for (int i = 0; i < 3; ++i) r.tick(128, 0, buttons);
+            CHECK(r.walking() && w.is_timer_active(pawn, timer, pawn));
+            if (approach == Crouching) CHECK_EQ(w.get_byte(pawn, "MovementState"), 15);
+            for (int i = 0; i < 3 && r.walking(); ++i) r.tick(128, 0, buttons);
+            CHECK(!w.is_timer_active(pawn, timer, pawn));
+        }
+        CHECK_EQ(w.get_byte(pawn, "Physics"), PHYS_Falling);
+        CHECK(!r.info().on_floor && !w.get_object(pawn, "Base"));
+        CHECK_NEAR(w.get_vec(pawn, "Floor").z, 0.f, .001f);
+        CHECK(r.pos().x < -380);
+        CHECK(w.get_float(pawn, "EvadeTimer") > 0);
+        for (int i = 0; i < 9; ++i) r.tick();
+        CHECK_NEAR(w.get_float(pawn, "EvadeTimer"), 0.f, .001f);
+        CHECK(r.pos().z < 5480 && r.velocity().z < 0);
+
+        // An explicit switch to a hand move's physics must disarm the
+        // old recheck even when its deadline is less than one tick away.
+        constexpr uint8_t PHYS_Flying = 4;
+        w.set_timer(pawn, .01f, false, timer, pawn);
+        CHECK(actor_set_physics(w, pawn, PHYS_Flying));
+        CHECK(!w.is_timer_active(pawn, timer, pawn));
     });
 }
 }  // namespace
