@@ -1742,7 +1742,10 @@ void find_ledge_in_front(Vm& vm, Frame& f, Object* move, uint8_t* result) {
 void me_walk_off_ledge(World& w, Object* pawn) {
     // GOG 0x012c06dd..0x012c085a switches the player to Falling before
     // ProcessMove can handle L. Only TdBotPawn gets a separate drop test.
-    if (w.get_byte(pawn, "MovementState") == 1 && pawn->is_a(w.linker().find_class("TdGame.TdPlayerPawn")))
+    // A get-up roll can lose support too. End LayOnGround immediately so
+    // its OnCustomAnimEnd cannot return to Walking and reset a real fall.
+    const auto state = w.get_byte(pawn, "MovementState");
+    if ((state == 1 || state == 26) && pawn->is_a(w.linker().find_class("TdGame.TdPlayerPawn")))
         set_move(w, pawn, 2);
 }
 
@@ -1790,6 +1793,7 @@ MeParkourInput::MeParkourInput(Linker& linker) {
     auto* type = linker.find_class("Engine.AnimSequence");
     if (!type) throw std::runtime_error("missing AnimSequence");
     const Name retain[]{names().make("StandTurn180Right"), names().make("RunTurn180"),
+                        names().make("JumpTurnFly"),
                         names().make("LadderEnterTop"), names().make("LadderExitTopLeftHand"),
                         names().make("LadderExitTopRightHand"), names().make("PipeExitTopLeftHand"),
                         names().make("PipeExitTopRightHand"),
@@ -1832,7 +1836,7 @@ MeParkourInput::MeParkourInput(Linker& linker) {
 
 void MeParkourInput::apply_root_motion(World& w, Object* pawn) {
     const auto state = w.get_byte(pawn, "MovementState");
-    const bool turning = (state == 24 || state == 60) && w.get_bool(pawn, "bIsUsingRootRotation");
+    const bool turning = (state == 24 || state == 25 || state == 60) && w.get_bool(pawn, "bIsUsingRootRotation");
     auto* mesh = component(w, pawn, "Mesh");
     const bool ladder = state == 21 || state == 22;
     const bool corner = state == 3 && w.get_byte(active_move(w, pawn), "CurrentShimmyMove") == 2;
@@ -1845,7 +1849,8 @@ void MeParkourInput::apply_root_motion(World& w, Object* pawn) {
     auto* node = w.get_object(move, "CurrentCustomAnimNode");
     // StartShimmyAroundCorner sets root motion before its timer replaces
     // the previous strafe. Only integrate the pending corner sequence.
-    if (!node || (corner && w.get_name(node, "AnimSeqName") != w.get_name(move, "PendingShimmyCornerAnimation"))) {
+    if (!node || (corner && w.get_name(node, "AnimSeqName") != w.get_name(move, "PendingShimmyCornerAnimation")) ||
+        (state == 25 && w.get_name(node, "AnimSeqName") != names().make("JumpTurnFly"))) {
         last_clip_ = nullptr;
         return;
     }
@@ -1907,7 +1912,7 @@ void MeParkourInput::apply_root_motion(World& w, Object* pawn) {
     }
     // The slot player dispatches OnAnimEnd. The pawn's separate root-motion
     // callback also checks the active mesh and sequence before reversing grip.
-    if (state == 60 && !w.get_bool(node, "bPlaying"))
+    if ((state == 60 || state == 25) && !w.get_bool(node, "bPlaying"))
         w.call_with_object(pawn, names().make("OnCeaseRelevantRootMotion"), node, "OnCeaseRelevantRootMotion");
 }
 

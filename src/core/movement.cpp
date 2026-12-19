@@ -1377,6 +1377,12 @@ float phys_falling(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
                     w.set_float(pawn, "RollTriggerTime", w.time() - .1999f);
             }
             report_landed(w, pawn, floor, false);
+            // TdMove_Landing starts TdMove_LayOnGround at impact. Its
+            // PawnPhysics is Falling. Finish processLanded after that script
+            // transition or each frame will restart (and cancel) getting up.
+            if (me && w.is_live(pawn) && w.get_byte(pawn, "MovementState") == 26 &&
+                w.get_byte(pawn, "Physics") == PHYS_Falling)
+                w.set_byte(pawn, "Physics", PHYS_Walking);
             return vlen(vsub(loc, start));
         }
 

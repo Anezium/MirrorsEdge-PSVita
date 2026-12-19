@@ -191,6 +191,94 @@ TEST(me_parkour_sp00_jump_trajectories) {
         for (int ticks : {0, hz / 2, 2 * hz}) check_sp00_arc(hz, ticks, data, alc);
 }
 
+enum class AirTurnExit { Stand, RollBack, RollOffRoof };
+
+static void check_sp00_air_turn(const char* data, const char* alc, int hz, AirTurnExit exit) {
+    MeRuntime runtime;
+    if (!runtime.boot(data, "INT", [](const auto&) {}, MeRuntime::Use::PrepareWorld))
+        throw std::runtime_error("SP00 turn boot failed");
+    MeWorld session(runtime);
+    std::string why;
+    if (!session.prepare(alc, why)) throw std::runtime_error(why);
+    const auto game = session.start();
+    auto& w = session.world;
+    auto* pawn = game.pawn;
+    if (!pawn || !game.error.empty()) throw std::runtime_error("SP00 turn start failed");
+    auto state = [&] { return w.get_byte(pawn, "MovementState"); };
+    auto pos = [&] { return w.get_vec(pawn, "Location"); };
+    auto velocity = [&] { return w.get_vec(pawn, "Velocity"); };
+    auto yaw = [&] { return w.get_rot(pawn, "Rotation").yaw; };
+    auto play = [&](int count, uint32_t buttons = 0, int ly = 128) {
+        PadSample pad{};
+        pad.buttons = buttons;
+        pad.ly = ly;
+        pad.dt = 1.f / hz;
+        for (int i = 0; i < count; ++i)
+            if (!session.tick_pad(pad)) throw std::runtime_error("SP00 lost turn tick");
+    };
+    play(hz);
+    const bool back = exit != AirTurnExit::Stand;
+    if (back) {
+        // Sprint towards the first ramp. A later departure puts the
+        // landing close enough for EvadeRoll to carry us off the roof.
+        const float edge = exit == AirTurnExit::RollOffRoof ? -1760.f : -2160.f;
+        for (int i = 0; i < hz * 8 && pos().x < edge; ++i) play(1, 0, 0);
+    } else play(hz / 4, 0, 0);
+    const auto start_yaw = yaw();
+    const auto landings = pawn_movement_info(pawn).landings;
+    play(hz / 4, MeL1, 0);
+    CHECK(state() == 11);
+    play(1, MeR1, 0);
+    CHECK(state() == 25);
+    bool intermediate = false;
+    for (int i = 0; i < hz && state() == 25; ++i) {
+        const auto turn = std::abs(int(int16_t(yaw() - start_yaw)));
+        intermediate |= turn > 5000 && turn < 27000;
+        play(1);
+    }
+    CHECK(intermediate && std::abs(int(int16_t(yaw() - start_yaw))) > 32000);
+    CHECK(state() == 26 && w.get_byte(pawn, "Physics") == PHYS_Walking);
+    const auto landed = pos();
+    play(hz / 4);
+    CHECK(state() == 26 && pawn_movement_info(pawn).landings == landings + 1);
+    bool rolling = false;
+    for (int i = 0; i < hz * 2 && state() == 26; ++i) {
+        play(1, 0, back ? 255 : 0);
+        rolling |= w.get_bool(pawn, "bIsUsingRootMotion");
+    }
+    CHECK(rolling == back && pawn_movement_info(pawn).landings == landings + 1);
+    CHECK(!w.get_bool(pawn, "bIsUsingRootMotion"));
+    if (exit == AirTurnExit::RollOffRoof) {
+        CHECK(state() == 2 && w.get_byte(pawn, "Physics") == PHYS_Falling);
+        CHECK(velocity().x > 50.f);
+        // The interrupted clip must not turn a fall into another landing.
+        play(hz);
+        CHECK(velocity().z < -650.f && pos().z < landed.z - 200.f);
+        CHECK(pawn_movement_info(pawn).landings == landings + 1);
+    } else {
+        CHECK(state() == 1 && pawn_movement_info(pawn).on_floor);
+        if (back) {
+            // One root track, with enough travel to climb the sloped
+            // surface. A second application would already cross the gap.
+            CHECK(pos().x - landed.x > 165.f && pos().x - landed.x < 205.f);
+            CHECK(pos().z - landed.z > 40.f);
+        } else CHECK_NEAR(pos().x, landed.x, 3.f);
+        CHECK(std::abs(int(int16_t(yaw() - w.get_rot(game.player_controller, "Rotation").yaw))) < 128);
+        play(hz, 0, 0);
+        CHECK(state() == 1 && velocity().x < -350.f);
+    }
+    CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
+}
+
+TEST(me_parkour_sp00_air_turn_and_get_up) {
+    const char* data = std::getenv("ME_SP00_DATA");
+    const char* alc = std::getenv("ME_SP00_ALC");
+    if (!data || !alc) return;
+    for (int hz : {30, 60})
+        for (auto exit : {AirTurnExit::Stand, AirTurnExit::RollBack, AirTurnExit::RollOffRoof})
+            check_sp00_air_turn(data, alc, hz, exit);
+}
+
 TEST(me_parkour_sp00_air_control) {
     const char* data = std::getenv("ME_SP00_DATA");
     const char* alc = std::getenv("ME_SP00_ALC");

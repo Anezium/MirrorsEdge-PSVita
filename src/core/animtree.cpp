@@ -2365,6 +2365,34 @@ const SkelMesh* AnimTreeRuntime::mesh() const {
 namespace {
 constexpr uint8_t kRmmTranslate = 0, kRmmVelocity = 1, kRmmIgnore = 2, kRmmAccel = 3;
 
+// The first-person EvadeRoll slot may be masked out of the body's
+// blended root. Its authored delta must still reach the walking solver.
+void recover_back_roll(AnimTreeRuntime::Impl* im) {
+    auto* pawn = im->owner;
+    if (get_byte(pawn, "MovementState") != 26 || get_object(pawn, "Mesh") != im->component ||
+        cached_bool(im, im->component, "bForceDiscardRootMotion")) return;
+    auto* move = apt::property(pawn, "Moves").element(26).object();
+    if (!im->world->get_bool(move, "bIsDoingBackRoll")) return;
+    auto* node = get_object(move, "CurrentCustomAnimNode");
+    const auto clip = names().make("EvadeRoll");
+    if (!node || get_name(node, "AnimSeqName") != clip) return;
+    const int ni = node_index(im, node);
+    if (ni < 0 || !im->has_sequence[size_t(ni)] ||
+        im->node_sequence_name[size_t(ni)] != clip) return;
+    const auto* entry = im->sequence_entries[size_t(ni)];
+    const auto& st = im->seq_states[size_t(ni)];
+    if (!entry || entry->seq.tracks.empty() || st.time <= st.prev_time) return;
+    const auto& root = entry->seq.tracks[0];
+    Vec3 a{}, b{};
+    Quat rot{};
+    sample_track(root, st.prev_time, st.length, false, &a, &rot);
+    sample_track(root, st.time, st.length, false, &b, &rot);
+    // The PC sequence stores forward travel on +Z. Apply the mesh's
+    // RotOrigin before process_root_motion rotates the component and pawn.
+    im->root_motion = quat_rotate(im->mesh_to_comp, {b.x - a.x, b.y - a.y, b.z - a.z});
+    im->has_root_motion = true;
+}
+
 // USkeletalMeshComponent::ProcessRootMotion (reference UnSkeletalComponent.cpp):
 // apply a pending RootMotionMode, move the extracted mesh-space delta to world
 // space with the component and owner rotation and scale, scale it by
@@ -2387,6 +2415,7 @@ void process_root_motion(AnimTreeRuntime::Impl* im, float dt) {
     Vec3 accumulated{0, 0, 0};
     if (translation) std::memcpy(&accumulated, mesh->props + atom->offset + translation->offset, sizeof accumulated);
     Vec3 velocity{0, 0, 0};
+    if (mode == kRmmAccel && im->td_player && !im->has_root_motion) recover_back_roll(im);
     if (im->has_root_motion && mode != kRmmIgnore) {
         Object* owner = im->owner;
         auto rotate = [](Rot3 r, Vec3 v) {
