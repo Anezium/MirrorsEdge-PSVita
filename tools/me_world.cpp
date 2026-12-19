@@ -199,7 +199,7 @@ void check_cast(World& world, const char* path, const PlayerCameraPOV& camera, b
                 arms.size(), legs.size(), npc.size(), far_z - near_z);
 }
 
-void check_intro(MeWorld& session, const GameStartup& game, MeHud& hud) {
+void check_intro(MeWorld& session, const GameStartup& game, MeHud& hud, bool late) {
     auto& w = session.world;
     int last_track = -1, last_move = -1;
     std::string previous;
@@ -315,6 +315,7 @@ void check_intro(MeWorld& session, const GameStartup& game, MeHud& hud) {
     require(slid && last_move == 1 && last_track == 3 && exit.x > 1300.f,
             "slide did not clear the first vent and start the next jump");
 
+    if (late) return;  // Take the lower-roof line from the same slide exit.
     // Reproduce the left-hand approach that used to land on the rail.
     // Clearing it is distinct from reaching the lower roof on this line.
     for (int i = 0; i < 95 && w.get_vec(game.pawn, "Location").x < 2270.f; ++i) tick(0, 0);
@@ -334,165 +335,91 @@ void check_intro(MeWorld& session, const GameStartup& game, MeHud& hud) {
             "third course vault did not clear the rail into free fall");
 }
 
-// Audit probe for the late tutorial: after the verified intro, keep the
-// player running forward and log every transition so the point where
-// progression stalls is measured rather than guessed.
-void probe_late(MeWorld& session, const GameStartup& game, MeHud& hud, int frames) {
+// Play JumpTimingTwo through its actual checkpoint chain. Only the later
+// combat cases use the script's challenge selector and restart point.
+void probe_late(MeWorld& session, const GameStartup& game, MeHud& hud) {
     auto& w = session.world;
-    // Measure the landing geometry under the over-vault flight path before
-    // any input: if no floor exists below the trajectory, the fall reset is
-    // geometric; if one does, the reset is scripted or the trajectory wrong.
-    for (float y = -8000.f; y < -5800.f; y += 100.f) {
-        std::string row;
-        for (float x = 2100.f; x < 4500.f; x += 100.f) {
-            const auto hit = session.collision.trace({x, y, 6300.f}, {x, y, 5000.f}, {}, nullptr, .7f);
-            char cell[16];
-            if (!hit.hit) std::snprintf(cell, sizeof cell, "   ---");
-            else std::snprintf(cell, sizeof cell, " %5.0f", hit.location.z);
-            row += cell;
-        }
-        std::printf("late scan y=%.0f z-by-x2100:%s\n", y, row.c_str());
-    }
-    // The placed tutorial checkpoints outline the intended course. Dump their
-    // order, position and scalar routing properties once for comparison with
-    // the measured geometry.
-    {
-        int ci = 0;
-        for (auto* a : w.actors()) {
-            if (!a || !a->cls || a->cls->name != names().make("TdTutorialCheckpoint")) continue;
-            const auto p = w.get_vec(a, "Location");
-            std::string extras;
-            for (auto* prop : a->cls->all_props) {
-                if (prop->pk != PropKind::Int && prop->pk != PropKind::Byte) continue;
-                if (!std::strcmp(names().str(prop->name).c_str(), "Location")) continue;
-                int v = 0;
-                if (prop->pk == PropKind::Int) std::memcpy(&v, a->props + prop->offset, 4);
-                else v = *(a->props + prop->offset);
-                if (!v) continue;
-                char buf[96];
-                std::snprintf(buf, sizeof buf, " %s=%d", names().str(prop->name).c_str(), v);
-                extras += buf;
-            }
-            std::printf("late checkpoint %d %s xyz=%.0f,%.0f,%.0f%s\n", ci++, a->name.index ? names().str(a->name).c_str() : "?",
-                        p.x, p.y, p.z, extras.c_str());
-        }
-    }
-    // Vault-exit state: the horizontal velocity direction decides whether the
-    // flight arc preserves the +x run-up momentum or follows the +y facing.
-    {
-        const auto vel = w.get_vec(game.pawn, "Velocity");
-        const auto rot = w.get_rot(game.pawn, "Rotation");
-        const auto crot = w.get_rot(game.player_controller, "Rotation");
-        std::printf("late vault-exit vel=%.1f,%.1f,%.1f pawn-yaw=%d ctrl-yaw=%d\n",
-                    vel.x, vel.y, vel.z, rot.yaw, crot.yaw);
-        auto* mp = w.prop_of(game.pawn, "Moves");
-        if (mp && mp->pk == PropKind::Array) {
-            ScriptArray a;
-            std::memcpy(&a, game.pawn->props + mp->offset, sizeof a);
-            auto** inst = static_cast<Object**>(a.data);
-            if (inst && a.num > 9 && inst[9] && inst[9]->cls)
-                std::printf("late move9 class=%s\n", inst[9]->cls->path().c_str());
-        }
-        // The authored destinations: GetLookAtPoint picks the nearest active
-        // point within range, so the array maps where the tutorial sends the
-        // player at each stage.
-        if (auto* lap = w.prop_of(game.game, "ActiveLookAtPoints")) {
-            if (lap->pk == PropKind::Array) {
-                ScriptArray a;
-                std::memcpy(&a, game.game->props + lap->offset, sizeof a);
-                auto** pts = static_cast<Object**>(a.data);
-                std::printf("late lookat-points count=%d\n", a.num);
-                for (int k = 0; k < a.num && k < 40; ++k) {
-                    if (!pts[k]) continue;
-                    const auto lp = w.get_vec(pts[k], "Location");
-                    std::printf("late lookat-point %d %s xyz=%.1f,%.1f,%.1f\n", k,
-                                pts[k]->name.index ? names().str(pts[k]->name).c_str() : "?", lp.x, lp.y, lp.z);
-                }
-            } else {
-                std::printf("late lookat-points not-array pk=%d\n", int(lap->pk));
-            }
-        } else {
-            std::printf("late lookat-points prop-missing\n");
-        }
-        // The static census: every placed look-at point, active or not.
-        for (auto* a : w.actors()) {
-            if (!a || !a->cls) continue;
-            const std::string cn = names().str(a->cls->name);
-            if (cn.find("LookAt") != std::string::npos) {
-                const auto lp = w.get_vec(a, "Location");
-                std::printf("late lookat-actor %s %s xyz=%.1f,%.1f,%.1f\n", cn.c_str(),
-                            a->name.index ? names().str(a->name).c_str() : "?", lp.x, lp.y, lp.z);
-            }
-        }
-    }
-    int last_track = -1, last_move = -1;
-    std::string previous;
-    Vec3 last_pos{};
-    // Position-aware input: the blind forward run passes the rail on the
-    // ground, so re-run the vault straight along the +x course heading. If
-    // the momentum line lands on the z~5657 shelf the fall is a wrong-input
-    // reproduction, not a runtime defect.
-    int vaulting = -1;
-    for (int i = 0; i < frames; ++i) {
-        const auto pre = w.get_vec(game.pawn, "Location");
-        if (vaulting < 0 && pre.x > 2050.f && pre.x < 2300.f && pre.y < -7700.f &&
-            w.get_byte(game.pawn, "MovementState") == 1)
-            vaulting = 0;
+    auto track = [&] { return w.get_byte(game.game, "ActiveMovementChallenge"); };
+    auto move = [&] { return w.get_byte(game.pawn, "MovementState"); };
+    auto pos = [&] { return w.get_vec(game.pawn, "Location"); };
+    auto step = [&](int count, uint32_t buttons = 0, uint8_t ly = 128, uint8_t rx = 128, uint8_t lx = 128) {
         PadSample pad{};
         pad.dt = .025f;
-        pad.buttons = 0;
-        pad.ly = 0;
-        if (vaulting >= 0) {
-            if (vaulting < 14) pad.buttons = MeL1;
-            ++vaulting;
-            if (vaulting > 90) vaulting = -1;
+        pad.buttons = buttons;
+        pad.ly = ly;
+        pad.rx = rx;
+        pad.lx = lx;
+        for (int i = 0; i < count; ++i) {
+            hud.tick(25);
+            session.tick_pad(pad);
+            if (!w.event_errors().empty()) throw std::runtime_error(w.event_errors().begin()->first);
+            if (!w.vm().missing_natives().empty()) throw std::runtime_error(*w.vm().missing_natives().begin());
         }
-        hud.tick(25);
-        session.tick_pad(pad);
-        if (i == 20) {
-            // The tutorial's own destination: where the game wants the player.
-            if (Object* look = w.get_object(game.player_controller, "CurrentLookAtPoint")) {
-                const auto lp = w.get_vec(look, "Location");
-                std::printf("late lookat %s xyz=%.1f,%.1f,%.1f\n", look->cls->path().c_str(), lp.x, lp.y, lp.z);
-            } else {
-                std::printf("late lookat none\n");
-            }
-        }
-        const int track = w.get_byte(game.game, "ActiveMovementChallenge");
-        const int move = w.get_byte(game.pawn, "MovementState");
-        const auto pos = w.get_vec(game.pawn, "Location");
-        const auto& prompt = hud.state().prompt;
-        const bool moved = std::abs(pos.x - last_pos.x) > 1.f || std::abs(pos.y - last_pos.y) > 1.f ||
-                           std::abs(pos.z - last_pos.z) > 1.f;
-        if (track != last_track || move != last_move || prompt != previous) {
-            std::printf("late frame=%d track=%d move=%d xyz=%.0f,%.0f,%.0f prompt=%s\n",
-                        w.kismet()->frame(), track, move, pos.x, pos.y, pos.z, prompt.c_str());
-            last_track = track;
-            last_move = move;
-            previous = prompt;
-        } else if (move == 2 || move == 11 || (i % 200) == 0) {
-            std::printf("late frame=%d air track=%d move=%d xyz=%.0f,%.0f,%.0f\n",
-                        w.kismet()->frame(), track, move, pos.x, pos.y, pos.z);
-        }
-        if ((i % 200) == 0 && move != 2 && move != 11) {
-            std::printf("late frame=%d still track=%d move=%d xyz=%.0f,%.0f,%.0f\n",
-                        w.kismet()->frame(), track, move, pos.x, pos.y, pos.z);
-        }
-        (void)moved;
-        last_pos = pos;
-        if (!w.event_errors().empty()) {
-            std::printf("late event-error %s\n", w.event_errors().begin()->first.c_str());
+    };
+    step(10);
+    for (int i = 0; i < 90 && pos().x < 2690.f; ++i) step(1, 0, 0);
+    step(30);
+    step(22, 0, 128, 255);
+    step(16);
+    step(22, 0, 0);
+    step(15, MeL1, 0);
+    require(track() == 3 && move() == 9 && std::abs(pos().x - 2800.f) < 40.f,
+            "missed the rail vault into the stepped lane");
+    step(45, 0, 0);
+    const auto shelf = pos();
+    require(move() == 1 && shelf.y > -7000 && shelf.y < -6700 && std::abs(shelf.z - 5482.f) < 5,
+            "missed the lower shelf after the vault");
+    for (int i = 0; i < 100 && pos().y < -5360.f; ++i) step(1, 0, 0);
+    const auto lip = pos();
+    const auto* cp = w.get_object(game.game, "LastCheckPoint");
+    require(cp && cp->name == names().make_split("TdTutorialCheckpoint_46") && move() == 1 &&
+            lip.y < -5300 && std::abs(lip.z - 5132.f) < 5, "missed checkpoint 46 at the gap");
+    step(14, MeL1, 0);
+    step(53, 0, 0);
+    step(20);
+    const auto landing = pos();
+    std::printf("late vault shelf=%.1f,%.1f,%.1f cp46=%.1f,%.1f,%.1f landing=%.1f,%.1f,%.1f track=%d\n",
+                shelf.x, shelf.y, shelf.z, lip.x, lip.y, lip.z, landing.x, landing.y, landing.z, track());
+    require(track() == 5 && move() == 1 && landing.y > -4200 && std::abs(landing.z - 5082.f) < 5,
+            "JumpTimingTwo did not complete into JumpTimingThree");
+
+    // Exercise the combat inputs without manufacturing hits or tutorial
+    // events. With no sparring bot these include the disarm miss animation.
+    for (const auto& test : {std::pair{24, 17}, {25, 63}, {26, 32}, {27, 48}, {30, 18}, {31, 18}}) {
+        const int32_t index = test.first;
+        auto fill = [&](Function* fn, uint8_t* args) {
+            auto* p = fn->find_prop(names().make("Index"));
+            require(p && p->pk == PropKind::Int, "unexpected tutorial challenge signature");
+            std::memcpy(args + p->offset, &index, sizeof index);
+        };
+        bool combat = false;
+        require(w.event_parms(game.game, "IsCombatTutorialChallenge", fill,
+                    [&](Function* fn, const uint8_t* args) {
+                        auto* p = fn->return_prop;
+                        combat = p && p->pk == PropKind::Bool && bool_get(p, args + p->offset);
+                    }) && combat, "expected a combat tutorial challenge");
+        require(w.event_parms(game.game, "StartMovementChallenge", fill) &&
+                w.event(game.game, "ReStartCurrentMovementChallenge"), "combat challenge setup failed");
+        step(60);
+        require(track() == index && move() == 1, "combat challenge did not start");
+        switch (index) {
+        case 24: step(5, MeSquare); break;
+        case 25: step(25, MeL2); step(5, MeL2 | MeSquare); break;
+        case 26: step(10, MeL1, 0); step(5, MeSquare, 0); break;
+        case 27:
+            // Diagonal run-up keeps the slide clear of the obstacle ahead.
+            step(49, 0, 0, 128, 0);
+            step(5, MeL2, 0, 128, 0);
+            step(5, MeL2 | MeSquare, 0);
             break;
+        default: step(5, MeTriangle); break;
         }
-        if (!w.vm().missing_natives().empty()) {
-            std::printf("late missing-native %s\n", w.vm().missing_natives().begin()->c_str());
-            break;
-        }
+        const int action = move();
+        step(80);
+        std::printf("late combat track=%d move=%d recovered=%d\n", index, action, move());
+        require(action == test.second && move() == 1 && track() == index,
+                "unexpected combat move or recovery on challenge " + std::to_string(index));
     }
-    const auto pos = w.get_vec(game.pawn, "Location");
-    std::printf("late end track=%d move=%d xyz=%.1f,%.1f,%.1f errors=%zu missing=%zu\n",
-                w.get_byte(game.game, "ActiveMovementChallenge"), w.get_byte(game.pawn, "MovementState"),
-                pos.x, pos.y, pos.z, w.event_errors().size(), w.vm().missing_natives().size());
 }
 
 void trace_pad(MeWorld& session, const GameStartup& game, const std::vector<PadSample>& samples) {
@@ -688,8 +615,8 @@ int main(int argc, char** argv) try {
                 audio_tick(1.f/60, !gameplay);
             }
             check_audio(*runtime.vm, game.player_controller);
-            if (intro || late) check_intro(session, game, *hud);
-            if (late) probe_late(session, game, *hud, 2400);
+            if (intro || late) check_intro(session, game, *hud, late);
+            if (late) probe_late(session, game, *hud);
             if (pad && world.event_errors().empty() && runtime.vm->missing_natives().empty())
                 trace_pad(session, game, samples);
         }

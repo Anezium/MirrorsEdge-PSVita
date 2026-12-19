@@ -25,6 +25,26 @@ namespace vita {
 namespace {
 
 constexpr int kVertexStride = 24;       // SceneVertex, and the UI vertex copy
+static_assert(offsetof(AliceDrawVertex, nx) == 16 && offsetof(AliceDrawVertex, ny) == 17 &&
+              offsetof(AliceDrawVertex, nz) == 18 && sizeof(AliceDrawVertex) == kVertexStride);
+
+// tex_char_v supports a constant RGB term and one shared first-order
+// direction. Fold the warm sun's mean into the cool sky/roof hemisphere
+// average, and combine the oblique sun with the upward sky gradient.
+// The shader scales all three channels together, so hue is fixed.
+constexpr CharacterLight kRooftopLight{
+    {(.76f + .38f) * .5f + .15f, (.82f + .44f) * .5f + .125f, (.89f + .51f) * .5f + .075f},
+    {.48f, -.36f, .80f}, .28f};
+
+// Bound both extrema of the shader's wrapped dot product for every normal.
+static_assert([] {
+    const auto& l = kRooftopLight;
+    const auto& d = l.direction;
+    const float len2 = d[0]*d[0] + d[1]*d[1] + d[2]*d[2];
+    for (float a : l.ambient)
+        if (!(a * (1.f - l.strength) > .5f && a * (1.f + l.strength) < 1.f)) return false;
+    return len2 > .999f && len2 < 1.001f && d[2] > 0 && l.strength > 0;
+}());
 constexpr int kMaxUiQuads = 512;
 constexpr size_t kPatcherBufferBytes = 64 * 1024;
 constexpr size_t kPatcherVertexUsseBytes = 64 * 1024;
@@ -850,7 +870,7 @@ bool Renderer::create_pipelines(LogFn log) {
     char_attributes[1].componentCount = 2;
     char_attributes[1].regIndex = sceGxmProgramParameterGetResourceIndex(char_uv);
     char_attributes[2].streamIndex = 0;
-    char_attributes[2].offset = 16;
+    char_attributes[2].offset = offsetof(AliceDrawVertex, nx);
     char_attributes[2].format = SCE_GXM_ATTRIBUTE_FORMAT_U8N;
     char_attributes[2].componentCount = 4;
     char_attributes[2].regIndex = sceGxmProgramParameterGetResourceIndex(char_nrm);
@@ -1547,8 +1567,7 @@ bool Renderer::upload_scene(SceneData input, const std::string& texture_dir,
     if(log) { char line[192];std::snprintf(line,sizeof line,"render: lod %d bias %.3f clusters %u groups %u sidecar %u B",lod_options_.enabled,double(lod_options_.bias),unsigned(lods_.clusters.size()),unsigned(lods_.groups.size()),unsigned(lods_.file_bytes));log(line); }
     // Normally created by init() (the loading banner needs it first); no-op then.
     if (!build_ui(log)) return false;
-    // Character lighting lives beside the irradiance atlas; a missing file is
-    // not an error (the pack may be a pre-BS one), it only keeps them unlit.
+    // Mirror's Edge exterior packs may ship without a probe grid.
     {
         const std::string probe_path = texture_dir + "/irradiance.probes";
         std::string perr;
@@ -1563,8 +1582,9 @@ bool Renderer::upload_scene(SceneData input, const std::string& texture_dir,
         } else {
             probes_ = LightProbeGrid{};
             std::snprintf(line, sizeof line,
-                          "render: character probes none (%s); characters stay unlit",
-                          perr.c_str());
+                          "render: character probes none (%s); %s", perr.c_str(),
+                          me_post_enabled_ && char_light_ ? "using rooftop character light"
+                                                         : "characters stay unlit");
         }
         if (log) log(line);
     }
@@ -2137,8 +2157,9 @@ void Renderer::set_fragment_tint(const float c[4], bool masked) {
     if (!active_hsr_) sceGxmSetUniformDataF(buffer, alpha_param_, 0, 1, &cutoff);
 }
 
-void Renderer::set_character_uniforms(const float m[16], const CharacterLight& light) {
+void Renderer::set_character_uniforms(const float m[16], const CharacterLight& sampled) {
     if (!char_light_) { set_vertex_matrix(m, false); return; }
+    const auto& light = me_post_enabled_ && probes_.empty() ? kRooftopLight : sampled;
     void* buffer = nullptr;
     if (sceGxmReserveVertexDefaultUniformBuffer(context_, &buffer) < 0 || !buffer) return;
     sceGxmSetUniformDataF(buffer, char_wvp_param_, 0, 16, m);
