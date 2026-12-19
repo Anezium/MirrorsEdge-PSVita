@@ -181,7 +181,9 @@ TEST(me_training_sp00_combat_from_checkpoint) {
     step(5, MeL2);
     step(35);
     CHECK(challenge() == 26 && !locked());
-    step(18, 0, 0);
+    // A small right drift puts the last hit frame just inside the
+    // authored 140-unit range, but outside it before pawn physics.
+    step(18, 0, 0, 132);
     step(8, MeL1, 0);
     step(3, MeSquare, 0);
     CHECK(move() == 32);

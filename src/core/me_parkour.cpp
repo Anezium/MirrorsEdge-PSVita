@@ -2141,7 +2141,6 @@ bool MeParkourInput::tick(MeWorld& session, const PadSample& sample) {
                     tick_precise_rotation(w, partner, move, dt);
                 }
             }
-            if (w.is_live(current)) tick_me_melee(w, current, active_move(w, current));
             if (cable_time > 0 && w.is_live(current) && w.get_byte(current, "MovementState") == 28)
                 check_traversal(session, current, cable_time);
         }

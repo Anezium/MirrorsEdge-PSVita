@@ -124,10 +124,20 @@ Vec3 normalized(Vec3 value) {
 
 }  // namespace
 
-void tick_me_melee(World& w, Object* pawn, Object* move) {
-    if (!move || !w.get_bool(move, "bHitDetection")) return;
+void tick_me_melee(World& w, Object* pawn) {
+    if (!w.is_live(pawn)) return;
+    const auto moves = apt::property(pawn, "Moves");
+    auto* move = moves.element(w.get_byte(pawn, "MovementState")).object();
+    if (!move || !w.prop_of(move, "bHitDetection")) return;
     auto* victim = w.get_object(move, "TargetPawn");
-    if (!victim || !w.is_live(victim) || w.get_bool(victim, "bHidden")) return;
+    // 0x1208a4b rechecks an empty target while approaching, even before
+    // the hit window opens. Never switch away from a selected target.
+    if (!victim && w.get_bool(move, "bTargeting")) {
+        victim = me_melee_target(w, w.get_object(pawn, "Controller"),
+                                 w.get_float(move, "TargetingMaxDistance"));
+        if (victim) w.set_object(move, "TargetPawn", victim);
+    }
+    if (!w.get_bool(move, "bHitDetection") || !w.is_live(victim) || w.get_bool(victim, "bHidden")) return;
     // UTdMove_MeleeBase::tick, PC 0x1208a10. Rotate the trace
     // offset into world space, starting at the animated attack bone.
     auto* mesh = apt::property(pawn, "Mesh1p").object();

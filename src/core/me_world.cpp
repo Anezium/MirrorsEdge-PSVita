@@ -315,7 +315,9 @@ bool visible_to_player(World& w, Object* pawn, Object* enemy) {
     return clear_los(from, {pp.x, pp.y, pp.z + height});
 }
 
-Object* best_melee_target(World& w, Object* controller, float max_distance) {
+}  // namespace
+
+Object* me_melee_target(World& w, Object* controller, float max_distance) {
     if (!controller || max_distance <= 0.f) return nullptr;
     Object* pawn = w.get_object(controller, "Pawn");
     if (!pawn || !w.is_live(pawn)) return nullptr;
@@ -347,17 +349,18 @@ Object* best_melee_target(World& w, Object* controller, float max_distance) {
     return best;
 }
 
+namespace {
 void get_melee_target(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     const float max_distance = vm.get_float(f);
     vm.finish(f);
-    Object* target = vm.world ? best_melee_target(*vm.world, self, max_distance) : nullptr;
+    Object* target = vm.world ? me_melee_target(*vm.world, self, max_distance) : nullptr;
     if (result) put_object(result, target);
 }
 
 void get_aa_target(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     const float max_distance = vm.get_float(f);
     vm.finish(f);
-    Object* target = vm.world ? best_melee_target(*vm.world, self, max_distance) : nullptr;
+    Object* target = vm.world ? me_melee_target(*vm.world, self, max_distance) : nullptr;
     if (result) put_object(result, target);
 }
 
@@ -731,7 +734,7 @@ MeHudLiveTelemetry MeWorld::hud_telemetry() {
     out.reaction_active = world.get_bool(controller, "bReactionTime") || time_dilation < 0.98f;
 
     const float target_range = object_float(controller, "CloseCombatMaxRange", 300.f);
-    out.enemy_targeted = best_melee_target(world, controller, target_range) != nullptr;
+    out.enemy_targeted = me_melee_target(world, controller, target_range) != nullptr;
 
     Object* weapon = world.get_object(pawn, "Weapon");
     if (!weapon) weapon = world.get_object(pawn, "MyWeapon");

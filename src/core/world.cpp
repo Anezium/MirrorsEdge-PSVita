@@ -8,6 +8,7 @@
 #include "natives_gfx.h"
 #include "natives_kynapse.h"
 #include "kismet.h"
+#include "me_training.h"
 #include "particle_life.h"
 #include "natives_engine.h"
 #include "npc_notifies.h"
@@ -1254,6 +1255,10 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         }
     }
     }
+    // TdPawn::TickSpecial (0x012bee30) ticks the attack after physics,
+    // before animation can close the last active hit frame.
+    if (vm_.me_state && local_player_)
+        tick_me_melee(*this, get_object(local_player_->controller(), "Pawn"));
     // The local player's PlayerTick runs after the world's actor ticks: the
     // viewport tick drives it, and the move it produces is integrated by the
     // next frame's pawn physics. Engine.PlayerController.PlayerTick reads the
