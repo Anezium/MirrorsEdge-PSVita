@@ -36,6 +36,7 @@ public:
     GameStartup start();
     bool tick(const PadSample& pad);
     bool player_view(PlayerCameraPOV& view, std::string& error) const;
+    MeHudLiveTelemetry hud_telemetry();
     float near_clip() const { return state_.near_clip; }
 
     using CheckpointObserver = std::function<void(const std::string&)>;

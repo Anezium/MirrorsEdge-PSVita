@@ -14,6 +14,7 @@
 #include "me_runtime.h"
 #include "natives_engine.h"
 #include "props.h"
+#include "ue_math.h"
 
 namespace amr {
 namespace {
@@ -251,6 +252,88 @@ void set_sound_mode(Vm& vm, Frame& f, Object*, uint8_t*) {
     w.set_byte(device, "CurrentMode", mode);
 }
 
+int32_t object_int(Object* o, const char* name, int32_t fallback = 0) {
+    if (!o || !o->cls || !o->props) return fallback;
+    Property* p = o->cls->find_prop(names().make(name));
+    if (!p || p->pk != PropKind::Int) return fallback;
+    int32_t value = fallback;
+    std::memcpy(&value, o->props + p->offset, sizeof value);
+    return value;
+}
+
+float object_float(Object* o, const char* name, float fallback = 0.f) {
+    if (!o || !o->cls || !o->props) return fallback;
+    Property* p = o->cls->find_prop(names().make(name));
+    if (!p || p->pk != PropKind::Float) return fallback;
+    float value = fallback;
+    std::memcpy(&value, o->props + p->offset, sizeof value);
+    return value;
+}
+
+bool clear_los(const Vec3& a, const Vec3& b) {
+    CollisionWorld* collision = collision_world();
+    if (!collision) return true;
+    SweepHit hit;
+    return !collision->line_trace(a, b, Vec3{}, &hit);
+}
+
+bool visible_to_player(World& w, Object* pawn, Object* enemy) {
+    if (!pawn || !enemy) return false;
+    const Vec3 pp = w.get_vec(pawn, "Location");
+    const Vec3 ep = w.get_vec(enemy, "Location");
+    const float peye = object_float(pawn, "BaseEyeHeight", 64.f);
+    const float eeye = object_float(enemy, "BaseEyeHeight", 64.f);
+    const Vec3 from{ep.x, ep.y, ep.z + eeye};
+    if (clear_los(from, {pp.x, pp.y, pp.z + peye}) || clear_los(from, pp)) return true;
+    const float height = object_float(pawn, "CollisionHeight", 88.f);
+    return clear_los(from, {pp.x, pp.y, pp.z + height});
+}
+
+Object* best_melee_target(World& w, Object* controller, float max_distance) {
+    if (!controller || max_distance <= 0.f) return nullptr;
+    Object* pawn = w.get_object(controller, "Pawn");
+    if (!pawn || !w.is_live(pawn)) return nullptr;
+    auto* enemy_class = w.linker().find_class("TdGame.TdBotPawn");
+    if (!enemy_class) return nullptr;
+    const Vec3 origin = w.get_vec(pawn, "Location");
+    const Rot3 rotation = w.get_rot(controller, "Rotation");
+    float forward[3];
+    rot_to_vector(rotation.pitch, rotation.yaw, forward);
+    float best_score = 0.f;
+    Object* best = nullptr;
+    for (Object* enemy : w.actors()) {
+        if (!enemy || enemy == pawn || !enemy->is_a(enemy_class) || !w.is_live(enemy)) continue;
+        if (object_int(enemy, "Health", 1) <= 0) continue;
+        const Vec3 at = w.get_vec(enemy, "Location");
+        const float dx = at.x - origin.x, dy = at.y - origin.y, dz = at.z - origin.z;
+        const float distance = detmath::sqrt(dx * dx + dy * dy + dz * dz);
+        if (!(distance > 0.f) || distance > max_distance) continue;
+        if (!visible_to_player(w, pawn, enemy)) continue;
+        const float facing = std::max(0.f, (dx * forward[0] + dy * forward[1] + dz * forward[2]) / distance);
+        const float closeness = (max_distance - distance) / max_distance * 0.2f;
+        const float score = facing * 0.8f + closeness;
+        if (score > best_score) {
+            best_score = score;
+            best = enemy;
+        }
+    }
+    return best;
+}
+
+void get_melee_target(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    const float max_distance = vm.get_float(f);
+    vm.finish(f);
+    Object* target = vm.world ? best_melee_target(*vm.world, self, max_distance) : nullptr;
+    if (result) put_object(result, target);
+}
+
+void get_aa_target(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    const float max_distance = vm.get_float(f);
+    vm.finish(f);
+    Object* target = vm.world ? best_melee_target(*vm.world, self, max_distance) : nullptr;
+    if (result) put_object(result, target);
+}
+
 void register_pc_startup(Vm& vm) {
     const struct { const char* path; NativeFn fn; } entries[] = {
         {"Core.Object.QuatFromRotator", from_rotator},
@@ -266,6 +349,8 @@ void register_pc_startup(Vm& vm) {
         {"Engine.PlayerController.SetAudioGroupVolume", set_audio_group_volume},
         {"TdGame.TdPlayerController.SetSoundModeNative", set_sound_mode},
         {"TdGame.TdPlayerController.StopSounds", stop_sounds},
+        {"TdGame.TdPlayerController.GetMeleeTarget", get_melee_target},
+        {"TdGame.TdPlayerController.GetAATarget", get_aa_target},
         {"Engine.GameEngine.GetOnlineSubsystem", online_subsystem},
         {"Tp.TpSystemBase.Get", online_subsystem},
         {"Ts.TsSystem.GetTsSystem", get_ts},
@@ -519,6 +604,40 @@ bool MeWorld::player_view(PlayerCameraPOV& view, std::string& error) {
         else return true;
     }
     return false;
+}
+
+MeHudLiveTelemetry MeWorld::hud_telemetry() {
+    MeHudLiveTelemetry out;
+    if (!player_ || world.local_player() != player_.get()) return out;
+    Object* controller = player_->controller();
+    Object* pawn = world.get_object(controller, "Pawn");
+    if (!world.is_live(pawn)) return out;
+
+    const int32_t health = object_int(pawn, "Health", 0);
+    int32_t health_max = object_int(pawn, "MaxHealth", 0);
+    if (health_max <= 0) health_max = object_int(pawn, "HealthMax", 0);
+    if (health_max > 0) out.health_ratio = std::clamp(float(health) / float(health_max), 0.f, 1.f);
+
+    if (state_.hit_flash_time >= 0.0) {
+        const double age = std::max(0.0, world.time() - state_.hit_flash_time);
+        out.hit_flash = std::clamp(float(1.0 - age / 0.45), 0.f, 1.f);
+    }
+
+    // TdGame default settings use a 0..100 reaction-energy pool
+    // (ReactionTimeSpawnLevel=99.9, drain/build rates per second).
+    out.reaction_ratio = std::clamp(object_float(controller, "ReactionTimeEnergy", 0.f) / 100.f, 0.f, 1.f);
+
+    const float target_range = object_float(controller, "CloseCombatMaxRange", 300.f);
+    out.enemy_targeted = best_melee_target(world, controller, target_range) != nullptr;
+
+    Object* weapon = world.get_object(pawn, "Weapon");
+    if (!weapon) weapon = world.get_object(pawn, "MyWeapon");
+    if (weapon) {
+        const int32_t clip = object_int(weapon, "ClipCount", 0);
+        const int32_t reserve = object_int(weapon, "AmmoCount", 0);
+        out.weapon_ammo = clip > 0 ? clip : reserve;
+    }
+    return out;
 }
 
 }  // namespace amr

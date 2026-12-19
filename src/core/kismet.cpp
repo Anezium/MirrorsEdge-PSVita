@@ -19,6 +19,7 @@
 #include <set>
 #include <tuple>
 
+#include "audio_runtime.h"
 #include "matinee.h"
 #include "movement.h"
 #include "natives_engine.h"
@@ -243,7 +244,8 @@ static_assert(sizeof(kFieldNames) / sizeof(kFieldNames[0]) == size_t(KFieldCount
 enum KUpdateKind : uint8_t {
     KindOther, KindDelay, KindMultiLevelStreaming, KindLevelStreaming,
     KindWaitForLevelsVisible, KindPlaySound, KindInterp, KindCameraFade,
-    KindChapterpoint, KindActorFactory, KindAIMoveToActor, KindPlayBink, KindTdFade
+    KindChapterpoint, KindActorFactory, KindAIMoveToActor, KindPlayBink, KindTdFade,
+    KindCrossFadeMusic
 };
 
 struct KClassFields {
@@ -285,8 +287,6 @@ const KClassFields& kismet_class(Class* cls) {
         else if (path == "Engine.SeqAct_MultiLevelStreaming") fields.update_kind = KindMultiLevelStreaming;
         else if (path == "Engine.SeqAct_LevelStreaming") fields.update_kind = KindLevelStreaming;
         else if (path == "Engine.SeqAct_WaitForLevelsVisible") fields.update_kind = KindWaitForLevelsVisible;
-        else if (path == "Engine.SeqAct_PlaySound" || path == "AliceGame.SeqAct_Speak")
-            fields.update_kind = KindPlaySound;
         else if (path == "Engine.SeqAct_Interp") fields.update_kind = KindInterp;
         else if (path == "Engine.SeqAct_CameraFade") fields.update_kind = KindCameraFade;
         else if (path == "TdGame.SeqAct_TdFadeEffect") fields.update_kind = KindTdFade;
@@ -294,13 +294,19 @@ const KClassFields& kismet_class(Class* cls) {
         else {
             bool actor_factory = false;
             bool ai_move = false;
+            bool play_sound = false;
+            bool crossfade_music = false;
             for (Class* base = cls; base; base = base->super_class()) {
                 const std::string bp = base->path();
                 if (bp == "Engine.SeqAct_ActorFactory") actor_factory = true;
                 if (bp == "Engine.SeqAct_AIMoveToActor") ai_move = true;
+                if (bp == "Engine.SeqAct_PlaySound") play_sound = true;
+                if (bp == "Engine.SeqAct_CrossFadeMusicTracks") crossfade_music = true;
             }
             if (actor_factory) fields.update_kind = KindActorFactory;
             else if (ai_move) fields.update_kind = KindAIMoveToActor;
+            else if (crossfade_music) fields.update_kind = KindCrossFadeMusic;
+            else if (play_sound || path == "AliceGame.SeqAct_Speak") fields.update_kind = KindPlaySound;
             else if (path == "Engine.SeqAct_PlayBinkMovie") fields.update_kind = KindPlayBink;
         }
         it = g_kismet_classes.emplace(cls, fields).first;
@@ -1470,6 +1476,280 @@ void Kismet::tick_gfx() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Mirror's Edge sound actions
+// ---------------------------------------------------------------------------
+namespace {
+
+Property* music_prop(Struct* type, const char* name) {
+    return type ? type->find_prop(names().make(name)) : nullptr;
+}
+
+float music_param(const uint8_t* track, Struct* track_type, const char* name, float fallback) {
+    Property* params = music_prop(track_type, "Params");
+    Struct* params_type = params && params->pk == PropKind::Struct ? prop_struct_type(params) : nullptr;
+    Property* p = music_prop(params_type, name);
+    const uint8_t* base = track;
+    if (!p) {
+        p = music_prop(track_type, name);
+    } else {
+        base = track + params->offset;
+    }
+    float value = fallback;
+    if (p && p->pk == PropKind::Float) std::memcpy(&value, base + p->offset, sizeof value);
+    return value;
+}
+
+Name music_track_type(const uint8_t* track, Struct* track_type) {
+    Name value;
+    if (Property* p = music_prop(track_type, "TrackType"); p && p->pk == PropKind::Name)
+        std::memcpy(&value, track + p->offset, sizeof value);
+    return value;
+}
+
+Object* music_track_cue(const uint8_t* track, Struct* track_type) {
+    Object* value = nullptr;
+    if (Property* p = music_prop(track_type, "TheSoundCue");
+        p && (p->pk == PropKind::Object || p->pk == PropKind::Component))
+        std::memcpy(&value, track + p->offset, sizeof value);
+    return value;
+}
+
+bool copy_music_track(Property* dst_prop, uint8_t* dst, const uint8_t* src, Struct* src_type) {
+    if (!dst_prop || dst_prop->pk != PropKind::Struct || !dst || !src) return false;
+    if (prop_struct_type(dst_prop) != src_type) return false;
+    prop_copy(dst_prop, dst, src);
+    return true;
+}
+
+}  // namespace
+
+void Kismet::td_play_sound_activated(Object* op, int input_index) {
+    if (!op) return;
+    if (input_index == 1) {
+        // Stop is edge-triggered. The latent update publishes Stopped on the
+        // following sequence update; the Stop input itself has no impulse.
+        kset_bool(op, KbStopped, true);
+        return;
+    }
+
+    Object* cue = kobject(op, KPlaySound);
+    float duration = kfloat(op, KSoundDuration);
+    if (duration <= 0.f && cue) duration = kfloat(cue, KDuration);
+    duration += kfloat(op, KExtraDelay);
+    if (duration < 0.f) duration = 0.f;
+    if (uint8_t* a = kaddr(op, KSoundDuration)) std::memcpy(a, &duration, 4);
+    kset_bool(op, KbStopped, false);
+    if (AudioRuntime* audio = audio_instance(vm_)) {
+        Object* sound_op = op;
+        Object* carrier = nullptr;
+        // TdPlaySoundOnRandomAI chooses one of its linked AI speakers. The
+        // cooked Targets array is not permuted: copy the base sound action to
+        // a short-lived carrier whose first target is the deterministic pick.
+        if (op->cls && op->cls->path() == "TdGame.SeqAct_TdPlaySoundOnRandomAI") {
+            if (Property* targets = kprop(op, KTargets); targets && targets->pk == PropKind::Array) {
+                if (auto* arr = reinterpret_cast<ScriptArray*>(kaddr(op, KTargets));
+                    arr && arr->data && arr->num > 1 && stride_of(targets) == int32_t(sizeof(Object*))) {
+                    auto** objects = static_cast<Object**>(arr->data);
+                    const int32_t count = std::max(0, kint(op, KActivateCount) - 1);
+                    Object* chosen = objects[count % arr->num];
+                    if (chosen) {
+                        if (Class* play_class = lk_.find_class("Engine.SeqAct_PlaySound")) {
+                            const std::string carrier_name = "TdRandomAISound_" + std::to_string(frame_) + "_" +
+                                                             std::to_string(std::max(0, kint(op, KActivateCount)));
+                            carrier = vm_.new_object(play_class, op, names().make(carrier_name));
+                        }
+                        if (carrier && carrier->props) {
+                            auto copy_scalar = [&](KFieldId field) {
+                                Property* src = kprop(op, field);
+                                Property* dst = kprop(carrier, field);
+                                if (!src || !dst || src->pk != dst->pk) return;
+                                prop_copy(dst, carrier->props + dst->offset, op->props + src->offset);
+                            };
+                            copy_scalar(KPlaySound);
+                            copy_scalar(KExtraDelay);
+                            copy_scalar(KSoundDuration);
+                            for (const char* name : {"VolumeMultiplier", "PitchMultiplier"}) {
+                                Property* src = world_.prop_of(op, name);
+                                Property* dst = world_.prop_of(carrier, name);
+                                if (src && dst && src->pk == dst->pk)
+                                    prop_copy(dst, carrier->props + dst->offset, op->props + src->offset);
+                            }
+                            if (Property* dst_targets = kprop(carrier, KTargets);
+                                dst_targets && dst_targets->pk == PropKind::Array &&
+                                stride_of(dst_targets) == int32_t(sizeof(Object*))) {
+                                auto* dst_arr = reinterpret_cast<ScriptArray*>(carrier->props + dst_targets->offset);
+                                array_resize(*dst_arr, 1, sizeof(Object*));
+                                std::memcpy(dst_arr->data, &chosen, sizeof chosen);
+                            }
+                            sound_op = carrier;
+                        }
+                    }
+                }
+            }
+        }
+        audio->kismet_play_sound(sound_op);
+    }
+    if (!cue) {
+        stop(op, "no SoundCue; Out and Finished fire at once");
+        log_once("kismet-nosound:" + op->path(),
+                 "Kismet sound action has no SoundCue; Out and Finished fire at once");
+    }
+    fire_output(op, 0);
+}
+
+void Kismet::crossfade_music_activated(Object* op, int input_index) {
+    if (!op || !op->props) return;
+    AudioRuntime* audio = audio_instance(vm_);
+    Property* next_prop = world_.prop_of(op, "NextTrackToPlay");
+    Struct* next_type = next_prop && next_prop->pk == PropKind::Struct ? prop_struct_type(next_prop) : nullptr;
+    uint8_t* next = next_prop ? op->props + next_prop->offset : nullptr;
+
+    auto linked_float = [&](const char* desc, float fallback) {
+        for (Object* variable : named_variables(op, desc)) {
+            if (!kprop(variable, KFloatValue))
+                if (Object* named = resolve_named(variable)) variable = named;
+            if (variable && variable->props && kprop(variable, KFloatValue))
+                return kfloat(variable, KFloatValue);
+        }
+        return fallback;
+    };
+    auto linked_string = [&](const char* desc) {
+        for (Object* variable : named_variables(op, desc)) {
+            if (!kprop(variable, KStrValue))
+                if (Object* named = resolve_named(variable)) variable = named;
+            if (variable && variable->props)
+                if (Property* p = kprop(variable, KStrValue); p && p->pk == PropKind::Str)
+                    return str_get(*reinterpret_cast<ScriptArray*>(variable->props + p->offset));
+        }
+        return std::string();
+    };
+
+    if (input_index == 3) {
+        const float duration = linked_float("AdjustVolumeDuration", world_.get_float(op, "AdjustVolumeDuration"));
+        const float level = linked_float("AdjustVolumeLevel", world_.get_float(op, "AdjustVolumeLevel"));
+        world_.set_float(op, "AdjustVolumeDuration", duration);
+        world_.set_float(op, "AdjustVolumeLevel", level);
+        world_.set_float(op, "NextTrackToPlayAt", -1.f);
+        // The mixer exposes sound-class gain rather than the music manager's
+        // per-component adjustment. GameMusic is the class used by the cooked
+        // music cues, so this is the audible equivalent for the single bed.
+        if (audio) audio->set_group_volume("GameMusic", level);
+        return;
+    }
+
+    if (input_index == 2) {
+        const float level = next && next_type ? music_param(next, next_type, "FadeOutVolumeLevel", 0.f) : 0.f;
+        const float duration = next && next_type ? music_param(next, next_type, "FadeOutTime", 0.f) : 0.f;
+        world_.set_float(op, "NextTrackToPlayAt", -1.f);
+        if (audio) {
+            if (level <= 0.f) audio->stop_group(names().make("GameMusic"), duration);
+            else audio->set_group_volume("GameMusic", level);
+        }
+        return;
+    }
+
+    bool copied = false;
+    if (input_index == 1) {
+        for (Object* variable : named_variables(op, "CustomMusicTrack")) {
+            if (Object* named = resolve_named(variable)) variable = named;
+            if (!variable || !variable->props) continue;
+            Property* custom_prop = world_.prop_of(variable, "MusicTrack");
+            if (!custom_prop || custom_prop->pk != PropKind::Struct) continue;
+            copied = copy_music_track(next_prop, next, variable->props + custom_prop->offset,
+                                      prop_struct_type(custom_prop));
+            if (copied) break;
+        }
+    } else {
+        Object* bank = nullptr;
+        Property* bank_prop = nullptr;
+        auto accept_bank = [&](Object* candidate) {
+            if (!candidate || !candidate->props) return false;
+            Property* p = world_.prop_of(candidate, "MusicTrackBank");
+            if (!p || p->pk != PropKind::Array) return false;
+            bank = candidate;
+            bank_prop = p;
+            return true;
+        };
+        for (Object* variable : named_variables(op, "MusicTrackBank"))
+            if (!bank && accept_bank(variable)) break;
+        const Name wanted_bank = world_.get_name(op, "TrackBankName");
+        if (!bank && !wanted_bank.none()) {
+            for (Object* candidate : lk_.objects()) {
+                if (!candidate || !candidate->props) continue;
+                const Name var_name = world_.get_name(candidate, "VarName");
+                if (var_name == wanted_bank && accept_bank(candidate)) break;
+            }
+        }
+        const std::string wanted_type = linked_string("TrackTypeToFadeTo");
+        if (bank && bank_prop && !wanted_type.empty()) {
+            Property* inner = prop_inner(bank_prop);
+            Struct* track_type = inner && inner->pk == PropKind::Struct ? prop_struct_type(inner) : nullptr;
+            const int32_t stride = inner ? prop_element_stride(inner) : 0;
+            const auto* arr = reinterpret_cast<const ScriptArray*>(bank->props + bank_prop->offset);
+            for (int32_t i = 0; arr && arr->data && stride > 0 && i < arr->num; ++i) {
+                const uint8_t* track = static_cast<const uint8_t*>(arr->data) + size_t(i) * size_t(stride);
+                if (!track_type || names().str(music_track_type(track, track_type)) != wanted_type) continue;
+                copied = copy_music_track(next_prop, next, track, track_type);
+                break;
+            }
+        }
+    }
+
+    Object* cue = next && next_type ? music_track_cue(next, next_type) : nullptr;
+    if (!cue) {
+        world_.set_float(op, "NextTrackToPlayAt", -1.f);
+        if (!copied)
+            log_once("kismet-musictrack:" + op->path(),
+                     "Kismet CrossFadeMusicTracks found no matching music track; it completes without audio");
+        return;
+    }
+
+    const float fade_out = music_param(next, next_type, "FadeOutTime", 5.f);
+    const float delay = std::max(0.f, music_param(next, next_type, "DelayBetweenOldAndNewTrack", 0.f));
+    if (audio) audio->stop_group(names().make("GameMusic"), fade_out);
+    world_.set_float(op, "NextTrackToPlayAt", float(world_.time()) + delay);
+}
+
+bool Kismet::crossfade_music_update(Object* op, bool* produced_output) {
+    if (!op || !op->props) return true;
+    const float play_at = world_.get_float(op, "NextTrackToPlayAt");
+    Property* next_prop = world_.prop_of(op, "NextTrackToPlay");
+    Struct* next_type = next_prop && next_prop->pk == PropKind::Struct ? prop_struct_type(next_prop) : nullptr;
+    uint8_t* next = next_prop ? op->props + next_prop->offset : nullptr;
+    Object* cue = next && next_type ? music_track_cue(next, next_type) : nullptr;
+    if (play_at >= 0.f && cue && world_.time() + 0.0001 < double(play_at)) return false;
+
+    if (play_at >= 0.f && cue) {
+        if (AudioRuntime* audio = audio_instance(vm_)) {
+            Class* music_class = lk_.find_class("Engine.SeqAct_PlayMusicTrack");
+            Object* proxy = nullptr;
+            if (music_class) {
+                const std::string proxy_name = "CrossFadeMusicProxy_" + std::to_string(frame_) + "_" +
+                                               std::to_string(std::max(0, kint(op, KActivateCount)));
+                proxy = vm_.new_object(music_class, op, names().make(proxy_name));
+            }
+            Property* music_prop_field = proxy ? world_.prop_of(proxy, "MusicTrack") : nullptr;
+            if (proxy && music_prop_field && music_prop_field->pk == PropKind::Struct &&
+                prop_struct_type(music_prop_field) == next_type) {
+                prop_copy(music_prop_field, proxy->props + music_prop_field->offset, next);
+                audio->kismet_music(proxy);
+            } else {
+                audio->restore_checkpoint_music(cue);
+                log_once("kismet-musicproxy:" + op->path(),
+                         "Kismet CrossFadeMusicTracks could not build its PlayMusicTrack carrier; "
+                         "the cue starts without the authored fade-in envelope");
+            }
+        }
+        const Name type = music_track_type(next, next_type);
+        if (Property* p = world_.prop_of(op, "CurrTrackType"); p && p->pk == PropKind::Name)
+            std::memcpy(op->props + p->offset, &type, sizeof type);
+        world_.set_float(op, "NextTrackToPlayAt", -1.f);
+    }
+    if (fire_output(op, 0)) *produced_output = true;
+    return true;
+}
+
 void Kismet::run_native_activated(Object* op, int input_index) {
     if (!op || !op->cls) return;
     const std::string cls = op->cls->path();
@@ -2035,6 +2315,25 @@ void Kismet::run_native_activated(Object* op, int input_index) {
                  "update");
     } else if (cls == "Engine.SeqAct_PlaySound" || cls == "AliceGame.SeqAct_Speak") {
         play_sound();
+    } else if (cls == "TdGame.SeqAct_TdPlaySound" || cls == "TdGame.SeqAct_TdPlaySoundOnRandomAI") {
+        td_play_sound_activated(op, input_index);
+    } else if (cls == "Engine.SeqAct_CrossFadeMusicTracks") {
+        crossfade_music_activated(op, input_index);
+    } else if (cls == "Engine.SeqAct_SetString") {
+        // cpptext Activated(): Target = Value. PopulateLinkedVariableValues
+        // has already copied every linked Value into the action's own Value;
+        // write the string targets directly because their PropertyName is the
+        // writeable Target slot.
+        const std::string stored = str_at(world_.prop_of(op, "Value"), op->props);
+        if (Property* target_prop = world_.prop_of(op, "Target"); target_prop && target_prop->pk == PropKind::Str)
+            str_set(*reinterpret_cast<ScriptArray*>(op->props + target_prop->offset), stored);
+        for (Object* variable : named_variables(op, "Target")) {
+            if (!kprop(variable, KStrValue))
+                if (Object* named = resolve_named(variable)) variable = named;
+            if (variable && variable->props)
+                if (Property* target = kprop(variable, KStrValue); target && target->pk == PropKind::Str)
+                    str_set(*reinterpret_cast<ScriptArray*>(variable->props + target->offset), stored);
+        }
     } else if (cls == "Engine.SeqAct_Delay" || cls == "Engine.SeqAct_WaitForLevelsVisible") {
         // The action starts on activation; the wait or countdown runs in Update.
     } else if (cls == "AliceGame.SeqAct_Checkpoint") {
@@ -2728,6 +3027,9 @@ void Kismet::run_native_update(Object* op, int input, float dt, bool* finished, 
         }
         break;
     }
+    case KindCrossFadeMusic:
+        if (crossfade_music_update(op, produced_output)) *finished = true;
+        break;
     case KindPlaySound: {
         if (kbool(op, KbStopped)) {
             fire_output(op, 2);

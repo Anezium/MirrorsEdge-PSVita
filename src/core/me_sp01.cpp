@@ -971,6 +971,12 @@ void Session::stream_changed(const StreamingEvent& change) {
         if (pkg && pkg->name() == name) pkg->release_bytes();
 }
 
+MeHudLiveTelemetry Session::hud_telemetry() {
+    MeHudLiveTelemetry out = scene.hud_telemetry();
+    out.active_checkpoint = active_checkpoint();
+    return out;
+}
+
 std::string Session::active_checkpoint() const {
     return str_get(array(state_.manager, "ActiveCheckpoint", PropKind::Str));
 }
