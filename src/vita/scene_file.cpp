@@ -22,6 +22,8 @@ float rdf(const uint8_t* p) {
 }
 int32_t rdi32(const uint8_t* p) { return int32_t(rd32(p)); }
 
+constexpr size_t kReadBytes = 256 * 1024;
+
 struct FileCloser {
     std::FILE* f = nullptr;
     ~FileCloser() {
@@ -36,9 +38,15 @@ bool read_exact(std::FILE* f, uint64_t offset, void* dst, size_t bytes, const st
         if (error) *error = "cannot seek " + path;
         return false;
     }
-    if (std::fread(dst, 1, bytes, f) != bytes) {
-        if (error) *error = "short read " + path;
-        return false;
+    auto* p = static_cast<uint8_t*>(dst);
+    while (bytes) {
+        const size_t n = std::min(bytes, kReadBytes);
+        if (std::fread(p, 1, n, f) != n) {
+            if (error) *error = "short read " + path;
+            return false;
+        }
+        p += n;
+        bytes -= n;
     }
     return true;
 }
@@ -105,11 +113,13 @@ size_t SceneData::lightmapped_draws() const {
 namespace {
 bool load_scene_impl(const std::string& path, SceneData* out_scene,
                      std::vector<SceneBinding>* out_bindings, std::string* error) {
+    std::vector<char> buffer(kReadBytes); // Must outlive fclose.
     FileCloser file{std::fopen(path.c_str(), "rb")};
     if (!file.f) {
         if (error) *error = "cannot open " + path;
         return false;
     }
+    std::setvbuf(file.f, buffer.data(), _IOFBF, buffer.size());
     if (std::fseek(file.f, 0, SEEK_END) != 0) {
         if (error) *error = "cannot seek " + path;
         return false;
@@ -273,61 +283,28 @@ bool load_scene_impl(const std::string& path, SceneData* out_scene,
         return true;
     }
 
-    // Stream vertices and indices in 64 KB chunks directly into SceneData so
-    // Vita never holds both the raw .vsc file and parsed arrays on the heap.
-    std::vector<uint8_t> chunk(65536);
     scene.vertices.resize(vertex_count);
-    if (vertex_count > 0) {
-        if (std::fseek(file.f, long(off_vertices), SEEK_SET) != 0) {
-            if (error) *error = "cannot seek " + path;
-            return false;
-        }
-        for (uint32_t done = 0; done < vertex_count;) {
-            const uint32_t batch = std::min<uint32_t>(vertex_count - done, 2048u);
-            const size_t bytes = size_t(batch) * 24u;
-            if (std::fread(chunk.data(), 1, bytes, file.f) != bytes) {
-                if (error) *error = "short read " + path;
-                return false;
-            }
-            for (uint32_t j = 0; j < batch; ++j) {
-                const uint8_t* p = chunk.data() + size_t(j) * 24u;
-                SceneVertex& v = scene.vertices[done + j];
-                v.x = rdf(p);
-                v.y = rdf(p + 4);
-                v.z = rdf(p + 8);
-                v.u = rd16(p + 12);
-                v.v = rd16(p + 14);
-                v.nx = p[16];
-                v.ny = p[17];
-                v.nz = p[18];
-                v.reserved = p[19];
-                v.u2 = rd16(p + 20);
-                v.v2 = rd16(p + 22);
-            }
-            done += batch;
-        }
-    }
-
     scene.indices.resize(index_count);
-    if (index_count > 0) {
-        if (std::fseek(file.f, long(off_indices), SEEK_SET) != 0) {
-            if (error) *error = "cannot seek " + path;
-            return false;
-        }
-        for (uint32_t done = 0; done < index_count;) {
-            const uint32_t batch = std::min<uint32_t>(index_count - done, 32768u);
-            const size_t bytes = size_t(batch) * 2u;
-            if (std::fread(chunk.data(), 1, bytes, file.f) != bytes) {
-                if (error) *error = "short read " + path;
-                return false;
-            }
-            for (uint32_t j = 0; j < batch; ++j)
-                scene.indices[done + j] = rd16(chunk.data() + size_t(j) * 2u);
-            done += batch;
-        }
+    static_assert(sizeof(SceneVertex) == 24 && offsetof(SceneVertex, u) == 12 &&
+                  offsetof(SceneVertex, nx) == 16 && offsetof(SceneVertex, u2) == 20);
+    if (!read_exact(file.f, off_vertices, scene.vertices.data(),
+                    scene.vertices.size() * sizeof(SceneVertex), path, error) ||
+        !read_exact(file.f, off_indices, scene.indices.data(),
+                    scene.indices.size() * sizeof(uint16_t), path, error)) return false;
+#if !defined(__BYTE_ORDER__) || __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
+    // Convert in place. The normal bytes already have the right order.
+    for (auto& v : scene.vertices) {
+        const auto* p = reinterpret_cast<const uint8_t*>(&v);
+        v.x = rdf(p);
+        v.y = rdf(p + 4);
+        v.z = rdf(p + 8);
+        v.u = rd16(p + 12);
+        v.v = rd16(p + 14);
+        v.u2 = rd16(p + 20);
+        v.v2 = rd16(p + 22);
     }
-    chunk.clear();
-    chunk.shrink_to_fit();
+    for (auto& i : scene.indices) i = rd16(reinterpret_cast<const uint8_t*>(&i));
+#endif
 
     std::vector<uint8_t> table;
     if (!read_table(file.f, off_draws, size_t(draw_count) * 32, &table, path, error)) return false;

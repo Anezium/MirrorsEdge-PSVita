@@ -19,6 +19,81 @@ TEST(lod_sidecar_binds_source_and_rejects_corruption){
     std::remove(vsc.c_str());std::remove(side.c_str());
 }
 
+TEST(lod_live_verifies_structure_without_source_io_or_triangle_proof) {
+    const std::string source = "lod-live-source.tmp", path = source + ".vsl";
+    FILE* f = std::fopen(source.c_str(), "wb");
+    CHECK(f);
+    if (!f) return;
+    std::fputs("source", f);
+    std::fclose(f);
+    SceneData scene;
+    scene.vertices.resize(4);
+    scene.indices = {0, 1, 2};
+    SceneDraw draw;
+    draw.vertex_count = draw.index_count = 3;
+    draw.binding_index = 0;
+    scene.draws.push_back(draw);
+    SceneLods data, live, full;
+    data.levels = {"Level"};
+    data.groups = {0};
+    data.indices = {0, 1, 2};
+    SceneLodCluster cluster;
+    for (auto& n : cluster.count) n = 3;
+    data.clusters.push_back(cluster);
+    std::string error;
+    CHECK(write_scene_lods(path, source, data, &error));
+    CHECK(load_scene_lods(path, source, scene, &full, &error));
+    CHECK(load_scene_lods(path, source + ".absent", scene, &live, &error, false));
+    CHECK(live.exact_groups == full.exact_groups && live.exact_groups == std::vector<uint8_t>{1});
+    CHECK(live.indices == full.indices && live.groups == full.groups && live.levels == full.levels);
+    CHECK_EQ(live.file_bytes, full.file_bytes);
+    auto reject = [&] {
+        for (bool verify : {false, true})
+            CHECK(!load_scene_lods(path, source, scene, &live, &error, verify));
+        CHECK(live.indices == data.indices);
+    };
+    auto corrupt = [&](SceneLods bad) {
+        CHECK(write_scene_lods(path, source, bad, &error));
+        reject();
+    };
+    auto bad = data;
+    bad.groups[0] = 1;
+    corrupt(bad);
+    bad = data;
+    bad.clusters[0].draw = 1;
+    corrupt(bad);
+    bad.clusters[0] = cluster;
+    bad.clusters[0].level = 1;
+    corrupt(bad);
+    bad.clusters[0] = cluster;
+    bad.clusters[0].group = 1;
+    corrupt(bad);
+    bad.clusters[0] = cluster;
+    bad.clusters[0].first[1] = UINT32_MAX;
+    corrupt(bad);
+    bad = data;
+    bad.indices[1] = 4;
+    corrupt(bad);
+    bad.indices[1] = 3; // Inside the global buffer, outside this draw.
+    corrupt(bad);
+    for (long offset : {0L, 4L, 52L, long(full.file_bytes)}) {
+        CHECK(write_scene_lods(path, source, data, &error));
+        f = std::fopen(path.c_str(), "r+b");
+        CHECK(f);
+        if (!f) break;
+        CHECK_EQ(std::fseek(f, offset, SEEK_SET), 0);
+        std::fputc(0xff, f);
+        std::fclose(f);
+        reject();
+    }
+    bad.indices[1] = 0; // In-range triangle substitution is a qualification check.
+    CHECK(write_scene_lods(path, source, bad, &error));
+    CHECK(!load_scene_lods(path, source, scene, &full, &error));
+    CHECK(load_scene_lods(path, source, scene, &live, &error, false));
+    std::remove(source.c_str());
+    std::remove(path.c_str());
+}
+
 TEST(lod_fast_frustum_matches_corner_oracle){
     SceneLods l;l.groups={0};std::vector<SceneDraw>source(1),draws;std::vector<uint32_t>indices;std::vector<float>centers;std::vector<int>selection;
     Camera cam;cam.x=-54030;cam.y=-134505;cam.z=-128152;cam.yaw=1.895807;cam.pitch=-.100803;
