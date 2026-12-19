@@ -211,10 +211,39 @@ TEST(me_training_sp00_combat_from_checkpoint) {
         CHECK(move() == 18 && w.get_byte(partner, "MovementState") == 36);
         CHECK(tree->played_animation(node) == names().make("SnatchBack"));
         CHECK(w.get_bool(partner, "bIsUsingRootRotation"));
-        step(80);
+        // The extra SP00 set overrides the shorter OneHanded_Common clip.
+        // Both views of the disarm finish together, and the player's hand
+        // must actually move after the initial blend into the action.
+        auto* body = w.get_object(game.pawn, "CustomFullBodyNode1p");
+        auto* first = body ? animtree_runtime_for_object(w, body) : nullptr;
+        auto* back = first ? first->find_sequence(names().make("SnatchBack")) : nullptr;
+        if (!back || !back->outer) throw std::runtime_error("missing first-person SnatchBack");
+        CHECK(back->outer->name == names().make("AS_BF_SP00_Celeste_Character1p"));
+        CHECK_NEAR(w.get_float(back, "SequenceLength"), w.get_float(active_sequence(), "SequenceLength"), .001f);
+        CHECK(std::any_of(first->nodes().begin(), first->nodes().end(), [&](auto* n) {
+            return w.get_object(n, "AnimSeq") == back && w.get_bool(n, "bPlaying");
+        }));
+        Vec3 start_hand{};
+        float travel = 0;
+        int elapsed = 0;
+        while (elapsed < 150 && move() == 18) {
+            CHECK(!w.get_object(game.pawn, "Weapon"));
+            if (elapsed >= 12 && elapsed < 60) {
+                Vec3 hand{};
+                CHECK(first->bone_transform(names().make("RightHand"), 1, &hand, nullptr));
+                if (elapsed == 12) start_hand = hand;
+                travel = std::max(travel, std::abs(hand.x-start_hand.x) + std::abs(hand.y-start_hand.y) +
+                                          std::abs(hand.z-start_hand.z));
+            }
+            step(1);
+            ++elapsed;
+        }
+        CHECK(travel > 10.f);
+        CHECK(elapsed < 150 && w.get_byte(partner, "MovementState") != 36);
         auto* pistol = w.get_object(game.pawn, "Weapon");
-        CHECK(w.is_live(pistol));
-        step(70);
+        if (!w.is_live(pistol)) throw std::runtime_error("missing pistol after SnatchBack");
+        CHECK(!w.get_object(partner, "Weapon"));
+        step(150 - elapsed);
         CHECK(challenge() == 30 && !locked() && move() == 1);
         CHECK(w.get_float(ai, "EnemyDot") > .7f);
         CHECK(w.get_object(game.pawn, "Weapon") == pistol);

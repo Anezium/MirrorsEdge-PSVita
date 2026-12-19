@@ -185,15 +185,6 @@ void retain_me_training_assets(World& world) {
     std::vector<Object*> assets;
     const auto mesh = apt::property(cls->cdo, "SkeletalMesh").as<ScriptArray>(PropKind::Str);
     if (auto* skel = lk.find(str_get(mesh), "SkeletalMesh")) assets.push_back(skel);
-    // Disarm transfers this weapon to the player. Its first-person mesh
-    // can be needed for the first time in the middle of the snatch clip.
-    const auto weapon = apt::property(cls->cdo, "MainWeaponClass").as<ScriptArray>(PropKind::Str);
-    if (auto* type = lk.find_class(str_get(weapon)); type && type->cdo) {
-        for (auto* key : {"Mesh1p", "Mesh3p"}) {
-            auto* component = apt::property(type->cdo, key).object();
-            if (auto* skel = world.get_object(component, "SkeletalMesh")) assets.push_back(skel);
-        }
-    }
     // Both the template and Kismet supply animation sets. Several actions
     // share one set, so keep each clip only once across all challenges.
     std::vector<Object*> retained_sets;
@@ -205,10 +196,22 @@ void retain_me_training_assets(World& world) {
         for (int j = 0; j < sequences.array().num; ++j)
             if (auto* seq = sequences.element(j).object()) assets.push_back(seq);
     };
-    // Firing the recovered pistol first requests Faith's common weapon
-    // clips after the package bytes have been released.
-    retain_set(lk.find("AS_C1P_OneHanded_Common.AS_C1P_OneHanded_Common", "AnimSet"));
-    retain_set(lk.find("AS_F3P_OneHanded_Common.AS_F3P_OneHanded_Common", "AnimSet"));
+    // TdPawn.UpdateAnimSets adds both the common set and the specific
+    // weapon set. The first shot resolves StandFire from the latter.
+    const auto weapon = apt::property(cls->cdo, "MainWeaponClass").as<ScriptArray>(PropKind::Str);
+    if (auto* type = lk.find_class(str_get(weapon)); type && type->cdo) {
+        for (auto* key : {"Mesh1p", "Mesh3p"}) {
+            auto* component = apt::property(type->cdo, key).object();
+            if (auto* skel = world.get_object(component, "SkeletalMesh")) assets.push_back(skel);
+        }
+        for (auto* key : {"AnimationSetCharacter1p", "AnimationSetFemale3p", "AnimationSetMale3p"})
+            retain_set(apt::property(type->cdo, key).object());
+        if (auto* pawn = lk.find_class("TdGame.TdTutorialPawn"); pawn && pawn->cdo) {
+            const bool light = world.get_byte(type->cdo, "WeaponType") == 2;
+            retain_set(apt::property(pawn->cdo, light ? "CommonArmedLight1p" : "CommonArmedHeavy1p").object());
+            retain_set(apt::property(pawn->cdo, light ? "CommonArmedLight3p" : "CommonArmedHeavy3p").object());
+        }
+    }
     // AnimationSets is a fixed array of strings on AITemplate.
     const auto* sets = world.prop_of(cls->cdo, "AnimationSets");
     if (!sets || sets->pk != PropKind::Str || sets->elem_size != sizeof(ScriptArray))

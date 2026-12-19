@@ -207,20 +207,28 @@ Rot3 rot_from_quat(const Quat& q) {
 
 namespace {
 // --- decoded sequence cache -------------------------------------------------
-struct SeqEntry {
-    AnimSequence seq;
+// One PC clip can animate a pawn and the weapon attached to it. Decode the
+// keys once, but only use each track map with the skeleton it was built for.
+struct SeqBinding {
+    explicit SeqBinding(const AnimSequence& source) : seq(source) {}
+    const AnimSequence& seq;
     std::vector<std::vector<int>> tracks_of_bone;  // mesh bone -> track indices
     std::vector<int> bone_track_offsets;           // bone -> range in bone_tracks
     std::vector<int> bone_tracks;                  // flattened tracks_of_bone
-    Object* startup_mesh = nullptr;
     float root_travel = 0.0f;  // net horizontal root motion over one loop (uu)
+};
+
+struct SeqEntry {
+    AnimSequence seq;
+    std::map<Object*, SeqBinding> bindings;
+    Object* startup_mesh = nullptr;
     bool attempted = false;
-    bool bound = false;
     bool ok = false;
     std::string error;
 };
 
 struct MeshEntry {
+    Object* source = nullptr;
     SkelMesh mesh;
     bool attempted = false;
     bool ok = false;
@@ -442,6 +450,7 @@ bool decode_native_asset(const AnimCache& c, Object& object, std::string& error,
 bool ensure_mesh(AnimCache& c, Object* mesh_object, MeshEntry** out) {
     auto& e = c.meshes[mesh_object];
     if (!e.attempted && mesh_object) {
+        e.source = mesh_object;
         e.attempted = true;
         e.ok = decode_native_asset(c, *mesh_object, e.error, c.largest_deferred_mesh, [&] {
             return load_skeletal_mesh(*c.lk, mesh_object, &e.mesh, &e.error);
@@ -499,18 +508,21 @@ SeqEntry& decode_sequence(AnimCache& c, Object* object) {
 }
 
 bool ensure_sequence(AnimCache& c, Object* seq_object, Object* set_hint, MeshEntry* mesh,
-                     SeqEntry** out, World* world = nullptr) {
-    SeqEntry& e = decode_sequence(c, seq_object);
-    *out = &e;
-    if (!e.ok) {
+                     SeqBinding** out, World* world = nullptr) {
+    auto& asset = decode_sequence(c, seq_object);
+    if (!asset.ok) {
+        *out = nullptr;
         if (world && seq_object && (!seq_object->package || !seq_object->package->released()))
             world->note_once("animtree: sequence decode failed for " + seq_object->path() +
-                                    ": " + e.error);
+                                    ": " + asset.error);
         return false;
     }
-    if (e.bound) return true;
-    e.bound = true;
-    if (e.startup_mesh) ensure_mesh(c, e.startup_mesh, &mesh);
+    if (asset.startup_mesh) ensure_mesh(c, asset.startup_mesh, &mesh);
+    Object* key = mesh && c.lk->profile() == GameProfile::MirrorsEdge ? mesh->source : nullptr;
+    auto [binding, inserted] = asset.bindings.try_emplace(key, asset.seq);
+    auto& e = binding->second;
+    *out = &e;
+    if (!inserted) return true;
     Object* set = set_hint;
     if (!set) {
         const auto it = c.seq_set.find(seq_object);
@@ -556,16 +568,25 @@ bool ensure_sequence(AnimCache& c, Object* seq_object, Object* set_hint, MeshEnt
     return true;
 }
 
-Object* find_sequence_object(Object* component, Name sequence_name) {
+Object* find_sequence_object(Object* component, Name sequence_name, AnimCache* runtime = nullptr) {
+    // USkeletalMeshComponent::FindAnimSequence (ME PC 0xd19fe0) tests
+    // AnimSets from Num-1 down to zero. Weapon and level sets appended by
+    // script override the common clips installed on the pawn at startup.
+    const bool pc = runtime && runtime->lk->profile() == GameProfile::MirrorsEdge;
+    if (pc && sequence_name.none()) return nullptr;
     ScriptArray* sets = get_array(component, "AnimSets");
     if (!sets || !sets->data) return nullptr;
     for (int32_t i = 0; i < sets->num; ++i) {
-        Object* set = array_object(sets, i);
+        Object* set = array_object(sets, pc ? sets->num - 1 - i : i);
         ScriptArray* seqs = get_array(set, "Sequences");
         if (!seqs || !seqs->data) continue;
         for (int32_t k = 0; k < seqs->num; ++k) {
             Object* seq = array_object(seqs, k);
-            if (seq && get_name(seq, "SequenceName") == sequence_name) return seq;
+            if (!seq || get_name(seq, "SequenceName") != sequence_name) continue;
+            // These sets can arrive after build_seq_associations. Preserve
+            // the selected set's TrackBoneNames for the first pose decode.
+            if (pc) runtime->seq_set.try_emplace(seq, set);
+            return seq;
         }
     }
     return nullptr;
@@ -963,7 +984,7 @@ struct AnimTreeRuntime::Impl {
     // Sequence iteration keeps the pointer ordering of the original std::map.
     std::vector<int> sequence_order;
     std::vector<Object*> node_sequences;
-    std::vector<SeqEntry*> sequence_entries;
+    std::vector<SeqBinding*> sequence_entries;
     std::vector<Name> node_sequence_name;
     std::vector<float> tick_weights;
     std::vector<float> last_weights;
@@ -1705,9 +1726,9 @@ void visit_weights(AnimTreeRuntime::Impl* im, int ni, float weight, int depth) {
 // the difference through the mesh origin basis and arm the owner's slide
 // for the raw EndTime - StartTime.
 void slide_to_target_notify(AnimTreeRuntime::Impl* im, Object* seq_object, Object* notify) {
-    SeqEntry* entry = nullptr;
+    SeqBinding* entry = nullptr;
     if (!im->world || !im->owner || !im->mesh_entry ||
-        !ensure_sequence(*im->anim_cache, seq_object, nullptr, im->mesh_entry, &entry, im->world) || !entry->ok) return;
+        !ensure_sequence(*im->anim_cache, seq_object, nullptr, im->mesh_entry, &entry, im->world)) return;
     const SkelMesh& mesh = im->mesh_entry->mesh;
     const auto refbox = im->mesh_entry->bone_by_name.find("RefBox");
     const float start = get_float(notify, "StartTime"), end = get_float(notify, "EndTime");
@@ -1823,17 +1844,17 @@ Object* sequence_for_node(AnimTreeRuntime::Impl* im, int ni) {
     if (im->node_sequences[size_t(ni)] &&
         im->node_sequence_name[size_t(ni)] == current)
         return im->node_sequences[size_t(ni)];
-    Object* seq = find_sequence_object(im->component, current);
+    Object* seq = find_sequence_object(im->component, current, im->anim_cache);
     cache_node_sequence(im, size_t(ni), current, seq);
     return seq;
 }
 
-bool ensure_node_sequence(AnimTreeRuntime::Impl* im, int ni, Object* seq_object, SeqEntry** out) {
+bool ensure_node_sequence(AnimTreeRuntime::Impl* im, int ni, Object* seq_object, SeqBinding** out) {
     if (ni >= 0 && im->sequence_entries[size_t(ni)]) {
         *out = im->sequence_entries[size_t(ni)];
-        return (*out)->ok;
+        return true;
     }
-    SeqEntry* entry = nullptr;
+    SeqBinding* entry = nullptr;
     const bool ok = ensure_sequence(*im->anim_cache, seq_object, nullptr, im->mesh_entry, &entry, im->world);
     if (ni >= 0) im->sequence_entries[size_t(ni)] = entry;
     *out = entry;
@@ -1898,7 +1919,7 @@ void advance_sequences(AnimTreeRuntime::Impl* im, float dt) {
         if (w <= kEpsilon && !st.finishing_slot) continue;
         Object* seq_object = sequence_for_node(im, ni);
         if (!seq_object) continue;
-        SeqEntry* entry = nullptr;
+        SeqBinding* entry = nullptr;
         if (!ensure_node_sequence(im, ni, seq_object, &entry)) continue;
         st.length = entry->seq.length;
         if (st.length <= 0.0f) continue;
@@ -1963,8 +1984,8 @@ void eval_pose(AnimTreeRuntime::Impl* im, int ni, float weight, PoseAcc* acc, in
         Object* seq_object = sequence_for_node(im, ni);
         if (!seq_object) return;
         if (!im->has_sequence[size_t(ni)]) return;
-        SeqEntry* entry = nullptr;
-        if (!ensure_node_sequence(im, ni, seq_object, &entry) || !entry->ok) return;
+        SeqBinding* entry = nullptr;
+        if (!ensure_node_sequence(im, ni, seq_object, &entry)) return;
         if (entry->tracks_of_bone.empty()) return;  // sequence from an unloaded AnimSet
         const AnimSequenceState& st = im->seq_states[size_t(ni)];
         const SkelMesh& mesh = im->mesh_entry->mesh;
@@ -2474,7 +2495,7 @@ Object* AnimTreeRuntime::find_skel_control(Name control_name) const {
 }
 
 Object* AnimTreeRuntime::find_sequence(Name sequence_name) const {
-    return find_sequence_object(impl_->component, sequence_name);
+    return find_sequence_object(impl_->component, sequence_name, impl_->anim_cache);
 }
 
 namespace {
@@ -2491,8 +2512,8 @@ void sync_sequence_length(AnimTreeRuntime::Impl* im, Object* node, AnimSequenceS
         st->length = 0.0f;
         return;
     }
-    SeqEntry* entry = nullptr;
-    if (ensure_node_sequence(im, node_index(im, node), seq_object, &entry) && entry->ok)
+    SeqBinding* entry = nullptr;
+    if (ensure_node_sequence(im, node_index(im, node), seq_object, &entry))
         st->length = entry->seq.length;
 }
 
@@ -2532,7 +2553,7 @@ bool AnimTreeRuntime::set_anim(Object* node, Name sequence_name) {
     if (!init_runtime(impl_)) return false;
     AnimSequenceState* st = seq_state(impl_, node);
     if (!st) return false;
-    Object* seq_object = find_sequence_object(impl_->component, sequence_name);
+    Object* seq_object = find_sequence_object(impl_->component, sequence_name, impl_->anim_cache);
     if (impl_->td_player && !sequence_name.none() && !seq_object) return false;
     set_name(node, "AnimSeqName", sequence_name);
     const int ni = node_index(impl_, node);
@@ -3399,7 +3420,7 @@ void animtree_preload(Linker& lk, bool defer_optional_clips, bool blade_probe, b
                 deferred.push_back(seq);
                 continue;
             }
-            SeqEntry* entry = nullptr;
+            SeqBinding* entry = nullptr;
             ensure_sequence(c, seq, nullptr, mesh, &entry);
         }
         if (retain_deferred_clips) retain_native_asset_selection(c, deferred);
@@ -3820,8 +3841,14 @@ void animtree_remove_level(World& world, const std::unordered_set<Object*>& remo
     }
     for (auto it = c.seq_set.begin(); it != c.seq_set.end(); )
         if (removed.count(it->second)) it = c.seq_set.erase(it); else ++it;
-    for (auto& entry : c.sequences)
+    for (auto& entry : c.sequences) {
         if (removed.count(entry.second.startup_mesh)) entry.second.startup_mesh = nullptr;
+        auto& bindings = entry.second.bindings;
+        for (auto it = bindings.begin(); it != bindings.end(); ) {
+            if (removed.count(it->first)) it = bindings.erase(it);
+            else ++it;
+        }
+    }
 }
 
 namespace {
