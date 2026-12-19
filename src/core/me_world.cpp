@@ -560,8 +560,22 @@ MeHud& MeWorld::enable_hud(MeHudLanguage language) {
         if (!(seconds > 0) || seconds > UINT32_MAX / 1000.) return 0;
         return uint32_t(std::max(1., std::round(seconds * 1000.)));
     };
-    world.kismet()->set_action_observer([this, messages, milliseconds](Object* op, int input) {
-        if (!op || op->cls != messages || !op->props) return;
+    auto* disable = runtime_.linker.find_class("TdGame.SeqAct_TdDisablePlayerInput");
+    auto* enable = runtime_.linker.find_class("TdGame.SeqAct_TdEnablePlayerInput");
+    world.kismet()->set_action_observer([this, messages, disable, enable, milliseconds](Object* op, int input) {
+        if (!op || !op->cls || !op->props) return;
+        // The generic Kismet dispatcher only forwards a subset of stock
+        // actions. SP00 brackets its intro with these two TdGame actions.
+        // TdPlayerPawn forwards them to its controller, which owns cinematic
+        // mode and the independent move, look and button input locks.
+        if (op->cls == disable || op->cls == enable) {
+            if (!world.get_bool(op, "bCallHandler")) return;
+            const char* handler = op->cls == disable ? "OnTdDisablePlayerInput" : "OnTdEnablePlayerInput";
+            for (auto* target : world.kismet()->linked_object_values(op, "Target"))
+                if (world.is_live(target)) world.call_with_object(target, names().make(handler), op, handler);
+            return;
+        }
+        if (op->cls != messages) return;
         auto* p = world.prop_of(op, "TutorialMessage");
         if (!p || p->pk != PropKind::Str) return;
         const auto key = str_get(*reinterpret_cast<const ScriptArray*>(op->props + p->offset));
@@ -595,6 +609,7 @@ MeHudAction MeWorld::press_hud(MeHudKey key) {
     const auto action = hud_->press(key);
     if (action == MeHudAction::Objectives) {
         auto* pawn = world.get_object(player_->controller(), "Pawn");
+        const bool buttons = world.get_byte(game, "ActiveMovementChallenge") == 36;
         // ETutorialEvents.ETE_ObjectivesShown is an int in the v536 pawn ABI.
         // Let the listener test its own checkpoint, including volume membership.
         if (pawn && !world.event_parms(pawn, "OnTutorialEvent", [](Function* fn, uint8_t* args) {
@@ -603,6 +618,15 @@ MeHudAction MeWorld::press_hud(MeHudKey key) {
             constexpr int32_t shown = 20;
             std::memcpy(args + p->offset, &shown, sizeof shown);
         })) throw std::runtime_error("could not notify the tutorial of the objectives screen");
+        // A landing can enter Walking inside Landing.StartMove. Both
+        // TdTutorialPawn.SetMove calls then notify ButtonWalkThrough and
+        // increment IgnoreMoveInput, but EndState releases only one count.
+        // Only finish the unlock after the listener accepted Objectives.
+        if (buttons && pawn && world.get_byte(game, "ActiveMovementChallenge") != 36 &&
+            world.get_byte(pawn, "MovementState") == 1 &&
+            world.get_byte(player_->controller(), "bIgnoreMoveInput") &&
+            !world.event(pawn, "StopIgnoreMoveInput"))
+            throw std::runtime_error("could not release tutorial movement input");
     } else if (action == MeHudAction::LastCheckpoint) {
         hud_->press(MeHudKey::Circle);
         hud_->clear_prompt();

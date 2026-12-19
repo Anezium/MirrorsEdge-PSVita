@@ -585,8 +585,18 @@ void trace_for_blocking(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     // contact so an adjacent vertical wall at t=0 does not trap her in crouch.
     const bool headroom = start.x == end.x && start.y == end.y && end.z > start.z &&
                           extent.x > 0.f && extent.y > 0.f;
-    const Vec3 trace_extent = headroom ? Vec3{extent.x * 0.70710678f, extent.y * 0.70710678f, extent.z}
-                                       : extent;
+    Vec3 trace_extent = headroom ? Vec3{extent.x * 0.70710678f, extent.y * 0.70710678f, extent.z}
+                                 : extent;
+    // Walking.CanDoMove raises the current crouched box by twice the
+    // half-height difference. Only the space above its top is new. Sweeping
+    // the whole body also tests existing foot contacts against slightly
+    // tilted trim, which can report an inward normal at time zero forever.
+    if (headroom && extent.z > 0.f && move->cls->name == names().make("TdMove_Walking")) {
+        const float cap = std::min(extent.z, (end.z - start.z) * .5f);
+        start.z += extent.z - cap;
+        end.z += extent.z - cap;
+        trace_extent.z = cap;
+    }
     const SweepContact contact = headroom ? SweepContact::Blocking : SweepContact::Any;
     bool blocked = collision->line_trace(start, end, trace_extent, &hit, nullptr, -2.f, false,
                                          contact, &query);
@@ -762,6 +772,14 @@ void stop_custom_anim(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
             auto* seq = field(fn, "SeqNode", PropKind::Object);
             std::memcpy(args + seq->offset, &sequence, sizeof sequence);
         }, {})) vm.fail(&f, "OnAnimationStopped failed");
+}
+
+void finish_anim_control(Vm& vm, Frame& f, Object*, uint8_t*) {
+    // TdPlayerPawn's parameterless exec (GOG 0x011a9940) differs from
+    // Engine.Pawn's group-taking native. The intro never starts Matinee
+    // animation control on Faith. There is no native track to detach, and
+    // FinishAnimControl script restores movement, physics and animation sets.
+    vm.finish(f);
 }
 
 void all_anim_nodes(Vm& vm, Frame& f, Object* component, uint8_t*) {
@@ -1320,6 +1338,7 @@ void register_me_player_natives(Vm& vm) {
         {"TdGame.TdMove.MovementTraceForBlocking", trace_for_blocking<false>},
         {"TdGame.TdPawn.StopCustomAnim", stop_custom_anim},
         {"TdGame.TdPawn.StopAllCustomAnimations", stop_all_custom_animations},
+        {"TdGame.TdPlayerPawn.MAT_FinishAnimControl", finish_anim_control},
         {"TdGame.TdPawn.UpdateVelocityVariables", velocity_variables},
         {"TdGame.TdPawn.UpdateWalkingState", walking_state},
         {"TdGame.TdPawn.RegenerateHealth", regenerate_health},
