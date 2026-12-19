@@ -354,11 +354,10 @@ bool trace_move(World& w, CollisionWorld* cw, Object* pawn, const Vec3& start,
     return world_blocked;
 }
 
-// Drops the box from `from` by `distance` onto the first walkable surface.
-// A steeper surface met on the way down is in the way: the box cannot come to
-// rest through it, so there is no floor.
+// Drop onto the first walkable surface. A steeper face in the way must
+// be cleared by a swept move before the lower floor can support the box.
 bool drop_to_floor(World& w, Object* pawn, CollisionWorld& cw, const PawnShape& s, const Vec3& from, float distance,
-                   float walkable, SweepHit* out) {
+                   float walkable, SweepHit* out, const Vec3* walking_from = nullptr) {
     const Vec3 end{from.x, from.y, from.z - distance};
     const auto filter = blocking_volume_trace_filter(pawn);
     const auto query = pawn_collision_query(w, pawn, filter);
@@ -371,14 +370,39 @@ bool drop_to_floor(World& w, Object* pawn, CollisionWorld& cw, const PawnShape& 
                        SweepContact::Blocking, &query)) return false;
     if (out->time * distance <= kRestingDrop) return true;
     SweepHit other;
-    return !cw.line_trace(from, end, extent, &other, nullptr, -2.f, true,
-                          SweepContact::Blocking, &query) ||
-           other.time >= out->time || other.normal.z >= walkable;
+    if (!cw.line_trace(from, end, extent, &other, nullptr, -2.f, true,
+                       SweepContact::Blocking, &query) ||
+        other.time >= out->time || other.normal.z >= walkable) return true;
+
+    // At the downhill end of a plank the box can catch the sloping
+    // end face between two walkable treads. Only follow it when moving
+    // off our current base and away from the face. The lower tread
+    // must already have been found within this step.
+    if (!walking_from || !other.actor || other.actor != w.get_object(pawn, "Base") ||
+        other.normal.z <= 0.f || out->normal.z < walkable ||
+        (from.x - walking_from->x) * other.normal.x +
+        (from.y - walking_from->y) * other.normal.y <= 0.f) return false;
+    SweepHit next;
+    if (actor_blocking_sweep(w, pawn, from, other.location, s.radius, s.half_height, &next, use_retail_extent))
+        return false;
+    // Project the unspent drop onto the side. Sweep the remaining
+    // vertical distance only if the slide itself missed the tread.
+    const Vec3 down{0, 0, out->location.z - other.location.z};
+    const Vec3 along = vsub(down, vmul(other.normal, vdot(down, other.normal)));
+    if (!trace_move(w, &cw, pawn, other.location, along, s, &next)) {
+        const Vec3 slide = vadd(other.location, along);
+        if (!trace_move(w, &cw, pawn, slide, {0, 0, end.z - slide.z}, s, &next)) return false;
+    }
+    if (next.normal.z < walkable || next.actor != out->actor || next.component != out->component)
+        return false;
+    *out = next;
+    return true;
 }
 
 // The sweep starts at the centre but already extends down to the feet.
 bool find_floor(World& w, CollisionWorld& cw, Object* pawn, const PawnShape& s,
-                const Vec3& loc, SweepHit* out, float fall_distance = -1.f) {
+                const Vec3& loc, SweepHit* out, float fall_distance = -1.f,
+                const Vec3* walking_from = nullptr) {
     perf::RootZone<perf::RootCollision> root;
     perf::Zone zone(perf::kMoveFloor);
     const float max_step = max_step_height(w, pawn);
@@ -388,7 +412,7 @@ bool find_floor(World& w, CollisionWorld& cw, Object* pawn, const PawnShape& s,
     const bool falling = me && fall_distance >= 0.f;
     const float distance = me ? (falling ? fall_distance : max_step) + kContactSkin
                               : s.half_height + max_step + .1f;
-    if (!drop_to_floor(w, pawn, cw, s, loc, distance, walkable, &hit)) return false;
+    if (!drop_to_floor(w, pawn, cw, s, loc, distance, walkable, &hit, walking_from)) return false;
     if (hit.normal.z < walkable) return false;
     // A walkable surface up to MaxStepHeight below the centre is the floor
     // (a ramp or a step the horizontal move reached).
@@ -1093,14 +1117,15 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
     }
 
     SweepHit floor;
-    bool found_floor = cw && find_floor(w, *cw, pawn, s, loc, &floor);
+    bool found_floor = cw && find_floor(w, *cw, pawn, s, loc, &floor, -1.f, me ? &start : nullptr);
     // At a seam a neighbouring, lower roof can replace the missing
     // floor even while the pawn intersects the upper one.
     if (cw && me && (!found_floor || floor.depth > kMaxLift || w.get_object(pawn, "Base") != floor.actor) &&
         w.get_bool(pawn, "bCollideWorld") && recover_me_floor(w, *cw, pawn, s, start, loc, floor))
         found_floor = true;
     if (found_floor) {
-        loc.z = floor.location.z;
+        if (me) loc = floor.location;
+        else loc.z = floor.location.z;
         info->on_floor = true;
         info->floor_normal = floor.normal;
         set_floor(w, pawn, s, floor);

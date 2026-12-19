@@ -1669,6 +1669,7 @@ bool blocking_sweep(const Vec3& start, const Vec3& motion, const Vec3& extent,
         float clearance, speed;
     } planes[2 + 3 * 3 + 6 + 1];  // Faces, edge bevels, bounds, horizontal wall plane.
     int count = 0;
+    bool near_side = false;
     auto decide = [&](const Vec3& n, const Vec3& anchor, float support) {
         // Positive clearance: the box starts that far outside this plane.
         const float clearance = dot(n, sub(start, anchor)) - support;
@@ -1694,13 +1695,12 @@ bool blocking_sweep(const Vec3& start, const Vec3& motion, const Vec3& extent,
             // FKConvexElem::LineCheck (GOG 0xdd1d99) clips a parallel
             // axis against the actual interval. Shrinking it by the skin
             // loses the tread when one tick barely clears the riser.
-            // Only admit support approached from above. Keep the usual
-            // ride slack on each side so a rounded flush wall hit cannot
-            // become a landing during the subsequent vertical slide.
-            const bool over_top = box_axes && slack == kRideSlack && motion.z < 0.f &&
-                                  motion.x == 0.f && motion.y == 0.f && normal.z > 0.f &&
-                                  face >= -slack && clearance < -slack;
-            if (!over_top) return false;
+            // Keep the ride slack so a flush wall hit cannot turn into
+            // a landing on the subsequent vertical slide.
+            const bool drop = box_axes && slack == kRideSlack && motion.z < 0.f &&
+                              motion.x == 0.f && motion.y == 0.f && normal.z > 0.f;
+            if (!drop || clearance >= -slack) return false;
+            near_side = true;
         }
         planes[count++] = Plane{n, clearance, speed};
         return enter < leave;
@@ -1722,6 +1722,10 @@ bool blocking_sweep(const Vec3& start, const Vec3& motion, const Vec3& extent,
                     std::fabs(extent.x * side.x) + std::fabs(extent.y * side.y)))
             return false;
     }
+    // At the edge of a sloping plank a box corner can be below the
+    // infinite face but exactly on a bevel. Check approach from above
+    // against the nearest separating plane once every axis is available.
+    if (near_side && (nearest < -slack || nearest_speed >= 0.f)) return false;
     // A deeply overlapping box already exceeds the entire contact allowance.
     // Even a very small inward component must block on every tick. Correct
     // towards the nearest boundary by at most one recovery step per sweep.
@@ -1758,7 +1762,13 @@ bool blocking_sweep(const Vec3& start, const Vec3& motion, const Vec3& extent,
         if (flat_plane >= 0)
             on_face = std::max(on_face,
                                planes[flat_plane].clearance + planes[flat_plane].speed * reach);
-        if (on_face >= -2.0f * kContactSkin) {
+        // A horizontal move can start on that same bevel. Promoting
+        // the adjacent, steeper face through the whole skin turns a
+        // supported box into a wall hit on the very next step.
+        const bool on_bevel = box_axes && slack == kRideSlack && motion.z == 0.f &&
+                              when == 0.f && stop.z > 0.f && stop.z > normal.z &&
+                              std::fabs(nearest) <= slack;
+        if (on_face >= -(on_bevel ? slack : 2.0f * kContactSkin)) {
             stop = front.normal;
             when = reach;
             inside = -on_face;

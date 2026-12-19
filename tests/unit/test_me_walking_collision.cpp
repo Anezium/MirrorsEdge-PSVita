@@ -202,8 +202,43 @@ TEST(me_walking_sp00_stairs_in_both_directions) {
             CHECK(!hit_wall && r.walking());
             CHECK((r.pos().y - target) * side >= 0);
         }
+    });
+}
 
-        for (float x : {2820.f, 3014.f, 3060.f}) {
+TEST(me_walking_sp00_plank_edge_and_railings) {
+    on_sp00([](Walk& r) {
+        // The last corner of a sloping plank supports the box on a
+        // bevel. Losing it for a tick can trigger VaultOver on the
+        // nearby railing even with no jump input.
+        r.start({2814.336f, -7770, 5900}, 90);
+        r.w.set_vec(r.game.pawn, "Location", {2814.336f, -7623.661f, 5874.436f});
+        r.tick(128, 128);
+        CHECK(r.walking());
+        CHECK_NEAR(r.info().floor_normal.z, .9133f, .001f);
+        CHECK_NEAR(r.pos().z, 5874.436f, .01f);
+
+        // In the other direction, a supported box must be able to
+        // keep moving up the bevel without bumping the plank's end.
+        r.start({2974.638f, -7355, 5810}, -89.016f);
+        r.w.set_vec(r.game.pawn, "Location", {2977.018f, -7496.059f, 5900.875f});
+        r.w.set_vec(r.game.pawn, "Velocity", {8.19f, -485.325f, 0});
+        r.tick();
+        CHECK(r.walking() && !r.info().wall_hits);
+        CHECK(r.pos().y < -7502.f && r.info().floor_normal.z > .999f);
+        CHECK_NEAR(r.pos().z, 5901.68f, .05f);
+
+        // The partial stick crosses the bevel again on the way down.
+        // Its steep end face is in the way of the lower stair tread.
+        r.start({2973.999f, -7495.389f, 5930}, 100.42f);
+        const auto top = r.pos();
+        CHECK_NEAR(top.z, 5900.78f, .05f);
+        r.w.set_vec(r.game.pawn, "Velocity", {-37.78f, 146.99f, 0});
+        r.tick(132, 68);
+        CHECK(r.walking() && r.pos().y > top.y);
+        CHECK_NEAR(r.info().floor_normal.z, .833f, .001f);
+        CHECK(top.z - r.pos().z > 20.f && top.z - r.pos().z <= 35.f);
+
+        for (float x : {2814.336f, 2820.f, 3014.f, 3060.f}) {
             r.start({x, -7770, 5900}, 90);
             for (int i = 0; i < 34; ++i) r.tick();
             CHECK(r.walking() && r.info().wall_hits > 0);
