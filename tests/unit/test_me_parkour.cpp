@@ -18,7 +18,7 @@
 using namespace amr;
 
 namespace {
-void check_sp00_arc(int hz, int run_ticks, const char* data, const char* alc) {
+void check_sp00_arc(int hz, int run_ticks, const char* data, const char* alc, int side = 0) {
     MeRuntime runtime;
     if (!runtime.boot(data, "INT", [](const auto& s) { std::puts(s.c_str()); }, MeRuntime::Use::PrepareWorld))
         throw std::runtime_error("SP00 jump boot failed");
@@ -58,16 +58,40 @@ void check_sp00_arc(int hz, int run_ticks, const char* data, const char* alc) {
     float last = start.z, peak = 0, max_dz = 0, max_camera_dz = 0;
     bool down = false;
     int landed = 0;
-    float distance = 0, travel = 0, vx = launch.x;
+    float distance = 0, travel = 0, vx = launch.x, vy = 0, lateral = 0;
+    const float limit = w.get_float(pawn, "AccelRate") * w.get_float(pawn, "AirControl");
+    CHECK_NEAR(limit, 153.6f, .01f);
     for (int i = 1; i <= 2 * hz; ++i) {
         if (i * 10 >= hz) {
             pad.buttons = 0;
             pad.ly = 128;
         }
+        if (side) {
+            pad.ly = 128;
+            pad.lx = i * 2 >= hz ? 128 : side < 0 ? 0 : 255;
+        }
+        const auto acc = w.get_vec(pawn, "Acceleration");
         CHECK(session.tick_pad(pad));
         const auto pos = w.get_vec(pawn, "Location");
         const auto vel = w.get_vec(pawn, "Velocity");
         if (!landed) {
+            // The first sample still carries walking acceleration. It is
+            // capped. The subsequent lateral sprint samples are below the
+            // same limit, and neutral must preserve airborne momentum.
+            if (i == 1 && run_ticks) {
+                CHECK(acc.x > limit);
+                CHECK_NEAR(vel.x, launch.x + 2.f * limit * pad.dt, .01f);
+            }
+            if (side) {
+                if (i > 1 && i * 2 <= hz) {
+                    CHECK(side * acc.y > 0.f && side * acc.y < limit);
+                    CHECK_NEAR(acc.x, 0.f, .01f);
+                } else CHECK_NEAR(acc.y, 0.f, .01f);
+                lateral += (vy + acc.y * pad.dt) * pad.dt;
+                vy += 2.f * acc.y * pad.dt;
+                CHECK_NEAR(pos.y - start.y, lateral, .05f);
+                if (w.get_byte(pawn, "Physics") == PHYS_Falling) CHECK_NEAR(vel.y, vy, .05f);
+            }
             // The landing event can brake after moving. By then the stick
             // is neutral, so the final airborne step still uses the old vx.
             const float next = w.get_byte(pawn, "Physics") == PHYS_Walking ? vx : vel.x;
@@ -102,6 +126,7 @@ void check_sp00_arc(int hz, int run_ticks, const char* data, const char* alc) {
         if (landed && i >= landed + hz / 4) break;
     }
     CHECK(down);
+    if (side) CHECK(side * lateral > 40.f);
     CHECK_NEAR(peak, 124.f, .05);
     // Include the remaining forward input in the airborne displacement.
     CHECK_NEAR(distance, travel, .05f);
@@ -164,6 +189,14 @@ TEST(me_parkour_sp00_jump_trajectories) {
     if (!data || !alc) return;
     for (int hz : {30, 60})
         for (int ticks : {0, hz / 2, 2 * hz}) check_sp00_arc(hz, ticks, data, alc);
+}
+
+TEST(me_parkour_sp00_air_control) {
+    const char* data = std::getenv("ME_SP00_DATA");
+    const char* alc = std::getenv("ME_SP00_ALC");
+    if (!data || !alc) return;
+    for (int hz : {30, 60})
+        for (int side : {-1, 1}) check_sp00_arc(hz, hz / 2, data, alc, side);
 }
 
 static void check_sp00_run_input(const char* data, const char* alc, int hz) {
@@ -364,7 +397,8 @@ static void check_sp00_roof_run(const char* data, const char* alc, int hz, float
     pad.buttons = MeL1;
     CHECK(session.tick_pad(pad));
     CHECK(w.get_byte(pawn, "MovementState") == 11);
-    CHECK(w.get_vec(pawn, "Velocity").x >= 700);
+    const float launch_speed = w.get_vec(pawn, "Velocity").x;
+    CHECK(launch_speed > w.get_float(pawn, "GroundSpeed"));
     const auto takeoff = w.get_vec(pawn, "Location");
     CHECK(takeoff.x >= edge - 5 && takeoff.x < edge + 25);
     pos = takeoff;
@@ -374,7 +408,9 @@ static void check_sp00_roof_run(const char* data, const char* alc, int hz, float
         CHECK(session.tick_pad(pad));
         const auto next = w.get_vec(pawn, "Location");
         CHECK(std::fabs(next.z - pos.z) < 40);
-        if (i == 0) CHECK(w.get_vec(pawn, "Velocity").x >= 700);
+        // Above GroundSpeed with the player pawn's 0.025 control the
+        // first acceleration sample is limited to one unit per s².
+        if (i == 0) CHECK_NEAR(w.get_vec(pawn, "Velocity").x, launch_speed + 2.f * pad.dt, .01f);
         if (i + 1 == 3 * hz / 10) CHECK(next.x - takeoff.x > 200);
         pos = next;
         if (w.get_byte(pawn, "Physics") == PHYS_Walking) {

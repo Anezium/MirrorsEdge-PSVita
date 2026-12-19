@@ -1100,6 +1100,43 @@ bool waiting_for_jump_rise(World& w, Object* pawn, const Vec3& velocity) {
            w.get_vec(pawn, "PendingVelocity").z > 0.f;
 }
 
+// GOG ATdPlayerPawn::physFalling, 0x012c0c96..0x012c116b. PlayerMove
+// already computed a speed-dependent acceleration in the stick direction.
+// AirControl limits its magnitude, rather than multiplying that vector.
+Vec3 me_air_step(World& w, Object* pawn, const PawnShape& s, Vec3 loc, Vec3 v, Vec3 acc, float dt) {
+    const float size = vlen_xy(acc);
+    if (size == 0.f) return {};
+    const float speed = vlen_xy(v);
+    const float rate = w.get_float(pawn, "AccelRate");
+    float control = w.get_float(pawn, "AirControl");
+    if (control > .05f) {
+        // Higher-control moves first test a horizontal cylinder sweep.
+        const float strength = rate * control / size;
+        const Vec3 ahead{(v.x + acc.x*strength) * dt, (v.y + acc.y*strength) * dt, 0.f};
+        SweepHit hit;
+        if (auto* cw = movement_collision_for(loc); cw && vlen_xy(ahead) > 0.f &&
+            trace_move(w, cw, pawn, loc, ahead, s, &hit)) control = 0.f;
+    }
+
+    float limit = rate * control;
+    const bool above_cap = speed >= w.get_float(pawn, "GroundSpeed");
+    if (speed < 10.f && control > 0.f) limit += (10.f - speed) / dt;
+    else if (above_cap && control <= .05f) limit = 1.f;
+    const float scale = std::min(1.f, limit / size) * dt;
+    Vec3 step{acc.x * scale, acc.y * scale, 0.f};
+    if (above_cap && control > .05f) {
+        // The alternative high-control branch preserves existing momentum
+        // but cannot accelerate past it (0x012c135d..0x012c1521).
+        const auto next = vadd(v, step);
+        const float after = vlen_xy(next);
+        if (after > speed) {
+            step.x = next.x * (speed / after) - v.x;
+            step.y = next.y * (speed / after) - v.y;
+        }
+    }
+    return step;
+}
+
 float phys_falling(World& w, Object* pawn, float dt, const PawnShape& s, PawnMovementInfo* info) {
     Vec3 loc = w.get_vec(pawn, "Location");
     Vec3 vel = w.get_vec(pawn, "Velocity");
@@ -1133,10 +1170,14 @@ float phys_falling(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
     // APawn::physFalling: RMM_Accel owns horizontal velocity while gravity
     // still controls Z. SlideToTarget is consumed by walking's CalcVelocity.
     const RootMotionDrive root = take_root_motion(w, pawn, dt);
+    Vec3 air_step{};
     if (root.accel_mode) {
         vel.x = root.translation.x / dt;
         vel.y = root.translation.y / dt;
         w.set_vec(pawn, "Acceleration", Vec3{0.f, 0.f, 0.f});
+    } else if (free_fall) {
+        air_step = me_air_step(w, pawn, s, loc, vel, acc, dt);
+        vel = vadd(vel, air_step);
     } else {
         vel.x += acc.x * air_control * dt;
         vel.y += acc.y * air_control * dt;
@@ -1235,6 +1276,9 @@ float phys_falling(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
     }
     info->on_floor = false;
     update_actor_base(w, pawn, nullptr);
+    // As with gravity, the unimpeded sweep used the midpoint velocity.
+    // A landing or wall contact already supplied its own response.
+    if (free_fall && slide.full) vel = vadd(vel, air_step);
     // Falling integrates gravity but a blocked move must not keep reporting
     // the speed it could not apply.
     const float wanted = vlen(delta);
