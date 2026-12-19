@@ -854,23 +854,43 @@ void exclusion_volume(Vm& vm, Frame& f, Object*, uint8_t* result) {
     if (result) std::memcpy(result, &found, sizeof found);
 }
 
+struct Lip {
+    Vec3 edge{}, normal{}, up{};
+    Object* actor = nullptr;
+    bool excludes_hands = false, excludes_feet = false;
+    Object* volume = nullptr;
+
+    // GOG 0x011f4050. The v536 actor properties really are named
+    // bExlude*. PrimitiveComponents use separate bDeny* bits.
+    void set_contact(World& w, const SweepHit& hit) {
+        auto* owner = w.get_object(hit.component, "Owner");
+        actor = owner ? owner : hit.actor;
+        auto excluded = [&](const char* flag, const char* deny) {
+            return w.get_bool(hit.actor, flag) ||
+                   (owner && owner != hit.actor && w.get_bool(owner, flag)) ||
+                   w.get_bool(hit.component, deny);
+        };
+        excludes_hands = excluded("bExludeHandMoves", "bDenyHandMoves");
+        excludes_feet = excluded("bExludeFootMoves", "bDenyFootMoves");
+    }
+};
+
 // Marshal the reflected struct: pointers and packed bools have different
 // offsets on host and Vita.
-void write_ledge(Vm& vm, Frame& f, Struct* type, uint8_t* out, Object* actor,
-                 Vec3 normal, Vec3 edge, Vec3 up) {
+void write_ledge(Vm& vm, Frame& f, Struct* type, uint8_t* out, const Lip& lip) {
     auto put = [&](const char* key, const auto& value) {
         auto* p = type->find_prop(names().make(key));
         if (!p || p->size() != int(sizeof value)) vm.fail(&f, "invalid ledge hit field");
         std::memcpy(out + p->offset, &value, sizeof value);
     };
-    put("MoveActor", actor);
-    put("MoveNormal", normal);
-    put("LedgeLocation", edge);
-    put("LedgeNormal", up);
+    put("MoveActor", lip.actor);
+    put("MoveNormal", lip.normal);
+    put("LedgeLocation", lip.edge);
+    put("LedgeNormal", lip.up);
     for (auto* key : {"FeetExcluded", "HandsExcluded"}) {
         auto* p = type->find_prop(names().make(key));
         if (!p || p->pk != PropKind::Bool) vm.fail(&f, "invalid ledge exclusion");
-        bool_set(p, out + p->offset, vm.world->get_bool(actor, key[0] == 'F' ? "bExludeFootMoves" : "bExludeHandMoves"));
+        bool_set(p, out + p->offset, key[0] == 'F' ? lip.excludes_feet : lip.excludes_hands);
     }
 }
 
@@ -927,15 +947,11 @@ void find_wall(Vm& vm, Frame& f, Object* move, uint8_t* result) {
                       extent, 0x24ce, upper) || upper.normal.x * n.x + upper.normal.y * n.y < .96f) return;
     Vec3 contact{hit.location.x - extent.x * n.x, hit.location.y - extent.y * n.y, pos.z};
     if (radius <= 0 || n.x * v.x + n.y * v.y >= 0) return;
-    write_ledge(vm, f, type, out, hit.actor, n, contact, upper.normal);
+    Lip lip{contact, n, upper.normal};
+    lip.set_contact(w, hit);
+    write_ledge(vm, f, type, out, lip);
     if (result) *result = Side ? 1 : side;
 }
-
-struct Lip {
-    Vec3 edge, normal, up;
-    Object* actor;
-    bool excludes_hands = false, excludes_feet = false;
-};
 
 bool trace_lip(World& w, Object* pawn, Vec3 start, Vec3 end, Vec3 extent, Lip& lip) {
     SweepHit wall, top;
@@ -949,7 +965,8 @@ bool trace_lip(World& w, Object* pawn, Vec3 start, Vec3 end, Vec3 extent, Lip& l
     const float depth = w.get_float(pawn, "LedgeFindDepth");
     Vec3 edge{wall.location.x + dx * reach, wall.location.y + dy * reach, wall.location.z};
     // Result 1 is a wall without a reachable top. It can still start a climb.
-    lip = {edge, n, {}, wall.actor};
+    lip = {edge, n};
+    lip.set_contact(w, wall);
     Vec3 a{edge.x - n.x * depth, edge.y - n.y * depth, edge.z + extent.z};
     const Vec3 b{a.x, a.y, edge.z - extent.z};
     if (!movement_hit(w, pawn, a, b, {}, 0x24ce, top)) return false;
@@ -961,9 +978,7 @@ bool trace_lip(World& w, Object* pawn, Vec3 start, Vec3 end, Vec3 extent, Lip& l
     if (top.normal.z <= 0) return false;
     lip.edge.z = top.location.z;
     lip.up = top.normal;
-    lip.actor = top.actor;
-    lip.excludes_hands = w.get_bool(top.actor, "bExludeHandMoves") || w.get_bool(top.component, "bExludeHandMoves");
-    lip.excludes_feet = w.get_bool(top.actor, "bExludeFootMoves") || w.get_bool(top.component, "bExludeFootMoves");
+    lip.set_contact(w, top);
     return true;
 }
 
@@ -991,10 +1006,14 @@ bool hand_pair(World& w, Object* pawn, Object* move, Vec3 pos, float x, float y,
     const Vec3 right{pos.x + y*span, pos.y - x*span, pos.z};
     Lip a{}, b{};
     const bool top = hand_plant(w, pawn, move, left, a);
-    if (!a.actor || a.excludes_hands) return false;
+    if (!a.actor || (top ? a.excludes_hands : a.excludes_feet)) return false;
+    // 0x01205b42 tests the first contact, before averaging the two
+    // hand positions. A wall-only hit reads the inherited actor bit.
+    a.volume = volume_at(w, a.edge, "TdGame.TdMovementExclusionVolume");
+    if (a.volume && w.get_bool(a.volume, top ? "bExcludeHandMoves" : "bExludeFootMoves")) return false;
     if (w.get_float(pawn, "bIllegalLedgeTimer") > 0 &&
         dot3(a.normal, w.get_vec(pawn, "IllegalLedgeNormal")) > .98f) return false;
-    if (hand_plant(w, pawn, move, right, b) != top || !b.actor || b.excludes_hands) return false;
+    if (hand_plant(w, pawn, move, right, b) != top || !b.actor) return false;
     // The thin upward sweep in 0x011f4b1f rejects a blocked approach.
     // Defer it until both forward probes hit, avoiding four casts in open air.
     const float height = pos.z + w.get_float(move, "HandPlantCheckHeight") - shape.z;
@@ -1013,12 +1032,6 @@ bool hand_pair(World& w, Object* pawn, Object* move, Vec3 pos, float x, float y,
         return false;
     lip = a;
     lip.edge = {a.edge.x + .5f*delta.x, a.edge.y + .5f*delta.y, a.edge.z + .5f*delta.z};
-    if (auto* volume = volume_at(w, lip.edge, "TdGame.TdMovementExclusionVolume")) {
-        if (w.get_bool(volume, top ? "bExcludeHandMoves" : "bExcludeFootMoves")) {
-            lip = {};
-            return false;
-        }
-    }
     return top;
 }
 
@@ -1058,7 +1071,7 @@ void find_ledge(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     auto& w = *vm.world;
     Lip lip{};
     const uint32_t found = trace_lip(w, w.get_object(move, "PawnOwner"), start, end, extent, lip);
-    if (found) write_ledge(vm, f, type, out, lip.actor, lip.normal, lip.edge, lip.up);
+    if (found) write_ledge(vm, f, type, out, lip);
     if (result) std::memcpy(result, &found, sizeof found);
 }
 
@@ -1191,12 +1204,14 @@ bool try_wall_climb(World& w, Object* pawn, const Lip& lip, bool has_top) {
     const float z = pos.z + extent.z - 64.f;
     SweepHit face;
     if (!movement_hit(w, pawn, {pos.x,pos.y,z}, {lip.edge.x - 8*lip.normal.x,lip.edge.y - 8*lip.normal.y,z},
-                      {}, 0x24ce, face) || std::fabs(face.normal.z) > .2f ||
-        w.get_bool(face.actor, "bExludeFootMoves") || w.get_bool(face.component, "bExludeFootMoves")) return false;
+                      {}, 0x24ce, face) || std::fabs(face.normal.z) > .2f) return false;
+    Lip contact{};
+    contact.set_contact(w, face);
+    if (contact.excludes_feet) return false;
     w.set_vec(pawn, "MoveNormal", lip.normal);
     w.set_vec(pawn, "MoveLedgeLocation", lip.edge);
     w.set_vec(pawn, "MoveLedgeNormal", lip.up);
-    w.set_object(pawn, "MovementActor", face.actor);
+    w.set_object(pawn, "MovementActor", contact.actor);
     return set_move(w, pawn, 6);
 }
 
@@ -1250,17 +1265,19 @@ void check_auto_moves(World& w, Object* pawn, Object* move) {
         top = false;
     }
     set_ledge_result(w, pawn, top ? 2 : lip.actor ? 1 : 0);
-    if (lip.actor && can_climb) {
-        if (try_wall_climb(w, pawn, lip, top)) return;
-    }
-    if (!top) return;
-    const float dot = -(lip.normal.x * x + lip.normal.y * y);
+    if (!lip.actor) return;
+    // A successful wall or ledge query replaces both exclusions and
+    // the previous volume before the climb, vault and grab decisions.
     w.set_vec(pawn, "MoveNormal", lip.normal);
     w.set_vec(pawn, "MoveLedgeLocation", lip.edge);
     w.set_vec(pawn, "MoveLedgeNormal", lip.up);
     w.set_object(pawn, "MovementActor", lip.actor);
     w.set_bool(pawn, "bFoundLedgeExcludesHandMoves", lip.excludes_hands);
     w.set_bool(pawn, "bFoundLedgeExcludesFootMoves", lip.excludes_feet);
+    w.set_object(pawn, "MovementExclusionVolume", lip.volume);
+    if (can_climb && try_wall_climb(w, pawn, lip, top)) return;
+    if (!top) return;
+    const float dot = -(lip.normal.x * x + lip.normal.y * y);
     w.set_bool(pawn, "bFoundLedge", true);
     if (w.get_bool(move, "bCheckForVaultOver") &&
         (request_move(w, pawn, 81) || request_move(w, pawn, 9))) return;

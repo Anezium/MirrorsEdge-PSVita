@@ -280,7 +280,7 @@ TEST(me_parkour_sp00_run_input) {
     for (int hz : {30, 60}) check_sp00_run_input(data, alc, hz);
 }
 
-enum class LedgeDrop { Catch, TooLate, TooFar, LowerTrim };
+enum class LedgeDrop { Catch, DenyHands, TooLate, TooFar, LowerTrim };
 
 static void check_sp00_falling_ledge(const char* data, const char* alc, int hz, LedgeDrop drop) {
     MeRuntime runtime;
@@ -301,7 +301,17 @@ static void check_sp00_falling_ledge(const char* data, const char* alc, int hz, 
     // within the 200-unit hand trace, but with no approach velocity the
     // native reach is only 80. Let the loss of support start Falling.
     Vec3 start{-480.f, -7893.f, 5890.f};
-    if (drop == LedgeDrop::Catch) start.x = -410.f;
+    if (drop == LedgeDrop::Catch || drop == LedgeDrop::DenyHands) start.x = -410.f;
+    if (drop == LedgeDrop::DenyHands) {
+        // Same reachable drop as Catch, but the top component refuses
+        // hand plants independently of its owner and the vertical wall.
+        SweepHit lip{};
+        CHECK(session.collision.line_trace({-361.f, start.y, 5890.f},
+                                           {-361.f, start.y, 5750.f}, {}, &lip));
+        CHECK(lip.component && !w.get_bool(lip.component, "bDenyHandMoves"));
+        w.set_bool(lip.component, "bDenyHandMoves", true);
+        CHECK(w.get_bool(lip.component, "bDenyHandMoves"));
+    }
     if (drop == LedgeDrop::TooLate) start.x = -434.f;
     // Isolate the last approach to the lower trim, where a fall past
     // the upper lip puts the pawn at about (-377.2, -7893, 5359.4).
@@ -348,6 +358,12 @@ static void check_sp00_falling_ledge(const char* data, const char* alc, int hz, 
             }
             if (pos.z < 5300.f) break;
             continue;
+        }
+        if (drop == LedgeDrop::DenyHands && state == 14) {
+            // The component below the denied roof is still eligible.
+            CHECK_NEAR(w.get_vec(pawn, "MoveLedgeLocation").z, 5760.f, .1f);
+            align = i;
+            break;
         }
         if (drop == LedgeDrop::Catch && state == 14) {
             // The final XY step is short enough to align immediately.
@@ -402,6 +418,8 @@ static void check_sp00_falling_ledge(const char* data, const char* alc, int hz, 
         for (int i = 0; i < hz / 3; ++i) CHECK(session.tick_pad(pad));
         CHECK(w.get_vec(pawn, "Location").x > end.x + 25.f);
         CHECK(w.get_byte(pawn, "MovementState") == 1 && pawn_movement_info(pawn).on_floor);
+    } else if (drop == LedgeDrop::DenyHands) {
+        CHECK(align > fall && hang < 0 && end.z < 5707.2f);
     } else if (drop == LedgeDrop::LowerTrim) {
         CHECK(blocked > fall && retry == blocked + 1 && hang > retry);
     } else if (drop == LedgeDrop::TooLate) {
@@ -418,7 +436,8 @@ TEST(me_parkour_sp00_falling_ledge) {
     const char* alc = std::getenv("ME_SP00_ALC");
     if (!data || !alc) return;
     for (int hz : {30, 60})
-        for (auto drop : {LedgeDrop::Catch, LedgeDrop::TooLate, LedgeDrop::TooFar, LedgeDrop::LowerTrim})
+        for (auto drop : {LedgeDrop::Catch, LedgeDrop::DenyHands, LedgeDrop::TooLate,
+                          LedgeDrop::TooFar, LedgeDrop::LowerTrim})
             check_sp00_falling_ledge(data, alc, hz, drop);
 }
 
