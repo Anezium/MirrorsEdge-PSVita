@@ -452,6 +452,9 @@ bool Sp01VitaCharacters::capture(World& w) {
                       (row.kind == Sp01NpcMeshKind::Helicopter || row.distance_sq <= kSp01NpcDrawSq);
         if (i < visible.size()) visible[i] = row.visible ? 1 : 0;
         if (!row.visible) continue;
+        // Feed rendered NPC visibility back to UnrealScript's MaintainEnemyList /
+        // GetHumanTarget (needed for live disarm targeting on Vita).
+        w.set_float(row.actor, "LastRenderTime", float(now));
 
         const bool due = row.distance_sq <= kSp01NpcNearSq || runtime.pose.empty() || now >= runtime.next_capture;
         if (!due) continue;
