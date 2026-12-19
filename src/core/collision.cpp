@@ -1694,11 +1694,12 @@ bool blocking_sweep(const Vec3& start, const Vec3& motion, const Vec3& extent,
             // FKConvexElem::LineCheck (GOG 0xdd1d99) clips a parallel
             // axis against the actual interval. Shrinking it by the skin
             // loses the tread when one tick barely clears the riser.
-            // Only admit support approached from above. A grazing side
-            // must not catch a pawn whose feet are already below the top.
+            // Only admit support approached from above. Keep the usual
+            // ride slack on each side so a rounded flush wall hit cannot
+            // become a landing during the subsequent vertical slide.
             const bool over_top = box_axes && slack == kRideSlack && motion.z < 0.f &&
                                   motion.x == 0.f && motion.y == 0.f && normal.z > 0.f &&
-                                  face >= -kRideSlack && clearance <= 0.f;
+                                  face >= -slack && clearance < -slack;
             if (!over_top) return false;
         }
         planes[count++] = Plane{n, clearance, speed};

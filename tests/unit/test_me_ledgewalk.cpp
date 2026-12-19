@@ -264,6 +264,7 @@ void check_ledgewalk(const char* data, const char* alc, int hz) {
             const auto top = drop(.022f, 37.f);
             CHECK(top.actor == side.actor && top.normal.z > .99f);
             CHECK_NEAR(top.location.z - before.z, 32.f, .01);
+            CHECK_NEAR(drop(0.f, 37.f).location.z, before.z, .01);  // flush after a wall hit
             CHECK_NEAR(drop(-.022f, 37.f).location.z, before.z, .01);
             CHECK_NEAR(drop(.022f, 4.f).location.z, before.z, .01);  // already below the lip
 
