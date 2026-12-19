@@ -57,10 +57,67 @@ void log_line(LogFn log, const char* fmt, ...) {
 
 #ifdef ME_VITA
 uint8_t shape_look_axis(uint8_t value, float sensitivity, bool invert) {
-    const int centered = int(value) - 128;
-    const int scaled = int(std::lround(centered * sensitivity * (invert ? -1.0f : 1.0f)));
-    return uint8_t(std::max(0, std::min(255, 128 + scaled)));
+    // MeParkourInput applies a 30% deadzone. Scale only the active range
+    // and encode it back into the byte that pad_binding_axis will consume.
+    constexpr float deadzone = .3f;
+    const float axis = pad_binding_axis(value, invert, deadzone, sensitivity);
+    if (axis == 0.f) return 128;
+    const float magnitude = deadzone + (1.f - deadzone) * std::min(1.f, std::fabs(axis));
+    return uint8_t(128 + std::lround((axis < 0.f ? -128.f : 127.f) * magnitude));
 }
+
+// At 30 Hz a complete press and release can occur between rendered frames.
+// Keep the latest analog position, but also deliver new button edges once.
+// Use actual simultaneous holds (never the union of taps) for the exit chord.
+struct LivePad {
+    SceCtrlData last{};
+    int failures = 0;
+    uint32_t pressed = 0;
+    uint32_t menu_consumed = 0;
+    uint32_t delivered = 0;
+    uint32_t deferred = 0;
+
+    LivePad() { last.lx = last.ly = last.rx = last.ry = 128; }
+
+    bool poll(SceCtrlData& pad) {
+        SceCtrlData history[8]{};
+        const int n = sceCtrlPeekBufferPositive(0, history, last.timeStamp ? 8 : 1);
+        pressed = 0;
+        if (n <= 0) {
+            if (++failures == 3) {
+                last.buttons = 0;
+                last.lx = last.ly = last.rx = last.ry = 128;
+            }
+            pad = last;
+            return false;
+        }
+        failures = 0;
+        const bool reversed = history[0].timeStamp > history[n - 1].timeStamp;
+        for (int i = 0; i < n; ++i) {
+            const auto& next = history[reversed ? n - 1 - i : i];
+            if (last.timeStamp && next.timeStamp <= last.timeStamp) continue;
+            pressed |= next.buttons & ~last.buttons;
+            last = next;
+        }
+        menu_consumed &= last.buttons & ~pressed;
+        pad = last;
+        return true;
+    }
+
+    uint32_t gameplay(bool paused, bool was_paused) {
+        if (paused) {
+            if (!was_paused) deferred |= pressed;
+            return 0;
+        }
+        // tick_pad detects changes against its last simulated frame. If a
+        // held button was released and re-pressed during a hitch or pause,
+        // report the release now and the second press on the next tick.
+        const uint32_t active = (last.buttons | pressed | deferred) & ~menu_consumed;
+        deferred = delivered & (pressed | deferred) & active;
+        delivered = active & ~deferred;
+        return delivered;
+    }
+};
 
 bool live_view_me(const SceneAppOptions& options, SceneBindingPlan& plan, Renderer& renderer,
                   Camera& camera, LogFn log, size_t* sp01_last_resolved) {
@@ -110,6 +167,17 @@ bool live_view_me(const SceneAppOptions& options, SceneBindingPlan& plan, Render
 
 }  // namespace
 
+bool set_scene_sampling_mode(LogFn log) {
+#ifdef ME_VITA
+    const int wide = sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG_WIDE);
+    if (wide >= 0) return true;
+    log_line(log, "pad: analog wide failed 0x%08X, trying analog", unsigned(wide));
+#endif
+    const int rc = sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG);
+    if (rc < 0) log_line(log, "pad: analog failed 0x%08X", unsigned(rc));
+    return rc >= 0;
+}
+
 int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stats) {
     const bool scripted = !options.views.empty();
     if (options.view_frames <= options.warmup_frames || options.view_frames > 10000 || options.warmup_frames < 0) {
@@ -123,6 +191,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         return 1;
     }
     const double load_ms = double(now_us() - load_start) / 1000.0;
+    log_line(log, "scene_vsc_ms=%.3f", load_ms);
     log_line(log,
              "scene %s: %u vertices %u indices %u draws %u materials %u textures; "
              "baked %s, Z-up %s",
@@ -141,6 +210,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
 #ifdef ME_VITA
     SceneBindingPlan plan(scene.bindings);
 #endif
+    const auto init_start = now_us();
     Renderer renderer;
     renderer.set_qualification(options.qualification, options.spatial_cull, options.draw_percent, options.global_batch);
     renderer.set_render_scale(options.render_scale);
@@ -152,17 +222,32 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     if (options.me_post) renderer.set_me_post(*options.me_post);
     renderer.set_presentation(options.vsync, options.display_buffers, options.vsync_interval);
     renderer.set_present_options(options.presentation);
-    if (!renderer.init(960, 544, log)) {
+    if (!renderer.init(960, 544, log, options.loading_frame)) {
         log_line(log, "scene: renderer init failed: %s", renderer.error());
         return 1;
     }
-    if (!renderer.configure_lod(options.lod,options.scene_path,scene) ||
-        !renderer.upload_scene(std::move(scene), options.texture_dir, log)) {
+    log_line(log, "renderer_init_ms=%.3f", (now_us() - init_start) / 1000.);
+    const auto lod_start = now_us();
+    bool full_verify = true;
+#ifdef ME_VITA
+    full_verify = options.qualification || (!options.me_world && !options.me_sp01);
+#endif
+    if (!renderer.configure_lod(options.lod, options.scene_path, scene, full_verify)) {
+        log_line(log, "scene: LOD failed: %s", renderer.error());
+        return 1;
+    }
+    log_line(log, "scene_vsl_ms=%.3f full_verify=%d", (now_us() - lod_start) / 1000., int(full_verify));
+    const auto upload_start = now_us();
+    if (!renderer.upload_scene(std::move(scene), options.texture_dir, log)) {
         log_line(log, "scene: upload failed: %s", renderer.error());
         renderer.shutdown();
         return 1;
     }
     const RenderStats& rs = renderer.stats();
+    const auto upload_us = now_us() - upload_start;
+    log_line(log, "textures_ms=%.3f upload_ms=%.3f", rs.textures_us / 1000.,
+             (upload_us - rs.textures_us) / 1000.);
+    double characters_ms = 0;
     log_line(log,
              "render totals: %d textures %u B, vertex %u B, index %u B, cdram %u B, "
              "user %u B, shaders %d B, draws/frame %d, triangles %d",
@@ -178,7 +263,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     MeHudGxm hud_stream;
     MeCharacters cast;
     auto* hud = options.me_hud;
-    uint32_t previous_buttons = 0;
+    LivePad live_pad;
     uint32_t previous_menu_stick = 0;
     int previous_move = -1;
     int previous_track = -1;
@@ -197,15 +282,18 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     if (live_me) {
         if (scripted || options.qualification ||
             !live_view_me(options, plan, renderer, camera, log, &sp01_last_resolved)) return 1;
+        const auto hud_start = now_us();
         if (!hud || !options.me_audio || !hud_stream.init(renderer) || !hud_stream.sync(*hud)) {
             log_line(log, "%s HUD init failed", live_tag);
             return 1;
         }
         renderer.me_hud = &hud_stream;
+        log_line(log, "hud_init_ms=%.3f", (now_us() - hud_start) / 1000.);
         log_line(log, "%s live HUD %s textured=%d batches=%u%s%s", live_tag,
                  hud->state().language == MeHudLanguage::FRA ? "FRA" : "INT",
                  int(hud_stream.textured_ui()), unsigned(hud_stream.batch_count()),
                  hud_stream.ui_error().empty() ? "" : " err=", hud_stream.ui_error().c_str());
+        const auto character_start = now_us();
         const auto dir = options.me_sp01 ? (options.me_sp01->stage() + "/scene/characters")
                                          : (options.texture_dir + "/characters");
         set_skin_impl(SkinImpl::Neon);
@@ -250,6 +338,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                      unsigned(cast.upper.vertices.size()), unsigned(cast.parts[0].vertices.size()),
                      unsigned(cast.npcs[0].vertices.size()));
         }
+        characters_ms = (now_us() - character_start) / 1000.;
     } else
 #endif
     if (scripted) {
@@ -265,12 +354,12 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
              camera.pitch * 180.0f / kPi, camera.fov_y * 180.0f / kPi, camera.znear,
              camera.zfar);
 
-    sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG);
+    if (!set_scene_sampling_mode(log)) return 1;
+    const auto boot_start = options.loading_frame && options.loading_frame->start_us
+                                ? options.loading_frame->start_us : load_start;
     std::vector<double> frame_ms;
     frame_ms.reserve(options.autoexit && options.max_frames > 0 ? size_t(options.max_frames)
                                                                : 4096);
-    unsigned long long last = now_us(), last_tick = last;
-    const unsigned long long start = last;
     double interval_ms = 16.7;
     int frames = 0;
     int pad_errors = 0;
@@ -309,13 +398,20 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         else frame_ms[size_t(frames - 1) % frame_ms.size()] = ms;
     };
 #endif
+    log_line(log, "characters_ms=%.3f total_boot_ms=%.3f", characters_ms, (now_us() - boot_start) / 1000.);
+    unsigned long long last = now_us(), last_tick = last;
+    const unsigned long long start = last;
     while (!done) {
         if(options.qualification && now_us()-load_start > 210000000ULL) {
             log_line(log,"scene: qualification exceeded 210 s wall cap");renderer.shutdown();return 1;
         }
         SceCtrlData pad{};
-        const int n = sceCtrlPeekBufferPositive(0, &pad, 1);
-        if (n <= 0) {
+#ifdef ME_VITA
+        if (live_me) {
+            if (!live_pad.poll(pad)) ++pad_errors;
+        } else
+#endif
+        if (sceCtrlPeekBufferPositive(0, &pad, 1) <= 0) {
             ++pad_errors;
             std::memset(&pad, 0, sizeof pad);
             pad.lx = pad.ly = pad.rx = pad.ry = 128;
@@ -343,8 +439,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
 #ifdef ME_VITA
         if (live_me) {
             if (frames) record_interval(wall_ms);
-            const uint32_t pressed = pad.buttons & ~previous_buttons;
-            previous_buttons = pad.buttons;
+            const uint32_t pressed = live_pad.pressed;
             uint32_t menu_stick = 0;
             if (pad.ly < 48) menu_stick |= SCE_CTRL_UP;
             else if (pad.ly > 208) menu_stick |= SCE_CTRL_DOWN;
@@ -368,9 +463,13 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             else if (pressed & SCE_CTRL_SELECT) menu_key(MeHudKey::Select);
             else if (was_paused) {
                 const uint32_t nav = pressed | stick_pressed;
-                if (pressed & SCE_CTRL_CROSS) menu_key(MeHudKey::Cross);
-                else if (pressed & SCE_CTRL_CIRCLE) menu_key(MeHudKey::Circle);
-                else if (nav & SCE_CTRL_UP) menu_key(MeHudKey::Up);
+                if (pressed & SCE_CTRL_CROSS) {
+                    live_pad.menu_consumed |= SCE_CTRL_CROSS;
+                    menu_key(MeHudKey::Cross);
+                } else if (pressed & SCE_CTRL_CIRCLE) {
+                    live_pad.menu_consumed |= SCE_CTRL_CIRCLE;
+                    menu_key(MeHudKey::Circle);
+                } else if (nav & SCE_CTRL_UP) menu_key(MeHudKey::Up);
                 else if (nav & SCE_CTRL_DOWN) menu_key(MeHudKey::Down);
                 else if (nav & SCE_CTRL_LEFT) menu_key(MeHudKey::Left);
                 else if (nav & SCE_CTRL_RIGHT) menu_key(MeHudKey::Right);
@@ -385,7 +484,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 log_line(log, "%s live pause=%d", live_tag, int(paused));
             }
             PadSample sample;
-            sample.dt = std::max(dt, 1.f / 240.f);
+            // One world tick per frame. Two SP01 ticks exceed the 30 Hz budget.
+            sample.dt = std::clamp(dt, 1.f / 240.f, .05f);
             sample.lx = pad.lx;
             sample.ly = pad.ly;
             sample.rx = pad.rx;
@@ -394,16 +494,18 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 sample.rx = shape_look_axis(sample.rx, profile->look_sensitivity, false);
                 sample.ry = shape_look_axis(sample.ry, profile->look_sensitivity, profile->invert_y);
             }
+            // Resume on this tick. Suppress only the menu key until release.
+            const auto buttons = live_pad.gameplay(paused, was_paused);
             // Standard polling returns TRIGGER; L1/R1 are Ext2-only bits.
-            if (pad.buttons & SCE_CTRL_LTRIGGER) sample.buttons |= MeL1;
-            if (pad.buttons & SCE_CTRL_RTRIGGER) sample.buttons |= MeL2;
-            if (pad.buttons & SCE_CTRL_RIGHT) sample.buttons |= MeR1;
-            if (pad.buttons & SCE_CTRL_LEFT) sample.buttons |= MeR2;
-            if (pad.buttons & SCE_CTRL_CROSS) sample.buttons |= MeCross;
-            if (pad.buttons & SCE_CTRL_CIRCLE) sample.buttons |= MeCircle;
-            if (pad.buttons & SCE_CTRL_SQUARE) sample.buttons |= MeSquare;
-            if (pad.buttons & SCE_CTRL_TRIANGLE) sample.buttons |= MeTriangle;
-            if (paused || was_paused) {
+            if (buttons & SCE_CTRL_LTRIGGER) sample.buttons |= MeL1;
+            if (buttons & SCE_CTRL_RTRIGGER) sample.buttons |= MeL2;
+            if (buttons & SCE_CTRL_RIGHT) sample.buttons |= MeR1;
+            if (buttons & SCE_CTRL_LEFT) sample.buttons |= MeR2;
+            if (buttons & SCE_CTRL_CROSS) sample.buttons |= MeCross;
+            if (buttons & SCE_CTRL_CIRCLE) sample.buttons |= MeCircle;
+            if (buttons & SCE_CTRL_SQUARE) sample.buttons |= MeSquare;
+            if (buttons & SCE_CTRL_TRIANGLE) sample.buttons |= MeTriangle;
+            if (paused) {
                 hud_ms += double(sample.dt) * 1000.;
                 const auto elapsed = uint32_t(hud_ms);
                 hud_ms -= elapsed;
@@ -679,6 +781,9 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     if (live_me) {
         render_owner.wait();
         renderer.wait_previous_frame();
+        if (options.loading_frame && ((options.me_sp01_zone_swap && *options.me_sp01_zone_swap) ||
+            (options.me_exit_action && *options.me_exit_action == MeHudAction::Restart)))
+            renderer.show_loading(*options.loading_frame, hud->state().language == MeHudLanguage::FRA);
         if (frames) record_interval(double(now_us() - last) / 1000.);
         if (moving_us)
             log_line(log, "%s motion frames=%llu wall_us=%llu fps=%.2f", live_tag,

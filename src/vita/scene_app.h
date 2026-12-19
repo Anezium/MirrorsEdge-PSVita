@@ -21,7 +21,10 @@ namespace vita {
 
 using LogFn = void (*)(const char*);
 
+bool set_scene_sampling_mode(LogFn log);
+
 struct SceneAppOptions {
+    class LoadingFrame* loading_frame = nullptr;
     std::vector<ScenePose> views;
     int view_frames = 300, warmup_frames = 60;
     bool global_batch = false;

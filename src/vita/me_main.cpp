@@ -89,7 +89,10 @@ void render_log(const char* line) {
     if (!std::strncmp(line, "render totals:", 14) || !std::strncmp(line, "scene view ", 11) ||
         !std::strncmp(line, "SP00 live ", 10) || !std::strncmp(line, "SP01 live ", 10))
         report(scene_log, line);
-    else std::fprintf(scene_log, "%s\n", line);
+    else {
+        std::fprintf(scene_log, "%s\n", line);
+        if (!std::strncmp(line, "characters_ms=", 14)) std::fflush(scene_log);
+    }
 }
 
 bool read_views(FILE* file, amr::vita::SceneAppOptions& options) {
@@ -119,8 +122,13 @@ bool sp01_stage_present() {
     return sceIoGetstat(path.c_str(), &st) == 0;
 }
 
-amr::MeHudAction run_title_screen(FILE* file, amr::MeProfile& profile, bool sp01_available) {
+amr::MeHudAction run_title_screen(FILE* file, amr::MeProfile& profile, bool sp01_available,
+                                  amr::vita::LoadingFrame& loading) {
     scene_log = file;
+    if (!amr::vita::set_scene_sampling_mode(render_log)) {
+        scene_log = nullptr;
+        return amr::MeHudAction::None;
+    }
     amr::vita::Renderer renderer;
     renderer.set_presentation(true, 3, 1u);
     if (!renderer.init(960, 544, render_log)) {
@@ -148,7 +156,6 @@ amr::MeHudAction run_title_screen(FILE* file, amr::MeProfile& profile, bool sp01
                  " sp01=" + std::to_string(int(sp01_available)) +
                  (hud_stream.ui_error().empty() ? "" : (" err=" + hud_stream.ui_error())));
 
-    sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG);
     uint32_t previous_buttons = 0;
     uint32_t previous_stick = 0;
     uint64_t last_us = sceKernelGetProcessTimeWide();
@@ -157,7 +164,7 @@ amr::MeHudAction run_title_screen(FILE* file, amr::MeProfile& profile, bool sp01
     while (true) {
         SceCtrlData pad{};
         if (sceCtrlPeekBufferPositive(0, &pad, 1) <= 0) {
-            std::memset(&pad, 0, sizeof pad);
+            pad.buttons = previous_buttons;
             pad.lx = pad.ly = pad.rx = pad.ry = 128;
         }
         if ((pad.buttons & SCE_CTRL_START) && (pad.buttons & SCE_CTRL_SELECT)) {
@@ -203,6 +210,8 @@ amr::MeHudAction run_title_screen(FILE* file, amr::MeProfile& profile, bool sp01
         renderer.present_me_hud_frame();
     }
     renderer.wait_previous_frame();
+    if (chosen != amr::MeHudAction::None)
+        renderer.show_loading(loading, profile.language == amr::MeHudLanguage::FRA);
     renderer.me_hud = nullptr;
     hud_stream.shutdown();
     renderer.shutdown();
@@ -210,7 +219,12 @@ amr::MeHudAction run_title_screen(FILE* file, amr::MeProfile& profile, bool sp01
     return chosen;
 }
 
-bool render_sp01(FILE* file, amr::MeProfile& profile, amr::MeHudAction* exit_action) {
+void log_phase(FILE* file, const char* key, uint64_t start) {
+    std::fprintf(file, "%s=%.3f\n", key, double(sceKernelGetProcessTimeWide() - start) / 1000.);
+}
+
+bool render_sp01(FILE* file, amr::MeProfile& profile, amr::MeHudAction* exit_action,
+                 amr::vita::LoadingFrame& loading) {
     SceneClocks clocks(file);
     report(file, "SP01 booting 27 packages at 444 MHz");
     amr::vita::Sp01VitaSession session;
@@ -219,11 +233,14 @@ bool render_sp01(FILE* file, amr::MeProfile& profile, amr::MeHudAction* exit_act
     boot.stage = std::string(root) + "/sp01_z0";
     boot.language = profile.language == amr::MeHudLanguage::INT ? "INT" : "FRA";
     std::string why;
+    const auto packages_start = sceKernelGetProcessTimeWide();
     if (!session.boot(boot, why)) {
         report(file, "SP01 boot failed: " + why);
         return false;
     }
+    log_phase(file, "boot_packages_ms", packages_start);
     report(file, "SP01 packages linked; starting Edge_Start");
+    const auto start = sceKernelGetProcessTimeWide();
     if (!session.start(why)) {
         report(file, "SP01 start failed: " + why);
         return false;
@@ -255,8 +272,10 @@ bool render_sp01(FILE* file, amr::MeProfile& profile, amr::MeHudAction* exit_act
         report(file, "SP01 first view failed: " + why);
         return false;
     }
+    log_phase(file, "start_ms", start);
     const auto video = amr::me_perf_video_mode(profile.perf_mode);
     amr::vita::SceneAppOptions options;
+    options.loading_frame = &loading;
     options.scene_path = session.zone_scene_path(amr::vita::Sp01RenderZone::Zone0);
     options.texture_dir = session.stage() + "/scene";
     options.qualification = false;
@@ -288,6 +307,9 @@ bool render_sp01(FILE* file, amr::MeProfile& profile, amr::MeHudAction* exit_act
         rc = amr::vita::run_scene_app(options, render_log, nullptr);
         scene_log = nullptr;
         if (rc != 0 || !zone_swap) break;
+        // The story packages stay resident across this transition.
+        std::fprintf(file, "boot_packages_ms=0.000\n");
+        const auto swap_start = sceKernelGetProcessTimeWide();
         const std::string pt2_vsc = session.zone_scene_path(amr::vita::Sp01RenderZone::Zone2);
         {
             std::vector<amr::SceneBinding> pt2_bindings;
@@ -312,6 +334,7 @@ bool render_sp01(FILE* file, amr::MeProfile& profile, amr::MeHudAction* exit_act
         options.scene_path = pt2_vsc;
         const size_t slash = pt2_vsc.find_last_of('/');
         options.texture_dir = slash == std::string::npos ? session.stage() + "/scene" : pt2_vsc.substr(0, slash);
+        log_phase(file, "start_ms", swap_start);
         report(file, "SP01 Pt1->Pt2 zone swap committed: " + options.scene_path);
     }
     session.audio().shutdown();
@@ -324,15 +347,19 @@ bool render_sp01(FILE* file, amr::MeProfile& profile, amr::MeHudAction* exit_act
     return rc == 0;
 }
 
-bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudAction* exit_action) {
+bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudAction* exit_action,
+                 amr::vita::LoadingFrame& loading) {
     SceneClocks clocks(file);
     auto log = [file](const std::string& message) { report(file, message); };
     amr::MeRuntime runtime;
     const char* boot_lang = profile.language == amr::MeHudLanguage::INT ? "INT" : "FRA";
+    const auto packages_start = sceKernelGetProcessTimeWide();
     if (!runtime.boot(root, boot_lang, log, live ? amr::MeRuntime::Use::PrepareWorld : amr::MeRuntime::Use::Runtime)) {
         report(file, "SP00 failed");
         return false;
     }
+    log_phase(file, "boot_packages_ms", packages_start);
+    const auto start = sceKernelGetProcessTimeWide();
     const auto blobs = amr::body_blob_counters();
     report(file, "SP00 amb1=" + std::to_string(blobs.used) + " bodies=" + std::to_string(blobs.bodies) +
                  " misses=" + blobs.misses);
@@ -347,6 +374,7 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
         return false;
     }
     amr::vita::SceneAppOptions options;
+    options.loading_frame = &loading;
     options.scene_path = std::string(root) + "/sp00/SP00.vsc";
     options.texture_dir = std::string(root) + "/sp00";
     options.qualification = !live;
@@ -419,6 +447,7 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
                      + " decoded=" + std::to_string(mem.mesh.decoded_bytes + mem.sequence.decoded_bytes));
         options.me_world = session.get();
     }
+    log_phase(file, "start_ms", start);
     scene_log = file;
     const int rc = amr::vita::run_scene_app(options, render_log, nullptr);
     scene_log = nullptr;
@@ -468,10 +497,11 @@ int main() {
                   : direct_qual ? Target::SP00Qual
                                 : Target::Title;
     bool ok = true;
+    amr::vita::LoadingFrame loading;
     try {
         while (ok && target != Target::Exit) {
             if (target == Target::Title) {
-                const auto action = run_title_screen(file, profile, sp01_available);
+                const auto action = run_title_screen(file, profile, sp01_available, loading);
                 if (action == amr::MeHudAction::StartSP00) target = Target::SP00Live;
                 else if (action == amr::MeHudAction::StartSP01 && sp01_available) target = Target::SP01Live;
                 else if (action == amr::MeHudAction::Continue) {
@@ -482,24 +512,34 @@ int main() {
                 }
                 continue;
             }
+            // Direct boot flags bypass the title renderer.
+            if (!loading.ready()) {
+                loading.start_us = sceKernelGetProcessTimeWide();
+                scene_log = file;
+                amr::vita::Renderer renderer;
+                if (renderer.init(960, 544, render_log))
+                    renderer.show_loading(loading, profile.language == amr::MeHudLanguage::FRA);
+                renderer.shutdown();
+                scene_log = nullptr;
+            }
             amr::MeHudAction exit_action = amr::MeHudAction::None;
             if (target == Target::SP01Live) {
                 profile.current_chapter = amr::MeChapter::SP01;
                 std::string save_err;
                 amr::save_me_profile(amr::kMeVitaSaveDir, profile, save_err);
                 log("SP01 live stick mode");
-                ok = render_sp01(file, profile, &exit_action);
+                ok = render_sp01(file, profile, &exit_action, loading);
                 log(ok ? "SP01 renderer finished" : "SP01 renderer failed");
             } else if (target == Target::SP00Live) {
                 profile.current_chapter = amr::MeChapter::SP00;
                 std::string save_err;
                 amr::save_me_profile(amr::kMeVitaSaveDir, profile, save_err);
                 log("SP00 live stick mode");
-                ok = render_sp00(file, true, profile, &exit_action);
+                ok = render_sp00(file, true, profile, &exit_action, loading);
                 log(ok ? "SP00 renderer finished" : "SP00 renderer failed");
             } else {
                 log("SP00 loader / fixed views");
-                ok = render_sp00(file, false, profile, &exit_action);
+                ok = render_sp00(file, false, profile, &exit_action, loading);
                 log(ok ? "SP00 renderer finished" : "SP00 renderer failed");
             }
             if (!ok) break;
