@@ -16,6 +16,7 @@
 
 namespace amr {
 struct MeRuntime;
+class MeMatineeCast;
 void register_me_pc_startup_natives(Vm& vm);
 void register_me_player_natives(Vm& vm);
 void me_walk_off_ledge(World& w, Object* pawn);
@@ -46,6 +47,7 @@ struct MeNativeState {
     std::unordered_map<Object*, Tilt> tilt;
     Object* ts_system = nullptr;
     MeHud* hud = nullptr;
+    MeMatineeCast* matinee_cast = nullptr;
     Object* scene_client = nullptr;
     Object* tutorial_message = nullptr;
     float near_clip = 10.f;
@@ -93,6 +95,7 @@ private:
     std::unique_ptr<LocalPlayer> player_;
     MeParkourInput input_;
     std::unique_ptr<MeHud> hud_;
+    std::unique_ptr<MeMatineeCast> matinee_cast_;
     uint32_t caption_instance_ = 0;
     int caption_leaf_ = -1;
 };

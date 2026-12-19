@@ -188,7 +188,6 @@ Quat quat_from_rot(const Rot3& r) {
     return quat_normalize(q);
 }
 
-namespace {
 Rot3 rot_from_quat(const Quat& q) {
     const Quat n = quat_normalize(q);
     const float x = n.x, y = n.y, z = n.z, w = n.w;
@@ -205,6 +204,7 @@ Rot3 rot_from_quat(const Quat& q) {
     return r;
 }
 
+namespace {
 // --- decoded sequence cache -------------------------------------------------
 struct SeqEntry {
     AnimSequence seq;

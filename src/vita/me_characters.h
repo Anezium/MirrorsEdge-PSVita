@@ -31,6 +31,7 @@ private:
     std::vector<BoneXform> pose_, npc_pose_;
     Mat4 placement_, npc_placement_;
     float npc_time_ = 0;
+    uint32_t npc_clip_ = 0, stage_clip_ = 0;
     std::vector<Mat4> palette_, npc_palette_;
     std::vector<float> normals_, npc_normals_;
     std::unique_ptr<SkinWorkers> workers_;

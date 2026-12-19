@@ -769,7 +769,15 @@ void Matinee::bind_group_actors(Object* op, Object* data, Play* play) const {
                 if (!v) continue;
                 if (v->is_a(data_class_)) continue;
                 Object* actor = nullptr;
-                if (world_.chapter_arrival() >= 0) {
+                if (lk_.profile() == GameProfile::MirrorsEdge && op->package &&
+                    op->package->name() == "Tutorial_p") {
+                    // SP00 has empty variables after the placed skeletal actor.
+                    // Discover the static bindings before the player logs in,
+                    // without calling a player variable's script getter.
+                    actor = v->is_a(world_.actor_class()) ? v : get_object(v, "ObjValue");
+                    if (actor && actor->is_a(world_.actor_class()))
+                        bindings[lower(desc)] = actor;
+                } else if (world_.chapter_arrival() >= 0) {
                     // Matinee takes actors from the connector, not from the
                     // SeqVar object itself. PlayerPawn.GetObjectValue resolves
                     // the current pawn through the cooked lookup, even after
@@ -807,6 +815,40 @@ void Matinee::bind_group_actors(Object* op, Object* data, Play* play) const {
         play->group_by_name[name_key(names().make(gi.name))] = int32_t(play->groups.size());
         play->groups.push_back(std::move(gi));
     }
+}
+
+std::vector<Object*> Matinee::bind_anim_controls(Object* actor) {
+    std::vector<Object*> tracks;
+    if (!actor || !actor->package || !interp_class_) return tracks;
+    for (size_t i = 0; i < lk_.packages().size(); ++i) {
+        if (lk_.packages()[i].get() != actor->package) continue;
+        for (auto* op : lk_.package_exports(i)) {
+            if (!op || !op->props || !op->is_a(interp_class_)) continue;
+            auto* data = resolve_data(op);
+            if (!data) continue;
+            Play binding;
+            bind_group_actors(op, data, &binding);
+            for (const auto& group : binding.groups) {
+                if (group.actor != actor) continue;
+                for (auto* track : object_array(group.group, "InterpTracks"))
+                    if (track->cls && track->cls->path() == "Engine.InterpTrackAnimControl" &&
+                        !get_bool(track, "bDisableTrack") && array_count(track, "AnimSeqs"))
+                        tracks.push_back(track);
+            }
+        }
+    }
+    if (!tracks.empty()) anim_channels_.try_emplace(actor);
+    return tracks;
+}
+
+Object* Matinee::anim_control(Object* actor, float& position) const {
+    const auto channel = anim_channels_.find(actor);
+    if (channel == anim_channels_.end()) return nullptr;
+    const auto play = plays_.find(channel->second.op);
+    if (play == plays_.end()) return nullptr;
+    // Keep the last frame through the Kismet handoff to the next sequence.
+    position = play->second.position;
+    return channel->second.track;
 }
 
 float Matinee::compute_length(Object* data) const {
@@ -941,6 +983,11 @@ void Matinee::init_play(Object* op, Play* play) {
             } else if (cls == "Engine.InterpTrackSound") {
                 if (array_count(g, "Sounds") > 0) play->sounds.push_back({g, false});
             } else if (!kMatineeConsumesAnimControl && cls == "Engine.InterpTrackAnimControl") {
+                if (anim_channels_.count(gi.actor)) {
+                    if (!get_bool(g, "bDisableTrack") && array_count(g, "AnimSeqs"))
+                        gi.anim_control = g;
+                    continue;
+                }
                 note("matinee-anim",
                      "Matinee: InterpTrackAnimControl drives the skeletal animation system, which is "
                      "not simulated; its slots and sequences are counted and dropped");
@@ -1210,6 +1257,18 @@ void Matinee::activate(Object* op, int input) {
         trace("matinee unknown input " + std::to_string(in) + " " + label(op));
         return;
     }
+    for (const auto& group : play.groups) {
+        if (!group.anim_control || !group.actor) continue;
+        auto bound = anim_channels_.find(group.actor);
+        if (bound == anim_channels_.end()) continue;
+        auto& channel = bound->second;
+        const auto previous = plays_.find(channel.op);
+        // A looping idle and its successor share a single skeletal channel.
+        // A checkpoint can also replace a demonstration before it finishes.
+        if (previous != plays_.end() && previous->first != op && previous->second.playing)
+            stop_play(&previous->second, false);
+        channel = {op, group.anim_control};
+    }
     start_director(play);
     mset_float(op, MoPosition, play.position);
     mset_bool(op, MoBIsPlaying, play.playing);
@@ -1453,6 +1512,7 @@ void Matinee::abort_for(Object* actor) {
 }
 
 void Matinee::remove_actor(Object* actor) {
+    anim_channels_.erase(actor);
     invalidate_base_cache();
     for (auto& kv : plays_) {
         for (GroupInst& gi : kv.second.groups)
@@ -1944,6 +2004,13 @@ void Matinee::print_summary() const {
 
 void Matinee::remove_level(const std::unordered_set<Object*>& removed) {
     invalidate_base_cache();
+    for (auto it = anim_channels_.begin(); it != anim_channels_.end();) {
+        if (removed.count(it->first)) it = anim_channels_.erase(it);
+        else {
+            if (removed.count(it->second.op) || removed.count(it->second.track)) it->second = {};
+            ++it;
+        }
+    }
     for (auto it = plays_.begin(); it != plays_.end(); ) {
         auto& p = it->second;
         bool discard = removed.count(p.op) || removed.count(p.data) ||

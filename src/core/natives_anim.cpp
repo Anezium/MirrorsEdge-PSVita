@@ -7,6 +7,8 @@
 
 #include "animtree.h"
 #include "linker.h"
+#include "me_matinee.h"
+#include "me_world.h"
 #include "props.h"
 #include "world.h"
 
@@ -31,6 +33,21 @@ void set_object(Object* o, const char* name, Object* v) {
 AnimTreeRuntime* runtime(Vm& vm, Object* self) {
     if (!vm.world) return nullptr;
     return animtree_runtime_for_object(*vm.world, self);
+}
+const MeMatineeActor* matinee_actor(Vm& vm, Object* component) {
+    const auto* cast = vm.me_state ? vm.me_state->matinee_cast : nullptr;
+    return cast ? cast->find(component) : nullptr;
+}
+bool bone_transform(Vm& vm, Object* component, Name bone, int space, Vec3* location, Quat* rotation) {
+    if (const auto* actor = matinee_actor(vm, component)) {
+        BoneXform transform;
+        if (!actor->bone_transform(*vm.world, bone, space, transform)) return false;
+        if (location) *location = transform.pos;
+        if (rotation) *rotation = transform.rot;
+        return true;
+    }
+    auto* rt = runtime(vm, component);
+    return rt && rt->bone_transform(bone, space, location, rotation);
 }
 void note_once(Vm& vm, const char* text) {
     if (vm.world) vm.world->note_once(text);
@@ -306,8 +323,7 @@ void n_GetBoneLocation(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (!vm.last_parm_given()) space = 0;
     vm.finish(f);
     Vec3 loc{0, 0, 0};
-    auto* rt = runtime(vm, self);
-    const bool found = rt && rt->bone_transform(bone, space, &loc, nullptr);
+    const bool found = bone_transform(vm, self, bone, space, &loc, nullptr);
     if (!found && vm.me_state && bone == names().make("EyeJoint"))
         vm.fail(&f, "no PC eye joint transform for " + self->path());
     if (r) put_vec(r, loc);
@@ -318,7 +334,7 @@ void n_GetBoneQuaternion(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (!vm.last_parm_given()) space = 0;
     vm.finish(f);
     Quat q;
-    if (AnimTreeRuntime* rt = runtime(vm, self)) rt->bone_transform(bone, space, nullptr, &q);
+    bone_transform(vm, self, bone, space, nullptr, &q);
     if (r) std::memcpy(r, &q, sizeof q);
 }
 void n_GetBoneMatrix(Vm& vm, Frame& f, Object* self, uint8_t* r) {
@@ -343,6 +359,10 @@ void n_GetBoneName(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 void n_MatchRefBone(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Name bone = vm.get_name(f);
     vm.finish(f);
+    if (const auto* actor = matinee_actor(vm, self)) {
+        if (r) put_int(r, actor->bone_index(bone));
+        return;
+    }
     AnimTreeRuntime* rt = runtime(vm, self);
     int index = -1;
     if (rt && rt->mesh()) {

@@ -39,6 +39,7 @@ class World;
 // --- pure state helpers (unit tested) --------------------------------------
 
 Quat quat_from_rot(const Rot3& r);
+Rot3 rot_from_quat(const Quat& q);
 
 // Per-child blend weights of an AnimNodeBlendBase/BlendList. A target switch
 // starts a linear cross-fade from the current weights to the new target.

@@ -101,6 +101,11 @@ bool uses_retail_cinematic_handler(const Object* op) {
 bool uses_stock_action_handler(const Object* op) {
     if (!op || !op->cls) return false;
     const auto& cls = op->cls->path();
+    // TdLookAtPoint uses the active input pin to distinguish registration
+    // from release. It must run while bHasImpulse is still set.
+    if (cls == "TdGame.SeqAct_TdActivateLookAtPoint") return true;
+    if ((cls == "Engine.SeqAct_AttachToActor" || cls == "Engine.SeqAct_Teleport") &&
+        op->package && op->package->name() == "Tutorial_p") return true;
     if (cls == "AliceGame.SeqAct_ForceResetCamera" ||
         cls == "AliceGame.SeqAct_UpgradeHealth" ||
         cls == "AliceGame.SeqAct_JumpPadGrowing") return true;

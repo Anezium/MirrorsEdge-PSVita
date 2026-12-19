@@ -41,6 +41,7 @@
 #include "detmath.h"
 #include "kismet.h"
 #include "mesh.h"
+#include "me_matinee.h"
 #include "me_world.h"
 #include "movement.h"
 #include "npc_notifies.h"
@@ -6158,6 +6159,17 @@ void n_PlayerCanSeeMe(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (r) put_bool(r, visible);
 }
 
+// The cinematic puppet's one bone carries the mesh import rotation. SP00
+// attaches the player and its look targets in bone-local coordinates.
+bool matinee_base(Vm& vm, Object* self, Object* base, BoneXform& transform) {
+    const auto* cast = vm.me_state ? vm.me_state->matinee_cast : nullptr;
+    if (!cast) return false;
+    auto* component = obj_ref(*vm.world, self, "BaseSkelComponent");
+    const auto* binding = cast->find(component);
+    return binding && component->outer == base &&
+           binding->bone_transform(*vm.world, vm.world->get_name(self, "BaseBoneName"), 0, transform);
+}
+
 // AActor::SetRelativeLocation / SetRelativeRotation: the world transform is
 // Base->Location/Rotation composed with the new relative one; the relative
 // props are stored back.
@@ -6166,11 +6178,13 @@ void n_SetRelativeLocation(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.get_struct(f, &rel, sizeof rel);
     vm.finish(f);
     World& w = W(vm, f);
-    bool ok = false;
+    bool ok = false, skeletal = false;
     Object* base = obj_ref(w, self, "Base");
     if (self && base && w.is_live(self)) {
-        const Vec3 world = vec_add(w.get_vec(base, "Location"),
-                                   rot_transform(w.get_rot(base, "Rotation"), rel));
+        BoneXform bone;
+        skeletal = matinee_base(vm, self, base, bone);
+        const Vec3 world = skeletal ? xform_point(bone, rel) :
+            vec_add(w.get_vec(base, "Location"), rot_transform(w.get_rot(base, "Rotation"), rel));
         w.set_vec(self, "Location", world);
         Vec3 stored = rel;
         if (!bool_on(self, "bHardAttach")) stored = vec_sub(world, w.get_vec(base, "Location"));
@@ -6178,7 +6192,7 @@ void n_SetRelativeLocation(Vm& vm, Frame& f, Object* self, uint8_t* r) {
             if (p->pk == PropKind::Struct && self->props) std::memcpy(self->props + p->offset, &stored, 12);
         ok = true;
     }
-    if (base)
+    if (base && !skeletal)
         log_once(vm, "Engine.Actor.SetRelativeLocation",
                  "skeletal-base attachment (BaseSkelComponent bone matrices) is not simulated; the "
                  "actor-to-actor transform is computed and Location/RelativeLocation are written");
@@ -6189,16 +6203,19 @@ void n_SetRelativeRotation(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.get_struct(f, &rel, sizeof rel);
     vm.finish(f);
     World& w = W(vm, f);
-    bool ok = false;
+    bool ok = false, skeletal = false;
     Object* base = obj_ref(w, self, "Base");
     if (self && base && w.is_live(self)) {
-        const Rot3 world = rot_add(rel, w.get_rot(base, "Rotation"));
+        BoneXform bone;
+        skeletal = matinee_base(vm, self, base, bone);
+        const Rot3 world = skeletal ?
+            rot_from_quat(quat_mul(bone.rot, quat_from_rot(rel))) : rot_add(rel, w.get_rot(base, "Rotation"));
         w.set_rot(self, "Rotation", world);
         if (Property* p = class_prop(self, "RelativeRotation"))
             if (p->pk == PropKind::Struct && self->props) std::memcpy(self->props + p->offset, &rel, sizeof rel);
         ok = true;
     }
-    if (base)
+    if (base && !skeletal)
         log_once(vm, "Engine.Actor.SetRelativeRotation",
                  "skeletal-base attachment (BaseSkelComponent bone matrices) is not simulated; the "
                  "actor-to-actor rotation is composed and Rotation/RelativeRotation are written");
@@ -7231,6 +7248,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         vm.register_native("Engine.Input.ResetInput", n_ResetInput);
         vm.register_native("Engine.UIRoot.GetCurrentUIController", n_GetCurrentUIController);
         vm.register_native("Engine.KActor.ResolveRBState", n_ResolveRBState);
+        vm.register_native("Engine.Actor.SetHardAttach", n_SetHardAttach);
     } else {
         register_previous_ability_camera_natives(vm);
         register_weapon_melee_natives(vm);

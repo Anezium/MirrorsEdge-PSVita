@@ -18,8 +18,8 @@ struct CheckpointWriter;
 struct CheckpointReader;
 class World;
 
-// Shared with native retention. Enable when InitPlay registers an AnimControl
-// playback track, so the cooker starts walking its animation dependencies.
+// The general cooker does not retain AnimControl dependencies. SP00 registers
+// its placed skeletal actor explicitly while its own package streams are open.
 inline constexpr bool kMatineeConsumesAnimControl = false;
 
 class Matinee {
@@ -53,6 +53,11 @@ public:
 
     // A missing InterpData drops the action; the caller logs and completes it.
     bool has_data(Object* op) const;
+
+    // Opt in to a skeletal actor's unblended AnimControl channel. Returns the
+    // bound tracks so the owner can load just their sequences before release.
+    std::vector<Object*> bind_anim_controls(Object* actor);
+    Object* anim_control(Object* actor, float& position) const;
 
     // Streaming needs the location, the live camera needs the actor as well.
     // A handoff covers the completion output and its linked Kismet actions.
@@ -169,6 +174,7 @@ private:
         std::string name;
         bool director = false;
         Object* actor = nullptr;
+        Object* anim_control = nullptr;
         std::vector<TrackInst> tracks;
     };
 
@@ -288,6 +294,8 @@ private:
     std::unordered_map<Object*, std::vector<Object*>> base_children_;
 
     std::map<Object*, Play> plays_;
+    struct AnimChannel { Object* op = nullptr; Object* track = nullptr; };
+    std::map<Object*, AnimChannel> anim_channels_;
     std::vector<Play*> directors_; // stable map nodes, most recent start last
     std::map<std::string, int> log_once_;
     std::map<std::string, int> divergences_;

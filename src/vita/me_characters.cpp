@@ -6,6 +6,8 @@
 
 #include "core/animtree.h"
 #include "core/linker.h"
+#include "core/me_matinee.h"
+#include "core/me_world.h"
 #include "core/player.h"
 #include "core/world.h"
 
@@ -68,11 +70,9 @@ void copy_skinned(const AliceDrawVertex* src, AliceDrawVertex* dst, size_t n) {
 void MeCharacters::bind_celeste(World& w) {
     revision_ = w.actor_list_revision();
     celeste_ = nullptr;
-    auto* comp = w.linker().find("Tutorial_p.TheWorld.PersistentLevel.SkeletalMeshActor_0.SkeletalMeshComponent_1");
-    const auto& actors = w.actors();
-    if (!comp || std::find(actors.begin(), actors.end(), comp->outer) == actors.end()) return;
-    auto* mesh = w.get_object(comp, "SkeletalMesh");
-    if (mesh && mesh->path() == "CH_Celeste.SK_Celeste") celeste_ = comp;
+    const auto* cast = w.vm().me_state ? w.vm().me_state->matinee_cast : nullptr;
+    const auto* runner = cast ? cast->celeste() : nullptr;
+    if (runner && w.is_live(runner->component()->outer)) celeste_ = runner->component();
 }
 
 bool MeCharacters::load(World& w, const std::string& dir, std::string& error) {
@@ -88,10 +88,18 @@ bool MeCharacters::load(World& w, const std::string& dir, std::string& error) {
     auto* tree = component ? animtree_runtime(w, component) : nullptr;
     const auto* mesh = tree ? tree->mesh() : nullptr;
     if (!celeste_ || !mesh || mesh->bones.size() != upper.bones.size() ||
-        parts[0].bones.size() != upper.bones.size() || npcs[0].bones.size() != 102 ||
+        parts[0].bones.size() != upper.bones.size() ||
+        npcs[0].bones.size() != w.vm().me_state->matinee_cast->celeste()->mesh().bones.size() ||
         stand_.tracks.size() != npcs[0].bones.size()) {
         error = "SP00 character rig or actor mismatch";
         return false;
+    }
+    const auto& skeleton = w.vm().me_state->matinee_cast->celeste()->mesh().bones;
+    for (size_t i = 0; i < skeleton.size(); ++i) {
+        if (npcs[0].bones[i].name != skeleton[i].name || npcs[0].bones[i].parent != skeleton[i].parent) {
+            error = "incompatible Celeste bone " + std::to_string(i);
+            return false;
+        }
     }
     for (size_t i = 0; i < mesh->bones.size(); ++i) {
         for (const auto* m : {&upper, &parts[0]}) {
@@ -126,8 +134,18 @@ bool MeCharacters::capture(World& w) {
     if (revision_ != w.actor_list_revision()) bind_celeste(w);
     visible[0] = celeste_ && w.actor_render_visible(celeste_->outer) &&
                  !w.get_bool(celeste_->outer, "bHidden") && !w.get_bool(celeste_, "HiddenGame");
-    npc_time_ = float(w.time());
-    return !visible[0] || mesh_matrix(w, celeste_, {0,94,0}, {0,-16384,16384}, npc_placement_);
+    if (!visible[0]) return true;
+    const auto& runner = *w.vm().me_state->matinee_cast->celeste();
+    const auto& rig = runner.mesh();
+    const auto* r = rig.rot_origin;
+    if (!mesh_matrix(w, celeste_, rig.mesh_origin, {r[0],r[1],r[2]}, npc_placement_)) return false;
+    // The render owner sees only this completed snapshot. The actor remains
+    // at its level transform while the root track travels between roofs.
+    const auto* clip = runner.sequence();
+    npc_clip_ = clip ? clip->object->id : 0;
+    npc_time_ = clip ? runner.time() : float(w.time());
+    if (clip) npc_pose_ = runner.local_pose();
+    return true;
 }
 
 bool MeCharacters::skin(AliceDrawVertex* arms, AliceDrawVertex* legs, AliceDrawVertex* npc) {
@@ -149,18 +167,20 @@ bool MeCharacters::skin(AliceDrawVertex* arms, AliceDrawVertex* legs, AliceDrawV
         // A distant idle Celeste samples her clip at a fixed rate; near the
         // player (or after any placement change) every frame gets a new pose.
         float key = npc_time_;
-        const float dx = npc_placement_.m[12] - placement_.m[12];
-        const float dy = npc_placement_.m[13] - placement_.m[13];
-        const float dz = npc_placement_.m[14] - placement_.m[14];
+        const auto root = mat4_point(npc_placement_, npc_clip_ ? npc_pose_.front().pos : Vec3{});
+        const float dx = root.x - placement_.m[12];
+        const float dy = root.y - placement_.m[13];
+        const float dz = root.z - placement_.m[14];
         if (dx*dx + dy*dy + dz*dz > kNpcNearSq) key = std::floor(npc_time_ * kNpcFarRate) / kNpcFarRate;
-        if (!stage_serial_ || key != stage_time_ ||
+        if (!stage_serial_ || npc_clip_ != stage_clip_ || key != stage_time_ ||
             std::memcmp(&npc_placement_, &stage_placement_, sizeof(Mat4))) {
-            alice_pose(npcs[0], stand_, key, true, false, &npc_pose_);
+            if (!npc_clip_) alice_pose(npcs[0], stand_, key, true, false, &npc_pose_);
             alice_skin_palette(npcs[0], npc_pose_, npc_placement_, &npc_palette_);
             alice_normal_palette(npc_palette_, &npc_normals_);
             npc_stage_.resize(npcs[0].vertices.size());
             segments[count++] = {&npcs[0], &npc_palette_, &npc_normals_, npc_stage_.data(), npc_stage_.size()};
             stage_time_ = key;
+            stage_clip_ = npc_clip_;
             stage_placement_ = npc_placement_;
             ++stage_serial_;
         }

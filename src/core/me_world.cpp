@@ -11,6 +11,7 @@
 #include "animtree.h"
 #include "audio_runtime.h"
 #include "kismet.h"
+#include "me_matinee.h"
 #include "me_placement.h"
 #include "me_runtime.h"
 #include "me_training.h"
@@ -505,6 +506,12 @@ bool MeWorld::prepare(const std::string& directory, std::string& error) {
     // Root extraction reads the export once. Do it before preload reserves
     // the one-shot native bodies for the pose graph after package release.
     input_ = MeParkourInput(lk);
+    // Enumerate the placed actor's Matinee bindings while the referenced
+    // sequence exports are still available. No game-time package reads.
+    register_kismet_natives(*runtime_.vm, world);
+    matinee_cast_ = std::make_unique<MeMatineeCast>();
+    if (!matinee_cast_->prepare(world, error)) return false;
+    state_.matinee_cast = matinee_cast_.get();
     animtree_preload(lk);
     retain_me_training_assets(world);
     const auto failures = take_native_export_errors();
@@ -520,7 +527,6 @@ bool MeWorld::prepare(const std::string& directory, std::string& error) {
     world.register_natives();
     register_engine_actor_natives(*runtime_.vm, world);
     register_anim_natives(*runtime_.vm, world);
-    register_kismet_natives(*runtime_.vm, world);
     register_audio_natives(*runtime_.vm, world);
     // Warm compressed leaves before the first jump. Range checks and the
     // authored random selection still run at playback.
@@ -673,7 +679,9 @@ bool MeWorld::tick_pad(const PadSample& sample) {
     if (sample.context_down || sample.left_click)
         throw std::invalid_argument("expected ME pad buttons, not legacy pointer input");
     update_me_training_opponent(world);
-    return input_.tick(*this, sample);
+    const bool gameplay = input_.tick(*this, sample);
+    if (gameplay) matinee_cast_->update(world);
+    return gameplay;
 }
 
 bool MeWorld::player_view(PlayerCameraPOV& view, std::string& error) {
