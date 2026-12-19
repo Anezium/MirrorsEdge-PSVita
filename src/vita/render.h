@@ -101,6 +101,7 @@ public:
     void set_hsr_opaque(bool enabled) { hsr_opaque_ = enabled; }
     void set_runner_vision(bool enabled) { runner_vision_ = enabled; }
     void set_me_post(const MePost& post) {
+        me_post_enabled_ = true;
         grade_mode_ = "post";
         post_impl_ = "lut";
         post_lut_.build_me(post, display_gamma_);
@@ -593,6 +594,7 @@ private:
     // Character lighting: the baked-irradiance probe grid, one light per NPC
     // instance and one for Alice/the outfit.
     LightProbeGrid probes_;
+    bool me_post_enabled_ = false;
     CharacterLight character_light_;
     std::vector<CharacterLight> npc_lights_;
     std::vector<uint8_t> npc_lights_ready_;
