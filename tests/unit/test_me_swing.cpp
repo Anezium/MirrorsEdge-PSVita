@@ -96,6 +96,14 @@ struct SwingTrial {
         const auto* cp = w.get_object(g.game, "LastCheckPoint");
         return cp && cp->name == names().make_split(name);
     }
+    // The tutorial clears LastCheckPoint as it changes challenges.
+    bool touching(const char* name) const {
+        const auto contacts = actor_contacts(w, pawn());
+        const auto target = names().make_split(name);
+        for (auto* actor : contacts.touching)
+            if (actor->name == target) return true;
+        return false;
+    }
     float gap() const {
         const auto p = pos(), origin = w.get_vec(bar, "Location"), n = w.get_vec(bar, "WallNormal");
         return (origin.x - p.x)*n.x + (origin.y - p.y)*n.y;
@@ -271,6 +279,47 @@ struct SwingTrial {
         CHECK(!checkpoint("TdTutorialCheckpoint_134"));
     }
 
+    void climb_to_roof() {
+        const auto jump_left = [&] {
+            hold(hz / 10, 0, 128, 0);
+            hold(hz / 10, MeL1, 128, 0);
+            CHECK_EQ(move(), 31);
+        };
+        // Continue from the actual swing catch, without restarting EMC_Climb.
+        hold(3 * hz, 0, 0);
+        hold(hz / 2);
+        CHECK_EQ(move(), 21);
+        CHECK(touching("TdTutorialCheckpoint_89"));
+        CHECK(!checkpoint("TdTutorialCheckpoint_127"));
+        jump_left();
+        bool mounting = false;
+        for (int i = 0; i < 2 * hz; ++i) {
+            hold(1);
+            mounting |= move() == 22;
+        }
+        CHECK(mounting);
+        CHECK_EQ(move(), 21);
+        auto* pipe = w.linker().find("Tutorial_p.TheWorld.PersistentLevel.TdLadderVolume_4");
+        CHECK(pipe && volume_encompasses(w, pipe, pawn()));
+        CHECK(touching("TdTutorialCheckpoint_127"));
+        CHECK(checkpoint("TdTutorialCheckpoint_127"));
+        CHECK_EQ(w.get_byte(g.game, "ActiveMovementChallenge"), 12);
+
+        // The second transfer reaches the lip. Only the walk onto the
+        // roof at checkpoint 17 should advance the tutorial to Turn180.
+        jump_left();
+        hold(2 * hz);
+        CHECK_EQ(move(), 3);
+        CHECK_EQ(w.get_byte(g.game, "ActiveMovementChallenge"), 12);
+        hold(2 * hz / 3, 0, 0);
+        CHECK_EQ(move(), 10);
+        CHECK_EQ(w.get_byte(g.game, "ActiveMovementChallenge"), 12);
+        hold(2 * hz);
+        CHECK_EQ(move(), 1);
+        CHECK(touching("TdTutorialCheckpoint_17"));
+        CHECK_EQ(w.get_byte(g.game, "ActiveMovementChallenge"), 15);
+    }
+
     void release(int lx, float threshold) {
         if (!grab(lx)) return;
         auto* m = swing();
@@ -305,30 +354,26 @@ struct SwingTrial {
         }
         CHECK(falling && reached);
         CHECK_NEAR(w.get_float(pawn(), "GravityModifier"), 1, .001);
-        // In builds with ladder traversal, follow the same input through
-        // IntoClimb and the tutorial's own handoff to EMC_Climb.
-        auto* rung = w.linker().find_function(ladder->cls, names().make("GetLadderLocation"));
-        if (rung && w.vm().native_of(rung)) {
-            bool mounting = move() == 22;
-            for (int i = 0; i < hz && move() != 21; ++i) {
-                hold(1, 0, 0);
-                mounting |= move() == 22;
-            }
-            CHECK(mounting);
-            CHECK_EQ(move(), 21);
-            // A hard catch locks movement during the hang-start animation.
-            // A low catch still has to climb into the last checkpoint.
-            for (int i = 0; i < hz && w.get_byte(g.player_controller, "bIgnoreMoveInput"); ++i)
-                hold(1, 0, 0);
-            CHECK_EQ(w.get_byte(g.player_controller, "bIgnoreMoveInput"), 0);
-            const auto start = pos();
-            hold(hz / 2, 0, 0);
-            CHECK(pos().z > start.z);
-            CHECK_EQ(w.get_byte(g.game, "ActiveMovementChallenge"), 12);
+        bool mounting = move() == 22;
+        for (int i = 0; i < hz && move() != 21; ++i) {
+            hold(1, 0, 0);
+            mounting |= move() == 22;
         }
+        CHECK(mounting);
+        CHECK_EQ(move(), 21);
+        // A hard catch locks movement during the hang-start animation.
+        // A low catch still has to climb into the last checkpoint.
+        for (int i = 0; i < hz && w.get_byte(g.player_controller, "bIgnoreMoveInput"); ++i)
+            hold(1, 0, 0);
+        CHECK_EQ(w.get_byte(g.player_controller, "bIgnoreMoveInput"), 0);
+        const auto start = pos();
+        hold(hz / 2, 0, 0);
+        CHECK(pos().z > start.z);
+        CHECK_EQ(w.get_byte(g.game, "ActiveMovementChallenge"), 12);
         std::printf("SP00 Swing %d Hz lx=%d grip=%.1f,%.1f angle=%.3f release=%.1f,%.1f,%.1f ladder=%d move=%d challenge=%d\n",
                     hz, lx, grip.x, grip.y, angle, v.x, v.y, v.z, reached, move(),
                     int(w.get_byte(g.game, "ActiveMovementChallenge")));
+        climb_to_roof();
     }
 };
 }  // namespace
