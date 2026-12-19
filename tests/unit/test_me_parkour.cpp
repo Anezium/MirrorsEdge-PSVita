@@ -814,7 +814,7 @@ static void check_story_roof_run(const char* data, const char* stage, int hz) {
     const int scale = hz / 30;
     for (int i = 0; i < 110 * scale; ++i) {
         if (i >= 15 * scale) pad.ly = 0;
-        pad.buttons = i >= 25 * scale && i < 28 * scale ? MeL1 : 0;
+        pad.buttons = i >= 25 * scale && i < 28 * scale ? uint32_t(MeL1) : 0;
         // Edge_Start faces -X. This short run-up leaves 288.85 u/s on
         // landing. The cooked Slide.CanDoMove requires 350 u/s forward.
         // Keep the original low-speed press, release and press again at speed.
@@ -857,6 +857,142 @@ TEST(me_parkour_story_roof_run) {
     CHECK(data && stage);
     if (!data || !stage) return;
     for (int hz : {30, 60}) check_story_roof_run(data, stage, hz);
+}
+
+static void check_playable_story_roof(const char* data, const char* stage, int hz) {
+    const std::string root(stage);
+    const auto levels = sp01::read_levels(root + "/zone0.levels");
+    MeRuntime runtime;
+    sp01::boot(runtime, data, root + "/plain", levels, "FRA");
+    sp01::Session session(runtime);
+    session.prepare(levels, root);
+    session.enable_hud(MeHudLanguage::FRA);
+    const auto game = session.start();
+    std::string why;
+    if (!game.error.empty() || !game.player_controller || !session.advance_to_playable_start(why))
+        throw std::runtime_error("SP01 playable startup failed: " + game.error + why);
+    auto& w = session.scene.world;
+    auto* pc = game.player_controller;
+    auto current = [&] { return w.get_object(pc, "Pawn"); };
+    auto location = [&] { return w.get_vec(current(), "Location"); };
+    auto velocity = [&] { return w.get_vec(current(), "Velocity"); };
+    auto move = [&] { return w.get_byte(current(), "MovementState"); };
+    const int scale = hz / 30;
+    auto settle = [&] {
+        PadSample idle{};
+        idle.dt = 1.f / hz;
+        for (int i = 0; i < hz / 2; ++i) CHECK(session.tick(idle));
+        CHECK(session.active_checkpoint() == "After_Intro");
+        CHECK(current() && w.is_live(current()));
+        CHECK_NEAR(location().x, 19309.41f, 1.f);
+        CHECK(!w.get_byte(pc, "bIgnoreMoveInput"));
+    };
+    settle();
+    const auto start = location();
+    const auto yaw = w.get_rot(pc, "Rotation").yaw;
+    const auto& math = UeMath::get();
+    const float x = math.cos_u(yaw), y = math.sin_u(yaw);
+    auto progress = [&](Vec3 p) { return x * (p.x - start.x) + y * (p.y - start.y); };
+    auto lateral = [&](Vec3 v) { return x * v.y - y * v.x; };
+    PadSample pad{};
+    pad.dt = 1.f / hz;
+    pad.ly = 0;
+    auto* first = current();
+    // Jump over the first box's internal diagonal. Continue without a
+    // second jump to miss the gap, then keep pushing forward through death.
+    bool unpossessed = false;
+    for (int i = 0; i < 12 * hz; ++i) {
+        pad.buttons = i >= 10 * scale && i < 13 * scale ? uint32_t(MeL1) : 0;
+        CHECK(session.tick(pad));
+        if (i == 10 * scale) CHECK(move() == 11);
+        if (i == 11 * scale) {
+            CHECK(-velocity().x > 440.f);
+            CHECK(std::fabs(lateral(velocity())) < 1.f);
+        }
+        if (!current()) unpossessed = true;
+        else if (current() != first) break;
+    }
+    CHECK(unpossessed && current() && current() != first && w.is_live(current()));
+    if (!current() || current() == first) return;
+
+    // The first pass uses the pawn just respawned by gameplay. The next
+    // two use the same checkpoint reload path as the pause menu.
+    for (int side : {1, -1, 0}) {
+        if (side != 1 && !session.reload_last_checkpoint())
+            throw std::runtime_error("SP01 checkpoint reload failed");
+        settle();
+        auto* runner = current();
+        const int run = 24 * scale;
+        int landed = -1, slide = -1, gap = -1, hard = -1;
+        float launch_side = 0.f, flight_side = 0.f, slide_start = 0.f;
+        bool stood = false, recovered = false, fence = false;
+        for (int i = 0; i < 12 * hz; ++i) {
+            // Steer on the run-up and add a distinct airborne correction.
+            pad.lx = 128 + side * (i < run ? 48 : (i > run && landed < 0 ? 64 : 0));
+            pad.buttons = i >= run && i < run + 3 * scale ? uint32_t(MeL1) : 0;
+            if (landed >= 0 && i >= landed + scale && i < landed + 9 * scale) pad.buttons = MeL2;
+            if (stood && gap < 0 && progress(location()) >= 1650.f) gap = i;
+            if (gap >= 0 && i < gap + 3 * scale) pad.buttons = MeL1;
+            CHECK(session.tick(pad));
+            CHECK(current() == runner);
+            if (current() != runner) return;
+            const auto v = velocity();
+            const auto pos = location();
+            const int state = move();
+            if (i == run) {
+                CHECK(state == 11 && std::hypot(v.x, v.y) > 575.f);
+                launch_side = lateral(v);
+            }
+            if (i > run && landed < 0) {
+                if (w.get_byte(runner, "Physics") == PHYS_Walking) {
+                    landed = i;
+                    CHECK(x * v.x + y * v.y > 395.f);
+                    if (side) CHECK(side * (flight_side - launch_side) > 20.f);
+                    else CHECK(std::fabs(flight_side) < 1.f);
+                } else flight_side = lateral(v);
+            }
+            if (state == 16 && slide < 0) {
+                slide = i;
+                slide_start = progress(pos);
+            }
+            if (slide >= 0 && !stood && state == 1) {
+                // A glancing hit on the right-hand sloped rim must keep
+                // the tangential displacement already covered this tick.
+                CHECK(progress(pos) - slide_start > 145.f);
+                CHECK(!w.get_byte(pc, "bIgnoreMoveInput"));
+                stood = true;
+            }
+            if (i == gap) CHECK(state == 11);
+            if (gap >= 0 && state == 20 && hard < 0) {
+                hard = i;
+                CHECK(progress(pos) > 2600.f && pos.z > 7400.f);
+            }
+            if (hard >= 0 && state == 1 && !w.get_byte(pc, "bIgnoreMoveInput") &&
+                progress(pos) > 2900.f) recovered = true;
+            if (recovered && side) break;
+            if (recovered && !side && progress(pos) > 4150.f) {
+                // This fence extends 264 units above the roof. Running
+                // straight at its beveled base may not pass through it.
+                for (int n = 0; n < hz / 3; ++n) CHECK(session.tick(pad));
+                CHECK(current() == runner && location().x >= 15134.f && location().x < 15146.f);
+                CHECK(std::fabs(velocity().x) < 20.f);
+                fence = true;
+                break;
+            }
+        }
+        CHECK(landed > run && slide == landed + scale && stood && gap > slide);
+        CHECK(hard > gap && recovered && (side || fence));
+        CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
+    }
+}
+
+TEST(me_parkour_story_playable_roof) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_SP01_STAGE");
+    if (!data && !stage) return;
+    CHECK(data && stage);
+    if (!data || !stage) return;
+    for (int hz : {30, 60}) check_playable_story_roof(data, stage, hz);
 }
 
 TEST(me_parkour_preserves_held_action_across_a_chord) {
