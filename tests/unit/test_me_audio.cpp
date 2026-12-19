@@ -278,9 +278,11 @@ TEST(me_audio_sp00_first_course_has_no_cold_wave_variants) {
         // those a single scripted run would miss.
         for (const char* label : {"Tutorial_LW.A_Ambience_Animals.Dogs.Bark_Distance_02",
                                   "Tutorial_Spt.A_Ambience_Animals.Pigeons.Pigeons",
+                                  "Tutorial_LW.A_Ambience_Construction.JackHammer.JackHammer_03",
                                   "Tutorial_p.A_Prop_AC.A_Prop_ACSmallRattle",
                                   "Tutorial_p.A_Prop_AC.A_Prop_ACFridgeLiteQuiet",
                                   "Tutorial_p.A_Prop_AC.A_Prop_ACAiry",
+                                  "Tutorial_Art.A_Prop_ElecHum.A_Prop_ElecHum",
                                   "TdGame.A_Material_Footstep.Concrete._11_Female_FootStepSlide",
                                   "Tutorial_Art.A_Prop_AirValve.A_Prop_AirValve",
                                   "Tutorial_p.A_Prop_Cistern.A_Prop_Cistern",
@@ -289,7 +291,8 @@ TEST(me_audio_sp00_first_course_has_no_cold_wave_variants) {
                                   "Tutorial_p.A_VO_SP00_CUE.Single.A_VO_SP00_Hint_4_1_Celeste_Cue",
                                   "Tutorial_p.A_VO_SP00_CUE.Single.A_VO_SP00_Hint_4_2_Merc_Cue",
                                   "Tutorial_p.A_VO_SP00_CUE.Single.A_VO_SP00_Hint_5_1_Celeste_Cue",
-                                  "Tutorial_p.A_SP00.Celeste.Animation01"}) {
+                                  "Tutorial_p.A_SP00.Celeste.Animation01",
+                                  "Tutorial_p.A_SP00.Celeste.Animation02"}) {
             auto* cue = audio->find_cue(label);
             CHECK(cue && audio->preload_cue(cue));
             if (audio->mixer().encoded_bytes() != resident) std::puts(label);

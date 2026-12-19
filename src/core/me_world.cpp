@@ -548,6 +548,7 @@ bool MeWorld::prepare(const std::string& directory, std::string& error) {
         // Keep partial banks playable if one of these optional cues is absent.
         for (const char* path : {"A_Ambience_Animals.Dogs.Bark_Distance_02",
                                  "A_Ambience_Animals.Pigeons.Pigeons",
+                                 "A_Ambience_Construction.JackHammer.JackHammer_03",
                                  "A_Prop_AC.A_Prop_ACSmallRattle",
                                  "A_Prop_AC.A_Prop_ACFridgeLiteQuiet",
                                  "A_Prop_AC.A_Prop_ACAiry",
@@ -559,10 +560,16 @@ bool MeWorld::prepare(const std::string& directory, std::string& error) {
                                  "A_VO_SP00_CUE.Single.A_VO_SP00_Hint_4_1_Celeste_Cue",
                                  "A_VO_SP00_CUE.Single.A_VO_SP00_Hint_4_2_Merc_Cue",
                                  "A_VO_SP00_CUE.Single.A_VO_SP00_Hint_5_1_Celeste_Cue",
-                                 "A_SP00.Celeste.Animation01"}) {
+                                 "A_SP00.Celeste.Animation01",
+                                 "A_SP00.Celeste.Animation02"}) {
             if (!audio->preload_cue(lk.find(path, "SoundCue")))
                 world.note_once(std::string("SP00 optional audio preload missed ") + path);
         }
+        // Tutorial_p exports a cue with the same object path. The stairwell
+        // actor points to Tutorial_Art, whose waves have separate cache keys.
+        const char* hum = "Tutorial_Art.A_Prop_ElecHum.A_Prop_ElecHum";
+        if (!audio->preload_cue(audio->find_cue(hum)))
+            world.note_once(std::string("SP00 optional audio preload missed ") + hum);
     }
     register_me_pc_startup_natives(*runtime_.vm);
     register_me_training_natives(*runtime_.vm);
