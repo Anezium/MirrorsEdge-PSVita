@@ -195,15 +195,15 @@ TEST(me_walking_sp00_stairs_in_both_directions) {
 TEST(me_walking_sp00_sloped_roof) {
     on_sp00([](Walk& r) {
         // Challenge 5 restart, looking along the authored spawn yaw.
-        // The old pawn ended up inside the roof after 42 forward ticks.
+        // Cross the old snag with the gradual sprint acceleration.
         r.start({2221.7f, -3884.2f, 5086}, -19443 * (360.f / 65536.f));
-        for (int i = 0; i < 42; ++i) r.tick();
+        for (int i = 0; i < 45; ++i) r.tick();
         CHECK(r.walking() && r.pos().y < -4450 && r.velocity().y < -500);
 
         // Frames 4889, 5042 and 5143 meet the same sloping roof from
         // different directions. Its 0.853 normal is walkable on the PC.
         r.start({2995, -4748, 4880}, 180);
-        for (int i = 0; i < 35 && r.pos().x > 2500; ++i) r.tick(111);
+        for (int i = 0; i < 40 && r.pos().x > 2500; ++i) r.tick(111);
         CHECK(r.pos().x <= 2500 && r.walking());
         r.start({1788.8f, -4890, 4850}, 90);
         const float low = r.pos().z;
