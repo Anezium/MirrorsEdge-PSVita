@@ -33,6 +33,7 @@ public:
     // glyph row, ten rows, plus panels and reticle. Menus are smaller.
     static constexpr size_t max_quads = (2 * 5 * 68 + 76) * 30 + 6;
     static constexpr size_t batch_quads = 512;  // Renderer::build_ui index table
+    static constexpr size_t max_batches = 512;  // Textured French UI switches pages/icons often
 
     MeHudGxm() = default;
     ~MeHudGxm() { shutdown(); }
@@ -69,8 +70,8 @@ public:
     const SceneVertex* vertices() const { return vertices_; }
 
 private:
-    // Each extra color/texture run can cost one partially filled batch.
-    std::array<Batch, max_quads / batch_quads + 16> batches_{};
+    // Each color/texture/font-page run starts a new draw batch.
+    std::array<Batch, max_batches> batches_{};
     size_t count_ = 0;
     MeHudState displayed_;
     bool displayed_valid_ = false;

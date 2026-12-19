@@ -52,7 +52,10 @@ SceGxmTextureFormat hud_vtex_format(uint8_t format, bool* known) {
     case 1: return SCE_GXM_TEXTURE_FORMAT_UBC1;
     case 2: return SCE_GXM_TEXTURE_FORMAT_UBC2;
     case 3: return SCE_GXM_TEXTURE_FORMAT_UBC3;
-    case 4: return SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_BGRA;
+    // me_cook_ui and decode_texture_mip store both A8R8G8B8 (4) and PC B8G8R8A8 (5)
+    // in little-endian memory order [B, G, R, A] (byte 3 = alpha), which is
+    // GXM's SCE_GXM_TEXTURE_FORMAT_A8R8G8B8 == SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ARGB.
+    case 4: return SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ARGB;
     case 5: return SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ARGB;
     case 6: return SCE_GXM_TEXTURE_FORMAT_L8;
     default:
@@ -257,20 +260,21 @@ bool MeHudGxm::update_textured(const MeHudSprite* sprites, size_t count) {
         if (!(c & 255) || s.w <= 0 || s.h <= 0) continue;
         float x0 = s.x, y0 = s.y, x1 = s.x + s.w, y1 = s.y + s.h;
         float u0 = s.u0, v0 = s.v0, u1 = s.u1, v1 = s.v1;
+        const float du = u1 - u0, dv = v1 - v0;
         if (x0 < 0) {
-            u0 += (0.0f - x0) / s.w * (u1 - u0);
+            u0 += (0.0f - x0) / s.w * du;
             x0 = 0;
         }
         if (y0 < 0) {
-            v0 += (0.0f - y0) / s.h * (v1 - v0);
+            v0 += (0.0f - y0) / s.h * dv;
             y0 = 0;
         }
         if (x1 > 960) {
-            u1 -= (x1 - 960.0f) / s.w * (u1 - u0);
+            u1 -= (x1 - 960.0f) / s.w * du;
             x1 = 960;
         }
         if (y1 > 544) {
-            v1 -= (y1 - 544.0f) / s.h * (v1 - v0);
+            v1 -= (y1 - 544.0f) / s.h * dv;
             y1 = 544;
         }
         if (x1 <= x0 || y1 <= y0 || u1 <= u0 || v1 <= v0) continue;

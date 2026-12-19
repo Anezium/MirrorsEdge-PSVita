@@ -1130,16 +1130,6 @@ bool MeHud::draw_textured(const MeUiPack& pack, std::vector<MeHudSprite>& out) c
                               top + 7.0f + leading * float(i), small_scale, white, 0);
     };
 
-    if (!state_.objective.empty() || !state_.checkpoint.empty()) {
-        const std::string text = state_.checkpoint + (state_.checkpoint.empty() || state_.objective.empty() ? "" : "  ") + state_.objective;
-        const float width = ui_text_width(pack, *small, buttons, text, small_scale);
-        ui_emit_fill(pack, out, 24, 16, width + 36, 32, ink);
-        ui_emit_fill(pack, out, 24, 16, 4, 32, red);
-        ui_emit_text(pack, out, *small, buttons, text, 40, 22, small_scale, white);
-    }
-    centered_panel(state_.prompt, 66, false);
-    centered_panel(state_.subtitle, 516, true);
-
     const float low_health = std::max(0.0f, 0.85f - state_.health_ratio) / 0.85f;
     const float damage = std::min(1.0f, state_.hit_flash + low_health * 0.45f);
     if (damage > 0.01f) {
@@ -1156,6 +1146,16 @@ bool MeHud::draw_textured(const MeUiPack& pack, std::vector<MeHudSprite>& out) c
         ui_emit_fill(pack, out, 714, 508, 210, 5, ui_rgba(8, 22, 35, 150));
         ui_emit_fill(pack, out, 714, 508, 210 * state_.reaction_ratio, 5, reaction_blue);
     }
+
+    if (!state_.objective.empty() || !state_.checkpoint.empty()) {
+        const std::string text = state_.checkpoint + (state_.checkpoint.empty() || state_.objective.empty() ? "" : "  ") + state_.objective;
+        const float width = ui_text_width(pack, *small, buttons, text, small_scale);
+        ui_emit_fill(pack, out, 24, 16, width + 36, 32, ink);
+        ui_emit_fill(pack, out, 24, 16, 4, 32, red);
+        ui_emit_text(pack, out, *small, buttons, text, 40, 22, small_scale, white);
+    }
+    centered_panel(state_.prompt, 66, false);
+    centered_panel(state_.subtitle, 516, true);
     if (state_.reticle == MeHudState::Reticle::Dot) {
         const uint32_t color = state_.enemy_targeted ? red : ui_rgba(255, 255, 255, 232);
         ui_emit_fill(pack, out, 477, 269, 6, 6, ui_rgba(8, 22, 35, 130));

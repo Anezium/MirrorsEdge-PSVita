@@ -650,26 +650,39 @@ TEST(me_ui_pack_retail_stage_and_previews) {
     hud.bind_profile(&profile);
 
     size_t title_quads = 0, pause_quads = 0, options_quads = 0, objectives_quads = 0, ingame_quads = 0;
+    vita::MeHudGxm gxm;
+    CHECK(gxm.init());
+    CHECK(gxm.load_ui_pack(stage));
+
     hud.main_menu(true);
     hud.notify_saved(900);
     CHECK(write_hud_preview(hud, pack, images, previews, "title.png", &title_quads));
+    CHECK(gxm.update(hud));
+    const size_t title_batches = gxm.batch_count();
 
     hud.enter_game();
     CHECK(hud.press(MeHudKey::Start) == MeHudAction::Pause);
     CHECK(write_hud_preview(hud, pack, images, previews, "pause.png", &pause_quads));
+    CHECK(gxm.update(hud));
+    const size_t pause_batches = gxm.batch_count();
 
     hud.press(MeHudKey::Down);
     hud.press(MeHudKey::Down);
     hud.press(MeHudKey::Down);
     CHECK(hud.press(MeHudKey::Cross) == MeHudAction::Options);
     CHECK(write_hud_preview(hud, pack, images, previews, "options.png", &options_quads));
+    CHECK(gxm.update(hud));
+    const size_t options_batches = gxm.batch_count();
 
     hud.enter_game();
     hud.set_chapter_id("SP00");
     CHECK(hud.press(MeHudKey::Select) == MeHudAction::Objectives);
     CHECK(write_hud_preview(hud, pack, images, previews, "objectives.png", &objectives_quads));
+    CHECK(gxm.update(hud));
     hud.set_chapter_id("SP01");
     CHECK(write_hud_preview(hud, pack, images, previews, "objectives_sp01.png", nullptr));
+    CHECK(gxm.update(hud));
+    const size_t objectives_batches = gxm.batch_count();
 
     hud.enter_game();
     hud.set_progress("Atteindre le relais sans être repéré", "CP 02");
@@ -683,6 +696,14 @@ TEST(me_ui_pack_retail_stage_and_previews) {
     hud.notify_saved(1200);
     hud.set_save_spin_deg(145.0f);
     CHECK(write_hud_preview(hud, pack, images, previews, "ingame_hud.png", &ingame_quads));
+    CHECK(gxm.update(hud));
+    const size_t ingame_batches = gxm.batch_count();
+    gxm.shutdown();
+    CHECK(title_batches > 0u && pause_batches > 0u && options_batches > 0u &&
+          objectives_batches > 0u && ingame_batches > 0u);
+    std::printf("    retail HUD batches: title=%zu pause=%zu options=%zu objectives=%zu ingame=%zu (cap=%zu)\n",
+                title_batches, pause_batches, options_batches, objectives_batches, ingame_batches,
+                vita::MeHudGxm::max_batches);
 
     CHECK(title_quads > 20u);
     CHECK(pause_quads > 20u);

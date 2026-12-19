@@ -45,8 +45,9 @@ TEST(me_vita_glue_hud_straight_alpha_clip_and_order) {
     full.push_back(full.back());
     CHECK(!stream.update(full.data(), full.size()));
     CHECK_EQ(stream.batch_count(), 0u);
-    for (size_t i = 0; i < 200; i += 2) full[i].rgba = 0x12345678;
-    CHECK(!stream.update(full.data(), 200));
+    const size_t overflow = MeHudGxm::max_batches + 1;
+    for (size_t i = 0; i < overflow; i += 2) full[i].rgba = 0x12345678;
+    CHECK(!stream.update(full.data(), overflow));
     CHECK_EQ(stream.batch_count(), 0u);
     CHECK(stream.vertices() == v);
     stream.shutdown();
