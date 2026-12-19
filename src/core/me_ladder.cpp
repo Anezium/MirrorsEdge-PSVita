@@ -137,6 +137,10 @@ bool MeLadders::check(MeWorld& session, Object* pawn, const ActorShape& body, ui
         touching_ = nullptr;
     }
     auto& w = session.world;
+    // PawnUpdate ignores IntoClimb and Climb. While pinned to a grip,
+    // keep the consumed contact until a transfer, root motion or release
+    // can actually take the pawn out of the brush.
+    if (touching_ && (state == 21 || state == 22) && !w.get_bool(pawn, "bIsUsingRootMotion")) return true;
     const auto pos = body.location;
     Object* contact = nullptr;
     for (const auto& b : brushes_) {

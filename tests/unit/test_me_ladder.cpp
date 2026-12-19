@@ -77,6 +77,13 @@ struct LadderRun {
     int state() const { return w.get_byte(pawn, "MovementState"); }
     Vec3 pos() const { return w.get_vec(pawn, "Location"); }
 
+    void check_contact(const char* name) {
+        auto* cp = actor(name);
+        const auto contacts = actor_contacts(w, pawn);
+        CHECK(shapes_overlap(actor_shape(w, pawn), actor_shape(w, cp)));
+        CHECK(std::find(contacts.touching.begin(), contacts.touching.end(), cp) != contacts.touching.end());
+    }
+
     // Each run is placed relative to a real brush once. From there the
     // controller, move manager and collision world see only Vita pad samples.
     void start(Object* volume, float front, float lateral, float z, int yaw, bool floor) {
@@ -199,7 +206,7 @@ void transfer_to_pipe(LadderRun& t, Object* target, bool look) {
     t.play(30);
     t.mounted(target);
     check_position(t.pos(), last_grip(w, target));
-    CHECK(shapes_overlap(actor_shape(w, t.pawn), actor_shape(w, t.actor("TdTutorialCheckpoint_127"))));
+    t.check_contact("TdTutorialCheckpoint_127");
 }
 
 void exit_to_roof(LadderRun& t) {
@@ -213,7 +220,7 @@ void exit_to_roof(LadderRun& t) {
     t.play(80, {}, 1);
     t.play(15);
     t.released();
-    CHECK(shapes_overlap(actor_shape(t.w, t.pawn), actor_shape(t.w, t.actor("TdTutorialCheckpoint_17"))));
+    t.check_contact("TdTutorialCheckpoint_17");
 }
 }  // namespace
 
@@ -243,11 +250,44 @@ TEST(me_ladder_sp00_pipe_chain) {
         t.play(140, stick(0));
         t.mounted(pipe);
         check_position(t.pos(), last);
-        CHECK(shapes_overlap(actor_shape(w, t.pawn), actor_shape(w, t.actor("TdTutorialCheckpoint_89"))));
+        t.check_contact("TdTutorialCheckpoint_89");
         transfer_to_pipe(t, next, false);
         exit_to_roof(t);
         std::printf("SP00 pipes %d Hz, climb %.1f, 5 -> 4 -> roof, walking\n", t.hz, last.z - initial);
     });
+}
+
+TEST(me_ladder_sp00_timed_pipe_chain) {
+    // Replay uninterrupted pad inputs. Neither transfer waits for a move
+    // change, a checkpoint or a particular position before pressing L1.
+    for (int lead : {0, 3}) {
+        at_both_rates([lead](LadderRun& t) {
+            auto* pipe = t.actor("TdLadderVolume_5");
+            t.start(pipe, lead ? 245 : 260, lead ? 40 : 0, t.w.get_vec(pipe, "Start").z + 2*t.body.z,
+                    lead ? -900 : 0, true);
+            const auto left_jump = [&] {
+                t.play(lead, stick(128, 0, 0));
+                t.play(3, stick(128, MeL1, 0));
+                CHECK_EQ(t.state(), 31);
+            };
+            t.play(4);
+            t.play(172 + lead, stick(0));
+            t.play(12);
+            CHECK_EQ(t.state(), 21);
+            t.check_contact("TdTutorialCheckpoint_89");
+            left_jump();
+            t.play(48 + lead);
+            CHECK_EQ(t.state(), 21);
+            t.check_contact("TdTutorialCheckpoint_127");
+            left_jump();
+            t.play(50 + lead);
+            CHECK_EQ(t.state(), 3);
+            t.play(20, stick(0));
+            t.play(65);
+            t.released();
+            t.check_contact("TdTutorialCheckpoint_17");
+        });
+    }
 }
 
 TEST(me_ladder_sp00_air_catch_look_transfer_and_release) {
