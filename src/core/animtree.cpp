@@ -1580,6 +1580,18 @@ void dispatch_notifies(AnimTreeRuntime::Impl* im, Object* node, Object* seq_obje
             }
             if (alice_allow_facing_notify(*im->world, owner, notify)) continue;
             if (npc_native_notify(*im->world, owner, notify)) continue;
+            // The PC AnimNotify_Script marker names a parameterless event on
+            // the mesh owner. A notify with its own Notify method keeps the
+            // ordinary script dispatch below and must only be sent once.
+            if (owner && im->world->linker().profile() == GameProfile::MirrorsEdge &&
+                notify->cls && notify->cls->path() == "Engine.AnimNotify_Script" &&
+                !im->world->vm().find_function(notify, names().make("Notify"))) {
+                const auto name = get_name(notify, "NotifyName");
+                auto* fn = name.none() ? nullptr : im->world->vm().find_function(owner, name);
+                if (fn && !fn->num_parms && !fn->return_prop)
+                    im->world->event(owner, names().str(name).c_str());
+                continue;
+            }
             im->world->event_parms(notify, "Notify",
                 [owner, node](Function* fn, uint8_t* parms) {
                     for (Property* q : fn->own_props) {
