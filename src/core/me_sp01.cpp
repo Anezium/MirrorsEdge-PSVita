@@ -2,15 +2,18 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <set>
 #include <stdexcept>
 #include <utility>
 
+#include "activation_timing.h"
 #include "actor_collision.h"
 #include "animtree.h"
 #include "audio_runtime.h"
+#include "body_blob.h"
 #include "kismet.h"
 #include "me_placement.h"
 #include "natives_engine.h"
@@ -19,6 +22,20 @@
 
 namespace amr::sp01 {
 namespace {
+// The Vita adapter's boot_packages_ms spans both boot() and prepare().
+// Keep their counters local to this launch, including after a title restart.
+void boot_log(const std::string& root, const std::string& line) {
+#ifdef ME_VITA
+    if (auto* file = std::fopen((root + "/boot.log").c_str(), "a")) {
+        std::fprintf(file, "SP01 %s\n", line.c_str());
+        std::fclose(file);
+    }
+#else
+    (void)root;
+    std::printf("SP01 %s\n", line.c_str());
+#endif
+}
+
 StoryState& story_state(Vm& vm, Frame& f) {
     if (!vm.me_state) vm.fail(&f, "no active story session");
     return static_cast<StoryState&>(*vm.me_state);
@@ -628,6 +645,9 @@ void boot(MeRuntime& rt, const std::string& data, const std::string& plain,
     if (!lk.packages().empty() || levels.empty() || levels.front() != "Edge_p")
         throw std::logic_error("expected fresh Edge runtime");
     rt.data_root = data;
+    const auto begin = activation_clock();
+    const auto before = body_blob_counters();
+    const auto io_before = io_counters();
     (void)take_native_export_errors();  // drop any previous runtime's leftovers
     if (!load_pc_config(data + "/game", language, &rt.config, &why)) throw std::runtime_error(why);
     for (const auto& name : packages(levels)) {
@@ -656,6 +676,17 @@ void boot(MeRuntime& rt, const std::string& data, const std::string& plain,
     }
     rt.vm = std::make_unique<Vm>(lk);
     rt.vm->register_core_natives();
+    const auto blobs = body_blob_delta(before);
+    const auto io = io_delta(io_before);
+    using std::to_string;
+    // Missing/malformed stamps bypass BodyBlob::open entirely.
+    const auto misses = blobs.packages == 0
+        ? (package_body_blob_enabled() ? "no valid me-boot.id" : "disabled") : blobs.misses;
+    boot_log(data, "amb1=" + to_string(blobs.used) + "/" + to_string(lk.packages().size()) +
+                   " bodies=" + to_string(blobs.bodies) + " misses=" + misses +
+                   " link_instances_ms=" + to_string((activation_clock() - begin) / 1000) +
+                   " reads=" + to_string(io.reads) + " disk_bytes=" + to_string(io.disk_bytes) +
+                   " read_ms=" + to_string(io.read_us / 1000));
 }
 
 namespace {
@@ -763,11 +794,14 @@ Session::~Session() {
     if (runtime_.vm->me_state == &state_) runtime_.vm->me_state = nullptr;
 }
 
-void Session::load_collision(const std::string& level, const std::string& directory) {
-    auto& lk = runtime_.linker;
+namespace {
+LevelCollisionIdentity::Cost adopt_collision(MeWorld& scene, LevelCollisionSourceHashes& hashes,
+                                            const std::string& level, const std::string& directory) {
+    auto& lk = scene.world.linker();
     LevelCollisionIdentity id;
     std::string why;
-    if (!level_collision_identity(lk, level, "", &id, &why, &hashes_, 3))
+    // Overlap cold source reads with SHA-256. Receipt hits need no worker.
+    if (!level_collision_identity(lk, level, "", &id, &why, &hashes, 3, true))
         throw std::runtime_error(level + ": " + why);
     auto load = [&](LevelCollisionWorld& target, const char* suffix) {
         auto image = std::make_unique<CollisionGeometry>();
@@ -780,6 +814,12 @@ void Session::load_collision(const std::string& level, const std::string& direct
         me_volume_key(id.key);
         load(scene.volumes, ".volumes.alc");
     }
+    return id.cost;
+}
+}  // namespace
+
+void Session::load_collision(const std::string& level, const std::string& directory) {
+    adopt_collision(scene, hashes_, level, directory);
     hashes_.save_receipt();
 }
 
@@ -821,6 +861,7 @@ void Session::prepare(const Levels& levels, const std::string& root) {
     auto& lk = runtime_.linker;
     if (collision_world() || streaming_instance()) throw std::logic_error("active world");
     root_ = root;
+    const auto begin = activation_clock();
     set_retail_extent(true);  // one-based SeqAct_Switch indices, not legacy replay slots
     std::string why;
     instance_me_meshes(w);
@@ -836,8 +877,20 @@ void Session::prepare(const Levels& levels, const std::string& root) {
             hashes_.open_receipt(root + "/alc3.receipt", pack_id);
         }
     }
-    for (const auto& level : levels) load_collision(level, root + "/zone0");
+    const auto collision_start = activation_clock();
+    LevelCollisionIdentity::Cost total;
+    for (const auto& level : levels) {
+        const auto cost = adopt_collision(scene, hashes_, level, root + "/zone0");
+        total.package_bytes += cost.package_bytes;
+        total.receipt_hits += cost.receipt_hits;
+        total.package_io_us += cost.package_io_us;
+        total.package_sha_us += cost.package_sha_us;
+        total.pipeline_overlap_us += cost.pipeline_overlap_us;
+    }
+    // Publish only the complete startup set. Saving after every level
+    // rewrites the growing receipt even when no new source was hashed.
     hashes_.save_receipt();
+    const auto collision_end = activation_clock();
     w.capture_volume_model_bounds(w.actors());
 #ifdef __vita__
     w.configure_touch_broadphase(TouchBroadphaseMode::On);
@@ -929,6 +982,14 @@ void Session::prepare(const Levels& levels, const std::string& root) {
         tutorial_action(op, pin);
         if (action_observer_) action_observer_(op, pin);
     });
+    using std::to_string;
+    boot_log(runtime_.data_root, "prepare_ms=" + to_string((activation_clock() - begin) / 1000) +
+             " collision_ms=" + to_string((collision_end - collision_start) / 1000) +
+             " receipt_hits=" + to_string(total.receipt_hits) +
+             " hash_bytes=" + to_string(total.package_bytes) +
+             " io_ms=" + to_string(total.package_io_us / 1000) +
+             " sha_ms=" + to_string(total.package_sha_us / 1000) +
+             " overlap_ms=" + to_string(total.pipeline_overlap_us / 1000));
 }
 
 void Session::stream_changed(const StreamingEvent& change) {
