@@ -2038,13 +2038,26 @@ void eval_pose(AnimTreeRuntime::Impl* im, int ni, float weight, PoseAcc* acc, in
         const SkelMesh& mesh = im->mesh_entry->mesh;
         const bool pc = im->world->linker().profile() == GameProfile::MirrorsEdge;
         auto input = [&](int child, PoseAcc& local) -> const PoseAcc& {
+            // The player masks often compare the base pose to a slot or
+            // selector forwarding that very same pose. Share the existing
+            // per-frame cache entry only for an exact, unblended path.
+            int level = depth + 1;
+            while (im->td_player && child >= 0 && level < 64) {
+                const auto i = size_t(child);
+                if (!im->has_blend[i] || (im->kinds[i] != Kind::Slot && im->kinds[i] != Kind::BlendList)) break;
+                const auto& blend = im->blends[i];
+                if (blend.weight_of(blend.target) != 1.f ||
+                    std::count(blend.weight.begin(), blend.weight.end(), 0.f) != blend.child_count - 1) break;
+                child = im->child_indices[i][size_t(blend.target)];
+                ++level;
+            }
             auto* cached = pc && child >= 0 ? &im->mask_inputs[size_t(child)] : nullptr;
             if (cached && cached->valid) return cached->pose;
             if (cached && cached->evaluating) throw VmError{"cycle in PC per-bone mask graph"};
             auto& pose = cached ? cached->pose : local;
             if (cached) cached->evaluating = true;
             pose.reset(mesh.bones.size());
-            eval_pose(im, child, 1.0f, &pose, depth + 1);
+            eval_pose(im, child, 1.0f, &pose, level);
             if (cached) {
                 cached->evaluating = false;
                 cached->valid = true;
