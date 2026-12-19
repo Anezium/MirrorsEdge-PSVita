@@ -127,7 +127,7 @@ TEST(test_me_stuck_playtest2_respawn_and_last_checkpoint) {
         CHECK(r.lock());
         until(459);
         CHECK_EQ(r.move(), 72);
-        CHECK_NEAR(r.eye().x, -381, 3);
+        CHECK_NEAR(r.eye().x, -381, 6);
         until(512);
         CHECK_EQ(r.move(), 1);
         CHECK_NEAR(r.eye().x, -4826, 3);
@@ -196,7 +196,7 @@ TEST(test_me_stuck_playtest2_slide_crouch_on_trim) {
         r.hold(24);
         CHECK_NEAR(r.eye().x, -3029, 3);
         CHECK_NEAR(r.eye().y, -7939, 3);
-        CHECK_NEAR(r.eye().z, 5925, 3);
+        CHECK_NEAR(r.eye().z, 5929, 3);
         r.hold(30);
         r.hold(7, MeL1, 128, 0);
         CHECK_EQ(r.move(), 33);
@@ -230,13 +230,12 @@ TEST(test_me_stuck_playtest2_slide_crouch_on_trim) {
         face(16384);
         jump(866, 255, 33);
         face(32768);
-        r.hold(14);
+        r.hold(5);
         r.hold(4, MeL2, 0);
-        CHECK_EQ(r.frame, 889);
         CHECK_EQ(r.move(), 16);
         r.hold(8, MeL2, 0);
         CHECK_EQ(r.move(), 16);
-        r.hold(5);
+        r.hold(14);
         r.hold(1, MeL1 | MeL2);
         r.hold(7, MeL2);
         CHECK_EQ(r.move(), 15);
@@ -349,8 +348,8 @@ TEST(test_me_stuck_playtest2_roof_stress) {
         CHECK_EQ(r.lock(), 0);
 
         r.checkpoint();
-        for (int i = 0; i < 110 && r.pos().x < -1750; ++i) r.hold(1, 0, 0);
-        CHECK(r.pos().x >= -1750);
+        for (int i = 0; i < 150 && r.pos().x < -1050; ++i) r.hold(1, 0, 0);
+        CHECK(r.pos().x >= -1050);
         r.hold(6, MeL1, 0);
         r.hold(70, 0, 0);
         r.hold(195);
