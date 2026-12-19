@@ -36,22 +36,28 @@ bool same_camera(const Camera& a, const Camera& b, const SceneLodOptions& opt) {
 } // namespace
 
 struct SceneLodStream::View {
+    static constexpr unsigned all_planes = (1u << 6) - 1;
     float planes[6][4], position[3], focal2, limit2, near2, cull_px2, cull_dist2;
-    bool outside(const SceneBounds& b) const {
-        for (const auto& p : planes) {
-            float d = p[3];
-            for (int k = 0; k < 3; ++k) d += p[k] * (p[k] >= 0 ? b.hi[k] : b.lo[k]);
-            if (d < 0) return true;
+
+    // Each node encloses all its leaves. Only planes crossing this box
+    // can still reject descendants. Keep the corner dot products in the
+    // original order so a box touching a plane stays visible.
+    bool outside(const SceneBounds& b, unsigned mask, unsigned* children = nullptr) const {
+        unsigned crossing = 0;
+        for (unsigned i = 0; mask; ++i, mask >>= 1) {
+            if (!(mask & 1u)) continue;
+            const auto& p = planes[i];
+            float high = p[3], low = p[3];
+            for (int k = 0; k < 3; ++k) {
+                const bool positive = p[k] >= 0;
+                high += p[k] * (positive ? b.hi[k] : b.lo[k]);
+                if (children) low += p[k] * (positive ? b.lo[k] : b.hi[k]);
+            }
+            if (high < 0.f) return true;
+            if (children && low < 0.f) crossing |= 1u << i;
         }
+        if (children) *children = crossing;
         return false;
-    }
-    bool inside(const SceneBounds& b) const {
-        for (const auto& p : planes) {
-            float d = p[3];
-            for (int k = 0; k < 3; ++k) d += p[k] * (p[k] >= 0 ? b.lo[k] : b.hi[k]);
-            if (d < 0) return false;
-        }
-        return true;
     }
     float distance2(const SceneBounds& b) const {
         float d2 = 0.f;
@@ -208,9 +214,10 @@ void SceneLodStream::set_choice(uint32_t i, int8_t level) {
     desired_[i] = level;
 }
 
-void SceneLodStream::visit(uint32_t index, const View& view, bool inside) {
+void SceneLodStream::visit(uint32_t index, const View& view, unsigned planes) {
     auto& node = nodes_[index];
-    if ((!inside && view.outside(node.bounds)) || view.node_too_small(node.bounds, node.diam2)) {
+    unsigned remaining = 0;
+    if (view.outside(node.bounds, planes, &remaining) || view.node_too_small(node.bounds, node.diam2)) {
         if (!node.was_outside) {
             for (uint32_t j = node.begin; j < node.end; ++j) {
                 if (leaf_desired_[j] != -1) {
@@ -225,15 +232,14 @@ void SceneLodStream::visit(uint32_t index, const View& view, bool inside) {
         return;
     }
     node.was_outside = false;
-    inside = inside || view.inside(node.bounds);
     if (node.left) {
-        visit(node.left, view, inside);
-        visit(node.right, view, inside);
+        visit(node.left, view, remaining);
+        visit(node.right, view, remaining);
     } else {
         for (uint32_t j = node.begin; j < node.end; ++j) {
             const auto& leaf = leaves_[j];
             const int8_t prev = leaf_desired_[j];
-            const int8_t level = (!inside && view.outside(leaf.bounds)) ? int8_t(-1) : view.choose_leaf(leaf, prev);
+            const int8_t level = view.outside(leaf.bounds, remaining) ? int8_t(-1) : view.choose_leaf(leaf, prev);
             if (level != prev) {
                 leaf_desired_[j] = level;
                 set_choice(leaf.cluster, level);
@@ -269,7 +275,7 @@ void SceneLodStream::select(const Camera& cam, float width, float aspect, float 
         view.position[0] = cam.x;
         view.position[1] = cam.y;
         view.position[2] = cam.z;
-        if (!nodes_.empty()) visit(0, view);
+        if (!nodes_.empty()) visit(0, view, View::all_planes);
         camera_ = cam;
         width_ = width;
         aspect_ = aspect;

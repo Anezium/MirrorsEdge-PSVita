@@ -1,6 +1,8 @@
 #include "test.h"
 #include "vita/scene_lod_stream.h"
 
+#include <random>
+
 using namespace amr::vita;
 namespace {
 
@@ -168,6 +170,94 @@ TEST(lod_stream_budget_and_fidelity_all_modes) {
             exercise<uint16_t>(merge,extent,centers);
             exercise<uint32_t>(merge,extent,centers);
         }
+}
+
+TEST(lod_stream_moving_frustum_matches_flat_plan) {
+    // The flat planner tests every cluster against all six planes. Exercise
+    // deep, partially visible branches and revisit them after camera cuts.
+    Fixture f;
+    std::mt19937 rng(0x71ac013u);
+    auto jitter = [&](float radius) { return (float(rng() >> 8) / 8388608.f - 1.f) * radius; };
+    const auto original = f.lods.clusters;
+    for (int i = 1; i < 16; ++i)
+        f.lods.clusters.insert(f.lods.clusters.end(), original.begin(), original.end());
+    f.capacity *= 16;
+    const float center[] = {31000.f, -4900.f, 15300.f};
+    for (auto& c : f.lods.clusters) {
+        for (int k = 0; k < 3; ++k) {
+            const float p = center[k] + jitter(4800.f);
+            const float half = 125.f + jitter(125.f);
+            c.bounds.lo[k] = p - half;
+            c.bounds.hi[k] = p + half;
+        }
+        for (float& e : c.error) e *= 20.f;
+    }
+
+    SceneLodOptions options;
+    std::vector<uint32_t> gpu(f.capacity);
+    SceneLodStream stream;
+    CHECK(stream.reset(f.lods, f.source, nullptr, options, gpu.data(), gpu.size() * sizeof(gpu[0])));
+    Camera cam;
+    std::vector<int> expected;
+    Image image;
+    constexpr float aspect = 960.f / 544.f;
+    for (int i = 0; i < 256; ++i) {
+        if (i % 32 == 0) {
+            cam.x = center[0] + jitter(2400.f);
+            cam.y = center[1] + jitter(2400.f);
+            cam.z = center[2] + jitter(2400.f);
+            cam.yaw = jitter(3.14f);
+            cam.pitch = jitter(1.3f);
+            cam.roll = jitter(3.14f);
+            cam.fov_y = 1.1f + jitter(.5f);
+        } else {
+            camera_move(&cam, 1.f, jitter(.8f), jitter(.5f), 1.f / 30.f, 650.f);
+            camera_look(&cam, jitter(.09f), jitter(.06f));
+            cam.roll += jitter(.13f);
+        }
+        Camera view = cam;
+        if (i % 32 == 12) view.z += 50000.f;
+        const float bias = i % 64 < 32 ? 0.f : 1.45f;
+        scene_lod_plan(f.lods, f.source, view, 960, aspect, bias,
+                       &expected, &image.draws, &image.indices, &image.centers);
+        stream.select(view, 960, aspect, bias);
+        CHECK(std::equal(expected.begin(), expected.end(), stream.selection().begin(), stream.selection().end()));
+    }
+}
+
+TEST(lod_stream_keeps_plane_contacts_and_rejects_points_one_ulp_outside) {
+    Camera cam;
+    cam.znear = 16.f;
+    cam.zfar = 48.f; // Exact depth coefficients of -2 and -48.
+    cam.fov_y = ue_rotator_to_radians(16384);
+    float m[16];
+    camera_view_projection(cam, 1.f, m);
+    // At zero rotation X is depth. Use the actual projection scale so
+    // the side-plane terms cancel exactly even across math libraries.
+    const float edges[][3] = {
+        {cam.znear, 0, 0}, {cam.zfar, 0, 0},
+        {32 * m[4], -32, 0}, {32 * m[4], 32, 0},
+        {32 * m[9], 0, -32}, {32 * m[9], 0, 32},
+    };
+    SceneLods lods;
+    lods.groups = {0};
+    lods.indices = {0, 1, 2};
+    for (const auto& edge : edges) {
+        const float out = edge[0] == cam.zfar ? 1.f : -1.f;
+        for (float dx : {0.f, -out, out}) {
+            const float x = std::nextafter(edge[0], edge[0] + dx);
+            SceneLodCluster c;
+            c.bounds = {{x, edge[1], edge[2]}, {x, edge[1], edge[2]}};
+            for (auto& n : c.count) n = 3;
+            lods.clusters.push_back(c);
+        }
+    }
+    SceneLodStream stream;
+    std::vector<uint32_t> gpu(3 * lods.clusters.size());
+    CHECK(stream.reset(lods, {SceneDraw{}}, nullptr, {}, gpu.data(), gpu.size() * sizeof(gpu[0])));
+    stream.select(cam, 960, 1.f, 0.f);
+    for (size_t i = 0; i < lods.clusters.size(); ++i)
+        CHECK_EQ(stream.selection()[i] >= 0, i % 3 != 2);
 }
 
 TEST(lod_stream_failed_reset_discards_state) {

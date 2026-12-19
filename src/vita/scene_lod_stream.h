@@ -60,7 +60,7 @@ private:
     };
     struct View;
     uint32_t build_node(uint32_t begin, uint32_t end);
-    void visit(uint32_t node, const View& view, bool inside = false);
+    void visit(uint32_t node, const View& view, unsigned planes);
     void set_choice(uint32_t i, int8_t level);
     void rebuild(Group& group);
     void flatten();
