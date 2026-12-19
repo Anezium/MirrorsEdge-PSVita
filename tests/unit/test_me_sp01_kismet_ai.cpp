@@ -355,6 +355,29 @@ TEST(me_sp01_bot_damage_death_and_player_regen) {
     std::printf("    player-regen after8s=%d (was %d)\n", player_health2, player_health1);
     CHECK(player_health2 > player_health1);
 
+    // Verify TdHudEffectManager.DisplayHit consumes all 3 cooked parameters
+    // (HitDir, Damage, DamageType) cleanly (the SP01 fall-damage path) and
+    // records live HUD hit_flash telemetry.
+    if (Object* hud_obj = w.get_object(player_ctrl, "myHUD")) {
+        if (Object* mgr = w.get_object(hud_obj, "EffectManager")) {
+            CHECK(w.event_parms(mgr, "DisplayHit", [&](Function* fn, uint8_t* parms) {
+                const Vec3 dir{0.f, 0.f, 1.f};
+                const int32_t dmg = 40;
+                const uint8_t kind = 1;
+                for (Property* p : fn->own_props) {
+                    if (!(p->prop_flags & CPF_Parm) || (p->prop_flags & CPF_ReturnParm)) continue;
+                    const std::string pn = names().str(p->name);
+                    if (pn == "HitDir" && p->pk == PropKind::Struct) std::memcpy(parms + p->offset, &dir, sizeof dir);
+                    else if (pn == "Damage" && p->pk == PropKind::Int) std::memcpy(parms + p->offset, &dmg, sizeof dmg);
+                    else if (pn == "DamageType" && p->pk == PropKind::Byte) *(parms + p->offset) = kind;
+                }
+            }));
+            const auto tele = session.hud_telemetry();
+            CHECK(tele.hit_flash > 0.5f);
+            CHECK(!tele.reaction_active);
+        }
+    }
+
     for (const auto& err : w.event_errors()) std::printf("    event-error %dx %s\n", err.second, err.first.c_str());
     for (const auto& miss : rt.vm->missing_natives()) std::printf("    missing-native %s\n", miss.c_str());
     CHECK(w.event_errors().empty());

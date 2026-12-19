@@ -680,6 +680,9 @@ TEST(me_ui_pack_retail_stage_and_previews) {
     CHECK(write_hud_preview(hud, pack, images, previews, "objectives.png", &objectives_quads));
     CHECK(gxm.update(hud));
     hud.set_chapter_id("SP01");
+    CHECK(hud.state().title == "OBJECTIFS");
+    CHECK(!hud.state().items.empty() &&
+          hud.state().items.front().find("Livrer la valise") != std::string::npos);
     CHECK(write_hud_preview(hud, pack, images, previews, "objectives_sp01.png", nullptr));
     CHECK(gxm.update(hud));
     const size_t objectives_batches = gxm.batch_count();

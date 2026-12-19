@@ -280,7 +280,16 @@ if(AMR_VITA)
     set(AMR_VPK_ID AMRV00001)
     set(AMR_VPK_NAME "AMR runtime probe")
   endif()
+  set(ME_LIVEAREA_FILES)
+  if(ME_VITA AND DEFINED ME_LIVEAREA_DIR AND EXISTS "${ME_LIVEAREA_DIR}/icon0.png")
+    set(ME_LIVEAREA_FILES
+      FILE "${ME_LIVEAREA_DIR}/icon0.png" sce_sys/icon0.png
+      FILE "${ME_LIVEAREA_DIR}/bg.png" sce_sys/livearea/contents/bg.png
+      FILE "${ME_LIVEAREA_DIR}/startup.png" sce_sys/livearea/contents/startup.png
+      FILE "${ME_LIVEAREA_DIR}/template.xml" sce_sys/livearea/contents/template.xml)
+  endif()
   vita_create_vpk(${vita_app}.vpk ${AMR_VPK_ID} eboot.bin VERSION 01.00 NAME "${AMR_VPK_NAME}"
+    ${ME_LIVEAREA_FILES}
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_f_opaque.gxp shaders/tex_f_opaque.gxp
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_lit_f_opaque.gxp shaders/tex_lit_f_opaque.gxp
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_lit_f_lean_opaque.gxp shaders/tex_lit_f_lean_opaque.gxp

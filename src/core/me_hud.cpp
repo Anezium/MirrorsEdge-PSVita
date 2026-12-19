@@ -285,9 +285,28 @@ void MeHud::refresh_menu() {
         add("Options", MeHudAction::Options);
         if (!resume_only_) add(labels[Quit], MeHudAction::QuitToMenu);
     } else if (state_.menu == MeHudMenu::Objectives) {
-        state_.title = labels[Objectives];
-        for (const auto& title : catalog().challenges)
-            if (!title.empty()) state_.items.push_back(title);
+        if (state_.chapter_id == "SP01" || state_.chapter_id == "SP01B") {
+            state_.title = fr ? "OBJECTIFS" : "OBJECTIVES";
+            if (fr) {
+                state_.items = {
+                    "PROLOGUE - LE FIL : Livrer la valise",
+                    "1. Rejoindre Celeste \xc3\xa0 la tour des communications",
+                    "2. Passer la valise \xc3\xa0 Celeste",
+                    "3. Fuir le toit",
+                };
+            } else {
+                state_.items = {
+                    "PROLOGUE - THE EDGE : Deliver the bag",
+                    "1. Get to the communications tower to meet Celeste",
+                    "2. Hand off the bag to Celeste",
+                    "3. Escape the rooftop",
+                };
+            }
+        } else {
+            state_.title = labels[Objectives];
+            for (const auto& title : catalog().challenges)
+                if (!title.empty()) state_.items.push_back(title);
+        }
         state_.items.push_back("[SELECT] " + labels[Resume]);
         state_.selection = int(state_.items.size()) - 1;
     } else if (state_.menu == MeHudMenu::Main) {

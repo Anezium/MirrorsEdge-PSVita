@@ -81,7 +81,10 @@ public:
     void set_reaction_ratio(float value);
     void set_enemy_targeted(bool value) { state_.enemy_targeted = value; }
     void set_save_spin_deg(float value) { state_.save_spin_deg = value; }
-    void set_chapter_id(std::string value) { state_.chapter_id = std::move(value); }
+    void set_chapter_id(std::string value) {
+        state_.chapter_id = std::move(value);
+        if (state_.menu == MeHudMenu::Objectives) refresh_menu();
+    }
     MeHudAction press(MeHudKey pressed_edge);
     void draw(std::vector<MeHudRect>& out) const;
     // Textured retail path. False means the pack lacks the minimum fonts or

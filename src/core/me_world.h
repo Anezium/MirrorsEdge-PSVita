@@ -34,6 +34,7 @@ struct MeHudLiveTelemetry {
     float health_ratio = 1.f;
     float hit_flash = 0.f;
     float reaction_ratio = 0.f;
+    bool reaction_active = false;
     bool enemy_targeted = false;
     int32_t weapon_ammo = -1;
     std::string active_objective_id;

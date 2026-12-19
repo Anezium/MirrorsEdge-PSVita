@@ -186,7 +186,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     bool was_moving = false;
     bool have_position = false;
     Vec3 last_position{};
-    std::string previous_prompt, previous_subtitle;
+    std::string previous_prompt, previous_subtitle, prev_sp01_checkpoint;
     bool npc_visible = false;
     std::vector<int> sp01_npc_meshes;
     std::vector<uint8_t> sp01_npc_vis;
@@ -489,6 +489,24 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     log_line(log, "SP00 Celeste visible=%d frame=%d", int(npc_visible), frames + 1);
                 }
             }
+            const auto telemetry = options.me_sp01 ? options.me_sp01->story().hud_telemetry()
+                                                   : options.me_world->hud_telemetry();
+            hud->set_health_ratio(telemetry.health_ratio);
+            hud->set_hit_flash(telemetry.hit_flash);
+            hud->set_reaction_ratio(telemetry.reaction_active ? telemetry.reaction_ratio : 0.f);
+            hud->set_enemy_targeted(telemetry.enemy_targeted);
+            if (options.me_sp01 && !telemetry.active_checkpoint.empty() &&
+                telemetry.active_checkpoint != prev_sp01_checkpoint) {
+                prev_sp01_checkpoint = telemetry.active_checkpoint;
+                log_line(log, "SP01 live checkpoint frame=%d name=%s",
+                         frames + 1, prev_sp01_checkpoint.c_str());
+                if (auto* prof = hud->profile(); prof && !hud->save_dir().empty() &&
+                    prof->last_checkpoint_name != prev_sp01_checkpoint) {
+                    prof->last_checkpoint_name = prev_sp01_checkpoint;
+                    std::string save_err;
+                    if (save_me_profile(hud->save_dir(), *prof, save_err)) hud->notify_saved(1200);
+                }
+            }
             hud_stream.stage(*hud);
             tick_us += simulated - tick;
             sync_us += now_us() - joined;
@@ -500,6 +518,13 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 if (track != previous_track) {
                     log_line(log, "SP00 live challenge frame=%d track=%d", frames + 1, track);
                     previous_track = track;
+                    if (auto* prof = hud->profile(); prof && !hud->save_dir().empty() &&
+                        track > int(prof->sp00_best_challenge)) {
+                        prof->sp00_best_challenge = uint32_t(track);
+                        if (track >= 14) prof->sp00_completed = true;
+                        std::string save_err;
+                        if (save_me_profile(hud->save_dir(), *prof, save_err)) hud->notify_saved(1200);
+                    }
                 }
             }
             // Charge a wall interval to the frame that just finished, not

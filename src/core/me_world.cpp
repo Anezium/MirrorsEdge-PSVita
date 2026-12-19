@@ -608,8 +608,9 @@ bool MeWorld::player_view(PlayerCameraPOV& view, std::string& error) {
 
 MeHudLiveTelemetry MeWorld::hud_telemetry() {
     MeHudLiveTelemetry out;
-    if (!player_ || world.local_player() != player_.get()) return out;
-    Object* controller = player_->controller();
+    LocalPlayer* lp = world.local_player();
+    if (!lp) return out;
+    Object* controller = lp->controller();
     Object* pawn = world.get_object(controller, "Pawn");
     if (!world.is_live(pawn)) return out;
 
@@ -618,14 +619,17 @@ MeHudLiveTelemetry MeWorld::hud_telemetry() {
     if (health_max <= 0) health_max = object_int(pawn, "HealthMax", 0);
     if (health_max > 0) out.health_ratio = std::clamp(float(health) / float(health_max), 0.f, 1.f);
 
-    if (state_.hit_flash_time >= 0.0) {
-        const double age = std::max(0.0, world.time() - state_.hit_flash_time);
+    const MeNativeState* ns = (runtime_.vm && runtime_.vm->me_state) ? runtime_.vm->me_state : &state_;
+    if (ns->hit_flash_time >= 0.0) {
+        const double age = std::max(0.0, world.time() - ns->hit_flash_time);
         out.hit_flash = std::clamp(float(1.0 - age / 0.45), 0.f, 1.f);
     }
 
     // TdGame default settings use a 0..100 reaction-energy pool
     // (ReactionTimeSpawnLevel=99.9, drain/build rates per second).
     out.reaction_ratio = std::clamp(object_float(controller, "ReactionTimeEnergy", 0.f) / 100.f, 0.f, 1.f);
+    const float time_dilation = world.world_info() ? object_float(world.world_info(), "TimeDilation", 1.f) : 1.f;
+    out.reaction_active = world.get_bool(controller, "bReactionTime") || time_dilation < 0.98f;
 
     const float target_range = object_float(controller, "CloseCombatMaxRange", 300.f);
     out.enemy_targeted = best_melee_target(world, controller, target_range) != nullptr;

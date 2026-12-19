@@ -77,10 +77,16 @@ void is_ok_to_jump(Vm& vm, Frame& f, Object*, uint8_t* result) {
 }
 
 void display_hit(Vm& vm, Frame& f, Object*, uint8_t*) {
+    // Retail TdGame.TdHudEffectManager.DisplayHit(vector HitDir, int Damage, byte DamageType).
+    Vec3 hit_dir{};
+    vm.get_struct(f, &hit_dir, sizeof hit_dir);
+    const int32_t damage = vm.get_int(f);
+    const uint8_t damage_type = vm.get_byte(f);
     vm.finish(f);
-    // Landing and damage impacts are purely HUD/camera effects. Keep the
-    // impulse timestamp for the live HUD telemetry even though the Vita port
-    // has no TdHudEffect overlay renderer yet.
+    (void)hit_dir;
+    (void)damage;
+    (void)damage_type;
+    // Record the hit impulse timestamp for live HUD blood-vignette telemetry.
     if (vm.me_state && vm.world) vm.me_state->hit_flash_time = vm.world->time();
 }
 
