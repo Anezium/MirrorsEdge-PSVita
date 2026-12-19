@@ -259,6 +259,7 @@ TEST(me_save_hud_options_navigation_fra_int_and_pause) {
     CHECK(hud.state().menu == MeHudMenu::Main);
     CHECK(hud.state().items[0] == "Continue");
     hud.enter_game();
+    hud.set_checkpoint_available(true);
     CHECK(hud.press(MeHudKey::Start) == MeHudAction::Pause);
     CHECK_EQ(hud.state().items.size(), 5u);
     CHECK(hud.state().items[3] == "Options");
@@ -280,6 +281,42 @@ TEST(me_save_hud_options_navigation_fra_int_and_pause) {
     hud.bind_profile(nullptr);
     CHECK(hud.state().menu == MeHudMenu::Main);
     CHECK(hud.press(MeHudKey::Down) == MeHudAction::None);
+}
+
+TEST(me_save_hud_tutorial_only_completes_on_level_event) {
+    amrtest::TempDir root("me-save-tutorial-XXXXXX");
+    ConfigDb db;
+    MeProfile profile;
+    MeHud hud(db, MeHudLanguage::INT);
+    hud.bind_profile(&profile, root.path);
+    hud.enter_game();
+    hud.tutorial_challenge_started(36);
+    CHECK(!profile.sp00_completed && profile.sp00_best_challenge == 0);
+    CHECK(hud.press(MeHudKey::Start) == MeHudAction::Pause);
+    CHECK_EQ(hud.state().items.size(), 4u);
+    hud.press(MeHudKey::Down);
+    CHECK(hud.press(MeHudKey::Cross) == MeHudAction::Restart);
+    CHECK(hud.press(MeHudKey::Circle) == MeHudAction::Resume);
+    profile.sp00_best_challenge = 36; // Legacy high watermark from ButtonTest.
+    for (int id : {1, 2, 0, 3, 5, 6, 8, 4, 36, 3, 38}) hud.tutorial_challenge_started(uint8_t(id));
+    CHECK_EQ(profile.sp00_best_challenge, 4);
+    CHECK(!std::filesystem::exists(me_profile_path(root.path)));
+    hud.set_checkpoint_available(true);
+    CHECK(hud.press(MeHudKey::Start) == MeHudAction::Pause);
+    hud.press(MeHudKey::Down);
+    CHECK(hud.press(MeHudKey::Cross) == MeHudAction::LastCheckpoint);
+    CHECK(hud.press(MeHudKey::Circle) == MeHudAction::Resume);
+    std::string error;
+    MeProfile saved;
+    CHECK(load_me_profile(root.path, saved, error));
+    CHECK(!saved.sp00_completed && saved.sp00_best_challenge == 4);
+    for (int id : {35, 12, 15, 17, 34, 18, 19, 37, 23, 21, 24, 33})
+        hud.tutorial_challenge_started(uint8_t(id));
+    CHECK(!profile.sp00_completed && profile.sp00_best_challenge == 33);
+    hud.chapter_complete(MeChapter::SP00);
+    CHECK(load_me_profile(root.path, saved, error));
+    CHECK(saved.sp00_completed && saved.sp00_best_challenge == 33);
+    CHECK(saved.current_chapter == MeChapter::SP01);
 }
 
 TEST(me_save_hud_immediate_persistence_and_toast) {

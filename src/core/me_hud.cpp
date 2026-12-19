@@ -309,7 +309,7 @@ void MeHud::refresh_menu() {
             return;
         }
         add(labels[Resume], MeHudAction::Resume);
-        if (!resume_only_ || checkpoint_available_) add(labels[Checkpoint], MeHudAction::LastCheckpoint);
+        if (checkpoint_available_) add(labels[Checkpoint], MeHudAction::LastCheckpoint);
         if (!resume_only_) add(labels[Restart], MeHudAction::Restart);
         add("Options", MeHudAction::Options);
         if (!resume_only_) add(labels[Quit], MeHudAction::QuitToMenu);
@@ -391,6 +391,25 @@ void MeHud::enter_game() {
     refresh_menu();
 }
 
+void MeHud::tutorial_challenge_started(uint8_t challenge) {
+    if (!profile_) return;
+    // Tutorial_p.Main_Sequence, including its fade, enable and delay links.
+    // The opening ButtonTest (36), transition (0) and wildcard events are
+    // not progress. Preserve enum values in existing v1 saves.
+    static constexpr uint8_t course[] = {
+        1, 2, 3, 5, 6, 8, 4, 9, 10, 11, 35, 12, 15, 17, 34, 18, 19, 37,
+        23, 21, 24, 25, 26, 27, 30, 31, 33
+    };
+    const auto next = std::find(std::begin(course), std::end(course), challenge);
+    if (next == std::end(course)) return;
+    const auto best = std::find(std::begin(course), std::end(course), profile_->sp00_best_challenge);
+    if (best != std::end(course) && next <= best) return;
+    profile_->sp00_best_challenge = challenge;
+    // Avoid two synchronous save-file replacements on the first frame of
+    // each new obstacle. Flush at pause or at the real completion event.
+    tutorial_progress_dirty_ = true;
+}
+
 void MeHud::chapter_complete(MeChapter chapter) {
     if (state_.menu == MeHudMenu::Complete) return;
     enter_game();
@@ -415,6 +434,7 @@ void MeHud::main_menu(bool sp01_available) {
 
 void MeHud::bind_profile(MeProfile* profile, std::string save_dir) {
     profile_ = profile;
+    tutorial_progress_dirty_ = false;
     save_dir_ = std::move(save_dir);
     save_error_.clear();
     if (!profile_ && state_.menu == MeHudMenu::Options) state_.menu = options_return_;
@@ -457,6 +477,7 @@ bool MeHud::persist_options() {
         return false;
     }
     save_error_.clear();
+    tutorial_progress_dirty_ = false;
     notify_saved(900);
     return true;
 }
@@ -526,6 +547,7 @@ MeHudAction MeHud::press(MeHudKey key) {
             return Action::Objectives;
         }
         if (key != Key::Start) return Action::None;
+        if (tutorial_progress_dirty_) persist_options();
         state_.menu = MeHudMenu::Pause;
         state_.selection = 0;
         refresh_menu();

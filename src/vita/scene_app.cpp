@@ -568,13 +568,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 if (track != previous_track) {
                     log_line(log, "SP00 live challenge frame=%d track=%d", frames + 1, track);
                     previous_track = track;
-                    if (auto* prof = hud->profile(); prof && !hud->save_dir().empty() &&
-                        track > int(prof->sp00_best_challenge)) {
-                        prof->sp00_best_challenge = uint32_t(track);
-                        if (track >= 14) prof->sp00_completed = true;
-                        std::string save_err;
-                        if (save_me_profile(hud->save_dir(), *prof, save_err)) hud->notify_saved(1200);
-                    }
+                    hud->tutorial_challenge_started(uint8_t(track));
                 }
             }
             // Charge a wall interval to the frame that just finished, not

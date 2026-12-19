@@ -76,6 +76,8 @@ public:
     void stop_subtitles();
     void tick(uint32_t elapsed_ms);
     void main_menu(bool sp01_available);
+    // ActiveMovementChallenge is a script enum, not a completion counter.
+    void tutorial_challenge_started(uint8_t challenge);
     void chapter_complete(MeChapter chapter);
     void enter_game();
     void set_resume_only(bool value) { resume_only_ = value; refresh_menu(); }
@@ -125,6 +127,7 @@ private:
     bool sp01_ = false, caption_ = false;
     bool resume_only_ = false;
     bool checkpoint_available_ = false;
+    bool tutorial_progress_dirty_ = false;
     std::vector<Cue> cues_;
     uint32_t position_ = 0, duration_ = 0;
     float blackout_hold_ = 0.f;
