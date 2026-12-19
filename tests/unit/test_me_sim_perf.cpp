@@ -184,11 +184,13 @@ TEST(me_sim_perf_sp00_live_replay) {
     int jump_hold = 0, slide_hold = 0;
     for (int i = 0; i < 600; ++i) {
         const auto pos = w.get_vec(replay.game.pawn, "Location");
-        if (!jump_started && pos.x >= -1650.f) {
+        // Take off near the ramp lip. The earlier input landed back on
+        // the approach after the gravity correction.
+        if (!jump_started && pos.x >= -950.f) {
             jump_started = true;
             jump_hold = 12;
         }
-        if (!slide_started && pos.x >= 945.f) {
+        if (!slide_started && pos.x >= 815.f) {
             slide_started = true;
             slide_hold = 34;
         }
@@ -253,6 +255,8 @@ TEST(me_sim_perf_sp00_live_replay) {
     CHECK(slide_started);
     CHECK((replay.states_seen & (1ull << 11)) != 0);
     CHECK((replay.states_seen & (1ull << 16)) != 0);
+    CHECK(w.get_byte(game_info, "ActiveMovementChallenge") == 3);
+    CHECK(pos.x > 1450.f);
     CHECK(w.event_errors().empty());
     CHECK(replay.runtime.vm->missing_natives().empty());
 }

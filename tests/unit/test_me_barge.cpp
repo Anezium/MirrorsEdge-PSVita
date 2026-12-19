@@ -142,9 +142,29 @@ TEST(me_barge_sp00_shoulder_kick_and_misses) {
     hold(42, 0, 0);
     passed();
 
+    // At either jamb the ray can hit the door while the pawn is still
+    // obstructed. A short sidestep must allow passage without another hit.
+    for (int lx : {100, 160}) {
+        restart();
+        hold(20, 0, 0, lx);
+        hold(8, MeSquare, 0);
+        CHECK_EQ(move(), 19);
+        hold(35, 0, 0);
+        CHECK_EQ(triggers(), 1);
+        CHECK_EQ(track(), 9);
+        CHECK(progress() < 0);
+        hold(6, 0, 128, lx < 128 ? 236 : 20);
+        hold(40, 0, 0);
+        passed();
+    }
+
     // The wider secondary trace may not select a door beside a missed ray.
     restart();
-    hold(20, 0, 0, 95);
+    hold(20, 0, 0, 84);
+    CHECK(progress() > -250.f);
+    const auto p = position();
+    const auto jamb = session.collision.trace(p, {p.x + dir[0] * 250, p.y + dir[1] * 250, p.z});
+    CHECK(jamb.actor && jamb.actor != ray.actor && !w.get_bool(jamb.actor, "bInteractable"));
     hold(8, MeSquare, 0);
     CHECK_EQ(move(), 17);
     hold(35, 0, 0);
