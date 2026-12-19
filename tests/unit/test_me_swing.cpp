@@ -1,4 +1,6 @@
+#include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
@@ -164,25 +166,31 @@ struct SwingTrial {
         }
     }
 
-    void grab(int lx) {
-        approach(580, lx);
+    static constexpr float takeoff_gap = 685.f;
+    bool grab(int lx) {
+        approach(takeoff_gap, lx);
         CHECK_EQ(move(), 60);
-        if (move() != 60) throw std::runtime_error("SP00 failed to grab the bar");
+        if (move() != 60) return false;
         CHECK(checkpoint("TdTutorialCheckpoint_134"));
         CHECK(w.get_object(swing(), "Volume") == bar);
         CHECK(!w.get_object(pawn(), "ActiveMovementVolume"));
         CHECK(w.get_bool(swing(), "bIsInterpolatingInto"));
         CHECK_EQ(w.get_byte(pawn(), "Physics"), w.get_byte(swing(), "PawnPhysics"));
         CHECK_NEAR(w.get_float(swing(), "SwingVelocity"), w.get_float(swing(), "MaxSwingVelocity"), .01);
-        CHECK(w.get_float(swing(), "SwingAngle") < 0.f);
+        // StartMove passes its float angle to UE3's integer Clamp(-1.2, -.7).
+        // On the lower approach the input truncates to zero.
+        const float incoming = me_swing_angle(w.get_vec(swing(), "SwingLocation"),
+                                               w.get_vec(swing(), "SwingDirection"), pos());
+        CHECK_EQ(w.get_float(swing(), "SwingAngle"), float(std::clamp(int(incoming), -1, 0)));
         // A second jump during entry is too early for HandleMoveAction.
         hold(1, MeL1, 0);
         hold(1);
         CHECK_EQ(move(), 60);
+        return move() == 60;
     }
 
     void turn_and_drop() {
-        grab(128);
+        if (!grab(128)) return;
         hold(hz / 3, 0, 0);
         CHECK(!w.get_bool(swing(), "bIsInterpolatingInto"));
         CHECK_EQ(w.get_byte(pawn(), "MoveActionHint"), 3);
@@ -233,7 +241,7 @@ struct SwingTrial {
     }
 
     void release(int lx, float threshold) {
-        grab(lx);
+        if (!grab(lx)) return;
         auto* m = swing();
         for (int i = 0; i < hz && w.get_float(m, "SwingAngle") < threshold; ++i) hold(1, 0, 0);
         CHECK(w.get_float(m, "SwingAngle") >= threshold);
@@ -266,8 +274,26 @@ struct SwingTrial {
         }
         CHECK(falling && reached);
         CHECK_NEAR(w.get_float(pawn(), "GravityModifier"), 1, .001);
-        std::printf("SP00 Swing %d Hz lx=%d grip=%.1f,%.1f angle=%.3f release=%.1f,%.1f,%.1f ladder=%d\n",
-                    hz, lx, grip.x, grip.y, angle, v.x, v.y, v.z, reached);
+        // In builds with ladder traversal, follow the same input through
+        // IntoClimb and the tutorial's own handoff to EMC_Climb.
+        auto* rung = w.linker().find_function(ladder->cls, names().make("GetLadderLocation"));
+        if (rung && w.vm().native_of(rung)) {
+            bool mounting = move() == 22;
+            for (int i = 0; i < hz && move() != 21; ++i) {
+                hold(1, 0, 0);
+                mounting |= move() == 22;
+            }
+            CHECK(mounting);
+            CHECK_EQ(move(), 21);
+            // A lower grab still has to climb into the last checkpoint.
+            const auto start = pos();
+            hold(hz / 2, 0, 0);
+            CHECK(pos().z > start.z);
+            CHECK_EQ(w.get_byte(g.game, "ActiveMovementChallenge"), 12);
+        }
+        std::printf("SP00 Swing %d Hz lx=%d grip=%.1f,%.1f angle=%.3f release=%.1f,%.1f,%.1f ladder=%d move=%d challenge=%d\n",
+                    hz, lx, grip.x, grip.y, angle, v.x, v.y, v.z, reached, move(),
+                    int(w.get_byte(g.game, "ActiveMovementChallenge")));
     }
 };
 }  // namespace
@@ -306,7 +332,7 @@ TEST(me_swing_sp00_vita_pad) {
         CHECK(!test.checkpoint("TdTutorialCheckpoint_134"));
         test.start();
         // Same takeoff as a successful run, beyond the end of the bar.
-        test.approach(580, 0, hz * 28 / 30);
+        test.approach(SwingTrial::takeoff_gap, 0, hz * 28 / 30);
         CHECK(test.move() != 60);
         CHECK(!test.checkpoint("TdTutorialCheckpoint_134"));
         CHECK(!world.get_object(test.pawn(), "ActiveMovementVolume"));
