@@ -400,6 +400,36 @@ bool find_floor(World& w, CollisionWorld& cw, Object* pawn, const PawnShape& s,
     return true;
 }
 
+// A pawn restored inside the roof can straddle two convex faces whose
+// nearest escape planes point in opposite directions. A downward sweep
+// then reports their sides instead of the floor. Require the actual
+// walking surface between the centre and the feet before lifting. The
+// PC moves up by 2.15 when floor distance is zero (0x012c0110).
+bool recover_me_floor(World& w, CollisionWorld& cw, Object* pawn, const PawnShape& shape,
+                      const Vec3& start, const Vec3& loc, SweepHit& floor) {
+    const auto filter = blocking_volume_trace_filter(pawn);
+    const auto query = pawn_collision_query(w, pawn, filter);
+    const float walkable = walkable_floor_z(w, pawn);
+    auto overlaps = [&](Vec3 p, SweepHit& hit) {
+        const Vec3 feet{p.x, p.y, p.z - shape.half_height + kContactSkin};
+        return cw.line_trace(p, feet, {}, &hit, nullptr, walkable, true,
+                             SweepContact::Blocking, &query) && hit.time > 0.f;
+    };
+    SweepHit inside, previous;
+    if (!overlaps(loc, inside)) return false;
+    // Never use the correction to enter a new obstacle.
+    if ((loc.x != start.x || loc.y != start.y || loc.z != start.z) &&
+        (!overlaps(start, previous) || previous.actor != inside.actor ||
+         previous.component != inside.component)) return false;
+    const float depth = inside.location.z + shape.half_height - loc.z;
+    const Vec3 lift{0, 0, std::min(depth, 2.15f)};
+    SweepHit ceiling;
+    if (trace_move(w, &cw, pawn, loc, lift, shape, &ceiling)) return false;
+    floor = inside;
+    floor.location = vadd(loc, lift);
+    return true;
+}
+
 struct SlideResult {
     bool full = true;
     int walls = 0;
@@ -1063,7 +1093,13 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
     }
 
     SweepHit floor;
-    if (cw && find_floor(w, *cw, pawn, s, loc, &floor)) {
+    bool found_floor = cw && find_floor(w, *cw, pawn, s, loc, &floor);
+    // At a seam a neighbouring, lower roof can replace the missing
+    // floor even while the pawn intersects the upper one.
+    if (cw && me && (!found_floor || floor.depth > kMaxLift || w.get_object(pawn, "Base") != floor.actor) &&
+        w.get_bool(pawn, "bCollideWorld") && recover_me_floor(w, *cw, pawn, s, start, loc, floor))
+        found_floor = true;
+    if (found_floor) {
         loc.z = floor.location.z;
         info->on_floor = true;
         info->floor_normal = floor.normal;

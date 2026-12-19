@@ -176,6 +176,18 @@ TEST(me_walking_sp00_stairs_in_both_directions) {
         for (int i = 0; i < 35 && r.pos().y < -7490; ++i) r.tick(132, 68);
         CHECK(r.walking() && r.pos().y >= -7490);
 
+        // The archived centres were 48 units inside the roof, with the
+        // footprint spanning a second roof and the side of the stairway.
+        // Restore the old pose directly to exercise a start in overlap.
+        for (int stick : {103, 132}) {
+            const float x = stick == 103 ? 2989.5f : 2989.6f;
+            r.start({x, -7545.3f, 5920}, 100.42f);
+            CHECK_NEAR(r.pos().z, 5882.f, .1f);
+            r.w.set_vec(r.game.pawn, "Location", {x, -7545.3f, 5834});
+            for (int i = 0; i < 22; ++i) r.tick(stick, stick == 103 ? 0 : 68);
+            CHECK(r.walking() && r.pos().y > -7490.f);
+        }
+
         // Cross the diagonal plank off centre in both directions. An
         // in-plane triangle edge used to act as a wall on its top face.
         for (int side : {1, -1}) {
@@ -191,11 +203,12 @@ TEST(me_walking_sp00_stairs_in_both_directions) {
             CHECK((r.pos().y - target) * side >= 0);
         }
 
-        for (float x : {2820.f, 3060.f}) {
+        for (float x : {2820.f, 3014.f, 3060.f}) {
             r.start({x, -7770, 5900}, 90);
             for (int i = 0; i < 34; ++i) r.tick();
             CHECK(r.walking() && r.info().wall_hits > 0);
-            CHECK_NEAR(r.pos().y, -7553.2f, 1.f);
+            // The inner post is level with the old stop at the seam.
+            CHECK_NEAR(r.pos().y, x == 3014.f ? -7545.2f : -7553.2f, 1.f);
             CHECK(r.info().last_wall_normal.y < -.9f);
             for (int i = 0; i < 18; ++i) r.tick(128, 255);
             CHECK(r.pos().y < -7600);
@@ -285,6 +298,24 @@ TEST(me_walking_sp00_step_limits_and_headroom) {
         cross(step + 1, 0, false);
         cross(15, 20, true);
         cross(25, 20, false);
+
+        // A restored overlap may only be lifted through clear space.
+        // The recovery never grants the same rise on a normal approach.
+        cross(48, 0, false);
+        for (bool ceiling : {false, true}) {
+            TestScene test;
+            test.scene.geometry.add_box({0, 0, -100}, {300, 300, 100});
+            const float start = shape.z - 48.f;
+            const float headroom = 6.f;
+            if (ceiling) test.scene.geometry.add_box({0, 0, start + shape.z + headroom + 10}, {300, 300, 10});
+            test.use();
+            r.w.set_vec(pawn, "Location", {0, 0, start});
+            r.w.set_vec(pawn, "Velocity", {});
+            r.w.set_vec(pawn, "Acceleration", {});
+            for (int i = 0; i < 16; ++i) tick_pawn(r.w, pawn, r.dt);
+            if (ceiling) CHECK(r.pos().z <= start + headroom + .01f);
+            else CHECK_NEAR(r.pos().z, shape.z, .1f);
+        }
     });
 }
 
