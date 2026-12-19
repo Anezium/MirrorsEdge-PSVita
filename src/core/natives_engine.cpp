@@ -4556,13 +4556,9 @@ void n_IsDoingSpecialMove(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 // `self` is the candidate enemy Pawn and `pri` is the querier's PlayerReplicationInfo.
 // Follows UE3 APawn::IsValidEnemyTargetFor: reject dead/non-live pawns and self-PRI;
 // when either side lacks a PRI honor bNoPRIisEnemy; otherwise compare Team refs.
-void n_IsValidEnemyTargetFor(Vm& vm, Frame& f, Object* self, uint8_t* r) {
-    Object* pri = vm.get_object(f);
-    const bool no_pri_is_enemy = vm.get_bool(f);
-    vm.finish(f);
-    World& w = W(vm, f);
+bool valid_enemy_target(World& w, Object* self, Object* pri, bool no_pri_is_enemy) {
     bool valid = false;
-    Class* pawn_cls = vm.linker().find_class("Engine.Pawn");
+    Class* pawn_cls = w.linker().find_class("Engine.Pawn");
     if (self && w.is_live(self) && pawn_cls && self->is_a(pawn_cls)) {
         double health = 1.0;
         if (Property* p = w.prop_of(self, "Health"); p && self->props) {
@@ -4596,7 +4592,14 @@ void n_IsValidEnemyTargetFor(Vm& vm, Frame& f, Object* self, uint8_t* r) {
             }
         }
     }
-    if (r) put_bool(r, valid);
+    return valid;
+}
+
+void n_IsValidEnemyTargetFor(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Object* pri = vm.get_object(f);
+    const bool no_pri_is_enemy = vm.get_bool(f);
+    vm.finish(f);
+    if (r) put_bool(r, valid_enemy_target(W(vm, f), self, pri, no_pri_is_enemy));
 }
 
 void n_IsAliveAndWell(Vm& vm, Frame& f, Object* self, uint8_t* r) {
@@ -6258,6 +6261,63 @@ void n_ReattachComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
              "component scene and bWillReattach are not simulated");
 }
 
+// PC execPickTarget 0xadb730 -> 0xfa54d0. A pitch correction can supply
+// a fallback until the first direct match, without raising the aim threshold.
+void n_PickTarget(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Object* type = vm.get_object(f);
+    uint8_t a[4]{}, d[4]{};
+    auto* aim = vm.get_ref(f, a);
+    auto* dist = vm.get_ref(f, d);
+    Vec3 dir{}, start{};
+    vm.get_struct(f, &dir, sizeof dir);
+    vm.get_struct(f, &start, sizeof start);
+    const float range = vm.get_float(f);
+    vm.finish(f);
+    World& w = W(vm, f);
+    float threshold;
+    std::memcpy(&threshold, aim, sizeof threshold);
+    if (r) put_object(r, nullptr);
+    if (threshold >= 1.f || w.get_byte(self, "Role") < 3) return;
+    auto* controllers = w.linker().find_class("Engine.Controller");
+    auto* cls = type && type->kind == ObjKind::Class ? static_cast<Class*>(type)
+                                                    : w.linker().find_class("Engine.Pawn");
+    if (!controllers || !cls) return;
+    auto* own = w.get_object(self, "Pawn");
+    auto* pri = w.get_object(self, "PlayerReplicationInfo");
+    const float floor = 3.f * threshold - 2.f;
+    const float horizontal = detmath::sqrt(dir.x * dir.x + dir.y * dir.y);
+    Object* best = nullptr;
+    size_t cursor = 0;
+    while (auto* controller = w.next_actor_of_class(controllers, &cursor)) {
+        auto* pawn = w.get_object(controller, "Pawn");
+        if (!pawn || pawn == own || !w.is_live(controller) || !pawn->is_a(cls) ||
+            !w.get_bool(pawn, "bProjTarget") || w.get_object(pawn, "DrivenVehicle") ||
+            !valid_enemy_target(w, pawn, pri, true)) continue;
+        const Vec3 center = w.get_vec(pawn, "Location");
+        const Vec3 delta = vec_sub(center, start);
+        const float dot = vec_dot(dir, delta);
+        const float squared = vec_dot(delta, delta);
+        if (!(dot > 0.f && squared < range * range)) continue;
+        const float distance = detmath::sqrt(squared);
+        const float score = dot / distance;
+        const bool direct = score > threshold;
+        if (!direct && (best || score <= floor || horizontal <= 0.f ||
+            (dir.x * delta.x + dir.y * delta.y) / horizontal / distance <= threshold)) continue;
+        Vec3 eyes = center;
+        eyes.z += w.get_float(pawn, "BaseEyeHeight");
+        CollisionHit hit;
+        if (trace_geometry(&hit, direct ? eyes : center, start, {}) &&
+            trace_geometry(&hit, direct ? center : eyes, start, {})) continue;
+        if (direct) {
+            threshold = score;
+            std::memcpy(aim, &score, sizeof score);
+        }
+        std::memcpy(dist, &distance, sizeof distance);
+        best = pawn;
+    }
+    if (r) put_object(r, best);
+}
+
 // AController::LineOfSightTo (native 514): a world trace from the view point
 // (the optional chkLocation, else the view target's location plus eye height
 // for the pawn) to the target's location; clear, or hitting only the target,
@@ -7578,6 +7638,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.Actor.SetRelativeLocation", n_SetRelativeLocation),
         NATIVE_CASE("Engine.Actor.SetRelativeRotation", n_SetRelativeRotation),
         NATIVE_CASE("Engine.Actor.ReattachComponent", n_ReattachComponent),
+        NATIVE_CASE("Engine.Controller.PickTarget", n_PickTarget),
         NATIVE_CASE("Engine.Controller.LineOfSightTo", n_LineOfSightTo),
         NATIVE_CASE("Engine.Controller.CanSeeByPoints", n_CanSeeByPoints),
         NATIVE_CASE("Engine.Controller.RouteCache_Empty", n_RouteCacheEmpty),
