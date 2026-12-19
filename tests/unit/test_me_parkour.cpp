@@ -281,6 +281,14 @@ static void check_sp00_falling_ledge(const char* data, const char* alc, int hz, 
         CHECK(state != 11);
         const auto pos = w.get_vec(pawn, "Location");
         if (state == 2 && fall < 0) fall = i;
+        if (!near) {
+            // The first walking substep discovers the missing floor. Every
+            // subsequent one uses the same free-flight gravity as Jump.
+            const float t = (i + 1) * pad.dt - 1.f / 60;
+            CHECK(state == 2 && w.get_byte(pawn, "OldMovementState") == 1);
+            CHECK_NEAR(w.get_vec(pawn, "Velocity").z, -1600.f * t, .05f);
+            CHECK_NEAR(pos.z, 5890.f - 800.f * t * t, .05f);
+        }
         if (state == 14 && align < 0) align = i;
         if (state == 3 && hang < 0) {
             hang = i;

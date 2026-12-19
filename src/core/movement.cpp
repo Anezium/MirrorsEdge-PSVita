@@ -1115,9 +1115,12 @@ float phys_falling(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
     // integration with 2*g. Avoid differencing rounded world coordinates.
     const auto launch = state == 2 ? previous : state;
     if (state == 11 && info->on_floor) info->wall_approach = me_jump_at_wall(w, pawn);
-    const bool free_jump = (launch == 33 || (launch == 11 && !info->wall_approach)) &&
+    // Walking off the roof enters the same free fall without a jump
+    // impulse. Keep move-specific handling for vaults and wall approaches.
+    const bool walk_off = state == 2 && previous == 1;
+    const bool free_fall = (walk_off || launch == 33 || (launch == 11 && !info->wall_approach)) &&
                            pawn->is_a(w.linker().find_class("TdGame.TdPlayerPawn"));
-    const float gz = free_jump ? 2.f * me_pawn_gravity_z(w, pawn)
+    const float gz = free_fall ? 2.f * me_pawn_gravity_z(w, pawn)
                                : me ? actor_gravity_z(w, pawn) : gravity_z(w, pawn);
     const float terminal = terminal_velocity(w, pawn);
     const bool spring = state == 7 || (state == 2 && previous == 7);
