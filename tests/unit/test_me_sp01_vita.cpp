@@ -454,7 +454,7 @@ TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
     size_t bots = 0, helicopters = 0;
     for (size_t row = 0; row < cast.live_npc_count(); ++row) {
         const auto& npc = cast.live_npc(row);
-        CHECK(npc.mesh < cast.npc_mesh_count());
+        CHECK(npc.mesh >= 0 && size_t(npc.mesh) < cast.npc_mesh_count());
         CHECK(std::isfinite(npc.distance_sq));
         for (float v : npc.placement.m) CHECK(std::isfinite(v));
         if (npc.kind == Sp01NpcMeshKind::Helicopter) ++helicopters;
@@ -468,7 +468,7 @@ TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
     CHECK(helicopters == 1);
 
     // The factories cover the whole chapter, so the nearest spawned cops are
-    // correctly beyond the adapter's 150 m draw distance at Edge_Start. Move
+    // correctly beyond the adapter's draw distance at Edge_Start. Move
     // the pawn beside one bound cop for one capture, then restore the exact
     // story position before driving the Pt1 -> Pt2 transition.
     if (pawn && near_actor) {
@@ -515,6 +515,77 @@ TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
         }
     }
     CHECK(nonzero_npc_vertex);
+
+    // Stress the worst case: every factory cop is in melee range, so all are
+    // due on every capture. No simulation ticks while the actors are moved.
+    const auto anchor = w.get_vec(pawn, "Location");
+    std::vector<size_t> squad;
+    std::vector<Vec3> saved;
+    size_t max_vertices = 0;
+    for (size_t i = 0; i < cast.live_npc_count(); ++i) {
+        const auto& row = cast.live_npc(i);
+        max_vertices = std::max(max_vertices, npc_storage[i].size());
+        if (row.kind == Sp01NpcMeshKind::Celeste || row.kind == Sp01NpcMeshKind::Helicopter) continue;
+        squad.push_back(i);
+        saved.push_back(w.get_vec(row.actor, "Location"));
+        w.set_vec(row.actor, "Location", {anchor.x + 50.f + 20.f * float(i), anchor.y, anchor.z});
+    }
+    CHECK_EQ(squad.size(), Sp01VitaCharacters::kMaxLiveBots);
+    std::vector<uint64_t> serial(cast.live_npc_count());
+    std::vector<size_t> updates(cast.live_npc_count());
+    size_t peak = 0, cached_frames = 0;
+    const size_t frames = 2 * cast.live_npc_count();
+    for (size_t frame = 0; frame < frames; ++frame) {
+        for (size_t i = 0; i < serial.size(); ++i) serial[i] = cast.npc_skin_serial(i);
+        for (auto i : squad) w.set_float(cast.live_npc(i).actor, "LastRenderTime", -1.f);
+        CHECK(session.capture_characters(why));
+        auto previous = npc_storage;
+        for (auto& buffer : npc_storage) std::fill(buffer.begin(), buffer.end(), AliceDrawVertex{});
+        CHECK(cast.skin_multi(arms.data(), legs.data(), npc_out.data(), npc_out.size()));
+        size_t changed = 0, vertices = 0;
+        for (size_t i = 0; i < serial.size(); ++i) {
+            if (serial[i] == cast.npc_skin_serial(i)) continue;
+            ++changed;
+            ++updates[i];
+            vertices += npc_storage[i].size();
+        }
+        peak = std::max(peak, vertices);
+        CHECK(changed <= 3);
+        CHECK_EQ(vertices, cast.last_npc_skin_vertices());
+        CHECK(vertices <= 3 * max_vertices);
+        for (auto i : squad) {
+            const auto& row = cast.live_npc(i);
+            if (frame >= cast.live_npc_count()) CHECK(row.visible);
+            if (!row.visible) continue;
+            CHECK_NEAR(w.get_float(row.actor, "LastRenderTime"), w.time(), 1e-4);
+            if (serial[i] == cast.npc_skin_serial(i)) {
+                CHECK(std::memcmp(previous[i].data(), npc_out[i], previous[i].size() * sizeof(AliceDrawVertex)) == 0);
+                ++cached_frames;
+            }
+        }
+    }
+    CHECK(cached_frames > 0);
+    for (auto i : squad) CHECK(updates[i] >= 2);
+    if (!squad.empty()) CHECK_EQ(updates[squad.front()], frames);
+    std::printf("    npc stagger frames=%zu peak_vertices=%zu cached_draws=%zu\n", frames, peak, cached_frames);
+    PlayerCameraPOV pov;
+    const bool have_view = w.local_player() && w.local_player()->camera_pov(&pov);
+    CHECK(have_view);
+    if (!squad.empty() && have_view) {
+        const auto forward = quat_rotate(quat_from_rot(pov.rotation), {1, 0, 0});
+        const auto i = squad.front();
+        auto* actor = cast.live_npc(i).actor;
+        w.set_vec(actor, "Location", {pov.location.x - forward.x * 2000, pov.location.y - forward.y * 2000,
+                                       pov.location.z - forward.z * 2000});
+        w.set_float(actor, "LastRenderTime", -1.f);
+        const auto before = cast.npc_skin_serial(i);
+        CHECK(session.capture_characters(why));
+        CHECK(!cast.live_npc(i).visible);
+        CHECK(cast.skin_multi(arms.data(), legs.data(), npc_out.data(), npc_out.size()));
+        CHECK_EQ(before, cast.npc_skin_serial(i));
+        CHECK_EQ(w.get_float(actor, "LastRenderTime"), -1.f);
+    }
+    for (size_t j = 0; j < squad.size(); ++j) w.set_vec(cast.live_npc(squad[j]).actor, "Location", saved[j]);
 
     auto* hud_before = session.hud();
     CHECK(pawn && w.is_live(pawn));

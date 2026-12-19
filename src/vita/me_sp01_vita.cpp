@@ -1,6 +1,7 @@
 #include "vita/me_sp01_vita.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <fstream>
@@ -121,11 +122,6 @@ bool hidden_npc(World& w, Object* actor, Object* component) {
            (component && w.get_bool(component, "HiddenGame"));
 }
 
-void copy_skinned(const AliceDrawVertex* src, AliceDrawVertex* dst, size_t n) {
-    if (!src || !dst || !n) return;
-    std::memcpy(dst, src, n * sizeof(AliceDrawVertex));
-}
-
 bool pt1_only_map(const std::string& name) {
     static const char* const names[] = {
         "Edge_Pt1_CS", "Edge_Pt1", "Edge_Pt1_Art", "Edge_Pt1_Lw",
@@ -139,23 +135,20 @@ struct Sp01SkinSegment {
     const std::vector<Mat4>* palette;
     const std::vector<float>* normals;
     AliceDrawVertex* out;
-    size_t count;
-    const AliceDrawVertex* copy = nullptr;
+    AliceDrawVertex* cache;
 };
 
-void skin_sp01_span(const Sp01SkinSegment* segments, size_t count, size_t lo, size_t hi) {
-    size_t base = 0;
+// Split each mesh so both workers get half the skinning and half the copies.
+// Populate the CPU cache first: never read back the GPU-visible draw buffer.
+void skin_sp01_half(const Sp01SkinSegment* segments, size_t count, bool second) {
     for (size_t i = 0; i < count; ++i) {
         const auto& s = segments[i];
-        const size_t b = std::max(lo, base), e = std::min(hi, base + s.count);
-        if (b < e) {
-            if (s.copy) {
-                std::copy(s.copy + (b - base), s.copy + (e - base), s.out + (b - base));
-            } else {
-                alice_skin_vertices_range(*s.mesh, *s.palette, *s.normals, s.out, b - base, e - base);
-            }
-        }
-        base += s.count;
+        const size_t n = s.mesh->vertices.size();
+        const size_t begin = second ? n / 2 : 0, end = second ? n : n / 2;
+        if (begin == end) continue;
+        if (s.palette)
+            alice_skin_vertices_range(*s.mesh, *s.palette, *s.normals, s.cache ? s.cache : s.out, begin, end);
+        if (s.cache) std::memcpy(s.out + begin, s.cache + begin, (end - begin) * sizeof(AliceDrawVertex));
     }
 }
 
@@ -172,9 +165,9 @@ bool sp01_live_flag_present(const std::string& root) {
     return file_present(root + "/sp01_z0/live.flag");
 }
 
-constexpr float kSp01NpcNearSq = 1500.f * 1500.f;
-constexpr float kSp01NpcDrawSq = 15000.f * 15000.f;
-constexpr double kSp01NpcFarRate = 20.0;
+constexpr float kSp01NpcNearSq = 1200.f * 1200.f;
+constexpr float kSp01NpcMidSq = 4000.f * 4000.f;
+constexpr float kSp01NpcDrawSq = 12000.f * 12000.f;
 
 bool cooked_skeleton_matches(const AliceMesh& cooked, const SkelMesh& live) {
     if (cooked.bones.size() != live.bones.size()) return false;
@@ -218,7 +211,9 @@ void Sp01VitaCharacters::bind_npcs(World& w, bool force) {
         if (--npc_rescan_frames_ > 0) return;
     }
     revision_ = w.actor_list_revision();
+    auto previous = std::move(live_npcs_);
     live_npcs_.clear();
+    live_npcs_.reserve(kMaxLiveNpcs);
     if (npcs.empty()) {
         npc_runtime_.clear();
         visible.assign(1, 0);
@@ -335,7 +330,21 @@ void Sp01VitaCharacters::bind_npcs(World& w, bool force) {
     const bool helicopter_missing = potential_helicopters != 0 && helicopters.empty();
     if (bound_bots < wanted_bots || helicopter_missing) npc_rescan_frames_ = 30;
     else npc_rescan_frames_ = potential_bots > kMaxLiveBots ? 300 : 0;
-    npc_runtime_.assign(live_npcs_.size(), NpcRuntime{});
+    // Actor-list revisions can be unrelated to this cast. Preserve poses and
+    // world-space vertices across distance reordering, never across rig swaps.
+    auto old_runtime = std::move(npc_runtime_);
+    npc_runtime_.clear();
+    npc_runtime_.resize(live_npcs_.size());
+    for (size_t i = 0; i < live_npcs_.size(); ++i) {
+        auto& row = live_npcs_[i];
+        for (size_t j = 0; j < previous.size(); ++j) {
+            const auto& old = previous[j];
+            if (old.actor != row.actor || old.component != row.component || old.mesh != row.mesh) continue;
+            npc_runtime_[i] = std::move(old_runtime[j]);
+            row.placement = old.placement;
+            break;
+        }
+    }
     visible.assign(std::max<size_t>(1, live_npcs_.size()), 0);
 }
 
@@ -345,6 +354,8 @@ bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& err
     npc_rigs_.clear();
     live_npcs_.clear();
     npc_runtime_.clear();
+    npc_cursor_ = 0;
+    last_npc_skin_vertices_ = 0;
     visible.clear();
     if (!load_alice_mesh(dir + "/faith-upper.vsk", &upper, &error) ||
         !load_alice_mesh(dir + "/faith-lower.vsk", &parts[0], &error)) return false;
@@ -435,29 +446,76 @@ bool Sp01VitaCharacters::capture(World& w) {
     bind_npcs(w);
     const double now = w.time();
     Vec3 anchor{placement_.m[12], placement_.m[13], placement_.m[14]};
-    if (auto* player = w.local_player())
+    auto* player = w.local_player();
+    if (player)
         if (Object* pawn = w.get_object(player->controller(), "Pawn")) anchor = w.get_vec(pawn, "Location");
+    PlayerCameraPOV view;
+    const bool camera = player && player->camera_pov(&view);
+    const Vec3 forward = quat_rotate(quat_from_rot(view.rotation), {1, 0, 0});
+    std::array<bool, kMaxLiveNpcs> due{};
     for (size_t i = 0; i < live_npcs_.size(); ++i) {
         Sp01LiveNpc& row = live_npcs_[i];
         NpcRuntime& runtime = npc_runtime_[i];
+        runtime.selected = false;
+        bool behind = false;
         if (row.actor) {
             const Vec3 p = w.get_vec(row.actor, "Location");
             const float x = p.x - anchor.x, y = p.y - anchor.y, z = p.z - anchor.z;
             row.distance_sq = x*x + y*y + z*z;
+            // Leave room for body extent, melee and camera lag after a teleport.
+            if (camera && row.distance_sq > 300.f * 300.f &&
+                row.kind != Sp01NpcMeshKind::Helicopter && row.kind != Sp01NpcMeshKind::Celeste) {
+                const float depth = (p.x - view.location.x) * forward.x +
+                                    (p.y - view.location.y) * forward.y +
+                                    (p.z - view.location.z) * forward.z;
+                behind = depth < -200.f;
+            }
         }
         row.live_pose = !runtime.pose.empty() && runtime.component_pose;
         row.fallback_pose = !runtime.pose.empty() && !runtime.component_pose;
         row.visible = row.mesh >= 0 && size_t(row.mesh) < npcs.size() && row.actor && row.component &&
-                      !hidden_npc(w, row.actor, row.component) &&
-                      (row.kind == Sp01NpcMeshKind::Helicopter || row.distance_sq <= kSp01NpcDrawSq);
-        if (i < visible.size()) visible[i] = row.visible ? 1 : 0;
+                      !behind && (row.kind == Sp01NpcMeshKind::Helicopter || row.distance_sq <= kSp01NpcDrawSq) &&
+                      !hidden_npc(w, row.actor, row.component);
+        due[i] = row.visible && (row.distance_sq <= kSp01NpcNearSq ||
+                                 !runtime.skinned_serial || now >= runtime.next_capture);
+    }
+
+    // Keep the closest two actors responsive. At least one slot rotates
+    // through all other due rows, even when the whole squad is within reach.
+    size_t remaining = kNpcSkinBudget;
+    while (remaining > 1) {
+        size_t closest = live_npcs_.size();
+        for (size_t i = 0; i < live_npcs_.size(); ++i) {
+            if (!due[i] || live_npcs_[i].distance_sq > kSp01NpcNearSq) continue;
+            if (closest == live_npcs_.size() || live_npcs_[i].distance_sq < live_npcs_[closest].distance_sq)
+                closest = i;
+        }
+        if (closest == live_npcs_.size()) break;
+        npc_runtime_[closest].selected = true;
+        due[closest] = false;
+        --remaining;
+    }
+    for (size_t n = 0; remaining && n < live_npcs_.size(); ++n) {
+        const size_t i = npc_cursor_ % live_npcs_.size();
+        npc_cursor_ = i + 1;
+        if (!due[i]) continue;
+        npc_runtime_[i].selected = true;
+        --remaining;
+    }
+
+    for (size_t i = 0; i < live_npcs_.size(); ++i) {
+        auto& row = live_npcs_[i];
+        auto& runtime = npc_runtime_[i];
+        // A newly bound row has no vertices to draw until its first turn.
+        row.visible = row.visible && (runtime.selected || runtime.skinned_serial);
+        visible[i] = row.visible;
         if (!row.visible) continue;
         // Feed rendered NPC visibility back to UnrealScript's MaintainEnemyList /
         // GetHumanTarget (needed for live disarm targeting on Vita).
         w.set_float(row.actor, "LastRenderTime", float(now));
 
-        const bool due = row.distance_sq <= kSp01NpcNearSq || runtime.pose.empty() || now >= runtime.next_capture;
-        if (!due) continue;
+        if (!runtime.selected) continue;
+        row.live_pose = row.fallback_pose = false;
         AliceMesh& cooked = npcs[size_t(row.mesh)];
         NpcRig& rig = npc_rigs_[size_t(row.mesh)];
         auto* live_tree = component_mesh(w, row.component) ? animtree_runtime(w, row.component) : nullptr;
@@ -473,10 +531,8 @@ bool Sp01VitaCharacters::capture(World& w) {
             live_tree = animtree_runtime(w, row.component);
             live_mesh = live_tree ? live_tree->mesh() : nullptr;
         }
-        bool live = false;
         if (live_tree && live_mesh && cooked_skeleton_matches(cooked, *live_mesh) &&
             live_tree->render_bones(&runtime.pose) && runtime.pose.size() == cooked.bones.size()) {
-            live = true;
             runtime.component_pose = true;
             row.live_pose = true;
         } else if (rig.has_anim) {
@@ -500,39 +556,28 @@ bool Sp01VitaCharacters::capture(World& w) {
             const auto* mr = live_mesh->rot_origin;
             placed = mesh_matrix(w, row.component, live_mesh->mesh_origin, {mr[0], mr[1], mr[2]}, row.placement);
         }
-        if (!placed) {
-            row.placement = fallback_actor_matrix(w, row.actor);
-            placed = true;
-        }
-        if (!placed) {
-            row.visible = false;
-            if (i < visible.size()) visible[i] = 0;
-            continue;
-        }
+        if (!placed) row.placement = fallback_actor_matrix(w, row.actor);
         ++runtime.pose_serial;
-        if (row.distance_sq > kSp01NpcNearSq)
-            runtime.next_capture = std::floor(now * kSp01NpcFarRate) / kSp01NpcFarRate + 1.0 / kSp01NpcFarRate;
+        runtime.next_capture = now + (row.distance_sq <= kSp01NpcMidSq ? 1.0 / 15 : 1.0 / 8);
     }
     return true;
 }
 
 bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs,
                                     AliceDrawVertex* const* npc_outputs, size_t npc_output_count) {
+    last_npc_skin_vertices_ = 0;
     if (!arms || !legs || pose_.empty() || !workers_) return false;
     palette_.resize(pose_.size());
     for (size_t i = 0; i < pose_.size(); ++i)
         palette_[i] = mat4_mul(placement_, mat4_mul(mat4_from_xform(pose_[i]), upper.bones[i].inv_bind));
     alice_normal_palette(palette_, &normals_);
 
-    std::vector<Sp01SkinSegment> segments;
-    segments.reserve(2 + live_npcs_.size());
-    segments.push_back({&upper, &palette_, &normals_, arms, upper.vertices.size(), nullptr});
-    segments.push_back({&parts[0], &palette_, &normals_, legs, parts[0].vertices.size(), nullptr});
-    struct Dirty {
-        size_t instance;
-        const AliceDrawVertex* out;
-    };
-    std::vector<Dirty> dirty;
+    std::array<Sp01SkinSegment, 2 + kMaxLiveNpcs> segments;
+    size_t count = 0;
+    segments[count++] = {&upper, &palette_, &normals_, arms, nullptr};
+    segments[count++] = {&parts[0], &palette_, &normals_, legs, nullptr};
+    std::array<NpcRuntime*, kNpcSkinBudget> dirty;
+    size_t dirty_count = 0;
     const size_t rows = std::min(live_npcs_.size(), npc_output_count);
     for (size_t i = 0; i < rows; ++i) {
         Sp01LiveNpc& row = live_npcs_[i];
@@ -547,7 +592,8 @@ bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs
             runtime.cached.resize(mesh.vertices.size());
             runtime.skinned_serial = 0;
         }
-        if (runtime.skinned_serial != runtime.pose_serial) {
+        if (runtime.selected && runtime.skinned_serial != runtime.pose_serial) {
+            last_npc_skin_vertices_ += mesh.vertices.size();
             runtime.palette.resize(mesh.bones.size());
             if (runtime.component_pose) {
                 for (size_t bone = 0; bone < mesh.bones.size(); ++bone)
@@ -557,24 +603,16 @@ bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs
                 alice_skin_palette(mesh, runtime.pose, row.placement, &runtime.palette);
             }
             alice_normal_palette(runtime.palette, &runtime.normals);
-            segments.push_back({&mesh, &runtime.palette, &runtime.normals, out, mesh.vertices.size(), nullptr});
-            dirty.push_back({i, out});
+            segments[count++] = {&mesh, &runtime.palette, &runtime.normals, out, runtime.cached.data()};
+            dirty[dirty_count++] = &runtime;
         } else {
-            segments.push_back({&mesh, &runtime.palette, &runtime.normals, out, mesh.vertices.size(),
-                                runtime.cached.data()});
+            segments[count++] = {&mesh, nullptr, nullptr, out, runtime.cached.data()};
         }
     }
 
-    size_t total = 0;
-    for (const auto& segment : segments) total += segment.count;
-    const size_t half = total / 2;
-    workers_->run_auxiliary([&] { skin_sp01_span(segments.data(), segments.size(), 0, half); },
-                            [&] { skin_sp01_span(segments.data(), segments.size(), half, total); });
-    for (const Dirty& row : dirty) {
-        NpcRuntime& runtime = npc_runtime_[row.instance];
-        copy_skinned(row.out, runtime.cached.data(), runtime.cached.size());
-        runtime.skinned_serial = runtime.pose_serial;
-    }
+    workers_->run_auxiliary([&] { skin_sp01_half(segments.data(), count, false); },
+                            [&] { skin_sp01_half(segments.data(), count, true); });
+    for (size_t i = 0; i < dirty_count; ++i) dirty[i]->skinned_serial = dirty[i]->pose_serial;
     return true;
 }
 

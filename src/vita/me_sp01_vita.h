@@ -86,6 +86,7 @@ class Sp01VitaCharacters {
 public:
     static constexpr size_t kMaxLiveBots = 8;
     static constexpr size_t kMaxLiveNpcs = 10;  // 8 bots + helicopter + Celeste
+    static constexpr size_t kNpcSkinBudget = 3;
 
     bool load(World& world, const std::string& dir, std::string& error);
     bool capture(World& world);
@@ -96,6 +97,8 @@ public:
     bool npc_available() const { return !npcs.empty(); }
     size_t npc_mesh_count() const { return npcs.size(); }
     size_t live_npc_count() const { return live_npcs_.size(); }
+    size_t last_npc_skin_vertices() const { return last_npc_skin_vertices_; }
+    uint64_t npc_skin_serial(size_t index) const { return npc_runtime_[index].skinned_serial; }
     const Sp01LiveNpc& live_npc(size_t index) const { return live_npcs_[index]; }
     const std::vector<Sp01LiveNpc>& live_npcs() const { return live_npcs_; }
     Sp01NpcMeshKind npc_mesh_kind(size_t mesh) const;
@@ -121,6 +124,7 @@ private:
         uint64_t pose_serial = 0;
         uint64_t skinned_serial = 0;
         double next_capture = 0;
+        bool selected = false;
         bool component_pose = false;
         bool mesh_reset = false;
     };
@@ -128,6 +132,8 @@ private:
     std::vector<NpcRig> npc_rigs_;
     std::vector<Sp01LiveNpc> live_npcs_;
     std::vector<NpcRuntime> npc_runtime_;
+    size_t npc_cursor_ = 0;
+    size_t last_npc_skin_vertices_ = 0;
     bool first_person_visible_ = false;
     std::vector<BoneXform> next_pose_;
     std::vector<BoneXform> pose_;
