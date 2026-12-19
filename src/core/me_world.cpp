@@ -622,7 +622,10 @@ MeHudAction MeWorld::press_hud(MeHudKey key) {
     auto* game = world.get_object(world.world_info(), "Game");
     if (key == MeHudKey::Start && hud_->state().menu == MeHudMenu::None) {
         const auto track = world.get_byte(game, "ActiveMovementChallenge");
-        hud_->set_checkpoint_available(track && track != 36 && world.get_object(game, "LastCheckPoint"));
+        // ReStartCurrentMovementChallengeLight resolves the challenge start
+        // even before the first checkpoint volume has been reached. During
+        // ButtonWalkThrough and transitions there is no course to restart.
+        hud_->set_checkpoint_available(track && track != 36);
     }
     const auto action = hud_->press(key);
     if (action == MeHudAction::Objectives) {
