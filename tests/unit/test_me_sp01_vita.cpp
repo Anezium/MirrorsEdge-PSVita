@@ -327,6 +327,34 @@ TEST(me_sp01_vita_adapter_boots_edge_start_on_host) {
     CHECK(session.bindings_complete());
     CHECK_EQ(session.telemetry().resolved_movers, states.size());
 
+    // A runtime name need not exist in the linker's original path index.
+    // Both UE encodings must bind and a missing or mis-cased path must not.
+    auto& w = session.story().scene.world;
+    if (scene.bindings.empty()) return;
+    auto* mover = w.linker().find(scene.bindings.front().actor);
+    auto* component = w.linker().find(scene.bindings.front().component);
+    CHECK(mover && component && component->outer == mover);
+    if (!mover || !component || component->outer != mover) return;
+    const Name original = mover->name;
+    const std::string label = "LiveMoverTest_327";
+    for (Name name : {names().make_split(label), names().make(label)}) {
+        mover->name = name;
+        auto current = scene.bindings.front();
+        current.actor = mover->path();
+        current.component = component->path();
+        auto wrong = current, missing = current;
+        wrong.actor[wrong.actor.rfind('.') + 1] = 'l';
+        missing.actor += "9";
+        const auto count = names().size();
+        SceneBindingPlan transient({current, wrong, missing});
+        const auto& result = transient.sync(w, nullptr);
+        CHECK(result[0].resolved && !result[1].resolved && !result[2].resolved);
+        CHECK_EQ(names().size(), count);
+        mover->name = original;
+        CHECK(!transient.sync(w, nullptr)[0].resolved);
+    }
+    CHECK(session.sync_bindings(plan)[0].resolved);
+
     PadSample pad;
     pad.dt = 1.f / 60;
     CHECK(session.tick_pad(pad));

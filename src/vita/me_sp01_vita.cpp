@@ -250,8 +250,26 @@ void Sp01VitaCharacters::bind_npcs(World& w, bool force) {
     size_t potential_bots = 0, potential_helicopters = 0;
     auto* bot_class = w.linker().find_class("TdGame.TdBotPawn");
     auto* helicopter_class = w.linker().find_class("TdGame.TdVehicle_Helicopter");
-    for (Object* actor : w.actors()) {
-        if (!actor || !w.is_live(actor)) continue;
+    // Most actors have none of the fields read by npc_mesh_component.
+    // Check their classes in the contiguous index before reading thousands
+    // of unrelated property blocks on each transient actor spawn. Cache
+    // class capabilities for this scan only, never the live mesh or flags.
+    struct Eligibility { const Class* cls; bool possible; };
+    std::array<Eligibility, 64> cache{};
+    const Name third = names().make("Mesh3p"), mesh = names().make("Mesh");
+    const Name skeletal = names().make("SkeletalMeshComponent");
+    const auto& classes = w.actor_classes();
+    for (size_t i = 0; i < classes.size(); ++i) {
+        auto* cls = classes[i];
+        if (!cls) continue;
+        auto& entry = cache[(reinterpret_cast<uintptr_t>(cls) >> 4) % cache.size()];
+        if (entry.cls != cls) {
+            entry = {cls, cls->find_prop(third) || cls->find_prop(mesh) || cls->find_prop(skeletal) ||
+                          class_is_a(cls, bot_class) || class_is_a(cls, helicopter_class)};
+        }
+        if (!entry.possible) continue;
+        Object* actor = w.actors()[i];
+        if (!w.is_live(actor)) continue;
         Object* any_component = npc_mesh_component(w, actor, false);
         if (component_mesh(w, any_component) && lower_path(component_mesh(w, any_component)) == "ch_celeste.sk_celeste") {
             const int slot = slot_for(Sp01NpcMeshKind::Celeste);

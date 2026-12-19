@@ -302,7 +302,7 @@ constexpr Case cases[] = {
     {"grab", MeL1, 32, 3, 3, "TdTutorialStart_22", 11},
     {"vertical", MeL1, 35, 10, 6, "TdTutorialStart_22", 11},
     {"climb", MeL1, 32, 3, 10, "TdTutorialStart_22", 11},
-    {"roll", MeL2, 80, 3, 91, "TdTutorialStart_22", 11},
+    {"roll", MeL2, 85, 3, 91, "TdTutorialStart_22", 11},
     {"spring", MeL1, 60, 20, 7, "TdTutorialStart_16", 21},
     {"beam", 0, 395, 0, 29, "TdTutorialStart_9", 10, 11},
     {"zip", MeL1, 12, 14, 28, "TdTutorialStart_12", 18, 19},
@@ -494,7 +494,9 @@ bool replay(MeWorld& session, Object* pawn, const Case& test) {
         sample.dt = 1.f / 60;
         if (test.run && i < test.run + test.hold) sample.ly = 0;
         if (i >= test.run && i < test.run + test.hold) sample.buttons = test.button;
-        if (test.expected == 91 && i >= 30) sample.ly = 128;
+        // A small fixed countersteer on the beam, independent of the simulated pose.
+        if (test.expected == 29 && i >= 150 && i < 375) sample.lx = 134;
+        if (test.expected == 91 && i >= 27) sample.ly = 128;
         if (test.challenge == 8 && i >= 165 && i < 172) sample.buttons = MeL1;
         if (test.expected == 28 && i >= 195 && i < 201) sample.buttons = MeL2;
         if (test.expected == 7 && i >= 182 && i < 199) sample.ly = 255;

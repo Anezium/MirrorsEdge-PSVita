@@ -42,16 +42,25 @@ Object* resolve_actor(const SceneBinding& b, World& w, size_t* slot = nullptr) {
     if (w.linker().profile() == GameProfile::MirrorsEdge) {
         // The package path index can also contain templates or unloaded actors.
         auto* linked = w.linker().find(b.actor);
-        auto it = std::find(actors.begin(), actors.end(), linked);
+        auto it = linked ? std::find(actors.begin(), actors.end(), linked) : actors.end();
         if (linked && it != actors.end() && linked->path() == b.actor) {
             if (slot) *slot = size_t(it - actors.begin());
             return linked;
         }
     }
     const auto short_name = b.actor.substr(b.actor.find_last_of('.') + 1);
+    // A package can store "Foo_1" literally or as Foo with instance 2.
+    // Filter on both possible indices before formatting any actor names.
+    // Unloaded streaming levels can otherwise format the entire actor list
+    // again on every spawn or despawn. Keep the final paths case-sensitive.
+    const uint32_t literal = names().find(short_name);
+    const auto suffix = short_name.rfind('_');
+    const uint32_t numbered = suffix == std::string::npos ? UINT32_MAX
+                                                        : names().find(short_name.substr(0, suffix));
     for (size_t i = 0; i < actors.size(); ++i) {
         Object* candidate = actors[i];
-        if (candidate && names().str(candidate->name) == short_name && candidate->path() == b.actor) {
+        if (!candidate || candidate->name.index != (candidate->name.number ? numbered : literal)) continue;
+        if (names().str(candidate->name) == short_name && candidate->path() == b.actor) {
             if (slot) *slot = i;
             return candidate;
         }
