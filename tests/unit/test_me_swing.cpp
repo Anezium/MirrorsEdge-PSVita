@@ -1,0 +1,314 @@
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <stdexcept>
+#include <string>
+
+#include "core/actor_collision.h"
+#include "core/me_runtime.h"
+#include "core/me_swing.h"
+#include "core/me_world.h"
+#include "core/movement.h"
+#include "core/props.h"
+#include "test.h"
+
+using namespace amr;
+
+TEST(me_swing_arc_and_grip_projection) {
+    const Vec3 grip{10, 20, 30};
+    for (Vec3 direction : {Vec3{1, 0, 0}, Vec3{0, 1, 0}, Vec3{0, -1, 0}}) {
+        for (float angle : {-2.4f, -1.f, 0.f, .75f, 2.4f}) {
+            auto p = me_swing_position(grip, direction, 120.f, angle);
+            const float dx = p.x-grip.x, dy = p.y-grip.y, dz = p.z-grip.z;
+            CHECK_NEAR(dx*dx + dy*dy + dz*dz, 120*120, .01);
+            // Moving along the bar must not change the angle of approach.
+            p.x -= 35.f * direction.y;
+            p.y += 35.f * direction.x;
+            CHECK_NEAR(me_swing_angle(grip, direction, p), angle, .001);
+        }
+        CHECK_NEAR(me_swing_angle(grip, direction, grip), 0.f, 0.f);
+    }
+}
+
+TEST(me_swing_pump_damping_and_velocity_limit) {
+    for (int hz : {30, 60}) {
+        const float dt = 1.f / hz;
+        MeSwingArc arc{-1.f, 4.25f};
+        arc.advance(dt, 4.25f, 3, true);
+        CHECK_EQ(arc.angle, -1.f);
+        CHECK_EQ(arc.velocity, 4.25f);
+        auto pumped = arc, reverse = arc;
+        arc.advance(dt, 4.25f, 0, false);
+        pumped.advance(dt, 4.25f, 3, false);
+        reverse.advance(dt, 4.25f, 4, false);
+        CHECK_NEAR(arc.velocity, (4.25f + std::sin(1.f) * dt * 10.f) * (1.f - dt * .8f), 1.e-5);
+        CHECK_NEAR(pumped.velocity - arc.velocity, 3.f * dt, 1.e-5);
+        CHECK_EQ(reverse.velocity, arc.velocity);
+        for (float sign : {-1.f, 1.f}) {
+            MeSwingArc outward{sign, sign * 4.25f};
+            outward.advance(dt, 4.25f, 0, false);
+            CHECK_NEAR(outward.velocity, sign * 4.25f * std::cos(1.f), 1.e-5);
+            CHECK_NEAR(outward.angle, sign + outward.velocity * dt, 1.e-5);
+        }
+    }
+}
+
+TEST(me_swing_precise_transfer) {
+    for (int hz : {30, 60}) {
+        const float dt = 1.f / hz;
+        const auto v = me_swing_transfer_velocity({180, 240, -30}, 600, 0, -1200, dt);
+        // Horizontal time is 0.5 s. Z must reach the target under gravity.
+        CHECK_NEAR(v.x, 360, .001);
+        CHECK_NEAR(v.y, 480, .001);
+        CHECK_NEAR(v.z * .5f - .5f * 1200 * .25f, -30, .001);
+        const auto end = me_swing_transfer_velocity({1, 0, -20}, 600, -200, -1200, dt);
+        CHECK_NEAR(end.x * dt, 1, .001);
+        CHECK_NEAR(end.z, -200 - 1200 * dt, .001);
+        const auto above = me_swing_transfer_velocity({0, 0, 10}, 600, 0, -1200, dt);
+        CHECK_NEAR(above.z, 2 * std::sqrt(12000.f), .001);
+    }
+}
+
+namespace {
+struct SwingTrial {
+    MeWorld& session;
+    World& w;
+    MeHud& hud;
+    GameStartup g;
+    Object* bar;
+    int hz, frame = 0;
+
+    Object* pawn() const { return w.get_object(g.player_controller, "Pawn"); }
+    int move() const { return w.get_byte(pawn(), "MovementState"); }
+    Vec3 pos() const { return w.get_vec(pawn(), "Location"); }
+    Vec3 velocity() const { return w.get_vec(pawn(), "Velocity"); }
+    Object* swing() const {
+        auto* p = w.prop_of(pawn(), "Moves");
+        ScriptArray a;
+        if (!p || p->pk != PropKind::Array) throw std::runtime_error("missing pawn moves");
+        std::memcpy(&a, pawn()->props + p->offset, sizeof a);
+        if (!a.data || a.num <= 60) throw std::runtime_error("no swing move");
+        return static_cast<Object**>(a.data)[60];
+    }
+    bool checkpoint(const char* name) const {
+        const auto* cp = w.get_object(g.game, "LastCheckPoint");
+        return cp && cp->name == names().make_split(name);
+    }
+    float gap() const {
+        const auto p = pos(), origin = w.get_vec(bar, "Location"), n = w.get_vec(bar, "WallNormal");
+        return (origin.x - p.x)*n.x + (origin.y - p.y)*n.y;
+    }
+    void hold(int frames, uint32_t buttons = 0, int ly = 128, int lx = 128) {
+        PadSample pad;
+        pad.dt = 1.f / hz;
+        pad.buttons = buttons;
+        pad.ly = ly;
+        pad.lx = lx;
+        for (int i = 0; i < frames; ++i) {
+            hud.tick((frame + 1) * 1000 / hz - frame * 1000 / hz);
+            ++frame;
+            if (!session.tick_pad(pad)) throw std::runtime_error("SP00 gameplay stopped");
+            if (!w.event_errors().empty()) throw std::runtime_error(w.event_errors().begin()->first);
+            if (!w.vm().missing_natives().empty()) throw std::runtime_error(*w.vm().missing_natives().begin());
+        }
+    }
+    void intro() {
+        for (int i = 0; i < hz * 40 && hud.state().prompt.find("[L]") == std::string::npos; ++i)
+            hold(1);
+        CHECK(hud.state().prompt.find("[L]") != std::string::npos);
+        hold(hz * 2 / 3);
+        hold(hz / 6, MeL1);
+        hold(hz * 13 / 6);
+        hold(hz / 2, MeL2);
+        hold(hz * 2 / 5);
+        CHECK(session.press_hud(MeHudKey::Select) == MeHudAction::Objectives);
+        CHECK(session.press_hud(MeHudKey::Select) == MeHudAction::Resume);
+        hold(hz / 2);
+        CHECK_EQ(w.get_byte(g.game, "ActiveMovementChallenge"), 1);
+    }
+    void start() {
+        // Use the tutorial's own respawn, locks, active checkpoints and hint.
+        const int32_t index = 35;
+        CHECK(w.event_parms(g.game, "StartMovementChallenge", [&](Function* fn, uint8_t* args) {
+            auto* p = fn->find_prop(names().make("Index"));
+            if (!p || p->pk != PropKind::Int) throw std::runtime_error("invalid challenge index");
+            std::memcpy(args + p->offset, &index, sizeof index);
+        }));
+        CHECK(w.event(g.game, "ReStartCurrentMovementChallenge"));
+        hold(hz);
+        ready();
+    }
+    void ready() {
+        for (int i = 0; i < 20 * hz && w.get_byte(g.player_controller, "bIgnoreMoveInput"); ++i) hold(1);
+        hold(hz / 2);
+        const int32_t index = 35;
+        CHECK_EQ(w.get_byte(g.game, "ActiveMovementChallenge"), index);
+        CHECK_EQ(move(), 1);
+        CHECK_EQ(w.get_byte(g.player_controller, "bIgnoreMoveInput"), 0);
+        auto* spawn = w.linker().find("Tutorial_p.TheWorld.PersistentLevel.TdTutorialStart_18");
+        if (!spawn) throw std::runtime_error("missing tutorial start");
+        const auto p = w.get_vec(spawn, "Location");
+        CHECK_NEAR(pos().x, p.x, 5);
+        CHECK_NEAR(pos().y, p.y, 5);
+    }
+    void approach(float distance, int lx = 128, int strafe_frames = 0) {
+        hold(strafe_frames ? strafe_frames : hz / 10, 0, 0, lx);
+        for (int i = 0; i < hz * 4 && gap() > distance; ++i) hold(1, 0, 0);
+        CHECK(gap() <= distance);
+        CHECK_EQ(move(), 1);
+        hold(hz / 10, MeL1, 0);
+        CHECK_EQ(move(), 11);
+        for (int i = 0; i < hz && move() != 60; ++i) {
+            CHECK(!checkpoint("TdTutorialCheckpoint_134"));
+            hold(1, 0, 0);
+        }
+    }
+
+    void grab(int lx) {
+        approach(580, lx);
+        CHECK_EQ(move(), 60);
+        if (move() != 60) throw std::runtime_error("SP00 failed to grab the bar");
+        CHECK(checkpoint("TdTutorialCheckpoint_134"));
+        CHECK(w.get_object(swing(), "Volume") == bar);
+        CHECK(!w.get_object(pawn(), "ActiveMovementVolume"));
+        CHECK(w.get_bool(swing(), "bIsInterpolatingInto"));
+        CHECK_EQ(w.get_byte(pawn(), "Physics"), w.get_byte(swing(), "PawnPhysics"));
+        CHECK_NEAR(w.get_float(swing(), "SwingVelocity"), w.get_float(swing(), "MaxSwingVelocity"), .01);
+        CHECK(w.get_float(swing(), "SwingAngle") < 0.f);
+        // A second jump during entry is too early for HandleMoveAction.
+        hold(1, MeL1, 0);
+        hold(1);
+        CHECK_EQ(move(), 60);
+    }
+
+    void turn_and_drop() {
+        grab(128);
+        hold(hz / 3, 0, 0);
+        CHECK(!w.get_bool(swing(), "bIsInterpolatingInto"));
+        CHECK_EQ(w.get_byte(pawn(), "MoveActionHint"), 3);
+        const auto yaw = w.get_rot(pawn(), "Rotation").yaw;
+        const auto initial = w.get_vec(swing(), "SwingDirection");
+        hold(1, MeR1);
+        CHECK(w.get_bool(swing(), "bIsTurning"));
+        bool rotating = false;
+        for (int i = 0; i < 4 * hz && w.get_bool(swing(), "bIsTurning"); ++i) {
+            hold(1);
+            rotating |= w.get_bool(pawn(), "bIsUsingRootRotation");
+        }
+        CHECK(rotating && !w.get_bool(pawn(), "bIsUsingRootRotation"));
+        CHECK(!w.get_bool(swing(), "bIsTurning"));
+        CHECK_NEAR(w.get_vec(swing(), "SwingDirection").y, -initial.y, .01);
+        for (auto* actor : {pawn(), g.player_controller})
+            CHECK_NEAR(std::abs(int16_t(w.get_rot(actor, "Rotation").yaw - yaw)), 32768, 2);
+
+        // A short strafe leaves the signed SwingStrafe sequence to finish.
+        // Test both playback directions and a stationary grip after release.
+        hold(hz / 2);
+        const auto before = w.get_vec(swing(), "SwingLocation");
+        const auto axis = w.get_vec(swing(), "BarDirection");
+        for (int lx : {255, 0}) {
+            hold(hz / 10, 0, 128, lx);
+            CHECK(w.get_bool(swing(), "bIsShimmying"));
+            hold(hz * 3 / 2);
+            CHECK(!w.get_bool(swing(), "bIsShimmying"));
+            const auto now = w.get_vec(swing(), "SwingLocation");
+            const float distance = (now.x-before.x)*axis.x + (now.y-before.y)*axis.y;
+            if (lx == 255) CHECK(distance > 25 && distance < 45);
+            else CHECK_NEAR(distance, 0, 2);
+        }
+        CHECK_EQ(move(), 60);
+        CHECK(checkpoint("TdTutorialCheckpoint_134"));
+        hold(1, MeL2);
+        CHECK_EQ(move(), 2);
+        CHECK_EQ(w.get_byte(g.player_controller, "bIgnoreLookInput"), 0);
+        CHECK_NEAR(velocity().y, 0, .1);
+        hold(hz / 4);
+        CHECK_EQ(move(), 2);
+        CHECK(velocity().z < 0);
+        // A drop fails the challenge. Its own restart must unlock another try.
+        for (int i = 0; i < 2 * hz && move() != 1; ++i) hold(1);
+        hold(hz);
+        ready();
+        CHECK(!checkpoint("TdTutorialCheckpoint_134"));
+    }
+
+    void release(int lx, float threshold) {
+        grab(lx);
+        auto* m = swing();
+        for (int i = 0; i < hz && w.get_float(m, "SwingAngle") < threshold; ++i) hold(1, 0, 0);
+        CHECK(w.get_float(m, "SwingAngle") >= threshold);
+        const auto grip = w.get_vec(m, "SwingLocation"), d = w.get_vec(m, "SwingDirection");
+        const auto p = pos();
+        const float dx = p.x-grip.x, dy = p.y-grip.y, dz = p.z-grip.z;
+        CHECK_NEAR(std::sqrt(dx*dx+dy*dy+dz*dz), w.get_float(m, "SwingPendulumLength"), .05);
+        CHECK(dx*d.x+dy*d.y > 0);
+        hold(1, MeL1, 0);
+        CHECK_EQ(move(), 73);
+        CHECK_EQ(w.get_byte(pawn(), "Physics"), PHYS_Falling);
+        CHECK_EQ(w.get_byte(g.player_controller, "bIgnoreLookInput"), 0);
+        const auto v = velocity();
+        const float angle = w.get_float(m, "SwingAngle");
+        const float speed = w.get_float(m, "ExitVelocityModifier") *
+                            std::cos(angle - w.get_float(m, "SwingAngleTimingOffset"));
+        CHECK_NEAR(v.x*d.x+v.y*d.y, speed * std::cos(angle), .1);
+        CHECK_NEAR(v.z, speed * std::sin(angle), .1);
+        CHECK_NEAR(w.get_float(pawn(), "GravityModifier"), w.get_float(m, "SwingExitGravityModifier"), .001);
+        CHECK_NEAR(w.get_float(pawn(), "GravityModifierTimer"), w.get_float(m, "SwingExitGravityModifierTime"), .001);
+        CHECK(checkpoint("TdTutorialCheckpoint_134"));
+        auto* ladder = w.linker().find("Tutorial_p.TheWorld.PersistentLevel.TdLadderVolume_5");
+        if (!ladder) throw std::runtime_error("missing SP00 ladder");
+        bool falling = false, reached = false;
+        for (int i = 0; i < 2 * hz && !reached; ++i) {
+            hold(1, 0, 0);
+            falling |= move() == 2;
+            reached = volume_encompasses(w, ladder, pawn()) || move() == 21 || move() == 22;
+            if (move() == 1) break;
+        }
+        CHECK(falling && reached);
+        CHECK_NEAR(w.get_float(pawn(), "GravityModifier"), 1, .001);
+        std::printf("SP00 Swing %d Hz lx=%d grip=%.1f,%.1f angle=%.3f release=%.1f,%.1f,%.1f ladder=%d\n",
+                    hz, lx, grip.x, grip.y, angle, v.x, v.y, v.z, reached);
+    }
+};
+}  // namespace
+
+TEST(me_swing_sp00_vita_pad) {
+    const char* data = std::getenv("ME_SP00_DATA");
+    const char* alc = std::getenv("ME_SP00_ALC");
+    if (!data && !alc) return;
+    CHECK(data && alc);
+    if (!data || !alc) return;
+    for (int hz : {30, 60}) {
+        MeRuntime runtime;
+        if (!runtime.boot(data, "FRA", [](const auto&) {}, MeRuntime::Use::PrepareWorld))
+            throw std::runtime_error("SP00 boot failed");
+        MeWorld session(runtime);
+        std::string why;
+        if (!session.prepare(alc, why)) throw std::runtime_error(why);
+        auto& world = session.world;
+        world.configure_touch_broadphase(TouchBroadphaseMode::On);
+        auto& hud = session.enable_hud(MeHudLanguage::FRA);
+        const auto game = session.start();
+        if (!game.error.empty() || !game.pawn) throw std::runtime_error("SP00 start failed " + game.error);
+        auto* bar = world.linker().find("Tutorial_p.TheWorld.PersistentLevel.TdSwingVolume_2");
+        if (!bar) throw std::runtime_error("missing SP00 bar");
+        SwingTrial test{session, world, hud, game, bar, hz};
+        test.intro();
+        test.start();
+        test.turn_and_drop();
+        test.release(0, .42f);
+        test.start();
+        test.release(255, .72f);
+        test.start();
+        // Jump before reaching the run-up. The bar is out of reach.
+        test.approach(1100);
+        CHECK(test.move() != 60);
+        CHECK(!test.checkpoint("TdTutorialCheckpoint_134"));
+        test.start();
+        // Same takeoff as a successful run, beyond the end of the bar.
+        test.approach(580, 0, hz * 28 / 30);
+        CHECK(test.move() != 60);
+        CHECK(!test.checkpoint("TdTutorialCheckpoint_134"));
+        CHECK(!world.get_object(test.pawn(), "ActiveMovementVolume"));
+    }
+}

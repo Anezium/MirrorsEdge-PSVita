@@ -10,6 +10,7 @@
 #include "animtree.h"
 #include "audio_runtime.h"
 #include "me_training.h"
+#include "me_swing.h"
 #include "me_world.h"
 #include "movement.h"
 #include "natives_engine.h"
@@ -336,6 +337,9 @@ void play_custom_anim(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
         if (!rt->play_custom_anim(node, name, rate, in, out, loop, override_anim, start)) return;
         auto* seq = rt->custom_sequence(node);
         if (!seq) vm.fail(&f, "missing custom animation sequence");
+        // SwingStrafe uses the same clip in reverse along the other side.
+        if (rate < 0 && name == names().make("SwingStrafe") && w.get_float(seq, "CurrentTime") == 0.f)
+            rt->set_position(seq, rt->playback_length(seq) * -rate, false);
         const auto options = [&](const char* field, uint8_t option) {
             auto* p = w.prop_of(seq, field);
             if (p && p->pk == PropKind::Byte && p->size() == 3)
@@ -1404,12 +1408,16 @@ void advance_precise(World& w, Object* pawn, Object* move, float dt) {
     if (w.get_byte(pawn, "Physics") != PHYS_Flying ||
         !w.get_bool(move, "bUsePreciseLocation") || w.get_bool(move, "bReachedPreciseLocation")) return;
     const auto mode = w.get_byte(move, "PreciseLocationInterpMode");
-    if (mode != 0 && mode != 1 && mode != 2) return;
+    const bool transfer = mode == 3 && w.get_byte(pawn, "MovementState") == 73;
+    if (mode > 2 && !transfer) return;
     const auto pos = w.get_vec(pawn, "Location");
     const auto goal = w.get_vec(move, "PreciseLocation");
     const Vec3 delta{goal.x - pos.x, goal.y - pos.y, goal.z - pos.z};
-    const auto v = me_vault_velocity(delta, w.get_float(move, "PreciseLocationSpeed"),
-                                     w.get_vec(pawn, "Velocity").z, me_pawn_gravity_z(w, pawn), dt, mode == 2);
+    const float speed = w.get_float(move, "PreciseLocationSpeed");
+    const float vertical = w.get_vec(pawn, "Velocity").z, gravity = me_pawn_gravity_z(w, pawn);
+    const auto v = transfer ? me_swing_transfer_velocity(delta, speed, vertical, gravity, dt)
+                            : me_vault_velocity(delta, speed, vertical, gravity, dt, mode == 2);
+    if (transfer) w.set_vec(pawn, "Acceleration", {});
     w.set_vec(pawn, "Velocity", v);
     const Vec3 next{pos.x + v.x * dt, pos.y + v.y * dt, pos.z + v.z * dt};
     if (w.get_bool(pawn, "bCollideWorld")) {
@@ -1478,7 +1486,7 @@ void tick_move(World& w, Object* pawn, float dt) {
     if ((state == 14 || state == 8 || state == 9 || state == 22) && w.get_byte(pawn, "Physics") == PHYS_Falling)
         align_falling(w, pawn, active_move(w, pawn), dt);
     if (state == 7 || state == 8 || state == 9 || state == 11 || state == 18 || state == 27 ||
-        state == 21 || state == 22 || state == 31)
+        state == 21 || state == 22 || state == 31 || state == 73)
         advance_precise(w, pawn, active_move(w, pawn), dt);
     if (state == 4 || state == 5) advance_wall_run(w, pawn, active_move(w, pawn), dt);
     if (state == 6) advance_wall_climb(w, pawn, active_move(w, pawn), dt);
@@ -1594,6 +1602,7 @@ MeParkourInput::MeParkourInput(Linker& linker) {
                         names().make("LadderEnterTop"), names().make("LadderExitTopLeftHand"),
                         names().make("LadderExitTopRightHand"), names().make("PipeExitTopLeftHand"),
                         names().make("PipeExitTopRightHand"),
+                        names().make("Swing180"),
                         names().make("fallinglandroll"), names().make("landingroll"),
                         names().make("HangHeaveUp"), names().make("HangFreeHeaveUp"),
                         names().make("HangFoldedHeaveUp"), names().make("HangHeaveUpToCrouch"),
@@ -1629,7 +1638,7 @@ MeParkourInput::MeParkourInput(Linker& linker) {
 
 void MeParkourInput::apply_root_motion(World& w, Object* pawn) {
     const auto state = w.get_byte(pawn, "MovementState");
-    const bool turning = state == 24 && w.get_bool(pawn, "bIsUsingRootRotation");
+    const bool turning = (state == 24 || state == 60) && w.get_bool(pawn, "bIsUsingRootRotation");
     auto* mesh = component(w, pawn, "Mesh");
     const bool ladder = state == 21 || state == 22;
     if (!turning && !((state == 10 || state == 91 || ladder) && mesh && w.get_byte(mesh, "RootMotionMode") == 3)) {
@@ -1692,6 +1701,10 @@ void MeParkourInput::apply_root_motion(World& w, Object* pawn) {
         r.yaw = signed_yaw(r.yaw + delta);
         w.set_rot(actor, "Rotation", r);
     }
+    // The slot player dispatches OnAnimEnd. The pawn's separate root-motion
+    // callback also checks the active mesh and sequence before reversing grip.
+    if (state == 60 && !w.get_bool(node, "bPlaying"))
+        w.call_with_object(pawn, names().make("OnCeaseRelevantRootMotion"), node, "OnCeaseRelevantRootMotion");
 }
 
 namespace {
@@ -1909,12 +1922,44 @@ bool MeParkourInput::check_ledgewalk(World& w, Object* pawn, Vec3 pos, Vec3 exte
     return false;
 }
 
+bool MeParkourInput::check_swing(World& w, Object* pawn, uint8_t state, float dt) {
+    if (swing_pawn_ != pawn) {
+        swing_pawn_ = pawn;
+        swing_contact_ = nullptr;
+    }
+    if (state == 60) {
+        advance_me_swing(w, pawn, active_move(w, pawn), dt);
+        return true;
+    }
+    if (swing_volumes_.empty()) return false;
+    // TdMovementVolume.PawnEnteredVolume activates the latent volume. TdPawn.Tick
+    // calls PawnUpdate until the approach passes TdMove_Swing.CanDoMove. A grab
+    // consumes ActiveMovementVolume, so re-arm only after leaving the brush.
+    Object* contact = nullptr;
+    if ((state == 73 || w.get_byte(pawn, "Physics") == PHYS_Falling) && w.get_bool(pawn, "bCollideActors")) {
+        for (auto* volume : swing_volumes_) {
+            if (w.is_live(volume) && w.get_bool(volume, "bCollideActors") && volume_encompasses(w, volume, pawn)) {
+                contact = volume;
+                break;
+            }
+        }
+    }
+    if (contact != swing_contact_) {
+        if (w.is_live(swing_contact_))
+            w.call_with_object(swing_contact_, names().make("PawnLeavingVolume"), pawn, "PawnLeavingVolume");
+        swing_contact_ = contact;
+        if (contact) w.call_with_object(contact, names().make("PawnEnteredVolume"), pawn, "PawnEnteredVolume");
+    }
+    return false;
+}
+
 void MeParkourInput::check_traversal(MeWorld& session, Object* pawn, float dt) {
     auto& w = session.world;
     if (!volumes_ready_) {
-        // SP00 has multiple ledges and ladders, one beam and one zipline.
+        // SP00 has multiple ledges, ladders and bars, one beam and one zipline.
         auto* ledge = w.linker().find_class("TdGame.TdLedgeWalkVolume");
         auto* ladder = w.linker().find_class("TdGame.TdLadderVolume");
+        auto* swing = w.linker().find_class("TdGame.TdSwingVolume");
         auto* beam = w.linker().find_class("TdGame.TdBalanceWalkVolume");
         auto* zip = w.linker().find_class("TdGame.TdZiplineVolume");
         for (auto* a : w.actors()) {
@@ -1924,12 +1969,14 @@ void MeParkourInput::check_traversal(MeWorld& session, Object* pawn, float dt) {
                     ledges_.push_back({a, shape.location, shape.half_extent, w.get_bool(a, "bPhysicsOnContact")});
             }
             if (a && ladder && a->is_a(ladder)) ladders_.add(w, a);
+            if (a && swing && a->is_a(swing)) swing_volumes_.push_back(a);
             if (a && beam && a->is_a(beam)) beam_ = a;
             if (a && zip && a->is_a(zip)) zip_ = a;
         }
         volumes_ready_ = true;
     }
     const auto state = w.get_byte(pawn, "MovementState");
+    if (check_swing(w, pawn, state, dt)) return;
     const auto body = actor_shape(w, pawn);
     if (ladders_.check(session, pawn, body, state)) return;
     const auto pos = body.location;
@@ -2088,6 +2135,7 @@ bool MeParkourInput::tick(MeWorld& session, const PadSample& sample) {
 
 void register_me_parkour_natives(World& world, Vm& vm) {
     if (vm.world != &world) throw std::logic_error("ME parkour needs the prepared world");
+    register_me_swing_natives(vm);
     // Landing spawns a pooled dust emitter. The HUD also writes streak
     // parameters while running. Use the existing engine lifecycle for both.
     if (!world.particle_life()) world.enable_particle_life({});

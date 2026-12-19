@@ -44,6 +44,7 @@ private:
     void apply_root_motion(World& w, Object* pawn);
     void check_traversal(MeWorld& session, Object* pawn, float dt);
     bool check_ledgewalk(World& w, Object* pawn, Vec3 pos, Vec3 extent, float dt);
+    bool check_swing(World& w, Object* pawn, uint8_t state, float dt);
     void check_checkpoints(MeWorld& session, Object* pawn);
     struct CheckpointBrush {
         Object* volume;
@@ -55,6 +56,9 @@ private:
     Object* checkpoint_pawn_ = nullptr;
     uint8_t challenge_ = 0;
     MeLadders ladders_;
+    std::vector<Object*> swing_volumes_;
+    Object* swing_pawn_ = nullptr;
+    Object* swing_contact_ = nullptr;
     Object* beam_ = nullptr;
     Object* zip_ = nullptr;
     struct LedgeVolume {
