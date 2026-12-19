@@ -43,7 +43,6 @@
 #include "linker.h"
 #include "me_placement.h"
 #include "mesh.h"
-#include "movement.h"
 #include "names.h"
 #include "package.h"
 #include "props.h"
@@ -1516,14 +1515,13 @@ bool ray_triangle(const Vec3& start, const Vec3& dir, const Vec3& a, const Vec3&
     return true;
 }
 
-// The box swept against a triangle is a ray against the triangle grown by the
-// box (Minkowski sum), bounded here by 11 planes: the two faces, the three
-// edges and the six sides of the triangle's bounding box. Each is passed as
-// its outward normal, a point of the triangle on it and the box support along
-// the normal. Returns false for a degenerate triangle or when `plane` does.
+// The box swept against a triangle is a ray against the triangle grown by
+// the box. Pass each plane's outward normal, a point on the triangle and
+// the box support along that normal. The legacy test uses one plane per
+// edge. A convex body sweep also needs the bevels formed by the box axes.
 template <class Plane>
 bool expanded_triangle_planes(const Vec3& extent, const Vec3& a, const Vec3& b, const Vec3& c,
-                              const Vec3& normal, Plane plane) {
+                              const Vec3& normal, Plane plane, bool box_axes = false) {
     auto support = [&](const Vec3& n) {
         return std::fabs(extent.x * n.x) + std::fabs(extent.y * n.y) + std::fabs(extent.z * n.z);
     };
@@ -1531,15 +1529,24 @@ bool expanded_triangle_planes(const Vec3& extent, const Vec3& a, const Vec3& b, 
     if (!plane(normal, a, sp)) return false;
     if (!plane(mul(normal, -1.0f), a, sp)) return false;
     const Vec3 verts[3] = {a, b, c};
+    const Vec3 axes[3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
     for (int i = 0; i < 3; ++i) {
         const Vec3& p0 = verts[i];
         const Vec3& p1 = verts[(i + 1) % 3];
         const Vec3& other = verts[(i + 2) % 3];
-        Vec3 edge = sub(p1, p0);
-        Vec3 m = normalize(cross(edge, normal));
-        if (dot(m, sub(other, p0)) > 0.0f) m = mul(m, -1.0f);
-        if (length(m) < 0.5f) return false;
-        if (!plane(m, p0, support(m))) return false;
+        const Vec3 edge = sub(p1, p0);
+        // GOG FKConvexElem::LineCheck (0xdd26be) crosses each hull
+        // edge with the three box axes. A single in-plane edge normal
+        // can turn the top of an angled plank into a steep side contact.
+        for (int j = 0; j < (box_axes ? 3 : 1); ++j) {
+            Vec3 m = normalize(cross(edge, box_axes ? axes[j] : normal));
+            if (dot(m, m) < .25f) {
+                if (box_axes) continue;  // Parallel edges contribute no separating axis.
+                return false;
+            }
+            if (dot(m, sub(other, p0)) > 0.0f) m = mul(m, -1.0f);
+            if (!plane(m, p0, support(m))) return false;
+        }
     }
     const Vec3 bmin = v3(min3(a.x, b.x, c.x), min3(a.y, b.y, c.y), min3(a.z, b.z, c.z));
     const Vec3 bmax = v3(max3(a.x, b.x, c.x), max3(a.y, b.y, c.y), max3(a.z, b.z, c.z));
@@ -1644,7 +1651,7 @@ bool retail_sweep_triangle(const Vec3& start, const Vec3& dir, const Vec3& exten
 // skin may only leave through its nearest plane.
 bool blocking_sweep(const Vec3& start, const Vec3& motion, const Vec3& extent,
                     const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& normal, float slack,
-                    float* t, Vec3* hit_normal, float* depth) {
+                    float* t, Vec3* hit_normal, float* depth, bool box_axes) {
     float enter = 0.0f, leave = 1.0f;       // of the blocked region, in move fractions
     float nearest = -1e30f, nearest_speed = 0.0f, face = 0.0f;
     Vec3 nearest_normal = normal;
@@ -1653,7 +1660,7 @@ bool blocking_sweep(const Vec3& start, const Vec3& motion, const Vec3& extent,
     struct Plane {
         Vec3 normal;
         float clearance, speed;
-    } planes[12];
+    } planes[2 + 3 * 3 + 6 + 1];  // Faces, edge bevels, bounds, horizontal wall plane.
     int count = 0;
     auto decide = [&](const Vec3& n, const Vec3& anchor, float support) {
         // Positive clearance: the box starts that far outside this plane.
@@ -1682,7 +1689,7 @@ bool blocking_sweep(const Vec3& start, const Vec3& motion, const Vec3& extent,
         planes[count++] = Plane{n, clearance, speed};
         return enter < leave;
     };
-    if (!expanded_triangle_planes(extent, a, b, c, normal, decide)) return false;
+    if (!expanded_triangle_planes(extent, a, b, c, normal, decide, box_axes)) return false;
     // The face plane is measured at the corner of the box that leans into it.
     // A wall that stops short of that corner is nearer on paper than in fact,
     // by its tilt times the overhang. The same normal laid flat is also a
@@ -1752,12 +1759,12 @@ bool blocking_sweep(const Vec3& start, const Vec3& motion, const Vec3& extent,
 bool sweep_triangle(const Vec3& start, const Vec3& dir, const Vec3& extent, const Vec3& a,
                     const Vec3& b, const Vec3& c, const Vec3& normal, float max_time,
                     SweepContact contact, const Vec3& motion, float* t, Vec3* hit_normal,
-                    float* depth) {
+                    float* depth, bool box_axes = false) {
     *depth = 0.0f;
     if (contact != SweepContact::Any)
         return blocking_sweep(start, motion, extent, a, b, c, normal,
                               contact == SweepContact::Blocking ? kRideSlack : kContactSkin, t,
-                              hit_normal, depth);
+                              hit_normal, depth, box_axes);
     return sweep_triangle(start, dir, extent, a, b, c, normal, max_time, t, hit_normal);
 }
 
@@ -1942,6 +1949,9 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
     uint32_t best_rank = UINT32_MAX;
     const bool ray = std::fabs(extent.x) + std::fabs(extent.y) + std::fabs(extent.z) < 1e-6f;
     const uint8_t block = ray ? 1 : 2;
+    // Projectiles also use Clearance, with two-sided contacts.
+    const bool pawn_sweep = !ray && !only &&
+        (contact == SweepContact::Blocking || (contact == SweepContact::Clearance && cull));
     const bool collect = query && query->hits;
     const bool filter_normal = cull || min_z > -2.0f;
     const SlabDirection slabs(dir);
@@ -1957,7 +1967,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         return slab_test(lo, hi, start, slabs, 1.0f, &near) && (collect || near <= best + 4e-6f);
     };
     auto triangle = [&](const Vec3& a, const Vec3& b, const Vec3& c, uint32_t rank,
-                        uint32_t id, const Group& group, int32_t mesh_triangle = -1) {
+                        uint32_t id, const Group& group, int32_t mesh_triangle = -1, bool box_axes = false) {
         Vec3 normal{};
         float time = 0.0f, depth = 0.0f;
         if (point) {
@@ -1975,7 +1985,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                 const bool found = retail
                     ? retail_sweep_triangle(start, dir, extent, a, b, c, face, &time, &normal)
                     : sweep_triangle(start, dir, extent, a, b, c, face, 1.0f, contact, motion,
-                                     &time, &normal, &depth);
+                                     &time, &normal, &depth, box_axes);
                 if (!found) return false;
             }
             if (!(time >= 0.0f && time < 1.0f)) return false;
@@ -2013,16 +2023,18 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         // detail meshes with no BodySetup, which miss at 0xdbafae.
         // Keep ordinary traces, explicit complex checks and marked cooks
         // on their own policies.
+        bool pc_body = false;
         bool reverse_pc_faces = false;
         const auto kdop = in.groups[uint8_t(CollisionSource::StaticMesh)];
         const auto convex = in.groups[uint8_t(CollisionSource::Convex)];
         const auto mesh_group = kdop != alc3::kNoGroup ? kdop : convex;
-        if (contact != SweepContact::Any && !ray && !only && mesh_group != alc3::kNoGroup) {
+        if (pawn_sweep && mesh_group != alc3::kNoGroup) {
             const auto& group = level_groups_[mesh_group];
             const auto* component = group.component;
             if (!(group.blocks & Group::MeshPolicy) && component && component->package &&
                 component->package->summary().is_me()) {
-                if (!(query && query->complex)) eligible &= ~(1u << uint8_t(CollisionSource::StaticMesh));
+                pc_body = !(query && query->complex);
+                if (pc_body) eligible &= ~(1u << uint8_t(CollisionSource::StaticMesh));
                 if (!eligible) return false;
                 // FaceTriData and the PC kDOP wind opposite to cross(b-a,c-a).
                 // Reflected placements already reverse that winding. This
@@ -2040,14 +2052,14 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                 const auto& tri = view.triangles[mesh.triangle + i];
                 if (!(eligible & (1u << tri.source))) continue;
                 const Vec3 a = in.world(positions[tri.vertex[0]]);
+                const auto source = CollisionSource(tri.source);
                 const bool reverse = reverse_pc_faces &&
-                    (CollisionSource(tri.source) == CollisionSource::StaticMesh ||
-                     CollisionSource(tri.source) == CollisionSource::Convex);
+                    (source == CollisionSource::StaticMesh || source == CollisionSource::Convex);
                 const Vec3 b = in.world(positions[tri.vertex[reverse ? 2 : 1]]);
                 const Vec3 c = in.world(positions[tri.vertex[reverse ? 1 : 2]]);
                 const uint32_t rank = alc3::rank_at(view.rank, in.rank + i);
                 if (triangle(a, b, c, rank, in.first_id + tri.ordinal, level_groups_[in.groups[tri.source]],
-                             int32_t(tri.ordinal)))
+                             int32_t(tri.ordinal), pc_body && source == CollisionSource::Convex))
                     return true;
             }
             return false;
