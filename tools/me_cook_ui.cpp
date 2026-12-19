@@ -489,6 +489,20 @@ bool cook_one_texture(TextureCacheSet& caches, const fs::path& out_dir,
     TextureData tex;
     if (!load_texture_pc_direct(pkg, job.export_index, caches, job.max_dim, &tex, error))
         return false;
+    if (tex.format == TextureFormat::G8) {
+        for (auto& mip : tex.mips) {
+            std::vector<uint8_t> alpha(mip.data.size() * 4);
+            for (size_t i = 0; i < mip.data.size(); ++i) {
+                alpha[i * 4 + 0] = 255;
+                alpha[i * 4 + 1] = 255;
+                alpha[i * 4 + 2] = 255;
+                alpha[i * 4 + 3] = mip.data[i];
+            }
+            mip.data = std::move(alpha);
+        }
+        tex.format = TextureFormat::A8R8G8B8;
+        tex.srgb = false;
+    }
     if (tex.mips.empty()) {
         *error = "texture has no mip after the cap";
         return false;
@@ -592,7 +606,7 @@ int main(int argc, char** argv) {
                 fail(font.name + ": font texture reference is outside its package");
                 return 1;
             }
-            if (!add_texture_job(&jobs, &texture_ids, *pkg, size_t(ref - 1), 256)) {
+            if (!add_texture_job(&jobs, &texture_ids, *pkg, size_t(ref - 1), 0)) {
                 fail(font.name + ": referenced object is not a Texture2D");
                 return 1;
             }

@@ -1,6 +1,9 @@
 #include "me_hud.h"
 
+#include "me_ui_pack.h"
+
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <string_view>
 #include <utility>
@@ -134,6 +137,18 @@ void MeHud::set_progress(const std::string& objective, const std::string& checkp
     state_.checkpoint = checkpoint;
 }
 
+void MeHud::set_health_ratio(float value) {
+    state_.health_ratio = std::max(0.0f, std::min(1.0f, value));
+}
+
+void MeHud::set_hit_flash(float value) {
+    state_.hit_flash = std::max(0.0f, std::min(1.0f, value));
+}
+
+void MeHud::set_reaction_ratio(float value) {
+    state_.reaction_ratio = std::max(0.0f, std::min(1.0f, value));
+}
+
 bool MeHud::refresh_prompt() {
     const auto& c = catalog();
     for (auto* section : {&c.tutorial, &c.legacy, &c.feedback}) {
@@ -227,7 +242,9 @@ void MeHud::stop_subtitles() {
 }
 
 void MeHud::tick(uint32_t elapsed_ms) {
+    state_.hit_flash = std::max(0.0f, state_.hit_flash - elapsed_ms * 0.0014f);
     if (state_.save_toast_ms) {
+        state_.save_spin_deg = std::fmod(state_.save_spin_deg + elapsed_ms * 0.18f, 360.0f);
         if (elapsed_ms >= state_.save_toast_ms) state_.save_toast_ms = 0;
         else state_.save_toast_ms -= elapsed_ms;
     }
@@ -736,5 +753,417 @@ void MeHud::draw(std::vector<MeHudRect>& out) const {
     }
     toast();
 }
+
+namespace {
+
+constexpr uint32_t ui_rgba(uint32_t r, uint32_t g, uint32_t b, uint32_t a) {
+    return (r << 24) | (g << 16) | (b << 8) | a;
+}
+
+struct UiAtom {
+    const MeUiGlyph* glyph = nullptr;
+    float scale = 1.0f;
+    float advance = 0.0f;
+    bool button = false;
+};
+
+void ui_append_codepoint(const MeUiPack& pack, const MeUiFont& font, uint32_t cp,
+                         float scale, std::vector<UiAtom>& atoms) {
+    if (cp == 0x2018 || cp == 0x2019) cp = '\'';
+    else if (cp == 0x2013 || cp == 0x2014) cp = '-';
+    else if (cp == 0x00a0 || cp == 0x202f || cp == '\t') cp = ' ';
+    if (cp == 0x0152 || cp == 0x0153) {
+        ui_append_codepoint(pack, font, cp == 0x0152 ? 'O' : 'o', scale, atoms);
+        ui_append_codepoint(pack, font, cp == 0x0152 ? 'E' : 'e', scale, atoms);
+        return;
+    }
+    if (cp == 0x2026) {
+        for (int i = 0; i < 3; ++i) ui_append_codepoint(pack, font, '.', scale, atoms);
+        return;
+    }
+    const MeUiGlyph* glyph = pack.glyph(font, cp);
+    if (!glyph) glyph = pack.glyph(font, ' ');
+    if (!glyph) return;
+    atoms.push_back({glyph, scale, (glyph->w + font.kerning) * scale, false});
+}
+
+std::string ui_button_token(const std::string& token) {
+    std::string key;
+    for (const unsigned char c : token) {
+        if (std::isalnum(c)) key.push_back(char(std::toupper(c)));
+    }
+    if (key == "CROIX" || key == "CROSS" || key == "A") return "A";
+    if (key == "ROND" || key == "CIRCLE" || key == "B") return "B";
+    if (key == "CARRE" || key == "SQUARE" || key == "X") return "X";
+    if (key == "TRIANGLE" || key == "Y") return "Y";
+    if (key == "L" || key == "L1" || key == "LEFTBUMPER") return "0";
+    if (key == "R1" || key == "RIGHTBUMPER") return "1";
+    if (key == "R" || key == "L2" || key == "LEFTTRIGGER") return "2";
+    if (key == "R2" || key == "RIGHTTRIGGER") return "3";
+    if (key == "SELECT" || key == "BACK") return "4";
+    if (key == "START") return "5";
+    if (key == "RIGHTSTICKBUTTON") return "6";
+    if (key == "LSTICK" || key == "STICKG" || key == "LEFTSTICK") return "L";
+    if (key == "RSTICK" || key == "STICKD" || key == "RIGHTSTICK") return "R";
+    if (key == "HSTICK" || key == "HORIZONTALSTICK") return "H";
+    if (key == "VSTICK" || key == "VERTICALSTICK") return "V";
+    if (key == "LEFT" || key == "GAUCHE") return "<";
+    if (key == "RIGHT" || key == "DROITE") return ">";
+    if (key == "DISARM") return "D";
+    if (key == "BALANCEWALK") return "W";
+    if (key == "SKILLROLL") return "S";
+    return {};
+}
+
+void ui_append_plain(const MeUiPack& pack, const MeUiFont& font, const std::string& text,
+                     float scale, std::vector<UiAtom>& atoms) {
+    for (const uint32_t cp : me_ui_decode_utf8(text)) {
+        if (cp != '\r' && cp != '\n') ui_append_codepoint(pack, font, cp, scale, atoms);
+    }
+}
+
+std::vector<UiAtom> ui_atoms(const MeUiPack& pack, const MeUiFont& font,
+                             const MeUiFont* buttons, const std::string& text, float scale) {
+    std::vector<UiAtom> atoms;
+    const float button_scale = buttons && buttons->line_height && font.line_height
+        ? scale * float(font.line_height) / float(buttons->line_height) * 1.10f
+        : scale;
+    size_t segment = 0;
+    auto flush = [&](size_t end) {
+        if (end > segment) ui_append_plain(pack, font, text.substr(segment, end - segment), scale, atoms);
+    };
+    for (size_t i = 0; i < text.size();) {
+        if (text[i] != '[') { ++i; continue; }
+        const size_t close = text.find(']', i + 1);
+        if (close == std::string::npos || close - i > 28) { ++i; continue; }
+        const std::string keys = ui_button_token(text.substr(i + 1, close - i - 1));
+        if (keys.empty() || !buttons) { ++i; continue; }
+        flush(i);
+        for (const char key : keys) {
+            if (const MeUiGlyph* glyph = pack.glyph(*buttons, uint32_t(key)))
+                atoms.push_back({glyph, button_scale, (glyph->w + buttons->kerning) * button_scale, true});
+        }
+        i = close + 1;
+        segment = i;
+    }
+    flush(text.size());
+    return atoms;
+}
+
+float ui_atoms_width(const std::vector<UiAtom>& atoms) {
+    float width = 0;
+    for (const auto& atom : atoms) width += atom.advance;
+    return width;
+}
+
+float ui_text_width(const MeUiPack& pack, const MeUiFont& font, const MeUiFont* buttons,
+                    const std::string& text, float scale) {
+    return ui_atoms_width(ui_atoms(pack, font, buttons, text, scale));
+}
+
+std::vector<std::string> ui_wrap_text(const MeUiPack& pack, const MeUiFont& font,
+                                      const MeUiFont* buttons, const std::string& text,
+                                      float scale, float max_width) {
+    std::vector<std::string> lines;
+    if (text.empty()) return lines;
+    size_t line_start = 0;
+    size_t last_space = std::string::npos;
+    for (size_t i = 0; i <= text.size(); ++i) {
+        const bool end = i == text.size();
+        if (!end && text[i] != ' ' && text[i] != '\n') continue;
+        const std::string candidate = text.substr(line_start, i - line_start);
+        if (!end && text[i] == '\n') {
+            lines.push_back(candidate);
+            line_start = i + 1;
+            last_space = std::string::npos;
+            continue;
+        }
+        if (!end && ui_text_width(pack, font, buttons, candidate, scale) <= max_width) {
+            last_space = i;
+            continue;
+        }
+        if (!end) {
+            if (last_space != std::string::npos && last_space > line_start) {
+                lines.push_back(text.substr(line_start, last_space - line_start));
+                line_start = last_space + 1;
+            } else {
+                lines.push_back(text.substr(line_start, i - line_start));
+                line_start = i + 1;
+            }
+            last_space = std::string::npos;
+            continue;
+        }
+        lines.push_back(candidate);
+    }
+    return lines;
+}
+
+bool ui_emit_sprite(const MeUiPack& pack, std::vector<MeHudSprite>& out, MeUiSpriteId id,
+                    float x, float y, float w, float h, uint32_t rgba,
+                    float rotation_deg = 0.0f, float pivot_x = 0.5f, float pivot_y = 0.5f) {
+    const MeUiSprite* sprite = pack.sprite(id);
+    if (!sprite) return false;
+    const MeUiTextureDesc* texture = pack.texture(sprite->texture);
+    if (!texture || !texture->width || !texture->height || !w || !h || !(rgba & 255)) return false;
+    MeHudSprite quad;
+    quad.x = x;
+    quad.y = y;
+    quad.w = w;
+    quad.h = h;
+    quad.u0 = float(sprite->u) / float(texture->width);
+    quad.v0 = float(sprite->v) / float(texture->height);
+    quad.u1 = float(sprite->u + sprite->w) / float(texture->width);
+    quad.v1 = float(sprite->v + sprite->h) / float(texture->height);
+    quad.rgba = rgba;
+    quad.texture_id = sprite->texture;
+    quad.rotation_deg = rotation_deg;
+    quad.pivot_x = pivot_x;
+    quad.pivot_y = pivot_y;
+    out.push_back(quad);
+    return true;
+}
+
+bool ui_emit_fill(const MeUiPack& pack, std::vector<MeHudSprite>& out,
+                  float x, float y, float w, float h, uint32_t rgba) {
+    return ui_emit_sprite(pack, out, MeUiSpriteId::White, x, y, w, h, rgba);
+}
+
+float ui_emit_atoms(const MeUiPack& pack, std::vector<MeHudSprite>& out,
+                    const std::vector<UiAtom>& atoms, float x, float y, uint32_t color) {
+    float pen = x;
+    for (const auto& atom : atoms) {
+        const MeUiGlyph* glyph = atom.glyph;
+        if (!glyph) continue;
+        const MeUiTextureDesc* texture = pack.texture(glyph->texture);
+        if (!texture || !texture->width || !texture->height) {
+            pen += atom.advance;
+            continue;
+        }
+        MeHudSprite quad;
+        quad.x = pen;
+        quad.y = y + glyph->vertical_offset * atom.scale;
+        quad.w = glyph->w * atom.scale;
+        quad.h = glyph->h * atom.scale;
+        quad.u0 = float(glyph->u) / float(texture->width);
+        quad.v0 = float(glyph->v) / float(texture->height);
+        quad.u1 = float(glyph->u + glyph->w) / float(texture->width);
+        quad.v1 = float(glyph->v + glyph->h) / float(texture->height);
+        quad.rgba = color;
+        quad.texture_id = glyph->texture;
+        out.push_back(quad);
+        pen += atom.advance;
+    }
+    return pen - x;
+}
+
+float ui_emit_text_line(const MeUiPack& pack, std::vector<MeHudSprite>& out,
+                        const MeUiFont& font, const MeUiFont* buttons,
+                        const std::string& text, float x, float y, float scale,
+                        uint32_t color, int align = -1) {
+    const auto atoms = ui_atoms(pack, font, buttons, text, scale);
+    const float width = ui_atoms_width(atoms);
+    if (align == 0) x -= width * 0.5f;
+    else if (align > 0) x -= width;
+    ui_emit_atoms(pack, out, atoms, x, y, color);
+    return width;
+}
+
+float ui_emit_text(const MeUiPack& pack, std::vector<MeHudSprite>& out,
+                   const MeUiFont& font, const MeUiFont* buttons,
+                   const std::string& text, float x, float y, float scale,
+                   uint32_t color, float max_width = 0.0f, int align = -1) {
+    std::vector<std::string> lines;
+    if (max_width > 0.0f) lines = ui_wrap_text(pack, font, buttons, text, scale, max_width);
+    else if (!text.empty()) lines.push_back(text);
+    float width = 0;
+    const float leading = font.line_height * scale + 5.0f;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        width = std::max(width, ui_emit_text_line(pack, out, font, buttons, lines[i],
+                                                  x, y + leading * float(i), scale, color, align));
+    }
+    return width;
+}
+
+}  // namespace
+
+bool MeHud::draw_textured(const MeUiPack& pack, std::vector<MeHudSprite>& out) const {
+    out.clear();
+    const MeUiFont* headline = pack.font(MeUiFontRole::Headline);
+    const MeUiFont* menu_font = pack.font(MeUiFontRole::Menu);
+    const MeUiFont* small_bold = pack.font(MeUiFontRole::SmallBold);
+    const MeUiFont* small = pack.font(MeUiFontRole::Small);
+    const MeUiFont* buttons = pack.font(MeUiFontRole::Buttons);
+    if (!pack.valid() || !headline || !menu_font || !small_bold || !small || !buttons ||
+        !pack.sprite(MeUiSpriteId::White))
+        return false;
+
+    constexpr uint32_t red = 0xe31b23ff;
+    constexpr uint32_t deep_red = 0xc8102eff;
+    constexpr uint32_t paper = 0xf7f7f2ff;
+    constexpr uint32_t paper_soft = 0xf7f7f2ee;
+    constexpr uint32_t charcoal = 0x171b22ff;
+    constexpr uint32_t ink = 0x081623d8;
+    constexpr uint32_t white = 0xffffffff;
+    constexpr uint32_t reaction_blue = 0x48b7ffff;
+    const bool fr = state_.language == MeHudLanguage::FRA;
+    const float headline_scale = 0.82f;
+    const float menu_scale = 0.74f;
+    const float small_scale = 0.78f;
+
+    auto menu_rows = [&](float x, float y, float width, float row_height, bool light) {
+        for (size_t i = 0; i < state_.items.size(); ++i) {
+            const bool selected = state_.selection == int(i);
+            const float row_y = y + row_height * float(i);
+            if (selected) {
+                ui_emit_fill(pack, out, x, row_y, width, row_height - 5.0f,
+                             light ? ui_rgba(227, 27, 35, 232) : ui_rgba(227, 27, 35, 224));
+                ui_emit_sprite(pack, out, MeUiSpriteId::SelectArrow, x - 34.0f, row_y + 5.0f,
+                               24.0f, 24.0f, white);
+            } else {
+                ui_emit_fill(pack, out, x, row_y, 5.0f, row_height - 5.0f,
+                             ui_rgba(227, 27, 35, 150));
+            }
+            ui_emit_text(pack, out, *menu_font, buttons, state_.items[i], x + 22.0f,
+                         row_y + 7.0f, menu_scale, selected ? white : (light ? charcoal : white));
+        }
+    };
+
+    auto button_bar = [&](const std::string& text, bool light) {
+        ui_emit_fill(pack, out, 0, 506, 960, 38, light ? ui_rgba(8, 22, 35, 28)
+                                                        : ui_rgba(8, 22, 35, 185));
+        ui_emit_text(pack, out, *small, buttons, text, 480, 515, small_scale,
+                     light ? charcoal : white, 0, 0);
+    };
+
+    auto save_toast = [&] {
+        if (!state_.save_toast_ms) return;
+        ui_emit_fill(pack, out, 742, 16, 194, 42, ink);
+        ui_emit_fill(pack, out, 742, 16, 4, 42, red);
+        ui_emit_sprite(pack, out, MeUiSpriteId::SavingRing, 752, 23, 28, 28, white,
+                       state_.save_spin_deg);
+        ui_emit_sprite(pack, out, MeUiSpriteId::SavingArrow, 752, 23, 28, 28, white);
+        ui_emit_text(pack, out, *small_bold, buttons, fr ? "SAUVEGARDE..." : "SAVING...",
+                     790, 27, small_scale, white);
+    };
+
+    if (state_.menu == MeHudMenu::Main) {
+        ui_emit_fill(pack, out, 0, 0, 960, 544, paper);
+        ui_emit_fill(pack, out, 0, 0, 12, 544, deep_red);
+        ui_emit_sprite(pack, out, MeUiSpriteId::StartTitleImage, 128, 54, 704, 176, white);
+        ui_emit_fill(pack, out, 82, 248, 344, 5, red);
+        ui_emit_text(pack, out, *small_bold, buttons, fr ? "COURSE LIBRE" : "RUNNER NETWORK",
+                     84, 262, small_scale, deep_red);
+        menu_rows(126, 304, 700, 46, true);
+        button_bar(fr ? "[CROIX] CHOISIR   [ROND] RETOUR" : "[CROSS] SELECT   [CIRCLE] BACK", true);
+        if (profile_ && profile_->sp00_completed)
+            ui_emit_sprite(pack, out, MeUiSpriteId::IconCheckWhiteOutline, 830, 258, 24, 24, red);
+        save_toast();
+        return true;
+    }
+
+    if (state_.menu == MeHudMenu::Pause) {
+        ui_emit_fill(pack, out, 0, 0, 960, 544, paper_soft);
+        ui_emit_fill(pack, out, 0, 0, 12, 544, deep_red);
+        ui_emit_sprite(pack, out, MeUiSpriteId::Panel1024x128, 0, 48, 960, 96,
+                       ui_rgba(255, 255, 255, 70));
+        ui_emit_text(pack, out, *headline, buttons, state_.title, 82, 82, headline_scale, charcoal);
+        ui_emit_fill(pack, out, 82, 134, 292, 4, red);
+        menu_rows(112, 176, 560, 48, true);
+        button_bar(fr ? "[CROIX] CHOISIR   [ROND] REPRENDRE" : "[CROSS] SELECT   [CIRCLE] RESUME", true);
+        save_toast();
+        return true;
+    }
+
+    if (state_.menu == MeHudMenu::Options) {
+        ui_emit_fill(pack, out, 0, 0, 960, 544, paper_soft);
+        ui_emit_fill(pack, out, 0, 0, 12, 544, deep_red);
+        ui_emit_text(pack, out, *headline, buttons, state_.title, 82, 70, headline_scale, charcoal);
+        ui_emit_fill(pack, out, 82, 122, 236, 4, red);
+        menu_rows(92, 150, 720, 43, true);
+        button_bar(fr ? "[GAUCHE]/[DROITE] MODIFIER   [ROND] RETOUR"
+                      : "[LEFT]/[RIGHT] CHANGE   [CIRCLE] BACK", true);
+        save_toast();
+        return true;
+    }
+
+    if (state_.menu == MeHudMenu::Objectives) {
+        ui_emit_fill(pack, out, 0, 0, 960, 544, paper);
+        ui_emit_fill(pack, out, 0, 0, 12, 544, deep_red);
+        ui_emit_text(pack, out, *headline, buttons, state_.title, 72, 58, headline_scale, charcoal);
+        ui_emit_fill(pack, out, 72, 112, 260, 4, red);
+        ui_emit_fill(pack, out, 58, 142, 480, 342, ui_rgba(8, 22, 35, 24));
+        for (size_t i = 0; i < state_.items.size(); ++i) {
+            const bool selected = state_.selection == int(i);
+            const float y = 158 + float(i) * 43;
+            if (selected)
+                ui_emit_sprite(pack, out, MeUiSpriteId::ListMarkerBar, 64, y - 4, 10, 34, red);
+            ui_emit_text(pack, out, *small_bold, buttons, state_.items[i], 86, y, small_scale,
+                         selected ? deep_red : charcoal, 420);
+        }
+        if (state_.chapter_id == "SP01" || state_.chapter_id == "SP01B") {
+            ui_emit_sprite(pack, out, MeUiSpriteId::Objective1A, 574, 148, 330, 165, white);
+            ui_emit_sprite(pack, out, MeUiSpriteId::Objective1B, 574, 322, 330, 165, white);
+        } else {
+            ui_emit_sprite(pack, out, MeUiSpriteId::Objective0A, 574, 204, 330, 165, white);
+        }
+        button_bar(fr ? "[CROIX] FERMER" : "[CROSS] CLOSE", true);
+        save_toast();
+        return true;
+    }
+
+    auto centered_panel = [&](const std::string& text, float top, bool bottom) {
+        if (text.empty()) return;
+        constexpr float max_width = 720.0f;
+        const auto lines = ui_wrap_text(pack, *small_bold, buttons, text, small_scale, max_width);
+        if (lines.empty()) return;
+        float width = 0;
+        for (const auto& line : lines)
+            width = std::max(width, ui_text_width(pack, *small_bold, buttons, line, small_scale));
+        const float leading = small_bold->line_height * small_scale + 5.0f;
+        const float height = leading * float(lines.size()) + 15.0f;
+        if (bottom) top -= height;
+        const float x = 480.0f - width * 0.5f - 18.0f;
+        ui_emit_fill(pack, out, x, top, width + 36.0f, height, ink);
+        if (!bottom) ui_emit_fill(pack, out, x, top, 4.0f, height, red);
+        for (size_t i = 0; i < lines.size(); ++i)
+            ui_emit_text_line(pack, out, *small_bold, buttons, lines[i], 480,
+                              top + 7.0f + leading * float(i), small_scale, white, 0);
+    };
+
+    if (!state_.objective.empty() || !state_.checkpoint.empty()) {
+        const std::string text = state_.checkpoint + (state_.checkpoint.empty() || state_.objective.empty() ? "" : "  ") + state_.objective;
+        const float width = ui_text_width(pack, *small, buttons, text, small_scale);
+        ui_emit_fill(pack, out, 24, 16, width + 36, 32, ink);
+        ui_emit_fill(pack, out, 24, 16, 4, 32, red);
+        ui_emit_text(pack, out, *small, buttons, text, 40, 22, small_scale, white);
+    }
+    centered_panel(state_.prompt, 66, false);
+    centered_panel(state_.subtitle, 516, true);
+
+    const float low_health = std::max(0.0f, 0.85f - state_.health_ratio) / 0.85f;
+    const float damage = std::min(1.0f, state_.hit_flash + low_health * 0.45f);
+    if (damage > 0.01f) {
+        const uint32_t alpha = uint32_t(std::min(230.0f, 30.0f + damage * 190.0f));
+        ui_emit_sprite(pack, out, MeUiSpriteId::PlayerHitBlood, 0, 0, 960, 544,
+                       ui_rgba(255, 255, 255, alpha));
+    }
+    if (state_.reaction_ratio > 0.01f) {
+        const uint32_t edge_alpha = uint32_t(18 + state_.reaction_ratio * 58);
+        ui_emit_fill(pack, out, 0, 0, 960, 5, ui_rgba(72, 183, 255, edge_alpha));
+        ui_emit_fill(pack, out, 0, 539, 960, 5, ui_rgba(72, 183, 255, edge_alpha));
+        ui_emit_fill(pack, out, 0, 0, 5, 544, ui_rgba(72, 183, 255, edge_alpha));
+        ui_emit_fill(pack, out, 955, 0, 5, 544, ui_rgba(72, 183, 255, edge_alpha));
+        ui_emit_fill(pack, out, 714, 508, 210, 5, ui_rgba(8, 22, 35, 150));
+        ui_emit_fill(pack, out, 714, 508, 210 * state_.reaction_ratio, 5, reaction_blue);
+    }
+    if (state_.reticle == MeHudState::Reticle::Dot) {
+        const uint32_t color = state_.enemy_targeted ? red : ui_rgba(255, 255, 255, 232);
+        ui_emit_fill(pack, out, 477, 269, 6, 6, ui_rgba(8, 22, 35, 130));
+        ui_emit_fill(pack, out, 478, 270, 4, 4, color);
+    }
+    save_toast();
+    return true;
+}
+
 
 }  // namespace amr

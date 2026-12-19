@@ -10,6 +10,8 @@
 
 namespace amr {
 
+class MeUiPack;
+
 enum class MeHudMenu { None, Pause, Main, Objectives, Options };
 enum class MeHudKey { Up, Down, Left, Right, Cross, Circle, Start, Select };
 enum class MeHudAction {
@@ -27,6 +29,12 @@ struct MeHudState {
     std::vector<std::string> items;
     uint32_t prompt_ms = 0, subtitle_ms = 0;
     uint32_t save_toast_ms = 0;
+    float health_ratio = 1.0f;
+    float hit_flash = 0.0f;
+    float reaction_ratio = 0.0f;
+    bool enemy_targeted = false;
+    float save_spin_deg = 0.0f;
+    std::string chapter_id;
 };
 
 // Solid spans in a 960x544 top-left canvas, straight 0xRRGGBBAA in painter's
@@ -34,6 +42,17 @@ struct MeHudState {
 struct MeHudRect {
     int16_t x, y, w, h;
     uint32_t rgba;
+};
+
+// One textured sprite in the same 960x544 painter's-order canvas. UVs are
+// normalized; rotation is clockwise around the normalized pivot in the quad.
+struct MeHudSprite {
+    float x = 0, y = 0, w = 0, h = 0;
+    float u0 = 0, v0 = 0, u1 = 1, v1 = 1;
+    uint32_t rgba = 0xffffffff;
+    uint16_t texture_id = 0xffff;
+    float rotation_deg = 0.0f;
+    float pivot_x = 0.5f, pivot_y = 0.5f;
 };
 
 class MeHud {
@@ -57,8 +76,17 @@ public:
     void enter_game();
     void set_resume_only(bool value) { resume_only_ = value; refresh_menu(); }
     void set_checkpoint_available(bool value) { checkpoint_available_ = value; refresh_menu(); }
+    void set_health_ratio(float value);
+    void set_hit_flash(float value);
+    void set_reaction_ratio(float value);
+    void set_enemy_targeted(bool value) { state_.enemy_targeted = value; }
+    void set_save_spin_deg(float value) { state_.save_spin_deg = value; }
+    void set_chapter_id(std::string value) { state_.chapter_id = std::move(value); }
     MeHudAction press(MeHudKey pressed_edge);
     void draw(std::vector<MeHudRect>& out) const;
+    // Textured retail path. False means the pack lacks the minimum fonts or
+    // sprites and the caller should keep the legacy vector-only overlay.
+    bool draw_textured(const MeUiPack& pack, std::vector<MeHudSprite>& out) const;
     static std::string button(const std::string& action_or_key, MeHudLanguage language);
 
     // Optional persistent-profile UX. Binding is non-owning and deliberately
