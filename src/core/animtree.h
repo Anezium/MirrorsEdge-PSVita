@@ -83,6 +83,8 @@ struct AnimSequenceState {
     float length = 0.0f;
     bool playing = false;
     bool looping = true;
+    // A non-looping slot can reach zero pose weight on its final notify tick.
+    bool finishing_slot = false;
     // Diagnostics of the last tick: the rate actually applied (node Rate *
     // AnimSequence.RateScale * speed scale), the clip's root travel speed at
     // rate 1 and whether the pawn-speed sync set it. `rate` keeps the authored

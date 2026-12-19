@@ -866,11 +866,25 @@ enum class SelectorKind : uint8_t {
     TeapotCharging,
     Slide,
     Float,
+    TdMovement,
+    TdWalking,
+    TdWeapon,
+    TdWeaponType,
+    TdAgainstWall,
+    TdDirSwitch,
+    TdDirectional,
 };
 
 SelectorKind selector_kind_of(Object* node) {
     if (!node || !node->cls) return SelectorKind::Script;
     const std::string cn = names().str(node->cls->name);
+    if (cn == "TdAnimNodeMovementState") return SelectorKind::TdMovement;
+    if (cn == "TdAnimNodeWalkingState") return SelectorKind::TdWalking;
+    if (cn == "TdAnimNodeWeaponState") return SelectorKind::TdWeapon;
+    if (cn == "TdAnimNodeWeaponTypeState") return SelectorKind::TdWeaponType;
+    if (cn == "TdAnimNodeAgainstWallState") return SelectorKind::TdAgainstWall;
+    if (cn == "TdAnimNodeDirSwitch") return SelectorKind::TdDirSwitch;
+    if (cn == "TdAnimNodeBlendDirectional") return SelectorKind::TdDirectional;
     if (cn.find("BlendByMovement") != std::string::npos) return SelectorKind::Movement;
     if (cn.find("BlendByAliceWeaponType") != std::string::npos) return SelectorKind::WeaponType;
     if (cn.find("BlendByStance") != std::string::npos) return SelectorKind::Stance;
@@ -901,6 +915,12 @@ struct AnimTreeRuntime::Impl {
     std::vector<Object*> nodes;
     std::vector<Object*> cooked_bound_nodes;
     bool cooked_component_owner = false;
+    bool td_player = false;
+    struct {
+        float right = 0.f, ahead = 1.f;
+        int min_yaw = 0, max_yaw = 0, fudge = 0;
+        bool forward = true;
+    } td_direction;
     // Dense runtime view of the collected graph. The object-to-index map is
     // only used by external entry points and graph initialisation; ticking and
     // pose evaluation index these flat vectors directly.
@@ -944,7 +964,8 @@ struct AnimTreeRuntime::Impl {
     std::vector<Name> node_sequence_name;
     std::vector<float> tick_weights;
     std::vector<float> last_weights;
-    std::vector<uint8_t> blend_ticked;
+    uint32_t blend_tick = 0;  // independent of the resettable trace clock
+    std::vector<uint32_t> last_blend_frame;
     std::vector<Object*> slot_sequence;
     // Root motion extracted by the last pose, in mesh space.
     Vec3 root_motion{0, 0, 0};
@@ -1017,7 +1038,7 @@ void resize_node_tables(AnimTreeRuntime::Impl* im) {
     im->node_sequence_name.assign(count, {});
     im->tick_weights.assign(count, -1.0f);
     im->last_weights.assign(count, 0.0f);
-    im->blend_ticked.assign(count, 0);
+    im->last_blend_frame.assign(count, ~uint32_t(0));
     im->slot_sequence.assign(count, nullptr);
     im->configured_sequences.assign(count, {});
     im->has_configured_sequence.assign(count, 0);
@@ -1105,6 +1126,7 @@ const std::vector<Object*>& AnimTreeRuntime::nodes() const { return impl_->nodes
 namespace {
 
 int choose_child(AnimTreeRuntime::Impl* im, int node);
+void update_owner_state(AnimTreeRuntime::Impl* im);
 
 // Marks every sequence node below `node` as ground locomotion or as a child of
 // an AnimNodeScaleRateBySpeed, with that node's BaseSpeed/ScaleByValue.
@@ -1192,6 +1214,10 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
             im->alternate_reference = entry;
     }
     if (!init_graph(im)) return false;
+    im->td_player = im->world->linker().profile() == GameProfile::MirrorsEdge &&
+                    class_is(im->owner, "TdPlayerPawn") &&
+                    (im->component == get_object(im->owner, "Mesh1p") ||
+                     im->component == get_object(im->owner, "Mesh3p"));
     build_seq_associations(*im->anim_cache, im->component);
     for (size_t ni = 0; ni < im->nodes.size(); ++ni) {
         Object* n = im->nodes[ni];
@@ -1202,6 +1228,8 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
         im->child_indices[ni].reserve(ch.size());
         for (Object* child : ch) im->child_indices[ni].push_back(node_index(im, child));
         im->selector_kinds[ni] = selector_kind_of(n);
+        if (im->td_player && im->selector_kinds[ni] >= SelectorKind::TdMovement)
+            im->kinds[ni] = Kind::BlendList;
         im->node_props[ni].blend_times = prop(n, "BlendTimes");
         im->node_props[ni].blend_time = prop(n, "BlendTime");
         im->node_props[ni].child2_weight = prop(n, "Child2Weight");
@@ -1311,7 +1339,13 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
     }
     // Attach the instance to the component and its nodes.
     if (!im->owner) im->owner = find_owner(*im->world, im->component);
-    if (im->owner) {
+    if (im->td_player) {
+        im->td_direction.min_yaw = get_int(im->owner, "GoBackLegAngleLimitMin");
+        im->td_direction.max_yaw = get_int(im->owner, "GoBackLegAngleLimitMax");
+        im->td_direction.fudge = get_int(im->owner, "LegAngleLimitFudge");
+        im->td_direction.forward = get_bool(im->owner, "bGoingForward", true);
+        update_owner_state(im);
+    } else if (im->owner) {
         const Vec3 v = cached_vec(im, im->owner, "Velocity");
         im->speed = detmath::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
         im->ground_speed = detmath::sqrt(v.x * v.x + v.y * v.y);
@@ -1388,6 +1422,99 @@ int weapon_type(Object* owner) {
     return 0;
 }
 
+template<class T>
+T array_value(const ScriptArray* a, int i, T fallback) {
+    if (!a || !a->data || i < 0 || i >= a->num) return fallback;
+    T value;
+    std::memcpy(&value, static_cast<const uint8_t*>(a->data) + size_t(i) * sizeof(T), sizeof(T));
+    return value;
+}
+
+// TdAnimNodeState reserves child zero for unmapped states. In particular
+// WS_Unarmed is enum zero but has its own child in the right arm branch.
+// GOG 0x01210960, 0x01210d40 (movement override and old-state variant).
+int td_child(AnimTreeRuntime::Impl* im, size_t ni) {
+    Object* n = im->nodes[ni];
+    Object* pawn = im->owner;
+    int state = 0;
+    switch (im->selector_kinds[ni]) {
+    case SelectorKind::TdMovement:
+        state = cached_bool(im, n, "bUseOldState") ? cached_byte(im, pawn, "OldMovementState") : im->movement;
+        break;
+    case SelectorKind::TdWalking: state = cached_byte(im, pawn, "CurrentWalkingState"); break;
+    case SelectorKind::TdWeapon: state = cached_byte(im, pawn, "WeaponAnimState"); break;
+    case SelectorKind::TdWeaponType:
+        state = cached_byte(im, get_object(pawn, "MyWeapon"), "WeaponType");
+        break;
+    case SelectorKind::TdAgainstWall: state = cached_byte(im, pawn, "AgainstWallState"); break;
+    case SelectorKind::TdDirSwitch:
+        return im->td_direction.forward || im->children[ni].size() < 2 ? 0 : 1;
+    default: return -1;
+    }
+    Property* p = cached_object_prop(im, n, "StateMapping");
+    if (!p || p->pk != PropKind::Array || !n->props) return 0;
+    auto* a = reinterpret_cast<const ScriptArray*>(n->props + p->offset);
+    const int count = std::min(a->num, int(im->children[ni].size()) - 1);
+    for (int i = 0; i < count; ++i)
+        if (array_value<int32_t>(a, i, -1) == state) return i + 1;
+    return 0;
+}
+
+// TdAnimNodeBlendDirectional (0x01212980) has forward/right/left and
+// backward/right/left triples. The direction is normalized by |x| + |y|.
+void update_td_directional(AnimTreeRuntime::Impl* im, size_t ni, bool relevant) {
+    auto& w = im->blends[ni].weight;
+    if (w.size() != 6) return;
+    const auto& d = im->td_direction;
+    const float side = std::clamp(d.right / (std::abs(d.right) + std::abs(d.ahead)), -.9f, .9f);
+    const float seconds = cached_float(im, im->nodes[ni], "ForwardInterpTime");
+    const float step = seconds > 0.f ? im->tick_dt / seconds : 1.f;
+    float forward = relevant ? w[0] + w[1] + w[2] : (d.ahead > 0.f ? 1.f : 0.f);
+    forward = std::clamp(forward + (d.forward ? step : -step), 0.f, 1.f);
+    const float axes[3] = {1.f - std::abs(side), std::max(0.f, side), std::max(0.f, -side)};
+    for (size_t i = 0; i < 3; ++i) {
+        w[i] = axes[i] * forward;
+        w[i + 3] = axes[i] * (1.f - forward);
+    }
+}
+
+void update_td_selector(AnimTreeRuntime::Impl* im, size_t ni, bool relevant) {
+    if (im->selector_kinds[ni] == SelectorKind::TdDirectional)
+        return update_td_directional(im, ni, relevant);
+    auto& blend = im->blends[ni];
+    const int child = td_child(im, ni);
+    if (child < 0 || (relevant && child == blend.target)) return;
+    Object* n = im->nodes[ni];
+    const int old = blend.target;
+    const auto* mapping = get_array(n, "StateMapping");
+    const int previous = array_value<int32_t>(mapping, old - 1, 0);
+    const int current = array_value<int32_t>(mapping, child - 1, 0);
+    if (!relevant) {
+        // OnBecomeRelevant selects the current state immediately. A custom
+        // slot may have completely covered this subtree for several seconds.
+        blend.reset(blend.child_count, child);
+    } else {
+        float seconds = 0.0f;
+        if (im->selector_kinds[ni] == SelectorKind::TdMovement && get_bool(n, "bUseCustomBlend")) {
+            // 0x01210dd0 uses the moves for the two *mapped* enums.
+            const auto* moves = get_array(im->owner, "Moves");
+            auto duration = [&](int state) {
+                return state ? get_float(array_object(moves, state), "AnimBlendTime") : 0.0f;
+            };
+            seconds = std::max(duration(previous), duration(current));
+        }
+        if (seconds <= 0.0f)
+            seconds = std::max(array_value(get_array(n, "BlendWeight"), child, 0.2f),
+                               array_value(get_array(n, "BlendOutWeight"), old, 0.2f));
+        blend.set_target(child, seconds);
+    }
+    set_int(n, "ActiveChildIndex", child);
+    if (mapping) {
+        set_int(n, "PreviousUsedEnum", previous);
+        set_int(n, "CurrentUsedEnum", current);
+    }
+}
+
 int choose_child(AnimTreeRuntime::Impl* im, int ni) {
     const int count = int(im->children[size_t(ni)].size());
     if (count <= 0) return -1;
@@ -1424,8 +1551,63 @@ int choose_child(AnimTreeRuntime::Impl* im, int ni) {
         return 0;
     case SelectorKind::Script:
         return -1;  // selected by script (SetActiveChild)
+    default:
+        return td_child(im, size_t(ni));
     }
-    return -1;
+}
+
+// The TdPawn stop native consults the live Children[0].Weight to scale a
+// partial blend. Keep its script view in step with the pose graph.
+void sync_td_slot_weights(Object* slot, const AnimBlendState& blend) {
+    set_float(slot, "BlendTimeToGo", blend.blend_left);
+    auto* children = get_array(slot, "Children");
+    if (!children || !children->data || children->num != blend.child_count) return;
+    Property* inner = prop_inner(prop(slot, "Children"));
+    Struct* type = prop_struct_type(inner);
+    Property* weight = type ? type->find_prop(names().make("Weight")) : nullptr;
+    if (!weight || weight->pk != PropKind::Float) return;
+    const int stride = prop_element_stride(inner);
+    auto* data = static_cast<uint8_t*>(children->data) + weight->offset;
+    for (int i = 0; i < blend.child_count; ++i)
+        std::memcpy(data + size_t(i) * stride, &blend.weight[size_t(i)], sizeof(float));
+}
+
+void set_td_slot_target(AnimTreeRuntime::Impl* im, size_t ni, int child, float seconds) {
+    Object* slot = im->nodes[ni];
+    auto& blend = im->blends[ni];
+    // AnimNodeSlot::SetActiveChild (GOG 0x00ceff80).
+    seconds *= 1.0f - blend.weight_of(child);
+    if (seconds < 1.e-5f) blend.reset(blend.child_count, child);
+    else blend.set_target(child, seconds);
+    set_bool(slot, "bIsPlayingCustomAnim", child != 0);
+    set_int(slot, "TargetChildIndex", child);
+    if (auto* targets = get_array(slot, "TargetWeight")) {
+        if (targets->num != blend.child_count) array_resize(*targets, blend.child_count, sizeof(float));
+        for (int i = 0; i < blend.child_count; ++i) {
+            const float target = i == child ? 1.f : 0.f;
+            std::memcpy(static_cast<uint8_t*>(targets->data) + size_t(i) * sizeof(float), &target, sizeof target);
+        }
+    }
+    sync_td_slot_weights(slot, blend);
+}
+
+void update_td_slot(AnimTreeRuntime::Impl* im, size_t ni) {
+    const int target = im->blends[ni].target;
+    if (!target) return;
+    const int ci = im->child_indices[ni][size_t(target)];
+    if (ci < 0 || !im->has_sequence[size_t(ci)]) return;
+    auto& st = im->seq_states[size_t(ci)];
+    // GOG 0x00cf32f0 starts the return to source with the clip's remaining
+    // play time. Looping and explicitly held clips have a negative pending time.
+    const float out = cached_float(im, im->nodes[ni], "PendingBlendOutTime", -1.0f);
+    if (out < 0.0f || st.looping) return;
+    const float rate = st.rate * im->global_rate;
+    if (rate == 0.f) return;
+    const float left = rate > 0.f ? (st.length - st.time) / rate : -st.time / rate;
+    if (!st.playing || left <= out) {
+        st.finishing_slot = st.playing;
+        set_td_slot_target(im, ni, 0, st.playing ? left : 0.0f);
+    }
 }
 
 void update_selectors(AnimTreeRuntime::Impl* im) {
@@ -1437,6 +1619,7 @@ void update_selectors(AnimTreeRuntime::Impl* im) {
         if (k == Kind::Random) continue;  // fixed first child
         if (im->configured_slots[ni]) continue; // completion owns its fallback
         if (k == Kind::Slot) {
+            if (im->td_player) continue;
             // A dynamic slot returns to its static child when its sequence
             // ends or stops.
             if (b.target > 0) {
@@ -1450,6 +1633,7 @@ void update_selectors(AnimTreeRuntime::Impl* im) {
             }
             continue;
         }
+        if (im->selector_kinds[ni] >= SelectorKind::TdMovement) continue;  // tick on relevance
         int idx = choose_child(im, int(ni));
         if (idx < 0) continue;
         Object* n = im->nodes[ni];
@@ -1482,9 +1666,17 @@ void visit_weights(AnimTreeRuntime::Impl* im, int ni, float weight, int depth) {
     case Kind::Slot: {
         if (!im->has_blend[size_t(ni)]) break;
         AnimBlendState& blend = im->blends[size_t(ni)];
-        if (!im->blend_ticked[size_t(ni)]) {
-            im->blend_ticked[size_t(ni)] = 1;
-            blend.tick(im->tick_dt);
+        auto& last = im->last_blend_frame[size_t(ni)];
+        if (last != im->blend_tick) {
+            if (im->selector_kinds[size_t(ni)] >= SelectorKind::TdMovement)
+                update_td_selector(im, size_t(ni), last == im->blend_tick - 1);
+            const bool td_slot = im->td_player && k == Kind::Slot && !im->nodes[size_t(ni)]->package;
+            if (td_slot) update_td_slot(im, size_t(ni));
+            last = im->blend_tick;
+            if (blend.blend_left > 0.f) {
+                blend.tick(im->tick_dt);
+                if (td_slot) sync_td_slot_weights(im->nodes[size_t(ni)], blend);
+            }
         }
         for (size_t i = 0; i < ch.size(); ++i)
             visit_weights(im, ch[i], weight * blend.weight_of(int(i)), depth + 1);
@@ -1684,7 +1876,8 @@ void advance_sequences(AnimTreeRuntime::Impl* im, float dt) {
         st.looping = read_bool(node, st.p_looping, st.looping);
         const float node_rate = read_float(node, st.p_rate, 1.0f);
         st.rate = node_rate;
-        if (w <= kEpsilon) continue;
+        if (!st.playing) st.finishing_slot = false;
+        if (w <= kEpsilon && !st.finishing_slot) continue;
         Object* seq_object = sequence_for_node(im, ni);
         if (!seq_object) continue;
         SeqEntry* entry = nullptr;
@@ -1729,6 +1922,7 @@ void advance_sequences(AnimTreeRuntime::Impl* im, float dt) {
             dispatch_notifies(im, node, seq_object, old, st.time, st.length, st.looping);
         }
         if (ended) {
+            st.finishing_slot = false;
             if (config_ended && configured.playback != playback) continue;
             set_bool(node, "bPlaying", false);
             // The chosen slot processes the child end before the actor can start another clip.
@@ -1814,7 +2008,9 @@ void eval_pose(AnimTreeRuntime::Impl* im, int ni, float weight, PoseAcc* acc, in
             if (options[2] != 2) comp.z = 0.0f;
             acc->add_root(quat_rotate(comp_to_mesh, comp), weight);
         }
-        acc->leaves[node] += weight;
+        // The player DAG can reach the same clip through several masks.
+        // Avoid allocating its per-node diagnostic maps in live gameplay.
+        if (!im->td_player || frame_observer()) acc->leaves[node] += weight;
         return;
     }
     if (ch.empty()) return;
@@ -1879,8 +2075,17 @@ void eval_pose(AnimTreeRuntime::Impl* im, int ni, float weight, PoseAcc* acc, in
             x.rot = quat_slerp(xa.rot, xb.rot, per);
             acc->add_bone(bone, x.pos, x.rot, weight);
         }
-        for (const auto& l : a.leaves) acc->leaves[l.first] += l.second * (1.0f - child2) * weight;
-        for (const auto& l : b.leaves) acc->leaves[l.first] += l.second * child2 * weight;
+        float trace_mix = child2;
+        if (im->td_player && frame_observer() && !per_bone.empty() && !mesh.bones.empty()) {
+            // A full-weight CameraJoint or head mask covers only that branch.
+            // Reporting it as a full-body clip hides the actual locomotion.
+            float coverage = 0.f;
+            for (size_t i = 0; i < mesh.bones.size(); ++i)
+                coverage += i < per_bone.size() ? per_bone[i] : 1.f;
+            trace_mix *= coverage / float(mesh.bones.size());
+        }
+        for (const auto& l : a.leaves) acc->leaves[l.first] += l.second * (1.0f - trace_mix) * weight;
+        for (const auto& l : b.leaves) acc->leaves[l.first] += l.second * trace_mix * weight;
         for (const auto* part : {&a, &b}) {
             const float k = (part == &a ? 1.0f - child2 : child2) * weight;
             if (part->root_weight <= 0.0f || k <= 0.0f) continue;
@@ -1959,6 +2164,25 @@ void update_owner_state(AnimTreeRuntime::Impl* im) {
     const Vec3 v = cached_vec(im, owner, "Velocity");
     im->speed = detmath::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
     im->ground_speed = detmath::sqrt(v.x * v.x + v.y * v.y);
+    if (im->td_player) {
+        im->movement = cached_byte(im, owner, "AnimationMovementState");
+        if (!im->movement) im->movement = cached_byte(im, owner, "MovementState");
+        if (im->ground_speed > 1.e-4f) {
+            const int yaw = im->world->get_rot(owner, "Rotation").yaw;
+            const float c = UeMath::get().cos_u(yaw), s = UeMath::get().sin_u(yaw);
+            auto& d = im->td_direction;
+            d.right = c*v.y - s*v.x;
+            d.ahead = c*v.x + s*v.y;
+            // TdPawn leg direction (0x012bb865). The animation choice uses
+            // hysteresis at the two authored yaw limits, even while strafing.
+            if (im->ground_speed > 20.f && cached_byte(im, owner, "Physics") != PHYS_Falling) {
+                const int margin = d.forward ? d.fudge : -d.fudge;
+                const int limit = d.right < 0.f ? d.min_yaw - margin : d.max_yaw + margin;
+                d.forward = d.ahead >= im->ground_speed * UeMath::get().cos_u(limit);
+            }
+        }
+        return;
+    }
     int m = int(cached_byte(im, owner, "BasicMovementState", 0));
     // The player movement states write BasicMovementState, but the entry
     // transitions of the orphanage run never reach SetPlayerBasicMovementState
@@ -2160,9 +2384,9 @@ void AnimTreeRuntime::tick(float dt) {
     impl_->tick_dt = dt;
     impl_->trace_time += dt;
     ++impl_->frame;
+    ++impl_->blend_tick;
     update_owner_state(impl_);
     std::fill(impl_->tick_weights.begin(), impl_->tick_weights.end(), -1.0f);
-    std::fill(impl_->blend_ticked.begin(), impl_->blend_ticked.end(), 0);
     update_selectors(impl_);
     if (impl_->tree_root) visit_weights(impl_, node_index(impl_, impl_->tree_root), 1.0f, 0);
     advance_sequences(impl_, dt);
@@ -2271,13 +2495,14 @@ bool AnimTreeRuntime::set_anim(Object* node, Name sequence_name) {
     if (!init_runtime(impl_)) return false;
     AnimSequenceState* st = seq_state(impl_, node);
     if (!st) return false;
+    Object* seq_object = find_sequence_object(impl_->component, sequence_name);
+    if (impl_->td_player && !sequence_name.none() && !seq_object) return false;
     set_name(node, "AnimSeqName", sequence_name);
     const int ni = node_index(impl_, node);
     impl_->node_sequence_name[size_t(ni)] = sequence_name;
-    impl_->node_sequences[size_t(ni)] = nullptr;
     impl_->sequence_entries[size_t(ni)] = nullptr;
-    Object* seq_object = find_sequence_object(impl_->component, sequence_name);
     impl_->node_sequences[size_t(ni)] = seq_object;
+    st->finishing_slot = false;
     st->time = 0.0f;
     st->playing = true;
     st->length = 0.0f;
@@ -2344,7 +2569,29 @@ float AnimTreeRuntime::play_custom_anim(Object* node, Name anim_name, float rate
     if (!init_runtime(impl_)) return 0.0f;
     const int ni = node_index(impl_, node);
     Object* seq_node = custom_sequence(node);
-    if (!seq_node && ni >= 0) {
+    if (impl_->td_player) {
+        if (ni < 0 || node->package || !impl_->has_blend[size_t(ni)] ||
+            impl_->kinds[size_t(ni)] != Kind::Slot || anim_name.none() || rate == 0.f)
+            return 0.f;
+        if (seq_node && get_bool(node, "bIsPlayingCustomAnim") && !override_anim &&
+            get_name(seq_node, "AnimSeqName") == anim_name && get_bool(seq_node, "bPlaying"))
+            return playback_length(seq_node);
+        // GOG 0x00cefe70: channel zero is the source. Keep the outgoing
+        // sequence and its time alive when another clip blends over it.
+        if (!seq_node || blend_in > 0.f) {
+            const auto& children = impl_->child_indices[size_t(ni)];
+            const auto& blend = impl_->blends[size_t(ni)];
+            float least = 2.f;
+            seq_node = nullptr;
+            for (size_t i = 1; i < children.size(); ++i) {
+                const int ci = children[i];
+                if (ci < 0 || !impl_->has_sequence[size_t(ci)] || blend.weight[i] >= least) continue;
+                seq_node = node_object(impl_, ci);
+                least = blend.weight[i];
+                if (least < 1.e-5f) break;
+            }
+        }
+    } else if (!seq_node && ni >= 0) {
         // Find a sequence child (the last child is the custom sequence in the
         // standard AnimNodeSlot template).
         for (int ci : impl_->child_indices[size_t(ni)])
@@ -2354,16 +2601,17 @@ float AnimTreeRuntime::play_custom_anim(Object* node, Name anim_name, float rate
         impl_->world->note_once("animtree: AnimNodeSlot has no sequence child; custom anim dropped");
         return 0.0f;
     }
-    if (ni >= 0) impl_->slot_sequence[size_t(ni)] = seq_node;
     AnimSequenceState* st = seq_state(impl_, seq_node);
     if (!st) return 0.0f;
-    if (!override_anim && get_name(seq_node, "AnimSeqName") == anim_name && st->playing)
+    if (!impl_->td_player && !override_anim && get_name(seq_node, "AnimSeqName") == anim_name && st->playing)
         return playback_length(seq_node);
-    set_anim(seq_node, anim_name);
-    sync_sequence_length(impl_, seq_node, st);
+    if (!set_anim(seq_node, anim_name)) return 0.f;
+    if (ni >= 0) impl_->slot_sequence[size_t(ni)] = seq_node;
     st->looping = looping;
     if (rate != 0.0f) st->rate = rate;
     st->time = std::max(0.0f, std::min(start, st->length));
+    if (impl_->td_player && rate < 0.f && start == 0.f) st->time = st->length;
+    st->prev_time = st->time;
     st->playing = true;
     set_bool(seq_node, "bLooping", looping);
     set_bool(seq_node, "bPlaying", true);
@@ -2374,7 +2622,20 @@ float AnimTreeRuntime::play_custom_anim(Object* node, Name anim_name, float rate
         const auto& children = impl_->children[size_t(ni)];
         for (size_t i = 0; i < children.size(); ++i)
             if (children[i] == seq_node) index = int(i);
-        impl_->blends[size_t(ni)].set_target(index, blend_in);
+        if (impl_->td_player) {
+            for (size_t i = 1; i < children.size(); ++i) {
+                if (children[i] == seq_node) continue;
+                if (auto* old = seq_state(impl_, children[i])) {
+                    old->finishing_slot = false;
+                    set_bool(children[i], "bCauseActorAnimEnd", false);
+                }
+            }
+            set_int(node, "CustomChildIndex", index);
+            set_float(node, "PendingBlendOutTime", looping ? -1.f : blend_out);
+            set_td_slot_target(impl_, size_t(ni), index, blend_in);
+        } else {
+            impl_->blends[size_t(ni)].set_target(index, blend_in);
+        }
     }
     return st->length / (st->rate != 0.0f ? std::fabs(st->rate) : 1.0f);
 }
@@ -2559,9 +2820,15 @@ bool AnimTreeRuntime::play_weapon_slot(Object* slot, Name name, float rate, bool
 
 bool AnimTreeRuntime::stop_custom_anim(Object* node, float blend_out) {
     if (!init_runtime(impl_)) return false;
+    const int ni = node_index(impl_, node);
+    if (impl_->td_player) {
+        if (ni < 0 || node->package || !impl_->has_blend[size_t(ni)]) return false;
+        if (get_bool(node, "bIsPlayingCustomAnim"))
+            set_td_slot_target(impl_, size_t(ni), 0, blend_out);
+        return true;
+    }
     Object* seq_node = custom_sequence(node);
     if (seq_node) stop_anim(seq_node);
-    const int ni = node_index(impl_, node);
     if (ni >= 0 && impl_->has_blend[size_t(ni)]) impl_->blends[size_t(ni)].set_target(0, blend_out);
     return true;
 }
