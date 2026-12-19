@@ -1295,8 +1295,12 @@ void tick_move(World& w, Object* pawn, float dt) {
     // TdMove 0x011f2cf0 dispatches the script timer before advancing age.
     const float timer = w.get_float(move, "Timer");
     if (timer > 0.f) {
-        w.set_float(move, "Timer", std::max(0.f, timer - dt));
-        if (timer <= dt) w.event(move, "OnTimer");
+        // Nine 30 Hz steps can leave a few nanoseconds on a 0.3 s vault.
+        // Another precise-location tick at the target would zero its exit speed.
+        const float left = timer - dt;
+        const bool expired = left < 1.e-6f;
+        w.set_float(move, "Timer", expired ? 0.f : left);
+        if (expired) w.event(move, "OnTimer");
     }
     w.set_float(move, "MoveActiveTime", w.get_float(move, "MoveActiveTime") + dt);
     if (move == active_move(w, pawn) && w.get_byte(pawn, "Physics") == PHYS_Falling) {
