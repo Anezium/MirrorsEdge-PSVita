@@ -107,7 +107,9 @@ TEST(test_me_stuck_playtest2_respawn_and_last_checkpoint) {
         auto until = [&](int frame, uint32_t buttons = 0, int ly = 128) {
             r.hold(frame - r.frame, buttons, ly);
         };
-        until(238);
+        // Start the run 17 ticks sooner with the PC sprint ramp. This
+        // reaches the recorded airborne sample instead of the takeoff roof.
+        until(221);
         until(329, 0, 0);
         until(339, MeL1, 0);
         until(409, 0, 0);
@@ -118,6 +120,9 @@ TEST(test_me_stuck_playtest2_respawn_and_last_checkpoint) {
         // heading between the two jumps was not recorded on the device.
         r.w.set_vec(r.g.pawn, "Location", {-504, -7876, 5974});
         r.w.set_vec(r.g.pawn, "Velocity", {122, 17, -540});
+        // A neutral stick now grabs the lower lip. Pull back for 100 ms
+        // to miss it and keep the fall coincident with ButtonWalkThrough.
+        until(434, 0, 255);
         until(455);
         CHECK_EQ(r.track(), 0);
         CHECK_EQ(r.lock(), 0);
@@ -129,8 +134,8 @@ TEST(test_me_stuck_playtest2_respawn_and_last_checkpoint) {
         CHECK_EQ(r.move(), 72);
         // The fall pose puts EyeJoint behind the pawn. Keep the original
         // path and respawn coordinates separate from the animated view.
-        CHECK_NEAR(r.pos().x, -390, 2);
-        CHECK_NEAR(r.eye().x, -401, 6);
+        CHECK_NEAR(r.pos().x, -416, 2);
+        CHECK_NEAR(r.eye().x, -426, 6);
         until(512);
         CHECK_EQ(r.move(), 1);
         CHECK_NEAR(r.pos().x, -4814, 2);
@@ -172,7 +177,7 @@ TEST(test_me_stuck_playtest2_respawn_and_last_checkpoint) {
         // consumes it on the next tick.
         r.hold(1, 0, 0);
         CHECK_EQ(r.lock(), 0);
-        while (r.frame < 1380) {
+        while (r.frame < 1386) {
             const auto x = r.pos().x;
             r.hold(1, 0, 0);
             CHECK_EQ(r.lock(), 0);
@@ -185,12 +190,12 @@ TEST(test_me_stuck_playtest2_respawn_and_last_checkpoint) {
 TEST(test_me_stuck_playtest2_slide_crouch_on_trim) {
     on_roof([](Rooftop& r) {
         r.replay_unlocked_intro();
-        r.hold(367);
+        r.hold(352);
         auto p = r.pos();
         p.y = -7939;
-        p.x += 9;
+        p.x += 3;
         r.w.set_vec(r.g.pawn, "Location", p);
-        r.hold(81, 0, 0);
+        r.hold(96, 0, 0);
         r.hold(7);
         CHECK_EQ(r.track(), 0);
         CHECK_EQ(r.lock(), 0);
@@ -353,10 +358,15 @@ TEST(test_me_stuck_playtest2_roof_stress) {
         CHECK_EQ(r.lock(), 0);
 
         r.checkpoint();
-        for (int i = 0; i < 150 && r.pos().x < -1050; ++i) r.hold(1, 0, 0);
-        CHECK(r.pos().x >= -1050);
+        // At -1050 a full sprint now clears the gap. Take off earlier
+        // and release the lower handhold to exercise the real respawn.
+        for (int i = 0; i < 150 && r.pos().x < -1350; ++i) r.hold(1, 0, 0);
+        CHECK(r.pos().x >= -1350 && r.pos().x < -1320);
         r.hold(6, MeL1, 0);
-        r.hold(70, 0, 0);
+        for (int i = 0; i < 100 && r.move() != 3; ++i) r.hold(1, 0, 0);
+        CHECK_EQ(r.move(), 3);
+        for (int i = 0; i < 90 && r.move() == 3; ++i) r.hold(1, MeL2);
+        CHECK(r.move() != 3);
         r.hold(195);
         CHECK_EQ(r.move(), 1);
         CHECK_EQ(r.lock(), 0);

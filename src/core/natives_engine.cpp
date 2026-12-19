@@ -370,8 +370,13 @@ void me_fall_pose(World& w, Object* pawn, bool play) {
         if (play && tree->find_sequence(clip))
             tree->play_custom_anim(slot, clip, 1.f, .2f, .2f, true, true, 0.f);
         else if (!play && tree->played_animation(slot) == clip &&
-                 w.get_bool(tree->custom_sequence(slot), "bPlaying"))
+                 w.get_bool(tree->custom_sequence(slot), "bPlaying")) {
+            // A Td slot blends to its source but a looping child has no
+            // natural end. Stop advancing the fall and blend from the
+            // current pose without rewinding the camera to frame zero.
             tree->stop_custom_anim(slot, .2f);
+            w.set_bool(tree->custom_sequence(slot), "bPlaying", false);
+        }
     }
 }
 

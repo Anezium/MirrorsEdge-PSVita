@@ -204,8 +204,20 @@ TEST(me_fall_death_sp00_first_gap) {
     for (int i = 0; i < 280 && position().x < -1750.f; ++i) step(1, 0, 0);
     CHECK(position().x >= -1750.f && position().x < -1700.f);
     const auto warm_bytes = banks ? audio->mixer().encoded_bytes() : 0;
-    step(12, MeL1, 0);
-    step(93, 0, 0);
+    auto drop_past_lower_lip = [&] {
+        // The early jump falls short of the roof but the hands now catch
+        // its lower trim. Use R to release it, just as on the handheld.
+        step(12, MeL1, 0);
+        auto hanging = [&] { return w.get_byte(game.pawn, "MovementState") == 3; };
+        for (int i = 0; i < 140 && !hanging(); ++i) step(1, 0, 0);
+        CHECK(hanging());
+        CHECK_NEAR(w.get_vec(game.pawn, "MoveLedgeLocation").z, 5413.f, .2f);
+        for (int i = 0; i < 100 && hanging(); ++i) step(1, MeL2);
+        CHECK(!hanging());
+        for (int i = 0; i < 120 && !trace.uncontrolled; ++i) step(1);
+        CHECK(trace.uncontrolled && trace.loop);
+    };
+    drop_past_lower_lip();
     step(260);
     trace.report();
     CHECK(trace.uncontrolled && trace.loop && trace.camera_motion && trace.peak == 1.f);
@@ -230,9 +242,7 @@ TEST(me_fall_death_sp00_first_gap) {
     // plane in this second run to cover the collision-free death path.
     trace = {};
     for (int i = 0; i < 280 && position().x < -1750.f; ++i) step(1, 0, 0);
-    step(12, MeL1, 0);
-    for (int i = 0; i < 120 && !trace.uncontrolled; ++i) step(1, 0, 0);
-    CHECK(trace.uncontrolled && trace.loop);
+    drop_past_lower_lip();
     const float kill_z = w.get_float(w.world_info(), "KillZ");
     w.set_float(w.world_info(), "KillZ", position().z + 1.f);
     step(1);
