@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "actor_collision.h"
+#include "anim.h"
 #include "animtree.h"
 #include "me_sp01.h"
 #include "natives_engine.h"
@@ -14,6 +15,16 @@
 
 namespace amr {
 namespace {
+
+void remove_from_navigation(Vm& vm, Frame& frame, Object* pickup, uint8_t*) {
+    vm.finish(frame);
+    auto& w = *vm.world;
+    // ADroppedPickup::RemoveFromNavigation (0x00fa2e90). A newer pickup
+    // may already have taken over this navigation point.
+    auto* point = w.get_object(pickup, "PickupCache");
+    if (point && w.get_object(point, "InventoryCache") == pickup)
+        w.set_object(point, "InventoryCache", nullptr);
+}
 
 void set_lighting_channels(Vm& vm, Frame& frame, Object* component, uint8_t*) {
     auto* channels = vm.world->prop_of(component, "LightingChannels");
@@ -210,10 +221,58 @@ void update_me_training_opponent(World& world) {
     auto* game = world.get_object(world.world_info(), "Game");
     auto* ai = world.get_object(game, "AiTutorialController");
     if (!ai || !world.is_live(ai) || world.get_object(ai, "Team")) return;
+    // At the end of a canned move ScriptActivated(false) restores
+    // Team.Enemy. The tutorial actor has no Team and tracks Player
+    // directly. Reacquire only when Kismet requests the next attack.
+    if (world.get_bool(ai, "bAttackInitiated") && !world.get_bool(ai, "scriptingActivated") &&
+        !world.get_object(ai, "Enemy")) {
+        auto* player = world.get_object(ai, "Player");
+        if (world.is_live(player))
+            world.call_with_object(ai, names().make("SetEnemy"), player, "SetEnemy");
+    }
     // TdAIController.Tick returns before PreSuperTick when Team is None.
     // IsFacingPlayer still uses EnemyDot to distinguish a hit from behind.
     // Use the ordinary combat-distance native, including its facing test.
     world.event(ai, "UpdateCombatDistances");
+}
+
+bool advance_me_training_root(World& w, Object* pawn, Object* node,
+                              const AnimSequence& seq, float previous, float current) {
+    // TriggerCannedAnim requests both root channels for the rear disarm.
+    // The front disarm deliberately keeps both actors in place.
+    if (w.get_byte(pawn, "MovementState") != 36 || !w.get_bool(pawn, "bIsUsingRootRotation") ||
+        !w.get_bool(pawn, "bIsUsingRootMotion") || seq.tracks.empty()) return false;
+    auto* slot = w.get_object(pawn, "CustomCannedNode3p");
+    auto* tree = slot ? animtree_runtime_for_object(w, slot) : nullptr;
+    if (!tree || tree->custom_sequence(slot) != node) return false;
+    // The two bodies share an authored frame (+Z forward, -Y up). Keep
+    // translation in that starting frame while the partner turns to face
+    // the player. The slot's first root pose remains on the skeleton.
+    const auto& root = seq.tracks.front();
+    Vec3 a{}, b{};
+    Quat qa{}, qb{};
+    sample_track(root, previous, seq.length, false, &a, &qa);
+    sample_track(root, current, seq.length, false, &b, &qb);
+    auto yaw = [](Quat q) { return ue_round(detmath::atan2(q.y, q.w) * (65536.f / 3.1415926535897932f)); };
+    auto rotation = w.get_rot(pawn, "Rotation");
+    const int start_yaw = yaw(qa);
+    const float forward = b.z - a.z, right = b.x - a.x;
+    if (forward != 0.f || right != 0.f || a.y != b.y) {
+        const int base = rotation.yaw - start_yaw + (root.rot.empty() ? 0 : yaw(root.rot.front()));
+        const float x = UeMath::get().cos_u(base), y = UeMath::get().sin_u(base);
+        const Vec3 delta{x * forward - y * right, y * forward + x * right, a.y - b.y};
+        // Actor.Move sweeps the active cylinder without resetting its base.
+        w.event_parms(pawn, "Move", [&](Function* fn, uint8_t* args) {
+            auto* p = fn->find_prop(names().make("Delta"));
+            if (!p || p->pk != PropKind::Struct || p->size() != sizeof delta)
+                throw VmError{"unexpected Actor.Move ABI"};
+            std::memcpy(args + p->offset, &delta, sizeof delta);
+        }, {}, true);
+    }
+    rotation.yaw = int16_t(rotation.yaw + yaw(qb) - start_yaw);
+    w.set_rot(pawn, "Rotation", rotation);
+    w.set_rot(pawn, "DesiredRotation", rotation);
+    return true;
 }
 
 namespace {
@@ -294,7 +353,8 @@ MeTrainingAnim update_me_training_anim(World& w, Object* action, bool stop) {
 
 void register_me_training_natives(Vm& vm) {
     sp01::register_bot_natives(vm);
-    if (!vm.register_native("Engine.PrimitiveComponent.SetLightingChannels", set_lighting_channels) ||
+    if (!vm.register_native("Engine.DroppedPickup.RemoveFromNavigation", remove_from_navigation) ||
+        !vm.register_native("Engine.PrimitiveComponent.SetLightingChannels", set_lighting_channels) ||
         !vm.register_native("TdGame.TdSkeletalMeshComponent.IsChildBoneOf", is_child_bone_of) ||
         !vm.register_native("TdGame.TdHeadFocusHandler.Tick", tick_head_focus))
         throw std::runtime_error("missing SP00 training native declaration");

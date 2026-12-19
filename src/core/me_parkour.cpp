@@ -1471,6 +1471,8 @@ void tick_move_timer(World& w, Object* move, float dt) {
     w.set_float(move, "MoveActiveTime", w.get_float(move, "MoveActiveTime") + dt);
 }
 
+void tick_precise_rotation(World& w, Object* pawn, Object* move, float dt);
+
 void tick_move(World& w, Object* pawn, float dt) {
     if (!pawn || !(dt > 0)) return;
     auto* move = active_move(w, pawn);
@@ -1510,6 +1512,10 @@ void tick_move(World& w, Object* pawn, float dt) {
         advance_precise(w, pawn, active_move(w, pawn), dt);
     if (state == 4 || state == 5) advance_wall_run(w, pawn, active_move(w, pawn), dt);
     if (state == 6) advance_wall_climb(w, pawn, active_move(w, pawn), dt);
+    tick_precise_rotation(w, pawn, move, dt);
+}
+
+void tick_precise_rotation(World& w, Object* pawn, Object* move, float dt) {
     if (move != active_move(w, pawn) || !w.get_bool(move, "bUsePreciseRotation") ||
         w.get_bool(move, "bReachedPreciseRotation")) return;
 
@@ -1633,7 +1639,8 @@ MeParkourInput::MeParkourInput(Linker& linker) {
     // OnCustomAnimEnd must fire to leave MOVE_Disarm and equip the weapon.
     const Name disarm[]{names().make("SnatchBack"), names().make("SnatchFwd"),
                         names().make("SnatchFwd2"), names().make("SnatchFwd3"),
-                        names().make("unholster"), names().make("standready"), names().make("runfwdready")};
+                        names().make("unholster"), names().make("standready"), names().make("runfwdready"),
+                        names().make("throwaway")};
     std::vector<Object*> weapon_clips;
     auto* p = type->find_prop(names().make("SequenceName"));
     if (!p || p->pk != PropKind::Name) throw std::runtime_error("missing SequenceName");
@@ -2137,8 +2144,14 @@ bool MeParkourInput::tick(MeWorld& session, const PadSample& sample) {
             // it to open the weapon highlight and the snatch window.
             auto* ai = w.get_object(w.get_object(w.world_info(), "Game"), "AiTutorialController");
             auto* partner = w.get_object(ai, "Pawn");
-            if (dt > 0 && partner != current && w.is_live(partner))
-                if (auto* move = active_move(w, partner)) tick_move_timer(w, move, dt);
+            if (dt > 0 && partner != current && w.is_live(partner)) {
+                if (auto* move = active_move(w, partner)) {
+                    tick_move_timer(w, move, dt);
+                    // SetLookAtDirection aligns the two bodies before the
+                    // authored turn, including off-axis approaches.
+                    tick_precise_rotation(w, partner, move, dt);
+                }
+            }
             if (w.is_live(current)) tick_me_melee(w, current, active_move(w, current));
             if (cable_time > 0 && w.is_live(current) && w.get_byte(current, "MovementState") == 28)
                 check_traversal(session, current, cable_time);

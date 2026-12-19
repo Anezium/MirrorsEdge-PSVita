@@ -3,6 +3,7 @@
 // Animation tree runtime (animtree.h): component tree instances, node ticking,
 // blending and pose evaluation for the game's own AnimTree classes.
 #include "animtree.h"
+#include "me_training.h"
 #include "npc_notifies.h"
 #include "kismet.h"
 #include "weapon_contact.h"
@@ -916,6 +917,8 @@ struct AnimTreeRuntime::Impl {
     std::vector<Object*> cooked_bound_nodes;
     bool cooked_component_owner = false;
     bool td_player = false;
+    bool td_training = false;
+    Object* training_root = nullptr;
     struct {
         float right = 0.f, ahead = 1.f;
         int min_yaw = 0, max_yaw = 0, fudge = 0;
@@ -1218,6 +1221,9 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
                     class_is(im->owner, "TdPlayerPawn") &&
                     (im->component == get_object(im->owner, "Mesh1p") ||
                      im->component == get_object(im->owner, "Mesh3p"));
+    im->td_training = im->world->linker().profile() == GameProfile::MirrorsEdge &&
+                      class_is(im->owner, "TdBotPawn_Tutorial") &&
+                      im->component == get_object(im->owner, "Mesh3p");
     build_seq_associations(*im->anim_cache, im->component);
     for (size_t ni = 0; ni < im->nodes.size(); ++ni) {
         Object* n = im->nodes[ni];
@@ -1869,6 +1875,7 @@ void fire_actor_anim_end(AnimTreeRuntime::Impl* im, Object* sequence, float play
 }
 
 void advance_sequences(AnimTreeRuntime::Impl* im, float dt) {
+    im->training_root = nullptr;
     for (int ni : im->sequence_order) {
         Object* node = im->nodes[size_t(ni)];
         AnimSequenceState& st = im->seq_states[size_t(ni)];
@@ -1915,6 +1922,9 @@ void advance_sequences(AnimTreeRuntime::Impl* im, float dt) {
         st.rate = applied;  // AnimSequenceState::tick adds global rate
         const float old = st.time;
         const bool ended = st.tick(dt, im->global_rate);
+        if (im->td_training && advance_me_training_root(*im->world, im->owner, node,
+                                                       entry->seq, old, st.time))
+            im->training_root = node;
         float played = st.length;
         float excess = 0.0f;
         const bool config_ended = ended && im->has_configured_sequence[size_t(ni)];
@@ -1978,7 +1988,7 @@ void eval_pose(AnimTreeRuntime::Impl* im, int ni, float weight, PoseAcc* acc, in
                     if (size_t(track) < entry->seq.tracks.size())
                         sample_track_fast(entry->seq.tracks[size_t(track)], t, st.length, st.looping, &r.pos, &r.rot);
                 }
-            return r.pos;
+            return r;
         };
         const Quat mesh_to_comp = im->mesh_to_comp;
         const Quat comp_to_mesh = im->comp_to_mesh;
@@ -1996,7 +2006,10 @@ void eval_pose(AnimTreeRuntime::Impl* im, int ni, float weight, PoseAcc* acc, in
                                   &x.rot);
             }
             if (b == root_bone && lock_root) {
-                const Vec3 first = quat_rotate(mesh_to_comp, root_at(0.0f));
+                const auto initial = root_at(0.0f);
+                // The extracted rotation has already moved the actor.
+                if (im->training_root == node) x.rot = initial.rot;
+                const Vec3 first = quat_rotate(mesh_to_comp, initial.pos);
                 Vec3 current = quat_rotate(mesh_to_comp, x.pos);
                 if (options[0]) current.x = first.x;
                 if (options[1]) current.y = first.y;
@@ -2006,10 +2019,10 @@ void eval_pose(AnimTreeRuntime::Impl* im, int ni, float weight, PoseAcc* acc, in
             acc->add_bone(b, x.pos, x.rot, weight);
         }
         if (extract && st.prev_time != st.time) {
-            const Vec3 end = root_at(st.time), start = root_at(st.prev_time);
+            const Vec3 end = root_at(st.time).pos, start = root_at(st.prev_time).pos;
             Vec3 delta{end.x - start.x, end.y - start.y, end.z - start.z};
             if (st.looping && st.applied_rate >= 0.0f && st.prev_time > st.time) {
-                const Vec3 last = root_at(st.length), first = root_at(0.0f);
+                const Vec3 last = root_at(st.length).pos, first = root_at(0.0f).pos;
                 delta = Vec3{last.x - start.x + end.x - first.x, last.y - start.y + end.y - first.y,
                              last.z - start.z + end.z - first.z};
             }

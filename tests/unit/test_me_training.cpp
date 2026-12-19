@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -58,19 +59,26 @@ TEST(me_training_sp00_combat_from_checkpoint) {
     vita::MeCharacters cast;
     bool render = false;
     int frames = 0;
-    auto step = [&](int count, uint32_t buttons = 0, uint8_t ly = 128, uint8_t lx = 128) {
+    auto step = [&](int count, uint32_t buttons = 0, uint8_t ly = 128,
+                    uint8_t lx = 128, uint8_t rx = 128) {
         PadSample pad{};
         pad.dt = 1.f / 30.f;
         pad.buttons = buttons;
         pad.ly = ly;
         pad.lx = lx;
+        pad.rx = rx;
         for (int i = 0; i < count; ++i) {
             hud.tick((frames + 1) * 1000 / 30 - frames * 1000 / 30);
             ++frames;
             if (!session.tick_pad(pad)) throw std::runtime_error("SP00 training unexpectedly paused");
             PlayerCameraPOV view;
             if (!session.player_view(view, error)) throw std::runtime_error(error);
-            if (render && !cast.capture(w)) throw std::runtime_error("SP00 training pose unavailable");
+            if (render) {
+                if (!cast.capture(w)) throw std::runtime_error("SP00 training pose unavailable");
+                const auto telemetry = session.hud_telemetry();
+                hud.set_enemy_targeted(telemetry.enemy_targeted);
+                hud.set_reaction_ratio(telemetry.reaction_active ? telemetry.reaction_ratio : 0.f);
+            }
         }
     };
     // Finish the button tutorial first so no pending input action outlives
@@ -114,6 +122,11 @@ TEST(me_training_sp00_combat_from_checkpoint) {
     CHECK(tree->played_animation(node) == names().make("combattutorial_a1punch"));
     auto* clip = tree->custom_sequence(node);
     if (!clip) throw std::runtime_error("missing combat demonstration sequence");
+    auto active_sequence = [&] {
+        return w.get_object(tree->custom_sequence(node), "AnimSeq");
+    };
+    auto* demo = tree->find_sequence(names().make("combattutorial_a1punch"));
+    CHECK(demo && active_sequence() == demo);
     // The placed cinematic runner is hidden now. The spawned pawn must
     // occupy its draw slot and supply the pose for its own demonstration.
     auto draw_partner = [&]() {
@@ -185,14 +198,64 @@ TEST(me_training_sp00_combat_from_checkpoint) {
     step(205);
     CHECK(challenge() == 30 && !locked() && controller() == ai);
     CHECK(tree->played_animation(node) == names().make("Stand"));
+    CHECK(active_sequence() != demo && active_sequence() == tree->find_sequence(names().make("Stand")));
     if (render) {
-        // Target acquisition depends on the pawn's actual render feedback.
-        step(14, 0, 0);
+        // An oblique approach used to trigger a second, incorrect "hit
+        // from behind" reset as soon as the rear snatch reached its end.
+        // The script rotates the partner before applying the hit.
+        CHECK(w.get_float(ai, "EnemyDot") < -.7f);
+        step(16, 0, 2, 158, 113);
         step(3, MeTriangle);
         CHECK(move() == 18 && w.get_byte(partner, "MovementState") == 36);
         CHECK(tree->played_animation(node) == names().make("SnatchBack"));
+        CHECK(w.get_bool(partner, "bIsUsingRootRotation"));
         step(80);
-        CHECK(w.is_live(w.get_object(game.pawn, "Weapon")));
+        auto* pistol = w.get_object(game.pawn, "Weapon");
+        CHECK(w.is_live(pistol));
+        step(70);
+        CHECK(challenge() == 30 && !locked() && move() == 1);
+        CHECK(w.get_float(ai, "EnemyDot") > .7f);
+        CHECK(w.get_object(game.pawn, "Weapon") == pistol);
+        step(3, MeTriangle);
+        step(90);
+        CHECK(!w.get_object(game.pawn, "Weapon"));
+        CHECK(challenge() == 31 && !locked() && w.get_object(ai, "Enemy") == game.pawn);
+
+        // Wait inside the authored melee window, take the weapon again,
+        // then let the tutorial start the reaction-time exercise.
+        step(14, 0, 0);
+        step(17);
+        CHECK(w.get_byte(partner, "MovementState") == 17);
+        CHECK(tree->played_animation(node) == names().make("MeleeStart"));
+        CHECK(active_sequence() == tree->find_sequence(names().make("MeleeStart")));
+        CHECK(hud.state().disarm_window);
+        step(3, MeTriangle);
+        CHECK(move() == 18 && tree->played_animation(node) == names().make("SnatchFwd"));
+        step(210);
+        CHECK(challenge() == 33 && !locked());
+        step(90);
+        CHECK(w.get_float(player, "ReactionTimeEnergy") >= 100.f);
+        step(14, 0, 0);
+        step(3, MeR2);
+        // At normal speed the attack would already have connected.
+        step(30);
+        CHECK(w.get_bool(player, "bReactionTime"));
+        CHECK_NEAR(w.get_float(w.world_info(), "TimeDilation"), .25f, .001f);
+        CHECK_NEAR(w.get_float(w.world_info(), "DeltaSeconds"), 1.f / 120.f, .0001f);
+        CHECK(w.get_byte(partner, "MovementState") == 17);
+        CHECK(hud.state().disarm_window && hud.state().reaction_ratio > 0.f);
+        step(3, MeTriangle);
+        CHECK(move() == 18 && tree->played_animation(node) == names().make("SnatchFwd"));
+        step(340);
+        CHECK(challenge() == 0 && locked());
+        CHECK_NEAR(w.get_float(w.world_info(), "TimeDilation"), 1.f, .001f);
+        w.kismet()->set_trace(true);
+        step(390);
+        CHECK(!locked());
+        const auto& events = w.kismet()->trace_lines();
+        CHECK(std::any_of(events.begin(), events.end(), [](const auto& event) {
+            return event.second.find("activate TdGame.SeqAct_TdTutorialCompleted ") != std::string::npos;
+        }));
     }
     CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
 }

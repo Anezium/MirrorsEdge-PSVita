@@ -6007,6 +6007,11 @@ void n_IsLocallyControlled(Vm& vm, Frame& f, Object* self, uint8_t* r) {
             Class* lp = vm.linker().find_class("Engine.LocalPlayer");
             local = player && (!lp || player->is_a(lp));
         }
+    // SP00's locally simulated partner owns both its movement and root
+    // rotation. Its controller's Player is the opponent, not a LocalPlayer.
+    if (!local && vm.me_state && c && c->cls == vm.linker().find_class("TdGame.TdAI_Tutorial") &&
+        w.get_byte(self, "Role") == 3 && w.get_object(c, "Pawn") == self)
+        local = true;
     // TdPawn.Tick calls this once after RegenerateHealth and before physics.
     // Other callers, including TdPlayerPawn.Tick's two queries, are pure.
     if (local && vm.me_state && f.object == self && f.node && f.node->name == names().make("Tick") &&
