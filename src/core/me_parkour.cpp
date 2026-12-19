@@ -1434,94 +1434,6 @@ void MeParkourInput::apply_root_motion(World& w, Object* pawn) {
 }
 
 namespace {
-// Some PC decks have reversed winding. A one-sided floor query then lands
-// inside the deck and reports its seams as walls. Keep the same ALC3 and
-// filters; include the upper face for vertical, walkable support tests.
-class DeckContacts final : public CollisionWorld {
-    LevelCollisionWorld& base_;
-    float step_;
-    bool balancing_;
-    bool falling_;
-    bool on_slope_;
-    Object* support_;
-public:
-    DeckContacts(LevelCollisionWorld& base, World& w, Object* pawn)
-        : base_(base), step_(w.get_float(pawn, "MaxStepHeight")),
-          balancing_(w.get_byte(pawn, "MovementState") == 29),
-          falling_(w.get_byte(pawn, "Physics") == PHYS_Falling && w.get_vec(pawn, "Velocity").z < 0),
-          on_slope_(pawn_movement_info(pawn).floor_normal.z < .999f && pawn_movement_info(pawn).on_floor),
-          support_(pawn_movement_info(pawn).landing_deck) {
-        if (collision_world() != &base_) throw std::logic_error("inactive ME collision world");
-        set_collision_world(this);
-    }
-    ~DeckContacts() override { set_collision_world(&base_); }
-    const CollisionStats& stats() const override { return base_.stats(); }
-    bool contains(const Vec3& p, float margin) const override { return base_.contains(p, margin); }
-    bool point_check(const Vec3& p, const Vec3& box, SweepHit* h, bool complex) const override {
-        return base_.point_check(p, box, h, complex);
-    }
-    bool sweep_cylinder(const Vec3& a, const Vec3& b, float r, float z, SweepHit* h,
-                        const Vec3* delta, const LineTraceQuery* q) override {
-        const bool hit = base_.sweep_cylinder(a, b, r, z, h, delta, q);
-        if (!hit || !balancing_ || !h || a.z != b.z || h->source != CollisionSource::StaticMesh ||
-            h->triangle < 0 || std::fabs(h->normal.z) > .2f) return hit;
-        // The beam's detail mesh projects a fraction of a unit above its
-        // convex deck. A level step-down is rejected by the walking solver,
-        // sending HitWall to TdMove_Balance. Retry only a sub-unit seam,
-        // with the full cylinder and a separate headroom sweep.
-        Vec3 tri[3];
-        if (!base_.triangle_vertices(h->triangle, tri)) return true;
-        const float rise = std::max({tri[0].z, tri[1].z, tri[2].z}) - (a.z - z) + kContactSkin;
-        if (rise <= 0 || rise > std::min(1.f, step_)) return true;
-        const Vec3 up{0,0,rise}, from{a.x,a.y,a.z+rise}, to{b.x,b.y,b.z+rise};
-        SweepHit block;
-        if (base_.sweep_cylinder(a, from, r, z, &block, &up, q) ||
-            base_.sweep_cylinder(from, to, r, z, &block, delta, q)) return true;
-        *h = {};
-        return false;
-    }
-    bool line_trace(const Vec3& a, const Vec3& b, const Vec3& e, SweepHit* out, const Object* only,
-                    float min_z, bool cull, SweepContact contact, const LineTraceQuery* q) override {
-        const bool hit = base_.line_trace(a,b,e,out,only,min_z,cull,contact,q);
-        // A sloped step can overlap the underside of its own trim at
-        // foot height. Check the newly occupied headroom instead. The
-        // raised horizontal sweep still has to clear the entire body.
-        if (hit && on_slope_ && out && contact == SweepContact::Clearance && a.z < b.z &&
-            a.x == b.x && a.y == b.y && e.z > step_ && out->time == 0 &&
-            out->source == CollisionSource::StaticMesh && out->triangle >= 0 && !(q && q->hits)) {
-            Vec3 tri[3];
-            if (base_.triangle_vertices(out->triangle, tri) &&
-                std::max({tri[0].z, tri[1].z, tri[2].z}) < a.z - e.z + step_) {
-                const float offset = e.z - 1.f;
-                *out = {};
-                if (!base_.line_trace({a.x,a.y,a.z+offset}, {b.x,b.y,b.z+offset},
-                                      {e.x,e.y,1.f}, out, only, min_z, cull, contact, q)) return false;
-                out->location.z -= offset;
-                return true;
-            }
-        }
-        if (!out || !cull || min_z <= 0 || contact != SweepContact::Blocking || e.z <= 0 ||
-            a.x != b.x || a.y != b.y || a.z <= b.z || only || (q && q->hits)) return hit;
-        SweepHit cap;
-        const Vec3 feet{b.x,b.y,b.z-e.z};
-        if (!base_.line_trace(a,feet,{},&cap,nullptr,-2,false,SweepContact::Any,q) ||
-            cap.normal.z > -.98f) return hit;
-        const float z = cap.location.z + e.z;
-        // A reversed kDOP face can win a tie with its convex roof. Only
-        // support a cylinder approaching that face from above, never lift
-        // one already underneath it through a mesh.
-        if (cap.source != CollisionSource::Convex &&
-            !(cap.source == CollisionSource::StaticMesh && cap.component &&
-              ((falling_ && z <= a.z && !hit) ||
-               (support_ == cap.component && std::fabs(a.z - z) <= kContactSkin)))) return hit;
-        if (z > a.z + step_ || z < b.z || (hit && z <= out->location.z + kContactSkin)) return hit;
-        cap.location.z = z;
-        cap.time = std::max(0.f,(a.z-z)/(a.z-b.z));
-        cap.normal = {-cap.normal.x,-cap.normal.y,-cap.normal.z};
-        *out = cap;
-        return true;
-    }
-};
 // WalkThrough.IsTouchingCheckpoint iterates TouchingActors again when the
 // move changes. Sending Touch alone loses the contact during the approach.
 void set_checkpoint_touch(World& w, Object* actor, Object* other, bool inside) {
@@ -1730,7 +1642,6 @@ bool MeParkourInput::tick(MeWorld& session, const PadSample& sample) {
     auto* player = w.local_player();
     if (!player || !player->player_input()) throw std::logic_error("no active ME player");
     auto* pawn = w.get_object(player->controller(), "Pawn");
-    DeckContacts contacts(session.collision, w, pawn);
     const uint8_t physics = w.get_byte(pawn, "Physics");
     const auto origin = w.get_vec(pawn, "Location");
     const bool gameplay = w.tick(sample.dt, [&](bool active, float& dt) {

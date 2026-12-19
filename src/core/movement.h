@@ -238,7 +238,6 @@ struct PawnMovementInfo {
     int landings = 0;
     int falling_ticks = 0;
     bool wall_approach = false;
-    Object* landing_deck = nullptr;
 };
 void set_pawn_kynapse_rotation(Object* pawn, bool enabled);
 void forget_pawn_movement(const Object* pawn);

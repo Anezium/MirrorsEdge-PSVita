@@ -1049,7 +1049,6 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
 
     SweepHit floor;
     if (cw && find_floor(w, *cw, pawn, s, loc, &floor)) {
-        if (info->landing_deck != floor.component) info->landing_deck = nullptr;
         loc.z = floor.location.z;
         info->on_floor = true;
         info->floor_normal = floor.normal;
@@ -1172,8 +1171,8 @@ float phys_falling(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
     bool landed = swept;
     if (!use_retail_extent && cw && vel.z <= 0.01f) {
         if (me && !walking) {
-            // Reversed convex deck caps are visible only to DeckContacts'
-            // vertical trace. Probe just the interval the feet traversed.
+            // Probe just the interval the feet traversed. A larger walking
+            // step-down here would land the pawn before reaching the floor.
             const Vec3 from{loc.x, loc.y, std::max(start.z, loc.z)};
             landed = find_floor(w, *cw, pawn, s, from, &floor, from.z - loc.z);
             if (!landed && slide.floor && fall_speed <= 0.f) {
@@ -1198,7 +1197,6 @@ float phys_falling(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
         if (!alice_landing && !kynapse_landing) {
             info->on_floor = true;
             info->floor_normal = floor.normal;
-            if (me) info->landing_deck = floor.source == CollisionSource::StaticMesh ? floor.component : nullptr;
             ++info->landings;
             w.set_byte(pawn, "Physics", PHYS_Walking);
             set_floor(w, pawn, s, floor);
