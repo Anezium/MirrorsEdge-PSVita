@@ -218,6 +218,54 @@ TEST(me_training_sp00_combat_from_checkpoint) {
         CHECK(challenge() == 30 && !locked() && move() == 1);
         CHECK(w.get_float(ai, "EnemyDot") > .7f);
         CHECK(w.get_object(game.pawn, "Weapon") == pistol);
+        // Invoke the cooked signature against the live sparring partner.
+        // Misses preserve both out parameters, pitch assistance only writes distance.
+        const auto center = w.get_vec(partner, "Location");
+        auto pick = [&](Vec3 offset, Vec3 dir, float range, Object* expected,
+                        float expected_aim, float expected_distance) {
+            Vec3 start{center.x - offset.x, center.y - offset.y, center.z - offset.z};
+            auto field = [](Function* fn, const char* key) {
+                auto* p = fn->find_prop(names().make(key));
+                if (!p) throw std::runtime_error(key);
+                return p->offset;
+            };
+            CHECK(w.event_parms(player, "PickTarget", [&](Function* fn, uint8_t* args) {
+                put_object(args + field(fn, "TargetClass"), partner->cls);
+                put_float(args + field(fn, "bestAim"), .95f);
+                put_float(args + field(fn, "bestDist"), -1.f);
+                std::memcpy(args + field(fn, "FireDir"), &dir, sizeof dir);
+                std::memcpy(args + field(fn, "projStart"), &start, sizeof start);
+                put_float(args + field(fn, "MaxRange"), range);
+            }, [&](Function* fn, const uint8_t* args) {
+                Object* result;
+                float aim, distance;
+                std::memcpy(&result, args + field(fn, "ReturnValue"), sizeof result);
+                std::memcpy(&aim, args + field(fn, "bestAim"), sizeof aim);
+                std::memcpy(&distance, args + field(fn, "bestDist"), sizeof distance);
+                CHECK(result == expected);
+                CHECK_NEAR(aim, expected_aim, .0001f);
+                CHECK_NEAR(distance, expected_distance, .001f);
+            }, true));
+        };
+        pick({100,0,0}, {1,0,0}, 200, partner, 1.f, 100.f);
+        pick({100,0,0}, {.9f,0,.43589f}, 200, partner, .95f, 100.f);
+        pick({100,0,0}, {-1,0,0}, 200, nullptr, .95f, -1.f);
+        pick({100,0,0}, {1,0,0}, 100, nullptr, .95f, -1.f);
+        // Both rays cross the roof from below.
+        pick({0,0,300}, {0,0,1}, 400, nullptr, .95f, -1.f);
+
+        auto ammo = [&] {
+            auto* p = w.prop_of(pistol, "AmmoCount");
+            if (!p || p->pk != PropKind::Int) throw std::runtime_error("invalid AmmoCount");
+            int32_t count;
+            std::memcpy(&count, pistol->props + p->offset, sizeof count);
+            return count;
+        };
+        const auto before = ammo();
+        step(15, 0, 128, 128, 255);
+        step(3, MeSquare);
+        step(34);
+        CHECK(ammo() == before - 1 && challenge() == 30);
         step(3, MeTriangle);
         step(90);
         CHECK(!w.get_object(game.pawn, "Weapon"));

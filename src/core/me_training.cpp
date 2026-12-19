@@ -205,6 +205,10 @@ void retain_me_training_assets(World& world) {
         for (int j = 0; j < sequences.array().num; ++j)
             if (auto* seq = sequences.element(j).object()) assets.push_back(seq);
     };
+    // Firing the recovered pistol first requests Faith's common weapon
+    // clips after the package bytes have been released.
+    retain_set(lk.find("AS_C1P_OneHanded_Common.AS_C1P_OneHanded_Common", "AnimSet"));
+    retain_set(lk.find("AS_F3P_OneHanded_Common.AS_F3P_OneHanded_Common", "AnimSet"));
     // AnimationSets is a fixed array of strings on AITemplate.
     const auto* sets = world.prop_of(cls->cdo, "AnimationSets");
     if (!sets || sets->pk != PropKind::Str || sets->elem_size != sizeof(ScriptArray))
