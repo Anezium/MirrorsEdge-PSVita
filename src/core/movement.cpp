@@ -913,6 +913,9 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
     vel.z = 0.f;
     acc.z = 0.f;
 
+    const bool me_player_walk = !root.accel_mode && !root.velocity_mode &&
+        w.linker().profile() == GameProfile::MirrorsEdge && w.get_byte(pawn, "MovementState") == 1 &&
+        pawn->is_a(w.linker().find_class("TdGame.TdPlayerPawn"));
     const float acc_size = vlen(acc);
     if (root.accel_mode) {
         // CalcVelocity in RMM_Accel: the animation's world delta over dt is
@@ -921,8 +924,7 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
         const Vec3 slide = take_slide_velocity(w, pawn, dt);
         vel = Vec3{root.translation.x / dt + slide.x, root.translation.y / dt + slide.y, 0.f};
         w.set_vec(pawn, "Acceleration", Vec3{vel.x / dt, vel.y / dt, 0.f});
-    } else if (!root.velocity_mode && w.linker().profile() == GameProfile::MirrorsEdge &&
-               w.get_byte(pawn, "MovementState") == 1 && pawn->is_a(w.linker().find_class("TdGame.TdPlayerPawn"))) {
+    } else if (me_player_walk) {
         vel = me_walk_velocity(w, pawn, vel, acc, info->floor_normal, ground_speed, dt);
     } else if (acc_size > 0.0001f) {
         // Acceleration is a force in uu/s^2, as APawn::physWalking integrates
@@ -964,6 +966,9 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
     }
 
     const Vec3 start = loc;
+    // ATdPlayerPawn::physWalking (PC 0x012bf676) only exempts teleports
+    // that happen during this move. A checkpoint may have left the flag set.
+    if (me_player_walk) w.set_bool(pawn, "bJustTeleported", false);
     Vec3 delta{vel.x * dt, vel.y * dt, 0.f};
     CollisionWorld* cw = movement_collision_for(start);
     SlideResult slide;
@@ -1068,20 +1073,28 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
     // The floor holds a walking pawn up: the slide's projection may have
     // left an upward component, but PHYS_Walking does not move in Z.
     vel.z = 0.f;
-    // Velocity follows the distance actually moved (APawn::physWalking): a
-    // blocked or sliding move must not keep reporting the desired speed.
-    // A live pawn measures that distance on the slide itself. The float
-    // positions round it, and far from the origin one float step is a visible
-    // part of a slow move. Paced route fixtures keep the position measure
-    // their recorded bits were made with.
-    const float wanted = vlen_xy(delta);
-    const float got = info->native_braking
-                          ? vlen_xy(slide.moved)
-                          : vlen_xy(Vec3{loc.x - start.x, loc.y - start.y, 0.f});
-    if (wanted > 1e-3f && got < wanted - 1e-3f) {
-        const float k = got / wanted;
-        vel.x *= k;
-        vel.y *= k;
+    if (me_player_walk && slide.walls && w.get_byte(pawn, "Physics") == PHYS_Walking) {
+        // PC 0x012c08c5..0x012c0948 measures each horizontal component.
+        // slide_move already removed the inward velocity. Scaling its
+        // tangent by the travelled fraction would damp it a second time.
+        if (!w.get_bool(pawn, "bJustTeleported")) {
+            const float inv_dt = 1.f / dt;
+            vel.x = (loc.x - start.x) * inv_dt;
+            vel.y = (loc.y - start.y) * inv_dt;
+        }
+    } else {
+        // Live native braking measures distance on the slide itself to
+        // avoid rounding slow movement far from the origin. Paced route
+        // fixtures keep the position measure their recordings used.
+        const float wanted = vlen_xy(delta);
+        const float got = info->native_braking
+                              ? vlen_xy(slide.moved)
+                              : vlen_xy(Vec3{loc.x - start.x, loc.y - start.y, 0.f});
+        if (wanted > 1e-3f && got < wanted - 1e-3f) {
+            const float k = got / wanted;
+            vel.x *= k;
+            vel.y *= k;
+        }
     }
     w.set_vec(pawn, "Velocity", vel);
     w.set_vec(pawn, "Location", loc);

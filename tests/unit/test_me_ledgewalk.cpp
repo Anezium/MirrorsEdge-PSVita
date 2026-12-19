@@ -141,7 +141,8 @@ void check_ledgewalk(const char* data, const char* alc, int hz) {
     auto leave = [&](PadSample direction) {
         CHECK(pending() && !active() && state() == 30);
         CHECK_NEAR(w.get_float(move, "Timer"), .2f - 1.f/hz, .001);
-        int delay = 0;
+        // The tick that set bPendingLeavingVolume consumed the first dt.
+        int delay = 1;
         while (state() == 30 && delay < hz) { play(direction); ++delay; }
         CHECK_EQ(delay, hz/5);
         CHECK(state() == 1 && controller() == "PlayerWalking");
@@ -226,6 +227,38 @@ void check_ledgewalk(const char* data, const char* alc, int hz) {
     for (int i = 0; i < 3*hz && !pending(); ++i) play(right);
     leave(right);
     CHECK(challenge() == 34 && w.get_object(g.game, "LastCheckPoint") != cp);
+
+    // Approach the same wall from both sides of its normal. Once sliding
+    // steadily, the next tick must inherit the actual tangential velocity.
+    for (int turn : {4, 3, 2}) {
+        restart();
+        PadSample turn_left;
+        turn_left.rx = 0;
+        play(turn_left, turn*hz/30);
+        play({}, hz/6);
+        play(forward, hz);
+        const auto before = pos();
+        play(forward);
+        const auto& hit = pawn_movement_info(pawn);
+        const auto v = w.get_vec(pawn, "Velocity");
+        CHECK(state() == 1 && hit.on_floor && hit.wall_hits && hit.last_wall_actor);
+        CHECK_NEAR(hit.last_wall_normal.y, 1, .001);
+        CHECK_NEAR(v.x, (pos().x - before.x)*hz, .1);
+        CHECK_NEAR(v.y, 0, .1);
+        CHECK(turn == 4 ? v.x < 0 : v.x > 0);
+        if (turn == 3) {
+            // Near head-on the wall meets a low step. Steer diagonally
+            // over it while still pushing into the wall.
+            play(forward, hz - 1);
+            auto diagonal = forward;
+            diagonal.lx = 192;
+            for (int i = 0; i < 2*hz && state() == 1; ++i) play(diagonal);
+            CHECK(pos().z > before.z && state() == 30 && active() == long_ledge);
+        } else if (turn == 2) {
+            for (int i = 0; i < 7*hz && state() == 1; ++i) play(forward);
+            CHECK(state() == 30 && active() == long_ledge);
+        }
+    }
 
     // Complete the actual long traversal. CP21 must be touched in move 30
     // before the scripted release onto the walking checkpoint.
