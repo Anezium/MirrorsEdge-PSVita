@@ -1956,9 +1956,8 @@ bool MeParkourInput::check_swing(World& w, Object* pawn, uint8_t state, float dt
 void MeParkourInput::check_traversal(MeWorld& session, Object* pawn, float dt) {
     auto& w = session.world;
     if (!volumes_ready_) {
-        // SP00 has multiple ledges, ladders and bars, one beam and one zipline.
+        // SP00 has multiple ledges and bars, one beam and one zipline.
         auto* ledge = w.linker().find_class("TdGame.TdLedgeWalkVolume");
-        auto* ladder = w.linker().find_class("TdGame.TdLadderVolume");
         auto* swing = w.linker().find_class("TdGame.TdSwingVolume");
         auto* beam = w.linker().find_class("TdGame.TdBalanceWalkVolume");
         auto* zip = w.linker().find_class("TdGame.TdZiplineVolume");
@@ -1968,7 +1967,6 @@ void MeParkourInput::check_traversal(MeWorld& session, Object* pawn, float dt) {
                 if (shape.valid())
                     ledges_.push_back({a, shape.location, shape.half_extent, w.get_bool(a, "bPhysicsOnContact")});
             }
-            if (a && ladder && a->is_a(ladder)) ladders_.add(w, a);
             if (a && swing && a->is_a(swing)) swing_volumes_.push_back(a);
             if (a && beam && a->is_a(beam)) beam_ = a;
             if (a && zip && a->is_a(zip)) zip_ = a;
@@ -1979,7 +1977,7 @@ void MeParkourInput::check_traversal(MeWorld& session, Object* pawn, float dt) {
     if (check_swing(w, pawn, state, dt)) return;
     const auto body = actor_shape(w, pawn);
     if (ladders_.check(session, pawn, body, state)) return;
-    const auto pos = body.location;
+    const auto pos = w.get_vec(pawn, "Location");
     const auto extent = body.half_extent;
     if (!ledges_.empty() && check_ledgewalk(w, pawn, pos, extent, dt)) return;
     if ((state == 1 || state == 29) && beam_ && w.is_live(beam_)) {

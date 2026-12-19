@@ -105,15 +105,32 @@ void register_me_ladder_natives(Vm& vm) {
         throw std::runtime_error("missing PC ladder declaration");
 }
 
-void MeLadders::add(World& w, Object* volume) {
-    auto* p = w.prop_of(volume, "BrushComponent");
-    if (!p || p->pk != PropKind::Component || !volume->props) return;
-    Object* brush = nullptr;
-    std::memcpy(&brush, volume->props + p->offset, sizeof brush);
-    if (brush) brushes_.push_back({volume, brush, actor_shape(w, volume)});
+void MeLadders::refresh(MeWorld& session) {
+    auto& w = session.world;
+    // Streaming can release a brush and its actor between input ticks.
+    // Only reindex when packages or collision levels change, not on spawns.
+    const auto revision = w.linker().binding_revision();
+    const auto levels = session.volumes.size();
+    if (revision == revision_ && levels == levels_) return;
+    brushes_.clear();
+    if (auto* type = w.linker().find_class("TdGame.TdLadderVolume")) {
+        size_t slot = 0;
+        while (auto* volume = w.next_actor_of_class(type, &slot)) {
+            auto* p = w.prop_of(volume, "BrushComponent");
+            if (!p || p->pk != PropKind::Component || !volume->props) continue;
+            Object* brush = nullptr;
+            std::memcpy(&brush, volume->props + p->offset, sizeof brush);
+            if (brush) brushes_.push_back({volume, brush, actor_shape(w, volume)});
+        }
+    }
+    if (std::none_of(brushes_.begin(), brushes_.end(), [&](const Brush& b) { return b.volume == touching_; }))
+        touching_ = nullptr;
+    revision_ = revision;
+    levels_ = levels;
 }
 
 bool MeLadders::check(MeWorld& session, Object* pawn, const ActorShape& body, uint8_t state) {
+    refresh(session);
     if (brushes_.empty()) return false;
     if (pawn_ != pawn) {
         pawn_ = pawn;
