@@ -8,10 +8,13 @@
 #include <string>
 #include <vector>
 
+#include "core/anim.h"
+#include "core/animtree.h"
 #include "core/audio_runtime.h"
 #include "core/kismet.h"
 #include "core/me_sp01.h"
 #include "core/scene_binding.h"
+#include "core/skelmesh.h"
 #include "temp_dir.h"
 #include "test.h"
 #include "vita/me_sp01_vita.h"
@@ -72,6 +75,46 @@ TEST(me_sp01_vita_live_flag_is_opt_in) {
     CHECK(!sp01_live_flag_present(root.path));
     std::ofstream(root.path + "/sp01_z0/live.flag") << "live\n";
     CHECK(sp01_live_flag_present(root.path));
+}
+
+TEST(me_sp01_vita_weapon_meshes_decode_lod0) {
+    const char* stage = std::getenv("ME_SP01_STAGE");
+    if (!stage) return;
+    std::string why;
+    auto pkg = Package::load_file(std::string(stage) + "/plain/TdGame.upk", Package::Mode::kStream, &why);
+    CHECK(pkg);
+    if (!pkg) return;
+    for (const char* weapon : {"SK_FNSCARL", "SK_Glock18", "SK_Colt1911", "SK_FNMinimi", "SK_Neostead"}) {
+        const auto name = names().make(weapon);
+        const auto& exports = pkg->exports();
+        const auto it = std::find_if(exports.begin(), exports.end(), [&](const ExportEntry& e) {
+            return e.name == name && pkg->index_name(e.class_index) == names().make("SkeletalMesh");
+        });
+        CHECK(it != exports.end());
+        if (it == exports.end()) continue;
+        CookedBody body;
+        CHECK(read_cooked_body(*pkg, size_t(it - exports.begin()), &body));
+        if (!body.ok) continue;
+        SkelMesh mesh;
+        CHECK(read_skeletal_mesh(body.data, body.size, body.tail, pkg.get(), nullptr, &mesh, &why));
+        std::printf("    %s bones=%zu vertices=%zu indices=%zu %s\n", weapon, mesh.bones.size(),
+                    mesh.vertices.size(), mesh.indices.size(), why.c_str());
+        CHECK(mesh.ok && !mesh.bones.empty() && !mesh.vertices.empty() && !mesh.indices.empty());
+        CHECK_EQ(mesh.num_uv_sets, 3u);
+        CHECK_EQ(mesh.indices.size() % 3, 0u);
+        for (auto index : mesh.indices) CHECK(index < mesh.vertices.size());
+        for (const auto& v : mesh.vertices)
+            for (int j = 0; j < 4; ++j)
+                if (v.weight[j]) CHECK(v.bone[j] < mesh.bones.size());
+        // Reject unknown counts up front and mismatches at the GPU header.
+        if (body.size >= body.tail + 4) {
+            for (uint8_t channels : {0, 4, 1}) {
+                body.owned[body.tail] = channels;
+                CHECK(!read_skeletal_mesh(body.data, body.size, body.tail, pkg.get(), nullptr, &mesh, &why));
+                CHECK(why.find(channels == 1 ? "bad GPU vertex buffer" : "bad native prefix") != std::string::npos);
+            }
+        }
+    }
 }
 
 TEST(me_sp01_vita_rejects_invalid_boot_options_before_loading) {

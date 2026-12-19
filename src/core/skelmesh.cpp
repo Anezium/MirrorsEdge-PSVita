@@ -301,7 +301,10 @@ bool read_pc_mesh(const uint8_t* data, size_t size, size_t pos, Package* pkg, Li
         else r.skip(size_t(count) * stride);
         return count;
     };
-    if (r.u32() != 1) return fail("bad native prefix");
+    // GOG v536 repeats the UV channel count in the LOD vertex buffer.
+    // Characters and shields use one set, SK_Bag two, firearms three.
+    mesh.num_uv_sets = r.u32();
+    if (!mesh.num_uv_sets || mesh.num_uv_sets > 3) return fail("bad native prefix");
     mesh.bounds_origin = vec();
     mesh.bounds_extent = vec();
     mesh.bounds_radius = r.f32();
@@ -402,8 +405,9 @@ bool read_pc_mesh(const uint8_t* data, size_t size, size_t pos, Package* pkg, Li
     r.skip(4);  // absolute file offset
     if (!r.ok() || flags || bulk_bytes > r.remaining()) return fail("bad raw point bulk");
     r.skip(bulk_bytes);
-    if (r.u32() != 1 || r.u32() != 0 || r.u32() != 32 || r.u32() != total ||
-        total > r.remaining() / 32) return fail("bad GPU vertex buffer");
+    const uint32_t stride = 28 + 4 * mesh.num_uv_sets;
+    if (r.u32() != mesh.num_uv_sets || r.u32() != 0 || r.u32() != stride || r.u32() != total ||
+        total > r.remaining() / stride) return fail("bad GPU vertex buffer");
     mesh.bytes_positions = total * 12;
     mesh.bytes_uvs = total * 4;
     mesh.bytes_influences = total * 8;
@@ -432,6 +436,7 @@ bool read_pc_mesh(const uint8_t* data, size_t size, size_t pos, Package* pkg, Li
             }
             v.u = half_to_float(r.u16());
             v.v = half_to_float(r.u16());
+            r.skip(4 * (mesh.num_uv_sets - 1));  // SkelVertex retains UV0 only.
             if (sum != 255 || !finite(v.pos) || !std::isfinite(v.u) || !std::isfinite(v.v))
                 return fail("bad GPU vertex");
         }
