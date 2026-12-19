@@ -125,6 +125,17 @@ struct LadderRun {
         check_position(w.get_vec(pawn, "Velocity"), {});
     }
 
+    void check_rung(Object* move, Vec3 rung) const {
+        // The script targets the exact rung and stops once the remaining
+        // 3D distance is at most two units (TdMove, 0x011fce2c).
+        check_position(w.get_vec(move, "PreciseLocation"), rung);
+        CHECK(!w.get_bool(move, "bUsePreciseLocation"));
+        const auto p = pos();
+        const float dx = p.x - rung.x, dy = p.y - rung.y, dz = p.z - rung.z;
+        CHECK(dx*dx + dy*dy + dz*dz <= 4.f);
+        check_position(w.get_vec(pawn, "Velocity"), {});
+    }
+
     void released() {
         CHECK(!w.get_object(moves[21], "Ladder") && !w.get_object(moves[22], "Ladder"));
         CHECK(!w.get_bool(pawn, "bClimbDownFast"));
@@ -205,7 +216,7 @@ void transfer_to_pipe(LadderRun& t, Object* target, bool look) {
     t.play(24, {}, 21);
     t.play(30);
     t.mounted(target);
-    check_position(t.pos(), last_grip(w, target));
+    t.check_rung(t.moves[22], last_grip(w, target));
     t.check_contact("TdTutorialCheckpoint_127");
 }
 
@@ -249,7 +260,7 @@ TEST(me_ladder_sp00_pipe_chain) {
         CHECK(t.pos().z > initial && t.pos().z < last.z);
         t.play(140, stick(0));
         t.mounted(pipe);
-        check_position(t.pos(), last);
+        t.check_rung(t.moves[21], last);
         t.check_contact("TdTutorialCheckpoint_89");
         transfer_to_pipe(t, next, false);
         exit_to_roof(t);
@@ -310,7 +321,7 @@ TEST(me_ladder_sp00_air_catch_look_transfer_and_release) {
         CHECK(t.pos().z < last.z);
         t.play(50, stick(0));
         t.play(14);
-        check_position(t.pos(), last);
+        t.check_rung(t.moves[21], last);
         transfer_to_pipe(t, t.actor("TdLadderVolume_4"), true);
         const float z = t.pos().z;
         t.play(2, stick(128, MeL2));
@@ -420,7 +431,10 @@ TEST(me_ladder_sp00_ladder_top_and_descent) {
         CHECK(w.get_float(node, "CurrentTime") < anim_time);
         t.play(20);
         const float slow = t.pos().z;
-        CHECK_NEAR(initial - slow, w.get_float(ladder, "StepHeight"), .1);
+        const int from = query<int>(w, ladder, "GetClosestStep", initial);
+        const int to = query<int>(w, ladder, "GetClosestStep", slow);
+        CHECK_EQ(from - to, 1);
+        t.check_rung(t.moves[21], query<Vec3>(w, ladder, "GetLadderLocation", to));
         t.play(14, stick(255));
         CHECK(w.get_bool(t.pawn, "bClimbDownFast") && w.get_byte(t.pc, "bIgnoreLookInput"));
         CHECK(w.get_vec(t.pawn, "Velocity").z < -100);
@@ -430,7 +444,7 @@ TEST(me_ladder_sp00_ladder_top_and_descent) {
         const float fast = t.pos().z;
         CHECK(fast < slow - w.get_float(ladder, "StepHeight"));
         const int grip = query<int>(w, ladder, "GetClosestStep", fast);
-        check_position(t.pos(), query<Vec3>(w, ladder, "GetLadderLocation", grip));
+        t.check_rung(t.moves[21], query<Vec3>(w, ladder, "GetLadderLocation", grip));
         for (int i = 0; i < 120 && !w.get_bool(t.pawn, "bIsUsingRootMotion"); ++i) t.play(1, stick(0));
         CHECK(w.get_bool(t.pawn, "bIsUsingRootMotion") && !w.get_bool(t.pawn, "bCollideWorld"));
         t.play(60, stick(0), 1);

@@ -72,7 +72,7 @@ TEST(me_swing_precise_transfer) {
 }
 
 namespace {
-struct SwingTrial {
+struct TutorialTrial {
     MeWorld& session;
     World& w;
     MeHud& hud;
@@ -137,15 +137,17 @@ struct SwingTrial {
         hold(hz / 2);
         CHECK_EQ(w.get_byte(g.game, "ActiveMovementChallenge"), 1);
     }
-    void start() {
+    void restart(int32_t index) {
         // Use the tutorial's own respawn, locks, active checkpoints and hint.
-        const int32_t index = 35;
         CHECK(w.event_parms(g.game, "StartMovementChallenge", [&](Function* fn, uint8_t* args) {
             auto* p = fn->find_prop(names().make("Index"));
             if (!p || p->pk != PropKind::Int) throw std::runtime_error("invalid challenge index");
             std::memcpy(args + p->offset, &index, sizeof index);
         }));
         CHECK(w.event(g.game, "ReStartCurrentMovementChallenge"));
+    }
+    void start() {
+        restart(35);
         hold(hz);
         ready();
     }
@@ -182,6 +184,80 @@ struct SwingTrial {
         for (int i = 0; i < hz && move() != 60; ++i) {
             CHECK(!checkpoint("TdTutorialCheckpoint_134"));
             hold(1, 0, 0);
+        }
+    }
+
+    void face(int target) {
+        auto error = [&] { return int(int16_t(target - w.get_rot(g.player_controller, "Rotation").yaw)); };
+        for (int i = 0; i < 2 * hz && std::abs(error()) >= 60; ++i) {
+            const int deflection = std::min(123, 40 + std::abs(error()) * hz / 540);
+            hold(1, 0, 128, 128, 128 + (error() > 0 ? deflection : -deflection));
+        }
+        CHECK_NEAR(error(), 0, 60);
+    }
+
+    void wall_turn(bool front) {
+        const int k = hz / 30;
+        restart(17);
+        hold(5 * k);
+        for (int i = 0; i < 23 * hz && w.get_byte(g.player_controller, "bIgnoreMoveInput"); ++i) hold(1);
+        hold(hz);
+        CHECK_EQ(w.get_byte(g.game, "ActiveMovementChallenge"), 17);
+        CHECK_EQ(move(), 1);
+        face(29840);
+        for (int i = 0; i < 100 * k && pos().x > -7800.f; ++i) hold(1, 0, 0);
+        hold(12 * k);
+        face(front ? 16384 : 24000);
+        hold(10 * k);
+        hold((front ? 11 : 9) * k, 0, 0);
+        hold(1, MeL1, 0);
+        CHECK_EQ(move(), 11);  // Jump is on press, before releasing L.
+        hold((front ? 6 : 13) * k - 1, MeL1, 0);
+        CHECK_EQ(move(), front ? 6 : 5);
+        const auto yaw = [&] { return w.get_rot(pawn(), "Rotation").yaw; };
+        int before = yaw();
+        if (front) CHECK_NEAR(w.get_vec(pawn(), "Floor").y, -1.f, .01f);
+        hold(k, MeR1, 0);
+        if (front) CHECK_EQ(move(), 50);
+        bool rotated = false, kicked = false, jumped = false, over = false, grabbed = false;
+        int previous = yaw();
+        for (int i = 0; i < 55 * k; ++i) {
+            hold(1, i < 16 * k ? MeL1 : 0, i < 43 * k ? 0 : 128);
+            if (move() == 50) {
+                const auto angle = std::abs(int(int16_t(yaw() - before)));
+                rotated |= angle > 7000 && angle < 24000;
+                CHECK(std::abs(int(int16_t(yaw() - previous))) < 4800);
+                CHECK(std::abs(int(int16_t(yaw() - w.get_rot(g.player_controller, "Rotation").yaw))) < 128);
+                kicked |= velocity().y < -390.f && velocity().z > 800.f;
+            }
+            previous = yaw();
+            jumped |= move() == 12 && checkpoint("TdTutorialCheckpoint_82");
+            over |= move() == 9;
+            grabbed |= move() == 14;
+        }
+        if (front) {
+            // A vertical turn catches the nearer lip. It cannot satisfy
+            // the authored wall-run jump condition at checkpoint 82.
+            CHECK(rotated && kicked && grabbed);
+            CHECK(!jumped && !checkpoint("TdTutorialCheckpoint_45"));
+            CHECK_EQ(move(), 3);
+            CHECK(std::abs(int(int16_t(yaw() - before))) > 32000);
+        } else {
+            CHECK(jumped && over);
+            CHECK(checkpoint("TdTutorialCheckpoint_45"));
+            CHECK_EQ(move(), 1);
+            CHECK_NEAR(pos().z, 5522.f, 1.f);
+            // Keep the stick on the raised platform and jump at its far
+            // wall. Walking into checkpoint 26 starts the following lesson.
+            face(-28800);
+            hold(10 * k);
+            for (int i = 0; i < 2 * hz && pos().x > -8230.f; ++i) hold(1, 0, 0);
+            hold(18 * k, MeL1, 0);
+            hold(38 * k, 0, 0);
+            hold(25 * k);
+            CHECK_EQ(w.get_byte(g.game, "ActiveMovementChallenge"), 34);
+            CHECK_EQ(move(), 1);
+            CHECK_NEAR(pos().z, 5850.f, 1.f);
         }
     }
 
@@ -378,7 +454,8 @@ struct SwingTrial {
 };
 }  // namespace
 
-TEST(me_swing_sp00_vita_pad) {
+template<typename Run>
+static void play_tutorial(Run run) {
     const char* data = std::getenv("ME_SP00_DATA");
     const char* alc = std::getenv("ME_SP00_ALC");
     if (!data && !alc) return;
@@ -398,8 +475,19 @@ TEST(me_swing_sp00_vita_pad) {
         if (!game.error.empty() || !game.pawn) throw std::runtime_error("SP00 start failed " + game.error);
         auto* bar = world.linker().find("Tutorial_p.TheWorld.PersistentLevel.TdSwingVolume_2");
         if (!bar) throw std::runtime_error("missing SP00 bar");
-        SwingTrial test{session, world, hud, game, bar, hz};
+        TutorialTrial test{session, world, hud, game, bar, hz};
         test.intro();
+        run(test, hz, world);
+    }
+}
+
+TEST(me_parkour_sp00_wall_turn_and_jump_to_grab) {
+    for (bool front : {true, false})
+        play_tutorial([&](TutorialTrial& test, int, World&) { test.wall_turn(front); });
+}
+
+TEST(me_swing_sp00_vita_pad) {
+    play_tutorial([](TutorialTrial& test, int hz, World& world) {
         test.start();
         test.turn_and_drop();
         test.release(0, .42f);
@@ -412,9 +500,9 @@ TEST(me_swing_sp00_vita_pad) {
         CHECK(!test.checkpoint("TdTutorialCheckpoint_134"));
         test.start();
         // Same takeoff as a successful run, beyond the end of the bar.
-        test.approach(SwingTrial::takeoff_gap, 0, hz * 28 / 30);
+        test.approach(TutorialTrial::takeoff_gap, 0, hz * 28 / 30);
         CHECK(test.move() != 60);
         CHECK(!test.checkpoint("TdTutorialCheckpoint_134"));
         CHECK(!world.get_object(test.pawn(), "ActiveMovementVolume"));
-    }
+    });
 }

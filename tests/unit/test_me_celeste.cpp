@@ -110,6 +110,14 @@ struct Course {
     void jump_to_shelf() {
         // Jump from the planks to the small landing. Walking off the end
         // instead can drop the player below the takeoff at checkpoint 46.
+        // The fall from the fence can catch the lip of the planks
+        // after a checkpoint restart. Pull up with a fresh press of L.
+        for (int i = 0; i < hz * 4 && pawn().y < -6410 && move() != 3; ++i) hold(1, 0, 0);
+        if (move() == 3) {
+            hold(hz * 3 / 2);  // let the hard-catch animation finish
+            hold(hz / 4, MeL1, 0);
+            CHECK_EQ(move(), 10);
+        }
         run_y(-6410);
         hold(hz / 4, MeL1, 0);
         CHECK_EQ(move(), 11);
@@ -123,7 +131,7 @@ struct Course {
         hold(22, 0, 128, 255);
         hold(16);
         CHECK_EQ(challenge(), 3);
-        run_y(-7748);
+        run_y(-7688);
         hold(15, MeL1, 0);
         hold(45, 0, 0);
         jump_to_shelf();
@@ -339,6 +347,7 @@ TEST(me_celeste_sp00_drop_and_camera_from_checkpoint) {
         // Challenge numbers are not sequential. The horizontal wall run
         // leads into SpeedVault (4), with Celeste still waiting ahead.
         r.hold(2, 0, 128, 0);
+        r.hold(1, 0, 128, 2);
         r.hold(14);
         for (int i = 0; i < 100 && r.pawn().x > -150.f; ++i) r.hold(1, 0, 0);
         r.hold(36, MeL1, 0);
@@ -412,7 +421,7 @@ TEST(me_celeste_sp00_direct_approach_30hz) {
         r.hold(16, 0, 128, 255);
         r.hold(12);
         CHECK_EQ(r.challenge(), 3);
-        r.run_y(-7750);
+        r.run_y(-7688);
         r.hold(13, MeL1, 0);
         r.hold(23, 0, 0);
         r.jump_to_shelf();

@@ -42,6 +42,7 @@
 #include "kismet.h"
 #include "mesh.h"
 #include "me_matinee.h"
+#include "me_parkour.h"
 #include "me_world.h"
 #include "movement.h"
 #include "npc_notifies.h"
@@ -677,15 +678,20 @@ void n_SetBase(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Object* new_base = vm.get_object(f);
     Vec3 floor{};
     vm.get_struct(f, &floor, sizeof floor);
+    if (!vm.last_parm_given()) floor = {0, 0, 1};
     Object* skel = vm.get_object(f);
     Name attach = vm.get_name(f);
     vm.finish(f);
     (void)r;
-    (void)floor;
     World& w = W(vm, f);
+    // APawn::SetBase stores NewFloor before the unchanged-base fast path.
+    // The very next command can turn off the wall before its first sweep.
+    if (w.linker().profile() == GameProfile::MirrorsEdge && self &&
+        self->is_a(w.linker().find_class("Engine.Pawn")))
+        w.set_vec(self, "Floor", floor);
     set_actor_base(w, self, new_base, skel, attach, true);
     log_once(vm, "Engine.Actor.SetBase",
-             "Base, Attached and skeletal base references are maintained; floor and skeletal offsets are not simulated");
+             "Base, Attached and skeletal base references are maintained");
 }
 
 bool find_destination_spot(World& world, Object* actor, Vec3 extent, Vec3& destination) {
@@ -5935,7 +5941,7 @@ void me_check_fall(Vm& vm, Object* pawn) {
     }
     const float limit = w.get_float(pawn, "FallingUncontrolledHeight");
     const float drop = w.get_float(pawn, "EnterFallingHeight") - w.get_vec(pawn, "Location").z;
-    if (!(limit > 0.f && drop >= limit)) return;
+    if (!(limit > 0.f && drop > limit)) return;
     auto* moves = object_array(pawn, "Moves");
     if (!moves || !moves->data || state >= moves->num || uncontrolled >= moves->num ||
         !w.get_bool(object_array_at(*moves, state), "bCheckExitToUncontrolledFalling") ||
@@ -6061,7 +6067,10 @@ void n_SetHardAttach(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 // World gravity is cached. A GravityVolume overrides it before rigid-body scaling.
 void n_GetGravityZ(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     vm.finish(f);
-    const float gravity = actor_gravity_z(W(vm, f), self);
+    auto& w = W(vm, f);
+    const bool td = w.linker().profile() == GameProfile::MirrorsEdge && self &&
+                    self->is_a(w.linker().find_class("TdGame.TdPawn"));
+    const float gravity = td ? me_pawn_gravity_z(w, self) : actor_gravity_z(w, self);
     if (result) put_float(result, gravity);
 }
 
@@ -7190,6 +7199,12 @@ bool actor_set_physics(World& w, Object* actor, uint8_t physics) {
         actor->is_a(w.linker().find_class("TdGame.TdPlayerPawn")))
         w.clear_timer(actor, names().make("SlideOffLedge"), actor);
     if (get_byte(w, actor, "Physics", 0) == physics) return false;
+    // ATdPawn::SetPhysics (0x012b0d13) records the takeoff at the
+    // transition itself. StopMove can then adjust it, e.g. by -80 on
+    // cable release. A second request for Falling must keep that change.
+    if (physics == PHYS_Falling && w.linker().profile() == GameProfile::MirrorsEdge &&
+        actor->is_a(w.linker().find_class("TdGame.TdPawn")))
+        w.set_float(actor, "EnterFallingHeight", w.get_vec(actor, "Location").z);
     set_byte(w, actor, "Physics", physics);
     if (physics == PHYS_Slide && w.get_object(actor, "Base")) {
         w.set_vec(actor, "Floor", {0.f, 0.f, 1.f});

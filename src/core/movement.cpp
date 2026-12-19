@@ -1137,8 +1137,10 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
         // falling, and the next tick integrates gravity.
         info->on_floor = false;
         update_actor_base(w, pawn, nullptr);
-        if (me) w.clear_timer(pawn, names().make("SlideOffLedge"), pawn);
-        w.set_byte(pawn, "Physics", PHYS_Falling);
+        if (me) {
+            w.set_vec(pawn, "Location", loc);
+            actor_set_physics(w, pawn, PHYS_Falling);
+        } else w.set_byte(pawn, "Physics", PHYS_Falling);
     }
 
     // The floor holds a walking pawn up: the slide's projection may have
@@ -1234,24 +1236,13 @@ float phys_falling(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
     // (0x012c125a..0x012c1576), then stores 2*displacement/dt - oldV
     // (0x012c2561..0x012c2677). In free flight this is exactly midpoint
     // integration with 2*g. Avoid differencing rounded world coordinates.
-    const auto launch = state == 2 ? previous : state;
-    if (state == 11 && info->on_floor) info->wall_approach = me_jump_at_wall(w, pawn);
-    // Walking off the roof enters the same free fall without a jump
-    // impulse. Keep move-specific handling for vaults and wall approaches.
-    const bool walk_off = state == 2 && previous == 1;
-    // IntoGrab (14) steers in XY during this same fall. Missing the lip
-    // returns to Falling without interrupting the vertical trajectory.
-    // SwingJump (73) sets a timed GravityModifier as the bar is released.
-    // It stays in effect through the transition to Falling (PC GetGravityZ).
-    const bool free_fall = (walk_off || launch == 14 || launch == 33 || launch == 73 ||
-                            (launch == 11 && !info->wall_approach)) &&
-                           pawn->is_a(w.linker().find_class("TdGame.TdPlayerPawn"));
+    // The physics mode selects this integration. A nearby wall, an input
+    // action or a transition to MOVE_Falling cannot change the acceleration.
+    // GetGravityZ itself stays unscaled for the script's impulse equations.
+    const bool free_fall = me && pawn->is_a(w.linker().find_class("TdGame.TdPlayerPawn"));
     const float gz = free_fall ? 2.f * me_pawn_gravity_z(w, pawn)
                                : me ? actor_gravity_z(w, pawn) : gravity_z(w, pawn);
     const float terminal = terminal_velocity(w, pawn);
-    const bool spring = state == 7 || (state == 2 && previous == 7);
-    const float air_control = spring && vlen_xy(vel) < .5f * w.get_float(pawn, "GroundSpeed")
-                            ? 1.f : kDefaultAirControl;
 
     // APawn::physFalling: RMM_Accel owns horizontal velocity while gravity
     // still controls Z. SlideToTarget is consumed by walking's CalcVelocity.
@@ -1265,8 +1256,8 @@ float phys_falling(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
         air_step = me_air_step(w, pawn, s, loc, vel, acc, dt);
         vel = vadd(vel, air_step);
     } else {
-        vel.x += acc.x * air_control * dt;
-        vel.y += acc.y * air_control * dt;
+        vel.x += acc.x * kDefaultAirControl * dt;
+        vel.y += acc.y * kDefaultAirControl * dt;
     }
     const float old_z = vel.z;
     vel.z += gz * dt;

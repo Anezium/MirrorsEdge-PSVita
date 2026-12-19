@@ -1255,6 +1255,43 @@ bool can_reach_grab(World& w, Object* pawn, Object* grab, const Lip& lip, Vec3 p
     return !volume_at(w, lip.edge, "TdGame.TdMovementVolume");
 }
 
+// IntoGrab overrides TdPhysicsMove's automatic move check (0x012063f0).
+// The query can report a new lip, but it must not overwrite the handhold
+// while the last alignment step or a grab transfer is in progress.
+void adjust_grab(World& w, Object* pawn, Object* grab) {
+    const auto v = w.get_vec(pawn, "Velocity");
+    if (w.get_byte(pawn, "OldMovementState") == 31 ||
+        (std::fabs(v.x) < .0001f && std::fabs(v.y) < .0001f && std::fabs(v.z) < .0001f)) return;
+    const auto pos = w.get_vec(pawn, "Location");
+    const auto yaw = w.get_rot(pawn, "Rotation").yaw;
+    const auto x = UeMath::get().cos_u(yaw), y = UeMath::get().sin_u(yaw);
+    Lip lip{};
+    const bool top = hand_pair(w, pawn, grab, pos, x, y, lip);
+    set_ledge_result(w, pawn, top ? 2 : lip.actor ? 1 : 0);
+    if (!top) return;
+
+    const auto goal = w.get_vec(pawn, "MoveLocation");
+    const float dx = pos.x - goal.x, dy = pos.y - goal.y;
+    const float limit = w.get_float(grab, "MinGrabLedgeAdjustDistance");
+    if (dx*dx + dy*dy <= limit*limit) return;
+    // The native predicate at +0x128 still sees the previous contact.
+    const Lip old{w.get_vec(pawn, "MoveLedgeLocation"), w.get_vec(pawn, "MoveNormal"),
+                  w.get_vec(pawn, "MoveLedgeNormal")};
+    if (!can_reach_grab(w, pawn, grab, old, pos, v, -(x*old.normal.x + y*old.normal.y))) return;
+
+    const auto n = lip.normal;
+    const float length = detmath::sqrt(n.x*n.x + n.y*n.y);
+    if (length < .0001f) return;
+    const float radius = relative_extent(actor_shape(w, pawn).half_extent.x, n.x/length, n.y/length);
+    const Vec3 target{lip.edge.x + n.x/length*radius, lip.edge.y + n.y/length*radius,
+                      lip.edge.z - w.get_vec(grab, "GrabDesiredLedgeOffset").z};
+    w.set_vec(pawn, "MoveLedgeLocation", lip.edge);
+    w.set_vec(pawn, "MoveLedgeNormal", lip.up);
+    w.set_vec(pawn, "MoveNormal", n);
+    w.set_vec(grab, "PreciseLocation", target);
+    w.set_vec(pawn, "MoveLocation", target);
+}
+
 void check_auto_moves(World& w, Object* pawn, Object* move) {
     // The native physics-move check (0x01206f60) tests 81 and 9 on
     // ledge result 2, even for the challenge named "SpeedVault".
@@ -1271,7 +1308,10 @@ void check_auto_moves(World& w, Object* pawn, Object* move) {
         }
     }
     set_ledge_result(w, pawn, 0);
-    if (w.get_float(move, "MoveActiveTime") <= w.get_float(move, "bDelayTimeCheckAutoMoves")) return;
+    const bool can_grab = w.get_bool(move, "bCheckForGrab");
+    const bool can_vault = w.get_bool(move, "bCheckForVaultOver");
+    if ((!can_climb && !can_grab && !can_vault) ||
+        w.get_float(move, "MoveActiveTime") <= w.get_float(move, "bDelayTimeCheckAutoMoves")) return;
     const auto pos = w.get_vec(pawn, "Location");
     const int yaw = w.get_rot(pawn, "Rotation").yaw;
     const float x = UeMath::get().cos_u(yaw), y = UeMath::get().sin_u(yaw);
@@ -1298,9 +1338,9 @@ void check_auto_moves(World& w, Object* pawn, Object* move) {
     if (!top) return;
     const float dot = -(lip.normal.x * x + lip.normal.y * y);
     w.set_bool(pawn, "bFoundLedge", true);
-    if (w.get_bool(move, "bCheckForVaultOver") &&
+    if (can_vault &&
         (request_move(w, pawn, 81) || request_move(w, pawn, 9))) return;
-    if (!w.get_bool(move, "bCheckForGrab")) return;
+    if (!can_grab) return;
     auto* grab = move_at(w, pawn, 14);
     if (!grab) return;
     if (can_reach_grab(w, pawn, grab, lip, pos, velocity, dot)) {
@@ -1449,7 +1489,10 @@ void advance_wall_climb(World& w, Object* pawn, Object* move, float dt) {
     const float approach = std::max(0.f, -(v.x*n.x + v.y*n.y));
     const bool contact = gap <= approach*dt + kContactSkin;
     const float step = std::min(gap, approach*dt);
-    const Vec3 delta{-n.x*step, -n.y*step, v.z*dt};
+    // Wall climbing has its own acceleration. The contact sweep uses
+    // the midpoint velocity and 0x012bd651 reconstructs the end velocity.
+    const float gravity_step = w.get_float(move, "WallClimbingGravity") * dt;
+    const Vec3 delta{-n.x*step, -n.y*step, (v.z - gravity_step)*dt};
     const Vec3 next{pos.x + delta.x, pos.y + delta.y, pos.z + delta.z};
     SweepHit block;
     const auto filter = blocking_volume_trace_filter(pawn);
@@ -1464,7 +1507,7 @@ void advance_wall_climb(World& w, Object* pawn, Object* move, float dt) {
         v.x = v.y = 0;
         w.set_vec(pawn, "Floor", face.normal);
     }
-    v.z -= w.get_float(move, "WallClimbingGravity") * dt;
+    v.z -= 2.f * gravity_step;
     w.set_vec(pawn, "Velocity", v);
     // ReachedWall owns the impulse (approach speed, incoming Z, gravity)
     // and the animation rate; never synthesize a jump or a grab here.
@@ -1553,32 +1596,22 @@ void align_falling(World& w, Object* pawn, Object* move, float dt) {
     v.y = dy * scale;
     bool failed = v.z < 0 && dz > 0;
     if (v.z < 0 && !failed && distance < speed * dt) {
-        if (grab) {
-            // 0x011fd972..0x011fda88 tests the whole cylinder on the final
-            // XY step. Predict the descent first, then compensate for the
-            // gravity step that physFalling will apply before displacement.
-            const float descent = std::max(v.z, dz / dt);
-            const Vec3 end{pos.x + v.x * dt, pos.y + v.y * dt, pos.z + descent * dt};
-            SweepHit hit;
-            failed = collision_world() &&
-                     movement_hit(w, pawn, pos, end, actor_shape(w, pawn).half_extent, 0x22ce, hit);
-            if (!failed) v.z = descent - me_pawn_gravity_z(w, pawn) * dt;
-        } else {
-            v.z = std::max(v.z, dz / dt - me_pawn_gravity_z(w, pawn) * dt);
-        }
+        // 0x011fd972..0x011fda88 applies the same cylinder check to
+        // every PLM_Fall move. Predict first, then compensate gravity.
+        const float descent = std::max(v.z, dz / dt);
+        const Vec3 end{pos.x + v.x * dt, pos.y + v.y * dt, pos.z + descent * dt};
+        SweepHit hit;
+        failed = collision_world() &&
+                 movement_hit(w, pawn, pos, end, actor_shape(w, pawn).half_extent, 0x26ce, hit);
+        if (!failed) v.z = descent - me_pawn_gravity_z(w, pawn) * dt;
     }
-    // At 0x011fd907 the last horizontal step is already set when
-    // IntoGrab.FailedToReachPreciseLocation switches back to Falling.
-    if (!failed || grab) {
-        w.set_vec(pawn, "Velocity", v);
-        w.set_vec(pawn, "Acceleration", {0.f, 0.f, grab ? w.get_vec(pawn, "Acceleration").z : 0.f});
-    }
+    // Even the failure callback sees this last horizontal step.
+    w.set_vec(pawn, "Velocity", v);
+    w.set_vec(pawn, "Acceleration", {0.f, 0.f, w.get_vec(pawn, "Acceleration").z});
     if (failed) {
         w.set_bool(move, "bUsePreciseLocation", false);
-        if (grab) {
-            w.set_bool(move, "bReachedPreciseLocation", false);
-            w.set_bool(move, "bDelayRotationAndLocationCallback", false);
-        }
+        w.set_bool(move, "bReachedPreciseLocation", false);
+        w.set_bool(move, "bDelayRotationAndLocationCallback", false);
         w.event(move, "FailedToReachPreciseLocation");
     }
 }
@@ -1589,16 +1622,22 @@ void advance_precise(World& w, Object* pawn, Object* move, float dt) {
     if (w.get_byte(pawn, "Physics") != PHYS_Flying ||
         !w.get_bool(move, "bUsePreciseLocation") || w.get_bool(move, "bReachedPreciseLocation")) return;
     const auto mode = w.get_byte(move, "PreciseLocationInterpMode");
-    const bool transfer = mode == 3 && w.get_byte(pawn, "MovementState") == 73;
-    if (mode > 2 && !transfer) return;
+    if (mode > 3) return;
     const auto pos = w.get_vec(pawn, "Location");
     const auto goal = w.get_vec(move, "PreciseLocation");
-    const Vec3 delta{goal.x - pos.x, goal.y - pos.y, goal.z - pos.z};
+    const Vec3 delta{goal.x - pos.x, goal.y - pos.y, mode == 1 ? 0.f : goal.z - pos.z};
+    // The arrival check precedes the velocity writes. PLM_Walk ignores Z.
+    if (dot3(delta, delta) <= 4.f) {
+        w.set_bool(move, "bReachedPreciseLocation", true);
+        w.set_bool(move, "bUsePreciseLocation", false);
+        w.event(move, "ReachedPreciseLocation");
+        return;
+    }
     const float speed = w.get_float(move, "PreciseLocationSpeed");
     const float vertical = w.get_vec(pawn, "Velocity").z, gravity = me_pawn_gravity_z(w, pawn);
-    const auto v = transfer ? me_swing_transfer_velocity(delta, speed, vertical, gravity, dt)
-                            : me_vault_velocity(delta, speed, vertical, gravity, dt, mode == 2);
-    if (transfer) w.set_vec(pawn, "Acceleration", {});
+    const auto v = mode == 3 ? me_swing_transfer_velocity(delta, speed, vertical, gravity, dt)
+                             : me_vault_velocity(delta, speed, vertical, gravity, dt, mode == 2);
+    w.set_vec(pawn, "Acceleration", {});
     w.set_vec(pawn, "Velocity", v);
     const Vec3 next{pos.x + v.x * dt, pos.y + v.y * dt, pos.z + v.z * dt};
     if (w.get_bool(pawn, "bCollideWorld")) {
@@ -1656,10 +1695,12 @@ void tick_move(World& w, Object* pawn, float dt) {
     sample_speed(w, pawn, dt);
     tick_move_timer(w, move, dt);
     if (move == active_move(w, pawn) && w.get_byte(pawn, "Physics") == PHYS_Falling) {
-        // 0x012b2d73 checks automatic moves before the exit gate. Jump
-        // and Falling both inherit this check, including after a walk-off.
+        // The script's per-move flags gate the automatic checks. In
+        // particular a wall-run jump can catch a ledge before MOVE_Falling
+        // while WallClimb180TurnJump suppresses all three during the turn.
         const auto state = w.get_byte(pawn, "MovementState");
-        if (state == 11 || state == 2) check_auto_moves(w, pawn, move);
+        if (state == 14) adjust_grab(w, pawn, move);
+        else if (apt::is_a(move, "TdPhysicsMove")) check_auto_moves(w, pawn, move);
         // TdPhysicsMove 0x01206e92: this gate is a signed Z velocity, not
         // a time since launch. The transition itself stays in TdPawn.SetMove.
         if (state == 1 && w.get_vec(pawn, "Velocity").z < 0)
@@ -1670,11 +1711,12 @@ void tick_move(World& w, Object* pawn, float dt) {
     }
     const auto state = w.get_byte(pawn, "MovementState");
     if (state == 21) me_tick_climb(w, pawn, active_move(w, pawn), dt);
-    if ((state == 14 || state == 8 || state == 9 || state == 22) && w.get_byte(pawn, "Physics") == PHYS_Falling)
-        align_falling(w, pawn, active_move(w, pawn), dt);
-    if (state == 7 || state == 8 || state == 9 || state == 11 || state == 18 || state == 27 ||
-        state == 21 || state == 22 || state == 31 || state == 73)
-        advance_precise(w, pawn, active_move(w, pawn), dt);
+    auto* current = active_move(w, pawn);
+    if (current && w.get_bool(current, "bUsePreciseLocation")) {
+        const auto physics = w.get_byte(pawn, "Physics");
+        if (physics == PHYS_Falling) align_falling(w, pawn, current, dt);
+        else if (physics == PHYS_Flying) advance_precise(w, pawn, current, dt);
+    }
     if (state == 4 || state == 5) advance_wall_run(w, pawn, active_move(w, pawn), dt);
     if (state == 3) advance_shimmy(w, pawn, active_move(w, pawn), dt);
     if (state == 6) advance_wall_climb(w, pawn, active_move(w, pawn), dt);
@@ -1756,17 +1798,6 @@ float me_pawn_gravity_z(World& w, Object* pawn) {
     return actor_gravity_z(w, pawn) * w.get_float(pawn, "GravityModifier");
 }
 
-bool me_jump_at_wall(World& w, Object* pawn) {
-    auto* jump = move_at(w, pawn, 11);
-    if (!jump || !collision_world() || w.get_float(jump, "PreJumpMomentum") <= 0.f) return false;
-    Lip lip{};
-    // Retain the existing hand-plant approach for a high grab target.
-    // Low trim and the takeoff ramp must never extend a running jump.
-    const auto origin = w.get_vec(pawn, "Location");
-    hand_plant(w, pawn, jump, origin, lip);
-    return lip.actor && lip.edge.z > origin.z + actor_shape(w, pawn).half_extent.z;
-}
-
 float me_slide_friction(World& w, Object* pawn) {
     auto* move = active_move(w, pawn);
     return move ? w.get_float(move, "FrictionModifier") : 1.f;
@@ -1779,12 +1810,15 @@ Vec3 me_vault_velocity(Vec3 d, float speed, float vertical, float gravity, float
     const float distance = detmath::sqrt(d.x * d.x + d.y * d.y + (arc ? 0.f : d.z * d.z));
     const float time = std::max(dt, distance / speed);
     Vec3 v{d.x / time, d.y / time, d.z / time};
-    if (arc && time > dt) {
+    if (arc) {
         if (d.z >= 0)
-            v.z = std::min(d.z / dt, 2.f * d.z / time);
+            v.z = std::min(d.z / dt, distance > 0.f ? 2.f * d.z / time : 640.f);
         else {
-            const float acceleration = 2.f * (d.z - vertical * time) / (time * time);
-            v.z = std::max(d.z / dt, vertical + std::min(acceleration, gravity) * dt);
+            // PLM_Jump solves the acceleration even on the final XY
+            // step. Only a strictly vertical drop uses gravity.
+            const float acceleration = distance > 0.f
+                ? 2.f * (d.z - vertical * time) / (time * time) : -std::fabs(gravity);
+            v.z = std::max(d.z / dt, vertical + acceleration * dt);
         }
     }
     return v;
@@ -1794,7 +1828,7 @@ MeParkourInput::MeParkourInput(Linker& linker) {
     auto* type = linker.find_class("Engine.AnimSequence");
     if (!type) throw std::runtime_error("missing AnimSequence");
     const Name retain[]{names().make("StandTurn180Right"), names().make("RunTurn180"),
-                        names().make("JumpTurnFly"),
+                        names().make("JumpTurnFly"), names().make("wallrunvertical180turn"),
                         names().make("LadderEnterTop"), names().make("LadderExitTopLeftHand"),
                         names().make("LadderExitTopRightHand"), names().make("PipeExitTopLeftHand"),
                         names().make("PipeExitTopRightHand"),
@@ -1838,7 +1872,8 @@ MeParkourInput::MeParkourInput(Linker& linker) {
 
 void MeParkourInput::apply_root_motion(World& w, Object* pawn) {
     const auto state = w.get_byte(pawn, "MovementState");
-    const bool turning = (state == 24 || state == 25 || state == 60) && w.get_bool(pawn, "bIsUsingRootRotation");
+    const bool turning = (state == 24 || state == 25 || state == 50 || state == 60) &&
+                         w.get_bool(pawn, "bIsUsingRootRotation");
     auto* mesh = component(w, pawn, "Mesh");
     const bool ladder = state == 21 || state == 22;
     const bool balance_fall = state == 29 && w.get_bool(active_move(w, pawn), "bHasFallen");
@@ -1853,7 +1888,8 @@ void MeParkourInput::apply_root_motion(World& w, Object* pawn) {
     // StartShimmyAroundCorner sets root motion before its timer replaces
     // the previous strafe. Only integrate the pending corner sequence.
     if (!node || (corner && w.get_name(node, "AnimSeqName") != w.get_name(move, "PendingShimmyCornerAnimation")) ||
-        (state == 25 && w.get_name(node, "AnimSeqName") != names().make("JumpTurnFly"))) {
+        (state == 25 && w.get_name(node, "AnimSeqName") != names().make("JumpTurnFly")) ||
+        (state == 50 && w.get_name(node, "AnimSeqName") != names().make("wallrunvertical180turn"))) {
         last_clip_ = nullptr;
         return;
     }
@@ -2332,8 +2368,6 @@ bool MeParkourInput::tick(MeWorld& session, const PadSample& sample) {
     auto* player = w.local_player();
     if (!player || !player->player_input()) throw std::logic_error("no active ME player");
     auto* pawn = w.get_object(player->controller(), "Pawn");
-    const uint8_t physics = w.get_byte(pawn, "Physics");
-    const auto origin = w.get_vec(pawn, "Location");
     const LadderQueries queries(session, ladders_);
     // TdPlayerController.UpdateReactionTime updates GameSpeed each tick.
     // Pad samples and audio use wall time. Apply the previous tick's scale
@@ -2385,10 +2419,6 @@ bool MeParkourInput::tick(MeWorld& session, const PadSample& sample) {
         return true;
     });
     if (gameplay && pawn && w.is_live(pawn)) {
-        // TdPawn::SetPhysics (0x012b0d13) records Z on entry, not the
-        // trajectory apex. Landed/CanSkillRoll compare it with the floor.
-        if (physics != PHYS_Falling && w.get_byte(pawn, "Physics") == PHYS_Falling)
-            w.set_float(pawn, "EnterFallingHeight", origin.z);
         apply_root_motion(w, pawn);
         // tick_pawn skips flying and the TdGame wall modes. Their swept motion
         // still has to touch ordinary actors (e.g. the zipline checkpoint).

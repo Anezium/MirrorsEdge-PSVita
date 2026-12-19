@@ -221,21 +221,28 @@ static void check_sp00_air_turn(const char* data, const char* alc, int hz, AirTu
     if (back) {
         // Sprint towards the first ramp. A later departure puts the
         // landing close enough for EvadeRoll to carry us off the roof.
-        const float edge = exit == AirTurnExit::RollOffRoof ? -1760.f : -2160.f;
+        const float edge = exit == AirTurnExit::RollOffRoof ? -1560.f : -1760.f;
         for (int i = 0; i < hz * 8 && pos().x < edge; ++i) play(1, 0, 0);
     } else play(hz / 4, 0, 0);
     const auto start_yaw = yaw();
+    // Turning in air shortens the cylinder from 90 to 61. Compare feet.
+    auto feet = [&] { return pos().z - actor_shape(w, pawn).half_extent.z; };
+    const float takeoff = feet();
     const auto landings = pawn_movement_info(pawn).landings;
     play(hz / 4, MeL1, 0);
     CHECK(state() == 11);
     play(1, MeR1, 0);
     CHECK(state() == 25);
     bool intermediate = false;
+    float peak = feet();
     for (int i = 0; i < hz && state() == 25; ++i) {
+        peak = std::max(peak, feet());
         const auto turn = std::abs(int(int16_t(yaw() - start_yaw)));
         intermediate |= turn > 5000 && turn < 27000;
         play(1);
     }
+    // A turn in mid-air must keep the original leap's vertical trajectory.
+    CHECK_NEAR(peak - takeoff, 124.f, .1f);
     CHECK(intermediate && std::abs(int(int16_t(yaw() - start_yaw))) > 32000);
     CHECK(state() == 26 && w.get_byte(pawn, "Physics") == PHYS_Walking);
     const auto landed = pos();
@@ -791,14 +798,30 @@ static void check_sp00_traversal(const char* data, const char* alc, int hz, int 
     const int press = zip ? 12 : wall ? 103 : 96;
     const int release = press + (zip ? 14 : wall ? 32 : 15);
     int frames = 0;
+    bool released = false, tent = false;
     for (int i = -4; i < (zip ? 460 : 300); i += 60 / hz) {
         pad.ly = i >= 0 && i < release ? 0 : wall && i >= 178 && i < 194 ? 255 : 128;
-        pad.buttons = i >= press && i < release ? MeL1 : zip && i >= 195 && i < 201 ? MeL2 : 0;
+        // The soft landing is reachable about 3.0-3.7 s into the ride.
+        // Count from attachment to the cable, independently of the run-up.
+        const bool drop = zip && !released && frames >= hz * 3;
+        pad.buttons = i >= press && i < release ? MeL1 : drop ? MeL2 : 0;
         CHECK(session.tick_pad(pad));
-        if (w.get_byte(pawn, "MovementState") == target) ++frames;
+        const auto state = w.get_byte(pawn, "MovementState");
+        if (state == target) ++frames;
+        if (drop) {
+            released = true;
+            CHECK_EQ(state, 2);
+            CHECK_NEAR(w.get_float(pawn, "EnterFallingHeight"), w.get_vec(pawn, "Location").z - 80.f, .1f);
+        }
+        if (released && state == 20) {
+            const auto p = w.get_vec(pawn, "Location");
+            tent |= p.x > -5005.f && p.x < -3995.f && p.y > -4100.f && p.y < -3360.f &&
+                    std::fabs(p.z - 4342.f) < 4.f;
+        }
     }
     const auto end = w.get_vec(pawn, "Location");
     CHECK(frames >= (zip ? hz : hz / 6));
+    if (zip) CHECK(released && tent);
     CHECK(zip ? end.x - pos.x > 2000 && pos.z - end.z > 1500 : pos.x - end.x > 1000);
     CHECK(w.get_byte(pawn, "MovementState") == 1 && pawn_movement_info(pawn).on_floor);
     CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
@@ -880,6 +903,11 @@ TEST(me_parkour_vault_respects_script_speed_and_lands_on_target) {
     CHECK(last.x == 0 && last.y == 30 && last.z == 40);
     const auto down = me_vault_velocity({60, 80, -20}, 500, 0, -800, .1f, true);
     CHECK(down.x == 300 && down.y == 400 && down.z < 0 && down.z > -200);
+    const float dt = 1.f / 30;
+    CHECK_NEAR(me_vault_velocity({100,0,-10}, 300, -125, -800, dt, true).z, -106.f, .001f);
+    CHECK_NEAR(me_vault_velocity({5,0,-10}, 300, -1000, -800, dt, true).z, 400.f, .001f);
+    CHECK_NEAR(me_vault_velocity({0,0,60}, 300, 0, -800, dt, true).z, 640.f, .001f);
+    CHECK_NEAR(me_vault_velocity({0,0,-60}, 300, -100, -800, dt, true).z, -100.f - 800*dt, .001f);
     const auto paused = me_vault_velocity({1, 0, 1}, 250, 0, -800, 0, true);
     CHECK(paused.x == 0 && paused.z == 0);
 }
