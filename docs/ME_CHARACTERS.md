@@ -23,6 +23,27 @@ sequence names repeat between sets. Filenames use the owning package and
 one-based export number, not the display name. The VAN1 duration is the
 authoritative float; the table is for indexing and diagnostics.
 
+### Adding the tutorial weapon to an existing SP00 pack
+
+The full SP00 cook includes the weapon. To prepare just its files, use the
+same host build and private data root as above. This makes a new test
+directory and leaves the existing pack untouched.
+
+```sh
+addon=$(mktemp -d "$D/sp00-weapons-test.XXXXXX")
+"$B/me_cook_characters" --sp00-weapons "$D" "$addon" &&
+  wc -c "$addon"/weapon-*.vsk "$addon"/*.vtex
+```
+
+For GOG 41238 the two files are `weapon-TdGame-42524.vsk` (90,854 bytes)
+and `TdGame-46525.vtex` (87,624 bytes). Stage both alongside
+`faith-upper.vsk` in the private SP00 scene's `characters/` directory.
+The loader checks the texture, bone names and parents. An older pack
+without the files keeps the original character streams and logs one
+`SP00 weapon visuals disabled` message. Keep generated files out of Git.
+With `ME_SIM_PERF_PACK`, `ME_SIM_PERF_ALC` and `ME_CHARACTER_DIR` set,
+`me_weapon_visual_sp00_disarm_and_fire` exercises the staged models on host.
+
 ## Measured inputs
 
 `MeRuntime::Use::OfflineCook` keeps the native export data accessible after
@@ -35,6 +56,7 @@ packages during a frame.
 | TdGame: CH_TKY_Crim_Fixer_1P.SK_UpperBody | faith-upper.vsk | 74 | 4037 | 6876 | 2 |
 | TdGame: CH_TKY_Crim_Fixer_1P.SK_LowerBody | faith-lower.vsk | 74 | 3120 | 5378 | 3 |
 | Tutorial_p: CH_Celeste.SK_Celeste | celeste.vsk | 102 | 8689 | 15050 | 6 |
+| TdGame: WP_Colt1911.SK_Colt1911 | weapon-TdGame-42524.vsk | 8 | 2728 | 2256 | 1 |
 
 The two Faith meshes have identical bone order, parents and bind transforms.
 Celeste includes the head, hair, eyes and teeth. `TdGame` also contains 3P
@@ -119,7 +141,7 @@ the NUL-terminated string pool.
   `i16 / 32767` then normalize. The final NUL-terminated sequence name is
   located by header words at offsets 28 and 32 (offset, length).
 * **VTX1**: [texture container](TEXTURES.md), 24-byte header, name, 16-byte
-  mip records, 16-byte aligned linear levels. The eight resolved diffuse
+  mip records, 16-byte aligned linear levels. The eight character diffuse
   textures are DXT1, capped at 512. Append `.vtex` to each VSK1 texture
   basename. The uploader swizzles once. No PC material graph is executed.
 
@@ -130,21 +152,18 @@ against the portable NEON implementation on host, not ARM execution.
 
 ## Wiring into the render loop
 
-1. Add `src/vita/alice_file.cpp` to `me_vita` when enabling live drawing.
-   Host `amr_skin` already includes it; the Vita variant does not. Keep the
-   character data in a separate directory from the static scene texture set.
-   The current `render_sp00` in `me_main.cpp` delegates the qualification
-   loop to `run_scene_app`; asset loading alone will not insert a draw.
-2. After scene upload, `vita::load_alice_mesh` the three parts. Use
-   `Renderer::upload_character` for upper, `upload_character_parts` for a
-   one-element lower array, `upload_npc_meshes` with row `{0}` for Celeste.
-   Enable character and NPC visibility. Preload only active VAN1 clips with
-   `vita::load_alice_anim`. Use `AS_C1P_Unarmed` and `AS_AI_Celeste_Unarmed`
-   for `Stand`, `walkfwd`, `runfwd`. The latter also has
-   `movementtutorial_celesteintroduction` and `movementtutorial_route1` to `7`.
-3. At each simulation time, call `alice_pose(mesh, anim, seconds, loop,
-   false, &pose)`, then `alice_skin_palette(mesh, pose, world, &palette)`.
-   Share Faith's pose and palette between upper and lower. Both rigs have
+1. After scene upload, `run_scene_app` loads `MeCharacters` from the scene's
+   `characters/` directory. It uploads Faith's upper and lower parts as
+   player streams. `upload_npc_meshes` receives row `{0}` for Celeste or
+   `{0,1,1}` with the local and partner weapon instances. The cook follows
+   `AITemplate_Tutorial.MainWeaponClass` to both mesh components, which
+   share one skeletal mesh export in this build.
+2. `MeCharacters::capture` snapshots the poses after each world tick. The
+   weapon follows its active component's socket and the visibility flags
+   of that view. The arm and gun use separate bone mappings for the same
+   firing clip. The attached mesh discards root motion as specified by
+   its component while retaining the slide and magazine tracks.
+3. Faith's upper and lower parts share a pose and palette. Both rigs have
    mesh origin `(0,94,0)` and RotOrigin `(0,-16384,16384)`. The mesh-to-
    component basis from `rot_axes` maps `(x,y,z)` to `(z,-x,-y)`; apply
    the origin before rotation, then the component and pawn transforms.
@@ -153,6 +172,7 @@ against the portable NEON implementation on host, not ARM execution.
    route playback keep the authored travel and do not apply it twice.
 4. After retiring the prior GPU use or acquiring a free skin slot, write
    `alice_skin_vertices_range` to `character_vertices()`,
-   `character_part_vertices(0)` and `npc_vertices(0)` before `draw_frame`.
-   Use `set_skin_impl(SkinImpl::Neon)` once before worker startup. The three
-   24-byte draw streams total 380304 bytes per in-flight slot.
+   `character_part_vertices(0)` and visible `npc_vertices(i)` before
+   `draw_frame`. Use `set_skin_impl(SkinImpl::Neon)` once before worker
+   startup. At 24 bytes per vertex the three original draw streams total
+   380,304 bytes per in-flight slot. The two weapon rows add 130,944 bytes.

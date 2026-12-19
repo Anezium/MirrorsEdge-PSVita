@@ -321,7 +321,7 @@ struct Cook {
     float max_delta = 0, max_quantization = 0, max_vertex_error = 0;
 
     Cook(Linker& linker, const fs::path& pc, const fs::path& output, int cap = 512,
-         std::string title_text = "SP00 GOG 41238 v536/43 LOD0 (host)")
+         std::string title_text = "SP00 GOG 41238 v536/43 LOD0 (host)", bool write_manifest = true)
         : lk(linker), dst(output), owners(pc.string(), TexturePlatform::GogPC), texture_cap(cap),
           active_texture_cap(cap), title(std::move(title_text)) {
         for (const auto& file : fs::recursive_directory_iterator(pc)) {
@@ -329,9 +329,11 @@ struct Cook {
                 owners.add_pc_owner(file.path().stem().string(), file.path().string());
         }
         fs::create_directories(dst);
-        manifest.exceptions(std::ios::badbit | std::ios::failbit);
-        manifest.open(dst / "clips.tsv");
-        manifest << "actor\tset\tsequence\tfile\tframes\tseconds\ttracks\tbytes\n";
+        if (write_manifest) {
+            manifest.exceptions(std::ios::badbit | std::ios::failbit);
+            manifest.open(dst / "clips.tsv");
+            manifest << "actor\tset\tsequence\tfile\tframes\tseconds\ttracks\tbytes\n";
+        }
         report << title << '\n';
     }
 
@@ -405,6 +407,24 @@ struct Cook {
         report << part.file << " source=" << part.object->path() << " bones=" << source.bones.size()
                << " vertices=" << source.vertices.size() << " triangles=" << source.indices.size()/3
                << " sections=" << source.sections.size() << " bytes=" << runtime.file_bytes << '\n';
+    }
+
+    void tutorial_weapons() {
+        auto* bot = lk.find_class("TdGame.AITemplate_Tutorial");
+        const auto path = string_property(bot ? bot->cdo : nullptr, "MainWeaponClass");
+        auto* type = path.empty() ? nullptr : lk.find_class(path);
+        std::set<Object*> seen;
+        for (auto* key : {"Mesh1p", "Mesh3p"}) {
+            auto* component = object_property(type ? type->cdo : nullptr, key);
+            auto* asset = object_property(component, "SkeletalMesh");
+            if (!exported_asset(asset))
+                throw std::runtime_error("missing tutorial weapon " + path + "." + key);
+            // Both views can reference one export. Keep the same stable
+            // package/serial identity as the textures in the live pack.
+            if (!seen.insert(asset).second) continue;
+            Part part{"weapon-" + asset_id(asset) + ".vsk", asset};
+            mesh(part);
+        }
     }
 
     void verify_pose(const Actor& actor, const AnimSequence& seq, const std::vector<size_t>& tracks,
@@ -661,20 +681,31 @@ int main(int argc, char** argv) try {
         cook.finish(true);
         return 0;
     }
-    if (argc != 3) {
+    const bool weapons_only = argc == 4 && std::string(argv[1]) == "--sp00-weapons";
+    if (argc != 3 && !weapons_only) {
         std::fprintf(stderr, "usage: me_cook_characters <data root> <output directory>\n"
+                             "       me_cook_characters --sp00-weapons <data root> <output directory>\n"
                              "       me_cook_characters --sp01 <data root> <sp01 stage> <output directory>\n");
         return 2;
     }
     MeRuntime runtime;
     auto log = [](const std::string& s) { std::puts(s.c_str()); };
-    if (!runtime.boot(argv[1], "INT", log, MeRuntime::Use::OfflineCook)) return 1;
+    const auto* data = argv[weapons_only ? 2 : 1];
+    if (!runtime.boot(data, "INT", log, MeRuntime::Use::OfflineCook)) return 1;
+    if (weapons_only) {
+        Cook cook(runtime.linker, fs::path(data) / "game/TdGame/CookedPC", argv[3],
+                  512, "SP00 tutorial weapons", false);
+        cook.tutorial_weapons();
+        std::puts(cook.report.str().c_str());
+        return 0;
+    }
     Actor faith{"faith", {{"faith-upper.vsk"}, {"faith-lower.vsk"}}};
     Actor celeste{"celeste", {{"celeste.vsk"}}};
     discover(runtime.linker, faith, celeste);
-    Cook cook(runtime.linker, fs::path(argv[1]) / "game/TdGame/CookedPC", argv[2]);
+    Cook cook(runtime.linker, fs::path(data) / "game/TdGame/CookedPC", argv[2]);
     cook.actor(faith);
     cook.actor(celeste);
+    cook.tutorial_weapons();
     cook.finish();
     return 0;
 } catch (const std::exception& e) {

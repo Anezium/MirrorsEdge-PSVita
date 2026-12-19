@@ -219,7 +219,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     int fixed_frames = 0;
     unsigned stationary = 0;
     std::string previous_prompt, previous_subtitle, prev_sp01_checkpoint;
-    bool npc_visible = false;
+    std::vector<uint8_t> sp00_visible;
     bool first_person_visible = true;
     std::vector<int> sp01_npc_meshes;
     std::vector<uint8_t> sp01_npc_vis;
@@ -275,12 +275,15 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             if (!cast.load(options.me_world->world, dir, why) ||
                 !renderer.upload_character(cast.upper, dir, log) ||
                 !renderer.upload_character_parts(cast.parts, dir, log) ||
-                !renderer.upload_npc_meshes(cast.npcs, {0}, dir, log)) {
+                !renderer.upload_npc_meshes(cast.npcs, cast.instance_meshes, dir, log)) {
                 log_line(log, "SP00 characters failed: %s %s", why.c_str(), renderer.error());
                 return 1;
             }
             renderer.set_character_visible(true);
-            renderer.set_npc_visible(cast.visible);
+            sp00_visible = cast.visible;
+            renderer.set_npc_visible(sp00_visible);
+            if (!cast.weapon_warning().empty())
+                log_line(log, "SP00 weapon visuals disabled: %s", cast.weapon_warning().c_str());
             log_line(log, "SP00 live rigs upper=%u lower=%u celeste=%u",
                      unsigned(cast.upper.vertices.size()), unsigned(cast.parts[0].vertices.size()),
                      unsigned(cast.npcs[0].vertices.size()));
@@ -542,10 +545,15 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     log_line(log, "SP00 live pose capture failed");
                     return 1;
                 }
-                if (npc_visible != bool(cast.visible[0])) {
-                    npc_visible = cast.visible[0];
-                    renderer.set_npc_visible(cast.visible);
-                    log_line(log, "SP00 Celeste visible=%d frame=%d", int(npc_visible), frames + 1);
+                if (sp00_visible != cast.visible) {
+                    if (sp00_visible[0] != cast.visible[0])
+                        log_line(log, "SP00 Celeste visible=%d frame=%d", int(cast.visible[0]), frames + 1);
+                    if (cast.visible.size() == 3 &&
+                        (sp00_visible[1] != cast.visible[1] || sp00_visible[2] != cast.visible[2]))
+                        log_line(log, "SP00 weapon player=%d partner=%d frame=%d",
+                                 int(cast.visible[1]), int(cast.visible[2]), frames + 1);
+                    sp00_visible = cast.visible;
+                    renderer.set_npc_visible(sp00_visible);
                 }
             }
             const bool show_body = options.me_sp01 ? options.me_sp01->characters().first_person_visible()
@@ -694,7 +702,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                         npc_slots ? npc_out : nullptr, npc_slots);
                 } else {
                     skinned = cast.skin(renderer.character_vertices(), renderer.character_part_vertices(0),
-                                        renderer.npc_vertices(0));
+                                        renderer.npc_vertices(0), renderer.npc_vertices(1), renderer.npc_vertices(2));
                 }
                 if (!skinned) throw std::runtime_error("ME live skin failed");
                 const auto skinned_at = now_us();

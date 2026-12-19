@@ -517,8 +517,9 @@ bool ensure_sequence(AnimCache& c, Object* seq_object, Object* set_hint, MeshEnt
                                     ": " + asset.error);
         return false;
     }
-    if (asset.startup_mesh) ensure_mesh(c, asset.startup_mesh, &mesh);
-    Object* key = mesh && c.lk->profile() == GameProfile::MirrorsEdge ? mesh->source : nullptr;
+    const bool pc = c.lk->profile() == GameProfile::MirrorsEdge;
+    if (asset.startup_mesh && (!pc || !mesh)) ensure_mesh(c, asset.startup_mesh, &mesh);
+    Object* key = pc && mesh ? mesh->source : nullptr;
     auto [binding, inserted] = asset.bindings.try_emplace(key, asset.seq);
     auto& e = binding->second;
     *out = &e;
@@ -2181,7 +2182,14 @@ void build_pose(AnimTreeRuntime::Impl* im) {
     if (im->tree_root) eval_pose(im, node_index(im, im->tree_root), 1.0f, &acc, 0);
     im->local_pose.resize(mesh.bones.size());
     for (size_t b = 0; b < mesh.bones.size(); ++b) im->local_pose[b] = acc.bone(b, im->reference(b));
-    im->has_root_motion = acc.root_weight > 0.0f;
+    // Both attached weapon components request this. Their shared clip
+    // contains the full path of the hand, already applied by its socket.
+    // Keep the relative motion of the slide, trigger and other child bones.
+    const bool discard = im->world->linker().profile() == GameProfile::MirrorsEdge &&
+                         cached_bool(im, im->component, "bForceDiscardRootMotion");
+    const size_t root = size_t(mesh.root_motion_bone);
+    if (discard && root < im->local_pose.size()) im->local_pose[root] = im->reference(root);
+    im->has_root_motion = !discard && acc.root_weight > 0.0f;
     im->root_motion = im->has_root_motion
         ? Vec3{acc.root_delta.x / acc.root_weight, acc.root_delta.y / acc.root_weight, acc.root_delta.z / acc.root_weight}
         : Vec3{0, 0, 0};
@@ -3189,6 +3197,12 @@ const SocketSkeleton* particle_socket_skeleton(Linker& lk, Object* mesh) {
 }
 } // namespace
 
+const SkelMesh* animtree_cached_mesh(Linker& lk, Object* mesh) {
+    MeshEntry* entry = nullptr;
+    if (!apt::is_a(mesh, "SkeletalMesh") || !ensure_mesh(cache(lk), mesh, &entry)) return nullptr;
+    return &entry->mesh;
+}
+
 void animtree_preload_particle_sockets(Linker& lk, const std::vector<Object*>& objects) {
     for (auto* object : objects) {
         // Script can later attach to any named socket or directly to a bone.
@@ -3835,6 +3849,13 @@ void animtree_world_tick(World& world, float dt) {
         if (world.linker().profile() == GameProfile::MirrorsEdge) {
             tick_component(get_object(a, "Mesh1p"));
             tick_component(get_object(a, "Mesh3p"));
+            // PlayCustomWeaponAnimation drives a separate slot on the
+            // equipped mesh. Advance it once, after its owning pawn.
+            auto* weapon = get_object(a, "Weapon");
+            auto* mesh = get_object(weapon, "Mesh");
+            if (mesh && world.is_live(weapon) && !world.get_bool(weapon, "bTickIsDisabled") &&
+                !world.get_bool(mesh, "bPauseAnims") && world.skeletal_attachment(mesh).parent)
+                tick_component(mesh);
         }
     }
 }

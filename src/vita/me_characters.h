@@ -18,13 +18,29 @@ public:
     bool load(World& world, const std::string& dir, std::string& error);
     bool capture(World& world);
     bool first_person_visible() const { return first_person_visible_; }
-    bool skin(AliceDrawVertex* arms, AliceDrawVertex* legs, AliceDrawVertex* npc);
+    bool skin(AliceDrawVertex* arms, AliceDrawVertex* legs, AliceDrawVertex* npc,
+              AliceDrawVertex* held = nullptr, AliceDrawVertex* partner_held = nullptr);
+    const std::string& weapon_warning() const { return weapon_warning_; }
 
     AliceMesh upper;
     std::vector<AliceMesh> parts, npcs;
+    // GXM rows are the partner and, when cooked, the local and partner
+    // weapons. Two components can share geometry but not pose or visibility.
+    std::vector<int> instance_meshes;
     std::vector<uint8_t> visible;
 
 private:
+    struct Weapon {
+        Object* asset = nullptr;
+        Mat4 placement;
+        std::vector<BoneXform> pose;
+        std::vector<Mat4> palette;
+        std::vector<float> normals;
+    };
+    Weapon weapons_[2];
+    std::string weapon_warning_;
+    bool load_weapons(World& world, const std::string& dir);
+    void capture_weapon(World& world, size_t index, Object* body, const Mat4& placement);
     AliceAnim stand_;
     bool first_person_visible_ = false;
     bool npc_component_pose_ = false;

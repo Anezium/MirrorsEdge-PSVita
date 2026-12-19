@@ -214,6 +214,9 @@ inline constexpr const char* blade_probe_clips[] = {
     "AliceW_WP1_Mele_Attack_1_A","AliceW_WP1_Mele_Attack_2_A","AliceW_WP1_Mele_Attack_3_A"
 };
 void animtree_preload_particle_sockets(Linker& lk, const std::vector<Object*>& objects);
+// Decode once, sharing the tree cache even if no live component exists yet.
+// The pointer expires when its level or the linker's cache is released.
+const SkelMesh* animtree_cached_mesh(Linker& lk, Object* mesh);
 void animtree_bind_blade_probe(Linker& lk, Object* component);
 // Diagnostics for the unit tests: the tree runtimes `world` owns, and the
 // linker itself when it holds a decoded cache (null when it holds none).
