@@ -280,7 +280,7 @@ TEST(me_parkour_sp00_run_input) {
     for (int hz : {30, 60}) check_sp00_run_input(data, alc, hz);
 }
 
-enum class LedgeDrop { Catch, TooLate, TooFar };
+enum class LedgeDrop { Catch, TooLate, TooFar, LowerTrim };
 
 static void check_sp00_falling_ledge(const char* data, const char* alc, int hz, LedgeDrop drop) {
     MeRuntime runtime;
@@ -300,12 +300,16 @@ static void check_sp00_falling_ledge(const char* data, const char* alc, int hz, 
     // Drop beside the far lip at (-378, -7893, 5800). All starts are
     // within the 200-unit hand trace, but with no approach velocity the
     // native reach is only 80. Let the loss of support start Falling.
-    const float x = drop == LedgeDrop::Catch ? -410.f : drop == LedgeDrop::TooLate ? -434.f : -480.f;
-    w.set_vec(pawn, "Location", {x, -7893.f, 5890.f});
+    Vec3 start{-480.f, -7893.f, 5890.f};
+    if (drop == LedgeDrop::Catch) start.x = -410.f;
+    if (drop == LedgeDrop::TooLate) start.x = -434.f;
+    if (drop == LedgeDrop::LowerTrim) start = {-453.f, -7893.f, 5915.f};
+    w.set_vec(pawn, "Location", start);
     w.set_rot(pawn, "Rotation", {});
     w.set_rot(pawn, "DesiredRotation", {});
     w.set_rot(game.player_controller, "Rotation", {});
     int fall = -1, align = -1, hang = -1, climb = -1, landed = -1;
+    int blocked = -1, retry = -1;
     bool missed = false;
     for (int i = 0; i < 4 * hz; ++i) {
         // Even an L edge on the step losing ground must see Falling.
@@ -314,12 +318,41 @@ static void check_sp00_falling_ledge(const char* data, const char* alc, int hz, 
         pad.ly = pull ? 0 : 128;
         pad.buttons = (i == 0 || (pull && i - hang < 2 * hz / 3)) ? MeL1 : 0u;
         const auto before = w.get_vec(pawn, "Location");
+        const auto velocity = w.get_vec(pawn, "Velocity");
         CHECK(session.tick_pad(pad));
         const auto state = w.get_byte(pawn, "MovementState");
         CHECK(state != 11);
         const auto pos = w.get_vec(pawn, "Location");
         if (state == 2 && fall < 0) fall = i;
-        if (drop != LedgeDrop::Catch) {
+        if (drop == LedgeDrop::LowerTrim) {
+            // After missing the high lip the pawn brushes the slanted trim
+            // on the approach to the lower one. Only the full cylinder hits
+            // it. The next step is clear and the script can try again.
+            const auto v = w.get_vec(pawn, "Velocity");
+            if (state == 2 && pos.z < 5413.f && v.x < 0.f) {
+                CHECK(w.get_byte(pawn, "OldMovementState") == 14);
+                CHECK_NEAR(w.get_vec(pawn, "MoveLedgeLocation").z, 5413.f, .1f);
+                CHECK(pos.z > 5413.f - 92.8f + 2.f);
+                CHECK_NEAR(v.z, velocity.z - 1600.f * pad.dt, .05f);
+                blocked = i;
+            }
+            if (state == 14 && blocked >= 0 && retry < 0) retry = i;
+            if (state == 3) {
+                hang = i;
+                CHECK_NEAR(pos.z, 5413.f - 92.8f, .1f);
+                CHECK_NEAR(v.z, 0.f, .01f);
+                break;
+            }
+            if (pos.z < 5300.f) break;
+            continue;
+        }
+        if (drop == LedgeDrop::Catch && state == 14) {
+            // The final XY step is short enough to align immediately.
+            // The PC predicts descent before compensating for gravity.
+            const float descent = std::max(velocity.z, (5800.f - 92.8f - before.z) / pad.dt);
+            CHECK_NEAR(pos.z, before.z + descent * pad.dt, .02f);
+            CHECK_NEAR(w.get_vec(pawn, "Velocity").z, descent - 800.f * pad.dt, .05f);
+        } else if (drop != LedgeDrop::Catch) {
             if (state != 2 && state != 14) break;
             // Until the last horizontal step, IntoGrab steers at 300 and
             // keeps the unimpeded falling trajectory, including on failure.
@@ -331,6 +364,11 @@ static void check_sp00_falling_ledge(const char* data, const char* alc, int hz, 
             if (drop == LedgeDrop::TooLate && align >= 0 && state == 2) {
                 CHECK(w.get_byte(pawn, "OldMovementState") == 14);
                 CHECK(before.z < 5800.f - 92.8f - 2.f); // below the alignment tolerance
+                // The failed approach still consumes just the remaining XY
+                // distance, even when less than one unit remains at 60 Hz.
+                const float target = w.get_vec(pawn, "MoveLedgeLocation").x - 30.f;
+                CHECK_NEAR(pos.x, target, .02f);
+                CHECK_NEAR(w.get_vec(pawn, "Velocity").x, (target - before.x) / pad.dt, .05f);
                 missed = true;
                 break;
             }
@@ -361,6 +399,8 @@ static void check_sp00_falling_ledge(const char* data, const char* alc, int hz, 
         for (int i = 0; i < hz / 3; ++i) CHECK(session.tick_pad(pad));
         CHECK(w.get_vec(pawn, "Location").x > end.x + 25.f);
         CHECK(w.get_byte(pawn, "MovementState") == 1 && pawn_movement_info(pawn).on_floor);
+    } else if (drop == LedgeDrop::LowerTrim) {
+        CHECK(blocked > fall && retry == blocked + 1 && hang > retry);
     } else if (drop == LedgeDrop::TooLate) {
         CHECK(align > fall && missed && hang < 0 && climb < 0 && landed < 0);
     } else {
@@ -375,7 +415,7 @@ TEST(me_parkour_sp00_falling_ledge) {
     const char* alc = std::getenv("ME_SP00_ALC");
     if (!data || !alc) return;
     for (int hz : {30, 60})
-        for (auto drop : {LedgeDrop::Catch, LedgeDrop::TooLate, LedgeDrop::TooFar})
+        for (auto drop : {LedgeDrop::Catch, LedgeDrop::TooLate, LedgeDrop::TooFar, LedgeDrop::LowerTrim})
             check_sp00_falling_ledge(data, alc, hz, drop);
 }
 

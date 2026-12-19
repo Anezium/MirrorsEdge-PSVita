@@ -1397,25 +1397,48 @@ void align_falling(World& w, Object* pawn, Object* move, float dt) {
     const float dx = goal.x - pos.x, dy = goal.y - pos.y, dz = goal.z - pos.z;
     const float distance = detmath::sqrt(dx*dx + dy*dy);
     const float speed = w.get_float(move, "PreciseLocationSpeed");
+    const bool grab = w.get_byte(pawn, "MovementState") == 14;
     auto v = w.get_vec(pawn, "Velocity");
     if (distance*distance + dz*dz <= 4.f) {
         w.set_bool(move, "bUsePreciseLocation", false);
-        w.set_bool(move, "bReachedPreciseLocation", true);
+        // 0x011fdc8d consumes the reached bit before the script callback.
+        w.set_bool(move, "bReachedPreciseLocation", !grab);
         w.event(move, "ReachedPreciseLocation");
-        return;
-    }
-    if (v.z < 0 && dz > 0) {
-        w.set_bool(move, "bUsePreciseLocation", false);
-        w.event(move, "FailedToReachPreciseLocation");
         return;
     }
     const float scale = distance > 0 ? std::min(speed / distance, 1.f / dt) : 0;
     v.x = dx * scale;
     v.y = dy * scale;
-    if (v.z < 0 && distance < speed * dt)
-        v.z = std::max(v.z, dz / dt - me_pawn_gravity_z(w, pawn) * dt);
-    w.set_vec(pawn, "Velocity", v);
-    w.set_vec(pawn, "Acceleration", {});
+    bool failed = v.z < 0 && dz > 0;
+    if (v.z < 0 && !failed && distance < speed * dt) {
+        if (grab) {
+            // 0x011fd972..0x011fda88 tests the whole cylinder on the final
+            // XY step. Predict the descent first, then compensate for the
+            // gravity step that physFalling will apply before displacement.
+            const float descent = std::max(v.z, dz / dt);
+            const Vec3 end{pos.x + v.x * dt, pos.y + v.y * dt, pos.z + descent * dt};
+            SweepHit hit;
+            failed = collision_world() &&
+                     movement_hit(w, pawn, pos, end, actor_shape(w, pawn).half_extent, 0x22ce, hit);
+            if (!failed) v.z = descent - me_pawn_gravity_z(w, pawn) * dt;
+        } else {
+            v.z = std::max(v.z, dz / dt - me_pawn_gravity_z(w, pawn) * dt);
+        }
+    }
+    // At 0x011fd907 the last horizontal step is already set when
+    // IntoGrab.FailedToReachPreciseLocation switches back to Falling.
+    if (!failed || grab) {
+        w.set_vec(pawn, "Velocity", v);
+        w.set_vec(pawn, "Acceleration", {0.f, 0.f, grab ? w.get_vec(pawn, "Acceleration").z : 0.f});
+    }
+    if (failed) {
+        w.set_bool(move, "bUsePreciseLocation", false);
+        if (grab) {
+            w.set_bool(move, "bReachedPreciseLocation", false);
+            w.set_bool(move, "bDelayRotationAndLocationCallback", false);
+        }
+        w.event(move, "FailedToReachPreciseLocation");
+    }
 }
 
 void advance_precise(World& w, Object* pawn, Object* move, float dt) {
