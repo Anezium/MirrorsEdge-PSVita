@@ -813,7 +813,7 @@ else()
   add_dependencies(me_sp01_cook amr_scene_lod_build)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_scene_lod.cpp tests/unit/test_scene_lod_stream.cpp src/vita/scene_lod.cpp src/vita/scene_lod_stream.cpp src/vita/scene_file.cpp src/vita/camera.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_scene.cpp tests/unit/test_me_hud.cpp
-    tests/unit/test_me_save_hud.cpp src/vita/scene_batch.cpp)
+    tests/unit/test_me_save_hud.cpp tests/unit/test_me_ui_pack.cpp src/vita/scene_batch.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_vita_glue.cpp
     src/vita/me_hud_gxm.cpp src/vita/me_audio_bridge.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_sp01_vita.cpp src/vita/me_sp01_vita.cpp)

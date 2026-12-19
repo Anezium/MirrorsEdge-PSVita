@@ -251,6 +251,11 @@ bool parse_multifont(Package& pkg, size_t export_index, MeUiFontRole role,
         glyph_at(block * 256 + ' ', &space);
         out->line_height = uint16_t(std::max(0, int(space.h)));
     }
+    if (out->line_height <= 1) {
+        int16_t tallest = out->line_height;
+        for (const auto& glyph : out->glyphs) tallest = std::max(tallest, glyph.h);
+        out->line_height = uint16_t(tallest);
+    }
     if (out->glyphs.size() < 90 || !out->line_height) {
         *error = "too few usable font glyphs";
         return false;
@@ -489,6 +494,31 @@ bool cook_one_texture(TextureCacheSet& caches, const fs::path& out_dir,
     TextureData tex;
     if (!load_texture_pc_direct(pkg, job.export_index, caches, job.max_dim, &tex, error))
         return false;
+    if (job.object_name == "T_FX_PlayerHit_Blood02" && tex.format == TextureFormat::DXT1 &&
+        !tex.mips.empty()) {
+        std::vector<uint8_t> rgba;
+        if (!decode_texture_mip(tex.mips.front(), tex.format, &rgba, error)) return false;
+        const int width = tex.mips.front().width / 2;
+        const int height = tex.mips.front().height / 2;
+        std::vector<uint8_t> mask(size_t(width) * size_t(height) * 4);
+        for (int y = 0; y < height; ++y) {
+            for (int x = 0; x < width; ++x) {
+                const uint8_t* src = rgba.data() + (size_t(y) * size_t(tex.mips.front().width) + size_t(x)) * 4;
+                uint8_t* dst = mask.data() + (size_t(y) * size_t(width) + size_t(x)) * 4;
+                const uint8_t lum = uint8_t((unsigned(src[0]) + unsigned(src[1]) + unsigned(src[2])) / 3u);
+                dst[0] = dst[1] = dst[2] = 255;
+                dst[3] = lum;
+            }
+        }
+        tex.mips.resize(1);
+        tex.mips[0].width = width;
+        tex.mips[0].height = height;
+        tex.mips[0].data = std::move(mask);
+        tex.width = width;
+        tex.height = height;
+        tex.format = TextureFormat::A8R8G8B8;
+        tex.srgb = false;
+    }
     if (tex.format == TextureFormat::G8) {
         for (auto& mip : tex.mips) {
             std::vector<uint8_t> alpha(mip.data.size() * 4);
@@ -601,7 +631,14 @@ int main(int argc, char** argv) {
             fail(std::string(spec.export_name) + ": " + error);
             return 1;
         }
-        for (const int32_t ref : font.texture_refs) {
+        std::set<size_t> used_texture_indices;
+        for (const auto& glyph : font.glyphs) used_texture_indices.insert(glyph.texture_index);
+        for (const size_t texture_index : used_texture_indices) {
+            if (texture_index >= font.texture_refs.size()) {
+                fail(font.name + ": glyph texture index is outside the font");
+                return 1;
+            }
+            const int32_t ref = font.texture_refs[texture_index];
             if (ref <= 0 || size_t(ref) > pkg->exports().size()) {
                 fail(font.name + ": font texture reference is outside its package");
                 return 1;

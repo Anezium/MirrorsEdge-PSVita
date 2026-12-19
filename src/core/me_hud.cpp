@@ -696,8 +696,8 @@ void MeHud::draw(std::vector<MeHudRect>& out) const {
             if (state_.selection == i) rect(72, y, 552, 34, runner_red);
             line(letters(state_.items[i]), 88, y + 7, 2);
         }
-        line(letters(fr ? "[GAUCHE]/[DROITE] MODIFIER  [ROND] RETOUR"
-                        : "[LEFT]/[RIGHT] CHANGE  [CIRCLE] BACK"), 88, 480, 1);
+        line(letters(fr ? "[HSTICK] MODIFIER  [ROND] RETOUR"
+                        : "[HSTICK] CHANGE  [CIRCLE] BACK"), 88, 480, 1);
         toast();
         return;
     }
@@ -807,8 +807,8 @@ std::string ui_button_token(const std::string& token) {
     if (key == "RSTICK" || key == "STICKD" || key == "RIGHTSTICK") return "R";
     if (key == "HSTICK" || key == "HORIZONTALSTICK") return "H";
     if (key == "VSTICK" || key == "VERTICALSTICK") return "V";
-    if (key == "LEFT" || key == "GAUCHE") return "<";
-    if (key == "RIGHT" || key == "DROITE") return ">";
+    if (key == "LEFT" || key == "GAUCHE") return "H";
+    if (key == "RIGHT" || key == "DROITE") return "H";
     if (key == "DISARM") return "D";
     if (key == "BALANCEWALK") return "W";
     if (key == "SKILLROLL") return "S";
@@ -948,7 +948,7 @@ float ui_emit_atoms(const MeUiPack& pack, std::vector<MeHudSprite>& out,
         quad.v0 = float(glyph->v) / float(texture->height);
         quad.u1 = float(glyph->u + glyph->w) / float(texture->width);
         quad.v1 = float(glyph->v + glyph->h) / float(texture->height);
-        quad.rgba = color;
+        quad.rgba = atom.button ? 0xffffffffu : color;
         quad.texture_id = glyph->texture;
         out.push_back(quad);
         pen += atom.advance;
@@ -1080,8 +1080,8 @@ bool MeHud::draw_textured(const MeUiPack& pack, std::vector<MeHudSprite>& out) c
         ui_emit_text(pack, out, *headline, buttons, state_.title, 82, 70, headline_scale, charcoal);
         ui_emit_fill(pack, out, 82, 122, 236, 4, red);
         menu_rows(92, 150, 720, 43, true);
-        button_bar(fr ? "[GAUCHE]/[DROITE] MODIFIER   [ROND] RETOUR"
-                      : "[LEFT]/[RIGHT] CHANGE   [CIRCLE] BACK", true);
+        button_bar(fr ? "[HSTICK] MODIFIER   [ROND] RETOUR"
+                      : "[HSTICK] CHANGE   [CIRCLE] BACK", true);
         save_toast();
         return true;
     }
@@ -1145,7 +1145,7 @@ bool MeHud::draw_textured(const MeUiPack& pack, std::vector<MeHudSprite>& out) c
     if (damage > 0.01f) {
         const uint32_t alpha = uint32_t(std::min(230.0f, 30.0f + damage * 190.0f));
         ui_emit_sprite(pack, out, MeUiSpriteId::PlayerHitBlood, 0, 0, 960, 544,
-                       ui_rgba(255, 255, 255, alpha));
+                       ui_rgba(227, 27, 35, alpha));
     }
     if (state_.reaction_ratio > 0.01f) {
         const uint32_t edge_alpha = uint32_t(18 + state_.reaction_ratio * 58);
