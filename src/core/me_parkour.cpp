@@ -359,7 +359,8 @@ void play_custom_anim(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
         const bool active = component(w, pawn, "Mesh") == component(w, pawn, mesh);
         options("RootBoneOption", motion && active ? 2 : 0);
         options("RootRotationOption", rotation ? 2 : 1);
-        if (motion && active && w.get_byte(pawn, "MovementState") == 21)
+        const auto state = w.get_byte(pawn, "MovementState");
+        if (motion && active && (state == 21 || state == 29))
             w.set_bool(seq, "bCauseActorCeaseRelevant", true);
         w.set_bool(seq, "bCauseActorAnimEnd", true);
         w.set_bool(node, "bIsPlayingCustomAnim", true);
@@ -1797,6 +1798,7 @@ MeParkourInput::MeParkourInput(Linker& linker) {
                         names().make("LadderEnterTop"), names().make("LadderExitTopLeftHand"),
                         names().make("LadderExitTopRightHand"), names().make("PipeExitTopLeftHand"),
                         names().make("PipeExitTopRightHand"),
+                        names().make("walkbalancefalloffleft"), names().make("walkbalancefalloffright"),
                         names().make("Swing180"),
                         names().make("HangCornerOutSideLeft"), names().make("HangCornerOutSideRight"),
                         names().make("HangFreeCornerOutSideLeft"), names().make("HangFreeCornerOutSideRight"),
@@ -1839,8 +1841,9 @@ void MeParkourInput::apply_root_motion(World& w, Object* pawn) {
     const bool turning = (state == 24 || state == 25 || state == 60) && w.get_bool(pawn, "bIsUsingRootRotation");
     auto* mesh = component(w, pawn, "Mesh");
     const bool ladder = state == 21 || state == 22;
+    const bool balance_fall = state == 29 && w.get_bool(active_move(w, pawn), "bHasFallen");
     const bool corner = state == 3 && w.get_byte(active_move(w, pawn), "CurrentShimmyMove") == 2;
-    if (!turning && !((state == 10 || state == 91 || ladder || corner) &&
+    if (!turning && !((state == 10 || state == 91 || ladder || corner || balance_fall) &&
                       mesh && w.get_byte(mesh, "RootMotionMode") == 3)) {
         last_clip_ = nullptr;
         return;
@@ -1872,7 +1875,9 @@ void MeParkourInput::apply_root_motion(World& w, Object* pawn) {
         // The shared pose graph can already consume RMM_Accel. Only supply
         // the missing slot delta, in the PC rig's (+Z forward, -Y up) axes.
         const auto v = w.get_vec(mesh, "RootMotionVelocity");
-        if (state == 91 && (v.x || v.y || v.z)) return;
+        if (balance_fall && !w.get_bool(node, "bPlaying") && w.get_bool(node, "bCauseActorCeaseRelevant"))
+            w.event(node, "OnCeaseRelevant");  // TdMove_Balance schedules GoIntoFalling.
+        if ((state == 91 || balance_fall) && (v.x || v.y || v.z)) return;
         // LadderEnterTop's translation stays in its starting frame as the
         // root turns the pawn through 180 degrees to face the ladder.
         auto yaw = state == 22 ? w.get_rot(w.get_object(move, "Ladder"), "Rotation").yaw + 32768
@@ -1881,7 +1886,8 @@ void MeParkourInput::apply_root_motion(World& w, Object* pawn) {
         // towards the left. Remove the rotation already applied to the pawn.
         if (corner) yaw -= root_yaw(q0);
         const float x = UeMath::get().cos_u(yaw), y = UeMath::get().sin_u(yaw);
-        const float forward = to.z - from.z, right = corner ? from.x - to.x : to.x - from.x;
+        // The fall clips use Faith's mesh RotOrigin (0,-16384,16384): +X is left.
+        const float forward = to.z - from.z, right = (corner || balance_fall) ? from.x - to.x : to.x - from.x;
         const Vec3 delta{x*forward - y*right, y*forward + x*right, state == 91 ? 0.f : from.y - to.y};
         const auto pos = w.get_vec(pawn, "Location");
         Vec3 end{pos.x + delta.x, pos.y + delta.y, pos.z + delta.z};
@@ -2131,6 +2137,75 @@ bool MeParkourInput::check_ledgewalk(World& w, Object* pawn, Vec3 pos, Vec3 exte
     return false;
 }
 
+namespace {
+// TdMove_Balance pre-physics, GOG 0x0120a280. PlayerBalanceWalk has
+// already encoded the stick in the transverse part of Acceleration.
+void update_balance(World& w, Object* pawn, Object* move, float speed, float dt) {
+    auto* controller = w.get_object(pawn, "Controller");
+    if (!controller || w.get_bool(move, "bHasFallen")) return;
+    const auto rot = w.get_rot(pawn, "Rotation");
+    float forward[3];
+    rot_to_vector(rot.pitch, rot.yaw, forward);
+    const auto a = w.get_vec(pawn, "Acceleration");
+    const float control = std::clamp(forward[1]*a.x - forward[0]*a.y, -1.f, 1.f);
+    const int yaw = signed_yaw(w.get_rot(controller, "Rotation").yaw - rot.yaw);
+    const float camera = std::clamp(yaw / 8192.f, -1.f, 1.f);
+    const float scale = 1.f + w.get_float(move, "SpeedInfluence") * std::min(speed / 300.f, 1.f);
+    const float old = w.get_float(move, "BalanceFactor");
+    const float force = w.get_float(move, "CameraInfluence") * camera +
+                        w.get_float(move, "GravityInfluence") * detmath::sin(old * 1.570796327f) +
+                        w.get_float(move, "ControlInfluence") * control + w.get_float(move, "ExternalForce");
+    const float balance = std::clamp(old + force * scale * dt, -1.f, 1.f);
+    w.set_float(move, "BalanceFactor", balance);
+    if (w.get_bool(move, "bIsInDangerMode")) {
+        const float elapsed = w.get_float(move, "CounterTimer") + dt;
+        w.set_float(move, "CounterTimer", elapsed);
+        if (elapsed > w.get_float(move, "TimeToCounter")) {
+            w.event(move, "Falloff");
+            return;
+        }
+        if (std::fabs(balance) <= .9f) w.set_bool(move, "bIsInDangerMode", false);
+    } else if (std::fabs(balance) >= 1.f) {
+        w.set_float(move, "CounterTimer", 0.f);
+        w.set_bool(move, "bIsInDangerMode", true);
+    }
+}
+
+// GOG 0x011fa570 turns along the spline and sweeps back towards
+// its centre in proportion to walking speed, without changing Z.
+void advance_balance(World& w, Object* pawn, Object* move, Object* volume, Vec3 point,
+                     float param, int count, Vec3 pos, Vec3 extent, float dt) {
+    const auto v = w.get_vec(pawn, "Velocity");
+    const float speed = detmath::sqrt(v.x*v.x + v.y*v.y);
+    update_balance(w, pawn, move, speed, dt);
+    if (w.get_bool(move, "bHasFallen")) return;
+    w.set_float(move, "CurrentParamOnCurve", param);
+    if (!w.get_bool(move, "bUsePreciseRotation")) {
+        const auto d = slope(w, volume, param / count);
+        const float sign = w.get_bool(move, "bIsFacingForward") ? 1.f : -1.f;
+        const float direction[]{sign*d.x, sign*d.y, 0.f};
+        int32_t angles[3];
+        vector_to_rot(direction, angles);
+        w.set_rot(pawn, "Rotation", {0, angles[1], 0});
+        w.set_rot(pawn, "DesiredRotation", {0, angles[1], 0});
+    }
+    const float max_speed = w.get_float(pawn, "GroundSpeed") * w.get_float(move, "SpeedModifier");
+    if (max_speed > 0 && speed > max_speed)
+        w.set_vec(pawn, "Velocity", {v.x*max_speed/speed, v.y*max_speed/speed, v.z});
+    const float pull = 10.f * dt * (speed / 300.f);
+    const Vec3 delta{(point.x-pos.x)*pull, (point.y-pos.y)*pull, 0};
+    Vec3 end{pos.x + delta.x, pos.y + delta.y, pos.z};
+    if (end.x == pos.x && end.y == pos.y) return;
+    const auto filter = blocking_volume_trace_filter(pawn);
+    LineTraceQuery query{};
+    query.filter = &filter;
+    SweepHit hit;
+    if (collision_world()->sweep_cylinder(pos, end, extent.x, extent.z, &hit, &delta, &query))
+        end = hit.location;
+    w.set_vec(pawn, "Location", end);
+}
+}  // namespace
+
 void MeParkourInput::check_traversal(MeWorld& session, Object* pawn, float dt) {
     auto& w = session.world;
     if (!volumes_ready_) {
@@ -2156,6 +2231,12 @@ void MeParkourInput::check_traversal(MeWorld& session, Object* pawn, float dt) {
     const auto pos = w.get_vec(pawn, "Location");
     const auto extent = body.half_extent;
     if (!ledges_.empty() && check_ledgewalk(w, pawn, pos, extent, dt)) return;
+    // An animated fall can switch moves while still above the spline.
+    // Do not leave PawnUpdate attached through landing or respawn.
+    if (beam_ && state != 29 && w.get_object(pawn, "ActiveMovementVolume") == beam_) {
+        w.set_object(pawn, "ActiveMovementVolume", nullptr);
+        w.set_object(move_at(w, pawn, 29), "Volume", nullptr);
+    }
     if ((state == 1 || state == 29) && beam_ && w.is_live(beam_)) {
         // The SP00 volume cook excludes balance brushes. Require the authored
         // spline AND walkable geometry at the foot of the moving cylinder.
@@ -2175,14 +2256,11 @@ void MeParkourInput::check_traversal(MeWorld& session, Object* pawn, float dt) {
             else w.set_object(move, "Volume", nullptr);
         } else if (state == 29 && w.get_object(move, "Volume") == beam_) {
             if (on_beam) {
-                w.set_float(move, "CurrentParamOnCurve", t);
-                const auto v = w.get_vec(pawn, "Velocity");
-                const float max_speed = w.get_float(pawn, "GroundSpeed") * w.get_float(move, "SpeedModifier");
-                const float speed = detmath::sqrt(v.x*v.x + v.y*v.y);
-                if (max_speed > 0 && speed > max_speed)
-                    w.set_vec(pawn, "Velocity", {v.x*max_speed/speed, v.y*max_speed/speed, v.z});
+                advance_balance(w, pawn, move, beam_, nearest, t, beam.count, pos, extent, dt);
             } else {
-                set_move(w, pawn, w.get_byte(pawn, "Physics") == PHYS_Falling ? 2 : 1);
+                // Falloff owns the root motion until GoIntoFalling fires.
+                if (!w.get_bool(move, "bHasFallen"))
+                    set_move(w, pawn, w.get_byte(pawn, "Physics") == PHYS_Falling ? 2 : 1);
                 w.set_object(pawn, "ActiveMovementVolume", nullptr);
                 w.set_object(move, "Volume", nullptr);
             }
