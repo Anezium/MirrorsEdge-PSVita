@@ -1,5 +1,5 @@
 // Streaming request, visibility and failure transitions, package loading
-// and collection. The SP00 late-load case uses the optional PC data stage.
+// and collection. The late-load cases use the optional SP00 data stage.
 #include <cmath>
 #include <cstdlib>
 #include <string>
@@ -309,17 +309,20 @@ TEST(streaming_path_index_reuses_pools_across_growth_and_multiple_unloads) {
     CHECK_EQ(p.size(), size_t(0));
 }
 
-TEST(streaming_me_sp00_late_swing_volume_reads_the_pc_state_frame) {
+namespace {
+template <class Verify>
+void check_late_pc_package(const std::string& late, Verify verify) {
     const char* data = std::getenv("ME_SP00_DATA");
     if (!data) return;
     const std::string plain = std::string(data) + "/plain/";
     const auto load = [&](const std::string& name, std::string* error) {
         return Package::load_file(plain + name + ".upk", Package::Mode::kStream, error);
     };
-    // Load only the script classes at startup so the real SP00 actors pass
-    // through StreamInstancer instead of the startup property reader.
+    // Stop startup before the package under test, then feed it to the
+    // same incremental reader as a newly requested level.
     Linker lk;
     for (const char* name : {"Core", "Engine", "GameFramework", "Ts", "Tp", "TdGame"}) {
+        if (name == late) break;
         std::string error;
         auto pkg = load(name, &error);
         CHECK(pkg);
@@ -333,17 +336,40 @@ TEST(streaming_me_sp00_late_swing_volume_reads_the_pc_state_frame) {
     World world(lk, vm);
     Streaming stream(lk, vm, world);
     stream.set_loader(load);
-    CHECK(stream.load_asset_package("Tutorial_p"));
-    auto* bar = lk.find("Tutorial_p.TheWorld.PersistentLevel.TdSwingVolume_2");
-    CHECK(bar && (bar->flags & RF_HasStack));
-    if (!bar) return;
-    // Reading LatentAction as a 16-bit field leaves these properties at
-    // class defaults even though the package itself linked successfully.
-    const auto n = world.get_vec(bar, "WallNormal");
-    CHECK_NEAR(n.x*n.x + n.y*n.y + n.z*n.z, 1.f, .001f);
-    const auto shape = actor_shape(world, bar);
-    CHECK(shape.kind == ActorShape::Kind::Bounds);
-    CHECK(shape.component && shape.component->outer == bar);
+    const bool loaded = stream.load_asset_package(late);
+    CHECK(loaded);
+    if (loaded) verify(lk, world, stream.stats());
+}
+}  // namespace
+
+TEST(streaming_me_sp00_late_swing_volume_reads_the_pc_state_frame) {
+    check_late_pc_package("Tutorial_p", [](Linker& lk, World& world, const StreamingStats&) {
+        auto* bar = lk.find("Tutorial_p.TheWorld.PersistentLevel.TdSwingVolume_2");
+        CHECK(bar && (bar->flags & RF_HasStack));
+        if (!bar) return;
+        // Reading LatentAction as a 16-bit field leaves these properties at
+        // class defaults even though the package itself linked successfully.
+        const auto n = world.get_vec(bar, "WallNormal");
+        CHECK_NEAR(n.x*n.x + n.y*n.y + n.z*n.z, 1.f, .001f);
+        const auto shape = actor_shape(world, bar);
+        CHECK(shape.kind == ActorShape::Kind::Bounds);
+        CHECK(shape.component && shape.component->outer == bar);
+    });
+}
+
+TEST(streaming_me_sp00_default_objects_with_has_stack_omit_the_frame) {
+    check_late_pc_package("Tp", [](Linker& lk, World&, const StreamingStats& stats) {
+        // Tp's instances are class defaults. TpSystem and TpSystemBase
+        // carry HasStack, but their bodies contain only NetIndex and None.
+        int defaults = 0, flagged = 0;
+        for (auto* object : lk.package_exports(lk.packages().size() - 1)) {
+            if (!object || !(object->flags & RF_ClassDefaultObject)) continue;
+            ++defaults;
+            if (object->flags & RF_HasStack) ++flagged;
+        }
+        CHECK_EQ(flagged, 2);
+        CHECK_EQ(stats.objects, defaults);
+    });
 }
 
 TEST(streaming_linker_unload_reuses_slots_and_clears_bytecode_constants) {
