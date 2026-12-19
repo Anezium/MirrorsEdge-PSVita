@@ -794,10 +794,7 @@ TEST(me_parkour_story_combat_inputs) {
     for (int hz : {30, 60}) check_story_inputs(hz);
 }
 
-TEST(me_parkour_story_roof_run) {
-    const char* data = std::getenv("ME_SP01_DATA");
-    const char* stage = std::getenv("ME_SP01_STAGE");
-    if (!data || !stage) return;
+static void check_story_roof_run(const char* data, const char* stage, int hz) {
     const std::string root(stage);
     const auto levels = sp01::read_levels(root + "/zone0.levels");
     MeRuntime runtime;
@@ -805,33 +802,61 @@ TEST(me_parkour_story_roof_run) {
     sp01::Session session(runtime);
     session.prepare(levels, root);
     const auto game = session.start();
-    CHECK(game.error.empty() && game.pawn);
-    if (!game.error.empty() || !game.pawn) return;
+    CHECK(game.error.empty() && game.pawn && game.player_controller);
+    if (!game.error.empty() || !game.pawn || !game.player_controller) return;
     auto& w = session.scene.world;
     const auto start = w.get_vec(game.pawn, "Location");
     auto pos = start;
-    bool jumped = false, slid = false;
+    bool jumped = false, crouched = false, slid = false;
     int landed = -1;
     PadSample pad{};
-    pad.dt = 1.f / 30;
-    for (int i = 0; i < 110; ++i) {
-        if (i >= 15) pad.ly = 0;
-        pad.buttons = i >= 25 && i < 28 ? MeL1 : 0;
-        if (landed >= 0 && i > landed && i <= landed + 8) pad.buttons = MeL2;
+    pad.dt = 1.f / hz;
+    const int scale = hz / 30;
+    for (int i = 0; i < 110 * scale; ++i) {
+        if (i >= 15 * scale) pad.ly = 0;
+        pad.buttons = i >= 25 * scale && i < 28 * scale ? MeL1 : 0;
+        // Edge_Start faces -X. This short run-up leaves 288.85 u/s on
+        // landing. The cooked Slide.CanDoMove requires 350 u/s forward.
+        // Keep the original low-speed press, release and press again at speed.
+        const int since = i - landed;
+        const bool early = landed >= 0 && since >= scale && since < 9 * scale;
+        const bool fast = landed >= 0 && since >= 15 * scale && since < 23 * scale;
+        if (early || fast) pad.buttons = MeL2;
+        if (fast && since == 15 * scale) CHECK(-w.get_vec(game.pawn, "Velocity").x >= 350.f);
         CHECK(session.tick(pad));
+        CHECK(w.get_object(game.player_controller, "Pawn") == game.pawn);
         const auto next = w.get_vec(game.pawn, "Location");
         const auto move = w.get_byte(game.pawn, "MovementState");
         jumped |= move == 11;
-        slid |= move == 16;
+        if (early) {
+            CHECK(move == 15);
+            crouched = true;
+        }
+        if (fast && since == 15 * scale) CHECK(move == 16);
+        slid |= fast && move == 16;
         if (jumped && landed < 0) {
             CHECK(std::fabs(next.z - pos.z) < 40);
-            if (w.get_byte(game.pawn, "Physics") == PHYS_Walking) landed = i;
+            if (w.get_byte(game.pawn, "Physics") == PHYS_Walking) {
+                landed = i;
+                CHECK_NEAR(-w.get_vec(game.pawn, "Velocity").x, 288.85f, .1f);
+            }
         }
         pos = next;
     }
-    CHECK(jumped && landed > 25 && slid);
+    CHECK(jumped && landed > 25 * scale && crouched && slid);
     CHECK(pos.x < start.x - 100);
+    CHECK(w.get_byte(game.pawn, "MovementState") == 1 && pawn_movement_info(game.pawn).on_floor);
+    CHECK(!w.get_byte(game.player_controller, "bIgnoreMoveInput"));
     CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
+}
+
+TEST(me_parkour_story_roof_run) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_SP01_STAGE");
+    if (!data && !stage) return;
+    CHECK(data && stage);
+    if (!data || !stage) return;
+    for (int hz : {30, 60}) check_story_roof_run(data, stage, hz);
 }
 
 TEST(me_parkour_preserves_held_action_across_a_chord) {

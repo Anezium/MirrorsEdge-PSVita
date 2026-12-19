@@ -321,7 +321,9 @@ int main(int argc, char** argv) try {
         pad.dt = 1.f / 60;
         if (i >= 30) pad.ly = 0;
         if (i >= 50 && i < 55) pad.buttons |= MeL1;
-        if (land_frame >= 0 && i >= land_frame + 2 && i < land_frame + 18) pad.buttons |= MeL2;
+        // This short approach lands at 289 u/s. Allow forward input to
+        // regain Slide.CanDoMove's 350 u/s before the 16-tick press.
+        if (land_frame >= 0 && i >= land_frame + 8 && i < land_frame + 24) pad.buttons |= MeL2;
         const int before = w.local_player()->ticks();
         const bool active = session.tick(pad);
         clean(w);
