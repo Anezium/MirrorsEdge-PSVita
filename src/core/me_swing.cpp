@@ -9,6 +9,7 @@
 #include "actor_collision.h"
 #include "animtree.h"
 #include "movement.h"
+#include "particle_source.h"
 #include "props.h"
 #include "ue_math.h"
 #include "world.h"
@@ -81,17 +82,29 @@ void can_shimmy_native(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     if (result) std::memcpy(result, &ok, sizeof ok);
 }
 
+// 0x011f3170 uses the sequence's current blend weight (+0x98). Playback
+// can run backwards, but ShimmyVelocity already carries the direction.
+float shimmy_weight(World& w, Object* move, Object* node, AnimTreeRuntime& tree, float remaining) {
+    auto* pawn = w.get_object(move, "PawnOwner");
+    const bool first = apt::property(pawn, "Mesh1p").object() == tree.component();
+    auto* slot = w.get_object(pawn, first ? "CustomFullBodyNode1p" : "CustomFullBodyNode3p");
+    const auto index = apt::property(slot, "CustomChildIndex").as<int32_t>(PropKind::Int);
+    const auto child = apt::property(slot, "Children").element(index);
+    if (index > 0 && child.field("Anim").object() == node)
+        return child.field("Weight").as<float>(PropKind::Float);
+
+    // Older slot runtimes do not publish their active child. SwingStrafe
+    // requests equal 0.2 s fades in TdMove_Swing.HandleMoveAction.
+    const float elapsed = tree.playback_length(node) - remaining;
+    return std::clamp(std::min(elapsed, remaining) / .2f, 0.f, 1.f);
+}
+
 void update_shimmy(World& w, Object* move, float dt) {
     if (!w.get_bool(move, "bIsShimmying")) return;
-    // 0x011f3170 weights the signed velocity by the sequence's blend
-    // weight (+0x98). The full-body slot does not publish that field, so
-    // use SwingStrafe's two 0.2 s fades from HandleMoveAction. Rate changes
-    // the playback direction only, ShimmyVelocity already carries the sign.
     auto* node = w.get_object(move, "CustomAnimNode");
     auto* tree = node ? animtree_runtime_for_object(w, node) : nullptr;
     const float remaining = w.get_float(move, "ShimmyTime");
-    const float elapsed = tree ? tree->playback_length(node) - remaining : 0.f;
-    const float weight = std::clamp(std::min(elapsed, remaining) / .2f, 0.f, 1.f);
+    const float weight = tree ? shimmy_weight(w, move, node, *tree, remaining) : 0.f;
     const float delta = weight * w.get_float(move, "ShimmyVelocity") * dt;
     if (!tree || !can_shimmy(w, move, delta)) {
         w.event(move, "AbortShimmy");
