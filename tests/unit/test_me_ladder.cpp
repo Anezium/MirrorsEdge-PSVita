@@ -296,8 +296,9 @@ TEST(me_ladder_sp00_air_catch_look_transfer_and_release) {
         auto* pipe = t.actor("TdLadderVolume_5");
         const auto last = last_grip(w, pipe);
         const float distance = actor_shape(w, pipe).half_extent.y + t.body.x + 8;
-        // Outside the brush, off centre and turned slightly away from its normal.
-        t.start(pipe, distance, t.hz == 30 ? 11 : -15, last.z + 74, t.hz == 30 ? 600 : -400, false);
+        // Start level with the last grip and outside the brush. The fall
+        // must leave room to climb even with strong lateral air control.
+        t.start(pipe, distance, t.hz == 30 ? 11 : -15, last.z, t.hz == 30 ? 600 : -400, false);
         t.play(10, stick(0), 2);
         t.play(30, stick(0), 22);
         CHECK_EQ(w.get_byte(t.pawn, "OldMovementState"), 2);
@@ -307,7 +308,7 @@ TEST(me_ladder_sp00_air_catch_look_transfer_and_release) {
         t.play(40);
         t.mounted(pipe);
         CHECK(t.pos().z < last.z);
-        t.play(32, stick(0));
+        t.play(50, stick(0));
         t.play(14);
         check_position(t.pos(), last);
         transfer_to_pipe(t, t.actor("TdLadderVolume_4"), true);
@@ -341,7 +342,7 @@ TEST(me_ladder_sp00_turn_and_jump_off) {
         auto* pipe = t.actor("TdLadderVolume_5");
         const auto top = last_grip(w, pipe);
         const float distance = actor_shape(w, pipe).half_extent.y + t.body.x + 8;
-        t.start(pipe, distance, t.hz == 30 ? -8 : 19, top.z + 74, -200, false);
+        t.start(pipe, distance, t.hz == 30 ? -8 : 19, top.z, -200, false);
         t.play(45, stick(0), 21);
         t.play(36);
         t.mounted(pipe);
@@ -369,8 +370,12 @@ TEST(me_ladder_sp00_hard_catch_and_slide_to_ground) {
     at_both_rates([](LadderRun& t) {
         auto& w = t.w;
         auto* pipe = t.actor("TdLadderVolume_5");
-        const float distance = actor_shape(w, pipe).half_extent.y + t.body.x + 29;
+        const float distance = actor_shape(w, pipe).half_extent.y + t.body.x + 8;
         t.start(pipe, distance, -18, last_grip(w, pipe).z + 192, -800, false);
+        // Build downward speed before steering into the pipe. A longer
+        // horizontal approach alone depends on the pawn's air control.
+        t.play(15);
+        CHECK_EQ(t.state(), 2);
         t.play(44, stick(0), 22);
         CHECK(w.get_vec(t.pawn, "Velocity").z < -800);
         CHECK(w.get_name(t.moves[22], "CurrentCustomAnimName") == names().make("PipeClimbHangStartHard"));
@@ -468,7 +473,7 @@ TEST(me_ladder_sp00_reject_wrong_facing) {
     at_both_rates([](LadderRun& t) {
         auto* pipe = t.actor("TdLadderVolume_5");
         t.start(pipe, 85, 12, t.w.get_vec(pipe, "Start").z + 350, 32768, false);
-        t.play(20);
+        t.play(12);  // Sample the rejection while still above the floor.
         CHECK_EQ(t.state(), 2);
         CHECK(t.w.get_object(t.pawn, "ActiveMovementVolume") == pipe);
         t.play(10, stick(0));
