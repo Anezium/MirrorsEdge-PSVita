@@ -10,6 +10,7 @@
 #include "animtree.h"
 #include "audio_runtime.h"
 #include "me_training.h"
+#include "me_zipline.h"
 #include "me_world.h"
 #include "movement.h"
 #include "natives_engine.h"
@@ -490,7 +491,9 @@ void landing_surface(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     end.z -= w.get_float(cylinder, "CollisionHeight") + 20.f;
     SweepHit hit;
     uint32_t soft = 0;
-    if (movement_hit(w, pawn, pos, end, {5.f, 5.f, 5.f}, 0x24c6, hit) && hit.normal.z > .9f) {
+    // T#14105 flattens the cylinder to five units but keeps its radius.
+    const float r = w.get_float(cylinder, "CollisionRadius");
+    if (movement_hit(w, pawn, pos, end, {r, r, 5.f}, 0x24c6, hit) && hit.normal.z > .9f) {
         auto* phys = w.get_object(hit.component, "PhysMaterialOverride");
         if (!phys) phys = hit.producer_phys_material;
         // ALC3 primitive hits retain the component, not the PC body material.
@@ -2313,7 +2316,8 @@ void MeParkourInput::check_traversal(MeWorld& session, Object* pawn, float dt) {
     const auto offset = w.get_vec(move, "HangOffset");
     const Vec3 hands{pos.x, pos.y, pos.z - offset.z};
     Vec3 cable;
-    const float t = me_closest_spline_point(zip.points, zip.count, hands, cable);
+    const int hint = state == 28 ? int(w.get_float(move, "CurrentParamOnCurve")) : 0;
+    const float t = me_closest_spline_point(zip.points, zip.count, hands, cable, hint);
     if (state != 28) {
         const float dx = hands.x-cable.x, dy = hands.y-cable.y, dz = hands.z-cable.z;
         const float reach = extent.x + .5f * w.get_float(move, "HandPlantExtentCheckWidth");
@@ -2332,25 +2336,58 @@ void MeParkourInput::check_traversal(MeWorld& session, Object* pawn, float dt) {
         else w.set_object(move, "ZipLine", nullptr);
         return;
     }
-    // PlayForwardImpact arms the script's release timer. A second impact
-    // must not restart that timer on every tick at the terminal post.
-    if (w.get_object(move, "ZipLine") != zip_ || w.get_float(move, "Timer") > 0) return;
-    const auto d = slope(w, zip_, t / (zip.count - 1));
-    const float accel = std::max(w.get_float(move, "MinZipAcceleration"), me_pawn_gravity_z(w, pawn)*d.z);
-    const float speed = std::max(w.get_float(move, "MinZipVelocity"), vel.x*d.x + vel.y*d.y + vel.z*d.z) + accel*dt;
-    const Vec3 target{cable.x + speed*dt*d.x, cable.y + speed*dt*d.y, cable.z + speed*dt*d.z};
-    const float next = me_closest_spline_point(zip.points, zip.count, target, cable);
-    const Vec3 end{cable.x, cable.y, cable.z + offset.z};
-    SweepHit hit;
-    if (collision_world()->sweep_cylinder(pos, end, extent.x, extent.z, &hit)) {
-        w.set_vec(pawn, "Velocity", {});
-        w.event(move, "PlayForwardImpact");
+    if (w.get_object(move, "ZipLine") != zip_ || !(dt > 0)) return;
+    w.set_float(move, "CurrentParamOnCurve", t);
+    auto step = me_zipline_step(zip.points, zip.count, t, hands, vel, dt, me_pawn_gravity_z(w, pawn),
+                                w.get_float(move, "MinZipVelocity"), w.get_float(move, "MinZipAcceleration"));
+    if (!step.on_cable) {
+        set_move(w, pawn, 2);
         return;
     }
-    w.set_float(move, "CurrentParamOnCurve", next);
-    w.set_vec(pawn, "Velocity", {speed*d.x, speed*d.y, speed*d.z});
+
+    // The animation anticipates an impact, then the script takes over
+    // near the post. Its release timer must not restart on every contact.
+    const auto status = w.get_byte(move, "ZipLineStatus");
+    const Vec3 from{hands.x, hands.y, hands.z - 40.f};
+    auto ahead = [&](float distance) {
+        const auto d = step.direction;
+        return Vec3{from.x + distance*d.x, from.y + distance*d.y, from.z + distance*d.z};
+    };
+    SweepHit hit;
+    const float reach = status == 0 ? 600.f : status == 1 ? 20.f : 2.f;
+    if (movement_hit(w, pawn, from, ahead(reach), {extent.x, extent.y, .5f*extent.z}, 0x26ce, hit)) {
+        if (status == 0) w.event(move, "PrepareForForwardImpact");
+        else if (status == 1) w.event(move, "PlayForwardImpact");
+        else step = {};
+    }
+    // Even the short probes use the full camera look-ahead distance.
+    w.set_vec(move, "CurrentLookAtPoint", ahead(600.f));
+    w.set_vec(pawn, "Acceleration", step.acceleration);
+    auto* volume = w.get_object(pawn, "PhysicsVolume");
+    if (!volume) volume = w.get_object(w.world_info(), "DefaultPhysicsVolume");
+    const float friction = volume ? w.get_float(volume, "FluidFriction") : .3f;
+    const auto v = me_zipline_flight(step, dt, friction, w.get_float(pawn, "AirSpeed"));
+    const Vec3 delta{v.x*dt, v.y*dt, v.z*dt};
+    const Vec3 end{pos.x + delta.x, pos.y + delta.y, pos.z + delta.z};
+    const auto filter = blocking_volume_trace_filter(pawn);
+    LineTraceQuery query{};
+    query.filter = &filter;
+    if (step.on_cable && w.get_bool(pawn, "bCollideWorld") &&
+        collision_world()->sweep_cylinder(pos, end, extent.x, extent.z, &hit, &delta, &query)) {
+        w.set_vec(pawn, "Location", hit.location);
+        w.set_vec(pawn, "Velocity", v);
+        w.event_parms(pawn, "HitWall", [&](Function* fn, uint8_t* args) {
+            auto* normal = fn->find_prop(names().make("HitNormal"));
+            auto* wall = fn->find_prop(names().make("Wall"));
+            auto* comp = fn->find_prop(names().make("WallComp"));
+            if (normal && normal->size() == sizeof(Vec3)) std::memcpy(args + normal->offset, &hit.normal, sizeof(Vec3));
+            if (wall && wall->pk == PropKind::Object) std::memcpy(args + wall->offset, &hit.actor, sizeof hit.actor);
+            if (comp && comp->pk == PropKind::Object) std::memcpy(args + comp->offset, &hit.component, sizeof hit.component);
+        });
+        return;
+    }
     w.set_vec(pawn, "Location", end);
-    if (next >= zip.count - 1) set_move(w, pawn, 2);
+    w.set_vec(pawn, "Velocity", {(end.x-pos.x)/dt, (end.y-pos.y)/dt, (end.z-pos.z)/dt});
 }
 
 void MeParkourInput::update(uint32_t buttons, const std::function<void(const char*)>& send) {

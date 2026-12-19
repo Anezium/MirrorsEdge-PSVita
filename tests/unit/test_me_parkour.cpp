@@ -11,6 +11,8 @@
 #include "core/kismet.h"
 #include "core/me_parkour.h"
 #include "core/me_sp01.h"
+#include "core/me_zipline.h"
+#include "core/particle_source.h"
 #include "core/movement.h"
 #include "core/ue_math.h"
 #include "test.h"
@@ -779,6 +781,21 @@ static void check_sp00_traversal(const char* data, const char* alc, int hz, int 
     auto pos = w.get_vec(start, "Location");
     auto rot = w.get_rot(start, "Rotation");
     if (zip) {
+        const auto spline = apt::property(start, "SplineLocations");
+        const auto points = spline.array();
+        if (points.num < 7) throw std::runtime_error("short SP00 zipline");
+        const auto* path = static_cast<const Vec3*>(points.data);
+        // Fixed PC control at vertex 5. The pre-physics chord and the
+        // subsequent flying step have distinct velocity vectors.
+        auto step = me_zipline_step(path, points.num, 5, path[5], {600,200,-80}, 1.f/30, -800, 300, 400);
+        CHECK(step.on_cable);
+        CHECK_NEAR(step.velocity.x, 592.19147f, .05);
+        CHECK_NEAR(step.velocity.y, 215.59676f, .05);
+        CHECK_NEAR(step.velocity.z, -98.86299f, .05);
+        const auto flight = me_zipline_flight(step, 1.f/30, .3f, 2400);
+        CHECK_NEAR(flight.x, 601.31830f, .05);
+        CHECK_NEAR(flight.y, 218.92088f, .05);
+        CHECK_NEAR(flight.z, -100.38573f, .05);
         pos = w.get_vec(start, "Start");
         const auto end = w.get_vec(start, "End");
         rot.yaw = ue_round(std::atan2(end.y - pos.y, end.x - pos.x) * (32768.f / 3.14159265f));
@@ -808,6 +825,13 @@ static void check_sp00_traversal(const char* data, const char* alc, int hz, int 
         CHECK(session.tick_pad(pad));
         const auto state = w.get_byte(pawn, "MovementState");
         if (state == target) ++frames;
+        if (zip && state == 28 && frames == hz) {
+            auto* ride = apt::property(pawn, "Moves").element(28).object();
+            const auto aim = w.get_vec(ride, "CurrentLookAtPoint");
+            const auto p = w.get_vec(pawn, "Location");
+            CHECK(aim.x > p.x + 450 && aim.y > p.y + 150);
+            CHECK(aim.z < p.z && aim.z > p.z - 120);
+        }
         if (drop) {
             released = true;
             CHECK_EQ(state, 2);
@@ -894,6 +918,22 @@ TEST(me_parkour_projects_in_3d_and_returns_segment_units) {
     CHECK(me_closest_spline_point(samples, 4, {0,0,1}, p, 2) == 2);
     CHECK(p.z == 8);
     CHECK(me_closest_spline_point(nullptr, 0, {}, p) < 0);
+}
+
+TEST(me_parkour_zipline_chords_and_release) {
+    // At 30 Hz a 600 uu/s rider skips both short segments. The
+    // perpendicular correction consumes twelve units of the radius.
+    const Vec3 line[]{{0,0,0}, {3,0,0}, {9,0,0}, {100,0,0}};
+    const auto step = me_zipline_step(line, 4, 0, {0,12,0}, {600,0,0}, 1.f/30, -800, 300, 400);
+    CHECK(step.on_cable);
+    CHECK_NEAR(step.velocity.x, 480.f, .01f);
+    CHECK_NEAR(step.velocity.y, -360.f, .01f);
+    CHECK_NEAR(step.acceleration.x, 320.f, .01f);
+    const auto capped = me_zipline_flight(step, 1.f/30, .3f, 500);
+    CHECK_NEAR(capped.x, 400.f, .01f);
+    CHECK_NEAR(capped.y, -300.f, .01f);
+    CHECK(!me_zipline_step(line, 4, 2.99f, {99,0,0}, {}, 1.f/30, -800, 300, 400).on_cable);
+    CHECK(!me_zipline_step(nullptr, 0, 0, {}, {}, 1.f/30, -800, 300, 400).on_cable);
 }
 
 TEST(me_parkour_vault_respects_script_speed_and_lands_on_target) {
