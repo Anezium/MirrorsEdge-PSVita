@@ -297,13 +297,15 @@ static void check_sp00_falling_ledge(const char* data, const char* alc, int hz, 
     pad.dt = 1.f / hz;
     for (int i = 0; i < hz; ++i) CHECK(session.tick_pad(pad));
 
-    // Drop beside the far lip at (-378, -7893, 5800). All starts are
+    // Drop beside the far lip at (-378, -7893, 5800). All upper starts are
     // within the 200-unit hand trace, but with no approach velocity the
     // native reach is only 80. Let the loss of support start Falling.
     Vec3 start{-480.f, -7893.f, 5890.f};
     if (drop == LedgeDrop::Catch) start.x = -410.f;
     if (drop == LedgeDrop::TooLate) start.x = -434.f;
-    if (drop == LedgeDrop::LowerTrim) start = {-453.f, -7893.f, 5915.f};
+    // Isolate the last approach to the lower trim, where a fall past
+    // the upper lip puts the pawn at about (-377.2, -7893, 5359.4).
+    if (drop == LedgeDrop::LowerTrim) start = {-377.25f, -7893.f, 5359.f};
     w.set_vec(pawn, "Location", start);
     w.set_rot(pawn, "Rotation", {});
     w.set_rot(pawn, "DesiredRotation", {});
@@ -325,14 +327,15 @@ static void check_sp00_falling_ledge(const char* data, const char* alc, int hz, 
         const auto pos = w.get_vec(pawn, "Location");
         if (state == 2 && fall < 0) fall = i;
         if (drop == LedgeDrop::LowerTrim) {
-            // After missing the high lip the pawn brushes the slanted trim
-            // on the approach to the lower one. Only the full cylinder hits
+            // Both hands clear the sloped trim but the full cylinder hits
             // it. The next step is clear and the script can try again.
             const auto v = w.get_vec(pawn, "Velocity");
-            if (state == 2 && pos.z < 5413.f && v.x < 0.f) {
-                CHECK(w.get_byte(pawn, "OldMovementState") == 14);
+            if (state == 2 && w.get_byte(pawn, "OldMovementState") == 14) {
+                const auto target = w.get_vec(pawn, "MoveLocation");
                 CHECK_NEAR(w.get_vec(pawn, "MoveLedgeLocation").z, 5413.f, .1f);
-                CHECK(pos.z > 5413.f - 92.8f + 2.f);
+                CHECK_NEAR(target.z, 5413.f - 92.8f, .1f);
+                CHECK_NEAR(pos.x, target.x, .02f);
+                CHECK(pos.z > target.z + 2.f && v.x < 0.f);
                 CHECK_NEAR(v.z, velocity.z - 1600.f * pad.dt, .05f);
                 blocked = i;
             }
