@@ -2221,14 +2221,22 @@ void Vm::step_cold(Frame& f, Object* ctx, uint8_t t, uint8_t* result) {
         step(f, ctx, instance_name.data());
         step(f, ctx, reinterpret_cast<uint8_t*>(&flags));
         step(f, ctx, reinterpret_cast<uint8_t*>(&cls));
-        if (pc_script(f.node)) {
-            Object* archetype = nullptr;
+        Object* archetype = nullptr;
+        if (pc_script(f.node))
             step(f, ctx, reinterpret_cast<uint8_t*>(&archetype));
-            if (archetype) fail(&f, "explicit PC object template not implemented");
-        }
         if (!cls || cls->kind != ObjKind::Class) fail(&f, "new with a non-class");
         Object* o = new_object(static_cast<Class*>(cls), outer,
                                names().make_split(str_get(instance_name.a)));
+        // UE3's new with an explicit template initializes the object from the
+        // template's property values instead of the class defaults (the
+        // pickup-mesh copy in TdPickup.SetPickupMesh relies on it).
+        if (archetype && archetype->props && archetype->is_a(static_cast<Class*>(cls))) {
+            for (Property* prop : static_cast<Class*>(cls)->all_props) {
+                prop_destroy(prop, o->props + prop->offset);
+                prop_copy(prop, o->props + prop->offset, archetype->props + prop->offset);
+            }
+            o->archetype = archetype;
+        }
         // These cooked subobjects read the controller through reflected
         // Core.Object.Outer, not the native object header.
         if (!pc_script(f.node) && (o->is_a(lk_.find_class("Engine.CheatManager")) ||

@@ -223,11 +223,12 @@ TEST(body_blob_pack_id_mismatch_falls_back) {
     std::string err;
     package_body_pack_id(std::string(64, 'b'));
     package_body_blob_enabled(true);
+    const BodyBlobCounters before = body_blob_counters();
     auto p = Package::load_file(pkg.upk(), Package::Mode::kStream, &err);
     CHECK(p != nullptr);
     if (!p) return;
     CHECK(!p->has_body_blob());
-    const BodyBlobCounters counters = body_blob_counters();
+    const BodyBlobCounters counters = body_blob_delta(before);
     CHECK(counters.misses.find("pack id") != std::string::npos);
     // The plain path still serves every body.
     CHECK(p->export_reader(2).loaded() > 0);
@@ -349,10 +350,11 @@ TEST(body_blob_rejects_a_revision_or_version_mismatch) {
         std::error_code ec;
         std::filesystem::rename(other, pkg.amb(), ec);
     }
+    const BodyBlobCounters before = body_blob_counters();
     auto p = Package::load_file(pkg.upk(), Package::Mode::kStream, &err);
     CHECK(p != nullptr);
     if (p) CHECK(!p->has_body_blob());
-    const BodyBlobCounters counters = body_blob_counters();
+    const BodyBlobCounters counters = body_blob_delta(before);
     CHECK(counters.misses.find("core revision") != std::string::npos);
 }
 

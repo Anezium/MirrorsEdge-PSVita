@@ -259,3 +259,104 @@ TEST(me_sp01_bot_combat_distances_and_firing_state) {
     CHECK(w.event_errors().empty());
     CHECK(rt.vm->missing_natives().empty());
 }
+
+// Behavioral coverage for the retail combat damage loop: a spawned bot must
+// take script-driven damage through the cooked TakeDamage chain, die when its
+// health is exhausted, and Faith must regenerate health after avoiding damage
+// long enough, exactly as the TdPlayerPawn script drives it.
+TEST(me_sp01_bot_damage_death_and_player_regen) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_SP01_STAGE");
+    if (!data && !stage) return;
+    CHECK(data && stage);
+    if (!data || !stage) return;
+    const std::string root(stage);
+    const auto levels = sp01::read_levels(root + "/zone0.levels");
+    MeRuntime rt;
+    sp01::boot(rt, data, root + "/plain", levels, "FRA");
+    sp01::Session session(rt);
+    session.prepare(levels, root);
+    const auto game = session.start();
+    CHECK(game.error.empty());
+    auto& w = session.scene.world;
+    auto& k = *w.kismet();
+
+    auto* base = w.linker().find_class("Engine.SeqAct_ActorFactory");
+    for (auto* seq : k.sequences())
+        for (auto* node : k.sequence_objects(seq))
+            if (base && node && node->cls && node->is_a(base)) k.activate_input(node, 0);
+
+    PadSample pad;
+    pad.dt = 1.f / 60;
+    for (int i = 0; i < 120; ++i) CHECK(session.tick(pad));
+    Object* bot = nullptr, *ctrl = nullptr;
+    auto* bot_cls = w.linker().find_class("TdGame.TdBotPawn");
+    for (const auto& pair : k.spawned())
+        if (pair.pawn && pair.controller && bot_cls && pair.pawn->is_a(bot_cls)) {
+            bot = pair.pawn;
+            ctrl = pair.controller;
+            break;
+        }
+    CHECK(bot && ctrl && game.pawn);
+    if (!bot || !ctrl || !game.pawn) return;
+
+    Object* dmg_type = w.linker().find_class("Engine.DamageType");
+    Object* player_ctrl = w.get_object(game.pawn, "Controller");
+    auto deal_damage = [&](Object* victim, int amount) {
+        const Vec3 loc = w.get_vec(victim, "Location");
+        return w.event_parms(victim, "TakeDamage", [&](Function* fn, uint8_t* parms) {
+            for (Property* p : fn->own_props) {
+                if (!(p->prop_flags & CPF_Parm) || (p->prop_flags & CPF_ReturnParm)) continue;
+                const std::string pn = names().str(p->name);
+                if ((pn == "Damage" || pn == "DamageAmount") && p->pk == PropKind::Int) {
+                    std::memcpy(parms + p->offset, &amount, sizeof amount);
+                } else if (pn == "EventInstigator" && p->pk == PropKind::Object) {
+                    std::memcpy(parms + p->offset, &player_ctrl, sizeof player_ctrl);
+                } else if (pn == "InstigatedBy" && p->pk == PropKind::Object) {
+                    // UE3 TakeDamage's InstigatedBy is the instigating Controller;
+                    // the script dereferences it as one (InstigatedBy.Pawn).
+                    std::memcpy(parms + p->offset, &player_ctrl, sizeof player_ctrl);
+                } else if (pn == "HitLocation" && p->pk == PropKind::Struct) {
+                    std::memcpy(parms + p->offset, &loc, sizeof loc);
+                } else if (pn == "DamageType" && (p->pk == PropKind::Object || p->pk == PropKind::Class)) {
+                    std::memcpy(parms + p->offset, &dmg_type, sizeof dmg_type);
+                }
+            }
+        });
+    };
+
+    // Non-lethal damage reduces the bot's scripted health.
+    const int health0 = read_int_prop(w, bot, "Health");
+    CHECK(health0 > 0);
+    CHECK(deal_damage(bot, 10));
+    int health1 = read_int_prop(w, bot, "Health");
+    std::printf("    bot-damage before=%d after10=%d dead=%d\n", health0, health1,
+                int(w.get_bool(bot, "bIsDead")));
+    CHECK(health1 < health0);
+
+    // Lethal damage kills the bot through the cooked Died chain.
+    CHECK(deal_damage(bot, 100000));
+    for (int i = 0; i < 30; ++i) CHECK(session.tick(pad));
+    const int health2 = read_int_prop(w, bot, "Health");
+    const bool dead = w.get_bool(bot, "bIsDead") || health2 <= 0 || !w.is_live(bot);
+    std::printf("    bot-death health=%d bIsDead=%d live=%d\n", health2,
+                int(w.get_bool(bot, "bIsDead")), int(w.is_live(bot)));
+    CHECK(dead);
+
+    // Faith: scripted damage then regeneration over the following seconds.
+    const int player_health0 = read_int_prop(w, game.pawn, "Health");
+    CHECK(player_health0 > 0);
+    CHECK(deal_damage(game.pawn, 30));
+    const int player_health1 = read_int_prop(w, game.pawn, "Health");
+    std::printf("    player-damage before=%d after=%d\n", player_health0, player_health1);
+    CHECK(player_health1 < player_health0);
+    for (int i = 0; i < 60 * 8; ++i) CHECK(session.tick(pad));
+    const int player_health2 = read_int_prop(w, game.pawn, "Health");
+    std::printf("    player-regen after8s=%d (was %d)\n", player_health2, player_health1);
+    CHECK(player_health2 > player_health1);
+
+    for (const auto& err : w.event_errors()) std::printf("    event-error %dx %s\n", err.second, err.first.c_str());
+    for (const auto& miss : rt.vm->missing_natives()) std::printf("    missing-native %s\n", miss.c_str());
+    CHECK(w.event_errors().empty());
+    CHECK(rt.vm->missing_natives().empty());
+}
