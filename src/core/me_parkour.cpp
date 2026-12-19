@@ -63,10 +63,61 @@ constexpr struct Binding {
     {MeR2, "AttemptReactionTime", nullptr},
     {MeCross, "UsePress", "UseRelease"},
     {MeSquare, "AttackPress", "AttackRelease"},
-    {MeTriangle, "PressedSwitchWeapon", "ReleasedSwitchWeapon"},
+    // DefaultInput.ini also names ReleasedSwitchWeapon, but v536 exports
+    // only the press. Dispatching the stale release aborts the next tick.
+    {MeTriangle, "PressedSwitchWeapon", nullptr},
     {MeCircle, "LookAtPress", "LookAtRelease"},
     {MeStart, nullptr, "PauseGame"},
 };
+
+// Story mode has no tutorial target provider. Reuse the controller's
+// SnatchAttempt query so both actions use its local enemies, facing cone,
+// pawn eligibility and height checks. The move supplies its own reach.
+void combat_target(Vm& vm, Frame& f, Object* controller, uint8_t* result) {
+    const float distance = vm.get_float(f);
+    vm.finish(f);
+    auto& w = *vm.world;
+    const float angle = w.get_float(controller, "CloseCombatMaxAngle");
+    Object* target = nullptr;
+    const bool ok = w.event_parms(controller, "GetHumanTarget", [&](Function* fn, uint8_t* args) {
+        auto* range = fn->find_prop(names().make("MaxDistance"));
+        auto* cone = fn->find_prop(names().make("MaxAngle"));
+        if (!range || range->pk != PropKind::Float || !cone || cone->pk != PropKind::Float ||
+            !fn->return_prop || fn->return_prop->pk != PropKind::Object)
+            vm.fail(&f, "unexpected GetHumanTarget signature");
+        std::memcpy(args + range->offset, &distance, sizeof distance);
+        std::memcpy(args + cone->offset, &angle, sizeof angle);
+    }, [&](Function* fn, const uint8_t* args) {
+        std::memcpy(&target, args + fn->return_prop->offset, sizeof target);
+    });
+    if (!ok) vm.fail(&f, "GetHumanTarget failed");
+    if (result) put_object(result, target);
+}
+
+// TestHit builds TraceHitInfo from the target's third-person mesh. A
+// skeletal body can have a different material from its neighbours.
+void bone_material(Vm& vm, Frame& f, Object* mesh, uint8_t* result) {
+    const auto bone = vm.get_name(f);
+    vm.finish(f);
+    auto& w = *vm.world;
+    Object* material = w.get_object(mesh, "PhysMaterialOverride");
+    auto* asset = w.get_object(mesh, "PhysicsAsset");
+    auto* p = asset ? w.prop_of(asset, "BodySetup") : nullptr;
+    auto* inner = p && p->pk == PropKind::Array ? prop_inner(p) : nullptr;
+    if (!material && asset && asset->props && inner && inner->pk == PropKind::Object &&
+        prop_element_stride(inner) == sizeof(Object*)) {
+        ScriptArray bodies;
+        std::memcpy(&bodies, asset->props + p->offset, sizeof bodies);
+        for (int i = 0; bodies.data && i < bodies.num; ++i) {
+            auto* body = static_cast<Object**>(bodies.data)[i];
+            if (body && w.get_name(body, "BoneName") == bone) {
+                material = w.get_object(body, "PhysMaterial");
+                break;
+            }
+        }
+    }
+    if (result) put_object(result, material);
+}
 
 void is_ok_to_jump(Vm& vm, Frame& f, Object*, uint8_t* result) {
     vm.finish(f);
@@ -253,6 +304,22 @@ bool movement_hit(World& w, Object* pawn, Vec3 start, Vec3 end, Vec3 extent,
                  hit.normal.z * (end.z - start.z) > 0.f)
         hit.normal = {-hit.normal.x, -hit.normal.y, -hit.normal.z};
     return found;
+}
+
+void trace_between_actors(Vm& vm, Frame& f, Object* move, uint8_t* result) {
+    Vec3 end{}, start{};
+    vm.get_struct(f, &end, sizeof end);
+    vm.get_struct(f, &start, sizeof start);
+    vm.finish(f);
+    auto& w = *vm.world;
+    auto* pawn = w.get_object(move, "PawnOwner");
+    if (!pawn || !collision_world()) vm.fail(&f, "disarm trace needs pawn and collision");
+    // Disarm.CanDoMove traces to the other pawn's centre. Its own
+    // cylinder is the destination, not an obstruction along the way.
+    SweepHit hit;
+    const bool blocked = movement_hit(w, pawn, start, end, {}, 0x24ce, hit) &&
+                         (!hit.actor || hit.actor != w.get_object(move, "DisarmedPawn"));
+    if (result) put_bool(result, blocked);
 }
 
 void movement_trace(Vm& vm, Frame& f, Object* move, uint8_t* result) {
@@ -1135,7 +1202,7 @@ void tick_move(World& w, Object* pawn, float dt) {
     const auto state = w.get_byte(pawn, "MovementState");
     if ((state == 14 || state == 8 || state == 9) && w.get_byte(pawn, "Physics") == PHYS_Falling)
         align_falling(w, pawn, active_move(w, pawn), dt);
-    if (state == 7 || state == 8 || state == 9 || state == 11 || state == 27)
+    if (state == 7 || state == 8 || state == 9 || state == 11 || state == 18 || state == 27)
         advance_precise(w, pawn, active_move(w, pawn), dt);
     if (state == 4 || state == 5) advance_wall_run(w, pawn, active_move(w, pawn), dt);
     if (state == 6) advance_wall_climb(w, pawn, active_move(w, pawn), dt);
@@ -1238,12 +1305,24 @@ MeParkourInput::MeParkourInput(Linker& linker) {
                         names().make("HangFoldedHeaveUp"), names().make("HangHeaveUpToCrouch"),
                         names().make("HangFreeHeaveUpToCrouch"), names().make("HangHeaveOver"),
                         names().make("HangFreeHeaveOver")};
+    // Taking a weapon switches both meshes to animation sets outside the
+    // unarmed pawn defaults. Keep the snatch and equip clips before release:
+    // OnCustomAnimEnd must fire to leave MOVE_Disarm and equip the weapon.
+    const Name disarm[]{names().make("SnatchBack"), names().make("SnatchFwd"),
+                        names().make("SnatchFwd2"), names().make("SnatchFwd3"),
+                        names().make("unholster"), names().make("standready"), names().make("runfwdready")};
+    std::vector<Object*> weapon_clips;
     auto* p = type->find_prop(names().make("SequenceName"));
     if (!p || p->pk != PropKind::Name) throw std::runtime_error("missing SequenceName");
     for (auto* o : linker.objects()) {
         if (!o || !o->props || !o->is_a(type)) continue;
         Name name;
         std::memcpy(&name, o->props + p->offset, sizeof name);
+        if (o->outer && std::find(std::begin(disarm), std::end(disarm), name) != std::end(disarm)) {
+            const auto set = names().str(o->outer->name);
+            if (set.rfind("AS_C1P_", 0) == 0 || set.rfind("AS_F3P_", 0) == 0)
+                weapon_clips.push_back(o);
+        }
         if (std::find(std::begin(retain), std::end(retain), name) == std::end(retain)) continue;
         AnimSequence seq;
         std::string why;
@@ -1251,6 +1330,7 @@ MeParkourInput::MeParkourInput(Linker& linker) {
             throw std::runtime_error("cannot read parkour root: " + why);
         roots_.emplace(o, Clip{std::move(seq.tracks[0]), seq.length});
     }
+    animtree_retain_native_assets(linker, weapon_clips, "TdMove_Disarm", true);
 }
 
 void MeParkourInput::apply_root_motion(World& w, Object* pawn) {
@@ -1605,14 +1685,22 @@ void register_me_parkour_natives(World& world, Vm& vm) {
     // parameters while running. Use the existing engine lifecycle for both.
     if (!world.particle_life()) world.enable_particle_life({});
     register_particle_natives(vm, world);
+    // SP00 installs its own line-of-sight queries before registering moves.
+    for (const char* path : {"TdGame.TdPlayerController.GetMeleeTarget", "TdGame.TdPlayerController.GetAATarget"}) {
+        auto* fn = static_cast<Function*>(vm.linker().find(path, "Function"));
+        if (!vm.native_of(fn) && !vm.register_native(path, combat_target))
+            throw std::runtime_error(std::string("missing ME declaration: ") + path);
+    }
     const struct { const char* path; NativeFn fn; } entries[] = {
         {"TdGame.TdMove_Jump.IsOkToJump", is_ok_to_jump},
+        {"TdGame.TdSkeletalMeshComponent.GetPhysicalMaterialFromBone", bone_material},
         {"TdGame.TdMovementVolume.FindClosestPointOnDSpline", closest_on_spline},
         {"TdGame.TdMovementVolume.GetSlopeOnSpline", spline_slope},
         {"TdGame.TdMove.FindLedgeInFrontOfPlayer", find_ledge_in_front},
         {"TdGame.TdMove.FindLedge", find_ledge},
         {"TdGame.TdMove_WallClimb.DetectPossibleHandPlant", detect_hand_plant},
         {"TdGame.TdMove.MovementTrace", movement_trace},
+        {"TdGame.TdMove.MovementTraceForBlockingBetweenActors", trace_between_actors},
         {"TdGame.TdMove.CalculateRelativeExtent", calculate_relative_extent},
         {"TdGame.TdMove.GetMovementExclusionVolume", exclusion_volume},
         {"TdGame.TdMove_WallRun.FindWallForward", find_wall<false>},

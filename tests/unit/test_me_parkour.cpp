@@ -1,7 +1,13 @@
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <string>
 #include <vector>
 
+#include "core/kismet.h"
 #include "core/me_parkour.h"
+#include "core/me_sp01.h"
+#include "core/ue_math.h"
 #include "test.h"
 
 using namespace amr;
@@ -42,6 +48,106 @@ TEST(me_parkour_routes_edges_not_repeats_and_pauses_on_release) {
     CHECK(events == std::vector<std::string>({"Jump", "StopJump", "Crouch", "StopCrouch"}));
     input.update(0, send);
     CHECK(events.size() == 5 && events.back() == "PauseGame");
+}
+
+TEST(me_parkour_combat_edges_use_exported_commands) {
+    MeParkourInput input;
+    std::vector<std::string> events;
+    auto send = [&](const char* action) { events.emplace_back(action); };
+    input.update(MeSquare, send);
+    input.update(MeTriangle, send);
+    input.update(MeTriangle, send);
+    input.update(0, send);
+    input.update(MeTriangle, send);
+    input.update(0, send);
+    CHECK(events == std::vector<std::string>({"AttackPress", "AttackRelease",
+                                              "PressedSwitchWeapon", "PressedSwitchWeapon"}));
+}
+
+TEST(me_parkour_story_combat_inputs) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_SP01_STAGE");
+    if (!data && !stage) return;
+    CHECK(data && stage);
+    if (!data || !stage) return;
+    const std::string root(stage);
+    const auto levels = sp01::read_levels(root + "/zone0.levels");
+    MeRuntime runtime;
+    sp01::boot(runtime, data, root + "/plain", levels, "FRA");
+    sp01::Session session(runtime);
+    session.prepare(levels, root);
+    const auto game = session.start();
+    CHECK(game.error.empty() && game.pawn && game.player_controller);
+    if (!game.error.empty() || !game.pawn || !game.player_controller) return;
+    auto& w = session.scene.world;
+    PadSample pad{};
+    pad.dt = 1.f / 60;
+    auto& k = *w.kismet();
+    auto* factory = w.linker().find_class("TdGame.SeqAct_TdActorFactory");
+    CHECK(factory);
+    if (!factory) return;
+    for (auto* seq : k.sequences())
+        for (auto* node : k.sequence_objects(seq))
+            if (node && node->is_a(factory)) CHECK(k.activate_input(node, 0));
+    for (int i = 0; i < 120; ++i) CHECK(session.tick(pad));
+    Object* bot = nullptr;
+    for (const auto& pair : k.spawned())
+        if (pair.pawn && pair.controller && w.is_live(pair.pawn)) {
+            bot = pair.pawn;
+            break;
+        }
+    CHECK(bot);
+    if (!bot) return;
+    auto* hp = w.prop_of(bot, "Health");
+    CHECK(hp && hp->pk == PropKind::Int);
+    if (!hp || hp->pk != PropKind::Int) return;
+    auto health = [&] {
+        int32_t value;
+        std::memcpy(&value, bot->props + hp->offset, sizeof value);
+        return value;
+    };
+    for (const auto button : {MeSquare, MeTriangle}) {
+        // Put the armed bot in range, facing away for the rear disarm.
+        // Supply the render timestamp missing from a headless run.
+        const auto before = health();
+        const auto p = w.get_vec(game.pawn, "Location");
+        const auto yaw = w.get_rot(game.player_controller, "Rotation").yaw;
+        const auto& math = UeMath::get();
+        w.set_vec(bot, "Location", {p.x + 115 * math.cos_u(yaw), p.y + 115 * math.sin_u(yaw), p.z});
+        if (button == MeTriangle) w.set_rot(bot, "Rotation", w.get_rot(game.pawn, "Rotation"));
+        w.set_float(bot, "LastRenderTime", w.time());
+        CHECK(w.event(game.player_controller, "MaintainEnemyList"));
+        const int expected = button == MeSquare ? 17 : 18;
+        bool seen = false, targeted = false, disarmed = false;
+        for (int i = 0; i < 180; ++i) {
+            pad.buttons = i < 5 ? button : 0;
+            CHECK(session.tick(pad));
+            const auto move = w.get_byte(game.pawn, "MovementState");
+            seen |= move == expected;
+            targeted |= w.get_object(game.player_controller, "TargetPawn") == bot;
+            disarmed |= w.get_byte(bot, "MovementState") == 36;
+            if (!w.event_errors().empty() || !w.vm().missing_natives().empty()) break;
+        }
+        for (const auto& error : w.event_errors()) std::printf("event %s\n", error.first.c_str());
+        for (const auto& name : w.vm().missing_natives()) std::printf("missing %s\n", name.c_str());
+        std::printf("SP01 move=%d seen=%d health=%d->%d targeted=%d disarmed=%d weapon=%d\n",
+                    expected, seen, before, health(), targeted, disarmed, !!w.get_object(game.pawn, "Weapon"));
+        CHECK(seen);
+        if (button == MeSquare) {
+            CHECK(health() > 0 && health() < before);
+        } else {
+            CHECK(targeted && disarmed && w.get_object(game.pawn, "Weapon"));
+        }
+        CHECK(w.get_byte(game.pawn, "MovementState") == 1);
+        CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
+    }
+    // This gate covers combat and clip retention. Surface mesh decoder
+    // diagnostics separately (the v536 SCAR mesh has a different prefix).
+    for (const auto& error : take_native_export_errors()) {
+        std::printf("SP01 asset diagnostic: %s\n", error.c_str());
+        CHECK(error.find("AnimSequence") == std::string::npos);
+        CHECK(error.find("not retained") == std::string::npos);
+    }
 }
 
 TEST(me_parkour_preserves_held_action_across_a_chord) {
