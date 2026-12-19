@@ -63,7 +63,7 @@ uint8_t shape_look_axis(uint8_t value, float sensitivity, bool invert) {
 }
 
 bool live_view_me(const SceneAppOptions& options, SceneBindingPlan& plan, Renderer& renderer,
-                  Camera& camera, LogFn log) {
+                  Camera& camera, LogFn log, size_t* sp01_last_resolved) {
     PlayerCameraPOV view;
     std::string error;
     if (options.me_sp01) {
@@ -72,9 +72,14 @@ bool live_view_me(const SceneAppOptions& options, SceneBindingPlan& plan, Render
             return false;
         }
         const auto& bindings = options.me_sp01->sync_bindings(plan);
-        if (!options.me_sp01->bindings_complete()) {
-            log_line(log, "SP01 live unresolved or stale scene bindings (%u)", unsigned(bindings.size()));
-            return false;
+        const size_t resolved = size_t(std::count_if(
+            bindings.begin(), bindings.end(), [](const auto& b) { return b.resolved; }));
+        if (sp01_last_resolved && resolved != *sp01_last_resolved) {
+            *sp01_last_resolved = resolved;
+            if (resolved < bindings.size()) {
+                log_line(log, "SP01 live scene bindings %u/%u resolved (unloaded/hidden movers skipped)",
+                         unsigned(resolved), unsigned(bindings.size()));
+            }
         }
         renderer.apply_scene_snapshot(bindings);
         camera.znear = options.me_sp01->near_clip();
@@ -187,8 +192,10 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     std::vector<uint8_t> sp01_npc_vis;
     size_t sp01_prev_visible_npcs = 0;
     double hud_ms = 0;
+    size_t sp01_last_resolved = SIZE_MAX;
     if (live_me) {
-        if (scripted || options.qualification || !live_view_me(options, plan, renderer, camera, log)) return 1;
+        if (scripted || options.qualification ||
+            !live_view_me(options, plan, renderer, camera, log, &sp01_last_resolved)) return 1;
         if (!hud || !options.me_audio || !hud_stream.init(renderer) || !hud_stream.sync(*hud)) {
             log_line(log, "%s HUD init failed", live_tag);
             return 1;
@@ -440,7 +447,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 skin_us = draw_us = draw_sel_us = draw_lod_us = draw_sort_us = draw_submit_us = draw_end_us = join_us = 0;
                 previous_wait_ms = 0;
             }
-            if (!live_view_me(options, plan, renderer, camera, log)) return 1;
+            if (!live_view_me(options, plan, renderer, camera, log, &sp01_last_resolved)) return 1;
             if (options.me_sp01) {
                 if (!options.me_sp01->capture_characters(why)) {
                     log_line(log, "SP01 live pose capture failed: %s", why.c_str());
