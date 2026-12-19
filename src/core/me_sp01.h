@@ -36,6 +36,7 @@ public:
     void prepare(const Levels& levels, const std::string& root);
     GameStartup start();
     bool advance_to_playable_start(std::string& error);
+    bool resume_checkpoint(const std::string& name, std::string& error);
     bool reload_last_checkpoint();
     bool tick(const PadSample& pad);
     bool player_view(PlayerCameraPOV& view, std::string& error) const;

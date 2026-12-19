@@ -163,6 +163,7 @@ public:
     bool boot(const Sp01VitaOptions& options, std::string& error);
     bool start(std::string& error);
     bool advance_to_playable_start(std::string& error);
+    bool resume_checkpoint(const std::string& name, std::string& error);
     bool started() const { return started_; }
 
     bool tick_pad(const PadSample& sample);

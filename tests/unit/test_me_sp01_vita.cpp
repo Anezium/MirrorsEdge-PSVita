@@ -15,6 +15,7 @@
 #include "core/body_blob.h"
 #include "core/kismet.h"
 #include "core/me_sp01.h"
+#include "core/me_save.h"
 #include "core/scene_binding.h"
 #include "core/skelmesh.h"
 #include "temp_dir.h"
@@ -462,6 +463,76 @@ TEST(me_sp01_vita_death_and_checkpoint_respawn) {
     CHECK(w.get_vec(pawn(), "Velocity").z > 0);
     CHECK(w.event_errors().empty());
     CHECK(w.vm().missing_natives().empty());
+}
+
+TEST(me_sp01_vita_continue_story) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_SP01_STAGE");
+    if (!data && !stage) return;
+    CHECK(data && stage);
+    if (!data || !stage) return;
+    for (const char* name : {"Before_Balance_Walk", "After_Balance_Walk", "News_Chopper", "Cops",
+                             "Rooftop_Action", "SWAT_Response", "SWAT_Response2"}) {
+        Sp01VitaSession session;
+        Sp01VitaOptions options;
+        options.root = data;
+        options.stage = stage;
+        options.language = "FRA";
+        std::string why;
+        if (!session.boot(options, why) || !session.start(why) || !session.advance_to_playable_start(why))
+            throw std::runtime_error(why);
+        auto& story = session.story();
+        CHECK(!session.resume_checkpoint("../invalid", why));
+        CHECK(story.active_checkpoint() == "After_Intro");
+        amrtest::TempDir save("pt3-story-save-XXXXXX");
+        auto profile = default_me_profile();
+        profile.current_chapter = MeChapter::SP01;
+        profile.last_checkpoint_name = name;
+        CHECK(save_me_profile(save.path, profile, why));
+        MeProfile loaded;
+        CHECK(load_me_profile(save.path, loaded, why));
+        if (!session.resume_checkpoint(loaded.last_checkpoint_name, why))
+            throw std::runtime_error(std::string(name) + ": " + why);
+        CHECK(story.active_checkpoint() == name);
+        const bool pt2 = std::string(name).find("Balance") == std::string::npos;
+        CHECK(session.pending_zone_swap() == pt2);
+        if (pt2) {
+            SceneData scene;
+            if (!load_scene_file(session.zone_scene_path(Sp01RenderZone::Zone2), &scene, &why) ||
+                !session.commit_zone_swap(Sp01RenderZone::Zone2, SceneBindingPlan(scene.bindings), why))
+                throw std::runtime_error(why);
+        }
+        auto& w = story.scene.world;
+        auto* pc = w.local_player()->controller();
+        auto pawn = [&] { return w.get_object(pc, "Pawn"); };
+        auto location = [&] { return w.get_vec(pawn(), "Location"); };
+        const auto start = location();
+        const auto marker = w.get_vec(sp01::checkpoint(w, name), "Location");
+        CHECK_NEAR(start.x, marker.x, 100.f);
+        CHECK_NEAR(start.y, marker.y, 100.f);
+        PadSample pad;
+        pad.dt = 1.f / 30;
+        for (int i = 0; i < 12; ++i) {
+            pad.ly = i < 6 ? 255 : 128;
+            pad.lx = i < 6 ? 128 : 0;
+            CHECK(session.tick_pad(pad));
+        }
+        const auto moved = location();
+        CHECK(std::hypot(moved.x - start.x, moved.y - start.y) > 1.f);
+        CHECK(story.active_checkpoint() == name);
+        auto* victim = pawn();
+        CHECK(victim);
+        if (!victim) return;
+        lethal_damage(w, victim);
+        pad.lx = 128;
+        for (int i = 0; i < 300 && (!pawn() || pawn() == victim); ++i) CHECK(session.tick_pad(pad));
+        CHECK(pawn() && pawn() != victim);
+        if (!pawn()) return;
+        CHECK_NEAR(location().x, start.x, 1.f);
+        CHECK_NEAR(location().y, start.y, 1.f);
+        CHECK(story.active_checkpoint() == name);
+        CHECK(!session.pending_zone_swap());
+    }
 }
 
 TEST(me_sp01_vita_pt2_probe_and_pause_reload) {

@@ -855,6 +855,17 @@ void collect_factory_ai_sequences(Linker& lk, std::vector<Object*>& out) {
 
 }  // namespace
 
+namespace {
+// Persistent Edge_p sequence order. Both SWAT checkpoints have weight 40.
+// Reloading the second can fire the first one's trigger on the next tick.
+const Levels story_order{"Edge_Start", "After_Intro", "Before_Balance_Walk", "After_Balance_Walk",
+                         "News_Chopper", "Cops", "Rooftop_Action", "SWAT_Response", "SWAT_Response2"};
+
+auto story_position(const std::string& name) {
+    return std::find(story_order.begin(), story_order.end(), name);
+}
+}  // namespace
+
 void Session::prepare(const Levels& levels, const std::string& root) {
     auto& w = scene.world;
     auto& vm = *runtime_.vm;
@@ -976,7 +987,11 @@ void Session::prepare(const Levels& levels, const std::string& root) {
             if (op->cls->name == names().make("SeqAct_TdCheckpoint")) {
                 auto targets = scene.world.kismet()->linked_object_values(op, "Checkpoint");
                 if (targets.size() != 1 || !targets.front()) throw std::runtime_error("invalid checkpoint link");
-                select_checkpoint(targets.front());
+                auto* target = targets.front();
+                const auto next = story_position(str_get(array(target, "CheckpointName", PropKind::Str)));
+                const auto current = story_position(active_checkpoint());
+                if (next != story_order.end() && (current == story_order.end() || next >= current))
+                    select_checkpoint(target);
             }
         }
         tutorial_action(op, pin);
@@ -1146,6 +1161,59 @@ bool Session::finish_checkpoint_reload() {
     // ResetLevel. The replacement pawn has already been possessed here.
     w.clear_timer(game, names().make("ResetLevel"), game);
     return w.is_live(w.get_object(player_->controller(), "Pawn"));
+}
+
+// Continue starts from the normal post-intro world. Apply the persistent
+// checkpoint's streaming set before ResetLevel possesses the replacement pawn.
+bool Session::resume_checkpoint(const std::string& name, std::string& error) {
+    if (!player_ || active_checkpoint() != "After_Intro") {
+        error = "SP01 Continue requires playable startup";
+        return false;
+    }
+    if (name.empty() || name == "Edge_Start" || name == "After_Intro") return true;
+    const auto position = story_position(name);
+    const bool pt2 = position >= story_position("News_Chopper");
+    if (position == story_order.end()) {
+        error = "Unknown SP01 checkpoint";
+        return false;
+    }
+    auto& w = scene.world;
+    auto* target = checkpoint(w, name);
+    const auto expected = pt2 ? read_levels(root_ + "/zone2.levels")
+                              : restore_levels(w, checkpoint(w, "After_Intro"));
+    if (!target || restore_levels(w, target) != expected) {
+        error = "Unsupported SP01 checkpoint levels";
+        return false;
+    }
+    if (pt2) {
+        const auto current = restore_levels(w, checkpoint(w, "After_Intro"));
+        auto contains = [](const Levels& levels, const std::string& level) {
+            return std::find(levels.begin(), levels.end(), level) != levels.end();
+        };
+        error = "SP01 checkpoint streaming failed";
+        for (const auto& level : current)
+            if (!contains(expected, level) && !streaming->release_request(level)) return false;
+        streaming->tick(0);
+        for (const auto& level : expected)
+            if (!contains(current, level) && !streaming->request(level, true)) return false;
+        streaming->tick(0);
+        streaming->flush_checkpoint();
+        streaming->tick(0);
+        if (streaming->stats().failed || streaming->stats().tags_failed) return false;
+    }
+    for (const auto& level : expected) {
+        if (level != "Edge_p" && !streaming->level_visible(level)) {
+            error = "SP01 checkpoint missing level " + level;
+            return false;
+        }
+    }
+    select_checkpoint(target);
+    if (!reload_last_checkpoint() || active_checkpoint() != name) {
+        error = "SP01 checkpoint reload failed";
+        return false;
+    }
+    error.clear();
+    return true;
 }
 
 bool Session::reload_last_checkpoint() {

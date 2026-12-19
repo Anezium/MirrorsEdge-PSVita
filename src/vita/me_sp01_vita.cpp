@@ -692,6 +692,25 @@ bool Sp01VitaSession::advance_to_playable_start(std::string& error) {
     return ready;
 }
 
+bool Sp01VitaSession::resume_checkpoint(const std::string& name, std::string& error) {
+    if (!started_ || active_zone_ != Sp01RenderZone::Zone0) {
+        error = "SP01 Continue requires a new story";
+        return false;
+    }
+    try {
+        if (!story_->resume_checkpoint(name, error)) return false;
+        poll_stream_events();
+        if (story_->streaming->level_loaded("Edge_Pt2") && !pending_zone_swap()) {
+            error = "Incomplete SP01 Pt2 residency";
+            return false;
+        }
+        return true;
+    } catch (const std::exception& e) {
+        error = e.what();
+        return false;
+    }
+}
+
 void Sp01VitaSession::tick_hud(float dt) {
     auto* target = hud();
     if (!target || !std::isfinite(dt) || dt <= 0) return;
