@@ -1187,6 +1187,28 @@ TEST(matinee_zero_event_once_per_start_not_hold_pause_or_seek) {
     CHECK_EQ(m->matinee_events(), 2);
 }
 
+TEST(matinee_reset_does_not_repeat_the_opening_event) {
+    Fixture f;
+    CHECK(load_event_engine(f));
+    if (!f.ok) return;
+    Rig r = make_rig(f, "Actor");
+    CHECK(boundary_event_track(f, r, {0.f}, true));
+    Matinee* m = f.matinee();
+    m->activate(r.interp, 0);
+    m->update(r.interp, 1.1f);
+    CHECK_EQ(m->matinee_events(), 1);
+    m->set_position(r.interp, 0.f, false);  // SeqAct_Interp.Reset
+    CHECK_EQ(m->matinee_events(), 1);
+    m->activate(r.interp, 0);
+    m->update(r.interp, .2f);
+    CHECK_EQ(m->matinee_events(), 2);
+    m->set_position(r.interp, 0.f, false);
+    CHECK_EQ(m->matinee_events(), 2);
+    m->activate(r.interp, 1);
+    m->update(r.interp, 1.1f);
+    CHECK_EQ(m->matinee_events(), 3);
+}
+
 TEST(matinee_forward_seek_respects_the_authored_event_track_flags) {
     Fixture f;
     CHECK(load_event_engine(f));

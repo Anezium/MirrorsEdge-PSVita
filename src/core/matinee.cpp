@@ -1935,6 +1935,10 @@ void Matinee::set_position(Object* op, float position, bool jump) {
     if (!p.data) return;
     if (position < 0.f) position = 0.f;
     if (p.length > 0.f && position > p.length) position = p.length;
+    // SeqAct_Interp.Reset rewinds even completed actions with
+    // SetPosition(0, false). Treat a backwards seek outside reverse playback
+    // as a jump so it cannot re-fire e.g. SP00's time-zero attachment.
+    if (position < p.position && !(p.playing && p.reverse)) jump = true;
     update_tracks(&p, position, p.position, jump);
     p.include_initial_position = false;
     p.prev_position = p.position;
