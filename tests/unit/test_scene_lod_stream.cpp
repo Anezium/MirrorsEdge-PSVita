@@ -274,6 +274,28 @@ TEST(lod_stream_cull_pixels_protects_near_and_culls_micro_clusters) {
     CHECK(stream.draws().size() < near_draws);
 }
 
+TEST(lod_stream_roll_alone_invalidates_visibility) {
+    Fixture f;
+    f.lods.clusters.front().bounds = {{100, 79, -1}, {102, 81, 1}};
+    for (float epsilon : {0.f, .01f}) {
+        SceneLodOptions opt;
+        opt.index16 = true;
+        opt.camera_ang_epsilon = epsilon;
+        std::vector<uint16_t> gpu(f.capacity);
+        SceneLodStream stream;
+        CHECK(stream.reset(f.lods, f.source, &f.centers, opt, gpu.data(), gpu.size() * 2));
+        Camera cam;
+        stream.select(cam, 960, 960.f / 544.f, 0);
+        CHECK(stream.selection().front() >= 0);
+        cam.roll = ue_rotator_to_radians(16384);
+        stream.select(cam, 960, 960.f / 544.f, 0);
+        CHECK_EQ(stream.selection().front(), -1);
+        cam.roll = 0.f;
+        stream.select(cam, 960, 960.f / 544.f, 0);
+        CHECK(stream.selection().front() >= 0);
+    }
+}
+
 TEST(lod_stream_camera_epsilon_skips_micro_jitter_and_triggers_on_motion) {
     Fixture f;
     SceneLodOptions opt;

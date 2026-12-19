@@ -2,13 +2,13 @@
 //
 // Coordinate conventions (documented in docs/VITA_RENDER.md):
 //  * World is UE3: X forward, Y right, Z up, 1 unit = 1 cm. Rotators use
-//    65536 units per turn; yaw turns about +Z, pitch +up, roll is ignored.
-//  * The camera basis is right-handed: forward from yaw/pitch, right =
-//    normalize(cross(world_up, forward)), up = cross(forward, right).
+//    65536 units per turn. Positive roll tips the right axis towards -Z.
 //  * A point is transformed with row vectors: clip = world * view * projection.
 //    GXM clip space is OpenGL-style: x/y in [-1,1], z in [-1,1]; the viewport
 //    maps it to the depth surface.
 #pragma once
+
+#include <cmath>
 
 #include "core/vm.h"
 
@@ -21,7 +21,23 @@ struct Camera {
     float fov_y = 1.0471975512f; // 60 degrees
     float znear = 16.0f;         // UE units
     float zfar = 20000.0f;
+    float roll = 0;              // radians, appended for existing aggregate initializers
 };
+
+struct CameraAxes {
+    Vec3 forward, right, up;
+};
+
+// FRotationMatrix in radians. Projection and frustum tests must use the
+// same basis, including during wall runs, rolls and death animations.
+inline CameraAxes camera_axes(const Camera& camera) {
+    const float cp = std::cos(camera.pitch), sp = std::sin(camera.pitch);
+    const float cy = std::cos(camera.yaw), sy = std::sin(camera.yaw);
+    const float cr = std::cos(camera.roll), sr = std::sin(camera.roll);
+    return {{cp * cy, cp * sy, sp},
+            {sr * sp * cy - cr * sy, sr * sp * sy + cr * cy, -sr * cp},
+            {-cr * sp * cy - sr * sy, -cr * sp * sy + sr * cy, cr * cp}};
+}
 
 // Rotator units to radians (65536 per turn).
 inline float ue_rotator_to_radians(int rotator) {

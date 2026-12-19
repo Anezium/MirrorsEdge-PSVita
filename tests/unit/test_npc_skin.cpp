@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "core/skelmesh.h"
+#include "core/ue_math.h"
 #include "vita/alice_file.h"
 #include "vita/camera.h"
 #include "vita/npc_cull.h"
@@ -139,6 +140,36 @@ TEST(npc_world_sphere_scales_with_draw_scale) {
     CHECK_NEAR(world.center.y, 200.0, 1e-3);
     CHECK_NEAR(world.center.z, 300.0 + 40.0, 1e-3);  // local +Z at scale 2, yaw 0 (-90 deg label)
     CHECK_NEAR(world.radius, 20.0, 1e-4);
+}
+
+TEST(me_camera_roll_projects_ue_axes_and_rotates_the_npc_frustum) {
+    Camera c = looking_forward();
+    c.x = 317.f;
+    c.y = -902.f;
+    c.z = 105.f;
+    c.pitch = ue_rotator_to_radians(-4096);
+    c.yaw = ue_rotator_to_radians(12288);
+    for (int roll : {0, 2048, -8192, 16384, -18768, 32768, 65532}) {
+        c.roll = ue_rotator_to_radians(roll);
+        float m[16], f[3], r[3], u[3];
+        camera_view_projection(c, kAspect, m);
+        rot_axes(-4096, 12288, roll, f, r, u);
+        const auto project = [&](const float* axis, int column) {
+            return m[column] * axis[0] + m[4 + column] * axis[1] + m[8 + column] * axis[2];
+        };
+        CHECK_NEAR(project(f, 3), 1.f, .0001f);
+        CHECK_NEAR(project(r, 0), 1.f / (kAspect * std::tan(c.fov_y * .5f)), .0001f);
+        CHECK_NEAR(project(u, 1), 1.f / std::tan(c.fov_y * .5f), .0001f);
+        CHECK_NEAR(project(r, 1), 0.f, .0001f);
+        CHECK_NEAR(project(u, 0), 0.f, .0001f);
+        const auto frustum = frustum_from_camera(c, kAspect);
+        const auto offset = [&](const float* axis) {
+            return Vec3{c.x + 100.f*f[0] + 80.f*axis[0], c.y + 100.f*f[1] + 80.f*axis[1],
+                        c.z + 100.f*f[2] + 80.f*axis[2]};
+        };
+        CHECK(sphere_in_frustum(frustum, offset(r), 1.f));
+        CHECK(!sphere_in_frustum(frustum, offset(u), 1.f));
+    }
 }
 
 TEST(npc_frustum_keeps_the_view_and_drops_what_is_behind) {

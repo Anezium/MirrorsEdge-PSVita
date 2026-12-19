@@ -59,14 +59,7 @@ NpcSphere npc_world_sphere(const NpcSphere& local, const Mat4& actor) {
 Frustum frustum_from_camera(const Camera& camera, float aspect) {
     Frustum f;
     if (!(aspect > 0.0f)) aspect = 960.0f / 544.0f;
-    const float cp = std::cos(camera.pitch), sp = std::sin(camera.pitch);
-    const float cy = std::cos(camera.yaw), sy = std::sin(camera.yaw);
-    const Vec3 forward{cy * cp, sy * cp, sp};
-    const Vec3 right{-sy, cy, 0.0f};
-    // up = cross(forward, right), as in camera_view_projection.
-    const Vec3 up{forward.y * right.z - forward.z * right.y,
-                  forward.z * right.x - forward.x * right.z,
-                  forward.x * right.y - forward.y * right.x};
+    const auto [forward, right, up] = camera_axes(camera);
     const Vec3 eye{camera.x, camera.y, camera.z};
     const float half_v = camera.fov_y * 0.5f;
     const float half_h = std::atan(std::tan(half_v) * aspect);

@@ -34,6 +34,7 @@ void camera_at_player_start(Camera* camera) {
     camera->z = kPlayerStartZ;
     camera->yaw = ue_rotator_to_radians(kPlayerStartYaw);
     camera->pitch = 0.0f;
+    camera->roll = 0.0f;
 }
 
 void camera_look(Camera* camera, float dyaw, float dpitch) {
@@ -85,33 +86,16 @@ float camera_vertical_fov(float horizontal_degrees, float aspect) {
 }
 
 void camera_view_projection(const Camera& camera, float aspect, float out[16]) {
-    const float cp = std::cos(camera.pitch);
-    const float sp = std::sin(camera.pitch);
-    const float cy = std::cos(camera.yaw);
-    const float sy = std::sin(camera.yaw);
-    const float fx = cy * cp, fy = sy * cp, fz = sp;
-    // right = normalize(cross(world_up, forward)), up = cross(forward, right).
-    float rx = -sy, ry = cy, rz = 0.0f;
-    const float rlen = std::sqrt(rx * rx + ry * ry + rz * rz);
-    if (rlen > 0.0f) {
-        rx /= rlen;
-        ry /= rlen;
-        rz /= rlen;
-    }
-    const float ux = fy * rz - fz * ry;
-    const float uy = fz * rx - fx * rz;
-    const float uz = fx * ry - fy * rx;
+    const auto [fwd, right, up] = camera_axes(camera);
+    const auto dot_eye = [&](Vec3 v) { return v.x * camera.x + v.y * camera.y + v.z * camera.z; };
 
     // Row-vector view matrix: the transpose of the usual column-vector view
     // matrix, so the camera basis sits in the columns of the stored rows.
     float view[16] = {
-        rx, ux, -fx, 0,
-        ry, uy, -fy, 0,
-        rz, uz, -fz, 0,
-        -(rx * camera.x + ry * camera.y + rz * camera.z),
-        -(ux * camera.x + uy * camera.y + uz * camera.z),
-        (fx * camera.x + fy * camera.y + fz * camera.z),
-        1,
+        right.x, up.x, -fwd.x, 0,
+        right.y, up.y, -fwd.y, 0,
+        right.z, up.z, -fwd.z, 0,
+        -dot_eye(right), -dot_eye(up), dot_eye(fwd), 1,
     };
 
     const float f = 1.0f / std::tan(camera.fov_y * 0.5f);

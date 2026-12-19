@@ -97,6 +97,7 @@ bool live_view_me(const SceneAppOptions& options, SceneBindingPlan& plan, Render
     camera.z = view.location.z;
     camera.yaw = ue_rotator_to_radians(view.rotation.yaw);
     camera.pitch = ue_rotator_to_radians(view.rotation.pitch);
+    camera.roll = ue_rotator_to_radians(view.rotation.roll);
     camera.fov_y = camera_vertical_fov(view.fov, 960.f / 544.f);
     return true;
 }
@@ -639,8 +640,9 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                          mix->mixer().stats().voice_steals, mix->stats().errors);
             }
             if (frames % 300 == 0)
-                log_line(log, "%s live frame %d pos %.2f %.2f %.2f yaw %.4f pitch %.4f near %.2f",
-                         live_tag, frames + 1, camera.x, camera.y, camera.z, camera.yaw, camera.pitch, camera.znear);
+                log_line(log, "%s live frame %d pos %.2f %.2f %.2f yaw %.4f pitch %.4f near %.2f roll %.4f fov_y %.4f",
+                         live_tag, frames + 1, camera.x, camera.y, camera.z, camera.yaw, camera.pitch,
+                         camera.znear, camera.roll, camera.fov_y);
         } else
 #endif
         if(scripted) {

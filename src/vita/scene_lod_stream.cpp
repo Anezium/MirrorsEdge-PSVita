@@ -23,12 +23,14 @@ float bounds_diam2(const SceneBounds& b) {
 bool same_camera(const Camera& a, const Camera& b, const SceneLodOptions& opt) {
     if (a.fov_y != b.fov_y || a.znear != b.znear || a.zfar != b.zfar) return false;
     if (opt.camera_pos_epsilon <= 0.f && opt.camera_ang_epsilon <= 0.f) {
-        return a.x == b.x && a.y == b.y && a.z == b.z && a.yaw == b.yaw && a.pitch == b.pitch;
+        return a.x == b.x && a.y == b.y && a.z == b.z &&
+               a.yaw == b.yaw && a.pitch == b.pitch && a.roll == b.roll;
     }
     const float dx = a.x - b.x, dy = a.y - b.y, dz = a.z - b.z;
     if (dx * dx + dy * dy + dz * dz > opt.camera_pos_epsilon * opt.camera_pos_epsilon) return false;
     return std::fabs(a.yaw - b.yaw) <= opt.camera_ang_epsilon &&
-           std::fabs(a.pitch - b.pitch) <= opt.camera_ang_epsilon;
+           std::fabs(a.pitch - b.pitch) <= opt.camera_ang_epsilon &&
+           std::fabs(a.roll - b.roll) <= opt.camera_ang_epsilon;
 }
 
 } // namespace
