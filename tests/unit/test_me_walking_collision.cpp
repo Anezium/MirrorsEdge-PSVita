@@ -238,6 +238,17 @@ TEST(me_walking_sp00_plank_edge_and_railings) {
         CHECK_NEAR(r.info().floor_normal.z, .833f, .001f);
         CHECK(top.z - r.pos().z > 20.f && top.z - r.pos().z <= 35.f);
 
+        // A narrow roof cap under another plank ends during the slide.
+        // The first blocking contact is the adjacent stair, still in reach.
+        r.start({2911.5f, -7501.5f, 5930}, 90);
+        const auto cap = r.pos();
+        CHECK_NEAR(cap.z, 5903.107f, .05f);
+        r.w.set_vec(r.game.pawn, "Velocity", {0, 60.f, 0});
+        r.tick();
+        CHECK(r.walking() && r.pos().y > cap.y);
+        CHECK_NEAR(r.info().floor_normal.z, .833f, .001f);
+        CHECK(cap.z - r.pos().z > 20.f && cap.z - r.pos().z <= 35.f);
+
         for (float x : {2814.336f, 2820.f, 3014.f, 3060.f}) {
             r.start({x, -7770, 5900}, 90);
             for (int i = 0; i < 34; ++i) r.tick();
@@ -248,6 +259,15 @@ TEST(me_walking_sp00_plank_edge_and_railings) {
             for (int i = 0; i < 18; ++i) r.tick(128, 255);
             CHECK(r.pos().y < -7600);
         }
+
+        // A bare roof more than one step below the opposite end of the
+        // plank must still be reached by falling.
+        r.start({2957.7f, -7595.54f, 5920}, -90);
+        CHECK(r.pos().z - 5850.f > 35.f);
+        r.w.set_vec(r.game.pawn, "Velocity", {0, -440.f, 0});
+        r.tick();
+        CHECK(!r.walking() && r.pos().z > 5885.f);
+        CHECK_EQ(r.w.get_byte(r.game.pawn, "Physics"), PHYS_Falling);
     });
 }
 

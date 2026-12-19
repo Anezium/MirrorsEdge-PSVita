@@ -387,13 +387,16 @@ bool drop_to_floor(World& w, Object* pawn, CollisionWorld& cw, const PawnShape& 
         return false;
     // Project the unspent drop onto the side. Sweep the remaining
     // vertical distance only if the slide itself missed the tread.
-    const Vec3 down{0, 0, out->location.z - other.location.z};
+    const Vec3 down{0, 0, end.z - other.location.z};
     const Vec3 along = vsub(down, vmul(other.normal, vdot(down, other.normal)));
     if (!trace_move(w, &cw, pawn, other.location, along, s, &next)) {
         const Vec3 slide = vadd(other.location, along);
         if (!trace_move(w, &cw, pawn, slide, {0, 0, end.z - slide.z}, s, &next)) return false;
     }
-    if (next.normal.z < walkable || next.actor != out->actor || next.component != out->component)
+    // The projected foot can leave a narrow tread for the next one.
+    // The first blocking hit must still be a walkable world surface
+    // inside the original drop, never an intervening actor.
+    if (next.normal.z < walkable || next.source == CollisionSource::Synthetic)
         return false;
     *out = next;
     return true;
