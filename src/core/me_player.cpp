@@ -1025,6 +1025,270 @@ void maintain_enemies(Vm& vm, Frame& f, Object* pc, uint8_t*) {
     }
     std::memcpy(pc->props + cursor->offset, &next, sizeof next);
 }
+
+// ---- SP01 bot combat natives. The reflected host layouts are not the PC
+// offsets; the semantics below come from MirrorsEdge.exe (GOG 41238):
+//   0x012362e0 GetMaxCombatDistance, 0x01232f40 its _Internal twin,
+//   0x01236890 GetPreferredCombatDistance, 0x01233490 its _Internal twin,
+//   0x01236340 ClassifyAIFiringRange, 0x01236380 SetAIFiringState,
+//   0x011ee3e0 TdAIController::PostSuperTick enemy vector maintenance.
+
+Object* bot_weapon(World& w, Object* pawn) {
+    if (Object* weapon = w.get_object(pawn, "MyWeapon")) return weapon;
+    return w.get_object(pawn, "Weapon");
+}
+
+// 0x0120c890/0x0120c8c0: a weapon owned by a chase-AI bot reads the _CHASE
+// combat values; everyone else reads the base ones.
+float weapon_combat_range(World& w, Object* weapon, bool chase, bool preferred) {
+    if (preferred)
+        return w.get_float(weapon, chase ? "CombatRange_Preferred_CHASE" : "CombatRange_Preferred");
+    return w.get_float(weapon, chase ? "CombatRange_Max_CHASE" : "CombatRange_Max");
+}
+
+constexpr float kDefaultCombatDistance = 500.f;   // _DAT_01adcebc
+constexpr float kNearDistanceSquared = 240000.f;  // _DAT_01cb5e70
+
+void get_max_combat_distance(Vm& vm, Frame& f, Object* pawn, uint8_t* result, bool internal) {
+    vm.finish(f);
+    auto& w = *vm.world;
+    float distance;
+    if (!internal && w.get_bool(pawn, "bUseTemporaryCombatRange"))
+        distance = w.get_float(pawn, "TemporaryCombatRange");
+    else if (w.get_bool(pawn, "bForceCombatRange_Max"))
+        distance = w.get_float(pawn, "ForcedCombatRange_Max");
+    else if (Object* weapon = bot_weapon(w, pawn))
+        distance = weapon_combat_range(w, weapon, w.get_bool(pawn, "bChaseAI"), false);
+    else
+        distance = kDefaultCombatDistance;
+    if (result) std::memcpy(result, &distance, sizeof distance);
+}
+
+void get_max_combat_distance_public(Vm& vm, Frame& f, Object* pawn, uint8_t* result) {
+    get_max_combat_distance(vm, f, pawn, result, false);
+}
+
+void get_max_combat_distance_internal(Vm& vm, Frame& f, Object* pawn, uint8_t* result) {
+    get_max_combat_distance(vm, f, pawn, result, true);
+}
+
+void get_preferred_combat_distance(Vm& vm, Frame& f, Object* pawn, uint8_t* result, bool internal) {
+    vm.finish(f);
+    auto& w = *vm.world;
+    float distance;
+    if (!internal && w.get_bool(pawn, "bUseTemporaryCombatRange"))
+        distance = w.get_float(pawn, "TemporaryCombatRange");
+    else if (w.get_bool(pawn, "bForceCombatRange_Preferred"))
+        distance = w.get_float(pawn, "ForcedCombatRange_Preferred");
+    else if (Object* weapon = bot_weapon(w, pawn))
+        distance = weapon_combat_range(w, weapon, w.get_bool(pawn, "bChaseAI"), true);
+    else
+        distance = kDefaultCombatDistance;
+    if (result) std::memcpy(result, &distance, sizeof distance);
+}
+
+void get_preferred_combat_distance_public(Vm& vm, Frame& f, Object* pawn, uint8_t* result) {
+    get_preferred_combat_distance(vm, f, pawn, result, false);
+}
+
+void get_preferred_combat_distance_internal(Vm& vm, Frame& f, Object* pawn, uint8_t* result) {
+    get_preferred_combat_distance(vm, f, pawn, result, true);
+}
+
+// No forced/temporary minimum exists in the cooked data (there is no
+// CombatRange_Min_CHASE either), so the minimum is the weapon's plain value.
+void get_min_combat_distance(Vm& vm, Frame& f, Object* pawn, uint8_t* result) {
+    vm.finish(f);
+    auto& w = *vm.world;
+    float distance = kDefaultCombatDistance;
+    if (Object* weapon = bot_weapon(w, pawn)) distance = w.get_float(weapon, "CombatRange_Min");
+    if (result) std::memcpy(result, &distance, sizeof distance);
+}
+
+// 0x01236340: AIFiringRange for a squared distance — beyond the weapon's
+// (chase-aware) maximum is Far(2), inside sqrt(240000) is Near(0), else
+// Combat(1).
+uint8_t classify_firing_range(World& w, Object* pawn, float distance_squared) {
+    float range = kDefaultCombatDistance;
+    if (Object* weapon = bot_weapon(w, pawn))
+        range = weapon_combat_range(w, weapon, w.get_bool(pawn, "bChaseAI"), false);
+    if (range * range < distance_squared) return 2;
+    if (distance_squared < kNearDistanceSquared) return 0;
+    return 1;
+}
+
+void classify_ai_firing_range(Vm& vm, Frame& f, Object* pawn, uint8_t* result) {
+    const float distance_squared = vm.get_float(f);
+    vm.finish(f);
+    const uint8_t range = classify_firing_range(*vm.world, pawn, distance_squared);
+    if (result) *result = range;
+}
+
+// 0x01236380: only the aimed mood (0) is accepted, and only when something
+// changed. The burst timing tables of the weapon for the new range are
+// copied onto the pawn; the mood is then stored as aimed.
+void set_ai_firing_state(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
+    const uint8_t mood = vm.get_byte(f);
+    const float distance_squared = vm.get_float(f);
+    vm.finish(f);
+    auto& w = *vm.world;
+    if (!w.get_object(pawn, "Controller")) return;
+    const uint8_t range = classify_firing_range(w, pawn, distance_squared);
+    if (w.get_byte(pawn, "FiringMood") == mood && w.get_byte(pawn, "FiringRange") == range) return;
+    if (mood != 0) return;
+    if (Object* weapon = bot_weapon(w, pawn)) {
+        const bool chase = w.get_bool(pawn, "bChaseAI");
+        const char* table = range == 0 ? "AimedBurst_Near" : range == 1 ? "AimedBurst_Mid" : "AimedBurst_Far";
+        std::string name(table);
+        if (chase) name += "_CHASE";
+        auto* burst = field(weapon->cls, name.c_str(), PropKind::Struct);
+        // AIBurstInfo layout: int BurstMin, int BurstMax, float DelayMin,
+        // float DelayMax (16 bytes, PC 0x0120c8f0/920/950 element order).
+        if (burst->elem_size != 16) vm.fail(&f, "unexpected AIBurstInfo layout");
+        const uint8_t* src = weapon->props + burst->offset;
+        auto store = [&](const char* key, int at) {
+            auto* dest = field(pawn->cls, key, at < 8 ? PropKind::Int : PropKind::Float);
+            std::memcpy(pawn->props + dest->offset, src + at, 4);
+        };
+        store("CurrentBurstMin", 0);
+        store("CurrentBurstMax", 4);
+        store("BurstDelayMin", 8);
+        store("BurstDelayMax", 12);
+    }
+    w.set_byte(pawn, "FiringMood", 0);
+    w.set_byte(pawn, "FiringRange", range);
+}
+
+void get_firing_range(Vm& vm, Frame& f, Object* pawn, uint8_t* result) {
+    vm.finish(f);
+    const uint8_t range = vm.world->get_byte(pawn, "FiringRange");
+    if (result) *result = range;
+}
+
+// PC 0x01233500 asks the AI animation controller and normalizes the byte to
+// EPose. The runtime has no separate pose byte there; the observable pose is
+// the melee move state, then the crouch flag, matching EPose 0/1/2.
+void get_current_pose(Vm& vm, Frame& f, Object* pawn, uint8_t* result) {
+    vm.finish(f);
+    auto& w = *vm.world;
+    uint8_t pose = 0;
+    const auto state = w.get_byte(pawn, "MovementState");
+    auto* melee = vm.linker().find_class("TdGame.TdMove_MeleeBase");
+    if (melee) {
+        if (auto* moves = pawn->cls->find_prop(names().make("Moves"));
+            moves && moves->pk == PropKind::Array) {
+            const auto* arr = reinterpret_cast<const ScriptArray*>(pawn->props + moves->offset);
+            if (arr->num > state && arr->data) {
+                Object* move = nullptr;
+                std::memcpy(&move, static_cast<const uint8_t*>(arr->data) + size_t(state) * sizeof(Object*), sizeof move);
+                if (move && move->is_a(melee)) pose = 2;
+            }
+        }
+    }
+    if (pose == 0 && w.get_bool(pawn, "bIsCrouched")) pose = 1;
+    if (result) *result = pose;
+}
+
+// PC 0x01233740 stores the six values blindly into the factory drop table.
+void set_main_weapon_ammo_drop(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
+    int values[6];
+    for (int& v : values) v = vm.get_int(f);
+    vm.finish(f);
+    auto& w = *vm.world;
+    const char* keys[] = {"FactoryAmmoDrop_Easy", "FactoryAmmoDrop_Medium", "FactoryAmmoDrop_Hard",
+                          "FactoryAmmoDisarm_Easy", "FactoryAmmoDisarm_Medium", "FactoryAmmoDisarm_Hard"};
+    for (int i = 0; i < 6; ++i) {
+        auto* dest = field(pawn->cls, keys[i], PropKind::Int);
+        std::memcpy(pawn->props + dest->offset, &values[i], 4);
+    }
+    (void)w;
+}
+
+// --- TdAIController enemy tracking, PC 0x011ee3e0 (PostSuperTick). ---
+
+Vec3 enemy_tracking_position(World& w, Object* actor) {
+    Vec3 at = w.get_vec(actor, "Location");
+    // The PC reads eye-height positions. Half the collision cylinder is the
+    // deterministic approximation available here; vertical offsets barely
+    // move the horizontal combat distances the scripts consume.
+    if (Object* cylinder = w.get_object(actor, "CylinderComponent"))
+        at.z += w.get_float(cylinder, "CollisionHeight") * .5f;
+    return at;
+}
+
+void update_enemy_vectors(World& w, Object* controller) {
+    Object* pawn = w.get_object(controller, "myPawn");
+    if (!pawn) pawn = w.get_object(controller, "Pawn");
+    Object* enemy = w.get_object(controller, "Enemy");
+    if (!pawn || !enemy || !w.is_live(enemy)) return;
+    const Vec3 from = enemy_tracking_position(w, pawn);
+    const Vec3 to = enemy_tracking_position(w, enemy);
+    const Vec3 diff{to.x - from.x, to.y - from.y, to.z - from.z};
+    const float len2 = length_squared(diff);
+    w.set_float(controller, "EnemyDistanceSq", len2);
+    const float len = detmath::sqrt(len2);
+    w.set_float(controller, "EnemyDistance", len);
+    if (len > 1.e-8f) {
+        const float scale = 1.f / len;
+        w.set_vec(controller, "EnemyDir", {diff.x * scale, diff.y * scale, diff.z * scale});
+    } else {
+        w.set_vec(controller, "EnemyDir", {});
+    }
+    const float flat2 = diff.x * diff.x + diff.y * diff.y;
+    const float flat = detmath::sqrt(flat2);
+    w.set_float(controller, "EnemyDistance2d", flat);
+    Vec3 flat_dir{};
+    if (flat > 1.e-8f) {
+        const float scale = 1.f / flat;
+        flat_dir = {diff.x * scale, diff.y * scale, 0.f};
+    }
+    w.set_vec(controller, "EnemyDir2D", flat_dir);
+    const Rot3 rotation = w.get_rot(pawn, "Rotation");
+    float forward[3];
+    rot_to_vector(rotation.pitch, rotation.yaw, forward);
+    w.set_float(controller, "EnemyDot", flat_dir.x * forward[0] + flat_dir.y * forward[1]);
+}
+
+void td_ai_pre_super_tick(Vm& vm, Frame& f, Object* controller, uint8_t*) {
+    vm.get_float(f);
+    vm.finish(f);
+    if (!vm.world) return;
+    // PC 0x011ea140 additionally ticks the two focus handlers and re-caches
+    // firing-position state; those objects are script-driven here, so the
+    // measurable part is the combat-distance refresh before movement runs.
+    update_enemy_vectors(*vm.world, controller);
+}
+
+void td_ai_post_super_tick(Vm& vm, Frame& f, Object* controller, uint8_t*) {
+    vm.get_float(f);
+    vm.finish(f);
+    if (!vm.world) return;
+    update_enemy_vectors(*vm.world, controller);
+}
+
+void td_ai_update_combat_distances(Vm& vm, Frame& f, Object* controller, uint8_t*) {
+    vm.finish(f);
+    if (!vm.world) return;
+    update_enemy_vectors(*vm.world, controller);
+}
+
+// The script-level TdAIController.GetCombatDistance is native-backed; the
+// combat distance a bot keeps is its preferred range (same value the PC
+// caches once per tick in PreSuperTick).
+void td_ai_get_combat_distance(Vm& vm, Frame& f, Object* controller, uint8_t* result) {
+    vm.finish(f);
+    auto& w = *vm.world;
+    float distance = kDefaultCombatDistance;
+    if (Object* pawn = w.get_object(controller, "myPawn")) {
+        if (w.get_bool(pawn, "bUseTemporaryCombatRange"))
+            distance = w.get_float(pawn, "TemporaryCombatRange");
+        else if (w.get_bool(pawn, "bForceCombatRange_Preferred"))
+            distance = w.get_float(pawn, "ForcedCombatRange_Preferred");
+        else if (Object* weapon = bot_weapon(w, pawn))
+            distance = weapon_combat_range(w, weapon, w.get_bool(pawn, "bChaseAI"), true);
+    }
+    if (result) std::memcpy(result, &distance, sizeof distance);
+}
 }  // namespace
 
 void register_me_player_natives(Vm& vm) {
@@ -1065,6 +1329,20 @@ void register_me_player_natives(Vm& vm) {
         {"Engine.PrimitiveComponent.SetOwnerNoSee", set_owner_no_see<false>},
         {"Engine.PrimitiveComponent.SetOwnerNoSeeWithShadow", set_owner_no_see<true>},
         {"Engine.WorldInfo.IsPlayInEditor", play_in_editor},
+        {"TdGame.TdBotPawn.GetMinCombatDistance", get_min_combat_distance},
+        {"TdGame.TdBotPawn.GetMaxCombatDistance", get_max_combat_distance_public},
+        {"TdGame.TdBotPawn.GetMaxCombatDistance_Internal", get_max_combat_distance_internal},
+        {"TdGame.TdBotPawn.GetPreferredCombatDistance", get_preferred_combat_distance_public},
+        {"TdGame.TdBotPawn.GetPreferredCombatDistance_Internal", get_preferred_combat_distance_internal},
+        {"TdGame.TdBotPawn.ClassifyAIFiringRange", classify_ai_firing_range},
+        {"TdGame.TdBotPawn.SetAIFiringState", set_ai_firing_state},
+        {"TdGame.TdBotPawn.GetFiringRange", get_firing_range},
+        {"TdGame.TdBotPawn.GetCurrentPose", get_current_pose},
+        {"TdGame.TdBotPawn.SetMainWeaponAmmoDrop", set_main_weapon_ammo_drop},
+        {"TdGame.TdAIController.PreSuperTick", td_ai_pre_super_tick},
+        {"TdGame.TdAIController.PostSuperTick", td_ai_post_super_tick},
+        {"TdGame.TdAIController.UpdateCombatDistances", td_ai_update_combat_distances},
+        {"TdGame.TdAIController.GetCombatDistance", td_ai_get_combat_distance},
     };
     for (const auto& e : entries)
         if (!vm.register_native(e.name, e.fn))

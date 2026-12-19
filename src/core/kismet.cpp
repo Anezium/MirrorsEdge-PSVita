@@ -3560,29 +3560,48 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
                          "controller template setup is skipped");
             } else {
                 const bool give_inventory = world_.get_bool(factory, "bGiveDefaultInventory");
-                if (!world_.event_parms(pawn, "SetupTemplate", [&](Function* fn, uint8_t* parms) {
+                // SetupTemplate advances exactly one switch phase per call
+                // (mesh, content callback, weapons, combat senses, animation
+                // nodes). Retail re-invokes it from streaming completion
+                // callbacks as content arrives; this runtime loads
+                // synchronously, so the phases are run back to back until the
+                // count stops advancing.
+                auto setup_phases = [&](Object* obj, const char* fail_msg, bool with_inventory) {
+                    const auto fill = [&](Function* fn, uint8_t* parms) {
                         for (Property* p : fn->own_props) {
                             if (!(p->prop_flags & CPF_Parm) || (p->prop_flags & CPF_ReturnParm)) continue;
                             const std::string pn = names().str(p->name);
                             if (pn == "TheTemplate" && p->pk == PropKind::Object)
                                 std::memcpy(parms + p->offset, &tmpl, sizeof tmpl);
-                            else if (pn == "bGiveDefaultInventory" && p->pk == PropKind::Bool)
+                            else if (with_inventory && pn == "bGiveDefaultInventory" &&
+                                     p->pk == PropKind::Bool)
                                 bool_set(p, parms + p->offset, give_inventory);
                         }
-                    }))
-                    stop(op, "TdBotPawn.SetupTemplate failed");
-                if (ctrl && !world_.event_parms(ctrl, "SetupTemplate", [&](Function* fn, uint8_t* parms) {
-                        for (Property* p : fn->own_props) {
-                            if (!(p->prop_flags & CPF_Parm) || (p->prop_flags & CPF_ReturnParm)) continue;
-                            if (p->pk == PropKind::Object)
-                                std::memcpy(parms + p->offset, &tmpl, sizeof tmpl);
-                        }
-                    }))
-                    stop(op, "TdAIController.SetupTemplate failed");
+                    };
+                    if (!world_.event_parms(obj, "SetupTemplate", fill)) {
+                        stop(op, fail_msg);
+                        return;
+                    }
+                    for (int iter = 0; iter < 8; ++iter) {
+                        const int32_t before = int_field(world_, obj, "SetupTemplateCount");
+                        if (!world_.event_parms(obj, "SetupTemplate", fill) ||
+                            int_field(world_, obj, "SetupTemplateCount") <= before)
+                            break;
+                    }
+                };
+                setup_phases(pawn, "TdBotPawn.SetupTemplate failed", true);
+                if (ctrl) setup_phases(ctrl, "TdAIController.SetupTemplate failed", false);
             }
 
             if (ctrl) {
-                if (Object* team = object_ref(world_, op, "Team")) {
+                // The cooked Pt2 factories wire Team through the variable
+                // link, not the action property.
+                Object* team = object_ref(world_, op, "Team");
+                if (!team) {
+                    const auto linked = linked_object_values(op, "Team");
+                    if (!linked.empty()) team = linked.front();
+                }
+                if (team) {
                     world_.set_object(ctrl, "Team", team);
                     append_unique_object(team, "Members", ctrl);
                     world_.event_parms(team, "OnMemberAdded", [&](Function* fn, uint8_t* parms) {
@@ -4243,6 +4262,24 @@ Object* Kismet::resolve_named(Object* var) {
     return nullptr;
 }
 
+// TdGame.SeqVar_AITeam carries no object value in the cooked data; retail
+// resolves its TeamName string against the AITeam actors registered in the
+// TdAIManager. The live teams are level actors here, so the scan goes over
+// the world directly.
+static Object* resolve_ai_team_var(Linker& lk, World& w, Object* var) {
+    Class* var_cls = lk.find_class("TdGame.SeqVar_AITeam");
+    if (!var_cls || !var->is_a(var_cls)) return nullptr;
+    const std::string want = str_field(w, var, "TeamName");
+    if (want.empty()) return nullptr;
+    Class* team_cls = lk.find_class("TdGame.AITeam");
+    if (!team_cls) return nullptr;
+    for (Object* actor : w.actors()) {
+        if (!actor || !actor->is_a(team_cls) || !w.is_live(actor)) continue;
+        if (str_field(w, actor, "TeamName") == want) return actor;
+    }
+    return nullptr;
+}
+
 Object* Kismet::var_object(Object* var) {
     if (!var || !var->props || !var->cls) return nullptr;
     if (Object* named = resolve_named(var)) {
@@ -4254,8 +4291,9 @@ Object* Kismet::var_object(Object* var) {
     Function* fn = vm_.find_function(var, names().make("GetObjectValue"));
     const bool own_getter = fn && fn->outer && fn->outer != seq_var_object_class_;
     if (!own_getter) {
-        if (kprop(var, KObjValue)) return kobject(var, KObjValue);
-        return nullptr;
+        if (kprop(var, KObjValue))
+            if (Object* v = kobject(var, KObjValue)) return v;
+        return resolve_ai_team_var(lk_, world_, var);
     }
     Object* out = nullptr;
     world_.event_parms(

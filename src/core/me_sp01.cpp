@@ -204,11 +204,7 @@ void set_sound_mode(Vm& vm, Frame& f, Object*, uint8_t*) {
     w.set_byte(device, "CurrentMode", mode);
 }
 
-void dynamic_load_object(Vm& vm, Frame& f, Object*, uint8_t* result) {
-    const std::string name = vm.get_str(f);
-    Object* want = vm.get_object(f);
-    const bool may_fail = vm.get_bool(f);
-    vm.finish(f);
+Object* resolve_streamed_object(Vm& vm, const std::string& name) {
     Object* value = vm.linker().find(name);
     if (!value) {
         const size_t dot = name.find('.');
@@ -217,11 +213,31 @@ void dynamic_load_object(Vm& vm, Frame& f, Object*, uint8_t* result) {
             if (streaming->load_asset_package(package)) value = vm.linker().find(name);
         }
     }
+    return value;
+}
+
+void dynamic_load_object(Vm& vm, Frame& f, Object*, uint8_t* result) {
+    const std::string name = vm.get_str(f);
+    Object* want = vm.get_object(f);
+    const bool may_fail = vm.get_bool(f);
+    vm.finish(f);
+    Object* value = resolve_streamed_object(vm, name);
     if (value && want && want->kind == ObjKind::Class && !value->is_a(static_cast<Class*>(want)))
         value = nullptr;
     if (!value)
         vm.log().push_back("DynamicLoadObject(" + name + (may_fail ? ", MayFail" : "") +
                            ") -> None after on-demand package loading");
+    if (result) std::memcpy(result, &value, sizeof value);
+}
+
+// AITemplate.GetClassFromName(string): retail resolves the cooked class
+// reference string through the package streamer; identical resolution to
+// DynamicLoadObject except the result must be a class.
+void td_template_get_class_from_name(Vm& vm, Frame& f, Object*, uint8_t* result) {
+    const std::string name = vm.get_str(f);
+    vm.finish(f);
+    Object* value = resolve_streamed_object(vm, name);
+    if (value && value->kind != ObjKind::Class) value = nullptr;
     if (result) std::memcpy(result, &value, sizeof value);
 }
 
@@ -405,6 +421,17 @@ void td_ai_set_move_target(Vm& vm, Frame& f, Object* self, uint8_t*) {
     Object* previous = w.get_object(self, "MoveTarget");
     if (previous) w.set_object(self, "OldMoveTarget", previous);
     w.set_object(self, "MoveTarget", target);
+}
+
+// TdAIController.IsWalkingToNode is a pure retail native whose PC body is not
+// available. Cooked callers (UpdatePawnFocus) use it to prefer path-node
+// focus while the pawn is advancing toward a move target; since full route
+// following is not simulated here, the move target the AI scripts assign is
+// the closest faithful state, and it correctly reads false for combat
+// movement, which never sets one.
+void td_ai_is_walking_to_node(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    vm.finish(f);
+    if (r) put_bool(r, vm.world && vm.world->get_object(self, "MoveTarget") != nullptr);
 }
 
 // PC 0x01171a70, the shared ease helper: linear interpolation toward the
@@ -615,9 +642,12 @@ void register_pc_startup(Vm& vm) {
         {"Tp.TpSystemBase.Get", online_subsystem},
         {"Ts.TsSystem.GetTsSystem", get_ts},
         {"Ts.TsSystem.SetTsSystem", set_ts},
+        {"TdGame.TdBotPawn.OnContentLoaded", empty_no_parm_native},
+        {"TdGame.AITemplate.GetClassFromName", td_template_get_class_from_name},
         {"TdGame.TdAIController.SetBestAnchor", empty_no_parm_native},
         {"TdGame.TdAIController.UpdateAnchor", empty_no_parm_native},
         {"TdGame.TdAIController.SetMoveTarget", td_ai_set_move_target},
+        {"TdGame.TdAIController.IsWalkingToNode", td_ai_is_walking_to_node},
         {"TdGame.TdBotPawn.InitMoveObjects", td_bot_init_move_objects},
         {"TdGame.TdBotPawn.UpdateWalkingState", td_bot_update_walking_state},
         {"TdGame.TdBotPawn.IsBusyCrouching", td_bot_is_busy_crouching},

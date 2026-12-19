@@ -3,6 +3,7 @@
 // VM errors and missing natives. The test is gated on ME_SP01_DATA/STAGE like
 // the other SP01 receipts; without retail data it passes vacuously.
 #include <cstdlib>
+#include <cstring>
 #include <string>
 
 #include "core/kismet.h"
@@ -12,6 +13,13 @@
 using namespace amr;
 
 namespace {
+
+int read_int_prop(World& w, Object* o, const char* name) {
+    Property* p = w.prop_of(o, name);
+    int v = 0;
+    if (p && p->pk == PropKind::Int) std::memcpy(&v, o->props + p->offset, 4);
+    return v;
+}
 
 int live_count(World& w, const char* type) {
     auto* cls = w.linker().find_class(type);
@@ -146,6 +154,105 @@ TEST(me_sp01_td_factories_spawn_possessed_bots_and_helicopter) {
             if (player_pri) CHECK(!call_valid(game.pawn, player_pri, true));
         }
     }
+
+    for (const auto& err : w.event_errors()) std::printf("    event-error %dx %s\n", err.second, err.first.c_str());
+    for (const auto& miss : rt.vm->missing_natives()) std::printf("    missing-native %s\n", miss.c_str());
+    CHECK(w.event_errors().empty());
+    CHECK(rt.vm->missing_natives().empty());
+}
+
+// Behavioral coverage for the AI combat natives: once a bot faces the player
+// inside its weapon's combat range, the per-tick enemy tracking on the AI
+// controller must produce the distances/directions the scripts consume, and
+// the firing-state classification must follow the PC rules (combat range at
+// 800 units with the default combat weapon table).
+TEST(me_sp01_bot_combat_distances_and_firing_state) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_SP01_STAGE");
+    if (!data && !stage) return;
+    CHECK(data && stage);
+    if (!data || !stage) return;
+    const std::string root(stage);
+    const auto levels = sp01::read_levels(root + "/zone0.levels");
+    MeRuntime rt;
+    sp01::boot(rt, data, root + "/plain", levels, "FRA");
+    sp01::Session session(rt);
+    session.prepare(levels, root);
+    const auto game = session.start();
+    CHECK(game.error.empty());
+    auto& w = session.scene.world;
+    auto& k = *w.kismet();
+
+    auto* base = w.linker().find_class("Engine.SeqAct_ActorFactory");
+    for (auto* seq : k.sequences())
+        for (auto* node : k.sequence_objects(seq))
+            if (base && node && node->cls && node->is_a(base)) k.activate_input(node, 0);
+
+    PadSample pad;
+    pad.dt = 1.f / 60;
+    for (int i = 0; i < 120; ++i) CHECK(session.tick(pad));
+
+    Object* bot = nullptr, *ctrl = nullptr;
+    auto* bot_cls = w.linker().find_class("TdGame.TdBotPawn");
+    for (const auto& pair : k.spawned())
+        if (pair.pawn && pair.controller && bot_cls && pair.pawn->is_a(bot_cls)) {
+            bot = pair.pawn;
+            ctrl = pair.controller;
+            break;
+        }
+    CHECK(bot != nullptr && ctrl != nullptr && game.pawn != nullptr);
+    if (!bot || !ctrl || !game.pawn) return;
+
+    // The factory spawn chain must equip the bots: SetupTemplate is designed
+    // by retail as a multi-phase setup re-invoked from streaming completion
+    // callbacks, ending with the inventory, weapon selection and combat
+    // senses populated.
+    int teams = 0, weapons = 0, total = 0, fully_setup = 0;
+    for (const auto& pair : k.spawned()) {
+        if (!pair.controller) continue;
+        ++total;
+        if (w.get_object(pair.controller, "Team")) ++teams;
+        if (w.get_object(pair.pawn, "MyWeapon") || w.get_object(pair.pawn, "Weapon")) ++weapons;
+        if (read_int_prop(w, pair.pawn, "SetupTemplateCount") >= 4) ++fully_setup;
+    }
+    std::printf("    combat-setup controllers=%d teams=%d weapons=%d setup-complete=%d\n",
+                total, teams, weapons, fully_setup);
+    CHECK(total >= 20);
+    CHECK(weapons >= 20);
+    CHECK(teams >= 1);
+    CHECK(fully_setup >= 20);
+
+    // Put the bot 800 units in front of the player (inside the default
+    // CombatRange_Max=3000, outside the 240000 near threshold squared) and
+    // make the player its enemy.
+    const Vec3 pp = w.get_vec(game.pawn, "Location");
+    w.set_vec(bot, "Location", {pp.x + 800.f, pp.y, pp.z});
+    w.set_object(ctrl, "Enemy", game.pawn);
+    for (int i = 0; i < 30; ++i) CHECK(session.tick(pad));
+
+    const float dist_sq = w.get_float(ctrl, "EnemyDistanceSq");
+    const float dist = w.get_float(ctrl, "EnemyDistance");
+    const float dist2d = w.get_float(ctrl, "EnemyDistance2d");
+    const Vec3 dir = w.get_vec(ctrl, "EnemyDir");
+    std::printf("    enemy-tracking sq=%.1f dist=%.1f dist2d=%.1f dir=(%.3f,%.3f,%.3f) mood=%d range=%d\n",
+                dist_sq, dist, dist2d, dir.x, dir.y, dir.z,
+                int(w.get_byte(bot, "FiringMood")), int(w.get_byte(bot, "FiringRange")));
+    std::printf("    burst min=%d max=%d delay=(%.2f,%.2f)\n",
+                read_int_prop(w, bot, "CurrentBurstMin"), read_int_prop(w, bot, "CurrentBurstMax"),
+                w.get_float(bot, "BurstDelayMin"), w.get_float(bot, "BurstDelayMax"));
+
+    // The enemy vector maintenance runs in PostSuperTick every tick.
+    CHECK(dist_sq > 700.f*700.f && dist_sq < 900.f*900.f);
+    CHECK(dist > 700.f && dist < 900.f);
+    CHECK(dist2d > 700.f && dist2d < 900.f);
+    // Direction bot -> enemy is -X here, normalized.
+    CHECK(dir.x < -0.95f);
+    CHECK(dir.z > -0.2f && dir.z < 0.2f);
+    // The firing-state classification populated the burst table from the
+    // equipped weapon.
+    CHECK(read_int_prop(w, bot, "CurrentBurstMin") >= 1);
+    CHECK(read_int_prop(w, bot, "CurrentBurstMax") >= read_int_prop(w, bot, "CurrentBurstMin"));
+    CHECK(w.get_float(bot, "BurstDelayMin") > 0.f);
 
     for (const auto& err : w.event_errors()) std::printf("    event-error %dx %s\n", err.second, err.first.c_str());
     for (const auto& miss : rt.vm->missing_natives()) std::printf("    missing-native %s\n", miss.c_str());
