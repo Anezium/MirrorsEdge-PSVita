@@ -4,7 +4,9 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <cstring>
 #include <limits>
+#include <map>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -13,6 +15,7 @@
 
 #include "core/material.h"
 #include "core/me_runtime.h"
+#include "core/me_sp01.h"
 #include "core/texture.h"
 #include "host/vsk_write.h"
 #include "vita/alice_file.h"
@@ -26,6 +29,7 @@ namespace {
 struct Part {
     std::string file;
     Object* object = nullptr;
+    std::vector<Object*> attachments;
     SkelMesh source;
     vita::AliceMesh runtime;
 };
@@ -34,16 +38,20 @@ struct Actor {
     std::string name;
     std::vector<Part> parts;
     std::vector<Object*> sets;
+    std::set<std::string> clip_names;
+    std::map<std::string, std::string> clip_files;
+    bool require_locomotion = true;
+    float verification_radius = 400.f;
 };
 
 std::string asset_id(Object* obj) {
     return obj->package->name() + "-" + std::to_string(obj->export_index + 1);
 }
 
-void discover(Linker& lk, Actor& faith, Actor& celeste) {
+void discover(Linker& lk, Actor& faith, Actor& celeste, bool sp01 = false) {
     for (size_t i = 0; i < lk.packages().size(); ++i) {
         const auto& package = lk.packages()[i]->name();
-        if (package != "TdGame" && package != "Tutorial_p") continue;
+        if (!sp01 && package != "TdGame" && package != "Tutorial_p") continue;
         for (auto* obj : lk.package_exports(i)) {
             if (!obj || !obj->cls || (obj->flags & RF_ClassDefaultObject)) continue;
             if (obj->cls->name == names().make("SkeletalMesh")) {
@@ -57,9 +65,229 @@ void discover(Linker& lk, Actor& faith, Actor& celeste) {
             // upper body. The similarly named *_Faith set is third person.
             if (name.rfind("as_c1p_", 0) == 0 || name == "as_bf_sp00_celeste_character1p" ||
                 name == "as_cs_sp03_intro_faith1p") faith.sets.push_back(obj);
-            if (name.rfind("as_ai_celeste_unarmed", 0) == 0) celeste.sets.push_back(obj);
+            if (name.rfind("as_ai_celeste_unarmed", 0) == 0 ||
+                (sp01 && name == "as_cs_sp01_baghandoff_celeste")) celeste.sets.push_back(obj);
         }
     }
+}
+
+Object* object_property(Object* obj, const char* name) {
+    if (!obj || !obj->cls || !obj->props) return nullptr;
+    Property* p = obj->cls->find_prop(names().make(name));
+    if (!p || (p->pk != PropKind::Object && p->pk != PropKind::Component && p->pk != PropKind::Class))
+        return nullptr;
+    Object* out = nullptr;
+    std::memcpy(&out, obj->props + p->offset, sizeof out);
+    return out;
+}
+
+std::string string_property(Object* obj, const char* name) {
+    if (!obj || !obj->cls || !obj->props) return {};
+    Property* p = obj->cls->find_prop(names().make(name));
+    if (!p || p->pk != PropKind::Str) return {};
+    return str_get(*reinterpret_cast<ScriptArray*>(obj->props + p->offset));
+}
+
+bool exported_asset(Object* obj) {
+    return obj && obj->package && obj->export_index >= 0;
+}
+
+Object* export_by_path(Linker& lk, const std::string& path) {
+    if (path.empty()) return nullptr;
+    for (Object* obj : lk.objects())
+        if (exported_asset(obj) && obj->path() == path) return obj;
+    return nullptr;
+}
+
+Object* asset_property(Linker& lk, Object* obj, const char* name) {
+    if (Object* direct = object_property(obj, name)) {
+        const std::string path = direct->path();
+        if (Object* resolved = export_by_path(lk, path)) return resolved;
+        return direct;
+    }
+    return export_by_path(lk, string_property(obj, name));
+}
+
+struct Sp01FactoryAssets {
+    Object* patrol_body = nullptr;
+    Object* patrol_head2 = nullptr;
+    Object* patrol_head4 = nullptr;
+    Object* patrol_head5 = nullptr;
+    Object* swat_body = nullptr;
+    Object* helicopter = nullptr;
+    Object* patrol_set = nullptr;
+    Object* swat_set = nullptr;
+    int patrol_head2_count = 0;
+    int patrol_head4_count = 0;
+    int patrol_head5_count = 0;
+    int swat_count = 0;
+    int helicopter_count = 0;
+    int unexpected = 0;
+};
+
+Class* class_value(Object* obj) {
+    return obj && obj->kind == ObjKind::Class ? static_cast<Class*>(obj) : nullptr;
+}
+
+Object* template_asset(Linker& lk, Class* tmpl, const char* name) {
+    return tmpl && tmpl->cdo ? asset_property(lk, tmpl->cdo, name) : nullptr;
+}
+
+Object* canonical_export(Linker& lk, Object* obj) {
+    if (!obj || exported_asset(obj)) return obj;
+    const std::string path = obj->path();
+    for (Object* candidate : lk.objects())
+        if (candidate != obj && exported_asset(candidate) && candidate->path() == path)
+            return candidate;
+    return obj;
+}
+
+void record_patrol(Sp01FactoryAssets& out, Linker& lk, Class* tmpl, int head) {
+    Object* mesh = template_asset(lk, tmpl, "SkeletalMesh");
+    Object* additional = template_asset(lk, tmpl, "AdditionalSkeletalMesh");
+    Object* sets = template_asset(lk, tmpl, "AnimationSets");
+    if (!out.patrol_body) out.patrol_body = mesh;
+    if (!out.patrol_set) out.patrol_set = sets;
+    Object** slot = head == 2 ? &out.patrol_head2 : head == 4 ? &out.patrol_head4 : &out.patrol_head5;
+    if (!*slot) *slot = additional;
+    int* count = head == 2 ? &out.patrol_head2_count : head == 4 ? &out.patrol_head4_count : &out.patrol_head5_count;
+    ++*count;
+    if (mesh != out.patrol_body || additional != *slot || sets != out.patrol_set) ++out.unexpected;
+}
+
+Sp01FactoryAssets inspect_sp01_factories(Linker& lk) {
+    Sp01FactoryAssets out;
+    auto* bot_factory = lk.find_class("TdGame.SeqAct_TdActorFactory");
+    auto* helicopter_factory = lk.find_class("TdGame.TdActorFactoryHelicopter");
+    if (!bot_factory || !helicopter_factory) throw std::runtime_error("SP01 factory classes are not linked");
+    for (Object* obj : lk.objects()) {
+        if (!obj || !obj->package || obj->export_index < 0) continue;
+        if (obj->package->name() == "Edge_Pt2_Spt" && obj->is_a(bot_factory)) {
+            Class* tmpl = class_value(object_property(obj, "BotTemplate"));
+            if (tmpl)
+                if (Class* canonical = lk.find_class(tmpl->path())) tmpl = canonical;
+            const std::string path = tmpl ? tmpl->path() : std::string();
+            if (path == "TdGame.AITemplate_PatrolCop") record_patrol(out, lk, tmpl, 2);
+            else if (path == "TdGame.AITemplate_PatrolCop2") record_patrol(out, lk, tmpl, 4);
+            else if (path == "TdGame.AITemplate_PatrolCop3") record_patrol(out, lk, tmpl, 5);
+            else if (path == "TdGame.AITemplate_Assault") {
+                Object* mesh = template_asset(lk, tmpl, "SkeletalMesh");
+                Object* sets = template_asset(lk, tmpl, "AnimationSets");
+                if (!out.swat_body) out.swat_body = mesh;
+                if (!out.swat_set) out.swat_set = sets;
+                ++out.swat_count;
+                if (mesh != out.swat_body || sets != out.swat_set) ++out.unexpected;
+            } else {
+                ++out.unexpected;
+            }
+        }
+        if (obj->package->name() == "Edge_Pt2_Spt" && obj->is_a(helicopter_factory)) {
+            Object* mesh = asset_property(lk, obj, "HelicopterSkeletalMesh");
+            if (!out.helicopter) out.helicopter = mesh;
+            ++out.helicopter_count;
+            if (mesh != out.helicopter) ++out.unexpected;
+        }
+    }
+    if (out.patrol_head2_count != 10 || out.patrol_head4_count != 6 || out.patrol_head5_count != 4 ||
+        out.swat_count != 1 || out.helicopter_count != 1 || out.unexpected)
+        throw std::runtime_error("unexpected SP01 factory template census");
+    out.patrol_body = canonical_export(lk, out.patrol_body);
+    out.patrol_head2 = canonical_export(lk, out.patrol_head2);
+    out.patrol_head4 = canonical_export(lk, out.patrol_head4);
+    out.patrol_head5 = canonical_export(lk, out.patrol_head5);
+    out.swat_body = canonical_export(lk, out.swat_body);
+    out.helicopter = canonical_export(lk, out.helicopter);
+    out.patrol_set = canonical_export(lk, out.patrol_set);
+    out.swat_set = canonical_export(lk, out.swat_set);
+    const std::pair<const char*, Object*> refs[] = {
+        {"patrol_body", out.patrol_body}, {"patrol_head2", out.patrol_head2},
+        {"patrol_head4", out.patrol_head4}, {"patrol_head5", out.patrol_head5},
+        {"swat_body", out.swat_body}, {"helicopter", out.helicopter},
+        {"patrol_set", out.patrol_set}, {"swat_set", out.swat_set},
+    };
+    for (const auto& [label, obj] : refs) {
+        if (!obj) throw std::runtime_error(std::string("SP01 factory reference missing: ") + label);
+        if (!exported_asset(obj))
+            throw std::runtime_error(std::string("SP01 factory reference is not an export: ") + label +
+                                     " path=" + obj->path() +
+                                     " package=" + (obj->package ? obj->package->name() : std::string("none")) +
+                                     " export_index=" + std::to_string(obj->export_index));
+    }
+    return out;
+}
+
+constexpr float kBindPosTol = 1e-3f;
+constexpr float kBindRotTol = 1e-5f;
+
+bool finite_xform(const BoneXform& x) {
+    return std::isfinite(x.pos.x) && std::isfinite(x.pos.y) && std::isfinite(x.pos.z) &&
+           std::isfinite(x.rot.x) && std::isfinite(x.rot.y) && std::isfinite(x.rot.z) &&
+           std::isfinite(x.rot.w);
+}
+
+bool same_skeleton(const SkelMesh& body, const SkelMesh& part, std::string* report) {
+    if (part.bones.size() != body.bones.size()) {
+        *report = "skeleton mismatch: part has " + std::to_string(part.bones.size()) +
+                  " bones, body " + std::to_string(body.bones.size());
+        return false;
+    }
+    for (size_t i = 0; i < part.bones.size(); ++i) {
+        const SkelBone& a = body.bones[i];
+        const SkelBone& b = part.bones[i];
+        const std::string at = "skeleton mismatch at bone " + std::to_string(i) + ": ";
+        if (a.name != b.name || a.parent != b.parent || !finite_xform(a.ref) || !finite_xform(b.ref)) {
+            *report = at + b.name;
+            return false;
+        }
+        const float dx = a.ref.pos.x - b.ref.pos.x, dy = a.ref.pos.y - b.ref.pos.y,
+                    dz = a.ref.pos.z - b.ref.pos.z;
+        const float dp = std::sqrt(dx * dx + dy * dy + dz * dz);
+        const float dq = std::fabs(a.ref.rot.x * b.ref.rot.x + a.ref.rot.y * b.ref.rot.y +
+                                   a.ref.rot.z * b.ref.rot.z + a.ref.rot.w * b.ref.rot.w);
+        if (!(dp <= kBindPosTol) || !(dq >= 1.0f - kBindRotTol)) {
+            *report = at + b.name + " bind differs";
+            return false;
+        }
+    }
+    return true;
+}
+
+void merge_part(SkelMesh* body, const SkelMesh& part) {
+    std::string error;
+    if (!same_skeleton(*body, part, &error)) throw std::runtime_error(error);
+    const size_t base_vertex = body->vertices.size();
+    if (base_vertex + part.vertices.size() > 0xFFFF)
+        throw std::runtime_error("merged vertex count exceeds 16-bit indices");
+    for (const SkelVertex& v : part.vertices) body->vertices.push_back(v);
+    const uint32_t base_index = uint32_t(body->indices.size());
+    for (uint16_t i : part.indices) body->indices.push_back(uint16_t(size_t(i) + base_vertex));
+    std::map<int32_t, int32_t> material_slot;
+    for (SkelSection s : part.sections) {
+        s.first_index += base_index;
+        if (s.material_index >= 0 && size_t(s.material_index) < part.materials.size()) {
+            auto [slot, fresh] = material_slot.emplace(s.material_index, int32_t(body->materials.size()));
+            if (fresh) body->materials.push_back(part.materials[size_t(s.material_index)]);
+            s.material_index = slot->second;
+            s.material = body->materials[size_t(slot->second)];
+        } else {
+            s.material_index = -1;
+            s.material = nullptr;
+        }
+        body->sections.push_back(s);
+    }
+    const Vec3 o = body->bounds_origin, e = body->bounds_extent;
+    float lo[3] = {o.x - e.x, o.y - e.y, o.z - e.z};
+    float hi[3] = {o.x + e.x, o.y + e.y, o.z + e.z};
+    for (size_t i = base_vertex; i < body->vertices.size(); ++i) {
+        const Vec3& p = body->vertices[i].pos;
+        const float c[3] = {p.x, p.y, p.z};
+        for (int k = 0; k < 3; ++k) {
+            lo[k] = std::min(lo[k], c[k]);
+            hi[k] = std::max(hi[k], c[k]);
+        }
+    }
+    body->bounds_origin = {0.5f * (lo[0] + hi[0]), 0.5f * (lo[1] + hi[1]), 0.5f * (lo[2] + hi[2])};
+    body->bounds_extent = {0.5f * (hi[0] - lo[0]), 0.5f * (hi[1] - lo[1]), 0.5f * (hi[2] - lo[2])};
 }
 
 // The upper/lower body share one VAN1 only if bone indices mean exactly the
@@ -85,10 +313,17 @@ struct Cook {
     std::ostringstream report;
     std::ofstream manifest;
     size_t mesh_bytes = 0, anim_bytes = 0, texture_bytes = 0, meshes = 0, clips = 0;
+    size_t sp01_enemy_mesh_bytes = 0, sp01_enemy_texture_bytes = 0;
+    int texture_cap = 512;
+    int active_texture_cap = 512;
+    bool allow_missing_diffuse = false;
+    std::string title;
     float max_delta = 0, max_quantization = 0, max_vertex_error = 0;
 
-    Cook(Linker& linker, const fs::path& pc, const fs::path& output)
-        : lk(linker), dst(output), owners(pc.string(), TexturePlatform::GogPC) {
+    Cook(Linker& linker, const fs::path& pc, const fs::path& output, int cap = 512,
+         std::string title_text = "SP00 GOG 41238 v536/43 LOD0 (host)")
+        : lk(linker), dst(output), owners(pc.string(), TexturePlatform::GogPC), texture_cap(cap),
+          active_texture_cap(cap), title(std::move(title_text)) {
         for (const auto& file : fs::recursive_directory_iterator(pc)) {
             if (file.is_regular_file() && NameTable::lower(file.path().extension().string()) == ".upk")
                 owners.add_pc_owner(file.path().stem().string(), file.path().string());
@@ -97,22 +332,27 @@ struct Cook {
         manifest.exceptions(std::ios::badbit | std::ios::failbit);
         manifest.open(dst / "clips.tsv");
         manifest << "actor\tset\tsequence\tfile\tframes\tseconds\ttracks\tbytes\n";
-        report << "SP00 GOG 41238 v536/43 LOD0 (host)\n";
+        report << title << '\n';
     }
 
     VitaMeshMaterial material(Object* obj) {
         if (!obj) throw std::runtime_error("missing material");
         const auto info = resolve_material(lk, obj);
         auto* tex = info.texture;
-        if (!tex || !tex->package || tex->export_index < 0)
-            throw std::runtime_error(obj->path() + ": missing diffuse (" + info.rule + ")");
+        if (!tex || !tex->package || tex->export_index < 0) {
+            if (!allow_missing_diffuse)
+                throw std::runtime_error(obj->path() + ": missing diffuse (" + info.rule + ")");
+            report << "  " << obj->path() << " -> untextured (" << info.rule << ")\n";
+            return {obj->path(), {}, info.two_sided, info.blend == MaterialBlend::Masked,
+                    info.blend == MaterialBlend::Translucent};
+        }
         const auto id = asset_id(tex);
         report << "  " << obj->path() << " -> " << tex->path() << " " << id << ".vtex\n";
         if (textures.insert(id).second) {
             const auto path = (dst / (id + ".vtex")).string();
             TextureData data, check;
             std::string error;
-            if (!load_texture(tex, owners, 512, &data, &error) ||
+            if (!load_texture(tex, owners, active_texture_cap, &data, &error) ||
                 !write_vita_texture(data, path, &error) || !read_vita_texture(path, &check, &error))
                 throw std::runtime_error(tex->path() + ": " + error);
             if (check.format != data.format || check.mips.empty() || check.mips.size() != data.mips.size())
@@ -129,8 +369,28 @@ struct Cook {
     void mesh(Part& part) {
         std::string error;
         auto& source = part.source;
+        if (!part.object) throw std::runtime_error(part.file + ": missing skeletal mesh object");
         if (!load_skeletal_mesh(lk, part.object, &source, &error))
             throw std::runtime_error(part.file + ": " + error);
+        for (Object* attachment_object : part.attachments) {
+            if (!attachment_object) throw std::runtime_error(part.file + ": missing attachment mesh object");
+            SkelMesh attachment;
+            if (!load_skeletal_mesh(lk, attachment_object, &attachment, &error))
+                throw std::runtime_error(part.file + " attachment " + attachment_object->path() + ": " + error);
+            bool same_frame = attachment.rot_origin[0] == source.rot_origin[0] &&
+                              attachment.rot_origin[1] == source.rot_origin[1] &&
+                              attachment.rot_origin[2] == source.rot_origin[2] &&
+                              attachment.mesh_origin.x == source.mesh_origin.x &&
+                              attachment.mesh_origin.y == source.mesh_origin.y &&
+                              attachment.mesh_origin.z == source.mesh_origin.z;
+            if (!same_frame)
+                throw std::runtime_error(part.file + " attachment frame mismatch: " + attachment_object->path());
+            const size_t before_vertices = source.vertices.size();
+            merge_part(&source, attachment);
+            report << "  merged attachment " << attachment_object->path() << " vertices="
+                   << attachment.vertices.size() << " triangles=" << attachment.indices.size() / 3
+                   << " merged_vertices=" << source.vertices.size() - before_vertices << '\n';
+        }
         std::vector<VitaMeshMaterial> table;
         for (auto* obj : source.materials) table.push_back(material(obj));
         const auto path = (dst / part.file).string();
@@ -194,8 +454,8 @@ struct Cook {
                     const auto p = skin_vertex_position(part.source.vertices[i], palette);
                     const auto q = vita::skin_position_neon(part.runtime.skin_stream[i], palette);
                     const auto src = skin_vertex_position(part.source.vertices[i], original);
-                    if (!(std::abs(p.x - root.x) < 400 && std::abs(p.y - root.y) < 400 &&
-                          std::abs(p.z - root.z) < 400)) throw std::runtime_error("bad bounds: " + anim.name);
+                    if (!(std::abs(p.x - root.x) < actor.verification_radius && std::abs(p.y - root.y) < actor.verification_radius &&
+                          std::abs(p.z - root.z) < actor.verification_radius)) throw std::runtime_error("bad bounds: " + anim.name);
                     const float delta = std::abs(p.x - q.x) + std::abs(p.y - q.y) + std::abs(p.z - q.z);
                     if (!(delta < 0.005f)) throw std::runtime_error("skinning mismatch: " + anim.name);
                     max_delta = std::max(max_delta, delta);
@@ -219,8 +479,10 @@ struct Cook {
             triangles += part.source.indices.size() / 3;
         }
         bool stand = false, run = false;
+        std::set<std::string> cooked_names;
         const size_t before = clips, bytes = anim_bytes;
         for (auto* obj : actor.sets) {
+            if (actor.clip_names.empty() && !actor.require_locomotion) break;
             AnimSet set;
             std::string error;
             if (!load_anim_set(lk, obj, &set, &error))
@@ -234,9 +496,14 @@ struct Cook {
             report << set.name << " tracks=" << set.bone_names.size()
                    << " sequences=" << set.sequences.size() << '\n';
             for (const auto& seq : set.sequences) {
+                const auto sequence_name = NameTable::lower(seq.name);
+                if (!actor.clip_names.empty() && !actor.clip_names.count(sequence_name)) continue;
                 if (seq.tracks.size() != set.bone_names.size())
                     throw std::runtime_error("track count mismatch: " + seq.name);
-                const auto file = actor.name + "-" + asset_id(seq.object) + ".van";
+                std::string file;
+                const auto fixed = actor.clip_files.find(sequence_name);
+                if (fixed != actor.clip_files.end()) file = fixed->second;
+                else file = actor.name + "-" + asset_id(seq.object) + ".van";
                 const auto path = (dst / file).string();
                 vita::AliceAnim anim;
                 if (!write_vita_anim(skeleton, set, seq, path, &error) ||
@@ -248,13 +515,16 @@ struct Cook {
                 manifest << actor.name << '\t' << set.name << '\t' << seq.name << '\t' << file
                          << '\t' << anim.frames << '\t' << anim.duration << '\t' << anim.tracks.size()
                          << '\t' << anim.file_bytes << '\n';
-                stand |= NameTable::lower(seq.name) == "stand";
-                run |= NameTable::lower(seq.name) == "runfwd";
+                stand |= sequence_name == "stand";
+                run |= sequence_name == "runfwd";
+                cooked_names.insert(sequence_name);
                 anim_bytes += anim.file_bytes;
                 ++clips;
             }
         }
-        if (!stand || !run) throw std::runtime_error(actor.name + ": missing locomotion");
+        if (actor.require_locomotion && (!stand || !run)) throw std::runtime_error(actor.name + ": missing locomotion");
+        for (const auto& wanted : actor.clip_names)
+            if (!cooked_names.count(wanted)) throw std::runtime_error(actor.name + ": missing clip " + wanted);
         report << actor.name << " meshes=" << actor.parts.size() << " bones=" << skeleton.bones.size()
                << " vertices=" << vertices << " triangles=" << triangles
                << " sets=" << actor.sets.size() << " sequences=" << clips - before
@@ -262,7 +532,7 @@ struct Cook {
                << " texture_bytes=" << texture_bytes - vtx << '\n';
     }
 
-    void finish() {
+    void finish(bool sp01 = false) {
         manifest.close();
         report << "\nmeshes=" << meshes << " sequences=" << clips << " textures=" << textures.size()
                << "\nVSK1=" << mesh_bytes << " VAN1=" << anim_bytes << " VTX1=" << texture_bytes
@@ -270,19 +540,130 @@ struct Cook {
                << "\nverified=3 poses per clip per mesh, max local translation L1=" << max_quantization
                << ", max source vs VAN1 vertex L1=" << max_vertex_error
                << ", max CPU vs portable NEON L1=" << max_delta << '\n';
+        constexpr size_t enemy_budget = 8ull * 1024ull * 1024ull;
+        const size_t enemy_total = sp01_enemy_mesh_bytes + sp01_enemy_texture_bytes;
+        const bool over_budget = sp01 && enemy_total > enemy_budget;
+        if (sp01) {
+            report << "SP01 enemy+helicopter VSK1=" << sp01_enemy_mesh_bytes
+                   << " VTX1=" << sp01_enemy_texture_bytes
+                   << " CDRAM_bytes=" << enemy_total
+                   << " budget=" << enemy_budget
+                   << " budget_result=" << (over_budget ? "FAIL" : "PASS") << '\n';
+        }
         std::ofstream file;
         file.exceptions(std::ios::badbit | std::ios::failbit);
         file.open(dst / "report.txt");
         file << report.str();
         file.close();
+        if (sp01) {
+            file.open(dst / "sp01-characters.txt");
+            file << "SP01 enemy and helicopter character manifest\n"
+                 << "enemy_helicopter_vsk1_bytes=" << sp01_enemy_mesh_bytes << '\n'
+                 << "enemy_helicopter_vtx1_bytes=" << sp01_enemy_texture_bytes << '\n'
+                 << "enemy_helicopter_cdram_bytes=" << enemy_total << '\n'
+                 << "enemy_helicopter_budget_bytes=" << enemy_budget << '\n'
+                 << "budget_result=" << (over_budget ? "FAIL" : "PASS") << '\n'
+                 << "texture_cap=" << texture_cap << "\n\n"
+                 << report.str();
+            file.close();
+        }
         std::puts(report.str().c_str());
+        if (over_budget) throw std::runtime_error("SP01 enemy/helicopter CDRAM budget exceeded");
     }
 };
+
+Object* find_export_path(Linker& lk, const std::string& path, const std::string& preferred_package) {
+    Object* fallback = nullptr;
+    for (size_t i = 0; i < lk.packages().size(); ++i) {
+        for (Object* obj : lk.package_exports(i)) {
+            if (!obj || obj->path() != path) continue;
+            if (!preferred_package.empty() && lk.packages()[i]->name() == preferred_package) return obj;
+            if (!fallback) fallback = obj;
+        }
+    }
+    return fallback;
+}
+
+void configure_enemy_clips(Actor& actor) {
+    actor.clip_names = {"stand", "walkfwd", "runfwd", "standfire", "hitheavyhead"};
+    actor.clip_files = {
+        {"stand", actor.name + "-stand.van"},
+        {"walkfwd", actor.name + "-walk.van"},
+        {"runfwd", actor.name + "-run.van"},
+        {"standfire", actor.name + "-fire.van"},
+        {"hitheavyhead", actor.name + "-hit.van"},
+    };
+}
+
 }  // namespace
 
 int main(int argc, char** argv) try {
+    if (argc == 5 && std::string(argv[1]) == "--sp01") {
+        const std::string data = argv[2], stage = argv[3], output = argv[4];
+        const auto levels = sp01::read_levels(stage + "/zone0.levels");
+        MeRuntime runtime;
+        sp01::boot(runtime, data, stage + "/plain", levels, "INT");
+
+        Actor faith{"faith", {{"faith-upper.vsk"}, {"faith-lower.vsk"}}};
+        Actor celeste{"celeste", {{"celeste.vsk"}}};
+        discover(runtime.linker, faith, celeste, true);
+        faith.require_locomotion = false;
+        celeste.require_locomotion = false;
+        celeste.clip_names = {"sp01_celeste01_loop"};
+        celeste.clip_files["sp01_celeste01_loop"] = "celeste-stand.van";
+
+        const Sp01FactoryAssets assets = inspect_sp01_factories(runtime.linker);
+        Actor patrol{"cop-patrol",
+                     {{"cop-patrol.vsk", assets.patrol_body, {assets.patrol_head2}},
+                      {"cop-patrol-head4.vsk", assets.patrol_body, {assets.patrol_head4}},
+                      {"cop-patrol-head5.vsk", assets.patrol_body, {assets.patrol_head5}}},
+                     {assets.patrol_set}};
+        configure_enemy_clips(patrol);
+        Actor swat{"cop-swat", {{"cop-swat.vsk", assets.swat_body}}, {assets.swat_set}};
+        configure_enemy_clips(swat);
+        Object* helicopter_set = find_export_path(runtime.linker, "AS_SP01_Helicopter.AS_SP01_Helicopter01",
+                                                  "Edge_Pt2_Spt");
+        if (!exported_asset(helicopter_set)) throw std::runtime_error("missing AS_SP01_Helicopter01 export");
+        Actor helicopter{"helicopter", {{"helicopter.vsk", assets.helicopter}}, {helicopter_set}};
+        helicopter.require_locomotion = false;
+        helicopter.verification_radius = 20000.f;
+        helicopter.clip_names = {"sp01_helicopter01_end", "sp01_helicopter01_loop", "sp01_helicopter01_start",
+                                 "sp01_helicopter02_end", "sp01_helicopter02_loop", "sp01_helicopter02_start"};
+        helicopter.clip_files["sp01_helicopter01_loop"] = "helicopter-hover.van";
+
+        Cook cook(runtime.linker, fs::path(data) / "game/TdGame/CookedPC", output, 256,
+                  "SP01 GOG 41238 v536/43 LOD0 (host)");
+        cook.active_texture_cap = 512;
+        cook.actor(faith);
+        cook.actor(celeste);
+        cook.active_texture_cap = 256;
+        const size_t before_mesh = cook.mesh_bytes, before_texture = cook.texture_bytes;
+        cook.actor(patrol);
+        cook.actor(swat);
+        cook.allow_missing_diffuse = true;
+        cook.actor(helicopter);
+        cook.sp01_enemy_mesh_bytes = cook.mesh_bytes - before_mesh;
+        cook.sp01_enemy_texture_bytes = cook.texture_bytes - before_texture;
+        cook.report << "\nSP01 factory census patrol_head2=" << assets.patrol_head2_count
+                    << " patrol_head4=" << assets.patrol_head4_count
+                    << " patrol_head5=" << assets.patrol_head5_count
+                    << " swat=" << assets.swat_count
+                    << " helicopter=" << assets.helicopter_count
+                    << "\npatrol_body=" << assets.patrol_body->path()
+                    << "\npatrol_head2=" << assets.patrol_head2->path()
+                    << "\npatrol_head4=" << assets.patrol_head4->path()
+                    << "\npatrol_head5=" << assets.patrol_head5->path()
+                    << "\nswat_body=" << assets.swat_body->path()
+                    << "\nhelicopter=" << assets.helicopter->path()
+                    << "\npatrol_animset=" << assets.patrol_set->path()
+                    << "\nswat_animset=" << assets.swat_set->path()
+                    << "\nhelicopter_animset=" << helicopter_set->path() << '\n';
+        cook.finish(true);
+        return 0;
+    }
     if (argc != 3) {
-        std::fprintf(stderr, "usage: me_cook_characters <data root> <output directory>\n");
+        std::fprintf(stderr, "usage: me_cook_characters <data root> <output directory>\n"
+                             "       me_cook_characters --sp01 <data root> <sp01 stage> <output directory>\n");
         return 2;
     }
     MeRuntime runtime;
