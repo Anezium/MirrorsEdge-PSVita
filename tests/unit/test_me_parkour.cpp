@@ -942,9 +942,10 @@ static void check_playable_story_roof(const char* data, const char* stage, int h
         auto* runner = current();
         const int run = 24 * scale;
         int landed = -1, slide = -1, gap = -1, roll_press = -1, impact = -1;
+        int ramp_jump = -1, vault_press = -1;
         float launch_side = 0.f, flight_side = 0.f, slide_start = 0.f, impact_pos = 0.f;
-        bool stood = false, recovered = false, fence = false;
-        for (int i = 0; i < 12 * hz; ++i) {
+        bool stood = false, recovered = false, fence = false, vaulted = false;
+        for (int i = 0; i < 14 * hz; ++i) {
             // Steer on the run-up and add a distinct airborne correction.
             pad.lx = 128 + side * (i < run ? 48 : (i > run && landed < 0 ? 64 : 0));
             pad.buttons = i >= run && i < run + 3 * scale ? uint32_t(MeL1) : 0;
@@ -954,6 +955,16 @@ static void check_playable_story_roof(const char* data, const char* stage, int h
             // Tap down in the last part of the fall, before the second roof.
             if (roll && gap >= 0 && roll_press < 0 && location().z < 7700.f) roll_press = i;
             if (roll_press >= 0 && i < roll_press + 3 * scale) pad.buttons = MeL2;
+            // Both side lanes run up two ramps. Jump off the second crest
+            // to clear the fence, then vault the next obstacle on the left.
+            if (side && recovered && ramp_jump < 0 && progress(location()) >= 3860.f) {
+                CHECK(location().z > 7560.f);
+                CHECK(std::hypot(velocity().x, velocity().y) > 400.f);
+                ramp_jump = i;
+            }
+            if (ramp_jump >= 0 && i < ramp_jump + hz) pad.buttons = MeL1;
+            if (side < 0 && fence && vault_press < 0 && progress(location()) > 4550.f) vault_press = i;
+            if (vault_press >= 0 && i < vault_press + 12 * scale) pad.buttons = MeL1;
             CHECK(session.tick(pad));
             CHECK(current() == runner);
             if (current() != runner) return;
@@ -999,7 +1010,13 @@ static void check_playable_story_roof(const char* data, const char* stage, int h
                 }
                 recovered = progress(pos) > 2900.f;
             }
-            if (recovered && side) break;
+            if (i == ramp_jump) CHECK(state == 11);
+            if (ramp_jump >= 0 && pos.x < 15060.f) {
+                fence = true;
+                if (side > 0) break;
+            }
+            if (vault_press >= 0 && state == 9) vaulted = true;
+            if (vaulted && state == 1 && progress(pos) > 5000.f && !w.get_byte(pc, "bIgnoreMoveInput")) break;
             if (recovered && !side && progress(pos) > 4150.f) {
                 // This fence extends 264 units above the roof. Running
                 // straight at its beveled base may not pass through it.
@@ -1011,7 +1028,9 @@ static void check_playable_story_roof(const char* data, const char* stage, int h
             }
         }
         CHECK(landed > run && slide == landed + scale && stood && gap > slide);
-        CHECK(impact > gap && recovered && (side || fence));
+        CHECK(impact > gap && recovered && fence);
+        if (side < 0) CHECK(vaulted && move() == 1 && progress(location()) > 5000.f &&
+                            !w.get_byte(pc, "bIgnoreMoveInput"));
         CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
         CHECK(take_native_export_errors().empty());
     }

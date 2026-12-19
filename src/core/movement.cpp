@@ -987,10 +987,10 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
             (me ? first.normal.z < .08f || first.normal.z >= walkable_floor_z(w, pawn)
                 : first.normal.z < walkable_floor_z(w, pawn));
         Vec3 stepped;
-        // SP01 enables retail extents. A steep bevel still uses ME's wall
-        // slide. The skipped step would discard the path to the contact
-        // and scale the remaining displacement by (1 - hit.time) twice.
-        if (use_retail_extent && (!me || !first.hit || can_step)) {
+        // SP01 enables retail extents, but still needs ATdPawn's step and
+        // wall slide. Projecting each horizontal tick onto a walkable ramp
+        // bleeds speed, and a skipped Alice step drops the approach to a bevel.
+        if (use_retail_extent && !me) {
             slide = slide_move(w, cw, pawn, s, &loc, &vel, delta, true, &first, true);
             if (!slide.retail_stepped) w.set_float(pawn, "fStepUpAccumZ", 0.f);
             else if (!w.is_live(pawn) || w.get_byte(pawn, "Physics") != PHYS_Walking)
