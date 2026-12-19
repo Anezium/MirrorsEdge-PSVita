@@ -419,7 +419,7 @@ TEST(me_parkour_sp00_falling_ledge) {
             check_sp00_falling_ledge(data, alc, hz, drop);
 }
 
-enum class GapPress { EarlyGrab, LastStep, NextStep };
+enum class GapPress { EarlyGrab, LastStep, NextStep, LowerGrab };
 
 static void check_sp00_gap_press(const char* data, const char* alc, int hz, GapPress press) {
     MeRuntime runtime;
@@ -439,12 +439,53 @@ static void check_sp00_gap_press(const char* data, const char* alc, int hz, GapP
     auto state = [&] { return w.get_byte(pawn, "MovementState"); };
     for (int i = 0; i < hz; ++i) step();
     const bool early = press == GapPress::EarlyGrab;
-    w.set_vec(pawn, "Location", {-2120.f, early ? -7893.f : -7886.f, 5915.f});
+    const bool lower = press == GapPress::LowerGrab;
+    const float y = lower ? -7938.f : early ? -7893.f : -7886.f;
+    w.set_vec(pawn, "Location", {-2120.f, y, 5915.f});
     w.set_rot(pawn, "Rotation", {});
     w.set_rot(pawn, "DesiredRotation", {});
     w.set_rot(game.player_controller, "Rotation", {});
     CHECK(place_pawn_on_floor(w, pawn));
     for (int i = 0; i < 4; ++i) step();
+    if (lower) {
+        // Below the sprint gate the same L press cannot reach the roof.
+        // At 60 Hz one sample sees the higher trim, but the pawn is
+        // already below hanging height before the hands can line up.
+        pad.ly = 40;
+        for (int i = 0; i < 6 * hz && position().x + w.get_vec(pawn, "Velocity").x * pad.dt < -920.f; ++i)
+            step();
+        pad.buttons = MeL1;
+        step();
+        CHECK(state() == 11);
+        CHECK_NEAR(position().x, -918.57f, 1.f);
+        CHECK_NEAR(w.get_vec(pawn, "Velocity").x, 351.14f, 1.f);
+        bool high = false;
+        for (int i = 1; i < 4 * hz && state() != 3; ++i) {
+            pad.buttons = i < 58 * hz / 60 ? MeL1 : 0u;
+            step();
+            if (state() == 14 && w.get_vec(pawn, "MoveLedgeLocation").z > 5700.f) {
+                high = true;
+                CHECK(position().z < 5760.f - 92.8f - 2.f);
+            }
+        }
+        CHECK(high == (hz == 60));
+        CHECK(state() == 3);
+        CHECK_NEAR(w.get_vec(pawn, "MoveLedgeLocation").z, 5413.f, .1f);
+        CHECK_NEAR(position().z, 5413.f - 92.8f, .1f);
+        pad.ly = 128;
+        pad.buttons = 0;
+        for (int i = 0; i < hz / 2; ++i) step();
+        CHECK(state() == 3);
+        const float held_z = position().z;
+        // DropDown runs after the hand release. Let its script timer fire.
+        for (int i = 0; i < hz / 2; ++i) {
+            pad.buttons = i < hz / 6 ? MeL2 : 0u;
+            step();
+        }
+        CHECK(state() == 2 && position().z < held_z && w.get_vec(pawn, "Velocity").z < 0);
+        CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
+        return;
+    }
     pad.ly = 0;
     // At ~580 u/s the final supported step ends at x = -884.82.
     // Run the same approach and move only the L edge by one pad tick.
@@ -496,7 +537,7 @@ TEST(me_parkour_sp00_gap_press) {
     const char* alc = std::getenv("ME_SP00_ALC");
     if (!data || !alc) return;
     for (int hz : {30, 60})
-        for (auto press : {GapPress::EarlyGrab, GapPress::LastStep, GapPress::NextStep})
+        for (auto press : {GapPress::EarlyGrab, GapPress::LastStep, GapPress::NextStep, GapPress::LowerGrab})
             check_sp00_gap_press(data, alc, hz, press);
 }
 
