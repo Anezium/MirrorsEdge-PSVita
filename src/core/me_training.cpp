@@ -173,6 +173,17 @@ void retain_me_training_assets(World& world) {
             if (auto* skel = world.get_object(component, "SkeletalMesh")) assets.push_back(skel);
         }
     }
+    // Both the template and Kismet supply animation sets. Several actions
+    // share one set, so keep each clip only once across all challenges.
+    std::vector<Object*> retained_sets;
+    auto retain_set = [&](Object* set) {
+        if (!set || std::find(retained_sets.begin(), retained_sets.end(), set) != retained_sets.end())
+            return;
+        retained_sets.push_back(set);
+        const auto sequences = apt::property(set, "Sequences");
+        for (int j = 0; j < sequences.array().num; ++j)
+            if (auto* seq = sequences.element(j).object()) assets.push_back(seq);
+    };
     // AnimationSets is a fixed array of strings on AITemplate.
     const auto* sets = world.prop_of(cls->cdo, "AnimationSets");
     if (!sets || sets->pk != PropKind::Str || sets->elem_size != sizeof(ScriptArray))
@@ -181,11 +192,16 @@ void retain_me_training_assets(World& world) {
         ScriptArray path;
         std::memcpy(&path, cls->cdo->props + sets->offset + i * sets->elem_size, sizeof path);
         if (!path.data || path.num <= 1) continue;
-        auto* set = lk.find(str_get(path), "AnimSet");
-        if (!set) continue;
-        const auto sequences = apt::property(set, "Sequences");
-        for (int j = 0; j < sequences.array().num; ++j)
-            if (auto* seq = sequences.element(j).object()) assets.push_back(seq);
+        retain_set(lk.find(str_get(path), "AnimSet"));
+    }
+    // The front disarm replaces both of Faith's ordinary weapon sets
+    // with the partner-specific first- and third-person clips.
+    if (auto* action = lk.find_class("TdGame.SeqAct_TdAddAdditionalAnimSets")) {
+        for (auto* op : lk.objects()) {
+            if (!op || op->cls != action || !op->props) continue;
+            const auto extra = apt::property(op, "AnimationSets");
+            for (int j = 0; j < extra.array().num; ++j) retain_set(extra.element(j).object());
+        }
     }
     animtree_retain_native_assets(lk, assets, "TdTutorial", true);
 }

@@ -103,7 +103,9 @@ bool uses_stock_action_handler(const Object* op) {
     const auto& cls = op->cls->path();
     // TdLookAtPoint uses the active input pin to distinguish registration
     // from release. It must run while bHasImpulse is still set.
-    if (cls == "TdGame.SeqAct_TdActivateLookAtPoint" || cls == "TdGame.SeqAct_TdAiInitiateAttack")
+    if (cls == "TdGame.SeqAct_TdActivateLookAtPoint" ||
+        cls == "TdGame.SeqAct_TdAiInitiateAttack" ||
+        cls == "TdGame.SeqAct_TdGiveFullReactionEnergy")
         return true;
     if ((cls == "Engine.SeqAct_AttachToActor" || cls == "Engine.SeqAct_Teleport") &&
         op->package && op->package->name() == "Tutorial_p") return true;
@@ -1350,6 +1352,7 @@ void Kismet::dispatch_action_handlers(Object* op) {
     const auto& cls = op->cls->path();
     if (targets.empty() && ((!retail && cls == "Engine.SeqAct_Teleport") ||
                             cls == "TdGame.SeqAct_TdAiInitiateAttack" ||
+                            cls == "TdGame.SeqAct_TdGiveFullReactionEnergy" ||
                             cls == "AliceGame.SeqAct_ToggleDoomGameBreakable" ||
                             cls == "AliceGame.SeqAct_TriggerBlockPuzzle" ||
                             cls == "AliceGame.SeqAct_AssembleBlock"))

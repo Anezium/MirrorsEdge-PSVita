@@ -299,6 +299,12 @@ void get_custom_animation(Vm& vm, Frame& f, Object* pawn, uint8_t* result) {
     if (result) std::memcpy(result, &seq, sizeof seq);
 }
 
+void set_slot_blend_out_time(Vm& vm, Frame& f, Object* node, uint8_t*) {
+    const float seconds = vm.get_float(f);
+    vm.finish(f);
+    vm.world->set_float(node, "PendingBlendOutTime", seconds);
+}
+
 void set_custom_anims_blend_out_time(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
     const auto type = vm.get_byte(f);
     const float seconds = vm.get_float(f);
@@ -307,7 +313,7 @@ void set_custom_anims_blend_out_time(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
     auto& w = *vm.world;
     for (auto* key : {slots[type].first, slots[type].third})
         if (auto* node = key ? w.get_object(pawn, key) : nullptr)
-            w.set_float(node, "CurrentPendingBlendOutTime", seconds);
+            w.set_float(node, "PendingBlendOutTime", seconds);
 }
 
 void play_custom_anim(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
@@ -1441,6 +1447,20 @@ void advance_precise(World& w, Object* pawn, Object* move, float dt) {
     }
 }
 
+void tick_move_timer(World& w, Object* move, float dt) {
+    // TdMove 0x011f2cf0 dispatches the script timer before advancing age.
+    const float timer = w.get_float(move, "Timer");
+    if (timer > 0.f) {
+        // Nine 30 Hz steps can leave a few nanoseconds on a 0.3 s vault.
+        // Another precise-location tick at the target would zero its exit speed.
+        const float left = timer - dt;
+        const bool expired = left < 1.e-6f;
+        w.set_float(move, "Timer", expired ? 0.f : left);
+        if (expired) w.event(move, "OnTimer");
+    }
+    w.set_float(move, "MoveActiveTime", w.get_float(move, "MoveActiveTime") + dt);
+}
+
 void tick_move(World& w, Object* pawn, float dt) {
     if (!pawn || !(dt > 0)) return;
     auto* move = active_move(w, pawn);
@@ -1457,17 +1477,7 @@ void tick_move(World& w, Object* pawn, float dt) {
         if (gravity_time < dt) w.set_float(pawn, "GravityModifier", 1.f);
     }
     sample_speed(w, pawn, dt);
-    // TdMove 0x011f2cf0 dispatches the script timer before advancing age.
-    const float timer = w.get_float(move, "Timer");
-    if (timer > 0.f) {
-        // Nine 30 Hz steps can leave a few nanoseconds on a 0.3 s vault.
-        // Another precise-location tick at the target would zero its exit speed.
-        const float left = timer - dt;
-        const bool expired = left < 1.e-6f;
-        w.set_float(move, "Timer", expired ? 0.f : left);
-        if (expired) w.event(move, "OnTimer");
-    }
-    w.set_float(move, "MoveActiveTime", w.get_float(move, "MoveActiveTime") + dt);
+    tick_move_timer(w, move, dt);
     if (move == active_move(w, pawn) && w.get_byte(pawn, "Physics") == PHYS_Falling) {
         // 0x012b2d73 checks automatic moves before the exit gate. Jump
         // and Falling both inherit this check, including after a walk-off.
@@ -2081,7 +2091,12 @@ bool MeParkourInput::tick(MeWorld& session, const PadSample& sample) {
     const uint8_t physics = w.get_byte(pawn, "Physics");
     const auto origin = w.get_vec(pawn, "Location");
     const LadderQueries queries(session, ladders_);
-    const bool gameplay = w.tick(sample.dt, [&](bool active, float& dt) {
+    // TdPlayerController.UpdateReactionTime updates GameSpeed each tick.
+    // Pad samples and audio use wall time. Apply the previous tick's scale
+    // once to the world, including the melee timer and animation graph.
+    const float dilation = w.get_float(w.world_info(), "TimeDilation");
+    const float game_dt = dilation > 0.f && dilation != 1.f ? sample.dt * dilation : sample.dt;
+    const bool gameplay = w.tick(game_dt, [&](bool active, float& dt) {
         player->begin_frame();
         if (active) {
             player->set_axis("aBaseY", pad_binding_axis(sample.ly, true, .3f));
@@ -2108,6 +2123,12 @@ bool MeParkourInput::tick(MeWorld& session, const PadSample& sample) {
                 if (speed > 0) cable_time = dt - detmath::sqrt(x*x + y*y) / speed;
             }
             tick_move(w, current, dt);
+            // The partner has its own TdMove timer. The melee attack uses
+            // it to open the weapon highlight and the snatch window.
+            auto* ai = w.get_object(w.get_object(w.world_info(), "Game"), "AiTutorialController");
+            auto* partner = w.get_object(ai, "Pawn");
+            if (dt > 0 && partner != current && w.is_live(partner))
+                if (auto* move = active_move(w, partner)) tick_move_timer(w, move, dt);
             if (w.is_live(current)) tick_me_melee(w, current, active_move(w, current));
             if (cable_time > 0 && w.is_live(current) && w.get_byte(current, "MovementState") == 28)
                 check_traversal(session, current, cable_time);
@@ -2173,6 +2194,7 @@ void register_me_parkour_natives(World& world, Vm& vm) {
         {"TdGame.TdPawn.OffsetMeshXY", offset_mesh_xy},
         {"TdGame.TdPawn.GetAverageSpeed", average_speed},
         {"TdGame.TdPawn.PlayCustomAnim", play_custom_anim},
+        {"TdGame.TdAnimNodeSlot.SetBlendOutTime", set_slot_blend_out_time},
         {"TdGame.TdPawn.SetCustomAnimsBlendOutTime", set_custom_anims_blend_out_time},
         {"TdGame.TdPawn.GetCustomAnimation", get_custom_animation},
         {"Engine.Actor.PlaySound", play_sound},

@@ -1798,6 +1798,19 @@ void dispatch_notifies(AnimTreeRuntime::Impl* im, Object* node, Object* seq_obje
     fire_range();
 }
 
+void cache_node_sequence(AnimTreeRuntime::Impl* im, size_t ni, Name name, Object* sequence) {
+    // TdMove_BotMelee.GetAnimationLenght reads AnimSeq.SequenceLength
+    // synchronously in StartMove. Publish the resolved object on the live
+    // sequence node as well as in the native cache, including on removal.
+    auto* node = im->nodes[ni];
+    if ((sequence || im->node_sequences[ni] || im->node_sequence_name[ni] != name) &&
+        node && !node->package && im->world->linker().profile() == GameProfile::MirrorsEdge)
+        set_object(node, "AnimSeq", sequence);
+    im->node_sequence_name[ni] = name;
+    im->node_sequences[ni] = sequence;
+    im->sequence_entries[ni] = nullptr;
+}
+
 Object* sequence_for_node(AnimTreeRuntime::Impl* im, int ni) {
     Object* node = node_object(im, ni);
     Name current = read_name(node, im->node_props[size_t(ni)].anim_seq_name);
@@ -1805,9 +1818,7 @@ Object* sequence_for_node(AnimTreeRuntime::Impl* im, int ni) {
         im->node_sequence_name[size_t(ni)] == current)
         return im->node_sequences[size_t(ni)];
     Object* seq = find_sequence_object(im->component, current);
-    im->node_sequence_name[size_t(ni)] = current;
-    im->node_sequences[size_t(ni)] = seq;
-    im->sequence_entries[size_t(ni)] = nullptr;
+    cache_node_sequence(im, size_t(ni), current, seq);
     return seq;
 }
 
@@ -2512,9 +2523,7 @@ bool AnimTreeRuntime::set_anim(Object* node, Name sequence_name) {
     if (impl_->td_player && !sequence_name.none() && !seq_object) return false;
     set_name(node, "AnimSeqName", sequence_name);
     const int ni = node_index(impl_, node);
-    impl_->node_sequence_name[size_t(ni)] = sequence_name;
-    impl_->sequence_entries[size_t(ni)] = nullptr;
-    impl_->node_sequences[size_t(ni)] = seq_object;
+    cache_node_sequence(impl_, size_t(ni), sequence_name, seq_object);
     st->finishing_slot = false;
     st->time = 0.0f;
     st->playing = true;
@@ -3785,10 +3794,8 @@ void animtree_remove_level(World& world, const std::unordered_set<Object*>& remo
             continue;
         }
         for (size_t ni = 0; ni < runtime.node_sequences.size(); ++ni)
-            if (removed.count(runtime.node_sequences[ni])) {
-                runtime.node_sequences[ni] = nullptr;
-                if (ni < runtime.sequence_entries.size()) runtime.sequence_entries[ni] = nullptr;
-            }
+            if (removed.count(runtime.node_sequences[ni]))
+                cache_node_sequence(&runtime, ni, runtime.node_sequence_name[ni], nullptr);
         ++it;
     }
     for (World* other : live_worlds())
