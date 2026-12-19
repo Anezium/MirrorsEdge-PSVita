@@ -339,6 +339,9 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     };
 #endif
     log_line(log, "characters_ms=%.3f total_boot_ms=%.3f", characters_ms, (now_us() - boot_start) / 1000.);
+#ifdef ME_VITA
+    if (live_me && !options.me_audio->start_live_output()) return 1;
+#endif
     unsigned long long last = now_us(), last_tick = last;
     const unsigned long long start = last;
     while (!done) {
@@ -625,13 +628,14 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 const auto audio = options.me_audio->stats();
                 const auto* mix = audio_instance(w.vm());
                 log_line(log, "%s audio voices=%d nonzero_grains=%llu underruns=%llu errors=%d "
-                              "queued=%llu shortage=%llu reprime=%llu steals=%d assets_failed=%d",
+                              "queued=%llu shortage=%llu reprime=%llu steals=%d assets_failed=%d extra=%llu",
                          live_tag, audio.active_voices, (unsigned long long)audio.output.nonzero_grains,
                          (unsigned long long)audio.output.underruns, audio.output.output_errors,
                          (unsigned long long)audio.output.frames_queued,
                          (unsigned long long)audio.output.shortage_grains,
                          (unsigned long long)audio.output.reprime_grains,
-                         mix->mixer().stats().voice_steals, mix->stats().errors);
+                         mix->mixer().stats().voice_steals, mix->stats().errors,
+                         (unsigned long long)audio.extra_frames);
             }
             if (frames % 300 == 0)
                 log_line(log, "%s live frame %d pos %.2f %.2f %.2f yaw %.4f pitch %.4f near %.2f roll %.4f fov_y %.4f",

@@ -651,7 +651,9 @@ bool Sp01VitaSession::boot(const Sp01VitaOptions& options, std::string& error) {
         story_->prepare(levels_, stage_);
         if (options.hud)
             story_->enable_hud(options.language == "FRA" ? MeHudLanguage::FRA : MeHudLanguage::INT);
-        if (!audio_.bind()) {
+        // Offscreen intro and checkpoint ticks run before scene upload. They
+        // advance voices, but must not start the physical port's preroll.
+        if (!audio_.bind(MeAudioBridge::Output::Deferred)) {
             auto* mix = audio_instance(*runtime_.vm);
             error = "SP01 audio bind failed: " + (mix ? mix->error() : std::string("missing mixer"));
             return false;
@@ -721,7 +723,7 @@ void Sp01VitaSession::tick_hud(float dt) {
 }
 
 bool Sp01VitaSession::tick_pad(const PadSample& sample) {
-    if (!started_) return false;
+    if (!started_ || !audio_.start_live_output()) return false;
     const bool active = story_->tick(sample);
     if (active) tick_hud(sample.dt);
     poll_stream_events();

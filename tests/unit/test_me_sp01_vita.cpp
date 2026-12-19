@@ -416,6 +416,12 @@ TEST(me_sp01_vita_death_and_checkpoint_respawn) {
     std::string why;
     if (!session.boot(options, why) || !session.start(why) || !session.advance_to_playable_start(why))
         throw std::runtime_error(why);
+    auto* audio = audio_instance(*session.runtime().vm);
+    CHECK(audio && audio->ready());
+    if (!audio || !audio->ready()) return;
+    audio->flush_output();
+    CHECK(audio->mixer().stats().frames > 0);
+    CHECK_EQ(session.audio().stats().output.frames_submitted, 0u);
     auto& w = session.story().scene.world;
     auto* pc = w.local_player()->controller();
     auto pawn = [&] { return w.get_object(pc, "Pawn"); };
@@ -423,6 +429,8 @@ TEST(me_sp01_vita_death_and_checkpoint_respawn) {
     PadSample pad;
     pad.dt = 1.f / 60;
     for (int i = 0; i < 60; ++i) CHECK(session.tick_pad(pad));
+    audio->flush_output();
+    CHECK_EQ(session.audio().stats().output.frames_submitted, 48000u);
     CHECK(victim && pawn() == victim);
     if (!session.load_characters(why) || !session.capture_characters(why)) throw std::runtime_error(why);
     auto& cast = session.characters();

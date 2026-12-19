@@ -127,6 +127,7 @@ AudioOutStats audio_out_stats() {
     out.opened = last_open;
     out.open_error = fail_open ? -1 : 0;
     out.frames_submitted = s.submitted_frames;
+    out.frames_played = s.consumed_frames;
     out.frames_queued = s.queued_frames;
     out.frames_dropped = s.dropped_frames;
     out.underruns = s.underrun_grains;
@@ -205,6 +206,115 @@ TEST(me_vita_glue_audio_threaded_frames_pause_and_ring_pressure) {
     CHECK(!bridge.pump(1.f / 60));
 }
 
+TEST(me_vita_glue_audio_deferred_boot_still_advances_the_mixer) {
+    amrtest::TempDir bank("me-defer-XXXXXX");
+    std::ofstream(bank.path + "/audio-manifest.txt")
+        << "wave\tTest\tA\tima\t48000\t1\t512\t260\tunused.ima\tsfx\t0\t0\t1\t1\n";
+    Linker linker;
+    Vm vm(linker);
+    World world(linker, vm);
+    MeAudioBridge bridge;
+    CHECK(!bridge.start_live_output());
+    CHECK(bridge.init(bank.path));
+    register_audio_runtime(vm, world);
+    CHECK(bridge.bind(MeAudioBridge::Output::Deferred));
+    for (int i = 0; i < 60; ++i) CHECK(bridge.pump(1.f / 60));
+    CHECK(bridge.start_live_output());
+    CHECK_EQ(audio_instance()->mixer().stats().frames, 48000u);
+    CHECK_EQ(bridge.stats().output.frames_submitted, 0u);
+    CHECK(bridge.pump(1.f / 30));
+    CHECK(bridge.start_live_output());
+    bridge.set_paused(true);
+    CHECK(bridge.pump(1.f / 60));
+    audio_instance()->flush_output();
+    CHECK_EQ(bridge.stats().output.frames_submitted, 2400u);
+    CHECK_EQ(audio_instance()->mixer().stats().frames, 50400u);
+    bridge.shutdown();
+    CHECK(!bridge.start_live_output());
+}
+
+TEST(me_vita_glue_audio_live_reserve_preserves_stereo_and_block_endpoints) {
+    ring.reset();
+    MeLiveAudioSink live;
+    std::vector<int16_t> pcm(2 * kAudioThreadPrerollFrames);
+    for (size_t i = 0; i < pcm.size(); ++i) pcm[i] = int16_t(i);
+    // No resampling until the port has consumed its first grain.
+    live(pcm.data(), 1600);
+    CHECK_EQ(ring.queued_frames(), 1600u);
+    std::vector<int16_t> out(pcm.size());
+    CHECK_EQ(ring.pop(out.data(), 1600), 1600u);
+    CHECK(std::equal(out.begin(), out.begin() + 3200, pcm.begin()));
+
+    for (int n : {1600, 4800}) {
+        for (int i = 0; i < n; ++i) {
+            pcm[2*i] = int16_t(i * 65535 / (n - 1) - 32768);
+            pcm[2*i+1] = int16_t(-1 - pcm[2*i]);
+        }
+        live(pcm.data(), n);
+        const int sent = int(ring.queued_frames());
+        CHECK(sent > n && sent <= n + (n + 191) / 192);
+        CHECK_EQ(ring.pop(out.data(), sent), size_t(sent));
+        CHECK_EQ(out[0], -32768);
+        CHECK_EQ(out[2*sent - 2], 32767);
+        for (int i = 1; i < sent; ++i) {
+            CHECK(out[2*i] >= out[2*i - 2]);
+            CHECK(out[2*i+1] <= out[2*i - 1]);
+            CHECK(std::abs(out[2*i] + out[2*i+1] + 1) <= 1);
+        }
+    }
+}
+
+TEST(me_vita_glue_audio_live_reserve_survives_periodic_long_frames) {
+    // The output drains 1024 frames every 21.33 ms. Every two seconds,
+    // one wall interval exceeds the 50 ms cap. Exercise the measured 54.8 ms
+    // p99 and occasional 115.26 ms outliers. Stress also interleaves larger
+    // hitches at two different periods. Following frames catch up.
+    enum class Timing { Steady, Playtest, Stress };
+    auto run = [](int hz, Timing timing, bool compensate) {
+        ring.reset();
+        std::atomic<uint64_t> extra{0};
+        MeLiveAudioSink live(&extra);
+        int16_t pcm[2 * 2400] = {}, grain[2 * kAudioOutputGrainFrames];
+        const double period = 1000.8 / hz;
+        double wall = 0, next = 0, carry = 0;
+        uint64_t supplied = 0;
+        for (int i = 0; i < 180 * hz; ++i) {
+            const int phase = i % (2 * hz);
+            double dt = period;
+            const bool long_frame = i % (40 * hz) < 2 * hz;
+            double spike = long_frame ? 115.26 : 54.8;
+            if (timing == Timing::Stress)
+                spike = long_frame ? 125. : (i % (22 * hz) < 2 * hz ? 90. : 53.25);
+            if (timing != Timing::Steady && phase == 0) dt = spike;
+            if (timing != Timing::Steady && phase >= 1 && phase <= 12) dt -= (spike - period) / 12;
+            wall += dt;
+            while (next && next <= wall) {
+                ring.pop(grain, kAudioOutputGrainFrames);
+                next += kAudioOutputGrainFrames / 48.;
+            }
+            carry += std::min(dt, 50.) * 48.;
+            const auto frames = size_t(carry);
+            carry -= frames;
+            supplied += frames;
+            if (compensate) live(pcm, frames);
+            else audio_out_push(pcm, frames);
+            if (!next && ring.queued_frames() >= kAudioThreadPrerollFrames) next = wall;
+        }
+        const auto result = ring.stats();
+        CHECK_EQ(result.dropped_frames, 0u);
+        CHECK_EQ(result.submitted_frames, supplied + extra.load());
+        CHECK(result.submitted_frames <= supplied + supplied / 192);
+        if (timing == Timing::Steady) CHECK_EQ(result.submitted_frames, supplied);
+        return result.underrun_grains;
+    };
+    for (int hz : {30, 60}) {
+        CHECK_EQ(run(hz, Timing::Steady, true), 0u);
+        CHECK(run(hz, Timing::Playtest, false) > 0);
+        CHECK_EQ(run(hz, Timing::Playtest, true), 0u);
+        CHECK_EQ(run(hz, Timing::Stress, true), 0u);
+    }
+}
+
 TEST(me_vita_glue_audio_localized_sp00) {
     const char* root = std::getenv("ME_AUDIO_DATA_ROOT");
     const char* banks = std::getenv("ME_AUDIO_BANKS");
@@ -242,6 +352,25 @@ TEST(me_vita_glue_audio_localized_sp00) {
         bool played = false;
         for (int i = 0; i < 12 && !played; ++i) played = audible();
         CHECK(played && bridge.stats().active_voices > 0);
+        // Force a low reserve during the same line. Silence must stay silent
+        // while paused and the extra device frames must not age the voice.
+        CHECK(bridge.start_live_output());
+        const auto initial = audio->mixer().stats().frames;
+        const auto submitted = bridge.stats().output.frames_submitted;
+        for (bool paused : {true, false}) {
+            bridge.set_paused(paused);
+            for (int i = 0; i < 4; ++i) CHECK(bridge.pump(1.f / 30));
+            audio->flush_output();
+            const auto sent = ring.queued_frames();
+            std::vector<int16_t> pcm(sent * 2);
+            CHECK_EQ(ring.pop(pcm.data(), sent), sent);
+            if (paused) CHECK(std::all_of(pcm.begin(), pcm.end(), [](int16_t v) { return v == 0; }));
+            CHECK(bridge.stats().active_voices > 0);
+        }
+        const auto out = bridge.stats();
+        CHECK(out.extra_frames > 0);
+        CHECK_EQ(audio->mixer().stats().frames, initial + 12800);
+        CHECK_EQ(out.output.frames_submitted, submitted + 12800 + out.extra_frames);
         audio->stop_director_cue(id);
         CHECK_EQ(bridge.stats().active_voices, 0);
         CHECK_EQ(bridge.stats().output.frames_dropped, 0u);

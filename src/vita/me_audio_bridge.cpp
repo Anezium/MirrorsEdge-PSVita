@@ -3,11 +3,61 @@
 #include <algorithm>
 #include <cmath>
 
+#include "core/audio_ring.h"
+
 namespace amr::vita {
 namespace {
 // audio_out retains the last successful open in its diagnostics even after
 // close. Track exclusive ownership separately so restarting a world works.
 const MeAudioBridge* port_owner = nullptr;
+}
+
+void MeLiveAudioSink::operator()(const int16_t* stereo, size_t frames) {
+    // The simulation caps a long frame at 50 ms. Even occasional 54 ms
+    // frames can deplete the ring over a long run or while paused. Recover
+    // gently below the normal reserve. At one grain below preroll the
+    // correction is limited to one extra stereo frame per 192 mixed.
+    constexpr size_t max_frames = 4800;  // 100 ms maximum bridge pump
+    constexpr uint32_t expansion_period = 192;
+    constexpr size_t range = kAudioOutputGrainFrames / 2;
+    constexpr size_t target = kAudioThreadPrerollFrames - range;
+    constexpr uint32_t divisor = expansion_period * range;
+    if (!stereo || !frames) return;
+    const auto output = audio_out_stats();
+    if (!output.frames_played || frames < 2 || frames > max_frames) {
+        audio_out_push(stereo, frames);
+        return;
+    }
+    // Hardware consumes in whole grains. Smooth the response so the phase
+    // of the two threads does not cause abrupt block-to-block rate changes.
+    const size_t projected = size_t(output.frames_queued) + frames;
+    const size_t deficit = projected < target ? target - projected : 0;
+    filtered_ = (7 * filtered_ + uint32_t(std::min(deficit, range))) / 8;
+    fraction_ += uint32_t(frames) * filtered_;
+    const size_t extra = fraction_ / divisor;
+    fraction_ %= divisor;
+    if (!extra) {
+        audio_out_push(stereo, frames);
+        return;
+    }
+    // Keep the block endpoints and both channels aligned. Q19 phase fits
+    // 4800 frames in uint32_t. Use Q15 weights so the sum fits in int32_t.
+    constexpr size_t max_extra = (max_frames + expansion_period - 1) / expansion_period;
+    int16_t pcm[2 * (max_frames + max_extra)];
+    const size_t last = frames + extra - 1;
+    const uint32_t step = uint32_t((frames - 1) << 19) / uint32_t(last);
+    uint32_t phase = 0;
+    for (size_t i = 0; i < last; ++i, phase += step) {
+        const auto* src = stereo + 2 * (phase >> 19);
+        const int right = int((phase >> 4) & 32767);
+        const int left = 32768 - right;
+        pcm[2*i]     = int16_t((left * src[0] + right * src[2]) / 32768);
+        pcm[2*i + 1] = int16_t((left * src[1] + right * src[3]) / 32768);
+    }
+    pcm[2*last] = stereo[2*frames - 2];
+    pcm[2*last + 1] = stereo[2*frames - 1];
+    audio_out_push(pcm, last + 1);
+    if (extra_) extra_->fetch_add(extra, std::memory_order_relaxed);
 }
 
 bool MeAudioBridge::init(const std::string& bank_dir, void (*log)(const char*)) {
@@ -22,11 +72,12 @@ bool MeAudioBridge::init(const std::string& bank_dir, void (*log)(const char*)) 
         return false;
     }
     port_owner = this;
+    extra_frames_.store(0, std::memory_order_relaxed);
     audio_set_options(options);
     return true;
 }
 
-bool MeAudioBridge::bind() {
+bool MeAudioBridge::bind(Output output) {
     if (port_owner != this || runtime_) return bound();
     auto* audio = audio_instance();
     if (!audio || !audio->ready()) return false;
@@ -34,9 +85,21 @@ bool MeAudioBridge::bind() {
     // startup; flushing in the frame loop would serialize it with the worker.
     audio->flush_output();
     if (!audio->stats().output_threaded || audio->stats().output_failed) return false;
-    audio->set_output_sink(audio_out_push);
+    if (output == Output::Deferred) audio->set_output_sink({});
+    else audio->set_output_sink(audio_out_push);
     audio->set_group_volume("Master", gain_);
     runtime_ = audio;
+    return true;
+}
+
+bool MeAudioBridge::start_live_output() {
+    if (!bound()) return false;
+    if (!live_output_) {
+        // A sink change drains queued bootstrap commands before publishing
+        // the hardware callback. This is a one-time transition per port.
+        runtime_->set_output_sink(MeLiveAudioSink{&extra_frames_});
+        live_output_ = true;
+    }
     return true;
 }
 
@@ -55,6 +118,7 @@ MeAudioStats MeAudioBridge::stats() const {
     MeAudioStats result;
     result.output = port_owner == this ? audio_out_stats() : final_;
     result.samples_mixed = 2 * result.output.frames_submitted;
+    result.extra_frames = extra_frames_.load(std::memory_order_relaxed);
     if (bound()) {
         const auto& mix = runtime_->mixer().stats();
         result.active_voices = std::max(0, mix.voices_started - mix.voices_finished - mix.voices_stopped);
@@ -76,6 +140,7 @@ void MeAudioBridge::shutdown() {
     audio_set_options(previous_);
     port_owner = nullptr;
     paused_ = false;
+    live_output_ = false;
 }
 
 }  // namespace amr::vita
