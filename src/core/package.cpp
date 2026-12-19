@@ -94,6 +94,14 @@ std::unique_ptr<PackageFile> PackageFile::open(const std::string& path, std::str
         *err = "cannot open " + path;
         return nullptr;
     }
+#if defined(ME_VITA)
+    // Let newlib own the buffer until fclose. AMB1 reads contiguous sections.
+    // With blobs enabled the UPK normally contributes just a 4 KiB summary,
+    // then sparse native reads: avoid fetching 128 KiB for each of those.
+    if ((path.size() >= 4 && path.compare(path.size() - 4, 4, ".amb") == 0) ||
+        !package_body_blob_enabled(context))
+        std::setvbuf(f, nullptr, _IOFBF, 128 * 1024);
+#endif
     std::fseek(f, 0, SEEK_END);
     const long n = std::ftell(f);
     std::fseek(f, 0, SEEK_SET);
@@ -264,26 +272,31 @@ bool PackageFile::read(uint64_t offset, void* dst, size_t n, const ExportEntry* 
     if (context_->profile) zone.emplace(perf::kIo);
     ++context_->io.requests;
     if (!file_ || offset > size_ || n > size_ - offset) return false;
-    if (n > context_->window) {
-        // A whole-file or otherwise large read: no benefit in a window.
-        window_len_ = 0;
-        ActivationCounter read_timer(&context_->io.read_us);
-        if (std::fseek(file_, long(offset), SEEK_SET) != 0) return false;
-        const size_t got = std::fread(dst, 1, n, file_);
-        read_ += uint64_t(got);
-        disk_ += uint64_t(got);
-        context_->io.reads += 1;
-        context_->io.disk_bytes += uint64_t(got);
-        context_->io.served_bytes += uint64_t(got);
-        ++context_->io.hist[size_bucket(n)];
-        return got == n;
-    }
     if (n <= window_len_ && offset >= window_off_ && offset + n <= window_off_ + window_len_) {
         std::memcpy(dst, window_.data() + size_t(offset - window_off_), n);
         read_ += n;
         context_->io.served_bytes += n;
         ++context_->io.window_hits;
         return true;
+    }
+    if (n > context_->window) {
+        // A table/section often starts inside the preceding header window.
+        // Consume its tail and continue at the stdio cursor without a seek.
+        const uint64_t end = window_off_ + window_len_;
+        const bool contiguous = window_len_ && offset >= window_off_ && offset <= end;
+        const size_t prefix = contiguous ? size_t(end - offset) : 0;
+        if (prefix) std::memcpy(dst, window_.data() + size_t(offset - window_off_), prefix);
+        window_len_ = 0;
+        ActivationCounter read_timer(&context_->io.read_us);
+        if (!contiguous && std::fseek(file_, long(offset), SEEK_SET) != 0) return false;
+        const size_t got = std::fread(static_cast<uint8_t*>(dst) + prefix, 1, n - prefix, file_);
+        read_ += uint64_t(prefix + got);
+        disk_ += uint64_t(got);
+        context_->io.reads += 1;
+        context_->io.disk_bytes += uint64_t(got);
+        context_->io.served_bytes += uint64_t(prefix + got);
+        ++context_->io.hist[size_bucket(n - prefix)];
+        return prefix + got == n;
     }
     // A forward read continues a body: pull a whole window, the next 256-byte
     // step is free. A jump (another package or another export area) reads one
@@ -293,6 +306,7 @@ bool PackageFile::read(uint64_t offset, void* dst, size_t n, const ExportEntry* 
     if (!forward) ++context_->io.jump_reads;
     // At least the caller's n, which can be up to the window after a jump.
     size_t ahead = forward ? context_->window : context_->block;
+    if (!offset && n == kSummaryBytes) ahead = n;
     if (run && offset >= window_off_) {
         // Pull a run only at its first byte. A longer tag list extends in
         // short steps, and a backwards archetype lookup stays a jump.
@@ -352,7 +366,8 @@ Package::MapStatus Package::parse_maps(Reader& r, uint64_t base, int32_t limit,
     names_.reserve(size_t(s.name_count));
     for (int32_t i = 0; i < s.name_count; ++i) {
         std::string t = r.fstring();
-        r.u64();  // name flags
+        r.skip(8);  // name flags
+        if (!r.ok()) break;
         names_.push_back(Name{name_table().intern(t), 0});
     }
     if (!r.ok()) { *err = "truncated name map"; return MapStatus::kTruncated; }
@@ -588,14 +603,13 @@ std::unique_ptr<Package> Package::open_stream_raw(const std::string& name, const
         uint64_t want = end > base ? end - base : 0;
         if (want == 0) want = std::min<uint64_t>(p->file_size_, 4096);
         for (;;) {
-            std::vector<uint8_t> tab;
-            tab.resize(size_t(want));
-            if (!p->file_->read(base, tab.data(), tab.size())) {
+            buf.resize(size_t(want));
+            if (!p->file_->read(base, buf.data(), buf.size())) {
                 *err = "short read " + path;
                 return nullptr;
             }
             p->table_bytes_ += want;
-            Reader r(tab.data(), tab.size(), p->summary_.big_endian());
+            Reader r(buf.data(), buf.size(), p->summary_.big_endian());
             std::string why;
             const MapStatus st = p->parse_maps(r, base, int32_t(p->file_size_), &why);
             if (st == MapStatus::kOk) break;
@@ -637,7 +651,8 @@ bool Package::cook_activation(std::vector<uint8_t>* raw,std::string* error) cons
 bool Package::load_activation(std::string* error) {
     BundleImage image;if(!bundle_load('p', name_, file_size_, &image, error, context_->bundles, context_->io))return false;
     auto fail=[&](const char* why){if(error)*error=why;return false;};
-    if(image.size<16)return fail("package index");const auto* b=image.data.get();
+    if (image.size < 16) return fail("package index");
+    const auto* b = image.data.get();
     uint32_t ns=bundle_word(b),base=bundle_word(b+4),nt=bundle_word(b+8),ne=bundle_word(b+12);
     size_t at=16+uint64_t(ne)*4;
     if(ne>1000000||uint64_t(at)+ns+nt>image.size)return fail("package range lengths");
@@ -830,18 +845,20 @@ bool Package::read_instance_prefix(size_t e, std::vector<uint8_t>* bytes) const 
     };
     // Probe window: a wrong layout can walk into the cooked native data, and
     // those bytes must not be pulled into the body prefix.
-    std::vector<uint8_t> win;
+    uint8_t win[512];
+    size_t win_size = 0;
     uint64_t win_off = 0;
     auto u32_win = [&](uint64_t off, uint32_t* v) {
-        if (win.empty() || off < win_off || off + 4 > win_off + win.size()) {
+        if (!win_size || off < win_off || off + 4 > win_off + win_size) {
             if (off + 4 > size) return false;
-            const uint64_t n = std::min<uint64_t>(512, size - off);
-            win.resize(size_t(n));
+            win_size = size_t(std::min<uint64_t>(sizeof win, size - off));
             win_off = off;
-            if (!read_export_bytes(e, size_t(off), win.data(), win.size()))
+            if (!read_export_bytes(e, size_t(off), win, win_size)) {
+                win_size = 0;
                 return false;
+            }
         }
-        const uint8_t* b = win.data() + (off - win_off);
+        const uint8_t* b = win + (off - win_off);
         *v = Reader(b, 4, summary_.big_endian()).u32();
         return true;
     };
@@ -1318,6 +1335,8 @@ void Package::adopt_prepared() {
     if (blob_) blob_->use_context(owner);
 }
 bool Package::prepare_tags(std::string* error, size_t budget) {
+    std::vector<std::pair<const uint8_t*, PreparedTag>> trial;
+    trial.reserve(16);
     const Name structure = name_table().make("StructProperty"), boolean = name_table().make("BoolProperty"),
                byte = name_table().make("ByteProperty");
     for (size_t e = 0; e < exports_.size(); ++e) {
@@ -1338,7 +1357,7 @@ bool Package::prepare_tags(std::string* error, size_t budget) {
         const size_t after = body.pos();
         for (size_t off : {size_t(0), size_t(4), size_t(8), size_t(12), size_t(16)}) {
             Reader r = body; r.seek(after + off);
-            std::vector<std::pair<const uint8_t*, PreparedTag>> trial;
+            trial.clear();
             for (int count = 0; r.ok() && count < 100000; ++count) {
                 const uint8_t* start = r.here(); const size_t at = r.pos();
                 PreparedTag tag; tag.name = read_name(r);
