@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -26,6 +27,17 @@ struct MeNativeState {
     Object* scene_client = nullptr;
     Object* tutorial_message = nullptr;
     float near_clip = 10.f;
+    double hit_flash_time = -1.0;
+};
+
+struct MeHudLiveTelemetry {
+    float health_ratio = 1.f;
+    float hit_flash = 0.f;
+    float reaction_ratio = 0.f;
+    bool enemy_targeted = false;
+    int32_t weapon_ammo = -1;
+    std::string active_objective_id;
+    std::string active_checkpoint;
 };
 
 inline void me_volume_key(std::vector<uint8_t>& key) {
@@ -44,6 +56,7 @@ public:
     GameStartup start();
     bool tick_pad(const PadSample& sample);
     bool player_view(PlayerCameraPOV& view, std::string& error);
+    MeHudLiveTelemetry hud_telemetry();
     float near_clip() const { return state_.near_clip; }
 
     LevelCollisionWorld collision, volumes;

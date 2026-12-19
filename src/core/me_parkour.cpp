@@ -78,8 +78,10 @@ void is_ok_to_jump(Vm& vm, Frame& f, Object*, uint8_t* result) {
 
 void display_hit(Vm& vm, Frame& f, Object*, uint8_t*) {
     vm.finish(f);
-    // Landing impact is purely a HUD/camera effect. The Vita port has no
-    // TdHudEffect rendering yet, but scripts require the native to exist.
+    // Landing and damage impacts are purely HUD/camera effects. Keep the
+    // impulse timestamp for the live HUD telemetry even though the Vita port
+    // has no TdHudEffect overlay renderer yet.
+    if (vm.me_state && vm.world) vm.me_state->hit_flash_time = vm.world->time();
 }
 
 void activate_charged(Vm& vm, Frame& f, Object* effect, uint8_t*) {

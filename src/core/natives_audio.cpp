@@ -69,6 +69,11 @@ void n_PlaySound(Vm& vm, Frame& f, Object* self, uint8_t*) {
     const bool use_location = vm.last_parm_given();
     const bool no_rep_relevant = vm.get_bool(f);
     (void)no_rep_relevant;
+    // The cooked declaration has seven NativeParms; the last optional bool
+    // (occlusion/playback gate in retail) is unread here but must still be
+    // consumed or finish() rejects the call and the caller's event aborts.
+    const bool occlusion_gate = vm.get_bool(f);
+    (void)occlusion_gate;
     vm.finish(f);
     AudioRuntime* a = audio_instance(vm);
     if (!a || !self) return;

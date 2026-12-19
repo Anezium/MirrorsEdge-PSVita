@@ -40,7 +40,7 @@ void init_blob_env(PackageLoadContext& context) {
 }
 
 void note_miss(BodyBlobCounters& counters, const std::string& name, const std::string& why) {
-    if (counters.misses.size() > 240) return;
+    if (counters.misses.size() > 8192) return;
     if (!counters.misses.empty()) counters.misses += ' ';
     counters.misses += name + "(" + why + ")";
     counters.miss_bytes = counters.misses.size();

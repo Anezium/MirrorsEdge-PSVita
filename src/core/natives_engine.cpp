@@ -872,6 +872,45 @@ void n_SetComponentHidden(Vm& vm, Frame& f, Object* self, uint8_t* r) {
              "render components are not simulated; HiddenGame and HiddenEditor are written");
 }
 
+// USkeletalMeshComponent::SetHasPhysicsAssetInstance stores whether the mesh
+// carries a physics asset. No physics asset is instantiated here; the flag is
+// written so scripts read back what they set.
+void n_SetHasPhysicsAssetInstance(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const bool has = vm.get_bool(f);
+    vm.finish(f);
+    if (self && self->props) set_bool_on(self, "bHasPhysicsAssetInstance", has);
+    log_once(vm, "Engine.SkeletalMeshComponent.SetHasPhysicsAssetInstance",
+             "physics assets are not instantiated; the flag is written");
+}
+
+// UPrimitiveComponent::SetActorCollision: this cook's declaration has exactly
+// two bool parameters (no AlwaysCheckCollision). Retail applies the flags to
+// the component and its owner actor.
+void n_PrimitiveSetActorCollision(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const bool collide = vm.get_bool(f);
+    const bool block = vm.get_bool(f);
+    vm.finish(f);
+    if (!self || !self->props) return;
+    set_bool_on(self, "CollideActors", collide);
+    set_bool_on(self, "BlockActors", block);
+    if (Object* owner = W(vm, f).get_object(self, "Owner")) {
+        set_bool_on(owner, "bCollideActors", collide);
+        set_bool_on(owner, "bBlockActors", block);
+    }
+}
+
+// UPrimitiveComponent::RigidBodyIsAwake queries the physics body's sim state.
+// No rigid body is ever simulated in this runtime, so nothing is awake; the
+// answer makes TdPickup.CheckForRigidBodySleepState take the same at-rest
+// path retail reaches once a dropped weapon finishes tumbling.
+void n_RigidBodyIsAwake(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    const Name bone = vm.get_name(f);
+    vm.finish(f);
+    (void)bone;
+    (void)self;
+    if (r) put_bool(r, false);
+}
+
 // UPrimitiveComponent::SetBlockRigidBody (SUB_827AA8F0): stores the flag, then
 // tells the physics body. There is no physics body here.
 void n_SetBlockRigidBody(Vm& vm, Frame& f, Object* self, uint8_t* r) {
@@ -1634,6 +1673,24 @@ bool remove_skeletal_attachment(Object* mesh, Object* component,
                                 std::vector<Object*>* pending = nullptr);
 
 void attachments_add(Object* skel, Object* component, Name bone);
+
+// USkeletalMeshComponent::IsComponentAttached: whether the given component is
+// attached to this skeletal mesh component. The runtime tracks the skeletal
+// attachment parent of every attached component; the optional bone filter is
+// not kept, so a matching parent answers true regardless of the bone.
+void n_IsComponentAttached(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Object* component = vm.get_object(f);
+    const Name bone = vm.get_name(f);
+    vm.finish(f);
+    (void)bone;
+    bool attached = false;
+    if (self && component)
+        attached = W(vm, f).skeletal_attachment(component).parent == self;
+    if (r) put_bool(r, attached);
+    log_once(vm, "Engine.SkeletalMeshComponent.IsComponentAttached",
+             "the optional bone name filter is not tracked; the answer is true for any bone "
+             "as long as the component is attached to this skeletal mesh");
+}
 
 void n_AttachComponentToSocket(Vm& vm, Frame& f, Object* self, uint8_t*) {
     Object* component = vm.get_object(f);
@@ -6068,6 +6125,41 @@ void n_LineOfSightTo(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (r) put_bool(r, los);
 }
 
+// AController::RouteCache_Empty reports whether the navigation route cache
+// holds any nodes. This runtime never builds routes, but the answer still
+// reads the scripted array so any path the scripts do store is honored.
+void n_RouteCacheEmpty(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    vm.finish(f);
+    bool empty = true;
+    if (self && self->props)
+        if (Property* rc = class_prop(self, "RouteCache"))
+            if (rc->pk == PropKind::Array)
+                empty = reinterpret_cast<const ScriptArray*>(self->props + rc->offset)->num == 0;
+    if (r) put_bool(r, empty);
+}
+
+// AController::CanSeeByPoints: a point-to-point visibility query used by the
+// AI scripts to test whether the last-seen position is observable from the
+// bot's viewpoint. Retail walks the navigation visibility; this runtime has
+// no nav mesh, so the same world-geometry trace used by LineOfSightTo is the
+// closest faithful test.
+void n_CanSeeByPoints(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Vec3 view{}, target{};
+    vm.get_struct(f, &view, sizeof view);
+    vm.get_struct(f, &target, sizeof target);
+    Rot3 rotation{};
+    vm.get_struct(f, &rotation, sizeof rotation);
+    vm.finish(f);
+    (void)rotation;
+    (void)self;
+    CollisionHit hit;
+    const bool blocked = trace_geometry(&hit, target, view, Vec3{0, 0, 0});
+    if (r) put_bool(r, !blocked);
+    log_once(vm, "Engine.Controller.CanSeeByPoints",
+             "the trace hits the level's world geometry only; nav-mesh fast visibility lines "
+             "are not available in this runtime");
+}
+
 bool reached_destination_test(World& w, Object* self, Object* goal) {
     if (!goal || !self) return false;
     const Vec3 dir = vec_sub(w.get_vec(goal, "Location"), w.get_vec(self, "Location"));
@@ -7089,6 +7181,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.Pawn.IsHumanControlled", n_IsHumanControlled),
         NATIVE_CASE("Engine.SkeletalMeshComponent.AttachComponent", n_AttachComponent),
         NATIVE_CASE("Engine.SkeletalMeshComponent.AttachComponentToSocket", n_AttachComponentToSocket),
+        NATIVE_CASE("Engine.SkeletalMeshComponent.IsComponentAttached", n_IsComponentAttached),
         NATIVE_CASE("Engine.SkeletalMeshComponent.DetachComponent", n_DetachSkeletalComponent),
         NATIVE_CASE("Engine.Actor.Trace", n_Trace),
         NATIVE_CASE("Engine.Actor.FindSpot", n_FindSpot),
@@ -7180,6 +7273,13 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.InterpActor.SetShadowParentOnAllAttachedComponents",
                     n_SetShadowParentOnAllAttachedComponents),
         NATIVE_CASE("Engine.PrimitiveComponent.SetBlockRigidBody", n_SetBlockRigidBody),
+        NATIVE_CASE("Engine.PrimitiveComponent.SetActorCollision", n_PrimitiveSetActorCollision),
+        NATIVE_CASE("Engine.PrimitiveComponent.RigidBodyIsAwake", n_RigidBodyIsAwake),
+        NATIVE_CASE("Engine.SkeletalMeshComponent.SetHasPhysicsAssetInstance", n_SetHasPhysicsAssetInstance),
+        NATIVE_CASE("Engine.PrimitiveComponent.SetRBPosition", n_SetRBPosition),
+        NATIVE_CASE("Engine.PrimitiveComponent.SetRBRotation", n_SetRBRotation),
+        NATIVE_CASE("Engine.PrimitiveComponent.SetRBAngularVelocity", n_SetRBAngularVelocity),
+        NATIVE_CASE("Engine.PrimitiveComponent.SetTraceBlocking", n_ComponentSetTraceBlocking),
         NATIVE_CASE("Engine.MeshComponent.GetNumElements", n_GetNumElements),
         NATIVE_CASE("Engine.GameEffectSpeedController.QueueReset", n_QueueReset),
         NATIVE_CASE("Engine.PrimitiveComponent.SetHidden", n_SetComponentHidden),
@@ -7282,6 +7382,8 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.Actor.SetRelativeRotation", n_SetRelativeRotation),
         NATIVE_CASE("Engine.Actor.ReattachComponent", n_ReattachComponent),
         NATIVE_CASE("Engine.Controller.LineOfSightTo", n_LineOfSightTo),
+        NATIVE_CASE("Engine.Controller.CanSeeByPoints", n_CanSeeByPoints),
+        NATIVE_CASE("Engine.Controller.RouteCache_Empty", n_RouteCacheEmpty),
         NATIVE_CASE("Engine.Controller.MoveToward", n_MoveToward),
         NATIVE_CASE("Engine.Controller.ActorReachable", n_ActorReachable),
         NATIVE_CASE("Engine.Controller.BeyondFogDistance", n_BeyondFogDistance),

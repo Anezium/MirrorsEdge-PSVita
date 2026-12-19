@@ -265,6 +265,9 @@ private:
     Object* factory_create_actor(Object* factory, const Vec3& loc, const Rot3& rot, Object* op);
     void ai_move_to_actor_activated(Object* op, int input_index);
     bool ai_move_to_actor_update(Object* op, float dt, bool* produced_output);
+    void td_play_sound_activated(Object* op, int input_index);
+    void crossfade_music_activated(Object* op, int input_index);
+    bool crossfade_music_update(Object* op, bool* produced_output);
 
     void write_link_property(Object* op, Property* prop, const std::vector<Object*>& objs,
                              const std::vector<int>& ints, const std::vector<float>& floats,

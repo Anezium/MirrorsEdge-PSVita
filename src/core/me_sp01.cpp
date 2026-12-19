@@ -204,11 +204,7 @@ void set_sound_mode(Vm& vm, Frame& f, Object*, uint8_t*) {
     w.set_byte(device, "CurrentMode", mode);
 }
 
-void dynamic_load_object(Vm& vm, Frame& f, Object*, uint8_t* result) {
-    const std::string name = vm.get_str(f);
-    Object* want = vm.get_object(f);
-    const bool may_fail = vm.get_bool(f);
-    vm.finish(f);
+Object* resolve_streamed_object(Vm& vm, const std::string& name) {
     Object* value = vm.linker().find(name);
     if (!value) {
         const size_t dot = name.find('.');
@@ -217,11 +213,31 @@ void dynamic_load_object(Vm& vm, Frame& f, Object*, uint8_t* result) {
             if (streaming->load_asset_package(package)) value = vm.linker().find(name);
         }
     }
+    return value;
+}
+
+void dynamic_load_object(Vm& vm, Frame& f, Object*, uint8_t* result) {
+    const std::string name = vm.get_str(f);
+    Object* want = vm.get_object(f);
+    const bool may_fail = vm.get_bool(f);
+    vm.finish(f);
+    Object* value = resolve_streamed_object(vm, name);
     if (value && want && want->kind == ObjKind::Class && !value->is_a(static_cast<Class*>(want)))
         value = nullptr;
     if (!value)
         vm.log().push_back("DynamicLoadObject(" + name + (may_fail ? ", MayFail" : "") +
                            ") -> None after on-demand package loading");
+    if (result) std::memcpy(result, &value, sizeof value);
+}
+
+// AITemplate.GetClassFromName(string): retail resolves the cooked class
+// reference string through the package streamer; identical resolution to
+// DynamicLoadObject except the result must be a class.
+void td_template_get_class_from_name(Vm& vm, Frame& f, Object*, uint8_t* result) {
+    const std::string name = vm.get_str(f);
+    vm.finish(f);
+    Object* value = resolve_streamed_object(vm, name);
+    if (value && value->kind != ObjKind::Class) value = nullptr;
     if (result) std::memcpy(result, &value, sizeof value);
 }
 
@@ -405,6 +421,126 @@ void td_ai_set_move_target(Vm& vm, Frame& f, Object* self, uint8_t*) {
     Object* previous = w.get_object(self, "MoveTarget");
     if (previous) w.set_object(self, "OldMoveTarget", previous);
     w.set_object(self, "MoveTarget", target);
+}
+
+// TdWeapon.LOINotify's cooked script stub is empty and its retail native body
+// is not published; the notification is incidental to the combat scripts
+// (no caller consumes a result), so it is consumed and dropped.
+void td_weapon_loi_notify(Vm& vm, Frame& f, Object*, uint8_t*) {
+    vm.get_object(f);
+    vm.finish(f);
+}
+
+// TdPawn.CanDropWeapon's PC exec wrapper only forwards to the virtual at
+// vtable+0x448 whose body is not published. Its TossWeapon caller uses it to
+// pick the drop position: when true the weapon leaves from the hand joint,
+// when false it is left at the pawn's feet. Pawns that die holding a weapon
+// (the only retail death path that reaches TossWeapon, since TossWeapon
+// returns early without a TdWeapon) take the joint branch, so true is the
+// faithful answer for every caller that can reach it.
+void td_pawn_can_drop_weapon(Vm& vm, Frame& f, Object*, uint8_t* result) {
+    vm.finish(f);
+    if (result) put_bool(result, true);
+}
+
+// TdBotPawn.SetAnchor is the native anchor setter; retail assigns the pawn's
+// navigation anchor and snaps it onto the node. Anchors are not path-followed
+// in this runtime, but the assignment itself is scripted state the combat
+// reset logic depends on.
+void td_bot_set_anchor(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Object* anchor = vm.get_object(f);
+    vm.finish(f);
+    vm.world->set_object(self, "Anchor", anchor);
+}
+
+// AITeam.RemoveMember is the mirror of the spawn-time member insertion: the
+// controller leaves the team's Members array, then the scripted
+// OnMemberRemoved event runs (it resets the team once its last member is
+// gone). Retail marks it native; the array bookkeeping is the whole body.
+void td_ai_team_remove_member(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Object* controller = vm.get_object(f);
+    vm.finish(f);
+    auto& w = *vm.world;
+    if (Property* members = w.prop_of(self, "Members")) {
+        auto* arr = reinterpret_cast<ScriptArray*>(self->props + members->offset);
+        constexpr size_t size = sizeof(Object*);
+        for (int32_t i = 0; i < arr->num; ++i) {
+            Object* entry = nullptr;
+            std::memcpy(&entry, static_cast<uint8_t*>(arr->data) + size_t(i) * size, size);
+            if (entry != controller) continue;
+            uint8_t* slot = static_cast<uint8_t*>(arr->data) + size_t(i) * size;
+            std::memmove(slot, slot + size, size_t(arr->num - i - 1) * size);
+            array_resize(*arr, arr->num - 1, int32_t(size));
+            break;
+        }
+    }
+    w.event_parms(self, "OnMemberRemoved", [&](Function*, uint8_t*) {});
+}
+
+// TdAIManager.SetLastSeenLocation is a pure retail native. Its cooked callers
+// (AITeam.NoticedEnemy) pass the spotted enemy pawn, and the consumer
+// (TdAIController.TestLastKnownLocationVisible) reads the manager's
+// LastSeenLocation vector and resets it through CheckedLastSeenLocation, so
+// the native records the enemy's current position on the manager and marks
+// it unchecked; the optional second parameter is not passed by any caller in
+// this cook.
+void td_ai_set_last_seen_location(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Object* enemy = vm.get_object(f);
+    Vec3 override_loc{};
+    vm.get_struct(f, &override_loc, sizeof override_loc);
+    const bool has_override = vm.last_parm_given();
+    vm.finish(f);
+    auto& w = *vm.world;
+    Vec3 loc = override_loc;
+    if (!has_override && enemy) loc = w.get_vec(enemy, "Location");
+    w.set_vec(self, "LastSeenLocation", loc);
+    w.set_bool(self, "CheckedLastSeenLocation", false);
+}
+
+// TdAIManager.GetNumberOfFriendsWithinRadius2D is a pure retail native whose
+// body is not published. Its only cooked caller (TriggerVO) passes a bot's
+// controller, the bot's location and a radius, then compares the count
+// against per-voice-over minimum-friend thresholds, so it measures how many
+// AI allies stand near the speaker. Mirror's Edge fields a single hostile
+// faction per encounter, so friends of a bot are the other live bot pawns;
+// the 2D in the name excludes the vertical axis from the radius test.
+void td_ai_friends_within_radius2d(Vm& vm, Frame& f, Object*, uint8_t* result) {
+    Object* controller = vm.get_object(f);
+    Vec3 center{};
+    vm.get_struct(f, &center, sizeof center);
+    const float radius = vm.get_float(f);
+    vm.finish(f);
+    int32_t count = 0;
+    auto& w = *vm.world;
+    auto* bot_class = vm.linker().find_class("TdGame.TdBotPawn");
+    Object* own_pawn = controller ? w.get_object(controller, "Pawn") : nullptr;
+    if (bot_class && radius > 0.f) {
+        size_t next = 0;
+        for (;;) {
+            Object* pawn = w.next_actor_of_class(bot_class, &next);
+            if (!pawn) break;
+            if (pawn == own_pawn || !w.is_live(pawn)) continue;
+            int32_t health = 0;
+            if (Property* hp = w.prop_of(pawn, "Health"))
+                std::memcpy(&health, pawn->props + hp->offset, sizeof health);
+            if (health <= 0) continue;
+            const Vec3 loc = w.get_vec(pawn, "Location");
+            const float dx = loc.x - center.x, dy = loc.y - center.y;
+            if (dx * dx + dy * dy <= radius * radius) ++count;
+        }
+    }
+    if (result) std::memcpy(result, &count, sizeof count);
+}
+
+// TdAIController.IsWalkingToNode is a pure retail native whose PC body is not
+// available. Cooked callers (UpdatePawnFocus) use it to prefer path-node
+// focus while the pawn is advancing toward a move target; since full route
+// following is not simulated here, the move target the AI scripts assign is
+// the closest faithful state, and it correctly reads false for combat
+// movement, which never sets one.
+void td_ai_is_walking_to_node(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    vm.finish(f);
+    if (r) put_bool(r, vm.world && vm.world->get_object(self, "MoveTarget") != nullptr);
 }
 
 // PC 0x01171a70, the shared ease helper: linear interpolation toward the
@@ -615,9 +751,18 @@ void register_pc_startup(Vm& vm) {
         {"Tp.TpSystemBase.Get", online_subsystem},
         {"Ts.TsSystem.GetTsSystem", get_ts},
         {"Ts.TsSystem.SetTsSystem", set_ts},
+        {"TdGame.TdBotPawn.OnContentLoaded", empty_no_parm_native},
+        {"TdGame.AITemplate.GetClassFromName", td_template_get_class_from_name},
         {"TdGame.TdAIController.SetBestAnchor", empty_no_parm_native},
         {"TdGame.TdAIController.UpdateAnchor", empty_no_parm_native},
         {"TdGame.TdAIController.SetMoveTarget", td_ai_set_move_target},
+        {"TdGame.TdAIController.IsWalkingToNode", td_ai_is_walking_to_node},
+        {"TdGame.TdWeapon.LOINotify", td_weapon_loi_notify},
+        {"TdGame.TdPawn.CanDropWeapon", td_pawn_can_drop_weapon},
+        {"TdGame.TdAIManager.GetNumberOfFriendsWithinRadius2D", td_ai_friends_within_radius2d},
+        {"TdGame.TdAIManager.SetLastSeenLocation", td_ai_set_last_seen_location},
+        {"TdGame.AITeam.RemoveMember", td_ai_team_remove_member},
+        {"TdGame.TdBotPawn.SetAnchor", td_bot_set_anchor},
         {"TdGame.TdBotPawn.InitMoveObjects", td_bot_init_move_objects},
         {"TdGame.TdBotPawn.UpdateWalkingState", td_bot_update_walking_state},
         {"TdGame.TdBotPawn.IsBusyCrouching", td_bot_is_busy_crouching},
@@ -969,6 +1114,12 @@ void Session::stream_changed(const StreamingEvent& change) {
     w.capture_volume_model_bounds(w.actors());
     for (const auto& pkg : w.linker().packages())
         if (pkg && pkg->name() == name) pkg->release_bytes();
+}
+
+MeHudLiveTelemetry Session::hud_telemetry() {
+    MeHudLiveTelemetry out = scene.hud_telemetry();
+    out.active_checkpoint = active_checkpoint();
+    return out;
 }
 
 std::string Session::active_checkpoint() const {
