@@ -105,6 +105,48 @@ void check_sp00_arc(int hz, int run_ticks, const char* data, const char* alc) {
 }
 }  // namespace
 
+TEST(me_parkour_sp00_component_reactivates_motion_candidate) {
+    const char* data = std::getenv("ME_SP00_DATA");
+    const char* alc = std::getenv("ME_SP00_ALC");
+    if (!data && !alc) return;
+    CHECK(data && alc);
+    if (!data || !alc) return;
+    MeRuntime runtime;
+    if (!runtime.boot(data, "INT", [](const auto&) {}, MeRuntime::Use::PrepareWorld))
+        throw std::runtime_error("SP00 collision boot failed");
+    MeWorld session(runtime);
+    std::string why;
+    if (!session.prepare(alc, why)) throw std::runtime_error(why);
+    auto* pawn = session.start().pawn;
+    auto& w = session.world;
+    auto* cls = runtime.linker.find_class("Engine.CylinderComponent");
+    CHECK(pawn && cls);
+    if (!pawn || !cls) return;
+    auto* cylinder = runtime.vm->new_object(cls, pawn, names().make("MotionTestCylinder"));
+    w.set_object(cylinder, "Owner", pawn);
+    w.set_object(pawn, "CollisionComponent", cylinder);
+    CHECK(pawn && cylinder && w.get_object(cylinder, "Owner") == pawn);
+    if (!pawn || !cylinder) return;
+    auto* fn = runtime.linker.find_function(cylinder->cls, names().make("SetActorCollision"));
+    auto native = fn ? w.vm().native_of(fn) : nullptr;
+    CHECK(native);
+    if (!native) return;
+    auto toggle = [&](bool enabled) {
+        const uint8_t args[] = {uint8_t(enabled ? EX_True : EX_False), EX_True, EX_EndFunctionParms};
+        Frame frame{};
+        frame.node = fn;
+        frame.object = cylinder;
+        frame.code = args;
+        frame.code_size = sizeof args;
+        native(*runtime.vm, frame, cylinder, nullptr);
+        CHECK(w.get_bool(pawn, "bCollideActors") == enabled);
+        const auto& candidates = w.motion_candidates();
+        CHECK((std::find(candidates.begin(), candidates.end(), pawn) != candidates.end()) == enabled);
+    };
+    toggle(false);  // Populate the snapshot while the owner is excluded.
+    toggle(true);   // No tick, spawn or Kismet activation to refresh it.
+}
+
 TEST(me_parkour_sp00_jump_trajectories) {
     const char* data = std::getenv("ME_SP00_DATA");
     const char* alc = std::getenv("ME_SP00_ALC");

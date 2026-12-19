@@ -931,7 +931,7 @@ void n_PrimitiveSetActorCollision(Vm& vm, Frame& f, Object* self, uint8_t*) {
     set_bool_on(self, "CollideActors", collide);
     set_bool_on(self, "BlockActors", block);
     if (Object* owner = W(vm, f).get_object(self, "Owner")) {
-        set_bool_on(owner, "bCollideActors", collide);
+        W(vm, f).set_bool(owner, "bCollideActors", collide);
         set_bool_on(owner, "bBlockActors", block);
     }
 }
