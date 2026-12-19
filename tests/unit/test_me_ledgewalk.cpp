@@ -247,9 +247,31 @@ void check_ledgewalk(const char* data, const char* alc, int hz) {
         CHECK_NEAR(v.y, 0, .1);
         CHECK(turn == 4 ? v.x < 0 : v.x > 0);
         if (turn == 3) {
-            // Near head-on the wall meets a low step. Steer diagonally
-            // over it while still pushing into the wall.
+            // Locate the riser from this approach, then probe either side
+            // of its lip by one 60 Hz tick of tangential travel.
+            const auto body = actor_shape(w, pawn).half_extent;
+            auto sweep = [&](Vec3 from, Vec3 to) {
+                SweepHit out;
+                CHECK(session.collision.sweep_cylinder(from, to, body.x, body.z, &out));
+                return out;
+            };
+            const auto side = sweep(before, {before.x + 4.f, before.y, before.z});
+            CHECK(side.actor && side.normal.x < -.99f);
+            auto drop = [&](float offset, float lift) {
+                const float x = side.location.x + offset;
+                return sweep({x, before.y, before.z + lift}, {x, before.y, before.z - 1.f});
+            };
+            const auto top = drop(.022f, 37.f);
+            CHECK(top.actor == side.actor && top.normal.z > .99f);
+            CHECK_NEAR(top.location.z - before.z, 32.f, .01);
+            CHECK_NEAR(drop(-.022f, 37.f).location.z, before.z, .01);
+            CHECK_NEAR(drop(.022f, 4.f).location.z, before.z, .01);  // already below the lip
+
+            // Climb before steering diagonally. A bigger lateral input
+            // would hide a stall at the wall with the stick held forward.
             play(forward, hz - 1);
+            CHECK_NEAR(pos().z - before.z, 32.f, .01);
+            CHECK(pawn_movement_info(pawn).on_floor && w.get_vec(pawn, "Velocity").x > 0.f);
             auto diagonal = forward;
             diagonal.lx = 192;
             for (int i = 0; i < 2*hz && state() == 1; ++i) play(diagonal);
