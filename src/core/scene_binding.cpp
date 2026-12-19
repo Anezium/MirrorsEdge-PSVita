@@ -149,9 +149,14 @@ SceneBindingPlan::SceneBindingPlan(const std::vector<SceneBinding>& bindings)
 
 const std::vector<SceneBindingState>& SceneBindingPlan::sync(World& w, const StreamingState* stream) {
     const auto& actors = w.actors();
+    const uint64_t actor_rev = w.actor_list_revision();
     for (size_t i = 0; i < bindings_.size(); ++i) {
         const auto& b = bindings_[i];
         auto& target = targets_[i];
+        if (stream && generation_ == w.generation() && target.component_path.empty() &&
+            target.miss_revision == actor_rev) {
+            continue;
+        }
         Object* a = target.slot < actors.size() ? actors[target.slot] : nullptr;
         Object* c = mesh_component(a);
         if (generation_ != w.generation() || !c || c->outer != a ||
@@ -161,9 +166,13 @@ const std::vector<SceneBindingState>& SceneBindingPlan::sync(World& w, const Str
             a = resolve_actor(b, w, &target.slot);
             c = mesh_component(a);
             if (!a || !c || c->outer != a || !a->outer || c->path() != b.component ||
-                a->outer->path() != b.level) continue;
+                a->outer->path() != b.level) {
+                target.miss_revision = actor_rev;
+                continue;
+            }
             for (Object* o = c; o && target.component_path.size() < 64; o = o->outer)
                 target.component_path.push_back(o->name);
+            target.miss_revision = ~uint64_t(0);
         }
         states_[i] = binding_state(b, w, stream, a, c);
     }

@@ -38,6 +38,7 @@ private:
     struct Target {
         size_t slot = 0;
         std::vector<Name> component_path;
+        uint64_t miss_revision = ~uint64_t(0);
     };
     std::vector<SceneBinding> bindings_;
     std::vector<Target> targets_;
