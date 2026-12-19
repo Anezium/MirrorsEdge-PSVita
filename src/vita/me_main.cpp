@@ -257,6 +257,8 @@ bool render_sp01(FILE* file, amr::MeProfile& profile, amr::MeHudAction* exit_act
     options.render_scale = video.render_scale;
     options.vsync_interval = profile.perf_mode == amr::MePerfMode::Quality30 ? 2u : 1u;
     options.lod.bias = 1.45f;
+    options.lod.cull_pixels = 14.0f;
+    options.lod.cull_min_distance = 2500.0f;
     options.lod.enabled = true;
     options.lod.index16 = true;
     options.lod.index_cdram = true;

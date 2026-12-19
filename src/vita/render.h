@@ -86,6 +86,8 @@ public:
     const GpuTiming& gpu_timing() const { return gpu_timing_; }
     double display_wait_ms() const { return display_wait_ms_; }
     double finish_wait_ms() const { return finish_wait_ms_; }
+    struct DrawPhaseUs { uint64_t lod = 0, sort = 0, submit = 0, end = 0; };
+    DrawPhaseUs last_draw_phases() const { return last_draw_phases_; }
     void set_qualification(bool on, bool cull, int percent, bool global_batch = false) { global_batch_=global_batch; qualification_=on; spatial_cull_=cull; draw_percent_=percent; }
     void set_scene_audit(const std::string& mode, bool cull, bool flip = false) { scene_audit_ = mode; scene_cull_ = cull; scene_cull_flip_ = flip; }
     bool configure_lod(const SceneLodOptions& options,const std::string& path,const SceneData& scene) {
@@ -454,6 +456,7 @@ private:
             *direction = nullptr, *transfer = nullptr;
     };
     HsrFragment hsr_[3];
+    SceGxmFragmentProgram* material_fragment_program(int family, bool masked, int blend = 0) const;
     void bind_material_fragment(int family, bool masked, int blend = 0);
     Program prog_tex_v_;
     Program prog_tex_vc_v_;
@@ -592,6 +595,11 @@ private:
     unsigned frame_index_ = 0;
     bool character_visible_ = false;
     bool waited_previous_frame_ = false;
+    DrawPhaseUs last_draw_phases_{};
+    struct SceneDrawOrder { uint64_t key; uint32_t index; };
+    std::vector<SceneDrawOrder> opaque_order_;
+    std::vector<SceneDrawOrder> masked_order_;
+    std::vector<std::pair<float, size_t>> blended_order_;
 
     MemBlock ui_mem_;
     SceGxmTexture font_texture_{};

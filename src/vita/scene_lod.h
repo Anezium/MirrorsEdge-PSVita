@@ -27,6 +27,8 @@ struct SceneLodOptions {
     float merge_extent=0; // world units; zero means unlimited
     bool index_cdram=false; // Reserve the LOD index buffer in video memory.
     bool vertex_cdram=false;
+    float cull_pixels=0.f;        // Opt-in screen-diameter cull for distant micro-clusters.
+    float cull_min_distance=2500.f; // Never screen-cull within this distance (UE units).
     bool set(const std::string& key,const std::string& value);
 };
 int scene_lod_choice(const SceneLodCluster& cluster,const Camera& camera,float viewport_width,float bias,int previous,float aspect=960.f/544.f);

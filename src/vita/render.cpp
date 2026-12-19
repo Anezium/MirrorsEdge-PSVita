@@ -2113,13 +2113,18 @@ void Renderer::set_vertex_matrix(const float m[16], bool lit, bool vertex_light)
     sceGxmSetUniformDataF(buffer, param, 0, 16, m);
 }
 
-void Renderer::bind_material_fragment(int family, bool masked, int blend) {
-    active_hsr_ = hsr_opaque_ && !masked;
+SceGxmFragmentProgram* Renderer::material_fragment_program(int family, bool masked, int blend) const {
+    const bool hsr = hsr_opaque_ && !masked;
     SceGxmFragmentProgram* legacy[3][4] = {
         {fragment_opaque_, fragment_blend_, fragment_additive_, fragment_modulate_},
         {fragment_lit_opaque_, fragment_lit_blend_, fragment_lit_additive_, fragment_lit_modulate_},
         {fragment_char_opaque_, fragment_char_blend_, fragment_char_blend_, fragment_char_blend_}};
-    sceGxmSetFragmentProgram(context_, active_hsr_ ? hsr_[family].patched[blend] : legacy[family][blend]);
+    return hsr ? hsr_[family].patched[blend] : legacy[family][blend];
+}
+
+void Renderer::bind_material_fragment(int family, bool masked, int blend) {
+    active_hsr_ = hsr_opaque_ && !masked;
+    sceGxmSetFragmentProgram(context_, material_fragment_program(family, masked, blend));
 }
 
 void Renderer::set_fragment_tint(const float c[4], bool masked) {
@@ -2996,12 +3001,14 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     ++audit_frame_;
     if (!waited_previous_frame_) wait_previous_frame();
     waited_previous_frame_ = false;
+    const uint64_t t_draw0 = sceKernelGetProcessTimeWide();
     if (lod_options_.enabled) {
         // The previous scene has retired. Publish dirty slices before BeginScene.
         const int pixels = scene_target_ && post_lut_.me_curves ? scene_width_ : width_;
         lod_stream_.select(camera, float(pixels), float(width_)/height_, lod_options_.bias);
         lod_stream_.upload();
     }
+    const uint64_t t_after_lod = sceKernelGetProcessTimeWide();
     const auto& scene_draws = lod_options_.enabled ? lod_stream_.draws() : scene_draws_;
     const auto& draw_centers = lod_options_.enabled ? lod_stream_.centers() : draw_centroid_;
     prepare_ui(ui, language);
@@ -3087,68 +3094,12 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         tint[3] = 1.f;
     };
 
-    // Opt-in global class order, including characters. Legacy submission is unchanged.
-    for (int material_pass = 0; material_pass < (hsr_opaque_ ? 3 : 1); ++material_pass) {
-    // Opaque and masked, one draw per material. The lit fragment program
-    // samples the cooked lightmap (or the white texel for unlit BSP/light
-    // beams) in the same pass.
-    for (const SceneDraw& draw : scene_draws) {
-        if (!visible(draw)) continue;
-        const SceneMaterial* material = nullptr;
-        if (draw.material_index >= 0 && size_t(draw.material_index) < scene_materials_.size())
-            material = &scene_materials_[size_t(draw.material_index)];
-        const uint32_t flags = material ? material->flags : 0;
-        if (flags & (kMaterialTranslucent | kMaterialAdditive | kMaterialModulate)) continue;
-        if (hsr_opaque_ && material_pass != ((flags & kMaterialMasked) ? 1 : 0)) continue;
-        const bool two_sided = (flags & kMaterialTwoSided) != 0;
-        sceGxmSetCullMode(context_, (two_sided || !scene_cull_) ? SCE_GXM_CULL_NONE :
-                          scene_cull_flip_ ? SCE_GXM_CULL_CCW : SCE_GXM_CULL_CW);
-        sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
-        const bool vertex_light = flags & kMaterialVertexLight;
-        sceGxmSetVertexProgram(context_, vertex_light ? vertex_program_vc_ : vertex_program_lit_);
-        bind_material_fragment(vertex_light ? 0 : 1, (flags & kMaterialMasked) != 0);
-        sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_ENABLED);
-        int slot = -1;
-        if (material && draw.material_index >= 0 &&
-            size_t(draw.material_index) < material_texture_.size())
-            slot = material_texture_[size_t(draw.material_index)];
-        int lm_slot = -1;
-        float lm_tint[4] = {1, 1, 1, !audit_white_diffuse && slot >= 0 && textures_[size_t(slot)].srgb ? 1.0f : 0.0f};
-        float dir_tint[4] = {1.0f/3, 1.0f/3, 1.0f/3, audit_no_lightmap ? 0.0f : 1.0f};
-        if (draw.lightmap_index >= 0 && size_t(draw.lightmap_index) < scene_lightmaps_.size() &&
-            size_t(draw.lightmap_index) < lightmap_texture_.size()) {
-            lm_slot = lightmap_texture_[size_t(draw.lightmap_index)];
-
-
-        }
-        if (audit_no_lightmap) {
-            lm_tint[0] = lm_tint[1] = lm_tint[2] = 0.0f;
-            dir_tint[0] = dir_tint[1] = dir_tint[2] = 1.0f/3;
-        }
-        float tint[4];
-        material_tint(material, slot, tint);
-        draw_matrix(draw, vertex_light);
-        if (vertex_light) set_fragment_tint(tint, flags & kMaterialMasked);
-        else set_fragment_tints(tint, lm_tint, dir_tint, (flags & kMaterialMasked) != 0);
-        sceGxmSetFragmentTexture(context_, texture_unit_,
-                                 !audit_white_diffuse && slot >= 0 ? &textures_[size_t(slot)].gxm
-                                           : &white_texture_);
-        sceGxmSetFragmentTexture(context_, lm_texture_unit_,
-                                 !audit_no_lightmap && lm_slot >= 0 ? &textures_[size_t(lm_slot)].gxm
-                                              : &white_texture_);
-        sceGxmSetVertexStream(context_, 0,
-                              static_cast<uint8_t*>(vertex_base_) +
-                                  size_t(draw.first_vertex) * kVertexStride);
-        sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, lod_options_.enabled && !lod_options_.index16 ? SCE_GXM_INDEX_FORMAT_U32 : SCE_GXM_INDEX_FORMAT_U16,
-                   lod_options_.enabled && !lod_options_.index16 ? static_cast<const void*>(static_cast<uint32_t*>(index_mem_.base)+draw.first_index) : static_cast<const void*>(index_base_ + draw.first_index), draw.index_count);
-        ++stats_.scene_draws; stats_.scene_triangles += int(draw.index_count/3);
-        ++draw_calls_;
-    }
-
-    // Blended materials, sorted back to front. Additive order does not matter,
-    // but translucent/modulate do; sorting all three by centroid distance keeps
-    // the cheap path uniform.
-    std::vector<std::pair<float, size_t>> blended_order;
+    // Classify visible scene draws once into opaque, masked and blended buckets
+    // and sort opaque/masked by GXM pipeline/texture state to avoid redundant
+    // program, uniform and sampler binds on large scenes (SP01: 4310 draws).
+    opaque_order_.clear();
+    masked_order_.clear();
+    blended_order_.clear();
     for (size_t i = 0; i < scene_draws.size(); ++i) {
         const SceneDraw& draw = scene_draws[i];
         if (!visible(draw)) continue;
@@ -3156,73 +3107,300 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         if (draw.material_index >= 0 && size_t(draw.material_index) < scene_materials_.size())
             material = &scene_materials_[size_t(draw.material_index)];
         const uint32_t flags = material ? material->flags : 0;
-        if (!(flags & (kMaterialTranslucent | kMaterialAdditive | kMaterialModulate))) continue;
-        if (hsr_opaque_ && material_pass != 2) continue;
-        const float* c = &draw_centers[i * 3];
-        float moved[3];
-        if (!qualification_ && draw.binding_index >= 0) {
-            const float* m=scene_binding_states_[size_t(draw.binding_index)].delta;
-            for(int r=0;r<3;++r) moved[r]=m[r]*c[0]+m[4+r]*c[1]+m[8+r]*c[2]+m[12+r];
-            c=moved;
+        if (flags & (kMaterialTranslucent | kMaterialAdditive | kMaterialModulate)) {
+            const float* c = &draw_centers[i * 3];
+            float moved[3];
+            if (!qualification_ && draw.binding_index >= 0) {
+                const float* m = scene_binding_states_[size_t(draw.binding_index)].delta;
+                for (int r = 0; r < 3; ++r)
+                    moved[r] = m[r] * c[0] + m[4 + r] * c[1] + m[8 + r] * c[2] + m[12 + r];
+                c = moved;
+            }
+            const float dx = c[0] - camera.x, dy = c[1] - camera.y, dz = c[2] - camera.z;
+            blended_order_.emplace_back(dx * dx + dy * dy + dz * dz, i);
+            continue;
         }
-        const float dx = c[0] - camera.x, dy = c[1] - camera.y, dz = c[2] - camera.z;
-        blended_order.emplace_back(dx * dx + dy * dy + dz * dz, i);
-    }
-    std::sort(blended_order.begin(), blended_order.end(),
-              [](const std::pair<float, size_t>& a, const std::pair<float, size_t>& b) {
-                  return a.first > b.first;
-              });
-    for (const auto& entry : blended_order) {
-        const SceneDraw& draw = scene_draws[entry.second];
-        const SceneMaterial* material = nullptr;
-        if (draw.material_index >= 0 && size_t(draw.material_index) < scene_materials_.size())
-            material = &scene_materials_[size_t(draw.material_index)];
-        const uint32_t flags = material ? material->flags : 0;
+        const bool masked = (flags & kMaterialMasked) != 0;
+        const bool vertex_light = (flags & kMaterialVertexLight) != 0;
         const bool two_sided = (flags & kMaterialTwoSided) != 0;
-        sceGxmSetCullMode(context_, (two_sided || !scene_cull_) ? SCE_GXM_CULL_NONE :
-                          scene_cull_flip_ ? SCE_GXM_CULL_CCW : SCE_GXM_CULL_CW);
-        sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
-        const bool vertex_light = flags & kMaterialVertexLight;
-        sceGxmSetVertexProgram(context_, vertex_light ? vertex_program_vc_ : vertex_program_lit_);
-        sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_DISABLED);
-        bind_material_fragment(vertex_light ? 0 : 1, (flags & kMaterialMasked) != 0,
-            (flags & kMaterialAdditive) ? 2 : (flags & kMaterialModulate) ? 3 : 1);
         int slot = -1;
         if (material && draw.material_index >= 0 &&
             size_t(draw.material_index) < material_texture_.size())
             slot = material_texture_[size_t(draw.material_index)];
         int lm_slot = -1;
-        float lm_tint[4] = {1, 1, 1, !audit_white_diffuse && slot >= 0 && textures_[size_t(slot)].srgb ? 1.0f : 0.0f};
-        float dir_tint[4] = {1.0f/3, 1.0f/3, 1.0f/3, audit_no_lightmap ? 0.0f : 1.0f};
-        if (draw.lightmap_index >= 0 && size_t(draw.lightmap_index) < scene_lightmaps_.size() &&
-            size_t(draw.lightmap_index) < lightmap_texture_.size()) {
+        if (!vertex_light && draw.lightmap_index >= 0 &&
+            size_t(draw.lightmap_index) < scene_lightmaps_.size() &&
+            size_t(draw.lightmap_index) < lightmap_texture_.size())
             lm_slot = lightmap_texture_[size_t(draw.lightmap_index)];
+        const uint64_t srgb = (!audit_white_diffuse && slot >= 0 && textures_[size_t(slot)].srgb) ? 1ull : 0ull;
+        const uint64_t loi = (runner_vision_ && material && (flags & kMaterialRunnerVision)) ? 1ull : 0ull;
+        const uint64_t key =
+            (uint64_t(masked ? 1 : 0) << 40) | (uint64_t(vertex_light ? 1 : 0) << 39) |
+            (uint64_t(two_sided ? 1 : 0) << 38) | (srgb << 37) | (loi << 36) |
+            (uint64_t(uint32_t(lm_slot + 1) & 0xffffu) << 20) |
+            (uint64_t(uint32_t(slot + 1) & 0xffffu) << 4);
+        if (hsr_opaque_ && masked) masked_order_.push_back({key, uint32_t(i)});
+        else opaque_order_.push_back({key, uint32_t(i)});
+    }
+    auto order_less = [](const SceneDrawOrder& a, const SceneDrawOrder& b) { return a.key < b.key; };
+    std::stable_sort(opaque_order_.begin(), opaque_order_.end(), order_less);
+    std::stable_sort(masked_order_.begin(), masked_order_.end(), order_less);
+    std::sort(blended_order_.begin(), blended_order_.end(),
+              [](const std::pair<float, size_t>& a, const std::pair<float, size_t>& b) {
+                  return a.first > b.first;
+              });
+    const uint64_t t_after_sort = sceKernelGetProcessTimeWide();
 
+    auto same4 = [](const float a[4], const float b[4]) {
+        return a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3];
+    };
+    const bool use_u32_idx = lod_options_.enabled && !lod_options_.index16;
+    const SceGxmIndexFormat idx_fmt = use_u32_idx ? SCE_GXM_INDEX_FORMAT_U32 : SCE_GXM_INDEX_FORMAT_U16;
+    const SceGxmCullMode front_cull = !scene_cull_ ? SCE_GXM_CULL_NONE :
+                                      scene_cull_flip_ ? SCE_GXM_CULL_CCW : SCE_GXM_CULL_CW;
 
+    // Opt-in global class order, including characters. Legacy submission is unchanged.
+    for (int material_pass = 0; material_pass < (hsr_opaque_ ? 3 : 1); ++material_pass) {
+    // Opaque and masked, one draw per material. The lit fragment program
+    // samples the cooked lightmap (or the white texel for unlit BSP/light
+    // beams) in the same pass.
+    if (!hsr_opaque_ || material_pass < 2) {
+        const auto& bucket = (hsr_opaque_ && material_pass == 1) ? masked_order_ : opaque_order_;
+        if (!bucket.empty()) {
+            sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
+            sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_ENABLED);
+            int cur_cull = -1;
+            const SceGxmVertexProgram* cur_vp = nullptr;
+            const SceGxmFragmentProgram* cur_fp = nullptr;
+            const SceGxmTexture* cur_tex0 = nullptr;
+            const SceGxmTexture* cur_tex1 = nullptr;
+            const void* cur_vstream = nullptr;
+            bool cur_wvp_static = false;
+            bool cur_frag_valid = false;
+            bool cur_frag_vc = false;
+            bool cur_frag_masked = false;
+            float cur_tint[4] = {}, cur_lm_tint[4] = {}, cur_dir_tint[4] = {};
+
+            for (const SceneDrawOrder& entry : bucket) {
+                const SceneDraw& draw = scene_draws[entry.index];
+                const SceneMaterial* material = nullptr;
+                if (draw.material_index >= 0 && size_t(draw.material_index) < scene_materials_.size())
+                    material = &scene_materials_[size_t(draw.material_index)];
+                const uint32_t flags = material ? material->flags : 0;
+                const bool two_sided = (flags & kMaterialTwoSided) != 0;
+                const SceGxmCullMode cull = two_sided ? SCE_GXM_CULL_NONE : front_cull;
+                if (int(cull) != cur_cull) {
+                    sceGxmSetCullMode(context_, cull);
+                    cur_cull = int(cull);
+                }
+                const bool vertex_light = (flags & kMaterialVertexLight) != 0;
+                const bool masked = (flags & kMaterialMasked) != 0;
+                const SceGxmVertexProgram* vp = vertex_light ? vertex_program_vc_ : vertex_program_lit_;
+                if (vp != cur_vp) {
+                    sceGxmSetVertexProgram(context_, vp);
+                    cur_vp = vp;
+                    cur_wvp_static = false;
+                }
+                const SceGxmFragmentProgram* fp = material_fragment_program(vertex_light ? 0 : 1, masked, 0);
+                active_hsr_ = hsr_opaque_ && !masked;
+                if (fp != cur_fp) {
+                    sceGxmSetFragmentProgram(context_, fp);
+                    cur_fp = fp;
+                    cur_frag_valid = false;
+                }
+                int slot = -1;
+                if (material && draw.material_index >= 0 &&
+                    size_t(draw.material_index) < material_texture_.size())
+                    slot = material_texture_[size_t(draw.material_index)];
+                int lm_slot = -1;
+                if (!vertex_light && draw.lightmap_index >= 0 &&
+                    size_t(draw.lightmap_index) < scene_lightmaps_.size() &&
+                    size_t(draw.lightmap_index) < lightmap_texture_.size())
+                    lm_slot = lightmap_texture_[size_t(draw.lightmap_index)];
+
+                if (!qualification_ && draw.binding_index >= 0) {
+                    draw_matrix(draw, vertex_light);
+                    cur_wvp_static = false;
+                } else if (!cur_wvp_static) {
+                    set_vertex_matrix(wvp, true, vertex_light);
+                    cur_wvp_static = true;
+                }
+
+                float tint[4];
+                material_tint(material, slot, tint);
+                if (vertex_light) {
+                    if (!cur_frag_valid || !cur_frag_vc || cur_frag_masked != masked || !same4(cur_tint, tint)) {
+                        set_fragment_tint(tint, masked);
+                        std::copy_n(tint, 4, cur_tint);
+                        cur_frag_valid = true;
+                        cur_frag_vc = true;
+                        cur_frag_masked = masked;
+                    }
+                } else {
+                    float lm_tint[4] = {1, 1, 1, !audit_white_diffuse && slot >= 0 && textures_[size_t(slot)].srgb ? 1.0f : 0.0f};
+                    float dir_tint[4] = {1.0f/3, 1.0f/3, 1.0f/3, audit_no_lightmap ? 0.0f : 1.0f};
+                    if (audit_no_lightmap) {
+                        lm_tint[0] = lm_tint[1] = lm_tint[2] = 0.0f;
+                        dir_tint[0] = dir_tint[1] = dir_tint[2] = 1.0f/3;
+                    }
+                    if (!cur_frag_valid || cur_frag_vc || cur_frag_masked != masked ||
+                        !same4(cur_tint, tint) || !same4(cur_lm_tint, lm_tint) || !same4(cur_dir_tint, dir_tint)) {
+                        set_fragment_tints(tint, lm_tint, dir_tint, masked);
+                        std::copy_n(tint, 4, cur_tint);
+                        std::copy_n(lm_tint, 4, cur_lm_tint);
+                        std::copy_n(dir_tint, 4, cur_dir_tint);
+                        cur_frag_valid = true;
+                        cur_frag_vc = false;
+                        cur_frag_masked = masked;
+                    }
+                }
+
+                const SceGxmTexture* tex0 = !audit_white_diffuse && slot >= 0 ? &textures_[size_t(slot)].gxm : &white_texture_;
+                if (tex0 != cur_tex0) {
+                    sceGxmSetFragmentTexture(context_, texture_unit_, tex0);
+                    cur_tex0 = tex0;
+                }
+                if (!vertex_light) {
+                    const SceGxmTexture* tex1 = !audit_no_lightmap && lm_slot >= 0 ? &textures_[size_t(lm_slot)].gxm : &white_texture_;
+                    if (tex1 != cur_tex1) {
+                        sceGxmSetFragmentTexture(context_, lm_texture_unit_, tex1);
+                        cur_tex1 = tex1;
+                    }
+                }
+                const void* vstream = static_cast<uint8_t*>(vertex_base_) + size_t(draw.first_vertex) * kVertexStride;
+                if (vstream != cur_vstream) {
+                    sceGxmSetVertexStream(context_, 0, vstream);
+                    cur_vstream = vstream;
+                }
+                const void* idx_ptr = use_u32_idx
+                    ? static_cast<const void*>(static_cast<uint32_t*>(index_mem_.base) + draw.first_index)
+                    : static_cast<const void*>(index_base_ + draw.first_index);
+                sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, idx_fmt, idx_ptr, draw.index_count);
+                ++stats_.scene_draws; stats_.scene_triangles += int(draw.index_count/3);
+                ++draw_calls_;
+            }
         }
-        if (audit_no_lightmap) {
-            lm_tint[0] = lm_tint[1] = lm_tint[2] = 0.0f;
-            dir_tint[0] = dir_tint[1] = dir_tint[2] = 1.0f/3;
+    }
+
+    // Blended materials, sorted back to front. Additive order does not matter,
+    // but translucent/modulate do; sorting all three by centroid distance keeps
+    // the cheap path uniform.
+    if ((!hsr_opaque_ || material_pass == 2) && !blended_order_.empty()) {
+        sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
+        sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_DISABLED);
+        int cur_cull = -1;
+        const SceGxmVertexProgram* cur_vp = nullptr;
+        const SceGxmFragmentProgram* cur_fp = nullptr;
+        const SceGxmTexture* cur_tex0 = nullptr;
+        const SceGxmTexture* cur_tex1 = nullptr;
+        const void* cur_vstream = nullptr;
+        bool cur_wvp_static = false;
+        bool cur_frag_valid = false;
+        bool cur_frag_vc = false;
+        bool cur_frag_masked = false;
+        float cur_tint[4] = {}, cur_lm_tint[4] = {}, cur_dir_tint[4] = {};
+
+        for (const auto& entry : blended_order_) {
+            const SceneDraw& draw = scene_draws[entry.second];
+            const SceneMaterial* material = nullptr;
+            if (draw.material_index >= 0 && size_t(draw.material_index) < scene_materials_.size())
+                material = &scene_materials_[size_t(draw.material_index)];
+            const uint32_t flags = material ? material->flags : 0;
+            const bool two_sided = (flags & kMaterialTwoSided) != 0;
+            const SceGxmCullMode cull = two_sided ? SCE_GXM_CULL_NONE : front_cull;
+            if (int(cull) != cur_cull) {
+                sceGxmSetCullMode(context_, cull);
+                cur_cull = int(cull);
+            }
+            const bool vertex_light = (flags & kMaterialVertexLight) != 0;
+            const bool masked = (flags & kMaterialMasked) != 0;
+            const SceGxmVertexProgram* vp = vertex_light ? vertex_program_vc_ : vertex_program_lit_;
+            if (vp != cur_vp) {
+                sceGxmSetVertexProgram(context_, vp);
+                cur_vp = vp;
+                cur_wvp_static = false;
+            }
+            const int blend_mode = (flags & kMaterialAdditive) ? 2 : (flags & kMaterialModulate) ? 3 : 1;
+            const SceGxmFragmentProgram* fp = material_fragment_program(vertex_light ? 0 : 1, masked, blend_mode);
+            active_hsr_ = hsr_opaque_ && !masked;
+            if (fp != cur_fp) {
+                sceGxmSetFragmentProgram(context_, fp);
+                cur_fp = fp;
+                cur_frag_valid = false;
+            }
+            int slot = -1;
+            if (material && draw.material_index >= 0 &&
+                size_t(draw.material_index) < material_texture_.size())
+                slot = material_texture_[size_t(draw.material_index)];
+            int lm_slot = -1;
+            if (!vertex_light && draw.lightmap_index >= 0 &&
+                size_t(draw.lightmap_index) < scene_lightmaps_.size() &&
+                size_t(draw.lightmap_index) < lightmap_texture_.size())
+                lm_slot = lightmap_texture_[size_t(draw.lightmap_index)];
+
+            if (!qualification_ && draw.binding_index >= 0) {
+                draw_matrix(draw, vertex_light);
+                cur_wvp_static = false;
+            } else if (!cur_wvp_static) {
+                set_vertex_matrix(wvp, true, vertex_light);
+                cur_wvp_static = true;
+            }
+
+            float tint[4];
+            material_tint(material, slot, tint);
+            const float additive_tint[4] = {0.12f, 0.12f, 0.12f, 1.0f};
+            const auto* blend_tint = (flags & kMaterialAdditive) ? additive_tint : tint;
+            if (vertex_light) {
+                if (!cur_frag_valid || !cur_frag_vc || cur_frag_masked != masked || !same4(cur_tint, blend_tint)) {
+                    set_fragment_tint(blend_tint, masked);
+                    std::copy_n(blend_tint, 4, cur_tint);
+                    cur_frag_valid = true;
+                    cur_frag_vc = true;
+                    cur_frag_masked = masked;
+                }
+            } else {
+                float lm_tint[4] = {1, 1, 1, !audit_white_diffuse && slot >= 0 && textures_[size_t(slot)].srgb ? 1.0f : 0.0f};
+                float dir_tint[4] = {1.0f/3, 1.0f/3, 1.0f/3, audit_no_lightmap ? 0.0f : 1.0f};
+                if (audit_no_lightmap) {
+                    lm_tint[0] = lm_tint[1] = lm_tint[2] = 0.0f;
+                    dir_tint[0] = dir_tint[1] = dir_tint[2] = 1.0f/3;
+                }
+                if (!cur_frag_valid || cur_frag_vc || cur_frag_masked != masked ||
+                    !same4(cur_tint, blend_tint) || !same4(cur_lm_tint, lm_tint) || !same4(cur_dir_tint, dir_tint)) {
+                    set_fragment_tints(blend_tint, lm_tint, dir_tint, masked);
+                    std::copy_n(blend_tint, 4, cur_tint);
+                    std::copy_n(lm_tint, 4, cur_lm_tint);
+                    std::copy_n(dir_tint, 4, cur_dir_tint);
+                    cur_frag_valid = true;
+                    cur_frag_vc = false;
+                    cur_frag_masked = masked;
+                }
+            }
+
+            const SceGxmTexture* tex0 = !audit_white_diffuse && slot >= 0 ? &textures_[size_t(slot)].gxm : &white_texture_;
+            if (tex0 != cur_tex0) {
+                sceGxmSetFragmentTexture(context_, texture_unit_, tex0);
+                cur_tex0 = tex0;
+            }
+            if (!vertex_light) {
+                const SceGxmTexture* tex1 = !audit_no_lightmap && lm_slot >= 0 ? &textures_[size_t(lm_slot)].gxm : &white_texture_;
+                if (tex1 != cur_tex1) {
+                    sceGxmSetFragmentTexture(context_, lm_texture_unit_, tex1);
+                    cur_tex1 = tex1;
+                }
+            }
+            const void* vstream = static_cast<uint8_t*>(vertex_base_) + size_t(draw.first_vertex) * kVertexStride;
+            if (vstream != cur_vstream) {
+                sceGxmSetVertexStream(context_, 0, vstream);
+                cur_vstream = vstream;
+            }
+            const void* idx_ptr = use_u32_idx
+                ? static_cast<const void*>(static_cast<uint32_t*>(index_mem_.base) + draw.first_index)
+                : static_cast<const void*>(index_base_ + draw.first_index);
+            sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, idx_fmt, idx_ptr, draw.index_count);
+            ++stats_.scene_draws; stats_.scene_triangles += int(draw.index_count/3);
+            ++draw_calls_;
         }
-        float tint[4];
-        material_tint(material, slot, tint);
-        const float additive_tint[4] = {0.12f, 0.12f, 0.12f, 1.0f};
-        draw_matrix(draw, vertex_light);
-        const auto* blend_tint = (flags & kMaterialAdditive) ? additive_tint : tint;
-        if (vertex_light) set_fragment_tint(blend_tint, flags & kMaterialMasked);
-        else set_fragment_tints(blend_tint, lm_tint, dir_tint, (flags & kMaterialMasked) != 0);
-        sceGxmSetFragmentTexture(context_, texture_unit_,
-                                 !audit_white_diffuse && slot >= 0 ? &textures_[size_t(slot)].gxm : &white_texture_);
-        sceGxmSetFragmentTexture(context_, lm_texture_unit_,
-                                 !audit_no_lightmap && lm_slot >= 0 ? &textures_[size_t(lm_slot)].gxm
-                                              : &white_texture_);
-        sceGxmSetVertexStream(context_, 0,
-                              static_cast<uint8_t*>(vertex_base_) +
-                                  size_t(draw.first_vertex) * kVertexStride);
-        sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, lod_options_.enabled && !lod_options_.index16 ? SCE_GXM_INDEX_FORMAT_U32 : SCE_GXM_INDEX_FORMAT_U16,
-                   lod_options_.enabled && !lod_options_.index16 ? static_cast<const void*>(static_cast<uint32_t*>(index_mem_.base)+draw.first_index) : static_cast<const void*>(index_base_ + draw.first_index), draw.index_count);
-        ++stats_.scene_draws; stats_.scene_triangles += int(draw.index_count/3);
-        ++draw_calls_;
     }
 
     // Alice: CPU-skinned vertices in a dynamic 24-byte stream, four material
@@ -3373,6 +3551,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     // display in a second scene (the overlay stays at the display resolution and
     // is drawn after it). Both scenes are in the same context and frame, so the
     // scene target is flushed and the texture cache invalidated first.
+    const uint64_t t_before_end = sceKernelGetProcessTimeWide();
     if (scaled) {
         sceGxmMidSceneFlush(context_, SCE_GXM_MEMORY_ATTRIB_READ, nullptr, nullptr);
         sceGxmEndScene(context_, particle_probe ? gpu_timing_.vertex() : nullptr,
@@ -3408,6 +3587,11 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     DisplayData data{display_buffer_[back_], vsync_, frame_index_ + 1, unsigned(back_), &present_timing_,
                      present_options_.log == PresentationOptions::Log::Cadence, vsync_interval_};
     sceGxmDisplayQueueAddEntry(display_sync_[front_], display_sync_[back_], &data);
+    const uint64_t t_after_end = sceKernelGetProcessTimeWide();
+    last_draw_phases_ = {t_after_lod - t_draw0,
+                         t_after_sort > t_after_lod ? t_after_sort - t_after_lod : 0,
+                         t_before_end > t_after_sort ? t_before_end - t_after_sort : 0,
+                         t_after_end > t_before_end ? t_after_end - t_before_end : 0};
     front_ = back_;
     back_ = (back_ + 1) % display_buffers_;
     stats_.draws = draw_calls_;

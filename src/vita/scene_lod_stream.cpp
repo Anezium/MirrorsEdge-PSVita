@@ -23,7 +23,7 @@ bool same_camera(const Camera& a, const Camera& b) {
 } // namespace
 
 struct SceneLodStream::View {
-    float planes[6][4], position[3], focal2, limit2, near2;
+    float planes[6][4], position[3], focal2, limit2, near2, cull_px2, cull_dist2;
     bool outside(const SceneBounds& b) const {
         for (const auto& p : planes) {
             float d = p[3];
@@ -40,6 +40,12 @@ struct SceneLodStream::View {
         }
         return true;
     }
+    bool too_small(const SceneBounds& b, float distance2, float px2) const {
+        if (px2 <= 0.f || distance2 <= cull_dist2) return false;
+        const float ex = b.hi[0] - b.lo[0], ey = b.hi[1] - b.lo[1], ez = b.hi[2] - b.lo[2];
+        const float diam2 = ex * ex + ey * ey + ez * ez;
+        return diam2 * focal2 < distance2 * px2;
+    }
     int8_t choose(const SceneLodCluster& c, int8_t previous) const {
         float distance2 = 0;
         for (int k = 0; k < 3; ++k) {
@@ -47,6 +53,8 @@ struct SceneLodStream::View {
             distance2 += d*d;
         }
         if (distance2 < near2) return 0;
+        if (cull_px2 > 0.f && too_small(c.bounds, distance2, previous < 0 ? cull_px2 * 1.44f : cull_px2))
+            return -1;
         int8_t choice = 0;
         for (int8_t l = 1; l < 3; ++l) {
             float threshold2 = limit2;
@@ -210,6 +218,8 @@ void SceneLodStream::select(const Camera& cam, float width, float aspect, float 
         view.focal2 = focal*focal;
         view.limit2 = limit*limit;
         view.near2 = cam.znear*cam.znear;
+        view.cull_px2 = options_.cull_pixels > 0.f ? options_.cull_pixels * options_.cull_pixels : 0.f;
+        view.cull_dist2 = options_.cull_min_distance > 0.f ? options_.cull_min_distance * options_.cull_min_distance : 0.f;
         view.position[0] = cam.x;
         view.position[1] = cam.y;
         view.position[2] = cam.z;
