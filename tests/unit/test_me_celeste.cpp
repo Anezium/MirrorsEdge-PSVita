@@ -38,6 +38,7 @@ struct Course {
           runner(*w.vm().me_state->matinee_cast->celeste()), hz(hz) {}
 
     int challenge() const { return w.get_byte(g.game, "ActiveMovementChallenge"); }
+    int move() const { return w.get_byte(g.pawn, "MovementState"); }
     Vec3 pawn() const { return w.get_vec(w.get_object(g.player_controller, "Pawn"), "Location"); }
     Object* focus() const { return w.get_object(g.player_controller, "CurrentForcedLookAtPoint"); }
     void check_controls(bool locked) const {
@@ -81,6 +82,16 @@ struct Course {
         for (int i = 0; i < hz * 5 && pawn().y < y; ++i) hold(1, 0, 0);
         if (pawn().y < y) throw std::runtime_error("SP00 missed Y approach " + std::to_string(y));
     }
+    void jump_to_shelf() {
+        // Jump from the planks to the small landing. Walking off the end
+        // instead can drop the player below the takeoff at checkpoint 46.
+        run_y(-6410);
+        hold(hz / 4, MeL1, 0);
+        CHECK_EQ(move(), 11);
+        run_y(-5445);
+        CHECK_EQ(move(), 1);
+        CHECK_NEAR(pawn().z, 5132.f, 10.f);
+    }
     void downstairs() {
         run_x(2690);
         hold(30);
@@ -90,7 +101,7 @@ struct Course {
         run_y(-7748);
         hold(15, MeL1, 0);
         hold(45, 0, 0);
-        run_y(-5445);
+        jump_to_shelf();
         const auto* cp = w.get_object(g.game, "LastCheckPoint");
         CHECK(cp && cp->name == names().make_split("TdTutorialCheckpoint_46"));
         CHECK(playing("movementtutorial_stand1"));
@@ -221,11 +232,11 @@ TEST(me_celeste_sp00_drop_and_camera_from_checkpoint) {
         r.downstairs();
         const auto start = r.bone("root");
         r.hold(14, MeL1, 0);
-        r.hold(53, 0, 0);
+        for (int i = 0; i < 100 && !r.playing("movementtutorial_route1"); ++i) r.hold(1, 0, 0);
         CHECK_EQ(r.challenge(), 5);
         CHECK(r.playing("movementtutorial_route1"));
         r.check_controls(true);
-        r.hold(70);
+        r.hold(90);
         r.check_visible();
         r.check_view();
         CHECK(distance(start, r.bone("root")) < 250.f);
@@ -267,7 +278,7 @@ TEST(me_celeste_sp00_drop_and_camera_from_checkpoint) {
         for (int i = 0; i < 80 && r.pawn().y > -5315.f; ++i) r.hold(1, 0, 0);
         CHECK(r.pawn().z < anchor.z - 300.f);
         r.hold(13, MeL1, 0);
-        r.hold(50, 0, 0);
+        for (int i = 0; i < 100 && r.pawn().y > -6495.f; ++i) r.hold(1, 0, 0);
         r.hold(60);
         CHECK_EQ(r.challenge(), 6);
         CHECK(r.pawn().z < anchor.z - 700.f);
@@ -306,8 +317,18 @@ TEST(me_celeste_sp00_drop_and_camera_from_checkpoint) {
         r.hold(36, MeL1, 0);
         const auto* cp = r.w.get_object(r.g.game, "LastCheckPoint");
         CHECK(cp && cp->name == names().make_split("TdTutorialCheckpoint_63"));
-        r.hold(45, 0, 0);
-        r.hold(36);
+        CHECK_EQ(r.move(), 5);
+        CHECK(r.w.get_bool(r.g.pawn, "bFoundLedgeExcludesHandMoves"));
+        // The run wall excludes hand moves. The new ledge allows a grab,
+        // then a separate press of L requests the pull-up.
+        for (int i = 0; i < 80 && r.move() != 3; ++i) r.hold(1, 0, 0);
+        CHECK_EQ(r.move(), 3);
+        CHECK(!r.w.get_bool(r.g.pawn, "bFoundLedgeExcludesHandMoves"));
+        r.hold(22);
+        r.hold(9, MeL1, 0);
+        CHECK_EQ(r.move(), 10);
+        for (int i = 0; i < 160 && r.pawn().x > -1690.f; ++i) r.hold(1, 0, 0);
+        r.hold(34);
         CHECK_EQ(r.challenge(), 4);
         CHECK(r.playing("movementtutorial_stand3"));
         r.check_controls(false);
@@ -317,6 +338,18 @@ TEST(me_celeste_sp00_drop_and_camera_from_checkpoint) {
         r.hold(85);
         CHECK_EQ(r.challenge(), 4);
         CHECK(distance(landing, r.pawn()) < 500.f);
+        CHECK(r.playing("movementtutorial_stand3"));
+        r.check_controls(false);
+        r.check_visible();
+
+        // Take the speed vault from the restarted checkpoint.
+        for (int i = 0; i < 100 && r.pawn().x > -2445.f; ++i) r.hold(1, 0, 0);
+        r.hold(12, MeL1, 0);
+        CHECK_EQ(r.move(), 9);
+        r.hold(50, 0, 0);
+        r.hold(35);
+        CHECK_EQ(r.challenge(), 9);
+        CHECK_EQ(r.move(), 1);
         CHECK(r.playing("movementtutorial_stand3"));
         r.check_controls(false);
         r.check_visible();
@@ -347,15 +380,15 @@ TEST(me_celeste_sp00_direct_approach_30hz) {
         CHECK_EQ(r.challenge(), 2);
         r.hold(25, MeL2, 0);
         r.hold(25);
-        r.run_x(2710);
+        r.run_x(2660);
         r.hold(26);
         r.hold(16, 0, 128, 255);
         r.hold(12);
         CHECK_EQ(r.challenge(), 3);
-        r.run_y(-7755);
+        r.run_y(-7750);
         r.hold(13, MeL1, 0);
         r.hold(23, 0, 0);
-        r.run_y(-5445);
+        r.jump_to_shelf();
         r.hold(11, MeL1, 0);
         r.hold(43, 0, 0);
         r.hold(84);
