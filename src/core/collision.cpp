@@ -1006,11 +1006,16 @@ struct CollisionGeometry::InstancedMover {
         float draw_scale = 1.f;
         Vec3 draw_scale3d{1.f, 1.f, 1.f};
         Vec3 component_scale{1.f, 1.f, 1.f};
+        Vec3 pivot{}, translation{};
+        Rot3 component_rotation{};
+        float uniform_scale = 1.f;
+        uint32_t absolute = 0;
     };
-    static_assert(sizeof(Pose) == 13 * sizeof(uint32_t), "compare pose bits without padding");
+    static_assert(sizeof(Pose) == 24 * sizeof(uint32_t), "compare pose bits without padding");
 
     InstancedMover(uint32_t slot, Object* actor, Object* component)
-        : index(slot), actor(actor), component(component) {}
+        : index(slot), actor(actor), component(component),
+          full_transform(component->package && component->package->summary().is_me()) {}
 
     uint32_t index;
     Object* actor;
@@ -1019,6 +1024,9 @@ struct CollisionGeometry::InstancedMover {
     mutable Class* component_class = nullptr;
     mutable int32_t location = -1, rotation = -1, draw_scale = -1;
     mutable int32_t draw_scale3d = -1, component_scale = -1;
+    mutable int32_t pivot = -1, translation = -1, component_rotation = -1, uniform_scale = -1;
+    mutable BoundFlag absolute_translation, absolute_rotation, absolute_scale;
+    bool full_transform;
     mutable bool valid = false;
     mutable Pose pose;
     mutable alc3::Instance placed{};
@@ -1858,10 +1866,20 @@ const alc3::Instance& CollisionGeometry::live_instance(const InstancedMover& mov
         mover.rotation = offset(owner, "Rotation", PropKind::Struct, sizeof(Rot3));
         mover.draw_scale = offset(owner, "DrawScale", PropKind::Float, sizeof(float));
         mover.draw_scale3d = offset(owner, "DrawScale3D", PropKind::Struct, sizeof(Vec3));
+        if (mover.full_transform)
+            mover.pivot = offset(owner, "PrePivot", PropKind::Struct, sizeof(Vec3));
     }
     if (mover.component_class != mover.component->cls) {
         mover.component_class = mover.component->cls;
         mover.component_scale = offset(mover.component, "Scale3D", PropKind::Struct, sizeof(Vec3));
+        if (mover.full_transform) {
+            mover.translation = offset(mover.component, "Translation", PropKind::Struct, sizeof(Vec3));
+            mover.component_rotation = offset(mover.component, "Rotation", PropKind::Struct, sizeof(Rot3));
+            mover.uniform_scale = offset(mover.component, "Scale", PropKind::Float, sizeof(float));
+            mover.absolute_translation.bind(find_prop(mover.component, "AbsoluteTranslation"));
+            mover.absolute_rotation.bind(find_prop(mover.component, "AbsoluteRotation"));
+            mover.absolute_scale.bind(find_prop(mover.component, "AbsoluteScale"));
+        }
     }
     InstancedMover::Pose pose;
     const auto read = [](const uint8_t* props, int32_t field, auto& value) {
@@ -1872,18 +1890,41 @@ const alc3::Instance& CollisionGeometry::live_instance(const InstancedMover& mov
         read(owner->props, mover.rotation, pose.rotation);
         read(owner->props, mover.draw_scale, pose.draw_scale);
         read(owner->props, mover.draw_scale3d, pose.draw_scale3d);
+        if (mover.full_transform) read(owner->props, mover.pivot, pose.pivot);
     }
-    if (mover.component->props) read(mover.component->props, mover.component_scale, pose.component_scale);
+    if (mover.component->props) {
+        read(mover.component->props, mover.component_scale, pose.component_scale);
+        if (mover.full_transform) {
+            read(mover.component->props, mover.translation, pose.translation);
+            read(mover.component->props, mover.component_rotation, pose.component_rotation);
+            read(mover.component->props, mover.uniform_scale, pose.uniform_scale);
+            pose.absolute = mover.absolute_translation.read(mover.component, false) |
+                            (mover.absolute_rotation.read(mover.component, false) << 1) |
+                            (mover.absolute_scale.read(mover.component, false) << 2);
+        }
+    }
     if (mover.valid && std::memcmp(&mover.pose, &pose, sizeof pose) == 0) return mover.placed;
 
     auto& instance = mover.placed;
     instance = instanced_->instances[mover.index];
-    const auto transform = actor_transform(pose.location, pose.rotation, pose.draw_scale, pose.draw_scale3d);
+    InstanceTransform transform;
+    if (mover.full_transform) {
+        // Match the PC placement used by build_geometry, including its order
+        // of operations. A scaled PrePivot can put a door's damage proxy
+        // several storeys away if the live pose uses only the actor origin.
+        float parent[3];
+        collision_component_parent_transform(owner, mover.component, transform.m, parent);
+        for (int k = 0; k < 3; ++k)
+            for (int j = 0; j < 3; ++j) transform.m[k*4+j] *= parent[k];
+        collision_compose_collection_transform(mover.component, transform.m, &instance.scale);
+    } else {
+        transform = actor_transform(pose.location, pose.rotation, pose.draw_scale, pose.draw_scale3d);
+        instance.scale = v3(transform.scale.x * pose.component_scale.x,
+                            transform.scale.y * pose.component_scale.y,
+                            transform.scale.z * pose.component_scale.z);
+    }
     for (int axis = 0; axis < 4; ++axis)
         std::copy_n(transform.m + axis * 4, 3, instance.matrix + axis * 3);
-    instance.scale = v3(transform.scale.x * pose.component_scale.x,
-                        transform.scale.y * pose.component_scale.y,
-                        transform.scale.z * pose.component_scale.z);
     instance.box = instance.project(instanced_->nodes[instanced_->meshes[instance.mesh()].node].box);
     std::memcpy(&mover.pose, &pose, sizeof pose);
     mover.valid = true;
