@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "core/skelmesh.h"  // Quat, BoneXform, Vec3
+#include "anim_sampling.h"
 #include "objects.h"
 #include "package.h"
 
@@ -81,6 +82,8 @@ struct AnimTrack {
     std::vector<Quat> rot;
 };
 
+enum class AnimBasis : uint8_t { Legacy, PcRoot, PcChild };
+
 struct AnimSequence {
     Object* object = nullptr;
     std::string object_name;
@@ -91,6 +94,10 @@ struct AnimSequence {
     bool additive = false;
     bool additive_built_looping = false;
     bool no_looping_interpolation = false;
+    bool pc_keys = false;
+    AnimBasis basis(size_t bone) const {
+        return !pc_keys ? AnimBasis::Legacy : bone == 0 ? AnimBasis::PcRoot : AnimBasis::PcChild;
+    }
     int32_t trans_format = 0;
     int32_t rot_format = 0;
     int32_t key_format = 0;
@@ -126,8 +133,13 @@ bool load_anim_sequence(Object* sequence, AnimSequence* out, std::string* error)
 // Samples one track at `time` seconds. `loop` wraps the end back to the first
 // key; otherwise the last key holds. The track returns its single key when it
 // has only one (or none, leaving the bind pose to the caller).
-void sample_track(const AnimTrack& track, float time, float duration, bool loop, Vec3* pos,
-                  Quat* rot);
+inline void sample_track(const AnimTrack& track, float time, float duration, bool loop, Vec3* pos,
+                         Quat* rot, AnimBasis basis = AnimBasis::Legacy) {
+    // v536 only conjugates non-root rotations. Use the mapped skeleton
+    // bone when the AnimSet and skeleton have different track orders.
+    sample_anim_keys(track, time, duration, loop, basis != AnimBasis::Legacy,
+                     basis != AnimBasis::PcRoot, pos, rot);
+}
 
 // Samples every track of a sequence into local bone transforms (one per track).
 bool sample_sequence(const AnimSequence& sequence, float time, bool loop,

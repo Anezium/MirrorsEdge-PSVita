@@ -165,7 +165,7 @@ bool write_vita_anim(const SkelMesh& mesh, const AnimSet& set, const AnimSequenc
     put_u32(&out, uint32_t(sequence.num_frames));
     put_f32(&out, sequence.length);
     put_f32(&out, sequence.rate());
-    put_u32(&out, 1);          // flags: int16 quantised keys
+    put_u32(&out, 1u | (sequence.pc_keys ? 2u : 0u));  // int16 keys, PC interpolation
     put_u32(&out, 0);          // name offset, patched after the tracks
     put_u32(&out, 0);          // name bytes, patched
     while (out.size() < 48) out.push_back(0);
@@ -184,10 +184,10 @@ bool write_vita_anim(const SkelMesh& mesh, const AnimSet& set, const AnimSequenc
             if (it != bone_by_name.end()) bone_index = it->second;
         }
         if (bone_index < 0) continue;
-        // The stored keys are inverse local rotations; the .van carries local
-        // rotations, the same convention sample_track() produces.
+        // VAN1 stores local rotations. Convert exactly once, after mapping.
         AnimTrack local = t;
-        for (Quat& r : local.rot) r = Quat{-r.x, -r.y, -r.z, r.w};
+        if (sequence.basis(size_t(bone_index)) != AnimBasis::PcRoot)
+            for (Quat& r : local.rot) r = Quat{-r.x, -r.y, -r.z, r.w};
         const QuantisedTrack q = quantise_track(local);
         const int16_t bone = int16_t(bone_index);
         put_i16(&out, bone);

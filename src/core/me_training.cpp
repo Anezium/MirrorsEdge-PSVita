@@ -268,9 +268,9 @@ bool advance_me_training_root(World& w, Object* pawn, Object* node,
     const auto& root = seq.tracks.front();
     Vec3 a{}, b{};
     Quat qa{}, qb{};
-    sample_track(root, previous, seq.length, false, &a, &qa);
-    sample_track(root, current, seq.length, false, &b, &qb);
-    auto yaw = [](Quat q) { return ue_round(detmath::atan2(q.y, q.w) * (65536.f / 3.1415926535897932f)); };
+    sample_track(root, previous, seq.length, false, &a, &qa, AnimBasis::PcRoot);
+    sample_track(root, current, seq.length, false, &b, &qb, AnimBasis::PcRoot);
+    auto yaw = [](Quat q) { return ue_round(detmath::atan2(-q.y, q.w) * (65536.f / 3.1415926535897932f)); };
     auto rotation = w.get_rot(pawn, "Rotation");
     const int start_yaw = yaw(qa);
     const float forward = b.z - a.z, right = b.x - a.x;

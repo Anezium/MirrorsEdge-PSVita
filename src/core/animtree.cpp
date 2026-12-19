@@ -828,54 +828,6 @@ void AnimSequenceState::set_position(float t) {
     prev_time = time;
 }
 
-// Same interpolation as anim.cpp's sample_track, kept inline in the pose pass.
-// The arithmetic statements and evaluation order are intentionally identical;
-// this only removes one cross-TU call per bone track sample.
-inline void sample_track_fast(const AnimTrack& track, float time, float duration, bool loop,
-                              Vec3* pos, Quat* rot) {
-    auto index = [&](size_t keys, float* frac) -> size_t {
-        if (keys <= 1) {
-            *frac = 0.0f;
-            return 0;
-        }
-        if (duration <= 1e-9f) {
-            *frac = 0.0f;
-            return 0;
-        }
-        float u = time / duration * float(keys);
-        if (loop) {
-            u -= std::floor(u / float(keys)) * float(keys);
-        } else {
-            u = std::max(0.0f, std::min(u, float(keys) - 1e-6f));
-        }
-        size_t k = size_t(std::floor(u));
-        if (k >= keys) k = keys - 1;
-        *frac = u - float(k);
-        return k;
-    };
-    if (!track.pos.empty()) {
-        float f = 0.0f;
-        const size_t k0 = index(track.pos.size(), &f);
-        size_t k1 = k0 + 1;
-        if (k1 >= track.pos.size()) k1 = loop ? 0 : k0;
-        const Vec3 a = track.pos[k0];
-        const Vec3 b = track.pos[k1];
-        *pos = Vec3{a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f, a.z + (b.z - a.z) * f};
-    }
-    if (!track.rot.empty()) {
-        float f = 0.0f;
-        const size_t k0 = index(track.rot.size(), &f);
-        size_t k1 = k0 + 1;
-        if (k1 >= track.rot.size()) k1 = loop ? 0 : k0;
-        const Quat q = quat_slerp(track.rot[k0], track.rot[k1], f);
-        // The cooked animation keys store the inverse of the local rotation
-        // (the ref skeleton is stored in the other convention). Conjugating
-        // here is what makes an idle frame stand upright; it is a no-op for
-        // the identity root track and for slerp on two negated inputs.
-        *rot = Quat{-q.x, -q.y, -q.z, q.w};
-    }
-}
-
 // --- runtime ----------------------------------------------------------------
 enum class SelectorKind : uint8_t {
     Script,
@@ -1782,7 +1734,8 @@ void slide_to_target_notify(AnimTreeRuntime::Impl* im, Object* seq_object, Objec
             BoneXform r = mesh.bones[size_t(refbox->second)].ref;
             for (int track : entry->tracks_of_bone[size_t(refbox->second)])
                 if (size_t(track) < entry->seq.tracks.size())
-                    sample_track(entry->seq.tracks[size_t(track)], t, length, false, &r.pos, &r.rot);
+                    sample_track(entry->seq.tracks[size_t(track)], t, length, false, &r.pos, &r.rot,
+                                 entry->seq.basis(size_t(refbox->second)));
             return r.pos;
         };
         const Vec3 a = at(start), b = at(end);
@@ -2050,7 +2003,8 @@ void eval_pose(AnimTreeRuntime::Impl* im, int ni, float weight, PoseAcc* acc, in
                 for (int ti = entry->bone_track_offsets[root_bone]; ti < entry->bone_track_offsets[root_bone + 1]; ++ti) {
                     const int track = entry->bone_tracks[size_t(ti)];
                     if (size_t(track) < entry->seq.tracks.size())
-                        sample_track_fast(entry->seq.tracks[size_t(track)], t, st.length, st.looping, &r.pos, &r.rot);
+                        sample_track(entry->seq.tracks[size_t(track)], t, st.length, st.looping, &r.pos, &r.rot,
+                                     entry->seq.basis(root_bone));
                 }
             return r;
         };
@@ -2066,8 +2020,8 @@ void eval_pose(AnimTreeRuntime::Impl* im, int ni, float weight, PoseAcc* acc, in
             for (int ti = entry->bone_track_offsets[b]; ti < entry->bone_track_offsets[b + 1]; ++ti) {
                 const int t = entry->bone_tracks[size_t(ti)];
                 if (size_t(t) >= entry->seq.tracks.size()) continue;
-                sample_track_fast(entry->seq.tracks[size_t(t)], st.time, st.length, st.looping, &x.pos,
-                                  &x.rot);
+                sample_track(entry->seq.tracks[size_t(t)], st.time, st.length, st.looping, &x.pos,
+                             &x.rot, entry->seq.basis(b));
             }
             if (b == root_bone && lock_root) {
                 const auto initial = root_at(0.0f);
@@ -2435,8 +2389,8 @@ void recover_back_roll(AnimTreeRuntime::Impl* im) {
     const auto& root = entry->seq.tracks[0];
     Vec3 a{}, b{};
     Quat rot{};
-    sample_track(root, st.prev_time, st.length, false, &a, &rot);
-    sample_track(root, st.time, st.length, false, &b, &rot);
+    sample_track(root, st.prev_time, st.length, false, &a, &rot, AnimBasis::PcRoot);
+    sample_track(root, st.time, st.length, false, &b, &rot, AnimBasis::PcRoot);
     // The PC sequence stores forward travel on +Z. Apply the mesh's
     // RotOrigin before process_root_motion rotates the component and pawn.
     im->root_motion = quat_rotate(im->mesh_to_comp, {b.x - a.x, b.y - a.y, b.z - a.z});

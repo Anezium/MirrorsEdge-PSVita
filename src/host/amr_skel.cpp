@@ -343,7 +343,7 @@ bool pose_from_animation(const SkelMesh& mesh, const AnimSet& set, const AnimSeq
         const AnimTrack& track = sequence.tracks[i];
         if (track.pos.empty() && track.rot.empty()) continue;
         BoneXform x = local[size_t(bone)];
-        sample_track(track, time, sequence.length, false, &x.pos, &x.rot);
+        sample_track(track, time, sequence.length, false, &x.pos, &x.rot, sequence.basis(size_t(bone)));
         local[size_t(bone)] = x;
         ++matched;
     }

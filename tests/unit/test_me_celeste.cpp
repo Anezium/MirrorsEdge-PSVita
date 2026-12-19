@@ -57,6 +57,30 @@ struct Course {
             throw std::runtime_error(std::string("missing Celeste bone ") + name);
         return transform.pos;
     }
+    void check_facing() {
+        // On this demonstration the runner moves forward around the bend.
+        // Compare facing and travel in the same pre-RotOrigin space. Both
+        // skinning and the scripted head target consume this exact pose.
+        const auto* seq = runner.sequence();
+        CHECK(seq && !seq->tracks.empty());
+        if (!seq || seq->tracks.empty()) return;
+        const auto& root = seq->tracks.front();
+        Vec3 next{};
+        Quat rotation{};
+        sample_track(root, runner.time() + 1.f / hz, seq->length, false,
+                     &next, &rotation, seq->basis(0));
+        const auto& current = runner.local_pose().front();
+        const auto forward = quat_rotate(current.rot, {0, 0, 1});
+        const float dx = next.x - current.pos.x, dz = next.z - current.pos.z;
+        const float distance = std::sqrt(dx*dx + dz*dz);
+        if (distance > 1.f) {
+            ++facing_samples;
+            facing_sum += (dx*forward.x + dz*forward.z) / distance;
+        }
+    }
+    int facing_samples = 0;
+    float facing_sum = 0.f;
+
     void hold(int frames, uint32_t buttons = 0, int ly = 128, int rx = 128) {
         PadSample pad{};
         pad.dt = 1.f / hz;
@@ -67,6 +91,7 @@ struct Course {
             hud.tick((frame + 1) * 1000 / hz - frame * 1000 / hz);
             ++frame;
             if (!session.tick_pad(pad)) throw std::runtime_error("SP00 tick stopped");
+            if (playing("movementtutorial_route2")) check_facing();
             // After the initial camera turn, check the whole descent and the
             // vault handoff, including the time between pose snapshots.
             if (frame % 4 == 0 && focus() && runner.time() > .25f &&
@@ -305,6 +330,8 @@ TEST(me_celeste_sp00_drop_and_camera_from_checkpoint) {
         r.check_controls(false);
         r.hold(340);
         CHECK(r.playing("movementtutorial_stand3"));
+        CHECK(r.facing_samples > 100);
+        CHECK(r.facing_sum > .90f * r.facing_samples);
         CHECK_NEAR(r.bone("root").x, -5161.9f, 3.f);
         r.check_controls(false);
         r.check_visible();

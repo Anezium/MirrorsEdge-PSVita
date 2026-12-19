@@ -168,7 +168,8 @@ void MeMatineeActor::update(World& w) {
     for (size_t i = 0; i < pose_.size(); ++i) {
         auto& pose = pose_[i];
         pose = mesh_.bones[i].ref;
-        sample_track(sequence_->tracks[i], time_, sequence_->length, key->looping, &pose.pos, &pose.rot);
+        sample_track(sequence_->tracks[i], time_, sequence_->length, key->looping,
+                     &pose.pos, &pose.rot, sequence_->basis(i));
     }
 
     // Both the optional look button and the scripted demonstration use

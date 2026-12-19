@@ -302,6 +302,7 @@ struct AliceTrack {
 };
 
 struct AliceAnim {
+    bool pc_keys = false;  // VAN1 flag 2: v536 timing and quaternion interpolation
     std::string name;          // "AliceW_Idle"
     float duration = 0.0f;
     float rate = 30.0f;

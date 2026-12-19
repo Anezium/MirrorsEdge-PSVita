@@ -54,11 +54,20 @@ TEST(me_skel_pc_constant_and_fixed48_keys) {
     if (!clip.ok) return;
     std::vector<BoneXform> pose;
     CHECK(sample_sequence(clip, 0.25f, false, &pose));
-    CHECK_NEAR(pose[0].pos.x, 3, 1e-5);
-    CHECK_NEAR(pose[0].pos.z, 1, 1e-5);
-    CHECK_NEAR(std::fabs(pose[0].rot.z), 0.70710678, 1e-5);
+    CHECK_NEAR(pose[0].pos.x, 2, 1e-5);
+    CHECK_NEAR(pose[0].pos.z, 2, 1e-5);
+    CHECK_NEAR(pose[0].rot.z, 1.f / std::sqrt(10.f), 1e-5);  // nlerp, raw root
     CHECK_NEAR(pose[1].pos.x, -6, 1e-5);
     CHECK_NEAR(pose[1].rot.x, -0.5f, 1e-5);
+    CHECK(sample_sequence(clip, 1.f, false, &pose));
+    CHECK_NEAR(pose[0].pos.x, 5, 1e-5);
+    CHECK_NEAR(pose[0].rot.z, 1, 1e-5);
+    CHECK(sample_sequence(clip, .25f, true, &pose));
+    CHECK_NEAR(pose[0].pos.x, 3, 1e-5);
+    CHECK_NEAR(pose[0].rot.z, .70710678f, 1e-5);
+    CHECK(sample_sequence(clip, 1.f, true, &pose));
+    CHECK_NEAR(pose[0].pos.x, 1, 1e-5);
+    CHECK_NEAR(pose[0].rot.z, 0, 1e-5);
     src.track_offsets[6] = 80;
     CHECK(!read_anim_sequence(src, &clip, &error));
     src.track_offsets[6] = 72;

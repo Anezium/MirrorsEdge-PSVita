@@ -1,3 +1,4 @@
+#include "core/anim_sampling.h"
 #include "vita/alice_file.h"
 #include "vita/skin_neon.h"
 #include <atomic>
@@ -444,6 +445,7 @@ bool load_alice_anim(const std::string& path, AliceAnim* out, std::string* error
         return false;
     }
     out->name = cstring_at(d, name_offset, size_t(name_offset) + name_bytes);
+    out->pc_keys = (flags & 2u) != 0;
     out->duration = duration;
     out->rate = rate;
     out->frames = frame_count;
@@ -492,30 +494,6 @@ bool load_alice_anim(const std::string& path, AliceAnim* out, std::string* error
     return true;
 }
 
-namespace {
-
-size_t key_index(size_t keys, float time, float duration, bool loop, float* frac) {
-    if (keys <= 1) {
-        *frac = 0.0f;
-        return 0;
-    }
-    if (duration <= 1e-9f) {
-        *frac = 0.0f;
-        return 0;
-    }
-    float u = time / duration * float(keys);
-    if (loop)
-        u -= std::floor(u / float(keys)) * float(keys);
-    else
-        u = std::max(0.0f, std::min(u, float(keys) - 1e-6f));
-    size_t k = size_t(std::floor(u));
-    if (k >= keys) k = keys - 1;
-    *frac = u - float(k);
-    return k;
-}
-
-}  // namespace
-
 void alice_pose(const AliceMesh& mesh, const AliceAnim& anim, float time, bool loop,
                 bool drop_root_motion, std::vector<BoneXform>* out) {
     out->resize(mesh.bones.size());
@@ -523,22 +501,7 @@ void alice_pose(const AliceMesh& mesh, const AliceAnim& anim, float time, bool l
     for (const AliceTrack& track : anim.tracks) {
         if (track.bone >= out->size()) continue;
         BoneXform& local = (*out)[track.bone];
-        float f = 0.0f;
-        if (!track.pos.empty()) {
-            const size_t k0 = key_index(track.pos.size(), time, anim.duration, loop, &f);
-            size_t k1 = k0 + 1;
-            if (k1 >= track.pos.size()) k1 = loop ? 0 : k0;
-            const Vec3 a = track.pos[k0];
-            const Vec3 b = track.pos[k1];
-            local.pos = Vec3{a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f,
-                             a.z + (b.z - a.z) * f};
-        }
-        if (!track.rot.empty()) {
-            const size_t k0 = key_index(track.rot.size(), time, anim.duration, loop, &f);
-            size_t k1 = k0 + 1;
-            if (k1 >= track.rot.size()) k1 = loop ? 0 : k0;
-            local.rot = quat_slerp(track.rot[k0], track.rot[k1], f);
-        }
+        sample_anim_keys(track, time, anim.duration, loop, anim.pc_keys, false, &local.pos, &local.rot);
     }
     if (drop_root_motion && mesh.root_bone >= 0 && size_t(mesh.root_bone) < out->size()) {
         // The run/walk clips carry their forward travel in the root bone's local

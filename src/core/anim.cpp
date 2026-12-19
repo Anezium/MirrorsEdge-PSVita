@@ -407,6 +407,7 @@ static bool read_pc_tracks(const AnimSequenceSource& source, AnimSequence* out, 
     if (out->key_format || out->trans_format != kAcfNone ||
         (out->rot_format != kAcfFixed48NoW && out->rot_format != kAcfFloat96NoW))
         return fail("unsupported v536 animation format");
+    out->pc_keys = true;
     Reader body(source.cooked.data(), source.cooked.size(), false);
     body.seek(source.tail);
     const uint32_t bytes = body.u32();
@@ -598,58 +599,13 @@ bool load_anim_set(Linker&, Object* set, AnimSet* out, std::string* error) {
 }
 
 // --- sampling ---------------------------------------------------------------
-void sample_track(const AnimTrack& track, float time, float duration, bool loop, Vec3* pos,
-                  Quat* rot) {
-    auto index = [&](size_t keys, float* frac) -> size_t {
-        if (keys <= 1) {
-            *frac = 0.0f;
-            return 0;
-        }
-        if (duration <= 1e-9f) {
-            *frac = 0.0f;
-            return 0;
-        }
-        float u = time / duration * float(keys);
-        if (loop) {
-            u -= std::floor(u / float(keys)) * float(keys);
-        } else {
-            u = std::max(0.0f, std::min(u, float(keys) - 1e-6f));
-        }
-        size_t k = size_t(std::floor(u));
-        if (k >= keys) k = keys - 1;
-        *frac = u - float(k);
-        return k;
-    };
-    if (!track.pos.empty()) {
-        float f = 0.0f;
-        const size_t k0 = index(track.pos.size(), &f);
-        size_t k1 = k0 + 1;
-        if (k1 >= track.pos.size()) k1 = loop ? 0 : k0;
-        const Vec3 a = track.pos[k0];
-        const Vec3 b = track.pos[k1];
-        *pos = Vec3{a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f, a.z + (b.z - a.z) * f};
-    }
-    if (!track.rot.empty()) {
-        float f = 0.0f;
-        const size_t k0 = index(track.rot.size(), &f);
-        size_t k1 = k0 + 1;
-        if (k1 >= track.rot.size()) k1 = loop ? 0 : k0;
-        const Quat q = quat_slerp(track.rot[k0], track.rot[k1], f);
-        // The cooked animation keys store the inverse of the local rotation
-        // (the ref skeleton is stored in the other convention). Conjugating
-        // here is what makes an idle frame stand upright; it is a no-op for
-        // the identity root track and for slerp on two negated inputs.
-        *rot = Quat{-q.x, -q.y, -q.z, q.w};
-    }
-}
-
 bool sample_sequence(const AnimSequence& sequence, float time, bool loop,
                      std::vector<BoneXform>* out) {
     if (!sequence.ok) return false;
     out->assign(sequence.tracks.size(), BoneXform{});
     for (size_t i = 0; i < sequence.tracks.size(); ++i)
         sample_track(sequence.tracks[i], time, sequence.length, loop, &(*out)[i].pos,
-                     &(*out)[i].rot);
+                     &(*out)[i].rot, sequence.basis(i));
     return true;
 }
 

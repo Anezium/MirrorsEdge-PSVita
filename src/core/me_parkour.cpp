@@ -1866,11 +1866,11 @@ void MeParkourInput::apply_root_motion(World& w, Object* pawn) {
     Vec3 from{}, to{};
     Quat q0{}, q1{};
     const float start = last_clip_ == clip && last_time_ <= time ? last_time_ : 0.f;
-    sample_track(anim.root, start, anim.length, false, &from, &q0);
-    sample_track(anim.root, time, anim.length, false, &to, &q1);
+    sample_track(anim.root, start, anim.length, false, &from, &q0, AnimBasis::PcRoot);
+    sample_track(anim.root, time, anim.length, false, &to, &q1, AnimBasis::PcRoot);
     last_clip_ = clip;
     last_time_ = time;
-    auto root_yaw = [](Quat q) { return ue_round(detmath::atan2(q.y, q.w) * (65536.f / 3.1415926535897932f)); };
+    auto root_yaw = [](Quat q) { return ue_round(detmath::atan2(-q.y, q.w) * (65536.f / 3.1415926535897932f)); };
     if (!turning) {
         // The shared pose graph can already consume RMM_Accel. Only supply
         // the missing slot delta, in the PC rig's (+Z forward, -Y up) axes.
