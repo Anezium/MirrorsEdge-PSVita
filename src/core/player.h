@@ -64,7 +64,13 @@ struct PadSample {
     uint32_t buttons = 0;  // LivePadButton mask; 0 keeps the legacy context/L3 path
 };
 bool parse_pad_script(const std::string& text, std::vector<PadSample>* out, std::string* why);
-float pad_binding_axis(int value, bool invert, float deadzone, float speed = 1.f);
+// Keep the signed, normalized sample until the receiver chooses between
+// the binding's axial deadzone and a paired stick calibration.
+struct PadBindingAxis {
+    float raw, deadzone, speed;
+    operator float() const;
+};
+PadBindingAxis pad_binding_axis(int value, bool invert, float deadzone, float speed = 1.f);
 struct PlayerCameraPOV { Vec3 location{}; Rot3 rotation{}; float fov = 0.f; };
 bool read_camera_cache(Object* camera, PlayerCameraPOV* out);
 bool is_first_person_view(Vm& vm, Object* controller);
@@ -144,6 +150,7 @@ public:
     // aBaseY (forward), aStrafe, aTurn, aLookUp, aUp, aMouseX, aMouseY. A value
     // of 1 is a full deflection. Unknown names are ignored.
     void set_axis(const char* axis, float value);
+    void set_axis(const char* axis, PadBindingAxis binding);
     float axis(const char* axis) const;
     LocalInputSample sample_input() const;
     // Apply after begin_frame, through the same public axes/button edge path.

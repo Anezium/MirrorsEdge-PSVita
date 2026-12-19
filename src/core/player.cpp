@@ -14,6 +14,7 @@
 #include "linker.h"
 #include "kismet.h"
 #include "matinee.h"
+#include "me_world.h"
 #include "props.h"
 #include "world.h"
 #include "detmath.h"
@@ -452,6 +453,25 @@ void LocalPlayer::set_axis(const char* axis, float value) {
         }
 }
 
+void LocalPlayer::set_axis(const char* axis, PadBindingAxis binding) {
+    if (!input_ || !axis) return;
+    if (vm_.me_state) {
+        auto& raw = vm_.me_state->stick_axes;
+        // kAxes pairs forward/strafe and turn/look. Recompute the pair
+        // from raw samples so the result is independent of write order.
+        for (size_t i = 0; i < raw.size(); ++i) {
+            if (std::strcmp(axis, kAxes[i])) continue;
+            raw[i] = binding.raw;
+            const size_t base = i & ~size_t(1);
+            const auto stick = me_stick(raw[base], raw[base + 1]);
+            set_float_on(input_, kAxes[base], stick[0]);
+            set_float_on(input_, kAxes[base + 1], stick[1]);
+            return;
+        }
+    }
+    set_axis(axis, float(binding));
+}
+
 float LocalPlayer::axis(const char* axis) const {
     if (!input_ || !axis) return 0.f;
     for (const char* name : kAxes)
@@ -473,6 +493,7 @@ ContextActionResult LocalPlayer::apply_input(const LocalInputSample& sample) {
 
 void LocalPlayer::begin_frame() {
     if (!input_) return;
+    if (vm_.me_state) vm_.me_state->stick_axes = {};
     for (const char* name : kFrameAxes) set_float_on(input_, name, 0.f);
 }
 
@@ -582,12 +603,15 @@ void LocalPlayer::tick(float dt) {
     } else if (is_first_person_view(vm_, controller_)) sync_camera();
 }
 
-float pad_binding_axis(int value, bool invert, float deadzone, float speed) {
+PadBindingAxis pad_binding_axis(int value, bool invert, float deadzone, float speed) {
     // Normalize the two halves separately: 0 and 255 both reach full travel.
     float v = float(value - 128) / (value < 128 ? 128.f : 127.f);
-    if (invert) v = -v;
-    if (std::fabs(v) <= deadzone) return 0.f;
-    return std::copysign((std::fabs(v) - deadzone) / (1.f - deadzone), v) * speed;
+    return {invert ? -v : v, deadzone, speed};
+}
+
+PadBindingAxis::operator float() const {
+    if (std::fabs(raw) <= deadzone) return 0.f;
+    return std::copysign((std::fabs(raw) - deadzone) / (1.f - deadzone), raw) * speed;
 }
 
 bool parse_pad_script(const std::string& text, std::vector<PadSample>* out, std::string* why) {

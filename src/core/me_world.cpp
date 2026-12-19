@@ -17,6 +17,17 @@
 #include "ue_math.h"
 
 namespace amr {
+std::array<float, 2> me_stick(float x, float y) {
+    // The PC bindings cut 30% off each axis independently. On the short
+    // Vita sticks use one circular centre region so a small diagonal and
+    // the same travel along an axis produce the same response.
+    constexpr float deadzone = .15f;
+    const float radius = std::sqrt(x*x + y*y);
+    if (radius <= deadzone) return {};
+    const float scale = (std::min(radius, 1.f) - deadzone) / ((1.f - deadzone) * radius);
+    return {x * scale, y * scale};
+}
+
 namespace {
 void from_rotator(Vm& vm, Frame& f, Object*, uint8_t* result) {
     Rot3 angles{};

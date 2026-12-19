@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -18,7 +19,11 @@ struct MeRuntime;
 void register_me_pc_startup_natives(Vm& vm);
 void register_me_player_natives(Vm& vm);
 
+// Unit-disc response for a pair of normalized Vita stick axes.
+std::array<float, 2> me_stick(float x, float y);
+
 struct MeNativeState {
+    std::array<float, 4> stick_axes{};
     struct Tilt {
         bool only = false, forward_back = false, desired = false;
     };
