@@ -1,0 +1,99 @@
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+
+#include "core/me_hud.h"
+#include "core/me_parkour.h"
+#include "core/player.h"
+
+namespace amr::vita {
+
+// sceCtrlPeekBufferPositive layout. Use the same physical levels on the host
+// and device so a replay includes the menu edges and stick sensitivity.
+namespace me_key {
+constexpr uint32_t select = 1, start = 8, up = 16, right = 32, down = 64, left = 128;
+constexpr uint32_t l = 256, r = 512, triangle = 4096, circle = 8192, cross = 16384, square = 32768;
+constexpr uint32_t all = select | start | up | right | down | left | l | r | triangle | circle | cross | square;
+}  // namespace me_key
+
+// Require sustained pressure on the ground, outside motions where a script
+// owns the controller. Never carry the wait through landing or respawn.
+struct MeStallMonitor {
+    float held = 0, longest = 0;
+    Vec3 origin{};
+    int last_move = -1;
+
+    bool update(const PadSample& sample, Vec3 from, Vec3 to, int move, bool can_walk) {
+        const bool changed = last_move != move;
+        last_move = move;
+        if (held == 0) origin = from;
+        const float dx = to.x - origin.x, dy = to.y - origin.y;
+        if (!can_walk || changed || dx*dx + dy*dy >= 25.f || std::abs(to.z - origin.z) >= 5.f ||
+            (std::abs(sample.lx - 128) < 40 && std::abs(sample.ly - 128) < 40)) {
+            held = 0;
+            return false;
+        }
+        const float before = held;
+        held += sample.dt;
+        longest = std::max(longest, held);
+        return before < .5f && held >= .5f;
+    }
+};
+
+template<class Sample>
+struct MePad {
+    MeLivePad<Sample> input;
+    uint32_t previous_stick = 0;
+
+    template<class Press>
+    void menu(bool was_paused, Press press) {
+        const auto& pad = input.last;
+        uint32_t stick = 0;
+        if (pad.ly < 48) stick |= me_key::up;
+        else if (pad.ly > 208) stick |= me_key::down;
+        if (pad.lx < 48) stick |= me_key::left;
+        else if (pad.lx > 208) stick |= me_key::right;
+        const uint32_t pressed = input.pressed;
+        const uint32_t nav = pressed | (stick & ~previous_stick);
+        previous_stick = stick;
+        if (pressed & me_key::start) press(MeHudKey::Start);
+        else if (pressed & me_key::select) press(MeHudKey::Select);
+        else if (was_paused) {
+            if (pressed & me_key::cross) {
+                input.menu_consumed |= me_key::cross;
+                press(MeHudKey::Cross);
+            } else if (pressed & me_key::circle) {
+                input.menu_consumed |= me_key::circle;
+                press(MeHudKey::Circle);
+            } else if (nav & me_key::up) press(MeHudKey::Up);
+            else if (nav & me_key::down) press(MeHudKey::Down);
+            else if (nav & me_key::left) press(MeHudKey::Left);
+            else if (nav & me_key::right) press(MeHudKey::Right);
+        }
+    }
+
+    PadSample gameplay(float dt, bool paused, bool was_paused, const MeProfile* profile) {
+        const auto& pad = input.last;
+        PadSample sample;
+        sample.dt = std::clamp(dt, 1.f / 240.f, .05f);
+        sample.lx = pad.lx;
+        sample.ly = pad.ly;
+        sample.rx = pad.rx;
+        sample.ry = pad.ry;
+        if (profile) shape_look_stick(sample.rx, sample.ry, profile->look_sensitivity, profile->invert_y);
+        const uint32_t buttons = input.gameplay(paused, was_paused);
+        if (buttons & me_key::l) sample.buttons |= MeL1;
+        if (buttons & me_key::r) sample.buttons |= MeL2;
+        if (buttons & me_key::right) sample.buttons |= MeR1;
+        if (buttons & me_key::left) sample.buttons |= MeR2;
+        if (buttons & me_key::cross) sample.buttons |= MeCross;
+        if (buttons & me_key::circle) sample.buttons |= MeCircle;
+        if (buttons & me_key::square) sample.buttons |= MeSquare;
+        if (buttons & me_key::triangle) sample.buttons |= MeTriangle;
+        return sample;
+    }
+};
+
+}  // namespace amr::vita

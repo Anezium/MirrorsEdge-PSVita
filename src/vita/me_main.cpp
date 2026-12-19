@@ -25,6 +25,7 @@
 #include "core/vita_paths.h"
 #include "vita/me_audio_bridge.h"
 #include "vita/me_hud_gxm.h"
+#include "vita/me_pad_replay.h"
 #include "vita/me_sp01_vita.h"
 #include "vita/render.h"
 #include "vita/scene_app.h"
@@ -86,12 +87,13 @@ void report(FILE* file, const std::string& line) {
 
 void render_log(const char* line) {
     // Keep per-frame samples buffered, and sample memory at stage boundaries.
-    if (!std::strncmp(line, "render totals:", 14) || !std::strncmp(line, "scene view ", 11) ||
-        !std::strncmp(line, "SP00 live ", 10) || !std::strncmp(line, "SP01 live ", 10))
+    if (!std::strncmp(line, "render totals:", 14) || !std::strncmp(line, "scene view ", 11))
         report(scene_log, line);
     else {
         std::fprintf(scene_log, "%s\n", line);
-        if (!std::strncmp(line, "characters_ms=", 14)) std::fflush(scene_log);
+        if (!std::strncmp(line, "characters_ms=", 14) || !std::strncmp(line, "SP00 live frame ", 16) ||
+            !std::strncmp(line, "SP01 live frame ", 16) || std::strstr(line, "failed"))
+            std::fflush(scene_log);
     }
 }
 
@@ -224,7 +226,7 @@ void log_phase(FILE* file, const char* key, uint64_t start) {
 }
 
 bool render_sp01(FILE* file, amr::MeProfile& profile, amr::MeHudAction* exit_action,
-                 amr::vita::LoadingFrame& loading, bool resume) {
+                 amr::vita::LoadingFrame& loading, bool resume, amr::vita::MePadReplay* replay) {
     SceneClocks clocks(file);
     report(file, "SP01 booting 27 packages at 444 MHz");
     amr::vita::Sp01VitaSession session;
@@ -246,7 +248,7 @@ bool render_sp01(FILE* file, amr::MeProfile& profile, amr::MeHudAction* exit_act
         return false;
     }
     if (auto* hud = session.hud()) {
-        hud->bind_profile(&profile, amr::kMeVitaSaveDir);
+        hud->bind_profile(&profile, replay ? "" : amr::kMeVitaSaveDir);
         hud->set_chapter_id("SP01");
         hud->set_resume_only(false);
     }
@@ -281,6 +283,7 @@ bool render_sp01(FILE* file, amr::MeProfile& profile, amr::MeHudAction* exit_act
     const auto video = amr::me_perf_video_mode(profile.perf_mode);
     amr::vita::SceneAppOptions options;
     options.loading_frame = &loading;
+    options.me_replay = replay;
     options.scene_path = session.zone_scene_path(amr::vita::Sp01RenderZone::Zone0);
     options.texture_dir = session.stage() + "/scene";
     options.qualification = false;
@@ -363,7 +366,7 @@ bool render_sp01(FILE* file, amr::MeProfile& profile, amr::MeHudAction* exit_act
 }
 
 bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudAction* exit_action,
-                 amr::vita::LoadingFrame& loading) {
+                 amr::vita::LoadingFrame& loading, amr::vita::MePadReplay* replay = nullptr) {
     SceneClocks clocks(file);
     auto log = [file](const std::string& message) { report(file, message); };
     amr::MeRuntime runtime;
@@ -390,6 +393,7 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
     }
     amr::vita::SceneAppOptions options;
     options.loading_frame = &loading;
+    options.me_replay = replay;
     options.scene_path = std::string(root) + "/sp00/SP00.vsc";
     options.texture_dir = std::string(root) + "/sp00";
     options.qualification = !live;
@@ -438,7 +442,7 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
         }
         options.me_audio = &audio;
         options.me_hud = &session->enable_hud(profile.language);
-        options.me_hud->bind_profile(&profile, amr::kMeVitaSaveDir);
+        options.me_hud->bind_profile(&profile, replay ? "" : amr::kMeVitaSaveDir);
         options.me_hud->set_chapter_id("SP00");
         options.me_hud->set_resume_only(false);
         audio.set_master_volume(profile.audio_volume / 100.0f);
@@ -483,6 +487,8 @@ int main() {
     sceIoMkdir(root, 0777);
     FILE* file = std::fopen(AMR_VITA_DATA_ROOT "/boot.log", "a");
     if (!file) return 1;
+    static char log_buffer[16384];
+    std::setvbuf(file, log_buffer, _IOFBF, sizeof log_buffer);
     auto log = [file](const std::string& message) { report(file, message); };
     log("MEDG00001 boot v536/43");
     amr::MeProfile profile = amr::default_me_profile();
@@ -507,6 +513,26 @@ int main() {
     const bool direct_qual = sceIoGetstat(AMR_VITA_DATA_ROOT "/sp00/qual.flag", &st) == 0;
 
     enum class Target { Title, SP00Live, SP00Qual, SP01Live, Exit };
+    // A replay is only considered on a direct live boot. Avoid any title,
+    // settings or autosave side effects, including on malformed input.
+    amr::vita::MePadReplay tape;
+    amr::vita::MePadReplay* replay = nullptr;
+    if (direct_sp01 || direct_sp00) {
+        const char* path = direct_sp01 ? AMR_VITA_DATA_ROOT "/sp01_z0/qa.pad"
+                                       : AMR_VITA_DATA_ROOT "/sp00/qa.pad";
+        if (sceIoGetstat(path, &st) == 0) {
+            if (!tape.load(path)) {
+                log("ME invalid replay");
+                std::fclose(file);
+                return 1;
+            }
+            replay = &tape;
+            const auto video = profile.perf_mode;
+            profile = amr::default_me_profile();
+            profile.perf_mode = video;
+            log("ME replay seed=" + std::to_string(tape.seed()) + " frames=" + std::to_string(tape.size()));
+        }
+    }
     bool resume_sp01 = false;
     Target target = direct_sp01 ? Target::SP01Live
                   : direct_sp00 ? Target::SP00Live
@@ -545,22 +571,22 @@ int main() {
             amr::MeHudAction exit_action = amr::MeHudAction::None;
             if (target == Target::SP01Live) {
                 log("SP01 live stick mode");
-                ok = render_sp01(file, profile, &exit_action, loading, resume_sp01);
+                ok = render_sp01(file, profile, &exit_action, loading, resume_sp01, replay);
                 resume_sp01 = false;
                 log(ok ? "SP01 renderer finished" : "SP01 renderer failed");
             } else if (target == Target::SP00Live) {
                 profile.current_chapter = amr::MeChapter::SP00;
                 std::string save_err;
-                amr::save_me_profile(amr::kMeVitaSaveDir, profile, save_err);
+                if (!replay) amr::save_me_profile(amr::kMeVitaSaveDir, profile, save_err);
                 log("SP00 live stick mode");
-                ok = render_sp00(file, true, profile, &exit_action, loading);
+                ok = render_sp00(file, true, profile, &exit_action, loading, replay);
                 log(ok ? "SP00 renderer finished" : "SP00 renderer failed");
             } else {
                 log("SP00 loader / fixed views");
                 ok = render_sp00(file, false, profile, &exit_action, loading);
                 log(ok ? "SP00 renderer finished" : "SP00 renderer failed");
             }
-            if (!ok) break;
+            if (!ok || replay) break;
             if (exit_action == amr::MeHudAction::QuitToMenu) target = Target::Title;
             else if (exit_action == amr::MeHudAction::Restart) continue;
             else target = Target::Exit;
@@ -574,6 +600,7 @@ int main() {
     }
     std::fclose(file);
     if (!ok) return 1;
+    if (replay) return 0;
     // Keep the world resident for sampling until the user exits the title.
     while (true) sceKernelDelayThread(250000);
 }

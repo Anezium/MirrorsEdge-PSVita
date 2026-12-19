@@ -19,6 +19,7 @@
 #include "vita/me_audio_bridge.h"
 #include "vita/me_characters.h"
 #include "vita/me_hud_gxm.h"
+#include "vita/me_pad_replay.h"
 #include "vita/me_sp01_vita.h"
 #endif
 #include "vita/camera.h"
@@ -201,16 +202,22 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     MeHudGxm hud_stream;
     MeCharacters cast;
     auto* hud = options.me_hud;
-    MeLivePad<SceCtrlData> live_pad;
-    uint32_t previous_menu_stick = 0;
+    static_assert(me_key::l == SCE_CTRL_LTRIGGER && me_key::r == SCE_CTRL_RTRIGGER &&
+                  me_key::start == SCE_CTRL_START && me_key::select == SCE_CTRL_SELECT &&
+                  me_key::all == (SCE_CTRL_START | SCE_CTRL_SELECT | SCE_CTRL_UP | SCE_CTRL_RIGHT |
+                                  SCE_CTRL_DOWN | SCE_CTRL_LEFT | SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER |
+                                  SCE_CTRL_TRIANGLE | SCE_CTRL_CIRCLE | SCE_CTRL_CROSS | SCE_CTRL_SQUARE));
+    MePad<SceCtrlData> live_pad;
     int previous_move = -1;
     int previous_track = -1;
     uint64_t moving_us = 0, moving_frames = 0;
     bool was_moving = false;
     bool have_position = false;
     Vec3 last_position{};
-    Vec3 stuck_origin{};
-    int stuck_frames = 0, next_stuck_log = 0;
+    MeStallMonitor stalls;
+    double clipped_ms = 0;
+    int fixed_frames = 0;
+    unsigned stationary = 0;
     std::string previous_prompt, previous_subtitle, prev_sp01_checkpoint;
     bool npc_visible = false;
     bool first_person_visible = true;
@@ -350,8 +357,22 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         }
         SceCtrlData pad{};
 #ifdef ME_VITA
+        float replay_dt = 0.f;
         if (live_me) {
-            if (!live_pad.poll(pad, [](SceCtrlData* history, int count) {
+            if (options.me_replay) {
+                // Keep the physical abort chord available throughout a replay.
+                constexpr unsigned chord = SCE_CTRL_START | SCE_CTRL_SELECT;
+                if (sceCtrlPeekBufferPositive(0, &pad, 1) > 0 && (pad.buttons & chord) == chord) {
+                    log_line(log, "ME replay aborted at frame=%d", frames);
+                    break;
+                }
+                if (!live_pad.input.poll(pad, [&](SceCtrlData* out, int) {
+                        return int(options.me_replay->next(*out, replay_dt));
+                    })) {
+                    log_line(log, "ME replay finished frames=%u", options.me_replay->cursor());
+                    break;
+                }
+            } else if (!live_pad.input.poll(pad, [](SceCtrlData* history, int count) {
                     return sceCtrlPeekBufferPositive(0, history, count);
                 })) ++pad_errors;
         } else
@@ -384,14 +405,12 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
 #ifdef ME_VITA
         if (live_me) {
             if (frames) record_interval(wall_ms);
-            const uint32_t pressed = live_pad.pressed;
-            uint32_t menu_stick = 0;
-            if (pad.ly < 48) menu_stick |= SCE_CTRL_UP;
-            else if (pad.ly > 208) menu_stick |= SCE_CTRL_DOWN;
-            if (pad.lx < 48) menu_stick |= SCE_CTRL_LEFT;
-            else if (pad.lx > 208) menu_stick |= SCE_CTRL_RIGHT;
-            const uint32_t stick_pressed = menu_stick & ~previous_menu_stick;
-            previous_menu_stick = menu_stick;
+            if (replay_dt > 0.f) {
+                ++fixed_frames;
+                dt = replay_dt;
+            } else if (frames && wall_ms > 50.) {
+                clipped_ms += wall_ms - 50.;
+            }
             const bool was_paused = hud->state().menu != MeHudMenu::None;
             auto menu_key = [&](MeHudKey key) {
                 const auto action = options.me_sp01 ? options.me_sp01->press_hud(key)
@@ -404,21 +423,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     done = true;
                 }
             };
-            if (pressed & SCE_CTRL_START) menu_key(MeHudKey::Start);
-            else if (pressed & SCE_CTRL_SELECT) menu_key(MeHudKey::Select);
-            else if (was_paused) {
-                const uint32_t nav = pressed | stick_pressed;
-                if (pressed & SCE_CTRL_CROSS) {
-                    live_pad.menu_consumed |= SCE_CTRL_CROSS;
-                    menu_key(MeHudKey::Cross);
-                } else if (pressed & SCE_CTRL_CIRCLE) {
-                    live_pad.menu_consumed |= SCE_CTRL_CIRCLE;
-                    menu_key(MeHudKey::Circle);
-                } else if (nav & SCE_CTRL_UP) menu_key(MeHudKey::Up);
-                else if (nav & SCE_CTRL_DOWN) menu_key(MeHudKey::Down);
-                else if (nav & SCE_CTRL_LEFT) menu_key(MeHudKey::Left);
-                else if (nav & SCE_CTRL_RIGHT) menu_key(MeHudKey::Right);
-            }
+            live_pad.menu(was_paused, menu_key);
             if (done) {
                 options.me_audio->set_paused(true);
                 break;
@@ -428,26 +433,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 options.me_audio->set_paused(paused);
                 log_line(log, "%s live pause=%d", live_tag, int(paused));
             }
-            PadSample sample;
-            // One world tick per frame. Two SP01 ticks exceed the 30 Hz budget.
-            sample.dt = std::clamp(dt, 1.f / 240.f, .05f);
-            sample.lx = pad.lx;
-            sample.ly = pad.ly;
-            sample.rx = pad.rx;
-            sample.ry = pad.ry;
-            if (const auto* profile = hud->profile())
-                shape_look_stick(sample.rx, sample.ry, profile->look_sensitivity, profile->invert_y);
-            // Resume on this tick. Suppress only the menu key until release.
-            const auto buttons = live_pad.gameplay(paused, was_paused);
-            // Standard polling uses TRIGGER. Positive2 and Ext2 remap L/R to L1/R1.
-            if (buttons & SCE_CTRL_LTRIGGER) sample.buttons |= MeL1;
-            if (buttons & SCE_CTRL_RTRIGGER) sample.buttons |= MeL2;
-            if (buttons & SCE_CTRL_RIGHT) sample.buttons |= MeR1;
-            if (buttons & SCE_CTRL_LEFT) sample.buttons |= MeR2;
-            if (buttons & SCE_CTRL_CROSS) sample.buttons |= MeCross;
-            if (buttons & SCE_CTRL_CIRCLE) sample.buttons |= MeCircle;
-            if (buttons & SCE_CTRL_SQUARE) sample.buttons |= MeSquare;
-            if (buttons & SCE_CTRL_TRIANGLE) sample.buttons |= MeTriangle;
+            const auto sample = live_pad.gameplay(dt, paused, was_paused, hud->profile());
             if (paused) {
                 hud_ms += double(sample.dt) * 1000.;
                 const auto elapsed = uint32_t(hud_ms);
@@ -588,33 +574,26 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             const float distance_sq = horizontal_sq + dz*dz;
             was_moving = pawn && have_position && !paused && !was_paused &&
                          distance_sq > .01f && distance_sq < 1024.f * 1024.f;
-            // Reuse the movement telemetry. Only fetch reflected diagnostics
-            // on a log frame. Measure drift from the start of the hold so
-            // slow walking under five units per tick still counts as travel.
-            if (horizontal_sq >= 25.f || !log || !pawn || paused ||
-                (std::abs(sample.lx - 128) <= 32 && std::abs(sample.ly - 128) <= 32)) {
-                stuck_frames = 0;
-            } else {
-                if (!stuck_frames) stuck_origin = have_position ? last_position : pos;
-                const float x = pos.x - stuck_origin.x, y = pos.y - stuck_origin.y;
-                if (x*x + y*y >= 25.f) stuck_frames = 0;
-                else if (++stuck_frames >= 30 && frames >= next_stuck_log) {
-                    const auto vel = w.get_vec(pawn, "Velocity");
-                    log_line(log, "%s stuck frame=%d pos=%.1f,%.1f,%.1f state=%u phys=%u "
-                                  "ignMove=%u ignLook=%u stick=%d,%d btn=%u vel=%.1f,%.1f,%.1f",
-                             live_tag, frames + 1, pos.x, pos.y, pos.z, unsigned(move),
-                             unsigned(w.get_byte(pawn, "Physics")), unsigned(w.get_byte(pc, "bIgnoreMoveInput")),
-                             unsigned(w.get_byte(pc, "bIgnoreLookInput")), sample.lx, sample.ly,
-                             unsigned(sample.buttons), vel.x, vel.y, vel.z);
-                    next_stuck_log = frames + 60;
-                }
+            const bool pending = have_position && pawn && !paused && horizontal_sq < 25.f &&
+                                 (std::abs(sample.lx - 128) >= 40 || std::abs(sample.ly - 128) >= 40);
+            const bool can_walk = pending && w.get_byte(pawn, "Physics") == 1 &&
+                                  !w.get_byte(pc, "bIgnoreMoveInput");
+            if (stalls.update(sample, last_position, pos, move, can_walk)) {
+                ++stationary;
+                const auto vel = w.get_vec(pawn, "Velocity");
+                log_line(log, "%s stationary frame=%d pawn=%.1f,%.1f,%.1f state=%d "
+                              "stick=%d,%d look=%d,%d btn=%u vel=%.1f,%.1f,%.1f",
+                         live_tag, frames + 1, pos.x, pos.y, pos.z, move, pad.lx, pad.ly,
+                         pad.rx, pad.ry, unsigned(pad.buttons), vel.x, vel.y, vel.z);
             }
             last_position = pos;
             have_position = pawn != nullptr;
             if (move != previous_move) {
-                log_line(log, "%s move frame=%d state=%d pos=%.1f,%.1f,%.1f buttons=%u ign=%u",
+                log_line(log, "%s move frame=%d state=%d eye=%.1f,%.1f,%.1f buttons=%u ign=%u "
+                              "pawn=%.1f,%.1f,%.1f stick=%d,%d look=%d,%d",
                          live_tag, frames + 1, move, camera.x, camera.y, camera.z, unsigned(sample.buttons),
-                         unsigned(w.get_byte(pc, "bIgnoreMoveInput")));
+                         unsigned(w.get_byte(pc, "bIgnoreMoveInput")), pos.x, pos.y, pos.z,
+                         pad.lx, pad.ly, pad.rx, pad.ry);
                 previous_move = move;
             }
             if ((frames + 1) % 60 == 0) {
@@ -748,6 +727,9 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             (options.me_exit_action && *options.me_exit_action == MeHudAction::Restart)))
             renderer.show_loading(*options.loading_frame, hud->state().language == MeHudLanguage::FRA);
         if (frames) record_interval(double(now_us() - last) / 1000.);
+        log_line(log, "%s input fixed=%d clipped_ms=%.2f stationary=%u longest_s=%.3f pawn=%.2f,%.2f,%.2f",
+                 live_tag, fixed_frames, clipped_ms, stationary, stalls.longest,
+                 last_position.x, last_position.y, last_position.z);
         if (moving_us)
             log_line(log, "%s motion frames=%llu wall_us=%llu fps=%.2f", live_tag,
                      (unsigned long long)moving_frames, (unsigned long long)moving_us,

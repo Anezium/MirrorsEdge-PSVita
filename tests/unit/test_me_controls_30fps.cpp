@@ -3,13 +3,17 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <stdexcept>
 #include <string>
+#include <unistd.h>
 
 #include "core/actor_collision.h"
 #include "core/me_sp01.h"
 #include "core/props.h"
 #include "core/ue_math.h"
+#include "vita/me_pad_replay.h"
 #include "test.h"
 
 using namespace amr;
@@ -24,6 +28,78 @@ struct Reading {
     uint32_t buttons;
     int lx = 128, ly = 128, rx = 128, ry = 128;
 };
+
+TEST(me_controls_replay_input_and_bounds) {
+    using namespace amr::vita;
+    const auto path = std::filesystem::temp_directory_path() / ("me-pad-" + std::to_string(::getpid()));
+    const auto name = path.string();
+    MePadReplay source(0xba987654);
+    CHECK(!source.save(name.c_str()));
+    auto add = [&](uint32_t buttons, unsigned ticks) {
+        return source.append(128, 0, 205, 170, buttons, ticks);
+    };
+    CHECK(!add(me_key::start | me_key::select, 1000));
+    CHECK(!add(0x10000, 2000));
+    CHECK(!add(0, 3001));
+    CHECK(!add(0, 249));
+    CHECK(add(me_key::start, 2000));
+    CHECK(add(me_key::cross, 0));
+    CHECK(add(me_key::l | me_key::cross | me_key::right, 1000));
+    CHECK(add(me_key::r | me_key::left | me_key::circle | me_key::square | me_key::triangle, 1500));
+    CHECK(source.save(name.c_str()));
+    MePadReplay replay;
+    CHECK(replay.load(name.c_str()));
+    CHECK_EQ(replay.seed(), 0xba987654u);
+    CHECK_EQ(replay.size(), 4u);
+    MePad<Reading> pad;
+    MeProfile profile;
+    profile.invert_y = true;
+    bool paused = false;
+    int menu_keys = 0;
+    auto step = [&]() {
+        float dt = .036f;
+        Reading sample{};
+        CHECK(pad.input.poll(sample, [&](Reading* out, int) { return int(replay.next(*out, dt)); }));
+        const bool before = paused;
+        pad.menu(before, [&](MeHudKey key) {
+            CHECK(key == (before ? MeHudKey::Cross : MeHudKey::Start));
+            paused = !before;
+            ++menu_keys;
+        });
+        return pad.gameplay(dt, paused, before, &profile);
+    };
+    CHECK_EQ(step().dt, 1.f / 30.f);
+    CHECK(paused);
+    const auto resume = step();
+    CHECK_EQ(resume.dt, .036f);
+    CHECK_EQ(resume.buttons, 0u);
+    CHECK(!paused);
+    const auto jump = step();
+    CHECK_EQ(jump.buttons, uint32_t(MeL1 | MeR1));
+    CHECK_EQ(jump.dt, 1.f / 60.f);
+    CHECK(jump.ry < 128 && jump.rx > 128 && jump.ly == 0);
+    CHECK_EQ(step().buttons, uint32_t(MeL2 | MeR2 | MeCircle | MeSquare | MeTriangle));
+    CHECK_EQ(menu_keys, 2);
+    Reading end{};
+    float dt = 0;
+    CHECK(!replay.next(end, dt));
+    auto corrupt = [&](unsigned offset, uint8_t value) {
+        CHECK(source.save(name.c_str()));
+        std::fstream f(path, std::ios::in | std::ios::out | std::ios::binary);
+        f.seekp(offset);
+        f.put(char(value));
+        f.close();
+        CHECK(!replay.load(name.c_str()));
+        CHECK_EQ(replay.size(), 0u);
+    };
+    corrupt(0, 0);      // magic
+    corrupt(11, 0xff);  // huge frame count
+    corrupt(8, 3);      // excess data
+    corrupt(8, 5);      // truncated payload
+    corrupt(16, 9);     // physical abort chord
+    corrupt(19, 255);   // dt outside simulation range
+    std::filesystem::remove(path);
+}
 
 TEST(me_controls_30fps_history) {
     MeLivePad<Reading> pad;
