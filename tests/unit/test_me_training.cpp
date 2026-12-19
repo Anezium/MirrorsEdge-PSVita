@@ -283,18 +283,37 @@ TEST(me_training_sp00_combat_from_checkpoint) {
         // Both rays cross the roof from below.
         pick({0,0,300}, {0,0,1}, 400, nullptr, .95f, -1.f);
 
-        auto ammo = [&] {
-            auto* p = w.prop_of(pistol, "AmmoCount");
-            if (!p || p->pk != PropKind::Int) throw std::runtime_error("invalid AmmoCount");
+        auto read_int = [&](Object* actor, const char* key) {
+            auto* p = w.prop_of(actor, key);
+            if (!p || p->pk != PropKind::Int) throw std::runtime_error(key);
             int32_t count;
-            std::memcpy(&count, pistol->props + p->offset, sizeof count);
+            std::memcpy(&count, actor->props + p->offset, sizeof count);
             return count;
         };
-        const auto before = ammo();
+        auto* shells = w.get_object(pistol, "ShellEjectEmitter");
+        CHECK(w.is_live(shells) && w.get_bool(shells, "bHidden"));
+        const auto health = read_int(partner, "Health");
+        auto fire = [&](bool hold) {
+            const auto before = read_int(pistol, "AmmoCount");
+            step(3, MeSquare);
+            CHECK(!w.get_bool(shells, "bHidden"));
+            // HideShellEject is a delayed script callback. Keep the weapon
+            // until it actually fires, including while Square is still down.
+            for (int i = 0; i < 120 && !w.get_bool(shells, "bHidden"); ++i)
+                step(1, hold ? MeSquare : 0u);
+            CHECK(w.get_bool(shells, "bHidden"));
+            CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
+            step(1);
+            CHECK_EQ(read_int(pistol, "AmmoCount"), before - 1);
+            CHECK_EQ(read_int(partner, "Health"), health);
+            CHECK(challenge() == 30 && !locked() && w.get_object(game.pawn, "Weapon") == pistol);
+        };
+        // Aim to either side. A second press must reuse the shell emitter
+        // and fire once even if held through its entire hide timer.
         step(15, 0, 128, 128, 255);
-        step(3, MeSquare);
-        step(34);
-        CHECK(ammo() == before - 1 && challenge() == 30);
+        fire(false);
+        step(30, 0, 128, 128, 0);
+        fire(true);
         step(3, MeTriangle);
         step(90);
         CHECK(!w.get_object(game.pawn, "Weapon"));
