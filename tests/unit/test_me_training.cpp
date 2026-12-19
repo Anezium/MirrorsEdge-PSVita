@@ -1,7 +1,9 @@
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "core/animtree.h"
 #include "core/audio_runtime.h"
@@ -9,6 +11,7 @@
 #include "core/me_runtime.h"
 #include "core/me_world.h"
 #include "test.h"
+#include "vita/me_characters.h"
 
 using namespace amr;
 
@@ -52,6 +55,8 @@ TEST(me_training_sp00_combat_from_checkpoint) {
     auto move = [&] { return w.get_byte(game.pawn, "MovementState"); };
     auto locked = [&] { return w.get_byte(player, "bIgnoreMoveInput") ||
                                w.get_byte(player, "bIgnoreLookInput"); };
+    vita::MeCharacters cast;
+    bool render = false;
     int frames = 0;
     auto step = [&](int count, uint32_t buttons = 0, uint8_t ly = 128, uint8_t lx = 128) {
         PadSample pad{};
@@ -65,6 +70,7 @@ TEST(me_training_sp00_combat_from_checkpoint) {
             if (!session.tick_pad(pad)) throw std::runtime_error("SP00 training unexpectedly paused");
             PlayerCameraPOV view;
             if (!session.player_view(view, error)) throw std::runtime_error(error);
+            if (render && !cast.capture(w)) throw std::runtime_error("SP00 training pose unavailable");
         }
     };
     // Finish the button tutorial first so no pending input action outlives
@@ -79,6 +85,10 @@ TEST(me_training_sp00_combat_from_checkpoint) {
     CHECK(session.press_hud(MeHudKey::Select) == MeHudAction::Resume);
     step(15);
     CHECK(challenge() == 1);
+    if (const char* dir = std::getenv("ME_CHARACTER_DIR")) {
+        if (!cast.load(w, dir, error)) throw std::runtime_error(error);
+        render = true;
+    }
 
     // The only challenge selection in the test. Every subsequent transition
     // must come from the hit and the authored tutorial graph.
@@ -104,9 +114,33 @@ TEST(me_training_sp00_combat_from_checkpoint) {
     CHECK(tree->played_animation(node) == names().make("combattutorial_a1punch"));
     auto* clip = tree->custom_sequence(node);
     if (!clip) throw std::runtime_error("missing combat demonstration sequence");
+    // The placed cinematic runner is hidden now. The spawned pawn must
+    // occupy its draw slot and supply the pose for its own demonstration.
+    auto draw_partner = [&]() {
+        CHECK(cast.visible[0]);
+        CHECK(std::abs(w.time() - w.get_float(partner, "LastRenderTime")) < .001);
+        std::vector<vita::AliceDrawVertex> arms(cast.upper.vertices.size());
+        std::vector<vita::AliceDrawVertex> legs(cast.parts[0].vertices.size());
+        std::vector<vita::AliceDrawVertex> body(cast.npcs[0].vertices.size());
+        if (!cast.skin(arms.data(), legs.data(), body.data()))
+            throw std::runtime_error("SP00 combat skinning failed");
+        return body;
+    };
+    std::vector<vita::AliceDrawVertex> initial_pose;
+    if (render) initial_pose = draw_partner();
     const float initial = tree->normalized_position(clip);
     step(15, MeSquare);
     CHECK(move() == 1 && locked() && tree->normalized_position(clip) > initial);
+    if (render) {
+        const auto next = draw_partner();
+        bool moving = false;
+        for (size_t i = 0; i < next.size(); ++i) {
+            const auto& a = initial_pose[i];
+            const auto& b = next[i];
+            moving |= std::abs(a.x-b.x) + std::abs(a.y-b.y) + std::abs(a.z-b.z) > 1.f;
+        }
+        CHECK(moving);
+    }
     for (int i = 0; i < 330 && locked(); ++i) step(1);
     CHECK(challenge() == 24 && !locked() && w.get_byte(partner, "MovementState") == 1);
 
@@ -140,7 +174,7 @@ TEST(me_training_sp00_combat_from_checkpoint) {
     CHECK(move() == 32);
     step(45);
     CHECK(challenge() == 27 && !locked());
-    step(24, 0, 0);
+    step(28, 0, 0);
     step(3, MeL2, 0);
     step(3, MeL2 | MeSquare, 0);
     CHECK(move() == 48);
@@ -151,5 +185,14 @@ TEST(me_training_sp00_combat_from_checkpoint) {
     step(205);
     CHECK(challenge() == 30 && !locked() && controller() == ai);
     CHECK(tree->played_animation(node) == names().make("Stand"));
+    if (render) {
+        // Target acquisition depends on the pawn's actual render feedback.
+        step(14, 0, 0);
+        step(3, MeTriangle);
+        CHECK(move() == 18 && w.get_byte(partner, "MovementState") == 36);
+        CHECK(tree->played_animation(node) == names().make("SnatchBack"));
+        step(80);
+        CHECK(w.is_live(w.get_object(game.pawn, "Weapon")));
+    }
     CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
 }

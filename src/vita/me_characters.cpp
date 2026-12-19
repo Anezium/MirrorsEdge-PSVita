@@ -8,6 +8,7 @@
 #include "core/linker.h"
 #include "core/me_matinee.h"
 #include "core/me_world.h"
+#include "core/particle_source.h"
 #include "core/player.h"
 #include "core/world.h"
 
@@ -132,6 +133,32 @@ bool MeCharacters::capture(World& w) {
     }
     if (pose_.empty()) return false;
     if (revision_ != w.actor_list_revision()) bind_celeste(w);
+    // Kismet hides the placed runner and spawns a possessed tutorial pawn
+    // for combat. Both actors use the same cooked Celeste rig and draw slot.
+    npc_component_pose_ = false;
+    auto* game = w.get_object(w.world_info(), "Game");
+    auto* ai = w.get_object(game, "AiTutorialController");
+    auto* partner = w.get_object(ai, "Pawn");
+    if (w.is_live(partner) && w.actor_render_visible(partner) && !w.get_bool(partner, "bHidden")) {
+        visible[0] = false;
+        auto* body = apt::property(partner, "Mesh3p").object();
+        if (!body || w.get_bool(body, "HiddenGame")) return true;
+        if (w.get_object(body, "SkeletalMesh") != w.get_object(celeste_, "SkeletalMesh")) return false;
+        const auto* live = w.find_animtree_runtime(body);
+        if (!live || !live->live_render_bones(&npc_pose_)) return true;
+        const auto& rig = w.vm().me_state->matinee_cast->celeste()->mesh();
+        const auto* r = rig.rot_origin;
+        if (npc_pose_.size() != npcs[0].bones.size() ||
+            !mesh_matrix(w, body, rig.mesh_origin, {r[0],r[1],r[2]}, npc_placement_)) return false;
+        npc_component_pose_ = true;
+        npc_clip_ = partner->id;
+        npc_time_ = float(w.time());
+        visible[0] = true;
+        // MaintainEnemyList only admits recently rendered pawns. A hidden
+        // or unposed factory spawn must not become a snatch target.
+        w.set_float(partner, "LastRenderTime", npc_time_);
+        return true;
+    }
     visible[0] = celeste_ && w.actor_render_visible(celeste_->outer) &&
                  !w.get_bool(celeste_->outer, "bHidden") && !w.get_bool(celeste_, "HiddenGame");
     if (!visible[0]) return true;
@@ -174,8 +201,16 @@ bool MeCharacters::skin(AliceDrawVertex* arms, AliceDrawVertex* legs, AliceDrawV
         if (dx*dx + dy*dy + dz*dz > kNpcNearSq) key = std::floor(npc_time_ * kNpcFarRate) / kNpcFarRate;
         if (!stage_serial_ || npc_clip_ != stage_clip_ || key != stage_time_ ||
             std::memcmp(&npc_placement_, &stage_placement_, sizeof(Mat4))) {
-            if (!npc_clip_) alice_pose(npcs[0], stand_, key, true, false, &npc_pose_);
-            alice_skin_palette(npcs[0], npc_pose_, npc_placement_, &npc_palette_);
+            if (npc_component_pose_) {
+                // live_render_bones already composed the parent transforms.
+                npc_palette_.resize(npc_pose_.size());
+                for (size_t i = 0; i < npc_pose_.size(); ++i)
+                    npc_palette_[i] = mat4_mul(npc_placement_,
+                        mat4_mul(mat4_from_xform(npc_pose_[i]), npcs[0].bones[i].inv_bind));
+            } else {
+                if (!npc_clip_) alice_pose(npcs[0], stand_, key, true, false, &npc_pose_);
+                alice_skin_palette(npcs[0], npc_pose_, npc_placement_, &npc_palette_);
+            }
             alice_normal_palette(npc_palette_, &npc_normals_);
             npc_stage_.resize(npcs[0].vertices.size());
             segments[count++] = {&npcs[0], &npc_palette_, &npc_normals_, npc_stage_.data(), npc_stage_.size()};

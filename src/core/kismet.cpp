@@ -103,7 +103,8 @@ bool uses_stock_action_handler(const Object* op) {
     const auto& cls = op->cls->path();
     // TdLookAtPoint uses the active input pin to distinguish registration
     // from release. It must run while bHasImpulse is still set.
-    if (cls == "TdGame.SeqAct_TdActivateLookAtPoint") return true;
+    if (cls == "TdGame.SeqAct_TdActivateLookAtPoint" || cls == "TdGame.SeqAct_TdAiInitiateAttack")
+        return true;
     if ((cls == "Engine.SeqAct_AttachToActor" || cls == "Engine.SeqAct_Teleport") &&
         op->package && op->package->name() == "Tutorial_p") return true;
     if (cls == "AliceGame.SeqAct_ForceResetCamera" ||
@@ -1348,6 +1349,7 @@ void Kismet::dispatch_action_handlers(Object* op) {
     const bool retail = switch_land || uses_retail_cinematic_handler(op);
     const auto& cls = op->cls->path();
     if (targets.empty() && ((!retail && cls == "Engine.SeqAct_Teleport") ||
+                            cls == "TdGame.SeqAct_TdAiInitiateAttack" ||
                             cls == "AliceGame.SeqAct_ToggleDoomGameBreakable" ||
                             cls == "AliceGame.SeqAct_TriggerBlockPuzzle" ||
                             cls == "AliceGame.SeqAct_AssembleBlock"))
@@ -3683,22 +3685,14 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
                 if (auto* player = world_.local_player())
                     player_pawn = world_.get_object(player->controller(), "Pawn");
                 if (player_pawn) {
-                    const auto fill_player = [&](Function* fn, uint8_t* parms) {
-                        for (Property* p : fn->own_props) {
-                            if (!(p->prop_flags & CPF_Parm) || (p->prop_flags & CPF_ReturnParm) ||
-                                p->pk != PropKind::Object) continue;
-                            std::memcpy(parms + p->offset, &player_pawn, sizeof player_pawn);
-                            break;
-                        }
-                    };
                     // This factory has bSeePlayerOnSpawn and no team. Its
                     // SeePlayer override is empty, so Initialize cannot get
                     // an opponent from Team.Enemy. Run the normal setter to
                     // bind both the melee target and the focus handler.
-                    if (!world_.get_object(ctrl, "Team") && ctrl->is_a(lk_.find_class("TdGame.TdAI_Tutorial")) &&
-                        !world_.event_parms(ctrl, "SetEnemy", fill_player))
+                    if (ctrl->is_a(lk_.find_class("TdGame.TdAI_Tutorial")) && !world_.get_object(ctrl, "Team") &&
+                        !world_.call_with_object(ctrl, names().make("SetEnemy"), player_pawn, "SetEnemy"))
                         stop(op, "TdAI_Tutorial.SetEnemy failed");
-                    world_.event_parms(ctrl, "SeePlayer", fill_player);
+                    world_.call_with_object(ctrl, names().make("SeePlayer"), player_pawn, "SeePlayer");
                 }
             }
         } else if (Object* mesh = object_ref(world_, factory, "HelicopterSkeletalMesh")) {

@@ -27,6 +27,7 @@ public:
 private:
     AliceAnim stand_;
     bool first_person_visible_ = false;
+    bool npc_component_pose_ = false;
     std::vector<BoneXform> next_pose_;
     std::vector<BoneXform> pose_, npc_pose_;
     Mat4 placement_, npc_placement_;

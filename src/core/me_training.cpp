@@ -150,13 +150,7 @@ void tick_me_melee(World& w, Object* pawn, Object* move) {
         hit.actor == victim) {
         // The script checks the attack cone, distance and attack type,
         // builds the actual damage packet and closes its own hit window.
-        w.event_parms(move, "TriggerDamage", [&](Function* fn, uint8_t* args) {
-            for (auto* p : fn->own_props) {
-                if (p->pk != PropKind::Object || !(p->prop_flags & CPF_Parm)) continue;
-                std::memcpy(args + p->offset, &victim, sizeof victim);
-                break;
-            }
-        });
+        w.call_with_object(move, names().make("TriggerDamage"), victim, "TriggerDamage");
     }
     w.set_vec(move, "HitDetectionLastStart", point);
 }
@@ -170,6 +164,15 @@ void retain_me_training_assets(World& world) {
     std::vector<Object*> assets;
     const auto mesh = apt::property(cls->cdo, "SkeletalMesh").as<ScriptArray>(PropKind::Str);
     if (auto* skel = lk.find(str_get(mesh), "SkeletalMesh")) assets.push_back(skel);
+    // Disarm transfers this weapon to the player. Its first-person mesh
+    // can be needed for the first time in the middle of the snatch clip.
+    const auto weapon = apt::property(cls->cdo, "MainWeaponClass").as<ScriptArray>(PropKind::Str);
+    if (auto* type = lk.find_class(str_get(weapon)); type && type->cdo) {
+        for (auto* key : {"Mesh1p", "Mesh3p"}) {
+            auto* component = apt::property(type->cdo, key).object();
+            if (auto* skel = world.get_object(component, "SkeletalMesh")) assets.push_back(skel);
+        }
+    }
     // AnimationSets is a fixed array of strings on AITemplate.
     const auto* sets = world.prop_of(cls->cdo, "AnimationSets");
     if (!sets || sets->pk != PropKind::Str || sets->elem_size != sizeof(ScriptArray))
