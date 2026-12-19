@@ -15,6 +15,7 @@
 
 #include <malloc.h>
 #include <psp2/display.h>
+#include <psp2/io/dirent.h>
 #include <psp2/kernel/processmgr.h>
 
 #include "core/gxm_swizzle.h"
@@ -284,7 +285,7 @@ void Renderer::log_gxm(int rc, const char* what, LogFn log) {
     }
 }
 
-bool Renderer::init(int width, int height, LogFn log) {
+bool Renderer::init(int width, int height, LogFn log, LoadingFrame* frame) {
     log_ = log;
     width_ = width;
     height_ = height;
@@ -303,13 +304,24 @@ bool Renderer::init(int width, int height, LogFn log) {
     gxm_initialized_ = true;
 
     for (int i = 0; i < display_buffers_; ++i) {
-        if (!alloc_block(&display_mem_[i], size_t(width) * height * 4,
+        const bool adopt = i == front_ && frame && frame->ready();
+        if (adopt) {
+            rc = sceGxmMapMemory(frame->base_, frame->size_,
+                                 static_cast<SceGxmMemoryAttribFlags>(SCE_GXM_MEMORY_ATTRIB_READ |
+                                                                      SCE_GXM_MEMORY_ATTRIB_WRITE));
+            if (rc < 0) {
+                log_gxm(rc, "loading frame remap", log);
+                return false;
+            }
+            display_mem_[i] = {frame->uid_, frame->base_, frame->size_, true};
+            frame->uid_ = -1;
+        } else if (!alloc_block(&display_mem_[i], size_t(width) * height * 4,
                          SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
                          SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE,
                          "amr_display", log))
             return false;
         display_buffer_[i] = display_mem_[i].base;
-        std::memset(display_buffer_[i], 0, size_t(width) * height * 4);
+        if (!adopt) std::memset(display_buffer_[i], 0, size_t(width) * height * 4);
         rc = sceGxmColorSurfaceInit(&color_surface_[i], SCE_GXM_COLOR_FORMAT_A8B8G8R8,
                                     SCE_GXM_COLOR_SURFACE_LINEAR,
                                     SCE_GXM_COLOR_SURFACE_SCALE_NONE,
@@ -1181,56 +1193,130 @@ bool Renderer::upload_texture_chain(const TextureData& data, const VitaTextureCh
     return true;
 }
 
+namespace {
+// VTX1 payloads are 16-byte aligned, after at least a 24-byte header and
+// one 16-byte table entry. Directory sizes therefore bound the whole upload
+// without opening each file just to size the CDRAM arena.
+class TextureBatch {
+    std::unordered_map<std::string, size_t> sizes_;
+    std::vector<char> buffer_;
+public:
+    TextureBatch(const std::string& dir, const std::vector<std::string>& names,
+                 const char* suffix, bool whole_chains) {
+#ifdef ME_VITA
+        if (!whole_chains || names.empty()) return;
+        for (const auto& name : names) sizes_.emplace(name + suffix, 0);
+        const auto fd = sceIoDopen(dir.c_str());
+        if (fd < 0) return;
+        SceIoDirent entry{};
+        while (sceIoDread(fd, &entry) > 0) {
+            auto it = sizes_.find(entry.d_name);
+            const auto bytes = entry.d_stat.st_size;
+            if (it != sizes_.end() && bytes > 48 && bytes <= 16 * 1024 * 1024)
+                it->second = size_t(bytes);
+        }
+        sceIoDclose(fd);
+        buffer_.resize(64 * 1024);
+#else
+        (void)dir; (void)names; (void)suffix; (void)whole_chains;
+#endif
+    }
+
+    // Unknown paths, base-only uploads and qualification use the exact scan.
+    bool plan(const std::string& dir, const std::string& name, VitaTextureChain* h,
+              std::string* error) const {
+        const auto it = sizes_.find(name);
+        if (it == sizes_.end() || !it->second)
+            return scan_vita_texture_chain(dir + "/" + name, h, error);
+        h->file_bytes = it->second;
+        h->chain_bytes = align_up(uint32_t(it->second), 16) - 48;
+        return true;
+    }
+
+    bool read(const std::string& path, VitaTextureChain& h, TextureData* data,
+              std::string* error) {
+        if (!h.levels.empty()) return read_vita_texture(path, data, error);
+        if (!h.file_bytes) return false;
+        struct File { FILE* f; ~File() { if (f) std::fclose(f); } } file{std::fopen(path.c_str(), "rb")};
+        if (!file.f) { *error = "cannot open " + path; return false; }
+        std::setvbuf(file.f, buffer_.data(), _IOFBF, buffer_.size());
+        *error = "invalid or truncated VTX1";
+        auto read = [&](void* dst, size_t n) { return std::fread(dst, 1, n, file.f) == n; };
+        auto u16 = [](const uint8_t* p) { return unsigned(p[0]) | (unsigned(p[1]) << 8); };
+        auto u32 = [&](const uint8_t* p) { return u16(p) | (u16(p + 2) << 16); };
+        uint8_t header[24], table[64 * 16];
+        if (!read(header, sizeof header) || std::memcmp(header, "VTX1", 4) ||
+            u16(header + 4) != 1 || header[6] < 1 || header[6] > 8) return false;
+        const unsigned count = u16(header + 12), name_bytes = u16(header + 14);
+        if (!count || count > 64) return false;
+        data->name.resize(name_bytes);
+        if (!read(data->name.data(), name_bytes) || !read(table, count * 16)) return false;
+        data->format = TextureFormat(header[6]);
+        data->srgb = (header[7] & 1) != 0;
+        h.format = header[6];
+        h.flags = header[7];
+        size_t pos = 24 + name_bytes + count * 16;
+        data->mips.reserve(count);
+        for (unsigned i = 0; i < count; ++i) {
+            const auto* e = table + 16 * i;
+            const size_t offset = u32(e), bytes = u32(e + 4);
+            const int w = int(u16(e + 8)), height = int(u16(e + 10));
+            if (!bytes || offset % 16 || offset < pos || offset > h.file_bytes ||
+                bytes > h.file_bytes - offset || w > 4096 || height > 4096 ||
+                bytes != vita_texture_level_bytes(h.format, w, height)) return false;
+            uint8_t padding[16];
+            if (offset - pos < sizeof padding) {
+                if (!read(padding, offset - pos)) return false;
+            } else if (std::fseek(file.f, long(offset), SEEK_SET)) return false;
+            auto& mip = data->mips.emplace_back();
+            mip.width = w;
+            mip.height = height;
+            mip.data.resize(bytes);
+            if (!read(mip.data.data(), bytes)) return false;
+            pos = offset + bytes;
+        }
+        // Older containers may include a packed, all-zero tail tile.
+        auto& mips = data->mips;
+        while (mips.size() > 1 && std::all_of(mips.back().data.begin(), mips.back().data.end(),
+                                             [](uint8_t b) { return b == 0; }))
+            mips.pop_back();
+        h.chain_bytes = 0;
+        for (const auto& mip : mips) {
+            const auto bytes = uint32_t(mip.data.size());
+            h.levels.push_back({mip.width, mip.height, bytes});
+            h.payload_bytes += bytes;
+            h.chain_bytes += align_up(bytes, 16);
+        }
+        return true;
+    }
+};
+} // namespace
+
 bool Renderer::build_textures(const SceneData& scene, const std::string& texture_dir,
                               LogFn log) {
-    const char* log_prefix = "render: texture";
-    (void)log_prefix;
-    // Unique file names, with the chain scan of each container. A chain upload
-    // reserves every stored level; the plain path reserves the base level only.
     std::vector<std::string> names;
-    std::vector<VitaTextureChain> headers;
-    std::vector<uint8_t> chain_upload;
-    size_t total = 0;
-    size_t missing = 0, lightmap_bytes = 0;
-    for (const std::string& name : scene.textures) {
-        bool seen = false;
-        for (const std::string& n : names) {
-            if (n == name) {
-                seen = true;
-                break;
-            }
-        }
-        if (seen) continue;
-        VitaTextureChain h;
+    for (const auto& name : scene.textures)
+        if (std::find(names.begin(), names.end(), name) == names.end()) names.push_back(name);
+    TextureBatch batch(texture_dir, names, "", scene_mips_ && !qualification_);
+    std::vector<VitaTextureChain> headers(names.size());
+    size_t total = 0, missing = 0, lightmap_bytes = 0;
+    for (size_t i = 0; i < names.size(); ++i) {
+        auto& h = headers[i];
         std::string err;
-        if (!scan_vita_texture_chain(texture_dir + "/" + name, &h, &err)) {
+        if (!batch.plan(texture_dir, names[i], &h, &err)) {
             ++missing;
-            char line[192];
-            std::snprintf(line, sizeof line, "render: texture %s skipped: %s", name.c_str(),
-                          err.c_str());
-            if (log) log(line);
-            names.push_back(name);
-            headers.push_back(VitaTextureChain{});
-            chain_upload.push_back(0);
+            if (log) log(err.c_str());
             continue;
         }
-        // Old chart atlases keep their single level. Only explicitly opted-in
-        // mip-safe atlases may upload the bounded chart-isolated chain.
-        const bool mip_atlas = h.format == uint8_t(TextureFormat::RGB9E5) && h.levels.size()>1;
-        if(mip_atlas && lightmap_format_!="rgb9e5_mip") {
-            error_="mip atlas requires lightmap_format rgb9e5_mip";return false;
+        const bool atlas = h.format == uint8_t(TextureFormat::RGB9E5) && h.levels.size() > 1;
+        const size_t need = h.levels.empty() || atlas ? h.chain_bytes
+                                                      : vita_texture_scene_arena_bytes(h, scene_mips_);
+        if (need > 128u * 1024 * 1024 - total) {
+            error_ = "texture arena exceeds CDRAM";
+            return false;
         }
-        if(h.format == uint8_t(TextureFormat::RGB9E5)) lightmap_bytes += h.chain_bytes;
-        if(lightmap_format_=="rgb9e5_mip" && lightmap_bytes>30000000) {
-            error_="mip lightmaps exceed 30 MB budget";return false;
-        }
-        const bool chain = mip_atlas || vita_texture_scene_chain(h, scene_mips_);
-        names.push_back(name);
-        total += chain ? h.chain_bytes : vita_texture_scene_arena_bytes(h, false);
-        headers.push_back(std::move(h));
-        chain_upload.push_back(chain ? 1 : 0);
+        total += need;
     }
-    if(log) {char line[160];std::snprintf(line,sizeof line,"render: lightmap_format %s lightmaps %llu B",lightmap_format_.c_str(),static_cast<unsigned long long>(lightmap_bytes));log(line);}
     if (!alloc_block(&texture_mem_, total + 16, SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
                      SCE_GXM_MEMORY_ATTRIB_READ, "amr_tex", log))
         return false;
@@ -1242,11 +1328,12 @@ bool Renderer::build_textures(const SceneData& scene, const std::string& texture
     size_t scene_levels = 0, scene_uploaded = 0, scene_base = 0, scene_files = 0;
     int base_only = 0;
     for (size_t i = 0; i < names.size(); ++i) {
-        if (headers[i].levels.empty()) continue;
+        if (!headers[i].file_bytes) continue;
         TextureData data;
         std::string err;
-        if (!amr::read_vita_texture(texture_dir + "/" + names[i], &data, &err) ||
+        if (!batch.read(texture_dir + "/" + names[i], headers[i], &data, &err) ||
             data.mips.empty()) {
+            ++missing;
             char line[192];
             std::snprintf(line, sizeof line, "render: texture %s read failed: %s",
                           names[i].c_str(), err.c_str());
@@ -1254,7 +1341,18 @@ bool Renderer::build_textures(const SceneData& scene, const std::string& texture
             continue;
         }
         const TextureMip& mip = data.mips.front();
-        const bool chain = chain_upload[i] != 0;
+        const auto& h = headers[i];
+        const bool atlas = h.format == uint8_t(TextureFormat::RGB9E5) && h.levels.size() > 1;
+        if (atlas && lightmap_format_ != "rgb9e5_mip") {
+            error_ = "mip atlas requires lightmap_format rgb9e5_mip";
+            return false;
+        }
+        if (h.format == uint8_t(TextureFormat::RGB9E5)) lightmap_bytes += h.chain_bytes;
+        if (lightmap_format_ == "rgb9e5_mip" && lightmap_bytes > 30000000) {
+            error_ = "mip lightmaps exceed 30 MB budget";
+            return false;
+        }
+        const bool chain = atlas || vita_texture_scene_chain(h, scene_mips_);
         const size_t need = chain ? headers[i].chain_bytes
                                   : align_up(headers[i].levels.front().bytes, 16);
         if (need > size_t(end - cursor)) {
@@ -1292,6 +1390,12 @@ bool Renderer::build_textures(const SceneData& scene, const std::string& texture
         scene_base += size_t(headers[i].levels.front().bytes);
         scene_files += headers[i].file_bytes;
         cursor += align_up(uint32_t(used), 16);
+    }
+    if (log) {
+        char line[160];
+        std::snprintf(line, sizeof line, "render: lightmap_format %s lightmaps %u B",
+                      lightmap_format_.c_str(), unsigned(lightmap_bytes));
+        log(line);
     }
     if (qualification_ && (scene.flags & kSceneDistinctMaterials) &&
         std::find(slot_of_name.begin(), slot_of_name.end(), -1) != slot_of_name.end()) {
@@ -1339,24 +1443,6 @@ bool Renderer::build_textures(const SceneData& scene, const std::string& texture
             }
         }
     }
-    draw_centroid_.assign(scene.draws.size() * 3, 0.0f);
-    for (size_t d = 0; d < scene.draws.size(); ++d) {
-        const SceneDraw& draw = scene.draws[d];
-        double x = 0, y = 0, z = 0;
-        for (uint32_t k = 0; k < draw.vertex_count; ++k) {
-            const SceneVertex& v = scene.vertices[size_t(draw.first_vertex) + k];
-            x += v.x;
-            y += v.y;
-            z += v.z;
-        }
-        if (draw.vertex_count) {
-            draw_centroid_[d * 3 + 0] = float(x / draw.vertex_count);
-            draw_centroid_[d * 3 + 1] = float(y / draw.vertex_count);
-            draw_centroid_[d * 3 + 2] = float(z / draw.vertex_count);
-        }
-    }
-    lod_selected_ = false;
-    lod_select_us_ = 0;
     return true;
 }
 
@@ -1556,8 +1642,30 @@ bool Renderer::upload_scene(SceneData input, const std::string& texture_dir,
     std::memcpy(vertex_base_, scene.vertices.data(), stats_.vertex_bytes);
     if(!lod_options_.enabled) std::memcpy(index_base_, scene.indices.data(), stats_.index_bytes);
     std::vector<uint16_t>().swap(scene.indices);
-    if (!build_textures(scene, texture_dir, log)) return false;
+    draw_centroid_.assign(scene.draws.size() * 3, 0.0f);
+    for (size_t d = 0; d < scene.draws.size(); ++d) {
+        const SceneDraw& draw = scene.draws[d];
+        double x = 0, y = 0, z = 0;
+        for (uint32_t k = 0; k < draw.vertex_count; ++k) {
+            const SceneVertex& v = scene.vertices[size_t(draw.first_vertex) + k];
+            x += v.x;
+            y += v.y;
+            z += v.z;
+        }
+        if (draw.vertex_count) {
+            draw_centroid_[d * 3 + 0] = float(x / draw.vertex_count);
+            draw_centroid_[d * 3 + 1] = float(y / draw.vertex_count);
+            draw_centroid_[d * 3 + 2] = float(z / draw.vertex_count);
+        }
+    }
+    lod_selected_ = false;
+    lod_select_us_ = 0;
+    // The GPU already owns the geometry. Release both host arrays before
+    // opening textures so the staging buffer cannot overlap their peak.
     std::vector<SceneVertex>().swap(scene.vertices);
+    const auto texture_start = sceKernelGetProcessTimeWide();
+    if (!build_textures(scene, texture_dir, log)) return false;
+    stats_.textures_us = sceKernelGetProcessTimeWide() - texture_start;
     if (lod_options_.enabled &&
         !lod_stream_.reset(lods_, scene.draws, &draw_centroid_, lod_options_,
                            index_mem_.base, stats_.index_bytes)) {
@@ -1624,11 +1732,12 @@ bool Renderer::upload_character(const AliceMesh& mesh, const std::string& textur
         if (std::find(names.begin(), names.end(), name) == names.end()) names.push_back(name);
     }
     size_t total = 16;
+    TextureBatch batch(texture_dir, names, ".vtex", !qualification_);
     std::vector<VitaTextureChain> headers(names.size());
     int missing = 0;
     for (size_t i = 0; i < names.size(); ++i) {
         std::string err;
-        if (!scan_vita_texture_chain(texture_dir + "/" + names[i] + ".vtex", &headers[i], &err)) {
+        if (!batch.plan(texture_dir, names[i] + ".vtex", &headers[i], &err)) {
             ++missing;
             char line[192];
             std::snprintf(line, sizeof line, "render: alice texture %s skipped: %s",
@@ -1659,10 +1768,10 @@ bool Renderer::upload_character(const AliceMesh& mesh, const std::string& textur
     size_t alice_levels = 0;
     size_t alice_file_bytes = 0;
     for (size_t i = 0; i < names.size(); ++i) {
-        if (headers[i].levels.empty()) continue;
+        if (!headers[i].file_bytes) continue;
         TextureData data;
         std::string err;
-        if (!read_vita_texture(texture_dir + "/" + names[i] + ".vtex", &data, &err) ||
+        if (!batch.read(texture_dir + "/" + names[i] + ".vtex", headers[i], &data, &err) ||
             data.mips.empty()) {
             char line[192];
             std::snprintf(line, sizeof line, "render: alice texture %s read failed: %s",
@@ -1747,11 +1856,12 @@ bool Renderer::upload_character_parts(const std::vector<AliceMesh>& meshes,
             if (std::find(names.begin(), names.end(), name) == names.end()) names.push_back(name);
         }
     }
+    TextureBatch batch(texture_dir, names, ".vtex", !qualification_);
     std::vector<VitaTextureChain> headers(names.size());
     size_t total = 16;
     for (size_t i = 0; i < names.size(); ++i) {
         std::string err;
-        if (!scan_vita_texture_chain(texture_dir + "/" + names[i] + ".vtex", &headers[i], &err)) {
+        if (!batch.plan(texture_dir, names[i] + ".vtex", &headers[i], &err)) {
             char line[192];
             std::snprintf(line, sizeof line, "render: outfit texture %s skipped: %s",
                           names[i].c_str(), err.c_str());
@@ -1775,10 +1885,10 @@ bool Renderer::upload_character_parts(const std::vector<AliceMesh>& meshes,
     size_t levels = 0;
     size_t file_bytes = 0;
     for (size_t i = 0; i < names.size(); ++i) {
-        if (headers[i].levels.empty()) continue;
+        if (!headers[i].file_bytes) continue;
         TextureData data;
         std::string err;
-        if (!read_vita_texture(texture_dir + "/" + names[i] + ".vtex", &data, &err) ||
+        if (!batch.read(texture_dir + "/" + names[i] + ".vtex", headers[i], &data, &err) ||
             data.mips.empty())
             continue;
         if (size_t(headers[i].chain_bytes) > size_t(tend - tcur)) break;
@@ -1885,10 +1995,11 @@ bool Renderer::upload_npc_meshes(const std::vector<AliceMesh>& meshes,
             if (std::find(names.begin(), names.end(), name) == names.end()) names.push_back(name);
         }
     size_t total = 16;
+    TextureBatch batch(texture_dir, names, ".vtex", !qualification_);
     std::vector<VitaTextureChain> headers(names.size());
     for (size_t i = 0; i < names.size(); ++i) {
         std::string err;
-        if (scan_vita_texture_chain(texture_dir + "/" + names[i] + ".vtex", &headers[i], &err)) {
+        if (batch.plan(texture_dir, names[i] + ".vtex", &headers[i], &err)) {
             total += headers[i].chain_bytes;
         } else {
             char line[192];
@@ -1909,10 +2020,10 @@ bool Renderer::upload_npc_meshes(const std::vector<AliceMesh>& meshes,
     size_t tex_levels = 0;
     size_t tex_file_bytes = 0;
     for (size_t i = 0; i < names.size(); ++i) {
-        if (headers[i].levels.empty()) continue;
+        if (!headers[i].file_bytes) continue;
         TextureData data;
         std::string err;
-        if (!read_vita_texture(texture_dir + "/" + names[i] + ".vtex", &data, &err) ||
+        if (!batch.read(texture_dir + "/" + names[i] + ".vtex", headers[i], &data, &err) ||
             data.mips.empty())
             continue;
         if (size_t(headers[i].chain_bytes) > size_t(tend - tcur)) break;
@@ -2829,6 +2940,22 @@ void Renderer::draw_upscale_quad() {
     ++draw_calls_;
 }
 
+void Renderer::show_loading(LoadingFrame& frame, bool french) {
+    if (frame.ready()) return;
+    frame.start_us = sceKernelGetProcessTimeWide();
+    const int previous = front_;
+    present_loading_banner(french ? "CHARGEMENT..." : "LOADING...");
+    if (front_ == previous) return;
+    sceGxmFinish(context_);
+    sceGxmDisplayQueueFinish();
+    auto& block = display_mem_[front_];
+    if (sceGxmUnmapMemory(block.base) < 0) return;
+    frame.uid_ = block.uid;
+    frame.base_ = block.base;
+    frame.size_ = block.size;
+    block = MemBlock{};
+}
+
 void Renderer::present_loading_banner(const char* text) {
     // Everything below is created by init(); nothing here depends on
     // upload_scene() (scene programs, HSR variants, render_scale target).
@@ -2865,8 +2992,14 @@ void Renderer::present_loading_banner(const char* text) {
     sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
     sceGxmSetFrontDepthFunc(context_, SCE_GXM_DEPTH_FUNC_ALWAYS);
     sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_DISABLED);
-    const float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
-    set_fragment_tint(black);
+#ifdef ME_VITA
+    const float background[4] = {1.f, 1.f, 1.f, 1.f};
+    constexpr float green = 0.02f, blue = 0.04f;
+#else
+    const float background[4] = {0.f, 0.f, 0.f, 1.f};
+    constexpr float green = 1.f, blue = 1.f;
+#endif
+    set_fragment_tint(background);
     sceGxmSetFragmentTexture(context_, texture_unit_, &white_texture_);
     sceGxmSetVertexStream(context_, 0, clear_vertices_);
     sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, clear_indices_, 6);
@@ -2887,7 +3020,7 @@ void Renderer::present_loading_banner(const char* text) {
         set_ui_wvp();
         active_hsr_ = false;  // masked text: the legacy opaque program + alpha test
         sceGxmSetFragmentProgram(context_, fragment_opaque_);
-        draw_text(0.0f, y, scale, text, 1.0f, 1.0f, 1.0f, float(width_));
+        draw_text(0.0f, y, scale, text, 1.0f, green, blue, float(width_));
         ui_frame_ ^= 1;
     }
 

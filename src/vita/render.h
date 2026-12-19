@@ -38,7 +38,24 @@ namespace vita {
 
 using LogFn = void (*)(const char*);
 
+// The displayed loading buffer outlives GXM during a level change. The
+// next renderer adopts it as its front buffer without a second allocation.
+class LoadingFrame {
+    friend class Renderer;
+    SceUID uid_ = -1;
+    void* base_ = nullptr;
+    size_t size_ = 0;
+public:
+    uint64_t start_us = 0;
+    LoadingFrame() = default;
+    LoadingFrame(const LoadingFrame&) = delete;
+    LoadingFrame& operator=(const LoadingFrame&) = delete;
+    ~LoadingFrame() { if (uid_ >= 0) sceKernelFreeMemBlock(uid_); }
+    bool ready() const { return uid_ >= 0; }
+};
+
 struct RenderStats {
+    uint64_t textures_us = 0;
     int scene_draws = 0, scene_triangles = 0;
     int draws = 0;
     int triangles = 0;
@@ -58,7 +75,8 @@ public:
     Renderer(const Renderer&) = delete;
     Renderer& operator=(const Renderer&) = delete;
 
-    bool init(int width, int height, LogFn log);
+    bool init(int width, int height, LogFn log, LoadingFrame* frame = nullptr);
+    void show_loading(LoadingFrame& frame, bool french);
     // render.cfg `render_scale`: below 1.0 the 3D scene is drawn into a smaller
     // colour+depth target and upscaled once to the display; the overlay text
     // stays at the display resolution. Must be called before init(); 1.0 keeps
@@ -94,9 +112,10 @@ public:
     void prepare_lod(const Camera& camera);
     void set_qualification(bool on, bool cull, int percent, bool global_batch = false) { global_batch_=global_batch; qualification_=on; spatial_cull_=cull; draw_percent_=percent; }
     void set_scene_audit(const std::string& mode, bool cull, bool flip = false) { scene_audit_ = mode; scene_cull_ = cull; scene_cull_flip_ = flip; }
-    bool configure_lod(const SceneLodOptions& options,const std::string& path,const SceneData& scene) {
+    bool configure_lod(const SceneLodOptions& options,const std::string& path,const SceneData& scene,
+                       bool full_verify = true) {
         lod_options_=options;
-        return !options.enabled || load_scene_lods(path+".vsl",path,scene,&lods_,&error_);
+        return !options.enabled || load_scene_lods(path+".vsl",path,scene,&lods_,&error_,full_verify);
     }
     void set_hsr_opaque(bool enabled) { hsr_opaque_ = enabled; }
     void set_runner_vision(bool enabled) { runner_vision_ = enabled; }
