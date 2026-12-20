@@ -871,6 +871,13 @@ bool Sp01VitaSession::finish_pt2_probe(std::string& error) {
     return true;
 }
 
+bool Sp01VitaSession::leaving_first_zone() const {
+    if (!started_ || !story_ || !story_->streaming || active_zone_ != Sp01RenderZone::Zone0) return false;
+    for (const auto& level : story_->streaming->state().levels())
+        if (level.name == "Edge_Pt1") return !level.kismet_load && !level.volume_load;
+    return false;
+}
+
 bool Sp01VitaSession::pending_zone_swap() const {
     if (!started_ || !story_ || !story_->streaming || active_zone_ != Sp01RenderZone::Zone0) return false;
     size_t pt2 = 0, pt2_total = 0;

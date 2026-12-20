@@ -108,6 +108,9 @@ public:
     // Presents a standalone 960x544 Mirror's Edge HUD/title frame without an
     // uploaded 3D scene. Caller retires GPU work and flushes me_hud first.
     void present_me_hud_frame();
+    void set_zone_loading(bool visible, bool french) {
+        zone_loading_ = visible ? (french ? "CHARGEMENT..." : "LOADING...") : nullptr;
+    }
 #endif
     const GpuTiming& gpu_timing() const { return gpu_timing_; }
     double display_wait_ms() const { return display_wait_ms_; }
@@ -626,6 +629,8 @@ private:
     // Character lighting: the baked-irradiance probe grid, one light per NPC
     // instance and one for Alice/the outfit.
     LightProbeGrid probes_;
+    const char* zone_loading_ = nullptr;
+    void draw_loading_banner(const char* text);
     bool me_post_enabled_ = false;
     CharacterLight character_light_;
     std::vector<CharacterLight> npc_lights_;

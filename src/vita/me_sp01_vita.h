@@ -195,6 +195,9 @@ public:
     const std::vector<SceneBindingState>& sync_bindings(SceneBindingPlan& plan);
     bool bindings_complete() const;
     Sp01RenderZone active_zone() const { return active_zone_; }
+    // True from the first request to retire Pt1, before the blocking
+    // package teardown. pending_zone_swap waits for all the Pt2 arrivals.
+    bool leaving_first_zone() const;
     bool pending_zone_swap() const;
     // Explicit qualification path only. Streaming still runs in the normal frame loop.
     bool begin_pt2_probe(std::string& error);

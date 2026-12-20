@@ -925,6 +925,8 @@ TEST(me_sp01_vita_pt2_probe_and_pause_reload) {
     PadSample pad;
     pad.dt = 1.f / 60;
     bool partial = false;
+    bool warned_before_unload = false;
+    CHECK(!session.leaving_first_zone());
     // The host can load all five maps within a single frame. Observe the
     // intermediate states from the package loader before each next arrival.
     session.story().streaming->set_loader([&](const std::string& name, std::string* error) {
@@ -932,11 +934,17 @@ TEST(me_sp01_vita_pt2_probe_and_pause_reload) {
         if (!stream.level_loaded("Edge_Pt1") && stream.level_loaded("Edge_Pt2") &&
             !stream.level_loaded("Edge_Pt2_Aud")) {
             partial = true;
+            CHECK(session.leaving_first_zone());
             CHECK(!session.pending_zone_swap());
         }
         return Package::load_file(std::string(stage) + "/plain/" + name + ".upk", Package::Mode::kStream, error);
     });
-    for (int i = 0; i < 120 && !session.pending_zone_swap(); ++i) CHECK(session.tick_pad(pad));
+    for (int i = 0; i < 120 && !session.pending_zone_swap(); ++i) {
+        CHECK(session.tick_pad(pad));
+        if (session.leaving_first_zone() && session.story().streaming->level_loaded("Edge_Pt1"))
+            warned_before_unload = true;
+    }
+    CHECK(warned_before_unload);
     CHECK(partial);
     CHECK(session.pending_zone_swap());
     CHECK_EQ(session.telemetry().pt2_arrivals_resident, 5u);
@@ -947,6 +955,7 @@ TEST(me_sp01_vita_pt2_probe_and_pause_reload) {
             !session.commit_zone_swap(Sp01RenderZone::Zone2, SceneBindingPlan(scene.bindings), why))
             throw std::runtime_error(why);
     }
+    CHECK(!session.leaving_first_zone());
     // The swap replaces the mixer. Warm the new bank without starting any
     // voices, then play through the music change and checkpoint reload.
     auto* audio = audio_instance(*session.runtime().vm);

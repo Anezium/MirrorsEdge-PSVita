@@ -229,6 +229,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     std::string previous_prompt, previous_subtitle, prev_sp01_checkpoint;
     std::vector<uint8_t> sp00_visible;
     bool first_person_visible = true;
+    bool showing_zone_load = false;
     Sp01VitaCharacters::NpcSkinSlot sp01_skin_slots[2];
     std::vector<int> sp01_npc_meshes;
     std::vector<uint8_t> sp01_npc_vis;
@@ -507,6 +508,17 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             render_owner.wait();
             const auto joined = now_us();
             join_us += joined - simulated;
+            if (options.me_sp01_zone_swap && options.me_sp01) {
+                // Capture the Kismet request on the last rendered frame
+                // before streaming clears the first set of actors. Keep
+                // simulating and submitting all frames during the handoff.
+                const bool requested = options.me_sp01->leaving_first_zone();
+                if (requested != showing_zone_load) {
+                    showing_zone_load = requested;
+                    renderer.set_zone_loading(requested, hud->state().language == MeHudLanguage::FRA);
+                    log_line(log, "SP01 zone loading=%d frame=%d", int(requested), frames + 1);
+                }
+            }
             auto& live_world = options.me_sp01 ? options.me_sp01->story().scene.world : options.me_world->world;
             if (const auto* state = live_world.vm().me_state) {
                 runner_materials.capture(state->runner_vision, [&](size_t i, float strength) {

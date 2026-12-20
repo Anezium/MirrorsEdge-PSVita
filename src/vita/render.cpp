@@ -2977,31 +2977,7 @@ void Renderer::show_loading(LoadingFrame& frame, bool french) {
     block = MemBlock{};
 }
 
-void Renderer::present_loading_banner(const char* text) {
-    // Everything below is created by init(); nothing here depends on
-    // upload_scene() (scene programs, HSR variants, render_scale target).
-    if (!context_ || !render_target_ || !clear_vertices_ || !clear_indices_ ||
-        !vertex_program_ || !fragment_opaque_ || !fragment_blend_)
-        return;
-    if (!waited_previous_frame_) wait_previous_frame();
-    waited_previous_frame_ = false;
-    draw_calls_ = 0;
-    // No views: uploads the pinned HUD pages, retires unused atlas pages and
-    // lets the UI prewarm finish in one go while nothing else competes.
-    prepare_ui(nullptr, nullptr, size_t(-1));
-
-    auto submit_failed = [&](int rc, const char* what) {
-        if (ui_banner_error_logged_) return;
-        ui_banner_error_logged_ = true;
-        log_gxm(rc, what, log_);
-    };
-    const int current = back_;
-    int rc = sceGxmBeginScene(context_, 0, render_target_, nullptr, nullptr,
-                              display_sync_[current], &color_surface_[current], &depth_surface_);
-    if (rc < 0) {
-        submit_failed(rc, "loading banner sceGxmBeginScene");
-        return;  // nothing submitted: buffers and submitted_frames() unchanged
-    }
+void Renderer::draw_loading_banner(const char* text) {
     sceGxmSetDefaultRegionClipAndViewport(context_, unsigned(width_), unsigned(height_));
     sceGxmSetVertexProgram(context_, vertex_program_);
     // The unlit legacy program directly: the HSR variants only exist after
@@ -3044,6 +3020,34 @@ void Renderer::present_loading_banner(const char* text) {
         draw_text(0.0f, y, scale, text, 1.0f, green, blue, float(width_));
         ui_frame_ ^= 1;
     }
+}
+
+void Renderer::present_loading_banner(const char* text) {
+    // Everything below is created by init(); nothing here depends on
+    // upload_scene() (scene programs, HSR variants, render_scale target).
+    if (!context_ || !render_target_ || !clear_vertices_ || !clear_indices_ ||
+        !vertex_program_ || !fragment_opaque_ || !fragment_blend_)
+        return;
+    if (!waited_previous_frame_) wait_previous_frame();
+    waited_previous_frame_ = false;
+    draw_calls_ = 0;
+    // No views: uploads the pinned HUD pages, retires unused atlas pages and
+    // lets the UI prewarm finish in one go while nothing else competes.
+    prepare_ui(nullptr, nullptr, size_t(-1));
+
+    auto submit_failed = [&](int rc, const char* what) {
+        if (ui_banner_error_logged_) return;
+        ui_banner_error_logged_ = true;
+        log_gxm(rc, what, log_);
+    };
+    const int current = back_;
+    int rc = sceGxmBeginScene(context_, 0, render_target_, nullptr, nullptr,
+                              display_sync_[current], &color_surface_[current], &depth_surface_);
+    if (rc < 0) {
+        submit_failed(rc, "loading banner sceGxmBeginScene");
+        return;  // nothing submitted: buffers and submitted_frames() unchanged
+    }
+    draw_loading_banner(text);
 
     rc = sceGxmEndScene(context_, nullptr, nullptr);
     if (rc < 0) {
@@ -3762,7 +3766,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
 
     draw_native_ui();
 #ifdef ME_VITA
-    if (me_hud) draw_calls_ += me_hud->draw_frame(*this);
+    if (zone_loading_) draw_loading_banner(zone_loading_);
+    else if (me_hud) draw_calls_ += me_hud->draw_frame(*this);
 #endif
 
     // Debug overlay: no depth, no culling, point-sampled font atlas.
