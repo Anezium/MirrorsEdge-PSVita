@@ -918,3 +918,97 @@ TEST(audio_pause_keeps_menu_pcm_and_freezes_gameplay_in_both_mixers) {
         }
     }
 }
+
+TEST(audio_runtime_mono_ima_equal_power_pan_exact_samples) {
+    auto asset = make_asset("Test", "Pan", 24000, 1, 512);
+    std::vector<int16_t> pcm(512, 16384);
+    std::vector<uint8_t> encoded;
+    CHECK(ima_encode(pcm.data(), pcm.size(), 1, &encoded));
+    for (int side : {-1, 0, 1}) {
+        AudioMixer mixer;
+        mixer.add_asset(asset, encoded);
+        mixer.set_listener({}, 0, 0);
+        AudioPlan plan;
+        auto leaf = leaf_for(asset);
+        leaf.spatial = true;
+        leaf.attenuate = false;
+        plan.leaves.push_back(leaf);
+        Vec3 position{float(side), 0, 0};
+        CHECK(mixer.play(plan, "cue", "Default", &position));
+        mixer.tick(.01f);
+        const float angle = (1.f + .8f * side) * float(kPi) * .25f;
+        CHECK_EQ(mixer.block()[0], audio_float_to_s16(.5f * std::cos(angle)));
+        CHECK_EQ(mixer.block()[1], audio_float_to_s16(.5f * std::sin(angle)));
+    }
+}
+
+TEST(audio_runtime_live_reserve_repeated_50ms_frames) {
+    // Replay advances at 30 Hz even if every other presentation takes 50 ms.
+    for (bool compensate : {false, true}) {
+        AudioRing<kAudioOutputRingFrames> ring;
+        AudioMixer mixer;
+        CHECK(mixer.configure_output(true, {}));
+        mixer.set_output_sink([&](const int16_t* data, size_t frames) {
+            ring.push(data, frames);
+        }, [&](uint32_t frames) {
+            return compensate && ring.stats().consumed_frames
+                ? audio_reserve_frames(ring.queued_frames(), frames) : 0u;
+        });
+        int16_t grain[kAudioOutputGrainFrames*2];
+        uint32_t elapsed = 0;
+        bool playing = false;
+        for (int i = 0; i < 900; ++i) {
+            if (playing) {
+                elapsed += i % 2 ? 2400 : 1600;
+                while (elapsed >= kAudioOutputGrainFrames) {
+                    ring.pop(grain, kAudioOutputGrainFrames);
+                    elapsed -= kAudioOutputGrainFrames;
+                }
+            }
+            mixer.tick(1.f/30);
+            mixer.flush_output();
+            if (ring.queued_frames() >= kAudioThreadPrerollFrames) playing = true;
+        }
+        CHECK_EQ(mixer.stats().frames, 1440000u);
+        CHECK_EQ(ring.stats().dropped_frames, 0u);
+        CHECK((ring.stats().underrun_grains == 0) == compensate);
+        mixer.shutdown_output();
+    }
+}
+
+TEST(audio_runtime_idle_refill_advances_only_renderer_and_flush_quiesces) {
+    AudioMixer mixer;
+    std::atomic<size_t> emitted{0}, nonzero{0};
+    CHECK(mixer.configure_output(true, {}));
+    mixer.set_output_sink([&](const int16_t* block, size_t frames) {
+        if (block[0]) ++nonzero;
+        emitted += frames;
+    }, [&](uint32_t frames) {
+        return frames ? 0u : audio_reserve_frames(emitted.load(), 0);
+    });
+    auto asset = make_asset("Test", "Loop", 48000, 1, 512);
+    std::vector<uint8_t> bytes;
+    const std::vector<int16_t> pcm(512, 12000);
+    CHECK(ima_encode(pcm.data(), pcm.size(), 1, &bytes));
+    mixer.add_asset(asset, std::move(bytes));
+    AudioPlan plan;
+    plan.leaves.push_back(leaf_for(asset));
+    plan.leaves[0].loop_count = 0;
+    CHECK(mixer.play(plan, "cue", "Default", nullptr));
+    mixer.tick(1.f/30);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (emitted < 4096 && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    mixer.flush_output();
+    CHECK_EQ(emitted.load(), 1600u + 3u*1024);
+    CHECK_EQ(nonzero.load(), 4u);
+    CHECK_EQ(mixer.stats().frames, 1600u);
+    emitted = 0;
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    CHECK_EQ(emitted.load(), 0u);
+    mixer.tick(1.f/30, true);
+    mixer.flush_output();
+    CHECK_EQ(nonzero.load(), 4u);
+    CHECK_EQ(mixer.stats().frames, 3200u);
+    mixer.shutdown_output();
+}

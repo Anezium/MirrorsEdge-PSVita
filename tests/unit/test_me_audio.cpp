@@ -1,4 +1,6 @@
 #include <algorithm>
+#include <fstream>
+#include "temp_dir.h"
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -366,5 +368,116 @@ TEST(me_audio_sp01_rooftop_uses_resident_waves_after_intro) {
             CHECK_EQ(audio->mixer().encoded_bytes(), resident);
         }
         CHECK_EQ(audio->stats().errors, 0);
+    }
+}
+
+TEST(me_audio_vap_roundtrip_lazy_preload_and_loose_fallback) {
+    amrtest::TempDir dir("me-vap-XXXXXX");
+    const auto path = dir.path + "/audio.vap";
+    std::string error;
+    Linker lk;
+    Vm vm(lk);
+    World world(lk, vm);
+    AudioRuntimeOptions opts;
+    opts.asset_dir = dir.path;
+    std::ofstream(dir.path + "/audio-manifest.txt")
+        << "wave\tTest\tLoose\tima\t48000\t1\t512\t260\tunused.ima\tsfx\t0\t0\t1\t1\n";
+    {
+        AudioRuntime loose(lk, world, vm);
+        CHECK(loose.initialize(opts, &error));
+        CHECK(loose.mixer().has_asset("Test|Loose"));
+    }
+    std::vector<uint8_t> data;
+    std::vector<int16_t> pcm(513, 4000);
+    CHECK(ima_encode(pcm.data(), pcm.size(), 1, &data));
+    AudioAsset wave{"Test", "Voice", "ima", {}, "dialogue", 24000, 1, 513,
+                    uint32_t(data.size()), 12, 501, .5f, 1.25f};
+    auto alias = wave;
+    alias.object = "Alias";
+    AudioCueInfo cue;
+    cue.package = "Test";
+    cue.path = "Spoken";
+    cue.waves = {0};
+    CHECK(audio_write_bank(path, {wave, alias}, {cue}, data));
+    {
+        auto bank = AudioBank::open(path, error);
+        CHECK(bank && error.empty());
+        if (!bank) return;
+        AudioAsset loaded;
+        CHECK(bank->find(wave.key(), &loaded));
+        CHECK_EQ(loaded.channels, 1);
+        CHECK_EQ(loaded.sample_rate, 24000);
+        CHECK_EQ(loaded.frames, 513u);
+        CHECK_EQ(loaded.loop_begin, 12u);
+        CHECK_EQ(loaded.loop_length, 501u);
+        CHECK_EQ(loaded.volume, .5f);
+        CHECK_EQ(loaded.pitch, 1.25f);
+        CHECK(loaded.category == "dialogue");
+        std::vector<std::string> keys;
+        CHECK(bank->cue("Test.Spoken", keys));
+        CHECK(keys.size() == 1 && keys.front() == wave.key());
+        std::vector<uint8_t> copy;
+        CHECK(bank->read(loaded, copy) && copy == data);
+        for (bool threaded : {false, true}) {
+            opts.threaded = threaded;
+            AudioRuntime runtime(lk, world, vm);
+            CHECK(runtime.initialize(opts, &error));
+            CHECK_EQ(runtime.stats().assets, 2);
+            CHECK(!runtime.mixer().has_asset("Test|Loose"));
+            CHECK(runtime.mixer().has_asset(alias.key()));
+            CHECK_EQ(runtime.mixer().encoded_bytes(), 0u);
+            runtime.preload_optional_cues({"Test.Spoken"});
+            CHECK_EQ(runtime.mixer().encoded_bytes(), data.size());
+            runtime.preload_optional_cues({"Test.Spoken"});
+            CHECK_EQ(runtime.mixer().encoded_bytes(), data.size());
+            CHECK_EQ(runtime.stats().errors, 0);
+        }
+    }
+    auto flip = [&](size_t at) {
+        std::fstream f(path, std::ios::in | std::ios::out | std::ios::binary);
+        f.seekg(at);
+        const int c = f.get();
+        CHECK(c != EOF);
+        f.seekp(at);
+        f.put(char(c ^ 1));
+    };
+    flip(std::filesystem::file_size(path) - 1);
+    opts.threaded = false;
+    {
+        AudioRuntime corrupt(lk, world, vm);
+        CHECK(corrupt.initialize(opts, &error));
+        corrupt.preload_optional_cues({"Test.Spoken"});
+        CHECK_EQ(corrupt.stats().errors, 1);
+        CHECK_EQ(corrupt.mixer().encoded_bytes(), 0u);
+    }
+    for (size_t pos : {0, 4, 8, 12, 16, 24}) {
+        flip(pos);
+        AudioRuntime corrupt(lk, world, vm);
+        CHECK(!corrupt.initialize(opts, &error));
+        CHECK(!error.empty());
+        flip(pos);
+    }
+    wave.loop_length = 502;
+    CHECK(audio_write_bank(path, {wave}, {cue}, data));
+    CHECK(!AudioBank::open(path, error));
+    std::filesystem::resize_file(path, 8);
+    CHECK(!AudioBank::open(path, error));
+}
+
+TEST(me_audio_mono_dialogue_and_sfx_keep_stereo_beds) {
+    const std::vector<int16_t> stereo{32767,32767, -32768,-32768, 200,-100, -90,90};
+    for (std::string category : {"sfx", "dialogue", "music", "ambience"}) {
+        AudioWaveInfo w;
+        w.channels = 2;
+        w.category = category;
+        auto pcm = stereo;
+        audio_cook_channels(w, pcm);
+        if (category == "sfx" || category == "dialogue") {
+            CHECK_EQ(w.channels, 1);
+            CHECK(pcm == std::vector<int16_t>({32767, -32768, 50, 0}));
+        } else {
+            CHECK_EQ(w.channels, 2);
+            CHECK(pcm == stereo);
+        }
     }
 }

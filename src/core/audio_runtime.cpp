@@ -418,11 +418,13 @@ public:
     void lock() { sceKernelLockMutex(mutex_, 1, nullptr); }
     void unlock() { sceKernelUnlockMutex(mutex_, 1); }
     void signal(bool producer = false) { sceKernelSignalSema(producer ? space_ : work_, 1); }
-    void wait_releasing(bool producer = false) {
+    bool wait_releasing(bool producer = false, bool timed = false) {
         unlock();
-        SceUInt timeout = 20000;
-        sceKernelWaitSema(producer ? space_ : work_, 1, two_way_ ? nullptr : &timeout);
+        SceUInt timeout = timed ? 10000 : 20000;
+        const int rc = sceKernelWaitSema(producer ? space_ : work_, 1,
+                                         two_way_ && !timed ? nullptr : &timeout);
         lock();
+        return timed && rc < 0;
     }
 private:
     bool two_way_;
@@ -433,10 +435,14 @@ private:
     void lock() { mutex_.lock(); }
     void unlock() { mutex_.unlock(); }
     void signal(bool producer = false) { (producer ? space_ : work_).notify_all(); }
-    void wait_releasing(bool producer = false) {
+    bool wait_releasing(bool producer = false, bool timed = false) {
         std::unique_lock<std::mutex> guard(mutex_, std::adopt_lock);
-        (producer ? space_ : work_).wait(guard);
+        auto& cv = producer ? space_ : work_;
+        if (!timed) cv.wait(guard);
+        const bool timeout = timed && cv.wait_for(guard, std::chrono::milliseconds(10)) ==
+                                      std::cv_status::timeout;
         guard.release();
+        return timeout;
     }
 private:
     std::mutex mutex_;
@@ -743,6 +749,7 @@ struct AudioMixer::Output {
         while (count == slots.size()) sync.wait_releasing(true);
         slots[(head + count) % slots.size()] = std::move(frame);
         ++count;
+        allow_idle = bool(reserve);
         high_water = std::max(high_water, count);
         if (count == 1) sync.signal();
         sync.unlock();
@@ -751,6 +758,9 @@ struct AudioMixer::Output {
     void flush() {
         if (!threaded) return;
         sync.lock();
+        // The caller may inspect renderer state or replace the sink after
+        // this barrier. Resume autonomous rendering on the next submission.
+        allow_idle = false;
         while (count || busy) sync.wait_releasing(true);
         sync.unlock();
     }
@@ -790,29 +800,52 @@ struct AudioMixer::Output {
         renderer.set_master_volume(frame.master);
         if (frame.have_listener) renderer.set_listener(frame.listener, frame.yaw, frame.pitch);
         else renderer.clear_listener();
-        renderer.tick_frames(frame.frames, frame.paused);
+        // A replay or a capped game tick can run slower than the device
+        // clock. Only the live renderer can advance further; cue callbacks,
+        // voice limits, RNG and simulation time stay on the original tick.
+        const uint32_t extra = reserve && frame.frames ? reserve(frame.frames) : 0;
+        const uint32_t rendered = frame.frames + extra;
+        renderer.tick_frames(rendered, frame.paused);
         // Decoder failure can end a render voice early. Only the game clock
         // decides when its instance ends or gives up its slot.
         for (uint32_t id : frame.finished) renderer.stop(id);
-        if (sink && frame.frames) sink(renderer.block_.data(), frame.frames);
+        if (sink && frame.frames) sink(renderer.block_.data(), rendered);
     }
 
     void run() {
         for (;;) {
             sync.lock();
-            while (!count && !closing) sync.wait_releasing();
-            if (!count) {
+            while (!count && !closing) {
+                if (sync.wait_releasing(false, allow_idle) && allow_idle) break;
+            }
+            if (!count && closing) {
                 sync.unlock();
                 return;
             }
-            Frame frame = std::move(slots[head]);
-            head = (head + 1) % slots.size();
-            if (count-- == slots.size()) sync.signal(true);
+            const bool idle = !count;
+            Frame frame;
+            if (!idle) {
+                frame = std::move(slots[head]);
+                head = (head + 1) % slots.size();
+                if (count-- == slots.size()) sync.signal(true);
+            }
             busy = true;
             sync.unlock();
 
             try {
-                if (!failed) render(frame);
+                if (!failed && !idle) {
+                    last_paused = frame.paused;
+                    render(frame);
+                } else if (!failed) {
+                    // Wall-clock wakeup during e.g. a long file read on the
+                    // game thread. Render existing voices with the last
+                    // listener/paused state, without consuming a game tick.
+                    if (const auto extra = reserve(0)) {
+                        renderer.tick_frames(extra, last_paused);
+                        --renderer.frame_counter_;
+                        sink(renderer.block_.data(), extra);
+                    }
+                }
             } catch (...) {
                 // Keep consuming packets so an output failure cannot hang
                 // the game or change game-side cue completion.
@@ -839,12 +872,15 @@ struct AudioMixer::Output {
 #endif
     AudioMixer renderer;
     OutputSink sink;
+    OutputReserve reserve;
     AudioWorkerSync sync;
     std::array<Frame, 64> slots{};
     size_t head = 0;
     size_t count = 0;
     size_t high_water = 0;
     uint64_t run_clocks = 0;
+    bool allow_idle = false;    // protected by sync
+    bool last_paused = false;   // worker only
     bool used_thread = false;
     bool busy = false;
     bool closing = false;
@@ -865,10 +901,11 @@ bool AudioMixer::configure_output(bool threaded, OutputSink sink) {
     return false;
 }
 
-void AudioMixer::set_output_sink(OutputSink sink) {
+void AudioMixer::set_output_sink(OutputSink sink, OutputReserve reserve) {
     if (!output_) return;
     output_->flush();
     output_->sink = std::move(sink);
+    output_->reserve = output_->sink ? std::move(reserve) : OutputReserve{};
 }
 
 void AudioMixer::flush_output() {
@@ -953,14 +990,16 @@ void AudioMixer::add_asset(const AudioAsset& asset, std::vector<uint8_t> encoded
     stats_.encoded_bytes += encoded.size();
     asset_storage_.push_back(std::make_unique<const Asset>(Asset{asset, std::move(encoded)}));
     entry = asset_storage_.back().get();
-    stats_.assets_resident = int(assets_.size());
+    stats_.assets_resident = bank_ ? int(bank_->size()) : int(assets_.size());
 }
 
 bool AudioMixer::has_asset(const std::string& key) const {
-    return assets_.find(key) != assets_.end();
+    return assets_.find(key) != assets_.end() || (bank_ && bank_->find(key));
 }
 
-size_t AudioMixer::encoded_bytes() const { return stats_.encoded_bytes; }
+size_t AudioMixer::encoded_bytes() const {
+    return stats_.encoded_bytes + (warm_ ? warm_->reserved() : 0);
+}
 
 void AudioMixer::emit(const Event& e) {
     if (in_tick_) {
@@ -1845,48 +1884,57 @@ bool AudioRuntime::initialize(const AudioRuntimeOptions& options, std::string* e
         if (error) *error = error_;
         return false;
     }
-    std::string text;
-    if (!read_text(options.asset_dir + "/audio-manifest.txt", &text)) {
-        error_ = "cannot read " + options.asset_dir + "/audio-manifest.txt";
+    int parsed = 0;
+    mixer_.bank_ = AudioBank::open(options.asset_dir + "/audio.vap", error_);
+    if (mixer_.bank_) {
+        parsed = int(mixer_.bank_->size());
+        mixer_.stats_.assets_resident = parsed;
+    } else if (!error_.empty()) {
         if (error) *error = error_;
         return false;
-    }
-    size_t at = 0;
-    int parsed = 0;
-    while (at <= text.size()) {
-        const size_t nl = text.find('\n', at);
-        std::string line = text.substr(at, nl == std::string::npos ? std::string::npos : nl - at);
-        at = nl == std::string::npos ? text.size() + 1 : nl + 1;
-        line = trim_cr(line);
-        if (line.empty() || line[0] == '#') continue;
-        const std::vector<std::string> f = split_tabs(line);
-        if (f.size() < 14 || f[0] != "wave") continue;
-        AudioAsset a;
-        a.package = f[1];
-        a.object = f[2];
-        a.codec = f[3];
-        int32_t rate = 0, channels = 0;
-        parse_i32(f[4], &rate);
-        parse_i32(f[5], &channels);
-        parse_u32(f[6], &a.frames);
-        parse_u32(f[7], &a.bytes);
-        a.file = options.asset_dir + "/" + f[8];
-        a.category = f[9];
-        parse_u32(f[10], &a.loop_begin);
-        parse_u32(f[11], &a.loop_length);
-        parse_f32(f[12], &a.volume);
-        parse_f32(f[13], &a.pitch);
-        a.sample_rate = rate;
-        a.channels = channels;
-        if ((a.codec != "ima" && a.codec != "vorbis") ||
-            a.sample_rate <= 0 || a.channels <= 0 || !a.frames) continue;
-        mixer_.add_asset(a);
-        assets_[a.key()] = a;
-        ++parsed;
+    } else {
+        std::string text;
+        if (!read_text(options.asset_dir + "/audio-manifest.txt", &text)) {
+            error_ = "cannot read " + options.asset_dir + "/audio-manifest.txt";
+            if (error) *error = error_;
+            return false;
+        }
+        size_t at = 0;
+        while (at <= text.size()) {
+            const size_t nl = text.find('\n', at);
+            std::string line = text.substr(at, nl == std::string::npos ? std::string::npos : nl - at);
+            at = nl == std::string::npos ? text.size() + 1 : nl + 1;
+            line = trim_cr(line);
+            if (line.empty() || line[0] == '#') continue;
+            const std::vector<std::string> f = split_tabs(line);
+            if (f.size() < 14 || f[0] != "wave") continue;
+            AudioAsset a;
+            a.package = f[1];
+            a.object = f[2];
+            a.codec = f[3];
+            int32_t rate = 0, channels = 0;
+            parse_i32(f[4], &rate);
+            parse_i32(f[5], &channels);
+            parse_u32(f[6], &a.frames);
+            parse_u32(f[7], &a.bytes);
+            a.file = options.asset_dir + "/" + f[8];
+            a.category = f[9];
+            parse_u32(f[10], &a.loop_begin);
+            parse_u32(f[11], &a.loop_length);
+            parse_f32(f[12], &a.volume);
+            parse_f32(f[13], &a.pitch);
+            a.sample_rate = rate;
+            a.channels = channels;
+            if ((a.codec != "ima" && a.codec != "vorbis") ||
+                a.sample_rate <= 0 || a.channels <= 0 || !a.frames) continue;
+            mixer_.add_asset(a);
+            assets_[a.key()] = a;
+            ++parsed;
+        }
     }
     stats_.assets = parsed;
     stats_.encoded_bytes = mixer_.stats().encoded_bytes;
-    stats_.assets_resident = int(assets_.size());
+    stats_.assets_resident = stats_.assets;
     ready_ = parsed > 0;
     if (!options.test_cue.empty()) set_test_cue(options.test_cue, options.test_frame);
     test_request_ = options.test_request;
@@ -1928,8 +1976,15 @@ AudioRuntime::CueEntry* AudioRuntime::cue_entry(Object* cue) {
 
 const AudioAsset* AudioRuntime::lookup_asset(const std::string& package,
                                              const std::string& object) const {
-    auto it = assets_.find(package + "|" + object);
-    return it == assets_.end() ? nullptr : &it->second;
+    return asset_by_key(package + "|" + object);
+}
+
+const AudioAsset* AudioRuntime::asset_by_key(const std::string& key) const {
+    auto it = assets_.find(key);
+    if (it != assets_.end()) return &it->second;
+    AudioAsset asset;
+    if (!mixer_.bank_ || !mixer_.bank_->find(key, &asset)) return nullptr;
+    return &assets_.emplace(key, std::move(asset)).first->second;
 }
 
 std::string AudioRuntime::cue_label(Object* cue) const {
@@ -2076,7 +2131,13 @@ bool AudioRuntime::load_encoded(const AudioAsset& asset) {
     if (loaded_assets_.count(asset.key())) return true;
     std::vector<uint8_t> bytes;
     const auto reads = options_.startup_reads.lock();
-    if ((!reads || !reads->take(asset.file, asset.bytes, bytes)) && !read_file(asset.file, &bytes)) {
+    if (mixer_.bank_) {
+        auto& warm = mixer_.warm_;
+        if ((!warm || !warm->take(asset.key(), asset.bytes, bytes)) && !mixer_.bank_->read(asset, bytes)) {
+            ++stats_.errors;
+            return false;
+        }
+    } else if ((!reads || !reads->take(asset.file, asset.bytes, bytes)) && !read_file(asset.file, &bytes)) {
         ++stats_.errors;
         return false;
     }
@@ -2085,7 +2146,7 @@ bool AudioRuntime::load_encoded(const AudioAsset& asset) {
     // Keep these separate from the sample-accurate playback event stream.
     if (trace_ && world_.frame() <= 2)
         trace_line("ima startup f" + std::to_string(world_.frame()) + " " +
-                   asset.file.substr(options_.asset_dir.size() + 1));
+                   (mixer_.bank_ ? asset.key() : asset.file.substr(options_.asset_dir.size() + 1)));
 #endif
     if (options_.level_trace) {
         std::vector<int16_t> pcm;
@@ -2105,7 +2166,7 @@ bool AudioRuntime::load_encoded(const AudioAsset& asset) {
     mixer_.add_asset(asset, std::move(bytes));
     loaded_assets_.insert(asset.key());
     stats_.encoded_bytes = mixer_.stats().encoded_bytes;
-    stats_.assets_resident = int(assets_.size());
+    stats_.assets_resident = stats_.assets;
     return true;
 }
 
@@ -2190,8 +2251,8 @@ uint32_t AudioRuntime::start_cue(Object* cue, Object* owner, Object* component, 
         }
     }
     for (const AudioLeaf& leaf : plan.leaves) {
-        auto it = assets_.find(leaf.asset_key);
-        if (it != assets_.end() && !load_encoded(it->second)) {
+        const auto* asset = asset_by_key(leaf.asset_key);
+        if (asset && !load_encoded(*asset)) {
             char buf[512];
             std::snprintf(buf, sizeof buf, "audio f%d missing file cue=%s", frame_,
                           cue_label(cue).c_str());
@@ -2483,6 +2544,36 @@ bool AudioRuntime::preload_cue(Object* cue) {
 
 void AudioRuntime::preload_optional_cues(std::set<std::string> labels) {
     if (!ready_) return;
+    if (mixer_.bank_) {
+        std::vector<std::string> keys;
+        for (const auto& label : labels) {
+            if (!mixer_.bank_->cue(label, keys)) world_.note_once("optional audio preload missed " + label);
+            // Landing intensity depends on the approach and fall speed. Keep
+            // all random variants for the same surface warm across the jump.
+            constexpr std::string_view soft = "._08_Female_FootStepLandSoft";
+            const auto at = label.rfind(soft);
+            if (at != label.npos && at + soft.size() == label.size()) {
+                const auto surface = label.substr(0, at);
+                mixer_.bank_->cue(surface + "._09_Female_FootStepLandMedium", keys);
+                mixer_.bank_->cue(surface + "._10_Female_FootStepLandHard", keys);
+            }
+        }
+        std::sort(keys.begin(), keys.end());
+        keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
+        std::vector<AudioAsset> plan;
+        for (const auto& key : keys)
+            if (!loaded_assets_.count(key))
+                if (auto* a = asset_by_key(key)) plan.push_back(*a);
+        if (options_.threaded && !mixer_.warm_) {
+            // Complete short effects first. Concurrent first use can take
+            // over a pending read without blocking the audio worker.
+            std::sort(plan.begin(), plan.end(), [](const auto& a, const auto& b) { return a.bytes < b.bytes; });
+            mixer_.warm_ = AudioPrefetch::start_bank(mixer_.bank_, plan);
+            if (mixer_.warm_) return;
+        }
+        for (const auto& a : plan) load_encoded(a);
+        return;
+    }
     // The linker indexes object paths without the cooked package name.
     // Scan once so that each ambient warms its actual package's wave keys.
     const auto* type = lk_.find_class("Engine.SoundCue");
@@ -2818,8 +2909,8 @@ void AudioRuntime::shutdown_output() {
     flush_output();
 }
 
-void AudioRuntime::set_output_sink(AudioMixer::OutputSink sink) {
-    if (ready_) mixer_.set_output_sink(std::move(sink));
+void AudioRuntime::set_output_sink(AudioMixer::OutputSink sink, AudioMixer::OutputReserve reserve) {
+    if (ready_) mixer_.set_output_sink(std::move(sink), std::move(reserve));
     else sink_ = std::move(sink);
 }
 

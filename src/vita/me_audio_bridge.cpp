@@ -92,13 +92,23 @@ bool MeAudioBridge::bind(Output output) {
     return true;
 }
 
+void MeAudioBridge::install_live_sink(AudioRuntime& audio) {
+    audio.set_output_sink(MeLiveAudioSink{&extra_frames_}, [this](uint32_t frames) {
+        const auto out = audio_out_stats();
+        if (!out.frames_played) return 0u;
+        const auto extra = audio_reserve_frames(out.frames_queued, frames);
+        if (extra) extra_frames_.fetch_add(extra, std::memory_order_relaxed);
+        return extra;
+    });
+    live_output_ = true;
+}
+
 bool MeAudioBridge::start_live_output() {
     if (!bound()) return false;
     if (!live_output_) {
         // A sink change drains queued bootstrap commands before publishing
         // the hardware callback. This is a one-time transition per port.
-        runtime_->set_output_sink(MeLiveAudioSink{&extra_frames_});
-        live_output_ = true;
+        install_live_sink(*runtime_);
     }
     return true;
 }

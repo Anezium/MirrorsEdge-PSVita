@@ -1,4 +1,5 @@
 #include "audio_prefetch.h"
+#include "audio_data.h"
 
 #include <algorithm>
 #include <array>
@@ -22,6 +23,9 @@ namespace amr {
 namespace {
 
 constexpr uint32_t kMaxBytes = 10 * 1024 * 1024;
+// Zone 0 includes music, wind, vehicle packs and randomized footsteps.
+// Its measured working set is ~14 MiB. Keep legacy W1's 10 MiB cap separate.
+constexpr uint32_t kMaxBankWarm = 16 * 1024 * 1024;
 constexpr size_t kMaxFiles = 32;
 constexpr size_t kMaxPlan = 6144;
 constexpr size_t kReadBlock = 64 * 1024;
@@ -46,7 +50,10 @@ struct Entry {
 }  // namespace
 
 struct AudioPrefetch::Impl {
-    std::array<Entry, kMaxFiles> entries;
+    std::vector<Entry> entries{kMaxFiles};
+    std::shared_ptr<AudioBank> bank;
+    std::vector<AudioAsset> assets;
+    uint32_t reserved = 0;
     size_t count = 0;
     uint32_t bytes = 0, hits = 0, hit_bytes = 0, misses = 0, discarded = 0;
     std::atomic<uint32_t> invalid{0}, elapsed_ms{0};
@@ -118,7 +125,7 @@ struct AudioPrefetch::Impl {
             Entry& e = entries[i];
             if (e.state.load(std::memory_order_acquire) != State::Pending) continue;
             bool ok = false;
-            try { ok = read(e); } catch (...) { /* Fall back to the original loader. */ }
+            try { ok = bank ? bank->read(assets[i], e.data) : read(e); } catch (...) { /* Fall back to the original loader. */ }
             State expected = State::Pending;
             // Only a successful release transfers ownership of data. If a
             // request arrived during I/O the consumer closed the slot already.
@@ -179,11 +186,38 @@ std::shared_ptr<AudioPrefetch> AudioPrefetch::start(const std::string& directory
     }
 }
 
+std::shared_ptr<AudioPrefetch> AudioPrefetch::start_bank(std::shared_ptr<AudioBank> bank,
+                                                         std::vector<AudioAsset> assets) {
+    if (!bank || assets.empty()) return {};
+    try {
+        auto impl = std::make_unique<Impl>();
+        impl->bank = std::move(bank);
+        impl->assets = std::move(assets);
+        impl->entries = std::vector<Entry>(impl->assets.size());
+        for (const auto& a : impl->assets) {
+            if (a.bytes > kMaxBankWarm - impl->bytes) return {};
+            auto& e = impl->entries[impl->count++];
+            e.path = a.key();
+            e.size = a.bytes;
+            e.data.reserve(e.size);
+            impl->bytes += e.size;
+        }
+        impl->reserved = impl->bytes;
+        auto result = std::shared_ptr<AudioPrefetch>(new AudioPrefetch(std::move(impl)));
+        return result->impl_->launch() ? result : nullptr;
+    } catch (...) {
+        return {};
+    }
+}
+
+uint32_t AudioPrefetch::reserved() const { return impl_->reserved; }
+
 bool AudioPrefetch::take(const std::string& path, uint32_t bytes, std::vector<uint8_t>& output) {
     for (size_t i = 0; i < impl_->count; ++i) {
         Entry& e = impl_->entries[i];
         if (e.path != path) continue;
         const auto state = e.state.exchange(State::Closed, std::memory_order_acq_rel);
+        if (impl_->bank && state != State::Closed) impl_->reserved -= e.size;
         if (state == State::Ready) {
             if (e.size == bytes) {
                 output = std::move(e.data);

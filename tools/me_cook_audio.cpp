@@ -14,6 +14,7 @@
 #include "core/audio_data.h"
 #include "core/audio_runtime.h"
 #include "core/me_runtime.h"
+#include "core/me_sp01.h"
 #include "core/streaming.h"
 #include "core/world.h"
 
@@ -26,7 +27,8 @@ using namespace amr;
 namespace {
 
 struct Options {
-    fs::path root, output, loc;
+    fs::path root, output, loc, levels, plain;
+    bool packed = true, native_rate = false;
     std::vector<std::string> languages;
 };
 
@@ -90,7 +92,55 @@ struct Totals {
     std::map<std::pair<int, int>, int> formats;
 };
 
-Totals convert(const fs::path& dir, const Linker& lk, AudioInventory& inv) {
+// Offline 24 kHz voice/effect profile. A windowed sinc low pass before
+// decimation keeps high frequency content from aliasing into the voice band.
+void resample_mono(AudioWaveInfo& w, std::vector<int16_t>& pcm) {
+    constexpr int target = 24000, radius = 24, phases = 320;
+    constexpr double pi = 3.141592653589793;
+    if (w.channels != 1 || w.sample_rate == target ||
+        (w.category != "sfx" && w.category != "dialogue")) return;
+    const double cutoff = 0.94 * std::min(1., double(target) / w.sample_rate);
+    static std::map<int, std::vector<float>> tables;
+    auto& taps = tables[w.sample_rate];
+    if (taps.empty()) {
+        for (int j = 0; j < phases; ++j) {
+            double sum = 0;
+            for (int k = 1-radius; k <= radius; ++k) {
+                const double x = pi * (k - double(j)/phases);
+                const double sinc = x == 0 ? cutoff : std::sin(x*cutoff)/x;
+                const double tap = sinc * (0.5 + 0.5 * std::cos(x/radius));
+                taps.push_back(float(tap));
+                sum += tap;
+            }
+            for (size_t i = taps.size()-2*radius; i < taps.size(); ++i) taps[i] /= sum;
+        }
+    }
+    const auto scale = [&](uint32_t n) {
+        return uint32_t((uint64_t(n)*target + w.sample_rate/2) / w.sample_rate);
+    };
+    std::vector<int16_t> dst(std::max(1u, scale(w.pcm_frames)));
+    for (size_t i = 0; i < dst.size(); ++i) {
+        const uint64_t t = i * w.sample_rate;
+        const int base = int(t / target);
+        const auto* tap = taps.data() + (t % target * phases / target) * 2 * radius;
+        double sample = 0;
+        for (int k = 1-radius; k <= radius; ++k)
+            sample += *tap++ * pcm[std::clamp(base+k, 0, int(pcm.size())-1)];
+        dst[i] = int16_t(std::clamp(std::lround(sample), -32768L, 32767L));
+    }
+    const auto end = scale(w.xma.loop_begin + w.xma.loop_length);
+    w.xma.loop_begin = scale(w.xma.loop_begin);
+    w.xma.loop_length = end - w.xma.loop_begin;
+    w.sample_rate = target;
+    w.pcm_frames = uint32_t(dst.size());
+    pcm.swap(dst);
+}
+
+Totals convert(const fs::path& dir, const Linker& lk, AudioInventory& inv, const Options& options) {
+    fs::create_directories(dir);
+    std::vector<AudioAsset> rows;
+    std::vector<uint8_t> payload;
+    std::map<std::string, uint32_t> offsets;
     std::map<std::string, const Package*> sources;
     for (const auto& p : lk.packages()) sources.emplace(p->name(), p.get());
     // The same forced export can be embedded in several sublevels. Share
@@ -99,8 +149,10 @@ Totals convert(const fs::path& dir, const Linker& lk, AudioInventory& inv) {
     std::string manifest = audio_manifest_header();
     Totals total;
     for (auto& w : inv.waves) {
-        const auto pcm = decode(*sources.at(w.package), w);
+        auto pcm = decode(*sources.at(w.package), w);
         w.pcm_frames = uint32_t(pcm.size() / w.channels);
+        audio_cook_channels(w, pcm);
+        if (!options.native_rate) resample_mono(w, pcm);
         require(w.subtitles.size() == size_t(w.subtitle_count), w.path + ": missing subtitle data");
         std::vector<uint8_t> encoded;
         require(ima_encode(pcm.data(), w.pcm_frames, w.channels, &encoded) &&
@@ -121,14 +173,42 @@ Totals convert(const fs::path& dir, const Linker& lk, AudioInventory& inv) {
             char relative[64];
             std::snprintf(relative, sizeof relative, "files/%03zu/%03zu.ima", id / 128, id % 128);
             file = relative;
-            if (id % 128 == 0) fs::create_directories((dir / file).parent_path());
-            write_bytes(dir / file, data.data(), data.size());
-            require(read_bytes(dir / file) == data, file + ": IMA readback failed");
+            if (options.packed) {
+                offsets[file] = uint32_t(payload.size());
+                payload.insert(payload.end(), data.begin(), data.end());
+            } else {
+                if (id % 128 == 0) fs::create_directories((dir / file).parent_path());
+                write_bytes(dir / file, data.data(), data.size());
+                require(read_bytes(dir / file) == data, file + ": IMA readback failed");
+            }
             total.bytes += data.size();
+        }
+        if (options.packed) {
+            rows.push_back({w.package, w.path, "ima", {}, w.category, w.sample_rate, w.channels,
+                            w.pcm_frames, uint32_t(data.size()), w.xma.loop_begin, w.xma.loop_length,
+                            w.volume, w.pitch, offsets.at(file)});
+            continue;
         }
         const auto line = audio_manifest_line(w, "ima", w.category, file, uint32_t(data.size()));
         require(!line.empty() && line.back() == '\n', w.path + ": truncated manifest line");
         manifest += line;
+    }
+    if (options.packed) {
+        const auto path = (dir / "audio.vap").string();
+        require(audio_write_bank(path, rows, inv.cues, payload), "cannot write " + path);
+        std::string error;
+        auto bank = AudioBank::open(path, error);
+        require(bank && bank->size() == rows.size(), "bank readback: " + error);
+        for (const auto& row : rows) {
+            AudioAsset asset;
+            std::vector<uint8_t> data;
+            require(bank->find(row.key(), &asset) && bank->read(asset, data) &&
+                    data.size() == row.bytes && std::equal(data.begin(), data.end(), payload.begin()+row.offset),
+                    "bad VAP1 wave " + row.key());
+        }
+        total.bytes = fs::file_size(path);
+        // Existing SP01 scene switching checks this path before opening the bank.
+        manifest = "# VAP1 audio.vap\n";
     }
     write_bytes(dir / "audio-manifest.txt", manifest.data(), manifest.size());
     total.bytes += manifest.size();
@@ -229,6 +309,36 @@ uint64_t cook(const Options& options, const std::string& lang, std::ostream& rep
     const auto dir = options.output / lang;
     require(!fs::exists(dir), "expected a new language directory: " + dir.string());
     MeRuntime runtime;
+    if (!options.levels.empty()) {
+        auto levels = sp01::read_levels(options.levels.string());
+        sp01::boot(runtime, options.root.string(), options.plain.string(), levels, lang);
+        auto& lk = runtime.linker;
+        World world(lk, *runtime.vm);
+        Streaming assets(lk, *runtime.vm, world);
+        auto localized = [&](const std::string& name) {
+            return options.loc / (name + "_" + (lang == "INT" ? "int" : lang) + ".upk");
+        };
+        assets.set_loader([&](const std::string& name, std::string* error) {
+            return Package::load(name, read_bytes(localized(name)), error);
+        });
+        auto sources = levels;
+        sources.emplace_back("TdGame");
+        for (const auto& level : levels) {
+            const auto name = level + "_LOC";
+            if (!fs::exists(localized(name))) continue;
+            require(assets.load_asset_package(name), "cannot stream " + name);
+            sources.push_back(name);
+        }
+        require(!assets.stats().tags_failed && sources.size() > levels.size()+1, "missing SP01 LOC");
+        AudioInventory inv;
+        std::string error;
+        if (!audio_build_inventory(lk, sources, &inv, &error)) throw std::runtime_error(error);
+        require(!inv.graph_missing && !inv.wave_problems, "incomplete SP01 audio graph");
+        const auto total = convert(dir, lk, inv, options);
+        report << lang << " waves=" << inv.wave_objects << " files=" << total.files
+               << " disk_bytes=" << total.bytes << '\n';
+        return 0;
+    }
     require(runtime.boot(options.root.string(), lang, [](const auto& s) { std::puts(s.c_str()); },
                          MeRuntime::Use::OfflineCook), "SP00 boot failed");
     auto& lk = runtime.linker;
@@ -285,7 +395,7 @@ uint64_t cook(const Options& options, const std::string& lang, std::ostream& rep
     report << "cues=" << inv.cue_objects << " with_waves=" << inv.cue_objects - empty
            << " empty=" << empty << " nodes=" << inv.graph_nodes << " empty_slots=" << inv.empty_slots
            << " unresolved=" << inv.graph_missing << '\n';
-    const auto total = convert(dir, lk, inv);
+    const auto total = convert(dir, lk, inv, options);
     report << "SP00+TdGame cues=" << inv.cue_objects - inv.cues_per_package["A_M_Menu"]
            << " waves=" << inv.wave_objects - inv.waves_per_package["A_M_Menu"]
            << " seconds=" << total.sp00_seconds << '\n';
@@ -305,29 +415,34 @@ uint64_t cook(const Options& options, const std::string& lang, std::ostream& rep
 int main(int argc, char** argv) try {
     if (argc < 3) {
         std::fprintf(stderr, "usage: me_cook_audio <data root> <output root> [--loc <expanded LOC dir>] "
-                             "[--lang FRA|INT] ...\n");
+                             "[--lang FRA|INT] ... [--levels <SP01 zone.levels>] [--plain <dir>] "
+                             "[--format vap|loose] [--rate 24000|native]\n");
         return 2;
     }
     Options options;
     options.root = argv[1];
     options.output = argv[2];
-    options.loc = options.root / "plain";
+    options.plain = options.loc = options.root / "plain";
     for (int i = 3; i < argc; ++i) {
         const std::string key = argv[i];
         require(i + 1 < argc, "missing value for " + key);
         const std::string value = argv[++i];
-        if (key == "--loc") options.loc = value;
+        if (key == "--levels") options.levels = value;
+        else if (key == "--plain") options.plain = value;
+        else if (key == "--format" && (value == "loose" || value == "vap")) options.packed = value == "vap";
+        else if (key == "--rate" && (value == "24000" || value == "native")) options.native_rate = value == "native";
+        else if (key == "--loc") options.loc = value;
         else if (key == "--lang" && (value == "FRA" || value == "INT")) options.languages.push_back(value);
         else throw std::runtime_error("invalid option: " + key + " " + value);
     }
     if (options.languages.empty()) options.languages = {"FRA", "INT"};
     std::ostringstream report;
     report << std::fixed << std::setprecision(6)
-           << "SP00 GOG 41238 / v536 lic43 / IMA ADPCM\n"
-           << "Includes TdGame shared exports and one separate menu music probe (A_M_Menu).\n";
+           << (options.levels.empty() ? "SP00 GOG 41238 / v536 lic43 / IMA ADPCM\n"
+              "Includes TdGame shared exports and one separate menu music probe (A_M_Menu).\n" : "SP01 IMA ADPCM\n");
     std::map<std::string, uint64_t> voices;
     for (const auto& lang : options.languages) voices[lang] = cook(options, lang, report);
-    if (voices.size() == 2) {
+    if (options.levels.empty() && voices.size() == 2) {
         require(voices["FRA"] != voices["INT"], "FRA and INT produced identical Hint 5 PCM");
         report << "\nFRA/INT Celeste PCM differs: yes\n";
     }
