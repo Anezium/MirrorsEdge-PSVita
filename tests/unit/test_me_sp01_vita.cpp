@@ -631,6 +631,20 @@ TEST(me_sp01_vita_rooftop_zipline) {
     CHECK(grabbed >= 1027 && grabbed <= 1032);
     CHECK(riding > 30);
     CHECK(w.get_object(pc, "Pawn") == pawn && w.get_object(pawn, "ActiveMovementVolume") == zip);
+    // The thin visible cable itself has no simple collision. The forward
+    // box must reach the post without stopping on the cable's triangles.
+    CHECK(w.get_byte(pawn, "MovementState") == 28);
+    CHECK(w.get_vec(pawn, "Location").x < 10800.f);
+    PadSample forward;
+    forward.dt = 1.f / 60;
+    forward.ly = 0;
+    bool landed = false;
+    for (int i = 0; i < 7 * 60 && !landed; ++i) {
+        CHECK(session.tick_pad(forward));
+        const auto pos = w.get_vec(pawn, "Location");
+        landed = w.get_byte(pawn, "MovementState") == 1 && pos.x < 7500.f && pos.z > 5800.f;
+    }
+    CHECK(landed && w.get_object(pc, "Pawn") == pawn);
     CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
 }
 

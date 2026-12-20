@@ -373,10 +373,11 @@ void play_custom_anim(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
 float relative_extent(float base, float x, float y);
 
 bool movement_hit(World& w, Object* pawn, Vec3 start, Vec3 end, Vec3 extent,
-                  uint32_t flags, SweepHit& hit) {
+                  uint32_t flags, SweepHit& hit, bool simple_box = false) {
     ActorLineTrace policy{pawn, ActorTraceTargets::Blocking};
     policy.flags = flags;
     auto query = policy.geometry_query();
+    query.simple_box = simple_box && !(flags & 0x20100u);
     query.material = true;
     const auto filter = blocking_volume_trace_filter(pawn, flags);
     query.filter = &filter;
@@ -2359,7 +2360,9 @@ void MeParkourInput::check_traversal(MeWorld& session, Object* pawn, float dt) {
     };
     SweepHit hit;
     const float reach = status == 0 ? 600.f : status == 1 ? 20.f : 2.f;
-    if (movement_hit(w, pawn, from, ahead(reach), {extent.x, extent.y, .5f*extent.z}, 0x26ce, hit)) {
+    // The forward box tests simple bodies. Detail triangles belonging to
+    // the cable itself can overlap the hands for the entire descent.
+    if (movement_hit(w, pawn, from, ahead(reach), {extent.x, extent.y, .5f*extent.z}, 0x26ce, hit, true)) {
         if (status == 0) w.event(move, "PrepareForForwardImpact");
         else if (status == 1) w.event(move, "PlayForwardImpact");
         else step = {};

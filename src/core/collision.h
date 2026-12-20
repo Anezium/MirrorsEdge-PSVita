@@ -102,6 +102,8 @@ struct LineTraceQuery {
     bool retail_move_extent = false;
     bool material = false;
     bool retail_kdop = false;
+    // TdMove extent checks use simple collision even with two-sided hits.
+    bool simple_box = false;
     bool accepts(Object* actor, Object* component, CollisionSource source) const {
         return (!filter || (*filter)(actor)) && (!accept || accept(context, actor, component, source));
     }
