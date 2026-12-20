@@ -154,6 +154,10 @@ public:
     // run.cfg `scene_mips`: upload every stored scene level and filter across
     // mips (the default), or keep the base levels and disable the mip filter.
     void set_scene_mips(bool on) { scene_mips_ = on; }
+#ifdef ME_VITA
+    void set_texture_stream(class SceneTextureStream* stream) { texture_stream_ = stream; }
+    void retain_shared_textures() { retain_shared_ = true; }
+#endif
     void set_render_scale(float scale) { render_scale_ = scale; }
     float render_scale() const { return render_scale_; }
     void synchronize_scene(World& world, const StreamingState* streaming);
@@ -368,6 +372,9 @@ private:
     // level is swizzled on its own, levels follow each other on 16-byte
     // boundaries, and the sampler is built with the chain's level count and the
     // mip filter. *used receives the bytes written.
+    bool describe_texture(Texture* out, void* dst, SceGxmTextureFormat format, unsigned width,
+                          unsigned height, unsigned levels, unsigned bytes, bool swizzle,
+                          const char* label, LogFn log);
     bool upload_texture_chain(const TextureData& data, const VitaTextureChain& chain, void* dst,
                               size_t dst_size, size_t* used, Texture* out, const char* label,
                               LogFn log);
@@ -612,6 +619,16 @@ private:
     bool particle_skip_logged_ = false;
 
     MemBlock texture_mem_;
+#ifdef ME_VITA
+    MemBlock shared_texture_mem_;
+    SceneTextureStream* texture_stream_ = nullptr;
+    uint64_t shared_identity_ = 0;
+    size_t shared_bytes_ = 0;
+    bool retain_shared_ = false;
+    bool upload_pack(const std::string& path, const struct TexturePack& pack, std::string& why, LogFn log);
+#endif
+    bool bind_scene_textures(const SceneData& scene, const std::vector<std::string>& names,
+                             const std::vector<int>& slot_of_name);
     std::vector<Texture> textures_;
     std::vector<int> material_texture_;  // material -> texture slot, -1 none
     std::vector<SceneBinding> scene_bindings_;

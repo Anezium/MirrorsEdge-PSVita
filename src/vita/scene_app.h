@@ -40,6 +40,8 @@ struct SceneAppOptions {
     class MeAudioBridge* me_audio = nullptr;
     MeHudAction* me_exit_action = nullptr;
     bool* me_sp01_zone_swap = nullptr;
+    class SceneTextureStream* me_textures = nullptr;
+    std::string me_next_textures;
 #endif
     float far_clip = 0;
     SceneLodOptions lod;

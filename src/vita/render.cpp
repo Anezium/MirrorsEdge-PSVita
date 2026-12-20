@@ -3,6 +3,9 @@
 #include "vita/scene_batch.h"
 #ifdef ME_VITA
 #include "vita/me_hud_gxm.h"
+#include "vita/scene_texture_stream.h"
+#include "vita/texture_pack.h"
+#include <tuple>
 #endif
 
 #include <algorithm>
@@ -1169,6 +1172,15 @@ bool Renderer::upload_texture_chain(const TextureData& data, const VitaTextureCh
     }
     const unsigned width = unsigned(data.mips.front().width);
     const unsigned height = unsigned(data.mips.front().height);
+    if (!describe_texture(out, dst, format, width, height, unsigned(levels), unsigned(need),
+                          swizzle, label, log)) return false;
+    if (used) *used = need;
+    return true;
+}
+
+bool Renderer::describe_texture(Texture* out, void* dst, SceGxmTextureFormat format, unsigned width,
+                                unsigned height, unsigned levels, unsigned bytes, bool swizzle,
+                                const char* label, LogFn log) {
     const int rc = swizzle ? sceGxmTextureInitSwizzled(&out->gxm, dst, format, width, height,
                                                        unsigned(levels))
                            : sceGxmTextureInitLinear(&out->gxm, dst, format, width, height,
@@ -1186,11 +1198,10 @@ bool Renderer::upload_texture_chain(const TextureData& data, const VitaTextureCh
                                                     : SCE_GXM_TEXTURE_MIP_FILTER_DISABLED);
     sceGxmTextureSetUAddrMode(&out->gxm, SCE_GXM_TEXTURE_ADDR_REPEAT);
     sceGxmTextureSetVAddrMode(&out->gxm, SCE_GXM_TEXTURE_ADDR_REPEAT);
-    out->width = data.mips.front().width;
-    out->height = data.mips.front().height;
+    out->width = int(width);
+    out->height = int(height);
     out->mips = int(levels);
-    out->bytes = uint32_t(need);
-    if (used) *used = need;
+    out->bytes = bytes;
     return true;
 }
 
@@ -1201,7 +1212,23 @@ namespace {
 class TextureBatch {
     std::unordered_map<std::string, size_t> sizes_;
     std::vector<char> buffer_;
+#ifdef ME_VITA
+    SceDateTime latest_{}, pack_time_{};
+    static auto stamp(const SceDateTime& t) {
+        return std::tie(t.year, t.month, t.day, t.hour, t.minute, t.second, t.microsecond);
+    }
+#endif
 public:
+#ifdef ME_VITA
+    bool pack_current(const std::vector<std::string>& names, const TexturePack& pack) const {
+        if (!pack_time_.year || stamp(pack_time_) < stamp(latest_) || !pack.matches(names)) return false;
+        for (size_t i = 0; i < names.size(); ++i) {
+            const auto it = sizes_.find(names[i]);
+            if (it == sizes_.end() || it->second != pack.entries[i].file_bytes) return false;
+        }
+        return true;
+    }
+#endif
     TextureBatch(const std::string& dir, const std::vector<std::string>& names,
                  const char* suffix, bool whole_chains) {
 #ifdef ME_VITA
@@ -1213,8 +1240,12 @@ public:
         while (sceIoDread(fd, &entry) > 0) {
             auto it = sizes_.find(entry.d_name);
             const auto bytes = entry.d_stat.st_size;
-            if (it != sizes_.end() && bytes > 48 && bytes <= 16 * 1024 * 1024)
+            if (it != sizes_.end() && bytes > 48 && bytes <= 16 * 1024 * 1024) {
                 it->second = size_t(bytes);
+                if (stamp(latest_) < stamp(entry.d_stat.st_mtime)) latest_ = entry.d_stat.st_mtime;
+            } else if (std::strcmp(entry.d_name, "textures.vtp") == 0) {
+                pack_time_ = entry.d_stat.st_mtime;
+            }
         }
         sceIoDclose(fd);
         buffer_.resize(64 * 1024);
@@ -1294,12 +1325,110 @@ public:
 };
 } // namespace
 
+#ifdef ME_VITA
+bool Renderer::upload_pack(const std::string& path, const TexturePack& pack, std::string& why, LogFn log) {
+    size_t lights = 0;
+    for (const auto& t : pack.entries) {
+        if (t.format == uint8_t(TextureFormat::RGB9E5)) {
+            lights += t.bytes;
+            if ((t.levels > 1 && lightmap_format_ != "rgb9e5_mip") ||
+                (lightmap_format_ == "rgb9e5_mip" && lights > 30000000)) {
+                why = "incompatible lightmaps";
+                return false;
+            }
+        }
+    }
+
+    auto& common = shared_texture_mem_;
+    const auto& shared = pack.spans[TexturePack::kShared];
+    const auto& local = pack.spans[TexturePack::kLocal];
+    if (texture_stream_) common.uid = texture_stream_->take(shared);
+    if (common.uid >= 0) {
+        common.size = align_up(shared.bytes, 256u * 1024u);
+        if (sceKernelGetMemBlockBase(common.uid, &common.base) >= 0 &&
+            sceGxmMapMemory(common.base, common.size, SCE_GXM_MEMORY_ATTRIB_READ) >= 0)
+            common.mapped = true;
+        else
+            free_block(&common);
+    }
+    const bool retained = common.mapped;
+    const auto* ahead = texture_stream_ ? texture_stream_->prefetched(path, local) : nullptr;
+    auto load = [&](unsigned i, MemBlock& block, const void* src) {
+        const auto& part = pack.spans[i];
+        if (!part.bytes || block.mapped) return true;
+        if (!alloc_block(&block, part.bytes, SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
+                         SCE_GXM_MEMORY_ATTRIB_READ, "me_tex", log)) {
+            why = "cannot allocate packed texture block";
+            return false;
+        }
+        return pack.upload(path, i, block.base, block.size, src, src ? part.stored : 0, why);
+    };
+    if (!load(TexturePack::kShared, common, nullptr) ||
+        !load(TexturePack::kLocal, texture_mem_, ahead)) return false;
+
+    // Share only data bytes. Descriptors, material overrides and indices
+    // are always constructed for this zone, including on a warm handover.
+    std::vector<Texture> textures(pack.entries.size());
+    for (size_t i = 0; i < pack.entries.size(); ++i) {
+        const auto& t = pack.entries[i];
+        auto& tex = textures[i];
+        bool known = false;
+        const auto format = vtex_format(t.format, &known);
+        const auto& mem = t.part == TexturePack::kShared ? common : texture_mem_;
+        void* base = static_cast<uint8_t*>(mem.base) + t.offset;
+        if (!known || !describe_texture(&tex, base, format, t.width, t.height, t.levels,
+                                       t.bytes, t.swizzled != 0, "pack", log)) {
+            why = "invalid texture descriptor";
+            return false;
+        }
+        tex.srgb = (t.flags & 1) != 0;
+        if (t.flags & 2) sceGxmTextureSetVAddrMode(&tex.gxm, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    }
+    textures_.swap(textures);
+    shared_identity_ = shared.identity;
+    shared_bytes_ = shared.bytes;
+    stats_.textures = int(textures_.size());
+    stats_.texture_bytes += shared.bytes + local.bytes;
+    stats_.cdram_bytes += common.size + texture_mem_.size;
+    if (log) {
+        char line[208];
+        std::snprintf(line, sizeof line, "render: textures %d loaded, %u B levels, %u B arena, "
+                      "0 missing, mip filter on, VTP1 retained %u B, prefetched %u B, lightmaps %u B",
+                      stats_.textures, unsigned(shared.bytes + local.bytes),
+                      unsigned(common.size + texture_mem_.size), retained ? shared.bytes : 0,
+                      ahead ? local.stored : 0, unsigned(lights));
+        log(line);
+    }
+    return true;
+}
+#endif
+
 bool Renderer::build_textures(const SceneData& scene, const std::string& texture_dir,
                               LogFn log) {
     std::vector<std::string> names;
     for (const auto& name : scene.textures)
         if (std::find(names.begin(), names.end(), name) == names.end()) names.push_back(name);
     TextureBatch batch(texture_dir, names, "", scene_mips_ && !qualification_);
+#ifdef ME_VITA
+    if (scene_mips_ && !qualification_) {
+        const std::string path = texture_dir + "/textures.vtp";
+        TexturePack pack;
+        std::string why;
+        const bool ok = pack.open(path, why) && batch.pack_current(names, pack) &&
+                        upload_pack(path, pack, why, log);
+        if (texture_stream_) texture_stream_->release_prefetch();
+        if (ok) {
+            stats_.triangles = int(scene.triangle_count());
+            std::vector<int> slots(names.size());
+            for (size_t i = 0; i < slots.size(); ++i) slots[i] = int(i);
+            return bind_scene_textures(scene, names, slots);
+        }
+        if (texture_stream_) texture_stream_->retain(-1, 0, 0);
+        free_block(&shared_texture_mem_);
+        free_block(&texture_mem_);
+        if (log) log(("render: loose textures, " + (why.empty() ? std::string("stale pack") : why)).c_str());
+    }
+#endif
     std::vector<VitaTextureChain> headers(names.size());
     size_t total = 0, missing = 0, lightmap_bytes = 0;
     for (size_t i = 0; i < names.size(); ++i) {
@@ -1423,6 +1552,11 @@ bool Renderer::build_textures(const SceneData& scene, const std::string& texture
                   unsigned(missing), scene_mips_ ? "on" : "off");
     if (log) log(line);
 
+    return bind_scene_textures(scene, names, slot_of_name);
+}
+
+bool Renderer::bind_scene_textures(const SceneData& scene, const std::vector<std::string>& names,
+                                    const std::vector<int>& slot_of_name) {
     material_texture_.assign(scene.materials.size(), -1);
     for (size_t m = 0; m < scene.materials.size(); ++m) {
         const int ti = scene.materials[m].texture_index;
@@ -4073,6 +4207,16 @@ void Renderer::shutdown() {
     free_block(&npc_tex_mem_);
     free_block(&npc_mem_);
     free_block(&texture_mem_);
+#ifdef ME_VITA
+    // Finish and the display queue drain above precede this handover. GXM
+    // context ownership ends here even if the underlying CDRAM stays live.
+    if (retain_shared_ && texture_stream_ && shared_texture_mem_.mapped &&
+        sceGxmUnmapMemory(shared_texture_mem_.base) >= 0) {
+        texture_stream_->retain(shared_texture_mem_.uid, shared_identity_, shared_bytes_);
+        shared_texture_mem_ = {};
+    }
+    free_block(&shared_texture_mem_);
+#endif
     free_block(&index_mem_);
     free_block(&vertex_mem_);
     free_block(&patcher_fragment_usse_);

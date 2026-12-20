@@ -28,6 +28,7 @@
 #include "vita/me_pad_replay.h"
 #include "vita/me_sp01_vita.h"
 #include "vita/render.h"
+#include "vita/scene_texture_stream.h"
 #include "vita/scene_app.h"
 #include "vita/scene_file.h"
 
@@ -309,6 +310,11 @@ bool render_sp01(FILE* file, amr::MeProfile& profile, amr::MeHudAction* exit_act
     options.me_hud = session.hud();
     options.me_audio = &session.audio();
     options.me_sp01 = &session;
+    amr::vita::SceneTextureStream textures;
+    options.me_textures = &textures;
+    const auto pt2_vsc = session.zone_scene_path(amr::vita::Sp01RenderZone::Zone2);
+    const auto pt2_dir = pt2_vsc.substr(0, pt2_vsc.find_last_of('/'));
+    options.me_next_textures = pt2_dir + "/textures.vtp";
     options.me_exit_action = exit_action;
     options.far_clip = 1000000.f;
     options.render_scale = video.render_scale;
@@ -344,7 +350,6 @@ bool render_sp01(FILE* file, amr::MeProfile& profile, amr::MeHudAction* exit_act
         // The story packages stay resident across this transition.
         std::fprintf(file, "boot_packages_ms=0.000\n");
         const auto swap_start = sceKernelGetProcessTimeWide();
-        const std::string pt2_vsc = session.zone_scene_path(amr::vita::Sp01RenderZone::Zone2);
         {
             std::vector<amr::SceneBinding> pt2_bindings;
             if (!amr::vita::load_scene_bindings(pt2_vsc, &pt2_bindings, &why)) {
@@ -375,8 +380,8 @@ bool render_sp01(FILE* file, amr::MeProfile& profile, amr::MeHudAction* exit_act
         }
         if (auto* hud = session.hud()) hud->set_chapter_id("SP01B");
         options.scene_path = pt2_vsc;
-        const size_t slash = pt2_vsc.find_last_of('/');
-        options.texture_dir = slash == std::string::npos ? session.stage() + "/scene" : pt2_vsc.substr(0, slash);
+        options.texture_dir = pt2_dir;
+        options.me_next_textures.clear();
         log_phase(file, "start_ms", swap_start);
         report(file, "SP01 Pt1->Pt2 zone swap committed: " + options.scene_path);
     }

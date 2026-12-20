@@ -25,6 +25,9 @@
 #endif
 #include "vita/camera.h"
 #include "vita/render.h"
+#ifdef ME_VITA
+#include "vita/scene_texture_stream.h"
+#endif
 #include "vita/scene_file.h"
 
 namespace amr {
@@ -149,6 +152,9 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
 #endif
     const auto init_start = now_us();
     Renderer renderer;
+#ifdef ME_VITA
+    renderer.set_texture_stream(options.me_textures);
+#endif
     renderer.set_qualification(options.qualification, options.spatial_cull, options.draw_percent, options.global_batch);
     renderer.set_render_scale(options.render_scale);
     renderer.set_hsr_opaque(options.hsr_opaque);
@@ -364,6 +370,9 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     log_line(log, "characters_ms=%.3f total_boot_ms=%.3f", characters_ms, (now_us() - boot_start) / 1000.);
 #ifdef ME_VITA
     if (live_me && !options.me_audio->start_live_output()) return 1;
+    if (live_me && options.me_textures && !options.me_next_textures.empty() &&
+        options.me_textures->start(options.me_next_textures))
+        log_line(log, "render: prefetching next zone textures");
 #endif
     unsigned long long last = now_us(), last_tick = last;
     const unsigned long long start = last;
@@ -872,6 +881,12 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     }
     renderer.me_hud = nullptr;
     hud_stream.shutdown();
+    if (options.me_textures && !options.me_next_textures.empty()) {
+        const auto filled = options.me_textures->stop();
+        log_line(log, "render: next zone prefetch read %u B", unsigned(filled));
+        if (options.me_sp01_zone_swap && *options.me_sp01_zone_swap)
+            renderer.retain_shared_textures();
+    }
 #endif
     renderer.shutdown();
     return 0;
