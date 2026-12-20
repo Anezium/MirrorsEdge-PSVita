@@ -66,7 +66,8 @@ enum FieldId {
 enum ClassId {
     StaticMesh, BrushComp, CylinderComp, BoxComp, StreamingVolume, Pawn, Controller,
     InterpActor, BrushActor, DynamicBlockingVolume, BlockingVolume, TriggerPawnsOnly,
-    KActor, KAsset, KActorFromStatic, PlayerController, Projectile, Vehicle, AlicePawn, KynapseExclusionVolume, ClassCount
+    KActor, KAsset, KActorFromStatic, PlayerController, Projectile, Vehicle, AlicePawn, KynapseExclusionVolume,
+    TdAIPawnBlocking, TdAIBlocking, TdAIKeepMoving, TdCoverGroup, TdPathLimits, TdBot, TdScout, ClassCount
 };
 struct CollisionClass {
     Property* fields[FieldCount]{};
@@ -122,7 +123,9 @@ const CollisionClass& collision_class(Class* cls) {
             "StaticMeshComponent", "BrushComponent", "CylinderComponent", "BoxComponent",
             "LevelStreamingVolume", "Pawn", "Controller", "InterpActor", "Brush",
             "DynamicBlockingVolume", "BlockingVolume", "Trigger_PawnsOnly", "KActor", "KAsset",
-            "KActorFromStatic", "PlayerController", "Projectile", "Vehicle", "AlicePawn", "KynapseExclusionVolume"
+            "KActorFromStatic", "PlayerController", "Projectile", "Vehicle", "AlicePawn", "KynapseExclusionVolume",
+            "TdAIPawnBlockingVolume", "TdAIBlockingVolume", "TdAIKeepMovingVolume",
+            "TdCoverGroupVolume", "TdPathLimitsVolume", "TdBotPawn", "TdScout"
         };
         for (int i = 0; i < Owner; ++i)
             access.fields[i] = cls->find_prop(names().make(fields[i]));
@@ -294,7 +297,7 @@ bool bounds_shape(Object* actor, const VolumeModelBounds& mb, ActorShape* out) {
 // ---------------------------------------------------------------------------
 std::map<Object*, std::set<Object*>> g_touching;  // pawn -> actors it touches
 std::map<Object*, std::set<Object*>> g_volumes;   // pawn -> volumes it is inside
-std::map<Object*, ActorShape> g_volume_shapes;    // static volume primitives
+std::map<Object*, ActorShape, std::less<>> g_volume_shapes;    // static volume primitives
 uint64_t g_volume_shape_generation = 0;           // bumped when a cached shape is dropped
 uint64_t g_touch_epoch = 0;
 // Eligibility changes from script stores and World setters (including
@@ -717,6 +720,33 @@ bool should_alice_collide(World& world, Object* controller, Object* actor, Objec
     return collides;
 }
 
+static bool brush_hull_overlap(const Object* volume, const ActorShape& shape, bool fallback);
+
+// AI brushes share the level BVH with other world geometry. Do this before
+// the generic world-geometry branch, both for MoveActor and for script traces.
+static bool td_volume_allows_trace(const CollisionClass& cls, const Object* volume,
+                                   const Object* source, uint32_t flags) {
+    if (cls.types[TdAIPawnBlocking]) { // 0x0122d1b0, 0x01233460
+        if (class_contains(source, TdScout)) return true;
+        return class_contains(source, TdBot) &&
+               apt::property(source, "Health").as<int32_t>(PropKind::Int) > 0 &&
+               !apt::property(source, "bIgnoreAIPawnBlockingVolumes").flag() &&
+               apt::property(source, "MovementState").as<uint8_t>(PropKind::Byte) != 77; // StumbleFalling
+    }
+    if (cls.types[TdAIKeepMoving]) return !source || class_contains(source, TdBot); // 0x0122d130
+    if (cls.types[TdAIBlocking]) { // 0x0122ccb0 only blocks a trace from outside
+        if (!source || !(flags & 0x100000u)) return false;
+        ActorShape point;
+        point.kind = ActorShape::Kind::Box;
+        point.location = apt::property(source, "Location").as<Vec3>(PropKind::Struct);
+        auto cached = g_volume_shapes.find(volume);
+        const bool inside_bounds = cached != g_volume_shapes.end() && cached->second.valid() &&
+                                   shapes_overlap(point, cached->second);
+        return !brush_hull_overlap(volume, point, inside_bounds);
+    }
+    return !cls.types[TdCoverGroup] && !cls.types[TdPathLimits]; // 0x0122df30, 0x0122ed10
+}
+
 bool ActorLineTrace::accepts(Object* actor, Object* component, CollisionSource geometry) const {
     // BSP is queried outside the octree and has no actor ownership filter.
     if (geometry == CollisionSource::Bsp) return true;
@@ -727,6 +757,7 @@ bool ActorLineTrace::accepts(Object* actor, Object* component, CollisionSource g
     if (!actor) return false;
     static const CollisionClass unbound;
     const auto& cls = actor->cls ? collision_class(actor->cls) : unbound;
+    if (!td_volume_allows_trace(cls, actor, source, flags)) return false;
     if (cls.types[BlockingVolume] && bool_prop(actor, cls.fields[BlockingDesiredNPC]) &&
         skips_desired_blocking(source, source && source->cls ? &collision_class(source->cls) : nullptr))
         return false;
@@ -1944,16 +1975,16 @@ void tick_actor_collision(World& w, Object* pawn) {
 // A trigger brush is a union of convex hulls. The enclosing Model box
 // is only a broad phase. Test each cooked plane against the pawn support
 // extent (a cylinder for Pawns), in the brush actor's local frame.
-static bool brush_hull_overlap(World& w, Object* volume, const ActorShape& shape, bool fallback) {
+static bool brush_hull_overlap(const Object* volume, const ActorShape& shape, bool fallback) {
     Object* component = object_prop(volume, CollisionComponent);
-    if (!component) component = object_prop(volume, w.prop_of(volume, "BrushComponent"));
+    if (!component) component = apt::property(volume, "BrushComponent").object();
     const auto hulls = apt::property(component, "BrushAggGeom").field("ConvexElems");
     if (!hulls.array().num) return fallback;
-    const auto origin = w.get_vec(volume, "Location");
-    const auto rotation = w.get_rot(volume, "Rotation");
+    const auto origin = apt::property(volume, "Location").as<Vec3>(PropKind::Struct);
+    const auto rotation = apt::property(volume, "Rotation").as<Rot3>(PropKind::Struct);
     float x[3], y[3], z[3];
     rot_axes(rotation.pitch, rotation.yaw, rotation.roll, x, y, z);
-    float scale = w.get_float(volume, "DrawScale");
+    float scale = apt::property(volume, "DrawScale").as<float>(PropKind::Float);
     if (scale == 0.f) scale = 1.f;
     const auto axis_scale = apt::property(volume, "DrawScale3D").as<Vec3>(PropKind::Struct, {1, 1, 1});
     if (axis_scale.x == 0.f || axis_scale.y == 0.f || axis_scale.z == 0.f) return fallback;
@@ -1992,7 +2023,7 @@ bool volume_contains_point(World& w, Object* volume, Vec3 location) {
     point.kind = ActorShape::Kind::Box;
     point.location = location;
     const auto bounds = cached_volume_shape(w, volume);
-    return bounds.valid() && shapes_overlap(point, bounds) && brush_hull_overlap(w, volume, point, true);
+    return bounds.valid() && shapes_overlap(point, bounds) && brush_hull_overlap(volume, point, true);
 }
 
 bool volume_encompasses(World& w, Object* volume, Object* actor) {
@@ -2005,7 +2036,7 @@ bool volume_encompasses(World& w, Object* volume, Object* actor) {
     const bool checkpoint = has_class(volume, g_checkpoint_volume_class);
     if (!checkpoint && (w.chapter_arrival() < 0 || !has_class(volume, g_trigger_volume_class)))
         return true;
-    return brush_hull_overlap(w, volume, as, true);
+    return brush_hull_overlap(volume, as, true);
 }
 
 namespace {
@@ -2339,15 +2370,16 @@ void npc_set_skip_desired_blocking(World& world, Object* pawn, bool skip) {
 }
 
 CollisionActorFilter blocking_volume_trace_filter(const Object* source, uint32_t flags) {
-    // Match APawn::IsPlayerPawn using the current controller's player flag.
-    const auto* source_class = source && source->cls ? &collision_class(source->cls) : nullptr;
-    const bool pawn = source_class && source_class->types[Pawn];
-    const bool player = pawn && bool_prop(object_prop(source, source_class->fields[PawnController]), IsPlayer);
-    const bool skip_desired = skips_desired_blocking(source, source_class);
-    return [pawn, player, skip_desired, flags](const Object* candidate) {
+    return [source, flags](const Object* candidate) {
         if (!candidate || !candidate->cls) return true;
         const auto& cls = collision_class(candidate->cls);
+        if (!td_volume_allows_trace(cls, candidate, source, flags)) return false;
         if (!cls.types[BlockingVolume]) return true;
+        // Match APawn::IsPlayerPawn using the current controller's player flag.
+        const auto* source_class = source && source->cls ? &collision_class(source->cls) : nullptr;
+        const bool pawn = source_class && source_class->types[Pawn];
+        const bool player = pawn && bool_prop(object_prop(source, source_class->fields[PawnController]), IsPlayer);
+        const bool skip_desired = skips_desired_blocking(source, source_class);
         if (skip_desired && bool_prop(candidate, cls.fields[BlockingDesiredNPC])) return false;
         // The exclusion volume's specialized ShouldTrace runs before the
         // world-geometry branch of IsBlockedBy.

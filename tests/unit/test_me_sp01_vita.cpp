@@ -651,10 +651,11 @@ TEST(me_sp01_vita_stair_handoff_to_prologue_completion) {
             if (frame < 2 * hz) pad.ly = 0;
             else if (frame < 2 * hz + int(hz * .28f)) pad.lx = 255;
             else if (released >= 0 && frame > released + 8) {
-                // Turn down the roof, jump the three obstacles, then jump
-                // for the helicopter. Use only analog axes and L.
+                // Line up with the first vault using the stick. The
+                // adjacent AI brush must not deflect the player into it.
+                // Jump the three obstacles, then jump for the helicopter.
                 const auto p = w.get_vec(pawn, "Location");
-                while ((phase == 0 && p.y <= 3990) || (phase == 1 && p.x <= -23070) ||
+                while ((phase == 0 && p.y <= 4050) || (phase == 1 && p.x <= -23070) ||
                        (phase == 2 && held >= 16) || (phase == 3 && p.x <= -23750) ||
                        (phase == 4 && held >= 20) || (phase == 5 && p.x <= -24300) ||
                        (phase == 6 && held >= 14) || (phase == 7 && p.y <= 3300) ||
@@ -793,6 +794,79 @@ TEST(me_sp01_vita_pt2_probe_and_pause_reload) {
     if (!session.player_view(view, why)) throw std::runtime_error(why);
     CHECK(w.event_errors().empty());
     CHECK(w.vm().missing_natives().empty());
+}
+
+// A real SP01 brush across the metal staircase. Only the AI trace
+// channels have the extra stop. The stairs behind it remain solid.
+static void probe_sp01_ai_brushes(MeWorld& scene, Object* player, Object* bot) {
+    auto& w = scene.world;
+    Object *gate = nullptr, *ai = nullptr, *keep = nullptr, *limits = nullptr;
+    for (auto* a : w.actors()) {
+        if (!a || !a->package || a->package->name() != "Edge_Pt2_Spt") continue;
+        switch (a->export_index + 1) {
+        case 9922: ai = a; break;
+        case 9930: keep = a; break;
+        case 9938: gate = a; break;
+        case 10023: limits = a; break;
+        }
+    }
+    CHECK(gate && ai && keep && limits && bot && w.is_live(bot));
+    if (!gate || !ai || !keep || !limits || !bot || !w.is_live(bot)) return;
+    auto* scout = w.linker().find_class("TdGame.TdScout");
+    CHECK(scout && scout->cdo && blocking_volume_trace_filter(scout->cdo)(gate));
+    auto accepts = [&](Object* source, Object* brush, uint32_t flags = 0) {
+        auto filter = blocking_volume_trace_filter(source, flags);
+        ActorLineTrace policy{source, ActorTraceTargets::All, false, false, false, flags};
+        CHECK_EQ(filter(brush), policy.accepts(brush, w.get_object(brush, "CollisionComponent"),
+                                               CollisionSource::Brush));
+        return filter(brush);
+    };
+    CHECK(!accepts(nullptr, gate));
+    CHECK(!accepts(player, gate));
+    CHECK(!accepts(player, keep) && accepts(bot, keep));
+    CHECK(!accepts(player, limits) && !accepts(bot, limits));
+    CHECK(!accepts(bot, ai));
+    const auto location = w.get_vec(bot, "Location");
+    w.set_vec(bot, "Location", {-19850, 2356, 6408});
+    CHECK(accepts(bot, ai, 0x100000));
+    w.set_vec(bot, "Location", w.get_vec(ai, "Location"));
+    CHECK(!accepts(bot, ai, 0x100000));
+    w.set_vec(bot, "Location", location);
+
+    auto sweep = [&](Object* source) {
+        auto filter = blocking_volume_trace_filter(source);
+        LineTraceQuery query;
+        query.filter = &filter;
+        SweepHit hit;
+        CHECK(scene.collision.sweep_cylinder({-19850,2356,6408}, {-20050,2356,6408},
+                                             30, 80, &hit, nullptr, &query));
+        return hit;
+    };
+    auto* health = w.prop_of(bot, "Health");
+    CHECK(health && health->pk == PropKind::Int);
+    if (!health || health->pk != PropKind::Int) return;
+    const auto saved = apt::property(bot, "Health").as<int32_t>(PropKind::Int);
+    const auto state = w.get_byte(bot, "MovementState");
+    const auto ignore = w.get_bool(bot, "bIgnoreAIPawnBlockingVolumes");
+    const int32_t alive = 1, dead = 0;
+    std::memcpy(bot->props + health->offset, &alive, sizeof alive);
+    w.set_byte(bot, "MovementState", 1);
+    w.set_bool(bot, "bIgnoreAIPawnBlockingVolumes", false);
+    CHECK(accepts(bot, gate));
+    const auto player_hit = sweep(player), bot_hit = sweep(bot);
+    CHECK(bot_hit.actor == gate && bot_hit.source == CollisionSource::Brush);
+    CHECK(player_hit.actor && player_hit.actor != gate && player_hit.time > bot_hit.time);
+    w.set_byte(bot, "MovementState", 77);
+    CHECK(!accepts(bot, gate) && sweep(bot).actor == player_hit.actor);
+    w.set_byte(bot, "MovementState", 1);
+    w.set_bool(bot, "bIgnoreAIPawnBlockingVolumes", true);
+    CHECK(!accepts(bot, gate));
+    w.set_bool(bot, "bIgnoreAIPawnBlockingVolumes", false);
+    std::memcpy(bot->props + health->offset, &dead, sizeof dead);
+    CHECK(!accepts(bot, gate));
+    std::memcpy(bot->props + health->offset, &saved, sizeof saved);
+    w.set_byte(bot, "MovementState", state);
+    w.set_bool(bot, "bIgnoreAIPawnBlockingVolumes", ignore);
 }
 
 TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
@@ -1088,6 +1162,7 @@ TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
     CHECK(pawn && w.is_live(pawn));
     CHECK(session.hud() == hud_before);
     CHECK(session.story().streaming != nullptr);
+    probe_sp01_ai_brushes(session.story().scene, pawn, near_actor);
 
     CHECK(session.capture_characters(why));
     CHECK(cast.live_npc_count() >= 2);
