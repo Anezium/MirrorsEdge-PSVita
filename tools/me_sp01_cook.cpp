@@ -414,7 +414,8 @@ struct Cook {
         draw.index_count = count;
         draw.material_index = material(mat, vertex, loi_actor, mesh);
         const auto& info = materials.at(mat);
-        int uv = info.uv_channel;
+        const auto coord = info.coordinates_for_mesh(mesh ? mesh->num_tex_coords : 0);
+        int uv = coord.channel;
         if (uv && (!mesh || unsigned(uv) >= mesh->num_tex_coords)) {
             // Only the two shared tree masks lack UV1 on one-channel meshes.
             // Keep their cutout on UV0; don't silently alias other materials.
@@ -441,8 +442,8 @@ struct Cook {
                 }
                 vita::SceneVertex v;
                 v.x = pos.x; v.y = pos.y; v.z = pos.z;
-                v.u = float_to_half((uv == 0 ? src.u : uv == 1 ? src.u2 : mesh->uv3.at(id)[0]) * info.uv_scale[0]);
-                v.v = float_to_half((uv == 0 ? src.v : uv == 1 ? src.v2 : mesh->uv3.at(id)[1]) * info.uv_scale[1]);
+                v.u = float_to_half((uv == 0 ? src.u : uv == 1 ? src.u2 : mesh->uv3.at(id)[0]) * coord.u);
+                v.v = float_to_half((uv == 0 ? src.v : uv == 1 ? src.v2 : mesh->uv3.at(id)[1]) * coord.v);
                 if (vertex) vertex_light(v, *light, id, emission.at(draw.material_index));
                 else if (light && light->type == MeLightMap::Type::Atlas) {
                     v.u2 = float_to_half(channel == 0 ? src.u : channel == 1 ? src.u2 : mesh->uv3.at(id)[0]);

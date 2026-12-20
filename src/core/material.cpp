@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstring>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "core/names.h"
@@ -357,18 +358,59 @@ Object* pc_input(Object* node, const char* port, int* channel = nullptr) {
     return expression;
 }
 
-bool pc_coordinates(Object* sample, MaterialInfo& info) {
+std::optional<MaterialCoordinates> pc_sample_coordinates(Object* sample) {
     auto* uv = pc_input(sample, "Coordinates");
-    if (!uv) return true;
-    if (!class_named(uv, "MaterialExpressionTextureCoordinate")) return false;
+    if (!uv) return MaterialCoordinates{};
+    if (!class_named(uv, "MaterialExpressionTextureCoordinate")) return std::nullopt;
     const int channel = pc_value(uv, "CoordinateIndex", PropKind::Int, 0);
     const float u = pc_value(uv, "UTiling", PropKind::Float, 1.f);
     const float v = pc_value(uv, "VTiling", PropKind::Float, 1.f);
-    if (channel < 0 || channel > 2 || !std::isfinite(u) || !std::isfinite(v)) return false;
-    info.uv_channel = channel;
-    info.uv_scale[0] = u;
-    info.uv_scale[1] = v;
+    if (channel < 0 || channel > 2 || !std::isfinite(u) || !std::isfinite(v)) return std::nullopt;
+    return MaterialCoordinates{channel, u, v};
+}
+
+bool pc_coordinates(Object* sample, MaterialInfo& info) {
+    if (!pc_input(sample, "Coordinates")) return true;
+    const auto uv = pc_sample_coordinates(sample);
+    if (!uv) return false;
+    info.uv_channel = uv->channel;
+    info.uv_scale[0] = uv->u;
+    info.uv_scale[1] = uv->v;
     return true;
+}
+
+// The same texture can feed normal, detail and colour expressions. Follow
+// only the colour tree, stop at texture inputs and require all uses of the
+// chosen diffuse to agree. Preserve the existing fallback for complex UVs.
+std::optional<MaterialCoordinates> pc_diffuse_coordinates(Object* base, Object* texture) {
+    std::vector<Object*> stack{pc_input(base, "DiffuseColor")};
+    std::unordered_set<Object*> seen;
+    std::optional<MaterialCoordinates> result;
+    while (!stack.empty()) {
+        auto* node = stack.back();
+        stack.pop_back();
+        if (!node || !node->cls || !node->props || !seen.insert(node).second) continue;
+        if (class_named(node, "MaterialExpressionTextureSample")) {
+            if (texture_of_expression(node) != texture) continue;
+            const auto uv = pc_sample_coordinates(node);
+            if (!uv || (result && (uv->channel != result->channel ||
+                                    uv->u != result->u || uv->v != result->v))) return std::nullopt;
+            result = uv;
+            continue;
+        }
+        for (auto* p : node->cls->all_props) {
+            if (p->pk != PropKind::Struct) continue;
+            auto* type = prop_struct_type(p);
+            auto* ref = type ? type->find_prop(names().make("Expression")) : nullptr;
+            if (!ref || ref->pk != PropKind::Object) continue;
+            for (int32_t i = 0; i < p->array_dim; ++i) {
+                Object* child = nullptr;
+                std::memcpy(&child, node->props + p->offset + i * prop_element_stride(p) + ref->offset, sizeof child);
+                if (child) stack.push_back(child);
+            }
+        }
+    }
+    return result;
 }
 
 void pc_cutout(Object* material, MaterialInfo& info) {
@@ -701,7 +743,13 @@ MaterialInfo resolve_material(Linker& lk, Object* material) {
             } else {
                 info.rule = "no texture expression";
             }
-            if (pc) pc_cutout(current, info);
+            if (pc) {
+                pc_cutout(current, info);
+                // The alpha and colour sample share one UV in the cutout
+                // shader. Never override the mask coordinates here.
+                if (best && best->parameter.empty() && !info.opacity_texture && !info.uv_channel)
+                    info.diffuse_uv = pc_diffuse_coordinates(current, info.texture);
+            }
             return info;
         }
         current = parent_of(current);

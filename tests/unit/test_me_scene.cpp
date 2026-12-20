@@ -224,11 +224,25 @@ TEST(me_sp00_named_colour_coordinates_and_instance_overrides) {
     const bool ready = runtime.boot(root, "INT", [](const auto&) {}, MeRuntime::Use::OfflineCook);
     CHECK(ready);
     if (!ready) return;
-    bool tower = false, poster = false, old_poster = false;
+    bool tower = false, poster = false, old_poster = false, wood = false;
     for (size_t i = 0; i < runtime.linker.packages().size(); ++i) {
         for (auto* object : runtime.linker.package_exports(i)) {
             if (!object || !is_material_object(object)) continue;
             const auto path = object->path();
+            if (path == "P_RunnerObjects.M_RunnerObjects_Wood_White") {
+                const auto m = resolve_material(runtime.linker, object);
+                CHECK(!m.unresolved && m.texture && !m.opacity_texture);
+                // The colour expression multiplies an anonymous sample.
+                // A missing second channel must never poison the next draw.
+                CHECK_EQ(m.coordinates_for_mesh(1).channel, 0);
+                CHECK_EQ(m.coordinates_for_mesh(2).channel, 1);
+                CHECK_EQ(m.coordinates_for_mesh(0).channel, 0);
+                CHECK_EQ(m.coordinates_for_mesh(3).channel, 1);
+                CHECK_NEAR(m.coordinates_for_mesh(2).u, 1.f, .00001f);
+                CHECK_NEAR(m.coordinates_for_mesh(2).v, 1.f, .00001f);
+                wood = true;
+                continue;
+            }
             const bool facade = path == "B_C_06.M_C_06_02";
             const bool raposa = path == "M_Logos.Raposa.MI_logo_Raposa_2-1_ColC";
             const bool old = path == "M_ads.Ads_4x_3h.MI_Ad_41_3hB_ColB";
@@ -260,7 +274,7 @@ TEST(me_sp00_named_colour_coordinates_and_instance_overrides) {
             old_poster |= old;
         }
     }
-    CHECK(tower && poster && old_poster);
+    CHECK(tower && poster && old_poster && wood);
 }
 
 // Opt in with the external GOG root and/or the result of me_cook_scene.
@@ -281,6 +295,9 @@ TEST(me_sp00_wire_fence_uses_the_authored_opacity_input) {
                 CHECK(m.opacity_texture && names().str(m.opacity_texture->name) == "T_WireFence_01_A");
                 CHECK(m.opacity_channel == 1 && m.uv_channel == 0);
                 CHECK(m.uv_scale[0] == 30 && m.uv_scale[1] == 30);
+                CHECK(!m.diffuse_uv);
+                CHECK_EQ(m.coordinates_for_mesh(2).channel, 0);
+                CHECK_EQ(m.coordinates_for_mesh(2).u, 30.f);
                 ++fences;
             }
         }

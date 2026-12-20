@@ -43,6 +43,11 @@ enum class MaterialBlend : uint8_t {
 
 const char* material_blend_name(MaterialBlend b);
 
+struct MaterialCoordinates {
+    int channel = 0;
+    float u = 1.f, v = 1.f;
+};
+
 struct MaterialInfo {
     Object* material = nullptr;
     std::string name;
@@ -67,6 +72,13 @@ struct MaterialInfo {
     int opacity_channel = 3;         // RGBA
     float opacity_clip = .5f;
     int uv_channel = 0;
+    // Some PC materials are shared between BSP, single-UV meshes and
+    // multi-UV meshes. Decide their diffuse stream separately per section.
+    std::optional<MaterialCoordinates> diffuse_uv;
+    MaterialCoordinates coordinates_for_mesh(uint32_t count) const {
+        if (diffuse_uv && uint32_t(diffuse_uv->channel) < count) return *diffuse_uv;
+        return {uv_channel, uv_scale[0], uv_scale[1]};
+    }
 };
 
 // Resolves one material object. Never returns a texture from a cube sample or
