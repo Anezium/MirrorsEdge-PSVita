@@ -73,8 +73,9 @@ void check_training_grab(const char* data, const char* alc, int hz, int strafe_f
     auto* cp = w.linker().find(level + "TdTutorialCheckpoint_19");
     CHECK(cp && w.get_object(game.game, "LastCheckPoint") == cp);
     const auto lip = w.get_vec(pawn, "MoveLedgeLocation");
-    // The true handhold is on the parapet above the concealed roof.
-    CHECK_NEAR(lip.z, 5024.f, .1f);
+    // 011F4E39..011F4E95 uses the zero-extent contact on the 5024 parapet.
+    // Both the brush (00F0DC28) and simple body (00DBB00E) back up one unit.
+    CHECK_NEAR(lip.z, 5025.f, .1f);
     auto* cable = w.linker().find(level + "TdZiplineVolume_0");
     if (!cable) throw std::runtime_error("missing SP00 cable");
     const auto spline = apt::property(cable, "SplineLocations");
@@ -132,7 +133,12 @@ void check_training_grab(const char* data, const char* alc, int hz, int strafe_f
     CHECK_NEAR(position().x, stopped.x, .1f);
     CHECK_NEAR(position().y, stopped.y, .1f);
     CHECK_NEAR(angle(), 16384, 64);
-    CHECK_NEAR(w.get_float(grab, "ShimmyVelocity"), 0.f, .001f);
+    // 011F7E8E scales the signed speed by the animation weight. The timeout
+    // at 011F7F17 passes false to TdGame export 13613 (AbortShimmy), which
+    // fades the animation without clearing the speed set by 13602@68.
+    CHECK_NEAR(w.get_float(grab, "ShimmyVelocity"), -60.f, .001f);
+    CHECK_NEAR(w.get_vec(pawn, "Velocity").x, 0.f, .001f);
+    CHECK_NEAR(w.get_vec(pawn, "Velocity").y, 0.f, .001f);
     play(2 * hz / 3, MeL1, 0);
     CHECK(state() == 10);
     play(hz, 0, 0);

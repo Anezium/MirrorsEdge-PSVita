@@ -2091,7 +2091,8 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         const auto* positions = view.vertices + mesh.vertex;
         // Legacy PC ALC3 stores both the kDOP and BodySetup as blocking.
         // GOG UStaticMeshComponent::LineCheck (0xbb48d7) selects one.
-        // The PC meshes use the default UseSimpleBoxCollision, including
+        // 00BE3DDA defaults both UseSimpleLineCollision and UseSimpleBoxCollision
+        // to true. 00DBAF6D selects by extent, including
         // detail meshes with no BodySetup, which miss at 0xdbafae.
         // This selection is independent of SweepContact. TdMove also
         // performs two-sided box traces, including zipline anticipation.
@@ -2101,8 +2102,8 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         const auto kdop = in.groups[uint8_t(CollisionSource::StaticMesh)];
         const auto convex = in.groups[uint8_t(CollisionSource::Convex)];
         const auto mesh_group = kdop != alc3::kNoGroup ? kdop : convex;
-        const bool movement_box = !only && !ray && query && query->simple_box;
-        if ((pawn_sweep || movement_box) && mesh_group != alc3::kNoGroup) {
+        const bool movement_trace = !only && query && (ray ? query->simple_line : query->simple_box);
+        if ((pawn_sweep || movement_trace) && mesh_group != alc3::kNoGroup) {
             const auto& group = level_groups_[mesh_group];
             const auto* component = group.component;
             if (!(group.blocks & Group::MeshPolicy) && component && component->package &&
@@ -2275,7 +2276,7 @@ bool CollisionGeometry::trace_node(uint32_t node_index, const Vec3& start, const
             const Triangle& t = triangle_data()[order_data()[node.start + i]];
             const Group& g = group_data()[t.group];
             if (!trace_group_enabled(g, ray ? 1 : 2, only_component, query)) continue;
-            if (!ray && !only_component && query && query->simple_box && !query->complex &&
+            if (!only_component && query && (ray ? query->simple_line : query->simple_box) && !query->complex &&
                 !(g.blocks & Group::MeshPolicy) && CollisionSource(g.source) == CollisionSource::StaticMesh &&
                 g.component && g.component->package && g.component->package->summary().is_me()) continue;
             Vec3 normal{0, 0, 0};

@@ -215,7 +215,9 @@ void play_balance(int hz, bool fall) {
         hold(1, i < hz/2 ? MeL1 : 0, 0);
         if (state() == 11) jump = true;
         if (jump && state() == 6 && w.get_byte(pawn(), "Physics") == 13) vertical = true;
-        if (vertical && state() == 9 && std::fabs(w.get_vec(pawn(), "MoveLedgeLocation").z - 4576) < 1.f)
+        // 011F4E39 uses TdPhysicsMove's 160-unit down trace. The simple
+        // body at 4576 returns a one-unit pullback at 00DBB00E.
+        if (vertical && state() == 9 && std::fabs(w.get_vec(pawn(), "MoveLedgeLocation").z - 4577.f) < .1f)
             lip = true;
     }
     CHECK(lip && top && w.get_object(game.game, "LastCheckPoint") == top);

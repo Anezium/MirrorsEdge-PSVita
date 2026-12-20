@@ -7267,6 +7267,32 @@ bool actor_animation_far_move(World& w, Object* actor, Vec3 destination) {
     return far_move_actor(w, actor, destination, true, false);
 }
 
+// Component LineCheck, before Actor.Trace's script-only override and
+// fallback rules. ALC retains the primitive/triangle and component rather
+// than pointers into the package. Decode just the producing body or section.
+Object* component_hit_physical_material(World& world, CollisionHit& hit) {
+    if (!hit.producer_phys_material && !hit.material_interface && hit.component) {
+        auto* mesh = obj_ref(world, hit.component, "StaticMesh");
+        if (mesh && (hit.source == CollisionSource::Convex || hit.source == CollisionSource::Box ||
+                     hit.source == CollisionSource::Sphere)) {
+            // 00DBB10A: simple collision publishes BodySetup.PhysMaterial.
+            auto* body = static_mesh_trace_body(world.linker(), mesh);
+            if (!body) body = world.linker().find_export_child(mesh, names().make("RB_BodySetup"));
+            hit.producer_phys_material = obj_ref(world, body, "PhysMaterial");
+        } else if (mesh && hit.source == CollisionSource::StaticMesh) {
+            const int section = static_mesh_trace_section(mesh, hit.mesh_triangle);
+            if (section >= 0) {
+                const auto* slots = object_array(hit.component, "Materials");
+                if (slots && section < slots->num) hit.material_interface = object_array_at(*slots, section);
+                if (!hit.material_interface)
+                    hit.material_interface = static_mesh_trace_slot(world.linker(), mesh, size_t(section));
+            }
+        }
+    }
+    if (hit.producer_phys_material) return hit.producer_phys_material;
+    return hit.material_interface ? render_physical_material(world, hit.material_interface) : nullptr;
+}
+
 bool actor_checked_far_move(World& w, Object* actor, Vec3 destination) {
     return far_move_actor(w, actor, destination, false, false);
 }

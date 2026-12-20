@@ -749,6 +749,7 @@ static bool td_volume_allows_trace(const CollisionClass& cls, const Object* volu
 }
 
 bool ActorLineTrace::accepts(Object* actor, Object* component, CollisionSource geometry) const {
+    if (targets == ActorTraceTargets::Pawns && !class_contains(actor, Pawn)) return false;
     // BSP is queried outside the octree and has no actor ownership filter.
     if (geometry == CollisionSource::Bsp) return true;
     if (source && (is_owned_by(actor, source) || is_owned_by(source, actor))) return false;

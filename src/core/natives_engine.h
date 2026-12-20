@@ -26,6 +26,8 @@ class World;
 // The C++ AActor::setPhysics body behind Engine.Actor.SetPhysics: writes the
 // mode and notifies the physics volume. Returns false when nothing changed.
 bool update_actor_base(World& world, Object* actor, Object* base);
+struct CollisionHit;
+Object* component_hit_physical_material(World& world, CollisionHit& hit);
 bool actor_checked_far_move(World& world, Object* actor, Vec3 destination);
 // Authored TdAIPlayAnimation overrides use FarMoveActor with bNoCheck.
 bool actor_animation_far_move(World& world, Object* actor, Vec3 destination);

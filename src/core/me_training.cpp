@@ -115,66 +115,7 @@ void is_child_bone_of(Vm& vm, Frame& frame, Object* component, uint8_t* result) 
     if (result) std::memcpy(result, &found, sizeof found);
 }
 
-Vec3 normalized(Vec3 value) {
-    const float n2 = value.x * value.x + value.y * value.y + value.z * value.z;
-    if (n2 < 1.e-8f) return {};
-    const float scale = 1.f / detmath::sqrt(n2);
-    return {value.x * scale, value.y * scale, value.z * scale};
-}
-
 }  // namespace
-
-void tick_me_melee(World& w, Object* pawn) {
-    if (!w.is_live(pawn)) return;
-    const auto moves = apt::property(pawn, "Moves");
-    auto* move = moves.element(w.get_byte(pawn, "MovementState")).object();
-    if (!move || !w.prop_of(move, "bHitDetection")) return;
-    auto* victim = w.get_object(move, "TargetPawn");
-    // 0x1208a4b rechecks an empty target while approaching, even before
-    // the hit window opens. Never switch away from a selected target.
-    if (!victim && w.get_bool(move, "bTargeting")) {
-        victim = me_melee_target(w, w.get_object(pawn, "Controller"),
-                                 w.get_float(move, "TargetingMaxDistance"));
-        if (victim) w.set_object(move, "TargetPawn", victim);
-    }
-    if (!w.get_bool(move, "bHitDetection") || !w.is_live(victim) || w.get_bool(victim, "bHidden")) return;
-    // UTdMove_MeleeBase::tick, PC 0x1208a10. Rotate the trace
-    // offset into world space, starting at the animated attack bone.
-    auto* mesh = apt::property(pawn, "Mesh1p").object();
-    auto* tree = mesh ? animtree_runtime(w, mesh) : nullptr;
-    Vec3 point{};
-    if (!tree || !tree->bone_transform(w.get_name(move, "HitDetectionBone"), 0, &point, nullptr))
-        return;
-    const auto r = w.get_rot(pawn, "Rotation");
-    float x[3], y[3], z[3];
-    rot_axes(r.pitch, r.yaw, r.roll, x, y, z);
-    const auto offset = w.get_vec(move, "TraceOffset");
-    point.x += x[0] * offset.x + y[0] * offset.y + z[0] * offset.z;
-    point.y += x[1] * offset.x + y[1] * offset.y + z[1] * offset.z;
-    point.z += x[2] * offset.x + y[2] * offset.y + z[2] * offset.z;
-    const auto last = w.get_vec(move, "HitDetectionLastStart");
-    w.set_vec(move, "HitDetectionStart", point);
-    // 0x11f2eb0 constrains the recent bone displacement about the pawn's
-    // forward axis before the ten-unit trace with the move's own extent.
-    const Vec3 delta{point.x - last.x, point.y - last.y, point.z - last.z};
-    auto dir = normalized(delta);
-    constexpr float limit = 35.f * 0.01745329238474369f;
-    if (dir.x * x[0] + dir.y * x[1] + dir.z * x[2] < limit) {
-        const float dot = delta.x * x[0] + delta.y * x[1] + delta.z * x[2];
-        const Vec3 side = normalized({delta.x - dot * x[0], delta.y - dot * x[1], delta.z - dot * x[2]});
-        const float s = detmath::sin(limit);
-        dir = normalized({x[0] + s * side.x, x[1] + s * side.y, x[2] + s * side.z});
-    }
-    const Vec3 end{point.x + 10.f * dir.x, point.y + 10.f * dir.y, point.z + 10.f * dir.z};
-    CollisionHit hit;
-    if (actor_trace(w, pawn, point, end, w.get_vec(move, "TraceExtent"), true, &hit) &&
-        hit.actor == victim) {
-        // The script checks the attack cone, distance and attack type,
-        // builds the actual damage packet and closes its own hit window.
-        w.call_with_object(move, names().make("TriggerDamage"), victim, "TriggerDamage");
-    }
-    w.set_vec(move, "HitDetectionLastStart", point);
-}
 
 void retain_me_training_assets(World& world) {
     // TdBotPawn.SetupTemplate loads these by string when the factory fires,

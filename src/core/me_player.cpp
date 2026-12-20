@@ -1396,7 +1396,8 @@ float me_move_speed_scale(World& w, Object* pawn, Object* move) {
 Vec3 me_walk_velocity(World& w, Object* pawn, Vec3 v, Vec3 acc, Vec3 floor, float ground_speed, float dt,
                       bool bot) {
     Array moves(pawn, "Moves", PropKind::Object);
-    auto* move = moves.values.num > 1 ? static_cast<Object**>(moves.values.data)[1] : nullptr;
+    const int state = bot ? 1 : w.get_byte(pawn, "MovementState");
+    auto* move = moves.values.num > state ? static_cast<Object**>(moves.values.data)[state] : nullptr;
     const float mobility = me_move_speed_scale(w, pawn, move);
     // ATdBotPawn::CalcVelocity (0x01233c10) consumes the time saved
     // by TdBotPawn.Tick and overrides GroundFriction when walking.
@@ -1418,9 +1419,15 @@ Vec3 me_walk_velocity(World& w, Object* pawn, Vec3 v, Vec3 acc, Vec3 floor, floa
             grade = uphill * detmath::sqrt(std::max(0.f, 1.f - floor.z*floor.z));
         }
         const float modifier = move ? w.get_float(move, "FrictionModifier") : 1.f;
-        const float scale = w.get_float(pawn, grade >= 0.f ? "UpwardWalkFrictionScale" : "DownwardWalkFrictionScale");
-        friction = ground_friction(w, pawn) * std::clamp((1.f + grade*scale) * modifier,
-            w.get_float(pawn, "MinWalkFrictionModify"), w.get_float(pawn, "MaxWalkFrictionModify"));
+        // 012BF298 bypasses the walking clamp for all three sliding moves.
+        const bool sliding = state == 16 || state == 38 || state == 48;
+        const float scale = sliding
+            ? w.get_float(pawn, grade >= 0.f ? "UpwardSlideFrictionScale" : "DownwardSlideFrictionScale")
+            : w.get_float(pawn, grade >= 0.f ? "UpwardWalkFrictionScale" : "DownwardWalkFrictionScale");
+        float factor = (1.f + grade*scale) * modifier;
+        if (!sliding) factor = std::clamp(factor, w.get_float(pawn, "MinWalkFrictionModify"),
+                                         w.get_float(pawn, "MaxWalkFrictionModify"));
+        friction = ground_friction(w, pawn) * factor;
     }
 
     // The acceleration natives include +0.1 * GroundFriction * v. The
@@ -1455,8 +1462,9 @@ bool me_movement_trace_for_blocking(World& w, Object* move, Object* pawn, Vec3 e
     const bool prev_collide_world = w.get_bool(pawn, "bCollideWorld");
     w.set_bool(pawn, "bCollideWorld", true);
     ActorLineTrace policy{pawn, ActorTraceTargets::Blocking};
-    policy.flags = 0x22ce;
+    policy.flags = 0x26ce;
     auto query = policy.geometry_query();
+    query.simple_box = true;
     const auto filter = blocking_volume_trace_filter(pawn, policy.flags);
     query.filter = &filter;
     SweepHit hit{}, actor{};
@@ -1467,7 +1475,7 @@ bool me_movement_trace_for_blocking(World& w, Object* move, Object* pawn, Vec3 e
     // wall or floor underneath at t=0 does not trap her in crouch.
     const bool headroom = start.x == end.x && start.y == end.y && end.z > start.z &&
                           extent.x > 0.f && extent.y > 0.f;
-    Vec3 trace_extent = headroom ? Vec3{extent.x * 0.70710678f, extent.y * 0.70710678f, extent.z}
+    Vec3 trace_extent = allow_walking_cap && headroom ? Vec3{extent.x * 0.70710678f, extent.y * 0.70710678f, extent.z}
                                  : extent;
     if (allow_walking_cap && headroom && extent.z > 0.f && move && move->cls &&
         move->cls->name == names().make("TdMove_Walking")) {

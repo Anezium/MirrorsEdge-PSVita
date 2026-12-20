@@ -17,6 +17,7 @@ struct Object;
 struct PadSample;
 
 float me_pawn_gravity_z(World& world, Object* pawn);
+bool me_precise_walk_velocity(World& w, Object* pawn, Vec3& velocity, Vec3 acc, float speed, float dt);
 float me_slide_friction(World& world, Object* pawn);
 void me_offset_mesh_xy(World& world, Object* pawn, Vec3 offset, bool world_space);
 void me_tick_pawn_special(World& world, Object* pawn, float dt);

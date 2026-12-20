@@ -1037,9 +1037,11 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
     acc.z = 0.f;
 
     const bool me_walk = !root.accel_mode && !root.velocity_mode &&
-        w.linker().profile() == GameProfile::MirrorsEdge && w.get_byte(pawn, "MovementState") == 1;
-    const bool me_player_walk = me_walk && pawn->is_a(w.linker().find_class("TdGame.TdPlayerPawn"));
-    const bool me_bot_walk = me_walk && !me_player_walk && pawn->is_a(w.linker().find_class("TdGame.TdBotPawn")) &&
+        w.linker().profile() == GameProfile::MirrorsEdge;
+    const int state = me_walk ? w.get_byte(pawn, "MovementState") : 0;
+    const bool me_player_walk = (state == 1 || state == 16 || state == 38 || state == 48) &&
+        pawn->is_a(w.linker().find_class("TdGame.TdPlayerPawn"));
+    const bool me_bot_walk = state == 1 && !me_player_walk && pawn->is_a(w.linker().find_class("TdGame.TdBotPawn")) &&
         !w.get_bool(pawn, "bForceRMVelocity") && !w.get_bool(pawn, "bForceMaxAccel") &&
         !w.get_bool(w.get_object(pawn, "Controller"), "bPreciseDestination");
     const float acc_size = vlen(acc);
@@ -1050,6 +1052,10 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
         const Vec3 slide = take_slide_velocity(w, pawn, dt);
         vel = Vec3{root.translation.x / dt + slide.x, root.translation.y / dt + slide.y, 0.f};
         w.set_vec(pawn, "Acceleration", Vec3{vel.x / dt, vel.y / dt, 0.f});
+    } else if (!root.velocity_mode && w.linker().profile() == GameProfile::MirrorsEdge &&
+               pawn->is_a(w.linker().find_class("TdGame.TdPlayerPawn")) &&
+               me_precise_walk_velocity(w, pawn, vel, acc, ground_speed, dt)) {
+        // Already aimed by UTdMove::PrePerformPhysics, including walking Barge.
     } else if (me_player_walk || me_bot_walk) {
         vel = me_walk_velocity(w, pawn, vel, acc, info->floor_normal, ground_speed, dt, me_bot_walk);
     } else if (acc_size > 0.0001f) {

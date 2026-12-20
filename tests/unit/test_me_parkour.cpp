@@ -492,7 +492,20 @@ TEST(me_parkour_sp00_run_input) {
     for (int hz : {30, 60}) check_sp00_run_input(data, alc, hz);
 }
 
-enum class LedgeDrop { Catch, DenyHands, TooLate, TooFar, LowerTrim };
+enum class LedgeDrop { Catch, DenyHands, TooLate, TooFar, LowerTrim, BlockedRetry };
+
+// Tutorial_p StaticMeshActor_328 spans X [-351,-349]. The next cover
+// starts at -347 and 5413 is its underside. 00DBB00E puts the face at
+// -352. 011F4D5F..011F4E39 adds Default__TdPawn.LedgeFindDepth (4),
+// so the vertical ray at -348 misses both hulls (00DD2176). FindLedgeEx
+// returns wall code 1 with the forward hit's Z retained (011F4F98).
+static void check_sp00_trim_miss(World& w, Object* pawn, float before_z) {
+    CHECK_NEAR(w.get_float(pawn, "LedgeFindDepth"), 4.f, .001f);
+    CHECK_EQ(w.get_byte(pawn, "MovementState"), 2);
+    const auto wall = w.get_vec(pawn, "MoveLedgeLocation");
+    CHECK_NEAR(wall.x, -352.f, .02f);
+    CHECK_NEAR(wall.z, before_z + 22.f, .02f);
+}
 
 static void check_sp00_falling_ledge(const char* data, const char* alc, int hz, LedgeDrop drop) {
     MeRuntime runtime;
@@ -526,10 +539,16 @@ static void check_sp00_falling_ledge(const char* data, const char* alc, int hz, 
     }
     // Place the target just within one horizontal step when the
     // hands have already fallen below it. A stride covers 300 / hz.
-    if (drop == LedgeDrop::TooLate) start.x = hz == 30 ? -438.f : -434.f;
+    // The simple-body pullback also moves the wall one unit toward the
+    // pawn (00DBB00E). Keep the 30 Hz approach just outside the 80-unit
+    // eligibility sphere at Z=5762 (011F9C30).
+    if (drop == LedgeDrop::TooLate) start.x = hz == 30 ? -438.75f : -434.f;
     // Isolate the last approach to the lower trim, where a fall past
     // the upper lip puts the pawn at about (-377.2, -7893, 5359.4).
     if (drop == LedgeDrop::LowerTrim) start = {-377.25f, -7893.f, 5359.f};
+    // At this upper scaffold joint both hand rays hit real tops and the
+    // first full-cylinder alignment clips StaticMeshActor_556 at both rates.
+    if (drop == LedgeDrop::BlockedRetry) start = {-404.05f, -7868.f, 5780.f};
     w.set_vec(pawn, "Location", start);
     w.set_rot(pawn, "Rotation", {});
     w.set_rot(pawn, "DesiredRotation", {});
@@ -551,13 +570,22 @@ static void check_sp00_falling_ledge(const char* data, const char* alc, int hz, 
         const auto pos = w.get_vec(pawn, "Location");
         if (state == 2 && fall < 0) fall = i;
         if (drop == LedgeDrop::LowerTrim) {
+            CHECK_EQ(state, 2);
+            CHECK_EQ(w.get_byte(pawn, "OldMovementState"), 1);
+            if (i >= 2) check_sp00_trim_miss(w, pawn, before.z);
+            CHECK_NEAR(pos.x, start.x, .02f);
+            CHECK_NEAR(pos.z, start.z - 800.f * (i * pad.dt) * (i * pad.dt), .05f);
+            if (pos.z < 5300.f) break;
+            continue;
+        }
+        if (drop == LedgeDrop::BlockedRetry) {
             // Both hands clear the sloped trim but the full cylinder hits
             // it. The next step is clear and the script can try again.
             const auto v = w.get_vec(pawn, "Velocity");
             if (state == 2 && w.get_byte(pawn, "OldMovementState") == 14) {
                 const auto target = w.get_vec(pawn, "MoveLocation");
-                CHECK_NEAR(w.get_vec(pawn, "MoveLedgeLocation").z, 5413.f, .1f);
-                CHECK_NEAR(target.z, 5413.f - 92.8f, .1f);
+                CHECK_NEAR(w.get_vec(pawn, "MoveLedgeLocation").z, 5801.f, .1f);
+                CHECK_NEAR(target.z, 5801.f - 92.8f, .1f);
                 CHECK_NEAR(pos.x, target.x, .02f);
                 CHECK(pos.z > target.z + 2.f && v.x < 0.f);
                 CHECK_NEAR(v.z, velocity.z - 1600.f * pad.dt, .05f);
@@ -566,23 +594,23 @@ static void check_sp00_falling_ledge(const char* data, const char* alc, int hz, 
             if (state == 14 && blocked >= 0 && retry < 0) retry = i;
             if (state == 3) {
                 hang = i;
-                CHECK_NEAR(pos.z, 5413.f - 92.8f, .1f);
+                CHECK_NEAR(pos.z, 5801.f - 92.8f, .1f);
                 CHECK_NEAR(v.z, 0.f, .01f);
                 break;
             }
-            if (pos.z < 5300.f) break;
+            if (pos.z < 5650.f) break;
             continue;
         }
         if (drop == LedgeDrop::DenyHands && state == 14) {
             // The component below the denied roof is still eligible.
-            CHECK_NEAR(w.get_vec(pawn, "MoveLedgeLocation").z, 5760.f, .1f);
+            CHECK_NEAR(w.get_vec(pawn, "MoveLedgeLocation").z, 5761.f, .1f);
             align = i;
             break;
         }
         if (drop == LedgeDrop::Catch && state == 14) {
             // The final XY step is short enough to align immediately.
             // The PC predicts descent before compensating for gravity.
-            const float descent = std::max(velocity.z, (5800.f - 92.8f - before.z) / pad.dt);
+            const float descent = std::max(velocity.z, (5801.f - 92.8f - before.z) / pad.dt);
             CHECK_NEAR(pos.z, before.z + descent * pad.dt, .02f);
             CHECK_NEAR(w.get_vec(pawn, "Velocity").z, descent - 800.f * pad.dt, .05f);
         } else if (drop != LedgeDrop::Catch) {
@@ -598,7 +626,7 @@ static void check_sp00_falling_ledge(const char* data, const char* alc, int hz, 
             CHECK_NEAR(pos.z, 5890.f - 800.f * t * t, .05f);
             if (drop == LedgeDrop::TooLate && align >= 0 && state == 2) {
                 CHECK(w.get_byte(pawn, "OldMovementState") == 14);
-                CHECK(before.z < 5800.f - 92.8f - 2.f); // below the alignment tolerance
+                CHECK(before.z < 5801.f - 92.8f - 2.f); // below the alignment tolerance
                 // The failed approach still consumes just the remaining XY
                 // distance, even when less than one unit remains at 60 Hz.
                 const float target = w.get_vec(pawn, "MoveLedgeLocation").x - 30.f;
@@ -611,8 +639,11 @@ static void check_sp00_falling_ledge(const char* data, const char* alc, int hz, 
         if (state == 14 && align < 0) align = i;
         if (state == 3 && hang < 0) {
             hang = i;
-            CHECK_NEAR(w.get_vec(pawn, "MoveLedgeLocation").z, 5800.f, .1f);
-            CHECK_NEAR(pos.z, 5800.f - 92.8f, .1f);
+            // 011F4E39 reads a 160-unit ray. Both scaffold meshes use
+            // BodySetup (00BE3DDA, 00DBAF79), so 00DBB00E returns 5801.
+            // TdGame export 13935@207 subtracts GrabDesiredLedgeOffset.Z.
+            CHECK_NEAR(w.get_vec(pawn, "MoveLedgeLocation").z, 5801.f, .1f);
+            CHECK_NEAR(pos.z, 5801.f - 92.8f, .1f);
             CHECK_NEAR(w.get_vec(pawn, "Velocity").z, 0.f, .01f);
         }
         if (state == 10 && climb < 0) climb = i;
@@ -637,6 +668,8 @@ static void check_sp00_falling_ledge(const char* data, const char* alc, int hz, 
     } else if (drop == LedgeDrop::DenyHands) {
         CHECK(align > fall && hang < 0 && end.z < 5707.2f);
     } else if (drop == LedgeDrop::LowerTrim) {
+        CHECK(end.z < 5300.f && w.get_vec(pawn, "Velocity").z < 0.f);
+    } else if (drop == LedgeDrop::BlockedRetry) {
         CHECK(blocked > fall && retry == blocked + 1 && hang > retry);
     } else if (drop == LedgeDrop::TooLate) {
         CHECK(align > fall && missed && hang < 0 && climb < 0 && landed < 0);
@@ -653,11 +686,11 @@ TEST(me_parkour_sp00_falling_ledge) {
     if (!data || !alc) return;
     for (int hz : {30, 60})
         for (auto drop : {LedgeDrop::Catch, LedgeDrop::DenyHands, LedgeDrop::TooLate,
-                          LedgeDrop::TooFar, LedgeDrop::LowerTrim})
+                          LedgeDrop::TooFar, LedgeDrop::LowerTrim, LedgeDrop::BlockedRetry})
             check_sp00_falling_ledge(data, alc, hz, drop);
 }
 
-enum class GapPress { EarlyGrab, LastStep, NextStep, LowerGrab };
+enum class GapPress { EarlyGrab, LastStep, NextStep, LowerTrim, ShortProbe };
 
 static void check_sp00_gap_press(const char* data, const char* alc, int hz, GapPress press) {
     MeRuntime runtime;
@@ -677,7 +710,7 @@ static void check_sp00_gap_press(const char* data, const char* alc, int hz, GapP
     auto state = [&] { return w.get_byte(pawn, "MovementState"); };
     for (int i = 0; i < hz; ++i) step();
     const bool early = press == GapPress::EarlyGrab;
-    const bool lower = press == GapPress::LowerGrab;
+    const bool lower = press == GapPress::LowerTrim || press == GapPress::ShortProbe;
     const float y = lower ? -7938.f : early ? -7893.f : -7886.f;
     w.set_vec(pawn, "Location", {-2120.f, y, 5915.f});
     w.set_rot(pawn, "Rotation", {});
@@ -686,6 +719,9 @@ static void check_sp00_gap_press(const char* data, const char* alc, int hz, GapP
     CHECK(place_pawn_on_floor(w, pawn));
     for (int i = 0; i < 4; ++i) step();
     if (lower) {
+        // Separate positive control. A two-unit probe samples X=-350 on
+        // the actual top of Actor_328 (5409 + 1). Keep the stock run too.
+        if (press == GapPress::ShortProbe) w.set_float(pawn, "LedgeFindDepth", 2.f);
         // Below the sprint gate the same L press cannot reach the roof.
         // At 60 Hz one sample sees the higher trim, but the pawn is
         // already below hanging height before the hands can line up.
@@ -703,19 +739,33 @@ static void check_sp00_gap_press(const char* data, const char* alc, int hz, GapP
         const float air = 2.f * 153.6f * pad.dt;
         CHECK_NEAR(position().x, x + (launch + .5f * air) * pad.dt, .02f);
         CHECK_NEAR(w.get_vec(pawn, "Velocity").x, launch + air, .05f);
-        bool high = false;
+        bool high = false, crossed_trim = false;
         for (int i = 1; i < 4 * hz && state() != 3; ++i) {
             pad.buttons = i < 58 * hz / 60 ? MeL1 : 0u;
+            const float before_z = position().z;
             step();
+            if (press == GapPress::LowerTrim) {
+                if (before_z >= 5300.f && before_z <= 5413.f) {
+                    check_sp00_trim_miss(w, pawn, before_z);
+                    crossed_trim = true;
+                }
+                if (state() == 72) break;
+            }
             if (state() == 14 && w.get_vec(pawn, "MoveLedgeLocation").z > 5700.f) {
                 high = true;
                 CHECK(position().z < 5760.f - 92.8f - 2.f);
             }
         }
         CHECK(high == (hz == 60));
+        if (press == GapPress::LowerTrim) {
+            CHECK(crossed_trim && state() == 72);
+            CHECK(position().z < 5000.f && w.get_vec(pawn, "Velocity").z < 0.f);
+            CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
+            return;
+        }
         CHECK(state() == 3);
-        CHECK_NEAR(w.get_vec(pawn, "MoveLedgeLocation").z, 5413.f, .1f);
-        CHECK_NEAR(position().z, 5413.f - 92.8f, .1f);
+        CHECK_NEAR(w.get_vec(pawn, "MoveLedgeLocation").z, 5410.f, .1f);
+        CHECK_NEAR(position().z, 5410.f - 92.8f, .1f);
         pad.ly = 128;
         pad.buttons = 0;
         for (int i = 0; i < hz / 2; ++i) step();
@@ -767,7 +817,7 @@ static void check_sp00_gap_press(const char* data, const char* alc, int hz, GapP
         for (int i = 0; i < 5 * hz && state() != 1; ++i) {
             if (state() == 3 && hang < 0) {
                 hang = i;
-                CHECK_NEAR(w.get_vec(pawn, "MoveLedgeLocation").z, 5800.f, .1f);
+                CHECK_NEAR(w.get_vec(pawn, "MoveLedgeLocation").z, 5801.f, .1f);
             }
             pad.buttons = hang >= 0 && i - hang == hz / 2 ? MeL1 : 0u;
             step();
@@ -787,7 +837,8 @@ TEST(me_parkour_sp00_gap_press) {
     const char* alc = std::getenv("ME_SP00_ALC");
     if (!data || !alc) return;
     for (int hz : {30, 60})
-        for (auto press : {GapPress::EarlyGrab, GapPress::LastStep, GapPress::NextStep, GapPress::LowerGrab})
+        for (auto press : {GapPress::EarlyGrab, GapPress::LastStep, GapPress::NextStep,
+                           GapPress::LowerTrim, GapPress::ShortProbe})
             check_sp00_gap_press(data, alc, hz, press);
 }
 

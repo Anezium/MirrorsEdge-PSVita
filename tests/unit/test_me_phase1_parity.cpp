@@ -8,10 +8,12 @@
 #include <string>
 #include <vector>
 
+#include "core/actor_collision.h"
 #include "core/animtree.h"
 #include "core/kismet.h"
 #include "core/me_parkour.h"
 #include "core/me_sp01.h"
+#include "core/me_trace.h"
 #include "core/me_world.h"
 #include "core/movement.h"
 #include "core/particle_source.h"
@@ -27,6 +29,7 @@ namespace {
 struct TraceCall {
     Vec3 start{}, end{}, extent{};
     SweepContact contact = SweepContact::Any;
+    uint32_t mask = 0;
 };
 
 struct ScriptedResult {
@@ -51,8 +54,9 @@ public:
     }
     bool line_trace(const Vec3& start, const Vec3& end, const Vec3& extent, SweepHit* hit,
                     const Object*, float, bool, SweepContact contact,
-                    const LineTraceQuery*) override {
-        calls.push_back({start, end, extent, contact});
+                    const LineTraceQuery* query) override {
+        const auto* policy = query ? static_cast<const ActorLineTrace*>(query->context) : nullptr;
+        calls.push_back({start, end, extent, contact, policy ? policy->flags : 0});
         if (results.empty()) return false;
         const ScriptedResult r = results.front();
         results.pop_front();
@@ -1451,4 +1455,810 @@ TEST(me_parkour_phase1c_engine_anim_parity) {
     }
 
     CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
+}
+
+namespace {
+
+// A fresh runtime per case owns these script functions. Replace only the
+// event bodies under test so we can record self and mutate the live frame.
+struct MoveEvents {
+    static thread_local MoveEvents* active;
+    std::vector<std::pair<Object*, std::string>> log;
+    std::function<void(Object*, Function*, uint8_t*)> handler;
+    MoveEvents() { active = this; }
+    ~MoveEvents() { active = nullptr; }
+    void watch(World& w, Object* receiver, const char* event) {
+        auto* fn = w.vm().find_function(receiver, names().make(event));
+        if (!fn) throw std::runtime_error(std::string("missing callback ") + event);
+        fn->func_flags |= FUNC_Native;
+        fn->native_owner = &w.vm();
+        fn->native_fn = [](Vm&, Frame& f, Object* self, uint8_t*) {
+            auto* called = static_cast<Function*>(f.node);
+            active->log.emplace_back(self, names().str(called->name));
+            if (active->handler) active->handler(self, called, f.locals);
+        };
+    }
+    bool saw(size_t index, Object* self, const char* event) const {
+        return index < log.size() && log[index].first == self && log[index].second == event;
+    }
+};
+thread_local MoveEvents* MoveEvents::active = nullptr;
+
+void disable_checks(World& w, Object* m) {
+    for (auto flag : {"bCheckForWallClimb", "bCheckForGrab", "bCheckForVaultOver",
+                      "bCheckExitToFalling", "bCheckExitToUncontrolledFalling", "bCheckForSoftLanding"})
+        w.set_bool(m, flag, false);
+}
+
+void queue_hand(ScriptedCollisionWorld& mock, float y, bool top = true,
+                Vec3 normal = {-1,0,0}, Vec3 up = {0,0,1}, Object* actor = nullptr) {
+    mock.push_miss();
+    SweepHit face{};
+    face.time = .5f;
+    face.normal = normal;
+    face.location = {20,y,50};
+    mock.push_hit(face);
+    if (!top) mock.push_miss();
+    else {
+        face.location.z = 60;
+        face.actor = actor;
+        face.normal = up;
+        mock.push_hit(face);
+    }
+}
+}  // namespace
+
+TEST(me_parkour_phase2a_component_contacts) {
+    // The full Plant probe is 2 * TdPhysicsMove.HandPlantExtentCheckHeight.
+    // Geometric t=.5, with a different pullback for each LineCheck family.
+    const Vec3 from{0, 0, 80}, to{0, 0, -80};
+    auto contact = [&](CollisionSource source, Vec3 extent, float time, float z) {
+        SweepHit hit{};
+        hit.source = source;
+        hit.time = .5f;
+        me_trace::component_contact(hit, from, to, extent);
+        CHECK_NEAR(hit.time, time, 1.e-6f);
+        CHECK_NEAR(hit.location.z, z, .0001f);
+    };
+    contact(CollisionSource::Brush, {}, .49375f, 1.f);
+    contact(CollisionSource::Convex, {}, .49375f, 1.f);
+    contact(CollisionSource::StaticMesh, {}, .475f, 4.f);
+    contact(CollisionSource::Bsp, {}, .5f, .5f);
+    contact(CollisionSource::Bsp, {5, 5, 1}, .49375f, 1.f);
+}
+
+TEST(me_parkour_phase2a_precise_dispatch_timers) {
+    MeRuntime runtime;
+    std::unique_ptr<MeWorld> session;
+    GameStartup game;
+    if (!boot_sp00(runtime, session, game)) return;
+    auto& w = session->world;
+    auto* p = game.pawn;
+    auto* c = game.player_controller;
+    auto move = [&](int i) { return apt::property(p, "Moves").element(i).object(); };
+    auto* m = move(1);
+    disable_checks(w, m);
+    ScriptedCollisionWorld mock;
+    ScopedCollision guard(&mock);
+    MoveEvents events;
+    for (auto event : {"ReachedPreciseLocation", "ReachedPreciseRotation", "ReachedPreciseLocationAndRotation",
+                       "FailedToReachPreciseLocation", "OnMoveTimer"}) events.watch(w, m, event);
+    events.watch(w, p, "UpdateSlideEffect");
+    events.watch(w, p, "SetMove");
+    w.set_byte(p, "MovementState", 1);
+    w.set_byte(p, "Physics", PHYS_Walking);
+    w.set_vec(p, "Location", {});
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    auto aim = [&](uint8_t mode, Vec3 goal, float speed = 80.f) {
+        events.log.clear();
+        w.set_bool(m, "bUsePreciseLocation", true);
+        w.set_byte(m, "PreciseLocationInterpMode", mode);
+        w.set_vec(m, "PreciseLocation", goal);
+        w.set_float(m, "PreciseLocationSpeed", speed);
+        w.set_vec(p, "Velocity", {1,2,-100});
+        w.set_vec(p, "Acceleration", {3,4,5});
+        me_tick_player_move(w, p, .125f);
+        return w.get_vec(p, "Velocity");
+    };
+    for (int mode = 0; mode <= 5; ++mode) {
+        for (float x : {std::nextafter(2.f, 0.f), 2.f, std::nextafter(2.f, 3.f), nan}) {
+            const auto v = aim(mode, {x,0,mode == 1 ? 500.f : 0.f});
+            if (!(x > 2.f)) {
+                CHECK(events.saw(0, m, "ReachedPreciseLocation"));
+                CHECK(events.saw(1, m, "ReachedPreciseLocationAndRotation"));
+                CHECK_EQ(v.z, -100.f);
+            } else {
+                CHECK(events.log.empty());
+                CHECK_EQ(w.get_bool(m, "bUsePreciseLocation"), true);
+                if (mode == 5) CHECK_EQ(v.x, 1.f);
+            }
+        }
+    }
+    CHECK_NEAR(aim(0, {30,0,40}).z, 64.f, .001f);
+    CHECK_NEAR(aim(1, {30,0,40}).x, 80.f, .001f);
+    CHECK_EQ(aim(1, {30,0,40}, 0).x, 0.f);
+    CHECK_EQ(aim(2, {0,0,100}).z, 640.f);
+    CHECK_EQ(aim(2, {20,0,10}).z, 80.f);
+    CHECK_EQ(aim(2, {20,0,-10}).z, -40.f);
+    const float g = std::fabs(me_pawn_gravity_z(w, p));
+    CHECK_NEAR(aim(3, {20,0,10}).z, 40.f+.125f*g, .001f);
+    CHECK_NEAR(aim(3, {0,0,10}).z, std::min(80.f, 2.f*std::sqrt(10.f*g)), .001f);
+    CHECK_EQ(aim(3, {0,0,-10}).z, -80.f);
+    CHECK_EQ(aim(2, {.00009f,0,10}).x, 0.f);
+    CHECK(aim(2, {.00011f,0,10}).x > 0);
+    CHECK_EQ(aim(2, {1,0,10}).x, 8.f);
+    mock.calls.clear();
+    CHECK_EQ(aim(4, {10,0,-4}).z, -100.f);
+    CHECK(mock.calls.empty());
+    CHECK_NEAR(aim(4, {5,0,-4}).z, -32.f+.125f*g, .001f);
+    CHECK_EQ(mock.calls.size(), size_t(1));
+    if (!mock.calls.empty()) {
+        CHECK_EQ(mock.calls.back().mask, 0x26ceu);
+        CHECK_EQ(mock.calls.back().end.z, -4.f);
+        CHECK_EQ(mock.calls.back().extent.x, 30.f);
+    }
+    mock.push_hit({});
+    CHECK_NEAR(aim(4, {5,0,-4}).x, 40.f, .001f);
+    CHECK_EQ(w.get_vec(p, "Acceleration").z, 5.f);
+    CHECK(events.saw(0, m, "FailedToReachPreciseLocation"));
+    CHECK(!w.get_bool(m, "bUsePreciseLocation"));
+    aim(4, {5,0,4});
+    CHECK(events.saw(0, m, "FailedToReachPreciseLocation"));
+
+    w.set_rot(p, "Rotation", {5,32760,7});
+    w.set_rot(p, "DesiredRotation", {8,9,10});
+    w.set_rot(c, "Rotation", {0,32760,0});
+    w.set_bool(m, "bUsePreciseRotation", true);
+    w.set_bool(m, "bDisableControllerFacingPawnYawRotation", false);
+    w.set_float(m, "PreciseRotationInterpolationTime", .25f);
+    w.set_rot(m, "PreciseRotation", {0,-32760,0});
+    aim(0, {});
+    CHECK_EQ(w.get_rot(p, "Rotation").yaw, -32768);
+    CHECK_EQ(w.get_rot(c, "Rotation").yaw, -32768);
+    CHECK_EQ(w.get_rot(p, "DesiredRotation").pitch, 8);
+    CHECK_EQ(w.get_rot(p, "DesiredRotation").roll, 10);
+    CHECK(w.get_bool(m, "bDelayRotationAndLocationCallback"));
+    w.set_bool(m, "bDisableControllerFacingPawnYawRotation", true);
+    w.set_float(m, "PreciseRotationInterpolationTime", nan);
+    me_tick_player_move(w, p, .125f);
+    CHECK_EQ(w.get_rot(c, "Rotation").yaw, -32768);
+    CHECK_EQ(w.get_rot(p, "DesiredRotation").yaw, -32760);
+    CHECK(events.saw(1, m, "ReachedPreciseRotation"));
+    CHECK(events.saw(2, m, "ReachedPreciseLocationAndRotation"));
+    w.set_bool(m, "bUsePreciseRotation", true);
+    aim(0, {});
+    CHECK_EQ(events.log.size(), size_t(4));
+    CHECK(events.saw(1, m, "ReachedPreciseLocationAndRotation"));
+    CHECK(events.saw(3, m, "ReachedPreciseLocationAndRotation"));
+    events.handler = [&](Object* self, Function* fn, uint8_t*) {
+        if (fn->name == names().make("ReachedPreciseLocation")) {
+            w.set_bool(self, "bUsePreciseLocation", true);
+            w.set_bool(self, "bUsePreciseRotation", true);
+            w.set_byte(p, "MovementState", 20);
+        }
+    };
+    aim(0, {});
+    CHECK(w.get_bool(m, "bDelayRotationAndLocationCallback"));
+    CHECK(w.get_bool(m, "bUsePreciseLocation") && w.get_bool(m, "bUsePreciseRotation"));
+    events.log.clear();
+    w.set_byte(p, "MovementState", 0);
+    w.set_bool(p, "bIsPlayingSlideEffect", true);
+    w.set_float(p, "SlideEffectUpdateTimer", .125f);
+    me_tick_player_move(w, p, .125f);
+    CHECK_EQ(w.get_float(p, "SlideEffectUpdateTimer"), 0.f);
+    CHECK(events.log.empty());
+    me_tick_player_move(w, p, .125f);
+    CHECK(events.saw(0, p, "UpdateSlideEffect"));
+    CHECK_EQ(w.get_float(p, "SlideEffectUpdateTimer"), .2f);
+
+    w.set_byte(p, "MovementState", 1);
+    w.set_float(m, "Timer", 1.f);
+    events.log.clear();
+    me_tick_pawn_special(w, p, nan);
+    CHECK(std::isnan(w.get_float(m, "Timer")));
+    CHECK(events.log.empty());
+    events.handler = [&](Object* self, Function* fn, uint8_t* args) {
+        if (self == m) {
+            CHECK_EQ(w.get_float(self, "Timer"), 0.f);
+            w.set_float(self, "MoveActiveTime", 5.f);
+            w.set_float(self, "Timer", 7.f);
+            w.set_byte(p, "MovementState", 20);
+        } else if (self == p) {
+            CHECK_EQ(get_field<uint8_t>(fn, args, "NewMove"), 38);
+            CHECK(get_bool_field(fn, args, "bCheckCanDo"));
+            w.set_byte(p, "MovementState", 38);
+        }
+    };
+    w.set_float(m, "Timer", .01f);
+    me_tick_pawn_special(w, p, .125f);
+    CHECK(events.saw(0, m, "OnMoveTimer"));
+    CHECK_EQ(w.get_float(m, "MoveActiveTime"), 5.125f);
+    CHECK_EQ(w.get_float(m, "Timer"), 7.f);
+    w.set_bool(p, "bUncontrolledSlide", true);
+    w.set_float(move(38), "MoveActiveTime", 10.f);
+    me_tick_pawn_special(w, p, .125f);
+    CHECK(events.saw(1, p, "SetMove"));
+    CHECK_EQ(w.get_float(move(38), "MoveActiveTime"), 10.125f);
+}
+
+TEST(me_parkour_phase2a_automatic_ledge_slots) {
+    MeRuntime runtime;
+    std::unique_ptr<MeWorld> session;
+    GameStartup game;
+    if (!boot_sp00(runtime, session, game)) return;
+    auto& w = session->world;
+    auto* p = game.pawn;
+    auto move = [&](int i) { return apt::property(p, "Moves").element(i).object(); };
+    auto* m = move(1);
+    auto* into = move(14);
+    auto* climb = move(6);
+    auto* cyl = apt::property(p, "CylinderComponent").object();
+    ScriptedCollisionWorld mock;
+    ScopedCollision guard(&mock);
+    MoveEvents events;
+    events.watch(w, p, "SetMove");
+    events.watch(w, m, "FoundReachableHandPlant");
+    for (int i : {40,81,9}) events.watch(w, move(i), "OnCanDoMove");
+    int chosen = -1;
+    bool allow_run = false, change = false, clear_vault = false;
+    events.handler = [&](Object* self, Function* fn, uint8_t* args) {
+        if (fn->name == names().make("OnCanDoMove")) {
+            bool_set(fn->return_prop, args+fn->return_prop->offset, self == move(40) && allow_run);
+            if (self == move(81) && clear_vault) w.set_bool(m, "bCheckForVaultOver", false);
+        } else if (self == p) {
+            chosen = get_field<uint8_t>(fn, args, "NewMove");
+            if (change) w.set_byte(p, "MovementState", chosen);
+        } else {
+            CHECK(self == m && !w.get_bool(p, "bFoundLedge"));
+        }
+    };
+    disable_checks(w, m);
+    w.set_bool(m, "bCheckForWallClimb", true);
+    w.set_bool(m, "bCheckForGrab", true);
+    w.set_bool(m, "bCheckForVaultOver", true);
+    w.set_float(m, "MoveActiveTime", 1.f);
+    w.set_float(m, "bDelayTimeCheckAutoMoves", 0.f);
+    w.set_float(m, "HandPlantExtentCheckWidth", 10.f);
+    w.set_float(m, "HandPlantExtentCheckHeight", 20.f);
+    w.set_float(m, "HandPlantCheckDistance", 60.f);
+    w.set_float(m, "HandPlantCheckHeight", 140.f);
+    w.set_float(cyl, "CollisionHeight", 61.f);
+    w.set_float(cyl, "CollisionRadius", 19.f);
+    w.set_byte(p, "MovementState", 1);
+    w.set_byte(p, "Physics", PHYS_Walking);
+    w.set_vec(p, "Location", {});
+    w.set_rot(p, "Rotation", {});
+    w.set_vec(p, "Velocity", {200,0,-10});
+    w.set_object(p, "MyWeapon", nullptr);
+    w.set_byte(p, "MoveActionHint", 0);
+    w.set_vec(into, "GrabDesiredLedgeOffset", {0,0,65});
+    w.set_float(into, "IntoGrabMaxDistance", 100.f);
+    w.set_float(into, "IntoGrabMaxAngle", 35.f);
+    w.set_float(into, "IntoGrabMinInitialAlignSpeed", 0.f);
+    auto tick = [&] {
+        chosen = -1;
+        events.log.clear();
+        mock.calls.clear();
+        w.set_bool(p, "bFoundLedge", false);
+        me_tick_player_move(w, p, .125f);
+        return apt::property(p, "MoveLedgeResult").as<int32_t>(PropKind::Int);
+    };
+    auto pair = [&](bool top = true) {
+        queue_hand(mock, 25, top);
+        queue_hand(mock, -25, top);
+    };
+    allow_run = true;
+    w.set_byte(move(40), "NextMove", 75);
+    tick();
+    CHECK_EQ(chosen, 75);
+    CHECK(mock.calls.empty());
+    allow_run = false;
+    CHECK_EQ(tick(), 0);
+    CHECK_EQ(mock.calls.size(), size_t(6));
+    if (mock.calls.size() == 6) {
+        CHECK_EQ(mock.calls[0].mask, 0x24c6u);
+        CHECK_EQ(mock.calls[1].mask, 0x24ceu);
+        CHECK_EQ(mock.calls[0].extent.z, 1.f);
+        CHECK_EQ(mock.calls[0].start.z, 31.f);
+        CHECK_EQ(mock.calls[0].end.z, 69.f);
+        CHECK_EQ(mock.calls[1].extent.z, 20.f);
+        CHECK_EQ(mock.calls[1].extent.x, 5.f);
+        CHECK_EQ(mock.calls[1].start.y, 25.f);
+        CHECK_EQ(mock.calls[3].start.y, 55.f);
+        CHECK_EQ(mock.calls[5].start.y, -5.f);
+    }
+    pair();
+    CHECK_EQ(tick(), 2);
+    CHECK(events.saw(0, move(40), "OnCanDoMove"));
+    CHECK(events.saw(1, m, "FoundReachableHandPlant"));
+    CHECK(events.saw(2, move(81), "OnCanDoMove"));
+    CHECK(events.saw(3, move(9), "OnCanDoMove"));
+    CHECK(events.saw(4, p, "SetMove"));
+    CHECK_EQ(chosen, 14);
+    CHECK(w.get_bool(p, "bFoundLedge"));
+    CHECK_EQ(w.get_vec(p, "MoveLedgeLocation").y, 0.f);
+    CHECK_EQ(mock.calls.size(), size_t(6));
+    clear_vault = true;
+    pair();
+    tick();
+    CHECK(events.saw(3, p, "SetMove"));
+    CHECK_EQ(chosen, 14);
+    w.set_rot(p, "Rotation", {16384,0,0});
+    pair();
+    tick();
+    CHECK_EQ(chosen, -1);
+    w.set_rot(p, "Rotation", {});
+    w.set_float(p, "bIllegalLedgeTimer", 1.f);
+    w.set_vec(p, "IllegalLedgeNormal", {-1,0,0});
+    queue_hand(mock, 25);
+    CHECK_EQ(tick(), 0);
+    w.set_float(p, "bIllegalLedgeTimer", 0.f);
+    w.set_bool(m, "bCheckForEdgeInVelDir", true);
+    w.set_vec(p, "Velocity", {300,0,400});
+    w.set_byte(p, "MoveActionHint", 3);
+    w.set_float(climb, "WallClimbingMaxDistance2D", 100.f);
+    w.set_float(climb, "WallClimbingVelocityStartLimit", 300.f);
+    w.set_float(climb, "WallClimbingVerticalStartAngle", 35.f);
+    w.set_float(climb, "MinWallHeight", 121.f);
+    w.set_rot(game.player_controller, "Rotation", {});
+    pair(false);
+    CHECK_EQ(tick(), 1);
+    CHECK_EQ(chosen, 6);
+    CHECK_EQ(mock.calls.size(), size_t(6));
+    if (mock.calls.size() == 6) CHECK_NEAR(mock.calls[1].end.z, 98.f, .001f);
+    w.set_bool(m, "bCheckForEdgeInVelDir", false);
+    SweepHit face{};
+    face.time = .5f;
+    face.normal = {-1,0,0};
+    for (int deny = 0; deny < 3; ++deny) {
+        face.actor = p;
+        face.component = cyl;
+        w.set_bool(p, "bExludeFootMoves", deny == 1);
+        w.set_bool(cyl, "bDenyFootMoves", deny == 2);
+        pair();
+        mock.push_hit(face);
+        CHECK_EQ(tick(), 2);
+        CHECK_EQ(chosen, deny ? -1 : 6);
+        CHECK_EQ(mock.calls.size(), size_t(7));
+        if (mock.calls.size() == 7) {
+            CHECK_EQ(mock.calls.back().mask, 0x224ceu);
+            CHECK_EQ(mock.calls.back().extent.x, 0.f);
+            CHECK_EQ(mock.calls.back().start.z, -3.f);
+            CHECK_EQ(mock.calls.back().end.x, 27.f);
+        }
+    }
+    w.set_bool(cyl, "bDenyFootMoves", false);
+    w.set_vec(p, "Velocity", {200,0,-10});
+    w.set_byte(p, "MovementState", 14);
+    disable_checks(w, into);
+    w.set_float(into, "MinGrabLedgeAdjustDistance", 5.f);
+    w.set_vec(p, "MoveLocation", {5,0,0});
+    w.set_vec(p, "MoveLedgeLocation", {10,0,60});
+    pair();
+    tick();
+    CHECK_EQ(w.get_vec(p, "MoveLedgeLocation").x, 10.f);
+    w.set_vec(p, "MoveLocation", {6,0,0});
+    w.set_vec(p, "MoveNormal", {1,0,0});
+    pair();
+    tick();
+    CHECK_EQ(w.get_vec(p, "MoveLedgeLocation").x, 10.f);
+    w.set_vec(p, "MoveNormal", {-1,0,0});
+    for (float y : {25.f,-25.f}) queue_hand(mock, y, true, {0,0,-1});
+    tick();
+    CHECK_EQ(w.get_vec(p, "MoveLocation").z, -5.f);
+    CHECK_EQ(w.get_vec(p, "MoveLocation").x, w.get_vec(p, "MoveLedgeLocation").x);
+
+    // 011F9BA0 tests the old lip, even though Plant has already supplied
+    // different local output. Use a real cooked, diagonal movement volume.
+    auto* zip = w.linker().find("Tutorial_p.TheWorld.PersistentLevel.TdZiplineVolume_0");
+    if (!zip) throw std::runtime_error("missing SP00 movement volume");
+    const auto points = apt::property(zip, "SplineLocations").array();
+    if (points.num < 6) throw std::runtime_error("short SP00 zipline");
+    const Vec3 at = static_cast<const Vec3*>(points.data)[5];
+    CHECK(volume_contains_point(w, zip, at));
+    w.set_vec(p, "Location", {at.x-10,at.y,at.z-60});
+    w.set_vec(p, "MoveNormal", {-1,0,0});
+    w.set_vec(p, "MoveLedgeLocation", at);
+    w.set_vec(p, "MoveLedgeNormal", {0,0,1});
+    pair();
+    tick();
+    CHECK_EQ(w.get_vec(p, "MoveLedgeLocation").x, at.x);
+    w.set_vec(p, "Location", {});
+
+    // Back-facing view rejects positive pawn speed. A hand exclusion on
+    // the first top contact skips the second hand and tries both offsets.
+    w.set_byte(p, "MovementState", 1);
+    w.set_vec(p, "Velocity", {300,0,10});
+    w.set_rot(game.player_controller, "Rotation", {0,32768,0});
+    pair(false);
+    CHECK_EQ(tick(), 1);
+    CHECK_EQ(chosen, -1);
+    w.set_bool(p, "bExludeHandMoves", true);
+    queue_hand(mock, 25, true, {-1,0,0}, {0,0,1}, p);
+    CHECK_EQ(tick(), 0);
+    CHECK_EQ(mock.calls.size(), size_t(7));
+    w.set_bool(p, "bExludeHandMoves", false);
+
+    // Non-falling +124 changes the state. Only the replacement gets pre.
+    w.set_byte(p, "MovementState", 1);
+    w.set_byte(move(40), "NextMove", 2);
+    allow_run = change = true;
+    disable_checks(w, move(2));
+    w.set_float(move(2), "AirTime", 1.f);
+    tick();
+    CHECK_EQ(w.get_float(move(2), "AirTime"), 1.125f);
+    CHECK(w.event_errors().empty());
+}
+
+TEST(me_parkour_phase2a_grab_and_slide) {
+    MeRuntime runtime;
+    std::unique_ptr<MeWorld> session;
+    GameStartup game;
+    if (!boot_sp00(runtime, session, game)) return;
+    auto& w = session->world;
+    auto* p = game.pawn;
+    auto* grab = apt::property(p, "Moves").element(3).object();
+    auto* slide = apt::property(p, "Moves").element(16).object();
+    ScriptedCollisionWorld mock;
+    ScopedCollision guard(&mock);
+    MoveEvents events;
+    for (auto event : {"AbortShimmy", "UpdateGrabType", "CanShimmyAroundCorner", "StartShimmyAroundCorner"})
+        events.watch(w, grab, event);
+    events.watch(w, slide, "AbortMove");
+    disable_checks(w, grab);
+    w.set_byte(p, "Physics", PHYS_Walking);
+    w.set_byte(p, "MovementState", 3);
+    w.set_vec(p, "Location", {0,0,10});
+    w.set_rot(p, "Rotation", {});
+    w.set_vec(p, "MoveNormal", {-1,0,0});
+    w.set_float(grab, "HandPlantExtentCheckWidth", 10);
+    w.set_float(grab, "HangFreeZDistanceCheck", 80);
+    w.set_float(grab, "DistanceToWallFromFeet", 77);
+    w.set_byte(grab, "CurrentShimmyMove", 2);
+    auto tick = [&] {
+        mock.calls.clear();
+        events.log.clear();
+        me_tick_player_move(w, p, .125f);
+    };
+    tick();
+    CHECK(mock.calls.empty());
+    w.set_byte(grab, "CurrentShimmyMove", 3);
+    w.set_float(grab, "ShimmyVelocity", 0);
+    tick();
+    CHECK_EQ(w.get_float(grab, "DistanceToWallFromFeet"), 77.f);
+    CHECK_EQ(mock.calls.size(), size_t(4));
+    if (mock.calls.size() >= 2) {
+        CHECK_EQ(mock.calls[0].mask, 0x224ceu);
+        CHECK_EQ(mock.calls[0].start.y, -25.f);
+        CHECK_EQ(mock.calls[1].start.y, 25.f);
+        CHECK_EQ(mock.calls[0].start.z, 20.f);
+        CHECK_EQ(mock.calls[1].start.z, 20.f);
+        CHECK_EQ(mock.calls[1].end.x, 62.f);
+    }
+    SweepHit foot{};
+    foot.time = .5f;
+    foot.location = {35,25,20};
+    mock.push_miss();
+    mock.push_hit(foot);
+    queue_hand(mock, 25);
+    queue_hand(mock, -25);
+    w.set_vec(p, "MoveNormal", {-.98f,0,0});
+    tick();
+    CHECK_EQ(w.get_float(grab, "DistanceToWallFromFeet"), 5.f);
+    CHECK_EQ(w.get_vec(p, "MoveLedgeLocation").z, 60.f);
+    auto* node = runtime.vm->new_object(w.linker().find_class("Engine.AnimNodeSequence"), p,
+                                        names().make("ShimmyWeight"));
+    w.set_object(grab, "CustomAnimNode", node);
+    w.set_float(node, "NodeTotalWeight", .5f);
+    w.set_float(grab, "ShimmyTime", 0);
+    w.set_float(grab, "ShimmyVelocity", -100);
+    bool forced = false, timed = false;
+    events.handler = [&](Object* self, Function* fn, uint8_t* args) {
+        if (fn->name != names().make("AbortShimmy")) return;
+        if (get_bool_field(fn, args, "bForceVelStop")) {
+            forced = true;
+            CHECK_EQ(w.get_float(self, "ShimmyVelocity"), 0.f);
+            w.set_float(self, "ShimmyVelocity", -80);
+        } else timed = true;
+    };
+    mock.push_hit(foot);
+    tick();
+    CHECK(forced && timed);
+    CHECK_EQ(mock.calls.size(), size_t(3));
+    CHECK_EQ(w.get_vec(p, "Location").y, 0.f);
+    CHECK_EQ(w.get_vec(p, "Velocity").y, -40.f);
+    CHECK_EQ(w.get_float(grab, "ShimmyTime"), -.125f);
+    timed = forced = false;
+    w.set_float(grab, "ShimmyVelocity", .0001f);
+    w.set_float(node, "NodeTotalWeight", 0);
+    mock.push_hit(foot);
+    queue_hand(mock, 25);
+    queue_hand(mock, -25);
+    tick();
+    CHECK(!forced && timed);
+    CHECK_EQ(w.get_vec(p, "Velocity").y, 0.f);
+    events.handler = [&](Object*, Function* fn, uint8_t* args) {
+        if (fn->name == names().make("CanShimmyAroundCorner"))
+            bool_set(fn->return_prop, args+fn->return_prop->offset, true);
+    };
+    put_field(grab->cls, grab->props, "TargetYaw", int32_t(65536));
+    w.set_vec(grab, "TargetLocation", {30,40,50});
+    w.set_float(grab, "HandPlantCheckDistance", 70);
+    mock.push_hit(foot);
+    mock.push_miss();
+    mock.push_miss();
+    queue_hand(mock, 25);
+    queue_hand(mock, -25);
+    tick();
+    CHECK(events.saw(0, grab, "CanShimmyAroundCorner"));
+    CHECK(events.saw(1, grab, "AbortShimmy"));
+    CHECK(events.saw(2, grab, "StartShimmyAroundCorner"));
+    if (mock.calls.size() >= 5) CHECK_EQ(mock.calls[4].end.x, 100.f);
+
+    w.set_byte(p, "MovementState", 16);
+    w.set_byte(p, "MoveActionHint", 4);
+    w.set_object(p, "Controller", nullptr);
+    tick();
+    CHECK(mock.calls.empty() && events.log.empty());
+    w.set_object(p, "Controller", game.player_controller);
+    put_field(p->cls, p->props, "Health", int32_t(0));
+    tick();
+    CHECK(mock.calls.empty() && events.log.empty());
+    put_field(p->cls, p->props, "Health", int32_t(100));
+    auto* cls = w.linker().find_class("Engine.SkelControlSingleBone");
+    auto* first = runtime.vm->new_object(cls, p, names().make("SlideFirst"));
+    auto* third = runtime.vm->new_object(cls, p, names().make("SlideThird"));
+    put_field(p->cls, p->props, "SwingControl1p", first);
+    put_field(p->cls, p->props, "SwingControl3p", third);
+    w.set_rot(p, "Rotation", {0,32760,0});
+    w.set_rot(game.player_controller, "Rotation", {0,-32676,0});
+    w.set_vec(p, "Floor", {1,0,0});
+    events.handler = [&](Object* self, Function*, uint8_t*) {
+        CHECK(self == slide);
+        w.set_byte(p, "MoveActionHint", 2);
+        w.set_vec(p, "Velocity", {300,0,400});
+    };
+    mock.push_hit(foot);
+    tick();
+    CHECK(events.saw(0, slide, "AbortMove"));
+    CHECK_EQ(w.get_rot(p, "Rotation").yaw, 33012);
+    CHECK_NEAR(w.get_vec(p, "Velocity").z, 240.f, .2f);
+    CHECK_EQ(apt::property(slide, "SlideAngleTarget").as<int32_t>(PropKind::Int), 16384);
+    CHECK_EQ(w.get_rot(first, "BoneRotation").roll, 20480);
+    CHECK_EQ(w.get_rot(third, "BoneRotation").roll, 20480);
+    CHECK(!w.get_bool(p, "bCanUnCrouch"));
+    CHECK_EQ(mock.calls.size(), size_t(1));
+    if (!mock.calls.empty()) {
+        CHECK_EQ(mock.calls[0].extent.x, 30.f);
+        CHECK_EQ(mock.calls[0].extent.z, 90.f);
+        CHECK_EQ(mock.calls[0].mask, 0x26ceu);
+    }
+    put_field(p->cls, p->props, "SwingControl1p", static_cast<Object*>(nullptr));
+    w.set_float(slide, "SlideAbortSpeed", 500.f);
+    w.set_vec(p, "Velocity", {300,0,400});
+    w.set_byte(p, "MoveActionHint", 1);
+    tick();
+    CHECK(events.log.empty());
+    CHECK(w.get_bool(p, "bCanUnCrouch"));
+    CHECK_EQ(w.get_rot(third, "BoneRotation").roll, 20480);
+}
+
+TEST(me_parkour_phase2a_melee_children) {
+    MeRuntime runtime;
+    std::unique_ptr<MeWorld> session;
+    GameStartup game;
+    if (!boot_sp00(runtime, session, game)) return;
+    auto& w = session->world;
+    auto* p = game.pawn;
+    ScriptedCollisionWorld mock;
+    ScopedCollision guard(&mock);
+    MoveEvents events;
+    auto* slots = static_cast<Object**>(apt::property(p, "Moves").array().data);
+    auto* saved = slots[75];
+    w.set_byte(p, "MovementState", 75);
+    w.set_byte(p, "Physics", PHYS_Walking);
+    w.set_rot(p, "Rotation", {});
+    w.set_byte(w.world_info(), "NetMode", 0);
+    events.handler = [&](Object* self, Function* fn, uint8_t* args) {
+        for (auto* prop : fn->own_props)
+            if ((prop->prop_flags & CPF_Parm) && prop->pk == PropKind::Object) {
+                Object* victim = p;
+                std::memcpy(&victim, args+prop->offset, sizeof victim);
+                CHECK(victim == nullptr);
+            }
+        w.set_vec(self, "HitDetectionStart", {90,80,70});
+    };
+    for (const char* suffix : {"Melee", "MeleeAir", "MeleeSlide", "MeleeWallrun", "MeleeCrouch",
+                               "MeleeAirAbove", "MeleeBarge", "MeleeVault"}) {
+        auto* cls = w.linker().find_class(std::string("TdGame.TdMove_")+suffix);
+        if (!cls) throw std::runtime_error(suffix);
+        auto* m = slots[75] = runtime.vm->new_object(cls, p, names().make(suffix));
+        events.watch(w, m, "TriggerDamage");
+        disable_checks(w, m);
+        w.set_object(m, "PawnOwner", p);
+        w.set_bool(m, "bHitDetection", true);
+        w.set_bool(m, "bTargeting", false);
+        w.set_object(m, "TargetPawn", nullptr);
+        put_field(m->cls, m->props, "HitDetectionBone", Name{});
+        w.set_vec(m, "TraceOffset", {0,10,0});
+        w.set_vec(m, "TraceExtent", {2,3,4});
+        w.set_vec(m, "HitDetectionLastStart", {});
+        SweepHit hit{};
+        hit.actor = game.player_controller;
+        hit.time = .25f;
+        mock.calls.clear();
+        mock.push_hit(hit);
+        events.log.clear();
+        me_tick_player_move(w, p, .1f);
+        CHECK(events.saw(0, m, "TriggerDamage"));
+        CHECK_EQ(w.get_vec(m, "HitDetectionLastStart").x, 90.f);
+        me_tick_pawn_special(w, p, .1f);
+        CHECK_EQ(mock.calls.size(), size_t(1));
+        if (!mock.calls.empty()) {
+            const auto& trace = mock.calls[0];
+            CHECK_EQ(trace.mask, 0x401u);
+            CHECK_EQ(trace.extent.y, 3.f);
+            CHECK_NEAR(trace.start.y, 10.f, .001f);
+            CHECK_NEAR(trace.end.x, 8.674f, .01f);
+            CHECK_NEAR(trace.end.y, 14.976f, .01f);
+        }
+    }
+    auto* m = slots[75];
+    mock.calls.clear();
+    w.set_object(p, "Controller", nullptr);
+    me_tick_player_move(w, p, .1f);
+    CHECK(mock.calls.empty());
+    w.set_byte(w.world_info(), "NetMode", 3);
+    w.set_object(p, "Controller", p);
+    me_tick_player_move(w, p, .1f);
+    CHECK(mock.calls.empty());
+    w.set_object(p, "Controller", game.player_controller);
+    auto* local = w.get_object(game.player_controller, "Player");
+    w.set_object(game.player_controller, "Player", nullptr);
+    me_tick_player_move(w, p, .1f);
+    CHECK(mock.calls.empty());
+    w.set_object(game.player_controller, "Player", local);
+    // Populate the actual controller list. Target acquisition occurs
+    // while the hit window is closed and must not filter the next sweep.
+    auto* target = runtime.vm->new_object(p->cls, p->outer, names().make("MeleeTarget"));
+    auto* struck = runtime.vm->new_object(p->cls, p->outer, names().make("OtherPawn"));
+    auto* list = req_prop(game.player_controller->cls, "LocalEnemies");
+    auto* inner = prop_inner(list);
+    auto* row = prop_struct_type(inner);
+    auto* enemies = reinterpret_cast<ScriptArray*>(game.player_controller->props + list->offset);
+    array_resize(*enemies, 1, prop_element_stride(inner));
+    auto* data = static_cast<uint8_t*>(enemies->data);
+    put_field(row, data, "Enemy", target);
+    auto* visible = req_prop(row, "bVisible");
+    bool_set(visible, data + visible->offset, true);
+    w.set_vec(p, "Location", {});
+    w.set_vec(target, "Location", {50,0,0});
+    w.set_float(m, "TargetingMaxDistance", 100.f);
+    w.set_bool(m, "bTargeting", true);
+    w.set_bool(m, "bHitDetection", false);
+    me_tick_player_move(w, p, .1f);
+    CHECK(mock.calls.empty());
+    CHECK(w.get_object(m, "TargetPawn") == target);
+    w.set_bool(m, "bHitDetection", true);
+    w.set_bool(struck, "bHidden", true);
+    events.handler = [&](Object* self, Function* fn, uint8_t* args) {
+        CHECK(self == m);
+        bool seen = false;
+        for (auto* prop : fn->own_props) {
+            if (!(prop->prop_flags & CPF_Parm) || prop->pk != PropKind::Object) continue;
+            Object* victim = nullptr;
+            std::memcpy(&victim, args+prop->offset, sizeof victim);
+            CHECK(victim == struck);
+            seen = true;
+        }
+        CHECK(seen);
+    };
+    SweepHit other{};
+    other.actor = struck;
+    other.time = .25f;
+    mock.push_hit(other);
+    events.log.clear();
+    me_tick_player_move(w, p, .1f);
+    CHECK(events.saw(0, m, "TriggerDamage"));
+    CHECK(w.get_object(m, "TargetPawn") == target);
+    w.set_object(m, "TargetPawn", p);
+    w.set_bool(p, "bHidden", true);
+    for (float dx : {0.f, 1.e-6f, -10.f, 10.f}) {
+        w.set_vec(m, "HitDetectionLastStart", {-dx,10,0});
+        mock.calls.clear();
+        events.log.clear();
+        me_tick_player_move(w, p, .1f);
+        CHECK_EQ(mock.calls.size(), size_t(1));
+        CHECK(events.log.empty());
+        if (!mock.calls.empty()) CHECK_NEAR(mock.calls[0].end.x, std::fabs(dx) < .001f ? 0.f : 10.f, .001f);
+    }
+    // The branch compares against the angle itself, not its cosine.
+    w.set_vec(m, "TraceOffset", {});
+    const float cutoff = 35.f * .01745329238474369f;
+    for (float x : {cutoff-.00001f, cutoff+.00001f}) {
+        w.set_vec(m, "HitDetectionLastStart", {-x,-std::sqrt(1.f-x*x),0});
+        mock.calls.clear();
+        me_tick_player_move(w, p, .1f);
+        CHECK_EQ(mock.calls.size(), size_t(1));
+        if (!mock.calls.empty())
+            CHECK_NEAR(mock.calls.front().end.x, x < cutoff ? 8.674f : x*10.f, .001f);
+    }
+    slots[75] = saved;
+}
+
+TEST(me_parkour_phase2a_soft_contact_priority) {
+    MeRuntime runtime;
+    std::unique_ptr<MeWorld> session;
+    GameStartup game;
+    if (!boot_sp00(runtime, session, game)) return;
+    auto& w = session->world;
+    auto* p = game.pawn;
+    auto* m = apt::property(p, "Moves").element(2).object();
+    auto make = [&](const char* path, const char* name) {
+        auto* cls = w.linker().find_class(path);
+        if (!cls) throw std::runtime_error(path);
+        return runtime.vm->new_object(cls, p, names().make(name));
+    };
+    auto* soft = make("Engine.PhysicalMaterial", "Soft");
+    auto* hard = make("Engine.PhysicalMaterial", "Hard");
+    auto* prop = make("TdGame.TdPhysicalMaterialProperty", "LandingProp");
+    auto* mat = make("Engine.Material", "ParentMat");
+    auto* instance = make("Engine.MaterialInstanceConstant", "ChildMat");
+    auto* comp = make("Engine.StaticMeshComponent", "Contact");
+    w.set_bool(prop, "bEnableSoftLanding", true);
+    w.set_object(soft, "PhysicalMaterialProperty", prop);
+    w.set_object(mat, "PhysMaterial", soft);
+    w.set_object(instance, "Parent", mat);
+    w.set_object(comp, "PhysMaterialOverride", hard);
+    w.set_byte(p, "MovementState", 2);
+    w.set_byte(p, "Physics", PHYS_Falling);
+    w.set_vec(p, "Location", {10,20,500});
+    w.set_vec(p, "Velocity", {10,0,-500});
+    w.set_vec(p, "Acceleration", {10,0,500});
+    w.set_bool(p, "bIsUsingRootRotation", false);
+    disable_checks(w, m);
+    w.set_bool(m, "bCheckForSoftLanding", true);
+    w.set_float(m, "SoftLandingZSpeedThreshold", -499);
+    w.set_bool(m, "bCheckExitToFalling", true);
+    w.set_float(m, "ExitToFallingZSpeed", -499);
+    w.set_bool(m, "bCheckExitToUncontrolledFalling", true);
+    w.set_float(p, "EnterFallingHeight", 5000);
+    ScriptedCollisionWorld mock;
+    ScopedCollision guard(&mock);
+    MoveEvents events;
+    events.watch(w, p, "SetMove");
+    int chosen = -1;
+    events.handler = [&](Object*, Function* fn, uint8_t* args) {
+        chosen = get_field<uint8_t>(fn, args, "NewMove");
+    };
+    SweepHit contact{};
+    contact.time = .25f;
+    contact.normal.z = 1.f;
+    contact.component = comp;
+    contact.material_interface = instance;
+    auto tick = [&](Object* producer, float z, int expected) {
+        contact.producer_phys_material = producer;
+        contact.location.z = z;
+        mock.calls.clear();
+        mock.push_hit(contact);
+        events.log.clear();
+        chosen = -1;
+        me_tick_player_move(w, p, .125f);
+        CHECK_EQ(chosen, expected);
+        CHECK_EQ(events.log.size(), size_t(1));
+        CHECK_EQ(mock.calls.size(), size_t(1));
+        if (mock.calls.empty()) return;
+        CHECK_EQ(mock.calls.front().mask, 0x24ceu);
+        CHECK_EQ(mock.calls.front().start.z, 410.f);
+        CHECK_EQ(mock.calls.front().end.x, 50.f);
+        CHECK_EQ(mock.calls.front().extent.z, 0.f);
+    };
+    tick(soft, 319.f, 78);
+    tick(hard, 319.f, 2);
+    tick(nullptr, 319.f, 78);
+    tick(nullptr, 320.f, 2);
+    w.set_bool(m, "bCheckExitToFalling", false);
+    contact.normal.z = .9f;
+    tick(soft, 319.f, 72);
+    CHECK(w.event_errors().empty());
 }

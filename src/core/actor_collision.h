@@ -115,7 +115,7 @@ void actor_refresh_destination_zone(World& world, Object* actor);
 bool actor_blocking_sweep(World& world, Object* self, const Vec3& start, const Vec3& end,
                           float radius, float half_height, CollisionHit* hit, bool retail_extent = false);
 
-enum class ActorTraceTargets { World, Projectile, Blocking, All };
+enum class ActorTraceTargets { World, Projectile, Blocking, All, Pawns };
 constexpr uint32_t kTraceIncludeKynapseExclusion = 0x01000000u;
 
 struct ActorLineTrace {

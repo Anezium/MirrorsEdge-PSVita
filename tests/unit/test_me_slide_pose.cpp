@@ -147,19 +147,28 @@ struct SlideReplay {
         return count;
     }
 
-    void slide(int duration, bool continue_run, bool recrouch = false) {
+    void slide(int duration, bool continue_run, bool recrouch = false, int abort_frame = 0) {
         hold(hz, 0, 0);
         advancing("RunFwd", 0, 0);
         const float standing = eye();
-        for (int i = 0; i < duration; ++i) {
+        // 011F8640 compares speed against Default__TdMove_Slide.SlideAbortSpeed
+        // (250) every pre tick. TdGame export 14682 immediately sets Crouch.
+        // Sample the last frame before the move changes, then
+        // keep the button down for the full two-second input.
+        const int sample = abort_frame ? abort_frame - 1 : duration;
+        for (int i = 0; i < sample; ++i) {
             hold(1, MeL2, 0);
-            if (i + 1 < duration) eye();
+            if (abort_frame && i + 1 == sample - 1)
+                CHECK(w.get_vec(pawn, "Velocity").x >= 250.f);
+            if (i + 1 < sample) eye();
         }
         CHECK_EQ(move(), 16);
         auto* entry = tree->custom_sequence(slot);
         if (!entry || w.get_name(entry, "AnimSeqName") != names().make("CrouchSlide"))
             throw std::runtime_error("missing slide entry");
-        const bool long_hold = duration > hz * tree->playback_length(entry);
+        const bool long_hold = sample > hz * tree->playback_length(entry);
+        if (abort_frame) CHECK(!long_hold);
+        else if (duration == 2*hz) CHECK(long_hold);
         if (long_hold) {
             CHECK(!w.get_bool(slot, "bIsPlayingCustomAnim"));
             CHECK(!w.get_bool(entry, "bPlaying"));
@@ -177,6 +186,12 @@ struct SlideReplay {
             max_recovery_step = std::max(max_recovery_step, std::abs(now - last));
             last = now;
         };
+        if (abort_frame) {
+            CHECK_EQ(move(), 16);
+            CHECK(w.get_vec(pawn, "Velocity").x < 250.f);
+            recover(MeL2);
+            CHECK_EQ(move(), 15);
+        }
         for (int i = 0; i < hz && move() == 16; ++i) {
             recover(i && recrouch ? MeL2 : 0);
         }
@@ -194,7 +209,13 @@ struct SlideReplay {
         // The timer can set Crouch after this frame's PlayerMove. The
         // next PlayerMove consumes the released button without restarting
         // the recovery sequence.
-        if (!recrouch && move() == 15) {
+        if (abort_frame) {
+            for (int i = abort_frame; i < duration; ++i) {
+                recover(MeL2);
+                CHECK_EQ(move(), 15);
+            }
+            recover(0);
+        } else if (!recrouch && move() == 15) {
             recover(0);
             CHECK_NEAR(w.get_float(exit, "CurrentTime"), 2.f / hz, .001f);
         }
@@ -221,7 +242,7 @@ struct SlideReplay {
     }
 };
 
-void replay(int hz) {
+void replay(int hz, bool reduced_braking = false) {
     const char* data = std::getenv("ME_SIM_PERF_PACK");
     const char* alc = std::getenv("ME_SIM_PERF_ALC");
     if (!data && !alc) return;
@@ -239,9 +260,14 @@ void replay(int hz) {
     if (!game.error.empty() || !game.pawn) throw std::runtime_error("SP00 start " + game.error);
     SlideReplay r{session, w, hud, game.pawn, hz};
     r.start();
-    if (hz == 30) {
-        r.slide(29, true);    // Owner log frames 3947 to 3976.
+    if (reduced_braking) {
+        // Exercise the full entry and loop on the same flat roof. With normal braking,
+        // 011F8640 aborts on flat ground before the 1.5 s entry finishes.
+        w.set_float(game.pawn, "BrakingFrictionStrength", .25f);
         r.slide(2*hz, false);
+    } else if (hz == 30) {
+        r.slide(29, true);    // Owner log frames 3947 to 3976.
+        r.slide(2*hz, false, false, 35);
     } else {
         r.slide(hz / 10, false);
         r.slide(hz / 4, false, true);
@@ -259,4 +285,5 @@ void replay(int hz) {
 }  // namespace
 
 TEST(me_slide_pose_sp00_30hz) { replay(30); }
+TEST(me_slide_pose_sp00_full_entry) { replay(30, true); }
 TEST(me_slide_pose_sp00_60hz) { replay(60); }
