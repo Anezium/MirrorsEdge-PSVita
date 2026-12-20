@@ -646,7 +646,7 @@ bool Kismet::latent(Object* op) const { return is_a(op, latent_class_); }
 const std::vector<Object*>& Kismet::sequence_objects(Object* seq) const {
     static const std::vector<Object*> empty;
     auto it = objects_of_.find(seq);
-    return it == objects_of_.end() ? empty : it->second;
+    return it == objects_of_.end() ? empty : it->second.objects;
 }
 
 bool Kismet::find_event(const std::string& name, Object** out) {
@@ -825,7 +825,7 @@ void Kismet::register_event(Object* ev) {
 void Kismet::init_sequence(Object* seq) {
     if (!seq || initialized_seq_[seq]) return;
     initialized_seq_[seq] = true;
-    for (Object* obj : objects_of_[seq]) {
+    for (Object* obj : objects_of_[seq].objects) {
         if (!obj) continue;
         if (obj->is_a(seq_event_class_)) {
             register_event(obj);
@@ -838,12 +838,21 @@ void Kismet::init_sequence(Object* seq) {
     if (world_.checkpoint_runtime) checkpoint_baseline(seq);
 }
 
+void Kismet::SequenceObjects::append(Object* op) {
+    objects.push_back(op);
+    // Keep only class layout here. Re-read the live array header and its
+    // impulse bits because scripts and checkpoint reloads can replace them.
+    Property* p = kprop(op, KOutputLinks);
+    if (!p || p->pk != PropKind::Array) return;
+    const int32_t stride = stride_of(p);
+    if (stride > 0) outputs.push_back({op, p->offset, stride});
+}
+
 void Kismet::collect_objects(Object* s) {
-    std::vector<Object*> objs;
-    if (!s || !s->props) {
-        objects_of_[s] = objs;
-        return;
-    }
+    auto& entries = objects_of_[s];
+    entries.objects.clear();
+    entries.outputs.clear();
+    if (!s || !s->props) return;
     Property* p = kprop(s, KSequenceObjects);
     if (p && p->pk == PropKind::Array) {
         auto* arr = reinterpret_cast<ScriptArray*>(s->props + p->offset);
@@ -852,10 +861,9 @@ void Kismet::collect_objects(Object* s) {
         for (int32_t i = 0; arr->data && inner && es > 0 && i < arr->num; ++i) {
             Object* op = nullptr;
             std::memcpy(&op, static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es), sizeof op);
-            if (op) objs.push_back(op);
+            if (op) entries.append(op);
         }
     }
-    objects_of_[s] = objs;
 }
 
 bool Kismet::adopt_sequence(Object* seq, std::string* err) {
@@ -870,7 +878,7 @@ bool Kismet::adopt_sequence(Object* seq, std::string* err) {
     // so collect them here or their objects never reach the per-tick loop.
     for (size_t at = 0; at < sequences_.size(); ++at) {
         Object* s = sequences_[at];
-        for (Object* obj : objects_of_[s])
+        for (Object* obj : objects_of_[s].objects)
             if (obj && obj->is_a(seq_class_) &&
                 std::find(sequences_.begin(), sequences_.end(), obj) == sequences_.end()) {
                 collect_objects(obj);
@@ -957,7 +965,7 @@ void Kismet::fire_chapter_loaded(Object* seq, Object* wi, Object* game) {
 // sublevel loaded by streaming only gets 0.
 void Kismet::fire_level_loaded(Object* seq, Object* wi, Object* game, bool beginning) {
     if (!seq) return;
-    for (Object* ev : objects_of_[seq]) {
+    for (Object* ev : objects_of_[seq].objects) {
         if (!ev) continue;
         if (ev->is_a(seq_event_class_)) {
             const std::string cls = ev->cls ? ev->cls->path() : "";
@@ -1031,17 +1039,16 @@ void Kismet::process_impulses(Object* seq) {
         if (!kbool(seq, KbActive) && !kbool(parent, KbActive)) return;
     // Activating AttachToEvent can append to the sequence and reallocate
     // this vector. Scan the original entries without retaining an iterator.
-    const auto& objects = objects_of_[seq];
-    const size_t count = objects.size();
+    const auto& outputs = objects_of_[seq].outputs;
+    const size_t count = outputs.size();
     for (size_t index = 0; index < count; ++index) {
-        Object* op = objects[index];
-        if (!op || !op->props) continue;
+        const auto output = outputs[index];
+        Object* op = output.op;
+        if (!op->props) continue;
         if (perf::on) perf::bump(perf::kKismetScan);
-        Property* p = kprop(op, KOutputLinks);
-        if (!p || p->pk != PropKind::Array) continue;
-        auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
-        const int32_t es = stride_of(p);
-        for (int32_t i = 0; arr->data && es > 0 && i < arr->num; ++i) {
+        const auto* arr = reinterpret_cast<const ScriptArray*>(op->props + output.offset);
+        const auto es = output.stride;
+        for (int32_t i = 0; arr->data && i < arr->num; ++i) {
             uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es);
             if (!bool_at(n_.ol_impulse, e)) continue;
             bool_put(n_.ol_impulse, e, false);
@@ -2709,7 +2716,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
                 struct_copy(ev->cls, dup->props, ev->props);
                 kset_object(dup, KParentSequence, seq);
                 kset_object(dup, KOriginator, actor);
-                objects_of_[seq].push_back(dup);
+                objects_of_[seq].append(dup);
                 // USequence::AddSequenceObject also appends the SequenceObjects
                 // property, so serialized level state lists the duplicate.
                 if (Property* sop = kprop(seq, KSequenceObjects);
@@ -5560,7 +5567,7 @@ void Kismet::checkpoint_post_load() {
 
 void Kismet::print_summary() const {
     size_t objects = 0;
-    for (const auto& kv : objects_of_) objects += kv.second.size();
+    for (const auto& kv : objects_of_) objects += kv.second.objects.size();
     std::printf("kismet: %llu sequences (%llu root), %llu objects, %llu events registered, "
                 "%llu latent now\n",
                 static_cast<unsigned long long>(sequences_.size()),
@@ -5635,7 +5642,14 @@ void Kismet::remove_level(const std::unordered_set<Object*>& removed) {
     prune(sequences_); prune(roots_); prune(events_);
     for (auto it = objects_of_.begin(); it != objects_of_.end(); ) {
         if (removed.count(it->first)) it = objects_of_.erase(it);
-        else { prune(it->second); ++it; }
+        else {
+            prune(it->second.objects);
+            auto& out = it->second.outputs;
+            out.erase(std::remove_if(out.begin(), out.end(), [&](const auto& item) {
+                return removed.count(item.op);
+            }), out.end());
+            ++it;
+        }
     }
     for (auto it = active_ops_.begin(); it != active_ops_.end(); ) {
         if (removed.count(it->first)) it = active_ops_.erase(it);

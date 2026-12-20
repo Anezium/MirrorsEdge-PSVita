@@ -347,7 +347,17 @@ private:
     std::vector<Object*> sequences_;
     std::vector<Object*> roots_;
     std::vector<Object*> events_;
-    std::map<Object*, std::vector<Object*>> objects_of_;
+    struct SequenceObjects {
+        struct Output {
+            Object* op;
+            int32_t offset;
+            int32_t stride;
+        };
+        std::vector<Object*> objects;
+        std::vector<Output> outputs;
+        void append(Object* op);
+    };
+    std::map<Object*, SequenceObjects> objects_of_;
     std::map<Object*, std::vector<ActiveOp>> active_ops_;
     std::map<Object*, bool> initialized_seq_;
     std::map<std::string, std::vector<Object*>> remote_events_;
