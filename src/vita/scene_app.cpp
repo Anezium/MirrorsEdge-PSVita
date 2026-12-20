@@ -224,6 +224,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     std::string previous_prompt, previous_subtitle, prev_sp01_checkpoint;
     std::vector<uint8_t> sp00_visible;
     bool first_person_visible = true;
+    Sp01VitaCharacters::NpcSkinSlot sp01_skin_slots[2];
     std::vector<int> sp01_npc_meshes;
     std::vector<uint8_t> sp01_npc_vis;
     size_t sp01_prev_visible_npcs = 0;
@@ -699,7 +700,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             if (cost) cost->snapshot = uint32_t(now_us() - tick) - cost->tick - cost->join;
             render_owner.submit([cost, &renderer, &cast, &hud_stream, &skin_us, &draw_us,
                                  &draw_sel_us, &draw_lod_us, &draw_sort_us, &draw_submit_us, &draw_end_us, &previous_wait_ms,
-                                 sp01 = options.me_sp01, camera, slot = unsigned(frames) & 1u] {
+                                 sp01 = options.me_sp01, &sp01_skin_slots, camera, slot = unsigned(frames) & 1u] {
                 if (!renderer.prepare_skin_slot(slot))
                     throw std::runtime_error("ME skin ring allocation failed");
                 const auto skin_start = now_us();
@@ -711,7 +712,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     for (size_t i = 0; i < npc_slots; ++i) npc_out[i] = renderer.npc_vertices(i);
                     skinned = sp01->characters().skin_multi(
                         renderer.character_vertices(), renderer.character_part_vertices(0),
-                        npc_slots ? npc_out : nullptr, npc_slots);
+                        npc_slots ? npc_out : nullptr, npc_slots, &sp01_skin_slots[slot]);
                 } else {
                     skinned = cast.skin(renderer.character_vertices(), renderer.character_part_vertices(0),
                                         renderer.npc_vertices(0), renderer.npc_vertices(1), renderer.npc_vertices(2));

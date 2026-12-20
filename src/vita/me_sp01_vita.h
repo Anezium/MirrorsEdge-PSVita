@@ -92,12 +92,23 @@ public:
     bool capture(World& world);
     bool first_person_visible() const { return first_person_visible_; }
     bool skin(AliceDrawVertex* arms, AliceDrawVertex* legs, AliceDrawVertex* npc);
+    // Owned by one retained output bank. Use a fresh slot if its storage
+    // is recycled or overwritten. Ordinary callers always receive a copy.
+    struct NpcSkinSlot {
+        struct Row {
+            AliceDrawVertex* output = nullptr;
+            uint64_t serial = 0;
+        };
+        Row rows[kMaxLiveNpcs]{};
+    };
     bool skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs,
-                    AliceDrawVertex* const* npc_outputs, size_t npc_output_count);
+                    AliceDrawVertex* const* npc_outputs, size_t npc_output_count,
+                    NpcSkinSlot* retained = nullptr);
     bool npc_available() const { return !npcs.empty(); }
     size_t npc_mesh_count() const { return npcs.size(); }
     size_t live_npc_count() const { return live_npcs_.size(); }
     size_t last_npc_skin_vertices() const { return last_npc_skin_vertices_; }
+    size_t last_npc_upload_vertices() const { return last_npc_upload_vertices_; }
     uint64_t npc_skin_serial(size_t index) const { return npc_runtime_[index].skinned_serial; }
     const Sp01LiveNpc& live_npc(size_t index) const { return live_npcs_[index]; }
     const std::vector<Sp01LiveNpc>& live_npcs() const { return live_npcs_; }
@@ -134,6 +145,8 @@ private:
     std::vector<NpcRuntime> npc_runtime_;
     size_t npc_cursor_ = 0;
     size_t last_npc_skin_vertices_ = 0;
+    size_t last_npc_upload_vertices_ = 0;
+    uint64_t pose_serial_ = 0;
     bool first_person_visible_ = false;
     std::vector<BoneXform> next_pose_;
     std::vector<BoneXform> pose_;

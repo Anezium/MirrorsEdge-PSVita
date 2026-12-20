@@ -990,6 +990,35 @@ TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
         }
     }
     CHECK(cached_frames > 0);
+    // Alternate retained GPU banks, without advancing simulation. Each
+    // bank needs one upload per visible serial, even if the other has it.
+    Sp01VitaCharacters::NpcSkinSlot banks[2];
+    auto second = npc_storage;
+    std::vector<AliceDrawVertex*> other(npc_out.size());
+    size_t uploaded = 0;
+    for (size_t i = 0; i < other.size(); ++i) {
+        other[i] = second[i].data();
+        if (cast.live_npc(i).visible) uploaded += second[i].size();
+    }
+    CHECK(uploaded > 0);
+    for (int visit = 0; visit < 4; ++visit) {
+        auto& bank = banks[visit & 1];
+        auto& ptrs = visit & 1 ? other : npc_out;
+        CHECK(cast.skin_multi(arms.data(), legs.data(), ptrs.data(), ptrs.size(), &bank));
+        CHECK_EQ(cast.last_npc_upload_vertices(), visit < 2 ? uploaded : 0u);
+        CHECK_EQ(cast.last_npc_skin_vertices(), 0u);
+    }
+    // Changing the destination or advancing the pose must invalidate
+    // stale contents. Compare the copied bytes to a clean CPU output.
+    CHECK(cast.skin_multi(arms.data(), legs.data(), other.data(), other.size(), &banks[0]));
+    CHECK_EQ(cast.last_npc_upload_vertices(), uploaded);
+    CHECK(session.capture_characters(why));
+    CHECK(cast.skin_multi(arms.data(), legs.data(), other.data(), other.size(), &banks[1]));
+    CHECK(cast.last_npc_upload_vertices() > 0);
+    CHECK_EQ(cast.last_npc_upload_vertices(), cast.last_npc_skin_vertices());
+    CHECK(cast.skin_multi(arms.data(), legs.data(), npc_out.data(), npc_out.size()));
+    for (auto i : squad)
+        CHECK(std::memcmp(other[i], npc_out[i], second[i].size() * sizeof(AliceDrawVertex)) == 0);
     for (auto i : squad) CHECK(updates[i] >= 2);
     if (!squad.empty()) CHECK_EQ(updates[squad.front()], frames);
     std::printf("    npc stagger frames=%zu peak_vertices=%zu cached_draws=%zu\n", frames, peak, cached_frames);

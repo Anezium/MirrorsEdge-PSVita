@@ -577,15 +577,19 @@ bool Sp01VitaCharacters::capture(World& w) {
             placed = mesh_matrix(w, row.component, live_mesh->mesh_origin, {mr[0], mr[1], mr[2]}, row.placement);
         }
         if (!placed) row.placement = fallback_actor_matrix(w, row.actor);
-        ++runtime.pose_serial;
+        // The same NPC can move to another stream after a roster change.
+        // Each pose needs an identity unique across the full cast.
+        runtime.pose_serial = ++pose_serial_;
         runtime.next_capture = now + (row.distance_sq <= kSp01NpcMidSq ? 1.0 / 15 : 1.0 / 8);
     }
     return true;
 }
 
 bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs,
-                                    AliceDrawVertex* const* npc_outputs, size_t npc_output_count) {
+                                    AliceDrawVertex* const* npc_outputs, size_t npc_output_count,
+                                    NpcSkinSlot* retained) {
     last_npc_skin_vertices_ = 0;
+    last_npc_upload_vertices_ = 0;
     if (!arms || !legs || pose_.empty() || !workers_) return false;
     palette_.resize(pose_.size());
     for (size_t i = 0; i < pose_.size(); ++i)
@@ -598,7 +602,7 @@ bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs
     segments[count++] = {&parts[0], &palette_, &normals_, legs, nullptr};
     std::array<NpcRuntime*, kNpcSkinBudget> dirty;
     size_t dirty_count = 0;
-    const size_t rows = std::min(live_npcs_.size(), npc_output_count);
+    const size_t rows = std::min({live_npcs_.size(), npc_output_count, kMaxLiveNpcs});
     for (size_t i = 0; i < rows; ++i) {
         Sp01LiveNpc& row = live_npcs_[i];
         if (!row.visible) continue;
@@ -612,7 +616,11 @@ bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs
             runtime.cached.resize(mesh.vertices.size());
             runtime.skinned_serial = 0;
         }
-        if (runtime.selected && runtime.skinned_serial != runtime.pose_serial) {
+        const bool update = runtime.selected && runtime.skinned_serial != runtime.pose_serial;
+        if (retained && !update && runtime.skinned_serial &&
+            retained->rows[i].output == out && retained->rows[i].serial == runtime.skinned_serial) continue;
+        last_npc_upload_vertices_ += mesh.vertices.size();
+        if (update) {
             last_npc_skin_vertices_ += mesh.vertices.size();
             runtime.palette.resize(mesh.bones.size());
             if (runtime.component_pose) {
@@ -633,6 +641,12 @@ bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs
     workers_->run_auxiliary([&] { skin_sp01_half(segments.data(), count, false); },
                             [&] { skin_sp01_half(segments.data(), count, true); });
     for (size_t i = 0; i < dirty_count; ++i) dirty[i]->skinned_serial = dirty[i]->pose_serial;
+    if (retained) {
+        for (size_t i = 0; i < rows; ++i) {
+            if (!live_npcs_[i].visible) continue;
+            retained->rows[i] = {npc_outputs[i], npc_runtime_[i].skinned_serial};
+        }
+    }
     return true;
 }
 
