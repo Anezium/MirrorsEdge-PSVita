@@ -59,6 +59,9 @@ struct Frame {
     // Native called from an event (no caller code): parameters are read from
     // `locals` in declaration order.
     bool parm_buffer = false;
+    // Internal script frames pre-resolve the bytecode layout once. Zero keeps
+    // external frames and the reference interpreter on per-operand decoding.
+    uint8_t operand_width = 0;
     size_t next_parm = 0;
 };
 
@@ -178,6 +181,9 @@ public:
     void configure_fast_paths(VmFastPath mode);
     const VmFastPathStats& fast_path_stats() const { return fast_path_stats_; }
 
+    // A writable reference can escape through out parameters and array natives.
+    // Each Kismet instance consumes this generation independently.
+    uint64_t output_links_epoch() const { return output_links_epoch_; }
     const VmStats& stats() const { return stats_; }
     const std::set<std::string>& missing_natives() const { return missing_; }
     std::vector<std::string>& log() { return log_; }
@@ -255,6 +261,8 @@ private:
     [[noreturn, gnu::cold, gnu::noinline]] void missing_indexed_native(Frame& f, int index);
     [[noreturn, gnu::cold, gnu::noinline]] void missing_virtual(Frame& f, Object* self, Name name);
     [[noreturn, gnu::cold, gnu::noinline]] void synthesized_operand(Frame& f, const Object* o);
+    void variable(Frame& f, Object* ctx, uint8_t token, uint8_t* result);
+    void step_argument(Frame& f, uint8_t* result);
     void call_function(Frame& caller, Object* self, Function* fn, uint8_t* result);
     void call_native(Frame& caller, Object* self, Function* fn, uint8_t* result);
     void process_internal(Frame& f, uint8_t* result);
@@ -281,6 +289,7 @@ private:
     void dyn_array_op(Frame& f, Object* ctx, uint8_t tok, uint8_t* result);
     void zero_result(Property* p, uint8_t kind, uint8_t* result);
 
+    uint64_t output_links_epoch_ = 0;
     Linker& lk_;
     std::unordered_map<Function*, NativeFn> by_func_;
     std::vector<NativeFn> by_index_;

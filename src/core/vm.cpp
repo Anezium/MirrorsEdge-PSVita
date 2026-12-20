@@ -231,7 +231,7 @@ std::string fmt_float(float f, int digits = 4) {
 Vm::Vm(Linker& lk)
     : lk_(lk), by_index_(4096, nullptr), inline_core_by_index_(by_index_.size(), CoreOp::None) {
     stack_.resize(kStackBytes);
-
+    if (lk.profile() == GameProfile::MirrorsEdge) configure_fast_paths(VmFastPath::On);
 }
 
 Vm::~Vm() {
@@ -293,8 +293,9 @@ bool Vm::bind_native(const std::string& path, NativeFn fn, CoreOp op, bool core_
     if (pc_script(f) && !(f->func_flags & FUNC_Native)) return false;
     if (native_fn_by_index_.size() < by_index_.size())
         native_fn_by_index_.resize(by_index_.size(), nullptr);
-    // A replacement may change the effects of any audited call.
-    fast_path_mode_ = VmFastPath::Off;
+    // Alice bodies assume the original native implementations. The PC
+    // operand path never bypasses a registered native.
+    if (lk_.profile() == GameProfile::Alice) fast_path_mode_ = VmFastPath::Off;
     if (f == core_acos_) core_acos_ = nullptr;
     if (f->inative < core_native_indices_.size()) core_native_indices_.reset(f->inative);
     by_func_[f] = fn;
@@ -383,7 +384,14 @@ uint16_t Vm::read_u16(Frame& f) {
 }
 
 inline Object* Vm::obj_at(Frame& f) {
-    const int width = script_ptr_size(f.node);
+    const int width = f.operand_width ? f.operand_width : script_ptr_size(f.node);
+    if (fast_path_mode_ == VmFastPath::Check && f.operand_width) {
+        ++fast_path_stats_.runs;
+        if (width != script_ptr_size(f.node)) {
+            ++fast_path_stats_.mismatches;
+            fail(&f, "cached script operand width mismatch");
+        }
+    }
     if (f.ip + width > f.code_size) fail(&f, "code overrun");
     const uint8_t* operand = f.code + f.ip;
     f.ip += width;
@@ -417,46 +425,71 @@ static Property* next_buffer_parm(Vm& vm, Frame& f) {
     vm.fail(&f, "native read past its parameters");
 }
 
+// The common variable argument needs no recursive trip through the large
+// dispatch switch. Use the same lvalue, bounds and copy rules as step().
+inline void Vm::step_argument(Frame& f, uint8_t* result) {
+    if (f.operand_width && f.ip < f.code_size) {
+        const auto token = f.code[f.ip];
+        if (token == EX_LocalVariable || token == EX_InstanceVariable) {
+            ++stats_.steps;
+            ++f.ip;
+            variable(f, f.object, token, result);
+            return;
+        }
+    }
+    step(f, f.object, result);
+}
+
 int32_t Vm::get_int(Frame& f) {
     int32_t v = 0;
     if (f.parm_buffer) { std::memcpy(&v, f.locals + next_buffer_parm(*this, f)->offset, 4); return v; }
     skipped_optional_ = false;
-    step(f, f.object, reinterpret_cast<uint8_t*>(&v));
+    step_argument(f, reinterpret_cast<uint8_t*>(&v));
     return v;
 }
 float Vm::get_float(Frame& f) {
     float v = 0;
     if (f.parm_buffer) { std::memcpy(&v, f.locals + next_buffer_parm(*this, f)->offset, 4); return v; }
     skipped_optional_ = false;
-    step(f, f.object, reinterpret_cast<uint8_t*>(&v));
+    step_argument(f, reinterpret_cast<uint8_t*>(&v));
     return v;
 }
 bool Vm::get_bool(Frame& f) {
     uint32_t v = 0;
     if (f.parm_buffer) { std::memcpy(&v, f.locals + next_buffer_parm(*this, f)->offset, 4); return v != 0; }
     skipped_optional_ = false;
-    step(f, f.object, reinterpret_cast<uint8_t*>(&v));
+    if (f.operand_width && f.ip + 1 < f.code_size && f.code[f.ip] == EX_BoolVariable) {
+        const auto token = f.code[f.ip + 1];
+        if (token == EX_LocalVariable || token == EX_InstanceVariable) {
+            stats_.steps += 2;
+            f.ip += 2;
+            prop_addr = nullptr;
+            variable(f, f.object, token, nullptr);
+            return prop_addr && prop && bool_get(prop, prop_addr);
+        }
+    }
+    step_argument(f, reinterpret_cast<uint8_t*>(&v));
     return v != 0;
 }
 uint8_t Vm::get_byte(Frame& f) {
     uint8_t v = 0;
     if (f.parm_buffer) return *(f.locals + next_buffer_parm(*this, f)->offset);
     skipped_optional_ = false;
-    step(f, f.object, &v);
+    step_argument(f, &v);
     return v;
 }
 Name Vm::get_name(Frame& f) {
     Name v;
     if (f.parm_buffer) { std::memcpy(&v, f.locals + next_buffer_parm(*this, f)->offset, 8); return v; }
     skipped_optional_ = false;
-    step(f, f.object, reinterpret_cast<uint8_t*>(&v));
+    step_argument(f, reinterpret_cast<uint8_t*>(&v));
     return v;
 }
 Object* Vm::get_object(Frame& f) {
     Object* v = nullptr;
     if (f.parm_buffer) { std::memcpy(&v, f.locals + next_buffer_parm(*this, f)->offset, sizeof v); return v; }
     skipped_optional_ = false;
-    step(f, f.object, reinterpret_cast<uint8_t*>(&v));
+    step_argument(f, reinterpret_cast<uint8_t*>(&v));
     return v;
 }
 std::string Vm::get_str(Frame& f) {
@@ -471,7 +504,7 @@ void Vm::get_struct(Frame& f, void* out, size_t size) {
     std::memset(out, 0, size);
     if (f.parm_buffer) { std::memcpy(out, f.locals + next_buffer_parm(*this, f)->offset, size); return; }
     skipped_optional_ = false;
-    step(f, f.object, static_cast<uint8_t*>(out));
+    step_argument(f, static_cast<uint8_t*>(out));
 }
 uint8_t* Vm::get_ref(Frame& f, uint8_t* temp, Property** prop_out) {
     if (f.parm_buffer) {
@@ -488,6 +521,10 @@ uint8_t* Vm::get_ref(Frame& f, uint8_t* temp, Property** prop_out) {
 }
 void Vm::finish(Frame& f) {
     if (f.parm_buffer) return;
+    if (f.ip < f.code_size && f.code[f.ip] == EX_EndFunctionParms) {
+        ++f.ip;
+        return;
+    }
     // ProcessEvent (including timer dispatch) reads the native's own cooked
     // EX_NativeParm stub. Unlike a bytecode callsite, that stub ends in
     // Nothing/EndOfScript in this cook. Do not accept it in caller bytecode.
@@ -499,9 +536,7 @@ void Vm::finish(Frame& f) {
         f.ip += 2;
         return;
     }
-    if (f.ip >= f.code_size || f.code[f.ip] != EX_EndFunctionParms)
-        fail(&f, "native did not consume all its parameters");
-    ++f.ip;
+    fail(&f, "native did not consume all its parameters");
 }
 
 // --- object helpers -----------------------------------------------------------
@@ -628,6 +663,17 @@ Function* Vm::find_function(Object* self, Name name, bool global_only) const {
     return resolve_function(self->cls, global_only ? nullptr : dispatch_state(self), name);
 }
 
+static Function* lookup_function(Linker& lk, const Class* cls, const State* state, Name name) {
+    const uint64_t key = name_key(name);
+    Function* fn = nullptr;
+    for (const Struct* s = state; s && s->kind == ObjKind::State; s = s->super) {
+        auto f = static_cast<const State*>(s)->funcs.find(key);
+        if (f != static_cast<const State*>(s)->funcs.end()) { fn = f->second; break; }
+    }
+    if (!fn) fn = lk.find_function(cls, name);
+    return fn;
+}
+
 Function* Vm::resolve_function(const Class* cls, const State* state, Name name) const {
     const uint64_t key = name_key(name);
     const uint32_t hash = uint32_t(reinterpret_cast<uintptr_t>(cls) >> 4) * 0x9e3779b1u ^
@@ -635,12 +681,7 @@ Function* Vm::resolve_function(const Class* cls, const State* state, Name name) 
                           (name.index + uint32_t(name.number) * 31u) * 0xc2b2ae3du;
     FunctionCache& e = function_cache_[hash >> 22];
     if (e.cls == cls && e.state == state && e.name == key) return e.fn;
-    Function* fn = nullptr;
-    for (const Struct* s = state; s && s->kind == ObjKind::State; s = s->super) {
-        auto f = static_cast<const State*>(s)->funcs.find(key);
-        if (f != static_cast<const State*>(s)->funcs.end()) { fn = f->second; break; }
-    }
-    if (!fn) fn = lk_.find_function(cls, name);
+    Function* fn = lookup_function(lk_, cls, state, name);
     e = {cls, state, key, fn};
     return fn;
 }
@@ -653,7 +694,14 @@ Function* Vm::virtual_function(Frame& f, Object* self, Name name, bool global_on
     auto& e = virtual_cache_[(key ^ (key >> 9) ^ (key >> 18)) & 511];
     const State* state = global_only ? nullptr : dispatch_state(self);
     if (e.site == site && e.target.cls == self->cls && e.target.state == state &&
-        e.target.name == name_key(name)) return e.target.fn;
+        e.target.name == name_key(name)) {
+        if (fast_path_mode_ == VmFastPath::Check &&
+            e.target.fn != lookup_function(lk_, self->cls, state, name)) {
+            ++fast_path_stats_.mismatches;
+            fail(&f, "virtual call cache mismatch");
+        }
+        return e.target.fn;
+    }
     Function* fn = resolve_function(self->cls, state, name);
     e = {site, {self->cls, state, name_key(name), fn}};
     return fn;
@@ -1112,7 +1160,7 @@ void Vm::call_function(Frame& caller, Object* self, Function* fn, uint8_t* resul
                 outs.push(p, cur);
             } else {
                 cur = locals + p->offset;
-                step(caller, caller.object, cur);
+                step_argument(caller, cur);
             }
             if (p->prop_flags & CPF_OptionalParm) {
                 if (skipped_optional_ && p->pk == PropKind::Struct && p->ref) {
@@ -1171,8 +1219,8 @@ void Vm::process_internal(Frame& f, uint8_t* result) {
 #else
     perf::ExclusiveZone dispatch(perf::kVmDispatch);
 #endif
-    if (fast_path_mode_ != VmFastPath::Off) {
-        auto* fn = static_cast<Function*>(f.node);
+    auto* fn = static_cast<Function*>(f.node);
+    if (fast_path_mode_ != VmFastPath::Off && fn->fast_body) {
         const auto& body = fast_bodies_[fn->fast_body];
         if (body.fn == fn && eligible_fast_body(body, f)) {
             if (fast_path_mode_ == VmFastPath::Check && !fast_path_replay_)
@@ -1182,6 +1230,7 @@ void Vm::process_internal(Frame& f, uint8_t* result) {
             return;
         }
     }
+    if (fast_path_mode_ != VmFastPath::Off) f.operand_width = uint8_t(script_ptr_size(f.node));
     interpret_body(f, result);
 }
 
@@ -1191,7 +1240,7 @@ void Vm::interpret_body(Frame& f, uint8_t* result) {
         if (t == EX_Return) {
             ++f.ip;
             if (result) {
-                step(f, f.object, result);
+                step_argument(f, result);
             } else {
                 Property* rp = static_cast<Function*>(f.node)->return_prop;
                 std::memset(discard_, 0, rp ? size_t(rp->size()) : 16);
@@ -1313,6 +1362,44 @@ inline void note_collision_write(const Property* p) {
         actor_collision_note_write();
 }
 }  // namespace
+
+inline void Vm::variable(Frame& f, Object* ctx, uint8_t token, uint8_t* result) {
+    if (token == EX_LocalVariable) {
+        Property* p = prop_at(f);
+        prop = p;
+        prop_addr = f.locals + p->offset;
+        prop_object = nullptr;
+        if (result) copy_var(p, result, prop_addr);
+        return;
+    }
+    Property* p = prop_at(f);
+    if (!ctx) fail(&f, "instance variable on an object without storage");
+    prop = p;
+    // Core.Object's intrinsic fields live in the header.
+    switch (p->header) {
+    case HeaderProperty::Class: prop_addr = reinterpret_cast<uint8_t*>(&ctx->cls); break;
+    case HeaderProperty::Name: prop_addr = reinterpret_cast<uint8_t*>(&ctx->name); break;
+    case HeaderProperty::Outer: prop_addr = reinterpret_cast<uint8_t*>(&ctx->outer); break;
+    case HeaderProperty::Unlinked: prop_addr = unlinked_instance_operand(f, ctx, p); break;
+    case HeaderProperty::None:
+        if (!ctx->props) fail(&f, "instance variable on an object without storage");
+        prop_addr = checked_prop_addr(ctx, p);
+        break;
+    }
+    prop_object = prop_addr ? ctx : nullptr;
+    // Observe the array lvalue before DynArrayElement / StructMember replaces
+    // prop with the inner field. This covers resize, replacement and out args
+    // as well as direct OutputLinks[i].bHasImpulse writes.
+    // A native reference or out argument may also supply a result buffer.
+    if (p->pk == PropKind::Array) {
+        static const Name outputs = names().make("OutputLinks");
+        if (p->name == outputs) ++output_links_epoch_;
+    }
+    if (result) {
+        if (prop_addr) copy_var(p, result, prop_addr);
+        else zero_result(p, 0, result);
+    }
+}
 
 void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
     if (f.ip >= f.code_size) fail(&f, "ran past the end of the code");
@@ -1504,36 +1591,10 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
     }
 
     switch (t) {
-    case EX_LocalVariable: {
-        Property* p = prop_at(f);
-        prop = p;
-        prop_addr = f.locals + p->offset;
-        prop_object = nullptr;
-        if (result) copy_var(p, result, prop_addr);
+    case EX_LocalVariable:
+    case EX_InstanceVariable:
+        variable(f, ctx, t, result);
         return;
-    }
-    case EX_InstanceVariable: {
-        Property* p = prop_at(f);
-        if (!ctx) fail(&f, "instance variable on an object without storage");
-        prop = p;
-        // Core.Object's intrinsic fields live in the header.
-        switch (p->header) {
-        case HeaderProperty::Class: prop_addr = reinterpret_cast<uint8_t*>(&ctx->cls); break;
-        case HeaderProperty::Name: prop_addr = reinterpret_cast<uint8_t*>(&ctx->name); break;
-        case HeaderProperty::Outer: prop_addr = reinterpret_cast<uint8_t*>(&ctx->outer); break;
-        case HeaderProperty::Unlinked: prop_addr = unlinked_instance_operand(f, ctx, p); break;
-        case HeaderProperty::None:
-            if (!ctx->props) fail(&f, "instance variable on an object without storage");
-            prop_addr = checked_prop_addr(ctx, p);
-            break;
-        }
-        prop_object = prop_addr ? ctx : nullptr;
-        if (result) {
-            if (prop_addr) copy_var(p, result, prop_addr);
-            else zero_result(p, 0, result);
-        }
-        return;
-    }
     case EX_DefaultVariable: {
         Property* p = prop_at(f);
         Object* d = nullptr;
@@ -1720,7 +1781,8 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
         step(f, ctx, reinterpret_cast<uint8_t*>(&nc));
         if (t == EX_ClassContext && nc && nc->kind != ObjKind::Class) fail(&f, "class context is not a class");
         if (nc) {
-            f.ip += pc_script(f.node) ? 4 : 2 + Linker::kScriptPtrSize + 1;
+            const bool pc = f.operand_width ? f.operand_width == 4 : pc_script(f.node);
+            f.ip += pc ? 4 : 2 + Linker::kScriptPtrSize + 1;
             step(f, t == EX_ClassContext ? static_cast<Class*>(nc)->cdo : nc, result);
         } else {
             none_context(f, result);

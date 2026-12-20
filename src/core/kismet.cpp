@@ -1024,6 +1024,7 @@ bool Kismet::fire_output(Object* op, int index) {
     uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(index) * size_t(es);
     if (bool_at(n_.ol_disabled, e)) return false;
     bool_put(n_.ol_impulse, e, true);
+    ++output_epoch_;
     return true;
 }
 
@@ -1037,13 +1038,10 @@ uint8_t* Kismet::input_link(Object* op, int index) const {
     return static_cast<uint8_t*>(arr->data) + size_t(index) * size_t(stride);
 }
 
-void Kismet::process_impulses(Object* seq) {
-    if (!seq || !seq->props) return;
-    if (Object* parent = kobject(seq, KParentSequence))
-        if (!kbool(seq, KbActive) && !kbool(parent, KbActive)) return;
+void Kismet::process_impulses(SequenceObjects& entries) {
     // Activating AttachToEvent can append to the sequence and reallocate
     // this vector. Scan the original entries without retaining an iterator.
-    const auto& outputs = objects_of_[seq].outputs;
+    const auto& outputs = entries.outputs;
     const size_t count = outputs.size();
     for (size_t index = 0; index < count; ++index) {
         const auto output = outputs[index];
@@ -2407,6 +2405,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         const int32_t selected = candidates[core_natives_crt_rand() % candidates.size()];
         // process_impulses consumes this even though future draws must skip the row.
         bool_put(n_.ol_impulse, row(selected), true);
+        ++output_epoch_;
         if (auto_disable && saved) {
             const int32_t at = saved->num;
             array_resize(*saved, at + 1, 4);
@@ -2716,6 +2715,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
                 kset_object(dup, KParentSequence, seq);
                 kset_object(dup, KOriginator, actor);
                 objects_of_[seq].append(dup);
+                ++output_epoch_;
                 // USequence::AddSequenceObject also appends the SequenceObjects
                 // property, so serialized level state lists the duplicate.
                 if (Property* sop = kprop(seq, KSequenceObjects);
@@ -3242,16 +3242,26 @@ void Kismet::tick(float dt) {
         if (activated) saved_activations_.erase(saved_activations_.begin() + long(i));
         else ++i;
     }
-    for (Object* seq : sequences_) {
-        if (!seq->props) continue;
-        const bool root = kobject(seq, KParentSequence) == nullptr;
-        if (!root && !kbool(seq, KbActive)) continue;
-        process_impulses(seq);
+    if (schedule_.size() != sequences_.size()) {
+        schedule_.clear();
+        schedule_.reserve(sequences_.size());
+        for (auto* seq : sequences_)
+            schedule_.push_back({seq, &objects_of_[seq], &active_ops_[seq]});
     }
-    for (Object* seq : sequences_) {
-        auto it = active_ops_.find(seq);
-        if (it == active_ops_.end()) continue;
-        auto& list = it->second;
+    for (auto& work : schedule_) {
+        if (work.seen_native == output_epoch_ && work.seen_script == vm_.output_links_epoch()) continue;
+        Object* seq = work.seq;
+        // Never acknowledge a sleeping sequence. Its pins may already be set
+        // when bActive changes, even if no further output is written (SP00).
+        if (!seq->props || (kobject(seq, KParentSequence) && !kbool(seq, KbActive))) continue;
+        // A callback can fire a pin behind the scan cursor. Keep that write
+        // pending for next tick while later sequences see it this tick.
+        work.seen_native = output_epoch_;
+        work.seen_script = vm_.output_links_epoch();
+        process_impulses(*work.entries);
+    }
+    for (const auto& work : schedule_) {
+        auto& list = *work.active;
         for (size_t i = 0; i < list.size();) {
             ActiveOp& a = list[i];
             if (!a.op) {
@@ -5563,6 +5573,7 @@ void Kismet::checkpoint_restore(const CheckpointBytes& data, const CheckpointRes
     if (r.word() != 2) throw std::runtime_error("unsupported Kismet checkpoint version");
     frame_ = int(r.count(INT32_MAX - 1));
     if (matinee_) matinee_->checkpoint_clear();
+    schedule_.clear();
     active_ops_.clear();
     delayed_inputs_.clear();
     saved_activations_.clear();
@@ -5698,6 +5709,7 @@ void Kismet::remove_level(const std::unordered_set<Object*>& removed) {
         if (removed.count(spawn.pawn)) spawn.pawn = nullptr;
         if (removed.count(spawn.controller)) spawn.controller = nullptr;
     }
+    schedule_.clear();
     prune(sequences_); prune(roots_); prune(events_);
     for (auto it = objects_of_.begin(); it != objects_of_.end(); ) {
         if (removed.count(it->first)) it = objects_of_.erase(it);

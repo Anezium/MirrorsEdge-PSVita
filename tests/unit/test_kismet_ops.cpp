@@ -334,11 +334,15 @@ TEST(kismet_ops_compare_bool) {
     CHECK(!output_impulse(cond, 1));
     CHECK_EQ(get<int32_t>(result, "bValue"), 1);
     k.tick(1.f / 30.f);
+    k.tick(1.f / 30.f);  // let the sequence go idle before changing the condition
+    CHECK(!output_impulse(cond, 0));
     put<int32_t>(b2, "bValue", 0);
     CHECK(k.activate_input(cond, 0));
     CHECK(!output_impulse(cond, 0));
     CHECK(output_impulse(cond, 1));
     CHECK_EQ(get<int32_t>(result, "bValue"), 0);
+    k.tick(1.f / 30.f);
+    CHECK(!output_impulse(cond, 1));
 }
 
 // SeqCond_CompareInt: the "A"/"B" SeqVar_Int values drive the five outputs

@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -895,6 +896,85 @@ TEST(kismet_used_event_range_and_facing) {
     CHECK_EQ(int(k.event_activations()), 1);
     k.tick(1.f / 30.f);
     CHECK(Builder::get_int(value, "bValue") != 0);
+}
+
+TEST(kismet_parked_output_survives_inactive_ticks_and_vm_pin_write) {
+    // Core and Engine alone suffice. Also exercise this on the staged SP01
+    // packages when the optional console fixtures are absent.
+    const char* staged = std::getenv("ME_SP01_DATA");
+    if (!staged && skip_if_no_data()) return;
+    const auto dir = staged ? std::string(staged) + "/plain" : std::string(kDataDir);
+    Linker lk;
+    for (const char* name : {"Core", "Engine"}) {
+        std::string err;
+        auto pkg = Package::load_file(dir + "/" + name + ".upk", &err);
+        if (!pkg) throw std::runtime_error(err);
+        lk.add_package(std::move(pkg));
+    }
+    lk.link();
+    InstanceStats inst;
+    instantiate_all(lk, &inst);
+    Vm vm(lk);
+    vm.register_core_natives();
+    World world(lk, vm);
+    world.register_natives();
+    Builder b{lk, vm, world};
+    auto* root = b.make("Engine.Sequence", nullptr, "Root");
+    auto* nested = b.make("Engine.Sequence", root, "Nested");
+    auto* event = b.make("Engine.SeqEvent_RemoteEvent", nested, "Event");
+    auto* action = b.make("Engine.SeqAct_SetBool", nested, "Action");
+    CHECK(root && nested && event && action);
+    if (!root || !nested || !event || !action) return;
+    Builder::add_object(root, "SequenceObjects", nested);
+    Builder::set_object(nested, "ParentSequence", root);
+    for (auto* op : {event, action}) {
+        Builder::add_object(nested, "SequenceObjects", op);
+        Builder::set_object(op, "ParentSequence", nested);
+    }
+    Builder::input(action, 0, "In");
+    Builder::output(event, 0, "Out", {{action, 0}});
+    Kismet k(lk, vm, world);
+    k.register_natives();
+    CHECK(k.adopt_sequence(root, nullptr));
+    auto tick = [&] { k.tick(1.f / 30.f); };
+    Builder::set_bool(nested, "bActive", true);
+    tick();
+    Builder::set_bool(nested, "bActive", false);
+    CHECK(k.activate_output_link(event, 0));
+    tick();
+    tick();
+    CHECK_EQ(k.activations(), 0);
+    Builder::set_bool(nested, "bActive", true);
+    tick();
+    CHECK_EQ(k.activations(), 1);
+    tick();
+    tick();
+
+    // EX_LetBool OutputLinks[0].bHasImpulse = true, with no native activation.
+    auto* outputs = Builder::prop(event, "OutputLinks");
+    auto* link = prop_struct_type(prop_inner(outputs));
+    auto* pin = link->find_prop(names().make("bHasImpulse"));
+    CHECK(pin);
+    if (!pin) return;
+    std::vector<uint8_t> code{EX_LetBool, EX_StructMember};
+    auto operand = [&](const Object* obj) {
+        const auto at = code.size();
+        code.resize(at + Linker::kScriptPtrSize);
+        std::memcpy(code.data() + at, &obj->id, 4);
+    };
+    operand(pin);
+    operand(link);
+    code.insert(code.end(), {0, 1, EX_DynArrayElement, EX_IntZero, EX_InstanceVariable});
+    operand(outputs);
+    code.push_back(EX_True);
+    Frame frame;
+    frame.object = event;
+    frame.code = code.data();
+    frame.code_size = int32_t(code.size());
+    vm.step(frame, event, nullptr);
+    tick();
+    tick();
+    CHECK_EQ(k.activations(), 2);
 }
 
 TEST(kismet_event_on_inactive_nested_sequence_fires_its_output) {

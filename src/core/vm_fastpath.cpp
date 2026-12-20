@@ -117,9 +117,11 @@ bool parse_vm_fastpath(std::string_view value, VmFastPath& mode) {
 }
 
 void Vm::configure_fast_paths(VmFastPath mode) {
-    fast_path_mode_ = VmFastPath::Off;
-    if (mode == VmFastPath::Off || lk_.profile() != GameProfile::Alice) return;
+    fast_path_mode_ = mode;
     fast_bodies_ = {};
+    // The fingerprint table below is specific to Alice's bytecode. The ME
+    // interpreter accelerates operand decoding without substituting bodies.
+    if (mode == VmFastPath::Off || lk_.profile() != GameProfile::Alice) return;
     for (size_t i = 0; i < std::size(specs); ++i) {
         const auto& spec = specs[i];
         auto* fn = static_cast<Function*>(lk_.find(spec.path, "Function"));
@@ -159,7 +161,6 @@ void Vm::configure_fast_paths(VmFastPath mode) {
         if (!safe) continue;
         fn->fast_body = uint8_t(i + 1);
         fast_bodies_[i + 1] = body;
-        fast_path_mode_ = mode;
     }
 }
 
