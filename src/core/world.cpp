@@ -10,6 +10,7 @@
 #include "kismet.h"
 #include "me_training.h"
 #include "me_matinee.h"
+#include "me_navigation.h"
 #include "me_world.h"
 #include "particle_life.h"
 #include "natives_engine.h"
@@ -418,6 +419,7 @@ bool World::adopt_levels(const std::vector<std::string>& packages, std::string* 
         ++actor_list_revision_;
     }
     for (Object* a : actors_) set_object(a, "WorldInfo", world_info_);
+    for (const auto& route : level_routes_) me_link_navigation(*this, route.level, route.actors);
     return true;
 }
 
@@ -794,7 +796,10 @@ size_t World::adopt_streamed_level(Object* level, const std::vector<Object*>& ac
             if (is_live(a)) event(a, "SetInitialState");
         }
     }
-    if (added && vm_.me_state) vm_.me_state->runner_vision.level_added();
+    if (added && vm_.me_state) {
+        me_link_navigation(*this, level, ordered);
+        vm_.me_state->runner_vision.level_added();
+    }
     if (begun_play_ && original_begin_route) route_level(level);
     return added;
 }
@@ -1735,7 +1740,10 @@ void World::forget_unloaded_objects(const std::unordered_set<Object*>& removed) 
 }
 
 void World::prune_level_objects(const std::unordered_set<Object*>& removed) {
-    if (vm_.me_state) vm_.me_state->runner_vision.remove(removed);
+    if (vm_.me_state) {
+        me_unlink_navigation(*this, removed);
+        vm_.me_state->runner_vision.remove(removed);
+    }
     for (Object* object : removed) {
         melee_activations_.erase(object);
         turret_fire_states_.erase(object);

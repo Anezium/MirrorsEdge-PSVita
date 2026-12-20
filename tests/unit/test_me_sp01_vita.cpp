@@ -6,6 +6,7 @@
 #include <fstream>
 #include <stdexcept>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "core/actor_collision.h"
@@ -29,6 +30,35 @@ using namespace amr;
 using namespace amr::vita;
 
 namespace {
+
+void check_navigation_list(World& w, bool pt2) {
+    auto* nav = w.linker().find_class("Engine.NavigationPoint");
+    std::unordered_set<Object*> missing;
+    for (auto* a : w.actors())
+        if (w.is_live(a) && a->is_a(nav)) missing.insert(a);
+    CHECK_EQ(missing.size(), pt2 ? 345u : 369u);
+    auto* node = w.get_object(w.world_info(), "NavigationPointList");
+    Object* tail = nullptr;
+    int eligible = 0;
+    while (node) {
+        if (!missing.erase(node)) {
+            CHECK(false);  // cycle or a reference to an unloaded level
+            return;
+        }
+        if (!tail || tail->outer != node->outer) {
+            const auto& map = node->package->name();
+            if (map == "Edge_p") CHECK_EQ(node->export_index + 1, 1802);
+            if (map == "Edge_Pt2_Spt") CHECK_EQ(node->export_index + 1, 7800);
+            if (map == "Edge_Pt2_Lw") CHECK_EQ(node->export_index + 1, 1974);
+        }
+        eligible += w.get_bool(node, "bCanBePlayerNavigationPoint");
+        tail = node;
+        node = w.get_object(node, "nextNavigationPoint");
+    }
+    CHECK(missing.empty());
+    CHECK_EQ(eligible, 295);
+    CHECK(tail && tail->package->name() == "Edge_p" && tail->export_index + 1 == 1799);
+}
 
 void activate_sp01_factories(sp01::Session& session) {
     auto& w = session.scene.world;
@@ -665,6 +695,7 @@ TEST(me_sp01_vita_continue_story) {
         if (!session.boot(options, why) || !session.start(why) || !session.advance_to_playable_start(why))
             throw std::runtime_error(why);
         auto& story = session.story();
+        check_navigation_list(story.scene.world, false);
         CHECK(!session.resume_checkpoint("../invalid", why));
         CHECK(story.active_checkpoint() == "After_Intro");
         amrtest::TempDir save("pt3-story-save-XXXXXX");
@@ -685,6 +716,7 @@ TEST(me_sp01_vita_continue_story) {
                 !session.commit_zone_swap(Sp01RenderZone::Zone2, SceneBindingPlan(scene.bindings), why))
                 throw std::runtime_error(why);
         }
+        check_navigation_list(story.scene.world, pt2);
         // Continue may validate the camera before receiving any input.
         // Its first audible tick uses the pad and the restored audio bank.
         PlayerCameraPOV first_view;
