@@ -443,10 +443,16 @@ struct Cook {
         const auto path = (dst / part.file).string();
         auto& runtime = part.runtime;
         if (!write_vita_mesh(source, table, path, &error) ||
-            !vita::load_alice_mesh(path, &runtime, &error)) throw std::runtime_error(error);
+            !vita::load_alice_mesh(path, &runtime, &error, vita::BindNormals::Authored)) throw std::runtime_error(error);
         if (runtime.bones.size() != source.bones.size() || runtime.indices != source.indices ||
             runtime.skin_stream.size() != source.vertices.size() || runtime.sections.size() != source.sections.size())
             throw std::runtime_error("bad mesh round trip: " + path);
+        for (size_t i = 0; i < source.vertices.size(); ++i) {
+            const auto& a = source.vertices[i].normal;
+            const auto& b = runtime.vertices[i].normal;
+            if (std::abs(a.x-b.x) > .004f || std::abs(a.y-b.y) > .004f || std::abs(a.z-b.z) > .004f)
+                throw std::runtime_error(part.file + ": normal mismatch at vertex " + std::to_string(i));
+        }
         mesh_bytes += runtime.file_bytes;
         ++meshes;
         report << part.file << " source=" << part.object->path() << " bones=" << source.bones.size()

@@ -371,8 +371,8 @@ bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& err
     npc_cursor_ = 0;
     last_npc_skin_vertices_ = 0;
     visible.clear();
-    if (!load_alice_mesh(dir + "/faith-upper.vsk", &upper, &error) ||
-        !load_alice_mesh(dir + "/faith-lower.vsk", &parts[0], &error)) return false;
+    if (!load_alice_mesh(dir + "/faith-upper.vsk", &upper, &error, BindNormals::Authored) ||
+        !load_alice_mesh(dir + "/faith-lower.vsk", &parts[0], &error, BindNormals::Authored)) return false;
 
     struct Spec {
         Sp01NpcMeshKind kind;
@@ -403,7 +403,7 @@ bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& err
         rig.kind = spec.kind;
         rig.mesh_file = spec.mesh;
         rig.anim_file = spec.anim ? spec.anim : "";
-        if (!load_alice_mesh(dir + "/" + spec.mesh, &npcs.back(), &error)) return false;
+        if (!load_alice_mesh(dir + "/" + spec.mesh, &npcs.back(), &error, BindNormals::Authored)) return false;
         if (anim_file &&
             !load_alice_anim(dir + "/" + spec.anim, &rig.anim, &error)) return false;
         rig.has_anim = anim_file;

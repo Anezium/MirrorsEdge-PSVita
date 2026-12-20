@@ -116,12 +116,31 @@ void mesh_smooth_normals(const float* positions, size_t vertex_count, const uint
     }
 }
 
-void alice_mesh_bind_normals(AliceMesh* mesh) {
+void alice_mesh_bind_normals(AliceMesh* mesh, BindNormals source) {
     if (!mesh) return;
     alice_prepare_skin_stream(mesh);
     const size_t count = mesh->vertices.size();
     mesh->bind_normals.clear();
     if (count < 3 || mesh->indices.empty()) return;
+    if (source == BindNormals::Authored) {
+        mesh->bind_normals.assign(count * 4, 0);
+        // Only a few weapon vertices have unset normals. If encountered,
+        // reconstruct those vertices without smoothing the authored seams.
+        bool missing = false;
+        for (size_t i = 0; i < count; ++i) {
+            const auto& n = mesh->vertices[i].normal;
+            const float length2 = n.x*n.x + n.y*n.y + n.z*n.z;
+            if (!(length2 >= .25f && length2 <= 2.25f)) {
+                missing = true;
+                continue;
+            }
+            const float scale = kNormalHeadroom / std::sqrt(length2);
+            mesh->bind_normals[i * 4 + 0] = pack_normal_unorm8(n.x * scale);
+            mesh->bind_normals[i * 4 + 1] = pack_normal_unorm8(n.y * scale);
+            mesh->bind_normals[i * 4 + 2] = pack_normal_unorm8(n.z * scale);
+        }
+        if (!missing) return;
+    }
     // Copied once at load: the vertex array is interleaved and the rule reads
     // positions three floats at a time.
     std::vector<float> positions(count * 3);
@@ -133,8 +152,10 @@ void alice_mesh_bind_normals(AliceMesh* mesh) {
     std::vector<float> normals(count * 3, 0.0f);
     mesh_smooth_normals(positions.data(), count, mesh->indices.data(), mesh->sections,
                         normals.data());
-    mesh->bind_normals.assign(count * 4, 0);
+    mesh->bind_normals.resize(count * 4, 0);
     for (size_t i = 0; i < count; ++i) {
+        // A normalized, headroom-scaled vector cannot encode as (0,0,0).
+        if (mesh->bind_normals[i*4] || mesh->bind_normals[i*4+1] || mesh->bind_normals[i*4+2]) continue;
         const float* n = &normals[i * 3];
         // A vertex no triangle reached keeps the stream's +Z fallback.
         if (n[0] == 0.0f && n[1] == 0.0f && n[2] == 0.0f) n = nullptr;
@@ -170,7 +191,8 @@ void alice_normal_palette(const std::vector<Mat4>& palette, std::vector<float>* 
     }
 }
 
-bool load_alice_mesh(const std::string& path, AliceMesh* out, std::string* error) {
+bool load_alice_mesh(const std::string& path, AliceMesh* out, std::string* error,
+                     BindNormals normals) {
     *out = AliceMesh{};
     std::vector<uint8_t> d;
     if (!read_all(path, &d, error)) return false;
@@ -246,10 +268,8 @@ bool load_alice_mesh(const std::string& path, AliceMesh* out, std::string* error
         const uint8_t* p = d.data() + off_vertices + size_t(i) * 28;
         AliceVertex& v = out->vertices[i];
         v.pos = Vec3{rdf(p), rdf(p + 4), rdf(p + 8)};
-        const uint32_t packed = rd32(p + 12);
-        v.normal = Vec3{float(packed & 0xFFu) / 127.5f - 1.0f,
-                        float((packed >> 8) & 0xFFu) / 127.5f - 1.0f,
-                        float((packed >> 16) & 0xFFu) / 127.5f - 1.0f};
+        // VSK1 stores encode_packed_normal's four bytes verbatim (W,Z,Y,X).
+        v.normal = decode_packed_normal(p + 12);
         v.u = rd16(p + 16);
         v.v = rd16(p + 18);
         int total = 0;
@@ -327,7 +347,7 @@ bool load_alice_mesh(const std::string& path, AliceMesh* out, std::string* error
     }
     for (uint32_t i = 0; i < bone_count; ++i)
         out->bones[i].inv_bind = mat4_rigid_inverse(mat4_from_xform(out->bind_world[i]));
-    alice_mesh_bind_normals(out);
+    alice_mesh_bind_normals(out, normals);
     out->file_bytes = size;
     out->ok = true;
     return true;

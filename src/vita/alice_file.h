@@ -108,9 +108,10 @@ void mesh_smooth_normals(const float* positions, size_t vertex_count,
                          const uint16_t* indices, const std::vector<AliceSection>& sections,
                          float* out);
 
-// Computes mesh->bind_normals from the mesh's own bind-pose vertices. Both
-// loaders call it, so every character mesh arrives with its normals cached.
-void alice_mesh_bind_normals(AliceMesh* mesh);
+// PC characters have authored split normals. Keep the area-weighted
+// reconstruction available to legacy meshes and generated geometry.
+enum class BindNormals { Smooth, Authored };
+void alice_mesh_bind_normals(AliceMesh* mesh, BindNormals source = BindNormals::Smooth);
 void alice_prepare_skin_stream(AliceMesh* mesh);
 
 // Unpacks one vertex's cached bind normal into three components.
@@ -284,7 +285,8 @@ inline void alice_skin_normal(const AliceVertex& v, const uint8_t* bind_normal, 
 }
 
 // Reads and validates one VSK1 file. On failure sets *error and returns false.
-bool load_alice_mesh(const std::string& path, AliceMesh* out, std::string* error);
+bool load_alice_mesh(const std::string& path, AliceMesh* out, std::string* error,
+                     BindNormals normals = BindNormals::Smooth);
 
 // Builds the runtime mesh from the live AnimTree's SkelMesh: bones, vertices,
 // indices and sections as decoded, and each material resolved to its diffuse

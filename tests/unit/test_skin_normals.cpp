@@ -396,7 +396,30 @@ TEST(skin_normals_single_influence_matches_the_weighted_sum) {
     CHECK_EQ(equal, single);
 }
 
-TEST(skin_normals_bind_pose_match_the_rebuild) {    AliceMesh mesh = make_arm();
+TEST(skin_normals_authored_directions_survive_the_bind_cache) {
+    auto mesh = make_arm();
+    for (auto& vertex : mesh.vertices) vertex.normal = {-.6f, .8f, 0.f};
+    alice_mesh_bind_normals(&mesh, BindNormals::Authored);
+    CHECK_EQ(mesh.bind_normals.size(), 4 * mesh.vertices.size());
+    CHECK_EQ(mesh.skin_stream.size(), mesh.vertices.size());
+    for (size_t i = 0; i < mesh.vertices.size(); ++i) {
+        float x, y, z;
+        alice_bind_normal(mesh, i, &x, &y, &z);
+        CHECK_NEAR(x, -.6f * kNormalHeadroom, .004f);
+        CHECK_NEAR(y, .8f * kNormalHeadroom, .004f);
+        CHECK_NEAR(z, 0.f, .004f);
+    }
+    const auto authored = mesh.bind_normals;
+    mesh.vertices.back().normal = {0, 0, 0};
+    alice_mesh_bind_normals(&mesh, BindNormals::Authored);
+    const auto fallback = mesh.bind_normals;
+    alice_mesh_bind_normals(&mesh);
+    CHECK(std::equal(authored.begin(), authored.end() - 4, fallback.begin()));
+    CHECK(std::equal(mesh.bind_normals.end() - 4, mesh.bind_normals.end(), fallback.end() - 4));
+}
+
+TEST(skin_normals_bind_pose_match_the_rebuild) {
+    AliceMesh mesh = make_arm();
     alice_mesh_bind_normals(&mesh);
     CHECK_EQ(mesh.bind_normals.size(), mesh.vertices.size() * 4);
     for (size_t i = 0; i < mesh.vertices.size(); ++i) {

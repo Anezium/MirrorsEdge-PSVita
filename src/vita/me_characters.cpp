@@ -88,7 +88,7 @@ bool MeCharacters::load_weapons(World& w, const std::string& dir) {
                                      std::to_string(asset->export_index + 1) + ".vsk";
             instance_meshes.push_back(int(npcs.size()));
             auto& mesh = npcs.emplace_back();
-            if (!load_alice_mesh(file, &mesh, &weapon_warning_)) return false;
+            if (!load_alice_mesh(file, &mesh, &weapon_warning_, BindNormals::Authored)) return false;
             for (const auto& texture : mesh.textures) {
                 VitaTextureChain chain;
                 if (!scan_vita_texture_chain(dir + "/" + texture + ".vtex", &chain, &weapon_warning_))
@@ -156,9 +156,9 @@ void MeCharacters::capture_weapon(World& w, size_t index, Object* body, const Ma
 bool MeCharacters::load(World& w, const std::string& dir, std::string& error) {
     parts.resize(1);
     npcs.resize(1);
-    if (!load_alice_mesh(dir + "/faith-upper.vsk", &upper, &error) ||
-        !load_alice_mesh(dir + "/faith-lower.vsk", &parts[0], &error) ||
-        !load_alice_mesh(dir + "/celeste.vsk", &npcs[0], &error) ||
+    if (!load_alice_mesh(dir + "/faith-upper.vsk", &upper, &error, BindNormals::Authored) ||
+        !load_alice_mesh(dir + "/faith-lower.vsk", &parts[0], &error, BindNormals::Authored) ||
+        !load_alice_mesh(dir + "/celeste.vsk", &npcs[0], &error, BindNormals::Authored) ||
         !load_alice_anim(dir + "/celeste-stand.van", &stand_, &error)) return false;
     bind_celeste(w);
     auto* component = first_person(w);
