@@ -194,7 +194,7 @@ public:
 
 private:
     friend class Package;
-    void compress_if_smaller(std::vector<uint8_t>& bytes);
+    void compress_if_smaller(std::vector<uint8_t>& bytes, int level);
     ZSTD_CCtx_s* context_ = nullptr;
     std::vector<uint8_t> scratch_;
 };
@@ -413,6 +413,8 @@ private:
     bool export_is_field(size_t export_index) const;
 
     std::unordered_map<const uint8_t*, PreparedTag> prepared_tags_;
+    friend class Linker;
+    size_t link_slot_ = SIZE_MAX;
     std::string name_;
     Name fname_;
     PackageSummary summary_;

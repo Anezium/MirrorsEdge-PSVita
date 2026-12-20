@@ -395,6 +395,31 @@ TEST(streaming_linker_unload_reuses_slots_and_clears_bytecode_constants) {
     }
 }
 
+TEST(streaming_package_resolution_survives_earlier_slot_removal) {
+    Linker lk;
+    CHECK(lk.link());
+    PkgBuilder b;
+    const int core = b.import("Core", "Package", 0, "Core");
+    const int cls = b.import("Core", "Class", core, "Object");
+    const int item = b.add_export(cls, 0, 0, "Item");
+    b.body(item).i32(0);
+    b.put_name(b.body(item), "None");
+    const auto bytes = b.build();
+    std::string error;
+    std::vector<Object*> first, second;
+    CHECK(lk.link_package(Package::load("First", bytes, &error), &first, &error));
+    CHECK(lk.link_package(Package::load("Second", bytes, &error), &second, &error));
+    if (first.empty() || second.empty()) return;
+    auto* pkg = second.front()->package;
+    auto* imported = lk.resolve(pkg, cls);
+    CHECK(imported);
+    CHECK(lk.unload_package("First", {first.front()}));
+    CHECK(lk.resolve(pkg, 1) == second.front());
+    CHECK(lk.resolve(pkg, cls) == imported);
+    CHECK(!lk.resolve(pkg, INT32_MIN));
+    CHECK(!lk.resolve(pkg, 2));
+}
+
 TEST(streaming_linker_unload_preserves_survivors_in_a_large_removal_set) {
     // VM-created objects need not have distinct linker IDs. Only their
     // addresses identify which references to clear during collection.

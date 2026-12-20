@@ -258,6 +258,7 @@ public:
     };
     std::vector<Coverage> coverage_at(const Vec3& point) const;
     std::vector<std::string> activation_report() const;
+    void record_publication(const std::string& detail) { package_diagnostics_.push_back(detail); }
     void print_summary() const;
     const std::vector<std::string>& log() const { return log_; }
 

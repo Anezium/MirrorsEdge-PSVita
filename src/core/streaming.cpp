@@ -135,11 +135,13 @@ private:
     bool parse_list(Object* o, size_t after, const Reader& body, uint8_t* buf,
                     const Struct* src_cls, const uint8_t* src, size_t* ended);
     bool parse_body(Object* o, uint8_t* buf, const Struct* src_cls, const uint8_t* src);
-    void reset_value(Struct* cls, uint8_t* buf, const Struct* src_cls, const uint8_t* src);
+    void reset_value(Struct* cls, uint8_t* buf, const Struct* src_cls, const uint8_t* src, bool fresh = false);
     void copy_from(const Struct* src_cls, const Struct* dst_cls, uint8_t* dst, const uint8_t* src);
 
     Linker& lk_;
     StreamingStats* stats_;
+    struct CopyOp { Property* property; int32_t offset; int32_t bytes; };
+    std::unordered_map<const Struct*, std::vector<CopyOp>> copies_;
     std::unordered_map<Object*, int> state_;
     int objects_ = 0;
 };
@@ -162,6 +164,39 @@ bool StreamInstancer::ensure(Object* o, int depth) {
 void StreamInstancer::copy_from(const Struct* src_cls, const Struct* dst_cls, uint8_t* dst,
                                 const uint8_t* src) {
     if (!src_cls || !dst_cls || !dst || !src) return;
+    // Compile consecutive scalar copies once per layout. Keep bool masks,
+    // arrays, structs, padding and all deep copies on their original path.
+    if (src_cls == dst_cls) {
+        auto [it, added] = copies_.try_emplace(src_cls);
+        auto& plan = it->second;
+        if (added) {
+            for (auto* p : src_cls->all_props) {
+                if (!p || p->offset < 0) continue;
+                const int32_t es = prop_element_stride(p);
+                if (es <= 0 || int64_t(p->offset) + int64_t(es) * std::max(p->array_dim, 1) >
+                               dst_cls->props_size) continue;
+                switch (p->pk) {
+                case PropKind::Byte: case PropKind::Int: case PropKind::Float:
+                case PropKind::Name: case PropKind::Object: case PropKind::Class:
+                case PropKind::Component: case PropKind::Map:
+                    if (p->array_dim <= 1) {
+                        if (!plan.empty() && !plan.back().property &&
+                            plan.back().offset + plan.back().bytes == p->offset) plan.back().bytes += es;
+                        else plan.push_back({nullptr, p->offset, es});
+                        continue;
+                    }
+                    break;
+                default: break;
+                }
+                plan.push_back({p, p->offset, 0});
+            }
+        }
+        for (const auto& op : plan) {
+            if (op.property) prop_copy(op.property, dst + op.offset, src + op.offset);
+            else std::memcpy(dst + op.offset, src + op.offset, size_t(op.bytes));
+        }
+        return;
+    }
     const int32_t limit = dst_cls->props_size;
     for (Property* p : src_cls->all_props) {
         if (!p || p->offset < 0) continue;
@@ -174,10 +209,10 @@ void StreamInstancer::copy_from(const Struct* src_cls, const Struct* dst_cls, ui
 }
 
 void StreamInstancer::reset_value(Struct* cls, uint8_t* buf, const Struct* src_cls,
-                                  const uint8_t* src) {
+                                  const uint8_t* src, bool fresh) {
     ActivationCounter timer(activation_timing ? &activation_timing->defaults : nullptr);
     if (activation_timing) ++activation_timing->default_resets;
-    struct_destroy(cls, buf);
+    if (!fresh) struct_destroy(cls, buf);
     if (src) {
         copy_from(src_cls, cls, buf, src);
         return;
@@ -226,7 +261,7 @@ bool StreamInstancer::build(Object* o, int depth) {
         src_cls = cls->cdo->cls;
         src = cls->cdo->props;
     }
-    reset_value(cls, buf, src_cls, src);
+    reset_value(cls, buf, src_cls, src, true);  // calloc already zeroed the first candidate
     o->props = buf;
     o->props_size = size;
     if (!parse_body(o, buf, src_cls, src)) return false;
@@ -515,6 +550,7 @@ bool Linker::link_package(std::unique_ptr<Package> p, std::vector<Object*>* expo
     Package* pkg = p.get();
     PackageLinks prepared;
     if (!open_particle_image(*pkg, prepared, error_out)) return false;
+    p->link_slot_ = packages_.size();
     packages_.push_back(std::move(p));
     links_.push_back(std::move(prepared));
     const size_t pi = packages_.size() - 1;
@@ -532,7 +568,9 @@ bool Linker::link_package(std::unique_ptr<Package> p, std::vector<Object*>* expo
         by_path_.add(key, pkg_obj);
     }
 
+    ExportKinds kinds;
     L.exports.resize(pkg->exports().size());
+    if (exports) exports->reserve(exports->size() + L.exports.size());
     for (size_t e = 0; e < pkg->exports().size(); ++e) {
         ++stats_.exports;
         if (omit_particle_export(L, e)) {
@@ -540,7 +578,7 @@ bool Linker::link_package(std::unique_ptr<Package> p, std::vector<Object*>* expo
             continue;
         }
         PropKind pk;
-        const ObjKind kind = kind_of_class_name(pkg->class_name_of_export(e), &pk);
+        const ObjKind kind = kinds.get(*pkg, e, &pk);
         L.has_fields |= kind != ObjKind::Object && kind != ObjKind::Package;
         Object* o = make_object(kind, pk);
         const ExportEntry& ex = pkg->exports()[e];
@@ -567,9 +605,12 @@ bool Linker::link_package(std::unique_ptr<Package> p, std::vector<Object*>* expo
             o->outer = pkg_obj;
     }
 
-    for (size_t e = 0; e < L.exports.size(); ++e)
-        if (L.exports[e] && pkg->exports()[e].outer >= 0)
-            by_path_.add(NameTable::lower(L.exports[e]->path()), L.exports[e]);
+    std::string path_key;
+    for (size_t e = 0; e < L.exports.size(); ++e) {
+        if (!L.exports[e] || pkg->exports()[e].outer < 0) continue;
+        lowered_path(L.exports[e], &path_key);
+        by_path_.add(path_key, L.exports[e]);
+    }
 
     // Imports resolve against every package already linked, including this
     // package's own exports (registered above).
@@ -674,7 +715,9 @@ bool Linker::link_package(std::unique_ptr<Package> p, std::vector<Object*>* expo
     // function-table entries. A synthesized function import still can.
     if (L.has_fields) link_inner_props();
     if (L.has_fields || synthesized_function) build_function_tables();
-    by_path_.compact();
+    // Reuse the vacated path pools across a group of level loads. Shrinking
+    // after each one forces two whole-pool copies on the next insertion.
+    if (profile() != GameProfile::MirrorsEdge || free_object_ids_.empty()) by_path_.compact();
     ++binding_revision_;
     return true;
 }

@@ -98,10 +98,9 @@ std::string Object::path() const {
     return out;
 }
 
-namespace {
 // The lower-case "Package.Outer.Name" key PathIndex stores, written into a
 // reused buffer: register_paths() builds one per export of the game.
-void lowered_path(const Object* o, std::string* out) {
+void Linker::lowered_path(const Object* o, std::string* out) {
     const Object* chain[64];
     int depth = 0;
     for (const Object* c = o; c && depth < 64; c = c->outer) chain[depth++] = c;
@@ -116,7 +115,6 @@ void lowered_path(const Object* o, std::string* out) {
         else append(names().str(name));
     }
 }
-}  // namespace
 
 bool Object::is_a(const Class* c) const {
     for (const Class* k = cls; k; k = k->super_class())
@@ -300,6 +298,7 @@ void Linker::add_package(std::unique_ptr<Package> p) {
         error("add_package: null package");
         return;
     }
+    p->link_slot_ = packages_.size();
     packages_.push_back(std::move(p));
     links_.emplace_back();
 }
@@ -395,7 +394,19 @@ static ObjKind kind_from_class_name(const std::string& c, PropKind* pk) {
     return ObjKind::Object;
 }
 
+ObjKind Linker::ExportKinds::get(const Package& package, size_t index, PropKind* pk) {
+    auto [it, added] = kinds.try_emplace(package.exports()[index].class_index);
+    auto& kind = it->second;
+    if (added) kind.first = kind_from_class_name(package.class_name_of_export(index), &kind.second);
+    *pk = kind.second;
+    return kind.first;
+}
+
 void Linker::create_shells() {
+    size_t count = 0;
+    for (const auto& pkg : packages_) count += pkg->exports().size();
+    objects_.reserve(objects_.size() + count + packages_.size());
+    owned_.reserve(owned_.size() + count + packages_.size());
     for (size_t pi = 0; pi < packages_.size(); ++pi) {
         Package* p = packages_[pi].get();
         // One package object per file.
@@ -406,11 +417,12 @@ void Linker::create_shells() {
             package_objects_[key] = po;
         }
         auto& L = links_[pi];
+        ExportKinds kinds;
         L.exports.resize(p->exports().size());
         for (size_t e = 0; e < p->exports().size(); ++e) {
             if (omit_particle_export(L, e)) continue;
             PropKind pk;
-            ObjKind k = kind_from_class_name(p->class_name_of_export(e), &pk);
+            ObjKind k = kinds.get(*p, e, &pk);
             L.has_fields |= k != ObjKind::Object && k != ObjKind::Package;
             Object* o = make_object(k, pk);
             const ExportEntry& ex = p->exports()[e];
@@ -505,7 +517,7 @@ Object* Linker::find(const std::string& path, const char* class_name) const {
     size_t count = 0;
     Object* const* list = by_path_.lookup(NameTable::lower(path), &count);
     if (!list || count == 0) return nullptr;
-    if (!class_name) return list[0];
+    if (!class_name || count == 1) return list[0];
     for (size_t i = 0; i < count; ++i) {
         Object* o = list[i];
         const char* k = kind_class_name(o);
@@ -630,15 +642,12 @@ std::vector<Object*> Linker::export_children(const Object* outer, const Class* b
 }
 
 Object* Linker::resolve(const Package* p, int32_t index) const {
-    if (index == 0) return nullptr;
-    for (size_t pi = 0; pi < packages_.size(); ++pi) {
-        if (packages_[pi].get() != p) continue;
-        const auto& L = links_[pi];
-        if (index > 0) return size_t(index) <= L.exports.size() ? L.exports[size_t(index - 1)] : nullptr;
-        size_t i = size_t(-index - 1);
-        return i < L.imports.size() ? L.imports[i] : nullptr;
-    }
-    return nullptr;
+    if (!index || !p || p->link_slot_ >= packages_.size() ||
+        packages_[p->link_slot_].get() != p) return nullptr;
+    const auto& L = links_[p->link_slot_];
+    if (index > 0) return size_t(index) <= L.exports.size() ? L.exports[size_t(index - 1)] : nullptr;
+    const size_t i = size_t(-(index + 1));
+    return i < L.imports.size() ? L.imports[i] : nullptr;
 }
 
 void Linker::resolve_classes() {
@@ -1418,7 +1427,6 @@ void Linker::collect_unloaded_packages(const std::vector<std::string>& names,
             if (it != names.end()) group = size_t(it - names.begin());
         }
         slots[group].push_back(o->id);
-        o = nullptr;
     }
     for (size_t n = 0; n < names.size(); ++n) {
         auto& ids = slots[n];
@@ -1437,17 +1445,26 @@ void Linker::collect_unloaded_packages(const std::vector<std::string>& names,
         for (Object*& o : l.imports) if (dead.contains(o)) o = nullptr;
         for (Object*& o : l.exports) if (dead.contains(o)) o = nullptr;
     }
+    // Native class shims are owned but have no linker slot. Only consult
+    // the dense mask for registered objects, preserving destruction order.
+    auto departing = [&](Object* o) {
+        return o->id < objects_.size() && objects_[o->id] == o
+            ? dead_ids[o->id] != 0 : dead.contains(o);
+    };
     for (auto& o : owned_)
-        if (dead.contains(o.get()) && o->props) {
+        if (departing(o.get()) && o->props) {
             struct_destroy(o->cls, o->props); std::free(o->props); o->props = nullptr; o->props_size = 0;
         }
     owned_.erase(std::remove_if(owned_.begin(), owned_.end(),
-        [&](const auto& o) { return dead.contains(o.get()); }), owned_.end());
+        [&](const auto& o) { return departing(o.get()); }), owned_.end());
+    for (const auto& group : slots)
+        for (auto id : group) objects_[id] = nullptr;
     for (size_t i = packages_.size(); i-- > 0;) {
         if (std::find(names.begin(), names.end(), packages_[i]->name()) == names.end()) continue;
         links_.erase(links_.begin() + i);
         packages_.erase(packages_.begin() + i);
     }
+    for (size_t i = 0; i < packages_.size(); ++i) packages_[i]->link_slot_ = i;
     g_linker_generation += names.size();
     binding_revision_ += names.size();
 }

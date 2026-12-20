@@ -243,6 +243,12 @@ private:
     bool omit_particle_export(PackageLinks& links, size_t index);
     Object* make_object(ObjKind kind, PropKind pk);
     void create_shells();
+    static void lowered_path(const Object* o, std::string* out);
+    // Class indices are local to one package, shared by many exports.
+    struct ExportKinds {
+        std::unordered_map<int32_t, std::pair<ObjKind, PropKind>> kinds;
+        ObjKind get(const Package& package, size_t index, PropKind* pk);
+    };
     void create_intrinsics();
     void register_paths();
     void resolve_imports();
