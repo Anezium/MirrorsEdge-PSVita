@@ -418,7 +418,8 @@ private:
     std::vector<uint16_t> ui_sticky_;    // prewarmed pages kept resident when room allows
     std::string ui_load_error_;
     bool ui_target_logged_ = false;
-    void set_vertex_matrix(const float m[16], bool lit = false, bool vertex_light = false);
+    void set_vertex_matrix(const float m[16], bool lit = false, bool vertex_light = false,
+                           float emission = 0.f);
     // Character draws: one vertex uniform block (WVP plus the instance's probe
     // light) and one fragment block (tint, transfer flag, alpha cutoff).
     void set_character_uniforms(const float m[16], const CharacterLight& light);
@@ -534,6 +535,7 @@ private:
     const SceGxmProgramParameter* wvp_param_ = nullptr;
     const SceGxmProgramParameter* lit_wvp_param_ = nullptr;
     const SceGxmProgramParameter* vc_wvp_param_ = nullptr;
+    const SceGxmProgramParameter* vc_emission_param_ = nullptr;
     const SceGxmProgramParameter* tint_param_ = nullptr;
     const SceGxmProgramParameter* lit_tint_param_ = nullptr;
     const SceGxmProgramParameter* lm_tint_param_ = nullptr;

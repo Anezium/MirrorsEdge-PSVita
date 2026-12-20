@@ -78,6 +78,15 @@ struct SceneMaterial {
     float vision_amount(bool preview) const {
         return (flags & kMaterialRunnerVision) ? (preview ? 1.f : runner_strength) : 0.f;
     }
+    // VSC1 v3 reserves the top two flag bytes for PC light coefficients
+    // in hundredths. A zero high word preserves ordinary unscaled lighting.
+    float diffuse_gain() const {
+        const unsigned gain = (flags >> 16) & 255;
+        return gain ? float(gain) / 100.f : 1.f;
+    }
+    float emitted_light(bool preview) const {
+        return float(flags >> 24) / 100.f * vision_amount(preview);
+    }
     float opacity() const {
         return (flags & kMaterialConstantOpacity) ? float((flags >> 8) & 255) / 255.f : 1.f;
     }

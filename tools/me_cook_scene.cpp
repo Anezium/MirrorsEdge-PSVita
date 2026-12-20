@@ -380,6 +380,7 @@ struct Cook {
         case MaterialBlend::Opaque: break;
         }
         vita::apply_me_opacity(mat, obj);
+        vita::apply_me_runner_lighting(mat, info);
         manifest << mat.name << '\t' << mat.flags << '\t'
                  << (mat.texture_index < 0 ? "-" : scene.textures[mat.texture_index]) << '\t' << info.rule << '\n';
         scene.materials.push_back(std::move(mat));

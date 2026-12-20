@@ -226,6 +226,48 @@ TEST(me_scene_billboard_sampling_and_mips) {
     CHECK(painted.mips.back().data != metal.mips.back().data);
 }
 
+TEST(me_runner_light_is_framed_by_the_material_and_actor) {
+    SceneMaterial m;
+    m.flags = kMaterialRunnerVision | (160u << 16) | (10u << 24);
+    CHECK_NEAR(m.diffuse_gain(), 1.6f, .00001f);
+    CHECK_EQ(m.emitted_light(false), 0.f);
+    CHECK_NEAR(m.emitted_light(true), .1f, .00001f);
+    m.runner_strength = .25f;
+    CHECK_NEAR(m.emitted_light(false), .025f, .00001f);
+    CHECK_EQ(m.opacity(), 1.f);
+    m.flags &= ~kMaterialRunnerVision;
+    CHECK_NEAR(m.diffuse_gain(), 1.6f, .00001f);
+    CHECK_EQ(m.emitted_light(true), 0.f);
+    m.flags = kMaterialRunnerVision;
+    CHECK_EQ(m.diffuse_gain(), 1.f);
+    CHECK_EQ(m.emitted_light(true), 0.f);
+}
+
+TEST(me_sp00_runner_lighting_excludes_the_plain_fence) {
+    const char* dir = std::getenv("ME_SCENE_DIR");
+    if (!dir) return;
+    SceneData scene;
+    std::string error;
+    if (!load_scene_file(std::string(dir) + "/SP00.vsc", &scene, &error)) {
+        CHECK(false);
+        return;
+    }
+    int wood = 0, fence = 0;
+    for (const auto& m : scene.materials) {
+        if (m.name == "P_RunnerObjects.M_RunnerObjects_Wood_White") {
+            ++wood;
+            CHECK_NEAR(m.diffuse_gain(), 1.6f, .00001f);
+            CHECK_NEAR(m.emitted_light(true), m.flags & kMaterialRunnerVision ? .1f : 0.f, .00001f);
+        }
+        if (m.name == "P_Generic.Fences.M_FenceMetal_01" && (m.flags & kMaterialRunnerVision)) {
+            ++fence;
+            CHECK_EQ(m.emitted_light(true), 0.f);
+            CHECK_EQ(m.diffuse_gain(), 1.f);
+        }
+    }
+    CHECK(wood && fence);
+}
+
 TEST(me_sp00_named_colour_coordinates_and_instance_overrides) {
     using namespace amr;
     const char* root = std::getenv("ME_DATA_ROOT");

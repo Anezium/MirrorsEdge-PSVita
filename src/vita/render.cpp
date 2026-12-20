@@ -813,6 +813,7 @@ bool Renderer::create_pipelines(LogFn log) {
     vertex_program_lm_ = nullptr;
 
     vc_wvp_param_ = sceGxmProgramFindParameterByName(prog_tex_vc_v_.gxm, "wvp");
+    vc_emission_param_ = sceGxmProgramFindParameterByName(prog_tex_vc_v_.gxm, "uEmission");
     const SceGxmProgramParameter* vc_pos =
         sceGxmProgramFindParameterByName(prog_tex_vc_v_.gxm, "aPosition");
     const SceGxmProgramParameter* vc_uv =
@@ -2264,11 +2265,13 @@ void Renderer::wait_previous_frame() {
     waited_previous_frame_ = true;
 }
 
-void Renderer::set_vertex_matrix(const float m[16], bool lit, bool vertex_light) {
+void Renderer::set_vertex_matrix(const float m[16], bool lit, bool vertex_light, float emission) {
     void* buffer = nullptr;
     if (sceGxmReserveVertexDefaultUniformBuffer(context_, &buffer) < 0 || !buffer) return;
     const auto* param = vertex_light ? vc_wvp_param_ : lit ? lit_wvp_param_ : wvp_param_;
     sceGxmSetUniformDataF(buffer, param, 0, 16, m);
+    if (vertex_light && vc_emission_param_)
+        sceGxmSetUniformDataF(buffer, vc_emission_param_, 0, 1, &emission);
 }
 
 SceGxmFragmentProgram* Renderer::material_fragment_program(int family, bool masked, int blend) const {
@@ -3280,16 +3283,24 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         return d.binding_index < 0 || (size_t(d.binding_index) < scene_binding_states_.size() &&
             scene_binding_states_[size_t(d.binding_index)].visible);
     };
-    auto draw_matrix = [&](const SceneDraw& d, bool vertex_light) {
-        float m[16];
+    auto draw_matrix = [&](const SceneDraw& d, bool vertex_light, float emission,
+                           bool& is_static, float& previous) {
+        const float vertex_emission = vertex_light ? emission : 0.f;
         if (!qualification_ && d.binding_index >= 0) {
+            float m[16];
             scene_matrix_multiply(wvp, scene_binding_states_[size_t(d.binding_index)].delta, m);
-            set_vertex_matrix(m, true, vertex_light);
-        } else set_vertex_matrix(wvp, true, vertex_light);
+            set_vertex_matrix(m, true, vertex_light, vertex_emission);
+            is_static = false;
+        } else if (!is_static || previous != vertex_emission) {
+            set_vertex_matrix(wvp, true, vertex_light, vertex_emission);
+            is_static = true;
+        }
+        previous = vertex_emission;
     };
     auto material_tint = [&](const SceneMaterial* m, int slot, float tint[4]) {
         const float strength = m ? m->vision_amount(runner_vision_) : 0;
-        const float gain = m && (m->flags & kMaterialVertexLight) ? vertex_exposure_ : exposure_;
+        const float exposure = m && (m->flags & kMaterialVertexLight) ? vertex_exposure_ : exposure_;
+        const float gain = exposure * (m ? m->diffuse_gain() : 1.f);
         const float base = slot >= 0 ? 1.f : .1f;
         for (int k = 0; k < 3; ++k)
             tint[k] = gain * (strength > 0 ? base + strength * (m->loi_color[k] - base) : base);
@@ -3339,8 +3350,9 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         const uint64_t srgb = (!audit_white_diffuse && slot >= 0 && textures_[size_t(slot)].srgb) ? 1ull : 0ull;
         const uint64_t loi = (material && material->vision_amount(runner_vision_) > 0) ? 1ull : 0ull;
         const uint64_t key =
-            (uint64_t(masked ? 1 : 0) << 40) | (uint64_t(vertex_light ? 1 : 0) << 39) |
-            (uint64_t(two_sided ? 1 : 0) << 38) | (srgb << 37) | (loi << 36) |
+            (uint64_t(masked ? 1 : 0) << 56) | (uint64_t(vertex_light ? 1 : 0) << 55) |
+            (uint64_t(two_sided ? 1 : 0) << 54) | (srgb << 53) | (loi << 52) |
+            (uint64_t(flags >> 16) << 36) |
             (uint64_t(uint32_t(lm_slot + 1) & 0xffffu) << 20) |
             (uint64_t(uint32_t(slot + 1) & 0xffffu) << 4);
         if (hsr_opaque_ && masked) masked_order_.push_back({key, uint32_t(i)});
@@ -3380,6 +3392,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
             const SceGxmTexture* cur_tex1 = nullptr;
             const void* cur_vstream = nullptr;
             bool cur_wvp_static = false;
+            float cur_emission = 0.f;
             bool cur_frag_valid = false;
             bool cur_frag_vc = false;
             bool cur_frag_masked = false;
@@ -3422,13 +3435,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                     size_t(draw.lightmap_index) < lightmap_texture_.size())
                     lm_slot = lightmap_texture_[size_t(draw.lightmap_index)];
 
-                if (!qualification_ && draw.binding_index >= 0) {
-                    draw_matrix(draw, vertex_light);
-                    cur_wvp_static = false;
-                } else if (!cur_wvp_static) {
-                    set_vertex_matrix(wvp, true, vertex_light);
-                    cur_wvp_static = true;
-                }
+                const float emission = material && !audit_no_lightmap ? material->emitted_light(runner_vision_) : 0.f;
+                draw_matrix(draw, vertex_light, emission, cur_wvp_static, cur_emission);
 
                 float tint[4];
                 material_tint(material, slot, tint);
@@ -3442,10 +3450,9 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                     }
                 } else {
                     float lm_tint[4] = {1, 1, 1, !audit_white_diffuse && slot >= 0 && textures_[size_t(slot)].srgb ? 1.0f : 0.0f};
-                    float dir_tint[4] = {1.0f/3, 1.0f/3, 1.0f/3, audit_no_lightmap ? 0.0f : 1.0f};
+                    float dir_tint[4] = {emission, 0.f, 0.f, audit_no_lightmap ? 0.f : 1.f};
                     if (audit_no_lightmap) {
                         lm_tint[0] = lm_tint[1] = lm_tint[2] = 0.0f;
-                        dir_tint[0] = dir_tint[1] = dir_tint[2] = 1.0f/3;
                     }
                     if (!cur_frag_valid || cur_frag_vc || cur_frag_masked != masked ||
                         !same4(cur_tint, tint) || !same4(cur_lm_tint, lm_tint) || !same4(cur_dir_tint, dir_tint)) {
@@ -3499,6 +3506,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         const SceGxmTexture* cur_tex1 = nullptr;
         const void* cur_vstream = nullptr;
         bool cur_wvp_static = false;
+        float cur_emission = 0.f;
         bool cur_frag_valid = false;
         bool cur_frag_vc = false;
         bool cur_frag_masked = false;
@@ -3542,13 +3550,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                 size_t(draw.lightmap_index) < lightmap_texture_.size())
                 lm_slot = lightmap_texture_[size_t(draw.lightmap_index)];
 
-            if (!qualification_ && draw.binding_index >= 0) {
-                draw_matrix(draw, vertex_light);
-                cur_wvp_static = false;
-            } else if (!cur_wvp_static) {
-                set_vertex_matrix(wvp, true, vertex_light);
-                cur_wvp_static = true;
-            }
+            const float emission = material && !audit_no_lightmap ? material->emitted_light(runner_vision_) : 0.f;
+            draw_matrix(draw, vertex_light, emission, cur_wvp_static, cur_emission);
 
             float tint[4];
             material_tint(material, slot, tint);
@@ -3564,10 +3567,9 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                 }
             } else {
                 float lm_tint[4] = {1, 1, 1, !audit_white_diffuse && slot >= 0 && textures_[size_t(slot)].srgb ? 1.0f : 0.0f};
-                float dir_tint[4] = {1.0f/3, 1.0f/3, 1.0f/3, audit_no_lightmap ? 0.0f : 1.0f};
+                float dir_tint[4] = {emission, 0.f, 0.f, audit_no_lightmap ? 0.f : 1.f};
                 if (audit_no_lightmap) {
                     lm_tint[0] = lm_tint[1] = lm_tint[2] = 0.0f;
-                    dir_tint[0] = dir_tint[1] = dir_tint[2] = 1.0f/3;
                 }
                 if (!cur_frag_valid || cur_frag_vc || cur_frag_masked != masked ||
                     !same4(cur_tint, blend_tint) || !same4(cur_lm_tint, lm_tint) || !same4(cur_dir_tint, dir_tint)) {

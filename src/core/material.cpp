@@ -563,6 +563,58 @@ std::optional<float> me_constant_opacity(Object* material) {
     return std::nullopt;
 }
 
+MeRunnerLighting me_runner_lighting(const MaterialInfo& info) {
+    MeRunnerLighting light;
+    if (!info.has_loi_strength || !info.has_loi_color) return light;
+    auto* material = info.material;
+    for (int i = 0; material && i < 16 && !class_named(material, "Material"); ++i)
+        material = parent_of(material);
+    auto* diffuse = pc_input(material, "DiffuseColor");
+    if (!diffuse) return light;
+    auto strength = [](Object* node) {
+        return class_named(node, "MaterialExpressionScalarParameter") &&
+               lower(expression_parameter(node)) == "loi_strength";
+    };
+    // Match D * LOI_Strength * constant in any order. Keep the actual
+    // DiffuseColor pin as a leaf, including when D is also a product.
+    auto emission = [&](auto&& visit, Object* n, int depth) -> unsigned {
+        if (!n || depth > 2) return 0;
+        if (n == diffuse) return 1;
+        if (strength(n)) return 2;
+        if (class_named(n, "MaterialExpressionConstant")) {
+            light.emission = pc_value(n, "R", PropKind::Float, 0.f);
+            return 4;
+        }
+        if (!class_named(n, "MaterialExpressionMultiply")) return 0;
+        const auto a = visit(visit, pc_input(n, "A"), depth + 1);
+        const auto b = visit(visit, pc_input(n, "B"), depth + 1);
+        return a && b && !(a & b) ? a | b : 0;
+    };
+    if (emission(emission, pc_input(material, "EmissiveColor"), 0) != 7)
+        light.emission = 0.f;
+
+    // D = lerp(A, A * LOI_Color, LOI_Strength). For complex A the colour
+    // approximation stays at unit gain. A simple scalar times the selected
+    // texture can be folded into uTint before both lighting terms.
+    auto* a = pc_input(diffuse, "A");
+    auto* b = pc_input(diffuse, "B");
+    if (!class_named(diffuse, "MaterialExpressionLinearInterpolate") ||
+        !strength(pc_input(diffuse, "Alpha")) || !class_named(b, "MaterialExpressionMultiply") ||
+        !class_named(a, "MaterialExpressionMultiply")) return light;
+    auto* color = pc_input(b, "A");
+    auto* base = pc_input(b, "B");
+    if (color == a) std::swap(color, base);
+    if (base != a || !class_named(color, "MaterialExpressionVectorParameter") ||
+        lower(expression_parameter(color)) != "loi_color") return light;
+    auto* scalar = pc_input(a, "A");
+    auto* sample = pc_input(a, "B");
+    if (class_named(sample, "MaterialExpressionConstant")) std::swap(scalar, sample);
+    if (class_named(scalar, "MaterialExpressionConstant") && info.texture &&
+        texture_of_expression(sample) == info.texture)
+        light.gain = pc_value(scalar, "R", PropKind::Float, 1.f);
+    return light;
+}
+
 bool me_roof_inputs(const MaterialInfo& info, Object*& dirt, Object*& mask) {
     auto* enabled = pc_input(info.material, "DiffuseColor");
     auto* lerp = pc_input(enabled, "A");

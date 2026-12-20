@@ -89,6 +89,14 @@ MaterialInfo resolve_material(Linker& lk, Object* material);
 // pin, a parameter, and a texture sample all have different semantics.
 std::optional<float> me_constant_opacity(Object* material);
 
+// Only scalar products directly supported by the scene lighting paths.
+// Colour gain also applies to an ordinary placement of a Runner material.
+struct MeRunnerLighting {
+    float gain = 1.f;
+    float emission = 0.f;
+};
+MeRunnerLighting me_runner_lighting(const MaterialInfo& info);
+
 // Verify the SP00 roof's active static switches, source UV and tile rates
 // before replacing its three samples with one periodic offline composite.
 bool me_roof_inputs(const MaterialInfo& info, Object*& dirt, Object*& mask);

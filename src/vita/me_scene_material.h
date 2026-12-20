@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cmath>
+
 #include "core/linker.h"
 #include "core/material.h"
 #include "core/me_runner_vision.h"
@@ -13,6 +15,17 @@ inline void apply_me_opacity(SceneMaterial& m, Object* source) {
     if (!(m.flags & kMaterialTranslucent) || (m.flags & kMaterialConstantOpacity)) return;
     if (const auto alpha = me_constant_opacity(source))
         m.flags |= kMaterialConstantOpacity | (uint32_t(*alpha * 255.f + .5f) << 8);
+}
+
+inline void apply_me_runner_lighting(SceneMaterial& m, const MaterialInfo& info) {
+    const auto light = me_runner_lighting(info);
+    auto hundredths = [](float x) -> uint32_t {
+        if (!(x > 0.f && x <= 2.55f)) return 0;
+        const uint32_t encoded = uint32_t(x * 100.f + .5f);
+        return std::abs(float(encoded) / 100.f - x) < .00001f ? encoded : 0;
+    };
+    if (light.gain != 1.f) m.flags |= hundredths(light.gain) << 16;
+    if (m.flags & kMaterialRunnerVision) m.flags |= hundredths(light.emission) << 24;
 }
 
 // Older VSC1 packs have the material path but no literal. The live PC graph

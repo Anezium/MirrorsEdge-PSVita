@@ -1,6 +1,6 @@
 // Pre-baked linear HDR irradiance, sampled natively with bilinear filtering.
 // One diffuse + one irradiance fetch; transfer matches the integrated cost path.
-// uLmTint.w = diffuse SRGB flag; uDirTint.w = normal vs raw audit phase.
+// uLmTint.w = diffuse SRGB flag; uDirTint.x = emitted light, .w = normal vs raw.
 // Integer floors are removed; host BK error and transfer bounds: LIGHTING.md.
 float3 decodeXbox(float3 x) {
     // Continuous four-piece approximation through the exact Xbox anchors.
@@ -51,7 +51,7 @@ float4 main(float2 vTexcoord : TEXCOORD0,
     c.rgb = lerp(c.rgb, decodeXbox(c.rgb), uLmTint.w);
     c *= uTint;
     float3 raw = c.rgb;
-    c.rgb = gradeScene(encodeXbox(c.rgb * tex2D(texLm, vLightmap).rgb));
+    c.rgb = gradeScene(encodeXbox(c.rgb * (tex2D(texLm, vLightmap).rgb + uDirTint.x)));
     c.rgb = lerp(raw, c.rgb, uDirTint.w);
     return c;
 }
