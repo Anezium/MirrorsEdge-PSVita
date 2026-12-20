@@ -100,6 +100,7 @@ struct LineTraceQuery {
     bool complex = false;
     const CollisionActorFilter* filter = nullptr;
     bool retail_move_extent = false;
+    bool td_move_extent = false;
     bool material = false;
     bool retail_kdop = false;
     // TdMove extent checks use simple collision even with two-sided hits.

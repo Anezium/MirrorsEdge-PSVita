@@ -332,6 +332,7 @@ bool trace_move(World& w, CollisionWorld* cw, Object* pawn, const Vec3& start,
     const auto filter = blocking_volume_trace_filter(pawn);
     auto query = pawn_collision_query(w, pawn, filter, s.sweep_batch);
     query.retail_move_extent = retail;
+    query.td_move_extent = td_move;
     // 00C1231A adds TRACE_Material (0x800) for MOVE_Material (4).
     if (td_move && (move_flags & 4)) query.material = true;
     if (use_retail_extent && w.get_byte(pawn, "Physics") == PHYS_Slide) {
@@ -3341,7 +3342,7 @@ CollisionWorld* movement_collision_for(const Vec3&) { return movement_collision(
 bool GeometryCollisionWorld::sweep_cylinder(const Vec3& start, const Vec3& end, float radius,
                                             float half_height, SweepHit* hit,
                                             const Vec3* requested_delta, const LineTraceQuery* query) {
-    const float r = radius * (query && query->retail_move_extent ? kRetailMoveExtentScale : 0.70710678f);
+    const float r = movement_sweep_radius(radius, query);
     CollisionHit h = geometry.line_trace(start, end, Vec3{r, r, half_height}, nullptr, -2.f,
                                          true, SweepContact::Blocking, requested_delta, query);
     if (!h.hit) return false;

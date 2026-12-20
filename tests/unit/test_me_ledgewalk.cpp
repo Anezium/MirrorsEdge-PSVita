@@ -140,7 +140,13 @@ void check_ledgewalk(const char* data, const char* alc, int hz) {
         CHECK(yaw_error() > 0 && yaw_error() < initial && w.get_bool(move, "bUsePreciseRotation"));
         play(forward, 2*hz/3 - hz/4);
         CHECK(state() == 30 && !pending() && !w.get_bool(move, "bUsePreciseRotation"));
-        CHECK_NEAR(pos().x, w.get_vec(volume, "Start").x, .1);
+        if (volume == short_ledge) {
+            // 0120ABC5 sweeps the correction. The projecting wall at
+            // X=-8413.958 stops R30 before it can reach the spline.
+            const float contact = -8413.958f + actor_shape(w, pawn).half_extent.x;
+            CHECK_NEAR(pos().x, contact + .1f, .1f);
+            CHECK(pos().x >= contact);
+        } else CHECK_NEAR(pos().x, w.get_vec(volume, "Start").x, .1);
         CHECK_NEAR(pos().y, entry.y, .1);
         CHECK_NEAR(w.get_float(move, "StrafeSpeed"), 0, .01);
         CHECK_NEAR(yaw_error(), 0, 1);
@@ -234,16 +240,36 @@ void check_ledgewalk(const char* data, const char* alc, int hz) {
     CHECK(w.get_object(move, "Volume") == long_ledge && controller() == "PlayerWalking");
 
     // The short brush is reached by turning to face its near endpoint.
-    restart();
-    const auto end = w.get_vec(short_ledge, "End");
-    const float aim[]{end.x-pos().x, end.y-pos().y, 0};
-    int32_t target[3];
-    vector_to_rot(aim, target);
-    for (int i = 0; i < 2*hz && int16_t(w.get_rot(pc, "Rotation").yaw) < target[1]; ++i) play(look);
-    play({}, hz/5);
-    approach(short_ledge);
-    for (int i = 0; i < 3*hz && !pending(); ++i) play(right);
-    leave(right);
+    auto enter_short = [&] {
+        restart();
+        const auto end = w.get_vec(short_ledge, "End");
+        const float aim[]{end.x-pos().x, end.y-pos().y, 0};
+        int32_t target[3];
+        vector_to_rot(aim, target);
+        for (int i = 0; i < 2*hz && int16_t(w.get_rot(pc, "Rotation").yaw) < target[1]; ++i) play(look);
+        play({}, hz/5);
+        approach(short_ledge);
+        const auto entry = pos();
+        play(right, hz/4);
+        CHECK(pos().y > -2653.f && state() == 30 && active() == short_ledge);
+        CHECK_NEAR(pos().y - entry.y, 72.f * (hz/4) / hz, .1f);
+        CHECK_NEAR(w.get_vec(pawn, "Velocity").y, 72.f, .01f);
+    };
+    enter_short();
+    // Once clear of the projection the pawn aligns with the spline.
+    // StaticMeshActor_332 at Y=-2516 extends to within 24 UU of it.
+    // Verify the obstruction and kDOP pullback on sustained right input.
+    play(right, 3*hz - hz/4);
+    CHECK_NEAR(pos().x, w.get_vec(short_ledge, "Start").x, .1);
+    CHECK_EQ(pawn_movement_info(pawn).last_wall_triangle, 153913);
+    CHECK_NEAR(pos().y, -2516.f - 30.f - .1f * 72.f/hz, .01f);
+    CHECK(state() == 30 && active() == short_ledge && !pending());
+    CHECK(challenge() == 34 && w.get_object(g.game, "LastCheckPoint") != cp);
+
+    // Reverse before the projection ends to leave by the open endpoint.
+    enter_short();
+    for (int i = 0; i < 3*hz && !pending(); ++i) play(left);
+    leave(left);
     CHECK(challenge() == 34 && w.get_object(g.game, "LastCheckPoint") != cp);
 
     // Approach the same wall from both sides of its normal. Once sliding
@@ -259,12 +285,13 @@ void check_ledgewalk(const char* data, const char* alc, int hz) {
             // riser from below. A straight run now stays on its top.
             auto drift = forward;
             drift.lx = 104;
-            play(drift, hz/6);
-            play(forward, hz - hz/6);
-            CHECK_NEAR(pos().z, 5850.f, .01);
-            drift.lx = 146;
-            for (int i = 0; i < 2*hz && pos().x < -8442.4f; ++i) play(drift);
-            play(forward, hz/5);
+            play(drift, hz/3);
+            // The nominal cylinder reaches the riser at -8449.56.
+            // Keep the approach on the deck until the wall slide settles.
+            drift.lx = 126;
+            play(drift, hz - hz/3);
+            CHECK_NEAR(pos().z, 5760.f + 90.f + 1.f + 2.15f, .01);
+            CHECK(pos().x < -8449.56f);
         } else play(forward, hz);
         const auto before = pos();
         play(forward);
@@ -276,26 +303,31 @@ void check_ledgewalk(const char* data, const char* alc, int hz) {
         CHECK_NEAR(v.y, 0, .1);
         CHECK(turn == 4 ? v.x < 0 : v.x > 0);
         if (turn == 3) {
+            const auto body = actor_shape(w, pawn).half_extent;
+            LineTraceQuery query;
+            query.td_move_extent = true;
             // Locate the riser from this approach, then probe either side
             // of its lip by one 60 Hz tick of tangential travel.
-            const auto body = actor_shape(w, pawn).half_extent;
             auto sweep = [&](Vec3 from, Vec3 to) {
                 SweepHit out;
-                CHECK(session.collision.sweep_cylinder(from, to, body.x, body.z, &out));
+                CHECK(session.collision.sweep_cylinder(from, to, body.x, body.z, &out, nullptr, &query));
                 return out;
             };
             const auto side = sweep(before, {before.x + 4.f, before.y, before.z});
             CHECK(side.actor && side.normal.x < -.99f);
+            // Raw contacts exclude the 1 UU component pullback and
+            // 2.15 UU walking clearance (00DBB04D, 012BFD2E).
+            const float deck = before.z - (1.f + 2.15f);
             auto drop = [&](float offset, float lift) {
                 const float x = side.location.x + offset;
-                return sweep({x, before.y, before.z + lift}, {x, before.y, before.z - 1.f});
+                return sweep({x, before.y, before.z + lift}, {x, before.y, deck - 1.f});
             };
             const auto top = drop(.022f, 37.f);
             CHECK(top.actor == side.actor && top.normal.z > .99f);
-            CHECK_NEAR(top.location.z - before.z, 32.f, .01);
-            CHECK_NEAR(drop(0.f, 37.f).location.z, before.z, .01);  // flush after a wall hit
-            CHECK_NEAR(drop(-.022f, 37.f).location.z, before.z, .01);
-            CHECK_NEAR(drop(.022f, 4.f).location.z, before.z, .01);  // already below the lip
+            CHECK_NEAR(top.location.z - deck, 32.f, .01);
+            CHECK_NEAR(drop(0.f, 37.f).location.z, deck, .01);  // flush after a wall hit
+            CHECK_NEAR(drop(-.022f, 37.f).location.z, deck, .01);
+            CHECK_NEAR(drop(.022f, 4.f).location.z, deck, .01);  // already below the lip
 
             // Climb before steering diagonally. A bigger lateral input
             // would hide a stall at the wall with the stick held forward.
@@ -303,7 +335,7 @@ void check_ledgewalk(const char* data, const char* alc, int hz) {
             CHECK_NEAR(pos().z - before.z, 32.f, .01);
             CHECK(pawn_movement_info(pawn).on_floor && w.get_vec(pawn, "Velocity").x > 0.f);
             auto diagonal = forward;
-            diagonal.lx = 192;
+            diagonal.lx = 176;
             for (int i = 0; i < 2*hz && state() == 1; ++i) play(diagonal);
             CHECK(pos().z > before.z && state() == 30 && active() == long_ledge);
         } else if (turn == 2) {

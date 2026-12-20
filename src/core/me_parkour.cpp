@@ -2986,8 +2986,12 @@ void advance_ledgewalk(World& w, Object* pawn, Object* move, Object* volume,
     LineTraceQuery query{};
     query.filter = &filter;
     SweepHit hit;
-    if (collision_world()->sweep_cylinder(pos, end, extent.x, extent.z, &hit, &delta, &query))
-        end = hit.location;
+    // 0120ABC5 uses MoveActor for the spline correction as well.
+    query.td_move_extent = true;
+    if (collision_world()->sweep_cylinder(pos, end, extent.x, extent.z, &hit, &delta, &query)) {
+        me_trace::component_contact(hit, pos, end, extent);
+        end = plus(pos, times(delta, hit.time));
+    }
     w.set_vec(pawn, "Location", end);
 }
 }  // namespace

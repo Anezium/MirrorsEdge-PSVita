@@ -996,7 +996,8 @@ static void check_sp00_roof_run(const char* data, const char* alc, int hz, float
     const float old_line = pos.y - 14.f;
     pos.y = old_line - (30.f - 30.f * .70710678f);
     LineTraceQuery query;
-    query.retail_move_extent = true;
+    query.td_move_extent = true;
+    CHECK_EQ(movement_sweep_radius(30.f, &query), 30.f);
     auto duct_hit = [&](float y, SweepHit& hit) {
         return session.collision.sweep_cylinder({950.f, y, 5824.15f}, {1300.f, y, 5824.15f},
                                                 30.f, 61.f, &hit, nullptr, &query);

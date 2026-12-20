@@ -113,6 +113,7 @@ struct Course {
         // The fall from the fence can catch the lip of the planks
         // after a checkpoint restart. Pull up with a fresh press of L.
         for (int i = 0; i < hz * 4 && pawn().y < -6350 && move() != 3; ++i) hold(1, 0, 0);
+        CHECK_EQ(move(), 3);
         if (move() == 3) {
             hold(hz * 3 / 2);  // let the hard-catch animation finish
             hold(hz / 4, MeL1, 0);
@@ -131,8 +132,12 @@ struct Course {
         hold(22, 0, 128, 255);
         hold(16);
         CHECK_EQ(challenge(), 3);
-        run_y(-7688);
+        // #14776 quantizes the vault range to whole units. At 40 Hz
+        // take off one or two strides later so both attempts reach the
+        // plank before dropping below the grab height after Move 14.
+        run_y(-7668);
         hold(15, MeL1, 0);
+        CHECK_EQ(move(), 9);
         hold(45, 0, 0);
         jump_to_shelf();
         const auto* cp = w.get_object(g.game, "LastCheckPoint");
@@ -351,7 +356,9 @@ TEST(me_celeste_sp00_drop_and_camera_from_checkpoint) {
         r.hold(14);
         // With a full sprint from rest the player can now land on top
         // directly. Build speed more gradually to exercise the grab.
-        r.hold(32, 0, 44);
+        // Reach the wall while still airborne at (-318,-6096) so
+        // #15418 selects the wall run before the checkpoint reset.
+        r.hold(32, 0, 43);
         for (int i = 0; i < 100 && r.pawn().x > -150.f; ++i) r.hold(1, 0, 0);
         r.hold(36, MeL1, 0);
         const auto* cp = r.w.get_object(r.g.game, "LastCheckPoint");
@@ -424,8 +431,16 @@ TEST(me_celeste_sp00_direct_approach_30hz) {
         r.hold(16, 0, 128, 255);
         r.hold(12);
         CHECK_EQ(r.challenge(), 3);
-        r.run_y(-7688);
-        r.hold(13, MeL1, 0);
+        // Begin the jump before the rail is in standing vault range.
+        // #14776@948 uses the airborne reference Z. From the deck the
+        // 9th fall step still leaves 4.868 UU vertically, so 011FD79D
+        // consumes the remaining .001465 XY before #14828@1274.
+        r.run_y(-7758);
+        r.hold(1, MeL1, 0);
+        CHECK_EQ(r.move(), 11);
+        r.hold(12, MeL1, 0);
+        CHECK_EQ(r.move(), 9);
+        CHECK_EQ(r.w.get_byte(r.g.pawn, "Physics"), 2);
         r.hold(23, 0, 0);
         r.jump_to_shelf();
         r.hold(11, MeL1, 0);

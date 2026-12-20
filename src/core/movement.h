@@ -152,6 +152,12 @@ constexpr float kDefaultAirControl = 0.05f;
 bool retail_extent_enabled();
 void set_retail_extent(bool enabled);
 constexpr float kRetailMoveExtentScale = 1.001f;
+// GOG 00C123E2..FE passes 00B9384F..64's (R,R,H) directly to the trace.
+// The 1.001 scale belongs to the separate Alice retail extent profile.
+inline float movement_sweep_radius(float radius, const LineTraceQuery* query) {
+    if (query && query->td_move_extent) return radius;
+    return radius * (query && query->retail_move_extent ? kRetailMoveExtentScale : .70710678f);
+}
 inline Vec3 retail_movement_extent(float radius, float height) {
     const float r = radius * kRetailMoveExtentScale;
     return {r, r, height};

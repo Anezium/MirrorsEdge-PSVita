@@ -949,7 +949,7 @@ bool LevelCollisionWorld::point_check(const Vec3& at,const Vec3& extent,Collisio
 }
 bool LevelCollisionWorld::sweep_cylinder(const Vec3& a,const Vec3& b,float r,float h,SweepHit* out,
                                          const Vec3* requested_delta, const LineTraceQuery* query) {
-    r *= query && query->retail_move_extent ? kRetailMoveExtentScale : .70710678f;
+    r = movement_sweep_radius(r, query);
     const auto hit = trace(a, b, {r, r, h}, nullptr, -2.f, true, SweepContact::Blocking,
                            requested_delta, query);
     sweep_hit(hit, out);
