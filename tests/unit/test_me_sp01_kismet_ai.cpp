@@ -9,6 +9,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "core/animtree.h"
 #include "core/kismet.h"
 #include "core/me_ai.h"
 #include "core/me_navigation.h"
@@ -505,6 +506,89 @@ TEST(me_sp01_bot_patrol_orders_and_visibility) {
         w.set_object(bot, "BlockingPawn", w.get_object(peer, "Pawn"));
         me_check_bot_fire(w, bot);
         CHECK(!w.get_bool(bot, "bIsOkToFire") && !w.get_bool(bot, "bHasLineOfFire"));
+    });
+}
+
+TEST(me_sp01_bot_animation_actions_wait_for_the_cast) {
+    for (int hz : {30, 60}) patrol_case([hz](World& w, sp01::Session& s, Object*) {
+        auto& k = *w.kismet();
+        PadSample pad;
+        pad.dt = 1.f / hz;
+        auto ticks = [&](int count) {
+            for (int i = 0; i < count; ++i) CHECK(s.tick(pad));
+        };
+        // Use the factories and linked variables in Edge_Pt2_Spt. Both outputs
+        // feed the patrol switch. Only Finished feeds the roof switch.
+        for (int id : {8169, 8157, 8172, 8171, 8164}) CHECK(k.activate_input(pt2(w, id), 0));
+        ticks(hz);
+        auto* stairs = pt2(w, 8145);
+        auto* roof = pt2(w, 8132);
+        int patrol_ends = 0, swat_ends = 0;
+        s.set_action_observer([&](Object* node, int) {
+            if (node == stairs) ++patrol_ends;
+            if (node == roof) ++swat_ends;
+        });
+        struct Take { int action, variable; };
+        const Take takes[]{{8182,8521}, {8175,8522}, {8176,8523}, {8181,8524},
+                           {8178,8421}, {8179,8483}, {8180,8484}, {8177,8485}};
+        auto actor = [&](int variable) {
+            auto* p = w.get_object(pt2(w, variable), "ObjValue");
+            if (!w.is_live(p)) throw std::runtime_error("missing SP01 animation target " + std::to_string(variable));
+            return p;
+        };
+        for (const auto& take : takes) {
+            auto* op = pt2(w, take.action);
+            auto* pawn = actor(take.variable);
+            CHECK(k.activate_input(op, 0));
+            const auto start = w.get_vec(op, "PawnLocation");
+            const auto pos = w.get_vec(pawn, "Location");
+            CHECK_NEAR(pos.x, start.x, .01f);
+            CHECK_NEAR(pos.y, start.y, .01f);
+            CHECK_NEAR(pos.z, start.z, .01f);
+            CHECK_EQ(w.get_rot(pawn, "Rotation").yaw, w.get_rot(op, "PawnRotation").yaw);
+        }
+        ticks(hz);
+        for (const auto& take : takes) {
+            auto* pawn = actor(take.variable);
+            auto* slot = w.get_object(pawn, "CustomCannedNode3p");
+            auto* tree = slot ? animtree_runtime_for_object(w, slot) : nullptr;
+            auto* seq = tree ? tree->custom_sequence(slot) : nullptr;
+            CHECK(seq && w.get_bool(seq, "bPlaying"));
+            CHECK(tree && tree->played_animation(slot) == w.get_name(pt2(w, take.action), "AnimationName"));
+            CHECK_EQ(w.get_byte(pawn, "MovementState"), 74);
+            CHECK(w.get_bool(pawn, "bIsUsingRootMotion"));
+            CHECK(!w.get_bool(pawn, "bCollideWorld"));
+            CHECK(!w.get_bool(pawn, "bBlockActors"));
+        }
+        ticks(2 * hz);
+        CHECK_EQ(patrol_ends, 0);
+        CHECK_EQ(swat_ends, 0);
+        // pc3 has advanced along +X. The mesh-space forward axis is +Z.
+        const auto pos = w.get_vec(actor(8524), "Location");
+        CHECK_NEAR(pos.x, -9083.f, 12.f);
+        CHECK_NEAR(pos.z, 6239.f, 2.f);
+        ticks(4 * hz);
+        CHECK_EQ(patrol_ends, 4);
+        CHECK_EQ(swat_ends, 4);
+        for (const auto& take : takes) {
+            auto* pawn = actor(take.variable);
+            CHECK(!w.get_bool(pt2(w, take.action), "bStartedAnimation"));
+            CHECK(w.get_bool(pawn, "bCollideWorld"));
+            CHECK(w.get_bool(pawn, "bBlockActors"));
+        }
+        // A Stop during playback has exactly one terminal edge (Aborted).
+        // This reaches the patrol switch and must not reach the roof switch.
+        for (int id : {8182, 8178}) CHECK(k.activate_input(pt2(w, id), 0));
+        ticks(hz / 2);
+        for (int id : {8182, 8178}) {
+            CHECK(w.get_bool(pt2(w, id), "bStartedAnimation"));
+            CHECK(k.activate_input(pt2(w, id), 1));
+        }
+        ticks(hz / 2);
+        CHECK_EQ(patrol_ends, 5);
+        CHECK_EQ(swat_ends, 4);
+        for (int id : {8182, 8178}) CHECK(!w.get_bool(pt2(w, id), "bStartedAnimation"));
+        s.set_action_observer({});
     });
 }
 

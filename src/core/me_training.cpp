@@ -305,7 +305,39 @@ bool set_training_move(World& w, Object* pawn, uint8_t state) {
     }) && w.get_byte(pawn, "MovementState") == state;
 }
 
-}  // namespace
+bool place_animation_pawn(World& w, Object* action, Object* pawn) {
+    // PC 012594A7 passes (bTest=false, bNoCheck=true, bAttachedMove=false).
+    // The first SWAT take starts against the wall, before collision is disabled.
+    if (w.get_bool(action, "bOverridePosition") &&
+        !actor_animation_far_move(w, pawn, w.get_vec(action, "PawnLocation"))) return false;
+    if (w.get_bool(action, "bOverrideRotation")) {
+        const auto rotation = w.get_rot(action, "PawnRotation");
+        w.set_rot(pawn, "Rotation", rotation);
+        w.set_rot(pawn, "DesiredRotation", rotation);
+    }
+    return true;
+}
+
+bool configure_animation(World& w, Object* ai, Object* action, const char* event) {
+    return w.event_parms(ai, event, [&](Function* fn, uint8_t* args) {
+        for (auto* p : fn->own_props) {
+            if (!(p->prop_flags & CPF_Parm) || (p->prop_flags & CPF_ReturnParm)) continue;
+            const auto param = p->name == names().make("OverrideAll") ? names().make("bForcePlay") : p->name;
+            auto* source = action->cls->find_prop(param);
+            if (!source) throw VmError{"missing bot animation argument " + names().str(param)};
+            const auto* data = action->props + source->offset;
+            if (p->pk == PropKind::Bool && source->pk == PropKind::Bool)
+                bool_set(p, args + p->offset, bool_get(source, data));
+            else if (p->pk == PropKind::Int && source->pk == PropKind::Byte) {
+                const int32_t state = *data;
+                std::memcpy(args + p->offset, &state, sizeof state);
+            } else if (p->pk == source->pk && p->size() == source->size())
+                std::memcpy(args + p->offset, data, p->size());
+            else
+                throw VmError{"unexpected bot animation argument " + names().str(param)};
+        }
+    });
+}
 
 void start_me_training_anim(World& w, Object* action, Object* pawn) {
     w.set_bool(action, "bStartedAnimation", false);
@@ -314,39 +346,17 @@ void start_me_training_anim(World& w, Object* action, Object* pawn) {
     if (!w.is_live(ai) || w.get_object(ai, "myPawn") != pawn) return;
     if (w.get_byte(pawn, "MovementState") == kAnimationPlayback &&
         !set_training_move(w, pawn, kWalking)) return;
-    if (w.get_bool(action, "bOverridePosition") &&
-        !actor_checked_far_move(w, pawn, w.get_vec(action, "PawnLocation"))) return;
-    if (w.get_bool(action, "bOverrideRotation")) {
-        const auto rotation = w.get_rot(action, "PawnRotation");
-        w.set_rot(pawn, "Rotation", rotation);
-        w.set_rot(pawn, "DesiredRotation", rotation);
-    }
+    if (!place_animation_pawn(w, action, pawn)) return;
     // SetAnimationProperties configures TdMove_AnimationPlayback from
     // the authored action. SetMove then plays the actual custom slot and
     // the animation end event returns the pawn to walking.
-    if (!w.event_parms(ai, "SetAnimationProperties", [&](Function* fn, uint8_t* args) {
-            for (auto* p : fn->own_props) {
-                if (!(p->prop_flags & CPF_Parm) || (p->prop_flags & CPF_ReturnParm)) continue;
-                auto* source = action->cls->find_prop(p->name);
-                if (!source) throw VmError{"missing tutorial animation argument"};
-                const auto* data = action->props + source->offset;
-                if (p->pk == PropKind::Bool && source->pk == PropKind::Bool)
-                    bool_set(p, args + p->offset, bool_get(source, data));
-                else if (p->pk == PropKind::Int && source->pk == PropKind::Byte) {
-                    const int32_t state = *data;
-                    std::memcpy(args + p->offset, &state, sizeof state);
-                } else if (p->pk == source->pk && p->size() == source->size())
-                    std::memcpy(args + p->offset, data, p->size());
-                else
-                    throw VmError{"unexpected tutorial animation argument"};
-            }
-        })) return;
+    if (!configure_animation(w, ai, action, "SetAnimationProperties")) return;
     if (!set_training_move(w, pawn, kAnimationPlayback)) return;
     w.set_bool(action, "bStartedAnimation", true);
     w.set_bool(action, "bStoppedAnimation", false);
 }
 
-MeTrainingAnim update_me_training_anim(World& w, Object* action, bool stop) {
+MeActionAnim update_me_training_anim(World& w, Object* action, bool stop) {
     auto* game = w.get_object(w.world_info(), "Game");
     auto* ai = w.get_object(game, "AiTutorialController");
     auto* pawn = w.get_object(ai, "myPawn");
@@ -357,7 +367,7 @@ MeTrainingAnim update_me_training_anim(World& w, Object* action, bool stop) {
     if (w.is_live(pawn) && seq && w.get_bool(action, "bStartedAnimation") &&
         tree->played_animation(slot) == w.get_name(action, "AnimationName")) {
         if (w.get_byte(pawn, "MovementState") == kAnimationPlayback) {
-            if (!stop && w.get_bool(seq, "bPlaying")) return MeTrainingAnim::Playing;
+            if (!stop && w.get_bool(seq, "bPlaying")) return MeActionAnim::Playing;
             set_training_move(w, pawn, kWalking);
         }
         complete = !stop && !w.get_bool(seq, "bPlaying") &&
@@ -365,7 +375,101 @@ MeTrainingAnim update_me_training_anim(World& w, Object* action, bool stop) {
     }
     w.set_bool(action, "bStartedAnimation", false);
     w.set_bool(action, "bStoppedAnimation", true);
-    return complete ? MeTrainingAnim::Finished : MeTrainingAnim::Aborted;
+    return complete ? MeActionAnim::Finished : MeActionAnim::Aborted;
+}
+
+void bot_animation_collision(World& w, Object* pawn, bool enabled) {
+    // 012595B9 / 01259836. Keep bCollideActors so the pawn can still
+    // receive touches while the authored action owns its movement.
+    w.set_bool(pawn, "bCollideWorld", enabled);
+    w.set_bool(pawn, "bBlockActors", enabled);
+    w.set_bool(pawn, "bIgnoreEncroachers", true);
+    actor_refresh_collision_components(pawn);
+    w.event(pawn, "CollisionChanged");
+    actor_set_physics(w, pawn, enabled ? 1 : 4);
+}
+
+bool in_playback(World& w, Object* ai) {
+    const auto* frame = ai ? w.vm().current_state_frame(ai) : nullptr;
+    return frame && frame->state && frame->state->name == names().make("AnimationPlayback");
+}
+
+bool start_patrol_animation(World& w, Object* action, Object* pawn) {
+    auto* ai = w.get_object(pawn, "myController");
+    if (!w.is_live(ai) || w.get_object(ai, "myPawn") != pawn) return false;
+    auto* mesh = w.get_object(pawn, "Mesh");
+    auto* sets = w.prop_of(mesh, "AnimSets");
+    if (!sets || sets->pk != PropKind::Array || !prop_inner(sets) ||
+        prop_element_stride(prop_inner(sets)) != sizeof(Object*)) return false;
+    auto& list = *reinterpret_cast<ScriptArray*>(mesh->props + sets->offset);
+    const auto extra = apt::property(action, "AdditionalAnimSets");
+    for (int i = 0, n = extra.array().num; i < n; ++i) {
+        auto* set = extra.element(i).object();
+        if (!set || (list.num && static_cast<Object**>(list.data)[list.num - 1] == set)) continue;
+        const int idx = list.num;
+        array_resize(list, idx + 1, sizeof(Object*));
+        static_cast<Object**>(list.data)[idx] = set;
+    }
+    if (!place_animation_pawn(w, action, pawn)) return false;
+    if (w.get_bool(action, "bDisableCollision")) bot_animation_collision(w, pawn, false);
+    // OnStartCustomAnimation enters the controller state. Its script
+    // decides whether to interrupt another action and when to leave move 74.
+    if (configure_animation(w, ai, action, "OnStartCustomAnimation")) return true;
+    if (w.get_bool(action, "bDisableCollision")) bot_animation_collision(w, pawn, true);
+    return false;
+}
+}  // namespace
+
+void start_me_action_anim(World& w, Object* action, const std::vector<Object*>& targets) {
+    bool found = false;
+    for (auto* pawn : targets) {
+        if (!w.is_live(pawn) || !apt::is_a(pawn, "TdBotPawn")) continue;
+        if (apt::is_a(pawn, "TdBotPawn_Tutorial")) {
+            start_me_training_anim(w, action, pawn);
+            return;
+        }
+        found |= start_patrol_animation(w, action, pawn);
+    }
+    w.set_bool(action, "bStartedAnimation", found);
+    w.set_bool(action, "bStoppedAnimation", !found);
+}
+
+MeActionAnim update_me_action_anim(World& w, Object* action, bool stop) {
+    if (auto* controller = w.get_object(w.get_object(w.world_info(), "Game"), "AiTutorialController");
+        controller && apt::is_a(controller, "TdAI_Tutorial"))
+        return update_me_training_anim(w, action, stop);
+    const auto targets = apt::property(action, "Targets");
+    const int count = targets.array().num;
+    if (!w.get_bool(action, "bStartedAnimation")) {
+        w.set_bool(action, "bStoppedAnimation", false);
+        return MeActionAnim::Aborted;
+    }
+    bool interrupted = stop || !count;
+    bool active = false;
+    for (int i = 0; i < count; ++i) {
+        auto* pawn = targets.element(i).object();
+        auto* ai = w.is_live(pawn) ? w.get_object(pawn, "myController") : nullptr;
+        if (!w.is_live(ai) || w.get_object(ai, "myPawn") != pawn) {
+            interrupted = true;
+            continue;
+        }
+        if (in_playback(w, ai)) {
+            if (stop) w.event(ai, "OnStopCustomAnimation");
+            else active = true;
+        }
+        interrupted |= w.get_bool(ai, "bAnimationPlaybackInterrupted");
+    }
+    if (active) return MeActionAnim::Playing;
+    // Explicit Stop takes the alternate terminal branch at 012598F5.
+    if (!stop && w.get_bool(action, "bDisableCollision")) {
+        for (int i = 0; i < count; ++i) {
+            auto* pawn = targets.element(i).object();
+            if (w.is_live(pawn) && apt::is_a(pawn, "TdBotPawn")) bot_animation_collision(w, pawn, true);
+        }
+    }
+    w.set_bool(action, "bStartedAnimation", false);
+    w.set_bool(action, "bStoppedAnimation", false);
+    return interrupted ? MeActionAnim::Aborted : MeActionAnim::Finished;
 }
 
 void register_me_training_natives(Vm& vm) {

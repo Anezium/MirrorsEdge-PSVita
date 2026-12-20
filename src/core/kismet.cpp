@@ -1289,13 +1289,8 @@ bool Kismet::activate_input(Object* op, int input_index) {
         a.activated_frame = frame_;
         // TdHUD normally calls the fade delegate after the authored interval.
         if (kismet_class(op->cls).update_kind == KindTdFade) a.delay = kfloat(op, KFadeTime);
-        if (kismet_class(op->cls).update_kind == KindTdAIPlayAnimation && input_index == 0) {
-            for (auto* target : target_objs(op)) {
-                if (!target->is_a(lk_.find_class("TdGame.TdBotPawn_Tutorial"))) continue;
-                start_me_training_anim(world_, op, target);
-                break;
-            }
-        }
+        if (kismet_class(op->cls).update_kind == KindTdAIPlayAnimation && input_index == 0)
+            start_me_action_anim(world_, op, target_objs(op));
         if (seq) active_ops_[seq].push_back(a);
     } else {
         if (!is_a(op, gfx_open_class_) && kbool(op, KbAutoActivateOutputLinks) &&
@@ -3141,15 +3136,15 @@ void Kismet::run_native_update(Object* op, int input, float dt, bool* finished, 
     case KindAIMoveToActor:
         *finished = ai_move_to_actor_update(op, dt, produced_output);
         break;
-    case KindTdAIPlayAnimation:
-        if (world_.get_bool(op, "bStartedAnimation") || world_.get_bool(op, "bStoppedAnimation")) {
-            const auto state = update_me_training_anim(world_, op, input == 1);
-            if (state == MeTrainingAnim::Playing) break;
-            *produced_output = fire_output(op, state == MeTrainingAnim::Finished ? 0 : 1);
-            *finished = true;
-            break;
-        }
-        [[fallthrough]];
+    case KindTdAIPlayAnimation: {
+        const auto state = update_me_action_anim(world_, op, input == 1);
+        if (state == MeActionAnim::Playing) break;
+        // A terminal action emits exactly one impulse, even when both
+        // outputs feed the same switch. An idle Stop is never a success.
+        *produced_output = fire_output(op, state == MeActionAnim::Finished ? 0 : 1);
+        *finished = true;
+        break;
+    }
     case KindOther:
     default:
         if (latent(op)) {

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <vector>
+
 namespace amr {
 class Vm;
 class World;
@@ -14,7 +16,7 @@ void tick_me_melee(World& world, Object* pawn);
 bool advance_me_training_root(World& world, Object* pawn, Object* node,
                               const AnimSequence& sequence, float previous, float current);
 
-enum class MeTrainingAnim { Playing, Finished, Aborted };
-void start_me_training_anim(World& world, Object* action, Object* pawn);
-MeTrainingAnim update_me_training_anim(World& world, Object* action, bool stop);
+enum class MeActionAnim { Playing, Finished, Aborted };
+void start_me_action_anim(World& world, Object* action, const std::vector<Object*>& targets);
+MeActionAnim update_me_action_anim(World& world, Object* action, bool stop);
 }  // namespace amr

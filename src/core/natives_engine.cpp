@@ -6034,18 +6034,18 @@ void n_IsLocallyControlled(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     World& w = W(vm, f);
     Object* c = pawn_controller(w, self, opt);
     bool local = false;
-    if (c && c->props)
+    // PC APawn::IsLocallyControlled (00F2E010) accepts a possessed
+    // pawn in standalone mode. An AI controller's Player references the
+    // opposing pawn. Testing that field for LocalPlayer disables its root.
+    if (vm.me_state && w.world_info() && w.get_byte(w.world_info(), "NetMode") == 0)
+        local = w.get_object(self, "Controller") != nullptr;
+    else if (c && c->props)
         if (Property* p = class_prop(c, "Player")) {
             Object* player = nullptr;
             if (p->pk == PropKind::Object) std::memcpy(&player, c->props + p->offset, sizeof player);
             Class* lp = vm.linker().find_class("Engine.LocalPlayer");
             local = player && (!lp || player->is_a(lp));
         }
-    // SP00's locally simulated partner owns both its movement and root
-    // rotation. Its controller's Player is the opponent, not a LocalPlayer.
-    if (!local && vm.me_state && c && c->cls == vm.linker().find_class("TdGame.TdAI_Tutorial") &&
-        w.get_byte(self, "Role") == 3 && w.get_object(c, "Pawn") == self)
-        local = true;
     // TdPawn.Tick calls this once after RegenerateHealth and before physics.
     // Other callers, including TdPlayerPawn.Tick's two queries, are pure.
     if (local && vm.me_state && f.object == self && f.node && f.node->name == names().make("Tick") &&
@@ -7212,6 +7212,10 @@ bool primitive_enable_force_translucency(World& w, Object* component, bool enabl
     w.set_float(component, "ForceTranslucencyBlendSpeed", proxy.rate);
     w.note_once("EnableForceTranslucency: host records component state without a translucency renderer");
     return true;
+}
+
+bool actor_animation_far_move(World& w, Object* actor, Vec3 destination) {
+    return far_move_actor(w, actor, destination, true, false);
 }
 
 bool actor_checked_far_move(World& w, Object* actor, Vec3 destination) {

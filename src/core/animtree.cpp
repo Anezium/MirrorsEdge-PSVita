@@ -2465,6 +2465,13 @@ void process_root_motion(AnimTreeRuntime::Impl* im, float dt) {
     if (translation) std::memcpy(&accumulated, mesh->props + atom->offset + translation->offset, sizeof accumulated);
     Vec3 velocity{0, 0, 0};
     if (mode == kRmmAccel && im->td_player && !im->has_root_motion) recover_back_roll(im);
+    // Disabled-collision TdAIPlayAnimation takes movement from the rig.
+    // The accumulator holds mesh-space samples. Apply RotOrigin once,
+    // before component and pawn rotation, including the rig's +Z forward.
+    const bool playback = im->td_bot && mode == kRmmAccel &&
+                          world->get_byte(im->owner, "MovementState") == 74 &&
+                          !world->get_bool(im->owner, "bCollideWorld") &&
+                          world->get_object(im->owner, "Mesh") == mesh;
     if (im->has_root_motion && mode != kRmmIgnore) {
         Object* owner = im->owner;
         auto rotate = [](Rot3 r, Vec3 v) {
@@ -2474,7 +2481,8 @@ void process_root_motion(AnimTreeRuntime::Impl* im, float dt) {
                         v.x * x[2] + v.y * y[2] + v.z * z[2]};
         };
         auto scaled = [](Vec3 v, Vec3 s, float k) { return Vec3{v.x * s.x * k, v.y * s.y * k, v.z * s.z * k}; };
-        Vec3 delta = scaled(im->root_motion, cached_vec(im, mesh, "Scale3D"), cached_float(im, mesh, "Scale", 1.0f));
+        const auto motion = playback ? quat_rotate(im->mesh_to_comp, im->root_motion) : im->root_motion;
+        Vec3 delta = scaled(motion, cached_vec(im, mesh, "Scale3D"), cached_float(im, mesh, "Scale", 1.0f));
         delta = rotate(world->get_rot(mesh, "Rotation"), delta);
         if (owner) {
             delta = scaled(delta, cached_vec(im, owner, "DrawScale3D"), cached_float(im, owner, "DrawScale", 1.0f));
@@ -2487,9 +2495,19 @@ void process_root_motion(AnimTreeRuntime::Impl* im, float dt) {
     } else {
         accumulated = Vec3{0, 0, 0};
     }
+    // This action disables both world and pawn blocking. The walking
+    // integrator would project away the vertical part and PHYS_Flying
+    // would otherwise leave the entire delta for an unrelated future move.
+    if (playback && world->is_live(im->owner)) {
+        auto at = world->get_vec(im->owner, "Location");
+        world->set_vec(im->owner, "Location", {at.x + accumulated.x, at.y + accumulated.y,
+                                               at.z + accumulated.z});
+        world->set_vec(im->owner, "Velocity", velocity);
+        accumulated = {};
+    }
     if (translation) std::memcpy(mesh->props + atom->offset + translation->offset, &accumulated, sizeof accumulated);
     world->set_vec(mesh, "RootMotionVelocity", velocity);
-    if (mode == kRmmAccel && im->owner && world->is_live(im->owner) && world->pawn_class() &&
+    if (!playback && mode == kRmmAccel && im->owner && world->is_live(im->owner) && world->pawn_class() &&
         im->owner->is_a(world->pawn_class())) {
         tick_pawn(*world, im->owner, dt);
         tick_alice_special_move(*world, im->owner, dt);
