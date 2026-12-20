@@ -345,9 +345,12 @@ void Matinee::ensure_base_cache() {
     const int frame = world_.frame();
     const uint64_t rev = world_.actor_list_revision();
     const uint64_t vm_ops = vm_.stats().calls + vm_.stats().native_calls;
-    if (base_cache_valid_ && frame > 0 && base_cache_frame_ == frame &&
-        base_cache_rev_ == rev && base_cache_vm_ops_ == vm_ops) {
-        return;
+    if (base_cache_valid_ && base_cache_rev_ == rev) {
+        // ME Actor.Base is script-const. World::set_object invalidates on
+        // reassignment and the actor revision covers spawn/stream changes.
+        // Attached, physics and attachment flags are still read live.
+        if (vm_.me_state && p_base_ && (p_base_->prop_flags & CPF_Const)) return;
+        if (frame > 0 && base_cache_frame_ == frame && base_cache_vm_ops_ == vm_ops) return;
     }
     base_children_.clear();
     Class* last_cls = nullptr;

@@ -8,6 +8,7 @@
 #include "natives_gfx.h"
 #include "natives_kynapse.h"
 #include "kismet.h"
+#include "matinee.h"
 #include "me_training.h"
 #include "me_matinee.h"
 #include "me_navigation.h"
@@ -245,6 +246,10 @@ Object* World::get_object(Object* o, const char* n) {
 }
 void World::set_object(Object* o, const char* n, Object* v) {
     if (uint8_t* a = field(o, n, PropKind::Object)) {
+        if (vm_.me_state && (n[0] | 32) == 'b' && (n[1] | 32) == 'a' &&
+            names().make(n) == names().make("Base") && kismet_ && kismet_->matinee() &&
+            std::memcmp(a, &v, sizeof v) != 0)
+            kismet_->matinee()->invalidate_base_cache();
         std::memcpy(a, &v, sizeof v);
         if ((n[0] | 32) == 'c' && (n[1] | 32) == 'o') {
             static const uint32_t component = names().make("CollisionComponent").index;

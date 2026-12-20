@@ -45,6 +45,7 @@ public:
     // Engine.SeqAct_Interp natives.
     void checkpoint_capture(Object* op, CheckpointWriter& w) const;
     void checkpoint_clear() { directors_.clear(); plays_.clear(); invalidate_base_cache(); }
+    void invalidate_base_cache() { base_cache_valid_ = false; }
     void checkpoint_restore(Object* op, CheckpointReader& r);
     void advance_for_skip(Object* op, float threshold);
     // Single-player TdPlayerController queries and executes the same set of plays.
@@ -247,10 +248,9 @@ private:
     void set_actor_transform(Object* actor, const Vec3& loc, const Rot3& rot);
     void call_actor_event(Object* actor, const char* name);
 
-    // Cached Engine.Actor field offsets and per-frame reverse Base index so
+    // Cached Engine.Actor field offsets and a reverse Base index so
     // TrackMove updates do not rescan world.actors() for every moving actor.
     void ensure_actor_fields();
-    void invalidate_base_cache() { base_cache_valid_ = false; }
     void ensure_base_cache();
     Vec3 actor_loc(Object* actor);
     Rot3 actor_rot(Object* actor);
