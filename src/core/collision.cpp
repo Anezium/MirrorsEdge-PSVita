@@ -1040,10 +1040,33 @@ struct CollisionGeometry::InstancedMover {
     mutable alc3::Instance placed{};
 };
 
+// Stationary pawns repeat identical probes on a small set of placements.
+// Cache only the immutable mesh traversal, after all live group filters.
+// The incoming time and rank matter: traversal prunes against the best hit
+// so far. No object or cooked-data addresses survive in these records.
+struct CollisionGeometry::SweepCache {
+    struct Key {
+        Vec3 start, dir, extent;
+        float min_z, best;
+        uint32_t best_rank, instance, eligible, mode;
+    };
+    static_assert(sizeof(Key) == 15 * sizeof(uint32_t), "compare exact query bits without padding");
+    struct Entry {
+        Key key{};
+        uint32_t rank = UINT32_MAX;
+        float time, depth;
+        Vec3 normal;
+        int32_t triangle, ordinal;
+        CollisionSource source;
+    };
+    Entry slots[32]{};
+};
+
 CollisionGeometry::CollisionGeometry() = default;
 CollisionGeometry::~CollisionGeometry() = default;
 
 void CollisionGeometry::clear() {
+    sweep_cache_.reset();
     moving_brushes_.clear();
     replacement_meshes_.clear();
     instanced_movers_.clear();
@@ -1500,6 +1523,19 @@ bool slab_test(const Vec3& bmin, const Vec3& bmax, const Vec3& start, const Slab
 // inward and prune the triangle that should win an equal-time tie.
 bool blocking_node(const Vec3& lo, const Vec3& hi, const Vec3& extent,
                    const Vec3& start, const SlabDirection& slabs, float best) {
+    // Floor probes have only one moving slab. Keep the two rounded
+    // subtractions and the original parallel threshold on every axis.
+    if (slabs.parallel[0] && slabs.parallel[1]) {
+        if ((lo.x - start.x) - extent.x > 0.f || (hi.x - start.x) + extent.x < 0.f ||
+            (lo.y - start.y) - extent.y > 0.f || (hi.y - start.y) + extent.y < 0.f) return false;
+        const float low = (lo.z - start.z) - extent.z;
+        const float high = (hi.z - start.z) + extent.z;
+        if (slabs.parallel[2]) return !(low > 0.f || high < 0.f) && 0.f <= best + 4e-6f;
+        float near = low * slabs.inverse[2], far = high * slabs.inverse[2];
+        if (near > far) std::swap(near, far);
+        near = std::max(0.f, near);
+        return near <= std::min(1.f, far) && near <= best + 4e-6f;
+    }
     float near;
     return slab_test(sub(sub(lo, start), extent), add(sub(hi, start), extent),
                      v3(0, 0, 0), slabs, 1.0f, &near) && near <= best + 4e-6f;
@@ -1664,19 +1700,24 @@ bool blocking_sweep(const Vec3& start, const Vec3& motion, const Vec3& extent,
     float enter = 0.0f, leave = 1.0f;       // of the blocked region, in move fractions
     float nearest = -1e30f, nearest_speed = 0.0f, face = 0.0f;
     Vec3 nearest_normal = normal;
-    // The plane whose limit the move reaches last is where it becomes blocked.
-    int limiting = -1;
+    // Only the front, last limiting and horizontal planes survive
+    // clipping. Keep those three instead of writing every edge to a stack array.
+    bool limiting = false;
     struct Plane {
         Vec3 normal;
         float clearance, speed;
-    } planes[2 + 3 * 3 + 6 + 1];  // Faces, edge bevels, bounds, horizontal wall plane.
-    int count = 0;
+    } front{}, last{}, horizontal{};
+    bool first = true;
     bool near_side = false;
-    auto decide = [&](const Vec3& n, const Vec3& anchor, float support) {
+    auto decide = [&](const Vec3& n, const Vec3& anchor, float support, Plane* save = nullptr) {
         // Positive clearance: the box starts that far outside this plane.
         const float clearance = dot(n, sub(start, anchor)) - support;
         const float speed = dot(n, motion);
-        if (count == 0) face = clearance;
+        if (first) {
+            first = false;
+            face = clearance;
+            front = {n, clearance, speed};
+        }
         if (clearance > nearest) {
             nearest = clearance;
             nearest_speed = speed;
@@ -1688,7 +1729,8 @@ bool blocking_sweep(const Vec3& start, const Vec3& motion, const Vec3& extent,
             const float tt = room / -speed;
             if (tt > enter) {
                 enter = tt;
-                limiting = count;
+                limiting = true;
+                last = {n, clearance, speed};
             }
         } else if (speed > 0.0f) {
             const float tt = -room / speed;
@@ -1704,7 +1746,7 @@ bool blocking_sweep(const Vec3& start, const Vec3& motion, const Vec3& extent,
             if (!drop || clearance >= -slack) return false;
             near_side = true;
         }
-        planes[count++] = Plane{n, clearance, speed};
+        if (save) *save = {n, clearance, speed};
         return enter < leave;
     };
     if (!expanded_triangle_planes(extent, a, b, c, normal, decide, box_axes)) return false;
@@ -1714,14 +1756,12 @@ bool blocking_sweep(const Vec3& start, const Vec3& motion, const Vec3& extent,
     // bound of the grown triangle, and it measures such a wall at the box's
     // side. It takes part in the decision only.
     const float flat = normal.x * normal.x + normal.y * normal.y;
-    int flat_plane = -1;
     if (flat > 1e-6f) {
         const Vec3 side = normalize(v3(normal.x, normal.y, 0.0f));
         const float da = 0.f, db = dot(side, sub(b, a)), dc = dot(side, sub(c, a));
         const Vec3& anchor = da >= db && da >= dc ? a : db >= dc ? b : c;
-        flat_plane = count;
         if (!decide(side, anchor,
-                    std::fabs(extent.x * side.x) + std::fabs(extent.y * side.y)))
+                    std::fabs(extent.x * side.x) + std::fabs(extent.y * side.y), &horizontal))
             return false;
     }
     // At the edge of a sloping plank a box corner can be below the
@@ -1751,19 +1791,16 @@ bool blocking_sweep(const Vec3& start, const Vec3& motion, const Vec3& extent,
     const bool edge = nearest_speed < 0.0f;
     Vec3 stop = edge ? nearest_normal : normal;
     float when = 0.0f, inside = edge ? -nearest : -face;
-    if (limiting >= 0) {
-        const Plane& last = planes[limiting];
+    if (limiting) {
         stop = last.normal;
         when = last.clearance > 0.0f ? last.clearance / -last.speed : 0.0f;
         inside = -(last.clearance + last.speed * when);
     }
-    const Plane& front = planes[0];
     if (front.speed < 0.0f) {
         const float reach = std::max(when, front.clearance / -front.speed);
         float on_face = front.clearance + front.speed * reach;
-        if (flat_plane >= 0)
-            on_face = std::max(on_face,
-                               planes[flat_plane].clearance + planes[flat_plane].speed * reach);
+        if (flat > 1e-6f)
+            on_face = std::max(on_face, horizontal.clearance + horizontal.speed * reach);
         // A horizontal move can start on that same bevel. Promoting
         // the adjacent, steeper face through the whole skin turns a
         // supported box into a wall hit on the very next step.
@@ -1885,6 +1922,7 @@ bool CollisionGeometry::nearby_instances(const Vec3& center, const Vec3& span, u
 }
 
 void CollisionGeometry::bind_instanced_movers() {
+    sweep_cache_.reset();
     instanced_movers_.clear();
     instanced_mover_mask_.clear();
     if (!instanced_) return;
@@ -2057,6 +2095,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                                                 alc3::ProjectionCache* projections) const {
     const Vec3& motion = requested_delta ? *requested_delta : dir;
     const auto& view = *instanced_;
+    if (candidates && !candidate_count && !view.tile_count && instanced_movers_.empty()) return {};
     CollisionHit hit;
     float best = 1.0f;
     uint32_t best_rank = UINT32_MAX;
@@ -2106,6 +2145,9 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
             }
             if (!(time >= 0.0f && time < 1.0f)) return false;
         }
+        // Most leaf triangles fail culling or clipping. Only fetch the
+        // packed 24-bit traversal rank for an actual intersection.
+        if (mesh_triangle >= 0) rank = alc3::rank_at(view.rank, rank);
         const bool closer = time < best || (time == best && rank < best_rank);
         if (!closer && !collect) return false;
         if (point || (ray && !filter_normal)) normal = normalize(cross(sub(b, a), sub(c, a)));
@@ -2176,7 +2218,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                 const auto source = CollisionSource(tri.source);
                 const bool reverse = reverse_pc_faces &&
                     (source == CollisionSource::StaticMesh || source == CollisionSource::Convex);
-                const uint32_t rank = alc3::rank_at(view.rank, in.rank + i);
+                const uint32_t rank = in.rank + i;
                 const auto& group = level_groups_[in.groups[tri.source]];
                 const bool box_axes = pc_body && source == CollisionSource::Convex;
                 if (cache) {
@@ -2193,12 +2235,52 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
             }
             return false;
         };
+        SweepCache::Entry* memo = nullptr;
+        // Only the short-sweep window supplies projections. Its placements
+        // are static and trace_level passes the requested motion as dir.
+        // Multi-hit collectors and moving instances always visit the mesh.
+        if (projections && !bounds_checked && !collect && !point) {
+            if (!sweep_cache_) sweep_cache_ = std::make_unique<SweepCache>();
+            const uint32_t index = uint32_t(&in - view.instances);
+            const uint32_t mode = (uint32_t(contact) << 4) | (uint32_t(cull) << 3) |
+                (uint32_t(reverse_pc_faces) << 2) | (uint32_t(pc_body) << 1) |
+                uint32_t(query && query->retail_kdop);
+            const SweepCache::Key key{start, dir, extent, min_z, best, best_rank, index, eligible, mode};
+            const uint32_t hash = vertex_hash(float_bits(start.x), float_bits(start.y), float_bits(start.z)) ^
+                                  (index * 0x9e3779b1u) ^ float_bits(dir.z);
+            memo = &sweep_cache_->slots[hash >> 27];
+            // eligible is nonzero, so a zero-initialized key cannot match.
+            if (std::memcmp(&memo->key, &key, sizeof key) == 0) {
+                if (memo->rank != UINT32_MAX) {
+                    const auto& group = level_groups_[in.groups[uint8_t(memo->source)]];
+                    best = memo->time;
+                    best_rank = memo->rank;
+                    hit = {true, best, add(start, mul(dir, best)), memo->normal,
+                           group.actor, group.component, memo->source, memo->triangle};
+                    hit.depth = memo->depth;
+                    hit.mesh_triangle = memo->ordinal;
+                }
+                return false;
+            }
+            memo->key = key;
+            memo->rank = UINT32_MAX;
+        }
         // Validation requires project(root) to enclose the tested instance
         // box. Movers use project(root) itself under the captured pose.
-        return visit_alc3<true>(view.nodes + mesh.node,
+        const bool stop = visit_alc3<true>(view.nodes + mesh.node,
             [&](const alc3::Box& box) {
                 return cache ? cache->project(in, box) : in.project(box);
             }, intersects, triangles);
+        if (memo && (best != memo->key.best || best_rank != memo->key.best_rank)) {
+            memo->rank = best_rank;
+            memo->time = best;
+            memo->depth = hit.depth;
+            memo->normal = hit.normal;
+            memo->triangle = hit.triangle;
+            memo->ordinal = hit.mesh_triangle;
+            memo->source = hit.source;
+        }
+        return stop;
     };
     if (candidates) {
         for (size_t i = 0; i < candidate_count; ++i)
@@ -3524,6 +3606,7 @@ size_t collision_collection_matrices(Object* collection_actor, std::vector<float
 
 
 void CollisionGeometry::remove_objects(const std::unordered_set<Object*>& removed) {
+    sweep_cache_.reset();
     replacement_meshes_.erase(std::remove_if(replacement_meshes_.begin(), replacement_meshes_.end(),
         [&](const auto& mesh) { return removed.count(mesh.first) || removed.count(mesh.first->outer); }),
         replacement_meshes_.end());
