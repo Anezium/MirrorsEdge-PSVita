@@ -539,21 +539,23 @@ struct Cook {
                << " sections=" << source.sections.size() << " bytes=" << runtime.file_bytes << '\n';
     }
 
-    void tutorial_weapons() {
-        auto* bot = lk.find_class("TdGame.AITemplate_Tutorial");
-        const auto path = string_property(bot ? bot->cdo : nullptr, "MainWeaponClass");
-        auto* type = path.empty() ? nullptr : lk.find_class(path);
+    template<size_t N>
+    void weapons(const char* const (&templates)[N]) {
         std::set<Object*> seen;
-        for (auto* key : {"Mesh1p", "Mesh3p"}) {
-            auto* component = object_property(type ? type->cdo : nullptr, key);
-            auto* asset = object_property(component, "SkeletalMesh");
-            if (!exported_asset(asset))
-                throw std::runtime_error("missing tutorial weapon " + path + "." + key);
-            // Both views can reference one export. Keep the same stable
-            // package/serial identity as the textures in the live pack.
-            if (!seen.insert(asset).second) continue;
-            Part part{"weapon-" + asset_id(asset) + ".vsk", asset};
-            mesh(part);
+        for (const auto* name : templates) {
+            auto* bot = lk.find_class(name);
+            const auto path = string_property(bot ? bot->cdo : nullptr, "MainWeaponClass");
+            auto* type = path.empty() ? nullptr : lk.find_class(path);
+            for (auto* key : {"Mesh1p", "Mesh3p"}) {
+                auto* component = object_property(type ? type->cdo : nullptr, key);
+                auto* asset = object_property(component, "SkeletalMesh");
+                if (!exported_asset(asset))
+                    throw std::runtime_error(std::string("missing weapon on ") + name + ": " + path + "." + key);
+                // Both views and several templates can use a single export.
+                if (!seen.insert(asset).second) continue;
+                Part part{"weapon-" + asset_id(asset) + ".vsk", asset};
+                mesh(part);
+            }
         }
     }
 
@@ -800,6 +802,8 @@ int main(int argc, char** argv) try {
         // The bag has a separate 28-triangle section with a null slot.
         cook.mesh(bag, find_export_path(runtime.linker, "EngineMaterials.DefaultMaterial", "Engine"));
         cook.mesh(pigeon);
+        cook.active_texture_cap = 512;
+        cook.weapons(sp01::kArmedTemplates);
         cook.sp01_enemy_mesh_bytes = cook.mesh_bytes - before_mesh;
         cook.sp01_enemy_texture_bytes = cook.texture_bytes - before_texture;
         cook.report << "\nSP01 factory census patrol_head2=" << assets.patrol_head2_count
@@ -833,7 +837,7 @@ int main(int argc, char** argv) try {
     if (weapons_only) {
         Cook cook(runtime.linker, fs::path(data) / "game/TdGame/CookedPC", argv[3],
                   512, "SP00 tutorial weapons", false);
-        cook.tutorial_weapons();
+        cook.weapons({"TdGame.AITemplate_Tutorial"});
         std::puts(cook.report.str().c_str());
         return 0;
     }
@@ -843,7 +847,7 @@ int main(int argc, char** argv) try {
     Cook cook(runtime.linker, fs::path(data) / "game/TdGame/CookedPC", argv[2]);
     cook.actor(faith);
     cook.actor(celeste);
-    cook.tutorial_weapons();
+    cook.weapons({"TdGame.AITemplate_Tutorial"});
     cook.finish();
     return 0;
 } catch (const std::exception& e) {

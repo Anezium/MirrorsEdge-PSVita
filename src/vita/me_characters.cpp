@@ -68,43 +68,54 @@ void MeCharacters::bind_celeste(World& w) {
     if (runner && w.is_live(runner->component()->outer)) celeste_ = runner->component();
 }
 
-bool MeCharacters::load_weapons(World& w, const std::string& dir) {
-    auto* bot = w.linker().find_class("TdGame.AITemplate_Tutorial");
+Object* me_weapon_mesh(World& w, const char* bot_template, bool local) {
+    auto* bot = w.linker().find_class(bot_template);
     const auto path = apt::property(bot ? bot->cdo : nullptr, "MainWeaponClass").as<ScriptArray>(PropKind::Str);
     auto* type = path.data ? w.linker().find_class(str_get(path)) : nullptr;
+    auto* component = apt::property(type ? type->cdo : nullptr, local ? "Mesh1p" : "Mesh3p").object();
+    return w.get_object(component, "SkeletalMesh");
+}
+
+std::string me_weapon_file(Object* asset, const std::string& dir) {
+    return dir + "/weapon-" + asset->package->name() + "-" + std::to_string(asset->export_index + 1) + ".vsk";
+}
+
+bool load_me_weapon_mesh(World& w, Object* asset, const std::string& dir,
+                         AliceMesh& mesh, std::string& error) {
+    const auto file = me_weapon_file(asset, dir);
+    if (!load_alice_mesh(file, &mesh, &error, BindNormals::Authored)) return false;
+    for (const auto& texture : mesh.textures) {
+        VitaTextureChain chain;
+        if (!scan_vita_texture_chain(dir + "/" + texture + ".vtex", &chain, &error)) return false;
+    }
+    // Reading a retained native export consumes its bytes. Share
+    // this decode with the weapon's tree when the factory fires.
+    const auto* rig = animtree_cached_mesh(w.linker(), asset);
+    if (!rig || mesh.bones.size() != rig->bones.size() ||
+        !std::equal(mesh.bones.begin(), mesh.bones.end(), rig->bones.begin(),
+                    [](const auto& a, const auto& b) {
+                        return a.name == b.name && a.parent == b.parent;
+                    })) {
+        error = "incompatible weapon skeleton in " + file;
+        return false;
+    }
+    return true;
+}
+
+bool MeCharacters::load_weapons(World& w, const std::string& dir) {
     for (size_t i = 0; i < 2; ++i) {
-        auto* component = apt::property(type ? type->cdo : nullptr, i ? "Mesh3p" : "Mesh1p").object();
         auto& weapon = weapons_[i];
-        auto* asset = w.get_object(component, "SkeletalMesh");
+        auto* asset = me_weapon_mesh(w, "TdGame.AITemplate_Tutorial", i == 0);
         if (!asset || !asset->package || asset->export_index < 0) {
             weapon_warning_ = "missing AITemplate_Tutorial weapon mesh";
             return false;
         }
-        weapon.asset = asset;
-        if (i && asset == weapons_[0].asset) {
+        weapon_mesh_[i] = asset;
+        if (i && asset == weapon_mesh_[0]) {
             instance_meshes.push_back(instance_meshes[1]);
         } else {
-            const std::string file = dir + "/weapon-" + asset->package->name() + "-" +
-                                     std::to_string(asset->export_index + 1) + ".vsk";
             instance_meshes.push_back(int(npcs.size()));
-            auto& mesh = npcs.emplace_back();
-            if (!load_alice_mesh(file, &mesh, &weapon_warning_, BindNormals::Authored)) return false;
-            for (const auto& texture : mesh.textures) {
-                VitaTextureChain chain;
-                if (!scan_vita_texture_chain(dir + "/" + texture + ".vtex", &chain, &weapon_warning_))
-                    return false;
-            }
-            // Reading a retained native export consumes its bytes. Share
-            // this decode with the weapon's tree when the factory fires.
-            const auto* rig = animtree_cached_mesh(w.linker(), asset);
-            if (!rig || mesh.bones.size() != rig->bones.size() ||
-                !std::equal(mesh.bones.begin(), mesh.bones.end(), rig->bones.begin(),
-                            [](const auto& a, const auto& b) {
-                                return a.name == b.name && a.parent == b.parent;
-                            })) {
-                weapon_warning_ = "incompatible weapon skeleton in " + file;
-                return false;
-            }
+            if (!load_me_weapon_mesh(w, asset, dir, npcs.emplace_back(), weapon_warning_)) return false;
         }
         const auto bones = npcs[instance_meshes.back()].bones.size();
         weapon.pose.reserve(bones);
@@ -115,28 +126,41 @@ bool MeCharacters::load_weapons(World& w, const std::string& dir) {
 }
 
 void MeCharacters::capture_weapon(World& w, size_t index, Object* body, const Mat4& placement) {
+    auto& weapon = weapons_[index];
+    if (weapon.capture(w, body, index == 0, placement) == weapon_mesh_[index] &&
+        weapon.pose.size() == npcs[instance_meshes[index + 1]].bones.size())
+        visible[index + 1] = 1;
+}
+
+Object* MeWeaponPose::capture(World& w, Object* body, bool local, const Mat4& body_placement, bool refresh) {
+    const auto* saved_component = component_;
+    component_ = nullptr;
     auto* actor = w.get_object(body->outer, "Weapon");
-    if (!w.is_live(actor) || !w.actor_render_visible(actor)) return;
+    if (!w.is_live(actor) || !w.actor_render_visible(actor)) return nullptr;
     // The local pawn also has a Mesh3p attachment. Only the active weapon
     // mesh attached to the body being drawn belongs to this view.
     auto* component = apt::property(actor, "Mesh").object();
     const auto attachment = w.skeletal_attachment(component);
-    const bool local = index == 0;
     if (attachment.parent != body || attachment.socket.none() || w.get_bool(component, "HiddenGame") ||
         (w.get_bool(actor, "bHidden") && !w.get_bool(component, "bIgnoreOwnerHidden")) ||
         (local && w.get_bool(component, "bOwnerNoSee")) ||
         (!local && (w.get_bool(component, "bOnlyOwnerSee") || w.get_bool(actor, "bOnlyOwnerSee"))))
-        return;
-    auto& weapon = weapons_[index];
-    if (w.get_object(component, "SkeletalMesh") != weapon.asset) return;
+        return nullptr;
+    auto* asset = w.get_object(component, "SkeletalMesh");
+    if (!asset) return nullptr;
+    if (!refresh) {
+        if (saved_component != component || asset_ != asset) return nullptr;
+        component_ = component;
+        return asset;
+    }
     const auto* parent = w.find_animtree_runtime(body);
     const auto* tree = w.find_animtree_runtime(component);
     BoneXform socket;
     Vec3 socket_scale;
     if (!parent || !parent->render_socket_transform(attachment.socket, &socket, &socket_scale) ||
-        !tree || !tree->live_render_bones(&weapon.pose)) return;
+        !tree || !tree->live_render_bones(&pose)) return nullptr;
     const auto* rig = tree->mesh();
-    if (!rig || weapon.pose.size() != npcs[instance_meshes[index + 1]].bones.size()) return;
+    if (!rig || pose.size() != rig->bones.size()) return nullptr;
 
     // The socket lives in the parent's rendered mesh space. Apply the
     // child's component transform followed by its PC mesh import basis.
@@ -148,9 +172,15 @@ void MeCharacters::capture_weapon(World& w, size_t index, Object* body, const Ma
     const auto relative = scaled_transform({quat_from_rot(w.get_rot(component, "Rotation")),
                                             w.get_vec(component, "Translation")},
                                            {scale.x*s, scale.y*s, scale.z*s});
-    weapon.placement = mat4_mul(mat4_mul(placement, scaled_transform(socket, socket_scale)),
-                                mat4_mul(relative, imported));
-    visible[index + 1] = 1;
+    placement = mat4_mul(mat4_mul(body_placement, scaled_transform(socket, socket_scale)),
+                         mat4_mul(relative, imported));
+    component_ = component;
+    asset_ = asset;
+    return asset;
+}
+
+void MeWeaponPose::prepare(const AliceMesh& mesh) {
+    build_palette(mesh, pose, placement, palette, normals);
 }
 
 bool MeCharacters::load(World& w, const std::string& dir, std::string& error) {
@@ -334,7 +364,7 @@ bool MeCharacters::skin(AliceDrawVertex* arms, AliceDrawVertex* legs, AliceDrawV
         if (!dst) return false;
         auto& weapon = weapons_[row - 1];
         const auto& mesh = npcs[instance_meshes[row]];
-        build_palette(mesh, weapon.pose, weapon.placement, weapon.palette, weapon.normals);
+        weapon.prepare(mesh);
         segments[count++] = {&mesh, &weapon.palette, &weapon.normals, dst, mesh.vertices.size()};
     }
     size_t total = 0;

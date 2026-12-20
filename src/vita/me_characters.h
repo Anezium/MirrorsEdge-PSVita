@@ -11,6 +11,25 @@ namespace amr {
 class World;
 namespace vita {
 
+Object* me_weapon_mesh(World& world, const char* bot_template, bool local);
+std::string me_weapon_file(Object* asset, const std::string& dir);
+bool load_me_weapon_mesh(World& world, Object* asset, const std::string& dir,
+                         AliceMesh& mesh, std::string& error);
+
+// A single attachment in the current camera view. The actor can switch or
+// detach its mesh even while the owner's last skinned pose is retained.
+struct MeWeaponPose {
+    Mat4 placement;
+    std::vector<BoneXform> pose;
+    std::vector<Mat4> palette;
+    std::vector<float> normals;
+    Object* capture(World& world, Object* body, bool local, const Mat4& basis, bool refresh = true);
+    void prepare(const AliceMesh& mesh);
+private:
+    Object* component_ = nullptr;
+    Object* asset_ = nullptr;
+};
+
 // Capture the completed world tick on the game thread. The render owner
 // consumes only the copied pose, never the tree or the actor pointers.
 class MeCharacters {
@@ -30,14 +49,8 @@ public:
     std::vector<uint8_t> visible;
 
 private:
-    struct Weapon {
-        Object* asset = nullptr;
-        Mat4 placement;
-        std::vector<BoneXform> pose;
-        std::vector<Mat4> palette;
-        std::vector<float> normals;
-    };
-    Weapon weapons_[2];
+    MeWeaponPose weapons_[2];
+    Object* weapon_mesh_[2]{};
     std::string weapon_warning_;
     bool load_weapons(World& world, const std::string& dir);
     void capture_weapon(World& world, size_t index, Object* body, const Mat4& placement);

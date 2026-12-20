@@ -1532,6 +1532,74 @@ TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
     for (auto i : squad) CHECK(updates[i] >= 2);
     if (!squad.empty()) CHECK_EQ(updates[squad.front()], frames);
     std::printf("    npc stagger frames=%zu peak_vertices=%zu cached_draws=%zu\n", frames, peak, cached_frames);
+    // A held gun is an attachment, not a substitute for one of the eight
+    // pawns. A retained body must stop drawing it on the very tick the
+    // component is hidden, including when another officer uses the same VSK.
+    using Cast = Sp01VitaCharacters;
+    auto capacities = cast.draw_capacities();
+    const bool have_colt = std::filesystem::exists(chars + "weapon-TdGame-42524.vsk");
+    const bool have_rifle = std::filesystem::exists(chars + "weapon-TdGame-42526.vsk");
+    CHECK_EQ(cast.npcs.size(), cast.npc_mesh_count() + size_t(have_colt) + size_t(have_rifle));
+    CHECK_EQ(capacities.size(), have_colt || have_rifle ? Cast::kMaxDraws : Cast::kMaxLiveNpcs);
+    CHECK_EQ(cast.draw_mesh(Cast::kPlayerWeapon), -1);
+    CHECK_EQ(cast.draw_mesh(Cast::kMaxDraws), -1);
+    if (have_colt && have_rifle && capacities.size() == Cast::kMaxDraws) {
+        auto outputs = npc_out;
+        outputs.resize(Cast::kMaxDraws);
+        std::vector<std::vector<AliceDrawVertex>> attachments(Cast::kMaxDraws);
+        for (size_t j = Cast::kPlayerWeapon; j < capacities.size(); ++j) {
+            attachments[j].resize(capacities[j]);
+            outputs[j] = attachments[j].data();
+        }
+        auto rendered = [&] {
+            size_t count = 0;
+            for (size_t j = Cast::kPlayerWeapon + 1; j < capacities.size(); ++j)
+                if (cast.draw_mesh(j) >= 0) ++count;
+            return count;
+        };
+        Cast::NpcSkinSlot bank;
+        CHECK(cast.skin_multi(arms.data(), legs.data(), outputs.data(), outputs.size(), &bank));
+        const auto count = rendered();
+        CHECK(count >= 2 && count <= squad.size());
+        for (size_t i = 0; i < count; ++i) {
+            const size_t j = Cast::kPlayerWeapon + 1 + i;
+            const int mesh = cast.draw_mesh(j);
+            CHECK(mesh >= int(cast.npc_mesh_count()) && size_t(mesh) < cast.npcs.size());
+            if (mesh < 0 || size_t(mesh) >= cast.npcs.size()) continue;
+            CHECK(cast.npcs[mesh].vertices.size() <= capacities[j]);
+            for (size_t k = 0; k < cast.npcs[mesh].vertices.size(); ++k) {
+                const auto& v = attachments[j][k];
+                CHECK(finite_vertex(v));
+                CHECK(std::hypot(v.x - anchor.x, v.y - anchor.y, v.z - anchor.z) < 500.f);
+            }
+        }
+        CHECK(cast.skin_multi(arms.data(), legs.data(), outputs.data(), outputs.size(), &bank));
+        CHECK_EQ(cast.last_npc_upload_vertices(), 0u);
+        Object* gun_mesh = nullptr;
+        for (auto index : squad) {
+            auto* weapon = w.get_object(cast.live_npc(index).actor, "Weapon");
+            auto* held = apt::property(weapon, "Mesh").object();
+            if (held && !w.get_bool(held, "HiddenGame") &&
+                w.skeletal_attachment(held).parent == cast.live_npc(index).component) {
+                gun_mesh = held;
+                break;
+            }
+        }
+        CHECK(gun_mesh != nullptr);
+        if (gun_mesh) {
+            w.set_bool(gun_mesh, "HiddenGame", true);
+            CHECK(session.capture_characters(why));
+            CHECK_EQ(rendered() + 1, count);
+            CHECK(cast.skin_multi(arms.data(), legs.data(), outputs.data(), outputs.size(), &bank));
+            w.set_bool(gun_mesh, "HiddenGame", false);
+            for (size_t j = 0; j < frames && rendered() < count; ++j) {
+                CHECK(session.capture_characters(why));
+                CHECK(cast.skin_multi(arms.data(), legs.data(), outputs.data(), outputs.size(), &bank));
+            }
+            CHECK_EQ(rendered(), count);
+        }
+    }
+
     PlayerCameraPOV pov;
     const bool have_view = w.local_player() && w.local_player()->camera_pov(&pov);
     CHECK(have_view);

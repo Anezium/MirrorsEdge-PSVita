@@ -14,6 +14,13 @@
 namespace amr::sp01 {
 using Levels = std::vector<std::string>;
 
+// Resolve the equipped meshes through the same templates at cook and load.
+// The pawn receiving a disarmed weapon is not necessarily a patrol bot.
+inline constexpr const char* kArmedTemplates[] = {
+    "TdGame.AITemplate_PatrolCop", "TdGame.AITemplate_PatrolCop2",
+    "TdGame.AITemplate_PatrolCop3", "TdGame.AITemplate_Assault",
+};
+
 // SP00's sparring partner uses the same TdBotPawn and AI setup as story bots.
 void register_bot_natives(Vm& vm);
 void tick_bot_turn(World& w, Object* pawn, Object* move, float dt);

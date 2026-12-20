@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -13,7 +14,7 @@
 #include "vita/alice_file.h"
 #include "vita/me_audio_bridge.h"
 #include "vita/me_aircraft.h"
-#include "vita/skin_workers.h"
+#include "vita/me_characters.h"
 
 namespace amr::vita {
 
@@ -91,6 +92,12 @@ public:
     static constexpr size_t kMaxLiveBots = 8;
     static constexpr size_t kMaxLiveNpcs = 10;  // shared by live and cinematic actors
     static constexpr size_t kNpcSkinBudget = 3;
+    // The local view and a full squad must not displace a body or a
+    // cinematic actor. Older packs without weapons use just the body rows.
+    static constexpr size_t kPlayerWeapon = kMaxLiveNpcs;
+    static constexpr size_t kMaxDraws = kPlayerWeapon + 1 + kMaxLiveBots;
+    int draw_mesh(size_t slot) const;
+    std::vector<size_t> draw_capacities() const;
 
     bool load(World& world, const std::string& dir, std::string& error);
     bool capture(World& world);
@@ -104,13 +111,13 @@ public:
             AliceDrawVertex* output = nullptr;
             uint64_t serial = 0;
         };
-        Row rows[kMaxLiveNpcs]{};
+        Row rows[kMaxDraws]{};
     };
     bool skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs,
                     AliceDrawVertex* const* npc_outputs, size_t npc_output_count,
                     NpcSkinSlot* retained = nullptr);
-    bool npc_available() const { return !npcs.empty(); }
-    size_t npc_mesh_count() const { return npcs.size(); }
+    bool npc_available() const { return !npc_rigs_.empty(); }
+    size_t npc_mesh_count() const { return npc_rigs_.size(); }
     size_t live_npc_count() const { return live_npcs_.size(); }
     size_t last_npc_skin_vertices() const { return last_npc_skin_vertices_; }
     size_t last_npc_upload_vertices() const { return last_npc_upload_vertices_; }
@@ -138,6 +145,7 @@ private:
         std::vector<Mat4> palette;
         std::vector<float> normals;
         std::vector<AliceDrawVertex> cached;
+        MeWeaponPose weapon;
         uint64_t pose_serial = 0;
         uint64_t skinned_serial = 0;
         double next_capture = 0;
@@ -145,6 +153,16 @@ private:
         bool needs_refresh = true;
         bool component_pose = false;
     };
+
+    struct WeaponDraw {
+        MeWeaponPose* pose = nullptr;
+        int mesh = -1;
+        uint64_t serial = 0;
+    };
+    MeWeaponPose player_weapon_;
+    std::vector<Object*> weapon_assets_;
+    std::array<WeaponDraw, 1 + kMaxLiveBots> weapons_{};
+    void capture_weapons(World& w, Object* player_mesh);
 
     struct StageVisibility {
         Object* component;

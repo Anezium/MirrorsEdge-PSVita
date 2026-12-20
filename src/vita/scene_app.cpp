@@ -254,11 +254,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 log_line(log, "SP01 characters load failed: %s", why.c_str());
                 return 1;
             }
-            size_t max_npc_verts = 0;
-            for (const auto& nm : sp01_cast.npcs) max_npc_verts = std::max(max_npc_verts, nm.vertices.size());
-            std::vector<size_t> dynamic_caps;
-            if (sp01_cast.npc_available() && max_npc_verts > 0)
-                dynamic_caps.assign(Sp01VitaCharacters::kMaxLiveNpcs, max_npc_verts);
+            const auto dynamic_caps = sp01_cast.draw_capacities();
+            const size_t max_npc_verts = dynamic_caps.empty() ? 0 : dynamic_caps.front();
             if (!renderer.upload_character(sp01_cast.upper, dir, log) ||
                 !renderer.upload_character_parts(sp01_cast.parts, dir, log) ||
                 (!dynamic_caps.empty() && !renderer.upload_npc_meshes(sp01_cast.npcs, {}, dir, log, dynamic_caps))) {
@@ -559,11 +556,10 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 renderer.set_aircraft_surface(sp01_cast.aircraft());
                 if (!sp01_npc_vis.empty()) {
                     const size_t n_slots = sp01_npc_vis.size();
-                    const size_t n_live = std::min(sp01_cast.live_npc_count(), n_slots);
                     size_t visible_now = 0;
                     for (size_t i = 0; i < n_slots; ++i) {
-                        if (i < n_live && sp01_cast.live_npc(i).visible && sp01_cast.live_npc(i).mesh >= 0) {
-                            const int mesh = sp01_cast.live_npc(i).mesh;
+                        const int mesh = sp01_cast.draw_mesh(i);
+                        if (mesh >= 0) {
                             if (sp01_npc_meshes[i] != mesh) {
                                 renderer.set_npc_dynamic_mesh(i, mesh);
                                 sp01_npc_meshes[i] = mesh;
@@ -577,8 +573,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     renderer.set_npc_visible(sp01_npc_vis);
                     if (visible_now != sp01_prev_visible_npcs) {
                         sp01_prev_visible_npcs = visible_now;
-                        log_line(log, "SP01 live NPCs visible=%u/%u frame=%d",
-                                 unsigned(visible_now), unsigned(n_live), frames + 1);
+                        log_line(log, "SP01 live draws visible=%u/%u frame=%d",
+                                 unsigned(visible_now), unsigned(n_slots), frames + 1);
                     }
                 }
             } else {
@@ -736,9 +732,9 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 const auto skin_start = now_us();
                 bool skinned = false;
                 if (sp01) {
-                    AliceDrawVertex* npc_out[Sp01VitaCharacters::kMaxLiveNpcs] = {};
+                    AliceDrawVertex* npc_out[Sp01VitaCharacters::kMaxDraws] = {};
                     const size_t npc_slots = std::min(renderer.npc_instance_count(),
-                                                      Sp01VitaCharacters::kMaxLiveNpcs);
+                                                      Sp01VitaCharacters::kMaxDraws);
                     for (size_t i = 0; i < npc_slots; ++i) npc_out[i] = renderer.npc_vertices(i);
                     skinned = sp01->characters().skin_multi(
                         renderer.character_vertices(), renderer.character_part_vertices(0),

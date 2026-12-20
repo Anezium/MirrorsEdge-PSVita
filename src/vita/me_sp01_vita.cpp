@@ -382,6 +382,8 @@ bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& err
     parts.resize(1);
     npcs.clear();
     npc_rigs_.clear();
+    weapon_assets_.clear();
+    weapons_.fill({});
     live_npcs_.clear();
     npc_runtime_.clear();
     npc_cursor_ = 0;
@@ -447,7 +449,19 @@ bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& err
         }
         npc_rigs_.push_back(std::move(rig));
     }
-    if (!npcs.empty()) visible.assign(1, 0);
+    if (npc_available()) visible.assign(1, 0);
+    // Geometry is shared by export. Pose, ownership and visibility are
+    // sampled from the live component on each pawn, including pickups.
+    std::set<Object*> seen;
+    for (const auto* name : sp01::kArmedTemplates) {
+        for (bool local : {true, false}) {
+            auto* asset = me_weapon_mesh(w, name, local);
+            if (!asset || !asset->package || asset->export_index < 0 || !seen.insert(asset).second ||
+                !file_present(me_weapon_file(asset, dir))) continue;
+            if (!load_me_weapon_mesh(w, asset, dir, npcs.emplace_back(), error)) return false;
+            weapon_assets_.push_back(asset);
+        }
+    }
 
     bind_npcs(w, true);
     auto* component = first_person(w);
@@ -487,7 +501,10 @@ bool Sp01VitaCharacters::capture(World& w) {
         }
     }
     if (pose_.empty()) return false;
-    if (!npc_available()) return true;
+    if (!npc_available()) {
+        capture_weapons(w, component);
+        return true;
+    }
 
     bind_npcs(w);
     const double now = w.time();
@@ -660,7 +677,49 @@ bool Sp01VitaCharacters::capture(World& w) {
         runtime.pose_serial = ++pose_serial_;
         runtime.next_capture = now + (row.distance_sq <= kSp01NpcMidSq ? 1.0 / 15 : 1.0 / 8);
     }
+    capture_weapons(w, component);
     return true;
+}
+
+void Sp01VitaCharacters::capture_weapons(World& w, Object* player_mesh) {
+    weapons_.fill({});
+    if (weapon_assets_.empty()) return;
+    auto bind = [&](size_t index, MeWeaponPose& pose, Object* body, const Mat4& basis,
+                    bool refresh, uint64_t serial) {
+        auto* asset = pose.capture(w, body, index == 0, basis, refresh);
+        if (!asset) return;
+        auto found = std::find(weapon_assets_.begin(), weapon_assets_.end(), asset);
+        if (found == weapon_assets_.end()) return;
+        const size_t mesh = npc_rigs_.size() + size_t(found - weapon_assets_.begin());
+        if (pose.pose.size() == npcs[mesh].bones.size()) weapons_[index] = {&pose, int(mesh), serial};
+    };
+    if (first_person_visible_) bind(0, player_weapon_, player_mesh, placement_, true, ++pose_serial_);
+    size_t index = 1;
+    for (size_t i = 0; i < live_npcs_.size() && index < weapons_.size(); ++i) {
+        const auto& row = live_npcs_[i];
+        auto& runtime = npc_runtime_[i];
+        if (!row.visible || !runtime.component_pose || !row.component || row.matinee) continue;
+        bind(index, runtime.weapon, row.component, row.placement, runtime.selected, runtime.pose_serial);
+        if (weapons_[index].pose) ++index;
+    }
+}
+
+int Sp01VitaCharacters::draw_mesh(size_t slot) const {
+    if (slot < kMaxLiveNpcs)
+        return slot < live_npcs_.size() && live_npcs_[slot].visible ? live_npcs_[slot].mesh : -1;
+    return slot < kMaxDraws ? weapons_[slot - kPlayerWeapon].mesh : -1;
+}
+
+std::vector<size_t> Sp01VitaCharacters::draw_capacities() const {
+    if (npcs.empty()) return {};
+    size_t body = 0, weapon = 0;
+    for (size_t i = 0; i < npcs.size(); ++i) {
+        auto& size = i < npc_rigs_.size() ? body : weapon;
+        size = std::max(size, npcs[i].vertices.size());
+    }
+    std::vector<size_t> slots(kMaxLiveNpcs, body);
+    if (weapon) slots.resize(kMaxDraws, weapon);
+    return slots;
 }
 
 bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs,
@@ -674,7 +733,7 @@ bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs
         palette_[i] = mat4_mul(placement_, mat4_mul(mat4_from_xform(pose_[i]), upper.bones[i].inv_bind));
     me_skin::normal_palette(palette_, normals_);
 
-    std::array<Sp01SkinSegment, 2 + kMaxLiveNpcs> segments;
+    std::array<Sp01SkinSegment, 2 + kMaxDraws> segments;
     size_t count = 0;
     segments[count++] = {&upper, &palette_, &normals_, arms, nullptr};
     segments[count++] = {&parts[0], &palette_, &normals_, legs, nullptr};
@@ -716,6 +775,20 @@ bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs
         }
     }
 
+    const size_t draws = std::min(npc_output_count, kMaxDraws);
+    for (size_t i = kPlayerWeapon; i < draws; ++i) {
+        const auto& weapon = weapons_[i - kPlayerWeapon];
+        if (!weapon.pose) continue;
+        auto* out = npc_outputs ? npc_outputs[i] : nullptr;
+        if (!out) return false;
+        if (retained && retained->rows[i].output == out && retained->rows[i].serial == weapon.serial)
+            continue;
+        const auto& mesh = npcs[size_t(weapon.mesh)];
+        weapon.pose->prepare(mesh);
+        last_npc_skin_vertices_ += mesh.vertices.size();
+        last_npc_upload_vertices_ += mesh.vertices.size();
+        segments[count++] = {&mesh, &weapon.pose->palette, &weapon.pose->normals, out, nullptr};
+    }
     workers_->run_auxiliary([&] { skin_sp01_half(segments.data(), count, false); },
                             [&] { skin_sp01_half(segments.data(), count, true); });
     for (size_t i = 0; i < dirty_count; ++i) dirty[i]->skinned_serial = dirty[i]->pose_serial;
@@ -723,6 +796,10 @@ bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs
         for (size_t i = 0; i < rows; ++i) {
             if (!live_npcs_[i].visible) continue;
             retained->rows[i] = {npc_outputs[i], npc_runtime_[i].skinned_serial};
+        }
+        for (size_t i = kPlayerWeapon; i < draws; ++i) {
+            const auto& weapon = weapons_[i - kPlayerWeapon];
+            if (weapon.pose) retained->rows[i] = {npc_outputs[i], weapon.serial};
         }
     }
     return true;
