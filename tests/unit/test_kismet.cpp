@@ -898,13 +898,12 @@ TEST(kismet_used_event_range_and_facing) {
     CHECK(Builder::get_int(value, "bValue") != 0);
 }
 
-TEST(kismet_parked_output_survives_inactive_ticks_and_vm_pin_write) {
+bool load_sequence_classes(Linker& lk, InstanceStats& inst) {
     // Core and Engine alone suffice. Also exercise this on the staged SP01
     // packages when the optional console fixtures are absent.
     const char* staged = std::getenv("ME_SP01_DATA");
-    if (!staged && skip_if_no_data()) return;
+    if (!staged && skip_if_no_data()) return false;
     const auto dir = staged ? std::string(staged) + "/plain" : std::string(kDataDir);
-    Linker lk;
     for (const char* name : {"Core", "Engine"}) {
         std::string err;
         auto pkg = Package::load_file(dir + "/" + name + ".upk", &err);
@@ -912,8 +911,14 @@ TEST(kismet_parked_output_survives_inactive_ticks_and_vm_pin_write) {
         lk.add_package(std::move(pkg));
     }
     lk.link();
-    InstanceStats inst;
     instantiate_all(lk, &inst);
+    return true;
+}
+
+TEST(kismet_parked_output_survives_inactive_ticks_and_vm_pin_write) {
+    Linker lk;
+    InstanceStats inst;
+    if (!load_sequence_classes(lk, inst)) return;
     Vm vm(lk);
     vm.register_core_natives();
     World world(lk, vm);
@@ -974,6 +979,84 @@ TEST(kismet_parked_output_survives_inactive_ticks_and_vm_pin_write) {
     vm.step(frame, event, nullptr);
     tick();
     tick();
+    CHECK_EQ(k.activations(), 2);
+
+    // The sleeping sequence must not acknowledge the VM write. Its eventual
+    // wake changes only bActive, without another output or event activation.
+    Builder::set_bool(nested, "bActive", false);
+    frame.ip = 0;
+    vm.step(frame, event, nullptr);
+    tick();
+    tick();
+    CHECK_EQ(k.activations(), 2);
+    Builder::set_bool(nested, "bActive", true);
+    tick();
+    CHECK_EQ(k.activations(), 3);
+    tick();
+    CHECK_EQ(k.activations(), 3);
+}
+
+TEST(kismet_pending_outputs_survive_same_size_level_replacement) {
+    Linker lk;
+    InstanceStats inst;
+    if (!load_sequence_classes(lk, inst)) return;
+    Vm vm(lk);
+    vm.register_core_natives();
+    World world(lk, vm);
+    world.register_natives();
+    Kismet k(lk, vm, world);
+    k.register_natives();
+    const auto old = build_one_event(lk, vm, world, "Old", "OldEvent");
+    const auto kept = build_one_event(lk, vm, world, "Kept", "KeptEvent");
+    const auto next = build_one_event(lk, vm, world, "Next", "NextEvent");
+    CHECK(k.adopt_sequence(old.root, nullptr));
+    CHECK(k.adopt_sequence(kept.root, nullptr));
+    k.tick(1.f / 30.f);
+    CHECK(k.activate_output_link(old.event, 0));
+    CHECK(k.activate_output_link(kept.event, 0));
+    k.remove_level({old.root, old.event, old.action});
+    CHECK(k.adopt_sequence(next.root, nullptr));
+    CHECK(k.activate_output_link(next.event, 0));
+    k.tick(1.f / 30.f);
+    k.tick(1.f / 30.f);
+    CHECK_EQ(Builder::get_int(old.action, "ActivateCount"), 0);
+    CHECK_EQ(Builder::get_int(kept.action, "ActivateCount"), 1);
+    CHECK_EQ(Builder::get_int(next.action, "ActivateCount"), 1);
+}
+
+TEST(kismet_checkpoint_restores_pending_pin_after_schedule_went_idle) {
+    Linker lk;
+    InstanceStats inst;
+    if (!load_sequence_classes(lk, inst)) return;
+    Vm vm(lk);
+    vm.register_core_natives();
+    World world(lk, vm);
+    world.register_natives();
+    Builder b{lk, vm, world};
+    auto* root = b.make("Engine.Sequence", nullptr, "CheckpointRoot");
+    auto* action = b.make("Engine.SeqAct_SetBool", root, "Target");
+    // Restore resolves graph objects by package path. Use the linked Gate
+    // default in this private linker as a resolvable source for the saved pin.
+    auto* gate = lk.find_class("Engine.SeqAct_Gate");
+    auto* source = gate ? gate->cdo : nullptr;
+    CHECK(root && action && source && lk.find(source->path()) == source);
+    if (!root || !action || !source) return;
+    Builder::add_object(root, "SequenceObjects", source);
+    Builder::add_object(root, "SequenceObjects", action);
+    Builder::input(action, 0, "In");
+    Builder::output(source, 0, "Out", {{action, 0}});
+    Kismet k(lk, vm, world);
+    k.register_natives();
+    CHECK(k.adopt_sequence(root, nullptr));
+    k.tick(1.f / 30.f);
+    CHECK(k.activate_output_link(source, 0));
+    const auto saved = k.checkpoint_capture();
+    k.tick(1.f / 30.f);
+    k.tick(1.f / 30.f);
+    CHECK_EQ(k.activations(), 1);
+    k.checkpoint_restore(saved, [&](const std::string& path) { return lk.find(path); });
+    k.tick(1.f / 30.f);
+    k.tick(1.f / 30.f);
     CHECK_EQ(k.activations(), 2);
 }
 

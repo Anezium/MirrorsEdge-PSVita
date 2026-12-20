@@ -853,6 +853,7 @@ void Kismet::SequenceObjects::append(Object* op) {
 }
 
 void Kismet::collect_objects(Object* s) {
+    schedule_dirty_ = true;
     auto& entries = objects_of_[s];
     entries.objects.clear();
     entries.outputs.clear();
@@ -1150,6 +1151,16 @@ void Kismet::restore_delayed_activation(const std::string& path, int input, floa
     trace("restore delayed " + path + " remaining=" + std::to_string(remaining));
 }
 
+std::vector<Kismet::ActiveOp>& Kismet::active_list(Object* seq) {
+    auto [it, inserted] = active_ops_.try_emplace(seq);
+    // A pin can start a sequence's first latent action during the scan.
+    // Publish its list without invalidating the schedule being traversed.
+    if (inserted)
+        for (auto& work : schedule_)
+            if (work.seq == seq) work.active = &it->second;
+    return it->second;
+}
+
 bool Kismet::activate_input(Object* op, int input_index) {
     if (!op || !op->props) return false;
     if (op->is_a(seq_event_class_)) return false;
@@ -1200,14 +1211,15 @@ bool Kismet::activate_input(Object* op, int input_index) {
         matinee_->activate(op, input_index);
         if (matinee_->wants_update(op) && seq) {
             bool listed = false;
-            for (const ActiveOp& a : active_ops_[seq])
+            auto& list = active_list(seq);
+            for (const ActiveOp& a : list)
                 if (a.op == op) listed = true;
             if (!listed) {
                 ActiveOp a;
                 a.op = op;
                 a.input = input_index;
                 a.activated_frame = frame_;
-                active_ops_[seq].push_back(a);
+                list.push_back(a);
             }
         }
         return true;
@@ -1216,8 +1228,8 @@ bool Kismet::activate_input(Object* op, int input_index) {
     const bool bink = kismet_class(op->cls).update_kind == KindPlayBink;
     // Already running latent op: queue the input for after the current run.
     Object* seq = sequence_of(op);
-    if (seq) {
-        for (ActiveOp& a : active_ops_[seq])
+    if (auto it = active_ops_.find(seq); it != active_ops_.end()) {
+        for (ActiveOp& a : it->second)
             if (a.op == op) {
                 if (input_index == 1 && kismet_class(op->cls).update_kind == KindTdAIPlayAnimation &&
                     world_.get_bool(op, "bStartedAnimation")) {
@@ -1288,7 +1300,7 @@ bool Kismet::activate_input(Object* op, int input_index) {
         if (kismet_class(op->cls).update_kind == KindTdFade) a.delay = kfloat(op, KFadeTime);
         if (kismet_class(op->cls).update_kind == KindTdAIPlayAnimation && input_index == 0)
             start_me_action_anim(world_, op, target_objs(op));
-        if (seq) active_ops_[seq].push_back(a);
+        if (seq) active_list(seq).push_back(a);
     } else {
         if (!is_a(op, gfx_open_class_) && kbool(op, KbAutoActivateOutputLinks) &&
             op->cls->path() != "AliceGame.SeqCond_IsPlayTest" &&
@@ -3242,11 +3254,14 @@ void Kismet::tick(float dt) {
         if (activated) saved_activations_.erase(saved_activations_.begin() + long(i));
         else ++i;
     }
-    if (schedule_.size() != sequences_.size()) {
+    if (schedule_dirty_ || schedule_.size() != sequences_.size()) {
         schedule_.clear();
         schedule_.reserve(sequences_.size());
-        for (auto* seq : sequences_)
-            schedule_.push_back({seq, &objects_of_[seq], &active_ops_[seq]});
+        for (auto* seq : sequences_) {
+            auto it = active_ops_.find(seq);
+            schedule_.push_back({seq, &objects_of_[seq], it == active_ops_.end() ? nullptr : &it->second});
+        }
+        schedule_dirty_ = false;
     }
     for (auto& work : schedule_) {
         if (work.seen_native == output_epoch_ && work.seen_script == vm_.output_links_epoch()) continue;
@@ -3261,6 +3276,7 @@ void Kismet::tick(float dt) {
         process_impulses(*work.entries);
     }
     for (const auto& work : schedule_) {
+        if (!work.active) continue;
         auto& list = *work.active;
         for (size_t i = 0; i < list.size();) {
             ActiveOp& a = list[i];
@@ -5605,7 +5621,7 @@ void Kismet::checkpoint_restore(const CheckpointBytes& data, const CheckpointRes
         if (matinee_) matinee_->checkpoint_restore(op && op->is_a(interp_class_) ? op : nullptr, r);
         else if (r.byte()) throw std::runtime_error("Matinee checkpoint without runtime");
         if (op && op->is_a(seq_op_class_)) {
-            if (auto* seq = sequence_of(op)) active_ops_[seq].push_back(a);
+            if (auto* seq = sequence_of(op)) active_list(seq).push_back(a);
         }
     }
     for (auto n = r.count(8192); n; --n) {

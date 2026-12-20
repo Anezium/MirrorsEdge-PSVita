@@ -364,6 +364,7 @@ private:
     };
     std::map<Object*, SequenceObjects> objects_of_;
     std::map<Object*, std::vector<ActiveOp>> active_ops_;
+    std::vector<ActiveOp>& active_list(Object* seq);
     // Map nodes stay stable on insertion. Rebuild this ordered view after
     // streaming or checkpoint replacement, before dereferencing any pointers.
     struct ScheduledSequence {
@@ -374,6 +375,7 @@ private:
         uint64_t seen_script = 0;
     };
     std::vector<ScheduledSequence> schedule_;
+    bool schedule_dirty_ = true;
     uint64_t output_epoch_ = 1;
     std::map<Object*, bool> initialized_seq_;
     std::map<std::string, std::vector<Object*>> remote_events_;

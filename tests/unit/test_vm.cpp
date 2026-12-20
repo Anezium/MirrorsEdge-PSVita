@@ -478,7 +478,7 @@ TEST(vm_add_one) {
     CHECK_EQ(ret_int(w, "AddOne", p), 42);
 }
 
-TEST(vm_cached_operands_and_virtual_calls_match_interpreter) {
+TEST(vm_unrecognized_bodies_preserve_virtual_calls_and_fast_path_stats) {
     TestWorld w(build_world());
     VmStats reference{};
     for (auto mode : {VmFastPath::Off, VmFastPath::On, VmFastPath::Check}) {
@@ -506,7 +506,11 @@ TEST(vm_cached_operands_and_virtual_calls_match_interpreter) {
         CHECK_EQ(delta.native_calls, reference.native_calls);
         CHECK_EQ(delta.max_depth, reference.max_depth);
     }
-    CHECK(w.vm.fast_path_stats().runs > 0);
+    // This synthetic package contains no fingerprinted fast bodies.
+    uint64_t total = 0;
+    for (auto count : w.vm.fast_path_stats().by_body) total += count;
+    CHECK_EQ(w.vm.fast_path_stats().runs, total);
+    CHECK_EQ(total, 0u);
     CHECK_EQ(w.vm.fast_path_stats().mismatches, 0u);
 }
 
