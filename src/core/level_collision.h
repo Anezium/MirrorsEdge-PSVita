@@ -1,5 +1,6 @@
 #pragma once
 #include "movement.h"
+#include "collision_instanced.h"
 #include <memory>
 #include <functional>
 #include <map>
@@ -95,6 +96,7 @@ private:
     };
     const TraceWindow* nearby(const Vec3& start, const Vec3& delta, const Vec3& extent) const;
     mutable std::vector<TraceWindow> windows_;
+    mutable std::unique_ptr<alc3::ProjectionCache> projections_;
     mutable size_t next_window_ = 0;
     mutable bool visiting_window_ = false;
     bool all_instanced_ = false;

@@ -831,6 +831,7 @@ const CollisionGeometry* LevelCollisionWorld::level(const std::string& name) con
 }
 void LevelCollisionWorld::clear_windows() {
     windows_.clear();
+    projections_.reset();
     next_window_ = 0;
 }
 void LevelCollisionWorld::update_stats() {
@@ -897,7 +898,7 @@ CollisionHit LevelCollisionWorld::trace(const Vec3& a,const Vec3& b,const Vec3& 
     CollisionHit best;
     auto visit = [&](const CollisionGeometry& geometry, size_t base, const uint32_t* list, size_t count) {
         const auto hit = geometry.trace_level(a, b, extent, only, min_z, cull, contact, requested_delta,
-                                              query, list, count);
+                                              query, list, count, list ? projections_.get() : nullptr);
         if (hit.hit && (!best.hit || hit.time < best.time)) {
             best = hit;
             if (best.triangle >= 0) best.triangle += int32_t(base);
@@ -913,6 +914,7 @@ CollisionHit LevelCollisionWorld::trace(const Vec3& a,const Vec3& b,const Vec3& 
                 ~Guard() { busy = false; }
             } guard{visiting_window_};
             visiting_window_ = true;
+            if (!projections_) projections_ = std::make_unique<alc3::ProjectionCache>();
             for (size_t i = 0; i < win->used; ++i) {
                 const auto& r = win->ranges[i];
                 visit(*levels_[r.level].geometry, r.base, win->indices.data() + r.first, r.count);

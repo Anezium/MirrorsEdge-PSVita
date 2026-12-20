@@ -146,6 +146,39 @@ struct Cook {
     TerrainInput terrain;
 };
 
+// Scratch for short movement sweeps in a single LevelCollisionWorld.
+// Only immutable cooked placements are keys. Dropping or replacing any
+// resident geometry invalidates the entire table before reuse.
+struct ProjectionCache {
+    struct Bounds {
+        const Instance* instance = nullptr;
+        const Box* local = nullptr;
+        Box world;
+    };
+    struct Face {
+        const Instance* instance = nullptr;
+        const Triangle* local = nullptr;
+        Vec3 a, b, c, normal;
+        bool reversed;
+    };
+    std::array<Bounds, 1024> bounds;
+    std::array<Face, 512> faces;
+
+    // Drop unused stride bits (128-byte instances, 2-byte aligned
+    // triangles). A collision only evicts a slot, both keys are checked.
+    static uint32_t hash(const Instance& in, const void* local) {
+        return uint32_t(uintptr_t(&in) >> 7) * 0x9e3779b1u +
+               uint32_t(uintptr_t(local) >> 1) * 0x85ebca6bu;
+    }
+    const Box& project(const Instance& in, const Box& box) {
+        auto& slot = bounds[hash(in, &box) >> 22];
+        if (slot.instance != &in || slot.local != &box)
+            slot = {&in, &box, in.project(box)};
+        return slot.world;
+    }
+    const Face& project(const Instance& in, const Triangle& tri, const Vec3* positions, bool reverse);
+};
+
 struct View {
     const Mesh* meshes = nullptr;
     const Vec3* vertices = nullptr;

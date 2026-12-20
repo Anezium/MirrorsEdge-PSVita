@@ -1993,11 +1993,24 @@ const alc3::Instance& CollisionGeometry::live_instance(const InstancedMover& mov
     return instance;
 }
 
+const alc3::ProjectionCache::Face& alc3::ProjectionCache::project(
+    const Instance& in, const Triangle& tri, const Vec3* positions, bool reverse) {
+    auto& slot = faces[hash(in, &tri) >> 23];
+    if (slot.instance != &in || slot.local != &tri || slot.reversed != reverse) {
+        const Vec3 a = in.world(positions[tri.vertex[0]]);
+        const Vec3 b = in.world(positions[tri.vertex[reverse ? 2 : 1]]);
+        const Vec3 c = in.world(positions[tri.vertex[reverse ? 1 : 2]]);
+        slot = {&in, &tri, a, b, c, normalize(cross(sub(b, a), sub(c, a))), reverse};
+    }
+    return slot;
+}
+
 CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& dir, const Vec3& extent,
                                                 const Object* only, float min_z, bool cull, bool point,
                                                 bool any, SweepContact contact,
                                                 const Vec3* requested_delta, const LineTraceQuery* query,
-                                                const uint32_t* candidates, size_t candidate_count) const {
+                                                const uint32_t* candidates, size_t candidate_count,
+                                                alc3::ProjectionCache* projections) const {
     const Vec3& motion = requested_delta ? *requested_delta : dir;
     const auto& view = *instanced_;
     CollisionHit hit;
@@ -2024,14 +2037,16 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         return slab_test(lo, hi, start, slabs, 1.0f, &near) && (collect || near <= best + 4e-6f);
     };
     auto triangle = [&](const Vec3& a, const Vec3& b, const Vec3& c, uint32_t rank,
-                        uint32_t id, const Group& group, int32_t mesh_triangle = -1, bool box_axes = false) {
+                        uint32_t id, const Group& group, int32_t mesh_triangle = -1, bool box_axes = false,
+                        const Vec3* projected_normal = nullptr) {
         Vec3 normal{};
         float time = 0.0f, depth = 0.0f;
         if (point) {
             if (!triangle_box_overlap(a, b, c, start, extent)) return false;
             if (any) { hit.hit = true; return true; }
         } else {
-            if (filter_normal || !ray) normal = normalize(cross(sub(b, a), sub(c, a)));
+            if (projected_normal) normal = *projected_normal;
+            else if (filter_normal || !ray) normal = normalize(cross(sub(b, a), sub(c, a)));
             if (normal.z < min_z || (cull && dot(normal, motion) >= 0.0f)) return false;
             if (ray) {
                 if (!ray_triangle(start, dir, a, b, c, &time)) return false;
@@ -2106,27 +2121,39 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                 }
             }
         }
+        // A live mover reuses storage for different poses. Its bounds
+        // were already checked, and none of its projections may persist.
+        auto* cache = !bounds_checked && !in.identity() ? projections : nullptr;
         auto triangles = [&](uint32_t first, uint32_t count) {
             for (uint32_t i = first; i < first + count; ++i) {
                 const auto& tri = view.triangles[mesh.triangle + i];
                 if (!(eligible & (1u << tri.source))) continue;
-                const Vec3 a = in.world(positions[tri.vertex[0]]);
                 const auto source = CollisionSource(tri.source);
                 const bool reverse = reverse_pc_faces &&
                     (source == CollisionSource::StaticMesh || source == CollisionSource::Convex);
-                const Vec3 b = in.world(positions[tri.vertex[reverse ? 2 : 1]]);
-                const Vec3 c = in.world(positions[tri.vertex[reverse ? 1 : 2]]);
                 const uint32_t rank = alc3::rank_at(view.rank, in.rank + i);
-                if (triangle(a, b, c, rank, in.first_id + tri.ordinal, level_groups_[in.groups[tri.source]],
-                             int32_t(tri.ordinal), pc_body && source == CollisionSource::Convex))
-                    return true;
+                const auto& group = level_groups_[in.groups[tri.source]];
+                const bool box_axes = pc_body && source == CollisionSource::Convex;
+                if (cache) {
+                    const auto& t = cache->project(in, tri, positions, reverse);
+                    if (triangle(t.a, t.b, t.c, rank, in.first_id + tri.ordinal, group,
+                                 int32_t(tri.ordinal), box_axes, &t.normal)) return true;
+                } else {
+                    const Vec3 a = in.world(positions[tri.vertex[0]]);
+                    const Vec3 b = in.world(positions[tri.vertex[reverse ? 2 : 1]]);
+                    const Vec3 c = in.world(positions[tri.vertex[reverse ? 1 : 2]]);
+                    if (triangle(a, b, c, rank, in.first_id + tri.ordinal, group,
+                                 int32_t(tri.ordinal), box_axes)) return true;
+                }
             }
             return false;
         };
         // Validation requires project(root) to enclose the tested instance
         // box. Movers use project(root) itself under the captured pose.
         return visit_alc3<true>(view.nodes + mesh.node,
-                          [&](const alc3::Box& box) { return in.project(box); }, intersects, triangles);
+            [&](const alc3::Box& box) {
+                return cache ? cache->project(in, box) : in.project(box);
+            }, intersects, triangles);
     };
     if (candidates) {
         for (size_t i = 0; i < candidate_count; ++i)
@@ -2345,12 +2372,13 @@ CollisionHit CollisionGeometry::trace_level(const Vec3& start, const Vec3& end, 
                                             const Object* only_component, float min_normal_z,
                                             bool cull_backfaces, SweepContact contact,
                                             const Vec3* requested_delta, const LineTraceQuery* query,
-                                            const uint32_t* candidates, size_t count) const {
+                                            const uint32_t* candidates, size_t count,
+                                            alc3::ProjectionCache* projections) const {
     CollisionHit hit;
     const Vec3 delta = requested_delta ? *requested_delta : sub(end, start);
     if (instanced_) {
         hit = query_instanced(start, delta, extent, only_component, min_normal_z,
-                              cull_backfaces, false, false, contact, requested_delta, query, candidates, count);
+                              cull_backfaces, false, false, contact, requested_delta, query, candidates, count, projections);
     } else if (stats_.bvh_nodes) {
         float best = 1.f;
         trace_node(0, start, delta, SlabDirection(delta), extent, 1.f, &best, &hit, only_component, min_normal_z,

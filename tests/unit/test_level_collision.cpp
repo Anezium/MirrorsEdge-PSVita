@@ -620,6 +620,59 @@ TEST(alc3_short_sweeps_preserve_rank_and_read_live_filters) {
                       SweepContact::Clearance, &delta).hit);
 }
 
+TEST(alc3_short_sweeps_project_each_shared_placement_in_its_own_frame) {
+    Linker linker;
+    LevelCollisionWorld world;
+    for (float height : {0.f, 3.25f, -2.5f}) {
+        // More than six local faces forces child box projections as well
+        // as face transforms. Share one sloped mesh between two placements.
+        alc3::Cook cook;
+        auto& mesh = cook.meshes.emplace_back();
+        for (int i = 0; i < 12; ++i) {
+            const float x = 4.f * i;
+            mesh.push_back({{{x-2,-3,0}, {x+2,-3,1}, {x,3,0}}, CollisionSource::StaticMesh});
+        }
+        CollisionGeometry flat;
+        for (float side : {1.f, -1.f}) {
+            const alc3::Placement placement{uint32_t(flat.triangle_count()), uint32_t(mesh.size()), 0,
+                {0,1,0, -1,0,0, 0,0,1, 21.f*side,-16,height+side}, {1.5f,side,2.f}};
+            cook.placements.push_back(placement);
+            for (const auto& tri : mesh) {
+                Vec3 corners[3];
+                for (int i = 0; i < 3; ++i)
+                    corners[i] = transform_collision_point<3>(placement.matrix, placement.scale, tri.p[i]);
+                flat.add_triangle(corners[0], corners[1], corners[2], nullptr, nullptr, tri.source);
+            }
+        }
+        flat.finalize();
+        File file;
+        std::string error;
+        CHECK(flat.save_level_instanced(file.path, linker, key, {}, &error, &cook));
+        auto level = std::make_unique<CollisionGeometry>();
+        CHECK(level->load_level_cooked(file.path, linker, key, {}, &error, 3));
+        CHECK(level->is_instanced());
+        CHECK_EQ(level->stats().vertices, 36u);
+        CHECK(world.adopt("stairs", std::move(level)));
+        for (int j = 0; j < 5; ++j) {
+            for (int i = 0; i < 12; ++i) for (float side : {1.f, -1.f}) {
+                const Vec3 from{21.f * side, 6.f * i - 16.f, 20.f * side};
+                const Vec3 to{from.x, from.y, -from.z};
+                const Vec3 extent = j % 2 ? Vec3{.25f, .25f, .5f} : Vec3{};
+                const auto ref = world.level("stairs")->line_trace(
+                    from, to, extent, nullptr, -2.f, true, SweepContact::Blocking);
+                const auto actual = world.trace(
+                    from, to, extent, nullptr, -2.f, true, SweepContact::Blocking);
+                CHECK(ref.hit && actual.hit);
+                CHECK_EQ(ref.triangle, actual.triangle);
+                CHECK(!std::memcmp(&actual.time, &ref.time, sizeof(float)));
+                CHECK(!std::memcmp(&actual.location, &ref.location, sizeof(Vec3)));
+                CHECK(!std::memcmp(&actual.normal, &ref.normal, sizeof(Vec3)));
+            }
+        }
+        world.drop("stairs");
+    }
+}
+
 TEST(alc3_live_mover_rechecks_pose_bits_after_direct_writes) {
     Linker linker;
     amrtest::PkgBuilder pkg;
