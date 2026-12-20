@@ -413,6 +413,10 @@ TEST(me_fall_death_sp01_rooftop_then_combat) {
         w.set_rot(bot, "Rotation", {0, yaw + 32768, 0});
         w.set_float(melee, "MoveActiveTime", elapsed);
         w.set_byte(bot, "MovementState", 17);
+        // A teleported bot has not rendered or entered LocalEnemies yet.
+        // Give the native its usual visibility pass before querying the HUD.
+        w.set_float(bot, "LastRenderTime", w.get_float(w.world_info(), "TimeSeconds"));
+        CHECK(w.event(pc, "MaintainEnemyList"));
         hud.set_enemy_targeted(session.hud_telemetry().enemy_targeted);
         CHECK(hud.state().enemy_targeted);
         CHECK(w.event(pawn(), "Tick"));

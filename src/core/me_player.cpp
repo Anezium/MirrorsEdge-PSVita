@@ -2,6 +2,7 @@
 #include "me_world.h"
 #include "me_ai.h"
 #include "me_matinee.h"
+#include "me_training.h"
 
 #include <algorithm>
 #include <cmath>
@@ -1112,6 +1113,69 @@ void maintain_enemies(Vm& vm, Frame& f, Object* pc, uint8_t*) {
     std::memcpy(pc->props + cursor->offset, &next, sizeof next);
 }
 
+// PC 0x011c2dc0. The comparison against range uses the weighted
+// alignment. Distance contributes to the score. The actual move checks
+// reach separately when the attack makes contact.
+float target_score(Vec3 delta, const float forward[3], float range) {
+    const float squared = delta.z * delta.z + delta.y * delta.y + delta.x * delta.x;
+    if (!(squared >= 1.e-8f)) return 0.f;
+    const float length = detmath::sqrt(squared);
+    const float inv = 1.f / length;
+    const float dot = (delta.z * inv) * forward[2] + (delta.y * inv) * forward[1] +
+                      (delta.x * inv) * forward[0];
+    const float aim = .8f * dot;
+    if (!(aim > 0.f && aim <= range)) return 0.f;
+    return aim + (range - length) / range * (1.f - .8f);
+}
+
+Object* best_local_target(World& w, Object* controller, float range, bool from_camera) {
+    if (!controller || !(range > 0.f)) return nullptr;
+    auto* pawn = w.get_object(controller, "Pawn");
+    if (!pawn || !w.is_live(pawn)) return nullptr;
+    Array list(controller, "LocalEnemies", PropKind::Struct);
+    if (!list.values.num) return nullptr;
+
+    // GetMeleeTarget uses the pawn transform. GetAATarget uses the
+    // PlayerController.GetPlayerViewPoint result (CameraCache.POV in game).
+    PlayerCameraPOV view;
+    if (!from_camera || !read_camera_cache(w.get_object(controller, "PlayerCamera"), &view)) {
+        auto* actor = from_camera ? w.get_object(controller, "ViewTarget") : nullptr;
+        if (!actor) actor = pawn;
+        view.location = w.get_vec(actor, "Location");
+        view.rotation = w.get_rot(actor, "Rotation");
+    }
+    float forward[3];
+    rot_to_vector(view.rotation.pitch, view.rotation.yaw, forward);
+    auto* type = prop_struct_type(list.inner);
+    auto* enemy = field(type, "Enemy", PropKind::Object);
+    auto* visible = field(type, "bVisible", PropKind::Bool);
+    Object* best = nullptr;
+    float high = 0.f;
+    for (int i = 0; i < list.values.num; ++i) {
+        const auto* row = list.at(i);
+        if (!bool_get(visible, row + visible->offset)) continue;
+        Object* other = nullptr;
+        std::memcpy(&other, row + enemy->offset, sizeof other);
+        if (!other || !w.is_live(other)) continue;
+        const Vec3 at = w.get_vec(other, "Location");
+        const Vec3 delta{at.x-view.location.x, at.y-view.location.y, at.z-view.location.z};
+        const float score = target_score(delta, forward, range);
+        if (score > high) {
+            high = score;
+            best = other;
+        }
+    }
+    return best;
+}
+
+template <bool FromCamera>
+void get_player_target(Vm& vm, Frame& f, Object* pc, uint8_t* result) {
+    const float range = vm.get_float(f);
+    vm.finish(f);
+    auto* target = best_local_target(*vm.world, pc, range, FromCamera);
+    if (result) put_object(result, target);
+}
+
 // ---- SP01 bot combat natives. The reflected host layouts are not the PC
 // offsets; the semantics below come from MirrorsEdge.exe (GOG 41238):
 //   0x012362e0 GetMaxCombatDistance, 0x01232f40 its _Internal twin,
@@ -1450,6 +1514,10 @@ Vec3 me_walk_velocity(World& w, Object* pawn, Vec3 v, Vec3 acc, Vec3 floor, floa
     return v;
 }
 
+Object* me_melee_target(World& w, Object* controller, float range) {
+    return best_local_target(w, controller, range, false);
+}
+
 void register_me_player_natives(Vm& vm) {
     const struct { const char* name; NativeFn fn; } entries[] = {
         {"TdGame.TdPawn.InitMoveObjects", init_moves},
@@ -1490,6 +1558,8 @@ void register_me_player_natives(Vm& vm) {
         {"Engine.AnimNodeAimOffset.SetActiveProfileByName", set_aim_profile},
         {"TdGame.TdAIManager.UpdatePlayerNavigationPoint", update_player_navigation},
         {"TdGame.TdPlayerController.MaintainEnemyList", maintain_enemies},
+        {"TdGame.TdPlayerController.GetMeleeTarget", get_player_target<false>},
+        {"TdGame.TdPlayerController.GetAATarget", get_player_target<true>},
         {"Engine.PrimitiveComponent.SetOwnerNoSee", set_owner_no_see<false>},
         {"Engine.PrimitiveComponent.SetOwnerNoSeeWithShadow", set_owner_no_see<true>},
         {"Engine.WorldInfo.IsPlayInEditor", play_in_editor},

@@ -296,74 +296,6 @@ float object_float(Object* o, const char* name, float fallback = 0.f) {
     return value;
 }
 
-bool clear_los(const Vec3& a, const Vec3& b) {
-    CollisionWorld* collision = collision_world();
-    if (!collision) return true;
-    SweepHit hit;
-    return !collision->line_trace(a, b, Vec3{}, &hit);
-}
-
-bool visible_to_player(World& w, Object* pawn, Object* enemy) {
-    if (!pawn || !enemy) return false;
-    const Vec3 pp = w.get_vec(pawn, "Location");
-    const Vec3 ep = w.get_vec(enemy, "Location");
-    const float peye = object_float(pawn, "BaseEyeHeight", 64.f);
-    const float eeye = object_float(enemy, "BaseEyeHeight", 64.f);
-    const Vec3 from{ep.x, ep.y, ep.z + eeye};
-    if (clear_los(from, {pp.x, pp.y, pp.z + peye}) || clear_los(from, pp)) return true;
-    const float height = object_float(pawn, "CollisionHeight", 88.f);
-    return clear_los(from, {pp.x, pp.y, pp.z + height});
-}
-
-}  // namespace
-
-Object* me_melee_target(World& w, Object* controller, float max_distance) {
-    if (!controller || max_distance <= 0.f) return nullptr;
-    Object* pawn = w.get_object(controller, "Pawn");
-    if (!pawn || !w.is_live(pawn)) return nullptr;
-    auto* enemy_class = w.linker().find_class("TdGame.TdBotPawn");
-    if (!enemy_class) return nullptr;
-    const Vec3 origin = w.get_vec(pawn, "Location");
-    const Rot3 rotation = w.get_rot(controller, "Rotation");
-    float forward[3];
-    rot_to_vector(rotation.pitch, rotation.yaw, forward);
-    float best_score = 0.f;
-    Object* best = nullptr;
-    size_t cursor = 0;
-    while (auto* enemy = w.next_actor_of_class(enemy_class, &cursor)) {
-        if (enemy == pawn || !w.is_live(enemy)) continue;
-        if (object_int(enemy, "Health", 1) <= 0) continue;
-        const Vec3 at = w.get_vec(enemy, "Location");
-        const float dx = at.x - origin.x, dy = at.y - origin.y, dz = at.z - origin.z;
-        const float distance = detmath::sqrt(dx * dx + dy * dy + dz * dz);
-        if (!(distance > 0.f) || distance > max_distance) continue;
-        if (!visible_to_player(w, pawn, enemy)) continue;
-        const float facing = std::max(0.f, (dx * forward[0] + dy * forward[1] + dz * forward[2]) / distance);
-        const float closeness = (max_distance - distance) / max_distance * 0.2f;
-        const float score = facing * 0.8f + closeness;
-        if (score > best_score) {
-            best_score = score;
-            best = enemy;
-        }
-    }
-    return best;
-}
-
-namespace {
-void get_melee_target(Vm& vm, Frame& f, Object* self, uint8_t* result) {
-    const float max_distance = vm.get_float(f);
-    vm.finish(f);
-    Object* target = vm.world ? me_melee_target(*vm.world, self, max_distance) : nullptr;
-    if (result) put_object(result, target);
-}
-
-void get_aa_target(Vm& vm, Frame& f, Object* self, uint8_t* result) {
-    const float max_distance = vm.get_float(f);
-    vm.finish(f);
-    Object* target = vm.world ? me_melee_target(*vm.world, self, max_distance) : nullptr;
-    if (result) put_object(result, target);
-}
-
 }  // namespace
 
 void register_me_pc_startup_natives(Vm& vm) {
@@ -383,8 +315,6 @@ void register_me_pc_startup_natives(Vm& vm) {
         {"Engine.PlayerController.SetAudioGroupVolume", set_audio_group_volume},
         {"TdGame.TdPlayerController.SetSoundModeNative", set_sound_mode},
         {"TdGame.TdPlayerController.StopSounds", stop_sounds},
-        {"TdGame.TdPlayerController.GetMeleeTarget", get_melee_target},
-        {"TdGame.TdPlayerController.GetAATarget", get_aa_target},
         {"Engine.GameEngine.GetOnlineSubsystem", online_subsystem},
         {"Tp.TpSystemBase.Get", online_subsystem},
         {"Ts.TsSystem.GetTsSystem", get_ts},

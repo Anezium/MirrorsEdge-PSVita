@@ -75,30 +75,6 @@ constexpr struct Binding {
     {MeStart, nullptr, "PauseGame"},
 };
 
-// Story mode has no tutorial target provider. Reuse the controller's
-// SnatchAttempt query so both actions use its local enemies, facing cone,
-// pawn eligibility and height checks. The move supplies its own reach.
-void combat_target(Vm& vm, Frame& f, Object* controller, uint8_t* result) {
-    const float distance = vm.get_float(f);
-    vm.finish(f);
-    auto& w = *vm.world;
-    const float angle = w.get_float(controller, "CloseCombatMaxAngle");
-    Object* target = nullptr;
-    const bool ok = w.event_parms(controller, "GetHumanTarget", [&](Function* fn, uint8_t* args) {
-        auto* range = fn->find_prop(names().make("MaxDistance"));
-        auto* cone = fn->find_prop(names().make("MaxAngle"));
-        if (!range || range->pk != PropKind::Float || !cone || cone->pk != PropKind::Float ||
-            !fn->return_prop || fn->return_prop->pk != PropKind::Object)
-            vm.fail(&f, "unexpected GetHumanTarget signature");
-        std::memcpy(args + range->offset, &distance, sizeof distance);
-        std::memcpy(args + cone->offset, &angle, sizeof angle);
-    }, [&](Function* fn, const uint8_t* args) {
-        std::memcpy(&target, args + fn->return_prop->offset, sizeof target);
-    });
-    if (!ok) vm.fail(&f, "GetHumanTarget failed");
-    if (result) put_object(result, target);
-}
-
 // TestHit builds TraceHitInfo from the target's third-person mesh. A
 // skeletal body can have a different material from its neighbours.
 void bone_material(Vm& vm, Frame& f, Object* mesh, uint8_t* result) {
@@ -2501,12 +2477,6 @@ void register_me_parkour_natives(World& world, Vm& vm) {
     if (!world.particle_life()) world.enable_particle_life({});
     register_particle_natives(vm, world);
     register_me_ladder_natives(vm);
-    // SP00 installs its own line-of-sight queries before registering moves.
-    for (const char* path : {"TdGame.TdPlayerController.GetMeleeTarget", "TdGame.TdPlayerController.GetAATarget"}) {
-        auto* fn = static_cast<Function*>(vm.linker().find(path, "Function"));
-        if (!vm.native_of(fn) && !vm.register_native(path, combat_target))
-            throw std::runtime_error(std::string("missing ME declaration: ") + path);
-    }
     const struct { const char* path; NativeFn fn; } entries[] = {
         {"TdGame.TdMove_Jump.IsOkToJump", is_ok_to_jump},
         {"TdGame.TdMove_Barge.FindAdditionalTargets", barge_targets},

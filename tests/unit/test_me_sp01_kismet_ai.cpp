@@ -269,11 +269,6 @@ TEST(me_sp01_td_factories_spawn_possessed_bots_and_helicopter) {
     CHECK(rt.vm->missing_natives().empty());
 }
 
-// Behavioral coverage for the AI combat natives: once a bot faces the player
-// inside its weapon's combat range, the per-tick enemy tracking on the AI
-// controller must produce the distances/directions the scripts consume, and
-// the firing-state classification must follow the PC rules (combat range at
-// 800 units with the default combat weapon table).
 TEST(me_sp01_td_factory_reuses_pawn_controller_and_inventory) {
     const char* data = std::getenv("ME_SP01_DATA");
     const char* stage = std::getenv("ME_SP01_STAGE");
@@ -476,6 +471,85 @@ void patrol_ticks(sp01::Session& s, int count) {
 }
 
 }  // namespace
+
+TEST(me_sp01_targeting_uses_visible_list_pawn_and_camera_frames) {
+    patrol_case([](World& w, sp01::Session& s, Object* player) {
+        auto* pc = w.get_object(player, "Controller");
+        if (!pc) throw std::runtime_error("missing local controller");
+        auto target = [&](const char* name, float range) {
+            return bot_query<Object*>(w, pc, name, range);
+        };
+        // This pair of linked factories publishes two patrol cops.
+        CHECK(w.kismet()->activate_input(pt2(w, 8162), 0));
+        patrol_ticks(s, 12);
+        // Use real enemies and actual list maintenance. Set the two visibility
+        // bits explicitly to isolate scoring from this roof's line of sight.
+        auto* a = w.get_object(pt2(w, 8449), "ObjValue");
+        auto* b = w.get_object(pt2(w, 8463), "ObjValue");
+        CHECK(a && b && a != b);
+        if (!a || !b) return;
+        const auto now = w.get_float(w.world_info(), "TimeSeconds");
+        for (auto* other : {a, b}) w.set_float(other, "LastRenderTime", now);
+        CHECK(w.event(pc, "MaintainEnemyList"));
+        auto list = apt::property(pc, "LocalEnemies");
+        CHECK_EQ(list.array().num, 2);
+        if (list.array().num != 2) return;
+        auto* first = list.element(0).field("Enemy").object();
+        auto* second = list.element(1).field("Enemy").object();
+        CHECK((first == a && second == b) || (first == b && second == a));
+        auto visible = [&](int i, bool yes) {
+            auto slot = list.element(i).field("bVisible");
+            if (!slot.property || !slot.data) throw std::runtime_error("missing enemy visibility");
+            bool_set(slot.property, const_cast<uint8_t*>(slot.data), yes);
+        };
+        const Vec3 origin = w.get_vec(player, "Location");
+        auto place = [&](Object* enemy, float x, float y) {
+            w.set_vec(enemy, "Location", {origin.x + x, origin.y + y, origin.z});
+        };
+        w.set_rot(pc, "Rotation", {0, 32768, 0});
+        w.set_rot(player, "Rotation", {});
+        place(first, 130, 0);
+        place(second, 130, 0);
+        visible(0, true);
+        visible(1, true);
+        CHECK(target("GetMeleeTarget", 100.f) == first);
+        visible(0, false);
+        CHECK(target("GetMeleeTarget", 100.f) == second);
+        visible(1, false);
+        CHECK(!target("GetMeleeTarget", 200.f));
+        visible(0, true);
+        place(first, -10, 0);
+        CHECK(!target("GetMeleeTarget", 100.f));
+        place(first, 0, 30);
+        CHECK(!target("GetMeleeTarget", 100.f));
+        place(first, 0, 0);
+        CHECK(!target("GetMeleeTarget", 100.f));
+        place(first, 530, 0);
+        CHECK(!target("GetMeleeTarget", 100.f));
+        place(first, 80, 0);
+        place(second, 0, 60);
+        visible(1, true);
+        CHECK(target("GetMeleeTarget", 0.f) == nullptr);
+        // An angled but closer opponent can still win the weighted score.
+        place(second, 16, 8);
+        CHECK(target("GetMeleeTarget", 100.f) == second);
+        place(second, 0, 60);
+        auto view = apt::property(w.get_object(pc, "PlayerCamera"), "CameraCache").field("POV");
+        auto* loc = view.field("Location").data;
+        auto* rot = view.field("Rotation").data;
+        CHECK(loc && rot);
+        if (!loc || !rot) return;
+        Rot3 north{0, 16384, 0};
+        std::memcpy(const_cast<uint8_t*>(loc), &origin, sizeof origin);
+        std::memcpy(const_cast<uint8_t*>(rot), &north, sizeof north);
+        CHECK(target("GetAATarget", 100.f) == second);
+        CHECK(target("GetMeleeTarget", 100.f) == first);
+        const Vec3 offset{origin.x, origin.y + 120.f, origin.z};
+        std::memcpy(const_cast<uint8_t*>(loc), &offset, sizeof offset);
+        CHECK(!target("GetAATarget", 100.f));
+        CHECK(target("GetMeleeTarget", 100.f) == first);
+    });
+}
 
 TEST(me_sp01_bot_patrol_orders_and_visibility) {
     patrol_case([](World& w, sp01::Session& s, Object* player) {
@@ -960,6 +1034,11 @@ TEST(me_sp01_bot_directed_routes_and_usage) {
     });
 }
 
+// Behavioral coverage for the AI combat natives: once a bot faces the player
+// inside its weapon's combat range, the per-tick enemy tracking on the AI
+// controller must produce the distances/directions the scripts consume, and
+// the firing-state classification must follow the PC rules (combat range at
+// 800 units with the default combat weapon table).
 TEST(me_sp01_bot_combat_distances_and_firing_state) {
     const char* data = std::getenv("ME_SP01_DATA");
     const char* stage = std::getenv("ME_SP01_STAGE");
