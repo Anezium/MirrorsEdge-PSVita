@@ -5,6 +5,7 @@
 #include "animtree.h"
 #include "me_matinee.h"
 #include "me_training.h"
+#include "me_ragdoll.h"
 #include "me_world.h"
 #include "npc_notifies.h"
 #include "kismet.h"
@@ -916,6 +917,7 @@ struct AnimTreeRuntime::Impl {
     bool td_player = false;
     bool td_training = false;
     bool td_bot = false;
+    std::unique_ptr<MeRagdoll> ragdoll;
     bool td_pawn_slots() const { return td_player || td_training || td_bot; }
     bool pose_pending = false;
     Object* training_root = nullptr;
@@ -1253,6 +1255,7 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
         if (im->bot_mesh_prop) {
             Object* mesh = read_object(im->component, im->bot_mesh_prop);
             if (mesh != im->mesh_object) {
+                im->ragdoll.reset();
                 std::fill(im->sequence_entries.begin(), im->sequence_entries.end(), nullptr);
                 im->local_pose.clear();
                 im->particle_bones_current = im->skinned_valid = im->has_root_motion = false;
@@ -2667,15 +2670,32 @@ void AnimTreeRuntime::tick(float dt) {
     update_selectors(impl_);
     if (impl_->tree_root) visit_weights(impl_, node_index(impl_, impl_->tree_root), 1.0f, 0);
     advance_sequences(impl_, dt);
-    // A bot with ignored root motion still advances every node and fires
-    // all notifies. Defer only the per-bone sampling until a script, effect
-    // or draw needs this frame's pose. A pending mode change or trace needs
-    // the full evaluation here. Never expose the previous frame's bones.
     auto* mesh = impl_->component;
-    if (impl_->td_bot && !frame_observer() &&
+    // A fully released cop still ticks slot clocks and notifies. The
+    // animation graph must not blend the corpse back to the armed idle.
+    const bool released = impl_->td_bot && cached_float(impl_, mesh, "PhysicsWeight") >= 1.f &&
+                          get_int(impl_->owner, "Health") <= 0 && mesh == get_object(impl_->owner, "Mesh3p");
+    if (!released) impl_->ragdoll.reset();
+    if (released) {
+        const auto& skeleton = impl_->mesh_entry->mesh;
+        if (!impl_->ragdoll) {
+            if (impl_->local_pose.size() != skeleton.bones.size()) build_pose(impl_);
+            // An unsupported rig keeps the final pose. Try binding once
+            // per death, even if an asset is missing or incomplete.
+            impl_->ragdoll = std::make_unique<MeRagdoll>();
+            impl_->ragdoll->start(*impl_->world, mesh, skeleton, impl_->local_pose);
+        } else {
+            impl_->ragdoll->advance(*impl_->world, mesh, skeleton, dt, impl_->local_pose);
+        }
+        impl_->particle_bones_current = impl_->skinned_valid = false;
+        impl_->pose_pending = impl_->has_root_motion = false;
+    } else if (impl_->td_bot && !frame_observer() &&
         cached_byte(impl_, mesh, "RootMotionMode") == kRmmIgnore &&
         cached_byte(impl_, mesh, "PendingRMM", kRmmIgnore) ==
             cached_byte(impl_, mesh, "OldPendingRMM", kRmmIgnore)) {
+        // With ignored root motion, defer only per-bone sampling until
+        // a script, effect or draw needs it. Pending mode changes and
+        // trace observers still need a full evaluation here.
         impl_->local_pose.clear();
         impl_->particle_bones_current = false;
         impl_->has_root_motion = false;

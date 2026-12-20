@@ -15,6 +15,7 @@
 #include "core/me_ai.h"
 #include "core/me_bot_motion.h"
 #include "core/me_navigation.h"
+#include "core/me_ragdoll.h"
 #include "core/me_sp01.h"
 #include "core/movement.h"
 #include "core/particle_source.h"
@@ -624,6 +625,110 @@ TEST(me_sp01_bot_patrol_orders_and_visibility) {
         w.set_object(bot, "BlockingPawn", w.get_object(peer, "Pawn"));
         me_check_bot_fire(w, bot);
         CHECK(!w.get_bool(bot, "bIsOkToFire") && !w.get_bool(bot, "bHasLineOfFire"));
+    });
+}
+
+// Isolate the render/physics handoff from the paired attack and the AI.
+// The preceding controller-driven case covers combat selection. Both
+// takes must stay down after Custom_Canned has blended completely out.
+TEST(me_sp01_bot_disarmed_body_keeps_the_final_pose_and_settles) {
+    patrol_case([](World& w, sp01::Session& s, Object*) {
+        CHECK(w.kismet()->activate_input(pt2(w, 8162), 0));
+        patrol_ticks(s, 12);
+        auto* pawn = w.get_object(pt2(w, 8449), "ObjValue");
+        auto* mesh = w.get_object(pawn, "Mesh3p");
+        auto* tree = mesh ? animtree_runtime(w, mesh) : nullptr;
+        auto* slot = w.get_object(pawn, "CustomCannedNode3p");
+        auto* health = w.prop_of(pawn, "Health");
+        CHECK(tree && slot && health);
+        if (!tree || !slot || !health) return;
+        auto set_hp = [&](int32_t hp) { std::memcpy(pawn->props + health->offset, &hp, sizeof hp); };
+        const auto start = w.get_vec(pawn, "Location");
+        const auto floor = start.z - 90.f;
+        GeometryCollisionWorld ground;
+        ground.geometry.add_box({start.x, start.y, floor - 5.f}, {500, 500, 5});
+        ground.geometry.finalize();
+        struct Restore {
+            CollisionWorld* prev = collision_world();
+            ~Restore() { set_collision_world(prev); }
+        } restore;
+        set_collision_world(&ground);
+        w.set_vec(pawn, "Velocity", {});
+        auto sample = [&](const char* bone) {
+            Vec3 p{};
+            CHECK(tree->bone_transform(names().make(bone), 0, &p, nullptr));
+            return p.z - floor;
+        };
+        std::vector<BoneXform> pose;
+        auto tick = [&](float dt) {
+            tree->tick(dt);
+            CHECK(tree->render_bones(&pose));
+        };
+        for (auto hz : {30, 60}) {
+            const float dt = 1.f / hz;
+            const auto take = names().make(hz == 30 ? "SnatchFwd3" : "SnatchFwd2");
+            const auto length = tree->play_custom_anim(slot, take, 1, 0, -1, false, true, 0);
+            CHECK(length > 1.6f);
+            if (!(length > 1.6f)) return;
+            CHECK(tree->set_position(tree->custom_sequence(slot), length - 1.25f * dt, false));
+            tick(dt);
+            const auto released = pose;
+            const float before = sample("Head");
+            const auto* skeleton = tree->mesh();
+            CHECK(skeleton && skeleton->bones.size() == pose.size());
+            if (!skeleton || skeleton->bones.size() != pose.size()) return;
+            std::vector<BoneXform> local(pose.size());
+            for (size_t i = 0; i < local.size(); ++i) {
+                const auto bone = names().make(skeleton->bones[i].name.c_str());
+                CHECK(tree->bone_transform(bone, 2, &local[i].pos, &local[i].rot));
+            }
+            MeRagdoll bodies;
+            CHECK(bodies.start(w, mesh, *skeleton, local));
+            CHECK_EQ(bodies.body_count(), 16u);
+            CHECK_EQ(bodies.joint_count(), 15u);
+            CHECK(!bodies.asleep());
+            CHECK(before < 80);
+            set_hp(0);
+            w.set_float(mesh, "PhysicsWeight", 1.f);
+            CHECK(tree->stop_custom_anim(slot, .1f));
+            tick(dt);
+            CHECK_EQ(pose.size(), released.size());
+            CHECK_NEAR(sample("Head"), before, .01f);
+            float min_head = 1000.f, max_head = -1000.f, max_change = 0, prev = before;
+            for (int i = 0; i < hz * 3; ++i) {
+                tick(dt);
+                bodies.advance(w, mesh, *skeleton, dt, local);
+                const auto head = sample("Head");
+                min_head = std::min(min_head, head);
+                max_head = std::max(max_head, head);
+                if (i > hz * 2) max_change = std::max(max_change, std::abs(head - prev));
+                prev = head;
+            }
+            std::printf("    disarmed %d Hz head %.2f -> %.2f [%.2f,%.2f] drift=%.3f\n",
+                        hz, before, prev, min_head, max_head, max_change);
+            CHECK(min_head > 1 && max_head < 85);
+            CHECK(bodies.asleep());
+            CHECK(max_change < .001f);
+            for (size_t i = 0; i < local.size(); ++i) {
+                const auto& bone = skeleton->bones[i];
+                const int joint = bone.parent;
+                if (joint >= 0 && size_t(joint) < i) local[i] = xform_mul(local[joint], local[i]);
+                CHECK_NEAR(local[i].pos.x, pose[i].pos.x, .002f);
+                CHECK_NEAR(local[i].pos.y, pose[i].pos.y, .002f);
+                CHECK_NEAR(local[i].pos.z, pose[i].pos.z, .002f);
+            }
+            CHECK(prev < 40);
+            for (auto* part : {"LeftHand", "RightHand", "LeftFoot", "RightFoot", "Hips"}) {
+                const auto z = sample(part);
+                CHECK(z > 0 && z < 55);
+            }
+            // Factories recycle pawns. A reactivated pawn must immediately
+            // return to the current graph, without retaining world-space bones.
+            set_hp(100);
+            w.set_float(mesh, "PhysicsWeight", 0);
+            for (int i = 0; i < hz; ++i) tick(dt);
+            CHECK(sample("Head") > 100);
+        }
     });
 }
 
