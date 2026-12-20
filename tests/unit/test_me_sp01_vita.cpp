@@ -560,6 +560,16 @@ TEST(me_sp01_vita_continue_story) {
         auto* pc = w.local_player()->controller();
         auto pawn = [&] { return w.get_object(pc, "Pawn"); };
         auto location = [&] { return w.get_vec(pawn(), "Location"); };
+        // Loading SWAT_Response2 runs Edge_p #1300 followed one second
+        // later by #1303. Damage and movement are both gated in between.
+        int locked = 0;
+        while (locked < 90 && w.get_byte(pc, "bIgnoreMoveInput")) {
+            CHECK(session.tick_pad(neutral));
+            ++locked;
+        }
+        if (std::string(name) == "SWAT_Response2") CHECK(locked >= 58 && locked <= 62);
+        else CHECK_EQ(locked, 0);
+        CHECK(!w.get_byte(pc, "bIgnoreMoveInput") && !w.get_bool(pc, "bCinematicMode"));
         const auto start = location();
         const auto marker = w.get_vec(sp01::checkpoint(w, name), "Location");
         CHECK_NEAR(start.x, marker.x, 100.f);
@@ -678,9 +688,8 @@ TEST(me_sp01_vita_stair_handoff_to_prologue_completion) {
                 CHECK_NEAR(p.z, 7674.f, 1.f);
                 grounded = true;
             }
-            if (frame != handoff + hz && frame != helicopter + hz) continue;
             const bool final = helicopter >= 0 && frame == helicopter + hz;
-            if (!final && handoff < 0) continue;
+            if (!final && (handoff < 0 || frame != handoff + hz)) continue;
             CHECK(w.get_bool(pc, "bCinematicMode") && w.get_byte(pc, "bIgnoreMoveInput"));
             CHECK_EQ(w.get_byte(pawn, "Physics"), 0);
             CHECK(w.get_bool(pawn, "bHardAttach") != final);

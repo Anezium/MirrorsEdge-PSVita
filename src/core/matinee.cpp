@@ -1274,13 +1274,16 @@ void Matinee::activate(Object* op, int input) {
         channel = {op, group.anim_control};
         // The player can be a second participant on the rig's connector.
         // Resolve it at activation, after Kismet has filled the variable.
-        if (lk_.profile() != GameProfile::MirrorsEdge || !world_.local_player()) continue;
+        // The live sessions install the TdDisable/EnablePlayerInput
+        // observers with their HUD. A simulation without that presenter
+        // has no matching FinishAnimControl and keeps driving the pawn.
+        if (!vm_.me_state || !vm_.me_state->hud || !vm_.me_state->matinee_cast || !world_.local_player())
+            continue;
         auto* pawn = world_.get_object(world_.local_player()->controller(), "Pawn");
         if (!world_.is_live(pawn)) continue;
         const auto actors = kismet_.linked_object_values(op, group.name);
         if (std::find(actors.begin(), actors.end(), pawn) == actors.end()) continue;
-        if (vm_.me_state && vm_.me_state->matinee_cast)
-            vm_.me_state->matinee_cast->begin_player(group.actor, pawn);
+        vm_.me_state->matinee_cast->begin_player(group.actor, pawn);
         const auto sets = object_array(group.group, "GroupAnimSets");
         world_.event_parms(pawn, "BeginAnimControl", [&](Function* fn, uint8_t* args) {
             auto* p = fn->find_prop(names().make("InAnimSets"));
