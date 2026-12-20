@@ -104,6 +104,9 @@ struct LineTraceQuery {
     bool retail_kdop = false;
     // TdMove extent checks use simple collision even with two-sided hits.
     bool simple_box = false;
+    // Nonzero only within one read-only group of character sweeps against
+    // this world. Moving instance transforms cannot change inside the group.
+    uint64_t sweep_batch = 0;
     bool accepts(Object* actor, Object* component, CollisionSource source) const {
         return (!filter || (*filter)(actor)) && (!accept || accept(context, actor, component, source));
     }

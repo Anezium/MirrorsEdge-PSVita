@@ -708,6 +708,20 @@ TEST(alc3_live_mover_rechecks_pose_bits_after_direct_writes) {
     CHECK(drop().component == component);
     live_location.z = 0.f;
     CHECK_NEAR(drop().time, .45f, .001f);
+    LineTraceQuery batch;
+    auto probe = [&] {
+        return world.trace({2030,0,10}, {2030,0,-10}, {1,1,1}, nullptr, .6f, true,
+                           SweepContact::Blocking, nullptr, &batch);
+    };
+    batch.sweep_batch = world.next_sweep_batch();
+    CHECK_NEAR(probe().time, .45f, .001f);
+    CHECK_NEAR(probe().time, .45f, .001f);
+    // HitWall can move the same actor between two movement batches.
+    live_location.z = 3.f;
+    batch.sweep_batch = world.next_sweep_batch();
+    CHECK_NEAR(probe().time, .30f, .001f);
+    live_location.z = 2.f;
+    CHECK_NEAR(drop().time, .35f, .001f);
     world.forget_objects({actor, component});
     CHECK(!drop().hit);
 

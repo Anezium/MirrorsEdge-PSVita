@@ -1035,6 +1035,7 @@ struct CollisionGeometry::InstancedMover {
     bool full_transform;
     mutable bool valid = false;
     mutable Pose pose;
+    mutable uint64_t sweep_batch = 0;
     mutable alc3::Instance placed{};
 };
 
@@ -1911,6 +1912,7 @@ const CollisionGeometry::InstancedMover* CollisionGeometry::instanced_mover(uint
 }
 
 const alc3::Instance& CollisionGeometry::live_instance(const InstancedMover& mover) const {
+    mover.sweep_batch = 0;
     Object* owner = mover.component->outer;
     const auto offset = [](Object* object, const char* name, PropKind kind, int size) -> int32_t {
         const auto* field = find_prop(object, name);
@@ -2140,9 +2142,14 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
             })) return hit;
     // A moving door can leave its cooked top-level bounds entirely. Query
     // its local mesh under a fresh broad-phase box and keep its cooked ranks.
+    const uint64_t batch = query ? query->sweep_batch : 0;
     for (const auto& mover : instanced_movers_) {
         if (only && only != mover.component) continue;
-        const auto& live = live_instance(mover);
+        if (!batch || batch != mover.sweep_batch) {
+            live_instance(mover);
+            mover.sweep_batch = batch;
+        }
+        const auto& live = mover.placed;
         if (!intersects(live.box)) continue;
         // A query filter can issue another trace. Keep the candidate pose
         // stable even if a nested trace refreshes the mover's cached image.

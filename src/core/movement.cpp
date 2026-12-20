@@ -150,6 +150,7 @@ Object* pawn_component(World& w, Object* pawn) {
 struct PawnShape {
     float radius = kDefaultCollisionRadius;
     float half_height = kDefaultCollisionHalfHeight;
+    uint64_t sweep_batch = 0;
 };
 
 // The cylinder is approximated by the axis-aligned box inscribed in it, so a
@@ -313,11 +314,13 @@ Object* active_special_move(World& world, Object* pawn) {
 }
 
 // --- queries ---------------------------------------------------------------
-LineTraceQuery pawn_collision_query(World& w, Object* pawn, const CollisionActorFilter& filter) {
+LineTraceQuery pawn_collision_query(World& w, Object* pawn, const CollisionActorFilter& filter,
+                                    uint64_t sweep_batch = 0) {
     LineTraceQuery query;
     query.complex = (cooked_collision_flags() || w.linker().profile() == GameProfile::MirrorsEdge) &&
                     w.get_bool(pawn, "bCollideComplex");
     query.filter = filter ? &filter : nullptr;
+    query.sweep_batch = sweep_batch;
     return query;
 }
 
@@ -325,7 +328,7 @@ LineTraceQuery pawn_collision_query(World& w, Object* pawn, const CollisionActor
 bool trace_move(World& w, CollisionWorld* cw, Object* pawn, const Vec3& start,
                 const Vec3& delta, const PawnShape& s, SweepHit* hit) {
     const auto filter = blocking_volume_trace_filter(pawn);
-    auto query = pawn_collision_query(w, pawn, filter);
+    auto query = pawn_collision_query(w, pawn, filter, s.sweep_batch);
     query.retail_move_extent = use_retail_extent;
     if (use_retail_extent && w.get_byte(pawn, "Physics") == PHYS_Slide) {
         query.context = pawn;
@@ -360,7 +363,7 @@ bool drop_to_floor(World& w, Object* pawn, CollisionWorld& cw, const PawnShape& 
                    float walkable, SweepHit* out, const Vec3* walking_from = nullptr) {
     const Vec3 end{from.x, from.y, from.z - distance};
     const auto filter = blocking_volume_trace_filter(pawn);
-    const auto query = pawn_collision_query(w, pawn, filter);
+    const auto query = pawn_collision_query(w, pawn, filter, s.sweep_batch);
     // Only walkable-normal triangles can be the floor: a wall that shares the
     // start contact must not take the hit from the surface the pawn stands on.
     // Walking's direct floor line checks use the cylinder dimensions without
@@ -781,7 +784,7 @@ bool try_step_up(World& w, CollisionWorld& cw, Object* pawn, const PawnShape& s,
     };
     SweepHit raised, actor_hit;
     const auto filter = blocking_volume_trace_filter(pawn);
-    const auto query = pawn_collision_query(w, pawn, filter);
+    const auto query = pawn_collision_query(w, pawn, filter, s.sweep_batch);
     bool world_blocked = cw.line_trace(loc, desired_up, pawn_extent(s), &raised,
                                        nullptr, -2.f, true, SweepContact::Clearance, &query);
     // Low trim already touching the feet can mask the real overhead
@@ -1066,7 +1069,12 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
     SlideResult slide;
     if (vlen(delta) > 1e-4f) {
         SweepHit first;
-        first.hit = trace_move(w, cw, pawn, start, delta, s, &first);
+        // A step can probe the same doors repeatedly during lift, forward
+        // motion, wall slide and drop. The ME solver here only changes local
+        // vectors. HitWall, Bump and the subsequent floor query are outside.
+        PawnShape sweep = s;
+        if (me && cw) sweep.sweep_batch = cw->next_sweep_batch();
+        first.hit = trace_move(w, cw, pawn, start, delta, sweep, &first);
         // GOG physWalking (0x12bf9f8) has already moved to the contact.
         // Only the remaining displacement may pass over a step or ramp.
         const Vec3 step_from = me && first.hit ? first.location : start;
@@ -1079,18 +1087,18 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
         // wall slide. Projecting each horizontal tick onto a walkable ramp
         // bleeds speed, and a skipped Alice step drops the approach to a bevel.
         if (use_retail_extent && !me) {
-            slide = slide_move(w, cw, pawn, s, &loc, &vel, delta, true, &first, true);
+            slide = slide_move(w, cw, pawn, sweep, &loc, &vel, delta, true, &first, true);
             if (!slide.retail_stepped) w.set_float(pawn, "fStepUpAccumZ", 0.f);
             else if (!w.is_live(pawn) || w.get_byte(pawn, "Physics") != PHYS_Walking)
                 return vlen(vsub(loc, start));
         } else if (cw && can_step && !(first.actor && first.source == CollisionSource::Synthetic) &&
-                   try_step_up(w, *cw, pawn, s, step_from, remaining, first, &stepped)) {
+                   try_step_up(w, *cw, pawn, sweep, step_from, remaining, first, &stepped)) {
             loc = stepped;
             slide.full = true;
             slide.moved = delta;
         } else {
             const Vec3 speed = vel;
-            slide = slide_move(w, cw, pawn, s, &loc, &vel, delta, true, &first);
+            slide = slide_move(w, cw, pawn, sweep, &loc, &vel, delta, true, &first);
             // Cornered on the flat: the way on may be up a step beside a wall.
             Vec3 raised_speed = speed;
             SlideResult raised;
@@ -1108,7 +1116,7 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
             const bool foot_overlap = me_wall && first.time == 0.f && (trim || (stalled && (!slide.floor || facing)));
             if (cw && (!me || can_step) && (slide.cornered || ramp_wall || foot_overlap) &&
                 !(slide.wall.actor && slide.wall.source == CollisionSource::Synthetic) &&
-                try_step_up(w, *cw, pawn, s, step_from, remaining, first, &stepped, &raised_speed,
+                try_step_up(w, *cw, pawn, sweep, step_from, remaining, first, &stepped, &raised_speed,
                             &raised, foot_overlap)) {
                 loc = stepped;
                 vel = raised_speed;

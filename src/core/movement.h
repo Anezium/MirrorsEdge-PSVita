@@ -36,6 +36,8 @@ using SweepHit = CollisionHit;
 class CollisionWorld {
 public:
     virtual ~CollisionWorld() = default;
+    // End the group before running script, reporting contacts or writing poses.
+    uint64_t next_sweep_batch() { return ++sweep_batch_; }
     // A cylinder of Radius/HalfHeight, approximated by the box extent
     // (Radius, Radius, HalfHeight), swept from Start to End. Returns true when
     // something blocks the move. `hit` receives the contact.
@@ -66,6 +68,9 @@ public:
         (void)margin;
         return true;
     }
+
+private:
+    uint64_t sweep_batch_ = 0;
 };
 
 // A CollisionWorld over a CollisionGeometry. The level build and the unit
