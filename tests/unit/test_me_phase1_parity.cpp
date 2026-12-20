@@ -36,6 +36,8 @@ class ScriptedCollisionWorld final : public CollisionWorld {
 public:
     std::vector<TraceCall> calls;
     std::deque<ScriptedResult> results;
+    std::vector<std::pair<Vec3, Vec3>> point_calls;
+    bool point_hit_result = false;
     CollisionStats empty_stats{};
 
     void push_miss() { results.push_back({false, {}}); }
@@ -56,7 +58,10 @@ public:
         return r.hit;
     }
     const CollisionStats& stats() const override { return empty_stats; }
-    bool point_check(const Vec3&, const Vec3&, SweepHit*, bool) const override { return false; }
+    bool point_check(const Vec3& location, const Vec3& extent, SweepHit*, bool) const override {
+        const_cast<ScriptedCollisionWorld*>(this)->point_calls.push_back({location, extent});
+        return point_hit_result;
+    }
 };
 
 struct ScopedCollision {
@@ -626,6 +631,323 @@ TEST(me_parkour_phase1a_find_ledge_and_ex_parity) {
         CHECK_NEAR(out.lnorm.z, 1.f, 1e-4f);
         CHECK_NEAR(out.mnorm.x, -1.f, 1e-4f);
         CHECK(out.actor == top_actor);
+    }
+
+    CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
+}
+
+// Phase 1 Batch 1B: Falling pre/post, Landing post (FXM_SoftlandingWaves_01),
+// Barge & AirBarge pre, 180TurnInAir pre, RumpSlide pre/post, EnterCover pre,
+// and TdPhysicsMove uncontrolled-falling exit.
+TEST(me_parkour_phase1b_player_hooks_parity) {
+    MeRuntime runtime;
+    std::unique_ptr<MeWorld> session;
+    GameStartup game;
+    if (!boot_sp00(runtime, session, game)) return;
+
+    auto& w = session->world;
+    Object* pawn = game.pawn;
+    Object* pc = game.player_controller;
+    auto move_of = [&](int idx) { return apt::property(pawn, "Moves").element(idx).object(); };
+    Object* m_falling = move_of(2);
+    Object* m_barge = move_of(19);
+    Object* m_landing = move_of(20);
+    Object* m_turn180 = move_of(25);
+    Object* m_rumpslide = move_of(38);
+    Object* m_airbarge = move_of(85);
+    CHECK(m_falling && m_barge && m_landing && m_turn180 && m_rumpslide && m_airbarge);
+    if (!m_falling || !m_barge || !m_landing || !m_turn180 || !m_rumpslide || !m_airbarge) return;
+
+    ScriptedCollisionWorld mock;
+    ScopedCollision guard(&mock);
+    const float dt = 0.1f;
+
+    // 1. Falling pre (0x012077b0) + post (0x011f7750): AirTime/bStickyAim & CloseToGround latch.
+    {
+        w.set_byte(pawn, "MovementState", 2);
+        w.set_byte(pawn, "Physics", PHYS_Walking);  // Avoid auto-move interference
+        w.set_bool(m_falling, "bCheckForSoftLanding", false);
+        w.set_bool(m_falling, "bCheckExitToUncontrolledFalling", false);
+        w.set_float(m_falling, "AirTime", 0.4f);
+        w.set_float(m_falling, "StickyAimAfterAirTime", 0.5f);
+        w.set_bool(m_falling, "bStickyAim", true);
+        w.set_bool(m_falling, "bCloseToGround", false);
+
+        // AirTime becomes 0.5f == StickyAimAfterAirTime (strict > -> clears bStickyAim!).
+        me_tick_player_move(w, pawn, dt);
+        CHECK_NEAR(w.get_float(m_falling, "AirTime"), 0.5f, 1e-5f);
+        CHECK(!w.get_bool(m_falling, "bStickyAim"));
+
+        // AirTime becomes 0.6f > 0.5f -> sets bStickyAim!
+        me_tick_player_move(w, pawn, dt);
+        CHECK_NEAR(w.get_float(m_falling, "AirTime"), 0.6f, 1e-5f);
+        CHECK(w.get_bool(m_falling, "bStickyAim"));
+
+        // Post: speed2d == 10.f (not strictly > 10) -> no trace.
+        mock.calls.clear();
+        w.set_vec(pawn, "Velocity", {10.f, 0.f, -200.f});
+        w.set_float(m_falling, "MoveActiveTime", 1.f);
+        me_tick_pawn_special(w, pawn, dt);
+        CHECK_EQ(mock.calls.size(), size_t(0));
+        CHECK_NEAR(w.get_float(m_falling, "MoveActiveTime"), 1.1f, 1e-5f);
+        CHECK(!w.get_bool(m_falling, "bCloseToGround"));
+
+        // Post: speed2d > 10 -> traces S -> S + V*0.4f from Location - (0,0,H), latches bCloseToGround.
+        Object* cyl = apt::property(pawn, "CylinderComponent").object();
+        const float h = w.get_float(cyl, "CollisionHeight");
+        w.set_vec(pawn, "Location", {100.f, 200.f, 500.f});
+        w.set_vec(pawn, "Velocity", {100.f, 0.f, -250.f});
+        SweepHit ground{};
+        ground.time = 0.5f;
+        ground.normal = {0.f, 0.f, 1.f};
+        mock.push_hit(ground);
+        me_tick_pawn_special(w, pawn, dt);
+        CHECK_EQ(mock.calls.size(), size_t(1));
+        if (!mock.calls.empty()) {
+            CHECK_NEAR(mock.calls[0].start.z, 500.f - h, 1e-3f);
+            CHECK_NEAR(mock.calls[0].end.x, 140.f, 1e-3f);
+            CHECK_NEAR(mock.calls[0].end.z, (500.f - h) - 100.f, 1e-3f);
+        }
+        CHECK(w.get_bool(m_falling, "bCloseToGround"));
+
+        // Latched: subsequent slow frame does NOT trace or clear bCloseToGround.
+        mock.calls.clear();
+        w.set_vec(pawn, "Velocity", {0.f, 0.f, -200.f});
+        me_tick_pawn_special(w, pawn, dt);
+        CHECK_EQ(mock.calls.size(), size_t(0));
+        CHECK(w.get_bool(m_falling, "bCloseToGround"));
+    }
+
+    // 2. Landing post (0x011f7970): sets FXM_SoftlandingWaves_01 = max(0, 1 - MoveActiveTime) BEFORE age increment.
+    {
+        Class* mic_cls = w.linker().find_class("Engine.MaterialInstanceConstant");
+        CHECK(mic_cls != nullptr);
+        Object* mic = runtime.vm->new_object(mic_cls, pawn->outer, names().make("Phase1SoftMat"));
+        w.set_byte(pawn, "MovementState", 20);
+        w.set_object(m_landing, "SoftLandingMaterialInstance", mic);
+
+        auto read_wave = [&]() -> float {
+            const auto arr = apt::property(mic, "ScalarParameterValues").array();
+            CHECK(arr.num >= 1);
+            if (!arr.data || arr.num < 1) return -999.f;
+            Property* p_arr = w.prop_of(mic, "ScalarParameterValues");
+            Struct* st = prop_struct_type(prop_inner(p_arr));
+            const int stride = prop_element_stride(prop_inner(p_arr));
+            const Name target = names().make("FXM_SoftlandingWaves_01");
+            for (int i = 0; i < arr.num; ++i) {
+                const uint8_t* row = static_cast<const uint8_t*>(arr.data) + size_t(i) * stride;
+                if (get_field<Name>(st, row, "ParameterName") == target)
+                    return get_field<float>(st, row, "ParameterValue");
+            }
+            return -999.f;
+        };
+
+        w.set_float(m_landing, "MoveActiveTime", 0.25f);
+        me_tick_pawn_special(w, pawn, 0.1f);
+        CHECK_NEAR(read_wave(), 0.75f, 1e-5f);  // Uses pre-increment MoveActiveTime (0.25)
+        CHECK_NEAR(w.get_float(m_landing, "MoveActiveTime"), 0.35f, 1e-5f);
+
+        w.set_float(m_landing, "MoveActiveTime", 1.5f);
+        me_tick_pawn_special(w, pawn, 0.1f);
+        CHECK_NEAR(read_wave(), 0.f, 1e-5f);  // Clamped at 0
+
+        w.set_float(m_landing, "MoveActiveTime", -0.25f);
+        me_tick_pawn_special(w, pawn, 0.1f);
+        CHECK_NEAR(read_wave(), 1.25f, 1e-5f);  // No upper clamp
+        w.set_object(m_landing, "SoftLandingMaterialInstance", nullptr);
+    }
+
+    // 3a. Barge pre (0x012090d0): MAH_Down(4) && !bHasDealtDamage && bBargeWithHands -> AbortBarge (SetMove(1)).
+    {
+        w.set_byte(pawn, "MovementState", 19);
+        w.set_byte(pawn, "Physics", PHYS_Walking);
+        w.set_byte(pawn, "MoveActionHint", 4);
+        w.set_bool(m_barge, "bHasDealtDamage", true);
+        w.set_bool(m_barge, "bBargeWithHands", true);
+        me_tick_player_move(w, pawn, dt);
+        CHECK_EQ(w.get_byte(pawn, "MovementState"), 19);  // Blocked by bHasDealtDamage
+
+        w.set_bool(m_barge, "bHasDealtDamage", false);
+        w.set_bool(m_barge, "bBargeWithHands", false);
+        me_tick_player_move(w, pawn, dt);
+        CHECK_EQ(w.get_byte(pawn, "MovementState"), 19);  // Blocked by !bBargeWithHands
+
+        w.set_bool(m_barge, "bBargeWithHands", true);
+        me_tick_player_move(w, pawn, dt);
+        CHECK_EQ(w.get_byte(pawn, "MovementState"), 1);   // AbortBarge -> MOVE_Walking
+    }
+
+    // 3b. AirBarge pre (0x01209110): +30 overlap probe, blocked Z clamp + PreCollisionVelocity * 0.5 overwrite.
+    {
+        w.set_byte(pawn, "MovementState", 85);
+        w.set_byte(pawn, "Physics", PHYS_Walking);
+        w.set_byte(pawn, "MoveActionHint", 0);
+        w.set_bool(m_airbarge, "bCheckExitToUncontrolledFalling", false);
+        w.set_bool(m_airbarge, "bHasDealtDamage", false);
+        w.set_bool(m_airbarge, "bBargeWithHands", false);
+        w.set_float(m_airbarge, "TotalHeightBoost", 100.f);
+        w.set_float(m_airbarge, "HeightBoostDuration", 0.5f);
+        w.set_float(m_airbarge, "HeightBoostLeft", 40.f);
+        w.set_vec(m_airbarge, "PreCollisionVelocity", {});
+        w.set_vec(pawn, "Location", {0.f, 0.f, 200.f});
+        w.set_vec(pawn, "Velocity", {100.f, 0.f, 250.f});
+
+        // Clear overlap: moves up by dz = (100/0.5)*0.1 = 20, probes at z + 30 = 230.
+        mock.point_calls.clear();
+        mock.point_hit_result = false;
+        me_tick_player_move(w, pawn, dt);
+        CHECK_EQ(mock.point_calls.size(), size_t(1));
+        if (!mock.point_calls.empty()) CHECK_NEAR(mock.point_calls[0].first.z, 230.f, 1e-3f);
+        CHECK_NEAR(w.get_vec(pawn, "Location").z, 220.f, 1e-3f);
+        CHECK_NEAR(w.get_float(m_airbarge, "HeightBoostLeft"), 20.f, 1e-3f);
+        CHECK_NEAR(w.get_vec(pawn, "Velocity").z, 250.f, 1e-3f);
+
+        // Blocked overlap WITHOUT PreCollisionVelocity: no upward move, positive Vel.Z clamped to 0.
+        mock.point_hit_result = true;
+        me_tick_player_move(w, pawn, dt);
+        CHECK_NEAR(w.get_vec(pawn, "Location").z, 220.f, 1e-3f);
+        CHECK_NEAR(w.get_float(m_airbarge, "HeightBoostLeft"), 0.f, 1e-3f);
+        CHECK_NEAR(w.get_vec(pawn, "Velocity").z, 0.f, 1e-3f);
+
+        // Blocked overlap WITH PreCollisionVelocity: second branch overwrites Velocity = pre * 0.5 and clears it.
+        w.set_float(m_airbarge, "HeightBoostLeft", 10.f);
+        w.set_vec(pawn, "Velocity", {100.f, 0.f, 300.f});
+        w.set_vec(m_airbarge, "PreCollisionVelocity", {400.f, -200.f, 80.f});
+        me_tick_player_move(w, pawn, dt);
+        const Vec3 v_after = w.get_vec(pawn, "Velocity");
+        CHECK_NEAR(v_after.x, 200.f, 1e-3f);
+        CHECK_NEAR(v_after.y, -100.f, 1e-3f);
+        CHECK_NEAR(v_after.z, 40.f, 1e-3f);
+        CHECK_NEAR(w.get_vec(m_airbarge, "PreCollisionVelocity").x, 0.f, 1e-5f);
+        CHECK_NEAR(w.get_float(m_airbarge, "HeightBoostLeft"), -10.f, 1e-3f);  // Uncapped subtraction
+        mock.point_hit_result = false;
+    }
+
+    // 4. 180TurnInAir pre (0x0120c120): strict > 0.3f age and strict < 0.1f VelocityMagnitude -> SetMove(20).
+    {
+        w.set_byte(pawn, "MovementState", 25);
+        w.set_float(pawn, "EnterFallingHeight", w.get_vec(pawn, "Location").z);  // Avoid hard-landing -> LayOnGround(26)
+        w.set_bool(m_turn180, "bCheckForSoftLanding", false);
+        w.set_bool(m_turn180, "bCheckExitToUncontrolledFalling", false);
+        w.set_float(m_turn180, "MoveActiveTime", 0.3f);  // Exactly 0.3f must NOT trigger!
+        w.set_float(pawn, "VelocityMagnitude", 0.05f);
+        me_tick_player_move(w, pawn, dt);
+        CHECK_EQ(w.get_byte(pawn, "MovementState"), 25);
+
+        w.set_float(m_turn180, "MoveActiveTime", 0.31f);
+        w.set_float(pawn, "VelocityMagnitude", 0.1f);  // Exactly 0.1f must NOT trigger!
+        me_tick_player_move(w, pawn, dt);
+        CHECK_EQ(w.get_byte(pawn, "MovementState"), 25);
+
+        w.set_float(pawn, "VelocityMagnitude", 0.05f);  // Both strict -> SetMove(20)!
+        me_tick_player_move(w, pawn, dt);
+        // TdMove_Landing.StartMove sees landing from 180TurnInAir and chains immediately into LayOnGround (26).
+        CHECK_EQ(w.get_byte(pawn, "OldMovementState"), 20);
+        CHECK_EQ(w.get_byte(pawn, "MovementState"), 26);
+    }
+
+    // 5. RumpSlide pre (0x01208d70) + post (0x011fa1c0): steering, speed clamp, EnterFallingHeight, TimeFalling > 0.1.
+    {
+        w.set_byte(pawn, "MovementState", 38);
+        w.set_bool(pawn, "bUncontrolledSlide", true);
+        w.set_vec(pawn, "UncontrolledSlideNormal", {0.f, 1.f, 0.f});  // Side = (1, 0, 0)
+        w.set_vec(pawn, "Velocity", {0.f, 600.f, 0.f});
+        w.set_vec(pawn, "Location", {10.f, 20.f, 777.f});
+        w.set_float(pawn, "EnterFallingHeight", 100.f);
+        w.set_float(m_rumpslide, "SideControl", 2000.f);
+        w.set_float(m_rumpslide, "MaxSlideSpeed", 500.f);
+        w.set_bool(m_rumpslide, "bTouchedFallHeightVolume", false);
+        w.set_byte(pawn, "MoveActionHint", 1);  // MAH_Left -> +Side = (+1, 0, 0)
+        me_tick_player_move(w, pawn, dt);
+        const Vec3 v_left = w.get_vec(pawn, "Velocity");
+        // V' = (200, 600, 0), clamped to MaxSlideSpeed = 500
+        const float mag_left = std::sqrt(v_left.x * v_left.x + v_left.y * v_left.y + v_left.z * v_left.z);
+        CHECK_NEAR(mag_left, 500.f, 1e-2f);
+        CHECK(v_left.x > 0.f && v_left.y > 0.f);
+        CHECK_NEAR(w.get_float(pawn, "EnterFallingHeight"), 777.f, 1e-4f);
+
+        // ActualAccelX steering when hint == 0, and bTouchedFallHeightVolume skips EnterFallingHeight update.
+        w.set_byte(pawn, "MoveActionHint", 0);
+        w.set_float(pc, "ActualAccelX", 1.f);  // x = -1 -> -Side = (-1, 0, 0)
+        w.set_vec(pawn, "Velocity", {0.f, 400.f, 0.f});
+        w.set_vec(pawn, "Location", {10.f, 20.f, 999.f});
+        w.set_bool(m_rumpslide, "bTouchedFallHeightVolume", true);
+        me_tick_player_move(w, pawn, dt);
+        const Vec3 v_acc = w.get_vec(pawn, "Velocity");
+        CHECK(v_acc.x < 0.f);
+        CHECK_NEAR(std::sqrt(v_acc.x * v_acc.x + v_acc.y * v_acc.y), 400.f, 1e-2f);
+        CHECK_NEAR(w.get_float(pawn, "EnterFallingHeight"), 777.f, 1e-4f);
+
+        // Post: bUncontrolledSlide false -> TimeFalling accumulates; > 0.1f with miss calls SetMove(2) & keeps TimeFalling.
+        w.set_bool(pawn, "bUncontrolledSlide", false);
+        w.set_float(m_rumpslide, "TimeFalling", 0.05f);
+        w.set_float(m_rumpslide, "MoveActiveTime", 2.f);
+        mock.calls.clear();
+        SweepHit slope_hit{};
+        slope_hit.time = 0.5f;
+        slope_hit.normal = {0.f, 0.f, 1.f};
+        mock.push_hit(slope_hit);
+        me_tick_pawn_special(w, pawn, 0.1f);  // TimeFalling=0.15 > 0.1, hit resets to 0!
+        CHECK_EQ(mock.calls.size(), size_t(1));
+        CHECK_NEAR(w.get_float(m_rumpslide, "TimeFalling"), 0.f, 1e-5f);
+        CHECK_EQ(w.get_byte(pawn, "MovementState"), 38);
+
+        w.set_float(m_rumpslide, "TimeFalling", 0.05f);
+        mock.push_miss();
+        me_tick_pawn_special(w, pawn, 0.1f);  // TimeFalling=0.15 > 0.1, miss -> SetMove(2), TimeFalling retained, age still advances!
+        CHECK_EQ(w.get_byte(pawn, "MovementState"), 2);
+        CHECK_NEAR(w.get_float(m_rumpslide, "TimeFalling"), 0.15f, 1e-5f);
+        CHECK_NEAR(w.get_float(m_rumpslide, "MoveActiveTime"), 2.2f, 1e-5f);
+    }
+
+    // 6. EnterCover pre (0x011fe0d0): fail condition on slow XY progress and PreviousLocation update.
+    {
+        Class* ec_cls = w.linker().find_class("TdGame.TdMove_EnterCover");
+        CHECK(ec_cls != nullptr);
+        if (ec_cls) {
+            Object* ec = runtime.vm->new_object(ec_cls, pawn, names().make("Phase1EnterCover"));
+            w.set_object(ec, "PawnOwner", pawn);
+            w.set_float(ec, "PreciseLocationSpeed", 400.f);
+            w.set_bool(ec, "bPerformedPhysics", false);
+            w.set_bool(ec, "bCheckFailCondition", true);
+            w.set_vec(pawn, "Location", {50.f, 60.f, 70.f});
+            // Slot into Moves[75] temporarily and tick via pre_physics_move.
+            auto moves_arr = apt::property(pawn, "Moves").array();
+            Object** slot = static_cast<Object**>(moves_arr.data) + 75;
+            Object* prev_slot = *slot;
+            *slot = ec;
+            w.set_byte(pawn, "MovementState", 75);
+
+            // First tick: records PreviousLocation and sets bPerformedPhysics, does not fail.
+            me_tick_player_move(w, pawn, dt);
+            CHECK(w.get_bool(ec, "bPerformedPhysics"));
+            CHECK(w.get_bool(ec, "bCheckFailCondition"));
+            CHECK_NEAR(w.get_vec(ec, "PreviousLocation").x, 50.f, 1e-4f);
+
+            // Second tick: moved 5uu < 400*0.1*0.25 = 10uu -> fires FailedToReachPreciseLocation (clears bCheckFailCondition).
+            w.set_vec(pawn, "Location", {55.f, 60.f, 70.f});
+            me_tick_player_move(w, pawn, dt);
+            CHECK(!w.get_bool(ec, "bCheckFailCondition"));
+            CHECK_NEAR(w.get_vec(ec, "PreviousLocation").x, 55.f, 1e-4f);
+
+            *slot = prev_slot;
+        }
+    }
+
+    // 7. TdPhysicsMove uncontrolled falling exit (0x01206ef3 -> SetMove(72)).
+    {
+        w.set_byte(pawn, "MovementState", 2);
+        w.set_bool(m_falling, "bCheckForSoftLanding", false);
+        w.set_bool(m_falling, "bCheckExitToUncontrolledFalling", true);
+        w.set_float(pawn, "EnterFallingHeight", 2000.f);
+        w.set_float(pawn, "FallingUncontrolledHeight", 1000.f);
+        w.set_vec(pawn, "Location", {0.f, 0.f, 1000.f});  // diff == 1000.f (not strict >)
+        me_tick_player_move(w, pawn, dt);
+        CHECK_EQ(w.get_byte(pawn, "MovementState"), 2);
+
+        w.set_vec(pawn, "Location", {0.f, 0.f, 999.f});  // diff == 1001.f > 1000.f -> SetMove(72)
+        me_tick_player_move(w, pawn, dt);
+        CHECK_EQ(w.get_byte(pawn, "MovementState"), 72);
     }
 
     CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());

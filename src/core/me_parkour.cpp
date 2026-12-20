@@ -567,6 +567,22 @@ void check_valid_floor(Vm& vm, Frame& f, Object* pawn, uint8_t* result) {
     if (result) std::memcpy(result, &valid, sizeof valid);
 }
 
+bool is_soft_landing_hit(World& w, const SweepHit& hit) {
+    auto* phys = w.get_object(hit.component, "PhysMaterialOverride");
+    if (!phys) phys = hit.producer_phys_material;
+    // ALC3 primitive hits retain the component, not the PC body material.
+    if (!phys && (hit.source == CollisionSource::Convex || hit.source == CollisionSource::Box ||
+                  hit.source == CollisionSource::Sphere)) {
+        auto* mesh = w.get_object(hit.component, "StaticMesh");
+        auto* body = mesh ? w.linker().find_export_child(mesh, names().make("RB_BodySetup")) : nullptr;
+        phys = w.get_object(body, "PhysMaterial");
+    }
+    if (!phys) phys = w.get_object(hit.material_interface, "PhysMaterial");
+    auto* property = w.get_object(phys, "PhysicalMaterialProperty");
+    return property && apt::is_a(property, "TdPhysicalMaterialProperty") &&
+           w.get_bool(property, "bEnableSoftLanding");
+}
+
 void landing_surface(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     vm.finish(f);
     auto& w = *vm.world;
@@ -582,25 +598,13 @@ void landing_surface(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     uint32_t soft = 0;
     // T#14105 flattens the cylinder to five units but keeps its radius.
     const float r = w.get_float(cylinder, "CollisionRadius");
-    if (movement_hit(w, pawn, pos, end, {r, r, 5.f}, 0x24c6, hit) && hit.normal.z > .9f) {
-        auto* phys = w.get_object(hit.component, "PhysMaterialOverride");
-        if (!phys) phys = hit.producer_phys_material;
-        // ALC3 primitive hits retain the component, not the PC body material.
-        if (!phys && (hit.source == CollisionSource::Convex || hit.source == CollisionSource::Box ||
-                      hit.source == CollisionSource::Sphere)) {
-            auto* mesh = w.get_object(hit.component, "StaticMesh");
-            auto* body = mesh ? w.linker().find_export_child(mesh, names().make("RB_BodySetup")) : nullptr;
-            phys = w.get_object(body, "PhysMaterial");
-        }
-        if (!phys) phys = w.get_object(hit.material_interface, "PhysMaterial");
-        auto* property = w.get_object(phys, "PhysicalMaterialProperty");
-        if (w.get_bool(property, "bEnableSoftLanding")) {
-            w.set_bool(move, "bLastLandingWasOnSoftObject", true);
-            auto* material = hit.material_interface;
-            if (material && material->is_a(w.linker().find_class("Engine.MaterialInstance")))
-                w.set_object(move, "SoftLandingMaterialInstance", material);
-            soft = 1;
-        }
+    if (movement_hit(w, pawn, pos, end, {r, r, 5.f}, 0x24c6, hit) && hit.normal.z > .9f &&
+        is_soft_landing_hit(w, hit)) {
+        w.set_bool(move, "bLastLandingWasOnSoftObject", true);
+        auto* material = hit.material_interface;
+        if (material && material->is_a(w.linker().find_class("Engine.MaterialInstance")))
+            w.set_object(move, "SoftLandingMaterialInstance", material);
+        soft = 1;
     }
     if (result) std::memcpy(result, &soft, sizeof soft);
 }
@@ -622,29 +626,30 @@ void play_sound(Vm& vm, Frame& f, Object* actor, uint8_t*) {
         audio->actor_play_sound(actor, cue, use_position ? &position : nullptr, use_position, nullptr);
 }
 
+bool move_actor_delta(World& w, Object* actor, Vec3 delta) {
+    if (!w.is_live(actor)) return false;
+    const auto pos = w.get_vec(actor, "Location");
+    Vec3 end{pos.x + delta.x, pos.y + delta.y, pos.z + delta.z};
+    auto* cylinder = cylinder_of(w, actor);
+    if (cylinder && collision_world() && w.get_bool(actor, "bCollideWorld")) {
+        const float radius = w.get_float(cylinder, "CollisionRadius");
+        const float height = w.get_float(cylinder, "CollisionHeight");
+        const auto filter = blocking_volume_trace_filter(actor);
+        LineTraceQuery query{};
+        query.filter = &filter;
+        SweepHit hit;
+        if (collision_world()->sweep_cylinder(pos, end, radius, height, &hit, &delta, &query))
+            end = hit.location;
+    }
+    w.set_vec(actor, "Location", end);
+    return end.x != pos.x || end.y != pos.y || end.z != pos.z;
+}
+
 void move_actor(Vm& vm, Frame& f, Object* actor, uint8_t* result) {
     Vec3 delta{};
     vm.get_struct(f, &delta, sizeof delta);
     vm.finish(f);
-    auto& w = *vm.world;
-    uint32_t moved = 0;
-    if (w.is_live(actor)) {
-        const auto pos = w.get_vec(actor, "Location");
-        Vec3 end{pos.x + delta.x, pos.y + delta.y, pos.z + delta.z};
-        auto* cylinder = component(w, actor, "CylinderComponent");
-        if (cylinder && collision_world() && w.get_bool(actor, "bCollideWorld")) {
-            const float radius = w.get_float(cylinder, "CollisionRadius");
-            const float height = w.get_float(cylinder, "CollisionHeight");
-            const auto filter = blocking_volume_trace_filter(actor);
-            LineTraceQuery query{};
-            query.filter = &filter;
-            SweepHit hit;
-            if (collision_world()->sweep_cylinder(pos, end, radius, height, &hit, &delta, &query))
-                end = hit.location;
-        }
-        w.set_vec(actor, "Location", end);
-        moved = end.x != pos.x || end.y != pos.y || end.z != pos.z;
-    }
+    const uint32_t moved = move_actor_delta(*vm.world, actor, delta) ? 1u : 0u;
     if (result) std::memcpy(result, &moved, sizeof moved);
 }
 
@@ -1811,18 +1816,238 @@ void advance_precise_flight(World& w, Object* pawn, Object* move, float dt) {
 }
 
 void tick_move_timer(World& w, Object* move, float dt) {
-    // TdMove 0x011f2cf0 dispatches the script timer before advancing age.
+    // TdMove 0x011f2cf0 decrements Timer, zeroes it and dispatches OnMoveTimer
+    // when 0 >= left, then reloads and increments MoveActiveTime.
     const float timer = w.get_float(move, "Timer");
     if (timer > 0.f) {
         const float left = timer - dt;
-        const bool expired = left <= 0.f;
+        const bool expired = !(left > 0.f);
         w.set_float(move, "Timer", expired ? 0.f : left);
-        if (expired) w.event(move, "OnTimer");
+        if (expired && !w.event(move, "OnMoveTimer")) w.event(move, "OnTimer");
     }
     w.set_float(move, "MoveActiveTime", w.get_float(move, "MoveActiveTime") + dt);
 }
 
 void tick_precise(World& w, Object* pawn, Object* move, float dt);
+
+// UTdPhysicsMove::CheckForSoftLandingTrace (PC 0x011f9970).
+bool soft_landing_trace(World& w, Object* pawn, Vec3& out_location) {
+    if (!pawn || !collision_world()) return false;
+    Vec3 acc = w.get_vec(pawn, "Acceleration");
+    acc.z = me_pawn_gravity_z(w, pawn);
+    const Vec3 vel = w.get_vec(pawn, "Velocity");
+    auto* cyl = cylinder_of(w, pawn);
+    const float h = cyl ? w.get_float(cyl, "CollisionHeight") : 0.f;
+    Vec3 start = w.get_vec(pawn, "Location");
+    start.z -= h;
+    const Vec3 end{start.x + (vel.x * 2.f + (acc.x * 4.f) * 0.5f),
+                   start.y + (vel.y * 2.f + (acc.y * 4.f) * 0.5f),
+                   start.z + (vel.z * 2.f + (acc.z * 4.f) * 0.5f)};
+    SweepHit hit{};
+    if (!pc_local_trace(w, pawn, hit, end, start, {}, 0x24ce)) return false;
+    if (!(hit.normal.z > 0.9f)) return false;
+    if (!is_soft_landing_hit(w, hit)) return false;
+    out_location = hit.location;
+    return true;
+}
+
+// UTdPhysicsMove::PrePerformPhysics (PC 0x01206df0): runs precisePre first,
+// then tests SoftLanding, Falling, and UncontrolledFalling in priority order.
+void physics_pre_move(World& w, Object* pawn, Object* move, float dt) {
+    tick_precise(w, pawn, move, dt);
+    Object* p = w.get_object(move, "PawnOwner");
+    if (!p || !w.is_live(p)) return;
+    if (w.get_bool(move, "bCheckForSoftLanding") &&
+        (w.get_float(move, "SoftLandingZSpeedThreshold") > w.get_vec(p, "Velocity").z) &&
+        !w.get_bool(p, "bIsUsingRootRotation")) {
+        Vec3 hit_loc{};
+        if (soft_landing_trace(w, p, hit_loc)) {
+            p = w.get_object(move, "PawnOwner");
+            auto* cyl = cylinder_of(w, p);
+            const float h = cyl ? w.get_float(cyl, "CollisionHeight") : 0.f;
+            if (p && std::fabs(double(hit_loc.z) - double(w.get_vec(p, "Location").z)) > double(h) * 2.0) {
+                if (Object* soft = move_at(w, p, 78); soft && apt::is_a(soft, "TdMove_SoftLanding")) {
+                    set_move(w, p, 78);
+                    return;
+                }
+            }
+        }
+    }
+    if (w.get_bool(move, "bCheckExitToFalling")) {
+        p = w.get_object(move, "PawnOwner");
+        if (p && (w.get_float(move, "ExitToFallingZSpeed") > w.get_vec(p, "Velocity").z)) {
+            set_move(w, p, 2);
+            return;
+        }
+    }
+    if (w.get_bool(move, "bCheckExitToUncontrolledFalling")) {
+        p = w.get_object(move, "PawnOwner");
+        if (p && ((w.get_float(p, "EnterFallingHeight") - w.get_vec(p, "Location").z) >
+                  w.get_float(p, "FallingUncontrolledHeight"))) {
+            set_move(w, p, 72);
+            return;
+        }
+    }
+}
+
+void barge_abort_check(World& w, Object* move) {
+    Object* p = w.get_object(move, "PawnOwner");
+    if (p && w.get_byte(p, "MoveActionHint") == 4 &&
+        !w.get_bool(move, "bHasDealtDamage") && w.get_bool(move, "bBargeWithHands"))
+        w.event(move, "AbortBarge");
+}
+
+bool airbarge_point_hit(World& w, Object* pawn, Vec3 center, Vec3 ext) {
+    SweepHit hit{};
+    if (collision_world() && collision_world()->point_check(center, ext, &hit, true))
+        return true;
+    ActorLineTrace policy{pawn, ActorTraceTargets::Blocking};
+    policy.flags = 0x222c6;
+    return actor_trace(w, pawn, center, center, ext, true, &hit, &policy);
+}
+
+// UTdMove_AirBarge::PrePerformPhysics (PC 0x01209110..0x012093fd).
+void airbarge_pre_move(World& w, Object* pawn, Object* move, float dt) {
+    physics_pre_move(w, pawn, move, dt);
+    barge_abort_check(w, move);
+    // AirBarge continues through boost and PreCollisionVelocity even after AbortBarge.
+    const float boost_left = w.get_float(move, "HeightBoostLeft");
+    if (boost_left > 0.f) {
+        const float dz = (w.get_float(move, "TotalHeightBoost") /
+                          w.get_float(move, "HeightBoostDuration")) * dt;
+        w.set_float(move, "HeightBoostLeft", boost_left - dz);
+        if (Object* p = w.get_object(move, "PawnOwner")) {
+            const Vec3 loc = w.get_vec(p, "Location");
+            const Vec3 center{loc.x, loc.y, loc.z + 30.f};
+            auto* cyl = cylinder_of(w, p);
+            const Vec3 ext = cyl ? Vec3{w.get_float(cyl, "CollisionRadius"),
+                                        w.get_float(cyl, "CollisionRadius"),
+                                        w.get_float(cyl, "CollisionHeight")}
+                                 : Vec3{};
+            if (!airbarge_point_hit(w, p, center, ext)) {
+                move_actor_delta(w, p, {0.f, 0.f, dz});
+            } else {
+                Vec3 v = w.get_vec(p, "Velocity");
+                if (!(0.f >= v.z)) {
+                    v.z = 0.f;
+                    w.set_vec(p, "Velocity", v);
+                }
+            }
+        }
+    }
+    const Vec3 pre_vel = w.get_vec(move, "PreCollisionVelocity");
+    if (pre_vel.x != 0.f || pre_vel.y != 0.f || pre_vel.z != 0.f) {
+        if (Object* p = w.get_object(move, "PawnOwner"))
+            w.set_vec(p, "Velocity", {pre_vel.x * 0.5f, pre_vel.y * 0.5f, pre_vel.z * 0.5f});
+        w.set_vec(move, "PreCollisionVelocity", {});
+    }
+}
+
+// UTdMove_RumpSlide::PrePerformPhysics (PC 0x01208d70).
+void rumpslide_pre_move(World& w, Object* pawn, Object* move, float dt) {
+    physics_pre_move(w, pawn, move, dt);
+    Object* p = w.get_object(move, "PawnOwner");
+    if (!p || !w.get_bool(p, "bUncontrolledSlide")) return;
+    const Vec3 vel = w.get_vec(p, "Velocity");
+    const float old_speed = float(std::sqrt((double(vel.y) * double(vel.y) +
+                                             double(vel.z) * double(vel.z)) +
+                                            double(vel.x) * double(vel.x)));
+    const Vec3 n = w.get_vec(p, "UncontrolledSlideNormal");
+    const Vec3 side{n.y - n.z * 0.f, n.z * 0.f - n.x, n.x * 0.f - n.y * 0.f};
+    const uint8_t hint = w.get_byte(p, "MoveActionHint");
+    Vec3 steering{};
+    if (hint == 1) {
+        steering = side;
+    } else if (hint == 2) {
+        steering = {-0.f - side.x, -0.f - side.y, -0.f - side.z};
+    } else {
+        Object* ctrl = w.get_object(p, "Controller");
+        if (ctrl && apt::is_a(ctrl, "TdPlayerController")) {
+            const float x = -0.f - w.get_float(ctrl, "ActualAccelX");
+            const float s = (x == 0.f) ? 0.f : float(double(x) / std::fabs(double(x)));
+            steering = {side.x * s, side.y * s, side.z * s};
+        }
+    }
+    const float step = w.get_float(move, "SideControl") * dt;
+    const Vec3 v2{vel.x + steering.x * step, vel.y + steering.y * step, vel.z + steering.z * step};
+    const float max_slide = w.get_float(move, "MaxSlideSpeed");
+    const float speed = (max_slide >= old_speed) ? old_speed : max_slide;
+    const Vec3 dir = pc_safe_normal(v2, /*zyx_order=*/true);
+    p = w.get_object(move, "PawnOwner");
+    if (p) {
+        w.set_vec(p, "Velocity", {dir.x * speed, dir.y * speed, dir.z * speed});
+        if (!w.get_bool(move, "bTouchedFallHeightVolume"))
+            w.set_float(p, "EnterFallingHeight", w.get_vec(p, "Location").z);
+    }
+}
+
+// UTdMove_EnterCover::PrePerformPhysics (PC 0x011fe0d0).
+void enter_cover_pre_move(World& w, Object* pawn, Object* move, float dt) {
+    tick_precise(w, pawn, move, dt);
+    if (w.get_bool(move, "bPerformedPhysics") && w.get_bool(move, "bCheckFailCondition")) {
+        if (Object* p = w.get_object(move, "PawnOwner")) {
+            const Vec3 prev = w.get_vec(move, "PreviousLocation");
+            const Vec3 cur = w.get_vec(p, "Location");
+            const double dx = double(prev.x) - double(cur.x);
+            const double dy = double(prev.y) - double(cur.y);
+            const double dist_xy = std::sqrt(dx * dx + dy * dy);
+            const double thresh = double(w.get_float(move, "PreciseLocationSpeed")) * double(dt) * 0.25;
+            if (thresh > dist_xy) w.event(move, "FailedToReachPreciseLocation");
+        }
+    }
+    w.set_bool(move, "bPerformedPhysics", true);
+    if (Object* p = w.get_object(move, "PawnOwner"))
+        w.set_vec(move, "PreviousLocation", w.get_vec(p, "Location"));
+}
+
+// Dispatch UTdMove::PrePerformPhysics (+0x118) by PC vtable class hierarchy.
+void pre_physics_move(World& w, Object* pawn, Object* move, float dt) {
+    if (apt::is_a(move, "TdMove_Crouch")) {
+        // UTdMove_Crouch::PrePerformPhysics (0x011fe160): no parent pre call.
+        w.set_bool(pawn, "bCanUnCrouch", test_can_uncrouch_impl(w, move));
+        return;
+    }
+    if (apt::is_a(move, "TdMove_EnterCover")) {
+        enter_cover_pre_move(w, pawn, move, dt);
+        return;
+    }
+    if (apt::is_a(move, "TdMove_Falling")) {
+        // UTdMove_Falling::PrePerformPhysics (0x012077b0).
+        physics_pre_move(w, pawn, move, dt);
+        const float air = w.get_float(move, "AirTime") + dt;
+        w.set_float(move, "AirTime", air);
+        w.set_bool(move, "bStickyAim", air > w.get_float(move, "StickyAimAfterAirTime"));
+        return;
+    }
+    if (apt::is_a(move, "TdMove_AirBarge")) {
+        airbarge_pre_move(w, pawn, move, dt);
+        return;
+    }
+    if (apt::is_a(move, "TdMove_Barge")) {
+        // UTdMove_Barge::PrePerformPhysics (0x012090d0).
+        physics_pre_move(w, pawn, move, dt);
+        barge_abort_check(w, move);
+        return;
+    }
+    if (apt::is_a(move, "TdMove_180TurnInAir")) {
+        // UTdMove_180TurnInAir::PrePerformPhysics (0x0120c120).
+        physics_pre_move(w, pawn, move, dt);
+        Object* p = w.get_object(move, "PawnOwner");
+        if (p && (w.get_float(move, "MoveActiveTime") > 0.3f) &&
+            (0.1f > w.get_float(p, "VelocityMagnitude")))
+            set_move(w, p, 20);
+        return;
+    }
+    if (apt::is_a(move, "TdMove_RumpSlide")) {
+        rumpslide_pre_move(w, pawn, move, dt);
+        return;
+    }
+    if (apt::is_a(move, "TdPhysicsMove")) {
+        physics_pre_move(w, pawn, move, dt);
+        return;
+    }
+    tick_precise(w, pawn, move, dt);
+}
 
 void tick_move(World& w, Object* pawn, float dt) {
     if (!pawn || !(dt > 0)) return;
@@ -1836,27 +2061,16 @@ void tick_move(World& w, Object* pawn, float dt) {
         const auto state = w.get_byte(pawn, "MovementState");
         if (state == 14) adjust_grab(w, pawn, move);
         else if (apt::is_a(move, "TdPhysicsMove")) check_auto_moves(w, pawn, move);
-        // TdPhysicsMove 0x01206e92: this gate is a signed Z velocity, not
-        // a time since launch. The transition itself stays in TdPawn.SetMove.
         if (state == 1 && w.get_vec(pawn, "Velocity").z < 0)
             request_move(w, pawn, 2);
-        else if (move == active_move(w, pawn) && !apt::is_a(move, "TdMove_Crouch") &&
-            w.get_bool(move, "bCheckExitToFalling") &&
-            w.get_vec(pawn, "Velocity").z < w.get_float(move, "ExitToFallingZSpeed"))
-            set_move(w, pawn, 2);
     }
     const auto state = w.get_byte(pawn, "MovementState");
     // The automatic check (+124) can replace the active movement.
     // The following pre-physics call (+118) uses the replacement.
     if (state == 21) me_tick_climb(w, pawn, active_move(w, pawn), dt);
     if (auto* current = active_move(w, pawn)) {
-        if (apt::is_a(current, "TdMove_Crouch")) {
-            // UTdMove_Crouch::PrePerformPhysics (0x011fe160): updates only
-            // PawnOwner.bCanUnCrouch via TestCanUnCrouch, with no parent pre call.
-            w.set_bool(pawn, "bCanUnCrouch", test_can_uncrouch_impl(w, current));
-            return;
-        }
-        tick_precise(w, pawn, current, dt);
+        pre_physics_move(w, pawn, current, dt);
+        if (apt::is_a(current, "TdMove_Crouch")) return;
     }
     if (!w.is_live(pawn) || state != w.get_byte(pawn, "MovementState")) return;
     if (state == 4 || state == 5) advance_wall_run(w, pawn, active_move(w, pawn), dt);
@@ -2006,13 +2220,86 @@ void me_tick_bot_move(World& w, Object* pawn, float dt) {
     if (auto* move = active_move(w, pawn)) {
         // HandlePlayerUnableToMove can put the alignment leg on the
         // partner. Process both channels in the same order as the player.
-        tick_precise(w, pawn, move, dt);
+        if (apt::is_a(move, "TdMove_EnterCover")) enter_cover_pre_move(w, pawn, move, dt);
+        else tick_precise(w, pawn, move, dt);
         if (!w.is_live(pawn) || move != active_move(w, pawn)) return;
         if (w.get_byte(pawn, "MovementState") == 45) sp01::tick_bot_turn(w, pawn, move, dt);
     }
 }
 
 static void finish_balance(World& w, Object* pawn, Object* move, float dt);
+
+// Dispatch UTdMove::PostPerformPhysics (+0x11c) by PC vtable class hierarchy.
+static void post_physics_move(World& w, Object* pawn, Object* move, float dt) {
+    if (apt::is_a(move, "TdMove_Landing")) {
+        // UTdMove_Landing::PostPerformPhysics (0x011f7970): updates scalar wave
+        // parameter BEFORE MoveActiveTime increment, then runs post(dt).
+        if (Object* mat = w.get_object(move, "SoftLandingMaterialInstance")) {
+            const float x = 1.f - w.get_float(move, "MoveActiveTime");
+            const float val = (x >= 0.f) ? x : 0.f;
+            const Name param = names().make("FXM_SoftlandingWaves_01");
+            w.event_parms(
+                mat, "SetScalarParameterValue",
+                [&](Function* fn, uint8_t* args) {
+                    if (auto* pn = fn->find_prop(names().make("ParameterName")))
+                        std::memcpy(args + pn->offset, &param, sizeof param);
+                    if (auto* pv = fn->find_prop(names().make("Value")))
+                        std::memcpy(args + pv->offset, &val, sizeof val);
+                },
+                {}, /*native_buffer=*/true);
+        }
+        tick_move_timer(w, move, dt);
+        return;
+    }
+    if (apt::is_a(move, "TdMove_Falling")) {
+        // UTdMove_Falling::PostPerformPhysics (0x011f7750): post(dt) first,
+        // then 0.4s predictive 0x20df ray when horizontal speed > 10.
+        tick_move_timer(w, move, dt);
+        if (!w.is_live(pawn) || w.get_bool(move, "bCloseToGround")) return;
+        Object* p = w.get_object(move, "PawnOwner");
+        if (!p) return;
+        const Vec3 vel = w.get_vec(p, "Velocity");
+        const double speed2d = std::sqrt(double(vel.x) * double(vel.x) +
+                                         double(vel.y) * double(vel.y));
+        if (!(speed2d > 10.0)) return;
+        auto* cyl = cylinder_of(w, p);
+        const float h = cyl ? w.get_float(cyl, "CollisionHeight") : 0.f;
+        Vec3 s = w.get_vec(p, "Location");
+        s.z -= h;
+        const Vec3 end{s.x + vel.x * 0.4f, s.y + vel.y * 0.4f, s.z + vel.z * 0.4f};
+        SweepHit hit{};
+        const bool hit_found = collision_world() && movement_hit(w, p, s, end, {}, 0x20df, hit);
+        w.set_bool(move, "bCloseToGround", hit_found);
+        if (hit_found) w.event(move, "CloseToGround");
+        return;
+    }
+    if (apt::is_a(move, "TdMove_RumpSlide")) {
+        // UTdMove_RumpSlide::PostPerformPhysics (0x011fa1c0): tracks TimeFalling,
+        // probes 150uu down via block() if > 0.1s, then always runs post(dt).
+        if (Object* p = w.get_object(move, "PawnOwner")) {
+            if (w.get_bool(p, "bUncontrolledSlide")) {
+                w.set_float(move, "TimeFalling", 0.f);
+            } else {
+                const float tf = w.get_float(move, "TimeFalling") + dt;
+                w.set_float(move, "TimeFalling", tf);
+            }
+            if (w.get_float(move, "TimeFalling") > 0.1f) {
+                const Vec3 loc = w.get_vec(p, "Location");
+                const bool hit = me_movement_trace_for_blocking(
+                    w, move, p, {loc.x, loc.y, loc.z - 150.f}, loc, {2.f, 2.f, 2.f}, nullptr, false);
+                if (hit) w.set_float(move, "TimeFalling", 0.f);
+                else set_move(w, p, 2);
+            }
+        }
+        tick_move_timer(w, move, dt);
+        return;
+    }
+    const auto state = w.get_byte(pawn, "MovementState");
+    tick_move_timer(w, move, dt);
+    if (!w.is_live(pawn)) return;
+    if (state == 60) me_finish_swing(w, move);
+    if (state == 29) finish_balance(w, pawn, move, dt);
+}
 
 void me_tick_pawn_special(World& w, Object* pawn, float dt) {
     if (!(dt > 0.f) || !apt::is_a(pawn, "TdPawn")) return;
@@ -2025,13 +2312,7 @@ void me_tick_pawn_special(World& w, Object* pawn, float dt) {
     }
     // Read the active move again after physics and owner timers. Its +11c
     // advances the timer/age even for a newly landed or mounted move.
-    if (auto* move = active_move(w, pawn)) {
-        const auto state = w.get_byte(pawn, "MovementState");
-        tick_move_timer(w, move, dt);
-        if (!w.is_live(pawn)) return;
-        if (state == 60) me_finish_swing(w, move);
-        if (state == 29) finish_balance(w, pawn, move, dt);
-    }
+    if (auto* move = active_move(w, pawn)) post_physics_move(w, pawn, move, dt);
     if (!w.is_live(pawn) || !apt::is_a(pawn, "TdPlayerPawn")) return;
     tick_me_melee(w, pawn);
     if (!w.is_live(pawn)) return;

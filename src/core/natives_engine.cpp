@@ -2976,13 +2976,48 @@ void n_SetStaticMesh(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 // UMaterialInstance::SetScalarParameterValue (SUB_825735C0): the instance's
 // parameter set is native-only in this build and no material is evaluated, so
 // the name and value are consumed and nothing is stored.
-void n_SetScalarParameterValue(Vm& vm, Frame& f, Object*, uint8_t* r, const char* native) {
+void n_SetScalarParameterValue(Vm& vm, Frame& f, Object* self, uint8_t* r, const char* native) {
     Name parameter = vm.get_name(f);
     float value = vm.get_float(f);
     vm.finish(f);
     (void)r;
-    (void)parameter;
-    (void)value;
+    if (vm.me_state && vm.world && self && self->props) {
+        if (Property* arr = vm.world->prop_of(self, "ScalarParameterValues");
+            arr && arr->pk == PropKind::Array) {
+            Property* inner = prop_inner(arr);
+            Struct* st = inner && inner->pk == PropKind::Struct ? prop_struct_type(inner) : nullptr;
+            Property* p_name = st ? st->find_prop(names().make("ParameterName")) : nullptr;
+            Property* p_val = st ? st->find_prop(names().make("ParameterValue")) : nullptr;
+            if (st && p_name && p_name->pk == PropKind::Name && p_val && p_val->pk == PropKind::Float) {
+                const int stride = prop_element_stride(inner);
+                ScriptArray list{};
+                std::memcpy(&list, self->props + arr->offset, sizeof list);
+                bool updated = false;
+                for (int i = 0; list.data && i < list.num; ++i) {
+                    uint8_t* row = static_cast<uint8_t*>(list.data) + size_t(i) * stride;
+                    Name existing;
+                    std::memcpy(&existing, row + p_name->offset, sizeof existing);
+                    if (existing == parameter) {
+                        std::memcpy(row + p_val->offset, &value, sizeof value);
+                        updated = true;
+                        break;
+                    }
+                }
+                if (!updated) {
+                    const int idx = list.num;
+                    array_resize(list, idx + 1, stride);
+                    if (list.data && list.num == idx + 1) {
+                        std::memcpy(self->props + arr->offset, &list, sizeof list);
+                        uint8_t* row = static_cast<uint8_t*>(list.data) + size_t(idx) * stride;
+                        std::memset(row, 0, size_t(stride));
+                        std::memcpy(row + p_name->offset, &parameter, sizeof parameter);
+                        std::memcpy(row + p_val->offset, &value, sizeof value);
+                    }
+                }
+                return;
+            }
+        }
+    }
     log_once(vm, native,
              "the scene's materials are resolved once at load (material.cpp); runtime parameter "
              "overrides are not kept, so the scalar parameter is dropped");
