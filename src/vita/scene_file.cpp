@@ -371,11 +371,11 @@ bool load_scene_impl(const std::string& path, SceneData* out_scene,
             if (error) *error = "invalid constant opacity material";
             return false;
         }
-        if (m.flags & kMaterialRunnerVision) {
+        if ((m.flags & kMaterialRunnerVision) || m.has_base_tint()) {
             for (int k = 0; k < 3; ++k) {
                 const float c = rdf(p + 12 + k * 4);
                 if (version < 3 || !std::isfinite(c) || c < 0) {
-                    if (error) *error = "invalid Runner Vision color";
+                    if (error) *error = "invalid scene material color";
                     return false;
                 }
                 m.loi_color[k] = c;

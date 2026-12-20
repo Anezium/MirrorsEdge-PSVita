@@ -22,6 +22,7 @@
 #include "core/cache_hash.h"
 #include "core/world.h"
 #include "me_ad_material.h"
+#include "me_diffuse_material.h"
 #include "me_lightmaps.h"
 #include "me_scene_writer.h"
 #include "me_sky.h"
@@ -381,6 +382,7 @@ struct Cook {
         }
         vita::apply_me_opacity(mat, obj);
         vita::apply_me_runner_lighting(mat, info);
+        if (!ad.mask) me::apply_diffuse_tint(mat, info);
         manifest << mat.name << '\t' << mat.flags << '\t'
                  << (mat.texture_index < 0 ? "-" : scene.textures[mat.texture_index]) << '\t' << info.rule << '\n';
         scene.materials.push_back(std::move(mat));

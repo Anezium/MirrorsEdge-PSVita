@@ -243,6 +243,56 @@ TEST(me_runner_light_is_framed_by_the_material_and_actor) {
     CHECK_EQ(m.emitted_light(true), 0.f);
 }
 
+TEST(me_scene_material_base_tint_keeps_old_fallback_and_runner_colours_separate) {
+    SceneMaterial m{-1, SceneMaterial::kBaseTint, "constant", {.9f, .9f, .9f}};
+    CHECK(m.has_base_tint());
+    CHECK_EQ(m.base_color(0, false), .9f);
+    CHECK_EQ(m.emitted_light(true), 0.f);
+    CHECK_EQ(m.opacity(), 1.f);
+    m.texture_index = 0;
+    CHECK_EQ(m.base_color(0, true), .9f);
+    CHECK_EQ(m.base_color(0, false), .1f);
+    m.flags |= kMaterialRunnerVision;
+    CHECK(!m.has_base_tint());
+    CHECK_EQ(m.base_color(0, true), 1.f);
+    CHECK_NEAR(m.emitted_light(true), 2.55f, .0001f);
+    m.flags = 0;
+    m.texture_index = -1;
+    CHECK_EQ(m.base_color(0, false), .1f);
+}
+
+TEST(me_scene_stair_diffuse_matches_across_prologue_zones) {
+    const char* dir = std::getenv("ME_SP01_SCENE_ROOT");
+    if (!dir) return;
+    for (const char* path : {"/sp01_z0/scene/Edge_p.vsc", "/sp01_z2/scene/Edge_Pt2.vsc"}) {
+        SceneData scene;
+        std::string error;
+        if (!load_scene_file(std::string(dir) + path, &scene, &error)) {
+            CHECK(false);
+            return;
+        }
+        bool steps = false, brick = false, concrete = false;
+        for (const auto& m : scene.materials) {
+            if (m.name == "i_Maintenance.MaintenanceStair_01.M_MaintenanceStair_01") {
+                CHECK(m.texture_index >= 0);
+                for (int k = 0; k < 3; ++k) CHECK_EQ(m.base_color(k, true), 1.5f);
+                steps = true;
+            } else if (m.name == "i_Maintenance.BSPMaterials.M_BricksLarge_01_Stripe") {
+                CHECK_EQ(m.texture_index, -1);
+                for (int k = 0; k < 3; ++k) CHECK_NEAR(m.base_color(k, false), .9f, .00001f);
+                brick = true;
+            } else if (m.name == "i_Maintenance.BSPMaterials.MI_ConcreteCeiling_01_Red") {
+                CHECK(m.texture_index >= 0);
+                CHECK_EQ(m.base_color(0, true), 1.f);
+                CHECK_EQ(m.base_color(1, true), 0.f);
+                CHECK_EQ(m.base_color(2, true), 0.f);
+                concrete = true;
+            }
+        }
+        CHECK(steps && brick && concrete);
+    }
+}
+
 TEST(me_sp00_runner_lighting_excludes_the_plain_fence) {
     const char* dir = std::getenv("ME_SCENE_DIR");
     if (!dir) return;

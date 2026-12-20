@@ -17,6 +17,7 @@
 #include "core/particle_source.h"
 #include "core/texture.h"
 #include "host/bc1_encode.h"
+#include "me_material_parameters.h"
 
 namespace amr::me {
 
@@ -30,43 +31,6 @@ struct AdMaterial {
 };
 
 namespace ads {
-
-inline apt::Value parameter(Object* instance, const char* list, Name key) {
-    auto values = apt::property(instance, list);
-    for (int i = 0; i < values.array().num; ++i) {
-        const auto row = values.element(i);
-        if (row.field("ParameterName").as<Name>(PropKind::Name) == key)
-            return row.field("ParameterValue");
-    }
-    return {};
-}
-
-// A cooked FStaticParameterSet can occur twice in a v536 instance, once
-// for each shader platform. Bind by the expression GUID AND the local
-// FName. Do not select a switch by its offset in one particular asset.
-inline int static_value(const Object* instance, const std::vector<uint8_t>& data, Object* expression,
-                        Name key, bool mask) {
-    using Guid = std::array<uint32_t, 4>;
-    const auto guid = apt::property(expression, "ExpressionGUID").as<Guid>(PropKind::Struct);
-    if (guid == Guid{}) return -1;
-    const size_t words = mask ? 4 : 1, bytes = 12 + words * 4;
-    int result = -1;
-    for (size_t i = bytes; i + sizeof guid <= data.size(); ++i) {
-        if (std::memcmp(data.data() + i, guid.data(), sizeof guid)) continue;
-        Reader r(data.data() + i - bytes, bytes, false);
-        if (instance->package->read_name(r) != key || !r.ok()) continue;
-        int value = 0;
-        for (size_t k = 0; k < words; ++k) {
-            const uint32_t bit = r.u32();
-            if (bit > 1) throw std::runtime_error(instance->path() + ": invalid static channel");
-            value |= int(bit << k);
-        }
-        if (r.u32() > 1 || !r.ok() || (result >= 0 && value != result))
-            throw std::runtime_error(instance->path() + ": inconsistent static parameter");
-        result = value;
-    }
-    return result;
-}
 
 inline int channel(int bits) {
     for (int i = 0; i < 4; ++i) if (bits == (1 << i)) return i;
@@ -101,7 +65,7 @@ inline AdMaterial ad_material(const MaterialInfo& info) {
     auto value = [&](const char* name, const char* list, const char* field = "DefaultValue") {
         const Name key = names().make(name);
         for (Object* instance : instances) {
-            const auto v = ads::parameter(instance, list, key);
+            const auto v = params::parameter(instance, list, key);
             if (v.data) return v;
         }
         return property(find(key), field);
@@ -118,7 +82,7 @@ inline AdMaterial ad_material(const MaterialInfo& info) {
         const auto key = names().make(name);
         Object* e = find(key);
         for (size_t i = 0; i < instances.size(); ++i) {
-            const int v = ads::static_value(instances[i], permutations[i], e, key, mask);
+            const int v = params::static_value(instances[i], permutations[i], e, key, mask);
             if (v >= 0) return v;
         }
         if (!mask) return int(property(e, "DefaultValue").flag());

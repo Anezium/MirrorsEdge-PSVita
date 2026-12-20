@@ -3383,9 +3383,10 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         const float strength = m ? m->vision_amount(runner_vision_) : 0;
         const float exposure = m && (m->flags & kMaterialVertexLight) ? vertex_exposure_ : exposure_;
         const float gain = exposure * (m ? m->diffuse_gain() : 1.f);
-        const float base = slot >= 0 ? 1.f : .1f;
-        for (int k = 0; k < 3; ++k)
+        for (int k = 0; k < 3; ++k) {
+            const float base = m ? m->base_color(k, slot >= 0) : .1f;
             tint[k] = gain * (strength > 0 ? base + strength * (m->loi_color[k] - base) : base);
+        }
         tint[3] = m ? m->opacity() : 1.f;
     };
 

@@ -70,11 +70,22 @@ struct SceneMaterial {
     int32_t texture_index = -1;  // into SceneData::textures, -1 = none
     uint32_t flags = 0;
     std::string name;
-    float loi_color[3] = {};  // v3 material bytes 12..23, when kMaterialRunnerVision is set
+    // v3 material bytes 12..23 are shared by two mutually exclusive paths.
+    // Runner materials store their target colour. Ordinary ones can store
+    // the linear base multiplier when their unused emission byte is 0xff.
+    float loi_color[3] = {};
 
     std::string runner_actor;  // v3 opt-in path following the material name in the string table
     float runner_strength = 0; // frame snapshot, never serialized
 
+    static constexpr uint32_t kBaseTint = 0xff000000u;
+    bool has_base_tint() const {
+        return (flags & (kMaterialRunnerVision | kBaseTint)) == kBaseTint;
+    }
+    float base_color(int channel, bool textured) const {
+        if (has_base_tint() && (textured || texture_index < 0)) return loi_color[channel];
+        return textured ? 1.f : .1f;
+    }
     float vision_amount(bool preview) const {
         return (flags & kMaterialRunnerVision) ? (preview ? 1.f : runner_strength) : 0.f;
     }
