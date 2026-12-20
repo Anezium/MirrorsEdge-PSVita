@@ -843,6 +843,44 @@ float pc_midpoint(Object* o, const char* key) {
     return (low + high) * 0.5f;
 }
 
+// v536 embeds FSoundSlot structs, not object pointers. Return the waves as
+// normal children so inventory, bank warming and live capture agree.
+std::vector<Object*> ambient_slots(Object* o, AudioNodeInfo& n, int* empty_slots) {
+    std::vector<Object*> waves;
+    Property* p = find_prop(o, "SoundSlots");
+    if (!p || p->pk != PropKind::Array || !o->props) return waves;
+    Property* inner = prop_inner(p);
+    Struct* type = prop_struct_type(inner);
+    if (!type) return waves;
+    auto* wave = type->find_prop(names().make("Wave"));
+    if (!wave || wave->pk != PropKind::Object) return waves;
+    const auto* slots = reinterpret_cast<const ScriptArray*>(o->props + p->offset);
+    const int stride = prop_element_stride(inner);
+    n.weights.clear();
+    n.input_volume.clear();
+    for (int i = 0; slots->data && stride > 0 && i < slots->num; ++i) {
+        const auto* slot = static_cast<const uint8_t*>(slots->data) + size_t(i) * stride;
+        Object* child = nullptr;
+        std::memcpy(&child, slot + wave->offset, sizeof child);
+        if (!child) {
+            if (empty_slots) ++*empty_slots;
+            continue;
+        }
+        auto scalar = [&](const char* name) {
+            auto* field = type->find_prop(names().make(name));
+            float value = 1.f;
+            if (field && field->pk == PropKind::Float)
+                std::memcpy(&value, slot + field->offset, sizeof value);
+            return value;
+        };
+        waves.push_back(child);
+        n.weights.push_back(scalar("Weight"));
+        n.input_volume.push_back(scalar("VolumeScale"));
+        n.slot_pitch.push_back(scalar("PitchScale"));
+    }
+    return waves;
+}
+
 std::vector<Object*> read_node(Object* o, AudioNodeInfo& n, int* empty_slots = nullptr) {
     n.weights = float_array(o, "Weights");
     n.input_volume = float_array(o, "InputVolume");
@@ -870,14 +908,16 @@ std::vector<Object*> read_node(Object* o, AudioNodeInfo& n, int* empty_slots = n
         n.distance_model = n.distance_algorithm = get_int(o, "DistanceAlgorithm", 0);
         return children;
     }
-    if (n.cls == "SoundNodeModulator") {
+    const bool ambient = n.cls == "SoundNodeAmbient" || n.cls == "SoundNodeAmbientNonLoop";
+    if (n.cls == "SoundNodeModulator" || ambient) {
         pc_range(o, "VolumeModulation", n.volume_min, n.volume_max);
         pc_range(o, "PitchModulation", n.pitch_min, n.pitch_max);
-    } else if (n.cls == "SoundNodeDelay") {
+    }
+    if (n.cls == "SoundNodeDelay") {
         pc_range(o, "DelayDuration", n.delay_min, n.delay_max);
     } else if (n.cls == "SoundNodeLooping") {
         n.loop_count = pc_midpoint(o, "LoopCount");
-    } else if (n.cls == "SoundNodeAttenuation") {
+    } else if (n.cls == "SoundNodeAttenuation" || ambient) {
         n.radius_min = pc_midpoint(o, "MinRadius");
         n.radius_max = pc_midpoint(o, "MaxRadius");
         if (get_bool(o, "bAttenuateWithLowPassFilter")) {
@@ -885,6 +925,10 @@ std::vector<Object*> read_node(Object* o, AudioNodeInfo& n, int* empty_slots = n
             n.lpf_radius_max = pc_midpoint(o, "LPFMaxRadius");
         }
         n.distance_model = n.distance_algorithm = get_int(o, "DistanceModel");
+        if (n.cls == "SoundNodeAmbientNonLoop") {
+            pc_range(o, "DelayTime", n.delay_min, n.delay_max);
+            return ambient_slots(o, n, empty_slots);
+        }
     }
     // Silent input sockets are serialized as index 0. Compact their matching
     // coefficients too, otherwise Random can pick a nonexistent child.
@@ -1000,8 +1044,8 @@ struct Builder {
             n.wave_index = add_wave(o);
             if (n.wave_index >= 0) cue->waves.push_back(n.wave_index);
             fill_wave_ref(o, &n);
-        } else if (class_name(o) == "SoundNodeAmbient" ||
-                   class_name(o) == "SoundNodeAmbientNonLoop") {
+        } else if (n.cls == "SoundNodeAmbient" ||
+                   (n.cls == "SoundNodeAmbientNonLoop" && children.empty())) {
             if (Object* w = get_object(o, "Wave")) {
                 n.wave_index = add_wave(w);
                 if (n.wave_index >= 0) cue->waves.push_back(n.wave_index);
@@ -1204,8 +1248,8 @@ struct LiveCapture {
             cue->loop_count = int32_t(n.loop_count);
         if (is_wave(o)) {
             fill_wave_ref(o, &n);
-        } else if (class_name(o) == "SoundNodeAmbient" ||
-                   class_name(o) == "SoundNodeAmbientNonLoop") {
+        } else if (n.cls == "SoundNodeAmbient" ||
+                   (n.cls == "SoundNodeAmbientNonLoop" && children.empty())) {
             if (Object* w = get_object(o, "Wave")) fill_wave_ref(w, &n);
         } else if (is_cue(o)) {
             if (Object* first = get_object(o, "FirstNode")) capture(first, parent, depth);

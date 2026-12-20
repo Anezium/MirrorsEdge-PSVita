@@ -149,6 +149,7 @@ struct AudioNodeInfo {
     float pitch_min = 1.0f, pitch_max = 1.0f;
     std::vector<float> weights;       // SoundNodeRandom
     std::vector<float> input_volume;  // Mixer / Concatenator
+    std::vector<float> slot_pitch;    // AmbientNonLoop slots use input_volume and weights too
     bool randomize_without_replacement = false;  // SoundNodeRandom
     bool loop_indefinitely = false;
     float loop_count = 0;

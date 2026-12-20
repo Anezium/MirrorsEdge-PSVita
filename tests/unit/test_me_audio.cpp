@@ -3,6 +3,7 @@
 #include <thread>
 #include <type_traits>
 #include <fstream>
+#include <set>
 #include "temp_dir.h"
 #include <cstdint>
 #include <cstdio>
@@ -204,6 +205,72 @@ TEST(me_audio_pc_random_keeps_weights_aligned_across_empty_and_shared_slots) {
     CHECK(captured.nodes[0].weights == std::vector<float>({1.f, 3.f}));
 }
 
+TEST(me_audio_ambient_nonloop_reads_cooked_slots_and_distributions) {
+    std::string error;
+    auto pkg = Package::load("TestPC", PcWave().bytes, &error);
+    CHECK(pkg != nullptr);
+    Class cue_type, ambient_type, wave_type, dist_type;
+    cue_type.name = names().make("SoundCue");
+    ambient_type.name = names().make("SoundNodeAmbientNonLoop");
+    wave_type.name = names().make("SoundNodeWave");
+    dist_type.name = names().make("DistributionFloatUniform");
+    struct Slot { Object* wave; float pitch, volume, weight; };
+    struct Values { ScriptArray slots; Object *delay, *radius; };
+    auto property = [](Property& p, const char* name, PropKind pk, int offset) {
+        p.name = names().make(name);
+        p.kind = ObjKind::Property;
+        p.pk = pk;
+        p.offset = offset;
+    };
+    Property first, slots, inner, wave, pitch, volume, weight, delay, radius, dist, low, high;
+    property(first, "FirstNode", PropKind::Object, 0);
+    property(slots, "SoundSlots", PropKind::Array, 0);
+    property(inner, "Slot", PropKind::Struct, 0);
+    property(wave, "Wave", PropKind::Object, 0);
+    property(pitch, "PitchScale", PropKind::Float, offsetof(Slot, pitch));
+    property(volume, "VolumeScale", PropKind::Float, offsetof(Slot, volume));
+    property(weight, "Weight", PropKind::Float, offsetof(Slot, weight));
+    property(delay, "DelayTime", PropKind::Struct, offsetof(Values, delay));
+    property(radius, "MaxRadius", PropKind::Struct, offsetof(Values, radius));
+    property(dist, "Distribution", PropKind::Object, 0);
+    property(low, "Min", PropKind::Float, 0);
+    property(high, "Max", PropKind::Float, sizeof(float));
+    ScriptStruct slot_type, raw;
+    slot_type.kind = raw.kind = ObjKind::ScriptStruct;
+    slot_type.props_size = sizeof(Slot);
+    slot_type.own_props = {&wave, &pitch, &volume, &weight};
+    raw.own_props = {&dist};
+    slots.ref = &inner;
+    inner.ref = &slot_type;
+    delay.ref = radius.ref = &raw;
+    cue_type.own_props = {&first};
+    ambient_type.own_props = {&slots, &delay, &radius};
+    dist_type.own_props = {&low, &high};
+    Object a, b, d, r, node, cue;
+    a.cls = b.cls = &wave_type;
+    a.package = b.package = node.package = cue.package = pkg.get();
+    float times[] = {7, 15}, radii[] = {22500, 22500};
+    d.cls = r.cls = &dist_type;
+    d.props = reinterpret_cast<uint8_t*>(times);
+    r.props = reinterpret_cast<uint8_t*>(radii);
+    Slot data[] = {{&a, .5f, 1.f, 2.f}, {nullptr, 1, 1, 100}, {&b, 1.f, .75f, 3.f}};
+    Values values{{data, 3, 3}, &d, &r};
+    node.cls = &ambient_type;
+    node.props = reinterpret_cast<uint8_t*>(&values);
+    Object* ref = &node;
+    cue.cls = &cue_type;
+    cue.props = reinterpret_cast<uint8_t*>(&ref);
+    AudioCueInfo captured;
+    CHECK(audio_capture_cue(&cue, &captured));
+    CHECK_EQ(captured.nodes.size(), 3u);
+    if (captured.nodes.empty()) return;
+    const auto& n = captured.nodes.front();
+    CHECK(n.delay_min == 7 && n.delay_max == 15 && n.radius_max == 22500);
+    CHECK(n.weights == std::vector<float>({2, 3}));
+    CHECK(n.input_volume == std::vector<float>({1, .75f}));
+    CHECK(n.slot_pitch == std::vector<float>({.5f, 1}));
+}
+
 TEST(me_audio_retail_localized_playback_without_streaming_loc_packages) {
     const char* root = std::getenv("ME_AUDIO_DATA_ROOT");
     const char* banks = std::getenv("ME_AUDIO_BANKS");
@@ -247,6 +314,15 @@ TEST(me_audio_retail_localized_playback_without_streaming_loc_packages) {
     }
 }
 
+static bool audible_music(const AudioRuntime& audio, const std::string& key) {
+    for (const auto& line : audio.trace_lines()) {
+        if (line.find("level voice ") != 0 || line.find("asset=" + key + " ") == line.npos) continue;
+        const auto rms = line.find("rms_l=");
+        if (rms != line.npos && std::atof(line.c_str() + rms + 6) > 1.) return true;
+    }
+    return false;
+}
+
 TEST(me_audio_sp00_first_course_has_no_cold_wave_variants) {
     const char* pack = std::getenv("ME_SIM_PERF_PACK");
     const char* alc = std::getenv("ME_SIM_PERF_ALC");
@@ -264,6 +340,7 @@ TEST(me_audio_sp00_first_course_has_no_cold_wave_variants) {
         const auto saved = audio_options();
         AudioRuntimeOptions options;
         options.asset_dir = std::string(banks) + "/" + lang;
+        options.trace = options.level_trace = true;
         audio_set_options(options);
         std::string why;
         const bool prepared = session.prepare(alc, why);
@@ -304,6 +381,45 @@ TEST(me_audio_sp00_first_course_has_no_cold_wave_variants) {
             if (audio->mixer().encoded_bytes() != resident) std::puts(label);
             CHECK_EQ(audio->mixer().encoded_bytes(), resident);
         }
+        CHECK(session.start().error.empty());
+        PadSample pad{};
+        pad.dt = 1.f / 30;
+        for (int i = 0; i < 90; ++i) session.tick_pad(pad);
+        CHECK(audible_music(*audio, "A_M_Menu|RAW.A_M_Menu"));
+        CHECK(!audio->checkpoint_music().empty());
+        if (lang == "FRA") {
+            // Move outside every placed emitter, then back to one of the
+            // overlapping VehiclePack radii. Use mixer time, independent of
+            // the training prompts and the player's movement.
+            auto* actor = runtime.linker.find("Tutorial_Aud.TheWorld.PersistentLevel.AmbientSound_97");
+            CHECK(actor);
+            if (!actor) return;
+            int tick = 0, last_end = 0, starts = 0;
+            bool active = false;
+            std::set<std::string> waves;
+            audio->set_voice_observer([&](const AudioMixer::Event& e) {
+                if (e.cue.find(".VehiclePacks.") == std::string::npos) return;
+                if (e.kind == AudioMixer::Event::Kind::Start) {
+                    CHECK(!active);
+                    CHECK(tick - last_end >= 70);
+                    active = true;
+                    waves.insert(e.wave);
+                    ++starts;
+                } else if (e.kind == AudioMixer::Event::Kind::Finish && e.leaf < 0) {
+                    last_end = tick;
+                    active = false;
+                }
+            });
+            audio->set_listener({1.e6f, 1.e6f, 1.e6f}, 0, 0);
+            for (int i = 0; i < 160; ++i) audio->tick(.1f);
+            CHECK_EQ(starts, 0);
+            audio->set_listener(session.world.get_vec(actor, "Location"), 0, 0);
+            for (tick = 1; tick <= 480; ++tick) audio->tick(.1f);
+            audio->set_voice_observer({});
+            CHECK(starts >= 2 && waves.size() >= 2);
+            CHECK(!audio->checkpoint_music().empty());
+        }
+        CHECK_EQ(audio->mixer().stats().voice_steals, 0);
         CHECK_EQ(audio->stats().errors, 0);
     }
 }
@@ -326,6 +442,7 @@ TEST(me_audio_sp01_rooftop_uses_resident_waves_after_intro) {
         const auto saved = audio_options();
         AudioRuntimeOptions options;
         options.asset_dir = root + "/audio/" + lang;
+        options.trace = options.level_trace = true;
         audio_set_options(options);
         story.prepare(levels, root);
         audio_set_options(saved);
@@ -360,6 +477,18 @@ TEST(me_audio_sp01_rooftop_uses_resident_waves_after_intro) {
             CHECK(story.tick(pad));
         }
         CHECK(audio->stats().requests > requests);
+        CHECK(audible_music(*audio, "Edge_SB01_Mus_|A_M_SP01A.RAW.ambience_01"));
+        bool ramp = false;
+        for (const auto& line : audio->trace_lines()) {
+            if (line.find("asset=Edge_SB01_Mus_|A_M_SP01A.RAW.ambience_01 ") == line.npos) continue;
+            const auto at = line.find("fade_max=");
+            if (at == line.npos) continue;
+            const double level = std::atof(line.c_str() + at + 9);
+            if (level > 0.1 && level < 0.9) ramp = true;
+        }
+        CHECK(ramp);
+        CHECK(audio->checkpoint_music().find("ambience_01") != std::string::npos);
+        CHECK_EQ(audio->mixer().stats().voice_steals, 0);
         CHECK_EQ(audio->mixer().encoded_bytes(), resident);
         // Some sounds are delayed past the listener's exit from their
         // radius. Also exercise both exports sharing an object path.
