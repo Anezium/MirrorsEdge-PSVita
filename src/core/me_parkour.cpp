@@ -2332,14 +2332,9 @@ void MeParkourInput::check_traversal(MeWorld& session, Object* pawn, float dt) {
         const float reach = extent.x + .5f * w.get_float(move, "HandPlantExtentCheckWidth");
         if (dx*dx + dy*dy + dz*dz > reach*reach ||
             vel.z < w.get_float(move, "ZVelocityFallLimit")) return;
-        auto* brush = component(w, zip_, "BrushComponent");
-        if (!brush) return;
-        // Nonblocking brushes do not participate in a generic world trace.
-        const Vec3 above{hands.x, hands.y, hands.z + extent.z*2};
-        const Vec3 below{hands.x, hands.y, hands.z - extent.z*2};
-        const auto top = session.volumes.trace(above, below, {}, brush);
-        const auto base = session.volumes.trace(below, above, {}, brush);
-        if (!top.hit || !base.hit || hands.z > top.location.z || hands.z < base.location.z) return;
+        // The sloped brush can be thicker than two pawn heights. Check the
+        // hand inside a single authored convex, even on a multipart cable.
+        if (!volume_contains_point(w, zip_, hands)) return;
         w.set_object(move, "ZipLine", zip_);
         if (request_move(w, pawn, 27)) w.set_object(pawn, "ActiveMovementVolume", zip_);
         else w.set_object(move, "ZipLine", nullptr);

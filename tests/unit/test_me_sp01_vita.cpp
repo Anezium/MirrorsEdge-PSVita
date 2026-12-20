@@ -503,6 +503,60 @@ TEST(me_sp01_vita_death_and_checkpoint_respawn) {
     CHECK(w.vm().missing_natives().empty());
 }
 
+TEST(me_sp01_vita_rooftop_zipline) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_SP01_STAGE");
+    if (!data && !stage) return;
+    CHECK(data && stage);
+    if (!data || !stage) return;
+    Sp01VitaSession session;
+    Sp01VitaOptions options;
+    options.root = data;
+    options.stage = stage;
+    options.language = "FRA";
+    std::string why;
+    if (!session.boot(options, why) || !session.start(why) || !session.advance_to_playable_start(why))
+        throw std::runtime_error(why);
+    auto& w = session.story().scene.world;
+    PlayerCameraPOV view;
+    CHECK(session.player_view(view, why));
+    auto* pc = w.local_player()->controller();
+    auto* pawn = w.get_object(pc, "Pawn");
+    auto* type = w.linker().find_class("TdGame.TdZiplineVolume");
+    size_t index = 0;
+    auto* zip = type ? w.next_actor_of_class(type, &index) : nullptr;
+    CHECK(zip);
+    if (!zip) return;
+    // At this XY the cable brush spans Z 7814.83 to 8180.18. Neither
+    // surface fits in a pair of 180-unit rays from a hand at its centre.
+    CHECK(volume_contains_point(w, zip, {11323.031f, -2770.719f, 7970.566f}));
+    CHECK(!volume_contains_point(w, zip, {11323.031f, -2770.719f, 7800.f}));
+    CHECK(!volume_contains_point(w, zip, {11323.031f, -2770.719f, 8200.f}));
+    // The full After_Intro approach. Only the stick and L change.
+    constexpr int start[] = {10, 31, 47, 60, 70, 77};
+    constexpr int turn[] = {1, 1, 1, 24, 41, 55, 64, 72, 76, 128, 77, 128, 77};
+    constexpr int end[] = {255, 255, 255, 200, 189, 180};
+    int grabbed = -1, riding = 0;
+    for (int i = 0; i < 1117; ++i) {
+        PadSample pad;
+        pad.dt = 1.f / 60;
+        pad.ly = 0;
+        if (i < 6) pad.rx = start[i];
+        if (i >= 801 && i < 814) pad.rx = turn[i - 801];
+        if (i >= 1043 && i < 1049) pad.rx = end[i - 1043];
+        for (int jump : {188, 543, 635, 801, 1025})
+            if (i >= jump && i < jump + 18) pad.buttons = MeL1;
+        CHECK(session.tick_pad(pad));
+        const int move = w.get_byte(pawn, "MovementState");
+        if (move == 27 && grabbed < 0) grabbed = i;
+        if (move == 28) ++riding;
+    }
+    CHECK(grabbed >= 1027 && grabbed <= 1032);
+    CHECK(riding > 30);
+    CHECK(w.get_object(pc, "Pawn") == pawn && w.get_object(pawn, "ActiveMovementVolume") == zip);
+    CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
+}
+
 TEST(me_sp01_vita_continue_story) {
     const char* data = std::getenv("ME_SP01_DATA");
     const char* stage = std::getenv("ME_SP01_STAGE");
