@@ -1167,6 +1167,24 @@ TEST(me_parkour_phase1c_engine_anim_parity) {
         rt->tick(0.05f);
         CHECK_NEAR(w.get_float(seq, "CurrentTime"), 0.f, 1e-5f);
         CHECK(!w.get_bool(seq, "bPlaying"));
+
+        // A failed search must see a set added later, even without another
+        // SetAnim or UpdateAnimations. Only the field layout can be cached.
+        Property* sets_prop = w.prop_of(comp, "AnimSets");
+        CHECK(sets_prop);
+        if (!sets_prop) return;
+        auto* sets = reinterpret_cast<ScriptArray*>(comp->props + sets_prop->offset);
+        const int32_t count = sets->num;
+        sets->num = 0;
+        CHECK(!rt->set_anim(seq, names().make("RunFwd")));
+        rt->play_anim(seq, true, 1.f, true, 0.f, true);
+        rt->tick(0.03125f);
+        CHECK(!w.get_object(seq, "AnimSeq"));
+        CHECK_EQ(w.get_float(seq, "CurrentTime"), 0.f);
+        sets->num = count;
+        rt->tick(0.03125f);
+        CHECK(w.get_object(seq, "AnimSeq") == q_run);
+        CHECK_EQ(w.get_float(seq, "CurrentTime"), rs * 0.03125f);
     }
 
     // 2. Slot (6-arg ABI, channel selection, bCauseActorAnimEnd clear, StopCustomAnim, missing-clip recovery)
@@ -1289,6 +1307,12 @@ TEST(me_parkour_phase1c_engine_anim_parity) {
         rt->play_anim(skip_zero, true, 1.f, true, 0.f, true);
         w.set_bool(skip_zero, "bSkipTickWhenZeroWeight", true);
 
+        // Shared class bindings must read each instance's live flags. Even
+        // skipped nodes publish weight and clear the one-frame relevance bit.
+        w.set_float(skip_zero, "NodeTotalWeight", 0.75f);
+        w.set_bool(skip_zero, "bJustBecameRelevant", true);
+        write_int(skip_zero, "NodeTickTag", -7);
+
         // Two-parent additive weight: 0.6 + 0.7 = 1.3 -> clamped to 1.0f; zero_tick advances at w=0, skip_zero does not.
         rt->tick(0.05f);
         CHECK_NEAR(w.get_float(shared, "NodeTotalWeight"), 1.f, 1e-6f);
@@ -1297,6 +1321,14 @@ TEST(me_parkour_phase1c_engine_anim_parity) {
         CHECK(w.get_float(zero_tick, "CurrentTime") > 0.04f);
         CHECK_NEAR(w.get_float(skip_zero, "CurrentTime"), 0.f, 1e-6f);
 
+        CHECK_EQ(w.get_float(skip_zero, "NodeTotalWeight"), 0.f);
+        CHECK(!w.get_bool(skip_zero, "bJustBecameRelevant"));
+        CHECK(w.get_bool(skip_zero, "bSkipTickWhenZeroWeight"));
+        CHECK_EQ(read_int(skip_zero, "NodeTickTag"), -7);
+        const int first_tag = read_int(comp, "TickTag");
+        CHECK_EQ(read_int(shared, "NodeTickTag"), first_tag);
+        CHECK_EQ(read_int(zero_tick, "NodeTickTag"), first_tag);
+
         // Just-lost node gets ONE final tick even with bSkipTickWhenZeroWeight == true!
         w.set_bool(shared, "bSkipTickWhenZeroWeight", true);
         rt->set_active_child(pA, 1, 0.f);  // drop shared from pA
@@ -1304,10 +1336,28 @@ TEST(me_parkour_phase1c_engine_anim_parity) {
         const float t_before_loss = w.get_float(shared, "CurrentTime");
         rt->tick(0.05f);  // loses relevance -> still gets 1 final tick!
         CHECK(!w.get_bool(shared, "bRelevant"));
+        CHECK(!w.get_bool(shared, "bJustBecameRelevant"));
+        CHECK_EQ(read_int(comp, "TickTag"), first_tag + 1);
+        CHECK_EQ(read_int(shared, "NodeTickTag"), first_tag + 1);
         const float t_after_loss = w.get_float(shared, "CurrentTime");
         CHECK(t_after_loss > t_before_loss + 0.04f);
         rt->tick(0.05f);  // already irrelevant + bSkipTickWhenZeroWeight -> does NOT tick!
         CHECK_NEAR(w.get_float(shared, "CurrentTime"), t_after_loss, 1e-6f);
+
+        CHECK_EQ(read_int(shared, "NodeTickTag"), first_tag + 1);
+        CHECK_EQ(read_int(comp, "TickTag"), first_tag + 2);
+
+        // Change flags and clocks after binding, without rebuilding the graph.
+        w.set_bool(skip_zero, "bSkipTickWhenZeroWeight", false);
+        w.set_float(skip_zero, "CurrentTime", 0.125f);
+        w.set_float(skip_zero, "Rate", 2.f);
+        w.set_float(comp, "GlobalAnimRateScale", 0.5f);
+        rt->tick(0.0625f);
+        CHECK_EQ(w.get_float(skip_zero, "PreviousTime"), 0.125f);
+        CHECK_EQ(w.get_float(skip_zero, "CurrentTime"), 0.1875f);
+        CHECK_EQ(read_int(skip_zero, "NodeTickTag"), first_tag + 3);
+        CHECK_EQ(read_int(shared, "NodeTickTag"), first_tag + 1);
+        w.set_float(comp, "GlobalAnimRateScale", 1.f);
 
         // bPauseAnims + bTickDuringPausedAnims opt-in.
         w.set_bool(comp, "bPauseAnims", true);
@@ -1321,6 +1371,9 @@ TEST(me_parkour_phase1c_engine_anim_parity) {
         rt->play_anim(td_seq, true, 1.f, true, td0, true);
         rt->tick(0.05f);
         CHECK(w.get_float(zero_tick, "CurrentTime") > zt0 + 0.04f);
+        CHECK_EQ(read_int(zero_tick, "NodeTickTag"), first_tag + 4);
+        CHECK_EQ(read_int(skip_zero, "NodeTickTag"), first_tag + 3);
+        CHECK_EQ(w.get_float(skip_zero, "CurrentTime"), 0.1875f);
         CHECK_NEAR(w.get_float(td_seq, "CurrentTime"), td0, 1e-6f);
         w.set_bool(comp, "bPauseAnims", false);
 
