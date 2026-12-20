@@ -6,6 +6,10 @@
 #include <cmath>
 #include <cstring>
 
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+#include <arm_neon.h>
+#endif
+
 #include "core/anim.h"  // read_cooked_body (generic tagged-list tail helper)
 #include "core/linker.h"
 #include "core/props.h"
@@ -152,6 +156,40 @@ Mat4 mat4_from_xform(const BoneXform& x) {
 }
 
 Mat4 mat4_mul(const Mat4& a, const Mat4& b) {
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+    // ARMv7 NEON flushes subnormals, while the camera and simulation
+    // use gradual underflow. If every nonzero operand is >= 2^-50 in
+    // magnitude, rounded products (and their sums) are multiples of at
+    // least 2^-123. Otherwise retain the scalar path. Compare the bits
+    // so the test itself cannot flush an input. Zero wraps to UINT_MAX.
+    auto minimum = vdupq_n_u32(UINT32_MAX);
+    const auto magnitude = [](const float* p) {
+        const auto bits = vreinterpretq_u32_f32(vld1q_f32(p));
+        // Shift out the sign; the exponent now starts at bit 24.
+        return vsubq_u32(vshlq_n_u32(bits, 1), vdupq_n_u32(1));
+    };
+    for (int c = 0; c < 16; c += 4)
+        minimum = vminq_u32(minimum, vminq_u32(magnitude(a.m + c), magnitude(b.m + c)));
+    const auto pairs = vmin_u32(vget_low_u32(minimum), vget_high_u32(minimum));
+    if (vget_lane_u32(vpmin_u32(pairs, pairs), 0) >= ((127u - 50) << 24) - 1) {
+        Mat4 r;
+        // The SP01 palette composes two products per bone. Each lane is
+        // one row, preserving the scalar accumulation order, including +0.
+        const auto x = vld1q_f32(a.m);
+        const auto y = vld1q_f32(a.m + 4);
+        const auto z = vld1q_f32(a.m + 8);
+        const auto w = vld1q_f32(a.m + 12);
+        for (int c = 0; c < 16; c += 4) {
+            const auto col = vld1q_f32(b.m + c);
+            auto sum = vaddq_f32(vdupq_n_f32(0.f), vmulq_lane_f32(x, vget_low_f32(col), 0));
+            sum = vaddq_f32(sum, vmulq_lane_f32(y, vget_low_f32(col), 1));
+            sum = vaddq_f32(sum, vmulq_lane_f32(z, vget_high_f32(col), 0));
+            sum = vaddq_f32(sum, vmulq_lane_f32(w, vget_high_f32(col), 1));
+            vst1q_f32(r.m + c, sum);
+        }
+        return r;
+    }
+#endif
     Mat4 r;
     for (int c = 0; c < 4; ++c) {
         for (int row = 0; row < 4; ++row) {
@@ -202,6 +240,12 @@ void skel_bind_world(const SkelMesh& mesh, std::vector<BoneXform>* out) {
 
 Vec3 skin_vertex_position(const SkelVertex& vertex, const std::vector<Mat4>& skin) {
     Vec3 p{0, 0, 0};
+    // Rigid vertices have an exact unit factor. Preserve the initial
+    // add (including signed zero) and the out-of-range bone behavior.
+    if (vertex.weight[0] == 255 && !(vertex.weight[1] | vertex.weight[2] | vertex.weight[3])) {
+        const auto bone = vertex.bone[0];
+        return bone < skin.size() ? vadd(p, mat4_point(skin[bone], vertex.pos)) : p;
+    }
     int total = 0;
     for (int i = 0; i < 4; ++i) total += int(vertex.weight[i]);
     if (total <= 0) return vertex.pos;

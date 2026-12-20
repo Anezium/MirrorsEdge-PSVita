@@ -11,6 +11,7 @@
 #include "core/scenario.h"
 #include "collision_revision.h"
 #include <algorithm>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
@@ -720,6 +721,55 @@ TEST(alc3_live_mover_rechecks_pose_bits_after_direct_writes) {
     const auto ray = [&](float x) { return packed.line_trace({x,0,10}, {x,0,-10}); };
     CHECK(ray(30).actor == actor);
     CHECK(ray(30).actor == actor);
+
+    // Rebind a complete actor layout so the stationary fast path is
+    // exercised as well as the partial/default layout above.
+    struct Transform {
+        Vec3 location;
+        Rot3 rotation;
+        float scale;
+        Vec3 scale3d;
+    } transform{live_location, {}, 1.f, {1,1,1}};
+    Class complete;
+    complete.name = actor_class.name;
+    Property rotation, uniform, axes;
+    rotation.name = names().make("Rotation");
+    rotation.pk = PropKind::Struct;
+    rotation.elem_size = sizeof(Rot3);
+    rotation.offset = offsetof(Transform, rotation);
+    uniform.name = names().make("DrawScale");
+    uniform.pk = PropKind::Float;
+    uniform.elem_size = sizeof(float);
+    uniform.offset = offsetof(Transform, scale);
+    axes.name = names().make("DrawScale3D");
+    axes.pk = PropKind::Struct;
+    axes.elem_size = sizeof(Vec3);
+    axes.offset = offsetof(Transform, scale3d);
+    complete.own_props = {&location, &rotation, &uniform, &axes};
+    actor->cls = &complete;
+    actor->props = reinterpret_cast<uint8_t*>(&transform);
+    for (int i = 0; i < 16; ++i) {
+        transform.location.z = float(i % 5);
+        transform.rotation.yaw = i * 4096;
+        transform.scale = i & 1 ? 2.f : 1.f;
+        transform.scale3d.x = i & 2 ? .5f : 1.f;
+        const auto fresh = ray(30);
+        const auto cached = ray(30);
+        CHECK(fresh.hit && cached.hit && cached.actor == actor && cached.component == component);
+        CHECK_EQ(fresh.time, cached.time);
+        CHECK(std::memcmp(&fresh.location, &cached.location, sizeof(Vec3)) == 0);
+        CHECK(std::memcmp(&fresh.normal, &cached.normal, sizeof(Vec3)) == 0);
+        CHECK(fresh.material_interface == cached.material_interface);
+        CHECK(fresh.producer_phys_material == cached.producer_phys_material);
+    }
+    transform = {live_location, {}, 1.f, {1,1,1}};
+    CHECK(!ray(35).hit);
+    transform.scale3d.x = 2.f;
+    CHECK(ray(35).hit);
+    transform.scale = .5f;
+    CHECK(!ray(35).hit);
+    actor->cls = &actor_class;
+    actor->props = reinterpret_cast<uint8_t*>(&live_location);
     live_location = {1030, 0, 2};  // beyond the cooked TLAS, in the same tick
     CHECK(!ray(30).hit);
     CHECK(ray(1030).component == component);

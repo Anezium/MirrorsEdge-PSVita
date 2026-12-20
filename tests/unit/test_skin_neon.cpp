@@ -1,6 +1,8 @@
 #include "test.h"
 #include "vita/alice_file.h"
 #include "vita/me_skin.h"
+#include <chrono>
+#include <cstdlib>
 #include <cstring>
 using namespace amr;
 using namespace amr::vita;
@@ -77,4 +79,57 @@ TEST(me_skin_vsk_normals_and_positions_match_split_draws) {
     me_skin::skin_range(range, count / 2, count - 2);
     set_skin_impl(previous);
     CHECK(std::memcmp(expected.data(), actual.data(), count * sizeof(AliceDrawVertex)) == 0);
+}
+
+TEST(skin_palette_and_vertex_scalar_parity) {
+    std::vector<Mat4> palette;
+    for (int i = 0; i < 32; ++i) {
+        auto a = alice_actor_matrix_scaled({float(i * 35), -23.f, 48.f}, i * 3341, 1.25f);
+        auto b = alice_actor_matrix_scaled({-17.f, float(i), 1.f}, i * 901, .7f);
+        // Include non-affine inputs to exercise all four lanes.
+        if (i & 1) b.m[3] = -.125f;
+        Mat4 ref;
+        for (int col = 0; col < 16; col += 4) {
+            for (int row = 0; row < 4; ++row) {
+                float sum = 0.f;
+                for (int k = 0; k < 4; ++k) sum += a.m[4*k + row] * b.m[col + k];
+                ref.m[col + row] = sum;
+            }
+        }
+        palette.push_back(mat4_mul(a, b));
+        CHECK(std::memcmp(ref.m, palette.back().m, sizeof ref.m) == 0);
+    }
+    // A subnormal product must survive even on ARMv7 (camera math).
+    Mat4 tiny;
+    tiny.m[0] = 0x1p-70f;
+    CHECK_EQ(mat4_mul(tiny, tiny).m[0], 0x1p-140f);
+
+    std::vector<SkelVertex> vertices(8192);
+    for (size_t i = 0; i < vertices.size(); ++i) {
+        auto& v = vertices[i];
+        v.pos = {float(i) * .13f, -17.f, 23.f};
+        v.bone[0] = uint8_t(i % 33); // Includes a missing bone.
+        v.weight[0] = 255;
+        if (i % 4 == 1) {
+            v.weight[0] = 129;
+            v.weight[1] = 126;
+        } else if (i % 4 == 3) {
+            v.weight[0] = 0;
+            v.weight[2] = uint8_t(i / 4);
+            v.weight[3] = uint8_t(i / 8);
+        }
+        Vec3 expected, normal;
+        skin_vertex(v, palette, &expected, &normal);
+        const auto actual = skin_vertex_position(v, palette);
+        CHECK(std::memcmp(&actual, &expected, sizeof actual) == 0);
+    }
+    if (!std::getenv("ME_SKIN_BENCH")) return;
+    constexpr int repeats = 1024;
+    float checksum = 0.f;
+    const auto start = std::chrono::steady_clock::now();
+    for (int i = 0; i < repeats; ++i)
+        for (const auto& v : vertices) checksum += skin_vertex_position(v, palette).x;
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    std::printf("skin_vertex_position %.3f Mverts/s checksum %.9g\n",
+                repeats * vertices.size() / (seconds * 1.e6), checksum);
 }
