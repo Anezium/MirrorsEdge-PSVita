@@ -318,6 +318,43 @@ TEST(me_walking_sp00_sloped_roof) {
     });
 }
 
+TEST(me_walking_sp00_actor_candidates_follow_collision_changes) {
+    on_sp00([](Walk& r) {
+        auto& world = r.w;
+        auto* pawn = r.game.pawn;
+        auto* component = world.get_object(pawn, "CollisionComponent");
+        CHECK(component);
+        auto contains = [&](bool sweep) {
+            const auto& actors = world.motion_candidates(sweep);
+            return std::find(actors.begin(), actors.end(), pawn) != actors.end();
+        };
+        world.set_bool(pawn, "bCollideActors", true);
+        CHECK(contains(false) && contains(true));
+        world.set_bool(pawn, "bWorldGeometry", true);
+        CHECK(contains(false) && !contains(true));
+        world.set_bool(pawn, "bWorldGeometry", false);
+        CHECK(contains(true));
+        world.set_bool(pawn, "bCollideActors", false);
+        CHECK(!contains(false) && !contains(true));
+        world.set_bool(pawn, "bCollideActors", true);
+        CHECK(contains(false) && contains(true));
+        // Swapping the primary component can remove both candidates
+        // without changing either actor flag.
+        Object* mesh = nullptr;
+        auto* mesh_class = world.linker().find_class("Engine.StaticMeshComponent");
+        for (auto* a : world.actors()) {
+            auto* c = world.get_object(a, "CollisionComponent");
+            if (mesh_class && c && c->is_a(mesh_class)) { mesh = c; break; }
+        }
+        CHECK(mesh);
+        if (!mesh) return;
+        world.set_object(pawn, "CollisionComponent", mesh);
+        CHECK(!contains(false) && !contains(true));
+        world.set_object(pawn, "CollisionComponent", component);
+        CHECK(contains(false) && contains(true));
+    });
+}
+
 TEST(me_walking_sp00_stationary_floor_invalidation) {
     on_sp00([](Walk& r) {
         auto* pawn = r.game.pawn;

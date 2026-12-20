@@ -178,7 +178,10 @@ Property* World::prop(const char* name) {
 
 uint8_t* World::field(Object* o, const char* name, PropKind kind) {
     Property* p = prop_of(o, name);
-    if (!o || !o->props || !p || p->pk != kind) return nullptr;
+    if (!o || !o->props || !p) return nullptr;
+    // UComponentProperty stores an object reference too. In particular,
+    // a CollisionComponent swap must reach set_object's invalidation.
+    if (p->pk != kind && !(kind == PropKind::Object && p->pk == PropKind::Component)) return nullptr;
     return o->props + p->offset;
 }
 
@@ -210,13 +213,13 @@ bool World::get_bool(Object* o, const char* n) {
 void World::set_bool(Object* o, const char* n, bool v) {
     Property* p = prop_of(o, n);
     if (!o || !o->props || !p || p->pk != PropKind::Bool) return;
+    if (bool_get(p, o->props + p->offset) == v) return;
     bool_set(p, o->props + p->offset, v);
-    // The motion candidate snapshot is keyed on writes to the two fields its
-    // exclusions read. Names intern case-insensitively, so the index compare
-    // catches every spelling.
+    // The touch and motion snapshots share these eligibility flags.
     static const uint32_t collide = names().make("CollideActors").index;
     static const uint32_t bcollide = names().make("bCollideActors").index;
-    if (p->name.index == collide || p->name.index == bcollide)
+    static const uint32_t geometry = names().make("bWorldGeometry").index;
+    if (p->name.index == collide || p->name.index == bcollide || p->name.index == geometry)
         actor_collision_note_write();
 }
 uint8_t World::get_byte(Object* o, const char* n) {
@@ -1159,6 +1162,11 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
     // not allocate it again.
     {
     perf::ExclusiveZone iteration(perf::kActorIteration);
+    struct Iteration {
+        bool& active;
+        ~Iteration() { active = false; }
+    } iteration_scope{iterating_me_actors_};
+    iterating_me_actors_ = lk_.profile() == GameProfile::MirrorsEdge;
     tick_list_ = actors_;
     if (fight_binding_revision_ != lk_.binding_revision()) {
         clock_bomb_class_ = lk_.find_class("AliceGame.AliceClonePawn");

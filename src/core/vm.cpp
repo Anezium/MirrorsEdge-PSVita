@@ -1294,13 +1294,14 @@ inline uint8_t* checked_prop_addr(Object* obj, const Property* p) {
 
 // The motion candidate snapshot keys on the writes that can flip its
 // exclusions; the store opcodes report them here. Interned names compare by
-// index, so two integer tests price the common non-collision store.
+// index, so non-collision stores require no string comparison.
 inline void note_collision_write(const Property* p) {
     static const uint32_t collide = names().make("CollideActors").index;
     static const uint32_t bcollide = names().make("bCollideActors").index;
     static const uint32_t component = names().make("CollisionComponent").index;
     const uint32_t index = p->name.index;
-    if (index == collide || index == bcollide || index == component)
+    static const uint32_t geometry = names().make("bWorldGeometry").index;
+    if (index == collide || index == bcollide || index == geometry || index == component)
         actor_collision_note_write();
 }
 }  // namespace

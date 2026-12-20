@@ -185,7 +185,7 @@ public:
     uint64_t actor_list_revision() const { return actor_list_revision_; }
     void configure_touch_broadphase(TouchBroadphaseMode mode);
     uint64_t touch_broadphase_checks() const;
-    const std::vector<Object*>& motion_candidates();
+    const std::vector<Object*>& motion_candidates(bool pawn_sweep = false);
     // The class of each actor, parallel to actors(). The actor iterators test
     // this compact array before touching an actor, so a scan of the level does
     // not read every actor's property block. Rebuilt from actors() if the two
@@ -319,6 +319,8 @@ private:
     friend ActorShape actor_shape(World&, Object*);
     std::unordered_map<Object*, VolumeModelBounds> volume_model_bounds_;
     friend void tick_actor_collision(World&, Object*);
+    friend class TouchBroadphase;
+    bool iterating_me_actors_ = false;
     std::unique_ptr<TouchBroadphase, DeleteTouchBroadphase> touch_broadphase_;
     uint64_t actor_list_revision_ = 0;
     uint64_t fight_binding_revision_ = uint64_t(-1);

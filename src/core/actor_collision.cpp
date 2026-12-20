@@ -297,11 +297,8 @@ std::map<Object*, std::set<Object*>> g_volumes;   // pawn -> volumes it is insid
 std::map<Object*, ActorShape> g_volume_shapes;    // static volume primitives
 uint64_t g_volume_shape_generation = 0;           // bumped when a cached shape is dropped
 uint64_t g_touch_epoch = 0;
-// Bumped by every write path that can flip a motion-candidate exclusion word
-// (the actor's CollideActors bit or CollisionComponent pointer): the VM's bool
-// and object stores, World::set_bool/set_object, and any Kismet activation
-// (SeqAct_SetCollision writes through its own helpers). The motion candidate
-// snapshot keys on it instead of re-reading thousands of guard words per query.
+// Eligibility changes from script stores and World setters (including
+// Kismet ChangeCollision). Spatial data is watched separately.
 uint64_t g_motion_write_epoch = 0;
 Class* g_volume_class = nullptr;
 Class* g_physics_volume_class = nullptr;
@@ -1047,24 +1044,16 @@ class TouchBroadphase {
 public:
     explicit TouchBroadphase(TouchBroadphaseMode mode) : mode(mode) {}
 
-    const std::vector<Object*>& motion_candidates(World& w) {
-        // ALC3 owns static meshes. Both actor sweeps and script traces reject
-        // those components, and also every actor without bCollideActors.
-        // Retained actors still pass through the original live filters and
-        // tie-breaking order, so the snapshot only has to rebuild when an
-        // exclusion can flip: a write to CollideActors or CollisionComponent
-        // (signalled through actor_collision_note_write by the VM and the
-        // World setters) or a Kismet activation (SeqAct_SetCollision writes
-        // through Kismet's own helpers). Kismet increments its activation
-        // counter before the op runs, so any query after the write keys on
-        // the new count.
-        const uint64_t activations = w.kismet() ? uint64_t(w.kismet()->activations()) : 0;
+    const std::vector<Object*>& motion_candidates(World& w, bool pawn_sweep) {
+        // Script traces still see volumes and brushes. Actor movement rejects
+        // both, so keep its smaller list in the same actor order. The remaining
+        // per-query filters (including bBlockActors) read live data.
         if (motion_revision_ == w.actor_list_revision() && motion_epoch_ == g_touch_epoch &&
-            motion_write_epoch_ == g_motion_write_epoch && motion_generation_ == linker_generation() &&
-            motion_activations_ == activations) {
-            return motion_;
+            motion_write_epoch_ == g_motion_write_epoch && motion_generation_ == linker_generation()) {
+            return pawn_sweep ? sweep_ : motion_;
         }
         motion_.clear();
+        sweep_.clear();
         for (auto* actor : w.actors()) {
             if (actor && actor->cls && actor->props) {
                 const auto& cls = collision_class(actor->cls);
@@ -1072,8 +1061,10 @@ public:
                 if (flag && flag->pk == PropKind::Bool && !bool_prop(actor, flag))
                     continue;
                 auto* p = cls.fields[CollisionComponent];
-                if (class_contains(object_prop(actor, p), StaticMesh))
-                    continue;
+                auto* component = object_prop(actor, p);
+                if (class_contains(component, StaticMesh)) continue;
+                if (!bool_prop(actor, cls.fields[WorldGeometry]) && !class_contains(component, BrushComp) &&
+                    !is_volume(actor)) sweep_.push_back(actor);
             }
             motion_.push_back(actor);
         }
@@ -1081,14 +1072,13 @@ public:
         motion_epoch_ = g_touch_epoch;
         motion_write_epoch_ = g_motion_write_epoch;
         motion_generation_ = linker_generation();
-        motion_activations_ = activations;
-        return motion_;
+        return pawn_sweep ? sweep_ : motion_;
     }
 
     // Candidate actor-list slots for one query, ascending and unique. False
     // means the caller must scan the whole list.
     bool collect(World& w, const ActorShape& query, bool volumes,
-                 const std::set<Object*>& touching, std::vector<uint32_t>& slots) {
+                 const std::set<Object*>& touching, std::vector<uint32_t>& slots, bool resumed) {
         sync(w);
         if (duplicate_) return false;
         const CellRect cells = shape_cells(query);
@@ -1097,7 +1087,7 @@ public:
         if (volumes) {
             gather(volume_grid_, volume_fallback_, cells, slots);
         } else {
-            poll(w);
+            poll(w, resumed);
             gather(touch_grid_, touch_fallback_, cells, slots);
             // An existing pair must separate in actor-list order even when the
             // other actor is now far from the pawn.
@@ -1145,8 +1135,8 @@ private:
     // host.
     static constexpr int kPointerWords = int(sizeof(void*) / 4);
     uint64_t motion_revision_ = ~uint64_t(0), motion_epoch_ = 0, motion_generation_ = 0;
-    uint64_t motion_write_epoch_ = 0, motion_activations_ = ~uint64_t(0);
-    std::vector<Object*> motion_;
+    uint64_t motion_write_epoch_ = 0;
+    std::vector<Object*> motion_, sweep_;
     static constexpr int kMaxWords = 12 + 5 * kPointerWords;
 
     struct Entry {
@@ -1156,6 +1146,7 @@ private:
         Kind kind = Kind::Ignored;
         Bin bin = Bin::None;
         bool cached_volume = false;
+        bool watch_shape = false;
         uint8_t words = 0;
         CellRect cells;
         Word watch[kMaxWords];
@@ -1212,6 +1203,7 @@ private:
         Entry& e = entries_[id];
         Object* actor = e.actor;
         e.words = 0;
+        e.watch_shape = false;
         Recorder r{e};
         Bin bin = Bin::None;
         CellRect cells;
@@ -1219,6 +1211,7 @@ private:
             Object* primary = r.object(actor, CollisionComponent);
             if (!primary || (!class_contains(primary, StaticMesh) &&
                              !class_contains(primary, BrushComp))) {
+                e.watch_shape = true;
                 Object* cylinder = r.object(actor, CollisionCylinder);
                 Object* named = r.object(actor, CylinderComponent);
                 Object* brush = r.object(actor, Brush);
@@ -1292,8 +1285,17 @@ private:
         e.cells = CellRect{};
     }
 
-    void poll(World& w) {
-        for (const uint32_t id : touch_ids_) {
+    void poll(World& w, bool resumed) {
+        // During the ME actor loop the gates of an excluded shape depend
+        // only on the two flags and the primary component pointer. Scan all
+        // gates on entry, on list/eligibility changes, and after callbacks.
+        // Always compare live shape words, including raw Location writes and
+        // size changes. Outside the loop native callers can also edit gates
+        // directly, so they keep the full comparison.
+        const bool batch = w.iterating_me_actors_;
+        const bool full = !batch || resumed || poll_frame_ != w.frame() || poll_epoch_ != g_motion_write_epoch;
+        if (full) shape_ids_.clear();
+        for (const uint32_t id : full ? touch_ids_ : shape_ids_) {
             const Entry& e = entries_[id];
             for (int i = 0; i < e.words; ++i) {
                 const Word& word = e.watch[i];
@@ -1302,7 +1304,10 @@ private:
                     break;
                 }
             }
+            if (full && batch && e.watch_shape) shape_ids_.push_back(id);
         }
+        poll_frame_ = batch ? w.frame() : -1;
+        poll_epoch_ = g_motion_write_epoch;
     }
 
     void gather(const TouchGrid& grid, const std::vector<uint32_t>& fallback,
@@ -1377,6 +1382,7 @@ private:
         const bool reset = epoch_ != g_touch_epoch || linker_generation_ != linker_generation();
         const bool volumes = volume_generation_ != g_volume_shape_generation;
         if (!reset && !volumes && revision_ == w.actor_list_revision()) return;
+        poll_frame_ = -1;
         if (reset) {
             entries_.clear();
             free_ids_.clear();
@@ -1430,7 +1436,9 @@ private:
     bool duplicate_ = false;
     std::vector<Entry> entries_;
     std::vector<uint32_t> free_ids_;
-    std::vector<uint32_t> touch_ids_, touch_pos_;
+    int poll_frame_ = -1;
+    uint64_t poll_epoch_ = 0;
+    std::vector<uint32_t> touch_ids_, touch_pos_, shape_ids_;
     std::vector<uint32_t> touch_fallback_, volume_fallback_;
     TouchGrid touch_grid_, volume_grid_;
     EntryMap map_;
@@ -1456,9 +1464,9 @@ uint64_t World::touch_broadphase_checks() const {
     return touch_broadphase_ ? touch_broadphase_->checks : 0;
 }
 
-const std::vector<Object*>& World::motion_candidates() {
+const std::vector<Object*>& World::motion_candidates(bool pawn_sweep) {
     if (!touch_broadphase_ || linker().profile() != GameProfile::MirrorsEdge) return actors();
-    return touch_broadphase_->motion_candidates(*this);
+    return touch_broadphase_->motion_candidates(*this, pawn_sweep);
 }
 
 void capture_actor_brush_bounds(Object* actor) {
@@ -1630,7 +1638,7 @@ public:
         if (next_ >= end) return false;
         if (refresh_) {
             if (volumes_) shape_ = actor_shape(world_, pawn_);
-            indexed_ = index_->collect(world_, shape_, volumes_, touching_, candidates_);
+            indexed_ = index_->collect(world_, shape_, volumes_, touching_, candidates_, next_ != 0);
             candidate_ = indexed_ ? size_t(std::lower_bound(candidates_.begin(), candidates_.end(),
                                                             uint32_t(next_)) -
                                            candidates_.begin()) : 0;
@@ -2357,7 +2365,7 @@ bool actor_blocking_sweep(World& w, Object* self, const Vec3& start, const Vec3&
     const bool moving_pawn = class_contains(self, Pawn);
     bool found = false;
     CollisionHit best;
-    for (Object* other : w.motion_candidates()) {
+    for (Object* other : w.motion_candidates(true)) {
         if (!other || other == self || !other->props || !other->cls || !w.is_live(other)) continue;
         const auto& cls = collision_class(other->cls);
         if (!bool_prop(other, cls.fields[BlockActors]) || !bool_prop(other, cls.fields[CollideActors])) continue;
