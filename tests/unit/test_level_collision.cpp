@@ -668,6 +668,30 @@ TEST(alc3_short_sweeps_project_each_shared_placement_in_its_own_frame) {
                 CHECK(!std::memcmp(&actual.time, &ref.time, sizeof(float)));
                 CHECK(!std::memcmp(&actual.location, &ref.location, sizeof(Vec3)));
                 CHECK(!std::memcmp(&actual.normal, &ref.normal, sizeof(Vec3)));
+
+                // Short two-sided movement probes use the same local list.
+                // Compare against a direct TLAS walk with the live callback
+                // alternately rejecting and accepting the same placement.
+                bool enabled = (j & 2) != 0;
+                LineTraceQuery query;
+                query.context = &enabled;
+                query.accept = [](const void* ctx, Object*, Object*, CollisionSource) {
+                    return *static_cast<const bool*>(ctx);
+                };
+                const auto full = world.level("stairs")->line_trace(
+                    from, to, extent, nullptr, -2.f, false, SweepContact::Any, nullptr, &query);
+                const auto local = world.trace(
+                    from, to, extent, nullptr, -2.f, false, SweepContact::Any, nullptr, &query);
+                CHECK_EQ(local.hit, enabled);
+                CHECK_EQ(local.hit, full.hit);
+                CHECK_EQ(local.triangle, full.triangle);
+                CHECK_EQ(local.mesh_triangle, full.mesh_triangle);
+                CHECK(local.actor == full.actor);
+                CHECK(local.component == full.component);
+                CHECK(local.material_interface == full.material_interface);
+                CHECK(!std::memcmp(&local.time, &full.time, sizeof(float)));
+                CHECK(!std::memcmp(&local.location, &full.location, sizeof(Vec3)));
+                CHECK(!std::memcmp(&local.normal, &full.normal, sizeof(Vec3)));
             }
         }
         world.drop("stairs");
@@ -699,11 +723,19 @@ TEST(alc3_live_mover_rechecks_pose_bits_after_direct_writes) {
     }
     location.name = names().make("Location");
     scale.name = names().make("Scale3D");
-    actor_class.own_props = {&location};
+    Property collision;
+    collision.name = names().make("bCollideActors");
+    collision.pk = PropKind::Bool;
+    collision.elem_size = 4;
+    collision.offset = sizeof(Vec3);
+    collision.bool_mask = 4;
+    actor_class.own_props = {&location, &collision};
     component_class.own_props = {&scale};
-    Vec3 live_location{30, 0, 0}, live_scale{1, 1, 1};
+    struct { Vec3 location; uint32_t flags; } live_pose{{30, 0, 0}, 4};
+    auto& live_location = live_pose.location;
+    Vec3 live_scale{1, 1, 1};
     actor->cls = &actor_class;
-    actor->props = reinterpret_cast<uint8_t*>(&live_location);
+    actor->props = reinterpret_cast<uint8_t*>(&live_pose);
     component->cls = &component_class;
     component->props = reinterpret_cast<uint8_t*>(&live_scale);
 
@@ -726,10 +758,11 @@ TEST(alc3_live_mover_rechecks_pose_bits_after_direct_writes) {
     // exercised as well as the partial/default layout above.
     struct Transform {
         Vec3 location;
+        uint32_t flags;
         Rot3 rotation;
         float scale;
         Vec3 scale3d;
-    } transform{live_location, {}, 1.f, {1,1,1}};
+    } transform{live_location, 4, {}, 1.f, {1,1,1}};
     Class complete;
     complete.name = actor_class.name;
     Property rotation, uniform, axes;
@@ -745,7 +778,7 @@ TEST(alc3_live_mover_rechecks_pose_bits_after_direct_writes) {
     axes.pk = PropKind::Struct;
     axes.elem_size = sizeof(Vec3);
     axes.offset = offsetof(Transform, scale3d);
-    complete.own_props = {&location, &rotation, &uniform, &axes};
+    complete.own_props = {&location, &collision, &rotation, &uniform, &axes};
     actor->cls = &complete;
     actor->props = reinterpret_cast<uint8_t*>(&transform);
     for (int i = 0; i < 16; ++i) {
@@ -762,14 +795,14 @@ TEST(alc3_live_mover_rechecks_pose_bits_after_direct_writes) {
         CHECK(fresh.material_interface == cached.material_interface);
         CHECK(fresh.producer_phys_material == cached.producer_phys_material);
     }
-    transform = {live_location, {}, 1.f, {1,1,1}};
+    transform = {live_location, 4, {}, 1.f, {1,1,1}};
     CHECK(!ray(35).hit);
     transform.scale3d.x = 2.f;
     CHECK(ray(35).hit);
     transform.scale = .5f;
     CHECK(!ray(35).hit);
     actor->cls = &actor_class;
-    actor->props = reinterpret_cast<uint8_t*>(&live_location);
+    actor->props = reinterpret_cast<uint8_t*>(&live_pose);
     live_location = {1030, 0, 2};  // beyond the cooked TLAS, in the same tick
     CHECK(!ray(30).hit);
     CHECK(ray(1030).component == component);
@@ -825,6 +858,18 @@ TEST(alc3_live_mover_rechecks_pose_bits_after_direct_writes) {
     CHECK_NEAR(probe().time, .30f, .001f);
     live_location.z = 2.f;
     CHECK_NEAR(drop().time, .35f, .001f);
+    live_pose.flags = 8;
+    live_location.z = 4.f;
+    CHECK(!drop().hit);
+    CHECK(!ray(2030).hit);
+    CHECK(!packed.point_check({2030,0,4}, {}));
+    const auto explicit_hit = packed.line_trace({2030,0,10}, {2030,0,-10}, {}, component);
+    CHECK(explicit_hit.actor == actor && explicit_hit.component == component);
+    CHECK_EQ(explicit_hit.time, .3f);
+    live_location.z = 5.f;
+    live_pose.flags |= 4;
+    CHECK(drop().component == component);
+    CHECK_NEAR(drop().time, .2f, .001f);
     world.forget_objects({actor, component});
     CHECK(!drop().hit);
 

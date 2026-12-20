@@ -1026,6 +1026,7 @@ struct CollisionGeometry::InstancedMover {
     uint32_t index;
     Object* actor;
     Object* component;
+    const Property* shared_collision = nullptr;
     mutable Class* owner_class = nullptr;
     mutable Class* component_class = nullptr;
     mutable int32_t location = -1, rotation = -1, draw_scale = -1;
@@ -1899,6 +1900,16 @@ void CollisionGeometry::bind_instanced_movers() {
                 if (instanced_mover_mask_.empty()) instanced_mover_mask_.resize(instanced_->instance_count);
                 instanced_mover_mask_[index] = true;
                 instanced_movers_.emplace_back(index, group.actor, group.component);
+                // Only hoist a gate common to every source of this placement.
+                // Keep the property binding, never the current bool value.
+                auto& mover = instanced_movers_.back();
+                mover.shared_collision = group.actor_collision;
+                for (const uint32_t other : instance.groups) {
+                    if (other == alc3::kNoGroup) continue;
+                    const auto& g = level_groups_[other];
+                    if (g.actor != group.actor || g.actor_collision != group.actor_collision)
+                        mover.shared_collision = nullptr;
+                }
             }
             break;
         }
@@ -2206,6 +2217,10 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
     const uint64_t batch = query ? query->sweep_batch : 0;
     for (const auto& mover : instanced_movers_) {
         if (only && only != mover.component) continue;
+        // Disabled InterpActors cannot pass group_enabled. Avoid fetching
+        // their entire pose on each probe. Explicit component checks bypass
+        // this gate, and a re-enabled mover still reads its live transform.
+        if (!only && !prop_bool(mover.actor, mover.shared_collision, true)) continue;
         if (!batch || batch != mover.sweep_batch) {
             live_instance(mover);
             mover.sweep_batch = batch;
