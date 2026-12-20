@@ -1259,6 +1259,32 @@ TEST(actor_collision_watch_keeps_packed_gates_and_shape_changes_in_sync) {
             tick_and_log(f, pawn, log);
         }
     });
+
+    // Both exclusion bits change before the same poll. Removing the
+    // first gate must not skip the actor swapped into its slot.
+    compare_modes([](Fixture& f, std::vector<std::string>& log) {
+        auto* pawn = f.by_name("ThePawn");
+        auto* a = f.by_name("Trigger_0");
+        auto* b = f.by_name("Blocker");
+        for (auto* actor : {pawn, a, b}) {
+            f.component(actor, 30.f, 50.f);
+            put_vec(actor, "Location", {10, 0, 50});
+        }
+        put_bool(a, "bCollideActors", false);
+        put_bool(b, "bCollideActors", true);
+        put_bool(b, "bWorldGeometry", true);
+        tick_and_log(f, pawn, log);
+        CHECK_EQ(g_touch, 0);
+        put_bool(a, "bWorldGeometry", false);
+        put_bool(a, "bCollideActors", true);
+        put_bool(b, "bWorldGeometry", false);
+        tick_and_log(f, pawn, log);
+        CHECK_EQ(g_touch, 4);
+        put_vec(a, "Location", {2048, 0, 50});
+        put_bool(b, "bCollideActors", false);
+        tick_and_log(f, pawn, log);
+        CHECK_EQ(g_untouch, 4);
+    });
 }
 
 // Natives and C++ code move actors and change collision through raw memory,
@@ -1399,6 +1425,26 @@ TEST(touch_broadphase_matches_full_scan_when_callbacks_spawn_and_destroy) {
 // volume moved after its shape was cached (the cache keeps the first shape in
 // both modes).
 TEST(touch_broadphase_matches_full_scan_for_volumes) {
+    // ActorEnteredVolume can move the pawn before the next volume test.
+    compare_modes([](Fixture& f, std::vector<std::string>& log) {
+        auto* pawn = f.by_name("ThePawn");
+        auto* first = f.by_name("TriggerVolume_0");
+        auto* second = f.by_name("PhysicsVolume_0");
+        f.component(pawn, 30.f, 50.f);
+        for (auto* v : {first, second}) {
+            put_float(v, "CollisionRadius", 100.f);
+            put_float(v, "CollisionHeight", 100.f);
+        }
+        put_vec(first, "Location", {});
+        put_vec(second, "Location", {1500, 0, 0});
+        put_vec(pawn, "Location", {});
+        g_touch_hook = [&](Object* self, Object*) {
+            if (self == first) put_vec(pawn, "Location", {1500, 0, 0});
+        };
+        tick_and_log(f, pawn, log);
+        g_touch_hook = nullptr;
+        CHECK_EQ(g_entered, 2);
+    });
     compare_modes([](Fixture& f, std::vector<std::string>& log) {
         World& w = *f.world;
         Object* pawn = f.by_name("ThePawn");

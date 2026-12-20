@@ -1077,6 +1077,21 @@ class TouchBroadphase {
 public:
     explicit TouchBroadphase(TouchBroadphaseMode mode) : mode(mode) {}
 
+    // Blocking script traces reject BlockingVolumes (handled by the level)
+    // and require bBlockActors. Unlike the motion-list gates this latter
+    // flag may change without an epoch bump, so sample its packed word on
+    // every trace. The surviving actors still run the complete live filter.
+    struct BlockGate {
+        Object* actor;
+        const Property* flag;
+    };
+    static const std::vector<BlockGate>* script_blockers(World& w) {
+        auto* index = w.touch_broadphase_.get();
+        if (!index || w.linker().profile() != GameProfile::MirrorsEdge) return nullptr;
+        index->motion_candidates(w, false);
+        return &index->block_gates_;
+    }
+
     const std::vector<Object*>& motion_candidates(World& w, bool pawn_sweep) {
         // Script traces still see volumes and brushes. Actor movement rejects
         // both, so keep its smaller list in the same actor order. The remaining
@@ -1087,6 +1102,7 @@ public:
         }
         motion_.clear();
         sweep_.clear();
+        block_gates_.clear();
         for (auto* actor : w.actors()) {
             if (actor && actor->cls && actor->props) {
                 const auto& cls = collision_class(actor->cls);
@@ -1096,6 +1112,8 @@ public:
                 auto* p = cls.fields[CollisionComponent];
                 auto* component = object_prop(actor, p);
                 if (class_contains(component, StaticMesh)) continue;
+                if (!cls.types[BlockingVolume] && cls.fields[BlockActors])
+                    block_gates_.push_back({actor, cls.fields[BlockActors]});
                 if (!bool_prop(actor, cls.fields[WorldGeometry]) && !class_contains(component, BrushComp) &&
                     !is_volume(actor)) sweep_.push_back(actor);
             }
@@ -1153,7 +1171,7 @@ public:
     uint64_t checks = 0;
 
 private:
-    enum class Kind : uint8_t { Ignored, Touch, Volume };
+    enum class Kind : uint8_t { Ignored, Touch, Volume, Excluded };
     enum class Bin : uint8_t { None, Cells, Fallback };
 
     // One watched word. Bool fields compare only their own bit.
@@ -1161,6 +1179,15 @@ private:
         const uint8_t* address;
         uint32_t mask;
         uint32_t value;
+    };
+
+    // A single false bCollideActors or true bWorldGeometry suffices to
+    // exclude a placed actor. Keep only the decisive bit until it changes.
+    // This is the common case (thousands of non-touching level actors).
+    struct Exclusion {
+        const uint8_t* address;
+        uint32_t mask, id;
+        bool world_geometry;
     };
     // Actor: CollideActors, WorldGeometry, three component pointers, Location,
     // CollisionRadius, CollisionHeight, Brush. Component: CollisionRadius,
@@ -1170,6 +1197,7 @@ private:
     uint64_t motion_revision_ = ~uint64_t(0), motion_epoch_ = 0, motion_generation_ = 0;
     uint64_t motion_write_epoch_ = 0;
     std::vector<Object*> motion_, sweep_;
+    std::vector<BlockGate> block_gates_;
     static constexpr int kMaxWords = 12 + 5 * kPointerWords;
 
     struct Entry {
@@ -1182,9 +1210,7 @@ private:
         CellRect cells;
     };
 
-    // The vast majority of placed actors fail one of the first two flag
-    // tests. Keep these records contiguous during the full scan. Only actors
-    // that pass both gates need space for component and shape observations.
+    // Full observations for actors that can participate in the touch pass.
     struct Watch {
         uint32_t id = 0;
         uint8_t words = 0;
@@ -1349,6 +1375,20 @@ private:
         e.cells = CellRect{};
     }
 
+    void watch_actor(World& w, uint32_t id) {
+        entries_[id].kind = Kind::Touch;
+        touch_at(id) = uint32_t(watches_.size());
+        watches_.emplace_back();
+        watches_.back().id = id;
+        refresh_touch(w, watches_.back());
+    }
+
+    void remove_exclusion(uint32_t at) {
+        exclusions_[at] = exclusions_.back();
+        touch_at(exclusions_[at].id) = at;
+        exclusions_.pop_back();
+    }
+
     void poll(World& w, bool resumed) {
         // During the ME actor loop the gates of an excluded shape depend
         // only on the two flags and the primary component pointer. Scan all
@@ -1359,6 +1399,21 @@ private:
         const bool batch = w.iterating_me_actors_;
         const bool full = !batch || resumed || poll_frame_ != w.frame() || poll_epoch_ != g_motion_write_epoch;
         if (full) {
+            for (uint32_t i = 0; i < exclusions_.size();) {
+#if defined(__GNUC__) || defined(__clang__)
+                if (i + 12 < exclusions_.size()) __builtin_prefetch(exclusions_[i + 12].address, 0, 1);
+#endif
+                const auto& gate = exclusions_[i];
+                if (bool(load(gate.address) & gate.mask) == gate.world_geometry) {
+                    ++i;
+                    continue;
+                }
+                // Promote once, reading all current flags and shape words.
+                // Removal swaps the last entry into i, so retry this slot.
+                const uint32_t id = gate.id;
+                remove_exclusion(i);
+                watch_actor(w, id);
+            }
             shape_slots_.clear();
             for (uint32_t slot = 0; slot < watches_.size(); ++slot) {
 #if defined(__GNUC__) || defined(__clang__)
@@ -1408,11 +1463,16 @@ private:
             e.kind = Kind::Volume;
             refresh_volume(id);
         } else {
-            e.kind = Kind::Touch;
-            touch_at(id) = uint32_t(watches_.size());
-            watches_.emplace_back();
-            watches_.back().id = id;
-            refresh_touch(w, watches_.back());
+            const auto& cls = collision_class(actor->cls);
+            const bool collides = bool_prop(actor, cls.fields[CollideActors]);
+            const auto* gate = cls.fields[collides ? WorldGeometry : CollideActors];
+            if (gate && gate->pk == PropKind::Bool && (!collides || bool_prop(actor, gate))) {
+                e.kind = Kind::Excluded;
+                touch_at(id) = uint32_t(exclusions_.size());
+                exclusions_.push_back({actor->props + gate->offset, gate->bool_mask, id, collides});
+            } else {
+                watch_actor(w, id);
+            }
         }
         return id;
     }
@@ -1427,6 +1487,8 @@ private:
                 touch_at(watches_[at].id) = at;
             }
             watches_.pop_back();
+        } else if (e.kind == Kind::Excluded) {
+            remove_exclusion(touch_at(id));
         } else if (e.kind == Kind::Volume) {
             unplace(e, volume_grid_, volume_fallback_);
         }
@@ -1460,6 +1522,7 @@ private:
         if (reset) {
             entries_.clear();
             free_ids_.clear();
+            exclusions_.clear();
             watches_.clear();
             shape_slots_.clear();
             touch_pos_.clear();
@@ -1513,6 +1576,7 @@ private:
     std::vector<uint32_t> free_ids_;
     int poll_frame_ = -1;
     uint64_t poll_epoch_ = 0;
+    std::vector<Exclusion> exclusions_;
     std::vector<Watch> watches_;
     std::vector<uint32_t> touch_pos_, shape_slots_;
     std::vector<uint32_t> touch_fallback_, volume_fallback_;
@@ -1856,17 +1920,35 @@ bool resolves_pawn_zone(World& w, Object* pawn) {
 }
 void resolve_pawn_zone(World& w, Object* pawn, const std::vector<Object*>& candidates);
 
+bool encompasses_shape(World& w, Object* volume, const ActorShape& vs, const ActorShape& as) {
+    if (!shapes_overlap(vs, as)) return false;
+    // ME checkpoints are Volumes, not TriggerVolumes. Some enclosing boxes
+    // reach back into the previous challenge. An early Touch there consumes
+    // the entry before the checkpoint's listener has been activated.
+    const bool checkpoint = has_class(volume, g_checkpoint_volume_class);
+    if (!checkpoint && (w.chapter_arrival() < 0 || !has_class(volume, g_trigger_volume_class)))
+        return true;
+    return brush_hull_overlap(volume, as, true);
+}
+
 // 2. Volumes the pawn is inside: ActorEnteredVolume and PhysicsVolume.
 template<class Cursor>
 void volume_pass(World& w, Object* pawn, const std::set<Object*>& inside,
                  std::vector<Object*>& now, Cursor cursor) {
     size_t slot = 0;
+    ActorShape shape;
+    bool refresh = true;
     while (cursor.next(slot)) {
         Object* vol = cursor.actor(slot);
         // eligible_volume, spelled out like the touch pass.
         if (!vol || vol == pawn || !vol->props || !vol->cls || !w.is_live(vol)) continue;
         if (!is_volume(vol) || is_level_streaming_volume(vol)) continue;
-        const bool encompasses = volume_encompasses(w, vol, pawn);
+        const auto bounds = cached_volume_shape(w, vol);
+        if (refresh) {
+            shape = actor_shape(w, pawn);
+            refresh = false;
+        }
+        const bool encompasses = encompasses_shape(w, vol, bounds, shape);
         cursor.visited_volume(slot);
         if (!encompasses) continue;
         now.push_back(vol);
@@ -1886,6 +1968,8 @@ void volume_pass(World& w, Object* pawn, const std::set<Object*>& inside,
             send_touch(w, vol, pawn, Vec3{0.f, 0.f, 1.f}, "Touch");
             notify_kismet(w, vol, pawn, true);
         }
+        // A callback can change the pawn's component, location or size.
+        refresh = true;
         cursor.after_callbacks();
     }
 }
@@ -2102,15 +2186,7 @@ bool volume_contains_point(World& w, Object* volume, Vec3 location) {
 
 bool volume_encompasses(World& w, Object* volume, Object* actor) {
     const ActorShape vs = cached_volume_shape(w, volume);
-    const ActorShape as = actor_shape(w, actor);
-    if (!vs.valid() || !as.valid() || !shapes_overlap(vs, as)) return false;
-    // ME checkpoints are Volumes, not TriggerVolumes. Some enclosing boxes
-    // reach back into the previous challenge. An early Touch there consumes
-    // the entry before the checkpoint's listener has been activated.
-    const bool checkpoint = has_class(volume, g_checkpoint_volume_class);
-    if (!checkpoint && (w.chapter_arrival() < 0 || !has_class(volume, g_trigger_volume_class)))
-        return true;
-    return brush_hull_overlap(volume, as, true);
+    return encompasses_shape(w, volume, vs, actor_shape(w, actor));
 }
 
 namespace {
@@ -2586,13 +2662,13 @@ bool actor_trace(World& w, Object* self, const Vec3& start, const Vec3& end,
     bool found = false;
     CollisionHit best;
     const auto filter = script ? CollisionActorFilter{} : blocking_volume_trace_filter(self);
-    for (Object* other : w.motion_candidates()) {
+    auto consider = [&](Object* other) {
         if (perf::on) perf::bump(perf::kTraceCandidate);
-        if (!trace_actor_candidate(w, other, self, only_blocking, script)) continue;
-        if (filter && !filter(other)) continue;
+        if (!trace_actor_candidate(w, other, self, only_blocking, script)) return false;
+        if (filter && !filter(other)) return false;
         CollisionHit h;
-        if (!line_check_actor_shape(w, other, start, end, extent, script, &h)) continue;
-        if (found && !(h.time < best.time)) continue;
+        if (!line_check_actor_shape(w, other, start, end, extent, script, &h)) return false;
+        if (found && !(h.time < best.time)) return false;
         h.actor = other;
         best = h;
         found = true;
@@ -2601,7 +2677,15 @@ bool actor_trace(World& w, Object* self, const Vec3& start, const Vec3& end,
         // earlier one), so nothing after an actor entered at the start can
         // change the answer. The pawn stand/trigger probes hit at t = 0
         // inside the first few hundred actors.
-        if (h.time == 0.f) break;
+        return h.time == 0.f;
+    };
+    const auto* gates = only_blocking && script ? TouchBroadphase::script_blockers(w) : nullptr;
+    if (gates) {
+        for (const auto& gate : *gates)
+            if (bool_prop(gate.actor, gate.flag) && consider(gate.actor)) break;
+    } else {
+        for (Object* other : w.motion_candidates())
+            if (consider(other)) break;
     }
     if (found && hit) *hit = best;
     return found;

@@ -247,6 +247,23 @@ TEST(collision_live_actor_and_component_enable_flags) {
     CHECK(!g.point_check(v(0, 0, 6), v(.2f, .2f, .2f)));
     actor_flags = 4;
     CHECK(ray().actor == &actor);
+    // A disabled owner must not leak its component into a multi-hit
+    // query. Neighbouring packed bits cannot enable either gate.
+    for (uint32_t flags : {8u, 12u, 8u, 4u}) {
+        actor_flags = flags;
+        std::vector<CollisionHit> hits;
+        LineTraceQuery query;
+        query.hits = &hits;
+        const auto best = g.line_trace(v(0,0,10), v(0,0,-10), {}, nullptr,
+                                       -2.f, false, SweepContact::Any, nullptr, &query);
+        CHECK_EQ(hits.size(), (flags & 4) ? 2u : 1u);
+        const auto single = ray();
+        CHECK(best.actor == single.actor);
+        CHECK(best.component == single.component);
+        CHECK_EQ(best.triangle, single.triangle);
+        CHECK_EQ(best.time, single.time);
+        CHECK_EQ(best.normal.z, single.normal.z);
+    }
 }
 
 TEST(collision_initial_edge_overlap_uses_minkowski_exit_normal) {

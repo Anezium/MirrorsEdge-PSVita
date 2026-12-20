@@ -846,7 +846,9 @@ void LevelCollisionWorld::update_stats() {
 }
 const LevelCollisionWorld::TraceWindow* LevelCollisionWorld::nearby(
     const Vec3& start, const Vec3& delta, const Vec3& extent) const {
-    // Limit this shortcut to short, finite, one-sided movement queries.
+    // Limit this shortcut to short, finite queries. The window contains
+    // every overlapping static instance in TLAS order, independent of
+    // sidedness, trace flags and the current actor/component state.
     // Use the unrounded requested motion, as in the actual contact kernel.
     // Two units of padding exceed the accumulated float error in this range.
     constexpr Vec3 span{128.f, 128.f, 224.f};
@@ -904,8 +906,7 @@ CollisionHit LevelCollisionWorld::trace(const Vec3& a,const Vec3& b,const Vec3& 
             if (best.triangle >= 0) best.triangle += int32_t(base);
         }
     };
-    if (all_instanced_ && !visiting_window_ && !only && cull && contact != SweepContact::Any &&
-        !(query && (query->accept || query->hits))) {
+    if (all_instanced_ && !visiting_window_ && !only && !(query && query->hits)) {
         const Vec3 d = requested_delta ? *requested_delta : Vec3{b.x-a.x, b.y-a.y, b.z-a.z};
         if (const auto* win = nearby(a, d, extent)) {
             // A live actor filter may perform another trace.
