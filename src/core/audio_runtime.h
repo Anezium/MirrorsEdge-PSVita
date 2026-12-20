@@ -38,6 +38,7 @@ struct AudioLeaf {
     float volume = 1.0f;
     float pitch = 1.0f;
     double delay = 0.0;          // seconds after the instance starts
+    int ambient_cycle = -1;      // delay/slot node to revisit after playback
     uint32_t loop_count = 1;     // 0 = indefinitely
     bool spatial = true;
     bool attenuate = true;
@@ -155,7 +156,8 @@ public:
 
     // Starts a plan at `source` (null = 2D). `cue` is the trace label.
     uint32_t play(const AudioPlan& plan, const std::string& cue, const std::string& sound_class,
-                  const Vec3* source, float volume = 1.0f, float pitch = 1.0f, bool ui = false);
+                  const Vec3* source, float volume = 1.0f, float pitch = 1.0f, bool ui = false,
+                  bool ambient = false);
     bool playing(uint32_t instance) const;
     void stop(uint32_t instance);
     void fade(uint32_t instance, float duration, float target_volume);
@@ -232,6 +234,7 @@ private:
     };
     struct Instance {
         bool ui = false;
+        int priority = 0;
         std::string cue;
         std::string sound_class;
         std::vector<Voice> voices;
@@ -386,6 +389,7 @@ public:
     std::string checkpoint_music() const;
     void restore_checkpoint_music(Object* cue);
     void kismet_music(Object* op);
+    void adjust_music(float duration, float level);
     void kismet_sound_mode(Object* op);
 
     void tick(float dt, bool paused = false);
@@ -448,6 +452,11 @@ private:
         bool spatial = false;
         bool ambient = false;
     };
+    struct AmbientCycle {
+        int node;
+        double wait;
+        uint32_t instance = 0;
+    };
     struct ComponentState {
         Object* cue = nullptr;
         Object* owner = nullptr;
@@ -458,6 +467,7 @@ private:
         bool ambient_checked = false;
         bool ambient_pending = false;
         float ambient_radius_sq = 0;
+        std::vector<AmbientCycle> cycles;
         std::map<std::string, Object*> wave_parameters;
         float volume = 1.0f;
         float pitch = 1.0f;
@@ -470,7 +480,10 @@ private:
                        const Vec3* location, float volume, float pitch, bool spatial, bool ambient,
                        const char* label, Object* origin = nullptr, bool ui = false);
     void scan_ambients();
-    void update_ambient_ranges();
+    void start_level_music();
+    void update_ambient_ranges(float dt);
+    void update_cycles(Object* component, ComponentState& state, float dt);
+    void stop_cycles(ComponentState& state);
     void make_listener();
     std::string cue_label(Object* cue) const;
     std::string wave_name(const std::string& asset_key) const;
@@ -503,6 +516,7 @@ private:
     AudioRuntimeStats stats_;
     AudioRandom rng_{0x51ED2701u};
     bool scanned_ambients_ = false;
+    bool level_music_checked_ = false;
     uint64_t ambient_actor_revision_ = 0;
     std::vector<Object*> ranged_ambients_;
     int frame_ = 0;

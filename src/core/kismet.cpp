@@ -1641,6 +1641,7 @@ void Kismet::td_play_sound_activated(Object* op, int input_index) {
 void Kismet::crossfade_music_activated(Object* op, int input_index) {
     if (!op || !op->props) return;
     AudioRuntime* audio = audio_instance(vm_);
+    const auto music_group = names().make(lk_.profile() == GameProfile::MirrorsEdge ? "Music" : "GameMusic");
     Property* next_prop = world_.prop_of(op, "NextTrackToPlay");
     Struct* next_type = next_prop && next_prop->pk == PropKind::Struct ? prop_struct_type(next_prop) : nullptr;
     uint8_t* next = next_prop ? op->props + next_prop->offset : nullptr;
@@ -1671,10 +1672,7 @@ void Kismet::crossfade_music_activated(Object* op, int input_index) {
         world_.set_float(op, "AdjustVolumeDuration", duration);
         world_.set_float(op, "AdjustVolumeLevel", level);
         world_.set_float(op, "NextTrackToPlayAt", -1.f);
-        // The mixer exposes sound-class gain rather than the music manager's
-        // per-component adjustment. GameMusic is the class used by the cooked
-        // music cues, so this is the audible equivalent for the single bed.
-        if (audio) audio->set_group_volume("GameMusic", level);
+        if (audio) audio->adjust_music(duration, level);
         return;
     }
 
@@ -1682,9 +1680,10 @@ void Kismet::crossfade_music_activated(Object* op, int input_index) {
         const float level = next && next_type ? music_param(next, next_type, "FadeOutVolumeLevel", 0.f) : 0.f;
         const float duration = next && next_type ? music_param(next, next_type, "FadeOutTime", 0.f) : 0.f;
         world_.set_float(op, "NextTrackToPlayAt", -1.f);
+        if (level <= 0.f) world_.set_name(op, "CurrTrackType", Name{});
         if (audio) {
-            if (level <= 0.f) audio->stop_group(names().make("GameMusic"), duration);
-            else audio->set_group_volume("GameMusic", level);
+            if (level <= 0.f) audio->stop_group(music_group, duration);
+            else audio->adjust_music(duration, level);
         }
         return;
     }
@@ -1745,9 +1744,13 @@ void Kismet::crossfade_music_activated(Object* op, int input_index) {
         return;
     }
 
+    if (audio && audio->checkpoint_music() == cue->path()) {
+        world_.set_float(op, "NextTrackToPlayAt", -1.f);
+        return;
+    }
     const float fade_out = music_param(next, next_type, "FadeOutTime", 5.f);
     const float delay = std::max(0.f, music_param(next, next_type, "DelayBetweenOldAndNewTrack", 0.f));
-    if (audio) audio->stop_group(names().make("GameMusic"), fade_out);
+    if (audio) audio->stop_group(music_group, fade_out);
     world_.set_float(op, "NextTrackToPlayAt", float(world_.time()) + delay);
 }
 
@@ -1761,26 +1764,9 @@ bool Kismet::crossfade_music_update(Object* op, bool* produced_output) {
     if (play_at >= 0.f && cue && world_.time() + 0.0001 < double(play_at)) return false;
 
     if (play_at >= 0.f && cue) {
-        if (AudioRuntime* audio = audio_instance(vm_)) {
-            Class* music_class = lk_.find_class("Engine.SeqAct_PlayMusicTrack");
-            Object* proxy = nullptr;
-            if (music_class) {
-                const std::string proxy_name = "CrossFadeMusicProxy_" + std::to_string(frame_) + "_" +
-                                               std::to_string(std::max(0, kint(op, KActivateCount)));
-                proxy = vm_.new_object(music_class, op, names().make(proxy_name));
-            }
-            Property* music_prop_field = proxy ? world_.prop_of(proxy, "MusicTrack") : nullptr;
-            if (proxy && music_prop_field && music_prop_field->pk == PropKind::Struct &&
-                prop_struct_type(music_prop_field) == next_type) {
-                prop_copy(music_prop_field, proxy->props + music_prop_field->offset, next);
-                audio->kismet_music(proxy);
-            } else {
-                audio->restore_checkpoint_music(cue);
-                log_once("kismet-musicproxy:" + op->path(),
-                         "Kismet CrossFadeMusicTracks could not build its PlayMusicTrack carrier; "
-                         "the cue starts without the authored fade-in envelope");
-            }
-        }
+        // PC carries the complete track (including Params) on this action.
+        // A PlayMusicTrack proxy isn't available in every engine package.
+        if (AudioRuntime* audio = audio_instance(vm_)) audio->kismet_music(op);
         const Name type = music_track_type(next, next_type);
         if (Property* p = world_.prop_of(op, "CurrTrackType"); p && p->pk == PropKind::Name)
             std::memcpy(op->props + p->offset, &type, sizeof type);

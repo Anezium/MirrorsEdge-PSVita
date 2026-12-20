@@ -220,7 +220,85 @@ TEST(audio_plan_looping_and_delay) {
     CHECK(audio_plan_build(cue, lookup_of(assets), &rng, nullptr, &plan, nullptr));
     CHECK_EQ(int(plan.leaves.size()), 1);
     CHECK_EQ(int(plan.leaves[0].loop_count), 0);
+    CHECK_EQ(plan.leaves[0].ambient_cycle, 1);
     CHECK(std::fabs(double(plan.leaves[0].delay) - 0.05) < 1e-5);
+}
+
+TEST(audio_runtime_nonloop_selects_one_weighted_slot_with_delay_and_radius) {
+    auto cue = cue_with({node("SoundNodeAmbientNonLoop"), node("SoundNodeWave"),
+                         node("SoundNodeWave"), node("SoundNodeWave")});
+    auto& n = cue.nodes[0];
+    n.delay_min = 7; n.delay_max = 15;
+    n.children = {1, 2, 3};
+    n.weights = {1, 2, 0};
+    n.slot_pitch = {.5f, 2.f, 1.f};
+    n.input_volume = {.25f, .75f, 1.f};
+    n.radius_min = 300; n.radius_max = 900;
+    n.spatialize = false;
+    std::map<std::string, AudioAsset> assets;
+    for (int i = 1; i <= 3; ++i) {
+        auto& wave = cue.nodes[i];
+        wave.wave_package = "P";
+        wave.wave_object = std::to_string(i);
+        assets["P|" + wave.wave_object] = make_asset("P", wave.wave_object, 48000, 1, 512);
+    }
+    AudioRandom rng(12);
+    int first = 0;
+    double previous = 0;
+    for (int i = 0; i < 80; ++i) {
+        AudioPlan plan;
+        CHECK(audio_plan_build(cue, lookup_of(assets), &rng, nullptr, &plan, nullptr));
+        CHECK_EQ(plan.leaves.size(), 1u);
+        if (plan.leaves.empty()) return;
+        const auto& leaf = plan.leaves.front();
+        CHECK_EQ(leaf.ambient_cycle, 0);
+        CHECK_EQ(leaf.loop_count, 1u);
+        CHECK(leaf.delay >= 7 && leaf.delay < 15 && leaf.delay != previous);
+        previous = leaf.delay;
+        CHECK(!leaf.spatial && leaf.attenuate);
+        CHECK(leaf.radius_min == 300 && leaf.radius_max == 900);
+        CHECK(leaf.asset_key == "P|1" || leaf.asset_key == "P|2");
+        const bool a = leaf.asset_key == "P|1";
+        first += a;
+        CHECK(leaf.pitch == (a ? .5f : 2.f));
+        CHECK(leaf.volume == (a ? .25f : .75f));
+    }
+    CHECK(first > 0 && first < 80);
+}
+
+TEST(audio_runtime_priority_protects_music_dialogue_and_menu_under_pressure) {
+    const auto asset = make_asset("P", "bed", 48000, 1, 1024);
+    auto pcm = tone(48000, 1024, 1, 440., 8000);
+    std::vector<uint8_t> encoded;
+    CHECK(ima_encode(pcm.data(), asset.frames, 1, &encoded));
+    AudioPlan plan;
+    plan.leaves.push_back(leaf_for(asset));
+    plan.leaves[0].loop_count = 0;
+    for (bool threaded : {false, true}) {
+        AudioMixer mixer;
+        mixer.set_max_voices(3);
+        mixer.add_asset(asset, encoded);
+        if (threaded) CHECK(mixer.configure_output(true, {}));
+        mixer.set_capture(true);
+        const auto music = mixer.play(plan, "score", "Music", nullptr);
+        const auto dialogue = mixer.play(plan, "voice", "VO", nullptr);
+        const auto ambient = mixer.play(plan, "city", "SFX", nullptr, 1, 1, false, true);
+        const auto menu = mixer.play(plan, "menu", "UI", nullptr, 1, 1, true);
+        const auto fx = mixer.play(plan, "hit", "SFX", nullptr);
+        CHECK(!mixer.playing(ambient) && mixer.playing(fx));
+        CHECK_EQ(mixer.play(plan, "horn", "Ambient", nullptr), 0u);
+        CHECK_EQ(mixer.stats().voice_steals, 1);
+        for (int i = 0; i < 40; ++i) {
+            CHECK(mixer.play(plan, "hit", "SFX", nullptr));
+            mixer.tick(1.f / 30);
+        }
+        CHECK(mixer.playing(music) && mixer.playing(dialogue) && mixer.playing(menu));
+        mixer.stop(dialogue);
+        mixer.stop(menu);
+        mixer.tick(1.f / 30);
+        mixer.flush_output();
+        CHECK(rms_of(mixer.captured(), 0, mixer.captured().size()) > 0.);
+    }
 }
 
 TEST(audio_mixer_plays_and_finishes) {

@@ -237,6 +237,7 @@ struct PlanCtx {
     float lpf_min = 0.0f;
     float lpf_max = 0.0f;
     uint32_t loop_count = 1;
+    int ambient_cycle = -1;
 };
 
 struct PlanBuilder {
@@ -257,13 +258,9 @@ struct PlanBuilder {
         auto children = [&]() { return n.children; };
         const std::string cls = n.cls;
         double end = at;
-        if (cls == "SoundNodeModulator") {
-            if (n.volume_max >= n.volume_min)
-                ctx.volume *= rng->range(n.volume_min, n.volume_max);
-            if (n.pitch_max >= n.pitch_min)
-                ctx.pitch *= rng->range(n.pitch_min, n.pitch_max);
-            if (!children().empty()) end = build(children().front(), ctx, at);
-        } else if (cls == "SoundNodeAttenuation") {
+        const bool slots = cls == "SoundNodeAmbientNonLoop";
+        const bool ambient = slots || cls == "SoundNodeAmbient";
+        if (cls == "SoundNodeAttenuation" || ambient) {
             ctx.spatial = n.spatialize;
             ctx.attenuate = n.attenuate;
             ctx.radius_min = n.radius_min;
@@ -272,6 +269,30 @@ struct PlanBuilder {
             ctx.distance_model = n.distance_model;
             ctx.lpf_min = n.lpf_radius_min;
             ctx.lpf_max = n.lpf_radius_max;
+        }
+        if (ambient) {
+            ctx.volume *= rng->range(n.volume_min, n.volume_max);
+            ctx.pitch *= rng->range(n.pitch_min, n.pitch_max);
+            ctx.loop_count = slots ? 1 : 0;
+            if (slots) {
+                ctx.ambient_cycle = index;
+                at += std::max(0.f, rng->range(n.delay_min, n.delay_max));
+            }
+        }
+        if (slots && !n.children.empty()) {
+            const int pick = rng->weighted(n.weights, nullptr, nullptr);
+            if (pick >= 0 && size_t(pick) < n.children.size()) {
+                if (size_t(pick) < n.input_volume.size()) ctx.volume *= n.input_volume[pick];
+                if (size_t(pick) < n.slot_pitch.size()) ctx.pitch *= n.slot_pitch[pick];
+                end = build(n.children[pick], ctx, at);
+            }
+        } else if (cls == "SoundNodeModulator") {
+            if (n.volume_max >= n.volume_min)
+                ctx.volume *= rng->range(n.volume_min, n.volume_max);
+            if (n.pitch_max >= n.pitch_min)
+                ctx.pitch *= rng->range(n.pitch_min, n.pitch_max);
+            if (!children().empty()) end = build(children().front(), ctx, at);
+        } else if (cls == "SoundNodeAttenuation") {
             if (!children().empty()) end = build(children().front(), ctx, at);
         } else if (cls == "SoundNodeLooping") {
             PlanCtx loop = ctx;
@@ -284,6 +305,7 @@ struct PlanBuilder {
             }
             if (!children().empty()) end = build(children().front(), loop, at);
         } else if (cls == "SoundNodeDelay") {
+            if (!ctx.loop_count && ctx.ambient_cycle < 0) ctx.ambient_cycle = index;
             const double d = double(n.delay_max > n.delay_min
                                         ? rng->range(n.delay_min, n.delay_max)
                                         : n.delay_min);
@@ -327,6 +349,7 @@ struct PlanBuilder {
                     leaf.volume = std::max(0.0f, ctx.volume * n.wave_volume);
                     leaf.pitch = std::max(0.01f, ctx.pitch * n.wave_pitch);
                     leaf.delay = at;
+                    leaf.ambient_cycle = ctx.ambient_cycle;
                     leaf.loop_count = ctx.loop_count;
                     leaf.spatial = ctx.spatial;
                     leaf.attenuate = ctx.attenuate;
@@ -1420,9 +1443,12 @@ void AudioMixer::voice_event(Voice& v, Event::Kind kind) {
 
 uint32_t AudioMixer::play(const AudioPlan& plan, const std::string& cue,
                           const std::string& sound_class, const Vec3* source, float volume,
-                          float pitch, bool ui) {
+                          float pitch, bool ui, bool ambient) {
     Instance inst;
     inst.ui = ui;
+    const auto category = audio_category_for_class(sound_class);
+    inst.priority = category == "music" ? 3 : category == "dialogue" ? 2 :
+                    ambient || category == "ambience" ? 0 : 1;
     inst.cue = cue;
     inst.sound_class = sound_class;
     inst.volume = volume;
@@ -1467,20 +1493,23 @@ uint32_t AudioMixer::play(const AudioPlan& plan, const std::string& cue,
     if (inst.voices.empty()) {
         return 0;
     }
-    // Voice budget: the first level needs 7 simultaneous ambience loops; a
-    // full pool steals the oldest instance rather than growing without bound.
-    while (instances_.size() >= size_t(max_voices_) && !instances_.empty()) {
-        auto victim = instances_.begin();
-        if (ui || instances_.size() > size_t(max_voices_)) {
-            const auto menu = std::find_if(instances_.begin(), instances_.end(),
-                                          [](const auto& entry) { return entry.second.ui; });
-            // A full game pool still permits one menu voice. Menu cues can
-            // replace each other without stopping a frozen gameplay instance.
-            if (menu != instances_.end()) victim = menu;
-            else if (ui) break;
+    // Reserve the extra menu slot even while gameplay is paused. Within
+    // gameplay, prefer the oldest instance of the lowest eligible priority.
+    if (instances_.size() >= size_t(max_voices_)) {
+        auto victim = instances_.end();
+        size_t gameplay = 0;
+        for (auto it = instances_.begin(); it != instances_.end(); ++it) {
+            const auto& active = it->second;
+            if (!active.ui) ++gameplay;
+            if (active.ui != ui || (!ui && active.priority > inst.priority)) continue;
+            if (victim == instances_.end() || active.priority < victim->second.priority)
+                victim = it;
         }
-        stop(victim->first);
-        ++stats_.voice_steals;
+        if (ui ? victim != instances_.end() : gameplay >= size_t(max_voices_)) {
+            if (victim == instances_.end()) return 0;
+            stop(victim->first);
+            ++stats_.voice_steals;
+        }
     }
     const uint32_t id = next_instance_++;
     for (Voice& v : inst.voices) v.instance = id;
@@ -1937,6 +1966,13 @@ bool AudioRuntime::initialize(const AudioRuntimeOptions& options, std::string* e
     stats_.encoded_bytes = mixer_.stats().encoded_bytes;
     stats_.assets_resident = stats_.assets;
     ready_ = parsed > 0;
+    // Load the standalone training score during preparation, before live
+    // output starts. Reuse the registered bank and its existing byte cap.
+    auto* info = world_.world_info();
+    if (ready_ && mix_ && info && info->package && info->package->name() == "Tutorial_p") {
+        const auto* score = lookup_asset("A_M_Menu", "RAW.A_M_Menu");
+        if (score && score->bytes <= AudioPrefetch::kMaxBankWarm) load_encoded(*score);
+    }
     if (!options.test_cue.empty()) set_test_cue(options.test_cue, options.test_frame);
     test_request_ = options.test_request;
     if (test_request_) test_frame_ = options.test_frame;
@@ -2082,11 +2118,32 @@ void AudioRuntime::on_audio_event(const AudioMixer::Event& e) {
     }
 }
 
+// VehiclePack_02 and _03 are sibling cues in one cooked group. Treat
+// overlapping placements of a group as alternative sources for each pulse.
+static bool same_ambient_group(Object* a, Object* b) {
+    return a && b && (a == b || (a->outer && a->outer == b->outer && a->outer->outer));
+}
+
 void AudioRuntime::finish_binding(uint32_t instance) {
     auto it = bindings_.find(instance);
     if (it == bindings_.end()) return;
     Binding b = it->second;
     bindings_.erase(it);
+    if (b.ambient && !b.component) {
+        // Rearm from the end of the sample, including the other placements.
+        // Otherwise another nearby actor can immediately repeat the sound.
+        for (auto* comp : ranged_ambients_) {
+            auto& state = components_.at(comp);
+            if (state.cycles.empty() || !same_ambient_group(state.cue, b.cue)) continue;
+            const auto& nodes = cues_.at(state.cue).info.nodes;
+            for (auto& cycle : state.cycles) {
+                if (cycle.instance && cycle.instance != instance) continue;
+                const auto& node = nodes[cycle.node];
+                cycle.instance = 0;
+                cycle.wait = std::max(0.f, rng_.range(node.delay_min, node.delay_max));
+            }
+        }
+    }
     if (b.component) {
         components_[b.component].instance = 0;
         world_.set_bool(b.component, "bIsPlaying", false);
@@ -2243,7 +2300,7 @@ uint32_t AudioRuntime::start_cue(Object* cue, Object* owner, Object* component, 
             (!location ? "listener-relative" : (allow_spatialization ? "located" : "component-2d")));
     // SP00 auto-plays 81 emitters before the first mix. A silent emitter
     // must not evict a nearby voice or load its IMA data from the card.
-    if (ambient && component && allow_spatialization && lk_.profile() == GameProfile::MirrorsEdge) {
+    if (ambient && component && lk_.profile() == GameProfile::MirrorsEdge) {
         auto& state = components_.at(component);
         float radius = 0.f;
         for (const auto& leaf : plan.leaves) {
@@ -2251,13 +2308,25 @@ uint32_t AudioRuntime::start_cue(Object* cue, Object* owner, Object* component, 
             radius = std::max(radius, leaf.radius_max);
         }
         state.ambient_radius_sq = radius * radius;
-        if (radius > 0.f && have_listener_) {
+        if (radius > 0.f) {
             const auto dx = location->x - listener_.x, dy = location->y - listener_.y, dz = location->z - listener_.z;
-            if (dx*dx + dy*dy + dz*dz >= state.ambient_radius_sq) {
+            if (!have_listener_ || dx*dx + dy*dy + dz*dz >= state.ambient_radius_sq) {
                 state.ambient_pending = true;
                 return 0;
             }
         }
+        // VehiclePack uses Looping -> Delay -> Modulator -> Random. Reserve
+        // no mixer slot during the delay. WindHard also has continuous mixer
+        // siblings, which must keep playing while the delayed branch sleeps.
+        plan.leaves.erase(std::remove_if(plan.leaves.begin(), plan.leaves.end(),
+            [&](const AudioLeaf& leaf) {
+                if (leaf.ambient_cycle < 0) return false;
+                if (std::none_of(state.cycles.begin(), state.cycles.end(),
+                    [&](const AmbientCycle& c) { return c.node == leaf.ambient_cycle; }))
+                    state.cycles.push_back({leaf.ambient_cycle, leaf.delay});
+                return true;
+            }), plan.leaves.end());
+        if (plan.leaves.empty()) return 0;
     }
     for (const AudioLeaf& leaf : plan.leaves) {
         const auto* asset = asset_by_key(leaf.asset_key);
@@ -2270,7 +2339,8 @@ uint32_t AudioRuntime::start_cue(Object* cue, Object* owner, Object* component, 
         }
     }
     const uint32_t id = mixer_.play(plan, cue_label(cue), entry->info.sound_class, location, volume,
-                                    pitch, ui || (component && world_.get_bool(component, "bIsUISound")));
+                                    pitch, ui || (component && world_.get_bool(component, "bIsUISound")),
+                                    ambient);
     if (id == 0) return 0;
     Binding b;
     b.instance = id;
@@ -2326,7 +2396,7 @@ void AudioRuntime::scan_ambients() {
         const float volume = obj_float(comp, "VolumeMultiplier", 1.0f);
         const uint32_t id = start_cue(cue, actor, comp, nullptr, &loc, volume, 1.0f, true, true,
                                       "ambient");
-        if (state.ambient_radius_sq > 0.f) {
+        if (state.ambient_radius_sq > 0.f || !state.cycles.empty()) {
             state.cue = cue;
             state.owner = actor;
             state.location = loc;
@@ -2347,19 +2417,77 @@ void AudioRuntime::scan_ambients() {
     }
 }
 
-void AudioRuntime::update_ambient_ranges() {
+void AudioRuntime::stop_cycles(ComponentState& state) {
+    for (const auto& cycle : state.cycles)
+        if (cycle.instance) mixer_.stop(cycle.instance);
+    state.cycles.clear();
+}
+
+void AudioRuntime::update_cycles(Object* component, ComponentState& state, float dt) {
+    for (auto& cycle : state.cycles) {
+        if (cycle.instance && mixer_.playing(cycle.instance)) continue;
+        if (!cycle.instance && (cycle.wait -= dt) > 0) continue;
+        auto& entry = cues_.at(state.cue);
+        const auto& node = entry.info.nodes[cycle.node];
+        cycle.wait = std::max(0.f, rng_.range(node.delay_min, node.delay_max));
+        if (cycle.instance) {
+            // Count the next gap from the actual end, including pitch changes.
+            cycle.instance = 0;
+            continue;
+        }
+        if (std::any_of(bindings_.begin(), bindings_.end(), [&](const auto& item) {
+            const auto& b = item.second;
+            return b.ambient && !b.component && same_ambient_group(b.cue, state.cue);
+        })) continue;
+        AudioPlan plan;
+        audio_plan_build(entry.info, [this](const std::string& p, const std::string& o) {
+            return lookup_asset(p, o);
+        }, &rng_, &entry.random_used, &plan, nullptr);
+        plan.leaves.erase(std::remove_if(plan.leaves.begin(), plan.leaves.end(),
+            [&](const AudioLeaf& leaf) { return leaf.ambient_cycle != cycle.node; }), plan.leaves.end());
+        if (plan.leaves.empty()) continue;
+        bool loaded = true;
+        for (auto& leaf : plan.leaves) {
+            leaf.delay = 0;
+            leaf.loop_count = 1;
+            auto* asset = asset_by_key(leaf.asset_key);
+            if (!asset || !load_encoded(*asset)) loaded = false;
+        }
+        if (!loaded) continue;
+        audio_plan_allow_spatialization(&plan, obj_bool(component, "bAllowSpatialization", true));
+        const auto label = cue_label(state.cue);
+        cycle.instance = mixer_.play(plan, label, entry.info.sound_class, &state.location,
+                                     state.volume, state.pitch, false, true);
+        if (!cycle.instance) continue;
+        // The cycle owns this voice. Its completion must not finish the
+        // component, fire a script callback or stop a continuous sibling.
+        auto& binding = bindings_[cycle.instance];
+        binding.instance = cycle.instance;
+        binding.cue = state.cue;
+        binding.cue_label = label;
+        binding.sound_class = entry.info.sound_class;
+        binding.ambient = true;
+        ++stats_.requests;
+        ++stats_.ambient_started;
+    }
+}
+
+void AudioRuntime::update_ambient_ranges(float dt) {
     if (!have_listener_) return;
     // Keep actor-list order when several emitters come into range together.
     for (auto* comp : ranged_ambients_) {
         auto& state = components_.at(comp);
-        if (!state.ambient_radius_sq || (!state.ambient_pending && !state.instance)) continue;
+        if (!state.ambient_pending && !state.instance && state.cycles.empty()) continue;
         if (!world_.is_live(state.owner)) continue;
         const auto& p = state.location;
         const float dx = p.x - listener_.x, dy = p.y - listener_.y, dz = p.z - listener_.z;
-        const bool inside = dx*dx + dy*dy + dz*dz < state.ambient_radius_sq;
-        if (!inside && state.instance) {
-            mixer_.stop(state.instance);
+        const bool inside = !state.ambient_radius_sq || dx*dx + dy*dy + dz*dz < state.ambient_radius_sq;
+        if (!inside && !state.ambient_pending) {
+            stop_cycles(state);
+            if (state.instance) mixer_.stop(state.instance);
             state.ambient_pending = true;
+        } else if (inside && !state.cycles.empty()) {
+            update_cycles(comp, state, dt);
         } else if (inside && state.ambient_pending) {
             state.ambient_pending = false;
             if (start_cue(state.cue, state.owner, comp, nullptr, &p, state.volume, 1.f, true, true, "ambient")) {
@@ -2444,7 +2572,11 @@ void AudioRuntime::tick(float dt, bool paused) {
     for (uint32_t instance : deferred_finishes_) finish_binding(instance);
     deferred_finishes_.clear();
     make_listener();
-    update_ambient_ranges();
+    if (!level_music_checked_ && lk_.profile() == GameProfile::MirrorsEdge && world_.world_info()) {
+        level_music_checked_ = true;
+        start_level_music();
+    }
+    update_ambient_ranges(dt);
     scan_ambients();
     if (frame_ >= 1) {
         if (auto reads = options_.startup_reads.lock()) {
@@ -2552,8 +2684,29 @@ bool AudioRuntime::preload_cue(Object* cue) {
     return found;
 }
 
+// A zone swap replaces the mixer while the music sequence survives. Both
+// warming and playback must use the selected track, which can differ from
+// the default for a direct start at the same checkpoint.
+static Object* resumed_music_track(Linker& lk, World& world) {
+    auto* info = world.world_info();
+    if (world.frame() <= 1 || !info || !info->package || info->package->name() != "Edge_p")
+        return nullptr;
+    auto* op = lk.find("Edge_SB01_Mus_.TheWorld.PersistentLevel.Main_Sequence.SeqAct_CrossFadeMusicTracks_2");
+    if (!op || !op->props || world.get_float(op, "NextTrackToPlayAt") >= 0.f ||
+        world.get_name(op, "CurrTrackType").none()) return nullptr;
+    auto* track = prop_of(op, "NextTrackToPlay");
+    auto* type = track && track->pk == PropKind::Struct ? prop_struct_type(track) : nullptr;
+    auto* field = type ? type->find_prop(names().make("TheSoundCue")) : nullptr;
+    Object* cue = nullptr;
+    if (field && field->pk == PropKind::Object)
+        std::memcpy(&cue, op->props + track->offset + field->offset, sizeof cue);
+    return cue;
+}
+
 void AudioRuntime::preload_optional_cues(std::set<std::string> labels) {
     if (!ready_) return;
+    if (!level_music_checked_)
+        if (auto* cue = resumed_music_track(lk_, world_)) labels.insert(cue_label(cue));
     if (mixer_.bank_) {
         std::vector<std::string> keys;
         for (const auto& label : labels) {
@@ -2727,6 +2880,7 @@ void AudioRuntime::component_play(Object* component) {
     Object* cue = obj_object(component, "SoundCue");
     if (!cue) return;
     c.ambient_pending = false;
+    stop_cycles(c);
     c.ambient_radius_sq = 0.f;
     if (c.instance) {
         mixer_.stop(c.instance);
@@ -2763,6 +2917,7 @@ void AudioRuntime::component_stop(Object* component) {
     auto it = components_.find(component);
     if (it == components_.end()) return;
     it->second.ambient_pending = false;
+    stop_cycles(it->second);
     if (it->second.instance == 0) return;
     const uint32_t id = it->second.instance;
     mixer_.stop(id);
@@ -2872,10 +3027,47 @@ void AudioRuntime::kismet_play_sound(Object* op) {
               false, "SeqAct_PlaySound", op);
 }
 
+void AudioRuntime::start_level_music() {
+    auto* package = world_.world_info()->package;
+    if (!package || !mix_ || !checkpoint_music().empty()) return;
+    if (package->name() == "Tutorial_p") {
+        // Tutorial has no music sequence. The only score supplied by its
+        // bank is the standalone menu wave (no loaded SoundCue export).
+        const auto* asset = lookup_asset("A_M_Menu", "RAW.A_M_Menu");
+        if (!asset || !load_encoded(*asset)) return;
+        AudioLeaf leaf;
+        leaf.asset_key = asset->key();
+        leaf.loop_count = 0;
+        leaf.spatial = leaf.attenuate = false;
+        leaf.volume = asset->volume;
+        AudioPlan plan;
+        plan.leaves.push_back(leaf);
+        const std::string label = "A_M_Menu.Menu.Menu";
+        const auto id = mixer_.play(plan, label, "Music", nullptr);
+        if (!id) return;
+        auto& binding = bindings_[id];
+        binding.instance = id;
+        binding.cue_label = label;
+        binding.sound_class = "Music";
+        // Keep the training prompts clear over the fallback score.
+        mixer_.fade_in(id, 5.f, .5f);
+        ++stats_.requests;
+    } else if (auto* cue = resumed_music_track(lk_, world_)) {
+        restore_checkpoint_music(cue);
+    }
+}
+
+void AudioRuntime::adjust_music(float duration, float level) {
+    for (const auto& item : bindings_)
+        if (item.second.sound_class == "Music" || item.second.sound_class == "GameMusic")
+            mixer_.adjust_volume(item.first, duration, level);
+}
+
 std::string AudioRuntime::checkpoint_music() const {
     for (auto it = bindings_.rbegin(); it != bindings_.rend(); ++it)
-        if (it->second.sound_class == "GameMusic" && it->second.cue && mixer_.playing(it->first))
-            return it->second.cue->path();
+        if ((it->second.sound_class == "GameMusic" || it->second.sound_class == "Music") &&
+            mixer_.playing(it->first) && mixer_.instance_volume(it->first) > 0.f)
+            return it->second.cue ? it->second.cue->path() : it->second.cue_label;
     return {};
 }
 
@@ -2890,6 +3082,8 @@ void AudioRuntime::kismet_music(Object* op) {
     if (!op) return;
     Object* cue = nullptr;
     Property* mt = prop_of(op, "MusicTrack");
+    const bool crossfade = !mt;
+    if (crossfade) mt = prop_of(op, "NextTrackToPlay");
     if (mt && mt->pk == PropKind::Struct && op->props) {
         Struct* s = prop_struct_type(mt);
         Property* sc = s ? s->find_prop(names().make("TheSoundCue")) : nullptr;
@@ -2897,26 +3091,24 @@ void AudioRuntime::kismet_music(Object* op) {
             std::memcpy(&cue, op->props + mt->offset + sc->offset, sizeof cue);
     }
     if (!cue) {
-        // The stop entries carry TheSoundCue=None; stop the active music beds.
-        for (auto it = bindings_.begin(); it != bindings_.end();) {
-            if (it->second.sound_class == "GameMusic") {
-                const uint32_t id = it->first;
-                ++it;
-                mixer_.stop(id);
-            } else {
-                ++it;
-            }
-        }
+        stop_group(names().make(lk_.profile() == GameProfile::MirrorsEdge ? "Music" : "GameMusic"), 0.f);
         return;
     }
-    const uint32_t id = start_cue(cue, nullptr, nullptr, op, nullptr, 1.0f, 1.0f, false, false,
+    // CrossFadeMusicTracks fires its own Out link at activation.
+    const uint32_t id = start_cue(cue, nullptr, nullptr, crossfade ? nullptr : op,
+                                  nullptr, 1.0f, 1.0f, false, false,
                                   "SeqAct_PlayMusic");
     auto track_float = [&](const char* name, float fallback) {
         Struct* s = mt ? prop_struct_type(mt) : nullptr;
-        Property* p = s ? s->find_prop(names().make(name)) : nullptr;
+        const auto* base = op->props + mt->offset;
+        auto* params = s ? s->find_prop(names().make("Params")) : nullptr;
+        auto* nested = params && params->pk == PropKind::Struct ? prop_struct_type(params) : nullptr;
+        auto* p = nested ? nested->find_prop(names().make(name)) : nullptr;
+        if (p) base += params->offset;
+        else if (s) p = s->find_prop(names().make(name));
         float value = fallback;
         if (p && p->pk == PropKind::Float)
-            std::memcpy(&value, op->props + mt->offset + p->offset, sizeof value);
+            std::memcpy(&value, base + p->offset, sizeof value);
         return value;
     };
     // WorldInfo.UpdateMusicTrack -> sub_82783EB8 -> AudioComponent.FadeIn.
@@ -3145,8 +3337,11 @@ bool audio_read_wav(const std::string& path, std::vector<int16_t>* samples, int*
 void AudioRuntime::remove_level(const std::unordered_set<Object*>& removed) {
     ranged_ambients_.erase(std::remove_if(ranged_ambients_.begin(), ranged_ambients_.end(),
         [&](Object* comp) {
-            const auto& state = components_.at(comp);
-            return removed.count(comp) || removed.count(state.owner) || removed.count(state.cue);
+            auto& state = components_.at(comp);
+            if (!removed.count(comp) && !removed.count(state.owner) && !removed.count(state.cue))
+                return false;
+            stop_cycles(state);
+            return true;
         }), ranged_ambients_.end());
     std::vector<uint32_t> stop;
     for (auto& kv : bindings_) {
