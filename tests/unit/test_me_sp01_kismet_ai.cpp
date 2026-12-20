@@ -12,6 +12,7 @@
 #include "core/animtree.h"
 #include "core/kismet.h"
 #include "core/me_ai.h"
+#include "core/me_bot_motion.h"
 #include "core/me_navigation.h"
 #include "core/me_sp01.h"
 #include "core/particle_source.h"
@@ -591,6 +592,180 @@ TEST(me_sp01_bot_animation_actions_wait_for_the_cast) {
         CHECK_EQ(swat_ends, 4);
         for (int id : {8182, 8178}) CHECK(!w.get_bool(pt2(w, id), "bStartedAnimation"));
         s.set_action_observer({});
+    });
+}
+
+TEST(me_sp01_bot_turn_substeps_and_stride) {
+    MeBotTurn turn{25000, 25, 5000, 120000, 15000, 6, 0, 0, 0};
+    CHECK_EQ(turn.advance(0, 16384, 1.f / 300.f), 0);
+    CHECK_EQ(turn.speed, 400);
+    CHECK_EQ(turn.delta, 6);
+    CHECK_EQ(turn.advance(0, 16384, 1.f / 300.f), 0);
+    CHECK_EQ(turn.speed, 800);
+    CHECK_EQ(turn.delta, 18);
+    CHECK_EQ(turn.advance(0, 16384, 1.f / 300.f), 4);
+    CHECK_EQ(turn.speed, 1200);
+    CHECK_EQ(turn.delta, 24);
+    // A turn in the other direction brakes the existing rotation first.
+    turn.advance(4, -16384, 1.f / 300.f);
+    CHECK_EQ(turn.speed, 776);
+    CHECK_EQ(MeBotTurn::wrap(-32767 - 32767), 2);
+    CHECK_EQ(MeBotTurn::wrap(32767 + 32767), -2);
+
+    MeBotStride stride{200.f, 500.f, .35f, .2f, .5f, false, false, false};
+    constexpr Vec3 forward{1.f, 0.f, 0.f};
+    for (float dt : {1.f/30.f, 1.f/60.f}) {
+        auto a = stride.acceleration(forward, {100, 8, 0}, 0, dt);
+        CHECK_NEAR(a.x, 1580.f, .01);
+        CHECK_NEAR(a.y * dt, -8.f, .001);
+        CHECK_NEAR(stride.acceleration(forward, {500, 0, 0}, 1400, dt).x, -200.f, .01);
+    }
+    stride.walking = true;
+    CHECK_NEAR(stride.acceleration(forward, {0, 10, 0}, 0, .1f).x, 200.f/.35f, .01);
+    CHECK_NEAR(stride.acceleration(forward, {0, 10, 0}, 0, .1f).y, -7.f, .001);
+    stride.momentum = true;
+    CHECK_NEAR(stride.acceleration(forward, {0, 10, 0}, 0, .1f).y, -3.5f, .001);
+    stride.slow = true;
+    CHECK_NEAR(stride.acceleration(forward, {140, 0, 0}, 0, .1f).x, 112.f, .001);
+}
+
+TEST(me_sp01_bot_idle_turn_tracks_pawn_focus) {
+    patrol_case([](World& w, sp01::Session& s, Object* player) {
+        CHECK(w.kismet()->activate_input(pt2(w, 8169), 0));
+        patrol_ticks(s, 7);
+        auto* pawn = w.get_object(pt2(w, 8521), "ObjValue");
+        auto* bot = w.get_object(pawn, "Controller");
+        auto* focus = w.get_object(bot, "PawnFocus");
+        auto* turn = apt::property(pawn, "Moves").element(45).object();
+        if (!pawn || !bot || !turn || !focus) throw std::runtime_error("missing SP01 turn objects");
+        auto angle = [&]() {
+            float result = 0.f;
+            CHECK(w.event_parms(turn, "CalculateLegTurnAngle", {}, [&](Function* fn, const uint8_t* args) {
+                std::memcpy(&result, args + fn->return_prop->offset, sizeof result);
+            }, true));
+            return result;
+        };
+        const auto pos = w.get_vec(pawn, "Location");
+        int32_t yaw = -8192;
+        w.set_rot(pawn, "Rotation", {0, yaw, 0});
+        std::memcpy(pawn->props + w.prop_of(pawn, "LegRotation")->offset, &yaw, sizeof yaw);
+        w.set_object(bot, "myEnemy", nullptr);
+        w.set_vec(turn, "FocusPoint", {});
+        w.set_bool(turn, "bIsFocusPointSet", false);
+        // No focus does not mean "look towards the world origin".
+        CHECK_NEAR(angle(), 0.f, .01f);
+        w.set_vec(turn, "FocusPoint", {pos.x, pos.y + 500.f, pos.z});
+        w.set_bool(turn, "bIsFocusPointSet", true);
+        CHECK_NEAR(angle(), 135.f, .01f);
+        CHECK(w.get_bool(turn, "bRotatePawn"));
+        w.set_float(turn, "RotationTime", .5f);
+        sp01::tick_bot_turn(w, pawn, turn, .25f);
+        CHECK_EQ(w.get_rot(pawn, "Rotation").yaw, 4096);
+        CHECK_EQ(read_int_prop(w, pawn, "LegRotation"), 4096);
+        sp01::tick_bot_turn(w, pawn, turn, .25f);
+        CHECK_EQ(w.get_rot(pawn, "Rotation").yaw, 16384);
+        CHECK_EQ(read_int_prop(w, pawn, "LegRotation"), 16384);
+
+        w.set_bool(turn, "bIsFocusPointSet", false);
+        w.set_object(bot, "myEnemy", player);
+        w.set_byte(focus, "CurrentFocus", 1);
+        w.set_vec(focus, "FocusPoint", {pos.x + 500.f, pos.y, pos.z});
+        CHECK_NEAR(angle(), -90.f, .01f);
+        CHECK_NEAR(w.get_float(turn, "TimeIntoRotation"), 0.f, .0001f);
+        w.set_byte(focus, "CurrentFocus", 3);
+        CHECK_NEAR(angle(), -19.f, .01f);
+        CHECK(!w.get_bool(turn, "bRotatePawn"));
+        w.set_object(focus, "FocusedActor", player);
+        w.set_byte(focus, "CurrentFocus", 4);
+        angle();
+        CHECK_NEAR(w.get_vec(turn, "FocusPoint").x, w.get_vec(player, "Location").x, .001f);
+    });
+}
+
+TEST(me_sp01_bot_latent_motion) {
+    patrol_case([](World& w, sp01::Session& s, Object* player) {
+        CHECK(w.kismet()->activate_input(pt2(w, 8169), 0));
+        patrol_ticks(s, 7);
+        auto* pawn = w.get_object(pt2(w, 8521), "ObjValue");
+        auto* bot = w.get_object(pawn, "Controller");
+        if (!pawn || !bot) throw std::runtime_error("missing patrol bot");
+        auto* start = pt2(w, 7717);
+        auto* end = pt2(w, 7850);
+        const auto from = w.get_vec(start, "Location");
+        w.set_vec(pawn, "Location", from);
+        w.set_vec(pawn, "Velocity", {});
+        w.set_vec(pawn, "DirectionOfMovement", {1, 0, 0});
+        w.set_byte(pawn, "MovementState", 1);
+        w.set_byte(pawn, "Physics", 1);
+        w.set_bool(pawn, "bAIIgnoreMoveInput", false);
+        w.set_float(pawn, "ThisTick", 1.f / 30.f);
+        w.set_object(bot, "PathLimits", nullptr);
+        auto poll = [&](int id) {
+            const auto* frame = w.vm().current_state_frame(bot);
+            if (!frame || !frame->latent || frame->latent_id != id) throw std::runtime_error("missing move poll");
+            return frame->latent(1.f / 30.f);
+        };
+        auto move = [&](const char* command, const char* field, const auto& value) {
+            CHECK(w.event_parms(bot, command, [&](Function* fn, uint8_t* args) {
+                auto* p = fn->find_prop(names().make(field));
+                if (!p || p->size() != sizeof value) throw std::runtime_error(field);
+                std::memcpy(args + p->offset, &value, sizeof value);
+            }, {}, true));
+        };
+        w.set_bool(bot, "bIgnoreMovementFocus", false);
+        const Vec3 point{from.x + 432.f, from.y, from.z};
+        move("MoveTo", "NewDestination", point);
+        CHECK(!w.get_object(bot, "MoveTarget"));
+        CHECK_NEAR(w.get_float(bot, "MoveTimer"), 2.5f, .0001f);
+        CHECK_NEAR(w.get_vec(bot, "Destination").x, point.x, .01f);
+        CHECK_NEAR(w.get_vec(bot, "FocalPoint").x, point.x, .01f);
+        CHECK(bot_query<int32_t>(w, bot, "InLatentExecution", 501));
+        CHECK(!bot_query<int32_t>(w, bot, "InLatentExecution", 503));
+        CHECK(w.get_vec(pawn, "Acceleration").x > 0.f);
+        w.set_vec(bot, "AdjustLoc", from);
+        w.set_bool(bot, "bAdjusting", true);
+        CHECK(!poll(501));
+        CHECK(!w.get_bool(bot, "bAdjusting"));
+        CHECK_NEAR(w.get_float(bot, "MoveTimer"), 2.5f - 1.f/30.f, .0001f);
+        w.set_float(bot, "MoveTimer", .001f);
+        w.set_byte(pawn, "Physics", 2);
+        CHECK(!poll(501));
+        w.set_byte(pawn, "Physics", 1);
+        CHECK(poll(501));
+
+        move("MoveToward", "NewTarget", player);
+        CHECK_NEAR(w.get_float(bot, "MoveTimer"), 1.2f, .0001f);
+        CHECK(w.get_object(bot, "Focus") == player);
+        CHECK(bot_query<int32_t>(w, bot, "InLatentExecution", 503));
+        w.set_object(bot, "MoveTarget", nullptr);
+        CHECK(poll(503));
+
+        me_set_bot_anchor(w, pawn, start);
+        w.set_object(bot, "MoveGoal", end);
+        auto* first = bot_query<Object*>(w, bot, "FindPathToward", end);
+        CHECK(first == pt2(w, 7706));
+        auto cache = apt::property(bot, "RouteCache");
+        CHECK_EQ(cache.array().num, 5);
+        auto* second = cache.element(1).object();
+        CHECK(w.event(bot, "OccupyPath"));
+        const int usage = read_int_prop(w, first, "UsageCount");
+        const int next_usage = read_int_prop(w, second, "UsageCount");
+        move("MoveToward", "NewTarget", first);
+        CHECK(w.get_object(bot, "CurrentPath") != nullptr);
+        CHECK(w.get_object(bot, "NextRoutePath") != nullptr);
+        CHECK(!poll(503));
+        w.set_vec(pawn, "Location", w.get_vec(first, "Location"));
+        CHECK(poll(503));
+        CHECK_EQ(cache.array().num, 4);
+        CHECK_EQ(read_int_prop(w, first, "UsageCount"), usage - 1);
+        CHECK_EQ(read_int_prop(w, second, "UsageCount"), next_usage);
+        CHECK(w.get_bool(bot, "bSkipPathFind"));
+        CHECK(w.get_bool(pawn, "bForceKeepAnchor"));
+        CHECK(w.get_object(pawn, "Anchor") == first);
+        CHECK(w.get_object(bot, "OldMoveTarget") == first);
+        CHECK(w.get_object(bot, "MoveTarget") == second);
+        CHECK(cache.element(0).object() == second);
+        CHECK(w.event(bot, "UnoccupyPath"));
     });
 }
 

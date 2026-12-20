@@ -19,5 +19,8 @@ void me_find_bot_anchor(World& w, Object* controller);
 Object* me_nearby_node(World& w, Object* pawn, Vec3 point, bool start);
 bool me_inside_path_limits(World& w, Object* limits, Vec3 pos);
 void register_me_path_natives(Vm& vm);
+void me_start_move_toward(Vm& vm, Object* controller, Object* pawn, Object* goal,
+                          Object* focus, float offset, bool strafe);
+bool me_bot_reached_destination(World& w, Object* pawn, Object* actor);
 bool me_bot_point_reachable(World& w, Object* controller, Vec3 destination);
 }  // namespace amr

@@ -728,7 +728,7 @@ static void fire_state_event(Vm& vm, Object* self, const char* name, Name arg = 
 
 bool Vm::goto_label(Object* self, Name label) {
     StateFrame& sf = state_of(self);
-    sf.latent = nullptr;
+    sf.clear_latent();
     if (!label.none()) {
         for (Struct* s = sf.state; s && s->kind == ObjKind::State; s = s->super) {
             int32_t at = state_label_code(static_cast<State*>(s), label);
@@ -778,7 +778,7 @@ Vm::GotoResult Vm::goto_state_core(Object* self, Name new_state, bool force_even
         fire_state_event(*this, self, "EndState", new_state);
         if (sf.state_changed) return GotoResult::Preempted;
     }
-    sf.latent = nullptr;
+    sf.clear_latent();
     sf.enabled_lifecycle_probes = sf.disabled_lifecycle_probes = 0;
     sf.state = node;
     sf.node = node;
@@ -835,7 +835,7 @@ void Vm::push_state(Object* self, Name state_name, Name label) {
     sf.state = target;
     sf.node = target;
     sf.code_offset = -1;
-    sf.latent = nullptr;
+    sf.clear_latent();
     ++sf.epoch;
     fire_state_event(*this, self, "PushedState");
     static const Name kBegin = names().make("Begin");
@@ -859,7 +859,7 @@ void Vm::pop_state(Object* self, bool pop_all) {
         sf.state = top.state;
         sf.node = top.node;
         sf.code_offset = top.code_offset;
-        sf.latent = nullptr;
+        sf.clear_latent();
         ++sf.epoch;
         ++popped;
         fire_state_event(*this, self, "ContinuedState");
@@ -877,7 +877,7 @@ void Vm::process_state(Object* self, float dt) {
     perf::RootZone<perf::RootScript> root;
     if (sf.latent) {
         if (!sf.latent(dt)) return;
-        sf.latent = nullptr;
+        sf.clear_latent();
     }
 #ifndef __vita__
     script_profile::Invocation profile_state(sf.node, self, nullptr, script_profile::Invocation::Kind::State);

@@ -1613,7 +1613,9 @@ void n_Sleep(Vm& vm, Frame& f, Object* self, uint8_t*) {
     float seconds = vm.get_float(f);
     vm.finish(f);
     float left = seconds;
-    vm.state_of(self).latent = [left](float dt) mutable {
+    StateFrame& sf = vm.state_of(self);
+    sf.latent_id = 0;
+    sf.latent = [left](float dt) mutable {
         left -= dt;
         return left < 0.5f * dt;
     };

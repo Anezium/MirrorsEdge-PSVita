@@ -16,6 +16,7 @@ using Levels = std::vector<std::string>;
 
 // SP00's sparring partner uses the same TdBotPawn and AI setup as story bots.
 void register_bot_natives(Vm& vm);
+void tick_bot_turn(World& w, Object* pawn, Object* move, float dt);
 Levels parse_levels(std::istream& stream);
 Levels read_levels(const std::string& file);
 Levels packages(const Levels& levels);

@@ -1,4 +1,5 @@
 #include "me_parkour.h"
+#include "me_sp01.h"
 
 #include <algorithm>
 #include <cmath>
@@ -1778,7 +1779,9 @@ void me_tick_bot_move(World& w, Object* pawn, float dt) {
     if (!(dt > 0) || !apt::is_a(pawn, "TdBotPawn") || apt::is_a(pawn, "TdBotPawn_Tutorial")) return;
     if (auto* move = active_move(w, pawn)) {
         tick_move_timer(w, move, dt);
-        if (w.is_live(pawn)) tick_precise_rotation(w, pawn, move, dt);
+        if (!w.is_live(pawn) || move != active_move(w, pawn)) return;
+        tick_precise_rotation(w, pawn, move, dt);
+        if (w.get_byte(pawn, "MovementState") == 45) sp01::tick_bot_turn(w, pawn, move, dt);
     }
 }
 

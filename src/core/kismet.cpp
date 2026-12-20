@@ -3941,7 +3941,7 @@ void Kismet::ai_move_to_actor_activated(Object* op, int input_index) {
         world_.set_bool(op, "bAborted", true);
         for (Object* controller : object_array_values(op, "LatentActors")) {
             object_array_remove(controller, "LatentActions", op);
-            if (controller) vm_.state_of(controller).latent = {};
+            if (controller) vm_.state_of(controller).clear_latent();
         }
         int32_t es = 0;
         if (ScriptArray* arr = object_array_field(op, "LatentActors", nullptr, &es))

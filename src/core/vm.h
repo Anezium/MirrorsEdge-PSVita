@@ -84,7 +84,13 @@ struct StateFrame {
     uint32_t epoch = 0;           // bumped when the state code position is replaced
     // Latent action (Sleep, FinishAnim, MoveTo...): polled each tick with the
     // frame time, returns true when it has finished.
+    // UE3 exposes the poll opcode to Controller.InLatentExecution.
+    int32_t latent_id = 0;
     std::function<bool(float)> latent;
+    void clear_latent() {
+        latent = nullptr;
+        latent_id = 0;
+    }
     std::vector<PushedState> stack;
 };
 

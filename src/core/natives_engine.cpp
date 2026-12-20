@@ -43,6 +43,7 @@
 #include "mesh.h"
 #include "me_matinee.h"
 #include "me_parkour.h"
+#include "me_navigation.h"
 #include "me_world.h"
 #include "movement.h"
 #include "npc_notifies.h"
@@ -6465,8 +6466,6 @@ void n_MoveToward(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (!vm.last_parm_given()) walk = pawn ? bool_on(pawn, "bIsWalking") : false;
     vm.finish(f);
     (void)r;
-    (void)dest_offset;
-    (void)strafe;
     if (!goal || !pawn) return;
     if (walk != bool_on(pawn, "bIsWalking")) {
         const bool sent = w.event_parms(pawn, "SetWalking", [&](Function* fn, uint8_t* p) {
@@ -6478,6 +6477,10 @@ void n_MoveToward(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         if (!sent)
             if (Property* p = class_prop(pawn, "bIsWalking"))
                 if (p->pk == PropKind::Bool && pawn->props) bool_set(p, pawn->props + p->offset, walk);
+    }
+    if (vm.me_state && pawn->is_a(w.linker().find_class("TdGame.TdBotPawn"))) {
+        me_start_move_toward(vm, self, pawn, goal, view_focus, dest_offset, strafe);
+        return;
     }
     if (self && self->props) {
         if (Property* p = class_prop(self, "MoveTarget"))
@@ -6497,7 +6500,9 @@ void n_MoveToward(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Object* goal_base = obj_ref(w, goal, "Base");
     set_based_position(self, "DestinationPosition", pawn_base == goal_base ? pawn_base : nullptr,
                        w.get_vec(goal, "Location"));
-    vm.state_of(self).latent = [&w, pawn, goal](float dt) mutable {
+    auto& sf = vm.state_of(self);
+    sf.latent_id = 0;
+    sf.latent = [&w, pawn, goal](float dt) mutable {
         if (!w.is_live(pawn) || !w.is_live(goal)) return true;
         if (reached_destination_test(w, pawn, goal)) {
             w.set_vec(pawn, "Acceleration", Vec3{});
@@ -6590,17 +6595,11 @@ void n_GetDestinationPosition(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (r) put_vec(r, based_position_world(w, self, "DestinationPosition"));
 }
 
-// AController::InLatentExecution: the state frame's latent action number. This
-// runtime only starts unnumbered latent actions (Sleep), so only 0 can match.
 void n_InLatentExecution(Vm& vm, Frame& f, Object* self, uint8_t* r) {
-    int32_t action = vm.get_int(f);
+    const int32_t action = vm.get_int(f);
     vm.finish(f);
-    StateFrame& sf = vm.state_of(self);
-    if (r) put_bool(r, sf.latent != nullptr && action == 0);
-    if (action != 0)
-        log_once(vm, "Engine.Controller.InLatentExecution",
-                 "only unnumbered latent actions (Sleep) run in this runtime; numbered AI latents "
-                 "never start, so they never match");
+    const auto* sf = vm.current_state_frame(self);
+    if (r) put_bool(r, sf && sf->latent && sf->latent_id == action);
 }
 
 // APawn::ReachedDestination: touching the goal, or inside the threshold the
@@ -6610,6 +6609,10 @@ void n_ReachedDestination(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Object* goal = vm.get_object(f);
     vm.finish(f);
     World& w = W(vm, f);
+    if (vm.me_state && self && self->is_a(w.linker().find_class("TdGame.TdBotPawn"))) {
+        if (r) put_bool(r, goal && me_bot_reached_destination(w, self, goal));
+        return;
+    }
     const bool reached = goal && self && reached_destination_test(w, self, goal);
     if (goal && self)
         log_once(vm, "Engine.Pawn.ReachedDestination",

@@ -18,6 +18,7 @@
 #include "me_placement.h"
 #include "me_matinee.h"
 #include "me_navigation.h"
+#include "me_bot_motion.h"
 #include "me_ai.h"
 #include "natives_engine.h"
 #include "props.h"
@@ -382,15 +383,12 @@ void td_ai_friends_within_radius2d(Vm& vm, Frame& f, Object*, uint8_t* result) {
     if (result) std::memcpy(result, &count, sizeof count);
 }
 
-// TdAIController.IsWalkingToNode is a pure retail native whose PC body is not
-// available. Cooked callers (UpdatePawnFocus) use it to prefer path-node
-// focus while the pawn is advancing toward a move target; since full route
-// following is not simulated here, the move target the AI scripts assign is
-// the closest faithful state, and it correctly reads false for combat
-// movement, which never sets one.
+// T#2238, 011E7E40 tests mask 0x60000. Merely having a MoveTarget
+// does not imply that the controller is walking toward a node.
 void td_ai_is_walking_to_node(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.finish(f);
-    if (r) put_bool(r, vm.world && vm.world->get_object(self, "MoveTarget") != nullptr);
+    if (r) put_bool(r, vm.world && (vm.world->get_bool(self, "bIsWalkingToNode") ||
+                                   vm.world->get_bool(self, "bWaitForRotation")));
 }
 
 // PC 0x01171a70, the shared ease helper: linear interpolation toward the
@@ -426,28 +424,76 @@ void td_bot_interpolate_slope(Vm& vm, Frame& f, Object* self, uint8_t*) {
     w.set_float(self, "InterpolatedSlope", retail_ease(current, angle, dt, 5.f));
 }
 
-// TdMove_BotTurnStanding::CalculateLegTurnAngle. CanDoMove compares
-// abs(angle) against the turn-in-place threshold to decide whether the bot
-// must rotate toward the focus point. The PC implementation sits in the
-// layout-shifted half of the retail binary (cooked property offsets do not
-// match the code layout there), so this follows the authored semantics: the
-// signed yaw delta from the pawn facing to FocusPoint, in degrees, normalized
-// to [-180, 180].
+// TdFocusHandler (012397D0, 01239820, 01239A40). CurrentFocus=3
+// requests the direction of movement and has no point in the world.
+bool has_focus(World& w, Object* handler) {
+    const auto kind = w.get_byte(handler, "CurrentFocus");
+    return kind == 1 || kind == 2 || kind == 4;
+}
+
+Vec3 focus_location(World& w, Object* handler) {
+    switch (w.get_byte(handler, "CurrentFocus")) {
+    case 1: return w.get_vec(handler, "FocusPoint");
+    case 2: return w.get_vec(w.get_object(w.get_object(handler, "myOwner"), "Player"), "FocusLocation");
+    case 4: return w.get_vec(w.get_object(handler, "FocusedActor"), "Location");
+    default: return {};
+    }
+}
+
+void td_has_focus(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    vm.finish(f);
+    if (result) put_bool(result, has_focus(*vm.world, self));
+}
+
+void td_focus_location(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    vm.finish(f);
+    if (result) put_vec(result, focus_location(*vm.world, self));
+}
+
+void td_get_focus(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    Vec3 unused{};
+    auto* out = vm.get_ref(f, reinterpret_cast<uint8_t*>(&unused));
+    vm.finish(f);
+    const bool valid = has_focus(*vm.world, self);
+    if (valid && out) put_vec(out, focus_location(*vm.world, self));
+    if (result) put_bool(result, valid);
+}
+
+// 011F8B90 prepares both yaw tracks even when CanDoMove ultimately
+// declines the turn. An unset focus uses the current pawn orientation.
 void bot_turn_standing_leg_turn_angle(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     vm.finish(f);
     auto& w = *vm.world;
+    auto* pawn = w.get_object(self, "PawnOwner");
     float angle = 0.f;
-    Object* pawn = w.get_object(self, "PawnOwner");
     if (pawn) {
-        const Vec3 focus = w.get_vec(self, "FocusPoint");
-        const Vec3 loc = w.get_vec(pawn, "Location");
-        const float dx = focus.x - loc.x;
-        const float dy = focus.y - loc.y;
-        if (dx != 0.f || dy != 0.f) {
-            const float target = detmath::atan2(dy, dx) * (180.f / 3.1415926535897932f);
-            const float yaw = float(w.get_rot(pawn, "Rotation").yaw) * (360.f / 65536.f);
-            angle = std::remainder(target - yaw, 360.f);
+        auto* bot = w.get_object(pawn, "myController");
+        const int yaw = w.get_rot(pawn, "Rotation").yaw;
+        const int leg = read_int(w, pawn, "LegRotation");
+        write_int(w, self, "InitialPawnRotationYaw", yaw);
+        write_int(w, self, "InitialLegRotationYaw", leg);
+        w.set_float(self, "TimeIntoRotation", 0.f);
+        const bool track = !w.get_bool(self, "bIsFocusPointSet") && w.get_object(bot, "myEnemy");
+        if (track) w.set_vec(self, "FocusPoint", focus_location(w, w.get_object(bot, "PawnFocus")));
+        const Vec3 point = w.get_vec(self, "FocusPoint");
+        const Vec3 at = w.get_vec(pawn, "Location");
+        int target = yaw;
+        if (point.x || point.y || point.z)
+            target = MeBotTurn::yaw_of({point.x - at.x, point.y - at.y, point.z - at.z});
+        int body_delta = signed_yaw(target - yaw);
+        int leg_delta = signed_yaw(target - leg);
+        const bool rotate = !track || std::abs(body_delta) * (360.f / 65536.f) > 20.f;
+        w.set_bool(self, "bRotatePawn", rotate);
+        if (!rotate) {
+            // The two branches at 011F8D74 both select -19 degrees for
+            // finite deltas. Keep the signed, rounded offset in UE units.
+            leg_delta = signed_yaw(leg_delta - 3459);
+        } else if (std::abs(leg_delta) > 16384 && body_delta * leg_delta < 0) {
+            body_delta += body_delta > 0 ? -65536 : 65536;
         }
+        write_int(w, self, "DeltaRotationYaw", body_delta);
+        write_int(w, self, "DeltaLegRotationYaw", leg_delta);
+        angle = leg_delta * (360.f / 65536.f);
     }
     if (result) std::memcpy(result, &angle, sizeof angle);
 }
@@ -588,6 +634,23 @@ void td_bot_update_hit_reaction(Vm& vm, Frame& f, Object* self, uint8_t*) {
 
 }  // namespace
 
+// 0120B690, advance the body and leg axes over the authored clip.
+void tick_bot_turn(World& w, Object* pawn, Object* move, float dt) {
+    const float elapsed = w.get_float(move, "TimeIntoRotation") + dt;
+    w.set_float(move, "TimeIntoRotation", elapsed);
+    const float duration = w.get_float(move, "RotationTime");
+    if (!(duration > 0.f)) return;
+    const float t = elapsed / duration;
+    if (w.get_bool(move, "bRotatePawn")) {
+        auto r = w.get_rot(pawn, "Rotation");
+        r.yaw = ue_trunc(read_int(w, move, "InitialPawnRotationYaw") +
+                         t * read_int(w, move, "DeltaRotationYaw"));
+        w.set_rot(pawn, "Rotation", r);
+    }
+    write_int(w, pawn, "LegRotation", ue_trunc(read_int(w, move, "InitialLegRotationYaw") +
+              t * read_int(w, move, "DeltaLegRotationYaw")));
+}
+
 void register_bot_natives(Vm& vm) {
     register_me_ai_natives(vm);
     const struct { const char* path; NativeFn fn; } entries[] = {
@@ -612,6 +675,9 @@ void register_bot_natives(Vm& vm) {
         {"TdGame.TdBotPawn.IsBusyCrouching", td_bot_is_busy_crouching},
         {"TdGame.TdBotPawn.UpdateLeaning", td_bot_update_leaning},
         {"TdGame.TdBotPawn.InterpolateSlope", td_bot_interpolate_slope},
+        {"TdGame.TdFocusHandler.HasFocus", td_has_focus},
+        {"TdGame.TdFocusHandler.GetFocusLocation", td_focus_location},
+        {"TdGame.TdFocusHandler.GetFocus", td_get_focus},
         {"TdGame.TdMove_BotTurnStanding.CalculateLegTurnAngle", bot_turn_standing_leg_turn_angle},
         {"TdGame.TdAIController.IsAIBlockingPath", td_ai_is_blocking_path},
         {"TdGame.TdBotPawn.IsCrouching", td_bot_is_crouching},
