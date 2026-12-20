@@ -760,13 +760,21 @@ SlideResult slide_move(World& w, CollisionWorld* cw, Object* pawn, const PawnSha
     return out;
 }
 
+// Both resolutions use the same height and forward motion. A failed lift
+// has no entry: the retry may need to exclude trim at the feet.
+struct RaisedStep {
+    Vec3 origin{};
+    SweepHit obstacle{};
+};
+
 // Sweep up, forward and back down onto a walkable floor. ATdPawn also
 // uses this path on an uphill contact to preserve horizontal travel.
 // With `slide`, the raised move slides along walls like any other, and the
 // step counts only if it ends higher than it began: a step in a corner
 // between two walls is still climbed.
 bool try_step_up(World& w, CollisionWorld& cw, Object* pawn, const PawnShape& s,
-                 const Vec3& loc, const Vec3& delta, const SweepHit& contact, Vec3* out, Vec3* vel = nullptr,
+                 const Vec3& loc, const Vec3& delta, const SweepHit& contact, Vec3* out,
+                 RaisedStep& attempt, Vec3* vel = nullptr,
                  SlideResult* slide = nullptr, bool foot_overlap = false) {
     const float max_step = max_step_height(w, pawn);
     const float walkable = walkable_floor_z(w, pawn);
@@ -782,38 +790,44 @@ bool try_step_up(World& w, CollisionWorld& cw, Object* pawn, const PawnShape& s,
         trace_contact(why, 0, hit, delta, Vec3{0.f, 0.f, 0.f});
         return false;
     };
-    SweepHit raised, actor_hit;
-    const auto filter = blocking_volume_trace_filter(pawn);
-    const auto query = pawn_collision_query(w, pawn, filter, s.sweep_batch);
-    bool world_blocked = cw.line_trace(loc, desired_up, pawn_extent(s), &raised,
-                                       nullptr, -2.f, true, SweepContact::Clearance, &query);
-    // Low trim already touching the feet can mask the real overhead
-    // clearance. On an ME step retry, exclude just the step-height band
-    // from the upward sweep. The raised move and drop still use full size.
-    if (foot_overlap && world_blocked && raised.time == 0.f &&
-        (raised.source == CollisionSource::StaticMesh || raised.source == CollisionSource::Convex) &&
-        s.half_height > max_step) {
-        const Vec3 offset{0, 0, max_step * .5f};
-        SweepHit upper;
-        if (!cw.line_trace(vadd(loc, offset), vadd(desired_up, offset), vsub(pawn_extent(s), offset),
-                           &upper, nullptr, -2.f, true, SweepContact::Clearance, &query))
-            world_blocked = false;
-    }
-    const bool actor_blocked = actor_blocking_sweep(w, pawn, loc, desired_up, s.radius,
-                                                   s.half_height, &actor_hit);
-    const bool actor_first = actor_blocked && (!world_blocked || actor_hit.time <= raised.time);
-    if (actor_first) raised = actor_hit;
+    SweepHit raised;
     Vec3 up = desired_up;
-    if (world_blocked || actor_blocked) {
-        // UE3's upward MoveActor may stop short. The horizontal move starts
-        // at the actual raised position, even under a low lintel.
-        up = raised.location;
-        up.z = std::clamp(up.z, loc.z, desired_up.z);
-        const float rise = up.z - loc.z;
-        if (rise <= kContactSkin) return refuse("step-ceiling", raised);
-        // The actor box sweep includes touching faces. Leave a skin gap
-        // so the horizontal retry can move tangentially under that face.
-        if (actor_first) up.z -= kContactSkin;
+    const auto* previous = slide && attempt.obstacle.hit ? &attempt.obstacle : nullptr;
+    if (previous) {
+        up = attempt.origin;
+    } else {
+        SweepHit actor_hit;
+        const auto filter = blocking_volume_trace_filter(pawn);
+        const auto query = pawn_collision_query(w, pawn, filter, s.sweep_batch);
+        bool world_blocked = cw.line_trace(loc, desired_up, pawn_extent(s), &raised,
+                                           nullptr, -2.f, true, SweepContact::Clearance, &query);
+        // Low trim already touching the feet can mask the real overhead
+        // clearance. On an ME step retry, exclude just the step-height band
+        // from the upward sweep. The raised move and drop still use full size.
+        if (foot_overlap && world_blocked && raised.time == 0.f &&
+            (raised.source == CollisionSource::StaticMesh || raised.source == CollisionSource::Convex) &&
+            s.half_height > max_step) {
+            const Vec3 offset{0, 0, max_step * .5f};
+            SweepHit upper;
+            if (!cw.line_trace(vadd(loc, offset), vadd(desired_up, offset), vsub(pawn_extent(s), offset),
+                               &upper, nullptr, -2.f, true, SweepContact::Clearance, &query))
+                world_blocked = false;
+        }
+        const bool actor_blocked = actor_blocking_sweep(w, pawn, loc, desired_up, s.radius,
+                                                       s.half_height, &actor_hit);
+        const bool actor_first = actor_blocked && (!world_blocked || actor_hit.time <= raised.time);
+        if (actor_first) raised = actor_hit;
+        if (world_blocked || actor_blocked) {
+            // UE3's upward MoveActor may stop short. The horizontal move starts
+            // at the actual raised position, even under a low lintel.
+            up = raised.location;
+            up.z = std::clamp(up.z, loc.z, desired_up.z);
+            const float rise = up.z - loc.z;
+            if (rise <= kContactSkin) return refuse("step-ceiling", raised);
+            // The actor box sweep includes touching faces. Leave a skin gap
+            // so the horizontal retry can move tangentially under that face.
+            if (actor_first) up.z -= kContactSkin;
+        }
     }
     // Sweep back to the requested horizontal destination. The separation
     // needed while lifting must not shave speed off every uphill tick.
@@ -823,9 +837,12 @@ bool try_step_up(World& w, CollisionWorld& cw, Object* pawn, const PawnShape& s,
     SlideResult moved;
     if (slide) {
         top = up;
-        moved = slide_move(w, &cw, pawn, s, &top, &speed, forward, true);
+        moved = slide_move(w, &cw, pawn, s, &top, &speed, forward, true, previous);
         if (me) moved.moved = vadd(moved.moved, Vec3{up.x - loc.x, up.y - loc.y, 0.f});
     } else if (trace_move(w, &cw, pawn, up, forward, s, &raised)) {
+        // ATdPawn::stepUp slides from this contact. No script or motion
+        // callback runs before the raised retry in this walking batch.
+        if (s.sweep_batch) attempt = {up, raised};
         return refuse("step-blocked", raised);
     }
     SweepHit floor;
@@ -1083,6 +1100,7 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
             (me ? first.normal.z < .08f || first.normal.z >= walkable_floor_z(w, pawn)
                 : first.normal.z < walkable_floor_z(w, pawn));
         Vec3 stepped;
+        RaisedStep attempt;
         // SP01 enables retail extents, but still needs ATdPawn's step and
         // wall slide. Projecting each horizontal tick onto a walkable ramp
         // bleeds speed, and a skipped Alice step drops the approach to a bevel.
@@ -1092,7 +1110,7 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
             else if (!w.is_live(pawn) || w.get_byte(pawn, "Physics") != PHYS_Walking)
                 return vlen(vsub(loc, start));
         } else if (cw && can_step && !(first.actor && first.source == CollisionSource::Synthetic) &&
-                   try_step_up(w, *cw, pawn, sweep, step_from, remaining, first, &stepped)) {
+                   try_step_up(w, *cw, pawn, sweep, step_from, remaining, first, &stepped, attempt)) {
             loc = stepped;
             slide.full = true;
             slide.moved = delta;
@@ -1116,8 +1134,8 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
             const bool foot_overlap = me_wall && first.time == 0.f && (trim || (stalled && (!slide.floor || facing)));
             if (cw && (!me || can_step) && (slide.cornered || ramp_wall || foot_overlap) &&
                 !(slide.wall.actor && slide.wall.source == CollisionSource::Synthetic) &&
-                try_step_up(w, *cw, pawn, sweep, step_from, remaining, first, &stepped, &raised_speed,
-                            &raised, foot_overlap)) {
+                try_step_up(w, *cw, pawn, sweep, step_from, remaining, first, &stepped, attempt,
+                            &raised_speed, &raised, foot_overlap)) {
                 loc = stepped;
                 vel = raised_speed;
                 slide = raised;
