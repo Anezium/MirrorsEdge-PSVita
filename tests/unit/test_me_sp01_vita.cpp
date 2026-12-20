@@ -26,6 +26,8 @@
 #include "host/me_aircraft.h"
 #include "vita/me_sp01_vita.h"
 #include "vita/scene_file.h"
+#include "vita/scene_prefetch.h"
+#include "vita/frame_pipeline.h"
 
 using namespace amr;
 using namespace amr::vita;
@@ -1102,6 +1104,79 @@ TEST(me_sp01_vita_stair_handoff_to_prologue_completion) {
         std::printf("    SP01 %d Hz handoff=%d release=%d helicopter=%d complete=%d skips=%d\n",
                     hz, handoff, released, helicopter, frame, seeks);
     }
+}
+
+TEST(me_sp01_live_me_streaming_order_and_shared_collision) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_SP01_STAGE");
+    if (!data && !stage) return;
+    CHECK(data && stage);
+    if (!data || !stage) return;
+    Sp01VitaSession session;
+    Sp01VitaOptions options;
+    options.root = data;
+    options.stage = stage;
+    options.language = "FRA";
+    std::string why;
+    if (!session.boot(options, why) || !session.start(why) || !session.advance_to_playable_start(why))
+        throw std::runtime_error(why);
+    auto& story = session.story();
+    auto& stream = *story.streaming;
+    const auto* bridge = story.scene.collision.level("Edge_Pt1-Pt2_Slc");
+    const auto* volumes = story.scene.volumes.level("Edge_Pt1-Pt2_Slc");
+    CHECK(bridge && volumes && story.scene.volumes.level("Edge_Pt1"));
+    const auto first = story.changes.size();
+    CHECK(session.begin_pt2_probe(why));
+    PadSample pad;
+    pad.dt = 1.f / 60;
+    for (int i = 0; i < 120 && !session.pending_zone_swap(); ++i) {
+        CHECK(session.tick_pad(pad));
+        CHECK(story.scene.collision.level("Edge_Pt1-Pt2_Slc") == bridge);
+        CHECK(story.scene.volumes.level("Edge_Pt1-Pt2_Slc") == volumes);
+    }
+    CHECK(session.pending_zone_swap());
+    size_t cursor = first;
+    for (const char* name : {"Edge_Pt1", "Edge_Pt1_Art", "Edge_Pt1_Lw", "Edge_Pt1_Bac",
+                             "Edge_Pt1_Bac2", "Edge_Pt1_Spt", "Edge_Pt1_Aud"}) {
+        CHECK(cursor + 1 < story.changes.size());
+        if (cursor + 1 >= story.changes.size()) return;
+        const auto& hide = story.changes[cursor++];
+        const auto& drop = story.changes[cursor++];
+        CHECK(hide.package == name && hide.loaded && !hide.visible);
+        CHECK(drop.package == name && !drop.loaded && !drop.visible && drop.frame == hide.frame);
+        CHECK(!stream.level_loaded(name) && !story.scene.collision.level(name));
+    }
+    CHECK(!story.scene.volumes.level("Edge_Pt1"));
+    CHECK(story.scene.volumes.level("Edge_Pt2"));
+    CHECK(stream.level_loaded("Edge_Pt1-Pt2_Slc"));
+    CHECK(stream.level_loaded("Edge_Pt2_Spt"));
+    CHECK(story.scene.world.event_errors().empty());
+    const auto report = stream.activation_report();
+    CHECK(std::count_if(report.begin(), report.end(), [](const auto& line) {
+        return line.find("unload GC ") == 0 && line.find(" packages=7 ") != std::string::npos;
+    }) == 1);
+    // Exercise the same worker/owner split as the Vita transition. Keep
+    // binding validation and audio registration on the simulation thread.
+    const auto path = session.zone_scene_path(Sp01RenderZone::Zone2);
+    ScenePrefetch pending;
+    std::string read_error;
+    bool ready = false;
+    FramePipeline worker(true);
+    worker.submit([&] { ready = pending.prepare(path, read_error); });
+    std::vector<SceneBinding> bindings;
+    if (!load_scene_bindings(path, &bindings, &why) ||
+        !session.commit_zone_swap(Sp01RenderZone::Zone2, SceneBindingPlan(bindings), why))
+        throw std::runtime_error(why);
+    worker.wait();
+    if (!ready) throw std::runtime_error(read_error);
+    SceneData scene;
+    SceneLods lods;
+    CHECK(pending.take(path, false, scene, lods));
+    CHECK_EQ(scene.bindings.size(), bindings.size());
+    CHECK(!lods.indices.empty() && !lods.clusters.empty());
+    CHECK(!session.pending_zone_swap());
+    CHECK(story.scene.collision.level("Edge_Pt1-Pt2_Slc") == bridge);
+    CHECK(story.scene.volumes.level("Edge_Pt1-Pt2_Slc") == volumes);
 }
 
 TEST(me_sp01_vita_pt2_probe_and_pause_reload) {

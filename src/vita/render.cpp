@@ -1745,6 +1745,7 @@ void Renderer::synchronize_scene(World& world, const StreamingState* streaming) 
 
 bool Renderer::upload_scene(SceneData input, const std::string& texture_dir,
                             LogFn log) {
+    const auto upload_start = sceKernelGetProcessTimeWide();
     SceneData scene;
     if (!batch_irradiance_scene(std::move(input), &scene, &error_, lod_options_.enabled || (qualification_ && !global_batch_))) {
         if (log) log(error_.c_str());
@@ -1762,7 +1763,9 @@ bool Renderer::upload_scene(SceneData input, const std::string& texture_dir,
     scene_bounds_.clear();
     if(qualification_) for(const auto& d:scene.draws) scene_bounds_.push_back(scene_draw_bounds(scene,d));
     scene_materials_ = scene.materials;
+    const auto pipeline_start = sceKernelGetProcessTimeWide();
     if (!create_pipelines(log)) return false;
+    const auto buffers_start = sceKernelGetProcessTimeWide();
     for (const auto& material : scene_materials_) {
         if ((material.flags & kMaterialVertexLight) && !vertex_program_vc_) {
             error_ = "missing vertex lighting program";
@@ -1797,9 +1800,11 @@ bool Renderer::upload_scene(SceneData input, const std::string& texture_dir,
     }
     vertex_base_ = vertex_mem_.base;
     index_base_ = static_cast<uint16_t*>(index_mem_.base);
+    const auto copy_start = sceKernelGetProcessTimeWide();
     std::memcpy(vertex_base_, scene.vertices.data(), stats_.vertex_bytes);
     if(!lod_options_.enabled) std::memcpy(index_base_, scene.indices.data(), stats_.index_bytes);
     std::vector<uint16_t>().swap(scene.indices);
+    const auto centroids_start = sceKernelGetProcessTimeWide();
     draw_centroid_.assign(scene.draws.size() * 3, 0.0f);
     for (size_t d = 0; d < scene.draws.size(); ++d) {
         const SceneDraw& draw = scene.draws[d];
@@ -1823,13 +1828,23 @@ bool Renderer::upload_scene(SceneData input, const std::string& texture_dir,
     std::vector<SceneVertex>().swap(scene.vertices);
     const auto texture_start = sceKernelGetProcessTimeWide();
     if (!build_textures(scene, texture_dir, log)) return false;
-    stats_.textures_us = sceKernelGetProcessTimeWide() - texture_start;
+    const auto lod_start = sceKernelGetProcessTimeWide();
+    stats_.textures_us = lod_start - texture_start;
     if (lod_options_.enabled &&
         !lod_stream_.reset(lods_, scene.draws, &draw_centroid_, lod_options_,
                            index_mem_.base, stats_.index_bytes)) {
         error_ = "LOD slices exceed the index arena or a triangle exceeds the native index range";
         if (log) log(error_.c_str());
         return false;
+    }
+    if (log) {
+        char phases[224];
+        std::snprintf(phases, sizeof phases,
+                      "scene upload_ms batch=%.3f pipelines=%.3f buffers=%.3f copy=%.3f centroids=%.3f lod_reset=%.3f",
+                      (pipeline_start - upload_start) / 1000., (buffers_start - pipeline_start) / 1000.,
+                      (copy_start - buffers_start) / 1000., (centroids_start - copy_start) / 1000.,
+                      (texture_start - centroids_start) / 1000., (sceKernelGetProcessTimeWide() - lod_start) / 1000.);
+        log(phases);
     }
     if(log){char line[160];std::snprintf(line,sizeof line,"render: lod_merge %d lod_index16 %d lod_merge_extent %.3f",lod_options_.merge,lod_options_.index16,double(lod_options_.merge_extent));log(line);}
     if(log) { char line[192];std::snprintf(line,sizeof line,"render: lod %d bias %.3f clusters %u groups %u sidecar %u B",lod_options_.enabled,double(lod_options_.bias),unsigned(lods_.clusters.size()),unsigned(lods_.groups.size()),unsigned(lods_.file_bytes));log(line); }

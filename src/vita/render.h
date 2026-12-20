@@ -129,6 +129,10 @@ public:
         lod_options_=options;
         return !options.enabled || load_scene_lods(path+".vsl",path,scene,&lods_,&error_,full_verify);
     }
+    void adopt_live_lod(const SceneLodOptions& options, SceneLods&& lods) {
+        lod_options_ = options;
+        lods_ = std::move(lods);
+    }
     void set_hsr_opaque(bool enabled) { hsr_opaque_ = enabled; }
     void set_runner_vision(bool enabled) { runner_vision_ = enabled; }
     void set_runner_strength(size_t material, float strength) {

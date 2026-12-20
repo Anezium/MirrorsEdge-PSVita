@@ -27,6 +27,7 @@
 #include "vita/render.h"
 #ifdef ME_VITA
 #include "vita/scene_texture_stream.h"
+#include "vita/scene_prefetch.h"
 #endif
 #include "vita/scene_file.h"
 
@@ -123,12 +124,20 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     SceneData scene;
     std::string why;
     const unsigned long long load_start = now_us();
-    if (!load_scene_file(options.scene_path, &scene, &why)) {
+    bool full_verify = true;
+    bool prefetched = false;
+    SceneLods prepared_lods;
+#ifdef ME_VITA
+    full_verify = options.qualification || (!options.me_world && !options.me_sp01);
+    if (options.me_geometry && options.lod.enabled)
+        prefetched = options.me_geometry->take(options.scene_path, full_verify, scene, prepared_lods);
+#endif
+    if (!prefetched && !load_scene_file(options.scene_path, &scene, &why)) {
         log_line(log, "scene: %s", why.c_str());
         return 1;
     }
     const double load_ms = double(now_us() - load_start) / 1000.0;
-    log_line(log, "scene_vsc_ms=%.3f", load_ms);
+    log_line(log, "scene_vsc_ms=%.3f prefetched=%d", load_ms, int(prefetched));
     log_line(log,
              "scene %s: %u vertices %u indices %u draws %u materials %u textures; "
              "baked %s, Z-up %s",
@@ -151,6 +160,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     MeRunnerMaterials runner_materials(scene);
 #endif
     const auto init_start = now_us();
+    log_line(log, "scene_setup_ms=%.3f", (init_start - load_start) / 1000. - load_ms);
     Renderer renderer;
 #ifdef ME_VITA
     renderer.set_texture_stream(options.me_textures);
@@ -175,11 +185,9 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     }
     log_line(log, "renderer_init_ms=%.3f", (now_us() - init_start) / 1000.);
     const auto lod_start = now_us();
-    bool full_verify = true;
-#ifdef ME_VITA
-    full_verify = options.qualification || (!options.me_world && !options.me_sp01);
-#endif
-    if (!renderer.configure_lod(options.lod, options.scene_path, scene, full_verify)) {
+    if (prefetched) {
+        renderer.adopt_live_lod(options.lod, std::move(prepared_lods));
+    } else if (!renderer.configure_lod(options.lod, options.scene_path, scene, full_verify)) {
         log_line(log, "scene: LOD failed: %s", renderer.error());
         return 1;
     }
@@ -322,6 +330,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     int pad_errors = 0;
 #ifdef ME_VITA
     perf::RootTick phases{};
+    uint64_t swap_trigger = 0, banner_end = 0;
     // Keep diagnostics off the critical path. A pad replay has a bounded
     // length, so the owner can write to a stable slot without a queue or
     // logging while the next frame is running on the simulation thread.
@@ -475,7 +484,9 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     if (options.me_sp01_zone_swap && options.me_sp01->pending_zone_swap()) {
                         *options.me_sp01_zone_swap = true;
                         done = true;
-                        log_line(log, "SP01 Pt1->Pt2 zone swap triggered at frame=%d", frames + 1);
+                        swap_trigger = now_us();
+                        log_line(log, "SP01 Pt1->Pt2 zone swap triggered at frame=%d arrival_tick_ms=%.3f",
+                                 frames + 1, (swap_trigger - tick) / 1000.);
                         break;
                     }
                 } else {
@@ -819,7 +830,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         if (options.loading_frame && ((options.me_sp01_zone_swap && *options.me_sp01_zone_swap) ||
             (options.me_exit_action && *options.me_exit_action == MeHudAction::Restart)))
             renderer.show_loading(*options.loading_frame, hud->state().language == MeHudLanguage::FRA);
-        if (frames) record_interval(double(now_us() - last) / 1000.);
+        banner_end = now_us();
+        if (frames) record_interval(double(banner_end - last) / 1000.);
         log_line(log, "%s input fixed=%d clipped_ms=%.2f stationary=%u longest_s=%.3f pawn=%.2f,%.2f,%.2f",
                  live_tag, fixed_frames, clipped_ms, stationary, stalls.longest,
                  last_position.x, last_position.y, last_position.z);
@@ -879,16 +891,32 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                  c.skin, c.prepare, c.wait, c.draw, c.world, c.anim, c.script, c.collision,
                  c.kismet, c.audio);
     }
+    if (swap_trigger && log) {
+        for (const auto& line : options.me_sp01->story().streaming->activation_report())
+            log(line.c_str());
+    }
+    const auto reports_end = now_us();
     renderer.me_hud = nullptr;
     hud_stream.shutdown();
+    const auto hud_end = now_us();
     if (options.me_textures && !options.me_next_textures.empty()) {
         const auto filled = options.me_textures->stop();
-        log_line(log, "render: next zone prefetch read %u B", unsigned(filled));
+        log_line(log, "render: next zone prefetch read %u B join_ms=%.3f",
+                 unsigned(filled), (now_us() - hud_end) / 1000.);
         if (options.me_sp01_zone_swap && *options.me_sp01_zone_swap)
             renderer.retain_shared_textures();
     }
+    const auto shutdown_start = now_us();
 #endif
     renderer.shutdown();
+#ifdef ME_VITA
+    if (swap_trigger)
+        log_line(log, "swap_drain_banner_ms=%.3f reports_ms=%.3f hud_stop_ms=%.3f "
+                      "texture_stop_retain_ms=%.3f renderer_stop_ms=%.3f",
+                 (banner_end - swap_trigger) / 1000., (reports_end - banner_end) / 1000.,
+                 (hud_end - reports_end) / 1000., (shutdown_start - hud_end) / 1000.,
+                 (now_us() - shutdown_start) / 1000.);
+#endif
     return 0;
 }
 

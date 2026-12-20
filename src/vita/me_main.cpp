@@ -29,6 +29,8 @@
 #include "vita/me_sp01_vita.h"
 #include "vita/render.h"
 #include "vita/scene_texture_stream.h"
+#include "vita/scene_prefetch.h"
+#include "vita/frame_pipeline.h"
 #include "vita/scene_app.h"
 #include "vita/scene_file.h"
 
@@ -311,6 +313,7 @@ bool render_sp01(FILE* file, amr::MeProfile& profile, amr::MeHudAction* exit_act
     options.me_audio = &session.audio();
     options.me_sp01 = &session;
     amr::vita::SceneTextureStream textures;
+    amr::vita::ScenePrefetch geometry;
     options.me_textures = &textures;
     const auto pt2_vsc = session.zone_scene_path(amr::vita::Sp01RenderZone::Zone2);
     const auto pt2_dir = pt2_vsc.substr(0, pt2_vsc.find_last_of('/'));
@@ -350,6 +353,27 @@ bool render_sp01(FILE* file, amr::MeProfile& profile, amr::MeHudAction* exit_act
         // The story packages stay resident across this transition.
         std::fprintf(file, "boot_packages_ms=0.000\n");
         const auto swap_start = sceKernelGetProcessTimeWide();
+        // The old renderer and its worker have been destroyed. Reuse that
+        // memory window while the main thread rebinds audio. A direct Pt2
+        // resume keeps its original serial startup and first-view ordering.
+        std::string read_error;
+        bool prepared = false;
+        std::unique_ptr<amr::vita::FramePipeline> reader;
+        SceIoStat vsc{}, vsl{};
+        const auto used = size_t(mallinfo().uordblks);
+        const size_t spare = used < _newlib_heap_size_user ? _newlib_heap_size_user - used : 0;
+        if (!first_view_pending && sceIoGetstat(pt2_vsc.c_str(), &vsc) >= 0 &&
+            sceIoGetstat((pt2_vsc + ".vsl").c_str(), &vsl) >= 0 &&
+            amr::vita::ScenePrefetch::fits(spare, vsc.st_size, vsl.st_size)) {
+            try {
+                reader = std::make_unique<amr::vita::FramePipeline>(true);
+                reader->submit([&] { prepared = geometry.prepare(pt2_vsc, read_error); });
+            } catch (const std::exception& e) {
+                reader.reset();
+                read_error = e.what();
+            }
+        }
+        const auto bindings_start = sceKernelGetProcessTimeWide();
         {
             std::vector<amr::SceneBinding> pt2_bindings;
             if (!amr::vita::load_scene_bindings(pt2_vsc, &pt2_bindings, &why)) {
@@ -359,6 +383,7 @@ bool render_sp01(FILE* file, amr::MeProfile& profile, amr::MeHudAction* exit_act
                 break;
             }
             amr::SceneBindingPlan pt2_plan(pt2_bindings);
+            log_phase(file, "swap_bindings_ms", bindings_start);
             if (!session.commit_zone_swap(amr::vita::Sp01RenderZone::Zone2, pt2_plan, why)) {
                 report(file, "SP01 Pt2 zone swap failed: " + why);
                 if (resume) *exit_action = amr::MeHudAction::QuitToMenu;
@@ -366,6 +391,10 @@ bool render_sp01(FILE* file, amr::MeProfile& profile, amr::MeHudAction* exit_act
                 break;
             }
         }
+        const auto& timing = session.swap_timing();
+        std::fprintf(file, "swap_validate_ms=%.3f audio_shutdown_ms=%.3f audio_init_ms=%.3f "
+                           "audio_register_ms=%.3f audio_bind_ms=%.3f\n",
+                     timing.validate_ms, timing.shutdown_ms, timing.init_ms, timing.register_ms, timing.bind_ms);
         if (pt2_probe && !session.finish_pt2_probe(why)) {
             report(file, why);
             rc = 1;
@@ -383,6 +412,19 @@ bool render_sp01(FILE* file, amr::MeProfile& profile, amr::MeHudAction* exit_act
         options.texture_dir = pt2_dir;
         options.me_next_textures.clear();
         log_phase(file, "start_ms", swap_start);
+        const auto join = sceKernelGetProcessTimeWide();
+        if (reader) {
+            try {
+                reader->wait();
+            } catch (const std::exception& e) {
+                read_error = e.what();
+            }
+            reader.reset();
+        }
+        if (prepared) options.me_geometry = &geometry;
+        std::fprintf(file, "swap_geometry ready=%d heap_spare=%u vsc_ms=%.3f vsl_ms=%.3f join_ms=%.3f error=%s\n",
+                     int(prepared), unsigned(spare), geometry.vsc_ms, geometry.vsl_ms,
+                     (sceKernelGetProcessTimeWide() - join) / 1000., read_error.c_str());
         report(file, "SP01 Pt1->Pt2 zone swap committed: " + options.scene_path);
     }
     session.audio().shutdown();
