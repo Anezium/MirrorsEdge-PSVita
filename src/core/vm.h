@@ -59,6 +59,7 @@ struct Frame {
     // Native called from an event (no caller code): parameters are read from
     // `locals` in declaration order.
     bool parm_buffer = false;
+    uint8_t operand_width = 0;  // 4 for PC, 8 for console, 0 for externally supplied frames
     size_t next_parm = 0;
 };
 
@@ -100,7 +101,8 @@ bool parse_vm_fastpath(std::string_view value, VmFastPath& mode);
 struct VmFastPathStats {
     uint64_t runs = 0;
     uint64_t mismatches = 0;
-    std::array<uint64_t, 7> by_body{};
+    static constexpr size_t body_count = 12;  // slot zero is unused
+    std::array<uint64_t, body_count> by_body{};
     std::vector<std::string> details;
 };
 
@@ -242,12 +244,22 @@ public:
 
 private:
     friend Object::~Object();
+    // Keep counters and native dispatch next to the VM's current lvalue,
+    // before the large lookup caches (short addressing offsets on Thumb-2).
+    VmStats stats_;
+    Linker& lk_;
+    const Name output_links_name_;
+    uint64_t output_links_epoch_ = 0;
+    std::vector<NativeFn> by_index_;
+    std::vector<CoreOp> inline_core_by_index_;
+    bool skipped_optional_ = false;
     StateFrame* state_frame_of(const Object* o) const;
     void forget_state(Object* o);
     const State* dispatch_state(const Object* o) const;
     Function* resolve_function(const Class* cls, const State* state, Name name) const;
     Function* virtual_function(Frame& f, Object* self, Name name, bool global_only);
     int32_t iterator_exit(Frame& f);
+    [[gnu::noinline]] void step_native(Frame& f, Object* ctx, uint8_t* result);
     [[gnu::noinline]] void step_cold(Frame& f, Object* ctx, uint8_t token, uint8_t* result);
     [[gnu::noinline]] uint8_t* unlinked_instance_operand(Frame& f, Object* ctx, const Property* p);
     [[gnu::noinline]] void none_context(Frame& f, uint8_t* result);
@@ -263,6 +275,7 @@ private:
     void interpret_body(Frame& f, uint8_t* result);
     struct FastBody {
         Function* fn = nullptr;
+        int32_t required_bytes = 0;
         std::array<Property*, 12> operands{};
     };
     bool eligible_fast_body(const FastBody& body, Frame& f);
@@ -270,7 +283,8 @@ private:
     void check_fast_body(const FastBody& body, Frame& f, uint8_t* result);
     VmFastPath fast_path_mode_ = VmFastPath::Off;
     VmFastPathStats fast_path_stats_;
-    std::array<FastBody, 7> fast_bodies_;
+    std::array<FastBody, VmFastPathStats::body_count> fast_bodies_;
+    bool me_fast_paths_pending_ = false;
     bool fast_path_replay_ = false;
     std::bitset<4096> core_native_indices_;
     Function* core_acos_ = nullptr;
@@ -283,12 +297,7 @@ private:
     void dyn_array_op(Frame& f, Object* ctx, uint8_t tok, uint8_t* result);
     void zero_result(Property* p, uint8_t kind, uint8_t* result);
 
-    Linker& lk_;
-    const Name output_links_name_;
-    uint64_t output_links_epoch_ = 0;
     std::unordered_map<Function*, NativeFn> by_func_;
-    std::vector<NativeFn> by_index_;
-    std::vector<CoreOp> inline_core_by_index_;
     // Same index space, the Function each native belongs to: the profile names
     // a native by its own path, not by the script frame that called it.
     std::vector<const Function*> native_fn_by_index_;
@@ -297,7 +306,6 @@ private:
     std::vector<uint8_t> stack_;
     size_t stack_top_ = 0;
     int depth_ = 0;
-    bool skipped_optional_ = false;
     Frame* state_frame_ = nullptr;
     // Result buffers for expressions whose value is discarded (statement
     // level, EX_Return with no caller result, EX_EatReturnValue). The evaluator
@@ -336,7 +344,6 @@ private:
     // Assignment to a dynamic array's Length (EX_DynArrayLength as l-value).
     ScriptArray* length_target_ = nullptr;
     Property* length_inner_ = nullptr;
-    VmStats stats_;
     std::set<std::string> missing_;
     std::vector<std::string> log_;
     std::vector<std::pair<uint32_t, UnloadListener>> unload_listeners_;

@@ -1,6 +1,9 @@
 #include "vm.h"
 
 #include "natives_engine.h"
+#include "perf.h"
+
+#include <algorithm>
 
 namespace amr {
 namespace {
@@ -12,7 +15,10 @@ T read_val(const uint8_t* addr) {
     return value;
 }
 
-enum Body : uint8_t { Angle = 1, StepInfo, ValidRange, InSight, CanSee, InitAPC };
+enum Body : uint8_t {
+    Angle = 1, StepInfo, ValidRange, InSight, CanSee, InitAPC,
+    WalkingOrStanding, MeleeMove, IgnoreButton, IgnoreMove, IgnoreLook
+};
 
 struct BodySpec {
     const char* path;
@@ -36,7 +42,28 @@ constexpr BodySpec specs[] = {
      {16, 73, -1}},
     {"AliceGame.MorphSkeletalMeshActor.InitAPC", 0x81a5116e5fd69b89,
      {4, -1}},
+    {"TdGame.TdBotPawn.WalkingOrStanding", 0x1688f75dcc77774c, {9, 23, 33, 39, 58, 75, 92, -1}},
+    {"TdGame.TdBotPawn.IsInMeleeMove", 0x6a770436a2b20df8, {6, 22, 39, -1}},
+    {"TdGame.TdPlayerController.IsButtonInputIgnored", 0x570cc43a3cea645d, {4, -1}},
+    {"Engine.PlayerController.IsMoveInputIgnored", 0xaeaf628cbcbc5967, {4, -1}},
+    {"Engine.PlayerController.IsLookInputIgnored", 0xcb085b90d9b423ff, {4, -1}},
 };
+static_assert(std::size(specs) + 1 == VmFastPathStats::body_count);
+
+// Indexed calls encode only the number. Verify the cooked Core mapping too:
+// a different Core package could assign that slot to a different operator.
+bool predicate_operator(int index, const Function* fn) {
+    if (!fn) return false;
+    switch (index) {
+    case 130: return fn->name == names().make("AndAnd_BoolBool");
+    case 132: return fn->name == names().make("OrOr_BoolBool");
+    case 151: return fn->name == names().make("Greater_IntInt");
+    case 154: return fn->name == names().make("EqualEqual_IntInt");
+    case 174: return fn->name == names().make("Add_FloatFloat");
+    case 178: return fn->name == names().make("LessEqual_FloatFloat");
+    default: return false;
+    }
+}
 
 uint64_t script_fingerprint(const Linker& lk, const Function& fn) {
     uint64_t hash = 14695981039346656037ull;
@@ -54,7 +81,7 @@ uint64_t script_fingerprint(const Linker& lk, const Function& fn) {
         literal_bytes_before(at);
         const auto* object = lk.object(id);
         text(object ? object->path() : "None");
-        cursor += Linker::kScriptPtrSize;
+        cursor += script_ptr_size(&fn);
     };
     const auto name_operand = [&](int32_t at, Name name) {
         literal_bytes_before(at);
@@ -66,7 +93,7 @@ uint64_t script_fingerprint(const Linker& lk, const Function& fn) {
         if (token == EX_NameConst && size_t(at + 9) <= fn.script.size())
             name_operand(at + 1, mem_name(fn.script.data() + at + 1));
     };
-    if (!walk_script(fn.script, visitor, nullptr)) return 0;
+    if (!walk_script(fn, visitor, nullptr)) return 0;
     literal_bytes_before(fn.script.size());
     return hash;
 }
@@ -118,13 +145,23 @@ bool parse_vm_fastpath(std::string_view value, VmFastPath& mode) {
 
 void Vm::configure_fast_paths(VmFastPath mode) {
     fast_path_mode_ = VmFastPath::Off;
-    if (mode == VmFastPath::Off || lk_.profile() != GameProfile::Alice) return;
+    me_fast_paths_pending_ = false;
+    if (mode == VmFastPath::Off) return;
+    const bool me = lk_.profile() == GameProfile::MirrorsEdge;
     fast_bodies_ = {};
     for (size_t i = 0; i < std::size(specs); ++i) {
+        if (me != (i + 1 >= WalkingOrStanding)) continue;
         const auto& spec = specs[i];
         auto* fn = static_cast<Function*>(lk_.find(spec.path, "Function"));
         if (!fn || !(fn->func_flags & FUNC_Defined) ||
             (fn->func_flags & FUNC_Native) || script_fingerprint(lk_, *fn) != spec.fingerprint) continue;
+        // ME bodies are pure, parameterless predicates with a single Bool return.
+        if (me && (!fn->outer || fn->outer->kind != ObjKind::Class ||
+                   fn->own_props.size() != 1 || !fn->return_prop || fn->own_props[0] != fn->return_prop ||
+                   fn->props_size != 4 || fn->return_prop->offset != 0 ||
+                   fn->return_prop->pk != PropKind::Bool || fn->return_prop->bool_mask != 1 ||
+                   fn->return_prop->array_dim != 1 || fn->return_prop->elem_size != 4 ||
+                   fn->return_prop->prop_flags != (CPF_Parm | CPF_OutParm | CPF_ReturnParm))) continue;
         bool safe = true;
         for (const auto* p : fn->own_props)
             if ((p->prop_flags & CPF_OutParm) && !(p->prop_flags & CPF_ReturnParm)) safe = false;
@@ -135,6 +172,7 @@ void Vm::configure_fast_paths(VmFastPath mode) {
             const bool unused_trace_branch = i + 1 == CanSee && at >= 69;
             safe &= unused_trace_branch ||
                     (size_t(index) < core_native_indices_.size() && core_native_indices_.test(index));
+            if (me && safe) safe = predicate_operator(index, native_fn_by_index_[size_t(index)]);
         };
         calls.on_function_ref = [&](int32_t at, uint32_t id) {
             auto* target = lk_.object(id);
@@ -143,7 +181,7 @@ void Vm::configure_fast_paths(VmFastPath mode) {
                     (target && target->kind == ObjKind::Function &&
                      native_of(static_cast<Function*>(target)) == alice_camera_project_native());
         };
-        if (!walk_script(fn->script, calls, nullptr) || !safe) continue;
+        if (!walk_script(*fn, calls, nullptr) || !safe) continue;
         FastBody body;
         body.fn = fn;
         for (size_t j = 0; j < body.operands.size(); ++j) {
@@ -154,7 +192,25 @@ void Vm::configure_fast_paths(VmFastPath mode) {
                 safe = false;
                 break;
             }
-            body.operands[j] = static_cast<Property*>(p);
+            auto* field = static_cast<Property*>(p);
+            if (me) {
+                auto* cls = static_cast<Class*>(fn->outer);
+                auto kind = PropKind::Byte;
+                if (i + 1 == WalkingOrStanding) {
+                    if (j == 1) kind = PropKind::Bool;
+                    if (j == 2 || j == 3) kind = PropKind::Float;
+                }
+                const int size = kind == PropKind::Byte ? 1 : 4;
+                if (field->pk != kind || field->header != HeaderProperty::None ||
+                    field->array_dim != 1 || field->elem_size != size || field->offset < 0 ||
+                    field->offset > cls->props_size - size || cls->find_prop(field->name) != field ||
+                    (kind == PropKind::Bool && !field->bool_mask)) {
+                    safe = false;
+                    break;
+                }
+                body.required_bytes = std::max(body.required_bytes, field->offset + size);
+            }
+            body.operands[j] = field;
         }
         if (!safe) continue;
         fn->fast_body = uint8_t(i + 1);
@@ -165,6 +221,14 @@ void Vm::configure_fast_paths(VmFastPath mode) {
 
 bool Vm::eligible_fast_body(const FastBody& body, Frame& f) {
     switch (body.fn->fast_body) {
+    case WalkingOrStanding:
+    case MeleeMove:
+    case IgnoreButton:
+    case IgnoreMove:
+    case IgnoreLook:
+        // Profiling needs the original operator invocations and their timings.
+        return f.ip == 0 && f.object && f.object->props && f.object->props_size >= body.required_bytes &&
+               !perf::on && !perf::exclusive_on;
     case Angle:
     case StepInfo:
         return f.ip == 0;
@@ -210,6 +274,57 @@ bool Vm::eligible_fast_body(const FastBody& body, Frame& f) {
 
 void Vm::execute_fast_body(const FastBody& body, Frame& f, uint8_t* result) {
     const auto& p = body.operands;
+    if (body.fn->fast_body >= WalkingOrStanding) {
+        // Preserve the last lvalue and count the same expressions and Core
+        // operators as the interpreter, including short-circuit skips. A byte
+        // comparison is one native, two casts, a variable and a constant.
+        auto read = [&](size_t index) {
+            prop = p[index];
+            prop_object = f.object;
+            return prop_addr = f.object->props + prop->offset;
+        };
+        auto equal = [&](size_t index, int literal) {
+            stats_.steps += 5;
+            ++stats_.native_calls;
+            return *read(index) == f.code[literal];
+        };
+        skipped_optional_ = false;
+        bool value;
+        switch (body.fn->fast_body) {
+        case WalkingOrStanding: {
+            stats_.steps += 5;  // two && and three ||
+            stats_.native_calls += 5;
+            bool walking = equal(0, 17);
+            if (!walking) {
+                stats_.steps += 2;  // BoolVariable + InstanceVariable
+                walking = bool_get(p[1], read(1));
+            }
+            if (walking) {
+                stats_.steps += 5;  // velocity <= walk speed + tolerance
+                stats_.native_calls += 2;
+                const float speed = mem_f32(read(2));
+                walking = speed <= mem_f32(read(3)) + mem_f32(f.code + 45);
+            }
+            value = (walking && equal(4, 66)) || equal(5, 83) || equal(6, 100);
+            f.ip = 103;
+            break;
+        }
+        case MeleeMove:
+            stats_.steps += 2;
+            stats_.native_calls += 2;
+            value = equal(0, 14) || equal(1, 30) || equal(2, 47);
+            f.ip = 50;
+            break;
+        default:  // IgnoreButton, IgnoreMove, IgnoreLook
+            stats_.steps += 5;
+            ++stats_.native_calls;
+            value = *read(0) > f.code[12];
+            f.ip = 14;
+            break;
+        }
+        put_bool(result ? result : discard_, value);
+        return;
+    }
     // Keep expressions with native and virtual calls on their original call
     // sites. This retains argument evaluation, short-circuiting, native
     // dispatch, casts, float rounding, and VM scratch-address semantics.
@@ -317,6 +432,8 @@ void Vm::execute_fast_body(const FastBody& body, Frame& f, uint8_t* result) {
 }
 
 void Vm::check_fast_body(const FastBody& body, Frame& f, uint8_t* result) {
+    // A discarded ME predicate still has a four-byte value to compare.
+    if (!result && body.fn->fast_body >= WalkingOrStanding) result = discard_;
     Frame copy = f;
     std::vector<uint8_t> locals(body.fn->props_size);
     copy.locals = locals.data();
@@ -344,6 +461,7 @@ void Vm::check_fast_body(const FastBody& body, Frame& f, uint8_t* result) {
         auto* initial_length = length_target_;
         auto* initial_inner = length_inner_;
         const bool initial_optional = skipped_optional_;
+        const auto initial_stats = stats_;
         interpret_body(f, result);
         ++fast_path_stats_.runs;
         ++fast_path_stats_.by_body[body.fn->fast_body];
@@ -364,7 +482,14 @@ void Vm::check_fast_body(const FastBody& body, Frame& f, uint8_t* result) {
         skipped_optional_ = initial_optional;
         fast_path_replay_ = true;
         try {
+            stats_ = initial_stats;
             execute_fast_body(body, copy, alternate_result);
+            if (body.fn->fast_body >= WalkingOrStanding) {
+                if (stats_.steps != script_stats.steps || stats_.native_calls != script_stats.native_calls ||
+                    stats_.calls != script_stats.calls) record("instruction counts");
+                if (copy.ip != f.ip || prop != script_prop || prop_addr != script_addr ||
+                    prop_object != script_object || skipped_optional_ != script_optional) record("VM state");
+            }
             if (result && rp) {
                 // A Bool expression returns a whole word. Packed storage
                 // inside locals is compared one declared bit at a time.

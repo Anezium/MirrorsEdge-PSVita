@@ -2,10 +2,13 @@
 // shapes the UE3 compiler emits. Jump targets are memory-layout offsets, so
 // the assembler tracks the memory size (object refs are 8 bytes in memory,
 // 4 on disk).
+#include <cstdlib>
 #include <cstring>
+#include <stdexcept>
 #include <string>
 
 #include "core/linker.h"
+#include "core/me_runtime.h"
 #include "core/vm.h"
 #include "pkg_builder.h"
 #include "test.h"
@@ -512,6 +515,121 @@ TEST(vm_unrecognized_bodies_preserve_virtual_calls_and_fast_path_stats) {
     CHECK_EQ(w.vm.fast_path_stats().runs, total);
     CHECK_EQ(total, 0u);
     CHECK_EQ(w.vm.fast_path_stats().mismatches, 0u);
+}
+
+TEST(vm_native_literal_arguments_match_expression_dispatch) {
+    TestWorld w(build_world());
+    const uint8_t code[] = {EX_IntZero, EX_IntOne, EX_IntConst, 123, 0, 0, 0,
+                            EX_PrimitiveCast, 0x3A, EX_ByteConst, 255,
+                            EX_FloatConst, 0, 0, 0xC0, 0x3F, EX_NoObject, EX_EndFunctionParms};
+    Frame f;
+    f.code = code;
+    f.code_size = sizeof code;
+    const auto start = w.vm.stats().steps;
+    CHECK_EQ(w.vm.get_int(f), 0);
+    CHECK_EQ(w.vm.get_int(f), 1);
+    CHECK_EQ(w.vm.get_int(f), 123);
+    CHECK_EQ(w.vm.get_int(f), 255);
+    CHECK_EQ(w.vm.get_float(f), 1.5f);
+    CHECK(w.vm.get_object(f) == nullptr);
+    CHECK(w.vm.last_parm_given());
+    CHECK_EQ(w.vm.stats().steps - start, 7u);
+    CHECK_EQ(w.vm.get_int(f), 0);
+    CHECK(!w.vm.last_parm_given());
+    w.vm.finish(f);
+    CHECK_EQ(f.ip, f.code_size);
+    CHECK_EQ(w.vm.stats().steps - start, 8u);
+}
+
+TEST(vm_byte_cast_literal_and_nested_operand_preserve_steps) {
+    TestWorld w(build_world());
+    const uint8_t code[] = {EX_PrimitiveCast, 0x3A, EX_ByteConst, 255,
+                            EX_PrimitiveCast, 0x3A, EX_Skip, 0, 0, EX_ByteConst, 23};
+    Frame f;
+    f.code = code;
+    f.code_size = sizeof code;
+    const auto start = w.vm.stats().steps;
+    uint32_t result = 0;
+    w.vm.step(f, nullptr, reinterpret_cast<uint8_t*>(&result));
+    CHECK_EQ(result, 255u);
+    CHECK_EQ(f.ip, 4);
+    CHECK_EQ(w.vm.stats().steps - start, 2u);
+    w.vm.step(f, nullptr, reinterpret_cast<uint8_t*>(&result));
+    CHECK_EQ(result, 23u);
+    CHECK_EQ(f.ip, f.code_size);
+    CHECK_EQ(w.vm.stats().steps - start, 5u);
+}
+
+TEST(vm_me_predicates_shadow_counts_and_fingerprint_rejection) {
+    const char* data = std::getenv("ME_SP00_DATA");
+    if (!data) return;
+    MeRuntime runtime;
+    if (!runtime.boot(data, "INT", [](const std::string&) {}, MeRuntime::Use::PrepareWorld))
+        throw std::runtime_error("VM predicate fixture failed to boot");
+    auto& vm = *runtime.vm;
+    auto& lk = runtime.linker;
+    auto invoke = [&](Function* fn, Object* self) {
+        uint32_t value = 0;
+        vm.call(self, fn, reinterpret_cast<uint8_t*>(&value));
+        return value;
+    };
+    auto* fn = static_cast<Function*>(lk.find("Engine.PlayerController.IsMoveInputIgnored", "Function"));
+    CHECK(fn && fn->script.size() == 21 && fn->props_size == 4);
+    if (!fn || fn->script.size() != 21 || fn->props_size != 4) return;
+    auto* pc = vm.new_object(static_cast<Class*>(fn->outer), nullptr, {});
+    auto* input = pc->cls->find_prop(names().make("bIgnoreMoveInput"));
+    CHECK(input && input->pk == PropKind::Byte);
+    if (!input || input->pk != PropKind::Byte) return;
+    pc->props[input->offset] = 1;
+    CHECK_EQ(invoke(fn, pc), 1u);
+    CHECK(fn->fast_body != 0);  // default ME registration
+    vm.configure_fast_paths(VmFastPath::Check);
+    CHECK_EQ(invoke(fn, pc), 1u);
+    CHECK_EQ(vm.fast_path_stats().runs, 1u);
+    fn->script[12] = 1;  // change only the comparison literal
+    vm.configure_fast_paths(VmFastPath::Check);
+    CHECK_EQ(invoke(fn, pc), 0u);
+    CHECK_EQ(vm.fast_path_stats().runs, 1u);
+    fn->script[12] = 0;
+    input->array_dim = 2;
+    vm.configure_fast_paths(VmFastPath::Check);
+    input->array_dim = 1;
+    CHECK_EQ(invoke(fn, pc), 1u);
+    CHECK_EQ(vm.fast_path_stats().runs, 1u);
+
+    auto* cls = lk.find_class("TdGame.TdBotPawn");
+    CHECK(cls);
+    if (!cls) return;
+    auto* bot = vm.new_object(cls, nullptr, {});
+    auto* movement = cls->find_prop(names().make("MovementState"));
+    auto* walking = cls->find_prop(names().make("bIsWalking"));
+    auto* speed = cls->find_prop(names().make("VelocityMagnitude"));
+    CHECK(movement && walking && speed);
+    if (!movement || !walking || !speed) return;
+    for (const char* name : {"WalkingOrStanding", "IsInMeleeMove"}) {
+        auto* test = vm.find_function(bot, names().make(name));
+        CHECK(test && test->props_size == 4);
+        if (!test || test->props_size != 4) return;
+        std::array<uint32_t, 768> expected{};
+        for (auto mode : {VmFastPath::Off, VmFastPath::Check, VmFastPath::On}) {
+            vm.configure_fast_paths(mode);
+            for (size_t i = 0; i < expected.size(); ++i) {
+                bot->props[movement->offset] = uint8_t(i);
+                bool_set(walking, bot->props + walking->offset, i >= 256);
+                put_float(bot->props + speed->offset, i >= 512 ? 100000.f : 0.f);
+                auto value = invoke(test, bot);
+                if (mode == VmFastPath::Off) expected[i] = value;
+                else CHECK_EQ(value, expected[i]);
+            }
+        }
+        CHECK_EQ(vm.fast_path_stats().by_body[test->fast_body], expected.size());
+    }
+    const auto& stats = vm.fast_path_stats();
+    uint64_t total = 0;
+    for (auto count : stats.by_body) total += count;
+    CHECK_EQ(total, 1537u);
+    CHECK_EQ(stats.runs, total);
+    CHECK_EQ(stats.mismatches, 0u);
 }
 
 TEST(vm_loop_and_jumps) {
