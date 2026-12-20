@@ -84,6 +84,11 @@ public:
 
     int append(vita::SceneData& scene, const MeLightMap& lm, const std::string& name,
                size_t first_vertex) {
+        return append(scene, lm, name, scene.vertices, first_vertex);
+    }
+
+    int append(vita::SceneData& scene, const MeLightMap& lm, const std::string& name,
+               const std::vector<vita::SceneVertex>& vertices, size_t first_vertex) {
         Chart chart{};
         for (int p = 0; p < 3; ++p) {
             chart.planes[p] = plane(lm.planes[p]);
@@ -93,8 +98,8 @@ public:
         }
         const int width = chart.planes[0]->w, height = chart.planes[0]->h;
         int lo[2] = {width, height}, hi[2] = {-1, -1};
-        for (size_t i = first_vertex; i < scene.vertices.size(); ++i) {
-            const auto& v = scene.vertices[i];
+        for (size_t i = first_vertex; i < vertices.size(); ++i) {
+            const auto& v = vertices[i];
             const float uv[] = {half_to_float(v.u2), half_to_float(v.v2)};
             for (int k = 0; k < 2; ++k) {
                 const float x = (uv[k] * lm.uv_scale[k] + lm.uv_bias[k]) * (k ? height : width) - .5f;
@@ -181,6 +186,58 @@ public:
             std::string why;
             if (!write_vita_texture(tex, (dst / scene.textures.back()).string(), &why))
                 throw std::runtime_error(why);
+        }
+    }
+};
+
+// ModelComponent elements often partition a single baked chart over many
+// nodes. Collect the union of their UVs once, without reordering BSP draws.
+struct BspLighting {
+    std::vector<MeLightMap> lights;
+    std::vector<int> bindings;
+
+    template<class Prepare>
+    BspLighting(Linker& lk, Object* model, const BspMesh& bsp, LightPages& pages,
+                vita::SceneData& scene, Prepare prepare) : bindings(bsp.nodes, -1) {
+        std::string why;
+        if (!read_me_bsp_lightmaps(lk, model, bsp, &lights, &why))
+            throw std::runtime_error(model->path() + ": " + why);
+        struct Group {
+            size_t node;
+            std::vector<vita::SceneVertex> vertices;
+            std::vector<size_t> members;
+        };
+        std::vector<Group> groups;
+        for (const auto& draw : bsp.draws) {
+            const auto node = size_t(draw.node);
+            const auto& lm = lights.at(node);
+            if (lm.type != MeLightMap::Type::Atlas) continue;
+            auto same = [&](const Group& group) {
+                const auto& a = lights[group.node];
+                return std::equal(a.planes, a.planes + 4, lm.planes) &&
+                       !std::memcmp(a.scales, lm.scales, sizeof a.scales) &&
+                       !std::memcmp(a.uv_scale, lm.uv_scale, sizeof a.uv_scale) &&
+                       !std::memcmp(a.uv_bias, lm.uv_bias, sizeof a.uv_bias);
+            };
+            auto it = std::find_if(groups.begin(), groups.end(), same);
+            if (it == groups.end()) {
+                groups.push_back({node, {}, {}});
+                it = groups.end() - 1;
+            }
+            it->members.push_back(node);
+            for (size_t i = 0; i < draw.index_count; ++i) {
+                const auto& src = bsp.vertices.at(bsp.indices.at(draw.first_index + i));
+                auto& v = it->vertices.emplace_back();
+                v.u2 = float_to_half(src.u2);
+                v.v2 = float_to_half(src.v2);
+            }
+        }
+        for (const auto& group : groups) {
+            const auto& light = lights[group.node];
+            prepare(light);
+            const int index = pages.append(scene, light, model->path() + " BSP " +
+                                           std::to_string(group.node), group.vertices, 0);
+            for (auto node : group.members) bindings[node] = index;
         }
     }
 };

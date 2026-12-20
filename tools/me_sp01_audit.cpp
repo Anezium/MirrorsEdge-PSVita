@@ -272,12 +272,7 @@ struct Graphics {
         if (atlas) {
             require(m.lightmap_channel >= 0 && uint32_t(m.lightmap_channel) < m.num_tex_coords,
                     asset->path() + ": missing atlas UV");
-            for (int i = 0; i < 3; ++i) {
-                auto* plane = lods[0].planes[i];
-                require(plane, obj->path() + ": missing directional plane");
-                if (planes.insert(plane).second)
-                    save(texture(plane, 0), dir / "planes" / me::asset_name(plane));
-            }
+            prepare_planes(obj, lods[0]);
         } else if (!lods.empty() && lods[0].type == MeLightMap::Type::Vertex) {
             require(lods[0].directional.size() == m.vertices.size(), obj->path() + ": bad vertex light");
             ++vertex_lit;
@@ -298,6 +293,15 @@ struct Graphics {
         ++n.placed;
     }
 
+    void prepare_planes(Object* obj, const MeLightMap& light) {
+        for (int i = 0; i < 3; ++i) {
+            auto* plane = light.planes[i];
+            require(plane, obj->path() + ": missing directional plane");
+            if (planes.insert(plane).second)
+                save(texture(plane, 0), dir / "planes" / me::asset_name(plane));
+        }
+    }
+
     void collect(Object* o, Counts& n) {
         if (!o || !o->cls || !o->package || o->export_index < 0) return;
         const auto kind = o->cls->name;
@@ -312,6 +316,8 @@ struct Graphics {
             o->outer->cls->name == names().make("Level")) {
             BspMesh bsp;
             if (!load_bsp(world.linker(), o, &bsp, &why)) throw std::runtime_error(o->path() + ": " + why);
+            me::BspLighting lighting(world.linker(), o, bsp, pages, charts,
+                                     [&](const MeLightMap& light) { prepare_planes(o, light); });
             for (const auto& d : bsp.draws)
                 section(n, bsp.indices, d.first_index, d.index_count, d.material, nullptr, false);
             n.bsp += bsp.triangles;

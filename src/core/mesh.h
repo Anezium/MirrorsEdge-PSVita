@@ -167,6 +167,10 @@ struct BspMesh {
     bool ok = false;
 };
 
+// v536 ModelComponent bindings, indexed by node in the owning level model.
+bool read_me_bsp_lightmaps(Linker& lk, Object* model, const BspMesh& bsp,
+                           std::vector<MeLightMap>* maps, std::string* error);
+
 // One ModelComponent element's cooked FLightMap2D, keyed by the BSP node whose
 // vertices it lights. `uv_scale`/`uv_bias` are the cooked CoordinateScale/Bias
 // that map the node's stored lightmap coordinate into the packed page.
@@ -209,10 +213,15 @@ struct BspSurfaceData {
     float shadow_map_scale = 0.0f;
 };
 
+// The v536 draw buffer has a fixed fan order. Collision uses plane-facing
+// triangles for one-sided floor and wall tests.
+enum class BspUse { Render, Collision };
+
 // Parses the UModel body; `pos` points at its FBoxSphereBounds.
 bool read_bsp_model(const uint8_t* data, size_t size, size_t pos, Package* pkg, Linker* lk,
-                    BspMesh* out, std::string* error);
-bool load_bsp(Linker& lk, Object* model, BspMesh* out, std::string* error);
+                    BspMesh* out, std::string* error, BspUse use = BspUse::Render);
+bool load_bsp(Linker& lk, Object* model, BspMesh* out, std::string* error,
+              BspUse use = BspUse::Render);
 
 // UE3 BSP texture coordinate of a world point: dot(P - Base, TextureU),
 // dot(P - Base, TextureV). The cooked vectors are per world unit; divide by

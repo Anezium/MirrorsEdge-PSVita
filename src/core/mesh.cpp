@@ -654,6 +654,40 @@ bool load_static_mesh(Linker& lk, Object* mesh, RenderMesh* out, std::string* er
     return load_lod0(d, n, pos, mesh->package, &lk, out, error);
 }
 
+namespace {
+bool skip_me_array(Reader& r, size_t stride) {
+    const auto n = r.u32();
+    if (!r.ok() || n > r.remaining() / stride) return false;
+    r.skip(stride * n);
+    return true;
+}
+
+// Static mesh LODs and BSP model elements use the same v536 coefficients.
+const char* read_me_coefficients(Linker& lk, Package& pkg, Reader& r, MeLightMap& lm) {
+    const bool atlas = lm.type == MeLightMap::Type::Atlas;
+    for (size_t i = 0; i < 4; ++i) {
+        if (atlas) {
+            auto* plane = lk.resolve(&pkg, r.i32());
+            if (!plane || !plane->cls || plane->cls->name != names().make("LightMapTexture2D"))
+                return "PC lightmap plane";
+            lm.planes[i] = plane;
+        }
+        for (float& scale : lm.scales[i]) {
+            scale = r.f32();
+            if (!std::isfinite(scale)) return "non-finite PC lightmap scale";
+        }
+    }
+    if (atlas) {
+        for (float& v : lm.uv_scale) v = r.f32();
+        for (float& v : lm.uv_bias) v = r.f32();
+        for (int k = 0; k < 2; ++k)
+            if (!std::isfinite(lm.uv_scale[k]) || !std::isfinite(lm.uv_bias[k]))
+                return "non-finite PC atlas UVs";
+    }
+    return r.ok() ? nullptr : "truncated PC lightmap coefficients";
+}
+}  // namespace
+
 bool read_me_lightmaps(Linker& lk, Object* component, std::vector<MeLightMap>* lods,
                        std::string* error) {
     if (!component || !component->package || !component->package->summary().is_me() || !lods)
@@ -670,12 +704,6 @@ bool read_me_lightmaps(Linker& lk, Object* component, std::vector<MeLightMap>* l
     const auto count = r.u32();
     if (!r.ok() || count > 3) return fail("PC lightmap LOD count");
     std::vector<MeLightMap> result(count);
-    auto skip_array = [&](size_t stride) {
-        const auto n = r.u32();
-        if (!r.ok() || n > r.remaining() / stride) return false;
-        r.skip(stride * n);
-        return true;
-    };
     auto samples = [&](auto& out) {
         const auto flags = r.u32(), n = r.u32(), size = r.u32(), offset = r.u32();
         if (!r.ok() || flags || n > 65536 || offset != uint64_t(base) + r.pos() ||
@@ -688,37 +716,17 @@ bool read_me_lightmaps(Linker& lk, Object* component, std::vector<MeLightMap>* l
         return true;
     };
     for (auto& lm : result) {
-        if (!skip_array(4) || !skip_array(4)) return fail("PC shadow arrays");
+        if (!skip_me_array(r, 4) || !skip_me_array(r, 4)) return fail("PC shadow arrays");
         const auto type = r.u32();
         if (!r.ok() || type > 2) return fail("PC lightmap type");
         lm.type = MeLightMap::Type(type);
         if (!type) continue;
-        if (!skip_array(16)) return fail("PC light GUIDs");
+        if (!skip_me_array(r, 16)) return fail("PC light GUIDs");
         if (type == 1 && (r.i32() != component->export_index + 1 || !samples(lm.directional)))
             return fail("PC vertex lightmap");
-        for (size_t i = 0; i < 4; ++i) {
-            if (type == 2) {
-                const auto ref = r.i32();
-                auto* plane = lk.resolve(&pkg, ref);
-                if (!plane || !plane->cls || plane->cls->name != names().make("LightMapTexture2D"))
-                    return fail("PC lightmap plane");
-                lm.planes[i] = plane;
-            }
-            for (float& scale : lm.scales[i]) {
-                scale = r.f32();
-                if (!std::isfinite(scale)) return fail("non-finite PC lightmap scale");
-            }
-        }
-        if (type == 1) {
-            if (!samples(lm.simple) || lm.simple.size() != lm.directional.size())
-                return fail("PC simple vertex lightmap");
-        } else {
-            for (float& v : lm.uv_scale) v = r.f32();
-            for (float& v : lm.uv_bias) v = r.f32();
-            for (int k = 0; k < 2; ++k)
-                if (!std::isfinite(lm.uv_scale[k]) || !std::isfinite(lm.uv_bias[k]))
-                    return fail("non-finite PC atlas UVs");
-        }
+        if (const char* why = read_me_coefficients(lk, pkg, r, lm)) return fail(why);
+        if (type == 1 && (!samples(lm.simple) || lm.simple.size() != lm.directional.size()))
+            return fail("PC simple vertex lightmap");
     }
     if (!r.ok() || r.remaining()) return fail("PC lightmap extent");
     *lods = std::move(result);
@@ -1126,7 +1134,7 @@ bool decode_bsp(const uint8_t* d, size_t n, size_t pos, Package* pkg, Linker* lk
 }  // namespace
 
 bool read_bsp_model(const uint8_t* data, size_t size, size_t pos, Package* pkg, Linker* lk,
-                    BspMesh* out, std::string* error) {
+                    BspMesh* out, std::string* error, BspUse use) {
     out->ok = false;
     BspRaw raw;
     if (!decode_bsp(data, size, pos, pkg, lk, &raw, error)) return false;
@@ -1228,16 +1236,16 @@ bool read_bsp_model(const uint8_t* data, size_t size, size_t pos, Package* pkg, 
                 v->u -= su;
                 v->v -= sv;
             }
-            // Match the BSP plane orientation: winding is clockwise when seen
-            // from the front in UE3, so a fan in vertex order is reversed if
-            // its geometric normal disagrees with the plane.
             const Vec3 ab{b.pos.x - a.pos.x, b.pos.y - a.pos.y, b.pos.z - a.pos.z};
             const Vec3 ac{c.pos.x - a.pos.x, c.pos.y - a.pos.y, c.pos.z - a.pos.z};
             const Vec3 nrm{ab.y * ac.z - ab.z * ac.y, ab.z * ac.x - ab.x * ac.z,
                            ab.x * ac.y - ab.y * ac.x};
             if (nrm.x * nrm.x + nrm.y * nrm.y + nrm.z * nrm.z < 1e-12f) continue;
-            if (nrm.x * plane_normal.x + nrm.y * plane_normal.y + nrm.z * plane_normal.z < 0.0f)
-                std::swap(b, c);
+            // v536 UModelComponent (01042a56) emits B, B+k, B+k-1. Even
+            // within a single node the sign against the plane can vary.
+            const bool reverse = (pc && use == BspUse::Render) ||
+                nrm.x * plane_normal.x + nrm.y * plane_normal.y + nrm.z * plane_normal.z < 0.0f;
+            if (reverse) std::swap(b, c);
             const uint32_t base_index = uint32_t(out->vertices.size());
             out->vertices.push_back(a);
             out->vertices.push_back(b);
@@ -1251,6 +1259,76 @@ bool read_bsp_model(const uint8_t* data, size_t size, size_t pos, Package* pkg, 
         if (draw.index_count) out->draws.push_back(draw);
     }
     out->ok = true;
+    return true;
+}
+
+bool read_me_bsp_lightmaps(Linker& lk, Object* model, const BspMesh& bsp,
+                           std::vector<MeLightMap>* maps, std::string* error) {
+    if (!maps || !model || !model->package || !model->package->summary().is_me() ||
+        model->export_index < 0 || !bsp.ok) return false;
+    auto& pkg = *model->package;
+    std::vector<MeLightMap> result(bsp.nodes);
+    std::vector<Object*> materials(bsp.nodes);
+    std::vector<uint8_t> assigned(bsp.nodes);
+    const auto component_class = names().make("ModelComponent");
+    for (auto* component : lk.objects()) {
+        if (!component || component->package != &pkg || !component->cls ||
+            component->cls->name != component_class || component->export_index < 0 ||
+            (component->flags & RF_ArchetypeObject)) continue;
+        Reader r;
+        std::vector<uint8_t> bytes;
+        if (!me_tail(*component, true, bytes, r, error)) return false;
+        auto fail = [&](const char* why) {
+            if (error) *error = component->path() + ": " + why + " at " + std::to_string(r.pos());
+            return false;
+        };
+        const auto ref = r.i32();
+        if (!r.ok()) return fail("truncated BSP model reference");
+        if (ref != model->export_index + 1) continue;
+        r.skip(4); // ZoneIndex
+        const auto count = r.u32();
+        if (!r.ok() || count > r.remaining() / 24) return fail("BSP element count");
+        std::vector<uint16_t> nodes;
+        for (uint32_t i = 0; i < count; ++i) {
+            MeLightMap light;
+            const auto type = r.u32();
+            if (type == 2) {
+                light.type = MeLightMap::Type::Atlas;
+                if (!skip_me_array(r, 16)) return fail("BSP light GUIDs");
+                if (const char* why = read_me_coefficients(lk, pkg, r, light)) return fail(why);
+            } else if (type) return fail("unsupported BSP lightmap type");
+            if (r.i32() != component->export_index + 1) return fail("BSP element owner");
+            auto* material = lk.resolve(&pkg, r.i32());
+            const auto n = r.u32();
+            if (!r.ok() || n > r.remaining() / 2) return fail("BSP node count");
+            for (uint32_t j = 0; j < n; ++j) {
+                const auto id = r.u16();
+                if (id >= bsp.nodes || assigned[id]) return fail("duplicate or invalid BSP node");
+                nodes.push_back(id);
+                assigned[id] = 1;
+                materials[id] = material;
+                result[id] = light;
+            }
+            if (!skip_me_array(r, 4) || !skip_me_array(r, 4)) return fail("BSP shadow arrays");
+        }
+        r.skip(2); // ComponentIndex
+        const auto n = r.u32();
+        if (!r.ok() || n != nodes.size() || r.remaining() != n * sizeof(uint16_t))
+            return fail("BSP component node count");
+        std::vector<uint16_t> declared(n);
+        for (auto& id : declared) id = r.u16();
+        std::sort(nodes.begin(), nodes.end());
+        std::sort(declared.begin(), declared.end());
+        if (nodes != declared) return fail("BSP element membership");
+    }
+    for (const auto& draw : bsp.draws) {
+        if (draw.node < 0 || size_t(draw.node) >= bsp.nodes || !assigned[draw.node] ||
+            materials[draw.node] != draw.material) {
+            if (error) *error = "missing or mismatched BSP binding for node " + std::to_string(draw.node);
+            return false;
+        }
+    }
+    *maps = std::move(result);
     return true;
 }
 
@@ -1359,7 +1437,7 @@ bool read_model_component_lightmaps(Linker& lk, Object* component,
     return true;
 }
 
-bool load_bsp(Linker& lk, Object* model, BspMesh* out, std::string* error) {
+bool load_bsp(Linker& lk, Object* model, BspMesh* out, std::string* error, BspUse use) {
     out->ok = false;
     if (!model || !model->package || model->export_index < 0) {
         if (error) *error = "model object has no export";
@@ -1372,7 +1450,7 @@ bool load_bsp(Linker& lk, Object* model, BspMesh* out, std::string* error) {
         if (!me_tail(*model, false, owned, r, error)) return false;
         *out = BspMesh{};
         out->name = names().str(model->name);
-        return read_bsp_model(owned.data(), owned.size(), r.pos(), &pkg, &lk, out, error);
+        return read_bsp_model(owned.data(), owned.size(), r.pos(), &pkg, &lk, out, error, use);
     }
     const uint8_t* d = nullptr;
     size_t n = 0;
@@ -1382,7 +1460,7 @@ bool load_bsp(Linker& lk, Object* model, BspMesh* out, std::string* error) {
         return false;
     }
     out->name = names().str(model->name);
-    return read_bsp_model(d, n, pos, &pkg, &lk, out, error);
+    return read_bsp_model(d, n, pos, &pkg, &lk, out, error, use);
 }
 
 }  // namespace amr

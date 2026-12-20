@@ -20,6 +20,63 @@
 
 using namespace amr::vita;
 
+TEST(me_sp00_bsp_material_winding_and_lightmap_bindings) {
+    using namespace amr;
+    const char* root = std::getenv("ME_DATA_ROOT");
+    if (!root) return;
+    MeRuntime runtime;
+    std::string error;
+    const bool ready = runtime.boot(root, "INT", [](const auto&) {}, MeRuntime::Use::OfflineCook);
+    CHECK(ready);
+    if (!ready) return;
+    auto& lk = runtime.linker;
+    Object* model = nullptr;
+    for (auto* object : lk.objects()) {
+        if (object && object->package && object->package->name() == "Tutorial_p" &&
+            object->export_index == 7113) model = object;
+    }
+    BspMesh render, body;
+    std::vector<MeLightMap> lights;
+    const bool loaded = model && load_bsp(lk, model, &render, &error) &&
+        load_bsp(lk, model, &body, &error, BspUse::Collision) &&
+        read_me_bsp_lightmaps(lk, model, render, &lights, &error);
+    CHECK(loaded);
+    if (!loaded) return;
+    CHECK_EQ(render.triangles, size_t(113));
+    CHECK_EQ(render.draws.size(), size_t(46));
+    CHECK_EQ(lights.size(), render.nodes);
+    CHECK(render.indices == body.indices);
+    CHECK_EQ(render.vertices.size(), body.vertices.size());
+    const auto& lm = lights.at(3);
+    CHECK(lm.type == MeLightMap::Type::Atlas);
+    for (int i = 0; i < 4; ++i) CHECK(lm.planes[i] == lk.resolve(model->package, 3762 + i));
+    CHECK_NEAR(lm.uv_scale[0], .265625, 1.e-7);
+    CHECK_NEAR(lm.uv_scale[1], .203125, 1.e-7);
+    CHECK_NEAR(lm.uv_bias[0], .00048828125, 1.e-7);
+    CHECK_NEAR(lm.uv_bias[1], .50048828125, 1.e-7);
+
+    size_t lit = 0;
+    for (const auto& draw : render.draws) {
+        if (lights.at(draw.node).type == MeLightMap::Type::Atlas) ++lit;
+    }
+    CHECK_EQ(lit, size_t(18));
+    // The native triangle fan winds opposite the plane for every tutorial face.
+    // Physics keeps its plane-facing triangles, with identical positions.
+    for (size_t t = 0; t < render.triangles; ++t) {
+        for (size_t i = 0; i < 3; ++i) {
+            const auto& a = render.vertices.at(3*t + i);
+            const auto& b = body.vertices.at(3*t + (i == 0 ? 0 : 3-i));
+            CHECK(a.pos.x == b.pos.x && a.pos.y == b.pos.y && a.pos.z == b.pos.z);
+            CHECK(a.u2 == b.u2 && a.v2 == b.v2);
+        }
+    }
+    // A material mismatch must not leak a partially reassigned atlas.
+    render.draws.at(0).material = nullptr;
+    CHECK(!read_me_bsp_lightmaps(lk, model, render, &lights, &error));
+    CHECK(!error.empty());
+    CHECK(lights.at(3).type == MeLightMap::Type::Atlas);
+}
+
 // Sample one point per 16x16 world units on the horizontal roof surfaces
 // under the qualification cameras. This is not a visibility/frame histogram.
 TEST(me_sp00_roof_irradiance_and_display_histogram) {

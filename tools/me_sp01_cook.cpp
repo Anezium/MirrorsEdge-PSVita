@@ -505,18 +505,23 @@ struct Cook {
             scene.bindings.push_back(std::move(binding));
         }
         if (light && light->type == MeLightMap::Type::Atlas) {
-            for (int i = 0; i < 3; ++i) {
-                auto* plane = light->planes[i];
-                if (planes.insert(plane).second &&
-                    !write_vita_texture(source(plane, 0), (assets / asset_name(plane)).string(), &why))
-                    throw std::runtime_error(why);
-            }
+            prepare_planes(*light);
             const int binding = pages.append(scene, *light, asset->path() + " UV" +
                 std::to_string(channel) + " " + obj->path(), first_vertex);
             for (size_t j = first_draw; j < scene.draws.size(); ++j) scene.draws[j].lightmap_index = binding;
             ++atlas_lit;
         }
         ++placed;
+    }
+
+    void prepare_planes(const MeLightMap& light) {
+        std::string why;
+        for (int i = 0; i < 3; ++i) {
+            auto* plane = light.planes[i];
+            if (planes.insert(plane).second &&
+                !write_vita_texture(source(plane, 0), (assets / asset_name(plane)).string(), &why))
+                throw std::runtime_error(why);
+        }
     }
 
     void collect(Object* obj) {
@@ -530,8 +535,12 @@ struct Cook {
             BspMesh bsp;
             std::string why;
             if (!load_bsp(lk, obj, &bsp, &why)) throw std::runtime_error(obj->path() + ": " + why);
-            for (const auto& d : bsp.draws)
-                emit(obj->package->name(), bsp.vertices, bsp.indices, d.first_index, d.index_count, d.material, nullptr);
+            BspLighting lighting(lk, obj, bsp, pages, scene, [&](const MeLightMap& light) { prepare_planes(light); });
+            for (const auto& d : bsp.draws) {
+                emit(obj->package->name(), bsp.vertices, bsp.indices, d.first_index, d.index_count,
+                     d.material, nullptr, &lighting.lights.at(d.node), 1);
+                scene.draws.back().lightmap_index = lighting.bindings.at(d.node);
+            }
             ++models;
             bsp_faces += int(bsp.triangles);
         }

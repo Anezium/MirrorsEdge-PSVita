@@ -863,7 +863,7 @@ bool parse_bsp(Linker& lk, Object* model, CollisionGeometry* geom, CollisionStat
     Package& pkg = *model->package;
     if (pkg.summary().is_me()) {
         BspMesh bsp;
-        if (!load_bsp(lk, model, &bsp, nullptr)) { ++*bad; return false; }
+        if (!load_bsp(lk, model, &bsp, nullptr, BspUse::Collision)) { ++*bad; return false; }
         const auto before = geom->triangle_count();
         for (size_t i = 0; i < bsp.indices.size(); i += 3) {
             auto position = [&](size_t k) { return bsp.vertices[bsp.indices[i + k]].pos; };
