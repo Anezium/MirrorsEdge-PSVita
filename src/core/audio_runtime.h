@@ -32,25 +32,6 @@ class World;
 class Vm;
 struct Object;
 
-// One converted wave from audio-manifest.txt.
-struct AudioAsset {
-    std::string package;
-    std::string object;   // path inside the package
-    std::string codec;    // "ima" or "vorbis"
-    std::string file;     // path relative to the asset directory
-    std::string category;
-    int sample_rate = 0;
-    int channels = 0;
-    uint32_t frames = 0;
-    uint32_t bytes = 0;
-    uint32_t loop_begin = 0;
-    uint32_t loop_length = 0;
-    float volume = 1.0f;
-    float pitch = 1.0f;
-
-    std::string key() const { return package + "|" + object; }
-};
-
 // One resolved wave leaf of a cue graph.
 struct AudioLeaf {
     std::string asset_key;
@@ -195,7 +176,8 @@ public:
     bool configure_output(bool threaded, OutputSink sink);
     void flush_output();
     void shutdown_output();
-    void set_output_sink(OutputSink sink);
+    using OutputReserve = std::function<uint32_t(uint32_t)>;
+    void set_output_sink(OutputSink sink, OutputReserve reserve = {});
     void set_capture(bool on);
     const std::vector<int16_t>& captured() const;
     void clear_capture();
@@ -281,6 +263,9 @@ private:
     double sample_accum_ = 0.0, pause_sample_accum_ = 0.0;
     uint64_t frame_counter_ = 0;
     AudioRandom rng_;
+    friend class AudioRuntime;
+    std::shared_ptr<AudioBank> bank_;
+    std::shared_ptr<AudioPrefetch> warm_;
     std::map<std::string, const Asset*> assets_;
     // Immutable assets outlive every queued or playing voice. Only the game
     // thread accesses the registry; the mixer reads the published assets.
@@ -406,7 +391,7 @@ public:
     void tick(float dt, bool paused = false);
     void remove_level(const std::unordered_set<Object*>& removed);
     void set_listener(const Vec3& position, float yaw, float pitch);
-    void set_output_sink(AudioMixer::OutputSink sink);
+    void set_output_sink(AudioMixer::OutputSink sink, AudioMixer::OutputReserve reserve = {});
     // Game-thread notification; does not replace the mixer's finish callbacks.
     void set_voice_observer(std::function<void(const AudioMixer::Event&)> fn) {
         voice_observer_ = std::move(fn);
@@ -511,7 +496,8 @@ private:
     std::map<uint32_t, Binding> bindings_;
     std::vector<uint32_t> deferred_finishes_;
     bool paused_ = false;
-    std::map<std::string, AudioAsset> assets_;
+    mutable std::map<std::string, AudioAsset> assets_;
+    const AudioAsset* asset_by_key(const std::string& key) const;
     std::set<std::string> loaded_assets_;
     std::vector<std::string> trace_lines_;
     AudioRuntimeStats stats_;

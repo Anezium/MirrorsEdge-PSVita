@@ -1,6 +1,17 @@
 // Audio data model: SoundNodeWave cooked payloads, SoundCue graphs and the
 // first level's audio inventory. See audio_data.h for the format notes.
 #include "audio_data.h"
+#include "body_blob.h"
+#include "lz_block.h"
+#include <cerrno>
+#ifdef __vita__
+#include <psp2/io/fcntl.h>
+#else
+#include <lz4hc.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <fstream>
+#endif
 
 #include <algorithm>
 #include <cctype>
@@ -1326,5 +1337,312 @@ const AudioCueInfo* AudioInventory::cue_by_path(const std::string& pkg,
         if (c.package == pkg && c.path == path) return &c;
     return nullptr;
 }
+
+
+// VAP1 little endian. Header: magic, LZ4 bytes, payload bytes, CRC32 of
+// the uncompressed index, uncompressed index bytes. Only the index uses LZ4.
+// Index: wave and cue counts, then sorted length-prefixed key/record pairs.
+// Wave records contain ten words (see audio_write_bank). Cue records hold
+// indices into the sorted wave table so warming never scans linker objects.
+namespace {
+constexpr uint32_t header_bytes = 20, max_index = 4 << 20, max_wave = 16 << 20;
+constexpr const char* categories[] = {"sfx", "dialogue", "music", "ambience"};
+uint32_t word(const uint8_t* p) {
+    return p[0] | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24;
+}
+float scalar(const uint8_t* p) {
+    uint32_t bits = word(p);
+    float v;
+    std::memcpy(&v, &bits, sizeof v);
+    return v;
+}
+}  // namespace
+
+struct AudioBank::Stream {
+    uint32_t payload_offset = 0, payload_bytes = 0;
+#ifdef __vita__
+    int fd = -1;
+    ~Stream() { if (fd >= 0) sceIoClose(fd); }
+    bool open(const char* path, bool& missing) {
+        fd = sceIoOpen(path, SCE_O_RDONLY, 0);
+        missing = fd == int(0x80010002u); // SCE ENOENT
+        return fd >= 0;
+    }
+    int64_t size() const { return sceIoLseek(fd, 0, SCE_SEEK_END); }
+#else
+    int fd = -1;
+    ~Stream() { if (fd >= 0) close(fd); }
+    bool open(const char* path, bool& missing) {
+        fd = ::open(path, O_RDONLY);
+        missing = fd < 0 && errno == ENOENT;
+        return fd >= 0;
+    }
+    int64_t size() const { return lseek(fd, 0, SEEK_END); }
+#endif
+    bool read(uint8_t* data, uint32_t n, uint32_t at) const {
+        while (n) {
+#ifdef __vita__
+            const auto got = sceIoPread(fd, data, n, at);
+#else
+            const auto got = pread(fd, data, n, at);
+            if (got < 0 && errno == EINTR) continue;
+#endif
+            if (got <= 0 || uint32_t(got) > n) return false;
+            data += got;
+            at += uint32_t(got);
+            n -= uint32_t(got);
+        }
+        return true;
+    }
+};
+
+std::shared_ptr<AudioBank> AudioBank::open(const std::string& path, std::string& error) {
+    auto bank = std::make_shared<AudioBank>();
+    bank->stream_ = std::make_shared<Stream>();
+    auto& file = bank->stream_;
+    bool missing = false;
+    error.clear();
+    if (!file->open(path.c_str(), missing)) {
+        if (!missing) error = "cannot open " + path;
+        return {};
+    }
+    error = "invalid VAP1 index or size in " + path;
+    uint8_t header[header_bytes];
+    if (!file->read(header, sizeof header, 0) || std::memcmp(header, "VAP1", 4)) return {};
+    const uint32_t packed = word(header + 4), bytes = word(header + 8), n = word(header + 16);
+    if (n < 8 || n > max_index || !packed || packed > max_index || bytes > INT32_MAX ||
+        file->size() != int64_t(header_bytes + packed) + bytes) return {};
+    file->payload_offset = header_bytes + packed;
+    file->payload_bytes = bytes;
+    bank->index_.resize(n);
+    std::vector<uint8_t> block(packed);
+    if (!file->read(block.data(), packed, header_bytes) ||
+        !lz4_block_decode(block.data(), packed, bank->index_.data(), n) ||
+        body_blob_crc32(bank->index_.data(), n) != word(header + 12)) return {};
+    const auto* p = bank->index_.data();
+    const auto* end = p + n;
+    const uint32_t waves = word(p), cues = word(p + 4);
+    if (!waves || waves > 32768 || cues > 32768) return {};
+    p += 8;
+    bank->waves_.reserve(waves);
+    bank->cues_.reserve(cues);
+    for (uint32_t i = 0; i < waves + cues; ++i) {
+        if (end - p < 4) return {};
+        const auto len = word(p);
+        p += 4;
+        if (!len || len > 1024 || size_t(end - p) < len) return {};
+        std::string_view key(reinterpret_cast<const char*>(p), len);
+        p += len;
+        auto& rows = i < waves ? bank->waves_ : bank->cues_;
+        if ((!rows.empty() && key <= rows.back().key) || key.find('\0') != key.npos) return {};
+        rows.push_back({key, p});
+        if (i < waves) {
+            const size_t bar = key.find('|');
+            if (!bar || bar == key.npos || bar + 1 == len || end - p < 40) return {};
+            const auto off = word(p), size = word(p+4), rate = word(p+12);
+            const auto format = word(p+16), channels = format & 255, frames = word(p+20);
+            const auto start = word(p+24), loop = word(p+28);
+            if (off > bytes || size > bytes - off || size > max_wave ||
+                rate < 8000 || rate > 48000 || !channels || channels > 2 ||
+                (format >> 8) >= std::size(categories) || !frames || frames > 33554432 ||
+                ima_encoded_size(frames, channels) != size || start > frames || loop > frames - start ||
+                !std::isfinite(scalar(p+32)) || scalar(p+32) < 0 ||
+                !std::isfinite(scalar(p+36)) || scalar(p+36) <= 0) return {};
+            p += 40;
+        } else {
+            if (end - p < 4) return {};
+            const auto count = word(p);
+            p += 4;
+            if (count > waves || size_t(end - p) < 4 * count) return {};
+            for (uint32_t j = 0; j < count; ++j, p += 4)
+                if (word(p) >= waves) return {};
+        }
+    }
+    if (p != end) return {};
+    error.clear();
+    return bank;
+}
+
+bool AudioBank::find(std::string_view key, AudioAsset* out) const {
+    auto it = std::lower_bound(waves_.begin(), waves_.end(), key,
+                               [](const Row& row, auto k) { return row.key < k; });
+    if (it == waves_.end() || it->key != key) return false;
+    if (!out) return true;
+    const auto* p = it->fields;
+    const auto bar = key.find('|');
+    out->package = key.substr(0, bar);
+    out->object = key.substr(bar + 1);
+    out->codec = "ima";
+    out->file.clear();
+    out->offset = word(p);
+    out->bytes = word(p+4);
+    out->crc = word(p+8);
+    out->sample_rate = word(p+12);
+    out->channels = word(p+16) & 255;
+    out->category = categories[word(p+16) >> 8];
+    out->frames = word(p+20);
+    out->loop_begin = word(p+24);
+    out->loop_length = word(p+28);
+    out->volume = scalar(p+32);
+    out->pitch = scalar(p+36);
+    return true;
+}
+
+bool AudioBank::cue(std::string_view label, std::vector<std::string>& keys) const {
+    auto it = std::lower_bound(cues_.begin(), cues_.end(), label,
+                               [](const Row& row, auto k) { return row.key < k; });
+    if (it == cues_.end() || it->key != label) return false;
+    const auto* p = it->fields;
+    for (uint32_t i = 0; i < word(p); ++i)
+        keys.emplace_back(waves_[word(p + 4 + 4*i)].key);
+    return true;
+}
+
+bool AudioBank::read(const AudioAsset& a, std::vector<uint8_t>& data,
+                     const std::function<bool()>& cancelled) const {
+    data.clear();
+    if (!stream_ || !a.bytes || a.bytes > max_wave || a.offset > stream_->payload_bytes ||
+        a.bytes > stream_->payload_bytes - a.offset) return false;
+    // Keep partial or corrupt samples private. Dropping the temporary
+    // also releases the allocation when the prefetch owner cancels a wave.
+    std::vector<uint8_t> buffer;
+    uint32_t crc = 0;
+    for (uint32_t pos = 0; pos < a.bytes;) {
+        if (cancelled && cancelled()) return false;
+        const auto n = std::min(65536u, a.bytes - pos);
+        if (!pos) buffer.reserve(a.bytes);
+        buffer.resize(pos + n);
+        if (!stream_->read(buffer.data() + pos, n, stream_->payload_offset + a.offset + pos))
+            return false;
+        crc = body_blob_crc32(buffer.data() + pos, n, crc);
+        pos += n;
+    }
+    if (crc != a.crc) return false;
+    data.swap(buffer);
+    return true;
+}
+
+#ifndef __vita__
+bool audio_write_bank(const std::string& path, const std::vector<AudioAsset>& waves,
+                      const std::vector<AudioCueInfo>& cues, const std::vector<uint8_t>& data) {
+    if (waves.empty()) return false;
+    std::map<std::string, size_t> order;
+    for (size_t i = 0; i < waves.size(); ++i)
+        if (!order.emplace(waves[i].key(), i).second) return false;
+    std::map<std::string, const AudioCueInfo*> labels;
+    for (const auto& c : cues)
+        if (!c.waves.empty() && !labels.emplace(c.package + "." + c.path, &c).second) return false;
+    std::vector<uint8_t> index;
+    auto put = [&](uint32_t x) {
+        for (int i = 0; i < 4; ++i) index.push_back(uint8_t(x >> (8*i)));
+    };
+    auto key = [&](const std::string& s) {
+        put(s.size());
+        index.insert(index.end(), s.begin(), s.end());
+    };
+    auto number = [&](float f) {
+        uint32_t bits;
+        std::memcpy(&bits, &f, sizeof bits);
+        put(bits);
+    };
+    put(waves.size());
+    put(labels.size());
+    std::vector<uint32_t> ids(waves.size());
+    uint32_t id = 0;
+    for (const auto& [name, i] : order) {
+        ids[i] = id++;
+        const auto& a = waves[i];
+        auto cat = std::find(std::begin(categories), std::end(categories), a.category);
+        if (cat == std::end(categories) || a.offset > data.size() || a.bytes > data.size() - a.offset)
+            return false;
+        key(name);
+        put(a.offset); put(a.bytes); put(body_blob_crc32(data.data()+a.offset, a.bytes));
+        put(a.sample_rate); put(a.channels | ((cat - categories) << 8)); put(a.frames);
+        put(a.loop_begin); put(a.loop_length); number(a.volume); number(a.pitch);
+    }
+    for (const auto& [name, c] : labels) {
+        key(name);
+        put(c->waves.size());
+        for (int i : c->waves) {
+            if (size_t(i) >= ids.size()) return false;
+            put(ids[i]);
+        }
+    }
+    if (data.size() > INT32_MAX || index.size() > max_index) return false;
+    std::vector<char> packed(LZ4_compressBound(int(index.size())));
+    const int size = LZ4_compress_HC(reinterpret_cast<const char*>(index.data()), packed.data(),
+                                     int(index.size()), int(packed.size()), 12);
+    if (size <= 0 || uint32_t(size) > max_index) return false;
+    const auto crc = body_blob_crc32(index.data(), index.size());
+    const auto decoded = index.size();
+    index.clear();
+    put(0x31504156); put(size); put(data.size()); put(crc); put(decoded);
+    std::ofstream out(path, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(index.data()), index.size());
+    out.write(packed.data(), size);
+    out.write(reinterpret_cast<const char*>(data.data()), data.size());
+    out.close();
+    return bool(out);
+}
+
+static bool voice_or_effect(const AudioWaveInfo& w) {
+    if (w.category != "sfx" && w.category != "dialogue") return false;
+    // Some unreferenced forced exports have no group and default to SFX.
+    const auto name = NameTable::lower(w.path);
+    return name.rfind("a_ambience_", 0) != 0 && name.rfind("a_m_", 0) != 0 &&
+           name.find(".music.") == std::string::npos;
+}
+
+// Offline 24 kHz voice/effect profile. A windowed sinc low pass before
+// decimation keeps high frequency content from aliasing into the voice band.
+void resample_mono(AudioWaveInfo& w, std::vector<int16_t>& pcm) {
+    constexpr int target = 24000, radius = 24, phases = 320;
+    constexpr double pi = 3.141592653589793;
+    if (w.channels != 1 || w.sample_rate <= target || !voice_or_effect(w)) return;
+    const double cutoff = 0.94 * std::min(1., double(target) / w.sample_rate);
+    static std::map<int, std::vector<float>> tables;
+    auto& taps = tables[w.sample_rate];
+    if (taps.empty()) {
+        for (int j = 0; j < phases; ++j) {
+            double sum = 0;
+            for (int k = 1-radius; k <= radius; ++k) {
+                const double x = pi * (k - double(j)/phases);
+                const double sinc = x == 0 ? cutoff : std::sin(x*cutoff)/x;
+                const double tap = sinc * (0.5 + 0.5 * std::cos(x/radius));
+                taps.push_back(float(tap));
+                sum += tap;
+            }
+            for (size_t i = taps.size()-2*radius; i < taps.size(); ++i) taps[i] /= sum;
+        }
+    }
+    const auto scale = [&](uint32_t n) {
+        return uint32_t((uint64_t(n)*target + w.sample_rate/2) / w.sample_rate);
+    };
+    std::vector<int16_t> dst(std::max(1u, scale(w.pcm_frames)));
+    for (size_t i = 0; i < dst.size(); ++i) {
+        const uint64_t t = uint64_t(i) * w.sample_rate;
+        const int base = int(t / target);
+        const auto* tap = taps.data() + (t % target * phases / target) * 2 * radius;
+        double sample = 0;
+        for (int k = 1-radius; k <= radius; ++k)
+            sample += *tap++ * pcm[std::clamp(base+k, 0, int(pcm.size())-1)];
+        dst[i] = int16_t(std::clamp(std::lround(sample), -32768L, 32767L));
+    }
+    const auto end = scale(w.xma.loop_begin + w.xma.loop_length);
+    w.xma.loop_begin = scale(w.xma.loop_begin);
+    w.xma.loop_length = end - w.xma.loop_begin;
+    w.sample_rate = target;
+    w.pcm_frames = uint32_t(dst.size());
+    pcm.swap(dst);
+}
+
+void audio_cook_channels(AudioWaveInfo& w, std::vector<int16_t>& pcm) {
+    if (w.channels != 2 || !voice_or_effect(w)) return;
+    for (size_t i = 0; i < pcm.size()/2; ++i)
+        pcm[i] = int16_t((int32_t(pcm[2*i]) + pcm[2*i+1]) / 2);
+    pcm.resize(pcm.size()/2);
+    w.channels = 1;
+}
+#endif
 
 }  // namespace amr

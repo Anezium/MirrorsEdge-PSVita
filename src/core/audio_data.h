@@ -21,6 +21,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
+#include <string_view>
 #include <map>
 #include <string>
 #include <vector>
@@ -28,6 +30,27 @@
 #include "names.h"
 
 namespace amr {
+
+// One converted wave from VAP1 or audio-manifest.txt.
+struct AudioAsset {
+    std::string package;
+    std::string object;   // path inside the package
+    std::string codec;    // "ima" or "vorbis"
+    std::string file;     // path relative to the asset directory
+    std::string category;
+    int sample_rate = 0;
+    int channels = 0;
+    uint32_t frames = 0;
+    uint32_t bytes = 0;
+    uint32_t loop_begin = 0;
+    uint32_t loop_length = 0;
+    float volume = 1.0f;
+    float pitch = 1.0f;
+
+    uint32_t offset = 0, crc = 0; // VAP1 only
+
+    std::string key() const { return package + "|" + object; }
+};
 
 class Linker;
 struct Object;
@@ -308,5 +331,37 @@ std::string audio_manifest_header();
 
 // Text tree of one cue, used in the converter report and docs.
 std::string audio_cue_tree(const AudioCueInfo& cue, const AudioInventory& inv);
+
+
+// Sorted, immutable index. Payloads stay on disk until requested.
+class AudioBank {
+public:
+    AudioBank() = default;
+    // Row keys and field pointers refer directly to index_.
+    AudioBank(const AudioBank&) = delete;
+    AudioBank& operator=(const AudioBank&) = delete;
+    AudioBank(AudioBank&&) = delete;
+    AudioBank& operator=(AudioBank&&) = delete;
+    static std::shared_ptr<AudioBank> open(const std::string& path, std::string& error);
+    size_t size() const { return waves_.size(); }
+    bool find(std::string_view key, AudioAsset* out = nullptr) const;
+    bool cue(std::string_view label, std::vector<std::string>& keys) const;
+    bool read(const AudioAsset& asset, std::vector<uint8_t>& data,
+              const std::function<bool()>& cancelled = {}) const;
+private:
+    struct Row { std::string_view key; const uint8_t* fields; };
+    std::vector<uint8_t> index_;
+    std::vector<Row> waves_, cues_;
+    struct Stream;
+    std::shared_ptr<Stream> stream_;
+};
+
+#ifndef __vita__
+// Payload offsets in the input are relative to the start of the data blob.
+bool audio_write_bank(const std::string& path, const std::vector<AudioAsset>& waves,
+                      const std::vector<AudioCueInfo>& cues, const std::vector<uint8_t>& data);
+void audio_cook_channels(AudioWaveInfo& wave, std::vector<int16_t>& pcm);
+void resample_mono(AudioWaveInfo& wave, std::vector<int16_t>& pcm);
+#endif
 
 }  // namespace amr

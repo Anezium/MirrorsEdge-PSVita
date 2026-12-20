@@ -52,6 +52,7 @@ public:
     void shutdown();
 
 private:
+    void install_live_sink(AudioRuntime& audio);
     bool bound() const { return runtime_ && runtime_ == audio_instance(); }
     AudioRuntimeOptions previous_;
     AudioRuntime* runtime_ = nullptr;

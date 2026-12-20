@@ -7,12 +7,22 @@
 
 namespace amr {
 
+class AudioBank;
+struct AudioAsset;
+
 // Optional, one-shot IMA reads. Only the scenario owner calls this interface.
 // The worker has no world, mixer or script references.
 class AudioPrefetch {
 public:
     // Returns null without starting a thread for a missing or invalid W1 plan.
     static std::shared_ptr<AudioPrefetch> start(const std::string& directory);
+    // A VAP1 plan reserves budget, not buffers. The worker allocates each
+    // wave on demand, using the shared file handle for positional reads.
+    static constexpr uint32_t kMaxBankWarm = 16 * 1024 * 1024;
+    static std::shared_ptr<AudioPrefetch> start_bank(std::shared_ptr<AudioBank> bank,
+                                                     std::vector<AudioAsset> assets);
+    uint32_t reserved() const;
+    bool contains(const std::string& path) const;
     ~AudioPrefetch();
     AudioPrefetch(const AudioPrefetch&) = delete;
     AudioPrefetch& operator=(const AudioPrefetch&) = delete;

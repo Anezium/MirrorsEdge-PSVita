@@ -1,4 +1,9 @@
 #include <algorithm>
+#include <chrono>
+#include <thread>
+#include <type_traits>
+#include <fstream>
+#include "temp_dir.h"
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -366,5 +371,271 @@ TEST(me_audio_sp01_rooftop_uses_resident_waves_after_intro) {
             CHECK_EQ(audio->mixer().encoded_bytes(), resident);
         }
         CHECK_EQ(audio->stats().errors, 0);
+    }
+}
+
+TEST(me_audio_vap_roundtrip_lazy_preload_and_loose_fallback) {
+    amrtest::TempDir dir("me-vap-XXXXXX");
+    const auto path = dir.path + "/audio.vap";
+    std::string error;
+    Linker lk;
+    Vm vm(lk);
+    World world(lk, vm);
+    AudioRuntimeOptions opts;
+    opts.asset_dir = dir.path;
+    std::ofstream(dir.path + "/audio-manifest.txt")
+        << "wave\tTest\tLoose\tima\t48000\t1\t512\t260\tunused.ima\tsfx\t0\t0\t1\t1\n";
+    {
+        AudioRuntime loose(lk, world, vm);
+        CHECK(loose.initialize(opts, &error));
+        CHECK(loose.mixer().has_asset("Test|Loose"));
+    }
+    std::vector<uint8_t> data;
+    std::vector<int16_t> pcm(513, 4000);
+    CHECK(ima_encode(pcm.data(), pcm.size(), 1, &data));
+    AudioAsset wave{"Test", "Voice", "ima", {}, "dialogue", 24000, 1, 513,
+                    uint32_t(data.size()), 12, 501, .5f, 1.25f};
+    auto alias = wave;
+    alias.object = "Alias";
+    AudioCueInfo cue;
+    cue.package = "Test";
+    cue.path = "Spoken";
+    cue.waves = {0};
+    static_assert(!std::is_copy_constructible_v<AudioBank> && !std::is_move_constructible_v<AudioBank>);
+    CHECK(!audio_write_bank(path, {}, {}, data));
+    CHECK(audio_write_bank(path, {wave, alias}, {cue}, data));
+    {
+        auto bank = AudioBank::open(path, error);
+        CHECK(bank && error.empty());
+        if (!bank) return;
+        AudioAsset loaded;
+        loaded.file = "stale.ima";
+        CHECK(bank->find(wave.key(), &loaded));
+        CHECK(loaded.file.empty());
+        CHECK_EQ(loaded.channels, 1);
+        CHECK_EQ(loaded.sample_rate, 24000);
+        CHECK_EQ(loaded.frames, 513u);
+        CHECK_EQ(loaded.loop_begin, 12u);
+        CHECK_EQ(loaded.loop_length, 501u);
+        CHECK_EQ(loaded.volume, .5f);
+        CHECK_EQ(loaded.pitch, 1.25f);
+        CHECK(loaded.category == "dialogue");
+        std::vector<std::string> keys;
+        CHECK(bank->cue("Test.Spoken", keys));
+        CHECK(keys.size() == 1 && keys.front() == wave.key());
+        std::vector<uint8_t> copy;
+        CHECK(bank->read(loaded, copy) && copy == data);
+        for (bool threaded : {false, true}) {
+            opts.threaded = threaded;
+            AudioRuntime runtime(lk, world, vm);
+            CHECK(runtime.initialize(opts, &error));
+            CHECK_EQ(runtime.stats().assets, 2);
+            CHECK(!runtime.mixer().has_asset("Test|Loose"));
+            CHECK(runtime.mixer().has_asset(alias.key()));
+            CHECK_EQ(runtime.mixer().encoded_bytes(), 0u);
+            runtime.preload_optional_cues({"Test.Spoken"});
+            CHECK_EQ(runtime.mixer().encoded_bytes(), data.size());
+            runtime.preload_optional_cues({"Test.Spoken"});
+            CHECK_EQ(runtime.mixer().encoded_bytes(), data.size());
+            CHECK_EQ(runtime.stats().errors, 0);
+        }
+    }
+    auto flip = [&](size_t at) {
+        std::fstream f(path, std::ios::in | std::ios::out | std::ios::binary);
+        f.seekg(at);
+        const int c = f.get();
+        CHECK(c != EOF);
+        f.seekp(at);
+        f.put(char(c ^ 1));
+    };
+    flip(std::filesystem::file_size(path) - 1);
+    opts.threaded = false;
+    {
+        AudioRuntime corrupt(lk, world, vm);
+        CHECK(corrupt.initialize(opts, &error));
+        corrupt.preload_optional_cues({"Test.Spoken"});
+        CHECK_EQ(corrupt.stats().errors, 1);
+        CHECK_EQ(corrupt.mixer().encoded_bytes(), 0u);
+    }
+    for (size_t pos : {0, 4, 8, 12, 16, 24}) {
+        flip(pos);
+        AudioRuntime corrupt(lk, world, vm);
+        CHECK(!corrupt.initialize(opts, &error));
+        CHECK(!error.empty());
+        flip(pos);
+    }
+    wave.loop_length = 502;
+    CHECK(audio_write_bank(path, {wave}, {cue}, data));
+    CHECK(!AudioBank::open(path, error));
+    std::filesystem::resize_file(path, 8);
+    CHECK(!AudioBank::open(path, error));
+}
+
+TEST(me_audio_mono_dialogue_and_sfx_keep_stereo_beds) {
+    const std::vector<int16_t> stereo{32767,32767, -32768,-32768, 200,-100, -90,90};
+    for (std::string category : {"sfx", "dialogue", "music", "ambience"}) {
+        AudioWaveInfo w;
+        w.channels = 2;
+        w.category = category;
+        auto pcm = stereo;
+        audio_cook_channels(w, pcm);
+        if (category == "sfx" || category == "dialogue") {
+            CHECK_EQ(w.channels, 1);
+            CHECK(pcm == std::vector<int16_t>({32767, -32768, 50, 0}));
+        } else {
+            CHECK_EQ(w.channels, 2);
+            CHECK(pcm == stereo);
+        }
+    }
+}
+
+TEST(me_audio_cook_native_rates_and_forced_exports) {
+    for (const char* category : {"sfx", "dialogue"}) {
+        for (int rate : {8000, 22050, 24000, 32000, 44100, 48000}) {
+            AudioWaveInfo w;
+            w.channels = 1;
+            w.category = category;
+            w.sample_rate = rate;
+            w.pcm_frames = rate;
+            w.xma.loop_begin = rate / 4;
+            w.xma.loop_length = rate / 2;
+            std::vector<int16_t> pcm(rate, -1234);
+            resample_mono(w, pcm);
+            const auto target = std::min(rate, 24000);
+            CHECK_EQ(w.sample_rate, target);
+            CHECK_EQ(w.pcm_frames, unsigned(target));
+            CHECK_EQ(w.xma.loop_begin, unsigned(target / 4));
+            CHECK_EQ(w.xma.loop_length, unsigned(target / 2));
+            CHECK(pcm == std::vector<int16_t>(target, -1234));
+        }
+    }
+    for (const char* path : {"A_Ambience_Wind.Gust", "A_M_Menu.Loop", "Track.Music.Intro"}) {
+        for (int channels : {1, 2}) {
+            AudioWaveInfo w;
+            w.category = "sfx";
+            w.path = path;
+            w.channels = channels;
+            w.sample_rate = 48000;
+            w.pcm_frames = 256;
+            std::vector<int16_t> pcm(256 * channels, 123);
+            audio_cook_channels(w, pcm);
+            resample_mono(w, pcm);
+            CHECK_EQ(w.channels, channels);
+            CHECK_EQ(w.sample_rate, 48000);
+            CHECK_EQ(w.pcm_frames, 256u);
+            CHECK(pcm == std::vector<int16_t>(256 * channels, 123));
+        }
+    }
+}
+
+TEST(me_audio_vap_chunk_cancellation_and_prefetch_accounting) {
+    amrtest::TempDir dir("me-warm-XXXXXX");
+    const auto path = dir.path + "/audio.vap";
+    constexpr uint32_t size = 260 * 30000;
+    AudioAsset wave{"Test", "Voice", "ima", {}, "dialogue", 24000, 1, 512 * 30000, size};
+    auto next = wave;
+    next.object = "Next";
+    std::vector<uint8_t> data(size);
+    CHECK(audio_write_bank(path, {wave, next}, {}, data));
+    std::string error;
+    auto bank = AudioBank::open(path, error);
+    CHECK(bank);
+    if (!bank) return;
+    CHECK(bank->find("Test|Voice", &wave));
+    CHECK(bank->find("Test|Next", &next));
+    std::vector<uint8_t> copy{42};
+    int calls = 0;
+    CHECK(!bank->read(wave, copy, [&] { return ++calls == 3; }));
+    CHECK_EQ(calls, 3);
+    CHECK(copy.empty());
+    CHECK(bank->read(wave, copy) && copy == data);
+    auto invalid = wave;
+    invalid.crc ^= 1;
+    CHECK(!bank->read(invalid, copy));
+    CHECK(copy.empty());
+    auto empty = wave;
+    empty.bytes = 0;
+    CHECK(!AudioPrefetch::start_bank(bank, {empty}));
+    CHECK(!AudioPrefetch::start_bank(bank, {wave, wave}));
+
+    auto finish = [](const auto& warm) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!warm->finished() && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        CHECK(warm->finished());
+    };
+    // Closing a later slot while the worker is busy must release exactly
+    // that reservation. If the worker won the race, retry the pending case.
+    bool missed = false;
+    for (int attempt = 0; attempt < 4 && !missed; ++attempt) {
+        auto warm = AudioPrefetch::start_bank(bank, {wave, next});
+        CHECK(warm);
+        if (!warm) return;
+        CHECK_EQ(warm->reserved(), 2 * size);
+        missed = !warm->take(next.key(), size, copy);
+        CHECK(!warm->contains(next.key()));
+        CHECK_EQ(warm->reserved(), size);
+        CHECK(!warm->take(next.key(), size, copy));
+        CHECK_EQ(warm->reserved(), size);
+        finish(warm);
+        CHECK(warm->take(wave.key(), size, copy) && copy == data);
+        CHECK_EQ(warm->reserved(), 0u);
+    }
+    CHECK(missed);
+    auto warm = AudioPrefetch::start_bank(bank, {invalid, next});
+    CHECK(warm);
+    if (!warm) return;
+    finish(warm);
+    CHECK_EQ(warm->reserved(), size);
+    CHECK(!warm->take(invalid.key(), size, copy));
+    CHECK_EQ(warm->reserved(), size);
+    warm->discard();
+    warm->discard();
+    CHECK_EQ(warm->reserved(), 0u);
+    warm = AudioPrefetch::start_bank(bank, {wave, next});
+    CHECK(warm);
+    if (!warm) return;
+    warm->discard();
+    finish(warm);
+    CHECK_EQ(warm->reserved(), 0u);
+}
+
+TEST(me_audio_vap_warm_budget_applies_to_inline_worker_and_checkpoint_reloads) {
+    amrtest::TempDir dir("me-budget-XXXXXX");
+    const auto path = dir.path + "/audio.vap";
+    // The logical waves share a zero-filled payload. The mixer caches by
+    // object key, so all four would allocate 24,960,000 bytes together.
+    std::vector<AudioAsset> assets;
+    for (uint32_t blocks : {36000u, 24000u, 16000u, 20000u})
+        assets.push_back({"Test", std::to_string(blocks), "ima", {}, "sfx", 24000, 1,
+                          blocks * 512, blocks * 260});
+    AudioCueInfo first, second;
+    first.package = second.package = "Test";
+    first.path = "First";
+    first.waves = {0, 1, 2};
+    second.path = "Second";
+    second.waves = {0, 2, 3};
+    CHECK(audio_write_bank(path, assets, {first, second}, std::vector<uint8_t>(assets[0].bytes)));
+    Linker lk;
+    Vm vm(lk);
+    World world(lk, vm);
+    for (bool threaded : {false, true}) {
+        AudioRuntime runtime(lk, world, vm);
+        AudioRuntimeOptions opts;
+        opts.asset_dir = dir.path;
+        opts.threaded = threaded;
+        std::string error;
+        CHECK(runtime.initialize(opts, &error));
+        runtime.preload_optional_cues({"Test.First"});
+        const size_t initial = assets[1].bytes + assets[2].bytes;
+        CHECK_EQ(runtime.mixer().encoded_bytes(), initial);
+        for (int i = 0; i < 3; ++i) {
+            runtime.preload_optional_cues({"Test.First", "Test.Second"});
+            CHECK_EQ(runtime.mixer().encoded_bytes(), initial + assets[3].bytes);
+            CHECK(runtime.mixer().encoded_bytes() <= AudioPrefetch::kMaxBankWarm);
+        }
+        runtime.shutdown_output();
+        CHECK_EQ(runtime.mixer().encoded_bytes(), threaded ? assets[3].bytes : initial + assets[3].bytes);
+        CHECK_EQ(runtime.stats().errors, 0);
     }
 }
