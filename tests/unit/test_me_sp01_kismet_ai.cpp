@@ -742,8 +742,10 @@ TEST(me_sp01_bot_animation_actions_wait_for_the_cast) {
         };
         // Use the factories and linked variables in Edge_Pt2_Spt. Both outputs
         // feed the patrol switch. Only Finished feeds the roof switch.
+        // Wait hz + 2 ticks so pc3's post-spawn StandTurn45Left (L = 0.5s exact)
+        // settles at 30 Hz under PC strict raw > len (0x00D02FB0: 15*(1/30) == 0.5).
         for (int id : {8169, 8157, 8172, 8171, 8164}) CHECK(k.activate_input(pt2(w, id), 0));
-        ticks(hz);
+        ticks(hz + 2);
         auto* stairs = pt2(w, 8145);
         auto* roof = pt2(w, 8132);
         int patrol_ends = 0, swat_ends = 0;

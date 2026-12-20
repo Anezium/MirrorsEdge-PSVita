@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "core/animtree.h"
 #include "core/kismet.h"
 #include "core/me_parkour.h"
 #include "core/me_sp01.h"
@@ -15,6 +16,7 @@
 #include "core/movement.h"
 #include "core/particle_source.h"
 #include "core/props.h"
+#include "core/skelmesh.h"
 #include "core/vm.h"
 #include "test.h"
 
@@ -948,6 +950,504 @@ TEST(me_parkour_phase1b_player_hooks_parity) {
         w.set_vec(pawn, "Location", {0.f, 0.f, 999.f});  // diff == 1001.f > 1000.f -> SetMove(72)
         me_tick_player_move(w, pawn, dt);
         CHECK_EQ(w.get_byte(pawn, "MovementState"), 72);
+    }
+
+    CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
+}
+
+TEST(me_parkour_phase1c_engine_anim_parity) {
+    MeRuntime runtime;
+    std::unique_ptr<MeWorld> session;
+    GameStartup game;
+    if (!boot_sp00(runtime, session, game)) return;
+
+    World& w = session->world;
+    Vm& vm = *runtime.vm;
+    Object* pawn = game.pawn;
+    Object* mesh1p = w.get_object(pawn, "Mesh1p");
+    CHECK(mesh1p != nullptr);
+    if (!mesh1p) return;
+    Object* skel_mesh = w.get_object(mesh1p, "SkeletalMesh");
+    CHECK(skel_mesh != nullptr);
+    if (!skel_mesh) return;
+
+    auto set_children = [&](Object* parent, const std::vector<std::pair<Object*, float>>& entries) {
+        Property* p = w.prop_of(parent, "Children");
+        CHECK(p != nullptr);
+        if (!p) return;
+        auto* arr = reinterpret_cast<ScriptArray*>(parent->props + p->offset);
+        Property* inner = prop_inner(p);
+        Struct* st = prop_struct_type(inner);
+        const int stride = prop_element_stride(inner);
+        array_resize(*arr, int32_t(entries.size()), stride);
+        Property* p_anim = st->find_prop(names().make("Anim"));
+        Property* p_weight = st->find_prop(names().make("Weight"));
+        for (size_t i = 0; i < entries.size(); ++i) {
+            uint8_t* row = static_cast<uint8_t*>(arr->data) + i * stride;
+            std::memset(row, 0, size_t(stride));
+            std::memcpy(row + p_anim->offset, &entries[i].first, sizeof(Object*));
+            std::memcpy(row + p_weight->offset, &entries[i].second, sizeof(float));
+        }
+    };
+
+    auto copy_anim_sets = [&](Object* dst, Object* src) {
+        Property* ps = w.prop_of(src, "AnimSets");
+        Property* pd = w.prop_of(dst, "AnimSets");
+        CHECK(ps && pd);
+        if (!ps || !pd) return;
+        const auto* sa = reinterpret_cast<const ScriptArray*>(src->props + ps->offset);
+        auto* da = reinterpret_cast<ScriptArray*>(dst->props + pd->offset);
+        array_resize(*da, sa->num, sizeof(Object*));
+        if (sa->num > 0 && sa->data && da->data)
+            std::memcpy(da->data, sa->data, size_t(sa->num) * sizeof(Object*));
+    };
+
+    auto read_int = [&](Object* o, const char* name) -> int32_t {
+        Property* p = w.prop_of(o, name);
+        int32_t v = 0;
+        if (p && o && o->props) std::memcpy(&v, o->props + p->offset, sizeof v);
+        return v;
+    };
+    auto write_int = [&](Object* o, const char* name, int32_t v) {
+        Property* p = w.prop_of(o, name);
+        if (p && o && o->props) std::memcpy(o->props + p->offset, &v, sizeof v);
+    };
+
+    Class* comp_cls = w.linker().find_class("Engine.SkeletalMeshComponent");
+    Class* tree_cls = w.linker().find_class("Engine.AnimTree");
+    Class* slot_cls = w.linker().find_class("Engine.AnimNodeSlot");
+    Class* blist_cls = w.linker().find_class("Engine.AnimNodeBlendList");
+    Class* seq_cls = w.linker().find_class("Engine.AnimNodeSequence");
+    Class* tdseq_cls = w.linker().find_class("TdGame.TdAnimNodeSequence");
+    CHECK(comp_cls && tree_cls && slot_cls && blist_cls && seq_cls && tdseq_cls);
+    if (!comp_cls || !tree_cls || !slot_cls || !blist_cls || !seq_cls || !tdseq_cls) return;
+
+    // 1. Sequence setters, StopAnim, SetPosition, Queries, AdvanceBy exact endpoints.
+    {
+        Object* comp = vm.new_object(comp_cls, nullptr, names().make("P1C_SeqComp"));
+        Object* root = vm.new_object(tree_cls, comp, names().make("P1C_SeqTree"));
+        Object* seq = vm.new_object(seq_cls, root, names().make("P1C_SeqNode"));
+        w.set_object(comp, "Owner", pawn);
+        w.set_object(comp, "SkeletalMesh", skel_mesh);
+        w.set_object(comp, "AnimTreeTemplate", root);
+        w.set_object(comp, "Animations", root);
+        w.set_float(comp, "GlobalAnimRateScale", 1.f);
+        copy_anim_sets(comp, mesh1p);
+        set_children(root, {{seq, 1.f}});
+
+        AnimTreeRuntime* rt = animtree_runtime(w, comp);
+        CHECK(rt && rt->valid());
+        if (!rt || !rt->valid()) return;
+
+        // SetAnim preserves clocks & bPlaying, sets AnimLinkupIndex=-1 on unresolved, >=0 on resolved.
+        w.set_float(seq, "CurrentTime", 0.25f);
+        w.set_float(seq, "PreviousTime", 0.10f);
+        w.set_bool(seq, "bPlaying", false);
+        call_native(vm, seq, "SetAnim",
+            [&](Function* fn, uint8_t* parms) { put_field(fn, parms, "Sequence", names().make("NoSuchClipP1C")); },
+            [&](Function*, const uint8_t*) {});
+        CHECK(w.get_name(seq, "AnimSeqName") == names().make("NoSuchClipP1C"));
+        CHECK(w.get_object(seq, "AnimSeq") == nullptr);
+        CHECK_EQ(read_int(seq, "AnimLinkupIndex"), -1);
+        CHECK_NEAR(w.get_float(seq, "CurrentTime"), 0.25f, 1e-6f);
+        CHECK_NEAR(w.get_float(seq, "PreviousTime"), 0.10f, 1e-6f);
+        CHECK(!w.get_bool(seq, "bPlaying"));
+
+        call_native(vm, seq, "SetAnim",
+            [&](Function* fn, uint8_t* parms) { put_field(fn, parms, "Sequence", names().make("RunFwd")); },
+            [&](Function*, const uint8_t*) {});
+        Object* q_run = w.get_object(seq, "AnimSeq");
+        CHECK(q_run != nullptr);
+        CHECK(read_int(seq, "AnimLinkupIndex") >= 0);
+        CHECK_NEAR(w.get_float(seq, "CurrentTime"), 0.25f, 1e-6f);
+        CHECK(!w.get_bool(seq, "bPlaying"));
+
+        // bIsIssuingNotifies guard ignores a different name.
+        w.set_bool(seq, "bIsIssuingNotifies", true);
+        call_native(vm, seq, "SetAnim",
+            [&](Function* fn, uint8_t* parms) { put_field(fn, parms, "Sequence", names().make("Stand")); },
+            [&](Function*, const uint8_t*) {});
+        CHECK(w.get_name(seq, "AnimSeqName") == names().make("RunFwd"));
+        w.set_bool(seq, "bIsIssuingNotifies", false);
+
+        const float L = q_run ? w.get_float(q_run, "SequenceLength") : 0.f;
+        CHECK(L > 0.1f);
+
+        // PlayAnim: unclamped StartTime, Rate=0 allowed, clears bForceRefpose when requested.
+        w.set_bool(seq, "bForceRefposeWhenNotPlaying", true);
+        write_int(comp, "bForceRefpose", 1);
+        rt->play_anim(seq, false, 0.f, true, L + 2.f, true);
+        CHECK(w.get_bool(seq, "bPlaying"));
+        CHECK(!w.get_bool(seq, "bLooping"));
+        CHECK_NEAR(w.get_float(seq, "Rate"), 0.f, 1e-6f);
+        CHECK_NEAR(w.get_float(seq, "CurrentTime"), L + 2.f, 1e-5f);
+        CHECK_NEAR(w.get_float(seq, "PreviousTime"), L + 2.f, 1e-5f);
+        CHECK_EQ(read_int(comp, "bForceRefpose"), 0);
+
+        // Queries on zero rate & unclamped start.
+        float out_f = -1.f;
+        call_native(vm, seq, "GetNormalizedPosition", [](Function*, uint8_t*) {},
+            [&](Function* fn, const uint8_t* parms) { out_f = get_field<float>(fn, parms, "ReturnValue"); });
+        CHECK_NEAR(out_f, 1.f, 1e-6f);
+        call_native(vm, seq, "GetTimeLeft", [](Function*, uint8_t*) {},
+            [&](Function* fn, const uint8_t* parms) { out_f = get_field<float>(fn, parms, "ReturnValue"); });
+        CHECK_NEAR(out_f, 0.f, 1e-6f);
+        call_native(vm, seq, "GetAnimPlaybackLength", [](Function*, uint8_t*) {},
+            [&](Function* fn, const uint8_t* parms) { out_f = get_field<float>(fn, parms, "ReturnValue"); });
+        CHECK_NEAR(out_f, 0.f, 1e-6f);
+
+        // StopAnim preserves CurrentTime, PreviousTime, Rate, bLooping.
+        call_native(vm, seq, "StopAnim", [](Function*, uint8_t*) {}, [](Function*, const uint8_t*) {});
+        CHECK(!w.get_bool(seq, "bPlaying"));
+        CHECK_NEAR(w.get_float(seq, "CurrentTime"), L + 2.f, 1e-5f);
+        CHECK_NEAR(w.get_float(seq, "PreviousTime"), L + 2.f, 1e-5f);
+
+        // SetPosition: binary64 L + 0.0001 clamp (no loop wrap!), fire=false updates PreviousTime, fire=true does not.
+        w.set_bool(seq, "bLooping", true);
+        call_native(vm, seq, "SetPosition",
+            [&](Function* fn, uint8_t* parms) {
+                put_field(fn, parms, "NewTime", L + 1.f);
+                bool_set(req_prop(fn, "bFireNotifies"), parms + req_prop(fn, "bFireNotifies")->offset, false);
+            },
+            [](Function*, const uint8_t*) {});
+        const float expected_hi = float(double(L) + 0.0001);
+        CHECK_NEAR(w.get_float(seq, "CurrentTime"), expected_hi, 1e-6f);
+        CHECK_NEAR(w.get_float(seq, "PreviousTime"), expected_hi, 1e-6f);
+
+        call_native(vm, seq, "SetPosition",
+            [&](Function* fn, uint8_t* parms) {
+                put_field(fn, parms, "NewTime", 0.1f);
+                bool_set(req_prop(fn, "bFireNotifies"), parms + req_prop(fn, "bFireNotifies")->offset, true);
+            },
+            [](Function*, const uint8_t*) {});
+        CHECK_NEAR(w.get_float(seq, "CurrentTime"), 0.1f, 1e-6f);
+        CHECK_NEAR(w.get_float(seq, "PreviousTime"), expected_hi, 1e-6f);
+
+        // Signed negative GetAnimPlaybackLength & positive GetTimeLeft on negative Rate.
+        w.set_float(seq, "Rate", -2.f);
+        w.set_float(comp, "GlobalAnimRateScale", 1.f);
+        const float rs = q_run ? w.get_float(q_run, "RateScale") : 1.f;
+        const float eff_rate = -2.f * (rs != 0.f ? rs : 1.f);
+        call_native(vm, seq, "GetAnimPlaybackLength", [](Function*, uint8_t*) {},
+            [&](Function* fn, const uint8_t* parms) { out_f = get_field<float>(fn, parms, "ReturnValue"); });
+        CHECK_NEAR(out_f, L / eff_rate, 1e-5f);
+        CHECK(out_f < 0.f);
+        call_native(vm, seq, "GetTimeLeft", [](Function*, uint8_t*) {},
+            [&](Function* fn, const uint8_t* parms) { out_f = get_field<float>(fn, parms, "ReturnValue"); });
+        CHECK_NEAR(out_f, -(0.1f / eff_rate), 1e-5f);
+
+        // AdvanceBy exact endpoint: raw == L stays at L with bPlaying == true; next tick ends & sets bForceRefpose.
+        const float step_to_L = L / (rs != 0.f ? rs : 1.f);
+        rt->play_anim(seq, false, 1.f, true, 0.f, true);
+        rt->tick(step_to_L);
+        CHECK_NEAR(w.get_float(seq, "CurrentTime"), L, 1e-5f);
+        CHECK(w.get_bool(seq, "bPlaying"));
+        rt->tick(0.05f);
+        CHECK_NEAR(w.get_float(seq, "CurrentTime"), L, 1e-5f);
+        CHECK(!w.get_bool(seq, "bPlaying"));
+        CHECK_EQ(read_int(comp, "bForceRefpose"), 1);
+
+        // AdvanceBy reverse exact 0 stays playing, next tick stops at 0.
+        rt->play_anim(seq, false, -1.f, true, 0.2f, true);
+        rt->tick(0.2f / (rs != 0.f ? rs : 1.f));
+        CHECK_NEAR(w.get_float(seq, "CurrentTime"), 0.f, 1e-5f);
+        CHECK(w.get_bool(seq, "bPlaying"));
+        rt->tick(0.05f);
+        CHECK_NEAR(w.get_float(seq, "CurrentTime"), 0.f, 1e-5f);
+        CHECK(!w.get_bool(seq, "bPlaying"));
+    }
+
+    // 2. Slot (6-arg ABI, channel selection, bCauseActorAnimEnd clear, StopCustomAnim, missing-clip recovery)
+    //    & BlendList SetActiveChild (invalid -> 0, negative BlendTimeToGo, bPlayActiveChild on reselect).
+    {
+        Object* comp = vm.new_object(comp_cls, nullptr, names().make("P1C_SlotComp"));
+        Object* root = vm.new_object(tree_cls, comp, names().make("P1C_SlotTree"));
+        Object* slot = vm.new_object(slot_cls, root, names().make("P1C_Slot"));
+        Object* blist = vm.new_object(blist_cls, slot, names().make("P1C_BlendList"));
+        Object* bl_seq0 = vm.new_object(seq_cls, blist, names().make("P1C_BLSeq0"));
+        Object* bl_seq1 = vm.new_object(seq_cls, blist, names().make("P1C_BLSeq1"));
+        Object* slot_c1 = vm.new_object(seq_cls, slot, names().make("P1C_SlotSeq1"));
+        Object* slot_c2 = vm.new_object(seq_cls, slot, names().make("P1C_SlotSeq2"));
+        w.set_object(comp, "Owner", pawn);
+        w.set_object(comp, "SkeletalMesh", skel_mesh);
+        w.set_object(comp, "AnimTreeTemplate", root);
+        w.set_object(comp, "Animations", root);
+        copy_anim_sets(comp, mesh1p);
+        set_children(blist, {{bl_seq0, 1.f}, {bl_seq1, 0.f}});
+        set_children(slot, {{blist, 1.f}, {slot_c1, 0.f}, {slot_c2, 0.f}});
+        set_children(root, {{slot, 1.f}});
+
+        AnimTreeRuntime* rt = animtree_runtime(w, comp);
+        CHECK(rt && rt->valid());
+        if (!rt || !rt->valid()) return;
+
+        // BlendList SetActiveChild: invalid index normalizes to 0, negative BlendTimeToGo stored unscaled,
+        // bPlayActiveChild replays even on reselection.
+        w.set_bool(blist, "bPlayActiveChild", true);
+        rt->set_anim(bl_seq0, names().make("Stand"));
+        rt->play_anim(bl_seq0, true, 1.5f, true, 0.3f, true);
+        call_native(vm, blist, "SetActiveChild",
+            [&](Function* fn, uint8_t* parms) {
+                put_field<int32_t>(fn, parms, "ChildIndex", 99);
+                put_field<float>(fn, parms, "BlendTime", -0.25f);
+            },
+            [](Function*, const uint8_t*) {});
+        CHECK_EQ(read_int(blist, "ActiveChildIndex"), 0);
+        CHECK_NEAR(w.get_float(blist, "BlendTimeToGo"), -0.25f, 1e-6f);
+        CHECK_NEAR(w.get_float(bl_seq0, "CurrentTime"), 0.f, 1e-6f);
+        CHECK(w.get_bool(bl_seq0, "bPlaying"));
+        CHECK(w.get_bool(bl_seq0, "bLooping"));
+        CHECK_NEAR(w.get_float(bl_seq0, "Rate"), 1.5f, 1e-6f);
+
+        // Slot PlayCustomAnim (v536 6-arg ABI): negative rate starts at L, returns negative length,
+        // clears bCauseActorAnimEnd on ALL children from index 1.
+        w.set_bool(slot_c1, "bCauseActorAnimEnd", true);
+        w.set_bool(slot_c2, "bCauseActorAnimEnd", true);
+        float len_ret = 0.f;
+        call_native(vm, slot, "PlayCustomAnim",
+            [&](Function* fn, uint8_t* parms) {
+                put_field(fn, parms, "AnimName", names().make("RunFwd"));
+                put_field<float>(fn, parms, "Rate", -1.f);
+                put_field<float>(fn, parms, "BlendInTime", 0.2f);
+                put_field<float>(fn, parms, "BlendOutTime", 0.1f);
+                bool_set(req_prop(fn, "bLooping"), parms + req_prop(fn, "bLooping")->offset, false);
+                bool_set(req_prop(fn, "bOverride"), parms + req_prop(fn, "bOverride")->offset, true);
+            },
+            [&](Function* fn, const uint8_t* parms) { len_ret = get_field<float>(fn, parms, "ReturnValue"); });
+        CHECK(len_ret < 0.f);
+        CHECK_EQ(read_int(slot, "CustomChildIndex"), 1);
+        CHECK(w.get_bool(slot, "bIsPlayingCustomAnim"));
+        CHECK(!w.get_bool(slot_c1, "bCauseActorAnimEnd"));
+        CHECK(!w.get_bool(slot_c2, "bCauseActorAnimEnd"));
+        CHECK(w.get_float(slot_c1, "CurrentTime") > 0.1f);
+
+        // GetCustomAnimNodeSeq reads CustomChildIndex even after StopCustomAnim.
+        const float time_before_stop = w.get_float(slot_c1, "CurrentTime");
+        call_native(vm, slot, "StopCustomAnim",
+            [&](Function* fn, uint8_t* parms) { put_field<float>(fn, parms, "BlendOutTime", 0.2f); },
+            [](Function*, const uint8_t*) {});
+        CHECK(!w.get_bool(slot, "bIsPlayingCustomAnim"));
+        CHECK_EQ(read_int(slot, "CustomChildIndex"), 1);
+        CHECK_NEAR(w.get_float(slot_c1, "CurrentTime"), time_before_stop, 1e-6f);
+        CHECK(w.get_bool(slot_c1, "bPlaying"));
+        Object* got_seq = nullptr;
+        call_native(vm, slot, "GetCustomAnimNodeSeq", [](Function*, uint8_t*) {},
+            [&](Function* fn, const uint8_t* parms) { got_seq = get_field<Object*>(fn, parms, "ReturnValue"); });
+        CHECK(got_seq == slot_c1);
+
+        // Missing clip recovery during Slot::TickAnim immediately clears bIsPlayingCustomAnim and targets 0.
+        rt->play_custom_anim(slot, names().make("RunFwd"), 1.f, 0.f, 0.1f, false, true, 0.f);
+        CHECK(w.get_bool(slot, "bIsPlayingCustomAnim"));
+        rt->set_anim(slot_c1, names().make("MissingClipRecoveryP1C"));
+        rt->tick(0.033f);
+        CHECK(!w.get_bool(slot, "bIsPlayingCustomAnim"));
+        CHECK_EQ(read_int(slot, "TargetChildIndex"), 0);
+    }
+
+    // 3. TickAnimNodes (additive 2-parent accumulation, 1e-5 boundary, just-lost final tick,
+    //    bSkipTickWhenZeroWeight=false, bPauseAnims + bTickDuringPausedAnims) & UpdateAnimations & TdAnimNodeSequence.
+    {
+        Object* comp = vm.new_object(comp_cls, nullptr, names().make("P1C_GraphComp"));
+        Object* root = vm.new_object(tree_cls, comp, names().make("P1C_GraphTree"));
+        Object* pA = vm.new_object(blist_cls, root, names().make("P1C_ParentA"));
+        Object* pB = vm.new_object(blist_cls, root, names().make("P1C_ParentB"));
+        Object* shared = vm.new_object(seq_cls, root, names().make("P1C_Shared"));
+        Object* zero_tick = vm.new_object(seq_cls, root, names().make("P1C_ZeroTick"));
+        Object* skip_zero = vm.new_object(seq_cls, root, names().make("P1C_SkipZero"));
+        Object* td_seq = vm.new_object(tdseq_cls, root, names().make("P1C_TdSeq"));
+        w.set_object(comp, "Owner", pawn);
+        w.set_object(comp, "SkeletalMesh", skel_mesh);
+        w.set_object(comp, "AnimTreeTemplate", root);
+        w.set_object(comp, "Animations", root);
+        copy_anim_sets(comp, mesh1p);
+        set_children(pA, {{shared, 0.6f}, {zero_tick, 0.f}, {skip_zero, 0.f}});
+        set_children(pB, {{shared, 0.7f}, {td_seq, 1.f}});
+        set_children(root, {{pA, 1.f}, {pB, 1.f}});
+
+        AnimTreeRuntime* rt = animtree_runtime(w, comp);
+        CHECK(rt && rt->valid());
+        if (!rt || !rt->valid()) return;
+
+        rt->set_anim(shared, names().make("Stand"));
+        rt->play_anim(shared, true, 1.f, true, 0.f, true);
+        rt->set_anim(zero_tick, names().make("Stand"));
+        rt->play_anim(zero_tick, true, 1.f, true, 0.f, true);
+        w.set_bool(zero_tick, "bSkipTickWhenZeroWeight", false);
+        rt->set_anim(skip_zero, names().make("Stand"));
+        rt->play_anim(skip_zero, true, 1.f, true, 0.f, true);
+        w.set_bool(skip_zero, "bSkipTickWhenZeroWeight", true);
+
+        // Two-parent additive weight: 0.6 + 0.7 = 1.3 -> clamped to 1.0f; zero_tick advances at w=0, skip_zero does not.
+        rt->tick(0.05f);
+        CHECK_NEAR(w.get_float(shared, "NodeTotalWeight"), 1.f, 1e-6f);
+        CHECK(w.get_bool(shared, "bRelevant"));
+        CHECK(w.get_bool(shared, "bJustBecameRelevant"));
+        CHECK(w.get_float(zero_tick, "CurrentTime") > 0.04f);
+        CHECK_NEAR(w.get_float(skip_zero, "CurrentTime"), 0.f, 1e-6f);
+
+        // Just-lost node gets ONE final tick even with bSkipTickWhenZeroWeight == true!
+        w.set_bool(shared, "bSkipTickWhenZeroWeight", true);
+        rt->set_active_child(pA, 1, 0.f);  // drop shared from pA
+        rt->set_active_child(pB, 1, 0.f);  // drop shared from pB -> W == 0
+        const float t_before_loss = w.get_float(shared, "CurrentTime");
+        rt->tick(0.05f);  // loses relevance -> still gets 1 final tick!
+        CHECK(!w.get_bool(shared, "bRelevant"));
+        const float t_after_loss = w.get_float(shared, "CurrentTime");
+        CHECK(t_after_loss > t_before_loss + 0.04f);
+        rt->tick(0.05f);  // already irrelevant + bSkipTickWhenZeroWeight -> does NOT tick!
+        CHECK_NEAR(w.get_float(shared, "CurrentTime"), t_after_loss, 1e-6f);
+
+        // bPauseAnims + bTickDuringPausedAnims opt-in.
+        w.set_bool(comp, "bPauseAnims", true);
+        w.set_bool(zero_tick, "bTickDuringPausedAnims", true);
+        const float zt0 = w.get_float(zero_tick, "CurrentTime");
+        const float td0 = w.get_float(td_seq, "CurrentTime");
+        // The lock thresholds are in seconds. RunFwd loops at 2/3 s, before the unlock.
+        rt->set_anim(td_seq, names().make("Stand"));
+        Object* stand = w.get_object(td_seq, "AnimSeq");
+        CHECK(stand && w.get_float(stand, "SequenceLength") > 0.98f);
+        rt->play_anim(td_seq, true, 1.f, true, td0, true);
+        rt->tick(0.05f);
+        CHECK(w.get_float(zero_tick, "CurrentTime") > zt0 + 0.04f);
+        CHECK_NEAR(w.get_float(td_seq, "CurrentTime"), td0, 1e-6f);
+        w.set_bool(comp, "bPauseAnims", false);
+
+        // TdAnimNodeSequence: ScalePlayRateBySpeed, bSnapToKeyFrames, bForceFullPlayback (0.05 / 0.95).
+        const Vec3 saved_vel = w.get_vec(pawn, "Velocity");
+        const bool saved_fwd = w.get_bool(pawn, "bGoingForward");
+        const uint8_t saved_lock = w.get_byte(pawn, "AnimLockRefCount");
+        w.set_vec(pawn, "Velocity", {300.f, 0.f, 0.f});
+        w.set_bool(pawn, "bGoingForward", true);
+        w.set_byte(pawn, "AnimLockRefCount", 0);
+        w.set_bool(td_seq, "ScalePlayRateBySpeed", true);
+        w.set_byte(td_seq, "ScalePlayRateType", 4);
+        w.set_float(td_seq, "BaseSpeed", 150.f);
+        w.set_float(td_seq, "ScaleByValue", 1.f);
+        w.set_float(td_seq, "RateMin", 0.1f);
+        w.set_float(td_seq, "RateMax", 3.f);
+        w.set_bool(td_seq, "bSnapToKeyFrames", true);
+        w.set_bool(td_seq, "bForceFullPlayback", true);
+        w.set_float(td_seq, "AccualCurrentTime", 0.f);
+        rt->play_anim(td_seq, true, 1.f, true, 0.f, true);
+        rt->tick(0.04f);  // rate = 300/150 = 2.0, cur = 0.08 > 0.05 -> locks! snapped = floor(0.08/(1/30))*(1/30) = 2/30
+        CHECK_NEAR(w.get_float(td_seq, "Rate"), 2.f, 1e-4f);
+        CHECK_EQ(w.get_byte(pawn, "AnimLockRefCount"), 1);
+        CHECK(w.get_bool(td_seq, "bHasLockedAnimation"));
+        CHECK_NEAR(w.get_float(td_seq, "AccualCurrentTime"), 0.08f, 1e-4f);
+        CHECK_NEAR(w.get_float(td_seq, "CurrentTime"), 2.f * 0.03333333507180214f, 1e-5f);
+        w.set_float(td_seq, "AccualCurrentTime", 0.94f);
+        rt->tick(0.02f);  // cur = 0.94 + 0.04 = 0.98 > 0.95 -> unlocks!
+        CHECK_NEAR(w.get_float(td_seq, "PreviousTime"), 0.94f, 1e-5f);
+        CHECK_NEAR(w.get_float(td_seq, "AccualCurrentTime"), 0.98f, 1e-5f);
+        CHECK_EQ(w.get_byte(pawn, "AnimLockRefCount"), 0);
+        CHECK(!w.get_bool(td_seq, "bHasLockedAnimation"));
+
+        // UpdateAnimations: TdAnimNodeSequence skips when W > 0 && !bUpdateSequenceOnAnimSetsUpdated,
+        // rebinds when bUpdateSequenceOnAnimSetsUpdated == true.
+        w.set_bool(td_seq, "bUpdateSequenceOnAnimSetsUpdated", false);
+        w.set_name(td_seq, "AnimSeqName", names().make("RunFwd"));
+        call_native(vm, comp, "UpdateAnimations", [](Function*, uint8_t*) {}, [](Function*, const uint8_t*) {});
+        CHECK(w.get_object(td_seq, "AnimSeq") == stand);
+        w.set_bool(td_seq, "bUpdateSequenceOnAnimSetsUpdated", true);
+        call_native(vm, comp, "UpdateAnimations", [](Function*, uint8_t*) {}, [](Function*, const uint8_t*) {});
+        CHECK(w.get_object(td_seq, "AnimSeq") && w.get_name(w.get_object(td_seq, "AnimSeq"), "SequenceName") == names().make("RunFwd"));
+
+        // A fading slot can reach zero weight before OnAnimEnd. The Td script
+        // consumes this flag in OnCeaseRelevant even while the clip is playing.
+        w.set_bool(td_seq, "bCauseActorCeaseRelevant", true);
+        rt->set_active_child(pB, 0, 0.f);
+        rt->tick(0.01f);
+        CHECK(!w.get_bool(td_seq, "bRelevant"));
+        CHECK(w.get_bool(td_seq, "bPlaying"));
+        CHECK(!w.get_bool(td_seq, "bCauseActorCeaseRelevant"));
+
+        w.set_vec(pawn, "Velocity", saved_vel);
+        w.set_bool(pawn, "bGoingForward", saved_fwd);
+        w.set_byte(pawn, "AnimLockRefCount", saved_lock);
+    }
+
+    // 4. GetBoneMatrix (identity fallback, ParentAnimComponent + ParentBoneMap remap + child LocalToWorld)
+    //    & GetBoneLocation (Space == 1 component, Space != 1 world, missing bone returns zero without fail).
+    {
+        Object* child_comp = vm.new_object(comp_cls, pawn, names().make("P1C_ChildBoneComp"));
+        w.set_object(child_comp, "Owner", pawn);
+        w.set_object(child_comp, "SkeletalMesh", skel_mesh);
+        w.set_object(child_comp, "ParentAnimComponent", mesh1p);
+        w.set_vec(child_comp, "Translation", {100.f, 200.f, 300.f});
+
+        AnimTreeRuntime* prt = animtree_runtime(w, mesh1p);
+        CHECK(prt && prt->valid());
+        int eye_idx = -1;
+        CHECK(prt && prt->find_bone_index(names().make("EyeJoint"), &eye_idx) && eye_idx >= 0);
+        if (!prt || eye_idx < 0) return;
+        // Startup binds the skeleton. The first animation tick populates SpaceBases.
+        prt->tick(1.f / 30.f);
+        std::vector<BoneXform> pose;
+        CHECK(prt->component_bones(&pose) && size_t(eye_idx) < pose.size());
+        if (size_t(eye_idx) >= pose.size()) return;
+
+        // Map child bone index 0 -> parent's eye_idx.
+        Property* p_map = w.prop_of(child_comp, "ParentBoneMap");
+        CHECK(p_map != nullptr);
+        if (p_map) {
+            auto* map_arr = reinterpret_cast<ScriptArray*>(child_comp->props + p_map->offset);
+            array_resize(*map_arr, 1, sizeof(int32_t));
+            std::memcpy(map_arr->data, &eye_idx, sizeof(int32_t));
+        }
+
+        // Invalid index returns exact identity matrix (not zero-filled).
+        Mat4 bad_m{};
+        call_native(vm, child_comp, "GetBoneMatrix",
+            [&](Function* fn, uint8_t* parms) { put_field<int32_t>(fn, parms, "BoneIndex", 9999); },
+            [&](Function* fn, const uint8_t* parms) { bad_m = get_field<Mat4>(fn, parms, "ReturnValue"); });
+        CHECK_NEAR(bad_m.m[0], 1.f, 1e-6f);
+        CHECK_NEAR(bad_m.m[5], 1.f, 1e-6f);
+        CHECK_NEAR(bad_m.m[10], 1.f, 1e-6f);
+        CHECK_NEAR(bad_m.m[15], 1.f, 1e-6f);
+        CHECK_NEAR(bad_m.m[12], 0.f, 1e-6f);
+
+        // Remapped child bone 0 uses parent SpaceBases[eye_idx] * child LocalToWorld (shifted by child Translation).
+        Mat4 parent_m{}, child_m{};
+        call_native(vm, mesh1p, "GetBoneMatrix",
+            [&](Function* fn, uint8_t* parms) { put_field<int32_t>(fn, parms, "BoneIndex", eye_idx); },
+            [&](Function* fn, const uint8_t* parms) { parent_m = get_field<Mat4>(fn, parms, "ReturnValue"); });
+        call_native(vm, child_comp, "GetBoneMatrix",
+            [&](Function* fn, uint8_t* parms) { put_field<int32_t>(fn, parms, "BoneIndex", 0); },
+            [&](Function* fn, const uint8_t* parms) { child_m = get_field<Mat4>(fn, parms, "ReturnValue"); });
+        const float dx = child_m.m[12] - parent_m.m[12];
+        const float dy = child_m.m[13] - parent_m.m[13];
+        const float dz = child_m.m[14] - parent_m.m[14];
+        CHECK_NEAR(std::sqrt(dx * dx + dy * dy + dz * dz), std::sqrt(100.f * 100.f + 200.f * 200.f + 300.f * 300.f), 1.f);
+
+        // GetBoneLocation: Space == 0 and Space == 2 both return world translation; Space == 1 returns local;
+        // missing bone returns (0,0,0) with no error.
+        auto bone_loc = [&](Object* c, Name b, int sp) {
+            Vec3 out{};
+            call_native(vm, c, "GetBoneLocation",
+                [&](Function* fn, uint8_t* parms) {
+                    put_field(fn, parms, "BoneName", b);
+                    put_field<int32_t>(fn, parms, "Space", sp);
+                },
+                [&](Function* fn, const uint8_t* parms) { out = get_field<Vec3>(fn, parms, "ReturnValue"); });
+            return out;
+        };
+        const Vec3 loc0 = bone_loc(mesh1p, names().make("EyeJoint"), 0);
+        const Vec3 loc1 = bone_loc(mesh1p, names().make("EyeJoint"), 1);
+        const Vec3 loc2 = bone_loc(mesh1p, names().make("EyeJoint"), 2);
+        const Vec3 loc_bad = bone_loc(mesh1p, names().make("NoSuchBoneP1C"), 0);
+        CHECK_NEAR(loc0.x, parent_m.m[12], 1e-4f);
+        CHECK_NEAR(loc0.y, parent_m.m[13], 1e-4f);
+        CHECK_NEAR(loc0.z, parent_m.m[14], 1e-4f);
+        CHECK_NEAR(loc2.x, loc0.x, 1e-4f);
+        CHECK_NEAR(loc2.y, loc0.y, 1e-4f);
+        CHECK_NEAR(loc2.z, loc0.z, 1e-4f);
+        CHECK_NEAR(loc1.x, pose[size_t(eye_idx)].pos.x, 1e-4f);
+        CHECK_NEAR(loc1.y, pose[size_t(eye_idx)].pos.y, 1e-4f);
+        CHECK_NEAR(loc1.z, pose[size_t(eye_idx)].pos.z, 1e-4f);
+        CHECK(std::fabs(loc1.x - loc0.x) > 1.f || std::fabs(loc1.y - loc0.y) > 1.f || std::fabs(loc1.z - loc0.z) > 1.f);
+        CHECK_NEAR(loc_bad.x, 0.f, 1e-6f);
+        CHECK_NEAR(loc_bad.y, 0.f, 1e-6f);
+        CHECK_NEAR(loc_bad.z, 0.f, 1e-6f);
     }
 
     CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());

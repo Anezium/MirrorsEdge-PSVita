@@ -287,6 +287,8 @@ public:
 
     // Pose queries.
     bool component_bones(std::vector<BoneXform>* out);
+    bool find_bone_index(Name bone_name, int* index) const;
+    Mat4 bone_matrix(int32_t index);
     // Main-thread snapshot for rendering; workers must never enter the runtime.
     // Like skinned_vertices(), builds a missing pose, without caching skin data.
     // in_place suppresses baked Bip01 forward travel for physics locomotion,

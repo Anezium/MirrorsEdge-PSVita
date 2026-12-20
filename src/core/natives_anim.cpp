@@ -55,15 +55,18 @@ void note_once(Vm& vm, const char* text) {
 
 // --- AnimNode / AnimNodeSequence -------------------------------------------
 void n_PlayAnim(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const bool me = vm.linker().profile() == GameProfile::MirrorsEdge;
     bool loop = vm.get_bool(f);
-    if (!vm.last_parm_given()) loop = true;
+    if (!vm.last_parm_given()) loop = !me;  // PC v536 defaults false; Alice defaults true.
     float rate = vm.get_float(f);
     const bool rate_given = vm.last_parm_given();
+    if (me && !rate_given) rate = 1.0f;
     float start = vm.get_float(f);
     const bool start_given = vm.last_parm_given();
+    if (me && !start_given) start = 0.0f;
     vm.finish(f);
     if (AnimTreeRuntime* rt = runtime(vm, self))
-        rt->play_anim(self, loop, rate, rate_given, start, start_given);
+        rt->play_anim(self, loop, rate, me || rate_given, start, me || start_given);
 }
 void n_ReplayAnim(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.finish(f);
@@ -125,8 +128,10 @@ void n_SetActiveChild(Vm& vm, Frame& f, Object* self, uint8_t*) {
     if (AnimTreeRuntime* rt = runtime(vm, self)) rt->set_active_child(self, index, blend);
 }
 void n_PlayCustomAnim(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    const bool me = vm.linker().profile() == GameProfile::MirrorsEdge;
     Name anim = vm.get_name(f);
     float rate = vm.get_float(f);
+    if (me && !vm.last_parm_given()) rate = 0.0f;
     float blend_in = vm.get_float(f);
     if (!vm.last_parm_given()) blend_in = 0.0f;
     float blend_out = vm.get_float(f);
@@ -135,8 +140,11 @@ void n_PlayCustomAnim(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (!vm.last_parm_given()) looping = false;
     bool override_anim = vm.get_bool(f);
     if (!vm.last_parm_given()) override_anim = false;
-    float start = vm.get_float(f);
-    if (!vm.last_parm_given()) start = 0.0f;
+    float start = 0.0f;
+    if (!me) {
+        start = vm.get_float(f);
+        if (!vm.last_parm_given()) start = 0.0f;
+    }
     vm.finish(f);
     float ret = 0.0f;
     if (AnimTreeRuntime* rt = runtime(vm, self))
@@ -323,6 +331,28 @@ void n_GetBoneLocation(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (!vm.last_parm_given()) space = 0;
     vm.finish(f);
     Vec3 loc{0, 0, 0};
+    if (vm.linker().profile() == GameProfile::MirrorsEdge) {
+        if (!bone.none()) {
+            if (const auto* actor = matinee_actor(vm, self)) {
+                BoneXform transform;
+                if (actor->bone_transform(*vm.world, bone, space, transform)) loc = transform.pos;
+            } else if (AnimTreeRuntime* rt = runtime(vm, self)) {
+                int idx = -1;
+                if (rt->find_bone_index(bone, &idx) && idx >= 0) {
+                    if (space == 1) {
+                        std::vector<BoneXform> bones;
+                        if (rt->component_bones(&bones) && size_t(idx) < bones.size())
+                            loc = bones[size_t(idx)].pos;
+                    } else {
+                        const Mat4 m = rt->bone_matrix(idx);
+                        loc = {m.m[12], m.m[13], m.m[14]};
+                    }
+                }
+            }
+        }
+        if (r) put_vec(r, loc);
+        return;
+    }
     const bool found = bone_transform(vm, self, bone, space, &loc, nullptr);
     if (!found && vm.me_state && bone == names().make("EyeJoint"))
         vm.fail(&f, "no PC eye joint transform for " + self->path());
@@ -340,6 +370,12 @@ void n_GetBoneQuaternion(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 void n_GetBoneMatrix(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     int32_t index = vm.get_int(f);
     vm.finish(f);
+    if (vm.linker().profile() == GameProfile::MirrorsEdge) {
+        Mat4 m;  // Identity fallback (PC 0x01f734e0)
+        if (AnimTreeRuntime* rt = runtime(vm, self)) m = rt->bone_matrix(index);
+        if (r) std::memcpy(r, m.m, sizeof m.m);
+        return;
+    }
     AnimTreeRuntime* rt = runtime(vm, self);
     std::vector<BoneXform> bones;
     if (r) std::memset(r, 0, 64);
@@ -398,6 +434,11 @@ void n_GetSocketWorldLocationAndRotation(Vm& vm, Frame& f, Object* self, uint8_t
 void n_ForceSkelUpdate(Vm& vm, Frame& f, Object*, uint8_t*) { vm.finish(f); }
 void n_UpdateAnimations(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.finish(f);
+    if (vm.linker().profile() == GameProfile::MirrorsEdge && vm.world && self &&
+        get_object(self, "Animations")) {
+        if (AnimTreeRuntime* rt = runtime(vm, self)) rt->update_animations();
+        return;
+    }
     if (vm.me_state && vm.world && vm.world->find_animtree_runtime(self))
         animtree_runtime(*vm.world, self)->update_animations();
 }
