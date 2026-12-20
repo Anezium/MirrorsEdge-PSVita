@@ -3680,6 +3680,11 @@ float tick_pawn(World& w, Object* pawn, float dt, int iterations) {
         TdPhysics td{w,pawn,shape,info};
         if (iterations) td.dispatch(dt,iterations);
         else td.perform(dt);
+        // SkillRoll.StartMove enables RMM_Accel. Consume the masked slot's
+        // displacement during ProcessRootMotion, before CalcCamera samples
+        // Mesh1p.EyeJoint. A post-world move leaves the eye one stride behind.
+        if (!iterations && w.is_live(pawn) && w.get_byte(pawn, "MovementState") == 91)
+            MeParkourInput::apply_skill_roll(w, pawn);
         if (w.is_live(pawn) && (physics == 1 || physics == 2 || physics == 12 || physics == 13))
             tick_actor_collision(w,pawn);
         return w.is_live(pawn) ? vlen(vsub(w.get_vec(pawn,"Location"),start)) : 0.f;

@@ -10,14 +10,59 @@
 #include "core/actor_collision.h"
 #include "core/animtree.h"
 #include "core/me_runtime.h"
+#include "core/me_sp01.h"
 #include "core/me_world.h"
 #include "core/ue_math.h"
 #include "test.h"
 #include "vita/me_characters.h"
+#include "vita/me_sp01_vita.h"
 
 using namespace amr;
 
 namespace {
+// A curled torso can be in the frustum without containing the eye. Find a
+// plane through the eye separating it from the skinned torso, including
+// vertices behind the near plane. A positive minimum projection also
+// separates every triangle spanned by these vertices.
+float torso_clearance(const vita::AliceMesh& mesh, const std::vector<vita::AliceDrawVertex>& vertices,
+                      Vec3 eye) {
+    std::vector<Vec3> points;
+    for (size_t i = 0; i < vertices.size(); ++i) {
+        const auto& skin = mesh.vertices[i];
+        const auto j = std::max_element(skin.weight, skin.weight + 4) - skin.weight;
+        const auto& bone = mesh.bones[skin.bone[j]].name;
+        if (bone != "Hips" && bone.find("Spine") != 0) continue;
+        const auto& v = vertices[i];
+        points.push_back({v.x-eye.x, v.y-eye.y, v.z-eye.z});
+    }
+    if (points.empty()) return INFINITY;
+    auto dot = [](Vec3 a, Vec3 b) { return a.x*b.x + a.y*b.y + a.z*b.z; };
+    // Approach the closest point of the convex hull along successive
+    // support segments. Only a verified separating plane counts as success.
+    Vec3 axis = points.front();
+    for (int i = 0; i < 128; ++i) {
+        const Vec3 v = *std::min_element(points.begin(), points.end(), [&](Vec3 a, Vec3 b) {
+            return dot(a, axis) < dot(b, axis);
+        });
+        const float gap = dot(v, axis);
+        if (gap > 0) return gap / std::sqrt(dot(axis, axis));
+        const Vec3 d{v.x-axis.x, v.y-axis.y, v.z-axis.z};
+        if (dot(d,d) <= 0) break;
+        const float t = std::clamp(-dot(axis,d)/dot(d,d), 0.f, 1.f);
+        axis = {axis.x+t*d.x, axis.y+t*d.y, axis.z+t*d.z};
+    }
+    return 0.f;
+}
+
+template<class Cast>
+float check_clearance(const Cast& cast, const std::vector<vita::AliceDrawVertex>& upper,
+                      const std::vector<vita::AliceDrawVertex>& lower, Vec3 eye) {
+    const float gap = std::min(torso_clearance(cast.upper, upper, eye),
+                               torso_clearance(cast.parts[0], lower, eye));
+    CHECK(std::isfinite(gap) && gap > 0.f);
+    return gap;
+}
+
 struct SlideReplay {
     MeWorld& session;
     World& w;
@@ -117,6 +162,7 @@ struct SlideReplay {
                 throw std::runtime_error("missing first-person draw meshes");
             const int arms = in_view(cast.upper, upper, view);
             const int legs = in_view(cast.parts[0], lower, view);
+            if (move() == 16) check_clearance(cast, upper, lower, view.location);
             if (expect_limbs) CHECK(arms > 0 && legs > 0);
         }
         return view.location.z;
@@ -242,7 +288,9 @@ struct SlideReplay {
     }
 };
 
-void replay(int hz, bool reduced_braking = false) {
+enum class Route { Flat, FullEntry, Coil, Downhill };
+
+void replay(int hz, Route route = Route::Flat) {
     const char* data = std::getenv("ME_SIM_PERF_PACK");
     const char* alc = std::getenv("ME_SIM_PERF_ALC");
     if (!data && !alc) return;
@@ -260,7 +308,39 @@ void replay(int hz, bool reduced_braking = false) {
     if (!game.error.empty() || !game.pawn) throw std::runtime_error("SP00 start " + game.error);
     SlideReplay r{session, w, hud, game.pawn, hz};
     r.start();
-    if (reduced_braking) {
+    if (route == Route::Downhill) {
+        // Reverse the approach velocity at the top of the real SP00 ramp.
+        // The slide crosses both grades with normal friction and gravity.
+        r.hold(184, 0, 0);
+        const auto velocity = w.get_vec(game.pawn, "Velocity");
+        w.set_rot(game.player_controller, "Rotation", {0, 32768, 0});
+        w.set_rot(game.pawn, "Rotation", {0, 32768, 0});
+        w.set_vec(game.pawn, "Velocity", {-velocity.x, 0, 0});
+        float start = 0.f;
+        for (int i = 0; i < 17; ++i) {
+            r.hold(1, MeL2, 0);
+            CHECK_EQ(r.move(), 16);
+            CHECK(w.get_vec(game.pawn, "Floor").z < .999f);
+            if (!i) start = w.get_vec(game.pawn, "Location").z;
+            r.eye();
+        }
+        CHECK(w.get_vec(game.pawn, "Location").z < start - 25.f);
+    } else if (route == Route::Coil) {
+        // Q12 frames 816-858. Hold crouch through the coil landing and
+        // enter the slide while the previous full-body slot is fading.
+        int run = 0;
+        while (w.get_vec(game.pawn, "Location").x < -940.f && ++run < 9*hz) r.hold(1, 0, 0);
+        r.hold(17, MeL1, 0);
+        r.hold(3, MeL1 | MeL2, 0);
+        CHECK_EQ(r.move(), 61);
+        for (int i = 0; i < hz && r.move() != 1; ++i) r.hold(1, MeL2, 0);
+        CHECK_EQ(r.move(), 1);
+        for (int i = 0; i < 14; ++i) {
+            r.hold(1, MeL2, 0);
+            CHECK_EQ(r.move(), 16);
+            r.eye();
+        }
+    } else if (route == Route::FullEntry) {
         // Exercise the full entry and loop on the same flat roof. With normal braking,
         // 011F8640 aborts on flat ground before the 1.5 s entry finishes.
         w.set_float(game.pawn, "BrakingFrictionStrength", .25f);
@@ -285,5 +365,93 @@ void replay(int hz, bool reduced_braking = false) {
 }  // namespace
 
 TEST(me_slide_pose_sp00_30hz) { replay(30); }
-TEST(me_slide_pose_sp00_full_entry) { replay(30, true); }
+TEST(me_slide_pose_sp00_full_entry) { replay(30, Route::FullEntry); }
 TEST(me_slide_pose_sp00_60hz) { replay(60); }
+TEST(me_slide_pose_sp00_coil_into_slide) { replay(30, Route::Coil); }
+TEST(me_slide_pose_sp00_downhill) { replay(30, Route::Downhill); }
+
+TEST(me_slide_pose_sp01_roll_and_ramp) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_SP01_STAGE");
+    if (!data && !stage) return;
+    if (!data || !stage) throw std::runtime_error("incomplete SP01 fixture");
+    const std::string root(stage);
+    auto levels = sp01::read_levels(root + "/zone0.levels");
+    MeRuntime runtime;
+    sp01::boot(runtime, data, root + "/plain", levels, "FRA");
+    sp01::Session session(runtime);
+    session.prepare(levels, root);
+    session.enable_hud(MeHudLanguage::FRA);
+    const auto game = session.start();
+    std::string why;
+    if (!game.error.empty() || !session.advance_to_playable_start(why) ||
+        !session.resume_checkpoint("After_Balance_Walk", why)) throw std::runtime_error(game.error + why);
+    auto& w = session.scene.world;
+    vita::Sp01VitaCharacters cast;
+    std::vector<vita::AliceDrawVertex> upper, lower;
+    if (const char* dir = std::getenv("ME_CHARACTER_DIR")) {
+        if (!cast.load(w, dir, why)) throw std::runtime_error(why);
+        upper.resize(cast.upper.vertices.size());
+        lower.resize(cast.parts[0].vertices.size());
+    }
+    for (bool roll : {true, false}) {
+        if (!roll && !session.reload_last_checkpoint()) throw std::runtime_error("checkpoint reload failed");
+        auto* pawn = w.get_object(game.player_controller, "Pawn");
+        int ticks = 0, slopes = 0;
+        bool inverted = false, finished = false;
+        float min_gap = INFINITY;
+        for (int i = 0; i < 160; ++i) {
+            PadSample pad{};
+            pad.dt = 1.f/30;
+            pad.ly = 0;
+            if (i == 48 || i == 49) pad.rx = 1;
+            if (!roll && i >= 88 && i <= 90) pad.rx = 255;
+            if (roll ? i >= 81 && i <= 86 : i >= 103 && i < 114) pad.buttons = MeL2;
+            if (!session.tick(pad)) throw std::runtime_error("SP01 tick failed");
+            if (w.get_byte(pawn, "MovementState") != (roll ? 91 : 16)) {
+                if (!ticks) continue;
+                finished = true;
+                break;
+            }
+            ++ticks;
+            slopes += w.get_vec(pawn, "Floor").z < .999f;
+            PlayerCameraPOV view;
+            if (!session.player_view(view, why)) throw std::runtime_error(why);
+            CHECK_NEAR(session.near_clip(), 10.f, .001f);
+            auto* tree = animtree_runtime_for_object(w, w.get_object(pawn, "CustomFullBodyNode1p"));
+            Vec3 eye{};
+            if (!tree || !tree->bone_transform(names().make("EyeJoint"), 0, &eye, nullptr))
+                throw std::runtime_error("missing SP01 EyeJoint");
+            CHECK_NEAR(view.location.x, eye.x, .01f);
+            CHECK_NEAR(view.location.y, eye.y, .01f);
+            CHECK_NEAR(view.location.z, eye.z, .01f);
+            // These unarmed clips have no delta camera track. GOG 012B0670
+            // decomposes the component-space eye. TdPlayerPawn.CalcCamera
+            // @107..212 remaps its angles to (-roll, pitch, -yaw).
+            BoneXform joint{};
+            if (!tree->bone_transform(names().make("EyeJoint"), 1, nullptr, &joint.rot))
+                throw std::runtime_error("missing SP01 component-space eye");
+            const auto matrix = mat4_from_xform(joint);
+            const auto* m = matrix.m;
+            auto units = [](float angle) { return int(std::round(angle * 10430.378f)); };
+            const auto look = w.get_rot(game.player_controller, "Rotation");
+            CHECK(std::abs(int16_t(view.rotation.pitch - look.pitch +
+                                   units(std::asin(std::clamp(m[9], -1.f, 1.f))))) <= 2);
+            CHECK(std::abs(int16_t(view.rotation.yaw - look.yaw - units(std::atan2(-m[8], m[10])))) <= 2);
+            CHECK(std::abs(int16_t(view.rotation.roll - look.roll + units(std::atan2(m[1], m[5])))) <= 2);
+            inverted |= std::abs(int16_t(view.rotation.roll)) > 30000;
+            if (!upper.empty()) {
+                if (!cast.capture(w) || !cast.first_person_visible() ||
+                    !cast.skin_multi(upper.data(), lower.data(), nullptr, 0))
+                    throw std::runtime_error("SP01 first-person mesh unavailable");
+                min_gap = std::min(min_gap, check_clearance(cast, upper, lower, view.location));
+            }
+        }
+        std::printf("    SP01 %s ticks=%d slopes=%d mesh=%d clearance>=%.3f\n",
+                    roll ? "SkillRoll" : "Slide", ticks, slopes, int(!upper.empty()), min_gap);
+        CHECK(finished && inverted == roll);
+        if (roll) CHECK_EQ(ticks, 37);
+        else CHECK(slopes >= 6);
+    }
+    CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
+}
