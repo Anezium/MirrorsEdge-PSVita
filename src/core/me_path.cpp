@@ -513,6 +513,25 @@ void steer(World& w, Object* bot, Object* pawn, Vec3 toward, float dt) {
     w.set_vec(pawn, "Acceleration", stride.acceleration(forward, w.get_vec(pawn, "Velocity"), delta, dt));
 }
 
+// 01238A21, 011E7FD0. The first leg starts at the saved position. Special
+// reaches, precise adjustments and moving targets have their own steering.
+Vec3 path_aim(World& w, Object* bot, Object* pawn, Vec3 at, Vec3 point, Object* goal) {
+    if (!goal || !apt::is_a(goal, "PathNode") || w.get_byte(pawn, "MovementState") != 1 ||
+        w.get_bool(pawn, "bRunPastNode") || w.get_bool(bot, "bWaitForRotation") ||
+        w.get_bool(bot, "bIsWalkingToNode")) return point;
+    const auto& route = object_array(w, bot, "RouteCache");
+    auto* head = route.num ? static_cast<Object**>(route.data)[0] : nullptr;
+    if (head && (head != goal || w.get_bool(head, "bNeedsVelocityToTrigger"))) return point;
+    auto* anchor = w.get_object(pawn, "Anchor");
+    if (!anchor && !w.get_bool(bot, "bFirstMoveTowards")) return point;
+    const Vec3 from = !anchor || w.get_bool(bot, "bFirstDestination")
+                          ? w.get_vec(bot, "StartingLocation") : w.get_vec(anchor, "Location");
+    auto* path = w.get_object(bot, "CurrentPath");
+    return me_bot_path_aim(at, from, point, path ? integer(w, path, "CollisionRadius") : 0,
+                           integer(w, pawn, "MaxLookAhead"), w.get_float(pawn, "VelocityMagnitude2D"),
+                           w.get_float(pawn, "AnimationRunSpeed"));
+}
+
 // Ordinary walking path through ATdBotPawn::moveToward (01238760).
 bool walk_toward(World& w, Object* bot, Object* pawn, Vec3 point, Object* goal) {
     const float dt = w.get_float(pawn, "ThisTick");
@@ -545,7 +564,10 @@ bool walk_toward(World& w, Object* bot, Object* pawn, Vec3 point, Object* goal) 
                                 .8f * w.get_float(pawn, "MeleeRange");
         if (distance(at, point) < threshold) return true;
     }
-    if (w.get_byte(pawn, "Physics") == 1) steer(w, bot, pawn, direction(at, point), dt);
+    if (w.get_byte(pawn, "Physics") == 1) {
+        const auto aim = adjusting ? point : path_aim(w, bot, pawn, at, point, goal);
+        steer(w, bot, pawn, direction(at, aim), dt);
+    }
     return false;
 }
 

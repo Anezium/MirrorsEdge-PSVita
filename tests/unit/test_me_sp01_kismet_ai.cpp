@@ -626,6 +626,22 @@ TEST(me_sp01_bot_animation_actions_wait_for_the_cast) {
     });
 }
 
+TEST(me_sp01_bot_path_aim_tracks_the_current_leg) {
+    // Edge_Pt2 PathNode_239 to 261. From the right-hand rail, directly
+    // targeting the far node makes the turn too late to enter the staircase.
+    constexpr Vec3 at{-18549.15625f, -3241.85986f, 5874.24316f};
+    constexpr Vec3 start{-18608, -3168, 5826};
+    constexpr Vec3 end{-18608, -3552, 5962};
+    const auto idle = me_bot_path_aim(at, start, end, 72, 180, 0, 500);
+    CHECK_NEAR(idle.x, -18608.f, .001f);
+    CHECK_NEAR(idle.y, at.y - 100.f, .001f);
+    CHECK_NEAR(me_bot_path_aim(at, start, end, 100, 180, 500, 500).y, at.y - 180.f, .001f);
+    CHECK_NEAR(me_bot_path_aim(at, start, end, 101, 180, 500, 500).y, at.y - 281.f, .001f);
+    CHECK_NEAR(me_bot_path_aim(at, start, end, 200, 180, 500, 500).y, end.y, .001f);
+    CHECK_NEAR(me_bot_path_aim(at, end, end, 72, 180, 0, 500).y, end.y, .001f);
+    CHECK_NEAR(me_bot_path_aim(at, start, end, 72, 180, 500, 0).y, end.y, .001f);
+}
+
 TEST(me_sp01_bot_turn_substeps_and_stride) {
     MeBotTurn turn{25000, 25, 5000, 120000, 15000, 6, 0, 0, 0};
     CHECK_EQ(turn.advance(0, 16384, 1.f / 300.f), 0);

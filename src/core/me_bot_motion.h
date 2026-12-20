@@ -55,6 +55,22 @@ struct MeBotTurn {
     }
 };
 
+// ATdBotPawn 012349E0 steers toward a point on the current leg. Only XY
+// affects yaw. Reaching the goal and advancing the route are separate tests.
+inline Vec3 me_bot_path_aim(Vec3 at, Vec3 start, Vec3 goal, int radius, int max_look_ahead,
+                            float speed, float run_speed) {
+    const float dx = goal.x - start.x, dy = goal.y - start.y;
+    const float length = std::sqrt(dx*dx + dy*dy);
+    if (!(length > .0001f) || !(run_speed > 0.f)) return goal;
+    const float ux = dx / length, uy = dy / length;
+    const float along = (at.x - start.x)*ux + (at.y - start.y)*uy;
+    const float limit = float(max_look_ahead) + (radius > 100 ? float(radius) : 0.f);
+    const float ahead = std::max(100.f, limit * speed / run_speed);
+    if (length - along < ahead) return goal;
+    const float progress = std::min(length, along + ahead);
+    return {start.x + progress*ux, start.y + progress*uy, start.z};
+}
+
 struct MeBotStride {
     float walk, run, stand_to_walk, walk_to_run, run_to_walk;
     bool walking, slow, momentum;
