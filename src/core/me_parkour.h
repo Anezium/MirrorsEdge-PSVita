@@ -48,6 +48,7 @@ public:
     explicit MeParkourInput(Linker& linker);
     void update(uint32_t buttons, const std::function<void(const char*)>& send);
     bool tick(MeWorld& session, const PadSample& sample);
+    static void apply_skill_roll(World& w, Object* pawn);
 
 private:
     void apply_root_motion(World& w, Object* pawn);

@@ -1271,17 +1271,20 @@ void find_ledge_native(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     if (result) std::memcpy(result, &code, sizeof code);
 }
 
-// CheckContextMove runs inside PlayerTick. Give the native the current
-// world's nonblocking brushes only for the lifetime of that input tick.
-struct LadderQueries {
+// PlayerTick and the subsequent RMM_Accel physics callback need the
+// current session's brushes and retained clips only during this tick.
+struct ParkourTick {
     MeWorld& session;
     const MeLadders& ladders;
-    static thread_local const LadderQueries* current;
-    const LadderQueries* previous;
-    LadderQueries(MeWorld& s, const MeLadders& l) : session(s), ladders(l), previous(current) { current = this; }
-    ~LadderQueries() { current = previous; }
+    MeParkourInput& input;
+    Object* pawn;
+    static thread_local const ParkourTick* current;
+    const ParkourTick* previous;
+    ParkourTick(MeWorld& s, const MeLadders& l, MeParkourInput& i, Object* p)
+        : session(s), ladders(l), input(i), pawn(p), previous(current) { current = this; }
+    ~ParkourTick() { current = previous; }
 };
-thread_local const LadderQueries* LadderQueries::current = nullptr;
+thread_local const ParkourTick* ParkourTick::current = nullptr;
 
 // UTdMove_GrabTransfer 0x01208060 -> 0x012053a0. A ladder has no source
 // ledge. Find both handholds from the current grip, even if a previous
@@ -1329,7 +1332,7 @@ void grab_transfer(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     if ((hint == 3 && std::abs(yaw) > 8192) || (hint == 1 && (yaw < -16384 || yaw > 8192)) ||
         (hint == 2 && (yaw < -8192 || yaw > 16384)) || hint > 3) hint = 0;
     Vec3 ladder[3];
-    auto* q = LadderQueries::current;
+    auto* q = ParkourTick::current;
     if (q && &q->session.world == &w && q->ladders.transfer(q->session, pawn, move, hint, ladder)) {
         w.set_byte(move, "TransferHint", hint);
         for (int i = 0; i < 3; ++i) std::memcpy(out[i], &ladder[i], sizeof(Vec3));
@@ -2738,6 +2741,12 @@ MeParkourInput::MeParkourInput(Linker& linker) {
     animtree_retain_native_assets(linker, weapon_clips, "TdMove_Disarm", true);
 }
 
+void MeParkourInput::apply_skill_roll(World& w, Object* pawn) {
+    const auto* tick = ParkourTick::current;
+    if (tick && tick->pawn == pawn && &tick->session.world == &w)
+        tick->input.apply_root_motion(w, pawn);
+}
+
 void MeParkourInput::apply_root_motion(World& w, Object* pawn) {
     const auto state = w.get_byte(pawn, "MovementState");
     const bool turning = (state == 24 || state == 25 || state == 50 || state == 60) &&
@@ -3219,7 +3228,7 @@ bool MeParkourInput::tick(MeWorld& session, const PadSample& sample) {
     if (!player || !player->player_input()) throw std::logic_error("no active ME player");
     auto* pawn = w.get_object(player->controller(), "Pawn");
     ladders_.refresh(session);
-    const LadderQueries queries(session, ladders_);
+    const ParkourTick tick(session, ladders_, *this, pawn);
     // TdPlayerController.UpdateReactionTime updates GameSpeed each tick.
     // Pad samples and audio use wall time. Apply the previous tick's scale
     // once to the world, including the melee timer and animation graph.
@@ -3241,7 +3250,7 @@ bool MeParkourInput::tick(MeWorld& session, const PadSample& sample) {
         return true;
     });
     if (gameplay && pawn && w.is_live(pawn)) {
-        apply_root_motion(w, pawn);
+        if (w.get_byte(pawn, "MovementState") != 91) apply_root_motion(w, pawn);
         // Flying is driven by the traversal move.
         const auto mode = w.get_byte(pawn, "Physics");
         if (mode == PHYS_Flying)

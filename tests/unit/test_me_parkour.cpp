@@ -1674,6 +1674,64 @@ TEST(me_parkour_story_playable_roof) {
     for (int hz : {30, 60}) check_playable_story_roof(data, stage, hz);
 }
 
+TEST(me_parkour_after_balance_ramp_to_wallrun) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_SP01_STAGE");
+    if (!data && !stage) return;
+    if (!data || !stage) throw std::runtime_error("incomplete SP01 fixture");
+    const std::string root(stage);
+    auto levels = sp01::read_levels(root + "/zone0.levels");
+    MeRuntime runtime;
+    sp01::boot(runtime, data, root + "/plain", levels, "FRA");
+    sp01::Session session(runtime);
+    session.prepare(levels, root);
+    session.enable_hud(MeHudLanguage::FRA);
+    const auto game = session.start();
+    std::string why;
+    if (!game.error.empty() || !session.advance_to_playable_start(why) ||
+        !session.resume_checkpoint("After_Balance_Walk", why)) throw std::runtime_error(game.error + why);
+    auto& w = session.scene.world;
+    auto* pawn = w.get_object(game.player_controller, "Pawn");
+    auto previous = w.get_vec(pawn, "Location");
+    // Q12 pt1-pt2-30.pad, zero-based gameplay samples through the
+    // wall jump. Stay on the near side of the ramp until takeoff.
+    for (int i = 0; i <= 144; ++i) {
+        PadSample pad{};
+        pad.dt = 1.f/30;
+        pad.ly = 0;
+        if (i == 48 || i == 49) pad.rx = 1;
+        if ((i >= 88 && i <= 90) || (i >= 123 && i <= 135)) pad.rx = 255;
+        if (i == 121) pad.rx = 207;
+        if (i == 122) pad.rx = 239;
+        if (i == 136) pad.rx = 78;
+        if ((i >= 115 && i <= 135) || i == 144) pad.buttons = MeL1;
+        if (!session.tick(pad)) throw std::runtime_error("SP01 wallrun tick failed");
+        const auto pos = w.get_vec(pawn, "Location");
+        const auto state = w.get_byte(pawn, "MovementState");
+        if (i >= 105 && i < 115) {
+            CHECK_EQ(state, 1);
+            CHECK(previous.x - pos.x > 20.f);
+            CHECK(std::abs(pos.z - previous.z) < 4.f);
+        }
+        if (i == 114) {
+            const auto floor = session.scene.collision.trace(pos, {pos.x, pos.y, pos.z - 140}, {30,30,0});
+            CHECK(floor.actor && floor.actor->path() == "Edge_Pt1.TheWorld.PersistentLevel.BlockingVolume_8");
+            CHECK_NEAR(floor.normal.z, .98639f, .001f);
+        }
+        if (i >= 115 && i < 124) CHECK_EQ(state, 11);
+        if (i >= 124 && i < 144) {
+            CHECK_EQ(state, 4);
+            CHECK_EQ(w.get_byte(pawn, "Physics"), 12);
+            // The first wall contact consumes a partial stride at i=132.
+            CHECK(pos.x < previous.x);
+            CHECK(w.get_vec(pawn, "Velocity").x < -700.f);
+        }
+        if (i == 144) CHECK_EQ(state, 12);
+        previous = pos;
+    }
+    CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
+}
+
 TEST(me_parkour_preserves_held_action_across_a_chord) {
     MeParkourInput input;
     std::vector<std::string> events;
