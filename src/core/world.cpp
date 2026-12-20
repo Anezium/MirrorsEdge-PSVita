@@ -1816,6 +1816,8 @@ void World::prune_level_objects(const std::unordered_set<Object*>& removed) {
     if (vm_.me_state) {
         me_unlink_navigation(*this, removed);
         vm_.me_state->runner_vision.remove(removed);
+        if (removed.count(vm_.me_state->last_movement_trace_actor))
+            vm_.me_state->last_movement_trace_actor = nullptr;
     }
     for (Object* object : removed) {
         melee_activations_.erase(object);

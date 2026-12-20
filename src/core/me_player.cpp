@@ -579,43 +579,9 @@ void trace_for_blocking(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     vm.finish(f);
     auto& w = *vm.world;
     auto* pawn = w.get_object(move, "PawnOwner");
-    auto* collision = collision_world();
-    if (!pawn || !collision) vm.fail(&f, "blocking trace requires a pawn and level collision");
-    // Both PC wrappers pass 0x22ce to the same check. Ex writes its two
-    // out parameters only on contact, retaining the caller's values on miss.
-    ActorLineTrace policy{pawn, ActorTraceTargets::Blocking};
-    policy.flags = 0x22ce;
-    auto query = policy.geometry_query();
-    const auto filter = blocking_volume_trace_filter(pawn, policy.flags);
-    query.filter = &filter;
-    SweepHit hit, actor;
-    // Pawn movement sweeps the inscribed box (radius / sqrt(2)), so Faith can
-    // lawfully rest 21.2..29.9 uu from a vertical wall or curb. Purely upward
-    // headroom checks (Landing / Walking.CanDoMove) pass the full cylinder
-    // radius and must use the same horizontal cross-section with blocking
-    // contact so an adjacent vertical wall at t=0 does not trap her in crouch.
-    const bool headroom = start.x == end.x && start.y == end.y && end.z > start.z &&
-                          extent.x > 0.f && extent.y > 0.f;
-    Vec3 trace_extent = headroom ? Vec3{extent.x * 0.70710678f, extent.y * 0.70710678f, extent.z}
-                                 : extent;
-    // Walking.CanDoMove raises the current crouched box by twice the
-    // half-height difference. Only the space above its top is new. Sweeping
-    // the whole body also tests existing foot contacts against slightly
-    // tilted trim, which can report an inward normal at time zero forever.
-    if (headroom && extent.z > 0.f && move->cls->name == names().make("TdMove_Walking")) {
-        const float cap = std::min(extent.z, (end.z - start.z) * .5f);
-        start.z += extent.z - cap;
-        end.z += extent.z - cap;
-        trace_extent.z = cap;
-    }
-    const SweepContact contact = headroom ? SweepContact::Blocking : SweepContact::Any;
-    bool blocked = collision->line_trace(start, end, trace_extent, &hit, nullptr, -2.f, false,
-                                         contact, &query);
-    if (actor_trace(w, pawn, start, end, trace_extent, true, &actor, &policy) &&
-        (!blocked || actor.time < hit.time)) {
-        hit = actor;
-        blocked = true;
-    }
+    if (!pawn || !collision_world()) vm.fail(&f, "blocking trace requires a pawn and level collision");
+    SweepHit hit{};
+    const bool blocked = me_movement_trace_for_blocking(w, move, pawn, end, start, extent, &hit, true);
     if (extended && blocked) {
         std::memcpy(out_location, &hit.location, sizeof hit.location);
         std::memcpy(out_normal, &hit.normal, sizeof hit.normal);
@@ -1477,6 +1443,57 @@ Vec3 me_walk_velocity(World& w, Object* pawn, Vec3 v, Vec3 acc, Vec3 floor, floa
         v.y *= factor;
     }
     return v;
+}
+
+bool me_movement_trace_for_blocking(World& w, Object* move, Object* pawn, Vec3 end, Vec3 start,
+                                    Vec3 extent, SweepHit* out_hit, bool allow_walking_cap) {
+    auto* collision = collision_world();
+    if (!pawn || !collision) return false;
+    // PC 0x011f3f40 forces PawnOwner.bCollideWorld true for the duration of
+    // the query, writes the persistent hit record at 0x01f75ce0 (clearing
+    // Actor on miss), and restores only that flag on exit.
+    const bool prev_collide_world = w.get_bool(pawn, "bCollideWorld");
+    w.set_bool(pawn, "bCollideWorld", true);
+    ActorLineTrace policy{pawn, ActorTraceTargets::Blocking};
+    policy.flags = 0x22ce;
+    auto query = policy.geometry_query();
+    const auto filter = blocking_volume_trace_filter(pawn, policy.flags);
+    query.filter = &filter;
+    SweepHit hit{}, actor{};
+    // Pawn movement sweeps the inscribed box (radius / sqrt(2)), so Faith can
+    // lawfully rest 21.2..29.9 uu from a vertical wall or curb. Purely upward
+    // headroom checks (Landing / Walking.CanDoMove / TestCanUnCrouch) pass the
+    // full cylinder radius and use blocking contact so an adjacent vertical
+    // wall or floor underneath at t=0 does not trap her in crouch.
+    const bool headroom = start.x == end.x && start.y == end.y && end.z > start.z &&
+                          extent.x > 0.f && extent.y > 0.f;
+    Vec3 trace_extent = headroom ? Vec3{extent.x * 0.70710678f, extent.y * 0.70710678f, extent.z}
+                                 : extent;
+    if (allow_walking_cap && headroom && extent.z > 0.f && move && move->cls &&
+        move->cls->name == names().make("TdMove_Walking")) {
+        const float cap = std::min(extent.z, (end.z - start.z) * .5f);
+        start.z += extent.z - cap;
+        end.z += extent.z - cap;
+        trace_extent.z = cap;
+    }
+    const SweepContact contact = headroom ? SweepContact::Blocking : SweepContact::Any;
+    bool blocked = collision->line_trace(start, end, trace_extent, &hit, nullptr, -2.f, false,
+                                         contact, &query);
+    if (actor_trace(w, pawn, start, end, trace_extent, true, &actor, &policy) &&
+        (!blocked || actor.time < hit.time)) {
+        hit = actor;
+        blocked = true;
+    }
+    w.set_bool(pawn, "bCollideWorld", prev_collide_world);
+    if (auto* me = w.vm().me_state) me->last_movement_trace_actor = blocked ? hit.actor : nullptr;
+    if (out_hit) {
+        if (blocked) *out_hit = hit;
+        else {
+            out_hit->time = 1.f;
+            out_hit->actor = nullptr;
+        }
+    }
+    return blocked;
 }
 
 Object* me_melee_target(World& w, Object* controller, float range) {

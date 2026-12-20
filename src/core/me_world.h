@@ -29,6 +29,9 @@ void me_walk_off_ledge(World& w, Object* pawn);
 float me_move_speed_scale(World& w, Object* pawn, Object* move);
 Vec3 me_walk_velocity(World& w, Object* pawn, Vec3 velocity, Vec3 acceleration,
                       Vec3 floor, float ground_speed, float dt, bool bot);
+bool me_movement_trace_for_blocking(World& w, Object* move, Object* pawn, Vec3 end, Vec3 start,
+                                    Vec3 extent, SweepHit* out_hit = nullptr,
+                                    bool allow_walking_cap = true);
 
 // Unit-disc response for a pair of normalized Vita stick axes.
 std::array<float, 2> me_stick(float x, float y);
@@ -45,6 +48,7 @@ struct MeNativeState {
     MeRunnerVision runner_vision;
     Object* scene_client = nullptr;
     Object* tutorial_message = nullptr;
+    Object* last_movement_trace_actor = nullptr;
     float near_clip = 10.f;
     double hit_flash_time = -1.0;
 };

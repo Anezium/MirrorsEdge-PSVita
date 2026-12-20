@@ -351,6 +351,130 @@ void play_custom_anim(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
 float relative_extent(float base, float x, float y);
 using me_trace::movement_hit;
 
+// Exact MirrorsEdge.exe SSE normalization helpers (011F4836 / 011F58EC).
+Vec3 pc_safe_normal(Vec3 v, bool zyx_order) {
+    const float q = zyx_order ? ((v.z * v.z + v.y * v.y) + v.x * v.x)
+                              : ((v.x * v.x + v.y * v.y) + v.z * v.z);
+    if (q == 1.f) return v;
+    if (1.e-8f > q) return {};
+    const float s = 1.f / detmath::sqrt(q);
+    return {v.x * s, v.y * s, v.z * s};
+}
+
+Vec3 pc_flat_normal(Vec3 v) {
+    const float q = v.y * v.y + v.x * v.x;
+    if (q == 1.f) return v.z == 0.f ? v : Vec3{v.x, v.y, 0.f};
+    if (1.e-8f > q) return {};
+    const float s = 1.f / detmath::sqrt(q);
+    return {v.x * s, v.y * s, 0.f};
+}
+
+// Local UTdMove::MovementTrace helper (PC 0x011f3f40): saves and enables
+// PawnOwner.bCollideWorld, leaves non-Actor/non-Time fields untouched on miss.
+bool pc_local_trace(World& w, Object* pawn, SweepHit& hit, Vec3 end, Vec3 start,
+                    Vec3 extent, uint32_t flags) {
+    const bool prev_collide_world = w.get_bool(pawn, "bCollideWorld");
+    w.set_bool(pawn, "bCollideWorld", true);
+    SweepHit tmp{};
+    const bool found = movement_hit(w, pawn, start, end, extent, flags, tmp);
+    w.set_bool(pawn, "bCollideWorld", prev_collide_world);
+    if (found) {
+        hit = tmp;
+        return true;
+    }
+    hit.time = 1.f;
+    hit.actor = nullptr;
+    return false;
+}
+
+Object* cylinder_of(World& w, Object* owner) {
+    if (!owner) return nullptr;
+    if (auto* c = component(w, owner, "CylinderComponent")) return c;
+    return w.get_object(owner, "CylinderComponent");
+}
+
+// UTdMove::TestCanUnCrouch (PC 0x011fa8d0): sweeps the TdPawn CDO cylinder
+// upward from PawnOwner.Location by (H * 2 - 122) via MovementTraceForBlocking.
+bool test_can_uncrouch_impl(World& w, Object* move) {
+    auto* pawn = w.get_object(move, "PawnOwner");
+    if (!pawn || !collision_world()) return false;
+    const Vec3 start = w.get_vec(pawn, "Location");
+    auto* td_pawn_cls = w.linker().find_class("TdGame.TdPawn");
+    Object* cdo = td_pawn_cls ? td_pawn_cls->cdo : nullptr;
+    auto* cyl = cylinder_of(w, cdo);
+    if (!cyl) return false;
+    const float h = w.get_float(cyl, "CollisionHeight");
+    const float r = w.get_float(cyl, "CollisionRadius");
+    const Vec3 end{start.x, start.y, (h * 2.f - 122.f) + start.z};
+    return !me_movement_trace_for_blocking(w, move, pawn, end, start, {r, r, h}, nullptr, false);
+}
+
+void test_can_uncrouch(Vm& vm, Frame& f, Object* move, uint8_t* result) {
+    vm.finish(f);
+    auto& w = *vm.world;
+    auto* pawn = w.get_object(move, "PawnOwner");
+    if (!pawn || !collision_world()) vm.fail(&f, "TestCanUnCrouch requires a pawn and level collision");
+    const uint32_t ok = test_can_uncrouch_impl(w, move) ? 1u : 0u;
+    if (result) std::memcpy(result, &ok, sizeof ok);
+}
+
+// UTdMove::GetLastMovementTraceInfoStatic (PC 0x011ab900 -> 0x011f2d80).
+// Reads the persistent per-session last trace actor (0x01f75ce4) and actor
+// exclusion flags only (no component bDeny* bits).
+void get_last_movement_trace_info_static(Vm& vm, Frame& f, Object*, uint8_t*) {
+    Object* tmp_actor = nullptr;
+    int32_t tmp_hands = 0, tmp_feet = 0;
+    auto* out_actor = vm.get_ref(f, reinterpret_cast<uint8_t*>(&tmp_actor));
+    auto* out_hands = vm.get_ref(f, reinterpret_cast<uint8_t*>(&tmp_hands));
+    auto* out_feet = vm.get_ref(f, reinterpret_cast<uint8_t*>(&tmp_feet));
+    vm.finish(f);
+    auto& w = *vm.world;
+    Object* actor = vm.me_state ? vm.me_state->last_movement_trace_actor : nullptr;
+    const int32_t hands = (actor && w.get_bool(actor, "bExludeHandMoves")) ? 1 : 0;
+    const int32_t feet = (actor && w.get_bool(actor, "bExludeFootMoves")) ? 1 : 0;
+    std::memcpy(out_actor, &actor, sizeof actor);
+    std::memcpy(out_hands, &hands, sizeof hands);
+    std::memcpy(out_feet, &feet, sizeof feet);
+}
+
+// UTdMove_Slide::FloorDeclineTooSteep (PC 0x011abc10 -> 0x011f30a0).
+// Exact x87 binary64 comparison ((Floor.y + Floor.x)*0.0 - Floor.z*1.0) > -0.72.
+void floor_decline_too_steep(Vm& vm, Frame& f, Object* move, uint8_t* result) {
+    vm.finish(f);
+    auto& w = *vm.world;
+    auto* pawn = w.get_object(move, "PawnOwner");
+    if (!pawn) vm.fail(&f, "FloorDeclineTooSteep requires PawnOwner");
+    const Vec3 floor = w.get_vec(pawn, "Floor");
+    volatile double xy = (double(floor.y) + double(floor.x)) * 0.0;
+    const double lhs = xy - double(floor.z) * 1.0;
+    const uint32_t steep = (lhs > -0.72) ? 1u : 0u;
+    if (result) std::memcpy(result, &steep, sizeof steep);
+}
+
+// UTdMove_WallClimb::CheckDoubleJump (PC 0x011ac3e0 -> 0x011f5820).
+void check_double_jump(Vm& vm, Frame& f, Object* move, uint8_t*) {
+    vm.finish(f);
+    auto& w = *vm.world;
+    if (w.get_bool(move, "bPerformedDoubleJump")) return;
+    if (!w.get_bool(move, "bFoundPossibleHandPlant")) return;
+    auto* pawn = w.get_object(move, "PawnOwner");
+    if (!pawn) return;
+    Vec3 vel = w.get_vec(pawn, "Velocity");
+    if (!(w.get_float(move, "MinUpwardsVelocityToDoubleJump") > vel.z)) return;
+    const Vec3 dest = w.get_vec(move, "PossibleEdgeDestination");
+    if (!(480.f > (dest.z - w.get_float(move, "GroundZLoc")))) return;
+    auto* cyl = cylinder_of(w, pawn);
+    const float h = cyl ? w.get_float(cyl, "CollisionHeight") : 0.f;
+    const float a = ((dest.z - (h + w.get_vec(pawn, "Location").z)) + 4.f) *
+                    w.get_float(move, "WallClimbingGravity") * 4.f;
+    const float clamped = (a >= 0.01f) ? a : 0.01f;
+    vel.z = float(std::sqrt(double(clamped)));
+    w.set_vec(pawn, "Velocity", vel);
+    w.set_vec(pawn, "Acceleration", pc_safe_normal(vel, /*zyx_order=*/false));
+    w.set_bool(move, "bPerformedDoubleJump", true);
+    w.event(move, "PerformDoubleJump");
+}
+
 void trace_between_actors(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     Vec3 end{}, start{};
     vm.get_struct(f, &end, sizeof end);
@@ -361,9 +485,10 @@ void trace_between_actors(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     if (!pawn || !collision_world()) vm.fail(&f, "disarm trace needs pawn and collision");
     // Disarm.CanDoMove traces to the other pawn's centre. Its own
     // cylinder is the destination, not an obstruction along the way.
-    SweepHit hit;
+    SweepHit hit{};
     const bool blocked = movement_hit(w, pawn, start, end, {}, 0x24ce, hit) &&
                          (!hit.actor || hit.actor != w.get_object(move, "DisarmedPawn"));
+    if (vm.me_state) vm.me_state->last_movement_trace_actor = blocked ? hit.actor : nullptr;
     if (result) put_bool(result, blocked);
 }
 
@@ -380,7 +505,7 @@ void movement_trace(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     auto& w = *vm.world;
     auto* pawn = w.get_object(move, "PawnOwner");
     if (!pawn || !collision_world()) vm.fail(&f, "MovementTrace needs pawn and collision");
-    SweepHit hit;
+    SweepHit hit{};
     // 0x011f9760 uses 0x22ce + 0x200 when FindClosest is supplied and true.
     const auto flags = closest ? 0x24ce : 0x22ce;
     uint32_t found = movement_hit(w, pawn, start, end, extent, flags, hit);
@@ -415,6 +540,7 @@ void movement_trace(Vm& vm, Frame& f, Object* move, uint8_t* result) {
             }
         }
     }
+    if (vm.me_state) vm.me_state->last_movement_trace_actor = found ? hit.actor : nullptr;
     if (found) {
         std::memcpy(out_place, &hit.location, sizeof hit.location);
         std::memcpy(out_normal, &hit.normal, sizeof hit.normal);
@@ -1043,7 +1169,59 @@ void detect_hand_plant(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     if (result) std::memcpy(result, &found, sizeof found);
 }
 
-void find_ledge(Vm& vm, Frame& f, Object* move, uint8_t* result) {
+// UTdMove::FindLedge (0x011f4160, ex=false -> 0/1) and
+// UTdMove::FindLedgeEx (0x011f47a0, ex=true -> 0/1/2).
+// Reuses one local SweepHit so miss semantics (Time=1, Actor=null, retaining
+// Location and Component) match PC 0x011f4f98.
+int32_t query_ledge(World& w, Object* pawn, Vec3 start, Vec3 end, Vec3 extent, bool ex, Lip& lip) {
+    if (!pawn || !collision_world()) return 0;
+    const float depth = w.get_float(pawn, "LedgeFindDepth");
+    const Vec3 d{end.x - start.x, end.y - start.y, end.z - start.z};
+    const Vec3 dir = pc_flat_normal(pc_safe_normal(d, /*zyx_order=*/true));
+    SweepHit hit{};
+    if (ex) {
+        const float h = extent.z - 1.f;
+        if (pc_local_trace(w, pawn, hit,
+                           {start.x, start.y, start.z + h},
+                           {start.x, start.y, start.z - h},
+                           {extent.x, extent.y, 1.f}, 0x24c6) &&
+            hit.time > 0.f)
+            return 0;
+    }
+    if (!pc_local_trace(w, pawn, hit, end, start, extent, 0x24ce) || !(hit.time > 0.f)) return 0;
+    const Vec3 wall = hit.normal;
+    const Vec3 n = pc_flat_normal(wall);
+    const float ax = std::fabs(n.x), ay = std::fabs(n.y);
+    const float m = (ax >= ay) ? ax : ay;
+    const float k = m * m;
+    const float k_clamped = (k < 1.f) ? k : 1.f;
+    constexpr float kDiag = 0.8284270167350769f;  // 0x3F5413CB
+    float reach = float((1.0 + std::sqrt(1.0 - double(k_clamped)) * double(m) * double(kDiag)) *
+                        double(extent.x));
+    const double dot_abs = std::fabs(double(n.x) * double(dir.x) +
+                                     (double(n.z) * double(dir.z) + double(dir.y) * double(n.y)));
+    const float dot_abs_f = float(dot_abs);
+    if (dot_abs > 0.0) reach /= dot_abs_f;
+    Vec3 lip_pos{hit.location.x + dir.x * reach,
+                 hit.location.y + dir.y * reach,
+                 hit.location.z + dir.z * reach};
+    Vec3 a{lip_pos.x - n.x * depth, lip_pos.y - n.y * depth, lip_pos.z - n.z * depth + extent.z};
+    Vec3 b{a.x, a.y, a.z - extent.z * 2.f};
+    bool point_hit = pc_local_trace(w, pawn, hit, b, a, {}, 0x24ce);
+    if (!ex && (!point_hit || !(hit.time > 0.f))) return 0;
+    if (ex && point_hit && !(hit.time > 0.f)) {
+        a.z -= (a.z - b.z) * 0.5f;
+        if (!pc_local_trace(w, pawn, hit, b, a, {}, 0x24ce)) return 0;
+        point_hit = (hit.time > 0.f);
+    }
+    lip_pos.z = hit.location.z;
+    lip = {lip_pos, wall, point_hit ? hit.normal : wall};
+    lip.set_contact(w, hit);
+    return ex ? (point_hit ? 2 : 1) : 1;
+}
+
+template<bool Ex>
+void find_ledge_native(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     auto* type = static_cast<Struct*>(vm.linker().find("TdGame.TdPawn.LedgeHitInfo", "ScriptStruct"));
     uint8_t tmp[128]{};
     if (!type || type->props_size > int(sizeof tmp)) vm.fail(&f, "unexpected LedgeHitInfo");
@@ -1055,9 +1233,9 @@ void find_ledge(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     vm.finish(f);
     auto& w = *vm.world;
     Lip lip{};
-    const uint32_t found = trace_lip(w, w.get_object(move, "PawnOwner"), start, end, extent, lip);
-    if (found) write_ledge(vm, f, type, out, lip);
-    if (result) std::memcpy(result, &found, sizeof found);
+    const int32_t code = query_ledge(w, w.get_object(move, "PawnOwner"), start, end, extent, Ex, lip);
+    if (code != 0) write_ledge(vm, f, type, out, lip);
+    if (result) std::memcpy(result, &code, sizeof code);
 }
 
 // CheckContextMove runs inside PlayerTick. Give the native the current
@@ -1662,7 +1840,8 @@ void tick_move(World& w, Object* pawn, float dt) {
         // a time since launch. The transition itself stays in TdPawn.SetMove.
         if (state == 1 && w.get_vec(pawn, "Velocity").z < 0)
             request_move(w, pawn, 2);
-        else if (move == active_move(w, pawn) && w.get_bool(move, "bCheckExitToFalling") &&
+        else if (move == active_move(w, pawn) && !apt::is_a(move, "TdMove_Crouch") &&
+            w.get_bool(move, "bCheckExitToFalling") &&
             w.get_vec(pawn, "Velocity").z < w.get_float(move, "ExitToFallingZSpeed"))
             set_move(w, pawn, 2);
     }
@@ -1670,7 +1849,15 @@ void tick_move(World& w, Object* pawn, float dt) {
     // The automatic check (+124) can replace the active movement.
     // The following pre-physics call (+118) uses the replacement.
     if (state == 21) me_tick_climb(w, pawn, active_move(w, pawn), dt);
-    if (auto* current = active_move(w, pawn)) tick_precise(w, pawn, current, dt);
+    if (auto* current = active_move(w, pawn)) {
+        if (apt::is_a(current, "TdMove_Crouch")) {
+            // UTdMove_Crouch::PrePerformPhysics (0x011fe160): updates only
+            // PawnOwner.bCanUnCrouch via TestCanUnCrouch, with no parent pre call.
+            w.set_bool(pawn, "bCanUnCrouch", test_can_uncrouch_impl(w, current));
+            return;
+        }
+        tick_precise(w, pawn, current, dt);
+    }
     if (!w.is_live(pawn) || state != w.get_byte(pawn, "MovementState")) return;
     if (state == 4 || state == 5) advance_wall_run(w, pawn, active_move(w, pawn), dt);
     if (state == 3) advance_shimmy(w, pawn, active_move(w, pawn), dt);
@@ -2456,7 +2643,12 @@ void register_me_parkour_natives(World& world, Vm& vm) {
         {"TdGame.TdMovementVolume.FindClosestPointOnDSpline", closest_on_spline},
         {"TdGame.TdMovementVolume.GetSlopeOnSpline", spline_slope},
         {"TdGame.TdMove.FindLedgeInFrontOfPlayer", find_ledge_in_front},
-        {"TdGame.TdMove.FindLedge", find_ledge},
+        {"TdGame.TdMove.FindLedge", find_ledge_native<false>},
+        {"TdGame.TdMove.FindLedgeEx", find_ledge_native<true>},
+        {"TdGame.TdMove.TestCanUnCrouch", test_can_uncrouch},
+        {"TdGame.TdMove.GetLastMovementTraceInfoStatic", get_last_movement_trace_info_static},
+        {"TdGame.TdMove_Slide.FloorDeclineTooSteep", floor_decline_too_steep},
+        {"TdGame.TdMove_WallClimb.CheckDoubleJump", check_double_jump},
         {"TdGame.TdMove_WallClimb.DetectPossibleHandPlant", detect_hand_plant},
         {"TdGame.TdMove.MovementTrace", movement_trace},
         {"TdGame.TdMove.MovementTraceForBlockingBetweenActors", trace_between_actors},
