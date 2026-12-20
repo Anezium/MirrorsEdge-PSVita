@@ -498,6 +498,7 @@ else()
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_sp01.cpp tests/unit/test_me_sp01_kismet_ai.cpp)
   target_link_libraries(amr_unit_tests amr_skin)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_skin_neon.cpp)
+  target_sources(amr_unit_tests PRIVATE tests/unit/test_me_skin_perf.cpp)
   target_compile_definitions(amr_unit_tests PRIVATE
     AMR_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
   target_sources(amr_unit_tests PRIVATE tests/unit/test_scene_qualification.cpp)

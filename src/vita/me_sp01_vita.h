@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -17,6 +18,23 @@
 #include "vita/me_characters.h"
 
 namespace amr::vita {
+
+// Immutable inputs for one render dispatch. NPCs skin into their CPU cache
+// before upload. A null palette means the cache already holds this pose.
+struct Sp01SkinSegment {
+    const AliceMesh* mesh;
+    const std::vector<Mat4>* palette;
+    const std::vector<float>* normals;
+    AliceDrawVertex* out;
+    AliceDrawVertex* cache;
+};
+
+struct Sp01SkinBatch {
+    const Sp01SkinSegment* segments;
+    size_t count;
+    std::atomic<size_t> next{0};
+    void run_lane();
+};
 
 // The Vita selector is deliberately a file probe, not a config value: removing
 // sp01_z0/live.flag returns the same VPK to the untouched SP00 path.
