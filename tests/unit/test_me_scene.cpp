@@ -175,6 +175,39 @@ TEST(me_sp00_roof_irradiance_and_display_histogram) {
     CHECK(roofs == 2);
 }
 
+TEST(me_sp00_named_colour_coordinates_and_instance_overrides) {
+    using namespace amr;
+    const char* root = std::getenv("ME_DATA_ROOT");
+    if (!root) return;
+    MeRuntime runtime;
+    const bool ready = runtime.boot(root, "INT", [](const auto&) {}, MeRuntime::Use::OfflineCook);
+    CHECK(ready);
+    if (!ready) return;
+    bool tower = false, poster = false, old_poster = false;
+    for (size_t i = 0; i < runtime.linker.packages().size(); ++i) {
+        for (auto* object : runtime.linker.package_exports(i)) {
+            if (!object || !is_material_object(object)) continue;
+            const auto path = object->path();
+            const bool facade = path == "B_C_06.M_C_06_02";
+            const bool raposa = path == "M_Logos.Raposa.MI_logo_Raposa_2-1_ColC";
+            const bool old = path == "M_ads.Ads_4x_3h.MI_Ad_41_3hB_ColB";
+            if (!facade && !raposa && !old) continue;
+            const auto m = resolve_material(runtime.linker, object);
+            CHECK(!m.unresolved && m.texture);
+            CHECK_EQ(m.uv_channel, 1);
+            CHECK_NEAR(m.uv_scale[0], 1.f, .00001f);
+            CHECK_NEAR(m.uv_scale[1], 1.f, .00001f);
+            if (facade) CHECK(m.rule == "expression DiffuseTexture");
+            if (raposa) CHECK(m.texture_name == "T_Raposa_2-1");
+            if (old) CHECK(m.texture_name == "T_Ad_41_3hB_A");
+            tower |= facade;
+            poster |= raposa;
+            old_poster |= old;
+        }
+    }
+    CHECK(tower && poster && old_poster);
+}
+
 // Opt in with the external GOG root and/or the result of me_cook_scene.
 TEST(me_sp00_wire_fence_uses_the_authored_opacity_input) {
     using namespace amr;

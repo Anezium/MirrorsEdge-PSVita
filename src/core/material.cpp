@@ -562,13 +562,18 @@ MaterialInfo resolve_material(Linker& lk, Object* material) {
     info.name = name_of(material->name);
     info.class_name = material->cls ? name_of(material->cls->name) : std::string();
 
+    const bool pc = lk.profile() == GameProfile::MirrorsEdge;
+    Object* master = nullptr;
     // Flags can live on the parent Material while the MIC only carries the
     // texture override, so collect them over the whole chain first.
     {
         Object* walk = material;
         for (int depth = 0; walk && depth < 16; ++depth) {
             inherit_flags(walk, &info);
-            if (lk.profile() == GameProfile::MirrorsEdge) collect_loi(walk, info);
+            if (pc) {
+                collect_loi(walk, info);
+                if (class_named(walk, "Material")) master = walk;
+            }
             walk = parent_of(walk);
         }
     }
@@ -587,6 +592,16 @@ MaterialInfo resolve_material(Linker& lk, Object* material) {
                 info.rule = "parameter " + parameter;
                 info.unresolved = false;
                 apply_uv_scale(current, parameter, &info);
+                // A texture override replaces the sampler's resource. Its
+                // coordinate input still belongs to the master expression.
+                if (master) {
+                    const auto key = lower(parameter);
+                    for (const auto& candidate : material_candidates(master)) {
+                        if (lower(candidate.parameter) != key) continue;
+                        pc_coordinates(candidate.sample, info);
+                        break;
+                    }
+                }
                 return info;
             }
             current = parent_of(current);
@@ -594,7 +609,6 @@ MaterialInfo resolve_material(Linker& lk, Object* material) {
         }
         if (class_named(current, "Material")) {
             const std::vector<Candidate> candidates = material_candidates(current);
-            const bool pc = lk.profile() == GameProfile::MirrorsEdge;
             // Diffuse-named samples first.
             const Candidate* best = nullptr;
             int best_rank = 0;
@@ -663,11 +677,17 @@ MaterialInfo resolve_material(Linker& lk, Object* material) {
                             info.rule = "parameter " + best->parameter;
                             info.unresolved = false;
                             apply_uv_scale(walk, best->parameter, &info);
-                            if (pc) pc_cutout(current, info);
+                            if (pc) {
+                                pc_coordinates(best->sample, info);
+                                pc_cutout(current, info);
+                            }
                             return info;
                         }
                     }
                 }
+                // An arbitrary unlabelled fallback can belong to a different
+                // graph branch (e.g. a detail layer unavailable on this mesh).
+                if (pc && !best->parameter.empty()) pc_coordinates(best->sample, info);
                 info.texture = best->texture;
                 info.texture_name = name_of(best->texture->name);
                 info.rule = best->parameter.empty() ? "first texture sample"
