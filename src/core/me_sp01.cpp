@@ -1232,6 +1232,7 @@ GameStartup Session::start() {
     select_checkpoint(start);
     player_ = std::make_unique<LocalPlayer>(scene.world, *runtime_.vm);
     auto game = start_game(w, *runtime_.vm, "?Name=Player?LoadCheckpoint=" + active_checkpoint(), player_.get());
+    if (game.error.empty()) state_.runner_vision.start(w, game.player_controller);
     if (game.player_start == start && game.pawn) {
         for (auto* ev : w.kismet()->events())
             if (ev->cls->name == names().make("SeqEvt_TdCheckpointLoaded") &&

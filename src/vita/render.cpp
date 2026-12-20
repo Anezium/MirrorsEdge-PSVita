@@ -3282,10 +3282,11 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         } else set_vertex_matrix(wvp, true, vertex_light);
     };
     auto material_tint = [&](const SceneMaterial* m, int slot, float tint[4]) {
-        const bool highlight = runner_vision_ && m && (m->flags & kMaterialRunnerVision);
+        const float strength = m ? m->vision_amount(runner_vision_) : 0;
         const float gain = m && (m->flags & kMaterialVertexLight) ? vertex_exposure_ : exposure_;
+        const float base = slot >= 0 ? 1.f : .1f;
         for (int k = 0; k < 3; ++k)
-            tint[k] = gain * (highlight ? m->loi_color[k] : slot >= 0 ? 1.f : .1f);
+            tint[k] = gain * (strength > 0 ? base + strength * (m->loi_color[k] - base) : base);
         tint[3] = m ? m->opacity() : 1.f;
     };
 
@@ -3330,7 +3331,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
             size_t(draw.lightmap_index) < lightmap_texture_.size())
             lm_slot = lightmap_texture_[size_t(draw.lightmap_index)];
         const uint64_t srgb = (!audit_white_diffuse && slot >= 0 && textures_[size_t(slot)].srgb) ? 1ull : 0ull;
-        const uint64_t loi = (runner_vision_ && material && (flags & kMaterialRunnerVision)) ? 1ull : 0ull;
+        const uint64_t loi = (material && material->vision_amount(runner_vision_) > 0) ? 1ull : 0ull;
         const uint64_t key =
             (uint64_t(masked ? 1 : 0) << 40) | (uint64_t(vertex_light ? 1 : 0) << 39) |
             (uint64_t(two_sided ? 1 : 0) << 38) | (srgb << 37) | (loi << 36) |

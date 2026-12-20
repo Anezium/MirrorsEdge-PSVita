@@ -103,7 +103,8 @@ bool uses_stock_action_handler(const Object* op) {
     const auto& cls = op->cls->path();
     // TdLookAtPoint uses the active input pin to distinguish registration
     // from release. It must run while bHasImpulse is still set.
-    if (cls == "TdGame.SeqAct_TdActivateLookAtPoint" ||
+    if (cls == "Engine.SeqAct_ActivateLOI" || cls == "Engine.SeqAct_DeactivateLOI" ||
+        cls == "TdGame.SeqAct_TdActivateLookAtPoint" ||
         cls == "TdGame.SeqAct_TdAiInitiateAttack" ||
         cls == "TdGame.SeqAct_TdGiveFullReactionEnergy")
         return true;

@@ -794,6 +794,7 @@ size_t World::adopt_streamed_level(Object* level, const std::vector<Object*>& ac
             if (is_live(a)) event(a, "SetInitialState");
         }
     }
+    if (added && vm_.me_state) vm_.me_state->runner_vision.level_added();
     if (begun_play_ && original_begin_route) route_level(level);
     return added;
 }
@@ -1157,6 +1158,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         // the same Matinee sample. PlayerTick needs the new base rotation.
         if (vm_.me_state && vm_.me_state->matinee_cast)
             vm_.me_state->matinee_cast->update(*this);
+        if (vm_.me_state) vm_.me_state->runner_vision.update(*this, dt);
     }
     // One snapshot per frame, as before; the buffer is reused so a tick does
     // not allocate it again.
@@ -1733,6 +1735,7 @@ void World::forget_unloaded_objects(const std::unordered_set<Object*>& removed) 
 }
 
 void World::prune_level_objects(const std::unordered_set<Object*>& removed) {
+    if (vm_.me_state) vm_.me_state->runner_vision.remove(removed);
     for (Object* object : removed) {
         melee_activations_.erase(object);
         turret_fire_states_.erase(object);

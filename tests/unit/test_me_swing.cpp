@@ -481,6 +481,77 @@ static void play_tutorial(Run run) {
     }
 }
 
+TEST(me_runner_vision_sp00_slide_at_30_and_60) {
+    play_tutorial([](TutorialTrial& test, int hz, World& w) {
+        auto& vision = w.vm().me_state->runner_vision;
+        auto actor = [&](int n) {
+            return w.linker().find("Tutorial_p.TheWorld.PersistentLevel.StaticMeshActor_" + std::to_string(n));
+        };
+        auto slot = [&](int n) {
+            auto* o = actor(n);
+            const int index = o ? vision.find(o->path()) : -1;
+            if (index < 0) throw std::runtime_error("missing SP00 Runner Vision binding");
+            return index;
+        };
+        const int hurdle = slot(320);
+        const int duct[] = {slot(485), slot(422), slot(484), slot(414), slot(56), slot(426)};
+        auto* addon = w.get_object(actor(484), "TdLOIAddOn");
+        CHECK(w.get_bool(test.g.player_controller, "bCanSeeLOI"));
+        CHECK(addon && w.get_float(addon, "DistanceSquared") == 0);
+        CHECK(vision.strength(hurdle) > 0);
+        CHECK_EQ(vision.strength(duct[0]), 0.f);
+
+        // Physical run from the first prompt. Distance alone cannot turn
+        // this duct on. Its six pieces use one texture and six actor slots.
+        int jump = 0, rise = 0, fall = 0;
+        bool jumped = false, slid = false;
+        for (int i = 0; i < hz * 12; ++i) {
+            const float x = test.pos().x;
+            if (!jumped && x >= -940) { jumped = true; jump = hz / 5; }
+            uint32_t buttons = 0;
+            if (jump) { buttons = MeL1; --jump; }
+            else if (x > 842 && x < 1305) buttons = MeL2;
+            const float previous = vision.strength(duct[0]);
+            test.hold(1, buttons, x < 1680 ? 0 : 128);
+            const float value = vision.strength(duct[0]);
+            for (int index : duct) CHECK_EQ(vision.strength(index), value);
+            CHECK_EQ(w.get_float(addon, "ActualLOILevel"), value);
+            if (value > previous) {
+                ++rise;
+                CHECK_NEAR(value, std::min(1.f, previous + 1.f / hz), .00001);
+                CHECK(w.get_bool(addon, "bIsKismetActivated"));
+            } else if (value < previous) {
+                ++fall;
+                CHECK_NEAR(value, std::max(0.f, previous - 4.f / hz), .00001);
+                CHECK(!w.get_bool(addon, "bIsKismetActivated"));
+            }
+            if (test.move() == 16 && x < 1200) {
+                slid = true;
+                CHECK_NEAR(value, 1.f, .00001);
+                CHECK_EQ(vision.strength(hurdle), 0.f);
+            }
+            if (fall && !value) break;
+        }
+        CHECK(slid && rise >= hz && rise <= hz + 1);
+        CHECK(fall >= hz / 4 && fall <= hz / 4 + 1);
+        CHECK_EQ(vision.strength(duct[0]), 0.f);
+        CHECK_EQ(w.get_byte(test.g.game, "ActiveMovementChallenge"), 3);
+
+        // A proximity request on one D1 member reaches the whole named
+        // group but leaves E1 alone. No Kismet hold on this path.
+        auto* member = w.get_object(actor(1593), "TdLOIAddOn");
+        const int from = slot(1593), to = slot(1597), separate = slot(175);
+        CHECK(member && w.event(member, "ActivateLOI"));
+        test.hold(hz / 2);
+        CHECK_NEAR(vision.strength(from), .5f, .00001);
+        CHECK_EQ(vision.strength(from), vision.strength(to));
+        CHECK_EQ(vision.strength(separate), 0.f);
+        CHECK(!w.get_bool(member, "bIsKismetActivated"));
+        test.hold(hz);
+        CHECK_EQ(vision.strength(to), 0.f);
+    });
+}
+
 TEST(me_parkour_sp00_wall_turn_and_jump_to_grab) {
     for (bool front : {true, false})
         play_tutorial([&](TutorialTrial& test, int, World&) { test.wall_turn(front); });

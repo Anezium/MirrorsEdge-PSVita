@@ -367,6 +367,7 @@ void get_aa_target(Vm& vm, Frame& f, Object* self, uint8_t* result) {
 }  // namespace
 
 void register_me_pc_startup_natives(Vm& vm) {
+    register_me_runner_vision(vm);
     const struct { const char* path; NativeFn fn; } entries[] = {
         {"Core.Object.QuatFromRotator", from_rotator},
         {"Engine.Camera.CheckViewTarget", check_view_target},
@@ -693,7 +694,9 @@ GameStartup MeWorld::start() {
     if (collision_world() != &collision || player_ || world.kismet()->initialized())
         throw std::logic_error("expected a prepared world before Kismet startup");
     player_ = std::make_unique<LocalPlayer>(world, *runtime_.vm);
-    return start_game(world, *runtime_.vm, "?Name=Player", player_.get());
+    auto game = start_game(world, *runtime_.vm, "?Name=Player", player_.get());
+    if (game.error.empty()) state_.runner_vision.start(world, game.player_controller);
+    return game;
 }
 
 bool MeWorld::tick_pad(const PadSample& sample) {

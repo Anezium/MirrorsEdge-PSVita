@@ -11,6 +11,7 @@
 #include "level_collision.h"
 #include "me_hud.h"
 #include "me_parkour.h"
+#include "me_runner_vision.h"
 #include "player.h"
 #include "world.h"
 
@@ -51,6 +52,7 @@ struct MeNativeState {
     Object* ts_system = nullptr;
     MeHud* hud = nullptr;
     MeMatineeCast* matinee_cast = nullptr;
+    MeRunnerVision runner_vision;
     Object* scene_client = nullptr;
     Object* tutorial_message = nullptr;
     float near_clip = 10.f;

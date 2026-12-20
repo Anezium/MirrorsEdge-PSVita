@@ -64,6 +64,11 @@ inline void write_scene(const std::filesystem::path& path, const vita::SceneData
         const uint32_t row[] = {uint32_t(m.texture_index), m.flags, text(m.name)};
         write(row, sizeof row);
         write(m.loi_color, sizeof m.loi_color);
+        if ((s.flags & vita::kSceneRunnerActors) && (m.flags & vita::kMaterialRunnerVision)) {
+            if (m.runner_actor.empty() || !(s.flags & vita::kSceneDistinctMaterials))
+                throw std::runtime_error("invalid Runner Vision actor binding");
+            text(m.runner_actor);
+        }
     }
     header[18] = offset();
     for (const auto& name : s.textures) {

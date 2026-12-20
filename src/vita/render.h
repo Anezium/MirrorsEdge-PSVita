@@ -124,6 +124,9 @@ public:
     }
     void set_hsr_opaque(bool enabled) { hsr_opaque_ = enabled; }
     void set_runner_vision(bool enabled) { runner_vision_ = enabled; }
+    void set_runner_strength(size_t material, float strength) {
+        if (material < scene_materials_.size()) scene_materials_[material].runner_strength = strength;
+    }
     void set_me_post(const MePost& post) {
         me_post_enabled_ = true;
         grade_mode_ = "post";

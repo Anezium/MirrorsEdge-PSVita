@@ -180,6 +180,61 @@ TEST(me_sp00_wire_fence_uses_the_authored_opacity_input) {
     }
 }
 
+TEST(me_runner_vision_strict_distance_and_cone) {
+    amr::MeRunnerVision::Proximity p;
+    p.center = {10, 20, 30};
+    p.direction = {0, 1, 0};
+    CHECK(!p.contains(p.center));
+    p.distance_squared = 25;
+    CHECK(!p.contains({10, 25, 30}));
+    CHECK(p.contains({10, 16, 30}));
+    p.angle = .5f;
+    CHECK(!p.contains({10, 16, 30}));
+    CHECK(!p.contains(p.center));
+    CHECK(p.contains({10, 24, 30}));
+    CHECK(!p.contains({10, 24, 40}));
+    p.xy = true;
+    CHECK(p.contains({10, 24, 40}));
+    CHECK(!p.contains({10, 25, 40}));
+}
+
+TEST(me_runner_vision_distinct_actors_and_legacy_scene) {
+    SceneData scene, loaded;
+    scene.flags = kScene16BitLocalIndices | kSceneBakedIrradiance | kSceneDistinctMaterials;
+    scene.vertices.resize(3);
+    scene.indices = {0, 1, 2};
+    scene.draws = {{-1, 0, 3, 0, 3, 0}, {-1, 0, 3, 0, 3, 1}};
+    scene.textures = {"Shared.vtex"};
+    scene.materials = {{0, kMaterialRunnerVision, "M", {1.5f, 0, 0}},
+                       {0, kMaterialRunnerVision, "M", {1.5f, 0, 0}}};
+    char path[] = "/tmp/me-loi-XXXXXX";
+    const int fd = mkstemp(path);
+    CHECK(fd >= 0);
+    if (fd < 0) return;
+    close(fd);
+    std::string error;
+    amr::me::write_scene(path, scene);
+    CHECK(load_scene_file(path, &loaded, &error));
+    CHECK(loaded.materials.at(0).runner_actor.empty());
+    CHECK(loaded.materials.at(1).runner_actor.empty());
+
+    scene.flags |= kSceneRunnerActors;
+    scene.materials[0].runner_actor = "Roof.Actor_1";
+    scene.materials[1].runner_actor = "Roof.Actor_2";
+    scene.materials[0].runner_strength = .5f;
+    amr::me::write_scene(path, scene);
+    CHECK(load_scene_file(path, &loaded, &error));
+    CHECK(loaded.materials.at(0).runner_actor == "Roof.Actor_1");
+    CHECK(loaded.materials.at(1).runner_actor == "Roof.Actor_2");
+    CHECK(loaded.materials[0].vision_amount(false) == 0);
+    CHECK(loaded.materials[0].vision_amount(true) == 1);
+    loaded.materials[0].runner_strength = .75f;
+    CHECK(loaded.materials[0].vision_amount(false) == .75f);
+    CHECK(loaded.materials[1].vision_amount(false) == 0);
+    CHECK(loaded.bindings.empty());
+    std::remove(path);
+}
+
 TEST(me_scene_literal_opacity_preserves_material_and_binding) {
     SceneData scene, loaded;
     scene.flags = kScene16BitLocalIndices | kSceneBakedIrradiance | kSceneDistinctMaterials;

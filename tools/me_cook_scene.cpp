@@ -198,7 +198,7 @@ struct Cook {
     std::ofstream levels, views, manifest;
     std::map<Object*, RenderMesh> meshes;
     std::map<Object*, MaterialInfo> materials;
-    std::map<std::tuple<Object*, bool, bool>, int> slots;
+    std::map<std::tuple<Object*, bool, Object*>, int> slots;
     std::map<std::string, int> textures;
     std::map<Sha256Digest, int> texture_hashes;
     int texture_dedups = 0;
@@ -315,13 +315,13 @@ struct Cook {
         return idx;
     }
 
-    int material(Object* obj, bool lit, bool loi_actor, const RenderMesh* mesh) {
+    int material(Object* obj, bool lit, Object* loi_actor, const RenderMesh* mesh) {
         auto [entry, added] = materials.try_emplace(obj);
         auto& info = entry->second;
         if (added) info = resolve_material(lk, obj);
         const bool loi = loi_actor && info.has_loi_strength && info.has_loi_color;
         if (loi) ++loi_draws;
-        auto [it, fresh] = slots.emplace(std::make_tuple(obj, lit, loi), int(scene.materials.size()));
+        auto [it, fresh] = slots.emplace(std::make_tuple(obj, lit, loi ? loi_actor : nullptr), int(scene.materials.size()));
         if (!fresh) return it->second;
         vita::SceneMaterial mat;
         mat.name = obj ? obj->path() : "None";
@@ -357,6 +357,8 @@ struct Cook {
         if (info.two_sided) mat.flags |= vita::kMaterialTwoSided;
         if (lit) mat.flags |= vita::kMaterialVertexLight;
         if (loi) {
+            scene.flags |= vita::kSceneRunnerActors;
+            mat.runner_actor = loi_actor->path();
             mat.flags |= vita::kMaterialRunnerVision;
             std::copy_n(info.loi_color, 3, mat.loi_color);
         }
@@ -377,7 +379,7 @@ struct Cook {
     void emit(const std::string& level, const std::vector<RenderVertex>& verts,
               const std::vector<uint32_t>& indices, uint32_t first, uint32_t count, Object* mat,
               const Transform* pose, const MeLightMap* light = nullptr, int channel = 0,
-              const RenderMesh* mesh = nullptr, bool loi_actor = false) {
+              const RenderMesh* mesh = nullptr, Object* loi_actor = nullptr) {
         if (!count) return;
         const bool vertex = light && light->type == MeLightMap::Type::Vertex;
         vita::SceneDraw draw;
@@ -467,7 +469,7 @@ struct Cook {
                 if (replacement) { mat = replacement; ++overrides; }
             }
             emit(obj->package->name(), mesh.vertices, mesh.indices, s.first_index, s.index_count,
-                 mat, &pose, light, channel, &mesh, loi_actor);
+                 mat, &pose, light, channel, &mesh, loi_actor ? obj->outer : nullptr);
         }
         if (scene.draws.size() == first_draw) throw std::runtime_error(obj->path() + ": empty mesh");
         if (mobile) {
@@ -543,7 +545,8 @@ struct Cook {
         for (size_t i = 0; i < scene.materials.size(); ++i) {
             const auto& a = scene.materials[i];
             const auto& b = reread.materials.at(i);
-            if (a.name != b.name || a.flags != b.flags || a.texture_index != b.texture_index ||
+            if (a.name != b.name || a.runner_actor != b.runner_actor ||
+                a.flags != b.flags || a.texture_index != b.texture_index ||
                 std::memcmp(a.loi_color, b.loi_color, sizeof a.loi_color))
                 throw std::runtime_error("changed material: " + a.name);
         }

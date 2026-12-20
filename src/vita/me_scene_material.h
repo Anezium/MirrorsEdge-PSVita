@@ -2,6 +2,7 @@
 
 #include "core/linker.h"
 #include "core/material.h"
+#include "core/me_runner_vision.h"
 #include "vita/scene_file.h"
 
 namespace amr::vita {
@@ -21,5 +22,32 @@ inline void restore_me_opacity(SceneData& scene, Linker& linker) {
         if ((m.flags & kMaterialTranslucent) && !(m.flags & kMaterialConstantOpacity))
             apply_me_opacity(m, linker.find(m.name));
 }
+
+// Material indices survive batching and LOD selection when the scene
+// uses distinct materials. A stream transition invalidates only the
+// gameplay indices. Nothing on the rendering thread dereferences actors.
+class MeRunnerMaterials {
+public:
+    explicit MeRunnerMaterials(const SceneData& scene) {
+        for (size_t i = 0; i < scene.materials.size(); ++i) {
+            const auto& m = scene.materials[i];
+            if (!m.runner_actor.empty()) bindings_.push_back({m.runner_actor, i, -1});
+        }
+    }
+
+    template<class Publish>
+    void capture(const MeRunnerVision& vision, Publish publish) {
+        if (revision_ != vision.revision()) {
+            for (auto& b : bindings_) b.slot = vision.find(b.actor);
+            revision_ = vision.revision();
+        }
+        for (const auto& b : bindings_) publish(b.material, vision.strength(b.slot));
+    }
+
+private:
+    struct Binding { std::string actor; size_t material; int slot; };
+    std::vector<Binding> bindings_;
+    uint64_t revision_ = 0;
+};
 
 }  // namespace amr::vita

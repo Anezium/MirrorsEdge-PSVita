@@ -7,6 +7,29 @@ VPK, images and logs under the external data root `$D`. The runtime reads
 referenced VTX1 files. The ALC3 cook is a separate host check, not evidence
 of collision queries on Vita.
 
+## Live Runner Vision in SP00 and SP01
+
+Rebuild the VSC and its VSL sidecar together for all three scenes. In the
+supplied stages, the 250, 347 and 287 texture files keep their original bytes.
+VSC1 version 3 flag 64 requires distinct material slots (flag 32). In a
+marked file, the NUL-terminated name of every material with material bit 64
+is followed immediately by its owner's NUL-terminated object path. The row
+stays at 24 bytes. An older scene still loads with the preview switch and
+has no per-actor color animation. The switch is only used outside gameplay.
+
+The controller runs UpdateFaithOVisionFlag. Each active level supplies its
+own TdLOIAddOn objects. Script sets up the cone, offsets, timers and groups,
+and handles the activation and deactivation commands. The native update
+publishes the resulting scalar after simulation. The renderer copies that
+value after the preceding frame finishes. This reproduces the directional
+and timed diffuse tint. It does not evaluate arbitrary PC material graphs.
+
+The host case `me_runner_vision_sp00_slide_at_30_and_60` runs the intro,
+jumps across the gap, checks all six duct materials during the slide,
+then verifies the fade and a separate group activation. Set ME_SP00_DATA
+and ME_SP00_ALC to exercise the game data. Set ME_SCENE_DIR to the cooked
+SP00 folder to also exercise the geometry and opacity tests.
+
 ## First pass, 2026-12-16 13:46 +01:00
 
 * Host: 1130 cases passed. The seven level models yielded 113 BSP triangles.

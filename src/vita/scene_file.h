@@ -72,6 +72,12 @@ struct SceneMaterial {
     std::string name;
     float loi_color[3] = {};  // v3 material bytes 12..23, when kMaterialRunnerVision is set
 
+    std::string runner_actor;  // v3 opt-in path following the material name in the string table
+    float runner_strength = 0; // frame snapshot, never serialized
+
+    float vision_amount(bool preview) const {
+        return (flags & kMaterialRunnerVision) ? (preview ? 1.f : runner_strength) : 0.f;
+    }
     float opacity() const {
         return (flags & kMaterialConstantOpacity) ? float((flags >> 8) & 255) / 255.f : 1.f;
     }
@@ -85,6 +91,7 @@ enum : uint32_t {
     kSceneBakedIrradiance = 8, // LM UV scale/bias remaps the original half UV2
     kSceneGpuIrradianceUv = 16, // runtime only: offsets 16/20 are float32 UV2
     kSceneDistinctMaterials = 32, // preserve material identity even with shared textures
+    kSceneRunnerActors = 64, // each Runner Vision material belongs to one actor
 };
 
 struct SceneData {

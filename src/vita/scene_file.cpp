@@ -170,6 +170,11 @@ bool load_scene_impl(const std::string& path, SceneData* out_scene,
     const uint32_t off_lightmaps = version >= 2 ? rd32(&hdr[88]) : 0;
     scene.file_bytes = file_size;
 
+    if ((scene.flags & kSceneRunnerActors) &&
+        (version != 3 || !(scene.flags & kSceneDistinctMaterials))) {
+        if (error) *error = "Runner Vision actors require distinct VSC3 materials";
+        return false;
+    }
     if (!(scene.flags & kScene16BitLocalIndices)) {
         if (error) *error = "VSC1 without 16-bit local indices";
         return false;
@@ -383,6 +388,13 @@ bool load_scene_impl(const std::string& path, SceneData* out_scene,
         if (name_offset >= string_bytes || !cstring_at(strings, name_offset, &m.name)) {
             if (error) *error = "material " + std::to_string(i) + " name outside the string blob";
             return false;
+        }
+        if ((scene.flags & kSceneRunnerActors) && (m.flags & kMaterialRunnerVision)) {
+            const size_t path = size_t(name_offset) + m.name.size() + 1;
+            if (!cstring_at(strings, path, &m.runner_actor) || m.runner_actor.empty()) {
+                if (error) *error = "missing Runner Vision actor path";
+                return false;
+            }
         }
     }
 
