@@ -1192,10 +1192,14 @@ private:
         std::unique_ptr<Word[]> more;
 
         bool changed() const {
-            for (int i = 0; i < words; ++i) {
-                const Word& word = i < 2 ? flags[i] : more[i - 2];
-                if ((load(word.address) & word.mask) != word.value) return true;
-            }
+            if (!words) return false;
+            if ((load(flags[0].address) & flags[0].mask) != flags[0].value) return true;
+            if (words == 1) return false;
+            if ((load(flags[1].address) & flags[1].mask) != flags[1].value) return true;
+            // All remaining observations are full words. Keep pointer checks
+            // ahead of reads through the component they guard.
+            for (int i = 2; i < words; ++i)
+                if (load(more[i - 2].address) != more[i - 2].value) return true;
             return false;
         }
     };
@@ -1220,7 +1224,14 @@ private:
             Property* p = own_prop(o, id);
             if (!p || p->pk != PropKind::Bool || !o->props) return false;
             const uint8_t* a = o->props + p->offset;
-            word(a, p->bool_mask);
+            // UE3 packs adjacent flags. A single comparison can watch both
+            // gates without reacting to unrelated bits in the same word.
+            if (watch.words == 1 && watch.flags[0].address == a) {
+                watch.flags[0].mask |= p->bool_mask;
+                watch.flags[0].value = load(a) & watch.flags[0].mask;
+            } else {
+                word(a, p->bool_mask);
+            }
             return bool_get(p, a);
         }
         Object* object(Object* o, FieldId id) {
@@ -1349,6 +1360,13 @@ private:
         if (full) {
             shape_slots_.clear();
             for (uint32_t slot = 0; slot < watches_.size(); ++slot) {
+#if defined(__GNUC__) || defined(__clang__)
+                // The first observation belongs to the actor itself. Never
+                // prefetch component fields before validating their pointers.
+                constexpr size_t ahead = 12;
+                if (slot + ahead < watches_.size() && watches_[slot + ahead].words)
+                    __builtin_prefetch(watches_[slot + ahead].flags[0].address, 0, 1);
+#endif
                 Watch& watch = watches_[slot];
                 if (watch.changed()) refresh_touch(w, watch);
                 if (batch && watch.shape) shape_slots_.push_back(slot);

@@ -1241,6 +1241,26 @@ void tick_and_log(Fixture& f, Object* pawn, std::vector<std::string>& log) {
 
 }  // namespace
 
+TEST(actor_collision_watch_keeps_packed_gates_and_shape_changes_in_sync) {
+    compare_modes([](Fixture& f, std::vector<std::string>& log) {
+        auto* pawn = f.by_name("ThePawn");
+        auto* trigger = f.by_name("Trigger_0");
+        f.component(pawn, 34.f, 78.f);
+        auto* component = f.component(trigger, 22.f, 25.f);
+        put_vec(pawn, "Location", {0.f, 0.f, 78.f});
+        put_vec(trigger, "Location", {80.f, 0.f, 78.f});
+        for (int i = 0; i < 32; ++i) {
+            // Exercise every mask combination, including an unrelated bit
+            // and changes to bounds while the actor is ineligible.
+            put_bool(trigger, "bCollideActors", (i & 1) != 0);
+            put_bool(trigger, "bWorldGeometry", (i & 2) != 0);
+            put_bool(trigger, "bHidden", (i & 4) != 0);
+            put_float(component, "CollisionRadius", (i & 8) ? 60.f : 22.f);
+            tick_and_log(f, pawn, log);
+        }
+    });
+}
+
 // Natives and C++ code move actors and change collision through raw memory,
 // including through an address kept across spawn and destroy. The index sees
 // every change at the next query without any write notification.

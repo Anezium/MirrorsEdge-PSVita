@@ -1943,6 +1943,41 @@ const alc3::Instance& CollisionGeometry::live_instance(const InstancedMover& mov
             mover.absolute_scale.bind(find_prop(mover.component, "AbsoluteScale"));
         }
     }
+    // Most movers are stationary. Compare the live fields in place before
+    // constructing a 96-byte snapshot. Missing fields or property blocks
+    // still go through the default-initialized snapshot below.
+    const auto absolute_flags = [&]() -> uint32_t {
+        return mover.absolute_translation.read(mover.component, false) |
+               (mover.absolute_rotation.read(mover.component, false) << 1) |
+               (mover.absolute_scale.read(mover.component, false) << 2);
+    };
+    if (mover.valid && owner && owner->props && mover.component->props) {
+        const auto same = [](const uint8_t* props, int32_t field, const auto& value) {
+            if (field < 0) return false;
+            // Vita GCC calls memcmp for each 12-byte field. Fixed word
+            // loads inline even when the property storage is unaligned.
+            static_assert(sizeof value % sizeof(uint32_t) == 0);
+            const auto* cached = reinterpret_cast<const uint8_t*>(&value);
+            for (size_t i = 0; i < sizeof value; i += sizeof(uint32_t)) {
+                uint32_t live, prior;
+                std::memcpy(&live, props + field + i, sizeof live);
+                std::memcpy(&prior, cached + i, sizeof prior);
+                if (live != prior) return false;
+            }
+            return true;
+        };
+        const auto& old = mover.pose;
+        const auto* a = owner->props;
+        const auto* c = mover.component->props;
+        if (same(a, mover.location, old.location) && same(a, mover.rotation, old.rotation) &&
+            same(a, mover.draw_scale, old.draw_scale) && same(a, mover.draw_scale3d, old.draw_scale3d) &&
+            same(c, mover.component_scale, old.component_scale) &&
+            (!mover.full_transform ||
+             (same(a, mover.pivot, old.pivot) && same(c, mover.translation, old.translation) &&
+              same(c, mover.component_rotation, old.component_rotation) &&
+              same(c, mover.uniform_scale, old.uniform_scale) && absolute_flags() == old.absolute)))
+            return mover.placed;
+    }
     InstancedMover::Pose pose;
     const auto read = [](const uint8_t* props, int32_t field, auto& value) {
         if (field >= 0) std::memcpy(&value, props + field, sizeof value);
@@ -1960,9 +1995,7 @@ const alc3::Instance& CollisionGeometry::live_instance(const InstancedMover& mov
             read(mover.component->props, mover.translation, pose.translation);
             read(mover.component->props, mover.component_rotation, pose.component_rotation);
             read(mover.component->props, mover.uniform_scale, pose.uniform_scale);
-            pose.absolute = mover.absolute_translation.read(mover.component, false) |
-                            (mover.absolute_rotation.read(mover.component, false) << 1) |
-                            (mover.absolute_scale.read(mover.component, false) << 2);
+            pose.absolute = absolute_flags();
         }
     }
     if (mover.valid && std::memcmp(&mover.pose, &pose, sizeof pose) == 0) return mover.placed;
