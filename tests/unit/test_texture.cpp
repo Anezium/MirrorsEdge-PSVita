@@ -590,14 +590,14 @@ TEST(texture_ps3_unavailable_without_host_zlib) {
 #endif
 
 TEST(texture_rgba16f_preserves_hdr_and_rejects_nonfinite) {
-    TextureData tex;tex.name="hdr";tex.format=TextureFormat::RGBA16F;tex.width=tex.height=1;
+    TextureData tex;tex.clamp_v=true;tex.name="hdr";tex.format=TextureFormat::RGBA16F;tex.width=tex.height=1;
     TextureMip mip;mip.width=mip.height=1;
     // IEEE half values: 0, 0.5, 16, 1, little endian; no gamma conversion.
     mip.data={0,0,0,0x38,0,0x4c,0,0x3c};tex.mips.push_back(mip);
     char path[]="/tmp/amr-hdr-vtex-XXXXXX";int fd=mkstemp(path);CHECK(fd>=0);if(fd<0)return;close(fd);
     std::string error;CHECK(write_vita_texture(tex,path,&error));TextureData decoded;
     CHECK(read_vita_texture(path,&decoded,&error));unlink(path);
-    CHECK(decoded.format==TextureFormat::RGBA16F);CHECK(!decoded.srgb);
+    CHECK(decoded.format==TextureFormat::RGBA16F);CHECK(!decoded.srgb);CHECK(decoded.clamp_v);
     std::vector<float> values;CHECK(decode_texture_mip_float(decoded.mips[0],decoded.format,&values,&error));
     CHECK_EQ(values.size(),4u);CHECK_NEAR(values[0],0,0);CHECK_NEAR(values[1],.5,0);
     CHECK_NEAR(values[2],16,0);CHECK_NEAR(values[3],1,0);

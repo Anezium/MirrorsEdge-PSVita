@@ -1583,7 +1583,7 @@ bool write_vita_texture(const TextureData& tex, const std::string& path,
     image.insert(image.end(), {'V', 'T', 'X', '1'});
     put_u16(&image, 1);
     image.push_back(uint8_t(tex.format));
-    image.push_back(tex.srgb ? 1 : 0);
+    image.push_back((tex.srgb ? 1 : 0) | (tex.clamp_v ? 2 : 0));
     put_u16(&image, uint16_t(tex.mips[0].width));
     put_u16(&image, uint16_t(tex.mips[0].height));
     put_u16(&image, uint16_t(levels));
@@ -1676,6 +1676,7 @@ bool read_vita_texture(const std::string& path, TextureData* tex, std::string* e
     TextureData t;
     t.format = TextureFormat(d[6]);
     t.srgb = (d[7] & 1) != 0;
+    t.clamp_v = (d[7] & 2) != 0;
     t.width = get_u16(&d[16]);
     t.height = get_u16(&d[18]);
     t.first_mip = get_u16(&d[20]);

@@ -10,6 +10,7 @@
 
 #include "../../tools/me_ad_material.h"
 #include "../../tools/me_scene_writer.h"
+#include "../../tools/me_sky.h"
 #include "core/material.h"
 #include "core/mesh.h"
 #include "core/me_runtime.h"
@@ -20,6 +21,15 @@
 #include "vita/scene_batch.h"
 
 using namespace amr::vita;
+
+TEST(me_sky_clamps_the_offset_clouds_and_preserves_distinct_poles) {
+    using amr::me::dome_cloud_row;
+    for (int y = 0; y < 16; ++y) {
+        CHECK_EQ(dome_cloud_row(y, 4, -3, true), std::max(y - 12, 0));
+        CHECK_EQ(dome_cloud_row(y, 4, -3, false), y % 4);
+        CHECK_EQ(dome_cloud_row(y, 4, 0, true), std::min(y, 3));
+    }
+}
 
 TEST(me_sp00_bsp_material_winding_and_lightmap_bindings) {
     using namespace amr;

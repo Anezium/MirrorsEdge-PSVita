@@ -70,6 +70,7 @@ struct TextureData {
     int height = 0;
     int mip_tail_base_idx = -1;
     bool srgb = false;
+    bool clamp_v = false;
     std::string tfc_name;  // "None" for inline
     int first_mip = 0;     // level of mips[0] in the original chain
     std::vector<TextureMip> mips;  // stored mips only, largest first
@@ -149,6 +150,7 @@ bool lzx_decompress(const uint8_t* src, size_t src_size, size_t out_size,
                     std::vector<uint8_t>* out, std::string* error);
 
 // Offline container: little-endian header + mip table + decoded blocks.
+// Flags bit 0 selects sRGB, bit 1 clamps V at both ends of a baked gradient.
 //   "VTX1", version u16, format u8, flags u8, base w/h u16,
 //   mip count u16, name length u16, original w/h u16, first level u16,
 //   reserved u16, name, mip table (offset,size,w,h,reserved) x count.

@@ -1253,6 +1253,7 @@ public:
         if (!read(data->name.data(), name_bytes) || !read(table, count * 16)) return false;
         data->format = TextureFormat(header[6]);
         data->srgb = (header[7] & 1) != 0;
+        data->clamp_v = (header[7] & 2) != 0;
         h.format = header[6];
         h.flags = header[7];
         size_t pos = 24 + name_bytes + count * 16;
@@ -1379,6 +1380,7 @@ bool Renderer::build_textures(const SceneData& scene, const std::string& texture
             sceGxmTextureSetVAddrMode(&tex.gxm, SCE_GXM_TEXTURE_ADDR_REPEAT);
             used = need;
         }
+        if (data.clamp_v) sceGxmTextureSetVAddrMode(&tex.gxm, SCE_GXM_TEXTURE_ADDR_CLAMP);
         // Irradiance is linear HDR. Native format decode precedes bilinear
         // filtering; private chart gutters keep neighbouring scales apart.
         tex.srgb = data.srgb;
