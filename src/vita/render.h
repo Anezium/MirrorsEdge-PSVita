@@ -96,7 +96,10 @@ public:
         vsync_interval_ = vsync_interval > 1 ? vsync_interval : 1u;
     }
     static constexpr size_t kCadenceFrames = 8192;
-    void set_present_options(const PresentationOptions& options) { present_options_ = options; }
+    void set_present_options(const PresentationOptions& options, size_t frames = kCadenceFrames) {
+        present_options_ = options;
+        cadence_frames_ = frames;
+    }
     unsigned submitted_frames() const { return frame_index_; }
 #ifdef ME_VITA
     // Optional, borrowed display-pass stream. No ownership of HUD resources.
@@ -467,7 +470,9 @@ private:
     // Preallocated before the frame loop, bounded even in an uncapped live run.
     static constexpr size_t kDeferredPresents = 4096;
     std::vector<PresentSample> deferred_presents_;
-    // 128 KiB only in cadence mode, enough to cross the first combat gate.
+    // 128 KiB for live cadence logging. Replays know the bounded number
+    // of samples left and can cover a whole chapter without reallocating.
+    size_t cadence_frames_ = kCadenceFrames;
     struct FlipStamp { unsigned frame, vcount; unsigned long long us; };
     std::vector<FlipStamp> cadence_;
     unsigned present_count_ = 0, present_errors_ = 0, deferred_dropped_ = 0;

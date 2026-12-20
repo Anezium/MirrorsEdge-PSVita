@@ -179,6 +179,10 @@ int sceDisplaySetFrameBuf(const SceDisplayFrameBuf* fb,SceDisplaySetBufSync mode
     check(fb->pitch==960 && fb->width==960 && fb->height==544);
     last_address=fb->base; last_mode=mode; ++set_calls; return 0;
 }
+int sceDisplayWaitSetFrameBufMulti(unsigned count) {
+    check(last_mode==SCE_DISPLAY_SETBUF_NEXTFRAME && count>1);
+    ++wait_calls; vcount+=count; return 0;
+}
 int sceDisplayWaitSetFrameBuf() { check(last_mode==SCE_DISPLAY_SETBUF_NEXTFRAME); ++wait_calls; ++vcount; return 0; }
 int sceDisplayGetVcount() { return int(vcount); }
 uint64_t sceKernelGetProcessTimeWide() { return ++clock_us; }
@@ -519,6 +523,32 @@ int run_trace() {
         clock_us=initial;
     }
     std::puts("PASS 8192 post-wait callback stamps, 64-bit time, deferred batches and bounded overflow");
+    {
+        auto& replay=*new Renderer;
+        PresentationOptions options;
+        options.log=PresentationOptions::Log::Cadence;
+        constexpr unsigned frames=17965;
+        replay.set_present_options(options,frames);
+        replay.cadence_.reserve(replay.cadence_frames_);
+        replay.log_=slow_log;
+        for (unsigned i=1;i<=frames+1;++i) {
+            replay.present_timing_.record(i,0,vcount+i,true,0,0,5000000000ULL+i);
+            replay.collect_presents();
+        }
+        check(replay.cadence_.size()==frames && replay.deferred_dropped_==1);
+        check(replay.cadence_.back().frame==frames && replay.cadence_.back().us==5000000000ULL+frames);
+    }
+    std::puts("PASS whole-chapter replay cadence, bounded to remaining pad samples");
+    {
+        const auto initial=vcount;
+        PresentTiming paced;
+        DisplayData data{token<void>(1),true,1,0,&paced,false,2u};
+        display_callback(&data);
+        data.frame=2;
+        display_callback(&data);
+        check(paced.take(sample) && sample.vcount==initial+2);
+        check(paced.take(sample) && sample.vcount==initial+4 && sample.delta==2);
+    }
     const float tint[4]={1,1,1,1};
     sceGxmSetFragmentProgram(r.context_,r.fragment_lit_opaque_);
     r.set_fragment_tints(tint,tint,tint,false); check(alpha_cutoff<0 && !(0.f<alpha_cutoff));

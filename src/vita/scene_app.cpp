@@ -164,7 +164,11 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     renderer.set_post_impl(options.post_impl, options.scene_path);
     if (options.me_post) renderer.set_me_post(*options.me_post);
     renderer.set_presentation(options.vsync, options.display_buffers, options.vsync_interval);
-    renderer.set_present_options(options.presentation);
+    size_t cadence_frames = Renderer::kCadenceFrames;
+#ifdef ME_VITA
+    if (const auto* replay = options.me_replay) cadence_frames = replay->size() - replay->cursor();
+#endif
+    renderer.set_present_options(options.presentation, cadence_frames);
     if (!renderer.init(960, 544, log, options.loading_frame)) {
         log_line(log, "scene: renderer init failed: %s", renderer.error());
         return 1;
@@ -329,7 +333,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         uint32_t world, anim, script, collision, kismet, audio;
     };
     std::vector<ReplayCost> costs;
-    if (options.me_replay && log) costs.resize(options.me_replay->size());
+    if (options.me_replay && log) costs.resize(cadence_frames);
     perf::RootTick previous_phases{};
     uint64_t tick_us = 0, sync_us = 0, skin_us = 0, draw_us = 0, join_us = 0;
     uint64_t draw_sel_us = 0, draw_lod_us = 0, draw_sort_us = 0, draw_submit_us = 0, draw_end_us = 0;
@@ -433,7 +437,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             } else if (frames && wall_ms > 50.) {
                 clipped_ms += wall_ms - 50.;
             }
-            const bool was_paused = hud->state().menu != MeHudMenu::None;
+            const auto previous_menu = hud->state().menu;
+            const bool was_paused = previous_menu != MeHudMenu::None;
             auto menu_key = [&](MeHudKey key) {
                 const auto action = options.me_sp01 ? options.me_sp01->press_hud(key)
                                                     : options.me_world->press_hud(key);
@@ -481,6 +486,15 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     options.me_world->tick_pad(sample);
                 }
             }
+            // A sequence may open the completion or objectives panel
+            // during the world tick, after the pad menu has been processed.
+            const auto menu = hud->state().menu;
+            if (options.me_audio->paused() != (menu != MeHudMenu::None))
+                options.me_audio->set_paused(menu != MeHudMenu::None);
+            if (menu != previous_menu)
+                log_line(log, "%s live menu frame=%d sample=%u from=%d to=%d complete=%d",
+                         live_tag, frames + 1, options.me_replay ? options.me_replay->cursor() : 0,
+                         int(previous_menu), int(menu), int(menu == MeHudMenu::Complete));
             if (previous_prompt != hud->state().prompt || previous_subtitle != hud->state().subtitle) {
                 previous_prompt = hud->state().prompt;
                 previous_subtitle = hud->state().subtitle;

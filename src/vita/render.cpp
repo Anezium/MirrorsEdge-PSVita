@@ -543,7 +543,7 @@ bool Renderer::init(int width, int height, LogFn log, LoadingFrame* frame) {
     if (present_options_.log == PresentationOptions::Log::Deferred)
         deferred_presents_.reserve(kDeferredPresents);
     if (present_options_.log == PresentationOptions::Log::Cadence)
-        cadence_.reserve(kCadenceFrames);
+        cadence_.reserve(cadence_frames_);
     std::snprintf(line, sizeof line, "render: present_sync %s present_log %s (final-scene fragment sync retained)",
                   present_options_.sync_name(), present_options_.log_name());
     if (log) log(line);
@@ -2161,7 +2161,7 @@ void Renderer::collect_presents() {
                 deferred_presents_.push_back(sample);
             else ++deferred_dropped_;
         } else if (present_options_.log == PresentationOptions::Log::Cadence) {
-            if (cadence_.size() < kCadenceFrames && cadence_.size() < cadence_.capacity())
+            if (cadence_.size() < cadence_frames_ && cadence_.size() < cadence_.capacity())
                 cadence_.push_back({sample.frame, sample.vcount, sample.flip_us});
             else ++deferred_dropped_;
         }

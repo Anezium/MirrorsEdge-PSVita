@@ -17,12 +17,13 @@ root = Path(__file__).resolve().parents[1]
 build = (root / a.build).resolve()
 build.mkdir(parents=True, exist_ok=True)
 s = (root / 'src/vita/render.cpp').read_text()
-names = ['bind_material_fragment', 'collect_presents', 'log_present', 'report_presents', 'wait_previous_frame', 'set_vertex_matrix', 'set_fragment_tint', 'set_fragment_tints',
+names = ['material_fragment_program', 'bind_material_fragment', 'collect_presents', 'log_present', 'report_presents', 'wait_previous_frame', 'set_vertex_matrix', 'set_fragment_tint', 'set_fragment_tints',
          'set_identity_wvp', 'set_ui_wvp', 'draw_text', 'draw_frame',
          'set_character_uniforms', 'set_character_fragment', 'character_bounds',
          'update_character_light', 'update_npc_light', 'character_vertices', 'draw_upscale_quad']
 (build / 'display_contract.inc').write_text(s[s.index('struct DisplayData {'):s.index('// IEEE half')])
-parts = []
+# set_character_uniforms uses the same fixed light as a roof with no probes.
+parts = [s[s.index('constexpr CharacterLight kRooftopLight'):s.index('constexpr int kMaxUiQuads')]]
 for name in names:
     # Any return type: the method starts on the line that carries its name.
     at = s.index('Renderer::' + name + '(')
