@@ -12,6 +12,7 @@
 
 #include "core/animtree.h"
 #include "core/kismet.h"
+#include "core/me_matinee.h"
 #include "core/player.h"
 #include "core/world.h"
 
@@ -39,19 +40,6 @@ Object* first_person(World& w) {
     if (!w.is_live(pawn)) return nullptr;
     Object* mesh = object_or_component(w, pawn, "Mesh1p");
     return mesh && mesh->outer == pawn ? mesh : nullptr;
-}
-
-bool mesh_matrix(World& w, Object* component, Vec3 origin, Rot3 angles, Mat4& out) {
-    const auto basis = quat_from_rot(angles);
-    Vec3 columns[] = {{1,0,0}, {0,1,0}, {0,0,1}, origin};
-    for (int i = 0; i < 4; ++i) {
-        auto v = quat_rotate(basis, columns[i]);
-        if (!animtree_component_to_world(w, component, component->outer, &v, i != 3)) return false;
-        out.m[i*4] = v.x;
-        out.m[i*4+1] = v.y;
-        out.m[i*4+2] = v.z;
-    }
-    return true;
 }
 
 Object* skeletal_component(World& w, Object* actor) {
@@ -210,10 +198,19 @@ const std::string& Sp01VitaCharacters::npc_mesh_name(size_t mesh) const {
 
 void Sp01VitaCharacters::bind_npcs(World& w, bool force) {
     if (!force && revision_ == w.actor_list_revision()) {
-        if (npc_rescan_frames_ <= 0) return;
-        if (--npc_rescan_frames_ > 0) return;
+        // Visibility events switch the cast without spawning an actor. A
+        // change to a placed rig can temporarily displace a distant patrol.
+        bool changed = false;
+        for (const auto& entry : stage_visibility_) {
+            if (hidden_npc(w, entry.component->outer, entry.component) != entry.hidden) {
+                changed = true;
+                break;
+            }
+        }
+        if (!changed && (npc_rescan_frames_ <= 0 || --npc_rescan_frames_ > 0)) return;
     }
     revision_ = w.actor_list_revision();
+    stage_visibility_.clear();
     auto previous = std::move(live_npcs_);
     live_npcs_.clear();
     live_npcs_.reserve(kMaxLiveNpcs);
@@ -238,16 +235,10 @@ void Sp01VitaCharacters::bind_npcs(World& w, bool force) {
         return x*x + y*y + z*z;
     };
 
-    struct Candidate {
-        Object* actor = nullptr;
-        Object* component = nullptr;
-        int mesh = -1;
-        Sp01NpcMeshKind kind = Sp01NpcMeshKind::Celeste;
-        float distance_sq = 0;
-        bool helicopter = false;
-    };
-    std::vector<Candidate> bots, helicopters;
-    Candidate celeste;
+    std::vector<Sp01LiveNpc> bots, helicopters, staged;
+    Sp01LiveNpc celeste;
+    bool stage_helicopter = false;
+    const auto* cast = w.vm().me_state ? w.vm().me_state->matinee_cast : nullptr;
     size_t potential_bots = 0, potential_helicopters = 0;
     auto* bot_class = w.linker().find_class("TdGame.TdBotPawn");
     auto* helicopter_class = w.linker().find_class("TdGame.TdVehicle_Helicopter");
@@ -272,14 +263,27 @@ void Sp01VitaCharacters::bind_npcs(World& w, bool force) {
         Object* actor = w.actors()[i];
         if (!w.is_live(actor)) continue;
         Object* any_component = npc_mesh_component(w, actor, false);
-        if (component_mesh(w, any_component) && lower_path(component_mesh(w, any_component)) == "ch_celeste.sk_celeste") {
-            const int slot = slot_for(Sp01NpcMeshKind::Celeste);
-            if (slot >= 0) {
-                celeste.actor = actor;
-                celeste.component = any_component;
-                celeste.mesh = slot;
-                celeste.kind = Sp01NpcMeshKind::Celeste;
-                celeste.distance_sq = distance(actor);
+        const auto* binding = cast ? cast->find(any_component) : nullptr;
+        const auto* any_mesh = component_mesh(w, any_component);
+        const auto path = lower_path(any_mesh);
+        if (binding || path == "ch_celeste.sk_celeste") {
+            Sp01NpcMeshKind kind;
+            if (path == "ch_celeste.sk_celeste") kind = Sp01NpcMeshKind::Celeste;
+            else if (path == "ch_tky_cop_swat.ch_tky_cop_swat") kind = Sp01NpcMeshKind::Swat;
+            else if (path == "vh_helicopter_01.sk_vh_helicopter_01") kind = Sp01NpcMeshKind::Helicopter;
+            else if (path == "bag.sk_bag") kind = Sp01NpcMeshKind::Bag;
+            else if (path == "ch_pigeon.sk_pigeon") kind = Sp01NpcMeshKind::Pigeon;
+            else continue;
+            const int slot = slot_for(kind);
+            if (slot < 0 || (binding && !cooked_skeleton_matches(npcs[slot], binding->mesh()))) continue;
+            Sp01LiveNpc row{actor, any_component, slot, kind, Mat4{}, distance(actor)};
+            row.matinee = binding != nullptr;
+            const bool hidden = hidden_npc(w, actor, any_component);
+            if (binding) stage_visibility_.push_back({any_component, hidden});
+            if (kind == Sp01NpcMeshKind::Celeste) celeste = row;
+            else if (!hidden) {
+                staged.push_back(row);
+                if (kind == Sp01NpcMeshKind::Helicopter) stage_helicopter = true;
             }
             continue;
         }
@@ -292,7 +296,7 @@ void Sp01VitaCharacters::bind_npcs(World& w, bool force) {
         Object* component = npc_mesh_component(w, actor, heli_actor);
         Object* mesh_object = component_mesh(w, component);
         if (!component || (!mesh_object && !heli_actor)) continue;
-        const std::string mesh_path = lower_path(mesh_object);
+        const std::string mesh_path = mesh_object == any_mesh ? path : lower_path(mesh_object);
         Sp01NpcMeshKind kind = Sp01NpcMeshKind::Celeste;
         bool known = false;
         if (heli_actor) {
@@ -316,39 +320,27 @@ void Sp01VitaCharacters::bind_npcs(World& w, bool force) {
         if (!known) continue;
         const int slot = slot_for(kind);
         if (slot < 0) continue;
-        Candidate row;
-        row.actor = actor;
-        row.component = component;
-        row.mesh = slot;
-        row.kind = kind;
-        row.distance_sq = distance(actor);
-        row.helicopter = heli_actor;
-        (heli_actor ? helicopters : bots).push_back(row);
+        (heli_actor ? helicopters : bots).push_back({actor, component, slot, kind, Mat4{}, distance(actor)});
     }
 
-    auto by_distance = [](const Candidate& a, const Candidate& b) { return a.distance_sq < b.distance_sq; };
+    auto by_distance = [](const Sp01LiveNpc& a, const Sp01LiveNpc& b) { return a.distance_sq < b.distance_sq; };
     std::sort(bots.begin(), bots.end(), by_distance);
     std::sort(helicopters.begin(), helicopters.end(), by_distance);
-    if (celeste.component) {
-        live_npcs_.push_back(Sp01LiveNpc{celeste.actor, celeste.component, celeste.mesh, celeste.kind,
-                                         Mat4{}, celeste.distance_sq, false, false, false});
-    }
-    for (size_t i = 0; i < bots.size() && i < kMaxLiveBots && live_npcs_.size() < kMaxLiveNpcs; ++i) {
-        const auto& c = bots[i];
-        live_npcs_.push_back(Sp01LiveNpc{c.actor, c.component, c.mesh, c.kind, Mat4{}, c.distance_sq,
-                                         false, false, false});
-    }
-    if (!helicopters.empty() && live_npcs_.size() < kMaxLiveNpcs) {
-        const auto& c = helicopters.front();
-        live_npcs_.push_back(Sp01LiveNpc{c.actor, c.component, c.mesh, c.kind, Mat4{}, c.distance_sq,
-                                         false, false, false});
-    }
+    // Keep eight patrol slots available until the visible cinematic cast
+    // needs them. Never draw the live and scripted aircraft in one slot.
+    if (celeste.component && (staged.empty() || !hidden_npc(w, celeste.actor, celeste.component)))
+        live_npcs_.push_back(celeste);
+    const bool live_helicopter = !stage_helicopter && !helicopters.empty();
+    const size_t capacity = kMaxLiveNpcs - size_t(live_helicopter);
+    for (const auto& c : staged)
+        if (live_npcs_.size() < capacity) live_npcs_.push_back(c);
+    const size_t bot_capacity = std::min(kMaxLiveBots, capacity - live_npcs_.size());
+    const size_t bound_bots = std::min(bot_capacity, bots.size());
+    live_npcs_.insert(live_npcs_.end(), bots.begin(), bots.begin() + bound_bots);
+    if (live_helicopter) live_npcs_.push_back(helicopters.front());
 
-    const size_t wanted_bots = std::min(potential_bots, kMaxLiveBots);
-    size_t bound_bots = 0;
-    for (const auto& row : live_npcs_)
-        if (row.kind != Sp01NpcMeshKind::Celeste && row.kind != Sp01NpcMeshKind::Helicopter) ++bound_bots;
-    const bool helicopter_missing = potential_helicopters != 0 && helicopters.empty();
+    const size_t wanted_bots = std::min(potential_bots, bot_capacity);
+    const bool helicopter_missing = potential_helicopters != 0 && helicopters.empty() && !stage_helicopter;
     if (bound_bots < wanted_bots || helicopter_missing) npc_rescan_frames_ = 30;
     else npc_rescan_frames_ = potential_bots > kMaxLiveBots ? 300 : 0;
     // Actor-list revisions can be unrelated to this cast. Preserve poses and
@@ -360,7 +352,8 @@ void Sp01VitaCharacters::bind_npcs(World& w, bool force) {
         auto& row = live_npcs_[i];
         for (size_t j = 0; j < previous.size(); ++j) {
             const auto& old = previous[j];
-            if (old.actor != row.actor || old.component != row.component || old.mesh != row.mesh) continue;
+            if (old.actor != row.actor || old.component != row.component || old.mesh != row.mesh ||
+                old.matinee != row.matinee) continue;
             npc_runtime_[i] = std::move(old_runtime[j]);
             row.placement = old.placement;
             break;
@@ -394,6 +387,8 @@ bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& err
         {Sp01NpcMeshKind::PatrolCopHead5, "cop-patrol-head5.vsk", "cop-patrol-stand.van", false},
         {Sp01NpcMeshKind::Swat, "cop-swat.vsk", "cop-swat-stand.van", false},
         {Sp01NpcMeshKind::Helicopter, "helicopter.vsk", "helicopter-hover.van", true},
+        {Sp01NpcMeshKind::Bag, "bag.vsk", nullptr, false},
+        {Sp01NpcMeshKind::Pigeon, "pigeon.vsk", nullptr, false},
     };
     for (const Spec& spec : specs) {
         const bool mesh_file = file_present(dir + "/" + spec.mesh);
@@ -455,7 +450,7 @@ bool Sp01VitaCharacters::capture(World& w) {
     if (mesh && tree->live_render_bones(&next_pose_) && next_pose_.size() == upper.bones.size()) {
         const auto* r = mesh->rot_origin;
         Mat4 placement;
-        if (mesh_matrix(w, component, mesh->mesh_origin, {r[0],r[1],r[2]}, placement)) {
+        if (animtree_mesh_matrix(w, component, mesh->mesh_origin, {r[0],r[1],r[2]}, placement)) {
             placement_ = placement;
             pose_.swap(next_pose_);
             first_person_visible_ = true;
@@ -474,17 +469,34 @@ bool Sp01VitaCharacters::capture(World& w) {
     const bool camera = player && player->camera_pov(&view);
     const Vec3 forward = quat_rotate(quat_from_rot(view.rotation), {1, 0, 0});
     std::array<bool, kMaxLiveNpcs> due{};
+    std::array<const MeMatineeActor*, kMaxLiveNpcs> staged{};
+    std::array<Mat4, kMaxLiveNpcs> frames;
+    std::array<bool, kMaxLiveNpcs> synchronized{};
+    const auto* cast = w.vm().me_state ? w.vm().me_state->matinee_cast : nullptr;
     for (size_t i = 0; i < live_npcs_.size(); ++i) {
         Sp01LiveNpc& row = live_npcs_[i];
         NpcRuntime& runtime = npc_runtime_[i];
         runtime.selected = false;
         bool behind = false;
-        if (row.actor) {
-            const Vec3 p = w.get_vec(row.actor, "Location");
+        const bool shown = row.actor && row.component && !hidden_npc(w, row.actor, row.component);
+        if (shown) {
+            Vec3 p = w.get_vec(row.actor, "Location");
+            if (row.matinee) {
+                // In the prologue an actor may stay at the world origin
+                // while the root track puts its body on a distant roof.
+                const auto* rig = cast ? cast->find(row.component) : nullptr;
+                if (rig && !rig->local_pose().empty() && rig->mesh_matrix(w, frames[i])) {
+                    staged[i] = rig;
+                    synchronized[i] = row.kind == Sp01NpcMeshKind::Celeste ||
+                                      row.kind == Sp01NpcMeshKind::Helicopter ||
+                                      row.kind == Sp01NpcMeshKind::Bag;
+                    p = mat4_point(frames[i], rig->local_pose().front().pos);
+                }
+            }
             const float x = p.x - anchor.x, y = p.y - anchor.y, z = p.z - anchor.z;
             row.distance_sq = x*x + y*y + z*z;
             // Leave room for body extent, melee and camera lag after a teleport.
-            if (camera && row.distance_sq > 300.f * 300.f &&
+            if (camera && !synchronized[i] && row.distance_sq > 300.f * 300.f &&
                 row.kind != Sp01NpcMeshKind::Helicopter && row.kind != Sp01NpcMeshKind::Celeste) {
                 const float depth = (p.x - view.location.x) * forward.x +
                                     (p.y - view.location.y) * forward.y +
@@ -492,18 +504,26 @@ bool Sp01VitaCharacters::capture(World& w) {
                 behind = depth < -200.f;
             }
         }
-        row.live_pose = !runtime.pose.empty() && runtime.component_pose;
-        row.fallback_pose = !runtime.pose.empty() && !runtime.component_pose;
-        row.visible = row.mesh >= 0 && size_t(row.mesh) < npcs.size() && row.actor && row.component &&
-                      !behind && (row.kind == Sp01NpcMeshKind::Helicopter || row.distance_sq <= kSp01NpcDrawSq) &&
-                      !hidden_npc(w, row.actor, row.component);
-        due[i] = row.visible && (row.distance_sq <= kSp01NpcNearSq ||
+        row.live_pose = !runtime.pose.empty() && (runtime.component_pose || row.matinee);
+        row.fallback_pose = !runtime.pose.empty() && !row.live_pose;
+        row.visible = row.mesh >= 0 && size_t(row.mesh) < npcs.size() && shown && !behind &&
+                      (!row.matinee || staged[i]) &&
+                      (row.kind == Sp01NpcMeshKind::Helicopter || row.distance_sq <= kSp01NpcDrawSq);
+        due[i] = row.visible && (synchronized[i] || row.distance_sq <= kSp01NpcNearSq ||
                                  !runtime.skinned_serial || now >= runtime.next_capture);
     }
 
-    // Keep the closest two actors responsive. At least one slot rotates
-    // through all other due rows, even when the whole squad is within reach.
     size_t remaining = kNpcSkinBudget;
+    // The handoff and helicopter share motion with the player camera.
+    // Sample them on the same frame and keep a slot for other actors.
+    for (size_t i = 0; remaining > 1 && i < live_npcs_.size(); ++i) {
+        if (!due[i] || !synchronized[i]) continue;
+        npc_runtime_[i].selected = true;
+        due[i] = false;
+        --remaining;
+    }
+    // Spend spare slots on nearby actors and rotate the last through
+    // all remaining due rows, even when the whole squad is within reach.
     while (remaining > 1) {
         size_t closest = live_npcs_.size();
         for (size_t i = 0; i < live_npcs_.size(); ++i) {
@@ -539,9 +559,14 @@ bool Sp01VitaCharacters::capture(World& w) {
         row.live_pose = row.fallback_pose = false;
         AliceMesh& cooked = npcs[size_t(row.mesh)];
         NpcRig& rig = npc_rigs_[size_t(row.mesh)];
-        auto* live_tree = component_mesh(w, row.component) ? animtree_runtime(w, row.component) : nullptr;
+        auto* live_tree = !staged[i] && component_mesh(w, row.component) ? animtree_runtime(w, row.component) : nullptr;
         const SkelMesh* live_mesh = live_tree ? live_tree->mesh() : nullptr;
-        if (live_tree && live_mesh && cooked_skeleton_matches(cooked, *live_mesh) &&
+        if (staged[i]) {
+            runtime.pose = staged[i]->local_pose();
+            runtime.component_pose = false;
+            row.live_pose = true;
+            row.placement = frames[i];
+        } else if (live_tree && live_mesh && cooked_skeleton_matches(cooked, *live_mesh) &&
             live_tree->render_bones(&runtime.pose) && runtime.pose.size() == cooked.bones.size()) {
             runtime.component_pose = true;
             row.live_pose = true;
@@ -561,10 +586,10 @@ bool Sp01VitaCharacters::capture(World& w) {
             continue;
         }
 
-        bool placed = false;
+        bool placed = staged[i] != nullptr;
         if (live_mesh) {
             const auto* mr = live_mesh->rot_origin;
-            placed = mesh_matrix(w, row.component, live_mesh->mesh_origin, {mr[0], mr[1], mr[2]}, row.placement);
+            placed = animtree_mesh_matrix(w, row.component, live_mesh->mesh_origin, {mr[0], mr[1], mr[2]}, row.placement);
         }
         if (!placed) row.placement = fallback_actor_matrix(w, row.actor);
         // The same NPC can move to another stream after a roster change.

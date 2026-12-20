@@ -3463,6 +3463,20 @@ bool animtree_component_to_world(World& world, Object* component, Object* owner,
     return true;
 }
 
+bool animtree_mesh_matrix(World& w, Object* component, Vec3 origin, Rot3 angles, Mat4& out) {
+    if (!component) return false;
+    const auto basis = quat_from_rot(angles);
+    Vec3 columns[] = {{1,0,0}, {0,1,0}, {0,0,1}, origin};
+    for (int i = 0; i < 4; ++i) {
+        auto v = quat_rotate(basis, columns[i]);
+        if (!animtree_component_to_world(w, component, component->outer, &v, i != 3)) return false;
+        out.m[i*4] = v.x;
+        out.m[i*4+1] = v.y;
+        out.m[i*4+2] = v.z;
+    }
+    return true;
+}
+
 bool animtree_world_socket(World& world, Object* component, Object* owner, Name socket,
                            Vec3* location, Rot3* rotation) {
     if (!component || !owner || socket.none()) return false;

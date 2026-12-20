@@ -27,19 +27,6 @@ Object* first_person(World& w) {
     return mesh && mesh->outer == pawn ? mesh : nullptr;
 }
 
-bool mesh_matrix(World& w, Object* component, Vec3 origin, Rot3 angles, Mat4& out) {
-    const auto basis = quat_from_rot(angles);
-    Vec3 columns[] = {{1,0,0}, {0,1,0}, {0,0,1}, origin};
-    for (int i = 0; i < 4; ++i) {
-        auto v = quat_rotate(basis, columns[i]);
-        if (!animtree_component_to_world(w, component, component->outer, &v, i != 3)) return false;
-        out.m[i*4] = v.x;
-        out.m[i*4+1] = v.y;
-        out.m[i*4+2] = v.z;
-    }
-    return true;
-}
-
 Mat4 scaled_transform(const BoneXform& transform, Vec3 scale) {
     Mat4 result = mat4_from_xform(transform);
     for (int i = 0; i < 3; ++i) {
@@ -234,7 +221,7 @@ bool MeCharacters::capture(World& w) {
     if (mesh && tree->live_render_bones(&next_pose_) && next_pose_.size() == upper.bones.size()) {
         const auto* r = mesh->rot_origin;
         Mat4 placement;
-        if (mesh_matrix(w, component, mesh->mesh_origin, {r[0],r[1],r[2]}, placement)) {
+        if (animtree_mesh_matrix(w, component, mesh->mesh_origin, {r[0],r[1],r[2]}, placement)) {
             placement_ = placement;
             pose_.swap(next_pose_);
             first_person_visible_ = true;
@@ -259,7 +246,7 @@ bool MeCharacters::capture(World& w) {
         const auto& rig = w.vm().me_state->matinee_cast->celeste()->mesh();
         const auto* r = rig.rot_origin;
         if (npc_pose_.size() != npcs[0].bones.size() ||
-            !mesh_matrix(w, body, rig.mesh_origin, {r[0],r[1],r[2]}, npc_placement_)) return false;
+            !animtree_mesh_matrix(w, body, rig.mesh_origin, {r[0],r[1],r[2]}, npc_placement_)) return false;
         npc_component_pose_ = true;
         npc_clip_ = partner->id;
         npc_time_ = float(w.time());
@@ -276,7 +263,7 @@ bool MeCharacters::capture(World& w) {
     const auto& runner = *w.vm().me_state->matinee_cast->celeste();
     const auto& rig = runner.mesh();
     const auto* r = rig.rot_origin;
-    if (!mesh_matrix(w, celeste_, rig.mesh_origin, {r[0],r[1],r[2]}, npc_placement_)) return false;
+    if (!animtree_mesh_matrix(w, celeste_, rig.mesh_origin, {r[0],r[1],r[2]}, npc_placement_)) return false;
     // The render owner sees only this completed snapshot. The actor remains
     // at its level transform while the root track travels between roofs.
     const auto* clip = runner.sequence();

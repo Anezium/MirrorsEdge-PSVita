@@ -28,9 +28,15 @@ public:
     float time() const { return time_; }
     bool looping() const { return looping_; }
     int bone_index(Name name) const;
+    // The local pose can already include the entire motion of its carrier.
+    // In that case both the renderer and world bone queries use the
+    // original level frame, even when Kismet has since attached the prop.
+    bool mesh_matrix(World& world, Mat4& result) const;
     bool bone_transform(World& world, Name name, int space, BoneXform& out) const;
 
 private:
+    friend class MeMatineeCast;
+    void place_children(World& world) const;
     struct Key {
         const AnimSequence* sequence = nullptr;
         std::vector<int> bone_tracks;
@@ -44,6 +50,10 @@ private:
     std::vector<Name> bone_names_;
     std::map<Object*, std::vector<Key>> tracks_;
     std::vector<BoneXform> pose_;
+    std::vector<Object*> bone_children_;
+    Mat4 placed_frame_;
+    Quat placed_rotation_;
+    bool shared_motion_ = false;
     const AnimSequence* sequence_ = nullptr;
     float time_ = 0;
     bool looping_ = false;

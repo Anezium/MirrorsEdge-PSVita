@@ -41,19 +41,39 @@ bool MeMatineeCast::prepare_level(World& w, const std::string& name, std::string
     // The prologue's first-person cinematic rig carries the player by
     // its animated root. Decode while the package still owns these clips.
     const bool tutorial = name == "Tutorial_p";
+    const bool prologue_cast = name == "Edge_Pt2_Spt";
     auto* runner = tutorial ? w.linker().find("CH_Celeste.SK_Celeste") : nullptr;
-    auto* skeletal = w.linker().find_class(tutorial ? "Engine.SkeletalMeshActor"
-                                                   : "Engine.SkeletalMeshActorMAT");
+    auto* skeletal = w.linker().find_class(tutorial || prologue_cast ? "Engine.SkeletalMeshActor"
+                                                                   : "Engine.SkeletalMeshActorMAT");
     for (auto* actor : w.actors()) {
         if (!actor || !actor->package || actor->package->name() != name || !actor->is_a(skeletal))
             continue;
         auto* component = apt::property(actor, "SkeletalMeshComponent").object();
         if (!component || component->outer != actor || actors_.count(component)) continue;
         auto tracks = w.kismet()->matinee()->bind_anim_controls(actor);
-        if (tracks.empty()) continue;
+        if (tracks.empty()) {
+            // The visible aircraft follows a bone of a separate, hidden rig.
+            // A stale BaseSkelComponent without its Base is not a link.
+            auto* parent = apt::property(actor, "BaseSkelComponent").object();
+            if (!prologue_cast || !parent || !parent->outer ||
+                w.get_object(actor, "Base") != parent->outer) continue;
+        }
         auto& binding = actors_[component];
         if (!binding.prepare(w, component, tracks, error)) return false;
         if (runner && w.get_object(component, "SkeletalMesh") == runner) celeste_ = &binding;
+    }
+    if (prologue_cast) {
+        // Placed actors can have Base set before Attached has been rebuilt.
+        // Index same-level links once. A stream-out removes both ends.
+        for (auto* child : w.actors()) {
+            if (!child || !child->package || child->package->name() != name) continue;
+            auto* base = apt::property(child, "BaseSkelComponent").object();
+            auto it = actors_.find(base);
+            if (it == actors_.end() || it->second.level_ != name ||
+                w.get_object(child, "Base") != base->outer) continue;
+            auto& links = it->second.bone_children_;
+            if (std::find(links.begin(), links.end(), child) == links.end()) links.push_back(child);
+        }
     }
     return true;
 }
@@ -80,6 +100,19 @@ void MeMatineeCast::end_player() {
 
 void MeMatineeCast::update(World& world) {
     for (auto& actor : actors_) actor.second.update(world);
+    // Evaluate all channels before testing shared clips. The order of actor
+    // pointers in the map must not introduce a one-frame lag on attachments.
+    for (auto& entry : actors_) {
+        auto& actor = entry.second;
+        actor.shared_motion_ = player_track_ && player_mesh_ && &actor != player_track_ &&
+            actor.sequence_ && actor.sequence_ == player_track_->sequence() &&
+            world.get_object(actor.component_->outer, "Base") == player_mesh_->outer;
+        if (!actor.tracks_.empty() && !actor.bone_children_.empty()) actor.place_children(world);
+    }
+    // A rigid child can itself be the base of a sound or effect anchor.
+    for (auto& entry : actors_)
+        if (entry.second.tracks_.empty() && !entry.second.bone_children_.empty())
+            entry.second.place_children(world);
 }
 
 const MeMatineeActor* MeMatineeCast::find(Object* component) const {
@@ -93,6 +126,13 @@ bool MeMatineeActor::prepare(World& w, Object* component, const std::vector<Obje
     level_ = component->outer->package->name();
     auto* mesh = w.get_object(component, "SkeletalMesh");
     if (!load_skeletal_bind_pose(w.linker(), mesh, &mesh_, &error)) return false;
+    if (!mesh_matrix(w, placed_frame_)) {
+        error = component->path() + ": invalid Matinee mesh frame";
+        return false;
+    }
+    const auto* r = mesh_.rot_origin;
+    placed_rotation_ = quat_mul(quat_from_rot(w.get_rot(component_->outer, "Rotation")),
+        quat_mul(quat_from_rot(w.get_rot(component_, "Rotation")), quat_from_rot({r[0],r[1],r[2]})));
     for (const auto& bone : mesh_.bones) {
         pose_.push_back(bone.ref);
         bone_names_.push_back(names().make(bone.name));
@@ -154,6 +194,30 @@ int MeMatineeActor::bone_index(Name name) const {
     return it == bone_names_.end() ? -1 : int(it - bone_names_.begin());
 }
 
+bool MeMatineeActor::mesh_matrix(World& w, Mat4& out) const {
+    if (shared_motion_) {
+        out = placed_frame_;
+        return true;
+    }
+    const auto* r = mesh_.rot_origin;
+    return animtree_mesh_matrix(w, component_, mesh_.mesh_origin, {r[0],r[1],r[2]}, out);
+}
+
+void MeMatineeActor::place_children(World& w) const {
+    if (!w.is_live(component_->outer)) return;
+    for (auto* child : bone_children_) {
+        if (!w.is_live(child) || w.get_object(child, "Base") != component_->outer ||
+            apt::property(child, "BaseSkelComponent").object() != component_) continue;
+        BoneXform bone;
+        if (!bone_transform(w, w.get_name(child, "BaseBoneName"), 0, bone)) continue;
+        w.set_vec(child, "Location", xform_point(bone, w.get_vec(child, "RelativeLocation")));
+        if (!w.get_bool(child, "bIgnoreBaseRotation")) {
+            const auto offset = quat_from_rot(w.get_rot(child, "RelativeRotation"));
+            w.set_rot(child, "Rotation", rot_from_quat(quat_mul(bone.rot, offset)));
+        }
+    }
+}
+
 bool MeMatineeActor::bone_transform(World& w, Name name, int space, BoneXform& out) const {
     int bone = bone_index(name);
     if (bone < 0) return false;
@@ -161,7 +225,10 @@ bool MeMatineeActor::bone_transform(World& w, Name name, int space, BoneXform& o
     if (space >= 2) return true;
     while ((bone = mesh_.bones[size_t(bone)].parent) >= 0)
         out = xform_mul(pose_[size_t(bone)], out);
-    if (space == 0) {
+    if (space == 0 && shared_motion_) {
+        out.pos = mat4_point(placed_frame_, out.pos);
+        out.rot = quat_mul(placed_rotation_, out.rot);
+    } else if (space == 0) {
         const auto& o = mesh_.mesh_origin;
         const auto* r = mesh_.rot_origin;
         const Quat basis = quat_from_rot({r[0], r[1], r[2]});
@@ -177,7 +244,7 @@ bool MeMatineeActor::bone_transform(World& w, Name name, int space, BoneXform& o
 
 void MeMatineeActor::update(World& w) {
     auto* actor = component_->outer;
-    if (!w.is_live(actor)) return;
+    if (tracks_.empty() || !w.is_live(actor)) return;
     float position = 0;
     const auto active = tracks_.find(w.kismet()->matinee()->anim_control(actor, position));
     if (active == tracks_.end() || active->second.empty()) return;

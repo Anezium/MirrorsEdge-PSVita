@@ -62,6 +62,8 @@ enum class Sp01NpcMeshKind {
     PatrolCopHead5,
     Swat,
     Helicopter,
+    Bag,
+    Pigeon,
 };
 
 // One live actor currently occupying a skinnable NPC slot. `mesh` indexes the
@@ -76,6 +78,7 @@ struct Sp01LiveNpc {
     bool visible = false;
     bool live_pose = false;
     bool fallback_pose = false;
+    bool matinee = false;
 };
 
 // SP01 first-person and NPC rig capture. Faith remains required once load() is
@@ -85,7 +88,7 @@ struct Sp01LiveNpc {
 class Sp01VitaCharacters {
 public:
     static constexpr size_t kMaxLiveBots = 8;
-    static constexpr size_t kMaxLiveNpcs = 10;  // 8 bots + helicopter + Celeste
+    static constexpr size_t kMaxLiveNpcs = 10;  // shared by live and cinematic actors
     static constexpr size_t kNpcSkinBudget = 3;
 
     bool load(World& world, const std::string& dir, std::string& error);
@@ -139,6 +142,11 @@ private:
         bool component_pose = false;
     };
 
+    struct StageVisibility {
+        Object* component;
+        bool hidden;
+    };
+    std::vector<StageVisibility> stage_visibility_;
     std::vector<NpcRig> npc_rigs_;
     std::vector<Sp01LiveNpc> live_npcs_;
     std::vector<NpcRuntime> npc_runtime_;

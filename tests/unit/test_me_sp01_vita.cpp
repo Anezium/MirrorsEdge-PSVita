@@ -788,6 +788,80 @@ TEST(me_sp01_vita_continue_story) {
     }
 }
 
+// Inspect the actual output of the skin workers. An advancing Matinee
+// channel alone does not mean the actor has entered a draw slot, or that
+// the component transform was applied exactly once.
+static void check_staged_pose(Sp01VitaSession& session, Sp01NpcMeshKind kind) {
+    auto& w = session.story().scene.world;
+    auto& cast = session.characters();
+    std::string why;
+    if (!session.capture_characters(why)) throw std::runtime_error(why);
+    std::vector<AliceDrawVertex> arms(cast.upper.vertices.size()), legs(cast.parts[0].vertices.size());
+    std::vector<std::vector<AliceDrawVertex>> storage(cast.live_npc_count());
+    std::vector<AliceDrawVertex*> outputs;
+    for (size_t i = 0; i < cast.live_npc_count(); ++i) {
+        storage[i].resize(cast.npcs.at(cast.live_npc(i).mesh).vertices.size());
+        outputs.push_back(storage[i].data());
+    }
+    CHECK(cast.skin_multi(arms.data(), legs.data(), outputs.data(), outputs.size()));
+    const auto* bindings = w.vm().me_state->matinee_cast;
+    bool found = false;
+    for (size_t i = 0; i < cast.live_npc_count(); ++i) {
+        const auto& row = cast.live_npc(i);
+        if (!row.matinee || row.kind != kind || !row.visible) continue;
+        found = true;
+        CHECK(row.live_pose && !row.fallback_pose && cast.npc_skin_serial(i) != 0);
+        CHECK(!w.get_bool(row.actor, "bHidden") && !w.get_bool(row.component, "HiddenGame"));
+        const auto* rig = bindings->find(row.component);
+        if (!rig || storage[i].empty()) throw std::runtime_error("missing staged character");
+        const auto& vertices = storage[i];
+        CHECK(std::all_of(vertices.begin(), vertices.end(), finite_vertex));
+        Vec3 centre{};
+        for (const auto& v : vertices) {
+            centre.x += v.x;
+            centre.y += v.y;
+            centre.z += v.z;
+        }
+        centre.x /= vertices.size();
+        centre.y /= vertices.size();
+        centre.z /= vertices.size();
+        if (kind == Sp01NpcMeshKind::Helicopter) {
+            auto* base = apt::property(row.actor, "BaseSkelComponent").object();
+            const auto* master = bindings->find(base);
+            if (!master) throw std::runtime_error("aircraft has no master rig");
+            CHECK(base->outer == w.get_object(row.actor, "Base"));
+            CHECK(w.get_bool(base->outer, "bHidden") || w.get_bool(base, "HiddenGame"));
+            BoneXform a, b;
+            CHECK(master->bone_transform(w, names().make("VH_Main"), 0, a));
+            CHECK(rig->bone_transform(w, names().make("VH_Main"), 0, b));
+            CHECK_NEAR(a.pos.x, b.pos.x, .25f);
+            CHECK_NEAR(a.pos.y, b.pos.y, .25f);
+            CHECK_NEAR(a.pos.z, b.pos.z, .25f);
+            CHECK_NEAR(centre.x, b.pos.x, 700.f);
+            CHECK_NEAR(centre.y, b.pos.y, 700.f);
+            CHECK_NEAR(centre.z, b.pos.z, 700.f);
+        } else if (kind == Sp01NpcMeshKind::Celeste) {
+            CHECK(rig->sequence() && rig->sequence()->name == "sp01_baghandoff_celeste");
+            CHECK_NEAR(w.get_vec(row.actor, "Location").x, 0.f, .01f);
+            CHECK_NEAR(centre.x, -22169.f, 100.f);
+            CHECK_NEAR(centre.y, 5325.f, 100.f);
+            CHECK_NEAR(centre.z, 8300.f, 150.f);
+            CHECK(row.distance_sq < 1250.f * 1250.f);
+        } else if (kind == Sp01NpcMeshKind::Bag) {
+            CHECK(rig->sequence() && rig->sequence()->name == "sp01_baghandoff_faith");
+            CHECK_NEAR(centre.x, -21814.f, 140.f);
+            CHECK_NEAR(centre.y, 4566.f, 140.f);
+            CHECK_NEAR(centre.z, 7750.f, 140.f);
+            CHECK(row.distance_sq < 200.f * 200.f);
+            const auto& bag = cast.npcs.at(row.mesh);
+            CHECK_EQ(bag.sections.size(), 2u);
+            CHECK_EQ(bag.sections.at(1).index_count, 84u);
+            CHECK(bag.materials.at(bag.sections[1].material).texture >= 0);
+        }
+    }
+    CHECK(found);
+}
+
 TEST(me_sp01_vita_stair_handoff_to_prologue_completion) {
     const char* data = std::getenv("ME_SP01_DATA");
     const char* stage = std::getenv("ME_SP01_STAGE");
@@ -818,6 +892,10 @@ TEST(me_sp01_vita_stair_handoff_to_prologue_completion) {
         w.configure_touch_broadphase(TouchBroadphaseMode::On);
         auto* pc = w.local_player()->controller();
         auto* pawn = w.get_object(pc, "Pawn");
+        const std::string chars = std::string(stage) + "/scene/characters/";
+        const bool drawn = std::filesystem::exists(chars + "celeste.vsk") &&
+                           std::filesystem::exists(chars + "helicopter.vsk");
+        if (drawn && !session.load_characters(why)) throw std::runtime_error(why);
         int frame = 0, handoff = -1, released = -1, helicopter = -1, complete = 0;
         story.set_action_observer([&](Object* op, int) {
             if (!op || !op->package) return;
@@ -876,6 +954,9 @@ TEST(me_sp01_vita_stair_handoff_to_prologue_completion) {
                 CHECK_NEAR(p.z, 7674.f, 1.f);
                 grounded = true;
             }
+            if (drawn && !skip && handoff >= 0 && frame == handoff + 7 * hz &&
+                std::filesystem::exists(chars + "bag.vsk"))
+                check_staged_pose(session, Sp01NpcMeshKind::Bag);
             const bool final = helicopter >= 0 && frame == helicopter + hz;
             if (!final && (handoff < 0 || frame != handoff + hz)) continue;
             CHECK(w.get_bool(pc, "bCinematicMode") && w.get_byte(pc, "bIgnoreMoveInput"));
@@ -887,6 +968,8 @@ TEST(me_sp01_vita_stair_handoff_to_prologue_completion) {
             const auto* rig = w.vm().me_state->matinee_cast->player_track(mesh);
             if (!rig || !rig->sequence()) throw std::runtime_error("inactive player rig");
             CHECK(rig->sequence()->name == (final ? "sp01_helicopter_hang" : "sp01_baghandoff_faith"));
+            if (drawn)
+                check_staged_pose(session, final ? Sp01NpcMeshKind::Helicopter : Sp01NpcMeshKind::Celeste);
             PlayerCameraPOV view;
             if (!session.player_view(view, why)) throw std::runtime_error(why);
             if (std::abs(int16_t(view.rotation.pitch)) > 500) camera_moved = true;
@@ -967,7 +1050,9 @@ TEST(me_sp01_vita_pt2_probe_and_pause_reload) {
     if (!session.finish_pt2_probe(why)) throw std::runtime_error(why);
     for (int i = 0; i < 120; ++i) CHECK(session.tick_pad(pad));
     if (!session.load_characters(why) || !session.capture_characters(why)) throw std::runtime_error(why);
-    CHECK_EQ(session.characters().npc_mesh_count(), 6u);
+    const auto characters = std::filesystem::path(stage) / "scene" / "characters";
+    CHECK_EQ(session.characters().npc_mesh_count(), 6u + std::filesystem::exists(characters / "bag.vsk")
+                                                       + std::filesystem::exists(characters / "pigeon.vsk"));
     CHECK_EQ(session.characters().live_npc_count(), 10u);
     auto* pc = w.local_player()->controller();
     auto* before = w.get_object(pc, "Pawn");
@@ -1153,13 +1238,13 @@ TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
         CHECK(std::isfinite(npc.distance_sq));
         for (float v : npc.placement.m) CHECK(std::isfinite(v));
         if (npc.kind == Sp01NpcMeshKind::Helicopter) ++helicopters;
-        else if (npc.kind != Sp01NpcMeshKind::Celeste) {
+        else if (npc.actor && npc.actor->is_a(bot_class)) {
             ++bots;
             if (!near_actor) near_actor = npc.actor;
         }
     }
     CHECK(cast.live_npc_count() >= 2);
-    CHECK(bots >= 1);
+    CHECK_EQ(bots, Sp01VitaCharacters::kMaxLiveBots);
     CHECK(helicopters == 1);
 
     // The factories cover the whole chapter, so the nearest spawned cops are
@@ -1220,7 +1305,7 @@ TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
     for (size_t i = 0; i < cast.live_npc_count(); ++i) {
         const auto& row = cast.live_npc(i);
         max_vertices = std::max(max_vertices, npc_storage[i].size());
-        if (row.kind == Sp01NpcMeshKind::Celeste || row.kind == Sp01NpcMeshKind::Helicopter) continue;
+        if (!row.actor || !row.actor->is_a(bot_class)) continue;
         squad.push_back(i);
         saved.push_back(w.get_vec(row.actor, "Location"));
         w.set_vec(row.actor, "Location", {anchor.x + 50.f + 20.f * float(i), anchor.y, anchor.z});

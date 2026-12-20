@@ -328,6 +328,8 @@ bool animtree_world_socket(World& world, Object* component, Object* owner, Name 
 // Transform a component-space point or direction through that same live hierarchy.
 bool animtree_component_to_world(World& world, Object* component, Object* owner,
                                  Vec3* value, bool direction = false);
+// Mesh origin/RotOrigin, skeletal component, attachments and actor in one frame.
+bool animtree_mesh_matrix(World& world, Object* component, Vec3 origin, Rot3 angles, Mat4& out);
 // Drops a component's tree instance (SetAnimTreeTemplate/SetSkeletalMesh).
 void animtree_reset_component(World& world, Object* component);
 const std::vector<Object*>& animtree_nodes(AnimTreeRuntime& tree);
