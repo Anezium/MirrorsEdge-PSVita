@@ -57,7 +57,7 @@ Vec3 me_zipline_flight(const MeZiplineStep& step, float dt, float friction, floa
     const auto v = step.velocity, a = step.acceleration;
     const Vec3 result{component(v.x, a.x), component(v.y, a.y), component(v.z, a.z)};
     const float speed2 = dot(result, result);
-    if (air_speed > 0.f && speed2 > air_speed*air_speed)
+    if (speed2 > air_speed*air_speed)
         return scale(result, air_speed / detmath::sqrt(speed2));
     return result;
 }

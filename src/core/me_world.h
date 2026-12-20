@@ -26,6 +26,7 @@ uint32_t me_hud_milliseconds(double seconds);
 void me_tutorial_message_action(World& world, MeHud& hud, Object* op, int input);
 bool me_cutscene_menu(World& world, MeHudKey key, MeHudMenu menu);
 void me_walk_off_ledge(World& w, Object* pawn);
+float me_move_speed_scale(World& w, Object* pawn, Object* move);
 Vec3 me_walk_velocity(World& w, Object* pawn, Vec3 velocity, Vec3 acceleration,
                       Vec3 floor, float ground_speed, float dt, bool bot);
 

@@ -984,11 +984,86 @@ TEST(me_parkour_zipline_chords_and_release) {
     CHECK_NEAR(step.velocity.x, 480.f, .01f);
     CHECK_NEAR(step.velocity.y, -360.f, .01f);
     CHECK_NEAR(step.acceleration.x, 320.f, .01f);
+    // First flight out of IntoZipLine uses the velocity set by the mount,
+    // before the next projection onto a chord of the spline.
+    const MeZiplineStep entry{{-600, -50, -120}, {}, {}, true};
+    CHECK_NEAR(me_zipline_flight(entry, 1.f/30, .3f, 2400).x, -596.70154f, .001f);
+    CHECK_NEAR(me_zipline_flight(entry, 1.f/60, .3f, 2400).x, -598.35034f, .001f);
+    const auto stopped = me_zipline_flight(entry, 1.f/30, .3f, 0);
+    CHECK(stopped.x == 0.f && stopped.y == 0.f && stopped.z == 0.f);
     const auto capped = me_zipline_flight(step, 1.f/30, .3f, 500);
     CHECK_NEAR(capped.x, 400.f, .01f);
     CHECK_NEAR(capped.y, -300.f, .01f);
     CHECK(!me_zipline_step(line, 4, 2.99f, {99,0,0}, {}, 1.f/30, -800, 300, 400).on_cable);
     CHECK(!me_zipline_step(nullptr, 0, 0, {}, {}, 1.f/30, -800, 300, 400).on_cable);
+}
+
+static void precise_springboard(int hz) {
+    const char* data = std::getenv("ME_SP00_DATA");
+    const char* alc = std::getenv("ME_SP00_ALC");
+    if (!data || !alc) return;
+    MeRuntime runtime;
+    if (!runtime.boot(data, "INT", [](const auto&) {}, MeRuntime::Use::PrepareWorld))
+        throw std::runtime_error("SP00 springboard boot failed");
+    MeWorld session(runtime);
+    std::string why;
+    if (!session.prepare(alc, why)) throw std::runtime_error(why);
+    const auto game = session.start();
+    auto& w = session.world;
+    Object* pawn = game.pawn;
+    if (!game.error.empty() || !pawn) throw std::runtime_error("SP00 start failed");
+    auto* move = apt::property(pawn, "Moves").element(7).object();
+    if (!apt::is_a(move, "TdMove_SpringBoard")) throw std::runtime_error("missing springboard");
+    // Prologue approaches sampled before the springboard movement. Run the
+    // real move script with the same two foot plants and approach speed.
+    const bool fast = hz == 60;
+    const Vec3 entry = fast ? Vec3{6547.82764f, -2914.45581f, 5877.6001f}
+                            : Vec3{6546.85840f, -2975.30127f, 5877.6001f};
+    const Vec3 approach = fast ? Vec3{6485.99707f, -2914.02905f, 5877.6001f}
+                               : Vec3{6480.67139f, -2954.89063f, 5877.6001f};
+    const Vec3 mid{6366.f, fast ? -2913.20068f : -2919.52832f, 5916.f};
+    const Vec3 end{6254.f, fast ? -2912.42749f : -2884.98999f, 6023.f};
+    w.set_byte(pawn, "MovementState", 7);
+    w.set_byte(pawn, "Physics", 4);
+    w.set_bool(pawn, "bCollideWorld", false);
+    w.set_vec(pawn, "Location", entry);
+    w.set_vec(pawn, "Velocity", {});
+    w.set_vec(move, "IntermediateFootPlantLedgeLocation", mid);
+    w.set_vec(move, "SpringBoardFootPlantLedgeLocation", end);
+    w.set_byte(move, "PreciseLocationInterpMode", 1);
+    w.set_bool(move, "bUsePreciseLocation", true);
+    w.set_bool(move, "bReachedPreciseLocation", false);
+    w.set_vec(move, "PreciseLocation", approach);
+    w.set_float(move, "PreciseLocationSpeed", fast ? 675.600037f : 519.600037f);
+
+    // A callback that arms the next leg still carries the old velocity.
+    // On the last callback the script changes physics and launches instead.
+    const int first = fast ? 6 : 4, second = fast ? 19 : 11, last = fast ? 36 : 20;
+    for (int i = 0; i <= last; ++i) {
+        const auto before = w.get_vec(pawn, "Location");
+        me_tick_player_move(w, pawn, 1.f / hz);
+        const auto pos = w.get_vec(pawn, "Location");
+        const auto x = pos.x - before.x, y = pos.y - before.y, z = pos.z - before.z;
+        const float distance = std::sqrt(x*x + y*y + z*z);
+        const int state = apt::property(move, "SpringBoardState").as<int32_t>(PropKind::Int);
+        CHECK_EQ(state, i < first ? 0 : i < second ? 1 : 2);
+        CHECK_EQ(w.get_byte(pawn, "Physics"), i == last ? 2 : 4);
+        CHECK(w.get_bool(move, "bUsePreciseLocation") == (i < last));
+        CHECK(!w.get_bool(move, "bReachedPreciseLocation"));
+        if (i == 0) CHECK_NEAR(distance, fast ? 11.23185f : 17.23340f, .002f);
+        if (i == first) CHECK_NEAR(distance, fast ? 5.64517f : 17.14733f, .002f);
+        if (i == second) CHECK_NEAR(distance, fast ? 9.95129f : 10.21882f, .002f);
+        if (i == last) {
+            CHECK_NEAR(distance, 0.f, .001f);
+            CHECK_NEAR(pos.z, fast ? 6022.98926f : 6022.9541f, .002f);
+            CHECK_NEAR(w.get_vec(pawn, "Velocity").z, 950.f, .01f);
+        }
+    }
+    CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
+}
+
+TEST(me_parkour_precise_springboard) {
+    for (int hz : {30, 60}) precise_springboard(hz);
 }
 
 TEST(me_parkour_vault_respects_script_speed_and_lands_on_target) {

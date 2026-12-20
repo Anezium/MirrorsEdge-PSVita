@@ -229,8 +229,11 @@ void exit_to_roof(LadderRun& t) {
     t.play(20);
     t.play(30, stick(0), 10);
     t.play(80, {}, 1);
-    t.play(15);
+    // The following tutorial instruction can acquire its own input lock
+    // half a second after landing. Check the climb release before it starts.
+    t.play(12);
     t.released();
+    t.play(3);
     t.check_contact("TdTutorialCheckpoint_17");
 }
 }  // namespace

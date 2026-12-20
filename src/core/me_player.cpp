@@ -1423,11 +1423,15 @@ void td_ai_get_combat_distance(Vm& vm, Frame& f, Object* controller, uint8_t* re
 }
 }  // namespace
 
+float me_move_speed_scale(World& w, Object* pawn, Object* move) {
+    return mobility_multiplier(w, pawn) * (move ? w.get_float(move, "SpeedModifier") : 1.f);
+}
+
 Vec3 me_walk_velocity(World& w, Object* pawn, Vec3 v, Vec3 acc, Vec3 floor, float ground_speed, float dt,
                       bool bot) {
     Array moves(pawn, "Moves", PropKind::Object);
     auto* move = moves.values.num > 1 ? static_cast<Object**>(moves.values.data)[1] : nullptr;
-    const float mobility = mobility_multiplier(w, pawn) * (move ? w.get_float(move, "SpeedModifier") : 1.f);
+    const float mobility = me_move_speed_scale(w, pawn, move);
     // ATdBotPawn::CalcVelocity (0x01233c10) consumes the time saved
     // by TdBotPawn.Tick and overrides GroundFriction when walking.
     float friction = 8.f;

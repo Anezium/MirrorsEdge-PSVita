@@ -1548,13 +1548,9 @@ void align_falling(World& w, Object* pawn, Object* move, float dt) {
     const float dx = goal.x - pos.x, dy = goal.y - pos.y, dz = goal.z - pos.z;
     const float distance = detmath::sqrt(dx*dx + dy*dy);
     const float speed = w.get_float(move, "PreciseLocationSpeed");
-    const bool grab = w.get_byte(pawn, "MovementState") == 14;
     auto v = w.get_vec(pawn, "Velocity");
     if (distance*distance + dz*dz <= 4.f) {
-        w.set_bool(move, "bUsePreciseLocation", false);
-        // 0x011fdc8d consumes the reached bit before the script callback.
-        w.set_bool(move, "bReachedPreciseLocation", !grab);
-        w.event(move, "ReachedPreciseLocation");
+        w.set_bool(move, "bReachedPreciseLocation", true);
         return;
     }
     const float scale = distance > 0 ? std::min(speed / distance, 1.f / dt) : 0;
@@ -1582,21 +1578,14 @@ void align_falling(World& w, Object* pawn, Object* move, float dt) {
     }
 }
 
-void advance_precise(World& w, Object* pawn, Object* move, float dt) {
-    // The shared integrator skips PHYS_Flying. Follow the script's legs
-    // and honor its collision flag, including the cable approach.
-    if (w.get_byte(pawn, "Physics") != PHYS_Flying ||
-        !w.get_bool(move, "bUsePreciseLocation") || w.get_bool(move, "bReachedPreciseLocation")) return;
-    const auto mode = w.get_byte(move, "PreciseLocationInterpMode");
-    if (mode > 3) return;
+void aim_precise_flight(World& w, Object* pawn, Object* move, float dt, uint8_t mode) {
     const auto pos = w.get_vec(pawn, "Location");
     const auto goal = w.get_vec(move, "PreciseLocation");
     const Vec3 delta{goal.x - pos.x, goal.y - pos.y, mode == 1 ? 0.f : goal.z - pos.z};
-    // The arrival check precedes the velocity writes. PLM_Walk ignores Z.
+    // 0x011fce46..ca tests arrival only on entry. Walk ignores the height
+    // of the goal, even when the pawn itself is in PHYS_Flying.
     if (dot3(delta, delta) <= 4.f) {
         w.set_bool(move, "bReachedPreciseLocation", true);
-        w.set_bool(move, "bUsePreciseLocation", false);
-        w.event(move, "ReachedPreciseLocation");
         return;
     }
     const float speed = w.get_float(move, "PreciseLocationSpeed");
@@ -1605,7 +1594,28 @@ void advance_precise(World& w, Object* pawn, Object* move, float dt) {
                              : me_vault_velocity(delta, speed, vertical, gravity, dt, mode == 2);
     w.set_vec(pawn, "Acceleration", {});
     w.set_vec(pawn, "Velocity", v);
-    const Vec3 next{pos.x + v.x * dt, pos.y + v.y * dt, pos.z + v.z * dt};
+}
+
+void advance_precise_flight(World& w, Object* pawn, Object* move, float dt) {
+    // ATdPawn::CalcVelocity skips the turning term during a precise move.
+    // 0x012b3bbb still applies fluid drag and the full 3D speed limit.
+    auto* volume = w.get_object(pawn, "PhysicsVolume");
+    if (!volume) volume = w.get_object(w.world_info(), "DefaultPhysicsVolume");
+    const float friction = volume ? w.get_float(volume, "FluidFriction") : .3f;
+    const auto zone = volume ? w.get_vec(volume, "ZoneVelocity") : Vec3{};
+    const float drag = 1.f - (.5f * friction) * dt;
+    auto v = w.get_vec(pawn, "Velocity");
+    const auto a = w.get_vec(pawn, "Acceleration");
+    v = {v.x * drag + a.x * dt, v.y * drag + a.y * dt, v.z * drag + a.z * dt};
+    const float limit = w.get_float(pawn, "AirSpeed") * me_move_speed_scale(w, pawn, move);
+    if (dot3(v, v) > limit * limit) {
+        const float k = limit / detmath::sqrt(dot3(v, v));
+        v = {v.x * k, v.y * k, v.z * k};
+    }
+    w.set_vec(pawn, "Velocity", v);
+    const auto pos = w.get_vec(pawn, "Location");
+    const Vec3 next{pos.x + (v.x + zone.x) * dt, pos.y + (v.y + zone.y) * dt,
+                    pos.z + (v.z + zone.z) * dt};
     if (w.get_bool(pawn, "bCollideWorld")) {
         const auto extent = actor_shape(w, pawn).half_extent;
         SweepHit hit;
@@ -1619,14 +1629,7 @@ void advance_precise(World& w, Object* pawn, Object* move, float dt) {
         }
     }
     w.set_vec(pawn, "Location", next);
-    // PLM_Walk (PC 0x011FD095) only assigns velocity. The next
-    // pre-physics update performs its two-unit arrival check above.
-    if (mode != 1 && std::fabs(goal.x - next.x) < .01f && std::fabs(goal.y - next.y) < .01f &&
-        std::fabs(goal.z - next.z) < .01f) {
-        w.set_bool(move, "bReachedPreciseLocation", true);
-        w.set_bool(move, "bUsePreciseLocation", false);
-        w.event(move, "ReachedPreciseLocation");
-    }
+    w.set_vec(pawn, "Velocity", {(next.x - pos.x) / dt, (next.y - pos.y) / dt, (next.z - pos.z) / dt});
 }
 
 void tick_move_timer(World& w, Object* move, float dt) {
@@ -1641,7 +1644,7 @@ void tick_move_timer(World& w, Object* move, float dt) {
     w.set_float(move, "MoveActiveTime", w.get_float(move, "MoveActiveTime") + dt);
 }
 
-void tick_precise_rotation(World& w, Object* pawn, Object* move, float dt);
+void tick_precise(World& w, Object* pawn, Object* move, float dt);
 
 void tick_move(World& w, Object* pawn, float dt) {
     if (!pawn || !(dt > 0)) return;
@@ -1667,17 +1670,11 @@ void tick_move(World& w, Object* pawn, float dt) {
     // The automatic check (+124) can replace the active movement.
     // The following pre-physics call (+118) uses the replacement.
     if (state == 21) me_tick_climb(w, pawn, active_move(w, pawn), dt);
-    auto* current = active_move(w, pawn);
-    if (current && w.get_bool(current, "bUsePreciseLocation")) {
-        const auto physics = w.get_byte(pawn, "Physics");
-        if (physics == PHYS_Falling) align_falling(w, pawn, current, dt);
-        else if (physics == PHYS_Flying) advance_precise(w, pawn, current, dt);
-    }
+    if (auto* current = active_move(w, pawn)) tick_precise(w, pawn, current, dt);
+    if (!w.is_live(pawn) || state != w.get_byte(pawn, "MovementState")) return;
     if (state == 4 || state == 5) advance_wall_run(w, pawn, active_move(w, pawn), dt);
     if (state == 3) advance_shimmy(w, pawn, active_move(w, pawn), dt);
     if (state == 6) advance_wall_climb(w, pawn, active_move(w, pawn), dt);
-    if (w.is_live(pawn))
-        if (auto* next = active_move(w, pawn)) tick_precise_rotation(w, pawn, next, dt);
 }
 
 void tick_precise_rotation(World& w, Object* pawn, Object* move, float dt) {
@@ -1704,10 +1701,60 @@ void tick_precise_rotation(World& w, Object* pawn, Object* move, float dt) {
         w.set_float(move, "PreciseRotationInterpolationTime", left - dt);
         return;
     }
-    w.set_bool(move, "bUsePreciseRotation", false);
-    if (w.get_bool(move, "bUsePreciseLocation"))
-        w.set_bool(move, "bDelayRotationAndLocationCallback", true);
-    w.event(move, "ReachedPreciseRotation");
+    w.set_bool(move, "bReachedPreciseRotation", true);
+}
+
+// PC 0x011fdc7e..ddba clears each pair of flags before dispatch. A script
+// may set a new goal, stop, or leave flying physics during its callback.
+void precise_callbacks(World& w, Object* move) {
+    bool ready = false;
+    auto reached = [&](const char* use, const char* done, const char* event,
+                       const char* other_use, const char* other_done) {
+        if (!w.get_bool(move, done)) return;
+        w.set_bool(move, use, false);
+        w.set_bool(move, done, false);
+        w.event(move, event);
+        if (w.get_bool(move, other_use) && !w.get_bool(move, other_done)) {
+            w.set_bool(move, "bDelayRotationAndLocationCallback", true);
+        } else {
+            ready = true;
+            if (!w.get_bool(move, "bDelayRotationAndLocationCallback"))
+                w.event(move, "ReachedPreciseLocationAndRotation");
+        }
+    };
+    reached("bUsePreciseLocation", "bReachedPreciseLocation", "ReachedPreciseLocation",
+            "bUsePreciseRotation", "bReachedPreciseRotation");
+    reached("bUsePreciseRotation", "bReachedPreciseRotation", "ReachedPreciseRotation",
+            "bUsePreciseLocation", "bReachedPreciseLocation");
+    if (ready && w.get_bool(move, "bDelayRotationAndLocationCallback")) {
+        w.set_bool(move, "bDelayRotationAndLocationCallback", false);
+        w.set_bool(move, "bUsePreciseLocation", false);
+        w.set_bool(move, "bReachedPreciseLocation", false);
+        w.set_bool(move, "bUsePreciseRotation", false);
+        w.set_bool(move, "bReachedPreciseRotation", false);
+        w.event(move, "ReachedPreciseLocationAndRotation");
+    }
+}
+
+void tick_precise(World& w, Object* pawn, Object* move, float dt) {
+    const bool location = w.get_bool(move, "bUsePreciseLocation");
+    bool flight = false;
+    if (location && !w.get_bool(move, "bReachedPreciseLocation")) {
+        const auto physics = w.get_byte(pawn, "Physics");
+        const auto mode = w.get_byte(move, "PreciseLocationInterpMode");
+        if (physics == PHYS_Falling) align_falling(w, pawn, move, dt);
+        else if (physics == PHYS_Flying && mode <= 3) {
+            flight = true;
+            aim_precise_flight(w, pawn, move, dt, mode);
+        }
+    }
+    if (!w.is_live(pawn) || move != active_move(w, pawn)) return;
+    tick_precise_rotation(w, pawn, move, dt);
+    precise_callbacks(w, move);
+    // Do not aim twice when ReachedPreciseLocation arms another leg.
+    if (flight && w.is_live(pawn) && w.get_byte(pawn, "Physics") == PHYS_Flying &&
+        move == active_move(w, pawn) && w.get_bool(move, "bUsePreciseLocation"))
+        advance_precise_flight(w, pawn, move, dt);
 }
 
 // PC 0x012050f0 -> 0x011f4160. Sweep the tall search box, then probe
@@ -1771,9 +1818,8 @@ void me_tick_bot_move(World& w, Object* pawn, float dt) {
     if (auto* move = active_move(w, pawn)) {
         // HandlePlayerUnableToMove can put the alignment leg on the
         // partner. Process both channels in the same order as the player.
-        advance_precise(w, pawn, move, dt);
+        tick_precise(w, pawn, move, dt);
         if (!w.is_live(pawn) || move != active_move(w, pawn)) return;
-        tick_precise_rotation(w, pawn, move, dt);
         if (w.get_byte(pawn, "MovementState") == 45) sp01::tick_bot_turn(w, pawn, move, dt);
     }
 }
@@ -2233,6 +2279,38 @@ static void finish_balance(World& w, Object* pawn, Object* move, float dt) {
 // The selected PhysicsVolume calls PawnEnteredVolume and PawnLeavingVolume.
 // TdPawn.Tick invokes PawnUpdate for a latent volume. Each script checks
 // CanDoMove and supplies the volume to the move, including a consumed grip.
+static void fly_zipline(World& w, Object* pawn, Vec3 pos, Vec3 extent,
+                        const MeZiplineStep& step, float dt) {
+    auto* region = w.get_object(pawn, "PhysicsVolume");
+    if (!region) region = w.get_object(w.world_info(), "DefaultPhysicsVolume");
+    const float friction = region ? w.get_float(region, "FluidFriction") : .3f;
+    const auto v = me_zipline_flight(step, dt, friction, w.get_float(pawn, "AirSpeed") *
+                                     me_move_speed_scale(w, pawn, active_move(w, pawn)));
+    const auto zone = region ? w.get_vec(region, "ZoneVelocity") : Vec3{};
+    const Vec3 delta{(v.x + zone.x)*dt, (v.y + zone.y)*dt, (v.z + zone.z)*dt};
+    SweepHit hit;
+    const Vec3 end{pos.x + delta.x, pos.y + delta.y, pos.z + delta.z};
+    const auto filter = blocking_volume_trace_filter(pawn);
+    LineTraceQuery query{};
+    query.filter = &filter;
+    if (step.on_cable && w.get_bool(pawn, "bCollideWorld") &&
+        collision_world()->sweep_cylinder(pos, end, extent.x, extent.z, &hit, &delta, &query)) {
+        w.set_vec(pawn, "Location", hit.location);
+        w.set_vec(pawn, "Velocity", v);
+        w.event_parms(pawn, "HitWall", [&](Function* fn, uint8_t* args) {
+            auto* normal = fn->find_prop(names().make("HitNormal"));
+            auto* wall = fn->find_prop(names().make("Wall"));
+            auto* comp = fn->find_prop(names().make("WallComp"));
+            if (normal && normal->size() == sizeof(Vec3)) std::memcpy(args + normal->offset, &hit.normal, sizeof(Vec3));
+            if (wall && wall->pk == PropKind::Object) std::memcpy(args + wall->offset, &hit.actor, sizeof hit.actor);
+            if (comp && comp->pk == PropKind::Object) std::memcpy(args + comp->offset, &hit.component, sizeof hit.component);
+        });
+        return;
+    }
+    w.set_vec(pawn, "Location", end);
+    w.set_vec(pawn, "Velocity", {(end.x-pos.x)/dt, (end.y-pos.y)/dt, (end.z-pos.z)/dt});
+}
+
 static void advance_traversal(World& w, Object* pawn, float dt) {
     const auto state = w.get_byte(pawn, "MovementState");
     if (state != 60 && state != 30 && state != 29 && state != 28) return;
@@ -2294,50 +2372,22 @@ static void advance_traversal(World& w, Object* pawn, float dt) {
     // Even the short probes use the full camera look-ahead distance.
     w.set_vec(move, "CurrentLookAtPoint", ahead(600.f));
     w.set_vec(pawn, "Acceleration", step.acceleration);
-    auto* region = w.get_object(pawn, "PhysicsVolume");
-    if (!region) region = w.get_object(w.world_info(), "DefaultPhysicsVolume");
-    const float friction = region ? w.get_float(region, "FluidFriction") : .3f;
-    const auto v = me_zipline_flight(step, dt, friction, w.get_float(pawn, "AirSpeed"));
-    const Vec3 delta{v.x*dt, v.y*dt, v.z*dt};
-    const Vec3 end{pos.x + delta.x, pos.y + delta.y, pos.z + delta.z};
-    const auto filter = blocking_volume_trace_filter(pawn);
-    LineTraceQuery query{};
-    query.filter = &filter;
-    if (step.on_cable && w.get_bool(pawn, "bCollideWorld") &&
-        collision_world()->sweep_cylinder(pos, end, extent.x, extent.z, &hit, &delta, &query)) {
-        w.set_vec(pawn, "Location", hit.location);
-        w.set_vec(pawn, "Velocity", v);
-        w.event_parms(pawn, "HitWall", [&](Function* fn, uint8_t* args) {
-            auto* normal = fn->find_prop(names().make("HitNormal"));
-            auto* wall = fn->find_prop(names().make("Wall"));
-            auto* comp = fn->find_prop(names().make("WallComp"));
-            if (normal && normal->size() == sizeof(Vec3)) std::memcpy(args + normal->offset, &hit.normal, sizeof(Vec3));
-            if (wall && wall->pk == PropKind::Object) std::memcpy(args + wall->offset, &hit.actor, sizeof hit.actor);
-            if (comp && comp->pk == PropKind::Object) std::memcpy(args + comp->offset, &hit.component, sizeof hit.component);
-        });
-        return;
-    }
-    w.set_vec(pawn, "Location", end);
-    w.set_vec(pawn, "Velocity", {(end.x-pos.x)/dt, (end.y-pos.y)/dt, (end.z-pos.z)/dt});
+    fly_zipline(w, pawn, pos, extent, step, dt);
 }
 
 void me_tick_player_move(World& w, Object* pawn, float dt) {
     if (!(dt > 0.f)) return;
     advance_traversal(w, pawn, dt);
     if (!w.is_live(pawn)) return;
-    // A precise mount may use only part of the frame. Carry its
-    // remainder onto the cable, including the first acceleration.
-    float cable_time = 0.f;
-    if (w.get_byte(pawn, "MovementState") == 27) {
-        auto* mount = active_move(w, pawn);
-        const auto p = w.get_vec(pawn, "Location"), q = w.get_vec(mount, "PreciseLocation");
-        const float speed = w.get_float(mount, "PreciseLocationSpeed");
-        const float x = q.x - p.x, y = q.y - p.y;
-        if (speed > 0) cable_time = dt - detmath::sqrt(x*x + y*y) / speed;
-    }
+    const bool mounting = w.get_byte(pawn, "MovementState") == 27;
     tick_move(w, pawn, dt);
-    if (cable_time > 0 && w.is_live(pawn) && w.get_byte(pawn, "MovementState") == 28)
-        advance_traversal(w, pawn, cable_time);
+    if (mounting && w.is_live(pawn) && w.get_byte(pawn, "MovementState") == 28) {
+        // The mount callback has already selected the tangent and entry
+        // velocity. Run PHYS_Flying for this tick. ZipLine's own projection
+        // and acceleration start at the next pre-physics call (0x012b2d9b).
+        const MeZiplineStep entry{w.get_vec(pawn, "Velocity"), w.get_vec(pawn, "Acceleration"), {}, true};
+        fly_zipline(w, pawn, w.get_vec(pawn, "Location"), actor_shape(w, pawn).half_extent, entry, dt);
+    }
 }
 
 void MeParkourInput::update(uint32_t buttons, const std::function<void(const char*)>& send) {

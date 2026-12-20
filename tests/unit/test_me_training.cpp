@@ -296,7 +296,7 @@ void combat_from_checkpoint(bool move_partner) {
         CHECK(w.get_bool(disarm, "bMoveEnemy") == move_partner);
         if (move_partner) {
             const auto location = w.get_vec(partner, "Location");
-            CHECK_NEAR(std::hypot(location.x-initial.x, location.y-initial.y), 30.f, .05f);
+            CHECK_NEAR(std::hypot(location.x-initial.x, location.y-initial.y), 3 * 300.f / 30.f * .995f, .01f);
             CHECK_NEAR(location.z, initial.z, .01f);
             CHECK(w.get_bool(disarmed, "bUsePreciseLocation"));
             CHECK_EQ(w.get_byte(disarmed, "PreciseLocationInterpMode"), 1);
@@ -305,7 +305,7 @@ void combat_from_checkpoint(bool move_partner) {
             // The oblique trace crosses a corner of the bounding box.
             // The actual cylinders remain more than 80 units apart.
             const auto location = w.get_vec(game.pawn, "Location");
-            CHECK_NEAR(std::hypot(location.x-initial.x, location.y-initial.y), 125.899f, .05f);
+            CHECK_NEAR(std::hypot(location.x-initial.x, location.y-initial.y), 125.746f, .02f);
             CHECK_NEAR(location.z, player_start.z, .01f);
         }
         CHECK(move() == 18 && w.get_byte(partner, "MovementState") == 36);
@@ -333,7 +333,15 @@ void combat_from_checkpoint(bool move_partner) {
                 const auto goal = w.get_vec(disarmed, "PreciseLocation");
                 CHECK_NEAR(p.x, goal.x, .05f);
                 CHECK_NEAR(p.y, goal.y, .05f);
-                CHECK(w.get_bool(disarmed, "bReachedPreciseLocation") == (elapsed == 7));
+                // PC consumes the reached bit before the callback. The bot
+                // cancels velocity without snapping the last fraction of a unit.
+                CHECK(w.get_bool(disarmed, "bUsePreciseLocation") == (elapsed == 6));
+                CHECK(!w.get_bool(disarmed, "bReachedPreciseLocation"));
+                if (elapsed == 7) {
+                    const auto velocity = w.get_vec(partner, "Velocity");
+                    CHECK_NEAR(velocity.x, 0.f, .001f);
+                    CHECK_NEAR(velocity.y, 0.f, .001f);
+                }
             }
             if (elapsed >= 12 && elapsed < 60) {
                 Vec3 hand{};
