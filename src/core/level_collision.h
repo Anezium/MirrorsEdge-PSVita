@@ -16,6 +16,7 @@ struct LevelCollisionIdentity {
         uint64_t package_files=0, package_bytes=0, package_hits=0, package_io_us=0, package_sha_us=0;
         uint64_t pipeline_bytes=0, pipeline_overlap_us=0;
         uint64_t config_files=0, config_bytes=0, config_io_us=0, config_sha_us=0;
+        uint64_t sample_bytes=0, sample_hits=0;
         uint64_t receipt_hits=0, traversal_us=0, key_us=0;
         uint64_t graph_objects=0, graph_classes=0;
     } cost;
@@ -32,11 +33,18 @@ public:
               bool allow_pipeline = false);
     bool open_receipt(const std::string& path, const std::string& pack);
     void save_receipt() const;
+    // ME runtime only. The optional portable index maps sampled fingerprints
+    // to the original, fully hashed cook inputs. Strict skips both disk caches.
+    void open_me_sources(const std::string& directory, const std::string& pack);
+    bool open_samples(const std::string& path);
+    static bool append_sample(const std::string& index, const std::string& path,
+                              const Sha256Digest& full);
 private:
-    struct Entry { Version version; Sha256Digest digest; bool receipt; };
+    struct Entry { Version version; Sha256Digest digest; bool receipt; bool sampled = false; };
     std::map<std::string, Entry> entries_;
     std::string receipt_path_, pack_;
-    bool dirty_ = false;
+    std::map<std::string, Sha256Digest> samples_;
+    mutable bool dirty_ = false;
 };
 bool level_collision_identity(Linker& lk, const std::string& level,
                               const std::string& coalesced, LevelCollisionIdentity* out,

@@ -265,6 +265,74 @@ TEST(alc3_source_pipeline_handles_short_reads_errors_and_exact_eof) {
     CHECK(!stream.pipelined);
     CHECK(stream.digest == Sha256{}.digest());
 }
+TEST(alc3_me_sampled_sources_preserve_cook_keys_and_reject_stale_images) {
+    File source, image;
+    amrtest::TempDir dir("me-samples-XXXXXX");
+    const auto index = dir.path + "/alc3.sources";
+    const std::string pack(64, 'b');
+    amrtest::PkgBuilder pkg;
+    pkg.add_export(0, 0, 0, "Level");
+    auto data = pkg.build();
+    data.resize(65536, 0x55);
+    source.write(data);
+    Linker lk;
+    std::string why;
+    lk.add_package(Package::load_file(source.path, &why));
+    CHECK(lk.link());
+    if (lk.packages().empty()) return;
+    const auto level = lk.packages().front()->name();
+    LevelCollisionIdentity original, fast;
+    CHECK(level_collision_identity(lk, level, {}, &original, &why, nullptr, 3));
+    Sha256 sha;
+    sha.update(data.data(), data.size());
+    CHECK(LevelCollisionSourceHashes::append_sample(index, source.path, sha.digest()));
+    auto identify = [&] {
+        LevelCollisionSourceHashes hashes;
+        hashes.open_me_sources(dir.path, pack);
+        return level_collision_identity(lk, level, {}, &fast, &why, &hashes, 3);
+    };
+    CHECK(identify());
+    CHECK(fast.key == original.key);
+    CHECK_EQ(fast.cost.package_bytes, 0u);
+    CHECK_EQ(fast.cost.sample_bytes, 3u * 4096);
+    CollisionGeometry cooked, loaded;
+    geometry(cooked);
+    CHECK(cooked.save_level_instanced(image.path, lk, original.key, original.sources, &why));
+    auto load = [&] { return loaded.load_level_cooked(image.path, lk, fast.key, fast.sources, &why, 3); };
+    CHECK(load());
+    // PkgBuilder places the package GUID at byte 69 after the tables.
+    for (size_t offset : {size_t(0), size_t(69), data.size() / 2, data.size() - 1}) {
+        auto changed = data;
+        changed[offset] ^= 1;
+        source.write(changed);
+        CHECK(identify());
+        CHECK(fast.key != original.key);
+        CHECK(!load());
+        CHECK(!loaded.resident_block());
+    }
+    source.write({1, 2, 3});
+    CHECK(!identify());
+    source.write(data);
+    CHECK(identify());
+    auto bytes = image.read();
+    for (size_t offset : {size_t(4), size_t(128), bytes.size() - 1}) {
+        auto corrupt = bytes;
+        corrupt[offset] ^= 1;
+        image.write(corrupt);
+        CHECK(!load());
+        CHECK(!loaded.resident_block());
+    }
+    std::ofstream(dir.path + "/alc3.strict").close();
+    data[8192] ^= 1; // outside all three samples
+    source.write(data);
+    CHECK(identify());
+    CHECK_EQ(fast.cost.package_bytes, data.size());
+    CHECK(fast.key != original.key);
+    std::ofstream(index, std::ios::app) << "truncated";
+    LevelCollisionSourceHashes invalid;
+    CHECK(!invalid.open_samples(index));
+}
+
 TEST(alc3_source_pipeline_keeps_key_and_warm_receipt_exact) {
     File source, receipt;
     amrtest::PkgBuilder pkg;
