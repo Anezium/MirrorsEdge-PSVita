@@ -257,8 +257,15 @@ bool render_sp01(FILE* file, amr::MeProfile& profile, amr::MeHudAction* exit_act
         report(file, "SP01 playable start failed: " + why);
         return false;
     }
-    if (resume && !session.resume_checkpoint(profile.last_checkpoint_name, why)) {
+    const bool checkpoint_replay = replay && !replay->checkpoint().empty();
+    const auto& checkpoint = checkpoint_replay ? replay->checkpoint() : profile.last_checkpoint_name;
+    if (checkpoint_replay) {
+        report(file, "SP01 replay checkpoint=" + checkpoint);
+        resume = true;
+    }
+    if (resume && !session.resume_checkpoint(checkpoint, why)) {
         report(file, "SP01 Continue unavailable: " + why);
+        if (checkpoint_replay) return false;
         *exit_action = amr::MeHudAction::QuitToMenu;
         return true;
     }
@@ -535,7 +542,7 @@ int main() {
         const char* path = direct_sp01 ? AMR_VITA_DATA_ROOT "/sp01_z0/qa.pad"
                                        : AMR_VITA_DATA_ROOT "/sp00/qa.pad";
         if (sceIoGetstat(path, &st) == 0) {
-            if (!tape.load(path)) {
+            if (!tape.load(path) || (!direct_sp01 && !tape.checkpoint().empty())) {
                 log("ME invalid replay");
                 std::fclose(file);
                 return 1;

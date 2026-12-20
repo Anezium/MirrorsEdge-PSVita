@@ -101,6 +101,21 @@ TEST(me_controls_replay_input_and_bounds) {
     corrupt(8, 6);      // truncated payload
     corrupt(16, 9);     // physical abort chord
     corrupt(19, 255);   // dt outside simulation range
+    CHECK(!source.set_checkpoint("a/b"));
+    CHECK(!source.set_checkpoint(std::string(kMeCheckpointNameMax + 1, 'a')));
+    CHECK(source.set_checkpoint("SWAT_Response2"));
+    CHECK(source.save(name.c_str()));
+    CHECK(replay.load(name.c_str()));
+    CHECK(replay.checkpoint() == "SWAT_Response2" && replay.size() == 5);
+    CHECK(replay.next(end, dt) && end.buttons == me_key::start);
+    corrupt(12, 0);      // empty name
+    corrupt(12, 255);    // excessive length
+    corrupt(13, 0);      // embedded terminator
+    corrupt(11, 0xff);   // invalid count after a valid checkpoint
+    CHECK(replay.checkpoint().empty());
+    CHECK(source.set_checkpoint(""));
+    CHECK(source.save(name.c_str()) && replay.load(name.c_str()));
+    CHECK(replay.checkpoint().empty());
     std::filesystem::remove(path);
 }
 

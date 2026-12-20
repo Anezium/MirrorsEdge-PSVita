@@ -2,14 +2,17 @@
 
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <vector>
 
 #include "vita/me_pad.h"
 
 namespace amr::vita {
 
-// Input only. MEP1, seed, frame count (little-endian uint32), then eight
+// MEP1, seed, frame count (little-endian uint32), then eight
 // bytes per frame: four axes, button bits, duration in 1/60000 s (0 = live).
+// MEP2 inserts an 8-bit length and a checkpoint name before the first
+// sample. It uses the normal SP01 Continue path, with no saved game writes.
 // Load the whole bounded stream before opening the scene to avoid I/O in play.
 class MePadReplay {
 public:
@@ -19,12 +22,21 @@ public:
 
     bool load(const char* path) {
         data_.clear();
+        checkpoint_.clear();
         cursor_ = 0;
         auto* file = std::fopen(path, "rb");
         if (!file) return false;
         uint8_t header[12];
         bool ok = std::fread(header, 1, sizeof header, file) == sizeof header &&
-                  std::memcmp(header, "MEP1", 4) == 0;
+                  std::memcmp(header, "MEP", 3) == 0 && (header[3] == '1' || header[3] == '2');
+        if (ok && header[3] == '2') {
+            const int length = std::fgetc(file);
+            ok = length > 0 && length <= int(kMeCheckpointNameMax);
+            if (ok) {
+                std::string name(size_t(length), '\0');
+                ok = std::fread(name.data(), 1, name.size(), file) == name.size() && set_checkpoint(name);
+            }
+        }
         if (ok) {
             seed_ = get32(header + 4);
             const auto count = get32(header + 8);
@@ -40,7 +52,10 @@ public:
             }
         }
         std::fclose(file);
-        if (!ok) data_.clear();
+        if (!ok) {
+            data_.clear();
+            checkpoint_.clear();
+        }
         return ok;
     }
 
@@ -51,15 +66,31 @@ public:
         return true;
     }
 
+    bool set_checkpoint(const std::string& name) {
+        if (name.size() > kMeCheckpointNameMax) return false;
+        for (char c : name) {
+            if (c != '_' && !(c >= '0' && c <= '9') &&
+                !(c >= 'A' && c <= 'Z') && !(c >= 'a' && c <= 'z')) return false;
+        }
+        checkpoint_ = name;
+        return true;
+    }
+
+    const std::string& checkpoint() const { return checkpoint_; }
+
     bool save(const char* path) const {
         if (data_.empty()) return false;
         auto* file = std::fopen(path, "wb");
         if (!file) return false;
         uint8_t header[12] = {'M','E','P','1'};
+        if (!checkpoint_.empty()) header[3] = '2';
         put32(header + 4, seed_);
         put32(header + 8, size());
-        bool ok = std::fwrite(header, 1, sizeof header, file) == sizeof header &&
-                  std::fwrite(data_.data(), 1, data_.size(), file) == data_.size();
+        bool ok = std::fwrite(header, 1, sizeof header, file) == sizeof header;
+        if (ok && !checkpoint_.empty())
+            ok = std::fputc(int(checkpoint_.size()), file) != EOF &&
+                 std::fwrite(checkpoint_.data(), 1, checkpoint_.size(), file) == checkpoint_.size();
+        if (ok) ok = std::fwrite(data_.data(), 1, data_.size(), file) == data_.size();
         return std::fclose(file) == 0 && ok;
     }
 
@@ -94,6 +125,7 @@ private:
         for (int i = 0; i < 4; ++i) out[i] = uint8_t(x >> (i * 8));
     }
     std::vector<uint8_t> data_;
+    std::string checkpoint_;
     uint32_t seed_;
     unsigned cursor_ = 0;
 };
