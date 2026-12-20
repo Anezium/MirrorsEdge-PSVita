@@ -603,6 +603,23 @@ bool me_cutscene_menu(World& world, MeHudKey key, MeHudMenu menu) {
     return world.get_byte(pc, "bIgnoreButtonInput") != 0;
 }
 
+uint32_t me_hud_milliseconds(double seconds) {
+    // The tutorial uses 100,000,000 seconds for "until the next action".
+    if (!(seconds > 0) || seconds > UINT32_MAX / 1000.) return 0;
+    return uint32_t(std::max(1., std::round(seconds * 1000.)));
+}
+
+void me_tutorial_message_action(World& world, MeHud& hud, Object* op, int input) {
+    auto* p = world.prop_of(op, "TutorialMessage");
+    if (!p || p->pk != PropKind::Str) return;
+    const auto key = str_get(*reinterpret_cast<const ScriptArray*>(op->props + p->offset));
+    // BeginShowTutorialMessage either reuses the scene (replace) or closes
+    // it and opens the new one in OnPrevScene_Deactivated. Both paths give
+    // ownership of the one HUD panel and its expiry timer to this action.
+    if (input != 0 || key.empty()) hud.clear_prompt();
+    else hud.prompt(key, me_hud_milliseconds(world.get_float(op, "Duration")));
+}
+
 MeHud& MeWorld::enable_hud(MeHudLanguage language) {
     auto* audio = audio_instance(*runtime_.vm);
     auto* messages = runtime_.linker.find_class("TdGame.SeqAct_TdTutorialMessage");
@@ -618,26 +635,15 @@ MeHud& MeWorld::enable_hud(MeHudLanguage language) {
     state_.hud = hud_.get();
     hud_->enter_game();
     hud_->set_resume_only(true);
-    auto milliseconds = [](double seconds) -> uint32_t {
-        // The tutorial uses very long durations for prompts cleared by another action.
-        if (!(seconds > 0) || seconds > UINT32_MAX / 1000.) return 0;
-        return uint32_t(std::max(1., std::round(seconds * 1000.)));
-    };
-    world.kismet()->set_action_observer([this, messages, milliseconds](Object* op, int input) {
+    world.kismet()->set_action_observer([this, messages](Object* op, int input) {
         if (!op || !op->cls || !op->props || me_player_input_action(world, op)) return;
-        if (op->cls != messages) return;
-        auto* p = world.prop_of(op, "TutorialMessage");
-        if (!p || p->pk != PropKind::Str) return;
-        const auto key = str_get(*reinterpret_cast<const ScriptArray*>(op->props + p->offset));
-        if (input != 0 || key.empty()) hud_->clear_prompt();
-        else if (hud_->state().prompt.empty() || world.get_bool(op, "bReplaceCurrentMessage"))
-            hud_->prompt(key, milliseconds(world.get_float(op, "Duration")));
+        if (op->cls == messages) me_tutorial_message_action(world, *hud_, op, input);
     });
-    audio->set_voice_observer([this, milliseconds](const AudioMixer::Event& e) {
+    audio->set_voice_observer([this](const AudioMixer::Event& e) {
         using Kind = AudioMixer::Event::Kind;
         if (e.kind == Kind::Start) {
             if (e.wave.compare(0, 10, "A_VO_SP00.") != 0) return;
-            if (hud_->voice(e.wave.substr(e.wave.find_last_of('.') + 1), milliseconds(e.duration))) {
+            if (hud_->voice(e.wave.substr(e.wave.find_last_of('.') + 1), me_hud_milliseconds(e.duration))) {
                 caption_instance_ = e.instance;
                 caption_leaf_ = e.leaf;
             }

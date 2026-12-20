@@ -247,6 +247,9 @@ struct TutorialTrial {
             CHECK(checkpoint("TdTutorialCheckpoint_45"));
             CHECK_EQ(move(), 1);
             CHECK_NEAR(pos().z, 5522.f, 1.f);
+            // JumpToGrab and LedgeWalk both close the previous scene.
+            // Neither action sets bReplaceCurrentMessage.
+            CHECK(hud.state().prompt.find("vers le toit") != std::string::npos);
             // Keep the stick on the raised platform and jump at its far
             // wall. Walking into checkpoint 26 starts the following lesson.
             face(-28800);
@@ -256,6 +259,7 @@ struct TutorialTrial {
             hold(38 * k, 0, 0);
             hold(25 * k);
             CHECK_EQ(w.get_byte(g.game, "ActiveMovementChallenge"), 34);
+            CHECK(hud.state().prompt.find("sur une corniche") != std::string::npos);
             CHECK_EQ(move(), 1);
             CHECK_NEAR(pos().z, 5850.f, 1.f);
         }

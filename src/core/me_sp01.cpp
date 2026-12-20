@@ -1228,22 +1228,10 @@ void Session::select_checkpoint(Object* start) {
     if (checkpoint_observer_) checkpoint_observer_(active_checkpoint());
 }
 
-namespace {
-uint32_t hud_milliseconds(double seconds) {
-    if (!(seconds > 0) || seconds > UINT32_MAX / 1000.) return 0;
-    return uint32_t(std::max(1., std::round(seconds * 1000.)));
-}
-}  // namespace
-
 void Session::tutorial_action(Object* op, int input) {
     if (!hud_ || !op || !op->cls || !op->props) return;
     if (me_player_input_action(scene.world, op) || op->cls != tutorial_messages_) return;
-    auto* p = scene.world.prop_of(op, "TutorialMessage");
-    if (!p || p->pk != PropKind::Str) return;
-    const auto key = str_get(*reinterpret_cast<const ScriptArray*>(op->props + p->offset));
-    if (input != 0 || key.empty()) hud_->clear_prompt();
-    else if (hud_->state().prompt.empty() || scene.world.get_bool(op, "bReplaceCurrentMessage"))
-        hud_->prompt(key, hud_milliseconds(scene.world.get_float(op, "Duration")));
+    me_tutorial_message_action(scene.world, *hud_, op, input);
 }
 
 MeHud& Session::enable_hud(MeHudLanguage language) {
@@ -1268,7 +1256,7 @@ MeHud& Session::enable_hud(MeHudLanguage language) {
             // SP01 voices live in several A_VO banks rather than the single
             // SP00 package prefix. MeHud::voice rejects rows without captions.
             if (e.wave.compare(0, 4, "A_VO") != 0) return;
-            if (hud_->voice(e.wave.substr(e.wave.find_last_of('.') + 1), hud_milliseconds(e.duration))) {
+            if (hud_->voice(e.wave.substr(e.wave.find_last_of('.') + 1), me_hud_milliseconds(e.duration))) {
                 caption_instance_ = e.instance;
                 caption_leaf_ = e.leaf;
             }
