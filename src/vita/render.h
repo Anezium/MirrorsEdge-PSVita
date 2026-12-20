@@ -335,6 +335,9 @@ private:
         std::vector<AliceSection> sections;
         std::vector<AliceMaterial> materials;
         std::vector<int> material_texture;
+#ifdef ME_VITA
+        int eye_shadow = -1;
+#endif
     };
 
     bool alloc_block(MemBlock* block, size_t size, SceKernelMemBlockType type,
@@ -515,6 +518,12 @@ private:
     Program prog_tex_lit_f_;
     MeAircraftSurface aircraft_;
 #ifdef ME_VITA
+    struct EyeShadowShader {
+        Program fragment;
+        SceGxmFragmentProgram* fs = nullptr;
+        unsigned sampler = 0;
+    } eye_shadow_;
+    bool create_eye_shadow_shader(LogFn log);
     struct AircraftShaders {
         Program vertex, rotor, glass;
         SceGxmVertexProgram* vs = nullptr;

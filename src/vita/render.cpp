@@ -1984,6 +1984,21 @@ size_t Renderer::character_part_capacity(size_t part) const {
 }
 
 #ifdef ME_VITA
+bool Renderer::create_eye_shadow_shader(LogFn log) {
+    if (eye_shadow_.fs) return true;
+    auto& program = eye_shadow_.fragment;
+    if (!load_program("tex_eye_shadow_f", "app0:shaders", false, &program, log)) return false;
+    const auto* tex = sceGxmProgramFindParameterByName(program.gxm, "tex");
+    if (!tex) { error_ = "missing eye shadow sampler"; return false; }
+    eye_shadow_.sampler = sceGxmProgramParameterGetResourceIndex(tex);
+    const auto blend = alpha_blend_info();
+    const int rc = sceGxmShaderPatcherCreateFragmentProgram(
+        patcher_, program.id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4, SCE_GXM_MULTISAMPLE_NONE,
+        &blend, char_light_ ? prog_tex_char_v_.gxm : prog_tex_v_.gxm, &eye_shadow_.fs);
+    log_gxm(rc, "CreateFragmentProgram(tex_eye_shadow)", log);
+    return rc >= 0;
+}
+
 bool Renderer::create_aircraft_shaders(LogFn log) {
     if (air_.vs && air_.fs[0] && air_.fs[1]) return true;
     if (!load_program("tex_air_v", "app0:shaders", true, &air_.vertex, log) ||
@@ -2173,6 +2188,11 @@ bool Renderer::upload_npc_meshes(const std::vector<AliceMesh>& meshes,
                     nm.material_texture[mm] = slot_of_name[n];
 #ifdef ME_VITA
                     const uint32_t flags = mesh.materials[mm].flags;
+                    // Both levels store the same graph name, with different mask IDs.
+                    if ((flags & kAliceTranslucent) && mesh.materials[mm].name == "CH_Celeste.alphablend") {
+                        if (slot_of_name[n] < 0 || !create_eye_shadow_shader(log)) return false;
+                        nm.eye_shadow = int(mm);
+                    }
                     if (flags & (kMeAircraftGlass | kMeRotorPan | kMeRotorSpin)) {
                         if (slot_of_name[n] < 0 || !create_aircraft_shaders(log)) return false;
                         if (!(flags & kMeRotorPan)) {
@@ -3822,19 +3842,31 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                         continue;
                     }
 #endif
-                    const float tint = slot >= 0 ? 1.0f : 0.55f;
-                    bind_material_fragment(char_light_ ? 2 : 0, (flags & kAliceMasked) != 0, translucent ? 1 : 0);
                     set_character_uniforms(wvp, light);
-                    set_character_fragment(tint, slot >= 0 && npc_textures_[size_t(slot)].srgb,
-                                           (flags & kAliceMasked) != 0);
-                    sceGxmSetFrontDepthWriteEnable(context_, translucent
-                                                                  ? SCE_GXM_DEPTH_WRITE_DISABLED
-                                                                  : SCE_GXM_DEPTH_WRITE_ENABLED);
-                    sceGxmSetFragmentTexture(
-                        context_, char_light_ ? char_texture_unit_ : texture_unit_,
+                    unsigned sampler = char_light_ ? char_texture_unit_ : texture_unit_;
+#ifdef ME_VITA
+                    const bool shadow = translucent && section.material == nm.eye_shadow;
+                    if (shadow) {
+                        sceGxmSetFragmentProgram(context_, eye_shadow_.fs);
+                        sampler = eye_shadow_.sampler;
+                        sceGxmSetCullMode(context_, SCE_GXM_CULL_CW);
+                    } else
+#endif
+                    {
+                        const bool masked = flags & kAliceMasked;
+                        bind_material_fragment(char_light_ ? 2 : 0, masked, translucent ? 1 : 0);
+                        set_character_fragment(slot >= 0 ? 1.0f : 0.55f,
+                                               slot >= 0 && npc_textures_[size_t(slot)].srgb, masked);
+                    }
+                    sceGxmSetFrontDepthWriteEnable(context_, translucent ? SCE_GXM_DEPTH_WRITE_DISABLED
+                                                                         : SCE_GXM_DEPTH_WRITE_ENABLED);
+                    sceGxmSetFragmentTexture(context_, sampler,
                         slot >= 0 ? &npc_textures_[size_t(slot)].gxm : &white_texture_);
                     sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
                                nm.indices + section.first_index, section.index_count);
+#ifdef ME_VITA
+                    if (shadow) sceGxmSetCullMode(context_, SCE_GXM_CULL_NONE);
+#endif
                     ++draw_calls_;
                 }
             }
@@ -3934,6 +3966,8 @@ void Renderer::shutdown() {
             sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fragment_lit_modulate_);
         if (fragment_vc_) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fragment_vc_);
 #ifdef ME_VITA
+        if (eye_shadow_.fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, eye_shadow_.fs);
+        if (eye_shadow_.fragment.id) sceGxmShaderPatcherUnregisterProgram(patcher_, eye_shadow_.fragment.id);
         for (auto* fragment : air_.fs)
             if (fragment) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fragment);
         if (air_.vs) sceGxmShaderPatcherReleaseVertexProgram(patcher_, air_.vs);
@@ -3979,6 +4013,8 @@ void Renderer::shutdown() {
     fragment_post_ = nullptr;
     std::free(prog_tex_f_.data);
 #ifdef ME_VITA
+    std::free(eye_shadow_.fragment.data);
+    eye_shadow_ = {};
     std::free(air_.vertex.data);
     std::free(air_.rotor.data);
     std::free(air_.glass.data);

@@ -293,13 +293,13 @@ if(AMR_VITA)
       FILE "${ME_LIVEAREA_DIR}/template.xml" sce_sys/livearea/contents/template.xml)
   endif()
   if(ME_VITA)
-    foreach(shader tex_air_v tex_air_f tex_glass_f)
-      list(APPEND ME_AIR_FILES FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}.gxp shaders/${shader}.gxp)
+    foreach(shader tex_air_v tex_air_f tex_glass_f tex_eye_shadow_f)
+      list(APPEND ME_SURFACE_FILES FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}.gxp shaders/${shader}.gxp)
     endforeach()
   endif()
   vita_create_vpk(${vita_app}.vpk ${AMR_VPK_ID} eboot.bin VERSION 01.00 NAME "${AMR_VPK_NAME}"
     ${ME_LIVEAREA_FILES}
-    ${ME_AIR_FILES}
+    ${ME_SURFACE_FILES}
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_f_opaque.gxp shaders/tex_f_opaque.gxp
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_lit_f_opaque.gxp shaders/tex_lit_f_opaque.gxp
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_lit_f_lean_opaque.gxp shaders/tex_lit_f_lean_opaque.gxp

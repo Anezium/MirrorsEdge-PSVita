@@ -937,6 +937,25 @@ static void check_staged_pose(Sp01VitaSession& session, Sp01NpcMeshKind kind) {
             CHECK_NEAR(centre.z, b.pos.z, 700.f);
         } else if (kind == Sp01NpcMeshKind::Celeste) {
             CHECK(rig->sequence() && rig->sequence()->name == "sp01_baghandoff_celeste");
+            const auto& body = cast.npcs.at(row.mesh);
+            int shadows = 0, eyes = 0;
+            for (const auto& section : body.sections) {
+                const auto& mat = body.materials.at(section.material);
+                if (mat.name == "CH_Celeste.alphablend") {
+                    CHECK_EQ(mat.flags, uint32_t(kAliceTranslucent));
+                    CHECK_EQ(section.index_count, 62u * 3);
+                    CHECK(!body.textures.at(mat.texture).empty());
+                    ++shadows;
+                }
+                if (mat.name == "CH_Celeste.MI_Celeste_Eyes") {
+                    CHECK_EQ(mat.flags, uint32_t(kAliceTwoSided));
+                    CHECK_EQ(section.index_count, 544u * 3);
+                    CHECK(!body.textures.at(mat.texture).empty());
+                    ++eyes;
+                }
+            }
+            CHECK_EQ(shadows, 1);
+            CHECK_EQ(eyes, 1);
             CHECK_NEAR(w.get_vec(row.actor, "Location").x, 0.f, .01f);
             CHECK_NEAR(centre.x, -22169.f, 100.f);
             CHECK_NEAR(centre.y, 5325.f, 100.f);
