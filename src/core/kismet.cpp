@@ -4758,7 +4758,12 @@ bool Kismet::activate_named_output_link(Object* op, const std::string& desc) {
     const int32_t es = stride_of(p);
     for (int32_t i = 0; arr->data && es > 0 && i < arr->num; ++i) {
         uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es);
-        if (str_at(n_.ol_desc, e) == desc) return fire_output(op, i);
+        // InterpTrackEvent names preserve the spelling seen first when the
+        // package loaded. The serialized LinkDesc may spell it differently.
+        const auto output = str_at(n_.ol_desc, e);
+        if (output == desc || (output.size() == desc.size() &&
+                              NameTable::lower(output) == NameTable::lower(desc)))
+            return fire_output(op, i);
     }
     return false;
 }

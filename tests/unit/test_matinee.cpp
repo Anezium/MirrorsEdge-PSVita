@@ -967,12 +967,12 @@ bool load_event_engine(Fixture& f) {
 }
 
 Object* boundary_event_track(Fixture& f, Rig& r, const std::vector<float>& times,
-                             bool backwards = false) {
+                             bool backwards = false, const char* link_desc = "BoundaryEvent") {
     Builder b = f.builder();
     Object* track = b.make("Engine.InterpTrackEvent", r.group, "BoundaryTrack");
     CHECK(track);
     if (!track) return nullptr;
-    Builder::output(r.interp, 2, "BoundaryEvent", r.after_completed);
+    Builder::output(r.interp, 2, link_desc, r.after_completed);
     for (float t : times) Builder::event_key(track, t, "BoundaryEvent");
     Builder::set_bool(track, "bFireEventsWhenForwards", true);
     Builder::set_bool(track, "bFireEventsWhenBackwards", backwards);
@@ -1144,6 +1144,21 @@ TEST(matinee_live_camera_restores_only_owned_and_surviving_targets) {
     CHECK(state.select(w, pawn, pawn, pawn, a, false) == a);
     state.clear_references({a});
     CHECK(state.select(w, nullptr, pawn, pawn, nullptr, false) == pawn);
+}
+
+TEST(matinee_event_names_ignore_display_case_on_the_owning_output) {
+    Fixture f;
+    CHECK(load_event_engine(f));
+    if (!f.ok) return;
+    Rig r = make_rig(f, "Actor");
+    CHECK(boundary_event_track(f, r, {0.f}, false, "boundaryevent"));
+    auto* matinee = f.matinee();
+    matinee->activate(r.interp, 0);
+    matinee->update(r.interp, .1f);
+    f.kismet->tick(0.f);
+    CHECK_EQ(matinee->matinee_events(), 1);
+    CHECK_EQ(get_int(r.after_completed, "ActivateCount"), 1);
+    CHECK_EQ(get_int(r.after_reversed, "ActivateCount"), 0);
 }
 
 TEST(matinee_zero_event_once_per_start_not_hold_pause_or_seek) {
