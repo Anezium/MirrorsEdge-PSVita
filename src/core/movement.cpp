@@ -368,7 +368,11 @@ bool drop_to_floor(World& w, Object* pawn, CollisionWorld& cw, const PawnShape& 
     // start contact must not take the hit from the surface the pawn stands on.
     // Walking's direct floor line checks use the cylinder dimensions without
     // MoveActor's horizontal inflation.
-    const Vec3 extent = use_retail_extent ? Vec3{s.radius, s.radius, s.half_height} : pawn_extent(s);
+    // ATdPawn::physWalking (GOG 0x012bfc34) passes both full radii
+    // to the direct floor trace on every map. A step-up retry still
+    // uses the moving pawn's extent.
+    const Vec3 extent = (walking_from || use_retail_extent)
+        ? Vec3{s.radius, s.radius, s.half_height} : pawn_extent(s);
     if (!cw.line_trace(from, end, extent, out, nullptr, walkable, true,
                        SweepContact::Blocking, &query)) return false;
     if (out->time * distance <= kRestingDrop) return true;
@@ -416,7 +420,8 @@ bool find_floor(World& w, CollisionWorld& cw, Object* pawn, const PawnShape& s,
     SweepHit hit;
     const bool me = w.linker().profile() == GameProfile::MirrorsEdge;
     const bool falling = me && fall_distance >= 0.f;
-    const float distance = me ? (falling ? fall_distance : max_step) + kContactSkin
+    const float distance = walking_from ? retail_step_height(max_step)
+                         : me ? (falling ? fall_distance : max_step) + kContactSkin
                               : s.half_height + max_step + .1f;
     if (!drop_to_floor(w, pawn, cw, s, loc, distance, walkable, &hit, walking_from)) return false;
     if (hit.normal.z < walkable) return false;
@@ -851,8 +856,18 @@ bool try_step_up(World& w, CollisionWorld& cw, Object* pawn, const PawnShape& s,
         return refuse("step-no-floor", floor);
     if (floor.normal.z < (me ? walkable : std::max(walkable, 0.9f))) return refuse("step-sloped", floor);
     const float drop = top.z - floor.location.z;
-    if (drop <= 0.01f || drop > probe + 0.5f || (me && floor.location.z > loc.z + max_step + kContactSkin))
-        return refuse("step-drop", floor);
+    if (drop <= 0.01f || drop > probe + 0.5f) return refuse("step-drop", floor);
+    if (me && floor.location.z > loc.z + max_step + kContactSkin) {
+        // The down sweep lands at the far end of this stride. On a
+        // rising plank, measure the lip at the point that stopped us.
+        // Count only the slope of that same component. Both sweeps
+        // still have to fit in the original MaxStepHeight + 2 probe.
+        const auto n = floor.normal;
+        const float uphill = -(n.x * (top.x - loc.x) + n.y * (top.y - loc.y));
+        if (contact.actor != floor.actor || contact.component != floor.component ||
+            (floor.location.z - loc.z - max_step - kContactSkin) * n.z > uphill)
+            return refuse("step-drop", floor);
+    }
     if (actor_blocking_sweep(w, pawn, top, floor.location, s.radius, s.half_height, &raised))
         return refuse("step-actor", raised);
     if (slide && floor.location.z <= loc.z + kContactSkin && !(me && moved.full))
@@ -2541,24 +2556,21 @@ float tick_pawn(World& w, Object* pawn, float dt, int iterations) {
         perf::Zone z(perf::kPhysWalk);
         if (sliding) moved = phys_slide(w, pawn, dt, shape, &info, iterations);
         else if (floating) moved = phys_float(w, pawn, dt, shape, &info, iterations);
-        // The small input steps below resample the player's controls.
-        // Bots already computed a stride for ThisTick. ATdPawn::physWalking
-        // (0x012bf6fb) sweeps a 30 or 60 Hz tick without subdividing it.
-        else if (me && physics == PHYS_Walking && dt <= .05f &&
-                 pawn->is_a(w.linker().find_class("TdGame.TdBotPawn"))) moved = walk(dt);
-        else if (me && ((dt > 1.f / 40 && w.get_byte(pawn, "MovementState") == 1) ||
-                  (dt > 1.f / 60 && physics == PHYS_Walking && w.get_byte(pawn, "MovementState") == 16))) {
-            const int count = std::clamp(int(std::round(dt * 60.f)), 2, 6);
-            const float step = dt / count;
-            const auto origin = w.get_vec(pawn, "Location");
-            for (int i = 0; i < count; ++i) {
-                const auto mode = w.get_byte(pawn, "Physics");
-                if (i && mode == PHYS_Walking && w.get_byte(pawn, "MovementState") == 1)
-                    me_resample_walk(w, pawn, origin, step);
-                if (mode == PHYS_Walking) moved += walk(step);
-                else if (mode == PHYS_Falling) moved += phys_falling(w, pawn, step, shape, &info);
-                else break;
+        // GOG ATdPawn::physWalking (0x012bf6fb) sweeps a complete
+        // 30/60 Hz stride. Even on a hitch the script's acceleration
+        // is sampled only once, before the pawn starts moving.
+        else if (me && physics == PHYS_Walking && dt > .05f) {
+            float remaining = dt;
+            while (remaining > 0.f && iterations++ < 8) {
+                const float step = slide_substep(remaining);
+                remaining -= step;
+                moved += walk(step);
                 if (!w.is_live(pawn)) break;
+                const auto mode = w.get_byte(pawn, "Physics");
+                if (mode == PHYS_Walking) continue;
+                if (remaining > 0.f && mode == PHYS_Falling)
+                    moved += phys_falling(w, pawn, remaining, shape, &info);
+                break;
             }
         } else if (physics == PHYS_Falling) moved = phys_falling(w, pawn, dt, shape, &info);
         else moved = walk(dt);

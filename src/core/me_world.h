@@ -26,7 +26,6 @@ uint32_t me_hud_milliseconds(double seconds);
 void me_tutorial_message_action(World& world, MeHud& hud, Object* op, int input);
 bool me_cutscene_menu(World& world, MeHudKey key, MeHudMenu menu);
 void me_walk_off_ledge(World& w, Object* pawn);
-void me_resample_walk(World& w, Object* pawn, Vec3 origin, float dt);
 Vec3 me_walk_velocity(World& w, Object* pawn, Vec3 velocity, Vec3 acceleration,
                       Vec3 floor, float ground_speed, float dt, bool bot);
 
@@ -35,18 +34,6 @@ std::array<float, 2> me_stick(float x, float y);
 
 struct MeNativeState {
     std::array<float, 4> stick_axes{};
-    // PlayerMove supplies acceleration for the next physics tick. Keep
-    // its processed axes and orientation together across walking substeps.
-    struct WalkInput {
-        Object* pawn = nullptr;
-        Object* controller = nullptr;
-        int frame = -1;
-        Rot3 rotation{};
-        Vec3 origin{}, acceleration{};
-        float forward = 0, strafe = 0;
-        int turn = 0;
-        bool sprint_allowed = false;
-    } walk;
     struct Tilt {
         bool only = false, forward_back = false, desired = false;
     };

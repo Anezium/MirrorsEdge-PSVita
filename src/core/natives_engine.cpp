@@ -257,6 +257,11 @@ void set_location(Vm& vm, Frame& f, Object* self, uint8_t* r, const char* native
         return;
     }
     w.set_vec(self, "Location", loc);
+    // SetLocation can reset the same pawn between two movement ticks.
+    // Leave the old brush now, before TdPawn.Tick can re-enter its move
+    // using the previous ActiveMovementVolume at the new location.
+    if (vm.me_state && self->is_a(w.pawn_class()))
+        actor_refresh_destination_zone(w, self);
     log_once(vm, native,
              "the pawn physics tick sweeps its own moves (movement.cpp), but this script move is "
              "not swept and moves no based actors or component transforms; Location is written "

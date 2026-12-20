@@ -211,7 +211,10 @@ struct TutorialTrial {
         hold(10 * k);
         hold((front ? 11 : 9) * k, 0, 0);
         hold(1, MeL1, 0);
-        CHECK_EQ(move(), 11);  // Jump is on press, before releasing L.
+        // The first physics stride can already touch the wall. Even
+        // then the climb must come from Jump on this same L press.
+        if (front && move() == 6) CHECK_EQ(w.get_byte(pawn(), "OldMovementState"), 11);
+        else CHECK_EQ(move(), 11);
         hold((front ? 6 : 13) * k - 1, MeL1, 0);
         CHECK_EQ(move(), front ? 6 : 5);
         const auto yaw = [&] { return w.get_rot(pawn(), "Rotation").yaw; };
@@ -265,7 +268,9 @@ struct TutorialTrial {
         }
     }
 
-    static constexpr float takeoff_gap = 685.f;
+    // Keep the centre inside the brush on descent, even after the
+    // initial strafe. At 685 the 30 Hz arc can clip only the corner.
+    static constexpr float takeoff_gap = 645.f;
     bool grab(int lx) {
         approach(takeoff_gap, lx);
         CHECK_EQ(move(), 60);
@@ -418,10 +423,15 @@ struct TutorialTrial {
         const float angle = w.get_float(m, "SwingAngle");
         const float speed = w.get_float(m, "ExitVelocityModifier") *
                             std::cos(angle - w.get_float(m, "SwingAngleTimingOffset"));
-        CHECK_NEAR(v.x*d.x+v.y*d.y, speed * std::cos(angle), .1);
-        CHECK_NEAR(v.z, speed * std::sin(angle), .1);
-        CHECK_NEAR(w.get_float(pawn(), "GravityModifier"), w.get_float(m, "SwingExitGravityModifier"), .001);
-        CHECK_NEAR(w.get_float(pawn(), "GravityModifierTimer"), w.get_float(m, "SwingExitGravityModifierTime"), .001);
+        // The release press supplies the first step of flight. The swing
+        // script has already installed its timed gravity modifier.
+        const float gravity = w.get_float(m, "SwingExitGravityModifier");
+        const float control = w.get_float(pawn(), "AccelRate") * w.get_float(pawn(), "AirControl");
+        CHECK_NEAR(v.x*d.x+v.y*d.y, speed * std::cos(angle) + 2.f * control / hz, .1);
+        CHECK_NEAR(v.z, speed * std::sin(angle) - 1600.f * gravity / hz, .1);
+        CHECK_NEAR(w.get_float(pawn(), "GravityModifier"), gravity, .001);
+        CHECK_NEAR(w.get_float(pawn(), "GravityModifierTimer"),
+                   w.get_float(m, "SwingExitGravityModifierTime") - 1.f / hz, .001);
         CHECK(checkpoint("TdTutorialCheckpoint_134"));
         auto* ladder = w.linker().find("Tutorial_p.TheWorld.PersistentLevel.TdLadderVolume_5");
         if (!ladder) throw std::runtime_error("missing SP00 ladder");
@@ -449,6 +459,12 @@ struct TutorialTrial {
         const auto start = pos();
         hold(hz / 2, 0, 0);
         CHECK(pos().z > start.z);
+        // A low catch hangs below the checkpoint. Keep climbing to
+        // reach it without ever leaving the ladder.
+        for (int i = 0; i < 2 * hz && w.get_byte(g.game, "ActiveMovementChallenge") != 12; ++i) {
+            CHECK_EQ(move(), 21);
+            hold(1, 0, 0);
+        }
         CHECK_EQ(w.get_byte(g.game, "ActiveMovementChallenge"), 12);
         std::printf("SP00 Swing %d Hz lx=%d grip=%.1f,%.1f angle=%.3f release=%.1f,%.1f,%.1f ladder=%d move=%d challenge=%d\n",
                     hz, lx, grip.x, grip.y, angle, v.x, v.y, v.z, reached, move(),

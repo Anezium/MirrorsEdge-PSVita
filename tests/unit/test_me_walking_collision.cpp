@@ -199,8 +199,20 @@ TEST(me_walking_sp00_stairs_in_both_directions) {
                 r.tick();
                 hit_wall |= r.info().wall_hits > 0;
             }
-            CHECK(!hit_wall && r.walking());
+            CHECK(!hit_wall);
             CHECK((r.pos().y - target) * side >= 0);
+            if (side < 0) {
+                // In reverse the outer corner supports the box until
+                // the bare roof underneath is more than one step down.
+                CHECK(!r.walking() && r.velocity().z < 0);
+                CHECK_EQ(r.w.get_byte(r.game.pawn, "Physics"), PHYS_Falling);
+                for (int i = 0; i < 10 && !r.walking(); ++i) {
+                    r.tick();
+                    CHECK(!r.info().wall_hits);
+                }
+                CHECK_NEAR(r.pos().z, 5850.f, .05f);
+            }
+            CHECK(r.walking());
         }
     });
 }
@@ -233,7 +245,11 @@ TEST(me_walking_sp00_plank_edge_and_railings) {
         const auto top = r.pos();
         CHECK_NEAR(top.z, 5900.78f, .05f);
         r.w.set_vec(r.game.pawn, "Velocity", {-37.78f, 146.99f, 0});
-        r.tick(132, 68);
+        // The full footprint still rests on the plank for several ticks.
+        for (int i = 0; i < 12 && r.pos().z > top.z - 20.f; ++i) {
+            r.tick(132, 68);
+            CHECK(r.walking() && !r.info().wall_hits);
+        }
         CHECK(r.walking() && r.pos().y > top.y);
         CHECK_NEAR(r.info().floor_normal.z, .833f, .001f);
         CHECK(top.z - r.pos().z > 20.f && top.z - r.pos().z <= 35.f);
@@ -244,7 +260,10 @@ TEST(me_walking_sp00_plank_edge_and_railings) {
         const auto cap = r.pos();
         CHECK_NEAR(cap.z, 5903.107f, .05f);
         r.w.set_vec(r.game.pawn, "Velocity", {0, 60.f, 0});
-        r.tick();
+        for (int i = 0; i < 12 && r.pos().z > cap.z - 20.f; ++i) {
+            r.tick();
+            CHECK(r.walking() && !r.info().wall_hits);
+        }
         CHECK(r.walking() && r.pos().y > cap.y);
         CHECK_NEAR(r.info().floor_normal.z, .833f, .001f);
         CHECK(cap.z - r.pos().z > 20.f && cap.z - r.pos().z <= 35.f);
@@ -260,14 +279,21 @@ TEST(me_walking_sp00_plank_edge_and_railings) {
             CHECK(r.pos().y < -7600);
         }
 
-        // A bare roof more than one step below the opposite end of the
-        // plank must still be reached by falling.
+        // At this angle the last piece of plank brings the drop from
+        // over 37 down to 35.95. The PC floor check includes the two
+        // extra units even though the upward step limit is 35.
         r.start({2957.7f, -7595.54f, 5920}, -90);
-        CHECK(r.pos().z - 5850.f > 35.f);
+        CHECK(r.pos().z - 5850.f > 37.f);
         r.w.set_vec(r.game.pawn, "Velocity", {0, -440.f, 0});
+        for (int i = 0; i < 2; ++i) {
+            r.tick();
+            CHECK(r.walking() && !r.info().wall_hits);
+        }
+        const float gap = r.pos().z - 5850.f;
+        CHECK(gap > 35.f && gap < 37.f);
         r.tick();
-        CHECK(!r.walking() && r.pos().z > 5885.f);
-        CHECK_EQ(r.w.get_byte(r.game.pawn, "Physics"), PHYS_Falling);
+        CHECK(r.walking() && !r.info().wall_hits);
+        CHECK_NEAR(r.pos().z, 5850.f, .05f);
     });
 }
 
@@ -440,7 +466,13 @@ TEST(me_walking_sp00_step_limits_and_headroom) {
             r.w.set_vec(pawn, "Location", {0, 0, start});
             r.w.set_vec(pawn, "Velocity", {});
             r.w.set_vec(pawn, "Acceleration", {});
-            for (int i = 0; i < 16; ++i) tick_pawn(r.w, pawn, r.dt);
+            // The PC applies one bounded correction per physics tick.
+            for (int i = 0; i < 23; ++i) {
+                const float before = r.pos().z;
+                tick_pawn(r.w, pawn, r.dt);
+                CHECK(r.pos().z - before <= 2.151f);
+                if (!ceiling) CHECK_NEAR(r.pos().z, std::min(shape.z, before + 2.15f), .01f);
+            }
             if (ceiling) CHECK(r.pos().z <= start + headroom + .01f);
             else CHECK_NEAR(r.pos().z, shape.z, .1f);
         }

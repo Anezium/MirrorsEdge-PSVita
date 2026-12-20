@@ -9,7 +9,6 @@
 #include "natives_kynapse.h"
 #include "kismet.h"
 #include "matinee.h"
-#include "me_training.h"
 #include "me_matinee.h"
 #include "me_navigation.h"
 #include "me_parkour.h"
@@ -1173,6 +1172,15 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
             vm_.me_state->matinee_cast->update(*this);
         if (vm_.me_state) vm_.me_state->runner_vision.update(*this, dt);
     }
+    bool player_dispatched = false;
+    auto dispatch_player = [&] {
+        player_dispatched = true;
+        perf::Zone z(perf::kPlayer);
+#ifndef __vita__
+        script_profile::Origin profile_origin(script_profile::Phase::Player);
+#endif
+        local_player_->tick(dt);
+    };
     // One snapshot per frame, as before; the buffer is reused so a tick does
     // not allocate it again.
     {
@@ -1210,6 +1218,13 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         const uint16_t roles = tick_class_roles(a->cls);
         const bool kynapse = roles & TickKynapse;
         if (kynapse && get_bool(a, "bPauseTick")) continue;
+        // TdPlayerController dispatches PlayerTick during its actor tick
+        // (PC 0x00b5724c). The following pawn consumes this frame's input
+        // in pre-physics, including takeoff and wall transitions.
+        if (!player_dispatched && vm_.me_state && local_player_ && a == local_player_->controller()) {
+            dispatch_player();
+            if (!is_live(a)) continue;
+        }
         if (roles & TickClockBomb) {
             tick_clock_bomb(*this, a, dt);
             if (!is_live(a)) continue;
@@ -1235,23 +1250,28 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         if (!is_live(a)) continue;
         if (roles & TickCamera)
             tick_camera_anims(*this, a, dt);
-        // APawn's Tick override runs the pawn physics after the script Tick
-        // event and before the state code, as AActor::TickAuthoritative does.
-        // A pawn in RMM_Accel runs its physics after the root motion is
-        // extracted (animtree_world_tick), as APawn::performPhysics does.
-        if ((roles & TickPawn) && iterating_me_actors_) {
-            me_tick_bot_move(*this, a, dt);
-            if (!is_live(a)) continue;
-        }
-        if ((roles & TickPawn) && !animtree_drives_pawn_physics(*this, a)) {
-            perf::Zone z(perf::kPawn);
+        // In the GOG authority tick (0x00b56360), state code, actor
+        // timers and LifeSpan precede performPhysics. RMM_Accel still
+        // defers movement until the animation tree extracts its delta.
+        auto pawn_physics = [&] {
+            if ((roles & TickPawn) && iterating_me_actors_) {
+                if (local_player_ && get_object(local_player_->controller(), "Pawn") == a)
+                    me_tick_player_move(*this, a, dt);
+                else
+                    me_tick_bot_move(*this, a, dt);
+                if (!is_live(a)) return;
+            }
+            if ((roles & TickPawn) && !animtree_drives_pawn_physics(*this, a)) {
+                perf::Zone z(perf::kPawn);
 #ifdef AMR_FIGHT_DIAGNOSTICS
-            // The profiler runs the same pawn tick once, in this phase.
-            if (!sphinx_ || !sphinx_->profile_pawn_tick(a, dt))
+                // The profiler runs the same pawn tick once, in this phase.
+                if (!sphinx_ || !sphinx_->profile_pawn_tick(a, dt))
 #endif
-                tick_pawn(*this, a, dt);
-            tick_alice_special_move(*this, a, dt);
-        }
+                    tick_pawn(*this, a, dt);
+                tick_alice_special_move(*this, a, dt);
+            }
+        };
+        if (!iterating_me_actors_) pawn_physics();
         if (!is_live(a)) continue;
         try {
             perf::Zone z(perf::kState);
@@ -1282,8 +1302,9 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
             std::memcpy(a->props + life_span_->offset, &life, 4);
             if (life <= 0.0001f) destroy(a);
         }
+        if (iterating_me_actors_ && is_live(a)) pawn_physics();
         if ((roles & TickPawn) && iterating_me_actors_ && is_live(a))
-            me_tick_mesh_translation(*this, a, dt);
+            me_tick_pawn_special(*this, a, dt);
         if ((roles & TickPepperProjectile) && is_live(a))
             tick_pepper_projectile(*this, a, dt);
         // The Kynapse pawn's native Tick runs TickUnattachedComponent with
@@ -1297,21 +1318,9 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         }
     }
     }
-    // TdPawn::TickSpecial (0x012bee30) ticks the attack after physics,
-    // before animation can close the last active hit frame.
-    if (vm_.me_state && local_player_)
-        tick_me_melee(*this, get_object(local_player_->controller(), "Pawn"));
-    // The local player's PlayerTick runs after the world's actor ticks: the
-    // viewport tick drives it, and the move it produces is integrated by the
-    // next frame's pawn physics. Engine.PlayerController.PlayerTick reads the
-    // input and writes Pawn.Acceleration through PlayerMove/ProcessMove.
-    if (local_player_) {
-        perf::Zone z(perf::kPlayer);
-#ifndef __vita__
-        script_profile::Origin profile_origin(script_profile::Phase::Player);
-#endif
-        local_player_->tick(dt);
-    }
+    // Keep the viewport dispatch for other game profiles and for local
+    // input drivers without a controller in this frame's actor snapshot.
+    if (!player_dispatched && local_player_) dispatch_player();
     {
         perf::RootZone<perf::RootAnimTree> root;
         perf::Zone z(perf::kAnimTree);
@@ -1341,6 +1350,18 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
 }
 
 // AActor::UpdateTimers.
+// SetTimer stores a name, not a UFunction. A state-local callback can
+// legitimately disappear before its deadline (e.g. PlayerWalking.PlayStop
+// while entering a climb). Expire it without calling into the old state.
+// A name absent from the whole class hierarchy is still a script error.
+static bool inactive_timer_handler(const Object* obj, Name name) {
+    for (auto* c = obj->cls; c; c = c->super_class())
+        for (auto* f = c->children; f; f = f->next)
+            if (f->kind == ObjKind::State && static_cast<const State*>(f)->funcs.count(name_key(name)))
+                return true;
+    return false;
+}
+
 void World::update_timers(Object* actor, float dt) {
     Property* tp = timers_prop_;
     if (!tp || !timer_struct_ || !actor->props) return;
@@ -1377,7 +1398,8 @@ void World::update_timers(Object* actor, float dt) {
         std::memcpy(&func, el(i) + t_func_->offset, sizeof func);
         Function* fn = vm_.find_function(obj, func);
         bool remove = !fn || !loop;
-        if (!fn) ++event_errors_["timer function not found: " + names().str(func)];
+        if (!fn && !(vm_.me_state && inactive_timer_handler(obj, func)))
+            ++event_errors_["timer function not found: " + names().str(func)];
         if (!remove) setf(el(i), t_count_, count - float(calls) * rate);
         if (fn) {
             while (calls-- > 0) {

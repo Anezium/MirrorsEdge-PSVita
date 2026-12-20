@@ -6,11 +6,13 @@
 #include <string>
 #include <vector>
 
+#include "core/actor_collision.h"
 #include "core/animtree.h"
 #include "core/audio_runtime.h"
 #include "core/kismet.h"
 #include "core/me_runtime.h"
 #include "core/me_world.h"
+#include "core/particle_source.h"
 #include "test.h"
 #include "vita/me_characters.h"
 
@@ -29,9 +31,50 @@ struct AudioScope {
     ~AudioScope() { audio_set_options(previous); }
 };
 
-}  // namespace
+void check_partner_cylinder(World& w, Object* player, Object* partner) {
+    // PC UCylinderComponent::LineCheck, 0x00d33630. Extent.Y only
+    // affects rejection against the bounds. Extent.X adds to the radius.
+    const auto p = w.get_vec(partner, "Location");
+    ActorLineTrace policy{player, ActorTraceTargets::Blocking};
+    policy.flags = 0x22ce;
+    CollisionHit hit;
+    auto trace = [&](float x0, float y0, float x1, float y1, Vec3 extent) {
+        return actor_trace(w, player, {p.x+x0, p.y+y0, p.z}, {p.x+x1, p.y+y1, p.z},
+                           extent, true, &hit, &policy);
+    };
+    CHECK(trace(0, -90, 0, 90, {5, 30, 1}) && hit.actor == partner);
+    CHECK_NEAR(hit.time, .304555565f, .00001f);
+    CHECK_NEAR(hit.location.y, p.y - 35.18f, .001f);
+    CHECK(trace(0, -90, 0, 90, {30, 5, 1}) && hit.actor == partner);
+    CHECK_NEAR(hit.time, .165666670f, .00001f);
+    CHECK_NEAR(hit.location.y, p.y - 60.18f, .001f);
+    CHECK(!trace(-90, 45, 90, 45, {30, 5, 1}));
+    CHECK(trace(15, 0, 11, 0, {10, 10, 1}) && hit.actor == partner);
+    CHECK_EQ(hit.time, 0.f);
+    CHECK_NEAR(hit.normal.x, 1.f, .0001f);
+    CHECK(!trace(15, 0, 22, 0, {10, 10, 1}));
 
-TEST(me_training_sp00_combat_from_checkpoint) {
+    // On either cap, the uncut interval starts at zero with the
+    // initial +Z normal. Just inside, a vertical exit is unobstructed.
+    const float h = actor_shape(w, partner).half_extent.z + 1.f;
+    auto vertical = [&](float z0, float z1) {
+        return actor_trace(w, player, {p.x+10.f, p.y, p.z+z0}, {p.x+10.f, p.y, p.z+z1},
+                           {10, 10, 1}, true, &hit, &policy);
+    };
+    for (float sign : {-1.f, 1.f}) {
+        for (float dz : {-5.f, 0.f, 5.f}) {
+            CHECK(vertical(sign*h, sign*h + dz) && hit.actor == partner);
+            CHECK_EQ(hit.time, 0.f);
+            CHECK_EQ(hit.normal.z, 1.f);
+        }
+        CHECK(!vertical(sign*(h-.25f), sign*(h+1.f)));
+        CHECK(vertical(sign*(h+1.f), sign*(h-1.f)) && hit.actor == partner);
+        CHECK_NEAR(hit.time, .499f, .00001f);
+        CHECK_EQ(hit.normal.z, sign);
+    }
+}
+
+void combat_from_checkpoint(bool move_partner) {
     const char* data = std::getenv("ME_SIM_PERF_PACK");
     const char* alc = std::getenv("ME_SIM_PERF_ALC");
     if (!data || !alc) return;
@@ -226,7 +269,45 @@ TEST(me_training_sp00_combat_from_checkpoint) {
         // The script rotates the partner before applying the hit.
         CHECK(w.get_float(ai, "EnemyDot") < -.7f);
         step(16, 0, 2, 158, 113);
-        step(3, MeTriangle);
+        const auto initial = w.get_vec(partner, "Location");
+        const auto player_start = w.get_vec(game.pawn, "Location");
+        if (move_partner) {
+            // Obstruct just the player's alignment sweep, with clearance
+            // for the original standing cylinder and the partner's leg.
+            GeometryCollisionWorld barrier;
+            barrier.geometry.add_box({player_start.x + 20, player_start.y, player_start.z + 110},
+                                     {3, 30, 5});
+            barrier.geometry.finalize();
+            {
+                struct RestoreCollision {
+                    CollisionWorld* saved = collision_world();
+                    ~RestoreCollision() { set_collision_world(saved); }
+                } restore;
+                set_collision_world(&barrier);
+                step(1, MeTriangle);
+            }
+            step(2, MeTriangle);
+        } else {
+            check_partner_cylinder(w, game.pawn, partner);
+            step(3, MeTriangle);
+        }
+        auto* disarm = apt::property(game.pawn, "Moves").element(18).object();
+        auto* disarmed = apt::property(partner, "Moves").element(36).object();
+        CHECK(w.get_bool(disarm, "bMoveEnemy") == move_partner);
+        if (move_partner) {
+            const auto location = w.get_vec(partner, "Location");
+            CHECK_NEAR(std::hypot(location.x-initial.x, location.y-initial.y), 30.f, .05f);
+            CHECK_NEAR(location.z, initial.z, .01f);
+            CHECK(w.get_bool(disarmed, "bUsePreciseLocation"));
+            CHECK_EQ(w.get_byte(disarmed, "PreciseLocationInterpMode"), 1);
+            CHECK_NEAR(w.get_float(disarmed, "PreciseLocationSpeed"), 300.f, .01f);
+        } else {
+            // The oblique trace crosses a corner of the bounding box.
+            // The actual cylinders remain more than 80 units apart.
+            const auto location = w.get_vec(game.pawn, "Location");
+            CHECK_NEAR(std::hypot(location.x-initial.x, location.y-initial.y), 125.899f, .05f);
+            CHECK_NEAR(location.z, player_start.z, .01f);
+        }
         CHECK(move() == 18 && w.get_byte(partner, "MovementState") == 36);
         CHECK(tree->played_animation(node) == names().make("SnatchBack"));
         CHECK(w.get_bool(partner, "bIsUsingRootRotation"));
@@ -247,6 +328,13 @@ TEST(me_training_sp00_combat_from_checkpoint) {
         int elapsed = 0;
         while (elapsed < 150 && move() == 18) {
             CHECK(!w.get_object(game.pawn, "Weapon"));
+            if (move_partner && (elapsed == 6 || elapsed == 7)) {
+                const auto p = w.get_vec(partner, "Location");
+                const auto goal = w.get_vec(disarmed, "PreciseLocation");
+                CHECK_NEAR(p.x, goal.x, .05f);
+                CHECK_NEAR(p.y, goal.y, .05f);
+                CHECK(w.get_bool(disarmed, "bReachedPreciseLocation") == (elapsed == 7));
+            }
             if (elapsed >= 12 && elapsed < 60) {
                 Vec3 hand{};
                 CHECK(first->bone_transform(names().make("RightHand"), 1, &hand, nullptr));
@@ -266,6 +354,10 @@ TEST(me_training_sp00_combat_from_checkpoint) {
         CHECK(challenge() == 30 && !locked() && move() == 1);
         CHECK(w.get_float(ai, "EnemyDot") > .7f);
         CHECK(w.get_object(game.pawn, "Weapon") == pistol);
+        if (move_partner) {
+            CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
+            return;
+        }
         // Invoke the cooked signature against the live sparring partner.
         // Misses preserve both out parameters, pitch assistance only writes distance.
         const auto center = w.get_vec(partner, "Location");
@@ -313,13 +405,13 @@ TEST(me_training_sp00_combat_from_checkpoint) {
         // Verify the obstruction itself as well as the result. A pitch
         // fallback tests the centre first, a direct hit tests the eyes first.
         const Vec3 eyes{center.x, center.y, center.z + w.get_float(partner, "BaseEyeHeight")};
-        const Vec3 low_cover{1000,0,-25}, high_cover{0,3200,100};
+        const Vec3 low_cover{1000,0,-25}, high_cover{-60,3200,100};
         CHECK(session.collision.trace(origin(low_cover), center).hit);
         CHECK(!session.collision.trace(origin(low_cover), eyes).hit);
         pick(low_cover, {.9f,0,.43589f}, 1200, partner, .95f, std::hypot(low_cover.x, low_cover.z));
         CHECK(!session.collision.trace(origin(high_cover), center).hit);
         CHECK(session.collision.trace(origin(high_cover), eyes).hit);
-        const float distance = std::hypot(high_cover.y, high_cover.z);
+        const float distance = std::hypot(high_cover.x, high_cover.y, high_cover.z);
         pick(high_cover, {0,1,0}, 3500, partner, high_cover.y / distance, distance);
         // Both rays cross the roof from below.
         CHECK(session.collision.trace(origin({0,0,300}), center).hit);
@@ -404,4 +496,14 @@ TEST(me_training_sp00_combat_from_checkpoint) {
         }));
     }
     CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
+}
+
+}  // namespace
+
+TEST(me_training_sp00_combat_from_checkpoint) {
+    combat_from_checkpoint(false);
+}
+
+TEST(me_training_sp00_obstructed_rear_disarm) {
+    combat_from_checkpoint(true);
 }

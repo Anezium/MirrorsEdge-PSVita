@@ -19,7 +19,8 @@ struct PadSample;
 float me_pawn_gravity_z(World& world, Object* pawn);
 float me_slide_friction(World& world, Object* pawn);
 void me_offset_mesh_xy(World& world, Object* pawn, Vec3 offset, bool world_space);
-void me_tick_mesh_translation(World& world, Object* pawn, float dt);
+void me_tick_pawn_special(World& world, Object* pawn, float dt);
+void me_tick_player_move(World& world, Object* pawn, float dt);
 void me_tick_bot_move(World& world, Object* pawn, float dt);
 
 // ME-only mask; L2 and R2 are logical triggers, not physical Vita key codes.
@@ -45,8 +46,6 @@ public:
 
 private:
     void apply_root_motion(World& w, Object* pawn);
-    void check_traversal(MeWorld& session, Object* pawn, float dt);
-    bool check_ledgewalk(World& w, Object* pawn, Vec3 pos, Vec3 extent, float dt);
     void check_checkpoints(MeWorld& session, Object* pawn);
     struct CheckpointBrush {
         Object* volume;
@@ -58,18 +57,6 @@ private:
     Object* checkpoint_pawn_ = nullptr;
     uint8_t challenge_ = 0;
     MeLadders ladders_;
-    MeSwingVolumes swings_;
-    Object* beam_ = nullptr;
-    Object* zip_ = nullptr;
-    struct LedgeVolume {
-        Object* actor;
-        Vec3 center, extent;
-        bool on_contact;
-    };
-    std::vector<LedgeVolume> ledges_;
-    Object* ledge_pawn_ = nullptr;
-    Object* ledge_contact_ = nullptr;
-    bool volumes_ready_ = false;
     struct Clip {
         AnimTrack root;
         float length;

@@ -174,7 +174,11 @@ void play_balance(int hz, bool fall) {
         CHECK_EQ(w.get_byte(pawn(), "Physics"), PHYS_Falling);
         CHECK((pos().y - start.y) * factor() < 0.f);
         until("death", hz*3, [&] { return state() == 72; }, 128);
-        CHECK(!w.get_object(pawn(), "ActiveMovementVolume") && !w.get_object(move, "Volume"));
+        // StopMove leaves its spline on the inactive move. Only the pawn's
+        // live volume references should be cleared.
+        CHECK(!w.get_object(pawn(), "ActiveMovementVolume"));
+        CHECK(w.get_object(pawn(), "PhysicsVolume") != beam);
+        CHECK(w.get_object(move, "Volume") == beam);
         until("respawn", hz*3, [&] { return state() == 1 && pos().x > -5300; }, 128);
         CHECK_EQ(track(), 10);
         until("retry demo", hz, locked, 128);
@@ -182,7 +186,10 @@ void play_balance(int hz, bool fall) {
         until("retry approach", hz*3, [&] { return pos().x <= -5680; }, 0, 143);
         until("retry balance", hz, [&] { return state() == 29; });
         move = balance_move(w, pawn());
-        CHECK(!fallen() && !danger() && std::fabs(factor()) < .1f);
+        // StartMove seeds the lean from the transverse heading (up to 0.2).
+        CHECK(!fallen() && !danger() && std::fabs(factor()) <= .2f);
+        CHECK(w.get_object(pawn(), "ActiveMovementVolume") == beam);
+        CHECK(w.get_object(move, "Volume") == beam);
     }
 
     // A ten Hz stick correction with a small bias in either direction.
@@ -194,7 +201,9 @@ void play_balance(int hz, bool fall) {
     CHECK(!fallen() && !danger());
     CHECK_EQ(state(), 1);
     CHECK(pos().x < -6800 && pos().z > 4350);
-    CHECK(!w.get_object(pawn(), "ActiveMovementVolume") && !w.get_object(move, "Volume"));
+    CHECK(!w.get_object(pawn(), "ActiveMovementVolume"));
+    CHECK(w.get_object(pawn(), "PhysicsVolume") != beam);
+    CHECK(w.get_object(move, "Volume") == beam);
     until("beam exit", hz, [&] { return pos().x <= -6900; });
     if (fall) return;
 

@@ -1832,6 +1832,11 @@ void touch_pairs(World& w, Object* pawn, const ActorShape& ps, std::set<Object*>
     }
 }
 
+bool resolves_pawn_zone(World& w, Object* pawn) {
+    return w.linker().profile() == GameProfile::MirrorsEdge && class_contains(pawn, Pawn);
+}
+void resolve_pawn_zone(World& w, Object* pawn, const std::vector<Object*>& candidates);
+
 // 2. Volumes the pawn is inside: ActorEnteredVolume and PhysicsVolume.
 template<class Cursor>
 void volume_pass(World& w, Object* pawn, const std::set<Object*>& inside,
@@ -1850,7 +1855,7 @@ void volume_pass(World& w, Object* pawn, const std::set<Object*>& inside,
         w.event_parms(vol, "ActorEnteredVolume", [&](Function* fn, uint8_t* p) {
             fill_object(fn, p, "Other", pawn);
         });
-        if (g_physics_volume_class && vol->is_a(g_physics_volume_class)) {
+        if (has_class(vol, g_physics_volume_class) && !resolves_pawn_zone(w, pawn)) {
             w.set_object(pawn, "PhysicsVolume", vol);
             w.event_parms(pawn, "PhysicsVolumeChange", [&](Function* fn, uint8_t* p) {
                 fill_object(fn, p, "NewVolume", vol);
@@ -1977,7 +1982,7 @@ void tick_actor_collision(World& w, Object* pawn) {
         w.event_parms(vol, "ActorLeavingVolume", [&](Function* fn, uint8_t* p) {
             fill_object(fn, p, "Other", pawn);
         });
-        if (g_physics_volume_class && vol->is_a(g_physics_volume_class)) {
+        if (has_class(vol, g_physics_volume_class) && !resolves_pawn_zone(w, pawn)) {
             w.set_object(pawn, "PhysicsVolume", nullptr);
             w.event_parms(pawn, "PhysicsVolumeChange", [&](Function* fn, uint8_t* p) {
                 fill_object(fn, p, "NewVolume", nullptr);
@@ -1996,6 +2001,10 @@ void tick_actor_collision(World& w, Object* pawn) {
     bool same = after.size() == now.size();
     for (size_t i = 0; same && i < now.size(); ++i) same = after.count(now[i]) != 0;
     if (!same) after = std::set<Object*>(now.begin(), now.end());
+    // Touch and UnTouch use the actor bounds. Crossing a volume with
+    // the centre can happen several frames later, without a new touch.
+    if (resolves_pawn_zone(w, pawn) && w.is_live(pawn))
+        resolve_pawn_zone(w, pawn, now);
 }
 
 // A trigger brush is a union of convex hulls. The enclosing Model box
@@ -2095,6 +2104,49 @@ void volume_callback(World& world, Object* receiver, const char* event,
     world.event_parms(receiver, event, [&](Function* fn, uint8_t* parms) {
         fill_object(fn, parms, parameter, value);
     });
+}
+
+void set_body_volume(World& world, Object* actor, bool pawn, Object* body_volume) {
+    Object* old_body = world.get_object(actor, "PhysicsVolume");
+    Object* controller = pawn ? world.get_object(actor, "Controller") : nullptr;
+    if (body_volume != old_body) {
+        if (old_body) {
+            // TdMovementVolume names the argument P, not Other.
+            if (pawn && resolves_pawn_zone(world, actor))
+                world.call_with_object(old_body, names().make("PawnLeavingVolume"), actor, "PawnLeavingVolume");
+            else
+                volume_callback(world, old_body, pawn ? "PawnLeavingVolume" : "ActorLeavingVolume", "Other", actor);
+            volume_callback(world, actor, "PhysicsVolumeChange", "NewVolume", body_volume);
+        }
+        if (controller) volume_callback(world, controller, "NotifyPhysicsVolumeChange", "NewVolume", body_volume);
+        world.set_object(actor, "PhysicsVolume", body_volume);
+        if (pawn && resolves_pawn_zone(world, actor))
+            world.call_with_object(body_volume, names().make("PawnEnteredVolume"), actor, "PawnEnteredVolume");
+        else
+            volume_callback(world, body_volume, pawn ? "PawnEnteredVolume" : "ActorEnteredVolume", "Other", actor);
+    }
+}
+
+// MoveActor finishes touch notifications before APawn::SetZone. Select
+// one body volume in actor order. Equal priority retains the first match.
+// bLatent controls subsequent PawnUpdate calls, not physical membership.
+void resolve_pawn_zone(World& w, Object* pawn, const std::vector<Object*>& candidates) {
+    auto* volume = w.get_object(w.world_info(), "DefaultPhysicsVolume");
+    int32_t priority = -1000000;
+    for (auto* candidate : candidates) {
+        if (!has_class(candidate, g_physics_volume_class) || !w.is_live(candidate) ||
+            !bool_prop(candidate, CollideActors)) continue;
+        const int32_t next = volume_priority(w, candidate);
+        if (next <= priority) continue;
+        const bool inside = w.get_bool(candidate, "bPhysicsOnContact")
+            ? brush_hull_overlap(candidate, actor_shape(w, pawn), true)
+            : volume_contains_point(w, candidate, w.get_vec(pawn, "Location"));
+        if (inside) {
+            priority = next;
+            volume = candidate;
+        }
+    }
+    set_body_volume(w, pawn, true, volume);
 }
 
 }  // namespace
@@ -2230,23 +2282,28 @@ void actor_refresh_destination_zone(World& world, Object* actor) {
     const bool pawn = class_contains(actor, Pawn);
     const auto location = world.get_vec(actor, "Location");
     const auto head = vadd(location, {0.f, 0.f, world.get_float(actor, "BaseEyeHeight")});
+    const bool precise = pawn && resolves_pawn_zone(world, actor);
     const auto* default_class = world.linker().find_class("Engine.DefaultPhysicsVolume");
     Object* fallback = world.get_object(world.world_info(), "DefaultPhysicsVolume");
     Object* body_volume = nullptr;
     Object* head_volume = nullptr;
-    for (Object* volume : world.actors()) {
-        if (!world.is_live(volume) || !volume->is_a(g_physics_volume_class)) continue;
+    size_t cursor = 0;
+    while (auto* volume = world.next_actor_of_class(g_physics_volume_class, &cursor)) {
+        if (!world.is_live(volume)) continue;
         if (volume->is_a(default_class)) {
             fallback = volume;
             continue;
         }
+        if (precise && !bool_prop(volume, CollideActors)) continue;
         const auto bounds = actor_shape(world, volume);
         if (!bounds.valid()) continue;
         const auto inside = [&](const Vec3& point) {
+            if (precise) return volume_contains_point(world, volume, point);
             return segment_box(point, point, bounds.location, bounds.half_extent, nullptr, nullptr);
         };
         if ((inside(location) || (world.get_bool(volume, "bPhysicsOnContact") &&
-                                  shapes_overlap(actor_shape(world, actor), bounds))) &&
+                                  shapes_overlap(actor_shape(world, actor), bounds) &&
+                                  (!precise || brush_hull_overlap(volume, actor_shape(world, actor), true)))) &&
             (!body_volume || volume_priority(world, volume) > volume_priority(world, body_volume)))
             body_volume = volume;
         if (pawn && inside(head) &&
@@ -2255,17 +2312,8 @@ void actor_refresh_destination_zone(World& world, Object* actor) {
     }
     if (!body_volume) body_volume = fallback;
     if (!head_volume) head_volume = fallback;
-    Object* old_body = world.get_object(actor, "PhysicsVolume");
     Object* controller = pawn ? world.get_object(actor, "Controller") : nullptr;
-    if (body_volume != old_body) {
-        if (old_body) {
-            volume_callback(world, old_body, pawn ? "PawnLeavingVolume" : "ActorLeavingVolume", "Other", actor);
-            volume_callback(world, actor, "PhysicsVolumeChange", "NewVolume", body_volume);
-        }
-        if (controller) volume_callback(world, controller, "NotifyPhysicsVolumeChange", "NewVolume", body_volume);
-        world.set_object(actor, "PhysicsVolume", body_volume);
-        volume_callback(world, body_volume, pawn ? "PawnEnteredVolume" : "ActorEnteredVolume", "Other", actor);
-    }
+    set_body_volume(world, actor, pawn, body_volume);
     if (pawn && head_volume != world.get_object(actor, "HeadVolume")) {
         bool handled = false;
         world.event_parms(controller, "NotifyHeadVolumeChange", [&](Function* fn, uint8_t* parms) {
@@ -2305,36 +2353,43 @@ std::vector<Object*> overlapping_actors(World& w, Object* self, Class* base, flo
 
 namespace {
 
-// UCylinderComponent::LineCheck, using the moving pawn's full cylinder
-// extent as MoveActor does. A pawn already in contact can move out or along
-// the cylinder. Script traces retain their existing query behavior.
-bool sweep_pawn_cylinder(const ActorShape& shape, const Vec3& start, const Vec3& end,
-                         float radius, float height, CollisionHit* hit) {
+// UCylinderComponent::LineCheck (GOG 0x00d33630). The bounding box only
+// rejects segments wholly beyond one face. The radial intersection uses
+// Extent.X even for non-square queries. MoveActor supplies its own inflation.
+bool sweep_cylinder_component(const ActorShape& shape, const Vec3& start, const Vec3& end,
+                              const Vec3& extent, CollisionHit* hit) {
     const Vec3 offset = vsub(start, shape.location);
     const Vec3 delta = vsub(end, start);
-    const float r = shape.half_extent.x + radius * 1.001f;
-    const float h = shape.half_extent.z + height;
+    const float r = shape.half_extent.x + extent.x;
+    const float h = shape.half_extent.z + extent.z;
+    const float top = shape.location.z + h;
+    const float bottom = shape.location.z - h;
+    const auto outside = [](float a, float b, float center, float limit) {
+        return (a < center - limit && b < center - limit) || (a > center + limit && b > center + limit);
+    };
+    if (outside(start.x, end.x, shape.location.x, r) ||
+        outside(start.y, end.y, shape.location.y, shape.half_extent.x + extent.y) ||
+        outside(start.z, end.z, shape.location.z, h)) return false;
     float enter = 0.f;
     float exit = 1.f;
     Vec3 normal{0.f, 0.f, 1.f};
 
-    if (delta.z == 0.f) {
-        if (std::fabs(offset.z) >= h) return false;
-    } else {
-        const float side = delta.z > 0.f ? -1.f : 1.f;
-        const float near = (side * h - offset.z) / delta.z;
-        exit = std::min(exit, (-side * h - offset.z) / delta.z);
-        if (near >= 0.f) {
-            enter = near;
-            normal.z = side;
-        }
+    // PC clips against a cap only when both endpoints lie strictly on
+    // opposite sides. A coplanar trace can still hit the radial wall.
+    if (start.z > top && end.z < top) enter = (top - start.z) / delta.z;
+    if (start.z < top && end.z > top) exit = (top - start.z) / delta.z;
+    if (start.z < bottom && end.z > bottom) {
+        enter = (bottom - start.z) / delta.z;
+        normal.z = -1.f;
     }
+    if (start.z > bottom && end.z < bottom) exit = (bottom - start.z) / delta.z;
+    if (enter >= exit) return false;
 
     const float distance_squared = offset.x * offset.x + offset.y * offset.y;
     const float c = distance_squared - r * r;
     const float toward = offset.x * delta.x + offset.y * delta.y;
     const float a = delta.x * delta.x + delta.y * delta.y;
-    if (c < 1.f && std::fabs(offset.z) < h) {
+    if (c < 1.f && start.z > bottom && start.z < top) {
         if (toward >= -0.1f) return false;
         normal = {};
         if (distance_squared >= 1e-8f) {
@@ -2348,8 +2403,11 @@ bool sweep_pawn_cylinder(const ActorShape& shape, const Vec3& start, const Vec3&
             const float discriminant = toward * toward - a * c;
             if (discriminant < 0.f) return false;
             const float root = detmath::sqrt(discriminant);
-            exit = std::min(exit, (-toward + root) / a);
-            const float near = (-toward - root) / a;
+            // PC rounds the reciprocal before multiplying both roots.
+            // Dividing each root can turn an endpoint hit into a miss.
+            const float inv = 1.f / a;
+            exit = std::min(exit, (root - toward) * inv);
+            const float near = -(toward + root) * inv;
             if (near > enter) {
                 enter = near;
                 normal = {(offset.x + delta.x * enter) / r, (offset.y + delta.y * enter) / r, 0.f};
@@ -2374,6 +2432,9 @@ bool line_check_actor_shape(World& w, Object* actor, const Vec3& start, const Ve
     // UCylinderComponent's initial-overlap lane only admits further inward
     // motion in XY. An upward extent trace can leave a trigger at its origin.
     const bool swept = extent.x != 0.f || extent.y != 0.f || extent.z != 0.f;
+    if (script && shape.kind == ActorShape::Kind::Cylinder && w.linker().profile() == GameProfile::MirrorsEdge)
+        return sweep_cylinder_component(shape, start, end, extent, hit) &&
+               script_shape_enabled(actor, shape.component, extent, script);
     if (script && swept && shape.kind == ActorShape::Kind::Cylinder) {
         const Vec3 offset = vsub(start, shape.location);
         const float radius = shape.half_extent.x + extent.x;
@@ -2440,9 +2501,9 @@ bool actor_blocking_sweep(World& w, Object* self, const Vec3& start, const Vec3&
                 !trace_flag(os.component, ComponentCollides) ||
                 !trace_flag(os.component, BlockNonZeroExtent) ||
                 is_owned_by(other, self) || is_owned_by(self, other)) continue;
+            const float width = (retail_extent ? r : radius) * 1.001f;
             const bool blocked = os.kind == ActorShape::Kind::Cylinder
-                ? sweep_pawn_cylinder(os, start, end,
-                                      retail_extent ? r : radius, half_height, &h)
+                ? sweep_cylinder_component(os, start, end, {width, width, half_height}, &h)
                 : shape_sweep(os, start, end, extent, &h);
             if (!blocked) continue;
         } else if (!shape_sweep(os, start, end, extent, &h)) {
@@ -2524,6 +2585,8 @@ void actor_collision_remove(World& world, const std::unordered_set<Object*>& rem
                 fill_object(fn, p, "Other", pawn);
             });
             if (world.get_object(pawn, "PhysicsVolume") == vol) {
+                if (resolves_pawn_zone(world, pawn))
+                    world.call_with_object(vol, names().make("PawnLeavingVolume"), pawn, "PawnLeavingVolume");
                 world.set_object(pawn, "PhysicsVolume", nullptr);
                 world.event_parms(pawn, "PhysicsVolumeChange", [&](Function* fn, uint8_t* p) {
                     fill_object(fn, p, "NewVolume", nullptr);

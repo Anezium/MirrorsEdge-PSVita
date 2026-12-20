@@ -385,10 +385,17 @@ TEST(me_ladder_sp00_hard_catch_and_slide_to_ground) {
         t.start(pipe, distance, -18, last_grip(w, pipe).z + 192, -800, false);
         // Build downward speed before steering into the pipe. A longer
         // horizontal approach alone depends on the pawn's air control.
-        t.play(15);
+        t.play(10);
         CHECK_EQ(t.state(), 2);
-        t.play(44, stick(0), 22);
-        CHECK(w.get_vec(t.pawn, "Velocity").z < -800);
+        // The centre must enter before touching the deck. IntoClimb
+        // already aligns velocity in the tick that begins the mount.
+        float incoming = 0.f;
+        for (int i = 0; i < 44 && t.state() != 22; ++i) {
+            incoming = w.get_vec(t.pawn, "Velocity").z;
+            t.play(1, stick(0));
+        }
+        CHECK_EQ(t.state(), 22);
+        CHECK(incoming < -800.f);
         CHECK(w.get_name(t.moves[22], "CurrentCustomAnimName") == names().make("PipeClimbHangStartHard"));
         t.play(25, {}, 21);
         t.play(40);
@@ -460,9 +467,18 @@ TEST(me_ladder_sp00_neutral_contact_release_and_reentry) {
     at_both_rates([](LadderRun& t) {
         auto& w = t.w;
         auto* pipe = t.actor("TdLadderVolume_5");
-        t.start(pipe, 88, 13, w.get_vec(pipe, "Start").z + 150, 0, true);
+        // The brush extends 64 units from the pipe. A cylinder grazing
+        // the brush with its centre outside does not enter the volume.
+        const float z = w.get_vec(pipe, "Start").z + 150;
+        t.start(pipe, 88, 13, z, 0, true);
+        t.play(2);
+        CHECK_EQ(t.state(), 1);
+        CHECK(!w.get_object(t.pawn, "ActiveMovementVolume"));
+        CHECK(w.get_object(t.pawn, "PhysicsVolume") != pipe);
+        t.start(pipe, 55, 13, z, 0, true);
         t.play(18);
         CHECK_EQ(t.state(), 1);
+        CHECK(w.get_object(t.pawn, "PhysicsVolume") == pipe);
         CHECK(w.get_object(t.pawn, "ActiveMovementVolume") == pipe);
         CHECK(!w.get_object(t.moves[22], "Ladder") && !w.get_object(t.moves[21], "Ladder"));
         t.play(5, stick(255));
@@ -486,9 +502,10 @@ TEST(me_ladder_sp00_neutral_contact_release_and_reentry) {
 TEST(me_ladder_sp00_reject_wrong_facing) {
     at_both_rates([](LadderRun& t) {
         auto* pipe = t.actor("TdLadderVolume_5");
-        t.start(pipe, 85, 12, t.w.get_vec(pipe, "Start").z + 350, 32768, false);
+        t.start(pipe, 55, 12, t.w.get_vec(pipe, "Start").z + 350, 32768, false);
         t.play(12);  // Sample the rejection while still above the floor.
         CHECK_EQ(t.state(), 2);
+        CHECK(t.w.get_object(t.pawn, "PhysicsVolume") == pipe);
         CHECK(t.w.get_object(t.pawn, "ActiveMovementVolume") == pipe);
         t.play(10, stick(0));
         t.play(24);

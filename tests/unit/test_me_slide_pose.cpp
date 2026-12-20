@@ -180,7 +180,6 @@ struct SlideReplay {
         for (int i = 0; i < hz && move() == 16; ++i) {
             recover(i && recrouch ? MeL2 : 0);
         }
-        CHECK_EQ(move(), recrouch ? 15 : 1);
         auto* exit = tree->custom_sequence(slot);
         if (!exit || w.get_name(exit, "AnimSeqName") != names().make("CrouchSlideToCrouch"))
             throw std::runtime_error("missing slide recovery");
@@ -192,6 +191,14 @@ struct SlideReplay {
         }
         CHECK(w.get_bool(slot, "bIsPlayingCustomAnim"));
         CHECK_NEAR(w.get_float(exit, "CurrentTime"), 1.f / hz, .001f);
+        // The timer can set Crouch after this frame's PlayerMove. The
+        // next PlayerMove consumes the released button without restarting
+        // the recovery sequence.
+        if (!recrouch && move() == 15) {
+            recover(0);
+            CHECK_NEAR(w.get_float(exit, "CurrentTime"), 2.f / hz, .001f);
+        }
+        CHECK_EQ(move(), recrouch ? 15 : 1);
         for (int i = 0; i < hz; ++i) recover(recrouch ? MeL2 : 0);
         CHECK(!w.get_bool(slot, "bIsPlayingCustomAnim"));
         CHECK(!w.get_bool(exit, "bPlaying"));

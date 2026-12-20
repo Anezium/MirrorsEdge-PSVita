@@ -722,12 +722,21 @@ TEST(me_sp01_vita_rooftop_zipline) {
             if (i >= jump && i < jump + 18) pad.buttons = MeL1;
         CHECK(session.tick_pad(pad));
         const int move = w.get_byte(pawn, "MovementState");
-        if (move == 27 && grabbed < 0) grabbed = i;
+        if (move == 27 && grabbed < 0) {
+            grabbed = i;
+            CHECK(w.get_object(pawn, "PhysicsVolume") == zip);
+            CHECK(volume_contains_point(w, zip, w.get_vec(pawn, "Location")));
+            CHECK(!w.get_object(pawn, "ActiveMovementVolume"));
+        }
         if (move == 28) ++riding;
     }
-    CHECK(grabbed >= 1027 && grabbed <= 1032);
+    CHECK(grabbed >= 1065 && grabbed <= 1067);
     CHECK(riding > 30);
-    CHECK(w.get_object(pc, "Pawn") == pawn && w.get_object(pawn, "ActiveMovementVolume") == zip);
+    // PawnUpdate consumes ActiveMovementVolume as soon as the approach
+    // starts. Riding continues on the move's cable outside the brush.
+    auto* ride = apt::property(pawn, "Moves").element(28).object();
+    CHECK(w.get_object(pc, "Pawn") == pawn && !w.get_object(pawn, "ActiveMovementVolume"));
+    CHECK(ride && w.get_object(ride, "ZipLine") == zip);
     // The thin visible cable itself has no simple collision. The forward
     // box must reach the post without stopping on the cable's triangles.
     CHECK(w.get_byte(pawn, "MovementState") == 28);
@@ -1006,7 +1015,7 @@ TEST(me_sp01_vita_stair_handoff_to_prologue_completion) {
                 // adjacent AI brush must not deflect the player into it.
                 // Jump the three obstacles, then jump for the helicopter.
                 const auto p = w.get_vec(pawn, "Location");
-                while ((phase == 0 && p.y <= 4050) || (phase == 1 && p.x <= -23070) ||
+                while ((phase == 0 && p.y <= 4020) || (phase == 1 && p.x <= -23070) ||
                        (phase == 2 && held >= 16) || (phase == 3 && p.x <= -23750) ||
                        (phase == 4 && held >= 20) || (phase == 5 && p.x <= -24300) ||
                        (phase == 6 && held >= 14) || (phase == 7 && p.y <= 3300) ||

@@ -112,13 +112,13 @@ struct Course {
         // instead can drop the player below the takeoff at checkpoint 46.
         // The fall from the fence can catch the lip of the planks
         // after a checkpoint restart. Pull up with a fresh press of L.
-        for (int i = 0; i < hz * 4 && pawn().y < -6410 && move() != 3; ++i) hold(1, 0, 0);
+        for (int i = 0; i < hz * 4 && pawn().y < -6350 && move() != 3; ++i) hold(1, 0, 0);
         if (move() == 3) {
             hold(hz * 3 / 2);  // let the hard-catch animation finish
             hold(hz / 4, MeL1, 0);
             CHECK_EQ(move(), 10);
         }
-        run_y(-6410);
+        run_y(-6350);
         hold(hz / 4, MeL1, 0);
         CHECK_EQ(move(), 11);
         run_y(-5445);
@@ -323,7 +323,7 @@ TEST(me_celeste_sp00_drop_and_camera_from_checkpoint) {
         // locks must be gone when its four-second event fires.
         r.hold(21, 0, 128, 0);
         r.hold(18);
-        for (int i = 0; i < 100 && r.pawn().x > 1130.f; ++i) r.hold(1, 0, 0);
+        for (int i = 0; i < 100 && r.pawn().x > 1090.f; ++i) r.hold(1, 0, 0);
         r.hold(16, MeL1, 0);
         r.hold(45, 0, 0);
         r.hold(70);
@@ -349,6 +349,9 @@ TEST(me_celeste_sp00_drop_and_camera_from_checkpoint) {
         r.hold(2, 0, 128, 0);
         r.hold(1, 0, 128, 2);
         r.hold(14);
+        // With a full sprint from rest the player can now land on top
+        // directly. Build speed more gradually to exercise the grab.
+        r.hold(32, 0, 44);
         for (int i = 0; i < 100 && r.pawn().x > -150.f; ++i) r.hold(1, 0, 0);
         r.hold(36, MeL1, 0);
         const auto* cp = r.w.get_object(r.g.game, "LastCheckPoint");

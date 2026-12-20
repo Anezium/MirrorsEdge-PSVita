@@ -87,13 +87,6 @@ void closest_step(Vm& vm, Frame& f, Object* ladder, uint8_t* result) {
     if (result) std::memcpy(result, &i, sizeof i);
 }
 
-void volume_event(World& w, Object* volume, const char* event, Object* pawn) {
-    w.event_parms(volume, event, [&](Function* fn, uint8_t* args) {
-        auto* p = fn->find_prop(names().make("P"));
-        if (!p || p->pk != PropKind::Object) throw VmError{"unexpected TdMovementVolume parameter"};
-        std::memcpy(args + p->offset, &pawn, sizeof pawn);
-    });
-}
 }  // namespace
 
 void register_me_ladder_natives(Vm& vm) {
@@ -120,51 +113,11 @@ void MeLadders::refresh(MeWorld& session) {
             if (!p || p->pk != PropKind::Component || !volume->props) continue;
             Object* brush = nullptr;
             std::memcpy(&brush, volume->props + p->offset, sizeof brush);
-            if (brush) brushes_.push_back({volume, brush, actor_shape(w, volume)});
+            if (brush) brushes_.push_back({volume, brush});
         }
     }
-    if (std::none_of(brushes_.begin(), brushes_.end(), [&](const Brush& b) { return b.volume == touching_; }))
-        touching_ = nullptr;
     revision_ = revision;
     levels_ = levels;
-}
-
-bool MeLadders::check(MeWorld& session, Object* pawn, const ActorShape& body, uint8_t state) {
-    refresh(session);
-    if (brushes_.empty()) return false;
-    if (pawn_ != pawn) {
-        pawn_ = pawn;
-        touching_ = nullptr;
-    }
-    auto& w = session.world;
-    // PawnUpdate ignores IntoClimb and Climb. While pinned to a grip,
-    // keep the consumed contact until a transfer, root motion or release
-    // can actually take the pawn out of the brush.
-    if (touching_ && (state == 21 || state == 22) && !w.get_bool(pawn, "bIsUsingRootMotion")) return true;
-    const auto pos = body.location;
-    Object* contact = nullptr;
-    for (const auto& b : brushes_) {
-        if (b.bounds.valid() && !shapes_overlap(body, b.bounds)) continue;
-        if (!w.is_live(b.volume) || !w.get_bool(b.volume, "bCollideActors")) continue;
-        // A nonblocking brush is absent from a world sweep. A stationary
-        // box can be wholly enclosed, so also test both caps of the brush.
-        if (session.volumes.trace(pos, pos, body.half_extent, b.component).hit ||
-            (session.volumes.trace(pos, {pos.x,pos.y,pos.z + 32768}, {}, b.component).hit &&
-             session.volumes.trace(pos, {pos.x,pos.y,pos.z - 32768}, {}, b.component).hit)) {
-            contact = b.volume;
-            break;
-        }
-    }
-    if (contact != touching_) {
-        if (w.is_live(touching_)) volume_event(w, touching_, "PawnLeavingVolume", pawn);
-        touching_ = contact;
-        if (contact) volume_event(w, contact, "PawnEnteredVolume", pawn);
-    }
-    // TdPawn.Tick dispatches ActiveMovementVolume.PawnUpdate after input.
-    // The volume installs both Ladder references and calls CanDoMove and
-    // SetMove. A second dispatch here would also use the previous hint.
-    return state == 21 || state == 22 || state == 31 ||
-           (contact && w.get_object(pawn, "ActiveMovementVolume") == contact);
 }
 
 void me_tick_climb(World& w, Object* pawn, Object* move, float dt) {

@@ -101,7 +101,15 @@ void check_ledgewalk(const char* data, const char* alc, int hz) {
     }));
     auto restart = [&] {
         CHECK(w.event(g.game, "ReStartCurrentMovementChallenge"));
+        // ResetPlayer teleports the existing pawn. The previous ledge
+        // must be gone even before the next Tick can call PawnUpdate.
+        CHECK(!active() && state() == 1);
+        const auto reset = pos();
+        const auto yaw = w.get_rot(pc, "Rotation").yaw;
         play({}, hz);
+        CHECK_NEAR(pos().x, reset.x, .1f);
+        CHECK_NEAR(pos().y, reset.y, .1f);
+        CHECK_NEAR(int16_t(w.get_rot(pc, "Rotation").yaw - yaw), 0, 1);
         CHECK(w.get_object(pc, "Pawn") == pawn && pawn_movement_info(pawn).on_floor);
         CHECK(challenge() == 34 && state() == 1 && !active());
         CHECK(w.get_object(g.game, "LastCheckPoint") != cp);
@@ -144,12 +152,16 @@ void check_ledgewalk(const char* data, const char* alc, int hz) {
         // The tick that set bPendingLeavingVolume consumed the first dt.
         int delay = 1;
         while (state() == 30 && delay < hz) { play(direction); ++delay; }
-        CHECK_EQ(delay, hz/5);
+        // Repeated binary32 subtraction leaves a positive remainder
+        // after 6/12 steps. TdMove dispatches only once it reaches <= 0.
+        CHECK_EQ(delay, hz/5 + 1);
+        CHECK_NEAR(w.get_float(move, "Timer"), 0.f, .00001f);
         CHECK(state() == 1 && controller() == "PlayerWalking");
         play({});
-        CHECK(!active() && !pending() && !w.get_object(move, "Volume"));
-        CHECK_NEAR(w.get_float(move, "StrafeSpeed"), 0, .01);
-        CHECK_NEAR(w.get_float(move, "StrafeFactor"), 0, .01);
+        // OnTimer only selects Walking. NotifyEnteringVolume and
+        // StartMove reset the old ledge's fields on the next entry.
+        CHECK(!active() && state() == 1);
+        CHECK(w.get_object(pawn, "PhysicsVolume") != w.get_object(move, "Volume"));
     };
 
     // A jump over the entry and a crouched entry cannot start move 30.
@@ -211,9 +223,10 @@ void check_ledgewalk(const char* data, const char* alc, int hz) {
     play(jump);
     CHECK(state() == 11 && w.get_byte(pawn, "Physics") == PHYS_Falling);
     CHECK_NEAR(w.get_vec(pawn, "Velocity").x, 300, .1);
-    CHECK_NEAR(w.get_vec(pawn, "Velocity").z, 630, .1);
+    CHECK_NEAR(w.get_vec(pawn, "Velocity").z, 630.f - 1600.f / hz, .1);
     play({}, hz/5);
-    CHECK(!active() && !w.get_object(move, "Volume") && controller() == "PlayerWalking");
+    CHECK(!active() && w.get_object(pawn, "PhysicsVolume") != long_ledge);
+    CHECK(w.get_object(move, "Volume") == long_ledge && controller() == "PlayerWalking");
 
     // The short brush is reached by turning to face its near endpoint.
     restart();
@@ -236,7 +249,18 @@ void check_ledgewalk(const char* data, const char* alc, int hz) {
         turn_left.rx = 0;
         play(turn_left, turn*hz/30);
         play({}, hz/6);
-        play(forward, hz);
+        if (turn == 3) {
+            // Clear the shelf with both feet before approaching the
+            // riser from below. A straight run now stays on its top.
+            auto drift = forward;
+            drift.lx = 104;
+            play(drift, hz/6);
+            play(forward, hz - hz/6);
+            CHECK_NEAR(pos().z, 5850.f, .01);
+            drift.lx = 146;
+            for (int i = 0; i < 2*hz && pos().x < -8442.4f; ++i) play(drift);
+            play(forward, hz/5);
+        } else play(forward, hz);
         const auto before = pos();
         play(forward);
         const auto& hit = pawn_movement_info(pawn);

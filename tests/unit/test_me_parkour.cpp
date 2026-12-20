@@ -41,20 +41,11 @@ void check_sp00_arc(int hz, int run_ticks, const char* data, const char* alc, in
     }
     const auto approach = w.get_vec(pawn, "Velocity");
     const auto landings = pawn_movement_info(pawn).landings;
+    // ATdPlayerController runs PlayerMove before the pawn is integrated.
+    // The press tick contributes a full step of travel and gravity.
+    const auto start = w.get_vec(pawn, "Location");
+    const Vec3 launch{run_ticks ? approach.x + 100.f : 0.f, 0.f, 630.f};
     pad.buttons = MeL1;
-    CHECK(session.tick_pad(pad));
-    CHECK(w.get_byte(pawn, "MovementState") == 11);
-    CHECK(w.get_byte(pawn, "Physics") == PHYS_Falling);
-    const Vec3 launch = w.get_vec(pawn, "Velocity"), start = w.get_vec(pawn, "Location");
-    CHECK_NEAR(launch.z, 630, .01);
-    if (run_ticks == 2 * hz) {
-        // PlayerMove supplies the next tick's acceleration. The final
-        // walking step precedes Jump, which adds 100 to the two-second
-        // light-weapon curve speed, not to the seven-second speed cap.
-        CHECK_NEAR(approach.x, hz == 30 ? 598.72f : 599.55f, .05);
-        CHECK_NEAR(launch.x, 600.37f + 100.f, .05);
-    } else if (run_ticks) CHECK_NEAR(launch.x, 428.39f + 100.f, .05);
-    else CHECK_NEAR(launch.x, 0, .01);
     PlayerCameraPOV view;
     if (!session.player_view(view, why)) throw std::runtime_error(why);
     float last = start.z, peak = 0, max_dz = 0, max_camera_dz = 0;
@@ -68,12 +59,18 @@ void check_sp00_arc(int hz, int run_ticks, const char* data, const char* alc, in
             pad.buttons = 0;
             pad.ly = 128;
         }
-        if (side) {
+        if (i > 1 && side) {
             pad.ly = 128;
-            pad.lx = i * 2 >= hz ? 128 : side < 0 ? 0 : 255;
+            pad.lx = i * 2 > hz ? 128 : side < 0 ? 0 : 255;
+        }
+        CHECK(session.tick_pad(pad));
+        if (i == 1) {
+            CHECK(w.get_byte(pawn, "MovementState") == 11);
+            CHECK(w.get_byte(pawn, "Physics") == PHYS_Falling);
+            CHECK_NEAR(w.get_vec(pawn, "Location").z - start.z,
+                       pad.dt * (630.f - 800.f * pad.dt), .002f);
         }
         const auto acc = w.get_vec(pawn, "Acceleration");
-        CHECK(session.tick_pad(pad));
         const auto pos = w.get_vec(pawn, "Location");
         const auto vel = w.get_vec(pawn, "Velocity");
         if (!landed) {
@@ -374,18 +371,19 @@ static void check_sp00_run_input(const char* data, const char* alc, int hz) {
         for (int i = 0; i < ticks; ++i) CHECK(session.tick_pad(pad));
     };
     // Neighbouring pad bytes straddle PlayerWalking's strict 0.7 gate.
-    // The light curve gives 387.42 and 524.11 after 24 and 60 steps.
-    hold(32, 1 + 2 * hz / 5);
+    // The press tick contributes to velocity. A single 30 Hz stride
+    // evaluates the light curve once, with the speed before the stride.
+    hold(32, 2 * hz / 5);
     CHECK_NEAR(w.get_float(game.player_input, "aForward"), .70588f, .0001f);
-    CHECK_NEAR(speed(), 387.42f, .05f);
+    CHECK_NEAR(speed(), hz == 30 ? 398.88f : 387.42f, .05f);
     hold(32, 3 * hz / 5);
-    CHECK_NEAR(speed(), 524.11f, .05f);
+    CHECK_NEAR(speed(), hz == 30 ? 529.20f : 524.11f, .05f);
     hold(128, hz);
     CHECK_NEAR(speed(), 0.f, .01f);
     CHECK_NEAR(w.get_float(pawn, "SpeedSprintEnergy"), 0.f, .01f);
-    hold(33, hz + 1);
+    hold(33, hz);
     CHECK_NEAR(w.get_float(game.player_input, "aForward"), .69669f, .0001f);
-    CHECK_NEAR(speed(), 281.55f, .05f);
+    CHECK_NEAR(speed(), hz == 30 ? 281.61f : 281.55f, .05f);
 
     // A diagonal run must also be steerable and stoppable at both rates.
     pad.lx = 142;
@@ -398,27 +396,18 @@ static void check_sp00_run_input(const char* data, const char* alc, int hz) {
     CHECK_NEAR(speed(), 0.f, .01f);
     CHECK_NEAR(w.get_vec(pawn, "Velocity").y, 0.f, .01f);
 
-    // Keep an actual pending PlayerMove sample, then exercise the cases
-    // where it must not be used by a second physics substep.
-    hold(12, hz / 2);
-    const auto origin = w.get_vec(pawn, "Location");
-    const auto acc = w.get_vec(pawn, "Acceleration");
-    CHECK(acc.x > 0.f);
-    CHECK(!w.tick(pad.dt, [](bool, float&) { return false; }));
-    w.set_vec(pawn, "Velocity", {});
-    w.set_object(pawn, "Controller", nullptr);
-    me_resample_walk(w, pawn, origin, 1.f / 60);
-    CHECK_NEAR(w.get_vec(pawn, "Acceleration").x, acc.x, .001f);
-    w.set_object(pawn, "Controller", pc);
-    auto respawn = origin;
-    respawn.x += 100.f;
-    w.set_vec(pawn, "Location", respawn);
-    me_resample_walk(w, pawn, respawn, 1.f / 60);
-    CHECK_NEAR(w.get_vec(pawn, "Acceleration").x, acc.x, .001f);
-    w.set_vec(pawn, "Location", origin);
-    w.set_vec(pawn, "Acceleration", {});
-    me_resample_walk(w, pawn, origin, 1.f / 60);
-    CHECK_NEAR(w.get_vec(pawn, "Acceleration").x, 0.f, .001f);
+    // A held stick must not be sampled again part way through physics.
+    // In particular, starting from rest cannot become a sprint mid-tick.
+    for (int i = 0; i < hz / 2; ++i) {
+        const auto origin = w.get_vec(pawn, "Location");
+        const auto old = w.get_vec(pawn, "Velocity");
+        hold(12, 1);
+        const auto acc = w.get_vec(pawn, "Acceleration");
+        const auto expected = me_walk_velocity(w, pawn, old, acc, {0,0,1},
+                                               w.get_float(pawn, "GroundSpeed"), pad.dt, false);
+        CHECK_NEAR(speed(), expected.x, .002f);
+        CHECK_NEAR(w.get_vec(pawn, "Location").x - origin.x, expected.x * pad.dt, .002f);
+    }
     CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
 }
 
@@ -461,7 +450,9 @@ static void check_sp00_falling_ledge(const char* data, const char* alc, int hz, 
         w.set_bool(lip.component, "bDenyHandMoves", true);
         CHECK(w.get_bool(lip.component, "bDenyHandMoves"));
     }
-    if (drop == LedgeDrop::TooLate) start.x = -434.f;
+    // Place the target just within one horizontal step when the
+    // hands have already fallen below it. A stride covers 300 / hz.
+    if (drop == LedgeDrop::TooLate) start.x = hz == 30 ? -438.f : -434.f;
     // Isolate the last approach to the lower trim, where a fall past
     // the upper lip puts the pawn at about (-377.2, -7893, 5359.4).
     if (drop == LedgeDrop::LowerTrim) start = {-377.25f, -7893.f, 5359.f};
@@ -473,11 +464,11 @@ static void check_sp00_falling_ledge(const char* data, const char* alc, int hz, 
     int blocked = -1, retry = -1;
     bool missed = false;
     for (int i = 0; i < 4 * hz; ++i) {
-        // Even an L edge on the step losing ground must see Falling.
-        // Once hanging, a separate edge asks the manager to pull up.
+        // The first step leaves the ground. On the next input tick L
+        // must see Falling. A separate edge requests the pull-up later.
         const bool pull = hang >= 0 && i - hang >= hz / 2;
         pad.ly = pull ? 0 : 128;
-        pad.buttons = (i == 0 || (pull && i - hang < 2 * hz / 3)) ? MeL1 : 0u;
+        pad.buttons = (i == 1 || (pull && i - hang < 2 * hz / 3)) ? MeL1 : 0u;
         const auto before = w.get_vec(pawn, "Location");
         const auto velocity = w.get_vec(pawn, "Velocity");
         CHECK(session.tick_pad(pad));
@@ -524,7 +515,9 @@ static void check_sp00_falling_ledge(const char* data, const char* alc, int hz, 
             if (state != 2 && state != 14) break;
             // Until the last horizontal step, IntoGrab steers at 300 and
             // keeps the unimpeded falling trajectory, including on failure.
-            const float t = (i + 1) * pad.dt - 1.f / 60;
+            // The first unsupported walking tick enters Falling. The
+            // next tick is the first one to integrate gravity.
+            const float t = i * pad.dt;
             if (drop == LedgeDrop::TooFar)
                 CHECK(state == 2 && w.get_byte(pawn, "OldMovementState") == 1);
             CHECK_NEAR(w.get_vec(pawn, "Velocity").z, -1600.f * t, .05f);
@@ -625,11 +618,17 @@ static void check_sp00_gap_press(const char* data, const char* alc, int hz, GapP
         pad.ly = 40;
         for (int i = 0; i < 6 * hz && position().x + w.get_vec(pawn, "Velocity").x * pad.dt < -920.f; ++i)
             step();
+        const float x = position().x;
+        const float approach = w.get_vec(pawn, "Velocity").x;
+        CHECK_NEAR(x, -922.75f, 1.f);
+        CHECK_NEAR(approach, 252.3f, .2f);
         pad.buttons = MeL1;
         step();
         CHECK(state() == 11);
-        CHECK_NEAR(position().x, -918.57f, 1.f);
-        CHECK_NEAR(w.get_vec(pawn, "Velocity").x, 351.14f, 1.f);
+        const float launch = approach + 100.f;
+        const float air = 2.f * 153.6f * pad.dt;
+        CHECK_NEAR(position().x, x + (launch + .5f * air) * pad.dt, .02f);
+        CHECK_NEAR(w.get_vec(pawn, "Velocity").x, launch + air, .05f);
         bool high = false;
         for (int i = 1; i < 4 * hz && state() != 3; ++i) {
             pad.buttons = i < 58 * hz / 60 ? MeL1 : 0u;
@@ -658,15 +657,20 @@ static void check_sp00_gap_press(const char* data, const char* alc, int hz, GapP
         return;
     }
     pad.ly = 0;
-    // At ~580 u/s the final supported step ends at x = -884.82.
     // Run the same approach and move only the L edge by one pad tick.
-    const float trigger = (early ? -990.f : -890.f) - 580.f * pad.dt;
-    for (int i = 0; i < 4 * hz && position().x < trigger; ++i) step();
+    // Full-radius support ends on different sides of the last stride.
+    const float last = hz == 30 ? -878.38f : -884.82f;
+    const float target = early ? (hz == 30 ? -994.29f : -990.33f) : last;
+    for (int i = 0; i < 4 * hz && position().x < target - 1.f; ++i) step();
+    CHECK_NEAR(position().x, target, 1.f);
+    CHECK(state() == 1 && pawn_movement_info(pawn).on_floor);
     if (press == GapPress::NextStep) {
         step();
-        CHECK_NEAR(position().x, -884.82f, 1.f);
+        CHECK(state() == 2 && !pawn_movement_info(pawn).on_floor);
+        CHECK_NEAR(position().x, hz == 30 ? -858.9f : -875.2f, 1.f);
     }
-    CHECK(state() == 1 && pawn_movement_info(pawn).on_floor);
+    const auto origin = position();
+    const float speed = w.get_vec(pawn, "Velocity").x;
     pad.buttons = MeL1;
     step();
     pad.buttons = 0;
@@ -681,8 +685,9 @@ static void check_sp00_gap_press(const char* data, const char* alc, int hz, GapP
         CHECK(position().z < takeoff.z - 70.f);
     } else {
         CHECK(state() == 11);
-        CHECK_NEAR(takeoff.x, early ? -980.70f : -884.82f, 1.f);
-        CHECK_NEAR(w.get_vec(pawn, "Velocity").z, 630.f, .01f);
+        CHECK_NEAR(takeoff.x, origin.x + (speed + 100.f + 153.6f * pad.dt) * pad.dt, .02f);
+        CHECK_NEAR(takeoff.z, origin.z + (630.f - 800.f * pad.dt) * pad.dt, .02f);
+        CHECK_NEAR(w.get_vec(pawn, "Velocity").z, 630.f - 1600.f * pad.dt, .01f);
         int hang = -1;
         bool pulled = false;
         for (int i = 0; i < 5 * hz && state() != 1; ++i) {
@@ -731,8 +736,8 @@ static void check_sp00_roof_run(const char* data, const char* alc, int hz, float
     Vec3 pos{-4813.65f, -7925.8f, 5850.f};
     w.set_vec(pawn, "Location", pos);
     pad.ly = 0;
-    // The Jump event runs after the final walking step.
-    const float press = edge - 720.f / hz;
+    // The press starts flight at the current position.
+    const float press = edge;
     for (int i = 0; i < 7 * hz && pos.x < press; ++i) {
         CHECK(session.tick_pad(pad));
         const auto next = w.get_vec(pawn, "Location");
@@ -743,18 +748,15 @@ static void check_sp00_roof_run(const char* data, const char* alc, int hz, float
         pos = next;
     }
     CHECK(pos.x >= press && pos.x < press + 25);
-    pad.buttons = MeL1;
-    CHECK(session.tick_pad(pad));
-    CHECK(w.get_byte(pawn, "MovementState") == 11);
-    const float launch_speed = w.get_vec(pawn, "Velocity").x;
+    const auto takeoff = pos;
+    const float launch_speed = w.get_vec(pawn, "Velocity").x + 100.f;
     CHECK(launch_speed > w.get_float(pawn, "GroundSpeed"));
-    const auto takeoff = w.get_vec(pawn, "Location");
     CHECK(takeoff.x >= edge - 5 && takeoff.x < edge + 25);
-    pos = takeoff;
-    pad.buttons = 0;
     bool landed = false;
     for (int i = 0; i < 2 * hz; ++i) {
+        pad.buttons = i == 0 ? MeL1 : 0;
         CHECK(session.tick_pad(pad));
+        if (!i) CHECK(w.get_byte(pawn, "MovementState") == 11);
         const auto next = w.get_vec(pawn, "Location");
         CHECK(std::fabs(next.z - pos.z) < 40);
         // Above GroundSpeed with the player pawn's 0.025 control the
@@ -872,7 +874,8 @@ static void check_sp00_traversal(const char* data, const char* alc, int hz, int 
         pad.ly = i >= 0 && i < release ? 0 : wall && i >= 178 && i < 194 ? 255 : 128;
         // The soft landing is reachable about 3.0-3.7 s into the ride.
         // Count from attachment to the cable, independently of the run-up.
-        const bool drop = zip && !released && frames >= hz * 3;
+        const bool drop = zip && !released && frames >= 33 * hz / 10;
+        const float drop_z = w.get_vec(pawn, "Location").z;
         pad.buttons = i >= press && i < release ? MeL1 : drop ? MeL2 : 0;
         CHECK(session.tick_pad(pad));
         const auto state = w.get_byte(pawn, "MovementState");
@@ -887,7 +890,7 @@ static void check_sp00_traversal(const char* data, const char* alc, int hz, int 
         if (drop) {
             released = true;
             CHECK_EQ(state, 2);
-            CHECK_NEAR(w.get_float(pawn, "EnterFallingHeight"), w.get_vec(pawn, "Location").z - 80.f, .1f);
+            CHECK_NEAR(w.get_float(pawn, "EnterFallingHeight"), drop_z - 80.f, .1f);
         }
         if (released && state == 20) {
             const auto p = w.get_vec(pawn, "Location");
@@ -1142,7 +1145,7 @@ static void check_story_roof_run(const char* data, const char* stage, int hz) {
     for (int i = 0; i < 110 * scale; ++i) {
         if (i >= 15 * scale) pad.ly = 0;
         pad.buttons = i >= 25 * scale && i < 28 * scale ? uint32_t(MeL1) : 0;
-        // Edge_Start faces -X. This short run-up leaves 288.85 u/s on
+        // Edge_Start faces -X. This short run-up leaves 289-312 u/s on
         // landing. The cooked Slide.CanDoMove requires 350 u/s forward.
         // Keep the original low-speed press, release and press again at speed.
         const int since = i - landed;
@@ -1165,7 +1168,7 @@ static void check_story_roof_run(const char* data, const char* stage, int hz) {
             CHECK(std::fabs(next.z - pos.z) < 40);
             if (w.get_byte(game.pawn, "Physics") == PHYS_Walking) {
                 landed = i;
-                CHECK_NEAR(-w.get_vec(game.pawn, "Velocity").x, 288.85f, .1f);
+                CHECK_NEAR(-w.get_vec(game.pawn, "Velocity").x, hz == 30 ? 311.97f : 288.85f, .1f);
             }
         }
         pos = next;
@@ -1261,7 +1264,7 @@ static void check_playable_story_roof(const char* data, const char* stage, int h
             pad.lx = 128 + side * (i < run ? 48 : (i > run && landed < 0 ? 64 : 0));
             pad.buttons = i >= run && i < run + 3 * scale ? uint32_t(MeL1) : 0;
             if (landed >= 0 && i >= landed + scale && i < landed + 9 * scale) pad.buttons = MeL2;
-            if (stood && gap < 0 && progress(location()) >= 1650.f) gap = i;
+            if (stood && gap < 0 && progress(location()) >= 1680.f) gap = i;
             if (gap >= 0 && i < gap + 3 * scale) pad.buttons = MeL1;
             // Tap down in the last part of the fall, before the second roof.
             if (roll && gap >= 0 && roll_press < 0 && location().z < 7700.f) roll_press = i;
@@ -1269,7 +1272,7 @@ static void check_playable_story_roof(const char* data, const char* stage, int h
             // Both side lanes run up two ramps. Jump off the second crest
             // to clear the fence. The right lane lands later, so release
             // and press Jump again on the ground to vault the next obstacle.
-            if (side && recovered && ramp_jump < 0 && progress(location()) >= 3860.f) {
+            if (side && recovered && ramp_jump < 0 && progress(location()) >= 3872.f) {
                 CHECK(location().z > 7560.f);
                 CHECK(std::hypot(velocity().x, velocity().y) > 400.f);
                 ramp_jump = i;

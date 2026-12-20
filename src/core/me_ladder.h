@@ -10,25 +10,20 @@ namespace amr {
 class MeWorld;
 class Vm;
 
-// The PC volume owns PawnUpdate and the moves own the ladder references.
-// Only the physical overlap must survive PawnUpdate clearing ActiveMovementVolume.
+// Transfers sweep toward other ladders, independently of PawnUpdate.
 class MeLadders {
 public:
-    bool check(MeWorld& session, Object* pawn, const ActorShape& body, uint8_t state);
+    void refresh(MeWorld& session);
     bool transfer(MeWorld& session, Object* pawn, Object* move, uint8_t hint, Vec3 (&out)[3]) const;
 
 private:
-    void refresh(MeWorld& session);
     struct Brush {
         Object* volume;
         Object* component;
-        ActorShape bounds;
     };
     std::vector<Brush> brushes_;
     uint64_t revision_ = uint64_t(-1);
     std::size_t levels_ = 0;
-    Object* pawn_ = nullptr;
-    Object* touching_ = nullptr;
 };
 
 void me_tick_climb(World& w, Object* pawn, Object* move, float dt);
