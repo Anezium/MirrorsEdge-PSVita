@@ -464,7 +464,20 @@ bool Vm::get_bool(Frame& f) {
     uint32_t v = 0;
     if (f.parm_buffer) { std::memcpy(&v, f.locals + next_buffer_parm(*this, f)->offset, 4); return v != 0; }
     skipped_optional_ = false;
-    step(f, f.object, reinterpret_cast<uint8_t*>(&v));
+    if (f.ip < f.code_size && f.code[f.ip] == EX_BoolVariable) {
+        ++f.ip;
+        ++stats_.steps;
+        prop_addr = nullptr;
+        step(f, f.object, nullptr);
+        return prop_addr && prop && bool_get(prop, prop_addr);
+    }
+    if (f.ip < f.code_size && f.code[f.ip] >= EX_ExtendedNative) {
+        ++f.ip;
+        ++stats_.steps;
+        step_native(f, f.object, reinterpret_cast<uint8_t*>(&v));
+    } else {
+        step(f, f.object, reinterpret_cast<uint8_t*>(&v));
+    }
     return v != 0;
 }
 uint8_t Vm::get_byte(Frame& f) {
@@ -1211,6 +1224,8 @@ void Vm::call_function(Frame& caller, Object* self, Function* fn, uint8_t* resul
 }
 
 void Vm::process_internal(Frame& f, uint8_t* result) {
+    if (!perf::exclusive_on && !static_cast<Function*>(f.node)->fast_body && !me_fast_paths_pending_)
+        return interpret_body(f, result);
 #ifndef __vita__
     script_profile::Dispatch dispatch(f.node);
 #else
@@ -1253,6 +1268,23 @@ void Vm::interpret_body(Frame& f, uint8_t* result) {
                 if (rp) prop_destroy(rp, discard_);
             }
             return;
+        }
+        // The statement loop has already fetched this opcode. Avoid a
+        // second dispatch for branches and dispatch native conditions directly.
+        if (t == EX_JumpIfNot) {
+            ++f.ip;
+            ++stats_.steps;
+            const auto target = read_u16(f);
+            uint32_t value = 0;
+            if (f.ip < f.code_size && f.code[f.ip] >= EX_ExtendedNative) {
+                ++stats_.steps;
+                ++f.ip;
+                step_native(f, f.object, reinterpret_cast<uint8_t*>(&value));
+            } else {
+                step(f, f.object, reinterpret_cast<uint8_t*>(&value));
+            }
+            if (!value) f.ip = target;
+            continue;
         }
         if (t == EX_EndOfScript) return;
         if (t == EX_EndFunctionParms) fail(&f, "stray EX_EndFunctionParms at statement level");
