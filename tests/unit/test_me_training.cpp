@@ -168,9 +168,28 @@ TEST(me_training_sp00_combat_from_checkpoint) {
     CHECK(controller() == ai && w.get_object(ai, "Pawn") == partner);
     CHECK(!locked() && w.get_byte(partner, "MovementState") == 1);
 
+    // With no cover to hide behind the partner must return to a real
+    // combat idle between takes. A missing sequence renders the bind pose.
+    auto combat_idle = [&]() {
+        auto* idle = tree->find_sequence(names().make("StandMeleeIdle"));
+        CHECK(idle);
+        Object* selected = nullptr;
+        for (auto* leaf : tree->nodes()) {
+            if (idle && w.get_object(leaf, "AnimSeq") == idle && tree->node_weight(leaf) > .95f) {
+                selected = leaf;
+                break;
+            }
+        }
+        CHECK(selected);
+        return selected ? tree->normalized_position(selected) : -1.f;
+    };
+    auto* unarmed = tree->find_sequence(names().make("StandMeleeIdle"));
+    const float retry_idle = combat_idle();
+
     // Normal punch, crouched punch, jump kick and slide kick. The melee
     // animations must actually touch their target for the course to advance.
     step(14, 0, 0);
+    CHECK(combat_idle() != retry_idle);
     step(3, MeSquare);
     CHECK(move() == 17);
     step(105);
@@ -355,7 +374,12 @@ TEST(me_training_sp00_combat_from_checkpoint) {
         CHECK(move() == 18 && tree->played_animation(node) == names().make("SnatchFwd"));
         step(210);
         CHECK(challenge() == 33 && !locked());
-        step(90);
+        step(70);
+        // The C2 set supplies another StandMeleeIdle on this same tree.
+        CHECK(tree->find_sequence(names().make("StandMeleeIdle")) != unarmed);
+        const float reaction_idle = combat_idle();
+        step(20);
+        CHECK(combat_idle() != reaction_idle);
         CHECK(w.get_float(player, "ReactionTimeEnergy") >= 100.f);
         step(14, 0, 0);
         step(3, MeR2);

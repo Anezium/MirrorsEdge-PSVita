@@ -854,11 +854,23 @@ enum class SelectorKind : uint8_t {
     TdDirectional,
     TdBalanceWalk,
     TdBalanceBlend,
+    TdInCover,
+    TdAiAnimation,
+    TdAimNode,
+    TdCoverDirection,
+    TdCoverState,
+    TdCoverType,
 };
 
 SelectorKind selector_kind_of(Object* node) {
     if (!node || !node->cls) return SelectorKind::Script;
     const std::string cn = names().str(node->cls->name);
+    if (cn == "TdAnimNodeIsInCoverSwitch") return SelectorKind::TdInCover;
+    if (cn == "TdAnimNodeAiAnimationState") return SelectorKind::TdAiAnimation;
+    if (cn == "TdAnimNodeAimNodeState") return SelectorKind::TdAimNode;
+    if (cn == "TdAnimNodeCoverDirection") return SelectorKind::TdCoverDirection;
+    if (cn == "TdAnimNodeCoverState") return SelectorKind::TdCoverState;
+    if (cn == "TdAnimNodeCoverType") return SelectorKind::TdCoverType;
     if (cn == "TdAnimNodeMovementState") return SelectorKind::TdMovement;
     if (cn == "TdAnimNodeWalkingState") return SelectorKind::TdWalking;
     if (cn == "TdAnimNodeWeaponState") return SelectorKind::TdWeapon;
@@ -1243,7 +1255,7 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
         im->child_indices[ni].reserve(ch.size());
         for (Object* child : ch) im->child_indices[ni].push_back(node_index(im, child));
         im->selector_kinds[ni] = selector_kind_of(n);
-        if (im->td_player && im->selector_kinds[ni] >= SelectorKind::TdMovement)
+        if ((im->td_player || im->td_bot || im->td_training) && im->selector_kinds[ni] >= SelectorKind::TdMovement)
             im->kinds[ni] = Kind::BlendList;
         im->node_props[ni].blend_times = prop(n, "BlendTimes");
         im->node_props[ni].blend_time = prop(n, "BlendTime");
@@ -1354,7 +1366,7 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
     }
     // Attach the instance to the component and its nodes.
     if (!im->owner) im->owner = find_owner(*im->world, im->component);
-    if (im->td_player) {
+    if (im->td_player || im->td_bot || im->td_training) {
         im->td_direction.min_yaw = get_int(im->owner, "GoBackLegAngleLimitMin");
         im->td_direction.max_yaw = get_int(im->owner, "GoBackLegAngleLimitMax");
         im->td_direction.fudge = get_int(im->owner, "LegAngleLimitFudge");
@@ -1462,6 +1474,36 @@ int td_child(AnimTreeRuntime::Impl* im, size_t ni) {
         state = cached_byte(im, get_object(pawn, "MyWeapon"), "WeaponType");
         break;
     case SelectorKind::TdAgainstWall: state = cached_byte(im, pawn, "AgainstWallState"); break;
+    // AT_Cop is shared by the tutorial partner and the armed NPCs. Its
+    // serialized editor weights can point at an unavailable cover clip.
+    // 0x012111d0 is a boolean switch, not an enum-to-child mapping.
+    case SelectorKind::TdInCover: {
+        auto* anim = get_object(pawn, "myAnimationController");
+        if (im->children[ni].size() != 2) return -1;
+        return anim && (cached_bool(im, anim, "bIsInCover") ||
+                        cached_bool(im, pawn, "bDyingFromCover")) ? 0 : 1;
+    }
+    // 0x01210e50..0x01210f80, 0x01211110. The controller's cover
+    // assignment and the animation controller's pose are distinct.
+    case SelectorKind::TdAiAnimation:
+        state = cached_byte(im, get_object(pawn, "myAnimationController"), "AnimationState");
+        break;
+    case SelectorKind::TdAimNode: {
+        auto* anim = get_object(pawn, "myAnimationController");
+        if (!anim) return 0;
+        state = cached_byte(im, anim, "AimState");
+        break;
+    }
+    case SelectorKind::TdCoverDirection:
+        state = cached_byte(im, get_object(pawn, "myAnimationController"), "CoverDirection");
+        break;
+    case SelectorKind::TdCoverState:
+        if (cached_bool(im, get_object(pawn, "myController"), "IsInCover"))
+            state = cached_byte(im, get_object(pawn, "myAnimationController"), "CoverState");
+        break;
+    case SelectorKind::TdCoverType:
+        state = cached_byte(im, get_object(get_object(pawn, "myController"), "CurrentCover"), "CoverType");
+        break;
     case SelectorKind::TdDirSwitch:
         return im->td_direction.forward || im->children[ni].size() < 2 ? 0 : 1;
     case SelectorKind::TdBalanceWalk: {
@@ -1556,7 +1598,9 @@ void update_td_selector(AnimTreeRuntime::Impl* im, size_t ni, bool relevant) {
             };
             seconds = std::max(duration(previous), duration(current));
         }
-        if (seconds <= 0.0f)
+        if (im->selector_kinds[ni] == SelectorKind::TdAimNode)
+            seconds = cached_float(im, get_object(im->owner, "myAnimationController"), "AimStateBlendValue", .2f);
+        else if (seconds <= 0.0f)
             seconds = std::max(array_value(get_array(n, "BlendWeight"), child, 0.2f),
                                array_value(get_array(n, "BlendOutWeight"), old, 0.2f));
         blend.set_target(child, seconds);
@@ -2296,7 +2340,7 @@ void update_owner_state(AnimTreeRuntime::Impl* im) {
     const Vec3 v = cached_vec(im, owner, "Velocity");
     im->speed = detmath::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
     im->ground_speed = detmath::sqrt(v.x * v.x + v.y * v.y);
-    if (im->td_player) {
+    if (im->td_player || im->td_bot || im->td_training) {
         im->movement = cached_byte(im, owner, "AnimationMovementState");
         if (!im->movement) im->movement = cached_byte(im, owner, "MovementState");
         if (im->ground_speed > 1.e-4f) {
@@ -2632,6 +2676,27 @@ Object* AnimTreeRuntime::find_skel_control(Name control_name) const {
 
 Object* AnimTreeRuntime::find_sequence(Name sequence_name) const {
     return find_sequence_object(impl_->component, sequence_name, impl_->anim_cache);
+}
+
+// USkeletalMeshComponent::UpdateAnimations (0x00d1b980) refreshes an
+// existing tree in place. A later set can override a clip by name without
+// a SetAnim call. Preserve sequence clocks, blends and root motion.
+void AnimTreeRuntime::update_animations() {
+    if (!impl_->init_ok) return;
+    for (int ni : impl_->sequence_order) {
+        const size_t i = size_t(ni);
+        auto* node = impl_->nodes[i];
+        // Unresolved leaves will already use the new list on first access.
+        if (!impl_->node_sequences[i]) continue;
+        // UTdAnimNodeSequence (0x0120dfa0) can keep a playing take bound
+        // until it fades out, even when the pawn changes weapons.
+        if (impl_->tick_weights[i] > 0.f && class_is(node, "TdAnimNodeSequence") &&
+            !cached_bool(impl_, node, "bUpdateSequenceOnAnimSetsUpdated")) continue;
+        const Name name = read_name(node, impl_->node_props[i].anim_seq_name);
+        auto* sequence = find_sequence(name);
+        if (sequence != impl_->node_sequences[i] || name != impl_->node_sequence_name[i])
+            cache_node_sequence(impl_, i, name, sequence);
+    }
 }
 
 float AnimTreeRuntime::node_weight(Object* node) const {

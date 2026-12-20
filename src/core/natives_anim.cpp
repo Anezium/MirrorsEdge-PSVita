@@ -396,7 +396,11 @@ void n_GetSocketWorldLocationAndRotation(Vm& vm, Frame& f, Object* self, uint8_t
     if (r) put_bool(r, ok);
 }
 void n_ForceSkelUpdate(Vm& vm, Frame& f, Object*, uint8_t*) { vm.finish(f); }
-void n_UpdateAnimations(Vm& vm, Frame& f, Object*, uint8_t*) { vm.finish(f); }
+void n_UpdateAnimations(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    if (vm.me_state && vm.world && vm.world->find_animtree_runtime(self))
+        animtree_runtime(*vm.world, self)->update_animations();
+}
 
 // --- tree/control -----------------------------------------------------------
 void n_FindSkelControlTree(Vm& vm, Frame& f, Object* self, uint8_t* r) {

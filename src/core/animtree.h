@@ -256,6 +256,7 @@ public:
     Object* find_node(Name node_name) const;
     Object* find_skel_control(Name control_name) const;
     Object* find_sequence(Name sequence_name) const;
+    void update_animations();
     // Effective blend weight from the latest animation tick, zero for inactive or unknown nodes.
     float node_weight(Object* node) const;
 
