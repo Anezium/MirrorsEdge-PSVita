@@ -2255,53 +2255,6 @@ void sample_wrapped(const LinearPyramid& p, size_t level, float u, float v, floa
                  fy * ((1 - fx) * at(ix, iy + 1, k) + fx * at(ix + 1, iy + 1, k));
 }
 
-// sRGB (Xbox piecewise gamma, as the scene shader decodes it) BC1 with a
-// full linear-light box-filtered chain down to a 4-texel side.
-TextureData encode_linear_bc1(const std::string& name, std::vector<float> rgb, int w, int h) {
-    TextureData tex;
-    tex.name = tex.path = name;
-    tex.class_name = "Texture2D";
-    tex.format = TextureFormat::DXT1;
-    tex.width = w;
-    tex.height = h;
-    tex.srgb = true;
-    tex.tfc_name = "None";
-    while (true) {
-        TextureMip mip;
-        mip.width = w;
-        mip.height = h;
-        for (int by = 0; by < h; by += 4)
-            for (int bx = 0; bx < w; bx += 4) {
-                uint8_t px[16][3];
-                for (int y = 0; y < 4; ++y)
-                    for (int x = 0; x < 4; ++x)
-                        for (int k = 0; k < 3; ++k) {
-                            const float c = rgb[(size_t(by + y) * size_t(w) + size_t(bx + x)) * 3 + size_t(k)];
-                            px[y * 4 + x][k] = uint8_t(std::lround(vita::xbox_linear_to_gamma(c) * 255.0f));
-                        }
-                uint8_t block[8];
-                encode_bc1_block(px, block);
-                mip.data.insert(mip.data.end(), block, block + 8);
-            }
-        mip.bulk_count = mip.bulk_size = int32_t(mip.data.size());
-        tex.mips.push_back(std::move(mip));
-        if (w <= 4 || h <= 4) break;
-        const int nw = w / 2, nh = h / 2;
-        std::vector<float> next(size_t(nw) * size_t(nh) * 3);
-        for (int y = 0; y < nh; ++y)
-            for (int x = 0; x < nw; ++x)
-                for (int k = 0; k < 3; ++k) {
-                    auto at = [&](int yy, int xx) { return rgb[(size_t(yy) * size_t(w) + size_t(xx)) * 3 + size_t(k)]; };
-                    next[(size_t(y) * size_t(nw) + size_t(x)) * 3 + size_t(k)] =
-                        0.25f * (at(2 * y, 2 * x) + at(2 * y, 2 * x + 1) + at(2 * y + 1, 2 * x) + at(2 * y + 1, 2 * x + 1));
-                }
-        rgb = std::move(next);
-        w = nw;
-        h = nh;
-    }
-    return tex;
-}
-
 int pow2_ceil(int x) {
     int n = 1;
     while (n < x) n *= 2;

@@ -8,6 +8,7 @@
 #include <unistd.h>
 #include <utility>
 
+#include "../../tools/me_ad_material.h"
 #include "../../tools/me_scene_writer.h"
 #include "core/material.h"
 #include "core/mesh.h"
@@ -175,6 +176,46 @@ TEST(me_sp00_roof_irradiance_and_display_histogram) {
     CHECK(roofs == 2);
 }
 
+TEST(me_scene_billboard_sampling_and_mips) {
+    using namespace amr;
+    using namespace amr::me;
+    TextureData image;
+    image.format = TextureFormat::B8G8R8A8;
+    image.srgb = true;
+    TextureMip mip;
+    mip.width = mip.height = 8;
+    for (int i = 0; i < 64; ++i)
+        mip.data.insert(mip.data.end(), {128, uint8_t(i % 8 == 0 ? 255 : 0), 128, 0});
+    image.mips.push_back(mip);
+    const ads::Plane p(image);
+    CHECK_NEAR(p.at(0, 0, 0), 1.f, .0001f);
+    CHECK_NEAR(p.at(0, 0, 1), std::pow(128.f / 255.f, 2.2f), .0001f);
+    CHECK_NEAR(p.at(0, 0, 3), 128.f / 255.f, .0001f);
+    CHECK_NEAR(p.sample(0.f, 0.f, 0), .5f, .0001f);
+    CHECK_NEAR(p.sample(1.f, 1.f, 0), .5f, .0001f);
+
+    AdMaterial ad;
+    ad.color = {.1f, .4f, .8f};
+    ad.metal = {.09f, .09f, .09f};
+    ad.dirt_factor = .7f;
+    CHECK_NEAR(ads::diffuse(ad, 0, 0.f, 0.f, 1.f), .07f, .0001f);
+    CHECK_NEAR(ads::diffuse(ad, 0, 1.f, 1.f, 0.f), .09f, .0001f);
+    ad.old = true;
+    CHECK_NEAR(ads::diffuse(ad, 0, 1.f, 1.f, 1.f), .1f, .0001f);
+    CHECK_NEAR(ads::diffuse(ad, 0, 0.f, 1.f, 1.f), 1.f, .0001f);
+    auto load = [&](Object*) { return image; };
+    ad.metal_channel = ads::channel(4);
+    const auto metal = bake_ad(ad, image, load);
+    CHECK(metal.format == TextureFormat::DXT1 && metal.srgb);
+    CHECK_EQ(metal.mips.size(), 2u);
+    CHECK_EQ(metal.mips.front().data.size(), 32u);
+    CHECK_EQ(metal.mips.back().data.size(), 8u);
+    ad.metal_channel = ads::channel(1);
+    const auto painted = bake_ad(ad, image, load);
+    CHECK(painted.mips.front().data != metal.mips.front().data);
+    CHECK(painted.mips.back().data != metal.mips.back().data);
+}
+
 TEST(me_sp00_named_colour_coordinates_and_instance_overrides) {
     using namespace amr;
     const char* root = std::getenv("ME_DATA_ROOT");
@@ -200,6 +241,20 @@ TEST(me_sp00_named_colour_coordinates_and_instance_overrides) {
             if (facade) CHECK(m.rule == "expression DiffuseTexture");
             if (raposa) CHECK(m.texture_name == "T_Raposa_2-1");
             if (old) CHECK(m.texture_name == "T_Ad_41_3hB_A");
+            const auto ad = me::ad_material(m);
+            if (facade) CHECK(!ad.mask);
+            if (raposa || old) {
+                CHECK(ad.old == old);
+                CHECK(ad.mask && ad.dirt);
+                CHECK_EQ(ad.metal_channel, 0);
+                CHECK_EQ(ad.dirt_channel, 1);
+                CHECK_NEAR(ad.color[0], old ? .027755f : 1.f, .00001f);
+                CHECK_NEAR(ad.color[1], old ? .358654f : .573159f, .00001f);
+                CHECK_NEAR(ad.color[2], old ? 1.f : .00456f, .00001f);
+                CHECK_NEAR(ad.metal[0], .09f, .00001f);
+                CHECK_NEAR(ad.emission, .25f, .00001f);
+                CHECK_NEAR(ad.dirt_factor, .7f, .00001f);
+            }
             tower |= facade;
             poster |= raposa;
             old_poster |= old;

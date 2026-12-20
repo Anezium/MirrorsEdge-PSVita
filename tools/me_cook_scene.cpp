@@ -21,6 +21,7 @@
 #include "core/props.h"
 #include "core/cache_hash.h"
 #include "core/world.h"
+#include "me_ad_material.h"
 #include "me_lightmaps.h"
 #include "me_scene_writer.h"
 #include "me_sky.h"
@@ -198,6 +199,7 @@ struct Cook {
     std::ofstream levels, views, manifest;
     std::map<Object*, RenderMesh> meshes;
     std::map<Object*, MaterialInfo> materials;
+    std::vector<float> emission;
     std::map<std::tuple<Object*, bool, Object*>, int> slots;
     std::map<std::string, int> textures;
     std::map<Sha256Digest, int> texture_hashes;
@@ -273,10 +275,12 @@ struct Cook {
         return hash.digest();
     }
 
-    int texture(const MaterialInfo& info, const std::string& mat_name) {
+    int texture(const MaterialInfo& info, const std::string& mat_name, const AdMaterial& ad) {
         auto* obj = info.texture;
         if (!obj || !obj->package || obj->export_index < 0) return -1;
-        auto name = asset_name(obj);
+        // Different instances can share the same source logo and use
+        // different colours. Deduplicate after evaluating the graph.
+        auto name = ad.mask ? "Ad-" + asset_name(info.material) : asset_name(obj);
         const bool pack = info.opacity_texture &&
             (info.opacity_texture != obj || info.opacity_channel != 3);
         if (pack) {
@@ -286,6 +290,7 @@ struct Cook {
         if (auto it = textures.find(name); it != textures.end()) return it->second;
         const int cap = is_backdrop_texture(obj, mat_name) ? max_backdrop : max_diffuse;
         auto t = source(obj, cap);
+        if (ad.mask) t = bake_ad(ad, t, [&](Object* layer) { return source(layer, cap); });
         if (pack) pack_cutout(t, source(info.opacity_texture, cap), info.opacity_channel, info.opacity_clip);
         const auto digest = texture_digest(t);
         if (auto hit = texture_hashes.find(digest); hit != texture_hashes.end()) {
@@ -323,6 +328,8 @@ struct Cook {
         if (loi) ++loi_draws;
         auto [it, fresh] = slots.emplace(std::make_tuple(obj, lit, loi ? loi_actor : nullptr), int(scene.materials.size()));
         if (!fresh) return it->second;
+        const auto ad = ad_material(info);
+        emission.push_back(ad.emission);
         vita::SceneMaterial mat;
         mat.name = obj ? obj->path() : "None";
         if (mat.name == "M_Rooftops.M_C_RooftopsMat_01") {
@@ -353,7 +360,10 @@ struct Cook {
             mat.texture_index = int(scene.textures.size());
             scene.textures.push_back(filename);
             info.rule = "emissive cloud and dome vertex gradient";
-        } else mat.texture_index = texture(info, mat.name);
+        } else {
+            mat.texture_index = texture(info, mat.name, ad);
+            if (ad.mask) info.rule = "UV1 billboard colour, dirt, metal and emissive";
+        }
         if (info.two_sided) mat.flags |= vita::kMaterialTwoSided;
         if (lit) mat.flags |= vita::kMaterialVertexLight;
         if (loi) {
@@ -411,7 +421,7 @@ struct Cook {
                 const int uv = info.uv_channel;
                 v.u = float_to_half((uv == 0 ? src.u : uv == 1 ? src.u2 : mesh->uv3.at(id)[0]) * info.uv_scale[0]);
                 v.v = float_to_half((uv == 0 ? src.v : uv == 1 ? src.v2 : mesh->uv3.at(id)[1]) * info.uv_scale[1]);
-                if (vertex) vertex_light(v, *light, id);
+                if (vertex) vertex_light(v, *light, id, emission.at(draw.material_index));
                 else if (light && light->type == MeLightMap::Type::Atlas) {
                     v.u2 = float_to_half(channel == 0 ? src.u : channel == 1 ? src.u2 : mesh->uv3.at(id)[0]);
                     v.v2 = float_to_half(channel == 0 ? src.v : channel == 1 ? src.v2 : mesh->uv3.at(id)[1]);
@@ -483,9 +493,8 @@ struct Cook {
             scene.bindings.push_back(std::move(binding));
         }
         if (light && light->type == MeLightMap::Type::Atlas) {
-            const int binding = pages.append(scene, *light, asset->path() + " UV" +
-                std::to_string(channel) + " " + obj->path(), first_vertex);
-            for (size_t j = first_draw; j < scene.draws.size(); ++j) scene.draws[j].lightmap_index = binding;
+            pages.bind_mesh(scene, *light, asset->path() + " UV" + std::to_string(channel) + " " + obj->path(),
+                            first_vertex, first_draw, emission);
             ++atlas_lit;
         }
         ++placed;

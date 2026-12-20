@@ -22,7 +22,7 @@ inline std::string asset_name(const Object* obj) {
     return obj->package->name() + "-" + std::to_string(obj->export_index + 1) + ".vtex";
 }
 
-inline void vertex_light(vita::SceneVertex& v, const MeLightMap& lm, size_t index) {
+inline void vertex_light(vita::SceneVertex& v, const MeLightMap& lm, size_t index, float emission = 0.f) {
     // SM3 FDirectionalVertexLightMapPolicy expands three packed FColors with
     // pow(x, 2.2). tex_vc_v/tex_f multiply in display space, so encode the
     // flat-normal contribution back to that space, retaining HDR headroom.
@@ -34,7 +34,7 @@ inline void vertex_light(vita::SceneVertex& v, const MeLightMap& lm, size_t inde
             linear += std::pow(std::max(0.0001f, value / 255.f), 2.2f) * lm.scales[p][c];
         }
         if (!std::isfinite(linear) || linear < 0) throw std::runtime_error("invalid vertex lighting");
-        color[c] = float_to_half(std::pow(linear / 3.f, 1.f / 2.2f));
+        color[c] = float_to_half(std::pow(linear / 3.f + emission, 1.f / 2.2f));
     }
     std::memcpy(reinterpret_cast<uint8_t*>(&v) + 16, color, sizeof color);
 }
@@ -51,6 +51,7 @@ class LightPages {
         float scales[3][3];
         int left, top, w, h;
         size_t binding;
+        float emission = 0.f;
     };
     struct Page {
         int x = 0, y = 0, row_height = 0;
@@ -129,6 +130,25 @@ public:
         return int(chart.binding);
     }
 
+    // E = D * amount. Add the amount to the linear irradiance, so that
+    // D * (light + amount) works even in shadow. A billboard shares the
+    // mesh's source chart with the frame, which must keep its own light.
+    void bind_mesh(vita::SceneData& scene, const MeLightMap& lm, const std::string& name,
+                   size_t first_vertex, size_t first_draw, const std::vector<float>& emission) {
+        const size_t first = charts_.size();
+        for (size_t j = first_draw; j < scene.draws.size(); ++j) {
+            auto& draw = scene.draws[j];
+            const float amount = emission.at(draw.material_index);
+            size_t k = first;
+            while (k < charts_.size() && charts_[k].emission != amount) ++k;
+            if (k == charts_.size()) {
+                append(scene, lm, name, first_vertex);
+                charts_.back().emission = amount;
+            }
+            draw.lightmap_index = int(charts_[k].binding);
+        }
+    }
+
     void bake(vita::SceneData& scene, const std::filesystem::path& dst) {
         std::stable_sort(charts_.begin(), charts_.end(), [](const Chart& a, const Chart& b) {
             return a.h > b.h;
@@ -167,6 +187,7 @@ public:
                         for (int k = 0; k < 3; ++k)
                             rgb[k] += chart.planes[p]->rgba[(sy * src.w + sx) * 4 + k] *
                                       chart.scales[p][k] / (3.f * 255.f);
+                    for (auto& c : rgb) c += chart.emission;
                     page.pixels[(page.y + y) * side + page.x + x] = encode_rgb9e5(rgb[0], rgb[1], rgb[2]);
                 }
             }
