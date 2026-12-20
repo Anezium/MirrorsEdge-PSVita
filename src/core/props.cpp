@@ -7,6 +7,7 @@
 // Copy operations are assignments into an already-valid destination: owned
 // storage in dst is released first, and dst == src is a no-op.
 #include "props.h"
+#include "removal_filter.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -23,35 +24,31 @@ static bool can_reference(PropKind kind) {
     }
 }
 
-void ReferenceCleaner::clear_property(const Property* p, uint8_t* value,
-                                      const std::unordered_set<Object*>& removed) {
-    const int32_t step = p->array_dim > 1 ? prop_element_stride(p) : 0;
-    for (int32_t i = 0; i < p->array_dim; ++i) {
-        uint8_t* v = value + size_t(i) * step;
-        switch (p->pk) {
+void ReferenceCleaner::append(Layout& out, const Property* field, size_t offset) {
+    if (!field || !can_reference(field->pk)) return;
+    const int32_t step = field->array_dim > 1 ? prop_element_stride(field) : 0;
+    for (int32_t i = 0; i < field->array_dim; ++i, offset += step) {
+        switch (field->pk) {
         case PropKind::Object: case PropKind::Component: case PropKind::Class:
-        case PropKind::Delegate: case PropKind::Interface: {
-            Object* o = nullptr;
-            std::memcpy(&o, v, sizeof o);
-            if (o && removed.count(o)) {
-                if (p->pk == PropKind::Delegate) std::memset(v, 0, sizeof(ScriptDelegate));
-                else if (p->pk == PropKind::Interface) std::memset(v, 0, sizeof(ScriptInterface));
-                else { o = nullptr; std::memcpy(v, &o, sizeof o); }
-            }
+            out.refs.push_back({offset, sizeof(Object*)});
             break;
-        }
+        case PropKind::Delegate:
+            out.refs.push_back({offset, sizeof(ScriptDelegate)});
+            break;
+        case PropKind::Interface:
+            out.refs.push_back({offset, sizeof(ScriptInterface)});
+            break;
         case PropKind::Struct:
-            clear(prop_struct_type(p), v, removed);
+            // Fixed subobjects share their owner's buffer. Flatten their
+            // offsets, including static arrays of structs, at layout time.
+            if (const auto* type = prop_struct_type(field))
+                for (auto* sub : type->all_props) append(out, sub, offset + sub->offset);
             break;
         case PropKind::Array: {
-            auto& a = *reinterpret_cast<ScriptArray*>(v);
-            if (a.num <= 0) break;
-            Property* inner = prop_inner(p);
+            const auto* inner = prop_inner(field);
             if (!inner || !can_reference(inner->pk)) break;
-            const int32_t stride = prop_element_stride(inner);
-            if (stride > 0)
-                for (int32_t j = 0; j < a.num; ++j)
-                    clear_property(inner, static_cast<uint8_t*>(a.data) + size_t(j)*stride, removed);
+            const auto stride = prop_element_stride(inner);
+            if (stride > 0) out.arrays.push_back({offset, inner, stride});
             break;
         }
         default: break;
@@ -59,18 +56,39 @@ void ReferenceCleaner::clear_property(const Property* p, uint8_t* value,
     }
 }
 
+void ReferenceCleaner::scan(const Layout& layout, uint8_t* value, const RemovalFilter& dead) {
+    // All supported reference records begin with the object pointer.
+    // Interfaces and delegates must also lose the rest of the record.
+    for (const auto& ref : layout.refs) {
+        Object* target;
+        std::memcpy(&target, value + ref.offset, sizeof target);
+        if (target && dead.contains(target)) std::memset(value + ref.offset, 0, ref.bytes);
+    }
+    for (const auto& field : layout.arrays) {
+        const auto& a = *reinterpret_cast<const ScriptArray*>(value + field.offset);
+        if (a.num <= 0 || !a.data) continue;
+        // Defer dynamic element layouts so a recursive TArray of its
+        // containing type terminates at the actual end of the data.
+        auto [it, inserted] = layouts_.try_emplace(field.inner);
+        if (inserted) append(it->second, field.inner, 0);
+        const auto& item = it->second;  // stays valid across nested rehashes
+        if (item.refs.empty() && item.arrays.empty()) continue;
+        for (int32_t i = 0; i < a.num; ++i)
+            scan(item, static_cast<uint8_t*>(a.data) + size_t(i) * field.stride, dead);
+    }
+}
+
+void ReferenceCleaner::clear(const Struct* s, uint8_t* value, const RemovalFilter& dead) {
+    if (!s || !value) return;
+    auto [it, inserted] = layouts_.try_emplace(s);
+    if (inserted)
+        for (const auto* p : s->all_props) append(it->second, p, p->offset);
+    scan(it->second, value, dead);
+}
+
 void ReferenceCleaner::clear(const Struct* s, uint8_t* value,
                              const std::unordered_set<Object*>& removed) {
-    if (!s || !value) return;
-    auto [it, inserted] = fields_.try_emplace(s);
-    if (inserted) {
-        for (const Property* p : s->all_props)
-            if (can_reference(p->pk)) it->second.push_back(p);
-    }
-    // Visiting nested types may rehash fields_. References to its values
-    // (unlike map iterators) remain valid across those insertions.
-    const auto& fields = it->second;
-    for (const Property* p : fields) clear_property(p, value + p->offset, removed);
+    clear(s, value, RemovalFilter(removed));
 }
 
 void struct_clear_references(const Struct* s, uint8_t* value,

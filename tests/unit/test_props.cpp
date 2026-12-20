@@ -662,6 +662,46 @@ TEST(props_gc_reuses_field_lists_without_caching_values) {
     CHECK(numbers[0] == 42 && numbers[1] == 0 && numbers[2] == 7);
 }
 
+TEST(props_gc_walks_static_struct_arrays_and_recursive_dynamic_children) {
+    Object actors[36];
+    struct Node { int32_t label; Object* target; ScriptArray children; };
+    struct Row { Object* marker; Node nodes[2]; };
+    Node leaf{4, &actors[7], {}};
+    Node branch[] = {{2, &actors[1], {&leaf, 1, 1}}, {3, &actors[34], {}}};
+    Row row{&actors[2], {{0, &actors[35], {}}, {1, &actors[0], {branch, 2, 2}}}};
+
+    ScriptStruct node;
+    node.kind = ObjKind::ScriptStruct;
+    node.props_size = sizeof(Node);
+    auto target = make_prop("Target", PropKind::Component, sizeof(Object*), offsetof(Node, target));
+    auto children = make_prop("Children", PropKind::Array, sizeof(ScriptArray), offsetof(Node, children));
+    auto element = make_prop("Element", PropKind::Struct, sizeof(Node), 0);
+    element.ref = &node;
+    children.ref = &element;
+    node.all_props = {&target, &children};
+    auto nodes = make_prop("Nodes", PropKind::Struct, sizeof(Node), offsetof(Row, nodes));
+    nodes.array_dim = 2;
+    nodes.ref = &node;
+    Class root;
+    root.all_props = {&nodes};
+
+    std::unordered_set<Object*> removed;
+    for (int i = 0; i < 32; ++i) removed.insert(&actors[i]);
+    ReferenceCleaner cleaner;
+    cleaner.clear(&root, reinterpret_cast<uint8_t*>(&row), removed);
+    CHECK(row.marker == &actors[2]);
+    CHECK(row.nodes[0].target == &actors[35] && !row.nodes[1].target);
+    CHECK(!branch[0].target && branch[1].target == &actors[34] && !leaf.target);
+    CHECK(leaf.label == 4 && branch[0].children.data == &leaf);
+    // Only the layout may be reused. Both array data and membership can change.
+    Node next{5, &actors[35], {}};
+    row.nodes[0].children = {&next, 1, 1};
+    row.nodes[1].target = &actors[1];
+    cleaner.clear(&root, reinterpret_cast<uint8_t*>(&row), {&actors[35]});
+    CHECK(!row.nodes[0].target && !next.target);
+    CHECK(row.nodes[1].target == &actors[1] && branch[1].target == &actors[34]);
+}
+
 TEST(props_gc_clears_nested_arrays_delegates_interfaces_and_static_refs) {
     Object dead, live;
     struct Values { Object* refs[2]; ScriptDelegate delegate; ScriptInterface iface; };

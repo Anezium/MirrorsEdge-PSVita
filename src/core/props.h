@@ -69,14 +69,23 @@ inline bool prop_requires_destroy(const Property* p) {
 void struct_copy(const Struct* s, uint8_t* dst, const uint8_t* src);
 void struct_destroy(const Struct* s, uint8_t* value);
 // GC reference fixup, including nested structs, arrays, interfaces and delegates.
-// Share the filtered field lists only within a single unload. They borrow
-// the linked metadata and must not survive a change of package set.
+// Build the reference layout once per type during a single unload. Layouts
+// borrow linked metadata and must not survive a change of package set.
+class RemovalFilter;
 class ReferenceCleaner {
 public:
+    void clear(const Struct* s, uint8_t* value, const RemovalFilter& dead);
     void clear(const Struct* s, uint8_t* value, const std::unordered_set<Object*>& removed);
 private:
-    void clear_property(const Property* p, uint8_t* value, const std::unordered_set<Object*>& removed);
-    std::unordered_map<const Struct*, std::vector<const Property*>> fields_;
+    struct Reference { size_t offset, bytes; };
+    struct Array { size_t offset; const Property* inner; int32_t stride; };
+    struct Layout {
+        std::vector<Reference> refs;
+        std::vector<Array> arrays;
+    };
+    static void append(Layout& out, const Property* field, size_t offset);
+    void scan(const Layout& layout, uint8_t* value, const RemovalFilter& dead);
+    std::unordered_map<const Object*, Layout> layouts_;
 };
 
 void struct_clear_references(const Struct* s, uint8_t* value,

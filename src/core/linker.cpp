@@ -9,6 +9,7 @@
 #include "activation_timing.h"
 #include "perf.h"
 #include "props.h"
+#include "removal_filter.h"
 #include "script.h"
 
 namespace amr {
@@ -1282,40 +1283,6 @@ MemoryReport Linker::memory_report() const {
 }
 
 
-namespace {
-
-// Most membership checks during an unload concern survivors. Use a 4 KiB
-// bit table to reject misses before probing the hash set. Only the exact set
-// may confirm a removal. Some VM objects have already been freed, so hash
-// the pointer values without reading the objects or their IDs.
-class RemovalFilter {
-public:
-    explicit RemovalFilter(const std::unordered_set<Object*>& objects)
-        : objects_(objects), bits_((1u << kSlotBits) / 32, 0) {
-        for (Object* o : objects_) {
-            const uint32_t i = slot(o);
-            bits_[i >> 5] |= 1u << (i & 31);
-        }
-    }
-
-    bool contains(Object* o) const {
-        const uint32_t i = slot(o);
-        return (bits_[i >> 5] & (1u << (i & 31))) && objects_.count(o);
-    }
-
-private:
-    static constexpr unsigned kSlotBits = 15;
-    static uint32_t slot(const Object* o) {
-        const uint32_t key = uint32_t(reinterpret_cast<uintptr_t>(o));
-        return (key * 0x9e3779b1u) >> (32 - kSlotBits);
-    }
-
-    const std::unordered_set<Object*>& objects_;
-    std::vector<uint32_t> bits_;
-};
-
-}  // namespace
-
 void PathIndex::remove(const std::unordered_set<Object*>& removed) {
     if (removed.empty() || entries_.empty()) return;
     const RemovalFilter dead(removed);
@@ -1401,7 +1368,7 @@ bool Linker::unload_package(const std::string& name, const std::unordered_set<Ob
     ReferenceCleaner cleaner;
     for (Object* o : objects_) {
         if (!o || dead.contains(o)) continue;
-        cleaner.clear(o->cls, o->props, removed);
+        cleaner.clear(o->cls, o->props, dead);
         if (dead.contains(o->outer)) o->outer = nullptr;
         if (o->archetype && dead.contains(o->archetype)) o->archetype = nullptr;
     }
@@ -1422,7 +1389,7 @@ bool Linker::unload_package(const std::string& name, const std::unordered_set<Ob
         walk_script(*s, visitor, nullptr);
         if (o->kind == ObjKind::ScriptStruct) {
             auto* ss = static_cast<ScriptStruct*>(o);
-            if (!ss->defaults.empty()) cleaner.clear(ss, ss->defaults.data(), removed);
+            if (!ss->defaults.empty()) cleaner.clear(ss, ss->defaults.data(), dead);
         }
     }
     const size_t free_start = free_object_ids_.size();

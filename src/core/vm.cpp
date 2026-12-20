@@ -2,6 +2,7 @@
 #include "actor_collision.h"
 #include "core_operators.h"
 #include "script_profile.h"
+#include "removal_filter.h"
 
 #include "perf.h"
 #include "ue_math.h"
@@ -2563,12 +2564,13 @@ std::unordered_set<Object*> Vm::unload_objects(const std::unordered_set<Object*>
     for (const auto& entry : unload_listeners_) entry.second(removed);
     for (Object* o : removed) forget_state(o);
     prop_addr = nullptr; prop = nullptr; prop_object = nullptr;
+    const RemovalFilter dead(removed);
     ReferenceCleaner cleaner;
     for (auto& o : created_) {
         if (removed.count(o.get())) {
             if (o->props) { struct_destroy(o->cls, o->props); std::free(o->props); o->props = nullptr; o->props_size = 0; }
         } else {
-            cleaner.clear(o->cls, o->props, removed);
+            cleaner.clear(o->cls, o->props, dead);
             if (removed.count(o->archetype)) o->archetype = nullptr;
         }
     }
