@@ -1675,6 +1675,7 @@ void tick_move(World& w, Object* pawn, float dt) {
     if (state == 4 || state == 5) advance_wall_run(w, pawn, active_move(w, pawn), dt);
     if (state == 3) advance_shimmy(w, pawn, active_move(w, pawn), dt);
     if (state == 6) advance_wall_climb(w, pawn, active_move(w, pawn), dt);
+    if (state == 61) me_advance_coil(w, pawn, active_move(w, pawn), dt);
 }
 
 void tick_precise_rotation(World& w, Object* pawn, Object* move, float dt) {

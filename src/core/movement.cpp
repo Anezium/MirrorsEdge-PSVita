@@ -2113,6 +2113,23 @@ bool predict_jump_landing(World& world, Object* pawn, Object* move, float dt) {
 
 void alice_lockon_walking_tail(World& w, Object* pawn) { lockon_walking_tail(w, pawn); }
 
+void me_advance_coil(World& w, Object* pawn, Object* move, float dt) {
+    // TdMove_Coil::PrePerformPhysics (0x0120bf70). Consume a full step
+    // even on the last tick or under a ceiling. Falling still integrates
+    // the original velocity after this independent MoveActor sweep.
+    const float left = w.get_float(move, "HeightBoostLeft");
+    if (!(left > 0.f)) return;
+    const float duration = w.get_float(move, "HeightBoostDuration");
+    if (!(duration > 0.f)) return;
+    const Vec3 delta{0, 0, w.get_float(move, "TotalHeightBoost") / duration * dt};
+    w.set_float(move, "HeightBoostLeft", left - delta.z);
+    const Vec3 start = w.get_vec(pawn, "Location");
+    SweepHit hit;
+    auto* cw = w.get_bool(pawn, "bCollideWorld") ? movement_collision_for(start) : nullptr;
+    const bool blocked = trace_move(w, cw, pawn, start, delta, pawn_shape(w, pawn), &hit);
+    if (w.is_live(pawn)) w.set_vec(pawn, "Location", blocked ? hit.location : vadd(start, delta));
+}
+
 bool me_check_valid_floor(World& w, Object* pawn, Vec3 direction, Vec3 normal, bool slide) {
     // GOG TdPlayerPawn::CheckValidFloor (0x12b6ac0) checks along and
     // across travel. Velocity can be zero when SlideOffLedge retries.

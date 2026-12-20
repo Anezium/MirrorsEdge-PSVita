@@ -242,6 +242,80 @@ TEST(me_parkour_sp00_jump_trajectories) {
         for (int ticks : {0, hz / 2, 2 * hz}) check_sp00_arc(hz, ticks, data, alc);
 }
 
+static void check_coil_boost(const char* data, const char* alc, int hz, bool ceiling) {
+    MeRuntime runtime;
+    if (!runtime.boot(data, "INT", [](const auto&) {}, MeRuntime::Use::PrepareWorld))
+        throw std::runtime_error("SP00 coil boot failed");
+    MeWorld session(runtime);
+    std::string why;
+    if (!session.prepare(alc, why)) throw std::runtime_error(why);
+    const auto game = session.start();
+    auto& w = session.world;
+    auto* pawn = game.pawn;
+    if (!pawn || !game.error.empty()) throw std::runtime_error("SP00 coil start failed");
+    auto* move = apt::property(pawn, "Moves").element(61).object();
+    CHECK(move);
+    if (!move) return;
+    auto pos = [&] { return w.get_vec(pawn, "Location"); };
+    auto feet = [&] { return pos().z - actor_shape(w, pawn).half_extent.z; };
+    PadSample pad{};
+    pad.dt = 1.f / hz;
+    auto step = [&](int count, uint32_t buttons) {
+        pad.buttons = buttons;
+        for (int i = 0; i < count; ++i) CHECK(session.tick_pad(pad));
+    };
+    step(hz, 0);
+    pad.ly = 0;
+    step(hz / 2, 0);
+    const float ground = feet();
+    step(hz / 5, MeL1);
+    CHECK(w.get_byte(pawn, "MovementState") == 11);
+    const float rise = 240.f * pad.dt;
+    const int count = hz == 30 ? 8 : 15;
+    step(1, MeL1 | MeL2);
+    CHECK(w.get_byte(pawn, "MovementState") == 61);
+    CHECK_NEAR(w.get_float(move, "HeightBoostLeft"), 60.f - rise, .001f);
+    if (ceiling) {
+        GeometryCollisionWorld barrier;
+        const auto start = pos();
+        const float gap = 2.f;
+        barrier.geometry.add_box({start.x, start.y, start.z + actor_shape(w, pawn).half_extent.z + gap + 5},
+                                 {90, 90, 5});
+        barrier.geometry.finalize();
+        struct Restore {
+            CollisionWorld* prev = collision_world();
+            ~Restore() { set_collision_world(prev); }
+        } restore;
+        set_collision_world(&barrier);
+        const float vz = w.get_vec(pawn, "Velocity").z;
+        me_tick_player_move(w, pawn, pad.dt);
+        CHECK(pos().z > start.z && pos().z <= start.z + gap + .001f);
+        CHECK_NEAR(w.get_float(move, "HeightBoostLeft"), 60.f - rise * 2, .001f);
+        CHECK_NEAR(w.get_vec(pawn, "Velocity").z, vz, .001f);
+        return;
+    }
+    // The final step spends a full tick, even if the remaining rise is smaller.
+    for (int i = 1; i <= count + 2; ++i) {
+        if (i > 1) step(1, MeL2);
+        const float t = (hz / 5 + i) * pad.dt;
+        const float boost = std::min(i, count) * rise;
+        CHECK_NEAR(w.get_float(move, "HeightBoostLeft"), 60.f - boost, .001f);
+        CHECK_NEAR(feet() - ground, t * (630.f - 800.f * t) + boost, .02f);
+        CHECK_NEAR(w.get_vec(pawn, "Velocity").z, 630.f - 1600.f * t, .1f);
+    }
+    CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
+}
+
+TEST(me_parkour_sp00_coil_boost) {
+    const auto* data = std::getenv("ME_SP00_DATA");
+    const auto* alc = std::getenv("ME_SP00_ALC");
+    if (!data && !alc) return;
+    CHECK(data && alc);
+    if (data && alc)
+        for (int hz : {30, 60})
+            for (bool ceiling : {false, true}) check_coil_boost(data, alc, hz, ceiling);
+}
+
 enum class AirTurnExit { Stand, RollBack, RollOffRoof };
 
 static void check_sp00_air_turn(const char* data, const char* alc, int hz, AirTurnExit exit) {
@@ -1322,10 +1396,11 @@ static void check_playable_story_roof(const char* data, const char* stage, int h
 
     // The first pass uses the pawn just respawned by gameplay. Later runs
     // use the same checkpoint reload path as the pause menu.
-    struct Run { int side; bool roll; };
-    const Run runs[] = {{1, false}, {-1, false}, {0, false}, {0, true}};
-    for (auto [side, roll] : runs) {
-        if (side != 1 && !session.reload_last_checkpoint())
+    struct Run { int side; bool roll; int tuck; };
+    const Run runs[] = {{1, false, 0}, {-1, false, 0}, {0, false, 0}, {0, true, 0},
+                        {1, false, 6}, {-1, false, 10}};
+    for (auto [side, roll, tuck] : runs) {
+        if ((side != 1 || tuck) && !session.reload_last_checkpoint())
             throw std::runtime_error("SP01 checkpoint reload failed");
         settle();
         auto* runner = current();
@@ -1347,12 +1422,16 @@ static void check_playable_story_roof(const char* data, const char* stage, int h
             // Both side lanes run up two ramps. Jump off the second crest
             // to clear the fence. The right lane lands later, so release
             // and press Jump again on the ground to vault the next obstacle.
-            if (side && recovered && ramp_jump < 0 && progress(location()) >= 3872.f) {
+            if (side && recovered && ramp_jump < 0 && (tuck ? location().x <= 15522.f : progress(location()) >= 3872.f)) {
                 CHECK(location().z > 7560.f);
                 CHECK(std::hypot(velocity().x, velocity().y) > 400.f);
                 ramp_jump = i;
             }
             if (ramp_jump >= 0 && i < ramp_jump + 15 * scale) pad.buttons = MeL1;
+            // Two early takeoffs reported on the second ramp. The runner
+            // tucks six or ten 30 Hz frames later and clears the high mesh.
+            if (tuck && ramp_jump >= 0 && i >= ramp_jump + tuck * scale && !fence)
+                pad.buttons |= MeL2;
             if (side && fence && vault_press < 0 && progress(location()) > 4550.f &&
                 move() == 1 && pawn_movement_info(runner).on_floor) vault_press = i;
             if (vault_press >= 0 && i < vault_press + 12 * scale) pad.buttons = MeL1;
@@ -1402,6 +1481,7 @@ static void check_playable_story_roof(const char* data, const char* stage, int h
                 recovered = progress(pos) > 2900.f;
             }
             if (i == ramp_jump) CHECK(state == 11);
+            if (tuck && ramp_jump >= 0 && i == ramp_jump + tuck * scale) CHECK(state == 61);
             if (ramp_jump >= 0 && pos.x < 15060.f) fence = true;
             if (vault_press >= 0 && state == 9) vaulted = true;
             if (vaulted && state == 1 && progress(pos) > 5000.f && !w.get_byte(pc, "bIgnoreMoveInput")) break;

@@ -21,6 +21,7 @@ float me_slide_friction(World& world, Object* pawn);
 void me_offset_mesh_xy(World& world, Object* pawn, Vec3 offset, bool world_space);
 void me_tick_pawn_special(World& world, Object* pawn, float dt);
 void me_tick_player_move(World& world, Object* pawn, float dt);
+void me_advance_coil(World& world, Object* pawn, Object* move, float dt);
 void me_tick_bot_move(World& world, Object* pawn, float dt);
 
 // ME-only mask; L2 and R2 are logical triggers, not physical Vita key codes.
