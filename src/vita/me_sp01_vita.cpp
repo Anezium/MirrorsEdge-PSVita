@@ -540,17 +540,6 @@ bool Sp01VitaCharacters::capture(World& w) {
         NpcRig& rig = npc_rigs_[size_t(row.mesh)];
         auto* live_tree = component_mesh(w, row.component) ? animtree_runtime(w, row.component) : nullptr;
         const SkelMesh* live_mesh = live_tree ? live_tree->mesh() : nullptr;
-        if (!runtime.mesh_reset && live_mesh && !cooked_skeleton_matches(cooked, *live_mesh)) {
-            // Factory pawns spawn with the class-default Fixer mesh before
-            // SetupTemplate swaps in the cop/SWAT mesh. If that script swap
-            // happened after the first animation tick, the cached tree still
-            // holds the old 108-bone mesh; reinitialise it once against the
-            // component's current mesh instead of permanently falling back.
-            runtime.mesh_reset = true;
-            animtree_reset_component(w, row.component);
-            live_tree = animtree_runtime(w, row.component);
-            live_mesh = live_tree ? live_tree->mesh() : nullptr;
-        }
         if (live_tree && live_mesh && cooked_skeleton_matches(cooked, *live_mesh) &&
             live_tree->render_bones(&runtime.pose) && runtime.pose.size() == cooked.bones.size()) {
             runtime.component_pose = true;

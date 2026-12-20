@@ -110,12 +110,14 @@ void set_name(Object* o, const char* name, Name n) {
     if (Property* p = prop(o, name))
         if (p->pk == PropKind::Name && o->props) std::memcpy(o->props + p->offset, &n, sizeof n);
 }
-Object* get_object(Object* o, const char* name) {
-    Property* p = prop(o, name);
+Object* read_object(Object* o, const Property* p) {
     Object* v = nullptr;
     if (p && (p->pk == PropKind::Object || p->pk == PropKind::Component) && o->props)
         std::memcpy(&v, o->props + p->offset, sizeof v);
     return v;
+}
+Object* get_object(Object* o, const char* name) {
+    return read_object(o, prop(o, name));
 }
 void set_object(Object* o, const char* name, Object* v) {
     if (Property* p = prop(o, name))
@@ -885,6 +887,7 @@ struct AnimTreeRuntime::Impl {
     Object* component = nullptr;
     Object* owner = nullptr;
     Object* mesh_object = nullptr;
+    Property* bot_mesh_prop = nullptr;
     Object* tree_root = nullptr;
     MeshEntry* mesh_entry = nullptr;
     MeshEntry* alternate_reference = nullptr;
@@ -1167,11 +1170,10 @@ bool init_graph(AnimTreeRuntime::Impl* im) {
     return true;
 }
 
-bool init_runtime(AnimTreeRuntime::Impl* im) {
-    if (im->init_done) return im->init_ok;
-    im->init_done = true;
-    if (!im->component) return false;
-    im->mesh_object = get_object(im->component, "SkeletalMesh");
+bool bind_skeleton(AnimTreeRuntime::Impl* im, Object* mesh) {
+    im->mesh_object = mesh;
+    im->mesh_entry = nullptr;
+    im->alternate_reference = nullptr;
     if (!im->mesh_object) return false;
     if (!ensure_mesh(*im->anim_cache, im->mesh_object, &im->mesh_entry)) {
         if (!im->mesh_object->package || !im->mesh_object->package->released())
@@ -1198,6 +1200,28 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
             entry->mesh.bones.size() == im->mesh_entry->mesh.bones.size())
             im->alternate_reference = entry;
     }
+    return true;
+}
+
+bool init_runtime(AnimTreeRuntime::Impl* im) {
+    if (im->init_done) {
+        // The patrol factory builds its animation tree on the default body.
+        // SetupTemplate can then install a different skeleton without changing
+        // the graph. Rebind tracks on the simulation side, keeping live slots,
+        // notify times and blends even if the pawn has never been in view.
+        if (im->bot_mesh_prop) {
+            Object* mesh = read_object(im->component, im->bot_mesh_prop);
+            if (mesh != im->mesh_object) {
+                std::fill(im->sequence_entries.begin(), im->sequence_entries.end(), nullptr);
+                im->local_pose.clear();
+                im->particle_bones_current = im->skinned_valid = im->has_root_motion = false;
+                im->pose_pending = im->init_ok = bind_skeleton(im, mesh);
+            }
+        }
+        return im->init_ok;
+    }
+    im->init_done = true;
+    if (!im->component || !bind_skeleton(im, get_object(im->component, "SkeletalMesh"))) return false;
     if (!init_graph(im)) return false;
     im->td_player = im->world->linker().profile() == GameProfile::MirrorsEdge &&
                     class_is(im->owner, "TdPlayerPawn") &&
@@ -1208,6 +1232,7 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
                       im->component == get_object(im->owner, "Mesh3p");
     im->td_bot = im->world->linker().profile() == GameProfile::MirrorsEdge &&
                  class_is(im->owner, "TdBotPawn") && !class_is(im->owner, "TdBotPawn_Tutorial");
+    if (im->td_bot) im->bot_mesh_prop = prop(im->component, "SkeletalMesh");
     build_seq_associations(*im->anim_cache, im->component);
     for (size_t ni = 0; ni < im->nodes.size(); ++ni) {
         Object* n = im->nodes[ni];

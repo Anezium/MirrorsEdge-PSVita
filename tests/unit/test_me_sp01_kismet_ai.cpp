@@ -8,6 +8,7 @@
 #include <cstring>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "core/animtree.h"
 #include "core/kismet.h"
@@ -16,6 +17,7 @@
 #include "core/me_navigation.h"
 #include "core/me_sp01.h"
 #include "core/particle_source.h"
+#include "core/skelmesh.h"
 #include "test.h"
 
 using namespace amr;
@@ -555,6 +557,10 @@ TEST(me_sp01_bot_animation_actions_wait_for_the_cast) {
             auto* tree = slot ? animtree_runtime_for_object(w, slot) : nullptr;
             auto* seq = tree ? tree->custom_sequence(slot) : nullptr;
             CHECK(seq && w.get_bool(seq, "bPlaying"));
+            // SetupTemplate replaces the factory's default body. Even a bot
+            // that has never been drawn must animate on the assigned skeleton.
+            auto* mesh = w.get_object(w.get_object(pawn, "Mesh3p"), "SkeletalMesh");
+            CHECK(mesh && tree && tree->mesh() && tree->mesh() == animtree_cached_mesh(w.linker(), mesh));
             CHECK(tree && tree->played_animation(slot) == w.get_name(pt2(w, take.action), "AnimationName"));
             CHECK_EQ(w.get_byte(pawn, "MovementState"), 74);
             auto* move = apt::property(pawn, "Moves").element(74).object();
@@ -562,6 +568,30 @@ TEST(me_sp01_bot_animation_actions_wait_for_the_cast) {
             CHECK(w.get_bool(pawn, "bIsUsingRootMotion"));
             CHECK(!w.get_bool(pawn, "bCollideWorld"));
             CHECK(!w.get_bool(pawn, "bBlockActors"));
+        }
+        // Change just the mesh while a clip is already in flight. Resolving
+        // both sets of bones must leave that clip and its end callback intact.
+        auto* patrol = actor(8524);
+        auto* body = w.get_object(patrol, "Mesh3p");
+        auto* assigned = w.get_object(body, "SkeletalMesh");
+        auto* other = w.get_object(w.get_object(actor(8421), "Mesh3p"), "SkeletalMesh");
+        auto* slot = w.get_object(patrol, "CustomCannedNode3p");
+        auto* tree = animtree_runtime(w, body);
+        auto* playing = tree ? tree->custom_sequence(slot) : nullptr;
+        CHECK(playing && assigned && other && assigned != other);
+        if (playing && assigned && other) {
+            const float cursor = w.get_float(playing, "CurrentTime");
+            CHECK(cursor > 0.f);
+            for (auto* mesh : {other, assigned}) {
+                w.set_object(body, "SkeletalMesh", mesh);
+                CHECK(tree->mesh() == animtree_cached_mesh(w.linker(), mesh));
+                std::vector<BoneXform> pose;
+                CHECK(tree->component_bones(&pose));
+                CHECK(!pose.empty() && tree->mesh() && pose.size() == tree->mesh()->bones.size());
+                CHECK(tree->custom_sequence(slot) == playing);
+                CHECK_NEAR(w.get_float(playing, "CurrentTime"), cursor, .000001f);
+                CHECK(w.get_bool(playing, "bCauseActorAnimEnd"));
+            }
         }
         ticks(2 * hz);
         CHECK_EQ(patrol_ends, 0);

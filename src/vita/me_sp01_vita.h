@@ -137,7 +137,6 @@ private:
         double next_capture = 0;
         bool selected = false;
         bool component_pose = false;
-        bool mesh_reset = false;
     };
 
     std::vector<NpcRig> npc_rigs_;
