@@ -1068,7 +1068,7 @@ TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
         spawned_bots += bot_class && actor->is_a(bot_class) ? 1 : 0;
         spawned_helicopters += helicopter_class && actor->is_a(helicopter_class) ? 1 : 0;
     }
-    CHECK_EQ(spawned_bots, 25u);
+    CHECK_EQ(spawned_bots, 18u);  // recycled officers retain their actor and display slot
     CHECK_EQ(spawned_helicopters, 1u);
 
     // The animation clock advances while an off-camera patrol has no

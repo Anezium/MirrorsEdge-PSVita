@@ -262,7 +262,11 @@ private:
     void deactivate(Object* op);
     void actor_factory_activated(Object* op, int input_index);
     bool actor_factory_update(Object* op, float dt, bool* produced_output);
-    Object* factory_create_actor(Object* factory, const Vec3& loc, const Rot3& rot, Object* op);
+    Object* td_factory_team(Object* op);
+    Object* take_recycle_bot(Object* op, Class*& template_class);
+    Object* factory_create_actor(Object* factory, const Vec3& loc, const Rot3& rot, Object* op,
+                                 bool& recycled);
+    void td_spawn_published(Object* op, Object* pawn, bool recycled);
     void ai_move_to_actor_activated(Object* op, int input_index);
     bool ai_move_to_actor_update(Object* op, float dt, bool* produced_output);
     void td_play_sound_activated(Object* op, int input_index);

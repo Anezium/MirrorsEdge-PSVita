@@ -3444,6 +3444,7 @@ bool Kismet::actor_factory_update(Object* op, float dt, bool* produced_output) {
         }
     }
     Object* spawned = nullptr;
+    bool recycled = false;
     bool fired_fallback = false;
     int32_t idx = int_field(world_, op, "LastSpawnIdx");
     for (size_t count = 0; count < points.size() && !spawned; ++count) {
@@ -3453,7 +3454,7 @@ bool Kismet::actor_factory_update(Object* op, float dt, bool* produced_output) {
         set_int_field(world_, op, "CurrentSpawnIdx", idx);
         const Vec3 loc = world_.get_vec(point, "Location");
         const Rot3 rot = world_.get_rot(point, "Rotation");
-        spawned = factory_create_actor(factory, loc, rot, op);
+        spawned = factory_create_actor(factory, loc, rot, op, recycled);
         if (!spawned) {
             trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " failed to spawn at " +
                   names().str(point->name));
@@ -3493,10 +3494,109 @@ bool Kismet::actor_factory_update(Object* op, float dt, bool* produced_output) {
     const bool done = int_field(world_, op, "SpawnedCount") >= int_field(world_, op, "SpawnCount");
     if (done && !fired_fallback && activate_named_output_link(op, "Finished") && produced_output)
         *produced_output = true;
+    if (spawned && factory->cls && factory->cls->path() == "TdGame.TdActorFactoryAI")
+        td_spawn_published(op, spawned, recycled);
     return done;
 }
 
-Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot3& rot, Object* op) {
+// PC 0125B82D. A recycle link is a single-use input, including a rejected
+// candidate. Health does not determine eligibility. RecycleBot itself has
+// separate provisions for a corpse and for a living pawn with inventory.
+Object* Kismet::take_recycle_bot(Object* op, Class*& template_class) {
+    const auto desc = "RecycleBot " + std::to_string(int_field(world_, op, "SpawnedCount") + 1);
+    auto vars = named_variables(op, desc.c_str());
+    if (vars.empty()) return nullptr;
+    auto* var = vars.front();
+    if (!kprop(var, KObjValue)) var = resolve_named(var);
+    if (!var || !kprop(var, KObjValue)) return nullptr;
+    auto* pawn = kobject(var, KObjValue);
+    kset_object(var, KObjValue, nullptr);
+    if (template_class && template_class == lk_.find_class("TdGame.AITemplate_Default"))
+        template_class = lk_.find_class("TdGame.AITemplate_Assault");
+    if (!template_class || !pawn || !pawn->is_a(lk_.find_class("TdGame.TdBotPawn")) ||
+        !world_.is_live(pawn)) return nullptr;
+    auto* ctrl = world_.get_object(pawn, "myController");
+    if (!world_.is_live(ctrl)) return nullptr;
+    auto* tmpl = world_.get_object(ctrl, "myTemplate");
+    return tmpl && tmpl->cls == template_class ? pawn : nullptr;
+}
+
+// Linked teams are shared by identity of the SeqVar_AITeam. Two variables
+// can have the same display name (e.g. Pusher_Cops). An unlinked story
+// factory owns a private team for all the pawns it spawns.
+Object* Kismet::td_factory_team(Object* op) {
+    auto* team = world_.get_object(op, "Team");
+    if (!world_.is_live(team)) {
+        Object* var = nullptr;
+        for (auto* candidate : named_variables(op, "Team")) {
+            if (candidate && candidate->is_a(lk_.find_class("TdGame.SeqVar_AITeam"))) {
+                var = candidate;
+                break;
+            }
+        }
+        team = world_.get_object(var, "Team");
+        if (!world_.is_live(team)) {
+            std::string why;
+            team = world_.spawn(lk_.find_class("TdGame.AITeam"), nullptr, Name{}, {}, {}, nullptr, &why);
+            if (!team) {
+                stop(op, "Td team spawn refused: " + why);
+                return nullptr;
+            }
+            if (var) {
+                world_.set_object(var, "Team", team);
+                world_.set_byte(team, "Side", world_.get_byte(var, "Side"));
+                auto* name = world_.prop_of(team, "TeamName");
+                if (name && name->pk == PropKind::Str)
+                    str_set(*reinterpret_cast<ScriptArray*>(team->props + name->offset),
+                            str_field(world_, var, "TeamName"));
+            }
+        }
+        world_.set_object(op, "Team", team);
+    }
+    return team;
+}
+
+static bool td_spawn_flag(World& w, Object* actor, const char* method, bool value) {
+    return w.event_parms(actor, method, [&](Function* fn, uint8_t* parms) {
+        for (auto* p : fn->own_props) {
+            if ((p->prop_flags & CPF_Parm) && !(p->prop_flags & CPF_ReturnParm) && p->pk == PropKind::Bool) {
+                bool_set(p, parms + p->offset, value);
+                return;
+            }
+        }
+    });
+}
+
+void Kismet::td_spawn_published(Object* op, Object* pawn, bool recycled) {
+    auto* ctrl = world_.get_object(pawn, "Controller");
+    if (!world_.call_with_object(op, names().make("OnSpawn"), pawn, "OnSpawn"))
+        stop(op, "SeqAct_TdActorFactory.OnSpawn failed");
+
+    if (ctrl && world_.get_bool(op, "bSeePlayerOnSpawn")) {
+        Object* player_pawn = nullptr;
+        if (auto* player = world_.local_player())
+            player_pawn = world_.get_object(player->controller(), "Pawn");
+        if (player_pawn) {
+            if (ctrl->is_a(lk_.find_class("TdGame.TdAI_Tutorial"))) {
+                if (!world_.get_object(ctrl, "Team") &&
+                    !world_.call_with_object(ctrl, names().make("SetEnemy"), player_pawn, "SetEnemy"))
+                    stop(op, "TdAI_Tutorial.SetEnemy failed");
+                world_.call_with_object(ctrl, names().make("SeePlayer"), player_pawn, "SeePlayer");
+            } else {
+                world_.call_with_object(ctrl, names().make("ExposePlayer"), player_pawn, "ExposePlayer");
+            }
+        }
+    }
+    if (ctrl && world_.get_bool(op, "SpawnIntoKismetState"))
+        world_.event(ctrl, "WaitForKismetCommand");
+    if (!recycled && ctrl && !ctrl->is_a(lk_.find_class("TdGame.TdAI_Tutorial"))) {
+        td_spawn_flag(world_, pawn, "SetPawnRunnerVision", world_.get_bool(op, "bUseRunnerVision"));
+        world_.event(ctrl, "UpdateDifficultyLevel");
+    }
+}
+
+Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot3& rot, Object* op,
+                                     bool& recycled) {
     const std::string fcls = factory->cls ? factory->cls->path() : std::string("?");
     const bool td_ai = fcls == "TdGame.TdActorFactoryAI";
     const bool td_heli = fcls == "TdGame.TdActorFactoryHelicopter";
@@ -3522,24 +3622,6 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
             }
         });
     };
-    auto append_unique_object = [](Object* owner, const char* name, Object* value) {
-        if (!owner || !owner->props || !value) return;
-        Property* p = owner->cls ? owner->cls->find_prop(names().make(name)) : nullptr;
-        if (!p || p->pk != PropKind::Array) return;
-        Property* inner = prop_inner(p);
-        const int32_t es = inner ? prop_element_stride(inner) : 0;
-        auto* arr = reinterpret_cast<ScriptArray*>(owner->props + p->offset);
-        if (!inner || inner->pk != PropKind::Object || es <= 0) return;
-        for (int32_t i = 0; arr->data && i < arr->num; ++i) {
-            Object* at = nullptr;
-            std::memcpy(&at, static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es), sizeof at);
-            if (at == value) return;
-        }
-        const int32_t at = arr->num;
-        array_resize(*arr, at + 1, es);
-        std::memcpy(static_cast<uint8_t*>(arr->data) + size_t(at) * size_t(es), &value, sizeof value);
-    };
-
     if (td_ai || td_heli) {
         auto class_from_path = [&](const std::string& path) -> Class* {
             if (path.empty()) return nullptr;
@@ -3550,60 +3632,92 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
             return lk_.find_class(path);
         };
         Object* tmpl = nullptr;
+        Object* pawn = nullptr;
         if (td_ai) {
             Object* template_class_obj = object_ref(world_, op, "BotTemplate");
             if (!template_class_obj) template_class_obj = object_ref(world_, factory, "Template");
             Class* template_cls = template_class_obj && template_class_obj->kind == ObjKind::Class
                                       ? static_cast<Class*>(template_class_obj)
                                       : nullptr;
-            tmpl = object_ref(world_, factory, "LastTemplate");
+            pawn = take_recycle_bot(op, template_cls);
+            recycled = pawn != nullptr;
+            tmpl = recycled ? world_.get_object(world_.get_object(pawn, "myController"), "myTemplate")
+                            : object_ref(world_, factory, "LastTemplate");
             if (template_cls && (!tmpl || tmpl->cls != template_cls)) {
                 tmpl = vm_.new_object(template_cls, factory, template_cls->name);
                 tmpl->outer = factory;
                 world_.set_object(factory, "LastTemplate", tmpl);
             }
         }
-        Class* actor_cls = nullptr;
-        if (td_ai) {
-            if (tmpl) actor_cls = class_from_path(str_field(world_, tmpl, "PawnClass"));
-            if (!actor_cls) actor_cls = class_field(factory, "PawnClass");
-            if (!actor_cls) actor_cls = class_field(factory, "NewActorClass");
-        } else {
-            actor_cls = class_field(factory, "VehicleClass");
-            if (!actor_cls) actor_cls = class_field(factory, "NewActorClass");
-        }
-        if (!actor_cls) {
-            stop(op, "Td actor factory has no actor class");
-            return nullptr;
-        }
-        std::string why;
-        Object* pawn = world_.spawn(actor_cls, nullptr, Name{}, loc, rot, nullptr, &why);
-        if (!pawn) {
-            stop(op, "Td actor spawn refused: " + why);
-            log_once("factory-spawn:" + actor_cls->path(), "Kismet actor factory: spawning " +
-                                                              actor_cls->path() + " was refused (" + why + ")");
-            return nullptr;
-        }
-        trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " spawn " + pawn->path() +
-              " class " + pawn->cls->path() +
-              format_string(" at (%.2f, %.2f, %.2f) yaw %d", double(loc.x), double(loc.y),
-                            double(loc.z), int(rot.yaw)));
-        spawned_.push_back({pawn, nullptr});
-
-        Object* ctrl = nullptr;
         Class* ctrl_cls = nullptr;
         if (td_ai && tmpl) ctrl_cls = class_from_path(str_field(world_, tmpl, "ControllerClass"));
         if (!ctrl_cls) ctrl_cls = class_field(factory, "ControllerClass");
-        if (ctrl_cls) ctrl = world_.spawn(ctrl_cls, nullptr, Name{}, loc, rot, nullptr, &why);
-        if (!ctrl) {
-            stop(op, ctrl_cls ? "Td controller spawn refused: " + why
-                              : "Td actor factory has no ControllerClass");
+        // The training controller uses its own explicit player/focus setup.
+        const bool tutorial = ctrl_cls && ctrl_cls->cdo &&
+                              ctrl_cls->cdo->is_a(lk_.find_class("TdGame.TdAI_Tutorial"));
+        Object* team = td_ai && tmpl && !tutorial ? td_factory_team(op) : nullptr;
+        Object* ctrl = nullptr;
+        if (recycled) {
+            ctrl = world_.get_object(pawn, "myController");
+            // PC 012584C2. Reuse the controller, weapon and template. The
+            // old death delegate must run before OnSpawn replaces it.
+            // TdAIController.Possess appends a fresh manager row before
+            // calling Super. Retire the existing registration together with
+            // its pathfinding data and update cursors, including on same-pawn
+            // possession where Super has no old pawn to detach.
+            if (auto* manager = world_.get_object(ctrl, "AIManager")) {
+                const auto registered = object_array(world_, manager, "AIControllers");
+                if (std::find(registered.begin(), registered.end(), ctrl) != registered.end() &&
+                    !world_.call_with_object(manager, names().make("RemoveBot"), ctrl, "RemoveBot"))
+                    stop(op, "Td manager could not retire previous possession");
+            }
+            if (!possess(ctrl, pawn) || !world_.event(pawn, "RecycleBot"))
+                stop(op, "Td factory bot recycle failed");
+            td_spawn_flag(world_, pawn, "SetChaseAI", world_.get_bool(op, "bChaseAI"));
+            actor_checked_far_move(world_, pawn, loc);
+            world_.set_rot(pawn, "Rotation", rot);
+            td_spawn_flag(world_, pawn, "SetPawnRunnerVision", world_.get_bool(op, "bUseRunnerVision"));
+            world_.event(ctrl, "UpdateDifficultyLevel");
+            trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " recycle " + pawn->path());
         } else {
-            trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " controller " +
-                  ctrl->path() + " class " + ctrl_cls->path() + " Possess " + pawn->path());
-            spawned_.back().controller = ctrl;
-            if (!possess(ctrl, pawn)) stop(op, "Td factory controller Possess failed");
-            world_.associate_spawned_controller(pawn, ctrl);
+            Class* actor_cls = nullptr;
+            if (td_ai) {
+                if (tmpl) actor_cls = class_from_path(str_field(world_, tmpl, "PawnClass"));
+                if (!actor_cls) actor_cls = class_field(factory, "PawnClass");
+                if (!actor_cls) actor_cls = class_field(factory, "NewActorClass");
+            } else {
+                actor_cls = class_field(factory, "VehicleClass");
+                if (!actor_cls) actor_cls = class_field(factory, "NewActorClass");
+            }
+            if (!actor_cls) {
+                stop(op, "Td actor factory has no actor class");
+                return nullptr;
+            }
+            std::string why;
+            pawn = world_.spawn(actor_cls, nullptr, Name{}, loc, rot, nullptr, &why);
+            if (!pawn) {
+                stop(op, "Td actor spawn refused: " + why);
+                log_once("factory-spawn:" + actor_cls->path(), "Kismet actor factory: spawning " +
+                                                                  actor_cls->path() + " was refused (" + why + ")");
+                return nullptr;
+            }
+            trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " spawn " + pawn->path() +
+                  " class " + pawn->cls->path() +
+                  format_string(" at (%.2f, %.2f, %.2f) yaw %d", double(loc.x), double(loc.y),
+                                double(loc.z), int(rot.yaw)));
+            spawned_.push_back({pawn, nullptr});
+
+            if (ctrl_cls) ctrl = world_.spawn(ctrl_cls, nullptr, Name{}, loc, rot, nullptr, &why);
+            if (!ctrl) {
+                stop(op, ctrl_cls ? "Td controller spawn refused: " + why
+                                  : "Td actor factory has no ControllerClass");
+            } else {
+                trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " controller " +
+                      ctrl->path() + " class " + ctrl_cls->path() + " Possess " + pawn->path());
+                spawned_.back().controller = ctrl;
+                if (!possess(ctrl, pawn)) stop(op, "Td factory controller Possess failed");
+                world_.associate_spawned_controller(pawn, ctrl);
+            }
         }
 
         if (td_ai) {
@@ -3612,7 +3726,8 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
                 log_once("factory-template:" + op->path(),
                          "Kismet Td actor factory: no BotTemplate object could be created; pawn and "
                          "controller template setup is skipped");
-            } else {
+            } else if (!recycled) {
+                td_spawn_flag(world_, pawn, "SetChaseAI", world_.get_bool(op, "bChaseAI"));
                 const bool give_inventory = world_.get_bool(factory, "bGiveDefaultInventory");
                 // SetupTemplate advances exactly one switch phase per call
                 // (mesh, content callback, weapons, combat senses, animation
@@ -3645,66 +3760,26 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
                 };
                 setup_phases(pawn, "TdBotPawn.SetupTemplate failed", true);
                 if (ctrl) setup_phases(ctrl, "TdAIController.SetupTemplate failed", false);
+                world_.event_parms(pawn, "SetMainWeaponAmmoDrop", [&](Function* fn, uint8_t* parms) {
+                    for (auto* p : fn->own_props) {
+                        if (!(p->prop_flags & CPF_Parm) || (p->prop_flags & CPF_ReturnParm) ||
+                            p->pk != PropKind::Int) continue;
+                        const auto key = "MainWeaponAmmo" + names().str(p->name);
+                        const int32_t value = int_field(world_, op, key.c_str());
+                        std::memcpy(parms + p->offset, &value, sizeof value);
+                    }
+                });
             }
 
             if (ctrl) {
-                // The cooked Pt2 factories wire Team through the variable
-                // link, not the action property.
-                Object* team = object_ref(world_, op, "Team");
-                if (!team) {
-                    const auto linked = linked_object_values(op, "Team");
-                    if (!linked.empty()) team = linked.front();
-                }
-                if (team) {
-                    world_.set_object(ctrl, "Team", team);
-                    append_unique_object(team, "Members", ctrl);
-                    world_.event_parms(team, "OnMemberAdded", [&](Function* fn, uint8_t* parms) {
-                        for (Property* p : fn->own_props) {
-                            if (!(p->prop_flags & CPF_Parm) || (p->prop_flags & CPF_ReturnParm) ||
-                                p->pk != PropKind::Object) continue;
-                            std::memcpy(parms + p->offset, &ctrl, sizeof ctrl);
-                            break;
-                        }
-                    });
-                }
+                if (team) world_.call_with_object(team, names().make("AddMember"), ctrl, "AddMember");
                 // Possess initializes the pawn. The tutorial controller's
                 // own Initialize event consumes the completed template,
                 // binds its focus controls and registers TutorialListener.
                 if (ctrl->is_a(lk_.find_class("TdGame.TdAI_Tutorial")) &&
                     !world_.event(ctrl, "Initialize"))
                     stop(op, "TdAI_Tutorial.Initialize failed");
-                if (world_.get_bool(op, "bChaseAI")) world_.set_bool(pawn, "bChaseAI", true);
                 world_.set_bool(pawn, "SpawnedFromKismet", true);
-                if (world_.get_bool(op, "SpawnIntoKismetState"))
-                    log_once("factory-kismet-state", "Kismet Td actor factory: SpawnIntoKismetState "
-                                                     "is only represented by the scripted-move state; "
-                                                     "combat scripting release remains approximate");
-            }
-
-            if (!world_.event_parms(op, "OnSpawn", [&](Function* fn, uint8_t* parms) {
-                    for (Property* p : fn->own_props) {
-                        if (!(p->prop_flags & CPF_Parm) || (p->prop_flags & CPF_ReturnParm) ||
-                            p->pk != PropKind::Object) continue;
-                        std::memcpy(parms + p->offset, &pawn, sizeof pawn);
-                        break;
-                    }
-                }))
-                stop(op, "SeqAct_TdActorFactory.OnSpawn failed");
-
-            if (ctrl && world_.get_bool(op, "bSeePlayerOnSpawn")) {
-                Object* player_pawn = nullptr;
-                if (auto* player = world_.local_player())
-                    player_pawn = world_.get_object(player->controller(), "Pawn");
-                if (player_pawn) {
-                    // This factory has bSeePlayerOnSpawn and no team. Its
-                    // SeePlayer override is empty, so Initialize cannot get
-                    // an opponent from Team.Enemy. Run the normal setter to
-                    // bind both the melee target and the focus handler.
-                    if (ctrl->is_a(lk_.find_class("TdGame.TdAI_Tutorial")) && !world_.get_object(ctrl, "Team") &&
-                        !world_.call_with_object(ctrl, names().make("SetEnemy"), player_pawn, "SetEnemy"))
-                        stop(op, "TdAI_Tutorial.SetEnemy failed");
-                    world_.call_with_object(ctrl, names().make("SeePlayer"), player_pawn, "SeePlayer");
-                }
             }
         } else if (Object* mesh = object_ref(world_, factory, "HelicopterSkeletalMesh")) {
             (void)mesh;
@@ -4323,22 +4398,12 @@ Object* Kismet::resolve_named(Object* var) {
     return nullptr;
 }
 
-// TdGame.SeqVar_AITeam carries no object value in the cooked data; retail
-// resolves its TeamName string against the AITeam actors registered in the
-// TdAIManager. The live teams are level actors here, so the scan goes over
-// the world directly.
+// The team is cached on the actual variable by the first factory using it.
 static Object* resolve_ai_team_var(Linker& lk, World& w, Object* var) {
     Class* var_cls = lk.find_class("TdGame.SeqVar_AITeam");
     if (!var_cls || !var->is_a(var_cls)) return nullptr;
-    const std::string want = str_field(w, var, "TeamName");
-    if (want.empty()) return nullptr;
-    Class* team_cls = lk.find_class("TdGame.AITeam");
-    if (!team_cls) return nullptr;
-    for (Object* actor : w.actors()) {
-        if (!actor || !actor->is_a(team_cls) || !w.is_live(actor)) continue;
-        if (str_field(w, actor, "TeamName") == want) return actor;
-    }
-    return nullptr;
+    auto* team = w.get_object(var, "Team");
+    return w.is_live(team) ? team : nullptr;
 }
 
 Object* Kismet::var_object(Object* var) {
@@ -4929,6 +4994,12 @@ void n_ActivateOutputLink(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (r) put_bool(r, K(vm, f).activate_output_link(self, idx));
 }
 
+void n_TdEveryoneDied(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    // The script checks the number of deaths before entering this native.
+    K(vm, f).activate_output_link(self, 2);
+}
+
 void n_ActivateNamedOutputLink(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     std::string desc = vm.get_str(f);
     vm.finish(f);
@@ -5256,7 +5327,10 @@ void Kismet::register_natives() {
     // nothing for the instance GeneratedEvents this runtime builds. The engine
     // function is the C++ event scan, so the registered native replaces the
     // script body (as the audio shim does for SeqAct_PlaySound.Activated).
-    if (lk_.profile() == GameProfile::MirrorsEdge) return;
+    if (lk_.profile() == GameProfile::MirrorsEdge) {
+        vm_.register_native("TdGame.SeqAct_TdActorFactory.EveryoneDied", n_TdEveryoneDied);
+        return;
+    }
     if (Object* o = lk_.find("Engine.Actor.FindEventsOfClass", "Function")) {
         Function* fn = static_cast<Function*>(o);
         fn->func_flags |= FUNC_Native;

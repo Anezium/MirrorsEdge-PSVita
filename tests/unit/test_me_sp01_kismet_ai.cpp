@@ -10,6 +10,7 @@
 
 #include "core/kismet.h"
 #include "core/me_sp01.h"
+#include "core/particle_source.h"
 #include "test.h"
 
 using namespace amr;
@@ -144,8 +145,10 @@ TEST(me_sp01_td_factories_spawn_possessed_bots_and_helicopter) {
             ++possessed;
     }
     CHECK(possessed == int(k.spawned().size()));
-    CHECK(live_count(w, "TdGame.TdBotPawn") >= 20);
-    CHECK(live_count(w, "TdGame.TdAIController") >= 20);
+    // Activating both branches at once produces fewer distinct actors
+    // than outputs. A successful recycle must preserve the existing pair.
+    CHECK_EQ(live_count(w, "TdGame.TdBotPawn"), 18);
+    CHECK_EQ(live_count(w, "TdGame.TdAIController"), 18);
     CHECK(live_count(w, "TdGame.TdVehicle_Helicopter") >= 1);
     CHECK(live_count(w, "TdGame.TdAI_HeliController") >= 1);
 
@@ -223,6 +226,125 @@ TEST(me_sp01_td_factories_spawn_possessed_bots_and_helicopter) {
 // controller must produce the distances/directions the scripts consume, and
 // the firing-state classification must follow the PC rules (combat range at
 // 800 units with the default combat weapon table).
+TEST(me_sp01_td_factory_reuses_pawn_controller_and_inventory) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_SP01_STAGE");
+    if (!data && !stage) return;
+    CHECK(data && stage);
+    if (!data || !stage) return;
+    const std::string root(stage);
+    const auto levels = sp01::read_levels(root + "/zone0.levels");
+    MeRuntime rt;
+    sp01::boot(rt, data, root + "/plain", levels, "FRA");
+    sp01::Session session(rt);
+    session.prepare(levels, root);
+    const auto game = session.start();
+    CHECK(game.error.empty());
+    auto& w = session.scene.world;
+    auto& k = *w.kismet();
+    auto node = [&](int id) -> Object* {
+        for (auto* o : w.linker().objects())
+            if (o && o->export_index + 1 == id && o->package && o->package->name() == "Edge_Pt2_Spt")
+                return o;
+        return nullptr;
+    };
+    auto output = [&](int id) { return w.get_object(node(id), "ObjValue"); };
+    auto spawn = [&](int action, int dst) {
+        auto* factory = node(action);
+        CHECK(factory && k.activate_input(factory, 0));
+        PadSample pad;
+        pad.dt = 1.f / 30;
+        for (int i = 0; i < 12 && !output(dst); ++i) CHECK(session.tick(pad));
+        auto* actor = output(dst);
+        CHECK(actor && w.is_live(actor));
+        return actor;
+    };
+    // #8162's first output activates #8160. Wait for the second
+    // publication so each of the two sources is spawned exactly once.
+    auto* a = spawn(8162, 8449);
+    auto* b = output(8463);
+    CHECK(b && w.is_live(b));
+    if (!a || !b) return;
+    auto* ctrl = w.get_object(a, "Controller");
+    auto* manager = w.get_object(ctrl, "AIManager");
+    auto* team = w.get_object(ctrl, "Team");
+    auto* weapon = w.get_object(a, "Weapon");
+    auto* inventory = w.get_object(a, "InvManager");
+    auto* tmpl = w.get_object(ctrl, "myTemplate");
+    CHECK(ctrl && manager && team && weapon && inventory && tmpl);
+    CHECK(w.get_object(team, "Leader") == ctrl);
+    auto count = [](Object* o, const char* name) { return apt::property(o, name).array().num; };
+    const int num = count(manager, "AIControllers");
+    CHECK_EQ(num, count(manager, "PathfindingData"));
+    CHECK(num >= 2);
+    const size_t pairs = k.spawned().size();
+    CHECK(spawn(8168, 8415) == a);
+    CHECK(!output(8449));
+    CHECK(output(8463) == b);
+    CHECK_EQ(k.spawned().size(), pairs);
+    CHECK(w.get_object(a, "Controller") == ctrl && w.get_object(ctrl, "Pawn") == a);
+    CHECK(w.get_object(a, "Weapon") == weapon && w.get_object(a, "InvManager") == inventory);
+    CHECK(w.get_object(ctrl, "myTemplate") == tmpl);
+    CHECK_EQ(count(manager, "AIControllers"), num);
+    CHECK_EQ(count(manager, "PathfindingData"), num);
+    CHECK_EQ(read_int_prop(w, node(8160), "DeathCount"), 1);
+    CHECK_EQ(read_int_prop(w, node(8168), "DeathCount"), 0);
+    CHECK_EQ(count(team, "Members"), 0);
+    CHECK(!w.get_object(team, "Leader"));
+    auto* new_team = w.get_object(ctrl, "Team");
+    CHECK(new_team && new_team != team && new_team == w.get_object(node(8168), "Team"));
+    CHECK(w.get_object(new_team, "Leader") == ctrl);
+    CHECK_EQ(count(new_team, "Members"), 1);
+    CHECK(std::fabs(w.get_vec(a, "Location").x + 19568.f) < 1.f);
+
+    // RecycleBot's dead branch restores health without a second death
+    // callback. A health check in the native candidate filter would skip it.
+    auto* health = w.prop_of(b, "Health");
+    CHECK(health && health->pk == PropKind::Int);
+    if (!health || health->pk != PropKind::Int) return;
+    const int zero = 0;
+    std::memcpy(b->props + health->offset, &zero, sizeof zero);
+    CHECK(spawn(8166, 8437) == b);
+    CHECK(!output(8463));
+    CHECK_EQ(read_int_prop(w, b, "Health"), 100);
+    CHECK_EQ(read_int_prop(w, node(8162), "DeathCount"), 0);
+    CHECK_EQ(k.spawned().size(), pairs);
+    CHECK_EQ(count(manager, "AIControllers"), num);
+    CHECK_EQ(count(manager, "PathfindingData"), num);
+
+    // #8158 requests PatrolCop, but #8160's pawn uses PatrolCop2.
+    // Even a rejected link is consumed. Its source must remain unchanged.
+    w.set_object(node(8521), "ObjValue", a);
+    auto* replacement = spawn(8158, 8410);
+    CHECK(replacement && replacement != a && replacement != b);
+    CHECK(!output(8521));
+    CHECK_EQ(k.spawned().size(), pairs + 1);
+    CHECK(w.get_object(a, "Controller") == ctrl && w.get_object(ctrl, "Team") == new_team);
+    CHECK_EQ(read_int_prop(w, node(8168), "DeathCount"), 0);
+
+    // Check membership and succession through the same natives used by
+    // the factories. A duplicate add must not change the order.
+    auto* second = w.get_object(b, "Controller");
+    auto* third = w.get_object(replacement, "Controller");
+    CHECK(second && third);
+    if (!second || !third || !new_team) return;
+    auto change = [&](const char* action, Object* member) {
+        CHECK(w.call_with_object(new_team, names().make(action), member, action));
+    };
+    change("AddMember", second);
+    change("AddMember", third);
+    change("AddMember", second);
+    CHECK_EQ(count(new_team, "Members"), 3);
+    change("RemoveMember", second);
+    CHECK(w.get_object(new_team, "Leader") == ctrl);
+    change("RemoveMember", ctrl);
+    CHECK(w.get_object(new_team, "Leader") == third);
+    change("RemoveMember", third);
+    CHECK_EQ(count(new_team, "Members"), 0);
+    CHECK(!w.get_object(new_team, "Leader") && !w.get_object(new_team, "Enemy"));
+    CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
+}
+
 TEST(me_sp01_bot_combat_distances_and_firing_state) {
     const char* data = std::getenv("ME_SP01_DATA");
     const char* stage = std::getenv("ME_SP01_STAGE");
@@ -274,10 +396,10 @@ TEST(me_sp01_bot_combat_distances_and_firing_state) {
     }
     std::printf("    combat-setup controllers=%d teams=%d weapons=%d setup-complete=%d\n",
                 total, teams, weapons, fully_setup);
-    CHECK(total >= 20);
-    CHECK(weapons >= 20);
-    CHECK(teams >= 1);
-    CHECK(fully_setup >= 20);
+    CHECK_EQ(total, 19);  // 18 officers plus the helicopter
+    CHECK_EQ(weapons, 18);
+    CHECK_EQ(teams, 18);
+    CHECK_EQ(fully_setup, 18);
 
     // Put the bot 800 units in front of the player (inside the default
     // CombatRange_Max=3000, outside the 240000 near threshold squared) and

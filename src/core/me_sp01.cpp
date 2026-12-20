@@ -291,28 +291,39 @@ void td_bot_set_anchor(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.world->set_object(self, "Anchor", anchor);
 }
 
-// AITeam.RemoveMember is the mirror of the spawn-time member insertion: the
-// controller leaves the team's Members array, then the scripted
-// OnMemberRemoved event runs (it resets the team once its last member is
-// gone). Retail marks it native; the array bookkeeping is the whole body.
-void td_ai_team_remove_member(Vm& vm, Frame& f, Object* self, uint8_t*) {
+// AITeam holds one controller per member. The script callback on the
+// controller leaves its old team, so do not pre-assign Team here.
+template<bool add>
+void td_ai_team_member(Vm& vm, Frame& f, Object* self, uint8_t*) {
     Object* controller = vm.get_object(f);
     vm.finish(f);
+    if (!controller) return;
     auto& w = *vm.world;
-    if (Property* members = w.prop_of(self, "Members")) {
-        auto* arr = reinterpret_cast<ScriptArray*>(self->props + members->offset);
-        constexpr size_t size = sizeof(Object*);
-        for (int32_t i = 0; i < arr->num; ++i) {
-            Object* entry = nullptr;
-            std::memcpy(&entry, static_cast<uint8_t*>(arr->data) + size_t(i) * size, size);
-            if (entry != controller) continue;
-            uint8_t* slot = static_cast<uint8_t*>(arr->data) + size_t(i) * size;
-            std::memmove(slot, slot + size, size_t(arr->num - i - 1) * size);
-            array_resize(*arr, arr->num - 1, int32_t(size));
-            break;
-        }
+    Property* members = w.prop_of(self, "Members");
+    if (!members || members->pk != PropKind::Array ||
+        prop_element_stride(prop_inner(members)) != sizeof(Object*))
+        vm.fail(&f, "invalid AITeam.Members");
+    auto& list = *reinterpret_cast<ScriptArray*>(self->props + members->offset);
+    auto** values = static_cast<Object**>(list.data);
+    int32_t count = 0;
+    for (int32_t i = 0; i < list.num; ++i) {
+        if (values[i] == controller) {
+            if (add) return;
+        } else if (!add) values[count++] = values[i];
     }
-    w.event_parms(self, "OnMemberRemoved", [&](Function*, uint8_t*) {});
+    if (add) {
+        const int32_t index = list.num;
+        array_resize(list, index + 1, sizeof(Object*));
+        static_cast<Object**>(list.data)[index] = controller;
+        if (!w.get_object(self, "Leader")) w.set_object(self, "Leader", controller);
+        w.call_with_object(controller, names().make("OnNewTeam"), self, "OnNewTeam");
+        w.call_with_object(self, names().make("OnMemberAdded"), controller, "OnMemberAdded");
+    } else {
+        if (w.get_object(self, "Leader") == controller)
+            w.set_object(self, "Leader", count ? values[0] : nullptr);
+        if (count != list.num) array_resize(list, count, sizeof(Object*));
+        w.call_with_object(self, names().make("OnMemberRemoved"), controller, "OnMemberRemoved");
+    }
 }
 
 // TdAIManager.SetLastSeenLocation is a pure retail native. Its cooked callers
@@ -591,7 +602,8 @@ void register_bot_natives(Vm& vm) {
         {"TdGame.TdPawn.CanDropWeapon", td_pawn_can_drop_weapon},
         {"TdGame.TdAIManager.GetNumberOfFriendsWithinRadius2D", td_ai_friends_within_radius2d},
         {"TdGame.TdAIManager.SetLastSeenLocation", td_ai_set_last_seen_location},
-        {"TdGame.AITeam.RemoveMember", td_ai_team_remove_member},
+        {"TdGame.AITeam.AddMember", td_ai_team_member<true>},
+        {"TdGame.AITeam.RemoveMember", td_ai_team_member<false>},
         {"TdGame.TdBotPawn.SetAnchor", td_bot_set_anchor},
         {"TdGame.TdBotPawn.InitMoveObjects", td_bot_init_move_objects},
         {"TdGame.TdBotPawn.UpdateWalkingState", td_bot_update_walking_state},

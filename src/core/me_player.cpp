@@ -200,10 +200,11 @@ void set_difficulty(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
     vm.finish(f);
     if (level < 0 || level > 2) return;
     // 0x012b25c0 selects the same column in the six per-pawn settings.
+    const bool chase = vm.world && vm.world->get_bool(pawn, "bChaseAI");
     const char* columns[] = {"Easy", "Medium", "Hard"};
     for (const char* key : {"ArmorBulletsHead", "ArmorBulletsBody", "ArmorBulletsLegs",
                             "ArmorMeleeHead", "ArmorMeleeBody", "ArmorMeleeLegs"}) {
-        const auto settings = std::string(key) + "Settings";
+        const auto settings = std::string(key) + (chase ? "Settings_CHASE" : "Settings");
         auto* table = field(pawn->cls, settings.c_str(), PropKind::Struct);
         auto* src = field(prop_struct_type(table), columns[level], PropKind::Float);
         auto* dest = field(pawn->cls, key, PropKind::Float);
@@ -1441,6 +1442,7 @@ void register_me_player_natives(Vm& vm) {
         {"TdGame.TdPawn.SyncLegMovement", sync_legs},
         {"TdGame.TdPawn.SetRootOffset", set_root_offset},
         {"TdGame.TdPawn.SetArmorDifficultyLevel", set_difficulty},
+        {"TdGame.TdBotPawn.SetArmorDifficultyLevel", set_difficulty},
         {"TdGame.TdPawn.GetMobilityMultiplier", mobility},
         {"TdGame.TdPawn.GetWalkAcceleration", movement_acceleration<false>},
         {"TdGame.TdPawn.GetSprintAcceleration", movement_acceleration<true>},
