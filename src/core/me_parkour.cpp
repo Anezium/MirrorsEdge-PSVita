@@ -434,22 +434,31 @@ void movement_trace(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     // the cylinder. Wall runs and push-offs need vertical clearance
     // from the aligned wall distance, or they see zero headroom.
     const auto state = w.get_byte(pawn, "MovementState");
-    if (found && hit.time == 0 && end.z > start.z && start.x == end.x && start.y == end.y &&
-        std::fabs(hit.normal.z) < .1f && extent.x > 0 && extent.z > 1.f &&
-        (state == 4 || state == 5 || state == 12)) {
-        const auto n = hit.normal;
+    if (found && end.z > start.z && start.x == end.x && start.y == end.y &&
+        extent.x > 0 && extent.z > 1.f && (state == 4 || state == 5 || state == 12)) {
+        // At the seam of a slanted panel, a box overlapping the wall
+        // can hit a triangle edge a little later with a downward normal.
+        // Confirm the same wall at the pawn centre before projecting the
+        // test out of it. The second full sweep still checks headroom.
+        const bool side = hit.time == 0 && std::fabs(hit.normal.z) < .1f;
+        const auto n = side ? hit.normal : w.get_vec(move, "WallNormal");
         const float reach = 2 * extent.x;
         SweepHit wall;
-        if (movement_hit(w, pawn, start, {start.x - n.x * reach, start.y - n.y * reach, start.z},
-                         {}, flags, wall)) {
+        if ((side || n.x * n.x + n.y * n.y > .96f) &&
+            movement_hit(w, pawn, start, {start.x - n.x * reach, start.y - n.y * reach, start.z},
+                         {}, flags, wall) &&
+            (side || (wall.actor && wall.actor == hit.actor && std::fabs(wall.normal.z) < .1f &&
+                      n.x * wall.normal.x + n.y * wall.normal.y > .96f))) {
             // A slanted wall may lean into the entire height of the
             // swept box even when the centre trace hits a vertical panel.
             const float height = 2.f * extent.z + (end.z - start.z);
             const float radius = relative_extent(extent.x, n.x, n.y) + std::fabs(n.z) * height;
             const float adjustment = std::max(0.f, radius + 2.f - reach * wall.time);
-            start.x = end.x = start.x + n.x * adjustment;
-            start.y = end.y = start.y + n.y * adjustment;
-            found = movement_hit(w, pawn, start, end, extent, flags, hit);
+            if (adjustment > 0.f) {
+                start.x = end.x = start.x + n.x * adjustment;
+                start.y = end.y = start.y + n.y * adjustment;
+                found = movement_hit(w, pawn, start, end, extent, flags, hit);
+            }
         }
     }
     if (found) {
