@@ -12,6 +12,7 @@
 #include "me_training.h"
 #include "me_matinee.h"
 #include "me_navigation.h"
+#include "me_parkour.h"
 #include "me_ai.h"
 #include "me_world.h"
 #include "particle_life.h"
@@ -1238,6 +1239,10 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         // event and before the state code, as AActor::TickAuthoritative does.
         // A pawn in RMM_Accel runs its physics after the root motion is
         // extracted (animtree_world_tick), as APawn::performPhysics does.
+        if ((roles & TickPawn) && iterating_me_actors_) {
+            me_tick_bot_move(*this, a, dt);
+            if (!is_live(a)) continue;
+        }
         if ((roles & TickPawn) && !animtree_drives_pawn_physics(*this, a)) {
             perf::Zone z(perf::kPawn);
 #ifdef AMR_FIGHT_DIAGNOSTICS

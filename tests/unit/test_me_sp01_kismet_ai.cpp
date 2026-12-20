@@ -556,6 +556,8 @@ TEST(me_sp01_bot_animation_actions_wait_for_the_cast) {
             CHECK(seq && w.get_bool(seq, "bPlaying"));
             CHECK(tree && tree->played_animation(slot) == w.get_name(pt2(w, take.action), "AnimationName"));
             CHECK_EQ(w.get_byte(pawn, "MovementState"), 74);
+            auto* move = apt::property(pawn, "Moves").element(74).object();
+            CHECK_NEAR(w.get_float(move, "MoveActiveTime"), 1.f, 2.f / hz);
             CHECK(w.get_bool(pawn, "bIsUsingRootMotion"));
             CHECK(!w.get_bool(pawn, "bCollideWorld"));
             CHECK(!w.get_bool(pawn, "bBlockActors"));

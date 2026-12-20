@@ -1771,6 +1771,17 @@ void find_ledge_in_front(Vm& vm, Frame& f, Object* move, uint8_t* result) {
 }
 }  // namespace
 
+void me_tick_bot_move(World& w, Object* pawn, float dt) {
+    // The local tutorial partner is advanced with the player, before Kismet.
+    // Other bots own their TdMove clock even while MoveInput is suppressed
+    // or an animation, rather than the walking solver, drives the pawn.
+    if (!(dt > 0) || !apt::is_a(pawn, "TdBotPawn") || apt::is_a(pawn, "TdBotPawn_Tutorial")) return;
+    if (auto* move = active_move(w, pawn)) {
+        tick_move_timer(w, move, dt);
+        if (w.is_live(pawn)) tick_precise_rotation(w, pawn, move, dt);
+    }
+}
+
 void me_walk_off_ledge(World& w, Object* pawn) {
     // GOG 0x012c06dd..0x012c085a switches the player to Falling before
     // ProcessMove can handle L. Only TdBotPawn gets a separate drop test.
