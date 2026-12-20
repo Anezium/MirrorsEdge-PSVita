@@ -219,6 +219,8 @@ public:
     // False keeps the old synchronous load-on-request path.
     void set_deferred(bool on) { deferred_ = on; }
     bool deferred() const { return deferred_; }
+    // Only an exact, unload-only transition can share a final GC pass.
+    void set_unload_group(std::vector<std::string> packages) { unload_group_ = std::move(packages); }
     // Checkpoint compatibility replays can retain the historical Kismet load path.
     void set_stock_kismet_actions(bool enabled) { stock_kismet_actions_ = enabled; }
     bool stock_kismet_actions() const { return stock_kismet_actions_; }
@@ -305,7 +307,13 @@ private:
     bool adopt_preloaded(size_t index);
     void finish_load(size_t index);
     void load_level(size_t index);
-    void unload_level(size_t index);
+    struct Collection {
+        std::vector<std::string> packages;
+        std::unordered_set<Object*> objects;
+    };
+    void unload_level(size_t index, Collection* batch);
+    void collect(Collection& batch);
+    std::vector<std::string> unload_group_;
     void apply_visibility(size_t index, bool visible);
     void write_flags(size_t index);
     void emit(int frame, size_t index, bool loaded, bool visible);

@@ -19,6 +19,8 @@
 #include "vita/me_scene_material.h"
 #include "vita/post_lut.h"
 #include "vita/scene_batch.h"
+#include "vita/scene_prefetch.h"
+#include "vita/frame_pipeline.h"
 
 using namespace amr::vita;
 
@@ -460,6 +462,62 @@ TEST(me_runner_vision_strict_distance_and_cone) {
     p.xy = true;
     CHECK(p.contains({10, 24, 40}));
     CHECK(!p.contains({10, 25, 40}));
+}
+
+TEST(me_streaming_geometry_live_handoff_and_serial_fallback) {
+    constexpr uint64_t mib = 1024 * 1024;
+    CHECK(ScenePrefetch::fits(100 * mib, 30163785, 20979099));
+    CHECK(!ScenePrefetch::fits(90 * mib, 30163785, 20979099));
+    CHECK(!ScenePrefetch::fits(200 * mib, 0, 20979099));
+    CHECK(!ScenePrefetch::fits(200 * mib, 30163785, 25 * mib));
+
+    char path[] = "/tmp/me-streaming-XXXXXX";
+    const int fd = mkstemp(path);
+    CHECK(fd >= 0);
+    if (fd < 0) return;
+    close(fd);
+    const auto side = std::string(path) + ".vsl";
+    SceneData source;
+    source.flags = kScene16BitLocalIndices;
+    source.vertices.resize(3);
+    source.indices = {0, 1, 2};
+    source.draws = {{-1, 0, 3, 0, 3, -1}};
+    amr::me::write_scene(path, source);
+    SceneLods data;
+    data.levels = {"Level"};
+    data.groups = {0};
+    data.indices = {0, 1, 2};
+    SceneLodCluster cluster;
+    for (auto& count : cluster.count) count = 3;
+    data.clusters.push_back(cluster);
+
+    ScenePrefetch pending;
+    SceneData scene;
+    SceneLods lods;
+    std::string error;
+    CHECK(!pending.prepare(path, error));
+    CHECK(!pending.take(path, false, scene, lods));
+    CHECK(write_scene_lods(side, path, data, &error));
+    FramePipeline worker(true);
+    bool ready = false;
+    worker.submit([&] { ready = pending.prepare(path, error); });
+    worker.wait();
+    CHECK(ready);
+    CHECK(!pending.take("other", false, scene, lods));
+    CHECK(!pending.take(path, true, scene, lods));
+    CHECK(scene.vertices.empty() && lods.indices.empty());
+    CHECK(pending.take(path, false, scene, lods));
+    CHECK(!pending.take(path, false, scene, lods));
+    CHECK(scene.indices == source.indices && lods.indices == data.indices);
+    CHECK(pending.prepare(path, error));
+    data.indices[0] = 3;
+    CHECK(write_scene_lods(side, path, data, &error));
+    CHECK(!pending.prepare(path, error));
+    CHECK(!pending.take(path, false, scene, lods));
+    CHECK(load_scene_file(path, &scene, &error));
+    CHECK(!load_scene_lods(side, path, scene, &lods, &error, false));
+    std::remove(side.c_str());
+    std::remove(path);
 }
 
 TEST(me_runner_vision_distinct_actors_and_legacy_scene) {

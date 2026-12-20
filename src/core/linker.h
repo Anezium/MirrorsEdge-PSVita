@@ -225,6 +225,11 @@ public:
     const LinkerExtension* animation_cache() const { return animation_cache_.get(); }
 
 private:
+    friend class Streaming;
+    // Streaming validates each instance-only package before detaching its actors.
+    void collect_unloaded_packages(const std::vector<std::string>& names,
+                                   const std::unordered_set<Object*>& removed);
+
     struct PackageLinks {
         std::vector<Object*> exports;
         std::vector<Object*> imports;
