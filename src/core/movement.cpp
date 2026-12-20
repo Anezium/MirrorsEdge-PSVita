@@ -1001,9 +1001,12 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
     vel.z = 0.f;
     acc.z = 0.f;
 
-    const bool me_player_walk = !root.accel_mode && !root.velocity_mode &&
-        w.linker().profile() == GameProfile::MirrorsEdge && w.get_byte(pawn, "MovementState") == 1 &&
-        pawn->is_a(w.linker().find_class("TdGame.TdPlayerPawn"));
+    const bool me_walk = !root.accel_mode && !root.velocity_mode &&
+        w.linker().profile() == GameProfile::MirrorsEdge && w.get_byte(pawn, "MovementState") == 1;
+    const bool me_player_walk = me_walk && pawn->is_a(w.linker().find_class("TdGame.TdPlayerPawn"));
+    const bool me_bot_walk = me_walk && !me_player_walk && pawn->is_a(w.linker().find_class("TdGame.TdBotPawn")) &&
+        !w.get_bool(pawn, "bForceRMVelocity") && !w.get_bool(pawn, "bForceMaxAccel") &&
+        !w.get_bool(w.get_object(pawn, "Controller"), "bPreciseDestination");
     const float acc_size = vlen(acc);
     if (root.accel_mode) {
         // CalcVelocity in RMM_Accel: the animation's world delta over dt is
@@ -1012,8 +1015,8 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
         const Vec3 slide = take_slide_velocity(w, pawn, dt);
         vel = Vec3{root.translation.x / dt + slide.x, root.translation.y / dt + slide.y, 0.f};
         w.set_vec(pawn, "Acceleration", Vec3{vel.x / dt, vel.y / dt, 0.f});
-    } else if (me_player_walk) {
-        vel = me_walk_velocity(w, pawn, vel, acc, info->floor_normal, ground_speed, dt);
+    } else if (me_player_walk || me_bot_walk) {
+        vel = me_walk_velocity(w, pawn, vel, acc, info->floor_normal, ground_speed, dt, me_bot_walk);
     } else if (acc_size > 0.0001f) {
         // Acceleration is a force in uu/s^2, as APawn::physWalking integrates
         // it. The script already capped its size at Pawn.AccelRate.
@@ -1179,7 +1182,7 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
     // The floor holds a walking pawn up: the slide's projection may have
     // left an upward component, but PHYS_Walking does not move in Z.
     vel.z = 0.f;
-    if (me_player_walk && slide.walls && w.get_byte(pawn, "Physics") == PHYS_Walking) {
+    if ((me_bot_walk || (me_player_walk && slide.walls)) && w.get_byte(pawn, "Physics") == PHYS_Walking) {
         // PC 0x012c08c5..0x012c0948 measures each horizontal component.
         // slide_move already removed the inward velocity. Scaling its
         // tangent by the travelled fraction would damp it a second time.
@@ -2512,6 +2515,11 @@ float tick_pawn(World& w, Object* pawn, float dt, int iterations) {
         perf::Zone z(perf::kPhysWalk);
         if (sliding) moved = phys_slide(w, pawn, dt, shape, &info, iterations);
         else if (floating) moved = phys_float(w, pawn, dt, shape, &info, iterations);
+        // The small input steps below resample the player's controls.
+        // Bots already computed a stride for ThisTick. ATdPawn::physWalking
+        // (0x012bf6fb) sweeps a 30 or 60 Hz tick without subdividing it.
+        else if (me && physics == PHYS_Walking && dt <= .05f &&
+                 pawn->is_a(w.linker().find_class("TdGame.TdBotPawn"))) moved = walk(dt);
         else if (me && ((dt > 1.f / 40 && w.get_byte(pawn, "MovementState") == 1) ||
                   (dt > 1.f / 60 && physics == PHYS_Walking && w.get_byte(pawn, "MovementState") == 16))) {
             const int count = std::clamp(int(std::round(dt * 60.f)), 2, 6);

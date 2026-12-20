@@ -16,6 +16,7 @@
 #include "core/me_bot_motion.h"
 #include "core/me_navigation.h"
 #include "core/me_sp01.h"
+#include "core/movement.h"
 #include "core/particle_source.h"
 #include "core/skelmesh.h"
 #include "test.h"
@@ -709,6 +710,37 @@ TEST(me_sp01_bot_idle_turn_tracks_pawn_focus) {
         w.set_byte(focus, "CurrentFocus", 4);
         angle();
         CHECK_NEAR(w.get_vec(turn, "FocusPoint").x, w.get_vec(player, "Location").x, .001f);
+    });
+}
+
+TEST(me_sp01_bot_stride_uses_controller_tick) {
+    patrol_case([](World& w, sp01::Session& s, Object*) {
+        CHECK(w.kismet()->activate_input(pt2(w, 8169), 0));
+        patrol_ticks(s, 7);
+        auto* pawn = w.get_object(pt2(w, 8521), "ObjValue");
+        if (!pawn || !w.get_object(pawn, "Controller")) throw std::runtime_error("missing patrol bot");
+        const auto start = w.get_vec(pt2(w, 7717), "Location");
+        const MeBotStride stride{200.f, 500.f, .35f, .5f, .2f, false, false, false};
+        for (float dt : {1.f/30.f, 1.f/60.f}) {
+            for (float speed : {100.f, 500.f}) {
+                const Vec3 v{speed, 0, 0};
+                w.set_byte(pawn, "MovementState", 1);
+                w.set_byte(pawn, "Physics", PHYS_Walking);
+                w.set_float(pawn, "ThisTick", dt);
+                w.set_vec(pawn, "Location", start);
+                w.set_vec(pawn, "Velocity", v);
+                w.set_vec(pawn, "Acceleration", stride.acceleration({1, 0, 0}, v, 0, dt));
+                tick_pawn(w, pawn, dt);
+                // The +0.8*v from steering cancels walking drag. Integrate
+                // the new speed once, then recover velocity from displacement.
+                const float expected = std::min(speed + 600.f * dt, 500.f);
+                const auto end = w.get_vec(pawn, "Location");
+                CHECK_NEAR(end.x, start.x + dt * expected, .003f);
+                CHECK_NEAR(end.y, start.y, .003f);
+                CHECK_NEAR(w.get_vec(pawn, "Velocity").x, expected, .12f);
+                CHECK(w.get_byte(pawn, "Physics") == PHYS_Walking);
+            }
+        }
     });
 }
 

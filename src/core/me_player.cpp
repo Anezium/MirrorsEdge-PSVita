@@ -1398,24 +1398,35 @@ void me_resample_walk(World& w, Object* pawn, Vec3 origin, float dt) {
     w.set_vec(pawn, "Acceleration", input.acceleration);
 }
 
-Vec3 me_walk_velocity(World& w, Object* pawn, Vec3 v, Vec3 acc, Vec3 floor, float ground_speed, float dt) {
-    // ATdPlayerPawn::physWalking (0x012bf102..0x012bf30d) projects the
-    // floor gradient onto the current heading before calling CalcVelocity.
-    // Floor stores the contact point in this port, so use the sweep normal.
-    const float speed2 = v.x*v.x + v.y*v.y;
-    const float slope2 = floor.x*floor.x + floor.y*floor.y;
-    float grade = 0.f;
-    if (speed2 >= 1.e-8f && slope2 >= 1.e-8f) {
-        const float uphill = -(v.x*floor.x + v.y*floor.y) / detmath::sqrt(speed2*slope2);
-        grade = uphill * detmath::sqrt(std::max(0.f, 1.f - floor.z*floor.z));
-    }
+Vec3 me_walk_velocity(World& w, Object* pawn, Vec3 v, Vec3 acc, Vec3 floor, float ground_speed, float dt,
+                      bool bot) {
     Array moves(pawn, "Moves", PropKind::Object);
     auto* move = moves.values.num > 1 ? static_cast<Object**>(moves.values.data)[1] : nullptr;
     const float mobility = mobility_multiplier(w, pawn) * (move ? w.get_float(move, "SpeedModifier") : 1.f);
-    const float modifier = move ? w.get_float(move, "FrictionModifier") : 1.f;
-    const float scale = w.get_float(pawn, grade >= 0.f ? "UpwardWalkFrictionScale" : "DownwardWalkFrictionScale");
-    const float friction = ground_friction(w, pawn) * std::clamp((1.f + grade*scale) * modifier,
-        w.get_float(pawn, "MinWalkFrictionModify"), w.get_float(pawn, "MaxWalkFrictionModify"));
+    // ATdBotPawn::CalcVelocity (0x01233c10) consumes the time saved
+    // by TdBotPawn.Tick and overrides GroundFriction when walking.
+    float friction = 8.f;
+    if (bot) {
+        // A step resumed with only a fraction of the tick remaining
+        // must not integrate the controller's full interval a second time.
+        dt = std::min(dt, w.get_float(pawn, "ThisTick"));
+        if (dt <= 0.f) return v;
+    } else {
+        // ATdPlayerPawn::physWalking (0x012bf102..0x012bf30d) projects the
+        // floor gradient onto the current heading before calling CalcVelocity.
+        // Floor stores the contact point in this port, so use the sweep normal.
+        const float speed2 = v.x*v.x + v.y*v.y;
+        const float slope2 = floor.x*floor.x + floor.y*floor.y;
+        float grade = 0.f;
+        if (speed2 >= 1.e-8f && slope2 >= 1.e-8f) {
+            const float uphill = -(v.x*floor.x + v.y*floor.y) / detmath::sqrt(speed2*slope2);
+            grade = uphill * detmath::sqrt(std::max(0.f, 1.f - floor.z*floor.z));
+        }
+        const float modifier = move ? w.get_float(move, "FrictionModifier") : 1.f;
+        const float scale = w.get_float(pawn, grade >= 0.f ? "UpwardWalkFrictionScale" : "DownwardWalkFrictionScale");
+        friction = ground_friction(w, pawn) * std::clamp((1.f + grade*scale) * modifier,
+            w.get_float(pawn, "MinWalkFrictionModify"), w.get_float(pawn, "MaxWalkFrictionModify"));
+    }
 
     // The acceleration natives include +0.1 * GroundFriction * v. The
     // matching subtraction in 0x012b3ac3 is essential to follow the cooked

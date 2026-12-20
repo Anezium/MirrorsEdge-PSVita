@@ -28,7 +28,7 @@ bool me_cutscene_menu(World& world, MeHudKey key, MeHudMenu menu);
 void me_walk_off_ledge(World& w, Object* pawn);
 void me_resample_walk(World& w, Object* pawn, Vec3 origin, float dt);
 Vec3 me_walk_velocity(World& w, Object* pawn, Vec3 velocity, Vec3 acceleration,
-                      Vec3 floor, float ground_speed, float dt);
+                      Vec3 floor, float ground_speed, float dt, bool bot);
 
 // Unit-disc response for a pair of normalized Vita stick axes.
 std::array<float, 2> me_stick(float x, float y);
