@@ -20,6 +20,20 @@
 using namespace amr;
 
 namespace {
+// Unobstructed flight on the flat SP00 approach. TdGame #14021 sets
+// WantedJumpVelocity. 00EF9260 integrates once, 00C1254A stores the
+// binary32 world coordinate, then 012C253C..2653 doubles the measured
+// velocity and subtracts the old value. Rounding relative height instead
+// loses part of every stride at Z ~5853.
+struct FlightAxis {
+    float position, speed;
+    void advance(float acceleration, float dt) {
+        const float previous = position;
+        position += (speed + acceleration * dt) * dt;
+        speed = 2.f * ((position - previous) * (1.f / dt)) - speed;
+    }
+};
+
 void check_sp00_arc(int hz, int run_ticks, const char* data, const char* alc, int side = 0) {
     MeRuntime runtime;
     if (!runtime.boot(data, "INT", [](const auto& s) { std::puts(s.c_str()); }, MeRuntime::Use::PrepareWorld))
@@ -51,7 +65,9 @@ void check_sp00_arc(int hz, int run_ticks, const char* data, const char* alc, in
     float last = start.z, peak = 0, max_dz = 0, max_camera_dz = 0;
     bool down = false;
     int landed = 0;
-    float distance = 0, travel = 0, vx = launch.x, vy = 0, lateral = 0;
+    float distance = 0, travel = 0, vx = launch.x;
+    FlightAxis vertical{start.z, launch.z}, lateral{start.y, 0};
+    CHECK_NEAR(start.z, 5760.f + 90.f + 3.15f, .002f);
     const float limit = w.get_float(pawn, "AccelRate") * w.get_float(pawn, "AirControl");
     CHECK_NEAR(limit, 153.6f, .01f);
     for (int i = 1; i <= 2 * hz; ++i) {
@@ -79,23 +95,48 @@ void check_sp00_arc(int hz, int run_ticks, const char* data, const char* alc, in
             // same limit, and neutral must preserve airborne momentum.
             if (i == 1 && run_ticks) {
                 CHECK(acc.x > limit);
-                CHECK_NEAR(vel.x, launch.x + 2.f * limit * pad.dt, .01f);
+                FlightAxis forward{start.x, launch.x};
+                forward.advance(limit, pad.dt); // 012C0C96 caps the press sample
+                CHECK_NEAR(pos.x, forward.position, .001f);
+                CHECK_NEAR(vel.x, forward.speed, .01f);
             }
             if (side) {
                 if (i > 1 && i * 2 <= hz) {
                     CHECK(side * acc.y > 0.f && side * acc.y < limit);
                     CHECK_NEAR(acc.x, 0.f, .01f);
                 } else CHECK_NEAR(acc.y, 0.f, .01f);
-                lateral += (vy + acc.y * pad.dt) * pad.dt;
-                vy += 2.f * acc.y * pad.dt;
-                CHECK_NEAR(pos.y - start.y, lateral, .05f);
-                if (w.get_byte(pawn, "Physics") == PHYS_Falling) CHECK_NEAR(vel.y, vy, .05f);
             }
-            // The landing event can brake after moving. By then the stick
-            // is neutral, so the final airborne step still uses the old vx.
-            const float next = w.get_byte(pawn, "Physics") == PHYS_Walking ? vx : vel.x;
-            travel += .5f * (vx + next) * pad.dt;
-            vx = next;
+            if (w.get_byte(pawn, "Physics") == PHYS_Falling) {
+                vertical.advance(-800.f, pad.dt);
+                lateral.advance(acc.y, pad.dt);
+                travel += .5f * (vx + vel.x) * pad.dt;
+                vx = vel.x;
+            } else {
+                // The neutral landing stride hits the Z=5760 box (triangles
+                // 68815/68816). 00DBB04D backs off one unit along the sweep.
+                // 012C1751 refunds the rest to walking, which brakes in XY.
+                const float dx = vx * pad.dt, dy = lateral.speed * pad.dt;
+                const float dz = (vertical.speed - 800.f * pad.dt) * pad.dt;
+                const float length = std::sqrt(dx*dx + dy*dy + dz*dz);
+                const float impact = (5850.f - vertical.position) / dz - 1.f / length;
+                CHECK(impact > 0 && impact < 1);
+                const float remainder = (1.f - impact) * pad.dt;
+                travel += dx * impact + vel.x * remainder;
+                lateral.position += dy * impact + vel.y * remainder;
+                // The first downward probe sees <1.9 after pullback and
+                // raises the centre by 2.15 (012C00BD..0119).
+                vertical.position += dz * impact;
+                vertical.position += 2.15f;
+            }
+            if (side) {
+                CHECK_NEAR(pos.y, lateral.position, .05f);
+                if (w.get_byte(pawn, "Physics") == PHYS_Falling)
+                    CHECK_NEAR(vel.y, lateral.speed, .05f);
+            }
+        } else if (vertical.position - 5851.f < 1.9f) {
+            // The next probe settles below-band contacts. In-band contacts
+            // stay where the first correction left them.
+            vertical.position = 5853.15f;
         }
         const float dz = pos.z - last;
         const float camera = view.location.z;
@@ -103,11 +144,10 @@ void check_sp00_arc(int hz, int run_ticks, const char* data, const char* alc, in
         max_camera_dz = std::max(max_camera_dz, std::fabs(camera - view.location.z));
         max_dz = std::max(max_dz, std::fabs(dz));
         CHECK(std::fabs(dz) < 40 && std::fabs(camera - view.location.z) < 40);
-        const float t = float(i) / hz;
-        const float height = std::max(0.f, t * (launch.z - 800.f * t));
-        CHECK_NEAR(pos.z - start.z, height, .1);
+        CHECK_NEAR(pos.z, vertical.position, .002f);
         if (dz < 0.f) down = true;
-        if (down) CHECK(dz <= .01f);
+        if (landed && i == landed + 1) CHECK_NEAR(dz, vertical.position - last, .002f);
+        else if (down) CHECK(dz <= .01f);
         peak = std::max(peak, pos.z - start.z);
         last = pos.z;
         if (std::getenv("ME_PARKOUR_TRACE"))
@@ -119,13 +159,13 @@ void check_sp00_arc(int hz, int run_ticks, const char* data, const char* alc, in
         }
         if (!landed) {
             CHECK(vel.x >= launch.x - .1f);
-            CHECK_NEAR(vel.z, launch.z - 1600.f * t, .1);
+            CHECK_NEAR(vel.z, vertical.speed, .002f);
             CHECK(!pawn_movement_info(pawn).on_floor);
         }
         if (landed && i >= landed + hz / 4) break;
     }
     CHECK(down);
-    if (side) CHECK(side * lateral > 40.f);
+    if (side) CHECK(side * (lateral.position - start.y) > 40.f);
     CHECK_NEAR(peak, 124.f, .05);
     // Include the remaining forward input in the airborne displacement.
     CHECK_NEAR(distance, travel, .05f);
@@ -268,6 +308,9 @@ static void check_coil_boost(const char* data, const char* alc, int hz, bool cei
     pad.ly = 0;
     step(hz / 2, 0);
     const float ground = feet();
+    FlightAxis jump{pos().z, 630.f};
+    const float start_z = jump.position;
+    for (int i = 0; i < hz / 5; ++i) jump.advance(-800.f, pad.dt);
     step(hz / 5, MeL1);
     CHECK(w.get_byte(pawn, "MovementState") == 11);
     const float rise = 240.f * pad.dt;
@@ -297,11 +340,12 @@ static void check_coil_boost(const char* data, const char* alc, int hz, bool cei
     // The final step spends a full tick, even if the remaining rise is smaller.
     for (int i = 1; i <= count + 2; ++i) {
         if (i > 1) step(1, MeL2);
-        const float t = (hz / 5 + i) * pad.dt;
+        // 0120BF70 moves upward before physics without changing velocity.
+        jump.advance(-800.f, pad.dt);
         const float boost = std::min(i, count) * rise;
         CHECK_NEAR(w.get_float(move, "HeightBoostLeft"), 60.f - boost, .001f);
-        CHECK_NEAR(feet() - ground, t * (630.f - 800.f * t) + boost, .02f);
-        CHECK_NEAR(w.get_vec(pawn, "Velocity").z, 630.f - 1600.f * t, .1f);
+        CHECK_NEAR(feet() - ground, jump.position - start_z + boost, .002f);
+        CHECK_NEAR(w.get_vec(pawn, "Velocity").z, jump.speed, .002f);
     }
     CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
 }
@@ -505,7 +549,7 @@ TEST(me_parkour_sp00_run_input) {
     for (int hz : {30, 60}) check_sp00_run_input(data, alc, hz);
 }
 
-enum class LedgeDrop { Catch, DenyHands, TooLate, TooFar, LowerTrim, BlockedRetry };
+enum class LedgeDrop { Catch, DenyHands, DenyHandsOverlap, TooLate, TooFar, LowerTrim, BlockedRetry };
 
 // Tutorial_p StaticMeshActor_328 spans X [-351,-349]. The next cover
 // starts at -347 and 5413 is its underside. 00DBB00E puts the face at
@@ -539,8 +583,19 @@ static void check_sp00_falling_ledge(const char* data, const char* alc, int hz, 
     // within the 200-unit hand trace, but with no approach velocity the
     // native reach is only 80. Let the loss of support start Falling.
     Vec3 start{-480.f, -7893.f, 5890.f};
-    if (drop == LedgeDrop::Catch || drop == LedgeDrop::DenyHands) start.x = -410.f;
-    if (drop == LedgeDrop::DenyHands) {
+    const bool denied = drop == LedgeDrop::DenyHands || drop == LedgeDrop::DenyHandsOverlap;
+    if (drop == LedgeDrop::Catch || denied) start.x = -410.f;
+    if (denied) {
+        // The original half-second setup assumed a 200 UU descent.
+        // At 30 Hz 012C253C gives 199.951172. Keep both sides of the
+        // exact 5792 boundary (012053A0, 011F47A0): Z + 22 + 80.
+        // The positive control still has to enter IntoGrab on the lower lip.
+        if (hz == 30 && drop == LedgeDrop::DenyHands) {
+            FlightAxis half_second{start.z, 0};
+            for (int i = 0; i < hz / 2; ++i) half_second.advance(-800.f, pad.dt);
+            CHECK_EQ(half_second.position, 5690.048828125f);
+            start.z -= half_second.position - 5690.f;
+        }
         // Same reachable drop as Catch, but the top component refuses
         // hand plants independently of its owner and the vertical wall.
         SweepHit lip{};
@@ -567,6 +622,7 @@ static void check_sp00_falling_ledge(const char* data, const char* alc, int hz, 
     w.set_rot(pawn, "DesiredRotation", {});
     w.set_rot(game.player_controller, "Rotation", {});
     int fall = -1, align = -1, hang = -1, climb = -1, landed = -1;
+    FlightAxis descent_arc{start.z, 0};
     int blocked = -1, retry = -1;
     bool missed = false;
     for (int i = 0; i < 4 * hz; ++i) {
@@ -582,12 +638,13 @@ static void check_sp00_falling_ledge(const char* data, const char* alc, int hz, 
         CHECK(state != 11);
         const auto pos = w.get_vec(pawn, "Location");
         if (state == 2 && fall < 0) fall = i;
+        if (i > 0) descent_arc.advance(-800.f, pad.dt);
         if (drop == LedgeDrop::LowerTrim) {
             CHECK_EQ(state, 2);
             CHECK_EQ(w.get_byte(pawn, "OldMovementState"), 1);
             if (i >= 2) check_sp00_trim_miss(w, pawn, before.z);
             CHECK_NEAR(pos.x, start.x, .02f);
-            CHECK_NEAR(pos.z, start.z - 800.f * (i * pad.dt) * (i * pad.dt), .05f);
+            CHECK_NEAR(pos.z, descent_arc.position, .002f);
             if (pos.z < 5300.f) break;
             continue;
         }
@@ -614,7 +671,20 @@ static void check_sp00_falling_ledge(const char* data, const char* alc, int hz, 
             if (pos.z < 5650.f) break;
             continue;
         }
+        if (drop == LedgeDrop::DenyHandsOverlap) {
+            // At 5690.048828 the first top ray starts inside the upper
+            // box. The next sample sees the lower top, but 011F9F6E
+            // rejects a descending pawn below its 5761 - 92.8 goal.
+            CHECK_EQ(state, 2);
+            if (i == 16) CHECK_EQ(before.z, 5690.048828125f);
+            if (i == 17) {
+                CHECK_EQ(before.z, 5662.5f);
+                CHECK_NEAR(w.get_vec(pawn, "MoveLedgeLocation").z, 5761.f, .1f);
+                CHECK(before.z < 5761.f - 92.8f);
+            }
+        }
         if (drop == LedgeDrop::DenyHands && state == 14) {
+            if (hz == 30) CHECK_EQ(before.z, 5690.f);
             // The component below the denied roof is still eligible.
             CHECK_NEAR(w.get_vec(pawn, "MoveLedgeLocation").z, 5761.f, .1f);
             align = i;
@@ -632,11 +702,10 @@ static void check_sp00_falling_ledge(const char* data, const char* alc, int hz, 
             // keeps the unimpeded falling trajectory, including on failure.
             // The first unsupported walking tick enters Falling. The
             // next tick is the first one to integrate gravity.
-            const float t = i * pad.dt;
             if (drop == LedgeDrop::TooFar)
                 CHECK(state == 2 && w.get_byte(pawn, "OldMovementState") == 1);
-            CHECK_NEAR(w.get_vec(pawn, "Velocity").z, -1600.f * t, .05f);
-            CHECK_NEAR(pos.z, 5890.f - 800.f * t * t, .05f);
+            CHECK_NEAR(w.get_vec(pawn, "Velocity").z, descent_arc.speed, .002f);
+            CHECK_NEAR(pos.z, descent_arc.position, .002f);
             if (drop == LedgeDrop::TooLate && align >= 0 && state == 2) {
                 CHECK(w.get_byte(pawn, "OldMovementState") == 14);
                 CHECK(before.z < 5801.f - 92.8f - 2.f); // below the alignment tolerance
@@ -701,6 +770,7 @@ TEST(me_parkour_sp00_falling_ledge) {
         for (auto drop : {LedgeDrop::Catch, LedgeDrop::DenyHands, LedgeDrop::TooLate,
                           LedgeDrop::TooFar, LedgeDrop::LowerTrim, LedgeDrop::BlockedRetry})
             check_sp00_falling_ledge(data, alc, hz, drop);
+    check_sp00_falling_ledge(data, alc, 30, LedgeDrop::DenyHandsOverlap);
 }
 
 enum class GapPress { EarlyGrab, LastStep, NextStep, LowerTrim, ShortProbe };
@@ -738,13 +808,16 @@ static void check_sp00_gap_press(const char* data, const char* alc, int hz, GapP
         // Below the sprint gate the same L press cannot reach the roof.
         // At 60 Hz one sample sees the higher trim, but the pawn is
         // already below hanging height before the hands can line up.
+        // The next stride enters Vertigo (012BE52E, TdGame #5877).
+        // Jump on the last running sample before the zero-delta return.
         pad.ly = 40;
-        for (int i = 0; i < 6 * hz && position().x + w.get_vec(pawn, "Velocity").x * pad.dt < -920.f; ++i)
+        const float edge = hz == 30 ? -928.f : -924.f;
+        for (int i = 0; i < 6 * hz && position().x + w.get_vec(pawn, "Velocity").x * pad.dt < edge; ++i)
             step();
         const float x = position().x;
         const float approach = w.get_vec(pawn, "Velocity").x;
-        CHECK_NEAR(x, -922.75f, 1.f);
-        CHECK_NEAR(approach, 252.3f, .2f);
+        CHECK_NEAR(x, hz == 30 ? -931.743f : -927.980f, .01f);
+        CHECK_NEAR(approach, hz == 30 ? 250.410f : 251.140f, .01f);
         pad.buttons = MeL1;
         step();
         CHECK(state() == 11);
@@ -796,15 +869,15 @@ static void check_sp00_gap_press(const char* data, const char* alc, int hz, GapP
     pad.ly = 0;
     // Run the same approach and move only the L edge by one pad tick.
     // Full-radius support ends on different sides of the last stride.
-    const float last = hz == 30 ? -878.38f : -884.82f;
-    const float target = early ? (hz == 30 ? -994.29f : -990.33f) : last;
+    const float last = hz == 30 ? -883.946f : -880.317f;
+    const float target = early ? (hz == 30 ? -997.919f : -994.707f) : last;
     for (int i = 0; i < 4 * hz && position().x < target - 1.f; ++i) step();
     CHECK_NEAR(position().x, target, 1.f);
     CHECK(state() == 1 && pawn_movement_info(pawn).on_floor);
     if (press == GapPress::NextStep) {
         step();
         CHECK(state() == 2 && !pawn_movement_info(pawn).on_floor);
-        CHECK_NEAR(position().x, hz == 30 ? -858.9f : -875.2f, 1.f);
+        CHECK_NEAR(position().x, hz == 30 ? -864.827f : -870.724f, 1.f);
     }
     const auto origin = position();
     const float speed = w.get_vec(pawn, "Velocity").x;
@@ -824,7 +897,9 @@ static void check_sp00_gap_press(const char* data, const char* alc, int hz, GapP
         CHECK(state() == 11);
         CHECK_NEAR(takeoff.x, origin.x + (speed + 100.f + 153.6f * pad.dt) * pad.dt, .02f);
         CHECK_NEAR(takeoff.z, origin.z + (630.f - 800.f * pad.dt) * pad.dt, .02f);
-        CHECK_NEAR(w.get_vec(pawn, "Velocity").z, 630.f - 1600.f * pad.dt, .01f);
+        FlightAxis jump{origin.z, 630.f};
+        jump.advance(-800.f, pad.dt);
+        CHECK_NEAR(w.get_vec(pawn, "Velocity").z, jump.speed, .002f);
         int hang = -1;
         bool pulled = false;
         for (int i = 0; i < 5 * hz && state() != 1; ++i) {
@@ -915,7 +990,21 @@ static void check_sp00_roof_run(const char* data, const char* alc, int hz, float
     CHECK(vent && w.is_live(vent));
     if (!vent || !w.is_live(vent)) return;
     pos = w.get_vec(vent, "Location");
-    pos.y -= 14;
+    // 00C123E2..FE uses the full TdGame #6555/#21045 radius in both
+    // axes (00B9384F..64). At Y=-7758 the old R/sqrt(2) box missed
+    // the support at -7733.281. Preserve its near-side clearance.
+    const float old_line = pos.y - 14.f;
+    pos.y = old_line - (30.f - 30.f * .70710678f);
+    LineTraceQuery query;
+    query.retail_move_extent = true;
+    auto duct_hit = [&](float y, SweepHit& hit) {
+        return session.collision.sweep_cylinder({950.f, y, 5824.15f}, {1300.f, y, 5824.15f},
+                                                30.f, 61.f, &hit, nullptr, &query);
+    };
+    SweepHit support{};
+    CHECK(duct_hit(old_line, support));
+    CHECK_EQ(support.triangle, 194044);
+    CHECK(!duct_hit(pos.y, support));
     const auto rot = w.get_rot(vent, "Rotation");
     w.set_vec(pawn, "Location", pos);
     w.set_vec(pawn, "Velocity", {});
@@ -1004,7 +1093,9 @@ static void check_sp00_traversal(const char* data, const char* alc, int hz, int 
     CHECK(place_pawn_on_floor(w, pawn));
     // At 1.6 s the vault approach reaches x = -2366. The earlier 1.4 s
     // takeoff reaches the rail only while descending, below vault height.
-    const int press = zip ? 12 : wall ? 103 : 96;
+    // WallRun.CanDoMove (#15418) becomes eligible on sample 104
+    // at 30 Hz. Launch one stride earlier to enter move 5 airborne.
+    const int press = zip ? 12 : wall ? (hz == 30 ? 102 : 103) : 96;
     const int release = press + (zip ? 14 : wall ? 32 : 15);
     int frames = 0;
     bool released = false, tent = false;
@@ -1357,15 +1448,16 @@ static void check_story_roof_run(const char* data, const char* stage, int hz) {
     const int scale = hz / 30;
     for (int i = 0; i < 110 * scale; ++i) {
         if (i >= 15 * scale) pad.ly = 0;
-        pad.buttons = i >= 25 * scale && i < 28 * scale ? uint32_t(MeL1) : 0;
-        // Edge_Start faces -X. This short run-up leaves 289-312 u/s on
-        // landing. The cooked Slide.CanDoMove requires 350 u/s forward.
-        // Keep the original low-speed press, release and press again at speed.
+        pad.buttons = i >= 24 * scale && i < 27 * scale ? uint32_t(MeL1) : 0;
+        // Edge_Start faces -X. TdGame #14665 requires 350 forward.
+        // Sample 24 leaves the first press below that gate at both rates.
+        // At 30 Hz the sixth released stride still gives only 340.664.
         const int since = i - landed;
         const bool early = landed >= 0 && since >= scale && since < 9 * scale;
-        const bool fast = landed >= 0 && since >= 15 * scale && since < 23 * scale;
+        const bool fast = landed >= 0 && since >= 16 * scale && since < 24 * scale;
         if (early || fast) pad.buttons = MeL2;
-        if (fast && since == 15 * scale) CHECK(-w.get_vec(game.pawn, "Velocity").x >= 350.f);
+        if (landed >= 0 && since == scale) CHECK(-w.get_vec(game.pawn, "Velocity").x < 350.f);
+        if (fast && since == 16 * scale) CHECK(-w.get_vec(game.pawn, "Velocity").x >= 350.f);
         CHECK(session.tick(pad));
         CHECK(w.get_object(game.player_controller, "Pawn") == game.pawn);
         const auto next = w.get_vec(game.pawn, "Location");
@@ -1375,13 +1467,13 @@ static void check_story_roof_run(const char* data, const char* stage, int hz) {
             CHECK(move == 15);
             crouched = true;
         }
-        if (fast && since == 15 * scale) CHECK(move == 16);
+        if (fast && since == 16 * scale) CHECK(move == 16);
         slid |= fast && move == 16;
         if (jumped && landed < 0) {
             CHECK(std::fabs(next.z - pos.z) < 40);
             if (w.get_byte(game.pawn, "Physics") == PHYS_Walking) {
                 landed = i;
-                CHECK_NEAR(-w.get_vec(game.pawn, "Velocity").x, hz == 30 ? 311.97f : 288.85f, .1f);
+                CHECK_NEAR(-w.get_vec(game.pawn, "Velocity").x, hz == 30 ? 340.1473f : 324.1359f, .01f);
             }
         }
         pos = next;
@@ -1443,12 +1535,14 @@ static void check_playable_story_roof(const char* data, const char* stage, int h
     auto* first = current();
     // Jump over the first box's internal diagonal. Continue without a
     // second jump to miss the gap, then keep pushing forward through death.
+    // At 30 Hz sample 10 reaches the far handhold (011F9C30).
+    const int miss_jump = hz == 30 ? 9 : 20;
     bool unpossessed = false;
     for (int i = 0; i < 12 * hz; ++i) {
-        pad.buttons = i >= 10 * scale && i < 13 * scale ? uint32_t(MeL1) : 0;
+        pad.buttons = i >= miss_jump && i < miss_jump + 3 * scale ? uint32_t(MeL1) : 0;
         CHECK(session.tick(pad));
-        if (i == 10 * scale) CHECK(move() == 11);
-        if (i == 11 * scale) {
+        if (i == miss_jump) CHECK(move() == 11);
+        if (i == miss_jump + scale) {
             CHECK(-velocity().x > 440.f);
             CHECK(std::fabs(lateral(velocity())) < 1.f);
         }
@@ -1468,7 +1562,9 @@ static void check_playable_story_roof(const char* data, const char* stage, int h
             throw std::runtime_error("SP01 checkpoint reload failed");
         settle();
         auto* runner = current();
-        const int run = 24 * scale;
+        // One fewer ground stride on the right keeps the landing line
+        // clear of the sloped rim (480027) before the slide.
+        const int run = 24 * scale - (side > 0 ? 1 : 0);
         int landed = -1, slide = -1, gap = -1, roll_press = -1, impact = -1;
         int ramp_jump = -1, vault_press = -1;
         float launch_side = 0.f, flight_side = 0.f, slide_start = 0.f, impact_pos = 0.f;

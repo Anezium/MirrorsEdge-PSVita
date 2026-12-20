@@ -465,6 +465,24 @@ Object* pt2(World& w, int id) {
     throw std::runtime_error("missing SP01 Pt2 object #" + std::to_string(id));
 }
 
+// These tests fire the Pt2 factories directly, bypassing Edge_p #1278.
+// The zone-zero script package alone has no floor at either spawn. The
+// bot inherits 012BEF70 and probes 37 UU at 012BFC5E even during move 45.
+void stream_factory_floor(sp01::Session& session) {
+    auto& stream = *session.streaming;
+    CHECK(stream.request("Edge_Pt2", true));
+    stream.tick(0);
+    stream.flush_checkpoint();
+    stream.tick(0);
+    CHECK(stream.level_visible("Edge_Pt2"));
+    for (Vec3 spawn : {Vec3{-22810, 2242, 7678}, Vec3{-14634, -3374, 6588}}) {
+        SweepHit floor{};
+        CHECK(session.scene.collision.sweep_cylinder(
+            spawn, {spawn.x, spawn.y, spawn.z - 37.f}, 30.f, 90.f, &floor));
+        CHECK(floor.time < 1.f && floor.normal.z > .99f);
+    }
+}
+
 void patrol_ticks(sp01::Session& s, int count) {
     PadSample pad;
     pad.dt = 1.f / 30.f;
@@ -740,6 +758,7 @@ TEST(me_sp01_bot_animation_actions_wait_for_the_cast) {
         auto ticks = [&](int count) {
             for (int i = 0; i < count; ++i) CHECK(s.tick(pad));
         };
+        stream_factory_floor(s);
         // Use the factories and linked variables in Edge_Pt2_Spt. Both outputs
         // feed the patrol switch. Only Finished feeds the roof switch.
         // Wait hz + 2 ticks so pc3's post-spawn StandTurn45Left (L = 0.5s exact)
@@ -1025,8 +1044,16 @@ TEST(me_sp01_bot_latent_motion) {
         w.set_bool(bot, "bAdjusting", true);
         CHECK(!poll(501));
         CHECK(!w.get_bool(bot, "bAdjusting"));
+        // PollMoveTo (00FA36C4) reads +1DC. The possessed pawn spends
+        // the frame at 00EFAEA9..B5, even while falling. Only PHYS_None
+        // instead uses TickSpecial (00B52DC1..DF).
+        CHECK_EQ(w.get_float(bot, "MoveTimer"), 2.5f);
+        tick_pawn(w, pawn, 1.f / 30.f);
         CHECK_NEAR(w.get_float(bot, "MoveTimer"), 2.5f - 1.f/30.f, .0001f);
         w.set_float(bot, "MoveTimer", .001f);
+        w.set_byte(pawn, "Physics", 2);
+        tick_pawn(w, pawn, 1.f / 30.f);
+        CHECK_NEAR(w.get_float(bot, "MoveTimer"), .001f - 1.f/30.f, .0001f);
         w.set_byte(pawn, "Physics", 2);
         CHECK(!poll(501));
         w.set_byte(pawn, "Physics", 1);
@@ -1163,6 +1190,7 @@ TEST(me_sp01_bot_combat_distances_and_firing_state) {
     auto& w = session.scene.world;
     auto& k = *w.kismet();
 
+    stream_factory_floor(session);
     auto* base = w.linker().find_class("Engine.SeqAct_ActorFactory");
     for (auto* seq : k.sequences())
         for (auto* node : k.sequence_objects(seq))

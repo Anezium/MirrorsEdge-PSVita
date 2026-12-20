@@ -2535,6 +2535,37 @@ TEST(me_parkour_phase3b_perform_physics_and_single_touch) {
     CHECK(!w.get_bool(p,"bSimulateGravity"));
 }
 
+TEST(me_parkour_phase3b_precise_flight_clear_sweep) {
+    MeRuntime runtime;
+    std::unique_ptr<MeWorld> session;
+    GameStartup game;
+    if (!boot_sp00(runtime, session, game)) return;
+    auto& w = session->world;
+    auto* p = game.pawn;
+    auto* m = apt::property(p, "Moves").element(1).object();
+    disable_checks(w, m);
+    w.set_byte(p, "MovementState", 1);
+    w.set_byte(p, "Physics", 4);
+    w.set_bool(p, "bCollideWorld", false);
+    w.set_bool(p, "bJustTeleported", true);
+    w.set_vec(p, "Floor", {1, 0, 0});
+    w.set_vec(p, "Location", {0, 0, 5800});
+    w.set_bool(m, "bUsePreciseLocation", true);
+    w.set_byte(m, "PreciseLocationInterpMode", 0);
+    w.set_vec(m, "PreciseLocation", {30, 0, 5840});
+    w.set_float(m, "PreciseLocationSpeed", 80.f);
+    const float dt = 1.f / 30.f;
+    me_tick_player_move(w, p, dt);
+    const auto pos = w.get_vec(p, "Location");
+    const auto velocity = w.get_vec(p, "Velocity");
+    CHECK(pos.x > 0 && pos.z > 5800.f);
+    CHECK(!w.get_bool(p, "bJustTeleported"));
+    CHECK_EQ(w.get_vec(p, "Floor").x, 0.f);
+    CHECK_EQ(w.get_vec(p, "Floor").z, 1.f);
+    CHECK_EQ(velocity.x, pos.x * (1.f / dt));
+    CHECK_EQ(velocity.z, (pos.z - 5800.f) * (1.f / dt));
+}
+
 TEST(me_parkour_phase3b_air_probe_reconstruction_and_terminal) {
     MeRuntime runtime;
     std::unique_ptr<MeWorld> session;

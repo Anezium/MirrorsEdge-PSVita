@@ -510,7 +510,11 @@ TEST(me_walking_sp00_edge_support_and_escape) {
             const Vec3 up{0, 0, 1};
             // Travelling along the cap must probe its transverse axis.
             const bool valid = me_check_valid_floor(r.w, pawn, {0, 1, 0}, up, false);
-            CHECK_EQ(valid, !leave && neighbour != Wall);
+            // TdGame #6555 gives R=30. The escape centre (-33) spans
+            // [-63,-3] and starts inside the wall at [-53,-43]. The
+            // 22DF probe returns time zero, accepted at 012B7393..9A
+            // before the slide flag is read at 012B73B6.
+            CHECK_EQ(valid, !leave);
             CHECK_NEAR(r.pos().x, x, .01f);
             CHECK_EQ(me_check_valid_floor(r.w, pawn, {1, 0, 0}, up, true), !leave);
             CHECK_NEAR(r.pos().x, leave ? -(shape.x + width / 2 + 2) : x, .01f);

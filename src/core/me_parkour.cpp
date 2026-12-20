@@ -1731,6 +1731,8 @@ void advance_precise_flight(World& w, Object* pawn, Object* move, float dt) {
     }
     w.set_vec(pawn, "Velocity", v);
     const auto pos = w.get_vec(pawn, "Location");
+    // APawn::physFlying clears the teleport latch before MoveActor (00F00E06).
+    w.set_bool(pawn, "bJustTeleported", false);
     const Vec3 next{pos.x + (v.x + zone.x) * dt, pos.y + (v.y + zone.y) * dt,
                     pos.z + (v.z + zone.z) * dt};
     if (w.get_bool(pawn, "bCollideWorld")) {
@@ -1746,7 +1748,10 @@ void advance_precise_flight(World& w, Object* pawn, Object* move, float dt) {
         }
     }
     w.set_vec(pawn, "Location", next);
-    w.set_vec(pawn, "Velocity", {(next.x - pos.x) / dt, (next.y - pos.y) / dt, (next.z - pos.z) / dt});
+    // 00F01445..14FA writes the up vector on a clear flight and shares
+    // one rounded reciprocal across the three displacement components.
+    w.set_vec(pawn, "Floor", {0.f, 0.f, 1.f});
+    w.set_vec(pawn, "Velocity", times(minus(next, pos), 1.f / dt));
 }
 
 void tick_move_timer(World& w, Object* move, float dt, bool landing = false) {
