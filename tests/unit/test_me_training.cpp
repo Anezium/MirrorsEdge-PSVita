@@ -501,7 +501,25 @@ void combat_from_checkpoint(bool move_partner) {
         CHECK(tree->played_animation(node) == names().make("MeleeStart"));
         CHECK(active_sequence() == tree->find_sequence(names().make("MeleeStart")));
         CHECK(hud.state().disarm_window);
-        step(3, MeTriangle);
+        // Both views have 0.1 game seconds to blend from the attack to
+        // the disarm. Keep the attack on its own channel at half speed.
+        auto take_weapon = [&](float dt) {
+            auto* attack = tree->custom_sequence(node);
+            const float cursor = w.get_float(attack, "CurrentTime");
+            step(1, MeTriangle);
+            auto* snatch = tree->custom_sequence(node);
+            CHECK(attack && snatch && attack != snatch);
+            CHECK(w.get_name(attack, "AnimSeqName") == names().make("MeleeStart"));
+            CHECK(w.get_name(snatch, "AnimSeqName") == names().make("SnatchFwd"));
+            CHECK_NEAR(tree->node_weight(attack), 1.f - dt / .1f, .001f);
+            CHECK_NEAR(tree->node_weight(snatch), dt / .1f, .001f);
+            CHECK_NEAR(w.get_float(attack, "CurrentTime") - cursor, .5f * dt, .001f);
+            CHECK(!w.get_bool(attack, "bCauseActorAnimEnd"));
+            CHECK(w.get_bool(snatch, "bCauseActorAnimEnd"));
+            check_snatch_pose();
+            step(2, MeTriangle);
+        };
+        take_weapon(1.f / 30.f);
         CHECK(move() == 18 && tree->played_animation(node) == names().make("SnatchFwd"));
         step(12);
         check_snatch_pose();
@@ -525,7 +543,7 @@ void combat_from_checkpoint(bool move_partner) {
         CHECK_NEAR(w.get_float(w.world_info(), "DeltaSeconds"), 1.f / 120.f, .0001f);
         CHECK(w.get_byte(partner, "MovementState") == 17);
         CHECK(hud.state().disarm_window && hud.state().reaction_ratio > 0.f);
-        step(3, MeTriangle);
+        take_weapon(1.f / 120.f);
         CHECK(move() == 18 && tree->played_animation(node) == names().make("SnatchFwd"));
         step(12);
         check_snatch_pose();

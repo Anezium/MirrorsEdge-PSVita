@@ -916,6 +916,7 @@ struct AnimTreeRuntime::Impl {
     bool td_player = false;
     bool td_training = false;
     bool td_bot = false;
+    bool td_pawn_slots() const { return td_player || td_training || td_bot; }
     bool pose_pending = false;
     Object* training_root = nullptr;
     struct {
@@ -1746,7 +1747,7 @@ void update_selectors(AnimTreeRuntime::Impl* im) {
         if (k == Kind::Random) continue;  // fixed first child
         if (im->configured_slots[ni]) continue; // completion owns its fallback
         if (k == Kind::Slot) {
-            if (im->td_player) continue;
+            if (im->td_pawn_slots() && !im->nodes[ni]->package) continue;
             // A dynamic slot returns to its static child when its sequence
             // ends or stops.
             if (b.target > 0) {
@@ -1797,7 +1798,8 @@ void visit_weights(AnimTreeRuntime::Impl* im, int ni, float weight, int depth) {
         if (last != im->blend_tick) {
             if (im->selector_kinds[size_t(ni)] >= SelectorKind::TdMovement)
                 update_td_selector(im, size_t(ni), last == im->blend_tick - 1);
-            const bool td_slot = im->td_player && k == Kind::Slot && !im->nodes[size_t(ni)]->package;
+            const bool td_slot = k == Kind::Slot && im->td_pawn_slots() &&
+                                 !im->configured_slots[size_t(ni)] && !im->nodes[size_t(ni)]->package;
             if (td_slot) update_td_slot(im, size_t(ni));
             last = im->blend_tick;
             if (blend.blend_left > 0.f) {
@@ -2884,7 +2886,7 @@ float AnimTreeRuntime::play_custom_anim(Object* node, Name anim_name, float rate
     if (!init_runtime(impl_)) return 0.0f;
     const int ni = node_index(impl_, node);
     Object* seq_node = custom_sequence(node);
-    if (impl_->td_player) {
+    if (impl_->td_pawn_slots()) {
         if (ni < 0 || node->package || !impl_->has_blend[size_t(ni)] ||
             impl_->kinds[size_t(ni)] != Kind::Slot || anim_name.none() || rate == 0.f)
             return 0.f;
@@ -2918,14 +2920,14 @@ float AnimTreeRuntime::play_custom_anim(Object* node, Name anim_name, float rate
     }
     AnimSequenceState* st = seq_state(impl_, seq_node);
     if (!st) return 0.0f;
-    if (!impl_->td_player && !override_anim && get_name(seq_node, "AnimSeqName") == anim_name && st->playing)
+    if (!impl_->td_pawn_slots() && !override_anim && get_name(seq_node, "AnimSeqName") == anim_name && st->playing)
         return playback_length(seq_node);
     if (!set_anim(seq_node, anim_name)) return 0.f;
     if (ni >= 0) impl_->slot_sequence[size_t(ni)] = seq_node;
     st->looping = looping;
     if (rate != 0.0f) st->rate = rate;
     st->time = std::max(0.0f, std::min(start, st->length));
-    if (impl_->td_player && rate < 0.f && start == 0.f) st->time = st->length;
+    if (impl_->td_pawn_slots() && rate < 0.f && start == 0.f) st->time = st->length;
     st->prev_time = st->time;
     st->playing = true;
     set_bool(seq_node, "bLooping", looping);
@@ -2937,7 +2939,7 @@ float AnimTreeRuntime::play_custom_anim(Object* node, Name anim_name, float rate
         const auto& children = impl_->children[size_t(ni)];
         for (size_t i = 0; i < children.size(); ++i)
             if (children[i] == seq_node) index = int(i);
-        if (impl_->td_player) {
+        if (impl_->td_pawn_slots()) {
             for (size_t i = 1; i < children.size(); ++i) {
                 if (children[i] == seq_node) continue;
                 if (auto* old = seq_state(impl_, children[i])) {
@@ -3136,7 +3138,7 @@ bool AnimTreeRuntime::play_weapon_slot(Object* slot, Name name, float rate, bool
 bool AnimTreeRuntime::stop_custom_anim(Object* node, float blend_out) {
     if (!init_runtime(impl_)) return false;
     const int ni = node_index(impl_, node);
-    if (impl_->td_player) {
+    if (impl_->td_pawn_slots()) {
         if (ni < 0 || node->package || !impl_->has_blend[size_t(ni)]) return false;
         if (get_bool(node, "bIsPlayingCustomAnim"))
             set_td_slot_target(impl_, size_t(ni), 0, blend_out);
