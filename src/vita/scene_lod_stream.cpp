@@ -20,17 +20,24 @@ float bounds_diam2(const SceneBounds& b) {
     return ex * ex + ey * ey + ez * ez;
 }
 
+// If the full angular margin would exceed the guard-band cap, reselect
+// on rotation instead of narrowing the projection or reusing a stale view.
+float angular_epsilon(const Camera& cam, const SceneLodOptions& opt) {
+    return cam.fov_y + 4.f * opt.camera_ang_epsilon <= 2.6f ? opt.camera_ang_epsilon : 0.f;
+}
+
 bool same_camera(const Camera& a, const Camera& b, const SceneLodOptions& opt) {
     if (a.fov_y != b.fov_y || a.znear != b.znear || a.zfar != b.zfar) return false;
-    if (opt.camera_pos_epsilon <= 0.f && opt.camera_ang_epsilon <= 0.f) {
+    const float angle = angular_epsilon(a, opt);
+    if (opt.camera_pos_epsilon <= 0.f && angle <= 0.f) {
         return a.x == b.x && a.y == b.y && a.z == b.z &&
                a.yaw == b.yaw && a.pitch == b.pitch && a.roll == b.roll;
     }
     const float dx = a.x - b.x, dy = a.y - b.y, dz = a.z - b.z;
     if (dx * dx + dy * dy + dz * dz > opt.camera_pos_epsilon * opt.camera_pos_epsilon) return false;
-    return std::fabs(a.yaw - b.yaw) <= opt.camera_ang_epsilon &&
-           std::fabs(a.pitch - b.pitch) <= opt.camera_ang_epsilon &&
-           std::fabs(a.roll - b.roll) <= opt.camera_ang_epsilon;
+    return std::fabs(a.yaw - b.yaw) <= angle &&
+           std::fabs(a.pitch - b.pitch) <= angle &&
+           std::fabs(a.roll - b.roll) <= angle;
 }
 
 } // namespace
@@ -207,6 +214,12 @@ void SceneLodStream::set_choice(uint32_t i, int8_t level) {
     const bool dirty = g.force || g.differences;
     if (from != applied_[i]) --g.differences;
     if (level != applied_[i]) ++g.differences;
+    // Multiple selects may precede publication. A visible-to-visible LOD
+    // change must retain priority, and turning back must cancel it.
+    if (applied_[i] < 0) {
+        if (from >= 0) --g.missing;
+        if (level >= 0) ++g.missing;
+    }
     if (from >= 0) g.wanted -= c.count[from];
     if (level >= 0) g.wanted += c.count[level];
     if (!dirty && g.differences) ++pending_;
@@ -253,8 +266,7 @@ void SceneLodStream::select(const Camera& cam, float width, float aspect, float 
     if (!has_view_ || !same_camera(cam, camera_, options_) || width != width_ || aspect != aspect_ || bias != bias_) {
         View view{};
         Camera cull_cam = cam;
-        if (options_.camera_ang_epsilon > 0.f)
-            cull_cam.fov_y = std::min(cam.fov_y + 4.f * options_.camera_ang_epsilon, 2.6f);
+        cull_cam.fov_y += 4.f * std::max(0.f, angular_epsilon(cam, options_));
         float m[16];
         camera_view_projection(cull_cam, aspect, m);
         for (int k = 0; k < 3; ++k) for (int side = 0; side < 2; ++side) {
@@ -312,6 +324,7 @@ void SceneLodStream::emit(Group& g, SceneDraw d, Range vertices, const float* su
 void SceneLodStream::windowed(Group& g) {
     windows_.clear();
     uint64_t previous_end = 0;
+    uint32_t highest = 0;
     for (;;) {
         uint32_t low = UINT32_MAX;
         for (auto i : g.members) {
@@ -320,6 +333,7 @@ void SceneLodStream::windowed(Group& g) {
             const auto& c = lods_->clusters[i];
             const auto r = ranges_[i][l];
             if (!c.count[l] || (!windows_.empty() && r.hi <= previous_end)) continue;
+            highest = std::max(highest, r.hi);
             if (windows_.empty() || r.min_high > previous_end) low = std::min(low, r.lo);
             else for (uint32_t j = 0; j < c.count[l]; j += 3) {
                 const auto* t = lods_->indices.data() + c.first[l] + j;
@@ -330,6 +344,27 @@ void SceneLodStream::windowed(Group& g) {
         if (low == UINT32_MAX) break;
         previous_end = std::min(uint64_t(low)+65535, uint64_t(UINT32_MAX));
         windows_.push_back({low, uint32_t(previous_end)});
+        if (previous_end >= highest) break;
+    }
+    // Most materials fit one U16 window. With renderer-supplied centers
+    // the total count and base are already final, so pack in source order
+    // without a second counting pass or per-cluster window searches.
+    if (windows_.size() == 1 && has_centers_) {
+        const uint32_t base = windows_.front().base;
+        uint32_t at = 0;
+        for (auto i : g.members) {
+            const int l = desired_[i];
+            if (l < 0) continue;
+            const auto& c = lods_->clusters[i];
+            pack(lods_->indices.data()+c.first[l], c.count[l], at, base);
+            at += c.count[l];
+        }
+        assert(at == g.wanted);
+        auto d = g.draw;
+        d.first_index = 0;
+        d.index_count = at;
+        emit(g, d, {base, highest}, g.center.data(), at/3);
+        return;
     }
     auto window = [&](uint32_t hi) {
         return std::lower_bound(windows_.begin(), windows_.end(), hi,
@@ -440,6 +475,7 @@ void SceneLodStream::sequential(Group& g) {
 }
 
 void SceneLodStream::rebuild(Group& g) {
+    assert(g.wanted <= g.capacity);
     g.draws.clear();
     g.centers.clear();
     if (!g.wanted) return;
@@ -463,6 +499,19 @@ SceneLodStream::Update SceneLodStream::upload(size_t byte_budget) {
     Update update;
     if (!has_view_ || !pending_) return update;
     const size_t stride = options_.index16 ? 2 : 4;
+    auto publish = [&](Group& g) {
+        rebuild(g);
+        for (auto cluster : g.members) applied_[cluster] = desired_[cluster];
+        g.differences = g.missing = 0;
+        g.force = false;
+        --pending_;
+        update.bytes += size_t(g.wanted)*stride;
+        ++update.groups;
+    };
+    // A group can still have draws while individual clusters are missing.
+    // Publish those groups before spending anything on optional changes.
+    for (auto& g : groups_) if (g.missing) publish(g);
+    const size_t entry_bytes = update.bytes;
     size_t deferred = groups_.size();
     for (size_t n = 0; n < groups_.size() && pending_; ++n) {
         const size_t i = cursor_;
@@ -470,20 +519,14 @@ SceneLodStream::Update SceneLodStream::upload(size_t byte_budget) {
         auto& g = groups_[i];
         if (!g.force && !g.differences) continue;
         const size_t bytes = size_t(g.wanted)*stride;
-        if (update.bytes && bytes &&
-            (update.bytes >= byte_budget || bytes > byte_budget - update.bytes)) {
+        const size_t spent = update.bytes - entry_bytes;
+        if (spent && bytes && (spent >= byte_budget || bytes > byte_budget - spent)) {
             // Reserve first place next frame. Fit smaller groups (and
             // zero-byte removals) behind this one without starving it.
             if (deferred == groups_.size()) deferred = i;
             continue;
         }
-        rebuild(g);
-        for (auto cluster : g.members) applied_[cluster] = desired_[cluster];
-        g.differences = 0;
-        g.force = false;
-        --pending_;
-        update.bytes += bytes;
-        ++update.groups;
+        publish(g);
     }
     if (deferred != groups_.size()) cursor_ = deferred;
     if (update.groups) flatten();

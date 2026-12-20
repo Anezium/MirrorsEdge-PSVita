@@ -23,13 +23,15 @@ public:
 
     void select(const Camera& cam, float width, float aspect, float bias,
                 bool force_rebuild = false);
-    // Groups are atomic. An oversized head group gets one frame to itself.
-    // The hard cap is max(soft budget, largest group capacity in bytes).
+    // Publish every visibility entry first, even within a partially visible
+    // group. Only refinement and eviction share the soft byte budget. One
+    // oversized group may consume that budget alone to guarantee progress.
     Update upload(size_t byte_budget = kFrameBytes);
 
     const std::vector<SceneDraw>& draws() const { return draws_; }
     const std::vector<float>& centers() const { return centers_; }
     const std::vector<int8_t>& selection() const { return desired_; }
+    const std::vector<int8_t>& applied() const { return applied_; }
     size_t pending() const { return pending_; }
     size_t capacity_bytes() const { return capacity_bytes_; }
     size_t max_group_bytes() const { return max_group_bytes_; }
@@ -43,6 +45,7 @@ private:
         std::vector<float> centers;
         std::array<float, 3> center{};
         uint32_t start = 0, capacity = 0, wanted = 0, differences = 0;
+        uint32_t missing = 0; // Desired members absent from the published slice.
         bool exact = false, force = false;
     };
     struct Node {

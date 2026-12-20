@@ -98,8 +98,15 @@ TEST(lod_fast_frustum_matches_corner_oracle){
     SceneLods l;l.groups={0};std::vector<SceneDraw>source(1),draws;std::vector<uint32_t>indices;std::vector<float>centers;std::vector<int>selection;
     Camera cam;cam.x=-54030;cam.y=-134505;cam.z=-128152;cam.yaw=1.895807;cam.pitch=-.100803;
     for(int i=0;i<1000;++i){SceneLodCluster c;float x=cam.x+float((i*733)%40000-20000),y=cam.y+float((i*997)%40000-20000),z=cam.z+float((i*431)%10000-5000);c.bounds={{x,y,z},{x+500,y+300,z+200}};for(int k=0;k<3;++k){c.first[k]=0;c.count[k]=3;}l.clusters.push_back(c);}l.indices={0,1,2};
-    CHECK(scene_lod_plan(l,source,cam,960,960.f/544,0,&selection,&draws,&indices,&centers));float m[16];camera_view_projection(cam,960.f/544,m);
-    for(size_t i=0;i<l.clusters.size();++i)CHECK((selection[i]>=0)==scene_bounds_visible(l.clusters[i].bounds,m));
+    const float yaw = cam.yaw;
+    for (int turn : {0, 32768, 16384, -16384, 0}) {
+        cam.yaw = yaw + ue_rotator_to_radians(turn);
+        CHECK(scene_lod_plan(l,source,cam,960,960.f/544,0,&selection,&draws,&indices,&centers));
+        float m[16];
+        camera_view_projection(cam,960.f/544,m);
+        for (size_t i = 0; i < l.clusters.size(); ++i)
+            CHECK((selection[i] >= 0) == scene_bounds_visible(l.clusters[i].bounds,m));
+    }
 }
 
 TEST(lod_grouping_options_validate_without_mutation){
