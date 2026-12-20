@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <memory>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -1177,10 +1178,26 @@ private:
         Kind kind = Kind::Ignored;
         Bin bin = Bin::None;
         bool cached_volume = false;
-        bool watch_shape = false;
-        uint8_t words = 0;
         CellRect cells;
-        Word watch[kMaxWords];
+    };
+
+    // The vast majority of placed actors fail one of the first two flag
+    // tests. Keep these records contiguous during the full scan. Only actors
+    // that pass both gates need space for component and shape observations.
+    struct Watch {
+        uint32_t id = 0;
+        uint8_t words = 0;
+        bool shape = false;
+        Word flags[2]{};
+        std::unique_ptr<Word[]> more;
+
+        bool changed() const {
+            for (int i = 0; i < words; ++i) {
+                const Word& word = i < 2 ? flags[i] : more[i - 2];
+                if ((load(word.address) & word.mask) != word.value) return true;
+            }
+            return false;
+        }
     };
 
     static uint32_t load(const uint8_t* address) {
@@ -1192,9 +1209,12 @@ private:
     // Recorders mirror bool_prop/float_prop/object_prop and log the words
     // they read.
     struct Recorder {
-        Entry& e;
+        Watch& watch;
         void word(const uint8_t* address, uint32_t mask) {
-            e.watch[e.words++] = Word{address, mask, load(address) & mask};
+            const int i = watch.words++;
+            if (i == 2 && !watch.more) watch.more.reset(new Word[kMaxWords - 2]);
+            Word& slot = i < 2 ? watch.flags[i] : watch.more[i - 2];
+            slot = Word{address, mask, load(address) & mask};
         }
         bool flag(Object* o, FieldId id) {
             Property* p = own_prop(o, id);
@@ -1230,19 +1250,20 @@ private:
     // compared on one word. The words of the bounds come before any read
     // through a component pointer, so a changed pointer is seen before the old
     // component is dereferenced.
-    void refresh_touch(World& w, uint32_t id) {
+    void refresh_touch(World& w, Watch& watch) {
+        const uint32_t id = watch.id;
         Entry& e = entries_[id];
         Object* actor = e.actor;
-        e.words = 0;
-        e.watch_shape = false;
-        Recorder r{e};
+        watch.words = 0;
+        watch.shape = false;
+        Recorder r{watch};
         Bin bin = Bin::None;
         CellRect cells;
         if (r.flag(actor, CollideActors) && !r.flag(actor, WorldGeometry)) {
             Object* primary = r.object(actor, CollisionComponent);
             if (!primary || (!class_contains(primary, StaticMesh) &&
                              !class_contains(primary, BrushComp))) {
-                e.watch_shape = true;
+                watch.shape = true;
                 Object* cylinder = r.object(actor, CollisionCylinder);
                 Object* named = r.object(actor, CylinderComponent);
                 Object* brush = r.object(actor, Brush);
@@ -1325,17 +1346,18 @@ private:
         // directly, so they keep the full comparison.
         const bool batch = w.iterating_me_actors_;
         const bool full = !batch || resumed || poll_frame_ != w.frame() || poll_epoch_ != g_motion_write_epoch;
-        if (full) shape_ids_.clear();
-        for (const uint32_t id : full ? touch_ids_ : shape_ids_) {
-            const Entry& e = entries_[id];
-            for (int i = 0; i < e.words; ++i) {
-                const Word& word = e.watch[i];
-                if ((load(word.address) & word.mask) != word.value) {
-                    refresh_touch(w, id);
-                    break;
-                }
+        if (full) {
+            shape_slots_.clear();
+            for (uint32_t slot = 0; slot < watches_.size(); ++slot) {
+                Watch& watch = watches_[slot];
+                if (watch.changed()) refresh_touch(w, watch);
+                if (batch && watch.shape) shape_slots_.push_back(slot);
             }
-            if (full && batch && e.watch_shape) shape_ids_.push_back(id);
+        } else {
+            for (const uint32_t slot : shape_slots_) {
+                Watch& watch = watches_[slot];
+                if (watch.changed()) refresh_touch(w, watch);
+            }
         }
         poll_frame_ = batch ? w.frame() : -1;
         poll_epoch_ = g_motion_write_epoch;
@@ -1368,9 +1390,10 @@ private:
             refresh_volume(id);
         } else {
             e.kind = Kind::Touch;
-            touch_at(id) = uint32_t(touch_ids_.size());
-            touch_ids_.push_back(id);
-            refresh_touch(w, id);
+            touch_at(id) = uint32_t(watches_.size());
+            watches_.emplace_back();
+            watches_.back().id = id;
+            refresh_touch(w, watches_.back());
         }
         return id;
     }
@@ -1380,10 +1403,11 @@ private:
         if (e.kind == Kind::Touch) {
             unplace(e, touch_grid_, touch_fallback_);
             const uint32_t at = touch_at(id);
-            const uint32_t last = touch_ids_.back();
-            touch_ids_[at] = last;
-            touch_at(last) = at;
-            touch_ids_.pop_back();
+            if (at + 1 != watches_.size()) {
+                watches_[at] = std::move(watches_.back());
+                touch_at(watches_[at].id) = at;
+            }
+            watches_.pop_back();
         } else if (e.kind == Kind::Volume) {
             unplace(e, volume_grid_, volume_fallback_);
         }
@@ -1417,7 +1441,8 @@ private:
         if (reset) {
             entries_.clear();
             free_ids_.clear();
-            touch_ids_.clear();
+            watches_.clear();
+            shape_slots_.clear();
             touch_pos_.clear();
             touch_fallback_.clear();
             volume_fallback_.clear();
@@ -1469,7 +1494,8 @@ private:
     std::vector<uint32_t> free_ids_;
     int poll_frame_ = -1;
     uint64_t poll_epoch_ = 0;
-    std::vector<uint32_t> touch_ids_, touch_pos_, shape_ids_;
+    std::vector<Watch> watches_;
+    std::vector<uint32_t> touch_pos_, shape_slots_;
     std::vector<uint32_t> touch_fallback_, volume_fallback_;
     TouchGrid touch_grid_, volume_grid_;
     EntryMap map_;
