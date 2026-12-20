@@ -85,6 +85,16 @@ float camera_vertical_fov(float horizontal_degrees, float aspect) {
     return 2.0f * std::atan(std::tan(half_h) / aspect);
 }
 
+void camera_set_view(Camera& camera, Vec3 location, Rot3 rotation, float horizontal_degrees, float aspect) {
+    camera.x = location.x;
+    camera.y = location.y;
+    camera.z = location.z;
+    camera.yaw = ue_rotator_to_radians(rotation.yaw);
+    camera.pitch = ue_rotator_to_radians(rotation.pitch);
+    camera.roll = ue_rotator_to_radians(rotation.roll);
+    camera.fov_y = camera_vertical_fov(horizontal_degrees, aspect);
+}
+
 void camera_view_projection(const Camera& camera, float aspect, float out[16]) {
     const auto [fwd, right, up] = camera_axes(camera);
     const auto dot_eye = [&](Vec3 v) { return v.x * camera.x + v.y * camera.y + v.z * camera.z; };

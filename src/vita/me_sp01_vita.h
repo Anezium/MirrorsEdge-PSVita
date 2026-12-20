@@ -142,6 +142,7 @@ private:
         uint64_t skinned_serial = 0;
         double next_capture = 0;
         bool selected = false;
+        bool needs_refresh = true;
         bool component_pose = false;
     };
 

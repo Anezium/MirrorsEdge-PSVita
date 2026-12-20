@@ -1342,6 +1342,7 @@ TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
         for (float v : npc.placement.m) CHECK(std::isfinite(v));
         if (npc.kind == Sp01NpcMeshKind::Helicopter) {
             ++helicopters;
+            CHECK(!npc.matinee);
             auto* body = apt::property(npc.actor, "Mesh").object();
             auto* visual = apt::property(npc.actor, "HelicopterSkeletalMesh").object();
             CHECK(body && body != visual && visual == npc.component);
@@ -1386,7 +1387,6 @@ TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
                 unsigned(fallback_poses));
     CHECK(visible >= 1);
     CHECK(live_poses >= 1);
-    CHECK(fallback_poses >= 1);
 
     std::vector<AliceDrawVertex> arms(cast.upper.vertices.size()), legs(cast.parts[0].vertices.size());
     std::vector<std::vector<AliceDrawVertex>> npc_storage(cast.live_npc_count());
@@ -1419,6 +1419,7 @@ TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
         CHECK(cast.skin_multi(arms.data(), legs.data(), npc_out.data(), npc_out.size()));
         w.set_vec(pawn, "Location", saved_pawn);
         CHECK(cast.live_npc(i).visible);
+        CHECK(cast.live_npc(i).fallback_pose);
         float radius = 0, bottom = 1.e9f, top = -1.e9f;
         for (const auto& v : npc_storage[i]) {
             radius = std::max(radius, std::hypot(v.x - at.x, v.y - at.y, v.z - at.z));
@@ -1528,6 +1529,30 @@ TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
         CHECK(cast.skin_multi(arms.data(), legs.data(), npc_out.data(), npc_out.size()));
         CHECK_EQ(before, cast.npc_skin_serial(i));
         CHECK_EQ(w.get_float(actor, "LastRenderTime"), -1.f);
+
+        // A cop can be in front of Faith but fully outside the picture.
+        // On re-entry just the near shoulder fits. Never reuse vertices
+        // from the old spot while the pose is waiting for its turn.
+        const auto right = quat_rotate(quat_from_rot(pov.rotation), {0, 1, 0});
+        const float side = 1000.f * std::tan(pov.fov * 3.14159265f / 360.f);
+        auto at = [&](float offset) -> Vec3 {
+            return {pov.location.x + forward.x * 1000.f + right.x * offset,
+                    pov.location.y + forward.y * 1000.f + right.y * offset,
+                    pov.location.z + forward.z * 1000.f + right.z * offset};
+        };
+        w.set_vec(actor, "Location", at(side + 1600.f));
+        CHECK(session.capture_characters(why));
+        CHECK(!cast.live_npc(i).visible);
+        CHECK_EQ(w.get_float(actor, "LastRenderTime"), -1.f);
+        w.set_vec(actor, "Location", at(side + 12.f));
+        for (size_t n = 0; n < cast.live_npc_count(); ++n) {
+            CHECK(session.capture_characters(why));
+            CHECK(cast.skin_multi(arms.data(), legs.data(), npc_out.data(), npc_out.size()));
+            if (cast.live_npc(i).visible) break;
+        }
+        CHECK(cast.live_npc(i).visible);
+        CHECK(cast.npc_skin_serial(i) != before);
+        CHECK_NEAR(w.get_float(actor, "LastRenderTime"), w.time(), 1.e-4);
     }
     for (size_t j = 0; j < squad.size(); ++j) w.set_vec(cast.live_npc(squad[j]).actor, "Location", saved[j]);
 

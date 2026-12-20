@@ -94,13 +94,7 @@ bool live_view_me(const SceneAppOptions& options, SceneBindingPlan& plan, Render
         renderer.apply_scene_snapshot(bindings);
         camera.znear = session.near_clip();
     }
-    camera.x = view.location.x;
-    camera.y = view.location.y;
-    camera.z = view.location.z;
-    camera.yaw = ue_rotator_to_radians(view.rotation.yaw);
-    camera.pitch = ue_rotator_to_radians(view.rotation.pitch);
-    camera.roll = ue_rotator_to_radians(view.rotation.roll);
-    camera.fov_y = camera_vertical_fov(view.fov, 960.f / 544.f);
+    camera_set_view(camera, view.location, view.rotation, view.fov, 960.f / 544.f);
     return true;
 }
 #endif

@@ -70,5 +70,8 @@ Vec3 camera_offset_position(const Vec3& pivot, float yaw, float pitch, float bac
 // Returns the vertical angle in radians for a viewport aspect ratio.
 float camera_vertical_fov(float horizontal_degrees, float aspect);
 
+// Shared by the display and CPU skinning. Keep the caller's clip planes.
+void camera_set_view(Camera& camera, Vec3 location, Rot3 rotation, float horizontal_degrees, float aspect);
+
 }  // namespace vita
 }  // namespace amr

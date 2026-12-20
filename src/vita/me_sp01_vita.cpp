@@ -1,5 +1,6 @@
 #include "vita/me_sp01_vita.h"
 #include "vita/me_skin.h"
+#include "vita/npc_cull.h"
 
 #include <algorithm>
 #include <array>
@@ -136,6 +137,19 @@ void skin_sp01_half(const Sp01SkinSegment* segments, size_t count, bool second) 
         if (s.palette)
             me_skin::skin_range({s.mesh, s.palette, s.normals, s.cache ? s.cache : s.out, n}, begin, end);
         if (s.cache) std::memcpy(s.out + begin, s.cache + begin, (end - begin) * sizeof(AliceDrawVertex));
+    }
+}
+
+// Envelopes in UE units about the animated root (pawn centre for cops).
+// Include the full rotor span, the furthest wing beat and the reach of
+// the handoff animation. The actors themselves still tick when off screen.
+float cast_radius(Sp01NpcMeshKind kind) {
+    switch (kind) {
+        case Sp01NpcMeshKind::Helicopter: return 1200.f;
+        case Sp01NpcMeshKind::Pigeon: return 420.f;
+        case Sp01NpcMeshKind::Celeste: return 280.f;
+        case Sp01NpcMeshKind::Bag: return 110.f;
+        default: return 220.f;
     }
 }
 
@@ -483,7 +497,16 @@ bool Sp01VitaCharacters::capture(World& w) {
         if (Object* pawn = w.get_object(player->controller(), "Pawn")) anchor = w.get_vec(pawn, "Location");
     PlayerCameraPOV view;
     const bool camera = player && player->camera_pov(&view);
-    const Vec3 forward = quat_rotate(quat_from_rot(view.rotation), {1, 0, 0});
+    Frustum frustum{};
+    if (camera) {
+        Camera eye;
+        // Use the prologue sky distance. A near-plane change must not
+        // discard a character the player can still see.
+        eye.znear = 0.f;
+        eye.zfar = 1000000.f;
+        camera_set_view(eye, view.location, view.rotation, view.fov, 960.f / 544.f);
+        frustum = frustum_from_camera(eye, 960.f / 544.f);
+    }
     std::array<bool, kMaxLiveNpcs> due{};
     std::array<const MeMatineeActor*, kMaxLiveNpcs> staged{};
     std::array<Mat4, kMaxLiveNpcs> frames;
@@ -493,7 +516,7 @@ bool Sp01VitaCharacters::capture(World& w) {
         Sp01LiveNpc& row = live_npcs_[i];
         NpcRuntime& runtime = npc_runtime_[i];
         runtime.selected = false;
-        bool behind = false;
+        bool in_view = true;
         const bool shown = row.actor && row.component && !hidden_npc(w, row.actor, row.component);
         if (shown) {
             Vec3 p = w.get_vec(row.actor, "Location");
@@ -511,21 +534,27 @@ bool Sp01VitaCharacters::capture(World& w) {
             }
             const float x = p.x - anchor.x, y = p.y - anchor.y, z = p.z - anchor.z;
             row.distance_sq = x*x + y*y + z*z;
-            // Leave room for body extent, melee and camera lag after a teleport.
-            if (camera && !synchronized[i] && row.distance_sq > 300.f * 300.f &&
-                row.kind != Sp01NpcMeshKind::Helicopter && row.kind != Sp01NpcMeshKind::Celeste) {
-                const float depth = (p.x - view.location.x) * forward.x +
-                                    (p.y - view.location.y) * forward.y +
-                                    (p.z - view.location.z) * forward.z;
-                behind = depth < -200.f;
+            // Preserve close interactions even when a scripted camera
+            // separates from the pawn. Use the same rolled view as GXM.
+            if (camera && row.distance_sq > 300.f * 300.f) {
+                float radius = cast_radius(row.kind);
+                if (staged[i]) {
+                    radius = npc_world_sphere({{}, radius}, frames[i]).radius;
+                } else {
+                    const auto axes = w.get_vec(row.actor, "DrawScale3D");
+                    radius *= std::abs(w.get_float(row.actor, "DrawScale")) *
+                              std::max({std::abs(axes.x), std::abs(axes.y), std::abs(axes.z)});
+                }
+                in_view = sphere_in_frustum(frustum, p, radius);
             }
         }
         row.live_pose = !runtime.pose.empty() && (runtime.component_pose || row.matinee);
         row.fallback_pose = !runtime.pose.empty() && !row.live_pose;
-        row.visible = row.mesh >= 0 && size_t(row.mesh) < npcs.size() && shown && !behind &&
+        row.visible = row.mesh >= 0 && size_t(row.mesh) < npcs.size() && shown && in_view &&
                       (!row.matinee || staged[i]) &&
                       (row.kind == Sp01NpcMeshKind::Helicopter || row.distance_sq <= kSp01NpcDrawSq);
-        due[i] = row.visible && (synchronized[i] || row.distance_sq <= kSp01NpcNearSq ||
+        if (!row.visible) runtime.needs_refresh = true;
+        due[i] = row.visible && (runtime.needs_refresh || synchronized[i] || row.distance_sq <= kSp01NpcNearSq ||
                                  !runtime.skinned_serial || now >= runtime.next_capture);
     }
 
@@ -563,8 +592,9 @@ bool Sp01VitaCharacters::capture(World& w) {
     for (size_t i = 0; i < live_npcs_.size(); ++i) {
         auto& row = live_npcs_[i];
         auto& runtime = npc_runtime_[i];
-        // A newly bound row has no vertices to draw until its first turn.
-        row.visible = row.visible && (runtime.selected || runtime.skinned_serial);
+        // Old vertices are in world space. On re-entry wait for a fresh
+        // pose instead of drawing the actor where it left the picture.
+        row.visible = row.visible && (runtime.selected || (!runtime.needs_refresh && runtime.skinned_serial));
         visible[i] = row.visible;
         if (!row.visible) continue;
         // Feed rendered NPC visibility back to UnrealScript's MaintainEnemyList /
@@ -626,6 +656,7 @@ bool Sp01VitaCharacters::capture(World& w) {
         }
         // The same NPC can move to another stream after a roster change.
         // Each pose needs an identity unique across the full cast.
+        runtime.needs_refresh = false;
         runtime.pose_serial = ++pose_serial_;
         runtime.next_capture = now + (row.distance_sq <= kSp01NpcMidSq ? 1.0 / 15 : 1.0 / 8);
     }
