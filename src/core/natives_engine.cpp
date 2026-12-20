@@ -5068,15 +5068,7 @@ void n_DetachFromAny(Vm& vm, Frame& f, Object* self, uint8_t*) {
                  "attachment state is cleared; scene and physics notifications are omitted");
 }
 
-// UDecalComponent::ResetToDefaults: detach a live component and restore
-// its script-visible component fields from the archetype.
-void n_DecalResetToDefaults(Vm& vm, Frame& f, Object* self, uint8_t*) {
-    vm.finish(f);
-    if (!self || !self->cls || !self->props) return;
-    if (is_template_object(self)) return;
-
-    set_bool_on(self, "bHasBeenAttached", false);
-    detach_component(W(vm, f), self);
+void restore_component_defaults(Vm& vm, Object* self) {
     auto* defaults = self->archetype ? self->archetype : self->cls->cdo;
     Class* component = vm.linker().find_class("Engine.ActorComponent");
     if (component && defaults && defaults->props) {
@@ -5089,6 +5081,33 @@ void n_DecalResetToDefaults(Vm& vm, Frame& f, Object* self, uint8_t*) {
                 prop_copy(prop, self->props + prop->offset, defaults->props + source->offset);
         }
     }
+}
+
+// GOG 00AFCE60 -> 00D5D6B0. UpdateSlideEffect reuses the same component
+// across surfaces. Release the old emitters and attachment before copying
+// the archetype, including its instance parameters and activation flags.
+void n_ParticleResetToDefaults(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    if (!self || !self->cls || !self->props || is_template_object(self)) return;
+    auto& world = W(vm, f);
+    if (auto* life = world.particle_life()) {
+        life->deactivate(self);
+        life->set_template(self, nullptr);
+        life->detached(self);
+    } else {
+        particle_deactivate(self);
+        particle_set_template(self, nullptr);
+    }
+    detach_component(world, self);
+    restore_component_defaults(vm, self);
+}
+
+void n_DecalResetToDefaults(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    if (!self || !self->cls || !self->props || is_template_object(self)) return;
+    set_bool_on(self, "bHasBeenAttached", false);
+    detach_component(W(vm, f), self);
+    restore_component_defaults(vm, self);
     log_once(vm, "Engine.DecalComponent.ResetToDefaults",
              "component state is restored from its archetype; the host has no projected decal resources");
 }
@@ -7498,6 +7517,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         vm.register_native("Engine.UIRoot.GetCurrentUIController", n_GetCurrentUIController);
         vm.register_native("Engine.KActor.ResolveRBState", n_ResolveRBState);
         vm.register_native("Engine.Actor.SetHardAttach", n_SetHardAttach);
+        vm.register_native("Engine.ParticleSystemComponent.ResetToDefaults", n_ParticleResetToDefaults);
     } else {
         register_previous_ability_camera_natives(vm);
         register_weapon_melee_natives(vm);

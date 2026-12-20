@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "anim.h"
+#include "anim_sampling.h"
 #include "detmath.h"
 #include "linker.h"
 #include "mesh.h"
@@ -1289,6 +1290,11 @@ struct AnimTreeRuntime::Impl {
     std::vector<uint8_t> configured_slots;
     std::vector<uint8_t> control_active;
     std::vector<float> control_strength;
+    // Both PC AT_C1P trees put SwingControl first on root, followed by
+    // RootControl (translation only). Bind once per first-person instance.
+    Object* swing = nullptr;
+    TickOffset<PropKind::Float> swing_strength, swing_target, swing_left;
+    TickOffset<PropKind::Struct> swing_rotation;
     std::vector<float> scale_rate_base;    // sequence -> BaseSpeed
     std::vector<float> scale_rate_value;   // sequence -> ScaleByValue
     std::vector<uint8_t> has_scale_rate;
@@ -1624,6 +1630,17 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
         if (im->kinds[ni] == Kind::SkelControl) {
             im->control_strength[ni] = get_float(n, "ControlStrength", 0.0f);
             im->control_active[ni] = 0;
+            if (im->td_player && im->component == get_object(im->owner, "Mesh1p") &&
+                !im->mesh_entry->mesh.bones.empty() && im->mesh_entry->mesh.bones.front().name == "root" &&
+                get_name(n, "ControlName") == names().make("SwingControl") &&
+                get_bool(n, "bApplyRotation") && !get_bool(n, "bAddRotation") &&
+                get_byte(n, "BoneRotationSpace") == 4) {
+                im->swing = n;
+                im->swing_strength = prop(n, "ControlStrength");
+                im->swing_target = prop(n, "StrengthTarget");
+                im->swing_left = prop(n, "BlendTimeToGo");
+                im->swing_rotation = prop(n, "BoneRotation");
+            }
         }
         if (im->kinds[ni] == Kind::Sequence || im->kinds[ni] == Kind::Directional) {
             AnimSequenceState st;
@@ -3700,6 +3717,19 @@ void build_pose(AnimTreeRuntime::Impl* im) {
                          cached_bool(im, im->component, "bForceDiscardRootMotion");
     const size_t root = size_t(mesh.root_motion_bone);
     if (discard && root < im->local_pose.size()) im->local_pose[root] = im->reference(root);
+    if (im->swing && !im->local_pose.empty()) {
+        const float strength = read_float(im->swing, im->swing_strength);
+        if (strength > 0.f) {
+            // GOG D134C0, D1B74C: space 4 inverts the current SpaceBase.
+            // The non-additive branch multiplies BoneRotation by its
+            // inverse (UE row vectors), preserving the bone origin.
+            auto& rotation = im->local_pose.front().rot;
+            const auto delta = quat_from_rot(im->swing_rotation.read(im->swing, Rot3{}));
+            const auto target = quat_mul(rotation, delta);
+            // D1ECE6..D1EE9D blends along the short arc and normalizes.
+            rotation = strength >= 1.f ? target : anim_rotation(rotation, target, strength, true);
+        }
+    }
     im->has_root_motion = !discard && acc.root_weight > 0.0f;
     im->root_motion = im->has_root_motion
         ? Vec3{acc.root_delta.x / acc.root_weight, acc.root_delta.y / acc.root_weight, acc.root_delta.z / acc.root_weight}
@@ -4012,6 +4042,17 @@ void AnimTreeRuntime::tick(float dt) {
     update_owner_state(impl_);
     if (impl_->is_me()) {
         me_tick_anim_nodes(impl_, dt);
+        if (auto* control = impl_->swing) {
+            // USkelControlBase::TickSkelControl (D13435..D1349B).
+            const float left = read_float(control, impl_->swing_left);
+            if (left > 0.f) {
+                const float target = read_float(control, impl_->swing_target);
+                const float current = read_float(control, impl_->swing_strength);
+                write_float(control, impl_->swing_strength,
+                            left <= dt ? target : current + (target - current) / left * dt);
+                write_float(control, impl_->swing_left, std::max(0.f, left - dt));
+            }
+        }
     } else {
         std::fill(impl_->tick_weights.begin(), impl_->tick_weights.end(), -1.0f);
         update_selectors(impl_);
@@ -4747,6 +4788,16 @@ bool AnimTreeRuntime::set_control_active(Object* control, bool active) {
 bool AnimTreeRuntime::set_control_strength(Object* control, float strength, float blend_time) {
     if (!init_runtime(impl_)) return false;
     strength = std::max(0.0f, std::min(1.0f, strength));
+    if (control && control == impl_->swing) {
+        // D10650: repeated requests may shorten a blend, never restart it.
+        blend_time = std::max(0.f, blend_time);
+        if (read_float(control, impl_->swing_target) == strength &&
+            read_float(control, impl_->swing_left) <= blend_time) return true;
+        write_float(control, impl_->swing_target, strength);
+        write_float(control, impl_->swing_left, blend_time);
+        if (blend_time == 0.f) write_float(control, impl_->swing_strength, strength);
+        return true;
+    }
     const int ni = node_index(impl_, control);
     if (ni >= 0) impl_->control_strength[size_t(ni)] = strength;
     set_float(control, "ControlStrength", strength);

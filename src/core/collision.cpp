@@ -2189,6 +2189,14 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         const auto convex = in.groups[uint8_t(CollisionSource::Convex)];
         const auto mesh_group = kdop != alc3::kNoGroup ? kdop : convex;
         const bool movement_trace = !only && query && (ray ? query->simple_line : query->simple_box);
+        // Brush-only placements have no mesh policy. GOG UBrushComponent::LineCheck
+        // (F0DC1B -> DD3EE5 -> DD2000) still crosses hull edges with the box axes.
+        const auto brush = in.groups[uint8_t(CollisionSource::Brush)];
+        bool pc_brush = false;
+        if (pawn_sweep && brush != alc3::kNoGroup && !(query && query->complex)) {
+            const auto* component = level_groups_[brush].component;
+            pc_brush = component && component->package && component->package->summary().is_me();
+        }
         if ((pawn_sweep || movement_trace) && mesh_group != alc3::kNoGroup) {
             const auto& group = level_groups_[mesh_group];
             const auto* component = group.component;
@@ -2220,7 +2228,8 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                     (source == CollisionSource::StaticMesh || source == CollisionSource::Convex);
                 const uint32_t rank = in.rank + i;
                 const auto& group = level_groups_[in.groups[tri.source]];
-                const bool box_axes = pc_body && source == CollisionSource::Convex;
+                const bool box_axes = (pc_body && source == CollisionSource::Convex) ||
+                                      (pc_brush && source == CollisionSource::Brush);
                 if (cache) {
                     const auto& t = cache->project(in, tri, positions, reverse);
                     if (triangle(t.a, t.b, t.c, rank, in.first_id + tri.ordinal, group,
@@ -2242,7 +2251,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         if (projections && !bounds_checked && !collect && !point) {
             if (!sweep_cache_) sweep_cache_ = std::make_unique<SweepCache>();
             const uint32_t index = uint32_t(&in - view.instances);
-            const uint32_t mode = (uint32_t(contact) << 4) | (uint32_t(cull) << 3) |
+            const uint32_t mode = (uint32_t(pc_brush) << 6) | (uint32_t(contact) << 4) | (uint32_t(cull) << 3) |
                 (uint32_t(reverse_pc_faces) << 2) | (uint32_t(pc_body) << 1) |
                 uint32_t(query && query->retail_kdop);
             const SweepCache::Key key{start, dir, extent, min_z, best, best_rank, index, eligible, mode};

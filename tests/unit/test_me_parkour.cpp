@@ -1732,6 +1732,60 @@ TEST(me_parkour_after_balance_ramp_to_wallrun) {
     CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
 }
 
+TEST(me_parkour_after_balance_off_center_brush_seam) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_SP01_STAGE");
+    if (!data && !stage) return;
+    if (!data || !stage) throw std::runtime_error("incomplete SP01 fixture");
+    const std::string root(stage);
+    auto levels = sp01::read_levels(root + "/zone0.levels");
+    MeRuntime runtime;
+    sp01::boot(runtime, data, root + "/plain", levels, "FRA");
+    sp01::Session session(runtime);
+    session.prepare(levels, root);
+    session.enable_hud(MeHudLanguage::FRA);
+    const auto game = session.start();
+    std::string why;
+    if (!game.error.empty() || !session.advance_to_playable_start(why) ||
+        !session.resume_checkpoint("After_Balance_Walk", why)) throw std::runtime_error(game.error + why);
+    auto& w = session.scene.world;
+    auto* pawn = w.get_object(game.player_controller, "Pawn");
+    // At the seam, triangle 3's limiting box axis follows the adjoining
+    // 1:6 face. The old in-plane edge gave (0.566,-0.800,0.200).
+    const auto seam = session.scene.collision.trace({-774,-2069,6270}, {-774,-2069,6180},
+        {30,30,88}, nullptr, -2.f, true, SweepContact::Blocking);
+    CHECK(seam.actor && seam.actor->path() == "Edge_Pt1.TheWorld.PersistentLevel.BlockingVolume_8");
+    CHECK_NEAR(seam.normal.x, .164399f, .001f);
+    CHECK_NEAR(seam.normal.z, .986394f, .001f);
+    CHECK_NEAR(seam.location.z, 6214.f, .01f);
+    auto previous = w.get_vec(pawn, "Location");
+    for (int i = 0; i <= 118; ++i) {
+        PadSample pad{};
+        pad.dt = 1.f/30;
+        pad.ly = 0;
+        if (i == 48 || i == 49) pad.rx = 1;
+        if (i == 88) pad.rx = 255;
+        if (i == 89) pad.rx = 226;
+        if (!session.tick(pad)) throw std::runtime_error("SP01 ramp tick failed");
+        const auto pos = w.get_vec(pawn, "Location");
+        if (i >= 111) {
+            CHECK_EQ(w.get_byte(pawn, "MovementState"), 1);
+            CHECK(previous.x - pos.x > 20.f);
+            CHECK(std::abs(pos.z - previous.z) < 4.f); // previously +17.69 at 114
+        }
+        if (i == 114) {
+            CHECK_NEAR(pos.x, -790.f, 1.f);
+            CHECK_NEAR(pos.y, -2077.f, 1.f);
+        }
+        previous = pos;
+    }
+    const auto floor = w.get_vec(pawn, "Floor");
+    CHECK_NEAR(floor.x, 0.f, .001f);
+    CHECK_NEAR(floor.y, .242536f, .001f);
+    CHECK_NEAR(floor.z, .970143f, .001f);
+    CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
+}
+
 TEST(me_parkour_preserves_held_action_across_a_chord) {
     MeParkourInput input;
     std::vector<std::string> events;
