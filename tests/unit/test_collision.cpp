@@ -4,6 +4,9 @@
 #include <cstdio>
 
 #include "core/collision.h"
+#include "core/level_collision.h"
+#include "core/linker.h"
+#include "temp_dir.h"
 #include "test.h"
 
 using namespace amr;
@@ -318,4 +321,50 @@ TEST(collision_empty_streamed_level_preserves_resident_bvh) {
     const auto after = g.line_trace(v(0, 0, 30), v(0, 0, -10));
     CHECK_EQ(before.time, after.time); CHECK_EQ(before.triangle, after.triangle);
     CHECK_EQ(bytes, g.stats().bytes);
+}
+
+TEST(collision_repeat_floor_sweep_rechecks_filters_delta_and_reloaded_level) {
+    amrtest::TempDir dir("amr-collision-repeat-XXXXXX");
+    const auto path = dir.path + "/floor.alc";
+    const std::vector<uint8_t> key{1,2,3,4,5,6,7,8};
+    LevelCollisionWorld world;
+    Linker linker;
+    auto load = [&](float z) {
+        CollisionGeometry flat;
+        flat.add_triangle({-20,-20,z}, {20,-20,z}, {0,20,z});
+        flat.finalize();
+        std::string error;
+        CHECK(flat.save_level_instanced(path, linker, key, {}, &error));
+        auto level = std::make_unique<CollisionGeometry>();
+        CHECK(level->load_level_cooked(path, linker, key, {}, &error, 3));
+        CHECK(world.adopt("floor", std::move(level)));
+    };
+    bool enabled = true;
+    int calls = 0;
+    CollisionActorFilter gate = [&](const Object*) { ++calls; return enabled; };
+    LineTraceQuery query;
+    query.filter = &gate;
+    auto drop = [&](float dz, float height, float min_z) {
+        const Vec3 delta{0,0,dz};
+        return world.trace({0,0,10}, {0,0,10}, {1,1,height}, nullptr, min_z, true,
+                           SweepContact::Blocking, &delta, &query);
+    };
+    load(0.f);
+    const auto first = drop(-20, 1, .6f);
+    CHECK(first.hit);
+    CHECK_EQ(first.time, drop(-20, 1, .6f).time);
+    CHECK_EQ(calls, 2);
+    enabled = false;
+    CHECK(!drop(-20, 1, .6f).hit);
+    enabled = true;
+    CHECK(!drop(-20, 1, 1.1f).hit);
+    CHECK_EQ(drop(-10, 1, .6f).time, first.time * 2);
+    CHECK(drop(-20, 2, .6f).time < first.time);
+    CHECK_EQ(drop(-20, 1, .6f).time, first.time);
+    world.drop("floor");
+    CHECK(!drop(-20, 1, .6f).hit);
+    load(4.f);
+    const auto second = drop(-20, 1, .6f);
+    CHECK(second.hit && second.time < first.time);
+    CHECK_EQ(drop(-20, 1, .6f).time, second.time);
 }

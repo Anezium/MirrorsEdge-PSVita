@@ -62,7 +62,9 @@ enum FieldId {
     Owner, CollideWorld, ProjTarget, IgnoreEncroachers, BlockedByInstigator, CollideAsEncroacher,
     IgnoreRigidBodyPawns, PawnsOnly, Physics, Instigator, ComponentBlocksActors, ComponentCollides,
     BlockZeroExtent, BlockNonZeroExtent, ControllerPawn, Base, SkipAliceBlock, SkipNPCBlock,
-    BlockingDesiredNPC, SkipDesiredVolumeBlock, PawnController, IsPlayer, BlockNPCOnly, FieldCount
+    BlockingDesiredNPC, SkipDesiredVolumeBlock, PawnController, IsPlayer, BlockNPCOnly,
+    Health, IgnoreAIBlocking, MovementState, BrushComponent, BrushAggGeom,
+    Rotation, DrawScale, DrawScale3D, FieldCount
 };
 enum ClassId {
     StaticMesh, BrushComp, CylinderComp, BoxComp, StreamingVolume, Pawn, Controller,
@@ -118,7 +120,9 @@ const CollisionClass& collision_class(Class* cls) {
             "bCollideAsEncroacher", "bIgnoreRigidBodyPawns", "bPawnsOnly", "Physics", "Instigator",
             "BlockActors", "CollideActors", "BlockZeroExtent", "BlockNonZeroExtent", "Pawn", "Base",
             "bSkipBlockingCheckWithAlice", "bSkipBlockingCheckWithOtherNPC",
-            "bBlockingDesiredNPC", "bSkipBlockingCheckWithDesiredBlockingVolumn", "Controller", "bIsPlayer", "bBlockNPCOnly"
+            "bBlockingDesiredNPC", "bSkipBlockingCheckWithDesiredBlockingVolumn", "Controller", "bIsPlayer", "bBlockNPCOnly",
+            "Health", "bIgnoreAIPawnBlockingVolumes", "MovementState", "BrushComponent", "BrushAggGeom",
+            "Rotation", "DrawScale", "DrawScale3D"
         };
         static const char* const classes[] = {
             "StaticMeshComponent", "BrushComponent", "CylinderComponent", "BoxComponent",
@@ -151,6 +155,13 @@ const CollisionClass& collision_class(Class* cls) {
 
 Property* own_prop(const Object* o, FieldId name) {
     return o && o->cls ? collision_class(o->cls).fields[name] : nullptr;
+}
+
+// Equivalent to apt::property for a bound field. Only cache the layout:
+// the property block and nested array storage are read on every probe.
+apt::Value live_field(const Object* object, FieldId id) {
+    const auto* p = own_prop(object, id);
+    return {p, p && object->props ? object->props + p->offset : nullptr};
 }
 
 bool bool_prop(const Object* o, const Property* p) {
@@ -730,16 +741,16 @@ static bool td_volume_allows_trace(const CollisionClass& cls, const Object* volu
     if (cls.types[TdAIPawnBlocking]) { // 0x0122d1b0, 0x01233460
         if (class_contains(source, TdScout)) return true;
         return class_contains(source, TdBot) &&
-               apt::property(source, "Health").as<int32_t>(PropKind::Int) > 0 &&
-               !apt::property(source, "bIgnoreAIPawnBlockingVolumes").flag() &&
-               apt::property(source, "MovementState").as<uint8_t>(PropKind::Byte) != 77; // StumbleFalling
+               live_field(source, Health).as<int32_t>(PropKind::Int) > 0 &&
+               !live_field(source, IgnoreAIBlocking).flag() &&
+               live_field(source, MovementState).as<uint8_t>(PropKind::Byte) != 77; // StumbleFalling
     }
     if (cls.types[TdAIKeepMoving]) return !source || class_contains(source, TdBot); // 0x0122d130
     if (cls.types[TdAIBlocking]) { // 0x0122ccb0 only blocks a trace from outside
         if (!source || !(flags & 0x100000u)) return false;
         ActorShape point;
         point.kind = ActorShape::Kind::Box;
-        point.location = apt::property(source, "Location").as<Vec3>(PropKind::Struct);
+        point.location = live_field(source, Location).as<Vec3>(PropKind::Struct);
         auto cached = g_volume_shapes.find(volume);
         const bool inside_bounds = cached != g_volume_shapes.end() && cached->second.valid() &&
                                    shapes_overlap(point, cached->second);
@@ -1083,13 +1094,16 @@ public:
     // every trace. The surviving actors still run the complete live filter.
     struct BlockGate {
         Object* actor;
-        const Property* flag;
+        int32_t offset;
+        uint32_t mask;
+
+        bool enabled() const { return actor->props && (load(actor->props + offset) & mask) != 0; }
     };
-    static const std::vector<BlockGate>* script_blockers(World& w) {
+    static const std::vector<BlockGate>* blockers(World& w, bool sweep) {
         auto* index = w.touch_broadphase_.get();
         if (!index || w.linker().profile() != GameProfile::MirrorsEdge) return nullptr;
-        index->motion_candidates(w, false);
-        return &index->block_gates_;
+        index->motion_candidates(w, sweep);
+        return sweep ? &index->sweep_gates_ : &index->block_gates_;
     }
 
     const std::vector<Object*>& motion_candidates(World& w, bool pawn_sweep) {
@@ -1103,6 +1117,7 @@ public:
         motion_.clear();
         sweep_.clear();
         block_gates_.clear();
+        sweep_gates_.clear();
         for (auto* actor : w.actors()) {
             if (actor && actor->cls && actor->props) {
                 const auto& cls = collision_class(actor->cls);
@@ -1112,10 +1127,16 @@ public:
                 auto* p = cls.fields[CollisionComponent];
                 auto* component = object_prop(actor, p);
                 if (class_contains(component, StaticMesh)) continue;
-                if (!cls.types[BlockingVolume] && cls.fields[BlockActors])
-                    block_gates_.push_back({actor, cls.fields[BlockActors]});
+                const auto* block = cls.fields[BlockActors];
+                const bool can_block = block && block->pk == PropKind::Bool;
+                if (!cls.types[BlockingVolume] && can_block)
+                    block_gates_.push_back({actor, block->offset, block->bool_mask});
                 if (!bool_prop(actor, cls.fields[WorldGeometry]) && !class_contains(component, BrushComp) &&
-                    !is_volume(actor)) sweep_.push_back(actor);
+                    !is_volume(actor)) {
+                    sweep_.push_back(actor);
+                    if (can_block)
+                        sweep_gates_.push_back({actor, block->offset, block->bool_mask});
+                }
             }
             motion_.push_back(actor);
         }
@@ -1136,7 +1157,15 @@ public:
         if (!query.valid() || cells.empty()) return false;
         slots.clear();
         if (volumes) {
-            gather(volume_grid_, volume_fallback_, cells, slots);
+            // Map nodes survive insertions. sync() refreshes every binding after
+            // an erase and discards the entire index on unload. Never prune
+            // an uncached volume: its first visit establishes the legacy shape.
+            const auto consider = [&](uint32_t id) {
+                const auto& e = entries_[id];
+                if (!e.volume || shapes_overlap(query, *e.volume)) slots.push_back(e.slot);
+            };
+            for (const uint32_t id : volume_fallback_) consider(id);
+            volume_grid_.gather(cells, consider);
         } else {
             poll(w, resumed);
             gather(touch_grid_, touch_fallback_, cells, slots);
@@ -1157,7 +1186,7 @@ public:
     void learn_volume(World& w, size_t slot) {
         if (revision_ != w.actor_list_revision() || slot >= slot_entry_.size()) return;
         const uint32_t e = slot_entry_[slot];
-        if (e != kNil && entries_[e].kind == Kind::Volume && !entries_[e].cached_volume)
+        if (e != kNil && entries_[e].kind == Kind::Volume && !entries_[e].volume)
             refresh_volume(e);
     }
 
@@ -1188,17 +1217,20 @@ private:
         const uint8_t* address;
         uint32_t mask, id;
         bool world_geometry;
+
+        bool unchanged() const {
+            return bool(load(address) & mask) == world_geometry;
+        }
     };
     // Actor: CollideActors, WorldGeometry, three component pointers, Location,
-    // CollisionRadius, CollisionHeight, Brush. Component: CollisionRadius,
-    // CollisionHeight, BoxExtent, Brush. Pointers take two words on a 64-bit
-    // host.
+    // CollisionRadius, CollisionHeight, Brush. Component: cylinder size
+    // or box extent. Pointers take two words on a 64-bit host.
     static constexpr int kPointerWords = int(sizeof(void*) / 4);
     uint64_t motion_revision_ = ~uint64_t(0), motion_epoch_ = 0, motion_generation_ = 0;
     uint64_t motion_write_epoch_ = 0;
     std::vector<Object*> motion_, sweep_;
-    std::vector<BlockGate> block_gates_;
-    static constexpr int kMaxWords = 12 + 5 * kPointerWords;
+    std::vector<BlockGate> block_gates_, sweep_gates_;
+    static constexpr int kMaxWords = 10 + 4 * kPointerWords;
 
     struct Entry {
         Object* actor = nullptr;
@@ -1206,7 +1238,7 @@ private:
         uint32_t fallback_at = kNil;
         Kind kind = Kind::Ignored;
         Bin bin = Bin::None;
-        bool cached_volume = false;
+        const ActorShape* volume = nullptr;
         CellRect cells;
     };
 
@@ -1302,19 +1334,23 @@ private:
             if (!primary || (!class_contains(primary, StaticMesh) &&
                              !class_contains(primary, BrushComp))) {
                 watch.shape = true;
-                Object* cylinder = r.object(actor, CollisionCylinder);
-                Object* named = r.object(actor, CylinderComponent);
+                // Record only the selected component path. Replacing or
+                // clearing any higher-priority pointer rebuilds this watch.
+                Object* comp = primary;
+                if (!comp) comp = r.object(actor, CollisionCylinder);
+                if (!comp) comp = r.object(actor, CylinderComponent);
                 Object* brush = r.object(actor, Brush);
                 r.vector(actor, Location);
-                r.number(actor, CollisionRadius);
-                r.number(actor, CollisionHeight);
-                Object* comp = primary ? primary : cylinder ? cylinder : named;
-                if (comp && comp->cls) {
+                // Watch the component dimensions even when invalid: making
+                // them valid can supersede an actor-level cylinder.
+                if (class_contains(comp, CylinderComp)) {
                     r.number(comp, CollisionRadius);
                     r.number(comp, CollisionHeight);
+                } else if (class_contains(comp, BoxComp)) {
                     r.vector(comp, BoxExtent);
-                    r.object(comp, Brush);
                 }
+                r.number(actor, CollisionRadius);
+                r.number(actor, CollisionHeight);
                 // Brush bounds also depend on the transform and on package data
                 // that can be released. Those actors are always candidates.
                 if (brush || class_contains(comp, BrushComp)) {
@@ -1336,8 +1372,8 @@ private:
         const auto cached = g_volume_shapes.find(e.actor);
         Bin bin = Bin::Fallback;  // until the first legacy visit caches it
         CellRect cells;
-        e.cached_volume = cached != g_volume_shapes.end();
-        if (e.cached_volume) {
+        e.volume = cached == g_volume_shapes.end() ? nullptr : &cached->second;
+        if (e.volume) {
             bin = Bin::None;
             if (cached->second.valid()) {
                 cells = shape_cells(cached->second);
@@ -1401,10 +1437,21 @@ private:
         if (full) {
             for (uint32_t i = 0; i < exclusions_.size();) {
 #if defined(__GNUC__) || defined(__clang__)
-                if (i + 12 < exclusions_.size()) __builtin_prefetch(exclusions_[i + 12].address, 0, 1);
+                if (i + 19 < exclusions_.size()) {
+                    for (int j = 16; j < 20; ++j) __builtin_prefetch(exclusions_[i + j].address, 0, 1);
+                }
 #endif
-                const auto& gate = exclusions_[i];
-                if (bool(load(gate.address) & gate.mask) == gate.world_geometry) {
+                // Independent loads let the CPU overlap misses across actor
+                // property blocks. On any change keep the scalar swap/retry.
+                const auto* group = &exclusions_[i];
+                if (i + 4 <= exclusions_.size() &&
+                    (group[0].unchanged() & group[1].unchanged() &
+                     group[2].unchanged() & group[3].unchanged())) {
+                    i += 4;
+                    continue;
+                }
+                const auto& gate = *group;
+                if (gate.unchanged()) {
                     ++i;
                     continue;
                 }
@@ -2115,16 +2162,16 @@ void tick_actor_collision(World& w, Object* pawn) {
 // extent (a cylinder for Pawns), in the brush actor's local frame.
 static bool brush_hull_overlap(const Object* volume, const ActorShape& shape, bool fallback, const Vec3* ray, float* time) {
     Object* component = object_prop(volume, CollisionComponent);
-    if (!component) component = apt::property(volume, "BrushComponent").object();
-    const auto hulls = apt::property(component, "BrushAggGeom").field("ConvexElems");
+    if (!component) component = live_field(volume, BrushComponent).object();
+    const auto hulls = live_field(component, BrushAggGeom).field("ConvexElems");
     if (!hulls.array().num) return fallback;
-    const auto origin = apt::property(volume, "Location").as<Vec3>(PropKind::Struct);
-    const auto rotation = apt::property(volume, "Rotation").as<Rot3>(PropKind::Struct);
+    const auto origin = live_field(volume, Location).as<Vec3>(PropKind::Struct);
+    const auto rotation = live_field(volume, Rotation).as<Rot3>(PropKind::Struct);
     float x[3], y[3], z[3];
     rot_axes(rotation.pitch, rotation.yaw, rotation.roll, x, y, z);
-    float scale = apt::property(volume, "DrawScale").as<float>(PropKind::Float);
+    float scale = live_field(volume, DrawScale).as<float>(PropKind::Float);
     if (scale == 0.f) scale = 1.f;
-    const auto axis_scale = apt::property(volume, "DrawScale3D").as<Vec3>(PropKind::Struct, {1, 1, 1});
+    const auto axis_scale = live_field(volume, DrawScale3D).as<Vec3>(PropKind::Struct, {1, 1, 1});
     if (axis_scale.x == 0.f || axis_scale.y == 0.f || axis_scale.z == 0.f) return fallback;
     const Vec3 offset = vsub(shape.location, origin);
     bool valid = false;
@@ -2176,12 +2223,15 @@ float volume_line_time(World& w, Object* volume, Vec3 start, Vec3 end) {
     return shape_sweep(actor_shape(w,volume),start,end,{},&hit) ? hit.time : 1.f;
 }
 
-bool volume_contains_point(World& w, Object* volume, Vec3 location) {
+static bool contains_point(Object* volume, const ActorShape& bounds, Vec3 location) {
     ActorShape point;
     point.kind = ActorShape::Kind::Box;
     point.location = location;
-    const auto bounds = cached_volume_shape(w, volume);
-    return bounds.valid() && shapes_overlap(point, bounds) && brush_hull_overlap(volume, point, true);
+    return shapes_overlap(point, bounds) && brush_hull_overlap(volume, point, true);
+}
+
+bool volume_contains_point(World& w, Object* volume, Vec3 location) {
+    return contains_point(volume, cached_volume_shape(w, volume), location);
 }
 
 bool volume_encompasses(World& w, Object* volume, Object* actor) {
@@ -2412,8 +2462,11 @@ void actor_refresh_destination_zone(World& world, Object* actor) {
         if (precise && !bool_prop(volume, CollideActors)) continue;
         const auto bounds = actor_shape(world, volume);
         if (!bounds.valid()) continue;
+        // No callback between the body and head probes. Keep the legacy
+        // cached shape separate from the live contact bounds above.
+        const auto point_bounds = precise ? cached_volume_shape(world, volume) : bounds;
         const auto inside = [&](const Vec3& point) {
-            if (precise) return volume_contains_point(world, volume, point);
+            if (precise) return contains_point(volume, point_bounds, point);
             return segment_box(point, point, bounds.location, bounds.half_extent, nullptr, nullptr);
         };
         if ((inside(location) || (world.get_bool(volume, "bPhysicsOnContact") &&
@@ -2600,35 +2653,41 @@ bool actor_blocking_sweep(World& w, Object* self, const Vec3& start, const Vec3&
     const bool moving_pawn = class_contains(self, Pawn);
     bool found = false;
     CollisionHit best;
-    for (Object* other : w.motion_candidates(true)) {
-        if (!other || other == self || !other->props || !other->cls || !w.is_live(other)) continue;
+    auto consider = [&](Object* other) {
+        if (!other || other == self || !other->props || !other->cls || !w.is_live(other)) return;
         const auto& cls = collision_class(other->cls);
-        if (!bool_prop(other, cls.fields[BlockActors]) || !bool_prop(other, cls.fields[CollideActors])) continue;
+        if (!bool_prop(other, cls.fields[BlockActors]) || !bool_prop(other, cls.fields[CollideActors])) return;
         // Walking has no MOVE_IgnoreBases flag. The mover's own base can
         // block, but actors based on it move with it.
-        if (in_world_geometry(other, cls) || is_volume(other) || is_based_on(other, self)) continue;
+        if (in_world_geometry(other, cls) || is_volume(other) || is_based_on(other, self)) return;
         const ActorShape os = actor_shape(w, other);
-        if (!os.valid() || os.kind == ActorShape::Kind::Bounds) continue;
+        if (!os.valid() || os.kind == ActorShape::Kind::Bounds) return;
         if (retail_extent && actor_physics(self) == PHYS_Slide &&
-            !retail_move_blocker(self, other, os.component)) continue;
+            !retail_move_blocker(self, other, os.component)) return;
         CollisionHit h;
         if (moving_pawn && cls.types[Pawn]) {
             if (!bool_prop(self, CollideActors) || !blocks_source(self, other, os.component) ||
                 !trace_flag(os.component, ComponentCollides) ||
                 !trace_flag(os.component, BlockNonZeroExtent) ||
-                is_owned_by(other, self) || is_owned_by(self, other)) continue;
+                is_owned_by(other, self) || is_owned_by(self, other)) return;
             const float width = td ? radius : (retail_extent ? r : radius) * 1.001f;
             const bool blocked = os.kind == ActorShape::Kind::Cylinder
                 ? sweep_cylinder_component(os, start, end, {width, width, half_height}, &h)
                 : shape_sweep(os, start, end, extent, &h);
-            if (!blocked) continue;
+            if (!blocked) return;
         } else if (!shape_sweep(os, start, end, extent, &h)) {
-            continue;
+            return;
         }
-        if (found && h.time >= best.time) continue;
+        if (found && h.time >= best.time) return;
         h.actor = other;
         best = h;
         found = true;
+    };
+    if (const auto* gates = TouchBroadphase::blockers(w, true)) {
+        for (const auto& gate : *gates)
+            if (gate.enabled()) consider(gate.actor);
+    } else {
+        for (Object* other : w.motion_candidates(true)) consider(other);
     }
     if (found && hit) *hit = best;
     return found;
@@ -2679,10 +2738,10 @@ bool actor_trace(World& w, Object* self, const Vec3& start, const Vec3& end,
         // inside the first few hundred actors.
         return h.time == 0.f;
     };
-    const auto* gates = only_blocking && script ? TouchBroadphase::script_blockers(w) : nullptr;
+    const auto* gates = only_blocking && script ? TouchBroadphase::blockers(w, false) : nullptr;
     if (gates) {
         for (const auto& gate : *gates)
-            if (bool_prop(gate.actor, gate.flag) && consider(gate.actor)) break;
+            if (gate.enabled() && consider(gate.actor)) break;
     } else {
         for (Object* other : w.motion_candidates())
             if (consider(other)) break;

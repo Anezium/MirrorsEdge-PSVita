@@ -750,6 +750,47 @@ TEST(actor_blocking_sweep_stops_the_pawn_move) {
                                 34.f, 78.f, &hit));
 }
 
+TEST(actor_collision_sweep_reads_live_block_bit_and_rebinds_after_removal) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    auto* pawn = f.by_name("ThePawn");
+    auto* blocker = f.by_name("Blocker");
+    f.component(pawn, 34.f, 78.f);
+    auto* comp = f.component(blocker, 34.f, 78.f);
+    for (auto* a : {pawn, blocker}) {
+        put_bool(a, "bCollideActors", true);
+        put_bool(a, "bBlockActors", true);
+    }
+    put_vec(blocker, "Location", {200.f, 0.f, 78.f});
+    // The test builder emits console packages. Select the ME motion list
+    // only after decoding the fixture, for the in-memory queries below.
+    auto& summary = const_cast<PackageSummary&>(f.lk.packages().front()->summary());
+    const auto saved = summary;
+    summary.version = 536;
+    summary.licensee = 43;
+    f.world->configure_touch_broadphase(TouchBroadphaseMode::On);
+    CollisionHit hit;
+    const auto sweep = [&] {
+        return actor_blocking_sweep(*f.world, pawn, {0,0,78}, {400,0,78}, 34, 78, &hit);
+    };
+    CHECK(sweep());
+    CHECK(hit.actor == blocker);
+    put_bool(blocker, "bBlockActors", false);
+    CHECK(!sweep());
+    put_bool(blocker, "bBlockActors", true);
+    CHECK(sweep());
+    put_float(comp, "CollisionHeight", 1.f);
+    put_vec(blocker, "Location", {200,0,170});
+    CHECK(!sweep());
+    put_float(comp, "CollisionHeight", 78.f);
+    CHECK(sweep());
+    actor_collision_remove(*f.world, {blocker, comp});
+    f.world->destroy(blocker);
+    CHECK(!sweep());
+    summary = saved;
+}
+
 TEST(actor_collision_bound_fields_observe_live_mutations) {
     Fixture f;
     CHECK(f.ok);
@@ -1418,6 +1459,32 @@ TEST(touch_broadphase_matches_full_scan_when_callbacks_spawn_and_destroy) {
         put_vec(pawn, "Location", Vec3{-3000.f, 0.f, 78.f});
         tick_and_log(f, pawn, log);
         g_touch_hook = nullptr;
+    });
+}
+
+TEST(touch_broadphase_volume_rebinds_after_same_cell_height_change_and_unload) {
+    compare_modes([](Fixture& f, std::vector<std::string>& log) {
+        auto* pawn = f.by_name("ThePawn");
+        auto* volume = f.by_name("TriggerVolume_0");
+        f.component(pawn, 30.f, 50.f);
+        put_vec(pawn, "Location", {100,100,0});
+        put_vec(volume, "Location", {100,100,200});
+        put_float(volume, "CollisionRadius", 100.f);
+        put_float(volume, "CollisionHeight", 149.f);
+        tick_and_log(f, pawn, log);
+        tick_and_log(f, pawn, log);
+        CHECK_EQ(g_entered, 0);
+        put_float(volume, "CollisionHeight", 150.f);
+        actor_refresh_collision_components(volume);
+        tick_and_log(f, pawn, log);
+        CHECK_EQ(g_entered, 1);
+        put_vec(volume, "Location", {100,100,201});
+        actor_refresh_collision_components(volume);
+        tick_and_log(f, pawn, log);
+        CHECK_EQ(g_left, 1);
+        actor_collision_remove(*f.world, {volume});
+        f.world->destroy(volume);
+        tick_and_log(f, pawn, log);
     });
 }
 
