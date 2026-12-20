@@ -46,6 +46,7 @@ private:
     bool prepare_track(Linker& lk, Object* track, std::string& error);
     Object* component_ = nullptr;
     std::string level_;
+    const Object* mesh_asset_ = nullptr;
     SkelMesh mesh_;
     std::vector<Name> bone_names_;
     std::map<Object*, std::vector<Key>> tracks_;
@@ -68,6 +69,7 @@ public:
     void drop(const std::string& name);
     void update(World& world);
     const MeMatineeActor* find(Object* component) const;
+    const SkelMesh* bind_mesh(const Object* asset) const;
     const MeMatineeActor* celeste() const { return celeste_; }
     void begin_player(Object* rig, Object* pawn);
     void end_player();

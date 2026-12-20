@@ -1271,6 +1271,14 @@ TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
     CHECK(session.start(why));
     if (!why.empty()) return;
 
+    // The flyover in Pt1 has its own cinematic binding even before
+    // Kismet shows it. A later factory spawn must not own that track.
+    auto& startup = session.story().scene.world;
+    Object* flyover = startup.linker().find("Edge_Pt1_Spt.TheWorld.PersistentLevel.SkeletalMeshActor_8");
+    auto* component = apt::property(flyover, "SkeletalMeshComponent").object();
+    const auto* flight = startup.vm().me_state->matinee_cast->find(component);
+    CHECK(flight && flight->level() == "Edge_Pt1_Spt" && !flight->local_pose().empty());
+
     activate_sp01_factories(session.story());
     PadSample pad;
     pad.dt = 1.f / 60;
@@ -1332,8 +1340,16 @@ TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
         CHECK(npc.mesh >= 0 && size_t(npc.mesh) < cast.npc_mesh_count());
         CHECK(std::isfinite(npc.distance_sq));
         for (float v : npc.placement.m) CHECK(std::isfinite(v));
-        if (npc.kind == Sp01NpcMeshKind::Helicopter) ++helicopters;
-        else if (npc.actor && npc.actor->is_a(bot_class)) {
+        if (npc.kind == Sp01NpcMeshKind::Helicopter) {
+            ++helicopters;
+            auto* body = apt::property(npc.actor, "Mesh").object();
+            auto* visual = apt::property(npc.actor, "HelicopterSkeletalMesh").object();
+            CHECK(body && body != visual && visual == npc.component);
+            auto* skin = apt::property(visual, "SkeletalMesh").object();
+            CHECK(skin && skin->path() == "VH_Helicopter_01.SK_VH_Helicopter_01");
+            const auto attachment = w.skeletal_attachment(visual);
+            CHECK(attachment.parent == body && attachment.socket == names().make("Chassis"));
+        } else if (npc.actor && npc.actor->is_a(bot_class)) {
             ++bots;
             if (!near_actor) near_actor = npc.actor;
         }
@@ -1390,6 +1406,30 @@ TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
         }
     }
     CHECK(nonzero_npc_vertex);
+
+    // A factory helicopter has no cinematic flyover. Its reference pose
+    // stays centred on the chassis, including the imported mesh rotation.
+    for (size_t i = 0; i < cast.live_npc_count(); ++i) {
+        const auto& npc = cast.live_npc(i);
+        if (!pawn || npc.kind != Sp01NpcMeshKind::Helicopter || npc.matinee) continue;
+        const Vec3 at = w.get_vec(npc.actor, "Location");
+        const Vec3 saved_pawn = w.get_vec(pawn, "Location");
+        w.set_vec(pawn, "Location", at);
+        CHECK(session.capture_characters(why));
+        CHECK(cast.skin_multi(arms.data(), legs.data(), npc_out.data(), npc_out.size()));
+        w.set_vec(pawn, "Location", saved_pawn);
+        CHECK(cast.live_npc(i).visible);
+        float radius = 0, bottom = 1.e9f, top = -1.e9f;
+        for (const auto& v : npc_storage[i]) {
+            radius = std::max(radius, std::hypot(v.x - at.x, v.y - at.y, v.z - at.z));
+            bottom = std::min(bottom, v.z - at.z);
+            top = std::max(top, v.z - at.z);
+        }
+        CHECK(radius > 980.f && radius < 1000.f);
+        CHECK_NEAR(bottom, 0.f, 1.f);
+        CHECK_NEAR(top, 380.74f, 1.f);
+        break;
+    }
 
     // Stress the worst case: every factory cop is in melee range, so all are
     // due on every capture. No simulation ticks while the actors are moved.

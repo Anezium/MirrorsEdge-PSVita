@@ -1001,7 +1001,7 @@ void Session::prepare(const Levels& levels, const std::string& root) {
     // now; a later spawn cannot reread TdGame/TdSpContent after release.
     {
         Class* bot = lk.find_class("TdGame.TdBotPawn");
-        Class* vehicle = lk.find_class("TdGame.TdVehicle");
+        Class* vehicle = lk.find_class("TdGame.TdVehicle_Helicopter");
         std::vector<Object*> factory_defaults;
         for (auto* o : lk.objects())
             if (o && o->kind == ObjKind::Class) {

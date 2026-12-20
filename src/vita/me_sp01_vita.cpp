@@ -59,12 +59,8 @@ std::string lower_path(const Object* obj);
 Object* npc_mesh_component(World& w, Object* actor, bool helicopter) {
     if (!actor) return nullptr;
     if (helicopter) {
-        // TdActorFactoryHelicopter authors the real SK_VH_Helicopter_01 override,
-        // but the runtime currently leaves that component without a mesh while
-        // the hidden SVehicleMesh placeholder remains present. Prefer the real
-        // skeletal component even before its mesh exists; the cooked hover clip
-        // is the intended fallback pose. Never bind the placeholder merely
-        // because its name happens to contain "helicopter".
+        // The visible chassis attachment is distinct from the hidden
+        // SVehicleMesh used by the vehicle controller.
         Object* skeletal = object_or_component(w, actor, "HelicopterSkeletalMesh");
         if (skeletal && skeletal->outer == actor) return skeletal;
         for (const char* field : {"SVehicleMesh", "Mesh"}) {
@@ -333,10 +329,16 @@ void Sp01VitaCharacters::bind_npcs(World& w, bool force) {
     const bool live_helicopter = !stage_helicopter && !helicopters.empty();
     const size_t capacity = kMaxLiveNpcs - size_t(live_helicopter);
     for (const auto& c : staged)
-        if (live_npcs_.size() < capacity) live_npcs_.push_back(c);
+        if (c.kind != Sp01NpcMeshKind::Pigeon && live_npcs_.size() < capacity)
+            live_npcs_.push_back(c);
     const size_t bot_capacity = std::min(kMaxLiveBots, capacity - live_npcs_.size());
     const size_t bound_bots = std::min(bot_capacity, bots.size());
     live_npcs_.insert(live_npcs_.end(), bots.begin(), bots.begin() + bound_bots);
+    // The flyover level also holds a flock. Keep its extra actors
+    // from evicting interactive patrols when both levels are resident.
+    for (const auto& c : staged)
+        if (c.kind == Sp01NpcMeshKind::Pigeon && live_npcs_.size() < capacity)
+            live_npcs_.push_back(c);
     if (live_helicopter) live_npcs_.push_back(helicopters.front());
 
     const size_t wanted_bots = std::min(potential_bots, bot_capacity);
@@ -386,7 +388,9 @@ bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& err
         {Sp01NpcMeshKind::PatrolCopHead4, "cop-patrol-head4.vsk", "cop-patrol-stand.van", false},
         {Sp01NpcMeshKind::PatrolCopHead5, "cop-patrol-head5.vsk", "cop-patrol-stand.van", false},
         {Sp01NpcMeshKind::Swat, "cop-swat.vsk", "cop-swat-stand.van", false},
-        {Sp01NpcMeshKind::Helicopter, "helicopter.vsk", "helicopter-hover.van", true},
+        // The two authored flight paths are Matinee tracks. Applying
+        // either track to a factory spawn adds the cinematic offset.
+        {Sp01NpcMeshKind::Helicopter, "helicopter.vsk", nullptr, false},
         {Sp01NpcMeshKind::Bag, "bag.vsk", nullptr, false},
         {Sp01NpcMeshKind::Pigeon, "pigeon.vsk", nullptr, false},
     };
@@ -572,7 +576,9 @@ bool Sp01VitaCharacters::capture(World& w) {
         row.live_pose = row.fallback_pose = false;
         AliceMesh& cooked = npcs[size_t(row.mesh)];
         NpcRig& rig = npc_rigs_[size_t(row.mesh)];
-        auto* live_tree = !staged[i] && component_mesh(w, row.component) ? animtree_runtime(w, row.component) : nullptr;
+        auto* asset = component_mesh(w, row.component);
+        const bool vehicle = row.kind == Sp01NpcMeshKind::Helicopter;
+        auto* live_tree = !staged[i] && asset && !vehicle ? animtree_runtime(w, row.component) : nullptr;
         const SkelMesh* live_mesh = live_tree ? live_tree->mesh() : nullptr;
         if (staged[i]) {
             runtime.pose = staged[i]->local_pose();
@@ -600,6 +606,9 @@ bool Sp01VitaCharacters::capture(World& w) {
         }
 
         bool placed = staged[i] != nullptr;
+        // The level has already decoded this skeleton for Matinee. Reuse
+        // its import frame, never the pose or location of the film actor.
+        if (vehicle && !staged[i] && cast) live_mesh = cast->bind_mesh(asset);
         if (live_mesh) {
             const auto* mr = live_mesh->rot_origin;
             placed = animtree_mesh_matrix(w, row.component, live_mesh->mesh_origin, {mr[0], mr[1], mr[2]}, row.placement);

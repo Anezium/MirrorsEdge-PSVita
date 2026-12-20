@@ -3779,10 +3779,14 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
                 world_.set_bool(pawn, "SpawnedFromKismet", true);
             }
         } else if (Object* mesh = object_ref(world_, factory, "HelicopterSkeletalMesh")) {
-            (void)mesh;
-            log_once("factory-heli-mesh", "Kismet helicopter factory: HelicopterSkeletalMesh is "
-                                          "authored, but skeletal mesh component replacement is not "
-                                          "implemented; the class mesh is kept");
+            // UTdActorFactoryHelicopter (PC 0x012322d5). Keep the hidden
+            // vehicle mesh for physics. The visible mesh follows Chassis.
+            auto* visual = object_ref(world_, pawn, "HelicopterSkeletalMesh");
+            auto* body = object_ref(world_, pawn, "Mesh");
+            if (visual && visual != body && visual->outer == pawn && body && body->outer == pawn) {
+                world_.set_object(visual, "SkeletalMesh", mesh);
+                world_.set_skeletal_attachment(visual, body, names().make("Chassis"));
+            }
         }
 
         const auto points = object_array(world_, op, "SpawnPoints");

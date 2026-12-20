@@ -41,7 +41,7 @@ bool MeMatineeCast::prepare_level(World& w, const std::string& name, std::string
     // The prologue's first-person cinematic rig carries the player by
     // its animated root. Decode while the package still owns these clips.
     const bool tutorial = name == "Tutorial_p";
-    const bool prologue_cast = name == "Edge_Pt2_Spt";
+    const bool prologue_cast = name == "Edge_Pt1_Spt" || name == "Edge_Pt2_Spt";
     auto* runner = tutorial ? w.linker().find("CH_Celeste.SK_Celeste") : nullptr;
     auto* skeletal = w.linker().find_class(tutorial || prologue_cast ? "Engine.SkeletalMeshActor"
                                                                    : "Engine.SkeletalMeshActorMAT");
@@ -120,12 +120,20 @@ const MeMatineeActor* MeMatineeCast::find(Object* component) const {
     return actor == actors_.end() ? nullptr : &actor->second;
 }
 
+const SkelMesh* MeMatineeCast::bind_mesh(const Object* asset) const {
+    if (!asset) return nullptr;
+    for (const auto& entry : actors_)
+        if (entry.second.mesh_asset_ == asset) return &entry.second.mesh();
+    return nullptr;
+}
+
 bool MeMatineeActor::prepare(World& w, Object* component, const std::vector<Object*>& tracks,
                              std::string& error) {
     component_ = component;
     level_ = component->outer->package->name();
     auto* mesh = w.get_object(component, "SkeletalMesh");
     if (!load_skeletal_bind_pose(w.linker(), mesh, &mesh_, &error)) return false;
+    mesh_asset_ = mesh;
     if (!mesh_matrix(w, placed_frame_)) {
         error = component->path() + ": invalid Matinee mesh frame";
         return false;

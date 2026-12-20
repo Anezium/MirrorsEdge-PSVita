@@ -3437,12 +3437,20 @@ bool animtree_component_to_world(World& world, Object* component, Object* owner,
     Vec3 point = transform_component_point(world, component, *value, direction);
     const auto binding = world.skeletal_attachment(component);
     if (binding.parent) {
+        if (binding.socket.none()) return false;
         auto* tree = animtree_runtime(world, binding.parent);
         Vec3 center;
         Quat rotation;
         float scale;
-        if (!tree || binding.socket.none() || !tree->socket_transform(binding.socket, 1, &center, nullptr,
-                                                                        &rotation, &scale)) return false;
+        if (!tree || !tree->socket_transform(binding.socket, 1, &center, nullptr, &rotation, &scale)) {
+            // The vehicle factory attaches to a bone by name, without
+            // requiring a socket export or an active parent AnimTree.
+            Rot3 local;
+            if (world.linker().profile() != GameProfile::MirrorsEdge ||
+                !animtree_visual_socket(world, binding.parent, binding.socket, &center, &local)) return false;
+            rotation = quat_from_rot(local);
+            scale = 1.f;
+        }
         point = quat_rotate(rotation, {point.x * scale, point.y * scale, point.z * scale});
         if (!direction) point = {point.x + center.x, point.y + center.y, point.z + center.z};
         point = transform_component_point(world, binding.parent, point, direction);
