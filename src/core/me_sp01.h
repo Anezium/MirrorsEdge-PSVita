@@ -87,7 +87,6 @@ private:
     bool finish_checkpoint_reload();
     void tutorial_action(Object* op, int input);
     void stream_changed(const StreamingEvent& change);
-    void load_collision(const std::string& level, const std::string& directory);
     void select_checkpoint(Object* start);
 };
 }  // namespace amr::sp01

@@ -8,6 +8,8 @@
 #include <utility>
 
 #include "actor_collision.h"
+#include "activation_timing.h"
+#include <cstdio>
 #include "animtree.h"
 #include "audio_runtime.h"
 #include "kismet.h"
@@ -336,13 +338,18 @@ void register_me_pc_startup_natives(Vm& vm) {
 }
 
 void instance_me_meshes(World& world) {
+    instance_me_meshes(world, world.linker().objects());
+}
+
+void instance_me_meshes(World& world, const std::vector<Object*>& objects) {
     auto& lk = world.linker();
     auto* mesh_class = lk.find_class("Engine.StaticMeshComponent");
     if (!mesh_class || lk.profile() != GameProfile::MirrorsEdge)
         throw std::logic_error("expected PC mesh metadata");
-    for (auto* actor : lk.objects()) {
-        if (!me_placed_actor(actor) || !actor->archetype ||
-            !(actor->archetype->flags & RF_ArchetypeObject)) continue;
+    // Check the cheap archetype flags before consulting Level metadata.
+    for (auto* actor : objects) {
+        if (!actor || !actor->archetype || !(actor->archetype->flags & RF_ArchetypeObject) ||
+            !me_placed_actor(actor)) continue;
         auto* source = me_primary_mesh(actor);
         if (!source || source->outer == actor) continue;
         if (source->outer != actor->archetype || !source->is_a(mesh_class) ||
@@ -380,7 +387,10 @@ bool MeWorld::prepare(const std::string& directory, std::string& error) {
         error = "expected a fresh PC world and no active collision provider";
         return false;
     }
+    const auto prepare_begin = activation_clock();
     instance_me_meshes(world);
+    const auto collision_begin = activation_clock();
+    uint64_t hashed = 0, sampled = 0;
     LevelCollisionSourceHashes hashes;
     for (const auto& package : lk.packages()) {
         const auto& src = package->source_path();
@@ -391,7 +401,7 @@ bool MeWorld::prepare(const std::string& directory, std::string& error) {
         if (std::getline(stamp, pack_id)) {
             while (!pack_id.empty() && (pack_id.back() == '\r' || pack_id.back() == '\n'))
                 pack_id.pop_back();
-            hashes.open_receipt(directory + "/alc3.receipt", pack_id);
+            hashes.open_me_sources(directory, pack_id);
         }
         break;
     }
@@ -404,6 +414,8 @@ bool MeWorld::prepare(const std::string& directory, std::string& error) {
         }
         LevelCollisionIdentity id;
         if (!level_collision_identity(lk, name, "", &id, &error, &hashes, 3)) return false;
+        hashed += id.cost.package_bytes;
+        sampled += id.cost.sample_bytes;
         auto load = [&](LevelCollisionWorld& target, const char* suffix) {
             auto image = std::make_unique<CollisionGeometry>();
             const std::string file = directory + "/" + name + suffix;
@@ -423,6 +435,11 @@ bool MeWorld::prepare(const std::string& directory, std::string& error) {
         levels_.push_back(name);
     }
     hashes.save_receipt();
+    const auto collision_end = activation_clock();
+    std::printf("SP00 meshes_us=%llu collision_us=%llu hash_bytes=%llu sample_bytes=%llu\n",
+                (unsigned long long)(collision_begin - prepare_begin),
+                (unsigned long long)(collision_end - collision_begin),
+                (unsigned long long)hashed, (unsigned long long)sampled);
     if (levels_.size() != 7 || levels_.front() != "Tutorial_p") {
         error = "incomplete SP00 level closure";
         return false;
