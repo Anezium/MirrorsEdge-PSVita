@@ -368,17 +368,59 @@ struct Cook {
                 info.blend == MaterialBlend::Translucent};
     }
 
-    void mesh(Part& part) {
+    // VSK stores one diffuse pair per vertex. Resolve it in the source
+    // vertex buffer, before any attachments with different layouts merge.
+    void bake_coordinates(SkelMesh& mesh) {
+        std::vector<int> assigned(mesh.vertices.size(), -1);
+        std::vector<MaterialCoordinates> coordinates(mesh.materials.size());
+        for (size_t i = 0; i < mesh.materials.size(); ++i) {
+            if (!mesh.materials[i]) continue;
+            const auto info = resolve_material(lk, mesh.materials[i]);
+            if (info.texture) coordinates[i] = info.coordinates_for_mesh(mesh.num_uv_sets);
+        }
+        for (const auto& section : mesh.sections) {
+            const auto& c = coordinates.at(section.material_index);
+            if (uint32_t(c.channel) >= mesh.num_uv_sets)
+                throw std::runtime_error(mesh.name + ": invalid diffuse coordinate");
+            if (c.channel || c.u != 1.f || c.v != 1.f)
+                report << "  " << mesh.name << " section " << section.material_index
+                       << " UV" << c.channel << " scale " << c.u << "," << c.v << '\n';
+            for (uint32_t i = 0; i < section.index_count; ++i) {
+                const size_t j = mesh.indices[section.first_index + i];
+                if (assigned[j] >= 0) {
+                    const auto& prev = coordinates[assigned[j]];
+                    if (prev.channel != c.channel || prev.u != c.u || prev.v != c.v)
+                        throw std::runtime_error(mesh.name + ": shared vertex needs two UV pairs");
+                    continue;
+                }
+                assigned[j] = section.material_index;
+                auto& v = mesh.vertices[j];
+                if (c.channel) {
+                    const auto& uv = mesh.extra_uvs.at(j * (mesh.num_uv_sets - 1) + c.channel - 1);
+                    v.u = uv[0];
+                    v.v = uv[1];
+                }
+                v.u *= c.u;
+                v.v *= c.v;
+                if (!std::isfinite(v.u) || !std::isfinite(v.v))
+                    throw std::runtime_error(mesh.name + ": invalid UV");
+            }
+        }
+    }
+
+    void mesh(Part& part, int default_slot = -1) {
         std::string error;
         auto& source = part.source;
         if (!part.object) throw std::runtime_error(part.file + ": missing skeletal mesh object");
         if (!load_skeletal_mesh(lk, part.object, &source, &error))
             throw std::runtime_error(part.file + ": " + error);
+        bake_coordinates(source);
         for (Object* attachment_object : part.attachments) {
             if (!attachment_object) throw std::runtime_error(part.file + ": missing attachment mesh object");
             SkelMesh attachment;
             if (!load_skeletal_mesh(lk, attachment_object, &attachment, &error))
                 throw std::runtime_error(part.file + " attachment " + attachment_object->path() + ": " + error);
+            bake_coordinates(attachment);
             bool same_frame = attachment.rot_origin[0] == source.rot_origin[0] &&
                               attachment.rot_origin[1] == source.rot_origin[1] &&
                               attachment.rot_origin[2] == source.rot_origin[2] &&
@@ -394,7 +436,14 @@ struct Cook {
                    << " merged_vertices=" << source.vertices.size() - before_vertices << '\n';
         }
         std::vector<VitaMeshMaterial> table;
-        for (auto* obj : source.materials) table.push_back(material(obj));
+        // An explicitly empty PC material slot still has drawable triangles.
+        // Keep its section and reject an unresolved reference in any other slot.
+        for (size_t i = 0; i < source.materials.size(); ++i) {
+            if (!source.materials[i] && int(i) == default_slot) {
+                report << "  " << part.file << " slot " << i << " -> default material\n";
+                table.push_back({"None", {}, false, false, false});
+            } else table.push_back(material(source.materials[i]));
+        }
         const auto path = (dst / part.file).string();
         auto& runtime = part.runtime;
         if (!write_vita_mesh(source, table, path, &error) ||
@@ -662,6 +711,13 @@ int main(int argc, char** argv) try {
         cook.actor(swat);
         cook.allow_missing_diffuse = true;
         cook.actor(helicopter);
+        // Their poses are supplied by the active AnimControl track in
+        // Edge_Pt2_Spt, including the bag's two tracks on the player clip.
+        Part bag{"bag.vsk", find_export_path(runtime.linker, "Bag.SK_Bag", "Edge_Pt2_Spt")};
+        Part pigeon{"pigeon.vsk", find_export_path(runtime.linker, "CH_Pigeon.SK_Pigeon", "Edge_Pt2_Spt")};
+        cook.allow_missing_diffuse = false;
+        cook.mesh(bag, 1);  // second section has 28 triangles and no authored material
+        cook.mesh(pigeon);
         cook.sp01_enemy_mesh_bytes = cook.mesh_bytes - before_mesh;
         cook.sp01_enemy_texture_bytes = cook.texture_bytes - before_texture;
         cook.report << "\nSP01 factory census patrol_head2=" << assets.patrol_head2_count

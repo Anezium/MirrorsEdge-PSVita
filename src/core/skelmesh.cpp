@@ -409,7 +409,8 @@ bool read_pc_mesh(const uint8_t* data, size_t size, size_t pos, Package* pkg, Li
     if (r.u32() != mesh.num_uv_sets || r.u32() != 0 || r.u32() != stride || r.u32() != total ||
         total > r.remaining() / stride) return fail("bad GPU vertex buffer");
     mesh.bytes_positions = total * 12;
-    mesh.bytes_uvs = total * 4;
+    mesh.bytes_uvs = total * 4 * mesh.num_uv_sets;
+    mesh.extra_uvs.resize(size_t(total) * (mesh.num_uv_sets - 1));
     mesh.bytes_influences = total * 8;
     mesh.vertices.resize(total);
     auto basis = [&] {
@@ -436,7 +437,11 @@ bool read_pc_mesh(const uint8_t* data, size_t size, size_t pos, Package* pkg, Li
             }
             v.u = half_to_float(r.u16());
             v.v = half_to_float(r.u16());
-            r.skip(4 * (mesh.num_uv_sets - 1));  // SkelVertex retains UV0 only.
+            for (uint32_t j = 1; j < mesh.num_uv_sets; ++j) {
+                auto& uv = mesh.extra_uvs[size_t(i) * (mesh.num_uv_sets - 1) + j - 1];
+                uv[0] = half_to_float(r.u16());
+                uv[1] = half_to_float(r.u16());
+            }
             if (sum != 255 || !finite(v.pos) || !std::isfinite(v.u) || !std::isfinite(v.v))
                 return fail("bad GPU vertex");
         }

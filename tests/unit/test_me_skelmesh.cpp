@@ -77,7 +77,7 @@ TEST(me_skel_pc_constant_and_fixed48_keys) {
 
 TEST(me_skel_pc_chunk_local_influences) {
     Bytes b;
-    b.u32(1);
+    b.u32(2);  // two UV sets
     b.zeros(12); b.f32(3); b.f32(4); b.f32(5); b.f32(9);
     b.u32(1); b.u32(0);
     b.zeros(24);
@@ -102,12 +102,13 @@ TEST(me_skel_pc_chunk_local_influences) {
     b.u32(1); b.zeros(16);  // one shadow edge
     b.u32(2); b.data.push_back(0); b.data.push_back(1);
     b.zeros(16);
-    b.u32(1); b.u32(0); b.u32(32); b.u32(3);
+    b.u32(2); b.u32(0); b.u32(36); b.u32(3);
     for (int i = 0; i < 3; ++i) {
         b.f32(float(i)); b.f32(0); b.f32(2);
         b.u32(0x808080ff); b.u32(0xffff8080);
         b.u32(0x100); b.u32(i == 2 ? 0x7f80 : 255);
         b.u16(0x3800); b.u16(0x3c00);
+        b.u16(i == 2 ? 0x4000 : 0); b.u16(0xb800);
     }
     auto read = [&](SkelMesh& mesh) {
         return read_skeletal_mesh(b.data.data(), b.data.size(), 0, nullptr, nullptr,
@@ -122,14 +123,19 @@ TEST(me_skel_pc_chunk_local_influences) {
     const auto& v = mesh.vertices.at(2);
     CHECK_NEAR(v.normal.z, 1, 1e-6);
     CHECK_NEAR(v.u, 0.5f, 1e-6);
+    CHECK_EQ(mesh.bytes_uvs, 24u);
+    CHECK_EQ(mesh.extra_uvs.size(), 3u);
+    CHECK_NEAR(mesh.extra_uvs.at(1)[0], 0, 1e-6);
+    CHECK_NEAR(mesh.extra_uvs.at(2)[0], 2, 1e-6);
+    CHECK_NEAR(mesh.extra_uvs.at(2)[1], -.5f, 1e-6);
     CHECK_EQ(v.bone[0], 1);
     CHECK_EQ(v.bone[1], 0);
     std::vector<Mat4> palette(2);
     palette[1].m[12] = 2;
     CHECK_NEAR(skin_vertex_position(v, palette).x, 2 + 256.f/255.f, 1e-5);
-    b.data[b.data.size()-12] = 2;
+    b.data[b.data.size()-16] = 2;
     CHECK(!read(mesh));
-    b.data[b.data.size()-12] = 0;
+    b.data[b.data.size()-16] = 0;
     b.data.pop_back();
     CHECK(!read(mesh));
 }

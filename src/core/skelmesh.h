@@ -35,6 +35,7 @@
 // MeshOrigin/MeshExtension.
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -121,6 +122,9 @@ struct SkelMesh {
     float bounds_radius = 0.0f;
     int32_t skeletal_depth = 0;
     uint32_t num_uv_sets = 1;
+    // PC LOD0 has up to two further half-precision pairs after UV0.
+    // Keep them out of SkelVertex and the runtime skinning stride.
+    std::vector<std::array<float, 2>> extra_uvs;  // vertex-major, UV1 then UV2
     bool packed_positions = false;
     bool full_precision_uvs = false;
     // Byte counts of the streams the decoder kept, for the inventory.
