@@ -842,6 +842,25 @@ TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
     CHECK_EQ(spawned_bots, 25u);
     CHECK_EQ(spawned_helicopters, 1u);
 
+    // The animation clock advances while an off-camera patrol has no
+    // consumer. Reading its bones for gameplay must resolve the same
+    // current pose as the renderer, without a second advance.
+    unsigned queried = 0;
+    for (auto* a : session.story().scene.world.actors()) {
+        auto& world = session.story().scene.world;
+        if (!bot_class || !a || !a->is_a(bot_class) || !world.is_live(a)) continue;
+        auto* mesh = world.get_object(a, "Mesh");
+        auto* tree = mesh ? animtree_runtime(world, mesh) : nullptr;
+        if (!tree || !tree->valid()) continue;
+        std::vector<BoneXform> gameplay, rendered;
+        CHECK(tree->component_bones(&gameplay));
+        CHECK(tree->live_render_bones(&rendered));
+        CHECK(!gameplay.empty() && gameplay.size() == rendered.size());
+        if (!gameplay.empty() && gameplay.size() == rendered.size())
+            CHECK(std::memcmp(gameplay.data(), rendered.data(), gameplay.size() * sizeof(BoneXform)) == 0);
+        ++queried;
+    }
+    CHECK(queried > 0);
     bool patrol_mesh = false, swat_mesh = false, heli_mesh = false;
     for (size_t mesh = 0; mesh < cast.npc_mesh_count(); ++mesh) {
         patrol_mesh |= cast.npc_mesh_kind(mesh) == Sp01NpcMeshKind::PatrolCop;

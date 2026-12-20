@@ -898,6 +898,8 @@ struct AnimTreeRuntime::Impl {
     bool cooked_component_owner = false;
     bool td_player = false;
     bool td_training = false;
+    bool td_bot = false;
+    bool pose_pending = false;
     Object* training_root = nullptr;
     struct {
         float right = 0.f, ahead = 1.f;
@@ -1204,6 +1206,8 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
     im->td_training = im->world->linker().profile() == GameProfile::MirrorsEdge &&
                       class_is(im->owner, "TdBotPawn_Tutorial") &&
                       im->component == get_object(im->owner, "Mesh3p");
+    im->td_bot = im->world->linker().profile() == GameProfile::MirrorsEdge &&
+                 class_is(im->owner, "TdBotPawn") && !class_is(im->owner, "TdBotPawn_Tutorial");
     build_seq_associations(*im->anim_cache, im->component);
     for (size_t ni = 0; ni < im->nodes.size(); ++ni) {
         Object* n = im->nodes[ni];
@@ -2054,7 +2058,7 @@ void eval_pose(AnimTreeRuntime::Impl* im, int ni, float weight, PoseAcc* acc, in
         }
         // The player DAG can reach the same clip through several masks.
         // Avoid allocating its per-node diagnostic maps in live gameplay.
-        if (!im->td_player || frame_observer()) acc->leaves[node] += weight;
+        if ((!im->td_player && !im->td_bot) || frame_observer()) acc->leaves[node] += weight;
         return;
     }
     if (ch.empty()) return;
@@ -2205,6 +2209,7 @@ bool matinee_player_pose(AnimTreeRuntime::Impl* im, const MeMatineeActor& rig) {
 }
 
 void build_pose(AnimTreeRuntime::Impl* im) {
+    im->pose_pending = false;
     im->particle_bones_current = false;
     for (auto& entry : im->mask_inputs) entry.valid = false;
     const auto* me = im->world->vm().me_state;
@@ -2521,7 +2526,22 @@ void AnimTreeRuntime::tick(float dt) {
     update_selectors(impl_);
     if (impl_->tree_root) visit_weights(impl_, node_index(impl_, impl_->tree_root), 1.0f, 0);
     advance_sequences(impl_, dt);
-    build_pose(impl_);
+    // A bot with ignored root motion still advances every node and fires
+    // all notifies. Defer only the per-bone sampling until a script, effect
+    // or draw needs this frame's pose. A pending mode change or trace needs
+    // the full evaluation here. Never expose the previous frame's bones.
+    auto* mesh = impl_->component;
+    if (impl_->td_bot && !frame_observer() &&
+        cached_byte(impl_, mesh, "RootMotionMode") == kRmmIgnore &&
+        cached_byte(impl_, mesh, "PendingRMM", kRmmIgnore) ==
+            cached_byte(impl_, mesh, "OldPendingRMM", kRmmIgnore)) {
+        impl_->local_pose.clear();
+        impl_->particle_bones_current = false;
+        impl_->has_root_motion = false;
+        impl_->pose_pending = true;
+    } else {
+        build_pose(impl_);
+    }
     process_root_motion(impl_, dt);
     if (frame_observer()) {
         const int every = trace_every();
@@ -3009,6 +3029,7 @@ bool AnimTreeRuntime::live_render_bones(std::vector<BoneXform>* out, bool in_pla
 
 bool AnimTreeRuntime::component_bones(std::vector<BoneXform>* out) {
     if (!init_runtime(impl_)) return false;
+    if (impl_->pose_pending) build_pose(impl_);
     return compose_component_bones(impl_, out);
 }
 
@@ -3275,6 +3296,7 @@ bool animtree_visual_socket(World& world, const Object* component, Name socket, 
     if (it != world.animtree_runtimes_.end()) {
         auto* runtime = it->second->impl();
         if (runtime->init_ok && runtime->mesh_object == mesh) {
+            if (runtime->pose_pending) build_pose(runtime);
             if (!runtime->particle_bones_current)
                 runtime->particle_bones_current = compose_component_bones(runtime,&runtime->particle_bones);
             if (runtime->particle_bones_current) pose = &runtime->particle_bones;
