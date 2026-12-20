@@ -1363,27 +1363,41 @@ bool Linker::can_unload_package(const std::string& name) const {
 
 bool Linker::unload_package(const std::string& name, const std::unordered_set<Object*>& removed) {
     if (!can_unload_package(name)) return false;
+    collect_unloaded_packages({name}, removed);
+    return true;
+}
+
+void Linker::collect_unloaded_packages(const std::vector<std::string>& names,
+                                       const std::unordered_set<Object*>& removed) {
     by_path_.remove(removed);
     const RemovalFilter dead(removed);
+    // VM-created objects can share IDs or be gone already. Classify live
+    // linker slots by pointer once, then use a dense mask for bytecode and
+    // recycling instead of building another hash set of all departing IDs.
+    std::vector<uint8_t> dead_ids(objects_.size());
     ReferenceCleaner cleaner;
     for (Object* o : objects_) {
-        if (!o || dead.contains(o)) continue;
+        if (!o) continue;
+        if (dead.contains(o)) {
+            dead_ids[o->id] = 1;
+            continue;
+        }
         cleaner.clear(o->cls, o->props, dead);
         if (dead.contains(o->outer)) o->outer = nullptr;
         if (o->archetype && dead.contains(o->archetype)) o->archetype = nullptr;
     }
-    // Memory bytecode holds object IDs, not pointers. Clear constants before
-    // recycling slots so a stale constant cannot resolve to a reloaded object.
-    std::unordered_set<uint32_t> dead_ids;
-    for (Object* o : objects_) if (dead.contains(o)) dead_ids.insert(o->id);
+    // Clear constants before recycling slots so a stale constant cannot
+    // resolve to a reloaded object.
     for (Object* o : objects_) {
-        if (!o || dead.contains(o)) continue;
+        if (!o || dead_ids[o->id]) continue;
         if (o->kind != ObjKind::Class && o->kind != ObjKind::State &&
             o->kind != ObjKind::Function && o->kind != ObjKind::ScriptStruct) continue;
         auto* s = static_cast<Struct*>(o);
         ScriptVisitor visitor;
         visitor.on_token = [&](int32_t at, uint8_t token) {
-            if (token == EX_ObjectConst && dead_ids.count(mem_u32(s->script.data() + at + 1)))
+            if (token != EX_ObjectConst) return;
+            const auto id = mem_u32(s->script.data() + at + 1);
+            if (id < dead_ids.size() && dead_ids[id])
                 std::memset(s->script.data() + at + 1, 0, script_ptr_size(s));
         };
         walk_script(*s, visitor, nullptr);
@@ -1392,16 +1406,32 @@ bool Linker::unload_package(const std::string& name, const std::unordered_set<Ob
             if (!ss->defaults.empty()) cleaner.clear(ss, ss->defaults.data(), dead);
         }
     }
-    const size_t free_start = free_object_ids_.size();
-    for (Object*& o : objects_) if (dead.contains(o)) {
-        free_object_ids_.push_back(o->id); o = nullptr;
+    // Allocation pops from the back. Recycle in the exact order of serial
+    // unloads, including omitted exports, even after a reload interleaves IDs.
+    std::vector<std::vector<uint32_t>> slots(names.size());
+    for (size_t id = 0; id < objects_.size(); ++id) {
+        if (!dead_ids[id]) continue;
+        auto& o = objects_[id];
+        size_t group = 0;
+        if (names.size() > 1 && o->package) {
+            const auto it = std::find(names.begin(), names.end(), o->package->name());
+            if (it != names.end()) group = size_t(it - names.begin());
+        }
+        slots[group].push_back(o->id);
+        o = nullptr;
     }
-    for (size_t i = 0; i < packages_.size(); ++i) {
-        if (packages_[i]->name() != name || links_[i].omitted_ids.empty()) continue;
-        const auto& omitted = links_[i].omitted_ids;
-        free_object_ids_.insert(free_object_ids_.end(), omitted.begin(), omitted.end());
-        std::sort(free_object_ids_.begin() + free_start, free_object_ids_.end());
-        break;
+    for (size_t n = 0; n < names.size(); ++n) {
+        auto& ids = slots[n];
+        for (size_t i = 0; i < packages_.size(); ++i) {
+            if (packages_[i]->name() != names[n]) continue;
+            const auto& omitted = links_[i].omitted_ids;
+            if (!omitted.empty()) {
+                ids.insert(ids.end(), omitted.begin(), omitted.end());
+                std::sort(ids.begin(), ids.end());
+            }
+            break;
+        }
+        free_object_ids_.insert(free_object_ids_.end(), ids.begin(), ids.end());
     }
     for (auto& l : links_) {
         for (Object*& o : l.imports) if (dead.contains(o)) o = nullptr;
@@ -1413,15 +1443,13 @@ bool Linker::unload_package(const std::string& name, const std::unordered_set<Ob
         }
     owned_.erase(std::remove_if(owned_.begin(), owned_.end(),
         [&](const auto& o) { return dead.contains(o.get()); }), owned_.end());
-    for (size_t i = 0; i < packages_.size(); ++i) {
-        if (packages_[i]->name() != name) continue;
+    for (size_t i = packages_.size(); i-- > 0;) {
+        if (std::find(names.begin(), names.end(), packages_[i]->name()) == names.end()) continue;
         links_.erase(links_.begin() + i);
         packages_.erase(packages_.begin() + i);
-        break;
     }
-    ++g_linker_generation;
-    ++binding_revision_;
-    return true;
+    g_linker_generation += names.size();
+    binding_revision_ += names.size();
 }
 
 }  // namespace amr

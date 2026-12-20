@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <chrono>
 #include <cstring>
 #include <fstream>
 #include <set>
@@ -838,6 +839,8 @@ bool Sp01VitaSession::boot(const Sp01VitaOptions& options, std::string& error) {
             return false;
         }
         story_->prepare(levels_, stage_);
+        story_->streaming->set_unload_group({"Edge_Pt1", "Edge_Pt1_Art", "Edge_Pt1_Lw",
+            "Edge_Pt1_Bac", "Edge_Pt1_Bac2", "Edge_Pt1_Spt", "Edge_Pt1_Aud"});
         if (options.hud)
             story_->enable_hud(options.language == "FRA" ? MeHudLanguage::FRA : MeHudLanguage::INT);
         // Offscreen intro and checkpoint ticks run before scene upload. They
@@ -1069,14 +1072,19 @@ bool Sp01VitaSession::restart_audio(const std::string& dir, std::string& error) 
         error = "missing SP01 story";
         return false;
     }
+    using Clock = std::chrono::steady_clock;
+    using Millis = std::chrono::duration<double, std::milli>;
+    const auto start = Clock::now();
     const float saved_volume = audio_.master_volume();
     audio_.shutdown();
     release_world_audio(story_->scene.world);
+    const auto stopped = Clock::now();
     if (!audio_.init(dir)) {
         error = "SP01 zone audio open failed: " + std::to_string(audio_.stats().output.open_error);
         return false;
     }
     audio_.set_master_volume(saved_volume);
+    const auto opened = Clock::now();
     register_audio_runtime(*runtime_.vm, story_->scene.world);
     // Continue may open Pt2 at any checkpoint. Each music track takes
     // nearly 3 MB. Warm the ones the restored sequences actually request.
@@ -1145,11 +1153,16 @@ bool Sp01VitaSession::restart_audio(const std::string& dir, std::string& error) 
         }
         mix->preload_optional_cues(std::move(cues));
     }
+    const auto configured = Clock::now();
     if (!audio_.bind()) {
         error = "SP01 zone audio bind failed: " + (mix ? mix->error() : std::string("missing mixer"));
         return false;
     }
     install_caption_observer();
+    swap_timing_.shutdown_ms = Millis(stopped - start).count();
+    swap_timing_.init_ms = Millis(opened - stopped).count();
+    swap_timing_.register_ms = Millis(configured - opened).count();
+    swap_timing_.bind_ms = Millis(Clock::now() - configured).count();
     return true;
 }
 
@@ -1190,6 +1203,7 @@ bool Sp01VitaSession::commit_zone_swap(Sp01RenderZone zone, const SceneBindingPl
         error = "SP01 Pt2 streaming residency is not complete";
         return false;
     }
+    const auto validate = std::chrono::steady_clock::now();
     if (!file_present(zone_scene_path(zone))) {
         error = "missing Pt2 scene: " + zone_scene_path(zone);
         return false;
@@ -1207,6 +1221,8 @@ bool Sp01VitaSession::commit_zone_swap(Sp01RenderZone zone, const SceneBindingPl
         return false;
     }
 
+    swap_timing_.validate_ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - validate).count();
     const std::string previous_audio = zone_audio_dir(active_zone_);
     std::string audio_error;
     if (!restart_audio(zone_audio_dir(zone), audio_error)) {

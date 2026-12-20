@@ -236,6 +236,10 @@ public:
     std::string zone_scene_path(Sp01RenderZone zone) const;
     std::string zone_audio_dir(Sp01RenderZone zone) const;
     bool commit_zone_swap(Sp01RenderZone zone, const SceneBindingPlan& plan, std::string& error);
+    struct SwapTiming {
+        double validate_ms = 0, shutdown_ms = 0, init_ms = 0, register_ms = 0, bind_ms = 0;
+    };
+    const SwapTiming& swap_timing() const { return swap_timing_; }
     Sp01VitaTelemetry telemetry() const;
 
     bool load_characters(std::string& error);
@@ -268,6 +272,7 @@ private:
     size_t zone_mover_bindings_ = 0, zone_resolved_movers_ = 0;
     uint32_t caption_instance_ = 0;
     int caption_leaf_ = -1;
+    SwapTiming swap_timing_;
     bool restart_audio(const std::string& dir, std::string& error);
     void install_caption_observer();
 };

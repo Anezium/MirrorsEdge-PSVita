@@ -1153,6 +1153,21 @@ void Streaming::tick(int frame) {
             return rank(a) < rank(b);
         });
     }
+    // Only defer collection for the configured hide/unload pairs. Never
+    // carry dead references across a load, a show, a checkpoint or a tick.
+    const bool grouped = [&] {
+        if (unload_group_.empty() || frame <= 0 || checkpoint_boot_ || deferred_ ||
+            actions.size() != 2 * unload_group_.size()) return false;
+        for (size_t i = 0; i < unload_group_.size(); ++i) {
+            const auto& hide = actions[i * 2];
+            const auto& drop = actions[i * 2 + 1];
+            if (hide.kind != StreamingState::ActionKind::kHide ||
+                drop.kind != StreamingState::ActionKind::kUnload || hide.index != drop.index ||
+                state_.levels()[drop.index].package != unload_group_[i]) return false;
+        }
+        return true;
+    }();
+    Collection batch;
     for (const StreamingState::Action& a : actions) {
         if (a.kind == StreamingState::ActionKind::kLoad) {
             if (!deferred_) {
@@ -1169,11 +1184,16 @@ void Streaming::tick(int frame) {
             }
             queue_.push(a.index, stream_load_frames(bytes));
         } else if (a.kind == StreamingState::ActionKind::kUnload) {
-            unload_level(a.index);
+            unload_level(a.index, grouped ? &batch : nullptr);
         } else {
             apply_visibility(a.index, a.kind == StreamingState::ActionKind::kShow);
         }
     }
+    if (!batch.packages.empty()) collect(batch);
+    if (!actions.empty()) package_diagnostics_.push_back(format(
+        "stream actions f%d count=%u grouped=%d total_us=%llu", frame_, unsigned(actions.size()),
+        int(grouped), (unsigned long long)std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - activation_begin).count()));
     if (deferred_) {
         const size_t done = queue_.tick();
         if (done != StreamingQueue::kNone) finish_load(done);
@@ -1491,7 +1511,11 @@ void Streaming::load_level(size_t index) {
     state_.loaded(index);
     ++stats_.loaded;
     write_flags(index);
+    const auto publish = wall_us();
     emit(frame_, index, true, state_.is_visible(l.name));
+    package_diagnostics_.push_back(format("activation publish f%d %s sink_us=%llu including_sink_us=%llu",
+        frame_, l.package.c_str(), (unsigned long long)(wall_us() - publish),
+        (unsigned long long)(wall_us() - load_begin)));
     // The collision world is already built when a later level joins; its
     // bodies are not needed after adoption, so a release-enabled run frees
     // them here instead of holding the sublevel resident for the whole run.
@@ -1733,28 +1757,54 @@ void StreamingQueue::cancel(size_t index) {
     if (active_ == index) { active_ = kNone; frames_left_ = 0; }
 }
 
-void Streaming::unload_level(size_t index) {
+void Streaming::collect(Collection& batch) {
+    const auto begin = wall_us();
+    auto removed = vm_.unload_objects(batch.objects);
+    batch.objects.clear();
+    const auto link_begin = wall_us();
+    lk_.collect_unloaded_packages(batch.packages, removed);
+    const auto end = wall_us();
+    package_diagnostics_.push_back(format(
+        "unload GC f%d packages=%u removed=%u vm_us=%llu linker_us=%llu total_us=%llu",
+        frame_, unsigned(batch.packages.size()), unsigned(removed.size()),
+        (unsigned long long)(link_begin - begin), (unsigned long long)(end - link_begin),
+        (unsigned long long)(end - begin)));
+}
+
+void Streaming::unload_level(size_t index, Collection* batch) {
     const uint64_t begin = wall_us();
     if(package_worker_)package_worker_->cancel(state_.levels()[index].package);
     if(auto* forest=level_collision_world();forest && forest->async_loader)
         forest->async_loader->cancel(state_.levels()[index].package);
     const auto l = state_.levels()[index];
-    if (!lk_.can_unload_package(l.package)) {
-        note("streaming: retain code package " + l.package);
-        return;
+    // Both startup and incremental linkers retain the package export
+    // table. Synthetic import placeholders have no owning package.
+    std::unordered_set<Object*> exports;
+    for (size_t i = 0; i < lk_.packages().size(); ++i) {
+        if (lk_.packages()[i]->name() != l.package) continue;
+        if (lk_.package_has_fields(i)) {
+            note("streaming: retain code package " + l.package);
+            return;
+        }
+        const auto& table = lk_.package_exports(i);
+        exports.reserve(table.size());
+        for (auto* object : table) if (object) exports.insert(object);
+        break;
     }
+    if (exports.empty()) return;
     auto& entry = objects_[l.name];
     if (entry.streaming) set_bool(entry.streaming, "bHasUnloadRequestPending", true);
     queue_.cancel(index);
-    std::unordered_set<Object*> exports;
-    for (Object* o : lk_.objects())
-        if (o && o->package && o->package->name() == l.package) exports.insert(o);
     auto removed = world_.level_unload_candidates(exports);
+    const auto candidates = wall_us();
     // No actor tick or script stack is active here. All notifications run
     // while the object graph is still valid; collection follows callbacks.
     if (Kismet* k = world_.kismet()) k->remove_level(removed);
+    const auto kismet = wall_us();
     actor_collision_remove(world_, removed);
+    const auto collision = wall_us();
     world_.remove_level(removed);
+    const auto actors = wall_us();
     // Destroyed can construct level-owned subobjects; include those too.
     removed = vm_.unload_candidates(removed);
     remove_level_collision(l.package);
@@ -1764,19 +1814,26 @@ void Streaming::unload_level(size_t index) {
     navigation_.erase(l.package);
     entry.level = nullptr;
     if (entry.streaming) set_object(entry.streaming, "LoadedLevel", nullptr);
-    removed = vm_.unload_objects(removed);
-    const uint64_t link_begin = wall_us();
-    lk_.unload_package(l.package, removed);
-    const uint64_t link_end = wall_us();
+    // Detach and notify in streaming order. Keep all storage alive until
+    // callbacks finish, including runtime objects created by Destroyed.
+    Collection single;
+    auto& garbage = batch ? *batch : single;
+    garbage.packages.push_back(l.package);
+    if (garbage.objects.empty()) garbage.objects.swap(removed);
+    else garbage.objects.merge(removed);
+    const auto detached = wall_us();
+    if (!batch) collect(single);
+    const auto publish = wall_us();
     state_.unloaded(index);
     startup_levels_.erase(std::remove(startup_levels_.begin(), startup_levels_.end(), l.package), startup_levels_.end());
     write_flags(index);
     emit(frame_, index, false, false);
     package_diagnostics_.push_back(format(
-        "unload detail f%d %s total_us=%llu linker_us=%llu removed=%llu",
-        frame_, l.package.c_str(), static_cast<unsigned long long>(wall_us() - begin),
-        static_cast<unsigned long long>(link_end - link_begin),
-        static_cast<unsigned long long>(removed.size())));
+        "unload detail f%d %s candidates_us=%llu kismet_us=%llu actor_collision_us=%llu world_us=%llu detach_us=%llu publish_us=%llu",
+        frame_, l.package.c_str(), (unsigned long long)(candidates - begin),
+        (unsigned long long)(kismet - candidates), (unsigned long long)(collision - kismet),
+        (unsigned long long)(actors - collision), (unsigned long long)(detached - actors),
+        (unsigned long long)(wall_us() - publish)));
 }
 
 }  // namespace amr
