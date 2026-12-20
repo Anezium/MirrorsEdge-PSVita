@@ -2490,3 +2490,303 @@ TEST(me_parkour_phase3a_walk_hitch_ledge_and_slide) {
     CHECK_EQ(w.get_vec(p,"Acceleration").x,0.f);
     CHECK_EQ(w.get_vec(p,"Velocity").x,0.f);
 }
+
+TEST(me_parkour_phase3b_perform_physics_and_single_touch) {
+    MeRuntime runtime;
+    std::unique_ptr<MeWorld> session;
+    GameStartup game;
+    if (!boot_sp00(runtime,session,game)) return;
+    auto& w = session->world;
+    auto* p = game.pawn;
+    auto* c = w.get_object(p,"Controller");
+    ScriptedCollisionWorld mock;
+    ScopedCollision guard(&mock);
+    auto* a = runtime.vm->new_object(w.linker().find_class("Engine.Actor"),p,names().make("TouchA"));
+    auto* b = runtime.vm->new_object(w.linker().find_class("Engine.Actor"),p,names().make("TouchB"));
+    w.set_object(p,"PendingTouch",a);
+    w.set_object(a,"PendingTouch",b);
+    w.set_float(p,"AvgPhysicsTime",.1f);
+    w.set_float(c,"MoveTimer",1);
+    w.set_byte(p,"Physics",1);
+    w.set_vec(p,"Location",{0,0,1234});
+    w.set_bool(p,"bIsCrouched",true);
+    w.set_bool(p,"bCanCrouch",true);
+    w.set_bool(p,"bWantsToCrouch",true);
+    w.set_bool(p,"bTryToUncrouch",true);
+    w.set_float(p,"UncrouchTime",.0002f);
+    // +3E8 refuses the tick, but its caller still runs both halves.
+    tick_pawn(w,p,.0002f);
+    CHECK_EQ(w.get_float(p,"OldZ"),1234.f);
+    CHECK_EQ(w.get_float(p,"UncrouchTime"),0.f);
+    CHECK(w.get_bool(p,"bTryToUncrouch"));
+    CHECK(w.get_bool(p,"bSimulateGravity"));
+    CHECK_EQ(w.get_float(c,"MoveTimer"),1.f-.0002f);
+    CHECK_EQ(w.get_float(p,"AvgPhysicsTime"),.1f*.8f+.0002f*.2f);
+    CHECK(w.get_object(p,"PendingTouch")==b);
+    CHECK(!w.get_object(a,"PendingTouch"));
+    tick_pawn(w,p,.0002f);
+    CHECK(!w.get_bool(p,"bTryToUncrouch"));
+    CHECK(!w.get_bool(p,"bWantsToCrouch"));
+    CHECK(!w.get_object(p,"PendingTouch"));
+    w.set_byte(p,"Physics",7);
+    w.set_rot(p,"Rotation",{0,0,71});
+    tick_pawn(w,p,.01f);
+    CHECK_EQ(w.get_rot(p,"Rotation").roll,71);
+    CHECK(!w.get_bool(p,"bSimulateGravity"));
+}
+
+TEST(me_parkour_phase3b_air_probe_reconstruction_and_terminal) {
+    MeRuntime runtime;
+    std::unique_ptr<MeWorld> session;
+    GameStartup game;
+    if (!boot_sp00(runtime,session,game)) return;
+    auto& w = session->world;
+    auto* p = game.pawn;
+    ScriptedCollisionWorld mock;
+    ScopedCollision guard(&mock);
+    auto* cylinder = apt::property(p,"CollisionComponent").object();
+    auto* volume = runtime.vm->new_object(w.linker().find_class("Engine.PhysicsVolume"),p,names().make("FallVolume"));
+    w.set_object(p,"PhysicsVolume",volume);
+    w.set_float(volume,"TerminalVelocity",1000);
+    w.set_byte(p,"Physics",2);
+    w.set_bool(p,"bForceRegularVelocity",true);
+    w.set_bool(p,"bCollideWorld",true);
+    w.set_float(p,"GravityModifier",0);
+    w.set_float(p,"AirControl",.5f);
+    w.set_float(p,"AccelRate",200);
+    w.set_float(p,"GroundSpeed",600);
+    w.set_vec(cylinder,"Translation",{1,2,3});
+    w.set_vec(p,"Location",{0,0,1000});
+    w.set_vec(p,"Velocity",{20,0,-10});
+    w.set_vec(p,"Acceleration",{500,0,17});
+    mock.push_hit({true,.5f,{},{-1,0,0},w.world_info()});
+    tick_pawn(w,p,.05f);
+    CHECK_EQ(mock.calls.size(),size_t(1));
+    if (mock.calls.empty()) return;
+    auto probe = mock.calls[0];
+    CHECK_EQ(probe.mask,0x2286u);
+    CHECK_EQ(probe.start.x,1.f);
+    CHECK_EQ(probe.start.y,2.f);
+    CHECK_EQ(probe.start.z,1003.f);
+    CHECK_NEAR(probe.end.x,7.f,.0001f);
+    CHECK_EQ(probe.extent.x,w.get_float(cylinder,"CollisionRadius"));
+    CHECK_EQ(probe.extent.z,w.get_float(cylinder,"CollisionHeight"));
+    CHECK_EQ(w.get_vec(p,"Velocity").x,20.f);
+    CHECK_EQ(w.get_vec(p,"Acceleration").z,17.f);
+    // The touch pass resolves the level volume again after each tick.
+    w.set_object(p,"PhysicsVolume",volume);
+    w.set_vec(volume,"ZoneVelocity",{0,0,5});
+    tick_pawn(w,p,.05f);
+    // Descending but less rapidly. No 2*V-oldV on any axis.
+    CHECK_NEAR(w.get_vec(p,"Velocity").x,25.f,.0001f);
+    CHECK_EQ(w.get_vec(p,"Velocity").z,-5.f);
+    w.set_object(p,"PhysicsVolume",volume);
+    w.set_vec(volume,"ZoneVelocity",{});
+    w.set_vec(p,"Acceleration",{});
+    w.set_vec(p,"Velocity",{60,0,80});
+    w.set_float(volume,"TerminalVelocity",50);
+    tick_pawn(w,p,.05f);
+    CHECK_NEAR(w.get_vec(p,"Velocity").x,30.f,.001f);
+    CHECK_NEAR(w.get_vec(p,"Velocity").z,40.f,.001f);
+    w.set_float(volume,"TerminalVelocity",1000);
+    w.set_float(p,"GravityModifier",1);
+    w.set_vec(p,"Velocity",{0,0,0});
+    w.set_vec(p,"Location",{});
+    const float g = me_pawn_gravity_z(w,p);
+    tick_pawn(w,p,.05f);
+    CHECK_NEAR(w.get_vec(p,"Location").z,g*.05f*.05f,.0001f);
+    CHECK_NEAR(w.get_vec(p,"Velocity").z,2*g*.05f,.0001f);
+    mock.moves.clear();
+    tick_pawn(w,p,.5f);
+    CHECK_EQ(mock.moves.size(),size_t(8));
+}
+
+TEST(me_parkour_phase3b_ceilings_and_nonplayer_falling) {
+    MeRuntime runtime;
+    std::unique_ptr<MeWorld> session;
+    GameStartup game;
+    if (!boot_sp00(runtime,session,game)) return;
+    auto& w = session->world;
+    ScriptedCollisionWorld mock;
+    ScopedCollision guard(&mock);
+    auto* bot = runtime.vm->new_object(w.linker().find_class("TdGame.TdBotPawn"),game.pawn,names().make("CeilingBot"));
+    CHECK(bot!=nullptr);
+    if (!bot) return;
+    for (auto* p : {game.pawn,bot}) {
+        if (p==bot) w.set_vec(game.pawn,"Location",{2000,0,1000});
+        mock.moves.clear();
+        mock.calls.clear();
+        w.set_byte(p,"Physics",2);
+        w.set_bool(p,"bForceRegularVelocity",true);
+        w.set_bool(p,"bCollideWorld",true);
+        w.set_float(p,"GravityModifier",0);
+        w.set_float(p,"AirControl",0);
+        w.set_vec(p,"Location",{0,0,1000});
+        w.set_vec(p,"Velocity",{100,0,100});
+        w.set_vec(p,"Acceleration",{});
+        mock.sweeps.push_back({true,{true,.5f,{},{0,0,-1}}});
+        tick_pawn(w,p,.04f);
+        CHECK_EQ(mock.calls.size(),p==bot ? size_t(0) : size_t(8));
+        CHECK_EQ(mock.moves.size(),size_t(2));
+        if (mock.calls.size()==8) {
+            auto* cylinder = apt::property(p,"CollisionComponent").object();
+            const auto r = w.get_float(cylinder,"CollisionRadius")+1;
+            const auto z = 1002+w.get_float(cylinder,"CollisionHeight")+1;
+            for (int i=0;i<8;++i) {
+                const auto ray = mock.calls[i];
+                CHECK_EQ(ray.mask,0x20dfu);
+                CHECK_EQ(ray.start.z,z+4*(i/4));
+                CHECK_EQ(ray.extent.x,0.f);
+                CHECK_EQ(ray.extent.z,0.f);
+                CHECK_EQ(ray.end.x-ray.start.x,i&1 ? r : -r);
+                CHECK_EQ(ray.end.y-ray.start.y,i&2 ? r : -r);
+            }
+        }
+        CHECK_NEAR(w.get_vec(p,"Location").x,4.f,.001f);
+        CHECK_NEAR(w.get_vec(p,"Velocity").z,0.f,.001f);
+    }
+}
+
+TEST(me_parkour_phase3b_forced_floor_rollback_and_retry) {
+    MeRuntime runtime;
+    std::unique_ptr<MeWorld> session;
+    GameStartup game;
+    if (!boot_sp00(runtime,session,game)) return;
+    auto& w = session->world;
+    auto* p = game.pawn;
+    ScriptedCollisionWorld mock;
+    ScopedCollision guard(&mock);
+    w.set_vec(p,"Location",{0,0,1000});
+    w.set_bool(p,"bCollideWorld",true);
+    const auto edge = [&] {
+        mock.push_hit({true,.75f,{-15,0,900},{1,0,0}});
+        mock.push_miss();
+        mock.push_miss();
+    };
+    edge();
+    mock.sweeps.push_back({true,{true,.25f,{},{-1,0,0}}});
+    CHECK(me_check_valid_floor(w,p,{1,0,0},{0,0,1},true));
+    CHECK_EQ(mock.moves.size(),size_t(2));
+    if (mock.moves.size()!=2) return;
+    CHECK_EQ(mock.moves[1].x,-.25f*mock.moves[0].x);
+    CHECK_EQ(w.get_vec(p,"Location").x,0.f);
+    CHECK_EQ(mock.calls.size(),size_t(3));
+    CHECK_EQ(mock.calls[0].mask,0x20dfu);
+    CHECK_EQ(mock.calls[2].mask,0x22dfu);
+    CHECK_EQ(mock.calls[2].extent.z,w.get_float(apt::property(p,"CollisionComponent").object(),"CollisionHeight"));
+    mock.moves.clear();
+    edge();
+    w.set_byte(p,"Physics",2);
+    w.set_byte(p,"MovementState",25);
+    w.set_float(p,"GravityModifier",0);
+    w.set_float(p,"AirControl",0);
+    w.set_bool(p,"bForceRegularVelocity",true);
+    w.set_vec(p,"Velocity",{100,0,-100});
+    w.set_vec(p,"Acceleration",{});
+    mock.sweeps.push_back({true,{true,.25f,{},{0,0,1}}});
+    tick_pawn(w,p,.04f);
+    CHECK_EQ(mock.moves.size(),size_t(3));
+    if (mock.moves.size()==3) {
+        CHECK_EQ(mock.moves[2].x,3.f);
+        CHECK_EQ(mock.moves[2].z,-3.f);
+    }
+    CHECK_EQ(w.get_float(p,"EvadeTimer"),.2f);
+    CHECK(w.get_bool(p,"bJustTeleported"));
+    CHECK(w.is_timer_active(p,names().make("SlideOffLedge"),p));
+    CHECK_EQ(w.get_byte(p,"Physics"),2);
+}
+
+TEST(me_parkour_phase3b_second_contact_zero_remaining) {
+    MeRuntime runtime;
+    std::unique_ptr<MeWorld> session;
+    GameStartup game;
+    if (!boot_sp00(runtime,session,game)) return;
+    auto& w = session->world;
+    auto* p = game.pawn;
+    ScriptedCollisionWorld mock;
+    ScopedCollision guard(&mock);
+    w.set_byte(p,"Physics",2);
+    w.set_byte(p,"MovementState",72);
+    w.set_float(p,"GravityModifier",0);
+    w.set_float(p,"AirControl",0);
+    w.set_bool(p,"bCollideWorld",true);
+    w.set_bool(p,"bForceRegularVelocity",true);
+    w.set_vec(p,"Location",{0,0,1000});
+    w.set_vec(p,"Velocity",{100,200,-10});
+    w.set_vec(p,"Acceleration",{});
+    mock.sweeps.push_back({true,{true,.5f,{}, {-1,0,0}}});
+    mock.sweeps.push_back({true,{true,.5f,{}, {0,0,1},w.world_info()}});
+    mock.push_hit({true,.5f,{}, {0,0,1},w.world_info()});
+    const int before = pawn_movement_info(p).landings;
+    tick_pawn(w,p,.1f);
+    CHECK_EQ(pawn_movement_info(p).landings,before+1);
+    CHECK_EQ(mock.moves.size(),size_t(2));
+    CHECK(!mock.calls.empty());
+    if (mock.calls.empty()) return;
+    const auto support = mock.calls[0];
+    auto* cylinder = apt::property(p,"CollisionComponent").object();
+    CHECK_EQ(support.mask,0x22dfu);
+    CHECK_EQ(support.extent.x,w.get_float(cylinder,"CollisionRadius")*.9f);
+    CHECK_EQ(support.start.z-support.end.z,8+w.get_float(cylinder,"CollisionHeight")*.2f);
+}
+
+TEST(me_parkour_phase3b_special_root_apex_and_immersion) {
+    MeRuntime runtime;
+    std::unique_ptr<MeWorld> session;
+    GameStartup game;
+    if (!boot_sp00(runtime,session,game)) return;
+    auto& w = session->world;
+    auto* p = game.pawn;
+    auto* c = w.get_object(p,"Controller");
+    auto* mesh = apt::property(p,"Mesh").object();
+    ScriptedCollisionWorld mock;
+    ScopedCollision guard(&mock);
+    auto* volume = runtime.vm->new_object(w.linker().find_class("Engine.PhysicsVolume"),p,names().make("Immersion"));
+    w.set_object(p,"PhysicsVolume",volume);
+    w.set_float(volume,"TerminalVelocity",10);
+    w.set_byte(p,"Physics",2);
+    w.set_bool(p,"bForceRegularVelocity",false);
+    w.set_bool(p,"bForceRMVelocity",false);
+    w.set_byte(mesh,"RootMotionMode",3);
+    w.set_byte(mesh,"PreviousRMM",1);
+    auto* atom = req_prop(mesh->cls,"RootMotionDelta");
+    auto* translation = req_prop(prop_struct_type(atom),"Translation");
+    auto* value = mesh->props+atom->offset+translation->offset;
+    Vec3 delta{5,2,100};
+    std::memcpy(value,&delta,sizeof delta);
+    w.set_float(p,"GravityModifier",0);
+    w.set_float(p,"AirControl",1);
+    w.set_vec(p,"Location",{0,0,1000});
+    w.set_vec(p,"Velocity",{0,0,-40});
+    w.set_vec(p,"Acceleration",{500,500,500});
+    tick_pawn(w,p,.05f);
+    CHECK(mock.calls.empty());
+    CHECK_EQ(w.get_vec(p,"Velocity").x,100.f);
+    CHECK_EQ(w.get_vec(p,"Velocity").y,40.f);
+    CHECK_EQ(w.get_vec(p,"Velocity").z,-40.f);
+    CHECK_EQ(w.get_vec(p,"RMVelocity").z,-40.f);
+    CHECK_EQ(w.get_vec(p,"Acceleration").x,0.f);
+    std::memcpy(&delta,value,sizeof delta);
+    CHECK_EQ(delta.x,0.f);
+    CHECK_EQ(delta.y,0.f);
+    CHECK_EQ(delta.z,0.f);
+    w.set_byte(mesh,"RootMotionMode",1);
+    w.set_bool(p,"bForceRMVelocity",true);
+    delta.x = 7;
+    std::memcpy(value,&delta,sizeof delta);
+    w.set_vec(p,"RMVelocity",{40,0,-50});
+    w.set_vec(p,"Velocity",{});
+    w.set_object(p,"PhysicsVolume",volume);
+    w.set_bool(volume,"bWaterVolume",true);
+    w.set_float(volume,"FluidFriction",5);
+    w.set_float(p,"Buoyancy",1);
+    w.set_float(p,"GravityModifier",1);
+    w.set_bool(c,"bNotifyApex",true);
+    tick_pawn(w,p,.05f);
+    CHECK_EQ(w.get_vec(p,"Velocity").x,30.f);
+    CHECK_EQ(w.get_vec(p,"Velocity").z,-37.5f);
+    CHECK(!w.get_bool(c,"bNotifyApex"));
+    CHECK(w.get_bool(p,"bJustTeleported"));
+    std::memcpy(&delta,value,sizeof delta);
+    CHECK_EQ(delta.x,7.f);
+}

@@ -576,8 +576,9 @@ bool poll_move(World& w, Object* bot, float dt) {
     auto* pawn = w.get_object(bot, "Pawn");
     auto* goal = toward ? w.get_object(bot, "MoveTarget") : nullptr;
     if (!w.is_live(pawn) || (toward && !w.is_live(goal))) return true;
-    const float left = w.get_float(bot, "MoveTimer") - dt;
-    w.set_float(bot, "MoveTimer", left);
+    // 00FA36C4 (PollMoveTo) only reads the timer. 00EFAD60 or
+    // TickSpecial in PHYS_None owns the countdown.
+    const float left = w.get_float(bot, "MoveTimer");
     if (left < 0.f && w.get_byte(pawn, "Physics") != 2) return true;
     if (toward && w.get_bool(bot, "bPreparingMove")) return false;
     if (w.get_bool(bot, "bAdjusting")) {

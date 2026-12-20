@@ -721,7 +721,7 @@ bool should_alice_collide(World& world, Object* controller, Object* actor, Objec
     return collides;
 }
 
-static bool brush_hull_overlap(const Object* volume, const ActorShape& shape, bool fallback);
+static bool brush_hull_overlap(const Object* volume, const ActorShape& shape, bool fallback, const Vec3* ray = nullptr, float* time = nullptr);
 
 // AI brushes share the level BVH with other world geometry. Do this before
 // the generic world-geometry branch, both for MoveActor and for script traces.
@@ -2011,7 +2011,7 @@ void tick_actor_collision(World& w, Object* pawn) {
 // A trigger brush is a union of convex hulls. The enclosing Model box
 // is only a broad phase. Test each cooked plane against the pawn support
 // extent (a cylinder for Pawns), in the brush actor's local frame.
-static bool brush_hull_overlap(const Object* volume, const ActorShape& shape, bool fallback) {
+static bool brush_hull_overlap(const Object* volume, const ActorShape& shape, bool fallback, const Vec3* ray, float* time) {
     Object* component = object_prop(volume, CollisionComponent);
     if (!component) component = apt::property(volume, "BrushComponent").object();
     const auto hulls = apt::property(component, "BrushAggGeom").field("ConvexElems");
@@ -2031,6 +2031,7 @@ static bool brush_hull_overlap(const Object* volume, const ActorShape& shape, bo
         if (!planes.array().num) continue;
         valid = true;
         bool inside = true;
+        float enter = 0, leave = 1;
         for (int32_t i = 0; i < planes.array().num; ++i) {
             struct Plane { float w, x, y, z; };
             const auto plane = planes.element(i).as<Plane>(PropKind::Struct);
@@ -2044,14 +2045,33 @@ static bool brush_hull_overlap(const Object* volume, const ActorShape& shape, bo
                 ? detmath::sqrt(n.x * n.x + n.y * n.y) * extent.x
                 : std::fabs(n.x) * extent.x + std::fabs(n.y) * extent.y) +
                 std::fabs(n.z) * extent.z;
-            if (n.x * offset.x + n.y * offset.y + n.z * offset.z - plane.w > support) {
+            const float distance = n.x * offset.x + n.y * offset.y + n.z * offset.z - plane.w;
+            if (ray) {
+                const float speed = n.x*ray->x + n.y*ray->y + n.z*ray->z;
+                if (speed<0) enter = std::max(enter,-distance/speed);
+                else if (speed>0) leave = std::min(leave,-distance/speed);
+                else if (distance>0) inside = false;
+                if (enter>leave) inside = false;
+                if (!inside) break;
+            } else if (distance > support) {
                 inside = false;
                 break;
             }
         }
-        if (inside) return true;
+        if (inside && time) *time = std::min(*time,enter);
+        else if (inside) return true;
     }
-    return valid ? false : fallback;
+    return valid ? time!=nullptr : fallback;
+}
+
+float volume_line_time(World& w, Object* volume, Vec3 start, Vec3 end) {
+    ActorShape point{};
+    point.location = start;
+    const auto delta = vsub(end,start);
+    float time = 1.f;
+    if (brush_hull_overlap(volume,point,false,&delta,&time)) return time;
+    CollisionHit hit{};
+    return shape_sweep(actor_shape(w,volume),start,end,{},&hit) ? hit.time : 1.f;
 }
 
 bool volume_contains_point(World& w, Object* volume, Vec3 location) {

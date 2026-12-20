@@ -32,6 +32,7 @@ bool actor_checked_far_move(World& world, Object* actor, Vec3 destination);
 // Authored TdAIPlayAnimation overrides use FarMoveActor with bNoCheck.
 bool actor_animation_far_move(World& world, Object* actor, Vec3 destination);
 // Find the adjusted centre for a test-only FarMove without changing actor state.
+bool actor_find_spot(World&, Object*, Vec3 extent, Vec3& destination);
 bool actor_test_spot(World& world, Object* actor, Vec3& destination);
 
 // Shared by the script native and SequenceEvent's bPlayerOnly gate.
@@ -40,6 +41,7 @@ bool pawn_revert_slide_move(World& world, Object* pawn, Vec3 start);
 void pawn_set_slide_base(World& world, Object* pawn, Object* base, Vec3 floor);
 
 bool actor_set_physics(World& world, Object* actor, uint8_t physics);
+bool actor_set_physics(World& world, Object* actor, uint8_t physics, Object* floor_actor, Vec3 floor_normal);
 float actor_gravity_z(World& world, Object* actor);
 void set_mesh_material(World& world, Object* component, int32_t slot, Object* material);
 void initialize_original_materials(World& world, Object* component);

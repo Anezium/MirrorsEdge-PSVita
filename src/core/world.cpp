@@ -1255,6 +1255,9 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         // defers movement until the animation tree extracts its delta.
         auto pawn_physics = [&] {
             if ((roles & TickPawn) && iterating_me_actors_) {
+                // TickAuthoritative 00B5641E..643C skips +1E4 for None
+                // and simulated proxies. TickSpecial still runs below.
+                if (get_byte(a, "Physics")==0 || get_byte(a, "Role")==2) return;
                 if (local_player_ && get_object(local_player_->controller(), "Pawn") == a)
                     me_tick_player_move(*this, a, dt);
                 else

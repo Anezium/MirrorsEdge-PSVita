@@ -7174,6 +7174,10 @@ bool actor_is_player_owned(World& w, Object* actor) {
     return !(ai && controller->is_a(ai)) && w.get_bool(controller, "bIsPlayer");
 }
 
+bool actor_find_spot(World& world, Object* actor, Vec3 extent, Vec3& destination) {
+    return find_destination_spot(world, actor, extent, destination);
+}
+
 bool actor_test_spot(World& world, Object* actor, Vec3& destination) {
     auto adjusted = destination;
     if ((world.get_bool(actor, "bCollideWorld") ||
@@ -7307,6 +7311,10 @@ void pawn_set_slide_base(World& w, Object* pawn, Object* base, Vec3 floor) {
 }
 
 bool actor_set_physics(World& w, Object* actor, uint8_t physics) {
+    return actor_set_physics(w,actor,physics,nullptr,{0,0,1});
+}
+
+bool actor_set_physics(World& w, Object* actor, uint8_t physics, Object* floor_actor, Vec3 floor_normal) {
     if (!actor || !w.is_live(actor)) return false;
     if (w.linker().profile() == GameProfile::MirrorsEdge && actor->is_a(w.linker().find_class("TdGame.TdPawn"))) {
         // 012B0CA0 applies these effects even when the base setter returns early.
@@ -7329,9 +7337,9 @@ bool actor_set_physics(World& w, Object* actor, uint8_t physics) {
         !w.get_bool(actor, "bLockBase")) {
         // SetPhysics (0x00efa9e0) with no explicit floor. FindBase traces
         // eight units from the collision centre, even for PHYS_None.
-        Object* base = nullptr;
-        Vec3 normal{0, 0, 1};
-        if (physics == PHYS_None || physics == PHYS_Walking || physics == 5 || physics == 8) {
+        Object* base = floor_actor;
+        Vec3 normal = floor_normal;
+        if (!base && (physics == PHYS_None || physics == PHYS_Walking || physics == 5 || physics == 8)) {
             Vec3 start = w.get_vec(actor, "Location");
             if (auto* component = get_obj_ref(w, actor, "CollisionComponent"))
                 start = vec_add(start, w.get_vec(component, "Translation"));

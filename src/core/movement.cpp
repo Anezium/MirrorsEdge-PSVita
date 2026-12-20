@@ -327,11 +327,13 @@ LineTraceQuery pawn_collision_query(World& w, Object* pawn, const CollisionActor
 
 // MoveActor selects the first blocking contact across level and actor shapes.
 bool trace_move(World& w, CollisionWorld* cw, Object* pawn, const Vec3& start,
-                const Vec3& delta, const PawnShape& s, SweepHit* hit, bool td_move = false) {
+                const Vec3& delta, const PawnShape& s, SweepHit* hit, bool td_move = false, unsigned move_flags = 0) {
     const bool retail = td_move || use_retail_extent;
     const auto filter = blocking_volume_trace_filter(pawn);
     auto query = pawn_collision_query(w, pawn, filter, s.sweep_batch);
     query.retail_move_extent = retail;
+    // 00C1231A adds TRACE_Material (0x800) for MOVE_Material (4).
+    if (td_move && (move_flags & 4)) query.material = true;
     if (use_retail_extent && w.get_byte(pawn, "Physics") == PHYS_Slide) {
         query.context = pawn;
         query.accept = [](const void* source, Object* actor, Object* component, CollisionSource) {
@@ -1275,43 +1277,8 @@ bool waiting_for_jump_rise(World& w, Object* pawn, const Vec3& velocity) {
            w.get_vec(pawn, "PendingVelocity").z > 0.f;
 }
 
-// GOG ATdPlayerPawn::physFalling, 0x012c0c96..0x012c116b. PlayerMove
-// already computed a speed-dependent acceleration in the stick direction.
-// AirControl limits its magnitude, rather than multiplying that vector.
-Vec3 me_air_step(World& w, Object* pawn, const PawnShape& s, Vec3 loc, Vec3 v, Vec3 acc, float dt) {
-    const float size = vlen_xy(acc);
-    if (size == 0.f) return {};
-    const float speed = vlen_xy(v);
-    const float rate = w.get_float(pawn, "AccelRate");
-    float control = w.get_float(pawn, "AirControl");
-    if (control > .05f) {
-        // Higher-control moves first test a horizontal cylinder sweep.
-        const float strength = rate * control / size;
-        const Vec3 ahead{(v.x + acc.x*strength) * dt, (v.y + acc.y*strength) * dt, 0.f};
-        SweepHit hit;
-        if (auto* cw = movement_collision_for(loc); cw && vlen_xy(ahead) > 0.f &&
-            trace_move(w, cw, pawn, loc, ahead, s, &hit)) control = 0.f;
-    }
-
-    float limit = rate * control;
-    const bool above_cap = speed >= w.get_float(pawn, "GroundSpeed");
-    if (speed < 10.f && control > 0.f) limit += (10.f - speed) / dt;
-    else if (above_cap && control <= .05f) limit = 1.f;
-    const float scale = std::min(1.f, limit / size) * dt;
-    Vec3 step{acc.x * scale, acc.y * scale, 0.f};
-    if (above_cap && control > .05f) {
-        // The alternative high-control branch preserves existing momentum
-        // but cannot accelerate past it (0x012c135d..0x012c1521).
-        const auto next = vadd(v, step);
-        const float after = vlen_xy(next);
-        if (after > speed) {
-            step.x = next.x * (speed / after) - v.x;
-            step.y = next.y * (speed / after) - v.y;
-        }
-    }
-    return step;
-}
-
+// Legacy movement for other receivers. TdPawn and its subclasses enter
+// TdPhysics::fall via startNewPhysics below.
 float phys_falling(World& w, Object* pawn, float dt, const PawnShape& s, PawnMovementInfo* info) {
     Vec3 loc = w.get_vec(pawn, "Location");
     Vec3 vel = w.get_vec(pawn, "Velocity");
@@ -1320,30 +1287,16 @@ float phys_falling(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
     const bool me = w.linker().profile() == GameProfile::MirrorsEdge;
     const auto state = me ? w.get_byte(pawn, "MovementState") : 0;
     const bool walking = me && state == 1;
-    const auto previous = me ? w.get_byte(pawn, "OldMovementState") : 0;
-    // ATdPlayerPawn::physFalling (GOG 0x012c0980) moves with v + g*dt
-    // (0x012c125a..0x012c1576), then stores 2*displacement/dt - oldV
-    // (0x012c2561..0x012c2677). In free flight this is exactly midpoint
-    // integration with 2*g. Avoid differencing rounded world coordinates.
-    // The physics mode selects this integration. A nearby wall, an input
-    // action or a transition to MOVE_Falling cannot change the acceleration.
-    // GetGravityZ itself stays unscaled for the script's impulse equations.
-    const bool free_fall = me && pawn->is_a(w.linker().find_class("TdGame.TdPlayerPawn"));
-    const float gz = free_fall ? 2.f * me_pawn_gravity_z(w, pawn)
-                               : me ? actor_gravity_z(w, pawn) : gravity_z(w, pawn);
+    const float gz = me ? actor_gravity_z(w, pawn) : gravity_z(w, pawn);
     const float terminal = terminal_velocity(w, pawn);
 
     // APawn::physFalling: RMM_Accel owns horizontal velocity while gravity
     // still controls Z. SlideToTarget is consumed by walking's CalcVelocity.
     const RootMotionDrive root = take_root_motion(w, pawn, dt);
-    Vec3 air_step{};
     if (root.accel_mode) {
         vel.x = root.translation.x / dt;
         vel.y = root.translation.y / dt;
         w.set_vec(pawn, "Acceleration", Vec3{0.f, 0.f, 0.f});
-    } else if (free_fall) {
-        air_step = me_air_step(w, pawn, s, loc, vel, acc, dt);
-        vel = vadd(vel, air_step);
     } else {
         vel.x += acc.x * kDefaultAirControl * dt;
         vel.y += acc.y * kDefaultAirControl * dt;
@@ -1407,62 +1360,8 @@ float phys_falling(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
             trace_contact("fall-landed", 0, floor, delta, vel);
         } else {
             loc.z = floor.location.z;
-            // The interval probe reports raw geometry. When a fall finishes
-            // on a flat tread, settle the walking support before set_floor
-            // caches RelativeLocation. Otherwise an idle pawn caches a zero
-            // gap and a moving one climbs back out over the next two ticks.
-            // Keep the drop within this frame's descent and require the
-            // full walking trace (012BFB63..012BFD2E) to agree on support.
-            if (free_fall && !walking && floor.normal.z == 1.f && collision_world()) {
-                const float drop = max_step_height(w,pawn) + 2.f;
-                const Vec3 from{loc.x, loc.y, std::min(start.z, loc.z + drop)};
-                const Vec3 end = vsub(from,{0,0,drop});
-                const Vec3 extent{s.radius,s.radius,s.half_height};
-                SweepHit support;
-                if (from.z > loc.z &&
-                    me_trace::movement_hit(w,pawn,from,end,extent,0x20df,support,true,false,SweepContact::Blocking) &&
-                    support.actor == floor.actor && support.component == floor.component &&
-                    support.normal.z == 1.f && std::abs(support.location.z-loc.z) <= kContactSkin) {
-                    me_trace::component_contact(support,from,end,extent);
-                    const float distance = drop * support.time;
-                    if (distance > 2.4f)
-                        floor.location.z = loc.z = from.z - (distance - 2.15f);
-                }
-            }
         }
         w.set_vec(pawn, "Location", loc);
-        // ATdPlayerPawn::physFalling (0x12c1691..0x12c194b) gives a
-        // short landing time to recover. A hard fall or an excluded
-        // surface must clear the edge before accepting Landed.
-        if (me && !walking && state != 72 && delta.z < 0.f &&
-            pawn->is_a(w.linker().find_class("TdGame.TdPlayerPawn"))) {
-            const auto* landing = w.linker().find_class("TdGame.TdMove_Landing");
-            const float drop = w.get_float(pawn, "EnterFallingHeight") - loc.z;
-            const bool hard = landing && drop > w.get_float(landing->cdo, "HardLandingHeight");
-            const bool feet = w.get_bool(floor.actor, "bExludeFootMoves") ||
-                              w.get_bool(floor.component, "bDenyFootMoves");
-            const bool hands = w.get_bool(floor.actor, "bExludeHandMoves") ||
-                               w.get_bool(floor.component, "bDenyHandMoves");
-            const bool slide_now = hard || (feet && hands) || state == 25;
-            if (!me_check_valid_floor(w, pawn, delta, floor.normal, slide_now)) {
-                w.set_timer(pawn, .2f, false, names().make("SlideOffLedge"), pawn);
-                if (slide_now) {
-                    // The PC retries the unspent part of this fall once
-                    // (0x12c1901..0x12c194b, 0x12c251d). slide_move has
-                    // already slid the horizontal delta along the floor.
-                    Vec3 released = w.get_vec(pawn, "Location");
-                    const Vec3 down{0, 0, start.z + delta.z - loc.z};
-                    if (down.z < 0.f) {
-                        SweepHit next;
-                        released = trace_move(w, cw, pawn, released, down, s, &next)
-                            ? next.location : vadd(released, down);
-                        w.set_vec(pawn, "Location", released);
-                    }
-                    w.set_vec(pawn, "Velocity", {vel.x, vel.y, fall_speed});
-                    return vlen(vsub(released, start));
-                }
-            }
-        }
         const bool alice_landing = pawn->is_a(w.linker().find_class("AliceGame.AlicePawn"));
         const bool kynapse_landing = pawn->is_a(w.linker().find_class("AliceGame.AliceGameKynapsePawn"));
         if (!alice_landing && !kynapse_landing) {
@@ -1472,22 +1371,7 @@ float phys_falling(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
             w.set_byte(pawn, "Physics", PHYS_Walking);
             set_floor(w, pawn, s, floor);
             w.set_vec(pawn, "Velocity", {vel.x, vel.y, 0.f});
-            // Landed sees end-of-tick TimeSeconds. Preserve a roll input
-            // still valid at the start of this impact step. CanSkillRoll
-            // uses a strict 0.2 s comparison on single-precision timestamps.
-            if (me && state == 2 && previous == 1) {
-                const float trigger = w.get_float(pawn, "RollTriggerTime");
-                const float age = w.time() - trigger;
-                if (trigger > 0 && age >= .2f && age <= .2f + dt + .0001f)
-                    w.set_float(pawn, "RollTriggerTime", w.time() - .1999f);
-            }
             report_landed(w, pawn, floor, false);
-            // TdMove_Landing starts TdMove_LayOnGround at impact. Its
-            // PawnPhysics is Falling. Finish processLanded after that script
-            // transition or each frame will restart (and cancel) getting up.
-            if (me && w.is_live(pawn) && w.get_byte(pawn, "MovementState") == 26 &&
-                w.get_byte(pawn, "Physics") == PHYS_Falling)
-                w.set_byte(pawn, "Physics", PHYS_Walking);
             return vlen(vsub(loc, start));
         }
 
@@ -1502,9 +1386,6 @@ float phys_falling(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
     }
     info->on_floor = false;
     update_actor_base(w, pawn, nullptr);
-    // As with gravity, the unimpeded sweep used the midpoint velocity.
-    // A landing or wall contact already supplied its own response.
-    if (free_fall && slide.full) vel = vadd(vel, air_step);
     // Falling integrates gravity but a blocked move must not keep reporting
     // the speed it could not apply.
     const float wanted = vlen(delta);
@@ -1701,10 +1582,14 @@ Vec3 slide_velocity(World& w, Object* pawn, float dt) {
 
 // TdPawn native movement. Keep MoveActor (implicit pawn shape) separate from
 // SingleLineCheck (explicit extent and trace mask).
+// Shared by nested startNewPhysics calls, including a landing that walks off
+// another edge before its caller releases the current sweep (0205684C).
+int td_fall_depth = 0;
+
 struct TdPhysics {
     World& w;
     Object* pawn;
-    const PawnShape& shape;
+    PawnShape shape;
     PawnMovementInfo& info;
 
     uint8_t mode() const { return w.get_byte(pawn, "Physics"); }
@@ -1718,11 +1603,11 @@ struct TdPhysics {
     static bool stationary(Vec3 v) {
         return std::fabs(v.x)<.0001f && std::fabs(v.y)<.0001f && std::fabs(v.z)<.0001f;
     }
-    SweepHit move(Vec3 d) {
+    SweepHit move(Vec3 d, unsigned flags = 0) {
         auto pos = loc();
         SweepHit h{};
         auto* geometry = w.get_bool(pawn,"bCollideWorld") ? movement_collision_for(pos) : nullptr;
-        if (!trace_move(w, geometry, pawn, pos, d, shape, &h, true)) {
+        if (!trace_move(w, geometry, pawn, pos, d, shape, &h, true, flags)) {
             h.time = 1;
             h.location = vadd(pos, d);
         } else {
@@ -1734,9 +1619,10 @@ struct TdPhysics {
         if (move_trace()) trace_contact("td-move", 0, h, d, velocity());
         return h;
     }
-    SweepHit trace(Vec3 from, Vec3 to, Vec3 box, SweepContact contact = SweepContact::Any) {
+    SweepHit trace(Vec3 from, Vec3 to, Vec3 box, SweepContact contact = SweepContact::Any,
+                   uint32_t mask = 0x20df) {
         SweepHit h{};
-        if (!collision_world() || !me_trace::movement_hit(w, pawn, from, to, box, 0x20df, h, true, true, contact))
+        if (!collision_world() || !me_trace::movement_hit(w, pawn, from, to, box, mask, h, true, true, contact))
             h.time = 1;
         return h;
     }
@@ -2165,8 +2051,12 @@ struct TdPhysics {
             w.get_byte(pawn,"MovementState") == 72) return;
         auto* material = component_hit_physical_material(w,h);
         if (!material) material = w.get_object(h.component,"PhysMaterialOverride");
-        auto* prop = w.get_object(material,"PhysicalMaterialProperty");
-        if (!prop) prop = w.get_object(w.get_object(pawn,"LastFootstepMaterial"),"PhysicalMaterialProperty");
+        auto property = [&](Object* mat) -> Object* {
+            auto* prop = w.get_object(mat,"PhysicalMaterialProperty");
+            return prop && prop->is_a(w.linker().find_class("TdGame.TdPhysicalMaterialProperty")) ? prop : nullptr;
+        };
+        auto* prop = property(material);
+        if (!prop) prop = property(w.get_object(pawn,"LastFootstepMaterial"));
         if (w.get_bool(prop,"bEnableUncontrolledSlide")) {
             w.set_bool(pawn,"bUncontrolledSlide",true);
             w.set_vec(pawn,"UncontrolledSlideNormal",h.normal);
@@ -2210,7 +2100,7 @@ struct TdPhysics {
         v.z = 0;
         const auto start = loc();
         auto* base = w.get_object(pawn,"Base");
-        const auto base_loc = w.get_vec(base,"Location");
+        bool checked_may_fall = false;
         const float max_step = max_step_height(w,pawn), drop = max_step+2;
         const float walkable = walkable_floor_z(w,pawn);
         w.set_bool(pawn,"bJustTeleported",false);
@@ -2288,28 +2178,24 @@ struct TdPhysics {
                 }
                 continue;
             }
-            // A stationary bot can be placed by a factory or a scripted turn
-            // before its floor is streamed in. With no previous support this
-            // is initial falling physics, not a walk off an established base.
-            if (still && !base && support.time == 1 && pawn->is_a(w.linker().find_class("TdGame.TdBotPawn"))) {
-                actor_set_physics(w,pawn,PHYS_Falling);
-                return;
-            }
+            // 012C016C..017C -> 012C0451 even for a stationary, unbased
+            // TdBotPawn. bCollideWorld gates MoveActor (00C122F1/232B),
+            // not the independent 20DF floor check at 012BFC5E.
             auto* c = controller();
-            const bool may_fall = c && w.get_bool(pawn,"bCanJump") &&
+            const bool may_fall = !checked_may_fall && c && w.get_bool(pawn,"bCanJump") &&
                 w.vm().is_event_probed(c,names().make("MayFall")) &&
                 w.vm().find_function(c,names().make("MayFall"));
-            if (may_fall) w.event(c,"MayFall");
+            if (may_fall) { checked_may_fall = true; w.event(c,"MayFall"); }
             const bool can_jump = w.get_bool(pawn,"bCanJump");
             const bool revert = can_jump ? !w.get_bool(pawn,"bCanWalkOffLedges") &&
                 (w.get_bool(pawn,"bIsWalking") || w.get_bool(pawn,"bIsCrouched")) :
                 base && (w.get_bool(base,"bCollideActors") || base == w.world_info());
-            if (!may_fall && revert && !w.get_bool(pawn,"bJustTeleported")) {
+            if (!checked_may_fall && revert && !w.get_bool(pawn,"bJustTeleported")) {
                 w.set_vec(pawn,"Velocity",{});
                 w.set_vec(pawn,"Acceleration",{});
                 pawn_revert_slide_move(w,pawn,start);
                 w.set_bool(pawn,"bJustTeleported",false);
-                if (base && (me_world_support(w,base) || vlen(vsub(w.get_vec(base,"Location"),base_loc))==0))
+                if (base && (w.get_bool(base,"bStatic") || w.get_bool(base,"bWorldGeometry") || !w.get_bool(base,"bMovable")))
                     pawn_set_slide_base(w,pawn,base,old_floor);
                 if (controller()) w.set_float(controller(),"MoveTimer",-1);
                 return;
@@ -2318,6 +2204,9 @@ struct TdPhysics {
             v = velocity();
             v.z = 0;
             w.set_vec(pawn,"Velocity",v);
+            // 012C06CE -> 00EF99D0. The ClassCast at 011F3660 is
+            // TdBotPawn (01D051CE), after Falling has had a chance to
+            // change mode. 02020740 is GIsEditor, zero in the game.
             w.event(pawn,"Falling");
             if (mode() == PHYS_Walking) {
                 actor_set_physics(w,pawn,PHYS_Falling);
@@ -2347,12 +2236,538 @@ struct TdPhysics {
         });
     }
 
+    void check_world() {
+        auto* world = w.world_info();
+        float kill = w.get_float(world,"KillZ");
+        if (mode()==2 && w.get_bool(world,"bSoftKillZ")) kill -= w.get_float(world,"SoftKill");
+        if (world && loc().z < kill) {
+            w.event_parms(pawn,"FellOutOfWorld",[&](Function* fn,uint8_t* args) {
+                Object* type = nullptr;
+                if (auto* field = w.prop_of(world,"KillZDamageType"); field && field->pk==PropKind::Class)
+                    std::memcpy(&type,world->props+field->offset,sizeof type);
+                auto* p = fn->find_prop(names().make("dmgType"));
+                if (p && p->pk==PropKind::Class) std::memcpy(args+p->offset,&type,sizeof type);
+            });
+            return;
+        }
+        const auto bounds = actor_shape(w,pawn);
+        if (!bounds.valid()) return;
+        const auto at = bounds.location, half = bounds.half_extent;
+        if (std::abs(at.x)+half.x>262144 || std::abs(at.y)+half.y>262144 ||
+            std::abs(at.z)+half.z>262144) {
+            w.event(pawn,"OutsideWorldBounds");
+            w.set_bool(pawn,"bCollideActors",false);
+            w.set_bool(pawn,"bBlockActors",false);
+            actor_set_physics(w,pawn,0);
+        }
+    }
+
+    void crouch(bool down) {
+        auto* cylinder = pawn_component(w,pawn,"CylinderComponent");
+        auto* defaults = pawn_component(w,pawn->cls->cdo,"CylinderComponent");
+        if (!cylinder || !defaults) return;
+        const float h = down ? w.get_float(pawn,"CrouchHeight") : w.get_float(defaults,"CollisionHeight");
+        const float r = down ? w.get_float(pawn,"CrouchRadius") : w.get_float(defaults,"CollisionRadius");
+        if (shape.half_height==h && shape.radius==r) return;
+        const float change = h-shape.half_height;
+        const auto dest = vadd(loc(),{0,0,change});
+        if ((!down || change>0 || r>shape.radius) && collision_world() &&
+            collision_world()->point_check(dest,{r,r,h},nullptr,w.get_bool(pawn,"bCollideComplex"))) return;
+        if (!down && !actor_checked_far_move(w,pawn,dest)) return;
+        w.set_float(cylinder,"CollisionHeight",h);
+        w.set_float(cylinder,"CollisionRadius",r);
+        actor_refresh_collision_components(pawn);
+        shape = pawn_shape(w,pawn);
+        w.set_bool(pawn,"bIsCrouched",down);
+        w.set_bool(pawn,"bForceFloorCheck",true);
+        w.event_parms(pawn,down ? "StartCrouch" : "EndCrouch",[&](Function* fn,uint8_t* args) {
+            const float adjust = down ? -change : change;
+            for (auto* p : fn->own_props) if (p->pk==PropKind::Float && (p->prop_flags&CPF_Parm))
+                std::memcpy(args+p->offset,&adjust,sizeof adjust);
+        });
+    }
+
+    // 00EFB310. The saved velocity is passed by value but not read by
+    // APawn. Controller +3A0 (00FA4340) returns zero for player pawns.
+    void rotation(float dt, Vec3 /*old_velocity*/) {
+        auto* c = controller();
+        if (!c) return;
+        const bool bot = pawn->is_a(w.linker().find_class("TdGame.TdBotPawn"));
+        if (bot) {
+            // 01232AF0 uses ThisTick and myController.PawnFocus +11C
+            // (01239820) before calling the inherited body.
+            dt = w.get_float(pawn,"ThisTick");
+            if (dt==0) return;
+            auto* focus = w.get_object(w.get_object(pawn,"myController"),"PawnFocus");
+            const auto kind = w.get_byte(focus,"CurrentFocus");
+            if (kind!=1 && kind!=2 && kind!=4) return;
+        }
+        auto* controlled = w.get_object(c,"Pawn");
+        const bool pc = c->is_a(w.linker().find_class("Engine.PlayerController"));
+        Rot3 step{};
+        if (controlled && !pc) {
+            if (w.get_bool(c,"bForceDesiredRotation"))
+                w.set_rot(controlled,"DesiredRotation",w.get_rot(c,"DesiredRotation"));
+            const auto rate = w.get_rot(c,"RotationRate");
+            step = {int(std::nearbyint(rate.pitch*dt)),int(std::nearbyint(rate.yaw*dt)),
+                    int(std::nearbyint(rate.roll*dt))};
+        }
+        const bool crawler = w.get_bool(pawn,"bCrawler"), roll = w.get_bool(pawn,"bRollToDesired");
+        auto next = w.get_rot(pawn,"Rotation"), want = w.get_rot(pawn,"DesiredRotation");
+        const int yaw = next.yaw;
+        const auto save_yaw = [&](int value) {
+            if (bot) if (auto* p = w.prop_of(pawn,"DeltaRotation"); p && p->pk==PropKind::Int)
+                std::memcpy(pawn->props+p->offset,&value,sizeof value);
+        };
+        if (!crawler && !pc && next.pitch==want.pitch && next.yaw==want.yaw && next.roll==want.roll) {
+            save_yaw(0);
+            return;
+        }
+        const auto turn = [](int from,int to,int amount) {
+            if (from==to) return from;
+            int delta = (to&65535)-(from&65535);
+            if (delta>=32768) delta-=65536;
+            else if (delta<=-32768) delta+=65536;
+            const int limit = std::abs(amount);
+            return (from+std::clamp(delta,-limit,limit))&65535;
+        };
+        if (mode()==9 && w.get_object(pawn,"OnLadder"))
+            next = w.get_rot(w.get_object(pawn,"OnLadder"),"WallDir");
+        else {
+            next.yaw = turn(next.yaw,want.yaw,step.yaw);
+            if (!roll && (mode()==1 || mode()==2)) {
+                want.pitch = 0;
+                w.set_rot(pawn,"DesiredRotation",want);
+            }
+            if (!crawler || mode()!=1) next.pitch = turn(next.pitch,want.pitch,step.pitch);
+            if (roll) next.roll = turn(next.roll,want.roll,step.roll);
+            else if (!crawler) next.roll = 0;
+            else if (mode()!=1) {
+                next.pitch = turn(next.pitch,0,step.pitch);
+                next.roll = turn(next.roll,0,step.roll);
+            }
+        }
+        const auto before = w.get_rot(pawn,"Rotation");
+        if (next.yaw!=(before.yaw&65535) || next.pitch!=(before.pitch&65535) || next.roll!=(before.roll&65535)) {
+            w.set_rot(pawn,"Rotation",next);
+            actor_refresh_collision_components(pawn);
+        }
+        save_yaw(w.get_rot(pawn,"Rotation").yaw-yaw);
+    }
+
+    void perform(float dt) {
+        check_world(); // 00B9F810
+        if (!w.is_live(pawn)) return;
+        if (!w.get_object(pawn,"PhysicsVolume")) actor_refresh_destination_zone(w,pawn);
+        w.set_float(pawn,"OldZ",loc().z);
+        const auto old = velocity();
+        if (mode()==1) {
+            if (w.get_bool(pawn,"bWantsToCrouch") && w.get_bool(pawn,"bCanCrouch")) {
+                if (!w.get_bool(pawn,"bIsCrouched")) crouch(true);
+                else if (w.get_bool(pawn,"bTryToUncrouch")) {
+                    const float left = w.get_float(pawn,"UncrouchTime")-dt;
+                    w.set_float(pawn,"UncrouchTime",left);
+                    // 00EFAE09..16 compares zero to left, JBE skips the clear at equality.
+                    if (left<0) {
+                        w.set_bool(pawn,"bTryToUncrouch",false);
+                        w.set_bool(pawn,"bWantsToCrouch",false);
+                    }
+                }
+            }
+        } else if (mode()!=2 && w.get_bool(pawn,"bIsCrouched")) crouch(false);
+        dispatch(dt,0);
+        // Both Td vtables resolve +3E0(dt,&old) to RET 8 at 00EF9180.
+        const bool gravity = mode()==1 || mode()==2;
+        w.set_bool(pawn,"bSimulateGravity",gravity);
+        if (w.get_bool(pawn,"bIsCrouched") && !(gravity && w.get_bool(pawn,"bWantsToCrouch"))) crouch(false);
+        if (auto* c = controller()) {
+            w.set_float(c,"MoveTimer",w.get_float(c,"MoveTimer")-dt);
+            if (mode()!=10 && mode()!=7) rotation(dt,old);
+        }
+        w.set_float(pawn,"AvgPhysicsTime",w.get_float(pawn,"AvgPhysicsTime")*.8f+dt*.2f);
+        if (auto* head = w.get_object(pawn,"PendingTouch")) {
+            w.event_parms(head,"PostTouch",[&](Function* fn,uint8_t* args) {
+                fill_object_parm(fn,args,"Other",pawn);
+            });
+            if ((head = w.get_object(pawn,"PendingTouch"))) {
+                w.set_object(pawn,"PendingTouch",w.get_object(head,"PendingTouch"));
+                w.set_object(head,"PendingTouch",nullptr);
+            }
+        }
+    }
+
+    // 012C0980 and 00F07B30 share the controller and mesh preamble.
+    bool root_fall(float dt) {
+        auto* mesh = pawn_component(w,pawn,"Mesh");
+        const auto rm = w.get_byte(mesh,"RootMotionMode");
+        if (!mesh || (rm!=1 && rm!=3) || w.get_byte(mesh,"PreviousRMM")==2 ||
+            w.get_bool(pawn,"bForceRegularVelocity")) return false;
+        if (w.get_bool(pawn,"bForceRMVelocity")) w.set_vec(pawn,"Velocity",w.get_vec(pawn,"RMVelocity"));
+        else {
+            const auto root = take_root_motion(w,pawn,dt);
+            if (rm==3) {
+                auto v = vmul(root.translation,1.f/dt);
+                v.z = velocity().z;
+                w.set_vec(pawn,"Velocity",v);
+                w.set_vec(pawn,"Acceleration",{});
+                w.set_vec(pawn,"RMVelocity",v);
+            }
+        }
+        return true;
+    }
+
+    float air_control(float dt, Vec3 a) {
+        float control = w.get_float(pawn,"AirControl");
+        if (control>.05f) {
+            const auto dir = me_safe_normal(a,true);
+            const auto probe = vmul(vadd(velocity(),vmul(dir,w.get_float(pawn,"AccelRate")*control)),dt);
+            if (probe.x!=0 || probe.y!=0) {
+                const auto center = vadd(loc(),w.get_vec(pawn_component(w,pawn),"Translation"));
+                const auto h = trace(center,vadd(center,{probe.x,probe.y,0}),extent(),SweepContact::Any,0x2286);
+                if (h.actor) control = 0;
+            }
+        }
+        const auto v = velocity();
+        const auto xy = std::sqrt((long double)v.x*v.x+(long double)v.y*v.y);
+        const float speed = float(xy);
+        float limit = w.get_float(pawn,"AccelRate")*control, cap = 0;
+        if (xy<10 && control>0) limit += (10-speed)/dt;
+        else if (speed>=w.get_float(pawn,"GroundSpeed")) {
+            if (control<=.05f) limit = 1;
+            else cap = speed;
+        }
+        if (vdot(a,a)>limit*limit) w.set_vec(pawn,"Acceleration",vmul(me_safe_normal(a),limit));
+        return cap;
+    }
+
+    // 00EF9260, +208 = 00F01510. A component miss means full immersion.
+    Vec3 new_fall_velocity(Vec3 v, float h) {
+        const float gravity = me_pawn_gravity_z(w,pawn);
+        auto a = w.get_vec(pawn,"Acceleration");
+        a.z += gravity;
+        auto* volume = w.get_object(pawn,"PhysicsVolume");
+        float buoyancy = 0, friction = 0;
+        if (w.get_bool(volume,"bWaterVolume")) {
+            const float b = w.get_float(pawn,"Buoyancy");
+            float depth = 1;
+            if (shape.half_height!=0 && b!=0 && pawn_component(w,volume)) {
+                const Vec3 up{0,0,shape.half_height};
+                const float t = volume_line_time(w,volume,vadd(loc(),up),vsub(loc(),up));
+                if (t!=1) depth -= t;
+            }
+            buoyancy = b*depth;
+            friction = w.get_float(volume,"FluidFriction")*depth;
+        }
+        return vadd(vmul(v,1-friction*h),vmul(vmul(a,1-buoyancy),h));
+    }
+
+    Vec3 limit_terminal(Vec3 v) {
+        const auto terminal = [&]() {
+            auto* volume = w.get_object(pawn,"PhysicsVolume");
+            if (!volume) {
+                auto* cls = w.linker().find_class("Engine.PhysicsVolume");
+                if (cls) volume = cls->cdo;
+            }
+            return object_float(volume,"TerminalVelocity",kDefaultTerminalVelocity);
+        };
+        const float t = terminal();
+        if (vdot(v,v)>t*t) v = vmul(me_safe_normal(v),terminal());
+        return v;
+    }
+
+    // 00EFF5A0. The small support check is only a penetration recovery
+    // test. Landed receives the original contact and pre-transition mode.
+    void landed(const SweepHit& hit, float left, int iteration) {
+        shape = pawn_shape(w,pawn);
+        const auto center = vadd(loc(),w.get_vec(pawn_component(w,pawn),"Translation"));
+        const auto check = trace(center,vsub(center,{0,0,shape.half_height*.2f+8}),
+                                 vmul(extent(),.9f),SweepContact::Any,0x22df);
+        if (check.time==1) {
+            auto spot = loc();
+            if (actor_find_spot(w,pawn,vmul(extent(),1.1f),spot) &&
+                (spot.x!=loc().x || spot.y!=loc().y || spot.z!=loc().z)) {
+                actor_checked_far_move(w,pawn,spot);
+                auto v = velocity();
+                const auto jitter = [&] {
+                    return (float(core_natives_crt_rand())*(1.f/32767.f)-.5f)*w.get_float(pawn,"GroundSpeed")*.2f;
+                };
+                v.x += jitter();
+                v.y += jitter();
+                const int count = ++info.failed_landings;
+                if (count>=150 && count%50==0 && count<=300) v.z = std::max(1.f,w.get_float(pawn,"JumpZ"));
+                w.set_vec(pawn,"Velocity",v);
+                if (count>300) w.event_parms(pawn,"TakeDamage",[&](Function* fn,uint8_t* args) {
+                    const int damage = 1000;
+                    if (auto* p = fn->find_prop(names().make("Damage"))) std::memcpy(args+p->offset,&damage,4);
+                    fill_vec_parm(fn,args,"HitLocation",loc());
+                    fill_object_parm(fn,args,"EventInstigator",controller());
+                });
+                return;
+            }
+        }
+        info.failed_landings = 0;
+        ++info.landings;
+        info.floor_normal = hit.normal;
+        w.set_vec(pawn,"Floor",hit.normal);
+        report_landed(w,pawn,hit,true);
+        if (!w.is_live(pawn)) return;
+        if (mode()==2) actor_set_physics(w,pawn,dead_pawn(w,pawn) ? 0 : 1,hit.actor,hit.normal);
+        info.on_floor = mode()==1;
+        if (mode()==1) w.set_vec(pawn,"Acceleration",me_safe_normal(w.get_vec(pawn,"Acceleration")));
+        dispatch(left,iteration);
+        notify_post_landed(w,pawn);
+    }
+
+    bool reject_floor(const SweepHit& hit, Vec3 delta) {
+        const auto state = w.get_byte(pawn,"MovementState");
+        const auto* cls = w.linker().find_class("TdGame.TdMove_Landing");
+        const float hard = w.get_float(cls ? cls->cdo : nullptr,"HardLandingHeight");
+        const bool feet = w.get_bool(hit.actor,"bExludeFootMoves") || w.get_bool(hit.component,"bDenyFootMoves");
+        const bool hands = w.get_bool(hit.actor,"bExludeHandMoves") || w.get_bool(hit.component,"bDenyHandMoves");
+        if (state==72 || delta.z==0) return false;
+        const bool force = w.get_float(pawn,"EnterFallingHeight")-loc().z>hard || (feet && hands) || state==25;
+        if (me_check_valid_floor(w,pawn,delta,hit.normal,force)) return false;
+        w.set_timer(pawn,.2f,false,names().make("SlideOffLedge"),pawn);
+        if (force) w.set_bool(pawn,"bJustTeleported",true);
+        return force;
+    }
+
+    // 012B74E0 combines the largest correction in each direction without
+    // cancelling opposite signs. Finish all four rays of the first useful tier.
+    void overhead(SweepHit& hit) {
+        auto origin = vadd(loc(),{0,0,shape.half_height+1});
+        const float r = shape.radius+1;
+        Vec3 offset{};
+        bool found = false;
+        for (int layer=0; layer<2 && !found; ++layer,origin.z+=4) {
+            for (int i=0; i<4; ++i) {
+                const auto end = vadd(origin,{i&1 ? r : -r,i&2 ? r : -r,0});
+                const auto h = trace(origin,end,{});
+                if (!(h.time<1 && h.time>0 && std::abs(h.normal.z)<walkable_floor_z(w,pawn))) continue;
+                found = true;
+                const auto n = me_safe_normal(h.normal,true);
+                const auto diff = vsub(h.location,end);
+                const auto correction = vmul(n,n.y*diff.y+n.x*diff.x);
+                auto merge = [](float& v,float d) {
+                    if ((v==0 || (v>0)==(d>0)) && std::abs(d)>std::abs(v)) v = d;
+                };
+                merge(offset.x,correction.x);
+                merge(offset.y,correction.y);
+            }
+        }
+        const float q = offset.y*offset.y+offset.x*offset.x;
+        if (!found || !(q<=r*r)) return;
+        const float length = std::sqrt(q);
+        offset = vadd(offset,vmul(vmul(offset,std::min(5.f,r-length)),1.f/length));
+        hit = move(offset);
+        if (hit.time<1 && hit.time>=0) hit = move(vmul(offset,-hit.time));
+        else w.set_bool(pawn,"bJustTeleported",true);
+    }
+
+    Vec3 slope_slide(Vec3 d, SweepHit& h) {
+        // 012C2980 -> 012BEB80 -> 00F00A10.
+        slide_material(h);
+        const auto n = h.normal;
+        const auto projected = vmul(n,(d.y*n.y+d.z*n.z)+d.x*n.x);
+        const long double x = d.x, y = d.y, z = d.z;
+        const float bias = std::abs(n.z)<.087f ? float(std::sqrt(x*x+y*y+z*z)*.01f) : 0;
+        auto slide = vsub(vmul(vsub(d,projected),1-h.time),vmul(me_safe_normal(projected),bias));
+        if (slide.z>0) slide.z = std::min(slide.z,(1-h.time)*d.z);
+        return slide;
+    }
+
+    static Vec3 two_walls(Vec3 d, Vec3 desired, Vec3 first, const SweepHit& h) {
+        const auto n = h.normal;
+        if (vdot(first,n)<=0) {
+            const auto axis = me_safe_normal({n.y*first.z-n.z*first.y,n.z*first.x-n.x*first.z,
+                                              n.x*first.y-n.y*first.x});
+            const auto along = vmul(axis,((d.y*axis.y+d.z*axis.z)+d.x*axis.x)*(1-h.time));
+            return vdot(desired,along)<0 ? vmul(along,-1) : along;
+        }
+        const auto along = vmul(vsub(d,vmul(n,vdot(d,n))),1-h.time);
+        return vdot(desired,along)<0 ? Vec3{} : along;
+    }
+
+    void fall_wall(const SweepHit& hit) {
+        // 00EFE520, falling path. The two actual +3BC implementations
+        // (01CEC270 and 01CF1BB8) both return false at 00B97720.
+        auto* c = controller();
+        if (!hit.actor || hit.actor->is_a(w.pawn_class())) return;
+        if (c && !w.get_bool(pawn,"bDirectHitWall")) {
+            const auto a = w.get_vec(pawn,"Acceleration");
+            if (a.x==0 && a.y==0 && a.z==0) return;
+            auto dir = velocity();
+            if (auto* p = w.get_object(c,"Pawn")) {
+                dir = c->is_a(w.linker().find_class("Engine.PlayerController"))
+                    ? w.get_vec(p,"Velocity") : vsub(w.get_vec(c,"Destination"),w.get_vec(p,"Location"));
+            }
+            const auto fill = [&](Function* fn,uint8_t* args) {
+                fill_vec_parm(fn,args,"HitNormal",hit.normal);
+                fill_object_parm(fn,args,"Wall",hit.actor);
+            };
+            const bool glancing = vdot(me_safe_normal(dir),hit.normal)>w.get_float(c,"MinHitWall");
+            if (!glancing) {
+                bool consumed = false;
+                w.event_parms(c,"NotifyHitWall",fill,[&](Function* fn,const uint8_t* args) {
+                    if (auto* p = fn->return_prop) consumed = bool_get(p,args+p->offset);
+                });
+                if (consumed) return;
+            }
+            c = controller();
+            if (mode()==2 && w.get_bool(c,"bNotifyFallingHitWall")) {
+                const auto old = velocity();
+                w.event_parms(c,"NotifyFallingHitWall",fill);
+                const auto v = velocity();
+                if (old.x!=v.x || old.y!=v.y || old.z!=v.z) w.set_bool(pawn,"bJustTeleported",true);
+            }
+            if (glancing) return;
+        }
+        hit_wall(hit);
+    }
+
+    void start_swimming(Vec3 start, Vec3 old, float h, float left, int iteration) {
+        // 00F052B0. Recover velocity before testing the water boundary.
+        if (!w.get_bool(pawn,"bJustTeleported")) {
+            const auto measured = h>0 ? vmul(vsub(loc(),start),1.f/h) : velocity();
+            w.set_vec(pawn,"Velocity",limit_terminal(vsub(vmul(measured,2),old)));
+        }
+        auto* volume = w.get_object(pawn,"PhysicsVolume");
+        const auto d = vsub(loc(),start);
+        if (volume && w.get_bool(volume,"bWaterVolume")) {
+            const float t = volume_line_time(w,volume,start,loc());
+            if (t<1 && t>0) {
+                const auto line = vadd(vadd(start,vmul(d,t)),vmul(me_safe_normal(d),.1f));
+                const auto correction = vsub(line,loc());
+                if (vdot(correction,correction)>0) {
+                    left += h*vlen(correction)/vlen(d);
+                    move(correction);
+                }
+            }
+        }
+        auto v = velocity();
+        if (v.z>-160 && v.z<0) {
+            v.z = float(-80.L-std::sqrt((long double)v.x*v.x+(long double)v.y*v.y)*.7f);
+            w.set_vec(pawn,"Velocity",v);
+        }
+        if (left>.01f && iteration<8) dispatch(left,iteration);
+    }
+
+    void fall(float dt, int iteration) {
+        // TdPlayerController & TdAIController +3A8, +3AC and +3B0 are
+        // RET 4 at 00B976D0/E0/F0. No script events at those sites.
+        const bool td_player = player();
+        const bool special = root_fall(dt);
+        const auto saved = w.get_vec(pawn,"Acceleration");
+        const Vec3 flat{saved.x,saved.y,0};
+        w.set_vec(pawn,"Acceleration",flat);
+        const float cap = special ? 0 : air_control(dt,flat);
+        ++info.falling_ticks;
+        info.on_floor = false;
+        for (float left=dt; left>0 && iteration<8;) {
+            ++iteration;
+            const float h = slide_substep(left);
+            left -= h;
+            const auto start = loc();
+            w.set_bool(pawn,"bJustTeleported",false);
+            auto old = velocity();
+            w.set_vec(pawn,"Velocity",new_fall_velocity(old,h));
+            if (auto* c = controller(); w.get_bool(c,"bNotifyApex") && velocity().z<=0) {
+                w.set_bool(pawn,"bJustTeleported",true);
+                w.set_bool(c,"bNotifyApex",false);
+                w.event(controller(),"NotifyJumpApex");
+            }
+            auto v = velocity();
+            if (!special && cap!=0 && v.x*v.x+v.y*v.y>cap*cap) {
+                auto limited = vmul(me_safe_normal(v,true),cap);
+                limited.z = v.z;
+                w.set_vec(pawn,"Velocity",limited);
+                v = limited;
+            }
+            auto delta = vmul(vadd(w.get_vec(w.get_object(pawn,"PhysicsVolume"),"ZoneVelocity"),v),h);
+            struct Depth {
+                bool active;
+                explicit Depth(bool player) : active(player) { if (active) ++td_fall_depth; }
+                ~Depth() { if (active) --td_fall_depth; }
+            } depth(td_player);
+            bool retry = false;
+            for (int attempt=0; attempt<2; ++attempt) {
+                auto hit = move(delta,4);
+                if (!w.is_live(pawn)) return;
+                if (mode()==3) return start_swimming(start,old,h,left+(1-hit.time)*h,iteration);
+                if (!(hit.time<1)) break;
+                // 00F087BA..8820, APawn only. FName 01FF92B8 is
+                // StuckOnPawn (registration at 00AF53EC).
+                if (!td_player && hit.actor && hit.actor->is_a(w.pawn_class()) &&
+                    delta.z>0 && hit.time==0 && hit.normal.z==1)
+                    w.event_parms(pawn,"StuckOnPawn",[&](Function* fn,uint8_t* args) {
+                        fill_object_parm(fn,args,"OtherPawn",hit.actor);
+                    });
+                if (hit.normal.z>=walkable_floor_z(w,pawn)) {
+                    if (td_player && reject_floor(hit,delta)) {
+                        retry = true;
+                        delta = vmul(delta,1-hit.time);
+                        if (td_fall_depth<2) continue;
+                        break;
+                    }
+                    // 012C1749 checks the latched retry flag even when the
+                    // second validation succeeded.
+                    if (retry) break;
+                    left += (1-hit.time)*h;
+                    if (!w.get_bool(pawn,"bJustTeleported") && hit.time>.1f && hit.time*h>.003f)
+                        w.set_vec(pawn,"Velocity",vmul(vsub(loc(),start),1.f/(hit.time*h)));
+                    if (td_player) slide_material(hit);
+                    return landed(hit,left,iteration);
+                }
+                fall_wall(hit);
+                if (!w.is_live(pawn) || mode()!=2) return;
+                if (td_player && hit.normal.z<=-walkable_floor_z(w,pawn) && velocity().z>0) overhead(hit);
+                const auto first = hit.normal;
+                auto slide = slope_slide(delta,hit);
+                if ((slide.z*delta.z+slide.y*delta.y)+slide.x*delta.x>=0) {
+                    const auto end = vadd(loc(),slide);
+                    hit = move(slide);
+                    bool corrected = false;
+                    if (td_player && walkable_floor_z(w,pawn)-1>me_safe_normal(slide).z && hit.time<1) {
+                        hit = move(vsub(vadd(end,{0,0,1.9f}),loc()));
+                        corrected = true;
+                    }
+                    if (hit.time<1) {
+                        if (hit.normal.z>=walkable_floor_z(w,pawn)) {
+                            if (td_player && reject_floor(hit,delta)) {
+                                retry = true;
+                                delta = vmul(delta,1-hit.time);
+                            } else if (!retry) return landed(hit,0,iteration);
+                        } else {
+                            fall_wall(hit);
+                            if (!w.is_live(pawn) || mode()!=2) return;
+                            slide = two_walls(slide,me_safe_normal(delta),first,hit);
+                            const bool ditch = first.z>0 && hit.normal.z>0 && slide.z==0 && vdot(first,hit.normal)<0;
+                            hit = move(slide);
+                            if (ditch || hit.normal.z>=walkable_floor_z(w,pawn)) return landed(hit,0,iteration);
+                        }
+                    } else if (corrected) move({0,0,-1.9f});
+                }
+                // 012C246D and 00F08BE4 overwrite only oldV.XY after a wall.
+                const auto actual = vmul(vsub(loc(),start),1.f/h);
+                old.x = actual.x;
+                old.y = actual.y;
+                if (!retry || td_fall_depth>=2) break;
+            }
+            if (!special && !w.get_bool(pawn,"bJustTeleported") && mode()!=0) {
+                v = vmul(vsub(loc(),start),1.f/h);
+                if (old.z>v.z || old.z>=0) v = vsub(vmul(v,2),old);
+                w.set_vec(pawn,"Velocity",limit_terminal(v));
+            }
+        }
+        w.set_vec(pawn,"Acceleration",saved);
+    }
+
     void dispatch(float dt,int iteration) {
         if (dt < .0003f || iteration > 7) return;
         w.set_bool(pawn,"bUncontrolledSlide",false);
         switch (const auto physics = mode()) {
             case 1: return walk(dt,iteration);
-            case 2: phys_falling(w,pawn,dt,shape,&info); return;
+            case 2: return fall(dt,iteration);
             case 12: case 13: return wall(dt,iteration,physics);
             case 0: case 3: case 4: case 7: case 8: case 9: case 10: return;
             default: actor_set_physics(w,pawn,0);
@@ -2826,78 +3241,86 @@ void me_advance_coil(World& w, Object* pawn, Object* move, float dt) {
 }
 
 bool me_check_valid_floor(World& w, Object* pawn, Vec3 direction, Vec3 normal, bool slide) {
-    // GOG TdPlayerPawn::CheckValidFloor (0x12b6ac0) checks along and
-    // across travel. Velocity can be zero when SlideOffLedge retries.
-    const Vec3 loc = w.get_vec(pawn, "Location");
-    auto* cw = movement_collision_for(loc);
-    const float walkable = walkable_floor_z(w, pawn);
-    if (!cw || normal.z < walkable || !w.get_bool(pawn, "bCollideWorld")) return true;
-    const auto shape = pawn_shape(w, pawn);
-    direction = unit_vector({direction.x, direction.y, 0.f});
-    if (vlen_xy(direction) == 0.f) {
-        const auto yaw = w.get_rot(pawn, "Rotation").yaw;
-        const auto& math = UeMath::get();
-        direction = {math.cos_u(yaw), math.sin_u(yaw), 0.f};
+    if (w.linker().profile()!=GameProfile::MirrorsEdge) return true;
+    TdPhysics td{w,pawn,pawn_shape(w,pawn),g_pawn_info[pawn]};
+    const auto pos = td.loc();
+    const float walkable = walkable_floor_z(w,pawn);
+    // 012B6AC0..012B71AC. The rotation fallback retains pitch. Both axes
+    // use the same planar scale, before adding the ten-unit extensions.
+    if (direction.x*direction.x+direction.y*direction.y > 0)
+        direction = me_safe_normal(direction,true);
+    else {
+        const auto rot = w.get_rot(pawn,"Rotation");
+        float f[3];
+        rot_to_vector(rot.pitch,rot.yaw,f);
+        direction = {f[0],f[1],f[2]};
     }
-    const auto max_axis = [](Vec3 v) { return std::max(std::fabs(v.x), std::fabs(v.y)); };
-    Vec3 foot = loc;
-    foot.z -= shape.half_height + 4.f;
-    if (max_axis(normal) > 0.f)
-        foot.z -= shape.radius * (normal.x * normal.x + normal.y * normal.y) / (max_axis(normal) * normal.z);
-    const auto filter = blocking_volume_trace_filter(pawn);
-    const auto query = pawn_collision_query(w, pawn, filter);
-    auto edge = [&](Vec3 axis, Vec3& offset) {
-        // 0x12b5eb0 traces from both ends of a diameter, ten units
-        // past the cylinder on each side. Opposing faces identify a
-        // narrow cap. A single side must be outside the central band.
-        const Vec3 tangent = unit_vector(vsub(axis, vmul(normal, vdot(normal, axis))));
-        const Vec3 half = vmul(tangent, shape.radius / max_axis(direction) + 10.f);
-        const Vec3 a = vsub(foot, half), b = vadd(foot, half);
-        auto side = [&](Vec3 from, Vec3 to, SweepHit& hit) {
-            return cw->line_trace(from, to, {}, &hit, nullptr, -2.f, true, SweepContact::Blocking, &query)
-                && hit.time > 0.f && hit.normal.z < walkable;
+    const auto major = [](Vec3 v) { return std::max(std::abs(v.x),std::abs(v.y)); };
+    const float scale = 1.f/major(direction);
+    const auto planar = me_safe_normal(normal,true);
+    const auto radius = td.shape.radius;
+    const auto slope = std::sqrt((long double)(normal.x*normal.x+normal.y*normal.y));
+    auto foot = pos;
+    foot.z -= td.shape.half_height;
+    foot.z = float(foot.z - (1.L/(major(planar)==0 ? 1.f : major(planar))/normal.z*radius)*slope);
+    foot.z -= 4;
+    Vec3 offset{};
+    auto diameter = [&](Vec3 axis) {
+        const auto tangent = me_safe_normal(vsub(axis,vmul(normal,vdot(axis,normal))));
+        const auto span = vmul(vmul(tangent,scale),radius);
+        const auto half = vadd(span,vmul(me_safe_normal(span),10));
+        const auto plus = vadd(foot,half), minus = vsub(foot,half);
+        auto first = td.trace(plus,minus,{});
+        auto second = td.trace(minus,plus,{});
+        const auto side = [&](const SweepHit& h) {
+            return h.time<1 && h.normal.z<walkable && h.time>0;
         };
-        SweepHit first, second;
-        const bool front = side(a, b, first), back = side(b, a, second);
-        if (!front && !back) return false;
-        const bool opposed = front && back && vdot(first.normal, second.normal) < 0.f;
+        if (!side(first) && !side(second)) return false;
+        float near_distance = 0;
+        const bool opposed = side(first) && side(second) && vdot(first.normal,second.normal)<0;
         if (opposed) {
-            const auto across = unit_vector(vsub(first.normal, second.normal));
-            if (vdot(vsub(first.location, second.location), across) >= 20.f) return false;
-            if (vlen_xy(vsub(second.location, loc)) < vlen_xy(vsub(first.location, loc))) first = second;
-        } else if (!front) first = second;
-        const Vec3 out = unit_vector({first.normal.x, first.normal.y, 0.f});
-        const float gap = vdot(vsub(loc, first.location), out);
-        if (!opposed && gap <= 10.f) return false;
-        // The PC clearance interpolates between the radius on an axis
-        // and the diagonal support of the same box (0x12b67e3).
-        const float reach = shape.radius * (1.f + .828427f * std::fabs(out.x * out.y)) + 2.f;
-        if (reach <= gap) return false;
-        offset = vmul(out, reach - gap);
+            const auto across = me_safe_normal(vsub(first.normal,second.normal),true);
+            if (!(vdot(vsub(first.location,second.location),across)<20)) return false;
+            const auto distance = [&](Vec3 p) {
+                const long double x = (long double)pos.x-p.x, y = (long double)pos.y-p.y;
+                return std::sqrt(x*x+y*y);
+            };
+            const auto front = distance(first.location), back = distance(second.location);
+            near_distance = float(std::min(front,back));
+            if (!(back>front)) first = second;
+        } else if (!side(first)) first = second;
+        const auto out = me_safe_normal(first.normal,true);
+        const auto diff = vsub(first.location,pos);
+        float gap = -vdot(diff,out);
+        if (!opposed && !(gap>10)) return false;
+        if (opposed) {
+            // 012B65CF uses the original scaled diameter, not the
+            // vector to the hit (which includes the component pullback).
+            const auto unit = me_safe_normal(span,true);
+            gap = std::abs(float(((long double)unit.x*near_distance)*out.x+
+                                 ((long double)unit.y*near_distance)*out.y));
+            if (vdot(diff,out)>0) gap = -gap;
+        }
+        // 012B67CF/012B6A0E use the major component and its complement.
+        const float u = major(out);
+        const auto reach = (1.L+std::sqrt(1.L-std::min(u*u,1.f))*u*.8284270167350769f)*radius+2;
+        offset = vmul(out,std::max(0.f,float(reach-gap)));
         return true;
     };
-    Vec3 offset{};
-    if (!edge(direction, offset) && !edge({direction.y, -direction.x, 0}, offset)) return true;
-
-    // Check for a neighbouring tread or roof within the step range,
-    // then sweep the proposed move against both geometry and actors.
-    const auto dest = vadd(loc, offset);
-    const auto end = vsub(dest, {0, 0, retail_step_height(max_step_height(w, pawn))});
-    SweepHit hit;
-    const Vec3 extent{shape.radius, shape.radius, shape.half_height};
-    if (cw->line_trace(dest, end, extent, &hit, nullptr, -2.f, true, SweepContact::Blocking, &query) &&
-        (hit.time <= 0.f || hit.normal.z >= walkable)) return true;
-    if (slide) {
-        if (trace_move(w, cw, pawn, loc, offset, shape, &hit)) return true;
-        w.set_vec(pawn, "Location", dest);
-        // A hard fall can still be airborne when SlideOffLedge runs.
-        // Only a new contact may supply a walkable normal for that retry.
-        w.set_vec(pawn, "Floor", {});
-        g_pawn_info[pawn].on_floor = false;
-        update_actor_base(w, pawn, nullptr);
-        me_offset_mesh_xy(w, pawn, vmul(offset, -1.f), true);
-        w.set_float(pawn, "EvadeTimer", .2f);
+    if (!diameter(direction) && !diameter({direction.y,-direction.x,direction.z})) return true;
+    const auto dest = vadd(pos,offset);
+    const auto hit = td.trace(dest,vsub(dest,{0,0,max_step_height(w,pawn)+2}),td.extent(),
+                              SweepContact::Any,0x22df);
+    if (!(hit.time>=1) && (!(hit.time>0) || !(walkable>hit.normal.z))) return true;
+    if (!slide) return false;
+    const auto moved = td.move(offset);
+    if (moved.time!=1) {
+        // 012B7471..74C5. Rollback itself is swept.
+        td.move(vmul(offset,-moved.time));
+        return true;
     }
+    me_offset_mesh_xy(w,pawn,vmul(offset,-1),true);
+    w.set_float(pawn,"EvadeTimer",.2f);
     return false;
 }
 
@@ -3248,17 +3671,16 @@ float tick_pawn(World& w, Object* pawn, float dt, int iterations) {
     if (!pawn || !pawn->props || dt <= 0.f) return 0.f;
     const uint8_t physics = w.get_byte(pawn, "Physics");
     if (w.linker().profile() == GameProfile::MirrorsEdge && pawn->is_a(w.linker().find_class("TdGame.TdPawn"))) {
-        if (dt < .0003f || iterations > 7) return 0.f;
         ++g_move_tick;
         const auto shape = pawn_shape(w,pawn);
         auto& info = g_pawn_info[pawn];
         info.wall_hits = 0;
         const auto start = w.get_vec(pawn,"Location");
-        TdPhysics{w,pawn,shape,info}.dispatch(dt,iterations);
-        if (w.is_live(pawn) && (physics == 1 || physics == 2 || physics == 12 || physics == 13)) {
-            tick_desired_rotation(w,pawn,dt);
+        TdPhysics td{w,pawn,shape,info};
+        if (iterations) td.dispatch(dt,iterations);
+        else td.perform(dt);
+        if (w.is_live(pawn) && (physics == 1 || physics == 2 || physics == 12 || physics == 13))
             tick_actor_collision(w,pawn);
-        }
         return w.is_live(pawn) ? vlen(vsub(w.get_vec(pawn,"Location"),start)) : 0.f;
     }
     const bool floating = physics == PHYS_Float;
