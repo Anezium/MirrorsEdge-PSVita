@@ -534,6 +534,8 @@ namespace {
 // Probe bits in the cooked v690 state masks.
 constexpr uint64_t kBeginStateProbe = uint64_t{1} << 16;
 constexpr uint64_t kEndStateProbe = uint64_t{1} << 17;
+constexpr uint64_t kSeePlayerProbe = uint64_t{1} << 40;
+constexpr uint64_t kEnemyNotVisibleProbe = uint64_t{1} << 41;
 constexpr uint64_t kBumpProbe = uint64_t{1} << 15;
 constexpr uint64_t kNotifyBumpProbe = uint64_t{1} << 48;
 
@@ -556,6 +558,10 @@ uint64_t engine_probe_mask(Name event, GameProfile profile) {
     if (event == names().make("PostBeginPlay")) return uint64_t{1} << 57;
     // The cooked KynapseAIController adds this probe to AIController.
     if (profile == GameProfile::Alice && event == names().make("MayFall")) return uint64_t{1} << 33;
+    if (profile == GameProfile::MirrorsEdge) {
+        if (event == names().make("SeePlayer")) return kSeePlayerProbe;
+        if (event == names().make("EnemyNotVisible")) return kEnemyNotVisibleProbe;
+    }
     if (event == names().make("HearNoise")) return uint64_t{1} << 42;
     if (event == names().make("Bump")) return kBumpProbe;
     if (event == names().make("NotifyBump")) return kNotifyBumpProbe;
@@ -586,7 +592,8 @@ bool Vm::is_event_probed(const Object* object, Name event) const {
     if (!object || !object->cls) return false;
     const auto* frame = state_frame_of(object);
     const auto mask = engine_probe_mask(event, lk_.profile());
-    if (mask == kBumpProbe || mask == kNotifyBumpProbe)
+    if (mask == kBumpProbe || mask == kNotifyBumpProbe ||
+        mask == kSeePlayerProbe || mask == kEnemyNotVisibleProbe)
         return frame ? state_probes(object, *frame, mask) : (object->cls->probe_mask & mask) != 0;
     return !frame || !mask || state_probes(object, *frame, mask);
 }

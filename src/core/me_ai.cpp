@@ -1,0 +1,443 @@
+#include "me_ai.h"
+
+#include "actor_collision.h"
+#include "audio_runtime.h"
+#include "linker.h"
+#include "me_navigation.h"
+#include "me_trace.h"
+#include "movement.h"
+#include "particle_source.h"
+#include "ue_math.h"
+#include "world.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <limits>
+#include <stdexcept>
+
+namespace amr {
+namespace {
+
+int32_t int_field(Object* object, const char* field) {
+    return apt::property(object, field).as<int32_t>(PropKind::Int);
+}
+
+float distance_sq(Vec3 a, Vec3 b) {
+    const float x = a.x - b.x, y = a.y - b.y, z = a.z - b.z;
+    return x*x + y*y + z*z;
+}
+
+void td_point_reachable(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    Vec3 point{};
+    vm.get_struct(f, &point, sizeof point);
+    vm.finish(f);
+    if (result) put_bool(result, me_bot_point_reachable(*vm.world, self, point));
+}
+
+void td_path_limits_contains(Vm& vm, Frame& f, Object* limits, uint8_t* result) {
+    Vec3 point{};
+    vm.get_struct(f, &point, sizeof point);
+    vm.finish(f);
+    if (result) put_bool(result, me_inside_path_limits(*vm.world, limits, point));
+}
+
+// 011EAD00 visits the manager's list, including other squads. A later
+// voice-over check supplies its own distance gate and uses all three axes.
+void td_closest_friend(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    vm.finish(f);
+    auto& w = *vm.world;
+    Object* best = nullptr;
+    if (auto* pawn = w.get_object(self, "Pawn")) {
+        const auto from = w.get_vec(pawn, "Location");
+        const auto list = apt::property(w.get_object(self, "AIManager"), "AIControllers");
+        float nearest = std::numeric_limits<float>::max();
+        const int count = list.array().num;
+        for (int i = 0; i < count; ++i) {
+            auto* other = list.element(i).object();
+            if (!other || other == self) continue;
+            auto* target = w.get_object(other, "Pawn");
+            if (!target) continue;
+            const auto to = w.get_vec(target, "Location");
+            const float dx = to.x - from.x, dy = to.y - from.y;
+            const float d2 = dx*dx + dy*dy;
+            if (d2 < nearest) {
+                best = other;
+                nearest = d2;
+            }
+        }
+    }
+    if (result) put_object(result, best);
+}
+
+bool node_allows(World& w, Object* point, Object* pawn) {
+    // NavigationPoint::IsUsableBy (00EAEC30).
+    return !w.get_bool(point, "bBlocked") &&
+           (!w.get_bool(point, "bFlyingPreferred") || w.get_bool(pawn, "bCanFly")) &&
+           (!w.get_bool(point, "bBlockedForVehicles") || !apt::is_a(pawn, "Vehicle"));
+}
+
+Object* firing_position(World& w, Object* self, int network, Class* required) {
+    auto* pawn = w.get_object(self, "Pawn");
+    auto* manager = w.get_object(self, "AIManager");
+    if (!pawn || !manager) return nullptr;
+    auto* anchor = w.get_object(manager, "PlayerNavigationPoint");
+    if (!anchor) return nullptr;
+    const auto points = apt::property(anchor, "CanSeeMePoints");
+    const auto bots = apt::property(manager, "AIControllers");
+    const int mask = int_field(self, "PathNetworkMask");
+    auto* limits = w.get_object(self, "PathLimits");
+    const auto from = w.get_vec(pawn, "Location");
+    auto reserved = [&](Object* point) {
+        const int n = bots.array().num;
+        for (int i = 0; i < n; ++i) {
+            auto* bot = bots.element(i).object();
+            if (bot && bot != self && w.get_object(bot, "GoodFiringPosition") == point) return true;
+        }
+        return false;
+    };
+
+    // 011EC190 uses the reverse visibility list of the player's point.
+    // Forward visibility and nearest-node searches give different results.
+    Object* best = nullptr;
+    float nearest = std::numeric_limits<float>::max();
+    const int count = points.array().num;
+    for (int i = 0; i < count; ++i) {
+        auto* point = points.element(i).object();
+        if (!point || !w.is_live(point) || (int_field(point, "NetworkID") & mask) != (network & mask) ||
+            apt::is_a(point, "CoverLink") || (required && !point->is_a(required)) ||
+            reserved(point) || !node_allows(w, point, pawn) || apt::is_a(point, "CoverSlotMarker"))
+            continue;
+        const auto to = w.get_vec(point, "Location");
+        if (limits && !me_inside_path_limits(w, limits, to)) continue;
+        const float d2 = distance_sq(from, to);
+        if (d2 < nearest) {
+            best = point;
+            nearest = d2;
+        }
+    }
+    return best;
+}
+
+void td_firing_position(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    const auto network = vm.get_int(f);
+    auto* filter = vm.get_object(f);
+    vm.finish(f);
+    auto* required = filter && filter->kind == ObjKind::Class ? static_cast<Class*>(filter) : nullptr;
+    if (result) put_object(result, firing_position(*vm.world, self, network, required));
+}
+
+Object* advance_point(World& w, Object* self, int network, float far, float near,
+                      Class* required, bool visible) {
+    auto* pawn = w.get_object(self, "Pawn");
+    auto* manager = w.get_object(self, "AIManager");
+    if (!pawn || !manager || !w.get_object(self, "Team")) return nullptr;
+    auto* anchor = w.get_object(manager, "PlayerNavigationPoint");
+    if (!anchor) return nullptr;
+    const auto last_seen = w.get_vec(manager, "LastSeenLocation");
+    const int mask = int_field(self, "PathNetworkMask");
+    network &= mask;
+    const bool same_network = (int_field(anchor, "NetworkID") & mask) == network;
+    auto* limits = w.get_object(self, "PathLimits");
+    Object* best = nullptr;
+    float nearest = 0.f;
+    auto consider = [&](Object* node) {
+        if (!node || !w.is_live(node) || ((visible || required) && node->cls != required) ||
+            (int_field(node, "NetworkID") & mask) != network ||
+            w.get_object(node, "AnchoredPawn") || int_field(node, "UsageCount") ||
+            !node_allows(w, node, pawn) || apt::is_a(node, "CoverSlotMarker")) return;
+        const auto pos = w.get_vec(node, "Location");
+        if (limits && !me_inside_path_limits(w, limits, pos)) return;
+        const float distance = std::sqrt(distance_sq(pos, last_seen));
+        // 011EC664 / 011EC9E8. Store the first usable point as fallback.
+        // On the player's network the range gates apply to replacements.
+        if (best && (!(distance < nearest) ||
+                     (same_network && !(distance > near && distance < far &&
+                                        std::fabs(pos.z - last_seen.z) < 100.f)))) return;
+        best = node;
+        nearest = distance;
+    };
+    if (visible) {
+        const auto points = apt::property(anchor, "CanSeeMePoints");
+        const int n = points.array().num;
+        for (int i = 0; i < n; ++i) consider(points.element(i).object());
+    } else {
+        for (auto* p = w.get_object(w.world_info(), "NavigationPointList"); p;
+             p = w.get_object(p, "nextNavigationPoint")) consider(p);
+    }
+    return best;
+}
+
+void td_select_advance_point(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    const auto network = vm.get_int(f);
+    float far = vm.get_float(f);
+    if (!vm.last_parm_given()) far = 100000.f;
+    const float near = vm.get_float(f);
+    auto* filter = vm.get_object(f);
+    bool visible = vm.get_bool(f);
+    if (!vm.last_parm_given()) visible = true;
+    vm.finish(f);
+    auto* required = filter && filter->kind == ObjKind::Class ? static_cast<Class*>(filter) : nullptr;
+    if (result) put_object(result, advance_point(*vm.world, self, network, far, near, required, visible));
+}
+
+// TdWeapon::GetMin/MaxKeepFiringTime (0120C830 / 0120C860).
+template<bool maximum>
+void td_keep_firing_time(Vm& vm, Frame& f, Object* weapon, uint8_t* result) {
+    vm.finish(f);
+    auto& w = *vm.world;
+    auto* owner = w.get_object(weapon, "Owner");
+    const bool chase = apt::is_a(owner, "TdBotPawn") && w.get_bool(owner, "bChaseAI");
+    const char* field = maximum ? (chase ? "MaxKeepFiringTime_CHASE" : "MaxKeepFiringTime")
+                                : (chase ? "MinKeepFiringTime_CHASE" : "MinKeepFiringTime");
+    const float value = w.get_float(weapon, field);
+    if (result) std::memcpy(result, &value, sizeof value);
+}
+
+// 011EBAA0. The first sighting uses the pawn's centre. Once the target is
+// the enemy, test the manager's tracked viewpoint plus the look-at offset.
+bool can_see_player(World& w, Object* bot, Object* manager, Object* player, Object* pawn) {
+    const auto from = w.get_vec(pawn, "ViewPointLocation");
+    const auto pos = w.get_vec(player, "Location");
+    auto clear = [&](Vec3 to) {
+        SweepHit hit;
+        return !me_trace::world_ray(bot, from, to, 0xa2286, hit) || hit.actor == player;
+    };
+    if (player == w.get_object(bot, "Enemy")) {
+        auto target = w.get_vec(manager, "PlayerViewpointLocation");
+        target.z += w.get_float(bot, "PlayerLookAtOffsetZ");
+        if (clear(target)) return true;
+        if (distance_sq(from, target) > 400.f) return false;
+    } else {
+        if (clear(pos)) return true;
+        const float d2 = distance_sq(from, pos);
+        if (d2 > 2000.f * 2000.f) return false;
+        Vec3 top = pos;
+        top.z += actor_shape(w, player).half_extent.z;
+        if (clear(top)) return true;
+        if (d2 > .04f / .00015f) return false;
+    }
+
+    // Only at very close range. Test the two corners left after dropping
+    // the nearest and furthest, preserving the original corner order.
+    Vec3 corners[] = {{pos.x+.2f,pos.y-.2f,pos.z}, {pos.x-.2f,pos.y+.2f,pos.z},
+                      {pos.x+.2f,pos.y+.2f,pos.z}, {pos.x-.2f,pos.y-.2f,pos.z}};
+    int near = 0, far = 0;
+    for (int i = 1; i < 4; ++i) {
+        const float d = distance_sq(from, corners[i]);
+        if (d < distance_sq(from, corners[near])) near = i;
+        if (d > distance_sq(from, corners[far])) far = i;
+    }
+    for (int i = 0; i < 4; ++i)
+        if (i != near && i != far && clear(corners[i])) return true;
+    return false;
+}
+
+bool suppression(World& w, Object* bot) {
+    // 011E9F80. Keep the two open time bounds: normal keep-firing and
+    // directed suppression are separate decisions.
+    if (w.get_bool(bot, "EnemyVisible") || !w.get_bool(bot, "FireWeapon") ||
+        w.get_byte(bot, "WantedFocus") != 2 || w.get_bool(bot, "IsInCover")) return false;
+    const auto last = w.get_vec(bot, "LastActuallySeenLocation");
+    if (distance_sq(last, {}) == 0.f) return false;
+    const float age = w.get_float(w.world_info(), "TimeSeconds") - w.get_float(bot, "EnemyNotVisibleTimeStamp");
+    return age > .6f && age < w.get_float(w.get_object(bot, "myTemplate"), "SuppressionTime");
+}
+
+void td_suppression(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    vm.finish(f);
+    if (result) put_bool(result, suppression(*vm.world, self));
+}
+
+// 01246E00 checks the two heights of each friendly pawn in manager order.
+// The gap is measured perpendicular to the shot, not between pawn centres.
+Object* blocking_pawn(World& w, Object* manager, Object* bot, bool crouch, bool update_dir) {
+    auto* pawn = w.get_object(bot, "myPawn");
+    if (!pawn) return nullptr;
+    auto* weapon = w.get_object(pawn, "Weapon");
+    const auto peers = apt::property(manager, "AIControllers");
+    const int count = peers.array().num;
+    if (count < 2 || !weapon) return nullptr;
+    w.set_float(bot, "CheckedBlockingPawnTimeStamp", w.get_float(w.world_info(), "TimeSeconds"));
+    const auto ray = w.get_vec(bot, "EnemyDir");
+    const auto eye = w.get_vec(pawn, crouch ? "ViewPointLocation_Crouching" : "ViewPointLocation");
+    const float range = std::min(w.get_float(weapon, "WeaponRange"), w.get_float(bot, "EnemyDistance"));
+    const float margin = float(int_field(bot, "MaxDistFromLineToBlock"));
+    for (int i = 0; i < count; ++i) {
+        auto* other = peers.element(i).object();
+        if (!other || other == bot) continue;
+        auto* ally = w.get_object(other, "myPawn");
+        if (!ally || int_field(ally, "Health") <= 0) continue;
+        const auto head = w.get_vec(ally, "ViewPointLocation");
+        Vec3 offset{head.x - eye.x, head.y - eye.y, head.z - eye.z};
+        float gap = std::numeric_limits<float>::max();
+        for (int j = 0; j < 2; ++j, offset.z -= 50.f) {
+            const float d2 = distance_sq(offset, {});
+            const float projection = offset.x*ray.x + offset.y*ray.y + offset.z*ray.z;
+            if (d2 > range*range || projection <= 0.f || projection*projection < .09f*d2) continue;
+            const Vec3 lateral{offset.x - projection*ray.x, offset.y - projection*ray.y,
+                               offset.z - projection*ray.z};
+            gap = std::min(gap, std::sqrt(distance_sq(lateral, {})));
+        }
+        if (gap < margin + std::min(1.f, gap/3000.f)*w.get_float(bot, "CurrentAimDispersion")) {
+            if (update_dir && !w.get_byte(bot, "LineOfFireMoveDir")) {
+                const float side = -ray.y*offset.x + ray.x*offset.y + ray.z*(offset.z + 100.f);
+                w.set_byte(bot, "LineOfFireMoveDir", side >= 0.f ? 1 : 2);
+            }
+            return ally;
+        }
+    }
+    if (update_dir) w.set_byte(bot, "LineOfFireMoveDir", 0);
+    return nullptr;
+}
+
+void td_blocking_pawn(Vm& vm, Frame& f, Object* manager, uint8_t* result) {
+    auto* bot = vm.get_object(f);
+    const bool crouch = vm.get_bool(f);
+    const bool update_dir = vm.get_bool(f);
+    vm.finish(f);
+    auto* blocking = blocking_pawn(*vm.world, manager, bot, crouch, update_dir);
+    if (result) put_object(result, blocking);
+}
+
+// 012525C0. Range is the classification used to select the burst table.
+void td_max_offset(Vm& vm, Frame& f, Object* aim, uint8_t* result) {
+    vm.finish(f);
+    auto& w = *vm.world;
+    auto* bot = aim->outer;
+    const auto range = w.get_byte(w.get_object(bot, "myPawn"), "FiringRange");
+    const auto values = apt::property(w.get_object(bot, "myTemplate"), "HorizontalOffset_Max");
+    const auto offset = values.field(range == 0 ? "Near" : range == 2 ? "Far" : "Medium");
+    if (result) put_float(result, offset.as<float>(PropKind::Float));
+}
+
+// 01232FE0 uses the closest point on the bullet segment. The first 100
+// and last 50 units never play a flyby. Cooldown belongs to the listener.
+void td_proximity_shots(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
+    Vec3 start{}, end{};
+    vm.get_struct(f, &start, sizeof start);
+    vm.get_struct(f, &end, sizeof end);
+    vm.finish(f);
+    auto& w = *vm.world;
+    auto* bot = w.get_object(pawn, "myController");
+    if (!bot || !w.get_object(bot, "Enemy") ||
+        !w.get_bool(w.get_object(pawn, "MyWeapon"), "bPlayFlyBys")) return;
+    auto* player = w.get_object(bot, "Player");
+    auto* manager = w.get_object(bot, "AIManager");
+    const float now = w.get_float(w.world_info(), "TimeSeconds");
+    if (!player || !manager || w.get_float(player, "LastFlybyStamp") > now) return;
+    const auto eye = w.get_vec(manager, "PlayerViewpointLocation");
+    const float len = std::sqrt(distance_sq(start, end));
+    if (len < 150.f) return;
+    const Vec3 dir{(end.x-start.x)/len, (end.y-start.y)/len, (end.z-start.z)/len};
+    const float along = (eye.x-start.x)*dir.x + (eye.y-start.y)*dir.y + (eye.z-start.z)*dir.z;
+    if (along < 100.f || along > len - 50.f) return;
+    const Vec3 closest{start.x+along*dir.x, start.y+along*dir.y, start.z+along*dir.z};
+    if (distance_sq(w.get_vec(player, "Location"), closest) >= 300.f * 300.f) return;
+    const float delay = float(core_natives_random_draw() >> 8) * (1.5f / 16777216.f);
+    w.set_float(player, "LastFlybyStamp", now + delay);
+    if (auto* cue = w.get_object(pawn, "bulletFlyby"))
+        if (auto* audio = audio_instance(vm))
+            audio->actor_play_sound(pawn, cue, &closest, true, nullptr);
+}
+
+}  // namespace
+
+void me_check_bot_fire(World& w, Object* bot) {
+    // 011EA200 uses the previous visibility and tracking data. Let the
+    // pawn's scripted CheckFire decide when an actual burst can begin.
+    auto* pawn = w.get_object(bot, "myPawn");
+    auto* tmpl = w.get_object(bot, "myTemplate");
+    if (!pawn || !tmpl) return;
+    bool ok = w.get_bool(bot, "bForceFire");
+    bool can = ok;
+    if (ok) {
+        w.set_object(bot, "BlockingPawn", nullptr);
+    } else {
+        const float now = w.get_float(w.world_info(), "TimeSeconds");
+        const bool suppress = w.get_bool(tmpl, "CanUseSuppressionFire") && suppression(w, bot);
+        float dot = w.get_float(bot, "EnemyDot");
+        if (suppress) {
+            const auto from = w.get_vec(pawn, "Location");
+            const auto to = w.get_vec(bot, "LastActuallySeenLocation");
+            const auto rot = w.get_rot(pawn, "Rotation");
+            float forward[3];
+            rot_to_vector(rot.pitch, rot.yaw, forward);
+            const float d2 = distance_sq(from, to);
+            dot = d2 > 1.e-8f ? ((to.x-from.x)*forward[0] + (to.y-from.y)*forward[1] +
+                                 (to.z-from.z)*forward[2]) / std::sqrt(d2) : 0.f;
+        }
+        const bool angle = w.get_bool(bot, "IsInCover") || dot > w.get_float(tmpl, "CosHalfAttackAngle");
+        auto* weapon = w.get_object(pawn, "Weapon");
+        const bool range = weapon && w.get_float(weapon, "WeaponRange") >= w.get_float(bot, "EnemyDistance");
+        bool line = w.get_bool(bot, "EnemyVisible") || suppress ||
+                    w.get_float(bot, "KeepFiringTime") + w.get_float(bot, "EnemyNotVisibleTimeStamp") > now;
+        if (!line) {
+            w.set_object(bot, "BlockingPawn", nullptr);
+        } else {
+            if (now - w.get_float(bot, "CheckedBlockingPawnTimeStamp") > .5f)
+                w.set_object(bot, "BlockingPawn", blocking_pawn(w, w.get_object(bot, "AIManager"),
+                                                               bot, w.get_bool(pawn, "bIsCrouched"), true));
+            line = !w.get_object(bot, "BlockingPawn");
+        }
+        w.set_bool(bot, "bIsWithinAttackAngle", angle);
+        w.set_bool(bot, "bIsWithinFiringDistance", range);
+        w.set_bool(bot, "bHasLineOfFire", line);
+        can = range && line;
+        ok = can && angle && w.get_bool(pawn, "bCanFire");
+    }
+    w.set_bool(bot, "bCanFireFromHere", can);
+    w.set_bool(bot, "bIsOkToFire", ok);
+    bool fire = false;
+    if (ok && w.get_bool(bot, "FireWeapon"))
+        w.event_parms(bot, "AllowFire", {}, [&](Function* fn, const uint8_t* parms) {
+            auto* p = fn->return_prop;
+            fire = p && bool_get(p, parms + p->offset);
+        });
+    if (fire != w.get_bool(pawn, "bWantsToFire"))
+        w.event(pawn, fire ? "FireWhenReady" : "CeaseFire");
+}
+
+void me_tick_bot_sight(World& w, Object* bot) {
+    // TdAIController (011EAB60) and TdAIManager (012474B0). The script
+    // advances the shared index once per tick, including after a recycle.
+    auto* player = w.get_object(bot, "Player");
+    auto* manager = w.get_object(bot, "AIManager");
+    if (!player || !manager || !w.is_live(player) || w.get_byte(bot, "Role") != 3) return;
+    auto* pawn = w.get_object(bot, "myPawn");
+    if (!pawn || !w.is_live(pawn) || int_field(pawn, "Health") <= 0) return;
+    const auto bots = apt::property(manager, "AIControllers");
+    const int count = bots.array().num;
+    if (count <= 0) return;
+    const int index = int_field(manager, "UpdateVisibilityIndex");
+    if (bots.element(index >= 0 && index < count ? index : count - 1).object() != bot) return;
+    if (can_see_player(w, bot, manager, player, pawn)) {
+        const auto event = names().make("SeePlayer");
+        if (w.vm().is_event_probed(bot, event))
+            w.call_with_object(bot, event, player, "SeePlayer");
+    } else if (w.get_object(bot, "Enemy") &&
+               w.vm().is_event_probed(bot, names().make("EnemyNotVisible"))) {
+        w.event(bot, "EnemyNotVisible");
+    }
+}
+
+void register_me_ai_natives(Vm& vm) {
+    register_me_path_natives(vm);
+    const struct { const char* path; NativeFn fn; } entries[] = {
+        {"Engine.Controller.PointReachable", td_point_reachable},
+        {"TdGame.TdAIManager.GetBlockingPawn", td_blocking_pawn},
+        {"TdGame.TdAimBotBase.GetMaxOffset", td_max_offset},
+        {"TdGame.TdBotPawn.CheckForProximityShots", td_proximity_shots},
+        {"TdGame.TdPathLimits.Contains", td_path_limits_contains},
+        {"TdGame.TdAIController.ClosestFriend", td_closest_friend},
+        {"TdGame.TdAIController.OkToLaySuppressionFire", td_suppression},
+        {"TdGame.TdAIController.FindGoodFiringPosition", td_firing_position},
+        {"TdGame.TdAIController.SelectAdvancePoint", td_select_advance_point},
+        {"TdGame.TdWeapon.GetMinKeepFiringTime", td_keep_firing_time<false>},
+        {"TdGame.TdWeapon.GetMaxKeepFiringTime", td_keep_firing_time<true>},
+    };
+    for (const auto& entry : entries)
+        if (!vm.register_native(entry.path, entry.fn))
+            throw std::runtime_error(std::string("missing PC declaration: ") + entry.path);
+}
+}  // namespace amr

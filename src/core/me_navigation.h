@@ -5,7 +5,9 @@
 
 namespace amr {
 class World;
+class Vm;
 struct Object;
+struct Vec3;
 
 // ULevel navigation lists share the nextNavigationPoint field with the
 // active world. Only splice at load boundaries, while the level is live.
@@ -14,4 +16,8 @@ void me_unlink_navigation(World& w, const std::unordered_set<Object*>& removed);
 
 void me_set_bot_anchor(World& w, Object* pawn, Object* node);
 void me_find_bot_anchor(World& w, Object* controller);
+Object* me_nearby_node(World& w, Object* pawn, Vec3 point, bool start);
+bool me_inside_path_limits(World& w, Object* limits, Vec3 pos);
+void register_me_path_natives(Vm& vm);
+bool me_bot_point_reachable(World& w, Object* controller, Vec3 destination);
 }  // namespace amr

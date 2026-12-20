@@ -18,6 +18,7 @@
 #include "me_placement.h"
 #include "me_matinee.h"
 #include "me_navigation.h"
+#include "me_ai.h"
 #include "natives_engine.h"
 #include "props.h"
 #include "ue_math.h"
@@ -588,6 +589,7 @@ void td_bot_update_hit_reaction(Vm& vm, Frame& f, Object* self, uint8_t*) {
 }  // namespace
 
 void register_bot_natives(Vm& vm) {
+    register_me_ai_natives(vm);
     const struct { const char* path; NativeFn fn; } entries[] = {
         {"TdGame.TdBotPawn.OnContentLoaded", empty_no_parm_native},
         {"TdGame.AITemplate.GetClassFromName", td_template_get_class_from_name},

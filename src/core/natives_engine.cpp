@@ -2020,6 +2020,10 @@ void n_Trace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     }
     Object* hit_actor = nullptr;
     if (found) {
+        // A BSP triangle is owned by a ULevel in the collision data.
+        // Actor.Trace must publish a live Actor, including to TakeDamage.
+        if (hit.source == CollisionSource::Bsp && w.linker().profile() == GameProfile::MirrorsEdge)
+            hit.actor = w.world_info();
         hit_actor = hit.actor;
         const Vec3 contact = retail ? hit.location : Vec3{hit.location.x - extent.x * hit.normal.x,
                            hit.location.y - extent.y * hit.normal.y,
@@ -7120,6 +7124,17 @@ void n_CanBecomeDynamic(Vm& vm, Frame& f, Object* self, uint8_t* result) {
 #define NATIVE_CASE(path, fn) {path, fn}
 
 }  // namespace
+
+bool actor_test_spot(World& world, Object* actor, Vec3& destination) {
+    auto adjusted = destination;
+    if ((world.get_bool(actor, "bCollideWorld") ||
+         (world.get_bool(actor, "bCollideWhenPlacing") && world.get_byte(world.world_info(), "NetMode") != 3)) &&
+        !find_destination_spot(world, actor, actor_shape(world, actor).half_extent, adjusted))
+        return false;
+    // A test placement performs no EncroachingOn or touch callbacks.
+    destination = adjusted;
+    return true;
+}
 
 void skeletal_detach_socket_child(World& world, Object* parent, Object* child) {
     if (!child) return;

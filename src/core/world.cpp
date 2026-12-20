@@ -12,6 +12,7 @@
 #include "me_training.h"
 #include "me_matinee.h"
 #include "me_navigation.h"
+#include "me_ai.h"
 #include "me_world.h"
 #include "particle_life.h"
 #include "natives_engine.h"
@@ -1098,18 +1099,18 @@ void World::restore_checkpoint_clock(int frame, double seconds) {
 }
 
 namespace {
-enum TickRole : uint8_t {
+enum TickRole : uint16_t {
     TickPawn = 1u << 0, TickKynapse = 1u << 1, TickClockBomb = 1u << 2,
     TickMelee = 1u << 3, TickNpcProjectile = 1u << 4, TickAliceProjectile = 1u << 5,
-    TickPepperProjectile = 1u << 6, TickCamera = 1u << 7,
+    TickPepperProjectile = 1u << 6, TickCamera = 1u << 7, TickTdAI = 1u << 8,
 };
 }
 
-uint8_t World::tick_class_roles(const Class* cls) {
+uint16_t World::tick_class_roles(const Class* cls) {
     const uintptr_t key = reinterpret_cast<uintptr_t>(cls);
     auto& entry = tick_class_bindings_[((key >> 4) ^ (key >> 12)) & (tick_class_bindings_.size() - 1)];
     if (entry.cls == cls) return entry.roles;
-    uint8_t roles = 0;
+    uint16_t roles = 0;
     for (auto* base = cls; base; base = base->super_class()) {
         if (base == pawn_class_) roles |= TickPawn;
         if (base == kynapse_pawn_class_) roles |= TickKynapse;
@@ -1119,6 +1120,7 @@ uint8_t World::tick_class_roles(const Class* cls) {
         if (base == alice_projectile_class_) roles |= TickAliceProjectile;
         if (base == pepper_projectile_class_) roles |= TickPepperProjectile;
         if (base == camera_class_) roles |= TickCamera;
+        if (base == td_ai_controller_class_) roles |= TickTdAI;
     }
     entry = {cls, roles};
     return roles;
@@ -1187,6 +1189,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         melee_weapon_class_ = lk_.find_class("AliceGame.AliceGameWeaponBase");
         kynapse_pawn_class_ = lk_.find_class("AliceGame.AliceGameKynapsePawn");
         pepper_projectile_class_ = lk_.find_class("AliceGame.PepperGrinderPrimaryProjectile");
+        td_ai_controller_class_ = iterating_me_actors_ ? lk_.find_class("TdGame.TdAIController") : nullptr;
         fight_binding_revision_ = lk_.binding_revision();
         tick_class_bindings_.fill({});
     }
@@ -1203,7 +1206,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
             bool_get(tick_disabled_, a->props + tick_disabled_->offset)) continue;
         // This cache binds class roles only. Flags and liveness are still
         // checked at their original callback boundaries on the actor snapshot.
-        const uint8_t roles = tick_class_roles(a->cls);
+        const uint16_t roles = tick_class_roles(a->cls);
         const bool kynapse = roles & TickKynapse;
         if (kynapse && get_bool(a, "bPauseTick")) continue;
         if (roles & TickClockBomb) {
@@ -1261,6 +1264,12 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
             update_timers(a, dt);
         }
         if (!is_live(a)) continue;
+        // AController runs sight notifications after TickAuthoritative.
+        // State code and timers above see the previous sight result.
+        if (roles & TickTdAI) {
+            me_tick_bot_sight(*this, a);
+            if (!is_live(a)) continue;
+        }
         float life = 0.f;
         if (life_span_ && a->props) std::memcpy(&life, a->props + life_span_->offset, 4);
         if (life != 0.f) {

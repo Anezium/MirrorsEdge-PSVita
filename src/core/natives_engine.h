@@ -27,6 +27,8 @@ class World;
 // mode and notifies the physics volume. Returns false when nothing changed.
 bool update_actor_base(World& world, Object* actor, Object* base);
 bool actor_checked_far_move(World& world, Object* actor, Vec3 destination);
+// Find the adjusted centre for a test-only FarMove without changing actor state.
+bool actor_test_spot(World& world, Object* actor, Vec3& destination);
 bool pawn_revert_slide_move(World& world, Object* pawn, Vec3 start);
 void pawn_set_slide_base(World& world, Object* pawn, Object* base, Vec3 floor);
 

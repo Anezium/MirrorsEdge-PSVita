@@ -3,6 +3,8 @@
 #include "actor_collision.h"
 #include "linker.h"
 #include "movement.h"
+#include "me_trace.h"
+#include "natives_engine.h"
 #include "particle_source.h"
 #include "world.h"
 
@@ -140,15 +142,30 @@ bool clear_to_node(Object* pawn, Vec3 from, Vec3 to, float from_height, float to
     return clear();
 }
 
+}  // namespace
+
+// TdPathLimits::Contains (0122EC40). The brush and cylinder form a union.
+// The vertical bounds include both endpoints. The circle excludes its rim.
+bool me_inside_path_limits(World& w, Object* limits, Vec3 pos) {
+    if (auto* volume = w.get_object(limits, "VolumeLimit"))
+        if (volume_contains_point(w, volume, pos)) return true;
+    const float radius = w.get_float(limits, "LimitRadius");
+    if (!(radius > 0.f)) return false;
+    const float height = w.get_float(limits, "LimitHeight");
+    const auto at = w.get_vec(limits, "Location");
+    if (height > 0.f && std::fabs(pos.z - at.z) > height) return false;
+    const float dx = pos.x - at.x, dy = pos.y - at.y;
+    return dx*dx + dy*dy < radius*radius;
+}
+
 // 011E7F00 requests a start anchor at the pawn's own position. Use the
 // linked nodes for the local-overlap and nearby point portions of 00FB2340.
 // A sight line alone is insufficient to jump the actor across a gap, so
 // acquisition changes only the anchor and never the pawn transform.
-Object* bot_start_point(World& w, Object* pawn) {
+Object* me_nearby_node(World& w, Object* pawn, Vec3 loc, bool start) {
     const auto shape = actor_shape(w, pawn);
-    const Vec3 loc = w.get_vec(pawn, "Location");
     const auto v = w.get_vec(pawn, "Velocity");
-    const bool slow = v.x*v.x + v.y*v.y <= 310.f * 310.f;
+    const bool slow = !start || v.x*v.x + v.y*v.y <= 310.f * 310.f;
     struct Candidate { Object* point; int distance_sq; };
     std::array<Candidate, 32> nearest;
     size_t count = 0;
@@ -158,7 +175,7 @@ Object* bot_start_point(World& w, Object* pawn) {
         const float dx = n.x-loc.x, dy = n.y-loc.y, dz = n.z-loc.z;
         const float d2 = dx*dx + dy*dy + dz*dz;
         if (!(d2 <= 1200.f * 1200.f) || !w.is_live(node) || w.get_bool(node, "bBlocked") ||
-            w.get_bool(node, "bDestinationOnly")) continue;
+            (start && w.get_bool(node, "bDestinationOnly"))) continue;
         // Stationary spawns on a PathNode share its XY but differ in
         // centre height by the difference in the two capsule heights.
         if (slow && dx*dx + dy*dy <= shape.half_extent.x * shape.half_extent.x &&
@@ -182,11 +199,91 @@ Object* bot_start_point(World& w, Object* pawn) {
     }
     return nullptr;
 }
-}  // namespace
 
 void me_find_bot_anchor(World& w, Object* controller) {
     auto* pawn = w.get_object(controller, "Pawn");
     if (!w.is_live(pawn)) return;
-    me_set_bot_anchor(w, pawn, bot_start_point(w, pawn));
+    me_set_bot_anchor(w, pawn, me_nearby_node(w, pawn, w.get_vec(pawn, "Location"), true));
+}
+
+namespace {
+float planar_sq(Vec3 a, Vec3 b) {
+    const float x = b.x - a.x, y = b.y - a.y;
+    return x*x + y*y;
+}
+
+// Walking branch of pointReachable. Keep every sweep on a temporary
+// position. A path query must not move the pawn, change Base, or fire Touch.
+bool can_walk_to(World& w, Object* controller, Object* pawn, Vec3 goal) {
+    const Vec3 size = actor_shape(w, pawn).half_extent;
+    const float step = w.get_float(pawn, "MaxStepHeight");
+    const float floor_z = w.get_float(pawn, "WalkableFloorZ");
+    if (size.x <= 0.f || size.z <= 0.f || step <= 0.f) return false;
+    Vec3 pos = w.get_vec(pawn, "Location");
+    SweepHit hit;
+    auto sweep = [&](Vec3 to) {
+        const bool blocked = me_trace::movement_hit(w, pawn, pos, to, size, 0x1020de, hit);
+        pos = blocked ? hit.location : to;
+        return blocked;
+    };
+    auto vertical = [&](float dz) { return sweep({pos.x, pos.y, pos.z + dz}); };
+    vertical(-(.5f * size.z + step + 4.f));
+    float stride = size.x;
+    for (int i = 0; i < 100; ++i) {
+        const float xy2 = planar_sq(pos, goal);
+        if (xy2 <= size.x*size.x && std::fabs(goal.z - pos.z) <= size.z) return true;
+        if (xy2 < 100.f * 100.f) {
+            auto* manager = w.get_object(controller, "AIManager");
+            const auto peers = apt::property(manager, "AIControllers");
+            for (int j = 0; j < peers.array().num; ++j) {
+                auto* peer = peers.element(j).object();
+                if (!peer || peer == controller || !w.get_bool(peer, "bIsImmobile")) continue;
+                if (auto* other = w.get_object(peer, "Pawn"))
+                    if (planar_sq(w.get_vec(other, "Location"), goal) < 50.f * 50.f) return true;
+            }
+        }
+        if (xy2 <= .0001f) return false;
+        const Vec3 start = pos;
+        const bool last = xy2 < stride * stride;
+        const float t = last ? 1.f : stride / std::sqrt(xy2);
+        Vec3 next{pos.x + (goal.x-pos.x)*t, pos.y + (goal.y-pos.y)*t, pos.z};
+        if (sweep(next)) {
+            vertical(step);
+            sweep({next.x, next.y, pos.z});
+            if (!vertical(-step) || hit.normal.z < floor_z) {
+                if (!vertical(-(step + 2.f)) || hit.normal.z < floor_z) return false;
+            }
+        } else if (!vertical(-(step + 2.f)) || hit.normal.z < floor_z) {
+            if (!(stride > step)) return false;
+            pos = start;
+            stride = step;
+            continue;
+        }
+        const float dz = start.z - pos.z;
+        const float min_step = last ? 8.2f : 4.1f;
+        if (planar_sq(pos, start) + dz*dz < min_step*min_step) return false;
+    }
+    return false;
+}
+}  // namespace
+
+bool me_bot_point_reachable(World& w, Object* controller, Vec3 destination) {
+    auto* pawn = w.get_object(controller, "Pawn");
+    if (!pawn || !w.is_live(pawn) || !collision_world()) return false;
+    // TdBotPawn (012355E0) rejects unsupported destinations before testing
+    // the eye ray and starting the more expensive walking simulation.
+    const auto at = w.get_vec(pawn, "Location");
+    const float d2 = planar_sq(at, destination);
+    if (d2 > w.get_float(pawn, "CMaxPathDistSq")) return false;
+    const float scale = d2 > 1.e-8f ? 20.f / std::sqrt(d2) : 0.f;
+    const Vec3 beyond{destination.x + scale*(destination.x-at.x),
+                      destination.y + scale*(destination.y-at.y), destination.z};
+    SweepHit hit;
+    if (!me_trace::world_ray(pawn, beyond, {beyond.x, beyond.y, beyond.z - 150.f}, 0x2286, hit))
+        return false;
+    const Vec3 eye{at.x, at.y, at.z + w.get_float(pawn, "BaseEyeHeight")};
+    if (me_trace::world_ray(pawn, eye, destination, 0x102286, hit)) return false;
+    actor_test_spot(w, pawn, destination);
+    return can_walk_to(w, controller, pawn, destination);
 }
 }  // namespace amr

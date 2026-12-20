@@ -138,6 +138,15 @@ INT_CMP(LessEqual_IntInt, a <= b)
 INT_CMP(GreaterEqual_IntInt, a >= b)
 INT_CMP(EqualEqual_IntInt, a == b)
 INT_CMP(NotEqual_IntInt, a != b)
+// PC 011472B0 wraps each input before comparing. For an exact half
+// turn it is the larger wrapped value that is clockwise.
+NATIVE(ClockwiseFrom_IntInt) {
+    const int32_t a = vm.get_int(f) & 0xffff;
+    const int32_t b = vm.get_int(f) & 0xffff;
+    vm.finish(f);
+    R_BOOL(std::abs(a - b) > 32768 ? a < b : a > b);
+}
+
 NATIVE(Divide_IntInt) {
     int32_t a = vm.get_int(f), b = vm.get_int(f);
     vm.finish(f);
@@ -1022,7 +1031,7 @@ void Vm::register_core_natives(const std::string& owner) {
         E(Multiply_IntInt), E(Add_IntInt), E(Subtract_IntInt), E(LessLess_IntInt),
         E(GreaterGreater_IntInt), E(GreaterGreaterGreater_IntInt), E(And_IntInt), E(Xor_IntInt),
         E(Or_IntInt), E(Min), E(Max), E(Less_IntInt), E(Greater_IntInt), E(LessEqual_IntInt),
-        E(GreaterEqual_IntInt), E(EqualEqual_IntInt), E(NotEqual_IntInt), E(Divide_IntInt),
+        E(ClockwiseFrom_IntInt), E(GreaterEqual_IntInt), E(EqualEqual_IntInt), E(NotEqual_IntInt), E(Divide_IntInt),
         E(Percent_IntInt), E(Complement_PreInt), E(Subtract_PreInt), E(Rand), E(Clamp),
         E(MultiplyEqual_IntFloat), E(DivideEqual_IntFloat), E(AddEqual_IntInt),
         E(SubtractEqual_IntInt), E(AddAdd_PreInt), E(SubtractSubtract_PreInt), E(AddAdd_Int),

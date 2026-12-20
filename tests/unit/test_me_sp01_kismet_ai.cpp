@@ -4,11 +4,14 @@
 // the other SP01 receipts; without retail data it passes vacuously.
 #include <cmath>
 #include <cstdlib>
+#include <functional>
 #include <cstring>
 #include <stdexcept>
 #include <string>
 
 #include "core/kismet.h"
+#include "core/me_ai.h"
+#include "core/me_navigation.h"
 #include "core/me_sp01.h"
 #include "core/particle_source.h"
 #include "test.h"
@@ -367,7 +370,215 @@ TEST(me_sp01_td_factory_reuses_pawn_controller_and_inventory) {
     change("RemoveMember", third);
     CHECK_EQ(count(new_team, "Members"), 0);
     CHECK(!w.get_object(new_team, "Leader") && !w.get_object(new_team, "Enemy"));
+    for (const auto& err : w.event_errors()) std::printf("    event-error %dx %s\n", err.second, err.first.c_str());
+    for (const auto& miss : rt.vm->missing_natives()) std::printf("    missing-native %s\n", miss.c_str());
     CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
+}
+
+namespace {
+
+// Exercise the same native entry points as the controller state code.
+template<class Result, class Arg>
+Result bot_query(World& w, Object* self, const char* name, Arg value) {
+    Result out{};
+    if (!w.event_parms(self, name, [&](Function* fn, uint8_t* args) {
+        for (auto* p : fn->own_props) {
+            if (!(p->prop_flags & CPF_Parm) || (p->prop_flags & CPF_ReturnParm)) continue;
+            if (p->size() != sizeof value) throw std::runtime_error(name);
+            std::memcpy(args + p->offset, &value, sizeof value);
+            break;
+        }
+    }, [&](Function* fn, const uint8_t* args) {
+        auto* p = fn->return_prop;
+        if (!p || p->size() != sizeof out) throw std::runtime_error(name);
+        std::memcpy(&out, args + p->offset, sizeof out);
+    }, true)) throw std::runtime_error(name);
+    return out;
+}
+
+void patrol_case(const std::function<void(World&, sp01::Session&, Object*)>& run) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_SP01_STAGE");
+    if (!data && !stage) return;
+    if (!data || !stage) throw std::runtime_error("SP01 data and stage must be paired");
+    const std::string root(stage);
+    const auto levels = sp01::read_levels(root + "/zone0.levels");
+    MeRuntime rt;
+    sp01::boot(rt, data, root + "/plain", levels, "FRA");
+    sp01::Session session(rt);
+    session.prepare(levels, root);
+    const auto game = session.start();
+    CHECK(game.error.empty());
+    auto& w = session.scene.world;
+    run(w, session, game.pawn);
+    for (const auto& err : w.event_errors()) std::printf("    event-error %dx %s\n", err.second, err.first.c_str());
+    for (const auto& miss : rt.vm->missing_natives()) std::printf("    missing-native %s\n", miss.c_str());
+    CHECK(w.event_errors().empty());
+    CHECK(rt.vm->missing_natives().empty());
+}
+
+Object* pt2(World& w, int id) {
+    for (auto* o : w.linker().objects())
+        if (o && o->export_index + 1 == id && o->package && o->package->name() == "Edge_Pt2_Spt")
+            return o;
+    throw std::runtime_error("missing SP01 Pt2 object #" + std::to_string(id));
+}
+
+void patrol_ticks(sp01::Session& s, int count) {
+    PadSample pad;
+    pad.dt = 1.f / 30.f;
+    for (int i = 0; i < count; ++i) CHECK(s.tick(pad));
+}
+
+}  // namespace
+
+TEST(me_sp01_bot_patrol_orders_and_visibility) {
+    patrol_case([](World& w, sp01::Session& s, Object* player) {
+        auto& k = *w.kismet();
+        for (int id : {8169, 8157, 8172, 8171}) CHECK(k.activate_input(pt2(w, id), 0));
+        patrol_ticks(s, 7);
+        auto controller = [&](int id) {
+            auto* p = w.get_object(pt2(w, id), "ObjValue");
+            auto* c = w.get_object(p, "Controller");
+            if (!c || !w.is_live(c)) throw std::runtime_error("missing patrol controller #" + std::to_string(id));
+            return c;
+        };
+        auto* bot = controller(8521);
+        auto* peer = controller(8522);
+        auto* mgr = w.get_object(bot, "AIManager");
+        auto* team = w.get_object(bot, "Team");
+        CHECK(team && mgr && apt::property(team, "Members").array().num == 4);
+        for (int i = 8521; i <= 8524; ++i) {
+            auto* c = controller(i);
+            CHECK(w.get_object(c, "Player") == player);
+            CHECK(w.get_object(c, "Team") == team);
+            CHECK(w.get_object(c, "CoverController") && w.get_object(c, "HeadFocus"));
+            CHECK(w.get_object(c, "RealAimBot") && w.get_object(c, "PerfectAimBot"));
+            CHECK(apt::property(w.get_object(c, "Interruptable"), "BoolStack").array().num > 0);
+            CHECK(w.get_bool(c, "bHoldFire"));
+        }
+        CHECK(k.activate_input(pt2(w, 8173), 0));
+        CHECK(k.activate_input(pt2(w, 8036), 0));
+        CHECK(k.activate_input(pt2(w, 8019), 1));
+        patrol_ticks(s, 10);
+        CHECK(w.get_bool(bot, "bHoldFire"));
+        CHECK(!w.get_bool(bot, "scriptingActivated"));
+        CHECK(w.get_object(bot, "AimBot") == w.get_object(bot, "PerfectAimBot"));
+        patrol_ticks(s, 15);
+        for (int i = 8521; i <= 8524; ++i) CHECK(!w.get_bool(controller(i), "bHoldFire"));
+        CHECK(k.activate_input(pt2(w, 8019), 0));
+        CHECK(k.activate_input(pt2(w, 8173), 1));
+        patrol_ticks(s, 3);
+        CHECK(w.get_bool(bot, "bHoldFire"));
+        CHECK(w.get_object(bot, "AimBot") == w.get_object(bot, "RealAimBot"));
+
+        auto* limit = pt2(w, 10020);
+        const auto v = w.get_vec(limit, "Location");
+        auto contains = [&](Vec3 pos) { return bot_query<int32_t>(w, limit, "Contains", pos) != 0; };
+        CHECK(contains({v.x, v.y, v.z + 256.f}));
+        CHECK(!contains({v.x, v.y, v.z - 257.f}));
+        CHECK(contains({v.x + 415.f, v.y, v.z}));
+        CHECK(!contains({v.x + 416.f, v.y, v.z}));
+
+        // The visibility list is directional. Reserving the first position
+        // changes the selected point without changing the graph or player.
+        auto* pawn = w.get_object(bot, "Pawn");
+        w.set_vec(pawn, "Location", w.get_vec(pt2(w, 7717), "Location"));
+        w.set_object(mgr, "PlayerNavigationPoint", pt2(w, 7801));
+        auto best = [&] { return bot_query<Object*>(w, bot, "FindGoodFiringPosition", int32_t(131078)); };
+        CHECK(best() == pt2(w, 7845));
+        w.set_object(peer, "GoodFiringPosition", pt2(w, 7845));
+        CHECK(best() == pt2(w, 7850));
+        w.set_object(bot, "PathLimits", limit);
+        CHECK(best() == nullptr);
+        w.set_object(bot, "PathLimits", nullptr);
+        w.set_bool(bot, "bForceFire", false);
+        w.set_bool(bot, "EnemyVisible", true);
+        w.set_float(bot, "EnemyDot", 1.f);
+        w.set_float(bot, "EnemyDistance", 800.f);
+        w.set_bool(pawn, "bCanFire", true);
+        w.set_object(bot, "BlockingPawn", nullptr);
+        w.set_float(bot, "CheckedBlockingPawnTimeStamp", w.get_float(w.world_info(), "TimeSeconds"));
+        me_check_bot_fire(w, bot);
+        CHECK(w.get_bool(bot, "bIsOkToFire") && w.get_bool(bot, "bHasLineOfFire"));
+        CHECK(!w.get_bool(pawn, "bWantsToFire"));
+        w.set_object(bot, "BlockingPawn", w.get_object(peer, "Pawn"));
+        me_check_bot_fire(w, bot);
+        CHECK(!w.get_bool(bot, "bIsOkToFire") && !w.get_bool(bot, "bHasLineOfFire"));
+    });
+}
+
+TEST(me_sp01_bot_directed_routes_and_usage) {
+    patrol_case([](World& w, sp01::Session& s, Object*) {
+        CHECK(w.kismet()->activate_input(pt2(w, 8169), 0));
+        patrol_ticks(s, 7);
+        auto* pawn = w.get_object(pt2(w, 8521), "ObjValue");
+        auto* bot = w.get_object(pawn, "Controller");
+        if (!pawn || !bot) throw std::runtime_error("missing patrol bot");
+        struct Route { int start, end, first, hops, cost, radius; };
+        // Isolated searches with the pawn already at its starting point.
+        // Path #7953 is proscribed even though #7652 is spatially close.
+        const Route routes[] = {
+            {7717, 7845, 7845, 1, 908, 0},
+            {7717, 7850, 7706, 5, 2691, 250},
+            {7696, 7714, 7624, 3, 1415, 250},
+            {7800, 7631, 7779, 11, 7201, 72},
+            {7800, 7630, 7779, 12, 8289, 72},
+            {7800, 7666, 7779, 8, 3845, 72},
+            {7800, 7800, 0, 0, 0, 0},
+            {7800, 7652, 0, 0, 0, 0},
+            {7800, 7845, 0, 0, 0, 0},
+        };
+        w.set_vec(pawn, "Velocity", {});
+        w.set_object(bot, "PathLimits", nullptr);
+        for (auto r : routes) {
+            auto* start = pt2(w, r.start);
+            auto* goal = pt2(w, r.end);
+            const auto from = w.get_vec(start, "Location");
+            w.set_vec(pawn, "Location", from);
+            me_set_bot_anchor(w, pawn, start);
+            w.set_object(bot, "MoveGoal", goal);
+            auto* first = start == goal ? bot_query<Object*>(w, bot, "FindPathTo", from) :
+                                          bot_query<Object*>(w, bot, "FindPathToward", goal);
+            auto cache = apt::property(bot, "RouteCache");
+            std::printf("    route %d->%d first=%d hops=%d weight=%.0f radius=%.0f\n",
+                        r.start, r.end, first ? first->export_index + 1 : 0, cache.array().num,
+                        w.get_float(bot, "RouteDist"), w.get_float(pawn, "NextPathRadius"));
+            CHECK(first == (r.first ? pt2(w, r.first) : nullptr));
+            CHECK_EQ(cache.array().num, r.hops);
+            CHECK_NEAR(w.get_float(bot, "RouteDist"), r.cost, .01);
+            CHECK_NEAR(w.get_float(pawn, "NextPathRadius"), r.radius, .01);
+            CHECK(w.get_object(bot, "RouteGoal") == (r.hops ? goal : nullptr));
+            if (!first || !r.hops) continue;
+            CHECK(cache.element(0).object() == first);
+            CHECK(cache.element(r.hops - 1).object() == goal);
+            CHECK(w.event_parms(bot, "UpdateCurrentRouteDist", {}, {}, true));
+            float walked = 0.f;
+            Vec3 at = from;
+            for (int i = 0; i < cache.array().num; ++i) {
+                const auto next = w.get_vec(cache.element(i).object(), "Location");
+                walked += std::hypot(next.x-at.x, next.y-at.y);
+                at = next;
+            }
+            CHECK_NEAR(w.get_float(bot, "fCurrentRouteDistance"), walked, .01);
+            const int usage = read_int_prop(w, first, "UsageCount");
+            CHECK(w.event(bot, "OccupyPath"));
+            CHECK(w.event(bot, "OccupyPath"));
+            CHECK_EQ(read_int_prop(w, first, "UsageCount"), usage + 1);
+            CHECK(w.event(bot, "UnoccupyPath"));
+            CHECK_EQ(read_int_prop(w, first, "UsageCount"), usage);
+        }
+        auto* start = pt2(w, 7717);
+        w.set_vec(pawn, "Location", w.get_vec(start, "Location"));
+        me_set_bot_anchor(w, pawn, start);
+        w.set_object(bot, "MoveGoal", nullptr);
+        CHECK(bot_query<int32_t>(w, bot, "ActorReachable", pt2(w, 7845)));
+        CHECK(!bot_query<int32_t>(w, bot, "ActorReachable", pt2(w, 7850)));
+        CHECK(bot_query<int32_t>(w, pawn, "ReachedPoint", w.get_vec(start, "Location")));
+        auto end = w.get_vec(pt2(w, 7850), "Location");
+        CHECK(!bot_query<int32_t>(w, pawn, "ReachedPoint", end));
+        CHECK(bot_query<Object*>(w, bot, "FindPathTo", end) == pt2(w, 7706));
+    });
 }
 
 TEST(me_sp01_bot_combat_distances_and_firing_state) {

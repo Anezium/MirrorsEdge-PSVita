@@ -106,6 +106,10 @@ bool uses_stock_action_handler(const Object* op) {
     if (cls == "Engine.SeqAct_ActivateLOI" || cls == "Engine.SeqAct_DeactivateLOI" ||
         cls == "TdGame.SeqAct_TdActivateLookAtPoint" ||
         cls == "TdGame.SeqAct_TdAiInitiateAttack" ||
+        cls == "TdGame.SeqAct_AIHoldFire" ||
+        cls == "TdGame.SeqAct_TdAIPerfectAim" ||
+        cls == "TdGame.SeqAct_AIReleaseScripting" ||
+        cls == "TdGame.SeqAct_TdSetPathLimits" ||
         cls == "TdGame.SeqAct_TdGiveFullReactionEnergy")
         return true;
     if ((cls == "Engine.SeqAct_AttachToActor" || cls == "Engine.SeqAct_Teleport") &&
@@ -3773,12 +3777,11 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
 
             if (ctrl) {
                 if (team) world_.call_with_object(team, names().make("AddMember"), ctrl, "AddMember");
-                // Possess initializes the pawn. The tutorial controller's
-                // own Initialize event consumes the completed template,
-                // binds its focus controls and registers TutorialListener.
-                if (ctrl->is_a(lk_.find_class("TdGame.TdAI_Tutorial")) &&
-                    !world_.event(ctrl, "Initialize"))
-                    stop(op, "TdAI_Tutorial.Initialize failed");
+                // TdActorFactoryAI (012589D1). Possess initializes the pawn.
+                // New controllers bind their focus, cover and interrupt stack
+                // after joining the team. RecycleBot retains that setup.
+                if (!recycled && !world_.event(ctrl, "Initialize"))
+                    stop(op, "TdAIController.Initialize failed");
                 world_.set_bool(pawn, "SpawnedFromKismet", true);
             }
         } else if (Object* mesh = object_ref(world_, factory, "HelicopterSkeletalMesh")) {

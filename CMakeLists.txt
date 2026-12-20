@@ -144,6 +144,7 @@ list(APPEND AMR_CORE_SOURCES
 add_library(amr_core STATIC ${AMR_CORE_SOURCES} third_party/stb_vorbis_amr.c)
 target_sources(amr_core PRIVATE src/core/me_runtime.cpp src/core/me_world.cpp src/core/me_player.cpp
   src/core/me_training.cpp src/core/me_matinee.cpp src/core/me_runner_vision.cpp src/core/me_navigation.cpp
+  src/core/me_path.cpp src/core/me_ai.cpp
   src/core/me_hud.cpp src/core/me_ui_pack.cpp src/core/me_save.cpp src/core/me_parkour.cpp src/core/me_sp01.cpp)
 target_sources(amr_core PRIVATE src/core/me_ladder.cpp)
 target_sources(amr_core PRIVATE src/core/me_swing.cpp src/core/me_zipline.cpp)

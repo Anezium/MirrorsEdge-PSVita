@@ -1,5 +1,6 @@
 // GOG 41238 player natives. The reflected host layouts are not the PC offsets.
 #include "me_world.h"
+#include "me_ai.h"
 #include "me_matinee.h"
 
 #include <algorithm>
@@ -1338,6 +1339,7 @@ void td_ai_pre_super_tick(Vm& vm, Frame& f, Object* controller, uint8_t*) {
     vm.get_float(f);
     vm.finish(f);
     if (!vm.world) return;
+    me_check_bot_fire(*vm.world, controller);
     // 011EA140 refreshes an absent navigation anchor before motion,
     // respecting both the immobility and scripted-movement gates.
     auto& w = *vm.world;

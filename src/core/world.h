@@ -330,6 +330,7 @@ private:
     Class* melee_weapon_class_ = nullptr;
     Class* pepper_projectile_class_ = nullptr;
     Class* kynapse_pawn_class_ = nullptr;
+    Class* td_ai_controller_class_ = nullptr;
     std::vector<Object*> actors_;
     mutable std::unordered_map<const Class*, std::vector<size_t>> actor_class_slots_;
     mutable std::vector<Class*> actor_classes_;  // parallel to actors_, kept in step
@@ -356,9 +357,9 @@ private:
     bool dispatch_event(Object* o, Function* fn, const char* name,
                         void (*fill)(Function*, uint8_t*, const void*), const void* arg);
     std::vector<Object*> tick_list_;  // per-tick actor snapshot, kept for reuse
-    struct TickClassBinding { const Class* cls = nullptr; uint8_t roles = 0; };
+    struct TickClassBinding { const Class* cls = nullptr; uint16_t roles = 0; };
     std::array<TickClassBinding, 128> tick_class_bindings_{};
-    uint8_t tick_class_roles(const Class* cls);
+    uint16_t tick_class_roles(const Class* cls);
     // The Engine.Actor properties the tick loop and lifetime checks read.
     Property* delete_me_ = nullptr;
     Property* tick_disabled_ = nullptr;
