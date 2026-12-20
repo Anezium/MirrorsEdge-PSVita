@@ -323,6 +323,31 @@ TEST(me_save_hud_tutorial_only_completes_on_level_event) {
     CHECK(saved.current_chapter == MeChapter::SP01);
 }
 
+TEST(me_save_tutorial_practice_keeps_story_continue) {
+    amrtest::TempDir root("me-save-practice-XXXXXX");
+    MeProfile profile = default_me_profile();
+    profile.current_chapter = MeChapter::SP01;
+    profile.last_checkpoint_name = "Rooftop_Action";
+    std::string error;
+    CHECK(save_me_profile(root.path, profile, error));
+
+    ConfigDb db;
+    MeHud hud(db, MeHudLanguage::FRA);
+    hud.bind_profile(&profile, root.path);
+    hud.enter_game();
+    hud.tutorial_challenge_started(17);
+    CHECK(hud.press(MeHudKey::Start) == MeHudAction::Pause);
+    MeProfile saved;
+    CHECK(load_me_profile(root.path, saved, error));
+    CHECK(saved.current_chapter == MeChapter::SP01);
+    CHECK(saved.last_checkpoint_name == "Rooftop_Action");
+    CHECK_EQ(saved.sp00_best_challenge, 17);
+    hud.chapter_complete(MeChapter::SP00);
+    CHECK(load_me_profile(root.path, saved, error));
+    CHECK(saved.sp00_completed && saved.current_chapter == MeChapter::SP01);
+    CHECK(saved.last_checkpoint_name == "Rooftop_Action");
+}
+
 TEST(me_save_hud_immediate_persistence_and_toast) {
     amrtest::TempDir root("me-save-hud-write-XXXXXX");
     ConfigDb db;

@@ -589,9 +589,8 @@ int main() {
                 resume_sp01 = false;
                 log(ok ? "SP01 renderer finished" : "SP01 renderer failed");
             } else if (target == Target::SP00Live) {
-                profile.current_chapter = amr::MeChapter::SP00;
-                std::string save_err;
-                if (!replay) amr::save_me_profile(amr::kMeVitaSaveDir, profile, save_err);
+                // Tutorial practice updates its own progress at pause and
+                // completion. Keep Continue on the current story checkpoint.
                 log("SP00 live stick mode");
                 ok = render_sp00(file, true, profile, &exit_action, loading, replay);
                 log(ok ? "SP00 renderer finished" : "SP00 renderer failed");
