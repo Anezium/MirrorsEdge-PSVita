@@ -53,11 +53,30 @@ class LightPages {
         size_t binding;
         float emission = 0.f;
     };
-    struct Page {
-        int x = 0, y = 0, row_height = 0;
-        std::vector<uint32_t> pixels;
-    };
     static constexpr int side = 1024;
+    struct Page {
+        struct Row { int y, height, used; };
+        std::vector<Row> rows;
+        std::vector<uint32_t> pixels = std::vector<uint32_t>(side * side);
+
+        // A wide chart should not retire the remaining space of a row.
+        // Narrower charts later in the height ordering can still use it.
+        bool place(const Chart& chart, int& x, int& y) {
+            for (auto& row : rows) {
+                if (row.height < chart.h || row.used + chart.w > side) continue;
+                x = row.used;
+                y = row.y;
+                row.used += chart.w;
+                return true;
+            }
+            const int top = rows.empty() ? 0 : rows.back().y + rows.back().height;
+            if (top + chart.h > side) return false;
+            rows.push_back({top, chart.h, chart.w});
+            x = 0;
+            y = top;
+            return true;
+        }
+    };
     std::filesystem::path dir_;
     std::map<std::string, Image> images_;
     std::vector<Chart> charts_;
@@ -156,25 +175,17 @@ public:
         std::vector<Page> pages;
         const int base = int(scene.textures.size());
         for (const auto& chart : charts_) {
+            int left = 0, top = 0;
             size_t i = 0;
             for (;; ++i) {
-                if (i == pages.size()) {
-                    pages.emplace_back();
-                    pages.back().pixels.resize(side * side);
-                }
-                auto& page = pages[i];
-                if (page.x + chart.w <= side && page.y + chart.h <= side) break;
-                if (page.y + page.row_height + chart.h <= side) {
-                    page.y += page.row_height;
-                    page.row_height = page.x = 0;
-                    break;
-                }
+                if (i == pages.size()) pages.emplace_back();
+                if (pages[i].place(chart, left, top)) break;
             }
             auto& page = pages[i];
             auto& bind = scene.lightmaps[chart.binding];
             bind.texture_index = base + int(i);
-            bind.uv_bias[0] += float(page.x) / side;
-            bind.uv_bias[1] += float(page.y) / side;
+            bind.uv_bias[0] += float(left) / side;
+            bind.uv_bias[1] += float(top) / side;
             const auto& src = *chart.planes[0];
             for (int y = 0; y < chart.h; ++y) {
                 for (int x = 0; x < chart.w; ++x) {
@@ -188,11 +199,9 @@ public:
                             rgb[k] += chart.planes[p]->rgba[(sy * src.w + sx) * 4 + k] *
                                       chart.scales[p][k] / (3.f * 255.f);
                     for (auto& c : rgb) c += chart.emission;
-                    page.pixels[(page.y + y) * side + page.x + x] = encode_rgb9e5(rgb[0], rgb[1], rgb[2]);
+                    page.pixels[(top + y) * side + left + x] = encode_rgb9e5(rgb[0], rgb[1], rgb[2]);
                 }
             }
-            page.x += chart.w;
-            page.row_height = std::max(page.row_height, chart.h);
         }
         for (size_t i = 0; i < pages.size(); ++i) {
             TextureData tex;
