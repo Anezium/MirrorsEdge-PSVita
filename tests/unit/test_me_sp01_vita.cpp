@@ -503,6 +503,83 @@ TEST(me_sp01_vita_death_and_checkpoint_respawn) {
     CHECK(w.vm().missing_natives().empty());
 }
 
+TEST(me_sp01_vita_prologue_intro_and_skip) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_SP01_STAGE");
+    if (!data && !stage) return;
+    CHECK(data && stage);
+    if (!data || !stage) return;
+    for (int hz : {30, 60}) {
+        const bool skip = hz == 60;
+        Sp01VitaSession session;
+        Sp01VitaOptions options;
+        options.root = data;
+        options.stage = stage;
+        options.language = "FRA";
+        std::string why;
+        if (!session.boot(options, why) || !session.start(why)) throw std::runtime_error(why);
+        auto& story = session.story();
+        auto& w = story.scene.world;
+        auto* pc = w.local_player()->controller();
+        auto* pawn = w.get_object(pc, "Pawn");
+        CHECK(story.active_checkpoint() == "Edge_Start");
+        PlayerCameraPOV view;
+        CHECK(session.player_view(view, why));
+        PadSample idle;
+        idle.dt = 1.f / hz;
+        int attached = 0, teleported = 0, fallback = 0;
+        story.set_action_observer([&](Object* node, int) {
+            if (!node || !node->package || node->package->name() != "Edge_Pt1_CS") return;
+            switch (node->export_index + 1) {
+            case 176: ++attached; break;
+            case 186: ++teleported; break;
+            case 187: ++fallback; break;
+            }
+        });
+        bool travelled = false, bound = false;
+        int frame = 0, control = -1;
+        for (; frame < (skip ? 18 : 66) * hz; ++frame) {
+            if (skip && frame == 15 * hz) {
+                CHECK(w.get_bool(pawn, "bCutsceneIsSkippable"));
+                session.press_hud(MeHudKey::Select);
+                CHECK(session.hud()->state().menu == MeHudMenu::None);
+            }
+            if (!session.tick_pad(idle) || !session.player_view(view, why))
+                throw std::runtime_error("SP01 intro " + why);
+            if (w.get_bool(pc, "bCinematicMode")) {
+                auto* base = w.get_object(pawn, "Base");
+                if (base && base->export_index + 1 == 205 &&
+                    w.get_name(pawn, "BaseBoneName") == names().make("root")) {
+                    bound = true;
+                    const auto pos = w.get_vec(pawn, "Location");
+                    if (view.location.x < 27000 && view.location.z < 13500 &&
+                        std::fabs(view.location.x - pos.x) < 100.f) travelled = true;
+                }
+            } else if (bound && !w.get_byte(pc, "bIgnoreMoveInput")) {
+                if (control < 0) control = frame;
+                if (story.active_checkpoint() == "After_Intro" && !story.scene.collision.level("Edge_Pt1_CS")) break;
+            }
+        }
+        CHECK(attached == 1 && teleported == 1 && bound);
+        CHECK(skip ? fallback == 1 : (fallback == 0 && travelled));
+        std::printf("    SP01 intro %d Hz skip=%d control=%d unloaded=%d\n", hz, int(skip), control, frame);
+        CHECK(skip ? control > 0 && control < 16 * hz : (control > 62 * hz && control < 65 * hz));
+        CHECK(!story.scene.collision.level("Edge_Pt1_CS"));
+        CHECK(story.active_checkpoint() == "After_Intro");
+        CHECK(w.get_object(pc, "Pawn") == pawn && !w.get_bool(pc, "bCinematicMode"));
+        CHECK(!w.get_byte(pc, "bIgnoreMoveInput") && !w.get_object(pawn, "BaseSkelComponent"));
+        CHECK(w.get_byte(pawn, "Physics") == 1);
+        const auto start = w.get_vec(pawn, "Location");
+        CHECK_NEAR(start.x, skip ? 19309.41f : 19387.97f, 3.f);
+        CHECK_NEAR(start.y, skip ? -3009.49f : -2891.64f, 3.f);
+        CHECK_NEAR(start.z, 8514.f, 8.f);
+        idle.ly = 0;
+        for (int i = 0; i < hz; ++i) CHECK(session.tick_pad(idle));
+        CHECK(w.get_vec(pawn, "Location").x < start.x - 100.f);
+        CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
+    }
+}
+
 TEST(me_sp01_vita_rooftop_zipline) {
     const char* data = std::getenv("ME_SP01_DATA");
     const char* stage = std::getenv("ME_SP01_STAGE");

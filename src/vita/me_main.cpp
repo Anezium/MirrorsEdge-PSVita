@@ -253,24 +253,27 @@ bool render_sp01(FILE* file, amr::MeProfile& profile, amr::MeHudAction* exit_act
         hud->set_resume_only(false);
     }
     session.audio().set_master_volume(profile.audio_volume / 100.0f);
-    if (!session.advance_to_playable_start(why)) {
-        report(file, "SP01 playable start failed: " + why);
-        return false;
-    }
     const bool checkpoint_replay = replay && !replay->checkpoint().empty();
     const auto& checkpoint = checkpoint_replay ? replay->checkpoint() : profile.last_checkpoint_name;
     if (checkpoint_replay) {
         report(file, "SP01 replay checkpoint=" + checkpoint);
         resume = true;
     }
-    if (resume && !session.resume_checkpoint(checkpoint, why)) {
+    SceIoStat probe_stat{};
+    const bool pt2_probe = !resume && sceIoGetstat(AMR_VITA_DATA_ROOT "/sp01_z0/pt2_test.flag", &probe_stat) == 0;
+    // New games play the authored Edge_Start sequence. Legacy pad tapes
+    // and the factory probe were recorded from the post-intro checkpoint.
+    const bool play_intro = resume ? checkpoint == "Edge_Start" : !replay && !pt2_probe;
+    if (!play_intro && !session.advance_to_playable_start(why)) {
+        report(file, "SP01 playable start failed: " + why);
+        return false;
+    }
+    if (resume && !play_intro && !session.resume_checkpoint(checkpoint, why)) {
         report(file, "SP01 Continue unavailable: " + why);
         if (checkpoint_replay) return false;
         *exit_action = amr::MeHudAction::QuitToMenu;
         return true;
     }
-    SceIoStat probe_stat{};
-    const bool pt2_probe = !resume && sceIoGetstat(AMR_VITA_DATA_ROOT "/sp01_z0/pt2_test.flag", &probe_stat) == 0;
     if (pt2_probe && !session.begin_pt2_probe(why)) {
         report(file, why);
         return false;
@@ -281,7 +284,7 @@ bool render_sp01(FILE* file, amr::MeProfile& profile, amr::MeHudAction* exit_act
     auto prime_view = [&] {
         amr::PadSample neutral;
         neutral.dt = 1.f / 60.f;
-        if (!resume && !session.tick_pad(neutral)) {
+        if (!resume && !play_intro && !session.tick_pad(neutral)) {
             report(file, "SP01 first tick failed");
             return false;
         }
