@@ -408,7 +408,7 @@ struct Cook {
         }
     }
 
-    void mesh(Part& part, int default_slot = -1) {
+    void mesh(Part& part, Object* default_material = nullptr) {
         std::string error;
         auto& source = part.source;
         if (!part.object) throw std::runtime_error(part.file + ": missing skeletal mesh object");
@@ -436,14 +436,10 @@ struct Cook {
                    << " merged_vertices=" << source.vertices.size() - before_vertices << '\n';
         }
         std::vector<VitaMeshMaterial> table;
-        // An explicitly empty PC material slot still has drawable triangles.
-        // Keep its section and reject an unresolved reference in any other slot.
-        for (size_t i = 0; i < source.materials.size(); ++i) {
-            if (!source.materials[i] && int(i) == default_slot) {
-                report << "  " << part.file << " slot " << i << " -> default material\n";
-                table.push_back({"None", {}, false, false, false});
-            } else table.push_back(material(source.materials[i]));
-        }
+        // The PC skeletal proxy substitutes Engine.DefaultMaterial in an
+        // empty slot. Keep both the slot and the triangles that use it.
+        for (auto* obj : source.materials)
+            table.push_back(material(obj ? obj : default_material));
         const auto path = (dst / part.file).string();
         auto& runtime = part.runtime;
         if (!write_vita_mesh(source, table, path, &error) ||
@@ -716,7 +712,8 @@ int main(int argc, char** argv) try {
         Part bag{"bag.vsk", find_export_path(runtime.linker, "Bag.SK_Bag", "Edge_Pt2_Spt")};
         Part pigeon{"pigeon.vsk", find_export_path(runtime.linker, "CH_Pigeon.SK_Pigeon", "Edge_Pt2_Spt")};
         cook.allow_missing_diffuse = false;
-        cook.mesh(bag, 1);  // second section has 28 triangles and no authored material
+        // The bag has a separate 28-triangle section with a null slot.
+        cook.mesh(bag, find_export_path(runtime.linker, "EngineMaterials.DefaultMaterial", "Engine"));
         cook.mesh(pigeon);
         cook.sp01_enemy_mesh_bytes = cook.mesh_bytes - before_mesh;
         cook.sp01_enemy_texture_bytes = cook.texture_bytes - before_texture;
