@@ -540,16 +540,24 @@ TEST(me_sp01_vita_continue_story) {
                 !session.commit_zone_swap(Sp01RenderZone::Zone2, SceneBindingPlan(scene.bindings), why))
                 throw std::runtime_error(why);
         }
-        // Continue primes the camera with one neutral sample. The first
-        // audible tick must run against the restored checkpoint's bank.
+        // Continue may validate the camera before receiving any input.
+        // Its first audible tick uses the pad and the restored audio bank.
+        PlayerCameraPOV first_view;
+        if (!session.player_view(first_view, why)) throw std::runtime_error(why);
+        const auto initial_frame = story.scene.world.frame();
         auto* audio = audio_instance(*session.runtime().vm);
         CHECK(audio && audio->ready());
         if (!audio || !audio->ready()) return;
         if (pt2) CHECK_EQ(audio->stats().requests, 0);
         PadSample neutral{};
         neutral.dt = 1.f / 60;
-        CHECK(session.tick_pad(neutral));
-        PlayerCameraPOV first_view;
+        auto first = neutral;
+        if (std::string(name) == "Rooftop_Action") {
+            first.ly = 0;
+            first.rx = 255;
+        }
+        CHECK(session.tick_pad(first));
+        CHECK_EQ(story.scene.world.frame(), initial_frame + 1);
         if (!session.player_view(first_view, why)) throw std::runtime_error(why);
         audio->flush_output();
         CHECK_EQ(session.audio().stats().output.frames_submitted, 800u);
@@ -560,6 +568,8 @@ TEST(me_sp01_vita_continue_story) {
         auto* pc = w.local_player()->controller();
         auto pawn = [&] { return w.get_object(pc, "Pawn"); };
         auto location = [&] { return w.get_vec(pawn(), "Location"); };
+        if (std::string(name) == "Rooftop_Action")
+            CHECK_EQ(int16_t(w.get_rot(pawn(), "Rotation").yaw), -32272);
         // Loading SWAT_Response2 runs Edge_p #1300 followed one second
         // later by #1303. Damage and movement are both gated in between.
         int locked = 0;

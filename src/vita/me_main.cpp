@@ -275,12 +275,13 @@ bool render_sp01(FILE* file, amr::MeProfile& profile, amr::MeHudAction* exit_act
         report(file, why);
         return false;
     }
-    // Continue may already have restored the Pt2 actors. Even the neutral
-    // camera tick starts their ambient sounds, so wait for the matching bank.
+    // A resumed story already has a valid camera. Advancing it without
+    // input consumes the first turn and can start Pt2 audio too early.
+    // The first presented view is refreshed after reading the pad.
     auto prime_view = [&] {
         amr::PadSample neutral;
         neutral.dt = 1.f / 60.f;
-        if (!session.tick_pad(neutral)) {
+        if (!resume && !session.tick_pad(neutral)) {
             report(file, "SP01 first tick failed");
             return false;
         }
