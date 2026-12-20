@@ -63,8 +63,10 @@ struct MePad {
         const uint32_t pressed = input.pressed;
         const uint32_t nav = pressed | (stick & ~previous_stick);
         previous_stick = stick;
-        if (pressed & me_key::start) press(MeHudKey::Start);
-        else if (pressed & me_key::select) press(MeHudKey::Select);
+        // DefaultInput GBA_Pause and GBA_InGameMenu are release commands.
+        // Observe quick taps inside the same history without replaying them.
+        if (input.released & me_key::start) press(MeHudKey::Start);
+        else if (input.released & me_key::select) press(MeHudKey::Select);
         else if (was_paused) {
             if (pressed & me_key::cross) {
                 input.menu_consumed |= me_key::cross;

@@ -43,6 +43,7 @@ TEST(me_controls_replay_input_and_bounds) {
     CHECK(!add(0, 3001));
     CHECK(!add(0, 249));
     CHECK(add(me_key::start, 2000));
+    CHECK(add(0, 2000));
     CHECK(add(me_key::cross, 0));
     CHECK(add(me_key::l | me_key::cross | me_key::right, 1000));
     CHECK(add(me_key::r | me_key::left | me_key::circle | me_key::square | me_key::triangle, 1500));
@@ -50,7 +51,7 @@ TEST(me_controls_replay_input_and_bounds) {
     MePadReplay replay;
     CHECK(replay.load(name.c_str()));
     CHECK_EQ(replay.seed(), 0xba987654u);
-    CHECK_EQ(replay.size(), 4u);
+    CHECK_EQ(replay.size(), 5u);
     MePad<Reading> pad;
     MeProfile profile;
     profile.invert_y = true;
@@ -68,6 +69,8 @@ TEST(me_controls_replay_input_and_bounds) {
         });
         return pad.gameplay(dt, paused, before, &profile);
     };
+    CHECK_EQ(step().dt, 1.f / 30.f);
+    CHECK(!paused);
     CHECK_EQ(step().dt, 1.f / 30.f);
     CHECK(paused);
     const auto resume = step();
@@ -95,10 +98,31 @@ TEST(me_controls_replay_input_and_bounds) {
     corrupt(0, 0);      // magic
     corrupt(11, 0xff);  // huge frame count
     corrupt(8, 3);      // excess data
-    corrupt(8, 5);      // truncated payload
+    corrupt(8, 6);      // truncated payload
     corrupt(16, 9);     // physical abort chord
     corrupt(19, 255);   // dt outside simulation range
     std::filesystem::remove(path);
+}
+
+TEST(me_controls_history_preserves_quick_release_and_jump_press) {
+    using namespace amr::vita;
+    MePad<Reading> pad;
+    Reading sample{};
+    const Reading history[] = {{100, 0}, {101, me_key::select}, {102, me_key::l}, {103, 0}};
+    int count = 0;
+    for (int i = 0; i < 3; ++i) {
+        CHECK(pad.input.poll(sample, [&](Reading* out, int n) {
+            const int length = std::min(n, 4);
+            std::copy_n(history, length, out);
+            return length;
+        }));
+        pad.menu(false, [&](MeHudKey key) {
+            CHECK(key == MeHudKey::Select);
+            ++count;
+        });
+        CHECK_EQ(pad.gameplay(1.f / 30, false, false, nullptr).buttons, i == 1 ? uint32_t(MeL1) : 0u);
+    }
+    CHECK_EQ(count, 1);
 }
 
 TEST(me_controls_detect_stationary_footing_changes) {

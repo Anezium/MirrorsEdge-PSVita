@@ -79,7 +79,7 @@ void shape_look_stick(int& rx, int& ry, float sensitivity, bool invert_y);
 template<class Sample>
 struct MeLivePad {
     Sample last{};
-    uint32_t pressed = 0, menu_consumed = 0;
+    uint32_t pressed = 0, released = 0, menu_consumed = 0;
 
     MeLivePad() { neutral(); }
 
@@ -87,7 +87,7 @@ struct MeLivePad {
     bool poll(Sample& pad, Peek peek) {
         Sample history[8]{};
         int n = peek(history, initialized ? 8 : 1);
-        pressed = 0;
+        pressed = released = 0;
         // A tied history has no identifiable newest end. Ask for the
         // current level alone instead of replaying ambiguous old edges.
         if (n > 1 && history[0].timeStamp == history[n - 1].timeStamp)
@@ -110,6 +110,7 @@ struct MeLivePad {
             if (initialized && !newer(next.timeStamp, last.timeStamp) &&
                 !(i == n - 1 && next.timeStamp == last.timeStamp)) continue;
             pressed |= next.buttons & ~last.buttons;
+            released |= last.buttons & ~next.buttons;
             last = next;
             initialized = true;
         }

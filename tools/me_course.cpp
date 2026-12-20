@@ -177,6 +177,7 @@ struct Run {
         hold(.3f);
         prompt("[SELECT]");
         step(me_key::select);
+        step();
         require(hud.state().menu == MeHudMenu::Objectives, "objectives unavailable");
         hold(.36f + .01f * vary(25));
         step(me_key::select);
