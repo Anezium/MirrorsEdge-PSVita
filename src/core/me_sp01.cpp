@@ -17,6 +17,7 @@
 #include "kismet.h"
 #include "me_placement.h"
 #include "me_matinee.h"
+#include "me_navigation.h"
 #include "natives_engine.h"
 #include "props.h"
 #include "ue_math.h"
@@ -79,10 +80,6 @@ void td_template_get_class_from_name(Vm& vm, Frame& f, Object*, uint8_t* result)
     if (result) std::memcpy(result, &value, sizeof value);
 }
 
-// TdAIController's cooked base declarations have no parameter byte-code and
-// the PC native lookup entries for these anchor hooks are null. Retail calls
-// therefore fall through the empty native body; preserve that no-op instead
-// of inventing anchor behaviour the base class does not have.
 void empty_no_parm_native(Vm& vm, Frame& f, Object*, uint8_t*) {
     vm.finish(f);
 }
@@ -281,14 +278,17 @@ void td_pawn_can_drop_weapon(Vm& vm, Frame& f, Object*, uint8_t* result) {
     if (result) put_bool(result, true);
 }
 
-// TdBotPawn.SetAnchor is the native anchor setter; retail assigns the pawn's
-// navigation anchor and snaps it onto the node. Anchors are not path-followed
-// in this runtime, but the assignment itself is scripted state the combat
-// reset logic depends on.
 void td_bot_set_anchor(Vm& vm, Frame& f, Object* self, uint8_t*) {
     Object* anchor = vm.get_object(f);
     vm.finish(f);
-    vm.world->set_object(self, "Anchor", anchor);
+    me_set_bot_anchor(*vm.world, self, anchor);
+}
+
+template<bool update>
+void td_ai_best_anchor(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    if (update && vm.world->get_bool(self, "scriptingActivated")) return;
+    me_find_bot_anchor(*vm.world, self);
 }
 
 // AITeam holds one controller per member. The script callback on the
@@ -594,8 +594,8 @@ void register_bot_natives(Vm& vm) {
         // No native AI timeline is allocated here. Let Destroyed continue
         // through the scripted manager, team and cover-controller cleanup.
         {"TdGame.TdAIController.RemoveFromTimeline", empty_no_parm_native},
-        {"TdGame.TdAIController.SetBestAnchor", empty_no_parm_native},
-        {"TdGame.TdAIController.UpdateAnchor", empty_no_parm_native},
+        {"TdGame.TdAIController.SetBestAnchor", td_ai_best_anchor<false>},
+        {"TdGame.TdAIController.UpdateAnchor", td_ai_best_anchor<true>},
         {"TdGame.TdAIController.SetMoveTarget", td_ai_set_move_target},
         {"TdGame.TdAIController.IsWalkingToNode", td_ai_is_walking_to_node},
         {"TdGame.TdWeapon.LOINotify", td_weapon_loi_notify},

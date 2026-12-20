@@ -1338,9 +1338,12 @@ void td_ai_pre_super_tick(Vm& vm, Frame& f, Object* controller, uint8_t*) {
     vm.get_float(f);
     vm.finish(f);
     if (!vm.world) return;
-    // PC 0x011ea140 additionally ticks the two focus handlers and re-caches
-    // firing-position state; those objects are script-driven here, so the
-    // measurable part is the combat-distance refresh before movement runs.
+    // 011EA140 refreshes an absent navigation anchor before motion,
+    // respecting both the immobility and scripted-movement gates.
+    auto& w = *vm.world;
+    if (auto* pawn = w.get_object(controller, "Pawn");
+        pawn && !w.get_bool(controller, "bIsImmobile") && !w.get_object(pawn, "Anchor"))
+        w.event(controller, "UpdateAnchor");
     update_enemy_vectors(*vm.world, controller);
 }
 

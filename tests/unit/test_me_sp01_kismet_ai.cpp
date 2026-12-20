@@ -278,7 +278,21 @@ TEST(me_sp01_td_factory_reuses_pawn_controller_and_inventory) {
     CHECK_EQ(num, count(manager, "PathfindingData"));
     CHECK(num >= 2);
     const size_t pairs = k.spawned().size();
+    PadSample pad;
+    pad.dt = 1.f / 30;
+    for (int i = 0; i < 3; ++i) CHECK(session.tick(pad));
+    auto* before = node(7695);
+    CHECK(before && w.get_object(a, "Anchor") == before && w.get_object(before, "AnchoredPawn") == a);
+    CHECK_EQ(read_int_prop(w, a, "LastAnchorNetworkId"), 131078);
     CHECK(spawn(8168, 8415) == a);
+    for (int i = 0; i < 3; ++i) CHECK(session.tick(pad));
+    auto* after = node(7656);
+    CHECK(!w.get_object(before, "AnchoredPawn") && w.get_float(before, "LastAnchoredPawnTime") > 0.f);
+    CHECK(after && w.get_object(a, "Anchor") == after && w.get_object(after, "AnchoredPawn") == a);
+    CHECK_EQ(read_int_prop(w, a, "LastAnchorNetworkId"), 65537);
+    CHECK(w.get_object(a, "LastAnchor") == after && w.get_float(a, "LastValidAnchorTime") > 0.f);
+    CHECK(w.get_object(manager, "PlayerNavigationPoint"));
+    CHECK(w.get_object(manager, "CurrentNavPointToCheck"));
     CHECK(!output(8449));
     CHECK(output(8463) == b);
     CHECK_EQ(k.spawned().size(), pairs);
@@ -296,6 +310,17 @@ TEST(me_sp01_td_factory_reuses_pawn_controller_and_inventory) {
     CHECK(w.get_object(new_team, "Leader") == ctrl);
     CHECK_EQ(count(new_team, "Members"), 1);
     CHECK(std::fabs(w.get_vec(a, "Location").x + 19568.f) < 1.f);
+
+    // A scripted controller can release its point without losing the
+    // last valid anchor. PreSuperTick must leave it alone until release.
+    w.set_bool(ctrl, "scriptingActivated", true);
+    CHECK(w.call_with_object(a, names().make("SetAnchor"), nullptr, "SetAnchor"));
+    CHECK(session.tick(pad));
+    CHECK(!w.get_object(a, "Anchor") && !w.get_object(after, "AnchoredPawn"));
+    CHECK(w.get_object(a, "LastAnchor") == after);
+    w.set_bool(ctrl, "scriptingActivated", false);
+    CHECK(session.tick(pad));
+    CHECK(w.get_object(a, "Anchor") == after);
 
     // RecycleBot's dead branch restores health without a second death
     // callback. A health check in the native candidate filter would skip it.

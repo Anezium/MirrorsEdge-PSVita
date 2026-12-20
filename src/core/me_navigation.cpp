@@ -1,9 +1,15 @@
 #include "me_navigation.h"
 
+#include "actor_collision.h"
 #include "linker.h"
+#include "movement.h"
+#include "particle_source.h"
 #include "world.h"
 
 #include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstring>
 #include <cstdint>
 
 namespace amr {
@@ -92,5 +98,95 @@ void me_unlink_navigation(World& w, const std::unordered_set<Object*>& removed) 
         }
         p = next;
     }
+}
+
+// TdBotPawn::SetAnchor (01232810) saves the full network id before the
+// engine updates ownership (00F2E0D0). A release preserves the last valid
+// point for the next search and does not move either actor.
+void me_set_bot_anchor(World& w, Object* pawn, Object* node) {
+    const float now = w.get_float(w.world_info(), "TimeSeconds");
+    auto* old = w.get_object(pawn, "Anchor");
+    if (old && w.get_object(old, "AnchoredPawn") == pawn) {
+        w.set_object(old, "AnchoredPawn", nullptr);
+        w.set_float(old, "LastAnchoredPawnTime", now);
+    }
+    w.set_object(pawn, "Anchor", node);
+    if (!node) return;
+    if (auto* p = w.prop_of(pawn, "LastAnchorNetworkId"); p && p->pk == PropKind::Int) {
+        const auto id = apt::property(node, "NetworkID").as<int32_t>(PropKind::Int);
+        std::memcpy(pawn->props + p->offset, &id, sizeof id);
+    }
+    w.set_object(pawn, "LastAnchor", node);
+    w.set_float(pawn, "LastValidAnchorTime", now);
+    w.set_object(node, "AnchoredPawn", pawn);
+}
+
+namespace {
+bool clear_to_node(Object* pawn, Vec3 from, Vec3 to, float from_height, float to_height) {
+    auto* geometry = collision_world();
+    if (!geometry) return false;
+    ActorLineTrace policy{pawn, ActorTraceTargets::World};
+    policy.flags = 0x2286;
+    auto query = policy.geometry_query();
+    const auto filter = blocking_volume_trace_filter(pawn, policy.flags);
+    query.filter = &filter;
+    SweepHit hit;
+    auto clear = [&] {
+        return !geometry->line_trace(from, to, {}, &hit, nullptr, -2.f, false, SweepContact::Any, &query);
+    };
+    if (clear()) return true;
+    from.z += from_height;
+    to.z += to_height;
+    return clear();
+}
+
+// 011E7F00 requests a start anchor at the pawn's own position. Use the
+// linked nodes for the local-overlap and nearby point portions of 00FB2340.
+// A sight line alone is insufficient to jump the actor across a gap, so
+// acquisition changes only the anchor and never the pawn transform.
+Object* bot_start_point(World& w, Object* pawn) {
+    const auto shape = actor_shape(w, pawn);
+    const Vec3 loc = w.get_vec(pawn, "Location");
+    const auto v = w.get_vec(pawn, "Velocity");
+    const bool slow = v.x*v.x + v.y*v.y <= 310.f * 310.f;
+    struct Candidate { Object* point; int distance_sq; };
+    std::array<Candidate, 32> nearest;
+    size_t count = 0;
+    for (auto* node = w.get_object(w.world_info(), "NavigationPointList"); node;
+         node = w.get_object(node, "nextNavigationPoint")) {
+        const Vec3 n = w.get_vec(node, "Location");
+        const float dx = n.x-loc.x, dy = n.y-loc.y, dz = n.z-loc.z;
+        const float d2 = dx*dx + dy*dy + dz*dz;
+        if (!(d2 <= 1200.f * 1200.f) || !w.is_live(node) || w.get_bool(node, "bBlocked") ||
+            w.get_bool(node, "bDestinationOnly")) continue;
+        // Stationary spawns on a PathNode share its XY but differ in
+        // centre height by the difference in the two capsule heights.
+        if (slow && dx*dx + dy*dy <= shape.half_extent.x * shape.half_extent.x &&
+            std::fabs(dz) <= shape.half_extent.z) return node;
+        const auto dist = int(d2);
+        size_t i = count;
+        while (i && dist < nearest[i - 1].distance_sq) {
+            if (i < nearest.size()) nearest[i] = nearest[i - 1];
+            --i;
+        }
+        if (i < nearest.size()) {
+            nearest[i] = {node, dist};
+            if (count < nearest.size()) ++count;
+        }
+    }
+    // 00FB0540 tries the centre ray, then a ray between the two tops.
+    for (size_t i = 0; i < count; ++i) {
+        auto* node = nearest[i].point;
+        if (clear_to_node(pawn, loc, w.get_vec(node, "Location"), shape.half_extent.z,
+                          actor_shape(w, node).half_extent.z)) return node;
+    }
+    return nullptr;
+}
+}  // namespace
+
+void me_find_bot_anchor(World& w, Object* controller) {
+    auto* pawn = w.get_object(controller, "Pawn");
+    if (!w.is_live(pawn)) return;
+    me_set_bot_anchor(w, pawn, bot_start_point(w, pawn));
 }
 }  // namespace amr
