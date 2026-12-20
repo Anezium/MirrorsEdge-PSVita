@@ -336,11 +336,18 @@ std::string audio_cue_tree(const AudioCueInfo& cue, const AudioInventory& inv);
 // Sorted, immutable index. Payloads stay on disk until requested.
 class AudioBank {
 public:
+    AudioBank() = default;
+    // Row keys and field pointers refer directly to index_.
+    AudioBank(const AudioBank&) = delete;
+    AudioBank& operator=(const AudioBank&) = delete;
+    AudioBank(AudioBank&&) = delete;
+    AudioBank& operator=(AudioBank&&) = delete;
     static std::shared_ptr<AudioBank> open(const std::string& path, std::string& error);
     size_t size() const { return waves_.size(); }
     bool find(std::string_view key, AudioAsset* out = nullptr) const;
     bool cue(std::string_view label, std::vector<std::string>& keys) const;
-    bool read(const AudioAsset& asset, std::vector<uint8_t>& data) const;
+    bool read(const AudioAsset& asset, std::vector<uint8_t>& data,
+              const std::function<bool()>& cancelled = {}) const;
 private:
     struct Row { std::string_view key; const uint8_t* fields; };
     std::vector<uint8_t> index_;
@@ -354,6 +361,7 @@ private:
 bool audio_write_bank(const std::string& path, const std::vector<AudioAsset>& waves,
                       const std::vector<AudioCueInfo>& cues, const std::vector<uint8_t>& data);
 void audio_cook_channels(AudioWaveInfo& wave, std::vector<int16_t>& pcm);
+void resample_mono(AudioWaveInfo& wave, std::vector<int16_t>& pcm);
 #endif
 
 }  // namespace amr

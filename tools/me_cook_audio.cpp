@@ -92,50 +92,6 @@ struct Totals {
     std::map<std::pair<int, int>, int> formats;
 };
 
-// Offline 24 kHz voice/effect profile. A windowed sinc low pass before
-// decimation keeps high frequency content from aliasing into the voice band.
-void resample_mono(AudioWaveInfo& w, std::vector<int16_t>& pcm) {
-    constexpr int target = 24000, radius = 24, phases = 320;
-    constexpr double pi = 3.141592653589793;
-    if (w.channels != 1 || w.sample_rate == target ||
-        (w.category != "sfx" && w.category != "dialogue")) return;
-    const double cutoff = 0.94 * std::min(1., double(target) / w.sample_rate);
-    static std::map<int, std::vector<float>> tables;
-    auto& taps = tables[w.sample_rate];
-    if (taps.empty()) {
-        for (int j = 0; j < phases; ++j) {
-            double sum = 0;
-            for (int k = 1-radius; k <= radius; ++k) {
-                const double x = pi * (k - double(j)/phases);
-                const double sinc = x == 0 ? cutoff : std::sin(x*cutoff)/x;
-                const double tap = sinc * (0.5 + 0.5 * std::cos(x/radius));
-                taps.push_back(float(tap));
-                sum += tap;
-            }
-            for (size_t i = taps.size()-2*radius; i < taps.size(); ++i) taps[i] /= sum;
-        }
-    }
-    const auto scale = [&](uint32_t n) {
-        return uint32_t((uint64_t(n)*target + w.sample_rate/2) / w.sample_rate);
-    };
-    std::vector<int16_t> dst(std::max(1u, scale(w.pcm_frames)));
-    for (size_t i = 0; i < dst.size(); ++i) {
-        const uint64_t t = i * w.sample_rate;
-        const int base = int(t / target);
-        const auto* tap = taps.data() + (t % target * phases / target) * 2 * radius;
-        double sample = 0;
-        for (int k = 1-radius; k <= radius; ++k)
-            sample += *tap++ * pcm[std::clamp(base+k, 0, int(pcm.size())-1)];
-        dst[i] = int16_t(std::clamp(std::lround(sample), -32768L, 32767L));
-    }
-    const auto end = scale(w.xma.loop_begin + w.xma.loop_length);
-    w.xma.loop_begin = scale(w.xma.loop_begin);
-    w.xma.loop_length = end - w.xma.loop_begin;
-    w.sample_rate = target;
-    w.pcm_frames = uint32_t(dst.size());
-    pcm.swap(dst);
-}
-
 Totals convert(const fs::path& dir, const Linker& lk, AudioInventory& inv, const Options& options) {
     fs::create_directories(dir);
     std::vector<AudioAsset> rows;
@@ -174,6 +130,8 @@ Totals convert(const fs::path& dir, const Linker& lk, AudioInventory& inv, const
             std::snprintf(relative, sizeof relative, "files/%03zu/%03zu.ima", id / 128, id % 128);
             file = relative;
             if (options.packed) {
+                require(payload.size() <= INT32_MAX && data.size() <= INT32_MAX - payload.size(),
+                        "VAP1 payload exceeds 2 GiB limit");
                 offsets[file] = uint32_t(payload.size());
                 payload.insert(payload.end(), data.begin(), data.end());
             } else {

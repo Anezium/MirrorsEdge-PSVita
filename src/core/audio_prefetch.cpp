@@ -2,7 +2,7 @@
 #include "audio_data.h"
 
 #include <algorithm>
-#include <array>
+#include <set>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -23,9 +23,6 @@ namespace amr {
 namespace {
 
 constexpr uint32_t kMaxBytes = 10 * 1024 * 1024;
-// Zone 0 includes music, wind, vehicle packs and randomized footsteps.
-// Its measured working set is ~14 MiB. Keep legacy W1's 10 MiB cap separate.
-constexpr uint32_t kMaxBankWarm = 16 * 1024 * 1024;
 constexpr size_t kMaxFiles = 32;
 constexpr size_t kMaxPlan = 6144;
 constexpr size_t kReadBlock = 64 * 1024;
@@ -53,7 +50,7 @@ struct AudioPrefetch::Impl {
     std::vector<Entry> entries{kMaxFiles};
     std::shared_ptr<AudioBank> bank;
     std::vector<AudioAsset> assets;
-    uint32_t reserved = 0;
+    std::atomic<uint32_t> reserved{0};
     size_t count = 0;
     uint32_t bytes = 0, hits = 0, hit_bytes = 0, misses = 0, discarded = 0;
     std::atomic<uint32_t> invalid{0}, elapsed_ms{0};
@@ -119,19 +116,37 @@ struct AudioPrefetch::Impl {
                sha256_hex(hash.digest()) == entry.hash;
     }
 
+    // Only the transition out of Pending/Ready releases a reservation.
+    // An Invalid entry has already been charged back by the worker.
+    State close(Entry& e) {
+        const auto old = e.state.exchange(State::Closed, std::memory_order_acq_rel);
+        if (bank && (old == State::Pending || old == State::Ready))
+            reserved.fetch_sub(e.size, std::memory_order_relaxed);
+        return old;
+    }
+
     void run() {
         const auto start = std::chrono::steady_clock::now();
         for (size_t i = 0; i < count; ++i) {
             Entry& e = entries[i];
-            if (e.state.load(std::memory_order_acquire) != State::Pending) continue;
+            auto cancelled = [&e] { return e.state.load(std::memory_order_acquire) != State::Pending; };
+            if (cancelled()) {
+                std::vector<uint8_t>().swap(e.data);
+                continue;
+            }
             bool ok = false;
-            try { ok = bank ? bank->read(assets[i], e.data) : read(e); } catch (...) { /* Fall back to the original loader. */ }
+            try {
+                ok = bank ? bank->read(assets[i], e.data, cancelled) : read(e);
+            } catch (...) { /* Fall back to the original loader. */ }
             State expected = State::Pending;
             // Only a successful release transfers ownership of data. If a
             // request arrived during I/O the consumer closed the slot already.
             if (e.state.compare_exchange_strong(expected, ok ? State::Ready : State::Invalid,
                                                 std::memory_order_release) && ok) continue;
-            if (expected == State::Pending) ++invalid;
+            if (expected == State::Pending) {
+                if (bank) reserved.fetch_sub(e.size, std::memory_order_relaxed);
+                ++invalid;
+            }
             std::vector<uint8_t>().swap(e.data);
         }
         const auto elapsed = std::chrono::steady_clock::now() - start;
@@ -194,12 +209,13 @@ std::shared_ptr<AudioPrefetch> AudioPrefetch::start_bank(std::shared_ptr<AudioBa
         impl->bank = std::move(bank);
         impl->assets = std::move(assets);
         impl->entries = std::vector<Entry>(impl->assets.size());
+        std::set<std::string> keys;
         for (const auto& a : impl->assets) {
-            if (a.bytes > kMaxBankWarm - impl->bytes) return {};
+            if (!a.bytes || a.bytes > kMaxBankWarm - impl->bytes || !keys.insert(a.key()).second)
+                return {};
             auto& e = impl->entries[impl->count++];
             e.path = a.key();
             e.size = a.bytes;
-            e.data.reserve(e.size);
             impl->bytes += e.size;
         }
         impl->reserved = impl->bytes;
@@ -210,15 +226,23 @@ std::shared_ptr<AudioPrefetch> AudioPrefetch::start_bank(std::shared_ptr<AudioBa
     }
 }
 
-uint32_t AudioPrefetch::reserved() const { return impl_->reserved; }
+uint32_t AudioPrefetch::reserved() const { return impl_->reserved.load(std::memory_order_relaxed); }
+
+bool AudioPrefetch::contains(const std::string& path) const {
+    for (size_t i = 0; i < impl_->count; ++i) {
+        const auto& e = impl_->entries[i];
+        if (e.path != path) continue;
+        const auto state = e.state.load(std::memory_order_acquire);
+        return state == State::Pending || state == State::Ready;
+    }
+    return false;
+}
 
 bool AudioPrefetch::take(const std::string& path, uint32_t bytes, std::vector<uint8_t>& output) {
     for (size_t i = 0; i < impl_->count; ++i) {
         Entry& e = impl_->entries[i];
         if (e.path != path) continue;
-        const auto state = e.state.exchange(State::Closed, std::memory_order_acq_rel);
-        if (impl_->bank && state != State::Closed) impl_->reserved -= e.size;
-        if (state == State::Ready) {
+        if (impl_->close(e) == State::Ready) {
             if (e.size == bytes) {
                 output = std::move(e.data);
                 ++impl_->hits;
@@ -236,7 +260,7 @@ bool AudioPrefetch::take(const std::string& path, uint32_t bytes, std::vector<ui
 void AudioPrefetch::discard() {
     for (size_t i = 0; i < impl_->count; ++i) {
         Entry& e = impl_->entries[i];
-        if (e.state.exchange(State::Closed, std::memory_order_acq_rel) == State::Ready) {
+        if (impl_->close(e) == State::Ready) {
             ++impl_->discarded;
             std::vector<uint8_t>().swap(e.data);
         }

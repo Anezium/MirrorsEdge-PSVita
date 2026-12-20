@@ -933,6 +933,7 @@ void AudioMixer::flush_output() {
 }
 
 void AudioMixer::shutdown_output() {
+    warm_.reset();
     if (!output_) return;
     output_->shutdown();
 #ifdef __vita__
@@ -2126,6 +2127,12 @@ void AudioRuntime::stop_binding(uint32_t instance, bool stopped) {
     ++stats_.stops;
 }
 
+namespace {
+void retire_warm_plan(std::shared_ptr<AudioPrefetch>& plan) {
+    if (plan && plan->finished() && !plan->reserved()) plan.reset();
+}
+}  // namespace
+
 bool AudioRuntime::load_encoded(const AudioAsset& asset) {
     if (asset.codec != "ima") return true;
     if (loaded_assets_.count(asset.key())) return true;
@@ -2133,7 +2140,9 @@ bool AudioRuntime::load_encoded(const AudioAsset& asset) {
     const auto reads = options_.startup_reads.lock();
     if (mixer_.bank_) {
         auto& warm = mixer_.warm_;
-        if ((!warm || !warm->take(asset.key(), asset.bytes, bytes)) && !mixer_.bank_->read(asset, bytes)) {
+        const bool hit = warm && warm->take(asset.key(), asset.bytes, bytes);
+        retire_warm_plan(warm);
+        if (!hit && !mixer_.bank_->read(asset, bytes)) {
             ++stats_.errors;
             return false;
         }
@@ -2419,6 +2428,7 @@ void AudioRuntime::set_listener(const Vec3& position, float yaw, float pitch) {
 }
 
 void AudioRuntime::tick(float dt, bool paused) {
+    retire_warm_plan(mixer_.warm_);
     if (!ready_) {
         if (auto reads = options_.startup_reads.lock()) reads->discard();
         options_.startup_reads.reset();
@@ -2560,16 +2570,31 @@ void AudioRuntime::preload_optional_cues(std::set<std::string> labels) {
         }
         std::sort(keys.begin(), keys.end());
         keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
+        auto& warm = mixer_.warm_;
+        retire_warm_plan(warm);
         std::vector<AudioAsset> plan;
-        for (const auto& key : keys)
-            if (!loaded_assets_.count(key))
-                if (auto* a = asset_by_key(key)) plan.push_back(*a);
-        if (options_.threaded && !mixer_.warm_) {
-            // Complete short effects first. Concurrent first use can take
-            // over a pending read without blocking the audio worker.
-            std::sort(plan.begin(), plan.end(), [](const auto& a, const auto& b) { return a.bytes < b.bytes; });
-            mixer_.warm_ = AudioPrefetch::start_bank(mixer_.bank_, plan);
-            if (mixer_.warm_) return;
+        for (const auto& key : keys) {
+            if (loaded_assets_.count(key) || (warm && warm->contains(key))) continue;
+            if (auto* a = asset_by_key(key)) plan.push_back(*a);
+        }
+        // Apply the same budget to background reads, a second checkpoint
+        // plan and inline fallback. Leave the overflow for actual playback.
+        std::stable_sort(plan.begin(), plan.end(), [](const auto& a, const auto& b) {
+            return a.bytes < b.bytes;
+        });
+        constexpr size_t limit = AudioPrefetch::kMaxBankWarm;
+        size_t remaining = limit - std::min(limit, mixer_.encoded_bytes());
+        size_t count = 0;
+        for (const auto& a : plan) {
+            if (a.bytes > remaining) break;
+            remaining -= a.bytes;
+            ++count;
+        }
+        if (!count) return;
+        plan.resize(count);
+        if (options_.threaded && !warm) {
+            warm = AudioPrefetch::start_bank(mixer_.bank_, plan);
+            if (warm) return;
         }
         for (const auto& a : plan) load_encoded(a);
         return;

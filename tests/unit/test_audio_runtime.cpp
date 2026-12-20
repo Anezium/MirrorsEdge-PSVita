@@ -1012,3 +1012,36 @@ TEST(audio_runtime_idle_refill_advances_only_renderer_and_flush_quiesces) {
     CHECK_EQ(mixer.stats().frames, 3200u);
     mixer.shutdown_output();
 }
+
+TEST(audio_runtime_mono_24khz_ima_interpolates_across_blocks_and_repeats_loop) {
+    const auto pcm = block_constants({12000, -8000, 4000}, 1);
+    auto asset = make_asset("Test", "Loop", 24000, 1, 1536);
+    asset.loop_begin = 512;
+    asset.loop_length = 1024;
+    std::vector<uint8_t> bytes;
+    CHECK(ima_encode(pcm.data(), asset.frames, 1, &bytes));
+    AudioMixer mixer;
+    mixer.add_asset(asset, std::move(bytes));
+    AudioPlan plan;
+    plan.leaves.push_back(leaf_for(asset));
+    plan.leaves[0].loop_count = 2;
+    const auto id = mixer.play(plan, "loop", "Default", nullptr);
+    CHECK(id != 0);
+    mixer.tick(.11f);
+    CHECK(!mixer.playing(id));
+    const auto& out = mixer.block();
+    CHECK(out.size() >= 5121 * 2);
+    if (out.size() < 5121 * 2) return;
+    for (int channel : {0, 1}) {
+        auto expected = [&](int sample) {
+            const float angle = float(kPi) * .25f;
+            return audio_float_to_s16((sample / 32768.f) * (channel ? std::sin(angle) : std::cos(angle)));
+        };
+        CHECK_EQ(out[2 * 1023 + channel], expected(2000));
+        CHECK_EQ(out[2 * 1024 + channel], expected(-8000));
+        CHECK_EQ(out[2 * 2047 + channel], expected(-2000));
+        CHECK_EQ(out[2 * 2048 + channel], expected(4000));
+        CHECK_EQ(out[2 * 5120 + channel], 0);
+    }
+    CHECK(std::equal(out.begin() + 2 * 1024, out.begin() + 2 * 3072, out.begin() + 2 * 3072));
+}

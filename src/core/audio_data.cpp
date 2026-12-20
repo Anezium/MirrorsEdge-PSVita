@@ -1369,9 +1369,6 @@ struct AudioBank::Stream {
         return fd >= 0;
     }
     int64_t size() const { return sceIoLseek(fd, 0, SCE_SEEK_END); }
-    bool read(void* data, uint32_t n, uint32_t at) const {
-        return sceIoPread(fd, data, n, at) == int(n);
-    }
 #else
     int fd = -1;
     ~Stream() { if (fd >= 0) close(fd); }
@@ -1381,10 +1378,22 @@ struct AudioBank::Stream {
         return fd >= 0;
     }
     int64_t size() const { return lseek(fd, 0, SEEK_END); }
-    bool read(void* data, uint32_t n, uint32_t at) const {
-        return pread(fd, data, n, at) == n;
-    }
 #endif
+    bool read(uint8_t* data, uint32_t n, uint32_t at) const {
+        while (n) {
+#ifdef __vita__
+            const auto got = sceIoPread(fd, data, n, at);
+#else
+            const auto got = pread(fd, data, n, at);
+            if (got < 0 && errno == EINTR) continue;
+#endif
+            if (got <= 0 || uint32_t(got) > n) return false;
+            data += got;
+            at += uint32_t(got);
+            n -= uint32_t(got);
+        }
+        return true;
+    }
 };
 
 std::shared_ptr<AudioBank> AudioBank::open(const std::string& path, std::string& error) {
@@ -1421,7 +1430,7 @@ std::shared_ptr<AudioBank> AudioBank::open(const std::string& path, std::string&
         if (end - p < 4) return {};
         const auto len = word(p);
         p += 4;
-        if (!len || len > 1024 || end - p < len) return {};
+        if (!len || len > 1024 || size_t(end - p) < len) return {};
         std::string_view key(reinterpret_cast<const char*>(p), len);
         p += len;
         auto& rows = i < waves ? bank->waves_ : bank->cues_;
@@ -1444,7 +1453,7 @@ std::shared_ptr<AudioBank> AudioBank::open(const std::string& path, std::string&
             if (end - p < 4) return {};
             const auto count = word(p);
             p += 4;
-            if (count > waves || end - p < 4 * count) return {};
+            if (count > waves || size_t(end - p) < 4 * count) return {};
             for (uint32_t j = 0; j < count; ++j, p += 4)
                 if (word(p) >= waves) return {};
         }
@@ -1464,6 +1473,7 @@ bool AudioBank::find(std::string_view key, AudioAsset* out) const {
     out->package = key.substr(0, bar);
     out->object = key.substr(bar + 1);
     out->codec = "ima";
+    out->file.clear();
     out->offset = word(p);
     out->bytes = word(p+4);
     out->crc = word(p+8);
@@ -1488,24 +1498,34 @@ bool AudioBank::cue(std::string_view label, std::vector<std::string>& keys) cons
     return true;
 }
 
-bool AudioBank::read(const AudioAsset& a, std::vector<uint8_t>& data) const {
+bool AudioBank::read(const AudioAsset& a, std::vector<uint8_t>& data,
+                     const std::function<bool()>& cancelled) const {
+    data.clear();
     if (!stream_ || !a.bytes || a.bytes > max_wave || a.offset > stream_->payload_bytes ||
         a.bytes > stream_->payload_bytes - a.offset) return false;
-    data.resize(a.bytes);
+    // Keep partial or corrupt samples private. Dropping the temporary
+    // also releases the allocation when the prefetch owner cancels a wave.
+    std::vector<uint8_t> buffer;
     uint32_t crc = 0;
     for (uint32_t pos = 0; pos < a.bytes;) {
+        if (cancelled && cancelled()) return false;
         const auto n = std::min(65536u, a.bytes - pos);
-        if (!stream_->read(data.data() + pos, n, stream_->payload_offset + a.offset + pos))
+        if (!pos) buffer.reserve(a.bytes);
+        buffer.resize(pos + n);
+        if (!stream_->read(buffer.data() + pos, n, stream_->payload_offset + a.offset + pos))
             return false;
-        crc = body_blob_crc32(data.data() + pos, n, crc);
+        crc = body_blob_crc32(buffer.data() + pos, n, crc);
         pos += n;
     }
-    return crc == a.crc;
+    if (crc != a.crc) return false;
+    data.swap(buffer);
+    return true;
 }
 
 #ifndef __vita__
 bool audio_write_bank(const std::string& path, const std::vector<AudioAsset>& waves,
                       const std::vector<AudioCueInfo>& cues, const std::vector<uint8_t>& data) {
+    if (waves.empty()) return false;
     std::map<std::string, size_t> order;
     for (size_t i = 0; i < waves.size(); ++i)
         if (!order.emplace(waves[i].key(), i).second) return false;
@@ -1565,12 +1585,59 @@ bool audio_write_bank(const std::string& path, const std::vector<AudioAsset>& wa
     return bool(out);
 }
 
-void audio_cook_channels(AudioWaveInfo& w, std::vector<int16_t>& pcm) {
-    if (w.channels != 2 || (w.category != "sfx" && w.category != "dialogue")) return;
+static bool voice_or_effect(const AudioWaveInfo& w) {
+    if (w.category != "sfx" && w.category != "dialogue") return false;
     // Some unreferenced forced exports have no group and default to SFX.
     const auto name = NameTable::lower(w.path);
-    if (name.rfind("a_ambience_", 0) == 0 || name.rfind("a_m_", 0) == 0 ||
-        name.find(".music.") != std::string::npos) return;
+    return name.rfind("a_ambience_", 0) != 0 && name.rfind("a_m_", 0) != 0 &&
+           name.find(".music.") == std::string::npos;
+}
+
+// Offline 24 kHz voice/effect profile. A windowed sinc low pass before
+// decimation keeps high frequency content from aliasing into the voice band.
+void resample_mono(AudioWaveInfo& w, std::vector<int16_t>& pcm) {
+    constexpr int target = 24000, radius = 24, phases = 320;
+    constexpr double pi = 3.141592653589793;
+    if (w.channels != 1 || w.sample_rate <= target || !voice_or_effect(w)) return;
+    const double cutoff = 0.94 * std::min(1., double(target) / w.sample_rate);
+    static std::map<int, std::vector<float>> tables;
+    auto& taps = tables[w.sample_rate];
+    if (taps.empty()) {
+        for (int j = 0; j < phases; ++j) {
+            double sum = 0;
+            for (int k = 1-radius; k <= radius; ++k) {
+                const double x = pi * (k - double(j)/phases);
+                const double sinc = x == 0 ? cutoff : std::sin(x*cutoff)/x;
+                const double tap = sinc * (0.5 + 0.5 * std::cos(x/radius));
+                taps.push_back(float(tap));
+                sum += tap;
+            }
+            for (size_t i = taps.size()-2*radius; i < taps.size(); ++i) taps[i] /= sum;
+        }
+    }
+    const auto scale = [&](uint32_t n) {
+        return uint32_t((uint64_t(n)*target + w.sample_rate/2) / w.sample_rate);
+    };
+    std::vector<int16_t> dst(std::max(1u, scale(w.pcm_frames)));
+    for (size_t i = 0; i < dst.size(); ++i) {
+        const uint64_t t = uint64_t(i) * w.sample_rate;
+        const int base = int(t / target);
+        const auto* tap = taps.data() + (t % target * phases / target) * 2 * radius;
+        double sample = 0;
+        for (int k = 1-radius; k <= radius; ++k)
+            sample += *tap++ * pcm[std::clamp(base+k, 0, int(pcm.size())-1)];
+        dst[i] = int16_t(std::clamp(std::lround(sample), -32768L, 32767L));
+    }
+    const auto end = scale(w.xma.loop_begin + w.xma.loop_length);
+    w.xma.loop_begin = scale(w.xma.loop_begin);
+    w.xma.loop_length = end - w.xma.loop_begin;
+    w.sample_rate = target;
+    w.pcm_frames = uint32_t(dst.size());
+    pcm.swap(dst);
+}
+
+void audio_cook_channels(AudioWaveInfo& w, std::vector<int16_t>& pcm) {
+    if (w.channels != 2 || !voice_or_effect(w)) return;
     for (size_t i = 0; i < pcm.size()/2; ++i)
         pcm[i] = int16_t((int32_t(pcm[2*i]) + pcm[2*i+1]) / 2);
     pcm.resize(pcm.size()/2);
