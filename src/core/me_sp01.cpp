@@ -731,6 +731,7 @@ void boot(MeRuntime& rt, const std::string& data, const std::string& plain,
     const auto io_before = io_counters();
     (void)take_native_export_errors();  // drop any previous runtime's leftovers
     if (!load_pc_config(data + "/game", language, &rt.config, &why)) throw std::runtime_error(why);
+    const auto open_begin = activation_clock();
     for (const auto& name : packages(levels)) {
         auto p = Package::load_file(plain + "/" + name + ".upk", Package::Mode::kStream, &why);
         if (!p && (name == "TdSharedContent" || name == "TdSpContent"))
@@ -738,7 +739,9 @@ void boot(MeRuntime& rt, const std::string& data, const std::string& plain,
         if (!p || !p->summary().is_me()) throw std::runtime_error(name + ": expected v536/43 " + why);
         lk.add_package(std::move(p));
     }
+    const auto link_begin = activation_clock();
     const bool linked = lk.link();
+    const auto instantiate_begin = activation_clock();
     const auto& s = lk.stats();
     if (!lk.errors().empty()) throw std::runtime_error(lk.errors().front());
     if (!linked || lk.profile() != GameProfile::MirrorsEdge || s.imports_unresolved ||
@@ -746,6 +749,7 @@ void boot(MeRuntime& rt, const std::string& data, const std::string& plain,
         throw std::runtime_error("incomplete Edge link");
     auto& st = rt.instances;
     const bool built = instantiate_all(lk, &st, [&] { rt.applied = apply_config(lk, rt.config, rt.config); });
+    const auto instantiated = activation_clock();
     if (!st.errors.empty()) throw std::runtime_error(st.errors.front());
     if (!built || st.failures || st.cdos != s.classes || st.tags_failed || st.size_mismatch ||
         st.unknown_props || st.bad_array_index || st.unsupported_props || st.enum_value_missing ||
@@ -766,6 +770,10 @@ void boot(MeRuntime& rt, const std::string& data, const std::string& plain,
     boot_log(data, "amb1=" + to_string(blobs.used) + "/" + to_string(lk.packages().size()) +
                    " bodies=" + to_string(blobs.bodies) + " misses=" + misses +
                    " link_instances_ms=" + to_string((activation_clock() - begin) / 1000) +
+                   " config_us=" + to_string(open_begin - begin) +
+                   " open_us=" + to_string(link_begin - open_begin) +
+                   " link_us=" + to_string(instantiate_begin - link_begin) +
+                   " instantiate_us=" + to_string(instantiated - instantiate_begin) +
                    " reads=" + to_string(io.reads) + " disk_bytes=" + to_string(io.disk_bytes) +
                    " read_ms=" + to_string(io.read_us / 1000));
 }
@@ -866,6 +874,8 @@ Session::Session(MeRuntime& runtime)
     : scene(runtime), runtime_(runtime), previous_extent_(retail_extent_enabled()) {}
 
 Session::~Session() {
+    // Flush legacy unseeded Pt2 additions once, outside the activation tick.
+    hashes_.save_receipt();
     if (scene.world.kismet()) scene.world.kismet()->set_action_observer({});
     if (hud_)
         if (auto* audio = audio_instance(*runtime_.vm)) audio->set_voice_observer({});
@@ -898,11 +908,6 @@ LevelCollisionIdentity::Cost adopt_collision(MeWorld& scene, LevelCollisionSourc
     return id.cost;
 }
 }  // namespace
-
-void Session::load_collision(const std::string& level, const std::string& directory) {
-    adopt_collision(scene, hashes_, level, directory);
-    hashes_.save_receipt();
-}
 
 namespace {
 
@@ -947,6 +952,11 @@ auto story_position(const std::string& name) {
 }
 }  // namespace
 
+bool is_pt2_checkpoint(const std::string& name) {
+    const auto position = story_position(name);
+    return position != story_order.end() && position >= story_position("News_Chopper");
+}
+
 void Session::prepare(const Levels& levels, const std::string& root) {
     auto& w = scene.world;
     auto& vm = *runtime_.vm;
@@ -966,7 +976,7 @@ void Session::prepare(const Levels& levels, const std::string& root) {
         if (std::getline(stamp, pack_id)) {
             while (!pack_id.empty() && (pack_id.back() == '\r' || pack_id.back() == '\n'))
                 pack_id.pop_back();
-            hashes_.open_receipt(root + "/alc3.receipt", pack_id);
+            hashes_.open_me_sources(root, pack_id);
         }
     }
     const auto collision_start = activation_clock();
@@ -974,6 +984,10 @@ void Session::prepare(const Levels& levels, const std::string& root) {
     for (const auto& level : levels) {
         const auto cost = adopt_collision(scene, hashes_, level, root + "/zone0");
         total.package_bytes += cost.package_bytes;
+        total.sample_bytes += cost.sample_bytes;
+        total.sample_hits += cost.sample_hits;
+        total.traversal_us += cost.traversal_us;
+        total.key_us += cost.key_us;
         total.receipt_hits += cost.receipt_hits;
         total.package_io_us += cost.package_io_us;
         total.package_sha_us += cost.package_sha_us;
@@ -993,7 +1007,9 @@ void Session::prepare(const Levels& levels, const std::string& root) {
     // bodies. Otherwise the root read consumes clips such as FallingLandRoll
     // and the pose graph cannot finish the move after package release.
     input_ = MeParkourInput(lk);
+    const auto preload_start = activation_clock();
     animtree_preload(lk);
+    const auto retain_start = activation_clock();
     // Kismet factories spawn bot pawns and the helicopter long after the
     // startup packages are released: their class defaults are Pawn instances,
     // so the level-asset dependency walk reaches every mesh, animation set
@@ -1076,6 +1092,7 @@ void Session::prepare(const Levels& levels, const std::string& root) {
     pt2_input_ = std::make_unique<MeParkourInput>(input_);
     const auto failures = take_native_export_errors();
     if (!failures.empty()) throw std::runtime_error(failures.front());
+    const auto retain_end = activation_clock();
     actor_collision_reset();
     actor_collision_bind(lk);
     set_collision_world(&scene.collision);
@@ -1172,6 +1189,14 @@ void Session::prepare(const Levels& levels, const std::string& root) {
     using std::to_string;
     boot_log(runtime_.data_root, "prepare_ms=" + to_string((activation_clock() - begin) / 1000) +
              " collision_ms=" + to_string((collision_end - collision_start) / 1000) +
+             " adopt_us=" + to_string(collision_start - begin) +
+             " graph_us=" + to_string(total.traversal_us) +
+             " key_us=" + to_string(total.key_us) +
+             " bounds_input_us=" + to_string(preload_start - collision_end) +
+             " preload_us=" + to_string(retain_start - preload_start) +
+             " retain_us=" + to_string(retain_end - retain_start) +
+             " sample_bytes=" + to_string(total.sample_bytes) +
+             " sample_hits=" + to_string(total.sample_hits) +
              " receipt_hits=" + to_string(total.receipt_hits) +
              " hash_bytes=" + to_string(total.package_bytes) +
              " io_ms=" + to_string(total.package_io_us / 1000) +
@@ -1190,13 +1215,53 @@ void Session::stream_changed(const StreamingEvent& change) {
     }
     if (scene.collision.level(name)) return;  // visibility change
     auto& w = scene.world;
-    instance_me_meshes(w);
-    load_collision(name, root_ + "/zone2");
-    w.capture_volume_model_bounds(w.actors());
+    auto& lk = w.linker();
+    const auto start = activation_clock();
+    size_t index = 0;
+    while (index < lk.packages().size() && lk.packages()[index]->name() != name) ++index;
+    if (index == lk.packages().size()) throw std::runtime_error("missing streamed package " + name);
+    auto* pkg = lk.packages()[index].get();
+    const auto& objects = lk.package_exports(index);
+    const auto count = objects.size();
+    // Recycled linker slots need not be in export order. Preserve the old
+    // slot order for newly allocated inherited mesh instances only.
+    std::vector<Object*> inherited, volumes;
+    const auto* volume = lk.find_class("Engine.Volume");
+    const auto* skeletal = lk.find_class("Engine.SkeletalMeshActorMAT");
+    bool needs_cast = name == "Edge_Pt1_Spt" || name == "Edge_Pt2_Spt";
+    for (auto* object : objects) {
+        if (!object || (object->flags & (RF_ClassDefaultObject | RF_ArchetypeObject))) continue;
+        if (object->archetype && (object->archetype->flags & RF_ArchetypeObject) &&
+            me_placed_actor(object)) inherited.push_back(object);
+        if (object->is_a(volume)) volumes.push_back(object);
+        if (!needs_cast && object->is_a(skeletal)) needs_cast = true;
+    }
+    std::sort(inherited.begin(), inherited.end(),
+              [](const Object* a, const Object* b) { return a->id < b->id; });
+    instance_me_meshes(w, inherited);
+    const auto meshes = activation_clock();
+    const auto cost = adopt_collision(scene, hashes_, name, root_ + "/zone2");
+    const auto collision = activation_clock();
+    if (!volumes.empty()) w.capture_volume_model_bounds(volumes);
+    const auto bounds = activation_clock();
     std::string why;
-    if (!matinee_cast_->prepare_level(w, name, why)) throw std::runtime_error(why);
-    for (const auto& pkg : w.linker().packages())
-        if (pkg && pkg->name() == name) pkg->release_bytes();
+    if (needs_cast && !matinee_cast_->prepare_level(w, name, why)) throw std::runtime_error(why);
+    const auto matinee = activation_clock();
+    pkg->release_bytes();
+    const auto released = activation_clock();
+    using std::to_string;
+    streaming->record_publication("activation sink " + name +
+        " exports=" + to_string(count) +
+        " mesh_candidates=" + to_string(inherited.size()) +
+        " volume_candidates=" + to_string(volumes.size()) +
+        " cast=" + to_string(needs_cast) +
+        " meshes_us=" + to_string(meshes - start) +
+        " collision_us=" + to_string(collision - meshes) +
+        " bounds_us=" + to_string(bounds - collision) +
+        " matinee_us=" + to_string(matinee - bounds) +
+        " release_us=" + to_string(released - matinee) +
+        " hash_bytes=" + to_string(cost.package_bytes) +
+        " sample_bytes=" + to_string(cost.sample_bytes));
 }
 
 MeHudLiveTelemetry Session::hud_telemetry() {
@@ -1337,12 +1402,11 @@ bool Session::resume_checkpoint(const std::string& name, std::string& error) {
         return false;
     }
     if (name.empty() || name == "Edge_Start" || name == "After_Intro") return true;
-    const auto position = story_position(name);
-    const bool pt2 = position >= story_position("News_Chopper");
-    if (position == story_order.end()) {
+    if (story_position(name) == story_order.end()) {
         error = "Unknown SP01 checkpoint";
         return false;
     }
+    const bool pt2 = is_pt2_checkpoint(name);
     auto& w = scene.world;
     auto* target = checkpoint(w, name);
     const auto expected = pt2 ? read_levels(root_ + "/zone2.levels")

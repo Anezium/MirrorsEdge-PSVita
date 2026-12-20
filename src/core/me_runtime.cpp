@@ -68,6 +68,7 @@ bool MeRuntime::boot(const std::string& root, const std::string& language, const
     log("config sources=" + to_string(config.sources) + " files=" + to_string(config.files.size()) +
         " sections=" + to_string(config.sections) + " keys=" + to_string(config.keys));
 
+    const auto open_begin = Clock::now();
     // The persistent package and its sublevels have cross-imports and four
     // additional script structs. Link the whole closure before building CDOs.
     for (const char* name : {"Core", "Engine", "GameFramework", "Ts", "Tp", "TdGame",
@@ -79,7 +80,9 @@ bool MeRuntime::boot(const std::string& root, const std::string& language, const
         linker.add_package(std::move(pkg));
     }
     log("stream tables=" + to_string(linker.packages().size()));
+    const auto link_begin = Clock::now();
     const bool linked = linker.link();
+    const auto linked_at = Clock::now();
     const auto& s = linker.stats();
     log("link exports=" + to_string(s.exports) + " imports=" + to_string(s.imports) +
         " shells=" + to_string(s.imports_synthesized) + " unresolved=" + to_string(s.imports_unresolved) +
@@ -97,6 +100,11 @@ bool MeRuntime::boot(const std::string& root, const std::string& language, const
             log(item.first + " x" + to_string(item.second) + ": " +
                 applied.failed_example.at(item.first).substr(0, 180));
     });
+    auto us = [](auto duration) {
+        return std::to_string(std::chrono::duration_cast<std::chrono::microseconds>(duration).count());
+    };
+    log("SP00 open_us=" + us(link_begin - open_begin) + " link_us=" + us(linked_at - link_begin) +
+        " instantiate_us=" + us(Clock::now() - linked_at));
     log("instances=" + to_string(instances.objects) + " CDOs=" + to_string(instances.cdos) +
         " tags=" + to_string(instances.tags_parsed) + " failures=" + to_string(instances.failures));
     uint64_t bytes = 0, size = 0;

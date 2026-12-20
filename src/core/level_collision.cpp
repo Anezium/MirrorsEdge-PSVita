@@ -14,6 +14,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <set>
@@ -116,6 +117,78 @@ static_assert(56 + 4 * (0 COUNTERS(COUNT)) == alc3::kCornerHashOffset, "collisio
  X(vertex_bytes) X(triangle_bytes) X(order_bytes) X(bvh_bytes) X(group_bytes) X(terrain_bytes) X(terrain_triangles)
 }
 
+namespace {
+// Portable across host/Vita paths and timestamps. Sample the UE3 summary
+// (including its GUID), interior and tail. This detects a mismatched install,
+// not arbitrary edits outside the samples. Use alc3.strict for a full audit.
+bool fingerprint(const std::string& path, uint64_t size, std::string& result, uint64_t& bytes) {
+    std::unique_ptr<FILE, decltype(&std::fclose)> f(std::fopen(path.c_str(), "rb"), std::fclose);
+    if (!f || !size || size > INT32_MAX) return false;
+    Sha256 sha;
+    sha.update(&size, sizeof size); // ME host and target are little endian
+    uint8_t block[4096];
+    const auto n = size_t(std::min<uint64_t>(size, sizeof block));
+    const auto last = size - n;
+    for (auto offset : {uint64_t(0), last / 2, last}) {
+        if (std::fseek(f.get(), long(offset), SEEK_SET)) return false;
+        if (std::fread(block, 1, n, f.get()) != n) return false;
+        sha.update(block, n);
+        bytes += n;
+        if (!last) break;
+    }
+    result = sha256_hex(sha.digest());
+    return true;
+}
+}  // namespace
+
+bool LevelCollisionSourceHashes::append_sample(const std::string& index, const std::string& path,
+                                                const Sha256Digest& full) {
+    FileVersion version{};
+    std::string sample;
+    uint64_t bytes = 0;
+    if (!file_version(path, version) || !fingerprint(path, version[0], sample, bytes)) return false;
+    const auto row = sample + sha256_hex(full);
+    const auto record = row + sha_text("ME-ALC-SAMPLES-1:" AMR_COLLISION_REVISION + row) + "\n";
+    auto* f = std::fopen(index.c_str(), "ab");
+    if (!f) return false;
+    const bool ok = std::fwrite(record.data(), 1, record.size(), f) == record.size();
+    return !std::fclose(f) && ok;
+}
+
+bool LevelCollisionSourceHashes::open_samples(const std::string& path) {
+    std::unique_ptr<FILE, decltype(&std::fclose)> f(std::fopen(path.c_str(), "rb"), std::fclose);
+    if (!f) return false;
+    decltype(samples_) parsed;
+    char record[193];
+    for (unsigned i = 0; i <= 1024; ++i) {
+        const size_t n = std::fread(record, 1, sizeof record, f.get());
+        if (!n && std::feof(f.get()) && !std::ferror(f.get()) && !parsed.empty()) {
+            samples_ = std::move(parsed);
+            return true;
+        }
+        if (n != sizeof record || record[192] != '\n') return false;
+        const std::string row(record, 128);
+        const auto key = row.substr(0, 64);
+        Sha256Digest full;
+        if (!hex_text(key) || !decode_sha(row.substr(64), full) ||
+            sha_text("ME-ALC-SAMPLES-1:" AMR_COLLISION_REVISION + row) != std::string(record + 128, 64))
+            return false;
+        auto [it, added] = parsed.emplace(key, full);
+        if (!added && it->second != full) return false;
+    }
+    return false;
+}
+
+void LevelCollisionSourceHashes::open_me_sources(const std::string& directory, const std::string& pack) {
+    FileVersion ignored{};
+    if (!hex_text(pack) || file_version(directory + "/alc3.strict", ignored)) return;
+    // A corrupt or obsolete index triggers a fresh full audit. Legacy
+    // installations without one keep their original local receipt behavior.
+    const auto index = directory + "/alc3.sources";
+    if (file_version(index, ignored)) open_samples(index);
+    else open_receipt(directory + "/alc3.receipt", pack);
+}
+
 bool LevelCollisionSourceHashes::hash(const std::string& path, uint64_t* size, Sha256Digest* digest,
                                       LevelCollisionIdentity::Cost& cost, bool config, bool allow_pipeline) {
     auto& io = config ? cost.config_io_us : cost.package_io_us;
@@ -132,10 +205,27 @@ bool LevelCollisionSourceHashes::hash(const std::string& path, uint64_t* size, S
     if (cached!=entries_.end() && cached->second.version==before) {
         *size=before[0]; *digest=cached->second.digest;
         if (!config) ++cost.package_hits;
+        if (cached->second.sampled) ++cost.sample_hits;
         if (cached->second.receipt) ++cost.receipt_hits;
         return true;
     }
 
+    if (!config && !samples_.empty()) {
+        start = wall_us();
+        std::string sample;
+        if (!fingerprint(path, before[0], sample, cost.sample_bytes) ||
+            !file_version(path, after) || after != before) return false;
+        io += wall_us() - start;
+        const auto it = samples_.find(sample);
+        if (it != samples_.end()) {
+            *size = before[0];
+            *digest = it->second;
+            entries_[path_key] = {before, *digest, false, true};
+            ++cost.sample_hits;
+            return true;
+        }
+        // Unlisted packages still require the original full-file digest.
+    }
     start=wall_us();
     FileStat info{};
 #ifdef __vita__
@@ -174,6 +264,15 @@ bool LevelCollisionSourceHashes::hash(const std::string& path, uint64_t* size, S
     if (!ok) return false;
     *size=stream.bytes;
     *digest=stream.digest;
+#ifndef __vita__
+    // Point ME_ALC_SEED_OUT at a fresh alc3.sources for each collision
+    // cook. Both SP01 zones append to it, including shared dependencies.
+    if (!config) {
+        const char* seed = std::getenv("ME_ALC_SEED_OUT");
+        if (seed && *seed && (!append_sample(seed, path, *digest) ||
+                              !file_version(path, after) || after != before)) return false;
+    }
+#endif
     entries_[path_key]={before,*digest,false};
     dirty_=true;
     return true;
@@ -226,6 +325,7 @@ void LevelCollisionSourceHashes::save_receipt() const try {
     if (!dirty_ || receipt_path_.empty()) return;
     std::ostringstream rows;
     for (const auto& pair:entries_) {
+        if (pair.second.sampled) continue;
         rows<<pair.first;
         for (auto n:pair.second.version) rows<<' '<<n;
         rows<<' '<<sha256_hex(pair.second.digest)<<'\n';
@@ -240,6 +340,7 @@ void LevelCollisionSourceHashes::save_receipt() const try {
     const bool wrote=std::fwrite(blob.data(),1,blob.size(),file)==blob.size();
     const bool closed=!std::fclose(file);
     if (!wrote || !closed || std::rename(partial.c_str(),receipt_path_.c_str())) std::remove(partial.c_str());
+    else dirty_ = false;
 } catch (const std::bad_alloc&) {
     // The verified run still succeeds if there is not enough memory to write
     // its optional receipt. The previous receipt/seed remains usable.

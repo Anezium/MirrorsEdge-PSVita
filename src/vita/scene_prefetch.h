@@ -10,7 +10,29 @@ namespace amr::vita {
 // the pair until its owner joins. Never publish a partial scene or let the
 // live sidecar checks substitute for qualification's full verification.
 class ScenePrefetch {
+    // Scene storage uses reserved newlib heap. Allow the texture stream's
+    // 8 MiB system reserve plus margin for the 256 KiB worker stack.
+    static constexpr uint64_t live_user_min = 10ull * 1024 * 1024;
 public:
+    static bool fits_live(uint64_t heap_free, uint64_t user_free, uint64_t vsc, uint64_t vsl) {
+        return user_free >= live_user_min && fits(heap_free, vsc, vsl);
+    }
+
+    // The Pt1 renderer can leave space for the scene alone. Recheck the
+    // sidecar independently after the ordered Pt1 unload frees storage.
+    static bool fits_stage(uint64_t heap_free, uint64_t user_free, uint64_t bytes, bool lod) {
+        constexpr uint64_t mib = 1024 * 1024;
+        return user_free >= live_user_min && bytes && bytes <= (lod ? 24 : 32) * mib &&
+               heap_free >= bytes + 48 * mib;
+    }
+
+    static bool fits_startup(uint64_t heap_free, uint64_t user_free, uint64_t vsc, uint64_t vsl) {
+        constexpr uint64_t mib = 1024 * 1024;
+        // The larger Edge_p pair is only eligible before renderer allocation.
+        return user_free >= 36 * mib && vsc && vsl && vsc <= 40 * mib && vsl <= 28 * mib &&
+               heap_free >= vsc + vsl + 64 * mib;
+    }
+
     static bool fits(uint64_t heap_free, uint64_t vsc, uint64_t vsl) {
         constexpr uint64_t mib = 1024 * 1024;
         // Allow for expanded tables, I/O buffers, audio rebinding and fragmentation.
@@ -19,19 +41,37 @@ public:
     }
 
     bool prepare(const std::string& path, std::string& error) {
+        return prepare_scene(path, error) && finish_lods(error);
+    }
+
+    bool prepare_scene(const std::string& path, std::string& error) {
         *this = {};
-        SceneData scene;
-        SceneLods lods;
         const auto start = Clock::now();
-        if (!load_scene_file(path, &scene, &error)) return false;
-        const auto loaded = Clock::now();
-        if (!load_scene_lods(path + ".vsl", path, scene, &lods, &error, false)) return false;
-        vsc_ms = Millis(loaded - start).count();
-        vsl_ms = Millis(Clock::now() - loaded).count();
-        path_ = path;
-        scene_ = std::move(scene);
-        lods_ = std::move(lods);
+        const bool ok = load_scene_file(path, &scene_, &error);
+        vsc_ms = Millis(Clock::now() - start).count();
+        if (!ok) return false;
+        pending_ = path;
         return true;
+    }
+
+    bool finish_lods(std::string& error) {
+        const auto start = Clock::now();
+        if (pending_.empty()) return false;
+        const bool ok = load_scene_lods(pending_ + ".vsl", pending_, scene_, &lods_, &error, false);
+        vsl_ms = Millis(Clock::now() - start).count();
+        if (!ok) {
+            pending_.clear();
+            scene_ = {};
+            lods_ = {};
+            return false;
+        }
+        path_.swap(pending_);
+        return true;
+    }
+
+    // Owner access only, after joining the worker.
+    const std::vector<SceneBinding>* bindings(const std::string& path) const {
+        return !path_.empty() && path_ == path ? &scene_.bindings : nullptr;
     }
 
     bool take(const std::string& path, bool full_verify, SceneData& scene, SceneLods& lods) {
@@ -47,7 +87,7 @@ public:
 private:
     using Clock = std::chrono::steady_clock;
     using Millis = std::chrono::duration<double, std::milli>;
-    std::string path_;
+    std::string path_, pending_;
     SceneData scene_;
     SceneLods lods_;
 };

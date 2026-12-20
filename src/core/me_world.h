@@ -17,6 +17,7 @@
 
 namespace amr {
 struct MeRuntime;
+void instance_me_meshes(World& world, const std::vector<Object*>& objects);
 class MeMatineeCast;
 void register_me_pc_startup_natives(Vm& vm);
 void register_me_player_natives(Vm& vm);

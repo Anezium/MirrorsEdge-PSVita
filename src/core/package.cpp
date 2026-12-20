@@ -1198,12 +1198,15 @@ bool Package::read_range(uint64_t offset, void* dst, size_t n) const {
 
 NativeExportEncoder::~NativeExportEncoder() { ZSTD_freeCCtx(context_); }
 
-void NativeExportEncoder::compress_if_smaller(std::vector<uint8_t>& bytes) {
+// These buffers are private, one-shot copies, never written to a cook.
+// ME retains hundreds of sequences during prepare. Favor fast lossless
+// compression there while preserving the original storage policy elsewhere.
+void NativeExportEncoder::compress_if_smaller(std::vector<uint8_t>& bytes, int level) {
     if (!context_) context_ = ZSTD_createCCtx();
     if (!context_) return;
     scratch_.resize(ZSTD_compressBound(bytes.size()));
     const auto size = ZSTD_compressCCtx(context_, scratch_.data(), scratch_.size(),
-                                       bytes.data(), bytes.size(), 3);
+                                       bytes.data(), bytes.size(), level);
     if (!ZSTD_isError(size) && size < bytes.size())
         bytes = std::vector<uint8_t>(scratch_.begin(), scratch_.begin() + size);
 }
@@ -1220,7 +1223,7 @@ bool Package::retain_native_export(size_t index, std::string* error, NativeExpor
 
     // The animation/mesh decoder still receives the original cooked export.
     // Keep a smaller lossless copy when the native payload compresses.
-    if (encoder) encoder->compress_if_smaller(cooked);
+    if (encoder) encoder->compress_if_smaller(cooked, summary_.is_me() ? 1 : 3);
     retained_native_exports_.emplace(index, RetainedNativeExport{std::move(cooked), 0});
     return true;
 }
@@ -1230,7 +1233,7 @@ bool Package::retain_native_tail(size_t index, std::vector<uint8_t> cooked, size
     if (released_ || index >= exports_.size() || cooked.empty() ||
         cooked.size() != size_t(exports_[index].serial_size) || tail >= cooked.size()) return false;
     if (tail) cooked = std::vector<uint8_t>(cooked.begin() + tail, cooked.end());
-    if (encoder) encoder->compress_if_smaller(cooked);
+    if (encoder) encoder->compress_if_smaller(cooked, summary_.is_me() ? 1 : 3);
     retained_native_exports_.try_emplace(index, RetainedNativeExport{std::move(cooked), tail});
     return true;
 }
