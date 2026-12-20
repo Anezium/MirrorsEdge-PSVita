@@ -926,7 +926,6 @@ struct AnimTreeRuntime::Impl {
     Object* training_root = nullptr;
     struct {
         float right = 0.f, ahead = 1.f;
-        int min_yaw = 0, max_yaw = 0, fudge = 0;
         bool forward = true;
     } td_direction;
     // Dense runtime view of the collected graph. The object-to-index map is
@@ -1495,9 +1494,6 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
     // Attach the instance to the component and its nodes.
     if (!im->owner) im->owner = find_owner(*im->world, im->component);
     if (im->td_player || im->td_bot || im->td_training) {
-        im->td_direction.min_yaw = get_int(im->owner, "GoBackLegAngleLimitMin");
-        im->td_direction.max_yaw = get_int(im->owner, "GoBackLegAngleLimitMax");
-        im->td_direction.fudge = get_int(im->owner, "LegAngleLimitFudge");
         im->td_direction.forward = get_bool(im->owner, "bGoingForward", true);
         update_owner_state(im);
     } else if (im->owner) {
@@ -3345,15 +3341,8 @@ void update_owner_state(AnimTreeRuntime::Impl* im) {
             auto& d = im->td_direction;
             d.right = c*v.y - s*v.x;
             d.ahead = c*v.x + s*v.y;
-            // TdPawn leg direction (0x012bb865). The animation choice uses
-            // hysteresis at the two authored yaw limits, even while strafing.
-            if (im->ground_speed > 20.f && cached_byte(im, owner, "Physics") != PHYS_Falling) {
-                d.forward = get_bool(owner, "bGoingForward", d.forward);
-                const int margin = d.forward ? d.fudge : -d.fudge;
-                const int limit = d.right < 0.f ? d.min_yaw - margin : d.max_yaw + margin;
-                d.forward = d.ahead >= im->ground_speed * UeMath::get().cos_u(limit);
-                im->world->set_bool(owner, "bGoingForward", d.forward);
-            }
+            // TickSpecial owns hysteresis and speed sampling.
+            d.forward = get_bool(owner, "bGoingForward", d.forward);
         }
         return;
     }

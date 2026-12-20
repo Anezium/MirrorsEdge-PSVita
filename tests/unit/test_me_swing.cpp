@@ -249,7 +249,9 @@ struct TutorialTrial {
             CHECK(jumped && over);
             CHECK(checkpoint("TdTutorialCheckpoint_45"));
             CHECK_EQ(move(), 1);
-            CHECK_NEAR(pos().z, 5522.f, 1.f);
+            // StaticMeshActor_109 at (-8123.10,-2656.93,5432). TdGame
+            // #6555 H=90, 00DBB07D pullback and 012BFD2E clearance.
+            CHECK_NEAR(pos().z, 5432.f + 90.f + 1.f + 2.15f, .01f);
             // JumpToGrab and LedgeWalk both close the previous scene.
             // Neither action sets bReplaceCurrentMessage.
             CHECK(hud.state().prompt.find("vers le toit") != std::string::npos);
@@ -264,7 +266,8 @@ struct TutorialTrial {
             CHECK_EQ(w.get_byte(g.game, "ActiveMovementChallenge"), 34);
             CHECK(hud.state().prompt.find("sur une corniche") != std::string::npos);
             CHECK_EQ(move(), 1);
-            CHECK_NEAR(pos().z, 5850.f, 1.f);
+            // StaticMeshActor_153 at (-8521.11,-2842.37,5760), same sweep.
+            CHECK_NEAR(pos().z, 5760.f + 90.f + 1.f + 2.15f, .01f);
         }
     }
 

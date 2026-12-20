@@ -369,6 +369,10 @@ int32_t wrap_sub(int32_t a, int32_t b) { return int32_t(uint32_t(a) - uint32_t(b
 Vec3 plus(Vec3 a, Vec3 b) { return {a.x+b.x, a.y+b.y, a.z+b.z}; }
 Vec3 minus(Vec3 a, Vec3 b) { return {a.x-b.x, a.y-b.y, a.z-b.z}; }
 Vec3 times(Vec3 a, float s) { return {a.x*s, a.y*s, a.z*s}; }
+float dot3(Vec3 a, Vec3 b) {
+    return a.x*b.x + a.y*b.y + a.z*b.z;
+}
+
 float dot_zyx(Vec3 a, Vec3 b) { return (a.z*b.z + a.y*b.y) + a.x*b.x; }
 Extended wide_dot(Vec3 a, Vec3 b) {
     return (Extended(a.x)*b.x + Extended(a.y)*b.y) + Extended(a.z)*b.z;
@@ -499,9 +503,7 @@ void floor_decline_too_steep(Vm& vm, Frame& f, Object* move, uint8_t* result) {
 }
 
 // UTdMove_WallClimb::CheckDoubleJump (PC 0x011ac3e0 -> 0x011f5820).
-void check_double_jump(Vm& vm, Frame& f, Object* move, uint8_t*) {
-    vm.finish(f);
-    auto& w = *vm.world;
+void try_double_jump(World& w, Object* move) {
     if (w.get_bool(move, "bPerformedDoubleJump")) return;
     if (!w.get_bool(move, "bFoundPossibleHandPlant")) return;
     auto* pawn = w.get_object(move, "PawnOwner");
@@ -520,6 +522,11 @@ void check_double_jump(Vm& vm, Frame& f, Object* move, uint8_t*) {
     w.set_vec(pawn, "Acceleration", pc_safe_normal(vel, /*zyx_order=*/false));
     w.set_bool(move, "bPerformedDoubleJump", true);
     w.event(move, "PerformDoubleJump");
+}
+
+void check_double_jump(Vm& vm, Frame& f, Object* move, uint8_t*) {
+    vm.finish(f);
+    try_double_jump(*vm.world, move);
 }
 
 void trace_between_actors(Vm& vm, Frame& f, Object* move, uint8_t* result) {
@@ -737,7 +744,7 @@ struct SpeedSamples {
 
     static int32_t& integer(World& w, Object* pawn, const char* name) {
         auto* p = w.prop_of(pawn, name);
-        if (!p || p->pk != PropKind::Int) throw std::runtime_error("invalid TdPawn poll index");
+        if (!p || p->pk != PropKind::Int) throw std::runtime_error("invalid TdPawn integer property");
         return *reinterpret_cast<int32_t*>(pawn->props + p->offset);
     }
 
@@ -762,17 +769,23 @@ void sample_speed(World& w, Object* pawn, float dt) {
     }
     const float t = w.get_float(pawn, "ASPollTimer") + dt;
     const auto v = w.get_vec(pawn, "Velocity");
-    const float d = w.get_float(pawn, "ASDistanceAccum") +
-                    (w.get_bool(pawn, "bGoingForward") ? detmath::sqrt(v.x * v.x + v.y * v.y) * dt : 0.f);
-    // 0x012bee40 commits on strictly greater-than, then advances the ring.
-    if (t > interval) {
-        samples.times[samples.cursor] = t;
-        samples.distances[samples.cursor] = d;
-        samples.cursor = (samples.cursor + 1) % samples.count;
-        w.set_float(pawn, "AverageSpeed", samples.average(samples.window));
+    w.set_float(pawn, "ASPollTimer", t);
+    const auto distance = distance_xy(v, {}) * (w.get_bool(pawn, "bGoingForward") ? 1 : -1) * dt;
+    const float d = w.get_float(pawn, "ASDistanceAccum") + (distance >= 0 ? float(distance) : 0.f);
+    w.set_float(pawn, "ASDistanceAccum", d);
+    if (!(t > interval)) return;
+    samples.distances[samples.cursor] = d;
+    samples.times[samples.cursor] = t;
+    ++samples.cursor;
+    w.set_float(pawn, "ASPollTimer", 0.f);
+    w.set_float(pawn, "ASDistanceAccum", 0.f);
+    if (samples.cursor == samples.count) samples.cursor = 0;
+    float total = 0, elapsed = 0;
+    for (int i = 0; i < samples.count; ++i) {
+        total += samples.distances[i];
+        elapsed += samples.times[i];
     }
-    w.set_float(pawn, "ASPollTimer", t > interval ? 0 : t);
-    w.set_float(pawn, "ASDistanceAccum", t > interval ? 0 : d);
+    w.set_float(pawn, "AverageSpeed", total / elapsed);
 }
 
 void average_speed(Vm& vm, Frame& f, Object* pawn, uint8_t* result) {
@@ -1039,49 +1052,93 @@ void find_wall(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     vm.finish(f);
     if (result) std::memset(result, 0, Side ? sizeof(uint32_t) : 1);
     const auto pos = w.get_vec(pawn, "Location");
-    const auto yaw = w.get_rot(pawn, "Rotation").yaw;
-    const float x = UeMath::get().cos_u(yaw), y = UeMath::get().sin_u(yaw);
-    const auto shape = actor_shape(w, pawn);
-    const float radius = shape.half_extent.x;
+    const auto facing = axis(w.get_rot(pawn, "Rotation"));
+    const auto body = actor_shape(w,pawn).half_extent;
     const auto v = w.get_vec(pawn, "Velocity");
-    float reach = w.get_float(move, Side ? "WallRunningStrafeCheckDistance" : "WallRunningForwardCheckDistance");
-    if (!Side) {
-        const float base = w.get_float(pawn, "SpeedMaxBaseVelocity");
-        const float range = w.get_float(pawn, "GroundSpeed") - base;
-        const float speed = detmath::sqrt(v.x*v.x + v.y*v.y);
-        if (range > 0) reach *= 1 + (w.get_float(move, "ContextMoveDistanceMultiplier") - 1) *
-                                         std::max(0.f, speed - base) / range;
-    }
-    const float sign = side == 4 ? 1.f : -1.f;
-    Vec3 dir = Side ? Vec3{-y * sign, x * sign, 0} : Vec3{x, y, 0};
-    const Vec3 extent{2, 2, 2};
-    SweepHit hit;
-    if (!movement_hit(w, pawn, pos, {pos.x + reach * dir.x, pos.y + reach * dir.y, pos.z},
-                      extent, 0x24ce, hit) || hit.time <= 0 || std::fabs(hit.normal.z) > .2f) return;
-    const auto n = hit.normal;
-    const float cross = x * n.y - y * n.x;
-    const float approach = -(x * n.x + y * n.y);
-    const float degrees = 65536.f / 360.f;
-    if (Side) {
-        if (std::fabs(cross) < UeMath::get().cos_u(int(degrees * w.get_float(move, "WallRunningStrafeStartAngle"))))
-            return;
+    const float step = w.get_float(pawn, "MaxStepHeight");
+    const float distance = w.get_float(move, Side ? "WallRunningStrafeCheckDistance" :
+                                                  "WallRunningForwardCheckDistance");
+    const float height = w.get_float(move, "WallRunningMinWallHeight");
+    const auto across = [](Vec3 n) { return Vec3{n.y,-n.x,0}; };
+    const float sign = side == 4 ? -1.f : 1.f;
+    const auto dir = Side ? times(across(facing),sign) : facing;
+    auto start = pos;
+    float reach = distance;
+    auto box = Vec3{body.x,body.x,2.f};
+    if constexpr (Side) {
+        start.z = (height-2.f)+pos.z-body.z;
     } else {
-        const auto angle = [&](const char* field) { return UeMath::get().sin_u(int(degrees * w.get_float(move, field))); };
-        if (approach < angle("WallRunningForwardMinStartAngle") ||
-            approach > angle("WallRunningForwardMaxStartAngle")) return;
-        side = cross > 0 ? 5 : 4;
+        static const Vec3 cached = box; // 02056160, initialized on first forward query
+        box = cached;
+        const float base = w.get_float(pawn,"SpeedMaxBaseVelocity");
+        const float excess = pc_max(0.f,float(distance_xy(v,{}))-base);
+        reach *= 1.f+((w.get_float(move,"ContextMoveDistanceMultiplier")-1.f)*excess)/
+                     (w.get_float(pawn,"GroundSpeed")-base);
     }
-    // 0x011f67b0 / 0x011f5a10 require a second contact high enough for
-    // a run; a single chest-height hit would accept the tutorial rail.
-    Vec3 high{pos.x, pos.y, pos.z + w.get_float(move, "WallRunningMinWallHeight") -
-                                     shape.half_extent.z - extent.z};
-    SweepHit upper;
-    if (!movement_hit(w, pawn, high, {high.x + dir.x * reach, high.y + dir.y * reach, high.z},
-                      extent, 0x24ce, upper) || upper.normal.x * n.x + upper.normal.y * n.y < .96f) return;
-    Vec3 contact{hit.location.x - extent.x * n.x, hit.location.y - extent.y * n.y, pos.z};
-    if (radius <= 0 || n.x * v.x + n.y * v.y >= 0) return;
-    Lip lip{contact, n, upper.normal};
-    lip.set_contact(w, hit);
+    SweepHit hit{};
+    if (!pc_local_trace(w,pawn,hit,plus(start,times(dir,reach)),start,box,0x24ce)) return;
+    const auto first = hit.location, wall = hit.normal;
+    const auto illegal = [&] { return dot_zyx(w.get_vec(pawn,"IllegalLedgeNormal"),wall); };
+    if constexpr (Side) {
+        const auto angle = Extended(w.get_float(move,"WallRunningStrafeStartAngle"))*kRadians;
+        if (std::cos(angle) > std::fabs(wide_dot(dir,wall))) return;
+        if (w.get_float(pawn,"bIllegalLedgeTimer")>0 && illegal()<-.98f) return;
+        if (dot_zyx(v,times(across(wall),sign))<0) return;
+        start.z = (step+pos.z)+2.f-body.z;
+    } else {
+        const float approach = (-wall.x*dir.x-wall.z*dir.z)-wall.y*dir.y;
+        auto angle = [&](const char* key) { return std::cos((90.L-w.get_float(move,key))*kRadians); };
+        if (angle("WallRunningForwardMinStartAngle")>approach ||
+            approach>angle("WallRunningForwardMaxStartAngle")) return;
+        if (w.get_float(pawn,"bIllegalLedgeTimer")>0 && illegal()>.98f) return;
+        start.z = ((height-2.f)-(1.f-approach)*50.f)+pos.z-body.z;
+    }
+    if (!pc_local_trace(w,pawn,hit,plus(start,times(dir,reach)),start,box,0x24ce)) return;
+    const auto n = hit.normal, second = hit.location;
+    if constexpr (Side) {
+        const auto vertical = minus(first,second);
+        if (pc_normal(vertical,(vertical.x*vertical.x+vertical.z*vertical.z)+vertical.y*vertical.y).z<.96f) return;
+    } else {
+        const auto t = across(n);
+        if (dot_zyx(v,times(t,dot3(t,facing)<0 ? -1.f : 1.f))<0) return;
+    }
+    const Vec3 offset{second.x-start.x,second.y-start.y,0};
+    auto tangent = minus(offset,times(n,-float(std::abs(wide_dot(offset,n)))));
+    if (!(dot3(tangent,facing)>0)) tangent = times(tangent,-1);
+    const float q = dot3(tangent,tangent);
+    if (q>1.e-8f) tangent = times(tangent,pc_inv_sqrt(q));
+    const auto inward = times(n,-1);
+    Vec3 motion;
+    if constexpr (Side) {
+        motion = plus(times(inward,w.get_float(move,"WallRunningHorisontalAlignSpeed")),
+                      times(tangent,w.get_float(move,"WallRunningVelocityStartLimit")));
+    } else {
+        const auto heading = pc_safe_normal(v,false);
+        const float threshold = std::clamp(w.get_float(move,"WallRunningMoveToIntoPositionDegreeThreshold")*
+                                           .01111111138f,0.f,1.f);
+        const float speed = float(distance_xy(v,{}));
+        motion = plus(times(times(inward,speed),pc_max(threshold,dot_zyx(heading,inward))),
+                      times(times(tangent,speed),pc_max(threshold,dot3(heading,tangent))));
+    }
+    const auto aim = pc_flat_normal(motion);
+    const float inv = 1.f/dot_zyx(inward,aim);
+    start = pos;
+    start.z += step*.5f;
+    const auto end = plus(start,times(times(aim,distance),inv));
+    auto extent = body;
+    extent.z -= step*.5f;
+    if (!pc_local_trace(w,pawn,hit,end,start,extent,0x24df)) return;
+    const auto separation = pc_flat_normal(Side ? minus(hit.location,first) : minus(second,hit.location));
+    const auto alignment = std::abs(wide_dot(separation,hit.normal));
+    if (Side ? alignment >= .1f : alignment > .05) return;
+    const auto flat = pc_flat_normal(hit.normal);
+    float radius = float(support_radius(flat,body.x,true));
+    const auto unit = pc_flat_normal(aim);
+    const auto projection = std::abs(wide_dot(flat,unit));
+    if (projection>0) radius /= float(projection);
+    Lip lip{plus(hit.location,times(unit,radius)),hit.normal,hit.normal};
+    lip.set_contact(w,hit);
+    if (!Side) side = dot_zyx(across(facing),hit.normal)>0 ? 4 : 5;
     write_ledge(vm, f, type, out, lip);
     if (result) *result = Side ? 1 : side;
 }
@@ -1124,44 +1181,30 @@ bool trace_lip(World& w, Object* pawn, Vec3 start, Vec3 end, Vec3 extent, Lip& l
     return true;
 }
 
-bool hand_plant(World& w, Object* pawn, Object* move, Vec3 origin, Lip& lip,
-                float x, float y, float distance) {
-    const float width = .5f * w.get_float(move, "HandPlantExtentCheckWidth");
-    origin.z += w.get_float(move, "HandPlantCheckHeight") - actor_shape(w, pawn).half_extent.z;
-    const Vec3 end{origin.x + x * distance, origin.y + y * distance, origin.z};
-    return trace_lip(w, pawn, origin, end, {width, width, w.get_float(move, "HandPlantExtentCheckHeight")}, lip);
-}
-
-bool hand_plant(World& w, Object* pawn, Object* move, Vec3 origin, Lip& lip) {
-    const int yaw = w.get_rot(pawn, "Rotation").yaw;
-    return hand_plant(w, pawn, move, origin, lip, UeMath::get().cos_u(yaw), UeMath::get().sin_u(yaw),
-                      w.get_float(move, "HandPlantCheckDistance"));
-}
-
-float dot3(Vec3 a, Vec3 b) {
-    return a.x*b.x + a.y*b.y + a.z*b.z;
-}
-
 void set_ledge_result(World& w, Object* pawn, int32_t value) {
     auto* p = w.prop_of(pawn, "MoveLedgeResult");
     if (!p || p->pk != PropKind::Int) throw VmError{"unexpected TdPawn.MoveLedgeResult"};
     std::memcpy(pawn->props + p->offset, &value, sizeof value);
 }
 
+int plant(World&, Object*, Lip&, Vec3, Rot3, float, bool);
+
+bool possible_hand_plant(World& w, Object* pawn, Object* move) {
+    const auto n = w.get_vec(pawn, "MoveNormal");
+    auto origin = plus(w.get_vec(pawn, "MoveLedgeLocation"), times(n, actor_shape(w, pawn).half_extent.x));
+    origin.z += 215.f;
+    Lip lip{};
+    const int code = plant(w, move, lip, origin, w.get_rot(pawn, "Rotation"),
+                           w.get_float(move, "HandPlantCheckDistance"), true);
+    set_ledge_result(w, pawn, code);
+    if (code == 2) w.set_vec(move, "PossibleEdgeDestination", lip.edge);
+    return code == 2;
+}
+
 void detect_hand_plant(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     vm.finish(f);
     auto& w = *vm.world;
-    auto* pawn = w.get_object(move, "PawnOwner");
-    const auto edge = w.get_vec(pawn, "MoveLedgeLocation");
-    const auto n = w.get_vec(pawn, "MoveNormal");
-    const float r = actor_shape(w, pawn).half_extent.x;
-    // 0x012062c0 reuses the hand box one radius out and 215 uu above contact.
-    const Vec3 origin{edge.x + n.x*r, edge.y + n.y*r, edge.z + n.z*r + 215.f};
-    Lip lip{};
-    const uint32_t found = hand_plant(w, pawn, move, origin, lip) &&
-                           lip.up.z >= w.get_float(move, "MinLegdeZNormal");
-    set_ledge_result(w, pawn, found ? 2 : lip.actor ? 1 : 0);
-    if (found) w.set_vec(move, "PossibleEdgeDestination", lip.edge);
+    const uint32_t found = possible_hand_plant(w, w.get_object(move, "PawnOwner"), move);
     if (result) std::memcpy(result, &found, sizeof found);
 }
 
@@ -1598,105 +1641,6 @@ void advance_shimmy(World& w, Object* pawn, Object* move, float dt) {
     if (0 > remaining && .0001 > double(signed_speed)) abort(false);
 }
 
-void advance_wall_climb(World& w, Object* pawn, Object* move, float dt) {
-    if (w.get_byte(pawn, "Physics") != PHYS_WallClimbing) return;
-    const auto pos = w.get_vec(pawn, "Location");
-    const auto n = w.get_vec(pawn, "MoveNormal");
-    const auto extent = actor_shape(w, pawn).half_extent;
-    const float reach = w.get_float(move, "WallClimbingMaxDistance2D") + extent.x;
-    SweepHit face;
-    auto v = w.get_vec(pawn, "Velocity");
-    if (v.z <= 0 || !movement_hit(w, pawn, pos, {pos.x - n.x*reach, pos.y - n.y*reach, pos.z},
-                                   {}, 0x24ce, face) || face.normal.x*n.x + face.normal.y*n.y < .96f) {
-        w.event(pawn, "FallingOffWall");
-        return;
-    }
-    const float gap = std::max(0.f, face.time*reach - relative_extent(extent.x,n.x,n.y));
-    const float approach = std::max(0.f, -(v.x*n.x + v.y*n.y));
-    const bool contact = gap <= approach*dt + kContactSkin;
-    // 012BD04E..012BD091 advances both horizontal velocity components
-    // until contact. Projecting onto the normal loses the lateral approach.
-    const float travel = approach > 0.f ? std::min(dt, gap/approach) : 0.f;
-    // Wall climbing has its own acceleration. The contact sweep uses
-    // the midpoint velocity and 0x012bd651 reconstructs the end velocity.
-    const float gravity_step = w.get_float(move, "WallClimbingGravity") * dt;
-    const Vec3 delta{v.x*travel, v.y*travel, (v.z - gravity_step)*dt};
-    const Vec3 next{pos.x + delta.x, pos.y + delta.y, pos.z + delta.z};
-    SweepHit block;
-    const auto filter = blocking_volume_trace_filter(pawn);
-    LineTraceQuery q{};
-    q.filter = &filter;
-    if (collision_world()->sweep_cylinder(pos, next, extent.x, extent.z, &block, &delta, &q)) {
-        w.event(pawn, "FallingOffWall");
-        return;
-    }
-    w.set_vec(pawn, "Location", next);
-    if (contact) {
-        v.x = v.y = 0;
-        w.set_vec(pawn, "Floor", face.normal);
-    }
-    v.z -= 2.f * gravity_step;
-    w.set_vec(pawn, "Velocity", v);
-    // ReachedWall owns the impulse (approach speed, incoming Z, gravity)
-    // and the animation rate; never synthesize a jump or a grab here.
-    if (contact && !w.get_bool(move, "bHasReachedWall")) w.event(move, "ReachedWall");
-}
-
-void advance_wall_run(World& w, Object* pawn, Object* move, float dt) {
-    // 0x012073c0: PHYS_WallRunning (12) is not integrated by physWalking.
-    if (w.get_byte(pawn, "Physics") != PHYS_WallRunning) {
-        if (w.get_byte(pawn, "Physics") == PHYS_Falling) set_move(w, pawn, 2);
-        return;
-    }
-    auto fall = [&] {
-        w.event(pawn, "FallingOffWall");
-        if (w.get_byte(pawn, "Physics") == PHYS_WallRunning) actor_set_physics(w, pawn, PHYS_Falling);
-    };
-    const auto pos = w.get_vec(pawn, "Location");
-    const auto shape = actor_shape(w, pawn);
-    const auto n = w.get_vec(move, "WallNormal");
-    // Retain the two-unit extent of the wall detection cast at seams.
-    const float radius = relative_extent(shape.half_extent.x, n.x, n.y) + 2.f;
-    const float reach = radius + w.get_float(move, "WallRunningStrafeCheckDistance");
-    SweepHit contact;
-    auto v = w.get_vec(pawn, "Velocity");
-    if (v.z < w.get_float(move, "WallRunningVelocityStopLimit") ||
-        !movement_hit(w, pawn, pos, {pos.x - reach * n.x, pos.y - reach * n.y, pos.z},
-                      {}, 0x24ce, contact) || contact.normal.x * n.x + contact.normal.y * n.y < .96f) {
-        fall();
-        return;
-    }
-    const float gap = reach * contact.time - radius;
-    // WallrunJump.StartMove projects velocity against PawnOwner.Floor.
-    w.set_vec(pawn, "Floor", contact.normal);
-    const float along = v.x * n.y - v.y * n.x;
-    const float align = w.get_float(move, "WallRunningHorisontalAlignSpeed");
-    const float approach = std::clamp(gap / dt, -align, align);
-    const float speed = detmath::sqrt(v.x*v.x + v.y*v.y);
-    const float tangent = std::copysign(detmath::sqrt(std::max(0.f, speed*speed - approach*approach)), along);
-    v.x = n.y * tangent - n.x * approach;
-    v.y = -n.x * tangent - n.y * approach;
-    const float accel = -w.get_float(move, v.z > 0 ? "WallRunningHorisontalAcceleration" :
-                                                     "WallRunningHorisontalDeceleration");
-    v.z += dt * accel;
-    w.set_vec(pawn, "Acceleration", {0, 0, accel});
-    w.set_vec(pawn, "Velocity", v);
-    const Vec3 delta{v.x * dt, v.y * dt, v.z * dt};
-    const Vec3 end{pos.x + delta.x, pos.y + delta.y, pos.z + delta.z};
-    SweepHit hit;
-    const auto filter = blocking_volume_trace_filter(pawn);
-    LineTraceQuery query{};
-    query.filter = &filter;
-    if (collision_world()->sweep_cylinder(pos, end, shape.half_extent.x, shape.half_extent.z,
-                                          &hit, &delta, &query)) {
-        w.set_vec(pawn, "Location", hit.location);
-        fall();
-        return;
-    }
-    w.set_vec(pawn, "Location", end);
-    if (!w.get_bool(move, "bHasReachedWall") && std::fabs(gap) <= align * dt)
-        w.event(move, "ReachedWall");
-}
 
 // 011FCE10. Arrival uses rounded x87 lengths. Motion starts from new
 // binary32 differences and is independent of the pawn physics mode.
@@ -2138,7 +2082,56 @@ void melee_pre_move(World& w, Object* move) {
 }
 
 // Dispatch UTdMove::PrePerformPhysics (+0x118) by PC vtable class hierarchy.
+// 012073C0 and 012071F0 prepare acceleration. Only startNewPhysics moves the pawn.
+void wall_pre_move(World& w, Object* pawn, Object* move, float dt, bool climb) {
+    w.set_float(move, "FrictionModifier", 0.f);
+    physics_pre_move(w, pawn, move, dt);
+    if (w.get_byte(pawn, "Physics") == PHYS_Falling) {
+        set_move(w, pawn, 2);
+        return;
+    }
+    if (climb) {
+        if (!w.get_bool(move, "bFoundPossibleHandPlant") && possible_hand_plant(w, pawn, move))
+            w.event(move, "FoundPossibleHandPlant");
+        try_double_jump(w, move);
+        if (w.get_bool(move, "bHasReachedWall")) {
+            const auto v = w.get_vec(pawn, "Velocity"), n = w.get_vec(pawn, "Floor");
+            w.set_vec(pawn, "Velocity", minus(v, times(n, (v.z*n.z+v.x*n.x)+n.y*v.y)));
+            w.set_float(move, "FrictionModifier", w.get_float(move, "WallClimbingVerticalFriction"));
+        }
+        w.set_vec(pawn, "Acceleration", {0, 0, -0.f-w.get_float(move, "WallClimbingGravity")});
+        return;
+    }
+    auto fall = [&] {
+        w.event(pawn, "FallingOffWall");
+        if (w.get_byte(pawn, "Physics") == PHYS_WallRunning) actor_set_physics(w, pawn, PHYS_Falling);
+    };
+    if (.1f > w.get_float(pawn, "VelocityMagnitude")) fall();
+    const auto state = w.get_byte(pawn, "MovementState");
+    if (!w.get_bool(move, "bChangedConstraints") && w.get_float(move, "MoveActiveTime") > .3f) {
+        const int yaw = signed_yaw(pc_rotation(w.get_vec(move, "WallNormal")).yaw);
+        if (state == 4) SpeedSamples::integer(w, move, "MaxContraintWorld") = yaw+20000;
+        if (state == 5) SpeedSamples::integer(w, move, "MinContraintWorld") = yaw-20000;
+        w.set_bool(move, "bChangedConstraints", true);
+    }
+    auto v = w.get_vec(pawn, "Velocity");
+    if (w.get_bool(move, "bHasReachedWall")) {
+        const float speed = float(distance_xy(v, {}));
+        const auto n = w.get_vec(pawn, "Floor");
+        const auto tangent = pc_flat_normal({n.y,-n.x,0});
+        const float sign = state == 5 ? 1.f : -1.f;
+        w.set_vec(pawn, "Velocity", {sign*(tangent.x*speed), sign*(tangent.y*speed), v.z});
+        w.set_float(move, "FrictionModifier", w.get_float(move, "WallRunningHorisontalFriction"));
+    }
+    if (w.get_bool(move, "bStartMovingIntoWall")) return;
+    if (w.get_float(move, "WallRunningVelocityStopLimit") > v.z) return fall();
+    w.set_vec(pawn, "Acceleration", {0, 0, -0.f-w.get_float(move, v.z > 0 ?
+        "WallRunningHorisontalAcceleration" : "WallRunningHorisontalDeceleration")});
+}
+
 void pre_physics_move(World& w, Object* pawn, Object* move, float dt) {
+    if (apt::is_a(move, "TdMove_WallRun")) return wall_pre_move(w, pawn, move, dt, false);
+    if (apt::is_a(move, "TdMove_WallClimb")) return wall_pre_move(w, pawn, move, dt, true);
     if (apt::is_a(move, "TdMove_Slide")) {
         tick_precise(w, pawn, move, dt);
         slide_pre_move(w, move, dt);
@@ -2205,7 +2198,6 @@ void tick_move(World& w, Object* pawn, float dt) {
     if (!w.get_byte(pawn, "MovementState")) return;
     auto* move = active_move(w, pawn);
     if (!move) return;
-    sample_speed(w, pawn, dt);
     auto* owner = w.get_object(move, "PawnOwner");
     if (apt::is_a(move, "TdMove_IntoGrab")) adjust_grab(w, owner, move);
     else if (apt::is_a(move, "TdPhysicsMove")) check_auto_moves(w, owner, move);
@@ -2219,8 +2211,6 @@ void tick_move(World& w, Object* pawn, float dt) {
     if (state == 21) me_tick_climb(w, pawn, current, dt);
     pre_physics_move(w, w.get_object(current, "PawnOwner"), current, dt);
     if (!w.is_live(pawn) || state != w.get_byte(pawn, "MovementState")) return;
-    if (state == 4 || state == 5) advance_wall_run(w, pawn, current, dt);
-    if (state == 6) advance_wall_climb(w, pawn, current, dt);
     if (state == 61) me_advance_coil(w, pawn, current, dt);
 }
 
@@ -2450,8 +2440,60 @@ static void post_physics_move(World& w, Object* pawn, Object* move, float dt) {
     if (state == 29) finish_balance(w, pawn, move, dt);
 }
 
+// 012BB730. The final clamp applies even when the pawn is stationary.
+static void update_leg_rotation(World& w, Object* pawn, float dt) {
+    auto integer = [&](const char* name) -> int32_t& {
+        return SpeedSamples::integer(w, pawn, name);
+    };
+    float timer = w.get_float(pawn, "LegRotationSlowTimer");
+    if (timer > 0) {
+        timer -= pc_min(timer, dt);
+        w.set_float(pawn, "LegRotationSlowTimer", timer);
+    }
+    auto dir = w.get_vec(pawn, "Velocity");
+    dir.z = 0;
+    const float speed = float(distance_xy(dir, {}));
+    const auto rot = w.get_rot(pawn, "Rotation");
+    const int lo = integer("GoBackLegAngleLimitMin"), hi = integer("GoBackLegAngleLimitMax");
+    int leg = integer("LegRotation");
+    const auto state = w.get_byte(pawn, "MovementState");
+    if ((state != 42 && state != 43 && speed > 20.f) ||
+        w.get_bool(active_move(w, pawn), "bUsePreciseRotation")) {
+        const bool falling = w.get_byte(pawn, "Physics") == PHYS_Falling;
+        if (falling) dir = axis(rot);
+        dir.z = 0;
+        const float q = dir.x*dir.x + dir.y*dir.y;
+        if (q > 1.e-8f) dir = times(dir, pc_inv_sqrt(q));
+        const float angle = float(std::acos(std::clamp(Extended(dir.x), -1.L, 1.L))) * (dir.y > 0 ? 1 : -1);
+        int target = pc_trunc(angle*32768.f*.3183098861837907f);
+        const int delta = signed_yaw(wrap_sub(target, rot.yaw)), fudge = integer("LegAngleLimitFudge");
+        const bool was = w.get_bool(pawn, "bGoingForward");
+        const bool forward = was ? !(delta > hi+fudge || delta < lo-fudge)
+                                 : delta < hi-fudge && delta > lo+fudge;
+        if (forward != was) {
+            w.set_bool(pawn, "bGoingForward", forward);
+            w.set_float(pawn, "LegRotationSlowTimer", timer = .4f);
+        }
+        if (!forward) target -= 32768;
+        float gain = std::clamp(speed*.005f, .1f, 1.f)*dt;
+        if (timer > 0) gain *= .4f;
+        if (state == 15) gain *= .5f;
+        if (falling) gain *= .25f;
+        leg = signed_yaw(wrap_add(leg, pc_trunc(float(signed_yaw(wrap_sub(target, leg)))*pc_min(gain*8.f, 1.f))));
+    }
+    integer("LegRotation") = signed_yaw(wrap_add(rot.yaw, std::clamp(signed_yaw(wrap_sub(leg, rot.yaw)), lo, hi)));
+}
+
 void me_tick_pawn_special(World& w, Object* pawn, float dt) {
-    if (!apt::is_a(pawn, "TdPawn")) return;
+    if (w.linker().profile() != GameProfile::MirrorsEdge || !apt::is_a(pawn, "TdPawn")) return;
+    if (w.get_byte(pawn, "Role") == 3 && w.get_float(pawn, "BreathTime") > 0) {
+        const float left = w.get_float(pawn, "BreathTime") - dt;
+        w.set_float(pawn, "BreathTime", left < .001f ? 0.f : left);
+        if (left < .001f) w.event(pawn, "BreathTimer");
+    }
+    if (!w.get_byte(pawn, "Physics"))
+        if (auto* controller = w.get_object(pawn, "Controller"))
+            w.set_float(controller, "MoveTimer", w.get_float(controller, "MoveTimer") - dt);
     me_tick_mesh_translation(w, pawn, dt);
     // ATdPawn::TickSpecial, 0x012bed52. Each exclusion lasts through
     // the physics step in which its remaining time runs out.
@@ -2466,7 +2508,19 @@ void me_tick_pawn_special(World& w, Object* pawn, float dt) {
     if (w.get_byte(pawn, "MovementState") != 0) {
         if (auto* move = active_move(w, pawn)) post_physics_move(w, pawn, move, dt);
     }
-    if (!w.is_live(pawn) || !apt::is_a(pawn, "TdPlayerPawn")) return;
+    if (!w.is_live(pawn)) return;
+    update_leg_rotation(w, pawn, dt);
+    if (w.prop_of(pawn, "ASPollSlots")) sample_speed(w, pawn, dt);
+    if (!apt::is_a(pawn, "TdPlayerPawn")) return;
+    // 012C3E60 polls reverb only after sound groups have been initialized.
+    const float reverb = w.get_float(pawn,"ReverbVolumeTimer") + dt;
+    w.set_float(pawn,"ReverbVolumeTimer",reverb);
+    if (reverb > w.get_float(pawn,"ReverbVolumePollTime") &&
+        SpeedSamples::integer(w,pawn,"IndoorSoundGroupIndex") != -1) {
+        if (auto* p = w.prop_of(pawn,"OutdoorSoundGroupIndexes"); p && p->pk==PropKind::Array &&
+            reinterpret_cast<ScriptArray*>(pawn->props+p->offset)->num)
+            w.set_float(pawn,"ReverbVolumeTimer",0);
+    }
     // ATdPlayerPawn 0x012c466f resets a timed modifier only below zero.
     const float left = w.get_float(pawn, "GravityModifierTimer");
     if (left > 0.f) {
@@ -2475,14 +2529,130 @@ void me_tick_pawn_special(World& w, Object* pawn, float dt) {
     }
 }
 
+Object* me_current_move(World& w, Object* pawn) { return active_move(w, pawn); }
+Vec3 me_safe_normal(Vec3 v, bool planar) { return planar ? pc_flat_normal(v) : pc_safe_normal(v, false); }
+
+// 012BE0F0 / 012B8A30. Test the center and both shoulders before
+// projecting the requested displacement onto the edge.
+Vec3 me_check_ledge(World& w, Object* pawn, Vec3 delta) {
+    const auto state = w.get_byte(pawn,"MovementState");
+    auto clear = [&] {
+        if (state == 47) set_move(w,pawn,1);
+        return delta;
+    };
+    if (!w.get_bool(pawn,"bAvoidLedges") || !w.get_bool(active_move(w,pawn),"bAvoidLedges") ||
+        !collision_world()) return clear();
+    const auto body = actor_shape(w,pawn).half_extent;
+    auto* component = apt::property(pawn,"CollisionComponent").object();
+    const auto center = plus(w.get_vec(pawn,"Location"),w.get_vec(component,"Translation"));
+    const auto dir = pc_flat_normal(delta);
+    const Vec3 right{-dir.y,dir.x,0};
+    const auto plus_side = plus(dir,right), minus_side = minus(dir,right);
+    const float probe = w.get_float(pawn,"EdgeCheckDistance");
+    const float down = body.z + w.get_float(pawn,"EdgeStopMinHeight")+4;
+    const float limit = (body.z+w.get_float(pawn,"MaxStepHeight"))/down;
+    const float walkable = w.get_float(pawn,"WalkableFloorZ");
+    auto ray = [&](Vec3 start,Vec3 end,uint32_t flags) {
+        SweepHit h{};
+        if (!movement_hit(w,pawn,start,end,{},flags,h,true,true)) h.time = 1;
+        return h;
+    };
+    int misses = 0;
+    auto unsupported = [&](Vec3 point) {
+        const auto h = ray(point,minus(point,{0,0,down}),0x22df);
+        if (h.time > limit || h.normal.z < walkable) ++misses;
+        return h.time == 1 || h.normal.z < walkable;
+    };
+    auto start_timer = [&] {
+        if (misses!=2 || w.is_timer_active(pawn,names().make("SlideOffLedge"),pawn)) return false;
+        w.set_timer(pawn,.2f,false,names().make("SlideOffLedge"),pawn);
+        return true;
+    };
+    auto skip = [&] {
+        const auto v = w.get_vec(pawn,"Velocity");
+        const float speed = w.get_float(pawn,"EdgeCheckMaxSpeed");
+        const auto hint = w.get_byte(pawn,"MoveActionHint");
+        return v.x*v.x+v.y*v.y > speed*speed || hint==3 || hint==4;
+    };
+    const bool middle = unsupported(plus(plus(center,delta),times(dir,probe)));
+    const float side_length = probe+float(distance_xy(delta,{}))*.70710677f;
+    const bool positive = unsupported(plus(center,times(plus_side,side_length)));
+    const bool scheduled = start_timer();
+    if (scheduled && skip()) return clear();
+    const bool negative = unsupported(plus(center,times(minus_side,side_length)));
+    if (!scheduled) {
+        start_timer();
+        if (skip()) return clear();
+    }
+    if (!middle && !positive && !negative) return clear();
+
+    const auto foot = minus(center,{0,0,body.z+8});
+    auto diameter = [&](Vec3 direction) {
+        const auto offset = times(direction,body.x-4);
+        return ray(plus(foot,offset),minus(foot,offset),0x20df);
+    };
+    auto valid = [&](const SweepHit& h) { return h.time>0 && h.time<1 && h.normal.z<walkable; };
+    auto square_xy = [](Vec3 v) { return v.x*v.x+v.y*v.y; };
+    Vec3 actual{}, adjusted = delta;
+    if (positive && negative) {
+        bool blocked = false;
+        for (bool second : {false,true}) {
+            const auto h = diameter(second ? plus_side : minus_side);
+            if (!valid(h)) continue;
+            actual = plus(h.location,{0,0,8});
+            const auto n = pc_flat_normal(h.normal);
+            const auto projected = minus(delta,times(h.normal,dot3(delta,second ? h.normal : n)));
+            const auto offset = times(n,dot3(minus(h.location,center),n)/dot3(n,n));
+            if (square_xy(minus(offset,projected))<=probe*probe) {
+                adjusted = blocked ? Vec3{} : projected;
+                blocked = true;
+            }
+        }
+    } else {
+        const auto h = diameter(pc_flat_normal(middle ? dir : negative ? minus_side : plus_side));
+        if (valid(h)) {
+            actual = plus(h.location,{0,0,8});
+            const auto n = pc_flat_normal(h.normal);
+            const auto offset = times(n,dot3(minus(h.location,center),n)/dot3(n,n));
+            if (square_xy(offset)-square_xy(delta)<=probe*probe)
+                adjusted = minus(delta,times(n,dot3(delta,n)));
+        }
+    }
+    if (adjusted.x==delta.x && adjusted.y==delta.y && adjusted.z==delta.z) return clear();
+    if (state==15) return adjusted;
+    const auto normal = pc_safe_normal(minus(delta,adjusted),false);
+    const auto edge = plus(center,times(normal,w.get_float(pawn,"VertigoEdgeProbingDistance")));
+    if (ray(edge,minus(edge,{0,0,w.get_float(pawn,"VertigoEdgeProbingHeight")}),0x22df).time!=1) return clear();
+    const auto toward = pc_safe_normal(minus(edge,center),false);
+    const auto facing = pc_safe_normal(axis(w.get_rot(pawn,"Rotation")),false);
+    if (std::abs(wide_dot(toward,facing))>w.get_float(pawn,"VertigoEffectThreshold") &&
+        state==1 && w.get_byte(pawn,"CurrentWalkingState")<4) {
+        auto* move = move_at(w,pawn,47);
+        const auto separation = minus(actual,w.get_vec(move,"LastActualVertigoEdgePosition"));
+        if (move && dot3(separation,separation)>=4) {
+            bool eligible = false;
+            // 012BE5AE calls 012337C0 on the pawn. FName 020554D0
+            // is CanDoMove (011A4977..011A4990), TdPawn export #5877.
+            w.event_parms(pawn,"CanDoMove",[](Function* fn,uint8_t* args) {
+                auto* p = fn->find_prop(names().make("NewMove"));
+                if (!p || p->pk != PropKind::Byte) throw std::runtime_error("unexpected TdPawn.CanDoMove ABI");
+                args[p->offset] = 47;
+            },[&](Function* fn,const uint8_t* args) {
+                if (auto* p = fn->return_prop) eligible = bool_get(p,args+p->offset);
+            });
+            if (eligible) {
+                w.set_vec(move,"LastVertigoEdgePosition",edge);
+                w.set_vec(move,"LastActualVertigoEdgePosition",actual);
+                set_move(w,pawn,47);
+            }
+        }
+    }
+    return w.get_byte(pawn,"MovementState")==47 ? Vec3{} : delta;
+}
+
 void me_walk_off_ledge(World& w, Object* pawn) {
-    // GOG 0x012c06dd..0x012c085a switches the player to Falling before
-    // ProcessMove can handle L. Only TdBotPawn gets a separate drop test.
-    // A get-up roll can lose support too. End LayOnGround immediately so
-    // its OnCustomAnimEnd cannot return to Walking and reset a real fall.
-    const auto state = w.get_byte(pawn, "MovementState");
-    if ((state == 1 || state == 26) && pawn->is_a(w.linker().find_class("TdGame.TdPlayerPawn")))
-        set_move(w, pawn, 2);
+    // 012C0778 / 012C0811 supply bCheckCanDo for the normal / world-gated paths.
+    set_move(w, pawn, 2, true);
 }
 
 float me_pawn_gravity_z(World& w, Object* pawn) {
@@ -2798,8 +2968,8 @@ void advance_ledgewalk(World& w, Object* pawn, Object* move, Object* volume,
     const float speed = w.get_float(move, "StrafeSpeed") / length;
     const Vec3 v{speed*d.x, speed*d.y, 0};
     w.set_float(move, "StrafeFactor", face[0]*v.y - face[1]*v.x);
-    // phys_walking adds Acceleration * dt before sweeping the cylinder.
-    w.set_vec(pawn, "Velocity", {v.x - v.x*dt, v.y - v.y*dt, 0});
+    // 0120A8D5..0120A919 copies the tangent into both fields before CalcVelocity.
+    w.set_vec(pawn, "Velocity", v);
     w.set_vec(pawn, "Acceleration", v);
     // Correct only the lateral offset. Once aligned, even a nonzero
     // sub-ulp correction can round back to the same world location.
@@ -3063,10 +3233,9 @@ bool MeParkourInput::tick(MeWorld& session, const PadSample& sample) {
     });
     if (gameplay && pawn && w.is_live(pawn)) {
         apply_root_motion(w, pawn);
-        // tick_pawn skips flying and the TdGame wall modes. Their swept motion
-        // still has to touch ordinary actors (e.g. the zipline checkpoint).
+        // Flying is driven by the traversal move.
         const auto mode = w.get_byte(pawn, "Physics");
-        if (mode == PHYS_Flying || mode == PHYS_WallRunning || mode == PHYS_WallClimbing)
+        if (mode == PHYS_Flying)
             tick_actor_collision(w, pawn);
         if (w.is_live(pawn)) check_checkpoints(session, pawn);
     }

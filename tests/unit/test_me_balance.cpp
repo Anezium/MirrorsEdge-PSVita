@@ -229,7 +229,10 @@ void play_balance(int hz, bool fall) {
     until("upper roof", hz, [&] { return pos().y >= -5026; });
     CHECK_EQ(track(), 35);
     CHECK_EQ(state(), 1);
-    CHECK_NEAR(pos().z, 4810, 1);
+    // StaticMeshActor_271 box at (-7800.10,-5025.94,4720.001).
+    // TdGame #6555 H=90. 00DBB04D..7D backs the 37 UU sweep up by 1
+    // before 012BFC73..012BFD2E leaves 2.15 above that contact.
+    CHECK_NEAR(pos().z, 4720.001f + 90.f + 1.f + 2.15f, .01f);
 }
 }  // namespace
 

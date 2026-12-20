@@ -202,13 +202,18 @@ void check_ledgewalk(const char* data, const char* alc, int hz) {
     play(left, hz);
     CHECK_NEAR(w.get_float(move, "StrafeFactor"), -80, .01);
     play({});
-    CHECK_NEAR(pos().y - aligned.y, -80, .1);
+    // On StaticMeshActor_150 (-8388,-2969.15,5792), 0120A8D5..0120A919
+    // sets the requested tangent. 012B3158 calls 011FAAD0 and 012B3CD8
+    // caps transport at TdGame #6552 GroundSpeed * #14224 SpeedModifier.
+    CHECK_NEAR(w.get_float(pawn, "GroundSpeed"), 720.f, .001f);
+    CHECK_NEAR(w.get_float(move, "SpeedModifier"), .1f, .0001f);
+    CHECK_NEAR(pos().y - aligned.y, -72, .1);
     play({}, hz/3);
     CHECK_NEAR(w.get_vec(pawn, "Velocity").y, 0, .01);
     play(right, hz/2);
     CHECK_NEAR(w.get_float(move, "StrafeSpeed"), -80, .01);
     CHECK_NEAR(w.get_float(move, "StrafeFactor"), 80, .01);
-    CHECK_NEAR(w.get_vec(pawn, "Velocity").y, 80, .01);
+    CHECK_NEAR(w.get_vec(pawn, "Velocity").y, 72, .01);
     for (int i = 0; i < hz && !pending(); ++i) play(right);
     CHECK(pending() && !active());
     for (int i = 0; i < hz/2; ++i) {
@@ -318,7 +323,7 @@ void check_ledgewalk(const char* data, const char* alc, int hz) {
             crossed = i;
             CHECK(shapes_overlap(actor_shape(w, pawn), actor_shape(w, cp)));
             CHECK(state() == 30 && active() == long_ledge && challenge() == 34);
-            CHECK_NEAR(w.get_vec(pawn, "Velocity").y, -80, .01);
+            CHECK_NEAR(w.get_vec(pawn, "Velocity").y, -72, .01);
         }
     }
     CHECK(crossed > 0);

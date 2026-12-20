@@ -460,7 +460,12 @@ TEST(me_ladder_sp00_ladder_top_and_descent) {
         t.play(60, stick(0), 1);
         t.play(20);
         t.released();
-        CHECK_NEAR(t.pos().z, deck, .1);
+        // StaticMeshActor_882 at (-4144.08,-1369.11,4080). The initial
+        // stationary placement reuses its base (012BFAC7). On return the
+        // moving cylinder (TdGame #6555) takes the fresh 00DBB07D contact
+        // and the 012BFD2E correction.
+        CHECK_NEAR(deck, 4080.f + 90.f, .1f);
+        CHECK_NEAR(t.pos().z, deck + 1.f + 2.15f, .1f);
         std::printf("SP00 ladder %d Hz, top entry %.1f, slow %.1f, fast %.1f, deck %.1f\n",
                     t.hz, initial, slow, fast, t.pos().z);
     });

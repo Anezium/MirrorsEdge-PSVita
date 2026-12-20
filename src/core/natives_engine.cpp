@@ -7308,18 +7308,22 @@ void pawn_set_slide_base(World& w, Object* pawn, Object* base, Vec3 floor) {
 
 bool actor_set_physics(World& w, Object* actor, uint8_t physics) {
     if (!actor || !w.is_live(actor)) return false;
-    // ATdPawn::SetPhysics (0x012b0cdf) also cancels a pending edge
-    // recheck on an explicit request for the current non-walking mode.
-    if (physics != PHYS_Walking && w.linker().profile() == GameProfile::MirrorsEdge &&
-        actor->is_a(w.linker().find_class("TdGame.TdPlayerPawn")))
-        w.clear_timer(actor, names().make("SlideOffLedge"), actor);
+    if (w.linker().profile() == GameProfile::MirrorsEdge && actor->is_a(w.linker().find_class("TdGame.TdPawn"))) {
+        // 012B0CA0 applies these effects even when the base setter returns early.
+        if (physics != PHYS_Walking) w.clear_timer(actor, names().make("SlideOffLedge"), actor);
+        else if (get_byte(w, actor, "Physics", 0) != PHYS_Walking) {
+            float radius, height;
+            bounding_cylinder(w, actor, &radius, &height);
+            w.set_float(actor, "NewFloorSmooth", w.get_vec(actor, "Location").z-height-2.f);
+        }
+        const auto previous = get_byte(w, actor, "Physics", 0);
+        if (previous != physics) {
+            if (previous == 12 || previous == 13) w.set_bool(actor, "bIsWallWalking", false);
+            if (physics == PHYS_Falling) w.set_float(actor, "EnterFallingHeight", w.get_vec(actor, "Location").z);
+        }
+        w.set_byte(actor, "AnimLockRefCount", 0);
+    }
     if (get_byte(w, actor, "Physics", 0) == physics) return false;
-    // ATdPawn::SetPhysics (0x012b0d13) records the takeoff at the
-    // transition itself. StopMove can then adjust it, e.g. by -80 on
-    // cable release. A second request for Falling must keep that change.
-    if (physics == PHYS_Falling && w.linker().profile() == GameProfile::MirrorsEdge &&
-        actor->is_a(w.linker().find_class("TdGame.TdPawn")))
-        w.set_float(actor, "EnterFallingHeight", w.get_vec(actor, "Location").z);
     set_byte(w, actor, "Physics", physics);
     if (w.linker().profile() == GameProfile::MirrorsEdge && actor->is_a(w.pawn_class()) &&
         !w.get_bool(actor, "bLockBase")) {
@@ -7346,7 +7350,8 @@ bool actor_set_physics(World& w, Object* actor, uint8_t physics) {
         set_actor_base(w, actor, nullptr, nullptr, Name{}, true);
     }
     // Shared setter's vector clear only runs on a transition to None or Rotating.
-    if (retail_extent_enabled() && (physics == 0 || physics == 5)) {
+    if ((physics == 0 || physics == 5) && (retail_extent_enabled() ||
+        (w.linker().profile() == GameProfile::MirrorsEdge && actor->is_a(w.linker().find_class("TdGame.TdPawn"))))) {
         w.set_vec(actor, "Velocity", {});
         w.set_vec(actor, "Acceleration", {});
     }

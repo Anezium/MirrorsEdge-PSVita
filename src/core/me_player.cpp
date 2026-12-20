@@ -259,17 +259,24 @@ void velocity_variables(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
     auto& w = *vm.world;
     auto velocity = w.get_vec(pawn, "Velocity");
     auto update = [&](const char* magnitude, const char* direction) {
-        const float speed = detmath::sqrt(length_squared(velocity));
-        if (speed <= 1.e-8f) {
+        const long double x = velocity.x, y = velocity.y, z = velocity.z;
+        const auto magnitude_wide = std::sqrt((z*z+y*y)+x*x);
+        const float speed = float(magnitude_wide);
+        if (!(magnitude_wide > 1.e-8)) {
             w.set_float(pawn, magnitude, 0.f);
             w.set_vec(pawn, direction, {});
-        } else {
-            const float scale = 1.f / speed;
-            w.set_float(pawn, magnitude, speed);
-            w.set_vec(pawn, direction, {velocity.x * scale, velocity.y * scale, velocity.z * scale});
+            return false;
         }
+        w.set_float(pawn, magnitude, speed);
+        const float scale = 1.f / speed;
+        w.set_vec(pawn, direction, {velocity.x * scale, velocity.y * scale, velocity.z * scale});
+        return true;
     };
-    update("VelocityMagnitude", "VelocityDir");
+    if (!update("VelocityMagnitude", "VelocityDir")) {
+        w.set_float(pawn,"VelocityMagnitude2D",0);
+        w.set_vec(pawn,"VelocityDir2D",{});
+        return;
+    }
     velocity.z = 0.f;
     update("VelocityMagnitude2D", "VelocityDir2D");
 }

@@ -16,6 +16,7 @@
 #include "core/me_trace.h"
 #include "core/me_world.h"
 #include "core/movement.h"
+#include "core/natives_engine.h"
 #include "core/particle_source.h"
 #include "core/props.h"
 #include "core/skelmesh.h"
@@ -40,6 +41,8 @@ struct ScriptedResult {
 class ScriptedCollisionWorld final : public CollisionWorld {
 public:
     std::vector<TraceCall> calls;
+    std::vector<Vec3> moves;
+    std::deque<ScriptedResult> sweeps;
     std::deque<ScriptedResult> results;
     std::vector<std::pair<Vec3, Vec3>> point_calls;
     bool point_hit_result = false;
@@ -48,9 +51,14 @@ public:
     void push_miss() { results.push_back({false, {}}); }
     void push_hit(const SweepHit& hit) { results.push_back({true, hit}); }
 
-    bool sweep_cylinder(const Vec3&, const Vec3&, float, float, SweepHit*, const Vec3*,
+    bool sweep_cylinder(const Vec3& from, const Vec3& to, float, float, SweepHit* hit, const Vec3*,
                         const LineTraceQuery*) override {
-        return false;
+        moves.push_back({to.x-from.x,to.y-from.y,to.z-from.z});
+        if (sweeps.empty()) return false;
+        const auto result = sweeps.front();
+        sweeps.pop_front();
+        if (result.hit && hit) *hit = result.data;
+        return result.hit;
     }
     bool line_trace(const Vec3& start, const Vec3& end, const Vec3& extent, SweepHit* hit,
                     const Object*, float, bool, SweepContact contact,
@@ -2261,4 +2269,224 @@ TEST(me_parkour_phase2a_soft_contact_priority) {
     contact.normal.z = .9f;
     tick(soft, 319.f, 72);
     CHECK(w.event_errors().empty());
+}
+
+TEST(me_parkour_phase3a_dispatch_and_wall_support) {
+    MeRuntime runtime;
+    std::unique_ptr<MeWorld> session;
+    GameStartup game;
+    if (!boot_sp00(runtime, session, game)) return;
+    auto& w = session->world;
+    auto* p = game.pawn;
+    ScriptedCollisionWorld mock;
+    ScopedCollision guard(&mock);
+    w.set_bool(p,"bForceRegularVelocity",true);
+    w.set_bool(p,"bUncontrolledSlide",true);
+    w.set_byte(p,"Physics",17);
+    tick_pawn(w,p,std::nextafter(.0003f,0.f));
+    tick_pawn(w,p,.0003f,8);
+    CHECK(w.get_bool(p,"bUncontrolledSlide"));
+    CHECK_EQ(w.get_byte(p,"Physics"),17);
+    tick_pawn(w,p,.0003f,7);
+    CHECK(!w.get_bool(p,"bUncontrolledSlide"));
+    CHECK_EQ(w.get_byte(p,"Physics"),0);
+    auto* cylinder = apt::property(p,"CylinderComponent").object();
+    const float height = w.get_float(cylinder,"CollisionHeight");
+    const float radius = w.get_float(cylinder,"CollisionRadius");
+    CHECK(height>0 && radius>0);
+    for (int physics : {12,13}) {
+        w.set_byte(p,"Physics",physics);
+        w.set_byte(p,"MovementState",physics==12 ? 4 : 6);
+        w.set_vec(p,"Location",{0,0,100});
+        w.set_vec(p,"Floor",{0,1,0});
+        w.set_vec(p,"Velocity",{100,0,0});
+        w.set_vec(p,"Acceleration",{});
+        w.set_bool(p,"bIsWallWalking",true);
+        w.set_float(me_current_move(w,p),"FrictionModifier",0);
+        mock.calls.clear();
+        mock.push_hit({true,.5f,{},{0,1,0}});
+        tick_pawn(w,p,.01f);
+        CHECK_EQ(w.get_byte(p,"Physics"),physics);
+        CHECK_EQ(mock.calls.size(),size_t(1));
+        if (mock.calls.empty()) continue;
+        const auto call = mock.calls[0];
+        CHECK_EQ(call.mask,0x20dfu);
+        CHECK_NEAR(call.start.x,physics==12 ? 36.f : 1.f,.001f);
+        CHECK_EQ(call.start.z,physics==12 ? 100.f-.1875f*height : 100.f);
+        CHECK_EQ(call.extent.x,physics==12 ? .25f*radius : radius);
+        CHECK_EQ(call.extent.z,physics==12 ? .25f*height : height);
+        CHECK_EQ(call.end.z,call.start.z);
+        CHECK_EQ(call.end.y,-(w.get_float(p,"MaxWallStepHeight")+2));
+        actor_set_physics(w,p,2);
+        CHECK(!w.get_bool(p,"bIsWallWalking"));
+        w.set_float(p,"EnterFallingHeight",123);
+        w.set_byte(p,"AnimLockRefCount",3);
+        actor_set_physics(w,p,2);
+        CHECK_EQ(w.get_float(p,"EnterFallingHeight"),123.f);
+        CHECK_EQ(w.get_byte(p,"AnimLockRefCount"),0);
+    }
+    // The unattached wall-run probe starts strictly after 0.2 s.
+    w.set_byte(p,"Physics",12);
+    w.set_byte(p,"MovementState",4);
+    w.set_vec(p,"Floor",{0,1,0});
+    w.set_vec(p,"Velocity",{100,0,0});
+    w.set_vec(p,"Acceleration",{});
+    w.set_float(me_current_move(w,p),"MoveActiveTime",.2f);
+    mock.calls.clear();
+    tick_pawn(w,p,.01f);
+    CHECK(mock.calls.empty());
+    w.set_float(me_current_move(w,p),"MoveActiveTime",std::nextafter(.2f,1.f));
+    mock.push_hit({true,.5f,{},{0,1,0}});
+    tick_pawn(w,p,.01f);
+    CHECK_EQ(mock.calls.size(),size_t(1));
+    CHECK(!w.get_bool(p,"bIsWallWalking"));
+    w.set_vec(p,"Location",{0,0,321});
+    actor_set_physics(w,p,1);
+    CHECK_EQ(w.get_float(p,"NewFloorSmooth"),321.f-height-2);
+    w.set_timer(p,.2f,false,names().make("SlideOffLedge"),p);
+    actor_set_physics(w,p,2);
+    CHECK_EQ(w.get_float(p,"EnterFallingHeight"),321.f);
+    CHECK(!w.is_timer_active(p,names().make("SlideOffLedge"),p));
+}
+
+TEST(me_parkour_phase3a_leg_before_speed) {
+    MeRuntime runtime;
+    std::unique_ptr<MeWorld> session;
+    GameStartup game;
+    if (!boot_sp00(runtime,session,game)) return;
+    auto& w = session->world;
+    auto* p = game.pawn;
+    w.set_byte(p,"MovementState",1);
+    w.set_byte(p,"Physics",1);
+    w.set_rot(p,"Rotation",{});
+    w.set_bool(p,"bGoingForward",true);
+    w.set_float(p,"ASPollInterval",.1f);
+    w.set_float(p,"ASPollTimer",0);
+    w.set_float(p,"ASDistanceAccum",0);
+    w.set_float(p,"GravityModifierTimer",.1f);
+    w.set_float(p,"GravityModifier",.5f);
+    w.set_float(p,"EvadeTimer",.05f);
+    w.set_float(p,"bIllegalLedgeTimer",.125f);
+    w.set_vec(p,"Velocity",{-200,0,0});
+    me_tick_pawn_special(w,p,.1f);
+    CHECK_EQ(w.get_float(p,"EvadeTimer"),0.f);
+    CHECK_EQ(w.get_float(p,"bIllegalLedgeTimer"),.125f-.1f);
+    CHECK(!w.get_bool(p,"bGoingForward"));
+    CHECK_EQ(w.get_float(p,"LegRotationSlowTimer"),.4f);
+    CHECK_EQ(w.get_float(p,"ASDistanceAccum"),0.f);
+    CHECK_EQ(w.get_float(p,"ASPollTimer"),.1f);
+    CHECK_EQ(w.get_float(p,"GravityModifier"),.5f);
+    w.set_float(p,"GravityModifierTimer",.01f);
+    w.set_vec(p,"Velocity",{200,0,0});
+    me_tick_pawn_special(w,p,.1f);
+    CHECK(w.get_bool(p,"bGoingForward"));
+    CHECK_EQ(w.get_float(p,"ASPollTimer"),0.f);
+    CHECK_NEAR(w.get_float(p,"AverageSpeed"),100.f,.001f);
+    CHECK_EQ(w.get_float(p,"GravityModifier"),1.f);
+}
+
+TEST(me_parkour_phase3a_walk_hitch_ledge_and_slide) {
+    MeRuntime runtime;
+    std::unique_ptr<MeWorld> session;
+    GameStartup game;
+    if (!boot_sp00(runtime,session,game)) return;
+    auto& w = session->world;
+    auto* p = game.pawn;
+    ScriptedCollisionWorld mock;
+    ScopedCollision guard(&mock);
+    w.set_byte(p,"MovementState",1);
+    w.set_byte(p,"Physics",1);
+    w.set_bool(p,"bForceRegularVelocity",true);
+    w.set_bool(p,"bAvoidLedges",false);
+    auto* m = me_current_move(w,p);
+    w.set_bool(m,"bUsePreciseLocation",true);
+    w.set_float(m,"SpeedModifier",1);
+    w.set_float(p,"GroundSpeed",600);
+    w.set_vec(p,"Location",{});
+    w.set_vec(p,"Velocity",{100,0,0});
+    w.set_vec(p,"Acceleration",{100,0,0});
+    w.set_vec(p,"Floor",{0,0,1});
+    auto* material = runtime.vm->new_object(w.linker().find_class("Engine.PhysicalMaterial"),p,names().make("Ice"));
+    auto* prop = runtime.vm->new_object(w.linker().find_class("TdGame.TdPhysicalMaterialProperty"),p,names().make("IceProp"));
+    w.set_object(material,"PhysicalMaterialProperty",prop);
+    w.set_bool(prop,"bEnableUncontrolledSlide",true);
+    SweepHit floor{true,2.15f/(w.get_float(p,"MaxStepHeight")+2),{},{0,0,1}};
+    floor.producer_phys_material = material;
+    mock.push_hit(floor);
+    mock.push_hit(floor);
+    tick_pawn(w,p,.1f);
+    CHECK_EQ(mock.calls.size(),size_t(2));
+    CHECK_NEAR(w.get_vec(p,"Location").x,11.f,.001f);
+    CHECK_NEAR(w.get_vec(p,"Velocity").x,110.f,.001f);
+    CHECK(w.get_bool(p,"bUncontrolledSlide"));
+    CHECK_EQ(w.get_vec(p,"UncontrolledSlideNormal").z,1.f);
+    mock.calls.clear();
+    w.set_bool(p,"bAvoidLedges",true);
+    w.set_bool(m,"bAvoidLedges",true);
+    w.set_float(p,"EdgeCheckMaxSpeed",500);
+    w.set_float(p,"EdgeCheckDistance",20);
+    w.set_byte(p,"MoveActionHint",0);
+    for (int state : {15,1}) {
+        w.set_byte(p,"MovementState",state);
+        w.set_byte(p,"CurrentWalkingState",4);
+        w.set_bool(me_current_move(w,p),"bAvoidLedges",true);
+        mock.calls.clear();
+        for (int i=0;i<3;++i) mock.push_miss();
+        for (int i=0;i<2;++i) mock.push_hit({true,.5f,w.get_vec(p,"Location"),{-1,0,0}});
+        CHECK_EQ(me_check_ledge(w,p,{1,0,0}).x,state==15 ? 0.f : 1.f);
+        CHECK_EQ(mock.calls.size(),state==15 ? size_t(5) : size_t(6));
+        for (size_t i=0;i<mock.calls.size();++i)
+            CHECK_EQ(mock.calls[i].mask,i<3 || i==5 ? 0x22dfu : 0x20dfu);
+        if (mock.calls.size()>=3) {
+            CHECK_NEAR(mock.calls[0].start.x,32.f,.001f);
+            CHECK_NEAR(mock.calls[1].start.y,20.70710677f,.001f);
+            CHECK_NEAR(mock.calls[2].start.y,-20.70710677f,.001f);
+        }
+    }
+    w.set_bool(p,"bAvoidLedges",false);
+    w.set_vec(p,"Velocity",{100,10,0});
+    w.set_vec(p,"Acceleration",{});
+    mock.moves.clear();
+    mock.sweeps.push_back({true,{true,0,w.get_vec(p,"Location"),{-1,0,0}}});
+    mock.sweeps.push_back({});
+    mock.sweeps.push_back({true,{true,0,w.get_vec(p,"Location"),{-1,0,0}}});
+    mock.push_miss();
+    mock.push_hit(floor);
+    tick_pawn(w,p,.01f);
+    bool shifted = false;
+    for (auto d : mock.moves) if (std::abs(d.y-32.f)<.001f) shifted = true;
+    CHECK(shifted);
+    CHECK(mock.results.empty());
+
+    // A hit on the final down sweep supplies the floor. No second floor trace.
+    w.set_vec(p,"Location",{});
+    w.set_vec(p,"Velocity",{100,0,0});
+    w.set_vec(p,"Floor",{0,0,1});
+    w.set_bool(p,"bForceMaxAccelOneFrame",true);
+    w.set_float(p,"AccelRate",400);
+    mock.calls.clear();
+    mock.moves.clear();
+    mock.sweeps.push_back({true,{true,.5f,{.52f,0,0},{-1,0,0}}});
+    mock.sweeps.push_back({});
+    mock.sweeps.push_back({});
+    floor.actor = w.world_info();
+    w.set_object(p,"Base",floor.actor);
+    floor.location = {1.04f,0,5};
+    mock.sweeps.push_back({true,floor});
+    mock.push_miss();
+    tick_pawn(w,p,.01f);
+    CHECK_EQ(mock.calls.size(),size_t(1));
+    CHECK_EQ(mock.moves.size(),size_t(4));
+    CHECK(!w.get_bool(p,"bForceMaxAccelOneFrame"));
+    CHECK_NEAR(w.get_vec(p,"Acceleration").x,400.f,.001f);
+    CHECK(w.get_bool(p,"bUncontrolledSlide"));
+    CHECK_EQ(w.get_vec(p,"Floor").z,1.f);
+
+    w.set_object(p,"Controller",nullptr);
+    w.set_bool(p,"bRunPhysicsWithNoController",false);
+    mock.moves.clear();
+    tick_pawn(w,p,.01f);
+    CHECK(mock.moves.empty());
+    CHECK_EQ(w.get_vec(p,"Acceleration").x,0.f);
+    CHECK_EQ(w.get_vec(p,"Velocity").x,0.f);
 }

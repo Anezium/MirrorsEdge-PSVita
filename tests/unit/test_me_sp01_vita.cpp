@@ -1065,7 +1065,9 @@ TEST(me_sp01_vita_stair_handoff_to_prologue_completion) {
                 CHECK(!w.get_bool(pawn, "bCutsceneIsSkippable"));
                 CHECK(w.get_object(pawn, "Base") && w.get_name(pawn, "BaseBoneName").none());
                 CHECK(!apt::property(pawn, "BaseSkelComponent").object());
-                CHECK_NEAR(p.z, 7674.f, 1.f);
+                // StaticMeshActor_1197 at (-21813.73,4565.67,7583.9995).
+                // TdGame #6555 H=90, 00DBB07D pullback, 012BFD2E clearance.
+                CHECK_NEAR(p.z, 7584.f + 90.f + 1.f + 2.15f, .01f);
                 grounded = true;
             }
             if (drawn && !skip && handoff >= 0 && frame == handoff + 7 * hz &&

@@ -451,7 +451,10 @@ static void check_sp00_run_input(const char* data, const char* alc, int hz) {
     CHECK_NEAR(w.get_float(game.player_input, "aForward"), .70588f, .0001f);
     CHECK_NEAR(speed(), hz == 30 ? 398.88f : 387.42f, .05f);
     hold(32, 3 * hz / 5);
-    CHECK_NEAR(speed(), hz == 30 ? 529.20f : 524.11f, .05f);
+    // 012C08C5..012C0948 feeds each float displacement back into the
+    // next stride. On Tutorial_p.StaticMeshActor_162 (Z 5760), the last
+    // 60 Hz stride goes from X -4453.1796875 to -4444.4423828125.
+    CHECK_NEAR(speed(), hz == 30 ? 529.20f : 8.7373046875f / pad.dt, .05f);
     hold(128, hz);
     CHECK_NEAR(speed(), 0.f, .01f);
     CHECK_NEAR(w.get_float(pawn, "SpeedSprintEnergy"), 0.f, .01f);
@@ -472,6 +475,7 @@ static void check_sp00_run_input(const char* data, const char* alc, int hz) {
 
     // A held stick must not be sampled again part way through physics.
     // In particular, starting from rest cannot become a sprint mid-tick.
+    int risers = 0;
     for (int i = 0; i < hz / 2; ++i) {
         const auto origin = w.get_vec(pawn, "Location");
         const auto old = w.get_vec(pawn, "Velocity");
@@ -479,9 +483,18 @@ static void check_sp00_run_input(const char* data, const char* alc, int hz) {
         const auto acc = w.get_vec(pawn, "Acceleration");
         const auto expected = me_walk_velocity(w, pawn, old, acc, {0,0,1},
                                                w.get_float(pawn, "GroundSpeed"), pad.dt, false);
-        CHECK_NEAR(speed(), expected.x, .002f);
-        CHECK_NEAR(w.get_vec(pawn, "Location").x - origin.x, expected.x * pad.dt, .002f);
+        // TdGame #6555/#21045 has radius 30. The cylinder crosses
+        // Tutorial_p.StaticMeshActor_432 at (-3791.335,-7821.907),
+        // Z 5759.948..5778.345. StepUp (012B79FE..012B7A35) adds
+        // 0.1 * Normal to the rise before consuming the remaining stride.
+        const float stride = expected.x * pad.dt;
+        const bool step = origin.x + 30.f < -3791.335f && origin.x + stride + 30.f >= -3791.335f;
+        risers += step;
+        const float dx = w.get_vec(pawn, "Location").x - origin.x;
+        CHECK_NEAR(dx, stride - (step ? .1f : 0.f), .002f);
+        CHECK_NEAR(speed(), dx * (1.f / pad.dt), .002f);
     }
+    CHECK(risers == 1);
     CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
 }
 

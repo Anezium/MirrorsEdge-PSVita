@@ -56,7 +56,8 @@ inline void component_contact(SweepHit& hit, Vec3 start, Vec3 end, Vec3 extent) 
 }
 
 inline bool movement_hit(World& w, Object* pawn, Vec3 start, Vec3 end, Vec3 extent,
-                         uint32_t flags, SweepHit& hit, bool simple_box = false, bool component_time = false) {
+                         uint32_t flags, SweepHit& hit, bool simple_box = false, bool component_time = false,
+                         SweepContact contact = SweepContact::Any) {
     ActorLineTrace policy{pawn, ActorTraceTargets::Blocking};
     policy.flags = flags;
     policy.complex = (flags & 0x20000u) != 0;
@@ -67,7 +68,7 @@ inline bool movement_hit(World& w, Object* pawn, Vec3 start, Vec3 end, Vec3 exte
     const auto filter = blocking_volume_trace_filter(pawn, flags);
     query.filter = &filter;
     bool found = collision_world()->line_trace(start, end, extent, &hit, nullptr, -2.f,
-                                               false, SweepContact::Any, &query);
+                                               false, contact, &query);
     if (found && component_time) component_contact(hit, start, end, extent);
     SweepHit actor;
     if (actor_trace(w, pawn, start, end, extent, true, &actor, &policy) &&
