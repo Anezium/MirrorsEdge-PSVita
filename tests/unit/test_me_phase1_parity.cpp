@@ -1185,6 +1185,26 @@ TEST(me_parkour_phase1c_engine_anim_parity) {
         rt->tick(0.03125f);
         CHECK(w.get_object(seq, "AnimSeq") == q_run);
         CHECK_EQ(w.get_float(seq, "CurrentTime"), rs * 0.03125f);
+
+        // Reusing an accumulator must not carry a contribution into an
+        // empty frame or change any bone when the same clip returns.
+        std::vector<BoneXform> running, empty, restored;
+        CHECK(rt->component_bones(&running) && !running.empty());
+        sets->num = 0;
+        CHECK(!rt->set_anim(seq, names().make("RunFwd")));
+        rt->tick(0.03125f);
+        CHECK(rt->component_bones(&empty));
+        sets->num = count;
+        rt->play_anim(seq, true, 1.f, true, 0.f, true);
+        rt->tick(0.03125f);
+        CHECK(rt->component_bones(&restored));
+        CHECK_EQ(empty.size(), running.size());
+        CHECK_EQ(restored.size(), running.size());
+        if (!running.empty() && empty.size() == running.size() && restored.size() == running.size()) {
+            const size_t bytes = running.size() * sizeof(BoneXform);
+            CHECK(std::memcmp(running.data(), empty.data(), bytes) != 0);
+            CHECK(std::memcmp(running.data(), restored.data(), bytes) == 0);
+        }
     }
 
     // 2. Slot (6-arg ABI, channel selection, bCauseActorAnimEnd clear, StopCustomAnim, missing-clip recovery)
