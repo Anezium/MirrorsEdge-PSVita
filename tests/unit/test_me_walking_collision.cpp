@@ -318,6 +318,42 @@ TEST(me_walking_sp00_sloped_roof) {
     });
 }
 
+TEST(me_walking_sp00_stationary_floor_invalidation) {
+    on_sp00([](Walk& r) {
+        auto* pawn = r.game.pawn;
+        r.start({-2120, -7886, 5890}, 0);
+        auto* base = r.w.get_object(pawn, "Base");
+        CHECK(base);
+        if (!base) return;
+        const auto start = r.pos();
+        const auto origin = r.w.get_vec(base, "Location");
+        const auto offset = r.w.get_vec(pawn, "RelativeLocation");
+        CHECK_EQ(offset.x, start.x - origin.x);
+        CHECK_EQ(offset.y, start.y - origin.y);
+        CHECK_EQ(offset.z, start.z - origin.z);
+        r.w.set_bool(pawn, "bJustTeleported", true);
+        // A checkpoint partially inside the roof takes several upward
+        // sweeps. Never reuse the first incomplete correction as a floor.
+        r.w.set_vec(pawn, "Location", {start.x, start.y, start.z - 25.f});
+        for (int i = 0; i < 16; ++i) tick_pawn(r.w, pawn, r.dt);
+        CHECK_NEAR(r.pos().z, start.z, .1f);
+        CHECK(!r.w.get_bool(pawn, "bJustTeleported"));
+        CHECK(r.walking());
+        // Keep the pawn and base fixed. A forced recheck must discover
+        // removal of the floor, even when both sticks remain neutral.
+        TestScene empty;
+        empty.use();
+        r.w.set_bool(pawn, "bForceFloorCheck", false);
+        tick_pawn(r.w, pawn, r.dt);
+        CHECK(r.walking());
+        r.w.set_bool(pawn, "bForceFloorCheck", true);
+        tick_pawn(r.w, pawn, r.dt);
+        CHECK_EQ(r.w.get_byte(pawn, "Physics"), PHYS_Falling);
+        CHECK(!r.w.get_object(pawn, "Base"));
+        CHECK(!r.w.get_bool(pawn, "bForceFloorCheck"));
+    });
+}
+
 TEST(me_walking_sp00_step_limits_and_headroom) {
     on_sp00([](Walk& r) {
         // Isolate the height and clearance boundaries with the same live

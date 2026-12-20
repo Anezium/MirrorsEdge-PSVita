@@ -454,6 +454,9 @@ bool recover_me_floor(World& w, CollisionWorld& cw, Object* pawn, const PawnShap
     if (trace_move(w, &cw, pawn, loc, lift, shape, &ceiling)) return false;
     floor = inside;
     floor.location = vadd(loc, lift);
+    // A restore can start well below the surface. Keep resolving it on
+    // subsequent ticks, even when the pawn has no horizontal motion.
+    if (depth > lift.z) w.set_bool(pawn, "bForceFloorCheck", true);
     return true;
 }
 
@@ -842,6 +845,27 @@ bool try_step_up(World& w, CollisionWorld& cw, Object* pawn, const PawnShape& s,
     return true;
 }
 
+// BSP hits in this runtime use the native Level object for WorldInfo.
+// It has Actor storage but doesn't inherit the Actor class properties.
+bool me_world_support(World& w, Object* base) {
+    if (!base || !base->cls) return false;
+    if (base == w.world_info() || base->cls->name == names().make("Level")) return true;
+    return w.is_live(base) && w.get_bool(base, "bWorldGeometry") && w.get_bool(base, "bCollideActors");
+}
+
+// ATdPawn::physWalking (0x012bfac7). Only reuse a contact on unchanged
+// world geometry. Actor input, rotation, touches and timers still run.
+bool me_resting_floor(World& w, Object* pawn, Vec3 pos, Vec3 delta, const PawnMovementInfo& info) {
+    if (!info.on_floor || std::fabs(delta.x) >= 1.e-4f || std::fabs(delta.y) >= 1.e-4f ||
+        std::fabs(delta.z) >= 1.e-4f || w.get_bool(pawn, "bForceFloorCheck")) return false;
+    auto* base = w.get_object(pawn, "Base");
+    if (!me_world_support(w, base)) return false;
+    const auto offset = vsub(pos, w.get_vec(base, "Location"));
+    const auto saved = w.get_vec(pawn, "RelativeLocation");
+    return offset.x == saved.x && offset.y == saved.y && offset.z == saved.z &&
+           w.get_vec(pawn, "Floor").z >= walkable_floor_z(w, pawn);
+}
+
 // --- property writes -------------------------------------------------------
 void set_floor(World& w, Object* pawn, const PawnShape& s, const SweepHit& floor) {
     // Both EnlargeCollision and SlideOffLedge read the normal stored by
@@ -849,6 +873,10 @@ void set_floor(World& w, Object* pawn, const PawnShape& s, const SweepHit& floor
     const bool me = w.linker().profile() == GameProfile::MirrorsEdge;
     w.set_vec(pawn, "Floor", me ? floor.normal : box_contact(floor, s.half_height));
     update_actor_base(w, pawn, floor.actor);
+    if (me && me_world_support(w, floor.actor) && w.get_object(pawn, "Base") == floor.actor) {
+        w.set_vec(pawn, "RelativeLocation", vsub(floor.location, w.get_vec(floor.actor, "Location")));
+        if (floor.depth > kMaxLift) w.set_bool(pawn, "bForceFloorCheck", true);
+    }
 }
 
 bool notify_pawn_landed(World& w, Object* pawn, const SweepHit& floor, PawnMovementInfo* info) {
@@ -1026,11 +1054,11 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
     }
 
     const Vec3 start = loc;
-    // ATdPlayerPawn::physWalking (PC 0x012bf676) only exempts teleports
-    // that happen during this move. A checkpoint may have left the flag set.
-    if (me_player_walk) w.set_bool(pawn, "bJustTeleported", false);
-    Vec3 delta{vel.x * dt, vel.y * dt, 0.f};
+    // ATdPawn::physWalking (PC 0x012bf676) only exempts teleports
+    // that happen during this move. This also applies to spawned NPCs.
     const bool me = w.linker().profile() == GameProfile::MirrorsEdge;
+    if (me) w.set_bool(pawn, "bJustTeleported", false);
+    Vec3 delta{vel.x * dt, vel.y * dt, 0.f};
     CollisionWorld* cw = movement_collision_for(start);
     SlideResult slide;
     if (vlen(delta) > 1e-4f) {
@@ -1120,13 +1148,18 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
     }
 
     SweepHit floor;
-    bool found_floor = cw && find_floor(w, *cw, pawn, s, loc, &floor, -1.f, me ? &start : nullptr);
+    const bool resting = cw && me && me_resting_floor(w, pawn, start, delta, *info);
+    if (me && !resting) w.set_bool(pawn, "bForceFloorCheck", false);
+    bool found_floor = cw && !resting && find_floor(w, *cw, pawn, s, loc, &floor, -1.f, me ? &start : nullptr);
     // At a seam a neighbouring, lower roof can replace the missing
     // floor even while the pawn intersects the upper one.
-    if (cw && me && (!found_floor || floor.depth > kMaxLift || w.get_object(pawn, "Base") != floor.actor) &&
+    if (cw && me && !resting &&
+        (!found_floor || floor.depth > kMaxLift || w.get_object(pawn, "Base") != floor.actor) &&
         w.get_bool(pawn, "bCollideWorld") && recover_me_floor(w, *cw, pawn, s, start, loc, floor))
         found_floor = true;
-    if (found_floor) {
+    if (resting) {
+        info->floor_normal = w.get_vec(pawn, "Floor");
+    } else if (found_floor) {
         if (me) loc = floor.location;
         else loc.z = floor.location.z;
         info->on_floor = true;
