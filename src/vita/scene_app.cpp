@@ -635,6 +635,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     previous_track = track;
                     hud->tutorial_challenge_started(uint8_t(track));
                 }
+                if (move != previous_move && move >= 0)
+                    hud->tutorial_move_changed(uint8_t(track), uint8_t(move));
             }
             // Charge a wall interval to the frame that just finished, not
             // to the input sampled at the end of that interval.

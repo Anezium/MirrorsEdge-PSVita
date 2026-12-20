@@ -51,6 +51,45 @@ TEST(me_hud_game_time_stops_in_pause_and_voice_uses_offsets) {
     CHECK(hud.press(MeHudKey::Cross) == MeHudAction::Resume);
 }
 
+TEST(me_hud_wallrun_retry_explains_the_angle_and_keeps_script_timing) {
+    ConfigDb db;
+    std::string why;
+    CHECK(merge_pc_config("TdGameUI.int", "[TdTutorialMessages]\nVJumpGrab=First\nBalance=Second\n",
+                          &db, &why));
+    for (auto lang : {MeHudLanguage::FRA, MeHudLanguage::INT}) {
+        MeHud hud(db, lang);
+        const auto& state = hud.state();
+        hud.enter_game();
+        hud.tutorial_challenge_started(17);
+        CHECK(hud.prompt("VJumpGrab", 1600));
+        hud.tutorial_move_changed(15, 50);
+        hud.tutorial_move_changed(17, 5);
+        hud.tutorial_move_changed(17, 12);
+        CHECK(state.prompt == "First");
+        hud.tick(200);
+        hud.tutorial_move_changed(17, 50);
+        CHECK_EQ(state.prompt_ms, 1400u);
+        CHECK(state.prompt.find(lang == MeHudLanguage::FRA ? "gauche" : "left") != std::string::npos);
+        CHECK(state.prompt.find(lang == MeHudLanguage::FRA ? "[DROITE]" : "[RIGHT]") != std::string::npos);
+        CHECK(state.prompt.find("[L]") != state.prompt.rfind("[L]"));
+        hud.tick(1400);
+        CHECK(state.prompt.empty());
+        hud.tutorial_challenge_started(0);
+        hud.tutorial_challenge_started(17);
+        CHECK(hud.prompt("Balance"));
+        CHECK(state.prompt == "Second");
+        CHECK(hud.prompt("VJumpGrab"));
+        CHECK(state.prompt != "First");
+        hud.tutorial_challenge_started(34);
+        CHECK(hud.prompt("VJumpGrab"));
+        CHECK(state.prompt == "First");
+        hud.tutorial_move_changed(17, 50);
+        hud.enter_game();
+        CHECK(hud.prompt("VJumpGrab"));
+        CHECK(state.prompt == "First");
+    }
+}
+
 TEST(me_hud_gog_fra_int_labels_aliases_and_active_cues) {
     const char* root = std::getenv("ME_DATA_ROOT");
     if (!root) return;
@@ -64,6 +103,14 @@ TEST(me_hud_gog_fra_int_labels_aliases_and_active_cues) {
         CHECK(section && section->keys.size() >= 40);
         if (!section) return;
         std::vector<MeHudRect> spans;
+        CHECK(hud.prompt("VJumpGrab"));
+        hud.tutorial_move_changed(17, 50);
+        CHECK(hud.state().prompt.find(hud.state().language == MeHudLanguage::FRA
+                                     ? "gauche" : "left") != std::string::npos);
+        hud.draw(spans);
+        for (const auto& r : spans)
+            CHECK(r.x >= 0 && r.y >= 0 && r.x+r.w <= 960 && r.y+r.h <= 544);
+        hud.tutorial_challenge_started(34);
         for (const auto& key : section->keys) {
             CHECK(hud.prompt(key.key));
             CHECK(hud.state().prompt.find("<StringAlias") == std::string::npos);

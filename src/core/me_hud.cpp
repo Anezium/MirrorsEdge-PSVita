@@ -176,7 +176,17 @@ bool MeHud::refresh_prompt() {
     const auto& c = catalog();
     for (auto* section : {&c.tutorial, &c.legacy, &c.feedback}) {
         if (const auto* key = section->find(prompt_key_)) {
-            state_.prompt = expand(unquote(key->value), state_.language);
+            if (wallrun_hint_ && key == section->find("VJumpGrab")) {
+                const auto jump = button("Jump", state_.language);
+                const auto turn = button("LookBehind", state_.language);
+                state_.prompt = state_.language == MeHudLanguage::FRA
+                    ? "Longez le mur à gauche. Appuyez sur " + jump + ", relâchez, puis enchaînez " +
+                          turn + " sur la croix directionnelle et " + jump + "."
+                    : "Run alongside the wall on your left. Tap " + jump + ", then press " +
+                          turn + " on the D-pad and tap " + jump + " again.";
+            } else {
+                state_.prompt = expand(unquote(key->value), state_.language);
+            }
             return true;
         }
     }
@@ -380,6 +390,7 @@ void MeHud::refresh_menu() {
 }
 
 void MeHud::enter_game() {
+    wallrun_hint_ = false;
     blackout_hold_ = 0.f;
     state_.death_fade = 0.f;
     state_.dying = state_.disarm_window = false;
@@ -391,7 +402,19 @@ void MeHud::enter_game() {
     refresh_menu();
 }
 
+void MeHud::tutorial_move_changed(uint8_t challenge, uint8_t move) {
+    // A vertical turn (50) accepts the same buttons but the lesson checks
+    // a lateral wall jump (12). Clarify the approach within the existing cue.
+    if (challenge != 17 || move != 50 || wallrun_hint_) return;
+    wallrun_hint_ = true;
+    if (!prompt_key_.empty()) refresh_prompt();
+}
+
 void MeHud::tutorial_challenge_started(uint8_t challenge) {
+    if (wallrun_hint_ && challenge && challenge != 17) {
+        wallrun_hint_ = false;
+        if (!prompt_key_.empty()) refresh_prompt();
+    }
     if (!profile_) return;
     // Tutorial_p.Main_Sequence, including its fade, enable and delay links.
     // The opening ButtonTest (36), transition (0) and wildcard events are
