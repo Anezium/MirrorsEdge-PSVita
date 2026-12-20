@@ -14,6 +14,7 @@
 #include "core/material.h"
 #include "core/mesh.h"
 #include "core/me_runtime.h"
+#include "core/me_sp01.h"
 #include "core/texture.h"
 #include "test.h"
 #include "vita/me_scene_material.h"
@@ -464,10 +465,18 @@ TEST(me_runner_vision_strict_distance_and_cone) {
     CHECK(!p.contains({10, 25, 40}));
 }
 
+TEST(me_scene_resume_prefetch_matches_sp01_story_order) {
+    for (auto name : {"", "Unknown", "Edge_Start", "After_Intro", "Before_Balance_Walk", "After_Balance_Walk"})
+        CHECK(!amr::sp01::is_pt2_checkpoint(name));
+    for (auto name : {"News_Chopper", "Cops", "Rooftop_Action", "SWAT_Response", "SWAT_Response2"})
+        CHECK(amr::sp01::is_pt2_checkpoint(name));
+}
+
 TEST(me_streaming_geometry_live_handoff_and_serial_fallback) {
     constexpr uint64_t mib = 1024 * 1024;
     constexpr auto minimum = 48 * mib + 30163785 + 20979099;
     CHECK(ScenePrefetch::fits_startup(132 * mib, 36 * mib, 40 * mib, 28 * mib));
+    CHECK(!ScenePrefetch::fits_startup(132 * mib, 36 * mib - 1, 40 * mib, 28 * mib));
     CHECK(!ScenePrefetch::fits_startup(132 * mib - 1, 36 * mib, 40 * mib, 28 * mib));
     CHECK(!ScenePrefetch::fits_live(132 * mib, 36 * mib, 40 * mib, 28 * mib));
     CHECK(ScenePrefetch::fits_stage(80 * mib, 36 * mib, 32 * mib, false));
@@ -476,7 +485,16 @@ TEST(me_streaming_geometry_live_handoff_and_serial_fallback) {
     CHECK(!ScenePrefetch::fits_stage(72 * mib - 1, 36 * mib, 24 * mib, true));
     CHECK(ScenePrefetch::fits_live(minimum, 36 * mib, 30163785, 20979099));
     CHECK(!ScenePrefetch::fits_live(minimum - 1, 37 * mib, 30163785, 20979099));
-    CHECK(!ScenePrefetch::fits_live(minimum, 35 * mib, 30163785, 20979099));
+    for (auto free_mib : {10, 12, 16, 30}) {
+        CHECK(ScenePrefetch::fits_live(minimum, free_mib * mib, 30163785, 20979099));
+        CHECK(ScenePrefetch::fits_stage(80 * mib, free_mib * mib, 30163785, false));
+        CHECK(ScenePrefetch::fits_stage(72 * mib, free_mib * mib, 20979099, true));
+    }
+    for (auto free_bytes : {8 * mib - 1, 10 * mib - 1}) {
+        CHECK(!ScenePrefetch::fits_live(minimum, free_bytes, 30163785, 20979099));
+        CHECK(!ScenePrefetch::fits_stage(80 * mib, free_bytes, 30163785, false));
+        CHECK(!ScenePrefetch::fits_stage(72 * mib, free_bytes, 20979099, true));
+    }
     CHECK(!ScenePrefetch::fits_live(UINT64_MAX, 37 * mib, UINT64_MAX, 1));
     CHECK(ScenePrefetch::fits(100 * mib, 30163785, 20979099));
     CHECK(!ScenePrefetch::fits(90 * mib, 30163785, 20979099));
@@ -508,6 +526,7 @@ TEST(me_streaming_geometry_live_handoff_and_serial_fallback) {
     SceneLods lods;
     std::string error;
     CHECK(!pending.prepare(path, error));
+    CHECK(!pending.finish_lods(error));
     CHECK(!pending.take(path, false, scene, lods));
     CHECK(write_scene_lods(side, path, data, &error));
     FramePipeline worker(true);

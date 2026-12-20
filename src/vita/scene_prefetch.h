@@ -10,17 +10,19 @@ namespace amr::vita {
 // the pair until its owner joins. Never publish a partial scene or let the
 // live sidecar checks substitute for qualification's full verification.
 class ScenePrefetch {
+    // Scene storage uses reserved newlib heap. Allow the texture stream's
+    // 8 MiB system reserve plus margin for the 256 KiB worker stack.
+    static constexpr uint64_t live_user_min = 10ull * 1024 * 1024;
 public:
     static bool fits_live(uint64_t heap_free, uint64_t user_free, uint64_t vsc, uint64_t vsl) {
-        // Newlib's heap is reserved. The worker stack comes from system RAM.
-        return user_free >= 36ull * 1024 * 1024 && fits(heap_free, vsc, vsl);
+        return user_free >= live_user_min && fits(heap_free, vsc, vsl);
     }
 
     // The Pt1 renderer can leave space for the scene alone. Recheck the
     // sidecar independently after the ordered Pt1 unload frees storage.
     static bool fits_stage(uint64_t heap_free, uint64_t user_free, uint64_t bytes, bool lod) {
         constexpr uint64_t mib = 1024 * 1024;
-        return user_free >= 36 * mib && bytes && bytes <= (lod ? 24 : 32) * mib &&
+        return user_free >= live_user_min && bytes && bytes <= (lod ? 24 : 32) * mib &&
                heap_free >= bytes + 48 * mib;
     }
 
@@ -45,8 +47,9 @@ public:
     bool prepare_scene(const std::string& path, std::string& error) {
         *this = {};
         const auto start = Clock::now();
-        if (!load_scene_file(path, &scene_, &error)) return false;
+        const bool ok = load_scene_file(path, &scene_, &error);
         vsc_ms = Millis(Clock::now() - start).count();
+        if (!ok) return false;
         pending_ = path;
         return true;
     }
@@ -54,11 +57,14 @@ public:
     bool finish_lods(std::string& error) {
         const auto start = Clock::now();
         if (pending_.empty()) return false;
-        if (!load_scene_lods(pending_ + ".vsl", pending_, scene_, &lods_, &error, false)) {
-            *this = {};
+        const bool ok = load_scene_lods(pending_ + ".vsl", pending_, scene_, &lods_, &error, false);
+        vsl_ms = Millis(Clock::now() - start).count();
+        if (!ok) {
+            pending_.clear();
+            scene_ = {};
+            lods_ = {};
             return false;
         }
-        vsl_ms = Millis(Clock::now() - start).count();
         path_.swap(pending_);
         return true;
     }

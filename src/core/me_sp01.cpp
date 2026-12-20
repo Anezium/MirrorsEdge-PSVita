@@ -952,6 +952,11 @@ auto story_position(const std::string& name) {
 }
 }  // namespace
 
+bool is_pt2_checkpoint(const std::string& name) {
+    const auto position = story_position(name);
+    return position != story_order.end() && position >= story_position("News_Chopper");
+}
+
 void Session::prepare(const Levels& levels, const std::string& root) {
     auto& w = scene.world;
     auto& vm = *runtime_.vm;
@@ -1397,12 +1402,11 @@ bool Session::resume_checkpoint(const std::string& name, std::string& error) {
         return false;
     }
     if (name.empty() || name == "Edge_Start" || name == "After_Intro") return true;
-    const auto position = story_position(name);
-    const bool pt2 = position >= story_position("News_Chopper");
-    if (position == story_order.end()) {
+    if (story_position(name) == story_order.end()) {
         error = "Unknown SP01 checkpoint";
         return false;
     }
+    const bool pt2 = is_pt2_checkpoint(name);
     auto& w = scene.world;
     auto* target = checkpoint(w, name);
     const auto expected = pt2 ? read_levels(root_ + "/zone2.levels")

@@ -265,6 +265,42 @@ TEST(alc3_source_pipeline_handles_short_reads_errors_and_exact_eof) {
     CHECK(!stream.pipelined);
     CHECK(stream.digest == Sha256{}.digest());
 }
+TEST(alc3_tiny_source_duplicate_and_conflicting_samples) {
+    File source, index;
+    amrtest::PkgBuilder pkg;
+    pkg.add_export(0, 0, 0, "Level");
+    const auto data = pkg.build();
+    CHECK(!data.empty() && data.size() < 4096);
+    source.write(data);
+    Sha256 sha;
+    sha.update(data.data(), data.size());
+    const auto digest = sha.digest();
+    CHECK(LevelCollisionSourceHashes::append_sample(index.path, source.path, digest));
+    CHECK(LevelCollisionSourceHashes::append_sample(index.path, source.path, digest));
+    LevelCollisionSourceHashes hashes;
+    CHECK(hashes.open_samples(index.path));
+    LevelCollisionIdentity::Cost cost{};
+    Sha256Digest actual{};
+    uint64_t size = 0;
+    CHECK(hashes.hash(source.path, &size, &actual, cost, false));
+    CHECK(actual == digest);
+    CHECK_EQ(size, data.size());
+    CHECK_EQ(cost.sample_hits, 1u);
+    CHECK_EQ(cost.sample_bytes, data.size());
+    CHECK_EQ(cost.package_bytes, 0u);
+
+    auto other = digest;
+    other[0] ^= 1;
+    CHECK(LevelCollisionSourceHashes::append_sample(index.path, source.path, other));
+    LevelCollisionSourceHashes invalid;
+    CHECK(!invalid.open_samples(index.path));
+    cost = {};
+    CHECK(invalid.hash(source.path, &size, &actual, cost, false));
+    CHECK(actual == digest);
+    CHECK_EQ(cost.package_bytes, data.size());
+    CHECK_EQ(cost.sample_bytes, 0u);
+}
+
 TEST(alc3_me_sampled_sources_preserve_cook_keys_and_reject_stale_images) {
     File source, image;
     amrtest::TempDir dir("me-samples-XXXXXX");

@@ -238,6 +238,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     std::vector<uint8_t> sp00_visible;
     bool first_person_visible = true;
     bool showing_zone_load = false;
+    size_t prefetch_packages = SIZE_MAX;
     Sp01VitaCharacters::NpcSkinSlot sp01_skin_slots[2];
     std::vector<int> sp01_npc_meshes;
     std::vector<uint8_t> sp01_npc_vis;
@@ -524,8 +525,15 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 // before streaming clears the first set of actors. Keep
                 // simulating and submitting all frames during the handoff.
                 const bool requested = options.me_sp01->leaving_first_zone();
-                // Retry a declined early request as Pt1 storage is released.
-                if (requested && options.me_prefetch_geometry) options.me_prefetch_geometry();
+                // Retry once on departure and again when Pt1 packages leave.
+                if (!requested) prefetch_packages = SIZE_MAX;
+                else if (!paused && menu == MeHudMenu::None && options.me_prefetch_geometry) {
+                    const auto packages = options.me_sp01->story().scene.world.linker().packages().size();
+                    if (packages < prefetch_packages) {
+                        prefetch_packages = packages;
+                        options.me_prefetch_geometry();
+                    }
+                }
                 if (requested != showing_zone_load) {
                     showing_zone_load = requested;
                     renderer.set_zone_loading(requested, hud->state().language == MeHudLanguage::FRA);
@@ -630,7 +638,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             if (options.me_sp01 && !telemetry.active_checkpoint.empty() &&
                 telemetry.active_checkpoint != prev_sp01_checkpoint) {
                 prev_sp01_checkpoint = telemetry.active_checkpoint;
-                if (options.me_prefetch_geometry &&
+                if (!paused && menu == MeHudMenu::None && options.me_prefetch_geometry &&
                     (prev_sp01_checkpoint == "After_Balance_Walk" || prev_sp01_checkpoint == "News_Chopper"))
                     options.me_prefetch_geometry();
                 log_line(log, "SP01 live checkpoint frame=%d name=%s",

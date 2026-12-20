@@ -30,6 +30,7 @@ Levels packages(const Levels& levels);
 void boot(MeRuntime& rt, const std::string& data, const std::string& plain,
           const Levels& levels, const std::string& language);
 Object* checkpoint(World& world, const std::string& name);
+bool is_pt2_checkpoint(const std::string& name);
 Levels restore_levels(World& world, Object* start);
 
 struct StoryState : MeNativeState {
