@@ -524,6 +524,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 // before streaming clears the first set of actors. Keep
                 // simulating and submitting all frames during the handoff.
                 const bool requested = options.me_sp01->leaving_first_zone();
+                // Retry a declined early request as Pt1 storage is released.
+                if (requested && options.me_prefetch_geometry) options.me_prefetch_geometry();
                 if (requested != showing_zone_load) {
                     showing_zone_load = requested;
                     renderer.set_zone_loading(requested, hud->state().language == MeHudLanguage::FRA);
@@ -628,6 +630,9 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             if (options.me_sp01 && !telemetry.active_checkpoint.empty() &&
                 telemetry.active_checkpoint != prev_sp01_checkpoint) {
                 prev_sp01_checkpoint = telemetry.active_checkpoint;
+                if (options.me_prefetch_geometry &&
+                    (prev_sp01_checkpoint == "After_Balance_Walk" || prev_sp01_checkpoint == "News_Chopper"))
+                    options.me_prefetch_geometry();
                 log_line(log, "SP01 live checkpoint frame=%d name=%s",
                          frames + 1, prev_sp01_checkpoint.c_str());
                 if (auto* prof = hud->profile(); prof && !hud->save_dir().empty() &&

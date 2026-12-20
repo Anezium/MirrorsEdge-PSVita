@@ -1184,6 +1184,20 @@ TEST(me_sp01_live_me_streaming_order_and_shared_collision) {
     CHECK(std::count_if(report.begin(), report.end(), [](const auto& line) {
         return line.find("unload GC ") == 0 && line.find(" packages=7 ") != std::string::npos;
     }) == 1);
+    for (const char* name : {"Edge_Pt2", "Edge_Pt2_Art", "Edge_Pt2_Lw", "Edge_Pt2_Bac", "Edge_Pt2_Aud"}) {
+        const auto& lk = story.scene.world.linker();
+        auto it = std::find_if(lk.packages().begin(), lk.packages().end(),
+                               [&](const auto& pkg) { return pkg->name() == name; });
+        CHECK(it != lk.packages().end());
+        if (it == lk.packages().end()) return;
+        CHECK((*it)->released());
+        CHECK(story.scene.collision.level(name));
+        const auto prefix = std::string("activation sink ") + name + " exports=" +
+                            std::to_string((*it)->exports().size()) + " ";
+        CHECK(std::count_if(report.begin(), report.end(), [&](const auto& line) {
+            return line.find(prefix) == 0;
+        }) == 1);
+    }
     // Exercise the same worker/owner split as the Vita transition. Keep
     // binding validation and audio registration on the simulation thread.
     const auto path = session.zone_scene_path(Sp01RenderZone::Zone2);
@@ -1193,11 +1207,14 @@ TEST(me_sp01_live_me_streaming_order_and_shared_collision) {
     FramePipeline worker(true);
     worker.submit([&] { ready = pending.prepare(path, read_error); });
     std::vector<SceneBinding> bindings;
-    if (!load_scene_bindings(path, &bindings, &why) ||
-        !session.commit_zone_swap(Sp01RenderZone::Zone2, SceneBindingPlan(bindings), why))
-        throw std::runtime_error(why);
     worker.wait();
     if (!ready) throw std::runtime_error(read_error);
+    const auto* cached = pending.bindings(path);
+    CHECK(cached);
+    if (!cached) return;
+    if (!load_scene_bindings(path, &bindings, &why) ||
+        !session.commit_zone_swap(Sp01RenderZone::Zone2, SceneBindingPlan(*cached), why))
+        throw std::runtime_error(why);
     SceneData scene;
     SceneLods lods;
     CHECK(pending.take(path, false, scene, lods));

@@ -3,6 +3,7 @@
 // same executable is unchanged when run.cfg does not ask for scene mode.
 #pragma once
 
+#include <functional>
 #include <string>
 #include "core/me_post.h"
 #include "core/vita_paths.h"
@@ -43,6 +44,7 @@ struct SceneAppOptions {
     class SceneTextureStream* me_textures = nullptr;
     class ScenePrefetch* me_geometry = nullptr;
     std::string me_next_textures;
+    std::function<void()> me_prefetch_geometry;
 #endif
     float far_clip = 0;
     SceneLodOptions lod;

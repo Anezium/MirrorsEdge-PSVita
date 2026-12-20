@@ -228,6 +228,80 @@ void log_phase(FILE* file, const char* key, uint64_t start) {
     std::fprintf(file, "%s=%.3f\n", key, double(sceKernelGetProcessTimeWide() - start) / 1000.);
 }
 
+// No session or renderer state crosses to this worker. Its destructor joins
+// before the captured buffers die, including on an aborted boot or replay.
+struct GeometryRead {
+    amr::vita::ScenePrefetch geometry;
+    std::string error;
+    size_t spare = 0;
+    bool prepared = false, scene_only = false;
+    std::unique_ptr<amr::vita::FramePipeline> worker;
+
+    void start(FILE* file, const std::string& path, bool startup) {
+        if (worker && (!scene_only || worker->busy())) return;
+        if (!worker && !error.empty()) return;
+        SceIoStat vsc{}, vsl{};
+        SceKernelFreeMemorySizeInfo mem{};
+        mem.size = sizeof mem;
+        if (sceKernelGetFreeMemorySize(&mem) < 0 ||
+            sceIoGetstat(path.c_str(), &vsc) < 0 ||
+            sceIoGetstat((path + ".vsl").c_str(), &vsl) < 0) return;
+        const auto used = size_t(mallinfo().uordblks);
+        spare = used < _newlib_heap_size_user ? _newlib_heap_size_user - used : 0;
+        using amr::vita::ScenePrefetch;
+        const bool resume_lods = worker != nullptr;
+        const bool whole = startup
+            ? ScenePrefetch::fits_startup(spare, mem.size_user, vsc.st_size, vsl.st_size)
+            : ScenePrefetch::fits_live(spare, mem.size_user, vsc.st_size, vsl.st_size);
+        const bool fits = resume_lods
+            ? ScenePrefetch::fits_stage(spare, mem.size_user, vsl.st_size, true)
+            : whole || (!startup && ScenePrefetch::fits_stage(spare, mem.size_user, vsc.st_size, false));
+        std::fprintf(file, "geometry_prefetch path=%s start=%d lod_only=%d heap_spare=%u user_free=%u\n",
+                     path.c_str(), int(fits), int(resume_lods), unsigned(spare), unsigned(mem.size_user));
+        if (!fits) return;
+        try {
+            if (resume_lods) {
+                worker->wait();
+                scene_only = false;
+                if (prepared) worker->submit([this] { prepared = geometry.finish_lods(error); });
+            } else {
+                worker = std::make_unique<amr::vita::FramePipeline>(true);
+                scene_only = !whole;
+                worker->submit([this, path, whole] {
+                    prepared = whole ? geometry.prepare(path, error) : geometry.prepare_scene(path, error);
+                });
+            }
+        } catch (const std::exception& e) {
+            worker.reset();
+            error = e.what();
+        }
+    }
+
+    amr::vita::ScenePrefetch* join(FILE* file, const char* phase, const std::string& path) {
+        const auto begin = sceKernelGetProcessTimeWide();
+        if (worker) {
+            try {
+                worker->wait();
+                // A short crossing may have left no scheduling window between
+                // the VSC read and teardown. The old renderer is gone now.
+                if (scene_only && prepared) {
+                    start(file, path, false);
+                    if (worker) worker->wait();
+                }
+            } catch (const std::exception& e) {
+                error = e.what();
+            }
+            worker.reset();
+        }
+        prepared = prepared && geometry.bindings(path);
+        if (!prepared) geometry = {};
+        std::fprintf(file, "%s_geometry ready=%d heap_spare=%u vsc_ms=%.3f vsl_ms=%.3f join_ms=%.3f error=%s\n",
+                     phase, int(prepared), unsigned(spare), geometry.vsc_ms, geometry.vsl_ms,
+                     (sceKernelGetProcessTimeWide() - begin) / 1000., error.c_str());
+        return prepared ? &geometry : nullptr;
+    }
+};
+
 bool render_sp01(FILE* file, amr::MeProfile& profile, amr::MeHudAction* exit_action,
                  amr::vita::LoadingFrame& loading, bool resume, amr::vita::MePadReplay* replay) {
     SceneClocks clocks(file);
@@ -246,6 +320,16 @@ bool render_sp01(FILE* file, amr::MeProfile& profile, amr::MeHudAction* exit_act
     log_phase(file, "boot_packages_ms", packages_start);
     report(file, "SP01 packages linked; starting Edge_Start");
     const auto start = sceKernelGetProcessTimeWide();
+    GeometryRead initial, next;
+    const auto pt2_vsc = session.zone_scene_path(amr::vita::Sp01RenderZone::Zone2);
+    const auto pt1_vsc = session.zone_scene_path(amr::vita::Sp01RenderZone::Zone0);
+    const bool checkpoint_replay = replay && !replay->checkpoint().empty();
+    const auto& checkpoint = checkpoint_replay ? replay->checkpoint() : profile.last_checkpoint_name;
+    // A prediction only. The session still decides which renderer to commit.
+    const bool expect_pt2 = (checkpoint_replay || resume) &&
+        (checkpoint == "Cops" || checkpoint == "Rooftop_Action" ||
+         checkpoint == "SWAT_Response" || checkpoint == "SWAT_Response2");
+    initial.start(file, expect_pt2 ? pt2_vsc : pt1_vsc, true);
     if (!session.start(why)) {
         report(file, "SP01 start failed: " + why);
         return false;
@@ -256,8 +340,6 @@ bool render_sp01(FILE* file, amr::MeProfile& profile, amr::MeHudAction* exit_act
         hud->set_resume_only(false);
     }
     session.audio().set_master_volume(profile.audio_volume / 100.0f);
-    const bool checkpoint_replay = replay && !replay->checkpoint().empty();
-    const auto& checkpoint = checkpoint_replay ? replay->checkpoint() : profile.last_checkpoint_name;
     if (checkpoint_replay) {
         report(file, "SP01 replay checkpoint=" + checkpoint);
         resume = true;
@@ -305,7 +387,7 @@ bool render_sp01(FILE* file, amr::MeProfile& profile, amr::MeHudAction* exit_act
     amr::vita::SceneAppOptions options;
     options.loading_frame = &loading;
     options.me_replay = replay;
-    options.scene_path = session.zone_scene_path(amr::vita::Sp01RenderZone::Zone0);
+    options.scene_path = pt1_vsc;
     options.texture_dir = session.stage() + "/scene";
     options.qualification = false;
     options.me_post = &session.post();
@@ -313,11 +395,13 @@ bool render_sp01(FILE* file, amr::MeProfile& profile, amr::MeHudAction* exit_act
     options.me_audio = &session.audio();
     options.me_sp01 = &session;
     amr::vita::SceneTextureStream textures;
-    amr::vita::ScenePrefetch geometry;
     options.me_textures = &textures;
-    const auto pt2_vsc = session.zone_scene_path(amr::vita::Sp01RenderZone::Zone2);
     const auto pt2_dir = pt2_vsc.substr(0, pt2_vsc.find_last_of('/'));
     options.me_next_textures = pt2_dir + "/textures.vtp";
+    if (!first_view_pending) {
+        options.me_geometry = initial.join(file, "boot", pt1_vsc);
+        options.me_prefetch_geometry = [&] { next.start(file, pt2_vsc, false); };
+    }
     options.me_exit_action = exit_action;
     options.far_clip = 1000000.f;
     options.render_scale = video.render_scale;
@@ -353,36 +437,21 @@ bool render_sp01(FILE* file, amr::MeProfile& profile, amr::MeHudAction* exit_act
         // The story packages stay resident across this transition.
         std::fprintf(file, "boot_packages_ms=0.000\n");
         const auto swap_start = sceKernelGetProcessTimeWide();
-        // The old renderer and its worker have been destroyed. Reuse that
-        // memory window while the main thread rebinds audio. A direct Pt2
-        // resume keeps its original serial startup and first-view ordering.
-        std::string read_error;
-        bool prepared = false;
-        std::unique_ptr<amr::vita::FramePipeline> reader;
-        SceIoStat vsc{}, vsl{};
-        const auto used = size_t(mallinfo().uordblks);
-        const size_t spare = used < _newlib_heap_size_user ? _newlib_heap_size_user - used : 0;
-        if (!first_view_pending && sceIoGetstat(pt2_vsc.c_str(), &vsc) >= 0 &&
-            sceIoGetstat((pt2_vsc + ".vsl").c_str(), &vsl) >= 0 &&
-            amr::vita::ScenePrefetch::fits(spare, vsc.st_size, vsl.st_size)) {
-            try {
-                reader = std::make_unique<amr::vita::FramePipeline>(true);
-                reader->submit([&] { prepared = geometry.prepare(pt2_vsc, read_error); });
-            } catch (const std::exception& e) {
-                reader.reset();
-                read_error = e.what();
-            }
-        }
+        // Drain geometry before opening the small VAP1 index. If the live
+        // guard declined, the normal renderer reads geometry after audio.
+        options.me_prefetch_geometry = {};
+        options.me_geometry = (first_view_pending ? initial : next).join(file, "swap", pt2_vsc);
         const auto bindings_start = sceKernelGetProcessTimeWide();
         {
             std::vector<amr::SceneBinding> pt2_bindings;
-            if (!amr::vita::load_scene_bindings(pt2_vsc, &pt2_bindings, &why)) {
+            const auto* cached = options.me_geometry ? options.me_geometry->bindings(pt2_vsc) : nullptr;
+            if (!cached && !amr::vita::load_scene_bindings(pt2_vsc, &pt2_bindings, &why)) {
                 report(file, "SP01 Pt2 scene load failed: " + why);
                 if (resume) *exit_action = amr::MeHudAction::QuitToMenu;
                 rc = resume ? 0 : 1;
                 break;
             }
-            amr::SceneBindingPlan pt2_plan(pt2_bindings);
+            amr::SceneBindingPlan pt2_plan(cached ? *cached : pt2_bindings);
             log_phase(file, "swap_bindings_ms", bindings_start);
             if (!session.commit_zone_swap(amr::vita::Sp01RenderZone::Zone2, pt2_plan, why)) {
                 report(file, "SP01 Pt2 zone swap failed: " + why);
@@ -412,19 +481,6 @@ bool render_sp01(FILE* file, amr::MeProfile& profile, amr::MeHudAction* exit_act
         options.texture_dir = pt2_dir;
         options.me_next_textures.clear();
         log_phase(file, "start_ms", swap_start);
-        const auto join = sceKernelGetProcessTimeWide();
-        if (reader) {
-            try {
-                reader->wait();
-            } catch (const std::exception& e) {
-                read_error = e.what();
-            }
-            reader.reset();
-        }
-        if (prepared) options.me_geometry = &geometry;
-        std::fprintf(file, "swap_geometry ready=%d heap_spare=%u vsc_ms=%.3f vsl_ms=%.3f join_ms=%.3f error=%s\n",
-                     int(prepared), unsigned(spare), geometry.vsc_ms, geometry.vsl_ms,
-                     (sceKernelGetProcessTimeWide() - join) / 1000., read_error.c_str());
         report(file, "SP01 Pt1->Pt2 zone swap committed: " + options.scene_path);
     }
     session.audio().shutdown();
@@ -495,7 +551,9 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
     if (!live && !read_views(file, options)) return false;
     std::unique_ptr<amr::MeWorld> session;
     amr::vita::MeAudioBridge audio;
+    GeometryRead initial;
     if (live) {
+        initial.start(file, options.scene_path, true);
         session = std::make_unique<amr::MeWorld>(runtime);
         const char* audio_lang = profile.language == amr::MeHudLanguage::INT ? "INT" : "FRA";
         if (!audio.init(std::string(root) + "/audio/" + audio_lang) &&
@@ -537,6 +595,7 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
         report(file, "SP00 live animation retained=" + std::to_string(mem.mesh.retained_bytes + mem.sequence.retained_bytes)
                      + " decoded=" + std::to_string(mem.mesh.decoded_bytes + mem.sequence.decoded_bytes));
         options.me_world = session.get();
+        options.me_geometry = initial.join(file, "boot", options.scene_path);
     }
     log_phase(file, "start_ms", start);
     scene_log = file;

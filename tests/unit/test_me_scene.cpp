@@ -466,6 +466,18 @@ TEST(me_runner_vision_strict_distance_and_cone) {
 
 TEST(me_streaming_geometry_live_handoff_and_serial_fallback) {
     constexpr uint64_t mib = 1024 * 1024;
+    constexpr auto minimum = 48 * mib + 30163785 + 20979099;
+    CHECK(ScenePrefetch::fits_startup(132 * mib, 36 * mib, 40 * mib, 28 * mib));
+    CHECK(!ScenePrefetch::fits_startup(132 * mib - 1, 36 * mib, 40 * mib, 28 * mib));
+    CHECK(!ScenePrefetch::fits_live(132 * mib, 36 * mib, 40 * mib, 28 * mib));
+    CHECK(ScenePrefetch::fits_stage(80 * mib, 36 * mib, 32 * mib, false));
+    CHECK(!ScenePrefetch::fits_stage(80 * mib - 1, 36 * mib, 32 * mib, false));
+    CHECK(ScenePrefetch::fits_stage(72 * mib, 36 * mib, 24 * mib, true));
+    CHECK(!ScenePrefetch::fits_stage(72 * mib - 1, 36 * mib, 24 * mib, true));
+    CHECK(ScenePrefetch::fits_live(minimum, 36 * mib, 30163785, 20979099));
+    CHECK(!ScenePrefetch::fits_live(minimum - 1, 37 * mib, 30163785, 20979099));
+    CHECK(!ScenePrefetch::fits_live(minimum, 35 * mib, 30163785, 20979099));
+    CHECK(!ScenePrefetch::fits_live(UINT64_MAX, 37 * mib, UINT64_MAX, 1));
     CHECK(ScenePrefetch::fits(100 * mib, 30163785, 20979099));
     CHECK(!ScenePrefetch::fits(90 * mib, 30163785, 20979099));
     CHECK(!ScenePrefetch::fits(200 * mib, 0, 20979099));
@@ -503,13 +515,21 @@ TEST(me_streaming_geometry_live_handoff_and_serial_fallback) {
     worker.submit([&] { ready = pending.prepare(path, error); });
     worker.wait();
     CHECK(ready);
+    CHECK(!pending.bindings("other"));
+    CHECK(pending.bindings(path));
     CHECK(!pending.take("other", false, scene, lods));
     CHECK(!pending.take(path, true, scene, lods));
     CHECK(scene.vertices.empty() && lods.indices.empty());
     CHECK(pending.take(path, false, scene, lods));
+    CHECK(!pending.bindings(path));
     CHECK(!pending.take(path, false, scene, lods));
     CHECK(scene.indices == source.indices && lods.indices == data.indices);
-    CHECK(pending.prepare(path, error));
+    CHECK(pending.prepare_scene(path, error));
+    CHECK(!pending.take(path, false, scene, lods));
+    CHECK(!pending.bindings(path));
+    CHECK(pending.finish_lods(error));
+    CHECK(pending.take(path, false, scene, lods));
+    CHECK(!pending.finish_lods(error));
     data.indices[0] = 3;
     CHECK(write_scene_lods(side, path, data, &error));
     CHECK(!pending.prepare(path, error));
