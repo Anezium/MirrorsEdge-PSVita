@@ -229,9 +229,9 @@ std::string fmt_float(float f, int digits = 4) {
 }  // namespace
 
 Vm::Vm(Linker& lk)
-    : lk_(lk), by_index_(4096, nullptr), inline_core_by_index_(by_index_.size(), CoreOp::None) {
+    : lk_(lk), output_links_name_(names().make("OutputLinks")), by_index_(4096, nullptr),
+      inline_core_by_index_(by_index_.size(), CoreOp::None) {
     stack_.resize(kStackBytes);
-
 }
 
 Vm::~Vm() {
@@ -486,8 +486,8 @@ uint8_t* Vm::get_ref(Frame& f, uint8_t* temp, Property** prop_out) {
     if (prop_out) *prop_out = prop;
     return prop_addr ? prop_addr : temp;
 }
-void Vm::finish(Frame& f) {
-    if (f.parm_buffer) return;
+
+[[gnu::cold, gnu::noinline]] static void finish_native_stub(Vm& vm, Frame& f) {
     // ProcessEvent (including timer dispatch) reads the native's own cooked
     // EX_NativeParm stub. Unlike a bytecode callsite, that stub ends in
     // Nothing/EndOfScript in this cook. Do not accept it in caller bytecode.
@@ -499,9 +499,16 @@ void Vm::finish(Frame& f) {
         f.ip += 2;
         return;
     }
-    if (f.ip >= f.code_size || f.code[f.ip] != EX_EndFunctionParms)
-        fail(&f, "native did not consume all its parameters");
-    ++f.ip;
+    vm.fail(&f, "native did not consume all its parameters");
+}
+
+void Vm::finish(Frame& f) {
+    if (f.parm_buffer) return;
+    if (f.ip < f.code_size && f.code[f.ip] == EX_EndFunctionParms) {
+        ++f.ip;
+        return;
+    }
+    finish_native_stub(*this, f);
 }
 
 // --- object helpers -----------------------------------------------------------
@@ -1528,6 +1535,9 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
             break;
         }
         prop_object = prop_addr ? ctx : nullptr;
+        // Observe the array before DynArrayElement / StructMember replaces prop.
+        // Native references and out arguments can also supply a result buffer.
+        if (p->pk == PropKind::Array && p->name == output_links_name_) ++output_links_epoch_;
         if (result) {
             if (prop_addr) copy_var(p, result, prop_addr);
             else zero_result(p, 0, result);
@@ -1624,14 +1634,6 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
         uint32_t v = 0;
         step(f, ctx, reinterpret_cast<uint8_t*>(&v));
         if (!v) f.ip = off;
-        return;
-    }
-    case EX_Assert: {
-        uint16_t line = read_u16(f);
-        ++f.ip;  // debug-only flag
-        uint32_t v = 0;
-        step(f, ctx, reinterpret_cast<uint8_t*>(&v));
-        if (!v) warn(f, "assertion failed (line " + std::to_string(line) + ")");
         return;
     }
     case EX_Nothing:
@@ -1959,15 +1961,10 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
     case EX_EmptyParmValue:
         skipped_optional_ = true;
         return;
+    case EX_Assert:
+    case EX_GotoLabel:
     case EX_New:
         step_cold(f, ctx, t, result); return;
-    case EX_GotoLabel: {
-        Name label;
-        step(f, ctx, reinterpret_cast<uint8_t*>(&label));
-        if (!goto_label(ctx, label)) warn(f, "goto label " + names().str(label) + " not found");
-        f.ip = f.code_size;  // process_state resumes at the new label
-        return;
-    }
     case EX_LabelTable:
         fail(&f, "executed into a label table");
     case EX_DynArrayInsert:
@@ -1986,11 +1983,8 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
     case EX_DynArraySort:
     case EX_DebugInfo:
     case EX_JumpIfFilterEditorOnly:
-    default: {
-        char b[96];
-        std::snprintf(b, sizeof b, "token 0x%02X (%s) is not implemented", t, tok_name(t));
-        fail(&f, b);
-    }
+    default:
+        step_cold(f, ctx, t, result); return;
     }
 }
 
@@ -2274,7 +2268,26 @@ void Vm::step_cold(Frame& f, Object* ctx, uint8_t t, uint8_t* result) {
         if (result) put_object(result, o);
         return;
     }
-    default: fail(&f, "unexpected cold token");
+    case EX_Assert: {
+        uint16_t line = read_u16(f);
+        ++f.ip;  // debug-only flag
+        uint32_t v = 0;
+        step(f, ctx, reinterpret_cast<uint8_t*>(&v));
+        if (!v) warn(f, "assertion failed (line " + std::to_string(line) + ")");
+        return;
+    }
+    case EX_GotoLabel: {
+        Name label;
+        step(f, ctx, reinterpret_cast<uint8_t*>(&label));
+        if (!goto_label(ctx, label)) warn(f, "goto label " + names().str(label) + " not found");
+        f.ip = f.code_size;  // process_state resumes at the new label
+        return;
+    }
+    default: {
+        char b[96];
+        std::snprintf(b, sizeof b, "token 0x%02X (%s) is not implemented", t, tok_name(t));
+        fail(&f, b);
+    }
     }
 }
 

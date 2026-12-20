@@ -178,6 +178,8 @@ public:
     void configure_fast_paths(VmFastPath mode);
     const VmFastPathStats& fast_path_stats() const { return fast_path_stats_; }
 
+    // Each Kismet instance consumes this generation independently.
+    uint64_t output_links_epoch() const { return output_links_epoch_; }
     const VmStats& stats() const { return stats_; }
     const std::set<std::string>& missing_natives() const { return missing_; }
     std::vector<std::string>& log() { return log_; }
@@ -282,6 +284,8 @@ private:
     void zero_result(Property* p, uint8_t kind, uint8_t* result);
 
     Linker& lk_;
+    const Name output_links_name_;
+    uint64_t output_links_epoch_ = 0;
     std::unordered_map<Function*, NativeFn> by_func_;
     std::vector<NativeFn> by_index_;
     std::vector<CoreOp> inline_core_by_index_;

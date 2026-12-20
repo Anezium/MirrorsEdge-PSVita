@@ -853,6 +853,7 @@ void Kismet::SequenceObjects::append(Object* op) {
 }
 
 void Kismet::collect_objects(Object* s) {
+    schedule_dirty_ = true;
     auto& entries = objects_of_[s];
     entries.objects.clear();
     entries.outputs.clear();
@@ -1024,6 +1025,7 @@ bool Kismet::fire_output(Object* op, int index) {
     uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(index) * size_t(es);
     if (bool_at(n_.ol_disabled, e)) return false;
     bool_put(n_.ol_impulse, e, true);
+    ++output_epoch_;
     return true;
 }
 
@@ -1037,13 +1039,10 @@ uint8_t* Kismet::input_link(Object* op, int index) const {
     return static_cast<uint8_t*>(arr->data) + size_t(index) * size_t(stride);
 }
 
-void Kismet::process_impulses(Object* seq) {
-    if (!seq || !seq->props) return;
-    if (Object* parent = kobject(seq, KParentSequence))
-        if (!kbool(seq, KbActive) && !kbool(parent, KbActive)) return;
+void Kismet::process_impulses(SequenceObjects& entries) {
     // Activating AttachToEvent can append to the sequence and reallocate
     // this vector. Scan the original entries without retaining an iterator.
-    const auto& outputs = objects_of_[seq].outputs;
+    const auto& outputs = entries.outputs;
     const size_t count = outputs.size();
     for (size_t index = 0; index < count; ++index) {
         const auto output = outputs[index];
@@ -1152,6 +1151,16 @@ void Kismet::restore_delayed_activation(const std::string& path, int input, floa
     trace("restore delayed " + path + " remaining=" + std::to_string(remaining));
 }
 
+std::vector<Kismet::ActiveOp>& Kismet::active_list(Object* seq) {
+    auto [it, inserted] = active_ops_.try_emplace(seq);
+    // A pin can start a sequence's first latent action during the scan.
+    // Publish its list without invalidating the schedule being traversed.
+    if (inserted)
+        for (auto& work : schedule_)
+            if (work.seq == seq) work.active = &it->second;
+    return it->second;
+}
+
 bool Kismet::activate_input(Object* op, int input_index) {
     if (!op || !op->props) return false;
     if (op->is_a(seq_event_class_)) return false;
@@ -1202,14 +1211,15 @@ bool Kismet::activate_input(Object* op, int input_index) {
         matinee_->activate(op, input_index);
         if (matinee_->wants_update(op) && seq) {
             bool listed = false;
-            for (const ActiveOp& a : active_ops_[seq])
+            auto& list = active_list(seq);
+            for (const ActiveOp& a : list)
                 if (a.op == op) listed = true;
             if (!listed) {
                 ActiveOp a;
                 a.op = op;
                 a.input = input_index;
                 a.activated_frame = frame_;
-                active_ops_[seq].push_back(a);
+                list.push_back(a);
             }
         }
         return true;
@@ -1218,8 +1228,8 @@ bool Kismet::activate_input(Object* op, int input_index) {
     const bool bink = kismet_class(op->cls).update_kind == KindPlayBink;
     // Already running latent op: queue the input for after the current run.
     Object* seq = sequence_of(op);
-    if (seq) {
-        for (ActiveOp& a : active_ops_[seq])
+    if (auto it = active_ops_.find(seq); it != active_ops_.end()) {
+        for (ActiveOp& a : it->second)
             if (a.op == op) {
                 if (input_index == 1 && kismet_class(op->cls).update_kind == KindTdAIPlayAnimation &&
                     world_.get_bool(op, "bStartedAnimation")) {
@@ -1290,7 +1300,7 @@ bool Kismet::activate_input(Object* op, int input_index) {
         if (kismet_class(op->cls).update_kind == KindTdFade) a.delay = kfloat(op, KFadeTime);
         if (kismet_class(op->cls).update_kind == KindTdAIPlayAnimation && input_index == 0)
             start_me_action_anim(world_, op, target_objs(op));
-        if (seq) active_ops_[seq].push_back(a);
+        if (seq) active_list(seq).push_back(a);
     } else {
         if (!is_a(op, gfx_open_class_) && kbool(op, KbAutoActivateOutputLinks) &&
             op->cls->path() != "AliceGame.SeqCond_IsPlayTest" &&
@@ -2407,6 +2417,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         const int32_t selected = candidates[core_natives_crt_rand() % candidates.size()];
         // process_impulses consumes this even though future draws must skip the row.
         bool_put(n_.ol_impulse, row(selected), true);
+        ++output_epoch_;
         if (auto_disable && saved) {
             const int32_t at = saved->num;
             array_resize(*saved, at + 1, 4);
@@ -2716,6 +2727,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
                 kset_object(dup, KParentSequence, seq);
                 kset_object(dup, KOriginator, actor);
                 objects_of_[seq].append(dup);
+                ++output_epoch_;
                 // USequence::AddSequenceObject also appends the SequenceObjects
                 // property, so serialized level state lists the duplicate.
                 if (Property* sop = kprop(seq, KSequenceObjects);
@@ -3242,16 +3254,30 @@ void Kismet::tick(float dt) {
         if (activated) saved_activations_.erase(saved_activations_.begin() + long(i));
         else ++i;
     }
-    for (Object* seq : sequences_) {
-        if (!seq->props) continue;
-        const bool root = kobject(seq, KParentSequence) == nullptr;
-        if (!root && !kbool(seq, KbActive)) continue;
-        process_impulses(seq);
+    if (schedule_dirty_ || schedule_.size() != sequences_.size()) {
+        schedule_.clear();
+        schedule_.reserve(sequences_.size());
+        for (auto* seq : sequences_) {
+            auto it = active_ops_.find(seq);
+            schedule_.push_back({seq, &objects_of_[seq], it == active_ops_.end() ? nullptr : &it->second});
+        }
+        schedule_dirty_ = false;
     }
-    for (Object* seq : sequences_) {
-        auto it = active_ops_.find(seq);
-        if (it == active_ops_.end()) continue;
-        auto& list = it->second;
+    for (auto& work : schedule_) {
+        if (work.seen_native == output_epoch_ && work.seen_script == vm_.output_links_epoch()) continue;
+        Object* seq = work.seq;
+        // Never acknowledge a sleeping sequence. Its pins may already be set
+        // when bActive changes, even if no further output is written (SP00).
+        if (!seq->props || (kobject(seq, KParentSequence) && !kbool(seq, KbActive))) continue;
+        // A callback can fire a pin behind the scan cursor. Keep that write
+        // pending for next tick while later sequences see it this tick.
+        work.seen_native = output_epoch_;
+        work.seen_script = vm_.output_links_epoch();
+        process_impulses(*work.entries);
+    }
+    for (const auto& work : schedule_) {
+        if (!work.active) continue;
+        auto& list = *work.active;
         for (size_t i = 0; i < list.size();) {
             ActiveOp& a = list[i];
             if (!a.op) {
@@ -5563,6 +5589,7 @@ void Kismet::checkpoint_restore(const CheckpointBytes& data, const CheckpointRes
     if (r.word() != 2) throw std::runtime_error("unsupported Kismet checkpoint version");
     frame_ = int(r.count(INT32_MAX - 1));
     if (matinee_) matinee_->checkpoint_clear();
+    schedule_.clear();
     active_ops_.clear();
     delayed_inputs_.clear();
     saved_activations_.clear();
@@ -5594,7 +5621,7 @@ void Kismet::checkpoint_restore(const CheckpointBytes& data, const CheckpointRes
         if (matinee_) matinee_->checkpoint_restore(op && op->is_a(interp_class_) ? op : nullptr, r);
         else if (r.byte()) throw std::runtime_error("Matinee checkpoint without runtime");
         if (op && op->is_a(seq_op_class_)) {
-            if (auto* seq = sequence_of(op)) active_ops_[seq].push_back(a);
+            if (auto* seq = sequence_of(op)) active_list(seq).push_back(a);
         }
     }
     for (auto n = r.count(8192); n; --n) {
@@ -5698,6 +5725,7 @@ void Kismet::remove_level(const std::unordered_set<Object*>& removed) {
         if (removed.count(spawn.pawn)) spawn.pawn = nullptr;
         if (removed.count(spawn.controller)) spawn.controller = nullptr;
     }
+    schedule_.clear();
     prune(sequences_); prune(roots_); prune(events_);
     for (auto it = objects_of_.begin(); it != objects_of_.end(); ) {
         if (removed.count(it->first)) it = objects_of_.erase(it);

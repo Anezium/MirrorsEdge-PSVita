@@ -251,7 +251,8 @@ private:
 
     bool fire_output(Object* op, int index);
     uint8_t* input_link(Object* op, int index) const;
-    void process_impulses(Object* seq);
+    struct SequenceObjects;
+    void process_impulses(SequenceObjects& entries);
     bool activate_sequence(Object* seq, Object* entry);
     void run_native_activated(Object* op, int input_index);
     void dispatch_action_handlers(Object* op);
@@ -363,6 +364,19 @@ private:
     };
     std::map<Object*, SequenceObjects> objects_of_;
     std::map<Object*, std::vector<ActiveOp>> active_ops_;
+    std::vector<ActiveOp>& active_list(Object* seq);
+    // Map nodes stay stable on insertion. Rebuild this ordered view after
+    // streaming or checkpoint replacement, before dereferencing any pointers.
+    struct ScheduledSequence {
+        Object* seq;
+        SequenceObjects* entries;
+        std::vector<ActiveOp>* active;
+        uint64_t seen_native = 0;
+        uint64_t seen_script = 0;
+    };
+    std::vector<ScheduledSequence> schedule_;
+    bool schedule_dirty_ = true;
+    uint64_t output_epoch_ = 1;
     std::map<Object*, bool> initialized_seq_;
     std::map<std::string, std::vector<Object*>> remote_events_;
     std::map<Object*, std::vector<Object*>> touch_events_;

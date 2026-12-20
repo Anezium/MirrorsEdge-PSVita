@@ -478,6 +478,42 @@ TEST(vm_add_one) {
     CHECK_EQ(ret_int(w, "AddOne", p), 42);
 }
 
+TEST(vm_unrecognized_bodies_preserve_virtual_calls_and_fast_path_stats) {
+    TestWorld w(build_world());
+    VmStats reference{};
+    for (auto mode : {VmFastPath::Off, VmFastPath::On, VmFastPath::Check}) {
+        w.vm.configure_fast_paths(mode);
+        const auto start = w.vm.stats();
+        for (int n : {0, 7, 17}) {
+            auto sum = w.call("SumTo", [n](Function* f, uint8_t* b) {
+                put_int(b + f->own_props.front()->offset, n);
+            });
+            CHECK_EQ(ret_int(w, "SumTo", sum), n * (n - 1) / 2);
+            // Reuse the virtual call site, including a writable out parameter.
+            auto bump = w.call("CallBump", no_args);
+            CHECK_EQ(ret_int(w, "CallBump", bump), 6);
+            auto text = w.call("CallGreet", no_args);
+            auto* result = reinterpret_cast<ScriptArray*>(text.data() + w.fn("CallGreet")->return_prop->offset);
+            CHECK(str_get(*result) == "Hi Bob!");
+            array_free(*result);
+        }
+        const auto& end = w.vm.stats();
+        VmStats delta{end.steps - start.steps, end.calls - start.calls,
+                      end.native_calls - start.native_calls, end.max_depth};
+        if (mode == VmFastPath::Off) reference = delta;
+        CHECK_EQ(delta.steps, reference.steps);
+        CHECK_EQ(delta.calls, reference.calls);
+        CHECK_EQ(delta.native_calls, reference.native_calls);
+        CHECK_EQ(delta.max_depth, reference.max_depth);
+    }
+    // This synthetic package contains no fingerprinted fast bodies.
+    uint64_t total = 0;
+    for (auto count : w.vm.fast_path_stats().by_body) total += count;
+    CHECK_EQ(w.vm.fast_path_stats().runs, total);
+    CHECK_EQ(total, 0u);
+    CHECK_EQ(w.vm.fast_path_stats().mismatches, 0u);
+}
+
 TEST(vm_loop_and_jumps) {
     TestWorld w(build_world());
     auto p = w.call("SumTo", [](Function* f, uint8_t* b) { put_int(b + f->own_props[0]->offset, 10); });
