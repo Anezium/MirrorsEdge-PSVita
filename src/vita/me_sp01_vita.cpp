@@ -118,25 +118,97 @@ bool pt1_only_map(const std::string& name) {
     return std::find(std::begin(names), std::end(names), name) != std::end(names);
 }
 
-struct Sp01SkinSegment {
-    const AliceMesh* mesh;
-    const std::vector<Mat4>* palette;
-    const std::vector<float>* normals;
-    AliceDrawVertex* out;
-    AliceDrawVertex* cache;
-};
+// VSK validates every nonzero influence at load time. The padded normal
+// palette allows the fourth lane to overlap the following column.
+inline float32x4_t rotate_normal(const float* m, float x, float y, float z) {
+    auto n = vaddq_f32(vmulq_n_f32(vld1q_f32(m), x), vmulq_n_f32(vld1q_f32(m + 3), y));
+    return vaddq_f32(n, vmulq_n_f32(vld1q_f32(m + 6), z));
+}
 
-// Split each mesh so both workers get half the skinning and half the copies.
-// Populate the CPU cache first: never read back the GPU-visible draw buffer.
-void skin_sp01_half(const Sp01SkinSegment* segments, size_t count, bool second) {
-    for (size_t i = 0; i < count; ++i) {
-        const auto& s = segments[i];
-        const size_t n = s.mesh->vertices.size();
-        const size_t begin = second ? n / 2 : 0, end = second ? n : n / 2;
-        if (begin == end) continue;
-        if (s.palette)
-            me_skin::skin_range({s.mesh, s.palette, s.normals, s.cache ? s.cache : s.out, n}, begin, end);
-        if (s.cache) std::memcpy(s.out + begin, s.cache + begin, (end - begin) * sizeof(AliceDrawVertex));
+// Keep the SP01 output write-only. In particular, skin directly into
+// the NPC cache so it is still hot when the same lane uploads the chunk.
+void skin_sp01_range(const Sp01SkinSegment& s, size_t begin, size_t end) {
+    const auto& mesh = *s.mesh;
+    const auto& palette = *s.palette;
+    const auto& rot = *s.normals;
+    auto* dst = s.cache ? s.cache : s.out;
+    const size_t count = mesh.vertices.size();
+    if (skin_impl() != SkinImpl::Neon || mesh.skin_stream.size() != count ||
+        mesh.bones.size() != palette.size() || mesh.bind_normals.size() < count * 4 ||
+        rot.size() != palette.size() * 9 + 1) {
+        alice_skin_vertices_range(mesh, palette, rot, dst, begin, end);
+        return;
+    }
+    for (size_t i = begin; i < end; ++i) {
+        const auto& v = mesh.skin_stream[i];
+        const auto* bind = mesh.bind_normals.data() + 4 * i;
+        auto& out = dst[i];
+        const float bx = me_skin::kBindComponents[bind[0]];
+        const float by = me_skin::kBindComponents[bind[1]];
+        const float bz = me_skin::kBindComponents[bind[2]];
+        auto position = vdupq_n_f32(0.f);
+        auto normal = vdupq_n_f32(128.f);
+        if (v.weight[0] == 255 && v.total == 255) {
+            // All Colt vertices and about half the patrol vertices. Both
+            // factors are exactly one. Keep the initial add for signed zero.
+            const auto bone = v.bone[0];
+            position = vaddq_f32(position, skin_transform4(palette[bone], v.pos));
+            normal = vaddq_f32(normal, rotate_normal(rot.data() + 9 * bone, bx, by, bz));
+        } else if (v.total) {
+            int left = v.total;
+#if defined(__GNUC__) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
+            // Unrolling all four matrix pairs spills NEON registers to the
+            // stack on Cortex-A9. Only two are needed for most blends.
+#pragma GCC unroll 1
+#endif
+            for (int k = 0; k < 4 && left; ++k) {
+                const auto weight = v.weight[k];
+                if (!weight) continue;
+                left -= weight;
+                const auto bone = v.bone[k];
+                const auto p = skin_transform4(palette[bone], v.pos);
+                auto n = rotate_normal(rot.data() + 9 * bone, bx, by, bz);
+                // Position and normal factors round differently.
+                if (weight != v.total)
+                    n = vmulq_n_f32(n, kWeights.weight[weight] * kWeights.recip[v.total]);
+                position = vaddq_f32(position, vmulq_n_f32(p, v.factor[k]));
+                normal = vaddq_f32(normal, n);
+            }
+        } else {
+            out.x = v.pos.x; out.y = v.pos.y; out.z = v.pos.z;
+            out.u = v.u; out.v = v.v;
+            std::memcpy(&out.nx, bind, 3);
+            continue;
+        }
+#if !defined(AMR_NEON_PORTABLE) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
+        // Pack the first 16 bytes into one write to the uncached ring.
+        // UVs are raw half bits. Leave reserved and the second UV untouched.
+        const uint32_t uv = v.u | (uint32_t(v.v) << 16);
+        auto head = vsetq_lane_u32(uv, vreinterpretq_u32_f32(position), 3);
+        std::memcpy(static_cast<void*>(&out), &head, sizeof head);
+        const float x = vgetq_lane_f32(normal, 0) - 128.f;
+        const float y = vgetq_lane_f32(normal, 1) - 128.f;
+        const float z = vgetq_lane_f32(normal, 2) - 128.f;
+#else
+        float xyz[4], n[4];
+        vst1q_f32(xyz, position);
+        vst1q_f32(n, normal);
+        out.x = xyz[0]; out.y = xyz[1]; out.z = xyz[2];
+        out.u = v.u; out.v = v.v;
+        const float x = n[0] - 128.f, y = n[1] - 128.f, z = n[2] - 128.f;
+#endif
+        if (x*x + y*y + z*z < .25f * 127.5f * 127.5f * kNormalHeadroom * kNormalHeadroom) {
+            alice_pack_normal(x, y, z, &out.nx, &out.ny, &out.nz);
+        } else {
+#if !defined(AMR_NEON_PORTABLE) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
+            const auto bytes = vmovn_u32(vcvtq_u32_f32(normal));
+            out.nx = uint8_t(vget_lane_u16(bytes, 0));
+            out.ny = uint8_t(vget_lane_u16(bytes, 1));
+            out.nz = uint8_t(vget_lane_u16(bytes, 2));
+#else
+            out.nx = uint8_t(n[0]); out.ny = uint8_t(n[1]); out.nz = uint8_t(n[2]);
+#endif
+        }
     }
 }
 
@@ -161,6 +233,29 @@ bool pt2_arrival(const std::string& name) {
 }
 
 }  // namespace
+
+void Sp01SkinBatch::run_lane() {
+    // The second half of a patrol mesh has almost twice as many bone
+    // influences as the first. Claim contiguous chunks across all segments.
+    // Worker wake/join publishes the inputs and results. The counter only
+    // assigns disjoint ranges, even when the worker thread is unavailable.
+    constexpr size_t chunk = 256;
+    size_t base = 0;
+    size_t ticket = next.fetch_add(chunk, std::memory_order_relaxed);
+    for (size_t i = 0; i < count; ++i) {
+        const auto& s = segments[i];
+        const size_t n = s.mesh->vertices.size();
+        while (ticket < base + n) {
+            const size_t begin = ticket - base;
+            const size_t end = std::min(n, begin + chunk);
+            if (s.palette) skin_sp01_range(s, begin, end);
+            if (s.cache)
+                std::memcpy(s.out + begin, s.cache + begin, (end - begin) * sizeof(AliceDrawVertex));
+            ticket = next.fetch_add(chunk, std::memory_order_relaxed);
+        }
+        base += (n + chunk - 1) / chunk * chunk;
+    }
+}
 
 bool sp01_live_flag_present(const std::string& root) {
     return file_present(root + "/sp01_z0/live.flag");
@@ -789,8 +884,9 @@ bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs
         last_npc_upload_vertices_ += mesh.vertices.size();
         segments[count++] = {&mesh, &weapon.pose->palette, &weapon.pose->normals, out, nullptr};
     }
-    workers_->run_auxiliary([&] { skin_sp01_half(segments.data(), count, false); },
-                            [&] { skin_sp01_half(segments.data(), count, true); });
+    Sp01SkinBatch batch{segments.data(), count};
+    auto run = [&] { batch.run_lane(); };
+    workers_->run_auxiliary(run, run);
     for (size_t i = 0; i < dirty_count; ++i) dirty[i]->skinned_serial = dirty[i]->pose_serial;
     if (retained) {
         for (size_t i = 0; i < rows; ++i) {
