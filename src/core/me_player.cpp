@@ -1,5 +1,6 @@
 // GOG 41238 player natives. The reflected host layouts are not the PC offsets.
 #include "me_world.h"
+#include "me_matinee.h"
 
 #include <algorithm>
 #include <cmath>
@@ -11,7 +12,9 @@
 
 #include "actor_collision.h"
 #include "animtree.h"
+#include "kismet.h"
 #include "linker.h"
+#include "matinee.h"
 #include "movement.h"
 #include "props.h"
 #include "ue_math.h"
@@ -801,12 +804,38 @@ void stop_custom_anim(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
         }, {})) vm.fail(&f, "OnAnimationStopped failed");
 }
 
-void finish_anim_control(Vm& vm, Frame& f, Object*, uint8_t*) {
-    // TdPlayerPawn's parameterless exec (GOG 0x011a9940) differs from
-    // Engine.Pawn's group-taking native. The intro never starts Matinee
-    // animation control on Faith. There is no native track to detach, and
-    // FinishAnimControl script restores movement, physics and animation sets.
+template<bool Skip>
+void cutscene(Vm& vm, Frame& f, Object* controller, uint8_t* result) {
     vm.finish(f);
+    auto& w = *vm.world;
+    uint32_t value = 0;
+    if (w.get_bool(controller, "bCinematicMode") && w.kismet() && w.kismet()->matinee()) {
+        bool enabled = false;
+        if (!w.event_parms(controller, "IsCutsceneSkippable", {}, [&](Function* fn, const uint8_t* args) {
+                if (!fn->return_prop || fn->return_prop->pk != PropKind::Bool)
+                    vm.fail(&f, "unexpected IsCutsceneSkippable result");
+                enabled = bool_get(fn->return_prop, args + fn->return_prop->offset);
+            })) vm.fail(&f, "IsCutsceneSkippable failed");
+        if (enabled) value = w.kismet()->matinee()->skippable_cutscenes(Skip);
+    }
+    if (result) std::memcpy(result, &value, sizeof value);
+}
+
+void begin_anim_control(Vm& vm, Frame& f, Object*, uint8_t*) {
+    // TdPlayerPawn has an array of animation sets here, unlike Pawn's
+    // InterpGroup parameter. The script installs them in Mesh1p/Mesh3p.
+    // MeMatineeCast samples the corresponding rig's track each tick.
+    uint8_t scratch[sizeof(ScriptArray)]{};
+    Property* array = nullptr;
+    vm.get_ref(f, scratch, &array);
+    if (array) prop_destroy(array, scratch);
+    vm.finish(f);
+}
+
+void finish_anim_control(Vm& vm, Frame& f, Object*, uint8_t*) {
+    // The script restores physics, input and animation sets.
+    vm.finish(f);
+    if (vm.me_state && vm.me_state->matinee_cast) vm.me_state->matinee_cast->end_player();
 }
 
 void all_anim_nodes(Vm& vm, Frame& f, Object* component, uint8_t*) {
@@ -1423,12 +1452,15 @@ void register_me_player_natives(Vm& vm) {
         {"TdGame.TdMove.MovementTraceForBlocking", trace_for_blocking<false>},
         {"TdGame.TdPawn.StopCustomAnim", stop_custom_anim},
         {"TdGame.TdPawn.StopAllCustomAnimations", stop_all_custom_animations},
+        {"TdGame.TdPlayerPawn.MAT_BeginAnimControl", begin_anim_control},
         {"TdGame.TdPlayerPawn.MAT_FinishAnimControl", finish_anim_control},
         {"TdGame.TdPawn.UpdateVelocityVariables", velocity_variables},
         {"TdGame.TdPawn.UpdateWalkingState", walking_state},
         {"TdGame.TdPawn.RegenerateHealth", regenerate_health},
         {"TdGame.TdHUD.SetPostProcessVars", hud_post_process},
         {"TdGame.TdPlayerController.LocalEnemyActors", local_enemies},
+        {"TdGame.TdPlayerController.CheckCutsceneSkippable", cutscene<false>},
+        {"TdGame.TdPlayerController.SkipCutscene", cutscene<true>},
         {"TdGame.TdPlayerPawn.GetMobilityMultiplier", mobility},
         {"TdGame.TdPlayerPawn.Update1pArms", update_arms},
         {"TdGame.TdPawn.GetWeaponType", get_equipment_type},

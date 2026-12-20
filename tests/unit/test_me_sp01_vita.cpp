@@ -15,6 +15,8 @@
 #include "core/body_blob.h"
 #include "core/kismet.h"
 #include "core/me_sp01.h"
+#include "core/me_matinee.h"
+#include "core/particle_source.h"
 #include "core/me_save.h"
 #include "core/scene_binding.h"
 #include "core/skelmesh.h"
@@ -586,6 +588,125 @@ TEST(me_sp01_vita_continue_story) {
         CHECK(!session.pending_zone_swap());
         CHECK_EQ(audio->mixer().encoded_bytes(), resident);
         CHECK_EQ(audio->stats().errors, 0);
+    }
+}
+
+TEST(me_sp01_vita_stair_handoff_to_prologue_completion) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_SP01_STAGE");
+    if (!data && !stage) return;
+    if (!data || !stage) throw std::runtime_error("missing SP01 test data");
+    for (const int hz : {30, 40, 60}) {
+        // Watch both clips at the target rates. The third run skips both
+        // via SELECT to exercise the final Kismet events after a seek.
+        const bool skip = hz == 40;
+        Sp01VitaSession session;
+        Sp01VitaOptions options;
+        options.root = data;
+        options.stage = stage;
+        options.language = "FRA";
+        std::string why;
+        if (!session.boot(options, why) || !session.start(why) || !session.advance_to_playable_start(why) ||
+            !session.resume_checkpoint("SWAT_Response2", why)) throw std::runtime_error(why);
+        auto& story = session.story();
+        auto& w = story.scene.world;
+        PadSample idle;
+        idle.dt = 1.f / hz;
+        for (int i = 0; i < 200 && !session.pending_zone_swap(); ++i) CHECK(session.tick_pad(idle));
+        SceneData scene;
+        if (!session.pending_zone_swap() ||
+            !load_scene_file(session.zone_scene_path(Sp01RenderZone::Zone2), &scene, &why) ||
+            !session.commit_zone_swap(Sp01RenderZone::Zone2, SceneBindingPlan(scene.bindings), why))
+            throw std::runtime_error("SP01 zone swap failed " + why);
+        w.configure_touch_broadphase(TouchBroadphaseMode::On);
+        auto* pc = w.local_player()->controller();
+        auto* pawn = w.get_object(pc, "Pawn");
+        int frame = 0, handoff = -1, released = -1, helicopter = -1, complete = 0;
+        story.set_action_observer([&](Object* op, int) {
+            if (!op || !op->package) return;
+            const auto& level = op->package->name();
+            const int id = op->export_index + 1;
+            if (level == "Edge_p" && id == 1315) ++complete;
+            if (level != "Edge_Pt2_Spt") return;
+            if (id == 8048) handoff = frame;
+            if (id == 8186) released = frame;
+            if (id == 8046) helicopter = frame;
+        });
+
+        bool bag_pose = false, heli_pose = false, camera_moved = false, grounded = false;
+        int phase = 0, held = 0, seeks = 0;
+        for (; frame < 70 * hz && session.hud()->state().menu != MeHudMenu::Complete; ++frame) {
+            if (w.get_object(pc, "Pawn") != pawn) throw std::runtime_error("unexpected restart");
+            PadSample pad = idle;
+            if (frame < 2 * hz) pad.ly = 0;
+            else if (frame < 2 * hz + int(hz * .28f)) pad.lx = 255;
+            else if (released >= 0 && frame > released + 8) {
+                // Turn down the roof, jump the three obstacles, then jump
+                // for the helicopter. Use only analog axes and L.
+                const auto p = w.get_vec(pawn, "Location");
+                while ((phase == 0 && p.y <= 3990) || (phase == 1 && p.x <= -23070) ||
+                       (phase == 2 && held >= 16) || (phase == 3 && p.x <= -23750) ||
+                       (phase == 4 && held >= 20) || (phase == 5 && p.x <= -24300) ||
+                       (phase == 6 && held >= 14) || (phase == 7 && p.y <= 3300) ||
+                       (phase == 8 && p.x <= -27690) || (phase == 9 && held >= 12)) {
+                    ++phase;
+                    held = 0;
+                }
+                const int target = phase == 0 ? 47105 : (phase >= 5 && phase <= 7 ? 36000 : 32768);
+                const int turn = ((target - w.get_rot(pc, "Rotation").yaw + 32768) & 65535) - 32768;
+                if (std::abs(turn) > 105)
+                    pad.rx = 128 + (turn > 0 ? 1 : -1) * std::clamp(int(38 + std::abs(turn)*hz*.00195), 39, 127);
+                if (phase == 2 || phase == 4 || phase == 6 || phase == 9) pad.buttons = MeL1;
+                pad.ly = 0;
+                ++held;
+            }
+            if (skip && (frame == 6 * hz || (released >= 0 && frame == released + 18 * hz))) {
+                CHECK(w.get_bool(pawn, "bCutsceneIsSkippable"));
+                CHECK(session.press_hud(MeHudKey::Select) == MeHudAction::None);
+                CHECK(session.hud()->state().menu == MeHudMenu::None);
+                ++seeks;
+            }
+            if (!session.tick_pad(pad)) throw std::runtime_error("SP01 stopped");
+            const auto p = w.get_vec(pawn, "Location");
+            if (!std::isfinite(p.x+p.y+p.z) || p.z < 4800) throw std::runtime_error("fell below prologue");
+            if (released >= 0 && frame == released + 5) {
+                CHECK_EQ(w.get_byte(pawn, "Physics"), 1);
+                CHECK(!w.get_byte(pc, "bIgnoreMoveInput") && !w.get_bool(pc, "bCinematicMode"));
+                CHECK(!w.get_bool(pawn, "bCutsceneIsSkippable"));
+                CHECK(w.get_object(pawn, "Base") && w.get_name(pawn, "BaseBoneName").none());
+                CHECK(!apt::property(pawn, "BaseSkelComponent").object());
+                CHECK_NEAR(p.z, 7674.f, 1.f);
+                grounded = true;
+            }
+            if (frame != handoff + hz && frame != helicopter + hz) continue;
+            const bool final = helicopter >= 0 && frame == helicopter + hz;
+            if (!final && handoff < 0) continue;
+            CHECK(w.get_bool(pc, "bCinematicMode") && w.get_byte(pc, "bIgnoreMoveInput"));
+            CHECK_EQ(w.get_byte(pawn, "Physics"), 0);
+            CHECK(w.get_bool(pawn, "bHardAttach") != final);
+            CHECK(w.get_name(pawn, "BaseBoneName") == names().make("root"));
+            CHECK_NEAR(w.get_vec(pawn, "RelativeLocation").y, -94.f, .1f);
+            auto* mesh = apt::property(pawn, "Mesh1p").object();
+            const auto* rig = w.vm().me_state->matinee_cast->player_track(mesh);
+            if (!rig || !rig->sequence()) throw std::runtime_error("inactive player rig");
+            CHECK(rig->sequence()->name == (final ? "sp01_helicopter_hang" : "sp01_baghandoff_faith"));
+            PlayerCameraPOV view;
+            if (!session.player_view(view, why)) throw std::runtime_error(why);
+            if (std::abs(int16_t(view.rotation.pitch)) > 500) camera_moved = true;
+            if (final) heli_pose = true;
+            else bag_pose = true;
+        }
+        story.set_action_observer({});
+        CHECK(bag_pose && heli_pose && grounded && camera_moved);
+        CHECK(handoff > 0 && released > handoff && helicopter > released);
+        CHECK_EQ(seeks, skip ? 2 : 0);
+        CHECK_EQ(complete, 1);
+        CHECK(session.hud()->state().menu == MeHudMenu::Complete);
+        CHECK(frame < (skip ? 28 : 69) * hz);
+        CHECK_NEAR(w.get_vec(pawn, "Location").z, 5119.57f, 1.f);
+        CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
+        std::printf("    SP01 %d Hz handoff=%d release=%d helicopter=%d complete=%d skips=%d\n",
+                    hz, handoff, released, helicopter, frame, seeks);
     }
 }
 

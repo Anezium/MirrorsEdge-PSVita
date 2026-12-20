@@ -47,6 +47,8 @@ public:
     void checkpoint_clear() { directors_.clear(); plays_.clear(); invalidate_base_cache(); }
     void checkpoint_restore(Object* op, CheckpointReader& r);
     void advance_for_skip(Object* op, float threshold);
+    // Single-player TdPlayerController queries and executes the same set of plays.
+    bool skippable_cutscenes(bool skip);
     void set_position(Object* op, float position, bool jump);
     void stop_input(Object* op);
     void add_player_to_director_tracks(Object* op, Object* pc);

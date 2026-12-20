@@ -579,6 +579,29 @@ bool MeWorld::prepare(const std::string& directory, std::string& error) {
     return true;
 }
 
+bool me_player_input_action(World& world, Object* op) {
+    // The pawn forwards these actions to its controller, which owns
+    // cinematic mode and the independent move, look and button locks.
+    const bool disable = op->cls->name == names().make("SeqAct_TdDisablePlayerInput");
+    if (!disable && op->cls->name != names().make("SeqAct_TdEnablePlayerInput")) return false;
+    if (world.get_bool(op, "bCallHandler")) {
+        const char* handler = disable ? "OnTdDisablePlayerInput" : "OnTdEnablePlayerInput";
+        for (auto* target : world.kismet()->linked_object_values(op, "Target"))
+            if (world.is_live(target)) world.call_with_object(target, names().make(handler), op, handler);
+    }
+    return true;
+}
+
+bool me_cutscene_menu(World& world, MeHudKey key, MeHudMenu menu) {
+    // GBA_InGameMenu executes SkipCutscene before OpenInGameMenu.
+    // The cinematic button lock suppresses the objectives screen.
+    if (key != MeHudKey::Select || menu != MeHudMenu::None || !world.local_player()) return false;
+    auto* pc = world.local_player()->controller();
+    if (!world.get_bool(pc, "bCinematicMode")) return false;
+    if (!world.event(pc, "SkipCutscene")) throw std::runtime_error("cutscene skip failed");
+    return world.get_byte(pc, "bIgnoreButtonInput") != 0;
+}
+
 MeHud& MeWorld::enable_hud(MeHudLanguage language) {
     auto* audio = audio_instance(*runtime_.vm);
     auto* messages = runtime_.linker.find_class("TdGame.SeqAct_TdTutorialMessage");
@@ -599,21 +622,8 @@ MeHud& MeWorld::enable_hud(MeHudLanguage language) {
         if (!(seconds > 0) || seconds > UINT32_MAX / 1000.) return 0;
         return uint32_t(std::max(1., std::round(seconds * 1000.)));
     };
-    auto* disable = runtime_.linker.find_class("TdGame.SeqAct_TdDisablePlayerInput");
-    auto* enable = runtime_.linker.find_class("TdGame.SeqAct_TdEnablePlayerInput");
-    world.kismet()->set_action_observer([this, messages, disable, enable, milliseconds](Object* op, int input) {
-        if (!op || !op->cls || !op->props) return;
-        // The generic Kismet dispatcher only forwards a subset of stock
-        // actions. SP00 brackets its intro with these two TdGame actions.
-        // TdPlayerPawn forwards them to its controller, which owns cinematic
-        // mode and the independent move, look and button input locks.
-        if (op->cls == disable || op->cls == enable) {
-            if (!world.get_bool(op, "bCallHandler")) return;
-            const char* handler = op->cls == disable ? "OnTdDisablePlayerInput" : "OnTdEnablePlayerInput";
-            for (auto* target : world.kismet()->linked_object_values(op, "Target"))
-                if (world.is_live(target)) world.call_with_object(target, names().make(handler), op, handler);
-            return;
-        }
+    world.kismet()->set_action_observer([this, messages, milliseconds](Object* op, int input) {
+        if (!op || !op->cls || !op->props || me_player_input_action(world, op)) return;
         if (op->cls != messages) return;
         auto* p = world.prop_of(op, "TutorialMessage");
         if (!p || p->pk != PropKind::Str) return;
@@ -640,6 +650,7 @@ MeHud& MeWorld::enable_hud(MeHudLanguage language) {
 
 MeHudAction MeWorld::press_hud(MeHudKey key) {
     if (!hud_ || !player_) throw std::logic_error("no active ME HUD");
+    if (me_cutscene_menu(world, key, hud_->state().menu)) return MeHudAction::None;
     auto* game = world.get_object(world.world_info(), "Game");
     if (key == MeHudKey::Start && hud_->state().menu == MeHudMenu::None) {
         const auto track = world.get_byte(game, "ActiveMovementChallenge");
@@ -691,9 +702,7 @@ bool MeWorld::tick_pad(const PadSample& sample) {
     if (sample.context_down || sample.left_click)
         throw std::invalid_argument("expected ME pad buttons, not legacy pointer input");
     update_me_training_opponent(world);
-    const bool gameplay = input_.tick(*this, sample);
-    if (gameplay) matinee_cast_->update(world);
-    return gameplay;
+    return input_.tick(*this, sample);
 }
 
 bool MeWorld::player_view(PlayerCameraPOV& view, std::string& error) {

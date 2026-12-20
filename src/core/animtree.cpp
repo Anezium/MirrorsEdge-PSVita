@@ -3,7 +3,9 @@
 // Animation tree runtime (animtree.h): component tree instances, node ticking,
 // blending and pose evaluation for the game's own AnimTree classes.
 #include "animtree.h"
+#include "me_matinee.h"
 #include "me_training.h"
+#include "me_world.h"
 #include "npc_notifies.h"
 #include "kismet.h"
 #include "weapon_contact.h"
@@ -2169,9 +2171,47 @@ void eval_pose(AnimTreeRuntime::Impl* im, int ni, float weight, PoseAcc* acc, in
     }
 }
 
+bool matinee_player_pose(AnimTreeRuntime::Impl* im, const MeMatineeActor& rig) {
+    const auto* seq = rig.sequence();
+    SeqBinding* entry = nullptr;
+    if (!seq || !seq->object || !ensure_sequence(*im->anim_cache, seq->object, seq->object->outer,
+                                                  im->mesh_entry, &entry, im->world)) return false;
+    const auto& mesh = im->mesh_entry->mesh;
+    im->local_pose.resize(mesh.bones.size());
+    for (size_t i = 0; i < mesh.bones.size(); ++i) {
+        auto& pose = im->local_pose[i];
+        pose = im->reference(i);
+        // The attached pawn already follows the puppet's root in world
+        // space. Apply its child tracks to Mesh1p, including both eyes and
+        // the arms. The camera and the renderer consume this same pose.
+        if (i == size_t(mesh.root_motion_bone) || i + 1 >= entry->bone_track_offsets.size()) continue;
+        for (int j = entry->bone_track_offsets[i]; j < entry->bone_track_offsets[i + 1]; ++j) {
+            const auto t = size_t(entry->bone_tracks[size_t(j)]);
+            sample_track(seq->tracks[t], rig.time(), seq->length, rig.looping(),
+                         &pose.pos, &pose.rot, seq->basis(i));
+        }
+    }
+    im->has_root_motion = false;
+    im->root_motion = {};
+    im->leaves.clear();
+    AnimLeaf leaf;
+    leaf.sequence = seq->name;
+    leaf.weight = 1.f;
+    leaf.time = rig.time();
+    leaf.length = seq->length;
+    leaf.looping = rig.looping();
+    im->leaves.push_back(std::move(leaf));
+    return true;
+}
+
 void build_pose(AnimTreeRuntime::Impl* im) {
     im->particle_bones_current = false;
     for (auto& entry : im->mask_inputs) entry.valid = false;
+    const auto* me = im->world->vm().me_state;
+    if (me && me->matinee_cast) {
+        const auto* rig = me->matinee_cast->player_track(im->component);
+        if (rig && matinee_player_pose(im, *rig)) return;
+    }
     const SkelMesh& mesh = im->mesh_entry->mesh;
     PoseAcc acc;
     acc.reset(mesh.bones.size());
@@ -3192,6 +3232,13 @@ const SocketSkeleton* particle_socket_skeleton(Linker& lk, Object* mesh) {
     return &result;
 }
 } // namespace
+
+const AnimSequence* animtree_cached_sequence(Linker& lk, Object* clip, std::string& error) {
+    auto& entry = decode_sequence(cache(lk), clip);
+    if (entry.ok) return &entry.seq;
+    error = entry.error;
+    return nullptr;
+}
 
 const SkelMesh* animtree_cached_mesh(Linker& lk, Object* mesh) {
     MeshEntry* entry = nullptr;

@@ -19,6 +19,9 @@ struct MeRuntime;
 class MeMatineeCast;
 void register_me_pc_startup_natives(Vm& vm);
 void register_me_player_natives(Vm& vm);
+// Shared TdGame actions for both the tutorial and the story HUD.
+bool me_player_input_action(World& world, Object* op);
+bool me_cutscene_menu(World& world, MeHudKey key, MeHudMenu menu);
 void me_walk_off_ledge(World& w, Object* pawn);
 void me_resample_walk(World& w, Object* pawn, Vec3 origin, float dt);
 Vec3 me_walk_velocity(World& w, Object* pawn, Vec3 velocity, Vec3 acceleration,

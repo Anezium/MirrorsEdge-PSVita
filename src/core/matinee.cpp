@@ -23,6 +23,8 @@
 #include "actor_collision.h"
 #include "audio_runtime.h"
 #include "kismet.h"
+#include "me_matinee.h"
+#include "me_world.h"
 #include "movement.h"
 #include "particle_source.h"
 #include "player.h"
@@ -769,14 +771,16 @@ void Matinee::bind_group_actors(Object* op, Object* data, Play* play) const {
                 if (!v) continue;
                 if (v->is_a(data_class_)) continue;
                 Object* actor = nullptr;
-                if (lk_.profile() == GameProfile::MirrorsEdge && op->package &&
-                    op->package->name() == "Tutorial_p") {
-                    // SP00 has empty variables after the placed skeletal actor.
-                    // Discover the static bindings before the player logs in,
-                    // without calling a player variable's script getter.
+                if (lk_.profile() == GameProfile::MirrorsEdge) {
+                    // A placed rig can share its connector with a player
+                    // variable. The latter is not a group actor and must not
+                    // replace the rig, even before a controller exists.
                     actor = v->is_a(world_.actor_class()) ? v : get_object(v, "ObjValue");
-                    if (actor && actor->is_a(world_.actor_class()))
-                        bindings[lower(desc)] = actor;
+                    if (actor && actor->is_a(world_.actor_class())) {
+                        auto& bound = bindings[lower(desc)];
+                        if (!bound || actor->is_a(lk_.find_class("Engine.SkeletalMeshActorMAT")))
+                            bound = actor;
+                    }
                 } else if (world_.chapter_arrival() >= 0) {
                     // Matinee takes actors from the connector, not from the
                     // SeqVar object itself. PlayerPawn.GetObjectValue resolves
@@ -1268,6 +1272,23 @@ void Matinee::activate(Object* op, int input) {
         if (previous != plays_.end() && previous->first != op && previous->second.playing)
             stop_play(&previous->second, false);
         channel = {op, group.anim_control};
+        // The player can be a second participant on the rig's connector.
+        // Resolve it at activation, after Kismet has filled the variable.
+        if (lk_.profile() != GameProfile::MirrorsEdge || !world_.local_player()) continue;
+        auto* pawn = world_.get_object(world_.local_player()->controller(), "Pawn");
+        if (!world_.is_live(pawn)) continue;
+        const auto actors = kismet_.linked_object_values(op, group.name);
+        if (std::find(actors.begin(), actors.end(), pawn) == actors.end()) continue;
+        if (vm_.me_state && vm_.me_state->matinee_cast)
+            vm_.me_state->matinee_cast->begin_player(group.actor, pawn);
+        const auto sets = object_array(group.group, "GroupAnimSets");
+        world_.event_parms(pawn, "BeginAnimControl", [&](Function* fn, uint8_t* args) {
+            auto* p = fn->find_prop(names().make("InAnimSets"));
+            if (!p || p->pk != PropKind::Array || sets.empty()) return;
+            auto& out = *reinterpret_cast<ScriptArray*>(args + p->offset);
+            array_resize(out, int32_t(sets.size()), sizeof(Object*));
+            std::memcpy(out.data, sets.data(), sets.size() * sizeof(Object*));
+        });
     }
     start_director(play);
     mset_float(op, MoPosition, play.position);
@@ -1910,6 +1931,21 @@ void Matinee::checkpoint_restore(Object* op, CheckpointReader& r) {
     }
     // Track instances are bound again, without activating the action or
     // delivering historical event/audio keys.
+}
+
+bool Matinee::skippable_cutscenes(bool skip) {
+    // TdPlayerController 0x011c3850 / 0x011c3910. A standalone world
+    // accepts both server and client-only actions, including paused plays.
+    std::vector<std::pair<Object*, float>> seeks;
+    for (const auto& [op, play] : plays_) {
+        if (!play.playing || !get_bool(op, "bIsSkippable")) continue;
+        if (!skip) return true;
+        const float end = play.length - .01f;
+        if (play.position < end) seeks.emplace_back(op, end);
+    }
+    // A seek can activate other actions. Don't retain a play iterator.
+    for (const auto& [op, end] : seeks) set_position(op, end, true);
+    return false;  // SkipCutscene returns false even when it did seek.
 }
 
 void Matinee::advance_for_skip(Object* op, float threshold) {

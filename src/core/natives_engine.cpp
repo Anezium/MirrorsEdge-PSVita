@@ -240,7 +240,9 @@ void set_location(Vm& vm, Frame& f, Object* self, uint8_t* r, const char* native
     vm.get_struct(f, &loc, sizeof loc);
     vm.finish(f);
     World& w = W(vm, f);
-    if (retail_extent_enabled()) {
+    // A checkpoint move must also detach the pawn from a cinematic
+    // bone. Otherwise the next Matinee tick rewinds the teleport.
+    if (retail_extent_enabled() || (vm.me_state && obj_ref(w, self, "BaseSkelComponent"))) {
         const bool moved = far_move_actor(w, self, loc, no_check, false);
         if (r) put_bool(r, moved);
         return;
@@ -661,6 +663,8 @@ void n_SetOwner(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 void set_actor_base(World& world, Object* actor, Object* base, Object* skeletal_component,
                     Name bone, bool notify_actor) {
     if (!world.is_live(actor)) return;
+    const bool me_pawn = world.linker().profile() == GameProfile::MirrorsEdge && actor->is_a(world.pawn_class());
+    if (me_pawn && world.get_bool(actor, "bLockBase")) return;
     Object* previous = world.get_object(actor, "Base");
     if (previous == base && obj_ref(world, actor, "BaseSkelComponent") == skeletal_component &&
         world.get_name(actor, "BaseBoneName") == bone) return;
@@ -669,6 +673,22 @@ void set_actor_base(World& world, Object* actor, Object* base, Object* skeletal_
     if (const auto* field = class_prop(actor, "BaseSkelComponent"))
         std::memcpy(actor->props + field->offset, &skeletal_component, sizeof skeletal_component);
     world.set_name(actor, "BaseBoneName", bone);
+    // UE3 0x00b9444c. Rebase the current world pose onto the NEW
+    // bone before script applies the action's relative offset.
+    const auto* state = world.vm().me_state;
+    if (base && skeletal_component && state && state->matinee_cast) {
+        const auto* binding = state->matinee_cast->find(skeletal_component);
+        BoneXform frame;
+        if (binding && skeletal_component->outer == base && binding->bone_transform(world, bone, 0, frame)) {
+            const auto q = quat_normalize(frame.rot);
+            const Quat inverse{-q.x, -q.y, -q.z, q.w};
+            const auto pos = world.get_vec(actor, "Location");
+            const Vec3 delta{pos.x - frame.pos.x, pos.y - frame.pos.y, pos.z - frame.pos.z};
+            world.set_vec(actor, "RelativeLocation", quat_rotate(inverse, delta));
+            const auto orientation = quat_from_rot(world.get_rot(actor, "Rotation"));
+            world.set_rot(actor, "RelativeRotation", rot_from_quat(quat_mul(inverse, orientation)));
+        }
+    }
     if (base) array_add(base, "Attached", actor);
     if (notify_actor) world.event(actor, "BaseChange");
 }
@@ -6209,7 +6229,7 @@ void n_SetRelativeLocation(Vm& vm, Frame& f, Object* self, uint8_t* r) {
             vec_add(w.get_vec(base, "Location"), rot_transform(w.get_rot(base, "Rotation"), rel));
         w.set_vec(self, "Location", world);
         Vec3 stored = rel;
-        if (!bool_on(self, "bHardAttach")) stored = vec_sub(world, w.get_vec(base, "Location"));
+        if (!skeletal && !bool_on(self, "bHardAttach")) stored = vec_sub(world, w.get_vec(base, "Location"));
         if (Property* p = class_prop(self, "RelativeLocation"))
             if (p->pk == PropKind::Struct && self->props) std::memcpy(self->props + p->offset, &stored, 12);
         ok = true;
@@ -7206,6 +7226,26 @@ bool actor_set_physics(World& w, Object* actor, uint8_t physics) {
         actor->is_a(w.linker().find_class("TdGame.TdPawn")))
         w.set_float(actor, "EnterFallingHeight", w.get_vec(actor, "Location").z);
     set_byte(w, actor, "Physics", physics);
+    if (w.linker().profile() == GameProfile::MirrorsEdge && actor->is_a(w.pawn_class()) &&
+        !w.get_bool(actor, "bLockBase")) {
+        // SetPhysics (0x00efa9e0) with no explicit floor. FindBase traces
+        // eight units from the collision centre, even for PHYS_None.
+        Object* base = nullptr;
+        Vec3 normal{0, 0, 1};
+        if (physics == PHYS_None || physics == PHYS_Walking || physics == 5 || physics == 8) {
+            Vec3 start = w.get_vec(actor, "Location");
+            if (auto* component = get_obj_ref(w, actor, "CollisionComponent"))
+                start = vec_add(start, w.get_vec(component, "Translation"));
+            float radius, height;
+            bounding_cylinder(w, actor, &radius, &height);
+            CollisionHit hit;
+            if (trace_geometry(&hit, start, vec_sub(start, {0, 0, 8}), {radius, radius, height})) {
+                base = hit.actor;
+                normal = hit.normal;
+            }
+        }
+        if (w.get_object(actor, "Base") != base) pawn_set_slide_base(w, actor, base, normal);
+    }
     if (physics == PHYS_Slide && w.get_object(actor, "Base")) {
         w.set_vec(actor, "Floor", {0.f, 0.f, 1.f});
         set_actor_base(w, actor, nullptr, nullptr, Name{}, true);
@@ -7314,6 +7354,11 @@ void particle_legacy_set_template(Object* component, Object* system) {
 bool update_actor_base(World& w, Object* actor, Object* new_base) {
     auto* old_base = w.get_object(actor, "Base");
     if (old_base == new_base) return false;
+    if (w.linker().profile() == GameProfile::MirrorsEdge) {
+        if (w.get_bool(actor, "bLockBase")) return false;
+        set_actor_base(w, actor, new_base, nullptr, Name{}, false);
+        return true;
+    }
     if (old_base) array_remove(old_base, "Attached", actor);
     w.set_object(actor, "Base", new_base);
     if (new_base) array_add(new_base, "Attached", actor);

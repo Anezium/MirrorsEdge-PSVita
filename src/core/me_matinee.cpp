@@ -12,9 +12,11 @@
 
 namespace amr {
 namespace {
-Object* find_clip(Object* group, Name name) {
+Object* find_clip(Object* group, Name name, bool first_person) {
     const auto sets = apt::property(group, "GroupAnimSets");
-    for (int i = sets.array().num - 1; i >= 0; --i) {
+    // BeginAnimControl installs set zero in Mesh1p, set one in Mesh3p.
+    // The clips can share a name and have different root orientations.
+    for (int i = first_person ? std::min(1, sets.array().num) - 1 : sets.array().num - 1; i >= 0; --i) {
         const auto clips = apt::property(sets.element(i).object(), "Sequences");
         for (int j = 0; j < clips.array().num; ++j) {
             auto* clip = clips.element(j).object();
@@ -27,24 +29,53 @@ Object* find_clip(Object* group, Name name) {
 }  // namespace
 
 bool MeMatineeCast::prepare(World& w, std::string& error) {
-    auto* runner = w.linker().find("CH_Celeste.SK_Celeste");
-    auto* skeletal = w.linker().find_class("Engine.SkeletalMeshActor");
+    if (!prepare_level(w, "Tutorial_p", error)) return false;
+    if (!celeste_) {
+        error = "SP00 Celeste has no bound Matinee tracks";
+        return false;
+    }
+    return true;
+}
+
+bool MeMatineeCast::prepare_level(World& w, const std::string& name, std::string& error) {
+    // The prologue's first-person cinematic rig carries the player by
+    // its animated root. Decode while the package still owns these clips.
+    const bool tutorial = name == "Tutorial_p";
+    auto* runner = tutorial ? w.linker().find("CH_Celeste.SK_Celeste") : nullptr;
+    auto* skeletal = w.linker().find_class(tutorial ? "Engine.SkeletalMeshActor"
+                                                   : "Engine.SkeletalMeshActorMAT");
     for (auto* actor : w.actors()) {
-        if (!actor || !actor->is_a(skeletal) || !actor->package || actor->package->name() != "Tutorial_p")
+        if (!actor || !actor->package || actor->package->name() != name || !actor->is_a(skeletal))
             continue;
         auto* component = apt::property(actor, "SkeletalMeshComponent").object();
-        if (!component || component->outer != actor) continue;
+        if (!component || component->outer != actor || actors_.count(component)) continue;
         auto tracks = w.kismet()->matinee()->bind_anim_controls(actor);
         if (tracks.empty()) continue;
         auto& binding = actors_[component];
         if (!binding.prepare(w, component, tracks, error)) return false;
         if (runner && w.get_object(component, "SkeletalMesh") == runner) celeste_ = &binding;
     }
-    if (!celeste_) {
-        error = "SP00 Celeste has no bound Matinee tracks";
-        return false;
-    }
     return true;
+}
+
+void MeMatineeCast::drop(const std::string& name) {
+    // Streaming sends this event after freeing the level's objects.
+    for (auto it = actors_.begin(); it != actors_.end();) {
+        if (it->second.level() != name) { ++it; continue; }
+        if (&it->second == celeste_) celeste_ = nullptr;
+        if (&it->second == player_track_) end_player();
+        it = actors_.erase(it);
+    }
+}
+
+void MeMatineeCast::begin_player(Object* rig, Object* pawn) {
+    player_track_ = find(apt::property(rig, "SkeletalMeshComponent").object());
+    player_mesh_ = apt::property(pawn, "Mesh1p").object();
+}
+
+void MeMatineeCast::end_player() {
+    player_track_ = nullptr;
+    player_mesh_ = nullptr;
 }
 
 void MeMatineeCast::update(World& world) {
@@ -59,6 +90,7 @@ const MeMatineeActor* MeMatineeCast::find(Object* component) const {
 bool MeMatineeActor::prepare(World& w, Object* component, const std::vector<Object*>& tracks,
                              std::string& error) {
     component_ = component;
+    level_ = component->outer->package->name();
     auto* mesh = w.get_object(component, "SkeletalMesh");
     if (!load_skeletal_bind_pose(w.linker(), mesh, &mesh_, &error)) return false;
     for (const auto& bone : mesh_.bones) {
@@ -66,7 +98,7 @@ bool MeMatineeActor::prepare(World& w, Object* component, const std::vector<Obje
         bone_names_.push_back(names().make(bone.name));
     }
     for (auto* track : tracks) {
-        if (!prepare_track(track, error)) {
+        if (!prepare_track(w.linker(), track, error)) {
             error = track->path() + ": " + error;
             return false;
         }
@@ -74,39 +106,34 @@ bool MeMatineeActor::prepare(World& w, Object* component, const std::vector<Obje
     return true;
 }
 
-bool MeMatineeActor::prepare_track(Object* track, std::string& error) {
+bool MeMatineeActor::prepare_track(Linker& lk, Object* track, std::string& error) {
     const auto keys = apt::property(track, "AnimSeqs");
     auto& out = tracks_[track];
+    const bool first_person = apt::is_a(component_->outer, "SkeletalMeshActorMAT");
     if (!out.empty()) return true;
     for (int i = 0; i < keys.array().num; ++i) {
         auto entry = keys.element(i);
         const auto name = entry.field("AnimSeqName").as<Name>(PropKind::Name);
-        auto* clip = find_clip(track->outer, name);
+        auto* clip = find_clip(track->outer, name, first_person);
         if (!clip) {
             error = "missing sequence " + names().str(name);
             return false;
         }
-        auto [it, fresh] = sequences_.try_emplace(clip);
-        auto& sequence = it->second;
-        if (fresh) {
-            if (!load_anim_sequence(clip, &sequence, &error)) return false;
-            // The AnimSet has more tracks than the render skeleton. Remap
-            // once, keeping the bind pose for bones absent from this set.
-            const auto bones = apt::property(clip->outer, "TrackBoneNames");
-            if (bones.array().num != int(sequence.tracks.size())) {
-                error = "incompatible track names for " + sequence.name;
-                return false;
-            }
-            std::vector<AnimTrack> mapped(mesh_.bones.size());
-            for (int j = 0; j < bones.array().num; ++j) {
-                const int bone = bone_index(bones.element(j).as<Name>(PropKind::Name));
-                if (bone >= 0) mapped[size_t(bone)] = std::move(sequence.tracks[size_t(j)]);
-            }
-            sequence.tracks.swap(mapped);
-            sequence.track_count = int(sequence.tracks.size());
+        const auto* decoded = animtree_cached_sequence(lk, clip, error);
+        if (!decoded) return false;
+        const auto& sequence = *decoded;
+        const auto bones = apt::property(clip->outer, "TrackBoneNames");
+        if (bones.array().num != int(sequence.tracks.size())) {
+            error = "incompatible track names for " + sequence.name;
+            return false;
         }
         Key key;
-        key.sequence = &sequence;
+        key.sequence = decoded;
+        key.bone_tracks.resize(mesh_.bones.size(), -1);
+        for (int j = 0; j < bones.array().num; ++j) {
+            const int bone = bone_index(bones.element(j).as<Name>(PropKind::Name));
+            if (bone >= 0) key.bone_tracks[size_t(bone)] = j;
+        }
         key.start = entry.field("StartTime").as<float>(PropKind::Float);
         key.first = entry.field("AnimStartOffset").as<float>(PropKind::Float);
         key.last = sequence.length - entry.field("AnimEndOffset").as<float>(PropKind::Float);
@@ -117,7 +144,7 @@ bool MeMatineeActor::prepare_track(Object* track, std::string& error) {
             error = "invalid Matinee key for " + sequence.name;
             return false;
         }
-        out.push_back(key);
+        out.push_back(std::move(key));
     }
     return true;
 }
@@ -165,11 +192,14 @@ void MeMatineeActor::update(World& w) {
     offset = key->looping ? detmath::fmod(offset, span) : std::min(offset, span);
     time_ = key->reverse ? key->last - offset : key->first + offset;
     sequence_ = key->sequence;
+    looping_ = key->looping;
     for (size_t i = 0; i < pose_.size(); ++i) {
         auto& pose = pose_[i];
         pose = mesh_.bones[i].ref;
-        sample_track(sequence_->tracks[i], time_, sequence_->length, key->looping,
-                     &pose.pos, &pose.rot, sequence_->basis(i));
+        const int track = key->bone_tracks[i];
+        if (track >= 0)
+            sample_track(sequence_->tracks[size_t(track)], time_, sequence_->length, looping_,
+                         &pose.pos, &pose.rot, sequence_->basis(i));
     }
 
     // Both the optional look button and the scripted demonstration use
@@ -177,11 +207,18 @@ void MeMatineeActor::update(World& w) {
     const auto attached = apt::property(actor, "Attached");
     for (int i = 0; i < attached.array().num; ++i) {
         auto* point = attached.element(i).object();
-        if (!w.is_live(point) || !apt::is_a(point, "TdLookAtPoint") ||
-            apt::property(point, "BaseSkelComponent").object() != component_) continue;
+        if (!w.is_live(point) || apt::property(point, "BaseSkelComponent").object() != component_)
+            continue;
+        const bool rider = point->is_a(w.pawn_class()) && w.get_object(point, "Base") == actor &&
+                           w.get_byte(point, "Physics") == 0;
+        if (!rider && !apt::is_a(point, "TdLookAtPoint")) continue;
         BoneXform bone;
-        if (bone_transform(w, w.get_name(point, "BaseBoneName"), 0, bone))
-            w.set_vec(point, "Location", xform_point(bone, w.get_vec(point, "RelativeLocation")));
+        if (!bone_transform(w, w.get_name(point, "BaseBoneName"), 0, bone)) continue;
+        w.set_vec(point, "Location", xform_point(bone, w.get_vec(point, "RelativeLocation")));
+        if (rider) {
+            const auto offset = quat_from_rot(w.get_rot(point, "RelativeRotation"));
+            w.set_rot(point, "Rotation", rot_from_quat(quat_mul(bone.rot, offset)));
+        }
     }
 }
 }  // namespace amr

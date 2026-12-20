@@ -9,7 +9,11 @@
 namespace amr {
 class World;
 
-// SP00's placed SkeletalMeshActors use unblended AnimControl tracks. A
+// The rig and its rider can reference the same sequence with different
+// skeletons. Decode only once while the package still owns the native data.
+const AnimSequence* animtree_cached_sequence(Linker&, Object* clip, std::string& error);
+
+// Placed SkeletalMeshActors use unblended AnimControl tracks. A
 // route's displacement between rooftops lives on the root bone.
 class MeMatineeActor {
 public:
@@ -17,28 +21,32 @@ public:
     void update(World& world);
 
     Object* component() const { return component_; }
+    const std::string& level() const { return level_; }
     const SkelMesh& mesh() const { return mesh_; }
     const std::vector<BoneXform>& local_pose() const { return pose_; }
     const AnimSequence* sequence() const { return sequence_; }
     float time() const { return time_; }
+    bool looping() const { return looping_; }
     int bone_index(Name name) const;
     bool bone_transform(World& world, Name name, int space, BoneXform& out) const;
 
 private:
     struct Key {
         const AnimSequence* sequence = nullptr;
+        std::vector<int> bone_tracks;
         float start = 0, first = 0, last = 0, rate = 1;
         bool looping = false, reverse = false;
     };
-    bool prepare_track(Object* track, std::string& error);
+    bool prepare_track(Linker& lk, Object* track, std::string& error);
     Object* component_ = nullptr;
+    std::string level_;
     SkelMesh mesh_;
     std::vector<Name> bone_names_;
-    std::map<Object*, AnimSequence> sequences_;
     std::map<Object*, std::vector<Key>> tracks_;
     std::vector<BoneXform> pose_;
     const AnimSequence* sequence_ = nullptr;
     float time_ = 0;
+    bool looping_ = false;
 };
 
 // Keep the visible runner and the short cinematic's hidden attachment
@@ -46,12 +54,21 @@ private:
 class MeMatineeCast {
 public:
     bool prepare(World& world, std::string& error);
+    bool prepare_level(World& world, const std::string& name, std::string& error);
+    void drop(const std::string& name);
     void update(World& world);
     const MeMatineeActor* find(Object* component) const;
     const MeMatineeActor* celeste() const { return celeste_; }
+    void begin_player(Object* rig, Object* pawn);
+    void end_player();
+    const MeMatineeActor* player_track(Object* mesh) const {
+        return mesh == player_mesh_ ? player_track_ : nullptr;
+    }
 
 private:
     std::map<Object*, MeMatineeActor> actors_;
     const MeMatineeActor* celeste_ = nullptr;
+    const MeMatineeActor* player_track_ = nullptr;
+    Object* player_mesh_ = nullptr;
 };
 }  // namespace amr

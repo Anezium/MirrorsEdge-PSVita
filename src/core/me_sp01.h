@@ -65,6 +65,7 @@ private:
     std::string root_;
     LevelCollisionSourceHashes hashes_;
     StoryState state_;
+    std::unique_ptr<MeMatineeCast> matinee_cast_;
     MeParkourInput input_;
     std::unique_ptr<MeParkourInput> pt2_input_;
     uint32_t held_ = 0;

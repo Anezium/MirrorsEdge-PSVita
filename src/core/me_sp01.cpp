@@ -16,6 +16,7 @@
 #include "body_blob.h"
 #include "kismet.h"
 #include "me_placement.h"
+#include "me_matinee.h"
 #include "natives_engine.h"
 #include "props.h"
 #include "ue_math.h"
@@ -1031,6 +1032,10 @@ void Session::prepare(const Levels& levels, const std::string& root) {
         !vm.register_native("Engine.SkeletalMeshComponent.SetEnableClothSimulation", set_cloth))
         throw std::runtime_error("missing SP01 native declaration");
     if (!streaming->initialize(levels, &why)) throw std::runtime_error(why);
+    matinee_cast_ = std::make_unique<MeMatineeCast>();
+    for (const auto& level : levels)
+        if (!matinee_cast_->prepare_level(w, level, why)) throw std::runtime_error(why);
+    state_.matinee_cast = matinee_cast_.get();
     for (const auto& pkg : lk.packages()) pkg->release_bytes();
     // After_Intro moves the listener to a different roof. Its first ambient
     // update, music and both sides of the run would otherwise read compressed
@@ -1100,6 +1105,7 @@ void Session::stream_changed(const StreamingEvent& change) {
     if (!change.loaded) {
         scene.collision.drop(name);
         scene.volumes.drop(name);
+        matinee_cast_->drop(name);
         return;
     }
     if (scene.collision.level(name)) return;  // visibility change
@@ -1107,6 +1113,8 @@ void Session::stream_changed(const StreamingEvent& change) {
     instance_me_meshes(w);
     load_collision(name, root_ + "/zone2");
     w.capture_volume_model_bounds(w.actors());
+    std::string why;
+    if (!matinee_cast_->prepare_level(w, name, why)) throw std::runtime_error(why);
     for (const auto& pkg : w.linker().packages())
         if (pkg && pkg->name() == name) pkg->release_bytes();
 }
@@ -1148,7 +1156,8 @@ uint32_t hud_milliseconds(double seconds) {
 }  // namespace
 
 void Session::tutorial_action(Object* op, int input) {
-    if (!hud_ || !op || op->cls != tutorial_messages_ || !op->props) return;
+    if (!hud_ || !op || !op->cls || !op->props) return;
+    if (me_player_input_action(scene.world, op) || op->cls != tutorial_messages_) return;
     auto* p = scene.world.prop_of(op, "TutorialMessage");
     if (!p || p->pk != PropKind::Str) return;
     const auto key = str_get(*reinterpret_cast<const ScriptArray*>(op->props + p->offset));
@@ -1193,6 +1202,7 @@ MeHud& Session::enable_hud(MeHudLanguage language) {
 
 MeHudAction Session::press_hud(MeHudKey key) {
     if (!hud_ || !player_) throw std::logic_error("no active Edge HUD");
+    if (me_cutscene_menu(scene.world, key, hud_->state().menu)) return MeHudAction::None;
     if (key == MeHudKey::Start && hud_->state().menu == MeHudMenu::None)
         hud_->set_checkpoint_available(!active_checkpoint().empty());
     const auto action = hud_->press(key);

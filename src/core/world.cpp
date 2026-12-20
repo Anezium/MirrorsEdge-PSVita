@@ -9,6 +9,8 @@
 #include "natives_kynapse.h"
 #include "kismet.h"
 #include "me_training.h"
+#include "me_matinee.h"
+#include "me_world.h"
 #include "particle_life.h"
 #include "natives_engine.h"
 #include "npc_notifies.h"
@@ -1148,6 +1150,10 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         script_profile::Origin profile_origin(script_profile::Phase::Kismet);
 #endif
         kismet_tick(*this, dt);
+        // Keep the attached pawn, its mesh, view and the other actors on
+        // the same Matinee sample. PlayerTick needs the new base rotation.
+        if (vm_.me_state && vm_.me_state->matinee_cast)
+            vm_.me_state->matinee_cast->update(*this);
     }
     // One snapshot per frame, as before; the buffer is reused so a tick does
     // not allocate it again.
