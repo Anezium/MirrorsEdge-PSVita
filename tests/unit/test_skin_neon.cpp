@@ -1,5 +1,6 @@
 #include "test.h"
 #include "vita/alice_file.h"
+#include "vita/me_skin.h"
 #include <cstring>
 using namespace amr;
 using namespace amr::vita;
@@ -32,4 +33,48 @@ TEST(skin_neon_oracle_ranges_cadence_and_invalid_influences) {
         }
     }
     set_skin_impl(SkinImpl::Scalar);
+}
+
+TEST(me_skin_vsk_normals_and_positions_match_split_draws) {
+    constexpr size_t count = 267;
+    AliceMesh mesh;
+    mesh.vertices.resize(count);
+    mesh.bind_normals.resize(4 * count);
+    mesh.bones.resize(7);
+    std::vector<Mat4> palette;
+    for (size_t i = 0; i < mesh.bones.size(); ++i)
+        palette.push_back(alice_actor_matrix_scaled({float(i * 35), -23.f, 48.f}, int(i * 3341), 1.25f));
+    for (size_t i = 0; i < count; ++i) {
+        auto& v = mesh.vertices[i];
+        v.pos = {float(i) * .13f, -17.f, 23.f};
+        v.u = uint16_t(i);
+        v.v = uint16_t(2 * i);
+        for (size_t k = 0; k < 4; ++k) {
+            v.bone[k] = uint8_t((i + k) % palette.size());
+            v.weight[k] = k < i % 5 ? uint8_t(17 + k * 37) : 0;
+        }
+        mesh.bind_normals[i * 4] = i % 2 ? 165 : 128;
+        mesh.bind_normals[i * 4 + 1] = i % 2 ? 143 : 128;
+        mesh.bind_normals[i * 4 + 2] = i % 2 ? 232 : 255;
+    }
+    alice_prepare_skin_stream(&mesh);
+    std::vector<float> normals;
+    me_skin::normal_palette(palette, normals);
+    CHECK_EQ(normals.size(), palette.size() * 9 + 1);
+    std::vector<AliceDrawVertex> expected(count);
+    for (auto& vertex : expected) {
+        vertex.reserved = 137;
+        vertex.u2 = 0x7d37;
+        vertex.v2 = 0xbe40;
+    }
+    auto actual = expected;
+    const auto previous = skin_impl();
+    set_skin_impl(SkinImpl::Scalar);
+    alice_skin_vertices_range(mesh, palette, normals, expected.data(), 3, count - 2);
+    set_skin_impl(SkinImpl::Neon);
+    const me_skin::Segment range{&mesh, &palette, &normals, actual.data(), count};
+    me_skin::skin_range(range, 3, count / 2);
+    me_skin::skin_range(range, count / 2, count - 2);
+    set_skin_impl(previous);
+    CHECK(std::memcmp(expected.data(), actual.data(), count * sizeof(AliceDrawVertex)) == 0);
 }

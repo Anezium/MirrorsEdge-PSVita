@@ -1,4 +1,5 @@
 #include "vita/me_sp01_vita.h"
+#include "vita/me_skin.h"
 
 #include <algorithm>
 #include <array>
@@ -149,7 +150,7 @@ void skin_sp01_half(const Sp01SkinSegment* segments, size_t count, bool second) 
         const size_t begin = second ? n / 2 : 0, end = second ? n : n / 2;
         if (begin == end) continue;
         if (s.palette)
-            alice_skin_vertices_range(*s.mesh, *s.palette, *s.normals, s.cache ? s.cache : s.out, begin, end);
+            me_skin::skin_range({s.mesh, s.palette, s.normals, s.cache ? s.cache : s.out, n}, begin, end);
         if (s.cache) std::memcpy(s.out + begin, s.cache + begin, (end - begin) * sizeof(AliceDrawVertex));
     }
 }
@@ -583,7 +584,7 @@ bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs
     palette_.resize(pose_.size());
     for (size_t i = 0; i < pose_.size(); ++i)
         palette_[i] = mat4_mul(placement_, mat4_mul(mat4_from_xform(pose_[i]), upper.bones[i].inv_bind));
-    alice_normal_palette(palette_, &normals_);
+    me_skin::normal_palette(palette_, normals_);
 
     std::array<Sp01SkinSegment, 2 + kMaxLiveNpcs> segments;
     size_t count = 0;
@@ -619,7 +620,7 @@ bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs
             } else {
                 alice_skin_palette(mesh, runtime.pose, row.placement, &runtime.palette);
             }
-            alice_normal_palette(runtime.palette, &runtime.normals);
+            me_skin::normal_palette(runtime.palette, runtime.normals);
             segments[count++] = {&mesh, &runtime.palette, &runtime.normals, out, runtime.cached.data()};
             dirty[dirty_count++] = &runtime;
         } else {
