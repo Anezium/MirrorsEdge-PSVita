@@ -23,6 +23,7 @@
 #include "core/skelmesh.h"
 #include "temp_dir.h"
 #include "test.h"
+#include "host/me_aircraft.h"
 #include "vita/me_sp01_vita.h"
 #include "vita/scene_file.h"
 
@@ -238,6 +239,72 @@ TEST(me_sp01_vita_rooftop_escape_after_intro) {
     if (!pawn) return;
     probe_roof(story.scene, pawn, {19301,-3010,8400}, 48, 44, 12);
     probe_roof(story.scene, pawn, {19479,-2379,8424}, 12, 12, 6);
+}
+
+TEST(me_aircraft_rotor_mask_and_uv_motion) {
+    TextureData diffuse;
+    diffuse.format = TextureFormat::DXT1;
+    auto& mip = diffuse.mips.emplace_back();
+    mip.width = mip.height = 4;
+    mip.data = {255,255,0,0,0,0,0,0};
+    TextureData mask = diffuse;
+    mask.srgb = true;
+    mask.mips.front().data = {0,128,0,0,0,0,0,0};  // red = 16/31
+    for (bool tail : {false, true}) {
+        TextureData tex = diffuse;
+        me_rotor_coverage(tex, mask, tail);
+        CHECK(tex.format == TextureFormat::DXT5);
+        std::vector<uint8_t> bytes;
+        std::string why;
+        if (!decode_texture_mip(tex.mips.front(), tex.format, &bytes, &why)) throw std::runtime_error(why);
+        CHECK_EQ(bytes.size(), 64u);
+        for (size_t j = 0; j < bytes.size(); j += 4) {
+            for (int c = 0; c < 3; ++c) CHECK_EQ(bytes[j+c], tail ? 0 : 255);
+            CHECK_NEAR(float(bytes[j+3]), 60.f, 2.f);
+        }
+    }
+    mask.mips.front().height = 3;
+    bool caught = false;
+    try { me_rotor_coverage(diffuse, mask, false); } catch (const std::runtime_error&) { caught = true; }
+    CHECK(caught);
+
+    MeAircraftSurface m;
+    m.update(.5);
+    CHECK_NEAR(m.tail[2], .75f, 1.e-6f);
+    m.update(2.5);
+    CHECK_NEAR(m.tail[2], .75f, 1.e-6f);
+    m.update(std::acos(-1.) / 6.);
+    CHECK_NEAR(m.main[0], 0.f, 1.e-6f);
+    CHECK_NEAR(m.main[1], 1.f, 1.e-6f);
+    m.update(0.);
+    CHECK_NEAR(m.main[0], 1.f, 1.e-6f);
+    CHECK_NEAR(m.main[1], 0.f, 1.e-6f);
+    CHECK_NEAR(m.tail[2], 0.f, 1.e-6f);
+}
+
+TEST(me_aircraft_window_tangents_and_cube_sampling) {
+    MeCubeImage cube;
+    const Vec3 axes[6] = {{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
+    for (int i = 0; i < 6; ++i) {
+        auto& f = cube.faces[i];
+        f.side = 2;
+        for (int j = 0; j < 4; ++j) f.pixels.push_back({float(i),float(j%2),float(j/2)});
+        const auto color = cube.sample(axes[i]);
+        CHECK_NEAR(color[0], float(i), 1.e-6f);
+        CHECK_NEAR(color[1], .5f, 1.e-6f);
+        CHECK_NEAR(color[2], .5f, 1.e-6f);
+    }
+    for (int z = -2; z <= 2; ++z) for (int y = -2; y <= 2; ++y) for (int x = -2; x <= 2; ++x) {
+        if (!x && !y && !z) continue;
+        const auto uv = me_oct_encode({float(x),float(y),float(z)});
+        const auto v = me_oct_direction(uv[0], uv[1]);
+        const float norm = std::sqrt(float(x*x + y*y + z*z));
+        CHECK_NEAR(v.x, x / norm, 1.e-6f);
+        CHECK_NEAR(v.y, y / norm, 1.e-6f);
+        CHECK_NEAR(v.z, z / norm, 1.e-6f);
+    }
+    CHECK_NEAR(cube.sample({1.f,.5f,-.5f})[1], 1.f, 1.e-6f);
+    CHECK_NEAR(cube.sample({1.f,.5f,-.5f})[2], 0.f, 1.e-6f);
 }
 
 TEST(me_sp01_vita_live_flag_is_opt_in) {
@@ -826,6 +893,25 @@ static void check_staged_pose(Sp01VitaSession& session, Sp01NpcMeshKind kind) {
         centre.y /= vertices.size();
         centre.z /= vertices.size();
         if (kind == Sp01NpcMeshKind::Helicopter) {
+            const auto& mesh = cast.npcs.at(row.mesh);
+            uint32_t surfaces = 0;
+            for (const auto& section : mesh.sections) {
+                if (section.material < 0) continue;
+                const auto flags = mesh.materials.at(section.material).flags;
+                surfaces |= flags;
+                if (!(flags & kMeAircraftGlass)) continue;
+                CHECK(section.index_count > 0);
+                for (uint32_t j = 0; j < section.index_count; j += 3) {
+                    const auto id = mesh.indices.at(section.first_index + j);
+                    const auto p = mat4_point(cast.aircraft().glass_bone, mesh.vertices.at(id).pos);
+                    CHECK_NEAR(vertices.at(id).x, p.x, .02f);
+                    CHECK_NEAR(vertices.at(id).y, p.y, .02f);
+                    CHECK_NEAR(vertices.at(id).z, p.z, .02f);
+                }
+            }
+            // Older VSKs still play, but every new surface needs its companions.
+            const uint32_t expected = kMeRotorPan | kMeRotorSpin | kMeAircraftGlass;
+            if (surfaces & expected) CHECK_EQ(surfaces & expected, expected);
             auto* base = apt::property(row.actor, "BaseSkelComponent").object();
             const auto* master = bindings->find(base);
             if (!master) throw std::runtime_error("aircraft has no master rig");

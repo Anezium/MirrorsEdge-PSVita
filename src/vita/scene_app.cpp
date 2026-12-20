@@ -562,6 +562,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     return 1;
                 }
                 auto& sp01_cast = options.me_sp01->characters();
+                renderer.set_aircraft_surface(sp01_cast.aircraft());
                 if (!sp01_npc_vis.empty()) {
                     const size_t n_slots = sp01_npc_vis.size();
                     const size_t n_live = std::min(sp01_cast.live_npc_count(), n_slots);

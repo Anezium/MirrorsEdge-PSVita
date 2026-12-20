@@ -40,6 +40,7 @@
 #include "vita/npc_light.h"
 #include "vita/scene_batch.h"
 #include "host/bc1_encode.h"
+#include "host/bc3_alpha.h"
 #include "host/irradiance_bake.h"
 #include "host/scene_material.h"
 #include "core/package.h"
@@ -2305,24 +2306,6 @@ bool write_generated_texture(const std::string& dir, const TextureData& tex, std
     std::error_code ec;
     std::filesystem::remove(path, ec);
     return write_vita_texture(tex, path, why);
-}
-
-// BC3 eight-alpha mode. Each 4x4 block stores its own coverage range and
-// sixteen little-endian 3-bit selectors. Uniform blocks only use index 0.
-void encode_bc3_alpha(const uint8_t alpha[16], uint8_t* dst) {
-    const auto range = std::minmax_element(alpha, alpha + 16);
-    dst[0] = *range.second;
-    dst[1] = *range.first;
-    int palette[8] = {dst[0], dst[1]};
-    for (int i = 1; i <= 6; ++i) palette[i + 1] = ((7 - i) * dst[0] + i * dst[1]) / 7;
-    uint64_t bits = 0;
-    for (int i = 0; i < 16; ++i) {
-        int best = 0;
-        for (int j = 1; j < 8; ++j)
-            if (std::abs(palette[j] - alpha[i]) < std::abs(palette[best] - alpha[i])) best = j;
-        bits |= uint64_t(best) << (3 * i);
-    }
-    for (int i = 0; i < 6; ++i) dst[2 + i] = uint8_t(bits >> (8 * i));
 }
 
 // The two river materials reference a BC1 diffuse and a G8 noise map.

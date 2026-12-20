@@ -21,6 +21,7 @@ struct VitaMeshMaterial {
     bool two_sided = false;
     bool masked = false;
     bool translucent = false;
+    uint32_t surface_flags = 0;
 };
 
 // Writes `mesh` and `materials` as VSK1. `materials` is indexed like

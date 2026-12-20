@@ -24,6 +24,7 @@
 #include "core/texture.h"
 #include "core/ui_staging.h"
 #include "vita/alice_file.h"
+#include "vita/me_aircraft.h"
 #include "vita/camera.h"
 #include "vita/gpu_timing.h"
 #include "vita/present_timing.h"
@@ -196,6 +197,7 @@ public:
                            const std::string& texture_dir, LogFn log,
                            const std::vector<size_t>& dynamic_capacity = {});
     void set_npc_dynamic_mesh(size_t instance, int mesh);
+    void set_aircraft_surface(const MeAircraftSurface& surface) { aircraft_ = surface; }
     AliceDrawVertex* npc_vertices(size_t instance);
     size_t npc_vertex_capacity(size_t instance) const;
     size_t npc_instance_count() const { return npc_instance_vertices_.size(); }
@@ -511,6 +513,21 @@ private:
     const SceGxmProgramParameter* post_gamma_param_ = nullptr;
     Program prog_tex_lit_v_;
     Program prog_tex_lit_f_;
+    MeAircraftSurface aircraft_;
+#ifdef ME_VITA
+    struct AircraftShaders {
+        Program vertex, rotor, glass;
+        SceGxmVertexProgram* vs = nullptr;
+        SceGxmFragmentProgram* fs[2]{};
+        const SceGxmProgramParameter* wvp = nullptr;
+        const SceGxmProgramParameter* bone = nullptr;
+        const SceGxmProgramParameter* camera = nullptr;
+        const SceGxmProgramParameter* motion = nullptr;
+        unsigned sampler[2]{};
+    } air_;
+    bool create_aircraft_shaders(LogFn log);
+    bool bind_aircraft_surface(uint32_t flags, int slot, const float* wvp, const Camera& camera);
+#endif
     Program prog_tex_char_v_;
     Program prog_tex_char_f_;
     SceGxmVertexProgram* vertex_program_ = nullptr;

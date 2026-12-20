@@ -12,6 +12,7 @@
 #include "core/scene_binding.h"
 #include "vita/alice_file.h"
 #include "vita/me_audio_bridge.h"
+#include "vita/me_aircraft.h"
 #include "vita/skin_workers.h"
 
 namespace amr::vita {
@@ -94,6 +95,7 @@ public:
     bool load(World& world, const std::string& dir, std::string& error);
     bool capture(World& world);
     bool first_person_visible() const { return first_person_visible_; }
+    const MeAircraftSurface& aircraft() const { return aircraft_; }
     bool skin(AliceDrawVertex* arms, AliceDrawVertex* legs, AliceDrawVertex* npc);
     // Owned by one retained output bank. Use a fresh slot if its storage
     // is recycled or overwritten. Ordinary callers always receive a copy.
@@ -129,6 +131,7 @@ private:
         std::string anim_file;
         AliceAnim anim;
         bool has_anim = false;
+        int glass_bone = -1;
     };
     struct NpcRuntime {
         std::vector<BoneXform> pose;
@@ -147,6 +150,7 @@ private:
         bool hidden;
     };
     std::vector<StageVisibility> stage_visibility_;
+    MeAircraftSurface aircraft_;
     std::vector<NpcRig> npc_rigs_;
     std::vector<Sp01LiveNpc> live_npcs_;
     std::vector<NpcRuntime> npc_runtime_;

@@ -30,6 +30,10 @@ enum : uint32_t {
     kAliceTwoSided = 1,
     kAliceMasked = 2,
     kAliceTranslucent = 4,
+    // Optional SP01 effects. The first three bits keep their VSK1 meaning.
+    kMeRotorPan = 8,
+    kMeRotorSpin = 16,
+    kMeAircraftGlass = 32,
 };
 
 struct AliceBone {

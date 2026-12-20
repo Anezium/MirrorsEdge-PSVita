@@ -1983,6 +1983,77 @@ size_t Renderer::character_part_capacity(size_t part) const {
     return part < character_parts_.size() ? character_parts_[part].vertex_count : 0;
 }
 
+#ifdef ME_VITA
+bool Renderer::create_aircraft_shaders(LogFn log) {
+    if (air_.vs && air_.fs[0] && air_.fs[1]) return true;
+    if (!load_program("tex_air_v", "app0:shaders", true, &air_.vertex, log) ||
+        !load_program("tex_air_f", "app0:shaders", false, &air_.rotor, log) ||
+        !load_program("tex_glass_f", "app0:shaders", false, &air_.glass, log)) return false;
+    auto param = [&](const char* name) { return sceGxmProgramFindParameterByName(air_.vertex.gxm, name); };
+    const auto* pos = param("aPosition");
+    const auto* uv = param("aTexcoord");
+    const auto* normal = param("aNormal");
+    air_.wvp = param("wvp");
+    air_.bone = param("uBone");
+    air_.camera = param("uCamera");
+    air_.motion = param("uMotion");
+    if (!pos || !uv || !normal || !air_.wvp || !air_.bone || !air_.camera || !air_.motion) {
+        error_ = "missing aircraft vertex parameter";
+        return false;
+    }
+    SceGxmVertexAttribute a[3]{};
+    a[0].format = SCE_GXM_ATTRIBUTE_FORMAT_F32;
+    a[0].componentCount = 3;
+    a[0].regIndex = sceGxmProgramParameterGetResourceIndex(pos);
+    a[1].offset = offsetof(AliceDrawVertex, u);
+    a[1].format = SCE_GXM_ATTRIBUTE_FORMAT_F16;
+    a[1].componentCount = 2;
+    a[1].regIndex = sceGxmProgramParameterGetResourceIndex(uv);
+    a[2].offset = offsetof(AliceDrawVertex, nx);
+    a[2].format = SCE_GXM_ATTRIBUTE_FORMAT_U8N;
+    a[2].componentCount = 4;
+    a[2].regIndex = sceGxmProgramParameterGetResourceIndex(normal);
+    SceGxmVertexStream stream{};
+    stream.stride = sizeof(AliceDrawVertex);
+    stream.indexSource = SCE_GXM_INDEX_SOURCE_INDEX_16BIT;
+    int rc = sceGxmShaderPatcherCreateVertexProgram(patcher_, air_.vertex.id, a, 3, &stream, 1, &air_.vs);
+    log_gxm(rc, "CreateVertexProgram(tex_air)", log);
+    if (rc < 0) return false;
+    const auto blend = alpha_blend_info();
+    for (int i = 0; i < 2; ++i) {
+        auto& program = i ? air_.glass : air_.rotor;
+        const auto* tex = sceGxmProgramFindParameterByName(program.gxm, "tex");
+        if (!tex) { error_ = "missing aircraft sampler"; return false; }
+        air_.sampler[i] = sceGxmProgramParameterGetResourceIndex(tex);
+        rc = sceGxmShaderPatcherCreateFragmentProgram(patcher_, program.id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
+            SCE_GXM_MULTISAMPLE_NONE, &blend, air_.vertex.gxm, &air_.fs[i]);
+        log_gxm(rc, i ? "CreateFragmentProgram(tex_glass)" : "CreateFragmentProgram(tex_air)", log);
+        if (rc < 0) return false;
+    }
+    return true;
+}
+
+bool Renderer::bind_aircraft_surface(uint32_t flags, int slot, const float* wvp, const Camera& camera) {
+    if (slot < 0 || !air_.vs) return false;
+    const bool glass = flags & kMeAircraftGlass;
+    const float view[] = {camera.x, camera.y, camera.z, 1.f};
+    const float reflected[] = {0, 0, 0, 1};
+    const auto* movement = glass ? reflected :
+        (flags & kMeRotorPan ? aircraft_.tail.data() : aircraft_.main.data());
+    sceGxmSetVertexProgram(context_, air_.vs);
+    sceGxmSetFragmentProgram(context_, air_.fs[glass]);
+    void* buffer = nullptr;
+    if (sceGxmReserveVertexDefaultUniformBuffer(context_, &buffer) < 0 || !buffer) return false;
+    sceGxmSetUniformDataF(buffer, air_.wvp, 0, 16, wvp);
+    sceGxmSetUniformDataF(buffer, air_.bone, 0, 16, aircraft_.glass_bone.m);
+    sceGxmSetUniformDataF(buffer, air_.camera, 0, 4, view);
+    sceGxmSetUniformDataF(buffer, air_.motion, 0, 4, movement);
+    sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_DISABLED);
+    sceGxmSetFragmentTexture(context_, air_.sampler[glass], &npc_textures_[size_t(slot)].gxm);
+    return true;
+}
+#endif
+
 bool Renderer::upload_npc_meshes(const std::vector<AliceMesh>& meshes,
                                  const std::vector<int>& instance_mesh,
                                  const std::string& texture_dir, LogFn log,
@@ -2100,6 +2171,17 @@ bool Renderer::upload_npc_meshes(const std::vector<AliceMesh>& meshes,
             for (size_t n = 0; n < names.size(); ++n)
                 if (names[n] == mesh.textures[size_t(ti)]) {
                     nm.material_texture[mm] = slot_of_name[n];
+#ifdef ME_VITA
+                    const uint32_t flags = mesh.materials[mm].flags;
+                    if (flags & (kMeAircraftGlass | kMeRotorPan | kMeRotorSpin)) {
+                        if (slot_of_name[n] < 0 || !create_aircraft_shaders(log)) return false;
+                        if (!(flags & kMeRotorPan)) {
+                            auto& gxm = npc_textures_[size_t(slot_of_name[n])].gxm;
+                            sceGxmTextureSetUAddrMode(&gxm, SCE_GXM_TEXTURE_ADDR_CLAMP);
+                            sceGxmTextureSetVAddrMode(&gxm, SCE_GXM_TEXTURE_ADDR_CLAMP);
+                        }
+                    }
+#endif
                     break;
                 }
         }
@@ -3726,6 +3808,19 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                     if (section.material >= 0 &&
                         size_t(section.material) < nm.material_texture.size())
                         slot = nm.material_texture[size_t(section.material)];
+#ifdef ME_VITA
+                    if (flags & (kMeAircraftGlass | kMeRotorPan | kMeRotorSpin)) {
+                        if (bind_aircraft_surface(flags, slot, wvp, camera)) {
+                            if (!(flags & kAliceTwoSided)) sceGxmSetCullMode(context_, SCE_GXM_CULL_CW);
+                            sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
+                                       nm.indices + section.first_index, section.index_count);
+                            ++draw_calls_;
+                            if (!(flags & kAliceTwoSided)) sceGxmSetCullMode(context_, SCE_GXM_CULL_NONE);
+                        }
+                        sceGxmSetVertexProgram(context_, char_light_ ? vertex_program_char_ : vertex_program_);
+                        continue;
+                    }
+#endif
                     const float tint = slot >= 0 ? 1.0f : 0.55f;
                     bind_material_fragment(char_light_ ? 2 : 0, (flags & kAliceMasked) != 0, translucent ? 1 : 0);
                     set_character_uniforms(wvp, light);
@@ -3837,6 +3932,13 @@ void Renderer::shutdown() {
         if (fragment_lit_modulate_)
             sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fragment_lit_modulate_);
         if (fragment_vc_) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fragment_vc_);
+#ifdef ME_VITA
+        for (auto* fragment : air_.fs)
+            if (fragment) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fragment);
+        if (air_.vs) sceGxmShaderPatcherReleaseVertexProgram(patcher_, air_.vs);
+        for (auto* program : {&air_.vertex, &air_.rotor, &air_.glass})
+            if (program->id) sceGxmShaderPatcherUnregisterProgram(patcher_, program->id);
+#endif
         if (fragment_char_opaque_)
             sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fragment_char_opaque_);
         if (fragment_char_blend_)
@@ -3875,6 +3977,12 @@ void Renderer::shutdown() {
     prog_grade_post_ = Program{};
     fragment_post_ = nullptr;
     std::free(prog_tex_f_.data);
+#ifdef ME_VITA
+    std::free(air_.vertex.data);
+    std::free(air_.rotor.data);
+    std::free(air_.glass.data);
+    air_ = {};
+#endif
     std::free(prog_tex_char_v_.data);
     std::free(prog_tex_char_f_.data);
     prog_tex_v_ = Program{};

@@ -415,6 +415,18 @@ bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& err
             error = "SP01 Celeste rig mismatch";
             return false;
         }
+        const auto& mesh = npcs.back();
+        for (const auto& section : mesh.sections) {
+            if (section.material < 0 || !(mesh.materials[section.material].flags & kMeAircraftGlass)) continue;
+            for (size_t j = 0; j < section.index_count; ++j) {
+                const auto& v = mesh.vertices[mesh.indices[section.first_index + j]];
+                if (v.weight[0] != 255 || (rig.glass_bone >= 0 && rig.glass_bone != v.bone[0])) {
+                    error = "non-rigid aircraft glass";
+                    return false;
+                }
+                rig.glass_bone = v.bone[0];
+            }
+        }
         npc_rigs_.push_back(std::move(rig));
     }
     if (!npcs.empty()) visible.assign(1, 0);
@@ -555,6 +567,7 @@ bool Sp01VitaCharacters::capture(World& w) {
         // GetHumanTarget (needed for live disarm targeting on Vita).
         w.set_float(row.actor, "LastRenderTime", float(now));
 
+        if (row.kind == Sp01NpcMeshKind::Helicopter) aircraft_.update(now);
         if (!runtime.selected) continue;
         row.live_pose = row.fallback_pose = false;
         AliceMesh& cooked = npcs[size_t(row.mesh)];
@@ -592,6 +605,16 @@ bool Sp01VitaCharacters::capture(World& w) {
             placed = animtree_mesh_matrix(w, row.component, live_mesh->mesh_origin, {mr[0], mr[1], mr[2]}, row.placement);
         }
         if (!placed) row.placement = fallback_actor_matrix(w, row.actor);
+        if (rig.glass_bone >= 0) {
+            // Publish this matrix with the pose, before launching skin workers.
+            // A retained pose keeps its tangent frame even as the rotor spins.
+            int b = rig.glass_bone;
+            BoneXform x = runtime.pose[b];
+            if (!runtime.component_pose)
+                while ((b = cooked.bones[b].parent) >= 0) x = xform_mul(runtime.pose[b], x);
+            aircraft_.glass_bone = mat4_mul(row.placement, mat4_mul(mat4_from_xform(x),
+                                                    cooked.bones[rig.glass_bone].inv_bind));
+        }
         // The same NPC can move to another stream after a roster change.
         // Each pose needs an identity unique across the full cast.
         runtime.pose_serial = ++pose_serial_;

@@ -14,6 +14,8 @@
 #include <vector>
 
 #include "core/material.h"
+#include "core/particle_source.h"
+#include "host/me_aircraft.h"
 #include "core/me_runtime.h"
 #include "core/me_sp01.h"
 #include "core/texture.h"
@@ -305,6 +307,8 @@ void check_skeleton(const SkelMesh& a, const SkelMesh& b) {
     }
 }
 
+Object* find_export_path(Linker&, const std::string&, const std::string&);
+
 struct Cook {
     Linker& lk;
     fs::path dst;
@@ -337,9 +341,53 @@ struct Cook {
         report << title << '\n';
     }
 
+    MeCubeImage cube_image(const char* path) {
+        auto* cube = find_export_path(lk, path, "TdGame");
+        if (!cube) throw std::runtime_error(std::string("missing cube ") + path);
+        MeCubeImage result;
+        const char* attrs[] = {"FacePosX","FaceNegX","FacePosY","FaceNegY","FacePosZ","FaceNegZ"};
+        for (size_t i = 0; i < 6; ++i) {
+            Object* tex = apt::property(cube, attrs[i]).object();
+            TextureData data;
+            std::string why;
+            std::vector<uint8_t> pixels;
+            if (!tex || !load_texture(tex, owners, 0, &data, &why) || data.mips.empty() ||
+                !decode_texture_mip(data.mips.front(), data.format, &pixels, &why))
+                throw std::runtime_error(std::string(path) + "." + attrs[i] + ": " + why);
+            auto& face = result.faces[i];
+            face.side = data.mips.front().width;
+            if (face.side <= 0 || data.mips.front().height != face.side)
+                throw std::runtime_error("non-square cube face");
+            face.pixels.resize(size_t(face.side) * face.side);
+            for (size_t j = 0; j < face.pixels.size(); ++j)
+                for (int c = 0; c < 3; ++c) {
+                    const float value = pixels[4*j+c] / 255.f;
+                    face.pixels[j][c] = data.srgb ? std::pow(value, 2.2f) : value;
+                }
+            if (!i) report << "    " << path << " side=" << face.side << " sRGB=" << data.srgb << '\n';
+        }
+        return result;
+    }
+
     VitaMeshMaterial material(Object* obj) {
         if (!obj) throw std::runtime_error("missing material");
         const auto info = resolve_material(lk, obj);
+        if (obj->path() == "VH_Helicopter_01.M_Windows") {
+            const std::string id = "AircraftGlass";
+            if (textures.insert(id).second) {
+                const auto outdoors = cube_image("M_GenericCubemaps.Outdoors.CM_GenericOutdoors");
+                const auto highlights = cube_image("M_GenericCubemaps.Materials.CM_GenericHighlights_01");
+                const auto map = me_glass_map(id, outdoors, highlights);
+                const auto path = (dst / (id + ".vtex")).string();
+                std::string why;
+                TextureData check;
+                if (!write_vita_texture(map, path, &why) || !read_vita_texture(path, &check, &why) ||
+                    map.mips.size() != check.mips.size() || map.mips[0].data != check.mips[0].data)
+                    throw std::runtime_error("aircraft glass round trip failed: " + why);
+                texture_bytes += fs::file_size(path);
+            }
+            return {obj->path(), id, false, false, true, vita::kMeAircraftGlass};
+        }
         auto* tex = info.texture;
         if (!tex || !tex->package || tex->export_index < 0) {
             if (!allow_missing_diffuse)
@@ -348,14 +396,31 @@ struct Cook {
             return {obj->path(), {}, info.two_sided, info.blend == MaterialBlend::Masked,
                     info.blend == MaterialBlend::Translucent};
         }
-        const auto id = asset_id(tex);
+        // The rotor's direction comes from its authored coordinate node.
+        // Pin these two effects to their graph, not to a material slot.
+        const bool pan = obj->path() == "VH_Helicopter_01.M_Helicopter_RotorBlur_2";
+        const bool spin = obj->path() == "VH_Helicopter_01.M_Helicopter_RotorBlur";
+        const auto id = asset_id(tex) + (pan || spin ? "-blur" : "");
         report << "  " << obj->path() << " -> " << tex->path() << " " << id << ".vtex\n";
         if (textures.insert(id).second) {
             const auto path = (dst / (id + ".vtex")).string();
             TextureData data, check;
             std::string error;
-            if (!load_texture(tex, owners, active_texture_cap, &data, &error) ||
-                !write_vita_texture(data, path, &error) || !read_vita_texture(path, &check, &error))
+            if (!load_texture(tex, owners, active_texture_cap, &data, &error))
+                throw std::runtime_error(tex->path() + ": " + error);
+            if (pan || spin) {
+                auto* sample = apt::property(obj, "Opacity").field("Expression").object();
+                auto* uv = apt::property(sample, "Coordinates").field("Expression").object();
+                auto* mask = apt::property(sample, "Texture").object();
+                if (!mask || !apt::is_a(uv, pan ? "MaterialExpressionPanner" : "MaterialExpressionRotator"))
+                    throw std::runtime_error(obj->path() + ": unsupported rotor coordinates or opacity");
+                TextureData alpha;
+                if (!load_texture(mask, owners, active_texture_cap, &alpha, &error))
+                    throw std::runtime_error(mask->path() + ": " + error);
+                report << "    continuous opacity " << mask->path() << " R sRGB=" << alpha.srgb << '\n';
+                me_rotor_coverage(data, alpha, pan);
+            }
+            if (!write_vita_texture(data, path, &error) || !read_vita_texture(path, &check, &error))
                 throw std::runtime_error(tex->path() + ": " + error);
             if (check.format != data.format || check.mips.empty() || check.mips.size() != data.mips.size())
                 throw std::runtime_error("bad texture round trip: " + path);
@@ -365,7 +430,7 @@ struct Cook {
             texture_bytes += fs::file_size(path);
         }
         return {obj->path(), id, info.two_sided, info.blend == MaterialBlend::Masked,
-                info.blend == MaterialBlend::Translucent};
+                info.blend == MaterialBlend::Translucent, pan ? vita::kMeRotorPan : spin ? vita::kMeRotorSpin : 0u};
     }
 
     // VSK stores one diffuse pair per vertex. Resolve it in the source
@@ -373,13 +438,16 @@ struct Cook {
     void bake_coordinates(SkelMesh& mesh) {
         std::vector<int> assigned(mesh.vertices.size(), -1);
         std::vector<MaterialCoordinates> coordinates(mesh.materials.size());
+        std::vector<uint8_t> window(mesh.materials.size(), 0);
         for (size_t i = 0; i < mesh.materials.size(); ++i) {
             if (!mesh.materials[i]) continue;
+            window[i] = mesh.materials[i]->path() == "VH_Helicopter_01.M_Windows";
             const auto info = resolve_material(lk, mesh.materials[i]);
             if (info.texture) coordinates[i] = info.coordinates_for_mesh(mesh.num_uv_sets);
         }
         for (const auto& section : mesh.sections) {
             const auto& c = coordinates.at(section.material_index);
+            const bool glass = window[section.material_index];
             if (uint32_t(c.channel) >= mesh.num_uv_sets)
                 throw std::runtime_error(mesh.name + ": invalid diffuse coordinate");
             if (c.channel || c.u != 1.f || c.v != 1.f)
@@ -389,12 +457,23 @@ struct Cook {
                 const size_t j = mesh.indices[section.first_index + i];
                 if (assigned[j] >= 0) {
                     const auto& prev = coordinates[assigned[j]];
-                    if (prev.channel != c.channel || prev.u != c.u || prev.v != c.v)
+                    if (glass != window[assigned[j]] ||
+                        prev.channel != c.channel || prev.u != c.u || prev.v != c.v)
                         throw std::runtime_error(mesh.name + ": shared vertex needs two UV pairs");
                     continue;
                 }
                 assigned[j] = section.material_index;
                 auto& v = mesh.vertices[j];
+                if (glass) {
+                    // This section is rigidly skinned. No diffuse sampler
+                    // reads UV0, so it can carry the real tangent instead.
+                    if (v.weight[0] != 255 || v.bone[0] != mesh.vertices[mesh.indices[section.first_index]].bone[0])
+                        throw std::runtime_error("aircraft glass needs a single bone");
+                    const auto t = me_oct_encode(v.tangent);
+                    v.u = t[0];
+                    v.v = t[1];
+                    continue;
+                }
                 if (c.channel) {
                     const auto& uv = mesh.extra_uvs.at(j * (mesh.num_uv_sets - 1) + c.channel - 1);
                     v.u = uv[0];

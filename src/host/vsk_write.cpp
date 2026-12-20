@@ -127,7 +127,7 @@ bool write_vita_mesh(const SkelMesh& mesh, const std::vector<VitaMeshMaterial>& 
     for (size_t i = 0; i < materials.size(); ++i) {
         const VitaMeshMaterial& m = materials[i];
         put_u32(&out, i < texture_names.size() ? texture_names[i] : 0xFFFFFFFFu);
-        uint32_t flags = 0;
+        uint32_t flags = m.surface_flags;
         if (m.two_sided) flags |= 1;
         if (m.masked) flags |= 2;
         if (m.translucent) flags |= 4;
