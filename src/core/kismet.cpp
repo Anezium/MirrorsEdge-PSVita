@@ -223,7 +223,6 @@ bool uses_stock_action_handler(const Object* op) {
     X(ParentSequence)                 \
     X(Pawn)                           \
     X(PlaySound)                      \
-    X(Player)                         \
     X(Players)                        \
     X(PlayerIdx)                      \
     X(RemainingTime)                  \
@@ -4120,11 +4119,7 @@ bool Kismet::check_activate(Object* ev, Object* originator, Object* instigator,
     if (root && persistent && root != persistent &&
         kprop(persistent, KbEnabled) && !kbool(persistent, KbEnabled)) return false;
 
-    if (kbool(ev, KbPlayerOnly)) {
-        Object* controller = instigator && instigator->is_a(controller_class_)
-            ? instigator : kobject(instigator, KController);
-        if (!controller || !kobject(controller, KPlayer)) return false;
-    }
+    if (kbool(ev, KbPlayerOnly) && !actor_is_player_owned(world_, instigator)) return false;
     const int triggers = kint(ev, KTriggerCount);
     const int max_triggers = kint(ev, KMaxTriggerCount);
     if (max_triggers != 0 && triggers >= max_triggers) return false;
@@ -4193,17 +4188,10 @@ bool Kismet::deliver_event(Object* ev, Object* originator, Object* instigator,
 bool Kismet::touch_check(Object* ev, Object* originator, Object* instigator, bool begin,
                          bool test) {
     if (!ev || !ev->props || !touch_class_ || !ev->is_a(touch_class_)) return false;
-    const bool player_only = kbool(ev, KbPlayerOnly);
-    if (player_only) {
-        Class* controller_class = lk_.find_class("Engine.Controller");
-        Object* controller = instigator ? kobject(instigator, KController) : nullptr;
-        if (!controller && instigator && controller_class && instigator->is_a(controller_class))
-            controller = instigator;
-        if (!controller || !kobject(controller, KPlayer)) {
-            trace("f" + std::to_string(frame_) + " touch " + op_label(ev) +
-                  " rejected: instigator is not a player pawn");
-            return false;
-        }
+    if (kbool(ev, KbPlayerOnly) && !actor_is_player_owned(world_, instigator)) {
+        trace("f" + std::to_string(frame_) + " touch " + op_label(ev) +
+              " rejected: instigator is not player-owned");
+        return false;
     }
     if (!kbool(ev, KbAllowDeadPawns) && instigator) {
         Property* hp = kprop(instigator, KHealth);
@@ -4272,16 +4260,10 @@ bool Kismet::used_check(Object* ev, Object* originator, Object* instigator, bool
             if (cls) out->push_back(cls);
         }
     };
-    if (kbool(ev, KbPlayerOnly)) {
-        Class* controller_class = lk_.find_class("Engine.Controller");
-        Object* controller = instigator ? kobject(instigator, KController) : nullptr;
-        if (!controller && instigator && controller_class && instigator->is_a(controller_class))
-            controller = instigator;
-        if (!controller || !kobject(controller, KPlayer)) {
-            trace("f" + std::to_string(frame_) + " used " + op_label(ev) +
-                  " rejected: instigator is not a player pawn");
-            return false;
-        }
+    if (kbool(ev, KbPlayerOnly) && !actor_is_player_owned(world_, instigator)) {
+        trace("f" + std::to_string(frame_) + " used " + op_label(ev) +
+              " rejected: instigator is not player-owned");
+        return false;
     }
     std::vector<Object*> proximity;
     class_list(KClassProximityTypes, &proximity);

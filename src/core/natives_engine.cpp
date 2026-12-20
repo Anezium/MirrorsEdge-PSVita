@@ -4836,9 +4836,6 @@ void n_DrawDebugLine(Vm& vm, Frame& f, Object*, uint8_t*) {
              "debug rendering draws nothing; the line is dropped");
 }
 
-// AActor::IsPlayerOwned (SUB_823D6CB0): GetTopOwner()->GetAController() and its
-// IsPlayerOwner() (AController::IsPlayerOwner returns bIsPlayer). Fully
-// computable here: the owner chain and controller class checks are script state.
 // AActor::SetNetUpdateTime (SUB_8258BFC0): NetUpdateTime = NewUpdateTime.
 void n_SetNetUpdateTime(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     float t = vm.get_float(f);
@@ -6111,31 +6108,9 @@ void n_IsBasedOn(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (r) put_bool(r, found);
 }
 
-// AActor::IsPlayerOwned uses IsPlayerOwner on the top owner's controller.
 void n_IsPlayerOwned(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.finish(f);
-    World& w = W(vm, f);
-    Object* top = self;
-    for (int guard = 0; top && guard < 64; ++guard) {
-        Object* owner = obj_ref(w, top, "Owner");
-        if (!owner) break;
-        top = owner;
-    }
-    Object* controller = nullptr;
-    if (top) {
-        Class* ctrl = vm.linker().find_class("Engine.Controller");
-        Class* pawn = vm.linker().find_class("Engine.Pawn");
-        if (ctrl && top->is_a(ctrl))
-            controller = top;
-        else if (pawn && top->is_a(pawn))
-            controller = obj_ref(w, top, "Controller");
-    }
-    bool owned = false;
-    if (controller && controller->props) {
-        if (Property* p = class_prop(controller, "bIsPlayer"))
-            owned = p->pk == PropKind::Bool && bool_get(p, controller->props + p->offset);
-    }
-    if (r) put_bool(r, owned);
+    if (r) put_bool(r, actor_is_player_owned(W(vm, f), self));
 }
 
 // AActor::PlayerCanSeeMe (native 532): single-player modes check the last
@@ -7127,6 +7102,37 @@ void n_CanBecomeDynamic(Vm& vm, Frame& f, Object* self, uint8_t* result) {
 #define NATIVE_CASE(path, fn) {path, fn}
 
 }  // namespace
+
+bool actor_is_player_owned(World& w, Object* actor) {
+    if (!actor) return false;
+    Class* ctrl = w.linker().find_class("Engine.Controller");
+    if (!ctrl) return false;
+
+    // AController overrides IsPlayerOwned directly. For other actors the
+    // top owner's GetAController determines who owns the event instigator.
+    Object* controller = actor;
+    if (!actor->is_a(ctrl)) {
+        Object* top = actor;
+        for (int depth = 0; ; ++depth) {
+            Object* owner = w.get_object(top, "Owner");
+            if (!owner) break;
+            if (depth == 64) return false;
+            top = owner;
+        }
+        if (top->is_a(ctrl)) {
+            controller = top;
+        } else {
+            auto* pawn = w.pawn_class();
+            if (!pawn || !top->is_a(pawn)) return false;
+            controller = w.get_object(top, "Controller");
+            if (!controller || !controller->is_a(ctrl)) return false;
+        }
+    }
+    // PC 0x011f0180: TdAIController::IsPlayerOwner is always false.
+    // Its Player property refers to the bot's target, not its owner.
+    auto* ai = w.linker().find_class("TdGame.TdAIController");
+    return !(ai && controller->is_a(ai)) && w.get_bool(controller, "bIsPlayer");
+}
 
 bool actor_test_spot(World& world, Object* actor, Vec3& destination) {
     auto adjusted = destination;

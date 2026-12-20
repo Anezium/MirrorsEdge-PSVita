@@ -193,6 +193,46 @@ TEST(me_sp01_td_factories_spawn_possessed_bots_and_helicopter) {
         }
     CHECK(bot != nullptr && game.pawn != nullptr);
     if (bot && game.pawn) {
+        // A cop's Player is its target pawn, not an Engine.Player. Passing
+        // through a look-at volume must not advance the player's sequence.
+        Object* look = nullptr;
+        for (auto* seq : k.sequences())
+            for (auto* o : k.sequence_objects(seq))
+                if (o && o->package && o->package->name() == "Edge_LookAt" &&
+                    o->export_index + 1 == 66) look = o;
+        auto* ai = w.get_object(bot, "Controller");
+        CHECK(look && ai && w.get_bool(look, "bPlayerOnly"));
+        if (look && ai) {
+            Object* volume = w.get_object(look, "Originator");
+            CHECK(volume && volume->export_index + 1 == 81);
+            auto* prior = w.get_object(ai, "Player");
+            w.set_object(ai, "Player", game.pawn);
+            CHECK(w.get_object(ai, "Player") == game.pawn);
+            CHECK(k.touch_check(look, volume, game.pawn, true, true));
+            CHECK(!k.touch_check(look, volume, bot, true, true));
+            CHECK(!k.check_activate(look, volume, ai, nullptr, true));
+            CHECK(!k.check_activate(look, volume, bot, nullptr, true));
+            // The PC override on TdAIController also rejects a bot whose
+            // inherited bIsPlayer bit is set. The human controller uses it.
+            const bool saved = w.get_bool(ai, "bIsPlayer");
+            w.set_bool(ai, "bIsPlayer", true);
+            CHECK(!k.check_activate(look, volume, ai, nullptr, true));
+            w.set_bool(ai, "bIsPlayer", saved);
+            w.set_object(ai, "Player", prior);
+            auto* human = w.get_object(game.pawn, "Controller");
+            CHECK(human && w.get_bool(human, "bIsPlayer"));
+            if (human) {
+                CHECK(k.check_activate(look, volume, human, nullptr, true));
+                auto* player = w.get_object(human, "Player");
+                w.set_object(human, "Player", nullptr);
+                CHECK(k.check_activate(look, volume, game.pawn, nullptr, true));
+                w.set_object(human, "Player", player);
+                w.set_bool(human, "bIsPlayer", false);
+                CHECK(!k.check_activate(look, volume, game.pawn, nullptr, true));
+                w.set_bool(human, "bIsPlayer", true);
+            }
+        }
+
         Object* player_pri = w.get_object(game.pawn, "PlayerReplicationInfo");
         if (!player_pri && w.local_player() && w.local_player()->controller())
             player_pri = w.get_object(w.local_player()->controller(), "PlayerReplicationInfo");

@@ -31,6 +31,9 @@ bool actor_checked_far_move(World& world, Object* actor, Vec3 destination);
 bool actor_animation_far_move(World& world, Object* actor, Vec3 destination);
 // Find the adjusted centre for a test-only FarMove without changing actor state.
 bool actor_test_spot(World& world, Object* actor, Vec3& destination);
+
+// Shared by the script native and SequenceEvent's bPlayerOnly gate.
+bool actor_is_player_owned(World& world, Object* actor);
 bool pawn_revert_slide_move(World& world, Object* pawn, Vec3 start);
 void pawn_set_slide_base(World& world, Object* pawn, Object* base, Vec3 floor);
 
