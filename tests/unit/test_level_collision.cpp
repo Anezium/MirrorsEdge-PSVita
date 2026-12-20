@@ -562,6 +562,64 @@ TEST(alc3_shared_mesh_roundtrip_rank_flags_and_original_ids) {
     component->cls = nullptr;
 }
 
+TEST(alc3_short_sweeps_preserve_rank_and_read_live_filters) {
+    Linker linker;
+    LevelCollisionWorld world;
+    auto add_floor = [&](const char* name, float x, float z) {
+        CollisionGeometry flat;
+        flat.add_triangle({x-8,-8,z}, {x+8,-8,z}, {x,8,z});
+        flat.finalize();
+        File file;
+        std::string error;
+        CHECK(flat.save_level_instanced(file.path, linker, key, {}, &error));
+        auto packed = std::make_unique<CollisionGeometry>();
+        CHECK(packed->load_level_cooked(file.path, linker, key, {}, &error, 3));
+        CHECK(world.adopt(name, std::move(packed)));
+    };
+    add_floor("far", 800.f, 1.f);
+    add_floor("low", 0.f, 0.f);
+    add_floor("tie", 0.f, 0.f);
+    auto drop = [&](float x, const LineTraceQuery* q = nullptr) {
+        return world.trace({x,0,10}, {x,0,-10}, {1,1,1}, nullptr, .6f, true,
+                           SweepContact::Blocking, nullptr, q);
+    };
+    CHECK_EQ(drop(0).triangle, 1);
+    bool allow = false;
+    CollisionActorFilter gate = [&](const Object*) {
+        // Recursion must not evict the outer query's candidate storage.
+        for (int i = 0; i < 32; ++i) CHECK(!drop(1000.f + i * 300.f).hit);
+        return allow;
+    };
+    LineTraceQuery q;
+    q.filter = &gate;
+    CHECK(!drop(0, &q).hit);
+    allow = true;
+    CHECK_EQ(drop(0, &q).triangle, 1);
+    add_floor("high", 0.f, 3.f);
+    CHECK_EQ(drop(0).triangle, 3);
+    world.drop("far");
+    CHECK_EQ(drop(0).triangle, 2);
+    world.drop("high");
+    CHECK_EQ(drop(0).triangle, 0);
+    // Compare against a callback query over the full tree. Probe both
+    // sides of cell boundaries and reuse the table past its capacity.
+    LineTraceQuery full;
+    full.accept = [](const void*, Object*, Object*, CollisionSource) { return true; };
+    for (int i = 0; i < 80; ++i) {
+        CHECK(!drop(130.f + i * 277.f).hit);
+        const float x = float(i - 40) * .25f;
+        const auto plain = drop(x, &full);
+        const auto local = drop(x);
+        CHECK_EQ(plain.hit, local.hit);
+        CHECK_EQ(plain.triangle, local.triangle);
+        CHECK_EQ(plain.time, local.time);
+        CHECK_EQ(plain.normal.z, local.normal.z);
+    }
+    const Vec3 delta{0,0,-18};
+    CHECK(world.trace({0,0,10}, {0,0,10}, {1,1,1}, nullptr, .6f, true,
+                      SweepContact::Clearance, &delta).hit);
+}
+
 TEST(alc3_live_mover_rechecks_pose_bits_after_direct_writes) {
     Linker linker;
     amrtest::PkgBuilder pkg;
@@ -635,6 +693,24 @@ TEST(alc3_live_mover_rechecks_pose_bits_after_direct_writes) {
     CHECK(outer.hit);
     CHECK_EQ(outer.time, 0.4f);
     CHECK_EQ(ray(1030).time, 0.2f);
+    // A cached window without a static surface must still test a door
+    // which moves into it, even if it is far outside its authored box.
+    LevelCollisionWorld world;
+    auto live = std::make_unique<CollisionGeometry>();
+    CHECK(live->load_level_cooked(cache.path, linker, key, sources, &error, 3));
+    CHECK(world.adopt("door", std::move(live)));
+    auto drop = [&] {
+        return world.trace({2030,0,10}, {2030,0,-10}, {1,1,1}, nullptr, .6f, true,
+                           SweepContact::Blocking);
+    };
+    CHECK(!drop().hit);
+    live_location.x = 2030.f;
+    CHECK(drop().component == component);
+    live_location.z = 0.f;
+    CHECK_NEAR(drop().time, .45f, .001f);
+    world.forget_objects({actor, component});
+    CHECK(!drop().hit);
+
     packed.remove_objects({actor, component});
     CHECK(!ray(1030).hit && !ray(30).hit);
     actor->props = component->props = nullptr;

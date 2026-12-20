@@ -82,6 +82,23 @@ public:
 private:
     struct Entry { std::string name; std::unique_ptr<CollisionGeometry> geometry; };
     std::vector<Entry> levels_;
+
+    // Repeated short pawn sweeps visit the same few static primitives
+    // across a large number of streamed levels. Cache no collision result.
+    struct TraceWindow {
+        struct Range { uint32_t level, base, first, count; };
+        Vec3 center{};
+        std::array<Range, 32> ranges;
+        std::array<uint32_t, 192> indices;
+        size_t used = 0;
+        bool complete = false;
+    };
+    const TraceWindow* nearby(const Vec3& start, const Vec3& delta, const Vec3& extent) const;
+    mutable std::vector<TraceWindow> windows_;
+    mutable size_t next_window_ = 0;
+    mutable bool visiting_window_ = false;
+    bool all_instanced_ = false;
+    void clear_windows();
     CollisionStats stats_;
     size_t fallbacks_ = 0;
     LevelCollisionSourceHashes source_hashes_;

@@ -829,26 +829,107 @@ void LevelCollisionWorld::drop(const std::string& name) {
 const CollisionGeometry* LevelCollisionWorld::level(const std::string& name) const {
     for(const auto& e:levels_)if(e.name==name)return e.geometry.get();return nullptr;
 }
+void LevelCollisionWorld::clear_windows() {
+    windows_.clear();
+    next_window_ = 0;
+}
 void LevelCollisionWorld::update_stats() {
+    clear_windows();
+    all_instanced_ = !levels_.empty() && std::all_of(levels_.begin(), levels_.end(),
+        [](const Entry& entry) { return entry.geometry->is_instanced(); });
     stats_={};for(const auto& e:levels_){const auto& s=e.geometry->stats();
 #define SUM(n) stats_.n+=s.n;
     COUNTERS(SUM) STORAGE(SUM)
 #undef SUM
     }stats_.levels=levels_.size();
 }
+const LevelCollisionWorld::TraceWindow* LevelCollisionWorld::nearby(
+    const Vec3& start, const Vec3& delta, const Vec3& extent) const {
+    // Limit this shortcut to short, finite, one-sided movement queries.
+    // Use the unrounded requested motion, as in the actual contact kernel.
+    // Two units of padding exceed the accumulated float error in this range.
+    constexpr Vec3 span{128.f, 128.f, 224.f};
+    constexpr float limit = 1048576.f;
+    const Vec3 reach{std::abs(delta.x) + extent.x, std::abs(delta.y) + extent.y,
+                     std::abs(delta.z) + extent.z};
+    if (!(std::abs(start.x) <= limit && std::abs(start.y) <= limit && std::abs(start.z) <= limit &&
+          extent.x >= 0.f && extent.y >= 0.f && extent.z >= 0.f &&
+          reach.x <= span.x - 2 && reach.y <= span.y - 2 && reach.z <= span.z - 2)) return nullptr;
+    for (const auto& win : windows_) {
+        if (std::abs(start.x - win.center.x) + reach.x <= span.x - 2 &&
+            std::abs(start.y - win.center.y) + reach.y <= span.y - 2 &&
+            std::abs(start.z - win.center.z) + reach.z <= span.z - 2)
+            return win.complete ? &win : nullptr;
+    }
+    constexpr size_t capacity = 24;
+    if (windows_.empty()) windows_.reserve(capacity);
+    if (windows_.size() < capacity) windows_.emplace_back();
+    auto& win = windows_[next_window_];
+    next_window_ = (next_window_ + 1) % capacity;
+    win.center = start;
+    win.complete = false;
+    win.used = 0;
+    size_t cursor = 0;
+    uint32_t base = 0;
+    for (size_t i = 0; i < levels_.size(); ++i) {
+        const auto& g = *levels_[i].geometry;
+        bool visit;
+        size_t count;
+        if (!g.nearby_instances(start, span, win.indices.data() + cursor,
+                                win.indices.size() - cursor, count, visit)) return nullptr;
+        if (visit) {
+            if (win.used == win.ranges.size()) return nullptr;
+            win.ranges[win.used++] = {uint32_t(i), base, uint32_t(cursor), uint32_t(count)};
+            cursor += count;
+        }
+        base += uint32_t(g.triangle_count());
+    }
+    win.complete = true;
+    return &win;
+}
+
 CollisionHit LevelCollisionWorld::trace(const Vec3& a,const Vec3& b,const Vec3& extent,
                                         const Object* only,float min_z,bool cull,
                                         SweepContact contact, const Vec3* requested_delta,
                                         const LineTraceQuery* query) const {
-    CollisionHit best;size_t base=0;
-    for(const auto& e:levels_) {
-        CollisionHit hit=e.geometry->line_trace(a,b,extent,only,min_z,cull,contact,requested_delta,query);
-        if(hit.hit && (!best.hit || hit.time<best.time)){best=hit;if(best.triangle>=0)best.triangle+=int32_t(base);}
-        base+=e.geometry->triangle_count();
-    }return best;
+    perf::RootZone<perf::RootCollision> root;
+    perf::Zone zone(perf::kCollision);
+    CollisionHit best;
+    auto visit = [&](const CollisionGeometry& geometry, size_t base, const uint32_t* list, size_t count) {
+        const auto hit = geometry.trace_level(a, b, extent, only, min_z, cull, contact, requested_delta,
+                                              query, list, count);
+        if (hit.hit && (!best.hit || hit.time < best.time)) {
+            best = hit;
+            if (best.triangle >= 0) best.triangle += int32_t(base);
+        }
+    };
+    if (all_instanced_ && !visiting_window_ && !only && cull && contact != SweepContact::Any &&
+        !(query && (query->accept || query->hits))) {
+        const Vec3 d = requested_delta ? *requested_delta : Vec3{b.x-a.x, b.y-a.y, b.z-a.z};
+        if (const auto* win = nearby(a, d, extent)) {
+            // A live actor filter may perform another trace.
+            struct Guard {
+                bool& busy;
+                ~Guard() { busy = false; }
+            } guard{visiting_window_};
+            visiting_window_ = true;
+            for (size_t i = 0; i < win->used; ++i) {
+                const auto& r = win->ranges[i];
+                visit(*levels_[r.level].geometry, r.base, win->indices.data() + r.first, r.count);
+            }
+            return best;
+        }
+    }
+    size_t base = 0;
+    for (const auto& e : levels_) {
+        visit(*e.geometry, base, nullptr, 0);
+        base += e.geometry->triangle_count();
+    }
+    return best;
 }
 bool LevelCollisionWorld::replace_static_mesh(Linker& lk, Object* component) {
     if (!component || !component->package) return false;
+    clear_windows();
     for (auto& entry : levels_) {
         if (entry.name == component->package->name())
             return entry.geometry->replace_static_mesh(lk, component);

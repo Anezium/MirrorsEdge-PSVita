@@ -1855,6 +1855,33 @@ bool visit_alc3(const alc3::Node* nodes, Bounds bounds, Test intersects, Leaf le
 }
 }
 
+bool CollisionGeometry::nearby_instances(const Vec3& center, const Vec3& span, uint32_t* indices,
+                                         size_t capacity, size_t& count, bool& visit) const {
+    if (!instanced_) return false;
+    const auto& view = *instanced_;
+    const Vec3 lo = sub(center, span), hi = add(center, span);
+    auto overlaps = [&](const alc3::Box& box) {
+        return box.lo.x <= hi.x && box.hi.x >= lo.x && box.lo.y <= hi.y && box.hi.y >= lo.y &&
+               box.lo.z <= hi.z && box.hi.z >= lo.z;
+    };
+    count = 0;
+    // Preserve TLAS traversal order, including for coincident surfaces.
+    if (view.instance_count && visit_alc3(view.tlas, [](const alc3::Box& box) { return box; }, overlaps,
+            [&](uint32_t first, uint32_t n) {
+                for (uint32_t i = first; i < first + n; ++i) {
+                    const uint32_t index = view.order[i];
+                    if (!instanced_mover_mask_.empty() && instanced_mover_mask_[index]) continue;
+                    if (!overlaps(view.instances[index].box)) continue;
+                    if (count == capacity) return true;
+                    indices[count++] = index;
+                }
+                return false;
+            })) return false;
+    visit = count || view.tile_count || !instanced_movers_.empty() || !moving_brushes_.empty() ||
+            !replacement_meshes_.empty();
+    return true;
+}
+
 void CollisionGeometry::bind_instanced_movers() {
     instanced_movers_.clear();
     instanced_mover_mask_.clear();
@@ -1967,7 +1994,8 @@ const alc3::Instance& CollisionGeometry::live_instance(const InstancedMover& mov
 CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& dir, const Vec3& extent,
                                                 const Object* only, float min_z, bool cull, bool point,
                                                 bool any, SweepContact contact,
-                                                const Vec3* requested_delta, const LineTraceQuery* query) const {
+                                                const Vec3* requested_delta, const LineTraceQuery* query,
+                                                const uint32_t* candidates, size_t candidate_count) const {
     const Vec3& motion = requested_delta ? *requested_delta : dir;
     const auto& view = *instanced_;
     CollisionHit hit;
@@ -2098,7 +2126,10 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         return visit_alc3<true>(view.nodes + mesh.node,
                           [&](const alc3::Box& box) { return in.project(box); }, intersects, triangles);
     };
-    if (view.instance_count && visit_alc3(view.tlas, [](const alc3::Box& box) { return box; }, intersects,
+    if (candidates) {
+        for (size_t i = 0; i < candidate_count; ++i)
+            if (instance(view.instances[candidates[i]])) return hit;
+    } else if (view.instance_count && visit_alc3(view.tlas, [](const alc3::Box& box) { return box; }, intersects,
             [&](uint32_t first, uint32_t count) {
                 for (uint32_t i = first; i < first + count; ++i) {
                     const uint32_t index = view.order[i];
@@ -2299,11 +2330,20 @@ CollisionHit CollisionGeometry::line_trace(const Vec3& start, const Vec3& end,
                                            const LineTraceQuery* query) const {
     perf::RootZone<perf::RootCollision> root;
     perf::Zone zone(perf::kCollision);
+    return trace_level(start, end, extent, only_component, min_normal_z, cull_backfaces,
+                       contact, requested_delta, query, nullptr, 0);
+}
+
+CollisionHit CollisionGeometry::trace_level(const Vec3& start, const Vec3& end, const Vec3& extent,
+                                            const Object* only_component, float min_normal_z,
+                                            bool cull_backfaces, SweepContact contact,
+                                            const Vec3* requested_delta, const LineTraceQuery* query,
+                                            const uint32_t* candidates, size_t count) const {
     CollisionHit hit;
     const Vec3 delta = requested_delta ? *requested_delta : sub(end, start);
     if (instanced_) {
         hit = query_instanced(start, delta, extent, only_component, min_normal_z,
-                              cull_backfaces, false, false, contact, requested_delta, query);
+                              cull_backfaces, false, false, contact, requested_delta, query, candidates, count);
     } else if (stats_.bvh_nodes) {
         float best = 1.f;
         trace_node(0, start, delta, SlabDirection(delta), extent, 1.f, &best, &hit, only_component, min_normal_z,
