@@ -1560,7 +1560,7 @@ TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
         Cast::NpcSkinSlot bank;
         CHECK(cast.skin_multi(arms.data(), legs.data(), outputs.data(), outputs.size(), &bank));
         const auto count = rendered();
-        CHECK(count >= 2 && count <= squad.size());
+        CHECK_EQ(count, squad.size());
         for (size_t i = 0; i < count; ++i) {
             const size_t j = Cast::kPlayerWeapon + 1 + i;
             const int mesh = cast.draw_mesh(j);
