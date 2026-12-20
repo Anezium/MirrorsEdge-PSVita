@@ -1772,6 +1772,34 @@ void find_ledge_in_front(Vm& vm, Frame& f, Object* move, uint8_t* result) {
 }
 }  // namespace
 
+// ATdPawn::TickSpecial (0x012bed4d) runs on the live pawn even when
+// movement input is locked. Offsets introduced by a change of support
+// recover in each mesh's local axes, not along the velocity vector.
+void me_tick_mesh_translation(World& w, Object* pawn, float dt) {
+    if (!(dt > 0) || !apt::is_a(pawn, "TdPawn")) return;
+    const float target = w.get_float(pawn, "TargetMeshTranslationZ");
+    float step = 100.f * dt;
+    const auto state = w.get_byte(pawn, "MovementState");
+    if (state == 1 || state == 15) {
+        const auto v = w.get_vec(pawn, "Velocity");
+        step *= std::min(1.f, .01f * detmath::sqrt(v.x*v.x + v.y*v.y));
+    }
+    for (const auto* key : {"Mesh1p", "Mesh3p"}) {
+        auto* mesh = component(w, pawn, key);
+        if (!mesh) continue;
+        auto t = w.get_vec(mesh, "Translation");
+        const float dz = target - t.z;
+        if (std::abs(t.x) <= .0001f && std::abs(t.y) <= .0001f && std::abs(dz) <= .0001f) continue;
+        if (std::abs(t.x) > .0001f) t.x -= std::clamp(t.x, -step, step);
+        if (std::abs(t.y) > .0001f) t.y -= std::clamp(t.y, -step, step);
+        if (std::abs(dz) > .0001f) {
+            const float vertical = std::max(1.f, std::abs(dz) * dt * 10.f);
+            t.z += std::clamp(dz, -vertical, vertical);
+        }
+        w.set_vec(mesh, "Translation", t);
+    }
+}
+
 void me_tick_bot_move(World& w, Object* pawn, float dt) {
     // The local tutorial partner is advanced with the player, before Kismet.
     // Other bots own their TdMove clock even while MoveInput is suppressed

@@ -19,6 +19,7 @@ struct PadSample;
 float me_pawn_gravity_z(World& world, Object* pawn);
 float me_slide_friction(World& world, Object* pawn);
 void me_offset_mesh_xy(World& world, Object* pawn, Vec3 offset, bool world_space);
+void me_tick_mesh_translation(World& world, Object* pawn, float dt);
 void me_tick_bot_move(World& world, Object* pawn, float dt);
 
 // ME-only mask; L2 and R2 are logical triggers, not physical Vita key codes.

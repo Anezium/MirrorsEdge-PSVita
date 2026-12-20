@@ -183,6 +183,58 @@ TEST(me_parkour_sp00_component_reactivates_motion_candidate) {
     toggle(true);   // No tick, spawn or Kismet activation to refresh it.
 }
 
+TEST(me_parkour_sp00_mesh_offset_recovery) {
+    const char* data = std::getenv("ME_SP00_DATA");
+    const char* alc = std::getenv("ME_SP00_ALC");
+    if (!data || !alc) return;
+    for (int hz : {30, 60}) {
+        MeRuntime runtime;
+        if (!runtime.boot(data, "INT", [](const auto&) {}, MeRuntime::Use::PrepareWorld))
+            throw std::runtime_error("SP00 mesh recovery boot failed");
+        MeWorld session(runtime);
+        std::string why;
+        if (!session.prepare(alc, why)) throw std::runtime_error(why);
+        auto* pawn = session.start().pawn;
+        auto& w = session.world;
+        auto* first = apt::property(pawn, "Mesh1p").object();
+        auto* third = apt::property(pawn, "Mesh3p").object();
+        CHECK(first && third && first != third);
+        if (!first || !third || first == third) return;
+        PadSample pad{};
+        pad.dt = 1.f / hz;
+        CHECK(session.tick_pad(pad));
+        const float target = w.get_float(pawn, "TargetMeshTranslationZ");
+        w.set_vec(first, "Translation", {0.f, 0.f, target - 24.f});
+        w.set_vec(third, "Translation", {0.f, 0.f, target + .5f});
+        me_offset_mesh_xy(w, pawn, {40.f, -.5f, 0.f}, false);
+        CHECK(session.tick_pad(pad));
+        CHECK_EQ(w.get_byte(pawn, "MovementState"), 1);
+        CHECK_NEAR(w.get_vec(first, "Translation").x, 32.f, .001f);
+        CHECK_NEAR(w.get_vec(third, "Translation").y, -.5f, .001f);
+        CHECK_NEAR(w.get_vec(first, "Translation").z, target - 24.f + 240.f / hz, .001f);
+        CHECK_NEAR(w.get_vec(third, "Translation").z, target, .001f);
+
+        pad.buttons = MeL1;
+        CHECK(session.tick_pad(pad));
+        CHECK_EQ(w.get_byte(pawn, "MovementState"), 11);
+        const auto start = w.get_vec(first, "Translation");
+        pad.buttons = 0;
+        CHECK(session.tick_pad(pad));
+        for (auto* mesh : {first, third}) {
+            const auto v = w.get_vec(mesh, "Translation");
+            CHECK_NEAR(v.x, start.x - 100.f / hz, .001f);
+            CHECK_NEAR(v.y, 0.f, .001f);
+        }
+        for (int i = 0; i < hz / 3; ++i) CHECK(session.tick_pad(pad));
+        for (auto* mesh : {first, third}) {
+            const auto v = w.get_vec(mesh, "Translation");
+            CHECK_NEAR(v.x, 0.f, .001f);
+            CHECK_NEAR(v.y, 0.f, .001f);
+            CHECK_NEAR(v.z, w.get_float(pawn, "TargetMeshTranslationZ"), .001f);
+        }
+    }
+}
+
 TEST(me_parkour_sp00_jump_trajectories) {
     const char* data = std::getenv("ME_SP00_DATA");
     const char* alc = std::getenv("ME_SP00_ALC");

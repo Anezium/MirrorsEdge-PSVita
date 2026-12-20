@@ -1282,6 +1282,8 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
             std::memcpy(a->props + life_span_->offset, &life, 4);
             if (life <= 0.0001f) destroy(a);
         }
+        if ((roles & TickPawn) && iterating_me_actors_ && is_live(a))
+            me_tick_mesh_translation(*this, a, dt);
         if ((roles & TickPepperProjectile) && is_live(a))
             tick_pepper_projectile(*this, a, dt);
         // The Kynapse pawn's native Tick runs TickUnattachedComponent with
