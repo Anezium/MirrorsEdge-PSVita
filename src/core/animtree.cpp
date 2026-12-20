@@ -604,6 +604,7 @@ enum class Kind {
     Directional,
     BlendList,
     PerBone,
+    IgnoreTransforms,
     Additive,
     ScaleRate,
     Random,
@@ -622,6 +623,7 @@ Kind kind_of(Object* node) {
         return Kind::Directional;
     if (class_name_has(node, "BlendPerBone") || class_name_has(node, "BlendTwo"))
         return Kind::PerBone;
+    if (cn == "TdAnimNodeIgnoreTransforms") return Kind::IgnoreTransforms;
     if (class_name_has(node, "AdditiveBlending")) return Kind::Additive;
     if (class_name_has(node, "ScaleRateBySpeed")) return Kind::ScaleRate;
     if (class_name_has(node, "Random")) return Kind::Random;
@@ -945,6 +947,16 @@ struct AnimTreeRuntime::Impl {
     std::array<ObjectPropCacheEntry, 128> object_prop_cache{};
     std::vector<std::vector<float>> base_weights;
     std::vector<std::vector<float>> per_bone;
+    // Typically one root on AT_Cop. Keep the saved contribution sparse,
+    // including on the player trees which have no such node.
+    struct IgnoredTransform {
+        int node;
+        size_t bone;
+        Vec3 pos{};
+        Quat rot{};
+        float weight = 0.f;
+    };
+    std::vector<IgnoredTransform> ignored;
     // PC per-bone masks form a DAG. Only the unit-weight input pose is
     // shared, never the parent's blend, sequence advancement or notifies.
     struct MaskInput {
@@ -1182,6 +1194,22 @@ bool init_graph(AnimTreeRuntime::Impl* im) {
     return true;
 }
 
+void bind_ignored_transforms(AnimTreeRuntime::Impl* im) {
+    im->ignored.clear();
+    for (size_t ni = 0; ni < im->kinds.size(); ++ni) {
+        if (im->kinds[ni] != Kind::IgnoreTransforms) continue;
+        const auto* bones = get_array(im->nodes[ni], "BoneNames");
+        if (!bones || !bones->data) continue;
+        for (int32_t i = 0; i < bones->num; ++i) {
+            Name name;
+            std::memcpy(&name, static_cast<const uint8_t*>(bones->data) + size_t(i) * sizeof(Name), sizeof name);
+            const auto& by_name = im->mesh_entry->bone_by_name;
+            const auto found = by_name.find(names().str(name));
+            if (found != by_name.end()) im->ignored.push_back({int(ni), size_t(found->second)});
+        }
+    }
+}
+
 bool bind_skeleton(AnimTreeRuntime::Impl* im, Object* mesh) {
     im->mesh_object = mesh;
     im->mesh_entry = nullptr;
@@ -1228,6 +1256,7 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
                 im->local_pose.clear();
                 im->particle_bones_current = im->skinned_valid = im->has_root_motion = false;
                 im->pose_pending = im->init_ok = bind_skeleton(im, mesh);
+                if (im->init_ok) bind_ignored_transforms(im);
             }
         }
         return im->init_ok;
@@ -1235,6 +1264,7 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
     im->init_done = true;
     if (!im->component || !bind_skeleton(im, get_object(im->component, "SkeletalMesh"))) return false;
     if (!init_graph(im)) return false;
+    bind_ignored_transforms(im);
     im->td_player = im->world->linker().profile() == GameProfile::MirrorsEdge &&
                     class_is(im->owner, "TdPlayerPawn") &&
                     (im->component == get_object(im->owner, "Mesh1p") ||
@@ -2223,6 +2253,28 @@ void eval_pose(AnimTreeRuntime::Impl* im, int ni, float weight, PoseAcc* acc, in
             acc->root_delta.y += part->root_delta.y * k;
             acc->root_delta.z += part->root_delta.z * k;
             acc->root_weight += part->root_weight * k;
+        }
+        break;
+    }
+    case Kind::IgnoreTransforms: {
+        // TdAnimNodeIgnoreTransforms::GetBoneAtoms (0x012109d0). Keep
+        // motion extraction and every other local track from the child.
+        // Replace only this branch's contribution, even inside a blend.
+        for (auto& saved : im->ignored) {
+            if (saved.node != ni) continue;
+            saved.pos = acc->pos[saved.bone];
+            saved.rot = acc->rot[saved.bone];
+            saved.weight = acc->weight[saved.bone];
+        }
+        eval_pose(im, ch[0], weight, acc, depth + 1);
+        for (const auto& saved : im->ignored) {
+            if (saved.node != ni) continue;
+            const auto b = saved.bone;
+            acc->pos[b] = saved.pos;
+            acc->rot[b] = saved.rot;
+            acc->weight[b] = saved.weight;
+            const auto& ref = im->reference(b);
+            acc->add_bone(b, ref.pos, ref.rot, weight);
         }
         break;
     }

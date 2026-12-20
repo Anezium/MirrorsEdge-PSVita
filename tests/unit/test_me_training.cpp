@@ -102,6 +102,7 @@ void combat_from_checkpoint(bool move_partner) {
     vita::MeCharacters cast;
     bool render = false;
     int frames = 0;
+    PlayerCameraPOV view;
     auto step = [&](int count, uint32_t buttons = 0, uint8_t ly = 128,
                     uint8_t lx = 128, uint8_t rx = 128) {
         PadSample pad{};
@@ -114,7 +115,6 @@ void combat_from_checkpoint(bool move_partner) {
             hud.tick((frames + 1) * 1000 / 30 - frames * 1000 / 30);
             ++frames;
             if (!session.tick_pad(pad)) throw std::runtime_error("SP00 training unexpectedly paused");
-            PlayerCameraPOV view;
             if (!session.player_view(view, error)) throw std::runtime_error(error);
             if (render) {
                 if (!cast.capture(w)) throw std::runtime_error("SP00 training pose unavailable");
@@ -178,9 +178,39 @@ void combat_from_checkpoint(bool move_partner) {
         std::vector<vita::AliceDrawVertex> arms(cast.upper.vertices.size());
         std::vector<vita::AliceDrawVertex> legs(cast.parts[0].vertices.size());
         std::vector<vita::AliceDrawVertex> body(cast.npcs[0].vertices.size());
-        if (!cast.skin(arms.data(), legs.data(), body.data()))
+        auto weapon_buffer = [&](size_t row) {
+            const size_t count = row < cast.visible.size() && cast.visible[row] ?
+                cast.npcs[cast.instance_meshes[row]].vertices.size() : 0;
+            return std::vector<vita::AliceDrawVertex>(count);
+        };
+        auto held = weapon_buffer(1), other = weapon_buffer(2);
+        if (!cast.skin(arms.data(), legs.data(), body.data(), held.data(), other.data()))
             throw std::runtime_error("SP00 combat skinning failed");
         return body;
+    };
+    // AT_Cop ignores the local root of its canned branch. The bot is
+    // already placed and rotated by the move. Applying the offset again
+    // brings the skinned body through the first-person camera.
+    auto check_snatch_pose = [&] {
+        std::vector<BoneXform> pose;
+        const auto* skeleton = tree->mesh();
+        if (!skeleton || !tree->live_render_bones(&pose) || pose.empty())
+            throw std::runtime_error("missing live disarm pose");
+        const auto& base = skeleton->bones.front().ref;
+        const auto& root = pose.front();
+        CHECK_NEAR(root.pos.x, base.pos.x, .01f);
+        CHECK_NEAR(root.pos.y, base.pos.y, .01f);
+        CHECK_NEAR(root.pos.z, base.pos.z, .01f);
+        const auto& q = root.rot;
+        const auto& r = base.rot;
+        CHECK_NEAR(std::abs(q.x*r.x + q.y*r.y + q.z*r.z + q.w*r.w), 1.f, .0001f);
+        if (!render) return;
+        const auto body = draw_partner();
+        const auto eye = view.location;
+        CHECK(std::none_of(body.begin(), body.end(), [&](const auto& v) {
+            const float dx = eye.x - v.x, dy = eye.y - v.y, dz = eye.z - v.z;
+            return dx*dx + dy*dy + dz*dz < 100.f;
+        }));
     };
     std::vector<vita::AliceDrawVertex> initial_pose;
     if (render) initial_pose = draw_partner();
@@ -343,6 +373,7 @@ void combat_from_checkpoint(bool move_partner) {
                     CHECK_NEAR(velocity.y, 0.f, .001f);
                 }
             }
+            if (elapsed == 15 || elapsed == 32) check_snatch_pose();
             if (elapsed >= 12 && elapsed < 60) {
                 Vec3 hand{};
                 CHECK(first->bone_transform(names().make("RightHand"), 1, &hand, nullptr));
@@ -472,7 +503,11 @@ void combat_from_checkpoint(bool move_partner) {
         CHECK(hud.state().disarm_window);
         step(3, MeTriangle);
         CHECK(move() == 18 && tree->played_animation(node) == names().make("SnatchFwd"));
-        step(210);
+        step(12);
+        check_snatch_pose();
+        step(15);
+        check_snatch_pose();
+        step(183);
         CHECK(challenge() == 33 && !locked());
         step(70);
         // The C2 set supplies another StandMeleeIdle on this same tree.
@@ -492,7 +527,11 @@ void combat_from_checkpoint(bool move_partner) {
         CHECK(hud.state().disarm_window && hud.state().reaction_ratio > 0.f);
         step(3, MeTriangle);
         CHECK(move() == 18 && tree->played_animation(node) == names().make("SnatchFwd"));
-        step(340);
+        step(12);
+        check_snatch_pose();
+        step(15);
+        check_snatch_pose();
+        step(313);
         CHECK(challenge() == 0 && locked());
         CHECK_NEAR(w.get_float(w.world_info(), "TimeDilation"), 1.f, .001f);
         w.kismet()->set_trace(true);
