@@ -232,6 +232,8 @@ Vm::Vm(Linker& lk)
     : lk_(lk), output_links_name_(names().make("OutputLinks")), by_index_(4096, nullptr),
       inline_core_by_index_(by_index_.size(), CoreOp::None) {
     stack_.resize(kStackBytes);
+    // Defer recognition until the startup native registrations have settled.
+    me_fast_paths_pending_ = lk.profile() == GameProfile::MirrorsEdge;
 }
 
 Vm::~Vm() {
@@ -293,8 +295,9 @@ bool Vm::bind_native(const std::string& path, NativeFn fn, CoreOp op, bool core_
     if (pc_script(f) && !(f->func_flags & FUNC_Native)) return false;
     if (native_fn_by_index_.size() < by_index_.size())
         native_fn_by_index_.resize(by_index_.size(), nullptr);
-    // A replacement may change the effects of any audited call.
-    fast_path_mode_ = VmFastPath::Off;
+    // ME predicates use only indexed operators. Keep them enabled when
+    // startup or streaming installs unrelated, unindexed game natives.
+    if (f->inative || lk_.profile() != GameProfile::MirrorsEdge) fast_path_mode_ = VmFastPath::Off;
     if (f == core_acos_) core_acos_ = nullptr;
     if (f->inative < core_native_indices_.size()) core_native_indices_.reset(f->inative);
     by_func_[f] = fn;
@@ -383,7 +386,7 @@ uint16_t Vm::read_u16(Frame& f) {
 }
 
 inline Object* Vm::obj_at(Frame& f) {
-    const int width = script_ptr_size(f.node);
+    const int width = f.operand_width ? f.operand_width : script_ptr_size(f.node);
     if (f.ip + width > f.code_size) fail(&f, "code overrun");
     const uint8_t* operand = f.code + f.ip;
     f.ip += width;
@@ -417,10 +420,31 @@ static Property* next_buffer_parm(Vm& vm, Frame& f) {
     vm.fail(&f, "native read past its parameters");
 }
 
+// Consume common literal arguments without recursing through step. Literals
+// leave the last lvalue intact. A cast of a byte literal counts as two steps.
 int32_t Vm::get_int(Frame& f) {
     int32_t v = 0;
     if (f.parm_buffer) { std::memcpy(&v, f.locals + next_buffer_parm(*this, f)->offset, 4); return v; }
     skipped_optional_ = false;
+    if (f.ip < f.code_size) {
+        const auto token = f.code[f.ip];
+        if (token == EX_IntZero || token == EX_IntOne) {
+            ++stats_.steps;
+            ++f.ip;
+            return token == EX_IntOne;
+        }
+        if (token == EX_IntConst && f.code_size - f.ip >= 5) {
+            ++stats_.steps;
+            f.ip += 5;
+            return mem_i32(f.code + f.ip - 4);
+        }
+        if (token == EX_PrimitiveCast && f.code_size - f.ip >= 4 &&
+            f.code[f.ip + 1] == 0x3A && f.code[f.ip + 2] == EX_ByteConst) {
+            stats_.steps += 2;
+            f.ip += 4;
+            return f.code[f.ip - 1];
+        }
+    }
     step(f, f.object, reinterpret_cast<uint8_t*>(&v));
     return v;
 }
@@ -428,6 +452,11 @@ float Vm::get_float(Frame& f) {
     float v = 0;
     if (f.parm_buffer) { std::memcpy(&v, f.locals + next_buffer_parm(*this, f)->offset, 4); return v; }
     skipped_optional_ = false;
+    if (f.code_size - f.ip >= 5 && f.code[f.ip] == EX_FloatConst) {
+        ++stats_.steps;
+        f.ip += 5;
+        return mem_f32(f.code + f.ip - 4);
+    }
     step(f, f.object, reinterpret_cast<uint8_t*>(&v));
     return v;
 }
@@ -456,6 +485,11 @@ Object* Vm::get_object(Frame& f) {
     Object* v = nullptr;
     if (f.parm_buffer) { std::memcpy(&v, f.locals + next_buffer_parm(*this, f)->offset, sizeof v); return v; }
     skipped_optional_ = false;
+    if (f.ip < f.code_size && f.code[f.ip] == EX_NoObject) {
+        ++stats_.steps;
+        ++f.ip;
+        return nullptr;
+    }
     step(f, f.object, reinterpret_cast<uint8_t*>(&v));
     return v;
 }
@@ -899,6 +933,7 @@ void Vm::process_state(Object* self, float dt) {
         Frame f;
         if (perf::on) perf::bump(perf::kVmFrames);
         f.node = sf.node;
+        f.operand_width = uint8_t(script_ptr_size(sf.node));
         f.object = self;
         f.code = sf.node->script.data();
         f.code_size = int32_t(sf.node->script.size());
@@ -947,6 +982,7 @@ void Vm::call(Object* self, Function* fn, uint8_t* parms, bool native_buffer) {
         Frame f;
         if (perf::on) perf::bump(perf::kVmFrames);
         f.node = fn;
+        f.operand_width = uint8_t(script_ptr_size(fn));
         f.object = self;
         f.locals = parms;
         OutList nouts(fn->has_out_parms ? fn->own_props.size() : 0);
@@ -976,6 +1012,7 @@ void Vm::call(Object* self, Function* fn, uint8_t* parms, bool native_buffer) {
     Frame f;
     if (perf::on) perf::bump(perf::kVmFrames);
     f.node = fn;
+    f.operand_width = uint8_t(script_ptr_size(fn));
     f.object = self;
     f.code = fn->script.data();
     f.code_size = int32_t(fn->script.size());
@@ -1058,6 +1095,7 @@ void Vm::call_function(Frame& caller, Object* self, Function* fn, uint8_t* resul
     Frame nf;
     if (perf::on) perf::bump(perf::kVmFrames);
     nf.node = fn;
+    nf.operand_width = uint8_t(script_ptr_size(fn));
     nf.object = self;
     nf.code = fn->script.data();
     nf.code_size = int32_t(fn->script.size());
@@ -1178,8 +1216,9 @@ void Vm::process_internal(Frame& f, uint8_t* result) {
 #else
     perf::ExclusiveZone dispatch(perf::kVmDispatch);
 #endif
-    if (fast_path_mode_ != VmFastPath::Off) {
-        auto* fn = static_cast<Function*>(f.node);
+    if (me_fast_paths_pending_) configure_fast_paths(VmFastPath::On);
+    auto* fn = static_cast<Function*>(f.node);
+    if (fn->fast_body && fast_path_mode_ != VmFastPath::Off) {
         const auto& body = fast_bodies_[fn->fast_body];
         if (body.fn == fn && eligible_fast_body(body, f)) {
             if (fast_path_mode_ == VmFastPath::Check && !fast_path_replay_)
@@ -1197,6 +1236,14 @@ void Vm::interpret_body(Frame& f, uint8_t* result) {
         uint8_t t = f.code[f.ip];
         if (t == EX_Return) {
             ++f.ip;
+            // The void epilogue is a single no-op expression.
+            if (f.ip < f.code_size && f.code[f.ip] == EX_Nothing &&
+                (result || !static_cast<Function*>(f.node)->return_prop)) {
+                if (!result) std::memset(discard_, 0, 16);
+                ++f.ip;
+                ++stats_.steps;
+                return;
+            }
             if (result) {
                 step(f, f.object, result);
             } else {
@@ -1321,194 +1368,199 @@ inline void note_collision_write(const Property* p) {
 }
 }  // namespace
 
+// Keep vector temporaries and floating-point saves off every variable read.
+// Reuse the consumed token so this tail call fits the four ARM argument registers.
+void Vm::step_native(Frame& f, Object* ctx, uint8_t* result) {
+    const uint8_t t = f.code[f.ip - 1];
+    int idx = t;
+    if (t < EX_FirstNative) {
+        if (f.ip >= f.code_size) fail(&f, "code overrun");
+        idx = ((t - EX_ExtendedNative) << 8) | f.code[f.ip++];
+    }
+    NativeFn nf = idx < int(by_index_.size()) ? by_index_[size_t(idx)] : nullptr;
+    if (!nf) missing_indexed_native(f, idx);
+    ++stats_.native_calls;
+    const bool profiling = perf::on;
+    if (profiling) perf::bump(perf::kNativeCalls);
+    if (!profiling && !perf::exclusive_on) {
+        const int inline_op = static_cast<int>(inline_core_by_index_[size_t(idx)]);
+        switch (inline_op) {
+        case static_cast<int>(CoreOp::None): nf(*this, f, ctx, result); return;
+        case static_cast<int>(CoreOp::Not_PreBool): core_op::Not_PreBool(*this, f, result); return;
+        case static_cast<int>(CoreOp::AndAnd_BoolBool): core_op::AndAnd_BoolBool(*this, f, result); return;
+        case static_cast<int>(CoreOp::OrOr_BoolBool): core_op::OrOr_BoolBool(*this, f, result); return;
+        case static_cast<int>(CoreOp::Greater_FloatFloat): core_op::Greater_FloatFloat(*this, f, result); return;
+        case static_cast<int>(CoreOp::Less_FloatFloat): core_op::Less_FloatFloat(*this, f, result); return;
+        case static_cast<int>(CoreOp::LessEqual_FloatFloat): core_op::LessEqual_FloatFloat(*this, f, result); return;
+        case static_cast<int>(CoreOp::GreaterEqual_FloatFloat): core_op::GreaterEqual_FloatFloat(*this, f, result); return;
+        case static_cast<int>(CoreOp::EqualEqual_ObjectObject): core_op::EqualEqual_ObjectObject(*this, f, result); return;
+        case static_cast<int>(CoreOp::NotEqual_ObjectObject): core_op::NotEqual_ObjectObject(*this, f, result); return;
+        case static_cast<int>(CoreOp::VSize): core_op::VSize(*this, f, result); return;
+        case InlineMultiplyFloat: {
+            const float a = get_float(f);
+            const float b = get_float(f);
+            finish(f);
+            if (result) put_float(result, a * b);
+            return;
+        }
+        case InlineAddFloat: {
+            const float a = get_float(f);
+            const float b = get_float(f);
+            finish(f);
+            if (result) put_float(result, a + b);
+            return;
+        }
+        case InlineSubtractFloat: {
+            const float a = get_float(f);
+            const float b = get_float(f);
+            finish(f);
+            if (result) put_float(result, a - b);
+            return;
+        }
+        case InlineEqualFloat: {
+            const float a = get_float(f);
+            const float b = get_float(f);
+            finish(f);
+            if (result) put_bool(result, a == b);
+            return;
+        }
+        case InlineNotEqualFloat: {
+            const float a = get_float(f);
+            const float b = get_float(f);
+            finish(f);
+            if (result) put_bool(result, a != b);
+            return;
+        }
+        case InlineEqualInt: {
+            const int32_t a = get_int(f);
+            const int32_t b = get_int(f);
+            finish(f);
+            if (result) put_bool(result, a == b);
+            return;
+        }
+        case InlineNotEqualInt: {
+            const int32_t a = get_int(f);
+            const int32_t b = get_int(f);
+            finish(f);
+            if (result) put_bool(result, a != b);
+            return;
+        }
+        case InlineGreaterInt: {
+            const int32_t a = get_int(f);
+            const int32_t b = get_int(f);
+            finish(f);
+            if (result) put_bool(result, a > b);
+            return;
+        }
+        case InlineLessInt: {
+            const int32_t a = get_int(f);
+            const int32_t b = get_int(f);
+            finish(f);
+            if (result) put_bool(result, a < b);
+            return;
+        }
+        case InlineLessEqualInt: {
+            const int32_t a = get_int(f);
+            const int32_t b = get_int(f);
+            finish(f);
+            if (result) put_bool(result, a <= b);
+            return;
+        }
+        case InlineGreaterEqualInt: {
+            const int32_t a = get_int(f);
+            const int32_t b = get_int(f);
+            finish(f);
+            if (result) put_bool(result, a >= b);
+            return;
+        }
+        case InlineMultiplyEqualFloat:
+        case InlineAddEqualFloat:
+        case InlineSubtractEqualFloat: {
+            float temp = 0;
+            float* a = reinterpret_cast<float*>(get_ref(f, reinterpret_cast<uint8_t*>(&temp)));
+            const float b = get_float(f);
+            finish(f);
+            if (inline_op == InlineMultiplyEqualFloat) *a *= b;
+            else if (inline_op == InlineAddEqualFloat) *a += b;
+            else *a -= b;
+            if (result) put_float(result, *a);
+            return;
+        }
+        case InlineAddVector:
+        case InlineSubtractVector:
+        case InlineMultiplyVector: {
+            const Vec3 a = inline_vec(*this, f);
+            const Vec3 b = inline_vec(*this, f);
+            finish(f);
+            if (!result) return;
+            if (inline_op == InlineAddVector)
+                put_vec(result, Vec3{a.x + b.x, a.y + b.y, a.z + b.z});
+            else if (inline_op == InlineSubtractVector)
+                put_vec(result, Vec3{a.x - b.x, a.y - b.y, a.z - b.z});
+            else
+                put_vec(result, Vec3{a.x * b.x, a.y * b.y, a.z * b.z});
+            return;
+        }
+        case InlineMultiplyVectorFloat: {
+            const Vec3 a = inline_vec(*this, f);
+            const float b = get_float(f);
+            finish(f);
+            if (result) put_vec(result, Vec3{a.x * b, a.y * b, a.z * b});
+            return;
+        }
+        case InlineMultiplyFloatVector: {
+            const float a = get_float(f);
+            const Vec3 b = inline_vec(*this, f);
+            finish(f);
+            if (result) put_vec(result, Vec3{b.x * a, b.y * a, b.z * a});
+            return;
+        }
+        case InlineEqualBool: {
+            const bool a = get_bool(f);
+            const bool b = get_bool(f);
+            finish(f);
+            if (result) put_bool(result, a == b);
+            return;
+        }
+        case InlineNotEqualBool: {
+            const bool a = get_bool(f);
+            const bool b = get_bool(f);
+            finish(f);
+            if (result) put_bool(result, a != b);
+            return;
+        }
+        case InlineSubtractPreFloat: {
+            const float a = get_float(f);
+            finish(f);
+            if (result) put_float(result, -a);
+            return;
+        }
+        case InlineAbs: {
+            const float a = get_float(f);
+            finish(f);
+            if (result) put_float(result, std::fabs(a));
+            return;
+        }
+        case InlineSquare: {
+            const float a = get_float(f);
+            finish(f);
+            if (result) put_float(result, a * a);
+            return;
+        }
+        }
+    }
+    const Function* nfn = idx < int(native_fn_by_index_.size())
+                              ? native_fn_by_index_[size_t(idx)]
+                              : static_cast<const Function*>(f.node);
+    run_native(nfn, nf, f, ctx, result);
+}
+
 void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
     if (f.ip >= f.code_size) fail(&f, "ran past the end of the code");
     ++stats_.steps;
     const uint8_t t = f.code[f.ip++];
 
-    if (t >= EX_ExtendedNative) {
-        int idx = t;
-        if (t < EX_FirstNative) {
-            if (f.ip >= f.code_size) fail(&f, "code overrun");
-            idx = ((t - EX_ExtendedNative) << 8) | f.code[f.ip++];
-        }
-        NativeFn nf = idx < int(by_index_.size()) ? by_index_[size_t(idx)] : nullptr;
-        if (!nf) missing_indexed_native(f, idx);
-        ++stats_.native_calls;
-        if (perf::on) perf::bump(perf::kNativeCalls);
-        if (!perf::exclusive_on && !perf::on) {
-            const int inline_op = static_cast<int>(inline_core_by_index_[size_t(idx)]);
-            switch (inline_op) {
-            case static_cast<int>(CoreOp::None): nf(*this, f, ctx, result); return;
-            case static_cast<int>(CoreOp::Not_PreBool): core_op::Not_PreBool(*this, f, result); return;
-            case static_cast<int>(CoreOp::AndAnd_BoolBool): core_op::AndAnd_BoolBool(*this, f, result); return;
-            case static_cast<int>(CoreOp::OrOr_BoolBool): core_op::OrOr_BoolBool(*this, f, result); return;
-            case static_cast<int>(CoreOp::Greater_FloatFloat): core_op::Greater_FloatFloat(*this, f, result); return;
-            case static_cast<int>(CoreOp::Less_FloatFloat): core_op::Less_FloatFloat(*this, f, result); return;
-            case static_cast<int>(CoreOp::LessEqual_FloatFloat): core_op::LessEqual_FloatFloat(*this, f, result); return;
-            case static_cast<int>(CoreOp::GreaterEqual_FloatFloat): core_op::GreaterEqual_FloatFloat(*this, f, result); return;
-            case static_cast<int>(CoreOp::EqualEqual_ObjectObject): core_op::EqualEqual_ObjectObject(*this, f, result); return;
-            case static_cast<int>(CoreOp::NotEqual_ObjectObject): core_op::NotEqual_ObjectObject(*this, f, result); return;
-            case static_cast<int>(CoreOp::VSize): core_op::VSize(*this, f, result); return;
-            case InlineMultiplyFloat: {
-                const float a = get_float(f);
-                const float b = get_float(f);
-                finish(f);
-                if (result) put_float(result, a * b);
-                return;
-            }
-            case InlineAddFloat: {
-                const float a = get_float(f);
-                const float b = get_float(f);
-                finish(f);
-                if (result) put_float(result, a + b);
-                return;
-            }
-            case InlineSubtractFloat: {
-                const float a = get_float(f);
-                const float b = get_float(f);
-                finish(f);
-                if (result) put_float(result, a - b);
-                return;
-            }
-            case InlineEqualFloat: {
-                const float a = get_float(f);
-                const float b = get_float(f);
-                finish(f);
-                if (result) put_bool(result, a == b);
-                return;
-            }
-            case InlineNotEqualFloat: {
-                const float a = get_float(f);
-                const float b = get_float(f);
-                finish(f);
-                if (result) put_bool(result, a != b);
-                return;
-            }
-            case InlineEqualInt: {
-                const int32_t a = get_int(f);
-                const int32_t b = get_int(f);
-                finish(f);
-                if (result) put_bool(result, a == b);
-                return;
-            }
-            case InlineNotEqualInt: {
-                const int32_t a = get_int(f);
-                const int32_t b = get_int(f);
-                finish(f);
-                if (result) put_bool(result, a != b);
-                return;
-            }
-            case InlineGreaterInt: {
-                const int32_t a = get_int(f);
-                const int32_t b = get_int(f);
-                finish(f);
-                if (result) put_bool(result, a > b);
-                return;
-            }
-            case InlineLessInt: {
-                const int32_t a = get_int(f);
-                const int32_t b = get_int(f);
-                finish(f);
-                if (result) put_bool(result, a < b);
-                return;
-            }
-            case InlineLessEqualInt: {
-                const int32_t a = get_int(f);
-                const int32_t b = get_int(f);
-                finish(f);
-                if (result) put_bool(result, a <= b);
-                return;
-            }
-            case InlineGreaterEqualInt: {
-                const int32_t a = get_int(f);
-                const int32_t b = get_int(f);
-                finish(f);
-                if (result) put_bool(result, a >= b);
-                return;
-            }
-            case InlineMultiplyEqualFloat:
-            case InlineAddEqualFloat:
-            case InlineSubtractEqualFloat: {
-                float temp = 0;
-                float* a = reinterpret_cast<float*>(get_ref(f, reinterpret_cast<uint8_t*>(&temp)));
-                const float b = get_float(f);
-                finish(f);
-                if (inline_op == InlineMultiplyEqualFloat) *a *= b;
-                else if (inline_op == InlineAddEqualFloat) *a += b;
-                else *a -= b;
-                if (result) put_float(result, *a);
-                return;
-            }
-            case InlineAddVector:
-            case InlineSubtractVector:
-            case InlineMultiplyVector: {
-                const Vec3 a = inline_vec(*this, f);
-                const Vec3 b = inline_vec(*this, f);
-                finish(f);
-                if (!result) return;
-                if (inline_op == InlineAddVector)
-                    put_vec(result, Vec3{a.x + b.x, a.y + b.y, a.z + b.z});
-                else if (inline_op == InlineSubtractVector)
-                    put_vec(result, Vec3{a.x - b.x, a.y - b.y, a.z - b.z});
-                else
-                    put_vec(result, Vec3{a.x * b.x, a.y * b.y, a.z * b.z});
-                return;
-            }
-            case InlineMultiplyVectorFloat: {
-                const Vec3 a = inline_vec(*this, f);
-                const float b = get_float(f);
-                finish(f);
-                if (result) put_vec(result, Vec3{a.x * b, a.y * b, a.z * b});
-                return;
-            }
-            case InlineMultiplyFloatVector: {
-                const float a = get_float(f);
-                const Vec3 b = inline_vec(*this, f);
-                finish(f);
-                if (result) put_vec(result, Vec3{b.x * a, b.y * a, b.z * a});
-                return;
-            }
-            case InlineEqualBool: {
-                const bool a = get_bool(f);
-                const bool b = get_bool(f);
-                finish(f);
-                if (result) put_bool(result, a == b);
-                return;
-            }
-            case InlineNotEqualBool: {
-                const bool a = get_bool(f);
-                const bool b = get_bool(f);
-                finish(f);
-                if (result) put_bool(result, a != b);
-                return;
-            }
-            case InlineSubtractPreFloat: {
-                const float a = get_float(f);
-                finish(f);
-                if (result) put_float(result, -a);
-                return;
-            }
-            case InlineAbs: {
-                const float a = get_float(f);
-                finish(f);
-                if (result) put_float(result, std::fabs(a));
-                return;
-            }
-            case InlineSquare: {
-                const float a = get_float(f);
-                finish(f);
-                if (result) put_float(result, a * a);
-                return;
-            }
-            }
-        }
-        const Function* nfn = idx < int(native_fn_by_index_.size())
-                                  ? native_fn_by_index_[size_t(idx)]
-                                  : static_cast<const Function*>(f.node);
-        run_native(nfn, nf, f, ctx, result);
-        return;
-    }
+    if (t >= EX_ExtendedNative) return step_native(f, ctx, result);
 
     switch (t) {
     case EX_LocalVariable: {
@@ -1538,22 +1590,6 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
         // Observe the array before DynArrayElement / StructMember replaces prop.
         // Native references and out arguments can also supply a result buffer.
         if (p->pk == PropKind::Array && p->name == output_links_name_) ++output_links_epoch_;
-        if (result) {
-            if (prop_addr) copy_var(p, result, prop_addr);
-            else zero_result(p, 0, result);
-        }
-        return;
-    }
-    case EX_DefaultVariable: {
-        Property* p = prop_at(f);
-        Object* d = nullptr;
-        if (ctx && (ctx->flags & RF_ClassDefaultObject)) d = ctx;
-        else if (ctx && ctx->archetype && ctx->archetype->props) d = ctx->archetype;
-        else if (ctx && ctx->cls) d = ctx->cls->cdo;
-        if (!d || !d->props) fail(&f, "default variable without defaults");
-        prop = p;
-        prop_addr = checked_prop_addr(d, p);
-        prop_object = nullptr;
         if (result) {
             if (prop_addr) copy_var(p, result, prop_addr);
             else zero_result(p, 0, result);
@@ -1649,26 +1685,6 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
         skipped_optional_ = true;
         prop_object = nullptr;
         return;
-    case EX_NativeParm: {
-        // Body of a native function when it is run from a parameter buffer.
-        Property* p = prop_at(f);
-        if (result) {
-            prop_object = nullptr;
-            prop = p;
-            if (p->prop_flags & CPF_OutParm) {
-                OutParm* o = f.out_parms;
-                while (o && o->prop != p) o = o->next;
-                prop_addr = o ? o->addr : f.locals + p->offset;
-            } else {
-                prop_addr = f.locals + p->offset;
-                prop_copy(p, result, prop_addr);
-            }
-        }
-        return;
-    }
-    case EX_Iterator:
-    case EX_DynArrayIterator:
-        step_cold(f, ctx, t, result); return;
     case EX_Return: fail(&f, "EX_Return inside an expression");
     case EX_ReturnNothing:
     case EX_EatReturnValue:
@@ -1690,26 +1706,11 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
     case EX_True: if (result) put_bool(result, true); return;
     case EX_False: if (result) put_bool(result, false); return;
     case EX_NoObject: if (result) put_object(result, nullptr); return;
-    case EX_EmptyDelegate:
-        if (result) { ScriptDelegate d; std::memcpy(result, &d, sizeof d); }
-        return;
     case EX_StringConst:
     case EX_UnicodeStringConst:
         step_cold(f, ctx, t, result); return;
     case EX_ObjectConst: { Object* o = obj_at(f); if (result) put_object(result, o); return; }
     case EX_NameConst: { Name n = name_at(f); if (result) put_name(result, n); return; }
-    case EX_RotationConst: {
-        Rot3 r{mem_i32(f.code + f.ip), mem_i32(f.code + f.ip + 4), mem_i32(f.code + f.ip + 8)};
-        f.ip += 12;
-        if (result) put_rot(result, r);
-        return;
-    }
-    case EX_VectorConst: {
-        Vec3 v{mem_f32(f.code + f.ip), mem_f32(f.code + f.ip + 4), mem_f32(f.code + f.ip + 8)};
-        f.ip += 12;
-        if (result) put_vec(result, v);
-        return;
-    }
     case EX_Skip: {
         read_u16(f);  // used only by natives that short-circuit
         step(f, ctx, result);
@@ -1727,67 +1728,6 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
         } else {
             none_context(f, result);
         }
-        return;
-    }
-    case EX_InterfaceContext: {
-        ScriptInterface si;
-        step(f, ctx, reinterpret_cast<uint8_t*>(&si));
-        if (result) put_object(result, si.object);
-        return;
-    }
-    case EX_ArrayElement: {
-        int32_t idx = 0;
-        step(f, ctx, reinterpret_cast<uint8_t*>(&idx));
-        prop = nullptr;
-        prop_addr = nullptr;
-        step(f, ctx, nullptr);
-        if (prop && prop_addr) {
-            if (idx < 0 || idx >= prop->array_dim) {
-                warn(f, "static array index out of bounds");
-                idx = std::clamp(idx, 0, prop->array_dim - 1);
-            }
-            prop_addr += idx * prop->elem_size;
-            if (result) prop_copy_elem(prop, result, prop_addr);
-        }
-        // No variable (None context already warned): UE3 writes nothing.
-        return;
-    }
-    case EX_DynArrayElement: {
-        int32_t idx = 0;
-        step(f, ctx, reinterpret_cast<uint8_t*>(&idx));
-        prop = nullptr;
-        prop_addr = nullptr;
-        step(f, ctx, nullptr);
-        if (!prop || !prop_addr) {
-            // A missing array lvalue still describes one element, not the array.
-            prop = prop && prop->pk == PropKind::Array ? prop_inner(prop) : nullptr;
-            return;  // None context already warned; UE3 writes nothing.
-        }
-        if (prop->pk != PropKind::Array || !prop->ref)
-            fail(&f, "dynamic array element on a non-array");
-        auto* arr = reinterpret_cast<ScriptArray*>(prop_addr);
-        auto* inner = static_cast<Property*>(prop->ref);
-        if (idx < 0 || idx >= arr->num) {
-            if (result || idx < 0) {
-                warn(f, "accessed array '" + names().str(prop->name) + "' out of bounds");
-                prop_addr = nullptr;
-                prop = inner;
-                if (result) zero_result(inner, 0, result);
-                return;
-            }
-            int32_t old = arr->num;
-            array_resize(*arr, idx + 1, inner->elem_size);
-            if (inner->pk == PropKind::Struct && inner->ref) {
-                auto* ss = static_cast<ScriptStruct*>(inner->ref);
-                if (!ss->defaults.empty())
-                    for (int32_t i = old; i <= idx; ++i)
-                        struct_copy(ss, static_cast<uint8_t*>(arr->data) + i * inner->elem_size,
-                                    ss->defaults.data());
-            }
-        }
-        prop = inner;
-        prop_addr = static_cast<uint8_t*>(arr->data) + idx * inner->elem_size;
-        if (result) prop_copy_elem(inner, result, prop_addr);
         return;
     }
     case EX_DynArrayLength: {
@@ -1850,6 +1790,19 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
         step_cold(f, ctx, t, result); return;
     case EX_PrimitiveCast: {
         uint8_t kind = f.code[f.ip++];
+        // Enum comparisons dominate primitive casts in PC gameplay code.
+        if (kind == 0x3A) {
+            uint8_t value = 0;
+            if (f.ip + 2 <= f.code_size && f.code[f.ip] == EX_ByteConst) {
+                ++stats_.steps;
+                value = f.code[f.ip + 1];
+                f.ip += 2;
+            } else {
+                step(f, ctx, &value);
+            }
+            if (result) put_int(result, value);
+            return;
+        }
         primitive_cast(f, ctx, kind, result);
         return;
     }
@@ -1868,17 +1821,6 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
         if (result) put_object(result, ok ? o : nullptr);
         return;
     }
-    case EX_InterfaceCast: {
-        obj_at(f);
-        Object* o = nullptr;
-        step(f, ctx, reinterpret_cast<uint8_t*>(&o));
-        if (result) {
-            ScriptInterface si;
-            si.object = o;
-            std::memcpy(result, &si, sizeof si);
-        }
-        return;
-    }
     case EX_StructCmpEq:
     case EX_StructCmpNe:
         step_cold(f, ctx, t, result); return;
@@ -1894,57 +1836,6 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
         Object* o = obj_at(f);
         if (!o || o->kind != ObjKind::Function) fail(&f, "final call target is not a function");
         call_function(f, ctx, static_cast<Function*>(o), result);
-        return;
-    }
-    case EX_DelegateFunction: {
-        uint8_t local = f.code[f.ip++];
-        Property* dp = prop_at(f);
-        Name fallback = name_at(f);
-        uint8_t* addr = local ? f.locals + dp->offset : (ctx && ctx->props ? ctx->props + dp->offset : nullptr);
-        ScriptDelegate d;
-        if (addr) std::memcpy(&d, addr, sizeof d);
-        Object* target = d.object ? d.object : ctx;
-        Name fname = d.function.none() ? fallback : d.function;
-        Function* fn = find_function(target, fname);
-        if (!fn) fail(&f, "delegate target " + names().str(fname) + " not found");
-        call_function(f, target, fn, result);
-        return;
-    }
-    case EX_DelegateProperty: {
-        Name fname = name_at(f);
-        if (!pc_script(f.node)) obj_at(f);
-        if (result) {
-            ScriptDelegate d;
-            d.object = fname.none() ? nullptr : ctx;
-            d.function = fname;
-            std::memcpy(result, &d, sizeof d);
-        }
-        return;
-    }
-    case EX_InstanceDelegate: {
-        Name fname = name_at(f);
-        if (result) {
-            ScriptDelegate d;
-            d.object = ctx;
-            d.function = fname;
-            std::memcpy(result, &d, sizeof d);
-        }
-        return;
-    }
-    case EX_EqualEqual_DelDel:
-    case EX_NotEqual_DelDel:
-    case EX_EqualEqual_DelFunc:
-    case EX_NotEqual_DelFunc: {
-        ScriptDelegate a, b;
-        step(f, ctx, reinterpret_cast<uint8_t*>(&a));
-        step(f, ctx, reinterpret_cast<uint8_t*>(&b));
-        finish(f);
-        Object* ao = a.object ? a.object : ctx;
-        Object* bo = b.object ? b.object : ctx;
-        bool eq = a.function == b.function && (a.function.none() || ao == bo);
-        if (t == EX_EqualEqual_DelFunc || t == EX_NotEqual_DelFunc) eq = a.function == b.function;
-        bool r = (t == EX_EqualEqual_DelDel || t == EX_EqualEqual_DelFunc) ? eq : !eq;
-        if (result) put_bool(result, r);
         return;
     }
     case EX_DefaultParmValue: {
@@ -2080,6 +1971,177 @@ int32_t Vm::iterator_exit(Frame& f) {
 
 void Vm::step_cold(Frame& f, Object* ctx, uint8_t t, uint8_t* result) {
     switch (t) {
+    case EX_DefaultVariable: {
+        Property* p = prop_at(f);
+        Object* d = nullptr;
+        if (ctx && (ctx->flags & RF_ClassDefaultObject)) d = ctx;
+        else if (ctx && ctx->archetype && ctx->archetype->props) d = ctx->archetype;
+        else if (ctx && ctx->cls) d = ctx->cls->cdo;
+        if (!d || !d->props) fail(&f, "default variable without defaults");
+        prop = p;
+        prop_addr = checked_prop_addr(d, p);
+        prop_object = nullptr;
+        if (result) {
+            if (prop_addr) copy_var(p, result, prop_addr);
+            else zero_result(p, 0, result);
+        }
+        return;
+    }
+    case EX_NativeParm: {
+        // Body of a native function when it is run from a parameter buffer.
+        Property* p = prop_at(f);
+        if (result) {
+            prop_object = nullptr;
+            prop = p;
+            if (p->prop_flags & CPF_OutParm) {
+                OutParm* o = f.out_parms;
+                while (o && o->prop != p) o = o->next;
+                prop_addr = o ? o->addr : f.locals + p->offset;
+            } else {
+                prop_addr = f.locals + p->offset;
+                prop_copy(p, result, prop_addr);
+            }
+        }
+        return;
+    }
+    case EX_EmptyDelegate:
+        if (result) { ScriptDelegate d; std::memcpy(result, &d, sizeof d); }
+        return;
+    case EX_RotationConst: {
+        Rot3 r{mem_i32(f.code + f.ip), mem_i32(f.code + f.ip + 4), mem_i32(f.code + f.ip + 8)};
+        f.ip += 12;
+        if (result) put_rot(result, r);
+        return;
+    }
+    case EX_VectorConst: {
+        Vec3 v{mem_f32(f.code + f.ip), mem_f32(f.code + f.ip + 4), mem_f32(f.code + f.ip + 8)};
+        f.ip += 12;
+        if (result) put_vec(result, v);
+        return;
+    }
+    case EX_InterfaceContext: {
+        ScriptInterface si;
+        step(f, ctx, reinterpret_cast<uint8_t*>(&si));
+        if (result) put_object(result, si.object);
+        return;
+    }
+    case EX_ArrayElement: {
+        int32_t idx = 0;
+        step(f, ctx, reinterpret_cast<uint8_t*>(&idx));
+        prop = nullptr;
+        prop_addr = nullptr;
+        step(f, ctx, nullptr);
+        if (prop && prop_addr) {
+            if (idx < 0 || idx >= prop->array_dim) {
+                warn(f, "static array index out of bounds");
+                idx = std::clamp(idx, 0, prop->array_dim - 1);
+            }
+            prop_addr += idx * prop->elem_size;
+            if (result) prop_copy_elem(prop, result, prop_addr);
+        }
+        // No variable (None context already warned): UE3 writes nothing.
+        return;
+    }
+    case EX_DynArrayElement: {
+        int32_t idx = 0;
+        step(f, ctx, reinterpret_cast<uint8_t*>(&idx));
+        prop = nullptr;
+        prop_addr = nullptr;
+        step(f, ctx, nullptr);
+        if (!prop || !prop_addr) {
+            // A missing array lvalue still describes one element, not the array.
+            prop = prop && prop->pk == PropKind::Array ? prop_inner(prop) : nullptr;
+            return;  // None context already warned; UE3 writes nothing.
+        }
+        if (prop->pk != PropKind::Array || !prop->ref)
+            fail(&f, "dynamic array element on a non-array");
+        auto* arr = reinterpret_cast<ScriptArray*>(prop_addr);
+        auto* inner = static_cast<Property*>(prop->ref);
+        if (idx < 0 || idx >= arr->num) {
+            if (result || idx < 0) {
+                warn(f, "accessed array '" + names().str(prop->name) + "' out of bounds");
+                prop_addr = nullptr;
+                prop = inner;
+                if (result) zero_result(inner, 0, result);
+                return;
+            }
+            int32_t old = arr->num;
+            array_resize(*arr, idx + 1, inner->elem_size);
+            if (inner->pk == PropKind::Struct && inner->ref) {
+                auto* ss = static_cast<ScriptStruct*>(inner->ref);
+                if (!ss->defaults.empty())
+                    for (int32_t i = old; i <= idx; ++i)
+                        struct_copy(ss, static_cast<uint8_t*>(arr->data) + i * inner->elem_size,
+                                    ss->defaults.data());
+            }
+        }
+        prop = inner;
+        prop_addr = static_cast<uint8_t*>(arr->data) + idx * inner->elem_size;
+        if (result) prop_copy_elem(inner, result, prop_addr);
+        return;
+    }
+    case EX_InterfaceCast: {
+        obj_at(f);
+        Object* o = nullptr;
+        step(f, ctx, reinterpret_cast<uint8_t*>(&o));
+        if (result) {
+            ScriptInterface si;
+            si.object = o;
+            std::memcpy(result, &si, sizeof si);
+        }
+        return;
+    }
+    case EX_DelegateFunction: {
+        uint8_t local = f.code[f.ip++];
+        Property* dp = prop_at(f);
+        Name fallback = name_at(f);
+        uint8_t* addr = local ? f.locals + dp->offset : (ctx && ctx->props ? ctx->props + dp->offset : nullptr);
+        ScriptDelegate d;
+        if (addr) std::memcpy(&d, addr, sizeof d);
+        Object* target = d.object ? d.object : ctx;
+        Name fname = d.function.none() ? fallback : d.function;
+        Function* fn = find_function(target, fname);
+        if (!fn) fail(&f, "delegate target " + names().str(fname) + " not found");
+        call_function(f, target, fn, result);
+        return;
+    }
+    case EX_DelegateProperty: {
+        Name fname = name_at(f);
+        if (!pc_script(f.node)) obj_at(f);
+        if (result) {
+            ScriptDelegate d;
+            d.object = fname.none() ? nullptr : ctx;
+            d.function = fname;
+            std::memcpy(result, &d, sizeof d);
+        }
+        return;
+    }
+    case EX_InstanceDelegate: {
+        Name fname = name_at(f);
+        if (result) {
+            ScriptDelegate d;
+            d.object = ctx;
+            d.function = fname;
+            std::memcpy(result, &d, sizeof d);
+        }
+        return;
+    }
+    case EX_EqualEqual_DelDel:
+    case EX_NotEqual_DelDel:
+    case EX_EqualEqual_DelFunc:
+    case EX_NotEqual_DelFunc: {
+        ScriptDelegate a, b;
+        step(f, ctx, reinterpret_cast<uint8_t*>(&a));
+        step(f, ctx, reinterpret_cast<uint8_t*>(&b));
+        finish(f);
+        Object* ao = a.object ? a.object : ctx;
+        Object* bo = b.object ? b.object : ctx;
+        bool eq = a.function == b.function && (a.function.none() || ao == bo);
+        if (t == EX_EqualEqual_DelFunc || t == EX_NotEqual_DelFunc) eq = a.function == b.function;
+        bool r = (t == EX_EqualEqual_DelDel || t == EX_EqualEqual_DelFunc) ? eq : !eq;
+        if (result) put_bool(result, r);
+        return;
+    }
     case EX_Iterator: {
         const int32_t end_operand = script_expr_end(f.code, f.code_size, f.ip, f.node);
         if (end_operand < 0) fail(&f, "invalid iterator expression");
@@ -2434,7 +2496,6 @@ void Vm::primitive_cast(Frame& f, Object* ctx, uint8_t kind, uint8_t* result) {
         if (result) put_vec(result, Vec3{v[0], v[1], v[2]});
         return;
     }
-    case 0x3A: { uint8_t b = 0; eval(&b); if (result) put_int(result, b); return; }
     case 0x3B: { uint8_t b = 0; eval(&b); if (result) put_bool(result, b != 0); return; }
     case 0x3C: { uint8_t b = 0; eval(&b); if (result) put_float(result, b); return; }
     case 0x3D: { int32_t i = 0; eval(&i); if (result) put_byte(result, uint8_t(i)); return; }
