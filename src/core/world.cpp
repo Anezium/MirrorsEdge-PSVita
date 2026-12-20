@@ -1631,17 +1631,44 @@ void n_Destroy(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (r) put_bool(r, ok);
 }
 
-// Sleep(float Seconds): latent; done when the remaining time drops under
-// half a frame (execPollSleep).
+// Sleep(float Seconds): latent (native 256, PC 0x00ad6b40 -> 0x00eedb50,
+// poll 0x00eedb70 / EPOLL_Sleep = 0x180). Done when LatentFloat drops strictly
+// below 0.5 * dt.
 void n_Sleep(Vm& vm, Frame& f, Object* self, uint8_t*) {
     float seconds = vm.get_float(f);
     vm.finish(f);
+    World& w = W(vm, f);
+    const bool has_prop = w.prop_of(self, "LatentFloat") != nullptr;
+    if (has_prop) w.set_float(self, "LatentFloat", seconds);
     float left = seconds;
     StateFrame& sf = vm.state_of(self);
-    sf.latent_id = 0;
-    sf.latent = [left](float dt) mutable {
+    sf.latent_id = 384;  // EPOLL_Sleep (0x180)
+    sf.latent = [&w, self, has_prop, left](float dt) mutable {
+        if (has_prop) left = w.get_float(self, "LatentFloat");
         left -= dt;
+        if (has_prop) w.set_float(self, "LatentFloat", left);
         return left < 0.5f * dt;
+    };
+}
+
+// FinishAnim(AnimNodeSequence SeqNode): latent (native 261, PC 0x00ad6bb0 ->
+// 0x00d02dd0, poll 0x00d02df0 / EPOLL_FinishAnim = 0x181). Unconditionally
+// suspends the state frame until a subsequent poll sees LatentSeqNode == None
+// or !LatentSeqNode.bPlaying, then clears LatentSeqNode and resumes.
+void n_FinishAnim(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Object* seq = vm.get_object(f);
+    vm.finish(f);
+    World& w = W(vm, f);
+    const bool has_prop = w.prop_of(self, "LatentSeqNode") != nullptr;
+    if (has_prop) w.set_object(self, "LatentSeqNode", seq);
+    StateFrame& sf = vm.state_of(self);
+    sf.latent_id = 385;  // EPOLL_FinishAnim (0x181)
+    sf.latent = [&w, self, has_prop, seq](float) {
+        Object* cur = has_prop ? w.get_object(self, "LatentSeqNode") : seq;
+        if (cur && !(cur->flags & RF_PendingKill) && w.get_bool(cur, "bPlaying"))
+            return false;
+        if (has_prop) w.set_object(self, "LatentSeqNode", nullptr);
+        return true;
     };
 }
 
@@ -1665,6 +1692,7 @@ void World::register_natives() {
         {"Engine.Actor.Spawn", n_Spawn},
         {"Engine.Actor.Destroy", n_Destroy},
         {"Engine.Actor.Sleep", n_Sleep},
+        {"Engine.Actor.FinishAnim", n_FinishAnim},
         {"Engine.Engine.GetCurrentWorldInfo", n_GetWorldInfo},
         {"Engine.UIScene.GetWorldInfo", n_GetWorldInfo},
         {"Engine.SequenceObject.GetWorldInfo", n_GetWorldInfo},

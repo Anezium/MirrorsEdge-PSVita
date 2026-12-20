@@ -227,6 +227,8 @@ struct Synth {
             {"ForceTranslucencyAlpha", eng.floatp},
             {"Tag", eng.namep},
             {"CreationTime", eng.floatp},
+            {"LatentSeqNode", eng.objp},
+            {"LatentFloat", eng.floatp},
             {"PlacedComponent", eng.compp},
         };
         actor = eng.add_class(
@@ -255,7 +257,10 @@ struct Synth {
                   {"BlendTime", eng.floatp, PARM},
                   {"SortPriority", eng.intp, OPT},
                   {"bCameraForceTranslucency", eng.boolp, OPT}}},
+                {"Sleep", {{"Seconds", eng.floatp, PARM}}},
+                {"FinishAnim", {{"SeqNode", eng.objp, PARM}}},
             });
+        eng.add_class("AnimNodeSequence", eng_core, {{"bPlaying", eng.boolp}}, {});
         // Components: an array of ComponentProperty.
         {
             int32_t comps = eng.new_export(eng.arrp, actor, "Components");
@@ -1044,4 +1049,72 @@ TEST(game_natives_iterators) {
     Function* nodes = static_cast<Function*>(f.lk.find("Engine.SkeletalMeshComponent.AllAnimNodes"));
     if (nodes) CHECK_EQ(run_iterator(f, nodes, f.make("Engine.SkeletalMeshComponent"),
                                     f.lk.find_class("Engine.ActorComponent"), false), 0);
+}
+
+TEST(game_actor_finish_anim_and_sleep_latent_parity) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    Object* actor = f.make("Engine.Actor");
+    Object* seq = f.make("Engine.AnimNodeSequence");
+    CHECK(actor && seq);
+    if (!actor || !seq) return;
+
+    // 1. FinishAnim(seq) with bPlaying == true: PC 0x00ad6bb0 -> 0x00d02dd0
+    //    writes LatentSeqNode and LatentAction = 385 (0x181); poll 0x00d02df0
+    //    keeps waiting while bPlaying == true and clears LatentSeqNode once false.
+    f.world->set_bool(seq, "bPlaying", true);
+    Call fa = make_call(f, "Engine.Actor.FinishAnim");
+    CHECK(fa.fn != nullptr);
+    if (!fa.fn) return;
+    set_obj(parm(fa, "SeqNode"), seq);
+    CHECK(invoke(f, actor, fa));
+
+    StateFrame& sf = f.vm.state_of(actor);
+    CHECK_EQ(sf.latent_id, 385);
+    CHECK(bool(sf.latent));
+    CHECK(f.world->get_object(actor, "LatentSeqNode") == seq);
+    CHECK(!sf.latent(1.f / 60.f));
+    CHECK(f.world->get_object(actor, "LatentSeqNode") == seq);
+
+    f.world->set_bool(seq, "bPlaying", false);
+    CHECK(sf.latent(1.f / 60.f));
+    CHECK(f.world->get_object(actor, "LatentSeqNode") == nullptr);
+    sf.clear_latent();
+
+    // 2. FinishAnim(None) still yields for the current frame and finishes on next poll.
+    set_obj(parm(fa, "SeqNode"), nullptr);
+    CHECK(invoke(f, actor, fa));
+    CHECK_EQ(sf.latent_id, 385);
+    CHECK(bool(sf.latent));
+    CHECK(f.world->get_object(actor, "LatentSeqNode") == nullptr);
+    CHECK(sf.latent(1.f / 60.f));
+    sf.clear_latent();
+
+    // 3. PendingKill on LatentSeqNode wakes up instead of deadlocking.
+    f.world->set_bool(seq, "bPlaying", true);
+    set_obj(parm(fa, "SeqNode"), seq);
+    CHECK(invoke(f, actor, fa));
+    seq->flags |= RF_PendingKill;
+    CHECK(sf.latent(1.f / 60.f));
+    CHECK(f.world->get_object(actor, "LatentSeqNode") == nullptr);
+    seq->flags &= ~RF_PendingKill;
+    sf.clear_latent();
+
+    // 4. Sleep(seconds): PC 0x00ad6b40 -> 0x00eedb50 sets LatentAction = 384
+    //    (0x180) and LatentFloat = seconds; poll 0x00eedb70 completes when
+    //    LatentFloat - dt < 0.5 * dt.
+    Call sl = make_call(f, "Engine.Actor.Sleep");
+    CHECK(sl.fn != nullptr);
+    if (!sl.fn) return;
+    set_float(parm(sl, "Seconds"), 0.05f);
+    CHECK(invoke(f, actor, sl));
+    CHECK_EQ(sf.latent_id, 384);
+    CHECK_NEAR(f.world->get_float(actor, "LatentFloat"), 0.05f, 1e-6f);
+    CHECK(!sf.latent(0.02f));  // left = 0.03 >= 0.01
+    CHECK_NEAR(f.world->get_float(actor, "LatentFloat"), 0.03f, 1e-6f);
+    CHECK(!sf.latent(0.02f));  // left = 0.01 >= 0.01 (strict <)
+    CHECK_NEAR(f.world->get_float(actor, "LatentFloat"), 0.01f, 1e-6f);
+    CHECK(sf.latent(0.02f));   // left = -0.01 < 0.01
+    sf.clear_latent();
 }
