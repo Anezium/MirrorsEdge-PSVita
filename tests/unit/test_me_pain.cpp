@@ -507,6 +507,101 @@ TEST(test_me_pain_reset_after_linker_destruction) {
     actor_collision_reset();
 }
 
+TEST(test_me_pain_shared_linker_spawned_world_teardown) {
+    // A nested {Vm; World;} sharing a live Linker and another live World frees
+    // Vm::created_ spawned actors without bumping linker_generation(). Teardown
+    // must unlink cooked volumes' Touching arrays and drop world state before Vm
+    // destruction, leaving forget/reset safe under ASan.
+    amrtest::Pkg e, level;
+    auto vec = e.add_struct("Vector", {e.floatp, e.floatp, e.floatp});
+    auto inner = e.add_prop(0, "TouchingInner", e.objp);
+    auto actor = e.add_class("Actor", e.imp("Core", "Class", "Object"), {
+        {"Location", e.structp, 0, vec}, {"CollisionRadius", e.floatp}, {"CollisionHeight", e.floatp},
+        {"Touching", e.arrp, 0, inner}, {"bCollideActors", e.boolp}, {"PhysicsVolume", e.objp},
+        {"bDeleteMe", e.boolp}}, {});
+    e.add_class("Pawn", actor, {}, {});
+    e.add_class("WorldInfo", actor, {}, {});
+    auto base = e.add_class("Volume", actor, {}, {});
+    e.add_class("PhysicsVolume", base, {{"bPainCausing", e.boolp}, {"bPhysicsOnContact", e.boolp}}, {});
+    level.add_actor_export(level.imp("Engine", "Class", "WorldInfo"), "WorldInfo_0");
+    level.add_actor_export(level.imp("Engine", "Class", "Pawn"), "CookedPeer");
+    level.add_actor_export(level.imp("Engine", "Class", "PhysicsVolume"), "Fence");
+
+    Linker lk;
+    lk.add_package(Package::load("Engine", e.b.build(), nullptr));
+    lk.add_package(Package::load("Chapter1_L1_P", level.b.build(), nullptr));
+    lk.link();
+    InstanceStats stats;
+    instantiate_all(lk, &stats);
+
+    auto* vol = lk.find("Chapter1_L1_P.Fence");
+    auto* peer = lk.find("Chapter1_L1_P.CookedPeer");
+    if (!vol || !peer) throw std::runtime_error("missing shared-linker test actors");
+
+    Vm outer_vm(lk);
+    World outer_world(lk, outer_vm);
+    const auto gen_before = linker_generation();
+
+    {
+        Vm inner_vm(lk);
+        World inner_world(lk, inner_vm);
+        std::string error;
+        if (!inner_world.adopt_levels({"Chapter1_L1_P"}, &error)) throw std::runtime_error(error);
+        actor_collision_reset();
+        actor_collision_bind(lk);
+        for (auto* a : {vol, peer}) {
+            inner_world.set_float(a, "CollisionRadius", 10);
+            inner_world.set_float(a, "CollisionHeight", 20);
+            inner_world.set_bool(a, "bCollideActors", true);
+        }
+        std::string why;
+        Object* spawned = inner_world.spawn(lk.find_class("Engine.Pawn"), nullptr, Name{},
+                                            Vec3{0.f, 0.f, 0.f}, Rot3{}, nullptr, &why);
+        if (!spawned) throw std::runtime_error("spawn failed: " + why);
+        inner_world.set_float(spawned, "CollisionRadius", 10);
+        inner_world.set_float(spawned, "CollisionHeight", 20);
+        inner_world.set_bool(spawned, "bCollideActors", true);
+
+        tick_actor_collision(inner_world, spawned);
+        pair_count(spawned, vol, 1);
+        pair_count(spawned, peer, 1);
+    }
+
+    // Linker stayed alive, so linker_generation() did not change, yet inner_vm
+    // already freed `spawned`. Cooked actors must have no dangling entries and
+    // forget/reset must not dereference freed memory.
+    CHECK_EQ(linker_generation(), gen_before);
+    CHECK_EQ(apt::property(vol, "Touching").array().num, 0);
+    CHECK_EQ(apt::property(peer, "Touching").array().num, 0);
+    actor_collision_forget_objects({vol, peer});
+    actor_collision_reset();
+
+    // P2: Streaming bumps linker_generation() while a world stays alive.
+    // Surviving live pairs must still be unlinked on forget and reset.
+    actor_collision_bind(lk);
+    std::string error;
+    if (!outer_world.adopt_levels({"Chapter1_L1_P"}, &error)) throw std::runtime_error(error);
+    for (auto* a : {vol, peer}) {
+        outer_world.set_float(a, "CollisionRadius", 10);
+        outer_world.set_float(a, "CollisionHeight", 20);
+        outer_world.set_bool(a, "bCollideActors", true);
+    }
+    tick_actor_collision(outer_world, peer);
+    pair_count(peer, vol, 1);
+    { Linker transient; }
+    CHECK(linker_generation() != gen_before);
+    actor_collision_forget_objects({vol});
+    pair_count(peer, vol, 0);
+
+    tick_actor_collision(outer_world, peer);
+    pair_count(peer, vol, 1);
+    const auto gen_mid = linker_generation();
+    { Linker transient; }
+    CHECK(linker_generation() != gen_mid);
+    actor_collision_reset();
+    pair_count(peer, vol, 0);
+}
+
 TEST(test_me_pain_flight) {
     const auto* data = std::getenv("ME_SP01_DATA");
     const auto* stage = std::getenv("ME_FLIGHT_STAGE");
