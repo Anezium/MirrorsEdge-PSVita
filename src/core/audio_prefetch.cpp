@@ -201,6 +201,39 @@ std::shared_ptr<AudioPrefetch> AudioPrefetch::start(const std::string& directory
     }
 }
 
+bool AudioPrefetch::plan_bank(std::vector<AudioAsset>& candidates,
+                              const std::set<std::string>& required, size_t resident) {
+    // The mixer owns one encoded buffer per key, even when two distinct
+    // exports have identical offsets. A shared key inherits the highest tier.
+    std::set<std::string> seen;
+    candidates.erase(std::remove_if(candidates.begin(), candidates.end(), [&](const AudioAsset& a) {
+        return !a.bytes || !seen.insert(a.key()).second;
+    }), candidates.end());
+    auto extras = candidates.begin();
+    if (!required.empty()) {
+        extras = std::stable_partition(candidates.begin(), candidates.end(), [&](const AudioAsset& a) {
+            return required.count(a.key());
+        });
+        if (size_t(extras - candidates.begin()) != required.size()) {
+            candidates.clear();
+            return false;
+        }
+    }
+    std::stable_sort(extras, candidates.end(), [](const auto& a, const auto& b) {
+        return a.bytes < b.bytes;
+    });
+    size_t remaining = kMaxBankWarm - std::min<size_t>(resident, kMaxBankWarm);
+    for (auto it = candidates.begin(); it != candidates.end(); ++it) {
+        if (it->bytes > remaining) {
+            const bool fit = it >= extras;
+            candidates.erase(fit ? it : candidates.begin(), candidates.end());
+            return fit;
+        }
+        remaining -= it->bytes;
+    }
+    return true;
+}
+
 std::shared_ptr<AudioPrefetch> AudioPrefetch::start_bank(std::shared_ptr<AudioBank> bank,
                                                          std::vector<AudioAsset> assets) {
     if (!bank || assets.empty()) return {};

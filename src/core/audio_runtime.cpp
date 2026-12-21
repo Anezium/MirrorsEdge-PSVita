@@ -49,19 +49,12 @@ namespace {
 
 constexpr double kPi = 3.14159265358979323846;
 
-uint32_t read_u32(const uint8_t* p) {
-    uint32_t v = 0;
-    std::memcpy(&v, p, 4);
-    return v;
-}
-
 std::string trim_cr(const std::string& s) {
     size_t e = s.size();
     while (e > 0 && (s[e - 1] == '\r' || s[e - 1] == '\n')) --e;
     return s.substr(0, e);
 }
 
-double clampd(double v, double lo, double hi) { return v < lo ? lo : (v > hi ? hi : v); }
 float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
 // Reads a property from an object's class chain. The runtime files only see
@@ -110,21 +103,6 @@ std::vector<Object*> obj_objects(Object* o, const char* name) {
     for (int32_t i = 0; stride > 0 && i < a->num; ++i) {
         Object* v = nullptr;
         std::memcpy(&v, static_cast<uint8_t*>(a->data) + size_t(i) * size_t(stride), sizeof v);
-        out.push_back(v);
-    }
-    return out;
-}
-std::vector<float> obj_floats(Object* o, const char* name) {
-    std::vector<float> out;
-    Property* p = prop_of(o, name);
-    if (!p || p->pk != PropKind::Array || !o->props) return out;
-    auto* a = reinterpret_cast<ScriptArray*>(o->props + p->offset);
-    Property* inner = prop_inner(p);
-    if (!a->data || !inner || inner->pk != PropKind::Float) return out;
-    const int32_t stride = prop_element_stride(inner);
-    for (int32_t i = 0; stride > 0 && i < a->num; ++i) {
-        float v = 0;
-        std::memcpy(&v, static_cast<uint8_t*>(a->data) + size_t(i) * size_t(stride), 4);
         out.push_back(v);
     }
     return out;
@@ -960,7 +938,7 @@ void AudioMixer::flush_output() {
 }
 
 void AudioMixer::shutdown_output() {
-    warm_.reset();
+    warm_.clear();
     if (!output_) return;
     output_->shutdown();
 #ifdef __vita__
@@ -1026,7 +1004,14 @@ bool AudioMixer::has_asset(const std::string& key) const {
 }
 
 size_t AudioMixer::encoded_bytes() const {
-    return stats_.encoded_bytes + (warm_ ? warm_->reserved() : 0);
+    size_t total = stats_.encoded_bytes;
+    for (const auto& plan : warm_) total += plan->reserved();
+    return total;
+}
+
+bool AudioMixer::prefetch_finished() const {
+    return !warm_.empty() && std::all_of(warm_.begin(), warm_.end(),
+                                         [](const auto& plan) { return plan->finished(); });
 }
 
 void AudioMixer::emit(const Event& e) {
@@ -1937,6 +1922,7 @@ bool AudioRuntime::initialize(const AudioRuntimeOptions& options, std::string* e
     int parsed = 0;
     mixer_.bank_ = AudioBank::open(options.asset_dir + "/audio.vap", error_);
     if (mixer_.bank_) {
+        ++stats_.bank_opens;
         parsed = int(mixer_.bank_->size());
         mixer_.stats_.assets_resident = parsed;
     } else if (!error_.empty()) {
@@ -2205,8 +2191,10 @@ void AudioRuntime::stop_binding(uint32_t instance, bool stopped) {
 }
 
 namespace {
-void retire_warm_plan(std::shared_ptr<AudioPrefetch>& plan) {
-    if (plan && plan->finished() && !plan->reserved()) plan.reset();
+void retire_warm_plans(std::vector<std::shared_ptr<AudioPrefetch>>& plans) {
+    plans.erase(std::remove_if(plans.begin(), plans.end(), [](const auto& plan) {
+        return plan->finished() && !plan->reserved();
+    }), plans.end());
 }
 }  // namespace
 
@@ -2217,8 +2205,11 @@ bool AudioRuntime::load_encoded(const AudioAsset& asset) {
     const auto reads = options_.startup_reads.lock();
     if (mixer_.bank_) {
         auto& warm = mixer_.warm_;
-        const bool hit = warm && warm->take(asset.key(), asset.bytes, bytes);
-        retire_warm_plan(warm);
+        const auto key = asset.key();
+        const bool hit = std::any_of(warm.begin(), warm.end(), [&](const auto& plan) {
+            return plan->take(key, asset.bytes, bytes);
+        });
+        retire_warm_plans(warm);
         if (!hit) {
             ++stats_.bank_fallback_reads;
             if (!mixer_.bank_->read(asset, bytes)) {
@@ -2583,7 +2574,7 @@ void AudioRuntime::set_listener(const Vec3& position, float yaw, float pitch) {
 }
 
 void AudioRuntime::tick(float dt, bool paused) {
-    retire_warm_plan(mixer_.warm_);
+    retire_warm_plans(mixer_.warm_);
     if (!ready_) {
         if (auto reads = options_.startup_reads.lock()) reads->discard();
         options_.startup_reads.reset();
@@ -2770,35 +2761,7 @@ void AudioRuntime::preload_optional_cues(std::set<std::string> labels) {
                 mixer_.bank_->cue(surface + "._10_Female_FootStepLandHard", keys);
             }
         }
-        std::sort(keys.begin(), keys.end());
-        keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
-        auto& warm = mixer_.warm_;
-        retire_warm_plan(warm);
-        std::vector<AudioAsset> plan;
-        for (const auto& key : keys) {
-            if (loaded_assets_.count(key) || (warm && warm->contains(key))) continue;
-            if (auto* a = asset_by_key(key)) plan.push_back(*a);
-        }
-        // Apply the same budget to background reads, a second checkpoint
-        // plan and inline fallback. Leave the overflow for actual playback.
-        std::stable_sort(plan.begin(), plan.end(), [](const auto& a, const auto& b) {
-            return a.bytes < b.bytes;
-        });
-        constexpr size_t limit = AudioPrefetch::kMaxBankWarm;
-        size_t remaining = limit - std::min(limit, mixer_.encoded_bytes());
-        size_t count = 0;
-        for (const auto& a : plan) {
-            if (a.bytes > remaining) break;
-            remaining -= a.bytes;
-            ++count;
-        }
-        if (!count) return;
-        plan.resize(count);
-        if (options_.threaded && !warm) {
-            warm = AudioPrefetch::start_bank(mixer_.bank_, plan);
-            if (warm) return;
-        }
-        for (const auto& a : plan) load_encoded(a);
+        warm_bank(std::move(keys), {}, false);
         return;
     }
     // The linker indexes object paths without the cooked package name.
@@ -2812,6 +2775,48 @@ void AudioRuntime::preload_optional_cues(std::set<std::string> labels) {
     }
     for (const auto& label : labels)
         world_.note_once("optional audio preload missed " + label);
+}
+
+bool AudioRuntime::preload_priority_cues(const std::set<std::string>& required,
+                                         const std::set<std::string>& optional) {
+    if (!ready_ || !mixer_.bank_) return false;
+    std::vector<std::string> keys;
+    for (const auto& label : required) {
+        const size_t before = keys.size();
+        if (!mixer_.bank_->cue(label, keys) || keys.size() == before) return false;
+    }
+    std::set<std::string> reserved(keys.begin(), keys.end());
+    for (const auto& label : optional) mixer_.bank_->cue(label, keys);
+    return warm_bank(std::move(keys), std::move(reserved), true);
+}
+
+bool AudioRuntime::warm_bank(std::vector<std::string> keys, std::set<std::string> required, bool priority) {
+    std::sort(keys.begin(), keys.end());
+    keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
+    auto& warm = mixer_.warm_;
+    retire_warm_plans(warm);
+    std::vector<AudioAsset> plan;
+    for (const auto& key : keys) {
+        if (loaded_assets_.count(key) || std::any_of(warm.begin(), warm.end(),
+                [&](const auto& w) { return w->contains(key); })) {
+            required.erase(key);
+        } else if (auto* a = asset_by_key(key)) plan.push_back(*a);
+    }
+    if (!AudioPrefetch::plan_bank(plan, required, mixer_.encoded_bytes())) return false;
+    if (plan.empty()) return true;
+    // Keep completed batches alive until playback takes their buffers. Only
+    // one worker reads at a time. Legacy checkpoints retain inline fallback.
+    if (options_.threaded && (warm.empty() || priority)) {
+        if (!warm.empty() && !mixer_.prefetch_finished()) return false;
+        if (auto worker = AudioPrefetch::start_bank(mixer_.bank_, plan)) {
+            warm.push_back(std::move(worker));
+            return true;
+        }
+        if (priority) return false;
+    }
+    bool ok = true;
+    for (const auto& a : plan) if (!load_encoded(a)) ok = false;
+    return ok;
 }
 
 Object* AudioRuntime::find_cue(const std::string& name) const {
@@ -3350,7 +3355,6 @@ bool audio_wav_stats(const std::string& path, AudioWavStats* out, std::string* e
     out->channels = channels;
     out->frames = uint32_t(channels > 0 ? samples.size() / size_t(channels) : 0);
     out->seconds = rate > 0 ? double(out->frames) / double(rate) : 0.0;
-    double sum = 0;
     int peak = 0;
     const size_t per_second = rate > 0 ? size_t(rate) : 1;
     size_t at = 0;

@@ -153,7 +153,7 @@ public:
     void add_asset(const AudioAsset& asset, std::vector<uint8_t> encoded = {});
     bool has_asset(const std::string& key) const;
     size_t encoded_bytes() const;
-    bool prefetch_finished() const { return warm_ && warm_->finished(); }
+    bool prefetch_finished() const;
 
     // Starts a plan at `source` (null = 2D). `cue` is the trace label.
     uint32_t play(const AudioPlan& plan, const std::string& cue, const std::string& sound_class,
@@ -270,7 +270,7 @@ private:
     friend class AudioRuntime;
     void move_source(uint32_t instance, const Vec3& location);
     std::shared_ptr<AudioBank> bank_;
-    std::shared_ptr<AudioPrefetch> warm_;
+    std::vector<std::shared_ptr<AudioPrefetch>> warm_;
     std::map<std::string, const Asset*> assets_;
     // Immutable assets outlive every queued or playing voice. Only the game
     // thread accesses the registry; the mixer reads the published assets.
@@ -348,6 +348,7 @@ struct AudioRuntimeStats {
     int assets_resident = 0;
     int vorbis_streams = 0;
     int bank_fallback_reads = 0;
+    int bank_opens = 0;
     int errors = 0;
 };
 
@@ -433,6 +434,11 @@ public:
     // Resolve package-qualified labels together, including same-path exports
     // in different streamed levels. Missing optional cues remain nonfatal.
     void preload_optional_cues(std::set<std::string> labels);
+    // Packed chapter plans reserve every required cue (including all music
+    // and localized variants) before optional foley. False means no new plan
+    // was scheduled. Retry after an in-flight worker finishes.
+    bool preload_priority_cues(const std::set<std::string>& required,
+                               const std::set<std::string>& optional);
 
     // The Engine.AudioDevice object Engine.Engine.GetAudioDevice hands out
     // while this runtime exists. The VM owns the object and the runtime is
@@ -519,6 +525,7 @@ private:
     bool paused_ = false;
     mutable std::map<std::string, AudioAsset> assets_;
     const AudioAsset* asset_by_key(const std::string& key) const;
+    bool warm_bank(std::vector<std::string> keys, std::set<std::string> required, bool priority);
     std::set<std::string> loaded_assets_;
     std::vector<std::string> trace_lines_;
     AudioRuntimeStats stats_;

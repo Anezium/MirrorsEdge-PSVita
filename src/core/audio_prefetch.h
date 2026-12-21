@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -19,6 +20,10 @@ public:
     // A VAP1 plan reserves budget, not buffers. The worker allocates each
     // wave on demand, using the shared file handle for positional reads.
     static constexpr uint32_t kMaxBankWarm = 16 * 1024 * 1024;
+    // Candidates are nonresident, resolved wave keys. Required variants
+    // must fit together. Remaining headroom goes to the smallest extras.
+    static bool plan_bank(std::vector<AudioAsset>& candidates,
+                          const std::set<std::string>& required, size_t resident);
     static std::shared_ptr<AudioPrefetch> start_bank(std::shared_ptr<AudioBank> bank,
                                                      std::vector<AudioAsset> assets);
     uint32_t reserved() const;

@@ -15,6 +15,7 @@
 #include "core/audio_ring.h"
 #include "core/audio_runtime.h"
 #include "core/kismet.h"
+#include "core/me_campaign.h"
 #include "core/me_runtime.h"
 #include "core/me_sp01.h"
 #include "core/me_world.h"
@@ -22,6 +23,7 @@
 #include "core/particle_source.h"
 #include "core/props.h"
 #include "core/world.h"
+#include "vita/me_audio_bridge.h"
 #include "vita/me_sp01_vita.h"
 #include "vita/scene_file.h"
 #include "test.h"
@@ -45,13 +47,13 @@ struct PcWave {
     void bulk(uint32_t n) {
         word(0); word(n); word(n); word(bytes.size() + 4);
     }
-    PcWave() {
+    explicit PcWave(const char* class_name = nullptr) {
         word(kPackageTag); word(536 | (43 << 16)); word(0); word(0); word(8);
         const size_t tables = bytes.size();
         bytes.resize(tables + 28 + 16, 0);
         word(0); word(3716); word(60); word(0); word(0); word(0); word(0);
         patch(tables, 4); patch(tables + 4, bytes.size());
-        for (std::string name : {"None", "Probe", "BoolProperty", "ByteProperty"}) {
+        for (std::string name : {"None", class_name ? class_name : "Probe", "BoolProperty", "ByteProperty"}) {
             word(name.size() + 1);
             bytes.insert(bytes.end(), name.begin(), name.end());
             bytes.push_back(0);
@@ -62,6 +64,13 @@ struct PcWave {
         bytes.resize(ex + 72, 0);
         const size_t body = bytes.size();
         patch(8, body); patch(ex + 12, 1); patch(ex + 36, body); patch(tables + 24, body);
+        if (class_name) {
+            // Empty v536 UClass. No script, functions, categories or CDO.
+            constexpr size_t class_bytes = 36 + 26 + 17 + 20;
+            patch(ex + 32, class_bytes);
+            bytes.resize(body + class_bytes, 0);
+            return;
+        }
         word(0);
         word(1); word(0); word(2); word(0); word(0); word(0); word(1);
         word(1); word(0); word(3); word(0); word(1); word(0); bytes.push_back(7);
@@ -97,6 +106,35 @@ TEST(me_audio_pc_wave_uses_logical_bulk_offsets_and_vorbis_info) {
     CHECK_EQ(wave.payload_bytes, 58u);
     CHECK_EQ(wave.channels, 2);
     CHECK_EQ(wave.sample_rate, 44100);
+}
+
+TEST(me_audio_poll_only_skips_me_without_polled_classes) {
+    amrtest::TempDir dir("me-poll-XXXXXX");
+    AudioAsset wave{"Test", "Voice", "ima", {}, "sfx", 24000, 1, 512, 260};
+    CHECK(audio_write_bank(dir.path + "/audio.vap", {wave}, {}, std::vector<uint8_t>(260)));
+    auto check = [&](const char* class_name, bool expected) {
+        Linker lk;
+        std::string error;
+        if (class_name) {
+            auto pkg = Package::load("Engine", PcWave(class_name).bytes, &error);
+            if (!pkg) throw std::runtime_error(error);
+            lk.add_package(std::move(pkg));
+            CHECK(lk.link());
+            if (!lk.errors().empty()) throw std::runtime_error(lk.errors().front());
+            CHECK(lk.find_class(std::string("Engine.") + class_name));
+        }
+        Vm vm(lk);
+        World world(lk, vm);
+        AudioRuntime audio(lk, world, vm);
+        AudioRuntimeOptions opts;
+        opts.asset_dir = dir.path;
+        CHECK(audio.initialize(opts, &error));
+        CHECK_EQ(audio.needs_kismet_poll(), expected);
+    };
+    check(nullptr, true);  // Default Alice profile
+    check("UnrelatedAction", false);
+    check("SeqAct_PlayMusicTrack", true);
+    check("SeqAct_SetSoundMode", true);
 }
 
 TEST(me_audio_pc_wave_rejects_bad_extents_and_conflicting_tags) {
@@ -1137,6 +1175,140 @@ TEST(me_audio_vap_chunk_cancellation_and_prefetch_accounting) {
     warm->discard();
     finish(warm);
     CHECK_EQ(warm->reserved(), 0u);
+}
+
+TEST(me_audio_priority_reserves_music_before_small_ambient_variants) {
+    constexpr size_t mb = 1024 * 1024;
+    AudioAsset film{"Music", "CS03", "ima", {}, "music", 44100, 2, 13490 * 512, 13490 * 520};
+    AudioAsset voice{"Intro_LOC", "Faith", "ima", {}, "dialogue", 24000, 1, 512, 260};
+    std::vector<AudioAsset> plan;
+    for (int i = 0; i < 80; ++i)
+        plan.push_back({"Air", std::to_string(i), "ima", {}, "ambience", 24000, 1, 512000, 260000});
+    plan.insert(plan.end(), {voice, film, voice, film});
+    const std::set<std::string> required{film.key(), voice.key()};
+    CHECK(AudioPrefetch::plan_bank(plan, required, mb));
+    CHECK(plan.size() > 2);
+    if (plan.size() <= 2) return;
+    CHECK((std::set<std::string>{plan[0].key(), plan[1].key()} == required));
+    size_t bytes = mb;
+    std::set<std::string> keys;
+    for (const auto& a : plan) {
+        CHECK(keys.insert(a.key()).second);
+        bytes += a.bytes;
+    }
+    CHECK(bytes <= AudioPrefetch::kMaxBankWarm && bytes + 260000 > AudioPrefetch::kMaxBankWarm);
+    const size_t exact = AudioPrefetch::kMaxBankWarm - film.bytes - voice.bytes;
+    CHECK(AudioPrefetch::plan_bank(plan, required, exact));
+    CHECK_EQ(plan.size(), 2u);
+    CHECK(!AudioPrefetch::plan_bank(plan, required, exact + 1));
+    CHECK(plan.empty());
+}
+
+TEST(me_audio_flight_start_elevator_office_share_one_packed_bank) {
+    const char* plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    const char* banks = std::getenv("ME_FLIGHT_AUDIO_BANKS");
+    if (!plain || !banks) {
+        std::puts("    SKIP: ME_CAMPAIGN_PLAIN or ME_FLIGHT_AUDIO_BANKS unset");
+        return;
+    }
+    // Link the two authored sets without LOC packages. A cue must resolve
+    // synthesized imports through the selected bank, just as on the device.
+    const auto& chapter = *campaign::chapter_for_id("sp01b");
+    MeRuntime rt;
+    auto packages = campaign::chapter_packages(chapter.zones.at(0));
+    packages.emplace_back("A_VO_SP_Static");
+    for (const auto& name : chapter.zones.at(2))
+        if (std::find(packages.begin(), packages.end(), name) == packages.end()) packages.push_back(name);
+    std::string error;
+    for (const auto& name : packages) {
+        auto pkg = Package::load_file(std::string(plain) + "/" + name + ".upk", Package::Mode::kStream, &error);
+        if (!pkg) throw std::runtime_error(error);
+        rt.linker.add_package(std::move(pkg));
+    }
+    if (!rt.linker.link() || !rt.linker.errors().empty() || !instantiate_all(rt.linker, &rt.instances))
+        throw std::runtime_error("Flight E0/E2 link or instantiate failed");
+    for (const auto& pkg : rt.linker.packages()) pkg->release_bytes();
+    const std::string bed = "Edge_SB01_Mus.A_M_SP01B.Music.ambience_01";
+    const std::string film = "Edge_SB01_Mus.A_M_SP01B.Music.CS03";
+    const std::string intro = "Escape_Intro_Spt.A_VO_SP01_2_CUE.Single.A_VO_SP01_2_1_1_Faith_Cue";
+    const std::string button = "Escape_Intro-Off_Spt.A_Props_Interactive.Elevator.Elevator_Button";
+    const std::string motor = "Escape_Intro-Off_Spt.A_Props_Interactive.Elevator.Elevator_Move";
+    const std::string kate = "Escape_Off_CS.A_VO_CS03_CUE.Single.A_VO_CS03_Kate_Cue";
+    const std::string foot = "TdGame.A_Material_Footstep.Concrete._02_Female_FootStepWalk";
+    const std::string tv = "A_VO_SP_Static.Single.A_VO_TVspot_Faith_Cue";
+    uint64_t previous = 0;
+    for (const char* lang : {"INT", "FRA"}) {
+        AudioRing<kAudioOutputRingFrames> ring;
+        Vm vm(rt.linker);
+        World world(rt.linker, vm);
+        vita::MeAudioBridge bridge;
+        if (!bridge.init(std::string(banks) + "/" + lang)) throw std::runtime_error("Flight port init");
+        register_audio_natives(vm, world);
+        if (!bridge.bind(vita::MeAudioBridge::Output::Deferred)) throw std::runtime_error("Flight audio bind");
+        auto& audio = *audio_instance(vm);
+        // Drain the production SPSC ring at a controlled host clock.
+        audio.set_output_sink([&](const int16_t* pcm, size_t frames) { ring.push(pcm, frames); });
+        CHECK_EQ(audio.stats().bank_opens, 1);
+        CHECK(!audio.preload_priority_cues({"Flight.Missing"}, {foot}));
+        CHECK_EQ(audio.mixer().encoded_bytes(), 0u);
+        auto wait = [&] {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            while (!audio.mixer().prefetch_finished() && std::chrono::steady_clock::now() < deadline)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            CHECK(audio.mixer().prefetch_finished());
+            CHECK(audio.mixer().encoded_bytes() <= AudioPrefetch::kMaxBankWarm);
+            CHECK_EQ(audio.stats().bank_fallback_reads, 0);
+        };
+        CHECK(audio.preload_priority_cues({bed, intro}, {foot, intro}));
+        wait();
+        const auto start = audio.mixer().encoded_bytes();
+        CHECK(audio.preload_priority_cues({film, kate, bed}, {button, motor, foot, intro, tv}));
+        wait();
+        const auto reserved = audio.mixer().encoded_bytes();
+        CHECK(start > 2 * 1024 * 1024 && reserved > start + 6 * 1024 * 1024);
+        CHECK_EQ(audio.mixer().stats().encoded_bytes, 0u);
+        CHECK_EQ(audio.stats().requests, 0);
+        // The loose TV spot is imported by the static VO package, not a
+        // map overlay. Its resolved fallback key must be in the same plan.
+        CHECK(audio.preload_cue(audio.find_cue(tv)));
+        CHECK_EQ(audio.stats().bank_fallback_reads, 0);
+        for (const auto& label : {bed, intro, foot, button, motor, film, kate}) {
+            auto* cue = audio.find_cue(label);
+            const auto id = audio.play_director_cue(cue, 1.f, 1.f);
+            if (!id) throw std::runtime_error("Flight cue did not start: " + label);
+            size_t audible = 0;
+            uint64_t hash = 14695981039346656037ULL;
+            // Kate's CS03 stem starts with silence while Faith speaks.
+            const int ticks = label == kate ? 300 : 90;
+            for (int tick = 0; tick < ticks; ++tick) {
+                audio.tick(1.f / 30);
+                audio.flush_output();
+                int16_t pcm[3200];
+                CHECK_EQ(ring.pop(pcm, 1600), 1600u);
+                for (auto sample : pcm) {
+                    audible += sample != 0;
+                    hash = (hash ^ uint16_t(sample)) * 1099511628211ULL;
+                }
+            }
+            if (!audible) throw std::runtime_error("silent Flight cue: " + label);
+            if (label == intro) {
+                CHECK(hash != previous);
+                previous = hash;
+            }
+            audio.stop_director_cue(id);
+            CHECK(audio.preload_cue(cue));  // Every branch, independent of RNG
+            CHECK_EQ(audio.stats().bank_fallback_reads, 0);
+            CHECK_EQ(audio.mixer().encoded_bytes(), reserved);
+        }
+        CHECK_EQ(audio.stats().bank_opens, 1);
+        CHECK_EQ(audio.mixer().stats().voice_steals, 0);
+        CHECK_EQ(audio.stats().errors, 0);
+        CHECK(audio.stats().output_threaded && !audio.stats().output_failed);
+        CHECK_EQ(ring.stats().underrun_grains, 0u);
+        CHECK_EQ(ring.stats().dropped_frames, 0u);
+        std::printf("    Flight %s start=%zu office=%zu frames=%llu\n", lang, start, reserved,
+                    static_cast<unsigned long long>(ring.stats().consumed_frames));
+    }
 }
 
 TEST(me_audio_vap_warm_budget_applies_to_inline_worker_and_checkpoint_reloads) {
