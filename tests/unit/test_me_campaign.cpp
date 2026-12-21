@@ -557,6 +557,229 @@ void exchange(Exchange mode, int hz) try {
     CHECK(false);
 }
 
+Object* flight_export(Linker& lk, const std::string& name, int id) {
+    for (const auto& pkg : lk.packages())
+        if (pkg->name() == name) return lk.resolve(pkg.get(), id);
+    throw std::runtime_error("missing package " + name);
+}
+
+void ride(sp01::Session& session, const GameStartup& game, PadSample pad, int hz) {
+    auto& w = session.scene.world;
+    auto& stream = *session.streaming;
+    auto* pawn = game.pawn;
+    auto bridge = [&](int id) { return flight_export(w.linker(), "Escape_Intro-Off_Spt", id); };
+    auto* lift = bridge(1094);
+    auto* button = bridge(2922);
+    auto* join = bridge(2715);
+    auto* play = bridge(2703);
+    auto* open = bridge(2693);
+    auto* enter = bridge(2718);
+    CHECK(session.active_checkpoint() == "Start");
+    for (int i = 0; i < 40 * hz && session.active_checkpoint() == "Start"; ++i)
+        CHECK(session.tick(pad));
+    CHECK(session.active_checkpoint() == "after_intro_flight");
+    // Position at the interior button. UseRelease drives the retail move
+    // and both branches of the elevator graph from here.
+    auto loc = w.get_vec(button, "Location");
+    const auto floor = w.get_vec(lift, "Location");
+    loc.y += 50;
+    loc.z = floor.z + 93.2f;
+    w.set_vec(pawn, "Location", loc);
+    w.set_rot(pawn, "Rotation", {0, -16384, 0});
+    w.set_rot(game.player_controller, "Rotation", w.get_rot(pawn, "Rotation"));
+    const auto requests = stream.stats().requests;
+    const auto loaded = stream.stats().loaded;
+    const auto events = session.changes.size();
+    int drops = 0, loads = 0, joins = 0, opens = 0, exits = 0, started = -1, joined = -1;
+    session.set_action_observer([&](Object* node, int pin) {
+        if (node == map_export(w, 1442) && pin == 1) ++drops;
+        if (node == map_export(w, 1443) && pin == 0) ++loads;
+        if (node == join && ++joins == 2) joined = w.frame();
+        if (node == open) { CHECK_EQ(joins, 2); ++opens; }
+        if (node == enter && pin == 1) ++exits;
+    });
+    pad.buttons = MeCross;
+    CHECK(session.tick(pad));
+    pad.buttons = 0;
+    CHECK(session.tick(pad));
+    CHECK_EQ(w.get_byte(pawn, "MovementState"), 39);
+    auto* move = apt::property(pawn, "Moves").element(39).object();
+    CHECK(w.get_object(move, "CurrentTrigger") == button && w.get_object(move, "CurrentEvent") == bridge(2730));
+    for (int i = 0; i < 12 * hz && !exits; ++i) {
+        CHECK(session.tick(pad));
+        if (!w.get_bool(play, "bIsPlaying")) continue;
+        if (started < 0) started = w.frame();
+        CHECK(w.get_object(pawn, "Base") == lift && w.get_bool(pawn, "bLockBase"));
+        CHECK_NEAR(w.get_vec(pawn, "Location").z - w.get_vec(lift, "Location").z, 93.2f, .05f);
+    }
+    CHECK_EQ(drops, 1);
+    CHECK_EQ(loads, 1);
+    CHECK_EQ(joins, 2);
+    CHECK_EQ(opens, 1);
+    CHECK_EQ(exits, 1);
+    std::printf("    lift hz=%d started=%d joined=%d maps=%zu\n", hz, started, joined, stream.loaded_levels().size());
+    CHECK(started >= 0 && std::abs(float(joined - started) / hz - 5.f) < .2f);
+    CHECK_NEAR(w.get_vec(lift, "Location").z - floor.z, 1680.f, .02f);
+    CHECK(!w.get_bool(pawn, "bLockBase") && w.get_bool(pawn, "bAllowMoveChange"));
+    CHECK(session.active_checkpoint() == "Office");
+    CHECK_EQ(stream.stats().requests, requests + 11);
+    CHECK_EQ(stream.stats().loaded, loaded + 11);
+    CHECK_EQ(stream.loaded_levels().size(), 19);
+    CHECK_EQ(session.scene.collision.size(), 19);
+    CHECK(stream.level_visible("Escape_Intro-Off_Aud"));
+    CHECK_EQ(std::count_if(session.changes.begin() + events, session.changes.end(),
+                           [](const auto& e) { return !e.loaded; }), 7);
+    const auto ticks = w.local_player()->ticks();
+    for (int i = 0; i < 60; ++i) {
+        CHECK(session.tick(pad));
+        const auto pos = w.get_vec(pawn, "Location");
+        const auto hit = session.scene.collision.trace(pos, {pos.x, pos.y, pos.z - 140}, {30, 30, 0});
+        CHECK(hit.actor == lift && hit.normal.z > .99f && w.get_byte(pawn, "Physics") == PHYS_Walking);
+    }
+    CHECK_EQ(w.local_player()->ticks(), ticks + 60);
+    CHECK_EQ(joins, 2);
+    CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
+    session.set_action_observer({});
+}
+
+// Cold cooks provide the expected source sets for each live arrival,
+// including the original Office images reused on reverse Continue.
+void traverse(int hz, bool cold) try {
+    const auto* data = std::getenv("ME_SP01_DATA");
+    const auto* plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    if (!data || !plain) {
+        std::puts("    SKIP Flight traversal requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN");
+        return;
+    }
+    const auto& chapter = *chapter_for_map("Escape_p");
+    const auto& initial = chapter.zones.at(cold ? 3 : 0);
+    const auto& office = chapter.zones.at(2);
+    const auto& after = chapter.zones.at(4);
+    Scratch scratch;
+    fs::create_directory(scratch.root / "plain");
+    Receipts receipts;
+    auto stage = [&](const Levels& zone, const Levels& rows, bool boot = false) {
+        MeRuntime cooker;
+        sp01::boot(cooker, data, plain, zone, "INT");
+        World world(cooker.linker, *cooker.vm);
+        instance_me_meshes(world);
+        std::string why;
+        if (!world.adopt_levels(zone, &why)) throw std::runtime_error(why);
+        prepare_collision_cook(world);
+        if (boot) return cook(cooker.linker, rows, scratch.root / "zone0");
+        cook(cooker.linker, rows, scratch.root / "zone2", &receipts);
+        for (const auto& name : rows) {
+            const auto file = name + ".upk";
+            fs::copy_file(fs::path(plain) / file, scratch.root / "plain" / file);
+        }
+    };
+    stage(initial, initial, true);
+    auto delta = [](const Levels& to, const Levels& from) {
+        Levels rows;
+        for (const auto& name : to)
+            if (std::find(from.begin(), from.end(), name) == from.end()) rows.push_back(name);
+        return rows;
+    };
+    auto returning = delta(office, after);
+    if (!cold)
+        for (const auto& name : delta(office, initial))
+            if (std::find(returning.begin(), returning.end(), name) == returning.end()) returning.push_back(name);
+    stage(office, returning);
+    if (!cold) stage(chapter.zones.at(3), {"Escape_Off-R1_Spt"});
+    stage(after, delta(after, chapter.zones.at(3)));
+    MeRuntime rt;
+    sp01::boot(rt, data, plain, initial, "INT");
+    sp01::Session session(rt);
+    session.prepare(initial, scratch.root.string());
+    auto& w = session.scene.world;
+    auto& stream = *session.streaming;
+    auto& lk = rt.linker;
+    const auto game = session.start();
+    if (!game.error.empty()) throw std::runtime_error(game.error);
+    PadSample pad;
+    pad.dt = 1.f / hz;
+    auto verify = [&](const std::string& name) {
+        LevelCollisionProviders providers;
+        for (size_t i = 0; i < lk.packages().size(); ++i)
+            if (lk.package_has_fields(i) && !lk.package_detached(lk.packages()[i]->name()))
+                providers.push_back(lk.packages()[i]->name());
+        LevelCollisionIdentity live;
+        std::string why;
+        if (!level_collision_identity(lk, name, "", &live, &why, nullptr, 3, false, &providers))
+            throw std::runtime_error(why);
+        CHECK(live.key == receipts.at(name).key && live.sources == receipts.at(name).sources);
+    };
+    if (!cold) {
+        ride(session, game, pad, hz);
+        verify("Escape_Off_Spt");
+        // Exercise the post-film exchange without requiring Office combat.
+        CHECK(w.kismet()->send_remote(names().make("Office_Checkpoint_Event"), game.pawn));
+        for (int i = 0; i < 30 && !stream.level_visible("Escape_Off-R1_Spt"); ++i) CHECK(session.tick(pad));
+    } else CHECK(session.tick(pad));
+    CHECK(session.active_checkpoint() == "Office_AfterCS");
+    CHECK(stream.level_visible("Escape_Off-R1_Spt"));
+    CHECK_EQ(stream.loaded_levels().size(), cold ? 17 : 19);
+    const std::string name = "Escape_Off_Spt";
+    auto* field = flight_export(lk, name, 1);
+    CHECK(field && field->is_field());
+    int unloads = 0, loads = 0, finished = 0;
+    session.set_action_observer([&](Object* op, int pin) {
+        if (op == map_export(w, 1440) && pin == 1) ++unloads;
+        if (op == map_export(w, 1441) && pin == 0) ++loads;
+        if (op == map_export(w, 1429)) ++finished;
+    });
+    const auto events = session.changes.size();
+    // Place Faith at the next checkpoint and dispatch the #2210 touch.
+    // Both the checkpoint and #1440 must come from the persistent graph.
+    w.set_vec(game.pawn, "Location", w.get_vec(map_export(w, 2068), "Location"));
+    w.kismet()->notify_touch(map_export(w, 2210), game.pawn, true);
+    for (int i = 0; i < 30 && !finished; ++i) CHECK(session.tick(pad));
+    session.set_action_observer({});
+    CHECK_EQ(unloads, 1);
+    CHECK_EQ(loads, 1);
+    CHECK_EQ(finished, 1);
+    CHECK(session.active_checkpoint() == "After_Office");
+    CHECK(lk.package_detached(name) && !stream.level_loaded(name));
+    CHECK(!session.scene.collision.level(name) && !session.scene.volumes.level(name));
+    CHECK(flight_export(lk, name, 1) == field && !flight_export(lk, name, 11083));
+    Levels drops;
+    for (size_t i = events; i < session.changes.size(); ++i)
+        if (!session.changes[i].loaded) drops.push_back(session.changes[i].package);
+    CHECK_EQ(drops.size(), cold ? 6 : 8);
+    Levels ordered;
+    const auto& group = chapter.unload_groups.at(1);
+    for (const auto& level : chapter.sublevels)
+        if (std::find(group.begin(), group.end(), level) != group.end() &&
+            (!cold || std::find(initial.begin(), initial.end(), level) != initial.end()))
+            ordered.push_back(level);
+    CHECK(drops == ordered);
+    CHECK_EQ(stream.loaded_levels().size(), 18);
+    CHECK_EQ(session.scene.collision.size(), after.size());
+    for (const auto& level : after) CHECK(session.scene.collision.level(level));
+    verify("Escape_R1_Spt");
+    std::string why;
+    if (!session.resume_checkpoint("Office", why)) throw std::runtime_error(why);
+    CHECK(session.active_checkpoint() == "Office");
+    CHECK(!lk.package_detached(name) && lk.package_detached("Escape_R1_Spt"));
+    CHECK(flight_export(lk, name, 1) == field && flight_export(lk, name, 11083));
+    CHECK_EQ(stream.loaded_levels().size(), office.size());
+    for (const auto& level : office) CHECK(session.scene.collision.level(level));
+    verify(name);
+    auto* listener = flight_export(lk, name, 11083);
+    const auto& events_after = w.kismet()->events();
+    CHECK_EQ(std::count(events_after.begin(), events_after.end(), listener), 1);
+    for (int i = 0; i < 60; ++i) CHECK(session.tick(pad));
+    CHECK_EQ(std::set<Object*>(w.actors().begin(), w.actors().end()).size(), w.actors().size());
+    CHECK(w.event_errors().empty() && rt.vm->missing_natives().empty());
+    CHECK(!stream.stats().failed && !stream.stats().tags_failed);
+    std::printf("    Flight %d Hz cold=%d departures=%zu reverse=%zu errors=%zu missing=%zu\n",
+                hz, int(cold), drops.size(), stream.loaded_levels().size(), w.event_errors().size(),
+                rt.vm->missing_natives().size());
+} catch (const std::exception& e) {
+    std::printf("    Flight traversal failed: %s\n", e.what());
+    CHECK(false);
+}
+
 enum class Restore { Cold, Resume, Hidden, Blocked };
 
 void live(const char* map, const char* point, int hz, int ticks, Restore mode = Restore::Cold) try {
@@ -659,7 +882,47 @@ void live(const char* map, const char* point, int hz, int ticks, Restore mode = 
     }
     CHECK(!session.resume_checkpoint("not_a_checkpoint", error));
     if (mode == Restore::Blocked) {
+        auto& stream = *session.streaming;
+        auto& lk = rt.linker;
+        const std::string name = "Stormdrain_All_SPT";
+        auto* defaults = lk.find_class("Engine.Pawn")->cdo;
+        Object* pinned = nullptr;
+        for (auto* actor : w.actors())
+            if (actor && actor->package && actor->package->name() == name) { pinned = actor; break; }
+        if (!pinned) throw std::runtime_error("missing Canals actor");
+        CHECK(stream.preflight_unload(name, error));
+        auto* owner = w.get_object(defaults, "Owner");
+        w.set_object(defaults, "Owner", pinned);
+        const auto revision = lk.binding_revision();
+        const auto actors = w.actors();
+        const auto changes = session.changes.size();
+        const auto loaded = stream.loaded_levels();
         CHECK(!session.resume_checkpoint(point, error));
+        CHECK(error.find("unsafe metadata reference") != std::string::npos);
+        CHECK(error.find(pinned->path()) != std::string::npos);
+        CHECK_EQ(lk.binding_revision(), revision);
+        CHECK(w.actors() == actors && !lk.package_detached(name));
+        CHECK_EQ(session.changes.size(), changes);
+        CHECK(stream.loaded_levels() == loaded && !stream.aborted());
+        CHECK(stream.state().plan().empty());
+        for (const auto& level : loaded) {
+            CHECK(session.scene.collision.level(level));
+            if (level != chapter.persistent) CHECK(stream.level_visible(level));
+        }
+        // The live planner must also reject the entire plan, including
+        // earlier ordinary siblings, before any hide/drop is published.
+        for (const auto& level : levels)
+            if (std::find(target.begin(), target.end(), level) == target.end())
+                CHECK(stream.release_request(level));
+        CHECK(!stream.state().plan().empty());
+        stream.tick(w.frame());
+        CHECK_EQ(lk.binding_revision(), revision);
+        CHECK(w.actors() == actors && !lk.package_detached(name));
+        CHECK_EQ(session.changes.size(), changes);
+        CHECK(stream.loaded_levels() == loaded && !stream.aborted());
+        for (const auto& level : loaded)
+            if (level != chapter.persistent) CHECK(stream.level_visible(level));
+        w.set_object(defaults, "Owner", owner);
         std::printf("    refused restore: %s\n", error.c_str());
         CHECK(error.find("unload") != std::string::npos && error.find("Stormdrain_All_SPT") != std::string::npos);
         CHECK(session.active_checkpoint() == "Canals");
@@ -678,6 +941,13 @@ void live(const char* map, const char* point, int hz, int ticks, Restore mode = 
         std::string why;
         if (!session.resume_checkpoint(NameTable::lower(point), why)) throw std::runtime_error(why);
         if (levels != target) CHECK(!session.changes.empty());
+        if (chapter.id == "SP02" && target != levels) {
+            CHECK(rt.linker.package_detached("Stormdrain_All_SPT"));
+            CHECK(!session.streaming->level_loaded("Stormdrain_All_SPT"));
+            CHECK(!session.scene.collision.level("Stormdrain_All_SPT"));
+            CHECK(!session.scene.volumes.level("Stormdrain_All_SPT"));
+            CHECK(session.streaming->level_visible("Stormdrain_Std"));
+        }
         if (mode == Restore::Hidden) CHECK(session.streaming->level_visible("Stormdrain_bac"));
         if (chapter.id == "SP01b" && target != levels) CHECK_EQ(session.scene.volumes.size(), 0);
         CHECK_EQ(session.scene.collision.size(), target.size());
@@ -751,6 +1021,9 @@ void live(const char* map, const char* point, int hz, int ticks, Restore mode = 
 }
 }  // namespace
 
+TEST(me_campaign_traverse_30) { traverse(30, false); }
+TEST(me_campaign_traverse_60) { traverse(60, false); }
+TEST(me_campaign_traverse_cold_e3) { traverse(60, true); }
 TEST(me_campaign_flight_start_30) { live("Escape_p", "Start", 30, 120); }
 TEST(me_campaign_exchange_fast_30) { exchange(Exchange::Fast, 30); }
 TEST(me_campaign_exchange_deferred_60) { exchange(Exchange::Deferred, 60); }
@@ -771,6 +1044,7 @@ TEST(me_campaign_flight_office) { live("Escape_p", "Office", 60, 60); }
 TEST(me_campaign_resume_office) { live("Escape_p", "Office", 60, 60, Restore::Resume); }
 TEST(me_campaign_resume_rpa_lower) { live("Escape_p", "RPA_Lower", 60, 60, Restore::Resume); }
 TEST(me_campaign_resume_hidden_level) { live("Stormdrain_p", "Canals_checkpoint_1", 60, 60, Restore::Hidden); }
+TEST(me_campaign_resume_container) { live("Stormdrain_p", "Container", 60, 60, Restore::Resume); }
 TEST(me_campaign_resume_blocked_unload) { live("Stormdrain_p", "Container", 60, 0, Restore::Blocked); }
 TEST(me_campaign_jacknife_canals_30) { live("Stormdrain_p", "Canals", 30, 120); }
 TEST(me_campaign_jacknife_canals_60) { live("Stormdrain_p", "Canals", 60, 120); }

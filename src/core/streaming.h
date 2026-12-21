@@ -241,7 +241,9 @@ public:
         return !updating_ && !draining_ && !committing_ && tickets_.empty() &&
                preloaded_.empty() && !queue_.busy() && callback_requests_.empty();
     }
-    // Only an exact, unload-only transition can share a final GC pass.
+    // Check an entire Continue before changing even its first request.
+    bool preflight_unload(const std::string& package, std::string& error) const;
+    // Only a complete unload-only transition can share a final GC pass.
     void set_unload_group(std::vector<std::string> packages) {
         unload_groups_.clear();
         unload_groups_.push_back(std::move(packages));
@@ -303,6 +305,7 @@ private:
         std::unique_ptr<Package> package;
     };
     ArrivalHooks arrivals_;
+    uint64_t arrival_revision_ = 0;
     std::vector<Ticket> tickets_;
     struct CallbackRequest {
         std::string name;
@@ -371,6 +374,7 @@ private:
         std::unordered_set<Object*> objects;
     };
     void unload_level(size_t index, Collection* batch);
+    void publish_unload(size_t index);
     void collect(Collection& batch);
     std::vector<std::vector<std::string>> unload_groups_;
     void apply_visibility(size_t index, bool visible);
