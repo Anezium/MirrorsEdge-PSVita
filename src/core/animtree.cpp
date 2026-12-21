@@ -1227,6 +1227,14 @@ struct AnimTreeRuntime::Impl {
     Property* owner_moves = nullptr;
     Property* owner_weapon = nullptr;
     Property* owner_controller = nullptr;
+    Class* player_controller = nullptr;
+    Property* pawn_controller = nullptr;
+    TickOffset<PropKind::Struct> actor_rotation;
+    Property* remote_view_yaw = nullptr;
+    Property* ladder_type = nullptr;
+    Property* climb_down_fast = nullptr;
+    Property* climb_left_hand = nullptr;
+    ClassField climb_turn_angle;
     Property* owner_anim_controller = nullptr;
     Property* owner_forward = nullptr;
     Property* old_movement = nullptr;
@@ -1595,6 +1603,15 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
         im->owner_moves = prop(im->owner, "Moves");
         im->owner_weapon = prop(im->owner, "MyWeapon");
         im->owner_controller = prop(im->owner, "myController");
+        im->player_controller = im->world->linker().find_class("Engine.PlayerController");
+        im->pawn_controller = prop(im->owner, "Controller");
+        // Both the pawn and its controller inherit Engine.Actor.Rotation.
+        im->actor_rotation = prop(im->owner, "Rotation");
+        im->remote_view_yaw = prop(im->owner, "RemoteViewYaw");
+        im->ladder_type = prop(im->owner, "LadderType");
+        im->climb_down_fast = prop(im->owner, "bClimbDownFast");
+        im->climb_left_hand = prop(im->owner, "bClimbLeftHand");
+        im->climb_turn_angle.resolve(array_object(read_array(im->owner, im->owner_moves), 21), "StartTurningAngle");
         im->owner_anim_controller = prop(im->owner, "myAnimationController");
         im->owner_forward = prop(im->owner, "bGoingForward");
         im->old_movement = prop(im->owner, "OldMovementState");
@@ -2007,17 +2024,16 @@ int td_child(AnimTreeRuntime::Impl* im, size_t ni) {
         // take priority over the two sets of hand and fast descent poses.
         auto* move = array_object(read_array(pawn, im->owner_moves), 21);
         if (!move) return -1;
-        auto& w = *im->world;
-        auto* pc = w.get_object(pawn, "Controller");
-        const int view = pc && pc->is_a(w.linker().find_class("Engine.PlayerController"))
-                             ? w.get_rot(pc, "Rotation").yaw : get_int(pawn, "RemoteViewYaw");
-        const int yaw = int16_t(uint32_t(view) - uint32_t(w.get_rot(pawn, "Rotation").yaw));
-        const int limit = get_int(move, "StartTurningAngle");
+        auto* pc = read_object(pawn, im->pawn_controller);
+        const int view = pc && pc->is_a(im->player_controller)
+                             ? im->actor_rotation.read(pc, Rot3{}).yaw : read_int(pawn, im->remote_view_yaw);
+        const int yaw = int16_t(uint32_t(view) - uint32_t(im->actor_rotation.read(pawn, Rot3{}).yaw));
+        const int limit = read_int(move, im->climb_turn_angle.resolve(move, "StartTurningAngle"));
         if (yaw > limit) return 7;
         if (yaw < -limit) return 6;
-        const int first = get_byte(pawn, "LadderType") == 1 ? 3 : 0;
-        if (get_bool(pawn, "bClimbDownFast")) return first + 2;
-        return first + (get_bool(pawn, "bClimbLeftHand") ? 0 : 1);
+        const int first = read_byte(pawn, im->ladder_type) == 1 ? 3 : 0;
+        if (read_bool(pawn, im->climb_down_fast)) return first + 2;
+        return first + (read_bool(pawn, im->climb_left_hand) ? 0 : 1);
     }
     case SelectorKind::TdBalanceWalk: {
         // GOG 0x012132b0. Only the two danger poses interrupt the
@@ -4174,7 +4190,7 @@ void AnimTreeRuntime::tick(float dt) {
         build_pose(impl_);
     }
     process_root_motion(impl_, dt);
-    if (impl_->td_training) {
+    if (impl_->td_training && impl_->world->is_live(impl_->owner)) {
         auto& w = *impl_->world;
         auto* pawn = impl_->owner;
         if (impl_->playback_yaw && w.get_byte(pawn, "MovementState") == 74) {

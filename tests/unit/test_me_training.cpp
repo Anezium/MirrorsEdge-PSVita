@@ -110,6 +110,7 @@ void combat_from_checkpoint(CombatRun run, int hz = 30) {
     bool watch_hit = false, watch_exit = false;
     Object* partner = nullptr;
     AnimTreeRuntime* tree = nullptr;
+    Object* focus_point = nullptr;
     int lowest_pitch = 0, focus_ticks = 0;
     float closest = 1.e6f, exit_distance = 0.f;
     int start_yaw = 0, exit_turn = 0;
@@ -135,6 +136,7 @@ void combat_from_checkpoint(CombatRun run, int hz = 30) {
                 auto* point = w.get_object(player, "CurrentForcedLookAtPoint");
                 if (point && w.get_object(point, "Base") == partner &&
                     w.get_name(point, "BaseBoneName") == names().make("Neck")) {
+                    focus_point = point;
                     ++focus_ticks;
                     BoneXform neck;
                     if (!tree->bone_transform(names().make("Neck"), 0, &neck.pos, &neck.rot))
@@ -290,6 +292,21 @@ void combat_from_checkpoint(CombatRun run, int hz = 30) {
     if (run == CombatRun::FirstPunch) {
         step(14, 0, 0);
         punch();
+        // Detaching with stale skeletal arguments must clear both fields
+        // even if the course already released the forced look.
+        auto* mesh = w.get_object(partner, "Mesh");
+        const Name neck = names().make("Neck");
+        if (!w.is_live(focus_point) || !mesh) throw std::runtime_error("missing look attachment");
+        CHECK(w.event_parms(focus_point, "SetBase", [&](Function* fn, uint8_t* args) {
+            auto* component = fn->find_prop(names().make("SkelComp"));
+            auto* bone = fn->find_prop(names().make("AttachName"));
+            if (!component || !bone) throw std::runtime_error("missing SetBase arguments");
+            put_object(args + component->offset, mesh);
+            std::memcpy(args + bone->offset, &neck, sizeof neck);
+        }, {}, true));
+        CHECK(!w.get_object(focus_point, "Base"));
+        CHECK(!apt::property(focus_point, "BaseSkelComponent").object());
+        CHECK(w.get_name(focus_point, "BaseBoneName").none());
         CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
         return;
     }

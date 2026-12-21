@@ -669,7 +669,8 @@ void n_SetOwner(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 
 static bool skeletal_base_frame(World& world, Object* base, Object* component,
                                 Name bone, BoneXform& frame) {
-    if (!component || component->outer != base || !world.vm().me_state) return false;
+    if (!world.is_live(base) || bone.none() || !component || component->outer != base || !world.vm().me_state)
+        return false;
     if (const auto* cast = world.vm().me_state->matinee_cast)
         if (const auto* binding = cast->find(component))
             return binding->bone_transform(world, bone, 0, frame);
@@ -682,6 +683,12 @@ void set_actor_base(World& world, Object* actor, Object* base, Object* skeletal_
     if (!world.is_live(actor)) return;
     const bool me_pawn = world.linker().profile() == GameProfile::MirrorsEdge && actor->is_a(world.pawn_class());
     if (me_pawn && world.get_bool(actor, "bLockBase")) return;
+    // AActor::SetBase (GOG 0x00b942dd..0x00b942f8) clears both skeletal
+    // references on detach, even if the caller supplied a component or bone.
+    if (!base) {
+        skeletal_component = nullptr;
+        bone = {};
+    }
     Object* previous = world.get_object(actor, "Base");
     if (previous == base && obj_ref(world, actor, "BaseSkelComponent") == skeletal_component &&
         world.get_name(actor, "BaseBoneName") == bone) return;

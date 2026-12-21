@@ -11,6 +11,7 @@
 #include "core/me_runtime.h"
 #include "core/me_world.h"
 #include "core/movement.h"
+#include "core/particle_source.h"
 #include "core/props.h"
 #include "test.h"
 
@@ -126,18 +127,27 @@ struct LadderRun {
         check_position(w.get_vec(pawn, "Velocity"), {});
     }
 
-    void check_pipe_pose() {
-        CHECK_EQ(w.get_byte(pawn, "LadderType"), 1);
-        const auto expected = names().make(w.get_bool(pawn, "bClimbLeftHand") ?
-                                           "PipeClimbUpLeftHandStill" : "PipeClimbUpRightHandStill");
-        for (auto* field : {"CustomFullBodyNode1p", "CustomFullBodyNode3p"}) {
+    void check_climb_pose(int child, const char* first, const char* third = nullptr) {
+        for (bool local : {true, false}) {
+            const char* field = local ? "CustomFullBodyNode1p" : "CustomFullBodyNode3p";
             auto* tree = animtree_runtime_for_object(w, w.get_object(pawn, field));
             if (!tree) throw std::runtime_error("missing climb tree");
+            CHECK(std::any_of(tree->nodes().begin(), tree->nodes().end(), [&](Object* node) {
+                return apt::is_a(node, "TdAnimNodeClimb") && tree->node_weight(node) > .99f &&
+                       apt::property(node, "ActiveChildIndex").as<int32_t>(PropKind::Int, -1) == child;
+            }));
+            const auto expected = names().make(local || !third ? first : third);
             CHECK(std::any_of(tree->nodes().begin(), tree->nodes().end(), [&](auto* leaf) {
                 return w.get_name(leaf, "AnimSeqName") == expected && w.get_object(leaf, "AnimSeq") &&
                        tree->node_weight(leaf) > .99f;
             }));
         }
+    }
+
+    void check_pipe_pose() {
+        CHECK_EQ(w.get_byte(pawn, "LadderType"), 1);
+        if (w.get_bool(pawn, "bClimbLeftHand")) check_climb_pose(3, "PipeClimbUpLeftHandStill");
+        else check_climb_pose(4, "PipeClimbUpRightHandStill");
     }
 
     void check_rung(Object* move, Vec3 rung) const {
@@ -268,6 +278,7 @@ TEST(me_ladder_sp00_pipe_chain) {
         t.play(20, {}, 21);
         t.play(20);
         t.mounted(pipe);
+        CHECK(!w.get_bool(t.pawn, "bClimbLeftHand"));
         t.check_pipe_pose();
         const float initial = t.pos().z;
         // The short pipe is out of reach from the bottom of the long one.
@@ -279,6 +290,7 @@ TEST(me_ladder_sp00_pipe_chain) {
         CHECK(t.pos().z > initial && t.pos().z < last.z);
         t.play(140, stick(0));
         t.mounted(pipe);
+        CHECK(w.get_bool(t.pawn, "bClimbLeftHand"));
         t.check_pipe_pose();
         t.check_rung(t.moves[21], last);
         t.check_contact("TdTutorialCheckpoint_89");
@@ -383,6 +395,7 @@ TEST(me_ladder_sp00_turn_and_jump_off) {
         t.play(14);
         const auto yaw = w.get_rot(t.pc, "Rotation").yaw - w.get_rot(t.pawn, "Rotation").yaw;
         CHECK(std::abs(int16_t(yaw)) > 16384);
+        t.check_climb_pose(6, "LadderClimbLookLeft", "HangTurnLeftIdle");
         // GetAimMode prevents a new step when looking back over a shoulder.
         t.play(8, stick(0));
         check_position(t.pos(), hold);
@@ -421,8 +434,16 @@ TEST(me_ladder_sp00_hard_catch_and_slide_to_ground) {
         t.play(40);
         t.mounted(pipe);
         const auto hold = t.pos();
+        // Look over the other shoulder, then face the pipe again before sliding.
+        t.play(20, stick(128, 0, 128, 255));
+        t.play(10);
+        t.check_climb_pose(7, "LadderClimbLookRight", "HangTurnRightIdle");
+        t.play(20, stick(128, 0, 128, 0));
+        t.play(10);
+        t.check_pipe_pose();
         t.play(8, stick(255));
         CHECK(w.get_bool(t.pawn, "bClimbDownFast"));
+        t.check_climb_pose(5, "PipeClimbDownFast");
         t.play(64, stick(255), 1);
         t.play(15);
         t.released();
@@ -446,6 +467,7 @@ TEST(me_ladder_sp00_ladder_top_and_descent) {
         t.play(65, {}, 21);
         t.play(16);
         t.mounted(ladder);
+        t.check_climb_pose(0, "LadderClimbUpLeftHandStill");
         const float initial = t.pos().z;
         CHECK(initial < top.z);
         // Partial deflection plays the ascent clip backwards, one rung at a time.
@@ -457,6 +479,7 @@ TEST(me_ladder_sp00_ladder_top_and_descent) {
         t.play(1, stick(239));
         CHECK(w.get_float(node, "CurrentTime") < anim_time);
         t.play(20);
+        t.check_climb_pose(1, "LadderClimbUpRightHandStill");
         const float slow = t.pos().z;
         const int from = query<int>(w, ladder, "GetClosestStep", initial);
         const int to = query<int>(w, ladder, "GetClosestStep", slow);
@@ -464,6 +487,7 @@ TEST(me_ladder_sp00_ladder_top_and_descent) {
         t.check_rung(t.moves[21], query<Vec3>(w, ladder, "GetLadderLocation", to));
         t.play(14, stick(255));
         CHECK(w.get_bool(t.pawn, "bClimbDownFast") && w.get_byte(t.pc, "bIgnoreLookInput"));
+        t.check_climb_pose(2, "LadderClimbDownFast");
         CHECK(w.get_vec(t.pawn, "Velocity").z < -100);
         t.play(30);
         CHECK(!w.get_bool(t.pawn, "bClimbDownFast") && !w.get_byte(t.pc, "bIgnoreLookInput"));
