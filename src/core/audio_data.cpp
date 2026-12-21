@@ -1221,7 +1221,15 @@ struct LiveCapture {
             n.parent = parent;
             n.wave_package = cue->package + (package->summary().is_me() ? "_LOC" : "_LOC_INT");
             n.path = n.wave_object = path;
-            if (!resolve(n)) return -1;
+            if (!resolve(n)) {
+                // Standalone ME voice imports (e.g. the static TV spot)
+                // use their original package, not the map's LOC namespace.
+                const auto dot = path.find('.');
+                if (!package->summary().is_me() || dot == path.npos) return -1;
+                n.wave_package = path.substr(0, dot);
+                n.wave_object = path.substr(dot + 1);
+                if (!resolve(n)) return -1;
+            }
             ++cue->node_classes[n.cls];
             cue->max_depth = std::max(cue->max_depth, depth);
             cue->nodes.push_back(std::move(n));
