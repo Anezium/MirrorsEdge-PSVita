@@ -127,16 +127,22 @@ struct SlideReplay {
             lower.resize(cast.parts[0].vertices.size());
             npc.resize(cast.npcs[0].vertices.size());
         }
-        const float standing = eye();
+        // Pawn heights from the PC recording (sp00_buttons: crouch_settle,
+        // crouch_down, crouch_up). Standing up leaves the pawn 2.15 lower
+        // until it walks, and the eye follows it.
+        auto height = [&] { return w.get_vec(pawn, "Location").z; };
+        const float standing = eye(), floor = height();
         hold(hz / 2, MeL2);
         CHECK_EQ(move(), 15);
+        CHECK_NEAR(height(), floor - 29.f, .01f);
         CHECK(eye() < standing - 40.f);
         advancing("CrouchStill", MeL2, 128);
         hold(1);
         auto* camera = w.get_object(pawn, "CustomCameraNode");
         CHECK(tree->played_animation(camera) == names().make("CrouchIntoStand"));
         hold(hz / 2);
-        CHECK_NEAR(eye(), standing, 3.f);
+        CHECK_NEAR(height(), floor - 2.15f, .01f);
+        CHECK_NEAR(eye(), standing - 2.15f, 1.5f);
         CHECK(session.press_hud(MeHudKey::Select) == MeHudAction::Objectives);
         CHECK(session.press_hud(MeHudKey::Select) == MeHudAction::Resume);
         hold(hz / 2);
