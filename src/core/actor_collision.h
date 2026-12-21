@@ -89,8 +89,8 @@ bool actor_component_line_hit(World& world, Object* actor, Object* component,
 bool shapes_overlap(const ActorShape& a, const ActorShape& b);
 const char* actor_shape_kind_name(ActorShape::Kind kind);
 
-// Remove reflected volume pairs and forget runtime state without dispatching
-// gameplay callbacks during teardown.
+// Forget runtime state without gameplay callbacks. Only unlink reflected
+// pairs whose owning linker generation is still current at teardown.
 void actor_collision_reset();
 // Signals a write to a property the motion-candidate exclusions read
 // (CollideActors, bWorldGeometry, CollisionComponent). Rebuild on the next query.

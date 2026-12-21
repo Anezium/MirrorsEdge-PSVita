@@ -35,7 +35,16 @@ void pair_count(Object* a, Object* b, int expected) {
     CHECK_EQ(contacts(b, a), expected);
 }
 
-int entries, exits, hits;
+int entries, exits, hits, volume_entries;
+
+// Tutorial checkpoints can publish Touching without a collision pass.
+void reflect_contact(World& w, Object* actor, Object* other) {
+    auto* field = w.prop_of(actor, "Touching");
+    auto& array = *reinterpret_cast<ScriptArray*>(actor->props + field->offset);
+    CHECK_EQ(array.num, 0);
+    array_resize(array, 1, sizeof(Object*));
+    std::memcpy(array.data, &other, sizeof other);
+}
 
 void touch(Vm& vm, Frame& frame, Object* volume, uint8_t*) {
     auto* other = vm.get_object(frame);
@@ -89,7 +98,7 @@ void timer_pop(Vm& vm, Frame& frame, Object* volume, uint8_t*) {
     vm.native_of(fn)(vm, iterator, volume, nullptr);
 }
 
-void synthetic(TouchBroadphaseMode mode) {
+void synthetic(TouchBroadphaseMode mode, bool teardown = false) {
     amrtest::Pkg e, level;
     auto vec = e.add_struct("Vector", {e.floatp, e.floatp, e.floatp});
     auto inner = e.add_prop(0, "TouchingInner", e.objp);
@@ -108,7 +117,8 @@ void synthetic(TouchBroadphaseMode mode) {
     e.add_class("VolumeTimer", actor, {}, {});
     e.add_class("Pawn", actor, {}, {});
     e.add_class("WorldInfo", actor, {}, {});
-    auto base = e.add_class("Volume", actor, {}, {});
+    auto base = e.add_class("Volume", actor, {}, {
+        {"ActorEnteredVolume", {{"Other", e.objp, CPF_Parm}}}});
     e.add_class("ScriptVolume", base, {}, {{"Touch", {{"Other", e.objp, CPF_Parm}}}});
     e.add_class("PhysicsVolume", base, {{"bPainCausing", e.boolp}, {"bPhysicsOnContact", e.boolp}},
         {{"Touch", {{"Other", e.objp, CPF_Parm}}}, {"UnTouch", {{"Other", e.objp, CPF_Parm}}},
@@ -129,6 +139,11 @@ void synthetic(TouchBroadphaseMode mode) {
     vm.register_core_natives();
     w.register_natives();
     register_engine_actor_natives(vm, w);
+    CHECK(vm.register_native("Engine.Volume.ActorEnteredVolume", [](Vm& v, Frame& f, Object*, uint8_t*) {
+        v.get_object(f);
+        v.finish(f);
+        ++volume_entries;
+    }));
     CHECK(vm.register_native("Engine.PhysicsVolume.Probe", [](Vm& v, Frame& f, Object*, uint8_t*) {
         v.finish(f);
         ++hits;
@@ -150,7 +165,7 @@ void synthetic(TouchBroadphaseMode mode) {
         w.set_float(a, "CollisionHeight", 20);
         w.set_bool(a, "bCollideActors", true);
     }
-    entries = exits = hits = 0;
+    entries = exits = hits = volume_entries = 0;
     auto tick = [&] { tick_actor_collision(w, pawn); };
     auto* timer = lk.find("Chapter1_L1_P.Clock");
     w.set_timer(timer, 1.f, true, names().make("TimerPop"), vol);
@@ -158,6 +173,8 @@ void synthetic(TouchBroadphaseMode mode) {
     auto pop = [&] { for (int i = 0; i < 8; ++i) CHECK(w.tick(.125f)); };
     tick();
     pair_count(pawn, vol, 1);
+    CHECK_EQ(volume_entries, 1);
+    if (teardown) return; // Leave the active pair for the overlapping-world test.
     pop();
     CHECK_EQ(hits, 0);
     w.set_bool(vol, "bPainCausing", true);
@@ -218,6 +235,61 @@ void synthetic(TouchBroadphaseMode mode) {
     actor_collision_forget_objects({pawn});
     pair_count(pawn, vol, 0);
     CHECK(actor_contacts(w, pawn).volumes.empty());
+
+    // Neither endpoint has a tracked pair. Both operations must still
+    // remove both array entries, and a second cleanup must be silent.
+    w.set_vec(pawn, "Location", {50, 0, 0});
+    for (bool refresh : {false, true}) {
+        reflect_contact(w, pawn, vol);
+        reflect_contact(w, vol, pawn);
+        const int before = exits;
+        for (int i = 0; i < 2; ++i) {
+            if (refresh) actor_refresh_destination_touches(w, pawn);
+            else actor_clear_collision_touches(w, vol);
+        }
+        pair_count(pawn, vol, 0);
+        CHECK_EQ(exits, before + 1);
+        CHECK(actor_contacts(w, pawn).volumes.empty());
+    }
+
+    w.set_vec(pawn, "Location", {});
+    tick();
+    pair_count(pawn, vol, 1);
+    const int entered = volume_entries;
+    for (bool refresh : {true, false}) {
+        const int before = exits;
+        w.set_bool(vol, "bCollideActors", false);
+        if (refresh) actor_refresh_destination_touches(w, pawn);
+        else actor_clear_collision_touches(w, pawn);
+        pair_count(pawn, vol, 0);
+        CHECK(actor_contacts(w, pawn).volumes == std::vector<Object*>{vol});
+        tick();
+        CHECK_EQ(exits, before + 1);
+        CHECK_EQ(volume_entries, entered);
+        // A tracked geometric overlap can also have a script-only pair.
+        reflect_contact(w, pawn, vol);
+        reflect_contact(w, vol, pawn);
+        if (refresh) actor_refresh_destination_touches(w, pawn);
+        else actor_clear_collision_touches(w, vol);
+        pair_count(pawn, vol, 0);
+        CHECK_EQ(exits, before + 2);
+        w.set_bool(vol, "bCollideActors", true);
+        tick();
+        pair_count(pawn, vol, 1);
+        CHECK_EQ(volume_entries, entered);
+    }
+
+    // Reset owns only the contact it published, not the independently
+    // reflected checkpoint pair on a disabled overlap.
+    w.set_bool(vol, "bCollideActors", false);
+    tick();
+    reflect_contact(w, pawn, vol);
+    reflect_contact(w, vol, pawn);
+    actor_collision_reset();
+    pair_count(pawn, vol, 1);
+    actor_collision_bind(lk);
+    actor_clear_collision_touches(w, pawn);
+    pair_count(pawn, vol, 0);
 
     // A non-physics subclass can implement its own Touch without being a trigger.
     auto* scripted = lk.find("Chapter1_L1_P.ScriptOnly");
@@ -421,6 +493,18 @@ void edge(const std::string& data, const std::string& root, bool pt2) {
 
 TEST(test_me_pain_synthetic) {
     for (auto mode : {TouchBroadphaseMode::Off, TouchBroadphaseMode::Check}) synthetic(mode);
+}
+
+TEST(test_me_pain_reset_after_linker_destruction) {
+    // World teardown resets collision only for the last world. Keep another
+    // one alive so that the tracked objects are freed before explicit reset.
+    Linker keeper;
+    Vm vm(keeper);
+    World world(keeper, vm);
+    const auto generation = linker_generation();
+    synthetic(TouchBroadphaseMode::On, true);
+    CHECK(linker_generation() != generation);
+    actor_collision_reset();
 }
 
 TEST(test_me_pain_flight) {

@@ -323,7 +323,27 @@ std::map<Object*, std::set<Object*>> g_touching;  // pawn -> actors it touches
 // A geometric overlap can survive SetCollision(false). Keep the reciprocal
 // Touching state in the same node so a held contact needs no array scan.
 using VolumeSet = std::map<Object*, bool>;
-std::map<Object*, VolumeSet> g_volumes;
+struct PawnVolumes {
+    uint64_t generation = 0;
+    uint32_t world = 0;
+    VolumeSet inside;
+};
+std::map<Object*, PawnVolumes> g_volumes;
+uint64_t g_volumes_generation = 0;
+
+VolumeSet& tracked_volumes(World& w, Object* pawn) {
+    auto& owner = g_volumes[pawn];
+    // Streaming can advance the linker generation while the pawn survives.
+    // A write in a different world must not revalidate a dead world's pairs,
+    // even if its pawn's address was reused.
+    if (owner.world != w.generation()) {
+        owner.inside.clear();
+        owner.world = w.generation();
+    }
+    owner.generation = g_volumes_generation = linker_generation();
+    return owner.inside;
+}
+
 std::map<Object*, ActorShape, std::less<>> g_volume_shapes;    // static volume primitives
 uint64_t g_volume_shape_generation = 0;           // bumped when a cached shape is dropped
 uint64_t g_touch_epoch = 0;
@@ -354,14 +374,14 @@ void touching_add(Object* a, Object* b) {
                 sizeof b);
 }
 
-void touching_remove(Object* a, Object* b) {
-    if (!a || !b || !a->props) return;
+bool touching_remove(Object* a, Object* b) {
+    if (!a || !b || !a->props) return false;
     Property* p = own_prop(a, Touching);
-    if (!p || p->pk != PropKind::Array) return;
+    if (!p || p->pk != PropKind::Array) return false;
     Property* inner = prop_inner(p);
     const int32_t es = inner ? prop_element_stride(inner) : 0;
     auto* arr = reinterpret_cast<ScriptArray*>(a->props + p->offset);
-    if (!inner || es <= 0 || !arr->data) return;
+    if (!inner || es <= 0 || !arr->data) return false;
     for (int32_t i = 0; i < arr->num; ++i) {
         Object* v = nullptr;
         std::memcpy(&v, static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es), sizeof v);
@@ -372,8 +392,9 @@ void touching_remove(Object* a, Object* b) {
                          static_cast<uint8_t*>(arr->data) + size_t(i + 1) * size_t(es),
                          size_t(left) * size_t(es));
         array_resize(*arr, arr->num - 1, es);
-        return;
+        return true;
     }
+    return false;
 }
 
 void fill_object(Function* fn, uint8_t* parms, const char* name, Object* value) {
@@ -444,7 +465,7 @@ bool is_level_streaming_volume(Object* o) {
 bool is_volume(Object* o) { return has_class(o, g_volume_class); }
 
 void volume_begin(World& w, Object* pawn, Object* vol, Vec3 normal) {
-    auto& inside = g_volumes[pawn];
+    auto& inside = tracked_volumes(w, pawn);
     bool& paired = inside[vol];
     if (paired) return;
     paired = true; // Publish before Touch can cause a nested refresh.
@@ -453,23 +474,29 @@ void volume_begin(World& w, Object* pawn, Object* vol, Vec3 normal) {
     send_touch(w, vol, pawn, normal, "Touch");
     auto owner = g_volumes.find(pawn);
     if (owner == g_volumes.end()) return;
-    auto it = owner->second.find(vol);
-    if (it != owner->second.end() && it->second) notify_kismet(w, vol, pawn, true);
+    auto it = owner->second.inside.find(vol);
+    if (it != owner->second.inside.end() && it->second) notify_kismet(w, vol, pawn, true);
 }
 
 // End the pair that actually began, even if a script has disabled collision.
-void volume_end(World& w, Object* pawn, Object* vol, bool leave = true) {
+void volume_end(World& w, Object* pawn, Object* vol, bool leave = true, bool force = false) {
+    bool paired = false;
     const auto owner = g_volumes.find(pawn);
-    if (owner == g_volumes.end()) return;
-    auto& inside = owner->second;
-    auto it = inside.find(vol);
-    if (it == inside.end()) return;
-    const bool paired = it->second;
-    if (leave) inside.erase(it);
-    else it->second = false;
-    if (!paired) return;
-    touching_remove(pawn, vol);
-    touching_remove(vol, pawn);
+    if (owner != g_volumes.end() && owner->second.world == w.generation()) {
+        auto& inside = owner->second.inside;
+        if (auto it = inside.find(vol); it != inside.end()) {
+            owner->second.generation = g_volumes_generation = linker_generation();
+            paired = it->second;
+            if (leave) inside.erase(it);
+            else it->second = false;
+        }
+    }
+    // Checkpoint scripts can write Touching directly. A destination snapshot
+    // may also be stale after a nested UnTouch, so check both live arrays.
+    if (!paired && !force) return;
+    const bool removed_pawn = touching_remove(pawn, vol);
+    const bool removed_volume = touching_remove(vol, pawn);
+    if (!paired && !removed_pawn && !removed_volume) return;
     send_touch(w, vol, pawn, {}, "UnTouch");
     notify_kismet(w, vol, pawn, false);
 }
@@ -1863,11 +1890,16 @@ bool shapes_overlap(const ActorShape& a, const ActorShape& b) {
 
 void actor_collision_reset() {
     ++g_touch_epoch;
-    for (const auto& entry : g_volumes)
-        for (const auto& pair : entry.second) {
-            touching_remove(entry.first, pair.first);
-            touching_remove(pair.first, entry.first);
+    if (g_volumes_generation == linker_generation()) {
+        for (const auto& [pawn, owner] : g_volumes) {
+            if (owner.generation != g_volumes_generation) continue;
+            for (const auto& [vol, paired] : owner.inside) {
+                if (!paired) continue;
+                touching_remove(pawn, vol);
+                touching_remove(vol, pawn);
+            }
         }
+    }
     clear_collision_classes();
     g_touching.clear();
     g_volumes.clear();
@@ -2130,8 +2162,8 @@ PawnContacts actor_contacts(World& w, Object* pawn) {
     if (auto it = g_touching.find(pawn); it != g_touching.end())
         for (auto* object : it->second)
             if (w.is_live(object)) out.touching.push_back(object);
-    if (auto it = g_volumes.find(pawn); it != g_volumes.end())
-        for (const auto& entry : it->second)
+    if (auto it = g_volumes.find(pawn); it != g_volumes.end() && it->second.world == w.generation())
+        for (const auto& entry : it->second.inside)
             if (w.is_live(entry.first)) out.volumes.push_back(entry.first);
     out.physics_volume = w.get_object(pawn, "PhysicsVolume");
     return out;
@@ -2154,7 +2186,7 @@ void restore_actor_contacts(World& w, Object* pawn, const PawnContacts& saved) {
         return object && object->is_a(w.actor_class()) && w.is_live(object);
     };
     auto& touching = g_touching[pawn];
-    auto& volumes = g_volumes[pawn];
+    auto& volumes = tracked_volumes(w, pawn);
     touching.clear();
     volumes.clear();
     for (auto* other : saved.touching) if (other != pawn && live_actor(other)) {
@@ -2223,7 +2255,7 @@ void tick_actor_collision(World& w, Object* pawn) {
     }
 
     // 2. Volumes: ActorEnteredVolume/ActorLeavingVolume and PhysicsVolume.
-    auto& inside = g_volumes[pawn];
+    auto& inside = tracked_volumes(w, pawn);
     Scratch<Object*> now_buffer;
     std::vector<Object*>& now = now_buffer.get();
     if (index) volume_pass(w, pawn, inside, now, IndexCursor(w, pawn, ps, true, touching, index));
@@ -2275,7 +2307,8 @@ static bool brush_hull_overlap(const Object* volume, const ActorShape& shape, bo
         valid = true;
         bool inside = true;
         float enter = 0, leave = 1;
-        float depth = std::numeric_limits<float>::max();
+        float depth = 0.f;
+        bool have_depth = false;
         Vec3 face{};
         for (int32_t i = 0; i < planes.array().num; ++i) {
             struct Plane { float w, x, y, z; };
@@ -2305,13 +2338,17 @@ static bool brush_hull_overlap(const Object* volume, const ActorShape& shape, bo
                 // Inverse-transpose scaling changes the plane length. Compare
                 // penetration in world units and return the outward unit normal.
                 const float length = detmath::sqrt(n.x*n.x + n.y*n.y + n.z*n.z);
-                if (length > kTiny && support - distance < depth * length) {
-                    depth = (support - distance) / length;
-                    face = vmul(n, 1.f / length);
+                if (length > kTiny) {
+                    const float penetration = (support - distance) / length;
+                    if (!have_depth || penetration < depth) {
+                        have_depth = true;
+                        depth = penetration;
+                        face = vmul(n, 1.f / length);
+                    }
                 }
             }
         }
-        if (inside && normal && depth < std::numeric_limits<float>::max()) *normal = face;
+        if (inside && normal && have_depth) *normal = face;
         if (inside && time) *time = std::min(*time,enter);
         else if (inside) return true;
     }
@@ -2493,8 +2530,8 @@ void actor_clear_collision_touches(World& world, Object* actor) {
         if (!still_touching) continue;  // A nested UnTouch already ended this pair.
         if (is_volume(other) || is_volume(actor)) {
             // Physical membership is independent of the collision toggle.
-            if (is_volume(other)) volume_end(world, actor, other, false);
-            else volume_end(world, other, actor, false);
+            if (is_volume(other)) volume_end(world, actor, other, false, true);
+            else volume_end(world, other, actor, false, true);
             continue;
         }
         if (auto it = g_touching.find(other); it != g_touching.end()) it->second.erase(actor);
@@ -2557,7 +2594,7 @@ void actor_refresh_destination_touches(World& world, Object* actor) {
         if (is_volume(other) || is_volume(actor)) {
             Object* vol = is_volume(other) ? other : actor;
             Object* pawn = vol == actor ? other : actor;
-            volume_end(world, pawn, vol);
+            volume_end(world, pawn, vol, !volume_encompasses(world, vol, pawn), true);
         } else touch_end(world, actor, other, shape, actor_shape(world, other));
     }
 }
@@ -3138,8 +3175,9 @@ void actor_collision_remove(World& world, const std::unordered_set<Object*>& rem
         if (removed.count(it->first)) it = g_touching.erase(it); else ++it;
     const auto volumes = g_volumes;
     for (const auto& kv : volumes) {
+        if (kv.second.world != world.generation()) continue;
         Object* pawn = kv.first;
-        for (const auto& entry : kv.second) {
+        for (const auto& entry : kv.second.inside) {
             Object* vol = entry.first;
             if (!removed.count(pawn) && !removed.count(vol)) continue;
             world.event_parms(vol, "ActorLeavingVolume", [&](Function* fn, uint8_t* p) {
@@ -3177,11 +3215,13 @@ void actor_collision_forget_objects(const std::unordered_set<Object*>& removed) 
     prune_pairs(g_touching);
     for (auto it = g_volumes.begin(); it != g_volumes.end(); ) {
         const bool drop = removed.count(it->first);
-        auto& inside = it->second;
+        auto& inside = it->second.inside;
         for (auto pair = inside.begin(); pair != inside.end(); ) {
             if (drop || removed.count(pair->first)) {
-                touching_remove(it->first, pair->first);
-                touching_remove(pair->first, it->first);
+                if (pair->second && it->second.generation == linker_generation()) {
+                    touching_remove(it->first, pair->first);
+                    touching_remove(pair->first, it->first);
+                }
                 pair = inside.erase(pair);
             } else ++pair;
         }
