@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "core/checkpoint_store.h"
 #include "core/instance.h"
 #include "core/collision.h"
 #include "core/kismet.h"
@@ -947,7 +948,7 @@ bool load_event_engine(Fixture& f, bool synthetic = false) {
     e.add_class("SeqEvent_RemoteEvent", event, {{"EventName", e.namep}}, {});
     e.add_class("SeqVar_Bool", var, {{"bValue", e.intp}}, {});
     e.add_class("SeqAct_SetBool", action, {{"DefaultValue", e.boolp}}, {});
-    e.add_class("SeqAct_Interp", latent,
+    const auto interp = e.add_class("SeqAct_Interp", latent,
         {{"Position", e.floatp}, {"PlayRate", e.floatp}, {"bLooping", e.boolp},
          {"bIsPlaying", e.boolp}, {"bPaused", e.boolp}, {"bReversePlayback", e.boolp}}, {});
     e.add_class("InterpData", var, {{"InterpLength", e.floatp}, {"InterpGroups", e.arrp, 0, objects}}, {});
@@ -963,7 +964,7 @@ bool load_event_engine(Fixture& f, bool synthetic = false) {
         {array_of("CutTrack", cut), {"bDisableTrack", e.boolp}}, {});
     const auto vec = e.add_named_struct("Vector", {{"X", e.floatp}, {"Y", e.floatp}, {"Z", e.floatp}});
     const auto actor = e.add_class("Actor", object,
-        {{"Location", e.structp, 0, vec}, {"bDeleteMe", e.boolp}}, {});
+        {{"Location", e.structp, 0, vec}, {"bDeleteMe", e.boolp}, {"bHidden", e.boolp}}, {});
     e.add_class("CameraActor", actor, {}, {});
     const auto skeletal = e.add_class("SkeletalMeshActor", actor, {{"SkeletalMeshComponent", e.objp}}, {});
     e.add_class("SkeletalMeshActorMAT", skeletal, {}, {});
@@ -975,11 +976,56 @@ bool load_event_engine(Fixture& f, bool synthetic = false) {
     e.add_class("InterpTrackEvent", object,
         {array_of("EventTrack", key), {"bFireEventsWhenForwards", e.boolp},
          {"bFireEventsWhenBackwards", e.boolp}, {"bFireEventsWhenJumpingForwards", e.boolp}}, {});
+    if (synthetic) {
+        const auto visibility = e.add_named_struct("VisibilityKey", {{"Time", e.floatp}, {"Action", e.bytep}});
+        const auto track = e.add_class("InterpTrackVisibility", object, {array_of("VisibilityTrack", visibility)}, {});
+        const auto anim = e.add_named_struct("AnimKey", {{"AnimSeqName", e.namep}});
+        e.add_class("InterpTrackAnimControl", object, {array_of("AnimSeqs", anim)}, {});
+        // Stable export paths for checkpoint lookup and level discovery.
+        auto add_export = [&](int32_t cls, const char* name) {
+            const auto idx = e.new_export(cls, 0, name);
+            auto& data = e.b.body(idx);
+            data.i32(0);
+            e.b.put_name(data, "None");
+            return idx;
+        };
+        add_export(track, "SharedVisibility");
+        add_export(interp, "CastAction");
+        add_export(skeletal, "CastActor");
+        const auto mesh_class = e.add_class("SkeletalMesh", object, {}, {});
+        const auto mesh = add_export(mesh_class, "CastMesh");
+        // A little-endian v536 tagged property and one-bone native bind pose
+        // after the synthetic v690 shell's tag terminator.
+        auto& body = e.b.body(mesh);
+        auto word = [&](uint32_t v) {
+            for (int k = 0; k < 32; k += 8) body.u8(uint8_t(v >> k));
+        };
+        auto fname = [&](const char* n) { word(e.b.name(n)); word(0); };
+        fname("Version"); fname("IntProperty"); word(4); word(0); word(1); fname("None");
+        word(1); // UV sets
+        for (int i = 0; i < 7; ++i) word(0); // bounds
+        word(1); word(0); // one material
+        for (int i = 0; i < 6; ++i) word(0); // origin and rotation
+        word(1); fname("Root"); word(0);
+        word(0); word(0); word(0); word(0x3f800000); // identity quaternion
+        for (int i = 0; i < 6; ++i) word(0); // translation, children, parent, flags
+        word(1); // depth
+    }
     auto engine = Package::load("Engine", e.b.build(), nullptr);
     if (!engine || !f.load({}, std::move(engine))) return false;
     CHECK(f.lk.errors().empty());
     CHECK_EQ(f.inst.failures, 0);
     return true;
+}
+
+bool load_cast_engine(Fixture& f) {
+    if (!load_event_engine(f, true)) return false;
+    // The test builder emits reflection metadata in v690 format. Switch to
+    // ME dispatch only after linking and instantiating the synthetic classes.
+    auto& summary = const_cast<PackageSummary&>(f.lk.packages().front()->summary());
+    summary.version = 536;
+    summary.licensee = 43;
+    return f.lk.profile() == GameProfile::MirrorsEdge;
 }
 
 Object* boundary_event_track(Fixture& f, Rig& r, const std::vector<float>& times,
@@ -1571,6 +1617,145 @@ TEST(matinee_me_ordinary_and_derived_connectors_keep_mat_primary) {
     auto* mat = b.make("Engine.SkeletalMeshActorMAT", nullptr, "Primary");
     Builder::variable(r.interp, 4, "Cast", mat);
     CHECK(me_group_actors(r.interp).at("cast") == std::vector<Object*>({mat, ordinary, derived}));
+}
+
+TEST(matinee_me_shared_track_checkpoint_and_unload) {
+    Fixture f;
+    if (!load_cast_engine(f)) { CHECK(false); return; }
+    auto b = f.builder();
+    auto r = make_rig(f, "Cast");
+    auto* a = b.make("Engine.SkeletalMeshActor", nullptr, "Primary");
+    auto* other = b.make("Engine.TdPedSkeletalMeshActor", nullptr, "Other");
+    auto* visibility = f.lk.find("Engine.SharedVisibility");
+    auto* anim = b.make("Engine.InterpTrackAnimControl", r.group, "Channel");
+    CHECK(a && other && visibility && anim);
+    if (!a || !other || !visibility || !anim) return;
+    Builder::variable(r.interp, 1, "Cast", a);
+    Builder::variable(r.interp, 2, "CAST", other);
+    Builder::named_key(visibility, "VisibilityTrack", "None", .1f, "None");
+    Builder::named_key(anim, "AnimSeqs", "AnimSeqName", 0.f, "Walk");
+    Builder::add_object(r.group, "InterpTracks", visibility);
+    Builder::add_object(r.group, "InterpTracks", anim);
+    auto* m = f.matinee();
+    m->register_anim_channel(a);
+    m->register_anim_channel(other);
+    f.world->set_vec(a, "Location", {10, 0, 0});
+    f.world->set_vec(other, "Location", {20, 0, 0});
+    Builder::set_bool(other, "bHidden", true);
+    m->activate(r.interp, 0);
+    Builder::set_bool(other, "bHidden", false);
+    m->set_position(r.interp, .25f, false);
+    float position = 0;
+    for (auto* actor : {a, other}) {
+        CHECK(f.world->get_bool(actor, "bHidden"));
+        CHECK(m->anim_control(actor, position) == anim);
+        CHECK(near(position, .25f));
+        f.world->set_vec(actor, "Location", {99, 0, 0});
+    }
+    CheckpointWriter saved;
+    m->checkpoint_capture(r.interp, saved);
+    m->checkpoint_clear();
+    CheckpointReader reader{saved.bytes};
+    m->checkpoint_restore(r.interp, reader);
+    reader.end();
+    CheckpointWriter roundtrip;
+    m->checkpoint_capture(r.interp, roundtrip);
+    CHECK(saved.bytes == roundtrip.bytes);
+    m->remove_level({anim});
+    CHECK(!m->anim_control(a, position) && !m->anim_control(other, position));
+    CheckpointWriter cleared;
+    m->checkpoint_capture(r.interp, cleared);
+    CHECK(cleared.bytes == CheckpointBytes{0});
+}
+
+TEST(matinee_me_helper_skips_missing_clip_and_cast_drops_level) {
+    Fixture f;
+    if (!load_cast_engine(f)) { CHECK(false); return; }
+    auto b = f.builder();
+    auto* actor = f.lk.find("Engine.CastActor");
+    auto* op = f.lk.find("Engine.CastAction");
+    auto* mesh = f.lk.find("Engine.CastMesh");
+    CHECK(actor && op && mesh);
+    if (!actor || !op || !mesh) return;
+    auto* component = b.make("Engine.SkeletalMeshComponent", actor, "Component");
+    auto* transparent = b.make("Engine.Actor", nullptr, "M_Transparent");
+    auto r = make_rig(f, "Cast");
+    Builder::variable(op, 0, "Data", r.data);
+    Builder::variable(op, 1, "Cast", actor);
+    f.world->set_object(component, "SkeletalMesh", mesh);
+    f.world->set_object(actor, "SkeletalMeshComponent", component);
+    register_kismet_natives(*f.vm, *f.world);
+    auto* anim = b.make("Engine.InterpTrackAnimControl", r.group, "Missing");
+    Builder::named_key(anim, "AnimSeqs", "AnimSeqName", 0.f, "Absent");
+    Builder::add_object(r.group, "InterpTracks", anim);
+    MeMatineeCast cast;
+    std::string error;
+    CHECK(!cast.prepare_level(*f.world, "Engine", error));
+    CHECK(error.find("missing sequence") != std::string::npos);
+    CHECK(!cast.find(component));
+    Builder::add_object(component, "Materials", transparent);
+    error.clear();
+    CHECK(cast.prepare_level(*f.world, "Engine", error));
+    CHECK(error.empty() && !cast.find(component));
+    // Keep only the movement track and remove the material override.
+    auto clear = [](Object* o, const char* name, int count) {
+        auto* p = Builder::prop(o, name);
+        auto& array = *reinterpret_cast<ScriptArray*>(o->props + p->offset);
+        array_resize(array, count, prop_element_stride(prop_inner(p)));
+    };
+    clear(component, "Materials", 0);
+    clear(r.group, "InterpTracks", 1);
+    CHECK(cast.prepare_level(*f.world, "Engine", error));
+    CHECK(cast.find(component) && cast.bind_mesh(mesh));
+    cast.begin_player(actor, nullptr);
+    cast.drop("Elsewhere");
+    CHECK(cast.find(component));
+    cast.drop("Engine");
+    CHECK(!cast.find(component) && !cast.bind_mesh(mesh) && !cast.player_track(nullptr));
+    cast.update(*f.world);
+}
+
+TEST(matinee_me_trimmed_lead_in) {
+    bool looping = true;
+    CHECK(near(me_clip_time(.7f, .4f, 4.f, false, looping), .7f));
+    CHECK(!looping);
+    looping = true;
+    CHECK(near(me_clip_time(.7f, .7f, 4.f, true, looping), .7f));
+    CHECK(!looping);
+    CHECK(near(me_clip_time(.5f, 1.f, 2.f, false, looping), 1.f));
+    looping = true;
+    CHECK(near(me_clip_time(.5f, 1.f, 1.125f, true, looping), .875f));
+    CHECK(looping);
+}
+
+TEST(matinee_me_fixed32_stream) {
+    AnimSequenceSource source;
+    source.package_version = 536;
+    source.metadata.rot_format = kAcfFixed32NoW;
+    source.metadata.track_count = 1;
+    source.metadata.num_frames = 2;
+    source.track_offsets = {0, 1, 12, 2};
+    auto word = [&](uint32_t v) {
+        for (int k = 0; k < 32; k += 8) source.cooked.push_back(uint8_t(v >> k));
+    };
+    word(44); word(0x3f800000); word(0); word(0);
+    for (int i = 0; i < 6; ++i) word(0); // rotation range
+    word((1023u << 21) | (1023u << 10) | 511u);
+    word((2046u << 21) | (1023u << 10) | 511u);
+    AnimSequence decoded;
+    std::string error;
+    if (!me_read_fixed32(source, decoded, error)) { CHECK(false); return; }
+    CHECK(decoded.ok && decoded.pc_keys && decoded.compressed_bytes == 44);
+    CHECK(near(decoded.tracks.at(0).pos.at(0).x, 1.f));
+    CHECK(near(decoded.tracks.at(0).rot.at(0).w, 1.f));
+    CHECK(near(decoded.tracks.at(0).rot.at(1).x, 1.f));
+    source.track_offsets[2] = 8;
+    CHECK(!me_read_fixed32(source, decoded, error));
+    source.track_offsets[2] = 12;
+    source.cooked.pop_back();
+    CHECK(!me_read_fixed32(source, decoded, error));
+    source.track_offsets.clear();
+    CHECK(!me_read_fixed32(source, decoded, error));
 }
 
 TEST(matinee_me_transparency_requires_all_slots_and_driver_follows_mesh) {

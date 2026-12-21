@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <unordered_set>
 #include <utility>
 
 #include "animtree.h"
@@ -13,20 +14,18 @@
 #include "world.h"
 
 namespace amr {
-namespace {
 // The PC AnimTree reader accepts Float96 and Fixed48. Boat's Matinee
 // routes also use uniform Fixed32. Keep those decoded clips with the level
 // binding and use the shared quaternion decoder for the packed 11/11/10 keys.
-bool read_fixed32(Object* clip, AnimSequence& sequence, std::string& error) {
-    AnimSequenceSource source;
-    if (!prepare_anim_sequence(clip, &source, &error)) return false;
+bool me_read_fixed32(AnimSequenceSource source, AnimSequence& sequence, std::string& error) {
     auto fail = [&]() {
-        error = "invalid v536 Fixed32 stream for " + clip->path();
+        error = "invalid v536 Fixed32 stream for " + sequence.name;
         return false;
     };
     sequence = std::move(source.metadata);
     if (source.package_version != 536 || sequence.key_format || sequence.trans_format != kAcfNone ||
-        sequence.rot_format != kAcfFixed32NoW) return fail();
+        sequence.rot_format != kAcfFixed32NoW || sequence.track_count <= 0 ||
+        size_t(sequence.track_count) != source.track_offsets.size()/4 || source.track_offsets.size()%4) return fail();
     Reader body(source.cooked.data(), source.cooked.size(), false);
     body.seek(source.tail);
     const auto bytes = body.u32();
@@ -62,7 +61,6 @@ bool read_fixed32(Object* clip, AnimSequence& sequence, std::string& error) {
     sequence.pc_keys = sequence.ok = true;
     return true;
 }
-}  // namespace
 
 Object* me_matinee_clip(Object* group, Name name, const Object* mesh) {
     const bool first_person = me_first_person_rig(mesh);
@@ -104,6 +102,11 @@ MeGroupActors me_group_actors(Object* op) {
         }
     }
     return groups;
+}
+
+Object* me_bone_parent(Object* actor) {
+    auto* parent = apt::property(actor, "BaseSkelComponent").object();
+    return parent && parent->outer == apt::property(actor, "Base").object() ? parent->outer : nullptr;
 }
 
 Object* me_cast_mesh(Object* component) {
@@ -152,9 +155,7 @@ bool MeMatineeCast::prepare_level(World& w, const std::string& name, std::string
     std::vector<Object*> children;
     for (auto* actor : w.actors()) {
         if (!actor || !actor->package || actor->package->name() != name) continue;
-        auto* parent = apt::property(actor, "BaseSkelComponent").object();
-        if (parent && parent->outer && w.get_object(actor, "Base") == parent->outer)
-            children.push_back(actor);
+        if (me_bone_parent(actor)) children.push_back(actor);
     }
     // A visible skeletal child can ride an invisible track-driven carrier.
     // Only follow real Base links, never an orphaned BaseSkelComponent.
@@ -170,15 +171,12 @@ bool MeMatineeCast::prepare_level(World& w, const std::string& name, std::string
         // Some authored connectors are empty anchors (e.g. the crow
         // flight in Cranes). Their movement remains owned by Matinee.
         if (!me_cast_mesh(component)) continue;
-        auto& binding = actors_[component];
-        if (!binding.prepare(w, component, channel.second, error)) return false;
-        if (me_transparent_rig(component, binding.mesh().materials.size()) &&
-            !me_first_person_rig(binding.mesh_asset_)) {
-            actors_.erase(component);
-            continue;
-        }
+        MeMatineeActor binding;
+        if (!binding.prepare(w, actor, component, channel.second, error)) return false;
+        if (!binding.component()) continue;
+        auto& live = actors_.emplace(component, std::move(binding)).first->second;
         if (!channel.second.empty()) matinee->register_anim_channel(actor);
-        if (runner && binding.mesh_asset_ == runner) celeste_ = &binding;
+        if (runner && live.mesh_asset_ == runner) celeste_ = &live;
     }
     for (auto* child : children) {
         auto* base = apt::property(child, "BaseSkelComponent").object();
@@ -187,11 +185,32 @@ bool MeMatineeCast::prepare_level(World& w, const std::string& name, std::string
         auto& links = it->second.bone_children_;
         if (std::find(links.begin(), links.end(), child) == links.end()) links.push_back(child);
     }
+    // Resolve each attachment chain once, while level objects are valid.
+    // A child may have animation tracks of its own (Scraper's helicopter).
+    placement_order_.clear();
+    std::unordered_set<Object*> visited;
+    std::vector<MeMatineeActor*> chain;
+    for (auto& entry : actors_) {
+        auto* rig = &entry.second;
+        if (rig->bone_children_.empty()) continue;
+        chain.clear();
+        while (visited.insert(rig->component_).second) {
+            chain.push_back(rig);
+            auto* actor = rig->component_->outer;
+            if (!me_bone_parent(actor)) break;
+            auto parent = actors_.find(apt::property(actor, "BaseSkelComponent").object());
+            if (parent == actors_.end() || parent->second.level_ != rig->level_) break;
+            rig = &parent->second;
+        }
+        placement_order_.insert(placement_order_.end(), chain.rbegin(), chain.rend());
+    }
     return true;
 }
 
 void MeMatineeCast::drop(const std::string& name) {
     // Streaming sends this event after freeing the level's objects.
+    placement_order_.erase(std::remove_if(placement_order_.begin(), placement_order_.end(),
+        [&](const MeMatineeActor* rig) { return rig->level() == name; }), placement_order_.end());
     for (auto it = actors_.begin(); it != actors_.end();) {
         if (it->second.level() != name) { ++it; continue; }
         if (&it->second == celeste_) celeste_ = nullptr;
@@ -219,12 +238,8 @@ void MeMatineeCast::update(World& world) {
         actor.shared_motion_ = player_track_ && player_mesh_ && &actor != player_track_ &&
             actor.sequence_ && actor.sequence_ == player_track_->sequence() &&
             world.get_object(actor.component_->outer, "Base") == player_mesh_->outer;
-        if (!actor.tracks_.empty() && !actor.bone_children_.empty()) actor.place_children(world);
     }
-    // A rigid child can itself be the base of a sound or effect anchor.
-    for (auto& entry : actors_)
-        if (entry.second.tracks_.empty() && !entry.second.bone_children_.empty())
-            entry.second.place_children(world);
+    for (auto* rig : placement_order_) rig->place_children(world);
 }
 
 const MeMatineeActor* MeMatineeCast::find(Object* component) const {
@@ -239,12 +254,17 @@ const SkelMesh* MeMatineeCast::bind_mesh(const Object* asset) const {
     return nullptr;
 }
 
-bool MeMatineeActor::prepare(World& w, Object* component, const std::vector<Object*>& tracks,
-                             std::string& error) {
-    component_ = component;
-    level_ = component->outer->package->name();
+bool MeMatineeActor::prepare(World& w, Object* actor, Object* component,
+                             const std::vector<Object*>& tracks, std::string& error) {
+    if (!actor || !actor->package || !component || component->outer != actor) {
+        error = "invalid Matinee actor or component owner";
+        return false;
+    }
     auto* mesh = me_cast_mesh(component);
     if (!load_skeletal_bind_pose(w.linker(), mesh, &mesh_, &error)) return false;
+    if (me_transparent_rig(component, mesh_.materials.size()) && !me_first_person_rig(mesh)) return true;
+    component_ = component;
+    level_ = actor->package->name();
     mesh_asset_ = mesh;
     if (!mesh_matrix(w, placed_frame_)) {
         error = component->path() + ": invalid Matinee mesh frame";
@@ -291,7 +311,11 @@ bool MeMatineeActor::prepare_track(Linker& lk, Object* track, const std::vector<
         const AnimSequence* decoded = nullptr;
         if (apt::property(clip, "RotationCompressionFormat").as<uint8_t>(PropKind::Byte) == kAcfFixed32NoW) {
             auto& local = fixed32_clips_[clip];
-            if (!local.ok && !read_fixed32(clip, local, error)) return false;
+            if (!local.ok) {
+                AnimSequenceSource source;
+                if (!prepare_anim_sequence(clip, &source, &error) ||
+                    !me_read_fixed32(std::move(source), local, error)) return false;
+            }
             decoded = &local;
         } else {
             decoded = animtree_cached_sequence(lk, clip, error);
@@ -321,12 +345,6 @@ bool MeMatineeActor::prepare_track(Linker& lk, Object* track, const std::vector<
             (!out.empty() && key.start < out.back().start)) {
             error = "invalid Matinee key for " + sequence.name;
             return false;
-        }
-        // An over-trimmed lead-in (Office Kate) holds the start pose until
-        // the next key. Never wrap a zero-duration range through fmod.
-        if (key.last <= key.first) {
-            key.last = key.first;
-            key.looping = false;
         }
         out.push_back(std::move(key));
     }
@@ -386,6 +404,17 @@ bool MeMatineeActor::bone_transform(World& w, Name name, int space, BoneXform& o
     return true;
 }
 
+float me_clip_time(float first, float last, float elapsed, bool reverse, bool& looping) {
+    // Office Kate's over-trimmed lead-in holds the first pose until the next key.
+    if (last <= first) {
+        looping = false;
+        return first;
+    }
+    const float span = last - first;
+    const float offset = looping ? detmath::fmod(elapsed, span) : std::min(elapsed, span);
+    return reverse ? last - offset : first + offset;
+}
+
 void MeMatineeActor::update(World& w) {
     auto* actor = component_->outer;
     if (tracks_.empty() || !w.is_live(actor)) return;
@@ -398,12 +427,10 @@ void MeMatineeActor::update(World& w) {
         if (next.start > position) break;
         key = &next;
     }
-    const float span = key->last - key->first;
-    float offset = std::max(0.f, position - key->start) * key->rate;
-    offset = key->looping ? detmath::fmod(offset, span) : std::min(offset, span);
-    time_ = key->reverse ? key->last - offset : key->first + offset;
+    const float elapsed = std::max(0.f, position - key->start) * key->rate;
     sequence_ = key->sequence;
     looping_ = key->looping;
+    time_ = me_clip_time(key->first, key->last, elapsed, key->reverse, looping_);
     for (size_t i = 0; i < pose_.size(); ++i) {
         auto& pose = pose_[i];
         pose = mesh_.bones[i].ref;
