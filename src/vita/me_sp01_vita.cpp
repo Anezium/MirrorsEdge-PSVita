@@ -9,6 +9,8 @@
 #include <cstring>
 #include <fstream>
 #include <initializer_list>
+#include <map>
+#include <sstream>
 #include <set>
 #include <stdexcept>
 #include <utility>
@@ -259,8 +261,15 @@ void Sp01SkinBatch::run_lane() {
     }
 }
 
+bool chapter_live_flag_present(const std::string& root, const std::string& chapter) {
+    const auto* spec = campaign::chapter_for_id(chapter);
+    if (!spec) return false;
+    const auto dir = spec->id == "SP01a" ? "sp01_z0" : NameTable::lower(spec->id);
+    return file_present(root + "/" + dir + "/live.flag");
+}
+
 bool sp01_live_flag_present(const std::string& root) {
-    return file_present(root + "/sp01_z0/live.flag");
+    return chapter_live_flag_present(root, "SP01a");
 }
 
 constexpr float kSp01NpcNearSq = 1200.f * 1200.f;
@@ -376,7 +385,12 @@ void Sp01VitaCharacters::bind_npcs(World& w, bool force) {
         if (binding || path == "ch_celeste.sk_celeste") {
             Sp01NpcMeshKind kind;
             if (path == "ch_celeste.sk_celeste") kind = Sp01NpcMeshKind::Celeste;
+            else if (path == "ch_tky_cop_patrol_female.sk_tky_cop_patrol_female" ||
+                     path == "ch_kate.sk_kate") kind = Sp01NpcMeshKind::Kate;
+            else if (path.rfind("ch_faith_cinematic.", 0) == 0) kind = Sp01NpcMeshKind::Faith;
+            else if (path == "ch_tky_cop_patrol.sk_tky_cop_patrol") kind = Sp01NpcMeshKind::PatrolCop;
             else if (path == "ch_tky_cop_swat.ch_tky_cop_swat") kind = Sp01NpcMeshKind::Swat;
+            else if (path == "ch_tky_cop_swat.sk_tky_cop_swat_sniper") kind = Sp01NpcMeshKind::Gunner;
             else if (path == "vh_helicopter_01.sk_vh_helicopter_01") kind = Sp01NpcMeshKind::Helicopter;
             else if (path == "bag.sk_bag") kind = Sp01NpcMeshKind::Bag;
             else if (path == "ch_pigeon.sk_pigeon") kind = Sp01NpcMeshKind::Pigeon;
@@ -409,15 +423,28 @@ void Sp01VitaCharacters::bind_npcs(World& w, bool force) {
         if (heli_actor) {
             kind = Sp01NpcMeshKind::Helicopter;
             known = true;
-        } else if (mesh_path == "ch_tky_cop_patrol.sk_tky_cop_patrol" || mesh_path.find("cop_patrol") != std::string::npos) {
+        } else if (mesh_path == "ch_tky_cop_patrol_female.sk_tky_cop_patrol_female") {
+            // Kate shares a package prefix with male patrols.
+            kind = Sp01NpcMeshKind::Kate;
+            known = true;
+        } else if (mesh_path == "ch_tky_cop_patrol.sk_tky_cop_patrol" ||
+                   mesh_path == "ch_tky_cop_patrol.sk_tky_cop_patrol_pk") {
             kind = Sp01NpcMeshKind::PatrolCop;
             Object* additional = patrol_head_component(w, actor, component);
             const std::string head = lower_path(component_mesh(w, additional));
             if (head.find("head_4") != std::string::npos) kind = Sp01NpcMeshKind::PatrolCopHead4;
             else if (head.find("head_5") != std::string::npos) kind = Sp01NpcMeshKind::PatrolCopHead5;
             known = true;
-        } else if (mesh_path == "ch_tky_cop_swat.ch_tky_cop_swat" || mesh_path.find("cop_swat") != std::string::npos) {
-            kind = Sp01NpcMeshKind::Swat;
+        } else if (mesh_path == "ch_tky_cop_swat.sk_tky_cop_swat_sniper" ||
+                   mesh_path.find("cop_gunner") != std::string::npos) {
+            kind = Sp01NpcMeshKind::Gunner;
+            known = true;
+        } else if (mesh_path.find("cop_assault") != std::string::npos) {
+            kind = Sp01NpcMeshKind::Assault;
+            known = true;
+        } else if (mesh_path == "ch_tky_cop_swat.ch_tky_cop_swat") {
+            // The retail Assault template uses the standard SWAT mesh.
+            kind = slot_for(Sp01NpcMeshKind::Assault) >= 0 ? Sp01NpcMeshKind::Assault : Sp01NpcMeshKind::Swat;
             known = true;
         } else if (mesh_path == "vh_helicopter_01.sk_vh_helicopter_01" ||
                    mesh_path.find("helicopter") != std::string::npos) {
@@ -495,6 +522,8 @@ bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& err
         const char* anim;
         bool anim_required;
     };
+    const bool prologue = w.world_info() && w.world_info()->package &&
+                          w.world_info()->package->name() == "Edge_p";
     const Spec specs[] = {
         {Sp01NpcMeshKind::Celeste, "celeste.vsk", "celeste-stand.van", true},
         {Sp01NpcMeshKind::PatrolCop, "cop-patrol.vsk", "cop-patrol-stand.van", false},
@@ -506,11 +535,16 @@ bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& err
         {Sp01NpcMeshKind::Helicopter, "helicopter.vsk", nullptr, false},
         {Sp01NpcMeshKind::Bag, "bag.vsk", nullptr, false},
         {Sp01NpcMeshKind::Pigeon, "pigeon.vsk", nullptr, false},
+        {Sp01NpcMeshKind::Kate, "kate.vsk", nullptr, false},
+        {Sp01NpcMeshKind::Faith, "faith-cinematic.vsk", nullptr, false},
+        {Sp01NpcMeshKind::Assault, "cop-assault.vsk", "cop-assault-stand.van", false},
+        {Sp01NpcMeshKind::Gunner, "cop-gunner.vsk", "cop-gunner-stand.van", false},
     };
     for (const Spec& spec : specs) {
         const bool mesh_file = file_present(dir + "/" + spec.mesh);
         const bool anim_file = spec.anim && file_present(dir + "/" + spec.anim);
         if (!mesh_file) continue;
+        if (spec.kind == Sp01NpcMeshKind::Celeste && !prologue && !anim_file) continue;
         if (spec.anim_required && !anim_file) {
             error = std::string("incomplete optional SP01 rig: ") + spec.mesh;
             return false;
@@ -642,6 +676,8 @@ bool Sp01VitaCharacters::capture(World& w) {
                     staged[i] = rig;
                     synchronized[i] = row.kind == Sp01NpcMeshKind::Celeste ||
                                       row.kind == Sp01NpcMeshKind::Helicopter ||
+                                      row.kind == Sp01NpcMeshKind::Kate ||
+                                      row.kind == Sp01NpcMeshKind::Faith ||
                                       row.kind == Sp01NpcMeshKind::Bag;
                     p = mat4_point(frames[i], rig->local_pose().front().pos);
                 }
@@ -724,12 +760,18 @@ bool Sp01VitaCharacters::capture(World& w) {
         const bool vehicle = row.kind == Sp01NpcMeshKind::Helicopter;
         auto* live_tree = !staged[i] && asset && !vehicle ? animtree_runtime(w, row.component) : nullptr;
         const SkelMesh* live_mesh = live_tree ? live_tree->mesh() : nullptr;
+        if (live_mesh && !cooked_skeleton_matches(cooked, *live_mesh)) {
+            row.visible = false;
+            visible[i] = 0;
+            runtime.needs_refresh = true;
+            continue;
+        }
         if (staged[i]) {
             runtime.pose = staged[i]->local_pose();
             runtime.component_pose = false;
             row.live_pose = true;
             row.placement = frames[i];
-        } else if (live_tree && live_mesh && cooked_skeleton_matches(cooked, *live_mesh) &&
+        } else if (live_tree && live_mesh &&
             live_tree->render_bones(&runtime.pose) && runtime.pose.size() == cooked.bones.size()) {
             runtime.component_pose = true;
             row.live_pose = true;
@@ -908,6 +950,129 @@ bool Sp01VitaCharacters::skin(AliceDrawVertex* arms, AliceDrawVertex* legs, Alic
     return skin_multi(arms, legs, npc ? outputs : nullptr, npc ? 1 : 0);
 }
 
+namespace {
+// Session reads boot collision from zone0 and every arrival from zone2.
+// Keep those private compatibility files separate from the immutable E* cooks.
+// The Vita filesystem has no symbolic links. Compare bytes before writing so
+// a replaced cook (including a same-sized one) cannot reuse a stale image.
+void cache_file(const std::string& from, const std::string& to) {
+    std::ifstream source(from, std::ios::binary), existing(to, std::ios::binary);
+    if (!source) throw std::runtime_error("missing chapter file " + from);
+    if (existing) {
+        std::array<char, 4096> a, b;
+        do {
+            source.read(a.data(), a.size());
+            existing.read(b.data(), b.size());
+            if (source.gcount() != existing.gcount() || std::memcmp(a.data(), b.data(), source.gcount())) break;
+            if (source.eof() && existing.eof()) return;
+        } while (source && existing);
+        existing.close();
+        source.clear();
+        source.seekg(0);
+    }
+    std::ofstream out(to, std::ios::binary | std::ios::trunc);
+    out << source.rdbuf();
+    out.close();
+    if (!out || source.bad()) throw std::runtime_error("cannot cache " + from);
+}
+
+bool warm_flight(AudioRuntime& mix) {
+    // One bank plan reserves the film before optional ambience can consume
+    // its space. VAP1 indexes cues even before their levels have arrived.
+    return mix.preload_priority_cues({
+        "Edge_SB01_Mus.A_M_SP01B.Music.ambience_01",
+        "Edge_SB01_Mus.A_M_SP01B.Music.CS03",
+        "Escape_Intro_LW.A_Ambience_Vehicles.JetPack_01",
+        "Escape_Intro_Spt.A_Ambience_Animals.Pigeons.Coo",
+        "Escape_Intro.A_Prop_AirVent.A_Prop_AirVent",
+        "Escape_Intro.A_Prop_Vend.A_Prop_Vend",
+        "Escape_Intro_Aud.A_Ambience_Wind.Wind.WindHard",
+        "Escape_Off_Aud.A_Prop_AirVent.A_Prop_AirVent_Low_Indoor",
+        "Escape_Off_Aud.A_Prop_Vend.A_Prop_Vend",
+        "TdGame.A_Bodyfalls.Faith.Death_Fall",
+        "TdGame.A_Bodyfalls.Faith.Death_Impact",
+        "Escape_Intro_Spt.A_VO_SP01_2_CUE.Single.A_VO_SP01_2_1_1_Faith_Cue",
+        "Escape_Off_CS.A_VO_CS03_CUE.Single.A_VO_CS03_Kate_Cue",
+        "Escape_Intro-Off_Spt.A_Props_Interactive.Elevator.Elevator_Button",
+        "Escape_Intro-Off_Spt.A_Props_Interactive.Elevator.Elevator_Move",
+        "Escape_Intro-Off_Spt.A_Props_Interactive.Elevator.Elevator_Open",
+        "Escape_Intro-Off_Spt.A_Props_Interactive.Elevator.Elevator_Close",
+        "Escape_Intro-Off_Spt.A_Props_Interactive.Elevator.Elevator_Start",
+        "Escape_Intro-Off_Spt.A_Props_Interactive.Elevator.Elevator_Stop",
+        "Escape_Off_Spt.A_SP01B.Arriving_Elevators.Ding",
+        "Escape_Off_Spt.A_SP01B.Arriving_Elevators.Open_Doors",
+        "Escape_Off_Spt.A_Props_Interactive.Doors.Door_Barge",
+        "Escape_Off_Spt.A_Effects_Bullet_Impacts.Glass_Window.9mm_Glass_Window_Shatter_NoDebris",
+        "TdGame.A_Material_Footstep.Concrete._02_Female_FootStepWalk",
+        "TdGame.A_Character_Effects.Movement.RunWind",
+        "Escape_Off-R1_Slc.A_Props_Interactive.Doors.Door_Hit",
+    }, {
+        "TdGame.A_Character_Female_01.Cloth.Run",
+        "TdGame.A_Material_Footstep.Concrete._08_Female_FootStepLandSoft",
+        "Escape_Intro.A_Prop_AC.A_Prop_ACFridge",
+        "Escape_Off_Aud.A_Prop_AirVent.A_Prop_AirVent_Indoor",
+        "Escape_Intro_Aud.A_Ambience_Volumes.City.07",
+        "Escape_Off_Aud.A_Ambience_Volumes.BigRoom.03",
+        "Edge_SB01_Mus.A_M_SP01B.Music.chase_01",
+    });
+}
+} // namespace
+
+void Sp01VitaSession::prepare_chapter_content() {
+    const std::string cache = stage_ + "/.runtime";
+    std::string why;
+    if (!ensure_me_save_dir(cache + "/zone0", why) || !ensure_me_save_dir(cache + "/zone2", why))
+        throw std::runtime_error("chapter collision cache: " + why);
+
+    // Retain the startup receipt contract. Session validates the ID and
+    // re-audits changed package files before using any cached collision.
+    const auto boot_id = zone_root(0) + "/plain/me-boot.id";
+    if (file_present(boot_id)) {
+        if (!ensure_me_save_dir(cache + "/plain", why)) throw std::runtime_error(why);
+        cache_file(boot_id, cache + "/plain/me-boot.id");
+    }
+    std::map<std::string, std::string> files;
+    // E1 is Flight's alternate flyby. Prefer the normal route's provider
+    // set when it and Office both supply the same transition package.
+    std::vector<size_t> order;
+    for (size_t i = 0; i < chapter_->zones.size(); ++i) order.push_back(i);
+    if (chapter_->id == "SP01b") std::swap(order.at(1), order.at(2));
+    for (const size_t i : order) {
+        const auto dir = zone_root(int(i));
+        if (i && !file_present(dir + "/zone.levels")) continue;
+        const auto& zone = chapter_->zones[i];
+        if (i && sp01::read_levels(dir + "/zone.levels") != zone)
+            throw std::runtime_error("chapter manifest mismatch: " + dir);
+        for (const auto& level : zone) {
+            if (!files.emplace(level, dir + "/plain/" + level + ".upk").second) continue;
+            const auto from = dir + "/collision/" + level;
+            const auto copy = [&](const char* folder) {
+                const auto to = cache + folder + level;
+                cache_file(from + ".alc", to + ".alc");
+                const auto& volumes = chapter_->volume_levels;
+                if (std::find(volumes.begin(), volumes.end(), level) != volumes.end())
+                    cache_file(from + ".volumes.alc", to + ".volumes.alc");
+            };
+            if (!i) copy("/zone0/");
+            // A backward checkpoint can re-adopt E0 packages.
+            if (level != chapter_->persistent) copy("/zone2/");
+        }
+    }
+    story_->prepare(levels_, cache);
+    story_->streaming->set_loader([files = std::move(files), spec = chapter_, root = runtime_.data_root](
+            const std::string& requested, std::string* error) {
+        if (const auto* disk = spec->sublevel(requested)) {
+            const auto it = files.find(*disk);
+            if (it != files.end()) return Package::load_file(it->second, Package::Mode::kStream, error);
+        } else if (!requested.empty() && requested.find_first_of("/\\:") == std::string::npos &&
+                   requested.find("..") == std::string::npos) {
+            return Package::load_file(root + "/plain/" + requested + ".upk", Package::Mode::kStream, error);
+        }
+        if (error) *error = "unstaged chapter package " + requested;
+        return std::unique_ptr<Package>{};
+    });
+}
+
 Sp01VitaSession::~Sp01VitaSession() {
     story_.reset();
     audio_.shutdown();
@@ -922,25 +1087,36 @@ bool Sp01VitaSession::boot(const Sp01VitaOptions& options, std::string& error) {
         error = "SP01 adapter requires a data root and FRA/INT";
         return false;
     }
-    stage_ = options.stage.empty() ? options.root + "/sp01_z0" : options.stage;
+    chapter_ = campaign::chapter_for_id(options.chapter);
+    if (!chapter_) {
+        error = "unknown story chapter";
+        return false;
+    }
+    stage_ = options.stage.empty() ? options.root + "/" + (edge() ? "sp01_z0" : NameTable::lower(chapter_->id))
+                                   : options.stage;
     language_ = options.language;
-    active_zone_ = Sp01RenderZone::Zone0;
+    continue_to_flight_ = options.continue_to_flight;
+    active_zone_ = 0;
     zone_mover_bindings_ = zone_resolved_movers_ = 0;
     try {
-        levels_ = sp01::read_levels(stage_ + "/zone0.levels");
-        sp01::boot(runtime_, options.root, stage_ + "/plain", levels_, options.language);
-        if (!read_me_post(runtime_.linker, "Edge_p", post_, error)) return false;
+        const auto first = zone_root(0);
+        levels_ = sp01::read_levels(first + (edge() ? "/zone0.levels" : "/zone.levels"));
+        if (campaign::chapter_levels(levels_) != chapter_->zones.front())
+            throw std::runtime_error("wrong chapter startup manifest");
+        if (zone_texture_dir(0).empty()) throw std::runtime_error("invalid chapter texture directory");
+        sp01::boot(runtime_, options.root, first + "/plain", levels_, options.language);
+        if (!read_me_post(runtime_.linker, chapter_->persistent, post_, error)) return false;
         story_ = std::make_unique<sp01::Session>(runtime_);
-        if (!audio_.init(stage_ + "/audio/" + options.language)) {
+        if (!audio_.init(zone_audio_dir(0))) {
             error = "SP01 audio open failed: " + std::to_string(audio_.stats().output.open_error);
             return false;
         }
-        story_->prepare(levels_, stage_);
-        story_->streaming->set_unload_groups({
-            {"Edge_Pt1_CS", "Edge_Pt1_Bac3"},
-            {"Edge_Pt1", "Edge_Pt1_Art", "Edge_Pt1_Lw", "Edge_Pt1_Bac",
-             "Edge_Pt1_Bac2", "Edge_Pt1_Spt", "Edge_Pt1_Aud"},
-        });
+        if (edge()) story_->prepare(levels_, stage_);
+        else prepare_chapter_content();
+        if (chapter_->id == "SP01b") {
+            auto* mix = audio_instance(*runtime_.vm);
+            if (!mix || !warm_flight(*mix)) throw std::runtime_error("Flight audio warm plan failed");
+        }
         if (options.hud)
             story_->enable_hud(options.language == "FRA" ? MeHudLanguage::FRA : MeHudLanguage::INT);
         // Offscreen intro and checkpoint ticks run before scene upload. They
@@ -987,12 +1163,23 @@ bool Sp01VitaSession::advance_to_playable_start(std::string& error) {
 }
 
 bool Sp01VitaSession::resume_checkpoint(const std::string& name, std::string& error) {
-    if (!started_ || active_zone_ != Sp01RenderZone::Zone0) {
+    if (!started_ || (edge() && active_zone_ != 0)) {
         error = "SP01 Continue requires a new story";
         return false;
     }
     try {
+        if (!edge() && !name.empty()) {
+            const auto* cp = chapter_->checkpoint(name);
+            if (!cp || !file_present(zone_scene_path(cp->zone)) || zone_texture_dir(cp->zone).empty()) {
+                error = "unknown or unstaged checkpoint: " + name;
+                return false;
+            }
+        }
         if (!story_->resume_checkpoint(name, error)) return false;
+        if (!edge()) {
+            poll_stream_events();
+            return true;
+        }
         // These checkpoints enter the middle of the first roof. Warm
         // their approach only when a save starts beside the balance beam.
         if (auto* mix = audio_instance(*runtime_.vm); mix && mix->ready()) {
@@ -1105,7 +1292,7 @@ uint32_t sp01_hud_milliseconds(double seconds) {
 }  // namespace
 
 bool Sp01VitaSession::begin_pt2_probe(std::string& error) {
-    if (started_ && active_zone_ == Sp01RenderZone::Zone0 && story_->active_checkpoint() == "After_Intro") {
+    if (edge() && started_ && active_zone_ == 0 && story_->active_checkpoint() == "After_Intro") {
         auto& w = story_->scene.world;
         auto* pawn = w.get_object(w.local_player()->controller(), "Pawn");
         for (auto* actor : w.actors()) {
@@ -1120,7 +1307,7 @@ bool Sp01VitaSession::begin_pt2_probe(std::string& error) {
 }
 
 bool Sp01VitaSession::finish_pt2_probe(std::string& error) {
-    if (active_zone_ != Sp01RenderZone::Zone2 || story_->active_checkpoint() != "News_Chopper" ||
+    if (!edge() || active_zone_ != 2 || story_->active_checkpoint() != "News_Chopper" ||
         !story_->reload_last_checkpoint()) {
         error = "Pt2 probe could not restart at News_Chopper";
         return false;
@@ -1140,31 +1327,123 @@ bool Sp01VitaSession::finish_pt2_probe(std::string& error) {
 }
 
 bool Sp01VitaSession::leaving_first_zone() const {
-    if (!started_ || !story_ || !story_->streaming || active_zone_ != Sp01RenderZone::Zone0) return false;
-    for (const auto& level : story_->streaming->state().levels())
-        if (level.name == "Edge_Pt1") return !level.kismet_load && !level.volume_load;
-    return false;
+    if (!started_ || !story_ || !story_->streaming || active_zone_ != 0) return false;
+    const auto& state = story_->streaming->state();
+    if (edge()) return !state.wants_loaded("Edge_Pt1");
+    return std::any_of(levels_.begin() + 1, levels_.end(), [&](const auto& name) {
+        return !state.wants_loaded(name);
+    });
+}
+
+int Sp01VitaSession::target_zone_index() const {
+    if (!started_ || !story_ || !story_->streaming) return active_zone_;
+    return committed_render_zone(*chapter_, story_->streaming->state(), active_zone_);
+}
+
+int committed_render_zone(const campaign::ChapterSpec& chapter, const StreamingState& state, int current) {
+    if (chapter.id == "SP01a") {
+        if (current != 0) return current;
+        size_t pt2 = 0;
+        for (const auto& level : state.levels()) {
+            if ((level.loaded || level.pending) && pt1_only_map(level.name)) return 0;
+            if (!pt2_arrival(level.name)) continue;
+            if (!level.loaded || level.pending) return 0;
+            ++pt2;
+        }
+        return pt2 ? 2 : 0;
+    }
+
+    // Only committed membership counts. A checkpoint trigger can precede
+    // the actual exchange. Live Office retains the lift sound level and
+    // Office_AfterCS can also retain Off_LW, unlike a cold restore.
+    size_t loaded = 1; // persistent
+    for (const auto& level : state.levels()) {
+        if (level.pending) return current;
+        if (level.loaded) ++loaded;
+    }
+    for (size_t i = 0; i < chapter.zones.size(); ++i) {
+        const auto& zone = chapter.zones[i];
+        size_t expected = zone.size();
+        if (chapter.id == "SP01b") {
+            if ((i == 2 || i == 3) && state.is_loaded("Escape_Intro-Off_Aud")) ++expected;
+            if (i == 3 && state.is_loaded("Escape_Off_LW")) ++expected;
+        }
+        if (expected != loaded) continue;
+        if (std::all_of(zone.begin() + 1, zone.end(), [&](const auto& s) { return state.is_loaded(s); }))
+            return int(i);
+    }
+    return current;
+}
+
+bool Sp01VitaSession::chapter_transition_pending() const {
+    return story_ && (!edge() || continue_to_flight_) && story_->level_completed();
 }
 
 bool Sp01VitaSession::pending_zone_swap() const {
-    if (!started_ || !story_ || !story_->streaming || active_zone_ != Sp01RenderZone::Zone0) return false;
-    size_t pt2 = 0, pt2_total = 0;
-    for (const auto& level : story_->streaming->state().levels()) {
-        if ((level.loaded || level.pending) && pt1_only_map(level.name)) return false;
-        if (!pt2_arrival(level.name)) continue;
-        ++pt2_total;
-        if (level.loaded && !level.pending) ++pt2;
+    // The scene loop relinquishes the renderer at either boundary. The
+    // story runner dispatches level completion before opening another VSC.
+    return chapter_transition_pending() || target_zone_index() != active_zone_;
+}
+
+std::string Sp01VitaSession::zone_root(int zone) const {
+    if (edge()) {
+        if (!zone) return stage_;
+        if (zone == 2) return sp01_zone_root(stage_, Sp01RenderZone::Zone2);
+        return {};
     }
-    return pt2_total != 0 && pt2 == pt2_total;
+    if (zone < 0 || size_t(zone) >= chapter_->zones.size()) return {};
+    return stage_ + "/E" + std::to_string(zone);
+}
+
+std::string Sp01VitaSession::zone_scene_path(int zone) const {
+    const auto dir = zone_root(zone);
+    if (dir.empty()) return {};
+    const auto map = edge() ? (zone == 2 ? "Edge_Pt2" : "Edge_p") : chapter_->persistent;
+    return dir + "/scene/" + map + ".vsc";
+}
+
+std::string Sp01VitaSession::zone_texture_dir(int zone) const {
+    const auto dir = zone_root(zone);
+    if (dir.empty()) return {};
+    const auto scene = dir + "/scene";
+    if (edge()) return scene;
+    std::ifstream meta(scene + "/scene.meta");
+    std::string line, result;
+    while (std::getline(meta, line)) {
+        if (line.compare(0, 12, "texture_dir=")) continue;
+        if (!result.empty()) return {};
+        if (line.back() == '\r') line.pop_back();
+        const auto path = line.substr(12);
+        if (path.empty() || path.front() == '/' || path.find_first_of("\\:") != std::string::npos ||
+            path.find('\0') != std::string::npos) return {};
+        std::vector<std::string> parts{"E" + std::to_string(zone), "scene"};
+        std::istringstream input(path);
+        std::string part;
+        while (std::getline(input, part, '/')) {
+            if (part.empty() || part == ".") continue;
+            if (part == "..") {
+                if (parts.empty()) return {};
+                parts.pop_back();
+            } else parts.push_back(part);
+        }
+        result = stage_;
+        for (const auto& name : parts) result += "/" + name;
+    }
+    return result.empty() ? scene : result;
+}
+
+std::string Sp01VitaSession::zone_audio_dir(int zone) const {
+    const auto dir = zone_root(zone);
+    if (dir.empty()) return {};
+    return (edge() ? dir : stage_) + "/audio/" + language_;
 }
 
 std::string Sp01VitaSession::zone_scene_path(Sp01RenderZone zone) const {
-    return sp01_zone_root(stage_, zone) + (zone == Sp01RenderZone::Zone0 ? "/scene/Edge_p.vsc" :
-                                                                             "/scene/Edge_Pt2.vsc");
+    return zone_scene_path(zone == Sp01RenderZone::Zone2 ? 2 : 0);
 }
 
 std::string Sp01VitaSession::zone_audio_dir(Sp01RenderZone zone) const {
-    return sp01_zone_root(stage_, zone) + "/audio/" + language_;
+    return zone_audio_dir(zone == Sp01RenderZone::Zone2 ? 2 : 0);
 }
 
 bool Sp01VitaSession::restart_audio(const std::string& dir, std::string& error) {
@@ -1336,42 +1615,58 @@ void Sp01VitaSession::install_caption_observer() {
 }
 
 bool Sp01VitaSession::commit_zone_swap(Sp01RenderZone zone, const SceneBindingPlan& plan, std::string& error) {
+    return commit_zone_swap(zone == Sp01RenderZone::Zone2 ? 2 : 0, plan, error);
+}
+
+bool Sp01VitaSession::commit_zone_swap(int zone, const SceneBindingPlan& plan, std::string& error) {
     if (!started_ || !story_ || !story_->streaming) {
         error = "SP01 zone swap requires a started story";
         return false;
     }
+    error.clear();
     if (zone == active_zone_) return true;
-    if (zone != Sp01RenderZone::Zone2) {
-        error = "SP01 only supports the forward Pt1 -> Pt2 zone swap";
+    if (zone != target_zone_index() || chapter_transition_pending()) {
+        error = "story zone residency is not complete";
         return false;
     }
-    if (!pending_zone_swap()) {
-        error = "SP01 Pt2 streaming residency is not complete";
-        return false;
-    }
+    swap_timing_ = {};
     const auto validate = std::chrono::steady_clock::now();
-    if (!file_present(zone_scene_path(zone))) {
-        error = "missing Pt2 scene: " + zone_scene_path(zone);
+    if (!file_present(zone_scene_path(zone)) || zone_texture_dir(zone).empty()) {
+        error = "missing or invalid scene: " + zone_scene_path(zone);
         return false;
     }
-    if (!file_present(zone_audio_dir(zone) + "/audio-manifest.txt")) {
-        error = "missing Pt2 audio bank: " + zone_audio_dir(zone);
+    const auto previous_audio = zone_audio_dir(active_zone_);
+    const auto next_audio = zone_audio_dir(zone);
+    if (next_audio != previous_audio && !file_present(next_audio + "/audio.vap") &&
+        !file_present(next_audio + "/audio-manifest.txt")) {
+        error = "missing zone audio bank: " + next_audio;
         return false;
     }
 
     SceneBindingPlan validation(plan);
     const auto& states = validation.sync(story_->scene.world, &story_->streaming->state());
     const size_t resolved = size_t(std::count_if(states.begin(), states.end(), [](const auto& b) { return b.resolved; }));
-    if (states.size() != 80 || !resolved) {
-        error = "Pt2 mover binding mismatch: " + std::to_string(resolved) + "/" + std::to_string(states.size());
+    const bool incomplete = edge() ? states.size() != 80 || !resolved
+                                   : states.empty() || resolved != states.size();
+    if (incomplete) {
+        error = "story mover binding mismatch: " + std::to_string(resolved) + "/" + std::to_string(states.size());
         return false;
     }
 
     swap_timing_.validate_ms = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - validate).count();
-    const std::string previous_audio = zone_audio_dir(active_zone_);
     std::string audio_error;
-    if (!restart_audio(zone_audio_dir(zone), audio_error)) {
+    if (next_audio == previous_audio) {
+        // Streaming registers new exports in the same linker. AudioRuntime
+        // resolves those cues lazily and forgets detached objects on unload.
+        // Refresh polled actions without resetting voices or caption IDs.
+        auto* mix = audio_instance(*runtime_.vm);
+        if (!mix || !mix->ready()) {
+            error = "shared chapter audio unavailable";
+            return false;
+        }
+        if (mix->needs_kismet_poll()) audio_poll_kismet();
+    } else if (!restart_audio(next_audio, audio_error)) {
         std::string rollback_error;
         const bool rolled_back = restart_audio(previous_audio, rollback_error);
         error = audio_error;
@@ -1392,7 +1687,8 @@ Sp01VitaTelemetry Sp01VitaSession::telemetry() const {
     out.mover_bindings = mover_bindings_;
     out.resolved_movers = resolved_movers_;
     out.visible_movers = visible_movers_;
-    out.active_zone = active_zone_;
+    out.active_zone = active_zone();
+    out.active_zone_index = active_zone_;
     out.pending_zone_swap = pending_zone_swap();
     out.zone_mover_bindings = zone_mover_bindings_;
     out.zone_resolved_movers = zone_resolved_movers_;
@@ -1431,7 +1727,31 @@ bool Sp01VitaSession::load_characters(std::string& error) {
         error = "SP01 characters require a started story";
         return false;
     }
-    return characters_.load(story_->scene.world, stage_ + "/scene/characters", error);
+    const auto upload = stage_ + "/scene/characters";
+    if (edge()) return characters_.load(story_->scene.world, upload, error);
+    const auto dir = stage_ + "/characters";
+    if (!characters_.load(story_->scene.world, dir, error)) return false;
+    // scene_app still passes stage/scene/characters to the texture uploader.
+    // Mirror only referenced loose textures, never VSKs or animation data.
+    try {
+        if (!ensure_me_save_dir(upload, error)) return false;
+        auto textures = [&](const AliceMesh& mesh) {
+            for (const auto& name : mesh.textures) {
+                if (name.empty()) continue;
+                if (name.find_first_of("/\\:") != std::string::npos || name.find('\0') != std::string::npos)
+                    throw std::runtime_error("invalid character texture name");
+                const auto leaf = "/" + name + ".vtex";
+                if (file_present(dir + leaf)) cache_file(dir + leaf, upload + leaf);
+            }
+        };
+        textures(characters_.upper);
+        for (const auto& mesh : characters_.parts) textures(mesh);
+        for (const auto& mesh : characters_.npcs) textures(mesh);
+        return true;
+    } catch (const std::exception& e) {
+        error = e.what();
+        return false;
+    }
 }
 
 bool Sp01VitaSession::capture_characters(std::string& error) {

@@ -36,18 +36,23 @@ struct Sp01SkinBatch {
     void run_lane();
 };
 
-// The Vita selector is deliberately a file probe, not a config value: removing
-// sp01_z0/live.flag returns the same VPK to the untouched SP00 path.
+// Retain the current scene while a streaming exchange is incomplete.
+int committed_render_zone(const campaign::ChapterSpec& chapter, const StreamingState& state, int current);
+
+// Direct boot remains opt-in via live.flag in each chapter's stage.
+bool chapter_live_flag_present(const std::string& root, const std::string& chapter);
 bool sp01_live_flag_present(const std::string& root);
 
 struct Sp01VitaOptions {
     // Root keeps the existing game/{Engine,TdGame}/{Config,Localization} layout.
     std::string root;
-    // Empty means root + "/sp01_z0" (the on-device layout). Host tests pass the
+    // Empty selects sp01_z0 for Edge, otherwise the chapter folder. Tests pass the
     // cook output explicitly because it must not be written into the GOG tree.
     std::string stage;
     std::string language = "FRA";
     bool hud = true;
+    std::string chapter = "SP01a";
+    bool continue_to_flight = false;
 };
 
 enum class Sp01RenderZone { Zone0, Zone2 };
@@ -70,6 +75,7 @@ struct Sp01VitaTelemetry {
     int audio_voices = 0;
     std::string checkpoint;
     Sp01RenderZone active_zone = Sp01RenderZone::Zone0;
+    int active_zone_index = 0;
     bool pending_zone_swap = false;
     size_t zone_mover_bindings = 0;
     size_t zone_resolved_movers = 0;
@@ -84,6 +90,10 @@ enum class Sp01NpcMeshKind {
     Helicopter,
     Bag,
     Pigeon,
+    Kate,
+    Faith,
+    Assault,
+    Gunner,
 };
 
 // One live actor currently occupying a skinnable NPC slot. `mesh` indexes the
@@ -243,7 +253,16 @@ public:
     // of SP00's fixed 29-mover gate.
     const std::vector<SceneBindingState>& sync_bindings(SceneBindingPlan& plan);
     bool bindings_complete() const;
-    Sp01RenderZone active_zone() const { return active_zone_; }
+    Sp01RenderZone active_zone() const {
+        return active_zone_ == 2 ? Sp01RenderZone::Zone2 : Sp01RenderZone::Zone0;
+    }
+    int active_zone_index() const { return active_zone_; }
+    int target_zone_index() const;
+    std::string zone_scene_path(int zone) const;
+    std::string zone_texture_dir(int zone) const;
+    std::string zone_audio_dir(int zone) const;
+    bool commit_zone_swap(int zone, const SceneBindingPlan& plan, std::string& error);
+    bool chapter_transition_pending() const;
     // True from the first request to retire Pt1, before the blocking
     // package teardown. pending_zone_swap waits for all the Pt2 arrivals.
     bool leaving_first_zone() const;
@@ -253,6 +272,9 @@ public:
     bool finish_pt2_probe(std::string& error);
     std::string zone_scene_path(Sp01RenderZone zone) const;
     std::string zone_audio_dir(Sp01RenderZone zone) const;
+    std::string zone_texture_dir(Sp01RenderZone zone) const {
+        return zone_texture_dir(zone == Sp01RenderZone::Zone2 ? 2 : 0);
+    }
     bool commit_zone_swap(Sp01RenderZone zone, const SceneBindingPlan& plan, std::string& error);
     struct SwapTiming {
         double validate_ms = 0, shutdown_ms = 0, init_ms = 0, register_ms = 0, bind_ms = 0;
@@ -281,7 +303,12 @@ private:
     MePost post_;
     std::string stage_;
     std::string language_ = "FRA";
-    Sp01RenderZone active_zone_ = Sp01RenderZone::Zone0;
+    const campaign::ChapterSpec* chapter_ = nullptr;
+    bool edge() const { return !chapter_ || chapter_->id == "SP01a"; }
+    int active_zone_ = 0;
+    bool continue_to_flight_ = false;
+    std::string zone_root(int zone) const;
+    void prepare_chapter_content();
     bool started_ = false;
     size_t stream_cursor_ = 0;
     std::function<void(const StreamingEvent&)> stream_observer_;
