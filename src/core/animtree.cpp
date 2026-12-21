@@ -3,6 +3,7 @@
 // Animation tree runtime (animtree.h): component tree instances, node ticking,
 // blending and pose evaluation for the game's own AnimTree classes.
 #include "animtree.h"
+#include "audio_runtime.h"
 #include "me_matinee.h"
 #include "me_training.h"
 #include "me_ragdoll.h"
@@ -1027,6 +1028,7 @@ struct AnimTreeRuntime::Impl {
     Object* owner = nullptr;
     Object* mesh_object = nullptr;
     Property* bot_mesh_prop = nullptr;
+    std::vector<BoneXform> query_pose;
     Object* tree_root = nullptr;
     MeshEntry* mesh_entry = nullptr;
     MeshEntry* alternate_reference = nullptr;
@@ -2686,6 +2688,7 @@ float me_playback_length(AnimTreeRuntime::Impl* im, int ni) {
 void me_fire_single_notify(AnimTreeRuntime::Impl* im, Object* node, Object* notify) {
     if (!notify) return;
     Object* owner = im->owner;
+    if (audio_anim_notify(*im->world, owner, im->component, notify, node)) return;
     if (owner && notify->cls && notify->cls->path() == "Engine.AnimNotify_Script" &&
         !im->world->vm().find_function(notify, names().make("Notify"))) {
         const auto name = get_name(notify, "NotifyName");
@@ -4954,30 +4957,34 @@ bool AnimTreeRuntime::find_bone_index(Name bone_name, int* index) const {
 // + ParentBoneMap remap, multiplies by THIS component's LocalToWorld, returns identity
 // on invalid index or missing pose.
 Mat4 AnimTreeRuntime::bone_matrix(int32_t index) {
-    Mat4 identity;  // Default identity (0x01f734e0)
-    if (index < 0 || !impl_->component) return identity;
-    BoneXform bone_xf{};
-    bool has_bone = false;
-    if (Object* parent = get_object(impl_->component, "ParentAnimComponent")) {
-        ScriptArray* map = get_array(impl_->component, "ParentBoneMap");
-        if (!map || !map->data || index >= map->num) return identity;
-        int32_t mapped = -1;
-        std::memcpy(&mapped, static_cast<const uint8_t*>(map->data) + size_t(index) * sizeof(int32_t),
-                    sizeof mapped);
-        if (mapped < 0) return identity;
-        AnimTreeRuntime* prt = animtree_runtime(*impl_->world, parent);
-        std::vector<BoneXform> parent_bones;
-        if (!prt || !prt->component_bones(&parent_bones) || size_t(mapped) >= parent_bones.size())
-            return identity;
-        bone_xf = parent_bones[size_t(mapped)];
-        has_bone = true;
-    } else {
-        std::vector<BoneXform> local_bones;
-        if (!component_bones(&local_bones) || size_t(index) >= local_bones.size()) return identity;
-        bone_xf = local_bones[size_t(index)];
-        has_bone = true;
+    Mat4 result;
+    BoneMatrices matrices;
+    if (index >= 0 && bone_matrices(matrices)) matrices.get(index, result);
+    return result;
+}
+
+bool AnimTreeRuntime::BoneMatrices::get(int32_t index, Mat4& result) const {
+    if (!pose || index < 0) return false;
+    if (remap) {
+        if (!remap->data || index >= remap->num) return false;
+        std::memcpy(&index, static_cast<const uint8_t*>(remap->data) + size_t(index) * sizeof(index),
+                    sizeof index);
     }
-    if (!has_bone) return identity;
+    if (size_t(index) >= pose->size()) return false;
+    result = mat4_mul(local_to_world, mat4_from_xform((*pose)[size_t(index)]));
+    return true;
+}
+
+bool AnimTreeRuntime::bone_matrices(BoneMatrices& out) {
+    out = {};
+    if (!impl_->component) return false;
+    AnimTreeRuntime* source = this;
+    if (Object* parent = get_object(impl_->component, "ParentAnimComponent")) {
+        out.remap = get_array(impl_->component, "ParentBoneMap");
+        if (!out.remap || !out.remap->data) return false;
+        source = animtree_runtime(*impl_->world, parent);
+    }
+    if (!source || !source->component_bones(&impl_->query_pose)) return false;
     if (!impl_->mesh_entry || !impl_->mesh_entry->ok) {
         if (Object* m = get_object(impl_->component, "SkeletalMesh")) bind_skeleton(impl_, m);
     }
@@ -4997,7 +5004,7 @@ Mat4 AnimTreeRuntime::bone_matrix(int32_t index) {
         for (int i = 0; i < 4; ++i) {
             Vec3 v = quat_rotate(basis, columns[i]);
             if (!animtree_component_to_world(*impl_->world, impl_->component, owner, &v, i != 3))
-                return identity;
+                return false;
             local_to_world.m[i * 4] = v.x;
             local_to_world.m[i * 4 + 1] = v.y;
             local_to_world.m[i * 4 + 2] = v.z;
@@ -5021,7 +5028,9 @@ Mat4 AnimTreeRuntime::bone_matrix(int32_t index) {
             local_to_world.m[i * 4 + 2] = v.z;
         }
     }
-    return mat4_mul(local_to_world, mat4_from_xform(bone_xf));
+    out.local_to_world = local_to_world;
+    out.pose = &impl_->query_pose;
+    return true;
 }
 
 bool AnimTreeRuntime::bone_transform(Name bone_name, int space, Vec3* location,

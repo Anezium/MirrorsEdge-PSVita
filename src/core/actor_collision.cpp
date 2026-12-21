@@ -5,6 +5,7 @@
 // ActorEnteredVolume/ActorLeavingVolume, PhysicsVolumeChange,
 // SeqEvent_Touch.CheckTouchActivate/CheckUnTouchActivate.
 #include "actor_collision.h"
+#include "animtree.h"
 #include "particle_source.h"
 #include "ue_math.h"
 #include "movement.h"
@@ -2548,6 +2549,212 @@ std::vector<Object*> overlapping_actors(World& w, Object* self, Class* base, flo
 
 namespace {
 
+float dot3(Vec3 a, Vec3 b) { return a.x*b.x + a.y*b.y + a.z*b.z; }
+
+Vec3 unit3(Vec3 v) {
+    const float d = dot3(v, v);
+    return d >= 1.e-8f ? vmul(v, 1.f / detmath::sqrt(d)) : Vec3{};
+}
+
+Vec3 column(const Mat4& m, int i) {
+    return {m.m[4*i], m.m[4*i+1], m.m[4*i+2]};
+}
+
+bool remove_body_scale(Mat4& bone) {
+    const Vec3 a = column(bone, 0), b = column(bone, 1), c = column(bone, 2);
+    const Vec3 cross{a.y*b.z-a.z*b.y, a.z*b.x-a.x*b.z, a.x*b.y-a.y*b.x};
+    if (!(std::fabs(dot3(cross, c)) > kTiny)) return false;
+    for (int i = 0; i < 3; ++i) {
+        const auto axis = unit3(column(bone, i));
+        std::memcpy(bone.m + 4*i, &axis, sizeof axis);
+    }
+    return true;
+}
+
+struct RayInterval {
+    float enter = 0.f, leave = 1.f;
+    Vec3 normal{0, 0, 1};
+
+    bool clip(Vec3 n, float distance, float speed) {
+        if (speed == 0.f) return distance <= 0.f;
+        const float t = -distance / speed;
+        if (speed > 0.f) leave = std::min(leave, t);
+        else if (t > enter) {
+            enter = t;
+            normal = n;
+        }
+        return enter <= leave;
+    }
+};
+
+}  // namespace
+
+// FKAggregateGeom::LineCheck (0x00dd3a30). The end is exclusive and a
+// tie leaves the previous element/body in place. Rays have no pullback.
+bool physics_element_line_check(const Mat4& frame, PhysicsElement kind, Vec3 size,
+                                Vec3 start, Vec3 end, CollisionHit& best) {
+    const Vec3 delta = vsub(end, start), offset = vsub(start, column(frame, 3));
+    const float limit = best.hit ? best.time : 1.f;
+    float time = limit;
+    Vec3 normal{};
+    if (kind == PhysicsElement::Box) {
+        RayInterval range;
+        const float half[] = {size.x * .5f, size.y * .5f, size.z * .5f};
+        for (int i = 0; i < 3; ++i) {
+            const Vec3 axis = column(frame, i);
+            const float p = dot3(offset, axis), v = dot3(delta, axis);
+            if (!range.clip(axis, p-half[i], v) ||
+                !range.clip(vmul(axis, -1), -p-half[i], -v)) return false;
+        }
+        time = range.enter;
+        normal = range.normal;
+    } else {
+        const float radius = size.x;
+        const float half = kind == PhysicsElement::Sphyl ? .5f * size.y : 0.f;
+        const Vec3 z = column(frame, 2);
+        const float height = dot3(offset, z), end_height = dot3(vsub(end, column(frame, 3)), z);
+        const float length = detmath::sqrt(dot3(delta, delta));
+        const Vec3 direction = length > kTiny ? vmul(delta, 1.f / length) : delta;
+
+        // PC 0xdcee70. An initial sphere overlap has a radial normal (zero
+        // at the center). Reject intersections on a cap's inner hemisphere.
+        auto sphere = [&](float center) {
+            const Vec3 p = vsub(offset, vmul(z, center));
+            const float distance2 = dot3(p, p);
+            float travel = 0.f;
+            if (distance2 >= radius * radius) {
+                const float along = -dot3(p, direction);
+                const float perpendicular2 = distance2 - along*along;
+                if (length < kTiny || along < 0.f || perpendicular2 > radius*radius) return;
+                travel = along - detmath::sqrt(radius*radius - perpendicular2);
+                if (travel > length) return;
+            }
+            const auto v = vadd(p, vmul(direction, travel));
+            if (center * dot3(v, z) < 0.f) return;
+            time = travel > 0.f ? travel / length : 0.f;
+            normal = unit3(v);
+        };
+
+        // PC 0xdd1504 partitions the axis into [half,+inf), [-half,half)
+        // and (-inf,-half). Check the reachable caps before the shaft.
+        if (half <= 0.f) {
+            sphere(0.f);
+        } else {
+            const float hi = std::max(height, end_height), lo = std::min(height, end_height);
+            if (hi >= half) sphere(half);
+            if (time == limit && lo < -half) sphere(-half);
+            if (time == limit && hi >= -half && lo < half) {
+                const float speed = dot3(direction, z);
+                const Vec3 p = vsub(offset, vmul(z, height));
+                const Vec3 d = vsub(direction, vmul(z, speed));
+                const float c = dot3(p, p) - radius * radius;
+                if (c <= 0.f && std::fabs(height) <= half) {
+                    time = 0.f;
+                    normal = vmul(direction, -1);
+                } else {
+                    const float a = dot3(d, d), b = dot3(p, d);
+                    const float disc = b*b - a*c;
+                    if (a <= 1.e-8f || disc < 0.f) return false;
+                    const float travel = (-b - detmath::sqrt(disc)) / a;
+                    if (travel <= 0.f || travel >= length || std::fabs(height + speed*travel) > half)
+                        return false;
+                    time = travel / length;
+                    normal = unit3(vadd(p, vmul(d, travel)));
+                }
+            }
+        }
+    }
+    if (!(time < limit)) return false;
+    best.hit = true;
+    best.time = time;
+    best.location = vadd(start, vmul(delta, time));
+    best.normal = normal;
+    return true;
+}
+
+namespace {
+
+bool aggregate_line_check(apt::Value geom, const Mat4& bone, float scale,
+                          Vec3 start, Vec3 end, CollisionHit& best) {
+    const float limit = best.hit ? best.time : 1.f;
+    const auto hulls = geom.field("ConvexElems");
+    for (int h = 0; h < hulls.array().num; ++h) {
+        const auto planes = hulls.element(h).field("FacePlaneData");
+        RayInterval range;
+        bool inside = planes.array().num > 0;
+        for (int i = 0; inside && i < planes.array().num; ++i) {
+            struct Plane { float w, x, y, z; };
+            const auto p = planes.element(i).as<Plane>(PropKind::Struct);
+            const Vec3 n = mat4_dir(bone, {p.x, p.y, p.z});
+            inside = range.clip(n, dot3(n, vsub(start, column(bone, 3))) - scale*p.w,
+                                dot3(n, vsub(end, start)));
+        }
+        if (inside && range.enter < (best.hit ? best.time : 1.f)) {
+            best.hit = true;
+            best.time = range.enter;
+            best.location = vadd(start, vmul(vsub(end, start), best.time));
+            best.normal = range.normal;
+        }
+    }
+    auto elements = [&](const char* key, PhysicsElement kind) {
+        const auto array = geom.field(key);
+        for (int i = 0; i < array.array().num; ++i) {
+            const auto elem = array.element(i);
+            const auto tm = elem.field("TM");
+            Mat4 local;
+            int k = 0;
+            for (auto* plane : {"XPlane", "YPlane", "ZPlane", "WPlane"}) {
+                auto v = tm.field(plane).as<Vec3>(PropKind::Struct);
+                if (k == 3) v = vmul(v, scale);
+                std::memcpy(local.m + 4*k++, &v, sizeof v);
+            }
+            auto dim = [&](const char* name) { return scale * elem.field(name).as<float>(PropKind::Float); };
+            const Vec3 size = kind == PhysicsElement::Box ? Vec3{dim("X"), dim("Y"), dim("Z")}
+                : Vec3{dim("Radius"), kind == PhysicsElement::Sphyl ? dim("Length") : 0.f, 0};
+            physics_element_line_check(mat4_mul(bone, local), kind, size, start, end, best);
+        }
+    };
+    elements("SphereElems", PhysicsElement::Sphere);
+    elements("BoxElems", PhysicsElement::Box);
+    elements("SphylElems", PhysicsElement::Sphyl);
+    return best.hit && best.time < limit;
+}
+
+// USkeletalMeshComponent::LineCheck -> UPhysicsAsset::LineCheck. The pawn's
+// movement cylinder does not bound the animated limbs.
+void skeletal_line_check(World& w, Object* actor, Object* component, const ActorLineTrace& script,
+                         Vec3 start, Vec3 end, CollisionHit& best) {
+    if (!component || !script_shape_enabled(actor, component, {}, &script)) return;
+    auto* mesh = w.get_object(component, "SkeletalMesh");
+    if (!mesh || !apt::property(mesh, "bUseSimpleLineCollision").flag() ||
+        (script.complex && apt::property(mesh, "PerPolyCollisionBones").array().num)) return;
+    const auto bodies = apt::property(w.get_object(component, "PhysicsAsset"), "BodySetup");
+    if (!bodies.array().num) return;
+    const Vec3 a = w.get_vec(actor, "DrawScale3D"), b = w.get_vec(component, "Scale3D");
+    const float factor = w.get_float(actor, "DrawScale") * w.get_float(component, "Scale");
+    const Vec3 scale = vmul({a.x*b.x, a.y*b.y, a.z*b.z}, factor);
+    if (std::fabs(scale.x-scale.y) >= kTiny || std::fabs(scale.y-scale.z) >= kTiny) return;
+    auto* tree = animtree_runtime(w, component);
+    AnimTreeRuntime::BoneMatrices pose;
+    if (!tree || !tree->bone_matrices(pose)) return;
+    for (int i = 0; i < bodies.array().num; ++i) {
+        auto* setup = bodies.element(i).object();
+        if (!apt::property(setup, "bBlockZeroExtent").flag()) continue;
+        const Name name = w.get_name(setup, "BoneName");
+        int index;
+        Mat4 bone;
+        if (!tree->find_bone_index(name, &index) || !pose.get(index, bone) || !remove_body_scale(bone))
+            continue;
+        if (!aggregate_line_check(apt::property(setup, "AggGeom"), bone, scale.x, start, end, best)) continue;
+        best.component = component;
+        best.bone_name = name;
+        best.item = i;
+        best.producer_phys_material = w.get_object(setup, "PhysMaterial");
+        best.source = CollisionSource::Synthetic;
+        if (best.time == 0.f) break;
+    }
+}
+
 // UCylinderComponent::LineCheck (GOG 0x00d33630). The bounding box only
 // rejects segments wholly beyond one face. The radial intersection uses
 // Extent.X even for non-square queries. MoveActor supplies its own inflation.
@@ -2620,7 +2827,7 @@ bool sweep_cylinder_component(const ActorShape& shape, const Vec3& start, const 
     return true;
 }
 
-bool line_check_actor_shape(World& w, Object* actor, const Vec3& start, const Vec3& end,
+bool line_check_movement_shape(World& w, Object* actor, const Vec3& start, const Vec3& end,
                             const Vec3& extent, const ActorLineTrace* script, CollisionHit* hit) {
     const ActorShape shape = actor_shape(w, actor);
     if (!shape.valid()) return false;
@@ -2642,6 +2849,22 @@ bool line_check_actor_shape(World& w, Object* actor, const Vec3& start, const Ve
     // Only intersections need the component flags and both ownership walks.
     return shape_sweep(shape, start, end, extent, hit) &&
            script_shape_enabled(actor, shape.component, extent, script);
+}
+
+bool line_check_actor_shape(World& w, Object* actor, const Vec3& start, const Vec3& end,
+                            const Vec3& extent, const ActorLineTrace* script, CollisionHit* hit) {
+    const bool found = line_check_movement_shape(w, actor, start, end, extent, script, hit);
+    if (!script || script->targets != ActorTraceTargets::Projectile ||
+        extent.x || extent.y || extent.z || w.linker().profile() != GameProfile::MirrorsEdge ||
+        !class_contains(actor, Pawn) || !apt::is_a(actor, "TdPawn")) return found;
+
+    // A geometrical cylinder hit may have failed the component flag check.
+    if (!found) *hit = {};
+    auto* third = w.get_object(actor, "Mesh3p");
+    auto* mesh = w.get_object(actor, "Mesh");
+    skeletal_line_check(w, actor, third, *script, start, end, *hit);
+    if (mesh != third) skeletal_line_check(w, actor, mesh, *script, start, end, *hit);
+    return hit->hit;
 }
 
 }  // namespace

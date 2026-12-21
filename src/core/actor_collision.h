@@ -31,6 +31,13 @@ namespace amr {
 class World;
 class Linker;
 class TouchBroadphase;
+struct Mat4;
+
+// Rigid element frame in world space. Size is full XYZ for a box, radius
+// for a sphere, or radius and cap-center separation for a sphyl.
+enum class PhysicsElement { Sphere, Box, Sphyl };
+bool physics_element_line_check(const Mat4& frame, PhysicsElement kind, Vec3 size,
+                                Vec3 start, Vec3 end, CollisionHit& best);
 
 enum class TouchBroadphaseMode { Off, On, Check };
 bool parse_touch_broadphase(std::string_view value, TouchBroadphaseMode& mode);

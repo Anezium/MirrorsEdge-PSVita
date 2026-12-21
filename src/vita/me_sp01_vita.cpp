@@ -1205,6 +1205,13 @@ bool Sp01VitaSession::restart_audio(const std::string& dir, std::string& error) 
             "Edge_Pt2_Aud.A_Ambience_Vehicles.VehiclePacks.VehiclePack_01",
             "Edge_Pt2_Aud.A_Ambience_Cops.Sirens_Distance.Sirens_Distance_01",
             "TdGame.A_Character_Effects.Movement.RunWind",
+            "TdGame.A_Character_Female_01.Body.BodyFall",
+            "TdGame.A_Character_Female_01.Cloth.Run",
+            "TdGame.A_Character_Female_01.Cloth.Walk",
+            "TdGame.A_Material_Footstep.Metal._03_Female_FootStepRun",
+            "TdGame.A_Material_Footstep.Concrete._01_Female_FootStepSneak",
+            "TdGame.A_Material_Footstep.Concrete._02_Female_FootStepWalk",
+            "TdGame.A_Material_Footstep.Concrete._05_Female_FootStepSprintRelease",
             "TdGame.A_Character_Female_01.Oral_Impact.Hard",
             "TdGame.A_Material_Footstep.Concrete._08_Female_FootStepLandSoft",
             "TdGame.A_Material_Footstep.Concrete._11_Female_FootStepSlide",
@@ -1220,6 +1227,8 @@ bool Sp01VitaSession::restart_audio(const std::string& dir, std::string& error) 
                 "Edge_Pt2_Art.A_Prop_ElecHum.A_Prop_ADHum",
                 "Edge_Pt2_Art.A_Prop_Vend.A_Prop_Vend",
                 "Edge_Pt2_Spt.A_VO_SP01_1_CUE.Single.A_VO_SP01_1_7_1_Cop_Cue",
+                "TdGame.A_Character_Female_01.Breath_Soft.Breath_Soft_Long_Out",
+                "TdGame.A_Character_Female_01.Oral_Impact.Soft",
             });
         } else if (checkpoint == "Rooftop_Action") {
             add({
@@ -1237,6 +1246,8 @@ bool Sp01VitaSession::restart_audio(const std::string& dir, std::string& error) 
         } else if (checkpoint == "SWAT_Response" || checkpoint == "SWAT_Response2") {
             add({
                 "Edge_SB01_Mus_.A_M_SP01A.Music.ambience_01",
+                "Edge_Pt2.A_Material_Footstep.MetalGantry._02_Female_FootStepWalk",
+                "Edge_Pt2.A_Material_Footstep.MetalGantry._05_Female_FootStepSprintRelease",
                 "Edge_Pt2.A_Material_Footstep.MetalGantry._08_Female_FootStepLandSoft",
                 "Edge_Pt2.A_Material_Footstep.MetalGantry._11_Female_FootStepSlide",
                 "Edge_Pt2.A_Prop_AC.A_Prop_ACLargeRattle_Indoor",

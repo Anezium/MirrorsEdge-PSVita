@@ -16,6 +16,7 @@
 #include "body_blob.h"
 #include "kismet.h"
 #include "me_placement.h"
+#include "me_training.h"
 #include "me_matinee.h"
 #include "me_navigation.h"
 #include "me_bot_motion.h"
@@ -1108,7 +1109,7 @@ void Session::prepare(const Levels& levels, const std::string& root) {
     register_me_pc_startup_natives(vm);
     if (!vm.register_native("Core.Object.DynamicLoadObject", dynamic_load_object))
         throw std::runtime_error("missing SP01 DynamicLoadObject declaration");
-    register_bot_natives(vm);
+    register_me_gameplay_natives(vm);
     register_me_player_natives(vm);
     register_me_parkour_natives(w, vm);
     vm.me_state = &state_;
@@ -1166,6 +1167,14 @@ void Session::prepare(const Levels& levels, const std::string& root) {
             "Edge_Pt1_Art.A_Prop_AirVent.A_Prop_AirVentRattle",
             "Edge_Pt1_Art.A_Prop_AirVent.A_Prop_AirVentTonal",
             "Edge_Pt1_Art.A_Prop_ElecHum.A_Prop_ElecTransformer",
+            // The first strides, slide and respawn now fire animation notifies.
+            "TdGame.A_Character_Female_01.Body.BodyFall",
+            "TdGame.A_Character_Female_01.Cloth.Run",
+            "TdGame.A_Character_Female_01.Cloth.Walk",
+            "TdGame.A_Material_Footstep.Metal._03_Female_FootStepRun",
+            "TdGame.A_Material_Footstep.Metal._05_Female_FootStepSprintRelease",
+            "TdGame.A_Material_Footstep.Concrete._01_Female_FootStepSneak",
+            "TdGame.A_Material_Footstep.Concrete._05_Female_FootStepSprintRelease",
             "TdGame.A_Character_Female_01.Oral_Impact.Hard",
             "TdGame.A_Material_Footstep.Concrete._08_Female_FootStepLandSoft",
             "TdGame.A_Material_Footstep.Concrete._11_Female_FootStepSlide",

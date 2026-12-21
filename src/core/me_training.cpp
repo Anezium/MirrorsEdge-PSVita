@@ -413,12 +413,12 @@ MeActionAnim update_me_action_anim(World& w, Object* action, bool stop) {
     return interrupted ? MeActionAnim::Aborted : MeActionAnim::Finished;
 }
 
-void register_me_training_natives(Vm& vm) {
+void register_me_gameplay_natives(Vm& vm) {
     sp01::register_bot_natives(vm);
     if (!vm.register_native("Engine.DroppedPickup.RemoveFromNavigation", remove_from_navigation) ||
         !vm.register_native("Engine.PrimitiveComponent.SetLightingChannels", set_lighting_channels) ||
         !vm.register_native("TdGame.TdSkeletalMeshComponent.IsChildBoneOf", is_child_bone_of) ||
         !vm.register_native("TdGame.TdHeadFocusHandler.Tick", tick_head_focus))
-        throw std::runtime_error("missing SP00 training native declaration");
+        throw std::runtime_error("missing shared ME gameplay native declaration");
 }
 }  // namespace amr

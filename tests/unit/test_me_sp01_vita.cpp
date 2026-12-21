@@ -21,6 +21,7 @@
 #include "core/me_save.h"
 #include "core/scene_binding.h"
 #include "core/skelmesh.h"
+#include "core/ue_math.h"
 #include "temp_dir.h"
 #include "test.h"
 #include "host/me_aircraft.h"
@@ -1884,4 +1885,225 @@ TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
                 unsigned(session.telemetry().zone_mover_bindings),
                 audio ? unsigned(audio->stats().errors) : 0u,
                 unsigned(cast.live_npc_count()));
+}
+
+namespace {
+
+void check_patrol_trace(World& w, Object* player, Object* target, int item, const char* expected) {
+    auto* mesh = w.get_object(target, "Mesh3p");
+    const auto bodies = apt::property(w.get_object(mesh, "PhysicsAsset"), "BodySetup");
+    auto* setup = bodies.element(item).object();
+    const Name bone = names().make(expected);
+    CHECK(setup && w.get_name(setup, "BoneName") == bone);
+    auto* tree = animtree_runtime(w, mesh);
+    int index;
+    if (!tree || !tree->find_bone_index(bone, &index)) throw std::runtime_error(expected);
+    const auto geom = apt::property(setup, "AggGeom");
+    const auto elem = geom.field(item == 3 ? "SphylElems" : "BoxElems").element(0);
+    const auto origin = elem.field("TM").field("WPlane").as<Vec3>(PropKind::Struct);
+    const auto center = mat4_point(tree->bone_matrix(index), origin);
+    const Vec3 start{center.x + 45, center.y, center.z};
+    ActorLineTrace ray{player, ActorTraceTargets::Projectile};
+    ray.flags = retail_script_trace_flags(true, true, 0, false);
+    CollisionHit hit;
+    auto cast = [&] { return actor_trace(w, player, start, center, {}, false, &hit, &ray); };
+    CHECK(cast() && hit.actor == target && hit.component == mesh && hit.bone_name == bone);
+    CHECK_EQ(hit.item, item);
+    CHECK(hit.time > 0 && hit.time < 1 && hit.normal.x > 0);
+    CHECK(hit.producer_phys_material && hit.producer_phys_material == w.get_object(setup, "PhysMaterial"));
+    const auto hits = actor_trace_hits(w, player, start, center, {}, false, &ray);
+    CHECK_EQ(std::count_if(hits.begin(), hits.end(), [target](const auto& h) { return h.actor == target; }), 1);
+
+    // Check native Trace publication with and without a material override.
+    auto publish = [&](Object* physical) {
+        CHECK(w.event_parms(player, "Trace", [&](Function* fn, uint8_t* p) {
+            auto field = [&](const char* key) { return p + fn->find_prop(names().make(key))->offset; };
+            std::memcpy(field("TraceStart"), &start, sizeof start);
+            std::memcpy(field("TraceEnd"), &center, sizeof center);
+            bool_set(fn->find_prop(names().make("bTraceActors")), field("bTraceActors"), true);
+        }, [&](Function* fn, const uint8_t* p) {
+            auto parm = [&](const char* key) {
+                auto* prop = fn->find_prop(names().make(key));
+                return apt::Value{prop, prop ? p + prop->offset : nullptr};
+            };
+            const auto info = parm("HitInfo");
+            CHECK(parm("ReturnValue").object() == target);
+            CHECK(info.field("HitComponent").object() == mesh);
+            CHECK(info.field("PhysMaterial").object() == physical);
+            CHECK(info.field("BoneName").as<Name>(PropKind::Name) == bone);
+            CHECK_EQ(info.field("Item").as<int>(PropKind::Int), item);
+            CHECK_EQ(info.field("LevelIndex").as<int>(PropKind::Int), -1);
+            const auto location = parm("HitLocation").as<Vec3>(PropKind::Struct);
+            const auto normal = parm("HitNormal").as<Vec3>(PropKind::Struct);
+            CHECK_NEAR(location.x, hit.location.x, .001f);
+            CHECK_NEAR(normal.x, hit.normal.x, .0001f);
+        }, true));
+    };
+    publish(hit.producer_phys_material);
+    auto* alternate = w.get_object(bodies.element(item == 3 ? 1 : 3).object(), "PhysMaterial");
+    auto* original = w.get_object(mesh, "PhysMaterialOverride");
+    w.set_object(mesh, "PhysMaterialOverride", alternate);
+    publish(alternate);
+    w.set_object(mesh, "PhysMaterialOverride", original);
+
+    ray.complex = true;
+    ray.flags = retail_script_trace_flags(true, true, 1, false);
+    CHECK(cast() && hit.item == item);
+    auto* asset = w.get_object(mesh, "PhysicsAsset");
+    w.set_object(mesh, "PhysicsAsset", nullptr);
+    CHECK(!cast() || hit.component != mesh);
+    w.set_object(mesh, "PhysicsAsset", asset);
+    w.set_bool(mesh, "BlockZeroExtent", false);
+    CHECK(!cast() || hit.component != mesh);
+    w.set_bool(mesh, "BlockZeroExtent", true);
+    w.set_bool(setup, "bBlockZeroExtent", false);
+    CHECK(!cast() || hit.item != item);
+    w.set_bool(setup, "bBlockZeroExtent", true);
+    w.set_name(setup, "BoneName", {});
+    CHECK(!cast() || hit.item != item);
+    w.set_name(setup, "BoneName", bone);
+    const auto scale = w.get_vec(mesh, "Scale3D");
+    w.set_vec(mesh, "Scale3D", {1, 2, 1});
+    CHECK(!cast() || hit.component != mesh);
+    w.set_vec(mesh, "Scale3D", scale);
+    CHECK(cast() && hit.item == item);
+
+    const auto p = w.get_vec(target, "Location");
+    const Vec3 approach{p.x + 100, p.y, p.z};
+    CHECK(actor_trace(w, player, approach, p, {3,3,3}, false, &hit, &ray));
+    CHECK(hit.actor == target && hit.component == w.get_object(target, "CollisionComponent"));
+    CHECK(hit.bone_name.none());
+    ray.source = target;
+    CHECK(!actor_trace(w, target, start, center, {}, false, &hit, &ray) || hit.actor != target);
+    auto* owner = w.get_object(target, "Owner");
+    w.set_object(target, "Owner", player);
+    ray.source = player;
+    CHECK(!cast() || hit.actor != target);
+    w.set_object(target, "Owner", owner);
+}
+
+void patrol_weapon_run(const char* data, const char* stage, int hz, int item, const char* bone,
+                       float z, float y, bool empty) {
+    Sp01VitaSession game;
+    Sp01VitaOptions opt;
+    opt.root = data;
+    opt.stage = stage;
+    opt.language = "FRA";
+    std::string why;
+    SceneData zone;
+    if (!game.boot(opt, why) || !game.start(why) || !game.advance_to_playable_start(why) ||
+        !game.resume_checkpoint("Rooftop_Action", why) ||
+        !load_scene_file(game.zone_scene_path(Sp01RenderZone::Zone2), &zone, &why) ||
+        !game.commit_zone_swap(Sp01RenderZone::Zone2, SceneBindingPlan(zone.bindings), why))
+        throw std::runtime_error(why);
+    auto& w = game.story().scene.world;
+    auto* pc = w.local_player()->controller();
+    auto* player = w.get_object(pc, "Pawn");
+    PlayerCameraPOV view;
+    if (!game.player_view(view, why) || !game.load_characters(why)) throw std::runtime_error(why);
+    Object* factory = nullptr;
+    for (auto* o : w.linker().objects())
+        if (o && o->export_index + 1 == 8162 && o->package && o->package->name() == "Edge_Pt2_Spt")
+            factory = o;
+    CHECK(factory && w.kismet()->activate_input(factory, 0));
+    PadSample pad{};
+    pad.dt = 1.f / hz;
+    auto step = [&] {
+        if (!game.tick_pad(pad) || !game.player_view(view, why) || !game.capture_characters(why))
+            throw std::runtime_error(why);
+    };
+    for (int i = 0; i < hz; ++i) step();
+    auto hp = [](Object* o) { return apt::property(o, "Health").as<int>(PropKind::Int); };
+    Object *first = nullptr, *second = nullptr;
+    for (const auto& pair : w.kismet()->spawned()) {
+        auto* o = pair.pawn;
+        if (hp(o) <= 0 || !w.get_object(o, "Weapon")) continue;
+        if (!first) first = o;
+        else { second = o; break; }
+    }
+    if (!first || !second) throw std::runtime_error("missing armed patrol pair");
+    // The local pawn's Mesh is first person. Its independently collidable
+    // Mesh3p includes Head, unlike the patrol skeleton.
+    auto* third = w.get_object(player, "Mesh3p");
+    CHECK(third && third != w.get_object(player, "Mesh"));
+    auto* tree = animtree_runtime(w, third);
+    Vec3 head{};
+    const Name head_name = names().make("Head");
+    if (!tree || !tree->bone_transform(head_name, 0, &head, nullptr))
+        throw std::runtime_error("missing player head pose");
+    ActorLineTrace shot{first, ActorTraceTargets::Projectile, false, false, true, 0x228bf};
+    CollisionHit contact;
+    CHECK(actor_trace(w, first, {head.x-60, head.y, head.z}, {head.x+60, head.y, head.z},
+                      {}, false, &contact, &shot));
+    CHECK(contact.actor == player && contact.component == third && contact.bone_name == head_name);
+    CHECK_EQ(contact.item, 16);
+
+    auto place = [&](Object* o, float distance, float dy, float dz) {
+        const auto yaw = w.get_rot(pc, "Rotation").yaw;
+        const auto pos = w.get_vec(player, "Location");
+        const auto& math = UeMath::get();
+        w.set_vec(o, "Location", {pos.x + distance*math.cos_u(yaw), pos.y + distance*math.sin_u(yaw) + dy,
+                                   pos.z + dz});
+        w.set_rot(o, "Rotation", w.get_rot(player, "Rotation"));
+        w.set_float(o, "LastRenderTime", w.time());
+    };
+    place(first, 115, 0, 0);
+    CHECK(w.event(pc, "MaintainEnemyList"));
+    const int duration = (empty ? 4 : 2) * hz;
+    const auto* pickup = w.linker().find_class("TdGame.TdPickup");
+    Object *cop_drop = nullptr, *player_drop = nullptr;
+    bool armed = false, cooldown = false, available = false;
+    std::vector<int> health{hp(second)};
+    for (int i = 0; i < 12*hz; ++i) {
+        const int u = i - 3*hz;
+        if (u >= -2 && u < duration) place(second, 400, y, z);
+        if (u == 0) check_patrol_trace(w, player, second, item, bone);
+        pad.buttons = i < hz/10 || u == duration ? MeTriangle :
+                      u >= 0 && u < duration && u % (hz/2) < 3 ? MeSquare : 0;
+        step();
+        armed |= w.get_object(player, "Weapon") != nullptr;
+        if (hp(second) != health.back()) health.push_back(hp(second));
+        if (!player_drop) {
+            for (auto* o : w.actors()) {
+                if (!w.is_live(o) || !o->is_a(pickup)) continue;
+                const int rounds = apt::property(o, "AmmoCount").as<int>(PropKind::Int);
+                if (rounds == 8) cop_drop = o;
+                if (u >= duration && rounds == (empty ? 0 : 4)) player_drop = o;
+            }
+        }
+        if (!player_drop || !w.is_live(player_drop)) continue;
+        const auto* state = w.script_state(player_drop);
+        if (!state || !state->state) continue;
+        cooldown |= state->state->name == names().make("CoolDown");
+        available |= state->state->name == names().make("Pickup");
+    }
+    const std::vector<int> expected = item == 3 ? std::vector<int>{100, 16, -68}
+                                               : std::vector<int>{100, 58, 16, -26};
+    CHECK(health == expected);
+    CHECK(armed && hp(first) <= 0 && !w.get_object(player, "Weapon"));
+    CHECK(cop_drop && player_drop && cop_drop != player_drop && w.is_live(cop_drop));
+    if (empty) CHECK(cooldown && !w.is_live(player_drop));
+    else if (player_drop) {
+        CHECK(available && w.is_live(player_drop) && w.get_float(player_drop, "LifeSpan") > 980.f);
+        // Exercise the real timeout without waiting out the 1000-second timer.
+        w.set_float(player_drop, "LifeSpan", .25f);
+        for (int i = 0; i < hz; ++i) step();
+        CHECK(!w.is_live(player_drop) && w.is_live(cop_drop));
+    }
+    CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
+    CHECK(take_native_export_errors().empty());
+}
+
+}  // namespace
+
+TEST(me_sp01_patrol_disarm_fire_and_drop) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_SP01_STAGE");
+    if (!data && !stage) return;
+    if (!data || !stage) throw std::runtime_error("SP01 data and stage must be paired");
+    for (int hz : {30, 60}) {
+        patrol_weapon_run(data, stage, hz, 1, "Spine1", 35, 0, true);
+        patrol_weapon_run(data, stage, hz, 3, "Neck", 0, 0, false);
+        patrol_weapon_run(data, stage, hz, 13, "RightUpLeg", 90, 10, false);
+    }
 }

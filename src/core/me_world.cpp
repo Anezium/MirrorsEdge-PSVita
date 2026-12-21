@@ -520,7 +520,7 @@ bool MeWorld::prepare(const std::string& directory, std::string& error) {
             world.note_once(std::string("SP00 optional audio preload missed ") + hum);
     }
     register_me_pc_startup_natives(*runtime_.vm);
-    register_me_training_natives(*runtime_.vm);
+    register_me_gameplay_natives(*runtime_.vm);
     register_me_player_natives(*runtime_.vm);
     register_me_parkour_natives(world, *runtime_.vm);
     runtime_.vm->me_state = &state_;

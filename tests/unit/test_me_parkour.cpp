@@ -8,6 +8,8 @@
 #include <vector>
 
 #include "core/actor_collision.h"
+#include "core/audio_ring.h"
+#include "core/audio_runtime.h"
 #include "core/kismet.h"
 #include "core/me_parkour.h"
 #include "core/me_sp01.h"
@@ -1498,10 +1500,21 @@ TEST(me_parkour_story_roof_run) {
 static void check_playable_story_roof(const char* data, const char* stage, int hz) {
     const std::string root(stage);
     const auto levels = sp01::read_levels(root + "/zone0.levels");
+    AudioRing<4096> ring;
+    size_t audible = 0;
     MeRuntime runtime;
     sp01::boot(runtime, data, root + "/plain", levels, "FRA");
     sp01::Session session(runtime);
+    const auto saved = audio_options();
+    AudioRuntimeOptions options;
+    options.asset_dir = root + "/audio/FRA";
+    options.trace = options.level_trace = true;
+    audio_set_options(options);
     session.prepare(levels, root);
+    audio_set_options(saved);
+    auto* audio = audio_instance(*runtime.vm);
+    CHECK(audio && audio->ready());
+    if (!audio || !audio->ready()) return;
     session.enable_hud(MeHudLanguage::FRA);
     const auto game = session.start();
     std::string why;
@@ -1562,6 +1575,11 @@ static void check_playable_story_roof(const char* data, const char* stage, int h
         if ((side != 1 || tuck) && !session.reload_last_checkpoint())
             throw std::runtime_error("SP01 checkpoint reload failed");
         settle();
+        // Drain exactly one output period per gameplay tick. Check mixer
+        // voice starts, not just cue requests (a missing wave can be silent).
+        audio->clear_trace();
+        audio->set_output_sink([&](const int16_t* pcm, size_t frames) { ring.push(pcm, frames); });
+        const auto before = audible;
         auto* runner = current();
         // One fewer ground stride on the right keeps the landing line
         // clear of the sloped rim (480027) before the slide.
@@ -1597,6 +1615,10 @@ static void check_playable_story_roof(const char* data, const char* stage, int h
                 move() == 1 && pawn_movement_info(runner).on_floor) vault_press = i;
             if (vault_press >= 0 && i < vault_press + 12 * scale) pad.buttons = MeL1;
             CHECK(session.tick(pad));
+            int16_t block[3200];
+            const size_t frames = 48000 / hz;
+            ring.pop(block, frames);
+            for (size_t j = 0; j < frames; ++j) audible += block[2*j] || block[2*j+1];
             CHECK(current() == runner);
             if (current() != runner) return;
             const auto v = velocity();
@@ -1649,6 +1671,7 @@ static void check_playable_story_roof(const char* data, const char* stage, int h
             if (recovered && !side && progress(pos) > 4150.f) {
                 // This fence extends 264 units above the roof. Running
                 // straight at its beveled base may not pass through it.
+                audio->set_output_sink({});
                 for (int n = 0; n < hz / 3; ++n) CHECK(session.tick(pad));
                 CHECK(current() == runner && location().x >= 15134.f && location().x < 15146.f);
                 CHECK(std::fabs(velocity().x) < 20.f);
@@ -1656,6 +1679,26 @@ static void check_playable_story_roof(const char* data, const char* stage, int h
                 break;
             }
         }
+        audio->set_output_sink({});
+        audio->flush_output();
+        auto played = [&](const char* cue) {
+            return std::any_of(audio->trace_lines().begin(), audio->trace_lines().end(), [&](const auto& line) {
+                return line.find(" start cue=") != line.npos && line.find(cue) != line.npos;
+            });
+        };
+        CHECK(played("Female_FootStepRun"));
+        CHECK(played("Cloth.Run"));
+        if (roll) {
+            CHECK(played("Body.Roll"));
+            CHECK(played("Breath_Medium_Short"));
+        }
+        if (side) CHECK(played("Movement.Vault"));
+        CHECK(audible > before);
+        CHECK_EQ(audio->mixer().stats().voice_steals, 0);
+        CHECK_EQ(audio->stats().errors, 0);
+        CHECK(!audio->stats().output_failed);
+        CHECK_EQ(ring.stats().underrun_grains, 0u);
+        CHECK_EQ(ring.stats().dropped_frames, 0u);
         CHECK(landed > run && slide == landed + scale && stood && gap > slide);
         CHECK(impact > gap && recovered && fence);
         if (side) CHECK(vaulted && move() == 1 && progress(location()) > 5000.f &&

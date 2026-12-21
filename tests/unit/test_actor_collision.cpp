@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "core/actor_collision.h"
+#include "core/animtree.h"
 #include "core/instance.h"
 #include "core/linker.h"
 #include "core/movement.h"
@@ -1744,4 +1745,75 @@ TEST(touch_broadphase_drops_entries_when_unloaded_addresses_are_reused) {
         compare_modes(scenario, TouchBroadphaseMode::On);
         compare_modes(scenario);
     }
+}
+
+TEST(actor_collision_physics_asset_zero_extent) {
+    // Retail aggregate controls. Box dimensions are full lengths, sphyl
+    // length is the distance between the two sphere centers.
+    for (auto kind : {PhysicsElement::Box, PhysicsElement::Sphere, PhysicsElement::Sphyl}) {
+        const Vec3 size = kind == PhysicsElement::Box ? Vec3{2, 2, 2} : Vec3{1, 2, 0};
+        CollisionHit h;
+        CHECK(!physics_element_line_check({}, kind, size, {-5,0,0}, {-1,0,0}, h));
+        CHECK(physics_element_line_check({}, kind, size, {-5,0,0}, {5,0,0}, h));
+        CHECK_NEAR(h.time, .4f, 1.e-6f);
+        CHECK_NEAR(h.location.x, -1.f, 1.e-6f);
+        CHECK_NEAR(h.normal.x, -1.f, 1.e-6f);
+        CHECK(!physics_element_line_check({}, kind, size, {-5,0,0}, {5,0,0}, h));
+        CHECK(physics_element_line_check({}, kind, size, {}, {5,0,0}, h));
+        CHECK_EQ(h.time, 0.f);
+        CHECK_EQ(h.normal.x, kind == PhysicsElement::Sphyl ? -1.f : 0.f);
+        CHECK_EQ(h.normal.z, kind == PhysicsElement::Box ? 1.f : 0.f);
+    }
+    const auto capsule = PhysicsElement::Sphyl;
+    const Vec3 size{1, 2, 0};
+    CollisionHit shaft, cap, tangent, rotated;
+    CHECK(physics_element_line_check({}, capsule, size, {.3f,0,.7f}, {3.3f,4,.7f}, shaft));
+    CHECK_EQ(shaft.time, 0.f);
+    CHECK_NEAR(shaft.normal.x, -.6f, 1.e-6f);
+    CHECK_NEAR(shaft.normal.y, -.8f, 1.e-6f);
+    CHECK(physics_element_line_check({}, capsule, size, {.3f,0,1.4f}, {3,0,2}, cap));
+    CHECK_EQ(cap.time, 0.f);
+    CHECK_NEAR(cap.normal.x, .6f, 1.e-6f);
+    CHECK_NEAR(cap.normal.z, .8f, 1.e-6f);
+    CHECK(physics_element_line_check({}, capsule, size, {-5,1,0}, {5,1,0}, tangent));
+    CHECK_EQ(tangent.time, .5f);
+    CHECK_EQ(tangent.normal.y, 1.f);
+    // At the cap planes PC considers the upper cap first, while the
+    // lower plane still belongs to the shaft for a horizontal ray.
+    CollisionHit upper, lower, stationary;
+    CHECK(physics_element_line_check({}, capsule, size, {.2f,0,1}, {2,0,1}, upper));
+    CHECK_NEAR(upper.normal.x, 1.f, 1.e-6f);
+    CHECK(physics_element_line_check({}, capsule, size, {.2f,0,-1}, {2,0,-1}, lower));
+    CHECK_NEAR(lower.normal.x, -1.f, 1.e-6f);
+    CHECK(physics_element_line_check({}, capsule, size, {}, {}, stationary));
+    CHECK_EQ(stationary.time, 0.f);
+    CHECK_EQ(stationary.normal.x, 0.f);
+    Mat4 frame;
+    frame.m[0] = frame.m[10] = 0;
+    frame.m[2] = -1;
+    frame.m[8] = 1;
+    frame.m[12] = 10;
+    CHECK(physics_element_line_check(frame, capsule, size, {5,0,0}, {15,0,0}, rotated));
+    CHECK_NEAR(rotated.location.x, 8.f, 1.e-6f);
+    CHECK_NEAR(rotated.normal.x, -1.f, 1.e-6f);
+}
+
+TEST(actor_collision_parent_pose_remap) {
+    std::vector<BoneXform> pose(2);
+    pose[1].pos = {2, 0, 0};
+    int32_t indices[] = {1, -1, 3};
+    ScriptArray map{};
+    map.data = indices;
+    map.num = 3;
+    AnimTreeRuntime::BoneMatrices matrices;
+    matrices.pose = &pose;
+    matrices.remap = &map;
+    matrices.local_to_world.m[12] = 4;
+    Mat4 result;
+    CHECK(matrices.get(0, result));
+    CHECK_EQ(result.m[12], 6.f);
+    CHECK(!matrices.get(-1, result));
+    CHECK(!matrices.get(1, result));
+    CHECK(!matrices.get(2, result));
+    CHECK(!matrices.get(3, result));
 }
