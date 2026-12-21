@@ -1818,7 +1818,8 @@ void World::remove_level(const std::unordered_set<Object*>& removed) {
         // Unloading is an engine lifetime operation, including bStatic/bNoDelete.
         event(a, "Destroyed");
         if (kismet_) kismet_->notify_destroyed(a);
-        if (Object* owner = get_object(a, "Owner")) event(owner, "LostChild", fill_first_object, &a);
+        if (Object* owner = get_object(a, "Owner"); is_live(owner))
+            event(owner, "LostChild", fill_first_object, &a);
         set_bool(a, "bDeleteMe", true);
         clear_all_timers(a, nullptr);
         detach_actor_components(a);

@@ -1458,6 +1458,16 @@ TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
     const auto* flight = startup.vm().me_state->matinee_cast->find(component);
     CHECK(flight && flight->level() == "Edge_Pt1_Spt" && !flight->local_pose().empty());
 
+    // Direct factory activation bypasses the story's Edge_Pt2 load. Without
+    // that floor, three patrol officers fall, die and lose their weapons
+    // during the 240 ticks before the first capture.
+    auto& stream = *session.story().streaming;
+    CHECK(!stream.level_loaded("Edge_Pt2"));
+    CHECK(stream.request("Edge_Pt2", true));
+    stream.tick(0);
+    stream.flush_checkpoint();
+    stream.tick(0);
+    CHECK(stream.level_visible("Edge_Pt2"));
     activate_sp01_factories(session.story());
     PadSample pad;
     pad.dt = 1.f / 60;
@@ -1623,7 +1633,9 @@ TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
         max_vertices = std::max(max_vertices, npc_storage[i].size());
         if (!row.actor || !row.actor->is_a(bot_class)) continue;
         squad.push_back(i);
+        CHECK(apt::property(row.actor, "Health").as<int32_t>(PropKind::Int) > 0);
         equipped.push_back(w.get_object(row.actor, "Weapon"));
+        CHECK(equipped.back() != nullptr);
         saved.push_back(w.get_vec(row.actor, "Location"));
         w.set_vec(row.actor, "Location", {anchor.x + 50.f + 20.f * float(i), anchor.y, anchor.z});
     }
@@ -1722,20 +1734,14 @@ TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
         Cast::NpcSkinSlot bank;
         CHECK(cast.skin_multi(arms.data(), legs.data(), outputs.data(), outputs.size(), &bank));
         const auto count = rendered();
-        // All eight bodies are present, but some officers have no Weapon
-        // after the 240 simulation ticks. The capture-only loop must keep
-        // the original loadout and draw exactly one mesh per equipped bot.
-        size_t expected = 0;
+        // The capture-only loop must keep the original eight attachments.
+        CHECK_EQ(count, squad.size());
         for (size_t i = 0; i < squad.size(); ++i) {
             const auto& row = cast.live_npc(squad[i]);
             CHECK(w.get_object(row.actor, "Weapon") == equipped[i]);
-            if (!equipped[i]) continue;
             auto* mesh = apt::property(equipped[i], "Mesh").object();
             CHECK(mesh && w.skeletal_attachment(mesh).parent == row.component);
-            ++expected;
         }
-        CHECK(expected > 0);
-        CHECK_EQ(count, expected);
         for (size_t i = 0; i < count; ++i) {
             const size_t j = Cast::kPlayerWeapon + 1 + i;
             const int mesh = cast.draw_mesh(j);
@@ -1818,6 +1824,10 @@ TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
     }
     for (size_t j = 0; j < squad.size(); ++j) w.set_vec(cast.live_npc(squad[j]).actor, "Location", saved[j]);
 
+    // Restore the original streaming state before testing the real handoff.
+    CHECK(stream.release_request("Edge_Pt2"));
+    stream.tick(0);
+    CHECK(!stream.level_loaded("Edge_Pt2"));
     auto* hud_before = session.hud();
     CHECK(pawn && w.is_live(pawn));
     CHECK(hud_before != nullptr);
