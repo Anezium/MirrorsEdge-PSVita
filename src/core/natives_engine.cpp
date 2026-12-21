@@ -667,11 +667,28 @@ void n_SetOwner(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     }
 }
 
+static bool skeletal_base_frame(World& world, Object* base, Object* component,
+                                Name bone, BoneXform& frame) {
+    if (!world.is_live(base) || bone.none() || !component || component->outer != base || !world.vm().me_state)
+        return false;
+    if (const auto* cast = world.vm().me_state->matinee_cast)
+        if (const auto* binding = cast->find(component))
+            return binding->bone_transform(world, bone, 0, frame);
+    auto* tree = world.find_animtree_runtime(component);
+    return tree && tree->bone_transform(bone, 0, &frame.pos, &frame.rot);
+}
+
 void set_actor_base(World& world, Object* actor, Object* base, Object* skeletal_component,
                     Name bone, bool notify_actor) {
     if (!world.is_live(actor)) return;
     const bool me_pawn = world.linker().profile() == GameProfile::MirrorsEdge && actor->is_a(world.pawn_class());
     if (me_pawn && world.get_bool(actor, "bLockBase")) return;
+    // AActor::SetBase (GOG 0x00b942dd..0x00b942f8) clears both skeletal
+    // references on detach, even if the caller supplied a component or bone.
+    if (!base) {
+        skeletal_component = nullptr;
+        bone = {};
+    }
     Object* previous = world.get_object(actor, "Base");
     if (previous == base && obj_ref(world, actor, "BaseSkelComponent") == skeletal_component &&
         world.get_name(actor, "BaseBoneName") == bone) return;
@@ -682,11 +699,9 @@ void set_actor_base(World& world, Object* actor, Object* base, Object* skeletal_
     world.set_name(actor, "BaseBoneName", bone);
     // UE3 0x00b9444c. Rebase the current world pose onto the NEW
     // bone before script applies the action's relative offset.
-    const auto* state = world.vm().me_state;
-    if (base && skeletal_component && state && state->matinee_cast) {
-        const auto* binding = state->matinee_cast->find(skeletal_component);
+    if (base && skeletal_component) {
         BoneXform frame;
-        if (binding && skeletal_component->outer == base && binding->bone_transform(world, bone, 0, frame)) {
+        if (skeletal_base_frame(world, base, skeletal_component, bone, frame)) {
             const auto q = quat_normalize(frame.rot);
             const Quat inverse{-q.x, -q.y, -q.z, q.w};
             const auto pos = world.get_vec(actor, "Location");
@@ -6242,15 +6257,10 @@ void n_PlayerCanSeeMe(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (r) put_bool(r, visible);
 }
 
-// The cinematic puppet's one bone carries the mesh import rotation. SP00
-// attaches the player and its look targets in bone-local coordinates.
-bool matinee_base(Vm& vm, Object* self, Object* base, BoneXform& transform) {
-    const auto* cast = vm.me_state ? vm.me_state->matinee_cast : nullptr;
-    if (!cast) return false;
-    auto* component = obj_ref(*vm.world, self, "BaseSkelComponent");
-    const auto* binding = cast->find(component);
-    return binding && component->outer == base &&
-           binding->bone_transform(*vm.world, vm.world->get_name(self, "BaseBoneName"), 0, transform);
+bool skeletal_base(Vm& vm, Object* self, Object* base, BoneXform& frame) {
+    auto& w = *vm.world;
+    return skeletal_base_frame(w, base, obj_ref(w, self, "BaseSkelComponent"),
+                               w.get_name(self, "BaseBoneName"), frame);
 }
 
 // AActor::SetRelativeLocation / SetRelativeRotation: the world transform is
@@ -6265,7 +6275,7 @@ void n_SetRelativeLocation(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Object* base = obj_ref(w, self, "Base");
     if (self && base && w.is_live(self)) {
         BoneXform bone;
-        skeletal = matinee_base(vm, self, base, bone);
+        skeletal = skeletal_base(vm, self, base, bone);
         const Vec3 world = skeletal ? xform_point(bone, rel) :
             vec_add(w.get_vec(base, "Location"), rot_transform(w.get_rot(base, "Rotation"), rel));
         w.set_vec(self, "Location", world);
@@ -6290,7 +6300,7 @@ void n_SetRelativeRotation(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Object* base = obj_ref(w, self, "Base");
     if (self && base && w.is_live(self)) {
         BoneXform bone;
-        skeletal = matinee_base(vm, self, base, bone);
+        skeletal = skeletal_base(vm, self, base, bone);
         const Rot3 world = skeletal ?
             rot_from_quat(quat_mul(bone.rot, quat_from_rot(rel))) : rot_add(rel, w.get_rot(base, "Rotation"));
         w.set_rot(self, "Rotation", world);
