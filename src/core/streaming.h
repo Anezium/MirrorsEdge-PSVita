@@ -119,6 +119,9 @@ public:
     // Computes the desired flags and returns the transitions the caller must
     // perform. kLoad leaves the level pending until loaded()/failed().
     std::vector<Action> update();
+    // Story batches apply transitions only as their segment executes.
+    std::vector<Action> plan() const;
+    void begin_action(const Action& action);
     void loaded(size_t index);
     void loaded(size_t index, bool visible);
     void unloaded(size_t index);
@@ -234,6 +237,10 @@ public:
     };
     void set_arrival_hooks(ArrivalHooks hooks) { arrivals_ = std::move(hooks); }
     bool aborted() const { return aborted_; }
+    bool arrivals_idle() const {
+        return !updating_ && !draining_ && !committing_ && tickets_.empty() &&
+               preloaded_.empty() && !queue_.busy() && callback_requests_.empty();
+    }
     // Only an exact, unload-only transition can share a final GC pass.
     void set_unload_group(std::vector<std::string> packages) {
         unload_groups_.clear();
@@ -297,6 +304,14 @@ private:
     };
     ArrivalHooks arrivals_;
     std::vector<Ticket> tickets_;
+    struct CallbackRequest {
+        std::string name;
+        bool load, visible, count;
+    };
+    std::vector<CallbackRequest> callback_requests_;
+    bool has_ticket(const StreamingState::Level* row) const;
+    bool apply_request(const std::string& name, bool visible, bool count);
+    void release_arrivals();
     bool updating_ = false, draining_ = false, aborted_ = false;
     bool cancelled_ = false, committing_ = false;
     size_t stage_arrivals(const std::vector<StreamingState::Action>& actions, size_t first);

@@ -34,6 +34,17 @@
 namespace amr {
 namespace {
 
+class ScopedFlag {
+public:
+    explicit ScopedFlag(bool& flag) : flag_(flag), previous_(flag) { flag_ = true; }
+    ~ScopedFlag() { flag_ = previous_; }
+    ScopedFlag(const ScopedFlag&) = delete;
+    ScopedFlag& operator=(const ScopedFlag&) = delete;
+private:
+    bool& flag_;
+    bool previous_;
+};
+
 int compare_package_names(std::string_view a, std::string_view b) noexcept {
     const auto fold = [](unsigned char c) { return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c; };
     const size_t common = std::min(a.size(), b.size());
@@ -434,17 +445,28 @@ bool StreamingState::volume_request(const std::string& name, bool load, bool vis
 }
 
 std::vector<StreamingState::Action> StreamingState::update() {
+    auto actions = plan();
+    for (const auto& action : actions) begin_action(action);
+    return actions;
+}
+
+void StreamingState::begin_action(const Action& action) {
+    auto& row = levels_[action.index];
+    if (action.kind == ActionKind::kLoad) row.pending = true;
+    if (action.kind == ActionKind::kShow || action.kind == ActionKind::kHide)
+        row.visible = action.kind == ActionKind::kShow;
+}
+
+std::vector<StreamingState::Action> StreamingState::plan() const {
     std::vector<Action> actions;
     for (size_t i = 0; i < levels_.size(); ++i) {
-        Level& l = levels_[i];
+        const Level& l = levels_[i];
         const bool want_load = l.kismet_load || l.volume_load;
         const bool want_visible = l.kismet_visible || l.volume_visible;
         if (want_load && !l.loaded && !l.pending && !l.failed) {
-            l.pending = true;
             actions.push_back({i, ActionKind::kLoad});
         }
         if (l.loaded && want_visible != l.visible) {
-            l.visible = want_visible;
             actions.push_back({i, want_visible ? ActionKind::kShow : ActionKind::kHide});
         }
         if (!want_load && (l.loaded || l.pending)) actions.push_back({i, ActionKind::kUnload});
@@ -1175,9 +1197,8 @@ void Streaming::end_checkpoint_restore(const std::vector<CheckpointLevelState>& 
 void Streaming::flush_checkpoint() {
     if (arrivals_.prepare) {
         if (updating_) return;  // BeginPlay and event sinks may themselves flush.
-        draining_ = true;
+        ScopedFlag drain(draining_);
         tick(frame_);
-        draining_ = false;
         return;
     }
     // Finish pending adoptions without spending simulated frames to drain
@@ -1272,7 +1293,7 @@ void Streaming::tick(int frame) {
     if (!arrivals_.prepare) return update_streaming(frame);
     if (aborted_) throw std::runtime_error("story streaming aborted; restart required");
     if (updating_) return;
-    updating_ = true;
+    ScopedFlag update(updating_);
     try {
         update_streaming(frame);
     } catch (...) {
@@ -1280,31 +1301,48 @@ void Streaming::tick(int frame) {
         // out in isolation or resume latent actions against a broken graph.
         aborted_ = true;
         ++stats_.failed;
+        callback_requests_.clear();
         queue_.reset();
         std::unordered_set<Object*> exports;
         for (const auto& ticket : tickets_) {
             const auto& row = state_.levels()[ticket.index];
+            // A throwing observer sees an already committed group.
+            if (row.loaded) continue;
             const auto pre = preloaded_.find(row.name);
-            if (committing_ && pre != preloaded_.end()) {
+            if (pre != preloaded_.end() && pre->second.adopted) {
                 for (auto* object : pre->second.objects) if (object) exports.insert(object);
                 navigation_.erase(row.package);
             }
-            preloaded_.erase(row.name);
             state_.unloaded(ticket.index);
             objects_[row.name].level = nullptr;
             write_flags(ticket.index);
         }
-        tickets_.clear();
+        release_arrivals();
         if (!exports.empty()) {
             auto removed = world_.level_unload_candidates(exports);
             if (auto* k = world_.kismet()) k->remove_level(removed);
             actor_collision_remove(world_, removed);
             world_.remove_level(removed);
         }
-        updating_ = draining_ = false;
         throw;
     }
-    updating_ = false;
+}
+
+void Streaming::release_arrivals() {
+    for (const auto& ticket : tickets_) {
+        const auto pre = preloaded_.find(state_.levels()[ticket.index].name);
+        if (pre == preloaded_.end()) continue;
+        if (pre->second.package) pre->second.package->release_bytes();
+        preloaded_.erase(pre);
+    }
+    tickets_.clear();
+    cancelled_ = false;
+}
+
+bool Streaming::has_ticket(const StreamingState::Level* row) const {
+    return row && std::any_of(tickets_.begin(), tickets_.end(), [&](const Ticket& ticket) {
+        return &state_.levels()[ticket.index] == row;
+    });
 }
 
 void Streaming::check_arrivals() const {
@@ -1321,8 +1359,10 @@ size_t Streaming::stage_arrivals(const std::vector<StreamingState::Action>& acti
     // a package across a destruction or visibility callback.
     size_t end = first;
     while (end < actions.size() && actions[end].kind == StreamingState::ActionKind::kLoad) {
-        const size_t index = actions[end++].index;
+        const auto& action = actions[end++];
+        const size_t index = action.index;
         tickets_.push_back({index, state_.wants_visible(state_.levels()[index].name), nullptr});
+        state_.begin_action(action);
     }
     for (auto& ticket : tickets_) {
         const auto& row = state_.levels()[ticket.index];
@@ -1349,24 +1389,27 @@ void Streaming::advance_arrivals(bool drain) {
 void Streaming::commit_arrivals() {
     const size_t first = lk_.packages().size();
     const auto before = lk_.stats();
+    const auto errors_before = lk_.errors().size();
     ArrivalHooks::Levels levels;
     for (auto& ticket : tickets_) {
         const auto& row = state_.levels()[ticket.index];
         auto& pre = preloaded_[row.name];
-        pre.package = ticket.package.get();
-        levels.push_back(pre.package->name());
+        levels.push_back(ticket.package->name());
         std::string why;
         if (!register_exports(lk_, std::move(ticket.package), &pre.objects, &why))
             throw std::runtime_error(row.name + ": " + why);
+        pre.package = lk_.packages().back().get();
     }
     std::vector<bool> synthesized;
     for (size_t i = first; i < lk_.packages().size(); ++i)
         synthesized.push_back(bind_exports(lk_, i, true));
     for (size_t i = first; i < lk_.packages().size(); ++i)
         link_fields(lk_, i, synthesized[i - first]);
-    if (lk_.stats().fields_failed != before.fields_failed ||
+    if (lk_.stats().scripts_failed != before.scripts_failed || lk_.errors().size() != errors_before ||
+        lk_.stats().fields_failed != before.fields_failed ||
         lk_.stats().imports_unresolved != before.imports_unresolved)
-        throw std::runtime_error("failed story batch link");
+        throw std::runtime_error(lk_.errors().size() > errors_before ? lk_.errors()[errors_before]
+                                                                   : "failed story batch link");
     StreamInstancer inst(lk_, &stats_);
     for (const auto& ticket : tickets_) {
         const auto& row = state_.levels()[ticket.index];
@@ -1383,7 +1426,7 @@ void Streaming::commit_arrivals() {
     try {
         arrivals_.prepare(levels);
         check_arrivals();
-        committing_ = true; // callback requests belong to the next plan
+        ScopedFlag commit(committing_);
         for (const auto& ticket : tickets_)
             if (!adopt_preloaded(ticket.index)) throw std::logic_error("duplicate story adoption");
         arrivals_.finish(levels);
@@ -1405,16 +1448,11 @@ void Streaming::commit_arrivals() {
     }
     // Notification is outside the transaction. Once the first observer
     // runs every row is committed, even if the observer itself throws.
-    auto committed = std::move(tickets_);
-    tickets_.clear();
-    for (const auto& ticket : committed)
+    ScopedFlag notifying(committing_);
+    for (const auto& ticket : tickets_)
         emit(frame_, ticket.index, true, ticket.visible);
-    for (const auto& ticket : committed) {
-        const auto& name = state_.levels()[ticket.index].name;
-        preloaded_.at(name).package->release_bytes();
-        preloaded_.erase(name);
-    }
-    committing_ = false;
+    // tick's exception path releases the same tickets if a sink throws.
+    release_arrivals();
 }
 
 void Streaming::update_streaming(int frame) {
@@ -1426,11 +1464,15 @@ void Streaming::update_streaming(int frame) {
     const auto activation_begin = std::chrono::steady_clock::now();
     const auto work_begin = activation_work_;
     if (!checkpoint_boot_) apply_volume_coverage();
-    if (!tickets_.empty() && !draining_) return advance_arrivals(!deferred_);
-    // A flush also services new demand accumulated while the queue was
-    // busy. Snapshot it before adoption so callbacks wait for a later plan.
-    auto actions = state_.update();
-    if (!tickets_.empty()) advance_arrivals(true);
+    std::vector<StreamingState::Action> actions;
+    if (!tickets_.empty() && !draining_) {
+        advance_arrivals(!deferred_);
+    } else {
+        // A flush finishes the older transaction before inspecting demand
+        // accumulated while it was waiting. Planning never publishes flags.
+        if (!tickets_.empty()) advance_arrivals(true);
+        actions = arrivals_.prepare ? state_.plan() : state_.update();
+    }
     if (checkpoint_boot_) {
         auto rank = [&](const StreamingState::Action& a) {
             const auto& name = state_.levels()[a.index].package;
@@ -1480,6 +1522,7 @@ void Streaming::update_streaming(int frame) {
         } else if (a.kind == StreamingState::ActionKind::kUnload) {
             unload_level(a.index, grouped ? &batch : nullptr);
         } else {
+            if (arrivals_.prepare) state_.begin_action(a);
             apply_visibility(a.index, a.kind == StreamingState::ActionKind::kShow);
         }
     }
@@ -1492,6 +1535,12 @@ void Streaming::update_streaming(int frame) {
         const size_t done = queue_.tick();
         if (done != StreamingQueue::kNone) finish_load(done);
     }
+    // Replay in call order only after all frozen segments have run.
+    for (const auto& request : callback_requests_) {
+        if (request.load) apply_request(request.name, request.visible, request.count);
+        else state_.release_request(request.name);
+    }
+    callback_requests_.clear();
     for (size_t i = 0; i < state_.size(); ++i) write_flags(i);
     if (package_worker_) activation_us_.push_back({frame, uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
         std::chrono::steady_clock::now() - activation_begin).count()), activation_work_ != work_begin});
@@ -1646,6 +1695,9 @@ bool Streaming::adopt_preloaded(size_t index) {
     if (pre.navigation) navigation_.emplace(l.package, std::move(pre.navigation));
     // Manifest mode must not mask a missing row during BeginPlay.
     if (!committing_ && retention_ && release_after_load_ && pre.package) pre.package->release_bytes();
+    // BeginPlay can throw partway through adoption. Mark the row for
+    // rollback before entering the world, independently of the scope guard.
+    if (committing_) pre.adopted = true;
     const size_t added = world_.adopt_streamed_level(pre.level, pre.actors);
     const auto actors_end = wall_us();
     stats_.actors_added += int(added);
@@ -1854,6 +1906,15 @@ void Streaming::note(const std::string& text) {
 }
 
 bool Streaming::request(const std::string& name, bool visible, bool count) {
+    if (updating_ && (committing_ || !has_ticket(state_.find(name)))) {
+        if (!has_level(name)) return false;
+        callback_requests_.push_back({name, true, visible, count});
+        return true;
+    }
+    return apply_request(name, visible, count);
+}
+
+bool Streaming::apply_request(const std::string& name, bool visible, bool count) {
     if (arrivals_.prepare) {
         const auto* row = state_.find(name);
         if (row && (row->kismet_load || row->loaded || row->pending))
@@ -1868,9 +1929,15 @@ bool Streaming::request(const std::string& name, bool visible, bool count) {
     return true;
 }
 bool Streaming::release_request(const std::string& name) {
-    if (!committing_ && !tickets_.empty()) {
+    if (updating_ || !tickets_.empty()) {
         const auto* row = state_.find(name);
-        if (row && row->pending && !row->volume_load) cancelled_ = true;
+        if (!row) return false;
+        const bool active = has_ticket(row);
+        if (updating_ && (committing_ || !active)) {
+            callback_requests_.push_back({name, false, false, false});
+            return true;
+        }
+        if (active && !row->volume_load) cancelled_ = true;
     }
     return state_.release_request(name);
 }

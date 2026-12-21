@@ -80,6 +80,9 @@ private:
     LevelCollisionSourceHashes hashes_;
     StoryState state_;
     std::unique_ptr<MeMatineeCast> matinee_cast_;
+    // Rollback owns only rows attached by the current arrival hooks.
+    Levels attached_arrivals_;
+    size_t cast_attempts_ = 0;
     MeParkourInput input_;
     std::unique_ptr<MeParkourInput> pt2_input_;
     uint32_t held_ = 0;

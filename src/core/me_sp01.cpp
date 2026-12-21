@@ -15,7 +15,6 @@
 #include "audio_runtime.h"
 #include "body_blob.h"
 #include "kismet.h"
-#include "matinee.h"
 #include "me_placement.h"
 #include "me_training.h"
 #include "me_matinee.h"
@@ -1208,15 +1207,22 @@ void Session::prepare(const Levels& manifest, const std::string& root) {
             [this](const Levels& batch) { prepare_arrivals(batch); },
             [this](const Levels& batch) {
                 std::string error;
-                for (const auto& name : batch)
-                    if (!matinee_cast_->prepare_level(scene.world, name, error)) throw std::runtime_error(error);
-            },
-            [this](const Levels& batch) {
+                // Binding animation controls writes live Matinee channels.
+                // Only enumerate the cast after ticket validation and adoption.
                 for (const auto& name : batch) {
+                    ++cast_attempts_;
+                    if (!matinee_cast_->prepare_level(scene.world, name, error)) throw std::runtime_error(error);
+                }
+            },
+            [this](const Levels&) {
+                for (size_t i = 0; i < attached_arrivals_.size(); ++i) {
+                    const auto& name = attached_arrivals_[i];
                     scene.collision.drop(name);
                     scene.volumes.drop(name);
-                    matinee_cast_->drop(name);
+                    if (i < cast_attempts_) matinee_cast_->drop(name);
                 }
+                attached_arrivals_.clear();
+                cast_attempts_ = 0;
             }
         });
     }
@@ -1322,12 +1328,13 @@ void Session::stream_changed(const StreamingEvent& change) {
 }
 
 void Session::prepare_arrivals(const Levels& levels) {
+    attached_arrivals_.clear();
+    cast_attempts_ = 0;
     auto& w = scene.world;
     auto& lk = w.linker();
     LevelCollisionProviders providers;
-    std::vector<Object*> inherited, volumes, cast;
+    std::vector<Object*> inherited, volumes;
     auto* volume = lk.find_class("Engine.Volume");
-    auto* skeletal = lk.find_class("Engine.SkeletalMeshActorMAT");
     for (size_t i = 0; i < lk.packages().size(); ++i) {
         const auto& name = lk.packages()[i]->name();
         const bool arriving = contains(levels, name);
@@ -1337,14 +1344,13 @@ void Session::prepare_arrivals(const Levels& levels) {
             (arriving || !chapter_->sublevel(name) || streaming->level_loaded(name)))
             providers.push_back(name);
         if (!arriving) continue;
-        if (!chapter_->sublevel(name) || scene.collision.level(name))
+        if (!chapter_->sublevel(name) || scene.collision.level(name) || scene.volumes.level(name))
             throw std::runtime_error("unexpected story arrival " + name);
         for (auto* object : lk.package_exports(i)) {
             if (!object || (object->flags & (RF_ClassDefaultObject | RF_ArchetypeObject))) continue;
             if (object->archetype && (object->archetype->flags & RF_ArchetypeObject) &&
                 me_placed_actor(object)) inherited.push_back(object);
             if (object->is_a(volume)) volumes.push_back(object);
-            if (object->is_a(skeletal)) cast.push_back(object);
         }
     }
     std::sort(inherited.begin(), inherited.end(),
@@ -1354,17 +1360,12 @@ void Session::prepare_arrivals(const Levels& levels) {
     for (const auto& name : levels)
         images.push_back(read_collision(*chapter_, scene, hashes_, name, root_ + "/zone2", &providers));
     w.capture_volume_model_bounds(volumes);
-    // MeMatineeCast enumerates adopted actors. Validate the same bindings
-    // from exports now, while no actor can yet receive BeginPlay.
-    for (auto* actor : cast) {
-        auto* component = w.get_object(actor, "SkeletalMeshComponent");
-        if (!component || component->outer != actor) continue;
-        const auto tracks = w.kismet()->matinee()->bind_anim_controls(actor);
-        MeMatineeActor binding;
-        std::string error;
-        if (!tracks.empty() && !binding.prepare(w, component, tracks, error)) throw std::runtime_error(error);
+    for (auto& image : images) {
+        // Both destinations were empty at preflight. Record ownership before
+        // attach so a failed volume insertion also undoes its collision row.
+        attached_arrivals_.push_back(image.level);
+        image.attach(scene);
     }
-    for (auto& image : images) image.attach(scene);
 }
 
 void Session::publish_level(const std::string& name) {
