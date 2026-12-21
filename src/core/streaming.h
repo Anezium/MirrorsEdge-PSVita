@@ -119,7 +119,11 @@ public:
     // Computes the desired flags and returns the transitions the caller must
     // perform. kLoad leaves the level pending until loaded()/failed().
     std::vector<Action> update();
+    // Story batches apply transitions only as their segment executes.
+    std::vector<Action> plan() const;
+    void begin_action(const Action& action);
     void loaded(size_t index);
+    void loaded(size_t index, bool visible);
     void unloaded(size_t index);
     void failed(size_t index);
     // Applies the current desired visibility to one level without producing a
@@ -225,6 +229,18 @@ public:
     // False keeps the old synchronous load-on-request path.
     void set_deferred(bool on) { deferred_ = on; }
     bool deferred() const { return deferred_; }
+    // Story levels share a provider set. Prepare all rows before BeginPlay,
+    // finish actor-dependent bindings before notification, discard on error.
+    struct ArrivalHooks {
+        using Levels = std::vector<std::string>;
+        std::function<void(const Levels&)> prepare, finish, discard;
+    };
+    void set_arrival_hooks(ArrivalHooks hooks) { arrivals_ = std::move(hooks); }
+    bool aborted() const { return aborted_; }
+    bool arrivals_idle() const {
+        return !updating_ && !draining_ && !committing_ && tickets_.empty() &&
+               preloaded_.empty() && !queue_.busy() && callback_requests_.empty();
+    }
     // Only an exact, unload-only transition can share a final GC pass.
     void set_unload_group(std::vector<std::string> packages) {
         unload_groups_.clear();
@@ -277,6 +293,32 @@ public:
     const std::vector<std::string>& log() const { return log_; }
 
 private:
+    friend class Linker;
+    static bool register_exports(Linker&, std::unique_ptr<Package>, std::vector<Object*>*, std::string*);
+    static bool bind_exports(Linker&, size_t index, bool batch);
+    static void link_fields(Linker&, size_t index, bool synthesized_function);
+    struct Ticket {
+        size_t index;
+        bool visible;
+        std::unique_ptr<Package> package;
+    };
+    ArrivalHooks arrivals_;
+    std::vector<Ticket> tickets_;
+    struct CallbackRequest {
+        std::string name;
+        bool load, visible, count;
+    };
+    std::vector<CallbackRequest> callback_requests_;
+    bool has_ticket(const StreamingState::Level* row) const;
+    bool apply_request(const std::string& name, bool visible, bool count);
+    void release_arrivals();
+    bool updating_ = false, draining_ = false, aborted_ = false;
+    bool cancelled_ = false, committing_ = false;
+    size_t stage_arrivals(const std::vector<StreamingState::Action>& actions, size_t first);
+    void advance_arrivals(bool drain);
+    void commit_arrivals();
+    void check_arrivals() const;
+    void update_streaming(int frame);
     struct Volume {
         Object* actor = nullptr;
         std::vector<std::string> levels;
@@ -320,6 +362,7 @@ private:
     void read_volumes();
     void apply_volume_coverage();
     bool preload_level(size_t index);
+    void gather_actors(Preload& pre);
     bool adopt_preloaded(size_t index);
     void finish_load(size_t index);
     void load_level(size_t index);

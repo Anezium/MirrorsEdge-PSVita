@@ -75,12 +75,14 @@ private:
     const campaign::ChapterSpec* chapter_ = nullptr;
     const campaign::Destination* completion_ = nullptr;
     std::string initial_checkpoint_;
-    bool restoring_levels_ = false;
     bool previous_extent_;
     std::string root_;
     LevelCollisionSourceHashes hashes_;
     StoryState state_;
     std::unique_ptr<MeMatineeCast> matinee_cast_;
+    // Rollback owns only rows attached by the current arrival hooks.
+    Levels attached_arrivals_;
+    size_t cast_attempts_ = 0;
     MeParkourInput input_;
     std::unique_ptr<MeParkourInput> pt2_input_;
     uint32_t held_ = 0;
@@ -95,6 +97,7 @@ private:
     void tutorial_action(Object* op, int input);
     void stream_changed(const StreamingEvent& change);
     void publish_level(const std::string& name);
+    void prepare_arrivals(const Levels& levels);
     void select_checkpoint(Object* start);
 };
 }  // namespace amr::sp01

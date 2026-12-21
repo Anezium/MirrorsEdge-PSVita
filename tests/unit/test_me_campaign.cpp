@@ -2,11 +2,14 @@
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
+#include <map>
 #include <set>
 #include <sstream>
 #include <stdexcept>
 
 #include "core/kismet.h"
+#include "core/me_matinee.h"
+#include "core/matinee.h"
 #include "core/me_placement.h"
 #include "core/me_sp01.h"
 #include "core/movement.h"
@@ -156,7 +159,8 @@ struct Scratch {
     }
 };
 
-void cook(Linker& lk, const Levels& levels, const fs::path& dir) {
+using Receipts = std::map<std::string, LevelCollisionIdentity>;
+void cook(Linker& lk, const Levels& levels, const fs::path& dir, Receipts* receipts = nullptr) {
     fs::create_directories(dir);
     LevelCollisionSourceHashes hashes;
     for (const auto& level : levels) {
@@ -167,11 +171,390 @@ void cook(Linker& lk, const Levels& levels, const fs::path& dir) {
             !mesh.cook_level_instanced((dir / (level + ".alc")).string(), lk, level, id.key, id.sources, &why) ||
             mesh.stats().bad_exports || mesh.stats().missing_meshes || !brushes.build_me_volumes(lk, level, &why))
             throw std::runtime_error(level + ": " + why);
+        if (receipts) receipts->emplace(level, id);
         if (!brushes.triangle_count()) continue;
         me_volume_key(id.key);
         if (!brushes.save_level_instanced((dir / (level + ".volumes.alc")).string(), lk, id.key, id.sources, &why))
             throw std::runtime_error(level + ": " + why);
     }
+}
+
+Object* map_export(World& world, int id) {
+    return world.linker().resolve(world.world_info()->package, id);
+}
+
+// Use the retail directory and real package linker, with injectable phase
+// callbacks and no gameplay. The full Session exchange is exercised below.
+enum class BatchCase { Flush, Mixed, MixedThrow, FinishThrow, ObserverThrow, Flags, Duplicate };
+
+void batch_case(BatchCase mode) try {
+    const auto* data = std::getenv("ME_SP01_DATA");
+    const auto* plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    if (!data || !plain) {
+        std::puts("    SKIP batch fixture requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN");
+        return;
+    }
+    const bool duplicate = mode == BatchCase::Duplicate;
+    const auto& levels = duplicate ? chapter_for_map("Stormdrain_p")->zones.at(3)
+                                   : chapter_for_map("Escape_p")->zones.front();
+    MeRuntime rt;
+    sp01::boot(rt, data, plain, levels, "INT");
+    World world(rt.linker, *rt.vm);
+    std::string why;
+    if (!world.adopt_levels(levels, &why)) throw std::runtime_error(why);
+    Streaming stream(rt.linker, *rt.vm, world);
+    if (!stream.initialize(levels, &why)) throw std::runtime_error(why);
+    stream.set_loader([&](const std::string& name, std::string* error) {
+        return Package::load_file((fs::path(plain) / (name + ".upk")).string(), Package::Mode::kStream, error);
+    });
+    auto ignore = [](const Levels&) {};
+    stream.set_arrival_hooks({ignore, ignore, ignore});
+    if (duplicate) {
+        auto rows = apt::property(map_export(world, 1136), "Levels");
+        const auto requests = stream.stats().requests;
+        const auto loads = stream.stats().loaded;
+        Levels records;
+        for (int i = 0; i < rows.array().num; ++i) {
+            auto* descriptor = rows.element(i).field("Level").object();
+            if (descriptor != map_export(world, 741)) continue;
+            const auto* row = stream.descriptor_level(descriptor);
+            CHECK(row && !row->loaded && row->name == "Stormdrain_bac");
+            records.push_back(row->name);
+            CHECK(stream.request(row->name, true));
+        }
+        CHECK_EQ(records.size(), 2);
+        CHECK_EQ(stream.stats().requests, requests + 1);
+        stream.flush_checkpoint();
+        CHECK_EQ(stream.stats().loaded, loads + 1);
+        CHECK(stream.all_visible(records));
+        return;
+    }
+
+    const std::string first = "Escape_Off_Art", resident = "Escape_Off_Bac", last = "Escape_Off_LW";
+    auto* descriptor = map_export(world, 1091);
+    CHECK(stream.descriptor_level(descriptor) == stream.state().find(resident));
+    CHECK(stream.level_visible(resident));
+    if (mode == BatchCase::Flags) {
+        stream.enable_package_worker(plain, "");
+        stream.set_deferred(true);
+        CHECK(stream.request(first, true));
+        const int frames = stream_load_frames(fs::file_size(fs::path(plain) / (first + ".upk")));
+        CHECK(frames > 2);
+        stream.tick(1);
+        CHECK(stream.state().find(first)->pending);
+        CHECK(stream.release_request(resident));
+        for (int i = 2; i <= frames; ++i) {
+            if (i == frames) CHECK(stream.request(resident, true));
+            stream.tick(i);
+            CHECK(world.get_bool(descriptor, "bShouldBeLoaded") == (i == frames));
+            CHECK(world.get_bool(descriptor, "bShouldBeVisible") == (i == frames));
+            CHECK(stream.level_visible(resident));
+            CHECK(stream.level_loaded(first) == (i == frames));
+        }
+        int samples = 0;
+        for (const auto& line : stream.activation_report()) {
+            if (line.find("async activation sample frame ") != 0) continue;
+            ++samples;
+            if (samples == frames) CHECK(line.find("work 1") != std::string::npos);
+        }
+        CHECK_EQ(samples, frames);
+        CHECK(stream.arrivals_idle());
+        return;
+    }
+
+    const bool mixed = mode == BatchCase::Mixed || mode == BatchCase::MixedThrow;
+    const bool reject_finish = mode == BatchCase::FinishThrow || mode == BatchCase::MixedThrow;
+    if (mixed) {
+        CHECK(stream.release_request(resident));
+        CHECK(stream.request(resident, false));
+        stream.tick(0); // hidden but resident, later show between load segments
+        CHECK(!stream.level_visible(resident) && stream.level_loaded(resident));
+    }
+    const auto actors = world.actors().size();
+    Levels events;
+    bool discarded = false;
+    auto check_future = [&] {
+        CHECK(stream.level_visible(resident) == !mixed);
+        CHECK(!stream.state().find(last)->pending);
+        CHECK(!stream.level_loaded(last));
+    };
+    stream.set_arrival_hooks({
+        [&](const Levels& batch) {
+            CHECK_EQ(batch.size(), 1);
+            if (batch.front() == first) {
+                check_future();
+                // This row is outside the current ticket set. Its release
+                // must never invalidate the first segment.
+                CHECK(stream.release_request(last));
+            }
+        },
+        [&](const Levels& batch) {
+            if (batch.front() != first) return;
+            check_future();
+            if (reject_finish) throw std::runtime_error("finish rejected");
+        },
+        [&](const Levels&) { discarded = true; }
+    });
+    stream.set_event_sink([&](const StreamingEvent& e) {
+        events.push_back(e.package + (e.loaded ? (e.visible ? "+" : "-") : "x"));
+        if (e.package != first) return;
+        check_future();
+        stream.flush_checkpoint();
+        CHECK(stream.request(last, true));
+        CHECK(stream.release_request(last));
+        if (mode == BatchCase::ObserverThrow) throw std::runtime_error("observer rejected");
+    });
+    stream.set_deferred(!mixed);
+    CHECK(stream.request(first, true));
+    if (!mixed) {
+        stream.tick(1);
+        CHECK(stream.state().find(first)->pending);
+        CHECK(stream.release_request(resident));
+    } else CHECK(stream.request(resident, true));
+    CHECK(stream.request(last, true));
+    bool rejected = false;
+    try {
+        if (mixed) stream.tick(2);
+        else stream.flush_checkpoint();
+    } catch (const std::runtime_error& e) {
+        rejected = true;
+        CHECK(std::string(e.what()) == (reject_finish ? "finish rejected" : "observer rejected"));
+    }
+    CHECK(stream.arrivals_idle());
+    for (const auto& row : stream.state().levels()) CHECK(!row.pending);
+    const auto* level = rt.linker.find(first + ".TheWorld.PersistentLevel");
+    CHECK(level && level->package);
+    if (level && level->package) {
+        const auto memory = level->package->memory();
+        // release_bytes keeps capacity for the empty block pointer vector.
+        // Check actual payload storage and the backing file independently.
+        CHECK_EQ(memory.bodies + memory.image + memory.blob + memory.scratch, 0);
+        uint8_t byte = 0;
+        CHECK(!level->package->read_range(0, &byte, 1));
+    }
+    if (reject_finish || mode == BatchCase::ObserverThrow) {
+        CHECK(rejected && stream.aborted());
+        check_future();
+        CHECK(discarded == reject_finish);
+        CHECK(stream.level_loaded(first) == !discarded);
+        CHECK_EQ(events.size(), discarded ? 0 : 1);
+        if (discarded) CHECK_EQ(world.actors().size(), actors);
+        try { stream.flush_checkpoint(); CHECK(false); } catch (const std::runtime_error&) {}
+        CHECK(stream.arrivals_idle());
+        return;
+    }
+    CHECK(!rejected && !discarded);
+    const Levels expected = mixed ? Levels{first + "+", resident + "+", last + "+"}
+                                  : Levels{first + "+", resident + "-", resident + "x", last + "+"};
+    CHECK(events == expected);
+    CHECK(stream.level_visible(last) && !stream.state().wants_loaded(last));
+    stream.tick(3);
+    CHECK(!stream.level_loaded(last));
+} catch (const std::exception& e) {
+    std::printf("    batch fixture failed: %s\n", e.what());
+    CHECK(false);
+}
+
+enum class Exchange { Fast, Deferred, Flush, Cancel, CancelLinked, BadImage, ExistingCollision };
+
+void exchange(Exchange mode, int hz) try {
+    const auto* data = std::getenv("ME_SP01_DATA");
+    const auto* plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    if (!data || !plain) {
+        std::puts("    SKIP live Flight requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN");
+        return;
+    }
+    const auto& chapter = *chapter_for_map("Escape_p");
+    const auto& start = chapter.zones.front();
+    const auto& office = chapter.zones.at(2);
+    const auto& departing = chapter.unload_groups.at(2);
+    Scratch scratch;
+    fs::create_directory(scratch.root / "plain");
+    Levels arriving;
+    for (const auto& name : office) {
+        if (std::find(start.begin(), start.end(), name) != start.end()) continue;
+        arriving.push_back(name);
+        const auto file = name + ".upk";
+        fs::copy_file(fs::path(plain) / file, scratch.root / "plain" / file);
+    }
+    CHECK_EQ(arriving.size(), 11);
+    CHECK_EQ(departing.size(), 7);
+    Receipts cold;
+    for (const auto* zone : {&start, &office}) {
+        MeRuntime cooker;
+        sp01::boot(cooker, data, plain, *zone, "INT");
+        World world(cooker.linker, *cooker.vm);
+        instance_me_meshes(world);
+        std::string why;
+        if (!world.adopt_levels(*zone, &why)) throw std::runtime_error(why);
+        prepare_collision_cook(world);
+        if (zone == &start) cook(cooker.linker, start, scratch.root / "zone0");
+        else cook(cooker.linker, arriving, scratch.root / "zone2", &cold);
+    }
+    if (mode == Exchange::BadImage)
+        fs::copy_file(scratch.root / "zone2/Escape_Off.alc", scratch.root / "zone2/Escape_Off_Spt.alc",
+                      fs::copy_options::overwrite_existing);
+
+    MeRuntime rt;
+    sp01::boot(rt, data, plain, start, "INT");
+    sp01::Session session(rt);
+    session.prepare(start, scratch.root.string());
+    auto& w = session.scene.world;
+    auto& stream = *session.streaming;
+    auto* alias = map_export(w, 1132);
+    auto* canonical = map_export(w, 1133);
+    CHECK(alias && canonical && alias != canonical);
+    CHECK(apt::property(map_export(w, 1446), "Levels").element(8).field("Level").object() == alias);
+    CHECK(stream.descriptor_level(alias) == stream.state().find("Escape_R1_LW"));
+    CHECK(stream.descriptor_level(alias) == stream.descriptor_level(canonical));
+    const auto game = session.start();
+    if (!game.error.empty()) throw std::runtime_error(game.error);
+    CHECK(session.active_checkpoint() == "Start");
+    PadSample pad;
+    pad.dt = 1.f / hz;
+    CHECK(session.tick(pad));
+    int loads = 0, finished = 0;
+    session.set_action_observer([&](Object* op, int pin) {
+        if (op == map_export(w, 1443) && pin == 0) ++loads;
+        if (op == map_export(w, 1424)) ++finished;
+    });
+    const auto requests = stream.stats().requests;
+    CHECK(w.kismet()->activate_input(map_export(w, 1442), 1));
+    for (int i = 0; i < 16 && !loads; ++i) CHECK(session.tick(pad));
+    CHECK_EQ(loads, 1);
+    CHECK_EQ(stream.stats().requests, requests + 11); // twelve pins, one resident
+    for (const auto& name : departing) {
+        CHECK(!stream.level_loaded(name));
+        CHECK(!session.scene.collision.level(name));
+        CHECK(!session.scene.volumes.level(name));
+    }
+    CHECK_EQ(session.scene.collision.size(), 8);
+    CHECK(stream.level_loaded("Escape_Intro-Off_Aud") && stream.level_loaded("Escape_Off_Bac"));
+    const auto events = session.changes.size();
+    const auto actors = w.actors().size();
+    const auto loaded = stream.stats().loaded;
+    if (mode == Exchange::ExistingCollision) {
+        const auto& name = arriving.at(2);
+        auto image = std::make_unique<CollisionGeometry>();
+        auto* existing = image.get();
+        CHECK(session.scene.collision.adopt(name, std::move(image)));
+        try {
+            stream.flush_checkpoint();
+            CHECK(false);
+        } catch (const std::runtime_error& e) {
+            CHECK(std::string(e.what()) == "unexpected story arrival " + name);
+        }
+        CHECK(stream.aborted() && stream.arrivals_idle());
+        CHECK(session.scene.collision.level(name) == existing);
+        CHECK_EQ(session.changes.size(), events);
+        CHECK_EQ(w.actors().size(), actors);
+        return;
+    }
+    stream.set_deferred(mode != Exchange::Fast);
+    auto unpublished = [&] {
+        CHECK_EQ(session.changes.size(), events);
+        CHECK_EQ(stream.stats().loaded, loaded);
+        CHECK_EQ(session.scene.collision.size(), 8);
+        CHECK_EQ(stream.loaded_levels().size(), 8);
+        CHECK_EQ(w.actors().size(), actors);
+        CHECK(!finished);
+        for (const auto& name : arriving)
+            CHECK(!stream.level_loaded(name) && !session.scene.collision.level(name));
+    };
+    bool linked = false, discarded = false;
+    if (mode == Exchange::CancelLinked) {
+        stream.set_arrival_hooks({
+            [&](const Levels& batch) {
+                CHECK(batch == arriving);
+                CHECK(rt.linker.find("Escape_Off_CS.TheWorld.PersistentLevel"));
+                CHECK(rt.linker.find("Escape_Off_Spt.TheWorld.PersistentLevel"));
+                linked = true;
+                stream.flush_checkpoint(); // nested controller flush cannot commit us
+                unpublished();
+                CHECK(stream.release_request("Escape_Off_CS"));
+                CHECK(stream.request("Escape_Off_CS", true));
+            },
+            [](const Levels&) { CHECK(false); },
+            [&](const Levels&) { discarded = true; }
+        });
+    }
+    bool rejected = false;
+    try {
+        if (mode == Exchange::Flush) stream.flush_checkpoint(); // no preceding tick
+        else stream.tick(w.frame());
+        if (stream.deferred() && mode != Exchange::Flush) {
+            unpublished();
+            if (mode == Exchange::Cancel) {
+                CHECK(stream.release_request("Escape_Off_Spt"));
+                CHECK(stream.request("Escape_Off_Spt", true)); // stale even after re-request
+            }
+            if (mode == Exchange::Deferred) {
+                for (int i = 0; i < 250 && !stream.level_loaded("Escape_Off"); ++i) {
+                    unpublished();
+                    stream.tick(w.frame() + i + 1);
+                }
+            } else stream.flush_checkpoint();
+        }
+    } catch (const std::runtime_error& e) {
+        std::printf("    exchange rejected: %s\n", e.what());
+        rejected = true;
+        if (mode == Exchange::BadImage) CHECK(std::string(e.what()).find("Escape_Off_Spt.alc") != std::string::npos);
+        else if (mode == Exchange::Cancel || mode == Exchange::CancelLinked)
+            CHECK(std::string(e.what()).find("stale") != std::string::npos);
+        else throw;
+    }
+    if (mode == Exchange::Cancel || mode == Exchange::CancelLinked || mode == Exchange::BadImage) {
+        if (mode == Exchange::CancelLinked) CHECK(linked && discarded);
+        CHECK(rejected && stream.aborted() && !session.tick(pad));
+        unpublished();
+        return;
+    }
+    CHECK_EQ(session.changes.size(), events + arriving.size());
+    CHECK_EQ(stream.stats().loaded, loaded + 11);
+    CHECK_EQ(session.scene.collision.size(), 19);
+    CHECK_EQ(stream.loaded_levels().size(), 19);
+    CHECK_EQ(session.scene.volumes.size(), 0);
+    CHECK(stream.level_visible("Escape_Intro-Off_Aud"));
+    for (const auto& name : office) {
+        CHECK(session.scene.collision.level(name));
+        if (name != chapter.persistent) CHECK(stream.level_visible(name));
+    }
+    for (size_t i = 0; i < arriving.size(); ++i) {
+        const auto& event = session.changes.at(events + i);
+        CHECK(event.package == arriving[i] && event.loaded && event.visible);
+        CHECK_EQ(event.frame, session.changes.at(events).frame);
+        CHECK_EQ(event.actors, w.actors().size());
+    }
+    LevelCollisionSourceHashes hashes;
+    for (auto name : {"Escape_Off_CS", "Escape_Off"}) {
+        LevelCollisionIdentity live;
+        std::string why;
+        CHECK(level_collision_identity(rt.linker, name, "", &live, &why, &hashes, 3));
+        CHECK(live.key == cold.at(name).key && live.sources == cold.at(name).sources);
+        CHECK(std::count(live.sources.begin(), live.sources.end(), "Escape_Off_Spt") == 1);
+    }
+    int rigs = 0;
+    auto* skeletal = rt.linker.find_class("Engine.SkeletalMeshActorMAT");
+    for (auto* actor : w.actors()) {
+        if (!actor || !actor->package || actor->package->name() != "Escape_Off_CS" ||
+            !actor->is_a(skeletal) || w.kismet()->matinee()->bind_anim_controls(actor).empty()) continue;
+        auto* mesh = w.get_object(actor, "SkeletalMeshComponent");
+        CHECK(rt.vm->me_state->matinee_cast->find(mesh));
+        ++rigs;
+    }
+    CHECK(rigs > 0);
+    CHECK_EQ(std::set<Object*>(w.actors().begin(), w.actors().end()).size(), w.actors().size());
+    const auto before_ticks = w.local_player()->ticks();
+    for (int i = 0; i < 60; ++i) CHECK(session.tick(pad));
+    CHECK_EQ(w.local_player()->ticks(), before_ticks + 60);
+    CHECK_EQ(finished, 1);
+    CHECK(w.event_errors().empty() && rt.vm->missing_natives().empty());
+    CHECK(!stream.stats().failed && !stream.stats().tags_failed);
+    std::printf("    live Office %d Hz ticks=60 maps=%zu rigs=%d errors=%zu missing=%zu\n",
+                hz, session.scene.collision.size(), rigs, w.event_errors().size(), rt.vm->missing_natives().size());
+} catch (const std::exception& e) {
+    std::printf("    live exchange failed: %s\n", e.what());
+    CHECK(false);
 }
 
 enum class Restore { Cold, Resume, Hidden, Blocked };
@@ -255,6 +638,25 @@ void live(const char* map, const char* point, int hz, int ticks, Restore mode = 
     CHECK(game.pawn && game.player_start == sp01::checkpoint(w, resume ? chapter.default_checkpoint : point));
     std::string error;
     CHECK(session.advance_to_playable_start(error));
+    if (mode == Restore::Hidden) {
+        auto& stream = *session.streaming;
+        auto rows = apt::property(map_export(w, 1136), "Levels");
+        int duplicates = 0;
+        const auto requests = stream.stats().requests;
+        Levels records;
+        for (int i = 0; i < rows.array().num; ++i) {
+            auto* descriptor = rows.element(i).field("Level").object();
+            if (descriptor != map_export(w, 741)) continue;
+            ++duplicates;
+            auto* row = stream.descriptor_level(descriptor);
+            CHECK(row && row->name == "Stormdrain_bac");
+            records.push_back(row->name);
+            CHECK(stream.request(row->name, true));
+        }
+        CHECK_EQ(duplicates, 2);
+        CHECK_EQ(stream.stats().requests, requests); // already resident
+        CHECK(stream.all_visible(records));
+    }
     CHECK(!session.resume_checkpoint("not_a_checkpoint", error));
     if (mode == Restore::Blocked) {
         CHECK(!session.resume_checkpoint(point, error));
@@ -350,6 +752,20 @@ void live(const char* map, const char* point, int hz, int ticks, Restore mode = 
 }  // namespace
 
 TEST(me_campaign_flight_start_30) { live("Escape_p", "Start", 30, 120); }
+TEST(me_campaign_exchange_fast_30) { exchange(Exchange::Fast, 30); }
+TEST(me_campaign_exchange_deferred_60) { exchange(Exchange::Deferred, 60); }
+TEST(me_campaign_exchange_flush) { exchange(Exchange::Flush, 30); }
+TEST(me_campaign_exchange_cancel) { exchange(Exchange::Cancel, 30); }
+TEST(me_campaign_exchange_cancel_linked) { exchange(Exchange::CancelLinked, 60); }
+TEST(me_campaign_exchange_bad_image) { exchange(Exchange::BadImage, 60); }
+TEST(me_campaign_exchange_existing_collision) { exchange(Exchange::ExistingCollision, 30); }
+TEST(me_campaign_batch_flush_queued) { batch_case(BatchCase::Flush); }
+TEST(me_campaign_batch_mixed_callbacks) { batch_case(BatchCase::Mixed); }
+TEST(me_campaign_batch_mixed_throw) { batch_case(BatchCase::MixedThrow); }
+TEST(me_campaign_batch_finish_throw) { batch_case(BatchCase::FinishThrow); }
+TEST(me_campaign_batch_observer_throw) { batch_case(BatchCase::ObserverThrow); }
+TEST(me_campaign_batch_deferred_flags) { batch_case(BatchCase::Flags); }
+TEST(me_campaign_batch_unloaded_duplicate) { batch_case(BatchCase::Duplicate); }
 TEST(me_campaign_flight_start_60) { live("Escape_p", "Start", 60, 120); }
 TEST(me_campaign_flight_office) { live("Escape_p", "Office", 60, 60); }
 TEST(me_campaign_resume_office) { live("Escape_p", "Office", 60, 60, Restore::Resume); }

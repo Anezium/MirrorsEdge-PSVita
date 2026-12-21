@@ -348,7 +348,7 @@ void LevelCollisionSourceHashes::save_receipt() const try {
 
 bool level_collision_identity(Linker& lk,const std::string& level,const std::string& coalesced,
                               LevelCollisionIdentity* out,std::string* error,LevelCollisionSourceHashes* hashes,unsigned format,
-                              bool hash_pipeline) {
+                              bool hash_pipeline, const LevelCollisionProviders* providers) {
     *out={};
     const auto begin=wall_us();
     LevelCollisionSourceHashes local;
@@ -360,13 +360,23 @@ bool level_collision_identity(Linker& lk,const std::string& level,const std::str
     const std::vector<Object*>* exports = nullptr;
     for (size_t i = 0; i < lk.packages().size(); ++i) {
         const auto& name = lk.packages()[i]->name();
-        if (lk.package_has_fields(i)) sources.insert(name);
+        if (!providers && lk.package_has_fields(i)) sources.insert(name);
         if (name == level) {
             if (exports) return fail("ambiguous collision level: " + level);
             exports = &lk.package_exports(i);
         }
     }
 
+    if (providers) {
+        if (!exports) return fail("missing collision target: " + level);
+        for (const auto& provider : *providers) {
+            size_t i = 0;
+            while (i < lk.packages().size() && lk.packages()[i]->name() != provider) ++i;
+            if (i == lk.packages().size() || !lk.package_has_fields(i))
+                return fail("invalid collision field provider: " + provider);
+            sources.insert(provider);
+        }
+    }
     // Only the target package's linked exports seed the walk. Re-read live
     // properties on every invocation, including links out of the package.
     // The local cache shares class property lookups, never placed values.
