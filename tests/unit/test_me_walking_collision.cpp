@@ -22,6 +22,10 @@ struct TestScene {
     ~TestScene() { set_collision_world(previous); }
 };
 
+// "PC" below is a recording of the retail game made with tools/pc_oracle: the
+// name is <tape> <segment>. A walking pawn there stands up to 3.15 above its
+// floor, because each floor check may lift it by 2.15.
+//
 // The playtest logged pawn centres and intermittent pad samples. Start on
 // the approach and let real input acquire support. Several old Z samples
 // are underneath the upper surface of the corresponding PC collision hull.
@@ -148,8 +152,7 @@ TEST(me_walking_sp00_checkpoint_entry_after_offset_slide) {
 
 TEST(me_walking_sp00_stairs_in_both_directions) {
     on_sp00([](Walk& r) {
-        // The narrow opening is between two real railings. The first
-        // raised roof is 32 units above the roof on the approach.
+        // The narrow opening is between two real railings.
         r.start({2989.5f, -7900, 5880}, 90);
         const float roof = r.pos().z;
         float highest = roof;
@@ -159,13 +162,15 @@ TEST(me_walking_sp00_stairs_in_both_directions) {
             highest = std::max(highest, r.pos().z);
             on_stairs |= r.walking() && r.info().floor_normal.z < .9f;
         }
-        CHECK_NEAR(highest - roof, 32, .1f);
+        // PC sp00_stairs forward: up to 5904.831 from 5850.
+        CHECK_NEAR(highest - roof, 54.831f, .1f);
         CHECK(on_stairs && r.walking() && r.pos().y >= -7300 && r.pos().z < roof - 80);
 
         r.start({2989.5f, -7355, 5800}, -90);
         for (int i = 0; i < 40 && r.pos().y > -7720; ++i) r.tick();
         CHECK(r.walking() && r.pos().y <= -7720);
-        CHECK_NEAR(r.pos().z, roof, .1f);
+        // PC sp00_stairs reverse, last tick: 5853.150.
+        CHECK_NEAR(r.pos().z, 5853.15f, .1f);
 
         // Frames 4198 and 4339. Exercise the recorded forward and partial
         // sticks with the logged view angle, including the raised plank.
@@ -210,7 +215,8 @@ TEST(me_walking_sp00_stairs_in_both_directions) {
                     r.tick();
                     CHECK(!r.info().wall_hits);
                 }
-                CHECK_NEAR(r.pos().z, 5850.f, .05f);
+                // PC sp00_stairs offcentre, tick 29: lands at 5852.740.
+                CHECK_NEAR(r.pos().z, 5852.74f, .05f);
             }
             CHECK(r.walking());
         }
@@ -219,15 +225,16 @@ TEST(me_walking_sp00_stairs_in_both_directions) {
 
 TEST(me_walking_sp00_plank_edge_and_railings) {
     on_sp00([](Walk& r) {
-        // The last corner of a sloping plank supports the box on a
-        // bevel. Losing it for a tick can trigger VaultOver on the
+        // The last corner of a sloping plank supports the box. Losing it for a tick can trigger VaultOver on the
         // nearby railing even with no jump input.
         r.start({2814.336f, -7770, 5900}, 90);
         r.w.set_vec(r.game.pawn, "Location", {2814.336f, -7623.661f, 5874.436f});
         r.tick(128, 128);
         CHECK(r.walking());
-        CHECK_NEAR(r.info().floor_normal.z, .9133f, .001f);
-        CHECK_NEAR(r.pos().z, 5874.436f, .01f);
+        // PC sp00_walk_cases bevel_idle_raw: one lift of 2.15 to 5876.586,
+        // on a level floor. The .9133 bevel is not what the PC finds there.
+        CHECK_NEAR(r.info().floor_normal.z, 1.f, .001f);
+        CHECK_NEAR(r.pos().z, 5876.586f, .01f);
 
         // In the other direction, a supported box must be able to
         // keep moving up the bevel without bumping the plank's end.
@@ -237,7 +244,8 @@ TEST(me_walking_sp00_plank_edge_and_railings) {
         r.tick();
         CHECK(r.walking() && !r.info().wall_hits);
         CHECK(r.pos().y < -7502.f && r.info().floor_normal.z > .999f);
-        CHECK_NEAR(r.pos().z, 5901.68f, .05f);
+        // PC sp00_walk_cases bevel_up_raw, tick 0: 5902.431.
+        CHECK_NEAR(r.pos().z, 5902.43f, .05f);
 
         // The partial stick crosses the bevel again on the way down.
         // Its steep end face is in the way of the lower stair tread.
@@ -272,16 +280,17 @@ TEST(me_walking_sp00_plank_edge_and_railings) {
             r.start({x, -7770, 5900}, 90);
             for (int i = 0; i < 34; ++i) r.tick();
             CHECK(r.walking() && r.info().wall_hits > 0);
-            // The inner post is level with the old stop at the seam.
-            CHECK_NEAR(r.pos().y, x == 3014.f ? -7545.2f : -7553.2f, 1.f);
+            // PC sp00_walk_cases rail_a_rest to rail_d_rest, tick 33: every
+            // lane stops between -7562.10 and -7562.31.
+            CHECK_NEAR(r.pos().y, -7562.2f, 1.f);
             CHECK(r.info().last_wall_normal.y < -.9f);
             for (int i = 0; i < 18; ++i) r.tick(128, 255);
             CHECK(r.pos().y < -7600);
         }
 
-        // At this angle the last piece of plank brings the drop from
-        // over 37 down to 35.95. The PC floor check includes the two
-        // extra units even though the upward step limit is 35.
+        // At this speed the box leaves the plank more than one step above
+        // the roof. PC sp00_walk_cases plank_drop_raw: 5889.150 after two
+        // ticks, then it falls. (An older expectation had it step down.)
         r.start({2957.7f, -7595.54f, 5920}, -90);
         CHECK(r.pos().z - 5850.f > 37.f);
         r.w.set_vec(r.game.pawn, "Velocity", {0, -440.f, 0});
@@ -289,11 +298,11 @@ TEST(me_walking_sp00_plank_edge_and_railings) {
             r.tick();
             CHECK(r.walking() && !r.info().wall_hits);
         }
-        const float gap = r.pos().z - 5850.f;
-        CHECK(gap > 35.f && gap < 37.f);
+        CHECK_NEAR(r.pos().z, 5889.15f, .1f);
         r.tick();
-        CHECK(r.walking() && !r.info().wall_hits);
-        CHECK_NEAR(r.pos().z, 5850.f, .05f);
+        CHECK(!r.walking() && !r.info().wall_hits);
+        CHECK_EQ(r.w.get_byte(r.game.pawn, "Physics"), PHYS_Falling);
+        CHECK_NEAR(r.pos().z, 5889.15f, .1f);
     });
 }
 
@@ -335,6 +344,8 @@ TEST(me_walking_sp00_sloped_roof) {
         // 5621 was a release beside the roof, with no walkable surface
         // at the recorded height. Do not invent a floor or step through
         // the adjacent wall. The pawn must continue down past the seam.
+        // PC sp00_walk_cases seam_raw agrees: pushed out of the wall to
+        // y -4991, falling at z 4058 on tick 17.
         r.w.set_vec(r.game.pawn, "Location", {2649.3f, -4977.2f, 4314});
         r.w.set_vec(r.game.pawn, "Velocity", {-2.8f, 0, 0});
         r.w.set_rot(r.game.player_controller, "Rotation", {0, 32768, 0});
@@ -395,15 +406,16 @@ TEST(me_walking_sp00_stationary_floor_invalidation) {
         CHECK_EQ(offset.y, start.y - origin.y);
         CHECK_EQ(offset.z, start.z - origin.z);
         r.w.set_bool(pawn, "bJustTeleported", true);
-        // A checkpoint partially inside the roof takes several upward
-        // sweeps. Never reuse the first incomplete correction as a floor.
+        // A pose inside the roof is lifted once, by 2.15, and then kept.
+        // PC sp00_walk_cases sunk_raw: 5825 to 5827.150 for all 40 ticks.
         r.w.set_vec(pawn, "Location", {start.x, start.y, start.z - 25.f});
         for (int i = 0; i < 16; ++i) tick_pawn(r.w, pawn, r.dt);
-        CHECK_NEAR(r.pos().z, start.z, .1f);
+        CHECK_NEAR(r.pos().z, start.z - 25.f + 2.15f, .1f);
         CHECK(!r.w.get_bool(pawn, "bJustTeleported"));
         CHECK(r.walking());
         // Keep the pawn and base fixed. A forced recheck must discover
         // removal of the floor, even when both sticks remain neutral.
+        // PC sp00_box_steps gone_idle and gone_forced do the same.
         TestScene empty;
         empty.use();
         r.w.set_bool(pawn, "bForceFloorCheck", false);
@@ -427,54 +439,70 @@ TEST(me_walking_sp00_step_limits_and_headroom) {
         CHECK_NEAR(shape.x, 30, .01);
         CHECK_NEAR(shape.z, 90, .01);
         CHECK_NEAR(step, 35, .01);
-        auto cross = [&](float height, float clearance, bool pass) {
+        // The PC recordings use the level's own BlockingVolumes as boxes.
+        // Their brush contacts and their actors both matter to the result.
+        auto add_volume = [&](TestScene& test, const char* name, Vec3 center, Vec3 half) {
+            auto* volume = r.w.linker().find((std::string("Tutorial_p.TheWorld.PersistentLevel.") + name).c_str());
+            if (!volume) throw std::runtime_error("missing SP00 blocking volume");
+            test.scene.geometry.add_box(center, half, volume, nullptr, CollisionSource::Brush);
+        };
+        // The recorder's `put`: a teleport that forgets the old floor.
+        auto put = [&](Vec3 at, Vec3 velocity) {
+            pawn_set_slide_base(r.w, pawn, nullptr, {0, 0, 1});
+            r.w.set_vec(pawn, "Floor", {0, 0, 1});
+            r.w.set_bool(pawn, "bJustTeleported", true);
+            r.w.set_vec(pawn, "Location", at);
+            r.w.set_vec(pawn, "Velocity", velocity);
+            r.w.set_vec(pawn, "Acceleration", {});
+        };
+        auto cross = [&](float height, float clearance, bool pass, float z) {
             TestScene test;
-            auto& geometry = test.scene.geometry;
-            geometry.add_box({0, 0, -20}, {600, 300, 20});
-            geometry.add_box({200, 0, height / 2}, {200, 300, height / 2});
+            add_volume(test, "BlockingVolume_12", {0, 0, -20}, {600, 300, 20});
+            add_volume(test, "BlockingVolume_11", {200, 0, height / 2}, {200, 300, height / 2});
             if (clearance > 0) {
                 const float ceiling = 2 * shape.z + clearance;
-                geometry.add_box({0, 0, ceiling + 10}, {300, 300, 10});
+                add_volume(test, "BlockingVolume_18", {0, 0, ceiling + 10}, {300, 300, 10});
             }
             test.use();
-            r.w.set_vec(pawn, "Location", {-80, 0, shape.z});
-            r.w.set_vec(pawn, "Velocity", {450, 0, 0});
-            CHECK(place_pawn_on_floor(r.w, pawn));
+            put({-80, 0, shape.z}, {450, 0, 0});
             for (int i = 0; i < 12; ++i) {
                 r.w.set_vec(pawn, "Acceleration", {1200, 0, 0});
                 tick_pawn(r.w, pawn, r.dt);
             }
             CHECK(r.walking());
             CHECK(pass ? r.pos().x > 60 : r.pos().x < -20);
-            CHECK_NEAR(r.pos().z, shape.z + (pass ? height : 0), .1f);
+            CHECK_NEAR(r.pos().z, z, .15f);
         };
-        cross(step, 0, true);
-        cross(step + 1, 0, false);
-        cross(15, 20, true);
-        cross(25, 20, false);
+        // PC sp00_box_steps, last tick of step35_phys, step36_phys,
+        // step40_phys, step42_phys, low15_phys and low25_phys, less the
+        // floor's 20000. The lifted pawn clears steps of up to 40.
+        cross(step, 0, true, 127.9f);
+        cross(step + 1, 0, true, 128.9f);
+        cross(40, 0, true, 133.15f);
+        cross(42, 0, false, 93.045f);
+        cross(15, 20, true, 107.9f);
+        cross(25, 20, false, 91.f);
 
         // A restored overlap may only be lifted through clear space.
         // The recovery never grants the same rise on a normal approach.
-        cross(48, 0, false);
+        // PC sp00_box_steps step48_phys.
+        cross(48, 0, false, 93.045f);
         for (bool ceiling : {false, true}) {
             TestScene test;
-            test.scene.geometry.add_box({0, 0, -100}, {300, 300, 100});
+            add_volume(test, "BlockingVolume_12", {0, 0, -100}, {300, 300, 100});
             const float start = shape.z - 48.f;
             const float headroom = 6.f;
-            if (ceiling) test.scene.geometry.add_box({0, 0, start + shape.z + headroom + 10}, {300, 300, 10});
+            if (ceiling) add_volume(test, "BlockingVolume_18", {0, 0, start + shape.z + headroom + 10}, {300, 300, 10});
             test.use();
-            r.w.set_vec(pawn, "Location", {0, 0, start});
-            r.w.set_vec(pawn, "Velocity", {});
-            r.w.set_vec(pawn, "Acceleration", {});
-            // The PC applies one bounded correction per physics tick.
+            put({0, 0, start}, {});
+            // PC sp00_box_steps deep_phys and deep_low: one lift of
+            // 2.15 in 23 ticks, with or without the ceiling.
             for (int i = 0; i < 23; ++i) {
                 const float before = r.pos().z;
                 tick_pawn(r.w, pawn, r.dt);
                 CHECK(r.pos().z - before <= 2.151f);
-                if (!ceiling) CHECK_NEAR(r.pos().z, std::min(shape.z, before + 2.15f), .01f);
             }
-            if (ceiling) CHECK(r.pos().z <= start + headroom + .01f);
-            else CHECK_NEAR(r.pos().z, shape.z, .1f);
+            CHECK_NEAR(r.pos().z, start + 2.15f, .01f);
         }
     });
 }
@@ -542,17 +570,22 @@ TEST(me_walking_sp00_scaffold_landing) {
 
         // Seed the last approach to the plastic cover, independently of
         // launch speed. The thin scaffold below it tops out at Z=5409.
+        // At x -375 the box starts inside the wall and the PC pushes it out
+        // first (sp00_walk_cases cover_land). -381.5 is clear of it.
         const int before = r.info().landings;
-        w.set_vec(pawn, "Location", {-375, -7886, 5514});
+        w.set_vec(pawn, "Location", {-381.5f, -7886, 5514});
         w.set_vec(pawn, "Velocity", {410, 0, -1200});
         w.set_float(pawn, "EnterFallingHeight", hard ? 6110.f : 5876.f);
         r.tick();
         CHECK_EQ(r.info().landings - before, hard ? 0 : 1);
         if (hard) {
             CHECK(r.velocity().z < -1100);
-            CHECK_NEAR(r.pos().z, 5514.f + .5f * r.dt * (r.velocity().z - 1200.f), .1f);
+            // PC sp00_walk_cases clear_hard, tick 0.
+            CHECK_NEAR(r.pos().z, 5459.11f, .1f);
         } else {
-            CHECK_NEAR(r.pos().z, 5499.f, .1f);
+            // PC sp00_walk_cases clear_land and crouch_land, tick 0. The
+            // slide off the cover follows on tick 7 in both.
+            CHECK_NEAR(r.pos().z, 5500.f, .1f);
             CHECK(r.walking());
             CHECK_NEAR(w.get_vec(pawn, "Floor").z, 1.f, .01f);
             CHECK_NEAR(w.timer_rate(pawn, timer, pawn), .2f, .001f);
@@ -566,11 +599,15 @@ TEST(me_walking_sp00_scaffold_landing) {
         }
         CHECK_EQ(w.get_byte(pawn, "Physics"), PHYS_Falling);
         CHECK(!r.info().on_floor && !w.get_object(pawn, "Base"));
-        CHECK_NEAR(w.get_vec(pawn, "Floor").z, 0.f, .001f);
+        // PC clear_land, crouch_held and clear_hard: a falling pawn's Floor
+        // is straight up, never zero.
+        CHECK_NEAR(w.get_vec(pawn, "Floor").z, 1.f, .001f);
         CHECK(r.pos().x < -380);
         CHECK(w.get_float(pawn, "EvadeTimer") > 0);
         for (int i = 0; i < 9; ++i) r.tick();
-        CHECK_NEAR(w.get_float(pawn, "EvadeTimer"), 0.f, .001f);
+        // PC clear_land tick 16, crouch_off tick 8; in clear_hard the wall
+        // starts the timer again and tick 9 still has .1 left.
+        CHECK_NEAR(w.get_float(pawn, "EvadeTimer"), hard ? .1f : 0.f, .001f);
         CHECK(r.pos().z < 5480 && r.velocity().z < 0);
 
         // An explicit switch to a hand move's physics must disarm the
