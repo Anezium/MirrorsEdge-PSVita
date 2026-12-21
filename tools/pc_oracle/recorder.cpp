@@ -18,6 +18,7 @@ void logf(const char* fmt, ...) {
 }
 
 namespace {
+std::string g_shot_dir;
 struct Step { std::string op, label; float v[12]{}; int n = 0; };
 std::vector<Step> g_tape;
 size_t g_step;
@@ -331,6 +332,16 @@ void before_tick() {
                 sample(s, i, 1.f / 30);
             }
             n = {};
+        } else if (s.op == "shot") {
+            const int eye = g_ref.prop(g_pawn, "BaseEyeHeight");
+            const Rot view{int32_t(s.v[4] * 10430.378f), int32_t(s.v[3] * 10430.378f), 0};
+            far_move(g_pawn, {s.v[0], s.v[1], s.v[2] - (eye < 0 ? 0 : at<float>(g_pawn, eye))});
+            at<Vec>(g_pawn, o.vel) = {}; at<Vec>(g_pawn, o.acc) = {};
+            at<Rot>(g_pawn, o.rot) = at<Rot>(g_pawn, o.desired) = {0, view.yaw, 0};
+            at<Rot>(g_pc, o.view) = view;
+            if (!g_in_step) logf("eye %.6g", eye < 0 ? 0.f : at<float>(g_pawn, eye));
+            if (g_in_step + 4 == int(s.v[5])) request_shot((g_shot_dir + s.label + ".bmp").c_str());
+            break;
         } else if (s.op == "status") status(s.label.c_str());
         else break;
         ++g_step; g_in_step = 0;
@@ -359,7 +370,7 @@ void after_tick(float dt) {
     const auto& l = at<Vec>(g_pawn, o.loc);
     const bool until = s.op == "until";     // until label max forward strafe movement_state
     const bool reached = until ? at<uint8_t>(g_pawn, o.state) == int(s.v[3]) : s.v[4] && (s.v[4] > 0 ? l.y >= s.v[3] : l.y <= s.v[3]);
-    if (g_in_step >= int(s.v[0]) || reached) { status(s.label.c_str()); fflush(g_trace); ++g_step; g_in_step = 0; }
+    if (s.op == "shot" ? g_in_step >= int(s.v[5]) : g_in_step >= int(s.v[0]) || reached) { status(s.label.c_str()); fflush(g_trace); ++g_step; g_in_step = 0; }
 }
 
 void __fastcall on_tick(void* self, void*, float dt) {
@@ -438,6 +449,7 @@ bool start() {
     g_log = _wfsopen(env(L"ORACLE_LOG").c_str(), L"w", _SH_DENYNO);
     if (!g_log || !install_guard() || !install_window_guard()) return false;
     if (!load_tape(env(L"ORACLE_TAPE").c_str())) return logf("REFUSED: no tape"), false;
+    char dir[1024] = ""; GetEnvironmentVariableA("ORACLE_SHOTS", dir, 1024); g_shot_dir = std::string(dir) + "/";
     g_trace = _wfsopen(env(L"ORACLE_TRACE").c_str(), L"w", _SH_DENYNO);
     if (!g_trace) return false;
     fputs("label,tick,frame,dt,loc_x,loc_y,loc_z,vel_x,vel_y,vel_z,acc_x,acc_y,acc_z,rot_pitch,rot_yaw,rot_roll,view_yaw,physics,move_state,"
