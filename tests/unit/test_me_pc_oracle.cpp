@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <map>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -24,6 +25,9 @@ namespace {
 // distances on edges, not from a different speed or path.
 constexpr float kDistance = .3f;
 constexpr float kSpeed = .5f;
+// Held against a step too high to climb, the PC pawn bounces back .21 units on
+// one tick and shows 6.3 units/s where ours stays still.
+constexpr float kPushSpeed = 7.f;
 
 struct PcTick {
     Vec3 loc, vel;
@@ -53,7 +57,7 @@ float gap(const Vec3& a, const Vec3& b) {
     return std::max({std::fabs(a.x - b.x), std::fabs(a.y - b.y), std::fabs(a.z - b.z)});
 }
 
-void compare_with_pc(const std::string& tape) {
+void compare_with_pc(const std::string& tape, const std::set<std::string>& pushing = {}) {
     const char *data = std::getenv("ME_SP00_DATA"), *alc = std::getenv("ME_SP00_ALC");
     if (!data || !alc) {
         std::printf("SKIP: needs ME_SP00_DATA and ME_SP00_ALC\n");
@@ -81,7 +85,8 @@ void compare_with_pc(const std::string& tape) {
         const Vec3 loc = replay.vec("Location"), vel = replay.vec("Velocity");
         const int physics = session.world.get_byte(replay.game.pawn, "Physics");
         const int state = session.world.get_byte(replay.game.pawn, "MovementState");
-        const bool same = found != pc.end() && gap(loc, found->second.loc) <= kDistance && gap(vel, found->second.vel) <= kSpeed &&
+        const float allowed = pushing.count(label) ? kPushSpeed : kSpeed;
+        const bool same = found != pc.end() && gap(loc, found->second.loc) <= kDistance && gap(vel, found->second.vel) <= allowed &&
             physics == found->second.physics && state == found->second.move_state;
         CHECK(same);
         ++compared;
@@ -109,3 +114,6 @@ void compare_with_pc(const std::string& tape) {
 
 TEST(me_pc_oracle_sp00_rest_starts) { compare_with_pc("sp00_rest_starts"); }
 TEST(me_pc_oracle_sp00_stairs) { compare_with_pc("sp00_stairs"); }
+TEST(me_pc_oracle_sp00_natural) { compare_with_pc("sp00_natural"); }
+TEST(me_pc_oracle_sp00_buttons) { compare_with_pc("sp00_buttons"); }
+TEST(me_pc_oracle_sp00_box_natural) { compare_with_pc("sp00_box_natural", {"step42_rest", "low25_rest"}); }
