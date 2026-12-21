@@ -1188,7 +1188,9 @@ TEST(me_sp01_vita_rooftop_zipline) {
     CHECK(volume_contains_point(w, zip, {11323.031f, -2770.719f, 7970.566f}));
     CHECK(!volume_contains_point(w, zip, {11323.031f, -2770.719f, 7800.f}));
     CHECK(!volume_contains_point(w, zip, {11323.031f, -2770.719f, 8200.f}));
-    // The full After_Intro approach. Only the stick and L change.
+    // The full After_Intro approach. Only the stick and L change. The inputs
+    // from the last roof on come two ticks earlier than first recorded: the
+    // PC keeps its speed up the two ramps before it (sp00_rest_starts.tape).
     constexpr int start[] = {10, 31, 47, 60, 70, 77};
     constexpr int turn[] = {1, 1, 1, 24, 41, 55, 64, 72, 76, 128, 77, 128, 77};
     constexpr int end[] = {255, 255, 255, 200, 189, 180};
@@ -1200,28 +1202,28 @@ TEST(me_sp01_vita_rooftop_zipline) {
         pad.dt = 1.f / 60;
         pad.ly = 0;
         if (i < 6) pad.rx = start[i];
-        if (i >= 801 && i < 814) pad.rx = turn[i - 801];
-        if (i >= 1043 && i < 1049) pad.rx = end[i - 1043];
-        for (int jump : {188, 543, 635, 801, 1025})
+        if (i >= 799 && i < 812) pad.rx = turn[i - 799];
+        if (i >= 1041 && i < 1047) pad.rx = end[i - 1041];
+        for (int jump : {188, 543, 635, 799, 1023})
             if (i >= jump && i < jump + 18) pad.buttons = MeL1;
         const auto before = w.get_vec(pawn, "Location");
         CHECK(session.tick_pad(pad));
         const int move = w.get_byte(pawn, "MovementState");
-        if (i == 551 || i == 635 || i == 806) CHECK_EQ(move, 9);
-        if (i == 804 || i == 805) {
+        if (i == 551 || i == 635 || i == 803) CHECK_EQ(move, 9);
+        if (i == 801 || i == 802) {
             // 012070DC -> 011F5048..6C compares against the pre-step
             // position. The extra three turning samples before wall
             // attachment change the handplant vector used by #14776.
             const auto ledge = w.get_vec(pawn, "MoveLedgeLocation");
             const float dx = before.x - ledge.x, dy = before.y - ledge.y;
-            CHECK_EQ(move, i == 804 ? 11 : 6);
-            CHECK((dx*dx + dy*dy <= reach*reach) == (i == 805));
+            CHECK_EQ(move, i == 801 ? 11 : 6);
+            CHECK((dx*dx + dy*dy <= reach*reach) == (i == 802));
         }
-        if (i == 806) {
+        if (i == 803) {
             auto* vault = apt::property(pawn, "Moves").element(9).object();
             const auto dir = w.get_vec(vault, "MoveDirection");
-            CHECK_NEAR(dir.x, -.990166f, .0001f);
-            CHECK_NEAR(dir.y, .139899f, .0001f);
+            CHECK_NEAR(dir.x, -.991710f, .0001f);
+            CHECK_NEAR(dir.y, .128497f, .0001f);
         }
         if (entered < 0 && volume_contains_point(w, zip, w.get_vec(pawn, "Location"))) {
             entered = i;
@@ -1235,12 +1237,12 @@ TEST(me_sp01_vita_rooftop_zipline) {
         }
         if (move == 28) ++riding;
     }
-    // Yaw 31307 at wall attachment puts the pawn inside the brush at
-    // 1034. TdMovementVolume #5773 arms it, TdPawn.Tick #6241@130
+    // The yaw at wall attachment puts the pawn inside the brush at
+    // 1030. TdMovementVolume #5773 arms it, TdPawn.Tick #6241@130
     // invokes #24877 on the next tick, and #13966 permits the jump.
-    CHECK_EQ(entered, 1034);
+    CHECK_EQ(entered, 1030);
     CHECK_EQ(grabbed, entered + 1);
-    CHECK_EQ(riding, 68);  // Move 28 samples through frame 1116, still riding below.
+    CHECK_EQ(riding, 70);  // Move 28 samples through frame 1116, still riding below.
     // PawnUpdate consumes ActiveMovementVolume as soon as the approach
     // starts. Riding continues on the move's cable outside the brush.
     auto* ride = apt::property(pawn, "Moves").element(28).object();
