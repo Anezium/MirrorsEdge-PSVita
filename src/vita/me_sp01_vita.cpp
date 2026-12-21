@@ -230,6 +230,22 @@ float cast_radius(Sp01NpcMeshKind kind) {
     }
 }
 
+// The rigs a pack always names. Any other cinematic mesh comes from cast.list.
+bool cinematic_kind(const std::string& path, Sp01NpcMeshKind* kind) {
+    if (path == "ch_celeste.sk_celeste") *kind = Sp01NpcMeshKind::Celeste;
+    else if (path == "ch_tky_cop_patrol_female.sk_tky_cop_patrol_female" ||
+             path == "ch_kate.sk_kate") *kind = Sp01NpcMeshKind::Kate;
+    else if (path.rfind("ch_faith_cinematic.", 0) == 0) *kind = Sp01NpcMeshKind::Faith;
+    else if (path == "ch_tky_cop_patrol.sk_tky_cop_patrol") *kind = Sp01NpcMeshKind::PatrolCop;
+    else if (path == "ch_tky_cop_swat.ch_tky_cop_swat") *kind = Sp01NpcMeshKind::Swat;
+    else if (path == "ch_tky_cop_swat.sk_tky_cop_swat_sniper") *kind = Sp01NpcMeshKind::Gunner;
+    else if (path == "vh_helicopter_01.sk_vh_helicopter_01") *kind = Sp01NpcMeshKind::Helicopter;
+    else if (path == "bag.sk_bag") *kind = Sp01NpcMeshKind::Bag;
+    else if (path == "ch_pigeon.sk_pigeon") *kind = Sp01NpcMeshKind::Pigeon;
+    else return false;
+    return true;
+}
+
 bool pt2_arrival(const std::string& name) {
     static const char* const names[] = {
         "Edge_Pt2", "Edge_Pt2_Art", "Edge_Pt2_Lw", "Edge_Pt2_Bac", "Edge_Pt2_Aud",
@@ -328,6 +344,7 @@ void Sp01VitaCharacters::bind_npcs(World& w, bool force) {
     }
     revision_ = w.actor_list_revision();
     stage_visibility_.clear();
+    props_.clear();
     auto previous = std::move(live_npcs_);
     live_npcs_.clear();
     live_npcs_.reserve(kMaxLiveNpcs);
@@ -384,20 +401,29 @@ void Sp01VitaCharacters::bind_npcs(World& w, bool force) {
         const auto* any_mesh = component_mesh(w, any_component);
         const auto path = lower_path(any_mesh);
         if (binding || path == "ch_celeste.sk_celeste") {
-            Sp01NpcMeshKind kind;
-            if (path == "ch_celeste.sk_celeste") kind = Sp01NpcMeshKind::Celeste;
-            else if (path == "ch_tky_cop_patrol_female.sk_tky_cop_patrol_female" ||
-                     path == "ch_kate.sk_kate") kind = Sp01NpcMeshKind::Kate;
-            else if (path.rfind("ch_faith_cinematic.", 0) == 0) kind = Sp01NpcMeshKind::Faith;
-            else if (path == "ch_tky_cop_patrol.sk_tky_cop_patrol") kind = Sp01NpcMeshKind::PatrolCop;
-            else if (path == "ch_tky_cop_swat.ch_tky_cop_swat") kind = Sp01NpcMeshKind::Swat;
-            else if (path == "ch_tky_cop_swat.sk_tky_cop_swat_sniper") kind = Sp01NpcMeshKind::Gunner;
-            else if (path == "vh_helicopter_01.sk_vh_helicopter_01") kind = Sp01NpcMeshKind::Helicopter;
-            else if (path == "bag.sk_bag") kind = Sp01NpcMeshKind::Bag;
-            else if (path == "ch_pigeon.sk_pigeon") kind = Sp01NpcMeshKind::Pigeon;
-            else continue;
-            const int slot = slot_for(kind);
-            if (slot < 0 || (binding && !cooked_skeleton_matches(npcs[slot], binding->mesh()))) continue;
+            Sp01NpcMeshKind kind = Sp01NpcMeshKind::Cast;
+            int slot = -1;
+            if (cinematic_kind(path, &kind)) {
+                slot = slot_for(kind);
+            } else {
+                // Faith's own body plays through the first-person view.
+                if (me_first_person_rig(any_mesh)) continue;
+                const auto found = cast_rigs_.find({actor->package->name(), actor->export_index + 1});
+                if (found != cast_rigs_.end()) slot = found->second;
+                if (slot >= 0) kind = npc_rigs_[size_t(slot)].kind;
+            }
+            if (slot < 0) {
+                note_undrawn(actor, any_mesh, "no cooked mesh");
+                continue;
+            }
+            if (binding && !cooked_skeleton_matches(npcs[slot], binding->mesh())) {
+                note_undrawn(actor, any_mesh, "another skeleton");
+                continue;
+            }
+            if (kind == Sp01NpcMeshKind::Prop) {
+                props_.push_back({actor, any_component, slot});
+                continue;
+            }
             Sp01LiveNpc row{actor, any_component, slot, kind, Mat4{}, distance(actor)};
             row.matinee = binding != nullptr;
             const bool hidden = hidden_npc(w, actor, any_component);
@@ -509,6 +535,10 @@ bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& err
     npc_rigs_.clear();
     weapon_assets_.clear();
     weapons_.fill({});
+    props_.clear();
+    prop_draws_.fill({});
+    cast_rigs_.clear();
+    undrawn_.clear();
     live_npcs_.clear();
     npc_runtime_.clear();
     npc_cursor_ = 0;
@@ -581,6 +611,7 @@ bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& err
         }
         npc_rigs_.push_back(std::move(rig));
     }
+    if (!load_cast(dir, error)) return false;
     if (npc_available()) visible.assign(1, 0);
     // Geometry is shared by export. Pose, ownership and visibility are
     // sampled from the live component on each pawn, including pickups.
@@ -613,6 +644,109 @@ bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& err
     }
     workers_ = std::make_unique<SkinWorkers>(2);
     return true;
+}
+
+// cast.list names the cooked mesh of every cinematic actor of the chapter:
+// level, export number, file and source mesh, separated by tabs. Older packs
+// have no list. A listed file that is absent is an error, never a skipped actor.
+bool Sp01VitaCharacters::load_cast(const std::string& dir, std::string& error) {
+    std::ifstream in(dir + "/cast.list");
+    if (!in) return true;
+    std::map<std::string, int> files;
+    std::string line;
+    while (std::getline(in, line)) {
+        std::istringstream row(line);
+        std::string level, id, file, mesh;
+        if (!std::getline(row, level, '\t') || !std::getline(row, id, '\t') ||
+            !std::getline(row, file, '\t') || !std::getline(row, mesh, '\t')) {
+            error = "malformed cast.list: " + line;
+            return false;
+        }
+        Sp01NpcMeshKind known;
+        if (cinematic_kind(NameTable::lower(mesh), &known)) continue;
+        auto entry = files.emplace(file, int(npc_rigs_.size()));
+        if (entry.second) {
+            AliceMesh cooked;
+            if (!load_alice_mesh(dir + "/" + file, &cooked, &error, BindNormals::Authored)) return false;
+            NpcRig rig;
+            rig.kind = cooked.vertices.size() <= kPropVertices ? Sp01NpcMeshKind::Prop : Sp01NpcMeshKind::Cast;
+            rig.mesh_file = file;
+            rig.bounds = npc_bind_sphere(cooked, kNpcCullMargin, kNpcCullPad);
+            npcs.push_back(std::move(cooked));
+            npc_rigs_.push_back(std::move(rig));
+        }
+        cast_rigs_[{level, std::atoi(id.c_str())}] = entry.first->second;
+    }
+    return true;
+}
+
+void Sp01VitaCharacters::note_undrawn(const Object* actor, const Object* mesh, const char* why) {
+    const auto line = (mesh ? mesh->path() : std::string("no mesh")) + " " + actor->package->name() + " #" +
+                      std::to_string(actor->export_index + 1) + ": " + why;
+    if (std::find(undrawn_.begin(), undrawn_.end(), line) == undrawn_.end()) undrawn_.push_back(line);
+}
+
+void Sp01VitaCharacters::capture_props(World& w, const Frustum* frustum, const Vec3& anchor) {
+    std::array<bool, kMaxProps> kept{};
+    struct Shown { const PropActor* prop; float distance_sq; };
+    std::vector<Shown> added;
+    const auto* cast = w.vm().me_state ? w.vm().me_state->matinee_cast : nullptr;
+    // Builds the palette in prop_palette_. A bone moves the bind sphere of
+    // the whole mesh, so the union of these spheres holds every vertex.
+    auto pose = [&](const PropActor& prop, float* distance_sq) {
+        const auto* rig = cast ? cast->find(prop.component) : nullptr;
+        Mat4 frame;
+        if (!rig || hidden_npc(w, prop.actor, prop.component) || !rig->mesh_matrix(w, frame) ||
+            rig->local_pose().size() != npcs[size_t(prop.mesh)].bones.size()) return false;
+        alice_skin_palette(npcs[size_t(prop.mesh)], rig->local_pose(), frame, &prop_palette_);
+        const auto& bounds = npc_rigs_[size_t(prop.mesh)].bounds;
+        const auto p = npc_world_sphere(bounds, prop_palette_.front()).center;
+        *distance_sq = (p.x-anchor.x)*(p.x-anchor.x) + (p.y-anchor.y)*(p.y-anchor.y) + (p.z-anchor.z)*(p.z-anchor.z);
+        if (!frustum) return true;
+        for (const auto& bone : prop_palette_) {
+            const auto sphere = npc_world_sphere(bounds, bone);
+            if (sphere_in_frustum(*frustum, sphere.center, sphere.radius)) return true;
+        }
+        return false;
+    };
+    auto publish = [&](PropDraw& draw, const PropActor& prop) {
+        draw.component = prop.component;
+        draw.mesh = prop.mesh;
+        draw.palette.swap(prop_palette_);
+        me_skin::normal_palette(draw.palette, draw.normals);
+        draw.serial = ++pose_serial_;
+        w.set_float(prop.actor, "LastRenderTime", float(w.time()));
+    };
+    for (const auto& prop : props_) {
+        float distance_sq = 0;
+        if (!pose(prop, &distance_sq)) continue;
+        // A visible prop keeps its row, and with it the light sampled there.
+        const auto row = std::find_if(prop_draws_.begin(), prop_draws_.end(), [&](const PropDraw& draw) {
+            return draw.component == prop.component && draw.mesh == prop.mesh; });
+        if (row == prop_draws_.end()) {
+            added.push_back({&prop, distance_sq});
+            continue;
+        }
+        kept[size_t(row - prop_draws_.begin())] = true;
+        publish(*row, prop);
+    }
+    for (size_t i = 0; i < kMaxProps; ++i)
+        if (!kept[i]) prop_draws_[i].component = nullptr, prop_draws_[i].mesh = -1;
+    std::sort(added.begin(), added.end(), [](const Shown& a, const Shown& b) { return a.distance_sq < b.distance_sq; });
+    for (const auto& shown : added) {
+        const auto row = std::find_if(prop_draws_.begin(), prop_draws_.end(),
+                                      [](const PropDraw& draw) { return draw.mesh < 0; });
+        if (row == prop_draws_.end()) {
+            note_undrawn(shown.prop->actor, component_mesh(w, shown.prop->component), "no free prop row");
+            continue;
+        }
+        float distance_sq = 0;
+        if (pose(*shown.prop, &distance_sq)) publish(*row, *shown.prop);
+    }
+}
+
+const Object* Sp01VitaCharacters::prop_component(size_t slot) const {
+    return slot >= kFirstProp && slot < kMaxDraws ? prop_draws_[slot - kFirstProp].component : nullptr;
 }
 
 bool Sp01VitaCharacters::capture(World& w) {
@@ -817,6 +951,7 @@ bool Sp01VitaCharacters::capture(World& w) {
         runtime.pose_serial = ++pose_serial_;
         runtime.next_capture = now + (row.distance_sq <= kSp01NpcMidSq ? 1.0 / 15 : 1.0 / 8);
     }
+    capture_props(w, camera ? &frustum : nullptr, anchor);
     capture_weapons(w, component);
     return true;
 }
@@ -847,18 +982,20 @@ void Sp01VitaCharacters::capture_weapons(World& w, Object* player_mesh) {
 int Sp01VitaCharacters::draw_mesh(size_t slot) const {
     if (slot < kMaxLiveNpcs)
         return slot < live_npcs_.size() && live_npcs_[slot].visible ? live_npcs_[slot].mesh : -1;
-    return slot < kMaxDraws ? weapons_[slot - kPlayerWeapon].mesh : -1;
+    if (slot < kFirstProp) return weapons_[slot - kPlayerWeapon].mesh;
+    return slot < kMaxDraws ? prop_draws_[slot - kFirstProp].mesh : -1;
 }
 
 std::vector<size_t> Sp01VitaCharacters::draw_capacities() const {
     if (npcs.empty()) return {};
-    size_t body = 0, weapon = 0;
+    size_t body = 0, weapon = 0, prop = 0;
     for (size_t i = 0; i < npcs.size(); ++i) {
-        auto& size = i < npc_rigs_.size() ? body : weapon;
+        auto& size = i >= npc_rigs_.size() ? weapon : npc_rigs_[i].kind == Sp01NpcMeshKind::Prop ? prop : body;
         size = std::max(size, npcs[i].vertices.size());
     }
     std::vector<size_t> slots(kMaxLiveNpcs, body);
-    if (weapon) slots.resize(kMaxDraws, weapon);
+    if (weapon || prop) slots.resize(kFirstProp, weapon);
+    if (prop) slots.resize(kMaxDraws, prop);
     return slots;
 }
 
@@ -916,7 +1053,8 @@ bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs
     }
 
     const size_t draws = std::min(npc_output_count, kMaxDraws);
-    for (size_t i = kPlayerWeapon; i < draws; ++i) {
+    const size_t guns = std::min(draws, kFirstProp);
+    for (size_t i = kPlayerWeapon; i < guns; ++i) {
         const auto& weapon = weapons_[i - kPlayerWeapon];
         if (!weapon.pose) continue;
         auto* out = npc_outputs ? npc_outputs[i] : nullptr;
@@ -929,6 +1067,17 @@ bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs
         last_npc_upload_vertices_ += mesh.vertices.size();
         segments[count++] = {&mesh, &weapon.pose->palette, &weapon.pose->normals, out, nullptr};
     }
+    for (size_t i = kFirstProp; i < draws; ++i) {
+        const auto& prop = prop_draws_[i - kFirstProp];
+        if (prop.mesh < 0) continue;
+        auto* out = npc_outputs ? npc_outputs[i] : nullptr;
+        if (!out) return false;
+        if (retained && retained->rows[i].output == out && retained->rows[i].serial == prop.serial) continue;
+        const auto& mesh = npcs[size_t(prop.mesh)];
+        last_npc_skin_vertices_ += mesh.vertices.size();
+        last_npc_upload_vertices_ += mesh.vertices.size();
+        segments[count++] = {&mesh, &prop.palette, &prop.normals, out, nullptr};
+    }
     Sp01SkinBatch batch{segments.data(), count};
     auto run = [&] { batch.run_lane(); };
     workers_->run_auxiliary(run, run);
@@ -938,9 +1087,13 @@ bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs
             if (!live_npcs_[i].visible) continue;
             retained->rows[i] = {npc_outputs[i], npc_runtime_[i].skinned_serial};
         }
-        for (size_t i = kPlayerWeapon; i < draws; ++i) {
+        for (size_t i = kPlayerWeapon; i < guns; ++i) {
             const auto& weapon = weapons_[i - kPlayerWeapon];
             if (weapon.pose) retained->rows[i] = {npc_outputs[i], weapon.serial};
+        }
+        for (size_t i = kFirstProp; i < draws; ++i) {
+            const auto& prop = prop_draws_[i - kFirstProp];
+            if (prop.mesh >= 0) retained->rows[i] = {npc_outputs[i], prop.serial};
         }
     }
     return true;

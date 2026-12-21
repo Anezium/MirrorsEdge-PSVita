@@ -2169,10 +2169,13 @@ TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
     const bool have_colt = std::filesystem::exists(chars + "weapon-TdGame-42524.vsk");
     const bool have_rifle = std::filesystem::exists(chars + "weapon-TdGame-42526.vsk");
     CHECK_EQ(cast.npcs.size(), cast.npc_mesh_count() + size_t(have_colt) + size_t(have_rifle));
-    CHECK_EQ(capacities.size(), have_colt || have_rifle ? Cast::kMaxDraws : Cast::kMaxLiveNpcs);
+    const bool have_props = std::filesystem::exists(chars + "cast.list");
+    CHECK_EQ(capacities.size(), have_props ? Cast::kMaxDraws
+                                           : have_colt || have_rifle ? Cast::kFirstProp : Cast::kMaxLiveNpcs);
+    CHECK(cast.undrawn().empty());
     CHECK_EQ(cast.draw_mesh(Cast::kPlayerWeapon), -1);
     CHECK_EQ(cast.draw_mesh(Cast::kMaxDraws), -1);
-    if (have_colt && have_rifle && capacities.size() == Cast::kMaxDraws) {
+    if (have_colt && have_rifle && capacities.size() >= Cast::kFirstProp) {
         auto outputs = npc_out;
         outputs.resize(Cast::kMaxDraws);
         std::vector<std::vector<AliceDrawVertex>> attachments(Cast::kMaxDraws);
@@ -2182,7 +2185,7 @@ TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
         }
         auto rendered = [&] {
             size_t count = 0;
-            for (size_t j = Cast::kPlayerWeapon + 1; j < capacities.size(); ++j)
+            for (size_t j = Cast::kPlayerWeapon + 1; j < Cast::kFirstProp; ++j)
                 if (cast.draw_mesh(j) >= 0) ++count;
             return count;
         };

@@ -242,6 +242,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     size_t prefetch_packages = SIZE_MAX;
     Sp01VitaCharacters::NpcSkinSlot sp01_skin_slots[2];
     std::vector<int> sp01_npc_meshes;
+    std::vector<const Object*> sp01_props;
+    size_t sp01_undrawn = 0;
     std::vector<uint8_t> sp01_npc_vis;
     size_t sp01_prev_visible_npcs = 0;
     double hud_ms = 0;
@@ -280,6 +282,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             }
             renderer.set_character_visible(true);
             sp01_npc_meshes.assign(dynamic_caps.size(), -1);
+            sp01_props.assign(dynamic_caps.size(), nullptr);
             sp01_npc_vis.assign(dynamic_caps.size(), 0);
             if (!sp01_npc_vis.empty()) renderer.set_npc_visible(sp01_npc_vis);
             log_line(log, "SP01 live rigs upper=%u lower=%u npc_meshes=%u dynamic_slots=%u max_npc_verts=%u",
@@ -592,15 +595,19 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 }
                 auto& sp01_cast = options.me_sp01->characters();
                 renderer.set_aircraft_surface(sp01_cast.aircraft());
+                for (; sp01_undrawn < sp01_cast.undrawn().size(); ++sp01_undrawn)
+                    log_line(log, "SP01 cast not drawn: %s", sp01_cast.undrawn()[sp01_undrawn].c_str());
                 if (!sp01_npc_vis.empty()) {
                     const size_t n_slots = sp01_npc_vis.size();
                     size_t visible_now = 0;
                     for (size_t i = 0; i < n_slots; ++i) {
                         const int mesh = sp01_cast.draw_mesh(i);
                         if (mesh >= 0) {
-                            if (sp01_npc_meshes[i] != mesh) {
+                            const auto* prop = sp01_cast.prop_component(i);
+                            if (sp01_npc_meshes[i] != mesh || sp01_props[i] != prop) {
                                 renderer.set_npc_dynamic_mesh(i, mesh);
                                 sp01_npc_meshes[i] = mesh;
+                                sp01_props[i] = prop;
                             }
                             sp01_npc_vis[i] = 1;
                             ++visible_now;
