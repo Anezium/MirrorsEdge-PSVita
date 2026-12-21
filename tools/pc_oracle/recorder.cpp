@@ -54,7 +54,8 @@ using EventFn = void(__thiscall*)(Obj*, Obj*, void*, void*);
 TickFn real_tick; PhysFn real_phys; WalkFn real_walk, real_fall; StepFn real_step; EventFn real_event, real_pawn_event;
 
 void note_event(const std::string& name) {
-    if (name == "Tick" || name == "PlayerTick") return;
+    for (const char* noise : {"Tick", "pc.PlayerTick", "AddCameraDeltaAnimations", "pc.AddCameraDeltaAnimations", "GetPlayerViewPoint", "pc.GetPlayerViewPoint", "pc.GetFOVAngle", "pc.PreRender", "pc.ClientHearSound", "PlayFootStepSound"})
+        if (name == noise) return;
     if (!n.events.empty()) n.events += '+';
     n.events += name;
 }
