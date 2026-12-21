@@ -89,12 +89,12 @@ void MePostVolumeEvaluator::reset(const MePost& post) {
     *this = MePostVolumeEvaluator{};
     if (post.valid()) world_ = post;
     else for (auto& row : world_.slope) std::fill_n(row, 3, 1.f);
-    current_ = world_;
+    current_ = target_ = world_;
     const float initial = current_.bound(1.f);
     gain_ = initial * initial * current_.manual;
 }
 
-void MePostVolumeEvaluator::update_camera(float x, float y, float z, float dt, float luminance) {
+void MePostVolumeEvaluator::select_camera(float x, float y, float z) {
     World* w = world_.vm ? world_.vm->world : nullptr;
     Object* best = nullptr;
     MePostSettings target;
@@ -126,7 +126,8 @@ void MePostVolumeEvaluator::update_camera(float x, float y, float z, float dt, f
             target = candidate;
         }
     }
-    advance(best ? target : static_cast<const MePostSettings&>(world_), best, dt, luminance);
+    target_ = best ? target : static_cast<const MePostSettings&>(world_);
+    target_key_ = best;
 }
 
 void MePostVolumeEvaluator::update(const MePostVolume* volumes, size_t count, float dt, float luminance) {

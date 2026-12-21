@@ -185,6 +185,21 @@ TEST(me_transfer_directional_planes_vertex_atlas_and_emission) {
     }
 }
 
+TEST(me_transfer_render_owner_never_reads_the_world) {
+    // The render job overlaps the next simulation tick. An unusable VM would
+    // crash here if the adaptation half followed it.
+    MePost post = edge();
+    post.vm = reinterpret_cast<Vm*>(uintptr_t(8));
+    PostLut lut;
+    float gain = 0, vertex = 0;
+    lut.build_me(post, 2.2f, gain, vertex);
+    const float initial = gain;
+    lut.adapt_me(10, 2.2f, gain, vertex);
+    lut.adapt_me(100010, 2.2f, gain, vertex);
+    CHECK_EQ(gain, initial);
+    CHECK(vertex > 0);
+}
+
 TEST(me_transfer_retired_frame_meter_and_desaturation) {
     PostLut lut;
     float gain = 0, vertex = 0;

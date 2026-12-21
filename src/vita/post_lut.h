@@ -42,9 +42,11 @@ public:
                 const size_t y = size_t(2*j+1) * height / 18;
                 for (int i = 0; i < 16; ++i) {
                     const size_t x = size_t(2*i+1) * width / 32;
-                    const auto* px = rgba + (y*width + x)*4;
+                    // One 32-bit read: the target is uncached video memory.
+                    uint32_t word;
+                    std::memcpy(&word, rgba + (y*width + x)*4, sizeof word);
                     for (int k = 0; k < 3; ++k)
-                        sum[k] += xbox_gamma_to_linear_fast(px[k] / 255.f);
+                        sum[k] += xbox_gamma_to_linear_fast(((word >> (8*k)) & 255) / 255.f);
                 }
             }
             // SM3 0x6a0575e substitutes neutral 0.25 for an empty red sample.
@@ -116,9 +118,15 @@ public:
     }
     bool update_me(float x, float y, float z, uint64_t now_us, float g,
                    float& linear_gain, float& vertex_gain, SceneSample frame = {nullptr,0,0}) {
+        camera.select_camera(x, y, z);
+        return adapt_me(now_us, g, linear_gain, vertex_gain, frame);
+    }
+    // Render-owner half of update_me. The caller has already selected the volume.
+    bool adapt_me(uint64_t now_us, float g,
+                  float& linear_gain, float& vertex_gain, SceneSample frame = {nullptr,0,0}) {
         const float dt = last_us && now_us > last_us ? float(now_us-last_us) * 1.e-6f : 0;
         last_us = now_us;
-        camera.update_camera(x,y,z,dt,dt > 0 ? frame.luminance(linear_gain) : .25f);
+        camera.adapt(dt, dt > 0 ? frame.luminance(linear_gain) : .25f);
         const bool changed = rebuild_me(camera.settings(), g);
         const float gain = camera.exposure() / range(cached);
         if (gain != linear_gain) {
