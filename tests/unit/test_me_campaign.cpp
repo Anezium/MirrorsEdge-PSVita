@@ -71,6 +71,165 @@ TEST(me_campaign_late_animation_survives_release_and_retry) {
     CHECK(take_native_export_errors().empty());
 }
 
+TEST(me_campaign_aitemplate_cross_package_arrival_and_shadowing) {
+    // Startup TdGame holds AITemplate CDOs pointing by string path at meshes
+    // and non-AS_AI AnimSets that arrive later in streamed sublevels, including
+    // overlapping sublevels carrying duplicate forced exports at the same path.
+    amrtest::Pkg engine, tdgame, arr1, arr2;
+    const auto object = engine.imp("Core", "Class", "Object");
+    const auto refs = engine.add_prop(0, "Ref", engine.objp);
+    const auto ints = engine.add_prop(0, "Offset", engine.intp);
+    engine.add_class("AnimSet", object, {{"Sequences", engine.arrp, 0, refs}}, {});
+    engine.add_class("AnimSequence", object, {{"NumFrames", engine.intp},
+                     {"CompressedTrackOffsets", engine.arrp, 0, ints}}, {});
+    engine.add_class("SkeletalMesh", object, {}, {});
+    engine.add_class("InterpGroup", object, {{"GroupAnimSets", engine.arrp, 0, refs}}, {});
+
+    const auto td_obj = tdgame.imp("Core", "Class", "Object");
+    const auto str_elem = tdgame.add_prop(0, "StrElem", tdgame.strp);
+    const auto ai_cls = tdgame.add_class("AITemplate", td_obj, {
+        {"SkeletalMesh", tdgame.strp},
+        {"AdditionalSkeletalMesh", tdgame.strp},
+        {"AnimationSets", tdgame.arrp, 0, str_elem},
+        {"ExtraFaithAnimationSet1p", tdgame.strp},
+        {"ExtraFaithAnimationSet3p", tdgame.strp},
+    }, {});
+    tdgame.add_class("SeqAct_TdAIPlayAnimation", td_obj, {{"AnimationSets", tdgame.arrp, 0,
+        tdgame.add_prop(0, "PlayRef", tdgame.objp)}}, {});
+    const auto cdo = tdgame.new_export(ai_cls, 0, "Default__AITemplate_Test", amrtest::CDO_FLAG);
+    auto put_str = [&](amrtest::Pkg& p, amrtest::Bytes& b, const std::string& s) {
+        b.i32(int32_t(s.size() + 1));
+        for (char c : s) b.u8(uint8_t(c));
+        b.u8(0);
+    };
+    auto put_str_prop = [&](amrtest::Pkg& p, amrtest::Bytes& b, const char* name, const std::string& val) {
+        p.b.put_name(b, name);
+        p.b.put_name(b, "StrProperty");
+        b.i32(int32_t(4 + val.size() + 1)).i32(0);
+        put_str(p, b, val);
+    };
+    auto& cdo_body = tdgame.b.body(cdo);
+    cdo_body.i32(0);
+    put_str_prop(tdgame, cdo_body, "SkeletalMesh", "SharedCop.SK_Cop_Body");
+    put_str_prop(tdgame, cdo_body, "AdditionalSkeletalMesh", "SharedCop.SK_Cop_Head2");
+    {
+        const std::string s = "SharedBoss.AS_BF_BossMain";
+        tdgame.b.put_name(cdo_body, "AnimationSets");
+        tdgame.b.put_name(cdo_body, "ArrayProperty");
+        cdo_body.i32(int32_t(4 + 4 + s.size() + 1)).i32(0).i32(1);
+        put_str(tdgame, cdo_body, s);
+    }
+    put_str_prop(tdgame, cdo_body, "ExtraFaithAnimationSet1p", "SharedBoss.AS_BF_Faith1p");
+    put_str_prop(tdgame, cdo_body, "ExtraFaithAnimationSet3p", "SharedBoss.AS_BF_Faith3p");
+    tdgame.b.put_name(cdo_body, "None");
+
+    auto build_arrival = [](amrtest::Pkg& p, float x_val, bool include_extras,
+                            int32_t& out_mesh, int32_t& out_head, int32_t& out_main_seq,
+                            int32_t& out_f1_seq, int32_t& out_grp_seq, int32_t& out_play_seq) {
+        auto tag = [&](amrtest::Bytes& body, const char* name, const char* type, int size) {
+            p.b.put_name(body, name);
+            p.b.put_name(body, type);
+            body.i32(size).i32(0);
+        };
+        const auto pkg_cls = p.imp("Core", "Class", "Package");
+        const auto sk_cls = p.imp("Engine", "Class", "SkeletalMesh");
+        const auto set_cls = p.imp("Engine", "Class", "AnimSet");
+        const auto seq_cls = p.imp("Engine", "Class", "AnimSequence");
+        const auto cop_grp = p.new_export(pkg_cls, 0, "SharedCop");
+        p.b.set_export_flags(cop_grp, 1u);  // EF_ForcedExport
+        const auto boss_grp = p.new_export(pkg_cls, 0, "SharedBoss");
+        p.b.set_export_flags(boss_grp, 1u);
+        out_mesh = p.new_export(sk_cls, cop_grp, "SK_Cop_Body");
+        p.b.body(out_mesh).i32(0);
+        p.b.put_name(p.b.body(out_mesh), "None");
+        p.b.body(out_mesh).i32(0x12345678);
+        out_head = p.new_export(sk_cls, cop_grp, "SK_Cop_Head2");
+        p.b.body(out_head).i32(0);
+        p.b.put_name(p.b.body(out_head), "None");
+        p.b.body(out_head).i32(0x23456789);
+        auto make_set = [&](int32_t outer, const char* set_name, float vx) {
+            const auto s = p.new_export(set_cls, outer, set_name);
+            const auto q = p.new_export(seq_cls, s, "Clip");
+            auto& sb = p.b.body(s);
+            tag(sb.i32(0), "Sequences", "ArrayProperty", 8);
+            p.b.put_name(sb.i32(1).i32(q), "None");
+            auto& qb = p.b.body(q);
+            tag(qb.i32(0), "NumFrames", "IntProperty", 4);
+            tag(qb.i32(1), "CompressedTrackOffsets", "ArrayProperty", 20);
+            p.b.put_name(qb.i32(4).i32(0).i32(1).i32(12).i32(1), "None");
+            qb.i32(0).i32(24).f32(vx).f32(0).f32(0).f32(0).f32(0).f32(0);
+            return std::pair<int32_t, int32_t>{s, q};
+        };
+        out_main_seq = make_set(boss_grp, "AS_BF_BossMain", x_val).second;
+        out_f1_seq = make_set(boss_grp, "AS_BF_Faith1p", x_val + 1.f).second;
+        out_grp_seq = out_play_seq = 0;
+        if (include_extras) {
+            const auto [gs, gq] = make_set(0, "GroupOnlySet", x_val + 2.f);
+            out_grp_seq = gq;
+            const auto grp = p.new_export(p.imp("Engine", "Class", "InterpGroup"), 0, "Grp_0");
+            auto& gb = p.b.body(grp);
+            tag(gb.i32(0), "GroupAnimSets", "ArrayProperty", 8);
+            p.b.put_name(gb.i32(1).i32(gs), "None");
+
+            const auto [ps, pq] = make_set(0, "PlayActionSet", x_val + 3.f);
+            out_play_seq = pq;
+            const auto act = p.new_export(p.imp("TdGame", "Class", "SeqAct_TdAIPlayAnimation"), 0, "Act_0");
+            auto& ab = p.b.body(act);
+            tag(ab.i32(0), "AnimationSets", "ArrayProperty", 8);
+            p.b.put_name(ab.i32(1).i32(ps), "None");
+        }
+    };
+    int32_t m1, h1, s1, f1, g1, p1;
+    int32_t m2, h2, s2, f2, g2, p2;
+    build_arrival(arr1, 11.f, true, m1, h1, s1, f1, g1, p1);
+    build_arrival(arr2, 22.f, false, m2, h2, s2, f2, g2, p2);
+
+    Linker lk;
+    lk.add_package(Package::load("Engine", engine.b.build(), nullptr));
+    lk.add_package(Package::load("TdGame", tdgame.b.build(), nullptr));
+    lk.add_package(Package::load("Arrival1", arr1.b.build(), nullptr));
+    lk.add_package(Package::load("Arrival2", arr2.b.build(), nullptr));
+    lk.link();
+    InstanceStats stats;
+    instantiate_all(lk, &stats);
+    auto& pkg1 = *lk.packages()[2];
+    auto& pkg2 = *lk.packages()[3];
+
+    // Startup scan skips arriving packages; Arrival1 retains meshes, non-AS_AI
+    // template sets, GroupAnimSets and SeqAct_TdAIPlayAnimation sets.
+    sp01::retain_story_animations(lk, {"Engine", "TdGame"});
+    CHECK_EQ(pkg1.retained_native_export_bytes(m1 - 1), 0u);
+    CHECK_EQ(pkg1.retained_native_export_bytes(s1 - 1), 0u);
+    sp01::retain_story_animations(lk, {"Arrival1"});
+    CHECK(pkg1.retained_native_export_bytes(m1 - 1) > 0);
+    CHECK(pkg1.retained_native_export_bytes(h1 - 1) > 0);
+    CHECK(pkg1.retained_native_export_bytes(s1 - 1) > 0);
+    CHECK(pkg1.retained_native_export_bytes(f1 - 1) > 0);
+    CHECK(pkg1.retained_native_export_bytes(g1 - 1) > 0);
+    CHECK(pkg1.retained_native_export_bytes(p1 - 1) > 0);
+    // Arrival2's forced copies are shadowed by Arrival1 in lk.find(), yet must
+    // still be retained when Arrival2 is scanned so detaching Arrival1 is safe.
+    CHECK_EQ(pkg2.retained_native_export_bytes(m2 - 1), 0u);
+    sp01::retain_story_animations(lk, {"Arrival2"});
+    CHECK(pkg2.retained_native_export_bytes(m2 - 1) > 0);
+    CHECK(pkg2.retained_native_export_bytes(h2 - 1) > 0);
+    CHECK(pkg2.retained_native_export_bytes(s2 - 1) > 0);
+    CHECK(pkg2.retained_native_export_bytes(f2 - 1) > 0);
+
+    pkg1.release_bytes();
+    pkg2.release_bytes();
+    std::string why;
+    const auto* d1 = animtree_cached_sequence(lk, lk.resolve(&pkg1, s1), why);
+    if (!d1) throw std::runtime_error(why);
+    CHECK_EQ(d1->tracks.at(0).pos.at(0).x, 11.f);
+    const auto* d2 = animtree_cached_sequence(lk, lk.resolve(&pkg2, s2), why);
+    if (!d2) throw std::runtime_error(why);
+    CHECK_EQ(d2->tracks.at(0).pos.at(0).x, 22.f);
+    CHECK(animtree_cached_sequence(lk, lk.resolve(&pkg1, g1), why));
+    CHECK(animtree_cached_sequence(lk, lk.resolve(&pkg1, p1), why));
+    CHECK(take_native_export_errors().empty());
+}
+
 TEST(me_campaign_story_chain_and_explicit_start) {
     auto* edge = chapter_for_id("sp01a");
     CHECK(edge && edge == chapter_for_map("Edge_p"));

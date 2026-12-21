@@ -666,8 +666,10 @@ TEST(me_sp01_vita_flight_pope_exit_and_direct_restore) {
         opt.stage = stage;
         Sp01VitaSession session;
         std::string why;
+        const auto boot_before = body_blob_counters();
         if (!session.boot(opt, why) || !session.start(why) || !session.advance_to_playable_start(why))
             throw std::runtime_error("Flight boot: " + why);
+        const auto boot_blobs = body_blob_delta(boot_before);
         auto& story = session.story();
         auto& w = story.scene.world;
         auto& lk = w.linker();
@@ -694,6 +696,16 @@ TEST(me_sp01_vita_flight_pope_exit_and_direct_restore) {
         if (!session.resume_checkpoint(direct ? "Office_AfterCS" : "Office", why))
             throw std::runtime_error(why);
         const auto blobs = body_blob_delta(before);
+        CHECK(!std::filesystem::exists(opt.stage + "/.runtime"));
+        if (boot_blobs.used > 0 &&
+            std::filesystem::exists(opt.stage + (direct ? "/E3/plain/me-boot.id" : "/E2/plain/me-boot.id"))) {
+            bool has_amb = false;
+            for (const auto& entry : std::filesystem::directory_iterator(
+                     opt.stage + (direct ? "/E3/plain" : "/E2/plain"))) {
+                if (entry.path().extension() == ".amb") { has_amb = true; break; }
+            }
+            if (has_amb) CHECK(blobs.used > 0);
+        }
         swap(direct ? 3 : 2, 221);
         CHECK(story.scene.collision.level("Escape_Off"));
         LevelCollisionProviders providers;
@@ -754,6 +766,19 @@ TEST(me_sp01_vita_flight_pope_exit_and_direct_restore) {
         swap(4, 95);
         CHECK(story.active_checkpoint() == "After_Office");
         CHECK(lk.package_detached("Escape_Off_Spt"));
+        // E4 spawns AITemplate_Gunner whose SK_TKY_Cop_Support_LowPoly lives as
+        // a forced export in Escape_R1_Spt (11492); verify it survived release.
+        {
+            Object* gunner_mesh = nullptr;
+            for (const auto& pkg : lk.packages()) {
+                if (pkg->name() == "Escape_R1_Spt") {
+                    gunner_mesh = lk.resolve(pkg.get(), 11492);
+                    break;
+                }
+            }
+            CHECK(gunner_mesh && gunner_mesh->package->released());
+            CHECK(gunner_mesh->package->retained_native_export_bytes(11492 - 1) > 0);
+        }
         for (int i = 0; i < 30; ++i) tick();
         if (!session.resume_checkpoint("Office", why)) throw std::runtime_error(why);
         swap(2, 221);

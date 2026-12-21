@@ -965,6 +965,7 @@ LevelCollisionIdentity::Cost adopt_collision(const campaign::ChapterSpec& chapte
 
 void retain_story_animations(Linker& lk, const Levels& packages) {
     const auto* anim_set = lk.find_class("Engine.AnimSet");
+    const auto* skel_mesh = lk.find_class("Engine.SkeletalMesh");
     const auto* bot = lk.find_class("TdGame.TdBotPawn");
     const auto* vehicle = lk.find_class("TdGame.TdVehicle_Helicopter");
     const auto* weapon = lk.find_class("TdGame.TdWeapon");
@@ -975,6 +976,38 @@ void retain_story_animations(Linker& lk, const Levels& packages) {
     const auto* add = lk.find_class("TdGame.SeqAct_TdAddAdditionalAnimSets");
     std::set<Object*> sets, meshes, components;
     std::vector<Object*> roots, assets;
+    std::set<std::string> template_paths;
+    if (ai) {
+        auto record_path = [&](const std::string& path) {
+            if (!path.empty()) template_paths.insert(NameTable::lower(path));
+        };
+        // AITemplate CDOs reside in startup TdGame, while referenced bot meshes
+        // and boss/cop AnimSets frequently arrive later as forced exports inside
+        // streamed sublevels. Collect every template path across all loaded
+        // packages first, then match directly against arriving exports.
+        for (size_t i = 0; i < lk.packages().size(); ++i) {
+            if (lk.package_detached(lk.packages()[i]->name())) continue;
+            for (auto* o : lk.package_exports(i)) {
+                if (!o || !o->props || !o->cls || o->kind != ObjKind::Object || !o->is_a(ai)) continue;
+                for (const auto* field : {"SkeletalMesh", "AdditionalSkeletalMesh", "AnimationSets",
+                                          "ExtraFaithAnimationSet1p", "ExtraFaithAnimationSet3p"}) {
+                    auto value = apt::property(o, field);
+                    if (!value.data) continue;
+                    if (value.property->pk == PropKind::Str) {
+                        for (int k = 0; k < value.property->array_dim;
+                             ++k, value.data += value.property->elem_size)
+                            record_path(str_get(value.as<ScriptArray>(PropKind::Str)));
+                    } else if (value.property->pk == PropKind::Array) {
+                        const auto* inner = prop_inner(value.property);
+                        if (!inner || inner->pk != PropKind::Str) continue;
+                        const int32_t n = value.array().num;
+                        for (int32_t k = 0; k < n; ++k)
+                            record_path(str_get(value.element(k).as<ScriptArray>(PropKind::Str)));
+                    }
+                }
+            }
+        }
+    }
     auto collect = [](Object* owner, const char* field, auto visit) {
         const auto array = apt::property(owner, field);
         const auto n = array.array().num;
@@ -1003,19 +1036,14 @@ void retain_story_animations(Linker& lk, const Levels& packages) {
             collect(o, "AnimationSets", keep_set);
             collect(o, "AdditionalAnimSets", keep_set);
         }
-        // SetupTemplate uses string paths, including a fixed array of sets.
-        if (o->is_a(ai)) {
-            for (const auto* field : {"SkeletalMesh", "AnimationSets"}) {
-                auto value = apt::property(o, field);
-                if (!value.data || value.property->pk != PropKind::Str) continue;
-                for (int i = 0; i < value.property->array_dim; ++i, value.data += value.property->elem_size) {
-                    const auto path = str_get(value.as<ScriptArray>(PropKind::Str));
-                    if (path.empty()) continue;
-                    if (auto* asset = lk.find(path)) {
-                        if (asset->is_a(anim_set)) keep_set(asset);
-                        else if (apt::is_a(asset, "SkeletalMesh")) keep_mesh(asset);
-                    }
-                }
+        // Match arriving AnimSet/SkeletalMesh exports directly against all
+        // AITemplate string references (avoiding forced-export shadowing when
+        // overlapping sublevels carry duplicate copies of the same asset).
+        if (!template_paths.empty() && ((anim_set && o->is_a(anim_set)) ||
+                                        (skel_mesh && o->is_a(skel_mesh)))) {
+            if (template_paths.count(NameTable::lower(o->path()))) {
+                if (anim_set && o->is_a(anim_set)) keep_set(o);
+                else keep_mesh(o);
             }
         }
         if (!o->is_a(bot) && !o->is_a(vehicle) && !o->is_a(weapon) && !o->is_a(factory)) return;
@@ -1036,7 +1064,7 @@ void retain_story_animations(Linker& lk, const Levels& packages) {
     // The animation cache owns decoded entries through respawn. Unload drops
     // them with their exports, so a detached package must run this pass again.
     animtree_retain_native_assets(lk, assets, by, true);
-    if (!roots.empty()) animtree_retain_level_assets(lk, roots, {}, by);
+    if (!roots.empty()) animtree_retain_level_assets(lk, roots, {}, by, true);
     const auto failures = take_native_export_errors();
     if (!failures.empty()) throw std::runtime_error(failures.front());
 }
