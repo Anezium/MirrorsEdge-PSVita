@@ -77,8 +77,9 @@ void tick_head_focus(Vm& vm, Frame& frame, Object* focus, uint8_t*) {
     int32_t aim[3];
     vector_to_rot(dir, aim);
     auto limit = [&](int32_t delta, const char* low, const char* high) {
-        const auto min = apt::property(focus, low).as<int32_t>(PropKind::Int);
-        const auto max = apt::property(focus, high).as<int32_t>(PropKind::Int);
+        auto min = apt::property(focus, low).as<int32_t>(PropKind::Int);
+        auto max = apt::property(focus, high).as<int32_t>(PropKind::Int);
+        if (min > max) std::swap(min, max);
         return std::clamp(int32_t(int16_t(delta)), min, max);
     };
     w.set_rot(focus, "HeadOffset", {

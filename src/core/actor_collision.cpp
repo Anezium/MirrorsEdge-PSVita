@@ -2599,6 +2599,7 @@ bool physics_element_line_check(const Mat4& frame, PhysicsElement kind, Vec3 siz
     Vec3 normal{};
     if (kind == PhysicsElement::Box) {
         RayInterval range;
+        range.normal = column(frame, 2);
         const float half[] = {size.x * .5f, size.y * .5f, size.z * .5f};
         for (int i = 0; i < 3; ++i) {
             const Vec3 axis = column(frame, i);
@@ -2618,6 +2619,7 @@ bool physics_element_line_check(const Mat4& frame, PhysicsElement kind, Vec3 siz
 
         // PC 0xdcee70. An initial sphere overlap has a radial normal (zero
         // at the center). Reject intersections on a cap's inner hemisphere.
+        bool cap_hit = false;
         auto sphere = [&](float center) {
             const Vec3 p = vsub(offset, vmul(z, center));
             const float distance2 = dot3(p, p);
@@ -2633,6 +2635,7 @@ bool physics_element_line_check(const Mat4& frame, PhysicsElement kind, Vec3 siz
             if (center * dot3(v, z) < 0.f) return;
             time = travel > 0.f ? travel / length : 0.f;
             normal = unit3(v);
+            cap_hit = true;
         };
 
         // PC 0xdd1504 partitions the axis into [half,+inf), [-half,half)
@@ -2642,15 +2645,18 @@ bool physics_element_line_check(const Mat4& frame, PhysicsElement kind, Vec3 siz
         } else {
             const float hi = std::max(height, end_height), lo = std::min(height, end_height);
             if (hi >= half) sphere(half);
-            if (time == limit && lo < -half) sphere(-half);
-            if (time == limit && hi >= -half && lo < half) {
+            if (!cap_hit && lo < -half) sphere(-half);
+            if (!cap_hit && hi >= -half && lo < half) {
                 const float speed = dot3(direction, z);
                 const Vec3 p = vsub(offset, vmul(z, height));
                 const Vec3 d = vsub(direction, vmul(z, speed));
                 const float c = dot3(p, p) - radius * radius;
                 if (c <= 0.f && std::fabs(height) <= half) {
                     time = 0.f;
-                    normal = vmul(direction, -1);
+                    // PC 0xdd17e6 returns the local ray normal for an
+                    // initial shaft overlap, even on a rotated element.
+                    normal = {-dot3(direction, column(frame, 0)),
+                              -dot3(direction, column(frame, 1)), -speed};
                 } else {
                     const float a = dot3(d, d), b = dot3(p, d);
                     const float disc = b*b - a*c;
@@ -2672,6 +2678,39 @@ bool physics_element_line_check(const Mat4& frame, PhysicsElement kind, Vec3 siz
     return true;
 }
 
+// FKConvexElem::LineCheck (0xdd2170). A negative entry time means
+// the ray starts inside. A zero entry retains the incoming face normal.
+bool physics_convex_line_check(const Mat4& frame, float scale, apt::Value planes,
+                               Vec3 start, Vec3 end, CollisionHit& best) {
+    const int count = planes.array().num;
+    if (count <= 0) return false;
+    const Vec3 delta = vsub(end, start), offset = vsub(start, column(frame, 3));
+    RayInterval range;
+    range.enter = -std::numeric_limits<float>::infinity();
+    for (int i = 0; i < count; ++i) {
+        struct Plane { float w, x, y, z; };
+        const auto p = planes.element(i).as<Plane>(PropKind::Struct);
+        const Vec3 n = mat4_dir(frame, {p.x, p.y, p.z});
+        const float distance = dot3(n, offset) - scale*p.w, speed = dot3(n, delta);
+        if (std::fabs(speed) < 1.e-8f) {
+            if (distance > 0.f) return false;
+            continue;
+        }
+        if (!range.clip(n, distance, speed) || range.leave < 0.f) return false;
+    }
+    if (range.enter < 0.f) {
+        range.enter = 0.f;
+        range.normal = vmul(unit3(delta), -1.f);
+        if (dot3(range.normal, range.normal) == 0.f) range.normal = {0, 0, 1};
+    }
+    if (!(range.enter < (best.hit ? best.time : 1.f))) return false;
+    best.hit = true;
+    best.time = range.enter;
+    best.location = vadd(start, vmul(delta, best.time));
+    best.normal = range.normal;
+    return true;
+}
+
 namespace {
 
 bool aggregate_line_check(apt::Value geom, const Mat4& bone, float scale,
@@ -2680,21 +2719,7 @@ bool aggregate_line_check(apt::Value geom, const Mat4& bone, float scale,
     const auto hulls = geom.field("ConvexElems");
     for (int h = 0; h < hulls.array().num; ++h) {
         const auto planes = hulls.element(h).field("FacePlaneData");
-        RayInterval range;
-        bool inside = planes.array().num > 0;
-        for (int i = 0; inside && i < planes.array().num; ++i) {
-            struct Plane { float w, x, y, z; };
-            const auto p = planes.element(i).as<Plane>(PropKind::Struct);
-            const Vec3 n = mat4_dir(bone, {p.x, p.y, p.z});
-            inside = range.clip(n, dot3(n, vsub(start, column(bone, 3))) - scale*p.w,
-                                dot3(n, vsub(end, start)));
-        }
-        if (inside && range.enter < (best.hit ? best.time : 1.f)) {
-            best.hit = true;
-            best.time = range.enter;
-            best.location = vadd(start, vmul(vsub(end, start), best.time));
-            best.normal = range.normal;
-        }
+        physics_convex_line_check(bone, scale, planes, start, end, best);
     }
     auto elements = [&](const char* key, PhysicsElement kind) {
         const auto array = geom.field(key);

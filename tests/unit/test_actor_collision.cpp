@@ -20,6 +20,7 @@
 #include "core/linker.h"
 #include "core/movement.h"
 #include "core/natives_engine.h"
+#include "core/particle_source.h"
 #include "core/props.h"
 #include "core/vm.h"
 #include "core/world.h"
@@ -1796,6 +1797,73 @@ TEST(actor_collision_physics_asset_zero_extent) {
     CHECK(physics_element_line_check(frame, capsule, size, {5,0,0}, {15,0,0}, rotated));
     CHECK_NEAR(rotated.location.x, 8.f, 1.e-6f);
     CHECK_NEAR(rotated.normal.x, -1.f, 1.e-6f);
+}
+
+TEST(actor_collision_rotated_initial_normals) {
+    // A +90 degree rotation around Y maps local Z to world X.
+    Mat4 frame;
+    frame.m[0] = frame.m[10] = 0;
+    frame.m[2] = -1;
+    frame.m[8] = 1;
+    for (float z : {0.f, 1.f}) {
+        CollisionHit box;
+        CHECK(physics_element_line_check(frame, PhysicsElement::Box, {2,2,2}, {0,0,z}, {0,0,4}, box));
+        CHECK_EQ(box.time, 0.f);
+        CHECK_EQ(box.normal.x, 1.f);
+        CHECK_EQ(box.normal.y, 0.f);
+        CHECK_EQ(box.normal.z, 0.f);
+    }
+    CollisionHit shaft;
+    CHECK(physics_element_line_check(frame, PhysicsElement::Sphyl, {1,2,0}, {}, {3,0,4}, shaft));
+    CHECK_EQ(shaft.time, 0.f);
+    CHECK_NEAR(shaft.normal.x, .8f, 1.e-6f);
+    CHECK_EQ(shaft.normal.y, 0.f);
+    CHECK_NEAR(shaft.normal.z, -.6f, 1.e-6f);
+}
+
+TEST(actor_collision_sphyl_limit_tie) {
+    const Vec3 start{1,0,-2}, end{1,0,2};
+    Mat4 box;
+    box.m[14] = 2;
+    CollisionHit best;
+    CHECK(physics_element_line_check(box, PhysicsElement::Box, {2,2,2}, start, end, best));
+    CHECK_EQ(best.time, .75f);
+    // Retail accepts the upper cap tangent first. Its tie with the box
+    // must not reopen the lower cap at t=.25 or replace the box normal.
+    CHECK(!physics_element_line_check({}, PhysicsElement::Sphyl, {1,2,0}, start, end, best));
+    CHECK_EQ(best.time, .75f);
+    CHECK_EQ(best.location.z, 1.f);
+    CHECK_EQ(best.normal.z, -1.f);
+}
+
+TEST(actor_collision_convex_line_check) {
+    // Reflected Plane stores W before XYZ. Hull spans [-2,0] x [-1,1] x [-1,1].
+    float faces[][4] = {{0,1,0,0}, {2,-1,0,0}, {1,0,1,0},
+                        {1,0,-1,0}, {1,0,0,1}, {1,0,0,-1}};
+    Property plane{}, array{};
+    plane.kind = ObjKind::Property;
+    plane.pk = PropKind::Struct;
+    plane.elem_size = sizeof faces[0];
+    array.pk = PropKind::Array;
+    array.elem_size = sizeof(ScriptArray);
+    array.ref = &plane;
+    ScriptArray data{faces, 6, 6};
+    apt::Value planes{&array, reinterpret_cast<const uint8_t*>(&data)};
+
+    CollisionHit entry, inside, stationary, parallel, face;
+    CHECK(physics_convex_line_check({}, 1, planes, {1,0,0}, {-1,0,0}, entry));
+    CHECK_EQ(entry.time, .5f);
+    CHECK_EQ(entry.normal.x, 1.f);
+    CHECK(physics_convex_line_check({}, 1, planes, {}, {-1,1,0}, face));
+    CHECK_EQ(face.time, 0.f);
+    CHECK_EQ(face.normal.x, 1.f);
+    CHECK(physics_convex_line_check({}, 1, planes, {-1,0,0}, {2,4,0}, inside));
+    CHECK_EQ(inside.time, 0.f);
+    CHECK_NEAR(inside.normal.x, -.6f, 1.e-6f);
+    CHECK_NEAR(inside.normal.y, -.8f, 1.e-6f);
+    CHECK(physics_convex_line_check({}, 1, planes, {-1,0,0}, {-1,0,0}, stationary));
+    CHECK_EQ(stationary.normal.z, 1.f);
+    CHECK(!physics_convex_line_check({}, 1, planes, {4.e-9f,0,0}, {-4.e-9f,0,0}, parallel));
 }
 
 TEST(actor_collision_parent_pose_remap) {
