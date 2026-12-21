@@ -243,7 +243,10 @@ void set_location(Vm& vm, Frame& f, Object* self, uint8_t* r, const char* native
     World& w = W(vm, f);
     // A checkpoint move must also detach the pawn from a cinematic
     // bone. Otherwise the next Matinee tick rewinds the teleport.
-    if (retail_extent_enabled() || (vm.me_state && obj_ref(w, self, "BaseSkelComponent"))) {
+    // On PC every teleported pawn also loses its Base and gets a flat Floor
+    // (measured, tools/pc_oracle/tapes/sp00_stairs.tape).
+    if (retail_extent_enabled() || (vm.me_state && (obj_ref(w, self, "BaseSkelComponent") ||
+                                                    (self && self->is_a(w.pawn_class()))))) {
         const bool moved = far_move_actor(w, self, loc, no_check, false);
         if (r) put_bool(r, moved);
         return;

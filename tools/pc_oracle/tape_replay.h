@@ -41,10 +41,25 @@ inline std::vector<TapeStep> read_tape(const std::string& path) {
     return tape;
 }
 
+inline bool use_story_rules(World& w) {
+    for (auto& file : const_cast<ConfigDb*>(w.game_config())->files)
+        for (auto& section : file.sections) {
+            const auto* map = section.find("FileName");
+            if (!map || map->value != "Tutorial_p") continue;
+            for (auto& key : section.keys)
+                if (key.key == "GameMode") return key.value = "TdGame.TdSPStoryGame", true;
+        }
+    throw std::runtime_error("no GameMode for Tutorial_p");
+}
+
 struct TapeReplay {
     MeWorld& session;
     World& w;
-    GameStartup game;
+    // The recorder opens the map directly, so the PC plays it with the default
+    // story rules. The tutorial rules would lock the stick between lessons.
+    bool story_rules = use_story_rules(session.world);
+    MeHud& hud = session.enable_hud(MeHudLanguage::FRA);  // also runs the level script's input locks
+    GameStartup game = session.start();
     bool write_pose = false;
     std::function<void(const char* label, int index, float forward, float strafe, Vec3 before)> sample;
     unsigned frame = 0;
@@ -61,6 +76,7 @@ struct TapeReplay {
         pad.lx = stick(strafe);
         pad.ly = stick(-forward);
         const Vec3 pre = vec("Location");
+        hud.tick(33);
         if (!session.tick_pad(pad)) throw std::runtime_error("tape replay paused");
         ++frame;
         if (label && sample) sample(label, index, forward, strafe, pre);
@@ -86,13 +102,16 @@ struct TapeReplay {
 
     void run(const TapeStep& s) {
         if (s.op == "ready") {
-            for (int quiet = 0, i = 0; quiet < int(s.at(1)) && i < int(s.at(0)); ++i) {
+            // The same condition as the recorder, so both wait for the intro.
+            int quiet = 0;
+            for (int i = 0; quiet < int(s.at(1)) && i < int(s.at(0)); ++i) {
                 tick(nullptr, 0, 0, 0);
                 const Vec3 v = vec("Velocity");
                 const bool idle = w.get_byte(game.pawn, "Physics") == PHYS_Walking && w.get_byte(game.pawn, "MovementState") == 1 &&
-                    v.x == 0 && v.y == 0;
+                    !w.get_byte(game.player_controller, "bIgnoreMoveInput") && v.x == 0 && v.y == 0;
                 quiet = idle ? quiet + 1 : 0;
             }
+            if (quiet < int(s.at(1))) throw std::runtime_error("the player never got control");
         } else if (s.op == "allow") {
             if (w.get_byte(game.player_controller, "bIgnoreMoveInput"))
                 w.set_byte(game.player_controller, "bIgnoreMoveInput", 0);

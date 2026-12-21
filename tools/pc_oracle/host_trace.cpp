@@ -31,10 +31,15 @@ int main(int argc, char** argv) try {
     if (!out) throw std::runtime_error("cannot write the trace");
     std::fputs("label,tick,frame,dt,loc_x,loc_y,loc_z,vel_x,vel_y,vel_z,acc_x,acc_y,acc_z,rot_pitch,rot_yaw,rot_roll,view_yaw,physics,move_state,"
                "floor_x,floor_y,floor_z,base,input_forward,input_strafe,ground_speed,n_perform,n_walk,n_fall,n_step,step_dz,physics_dt,pre_x,pre_y,pre_z,post_y,post_z\n", out);
-    TapeReplay r{session, session.world, session.start(), argc > 3 && !std::strcmp(argv[3], "--write-pose"), nullptr};
+    TapeReplay r{session, session.world};
+    r.write_pose = argc > 3 && !std::strcmp(argv[3], "--write-pose");
     if (!r.game.error.empty() || !r.game.pawn) throw std::runtime_error("startup " + r.game.error);
     World& w = session.world;
+    int locked = -1;
     r.sample = [&](const char* label, int index, float forward, float strafe, Vec3 pre) {
+        // A script lock on the stick looks like a movement defect in the trace.
+        const int lock = w.get_byte(r.game.player_controller, "bIgnoreMoveInput");
+        if (lock != locked) std::printf("%s %d frame %u bIgnoreMoveInput %d\n", label, index, r.frame, locked = lock);
         const Vec3 l = r.vec("Location"), v = r.vec("Velocity"), a = r.vec("Acceleration"), f = r.vec("Floor");
         const Rot3 rot = w.get_rot(r.game.pawn, "Rotation"), view = w.get_rot(r.game.player_controller, "Rotation");
         Object* base = w.get_object(r.game.pawn, "Base");

@@ -69,7 +69,7 @@ void compare_with_pc(const std::string& tape) {
     std::string why;
     if (!session.prepare(alc, why)) throw std::runtime_error(why);
     session.world.configure_touch_broadphase(TouchBroadphaseMode::On);
-    TapeReplay replay{session, session.world, session.start(), false, nullptr};
+    TapeReplay replay{session, session.world};
     if (!replay.game.error.empty() || !replay.game.pawn) throw std::runtime_error("SP00 startup " + replay.game.error);
 
     size_t compared = 0;

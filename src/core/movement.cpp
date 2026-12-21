@@ -1632,6 +1632,13 @@ struct TdPhysics {
             h.location = vadd(pos, vmul(d, h.time));
         }
         w.set_vec(pawn, "Location", h.location);
+        // 00C120AB returns early for a zero delta. 00C12BF8..C86 refreshes the
+        // offset from Base after any other move. SetBase leaves it alone.
+        if (d.x != 0 || d.y != 0 || d.z != 0) {
+            auto* base = w.get_object(pawn, "Base");
+            if (base && !w.get_bool(pawn, "bHardAttach") && !w.get_object(pawn, "BaseSkelComponent"))
+                w.set_vec(pawn, "RelativeLocation", vsub(h.location, w.get_vec(base, "Location")));
+        }
         if (move_trace()) trace_contact("td-move", 0, h, d, velocity());
         return h;
     }
@@ -1644,8 +1651,6 @@ struct TdPhysics {
     }
     void rebase(const SweepHit& h) {
         if (h.actor != w.get_object(pawn, "Base")) pawn_set_slide_base(w, pawn, h.actor, h.normal);
-        if (h.actor && w.get_object(pawn, "Base") == h.actor)
-            w.set_vec(pawn, "RelativeLocation", vsub(loc(), w.get_vec(h.actor, "Location")));
     }
     void hit_wall(const SweepHit& h) {
         ++info.wall_hits;
