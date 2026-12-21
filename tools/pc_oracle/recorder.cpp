@@ -18,7 +18,7 @@ void logf(const char* fmt, ...) {
 }
 
 namespace {
-struct Step { std::string op, label; float v[8]{}; int n = 0; };
+struct Step { std::string op, label; float v[12]{}; int n = 0; };
 std::vector<Step> g_tape;
 size_t g_step;
 int g_in_step;
@@ -35,12 +35,14 @@ bool g_hold_yaw;
 struct Offsets {
     int loc, vel, acc, rot, desired, physics, state, floor, base, ground, controller, pawn, input;
     int base_y, strafe, turn, look, mouse_x, mouse_y, ignore_move, view, old_state, up;
+    int evade, enter_fall, timers, relative, health;
 } o;
 
 struct TickNotes {
     float physics_dt; int perform, walk, fall, step; Vec before, after;
     float seen_y, seen_x; int player_ticks; float player_dt;
     float step_dz;
+    std::string events;
 } n;
 uint32_t g_frame;
 
@@ -49,7 +51,17 @@ using PhysFn = void(__thiscall*)(Obj*, float);
 using WalkFn = void(__thiscall*)(Obj*, float, int);
 using StepFn = int(__thiscall*)(Obj*, const Vec*, const Vec*, const Vec*, void*);
 using EventFn = void(__thiscall*)(Obj*, Obj*, void*, void*);
-TickFn real_tick; PhysFn real_phys; WalkFn real_walk, real_fall; StepFn real_step; EventFn real_event;
+TickFn real_tick; PhysFn real_phys; WalkFn real_walk, real_fall; StepFn real_step; EventFn real_event, real_pawn_event;
+
+void note_event(const std::string& name) {
+    if (name == "Tick" || name == "PlayerTick") return;
+    if (!n.events.empty()) n.events += '+';
+    n.events += name;
+}
+void __fastcall on_pawn_event(Obj* self, void*, Obj* fn, void* parms, void* result) {
+    if (self == g_pawn) note_event(g_ref.name_of(fn));
+    real_pawn_event(self, fn, parms, result);
+}
 
 void __fastcall on_phys(Obj* self, void*, float dt) {
     if (self == g_pawn) { ++n.perform; n.physics_dt = dt; n.before = at<Vec>(self, o.loc); }
@@ -67,6 +79,7 @@ int __fastcall on_step(Obj* self, void*, const Vec* a, const Vec* b, const Vec* 
 // APlayerController::Tick has already sampled the devices into PlayerInput
 // when it sends PlayerTick; script consumes the axes inside that event.
 void __fastcall on_event(Obj* self, void*, Obj* fn, void* parms, void* result) {
+    if (self == g_pc) note_event("pc." + g_ref.name_of(fn));
     if (self == g_pc && g_input && g_ref.name_of(fn) == "PlayerTick") {
         ++n.player_ticks;
         n.player_dt = *static_cast<float*>(parms);
@@ -126,6 +139,8 @@ bool find_player() {
         o.base_y = need(g_input, "aBaseY"); o.strafe = need(g_input, "aStrafe"); o.turn = need(g_input, "aTurn");
         o.look = need(g_input, "aLookUp"); o.mouse_x = need(g_input, "aMouseX"); o.mouse_y = need(g_input, "aMouseY"); o.up = need(g_input, "aUp");
         o.view = need(g_pc, "Rotation");
+        o.evade = need(g_pawn, "EvadeTimer"); o.enter_fall = need(g_pawn, "EnterFallingHeight");
+        o.timers = need(g_pawn, "Timers"); o.relative = need(g_pawn, "RelativeLocation"); o.health = need(g_pawn, "Health");
         const int cyl = g_ref.prop(g_pawn, "CylinderComponent");
         if (Obj* cc = cyl >= 0 ? at<Obj*>(g_pawn, cyl) : nullptr)
             logf("cylinder height %.9g radius %.9g", at<float>(cc, g_ref.prop(cc, "CollisionHeight")), at<float>(cc, g_ref.prop(cc, "CollisionRadius")));
@@ -133,6 +148,7 @@ bool find_player() {
              g_ref.name_of(at<Obj*>(g_pawn, g_ref.cls)).c_str(), g_ref.name_of(at<Obj*>(g_input, g_ref.cls)).c_str());
         if (o.loc < 0 || o.state < 0 || o.base_y < 0 || o.view < 0) return false;
         hook(g_pc, kProcessEvent, &real_event, on_event);
+        hook(g_pawn, kProcessEvent, &real_pawn_event, on_pawn_event);
         hook(g_pawn, kPerformPhysics, &real_phys, on_phys);
         hook(g_pawn, kPhysWalking, &real_walk, on_walk);
         hook(g_pawn, kPhysFalling, &real_fall, on_fall);
@@ -164,15 +180,72 @@ void place(Vec v) {
     if (!ok) ++g_failed_places;
 }
 
+// UWorld::FarMoveActor without the encroachment test: the exact pose, even
+// inside a floor. Like every teleport it clears Base and resets Floor.
+bool far_move(Obj* actor, Vec v) {
+    return reinterpret_cast<int(__thiscall*)(uint32_t, Obj*, const Vec*, int, int, int)>(kFarMoveActor)(
+        *reinterpret_cast<uint32_t*>(kWorld), actor, &v, 0, 1, 0) != 0;
+}
+void put(Vec v, bool raw) {
+    if (raw) at<Vec>(g_pawn, o.loc) = v;  // Base and Floor stay as they were
+    else if (!far_move(g_pawn, v)) ++g_failed_places;
+    at<Vec>(g_pawn, o.vel) = {};
+    at<Vec>(g_pawn, o.acc) = {};
+    const Vec got = at<Vec>(g_pawn, o.loc);
+    logf("%s (%.9g %.9g %.9g) got (%.9g %.9g %.9g)", raw ? "raw" : "put", v.x, v.y, v.z, got.x, got.y, got.z);
+}
+// Moves one of the level's own box-shaped blocking volumes. bStatic and
+// bMovable are only changed for the duration of the move.
+void move_box(const Step& s) {
+    Obj* a = g_ref.actor(s.label);
+    if (!a) { logf("no actor %s", s.label.c_str()); ++g_failed_places; return; }
+    const uint32_t f0 = at<uint32_t>(a, 0x3c), f1 = at<uint32_t>(a, 0x40);
+    at<uint32_t>(a, 0x3c) &= ~8u;
+    at<uint32_t>(a, 0x40) |= 0x100000;
+    const bool ok = far_move(a, {s.v[0], s.v[1], s.v[2]});
+    at<uint32_t>(a, 0x3c) = (at<uint32_t>(a, 0x3c) & ~8u) | (f0 & 8);
+    at<uint32_t>(a, 0x40) = (at<uint32_t>(a, 0x40) & ~0x100000u) | (f1 & 0x100000);
+    const int comp = g_ref.prop(a, "CollisionComponent"), bounds = comp < 0 ? -1 : g_ref.prop(at<Obj*>(a, comp), "Bounds");
+    if (!ok || bounds < 0) { logf("box %s not moved", s.label.c_str()); ++g_failed_places; return; }
+    const Vec c = at<Vec>(at<Obj*>(a, comp), bounds), e = at<Vec>(at<Obj*>(a, comp), bounds + 12);
+    logf("box %s now (%.7g %.7g %.7g)-(%.7g %.7g %.7g) flags %08x %08x", s.label.c_str(), c.x - e.x, c.y - e.y, c.z - e.z,
+         c.x + e.x, c.y + e.y, c.z + e.z, at<uint32_t>(a, 0x3c), at<uint32_t>(a, 0x40));
+    const float now[6]{c.x - e.x, c.y - e.y, c.z - e.z, c.x + e.x, c.y + e.y, c.z + e.z};
+    if (s.n >= 9) for (int i = 0; i < 6; ++i) if (fabsf(now[i] - s.v[3 + i]) > .01f) {
+        logf("box %s is not where the tape says", s.label.c_str()); ++g_failed_places; break;
+    }
+}
+bool pawn_flag(const char* name, int set = -1) {
+    uint32_t bit = 0;
+    const int at_offset = g_ref.prop(g_pawn, name, &bit);
+    if (at_offset < 0 || !bit) return false;
+    auto& word = at<uint32_t>(g_pawn, at_offset);
+    if (set >= 0) word = set ? word | bit : word & ~bit;
+    return (word & bit) != 0;
+}
+// Rate and count of the pawn's SlideOffLedge timer, or zeros.
+std::pair<float, float> slide_timer() {
+    struct Timer { uint32_t loop; Name fn; float rate, count; Obj* object; };
+    const auto& all = at<TArrayRaw>(g_pawn, o.timers);
+    for (int i = 0; i < all.num; ++i) {
+        const auto& t = reinterpret_cast<const Timer*>(all.data)[i];
+        if (g_ref.text(t.fn) == "SlideOffLedge") return {t.rate, t.count};
+    }
+    return {};
+}
+
 void sample(const Step& s, int index, float engine_dt) {
     const auto& l = at<Vec>(g_pawn, o.loc); const auto& v = at<Vec>(g_pawn, o.vel);
     const auto& a = at<Vec>(g_pawn, o.acc); const auto& f = at<Vec>(g_pawn, o.floor);
     const auto& r = at<Rot>(g_pawn, o.rot); const auto& cr = at<Rot>(g_pc, o.view);
-    fprintf(g_trace, "%s,%d,%u,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%d,%d,%d,%d,%d,%d,%.9g,%.9g,%.9g,%s,%.9g,%.9g,%.9g,%d,%d,%d,%d,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g\n",
+    const auto& rel = at<Vec>(g_pawn, o.relative); const auto slide = slide_timer();
+    fprintf(g_trace, "%s,%d,%u,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%d,%d,%d,%d,%d,%d,%.9g,%.9g,%.9g,%s,%.9g,%.9g,%.9g,%d,%d,%d,%d,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,"
+            "%s,%d,%d,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%d\n",
             s.label.c_str(), index, g_frame, engine_dt, l.x, l.y, l.z, v.x, v.y, v.z, a.x, a.y, a.z, r.pitch, r.yaw, r.roll, cr.yaw,
             at<uint8_t>(g_pawn, o.physics), at<uint8_t>(g_pawn, o.state), f.x, f.y, f.z, g_ref.path_of(at<Obj*>(g_pawn, o.base)).c_str(),
             n.seen_y, n.seen_x, at<float>(g_pawn, o.ground), n.perform, n.walk, n.fall, n.step, n.step_dz, n.physics_dt,
-            n.before.x, n.before.y, n.before.z, n.after.y, n.after.z);
+            n.before.x, n.before.y, n.before.z, n.after.y, n.after.z, n.events.c_str(), pawn_flag("bJustTeleported"), pawn_flag("bForceFloorCheck"),
+            at<float>(g_pawn, o.evade), at<float>(g_pawn, o.enter_fall), slide.first, slide.second, rel.x, rel.y, rel.z, at<int32_t>(g_pawn, o.health));
 }
 
 void status(const char* why) {
@@ -206,13 +279,39 @@ void before_tick() {
         } else if (s.op == "allow") {       // release script input locks
             logf("bIgnoreMoveInput %d -> 0", at<uint8_t>(g_pc, o.ignore_move));
             at<uint8_t>(g_pc, o.ignore_move) = 0;
+        } else if (s.op == "put" || s.op == "raw") {
+            if (s.n >= 4) face(int32_t(s.v[3]));
+            put({s.v[0], s.v[1], s.v[2]}, s.op == "raw");
+        } else if (s.op == "vel") {
+            at<Vec>(g_pawn, o.vel) = {s.v[0], s.v[1], s.v[2]};
+        } else if (s.op == "box") {
+            move_box(s);
+        } else if (s.op == "hide") {        // the actor's own flags do not change
+            Obj* a = s.label == "base" ? at<Obj*>(g_pawn, o.base) : g_ref.actor(s.label);
+            const int comp = a ? g_ref.prop(a, "CollisionComponent") : -1;
+            const bool on = s.v[0] == 0;
+            if (comp < 0 || !call_native(at<Obj*>(a, comp), "SetActorCollision", Args().flag(on).flag(on))) ++g_failed_places;
+        } else if (s.op == "setf") {
+            const int f = g_ref.prop(g_pawn, s.label.c_str());
+            if (f < 0) ++g_failed_places; else at<float>(g_pawn, f) = s.v[0];
+        } else if (s.op == "setb") {
+            if (pawn_flag(s.label.c_str(), s.v[0] != 0) != (s.v[0] != 0)) ++g_failed_places;
+        } else if (s.op == "phys") {        // performPhysics alone, count times
+            for (int i = 0; i < int(s.v[0]); ++i) {
+                n = {};
+                at<Vec>(g_pawn, o.acc) = {s.v[1], s.v[2], s.v[3]};
+                auto* table = *reinterpret_cast<uint32_t**>(g_pawn);
+                reinterpret_cast<PhysFn>(table[kPerformPhysics])(g_pawn, 1.f / 30);
+                sample(s, i, 1.f / 30);
+            }
+            n = {};
         } else if (s.op == "status") status(s.label.c_str());
         else break;
         ++g_step; g_in_step = 0;
     }
     if (g_step >= g_tape.size()) finish(g_failed_places ? 83 : 0);
     const Step& s = g_tape[g_step];
-    g_override = s.op == "ticks" || s.op == "pad";  // <op> label count forward strafe [axis limit sign]
+    g_override = s.op == "ticks" || s.op == "until" || s.op == "pad";  // <op> label count forward strafe [axis limit sign]
     g_pad = s.op == "pad";
     g_axis[0] = s.v[1]; g_axis[1] = s.v[2];
 }
@@ -232,7 +331,8 @@ void after_tick(float dt) {
     sample(s, g_in_step, dt);
     ++g_in_step;
     const auto& l = at<Vec>(g_pawn, o.loc);
-    const bool reached = s.v[4] && (s.v[4] > 0 ? l.y >= s.v[3] : l.y <= s.v[3]);
+    const bool until = s.op == "until";     // until label max forward strafe movement_state
+    const bool reached = until ? at<uint8_t>(g_pawn, o.state) == int(s.v[3]) : s.v[4] && (s.v[4] > 0 ? l.y >= s.v[3] : l.y <= s.v[3]);
     if (g_in_step >= int(s.v[0]) || reached) { status(s.label.c_str()); fflush(g_trace); ++g_step; g_in_step = 0; }
 }
 
@@ -271,7 +371,7 @@ bool load_tape(const wchar_t* path) {
         Step s;
         s.op = op; s.label = label;
         const char* p = line + used;
-        for (int more; s.n < 8 && sscanf(p, "%f%n", &s.v[s.n], &more) == 1; p += more) ++s.n;
+        for (int more; s.n < 12 && sscanf(p, "%f%n", &s.v[s.n], &more) == 1; p += more) ++s.n;
         g_tape.push_back(s);
     }
     fclose(f);
@@ -315,7 +415,7 @@ bool start() {
     g_trace = _wfsopen(env(L"ORACLE_TRACE").c_str(), L"w", _SH_DENYNO);
     if (!g_trace) return false;
     fputs("label,tick,frame,dt,loc_x,loc_y,loc_z,vel_x,vel_y,vel_z,acc_x,acc_y,acc_z,rot_pitch,rot_yaw,rot_roll,view_yaw,physics,move_state,"
-          "floor_x,floor_y,floor_z,base,input_forward,input_strafe,ground_speed,n_perform,n_walk,n_fall,n_step,step_dz,physics_dt,pre_x,pre_y,pre_z,post_y,post_z\n", g_trace);
+          "floor_x,floor_y,floor_z,base,input_forward,input_strafe,ground_speed,n_perform,n_walk,n_fall,n_step,step_dz,physics_dt,pre_x,pre_y,pre_z,post_y,post_z,events,just_teleported,force_floor,evade_timer,enter_falling,slide_rate,slide_count,rel_x,rel_y,rel_z,health\n", g_trace);
     AddVectoredExceptionHandler(1, on_exception);
     poke(0x01a8bbe4, reinterpret_cast<void*>(pad_state));
     poke(0x01a8bbe0, reinterpret_cast<void*>(pad_rumble));
