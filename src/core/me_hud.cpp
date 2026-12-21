@@ -12,6 +12,12 @@
 
 namespace amr {
 namespace {
+uint32_t caption_ms(double seconds) {
+    if (!std::isfinite(seconds) || seconds <= 0.) return 0;
+    if (seconds >= double(UINT32_MAX) / 1000.) return UINT32_MAX;
+    return uint32_t(std::max(1., std::round(seconds * 1000.)));
+}
+
 enum Label { Pause, Resume, Checkpoint, Restart, Language, Quit, Main, Training, Prologue, Objectives };
 
 const char* default_label(Label id, MeHudLanguage language) {
@@ -220,18 +226,19 @@ void MeHud::observe_captions(AudioRuntime& audio) {
         if (e.kind == AudioMixer::Event::Kind::Start) {
             if (e.subtitle.suppressed || e.wave.compare(0, 10, "A_VO_SP00.") ||
                 audio.mixer().captions().find(e.package + "|" + e.wave).count()) return;
-            if (voice(e.wave.substr(e.wave.find_last_of('.') + 1), uint32_t(std::lround(e.duration * 1000)))) {
+            if (voice(e.wave.substr(e.wave.find_last_of('.') + 1), caption_ms(e.duration))) {
                 legacy_instance_ = e.instance;
                 legacy_leaf_ = e.leaf;
             }
         } else if (e.instance == legacy_instance_ && (e.leaf < 0 || e.leaf == legacy_leaf_)) {
-            stop_subtitles();
+            retire_cues();
         }
     });
 }
 
 void MeHud::sync_captions(const AudioMixer& mixer, const Kismet* sequence) {
-    if (profile_ && !profile_->subtitles_enabled) {
+    if (legacy_instance_ && legacy_instance_ < mixer.first_caption_instance()) retire_cues();
+    if ((profile_ && !profile_->subtitles_enabled) || (sequence && sequence->subtitles_forced_off())) {
         stop_subtitles();
         return;
     }
@@ -244,7 +251,8 @@ void MeHud::sync_captions(const AudioMixer& mixer, const Kismet* sequence) {
     // voice clock. A covered voice can become visible again at its current key.
     if (sequence && (bank.empty() || bank == language)) {
         const auto* action = sequence->subtitle();
-        if (action && action->priority >= wave.priority) {
+        if (action && action->priority >= wave.priority &&
+            action->text.find_first_not_of(" \t\r\n") != std::string::npos) {
             text = action->text;
             remaining = sequence->subtitle_remaining(*action);
         }
@@ -252,7 +260,7 @@ void MeHud::sync_captions(const AudioMixer& mixer, const Kismet* sequence) {
     if (!text.empty()) {
         live_caption_ = true;
         state_.subtitle.assign(text.data(), text.size());
-        state_.subtitle_ms = uint32_t(std::max(1., std::round(remaining * 1000.)));
+        state_.subtitle_ms = caption_ms(remaining);
     } else if (live_caption_) {
         live_caption_ = false;
         select_cue();
@@ -329,6 +337,16 @@ void MeHud::select_cue() {
     state_.subtitle_ms = end - position_;
 }
 
+void MeHud::retire_cues() {
+    if (!live_caption_) {
+        stop_subtitles();
+        return;
+    }
+    cues_.clear();
+    subtitle_key_.clear();
+    legacy_instance_ = position_ = duration_ = 0;
+}
+
 void MeHud::stop_subtitles() {
     live_caption_ = false;
     legacy_instance_ = 0;
@@ -352,11 +370,7 @@ void MeHud::tick(uint32_t elapsed_ms) {
     }
     if (!duration_) return;
     if (elapsed_ms >= duration_ - position_) {
-        if (live_caption_) {
-            cues_.clear();
-            subtitle_key_.clear();
-            legacy_instance_ = position_ = duration_ = 0;
-        } else stop_subtitles();
+        retire_cues();
         return;
     }
     position_ += elapsed_ms;

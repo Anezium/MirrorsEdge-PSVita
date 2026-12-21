@@ -1001,12 +1001,14 @@ AudioMixer::Caption AudioMixer::caption() const {
     // Instance IDs and leaf indices are ordered. Latest wins equal priority.
     for (const auto& [id, inst] : instances_) {
         if (id < first_caption_instance_ || inst.subtitle.suppressed ||
-            inst.subtitle.priority <= 0 || inst.subtitle.priority < best.priority) continue;
+            !(inst.subtitle.priority > 0.f) || !std::isfinite(inst.subtitle.priority) ||
+            inst.subtitle.priority < best.priority) continue;
         for (const auto& v : inst.voices) {
             if (!v.started || v.finished) continue;
             const auto track = v.asset->track;
             if (!track.count() || (track.flags() & AudioCaptions::Suppress)) continue;
             const auto& asset = v.asset->info;
+            if (asset.sample_rate <= 0) continue;
             const float at = float(v.cursor / asset.sample_rate);
             uint32_t lo = 0, hi = track.count();
             while (lo < hi) {
@@ -1573,8 +1575,8 @@ void AudioMixer::stop(uint32_t instance) {
     e.kind = Event::Kind::Stop;
     e.instance = instance;
     e.cue = it->second.cue;
-    emit(e);
     instances_.erase(it);
+    emit(e);
 }
 
 void AudioMixer::fade(uint32_t instance, float duration, float target_volume) {
@@ -2167,6 +2169,7 @@ void AudioRuntime::on_audio_event(const AudioMixer::Event& e) {
     }
     if (e.kind == AudioMixer::Event::Kind::Stop) {
         stop_binding(e.instance, true);
+        if (caption_observer_) caption_observer_(mixer_, world_.kismet());
         char buf[512];
         std::snprintf(buf, sizeof buf, "audio f%d stop cue=%s", frame_, e.cue.c_str());
         trace_line(buf);
@@ -2299,15 +2302,15 @@ bool AudioRuntime::load_encoded(const AudioAsset& asset) {
     return true;
 }
 
-static AudioSubtitlePolicy subtitle_policy(Object* component, Object* origin) {
-    const float priority = obj_float(component, "SubtitlePriority", obj_float(origin, "SubtitlePriority", 1.f));
+static AudioSubtitlePolicy subtitle_policy(Object* component, Object* origin, float default_priority = 1.f) {
+    const float priority = obj_float(component, "SubtitlePriority", obj_float(origin, "SubtitlePriority", default_priority));
     return {priority, !std::isfinite(priority) || priority <= 0 ||
             obj_bool(component, "bSuppressSubtitles", false) || obj_bool(origin, "bSuppressSubtitles", false)};
 }
 
 uint32_t AudioRuntime::start_cue(Object* cue, Object* owner, Object* component, Object* op,
                                  const Vec3* location, float volume, float pitch, bool spatial,
-                                 bool ambient, const char* label, Object* origin, bool ui) {
+                                 bool ambient, const char* label, Object* origin, bool ui, float default_priority) {
     if (!ready_ || !cue || !mix_ ) return 0;
     CueEntry* entry = cue_entry(cue);
     if (!entry || !entry->captured) return 0;
@@ -2413,7 +2416,7 @@ uint32_t AudioRuntime::start_cue(Object* cue, Object* owner, Object* component, 
     }
     const uint32_t id = mixer_.play(plan, cue_label(cue), entry->info.sound_class, location, volume,
                                     pitch, ui || (component && world_.get_bool(component, "bIsUISound")),
-                                    ambient, subtitle_policy(component, origin));
+                                    ambient, subtitle_policy(component, origin, default_priority));
     if (id == 0) return 0;
     Binding b;
     b.instance = id;
@@ -2971,7 +2974,7 @@ bool audio_anim_notify(World& world, Object* owner, Object* component, Object* n
 uint32_t AudioRuntime::play_director_cue(Object* cue, float volume, float pitch, Object* source, Object* track) {
     const Vec3 loc = source ? world_.get_vec(source, "Location") : Vec3{};
     return start_cue(cue, source, nullptr, nullptr, source ? &loc : nullptr, volume, pitch, source != nullptr, false,
-                     "Matinee", track);
+                     "Matinee", track, false, 10000.f);
 }
 
 void AudioRuntime::stop_group(Name group, float fade_seconds) {
@@ -3202,7 +3205,7 @@ void AudioRuntime::kismet_play_sound(Object* op) {
     Class* latent = lk_.find_class("Engine.SeqAct_Latent");
     const bool own_finished = !(latent && op->is_a(latent));
     const auto id = start_cue(cue, target, nullptr, own_finished ? op : nullptr, src, volume,
-                              pitch, src != nullptr, false, "SeqAct_PlaySound", op);
+                              pitch, src != nullptr, false, "SeqAct_PlaySound", op, false, 10000.f);
     if (id && lk_.profile() == GameProfile::MirrorsEdge) {
         bindings_.at(id).sound_action = op;
         const float fade = obj_float(op, "FadeInTime", 0.f);

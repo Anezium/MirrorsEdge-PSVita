@@ -149,6 +149,9 @@ void check_presentation(MeRuntime& runtime, World& world, MeHud& hud) {
             hud.state().items.front() == "REPRENDRE", "missing live pause action");
     require(hud.press(MeHudKey::Cross) == MeHudAction::Resume, "cannot resume");
     auto* mix = audio_instance(*runtime.vm);
+    // The opening Merc timeline is still playing. Isolate the stop check
+    // so resuming that covered line cannot be mistaken for a stale hint.
+    mix->invalidate_captions();
     auto* cue = mix->find_cue("A_VO_SP00_CUE.Single.A_VO_SP00_Hint_5_1_Celeste_Cue");
     const auto id = mix->play_director_cue(cue, 1, 1);
     require(id != 0, "missing Celeste cue");

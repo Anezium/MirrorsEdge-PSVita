@@ -616,6 +616,15 @@ bool Instancer::parse_list(Object* o, size_t after, const Reader& body, uint8_t*
         if (after + off > t.size()) return -1;
         t.seek(after + off);
         reset_value(o->cls, buf, src_cls, src);
+        // UAudioComponent supplies this native constructor default. Seed the
+        // CDO before parsing tags so explicit zeroes still disable subtitles.
+        if ((o->flags & RF_ClassDefaultObject) && o->package->summary().is_me() &&
+            o->cls == lk_.find_class("Engine.AudioComponent")) {
+            auto* p = o->cls->find_prop(names().make("SubtitlePriority"));
+            const float priority = 1.f;
+            if (p && p->pk == PropKind::Float && p->offset >= 0 && p->offset <= o->props_size - 4)
+                std::memcpy(buf + p->offset, &priority, sizeof priority);
+        }
         *s = InstanceStats();
         const int tags = parse_tags(lk_, *o->package, t, o->cls, buf, s, ps);
         *end = t.pos();

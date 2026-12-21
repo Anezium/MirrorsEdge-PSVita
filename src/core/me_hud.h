@@ -149,6 +149,7 @@ private:
     void refresh_menu();
     bool refresh_prompt();
     bool refresh_subtitles();
+    void retire_cues();
     void select_cue();
     void apply_profile_identity();
     void enter_options();

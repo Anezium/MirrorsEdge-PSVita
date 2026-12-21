@@ -1125,6 +1125,7 @@ void audio(const fs::path& data, const fs::path& input, const fs::path& boot_sta
     uint64_t total = 0, raw = 0, subs = 0;
     std::string manifest = audio_manifest_header();
     for (auto& wave : inv.waves) {
+        require(wave.subtitles.size() == size_t(wave.subtitle_count), wave.path + ": missing subtitle data");
         auto bytes = encode(*packages.at(wave.package), wave);
         subs += wave.subtitles.size();
         raw += bytes.size();
@@ -1155,6 +1156,10 @@ void audio(const fs::path& data, const fs::path& input, const fs::path& boot_sta
             "audio subtitle write failed");
     AudioRuntime runtime(lk, w, *rt.vm);
     if (!runtime.initialize(AudioRuntimeOptions{dir.string()}, &why)) throw std::runtime_error(why);
+    const auto& captions = runtime.mixer().captions();
+    uint64_t keys = 0;
+    for (uint32_t i = 0; i < captions.size(); ++i) keys += captions.at(i).count();
+    require(captions.language() == language && keys == subs, "audio subtitle readback failed");
     require(runtime.ready() && runtime.stats().assets == inv.wave_objects &&
             runtime.stats().assets_resident == inv.wave_objects, "audio bank census mismatch");
     for (const auto& wave : inv.waves)

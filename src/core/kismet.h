@@ -81,6 +81,7 @@ public:
         Object* source = nullptr;
     };
     const Subtitle* subtitle() const;
+    bool subtitles_forced_off() const;
     void clear_subtitles() { subtitles_.clear(); subtitle_time_ = 0; }
     float subtitle_remaining(const Subtitle& cue) const { return cue.start + cue.duration - subtitle_time_; }
 

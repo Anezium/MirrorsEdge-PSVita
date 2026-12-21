@@ -115,6 +115,7 @@ public:
     };
     // Read the game-side source cursors only. No output-worker access.
     Caption caption() const;
+    uint32_t first_caption_instance() const { return first_caption_instance_; }
     void invalidate_captions() { first_caption_instance_ = next_instance_; }
     const AudioCaptions& captions() const { return captions_; }
     bool load_captions(const std::string& path);
@@ -518,7 +519,8 @@ private:
     bool load_encoded(const AudioAsset& asset);
     uint32_t start_cue(Object* cue, Object* owner, Object* component, Object* op,
                        const Vec3* location, float volume, float pitch, bool spatial, bool ambient,
-                       const char* label, Object* origin = nullptr, bool ui = false);
+                       const char* label, Object* origin = nullptr, bool ui = false,
+                       float default_priority = 1.f);
     void scan_ambients();
     void start_level_music();
     void update_ambient_ranges(float dt);

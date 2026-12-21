@@ -791,16 +791,24 @@ bool pc_audio(const Object* o) {
 
 bool read_subtitles(Object* o, const char* field, AudioWaveInfo& w) {
     Property* p = find_prop(o, field);
-    if (!p || array_count(o, field) == 0) return true;
+    if (!p) return true;
+    if (!o->props || p->pk != PropKind::Array) return false;
+    const auto* a = reinterpret_cast<const ScriptArray*>(o->props + p->offset);
+    w.subtitle_count = a->num;
+    if (!a->num) return true;
+    if (a->num < 0 || !a->data) return false;
     Property* inner = prop_inner(p);
+    if (!inner || inner->pk != PropKind::Struct) return false;
     Struct* type = prop_struct_type(inner);
-    if (!type || !o->props || p->pk != PropKind::Array) return false;
+    const int stride = prop_element_stride(inner);
+    if (!type || stride <= 0) return false;
     const Property* text = type->find_prop(names().make("Text"));
     const Property* time = type->find_prop(names().make("Time"));
     if (!text || text->pk != PropKind::Str || !time || time->pk != PropKind::Float) return false;
-    const auto* a = reinterpret_cast<const ScriptArray*>(o->props + p->offset);
-    for (int i = 0; a->data && i < a->num; ++i) {
-        const auto* entry = static_cast<const uint8_t*>(a->data) + size_t(i) * prop_element_stride(inner);
+    if (text->offset < 0 || text->offset > stride - int(sizeof(ScriptArray)) ||
+        time->offset < 0 || time->offset > stride - int(sizeof(float))) return false;
+    for (int i = 0; i < a->num; ++i) {
+        const auto* entry = static_cast<const uint8_t*>(a->data) + size_t(i) * stride;
         AudioSubtitle sub;
         sub.text = str_get(*reinterpret_cast<const ScriptArray*>(entry + text->offset));
         std::memcpy(&sub.time, entry + time->offset, sizeof sub.time);
@@ -1001,23 +1009,24 @@ struct Builder {
         w.pitch = get_float(o, "Pitch", 1.0f);
         w.compression_quality = get_int(o, "CompressionQuality", 0);
         w.spoken_text = get_str(o, "SpokenText");
-        w.subtitle_count = array_count(o, "Subtitles") + array_count(o, "LocalizedSubtitles");
+        if (w.channels <= 0 && w.xma.channels > 0) w.channels = w.xma.channels;
+        std::string err;
+        const bool payload_ok = audio_read_wave_payload(*o->package, o->export_index, &w, &err);
+        if (!payload_ok && w.problem.empty()) w.problem = err;
+        bool subtitles_ok = true;
         if (pc_audio(o)) {
             w.manual_wrap = get_bool(o, "bManualWordWrap");
             w.single_line = get_bool(o, "bSingleLine");
             w.suppress_subtitles = get_bool(o, "bSuppressSubtitles");
-            // Accept SubtitleCue arrays only. Never reinterpret a different
-            // localized wrapper layout as Text/Time or silently drop rows.
-            if (w.subtitle_count && (!read_subtitles(o, "Subtitles", w) ||
-                                     !read_subtitles(o, "LocalizedSubtitles", w)))
-                w.problem = "unsupported subtitle array layout";
+            // Parse after the native payload, which resets the diagnostic.
+            // LocalizedSubtitles is an alternative, never a second timeline.
+            subtitles_ok = read_subtitles(o, "Subtitles", w) &&
+                           (w.subtitle_count || read_subtitles(o, "LocalizedSubtitles", w));
+            if (!subtitles_ok) w.problem = "unsupported subtitle array layout";
+        } else {
+            w.subtitle_count = array_count(o, "Subtitles") + array_count(o, "LocalizedSubtitles");
         }
-        if (w.channels <= 0 && w.xma.channels > 0) w.channels = w.xma.channels;
-        std::string err;
-        if (!audio_read_wave_payload(*o->package, o->export_index, &w, &err)) {
-            if (w.problem.empty()) w.problem = err;
-            ++out->wave_problems;
-        }
+        if (!payload_ok || !subtitles_ok) ++out->wave_problems;
         if (w.sample_rate <= 0 && w.xma.sample_rate > 0) w.sample_rate = int(w.xma.sample_rate);
         if (w.sample_rate <= 0) w.sample_rate = w.xma.sample_rate;
         if (w.channels <= 0) w.channels = w.xma.channels;
@@ -1495,6 +1504,12 @@ AudioCaptions::Track AudioCaptions::find(std::string_view key) const {
     return {};
 }
 
+static bool caption_language(std::string_view lang) {
+    return lang.size() == 3 && std::all_of(lang.begin(), lang.end(), [](char c) {
+        return c >= 'A' && c <= 'Z';
+    });
+}
+
 bool AudioCaptions::load(const std::string& path) {
     data_.clear();
     AudioBank::Stream file;
@@ -1506,7 +1521,7 @@ bool AudioCaptions::load(const std::string& path) {
     auto& bytes = tmp.data_;
     bytes.resize(size_t(n));
     if (!file.read(bytes.data(), uint32_t(n), 0) || std::memcmp(bytes.data(), "VST1", 4) ||
-        bytes[7] || tmp.size() > (bytes.size() - 12) / 4) return false;
+        bytes[7] || !caption_language(tmp.language()) || tmp.size() > (bytes.size() - 12) / 4) return false;
     size_t pos = 12 + 4 * tmp.size();
     auto string = [&]() {
         auto end = std::find(bytes.begin() + pos, bytes.end(), 0);
@@ -1521,8 +1536,11 @@ bool AudioCaptions::load(const std::string& path) {
         const auto row = tmp.at(i);
         if (row.count() > (bytes.size() - pos - 8) / 8) return false;
         pos += 8 + 8 * row.count();
-        if (!string() || row.key() <= previous || row.key().find('|') == previous.npos) return false;
-        previous = row.key();
+        if (!string()) return false;
+        const auto key = row.key();
+        const auto bar = key.find('|');
+        if (key <= previous || !bar || bar == key.npos || bar + 1 == key.size()) return false;
+        previous = key;
         float last = 0.f;
         for (uint32_t j = 0; j < row.count(); ++j) {
             const float time = row.time(j);
@@ -1553,9 +1571,11 @@ std::string audio_caption_utf8(const std::string& text) {
 
 bool audio_write_captions(const std::string& path, const std::string& language,
                           const std::vector<AudioWaveInfo>& waves) {
-    if (language.size() != 3) return false;
+    if (!caption_language(language)) return false;
     std::map<std::string, const AudioWaveInfo*> order;
     for (const auto& w : waves) {
+        if (w.package.empty() || w.path.empty() || w.package.find('\0') != w.package.npos ||
+            w.path.find('\0') != w.path.npos) return false;
         if (w.subtitles.empty() && !w.suppress_subtitles && !w.manual_wrap &&
             !w.single_line && !w.mature) continue;
         if (!order.emplace(w.package + "|" + w.path, &w).second) return false;
@@ -1578,7 +1598,7 @@ bool audio_write_captions(const std::string& path, const std::string& language,
         offset += 4;
         auto cues = w->subtitles;
         for (const auto& cue : cues)
-            if (!std::isfinite(cue.time) || cue.time < 0.f) return false;
+            if (!std::isfinite(cue.time) || cue.time < 0.f || cue.text.find('\0') != cue.text.npos) return false;
         std::stable_sort(cues.begin(), cues.end(), [](const auto& a, const auto& b) {
             return a.time < b.time;
         });

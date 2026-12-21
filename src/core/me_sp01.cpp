@@ -1526,10 +1526,10 @@ bool Session::finish_checkpoint_reload() {
     w.set_bool(info, "bReloadScriptLevels", false);
     held_ = 0;
     input_.update(0, [](const char*) {});
+    if (auto* audio = audio_instance(*runtime_.vm)) audio->invalidate_captions();
     if (hud_) {
         hud_->clear_prompt();
         hud_->stop_subtitles();
-        if (auto* audio = audio_instance(*runtime_.vm)) audio->invalidate_captions();
         if (hud_->state().dying) hud_->checkpoint_blackout();
     }
     auto* game = w.get_object(info, "Game");
