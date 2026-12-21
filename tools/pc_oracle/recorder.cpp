@@ -31,6 +31,7 @@ float g_axis[2]{};       // forward, strafe written into PlayerInput
 bool g_override, g_pad;  // axis source: field write or emulated pad
 int32_t g_yaw;
 bool g_hold_yaw;
+int g_held;              // buttons down, bit per kButtons entry
 
 struct Offsets {
     int loc, vel, acc, rot, desired, physics, state, floor, base, ground, controller, pawn, input;
@@ -87,7 +88,9 @@ void __fastcall on_event(Obj* self, void*, Obj* fn, void* parms, void* result) {
         if (g_override) {
             at<float>(g_input, o.base_y) = g_pad ? at<float>(g_input, o.base_y) : g_axis[0];
             at<float>(g_input, o.strafe) = g_pad ? at<float>(g_input, o.strafe) : g_axis[1];
-            for (int f : {o.turn, o.look, o.mouse_x, o.mouse_y, o.up}) if (f >= 0) at<float>(g_input, f) = 0;
+            for (int f : {o.turn, o.look, o.mouse_x, o.mouse_y}) if (f >= 0) at<float>(g_input, f) = 0;
+            // The jump binding drives aUp while its key is held.
+            if (!g_held) at<float>(g_input, o.up) = 0;
         }
         n.seen_y = at<float>(g_input, o.base_y);
         n.seen_x = at<float>(g_input, o.strafe);
@@ -235,6 +238,26 @@ std::pair<float, float> slide_timer() {
     return {};
 }
 
+// Sends a key event to the live PlayerInput, as the viewport does for a pad
+// button. The game's own bindings turn it into Jump, Crouch or LookBehind.
+constexpr struct { const char *name, *key; } kButtons[] = {
+    {"jump", "XboxTypeS_LeftShoulder"}, {"crouch", "XboxTypeS_LeftTrigger"}, {"turn", "XboxTypeS_RightShoulder"}};
+bool send_button(const std::string& button, bool down) {
+    using InputKeyFn = int(__thiscall*)(Obj*, int, Name, int, float, int);
+    const auto* table = *reinterpret_cast<uint32_t**>(g_input);
+    if (table[kInputKey] != kPlayerInputKey) return logf("unexpected InputKey %08x", table[kInputKey]), false;
+    for (int i = 0; i < 3; ++i) {
+        if (button != kButtons[i].name) continue;
+        const Name key = g_ref.find_name(kButtons[i].key);
+        if (key.index < 0) return logf("no key name %s", kButtons[i].key), false;
+        const int used = reinterpret_cast<InputKeyFn>(kPlayerInputKey)(g_input, 0, key, down ? 0 : 1, down ? 1.f : 0.f, 1);
+        g_held = down ? g_held | 1 << i : g_held & ~(1 << i);
+        logf("%s %s frame %u handled %d", down ? "press" : "release", kButtons[i].key, g_frame, used);
+        return used != 0;
+    }
+    return logf("unknown button %s", button.c_str()), false;
+}
+
 void sample(const Step& s, int index, float engine_dt) {
     const auto& l = at<Vec>(g_pawn, o.loc); const auto& v = at<Vec>(g_pawn, o.vel);
     const auto& a = at<Vec>(g_pawn, o.acc); const auto& f = at<Vec>(g_pawn, o.floor);
@@ -292,6 +315,8 @@ void before_tick() {
             const int comp = a ? g_ref.prop(a, "CollisionComponent") : -1;
             const bool on = s.v[0] == 0;
             if (comp < 0 || !call_native(at<Obj*>(a, comp), "SetActorCollision", Args().flag(on).flag(on))) ++g_failed_places;
+        } else if (s.op == "press" || s.op == "release") {
+            if (!send_button(s.label, s.op == "press")) ++g_failed_places;
         } else if (s.op == "setf") {
             const int f = g_ref.prop(g_pawn, s.label.c_str());
             if (f < 0) ++g_failed_places; else at<float>(g_pawn, f) = s.v[0];
@@ -356,7 +381,7 @@ void __fastcall on_tick(void* self, void*, float dt) {
     }
     const bool live = g_pc != nullptr;
     n = {};
-    if (live) before_tick();
+    if (live) before_tick();  // script run by a button press is noted in this tick's row
     real_tick(self, dt);
     if (live) after_tick(dt);
 }
