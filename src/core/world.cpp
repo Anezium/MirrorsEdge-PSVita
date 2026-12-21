@@ -580,6 +580,7 @@ World::~World() {
     // not find them. Records that name this world are dropped precisely.
     release_world_audio(*this);
     release_world_camera_presets(*this);
+    actor_collision_release_world(*this);
     // The decoded-asset cache is keyed by this world's linker objects. It is
     // dropped when no other live world uses that linker.
     animtree_detach_world(*this);

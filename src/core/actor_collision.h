@@ -89,8 +89,12 @@ bool actor_component_line_hit(World& world, Object* actor, Object* component,
 bool shapes_overlap(const ActorShape& a, const ActorShape& b);
 const char* actor_shape_kind_name(ActorShape::Kind kind);
 
-// Forgets the runtime touch/volume state (a new world or a test).
+// Forget runtime state without gameplay callbacks, unlinking reflected
+// touch and volume pairs belonging to any still-live world.
 void actor_collision_reset();
+// Unlinks reflected pairs and drops touch/volume state owned by `world`
+// while both Vm-spawned and Linker-owned objects are still alive.
+void actor_collision_release_world(const World& world);
 // Signals a write to a property the motion-candidate exclusions read
 // (CollideActors, bWorldGeometry, CollisionComponent). Rebuild on the next query.
 void actor_collision_note_write();
@@ -167,10 +171,9 @@ bool actor_trace(World& world, Object* self, const Vec3& start, const Vec3& end,
                  const Vec3& extent, bool only_blocking, CollisionHit* hit,
                  const ActorLineTrace* script = nullptr);
 
-// Volume.Encompasses (SUB_826AE0F8): true when the actor's cylinder is inside
-// the volume's oriented brush bounds. The cooked FBoxSphereBounds of the brush
-// Model is the exact volume for the convex brushes this level uses; a
-// non-convex brush is approximated by that box.
+// Volume.Encompasses (SUB_826AE0F8). Contact brushes refine the model
+// bounds against cooked convex planes when available. PhysicsVolume
+// priority and centre vs. contact selection are separate from Touch.
 bool volume_encompasses(World& world, Object* volume, Object* actor);
 // Zero-extent test against the cooked convex brush, including slanted volumes.
 // First intersection with the volume brush along a zero-extent segment.
