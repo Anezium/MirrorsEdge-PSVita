@@ -33,6 +33,7 @@
 #include "streaming.h"
 #include "world.h"
 #include "detmath.h"
+#include "ue_math.h"
 
 namespace amr {
 namespace {
@@ -104,13 +105,20 @@ bool me_receiver(const std::string& cls) {
     return cls == "TdGame.SeqAct_TdInElevator" ||
            cls == "TdGame.SeqAct_DisableLoadFromLastCheckpoint" ||
            cls == "TdGame.SeqAct_TdBlockWhileLoading" ||
+           cls == "Engine.SeqAct_MakeNoise" || cls == "Engine.SeqAct_SetStaticMesh" ||
+           cls == "Engine.SeqAct_AIAbortMoveToActor" || cls == "TdGame.SeqAct_SetHeliTarget" ||
+           cls == "TdGame.SeqAct_AIFireAt" || cls == "TdGame.SeqAct_AIForceWalking" ||
+           cls == "TdGame.SeqAct_SetCombatRange" || cls == "TdGame.SeqAct_AIThrowGrenade" ||
            cls == "Engine.SeqAct_SetMaterial" || cls == "Engine.SeqAct_CauseDamage";
 }
 
 bool uses_stock_action_handler(const Object* op, GameProfile profile) {
     if (!op || !op->cls) return false;
     const auto& cls = op->cls->path();
-    if (profile == GameProfile::MirrorsEdge && me_receiver(cls)) return true;
+    if (profile == GameProfile::MirrorsEdge && me_receiver(cls)) {
+        // Tutorial_LW's pre-existing mesh dispatch is part of the SP00 VM replay.
+        return cls != "Engine.SeqAct_SetStaticMesh" || !op->package || op->package->name() != "Tutorial_LW";
+    }
     // TdLookAtPoint uses the active input pin to distinguish registration
     // from release. It must run while bHasImpulse is still set.
     if (cls == "Engine.SeqAct_ActivateLOI" || cls == "Engine.SeqAct_DeactivateLOI" ||
@@ -210,6 +218,14 @@ bool uses_stock_action_handler(const Object* op, GameProfile profile) {
     X(FloatValue)                     \
     X(GeneratedEvents)                \
     X(Game)                           \
+    X(SpawnedList)                    \
+    X(SpawnRate)                      \
+    X(SpawnNum)                       \
+    X(Remainder)                      \
+    X(TotalSpawnNum)                  \
+    X(SpawnLocs)                      \
+    X(SafeSpawnLocs)                  \
+    X(bSpawningActive)                \
     X(Health)                         \
     X(IgnoredClassProximityTypes)     \
     X(IncrementAmount)                \
@@ -268,7 +284,7 @@ enum KUpdateKind : uint8_t {
     KindOther, KindDelay, KindMultiLevelStreaming, KindLevelStreaming,
     KindWaitForLevelsVisible, KindPlaySound, KindInterp, KindCameraFade,
     KindChapterpoint, KindActorFactory, KindAIMoveToActor, KindPlayBink, KindTdFade,
-    KindCrossFadeMusic, KindTdAIPlayAnimation
+    KindCrossFadeMusic, KindTdAIPlayAnimation, KindCrowd, KindDummyFire, KindGrenade
 };
 
 struct KClassFields {
@@ -312,6 +328,8 @@ const KClassFields& kismet_class(Class* cls) {
         else if (path == "Engine.SeqAct_WaitForLevelsVisible") fields.update_kind = KindWaitForLevelsVisible;
         else if (path == "Engine.SeqAct_Interp") fields.update_kind = KindInterp;
         else if (path == "Engine.SeqAct_CameraFade") fields.update_kind = KindCameraFade;
+        else if (path == "TdGame.SeqAct_TdDummyWeaponFire") fields.update_kind = KindDummyFire;
+        else if (path == "TdGame.SeqAct_AIThrowGrenade") fields.update_kind = KindGrenade;
         else if (path == "TdGame.SeqAct_TdFadeEffect") fields.update_kind = KindTdFade;
         else if (path == "TdGame.SeqAct_TdAIPlayAnimation") fields.update_kind = KindTdAIPlayAnimation;
         else if (path == "AliceGame.SeqAct_Chapterpoint") fields.update_kind = KindChapterpoint;
@@ -323,6 +341,7 @@ const KClassFields& kismet_class(Class* cls) {
             for (Class* base = cls; base; base = base->super_class()) {
                 const std::string bp = base->path();
                 if (bp == "Engine.SeqAct_ActorFactory") actor_factory = true;
+                if (bp == "Engine.SeqAct_CrowdSpawner") fields.update_kind = KindCrowd;
                 if (bp == "Engine.SeqAct_AIMoveToActor") ai_move = true;
                 if (bp == "Engine.SeqAct_PlaySound") play_sound = true;
                 if (bp == "Engine.SeqAct_CrossFadeMusicTracks") crossfade_music = true;
@@ -339,6 +358,18 @@ const KClassFields& kismet_class(Class* cls) {
     g_kismet_last_fields = &it->second;  // unordered_map references survive rehash.
     entry = KClassEntry{cls, g_kismet_last_fields};
     return *g_kismet_last_fields;
+}
+
+// Limit the new ambient population to the campaign chapters that own it.
+// Tutorial and Edge share random draws with gameplay and depend on the
+// existing action dispatch and actor allocation order.
+uint8_t update_kind(Object* op) {
+    const auto kind = kismet_class(op->cls).update_kind;
+    if (kind == KindCrowd && op->package) {
+        const auto& level = op->package->name();
+        if (level.rfind("Edge_", 0) == 0 || level.rfind("Tutorial_", 0) == 0) return KindOther;
+    }
+    return kind;
 }
 
 // Clears the bindings; a new world's linker builds new Class objects.
@@ -1280,7 +1311,7 @@ bool Kismet::activate_input(Object* op, int input_index) {
         return true;
     }
 
-    const auto kind = kismet_class(op->cls).update_kind;
+    const auto kind = update_kind(op);
     const bool bink = kind == KindPlayBink;
     const bool me = lk_.profile() == GameProfile::MirrorsEdge;
     // Already running latent op: queue the input for after the current run.
@@ -1288,6 +1319,19 @@ bool Kismet::activate_input(Object* op, int input_index) {
     if (auto it = active_ops_.find(seq); it != active_ops_.end()) {
         for (ActiveOp& a : it->second)
             if (a.op == op) {
+                if (kind == KindCrowd) {
+                    // 00fbde20 consumes a single set of impulses, in pin order.
+                    if (input_index == 0 && !kbool(op, KbSpawningActive)) crowd_start(op);
+                    if (input_index < 3) a.input = std::min(a.input, input_index);
+                    return true;
+                }
+                if (kind == KindDummyFire && input) {
+                    populate_variables(op);
+                    bool_put(n_.il_impulse, input, true);
+                    activate_dummy(op);
+                    bool_put(n_.il_impulse, input, false);
+                    return true;
+                }
                 if (me && kind == KindDelay) {
                     // v536 UpdateOp 0xe088a0. Pause retains RemainingTime.
                     // A Start before a pending Stop is consumed wins.
@@ -1365,7 +1409,7 @@ bool Kismet::activate_input(Object* op, int input_index) {
     // 01259da0 runs before the cooked Activated reads Moves[93].
     if (into_cutscene_class_ && op->cls == into_cutscene_class_) {
         auto destinations = linked_object_values(op, "Destination");
-        auto targets = target_objs(op);
+        auto targets = linked_object_values(op, "Target");
         Object* destination = destinations.empty() ? nullptr : destinations.front();
         Object* pawn = targets.empty() ? nullptr : targets.front();
         if (!has_class(pawn, lk_.find_class("TdGame.TdPlayerPawn")) || !world_.is_live(pawn)) pawn = nullptr;
@@ -1379,8 +1423,19 @@ bool Kismet::activate_input(Object* op, int input_index) {
         }
     }
     const bool scripted = !bink && script_override(op, "Activated");
-    if (scripted) call_event(op, "Activated");
-    if (!bink && uses_stock_action_handler(op, lk_.profile())) dispatch_action_handlers(op);
+    if (kind == KindDummyFire) activate_dummy(op);
+    else if (scripted) call_event(op, "Activated");
+    if (scripted && op->cls->path() == "TdGame.SeqAct_TdSpawnPooledEmitter") {
+        // #884 assigns through GetObjectVars. The VM materializes the out
+        // array by value, so publish that write back to the wired variables.
+        const int index = apt::property(op, "SpawnIndex").as<int32_t>(PropKind::Int, -1);
+        auto* point = apt::property(op, "SpawnPoints").element(index).object();
+        for (auto* var : named_variables(op, "SelectedSpawnPoint"))
+            kset_object(var, KObjValue, point);
+    }
+    if (kind == KindGrenade && !apt::property(op, "Targets").array().num) {
+        if (auto* area = world_.get_object(op, "GrenadeTargetArea")) world_.event(area, "ThrowGrenade");
+    } else if (!bink && uses_stock_action_handler(op, lk_.profile())) dispatch_action_handlers(op);
     else if (!scripted) run_native_activated(op, input_index);
     if (uint8_t* in = input_link(op, input_index)) bool_put(n_.il_impulse, in, false);
 
@@ -1390,6 +1445,7 @@ bool Kismet::activate_input(Object* op, int input_index) {
         a.op = op;
         a.input = input_index;
         a.activated_frame = frame_;
+        a.grenade_targeted = kind == KindGrenade && apt::property(op, "Targets").array().num > 0;
         // TdHUD normally calls the fade delegate after the authored interval.
         if (kismet_class(op->cls).update_kind == KindTdFade) a.delay = kfloat(op, KFadeTime);
         if (kismet_class(op->cls).update_kind == KindTdAIPlayAnimation && input_index == 0)
@@ -1838,12 +1894,119 @@ bool Kismet::crossfade_music_update(Object* op, bool* produced_output) {
     return true;
 }
 
+static bool td_spawn_flag(World& w, Object* actor, const char* method, bool value);
+
+const Kismet::Subtitle* Kismet::subtitle() const {
+    const Subtitle* current = nullptr;
+    for (const auto& cue : subtitles_)
+        if (cue.start <= subtitle_time_ && subtitle_time_ < cue.start + cue.duration &&
+            (!current || current->priority <= cue.priority)) current = &cue;
+    return current;
+}
+
+// 0125f060 resolves each Strings data-store reference before queuing the
+// sequence with its duration, wrap flag and priority.
+void Kismet::trigger_subtitle(Object* op) {
+    auto entries = apt::property(op, "Subtitles");
+    auto* engine = world_.game_engine();
+    if (!entries.array().num || !world_.get_bool(engine, "bSubtitlesEnabled") ||
+        world_.get_bool(engine, "bSubtitlesForcedOff")) return;
+    const auto* db = world_.game_config();
+    const float duration = world_.get_float(op, "Duration");
+    const float priority = world_.get_float(op, "Priority");
+    const bool wrap = world_.get_bool(op, "bManualWordWrap");
+    // FSubtitleManager::SetSubtitle (00f94eb0) replaces the sequence by ID.
+    if (priority == 0.f || duration <= 0.f) return;
+    subtitles_.erase(std::remove_if(subtitles_.begin(), subtitles_.end(), [&](const Subtitle& cue) {
+        return cue.source == op;
+    }), subtitles_.end());
+    if (subtitles_.empty()) subtitle_time_ = 0.f;
+    for (int i = 0; i < entries.array().num; ++i) {
+        const auto entry = entries.element(i);
+        const auto field = entry.field("Text");
+        if (!field.data || field.property->pk != PropKind::Str) continue;
+        std::string text = str_get(*reinterpret_cast<const ScriptArray*>(field.data));
+        if (db && text.find("<Strings:") == 0 && text.back() == '>') {
+            const size_t dot = text.find('.', 9), last = text.rfind('.');
+            if (dot < last) {
+                const auto* file = db->localization_file(text.substr(9, dot - 9));
+                const auto* group = file ? file->section(text.substr(dot + 1, last - dot - 1)) : nullptr;
+                if (const auto* key = group ? group->find(text.substr(last + 1, text.size() - last - 2)) : nullptr)
+                    text = key->value;
+                if (text.size() >= 2 && text.front() == '"' && text.back() == '"')
+                    text = text.substr(1, text.size() - 2);
+            }
+        }
+        const float start = std::min(duration, entry.field("Time").as<float>(PropKind::Float));
+        const float end = std::min(duration, entries.element(i + 1).field("Time").as<float>(PropKind::Float, duration));
+        if (!text.empty() && end > start)
+            subtitles_.push_back({std::move(text), subtitle_time_ + start, end - start, priority, wrap, op});
+    }
+}
+
 void Kismet::run_native_activated(Object* op, int input_index) {
     if (!op || !op->cls) return;
     const std::string cls = op->cls->path();
     const bool vot05 = op->package && op->package->name() == "Chapter1_W1_VoT_05_S";
     const bool vot06 = op->package && op->package->name() == "Chapter1_W1_VoT_06_S";
     const bool standin = tutorial_standin_ && (vot05 || vot06);
+    if (update_kind(op) == KindCrowd) {
+        if (input_index == 0) crowd_start(op);
+        else if (input_index == 1 || input_index == 2) {
+            // 00fbef98 runs on activation, before the next latent update.
+            if (input_index == 2) kill_agents(op);
+            kset_bool(op, KbSpawningActive, false);
+        }
+        return;
+    }
+    if (cls == "TdGame.SeqAct_TdTriggerSubtitle") {
+        trigger_subtitle(op);
+        dispatch_action_handlers(op);
+        return;
+    }
+    if (cls == "TdGame.SeqAct_TdMuteAI") {
+        // 012591f0 routes untargeted actions to the GameInfo voice manager.
+        if (input_index > 1) return;
+        auto targets = linked_object_values(op, "Target");
+        targets.erase(std::remove(targets.begin(), targets.end(), nullptr), targets.end());
+        if (targets.empty()) {
+            Object* game = world_.get_object(world_.world_info(), "Game");
+            if (auto* voice = world_.get_object(game, "VoiceOverManager"))
+                world_.event(voice, input_index == 0 ? "Mute" : "UnMute");
+        }
+        for (auto* target : targets) {
+            if (!world_.is_live(target)) continue;
+            auto* ctrl = world_.get_object(target, "myController");
+            if (has_class(target, lk_.find_class("TdGame.TdVehicle_Helicopter")))
+                ctrl = world_.get_object(target, "Controller");
+            if (ctrl && world_.is_live(ctrl)) td_spawn_flag(world_, ctrl, "OnMute", input_index == 0);
+        }
+        return;
+    }
+    if (cls == "TdGame.SeqAct_TdPhysXGate") {
+        // 0125e6a0, bPhysXNotGate XOR the hardware PhysX flag (zero on Vita).
+        kset_bool(op, KbAutoActivateOutputLinks, false);
+        if (!input_index && world_.get_bool(op, "bPhysXNotGate")) fire_output(op, 0);
+        return;
+    }
+    if (cls == "Engine.SeqCond_IncrementFloat" && lk_.profile() == GameProfile::MirrorsEdge) {
+        // 00e19c70 uses addss, exact comparisons and five independent pins.
+        kset_bool(op, KbAutoActivateOutputLinks, false);
+        const float a = world_.get_float(op, "ValueA") + kfloat(op, KIncrementAmount);
+        const float b = world_.get_float(op, "ValueB");
+        world_.set_float(op, "ValueA", a);
+        // 00e0e300 -> 00e1d200 publishes to every A, including read links.
+        for (auto* var : named_variables(op, "A")) {
+            if (!kprop(var, KFloatValue)) var = resolve_named(var);
+            if (var && var->props) float_put(kprop(var, KFloatValue), var->props, a);
+        }
+        if (a <= b) fire_output(op, 0);
+        if (a > b) fire_output(op, 1);
+        if (a == b) fire_output(op, 2);
+        if (a < b) fire_output(op, 3);
+        if (a >= b) fire_output(op, 4);
+        return;
+    }
     if (cls == "TdGame.SeqCond_TdCaseLanguage") {
         // The PC config overlay retains the selected translation's extension.
         const auto* db = world_.game_config();
@@ -3027,14 +3190,15 @@ void Kismet::run_native_activated(Object* op, int input_index) {
     }
 }
 
-void Kismet::run_native_update(Object* op, int input, float dt, bool* finished, bool* produced_output) {
+void Kismet::run_native_update(Object* op, int input, float dt, bool* finished, bool* produced_output,
+                               bool grenade_targeted) {
     *finished = false;
     *produced_output = false;
     if (!op || !op->cls) {
         *finished = true;
         return;
     }
-    switch (kismet_class(op->cls).update_kind) {
+    switch (update_kind(op)) {
     case KindDelay: {
         if (lk_.profile() == GameProfile::MirrorsEdge) {
             kset_bool(op, KbDelayActive, input == 0);
@@ -3238,6 +3402,44 @@ void Kismet::run_native_update(Object* op, int input, float dt, bool* finished, 
     case KindChapterpoint:
         *finished = true;
         break;
+    case KindCrowd:
+        *finished = crowd_update(op, input, dt);
+        break;
+    case KindDummyFire: {
+        // #661 tests DummyPawn.LifeSpan > 0. While firing, LifeSpan is
+        // zero and the pawn's WeaponFired callback still owns this action.
+        // #658 and Stop set it to one second and pulse their own output.
+        bool stopped = false;
+        *finished = !call_update(op, dt, &stopped) || stopped ||
+                    !world_.is_live(world_.get_object(op, "DummyPawn"));
+        break;
+    }
+    case KindGrenade: {
+        // 01258c10 only waits for the first bot's KismetThrowGrenadeState.
+        const auto targets = apt::property(op, "Targets");
+        Object* pawn = targets.element(0).object();
+        Object* ctrl = world_.get_object(pawn, "myController");
+        // A cleared target is still a targeted throw. Only the area path
+        // normally finishes without a pawn (01254ec0, 00e08420).
+        const bool lost = (grenade_targeted || targets.array().num) &&
+            (!world_.is_live(pawn) || (pawn->flags & RF_PendingKill) || kint(pawn, KHealth) <= 0 ||
+             !world_.is_live(ctrl) || (ctrl->flags & RF_PendingKill));
+        const bool aborted = lost || world_.get_bool(op, "bAborted");
+        bool throwing = false;
+        if (!aborted && ctrl) {
+            world_.event_parms(ctrl, "IsThrowingKismetTriggeredGrenade", {},
+                [&](Function* fn, const uint8_t* p) {
+                    if (auto* r = fn->return_prop) throwing = bool_get(r, p + r->offset);
+                });
+        }
+        if (!throwing) {
+            world_.set_bool(op, "bAborted", aborted);
+            *produced_output = fire_output(op, aborted && apt::property(op, "OutputLinks").array().num > 1 ? 1 : 0);
+            world_.set_bool(op, "bAborted", false);
+        }
+        *finished = !throwing;
+        break;
+    }
     case KindActorFactory:
         *finished = actor_factory_update(op, dt, produced_output);
         break;
@@ -3344,6 +3546,12 @@ void Kismet::tick(float dt) {
 }
 
 void Kismet::tick_sequences(float dt) {
+    if (!subtitles_.empty()) {
+        subtitle_time_ += dt;
+        subtitles_.erase(std::remove_if(subtitles_.begin(), subtitles_.end(), [&](const Subtitle& cue) {
+            return cue.start + cue.duration <= subtitle_time_;
+        }), subtitles_.end());
+    }
     ++frame_;
     for (size_t i = 0; i < delayed_inputs_.size();) {
         auto& pending = delayed_inputs_[i];
@@ -3470,7 +3678,8 @@ void Kismet::tick_sequences(float dt) {
                 continue;
             }
             bool finished = false, produced = false;
-            run_native_update(a.op, a.input, dt, &finished, &produced);
+            run_native_update(a.op, a.input, dt, &finished, &produced, a.grenade_targeted);
+            if (!finished && update_kind(a.op) == KindCrowd) a.input = 3; // no pending impulse
             if (finished) {
                 trace("f" + std::to_string(frame_) + " finish " + op_label(a.op));
                 deactivate(a.op);
@@ -3668,6 +3877,19 @@ bool Kismet::actor_factory_update(Object* op, float dt, bool* produced_output) {
     const bool done = int_field(world_, op, "SpawnedCount") >= int_field(world_, op, "SpawnCount");
     if (done && !fired_fallback && activate_named_output_link(op, "Finished") && produced_output)
         *produced_output = true;
+    // 01258fb0 publishes the base factory pins before AddGunner. The crew
+    // order is the connector order, which can differ from bot spawn order.
+    if (spawned && op->cls->path() == "TdGame.SeqAct_TdHelicopterFactory") {
+        for (auto* crew : linked_object_values(op, "Crew"))
+            if (has_class(crew, world_.pawn_class()) && world_.is_live(crew))
+                world_.call_with_object(spawned, names().make("AddGunner"), crew, "Helicopter.AddGunner");
+        if (auto* p = world_.prop_of(op, "SpawnedChoppers")) {
+            auto& list = *reinterpret_cast<ScriptArray*>(op->props + p->offset);
+            const auto at = list.num;
+            array_resize(list, at + 1, sizeof(Object*));
+            if (list.num > at) static_cast<Object**>(list.data)[at] = spawned;
+        }
+    }
     if (spawned && factory->cls && factory->cls->path() == "TdGame.TdActorFactoryAI")
         td_spawn_published(op, spawned, recycled);
     return done;
@@ -3774,6 +3996,19 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
     const std::string fcls = factory->cls ? factory->cls->path() : std::string("?");
     const bool td_ai = fcls == "TdGame.TdActorFactoryAI";
     const bool td_heli = fcls == "TdGame.TdActorFactoryHelicopter";
+    if (fcls == "Engine.ActorFactoryEmitter" && lk_.profile() == GameProfile::MirrorsEdge) {
+        // 00ee2260, software path selects ParticleSystem, not ParticleSystemPhysX.
+        auto* gameplay = object_ref(world_, factory, "GameplayActorClass");
+        auto* type = gameplay && gameplay->kind == ObjKind::Class ? static_cast<Class*>(gameplay) : nullptr;
+        auto* emitter = type ? world_.spawn(type, nullptr, Name{}, loc, rot, nullptr, nullptr) : nullptr;
+        if (emitter) {
+            auto* component = object_ref(world_, emitter, "ParticleSystemComponent");
+            auto* asset = object_ref(world_, factory, "ParticleSystem");
+            if (asset && component)
+                world_.call_with_object(component, names().make("SetTemplate"), asset, "Emitter.SetTemplate");
+        }
+        return emitter;
+    }
     if (fcls != "AliceGame.AliceActorFactoryArchetypeAI" && !td_ai && !td_heli) {
         log_once("factory:" + fcls, "Kismet actor factory: CreateActor of " + fcls +
                                         " is not implemented; no actor is created");
@@ -3791,7 +4026,8 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
                 if (!(p->prop_flags & CPF_Parm) || (p->prop_flags & CPF_ReturnParm)) continue;
                 if (first && p->pk == PropKind::Object)
                     std::memcpy(parms + p->offset, &pawn, sizeof pawn);
-                else if (p->pk == PropKind::Bool) bool_set(p, parms + p->offset, false);
+                else if (p->pk == PropKind::Bool) // bVehicleTransition, 012323b8
+                    bool_set(p, parms + p->offset, td_heli);
                 first = false;
             }
         });
@@ -3947,7 +4183,7 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
 
             if (ctrl) {
                 if (team) world_.call_with_object(team, names().make("AddMember"), ctrl, "AddMember");
-                // TdActorFactoryAI (012589D1). Possess initializes the pawn.
+                // TdActorFactoryAI (0124b2b0). Possess initializes the pawn.
                 // New controllers bind their focus, cover and interrupt stack
                 // after joining the team. RecycleBot retains that setup.
                 if (!recycled && !world_.event(ctrl, "Initialize"))
@@ -3955,7 +4191,7 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
                 world_.set_bool(pawn, "SpawnedFromKismet", true);
             }
         } else if (Object* mesh = object_ref(world_, factory, "HelicopterSkeletalMesh")) {
-            // UTdActorFactoryHelicopter (PC 0x012322d5). Keep the hidden
+            // UTdActorFactoryHelicopter (PC 0x01232270). Keep the hidden
             // vehicle mesh for physics. The visible mesh follows Chassis.
             auto* visual = object_ref(world_, pawn, "HelicopterSkeletalMesh");
             auto* body = object_ref(world_, pawn, "Mesh");
@@ -3963,6 +4199,11 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
                 world_.set_object(visual, "SkeletalMesh", mesh);
                 world_.set_skeletal_attachment(visual, body, names().make("Chassis"));
             }
+        }
+
+        if (td_heli && ctrl && op->cls->path() == "TdGame.SeqAct_TdHelicopterFactory") {
+            if (world_.get_object(pawn, "myController") != ctrl)
+                world_.call_with_object(pawn, names().make("Initialize"), ctrl, "Helicopter.Initialize");
         }
 
         const auto points = object_array(world_, op, "SpawnPoints");
@@ -4113,6 +4354,175 @@ Object* ai_controller_for(Object* actor) {
 }
 
 }  // namespace
+
+// Script Spawn defaults to PersistentLevel. Keep transient actors and their
+// instanced children in the level that owns the action for VM reclamation.
+void Kismet::own_streamed_actor(Object* op, Object* actor) {
+    if (!actor) return;
+    auto* level = op->outer;
+    while (level && level->is_a(seq_class_)) level = level->outer;
+    if (world_.level_associated(level)) {
+        actor->outer = level;
+        world_.set_object(actor, "Outer", level);
+    }
+}
+
+void Kismet::activate_dummy(Object* op) {
+    call_event(op, "Activated");
+    auto* dummy = world_.get_object(op, "DummyPawn");
+    if (!world_.is_live(dummy)) return;
+    dummy_actions_.insert(op); // Stop leaves a one-second tail after deactivation.
+    world_.set_bool(dummy, "bHidden", true);
+    own_streamed_actor(op, dummy);
+    auto* manager = world_.get_object(dummy, "InvManager");
+    own_streamed_actor(op, manager);
+    own_streamed_actor(op, world_.get_object(dummy, "Weapon"));
+    own_streamed_actor(op, world_.get_object(manager, "InventoryChain"));
+}
+
+void Kismet::release_dummy(Object* op) {
+    auto* dummy = world_.get_object(op, "DummyPawn");
+    if (!dummy) return;
+    auto* manager = world_.get_object(dummy, "InvManager");
+    auto* weapon = world_.get_object(dummy, "Weapon");
+    auto* inventory = world_.get_object(manager, "InventoryChain");
+    if (world_.is_live(dummy)) {
+        world_.event(dummy, "StopWeaponFiring");
+        world_.destroy(dummy);
+    }
+    // Destroyed can already have released some or all of the inventory.
+    for (auto* actor : {weapon, inventory, manager})
+        if (world_.is_live(actor)) world_.destroy(actor);
+    world_.set_object(op, "DummyPawn", nullptr);
+}
+
+// PC 00fbe9f0. Stop preserves the population, so keep tracking stopped
+// actions too until their sequence leaves the world.
+void Kismet::crowd_start(Object* op) {
+    crowds_.insert(op);
+    kset_bool(op, KbSpawningActive, true);
+    set_int_field(world_, op, "TotalSpawnNum", 0);
+    world_.set_float(op, "Remainder", float(core_natives_crt_rand()) / 32767.f);
+    auto bind = [&](const char* field, const char* link) {
+        auto* list = object_array_field(op, field);
+        if (!list) return;
+        list->num = 0;
+        for (auto* value : linked_object_values(op, link))
+            if (world_.is_live(value)) object_array_add_unique(op, field, value);
+    };
+    bind("SpawnLocs", "Target");
+    bind("AssignedMoveTargets", "Attractors");
+    bind("SafeSpawnLocs", "SafeLoc");
+    if (auto* player = world_.local_player()) {
+        PlayerCameraPOV view;
+        world_.set_object(op, "CachedPC", player->controller());
+        if (player->camera_pov(&view))
+            world_.set_float(op, "HalfCameraFOVCosine", detmath::cos(view.fov * (3.14159265f / 360.f)));
+    }
+    if (auto* times = world_.prop_of(op, "SpawnLocsHiddenTimes")) {
+        auto& array = *reinterpret_cast<ScriptArray*>(op->props + times->offset);
+        array.num = 0;
+        array_resize(array, array_count(world_, op, "SpawnLocs"), sizeof(float));
+        std::fill_n(static_cast<float*>(array.data), array.num, 3.4e38f); // 00fbeb64
+    }
+}
+
+void Kismet::kill_agents(Object* op) {
+    // 00fbd320. Destroy through World so components, timers and actor lists
+    // are detached even when the sequence has already stopped ticking.
+    if (auto* list = object_array_field(op, "SpawnedList")) {
+        while (list->num) {
+            Object*& slot = static_cast<Object**>(list->data)[--list->num];
+            auto* agent = std::exchange(slot, nullptr);
+            if (agent && world_.is_live(agent)) world_.destroy(agent);
+        }
+    }
+}
+
+bool Kismet::crowd_update(Object* op, int input, float dt) {
+    if (input == 0) kset_bool(op, KbSpawningActive, true);
+    else if (input == 1 || input == 2) {
+        if (input == 2) kill_agents(op);
+        kset_bool(op, KbSpawningActive, false);
+    }
+    auto* list = reinterpret_cast<ScriptArray*>(kaddr(op, KSpawnedList));
+    if (!list) return true;
+    auto** agents = static_cast<Object**>(list->data);
+    int live = 0;
+    for (int i = 0; i < list->num; ++i) {
+        auto* agent = agents[i];
+        if (agent && !(agent->flags & RF_PendingKill) && world_.is_live(agent))
+            agents[live++] = agent;
+    }
+    while (list->num > live) agents[--list->num] = nullptr;
+    if (!kbool(op, KbSpawningActive)) return true;
+    // 00fbdf90, 00fbe14b. No scratch vectors or script calls at capacity.
+    constexpr int max_agents = 64;
+    const int limit = std::min(max_agents, kint(op, KSpawnNum));
+    if (live >= limit) return false;
+    auto* points = reinterpret_cast<ScriptArray*>(kaddr(op, KSpawnLocs));
+    if (!points || !points->num) return true;
+    // 00fbdfe0. Initial placement can use any point. Replacement agents
+    // prefer points outside the view cone long enough, then the SafeLoc list.
+    const bool initial = kint(op, KTotalSpawnNum) < limit;
+    bool available = initial;
+    auto times = apt::property(op, "SpawnLocsHiddenTimes").array();
+    auto* hidden = times.num == points->num ? static_cast<float*>(times.data) : nullptr;
+    auto** locs = static_cast<Object**>(points->data);
+    const float threshold = world_.get_float(op, "RespawnHiddenTime");
+    PlayerCameraPOV view;
+    auto* player = world_.local_player();
+    if (hidden && player && player->camera_pov(&view)) {
+        float forward[3];
+        rot_to_vector(view.rotation.pitch, view.rotation.yaw, forward);
+        const float cosine = world_.get_float(op, "HalfCameraFOVCosine");
+        for (int i = 0; i < points->num; ++i) {
+            if (!world_.is_live(locs[i])) continue;
+            const auto loc = world_.get_vec(locs[i], "Location");
+            const float x = loc.x - view.location.x, y = loc.y - view.location.y, z = loc.z - view.location.z;
+            const float dot = x * forward[0] + y * forward[1] + z * forward[2];
+            hidden[i] = dot > cosine * detmath::sqrt(x*x + y*y + z*z) ? 0.f : hidden[i] + dt;
+            available |= hidden[i] >= threshold;
+        }
+    }
+    float remaining = kfloat(op, KRemainder) + dt * kfloat(op, KSpawnRate);
+    for (int attempts = 0; remaining > 1.f && list->num < limit && attempts < limit; ++attempts) {
+        auto* choices = available ? points : reinterpret_cast<ScriptArray*>(kaddr(op, KSafeSpawnLocs));
+        if (!choices || !choices->num) {
+            remaining = .99f;
+            break;
+        }
+        int index = core_natives_crt_rand() % choices->num;
+        if (available && !initial && hidden) {
+            for (int i = 0; i < choices->num && hidden[index] < threshold; ++i)
+                index = (index + 1) % choices->num;
+        }
+        auto* point = static_cast<Object**>(choices->data)[index];
+        remaining -= 1.f;
+        if (!world_.is_live(point)) continue;
+        Object* agent = nullptr;
+        // The cooked SpawnAgent selects the mesh, material, animation tree,
+        // light environment and attachments and records the owning Spawner.
+        if (!world_.event_parms(op, "SpawnAgent", [&](Function* fn, uint8_t* p) {
+                if (auto* arg = fn->find_prop(names().make("SpawnLoc")))
+                    std::memcpy(p + arg->offset, &point, sizeof point);
+            }, [&](Function* fn, const uint8_t* p) {
+                if (auto* r = fn->return_prop) std::memcpy(&agent, p + r->offset, sizeof agent);
+            }) || !world_.is_live(agent)) continue;
+        own_streamed_actor(op, agent);
+        const int at = list->num;
+        array_resize(*list, at + 1, sizeof(Object*));
+        if (list->num <= at) {
+            world_.destroy(agent);
+            break;
+        }
+        static_cast<Object**>(list->data)[at] = agent;
+        set_int_field(world_, op, "TotalSpawnNum", std::min(kint(op, KTotalSpawnNum), INT32_MAX - 1) + 1);
+        for (auto* var : named_variables(op, "Crowd")) kset_object(var, KObjValue, agent);
+    }
+    float_put(kprop(op, KRemainder), op->props, remaining);
+    return false;
+}
 
 void Kismet::ai_move_to_actor_activated(Object* op, int input_index) {
     if (input_index == 1) {
@@ -4406,7 +4816,7 @@ bool Kismet::touch_check(Object* ev, Object* originator, Object* instigator, boo
         const bool inside = object_array_contains(list, stride, instigator);
         if (!instigator || inside == begin) return false;
         if (begin && !kbool(ev, KbAllowDeadPawns) && instigator->is_a(world_.pawn_class()) &&
-            int_at(kprop(instigator, KHealth), instigator->props) <= 0) return false;
+            kint(instigator, KHealth) <= 0) return false;
     }
     if (!me && kbool(ev, KbPlayerOnly) && !actor_is_player_owned(world_, instigator)) {
         trace("f" + std::to_string(frame_) + " touch " + op_label(ev) +
@@ -4968,6 +5378,8 @@ void Kismet::populate_variables(Object* op) {
                 bool b = var_bool(v, &ok);
                 if (ok) ints.push_back(b ? 1 : 0);
             } else if (dst->pk == PropKind::Float) {
+                if (!kprop(v, KFloatValue) && op->cls->path() == "Engine.SeqCond_IncrementFloat")
+                    if (auto* named = resolve_named(v)) v = named;
                 if (Property* fv = kprop(v, KFloatValue)) {
                     float f = 0;
                     if (lk_.profile() == GameProfile::MirrorsEdge &&
@@ -5035,7 +5447,10 @@ void Kismet::write_link_property(Object* op, Property* dst, const std::vector<Ob
         if (dst->pk == PropKind::Byte) *a = uint8_t(ints.front());
         else std::memcpy(a, &ints.front(), 4);
     } else if (dst->pk == PropKind::Float && !floats.empty()) {
-        std::memcpy(a, &floats.front(), 4);
+        float value = floats.front();
+        if (op->cls->path() == "Engine.SeqCond_IncrementFloat")
+            for (size_t i = 1; i < floats.size(); ++i) value += floats[i];
+        std::memcpy(a, &value, 4);
     } else if (dst->pk == PropKind::Name && !strings.empty()) {
         Name n = names().make(strings.front());
         std::memcpy(a, &n, sizeof n);
@@ -5594,6 +6009,17 @@ void Kismet::register_natives() {
     // function is the C++ event scan, so the registered native replaces the
     // script body (as the audio shim does for SeqAct_PlaySound.Activated).
     if (lk_.profile() == GameProfile::MirrorsEdge) {
+        vm_.register_native("Engine.SeqAct_CrowdSpawner.KillAgents",
+            [](Vm& vm, Frame& f, Object* self, uint8_t*) {
+                vm.finish(f);
+                K(vm, f).kill_agents(self);
+            });
+        vm_.register_native("Engine.SeqAct_CrowdSpawner.UpdateSpawning",
+            [](Vm& vm, Frame& f, Object* self, uint8_t*) {
+                float dt = vm.get_float(f);
+                vm.finish(f);
+                K(vm, f).crowd_update(self, 3, dt);
+            });
         vm_.register_native("TdGame.SeqAct_TdIntoCutscene.AbortScriptedMove", n_SignalScriptedMove<1>);
         vm_.register_native("TdGame.SeqAct_TdIntoCutscene.FinishScriptedMove", n_SignalScriptedMove<0>);
         vm_.register_native("TdGame.SeqAct_TdActorFactory.EveryoneDied", n_TdEveryoneDied);
@@ -5846,6 +6272,11 @@ void Kismet::checkpoint_restore(const CheckpointBytes& data, const CheckpointRes
     CheckpointReader r{data};
     if (r.word() != 2) throw std::runtime_error("unsupported Kismet checkpoint version");
     frame_ = int(r.count(INT32_MAX - 1));
+    subtitles_.clear();
+    for (auto* op : dummy_actions_) release_dummy(op);
+    dummy_actions_.clear();
+    for (auto* op : crowds_) kill_agents(op);
+    crowds_.clear();
     if (matinee_) matinee_->checkpoint_clear();
     schedule_.clear();
     active_ops_.clear();
@@ -5879,6 +6310,10 @@ void Kismet::checkpoint_restore(const CheckpointBytes& data, const CheckpointRes
         if (matinee_) matinee_->checkpoint_restore(op && op->is_a(interp_class_) ? op : nullptr, r);
         else if (r.byte()) throw std::runtime_error("Matinee checkpoint without runtime");
         if (op && op->is_a(seq_op_class_)) {
+            if (update_kind(op) == KindGrenade)
+                a.grenade_targeted = apt::property(op, "Targets").array().num > 0;
+            if (update_kind(op) == KindCrowd && a.input != 1 && a.input != 2)
+                crowd_start(op);
             if (auto* seq = sequence_of(op)) active_list(seq).push_back(a);
         }
     }
@@ -5939,6 +6374,19 @@ void Kismet::print_summary() const {
 
 
 void Kismet::remove_level(const std::unordered_set<Object*>& removed) {
+    subtitles_.erase(std::remove_if(subtitles_.begin(), subtitles_.end(), [&](const Subtitle& cue) {
+        return removed.count(cue.source);
+    }), subtitles_.end());
+    for (auto it = dummy_actions_.begin(); it != dummy_actions_.end();) {
+        if (!removed.count(*it)) { ++it; continue; }
+        release_dummy(*it);
+        it = dummy_actions_.erase(it);
+    }
+    for (auto it = crowds_.begin(); it != crowds_.end();) {
+        if (!removed.count(*it)) { ++it; continue; }
+        kill_agents(*it);
+        it = crowds_.erase(it);
+    }
     // Persist only consumed one-shot touches wired straight to a Matinee.
     // Reusable triggers, remote events and unrelated pickup logic reset normally.
     for (auto* ev : events_) {
