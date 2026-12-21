@@ -11,7 +11,7 @@ namespace amr {
 enum class MeHudLanguage : uint8_t { FRA = 0, INT = 1 };
 enum class MePerfMode : uint8_t { Performance60 = 0, Quality30 = 1 };
 enum class MeReticle : uint8_t { Off = 0, Dot = 1 };
-enum class MeChapter : uint8_t { SP00 = 0, SP01 = 1 };
+enum class MeChapter : uint8_t { SP00 = 0, SP01 = 1, SP01b = 2 };
 
 struct MePerfVideoMode {
     int width, height;

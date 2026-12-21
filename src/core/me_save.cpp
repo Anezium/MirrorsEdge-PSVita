@@ -98,7 +98,7 @@ bool validate_profile(const MeProfile& p, std::string& error) {
     if ((p.perf_mode != MePerfMode::Performance60 && p.perf_mode != MePerfMode::Quality30) ||
         (p.language != MeHudLanguage::FRA && p.language != MeHudLanguage::INT) ||
         (p.reticle != MeReticle::Off && p.reticle != MeReticle::Dot) ||
-        (p.current_chapter != MeChapter::SP00 && p.current_chapter != MeChapter::SP01))
+        uint8_t(p.current_chapter) > uint8_t(MeChapter::SP01b))
         return malformed(error, "bad enum value");
     if (!std::isfinite(p.look_sensitivity) || p.look_sensitivity < 0.5f || p.look_sensitivity > 2.0f)
         return malformed(error, "look sensitivity outside 0.5..2.0");
@@ -165,7 +165,7 @@ bool decode_profile(const uint8_t* bytes, size_t size, MeProfile& out, std::stri
     if (get32(bytes + 12) != crc32(bytes, size)) return malformed(error, "profile CRC mismatch");
     const uint8_t* payload = bytes + header_bytes;
     if (payload[0] > uint8_t(MePerfMode::Quality30) || payload[1] > uint8_t(MeHudLanguage::INT) ||
-        payload[6] > uint8_t(MeChapter::SP01)) return malformed(error, "bad enum value");
+        payload[6] > uint8_t(MeChapter::SP01b)) return malformed(error, "bad enum value");
     if (payload[2] < 5 || payload[2] > 20) return malformed(error, "bad sensitivity byte");
     if (payload[3] & ~flags_mask) return malformed(error, "unknown profile flags");
     if (payload[4] > 100 || payload[4] % 10) return malformed(error, "bad volume byte");

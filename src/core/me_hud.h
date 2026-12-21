@@ -16,7 +16,7 @@ enum class MeHudMenu { None, Pause, Main, Objectives, Options, Complete };
 enum class MeHudKey { Up, Down, Left, Right, Cross, Circle, Start, Select };
 enum class MeHudAction {
     None, Pause, Resume, LastCheckpoint, Restart, Language, QuitToMenu, StartSP00, StartSP01, Objectives,
-    Continue, Options, PerformanceMode, OptionChanged
+    Continue, Options, PerformanceMode, OptionChanged, StartSP01b
 };
 
 struct MeHudState {
@@ -75,7 +75,7 @@ public:
     bool caption(const std::string& key, uint32_t duration_ms);
     void stop_subtitles();
     void tick(uint32_t elapsed_ms);
-    void main_menu(bool sp01_available);
+    void main_menu(bool sp01_available, bool flight_available = false);
     // ActiveMovementChallenge is a script enum, not a completion counter.
     void tutorial_challenge_started(uint8_t challenge);
     void tutorial_move_changed(uint8_t challenge, uint8_t move);
@@ -125,7 +125,7 @@ private:
     MeHudState state_;
     Catalog catalogs_[2];
     std::string prompt_key_, subtitle_key_;
-    bool sp01_ = false, caption_ = false;
+    bool sp01_ = false, flight_ = false, caption_ = false;
     bool resume_only_ = false;
     bool checkpoint_available_ = false;
     bool tutorial_progress_dirty_ = false;
