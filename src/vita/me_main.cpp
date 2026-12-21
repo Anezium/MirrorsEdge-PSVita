@@ -411,8 +411,13 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter, b
     if (!first_view_pending) {
         options.me_geometry = initial.join(file, "boot", startup_path);
         options.me_prefetch_geometry = [&] { next.start(file, next_path, false); };
-        if (!next_path.empty() && next_path != startup_path)
-            options.me_next_textures = amr::vita::TexturePack::scene_path(next_path);
+        if (!next_path.empty() && next_path != startup_path) {
+            const auto dir = session.zone_texture_dir(2);
+            if (!dir.empty()) {
+                textures.set_next_texture_dir(dir);
+                options.me_next_textures = amr::vita::TexturePack::scene_path(next_path);
+            }
+        }
     }
     options.me_exit_action = exit_action;
     options.far_clip = 1000000.f;

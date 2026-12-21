@@ -2,6 +2,9 @@
 #include "temp_dir.h"
 #include "vita/texture_pack.h"
 #include "vita/scene_file.h"
+#include "core/cache_hash.h"
+#include "core/texture.h"
+#include "../../tools/me_scene_writer.h"
 
 #include <algorithm>
 #include <fstream>
@@ -134,11 +137,17 @@ TEST(me_texture_pack_zone_generation_and_fallback) {
     CHECK(!current());
     CHECK(TexturePack::write_generation(path + ".gen", generation, pack.index_checksum));
     CHECK(current());
+    CHECK(TexturePack::write_generation(stamp, generation,
+                                       TexturePack::key(&generation, sizeof generation) ^ 1));
+    CHECK(!current());
+    publish();
+    CHECK(current());
     std::ofstream(stamp, std::ios::app).put('x');
     CHECK(!current());
     sizes.erase(fx.names[0]);
     CHECK(!pack.matches_sources(fx.names, sizes));
     const auto& shared = pack.spans[0];
+    CHECK(!TextureSpan{}.reusable(0, 0));
     CHECK(shared.reusable(shared.identity, shared.bytes));
     CHECK(!shared.reusable(shared.identity ^ 1, shared.bytes));
     CHECK(!shared.reusable(shared.identity, shared.bytes + 1));
@@ -154,6 +163,89 @@ TEST(me_texture_pack_zone_generation_and_fallback) {
 // The CLI is compiled into test_me_scene.cpp. Its readback compares both
 // decoded spans and each ordered entry to an independent loose-file read.
 int me_pack_textures_cli_for_test(int, char**);
+
+TEST(me_texture_pack_shared_cli_and_generation_replacement) {
+    namespace fs = std::filesystem;
+    amrtest::TempDir tmp{"me-pack-cli-XXXXXX"};
+    const fs::path root(tmp.path), catalog = root / "textures", output = root / "out";
+    fs::create_directory(catalog);
+    std::string why;
+    auto image = [&](uint8_t value) {
+        amr::TextureData data;
+        data.width = data.height = 4;
+        data.format = amr::TextureFormat::RGB9E5;
+        auto& mip = data.mips.emplace_back();
+        mip.width = mip.height = 4;
+        mip.data.assign(64, value);
+        const auto source = root / "source.vtex";
+        CHECK(amr::write_vita_texture(data, source.string(), &why));
+        amr::Sha256Digest digest{};
+        uint64_t bytes = 0;
+        CHECK(amr::sha256_file(source.string(), &bytes, &digest));
+        const auto name = amr::sha256_hex(digest) + ".vtex";
+        fs::rename(source, catalog / name);
+        return name;
+    };
+    const auto shared = image(42);
+    auto scene = [&](const char* zone, std::vector<std::string> names) {
+        const auto dir = root / zone / "scene";
+        fs::create_directories(dir);
+        SceneData s;
+        s.flags = kScene16BitLocalIndices | kSceneBakedIrradiance | kSceneDistinctMaterials;
+        s.vertices.resize(3);
+        s.indices = {0, 1, 2};
+        s.draws = {{-1, 0, 3, 0, 3, 0}, {-1, 0, 3, 0, 3, 1}};
+        s.materials = {{0, 0, "Day"}, {1, 0, "Dawn"}};
+        s.textures = std::move(names);
+        const auto path = dir / "map.vsc";
+        amr::me::write_scene(path, s);
+        return path.string();
+    };
+    const auto first = scene("A", {shared, image(11)});
+    const auto second = scene("B", {image(22), shared});
+    const auto src = catalog.string(), dst = output.string();
+    auto run = [](std::vector<std::string> args) {
+        char program[] = "me_pack_textures";
+        std::vector<char*> argv{program};
+        for (auto& arg : args) argv.push_back(arg.data());
+        return me_pack_textures_cli_for_test(int(argv.size()), argv.data());
+    };
+    CHECK(run({"--shared", "", first}) != 0);
+    CHECK(run({"--shared", src, "--output", "", first}) != 0);
+    CHECK(run({"--unknown", first}) != 0);
+    CHECK(run({"--shared", src, first, "--unknown"}) != 0);
+    const auto a = (output / "A/scene/textures.vtp").string();
+    const auto b = (output / "B/scene/textures.vtp").string();
+    const auto stamps = (output / "textures").string();
+    CHECK_EQ(run({"--shared", src, "--output", dst, first}), 0);
+    TexturePack standalone, left, right;
+    CHECK(standalone.open(a, why) && standalone.current_generation(a, stamps));
+    CHECK_EQ(standalone.spans[0].bytes, 0u);
+    CHECK_EQ(standalone.spans[1].bytes, 128u);
+    CHECK_EQ(run({"--shared", src, "--output", dst, first, second}), 0);
+    CHECK(!standalone.current_generation(a, stamps));
+    CHECK(left.open(a, why) && left.current_generation(a, stamps));
+    CHECK(right.open(b, why) && right.current_generation(b, stamps));
+    CHECK_EQ(left.spans[0].bytes, 64u);
+    CHECK(right.spans[0].reusable(left.spans[0].identity, left.spans[0].bytes));
+    CHECK_EQ(left.spans[1].bytes, 64u);
+    CHECK_EQ(right.spans[1].bytes, 64u);
+    CHECK(!fs::exists(catalog / "textures.gen"));
+    CHECK(!fs::exists(root / "A/scene/textures.vtp"));
+    // A directory cannot be replaced by a generation file. Close and
+    // remove the temporary file even when the final rename fails.
+    CHECK(!TexturePack::write_generation(dst, 1, 2));
+    CHECK(!fs::exists(dst + ".tmp"));
+    std::fstream file(catalog / shared, std::ios::in | std::ios::out | std::ios::binary);
+    file.seekg(-1, std::ios::end);
+    const int last = file.get();
+    CHECK(last != EOF);
+    file.seekp(-1, std::ios::end);
+    file.put(char(last ^ 1));
+    file.close();
+    CHECK(run({"--shared", src, "--output", dst, first, second}) != 0);
+    CHECK(left.current_generation(a, stamps));
+}
 
 TEST(me_texture_pack_flight_shared_catalog) {
     const auto* stage = std::getenv("ME_FLIGHT_STAGE");

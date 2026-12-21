@@ -197,14 +197,20 @@ struct Cook {
 int main(int argc, char** argv) try {
     fs::path catalog, output;
     int pos = 1;
-    if (argc >= 4 && std::string(argv[pos]) == "--shared") {
-        catalog = argv[pos + 1];
-        pos += 2;
-        if (argc >= 6 && std::string(argv[pos]) == "--output") {
-            output = argv[pos + 1];
-            pos += 2;
-        }
+    auto option = [](const std::string& arg) { return arg.rfind("--", 0) == 0; };
+    auto directory = [&](const char* flag) {
+        ++pos;
+        if (pos >= argc || !argv[pos][0] || option(argv[pos]))
+            throw std::runtime_error(std::string("missing directory for ") + flag);
+        return fs::path(argv[pos++]);
+    };
+    if (pos < argc && std::string(argv[pos]) == "--shared") {
+        catalog = directory("--shared");
+        if (pos < argc && std::string(argv[pos]) == "--output")
+            output = directory("--output");
     }
+    for (int i = pos; i < argc; ++i)
+        if (option(argv[i])) throw std::runtime_error(std::string("unexpected option ") + argv[i]);
     if (argc - pos < 1 || argc - pos > 2)
         throw std::runtime_error("usage: me_pack_textures [--shared textures [--output root]] first.vsc [next.vsc]");
     const uint64_t generation = catalog.empty() ? 0 : catalog_generation(catalog);

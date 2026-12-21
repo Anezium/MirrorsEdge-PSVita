@@ -17,6 +17,8 @@ bool SceneTextureStream::start(const std::string& path) {
     TexturePack index;
     std::string why;
     if (!index.open(path, why)) return false;
+    if (!next_texture_dir_.empty() && path != next_texture_dir_ + "/textures.vtp" &&
+        !index.current_generation(path, next_texture_dir_)) return false;
     const auto& src = index.spans[TexturePack::kLocal];
     // Pull only this zone's compressed bytes. The game/sound heap, display
     // and current GXM resources already exist. Leave room for other workers.

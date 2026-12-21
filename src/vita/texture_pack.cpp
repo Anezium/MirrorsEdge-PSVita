@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#ifndef __vita__
+#include <filesystem>
+#endif
 #include <memory>
 #include <utility>
 #include "core/cache_hash.h"
@@ -108,6 +111,7 @@ struct Generation {
                std::fgetc(file.get()) == EOF && !std::ferror(file.get());
     }
 };
+static_assert(sizeof(Generation) == 16);
 
 }  // namespace
 
@@ -137,8 +141,16 @@ bool TexturePack::write_generation(const std::string& path, uint64_t generation,
     Generation record{generation, index};
     const std::string tmp = path + ".tmp";
     File f(std::fopen(tmp.c_str(), "wb"));
-    return f && std::fwrite(&record, sizeof record, 1, f.get()) == 1 &&
-           !std::fclose(f.release()) && !std::rename(tmp.c_str(), path.c_str());
+    if (!f) return false;
+    const bool written = std::fwrite(&record, sizeof record, 1, f.get()) == 1;
+    const bool closed = std::fclose(f.release()) == 0;
+    if (written && closed) {
+        std::error_code ec;
+        std::filesystem::rename(tmp, path, ec);
+        if (!ec) return true;
+    }
+    std::remove(tmp.c_str());
+    return false;
 }
 #endif
 

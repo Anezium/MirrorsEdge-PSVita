@@ -20,6 +20,9 @@ public:
     // Set by the chapter before creating each scene renderer.
     std::string pack_path;
 
+    // Prefetch must validate against the destination zone's loose catalog.
+    void set_next_texture_dir(const std::string& dir) { next_texture_dir_ = dir; }
+
     // Start from the first zone once gameplay resources have been allocated.
     // Leaving early only waits for the current I/O slice.
     bool start(const std::string& path);
@@ -40,7 +43,7 @@ private:
     size_t shared_bytes_ = 0;
     SceUID thread_ = -1, buffer_ = -1;
     std::atomic<bool> cancel_{false};
-    std::string path_;
+    std::string path_, next_texture_dir_;
     void* data_ = nullptr;
     uint64_t identity_ = 0;
     size_t stored_ = 0, filled_ = 0;
