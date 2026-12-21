@@ -416,6 +416,107 @@ TEST(lod_stream_real_scene_camera_turns) {
     }
 }
 
+TEST(lod_stream_keeps_tower_shaft_but_culls_isolated_prop) {
+    // All share a material. A whole BVH subtree of tiny panels can fit
+    // below the micro threshold even though the tower fills the view.
+    SceneLods lods;
+    lods.groups = {0};
+    lods.indices = {0, 1, 2};
+    for (int j = 0; j < 66; ++j) {
+        auto& c = lods.clusters.emplace_back();
+        c.draw = j == 65 ? 1 : 0;
+        const float z = j == 65 ? 0.f : (j - 32) * 200.f;
+        const float width = j == 64 ? 800.f : 20.f;
+        c.bounds = {{20000, -width, z}, {20020, width, z+200}};
+        c.count[0] = c.count[1] = c.count[2] = 3;
+        c.error[1] = c.error[2] = 1000.f;
+    }
+    lods.clusters[32].count[2] = 0; // coarsest nonempty level is LOD1
+    SceneLodOptions opt;
+    opt.cull_pixels = 14.f;
+    std::vector<uint32_t> gpu(66*3);
+    SceneLodStream stream;
+    CHECK(stream.reset(lods, {SceneDraw{}, SceneDraw{}}, nullptr, opt, gpu.data(), gpu.size()*4));
+    Camera cam;
+    cam.zfar = 1e6f;
+    for (float yaw : {0.f, 3.14f, 0.f}) {
+        cam.yaw = yaw;
+        stream.select(cam, 960, 960.f/544.f, 0);
+        stream.upload();
+        for (size_t j = 0; j < 64; ++j)
+            CHECK_EQ(stream.applied()[j], yaw ? -1 : j == 32 ? 1 : 2);
+        CHECK_EQ(stream.applied()[64], yaw ? -1 : 0);
+        CHECK_EQ(stream.applied()[65], -1);
+    }
+    cam.x = -200000;
+    stream.select(cam, 960, 960.f/544.f, 0);
+    CHECK_EQ(stream.selection()[0], -1);
+}
+
+TEST(lod_stream_flight_tower_scanlines) {
+    const char* dir = std::getenv("ME_FLIGHT_STAGE");
+    if (!dir) return;
+    const auto path = std::string(dir) + "/E0/scene/Escape_p.vsc";
+    SceneData scene;
+    SceneLods lods;
+    std::string error;
+    if (!load_scene_file(path, &scene, &error) ||
+        !load_scene_lods(path + ".vsl", path, scene, &lods, &error)) {
+        CHECK(false);
+        return;
+    }
+    Camera cam{18328,-8336,12906,2.337f,.440f,1.0311f,10,1e6f};
+    constexpr float aspect = 960.f/544.f;
+    float m[16];
+    camera_view_projection(cam, aspect, m);
+    SceneLodOptions opt;
+    opt.index16 = true;
+    opt.cull_pixels = 14.f;
+    std::vector<uint16_t> gpu(scene.indices.size());
+    std::vector<float> centers(scene.draws.size()*3);
+    for (bool reenter : {false, true}) {
+        SceneLodStream stream;
+        CHECK(stream.reset(lods, scene.draws, &centers, opt, gpu.data(), gpu.size()*2));
+        // Seed visible history at high resolution for the 14 px path.
+        // Cold leaves use the 16.8 px re-entry threshold.
+        if (!reenter) stream.select(cam, 96000, aspect, 1.45f);
+        stream.select(cam, 960, aspect, 1.45f);
+        stream.upload(SIZE_MAX);
+        CHECK(stream.selection() == stream.applied());
+        std::array<bool, 18> covered{};
+        unsigned clusters = 0;
+        for (size_t i = 0; i < lods.clusters.size(); ++i) {
+            const auto& c = lods.clusters[i];
+            if (c.draw < 57 || c.draw > 61) continue;
+            ++clusters;
+            const int l = stream.applied()[i];
+            if (l < 0) continue;
+            for (unsigned j = 0; j < c.count[l]; j += 3) {
+                float x[3], y[3];
+                for (int k = 0; k < 3; ++k) {
+                    const auto& v = scene.vertices[lods.indices[c.first[l] + j + k]];
+                    auto clip = [&](int a) { return v.x*m[a]+v.y*m[a+4]+v.z*m[a+8]+m[a+12]; };
+                    x[k] = 480.f * (1.f + clip(0)/clip(3));
+                    y[k] = 272.f * (1.f - clip(1)/clip(3));
+                }
+                for (size_t row = 0; row < covered.size(); ++row) {
+                    const float scan = 259.f + row;
+                    float left = 960, right = 0;
+                    for (int a = 0, b = 2; a < 3; b = a++) {
+                        if ((y[a] > scan) == (y[b] > scan)) continue;
+                        const float hit = x[a] + (x[b]-x[a])*(scan-y[a])/(y[b]-y[a]);
+                        left = std::min(left, hit);
+                        right = std::max(right, hit);
+                    }
+                    if (right > left) covered[row] = true;
+                }
+            }
+        }
+        CHECK_EQ(clusters, 347u);
+        CHECK_EQ(std::count(covered.begin(), covered.end(), false), 0);
+    }
+}
+
 TEST(lod_stream_moving_frustum_matches_flat_plan) {
     // The flat planner tests every cluster against all six planes. Exercise
     // deep, partially visible branches and revisit them after camera cuts.
