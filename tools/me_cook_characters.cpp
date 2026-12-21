@@ -893,7 +893,7 @@ void cook_cast(const fs::path& data, const fs::path& zone, const fs::path& outpu
                 return file + '\t' + std::to_string(apt::property(node, "Rate").as<float>(PropKind::Float));
             }
         }
-        // Four retail flags name a clip that none of their sets holds. The
+        // Many retail flags name a clip that none of their sets holds. The
         // PC game leaves them in the bind pose.
         cook.report << "  " << actor->path() << ": no sequence " << names().str(name) << " in its sets\n";
         return std::string("\t1");
