@@ -56,6 +56,8 @@ public:
     // "Loaded and Visible" (and "Beginning of Level") outputs.
     void level_start();
     void start_level(Object* level, bool beginning);
+    // Finish pending publications outside the current sequence walk.
+    void flush_level_streaming();
     // One frame: output-link impulses, then the active latent ops.
     void tick(float dt);
     // Adds the Engine.Sequence objects of a level package loaded after
@@ -119,8 +121,9 @@ public:
     // The player context button's engine step: the pawn's CurrentContextActor
     // end-of-action fires its SeqEvent_ContextActionActivated events. Used by
     // the route when the cooked ContextActor.StartContextAction returns early;
-    // returns the number of events fired.
+    // returns the number of events fired. ME uses TriggerInteracted instead.
     int player_use(Object* pawn, Object* instigator);
+    void signal_scripted_move(Object* op, int output);
     bool activate_output_link(Object* op, int output_index);
     bool activate_named_output_link(Object* op, const std::string& link_desc);
     // Send a named Kismet remote from an authored non-Kismet action.
@@ -217,6 +220,7 @@ private:
         float delay = 0.f;
         bool started = false;
         int activated_frame = 0;
+        bool move_signalled = false;
     };
 
     void bind();
@@ -335,6 +339,12 @@ private:
     bool deliver_event(Object* event, Object* originator, Object* instigator,
                        const std::vector<int>* output_indices);
     Class* interp_class_ = nullptr;
+    bool ticking_ = false;
+    bool flush_requested_ = false;
+    bool flushing_ = false;
+    Class* td_used_class_ = nullptr;
+    Class* td_touch_class_ = nullptr;
+    Class* into_cutscene_class_ = nullptr;
     Class* touch_class_ = nullptr;
     Class* controller_class_ = nullptr;
     Class* death_event_class_ = nullptr;
