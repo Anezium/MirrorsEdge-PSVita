@@ -171,6 +171,11 @@ public:
                       std::string* error);
     // Streaming packages contain instances only; field/code packages cannot be unloaded.
     bool can_unload_package(const std::string& name) const;
+    // Lifetime holds can protect instance-only assets without turning them
+    // into field providers for collision identity.
+    bool package_has_metadata_dependency(size_t package_index) const {
+        return links_[package_index].metadata_dependency;
+    }
     bool unload_package(const std::string& name, const std::unordered_set<Object*>& removed);
 
     // Opt-in level lifetime. packages() still owns the original backing and
@@ -210,7 +215,7 @@ public:
         return links_[package_index].exports;
     }
     bool package_has_fields(size_t package_index) const {
-        return links_[package_index].has_fields || links_[package_index].metadata_dependency;
+        return links_[package_index].has_fields;
     }
     // Lowest live linker slot among exports of this class (or a subclass)
     // with the given outer, including exports whose outer is an import.

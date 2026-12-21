@@ -269,8 +269,8 @@ void PathIndex::add(const std::string& path, Object* object) {
 
 void PathIndex::restore(const std::string& path, Object* object, Object* before) {
     add(path, object);
-    if (!before) return;
     auto& e = entries_[slots_[find_slot(path, path_hash(path))] - 1];
+    if (!before || e.count < 2) return;
     auto* last = e.more + e.count - 1;
     std::rotate(std::find(e.more, last, before), last, last + 1);
 }
@@ -1569,7 +1569,6 @@ bool field_split(const Linker& lk, const Package& package, Linker::FieldDetach& 
             }
         }
         if (o->package == &package) split.pinned.insert(o);
-        else if (dependencies && o->package) dependencies->insert(o->package);
         work.push_back(o);
     };
     for (auto* o : lk.objects()) {
@@ -1582,7 +1581,7 @@ bool field_split(const Linker& lk, const Package& package, Linker::FieldDetach& 
             pin(o);
         }
         // Default subobjects need not occur in the tagged property list.
-        for (auto* owner = o->outer; owner && owner->kind == ObjKind::Object; owner = owner->outer) {
+        for (auto* owner = o; owner && owner->kind == ObjKind::Object; owner = owner->outer) {
             if (owner->flags & RF_ClassDefaultObject) {
                 pin(o);
                 break;
@@ -1601,6 +1600,26 @@ bool field_split(const Linker& lk, const Package& package, Linker::FieldDetach& 
     }
     for (Object* o : lk.objects())
         if (o && o->package == &package && !seen[o->id]) split.removable.insert(o);
+
+    // The global walk above protects incoming references to this package.
+    // Only outgoing edges of its actual pins justify holding other packages.
+    // Follow the same validated graph, including transitive foreign edges.
+    if (dependencies) {
+        std::fill(seen.begin(), seen.end(), 0);
+        auto hold = [&](Object* o) {
+            if (!o || seen[o->id]) return;
+            seen[o->id] = 1;
+            if (o->package && o->package != &package) dependencies->insert(o->package);
+            work.push_back(o);
+        };
+        for (auto* o : split.pinned) hold(o);
+        while (!work.empty()) {
+            auto* o = work.back();
+            work.pop_back();
+            if (!visit_metadata(lk, o, hold))
+                return detach_error(error, "invalid dependency bytecode: " + o->path());
+        }
+    }
     return true;
 }
 
@@ -1608,19 +1627,23 @@ bool receipt(const Package& p, uint64_t& value) {
     CacheHash hash;
     if (!p.bytes().empty()) {
         hash.update(p.bytes().data(), p.bytes().size());
-    } else if (!p.released()) {
-        // Hash the handle supplying the bodies, even if the directory entry
-        // was replaced after open. Keep the read buffer off the Vita stack.
+    } else {
+        // Prefer the handle supplying the bodies. A released package needs a
+        // temporary handle. Both paths keep the read buffer off the Vita stack.
+        std::unique_ptr<PackageFile> reopened;
+        if (p.released()) {
+            reopened = PackageFile::open(p.source_path(), nullptr);
+            if (!reopened || reopened->size() != p.file_size()) return false;
+        }
         std::vector<uint8_t> buffer(64 * 1024);
         for (uint64_t offset = 0; offset < p.file_size(); ) {
             const auto count = size_t(std::min<uint64_t>(buffer.size(), p.file_size() - offset));
-            if (!p.read_range(offset, buffer.data(), count)) return false;
+            const bool read = reopened ? reopened->read(offset, buffer.data(), count)
+                                       : p.read_range(offset, buffer.data(), count);
+            if (!read) return false;
             hash.update(buffer.data(), count);
             offset += count;
         }
-    } else {
-        uint64_t size = 0;
-        return cache_hash_file(p.source_path(), &size, &value) && size == p.file_size();
     }
     value = hash.digest();
     return true;
@@ -1836,8 +1859,29 @@ bool Linker::relink_detached_package(std::unique_ptr<Package> incoming, uint64_t
         by_path_.restore(path, o, before);
         published.insert(o);
     };
-    for (size_t i = 0; i < link.exports.size(); ++i)
-        if (link.exports[i] && pkg->exports()[i].outer >= 0) publish(link.exports[i]);
+    // A positive outer can itself descend from an import. Publish only
+    // complete local paths first, so forced aliases can resolve as outers.
+    std::vector<Object*> external;
+    for (size_t i = 0; i < link.exports.size(); ++i) {
+        auto* o = link.exports[i];
+        if (!o) continue;
+        int32_t outer = pkg->exports()[i].outer;
+        for (int depth = 1; outer > 0; ++depth) {
+            if (depth >= 64) return rollback("invalid export outer chain");
+            outer = pkg->exports()[size_t(outer - 1)].outer;
+        }
+        if (outer < 0) external.push_back(o);
+        else publish(o);
+    }
+    for (auto* o : external) {
+        const auto i = size_t(o->export_index);
+        const auto outer = pkg->exports()[i].outer;
+        if (held[i] || outer >= 0) continue;
+        const auto key = pkg->path_of(outer);
+        o->outer = find_import(*pkg, pkg->imports()[size_t(-(outer + 1))], key);
+        if (!o->outer) return rollback("unresolved import outer " + key);
+    }
+    for (auto* o : external) publish(o);
     for (size_t i = 0; i < link.imports.size(); ++i) {
         const auto key = pkg->path_of(-int32_t(i) - 1);
         link.imports[i] = find_import(*pkg, pkg->imports()[i], key);
@@ -1846,12 +1890,7 @@ bool Linker::relink_detached_package(std::unique_ptr<Package> incoming, uint64_t
     for (size_t i = 0; i < link.exports.size(); ++i) {
         auto* o = link.exports[i];
         const auto& ex = pkg->exports()[i];
-        if (!o) continue;
-        if (ex.outer < 0) {
-            if (!held[i]) o->outer = resolve(pkg, ex.outer);
-            publish(o);
-        }
-        if (held[i]) continue;
+        if (!o || held[i]) continue;
         auto* cls = resolve(pkg, ex.class_index);
         if (!cls || cls->kind != ObjKind::Class) return rollback("invalid class for " + o->path());
         o->cls = static_cast<Class*>(cls);
@@ -1868,6 +1907,7 @@ bool Linker::relink_detached_package(std::unique_ptr<Package> incoming, uint64_t
     pkg->bytes_ = std::move(incoming->bytes_);
     pkg->retained_native_exports_.merge(incoming->retained_native_exports_);
     pkg->source_path_ = incoming->source_path_;
+    pkg->io_error_.clear();
     pkg->released_ = false;
     pkg->reread_bytes_ = 0;
     pkg->release_bodies();
@@ -1893,7 +1933,7 @@ bool Linker::relink_detached_package(std::unique_ptr<Package> incoming, uint64_t
 
 bool Linker::can_unload_package(const std::string& name) const {
     for (size_t i = 0; i < packages_.size(); ++i)
-        if (links_[i].metadata_dependency && packages_[i]->name() == name) return false;
+        if (package_has_metadata_dependency(i) && packages_[i]->name() == name) return false;
     bool found = false;
     for (Object* o : objects_) {
         if (!o || !o->package || o->package->name() != name) continue;

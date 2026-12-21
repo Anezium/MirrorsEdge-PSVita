@@ -17,6 +17,7 @@
 #endif
 
 #include "core/animtree.h"
+#include "core/level_collision.h"
 #include "core/me_sp01.h"
 #include "core/native_retention.h"
 #include "core/streaming.h"
@@ -24,6 +25,22 @@
 #include "player_fixture.h"
 
 using namespace amr;
+
+TEST(unload_keys_keeps_childless_defaults_without_a_class_backlink) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    auto* level = f.lk.find_class("Chapter1_L1_P.Level");
+    CHECK(level && level->cdo && (level->cdo->flags & RF_ClassDefaultObject));
+    if (!level || !level->cdo) return;
+    auto* defaults = level->cdo;
+    level->cdo = nullptr;
+    Linker::FieldDetach split;
+    std::string why;
+    CHECK(f.lk.preflight_field_detach(level->package->name(), split, &why));
+    CHECK(split.pinned.count(defaults) && !split.removable.count(defaults));
+    level->cdo = defaults;
+}
 
 TEST(unload_keys_rejects_required_actor_before_mutation) {
     Fixture f;
@@ -86,7 +103,8 @@ TEST(unload_keys_retail_field_lifetime) {
         return;
     }
     struct Case { const char* chapter; int zone; const char* name; size_t fields, held, removed; int cycles; };
-    for (auto c : {Case{"SP01b", 3, "Escape_Off-R1_Spt", 2, 663, 5536, 50},
+    for (auto c : {Case{"SP01b", 3, "Escape_Off_Spt", 2, 663, 13543, 1},
+                   Case{"SP01b", 3, "Escape_Off-R1_Spt", 2, 663, 5536, 50},
                    Case{"SP01b", 2, "Escape_Off_Spt", 2, 663, 13543, 1},
                    Case{"SP02", 0, "Stormdrain_All_SPT", 105, 1403, 8305, 1},
                    Case{"SP01a", 0, "Edge_Pt2_Spt", 9, 972, 10333, 1}}) {
@@ -111,19 +129,55 @@ TEST(unload_keys_retail_field_lifetime) {
         const auto actor_class = lk.find_class("Engine.Actor");
         const auto level_class = lk.find_class("Engine.Level");
         auto* first = lk.resolve(pkg, 1);
-        auto* first_provider = lk.find(first->path());
-        Object* alternate = nullptr;
-        for (auto* o : lk.objects()) {
-            if (o && o->package != pkg && o->kind == ObjKind::Class && o->name == first->name &&
-                o->path() == first->path()) {
-                alternate = o;
-                break;
+        auto package_slot = [&](const std::string& name) {
+            for (size_t i = 0; i < packages; ++i)
+                if (lk.packages()[i]->name() == name) return i;
+            throw std::runtime_error("missing package " + name);
+        };
+        // The weapon class also exists in an earlier boot provider. Use a
+        // pinned muzzle flash whose first provider really is the Office map.
+        const bool office = pkg->name() == "Escape_Off_Spt";
+        const char* effect = "FX_WeaponEffects.Effects.PS_FX_MuzzleFlash1p_4Spread_01";
+        Object* original = nullptr;
+        Object* fallback = nullptr;
+        if (office) {
+            original = lk.find(effect);
+            CHECK(original && original->package == pkg && split.pinned.count(original));
+            if (c.zone == 3) {
+                const auto bridge = package_slot("Escape_Off-R1_Spt");
+                CHECK(bridge > package_slot(c.name));
+                for (auto* o : lk.package_exports(bridge))
+                    if (o && o->path() == effect) fallback = o;
+                CHECK(fallback && fallback != original);
             }
         }
-        if (c.cycles > 1) CHECK(alternate);
+        const bool has_fx = levels.front() != "Edge_p";
+        const std::string fx = "FX_TextureGeneric";
+        const auto fx_slot = has_fx ? package_slot(fx) : packages;
+        LevelCollisionSourceHashes hashes;
+        auto collision_key = [&]() {
+            LevelCollisionIdentity identity;
+            if (!level_collision_identity(lk, levels.front(), {}, &identity, &why, &hashes, 3))
+                throw std::runtime_error(why);
+            CHECK(std::find(identity.sources.begin(), identity.sources.end(), fx) == identity.sources.end());
+            return identity.key;
+        };
+        const auto initial_key = collision_key();
+        if (has_fx) {
+            CHECK(!lk.package_has_fields(fx_slot) && !lk.package_has_metadata_dependency(fx_slot));
+            CHECK(lk.can_unload_package(fx));
+        }
+        auto check_holds = [&]() {
+            if (has_fx) {
+                CHECK(!lk.package_has_fields(fx_slot) && lk.package_has_metadata_dependency(fx_slot));
+                CHECK(!lk.can_unload_package(fx));
+            }
+            if (fallback) CHECK(!lk.package_has_metadata_dependency(package_slot("Escape_Off-R1_Spt")));
+        };
         CHECK(pkg->retain_native_export(0, &why));
         const auto retained = pkg->retained_native_export_bytes(0);
         CHECK(retained > 0);
+        if (office && c.zone == 2) pkg->release_bytes();  // receipt must reopen the source
         std::vector<std::pair<uint32_t, Object*>> pinned;
         for (auto* o : split.pinned) pinned.emplace_back(o->id, o);
         std::vector<int32_t> collected;
@@ -163,7 +217,9 @@ TEST(unload_keys_retail_field_lifetime) {
             if (!lk.collect_detached_package(world, c.name, &why)) throw std::runtime_error(why);
             CHECK_EQ(lk.binding_revision(), revision + 1);
             CHECK(lk.package_detached(c.name) && pkg->released());
-            CHECK(lk.find_class(first->path()) == alternate);
+            if (office) CHECK(lk.find(effect) == fallback);
+            check_holds();
+            if (!cycle) CHECK(collision_key() == initial_key);
             CHECK_EQ(pkg->retained_native_export_bytes(0), retained);
             CHECK_EQ(world.actors().size(), actors - members.size());
             for (auto index : collected) CHECK(!lk.resolve(pkg, index));
@@ -214,7 +270,9 @@ TEST(unload_keys_retail_field_lifetime) {
             CHECK_EQ(lk.objects().size(), slots);
             CHECK_EQ(table.size(), c.held + c.removed);
             CHECK(!lk.package_detached(c.name) && pkg->name_map().data() == name_map);
-            CHECK(lk.find(first->path()) == first_provider);
+            if (office) CHECK(lk.find(effect) == original);
+            check_holds();
+            if (!cycle) CHECK(collision_key() == initial_key);
             check_imports(lk, true);
             Object* level = nullptr;
             for (size_t i = 0; i < table.size(); ++i) {
