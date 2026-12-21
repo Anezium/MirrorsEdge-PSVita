@@ -28,6 +28,7 @@
 #include "linker.h"
 #include "objects.h"
 #include "package.h"
+#include "particle_source.h"
 #include "player.h"
 #include "props.h"
 #include "world.h"
@@ -2292,7 +2293,11 @@ uint32_t AudioRuntime::start_cue(Object* cue, Object* owner, Object* component, 
     // Match the component gate in sub_824A8A38, not the node's bSpatialize:
     // a 2D/no-target request and an explicitly suppressed component bypass
     // distance evaluation; a non-panned but located node still attenuates.
-    const bool allow_spatialization = location && (!component || obj_bool(component, "bAllowSpatialization", true));
+    // The Edge intro targets the player pawn. Its stereo score must retain
+    // the authored balance as the cutscene camera moves past the pawn.
+    const bool score = lk_.profile() == GameProfile::MirrorsEdge && entry->info.sound_class == "Music";
+    const bool allow_spatialization = !score && location &&
+                                      (!component || obj_bool(component, "bAllowSpatialization", true));
     audio_plan_allow_spatialization(&plan, allow_spatialization);
     if (options_.level_trace)
         trace_line(std::string("level policy cue=") + cue_label(cue) + " allow_spatial=" +
@@ -2709,6 +2714,13 @@ void AudioRuntime::preload_optional_cues(std::set<std::string> labels) {
         if (auto* cue = resumed_music_track(lk_, world_)) labels.insert(cue_label(cue));
     if (mixer_.bank_) {
         std::vector<std::string> keys;
+        // Edge_Start fires both of these on the second tick. Include the
+        // initial burst in the roof warm plan, leaving room for checkpoint
+        // variants under the same cap when Continue bypasses the opening.
+        if (!level_music_checked_ && labels.count("Edge_SB01_Mus_.A_M_SP01A.Music.ambience_01")) {
+            mixer_.bank_->cue("Edge_Pt1_CS.A_SP01A_Intro.Intro.Intro_Part_01", keys);
+            mixer_.bank_->cue("Edge_Pt1_CS.A_VO_CS01_CUE.Single.A_VO_CS01B_Faith_Cue", keys);
+        }
         for (const auto& label : labels) {
             if (!mixer_.bank_->cue(label, keys)) world_.note_once("optional audio preload missed " + label);
             // Landing intensity depends on the approach and fall speed. Keep
@@ -2797,8 +2809,56 @@ Object* AudioRuntime::actor_play_sound(Object* actor, Object* cue, const Vec3* l
     return nullptr;  // AActor::PlaySound returns nothing in this cook
 }
 
-uint32_t AudioRuntime::play_director_cue(Object* cue, float volume, float pitch) {
-    return start_cue(cue, nullptr, nullptr, nullptr, nullptr, volume, pitch, false, false,
+bool audio_anim_notify(World& world, Object* owner, Object* component, Object* notify, Object* node) {
+    if (!notify || !notify->cls || world.linker().profile() != GameProfile::MirrorsEdge) return false;
+    // UAnimNotify_Footstep::Notify (PC 0xd08570) passes the signed contact
+    // code to the pawn. TdPawn traces the material and resolves hands, feet
+    // and body impacts (including 34, BodyLandRoll) in script.
+    if (apt::is_a(notify, "AnimNotify_Footstep")) {
+        const auto foot = obj_int(notify, "FootDown", 0);
+        if (owner) world.event_parms(owner, "PlayFootStepSound", [&](Function* fn, uint8_t* parms) {
+            if (auto* p = fn->find_prop(names().make("FootDown")); p && p->pk == PropKind::Int)
+                std::memcpy(parms + p->offset, &foot, sizeof foot);
+        });
+        return true;
+    }
+
+    Object* cue = nullptr;
+    if (apt::is_a(notify, "TdAnimNotify_CharacterSound")) {
+        // PC 0x12126c0 -> TdPawn vtable +0x48c (0x12b5e30). Breathing
+        // triggers use paired in/out entries. The remaining slots are single.
+        if (!owner || !world.get_object(owner, "Controller") ||
+            world.get_bool(owner, "bDisableCharacterSounds")) return true;
+        const int trigger = world.get_byte(notify, "TriggerType");
+        const int pairs = world.get_byte(owner, "NoOfBreathingSounds");
+        int index = trigger + pairs;
+        if (trigger < pairs) {
+            const bool alternate = world.get_bool(owner, "bAlternateSound");
+            index = 2 * trigger + !alternate;
+            world.set_bool(owner, "bAlternateSound", !alternate);
+        }
+        cue = apt::property(owner, "CharacterSoundCues").element(index).object();
+    } else if (apt::is_a(notify, "AnimNotify_Sound")) {
+        cue = obj_object(notify, "SoundCue");
+    } else {
+        return false;
+    }
+    auto* audio = audio_instance(world.vm());
+    if (!audio || !cue) return true;
+    if (!component) component = obj_object(node, "SkelComponent");
+    const Name bone = world.get_name(notify, "BoneName");
+    Vec3 location{};
+    const auto* tree = !bone.none() && component ? world.find_animtree_runtime(component) : nullptr;
+    const bool at_bone = tree && tree->bone_transform(bone, 0, &location, nullptr);
+    if (!at_bone && owner) location = world.get_vec(owner, "Location");
+    const bool follow = !at_bone && owner && world.get_bool(notify, "bFollowActor");
+    audio->actor_play_sound(owner, cue, &location, !follow, nullptr);
+    return true;
+}
+
+uint32_t AudioRuntime::play_director_cue(Object* cue, float volume, float pitch, Object* source) {
+    const Vec3 loc = source ? world_.get_vec(source, "Location") : Vec3{};
+    return start_cue(cue, source, nullptr, nullptr, source ? &loc : nullptr, volume, pitch, source != nullptr, false,
                      "Matinee");
 }
 
@@ -3013,7 +3073,7 @@ void AudioRuntime::kismet_play_sound(Object* op) {
     Object* target = targets.empty() ? nullptr : targets.front();
     Vec3 loc{0, 0, 0};
     const Vec3* src = nullptr;
-    if (target) {
+    if (target && (lk_.profile() != GameProfile::MirrorsEdge || !obj_bool(op, "bSuppressSpatialization", false))) {
         loc = world_.get_vec(target, "Location");
         src = &loc;
     }
@@ -3023,8 +3083,25 @@ void AudioRuntime::kismet_play_sound(Object* op) {
     // still fire its own Finished; only the sound is started here.
     Class* latent = lk_.find_class("Engine.SeqAct_Latent");
     const bool own_finished = !(latent && op->is_a(latent));
-    start_cue(cue, target, nullptr, own_finished ? op : nullptr, src, volume, pitch, src != nullptr,
-              false, "SeqAct_PlaySound", op);
+    const auto id = start_cue(cue, target, nullptr, own_finished ? op : nullptr, src, volume,
+                              pitch, src != nullptr, false, "SeqAct_PlaySound", op);
+    if (id && lk_.profile() == GameProfile::MirrorsEdge) {
+        bindings_.at(id).sound_action = op;
+        const float fade = obj_float(op, "FadeInTime", 0.f);
+        if (fade > 0) mixer_.fade_in(id, fade, 1.f);
+    }
+}
+
+void AudioRuntime::kismet_stop_sound(Object* op) {
+    if (!op) return;
+    const float fade = obj_float(op, "FadeOutTime", 0.f);
+    std::vector<uint32_t> ids;
+    for (const auto& item : bindings_)
+        if (item.second.sound_action == op) ids.push_back(item.first);
+    for (auto id : ids) {
+        if (fade > 0) mixer_.fade(id, fade, 0.f);
+        else mixer_.stop(id);
+    }
 }
 
 void AudioRuntime::start_level_music() {
@@ -3346,7 +3423,8 @@ void AudioRuntime::remove_level(const std::unordered_set<Object*>& removed) {
     std::vector<uint32_t> stop;
     for (auto& kv : bindings_) {
         auto& b = kv.second;
-        if (removed.count(b.cue) || removed.count(b.component) || removed.count(b.op) || removed.count(b.owner)) {
+        if (removed.count(b.cue) || removed.count(b.component) || removed.count(b.op) ||
+            removed.count(b.sound_action) || removed.count(b.owner)) {
             b.op = nullptr; // unloading must never fire a stopped output into this sequence
             stop.push_back(kv.first);
         }

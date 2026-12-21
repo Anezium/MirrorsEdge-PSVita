@@ -1228,9 +1228,22 @@ bool Kismet::activate_input(Object* op, int input_index) {
     const bool bink = kismet_class(op->cls).update_kind == KindPlayBink;
     // Already running latent op: queue the input for after the current run.
     Object* seq = sequence_of(op);
+    const bool stop_delay = input_index == 1 && op->cls == delay_class_ &&
+                            lk_.profile() == GameProfile::MirrorsEdge;
     if (auto it = active_ops_.find(seq); it != active_ops_.end()) {
         for (ActiveOp& a : it->second)
             if (a.op == op) {
+                if (stop_delay) {
+                    a.input = input_index;
+                    return true;
+                }
+                // A Stop pulse interrupts the current sound. Queuing this
+                // until Finished can replay the cue when a Matinee ends.
+                if (input_index == 1 && lk_.profile() == GameProfile::MirrorsEdge &&
+                    kismet_class(op->cls).update_kind == KindPlaySound) {
+                    td_play_sound_activated(op, input_index);
+                    return true;
+                }
                 if (input_index == 1 && kismet_class(op->cls).update_kind == KindTdAIPlayAnimation &&
                     world_.get_bool(op, "bStartedAnimation")) {
                     a.input = input_index;
@@ -1250,6 +1263,7 @@ bool Kismet::activate_input(Object* op, int input_index) {
             }
     }
 
+    if (stop_delay) return true; // Stop on an idle delay must not start a fresh countdown.
     populate_variables(op);
     kset_bool(op, KbActive, true);
     if (Property* ac = kprop(op, KActivateCount))
@@ -1570,6 +1584,7 @@ void Kismet::td_play_sound_activated(Object* op, int input_index) {
         // Stop is edge-triggered. The latent update publishes Stopped on the
         // following sequence update; the Stop input itself has no impulse.
         kset_bool(op, KbStopped, true);
+        if (auto* audio = audio_instance(vm_)) audio->kismet_stop_sound(op);
         return;
     }
 
@@ -2340,10 +2355,11 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         log_once("Engine.SeqAct_SetBlockRigidBody",
                  "Kismet SetBlockRigidBody: BlockRigidBody is written; no physics body exists to "
                  "update");
+    } else if ((cls == "Engine.SeqAct_PlaySound" && lk_.profile() == GameProfile::MirrorsEdge) ||
+               cls == "TdGame.SeqAct_TdPlaySound" || cls == "TdGame.SeqAct_TdPlaySoundOnRandomAI") {
+        td_play_sound_activated(op, input_index);
     } else if (cls == "Engine.SeqAct_PlaySound" || cls == "AliceGame.SeqAct_Speak") {
         play_sound();
-    } else if (cls == "TdGame.SeqAct_TdPlaySound" || cls == "TdGame.SeqAct_TdPlaySoundOnRandomAI") {
-        td_play_sound_activated(op, input_index);
     } else if (cls == "Engine.SeqAct_CrossFadeMusicTracks") {
         crossfade_music_activated(op, input_index);
     } else if (cls == "Engine.SeqAct_SetString") {
@@ -2936,6 +2952,12 @@ void Kismet::run_native_update(Object* op, int input, float dt, bool* finished, 
     }
     switch (kismet_class(op->cls).update_kind) {
     case KindDelay: {
+        if (input == 1 && lk_.profile() == GameProfile::MirrorsEdge) {
+            kset_bool(op, KbDelayActive, false);
+            *produced_output = fire_output(op, 1);
+            *finished = true;
+            break;
+        }
         if (!kbool(op, KbDelayActive)) {
             *finished = true;
             break;
@@ -2945,7 +2967,9 @@ void Kismet::run_native_update(Object* op, int input, float dt, bool* finished, 
         if (a) std::memcpy(a, &left, 4);
         if (left <= 0.f) {
             kset_bool(op, KbDelayActive, false);
-            for (int i = 0; i < 2; ++i)
+            // v536 output 1 is Aborted. A completed timer only pulses Finished.
+            const int outputs = lk_.profile() == GameProfile::MirrorsEdge ? 1 : 2;
+            for (int i = 0; i < outputs; ++i)
                 if (fire_output(op, i)) *produced_output = true;
             *finished = true;
         }
@@ -4729,7 +4753,18 @@ void Kismet::populate_variables(Object* op) {
             } else if (dst->pk == PropKind::Float) {
                 if (Property* fv = kprop(v, KFloatValue)) {
                     float f = 0;
-                    std::memcpy(&f, v->props + fv->offset, 4);
+                    if (lk_.profile() == GameProfile::MirrorsEdge &&
+                        v->cls->path() == "Engine.SeqVar_RandomFloat") {
+                        // v536 0xe0cec0 samples and stores FloatValue on
+                        // each read. Its cooked zero is only the initial value.
+                        const float low = world_.get_float(v, "Min");
+                        const float high = world_.get_float(v, "Max");
+                        const float unit = float(core_natives_crt_rand()) * (1.f / 32767.f);
+                        f = low + (high - low) * unit;
+                        float_put(fv, v->props, f);
+                    } else {
+                        std::memcpy(&f, v->props + fv->offset, 4);
+                    }
                     floats.push_back(f);
                 } else {
                     bool ok = false;

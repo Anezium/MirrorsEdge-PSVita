@@ -12,7 +12,9 @@
 #include <vector>
 
 #include "core/audio_data.h"
+#include "core/audio_ring.h"
 #include "core/audio_runtime.h"
+#include "core/kismet.h"
 #include "core/me_runtime.h"
 #include "core/me_sp01.h"
 #include "core/me_world.h"
@@ -384,7 +386,14 @@ TEST(me_audio_sp00_first_course_has_no_cold_wave_variants) {
         CHECK(session.start().error.empty());
         PadSample pad{};
         pad.dt = 1.f / 30;
-        for (int i = 0; i < 90; ++i) session.tick_pad(pad);
+        for (int i = 0; i < 900; ++i) session.tick_pad(pad);
+        int radio = 0;
+        for (const auto& line : audio->trace_lines()) {
+            if (line.find("level cue name=") != 0 || line.find("_Merc_Cue ") == line.npos) continue;
+            CHECK(line.find("A_VO_SP00_Opening_1_1_Merc_Cue ") != line.npos);
+            ++radio;
+        }
+        CHECK_EQ(radio, 1);
         CHECK(audible_music(*audio, "A_M_Menu|RAW.A_M_Menu"));
         CHECK(!audio->checkpoint_music().empty());
         if (lang == "FRA") {
@@ -422,6 +431,179 @@ TEST(me_audio_sp00_first_course_has_no_cold_wave_variants) {
         CHECK_EQ(audio->mixer().stats().voice_steals, 0);
         CHECK_EQ(audio->stats().errors, 0);
     }
+}
+
+TEST(me_audio_sp01_edge_start_stereo_score_and_radio) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_SP01_STAGE");
+    if (!data || !stage) {
+        std::puts("    SKIP: SP01 packages and stage unset");
+        return;
+    }
+    const std::string root(stage);
+    const auto levels = sp01::read_levels(root + "/zone0.levels");
+    for (const std::string lang : {"FRA", "INT"}) {
+        AudioRing<4096> ring;
+        MeRuntime runtime;
+        sp01::boot(runtime, data, root + "/plain", levels, lang);
+        sp01::Session story(runtime);
+        const auto saved = audio_options();
+        AudioRuntimeOptions options;
+        options.asset_dir = root + "/audio/" + lang;
+        options.threaded = options.trace = options.level_trace = true;
+        audio_set_options(options);
+        story.prepare(levels, root);
+        audio_set_options(saved);
+        auto* audio = audio_instance(*runtime.vm);
+        CHECK(audio && audio->ready());
+        if (!audio || !audio->ready()) return;
+        CHECK(story.start().error.empty());
+        CHECK(story.active_checkpoint() == "Edge_Start");
+        audio->set_output_sink([&](const int16_t* pcm, size_t frames) { ring.push(pcm, frames); });
+        PadSample idle{};
+        idle.dt = 1.f / 30;
+        int first = -1, second = -1, last = -1, audible = 0, radio = 0;
+        int16_t block[1600 * 2];
+        for (int frame = 0; frame < 2420; ++frame) {
+            CHECK(story.tick(idle));
+            // Level tracing flushes the output worker at each tick.
+            ring.pop(block, 1600);
+            bool stereo = false;
+            for (const auto& line : audio->trace_lines()) {
+                if (line.find("level cue name=Edge_Pt1_CS.A_SP01A_Intro.Intro.Intro_Part_01 ") == 0) {
+                    CHECK_EQ(first, -1);
+                    first = frame;
+                }
+                if (line.find("level cue name=Edge_Pt1_CS.A_SP01A_Intro.Intro.Intro_Part_02 ") == 0) {
+                    CHECK_EQ(second, -1);
+                    second = frame;
+                }
+                if (line.find("level cue name=") == 0 && line.find("_Merc_Cue ") != line.npos) {
+                    CHECK(line.find("_1_1_1_Merc_Cue ") != line.npos);
+                    CHECK_EQ(frame, 1880);
+                    ++radio;
+                }
+                if (line.find("level voice ") != 0 ||
+                    line.find("asset=Edge_Pt1_CS|A_SP01A_Intro.Intro_RAW.") == line.npos) continue;
+                const bool part1 = line.find(".Intro_1st_Part_05 ") != line.npos;
+                CHECK(part1 || line.find(".Intro_2nd_Part_03 ") != line.npos);
+                CHECK(line.find(part1 ? "graph=0.5625 " : "graph=0.75 ") != line.npos);
+                CHECK(line.find("spatial=0 ") != line.npos);
+                const auto l = line.find("rms_l="), r = line.find("rms_r=");
+                stereo |= l != line.npos && r != line.npos && std::atof(line.c_str() + l + 6) > 0 &&
+                          std::atof(line.c_str() + r + 6) > 0;
+                last = frame;
+            }
+            if (stereo) {
+                bool left = false, right = false;
+                for (int i = 0; i < 1600; ++i) {
+                    left |= block[2 * i] != 0;
+                    right |= block[2 * i + 1] != 0;
+                }
+                CHECK(left && right);
+                ++audible;
+            }
+            audio->clear_trace();
+        }
+        audio->flush_output();
+        audio->set_output_sink({});
+        // SeqAct_Interp_8 go, Aud_part2 and Completed (Stop on both actions).
+        CHECK_EQ(first, 2);
+        CHECK_EQ(second, 1397);
+        CHECK_EQ(last, 1895);
+        CHECK_EQ(audible, 1894);
+        CHECK_EQ(radio, 1);
+        CHECK(story.active_checkpoint() == "After_Intro");
+        CHECK_EQ(ring.stats().underrun_grains, 0u);
+        CHECK_EQ(ring.stats().dropped_frames, 0u);
+        CHECK_EQ(audio->mixer().stats().voice_steals, 0);
+        CHECK_EQ(audio->stats().errors, 0);
+        CHECK(audio->stats().output_threaded && !audio->stats().output_failed);
+    }
+}
+
+TEST(me_audio_sp01_radio_delays_parkour_and_door) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_SP01_STAGE");
+    if (!data || !stage) {
+        std::puts("    SKIP: SP01 packages and stage unset");
+        return;
+    }
+    const std::string root(stage);
+    const auto levels = sp01::read_levels(root + "/zone0.levels");
+    MeRuntime runtime;
+    sp01::boot(runtime, data, root + "/plain", levels, "FRA");
+    sp01::Session story(runtime);
+    const auto saved = audio_options();
+    AudioRuntimeOptions options;
+    options.asset_dir = root + "/audio/FRA";
+    options.trace = options.level_trace = true;
+    audio_set_options(options);
+    story.prepare(levels, root);
+    audio_set_options(saved);
+    auto* audio = audio_instance(*runtime.vm);
+    CHECK(audio && audio->ready());
+    if (!audio || !audio->ready()) return;
+    auto& w = story.scene.world;
+    auto& lk = runtime.linker;
+    const auto warm = audio->mixer().encoded_bytes();
+    CHECK(audio->preload_cue(audio->find_cue("Edge_Pt1_CS.A_SP01A_Intro.Intro.Intro_Part_01")));
+    CHECK(audio->preload_cue(audio->find_cue("Edge_Pt1_CS.A_VO_CS01_CUE.Single.A_VO_CS01B_Faith_Cue")));
+    CHECK_EQ(audio->mixer().encoded_bytes(), warm);
+    auto game = story.start();
+    std::string why;
+    CHECK(game.error.empty() && story.advance_to_playable_start(why));
+    PadSample pad{};
+    pad.dt = 1.f / 30;
+    for (int i = 0; i < 120; ++i) CHECK(story.tick(pad));
+    for (const auto& line : audio->trace_lines())
+        CHECK(line.find("level cue name=") != 0 || line.find("_Merc_Cue ") == line.npos);
+    auto* delay = lk.find("Edge_Pt1_Spt.TheWorld.PersistentLevel.Main_Sequence.SeqAct_Delay_11");
+    auto* next = lk.find("Edge_Pt1_Spt.TheWorld.PersistentLevel.Main_Sequence.SeqAct_Delay_12");
+    CHECK(delay && next);
+    if (!delay || !next) return;
+    CHECK(w.get_float(delay, "Duration") >= 50 && w.get_float(delay, "Duration") <= 55);
+    CHECK(w.get_bool(delay, "bDelayActive"));
+    CHECK(w.kismet()->activate_input(delay, 1));
+    CHECK(w.kismet()->activate_input(next, 0));
+    CHECK(story.tick(pad));
+    CHECK(!w.get_bool(delay, "bDelayActive"));
+    CHECK(w.get_float(next, "Duration") >= 80 && w.get_float(next, "Duration") <= 85);
+
+    auto* pawn = w.get_object(game.player_controller, "Pawn");
+    auto* mesh = w.get_object(pawn, "Mesh");
+    CHECK(pawn && mesh);
+    auto mark = [&](const char* name, const char* cue) {
+        const std::string path = std::string("AS_C1P_OneHanded_Common.AS_C1P_OneHanded_Common.") + name;
+        auto* notify = lk.find(path);
+        CHECK(notify);
+        audio->clear_trace();
+        CHECK(audio_anim_notify(w, pawn, mesh, notify, nullptr));
+        CHECK(std::any_of(audio->trace_lines().begin(), audio->trace_lines().end(), [&](const auto& line) {
+            return line.find("level cue name=") == 0 && line.find(cue) != line.npos;
+        }));
+    };
+    mark("AnimSequence_128.AnimNotify_Footstep_60", "A_Character_Female_01.Body.Roll");
+    mark("AnimSequence_128.AnimNotify_Footstep_65", "_02_Female_FootStepWalk");
+    mark("AnimSequence_163.AnimNotify_Sound_2", "A_Character_Effects.Movement.Vault");
+    mark("AnimSequence_128.TdAnimNotify_CharacterSound_48", "Breath_Medium_Short_Out");
+    mark("AnimSequence_128.TdAnimNotify_CharacterSound_48", "Breath_Medium_Short_In");
+    mark("AnimSequence_128.TdAnimNotify_CharacterSound_49", "A_Character_Female_01.Cloth.Run");
+    CHECK(!audio_anim_notify(w, pawn, mesh, delay, nullptr));
+
+    const std::string door = "Edge_Pt1-Pt2_Slc.TheWorld.PersistentLevel.Main_Sequence.Prefabs.SPT_OnewayDoor_Seq.";
+    auto* actor = lk.find("Edge_Pt1-Pt2_Slc.TheWorld.PersistentLevel.InterpActor_2");
+    CHECK(actor);
+    audio->set_listener(w.get_vec(actor, "Location"), 0, 0);
+    CHECK(w.kismet()->activate_input(lk.find(door + "SeqAct_PlaySound_0"), 0));
+    CHECK(w.kismet()->activate_input(lk.find(door + "SeqAct_Interp_1"), 0));
+    for (int i = 0; i < 16; ++i) CHECK(story.tick(pad));
+    for (const char* cue : {"Doors.Door_Barge", "Doors.Door_Hit", "hatch.Squek"})
+        CHECK(std::any_of(audio->trace_lines().begin(), audio->trace_lines().end(), [&](const auto& line) {
+            return line.find("level cue name=") == 0 && line.find(cue) != line.npos;
+        }));
+    CHECK_EQ(audio->mixer().stats().voice_steals, 0);
+    CHECK_EQ(audio->stats().errors, 0);
 }
 
 TEST(me_audio_sp01_rooftop_uses_resident_waves_after_intro) {

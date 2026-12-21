@@ -988,7 +988,8 @@ void Matinee::init_play(Object* op, Play* play) {
                      "and dropped");
                 divergences_["camera fade"]++;
             } else if (cls == "Engine.InterpTrackSound") {
-                if (array_count(g, "Sounds") > 0) play->sounds.push_back({g, false});
+                if (array_count(g, "Sounds") > 0)
+                    play->sounds.push_back({g, false, 0, size_t(&gi - play->groups.data())});
             } else if (!kMatineeConsumesAnimControl && cls == "Engine.InterpTrackAnimControl") {
                 if (anim_channels_.count(gi.actor)) {
                     if (!get_bool(g, "bDisableTrack") && array_count(g, "AnimSeqs"))
@@ -1022,9 +1023,10 @@ void Matinee::init_play(Object* op, Play* play) {
             }
         }
     }
-    // Only directed sequences have a listener-relative cinematic mix. Leave
-    // looping ambient sounds to the existing spatial audio path.
-    if (!play->director || play->looping) play->sounds.clear();
+    // v536 also uses short actor Matinees (door hits and hatch squeaks).
+    // Keep those positional, leaving looping ambience to the ambient path.
+    if (play->looping || (!play->director && lk_.profile() != GameProfile::MirrorsEdge))
+        play->sounds.clear();
     play->initialized = true;
 }
 
@@ -1575,6 +1577,8 @@ void Matinee::play_sounds(Play* play, float time, float prev, bool include_prev)
     if (!audio || time <= prev) return;
     for (auto& lane : play->sounds) {
         auto* track = lane.track;
+        Object* source = play->director ? nullptr : play->groups[lane.group].actor;
+        if (!play->director && (lane.dialogue || !source)) continue;
         if (apt::property(track, "bDisableTrack").flag() ||
             apt::property(track, "bPlayOnReverse").flag()) continue;
         const auto keys = apt::property(track, lane.dialogue ? "FaceFXSeqs" : "Sounds");
@@ -1594,7 +1598,7 @@ void Matinee::play_sounds(Play* play, float time, float prev, bool include_prev)
             const float pitch = key.field("Pitch").as<float>(PropKind::Float, 1.f);
             if (!std::isfinite(volume) || !std::isfinite(pitch) || pitch <= 0.f) continue;
             audio->stop_director_cue(lane.instance);
-            lane.instance = audio->play_director_cue(cue, volume, pitch);
+            lane.instance = audio->play_director_cue(cue, volume, pitch, source);
         }
     }
 }

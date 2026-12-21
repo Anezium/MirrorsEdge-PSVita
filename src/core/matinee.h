@@ -185,6 +185,7 @@ private:
         Object* track = nullptr;
         bool dialogue = false;
         uint32_t instance = 0; // mixer handle, never serialized
+        size_t group = 0;
     };
 
     struct Play {
