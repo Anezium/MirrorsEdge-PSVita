@@ -1996,3 +1996,238 @@ TEST(me_sp01_kismet_ai_flight_office) {
         }
     });
 }
+
+TEST(me_sp01_kismet_ai_flight_crowds) {
+    flight_world(0, [](sp01::Session& session, const GameStartup&) {
+        auto& w = session.scene.world;
+        auto& k = *w.kismet();
+        auto lw = [&](int id) { return flight_export(w, "Escape_Intro_LW", id); };
+        k.tick(1.f / 30);
+        k.tick(1.f / 30);
+        for (int i = 4156; i <= 4160; ++i) {
+            CHECK(w.get_bool(lw(i), "bActive"));
+            CHECK(w.get_bool(lw(i), "bSpawningActive"));
+            CHECK(apt::property(lw(i), "SpawnedList").array().num <= 1);
+        }
+        for (int i = 0; i < 60; ++i) k.tick(1.f / 30);
+        for (int i = 4156; i <= 4160; ++i) {
+            auto* op = lw(i);
+            const int count = i == 4158 ? 5 : 8;
+            auto list = apt::property(op, "SpawnedList");
+            CHECK_EQ(list.array().num, count);
+            auto* first = list.element(0).object();
+            CHECK(w.is_live(first));
+            CHECK(w.get_object(first, "Spawner") == op);
+            CHECK(w.get_bool(w.get_object(first, "LightEnvironment"), "bEnabled"));
+            CHECK(k.activate_input(op, 1));
+            if (i == 4156) CHECK(k.activate_input(op, 2));
+            k.tick(1.f / 30);
+            CHECK(!w.get_bool(op, "bActive"));
+            CHECK_EQ(list.array().num, count);
+            CHECK(w.is_live(first));
+            CHECK(k.activate_input(op, 2));
+            k.tick(1.f / 30);
+            CHECK_EQ(list.array().num, 0);
+            CHECK(!w.is_live(first));
+        }
+
+        auto* op = lw(4156);
+        auto list = apt::property(op, "SpawnedList");
+        CHECK(k.activate_input(op, 0));
+        k.tick(.5f);
+        const int before = list.array().num;
+        CHECK(before > 1);
+        CHECK(w.destroy(list.element(0).object()));
+        k.tick(0.f);
+        CHECK_EQ(list.array().num, before - 1);
+        auto* survivor = list.element(0).object();
+        CHECK(w.event(op, "Reset")); // Engine #18533 calls native KillAgents.
+        CHECK_EQ(list.array().num, 0);
+        CHECK(!w.is_live(survivor));
+        k.tick(.5f);
+        auto* agent = list.element(0).object();
+        CHECK(w.is_live(agent));
+        CHECK(k.activate_input(op, 1));
+        k.tick(1.f / 30);
+        CHECK(w.is_live(agent));
+        k.remove_level({op});
+        CHECK_EQ(list.array().num, 0);
+        CHECK(!w.is_live(agent));
+    });
+}
+
+TEST(me_sp01_kismet_ai_flight_swat_glass) {
+    flight_world(2, [](sp01::Session& session, const GameStartup& game) {
+        auto& w = session.scene.world;
+        auto& k = *w.kismet();
+        auto office = [&](int id) { return flight_export(w, "Escape_Off_Spt", id); };
+        CHECK(k.send_remote(names().make("Office_CS_Finished"), game.pawn));
+        for (int i = 0; i < 6; ++i) k.tick(1.f / 30);
+        CHECK_EQ(read_int_prop(w, office(10625), "SpawnedCount"), 3);
+        for (int id : {11604, 11607, 11587}) {
+            auto* pawn = w.get_object(office(id), "ObjValue");
+            auto* ctrl = w.get_object(pawn, "myController");
+            CHECK(w.is_live(pawn) && w.is_live(ctrl));
+            CHECK(w.get_bool(ctrl, "bMuted"));
+        }
+        CHECK(k.activate_input(office(10648), 1));
+        auto* first = w.get_object(office(11604), "ObjValue");
+        CHECK(!w.get_bool(w.get_object(first, "myController"), "bMuted"));
+
+        // Without Target links the same two inputs control the global manager.
+        auto* info = w.get_object(w.world_info(), "Game");
+        auto* voice = w.get_object(info, "VoiceOverManager");
+        CHECK(voice);
+        auto* mute = w.new_subobject(w.linker().find_class("TdGame.SeqAct_TdMuteAI"), office(11467));
+        w.set_object(mute, "ParentSequence", office(11467));
+        CHECK(k.activate_input(mute, 0));
+        CHECK(w.get_bool(voice, "bMuted"));
+        CHECK(k.activate_input(mute, 1));
+        CHECK(!w.get_bool(voice, "bMuted"));
+
+        CHECK(k.activate_input(office(10133), 0));
+        CHECK(w.get_bool(first, "bForceWalking"));
+        CHECK(k.activate_input(office(10597), 0));
+        CHECK(w.get_bool(first, "bForceCombatRange_Max"));
+        CHECK_NEAR(w.get_float(first, "ForcedCombatRange_Max"), 3072.f, .001f);
+        CHECK_NEAR(w.get_float(first, "ForcedCombatRange_Preferred"), 512.f, .001f);
+        CHECK(k.activate_input(office(10597), 1));
+        CHECK(!w.get_bool(first, "bForceCombatRange_Max"));
+        CHECK(k.activate_input(office(10133), 1));
+        CHECK(!w.get_bool(first, "bForceWalking"));
+
+        auto* cause = w.new_subobject(w.linker().find_class("Engine.SeqAct_CauseDamage"), office(11467));
+        w.set_object(cause, "ParentSequence", office(11467));
+        w.set_object(cause, "Instigator", game.pawn);
+        w.set_float(cause, "DamageAmount", 10.f);
+        auto* barge = w.linker().find_class("TdGame.TdDmgType_Barge");
+        CHECK(barge);
+        std::memcpy(cause->props + w.prop_of(cause, "DamageType")->offset, &barge, sizeof barge);
+        auto* targets = reinterpret_cast<ScriptArray*>(cause->props + w.prop_of(cause, "Targets")->offset);
+        array_resize(*targets, 1, sizeof(Object*));
+        static_cast<Object**>(targets->data)[0] = office(4521);
+        CHECK(k.activate_input(office(10863), 0));
+        CHECK(k.subtitle());
+        if (k.subtitle()) {
+            CHECK(k.subtitle()->text.find("ELEVATOR") != std::string::npos);
+            CHECK_NEAR(k.subtitle()->duration, 5.f, .001f);
+        }
+        CHECK(k.activate_input(cause, 0));
+        CHECK(impulse(office(11165), 0));
+        for (int i = 0; i < 5; ++i) k.tick(1.f / 30);
+        for (int id : {9977, 10697, 10913, 10420, 10171, 10305})
+            CHECK(read_int_prop(w, office(id), "ActivateCount") > 0);
+        auto* particles = w.get_object(office(47), "ParticleSystem");
+        bool found = false;
+        for (auto* actor : w.actors()) {
+            if (!apt::is_a(actor, "EmitterSpawnable")) continue;
+            auto* component = w.get_object(actor, "ParticleSystemComponent");
+            found |= particles && w.get_object(component, "Template") == particles;
+        }
+        CHECK(found);
+        CHECK_EQ(read_int_prop(w, office(9977), "SpawnedCount"), 1);
+        CHECK_EQ(read_int_prop(w, office(11164), "TriggerCount"), 1);
+        CHECK_EQ(w.get_byte(office(4522), "CollisionType"), 2);
+        // Both retail InterpActors have bNoDelete. Actor.OnDestroy #841
+        // calls ShutDown, leaving the level actors hidden and nonblocking.
+        for (int id : {4521, 4522}) {
+            CHECK(w.get_bool(office(id), "bNoDelete"));
+            CHECK(w.get_bool(office(id), "bHidden"));
+            CHECK(!w.get_bool(office(id), "bCollideActors"));
+        }
+    });
+}
+
+TEST(me_sp01_kismet_ai_flight_chase) {
+    flight_world(4, [](sp01::Session& session, const GameStartup& game) {
+        auto& w = session.scene.world;
+        auto& k = *w.kismet();
+        auto r1 = [&](int id) { return flight_export(w, "Escape_R1_Spt", id); };
+        auto bridge = [&](int id) { return flight_export(w, "Escape_Off-R1_Spt", id); };
+        CHECK(k.send_remote(names().make("Heli_Spawn"), game.pawn));
+        CHECK(k.send_remote(names().make("Fake_Pursuit_Sounds"), game.pawn));
+        for (int i = 0; i < 100; ++i) k.tick(1.f / 30);
+        CHECK_EQ(read_int_prop(w, bridge(5384), "ActivateCount"), 1);
+        CHECK_EQ(read_int_prop(w, r1(10569), "SpawnedCount"), 2);
+        CHECK_EQ(read_int_prop(w, r1(10613), "SpawnedCount"), 1);
+        CHECK_EQ(read_int_prop(w, r1(10528), "ActivateCount"), 1);
+        auto* heli = w.get_object(r1(11363), "ObjValue");
+        CHECK(w.is_live(heli));
+        CHECK_EQ(read_int_prop(w, heli, "NumberOfGunners"), 2);
+        CHECK(apt::property(r1(10613), "SpawnedChoppers").element(0).object() == heli);
+        for (int i = 0; i < 2; ++i)
+            CHECK(apt::property(heli, "Seats").element(i).field("StoragePawn").object() ==
+                  w.get_object(r1(i ? 11364 : 11374), "ObjValue"));
+        auto* ctrl = w.get_object(heli, "Controller");
+        CHECK(w.is_live(ctrl));
+        CHECK(k.activate_input(r1(10529), 0));
+        CHECK(w.get_object(ctrl, "TargetActor") == game.pawn);
+        CHECK(k.activate_input(r1(10616), 0));
+        CHECK(!impulse(r1(10616), 0));
+        w.set_bool(r1(10616), "bPhysXNotGate", true);
+        CHECK(k.activate_input(r1(10616), 0));
+        CHECK(impulse(r1(10616), 0));
+        auto* inc = flight_export(w, "Edge_SB01_Mus", 56);
+        CHECK(k.activate_input(inc, 0));
+        CHECK_NEAR(w.get_float(inc, "ValueA"), .3f + 1.f - .1f, 1.e-6f);
+        CHECK(impulse(inc, 1) && impulse(inc, 4));
+        CHECK(!impulse(inc, 0) && !impulse(inc, 2) && !impulse(inc, 3));
+        for (int id : {5345, 5346}) {
+            CHECK(k.activate_input(bridge(id), 0));
+            for (int i = 0; i < 6; ++i) k.tick(1.f / 30);
+            CHECK_EQ(read_int_prop(w, bridge(id), "SpawnedCount"), id == 5345 ? 4 : 3);
+        }
+        CHECK(k.activate_input(bridge(5278), 0));
+        auto* shooter = w.get_object(bridge(5521), "ObjValue");
+        w.set_object(bridge(5572), "ObjValue", shooter);
+        CHECK(k.activate_input(bridge(5258), 0));
+        CHECK(w.get_bool(shooter, "bWantsToFire"));
+        CHECK(k.activate_input(bridge(5258), 1));
+        CHECK(!w.get_bool(shooter, "bWantsToFire"));
+        CHECK(k.activate_input(r1(10710), 0));
+        auto* fire = r1(10579);
+        CHECK(k.activate_input(fire, 0));
+        k.tick(1.f / 30);
+        auto* dummy = w.get_object(fire, "DummyPawn");
+        CHECK(w.get_bool(dummy, "bHidden"));
+        CHECK(w.get_object(dummy, "FireAction") == fire);
+        CHECK_EQ(read_int_prop(w, fire, "ShotsFired"), 1);
+        CHECK(w.get_object(r1(11238), "ObjValue"));
+        auto* pool = w.get_object(w.world_info(), "MyEmitterPool");
+        auto effects = apt::property(pool, "ActiveComponents");
+        bool pooled = false;
+        for (int i = 0; i < effects.array().num; ++i)
+            pooled |= w.get_object(effects.element(i).object(), "Template") == r1(9748);
+        CHECK(pooled);
+        CHECK(w.get_bool(bridge(5278), "bActive"));
+        CHECK(!impulse(bridge(5278), 0));
+        auto* thrower = w.get_object(w.get_object(bridge(5524), "ObjValue"), "myController");
+        CHECK(flight_bool(w, thrower, "IsThrowingKismetTriggeredGrenade"));
+        CHECK(w.event_parms(thrower, "GotoState", [&](Function* fn, uint8_t* p) {
+            const Name next = names().make("WhatToDo");
+            auto* state = fn->find_prop(names().make("NewState"));
+            CHECK(state);
+            if (state) std::memcpy(p + state->offset, &next, sizeof next);
+        }, {}, true));
+        CHECK(w.get_bool(fire, "bActive"));
+        CHECK(w.is_live(w.get_object(fire, "DummyPawn")));
+        CHECK(w.event(dummy, "WeaponFired"));
+        CHECK(!impulse(fire, 1));
+        CHECK(w.event(dummy, "WeaponFired"));
+        CHECK(impulse(fire, 1));
+        CHECK_NEAR(w.get_float(dummy, "LifeSpan"), 1.f, .001f);
+        k.tick(1.f / 30);
+        CHECK(!w.get_bool(fire, "bActive"));
+        CHECK_EQ(read_int_prop(w, fire, "ShotsFired"), 3);
+        CHECK(!w.get_bool(bridge(5278), "bActive"));
+        CHECK(impulse(bridge(5278), 0));
+
+        CHECK(k.activate_input(fire, 0));
+        CHECK(w.get_bool(fire, "bActive"));
+        CHECK(k.activate_input(fire, 1));
+        CHECK(impulse(fire, 2));
+        CHECK_NEAR(w.get_float(w.get_object(fire, "DummyPawn"), "LifeSpan"), 1.f, .001f);
+        k.tick(1.f / 30);
+        CHECK(!w.get_bool(fire, "bActive"));
+    });
+}

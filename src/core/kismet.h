@@ -72,6 +72,15 @@ public:
     void checkpoint_post_load();
     void set_checkpoint_boot(bool on) { checkpoint_boot_ = on; }
 
+    // Current localized Kismet cue. Text is owned here so unloading a
+    // streamed subtitle action cannot leave the presentation layer dangling.
+    struct Subtitle {
+        std::string text;
+        float start = 0.f, duration = 0.f, priority = 0.f;
+        bool manual_wrap = false;
+    };
+    const Subtitle* subtitle() const;
+
     void set_bink_backend(BinkMovieBackend* backend);
     void set_action_observer(std::function<void(Object*, int)> fn) { action_observer_ = std::move(fn); }
     void request_bink_skip() { bink_skip_requested_ = true; }
@@ -266,6 +275,13 @@ private:
     void set_client_camera_fade(Object* controller, Object* op, bool enabled);
     void run_native_update(Object* op, int input, float dt, bool* finished, bool* produced_output);
     void deactivate(Object* op);
+    void crowd_start(Object* op);
+    bool crowd_update(Object* op, int input, float dt);
+    void kill_agents(Object* op);
+    void trigger_subtitle(Object* op);
+    std::vector<Subtitle> subtitles_;
+    float subtitle_time_ = 0.f;
+    std::unordered_set<Object*> crowds_;
     void actor_factory_activated(Object* op, int input_index);
     bool actor_factory_update(Object* op, float dt, bool* produced_output);
     Object* td_factory_team(Object* op);
