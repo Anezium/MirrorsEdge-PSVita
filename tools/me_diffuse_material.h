@@ -3,7 +3,10 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
+#include <optional>
 
+#include <limits>
 #include <map>
 #include <set>
 #include <sstream>
@@ -38,7 +41,8 @@ struct Inputs {
                     auto row = rows.element(i);
                     auto name = row.field("ParameterName").as<Name>(PropKind::Name);
                     auto v = row.field("ParameterValue");
-                    if (name != Name{} && v.data)
+                    if (name != Name{} && v.data &&
+                        (std::strcmp(list,"TextureParameterValues") != 0 || v.object()))
                         overrides.emplace(std::make_pair(list,name_key(name)),v);
                 }
             }
@@ -177,6 +181,7 @@ struct Node {
     Vec value{};
     int width = 1;
     unsigned streams = 0;
+    bool clamp_u = false, clamp_v = false;
 };
 
 inline Vec scalar(float v) { return {v,v,v,v}; }
@@ -188,6 +193,8 @@ struct Program {
     std::set<Object*> controls, rgb_inputs;
     bool control_only(Object* t) const { return controls.count(t) && !rgb_inputs.count(t); }
     int color = -1, alpha = -1, emission = -1;
+    bool color_error = false, alpha_error = false;
+    bool complete() const { return !color_error && !alpha_error; }
     bool reflection = false, fresnel = false, masked = false, emitter = false;
     float clip = .5f;
     std::string trace, error;
@@ -225,8 +232,9 @@ struct Program {
     int select(int input, int bits) { return bits ? emit({Op::Mask,input,bits}) : input; }
 
     // Scratch registers live for the duration of a bake, never on Vita.
-    void evaluate(const Streams& uv, const std::vector<ads::Plane>& images,
+    bool evaluate(const Streams& uv, const std::vector<ads::Plane>& images,
                   std::vector<Vec>& reg, float facing = -1.f, Vec vertex = scalar(1)) const {
+        bool valid = true;
         reg.resize(code.size());
         for (size_t j = 0; j < code.size(); ++j) {
             const auto& n = code[j];
@@ -246,9 +254,16 @@ struct Program {
             }
             const auto& a = reg[n.a];
             if (n.op == Op::Sample) {
+                if (!std::isfinite(a[0]) || !std::isfinite(a[1])) {
+                    valid = false;
+                    out = scalar(NAN);
+                    continue;
+                }
                 const auto& p = images.at(n.b);
+                float u = n.clamp_u ? a[0] : a[0]-std::floor(a[0]);
+                float v = n.clamp_v ? a[1] : a[1]-std::floor(a[1]);
                 for (int k = 0; k < 4; ++k)
-                    out[k] = p.sample(a[0]-std::floor(a[0]), a[1]-std::floor(a[1]), k);
+                    out[k] = p.sample(u,v,k,n.clamp_u,n.clamp_v);
                 continue;
             }
             if (n.op == Op::Mask) {
@@ -268,8 +283,10 @@ struct Program {
             }
             for (int k = 0; k < 4; ++k) {
                 switch (n.op) {
-                case Op::Append: out[k] = k < code[n.a].width ? a[k] : b[k-code[n.a].width]; break;
-                case Op::Greater: out[k] = a[0]>b[0]; break;
+                case Op::Append:
+                    out[k] = k < code[n.a].width ? a[k] : k < n.width ? b[k-code[n.a].width] : 0.f;
+                    break;
+                case Op::Greater: out[k] = a[0]>=b[0]; break;
                 case Op::Equal: out[k] = std::abs(a[0]-b[0])<=n.value[0]; break;
                 case Op::Add: out[k] = a[k]+b[k]; break;
                 case Op::Subtract: out[k] = a[k]-b[k]; break;
@@ -292,6 +309,7 @@ struct Program {
                 }
             }
         }
+        return valid;
     }
 };
 
@@ -307,6 +325,7 @@ struct Compiler {
     Program p;
     std::map<Object*, int> registers;
     std::ostringstream trace;
+    bool control_root = false;
     explicit Compiler(Object* obj) : inputs(obj) {}
 
     static float number(Object* o, const char* key, float fallback = 0) {
@@ -331,7 +350,7 @@ struct Compiler {
         const auto& node = p.code[it->second];
         if (node.op == Op::Sample) {
             auto* texture = p.textures[node.b];
-            if (control || (bits && (bits & 7) != 7)) p.controls.insert(texture);
+            if (control_root || control || (bits && (bits & 7) != 7)) p.controls.insert(texture);
             else p.rgb_inputs.insert(texture);
         }
         if (bits) {
@@ -362,6 +381,8 @@ struct Compiler {
             int ch = property(e,"CoordinateIndex").as<int>(PropKind::Int);
             if (ch < 0 || ch > 3) throw std::runtime_error("invalid UV");
             Vec scale{number(e,"UTiling",1),number(e,"VTiling",1)};
+            if (!std::isfinite(scale[0]) || !std::isfinite(scale[1]))
+                throw std::runtime_error("non-finite UV tiling");
             trace << "=UV" << ch << '*' << scale[0] << ',' << scale[1];
             return p.emit({Op::Coord,ch,0,0,scale});
         }
@@ -412,7 +433,18 @@ struct Compiler {
             auto it = std::find(p.textures.begin(),p.textures.end(),t);
             int i = int(it-p.textures.begin());
             if (it == p.textures.end()) p.textures.push_back(t);
-            return p.emit({Op::Sample,uv,i});
+            auto clamps = [&](const char* axis) {
+                auto* prop = t->cls->find_prop(names().make(axis));
+                if (!prop || prop->pk != PropKind::Byte || !prop->ref ||
+                    prop->ref->kind != ObjKind::Enum || !t->props) return false;
+                const auto& modes = static_cast<const Enum*>(prop->ref)->values;
+                const auto index = t->props[prop->offset];
+                return index < modes.size() && modes[index] == names().make("TA_Clamp");
+            };
+            Node sample{Op::Sample,uv,i};
+            sample.clamp_u = clamps("AddressX");
+            sample.clamp_v = clamps("AddressY");
+            return p.emit(sample);
         }
         if (type == "ScalarParameter")
             return p.constant(inputs.value(e,"ScalarParameterValues","DefaultValue").as<float>(PropKind::Float));
@@ -452,37 +484,42 @@ struct Compiler {
     Program compile(MaterialBlend blend) {
         auto* base = inputs.base;
         if (!apt::is_a(base,"Material")) { p.error = "missing master"; return p; }
-        auto root = [&](const char* name) {
+        // A pin is transactional. Only its trace survives a failed walk or
+        // a diagnostic probe of a separate, runtime emissive branch.
+        auto root = [&](const char* name, bool& failed, bool probe = false) {
             if (!inputs.pin(base,name)) return -1;
             trace << ' ' << name << ':';
-            // An unsupported emissive branch must not invalidate coverage.
-            auto saved = registers;
-            auto size = p.code.size(), count = p.textures.size();
-            try { return pin(base,name,0,std::strncmp(name,"Opacity",7)==0); }
-            catch (const std::runtime_error& ex) {
-                p.error += std::string(name)+"="+ex.what()+" ";
-                registers = std::move(saved);
-                p.code.resize(size);
-                p.textures.resize(count);
-                return -1;
+            auto saved = p;
+            auto saved_registers = registers;
+            std::string error;
+            try {
+                int id = pin(base,name);
+                if (!probe) return id;
+            } catch (const std::runtime_error& ex) {
+                error = std::string(name)+"="+ex.what()+" ";
+                trace << " diagnostic=" << error;
             }
+            p = std::move(saved);
+            registers = std::move(saved_registers);
+            if (!probe) {
+                failed = true;
+                p.error += error;
+            }
+            return -1;
         };
         p.masked = blend == MaterialBlend::Masked;
         p.clip = number(base,"OpacityMaskClipValue",.5f);
-        if (p.masked || blend == MaterialBlend::Translucent)
-            p.alpha = root(p.masked ? "OpacityMask" : "Opacity");
-        p.color = root("DiffuseColor");
-        // Lit surfaces already have irradiance. Preserve separate emission
-        // provenance without making an unrelated animated emissive branch
-        // a dependency of the static diffuse/coverage bake.
-        if (p.color < 0) {
-            p.emission = root("EmissiveColor");
-            if (p.emission >= 0) p.color = p.emission;
+        if (p.masked || blend == MaterialBlend::Translucent) {
+            control_root = true;
+            p.alpha = root(p.masked ? "OpacityMask" : "Opacity",p.alpha_error);
+            control_root = false;
+        }
+        p.color = root("DiffuseColor",p.color_error);
+        if (p.color < 0 && !p.color_error) {
+            p.emission = root("EmissiveColor",p.color_error);
+            p.color = p.emission;
         } else if (inputs.pin(base,"EmissiveColor")) {
-            auto size=p.code.size(), count=p.textures.size();
-            root("EmissiveColor");
-            p.code.resize(size);
-            p.textures.resize(count);
+            root("EmissiveColor",p.color_error,true);
             trace << " separate-emission";
         }
         if (p.alpha >= 0) {
@@ -512,11 +549,23 @@ inline Streams vertex_uv(const RenderMesh& mesh, unsigned i) {
 // never substituted for each other. Extend chart edges into the padding.
 inline std::vector<Streams> chart(const RenderMesh& mesh, unsigned first, unsigned count,
                                   int channel, int w, int h, std::vector<Vec>* colors = nullptr) {
+    if (channel < 0 || channel >= 4 || w <= 0 || h <= 0 ||
+        w > std::numeric_limits<int>::max()/h || count%3 ||
+        first > mesh.indices.size() || count > mesh.indices.size()-first) return {};
+    const size_t end = size_t(first)+count;
+    for (size_t j=first; j<end; ++j) {
+        const auto i = mesh.indices[j];
+        if (i >= mesh.vertices.size() || (mesh.num_tex_coords >= 3 && i >= mesh.uv3.size()) ||
+            (colors && i >= mesh.vertex_colors.size())) return {};
+        const auto uv = vertex_uv(mesh,i);
+        for (auto x : uv[channel])
+            if (!std::isfinite(x) || x < -1e-4f || x > 1.f+1e-4f) return {};
+    }
     std::vector<Streams> table(w*h);
     if (colors) colors->resize(w*h);
     std::vector<int> queue;
     std::vector<bool> filled(w*h);
-    for (unsigned j = first; j < first+count; j += 3) {
+    for (size_t j = first; j < end; j += 3) {
         const auto a = vertex_uv(mesh,mesh.indices.at(j));
         const auto b = vertex_uv(mesh,mesh.indices.at(j+1));
         const auto c = vertex_uv(mesh,mesh.indices.at(j+2));
@@ -531,21 +580,27 @@ inline std::vector<Streams> chart(const RenderMesh& mesh, unsigned first, unsign
         for (int y=top; y<=bottom; ++y) for (int x=left; x<=right; ++x) {
             float s=(x+.5f)/w-u[0], r=(y+.5f)/h-u[1];
             float f=(s*ey-r*ex)/det, g=(dx*r-dy*s)/det;
-            if (f<0 || g<0 || f+g>1) continue;
+            if (f < -1e-6f || g < -1e-6f || f+g > 1.f+1e-6f) continue;
             int id=y*w+x;
-            if (!filled[id]) queue.push_back(id);
-            filled[id]=true;
+            auto assign = [&](float& dest, float value) {
+                if (!std::isfinite(value) || (filled[id] && std::abs(dest-value)>1e-4f)) return false;
+                dest=value;
+                return true;
+            };
             if (colors) {
                 for (int k=0;k<4;++k) {
                     auto component = [&](int corner) {
                         auto packed = mesh.vertex_colors.at(mesh.indices.at(j+corner));
                         return float((packed >> (k==3 ? 24 : 16-8*k)) & 255)/255;
                     };
-                    (*colors)[id][k]=(1-f-g)*component(0)+f*component(1)+g*component(2);
+                    if (!assign((*colors)[id][k],(1-f-g)*component(0)+f*component(1)+g*component(2)))
+                        return {};
                 }
             }
             for (int k=0;k<4;++k) for (int d=0;d<2;++d)
-                table[id][k][d]=(1-f-g)*a[k][d]+f*b[k][d]+g*c[k][d];
+                if (!assign(table[id][k][d],(1-f-g)*a[k][d]+f*b[k][d]+g*c[k][d])) return {};
+            if (!filled[id]) queue.push_back(id);
+            filled[id]=true;
         }
     }
     if (queue.empty()) return {};
@@ -606,8 +661,12 @@ inline unsigned streams(const Program& p, int count) {
 
 template<class Load>
 Result bake(const Program& p, Load load, int limit, const RenderMesh* mesh = nullptr,
-            unsigned first = 0, unsigned count = 0, Vec factor = scalar(1)) {
+            unsigned first = 0, unsigned count = 0, Vec factor = scalar(1), bool vertex_lit = false) {
     Result out;
+    if (!p.complete()) return out;
+    // The vertex-lit shader multiplies encoded texture colour. Keep linear
+    // tint out of that path, even when the graph reduces to a single colour.
+    if (vertex_lit) factor=scalar(1);
     int channels = mesh ? mesh->num_tex_coords : 2;
     unsigned used = streams(p,channels);
     if (used & view_input) return out;
@@ -631,21 +690,38 @@ Result bake(const Program& p, Load load, int limit, const RenderMesh* mesh = nul
     // Preserve native tiling for a common coordinate, including non-unit
     // and anisotropic scales. Different layers are evaluated independently.
     UV scale{};
-    bool simple=true;
-    for (const auto& n : p.code) if (n.op == Op::Coord) {
-        UV s{n.value[0],n.value[1]};
-        if (scale != UV{} && scale != s) simple=false;
-        scale=s;
+    bool simple=true, seen_coord=false;
+    auto coord = [&](int id) { return id>=0 && p.code[id].op==Op::Coord; };
+    for (const auto& n : p.code) {
+        switch (n.op) {
+        case Op::Coord: {
+            UV s{n.value[0],n.value[1]};
+            if (!std::isfinite(s[0]) || !std::isfinite(s[1])) return {};
+            if (seen_coord && scale!=s) simple=false;
+            scale=s;
+            seen_coord=true;
+            break;
+        }
+        case Op::Sample: case Op::Constant: case Op::Fresnel: case Op::Cube:
+        case Op::Vertex: case Op::View: break;
+        case Op::Mask: case Op::Invert: case Op::Abs: case Op::Frac:
+            if (coord(n.a)) simple=false;
+            break;
+        default:
+            if (coord(n.a) || coord(n.b) || ((n.op==Op::Lerp || n.op==Op::Clamp) && coord(n.c)))
+                simple=false;
+        }
     }
-    if (simple && !mixed && scale[0] && scale[1]) {
+    if (simple && seen_coord && !mixed && !coord(p.color) && !coord(p.alpha) && scale[0] && scale[1]) {
         out.uv.u=scale[0]; out.uv.v=scale[1];
     }
     if (mixed || (used && sources.empty())) w=h=limit;
-    if ((w&(w-1)) || (h&(h-1))) return out;
+    if (w<4 || h<4 || (w&(w-1)) || (h&(h-1)) ||
+        w > std::numeric_limits<int>::max()/3/h) return out;
     std::vector<Vec> colors;
     auto table = mixed ? chart(*mesh,first,count,out.uv.channel,w,h,vertex ? &colors : nullptr) : std::vector<Streams>{};
     if (mixed && table.empty()) return out;
-    const bool pack = p.alpha >= 0 && (p.masked || p.code[p.alpha].streams);
+    const bool pack = p.alpha >= 0 && (p.masked || p.code[p.alpha].streams || (vertex_lit && !used));
     std::vector<Vec> reg;
     std::vector<float> rgb(w*h*3), alpha(pack ? w*h : 0);
     for (int y=0;y<h;++y) for (int x=0;x<w;++x) {
@@ -653,15 +729,15 @@ Result bake(const Program& p, Load load, int limit, const RenderMesh* mesh = nul
         Streams uv;
         if (mixed) uv=table[i];
         else uv.fill({(x+.5f)/w/out.uv.u,(y+.5f)/h/out.uv.v});
-        p.evaluate(uv,sources,reg,-1,vertex ? colors[i] : scalar(1));
+        if (!p.evaluate(uv,sources,reg,-1,vertex ? colors[i] : scalar(1))) return {};
         auto color=p.color>=0 ? reg[p.color] : scalar(1);
         for (int k=0;k<3;++k) {
             if (!std::isfinite(color[k])) return {};
+            out.solid[k]=std::max(0.f,color[k]);
             // Preserve a separable uniform multiplier in the renderer's
             // linear tint, so values above one survive BC1 quantization.
             rgb[i*3+k]=factor[k] > 0 ? std::clamp(color[k]/factor[k],0.f,1.f) : 0.f;
         }
-        out.solid=color;
         if (p.alpha >= 0) {
             float a=reg[p.alpha][0];
             if (!std::isfinite(a)) return {};
@@ -672,7 +748,7 @@ Result bake(const Program& p, Load load, int limit, const RenderMesh* mesh = nul
             else out.opacity=a;
         }
     }
-    if (used || pack) {
+    if (used || pack || vertex_lit) {
         out.image=encode_linear_bc1("Graph",std::move(rgb),w,h);
         if (pack) pack_alpha(out.image,std::move(alpha));
     }

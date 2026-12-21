@@ -162,10 +162,16 @@ struct Plane {
         const auto byte = pixels[4 * (size_t(y)*w + x) + c];
         return c == 3 ? byte / 255.f : linear[byte];
     }
-    float sample(float u, float v, int c) const {
+    float sample(float u, float v, int c, bool clamp_u = false, bool clamp_v = false) const {
+        if (clamp_u) u = std::clamp(u,0.f,1.f);
+        if (clamp_v) v = std::clamp(v,0.f,1.f);
         const float x = u*w - .5f, y = v*h - .5f;
         const int px = int(std::floor(x)), py = int(std::floor(y));
-        const int x0 = (px+w)%w, x1 = (px+1)%w, y0 = (py+h)%h, y1 = (py+1)%h;
+        auto tap = [](int i, int size, bool clamp) {
+            return clamp ? std::clamp(i,0,size-1) : (i+size)%size;
+        };
+        const int x0 = tap(px,w,clamp_u), x1 = tap(px+1,w,clamp_u);
+        const int y0 = tap(py,h,clamp_v), y1 = tap(py+1,h,clamp_v);
         const float fx = x-px, fy = y-py;
         return (1.f-fy)*((1.f-fx)*at(x0, y0, c) + fx*at(x1, y0, c)) +
                      fy*((1.f-fx)*at(x0, y1, c) + fx*at(x1, y1, c));

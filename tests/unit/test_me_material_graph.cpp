@@ -1,4 +1,5 @@
 #include <cstdlib>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <set>
@@ -14,6 +15,211 @@ using namespace amr;
 using namespace amr::me;
 using namespace amr::me::graph;
 namespace fs = std::filesystem;
+
+// Minimal reflected UObjects exercise the real pin reader and compiler
+// without linking a retail package. Property storage is owned by the fixture.
+struct Expression : Object {
+    Class type;
+    ScriptStruct edge;
+    Property expression;
+    std::deque<Property> fields;
+    std::array<uint8_t,64> storage{};
+    explicit Expression(const char* type_name) {
+        cls=&type;
+        type.name=names().make(type_name);
+        props=storage.data();
+        edge.kind=ObjKind::ScriptStruct;
+        expression.name=names().make("Expression");
+        expression.pk=PropKind::Object;
+        expression.elem_size=sizeof(Object*);
+        edge.own_props.push_back(&expression);
+    }
+    template<class T>
+    void field(const char* key, PropKind pk, T value) {
+        auto& prop=fields.emplace_back();
+        prop.name=names().make(key);
+        prop.pk=pk;
+        prop.offset=props_size;
+        prop.elem_size=sizeof(T);
+        props_size+=prop.elem_size;
+        if (size_t(props_size)>storage.size()) throw std::logic_error("oversized fixture");
+        std::memcpy(props+prop.offset,&value,sizeof(T));
+        if (pk==PropKind::Struct) prop.ref=&edge;
+        type.own_props.push_back(&prop);
+    }
+    void pin(const char* key, Object* value) { field(key,PropKind::Struct,value); }
+};
+
+TEST(me_material_graph_atomic_pins_cycles_and_limits) {
+    Expression literal("MaterialExpressionConstant"), cycle("MaterialExpressionOneMinus");
+    cycle.pin("Input",&cycle);
+    for (bool bad_alpha : {false,true}) {
+        Expression base("Material");
+        base.pin("DiffuseColor",bad_alpha ? &literal : &cycle);
+        base.pin("Opacity",bad_alpha ? &cycle : &literal);
+        auto p=Compiler(&base).compile(MaterialBlend::Translucent);
+        CHECK(p.error.find("cyclic graph")!=std::string::npos);
+        CHECK(p.alpha_error==bad_alpha && p.color_error!=bad_alpha);
+        CHECK((p.color>=0)==bad_alpha && (p.alpha<0)==bad_alpha);
+        CHECK_EQ(p.code.size(),1u);
+        CHECK(!bake(p,[](Object*) { return TextureData{}; },4).valid);
+    }
+    Expression masked("Material");
+    masked.pin("OpacityMask",&cycle);
+    masked.pin("EmissiveColor",&cycle);
+    auto mask=Compiler(&masked).compile(MaterialBlend::Masked);
+    CHECK(mask.alpha_error && mask.color_error && mask.code.empty());
+
+    // A balanced tree reaches the graph limit without depending on stack size.
+    std::deque<Expression> nodes;
+    for (int i=0;i<513;++i)
+        nodes.emplace_back(i<256 ? "MaterialExpressionAdd" : "MaterialExpressionConstant");
+    for (int i=0;i<256;++i) {
+        nodes[i].pin("A",&nodes[2*i+1]);
+        nodes[i].pin("B",&nodes[2*i+2]);
+    }
+    Expression large("Material");
+    large.pin("DiffuseColor",&nodes.front());
+    auto p=Compiler(&large).compile(MaterialBlend::Opaque);
+    CHECK(p.color_error && p.error.find("graph limit")!=std::string::npos);
+    CHECK(p.code.empty());
+}
+
+TEST(me_material_graph_separate_emission_and_nested_opacity) {
+    Expression sample("MaterialExpressionTextureSample"), inverse("MaterialExpressionOneMinus");
+    Expression base("Material"), tint("MaterialExpressionConstant"), add("MaterialExpressionAdd");
+    Expression emitter("MaterialExpressionMeshEmitterVertexColor"), fresnel("MaterialExpressionFresnel");
+    Object mask;
+    inverse.pin("Input",&sample);
+    base.pin("Opacity",&inverse);
+    base.pin("DiffuseColor",&tint);
+    add.pin("A",&emitter);
+    add.pin("B",&fresnel);
+    base.pin("EmissiveColor",&add);
+    Compiler compiler(&base);
+    compiler.p.textures.push_back(&mask);
+    int uv=compiler.p.emit({Op::Coord,0,0,0,{1,1}});
+    compiler.registers[&sample]=compiler.p.emit({Op::Sample,uv,0});
+    auto p=compiler.compile(MaterialBlend::Translucent);
+    CHECK(p.complete() && p.error.empty() && p.control_only(&mask));
+    CHECK(!p.emitter && !p.fresnel && p.trace.find("separate-emission")!=std::string::npos);
+    CHECK_EQ(p.code.size(),4u);
+    CHECK(!compiler.registers.count(&add) && !compiler.registers.count(&emitter));
+    Expression unsupported("MaterialExpressionUnsupported"), probe("Material");
+    probe.pin("DiffuseColor",&tint);
+    probe.pin("EmissiveColor",&unsupported);
+    auto q=Compiler(&probe).compile(MaterialBlend::Opaque);
+    CHECK(q.complete() && q.error.empty() && q.trace.find("unsupported")!=std::string::npos);
+}
+
+TEST(me_material_graph_if_equal_division_and_append) {
+    Expression base("Material"), branch("MaterialExpressionIf"), one("MaterialExpressionConstant");
+    one.field("R",PropKind::Float,1.f);
+    branch.pin("AGreaterThanB",&one);
+    base.pin("DiffuseColor",&branch);
+    auto p=Compiler(&base).compile(MaterialBlend::Opaque);
+    CHECK(p.complete() && p.color>=0);
+    int div=p.emit({Op::Divide,p.constant(1),p.constant(0)});
+    int pair=p.emit({Op::Append,p.constant(1),p.constant(2)});
+    std::vector<Vec> regs;
+    p.evaluate({}, {},regs);
+    if (p.color>=0) CHECK_EQ(regs.at(p.color)[0],1.f);
+    CHECK_EQ(regs[div][0],0.f);
+    CHECK((regs[pair]==Vec{1,2,0,0}));
+}
+
+TEST(me_material_graph_sample_addressing_tiling_and_invalid_uv) {
+    TextureData t;
+    t.format=TextureFormat::A8R8G8B8;
+    auto& mip=t.mips.emplace_back();
+    mip.width=mip.height=2;
+    mip.data={0,0,0,255, 0,0,255,255, 0,255,0,255, 0,255,255,255};
+    Program p;
+    p.textures.push_back(nullptr);
+    int uv=p.emit({Op::Coord,0,0,0,{2,3}});
+    int offset=p.emit({Op::Add,uv,p.constant(.25f)});
+    p.color=p.emit({Op::Sample,offset,0});
+    std::vector<Vec> regs;
+    auto& sample=p.code[p.color];
+    sample.clamp_u=true;
+    Streams coords{};
+    coords[0]={1.f,-1.f/12.f};
+    p.evaluate(coords,{ads::Plane(t)},regs);
+    CHECK_NEAR(regs[p.color][0],1,.0001);
+    CHECK_NEAR(regs[p.color][1],.5,.0001);
+    sample.clamp_u=false;
+    sample.clamp_v=true;
+    p.evaluate(coords,{ads::Plane(t)},regs);
+    CHECK_NEAR(regs[p.color][0],0,.0001);
+    CHECK_NEAR(regs[p.color][1],0,.0001);
+    auto load=[&](Object*) { return t; };
+    auto out=bake(p,load,4);
+    CHECK(out.valid && out.uv.u==1 && out.uv.v==1);
+    coords[0][0]=NAN;
+    CHECK(!p.evaluate(coords,{ads::Plane(t)},regs));
+    CHECK(std::isnan(regs[p.color][0]));
+    p.code[p.code[offset].b].value=scalar(INFINITY);
+    CHECK(!bake(p,load,4).valid);
+    Expression base("Material"), coord("MaterialExpressionTextureCoordinate");
+    coord.field("UTiling",PropKind::Float,INFINITY);
+    base.pin("DiffuseColor",&coord);
+    CHECK(Compiler(&base).compile(MaterialBlend::Opaque).color_error);
+}
+
+TEST(me_material_graph_solid_vertex_light_and_clipped_coverage) {
+    Program p;
+    p.color=p.emit({Op::Constant,0,0,0,{-.4f,.25f,.5f},3});
+    p.alpha=p.constant(.15f);
+    auto load=[](Object*) { return TextureData{}; };
+    auto solid=bake(p,load,4);
+    CHECK(solid.valid && solid.image.mips.empty() && solid.solid[0]==0);
+    auto lit=bake(p,load,4,nullptr,0,0,scalar(.5f),true);
+    CHECK(lit.valid && !lit.opacity && lit.image.format==TextureFormat::DXT5);
+    CHECK(lit.image.srgb && lit.image.width==4 && lit.image.height==4);
+    auto plane=ads::Plane(lit.image);
+    CHECK_NEAR(vita::xbox_gamma_to_linear(plane.pixels.at(1)/255.f),.25,.025);
+    CHECK_NEAR(plane.at(0,0,3),38./255,.001);
+    p.masked=true;
+    p.clip=.3f;
+    for (float a : {.15f,.3f,.65f}) {
+        p.code[p.alpha].value=scalar(a);
+        auto masked=bake(p,load,4);
+        CHECK_NEAR(ads::Plane(masked.image).at(0,0,3),a<.3f ? .25 : a==.3f ? .5 : .75,.004);
+    }
+    auto image=encode_linear_bc1("wide",std::vector<float>(16*8*3,.5f),16,8);
+    std::vector<float> alpha(16*8);
+    for (int i=0;i<16*8;++i) alpha[i]=i%16<8 ? .2f : .8f;
+    pack_alpha(image,alpha);
+    CHECK_EQ(image.mips.size(),2u);
+    for (auto& m : image.mips) {
+        std::vector<uint8_t> bytes;
+        std::string err;
+        CHECK(decode_texture_mip(m,image.format,&bytes,&err));
+        CHECK_NEAR(bytes.at(3)/255.f,.2,.004);
+        CHECK_NEAR(bytes.back()/255.f,.8,.004);
+    }
+}
+
+TEST(me_material_graph_chart_rejects_conflicting_attributes) {
+    RenderMesh mesh;
+    mesh.num_tex_coords=2;
+    mesh.vertices.resize(6);
+    mesh.vertices[1].u=mesh.vertices[4].u=1;
+    mesh.vertices[2].v=mesh.vertices[5].v=1;
+    mesh.indices={0,1,2,3,4,5};
+    mesh.vertex_colors.assign(6,0xffffffff);
+    std::vector<Vec> colors;
+    CHECK(!chart(mesh,0,6,0,8,8,&colors).empty());
+    mesh.vertex_colors[3]=0;
+    CHECK(chart(mesh,0,6,0,8,8,&colors).empty());
+    mesh.vertices[3].u2=.5f;
+    CHECK(chart(mesh,0,6,0,8,8).empty());
+    for (float value : {-1.f,1.1f,INFINITY,NAN}) {
+        mesh.vertices[1].u=value;
+        CHECK(chart(mesh,0,3,0,8,8).empty());
+        CHECK(!chart(mesh,3,3,0,8,8).empty());
+    }
+}
 
 TEST(me_material_graph_StaticSwitchParameter_child_false_and_inherited_mask) {
     const params::Guid id{10,20,30,40};
@@ -257,7 +463,13 @@ TEST(me_material_graph_flight_readback_and_budget) {
                 seen.insert("window");
             }
             if (m.name=="i_Office.OfficeRailings_01.M_OfficeRailings_02_Glass") {
-                CHECK_NEAR(m.opacity(),38./255,1e-6);
+                if (m.flags & vita::kMaterialVertexLight) {
+                    CHECK(!m.has_base_tint());
+                    auto rgba=pixels(TextureFormat::DXT5);
+                    CHECK_EQ(rgba.size(),4u*4u*4u);
+                    CHECK_NEAR(m.opacity()*rgba.at(3),38,1e-5);
+                    seen.insert("lit rail");
+                } else CHECK_NEAR(m.opacity(),38./255,1e-6);
                 seen.insert("rail");
             }
             if (m.name=="P_SP01.SP01_GlassWallFrosted_01.M_SP01_GlassWallFrosted_01") {
@@ -282,7 +494,7 @@ TEST(me_material_graph_flight_readback_and_budget) {
             }
         }
         CHECK(seen.count("near") && seen.count("facade"));
-        if (std::string(zone)=="E2") CHECK(seen.count("rail") && seen.count("window"));
+        if (std::string(zone)=="E2") CHECK(seen.count("lit rail") && seen.count("rail") && seen.count("window"));
         else CHECK(seen.count("door"));
     }
 }

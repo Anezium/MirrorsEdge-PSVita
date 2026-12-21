@@ -64,7 +64,7 @@ inline int inherited(size_t count, Read read) {
 
 inline int static_value(const Object* instance, const std::vector<uint8_t>& data, Object* expression,
                         Name key, bool mask, bool overrides_only = false) {
-    if (data.empty()) return -1;
+    if (!instance || !instance->package || !expression || data.empty()) return -1;
     const auto guid = apt::property(expression, "ExpressionGUID").as<Guid>(PropKind::Struct);
     return static_entry(instance->package->name_map(), data, guid, key, mask, overrides_only);
 }

@@ -424,7 +424,7 @@ struct Cook {
         }
         // Keep the existing paired near/far wire cutout, dynamic effects,
         // and simple colour/tint paths. A scalar edge is never a direct RGB sample.
-        if (p.color < 0 && p.alpha < 0) return false;
+        if (!p.complete() || (p.color < 0 && p.alpha < 0)) return false;
         if ((graph::streams(p,4) & graph::view_input) || p.emitter) {
             ++diagnostics;
             rule += p.emitter ? " diagnostic=runtime-emitter" : " diagnostic=runtime-view";
@@ -434,38 +434,44 @@ struct Cook {
         // It has full coverage. Keep the dedicated wire and authored cutout
         // paths, but never let a stale mask selector expose packed RGB.
         if (p.masked && p.alpha < 0 &&
-            (info.opacity_texture || !p.control_only(info.texture) ||
-             p.error.find("OpacityMask=")!=std::string::npos)) return false;
+            (info.opacity_texture || !p.control_only(info.texture))) return false;
+        const bool vertex_lit = mat.flags & vita::kMaterialVertexLight;
         graph::Vec factor = graph::scalar(1);
         if (p.color >= 0 && p.alpha < 0 && info.blend == MaterialBlend::Opaque) {
             const auto& root = p.code[p.color];
-            auto sample = [&](int id) {
+            const unsigned channels = mesh ? mesh->num_tex_coords : 2u;
+            const auto old = info.coordinates_for_mesh(channels);
+            auto same_sample = [&](int id) {
+                if (p.code[id].op == graph::Op::Mask && p.code[id].b == 7) id = p.code[id].a;
                 const auto& n = p.code[id];
-                return n.op == graph::Op::Mask && n.b == 7 ? n.a : id;
-            };
-            const auto& n = p.code[sample(p.color)];
-            if (n.op == graph::Op::Sample && p.textures[n.b] == info.texture &&
-                p.code[n.a].op == graph::Op::Coord) {
+                if (n.op != graph::Op::Sample || p.textures[n.b] != info.texture) return false;
                 const auto& uv = p.code[n.a];
-                auto old = info.coordinates_for_mesh(mesh ? mesh->num_tex_coords : 2);
-                if (old.channel == uv.a && uv.value[0] == old.u && uv.value[1] == old.v)
-                    return false;
-            }
+                return uv.op == graph::Op::Coord && unsigned(old.channel) < channels &&
+                       old.channel == graph::stream(uv.a,channels) &&
+                       old.u == uv.value[0] && old.v == uv.value[1];
+            };
+            if (same_sample(p.color)) return false;
             auto tinted = mat;
             tinted.texture_index = info.texture ? 0 : -1;
             apply_diffuse_tint(tinted,info);
-            if (tinted.has_base_tint()) {
+            if (!vertex_lit && tinted.has_base_tint()) {
                 if (!info.texture && !root.streams) return false;
                 if (root.op == graph::Op::Multiply) {
-                    if (p.textures.size()==1 && info.texture==p.textures[0] &&
-                        (p.code[sample(root.a)].op==graph::Op::Sample ||
-                         p.code[sample(root.b)].op==graph::Op::Sample)) return false;
+                    auto same_color = [&](int id) {
+                        const auto& c = p.code[id];
+                        return c.op == graph::Op::Constant &&
+                               std::equal(c.value.begin(),c.value.begin()+3,tinted.loi_color);
+                    };
+                    if ((same_sample(root.a) && same_color(root.b)) ||
+                        (same_sample(root.b) && same_color(root.a))) return false;
                     std::copy_n(tinted.loi_color,3,factor.begin());
                 }
             }
         }
-        const int cap = is_backdrop_texture(info.material->package->name(),mat.name) ? max_backdrop : max_diffuse;
-        auto out = graph::bake(p,[&](Object* tex) { return source(tex,cap); },cap,mesh,first,count,factor);
+        const int cap = info.material && info.material->package &&
+                        is_backdrop_texture(info.material->package->name(),mat.name) ? max_backdrop : max_diffuse;
+        auto out = graph::bake(p,[&](Object* tex) { return source(tex,cap); },
+                               cap,mesh,first,count,factor,vertex_lit);
         if (!out.valid) {
             ++diagnostics;
             rule += " diagnostic=unrepresentable-UV-or-value";
@@ -486,10 +492,19 @@ struct Cook {
             auto name = "Graph-" + sha256_hex(texture_digest(out.image)) + ".vtex";
             mat.texture_index = store(out.image,name,info,false);
             ++baked;
-            if (bc3 && !p.masked) ++coverage;
+            if (bc3 && !p.masked) {
+                ++coverage;
+                // Old scene restoration otherwise reapplies literal opacity
+                // on top of the alpha already encoded into the solid tile.
+                if (p.alpha >= 0 && !p.code[p.alpha].streams) {
+                    mat.flags |= vita::kMaterialConstantOpacity | (255u<<8);
+                    rule += " coverage=solid-tile";
+                }
+            }
         }
         if (out.opacity) {
             mat.flags |= vita::kMaterialConstantOpacity | (uint32_t(*out.opacity*255+.5f)<<8);
+            if (mat.opacity()>=.98f) rule += " opacity=saturated-authored";
             ++scalar_alpha;
         }
         return true;
@@ -502,8 +517,16 @@ struct Cook {
         if (added) info = resolve_material(lk, obj);
         const bool loi = loi_actor && info.has_loi_strength && info.has_loi_color;
         if (loi) ++loi_draws;
+        const auto ad = ad_material(info);
+        vita::SceneMaterial mat;
+        mat.name = obj ? obj->path() : "None";
+        if (lit) mat.flags |= vita::kMaterialVertexLight;
+        const bool roof = mat.name == "M_Rooftops.M_C_RooftopsMat_01";
+        const bool dome = is_baked_dome(mat.name);
+        const bool special = roof || dome || ad.mask ||
+                             mat.name == "VH_BackdropVehicles.Airliner_01.M_AirlinerTrail";
         auto [prog, compile] = programs.try_emplace(obj);
-        if (compile && obj && !info.has_loi_strength &&
+        if (compile && !special && obj && !info.has_loi_strength &&
             (info.blend == MaterialBlend::Opaque || info.blend == MaterialBlend::Translucent ||
              info.blend == MaterialBlend::Masked))
             prog->second = graph::Compiler(obj).compile(info.blend);
@@ -513,14 +536,11 @@ struct Cook {
         auto key = std::make_tuple(obj,lit,loi ? loi_actor : nullptr,used,mixed ? mesh : nullptr,mixed ? first : 0);
         auto [it, fresh] = slots.emplace(key,int(scene.materials.size()));
         if (!fresh) return it->second;
-        const auto ad = ad_material(info);
         if (ad.mask) ads.insert(obj);
         emission.push_back(ad.emission);
-        vita::SceneMaterial mat;
-        mat.name = obj ? obj->path() : "None";
         bool compiled = false;
         std::string rule;
-        if (mat.name == "M_Rooftops.M_C_RooftopsMat_01") {
+        if (roof) {
             Object *dirt = nullptr, *mask = nullptr;
             if (!me_roof_inputs(info, dirt, mask)) throw std::runtime_error("unexpected PC roof graph");
             // Forced exports repeat this 8x8 tile across several maps.
@@ -539,7 +559,7 @@ struct Cook {
             info.uv_channel = 1;
             info.uv_scale[0] = info.uv_scale[1] = .125f;
             info.rule = "UV1 lerp(DiffuseMap, Dirtmap, Dirtmap.a * (1-MaskDirt.g))";
-        } else if (is_baked_dome(mat.name)) {
+        } else if (dome) {
             std::string why;
             if (!mesh) throw std::runtime_error("missing sky mesh");
             auto clouds = source(info.texture, 0);
@@ -554,11 +574,10 @@ struct Cook {
             scene.textures.push_back(filename);
             info.rule = "emissive cloud and dome vertex gradient";
         } else {
-            if (!ad.mask && mat.name != "VH_BackdropVehicles.Airliner_01.M_AirlinerTrail")
+            if (!special)
                 compiled = lower(info,p,mesh,first,count,mat,rule);
             if (!compiled) {
-                if (!ad.mask && p.control_only(info.texture) && !info.opacity_texture &&
-                    mat.name != "VH_BackdropVehicles.Airliner_01.M_AirlinerTrail") {
+                if (!special && p.control_only(info.texture) && !info.opacity_texture) {
                     rule += " diagnostic=excluded-control-texture";
                     ++diagnostics;
                 } else mat.texture_index = texture(info, mat.name, ad);
@@ -566,7 +585,6 @@ struct Cook {
             if (ad.mask) info.rule = "UV1 billboard colour, dirt, metal and emissive";
         }
         if (info.two_sided) mat.flags |= vita::kMaterialTwoSided;
-        if (lit) mat.flags |= vita::kMaterialVertexLight;
         if (loi) {
             scene.flags |= vita::kSceneRunnerActors;
             mat.runner_actor = loi_actor->path();
@@ -583,7 +601,6 @@ struct Cook {
         vita::apply_me_opacity(mat, obj);
         vita::apply_me_runner_lighting(mat, info);
         if (!compiled && !ad.mask) me::apply_diffuse_tint(mat, info);
-        if (compiled && (mat.flags & vita::kMaterialConstantOpacity) && mat.opacity()>=.98f) rule += " opacity=saturated-authored";
         if (!compiled && info.blend==MaterialBlend::Translucent && p.alpha>=0)
             rule += " coverage=runtime-or-unbaked";
         rules.push_back((compiled ? "graph" : info.rule) + rule);
@@ -606,7 +623,7 @@ struct Cook {
         const auto& info = materials.at(mat);
         // PC BSP vertices also carry UV1 (FVert shadow-map coordinates).
         // The Plaza B_C_06 diffuse parameters explicitly select that pair.
-        const auto channels = mesh ? mesh->num_tex_coords : (campaign ? 2u : 0u);
+        const auto channels = mesh ? mesh->num_tex_coords : 2u;
         const auto baked_it = baked_uv.find(draw.material_index);
         const auto coord = baked_it == baked_uv.end() ? info.coordinates_for_mesh(channels) : baked_it->second;
         const auto& p = programs.at(mat);
