@@ -267,6 +267,7 @@ private:
     uint64_t frame_counter_ = 0;
     AudioRandom rng_;
     friend class AudioRuntime;
+    void move_source(uint32_t instance, const Vec3& location);
     std::shared_ptr<AudioBank> bank_;
     std::shared_ptr<AudioPrefetch> warm_;
     std::map<std::string, const Asset*> assets_;
@@ -361,8 +362,8 @@ public:
     Object* actor_play_sound(Object* actor, Object* cue, const Vec3* location, bool use_location,
                              bool* started);
     void play_ui_sound(Object* cue);
-    // Listener-relative, with the original sound class and pause semantics.
-    uint32_t play_director_cue(Object* cue, float volume, float pitch);
+    // Listener-relative unless a Matinee actor supplies the source.
+    uint32_t play_director_cue(Object* cue, float volume, float pitch, Object* source = nullptr);
     void stop_director_cue(uint32_t instance);
     void stop_group(Name group, float fade_seconds);
     Object* create_component(Object* actor, Object* cue, bool play, bool use_location,
@@ -386,6 +387,7 @@ public:
     // the script bodies are empty; these entries reproduce their Activated
     // behavior and keep the Finished output for the natural end of the sound.
     void kismet_play_sound(Object* op);
+    void kismet_stop_sound(Object* op);
     std::string checkpoint_music() const;
     void restore_checkpoint_music(Object* cue);
     void kismet_music(Object* op);
@@ -446,10 +448,12 @@ private:
         Object* cue = nullptr;
         Object* component = nullptr;
         Object* op = nullptr;
+        Object* sound_action = nullptr; // latent action, Kismet owns its outputs
         Object* owner = nullptr;
         std::string cue_label;
         std::string sound_class;
         bool spatial = false;
+        bool follow_owner = false;
         bool ambient = false;
     };
     struct AmbientCycle {
@@ -539,6 +543,8 @@ private:
 // audio_tick(dt).
 void register_audio_runtime(Vm& vm, World& world);  // audio_runtime.cpp
 void register_audio_natives(Vm& vm, World& world);  // natives_audio.cpp
+// Returns true for native v536 sound markers, including silent/disabled keys.
+bool audio_anim_notify(World& world, Object* owner, Object* component, Object* notify, Object* node);
 void audio_remove_level(const World& world, const std::unordered_set<Object*>& removed);
 void audio_forget_native_objects(const std::unordered_set<Object*>& removed);
 void audio_poll_kismet();                           // natives_audio.cpp

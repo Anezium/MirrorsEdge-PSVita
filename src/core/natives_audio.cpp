@@ -288,7 +288,10 @@ void register_audio_natives(Vm& vm, World& world) {
     };
     for (const Entry& e : table) vm.register_native(e.path, e.fn);
     AudioRuntime* audio = audio_instance(vm);
-    if (audio && audio->ready()) install_kismet_shim(vm, world);
+    // The v536 Kismet handler owns playback and the latent output clock.
+    // Keep its original class so Stop can interrupt a running action.
+    if (audio && audio->ready() && vm.linker().profile() != GameProfile::MirrorsEdge)
+        install_kismet_shim(vm, world);
 }
 
 void audio_clear_kismet_poll() {
