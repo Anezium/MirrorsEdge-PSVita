@@ -2,6 +2,9 @@
 // and collection. The late-load cases use the optional SP00 data stage.
 #include <cmath>
 #include <cstdlib>
+#include <fstream>
+#include <set>
+#include <sstream>
 #include <string>
 #include <unordered_set>
 #include <utility>
@@ -10,6 +13,7 @@
 #include "core/actor_collision.h"
 #include "core/checkpoint.h"
 #include "core/instance.h"
+#include "core/me_sp01.h"
 #include "core/streaming.h"
 #include "core/world.h"
 #include "test.h"
@@ -151,6 +155,73 @@ TEST(streaming_unknown_requests_are_ignored) {
     CHECK(!s.volume_request("Unknown", true, true));
     s.clear_volume_requests();
     CHECK(s.update().empty());
+}
+
+TEST(streaming_duplicate_descriptor_preserves_worldinfo_spelling_and_transitions) {
+    StreamingState s;
+    const auto index = s.add_level("Escape_R1_LW", "Escape_R1_LW");
+    CHECK_EQ(s.add_level("escape_r1_lw", "unused"), index);
+    CHECK_EQ(s.size(), size_t(1));
+    CHECK(s.request("Escape_R1_Lw", true));
+    CHECK(has_action(s.update(), index, StreamingState::ActionKind::kLoad));
+    s.loaded(index);
+    CHECK(has_action(s.update(), index, StreamingState::ActionKind::kShow));
+    CHECK(s.levels()[index].package == "Escape_R1_LW");
+    CHECK(s.release_request("ESCAPE_R1_LW"));
+    CHECK(s.volume_request("escape_r1_lw", true, false));
+    CHECK(has_action(s.update(), index, StreamingState::ActionKind::kHide));
+    CHECK(s.is_loaded("escape_r1_lw"));
+}
+
+TEST(streaming_volume_prefers_streaming_usage_and_inherits_legacy_usage) {
+    Property usage, streaming_usage;
+    usage.name = names().make("Usage");
+    streaming_usage.name = names().make("StreamingUsage");
+    usage.pk = streaming_usage.pk = PropKind::Byte;
+    usage.offset = 0;
+    streaming_usage.offset = 1;
+    Class v690, v536;
+    v690.own_props = {&usage, &streaming_usage};
+    v536.own_props = {&usage};
+    uint8_t defaults[] = {0, 1};
+    Object volume, cdo;
+    volume.cls = &v690;
+    volume.props = defaults;
+    CHECK_EQ(Streaming::volume_usage(&volume), 1);
+    // An explicit zero in the modern field must win too.
+    uint8_t overridden[] = {1, 0};
+    volume.props = overridden;
+    CHECK_EQ(Streaming::volume_usage(&volume), 0);
+
+    volume.cls = cdo.cls = &v536;
+    v536.cdo = &cdo;
+    cdo.props = defaults;
+    volume.props = nullptr;
+    CHECK_EQ(Streaming::volume_usage(&volume), 0);
+    volume.props = overridden;
+    CHECK_EQ(Streaming::volume_usage(&volume), 1);
+}
+
+TEST(streaming_long_mixed_case_names_share_all_request_paths) {
+    StreamingState s;
+    const std::string package = "Stormdrain_Std-StdP_Slc_Spt";
+    const std::string alias = "stormdrain_STD-STDP_SLC_spt";
+    const auto index = s.add_level(package, package, true);
+    s.add_level(package + "_2", package + "_2");
+    CHECK(s.find(alias) == &s.levels()[index]);
+    CHECK(s.is_loaded(alias) && s.is_visible(alias));
+    CHECK(s.release_request(alias));
+    CHECK(s.volume_request(alias, true, true));
+    CHECK(s.update().empty());
+    s.clear_volume_requests();
+    CheckpointLevelState row{};
+    row.name = alias;
+    row.load = true;
+    row.visible = true;
+    s.checkpoint_request(row);
+    CHECK(s.update().empty());
+    CHECK(!s.wants_loaded(alias + "_2"));
+    CHECK(!s.find(alias + "_3"));
 }
 
 TEST(streaming_sync_visibility_applies_without_a_load) {
@@ -370,6 +441,215 @@ TEST(streaming_me_sp00_default_objects_with_has_stack_omit_the_frame) {
         CHECK_EQ(flagged, 2);
         CHECK_EQ(stats.objects, defaults);
     });
+}
+
+namespace {
+// PkgBuilder emits fixed-size, big-endian v690 export rows with zero
+// export flags. These fixtures have no bodies or variable-length net tables.
+std::unique_ptr<Package> flare_fixture(const std::string& file, bool map, const char* type,
+                                       bool duplicate = false) {
+    PkgBuilder b;
+    const auto core = b.import("Core", "Package", 0, "Core");
+    const auto pkg = b.import("Core", "Class", core, "Package");
+    const auto engine = b.import("Core", "Package", 0, "Engine");
+    const auto cls = b.import("Core", "Class", engine, type);
+    const int root = map ? b.add_export(pkg, 0, 0, "FX_TextureGeneric") : 0;
+    const int group = b.add_export(pkg, 0, root, map ? "LIGHT" : "Light");
+    if (map) {
+        b.import("Engine", "Texture2D", group, "T_FX_BoatFlare_01_D");
+    } else {
+        b.add_export(cls, 0, group, "t_fx_boatflare_01_d");
+        if (duplicate) b.add_export(cls, 0, group, "T_FX_BoatFlare_01_D");
+    }
+    auto bytes = b.build();
+    if (map) {
+        constexpr size_t row = 68, flags = 40;
+        bytes[bytes.size() - 2 * row + flags + 3] = 1;
+        bytes[bytes.size() - row + flags + 3] = 1;
+    }
+    std::string error;
+    return Package::load(file, std::move(bytes), &error);
+}
+}  // namespace
+
+TEST(streaming_forced_group_requires_one_qualified_export_of_the_imported_class) {
+    enum class Owner { Exact, Absent, WrongClass, Duplicate };
+    for (Owner owner : {Owner::Exact, Owner::Absent, Owner::WrongClass, Owner::Duplicate}) {
+        Linker lk;
+        lk.add_package(flare_fixture("Unrelated", false, "Texture2D"));
+        if (owner != Owner::Absent)
+            lk.add_package(flare_fixture("FX_TextureGeneric", false,
+                                          owner == Owner::WrongClass ? "SoundNodeWave" : "Texture2D",
+                                          owner == Owner::Duplicate));
+        auto map = flare_fixture("Escape_R1_Spt", true, "Texture2D");
+        CHECK(map);
+        if (!map) return;
+        auto* requester = map.get();
+        const auto index = -int32_t(map->imports().size());
+        lk.add_package(std::move(map));
+        CHECK(lk.link());
+        auto* result = lk.resolve(requester, index);
+        if (owner != Owner::Exact) {
+            CHECK(!result);
+            CHECK_EQ(lk.stats().imports_unresolved, 1);
+            continue;
+        }
+        CHECK(result && result == lk.resolve(lk.packages()[1].get(), 2));
+        CHECK_EQ(lk.stats().imports_unresolved, 0);
+        std::string error;
+        std::vector<Object*> exports;
+        CHECK(lk.link_package(flare_fixture("Stormdrain_All_SPT", true, "Texture2D"),
+                              &exports, &error));
+        CHECK(lk.resolve(lk.packages().back().get(), index) == result);
+    }
+}
+
+TEST(streaming_numbered_fname_and_literal_suffix_survive_forced_group_reload) {
+    PkgBuilder assets;
+    const int core = assets.import("Core", "Package", 0, "Core");
+    const int pkg = assets.import("Core", "Class", core, "Package");
+    const int engine = assets.import("Core", "Package", 0, "Engine");
+    const int wave = assets.import("Core", "Class", engine, "SoundNodeWave");
+    const int group = assets.add_export(pkg, 0, 0, "Single");
+    const int literal = assets.add_export(wave, 0, group, "Foo_1");
+    const int numbered = assets.add_export(wave, 0, group, "Foo");
+    auto bytes = assets.build();
+    // Low bytes of big-endian suffix and flags in PkgBuilder's bodyless rows.
+    constexpr size_t row = 68, suffix = 16 + 3, flags = 40 + 3;
+    bytes[bytes.size() - row + suffix] = 2;
+    std::string error;
+    Linker lk;
+    auto owner = Package::load("Audio", std::move(bytes), &error);
+    CHECK(owner);
+    if (!owner) return;
+    const auto* file = owner.get();
+    lk.add_package(std::move(owner));
+    CHECK(lk.link());
+    auto* a = lk.resolve(file, literal);
+    auto* b = lk.resolve(file, numbered);
+    CHECK(a && b && a != b);
+    if (!a || !b) return;
+    CHECK(a->path() == b->path());
+    CHECK(a->name == names().make("Foo_1", 0));
+    CHECK(b->name == names().make("Foo", 2));
+
+    PkgBuilder map;
+    const int map_core = map.import("Core", "Package", 0, "Core");
+    const int map_pkg = map.import("Core", "Class", map_core, "Package");
+    const int root = map.add_export(map_pkg, 0, 0, "AUDIO");
+    const int single = map.add_export(map_pkg, 0, root, "single");
+    const int literal_ref = map.import("Engine", "SoundNodeWave", single, "foo_1");
+    const int numbered_ref = map.import("Engine", "SoundNodeWave", single, "foo");
+    auto image = map.build();
+    const auto exports_at = image.size() - 2 * row;
+    image[exports_at - 1] = 2;  // last import ends with its FName number
+    image[exports_at + flags] = image[exports_at + row + flags] = 1;
+    for (int pass = 0; pass < 2; ++pass) {
+        std::vector<Object*> exports;
+        auto level = Package::load("Room", image, &error);
+        auto* requester = level.get();
+        const bool linked = lk.link_package(std::move(level), &exports, &error);
+        CHECK(linked);
+        if (!linked) return;
+        CHECK(lk.resolve(requester, literal_ref) == a);
+        CHECK(lk.resolve(requester, numbered_ref) == b);
+        CHECK_EQ(lk.stats().imports_unresolved, 0);
+        CHECK_EQ(exports.size(), size_t(2));
+        CHECK(lk.unload_package("Room", {exports.begin(), exports.end()}));
+        CHECK_EQ(lk.packages().size(), size_t(1));
+        CHECK(lk.resolve(file, literal) == a && lk.resolve(file, numbered) == b);
+    }
+}
+
+// Optional expanded PC stage. Each <persistent>.sets row lists the persistent
+// and its sublevels (space-separated file stems), in checkpoint/zone order.
+TEST(streaming_campaign_flight_and_jacknife_cold_restores) {
+    const char* root = std::getenv("ME_CAMPAIGN_PLAIN");
+    if (!root) return;
+    const std::string dir = std::string(root) + "/";
+    for (bool flight : {true, false}) {
+        const std::string persistent = flight ? "Escape_p" : "Stormdrain_p";
+        std::ifstream sets(dir + persistent + ".sets");
+        std::set<std::set<std::string>> seen;
+        int zone = 0;
+        for (std::string line; std::getline(sets, line); ++zone) {
+            std::istringstream input(line);
+            std::vector<std::string> levels;
+            for (std::string name; input >> name;) levels.push_back(name);
+            CHECK(!levels.empty() && levels.front() == persistent);
+            if (levels.empty()) return;
+            CHECK(seen.emplace(levels.begin(), levels.end()).second);
+            auto packages = sp01::packages({"FX_TextureGeneric", "A_VO_SP_Static"});
+            packages.insert(packages.end(), levels.begin(), levels.end());
+            Linker lk;
+            std::string error;
+            for (const auto& name : packages) {
+                auto p = Package::load_file(dir + name + ".upk", Package::Mode::kStream, &error);
+                CHECK(p && p->summary().is_me());
+                if (!p) return;
+                lk.add_package(std::move(p));
+            }
+            CHECK(lk.link());
+            CHECK(lk.errors().empty());
+            CHECK_EQ(lk.stats().imports_unresolved, 0);
+            CHECK_EQ(lk.stats().fields_failed, 0);
+            CHECK_EQ(lk.stats().scripts_failed, 0);
+            CHECK_EQ(lk.stats().scripts_ok, lk.stats().scripts);
+            InstanceStats st;
+            CHECK(instantiate_all(lk, &st));
+            CHECK_EQ(st.tags_failed, 0);
+            CHECK_EQ(st.failures, 0);
+            bool flare = false, wave = false;
+            for (const auto& p : lk.packages()) {
+                for (size_t i = 0; i < p->imports().size(); ++i) {
+                    const Name n = p->imports()[i].name;
+                    const bool radio = n == names().make("A_VO_Static_RadioNoise", 20);
+                    if (!radio && n != names().make("T_FX_BoatFlare_01_D")) continue;
+                    const auto index = -int32_t(i) - 1;
+                    auto* target = lk.resolve(p.get(), index);
+                    CHECK(target && target->package && !target->synthesized && target->name == n);
+                    if (!target || !target->package) return;
+                    const auto owner = names().make(radio ? "A_VO_SP_Static" : "FX_TextureGeneric");
+                    CHECK(target->package->fname() == owner);
+                    CHECK_EQ(target->export_index + 1, radio ? 40 : 82);
+                    CHECK(target->cls == lk.find_class(radio ? "Engine.SoundNodeWave" : "Engine.Texture2D"));
+                    CHECK(NameTable::lower(target->path()) == NameTable::lower(p->path_of(index)));
+                    if (radio) wave = true;
+                    else flare = true;
+                }
+            }
+            if (flight ? (zone == 1 || (zone >= 4 && zone <= 6)) : zone <= 7) CHECK(flare);
+            if (!flight && zone >= 1 && zone <= 4) CHECK(wave);
+            if (zone != 0) continue;
+            Vm vm(lk);
+            World world(lk, vm);
+            CHECK(world.adopt_levels(levels, &error));
+            if (!world.world_info()) return;
+            Streaming stream(lk, vm, world);
+            CHECK(stream.initialize({}, &error));
+            CHECK_EQ(stream.state().size(), flight ? 57u : 68u);
+            auto* map = world.world_info()->package;
+            if (flight) {
+                auto* active = stream.descriptor_level(lk.resolve(map, 1133));
+                CHECK(active && active->package == "Escape_R1_LW");
+                CHECK(stream.descriptor_level(lk.resolve(map, 1132)) == active);
+                CHECK(!stream.descriptor_level(nullptr));
+                CHECK(!stream.descriptor_level(world.world_info()));
+                CHECK(stream.request("Escape_R1_Lw", true));
+                CHECK(stream.state().wants_visible("Escape_R1_LW"));
+            } else {
+                auto* cls = lk.find_class("Engine.LevelStreamingVolume");
+                CHECK(cls && cls->cdo && stream.volume_usage(cls->cdo) == 0);
+                for (int id : {794, 797, 798, 803}) {
+                    auto* volume = lk.resolve(map, id);
+                    CHECK(volume && volume->is_a(cls));
+                    CHECK_EQ(stream.volume_usage(volume), 0);
+                }
+                CHECK_EQ(stream.volume_usage(lk.resolve(map, 791)), 1);
+            }
+        }
+        CHECK_EQ(zone, flight ? 9 : 11);
+    }
 }
 
 TEST(streaming_linker_unload_reuses_slots_and_clears_bytecode_constants) {

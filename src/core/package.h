@@ -89,6 +89,8 @@ struct ExportEntry {
     int32_t serial_size = 0;
     int32_t serial_offset = 0;
     uint32_t export_flags = 0;
+
+    bool forced_export() const { return (export_flags & 1u) != 0; }
 };
 
 // One open package file, read at explicit offsets. stdio is enough on both
@@ -355,6 +357,7 @@ public:
     Name read_name(Reader& r) const;
     // Name of the object a package index points at (export or import), "None" for 0.
     Name index_name(int32_t package_index) const;
+    int32_t index_outer(int32_t package_index) const;
     // Dotted path "Outer.Name" built from the outer chain inside this package,
     // with the package name first for exports.
     std::string path_of(int32_t package_index) const;

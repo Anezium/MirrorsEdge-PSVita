@@ -1168,13 +1168,19 @@ Name Package::index_name(int32_t i) const {
     return Name{};
 }
 
+int32_t Package::index_outer(int32_t i) const {
+    if (i > 0) return exports_[size_t(i - 1)].outer;
+    if (i < 0) return imports_[size_t(-i - 1)].outer;
+    return 0;
+}
+
 std::string Package::path_of(int32_t i) const {
     std::string out;
     int guard = 0;
     while (i != 0 && guard++ < 64) {
         std::string n = name_table().str(index_name(i));
         out = out.empty() ? n : n + "." + out;
-        i = i > 0 ? exports_[size_t(i - 1)].outer : imports_[size_t(-i - 1)].outer;
+        i = index_outer(i);
     }
     return out;
 }

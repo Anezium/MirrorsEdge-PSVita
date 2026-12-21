@@ -435,8 +435,8 @@ void Linker::create_shells() {
         stats_.exports += int(p->exports().size());
         stats_.imports += int(p->imports().size());
     }
-    // Outers: an export with outer 0 lives in its file's package, unless it is
-    // itself a (forced-export) package, which is top level.
+    // A loose file's top-level groups still belong to the file. Only a
+    // forced package represents another package's root in a cooked map.
     for (size_t pi = 0; pi < packages_.size(); ++pi) {
         Package* p = packages_[pi].get();
         auto& L = links_[pi];
@@ -447,7 +447,7 @@ void Linker::create_shells() {
             if (!o) continue;
             if (ex.outer > 0)
                 o->outer = L.exports[size_t(ex.outer - 1)];
-            else if (o->kind == ObjKind::Package && ex.outer == 0)
+            else if (o->kind == ObjKind::Package && ex.outer == 0 && ex.forced_export())
                 o->outer = nullptr;
             else
                 o->outer = pkg_obj;  // outer < 0 (import outer) fixed in resolve_imports
@@ -534,6 +534,54 @@ Class* Linker::find_class(const std::string& path) const {
     return o && o->kind == ObjKind::Class ? static_cast<Class*>(o) : nullptr;
 }
 
+Object* Linker::find_import(const Package& source, const ImportEntry& im,
+                            const std::string& path) const {
+    // PC CreateImport (0x1124944, 0x11249e6) resolves a positive outer
+    // through the export table and looks up both words of the FName.
+    // A cooked import can name a local forced export as its outer. Its
+    // counterpart in a loose file has a different outer pointer, but the
+    // same sequence of FNames. Classes have not yet been linked at startup.
+    if (im.outer <= 0) return find(path, names().str(im.class_name).c_str());
+    size_t count = 0;
+    Object* const* list = by_path_.lookup(NameTable::lower(path), &count);
+    Object* owner = nullptr;
+    Object* alias = nullptr;
+    for (size_t i = 0; i < count; ++i) {
+        Object* o = list[i];
+        if (!o->package || o->export_index < 0 || o->name != im.name) continue;
+        const Package& p = *o->package;
+        const auto& ex = p.exports()[size_t(o->export_index)];
+        const int32_t cls = ex.class_index;
+        if (cls == 0) {
+            if (im.class_name != names().make("Class") || im.class_package != names().make("Core"))
+                continue;
+        } else {
+            if (p.index_name(cls) != im.class_name) continue;
+            const int32_t class_outer = p.index_outer(cls);
+            if ((class_outer ? p.index_name(class_outer) : p.fname()) != im.class_package) continue;
+        }
+
+        const Object* outer = o->outer;
+        int32_t index = im.outer;
+        for (int depth = 0; depth < 64 && index && outer; ++depth) {
+            if (source.index_name(index) != outer->name) break;
+            index = source.index_outer(index);
+            outer = outer->outer;
+        }
+        if (index || outer) continue;
+
+        // Several maps may carry forced copies of one qualified object.
+        // Prefer its defining file and reject competing definitions.
+        if (ex.forced_export()) {
+            if (!alias) alias = o;
+        } else {
+            if (owner && owner != o) return nullptr;
+            owner = o;
+        }
+    }
+    return owner ? owner : alias;
+}
+
 void Linker::resolve_imports() {
     for (size_t pi = 0; pi < packages_.size(); ++pi) {
         Package* p = packages_[pi].get();
@@ -547,7 +595,7 @@ void Linker::resolve_imports() {
             if (L.imports[i]) continue;
             const ImportEntry& im = p->imports()[i];
             std::string path = p->path_of(-int32_t(i) - 1);
-            Object* o = find(path, names().str(im.class_name).c_str());
+            Object* o = find_import(*p, im, path);
             if (!o && im.outer == 0) {
                 // A package we did not load: give it a placeholder package object.
                 std::string key = NameTable::lower(path);
