@@ -329,6 +329,15 @@ inline void prepare_dome_mesh(Object* material, RenderMesh& mesh) {
     }
 }
 
+// Select after component overrides. Repeated draws still need prepared UVs
+// when the material slot (and thus the baked texture) is already cached.
+inline const RenderMesh& dome_section_mesh(Object* material, const RenderMesh& mesh, RenderMesh& local) {
+    if (!material || !is_baked_dome(material->path())) return mesh;
+    local = mesh;
+    prepare_dome_mesh(material, local);
+    return local;
+}
+
 inline TextureData bake_dome(Object* material, const RenderMesh& mesh, Object* texture,
                              const TextureData& clouds) {
     using dome::link;

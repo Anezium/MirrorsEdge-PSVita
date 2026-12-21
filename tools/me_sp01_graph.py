@@ -1,6 +1,7 @@
 """Extract the GOG SP01 persistent graphs and materialize host audit inputs."""
 import argparse
 import csv
+import hashlib
 import re
 import struct
 import subprocess
@@ -9,8 +10,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from me_audit import read_package
-from me_scene import Cursor, scalar
-from me_unpack import Summary, check, unpack
+from me_scene import Cursor, fields, scalar
+from me_unpack import Summary, blocks, check, unpack
 
 MIB = 1 << 20
 
@@ -239,6 +240,62 @@ def stream_view(source, target):
     print(f"{target.name}: stream view {count} empty state frames")
 
 
+def texture_view(source, dest):
+    """Make inline LZO bulk readable by the map texture reader, outside the boot pack."""
+    with source.open("rb") as f:
+        summary = Summary(f)
+    pkg = read_package(source)
+    data = bytearray(pkg.data)
+    at = summary.export_at
+    for export in pkg.exports:
+        if pkg.class_name(export) == "Texture2D":
+            _, r = fields(pkg, export)
+            start = len(data)
+            data.extend(r.data[:r.p])
+            check(r.read("3I") == (0, 0, 0) and r.u32() == r.base + r.p, "bad loose SourceArt")
+            count = r.u32()
+            check(0 < count <= 32, "bad loose mip count")
+            data.extend(struct.pack("<5I", 0, 0, 0, len(data) + 16, count))
+            for _ in range(count):
+                flags, raw, stored, offset = r.read("4I")
+                check(flags == 0x10 and offset == r.base + r.p and 0 < raw <= 1 << 28,
+                      "expected inline LZO mip")
+                data.extend(struct.pack("<4I", 0, raw, raw, len(data) + 16))
+                for block in blocks(bytes(r.take(stored)), raw):
+                    data.extend(block)
+                data.extend(r.take(8))  # width, height
+            check(r.p == len(r.data), "unexpected loose texture tail")
+            struct.pack_into("<II", data, at + 32, len(data) - start, start)
+        components, = struct.unpack_from("<I", data, at + 40)
+        at += 48 + components * 12
+        generations, = struct.unpack_from("<I", data, at)
+        at += 24 + generations * 4
+    check(at == summary.depends_at, "loose export table mismatch")
+    target = dest / "texture-views" / hashlib.sha256(pkg.data).hexdigest()
+    target.mkdir(parents=True, exist_ok=True)
+    (target / source.name).write_bytes(data)
+
+
+def prepare_chapter(data, dest, chapter):
+    """Expand the retail WorldInfo inventory. ChapterSpec selects ordered sets at cook time."""
+    cooked = data / "game/TdGame/CookedPC"
+    persistent = {"sp01a": "Edge_p", "sp01b": "Escape_p", "sp02": "Stormdrain_p"}[chapter]
+    root = cooked / "Maps" / chapter[:4].upper()
+    graph = Graph(root / (persistent + ".me1"))
+    plain = dest / "plain"
+    for script in ("Core", "Engine", "GameFramework", "Ts", "Tp", "TdGame",
+                   "TdSharedContent", "TdSpContent"):
+        unpack(cooked / (script + ".u"), plain)
+    if chapter != "sp01a":
+        unpack(cooked / "Effects/FX_TextureGeneric.upk", plain)
+        texture_view(plain / "FX_TextureGeneric.upk", dest)
+    if chapter == "sp02":
+        unpack(cooked / "Audio/int/A_VO_SP_Static.upk", plain)
+    files = {path.stem.lower(): path for path in root.glob("*.me1")}
+    for level in (persistent, *graph.levels.values()):
+        unpack(files[level.lower()], plain)  # Keep disk spelling, including _bac.
+
+
 def prepare(data, dest, edge_only=False):
     cooked = data / "game/TdGame/CookedPC"
     root = cooked / "Maps/SP01"
@@ -264,6 +321,7 @@ def prepare(data, dest, edge_only=False):
         unpack(cooked / (script + ".u"), dest / "plain")
     if not edge_only:
         unpack(cooked / "Effects/FX_TextureGeneric.upk", dest / "plain")
+        texture_view(dest / "plain/FX_TextureGeneric.upk", dest)
     for name in sorted(set().union(*zones.values())):
         path = files[name.lower()]
         check(path.stem == name, f"case mismatch: {path.stem} vs {name}")
@@ -419,11 +477,17 @@ def main():
     parser.add_argument("--audit", type=Path, help="run host probe on prepared manifests")
     parser.add_argument("--report", action="store_true", help="summarize completed host probes")
     parser.add_argument("--edge-only", action="store_true", help="prepare SP01a + audio, or limit audit to SP01a")
+    parser.add_argument("--chapter", choices=("sp01a", "sp01b", "sp02"),
+                        help="prepare all source packages for me_sp01_cook --chapter")
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("--zones", nargs="+", help="limit the audit to these manifest stems")
     args = parser.parse_args()
     dest = args.output.resolve()
     check(not dest.is_relative_to(Path(__file__).resolve().parents[1]), "use an external output")
+    if args.chapter:
+        check(not (args.edge_only or args.audit or args.report or args.zones), "use --chapter for preparation only")
+        prepare_chapter(args.data, dest, args.chapter)
+        return
     if args.report:
         report(dest, args.edge_only)
         return

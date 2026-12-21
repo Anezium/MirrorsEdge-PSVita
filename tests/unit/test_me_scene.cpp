@@ -32,8 +32,63 @@
 #define main me_cook_scene_cli_for_test
 #include "../../tools/me_cook_scene.cpp"
 #undef main
+#define main me_sp01_cook_cli_for_test
+#include "../../tools/me_sp01_cook.cpp"
+#undef main
 
 using namespace amr::vita;
+
+TEST(me_scene_campaign_sets_and_backdrops) {
+    using amr::me::story_cook::Cook;
+    CHECK(Cook::is_backdrop_texture("Escape_bac", "Other"));
+    CHECK(Cook::is_backdrop_texture("Stormdrain_BAC", "Other"));
+    CHECK(Cook::is_backdrop_texture("Edge_Pt1_Bac2", "Other"));
+    CHECK(!Cook::is_backdrop_texture("Escape_bac", "M_Advertisement.Test"));
+    CHECK(!Cook::is_backdrop_texture("Escape_Off", "Other"));
+    const auto& spec = *amr::campaign::chapter_for_id("sp01b");
+    const auto sets = selected_sets(spec, "E0,office");
+    CHECK_EQ(sets.size(), 2u);
+    CHECK(sets.at(0).checkpoint == "Start" && sets.at(1).checkpoint == "Office");
+    const auto zone = selected_sets(*amr::campaign::chapter_for_id("sp02"), "E10");
+    CHECK(zone.at(0).zone == 10 && zone.at(0).checkpoint.empty());
+    for (const char* bad : {"E0,Start", "E9", "E2,", "../E2"}) {
+        bool rejected = false;
+        try { selected_sets(spec, bad); } catch (const std::runtime_error&) { rejected = true; }
+        CHECK(rejected);
+    }
+}
+
+TEST(me_scene_campaign_catalog_shares_only_identical_vtx1_files) {
+    using namespace amr;
+    using me::story_cook::intern_texture;
+    amrtest::TempDir tmp("me-catalog-XXXXXX");
+    const fs::path root(tmp.path), a = root / "E0/scene", b = root / "E2/scene", catalog = root / "textures";
+    fs::create_directories(a);
+    fs::create_directories(b);
+    TextureData sky;
+    sky.name = "test";
+    sky.width = sky.height = 4;
+    sky.format = TextureFormat::RGB9E5;
+    auto& mip = sky.mips.emplace_back();
+    mip.width = mip.height = 4;
+    mip.data.resize(64);
+    std::string why;
+    auto add = [&](const fs::path& dir, const char* name) {
+        if (!write_vita_texture(sky, (dir / name).string(), &why)) throw std::runtime_error(why);
+        return intern_texture(dir, name, catalog);
+    };
+    const auto first = add(a, "a.vtex");
+    CHECK(first == add(b, "b.vtex"));
+    CHECK(!fs::path(first).is_absolute() && fs::equivalent(a / first, b / first));
+    CHECK(!fs::exists(a / "a.vtex") && !fs::exists(b / "b.vtex"));
+    sky.clamp_v = true;
+    CHECK(first != add(b, "clamped.vtex"));
+    sky.clamp_v = false;
+    std::ofstream(a / first, std::ios::binary).put('x');
+    bool rejected = false;
+    try { add(b, "again.vtex"); } catch (const std::runtime_error&) { rejected = true; }
+    CHECK(rejected);
+}
 
 TEST(me_scene_airliner_scrolls_only_red_and_wraps) {
     SceneMaterial other;
@@ -370,6 +425,34 @@ TEST(me_scene_campaign_retail_billboards_and_domes) {
         CHECK_EQ(sky.mips.size(), 1u);
         amrtest::TempDir tmp("me-dome-XXXXXX");
         const fs::path dir(tmp.path);
+        if (info.texture_name == "T_morningClouds" || info.texture_name == "T_morningCloudsSD") {
+            if (info.texture_name == "T_morningClouds") {
+                CHECK(mat->package->name() == "Escape_p");
+                CHECK_EQ(mat->export_index + 1, 1151);
+            }
+            const auto flight = dir / "campaign";
+            fs::create_directories(flight);
+            me::story_cook::Cook story(lk, flight, flight, cooked, 128, nullptr, "test", true);
+            for (int repeat = 0; repeat < 2; ++repeat) {
+                RenderMesh local;
+                const auto& prepared = me::dome_section_mesh(mat, original, local);
+                story.emit(asset, prepared.vertices, prepared.indices, 0, uint32_t(prepared.indices.size()),
+                           mat, nullptr, nullptr, 0, &prepared);
+                const auto& draw = story.scene.draws.back();
+                for (size_t j = 0; j < draw.index_count; ++j) {
+                    const auto& v = story.scene.vertices.at(draw.first_vertex + story.scene.indices.at(draw.first_index + j));
+                    const auto& expected = mesh.vertices.at(mesh.indices.at(j));
+                    CHECK_EQ(v.u, float_to_half(expected.u));
+                    CHECK_EQ(v.v, float_to_half(expected.v));
+                }
+            }
+            CHECK_EQ(story.scene.textures.size(), 1u);
+            TextureData result;
+            if (!read_vita_texture((flight / story.scene.textures.front()).string(), &result, &why))
+                throw std::runtime_error(why);
+            CHECK(result.format == TextureFormat::RGB9E5 && result.clamp_v);
+            CHECK(result.mips.at(0).data == sky.mips.at(0).data);
+        }
         CHECK(write_vita_texture(clouds, (dir / me::asset_name(info.texture)).string(), &why));
         me::Cook cook(lk, dir, dir);
         // The second placement reuses a material slot. It still needs the
