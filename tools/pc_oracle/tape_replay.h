@@ -8,11 +8,13 @@
 #include <cstring>
 #include <fstream>
 #include <functional>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
+#include "core/actor_collision.h"
 #include "core/me_sp01.h"
 #include "core/me_world.h"
 #include "core/movement.h"
@@ -52,6 +54,32 @@ inline bool use_story_rules(World& w) {
     throw std::runtime_error("no GameMode for Tutorial_p");
 }
 
+// Boxes from the tape stand alone in their own collision world: they are far
+// above the map, so the level cannot be in reach. Brush is the source of a
+// BlockingVolume, and it carries the PC game's contact pull-back.
+struct TapeBoxes {
+    struct Box { Object* actor; Vec3 lo{}, hi{}; bool on = false; };
+    std::vector<Box> all;
+    CollisionWorld* level = collision_world();
+    std::unique_ptr<GeometryCollisionWorld> scene;
+
+    Box& of(Object* actor) {
+        for (auto& b : all)
+            if (b.actor == actor) return b;
+        return all.emplace_back(Box{actor});
+    }
+    void rebuild() {
+        auto next = std::make_unique<GeometryCollisionWorld>();
+        for (const auto& b : all)
+            if (b.on) next->geometry.add_box({(b.lo.x + b.hi.x) / 2, (b.lo.y + b.hi.y) / 2, (b.lo.z + b.hi.z) / 2},
+                {(b.hi.x - b.lo.x) / 2, (b.hi.y - b.lo.y) / 2, (b.hi.z - b.lo.z) / 2}, b.actor, nullptr, CollisionSource::Brush);
+        next->geometry.finalize();
+        set_collision_world(next.get());
+        scene = std::move(next);
+    }
+    ~TapeBoxes() { set_collision_world(level); }
+};
+
 struct TapeReplay {
     MeWorld& session;
     World& w;
@@ -64,6 +92,7 @@ struct TapeReplay {
     std::function<void(const char* label, int index, float forward, float strafe, Vec3 before)> sample;
     unsigned frame = 0;
     Vec3 anchor{};
+    std::unique_ptr<TapeBoxes> boxes{};
     static constexpr float dt = 1.f / 30;
 
     Vec3 vec(const char* name) { return w.get_vec(game.pawn, name); }
@@ -87,6 +116,19 @@ struct TapeReplay {
         w.set_rot(game.pawn, "Rotation", rot);
         w.set_rot(game.pawn, "DesiredRotation", rot);
         w.set_rot(game.player_controller, "Rotation", rot);
+    }
+
+    Object* actor(const std::string& name) {
+        if (name == "base") return w.get_object(game.pawn, "Base");
+        auto* found = w.linker().find("Tutorial_p.TheWorld.PersistentLevel." + name);
+        if (!found) throw std::runtime_error("no actor " + name);
+        return found;
+    }
+
+    void stop_at(Vec3 p) {
+        w.set_vec(game.pawn, "Location", p);
+        w.set_vec(game.pawn, "Velocity", {});
+        w.set_vec(game.pawn, "Acceleration", {});
     }
 
     void place(Vec3 p) {
@@ -128,6 +170,43 @@ struct TapeReplay {
                 tick(s.label.c_str(), i, s.at(1), s.at(2));
                 const float y = vec("Location").y;
                 if (s.at(4) != 0 && (s.at(4) > 0 ? y >= s.at(3) : y <= s.at(3))) break;
+            }
+        } else if (s.op == "until") {
+            for (int i = 0; i < int(s.at(0)); ++i) {
+                tick(s.label.c_str(), i, s.at(1), s.at(2));
+                if (w.get_byte(game.pawn, "MovementState") == int(s.at(3))) break;
+            }
+        } else if (s.op == "put" || s.op == "raw") {
+            if (s.v.size() > 3) face(int(s.at(3)));
+            if (s.op == "put") {
+                pawn_set_slide_base(w, game.pawn, nullptr, {0, 0, 1});
+                w.set_vec(game.pawn, "Floor", {0, 0, 1});
+                w.set_bool(game.pawn, "bJustTeleported", true);
+            }
+            stop_at({s.at(0), s.at(1), s.at(2)});
+        } else if (s.op == "vel") {
+            w.set_vec(game.pawn, "Velocity", {s.at(0), s.at(1), s.at(2)});
+        } else if (s.op == "setf") {
+            w.set_float(game.pawn, s.label.c_str(), s.at(0));
+        } else if (s.op == "setb") {
+            w.set_bool(game.pawn, s.label.c_str(), s.at(0) != 0);
+        } else if (s.op == "box" || s.op == "hide") {
+            if (!boxes) boxes = std::make_unique<TapeBoxes>();
+            auto* owner = actor(s.label);
+            auto& b = boxes->of(owner);
+            if (s.op == "hide") b.on = s.at(0) == 0;
+            else if (s.v.size() < 9) b.on = false;  // parked out of reach
+            else {
+                b = {owner, {s.at(3), s.at(4), s.at(5)}, {s.at(6), s.at(7), s.at(8)}, true};
+                w.set_vec(owner, "Location", {s.at(0), s.at(1), s.at(2)});
+            }
+            boxes->rebuild();
+        } else if (s.op == "phys") {
+            for (int i = 0; i < int(s.at(0)); ++i) {
+                const Vec3 pre = vec("Location");
+                w.set_vec(game.pawn, "Acceleration", {s.at(1), s.at(2), s.at(3)});
+                tick_pawn(w, game.pawn, dt);
+                if (sample) sample(s.label.c_str(), i, 0, 0, pre);
             }
         } else if (s.op != "status") throw std::runtime_error("unknown tape op " + s.op);
     }

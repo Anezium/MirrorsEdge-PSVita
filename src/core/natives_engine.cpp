@@ -11,6 +11,7 @@
 // physics simulation, render/attached components, level streaming, local
 // players) would have done more. Nothing is silently stubbed.
 #include "natives_engine.h"
+#include "me_trace.h"
 #include "projectile.h"
 #include "particle_life.h"
 
@@ -751,9 +752,12 @@ bool find_destination_spot(World& world, Object* actor, Vec3 extent, Vec3& desti
 
     LineTraceQuery query;
     query.complex = complex;
+    const bool retail = world.linker().profile() == GameProfile::MirrorsEdge;
     const auto trace = [&](const Vec3& from, const Vec3& to, const Vec3& size, SweepHit& hit) {
-        return collision->line_trace(from, to, size, &hit, nullptr, -2.f, false,
-                                     SweepContact::Any, &query);
+        if (!collision->line_trace(from, to, size, &hit, nullptr, -2.f, false, SweepContact::Any, &query)) return false;
+        // Component LineCheck pulls every contact back, here as in a walk.
+        if (retail) me_trace::component_contact(hit, from, to, size);
+        return true;
     };
     const Vec3 slice{extent.x, extent.y, 1.f};
     // Fit a full-width slice before attempting nearby half-width samples.
