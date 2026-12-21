@@ -9,6 +9,15 @@
 namespace amr {
 class World;
 
+// A named connector may drive several skeletal actors. Keep a single primary
+// for director cuts, audio and events, and per-actor pose/movement channels.
+using MeGroupActors = std::map<std::string, std::vector<Object*>>;
+MeGroupActors me_group_actors(Object* op);
+Object* me_cast_mesh(Object* component);
+bool me_first_person_rig(const Object* mesh);
+Object* me_matinee_clip(Object* group, Name name, const Object* mesh);
+bool me_transparent_rig(Object* component, size_t material_count);
+
 // The rig and its rider can reference the same sequence with different
 // skeletons. Decode only once while the package still owns the native data.
 const AnimSequence* animtree_cached_sequence(Linker&, Object* clip, std::string& error);
@@ -43,7 +52,8 @@ private:
         float start = 0, first = 0, last = 0, rate = 1;
         bool looping = false, reverse = false;
     };
-    bool prepare_track(Linker& lk, Object* track, std::string& error);
+    bool prepare_track(Linker& lk, Object* track, const std::vector<Object*>& channels, std::string& error);
+    std::map<Object*, AnimSequence> fixed32_clips_;
     Object* component_ = nullptr;
     std::string level_;
     const Object* mesh_asset_ = nullptr;

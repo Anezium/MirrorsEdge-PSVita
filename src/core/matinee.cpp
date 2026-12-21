@@ -759,8 +759,10 @@ Object* Matinee::resolve_data(Object* op) const {
 
 void Matinee::bind_group_actors(Object* op, Object* data, Play* play) const {
     std::map<std::string, Object*> bindings;
+    const bool me = lk_.profile() == GameProfile::MirrorsEdge;
+    const auto participants = me ? me_group_actors(op) : MeGroupActors{};
     Property* p = op->cls ? op->cls->find_prop(names().make("VariableLinks")) : nullptr;
-    if (p && p->pk == PropKind::Array) {
+    if (!me && p && p->pk == PropKind::Array) {
         Property* inner = prop_inner(p);
         Struct* ls = struct_of(inner);
         const int32_t es = inner ? prop_element_stride(inner) : 0;
@@ -774,17 +776,7 @@ void Matinee::bind_group_actors(Object* op, Object* data, Play* play) const {
                 if (!v) continue;
                 if (v->is_a(data_class_)) continue;
                 Object* actor = nullptr;
-                if (lk_.profile() == GameProfile::MirrorsEdge) {
-                    // A placed rig can share its connector with a player
-                    // variable. The latter is not a group actor and must not
-                    // replace the rig, even before a controller exists.
-                    actor = v->is_a(world_.actor_class()) ? v : get_object(v, "ObjValue");
-                    if (actor && actor->is_a(world_.actor_class())) {
-                        auto& bound = bindings[lower(desc)];
-                        if (!bound || actor->is_a(lk_.find_class("Engine.SkeletalMeshActorMAT")))
-                            bound = actor;
-                    }
-                } else if (world_.chapter_arrival() >= 0) {
+                if (world_.chapter_arrival() >= 0) {
                     // Matinee takes actors from the connector, not from the
                     // SeqVar object itself. PlayerPawn.GetObjectValue resolves
                     // the current pawn through the cooked lookup, even after
@@ -810,25 +802,31 @@ void Matinee::bind_group_actors(Object* op, Object* data, Play* play) const {
         gi.group = g;
         gi.name = names().str(get_name(g, "GroupName"));
         gi.director = group_director_class_ && g->is_a(group_director_class_);
-        auto it = bindings.find(lower(gi.name));
-        if (it != bindings.end()) gi.actor = it->second;
-        if (!gi.actor) {
-            // FInterpGroupActorInfo in builds that carry it.
-            for (Object* info : object_array(g, "GroupActorInfos")) {
-                (void)info;
-            }
-        }
+        const auto actors = participants.find(lower(gi.name));
+        if (actors != participants.end()) gi.actor = actors->second.front();
+        else if (auto it = bindings.find(lower(gi.name)); it != bindings.end()) gi.actor = it->second;
         play->group_index[lower(gi.name)] = play->groups.size();
         play->group_by_name[name_key(names().make(gi.name))] = int32_t(play->groups.size());
         play->groups.push_back(std::move(gi));
+        if (actors != participants.end()) {
+            for (size_t i = 1; i < actors->second.size(); ++i) {
+                GroupInst extra;
+                extra.group = g;
+                extra.name = names().str(get_name(g, "GroupName"));
+                extra.actor = actors->second[i];
+                extra.secondary = true;
+                play->groups.push_back(std::move(extra));
+            }
+        }
     }
 }
 
-std::vector<Object*> Matinee::bind_anim_controls(Object* actor) {
-    std::vector<Object*> tracks;
-    if (!actor || !actor->package || !interp_class_) return tracks;
+std::vector<Matinee::SkeletalTarget> Matinee::skeletal_targets(const std::string& level) const {
+    std::vector<SkeletalTarget> targets;
+    auto* skeletal = lk_.find_class("Engine.SkeletalMeshActor");
+    if (!interp_class_ || !skeletal) return targets;
     for (size_t i = 0; i < lk_.packages().size(); ++i) {
-        if (lk_.packages()[i].get() != actor->package) continue;
+        if (lk_.packages()[i]->name() != level) continue;
         for (auto* op : lk_.package_exports(i)) {
             if (!op || !op->props || !op->is_a(interp_class_)) continue;
             auto* data = resolve_data(op);
@@ -836,15 +834,26 @@ std::vector<Object*> Matinee::bind_anim_controls(Object* actor) {
             Play binding;
             bind_group_actors(op, data, &binding);
             for (const auto& group : binding.groups) {
-                if (group.actor != actor) continue;
-                for (auto* track : object_array(group.group, "InterpTracks"))
-                    if (track->cls && track->cls->path() == "Engine.InterpTrackAnimControl" &&
-                        !get_bool(track, "bDisableTrack") && array_count(track, "AnimSeqs"))
-                        tracks.push_back(track);
+                if (!group.actor || !group.actor->is_a(skeletal)) continue;
+                for (auto* track : object_array(group.group, "InterpTracks")) {
+                    if (!track->cls || get_bool(track, "bDisableTrack")) continue;
+                    const auto cls = track->cls->path();
+                    const bool move = cls == "Engine.InterpTrackMove";
+                    if (move || (cls == "Engine.InterpTrackAnimControl" && array_count(track, "AnimSeqs")))
+                        targets.push_back({op, group.group, group.actor, track, move});
+                }
             }
         }
     }
-    if (!tracks.empty()) anim_channels_.try_emplace(actor);
+    return targets;
+}
+
+std::vector<Object*> Matinee::bind_anim_controls(Object* actor) {
+    std::vector<Object*> tracks;
+    if (!actor || !actor->package) return tracks;
+    for (const auto& target : skeletal_targets(actor->package->name()))
+        if (target.actor == actor && !target.movement) tracks.push_back(target.track);
+    if (!tracks.empty()) register_anim_channel(actor);
     return tracks;
 }
 
@@ -928,6 +937,8 @@ void Matinee::init_play(Object* op, Play* play) {
             ti.cls = g->cls ? g->cls->path() : "?";
             ti.kind = track_kind(ti.cls);
             const std::string& cls = ti.cls;
+            if (gi.secondary && cls != "Engine.InterpTrackMove" &&
+                cls != "Engine.InterpTrackAnimControl" && cls != "Engine.InterpTrackVisibility") continue;
             // A track with no keys does nothing on every tick; drop it so a
             // looping Matinee costs no per-frame work (the level's ambient
             // Matinees have empty movement and event tracks).
@@ -1282,7 +1293,8 @@ void Matinee::activate(Object* op, int input) {
         // The live sessions install the TdDisable/EnablePlayerInput
         // observers with their HUD. A simulation without that presenter
         // has no matching FinishAnimControl and keeps driving the pawn.
-        if (!vm_.me_state || !vm_.me_state->hud || !vm_.me_state->matinee_cast || !world_.local_player())
+        if (!vm_.me_state || !vm_.me_state->hud || !vm_.me_state->matinee_cast || !world_.local_player() ||
+            !me_first_person_rig(me_cast_mesh(apt::property(group.actor, "SkeletalMeshComponent").object())))
             continue;
         auto* pawn = world_.get_object(world_.local_player()->controller(), "Pawn");
         if (!world_.is_live(pawn)) continue;
