@@ -1215,8 +1215,16 @@ private:
     // This is the common case (thousands of non-touching level actors).
     struct Exclusion {
         const uint8_t* address;
+#ifdef __vita__
+        // A 32-bit address space cannot hold 2^31 Entry records. Keep
+        // the gate and index in one word for the full-list polling pass.
+        uint32_t mask;
+        uint32_t id : 31;
+        uint32_t world_geometry : 1;
+#else
         uint32_t mask, id;
         bool world_geometry;
+#endif
 
         bool unchanged() const {
             return bool(load(address) & mask) == world_geometry;
@@ -1586,6 +1594,15 @@ private:
         }
         if (revision_ != w.actor_list_revision() || reset) {
             const std::vector<Object*>& now = w.actors();
+            // The first pawn probe can index several thousand level actors.
+            // Leave room for a factory burst without doubling the entire
+            // table on the next spawn. Further growth stays geometric.
+            if (reset) {
+                const size_t capacity = now.size() + now.size() / 16;
+                entries_.reserve(capacity);
+                exclusions_.reserve(capacity);
+                touch_pos_.reserve(capacity);
+            }
             next_slot_entry_.assign(now.size(), kNil);
             size_t j = 0;
             for (size_t i = 0; i < list_.size(); ++i) {
@@ -2452,6 +2469,18 @@ void actor_refresh_destination_zone(World& world, Object* actor) {
     Object* fallback = world.get_object(world.world_info(), "DefaultPhysicsVolume");
     Object* body_volume = nullptr;
     Object* head_volume = nullptr;
+    ActorShape contact_shape;
+    bool have_contact_shape = false;
+    auto overlaps = [&](Object* volume, const ActorShape& bounds) {
+        // Callbacks begin only after both volume selections have finished.
+        // A new query must sample the live component again.
+        if (!have_contact_shape) {
+            contact_shape = actor_shape(world, actor);
+            have_contact_shape = true;
+        }
+        return shapes_overlap(contact_shape, bounds) &&
+               (!precise || brush_hull_overlap(volume, contact_shape, true));
+    };
     size_t cursor = 0;
     while (auto* volume = world.next_actor_of_class(g_physics_volume_class, &cursor)) {
         if (!world.is_live(volume)) continue;
@@ -2469,9 +2498,7 @@ void actor_refresh_destination_zone(World& world, Object* actor) {
             if (precise) return contains_point(volume, point_bounds, point);
             return segment_box(point, point, bounds.location, bounds.half_extent, nullptr, nullptr);
         };
-        if ((inside(location) || (world.get_bool(volume, "bPhysicsOnContact") &&
-                                  shapes_overlap(actor_shape(world, actor), bounds) &&
-                                  (!precise || brush_hull_overlap(volume, actor_shape(world, actor), true)))) &&
+        if ((inside(location) || (world.get_bool(volume, "bPhysicsOnContact") && overlaps(volume, bounds))) &&
             (!body_volume || volume_priority(world, volume) > volume_priority(world, body_volume)))
             body_volume = volume;
         if (pawn && inside(head) &&

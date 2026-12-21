@@ -304,6 +304,12 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                      unsigned(cast.upper.vertices.size()), unsigned(cast.parts[0].vertices.size()),
                      unsigned(cast.npcs[0].vertices.size()));
         }
+        // Allocate the second vertex buffer while the loading frame still
+        // owns the display. Slot zero is now reserved for the first submit.
+        if (!renderer.prepare_skin_slot(0)) {
+            log_line(log, "%s skin ring allocation failed", live_tag);
+            return 1;
+        }
         characters_ms = (now_us() - character_start) / 1000.;
     } else
 #endif
@@ -371,7 +377,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     bool done = false;
 #ifdef ME_VITA
     // Destroy the owner first on every exit, including an exception from the VM.
-    FramePipeline render_owner(live_me);
+    SceneFramePipeline render_owner(live_me, options.me_sp01 &&
+        options.me_sp01->story().active_checkpoint() == "Rooftop_Action");
     auto record_interval = [&](double ms) {
         if (frame_ms.size() < 4096) frame_ms.push_back(ms);
         else frame_ms[size_t(frames - 1) % frame_ms.size()] = ms;
@@ -759,8 +766,9 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             if (cost) cost->snapshot = uint32_t(now_us() - tick) - cost->tick - cost->join;
             render_owner.submit([cost, &renderer, &cast, &hud_stream, &skin_us, &draw_us,
                                  &draw_sel_us, &draw_lod_us, &draw_sort_us, &draw_submit_us, &draw_end_us, &previous_wait_ms,
-                                 sp01 = options.me_sp01, &sp01_skin_slots, camera, slot = unsigned(frames) & 1u] {
-                if (!renderer.prepare_skin_slot(slot))
+                                 sp01 = options.me_sp01, &sp01_skin_slots, camera, frames] {
+                const unsigned slot = unsigned(frames) & 1u;
+                if (frames && !renderer.prepare_skin_slot(slot))
                     throw std::runtime_error("ME skin ring allocation failed");
                 const auto skin_start = now_us();
                 bool skinned = false;

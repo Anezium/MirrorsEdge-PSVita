@@ -605,6 +605,7 @@ void Linker::resolve_imports() {
 
 Object* Linker::find_export_child(const Object* outer, Name base_class) const {
     if (!outer) return nullptr;
+    if (outer == last_outer_ && base_class == last_child_class_) return last_child_;
     Object* first = nullptr;
     for (size_t pi = 0; pi < packages_.size(); ++pi) {
         const auto& links = links_[pi];
@@ -620,6 +621,9 @@ Object* Linker::find_export_child(const Object* outer, Name base_class) const {
             }
         }
     }
+    last_outer_ = outer;
+    last_child_class_ = base_class;
+    last_child_ = first;
     return first;
 }
 
@@ -1107,6 +1111,7 @@ bool Linker::link() {
     link_inner_props();
     build_function_tables();
     by_path_.compact();
+    last_outer_ = last_child_ = nullptr;
     ++binding_revision_;
     return true;
 }
@@ -1299,11 +1304,18 @@ void PathIndex::remove(const std::unordered_set<Object*>& removed) {
     // Keep insertion order, including the relative order of duplicate
     // candidates. Reuse the pools, with one temporary word per old key.
     std::vector<uint32_t> remap(entries_.size());
-    size_t kept = 0, bytes = 0;
+    // Exports from one package usually occupy a contiguous range. Slide
+    // each run of surviving paths once, even when it contains many keys.
+    size_t kept = 0, bytes = 0, run = 0;
+    auto flush = [&](size_t end) {
+        const size_t len = end - run;
+        if (len && bytes != run) std::memmove(text_.data() + bytes, text_.data() + run, len);
+        bytes += len;
+    };
     for (size_t i = 0; i < entries_.size(); ++i) {
         Entry& e = entries_[i];
         if (e.count == 1) {
-            if (dead.contains(e.first)) continue;
+            if (dead.contains(e.first)) e.count = 0;
         } else {
             uint32_t live = 0;
             for (uint32_t j = 0; j < e.count; ++j) {
@@ -1318,19 +1330,22 @@ void PathIndex::remove(const std::unordered_set<Object*>& removed) {
                     std::copy_n(old, live, e.more);
                 }
                 delete[] old;
-                if (!live) continue;
                 e.count = live;
             }
         }
-        const size_t end = i + 1 < entries_.size() ? entries_[i + 1].text : text_.size();
-        const size_t len = end - e.text;
-        if (bytes != e.text) std::memmove(text_.data() + bytes, text_.data() + e.text, len);
-        e.text = uint32_t(bytes);
-        bytes += len;
-        entries_[kept] = e;
+        if (!e.count) {
+            flush(e.text);
+            run = i + 1 < entries_.size() ? entries_[i + 1].text : text_.size();
+            continue;
+        }
+        if (kept != i) {
+            e.text = uint32_t(bytes + (e.text - run));
+            entries_[kept] = e;
+        }
         remap[i] = uint32_t(++kept);
     }
     if (kept == entries_.size()) return;
+    flush(text_.size());
     entries_.resize(kept);
     text_.resize(bytes);
 
@@ -1378,6 +1393,7 @@ bool Linker::unload_package(const std::string& name, const std::unordered_set<Ob
 
 void Linker::collect_unloaded_packages(const std::vector<std::string>& names,
                                        const std::unordered_set<Object*>& removed) {
+    last_outer_ = last_child_ = nullptr;
     by_path_.remove(removed);
     const RemovalFilter dead(removed);
     // VM-created objects can share IDs or be gone already. Classify live
@@ -1402,14 +1418,28 @@ void Linker::collect_unloaded_packages(const std::vector<std::string>& names,
         if (o->kind != ObjKind::Class && o->kind != ObjKind::State &&
             o->kind != ObjKind::Function && o->kind != ObjKind::ScriptStruct) continue;
         auto* s = static_cast<Struct*>(o);
-        ScriptVisitor visitor;
-        visitor.on_token = [&](int32_t at, uint8_t token) {
-            if (token != EX_ObjectConst) return;
-            const auto id = mem_u32(s->script.data() + at + 1);
-            if (id < dead_ids.size() && dead_ids[id])
-                std::memset(s->script.data() + at + 1, 0, script_ptr_size(s));
-        };
-        walk_script(*s, visitor, nullptr);
+        // Most scripts have no constants naming departing exports. A raw
+        // byte match can reject a script, never authorize a write: operands,
+        // strings and jump offsets can contain the same bytes as a token.
+        const auto& code = s->script;
+        for (size_t i = 0; i + 5 <= code.size();) {
+            const auto* token = static_cast<const uint8_t*>(
+                std::memchr(code.data() + i, EX_ObjectConst, code.size() - i - 4));
+            if (!token) break;
+            i = size_t(token - code.data()) + 1;
+            const auto possible = mem_u32(token + 1);
+            if (possible >= dead_ids.size() || !dead_ids[possible]) continue;
+            ScriptVisitor visitor;
+            visitor.on_token = [&](int32_t at, uint8_t op) {
+                const size_t operand = size_t(at) + 1;
+                if (op != EX_ObjectConst || operand + script_ptr_size(s) > code.size()) return;
+                const auto id = mem_u32(code.data() + operand);
+                if (id < dead_ids.size() && dead_ids[id])
+                    std::memset(s->script.data() + operand, 0, script_ptr_size(s));
+            };
+            walk_script(*s, visitor, nullptr);
+            break;
+        }
         if (o->kind == ObjKind::ScriptStruct) {
             auto* ss = static_cast<ScriptStruct*>(o);
             if (!ss->defaults.empty()) cleaner.clear(ss, ss->defaults.data(), dead);

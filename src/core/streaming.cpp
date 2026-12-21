@@ -718,6 +718,7 @@ bool Linker::link_package(std::unique_ptr<Package> p, std::vector<Object*>* expo
     // Reuse the vacated path pools across a group of level loads. Shrinking
     // after each one forces two whole-pool copies on the next insertion.
     if (profile() != GameProfile::MirrorsEdge || free_object_ids_.empty()) by_path_.compact();
+    last_outer_ = last_child_ = nullptr;
     ++binding_revision_;
     return true;
 }
@@ -1197,19 +1198,21 @@ void Streaming::tick(int frame) {
         });
     }
     // Only defer collection for the configured hide/unload pairs. Never
-    // carry dead references across a load, a show, a checkpoint or a tick.
-    const bool grouped = [&] {
-        if (unload_group_.empty() || frame <= 0 || checkpoint_boot_ || deferred_ ||
-            actions.size() != 2 * unload_group_.size()) return false;
-        for (size_t i = 0; i < unload_group_.size(); ++i) {
+    // carry dead references across a load, a show or a tick. A synchronous
+    // Continue can request exactly the same unload-only batch at frame 0.
+    const auto matches = [&](const auto& group) {
+        if (actions.size() != 2 * group.size()) return false;
+        for (size_t i = 0; i < group.size(); ++i) {
             const auto& hide = actions[i * 2];
             const auto& drop = actions[i * 2 + 1];
             if (hide.kind != StreamingState::ActionKind::kHide ||
                 drop.kind != StreamingState::ActionKind::kUnload || hide.index != drop.index ||
-                state_.levels()[drop.index].package != unload_group_[i]) return false;
+                state_.levels()[drop.index].package != group[i]) return false;
         }
         return true;
-    }();
+    };
+    const bool grouped = !actions.empty() && !checkpoint_boot_ && !deferred_ &&
+        std::any_of(unload_groups_.begin(), unload_groups_.end(), matches);
     Collection batch;
     for (const StreamingState::Action& a : actions) {
         if (a.kind == StreamingState::ActionKind::kLoad) {

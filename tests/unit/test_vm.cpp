@@ -466,6 +466,72 @@ auto no_args = [](Function*, uint8_t*) {};
 
 }  // namespace
 
+TEST(vm_unload_path_runs_preserve_duplicate_order_and_reinsert) {
+    PathIndex paths;
+    Object a, b, dead;
+    for (int i = 0; i < 80; ++i) {
+        const auto key = "Level." + std::to_string(i);
+        paths.add(key, i % 7 < 2 ? &dead : &a);
+        paths.add(key, &dead);
+        if (i % 7 >= 2) paths.add(key, &b);
+    }
+    paths.remove({&dead});
+    for (int i = 0; i < 80; ++i) {
+        const auto key = "Level." + std::to_string(i);
+        size_t count = 0;
+        auto* matches = paths.lookup(key, &count);
+        if (i % 7 < 2) {
+            CHECK(!matches);
+            paths.add(key, &dead);
+        } else {
+            CHECK(matches && count == 2 && matches[0] == &a && matches[1] == &b);
+        }
+    }
+    CHECK_EQ(paths.size(), size_t(80));
+    paths.remove({&dead, &a, &b});
+    CHECK_EQ(paths.size(), size_t(0));
+}
+
+TEST(vm_unload_clears_only_real_object_constants_and_forgets_export_children) {
+    Linker lk;
+    CHECK(lk.link());
+    PkgBuilder b;
+    const int core = b.import("Core", "Package", 0, "Core");
+    const int cls = b.import("Core", "Class", core, "Object");
+    const int parent = b.add_export(cls, 0, 0, "Parent");
+    const int child = b.add_export(cls, 0, parent, "Child");
+    for (int item : {parent, child}) {
+        b.body(item).i32(0);
+        b.put_name(b.body(item), "None");
+    }
+    const auto bytes = b.build();
+    auto* script = lk.find_class("Core.Class");
+    CHECK(script);
+    if (!script) return;
+    for (int round = 0; round < 2; ++round) {
+        std::string error;
+        std::vector<Object*> exports;
+        CHECK(lk.link_package(Package::load("Room", bytes, &error), &exports, &error));
+        CHECK_EQ(exports.size(), size_t(2));
+        if (exports.size() != 2) return;
+        const auto id = exports[1]->id;
+        CHECK(!lk.find_export_child(exports[0], names().make("Missing")));
+        CHECK(lk.find_export_child(exports[0], names().make("Object")) == exports[1]);
+        CHECK(lk.find_export_child(exports[0], names().make("Object")) == exports[1]);
+        // The name operand contains a byte-for-byte false positive.
+        auto& code = script->script;
+        code.assign(19, 0);
+        code[0] = EX_NameConst;
+        code[1] = code[9] = EX_ObjectConst;
+        std::memcpy(code.data() + 2, &id, sizeof id);
+        std::memcpy(code.data() + 10, &id, sizeof id);
+        code[18] = EX_EndOfScript;
+        CHECK(lk.unload_package("Room", {exports[0], exports[1]}));
+        CHECK_EQ(mem_u32(code.data() + 2), id);
+        CHECK_EQ(mem_u32(code.data() + 10), 0u);
+    }
+}
+
 TEST(vm_world_links) {
     TestWorld w(build_world());
     CHECK(w.thing != nullptr);

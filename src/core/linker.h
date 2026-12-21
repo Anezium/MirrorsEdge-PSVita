@@ -272,6 +272,11 @@ private:
     std::unordered_map<int, Function*> natives_;
     LinkStats stats_;
     uint64_t binding_revision_ = 0;
+    // Export relationships are fixed between link/unload passes. Cache the
+    // last child lookup, including a mesh with no exported BodySetup.
+    mutable const Object* last_outer_ = nullptr;
+    mutable Name last_child_class_{};
+    mutable Object* last_child_ = nullptr;
     std::vector<std::string> errors_;
     std::unique_ptr<LinkerExtension> animation_cache_;
 };

@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstring>
 #include <fstream>
+#include <initializer_list>
 #include <set>
 #include <stdexcept>
 #include <utility>
@@ -935,8 +936,11 @@ bool Sp01VitaSession::boot(const Sp01VitaOptions& options, std::string& error) {
             return false;
         }
         story_->prepare(levels_, stage_);
-        story_->streaming->set_unload_group({"Edge_Pt1", "Edge_Pt1_Art", "Edge_Pt1_Lw",
-            "Edge_Pt1_Bac", "Edge_Pt1_Bac2", "Edge_Pt1_Spt", "Edge_Pt1_Aud"});
+        story_->streaming->set_unload_groups({
+            {"Edge_Pt1_CS", "Edge_Pt1_Bac3"},
+            {"Edge_Pt1", "Edge_Pt1_Art", "Edge_Pt1_Lw", "Edge_Pt1_Bac",
+             "Edge_Pt1_Bac2", "Edge_Pt1_Spt", "Edge_Pt1_Aud"},
+        });
         if (options.hud)
             story_->enable_hud(options.language == "FRA" ? MeHudLanguage::FRA : MeHudLanguage::INT);
         // Offscreen intro and checkpoint ticks run before scene upload. They
@@ -1182,21 +1186,31 @@ bool Sp01VitaSession::restart_audio(const std::string& dir, std::string& error) 
     audio_.set_master_volume(saved_volume);
     const auto opened = Clock::now();
     register_audio_runtime(*runtime_.vm, story_->scene.world);
+    // release_world_audio reset the Kismet poll table. Build it under the
+    // loading screen: the first poll records activation counts without
+    // playing a cue, advancing the mixer or consuming a pad sample.
+    audio_poll_kismet();
     // Continue may open Pt2 at any checkpoint. Each music track takes
     // nearly 3 MB. Warm the ones the restored sequences actually request.
     auto* mix = audio_instance(*runtime_.vm);
     if (mix && mix->ready() && dir == zone_audio_dir(Sp01RenderZone::Zone2)) {
         const auto checkpoint = story_->active_checkpoint();
-        std::set<std::string> cues{
+        // Construct long cue names directly in the set. A list of temporary
+        // strings otherwise allocates and copies each name during the swap.
+        std::set<std::string> cues;
+        auto add = [&](std::initializer_list<const char*> names) {
+            for (const char* name : names) cues.emplace(name);
+        };
+        add({
             "Edge_Pt2_Aud.A_Ambience_Vehicles.VehiclePacks.VehiclePack_01",
             "Edge_Pt2_Aud.A_Ambience_Cops.Sirens_Distance.Sirens_Distance_01",
             "TdGame.A_Character_Effects.Movement.RunWind",
             "TdGame.A_Character_Female_01.Oral_Impact.Hard",
             "TdGame.A_Material_Footstep.Concrete._08_Female_FootStepLandSoft",
             "TdGame.A_Material_Footstep.Concrete._11_Female_FootStepSlide",
-        };
+        });
         if (checkpoint == "Cops") {
-            cues.insert({
+            add({
                 "Edge_SB01_Mus_.A_M_SP01A.Music.ambience_01",
                 "Edge_SB01_Mus_.A_M_SP01A.Music.chase_01",
                 "Edge_Pt1-Pt2_Aud.A_Prop_AirVent.A_Prop_AirVent_Indoor",
@@ -1208,7 +1222,7 @@ bool Sp01VitaSession::restart_audio(const std::string& dir, std::string& error) 
                 "Edge_Pt2_Spt.A_VO_SP01_1_CUE.Single.A_VO_SP01_1_7_1_Cop_Cue",
             });
         } else if (checkpoint == "Rooftop_Action") {
-            cues.insert({
+            add({
                 "Edge_SB01_Mus_.A_M_SP01A.Music.chase_01",
                 "Edge_Pt1-Pt2_Aud.A_Prop_AirVent.A_Prop_AirVent_Low_Indoor",
                 "Edge_Pt2.A_Prop_Cistern.A_Prop_Cistern",
@@ -1221,7 +1235,7 @@ bool Sp01VitaSession::restart_audio(const std::string& dir, std::string& error) 
                 "Edge_Pt2_Spt.A_Props_Interactive.Doors.Door_Hit",
             });
         } else if (checkpoint == "SWAT_Response" || checkpoint == "SWAT_Response2") {
-            cues.insert({
+            add({
                 "Edge_SB01_Mus_.A_M_SP01A.Music.ambience_01",
                 "Edge_Pt2.A_Material_Footstep.MetalGantry._08_Female_FootStepLandSoft",
                 "Edge_Pt2.A_Material_Footstep.MetalGantry._11_Female_FootStepSlide",
@@ -1234,7 +1248,7 @@ bool Sp01VitaSession::restart_audio(const std::string& dir, std::string& error) 
                 "Edge_Pt2_Spt.A_VO_SP01_1_CUE.Single.A_VO_SP01_1_14_1_Celeste_Cue",
             });
         } else {
-            cues.insert({
+            add({
                 "Edge_SB01_Mus_.A_M_SP01A.Music.ambience_011",
                 "Edge_Pt1-Pt2_Aud.A_Ambience_Wind.Wind.WindHard",
                 "Edge_Pt1-Pt2_Aud.A_Prop_AirVent.A_Prop_AirVent_Indoor",
