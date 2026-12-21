@@ -2637,6 +2637,72 @@ void n_ParticleKillParticlesForced(Vm& vm, Frame& f, Object* self, uint8_t*) {
              "EmitterInstances walk finds no instance to force-kill");
 }
 
+// GOG 41238, ACoverLink::execAutoAdjustSlot 00ae37d0 -> 00eb7ed0.
+// The first branch (GIsGame at 02027fd8, set at 0040762b) returns FALSE
+// before any slot access. Only the editor adjusts cover or checks leans.
+void n_AutoAdjustSlot(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.get_int(f);   // SlotIdx
+    vm.get_bool(f);  // bOnlyCheckLeans
+    vm.finish(f);
+    if (r) put_bool(r, false);
+}
+
+// 00ae2f50 -> 00eacff0. PC Slots is at +314, stride d8, SlotMarker
+// at +d4. Resolve all three through reflection for host/Vita layouts.
+void n_GetSlotMarker(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    const int32_t index = vm.get_int(f);
+    vm.finish(f);
+    if (!r) return;
+    put_object(r, nullptr);
+    if (index < 0 || !self || !self->props || (self->flags & RF_PendingKill)) return;
+    const auto* slots = class_prop(self, "Slots");
+    if (!slots || slots->pk != PropKind::Array) return;
+    const auto& array = *reinterpret_cast<const ScriptArray*>(self->props + slots->offset);
+    if (!array.data || index >= array.num) return;
+    const auto* inner = prop_inner(slots);
+    const auto* type = prop_struct_type(inner);
+    const auto* field = type ? type->find_prop(names().make("SlotMarker")) : nullptr;
+    if (!field || field->pk != PropKind::Object || field->offset < 0 ||
+        field->offset > inner->elem_size - int32_t(sizeof(Object*))) return;
+    const auto* slot = static_cast<const uint8_t*>(array.data) + size_t(index) * inner->elem_size;
+    Object* marker = nullptr;
+    std::memcpy(&marker, slot + field->offset, sizeof marker);
+    put_object(r, marker);
+}
+
+// 00af2430 -> 00da1790 -> ULensFlareComponent::SetTemplate (00da0460).
+// The source wraps the call in a component reattach context. The VM tracks
+// deferred reattachment through bNeedsReattach, like SetDepthPriorityGroup.
+void n_LensFlareSourceSetTemplate(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Object* tmpl = vm.get_object(f);
+    vm.finish(f);
+    if (!self || !self->props || (self->flags & RF_PendingKill)) return;
+    World& world = W(vm, f);
+    Object* component = obj_ref(world, self, "LensFlareComp");
+    if (!component || !component->props || (component->flags & RF_PendingKill) ||
+        world.get_object(component, "Template") == tmpl) return;
+    world.set_object(component, "Template", tmpl);
+    if (tmpl && tmpl->props) {
+        for (const char* field : {"OuterCone", "InnerCone", "ConeFudgeFactor", "Radius"})
+            world.set_float(component, field, world.get_float(tmpl, field));
+        if (world.get_bool(component, "bAutoActivate"))
+            world.set_bool(component, "bIsActive", true);
+    }
+    world.set_bool(component, "bNeedsReattach", true);
+}
+
+// 00ad3000 -> 00fc7bb0: change bit 0 of +58, then BeginDeferredReattach
+// (00c169a0) only on a transition.
+void n_FogVolumeSetEnabled(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const bool enabled = vm.get_bool(f);
+    vm.finish(f);
+    if (!self || !self->props || (self->flags & RF_PendingKill)) return;
+    World& world = W(vm, f);
+    if (world.get_bool(self, "bEnabled") == enabled) return;
+    world.set_bool(self, "bEnabled", enabled);
+    world.set_bool(self, "bNeedsReattach", true);
+}
+
 // UParticleSystemComponent::SetTemplate (native, also reached through
 // AEmitter::SetTemplate): stores the template and WarmupTime and restarts the
 // system when it was active or auto-activates.
@@ -7529,6 +7595,10 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         vm.register_native("Engine.KActor.ResolveRBState", n_ResolveRBState);
         vm.register_native("Engine.Actor.SetHardAttach", n_SetHardAttach);
         vm.register_native("Engine.ParticleSystemComponent.ResetToDefaults", n_ParticleResetToDefaults);
+        vm.register_native("Engine.CoverLink.AutoAdjustSlot", n_AutoAdjustSlot);
+        vm.register_native("Engine.CoverLink.GetSlotMarker", n_GetSlotMarker);
+        vm.register_native("Engine.LensFlareSource.SetTemplate", n_LensFlareSourceSetTemplate);
+        vm.register_native("Engine.FogVolumeDensityComponent.SetEnabled", n_FogVolumeSetEnabled);
     } else {
         register_previous_ability_camera_natives(vm);
         register_weapon_melee_natives(vm);

@@ -9,7 +9,10 @@
 
 #include "core/linker.h"
 #include "core/me_runtime.h"
+#include "core/natives_engine.h"
+#include "core/props.h"
 #include "core/vm.h"
+#include "core/world.h"
 #include "pkg_builder.h"
 #include "test.h"
 
@@ -530,6 +533,193 @@ TEST(vm_unload_clears_only_real_object_constants_and_forgets_export_children) {
         CHECK_EQ(mem_u32(code.data() + 2), id);
         CHECK_EQ(mem_u32(code.data() + 10), 0u);
     }
+}
+
+namespace {
+constexpr const char* campaign_paths[] = {
+    "Core.Object.InverseTransformVector", "Core.Object.InverseTransformNormal",
+    "Engine.CoverLink.GetSlotMarker", "Engine.CoverLink.AutoAdjustSlot",
+    "Engine.LensFlareSource.SetTemplate", "Engine.FogVolumeDensityComponent.SetEnabled",
+};
+}  // namespace
+
+TEST(vm_campaign_natives_leave_alice_unbound) {
+    // Supply identically named exports so this catches accidental registration.
+    Fixture core, engine;
+    auto vector = core.native("InverseTransformVector", 0, {}, core.object);
+    auto normal = core.native("InverseTransformNormal", 0, {}, core.object, vector);
+    core.class_body(core.object, 0, normal);
+    engine.class_body(engine.object, 0, 0);
+    for (const char* name : {"CoverLink", "LensFlareSource", "FogVolumeDensityComponent"}) {
+        const auto cls = engine.b.add_export(0, 0, 0, name);
+        const std::string prefix = std::string("Engine.") + name + ".";
+        int32_t first = 0;
+        for (const char* path : campaign_paths)
+            if (std::string(path).find(prefix) == 0)
+                first = engine.native(path + prefix.size(), 0, {}, cls, first);
+        engine.class_body(cls, 0, first);
+    }
+    Linker lk;
+    lk.add_package(Package::load("Core", core.b.build(), nullptr));
+    lk.add_package(Package::load("Engine", engine.b.build(), nullptr));
+    CHECK(lk.link());
+    CHECK(lk.profile() == GameProfile::Alice);
+    Vm vm(lk);
+    World world(lk, vm);
+    vm.register_core_natives();
+    register_engine_actor_natives(vm, world);
+    for (const char* path : campaign_paths) {
+        auto* fn = static_cast<Function*>(lk.find(path, "Function"));
+        CHECK(fn && !vm.native_of(fn));
+    }
+}
+
+TEST(vm_campaign_natives_retail_pc) {
+    const char* data = std::getenv("ME_SP00_DATA");
+    if (!data) return;
+    MeRuntime runtime;
+    if (!runtime.boot(data, "INT", [](const std::string&) {}, MeRuntime::Use::PrepareWorld))
+        throw std::runtime_error("Campaign native fixture failed to boot");
+    auto& lk = runtime.linker;
+    auto& vm = *runtime.vm;
+    World world(lk, vm);
+    register_engine_actor_natives(vm, world);
+    Function* functions[6]{};
+    for (size_t i = 0; i < 6; ++i) {
+        auto* fn = static_cast<Function*>(lk.find(campaign_paths[i], "Function"));
+        CHECK(fn && vm.native_of(fn) && fn->inative == 0);
+        if (!fn || !vm.native_of(fn)) return;
+        functions[i] = fn;
+    }
+    auto [vector, normal, get_marker, adjust, set_template, set_enabled] = functions;
+    auto make = [&](const char* name) { return vm.new_object(lk.find_class(name), nullptr, {}); };
+
+    // Captured with 32-bit d3dx10_35 and the retail X,Z,Y,W scalar sums.
+    // The third case has a non-affine fourth column (no perspective divide).
+    auto transform = [&](const float (&matrix)[16], const uint32_t (&point)[3],
+                         const uint32_t (&direction)[3]) {
+        for (auto* fn : {vector, normal}) {
+            const auto* tm = fn->find_prop(names().make("TM"));
+            const auto* a = fn->find_prop(names().make("A"));
+            CHECK(tm && tm->offset == 0 && tm->elem_size == 64);
+            CHECK(a && a->offset == 64 && a->elem_size == 12);
+            CHECK(fn->return_prop && fn->return_prop->elem_size == 12);
+            if (!tm || !a || !fn->return_prop) return;
+            std::vector<uint8_t> p(fn->props_size);
+            const Vec3 v{3,-5,7};
+            std::memcpy(p.data() + tm->offset, matrix, sizeof matrix);
+            std::memcpy(p.data() + a->offset, &v, sizeof v);
+            vm.call(nullptr, fn, p.data());
+            for (int j = 0; j < 3; ++j)
+                CHECK_EQ(mem_u32(p.data() + fn->return_prop->offset + 4*j),
+                         fn == vector ? point[j] : direction[j]);
+        }
+    };
+    transform({2,1,0,0, 0,3,-1,0, 1,0,4,0, 9,-7,11,1},
+              {0xc02c8591,0x3fc8590c,0xbf1bd37a}, {0x3f5e9bd3,0xbffa6f4e,0x3fa1642d});
+    transform({0,2,0,0, -4,0,0,0, 0,0,.5f,0, 5,3,-2,1},
+              {0xc07ffffe,0x3efffffe,0x418fffff}, {0xc01fffff,0xbf3fffff,0x415fffff});
+    transform({1,2,0,1, 0,1,0,0, 0,0,2,0, 2,1,3,1},
+              {0xbf7ffffe,0xc09fffff,0x3f000002}, {0xc03fffff,0xbffffffe,0xbf7ffffc});
+    transform({1.25f,2.1f,.75f,.1f, .125f,1.3f,.875f,.375f, .125f,-2,2,.1f, 2,1.5f,3.2f,1},
+              {0xbeb0c048,0xc019fe2d,0x3ff140d6}, {0x3fecf61c,0xc0056a8c,0x40528817});
+    transform({1,0,0,0, 0,1,0,0, 0,0,3,0, 5,3,-2,1},
+              {0xc0000000,0xc1000000,0x40400001}, {0x40400000,0xc0a00000,0x40155556});
+    transform({}, {0,0,0}, {0,0,0});
+
+    Object* link = make("Engine.CoverLink");
+    Object* marker = make("Engine.CoverSlotMarker");
+    auto* slots = world.prop_of(link, "Slots");
+    auto* inner = prop_inner(slots);
+    auto* layout = prop_struct_type(inner);
+    auto* field = layout ? layout->find_prop(names().make("SlotMarker")) : nullptr;
+    CHECK(field && field->pk == PropKind::Object);
+    if (!field) return;
+    auto& arr = *reinterpret_cast<ScriptArray*>(link->props + slots->offset);
+    prop_destroy(slots, link->props + slots->offset);
+    array_resize(arr, 2, inner->elem_size);
+    auto* slot = static_cast<uint8_t*>(arr.data) + inner->elem_size;
+    std::memcpy(slot + field->offset, &marker, sizeof marker);
+    auto lookup = [&](Object* self, int32_t index) {
+        std::vector<uint8_t> p(get_marker->props_size, 0xff);
+        std::memcpy(p.data(), &index, sizeof index);
+        vm.call(self, get_marker, p.data());
+        Object* result = nullptr;
+        std::memcpy(&result, p.data() + get_marker->return_prop->offset, sizeof result);
+        return result;
+    };
+    CHECK(lookup(link, 1) == marker);
+    CHECK(!lookup(link, -1) && !lookup(link, 0) && !lookup(link, 2) && !lookup(nullptr, 1));
+    const std::vector<uint8_t> before(slot, slot + inner->elem_size);
+    for (int32_t index : {-1, 1, 2}) {
+        for (uint32_t lean : {0u, 1u}) {
+            std::vector<uint8_t> p(adjust->props_size, 0xff);
+            std::memcpy(p.data(), &index, 4);
+            std::memcpy(p.data() + 4, &lean, 4);
+            vm.call(link, adjust, p.data());
+            CHECK_EQ(mem_u32(p.data() + adjust->return_prop->offset), 0u);
+            CHECK(std::memcmp(before.data(), slot, before.size()) == 0);
+        }
+    }
+
+    auto* source = make("Engine.LensFlareSource");
+    auto* component = make("Engine.LensFlareComponent");
+    auto* flare = make("Engine.LensFlare");
+    auto* ref = world.prop_of(source, "LensFlareComp");
+    CHECK(ref && ref->pk == PropKind::Component && !set_template->return_prop);
+    if (!ref) return;
+    auto set = [&](Object* value) {
+        vm.call(source, set_template, reinterpret_cast<uint8_t*>(&value));
+    };
+    Object* none = nullptr;
+    std::memcpy(source->props + ref->offset, &none, sizeof none);
+    set(flare);
+    std::memcpy(source->props + ref->offset, &component, sizeof component);
+    world.set_bool(component, "bAutoActivate", true);
+    world.set_bool(component, "bIsActive", false);
+    const char* fields[] = {"OuterCone", "InnerCone", "ConeFudgeFactor", "Radius"};
+    for (int i = 0; i < 4; ++i) world.set_float(flare, fields[i], 11.f + i);
+    set(flare);
+    CHECK(world.get_object(component, "Template") == flare);
+    CHECK(world.get_bool(component, "bIsActive") && world.get_bool(component, "bNeedsReattach"));
+    for (int i = 0; i < 4; ++i) CHECK_EQ(world.get_float(component, fields[i]), 11.f + i);
+    world.set_bool(component, "bNeedsReattach", false);
+    world.set_float(flare, "Radius", 55.f);
+    set(flare);
+    CHECK(!world.get_bool(component, "bNeedsReattach"));
+    CHECK_EQ(world.get_float(component, "Radius"), 14.f);
+    set(nullptr);
+    CHECK(!world.get_object(component, "Template") && world.get_bool(component, "bNeedsReattach"));
+    CHECK(world.get_bool(component, "bIsActive"));
+    CHECK_EQ(world.get_float(component, "Radius"), 14.f);
+    world.set_bool(component, "bAutoActivate", false);
+    world.set_bool(component, "bIsActive", false);
+    set(flare);
+    CHECK(!world.get_bool(component, "bIsActive"));
+    CHECK_EQ(world.get_float(component, "Radius"), 55.f);
+    component->flags |= RF_PendingKill;
+    set(nullptr);
+    CHECK(world.get_object(component, "Template") == flare);
+
+    Object* fog = make("Engine.FogVolumeDensityComponent");
+    CHECK(!set_enabled->return_prop);
+    world.set_bool(fog, "bEnabled", false);
+    world.set_bool(fog, "bNeedsUpdateTransform", true);
+    auto toggle = [&](Object* self, uint32_t value) {
+        vm.call(self, set_enabled, reinterpret_cast<uint8_t*>(&value));
+    };
+    toggle(nullptr, 1);
+    toggle(fog, 1);
+    CHECK(world.get_bool(fog, "bEnabled") && world.get_bool(fog, "bNeedsReattach"));
+    world.set_bool(fog, "bNeedsReattach", false);
+    toggle(fog, 1);
+    CHECK(!world.get_bool(fog, "bNeedsReattach"));
+    toggle(fog, 0);
+    CHECK(!world.get_bool(fog, "bEnabled") && world.get_bool(fog, "bNeedsReattach"));
+    CHECK(world.get_bool(fog, "bNeedsUpdateTransform"));
+    fog->flags |= RF_PendingKill;
+    toggle(fog, 1);
+    CHECK(!world.get_bool(fog, "bEnabled"));
 }
 
 TEST(vm_world_links) {
