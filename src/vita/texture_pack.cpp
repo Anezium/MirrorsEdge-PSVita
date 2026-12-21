@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#ifndef __vita__
+#include <filesystem>
+#endif
 #include <memory>
 #include <utility>
 #include "core/cache_hash.h"
@@ -97,7 +100,59 @@ bool valid_index(const TexturePack& pack, size_t file_size) {
     return cursor == file_size;
 }
 
+// Do not change the VTP1 wire format. The catalog stamp contains a digest
+// of all ordered loose names, lengths and file hashes. Each zone binds that
+// generation to its verified VTP1 index (including every block checksum).
+struct Generation {
+    uint64_t catalog, index;
+    bool read(const std::string& path) {
+        File file(std::fopen(path.c_str(), "rb"));
+        return file && std::fread(this, sizeof *this, 1, file.get()) == 1 &&
+               std::fgetc(file.get()) == EOF && !std::ferror(file.get());
+    }
+};
+static_assert(sizeof(Generation) == 16);
+
 }  // namespace
+
+std::string TexturePack::scene_path(const std::string& vsc) {
+    return vsc.substr(0, vsc.find_last_of("/\\") + 1) + "textures.vtp";
+}
+
+bool TexturePack::matches_sources(const std::vector<std::string>& textures,
+                                  const std::unordered_map<std::string, size_t>& sizes) const {
+    if (!matches(textures)) return false;
+    for (size_t i = 0; i < textures.size(); ++i) {
+        const auto it = sizes.find(textures[i]);
+        if (it == sizes.end() || it->second != entries[i].file_bytes) return false;
+    }
+    return true;
+}
+
+bool TexturePack::current_generation(const std::string& path, const std::string& catalog) const {
+    Generation stamp{}, zone{};
+    return !entries.empty() && stamp.read(catalog + "/textures.gen") &&
+           stamp.index == key(&stamp.catalog, sizeof stamp.catalog) &&
+           zone.read(path + ".gen") && zone.catalog == stamp.catalog && zone.index == index_checksum;
+}
+
+#ifndef __vita__
+bool TexturePack::write_generation(const std::string& path, uint64_t generation, uint64_t index) {
+    Generation record{generation, index};
+    const std::string tmp = path + ".tmp";
+    File f(std::fopen(tmp.c_str(), "wb"));
+    if (!f) return false;
+    const bool written = std::fwrite(&record, sizeof record, 1, f.get()) == 1;
+    const bool closed = std::fclose(f.release()) == 0;
+    if (written && closed) {
+        std::error_code ec;
+        std::filesystem::rename(tmp, path, ec);
+        if (!ec) return true;
+    }
+    std::remove(tmp.c_str());
+    return false;
+}
+#endif
 
 uint64_t TexturePack::key(const void* data, size_t n) {
     CacheHash hash;
@@ -129,6 +184,7 @@ bool TexturePack::open(const std::string& path, std::string& error) {
         return fail(error, "invalid texture pack header");
     TexturePack result;
     result.names = h.names;
+    result.index_checksum = h.checksum;
     result.entries.resize(h.count);
     uint32_t n = 0;
     for (unsigned i = 0; i < 2; ++i) {

@@ -48,13 +48,19 @@ private:
         uint32_t missing = 0; // Desired members absent from the published slice.
         // A fixed U16 window can retain its payload even with no active draw.
         uint32_t fixed_base = UINT32_MAX, resident_count = 0;
-        bool exact = false, force = false;
+        bool exact = false, force = false, appended = false;
     };
     struct Node {
         SceneBounds bounds;
         float diam2 = 0.f;
         uint32_t begin, end, left = 0, right = 0;
         bool was_outside = false;
+        uint8_t tower_mask = 0; // one bit per leaf, nonzero on ancestors
+    };
+    struct Tower {
+        SceneBounds bounds;
+        float height2;
+        bool protect = false;
     };
     struct Leaf {
         SceneBounds bounds;
@@ -89,6 +95,8 @@ private:
     std::vector<std::array<Range, 3>> ranges_;
     std::vector<uint32_t> spatial_;
     std::vector<Node> nodes_;
+    std::vector<Tower> towers_;
+    std::vector<uint32_t> tower_by_draw_;
     std::vector<Leaf> leaves_;
     std::vector<int8_t> leaf_desired_;
     std::vector<int8_t> desired_, applied_;

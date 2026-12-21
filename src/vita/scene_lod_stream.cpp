@@ -157,11 +157,45 @@ bool SceneLodStream::reset(const SceneLods& lods, const std::vector<SceneDraw>& 
     else stage32_.resize(biggest);
     leaves_.resize(spatial_.size());
     leaf_desired_.assign(spatial_.size(), -2);
+    // A material bucket may merge unrelated props or split one tower.
+    // Recover the original static draw's envelope before discarding BVH ranks.
+    if (options.cull_pixels > 0) {
+        std::vector<SceneBounds> bounds(source.size(), {{INFINITY,INFINITY,INFINITY},
+                                                        {-INFINITY,-INFINITY,-INFINITY}});
+        for (auto i : spatial_) {
+            const auto& c = lods.clusters[i];
+            grow(bounds[c.draw], c.bounds);
+        }
+        for (size_t i = 0; i < bounds.size(); ++i) {
+            const auto& b = bounds[i];
+            const float height = b.hi[2] - b.lo[2];
+            const float width = std::max(b.hi[0] - b.lo[0], b.hi[1] - b.lo[1]);
+            // Slender static structures at least 100 m tall. Keep small
+            // props and broad collections of disjoint geometry independent.
+            if (height >= 10000.f && height >= 4.f * width) {
+                if (towers_.empty()) tower_by_draw_.resize(source.size(), UINT32_MAX);
+                tower_by_draw_[i] = uint32_t(towers_.size());
+                towers_.push_back({b, height * height});
+            }
+        }
+    }
     for (size_t j = 0; j < spatial_.size(); ++j) {
         const uint32_t i = spatial_[j];
         const auto& c = lods.clusters[i];
         leaves_[j] = {c.bounds, bounds_diam2(c.bounds),
                       c.error[1] * c.error[1], c.error[2] * c.error[2], i};
+    }
+    // A tiny BVH node midway up a shaft must reach the leaf test too.
+    // Frustum rejection stays unchanged, including on mixed nodes.
+    if (!towers_.empty()) for (auto it = nodes_.rbegin(); it != nodes_.rend(); ++it) {
+        if (it->left) {
+            it->tower_mask = nodes_[it->left].tower_mask | nodes_[it->right].tower_mask;
+        } else {
+            for (auto j = it->begin; j < it->end; ++j) {
+                if (tower_by_draw_[lods.clusters[spatial_[j]].draw] != UINT32_MAX)
+                    it->tower_mask |= uint8_t(1u << (j - it->begin));
+            }
+        }
     }
 
     // Publish a complete, unculled LOD0 seed before the first frame; the
@@ -223,7 +257,9 @@ void SceneLodStream::partition_groups() {
     for (uint32_t j = 0; j < groups_.size(); ++j) {
         auto& g = groups_[j];
         for (auto i : g.members) bucket_[i] = j;
-        if (!has_centers_ || g.exact || g.capacity <= 1024 / sizeof(uint16_t)) continue;
+        // Include half-KiB slices to amortize the extra skyline indices
+        // during turns. The resident-level array already covers all buckets.
+        if (!has_centers_ || g.exact || g.capacity <= 512 / sizeof(uint16_t)) continue;
         uint32_t lo = UINT32_MAX, hi = 0;
         for (auto i : g.members) for (const auto& r : ranges_[i]) {
             lo = std::min(lo, r.lo);
@@ -240,7 +276,7 @@ uint32_t SceneLodStream::build_node(uint32_t begin, uint32_t end) {
     SceneBounds bounds = clusters[spatial_[begin]].bounds;
     for (uint32_t i = begin + 1; i < end; ++i) grow(bounds, clusters[spatial_[i]].bounds);
     nodes_.push_back({bounds, bounds_diam2(bounds), begin, end});
-    if (end - begin > 8) {
+    if (end - begin > std::numeric_limits<decltype(Node::tower_mask)>::digits) {
         int axis = 0;
         for (int k = 1; k < 3; ++k)
             if (bounds.hi[k] - bounds.lo[k] > bounds.hi[axis] - bounds.lo[axis]) axis = k;
@@ -286,7 +322,8 @@ void SceneLodStream::set_choice(uint32_t i, int8_t level) {
 void SceneLodStream::visit(uint32_t index, const View& view, unsigned planes) {
     auto& node = nodes_[index];
     unsigned remaining = 0;
-    if (view.outside(node.bounds, planes, &remaining) || view.node_too_small(node.bounds, node.diam2)) {
+    if (view.outside(node.bounds, planes, &remaining) ||
+        (!node.tower_mask && view.node_too_small(node.bounds, node.diam2))) {
         if (!node.was_outside) {
             for (uint32_t j = node.begin; j < node.end; ++j) {
                 if (leaf_desired_[j] != -1) {
@@ -308,7 +345,15 @@ void SceneLodStream::visit(uint32_t index, const View& view, unsigned planes) {
         for (uint32_t j = node.begin; j < node.end; ++j) {
             const auto& leaf = leaves_[j];
             const int8_t prev = leaf_desired_[j];
-            const int8_t level = view.outside(leaf.bounds, remaining) ? int8_t(-1) : view.choose_leaf(leaf, prev);
+            int8_t level = -1;
+            if (!view.outside(leaf.bounds, remaining)) {
+                level = view.choose_leaf(leaf, prev);
+                if (node.tower_mask & (1u << (j - node.begin))) {
+                    const auto& c = lods_->clusters[leaf.cluster];
+                    if (level < 0 && towers_[tower_by_draw_[c.draw]].protect) level = 2;
+                    while (level > 0 && !c.count[level]) --level;
+                }
+            }
             if (level != prev) {
                 leaf_desired_[j] = level;
                 set_choice(leaf.cluster, level);
@@ -343,6 +388,14 @@ void SceneLodStream::select(const Camera& cam, float width, float aspect, float 
         view.position[0] = cam.x;
         view.position[1] = cam.y;
         view.position[2] = cam.z;
+        // One projected-height decision per original draw. Using a different
+        // distance or visibility history for each panel would open new gaps.
+        // At two cull diameters, even a cubic crown on a 4:1 shaft
+        // projects below the leaf threshold. Keep the 20% re-entry margin.
+        for (auto& tower : towers_) {
+            const float limit2 = 4.f * view.cull_px2 * (tower.protect ? 1.f : 1.44f);
+            tower.protect = tower.height2 * view.focal2 >= view.distance2(tower.bounds) * limit2;
+        }
         if (!nodes_.empty()) visit(0, view, View::all_planes);
         camera_ = cam;
         width_ = width;
@@ -541,9 +594,21 @@ size_t SceneLodStream::update_fixed_window(Group& g) {
             break;
         }
     }
-    const uint32_t prefix = append ? g.resident_count : 0;
+    // When a shaft or another member changes, the unchanged leading
+    // clusters of a compact, member-ordered slice are still valid. After
+    // any append the physical order is unknown until the next full repack.
+    uint32_t prefix = append ? g.resident_count : 0;
+    auto first = g.members.begin();
+    if (!append && g.resident_count && !g.appended) {
+        while (first != g.members.end() && resident_[*first] == desired_[*first]) {
+            const int l = desired_[*first];
+            if (l >= 0) prefix += lods_->clusters[*first].count[l];
+            ++first;
+        }
+    }
     uint32_t count = 0;
-    for (auto i : g.members) {
+    for (; first != g.members.end(); ++first) {
+        const auto i = *first;
         const int l = desired_[i];
         if (append && resident_[i] == l) continue;
         resident_[i] = desired_[i];
@@ -552,6 +617,8 @@ size_t SceneLodStream::update_fixed_window(Group& g) {
         pack(lods_->indices.data() + c.first[l], c.count[l], count, g.fixed_base);
         count += c.count[l];
     }
+    // Restoring a hidden slice without copying bytes preserves its order.
+    g.appended = append && (g.appended || count != 0);
     assert(prefix + count == g.wanted);
     const size_t bytes = size_t(count) * sizeof(uint16_t);
     if (bytes) std::memcpy(static_cast<uint16_t*>(buffer_) + g.start + prefix, stage16_.data(), bytes);

@@ -16,6 +16,39 @@ and the pack last. Rebuild both packs whenever either zone is recooked.
 Removing a pack restores loose loading. Qualification and base-level-only
 modes use the loose path. Leave the loose files in place.
 
+## Shared catalogs
+
+For Flight set `F` to the cooked `sp01b` directory. The following command
+reads the shared catalog and both scenes without changing them. Set `OUT`
+to a separate output directory.
+
+```bash
+"$B/me_pack_textures" --shared "$F/textures" --output "$OUT" \
+  "$F/E0/scene/Escape_p.vsc" "$F/E2/scene/Escape_p.vsc"
+ME_FLIGHT_STAGE="$F" "$B/amr_unit_tests" me_texture_pack
+ME_FLIGHT_STAGE="$F" "$B/amr_unit_tests" lod_stream
+```
+
+Omit the second scene to cook a standalone zone. Without `--output` the
+packer writes beside the input files. Keep the following files together
+when staging the generated overlay under `sp01b`.
+
+* Each `E*/scene/textures.vtp` has the unchanged VTP1 format.
+* Each `E*/scene/textures.vtp.gen` contains the catalog generation and
+  the VTP1 index checksum, two little-endian 64-bit values.
+* Install `textures/textures.gen` last, after the loose files. It contains
+  the catalog generation and its checksum. Rebuild all zone packs when
+  the catalog changes.
+
+The generation hashes sorted, NUL-terminated filenames, 64-bit lengths
+and SHA-256 file digests. The packer checks content-addressed filenames
+and verifies the catalog again before publishing the stamp. The renderer
+trusts an immutable staged catalog, checks the stamp against loose file
+times, and checks each referenced length and the ordered VSC names. It
+does not rehash hundreds of loose files at startup. A missing or mismatched
+stamp, a newer loose source or a failed block check selects loose loading.
+The legacy co-located packs need no generation files.
+
 ## Data and lifetime
 
 The host follows the scene's unique texture order and formats each mip

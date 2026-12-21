@@ -1213,20 +1213,19 @@ class TextureBatch {
     std::unordered_map<std::string, size_t> sizes_;
     std::vector<char> buffer_;
 #ifdef ME_VITA
-    SceDateTime latest_{}, pack_time_{};
+    SceDateTime latest_{}, pack_time_{}, generation_time_{};
     static auto stamp(const SceDateTime& t) {
         return std::tie(t.year, t.month, t.day, t.hour, t.minute, t.second, t.microsecond);
     }
 #endif
 public:
 #ifdef ME_VITA
-    bool pack_current(const std::vector<std::string>& names, const TexturePack& pack) const {
-        if (!pack_time_.year || stamp(pack_time_) < stamp(latest_) || !pack.matches(names)) return false;
-        for (size_t i = 0; i < names.size(); ++i) {
-            const auto it = sizes_.find(names[i]);
-            if (it == sizes_.end() || it->second != pack.entries[i].file_bytes) return false;
-        }
-        return true;
+    bool pack_current(const std::vector<std::string>& names, const TexturePack& pack,
+                      const std::string& path, const std::string& dir) const {
+        const bool shared = path != dir + "/textures.vtp";
+        const auto& time = shared ? generation_time_ : pack_time_;
+        return time.year && stamp(time) >= stamp(latest_) && pack.matches_sources(names, sizes_) &&
+               (!shared || pack.current_generation(path, dir));
     }
 #endif
     TextureBatch(const std::string& dir, const std::vector<std::string>& names,
@@ -1245,6 +1244,8 @@ public:
                 if (stamp(latest_) < stamp(entry.d_stat.st_mtime)) latest_ = entry.d_stat.st_mtime;
             } else if (std::strcmp(entry.d_name, "textures.vtp") == 0) {
                 pack_time_ = entry.d_stat.st_mtime;
+            } else if (std::strcmp(entry.d_name, "textures.gen") == 0) {
+                generation_time_ = entry.d_stat.st_mtime;
             }
         }
         sceIoDclose(fd);
@@ -1411,10 +1412,11 @@ bool Renderer::build_textures(const SceneData& scene, const std::string& texture
     TextureBatch batch(texture_dir, names, "", scene_mips_ && !qualification_);
 #ifdef ME_VITA
     if (scene_mips_ && !qualification_) {
-        const std::string path = texture_dir + "/textures.vtp";
+        const std::string path = texture_stream_ && !texture_stream_->pack_path.empty()
+            ? texture_stream_->pack_path : texture_dir + "/textures.vtp";
         TexturePack pack;
         std::string why;
-        const bool ok = pack.open(path, why) && batch.pack_current(names, pack) &&
+        const bool ok = pack.open(path, why) && batch.pack_current(names, pack, path, texture_dir) &&
                         upload_pack(path, pack, why, log);
         if (texture_stream_) texture_stream_->release_prefetch();
         if (ok) {

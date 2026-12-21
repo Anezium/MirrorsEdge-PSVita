@@ -17,6 +17,8 @@ bool SceneTextureStream::start(const std::string& path) {
     TexturePack index;
     std::string why;
     if (!index.open(path, why)) return false;
+    if (!next_texture_dir_.empty() && path != next_texture_dir_ + "/textures.vtp" &&
+        !index.current_generation(path, next_texture_dir_)) return false;
     const auto& src = index.spans[TexturePack::kLocal];
     // Pull only this zone's compressed bytes. The game/sound heap, display
     // and current GXM resources already exist. Leave room for other workers.
@@ -102,7 +104,7 @@ void SceneTextureStream::retain(SceUID block, uint64_t identity, size_t bytes) {
 SceUID SceneTextureStream::take(const TextureSpan& part) {
     const SceUID block = shared_;
     shared_ = -1;
-    if (block < 0 || (shared_identity_ == part.identity && shared_bytes_ == part.bytes)) return block;
+    if (block < 0 || part.reusable(shared_identity_, shared_bytes_)) return block;
     sceKernelFreeMemBlock(block);
     return -1;
 }
