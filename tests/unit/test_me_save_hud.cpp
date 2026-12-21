@@ -134,6 +134,69 @@ TEST(me_save_profile_roundtrip_binary_layout_and_reset) {
     CHECK_EQ(loaded.audio_volume, 80u);
 }
 
+TEST(me_save_hud_flight_and_q14_profile) {
+    amrtest::TempDir root("me-save-flight-XXXXXX");
+    // Literal v1 Edge profile, including the original CRC. Do not generate
+    // this fixture with the encoder under test.
+    std::vector<uint8_t> legacy{
+        'M','E','P','1', 1,0,0,0, 144,0,0,0, 0xb8,0xe2,0xb9,0xd6,
+        1,0,10,14,100,0,1,0, 0,0,0,0, 12,0,0,0,
+        'N','e','w','s','_','C','h','o','p','p','e','r'
+    };
+    legacy.resize(144);
+    const auto path = me_profile_path(root.path);
+    write_bytes(path, legacy);
+    MeProfile profile, loaded;
+    std::string error;
+    CHECK(load_me_profile(root.path, profile, error));
+    CHECK(profile.current_chapter == MeChapter::SP01 && profile.last_checkpoint_name == "News_Chopper");
+    CHECK(save_me_profile(root.path, profile, error));
+    CHECK(read_bytes(path) == legacy);
+    profile.current_chapter = MeChapter::SP01b;
+    profile.last_checkpoint_name = "Office";
+    CHECK(save_me_profile(root.path, profile, error));
+    CHECK(load_me_profile(root.path, loaded, error));
+    check_same_profile(profile, loaded);
+    CHECK(read_bytes(path + ".bak") == legacy);
+    loaded.current_chapter = MeChapter(3);
+    CHECK(!save_me_profile(root.path, loaded, error));
+}
+
+TEST(me_save_hud_flight_menu_installation) {
+    MeProfile profile;
+    profile.sp00_completed = true;
+    profile.last_checkpoint_name = "Office";
+    ConfigDb db;
+    MeHud hud(db, MeHudLanguage::FRA);
+    hud.bind_profile(&profile);
+    hud.main_menu(true);
+    const auto original = hud.state().items;
+    CHECK_EQ(original.size(), 4u);
+    CHECK(original.back() == "Options");
+    hud.main_menu(true, true);
+    CHECK_EQ(hud.state().items.size(), 5u);
+    CHECK(hud.state().items[3] == "Chapitre 1 : Flight");
+    std::vector<MeHudRect> spans;
+    hud.draw(spans);
+    check_rects_in_bounds(spans);
+    int bars = 0, bottom = 0;
+    for (const auto& r : spans) {
+        if (r.x != 88 || r.w != 756) continue;
+        ++bars;
+        bottom = r.y + r.h;
+    }
+    CHECK_EQ(bars, 5);
+    CHECK(bottom < 448); // SP00 summary and checkpoint start at 448 and 464.
+    for (int i = 0; i < 3; ++i) hud.press(MeHudKey::Down);
+    CHECK(hud.press(MeHudKey::Cross) == MeHudAction::StartSP01b);
+    hud.main_menu(true, false);
+    CHECK(hud.state().items == original);
+    hud.bind_profile(nullptr);
+    hud.main_menu(false, true);
+    hud.press(MeHudKey::Down);
+    CHECK(hud.press(MeHudKey::Cross) == MeHudAction::StartSP01b);
+}
+
 TEST(me_save_corruption_uses_backup_then_defaults) {
     amrtest::TempDir root("me-save-corrupt-XXXXXX");
     const std::string dir = root.path + "/save";

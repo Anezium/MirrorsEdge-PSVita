@@ -324,7 +324,11 @@ void MeHud::refresh_menu() {
         add("Options", MeHudAction::Options);
         if (!resume_only_) add(labels[Quit], MeHudAction::QuitToMenu);
     } else if (state_.menu == MeHudMenu::Objectives) {
-        if (state_.chapter_id == "SP01" || state_.chapter_id == "SP01B") {
+        if (state_.chapter_id == "SP01b") {
+            state_.title = fr ? "OBJECTIFS" : "OBJECTIVES";
+            state_.items = {fr ? "Chapitre 1 : Flight" : "Chapter 1: Flight",
+                            fr ? "Rejoindre Kate et échapper à la police" : "Reach Kate and escape the police"};
+        } else if (state_.chapter_id == "SP01" || state_.chapter_id == "SP01B") {
             state_.title = fr ? "OBJECTIFS" : "OBJECTIVES";
             if (fr) {
                 state_.items = {
@@ -349,10 +353,12 @@ void MeHud::refresh_menu() {
         state_.items.push_back("[SELECT] " + labels[Resume]);
         state_.selection = int(state_.items.size()) - 1;
     } else if (state_.menu == MeHudMenu::Main) {
+        const char* flight = fr ? "Chapitre 1 : Flight" : "Chapter 1: Flight";
         if (!profile_) {
             state_.title = labels[Main];
-            state_.items = {"SP00  " + labels[Training]};
-            if (sp01_) state_.items.push_back("SP01  " + labels[Prologue]);
+            add("SP00  " + labels[Training], MeHudAction::StartSP00);
+            if (sp01_) add("SP01  " + labels[Prologue], MeHudAction::StartSP01);
+            if (flight_) add(flight, MeHudAction::StartSP01b);
             return;
         }
         state_.title = "MIRROR'S EDGE";
@@ -361,6 +367,7 @@ void MeHud::refresh_menu() {
         if (profile_->sp00_completed) sp00 += " [OK]";
         add(sp00, MeHudAction::StartSP00);
         if (sp01_) add("SP01 - Prologue", MeHudAction::StartSP01);
+        if (flight_) add(flight, MeHudAction::StartSP01b);
         add("Options", MeHudAction::Options);
     } else if (state_.menu == MeHudMenu::Options) {
         state_.title = "OPTIONS";
@@ -441,14 +448,16 @@ void MeHud::chapter_complete(MeChapter chapter) {
         profile_->sp00_completed = true;
         // Continue opens the prologue when installed. The title screen owns
         // the availability check and the switch between live renderers.
-        profile_->current_chapter = MeChapter::SP01;
+        if (profile_->current_chapter == MeChapter::SP00)
+            profile_->current_chapter = MeChapter::SP01;
         persist_options();
     }
     state_.menu = MeHudMenu::Complete;
     refresh_menu();
 }
 
-void MeHud::main_menu(bool sp01_available) {
+void MeHud::main_menu(bool sp01_available, bool flight_available) {
+    flight_ = flight_available;
     enter_game();
     sp01_ = sp01_available;
     state_.menu = MeHudMenu::Main;
@@ -597,7 +606,7 @@ MeHudAction MeHud::press(MeHudKey key) {
             return edit_option(row, key != Key::Left);
         return Action::None;
     }
-    if (profile_ && state_.menu == MeHudMenu::Main) {
+    if (state_.menu == MeHudMenu::Main) {
         if (key != Key::Cross || row >= int(menu_actions_.size())) return Action::None;
         const auto action = menu_actions_[row];
         if (action == Action::Options) enter_options();
@@ -620,10 +629,6 @@ MeHudAction MeHud::press(MeHudKey key) {
             enter_options();
         }
         return action;
-    }
-    if (state_.menu == MeHudMenu::Main) {
-        if (key == Key::Cross) return row ? Action::StartSP01 : Action::StartSP00;
-        return Action::None;
     }
     if (key == Key::Circle || key == Key::Start || (key == Key::Cross && row == 0)) {
         state_.menu = MeHudMenu::None;
@@ -792,17 +797,15 @@ void MeHud::draw(std::vector<MeHudRect>& out) const {
         rect(56, 64, 10, 416, runner_red);
         line(letters(state_.title), 96, 94, 4, charcoal);
         line(letters(fr ? "COURSE LIBRE" : "RUNNER NETWORK"), 98, 146, 1, runner_red);
-        int y = 194;
-        for (int i = 0; i < int(state_.items.size()); ++i, y += 62) {
+        const bool compact = state_.items.size() > 4;
+        const int pitch = compact ? 52 : 62;
+        const int height = compact ? 42 : 50;
+        int y = compact ? 178 : 194;
+        for (int i = 0; i < int(state_.items.size()); ++i, y += pitch) {
             const bool selected = state_.selection == i;
-            if (selected) {
-                rect(88, y - 8, 756, 50, runner_red);
-                rect(88, y - 8, 8, 50, charcoal);
-            } else {
-                rect(88, y - 8, 756, 50, 0xffffff70);
-                rect(88, y - 8, 8, 50, runner_red);
-            }
-            line(letters(state_.items[i]), 112, y + 6, 2, selected ? white : charcoal);
+            rect(88, y - 8, 756, height, selected ? runner_red : 0xffffff70);
+            rect(88, y - 8, 8, height, selected ? charcoal : runner_red);
+            line(letters(state_.items[i]), 112, y + (compact ? 2 : 6), 2, selected ? white : charcoal);
         }
         if (profile_->sp00_completed) {
             line(letters((fr ? "SP00 TERMINE  MEILLEUR DEFI " : "SP00 COMPLETE  BEST CHALLENGE ") +
@@ -1225,7 +1228,7 @@ bool MeHud::draw_textured(const MeUiPack& pack, std::vector<MeHudSprite>& out) c
         ui_emit_fill(pack, out, 82, 248, 344, 5, red);
         ui_emit_text(pack, out, *small_bold, buttons, fr ? "COURSE LIBRE" : "RUNNER NETWORK",
                      84, 262, small_scale, deep_red);
-        menu_rows(126, 304, 700, 46, true);
+        menu_rows(126, 304, 700, state_.items.size() > 4 ? 38 : 46, true);
         button_bar(fr ? "[CROIX] CHOISIR   [ROND] RETOUR" : "[CROSS] SELECT   [CIRCLE] BACK", true);
         if (profile_ && profile_->sp00_completed)
             ui_emit_sprite(pack, out, MeUiSpriteId::IconCheckWhiteOutline, 830, 258, 24, 24, red);
@@ -1278,7 +1281,7 @@ bool MeHud::draw_textured(const MeUiPack& pack, std::vector<MeHudSprite>& out) c
         if (state_.chapter_id == "SP01" || state_.chapter_id == "SP01B") {
             ui_emit_sprite(pack, out, MeUiSpriteId::Objective1A, 574, 148, 330, 165, white);
             ui_emit_sprite(pack, out, MeUiSpriteId::Objective1B, 574, 322, 330, 165, white);
-        } else {
+        } else if (state_.chapter_id != "SP01b") {
             ui_emit_sprite(pack, out, MeUiSpriteId::Objective0A, 574, 204, 330, 165, white);
         }
         button_bar(fr ? "[CROIX] FERMER" : "[CROSS] CLOSE", true);

@@ -1,4 +1,6 @@
 #include <algorithm>
+#include <chrono>
+#include <thread>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -13,8 +15,10 @@
 #include "core/anim.h"
 #include "core/animtree.h"
 #include "core/audio_runtime.h"
+#include "core/audio_ring.h"
 #include "core/body_blob.h"
 #include "core/kismet.h"
+#include "core/level_collision.h"
 #include "core/me_sp01.h"
 #include "core/me_matinee.h"
 #include "core/particle_source.h"
@@ -343,6 +347,248 @@ TEST(me_sp01_vita_live_flag_is_opt_in) {
     CHECK(!sp01_live_flag_present(root.path));
     std::ofstream(root.path + "/sp01_z0/live.flag") << "live\n";
     CHECK(sp01_live_flag_present(root.path));
+}
+
+TEST(me_sp01_vita_chapter_paths) {
+    amrtest::TempDir root("me-flight-path-XXXXXX");
+    const auto stage = root.path + "/sp01b";
+    const auto scene = stage + "/E0/scene";
+    std::filesystem::create_directories(scene);
+    CHECK(!chapter_live_flag_present(root.path, "SP01b"));
+    std::ofstream(stage + "/live.flag") << "1";
+    CHECK(chapter_live_flag_present(root.path, "SP01b"));
+    CHECK(!sp01_live_flag_present(root.path));
+    CHECK(!chapter_live_flag_present(root.path, "../sp01b"));
+    Sp01VitaOptions opt;
+    opt.root = root.path;
+    opt.chapter = "SP01b";
+    Sp01VitaSession session;
+    std::string why;
+    CHECK(!session.boot(opt, why)); // no zone manifest
+    // Include backward publication independently of the core's ability
+    // to detach packages containing script fields during a live restore.
+    const auto& flight = *campaign::chapter_for_id("SP01b");
+    auto committed = [&](size_t zone) {
+        StreamingState state;
+        for (const auto& level : flight.zones[zone])
+            if (level != flight.persistent) state.add_level(level, level, true);
+        return state;
+    };
+    CHECK_EQ(committed_render_zone(flight, committed(0), 2), 0);
+    CHECK_EQ(committed_render_zone(flight, committed(4), 2), 4);
+    auto office = committed(2);
+    office.add_level("Escape_Intro-Off_Aud", "", true);
+    CHECK_EQ(committed_render_zone(flight, office, 0), 2);
+    office.add_level("Escape_Intro", "", true);
+    CHECK_EQ(committed_render_zone(flight, office, 0), 0);
+    CHECK(session.zone_scene_path(2) == stage + "/E2/scene/Escape_p.vsc");
+    CHECK(session.zone_scene_path(-1).empty() && session.zone_scene_path(9).empty());
+    CHECK(session.zone_audio_dir(0) == stage + "/audio/FRA");
+    CHECK(session.zone_audio_dir(0) == session.zone_audio_dir(2));
+    CHECK(session.zone_texture_dir(0) == scene);
+    for (const char* path : {"../../../escape", "/textures", "ux0:data", "..\\..\\outside"}) {
+        std::ofstream(scene + "/scene.meta") << "texture_dir=" << path << "\n";
+        CHECK(session.zone_texture_dir(0).empty());
+    }
+    std::ofstream(scene + "/scene.meta") << "texture_dir=./../../textures\r\n";
+    CHECK(session.zone_texture_dir(0) == stage + "/textures");
+    opt.chapter = "SP02";
+    Sp01VitaSession jack;
+    CHECK(!jack.boot(opt, why));
+    CHECK(jack.zone_scene_path(0) == root.path + "/sp02/E0/scene/Stormdrain_p.vsc");
+}
+
+TEST(me_sp01_vita_flight_office) {
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!stage) return;
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* audio = std::getenv("ME_FLIGHT_AUDIO_BANKS");
+    if (!data) throw std::runtime_error("ME_FLIGHT_STAGE requires ME_SP01_DATA");
+    namespace fs = std::filesystem;
+    amrtest::TempDir root("me-flight-adapter-XXXXXX");
+    const auto dir = root.path + "/sp01b";
+    fs::create_directory(dir);
+    fs::create_directory_symlink(fs::absolute(stage) / "textures", dir + "/textures");
+    for (const auto* leaf : {"E0", "E2"}) {
+        const auto cook = fs::absolute(stage) / leaf;
+        const auto zone = fs::path(dir) / leaf;
+        fs::create_directory(zone);
+        for (const auto* folder : {"plain", "collision", "scene"})
+            fs::create_directory_symlink(cook / folder, zone / folder);
+        fs::copy_file(cook / "zone.levels", zone / "zone.levels");
+        const auto index = zone / "alc3.sources";
+        LevelCollisionSourceHashes samples;
+        if (samples.open_samples((cook / "alc3.sources").string())) {
+            fs::copy_file(cook / "alc3.sources", index);
+        } else {
+            // W3 indices predate this core revision. Re-cook only the
+            // listed sources, checking the original full digests first.
+            std::ifstream original(cook / "alc3.sources");
+            std::unordered_set<std::string> expected;
+            for (std::string row; std::getline(original, row); ) {
+                if (row.size() != 192) throw std::runtime_error("Malformed Flight source record");
+                expected.insert(row.substr(64, 64));
+            }
+            if (expected.empty()) throw std::runtime_error("Missing Flight source index");
+            for (const auto& file : fs::directory_iterator(zone / "plain")) {
+                if (file.path().extension() != ".upk") continue;
+                Sha256Digest digest;
+                uint64_t size;
+                if (!sha256_file(file.path().string(), &size, &digest))
+                    throw std::runtime_error("Flight fixture source: " + file.path().string());
+                if (expected.erase(sha256_hex(digest)) &&
+                    !LevelCollisionSourceHashes::append_sample(index.string(), file.path().string(), digest))
+                    throw std::runtime_error("Cannot index " + file.path().string());
+            }
+            if (!expected.empty()) throw std::runtime_error("Flight source digest mismatch");
+        }
+    }
+    fs::create_directory(dir + "/.runtime");
+    std::ofstream(dir + "/.runtime/alc3.strict"); // obsolete marker from an earlier install
+    std::ofstream(dir + "/E2/alc3.receipt") << "AMR-ALC-SOURCE-SEED-1\n";
+    fs::create_directory_symlink(audio ? fs::absolute(audio) : fs::absolute(stage) / "audio", dir + "/audio");
+    const char* edge = std::getenv("ME_SP01_STAGE");
+    if (edge) {
+        fs::create_directory(dir + "/characters");
+        for (const auto* mesh : {"faith-upper.vsk", "faith-lower.vsk"})
+            fs::copy_file(fs::path(edge) / "scene/characters" / mesh, fs::path(dir) / "characters" / mesh);
+    }
+    for (const char* lang : {"INT", "FRA"}) {
+        Sp01VitaOptions opt;
+        opt.chapter = "SP01b";
+        opt.language = lang;
+        opt.root = data;
+        opt.stage = dir;
+        AudioRing<kAudioOutputRingFrames> ring;
+        Sp01VitaSession session;
+        std::string why;
+        if (!session.boot(opt, why) || !session.start(why) || !session.advance_to_playable_start(why))
+            throw std::runtime_error("Flight boot: " + why);
+        CHECK(session.story().active_checkpoint() == "Start");
+        PlayerCameraPOV view;
+        if (!session.player_view(view, why)) throw std::runtime_error("Flight first view: " + why);
+        CHECK_EQ(session.story().scene.world.frame(), 0u);
+        CHECK_EQ(session.audio().stats().output.frames_submitted, 0u);
+
+        // Audit the same startup identities against the published index.
+        // Include an E2-only source to catch a cache containing just E0.
+        const auto cache = dir + "/.runtime";
+        CHECK(!fs::exists(cache + "/alc3.strict"));
+        CHECK(fs::exists(cache + "/alc3.receipt") == (std::string(lang) == "INT"));
+        if (std::string(lang) == "INT") fs::remove(dir + "/E2/alc3.receipt");
+        std::string pack;
+        std::ifstream(cache + "/plain/me-boot.id") >> pack;
+        LevelCollisionSourceHashes hashes;
+        hashes.open_me_sources(cache, pack);
+        uint64_t sample_hits = 0, full_bytes_hashed = 0;
+        for (const auto& level : campaign::chapter_for_id("SP01b")->zones.front()) {
+            LevelCollisionIdentity id;
+            if (!level_collision_identity(session.runtime().linker, level, "", &id, &why, &hashes, 3))
+                throw std::runtime_error(why);
+            sample_hits += id.cost.sample_hits;
+            full_bytes_hashed += id.cost.package_bytes;
+        }
+        CHECK(sample_hits > 0);
+        CHECK_EQ(full_bytes_hashed, 0u);
+        LevelCollisionIdentity::Cost office;
+        Sha256Digest digest;
+        uint64_t size;
+        CHECK(hashes.hash(dir + "/E2/plain/Escape_Off.upk", &size, &digest, office, false));
+        CHECK_EQ(office.sample_hits, 1u);
+        CHECK_EQ(office.package_bytes, 0u);
+        if (edge) {
+            if (!session.load_characters(why)) throw std::runtime_error(why);
+            CHECK(!session.characters().npc_available());
+        }
+        CHECK(session.active_zone_index() == 0 && !session.pending_zone_swap());
+        auto read_plan = [&](int zone) {
+            CHECK(session.zone_texture_dir(zone) == dir + "/textures");
+            std::vector<SceneBinding> bindings;
+            if (!load_scene_bindings(session.zone_scene_path(zone), &bindings, &why)) throw std::runtime_error(why);
+            return SceneBindingPlan(bindings);
+        };
+        auto e0 = read_plan(0);
+        CHECK_EQ(session.sync_bindings(e0).size(), 70u);
+        CHECK(session.bindings_complete());
+        auto* mix = audio_instance(*session.runtime().vm);
+        if (!mix || !mix->ready()) throw std::runtime_error("Flight mixer");
+        const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (!mix->mixer().prefetch_finished() && std::chrono::steady_clock::now() < limit)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        CHECK(mix->mixer().prefetch_finished());
+        const auto warm = mix->mixer().encoded_bytes();
+        CHECK(warm > 10 * 1024 * 1024 && warm <= AudioPrefetch::kMaxBankWarm);
+        mix->flush_output();
+        CHECK_EQ(session.audio().stats().output.frames_submitted, 0u);
+        PadSample idle{};
+        idle.dt = 1.f / 60;
+        CHECK(session.tick_pad(idle));
+        if (!session.player_view(view, why)) throw std::runtime_error(why);
+        mix->flush_output();
+        CHECK_EQ(session.story().scene.world.frame(), 1u);
+        CHECK_EQ(session.audio().stats().output.frames_submitted, 800u);
+        mix->set_output_sink([&](const int16_t* pcm, size_t frames) { ring.push(pcm, frames); });
+        auto play = [&](const char* label) {
+            auto* cue = mix->find_cue(label);
+            if (!cue) throw std::runtime_error(std::string("missing cue ") + label);
+            const auto id = mix->play_director_cue(cue, 1.f, 1.f);
+            CHECK(id != 0);
+            return id;
+        };
+        auto listen = [&] {
+            size_t audible = 0;
+            for (int i = 0; i < 60; ++i) {
+                mix->tick(1.f / 60);
+                mix->flush_output();
+                int16_t pcm[1600]{};
+                CHECK_EQ(ring.pop(pcm, 800), 800u);
+                for (auto sample : pcm) audible += sample != 0;
+            }
+            CHECK(audible > 0);
+        };
+        const auto bed = play("Edge_SB01_Mus.A_M_SP01B.Music.ambience_01");
+        listen();
+        if (!session.resume_checkpoint("Office", why)) throw std::runtime_error("Office: " + why);
+        CHECK(session.pending_zone_swap() && session.target_zone_index() == 2);
+        CHECK(!session.commit_zone_swap(2, e0, why));
+        CHECK(session.active_zone_index() == 0);
+        why.clear();
+        auto e2 = read_plan(2);
+        if (!session.commit_zone_swap(2, e2, why)) throw std::runtime_error(why);
+        CHECK_EQ(session.sync_bindings(e2).size(), 221u);
+        CHECK(session.bindings_complete() && session.active_zone_index() == 2 && !session.pending_zone_swap());
+        CHECK(session.swap_timing().shutdown_ms == 0 && session.swap_timing().init_ms == 0);
+        if (mix != audio_instance(*session.runtime().vm)) throw std::runtime_error("Flight mixer replaced");
+        mix->stop_director_cue(bed);
+        play("Escape_Off_Spt.A_SP01B.Arriving_Elevators.Ding");
+        play("Edge_SB01_Mus.A_M_SP01B.Music.CS03");
+        listen();
+        CHECK(session.tick_pad(idle));
+        if (!session.player_view(view, why)) throw std::runtime_error(why);
+        mix->flush_output();
+        CHECK_EQ(mix->stats().bank_opens, 1);
+        CHECK_EQ(mix->stats().bank_fallback_reads, 0);
+        CHECK_EQ(mix->mixer().stats().voice_steals, 0);
+        CHECK_EQ(mix->stats().errors, 0);
+        CHECK_EQ(ring.stats().underrun_grains, 0u);
+        CHECK_EQ(session.audio().stats().output.underruns, 0u);
+        CHECK_EQ(ring.stats().dropped_frames, 0u);
+        if (edge && !session.capture_characters(why)) throw std::runtime_error(why);
+        std::printf("    Flight %s E0 70 -> Office %zu warm=%zu opens=%d fallback=%d steals=%d underruns=%llu\n",
+                    lang, session.telemetry().resolved_movers, warm, int(mix->stats().bank_opens),
+                    int(mix->stats().bank_fallback_reads), int(mix->mixer().stats().voice_steals),
+                    (unsigned long long)ring.stats().underrun_grains);
+
+        // Integration probe for cores with field-bearing sublevel detach.
+        // On the original core Escape_Off_Spt is permanently pinned.
+        if (std::getenv("ME_FLIGHT_REVERSE")) {
+            if (!session.resume_checkpoint("Start", why)) throw std::runtime_error("Return to E0: " + why);
+            CHECK(session.pending_zone_swap() && session.target_zone_index() == 0);
+            if (!session.commit_zone_swap(0, e0, why)) throw std::runtime_error(why);
+            CHECK(session.active_zone_index() == 0 && session.bindings_complete());
+            CHECK(audio_instance(*session.runtime().vm) == mix);
+        }
+    }
 }
 
 TEST(me_sp01_vita_weapon_meshes_decode_lod0) {
@@ -1056,6 +1302,7 @@ TEST(me_sp01_vita_stair_handoff_to_prologue_completion) {
         const bool skip = hz == 40;
         Sp01VitaSession session;
         Sp01VitaOptions options;
+        options.continue_to_flight = hz != 30;
         options.root = data;
         options.stage = stage;
         options.language = "FRA";
@@ -1166,6 +1413,10 @@ TEST(me_sp01_vita_stair_handoff_to_prologue_completion) {
         CHECK(handoff > 0 && released > handoff && helicopter > released);
         CHECK_EQ(seeks, skip ? 2 : 0);
         CHECK_EQ(complete, 1);
+        CHECK(story.level_completed() && story.level_completed()->map == "Escape_p" &&
+              story.level_completed()->checkpoint == "Start");
+        CHECK(session.chapter_transition_pending() == options.continue_to_flight);
+        CHECK(session.pending_zone_swap() == options.continue_to_flight);
         CHECK(session.hud()->state().menu == MeHudMenu::Complete);
         CHECK(frame < (skip ? 28 : 69) * hz);
         CHECK_NEAR(w.get_vec(pawn, "Location").z, 5119.57f, 1.f);
