@@ -7,10 +7,13 @@
 #include <string_view>
 
 #include "activation_timing.h"
+#include "cache_hash.h"
+#include "instance.h"
 #include "perf.h"
 #include "props.h"
 #include "removal_filter.h"
 #include "script.h"
+#include "world.h"
 
 namespace amr {
 
@@ -262,6 +265,14 @@ void PathIndex::add(const std::string& path, Object* object) {
     text_.push_back('\0');
     entries_.push_back(e);
     slots_[slot] = uint32_t(entries_.size());
+}
+
+void PathIndex::restore(const std::string& path, Object* object, Object* before) {
+    add(path, object);
+    auto& e = entries_[slots_[find_slot(path, path_hash(path))] - 1];
+    if (!before || e.count < 2) return;
+    auto* last = e.more + e.count - 1;
+    std::rotate(std::find(e.more, last, before), last, last + 1);
 }
 
 Object* const* PathIndex::lookup(const std::string& path, size_t* count) const {
@@ -1423,7 +1434,506 @@ void PathIndex::remove(const std::unordered_set<Object*>& removed) {
     }
 }
 
+namespace {
+
+// The cleaner and this read-only walk use the same host representation.
+// In particular the first word of a delegate/interface is its UObject.
+template<class Visit>
+void visit_value(const Property* p, const uint8_t* data, Visit& visit) {
+    const int stride = prop_element_stride(p);
+    if (stride <= 0) return;
+    for (int i = 0; i < p->array_dim; ++i, data += stride) {
+        switch (p->pk) {
+        case PropKind::Object: case PropKind::Component: case PropKind::Class:
+        case PropKind::Interface: case PropKind::Delegate: {
+            Object* ref;
+            std::memcpy(&ref, data, sizeof ref);
+            visit(ref);
+            break;
+        }
+        case PropKind::Struct:
+            if (const auto* type = prop_struct_type(p))
+                for (auto* sub : type->all_props) visit_value(sub, data + sub->offset, visit);
+            break;
+        case PropKind::Array: {
+            ScriptArray a;
+            std::memcpy(&a, data, sizeof a);
+            const auto* inner = prop_inner(p);
+            if (!inner || !a.data) break;
+            const int step = prop_element_stride(inner);
+            if (step <= 0) break;
+            for (int j = 0; j < a.num; ++j)
+                visit_value(inner, static_cast<const uint8_t*>(a.data) + size_t(j) * step, visit);
+            break;
+        }
+        default: break;
+        }
+    }
+}
+
+template<class Visit>
+bool visit_metadata(const Linker& lk, Object* o, Visit& visit) {
+    visit(o->outer);
+    visit(o->cls);
+    visit(o->archetype);
+    if (o->props && o->cls)
+        for (auto* p : o->cls->all_props) visit_value(p, o->props + p->offset, visit);
+    for (auto* frame = o->state; frame; frame = frame->next_owner) {
+        visit(frame->state);
+        visit(frame->node);
+        for (const auto& saved : frame->stack) {
+            visit(saved.state);
+            visit(saved.node);
+        }
+    }
+    if (!o->is_field()) return true;
+    visit(static_cast<Field*>(o)->next);
+    if (o->kind == ObjKind::Property) {
+        auto* p = static_cast<Property*>(o);
+        visit(p->ref);
+        visit(p->ref2);
+        return true;
+    }
+    if (o->kind == ObjKind::Enum || o->kind == ObjKind::Const) return true;
+    auto* s = static_cast<Struct*>(o);
+    visit(s->super);
+    visit(s->children);
+    for (auto* p : s->own_props) visit(p);
+    for (auto* p : s->all_props) visit(p);
+    for (const auto& slot : s->prop_index) visit(slot.prop);
+    if (o->kind == ObjKind::ScriptStruct) {
+        const auto& buf = static_cast<ScriptStruct*>(s)->defaults;
+        if (!buf.empty())
+            for (auto* p : s->all_props) visit_value(p, buf.data() + p->offset, visit);
+    } else if (o->kind == ObjKind::Function) {
+        visit(static_cast<Function*>(s)->return_prop);
+    } else {
+        auto* state = static_cast<State*>(s);
+        for (const auto& f : state->func_map) visit(f.second);
+        for (const auto& f : state->funcs) visit(f.second);
+        if (o->kind == ObjKind::Class) {
+            auto* c = static_cast<Class*>(s);
+            visit(c->within);
+            visit(c->cdo);
+            for (const auto& entry : c->component_defaults) visit(entry.second);
+            for (const auto& entry : c->interfaces) {
+                visit(entry.first);
+                visit(entry.second);
+            }
+        }
+    }
+    if (s->script.empty()) return true;
+    ScriptVisitor visitor;
+    bool valid = true;
+    visitor.on_object_ref = [&](int32_t, uint32_t id) {
+        Object* ref = lk.object(id);
+        if (id && !ref) valid = false;
+        visit(ref);
+    };
+    return walk_script(*s, visitor, nullptr) && valid;
+}
+
+bool detach_error(std::string* error, const std::string& why) {
+    if (error) *error = why;
+    return false;
+}
+
+// Traverse from all fields: a different provider's script or defaults
+// can require an asset in this package even without an import by path.
+bool field_split(const Linker& lk, const Package& package, Linker::FieldDetach& split,
+                 std::unordered_set<Package*>* dependencies, std::string* error) {
+    const auto* actor = lk.find_class("Engine.Actor");
+    const auto* level = lk.find_class("Engine.Level");
+    const auto* sequence = lk.find_class("Engine.SequenceObject");
+    const auto* world = lk.find_class("Engine.World");
+    std::vector<uint8_t> seen(lk.objects().size());
+    std::vector<Object*> work;
+    Object* unsafe = nullptr;
+    auto pin = [&](Object* o) {
+        if (!o) return;
+        if (lk.object(o->id) != o) {
+            unsafe = o;  // VM instances cannot be immutable dependencies.
+            return;
+        }
+        if (seen[o->id]) return;
+        seen[o->id] = 1;
+        if (o->package == &package && o->kind == ObjKind::Object &&
+            !(o->flags & (RF_ClassDefaultObject | RF_ArchetypeObject)) &&
+            (o->is_a(actor) || o->is_a(level) || o->is_a(sequence) || o->is_a(world))) {
+            // Sequence templates beneath a CDO need not have archetype flags.
+            auto* owner = o->outer;
+            while (owner && !(owner->flags & RF_ClassDefaultObject)) owner = owner->outer;
+            if (!owner) {
+                unsafe = o;
+                return;
+            }
+        }
+        if (o->package == &package) split.pinned.insert(o);
+        work.push_back(o);
+    };
+    for (auto* o : lk.objects()) {
+        if (!o) continue;
+        if (o->is_field()) {
+            if (o->package == &package) {
+                ++split.fields;
+                if (!o->parsed) return detach_error(error, "unparsed field: " + o->path());
+            }
+            pin(o);
+        }
+        // Default subobjects need not occur in the tagged property list.
+        for (auto* owner = o; owner && owner->kind == ObjKind::Object; owner = owner->outer) {
+            if (owner->flags & RF_ClassDefaultObject) {
+                pin(o);
+                break;
+            }
+        }
+    }
+    if (!split.fields) return detach_error(error, "no field exports: " + package.name());
+    if (unsafe) return detach_error(error, "unsafe metadata root: " + unsafe->path());
+    while (!work.empty()) {
+        Object* o = work.back();
+        work.pop_back();
+        if (!visit_metadata(lk, o, pin))
+            return detach_error(error, "invalid metadata bytecode: " + o->path());
+        if (unsafe)
+            return detach_error(error, "unsafe metadata reference from " + o->path() + " to " + unsafe->path());
+    }
+    for (Object* o : lk.objects())
+        if (o && o->package == &package && !seen[o->id]) split.removable.insert(o);
+
+    // The global walk above protects incoming references to this package.
+    // Only outgoing edges of its actual pins justify holding other packages.
+    // Follow the same validated graph, including transitive foreign edges.
+    if (dependencies) {
+        std::fill(seen.begin(), seen.end(), 0);
+        auto hold = [&](Object* o) {
+            if (!o || seen[o->id]) return;
+            seen[o->id] = 1;
+            if (o->package && o->package != &package) dependencies->insert(o->package);
+            work.push_back(o);
+        };
+        for (auto* o : split.pinned) hold(o);
+        while (!work.empty()) {
+            auto* o = work.back();
+            work.pop_back();
+            if (!visit_metadata(lk, o, hold))
+                return detach_error(error, "invalid dependency bytecode: " + o->path());
+        }
+    }
+    return true;
+}
+
+bool receipt(const Package& p, uint64_t& value) {
+    CacheHash hash;
+    if (!p.bytes().empty()) {
+        hash.update(p.bytes().data(), p.bytes().size());
+    } else {
+        // Prefer the handle supplying the bodies. A released package needs a
+        // temporary handle. Both paths keep the read buffer off the Vita stack.
+        std::unique_ptr<PackageFile> reopened;
+        if (p.released()) {
+            reopened = PackageFile::open(p.source_path(), nullptr);
+            if (!reopened || reopened->size() != p.file_size()) return false;
+        }
+        std::vector<uint8_t> buffer(64 * 1024);
+        for (uint64_t offset = 0; offset < p.file_size(); ) {
+            const auto count = size_t(std::min<uint64_t>(buffer.size(), p.file_size() - offset));
+            const bool read = reopened ? reopened->read(offset, buffer.data(), count)
+                                       : p.read_range(offset, buffer.data(), count);
+            if (!read) return false;
+            hash.update(buffer.data(), count);
+            offset += count;
+        }
+    }
+    value = hash.digest();
+    return true;
+}
+
+bool same_tables(const Package& a, const Package& b) {
+    if (a.file_size() != b.file_size() || a.summary().guid != b.summary().guid ||
+        a.summary().version != b.summary().version || a.summary().licensee != b.summary().licensee ||
+        a.name_map() != b.name_map() || a.imports().size() != b.imports().size() ||
+        a.exports().size() != b.exports().size()) return false;
+    for (size_t i = 0; i < a.imports().size(); ++i) {
+        const auto& x = a.imports()[i];
+        const auto& y = b.imports()[i];
+        if (x.class_package != y.class_package || x.class_name != y.class_name ||
+            x.outer != y.outer || x.name != y.name) return false;
+    }
+    for (size_t i = 0; i < a.exports().size(); ++i) {
+        const auto& x = a.exports()[i];
+        const auto& y = b.exports()[i];
+        if (x.class_index != y.class_index || x.super_index != y.super_index ||
+            x.outer != y.outer || x.name != y.name || x.archetype != y.archetype ||
+            x.object_flags != y.object_flags || x.serial_size != y.serial_size ||
+            x.serial_offset != y.serial_offset || x.export_flags != y.export_flags) return false;
+    }
+    return true;
+}
+
+// Only missing instances are decoded. Startup instantiation would overwrite
+// live configured CDOs. Read from the incoming image, but resolve every index
+// through the original package and its temporarily staged export table.
+bool restore_instance(Linker& lk, Package& image, Object* o, int depth = 0) {
+    if (!o || o->id || o->props || o->kind != ObjKind::Object || !o->cls ||
+        !o->cls->linked || o->cls->intrinsic) return true;
+    if (depth > 40 || (o->flags & RF_ClassDefaultObject)) return false;
+    Object* base = o->archetype;
+    if (base && base->package == o->package && !restore_instance(lk, image, base, depth + 1))
+        return false;
+    if (!base || !base->props) base = o->cls->cdo;
+    Reader body = image.export_reader(size_t(o->export_index));
+    if (image.summary().has_state_frame(o->flags)) {
+        const auto node = body.i32();
+        body.skip(12 + image.summary().latent_bytes());
+        const auto count = body.i32();
+        if (!body.ok() || count < 0 || count > 4096) return false;
+        body.skip(size_t(count) * 12 + (node ? 4 : 0));
+    }
+    body.skip(4);  // NetIndex
+    if (!body.ok()) return false;
+    const int size = o->cls->props_size;
+    o->props = static_cast<uint8_t*>(std::calloc(size_t(std::max(size, 1)), 1));
+    if (!o->props) return false;
+    o->props_size = size;
+    // Match startup's PC component layout, including an empty tag list
+    // immediately following the template reference.
+    const bool component = o->is_a(lk.find_class("Core.Component"));
+    const size_t prefix = o->outer && (o->outer->flags & RF_ClassDefaultObject) ? 12 : 4;
+    for (int attempt = component ? -1 : 0; attempt <= 4; ++attempt) {
+        const size_t skip = attempt < 0 ? prefix : size_t(attempt) * 4;
+        if (body.pos() + skip > body.size()) continue;
+        Reader r = body;
+        r.skip(skip);
+        if (attempt > 0) {
+            if (!o->outer || o->outer->export_index < 0) break;
+            Reader peek = r;
+            const auto first = image.read_name(peek);
+            if (!peek.ok() || first.none() || !o->cls->find_prop(first)) continue;
+        }
+        struct_destroy(o->cls, o->props);
+        std::memset(o->props, 0, size_t(size));
+        if (base && base->props) {
+            for (auto* p : base->cls->all_props)
+                if (p->offset >= 0 && p->offset + p->size() <= size)
+                    prop_copy(p, o->props + p->offset, base->props + p->offset);
+        } else {
+            for (auto* p : o->cls->all_props) {
+                if (p->pk != PropKind::Struct || !p->ref || p->ref->kind != ObjKind::ScriptStruct) continue;
+                auto* type = static_cast<ScriptStruct*>(p->ref);
+                if (type->defaults.empty()) continue;
+                for (int j = 0; j < p->array_dim; ++j)
+                    struct_copy(type, o->props + p->offset + j * p->elem_size, type->defaults.data());
+            }
+        }
+        InstanceStats stats;
+        if (parse_tagged_properties(lk, *o->package, r, o->cls, o->props, &stats) >= 0 &&
+            !stats.tags_failed && !stats.unknown_props && !stats.size_mismatch &&
+            !stats.bad_array_index && !stats.unsupported_props) return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+bool Linker::package_detached(const std::string& name) const {
+    for (size_t i = 0; i < packages_.size(); ++i)
+        if (packages_[i]->name() == name) return links_[i].detached;
+    return false;
+}
+
+bool Linker::preflight_field_detach(const std::string& name, FieldDetach& split, std::string* error) const {
+    split = {};
+    for (size_t i = 0; i < packages_.size(); ++i) {
+        if (packages_[i]->name() != name || links_[i].detached) continue;
+        FieldDetach candidate;
+        if (!field_split(*this, *packages_[i], candidate, nullptr, error)) return false;
+        if (candidate.removable.empty()) return detach_error(error, "no removable exports: " + name);
+        split = std::move(candidate);
+        return true;
+    }
+    return detach_error(error, "no active package: " + name);
+}
+
+bool Linker::collect_detached_package(World& world, const std::string& name, std::string* error) {
+    if (&world.linker() != this || world.vm().world != &world || !world.vm().at_unload_safe_point())
+        return detach_error(error, "field detach requires an idle owning VM");
+    for (size_t i = 0; i < packages_.size(); ++i) {
+        Package* pkg = packages_[i].get();
+        if (pkg->name() != name || links_[i].detached) continue;
+        FieldDetach split;
+        std::unordered_set<Package*> dependencies;
+        if (!field_split(*this, *pkg, split, &dependencies, error)) return false;
+        if (profile() != GameProfile::MirrorsEdge || split.removable.count(world.world_info()))
+            return detach_error(error, "expected a streamed ME sublevel: " + name);
+        uint64_t hash = links_[i].source_receipt;
+        if (!hash && !receipt(*pkg, hash)) return detach_error(error, "missing source receipt: " + name);
+        auto removed = world.detach_level_objects(split.removable);
+        if (removed.empty()) return detach_error(error, "no removable objects at this safe point: " + name);
+        // Keep required foreign providers alive for this session. A provider
+        // with fields may itself detach through the same graph split.
+        for (auto* dep : dependencies) links_[dep->link_slot_].metadata_dependency = true;
+        auto& link = links_[pkg->link_slot_];
+        link.source_receipt = hash;
+        link.detached = true;
+        by_path_.remove(split.pinned);
+        collect_unloaded_packages({name}, removed, pkg);
+        auto& native = pkg->retained_native_exports_;
+        for (auto it = native.begin(); it != native.end(); ) {
+            if (!link.exports[it->first]) it = native.erase(it);
+            else ++it;
+        }
+        pkg->release_bytes();
+        return true;
+    }
+    return detach_error(error, "no active package: " + name);
+}
+
+bool Linker::relink_detached_package(std::unique_ptr<Package> incoming, uint64_t expected_revision,
+                                     std::vector<Object*>* exports, std::string* error) {
+    if (expected_revision != binding_revision_ || !incoming || incoming->released())
+        return detach_error(error, "stale or missing reload image");
+    const auto& name = incoming->name();
+    size_t pi = 0;
+    while (pi < packages_.size() && packages_[pi]->name() != name) ++pi;
+    if (pi == packages_.size() || !links_[pi].detached)
+        return detach_error(error, "no detached package: " + name);
+    auto& link = links_[pi];
+    auto* pkg = packages_[pi].get();
+    uint64_t hash;
+    if (!same_tables(*pkg, *incoming) || !receipt(*incoming, hash) || hash != link.source_receipt)
+        return detach_error(error, "changed package requires a clean session: " + name);
+
+    // Stage without allocating any IDs. A failed parse must leave the free
+    // list, held pointers, imports and published generations untouched.
+    const auto held = link.exports;
+    auto old_imports = link.imports;
+    std::vector<std::unique_ptr<Object>> fresh;
+    std::unordered_set<Object*> published;
+    auto rollback = [&](const std::string& why) {
+        by_path_.remove(published);
+        link.exports = held;
+        link.imports.swap(old_imports);
+        for (auto& o : fresh) {
+            if (!o->props) continue;
+            struct_destroy(o->cls, o->props);
+            std::free(o->props);
+            o->props = nullptr;
+        }
+        return detach_error(error, name + ": " + why);
+    };
+    ExportKinds kinds;
+    for (size_t i = 0; i < held.size(); ++i) {
+        if (held[i] || (link.particles && link.particles->omits(uint32_t(i + 1)))) continue;
+        auto o = std::make_unique<Object>();
+        PropKind pk;
+        o->kind = kinds.get(*pkg, i, &pk);
+        if (o->is_field()) return rollback("missing held field");
+        o->package = pkg;
+        o->export_index = int32_t(i);
+        o->flags = pkg->exports()[i].object_flags;
+        o->name = pkg->exports()[i].name;
+        link.exports[i] = o.get();
+        fresh.push_back(std::move(o));
+    }
+    auto* root = package_objects_.at(NameTable::lower(name));
+    for (const auto& o : fresh) {
+        const auto& ex = pkg->exports()[size_t(o->export_index)];
+        if (ex.outer > 0) o->outer = resolve(pkg, ex.outer);
+        else if (!(o->kind == ObjKind::Package && ex.forced_export())) o->outer = root;
+    }
+    // Restore the original load order, including forced aliases shared by
+    // several active maps. Synthetic placeholders follow real exports.
+    std::string path;
+    auto publish = [&](Object* o) {
+        lowered_path(o, &path);
+        size_t count = 0;
+        auto list = by_path_.lookup(path, &count);
+        Object* before = nullptr;
+        for (size_t j = 0; j < count; ++j) {
+            if (list[j]->synthesized || (list[j]->package && list[j]->package->link_slot_ > pi)) {
+                before = list[j];
+                break;
+            }
+        }
+        by_path_.restore(path, o, before);
+        published.insert(o);
+    };
+    // A positive outer can itself descend from an import. Publish only
+    // complete local paths first, so forced aliases can resolve as outers.
+    std::vector<Object*> external;
+    for (size_t i = 0; i < link.exports.size(); ++i) {
+        auto* o = link.exports[i];
+        if (!o) continue;
+        int32_t outer = pkg->exports()[i].outer;
+        for (int depth = 1; outer > 0; ++depth) {
+            if (depth >= 64) return rollback("invalid export outer chain");
+            outer = pkg->exports()[size_t(outer - 1)].outer;
+        }
+        if (outer < 0) external.push_back(o);
+        else publish(o);
+    }
+    for (auto* o : external) {
+        const auto i = size_t(o->export_index);
+        const auto outer = pkg->exports()[i].outer;
+        if (held[i] || outer >= 0) continue;
+        const auto key = pkg->path_of(outer);
+        o->outer = find_import(*pkg, pkg->imports()[size_t(-(outer + 1))], key);
+        if (!o->outer) return rollback("unresolved import outer " + key);
+    }
+    for (auto* o : external) publish(o);
+    for (size_t i = 0; i < link.imports.size(); ++i) {
+        const auto key = pkg->path_of(-int32_t(i) - 1);
+        link.imports[i] = find_import(*pkg, pkg->imports()[i], key);
+        if (!link.imports[i]) return rollback("unresolved import " + key);
+    }
+    for (size_t i = 0; i < link.exports.size(); ++i) {
+        auto* o = link.exports[i];
+        const auto& ex = pkg->exports()[i];
+        if (!o || held[i]) continue;
+        auto* cls = resolve(pkg, ex.class_index);
+        if (!cls || cls->kind != ObjKind::Class) return rollback("invalid class for " + o->path());
+        o->cls = static_cast<Class*>(cls);
+        o->archetype = resolve(pkg, ex.archetype);
+    }
+    for (const auto& o : fresh)
+        if (!restore_instance(*this, *incoming, o.get())) return rollback("invalid body " + o->path());
+    if (!incoming->io_error().empty()) return rollback(incoming->io_error());
+
+    // Keep the original Package, name map and retained native payloads. The
+    // replacement file serves later native reads via the scratch-buffer path.
+    pkg->mode_ = incoming->mode_;
+    pkg->file_ = std::move(incoming->file_);
+    pkg->bytes_ = std::move(incoming->bytes_);
+    pkg->retained_native_exports_.merge(incoming->retained_native_exports_);
+    pkg->source_path_ = incoming->source_path_;
+    pkg->io_error_.clear();
+    pkg->released_ = false;
+    pkg->reread_bytes_ = 0;
+    pkg->release_bodies();
+    for (auto& o : fresh) {
+        o->id = allocate_object_id(o.get());
+        owned_.push_back(std::move(o));
+    }
+    link.detached = false;
+    // Only repair holes. Existing imports can deliberately point at a
+    // different forced copy with its own configured defaults.
+    for (size_t p = 0; p < packages_.size(); ++p) {
+        auto& table = links_[p].imports;
+        const auto& source = *packages_[p];
+        for (size_t i = 0; i < table.size(); ++i)
+            if (!table[i]) table[i] = find_import(source, source.imports()[i], source.path_of(-int32_t(i) - 1));
+    }
+    last_outer_ = last_child_ = nullptr;
+    ++binding_revision_;
+    ++g_linker_generation;
+    if (exports) *exports = link.exports;
+    return true;
+}
+
 bool Linker::can_unload_package(const std::string& name) const {
+    for (size_t i = 0; i < packages_.size(); ++i)
+        if (package_has_metadata_dependency(i) && packages_[i]->name() == name) return false;
     bool found = false;
     for (Object* o : objects_) {
         if (!o || !o->package || o->package->name() != name) continue;
@@ -1440,7 +1950,7 @@ bool Linker::unload_package(const std::string& name, const std::unordered_set<Ob
 }
 
 void Linker::collect_unloaded_packages(const std::vector<std::string>& names,
-                                       const std::unordered_set<Object*>& removed) {
+                                       const std::unordered_set<Object*>& removed, Package* retain) {
     last_outer_ = last_child_ = nullptr;
     by_path_.remove(removed);
     const RemovalFilter dead(removed);
@@ -1509,7 +2019,7 @@ void Linker::collect_unloaded_packages(const std::vector<std::string>& names,
     for (size_t n = 0; n < names.size(); ++n) {
         auto& ids = slots[n];
         for (size_t i = 0; i < packages_.size(); ++i) {
-            if (packages_[i]->name() != names[n]) continue;
+            if (packages_[i].get() == retain || packages_[i]->name() != names[n]) continue;
             const auto& omitted = links_[i].omitted_ids;
             if (!omitted.empty()) {
                 ids.insert(ids.end(), omitted.begin(), omitted.end());
@@ -1538,6 +2048,7 @@ void Linker::collect_unloaded_packages(const std::vector<std::string>& names,
     for (const auto& group : slots)
         for (auto id : group) objects_[id] = nullptr;
     for (size_t i = packages_.size(); i-- > 0;) {
+        if (packages_[i].get() == retain) continue;
         if (std::find(names.begin(), names.end(), packages_[i]->name()) == names.end()) continue;
         links_.erase(links_.begin() + i);
         packages_.erase(packages_.begin() + i);

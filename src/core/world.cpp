@@ -1772,6 +1772,20 @@ void World::set_streamed_level_visible(Object* level, bool visible) {
     else invisible_streamed_levels_.insert(level);
 }
 
+std::unordered_set<Object*> World::detach_level_objects(const std::unordered_set<Object*>& exports) {
+    if (exports.empty() || iterating_me_actors_ || !vm_.at_unload_safe_point()) return {};
+    auto removed = level_unload_candidates(exports);
+    if (kismet_) kismet_->remove_level(removed);
+    actor_collision_remove(*this, removed);
+    remove_level(removed);
+    // Destroyed may have added owned objects. Notify listeners while the
+    // complete graph (including every property layout) is still accessible.
+    removed = vm_.unload_objects(level_unload_candidates(removed));
+    for (auto& entry : prop_of_cache_) entry = {};
+    vm_.invalidate_unload_caches();
+    return removed;
+}
+
 void World::remove_level(const std::unordered_set<Object*>& removed) {
     ui_.remove(removed);
     clear_camera_preset_references(*this, removed);

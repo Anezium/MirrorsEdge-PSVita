@@ -71,6 +71,7 @@ struct Object {
     uint8_t* props = nullptr;      // property storage for instances, CDOs and archetypes
     StateFrame* state = nullptr;   // script state, created on demand
 
+    bool is_field() const { return kind != ObjKind::Object && kind != ObjKind::Package; }
     std::string path() const;  // "Package.Outer.Name"
     bool is_a(const Class* c) const;
     Object() = default;
