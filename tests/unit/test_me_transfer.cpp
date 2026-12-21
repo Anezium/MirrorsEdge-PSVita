@@ -161,7 +161,7 @@ TEST(me_transfer_directional_planes_vertex_atlas_and_emission) {
         for (float& c : lm.scales[plane]) c = float(plane+1);
     for (unsigned i = 0; i < 256; ++i) {
         const float linear = std::pow(std::max(.0001f,i/255.f),2.2f);
-        const auto code = uint8_t(std::round(linear*255));
+        const auto code = uint8_t(i);
         const uint8_t samples[] = {code,code,code};
         for (auto& plane : lm.directional[0]) plane = i * 0x010101u;
         SceneVertex vertex{};
@@ -173,7 +173,7 @@ TEST(me_transfer_directional_planes_vertex_atlas_and_emission) {
         float decoded[3];
         decode_rgb9e5(encode_rgb9e5(a,a,a),decoded);
         CHECK_NEAR(v,linear*2+.125f,.003f);
-        CHECK_NEAR(v,decoded[0],2.f/255);
+        CHECK_NEAR(v,decoded[0],.02f);  // power 2.2 against sRGB
         CHECK_EQ(color[0],color[1]);
         CHECK_EQ(color[1],color[2]);
         if (i == 255) CHECK(v > 2 && decoded[0] > 2);

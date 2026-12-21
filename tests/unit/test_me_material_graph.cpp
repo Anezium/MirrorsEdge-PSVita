@@ -8,6 +8,7 @@
 #include "core/instance.h"
 #include "../../tools/me_diffuse_material.h"
 #include "../../tools/me_ad_material.h"
+#include "../../tools/me_lightmaps.h"
 #include "vita/scene_file.h"
 
 namespace {
@@ -186,6 +187,26 @@ TEST(me_material_graph_glow_is_added_to_the_light) {
     for (float light : {0.f,.5f,2.f}) {
         CHECK_NEAR(d[0]*(light+amount),.2f*light+.3f,.02f);
         CHECK_NEAR(d[1]*(light+amount),.4f*light+.6f,.04f);
+    }
+}
+
+TEST(me_material_graph_atlas_and_vertex_light_agree) {
+    // The same baker quantises both kinds of light map, so a code must give
+    // the same light whether a surface reads it from an atlas or a vertex.
+    CHECK_EQ(me::atlas_sample(0), 0);
+    CHECK_NEAR(me::atlas_sample(255), 1, 1.e-6f);
+    CHECK_NEAR(me::atlas_sample(188), .5f, .005f);
+    CHECK_NEAR(me::atlas_sample(10), 10 / 255.f / 12.92f, 1.e-7f);
+    MeLightMap lm;
+    lm.directional.resize(1);
+    for (auto& plane : lm.scales) for (float& c : plane) c = 1;
+    for (unsigned i = 0; i < 256; ++i) {
+        for (auto& plane : lm.directional[0]) plane = i * 0x010101u;
+        vita::SceneVertex v{};
+        me::vertex_light(v, lm, 0);
+        uint16_t c;
+        std::memcpy(&c, reinterpret_cast<uint8_t*>(&v) + 16, sizeof c);
+        CHECK_NEAR(std::pow(half_to_float(c), 2.2f), me::atlas_sample(uint8_t(i)), .01f);
     }
 }
 

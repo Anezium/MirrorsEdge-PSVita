@@ -416,3 +416,38 @@ The uniform is reserved after binding the post program and before its draw;
 the overlay stays outside post. Trace covers ownership and invalid gamma values.
 GPU cost at the coordinator's ~18ms baseline is unmeasured: +30 full-screen
 instructions must be timed before accepting the device performance budget.
+
+## Encoding of the Mirror's Edge light maps
+
+Both kinds of cooked light map hold gamma encoded samples. The vertex shader
+decodes the packed vertex colours with a power of 2.2. The pixel shader has no
+such step for the atlas planes, and its bytecode alone suggests linear storage.
+The decode is in the sampler: the running PC game was asked for the state of
+each `LightMapTextures` sampler during five frames of the Flight office, and
+all 2,844 bindings had `D3DSAMP_SRGBTEXTURE` set. The planes do not serialise
+`SRGB`, so they keep the default of `Texture`, which is true.
+
+`me::atlas_sample` applies the sRGB curve before the planes are summed. Without
+it a wall in shade received three to six times its light, while a bright one
+stayed close to the PC image.
+
+## Emissive terms and haze cards of the chapter scenes
+
+A lit material with an `EmissiveColor` draws `D * light + E`. The renderer has
+one texture and one light, so `me_sp01_cook` bakes a texture `T` and a scalar
+`e`, and adds `e` to the irradiance chart (or vertex light) of that surface:
+`T * (light + e)`. `e` is `mean(E) / mean(D)`, raised when `T` would pass one.
+`T` is solved for a light of 0.5, so the result is exact there, and exact under
+any light when `E` has the hue of `D`. A mesh whose sections need different
+values of `e` gets a chart for each of them. `materials.tsv` shows
+`emission=<e>`; `diagnostic=unbaked-emission` marks a mesh without a usable
+chart, which keeps its base colour alone. Emissive graphs that need time or the
+frame are still left out.
+
+`I_Light.LightMaterials` holds cards that multiply the frame by a function of
+their depth, `max(a * depth + b, 1)`: they brighten the city behind the windows
+and never darken it. `graph::depth_gain` evaluates the graph and accepts
+nothing else. The scene stores the slope and the start of the gain, and
+`tex_haze_v/f` draw it with a `DST_COLOR, ONE` blend. The gain is encoded with
+an exponent of 1/2.2 because the target holds encoded colour; the target clamps
+the added part at one, which is a linear gain of about 4.6.

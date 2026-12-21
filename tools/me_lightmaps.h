@@ -23,15 +23,22 @@ inline std::string asset_name(const Object* obj) {
     return obj->package->name() + "-" + std::to_string(obj->export_index + 1) + ".vtex";
 }
 
-// GOG SM3 cache 0x00b0cbf0 (linear texture planes), 0x00e9c795
-// (packed vertex FColors). The scales are per plane and per channel.
+// The atlas planes hold sRGB samples. The base pass (SM3 cache 0x00b0cbf0) only
+// multiplies them by their scales, because D3D9 has already decoded them: the
+// PC game sets D3DSAMP_SRGBTEXTURE on every LightMapTextures sampler.
+inline float atlas_sample(uint8_t code) {
+    const float u = code / 255.f;
+    return u <= .04045f ? u / 12.92f : std::pow((u + .055f) / 1.055f, 2.4f);
+}
+
+// Packed vertex FColors are decoded by the vertex shader (0x00e9c795). The scales are per plane and per channel.
 // A flat normal has squared basis weights 1/3, irrespective of storage.
 inline float directional_light(const uint8_t samples[3], const float scales[][3],
                                int channel, bool vertex, float emission) {
     float sum = 0;
     for (int p = 0; p < 3; ++p) {
         const float u = samples[p] / 255.f;
-        const float linear = vertex ? std::pow(std::max(.0001f, u), 2.2f) : u;
+        const float linear = vertex ? std::pow(std::max(.0001f, u), 2.2f) : atlas_sample(samples[p]);
         sum += linear * scales[p][channel];
     }
     const float result = sum / 3.f + emission;

@@ -76,9 +76,10 @@ still lack a 2D albedo; no normal or mask was substituted to improve counts.
 
 `Tutorial_p` WorldInfo has low/high 0.5/1.5, manual 1, shadows 0,
 midtones/highlights 1 and desaturation 0. The existing outdoor gain is 0.25.
-SM3 cache base pass at `0xb0cbf0` multiplies the linear atlas taps by their
-scales and 1/3 for a flat normal. This differs from the vertex colour decode.
-Neither an extra power on Beast nor a new exposure clamp is justified.
+SM3 cache base pass at `0xb0cbf0` multiplies the atlas taps by their scales and
+1/3 for a flat normal. The taps are already linear there: the planes are stored
+in sRGB and the sampler decodes them (see `LIGHTING.md`). The histogram below
+predates that decode.
 
 `M_C_RooftopsMat_01` selects UV1, not the UV0 chart. Its enabled dirt branch
 is `lerp(base, dirt, dirt.a * (1 - mask.g))`, with tilings 1, 2 and 1/8.
