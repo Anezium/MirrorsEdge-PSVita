@@ -110,6 +110,45 @@ TEST(me_material_graph_separate_emission_and_nested_opacity) {
     probe.pin("EmissiveColor",&unsupported);
     auto q=Compiler(&probe).compile(MaterialBlend::Opaque);
     CHECK(q.complete() && q.error.empty() && q.trace.find("unsupported")!=std::string::npos);
+
+    // Failed DiffuseColor must not leave a shared texture classified as control-only.
+    Expression shared("Material");
+    shared.pin("Opacity",&inverse);
+    shared.pin("DiffuseColor",&unsupported);
+    Compiler failed(&shared);
+    failed.p.textures.push_back(&mask);
+    int fuv=failed.p.emit({Op::Coord,0,0,0,{1,1}});
+    failed.registers[&sample]=failed.p.emit({Op::Sample,fuv,0});
+    auto r=failed.compile(MaterialBlend::Translucent);
+    CHECK(r.color_error && !r.complete() && !r.control_only(&mask));
+
+    // Missing master must be incomplete and rejected by bake().
+    Expression not_mat("MaterialExpressionConstant");
+    auto missing=Compiler(&not_mat).compile(MaterialBlend::Opaque);
+    CHECK(!missing.complete() && missing.error=="missing master");
+    CHECK(!bake(missing,[](Object*) { return TextureData{}; },4).valid);
+
+    // Clamped sample with non-unit tiling must not hoist scale into vertex UVs.
+    Program clamped;
+    Object dummy_tex;
+    clamped.textures.push_back(&dummy_tex);
+    int cuv=clamped.emit({Op::Coord,0,0,0,{2.f,1.f}});
+    Node snode{Op::Sample,cuv,0};
+    snode.clamp_u=true;
+    clamped.color=clamped.emit(snode);
+    TextureData grad;
+    grad.format=TextureFormat::A8R8G8B8;
+    auto& gmip=grad.mips.emplace_back();
+    gmip.width=gmip.height=4;
+    gmip.data.resize(4*4*4,255);
+    for (int y=0;y<4;++y) for (int x=0;x<4;++x) {
+        uint8_t v = uint8_t(x*85);
+        gmip.data[(y*4+x)*4+0]=v;
+        gmip.data[(y*4+x)*4+1]=v;
+        gmip.data[(y*4+x)*4+2]=v;
+    }
+    auto cbake=bake(clamped,[&](Object*) { return grad; },4);
+    CHECK(cbake.valid && cbake.uv.u==1.f && cbake.uv.v==1.f);
 }
 
 TEST(me_material_graph_if_equal_division_and_append) {

@@ -189,9 +189,10 @@ inline Vec scalar(float v) { return {v,v,v,v}; }
 struct Program {
     std::vector<Node> code;
     std::vector<Object*> textures;
-    // Keep channel provenance even if a later operation cannot be lowered.
+    // Channel provenance is transactional with its pin; never treat a texture
+    // as control-only if DiffuseColor/EmissiveColor failed and rolled back.
     std::set<Object*> controls, rgb_inputs;
-    bool control_only(Object* t) const { return controls.count(t) && !rgb_inputs.count(t); }
+    bool control_only(Object* t) const { return !color_error && controls.count(t) && !rgb_inputs.count(t); }
     int color = -1, alpha = -1, emission = -1;
     bool color_error = false, alpha_error = false;
     bool complete() const { return !color_error && !alpha_error; }
@@ -483,7 +484,7 @@ struct Compiler {
 
     Program compile(MaterialBlend blend) {
         auto* base = inputs.base;
-        if (!apt::is_a(base,"Material")) { p.error = "missing master"; return p; }
+        if (!apt::is_a(base,"Material")) { p.color_error = true; p.error = "missing master"; return p; }
         // A pin is transactional. Only its trace survives a failed walk or
         // a diagnostic probe of a separate, runtime emissive branch.
         auto root = [&](const char* name, bool& failed, bool probe = false) {
@@ -663,7 +664,7 @@ template<class Load>
 Result bake(const Program& p, Load load, int limit, const RenderMesh* mesh = nullptr,
             unsigned first = 0, unsigned count = 0, Vec factor = scalar(1), bool vertex_lit = false) {
     Result out;
-    if (!p.complete()) return out;
+    if (!p.complete() || (p.color < 0 && p.alpha < 0)) return out;
     // The vertex-lit shader multiplies encoded texture colour. Keep linear
     // tint out of that path, even when the graph reduces to a single colour.
     if (vertex_lit) factor=scalar(1);
@@ -690,7 +691,7 @@ Result bake(const Program& p, Load load, int limit, const RenderMesh* mesh = nul
     // Preserve native tiling for a common coordinate, including non-unit
     // and anisotropic scales. Different layers are evaluated independently.
     UV scale{};
-    bool simple=true, seen_coord=false;
+    bool simple=true, seen_coord=false, clamped_u=false, clamped_v=false;
     auto coord = [&](int id) { return id>=0 && p.code[id].op==Op::Coord; };
     for (const auto& n : p.code) {
         switch (n.op) {
@@ -702,7 +703,11 @@ Result bake(const Program& p, Load load, int limit, const RenderMesh* mesh = nul
             seen_coord=true;
             break;
         }
-        case Op::Sample: case Op::Constant: case Op::Fresnel: case Op::Cube:
+        case Op::Sample:
+            if (n.clamp_u) clamped_u=true;
+            if (n.clamp_v) clamped_v=true;
+            break;
+        case Op::Constant: case Op::Fresnel: case Op::Cube:
         case Op::Vertex: case Op::View: break;
         case Op::Mask: case Op::Invert: case Op::Abs: case Op::Frac:
             if (coord(n.a)) simple=false;
@@ -712,6 +717,7 @@ Result bake(const Program& p, Load load, int limit, const RenderMesh* mesh = nul
                 simple=false;
         }
     }
+    if ((clamped_u && scale[0] != 1.f) || (clamped_v && scale[1] != 1.f)) simple=false;
     if (simple && seen_coord && !mixed && !coord(p.color) && !coord(p.alpha) && scale[0] && scale[1]) {
         out.uv.u=scale[0]; out.uv.v=scale[1];
     }

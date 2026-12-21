@@ -458,6 +458,7 @@ struct Cook {
                 if (!info.texture && !root.streams) return false;
                 if (root.op == graph::Op::Multiply) {
                     auto same_color = [&](int id) {
+                        if (p.code[id].op == graph::Op::Mask && p.code[id].b == 7) id = p.code[id].a;
                         const auto& c = p.code[id];
                         return c.op == graph::Op::Constant &&
                                std::equal(c.value.begin(),c.value.begin()+3,tinted.loi_color);
