@@ -468,6 +468,11 @@ void StreamingState::loaded(size_t index) {
     levels_[index].failed = false;
 }
 
+void StreamingState::loaded(size_t index, bool visible) {
+    loaded(index);
+    if (index < levels_.size()) levels_[index].visible = visible;
+}
+
 void StreamingState::failed(size_t index) {
     if (index >= levels_.size()) return;
     levels_[index].pending = false;
@@ -550,52 +555,62 @@ size_t StreamingQueue::tick() {
 // ---------------------------------------------------------------------------
 bool Linker::link_package(std::unique_ptr<Package> p, std::vector<Object*>* exports,
                           std::string* error_out) {
+    if (!Streaming::register_exports(*this, std::move(p), exports, error_out)) return false;
+    const size_t index = packages_.size() - 1;
+    const bool synthesized = Streaming::bind_exports(*this, index, false);
+    Streaming::link_fields(*this, index, synthesized);
+    return true;
+}
+
+// The one-package path uses exactly the same two passes. For a live story
+// batch, register every shell before synthesizing any missing imports.
+bool Streaming::register_exports(Linker& lk, std::unique_ptr<Package> p,
+                                 std::vector<Object*>* exports, std::string* error_out) {
     auto fail = [&](const std::string& why) {
         if (error_out) *error_out = why;
         return false;
     };
     if (!p) return fail("null package");
-    if (!packages_.empty() && p->summary().is_me() != (profile() == GameProfile::MirrorsEdge))
+    if (!lk.packages_.empty() && p->summary().is_me() != (lk.profile() == GameProfile::MirrorsEdge))
         return fail("mixed game profiles: " + p->name());
     const std::string key = NameTable::lower(p->name());
-    for (const auto& have : packages_)
+    for (const auto& have : lk.packages_)
         if (have && NameTable::lower(have->name()) == key)
             return fail("package already linked: " + p->name());
 
     Package* pkg = p.get();
-    PackageLinks prepared;
-    if (!open_particle_image(*pkg, prepared, error_out)) return false;
-    p->link_slot_ = packages_.size();
-    packages_.push_back(std::move(p));
-    links_.push_back(std::move(prepared));
-    const size_t pi = packages_.size() - 1;
-    auto& L = links_[pi];
+    Linker::PackageLinks prepared;
+    if (!lk.open_particle_image(*pkg, prepared, error_out)) return false;
+    lk.add_package(std::move(p));
+    lk.links_.back() = std::move(prepared);
+    const size_t pi = lk.packages_.size() - 1;
+    auto& L = lk.links_[pi];
 
     // The package object: reuse the placeholder an earlier import created.
     Object* pkg_obj = nullptr;
-    auto pit = package_objects_.find(key);
-    if (pit != package_objects_.end()) {
+    auto pit = lk.package_objects_.find(key);
+    if (pit != lk.package_objects_.end()) {
         pkg_obj = pit->second;
     } else {
-        pkg_obj = make_object(ObjKind::Package, PropKind::None);
+        pkg_obj = lk.make_object(ObjKind::Package, PropKind::None);
         pkg_obj->name = pkg->fname();
-        package_objects_[key] = pkg_obj;
-        by_path_.add(key, pkg_obj);
+        lk.package_objects_[key] = pkg_obj;
+        lk.by_path_.add(key, pkg_obj);
     }
 
-    ExportKinds kinds;
+    Linker::ExportKinds kinds;
     L.exports.resize(pkg->exports().size());
     if (exports) exports->reserve(exports->size() + L.exports.size());
     for (size_t e = 0; e < pkg->exports().size(); ++e) {
-        ++stats_.exports;
-        if (omit_particle_export(L, e)) {
+        ++lk.stats_.exports;
+        if (lk.omit_particle_export(L, e)) {
             if (exports) exports->push_back(nullptr);
             continue;
         }
         PropKind pk;
         const ObjKind kind = kinds.get(*pkg, e, &pk);
         L.has_fields |= kind != ObjKind::Object && kind != ObjKind::Package;
-        Object* o = make_object(kind, pk);
+        Object* o = lk.make_object(kind, pk);
         const ExportEntry& ex = pkg->exports()[e];
         o->name = ex.name;
         o->flags = ex.object_flags;
@@ -604,7 +619,7 @@ bool Linker::link_package(std::unique_ptr<Package> p, std::vector<Object*>* expo
         L.exports[e] = o;
         if (exports) exports->push_back(o);
     }
-    stats_.imports += int(pkg->imports().size());
+    lk.stats_.imports += int(pkg->imports().size());
 
     // Outers: an export with outer 0 lives in the package object, unless it is
     // itself a forced-export package.
@@ -623,10 +638,16 @@ bool Linker::link_package(std::unique_ptr<Package> p, std::vector<Object*>* expo
     std::string path_key;
     for (size_t e = 0; e < L.exports.size(); ++e) {
         if (!L.exports[e] || pkg->exports()[e].outer < 0) continue;
-        lowered_path(L.exports[e], &path_key);
-        by_path_.add(path_key, L.exports[e]);
+        lk.lowered_path(L.exports[e], &path_key);
+        lk.by_path_.add(path_key, L.exports[e]);
     }
 
+    return true;
+}
+
+bool Streaming::bind_exports(Linker& lk, size_t index, bool batch) {
+    auto* pkg = lk.packages_[index].get();
+    auto& L = lk.links_[index];
     // Imports resolve against every package already linked, including this
     // package's own exports (registered above).
     L.imports.assign(pkg->imports().size(), nullptr);
@@ -638,17 +659,31 @@ bool Linker::link_package(std::unique_ptr<Package> p, std::vector<Object*>* expo
             if (L.imports[i]) continue;
             const ImportEntry& im = pkg->imports()[i];
             const std::string path = pkg->path_of(-int32_t(i) - 1);
-            Object* o = find_import(*pkg, im, path);
+            Object* o = lk.find_import(*pkg, im, path);
+            // A startup import may have left a synthesized object first in
+            // the path bucket. Prefer an actual matching export in the batch.
+            if (batch && im.outer < 0 && o && o->synthesized) {
+                size_t count = 0;
+                auto candidates = lk.by_path_.lookup(NameTable::lower(path), &count);
+                for (size_t j = 0; j < count; ++j) {
+                    auto* candidate = candidates[j];
+                    if (!candidate->package || candidate->export_index < 0 || candidate->name != im.name) continue;
+                    const auto cls = candidate->package->exports()[candidate->export_index].class_index;
+                    if ((cls ? candidate->package->index_name(cls) : names().make("Class")) != im.class_name) continue;
+                    o = candidate;
+                    break;
+                }
+            }
             if (!o && im.outer == 0) {
                 const std::string k = NameTable::lower(path);
-                auto it = package_objects_.find(k);
-                if (it != package_objects_.end()) {
+                auto it = lk.package_objects_.find(k);
+                if (it != lk.package_objects_.end()) {
                     o = it->second;
                 } else {
-                    Object* po = make_object(ObjKind::Package, PropKind::None);
+                    Object* po = lk.make_object(ObjKind::Package, PropKind::None);
                     po->name = im.name;
-                    package_objects_[k] = po;
-                    by_path_.add(k, po);
+                    lk.package_objects_[k] = po;
+                    lk.by_path_.add(k, po);
                     o = po;
                 }
             }
@@ -658,7 +693,7 @@ bool Linker::link_package(std::unique_ptr<Package> p, std::vector<Object*>* expo
                     PropKind pk;
                     const ObjKind kind = kind_of_class_name(names().str(im.class_name), &pk);
                     synthesized_function |= kind == ObjKind::Function;
-                    o = make_object(kind, pk);
+                    o = lk.make_object(kind, pk);
                     o->name = im.name;
                     o->outer = outer;
                     o->synthesized = true;
@@ -668,13 +703,13 @@ bool Linker::link_package(std::unique_ptr<Package> p, std::vector<Object*>* expo
                         c->intrinsic = true;
                         c->linked = true;
                     }
-                    by_path_.add(NameTable::lower(path), o);
-                    ++stats_.imports_synthesized;
+                    lk.by_path_.add(NameTable::lower(path), o);
+                    ++lk.stats_.imports_synthesized;
                 }
             }
             if (!o && last) {
-                ++stats_.imports_unresolved;
-                error(pkg->name() + ": streamed unresolved import " + path + " (" +
+                ++lk.stats_.imports_unresolved;
+                lk.error(pkg->name() + ": streamed unresolved import " + path + " (" +
                       names().str(im.class_name) + ")");
             }
             if (o) progress = true;
@@ -686,12 +721,12 @@ bool Linker::link_package(std::unique_ptr<Package> p, std::vector<Object*>* expo
         const int32_t outer = pkg->exports()[e].outer;
         if (outer < 0 && L.exports[e]) {
             L.exports[e]->outer = L.imports[size_t(-outer - 1)];
-            by_path_.add(NameTable::lower(L.exports[e]->path()), L.exports[e]);
+            lk.by_path_.add(NameTable::lower(L.exports[e]->path()), L.exports[e]);
         }
     }
 
     // Classes and archetypes.
-    Class* class_class = find_class("Core.Class");
+    Class* class_class = lk.find_class("Core.Class");
     for (size_t e = 0; e < pkg->exports().size(); ++e) {
         const ExportEntry& ex = pkg->exports()[e];
         Object* o = L.exports[e];
@@ -699,43 +734,47 @@ bool Linker::link_package(std::unique_ptr<Package> p, std::vector<Object*>* expo
         if (ex.class_index == 0) {
             o->cls = class_class;
         } else {
-            Object* c = resolve(pkg, ex.class_index);
+            Object* c = lk.resolve(pkg, ex.class_index);
             if (c && c->kind == ObjKind::Class)
                 o->cls = static_cast<Class*>(c);
             else
-                error(o->path() + ": streamed class does not resolve to a Class");
+                lk.error(o->path() + ": streamed class does not resolve to a Class");
         }
-        o->archetype = resolve(pkg, ex.archetype);
+        o->archetype = lk.resolve(pkg, ex.archetype);
     }
 
-    // Field bodies. Level packages hold instances only, but the path is the
-    // same as Linker::link() for any field a streamed package could carry.
+    return synthesized_function;
+}
+
+void Streaming::link_fields(Linker& lk, size_t index, bool synthesized_function) {
+    auto* pkg = lk.packages_[index].get();
+    auto& L = lk.links_[index];
+    // Field parsing may resolve references through a later package's imports.
     for (size_t e = 0; e < pkg->exports().size(); ++e) {
         Object* o = L.exports[e];
         if (!o || o->kind == ObjKind::Object || o->kind == ObjKind::Package) continue;
-        if (parse_field(pkg, e, o))
-            ++stats_.fields_parsed;
+        if (lk.parse_field(pkg, e, o))
+            ++lk.stats_.fields_parsed;
         else
-            ++stats_.fields_failed;
+            ++lk.stats_.fields_failed;
     }
     for (Object* o : L.exports) {
         if (!o) continue;
         if (o->kind == ObjKind::Class || o->kind == ObjKind::State ||
             o->kind == ObjKind::ScriptStruct || o->kind == ObjKind::Function) {
             auto* s = static_cast<Struct*>(o);
-            if (s->parsed && !s->linked) link_struct(s);
+            if (s->parsed && !s->linked) lk.link_struct(s);
         }
     }
     // Instance-only packages cannot change existing struct layouts or add
     // function-table entries. A synthesized function import still can.
-    if (L.has_fields) link_inner_props();
-    if (L.has_fields || synthesized_function) build_function_tables();
+    if (L.has_fields) lk.link_inner_props();
+    if (L.has_fields || synthesized_function) lk.build_function_tables();
     // Reuse the vacated path pools across a group of level loads. Shrinking
     // after each one forces two whole-pool copies on the next insertion.
-    if (profile() != GameProfile::MirrorsEdge || free_object_ids_.empty()) by_path_.compact();
-    last_outer_ = last_child_ = nullptr;
-    ++binding_revision_;
-    return true;
+    if (lk.profile() != GameProfile::MirrorsEdge || lk.free_object_ids_.empty()) lk.by_path_.compact();
+    lk.last_outer_ = lk.last_child_ = nullptr;
+    ++lk.binding_revision_;
 }
 
 // ---------------------------------------------------------------------------
@@ -1117,6 +1156,7 @@ std::vector<Streaming::Coverage> Streaming::coverage_at(const Vec3& point) const
 void Streaming::begin_checkpoint_restore(const std::vector<CheckpointLevelState>& rows,
                                           const Vec3& location,
                                           const std::vector<std::string>& loaded_order) {
+    if (!tickets_.empty()) cancelled_ = true;
     checkpoint_boot_ = true;
     checkpoint_loaded_order_ = loaded_order;
     set_start_view({location.x, location.y, location.z + 54.f});
@@ -1133,6 +1173,13 @@ void Streaming::end_checkpoint_restore(const std::vector<CheckpointLevelState>& 
 }
 
 void Streaming::flush_checkpoint() {
+    if (arrivals_.prepare) {
+        if (updating_) return;  // BeginPlay and event sinks may themselves flush.
+        draining_ = true;
+        tick(frame_);
+        draining_ = false;
+        return;
+    }
     // Finish pending adoptions without spending simulated frames to drain
     // them. New requests are applied in the normal streaming tick.
     while (queue_.busy()) {
@@ -1145,6 +1192,10 @@ void Streaming::level_start() {
     if (level_started_) return;
     level_started_ = true;
     frame_ = 0;
+    if (arrivals_.prepare) {
+        tick(0);
+        return;
+    }
     if (!deferred_) {
         // First pass loads the starting volumes; the second applies their
         // visibility before BeginPlay. The scenario builds the collision world
@@ -1197,6 +1248,8 @@ std::vector<std::string> Streaming::loaded_levels() const {
         };
         std::stable_sort(out.begin(), out.end(), [&](const auto& a, const auto& b) { return rank(a) < rank(b); });
     }
+    // Story staging is private until the complete group has committed.
+    if (arrivals_.prepare) return out;
     // Deferred mode: the collision build runs before the scheduled adoption.
     for (const auto& kv : preloaded_) {
         if (find_package_name(out, kv.first) == out.end()) out.push_back(kv.first);
@@ -1216,6 +1269,155 @@ void Streaming::set_start_view(const Vec3& loc) {
 
 void Streaming::tick(int frame) {
     if (!initialized_) return;
+    if (!arrivals_.prepare) return update_streaming(frame);
+    if (aborted_) throw std::runtime_error("story streaming aborted; restart required");
+    if (updating_) return;
+    updating_ = true;
+    try {
+        update_streaming(frame);
+    } catch (...) {
+        // A linked field can be referenced by VM layouts. Never tear it
+        // out in isolation or resume latent actions against a broken graph.
+        aborted_ = true;
+        ++stats_.failed;
+        queue_.reset();
+        std::unordered_set<Object*> exports;
+        for (const auto& ticket : tickets_) {
+            const auto& row = state_.levels()[ticket.index];
+            const auto pre = preloaded_.find(row.name);
+            if (committing_ && pre != preloaded_.end()) {
+                for (auto* object : pre->second.objects) if (object) exports.insert(object);
+                navigation_.erase(row.package);
+            }
+            preloaded_.erase(row.name);
+            state_.unloaded(ticket.index);
+            objects_[row.name].level = nullptr;
+            write_flags(ticket.index);
+        }
+        tickets_.clear();
+        if (!exports.empty()) {
+            auto removed = world_.level_unload_candidates(exports);
+            if (auto* k = world_.kismet()) k->remove_level(removed);
+            actor_collision_remove(world_, removed);
+            world_.remove_level(removed);
+        }
+        updating_ = draining_ = false;
+        throw;
+    }
+    updating_ = false;
+}
+
+void Streaming::check_arrivals() const {
+    for (const auto& ticket : tickets_) {
+        const auto& row = state_.levels()[ticket.index];
+        if (cancelled_ || !row.pending || !state_.wants_loaded(row.name) ||
+            ticket.visible != state_.wants_visible(row.name))
+            throw std::runtime_error("stale streaming request: " + row.name);
+    }
+}
+
+size_t Streaming::stage_arrivals(const std::vector<StreamingState::Action>& actions, size_t first) {
+    // Freeze the ordered load segment before calling the loader. Never move
+    // a package across a destruction or visibility callback.
+    size_t end = first;
+    while (end < actions.size() && actions[end].kind == StreamingState::ActionKind::kLoad) {
+        const size_t index = actions[end++].index;
+        tickets_.push_back({index, state_.wants_visible(state_.levels()[index].name), nullptr});
+    }
+    for (auto& ticket : tickets_) {
+        const auto& row = state_.levels()[ticket.index];
+        std::string why;
+        if (loader_) ticket.package = load_package(row.package, &why);
+        if (!ticket.package || compare_package_names(ticket.package->name(), row.package) != 0 ||
+            (retention_ && !retention_->validate(*ticket.package, why)))
+            throw std::runtime_error("streaming package " + row.package + ": " + why);
+        if (deferred_) queue_.push(ticket.index, stream_load_frames(ticket.package->file_size()));
+    }
+    // A following show/drop must not overtake this segment.
+    advance_arrivals(draining_ || end != actions.size());
+    return end;
+}
+
+void Streaming::advance_arrivals(bool drain) {
+    check_arrivals();
+    // Keep unlinked packages private while tickets mature. Even the earliest
+    // package cannot change a lookup in a gameplay tick during this wait.
+    do { queue_.tick(); } while (drain && queue_.busy());
+    if (!queue_.busy()) commit_arrivals();
+}
+
+void Streaming::commit_arrivals() {
+    const size_t first = lk_.packages().size();
+    const auto before = lk_.stats();
+    ArrivalHooks::Levels levels;
+    for (auto& ticket : tickets_) {
+        const auto& row = state_.levels()[ticket.index];
+        auto& pre = preloaded_[row.name];
+        pre.package = ticket.package.get();
+        levels.push_back(pre.package->name());
+        std::string why;
+        if (!register_exports(lk_, std::move(ticket.package), &pre.objects, &why))
+            throw std::runtime_error(row.name + ": " + why);
+    }
+    std::vector<bool> synthesized;
+    for (size_t i = first; i < lk_.packages().size(); ++i)
+        synthesized.push_back(bind_exports(lk_, i, true));
+    for (size_t i = first; i < lk_.packages().size(); ++i)
+        link_fields(lk_, i, synthesized[i - first]);
+    if (lk_.stats().fields_failed != before.fields_failed ||
+        lk_.stats().imports_unresolved != before.imports_unresolved)
+        throw std::runtime_error("failed story batch link");
+    StreamInstancer inst(lk_, &stats_);
+    for (const auto& ticket : tickets_) {
+        const auto& row = state_.levels()[ticket.index];
+        auto& pre = preloaded_.at(row.name);
+        for (auto* object : pre.objects)
+            if (object && object->kind == ObjKind::Object) inst.ensure(object, 0);
+        world_.capture_level_actor_arrays(pre.objects, !retention_);
+        if (retention_) retention_->stage(lk_, *pre.package);
+        pre.navigation = compile_navigation(*pre.package);
+        gather_actors(pre);
+        if (!pre.level || stats_.tags_failed) throw std::runtime_error("invalid level " + row.name);
+    }
+    const int actors_before = stats_.actors_added;
+    try {
+        arrivals_.prepare(levels);
+        check_arrivals();
+        committing_ = true; // callback requests belong to the next plan
+        for (const auto& ticket : tickets_)
+            if (!adopt_preloaded(ticket.index)) throw std::logic_error("duplicate story adoption");
+        arrivals_.finish(levels);
+        if (auto* k = world_.kismet()) {
+            for (const auto& ticket : tickets_) {
+                const auto& row = state_.levels()[ticket.index];
+                k->add_level_package(row.package, preloaded_.at(row.name).objects);
+            }
+        }
+    } catch (...) {
+        stats_.actors_added = actors_before;
+        arrivals_.discard(levels);
+        throw;
+    }
+    for (const auto& ticket : tickets_) {
+        state_.loaded(ticket.index, ticket.visible);
+        write_flags(ticket.index);
+        ++stats_.loaded;
+    }
+    // Notification is outside the transaction. Once the first observer
+    // runs every row is committed, even if the observer itself throws.
+    auto committed = std::move(tickets_);
+    tickets_.clear();
+    for (const auto& ticket : committed)
+        emit(frame_, ticket.index, true, ticket.visible);
+    for (const auto& ticket : committed) {
+        const auto& name = state_.levels()[ticket.index].name;
+        preloaded_.at(name).package->release_bytes();
+        preloaded_.erase(name);
+    }
+    committing_ = false;
+}
+
+void Streaming::update_streaming(int frame) {
     frame_ = frame;
     // Keep requests queued by a completion for the next streaming tick.
     auto assets = std::move(pending_assets_);
@@ -1224,7 +1426,11 @@ void Streaming::tick(int frame) {
     const auto activation_begin = std::chrono::steady_clock::now();
     const auto work_begin = activation_work_;
     if (!checkpoint_boot_) apply_volume_coverage();
+    if (!tickets_.empty() && !draining_) return advance_arrivals(!deferred_);
+    // A flush also services new demand accumulated while the queue was
+    // busy. Snapshot it before adoption so callbacks wait for a later plan.
     auto actions = state_.update();
+    if (!tickets_.empty()) advance_arrivals(true);
     if (checkpoint_boot_) {
         auto rank = [&](const StreamingState::Action& a) {
             const auto& name = state_.levels()[a.index].package;
@@ -1251,8 +1457,13 @@ void Streaming::tick(int frame) {
     const bool grouped = !actions.empty() && !checkpoint_boot_ && !deferred_ &&
         std::any_of(unload_groups_.begin(), unload_groups_.end(), matches);
     Collection batch;
-    for (const StreamingState::Action& a : actions) {
+    for (size_t pos = 0; pos < actions.size(); ++pos) {
+        const auto& a = actions[pos];
         if (a.kind == StreamingState::ActionKind::kLoad) {
+            if (arrivals_.prepare) {
+                pos = stage_arrivals(actions, pos) - 1;
+                continue;
+            }
             if (!deferred_) {
                 load_level(a.index);
                 continue;
@@ -1277,7 +1488,7 @@ void Streaming::tick(int frame) {
         "stream actions f%d count=%u grouped=%d total_us=%llu", frame_, unsigned(actions.size()),
         int(grouped), (unsigned long long)std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::steady_clock::now() - activation_begin).count()));
-    if (deferred_) {
+    if (deferred_ && !arrivals_.prepare) {
         const size_t done = queue_.tick();
         if (done != StreamingQueue::kNone) finish_load(done);
     }
@@ -1404,8 +1615,14 @@ bool Streaming::preload_level(size_t index) {
     if (release_packages_ && pkg_ptr) {
         pkg_ptr->release_bodies();
     }
-    pre.objects = objects;
-    for (Object* o : objects) {
+    pre.objects = std::move(objects);
+    gather_actors(pre);
+    preloaded_[l.name] = std::move(pre);
+    return true;
+}
+
+void Streaming::gather_actors(Preload& pre) {
+    for (Object* o : pre.objects) {
         if (!o) continue;
         if (!pre.level && o->cls && o->cls->path() == "Engine.Level") pre.level = o;
         if (o->kind != ObjKind::Object || !o->props || !o->cls) continue;
@@ -1416,8 +1633,6 @@ bool Streaming::preload_level(size_t index) {
                 pre.level = o->outer;
         }
     }
-    preloaded_[l.name] = std::move(pre);
-    return true;
 }
 
 bool Streaming::adopt_preloaded(size_t index) {
@@ -1430,11 +1645,11 @@ bool Streaming::adopt_preloaded(size_t index) {
     const auto adoption_begin = wall_us();
     if (pre.navigation) navigation_.emplace(l.package, std::move(pre.navigation));
     // Manifest mode must not mask a missing row during BeginPlay.
-    if (retention_ && release_after_load_ && pre.package) pre.package->release_bytes();
+    if (!committing_ && retention_ && release_after_load_ && pre.package) pre.package->release_bytes();
     const size_t added = world_.adopt_streamed_level(pre.level, pre.actors);
     const auto actors_end = wall_us();
     stats_.actors_added += int(added);
-    if (Kismet* k = world_.kismet()) k->add_level_package(l.package, pre.objects);
+    if (!committing_ && world_.kismet()) world_.kismet()->add_level_package(l.package, pre.objects);
     package_diagnostics_.push_back(format(
         "activation commit f%d %s actor_adopt_us=%llu beginplay_us=%llu kismet_register_loaded_us=%llu",
         frame_, l.package.c_str(), (unsigned long long)(actors_end-adoption_begin-phases.value.callbacks),
@@ -1442,6 +1657,7 @@ bool Streaming::adopt_preloaded(size_t index) {
     if (package_worker_) package_diagnostics_.push_back(format("async activation commit %s actors/BeginPlay/Kismet %.3f ms", l.package.c_str(), double(wall_us()-adoption_begin)/1000.));
     objects_[l.name].level = pre.level;
     pre.adopted = true;
+    if (committing_) return true;
     state_.loaded(index);
     ++stats_.loaded;
     return true;
@@ -1638,6 +1854,11 @@ void Streaming::note(const std::string& text) {
 }
 
 bool Streaming::request(const std::string& name, bool visible, bool count) {
+    if (arrivals_.prepare) {
+        const auto* row = state_.find(name);
+        if (row && (row->kismet_load || row->loaded || row->pending))
+            return state_.request(name, visible);
+    }
     if (count) ++stats_.requests;
     if (!state_.request(name, visible)) return false;
     const auto& package = state_.find(name)->package;
@@ -1646,7 +1867,13 @@ bool Streaming::request(const std::string& name, bool visible, bool count) {
         forest->async_loader->prefetch(package);
     return true;
 }
-bool Streaming::release_request(const std::string& name) { return state_.release_request(name); }
+bool Streaming::release_request(const std::string& name) {
+    if (!committing_ && !tickets_.empty()) {
+        const auto* row = state_.find(name);
+        if (row && row->pending && !row->volume_load) cancelled_ = true;
+    }
+    return state_.release_request(name);
+}
 bool Streaming::level_loaded(const std::string& name) const { return state_.is_loaded(name); }
 bool Streaming::level_visible(const std::string& name) const { return state_.is_visible(name); }
 

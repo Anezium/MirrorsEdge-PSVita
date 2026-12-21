@@ -46,10 +46,13 @@ private:
     std::map<std::string, Sha256Digest> samples_;
     mutable bool dirty_ = false;
 };
+// Optional exact field roots for a campaign exchange. Geometry references
+// reached from the target remain mandatory even outside this view.
+using LevelCollisionProviders = std::vector<std::string>;
 bool level_collision_identity(Linker& lk, const std::string& level,
                               const std::string& coalesced, LevelCollisionIdentity* out,
                               std::string* error, LevelCollisionSourceHashes* hashes = nullptr, unsigned format = 1,
-                              bool hash_pipeline = false);
+                              bool hash_pipeline = false, const LevelCollisionProviders* providers = nullptr);
 class LevelCollisionWorld final : public CollisionWorld {
 public:
     std::string cache_dir, cook_dir, coalesced;

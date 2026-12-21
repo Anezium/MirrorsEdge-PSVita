@@ -15,6 +15,7 @@
 #include "audio_runtime.h"
 #include "body_blob.h"
 #include "kismet.h"
+#include "matinee.h"
 #include "me_placement.h"
 #include "me_training.h"
 #include "me_matinee.h"
@@ -903,27 +904,49 @@ bool contains(const Levels& levels, const std::string& level) {
     return std::find(levels.begin(), levels.end(), level) != levels.end();
 }
 
-LevelCollisionIdentity::Cost adopt_collision(const campaign::ChapterSpec& chapter,
-                                            MeWorld& scene, LevelCollisionSourceHashes& hashes,
-                                            const std::string& level, const std::string& directory) {
+struct PreparedCollision {
+    std::string level;
+    std::unique_ptr<CollisionGeometry> collision, volumes;
+    LevelCollisionIdentity::Cost cost;
+
+    void attach(MeWorld& scene) {
+        if (!scene.collision.adopt(level, std::move(collision)) ||
+            (volumes && !scene.volumes.adopt(level, std::move(volumes))))
+            throw std::runtime_error("cannot attach collision: " + level);
+    }
+};
+
+PreparedCollision read_collision(const campaign::ChapterSpec& chapter,
+                                  MeWorld& scene, LevelCollisionSourceHashes& hashes,
+                                  const std::string& level, const std::string& directory,
+                                  const LevelCollisionProviders* providers = nullptr) {
     auto& lk = scene.world.linker();
     LevelCollisionIdentity id;
     std::string why;
     // Overlap cold source reads with SHA-256. Receipt hits need no worker.
-    if (!level_collision_identity(lk, level, "", &id, &why, &hashes, 3, true))
+    if (!level_collision_identity(lk, level, "", &id, &why, &hashes, 3, true, providers))
         throw std::runtime_error(level + ": " + why);
-    auto load = [&](LevelCollisionWorld& target, const char* suffix) {
+    auto load = [&](const char* suffix) {
         auto image = std::make_unique<CollisionGeometry>();
         const auto file = directory + "/" + level + suffix;
-        if (!image->load_level_cooked(file, lk, id.key, id.sources, &why, 3) ||
-            !target.adopt(level, std::move(image))) throw std::runtime_error(file + ": " + why);
+        if (!image->load_level_cooked(file, lk, id.key, id.sources, &why, 3))
+            throw std::runtime_error(file + ": " + why);
+        return image;
     };
-    load(scene.collision, ".alc");
+    PreparedCollision result{level, load(".alc"), nullptr, id.cost};
     if (contains(chapter.volume_levels, level)) {
         me_volume_key(id.key);
-        load(scene.volumes, ".volumes.alc");
+        result.volumes = load(".volumes.alc");
     }
-    return id.cost;
+    return result;
+}
+
+LevelCollisionIdentity::Cost adopt_collision(const campaign::ChapterSpec& chapter,
+                                            MeWorld& scene, LevelCollisionSourceHashes& hashes,
+                                            const std::string& level, const std::string& directory) {
+    auto row = read_collision(chapter, scene, hashes, level, directory);
+    row.attach(scene);
+    return row.cost;
 }
 }  // namespace
 
@@ -1180,6 +1203,23 @@ void Session::prepare(const Levels& manifest, const std::string& root) {
     for (const auto& level : levels)
         if (!matinee_cast_->prepare_level(w, level, why)) throw std::runtime_error(why);
     state_.matinee_cast = matinee_cast_.get();
+    if (chapter_->id != "SP01a") {
+        streaming->set_arrival_hooks({
+            [this](const Levels& batch) { prepare_arrivals(batch); },
+            [this](const Levels& batch) {
+                std::string error;
+                for (const auto& name : batch)
+                    if (!matinee_cast_->prepare_level(scene.world, name, error)) throw std::runtime_error(error);
+            },
+            [this](const Levels& batch) {
+                for (const auto& name : batch) {
+                    scene.collision.drop(name);
+                    scene.volumes.drop(name);
+                    matinee_cast_->drop(name);
+                }
+            }
+        });
+    }
     for (const auto& pkg : lk.packages()) pkg->release_bytes();
     // After_Intro moves the listener to a different roof. Its first ambient
     // update, music and both sides of the run would otherwise read compressed
@@ -1277,7 +1317,54 @@ void Session::stream_changed(const StreamingEvent& change) {
         return;
     }
     if (scene.collision.level(name)) return;  // visibility change
-    if (!restoring_levels_) publish_level(name);
+    if (chapter_->id != "SP01a") throw std::logic_error("unprepared story arrival " + name);
+    publish_level(name);
+}
+
+void Session::prepare_arrivals(const Levels& levels) {
+    auto& w = scene.world;
+    auto& lk = w.linker();
+    LevelCollisionProviders providers;
+    std::vector<Object*> inherited, volumes, cast;
+    auto* volume = lk.find_class("Engine.Volume");
+    auto* skeletal = lk.find_class("Engine.SkeletalMeshActorMAT");
+    for (size_t i = 0; i < lk.packages().size(); ++i) {
+        const auto& name = lk.packages()[i]->name();
+        const bool arriving = contains(levels, name);
+        // A retained field graph is not necessarily an active sublevel.
+        // Core, game, assets and the persistent map remain roots throughout.
+        if (lk.package_has_fields(i) &&
+            (arriving || !chapter_->sublevel(name) || streaming->level_loaded(name)))
+            providers.push_back(name);
+        if (!arriving) continue;
+        if (!chapter_->sublevel(name) || scene.collision.level(name))
+            throw std::runtime_error("unexpected story arrival " + name);
+        for (auto* object : lk.package_exports(i)) {
+            if (!object || (object->flags & (RF_ClassDefaultObject | RF_ArchetypeObject))) continue;
+            if (object->archetype && (object->archetype->flags & RF_ArchetypeObject) &&
+                me_placed_actor(object)) inherited.push_back(object);
+            if (object->is_a(volume)) volumes.push_back(object);
+            if (object->is_a(skeletal)) cast.push_back(object);
+        }
+    }
+    std::sort(inherited.begin(), inherited.end(),
+              [](const Object* a, const Object* b) { return a->id < b->id; });
+    instance_me_meshes(w, inherited);
+    std::vector<PreparedCollision> images;
+    for (const auto& name : levels)
+        images.push_back(read_collision(*chapter_, scene, hashes_, name, root_ + "/zone2", &providers));
+    w.capture_volume_model_bounds(volumes);
+    // MeMatineeCast enumerates adopted actors. Validate the same bindings
+    // from exports now, while no actor can yet receive BeginPlay.
+    for (auto* actor : cast) {
+        auto* component = w.get_object(actor, "SkeletalMeshComponent");
+        if (!component || component->outer != actor) continue;
+        const auto tracks = w.kismet()->matinee()->bind_anim_controls(actor);
+        MeMatineeActor binding;
+        std::string error;
+        if (!tracks.empty() && !binding.prepare(w, component, tracks, error)) throw std::runtime_error(error);
+    }
+    for (auto& image : images) image.attach(scene);
 }
 
 void Session::publish_level(const std::string& name) {
@@ -1544,20 +1631,9 @@ bool Session::resume_checkpoint(const std::string& name, std::string& error) {
     }
     if (requested) {
         error = "Story checkpoint streaming failed";
-        // ALC3 keys include every linked field package. For example Office
-        // streams Escape_Off_CS before Escape_Off_Spt, which defines fields.
-        // Finish the synchronous link batch before validating its images.
-        // Edge's separately cooked Pt2 handoff publishes one package at a time.
-        restoring_levels_ = !handoff;
-        try {
-            streaming->tick(0);
-            streaming->flush_checkpoint();
-            streaming->tick(0);
-        } catch (...) {
-            restoring_levels_ = false;
-            throw;
-        }
-        restoring_levels_ = false;
+        streaming->tick(0);
+        streaming->flush_checkpoint();
+        streaming->tick(0);
         if (streaming->stats().failed || streaming->stats().tags_failed) return false;
     }
     for (const auto& level : expected) {
@@ -1565,7 +1641,13 @@ bool Session::resume_checkpoint(const std::string& name, std::string& error) {
             error = "Story checkpoint missing level " + level;
             return false;
         }
-        if (!scene.collision.level(level)) publish_level(level);
+        if (!scene.collision.level(level)) {
+            if (chapter_->id != "SP01a") {
+                error = "Story checkpoint missing collision " + level;
+                return false;
+            }
+            publish_level(level);
+        }
     }
     if (chapter_->intro_event.empty()) clear_checkpoint_impulses(w);
     select_checkpoint(target);
@@ -1605,6 +1687,7 @@ bool Session::advance_to_playable_start(std::string& error) {
 }
 
 bool Session::tick(const PadSample& pad) {
+    if (streaming && streaming->aborted()) return false;
     if (!player_ || scene.world.local_player() != player_.get()) throw std::logic_error("no active player");
     if (pt2_input_ && !scene.collision.level(chapter_->input_handoff_level)) {
         input_ = std::move(*pt2_input_);

@@ -75,7 +75,6 @@ private:
     const campaign::ChapterSpec* chapter_ = nullptr;
     const campaign::Destination* completion_ = nullptr;
     std::string initial_checkpoint_;
-    bool restoring_levels_ = false;
     bool previous_extent_;
     std::string root_;
     LevelCollisionSourceHashes hashes_;
@@ -95,6 +94,7 @@ private:
     void tutorial_action(Object* op, int input);
     void stream_changed(const StreamingEvent& change);
     void publish_level(const std::string& name);
+    void prepare_arrivals(const Levels& levels);
     void select_checkpoint(Object* start);
 };
 }  // namespace amr::sp01
