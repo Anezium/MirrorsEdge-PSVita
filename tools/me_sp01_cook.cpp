@@ -1,4 +1,4 @@
-// Host-only Edge cook. Keep the SP00 reference cook and its gates unchanged.
+// Host-only campaign cook. Legacy Edge staging also supports the live Pt2 handoff.
 #include <algorithm>
 #include <cerrno>
 #include <cmath>
@@ -31,6 +31,7 @@
 #include "core/cache_hash.h"
 #include "core/collision.h"
 #include "core/material.h"
+#include "core/me_campaign.h"
 #include "core/me_placement.h"
 #include "core/me_post.h"
 #include "core/me_sp01.h"
@@ -48,7 +49,41 @@
 #include "../third_party/stb_vorbis.c"
 
 namespace fs = std::filesystem;
-namespace amr::me {
+namespace amr::me::story_cook {
+
+// Intern the final VTX1 file, including its header, addressing and mip layout.
+// Leave all local slot numbers (including Beast page indices) intact.
+std::string intern_texture(const fs::path& scene, const std::string& name, const fs::path& catalog) {
+    const auto src = scene / name;
+    Sha256Digest digest;
+    uint64_t bytes;
+    if (!sha256_file(src.string(), &bytes, &digest) || !bytes)
+        throw std::runtime_error("cannot hash " + src.string());
+    fs::create_directories(catalog);
+    const auto dst = catalog / (sha256_hex(digest) + ".vtex");
+    if (fs::exists(dst)) {
+        std::ifstream a(src, std::ios::binary), b(dst, std::ios::binary);
+        using It = std::istreambuf_iterator<char>;
+        if (!a || !b || fs::file_size(dst) != bytes || !std::equal(It(a), It(), It(b), It()))
+            throw std::runtime_error("inconsistent texture catalog: " + dst.string());
+        a.close();
+        fs::remove(src);
+    } else {
+        fs::rename(src, dst);
+    }
+    return dst.filename().string();
+}
+
+void intern_textures(const fs::path& scene, std::vector<std::string>& slots, const fs::path& catalog) {
+    // Multiple slots (e.g. dome materials) can refer to one source file.
+    // Move it once, retaining slot indices for both materials and lightmaps.
+    std::map<std::string, std::string> files;
+    for (auto& name : slots) {
+        auto [it, fresh] = files.try_emplace(name);
+        if (fresh) it->second = intern_texture(scene, name, catalog);
+        name = it->second;
+    }
+}
 
 template<class T>
 T value(const Object* obj, const char* field, PropKind kind) {
@@ -213,10 +248,16 @@ struct Cook {
     fs::path assets, dst;
     LightPages pages;
     TextureCacheSet owners;
+    std::unique_ptr<Package> fx_view;
     vita::SceneData scene;
     std::ofstream levels, views, manifest;
     std::map<Object*, RenderMesh> meshes;
     std::map<Object*, MaterialInfo> materials;
+    std::set<Object*> ads;
+    std::vector<std::string> rules;
+    std::ofstream mutable_draws;
+    fs::path catalog;
+    bool campaign = false;
     std::vector<float> emission;
     std::map<std::tuple<Object*, bool, Object*>, int> slots;
     std::map<std::string, int> textures;
@@ -232,7 +273,7 @@ struct Cook {
     int models = 0, bsp_faces = 0, num_views = 0, override_lists = 0;
     int override_slots = 0, non_null_slots = 0, loi_actors = 0, loi_draws = 0;
 
-    static bool is_backdrop_texture(const Object* obj, const std::string& mat_name) {
+    static bool is_backdrop_texture(const std::string& package, const std::string& mat_name) {
         if (mat_name.compare(0, 16, "M_Advertisement.") == 0 ||
             mat_name.compare(0, 8, "M_Logos.") == 0 ||
             mat_name.compare(0, 6, "M_ads.") == 0 ||
@@ -241,14 +282,14 @@ struct Cook {
         if (mat_name.compare(0, 8, "B_Vista.") == 0 ||
             mat_name.compare(0, 5, "B_BD_") == 0)
             return true;
-        if (obj && obj->package && obj->package->name().find("_Bac") != std::string::npos)
-            return true;
-        return false;
+        return NameTable::lower(package).find("_bac") != std::string::npos;
     }
 
     Cook(Linker& linker, const fs::path& input, const fs::path& output,
-         const fs::path& cooked, int limit, Object* checkpoint, std::string scene_stem)
+         const fs::path& cooked, int limit, Object* checkpoint, std::string scene_stem,
+         bool story = false, fs::path shared = {})
         : lk(linker), assets(input), dst(output), pages(input), owners(cooked.string(), TexturePlatform::GogPC),
+          catalog(std::move(shared)), campaign(story),
           max_diffuse(limit), max_backdrop(std::min(limit, 256)), start(checkpoint), stem(std::move(scene_stem)) {
         fs::create_directories(assets);
         for (const auto& file : fs::recursive_directory_iterator(cooked))
@@ -267,12 +308,38 @@ struct Cook {
         views << std::setprecision(9);
         manifest.open(dst / "materials.tsv");
         manifest << "material\tflags\ttexture\trule\n";
+        if (campaign) {
+            mutable_draws.exceptions(std::ios::failbit | std::ios::badbit);
+            mutable_draws.open(dst / "components.tsv");
+            mutable_draws << "draw\tlevel\tactor_export\tactor\tcomponent_export\tcomponent\tsection\tmaterial_package\tmaterial_export\tmaterial\thidden\n";
+        }
     }
 
     TextureData source(Object* obj, int limit = -1) {
         if (!obj) throw std::runtime_error("missing texture source");
         TextureData t;
         std::string error;
+        if (campaign && obj->package && obj->package->name() == "FX_TextureGeneric") {
+            // Only the NativeData differs. Keep the linked object, path,
+            // class, tags and package digest from the retail provider.
+            if (!fx_view) {
+                Sha256Digest digest;
+                uint64_t bytes;
+                if (!sha256_file(obj->package->source_path(), &bytes, &digest))
+                    throw std::runtime_error("cannot hash FX_TextureGeneric");
+                const auto file = assets.parent_path() / "texture-views" / sha256_hex(digest) / "FX_TextureGeneric.upk";
+                fx_view = Package::load_file(file.string(), Package::Mode::kWhole, &error);
+                if (!fx_view) throw std::runtime_error("prepare texture view with me_sp01_graph.py --chapter: " + error);
+            }
+            Object view(*obj);
+            view.package = fx_view.get();
+            if (view.package->exports().at(view.export_index).name != obj->name ||
+                !load_texture(&view, owners, limit < 0 ? max_diffuse : limit, &t, &error))
+                throw std::runtime_error(obj->path() + ": invalid loose texture: " + error);
+            std::cout << "provider " << obj->package->name() << '#' << obj->export_index + 1
+                      << ' ' << obj->path() << '\n';
+            return t;
+        }
         if (!load_texture(obj, owners, limit < 0 ? max_diffuse : limit, &t, &error))
             throw std::runtime_error(obj->path() + ": " + error);
         return t;
@@ -280,7 +347,7 @@ struct Cook {
 
     static Sha256Digest texture_digest(const TextureData& t) {
         Sha256 hash;
-        const uint8_t meta[2] = {uint8_t(t.format), uint8_t(t.srgb ? 1 : 0)};
+        const uint8_t meta[2] = {uint8_t(t.format), uint8_t(t.srgb | (t.clamp_v << 1))};
         hash.update(meta, sizeof meta);
         for (const auto& m : t.mips) {
             const uint32_t wh[2] = {uint32_t(m.width), uint32_t(m.height)};
@@ -302,8 +369,9 @@ struct Cook {
             name = fs::path(name).stem().string() + "-" + "RGBA"[info.opacity_channel] +
                    std::to_string(info.opacity_clip) + "-" + asset_name(info.opacity_texture);
         }
+        const int cap = is_backdrop_texture(obj->package->name(), mat_name) ? max_backdrop : max_diffuse;
+        if (campaign && cap != max_diffuse) name = "Backdrop-" + name;
         if (auto it = textures.find(name); it != textures.end()) return it->second;
-        const int cap = is_backdrop_texture(obj, mat_name) ? max_backdrop : max_diffuse;
         auto t = source(obj, cap);
         if (ad.mask) t = bake_ad(ad, t, [&](Object* layer) { return source(layer, cap); });
         if (pack) pack_cutout(t, source(info.opacity_texture, cap), info.opacity_channel, info.opacity_clip);
@@ -344,6 +412,7 @@ struct Cook {
         auto [it, fresh] = slots.emplace(std::make_tuple(obj, lit, loi ? loi_actor : nullptr), int(scene.materials.size()));
         if (!fresh) return it->second;
         const auto ad = ad_material(info);
+        if (ad.mask) ads.insert(obj);
         emission.push_back(ad.emission);
         vita::SceneMaterial mat;
         mat.name = obj ? obj->path() : "None";
@@ -366,11 +435,15 @@ struct Cook {
             info.uv_channel = 1;
             info.uv_scale[0] = info.uv_scale[1] = .125f;
             info.rule = "UV1 lerp(DiffuseMap, Dirtmap, Dirtmap.a * (1-MaskDirt.g))";
-        } else if (mat.name == "L_Skydome.Materials.M_OscarSkyVert") {
+        } else if (is_baked_dome(mat.name)) {
             std::string why;
             if (!mesh) throw std::runtime_error("missing sky mesh");
             auto clouds = source(info.texture, 0);
             auto sky = bake_dome(obj, *mesh, info.texture, clouds);
+            if (campaign)
+                std::cout << "dome " << obj->package->name() << '#' << obj->export_index + 1 << ' '
+                          << mat.name << ' ' << sky.width << 'x' << sky.height << ' '
+                          << texture_format_name(sky.format) << " bytes=" << sky.mips.at(0).data.size() << '\n';
             const std::string filename = sky.name + ".vtex";
             if (!write_vita_texture(sky, (dst / filename).string(), &why)) throw std::runtime_error(why);
             mat.texture_index = int(scene.textures.size());
@@ -398,8 +471,7 @@ struct Cook {
         vita::apply_me_opacity(mat, obj);
         vita::apply_me_runner_lighting(mat, info);
         if (!ad.mask) me::apply_diffuse_tint(mat, info);
-        manifest << mat.name << '\t' << mat.flags << '\t'
-                 << (mat.texture_index < 0 ? "-" : scene.textures[mat.texture_index]) << '\t' << info.rule << '\n';
+        rules.push_back(info.rule);
         scene.materials.push_back(std::move(mat));
         return it->second;
     }
@@ -417,13 +489,16 @@ struct Cook {
         draw.index_count = count;
         draw.material_index = material(mat, vertex, loi_actor, mesh);
         const auto& info = materials.at(mat);
-        const auto coord = info.coordinates_for_mesh(mesh ? mesh->num_tex_coords : 0);
+        // PC BSP vertices also carry UV1 (FVert shadow-map coordinates).
+        // The Plaza B_C_06 diffuse parameters explicitly select that pair.
+        const auto channels = mesh ? mesh->num_tex_coords : (campaign ? 2u : 0u);
+        const auto coord = info.coordinates_for_mesh(channels);
         int uv = coord.channel;
-        if (uv && (!mesh || unsigned(uv) >= mesh->num_tex_coords)) {
-            // Only the two shared tree masks lack UV1 on one-channel meshes.
-            // Keep their cutout on UV0; don't silently alias other materials.
-            if (!mesh || mesh->num_tex_coords != 1 || uv != 1 || !info.opacity_texture ||
-                (info.name != "M_TreeA_Leaves_White_01" && info.name != "M_TreeA_Branch_01"))
+        if (uv && unsigned(uv) >= channels) {
+            // The St1 combined trees share the single-UV tree mask layout.
+            if (!mesh || channels != 1 || uv != 1 || !info.opacity_texture ||
+                (info.name != "M_TreeA_Leaves_White_01" && info.name != "M_TreeA_Branch_01" &&
+                 !(campaign && info.name == "M_TreeA_Leaves_White_04")))
                 throw std::runtime_error(info.name + ": missing colour or mask UV channel");
             uv = 0;
             std::cout << "UV alias " << info.name << " 1 -> 0\n";
@@ -471,7 +546,10 @@ struct Cook {
         override_slots += array.num;
         for (int i = 0; i < array.num; ++i)
             if (static_cast<Object**>(array.data)[i]) ++non_null_slots;
-        const bool mobile = owner == names().make("InterpActor");
+        SceneBinding binding;
+        const bool bound = capture_scene_binding(obj, &binding);
+        // Keep other dynamic actors in the audit, with ordinary unbound draws.
+        const bool mobile = bound || (campaign && apt::is_a(obj->outer, "DynamicSMActor"));
         const bool hidden_game = flag(obj, "HiddenGame") || flag(obj->outer, "bHidden");
         if ((!mobile && hidden_game) || owner == names().make("CameraActor")) {
             ++hidden;
@@ -504,14 +582,21 @@ struct Cook {
                 auto* replacement = static_cast<Object**>(array.data)[s.source_index];
                 if (replacement) { mat = replacement; ++overrides; }
             }
-            emit(obj->package->name(), mesh.vertices, mesh.indices, s.first_index, s.index_count,
-                 mat, &pose, light, channel, &mesh, loi_actor ? obj->outer : nullptr);
+            if (campaign && s.index_count && (mobile || apt::is_a(mat, "MaterialInstance"))) {
+                mutable_draws << scene.draws.size() << '\t' << obj->package->name() << '\t'
+                              << obj->outer->export_index + 1 << '\t' << obj->outer->path() << '\t'
+                              << obj->export_index + 1 << '\t' << obj->path() << '\t' << s.source_index << '\t'
+                              << (mat && mat->package ? mat->package->name() : "-") << '\t'
+                              << (mat ? mat->export_index + 1 : 0) << '\t' << (mat ? mat->path() : "-")
+                              << '\t' << hidden_game << '\n';
+            }
+            RenderMesh local;
+            const auto& src = dome_section_mesh(mat, mesh, local);
+            emit(obj->package->name(), src.vertices, src.indices, s.first_index, s.index_count,
+                 mat, &pose, light, channel, &src, loi_actor ? obj->outer : nullptr);
         }
         if (scene.draws.size() == first_draw) throw std::runtime_error(obj->path() + ": empty mesh");
-        if (mobile) {
-            SceneBinding binding;
-            if (!capture_scene_binding(obj, &binding))
-                throw std::runtime_error(obj->path() + ": unsupported InterpActor binding");
+        if (bound) {
             for (size_t j = first_draw; j < scene.draws.size(); ++j) {
                 scene.draws[j].binding_index = int32_t(scene.bindings.size());
                 if (hidden_game) scene.draws[j].flags |= vita::kSceneInitiallyHidden;
@@ -567,16 +652,47 @@ struct Cook {
     }
 
     void finish(size_t map_count) {
-        levels.close(); views.close(); manifest.close();
+        levels.close(); views.close();
+        if (campaign) {
+            mutable_draws.close();
+            std::ofstream inventory;
+            inventory.exceptions(std::ios::failbit | std::ios::badbit);
+            inventory.open(dst / "assets.tsv");
+            inventory << "kind\tpackage\texport\tpath\n";
+            for (auto* obj : lk.objects()) {
+                if (!meshes.count(obj) && !ads.count(obj)) continue;
+                inventory << (meshes.count(obj) ? "mesh" : "ad") << '\t' << obj->package->name()
+                          << '\t' << obj->export_index + 1 << '\t' << obj->path() << '\n';
+            }
+            inventory.close();
+            std::cout << "decoded_meshes=" << meshes.size() << " ads=" << ads.size() << '\n';
+        }
         std::printf("placements=%d absent=%d hidden=%d overrides=%d atlas=%d vertex=%d BSP=%d/%d views=%d\n",
                     placed, absent, hidden, overrides, atlas_lit, vertex_lit, models, bsp_faces, num_views);
-        std::printf("Edge bindings=%zu material_lists=%d\n", scene.bindings.size(), override_lists);
-        std::printf("Edge slots=%d non_null=%d LOI actors=%d draws=%d\n",
-                    override_slots, non_null_slots, loi_actors, loi_draws);
+        const char* label = campaign ? stem.c_str() : "Edge";
+        std::printf("%s bindings=%zu material_lists=%d\n", label, scene.bindings.size(), override_lists);
+        std::printf("%s slots=%d non_null=%d LOI actors=%d draws=%d\n",
+                    label, override_slots, non_null_slots, loi_actors, loi_draws);
         if (size_t(models) != map_count || num_views != 1 || !atlas_lit || !vertex_lit ||
             !overrides || scene.bindings.empty() || !scene.masked_draws() || !loi_draws)
-            throw std::runtime_error("incomplete Edge graph");
+            throw std::runtime_error("incomplete scene graph: " + stem);
         pages.bake(scene, dst);
+        const auto& texture_dir = catalog.empty() ? dst : catalog;
+        if (!catalog.empty()) intern_textures(dst, scene.textures, catalog);
+        if (campaign) {
+            std::ofstream meta;
+            meta.exceptions(std::ios::failbit | std::ios::badbit);
+            meta.open(dst / "scene.meta");
+            meta << "texture_dir=" << texture_dir.lexically_relative(dst).generic_string() << '\n';
+            meta.close();
+        }
+        for (size_t i = 0; i < scene.materials.size(); ++i) {
+            const auto& mat = scene.materials[i];
+            manifest << mat.name << '\t' << mat.flags << '\t'
+                     << (mat.texture_index < 0 ? "-" : scene.textures.at(mat.texture_index)) << '\t'
+                     << rules.at(i) << '\n';
+        }
+        manifest.close();
         const auto path = dst / (stem + ".vsc");
         write_scene(path, scene);
         vita::SceneData reread, mapped;
@@ -584,7 +700,8 @@ struct Cook {
         if (!vita::load_scene_file(path.string(), &reread, &error) ||
             !vita::batch_irradiance_scene(reread, &mapped, &error))
             throw std::runtime_error("scene validation: " + error);
-        if (scene.triangle_count() != mapped.triangle_count() || scene.indices != reread.indices)
+        if (scene.triangle_count() != mapped.triangle_count() || scene.indices != reread.indices ||
+            scene.textures != reread.textures)
             throw std::runtime_error("draw topology lost in roundtrip");
         if (scene.bindings.size() != reread.bindings.size() || scene.draws.size() != reread.draws.size())
             throw std::runtime_error("draw or binding count changed in roundtrip");
@@ -613,10 +730,8 @@ struct Cook {
                 throw std::runtime_error("changed draw: " + std::to_string(i));
         }
         size_t arena = 0, bytes = 0;
-        for (const auto& name : reread.textures) {
-            vita_check(name, arena);
-            bytes += fs::file_size(dst / name);
-        }
+        for (const auto& name : reread.textures)
+            bytes += vita_check((texture_dir / name).string(), arena);
         const auto block = [](size_t n) { return (n + 262143) / 262144 * 262144; };
         const auto vb = 24 * scene.vertices.size(), ib = 2 * scene.indices.size();
         const auto gpu = block(vb) + block(ib) + block(arena + 16);
@@ -637,26 +752,26 @@ struct Cook {
                     scene.additive_draws(), scene.two_sided_draws(), scene.textures.size(), arena);
     }
 
-    void vita_check(const std::string& name, size_t& arena) const {
+    static size_t vita_check(const std::string& path, size_t& arena) {
         VitaTextureChain chain;
         TextureData image;
-        const auto path = (dst / name).string();
         std::string why;
         if (!scan_vita_texture_chain(path, &chain, &why) || !read_vita_texture(path, &image, &why))
-            throw std::runtime_error(name + ": " + why);
+            throw std::runtime_error(path + ": " + why);
         if (chain.levels.empty() || chain.levels.size() != image.mips.size() ||
             chain.format != uint8_t(image.format) || chain.file_bytes != fs::file_size(path))
-            throw std::runtime_error(name + ": VTX1 chain mismatch");
+            throw std::runtime_error(path + ": VTX1 chain mismatch");
         for (size_t i = 0; i < image.mips.size(); ++i) {
             const auto& level = chain.levels[i];
             const auto& mip = image.mips[i];
             if (level.width != mip.width || level.height != mip.height || level.bytes != mip.data.size())
-                throw std::runtime_error(name + ": VTX1 payload mismatch");
+                throw std::runtime_error(path + ": VTX1 payload mismatch");
         }
         arena += vita_texture_scene_arena_bytes(chain, true);
+        return chain.file_bytes;
     }
 };
-}  // namespace amr::me
+}  // namespace amr::me::story_cook
 
 namespace {
 using namespace amr;
@@ -664,6 +779,106 @@ using sp01::Levels;
 
 void require(bool ok, const std::string& why) {
     if (!ok) throw std::runtime_error(why);
+}
+
+Levels split_list(const std::string& list) {
+    Levels result;
+    for (size_t pos = 0;;) {
+        const auto end = list.find(',', pos);
+        result.push_back(list.substr(pos, end - pos));
+        require(!result.back().empty(), "empty list entry: " + list);
+        if (end == std::string::npos) return result;
+        pos = end + 1;
+    }
+}
+
+struct CookSet {
+    unsigned zone;
+    std::string checkpoint;  // Empty for a zone-only restore.
+};
+
+std::vector<CookSet> selected_sets(const campaign::ChapterSpec& spec, const std::string& list) {
+    std::vector<CookSet> result;
+    std::set<unsigned> seen;
+    for (const auto& token : split_list(list.empty() ? spec.default_checkpoint : list)) {
+        const auto* cp = spec.checkpoint(token);
+        unsigned zone = cp ? cp->zone : unsigned(spec.zones.size());
+        if (!cp) {
+            const auto key = NameTable::lower(token);
+            for (unsigned i = 0; i < spec.zones.size(); ++i)
+                if (key == "e" + std::to_string(i)) zone = i;
+            for (const auto& entry : spec.checkpoints) {
+                if (entry.zone == zone) { cp = &entry; break; }
+            }
+        }
+        require(zone < spec.zones.size() && seen.insert(zone).second, "unknown or duplicate set: " + token);
+        result.push_back({zone, cp ? cp->name : ""});
+    }
+    return result;
+}
+
+void write_boot_pack(const fs::path& plain, const Levels& packages, const std::string& id) {
+    uint64_t bytes = 0;
+    for (const auto& name : packages) {
+        const auto file = (plain / (name + ".upk")).string();
+        BodyCookInfo info;
+        std::string why;
+        if (!body_cook_package(file, id, "", body_blob_path(file), true, &info, &why))
+            throw std::runtime_error(name + ": " + why);
+        bytes += info.file_bytes;
+    }
+    std::ofstream stamp(plain / "me-boot.id", std::ios::binary);
+    stamp << id << '\n';
+    stamp.close();
+    require(bool(stamp), "cannot publish boot stamp");
+    std::cout << "AMB1=" << packages.size() << " bytes=" << bytes << " id=" << id << '\n';
+}
+
+// Each AMB1 binds to the ordered boot digest. Share only immutable UPKs,
+// never a blob or a stamp between different checkpoint worlds.
+using StagedPackages = std::map<std::string, fs::path>;
+fs::path stage_set(const fs::path& data, const fs::path& input, const fs::path& dir,
+                   const Levels& levels, const Levels& packages, bool boot, StagedPackages& staged) {
+    const auto plain = dir / "plain";
+    const auto stamp = plain / "me-boot.id";
+    fs::create_directories(dir);
+    if (boot) fs::create_directories(plain);
+    if (boot || fs::exists(stamp)) {
+        Sha256 pack;
+        for (const auto& name : packages) {
+            const auto file = name + ".upk";
+            auto src = input / "plain" / file;
+            if (!fs::exists(src) && std::find(levels.begin(), levels.end(), name) == levels.end())
+                src = data / "plain" / file;
+            const auto dst = plain / file;
+            if (boot && !fs::exists(dst)) {
+                // Never link to the input tree. Other cooks may be checking
+                // its file version (including ctime) at the same time.
+                const auto prior = staged.find(name);
+                std::error_code ec;
+                if (prior != staged.end()) fs::create_hard_link(prior->second, dst, ec);
+                if (prior == staged.end() || ec) fs::copy_file(src, dst);
+            }
+            Sha256Digest a, b;
+            uint64_t n, m;
+            require(sha256_file(src.string(), &n, &a) && sha256_file(dst.string(), &m, &b) &&
+                    n == m && a == b, "missing or stale staged package: " + name);
+            pack.update(a.data(), a.size());
+            staged.emplace(name, dst);
+        }
+        const auto id = sha256_hex(pack.digest());
+        if (fs::exists(stamp)) {
+            std::string prior;
+            require(std::getline(std::ifstream(stamp), prior) && prior == id, "stale boot stamp: " + dir.string());
+        }
+        if (boot) write_boot_pack(plain, packages, id);
+    }
+    std::ofstream out(dir / "zone.levels");
+    for (const auto& level : levels) out << level << '\n';
+    out.close();
+    require(out && campaign::read_chapter_levels((dir / "zone.levels").string()) == levels,
+            "set manifest mismatch");
+    return fs::exists(stamp) ? plain : input / "plain";
 }
 
 void stage_packages(const fs::path& data, const fs::path& input, const fs::path& stage, const Levels& first, const Levels& last) {
@@ -690,28 +905,15 @@ void stage_packages(const fs::path& data, const fs::path& input, const fs::path&
     for (const auto& name : last)
         if (std::find(first.begin(), first.end(), name) == first.end())
             copy(input / "stream" / (name + ".upk"));
-    const auto id = sha256_hex(pack.digest());
-    uint64_t bytes = 0;
-    for (const auto& name : all) {
-        BodyCookInfo info;
-        std::string why;
-        const auto file = (plain / (name + ".upk")).string();
-        if (!body_cook_package(file, id, "", body_blob_path(file), true, &info, &why))
-            throw std::runtime_error(name + ": " + why);
-        bytes += info.file_bytes;
-    }
     for (const char* file : {"zone0.levels", "zone2.levels"})
         fs::copy_file(input / file, stage / file, fs::copy_options::overwrite_existing);
-    std::ofstream stamp(plain / "me-boot.id", std::ios::binary);
-    stamp << id << '\n';
-    stamp.close();
-    require(bool(stamp), "cannot publish boot stamp");
-    std::cout << "AMB1=" << all.size() << " bytes=" << bytes << " id=" << id << '\n';
+    write_boot_pack(plain, all, sha256_hex(pack.digest()));
 }
 
-void collisions(Linker& lk, const Levels& levels, const fs::path& dir) {
+void collisions(Linker& lk, const Levels& levels, const fs::path& dir, bool samples = false) {
     fs::create_directories(dir);
     LevelCollisionSourceHashes hashes;
+    std::set<std::string> sources;
     uint64_t bytes = 0, resident = 0;
     size_t blockers = 0, instances = 0, triggers = 0, trigger_tris = 0;
     for (const auto& level : levels) {
@@ -719,6 +921,7 @@ void collisions(Linker& lk, const Levels& levels, const fs::path& dir) {
         LevelCollisionIdentity id;
         if (!level_collision_identity(lk, level, "", &id, &why, &hashes, 3))
             throw std::runtime_error(level + ": " + why);
+        sources.insert(id.sources.begin(), id.sources.end());
         auto verify = [&](const std::string& file, const CollisionGeometry& original) {
             CollisionGeometry check;
             uint64_t stored = 0, computed = 0;
@@ -747,6 +950,29 @@ void collisions(Linker& lk, const Levels& levels, const fs::path& dir) {
         verify(volumes, brushes);
         triggers += brushes.stats().brush_models;
         trigger_tris += brushes.triangle_count();
+    }
+    if (samples) {
+        const auto index = dir.parent_path() / "alc3.sources";
+        const auto tmp = index.string() + ".tmp";
+        std::ofstream(tmp, std::ios::binary).close();
+        for (const auto& pkg : lk.packages()) {
+            if (!sources.count(pkg->name())) continue;
+            LevelCollisionIdentity::Cost cost;
+            uint64_t size;
+            Sha256Digest digest;
+            require(hashes.hash(pkg->source_path(), &size, &digest, cost, false) && cost.package_hits &&
+                    hashes.append_sample(tmp, pkg->source_path(), digest), "changed source: " + pkg->name());
+        }
+        LevelCollisionSourceHashes check;
+        require(check.open_samples(tmp), "invalid alc3.sources");
+        for (const auto& level : levels) {
+            LevelCollisionIdentity id;
+            std::string why;
+            require(level_collision_identity(lk, level, "", &id, &why, &check, 3) &&
+                    id.cost.sample_hits == id.sources.size(), level + ": incomplete alc3.sources " + why);
+        }
+        fs::rename(tmp, index);
+        std::cout << "alc3.sources=" << sources.size() << " verified\n";
     }
     std::cout << dir.filename().string() << " ALC3=" << levels.size() << " bytes=" << bytes
               << " resident=" << resident << " instances=" << instances << " blockers=" << blockers
@@ -777,15 +1003,39 @@ void lod(const fs::path& bin, const fs::path& scene, const std::string& stem) {
 
 void cook_scene(MeRuntime& rt, World& w, const fs::path& data, const fs::path& input,
                 const fs::path& scene, const Levels& levels, int limit,
-                const std::string& checkpoint_name, const std::string& stem) {
+                const std::string& checkpoint_name, const std::string& stem,
+                bool story = false, const fs::path& catalog = {}) {
     auto& lk = rt.linker;
     auto* start = sp01::checkpoint(w, checkpoint_name);
-    require(start && sp01::restore_levels(w, start) == levels, checkpoint_name + " manifest mismatch");
+    if (story && checkpoint_name.empty()) {
+        // A zone-only restore (Stormdrain #1157) has a StreamingLevels
+        // array but no spawn. Verify the operation and use a nearby authored
+        // checkpoint solely as the representative view for the LOD writer.
+        const auto* spec = campaign::chapter_for_map(levels.front());
+        bool matched = false;
+        for (auto* obj : lk.objects()) {
+            if (obj && obj->package == w.world_info()->package && apt::is_a(obj, "SeqAct_StreamingZone") &&
+                sp01::restore_levels(w, obj) == levels) { matched = true; break; }
+        }
+        require(matched, "no matching streaming zone");
+        size_t best = 0;
+        for (const auto& cp : spec->checkpoints) {
+            const auto& candidates = spec->zones.at(cp.zone);
+            const size_t overlap = std::count_if(levels.begin(), levels.end(), [&](const auto& level) {
+                return std::find(candidates.begin(), candidates.end(), level) != candidates.end();
+            });
+            if (overlap > best) { start = sp01::checkpoint(w, cp.name); best = overlap; }
+        }
+        require(start, "missing streaming zone view");
+    } else {
+        require(start && sp01::restore_levels(w, start) == levels, checkpoint_name + " manifest mismatch");
+    }
     MePost post;
     std::string why;
     if (!read_me_post(lk, levels.front(), post, why)) throw std::runtime_error(why);
     fs::create_directories(scene);
-    me::Cook cook(lk, input / "light-planes", scene, data / "game/TdGame/CookedPC", limit, start, stem);
+    me::story_cook::Cook cook(lk, input / "light-planes", scene, data / "game/TdGame/CookedPC",
+                          limit, start, stem, story, catalog);
     for (size_t n = 0; n < lk.packages().size(); ++n) {
         if (std::find(levels.begin(), levels.end(), lk.packages()[n]->name()) == levels.end()) continue;
         for (auto* obj : lk.package_exports(n)) cook.collect(obj);
@@ -913,25 +1163,75 @@ void audio(const fs::path& data, const fs::path& input, const fs::path& boot_sta
 }  // namespace
 
 int main(int argc, char** argv) try {
-    if (argc < 3 || (argc - 3) % 2) {
+    if (argc < 3) {
         std::cerr << "usage: me_sp01_cook <data root> <graph output> [--max-diffuse 128|256|512] "
-                     "[--only boot|collision|scene|audio] [--zone z0|pt2|all]\n";
+                     "[--only boot,collision,scene[,audio]] [--zone z0|pt2|all | "
+                     "--chapter sp01a|sp01b|sp02 [--set E0,E2|checkpoint] [--shared-textures]]\n";
         return 2;
     }
     std::cout << std::unitbuf;
     const fs::path data(argv[1]), input(argv[2]), stage = input / "sp01_z0", pt2_stage = input / "sp01_z2";
     const auto plain = (stage / "plain").string();
     int limit = 128;
-    std::string only, zone = "z0";
-    for (int i = 3; i < argc; i += 2) {
-        const std::string key = argv[i], value = argv[i + 1];
+    std::string zone, chapter, sets;
+    bool shared = false;
+    std::set<std::string> tasks;
+    for (int i = 3; i < argc; ++i) {
+        const std::string key = argv[i];
+        if (key == "--shared-textures") { shared = true; continue; }
+        require(++i < argc && *argv[i], "missing value: " + key);
+        const std::string value = argv[i];
         if (key == "--max-diffuse" && (value == "128" || value == "256" || value == "512")) limit = std::stoi(value);
-        else if (key == "--only" && (value == "boot" || value == "collision" || value == "scene" ||
-                                     value == "audio")) only = value;
+        else if (key == "--only") {
+            for (const auto& task : split_list(value)) {
+                require(task == "boot" || task == "collision" || task == "scene" || task == "audio",
+                        "invalid task: " + task);
+                tasks.insert(task);
+            }
+        }
+        else if (key == "--chapter") chapter = value;
+        else if (key == "--set") sets = value;
         else if (key == "--zone" && (value == "z0" || value == "pt2" || value == "all")) zone = value;
         else throw std::runtime_error("invalid option: " + key + " " + value);
     }
-    const auto run = [&](const char* task) { return only.empty() || only == task; };
+    const auto run = [&](const char* task) { return tasks.empty() || tasks.count(task); };
+    if (!chapter.empty()) {
+        const auto* spec = campaign::chapter_for_id(chapter);
+        require(spec && zone.empty(), "expected a valid --chapter without --zone");
+        require(!tasks.count("audio"), "chapter audio is a separate cook");
+        const auto root = input / NameTable::lower(spec->id);
+        StagedPackages staged;
+        for (const auto& set : selected_sets(*spec, sets)) {
+            const auto& levels = spec->zones.at(set.zone);
+            const auto dir = root / ("E" + std::to_string(set.zone));
+            const auto packages = campaign::chapter_packages(levels);
+            std::cout << spec->id << " E" << set.zone << ' ' << set.checkpoint << " maps=" << levels.size()
+                      << " packages=" << packages.size() << '\n';
+            const auto files = stage_set(data, input, dir, levels, packages, run("boot"), staged);
+            const auto before = body_blob_counters();
+            MeRuntime rt;
+            sp01::boot(rt, data.string(), files.string(), levels, "INT");
+            const auto blobs = body_blob_delta(before);
+            if (run("boot"))
+                require(blobs.used == packages.size() && blobs.misses.empty(), "AMB1 readback: " + blobs.misses);
+            World world(rt.linker, *rt.vm);
+            instance_me_meshes(world);
+            std::string why;
+            if (!world.adopt_levels(levels, &why)) throw std::runtime_error(why);
+            if (run("collision")) {
+                campaign::prepare_collision_cook(world);
+                collisions(rt.linker, levels, dir / "collision", true);
+            }
+            if (run("scene")) {
+                cook_scene(rt, world, data, input, dir / "scene", levels, limit, set.checkpoint,
+                           spec->persistent, true, shared ? root / "textures" : fs::path{});
+                lod(fs::absolute(argv[0]).parent_path(), dir / "scene", spec->persistent);
+            }
+        }
+        return 0;
+    }
+    require(sets.empty() && !shared, "--set and --shared-textures require --chapter");
+    if (zone.empty()) zone = "z0";
     const bool cook_z0 = zone != "pt2", cook_pt2 = zone != "z0";
     const auto first = sp01::read_levels((input / "zone0.levels").string());
     const auto last = sp01::read_levels((input / "zone2.levels").string());
