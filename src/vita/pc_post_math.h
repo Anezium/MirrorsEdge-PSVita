@@ -2,9 +2,43 @@
 #pragma once
 #include "core/post_grade.h"
 #include "vita/lightmap_math.h"
+#include "core/me_post.h"
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <string>
 namespace amr { namespace vita {
+// Shared, nonnegative half packing for the post table and vertex lighting.
+// Round to nearest even instead of truncating the irradiance toward black.
+inline uint16_t positive_half(float x) {
+    uint32_t u; std::memcpy(&u,&x,4);
+    int e=int((u>>23)&255)-127+15;
+    if(e<=0) {
+        if(e < -10) return 0;
+        unsigned shift=unsigned(14-e),m=(u&0x7fffff)|0x800000;
+        return uint16_t((m+((1u<<(shift-1))-1)+((m>>shift)&1))>>shift);
+    }
+    // Round to nearest even, including mantissa carry into the exponent.
+    return uint16_t(((u+0xfffu+((u>>13)&1))>>13)-((127-15)<<10));
+}
+
+// FTdToneMappingPixelShader, SM3 cache 0x6a061c8. Apply this to exposed
+// linear light, before display gamma and the 16 authored slope/intercept pairs.
+inline float me_level(const MePostSettings& s, float linear, int k) {
+    const float x = std::max(.0001f, linear / s.highlights[k] - s.shadows[k]);
+    return s.midtones[k] == 1 ? x : std::pow(x, s.midtones[k]);
+}
+
+inline void me_grade(const MePostSettings& s, const float linear[3], float out[3], float gamma) {
+    float q[3];
+    for (int k = 0; k < 3; ++k) q[k] = me_level(s, linear[k], k);
+    const float gray = (q[0]*.3f + q[1]*.59f + q[2]*.11f) * s.desaturation;
+    for (int k = 0; k < 3; ++k) {
+        const float value = q[k] * (1-s.desaturation) + gray;
+        out[k] = s.evaluate(std::pow(std::max(.0001f, value), 1.f/gamma), k);
+    }
+}
+
 enum class PostVolume { London, W1Combat };
 
 // Only this staged scene has a single verified W1 grade along the route.

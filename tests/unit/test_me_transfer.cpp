@@ -1,0 +1,305 @@
+#include <cstdlib>
+#include <limits>
+#include "test.h"
+#include "core/me_sp01.h"
+#include "vita/post_lut.h"
+#include "../../tools/me_lightmaps.h"
+
+namespace {
+using namespace amr;
+using namespace amr::vita;
+
+MePost edge() {
+    MePost p;
+    for (auto& row : p.slope) std::fill_n(row,3,1.f);
+    p.low = .5f;
+    p.high = 1.5f;
+    p.speed_up = 8;
+    p.speed_down = 6;
+    return p;
+}
+
+TEST(me_transfer_exposure_feedback_matches_pc_square_root_domain) {
+    auto p = edge();
+    MePostVolumeEvaluator camera;
+    camera.reset(p);
+    camera.update(nullptr, 0, 1, NAN);
+    CHECK_EQ(camera.exposure(), 1);
+    camera.update(nullptr, 0, .1f, 4.f);
+    CHECK_NEAR(camera.exposure(), .925f * .925f, 1.e-6f);
+    camera.reset(p);
+    camera.update(nullptr, 0, .1f, 0.f);
+    CHECK_NEAR(camera.exposure(), 1.0625f * 1.0625f, 1.e-6f);
+    for (int i = 0; i < 1000; ++i) camera.update(nullptr, 0, .1f, 0.f);
+    CHECK(camera.exposure() > 2.2f && camera.exposure() <= 2.25f);
+
+    // Escape_p #3499 constrains the same target to [0.95,1].
+    p.low = .95f;
+    p.high = 1;
+    camera.reset(p);
+    camera.update(nullptr, 0, .1f, 0.f);
+    CHECK_EQ(camera.exposure(), 1);
+    camera.update(nullptr, 0, .1f, 50000.f);
+    CHECK_NEAR(camera.exposure(), .99925f * .99925f, 1.e-6f);
+}
+
+TEST(me_transfer_priority_first_tie_temporal_entry_exit_and_reversal) {
+    auto p = edge();
+    p.slope[0][0] = .35555598f;
+    auto room = p;
+    room.low = .8f;
+    room.high = 1.65f;
+    room.highlights[2] = .85f;
+    room.slope[0][0] = 1;
+    auto other = p;
+    other.low = .6f;
+    MePostVolume v[] = {{&other,0,true,true}, {&room,1,true,true},
+                        {&other,1,true,true}, {&other,2,false,true}};
+    MePostVolumeEvaluator camera;
+    for (int hz : {30,60}) {
+        camera.reset(p);
+        const float dt = 1.f/hz;
+        v[1].inside = true;
+        for (int i = 0; i <= hz; ++i) {
+            camera.update(v,4,dt);
+            const float t = dt + (1-dt)*i/hz;
+            CHECK_NEAR(camera.settings().low, .5f + .3f*t, .00001f);
+            CHECK_NEAR(camera.settings().highlights[2], 1-.15f*t, .00001f);
+            CHECK_NEAR(camera.settings().slope[0][0], .35555598f + .64444402f*t, .00001f);
+        }
+        v[1].inside = false;
+        camera.update(v,4,0);
+        CHECK_NEAR(camera.settings().low, .8f, .00001f);
+        camera.update(v,4,.25f);
+        CHECK_NEAR(camera.settings().low, .75f, .00001f);
+        camera.update(nullptr,0,.1f);
+        CHECK_NEAR(camera.settings().low, .725f, .00001f);
+        camera.update(nullptr,0,1.3f);
+        CHECK_EQ(camera.settings().low, p.low);
+    }
+}
+
+TEST(me_transfer_invalid_volume_and_samples_fall_back) {
+    auto p = edge();
+    auto invalid = p;
+    invalid.low = .85f;
+    invalid.slope[5][2] = NAN;
+    MePostVolume volumes[] = {{&invalid,1,true,true},{&p,NAN,true,true},{nullptr,2,true,true}};
+    MePostVolumeEvaluator camera;
+    camera.reset(p);
+    camera.update(volumes,3,2,INFINITY);
+    CHECK_EQ(camera.settings().low, .5f);
+    CHECK_EQ(camera.exposure(), 1);
+    invalid = p;
+    invalid.highlights[1] = 0;
+    CHECK(!invalid.valid());
+    // A real reversed range in Subway_MoPu #7099 always resolves to high.
+    invalid = p;
+    invalid.low = 1;
+    invalid.high = .7f;
+    camera.update(volumes,3,2,0);
+    CHECK_NEAR(camera.exposure(),.49f,.00001f);
+    invalid = p;
+    invalid.low = -1;
+    camera.reset(invalid);
+    camera.update(nullptr,0,NAN);
+    CHECK(camera.settings().valid());
+    CHECK_EQ(camera.exposure(), 1);
+}
+
+TEST(me_transfer_grade_order_primary_ramps_headroom_and_cache) {
+    PostLut lut;
+    static_assert(sizeof(lut.data) == 32768);
+    auto p = edge();
+    lut.build_me(p,2.2f);
+    CHECK(!lut.rebuild_me(p,2.2f));
+    p.low = .95f;
+    p.high = 1;
+    CHECK(!lut.rebuild_me(p,2.2f));
+    for (int i = 0; i <= 255; ++i) {
+        const float encoded = i/255.f;
+        const float in[3] = {encoded,encoded,encoded};
+        float out[3];
+        lut.apply(in,out);
+        CHECK_EQ(out[0],out[1]);
+        CHECK_EQ(out[1],out[2]);
+        CHECK_NEAR(out[0],std::pow(std::max(.0001f,xbox_gamma_to_linear_fast(encoded)),1/2.2f),.001f);
+    }
+    for (int k = 0; k < 3; ++k) {
+        float in[3]{}, out[3];
+        in[k] = 1;
+        lut.apply(in,out);
+        CHECK_EQ(out[k],1);
+        CHECK(out[(k+1)%3] < .02f && out[(k+2)%3] < .02f);
+    }
+    p.highlights[0] = 2;
+    p.midtones[0] = 1.5f;
+    p.shadows[0] = .1f;
+    CHECK(lut.rebuild_me(p,2.2f));
+    CHECK_NEAR(PostLut::range(p),2.2f,.00001f);
+    float previous = 0;
+    for (float value : {1.f,1.3f,1.6f,2.f}) {
+        const float in[] = {xbox_linear_to_gamma_fast(value/PostLut::range(p)),0,0};
+        float out[3];
+        lut.apply(in,out);
+        CHECK(out[0] > previous);
+        CHECK_NEAR(out[0],std::pow(value/2-.1f,1.5f/2.2f),.01f);
+        previous = out[0];
+    }
+    p.slope[2][1] += .00001f;
+    CHECK(!lut.rebuild_me(p,2.2f));
+    p.slope[2][1] += .001f;
+    CHECK(lut.rebuild_me(p,2.2f));
+    CHECK(lut.rebuild_me(p,2.4f));
+    CHECK(!lut.rebuild_me(p,2.4f));
+}
+
+TEST(me_transfer_directional_planes_vertex_atlas_and_emission) {
+    MeLightMap lm;
+    lm.directional.resize(1);
+    for (int plane = 0; plane < 3; ++plane)
+        for (float& c : lm.scales[plane]) c = float(plane+1);
+    for (unsigned i = 0; i < 256; ++i) {
+        const float linear = std::pow(std::max(.0001f,i/255.f),2.2f);
+        const auto code = uint8_t(std::round(linear*255));
+        const uint8_t samples[] = {code,code,code};
+        for (auto& plane : lm.directional[0]) plane = i * 0x010101u;
+        SceneVertex vertex{};
+        me::vertex_light(vertex,lm,0,.125f);
+        uint16_t color[4];
+        std::memcpy(color,reinterpret_cast<uint8_t*>(&vertex)+16,sizeof color);
+        const float v = std::pow(half_to_float(color[0]),2.2f);
+        const float a = me::directional_light(samples,lm.scales,0,false,.125f);
+        float decoded[3];
+        decode_rgb9e5(encode_rgb9e5(a,a,a),decoded);
+        CHECK_NEAR(v,linear*2+.125f,.003f);
+        CHECK_NEAR(v,decoded[0],2.f/255);
+        CHECK_EQ(color[0],color[1]);
+        CHECK_EQ(color[1],color[2]);
+        if (i == 255) CHECK(v > 2 && decoded[0] > 2);
+    }
+    for (int p = 0; p < 3; ++p) {
+        uint8_t impulse[3]{};
+        impulse[p] = 255;
+        CHECK_NEAR(me::directional_light(impulse,lm.scales,0,false,0),(p+1)/3.f,1.e-6f);
+    }
+}
+
+TEST(me_transfer_render_owner_never_reads_the_world) {
+    // The render job overlaps the next simulation tick. An unusable VM would
+    // crash here if the adaptation half followed it.
+    MePost post = edge();
+    post.vm = reinterpret_cast<Vm*>(uintptr_t(8));
+    PostLut lut;
+    float gain = 0, vertex = 0;
+    lut.build_me(post, 2.2f, gain, vertex);
+    const float initial = gain;
+    lut.adapt_me(10, 2.2f, gain, vertex);
+    lut.adapt_me(100010, 2.2f, gain, vertex);
+    CHECK_EQ(gain, initial);
+    CHECK(vertex > 0);
+}
+
+TEST(me_transfer_retired_frame_meter_and_desaturation) {
+    PostLut lut;
+    float gain = 0, vertex = 0;
+    lut.build_me(edge(),2.2f,gain,vertex);
+    uint8_t rgba[4*32*18];
+    std::fill_n(rgba,sizeof rgba,255);
+    PostLut::SceneSample frame{rgba,32,18};
+    CHECK_NEAR(frame.luminance(.5f),2,.00001f);
+    CHECK(!lut.update_me(0,0,0,10,2.2f,gain,vertex,frame));
+    CHECK(!lut.update_me(0,0,0,100010,2.2f,gain,vertex,frame));
+    CHECK_NEAR(gain,.925f*.925f,.00001f);
+    CHECK_NEAR(std::pow(vertex,2.2f),gain,.00001f);
+    std::fill_n(rgba,sizeof rgba,0);
+    CHECK_EQ(frame.luminance(gain),.25f);
+    uint8_t red[] = {255,0,0,255};
+    frame = {red,1,1};
+    CHECK_NEAR(frame.luminance(1),.3f,.0001f);
+    auto s = edge();
+    s.desaturation = 1;
+    s.midtones[0] = 2;
+    lut.rebuild_me(s,2.2f);
+    float in[] = {.75f,0,0}, out[3];
+    lut.apply(in,out);
+    CHECK_NEAR(out[0],std::pow(.3f*std::pow(xbox_gamma_to_linear_fast(.75f),2.f),1/2.2f),.001f);
+    CHECK_EQ(out[0],out[1]);
+    CHECK_EQ(out[1],out[2]);
+}
+
+TEST(me_transfer_alice_lut_round_trip) {
+    PostLut lut;
+    for (auto mode : {PostVolume::London, PostVolume::W1Combat}) {
+        lut.rebuild(2.2f, mode);
+        const auto expected = lut.data;
+        lut.build_me(edge(),2.2f);
+        CHECK(lut.rebuild(2.2f,mode));
+        CHECK(lut.data == expected);
+        CHECK(!lut.rebuild(2.2f,mode));
+    }
+}
+
+TEST(me_transfer_retail_world_and_camera) {
+    const char* data = std::getenv("ME_TRANSFER_DATA");
+    if (!data) return;
+    for (const char* chapter : {"SP01a","SP01b"}) {
+        const bool rooftop = chapter[4]=='a';
+        const char* plain = std::getenv(rooftop ? "ME_TRANSFER_EDGE" : "ME_TRANSFER_ESCAPE");
+        if (!plain) continue;
+        const auto& spec = *campaign::chapter_for_id(chapter);
+        const auto& levels = spec.zones.front();
+        MeRuntime rt;
+        sp01::boot(rt,data,plain,levels,"INT");
+        MePost post;
+        std::string error;
+        if (!read_me_post(rt.linker,spec.persistent,post,error)) throw std::runtime_error(error);
+        CHECK(post.vm == rt.vm.get());
+        CHECK_NEAR(post.low,rooftop ? .5f : .95f,.00001f);
+        CHECK_NEAR(post.high,rooftop ? 1.5f : 1.f,.00001f);
+        CHECK_NEAR(post.slope[0][0],rooftop ? .355556f : .753f,.001f);
+        constexpr float edge_mid[] = {.477751f,.514843f,.612803f};
+        constexpr float escape_mid[] = {.467157f,.444591f,.493893f};
+        for (int k = 0; k < 3; ++k) {
+            CHECK_NEAR(post.evaluate(.5f,k),rooftop ? edge_mid[k] : escape_mid[k],.00001f);
+            CHECK_NEAR(post.evaluate(1.f,k),1,.00001f);
+        }
+        World w(rt.linker,*rt.vm);
+        if (!w.adopt_levels(levels,&error)) throw std::runtime_error(error);
+        w.capture_volume_model_bounds(w.actors());
+        PostLut lut;
+        lut.build_me(post,2.2f);
+        float gain = 0, vertex = 0;
+        lut.update_me(0,0,0,1,2.2f,gain,vertex);
+        if (rooftop) {
+            // Recorded eye path across Edge_Pt1-Pt2_Slc_Lgts #317.
+            lut.update_me(-6806.222f,-2227.290f,5794.565f,100001,2.2f,gain,vertex);
+            CHECK_EQ(lut.camera.settings().low,post.low);
+            lut.update_me(-6817.155f,-2232.078f,5795.613f,133334,2.2f,gain,vertex);
+            CHECK_NEAR(lut.camera.settings().low,.51f,.00001f);
+            CHECK(lut.update_me(-8412.502f,-3128.767f,5987.557f,1500001,2.2f,gain,vertex));
+            CHECK_NEAR(lut.camera.settings().low,.8f,.0001f);
+            CHECK_NEAR(lut.camera.settings().highlights[2],.85f,.0001f);
+            CHECK_NEAR(lut.camera.settings().slope[0][0],1,.0001f);
+            CHECK(!lut.update_me(-8412.502f,-3128.767f,5987.557f,1600001,2.2f,gain,vertex));
+            CHECK(lut.update_me(0,0,0,3100001,2.2f,gain,vertex));
+            CHECK_EQ(lut.camera.settings().low,post.low);
+        } else {
+            // Escape_Intro-Off_Spt #2685 overlaps Escape_Ext_Lgts #25.
+            // Live bEnabled changes must work without relinking the package.
+            Object* inner = nullptr;
+            for (auto* a : w.actors())
+                if (a && a->package && a->package->name() == "Escape_Intro-Off_Spt" &&
+                    a->export_index == 2684) inner = a;
+            CHECK(inner);
+            if (!inner) return;
+            lut.update_me(6048,5696,11624,1500001,2.2f,gain,vertex);
+            CHECK_NEAR(lut.camera.settings().slope[0][0],.807693f,.00001f);
+            w.set_bool(inner,"bEnabled",false);
+            lut.update_me(6048,5696,11624,3000001,2.2f,gain,vertex);
+            CHECK_NEAR(lut.camera.settings().low,.8f,.00001f);
+            CHECK_NEAR(lut.camera.settings().slope[0][0],.75327f,.00001f);
+        }
+    }
+}
+} // namespace

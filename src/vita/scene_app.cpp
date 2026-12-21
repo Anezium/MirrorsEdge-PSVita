@@ -99,6 +99,7 @@ bool live_view_me(const SceneAppOptions& options, SceneBindingPlan& plan, Render
         camera.znear = session.near_clip();
     }
     camera_set_view(camera, view.location, view.rotation, view.fov, 960.f / 544.f);
+    renderer.select_me_post(camera);
     return true;
 }
 #endif
@@ -819,6 +820,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             const auto draw_start = now_us();
             renderer.wait_previous_frame();
             observe();
+            renderer.select_me_post(camera);
             renderer.draw_frame(camera, overlay);
             drawn_ms = double(now_us() - draw_start) / 1000.0;
             frame_ms.push_back(drawn_ms);

@@ -3461,7 +3461,9 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                           const ContactFrame* contact) {
     if (!context_ || !render_target_) return;
     if (fragment_post_ && post_impl_ == "lut") {
-        if (!post_lut_.me_curves && post_lut_.rebuild(display_gamma_, post_volume_)) {
+        if (post_lut_.me_curves ? post_lut_.adapt_me(sceKernelGetProcessTimeWide(),
+                display_gamma_, exposure_, vertex_exposure_, {finished_frames_ == frame_index_ ? scene_color_mem_.base :
+                nullptr, scene_width_, scene_height_}) : post_lut_.rebuild(display_gamma_, post_volume_)) {
             // set_display_gamma is called between frames. Drain all reads before
             // replacing a table still referenced by asynchronous GPU work.
             sceGxmFinish(context_);

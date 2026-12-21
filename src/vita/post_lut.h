@@ -17,32 +17,123 @@ public:
     float gamma = 0;
     PostVolume volume = PostVolume::London;
     bool me_curves = false;
-    static uint16_t half(float x) {
-        uint32_t u; std::memcpy(&u,&x,4);
-        int e=int((u>>23)&255)-127+15;
-        if(e<=0) {
-            if(e < -10) return 0;
-            unsigned shift=unsigned(14-e),m=(u&0x7fffff)|0x800000;
-            return uint16_t((m+((1u<<(shift-1))-1)+((m>>shift)&1))>>shift);
-        }
-        // Round to nearest even, including mantissa carry into the exponent.
-        return uint16_t(((u+0xfffu+((u>>13)&1))>>13)-((127-15)<<10));
-    }
+    static uint16_t half(float x) { return positive_half(x); }
     static float unhalf(uint16_t h) {
         return std::ldexp(float(h&1023),-24) * (h<1024 ? 1.f : 0.f)
             + (h>=1024 ? std::ldexp(1.f+float(h&1023)/1024.f,int(h>>10)-15) : 0.f);
     }
-    void build_me(const MePost& post, float g) {
-        // The colour target stores exposed linear light through the GXM
-        // piecewise transfer. Undo it before applying PC gamma and the curves.
+    MePostVolumeEvaluator camera;
+    MePostSettings cached;
+    uint64_t last_us = 0;
+
+    // Linear A8B8G8R8 target retired by Renderer::wait_previous_frame.
+    // Approximate the PC downsample with 144 stratified reads before the
+    // resolve. Remove the previous frame's uniform gain, including headroom.
+    // Clipped UNORM samples are only lower bounds on the HDR scene.
+    struct SceneSample {
+        const void* pixels;
+        int width, height;
+
+        float luminance(float gain) const {
+            if (!pixels || width <= 0 || height <= 0 || !(gain > 0)) return .25f;
+            const auto* rgba = static_cast<const uint8_t*>(pixels);
+            float sum[3]{};
+            for (int j = 0; j < 9; ++j) {
+                const size_t y = size_t(2*j+1) * height / 18;
+                for (int i = 0; i < 16; ++i) {
+                    const size_t x = size_t(2*i+1) * width / 32;
+                    // One 32-bit read: the target is uncached video memory.
+                    uint32_t word;
+                    std::memcpy(&word, rgba + (y*width + x)*4, sizeof word);
+                    for (int k = 0; k < 3; ++k)
+                        sum[k] += xbox_gamma_to_linear_fast(((word >> (8*k)) & 255) / 255.f);
+                }
+            }
+            // SM3 0x6a0575e substitutes neutral 0.25 for an empty red sample.
+            if (sum[0] == 0) return .25f;
+            return (sum[0]*.3f + sum[1]*.59f + sum[2]*.11f) / (144*gain);
+        }
+    };
+
+    // Keep room for the brightest channel until all three have reached
+    // white in the PC grade. Exposure itself stays in the material uniforms.
+    static float range(const MePostSettings& s) {
+        float peak = 1;
+        for (int k = 0; k < 3; ++k)
+            peak = std::max(peak, s.highlights[k] * (1 + s.shadows[k]));
+        return peak;
+    }
+    bool rebuild_me(const MePostSettings& s, float g) {
+        if (!(g >= 1 && g <= 4) || !s.valid()) return false;
+        if (me_curves && gamma == g && same_grade(s, cached)) {
+            cached.desaturation = s.desaturation;
+            return false;
+        }
+        // All 633 WorldInfos and 168 campaign volumes have zero desaturation.
+        // The separable GXM resolve cannot mix channels (see me_grade).
+        const float peak = range(s);
+        // Share the expensive exponent across channels with identical levels.
+        const auto same_levels = [&](int k) {
+            return s.highlights[k] == s.highlights[0] && s.midtones[k] == s.midtones[0] &&
+                   s.shadows[k] == s.shadows[0];
+        };
+        const bool shared[] = {false, same_levels(1), same_levels(2)};
         for (unsigned i = 0; i < size; ++i) {
-            const float linear = xbox_gamma_to_linear_fast(float(i) / (size - 1));
-            const float x = std::pow(std::max(.0001f, linear), 1.f / g);
-            for (int k = 0; k < 3; ++k) data[i][k] = half(post.evaluate(x, k));
+            const float linear = xbox_gamma_to_linear_fast(float(i) / (size - 1)) * peak;
+            float first = 0;
+            for (int k = 0; k < 3; ++k) {
+                const float x = shared[k] ? first :
+                    std::pow(std::max(.0001f, me_level(s, linear, k)), 1.f / g);
+                if (k == 0) first = x;
+                data[i][k] = half(s.evaluate(x, k));
+            }
             data[i][3] = half(1.f);
         }
+        cached = s;
         gamma = g;
         me_curves = true;
+        return true;
+    }
+    static bool same_grade(const MePostSettings& a, const MePostSettings& b) {
+        // Compare with the last upload, so a series of small changes accumulates.
+        auto close = [](float x, float y) { return std::abs(x-y) < 1.f / 8192; };
+        for (int k = 0; k < 3; ++k) {
+            if (!close(a.highlights[k], b.highlights[k]) || !close(a.midtones[k], b.midtones[k]) ||
+                std::abs(a.shadows[k]-b.shadows[k]) > 1.e-7f) return false;
+            for (int i = 0; i <= MePost::segments; ++i)
+                if (!close(a.slope[i][k], b.slope[i][k]) ||
+                    !close(a.intercept[i][k], b.intercept[i][k])) return false;
+        }
+        return true;
+    }
+    void build_me(const MePost& post, float g) {
+        last_us = 0;
+        camera.reset(post);
+        rebuild_me(camera.settings(), g);
+    }
+    void build_me(const MePost& post, float g, float& linear_gain, float& vertex_gain) {
+        build_me(post, g);
+        linear_gain = camera.exposure() / range(cached);
+        vertex_gain = std::pow(linear_gain, 1.f / 2.2f);
+    }
+    bool update_me(float x, float y, float z, uint64_t now_us, float g,
+                   float& linear_gain, float& vertex_gain, SceneSample frame = {nullptr,0,0}) {
+        camera.select_camera(x, y, z);
+        return adapt_me(now_us, g, linear_gain, vertex_gain, frame);
+    }
+    // Render-owner half of update_me. The caller has already selected the volume.
+    bool adapt_me(uint64_t now_us, float g,
+                  float& linear_gain, float& vertex_gain, SceneSample frame = {nullptr,0,0}) {
+        const float dt = last_us && now_us > last_us ? float(now_us-last_us) * 1.e-6f : 0;
+        last_us = now_us;
+        camera.adapt(dt, dt > 0 ? frame.luminance(linear_gain) : .25f);
+        const bool changed = rebuild_me(camera.settings(), g);
+        const float gain = camera.exposure() / range(cached);
+        if (gain != linear_gain) {
+            linear_gain = gain;
+            vertex_gain = std::pow(gain, 1.f/2.2f);
+        }
+        return changed;
     }
     bool rebuild(float g, PostVolume next = PostVolume::London) {
         if (!(g>=1.f && g<=4.f) || (!me_curves && gamma==g && volume==next)) return false;
@@ -66,6 +157,13 @@ public:
         for(int k=0;k<3;++k) {
             float x=grade::saturate(in[k])*(size-1);unsigned a=unsigned(x),b=std::min(a+1,size-1);float f=x-a;
             q[k]=unhalf(data[a][k])*(1-f)+unhalf(data[b][k])*f;
+        }
+        if (me_curves && cached.desaturation > 0) {
+            float linear[3];
+            for (int k = 0; k < 3; ++k)
+                linear[k] = xbox_gamma_to_linear_fast(in[k]) * range(cached);
+            me_grade(cached, linear, out, gamma);
+            return;
         }
         if (me_curves || volume==PostVolume::W1Combat) {
             std::copy_n(q,3,out);

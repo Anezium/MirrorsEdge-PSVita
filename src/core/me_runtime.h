@@ -12,7 +12,12 @@ namespace amr {
 
 // Lifetime order matters: the VM references reflected objects owned by the linker.
 struct MeRuntime {
-    Linker linker;
+    // Keep offline Linker callers independent of the live VM. Session loads
+    // bind the camera evaluator before the World is attached to that VM.
+    struct MapLinker : Linker {
+        explicit MapLinker(MeRuntime& runtime) : owner(runtime) {}
+        MeRuntime& owner;
+    } linker{*this};
     ConfigDb config;
     ConfigStats applied;
     InstanceStats instances;
@@ -26,5 +31,8 @@ struct MeRuntime {
     bool boot(const std::string& root, const std::string& language, const Log& log,
               Use use = Use::Runtime);
 };
+
+struct MePost;
+bool read_me_post(MeRuntime::MapLinker&, const std::string&, MePost&, std::string&);
 
 }  // namespace amr
