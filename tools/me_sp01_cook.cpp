@@ -71,7 +71,18 @@ std::string intern_texture(const fs::path& scene, const std::string& name, const
     } else {
         fs::rename(src, dst);
     }
-    return dst.lexically_relative(scene).generic_string();
+    return dst.filename().string();
+}
+
+void intern_textures(const fs::path& scene, std::vector<std::string>& slots, const fs::path& catalog) {
+    // Multiple slots (e.g. dome materials) can refer to one source file.
+    // Move it once, retaining slot indices for both materials and lightmaps.
+    std::map<std::string, std::string> files;
+    for (auto& name : slots) {
+        auto [it, fresh] = files.try_emplace(name);
+        if (fresh) it->second = intern_texture(scene, name, catalog);
+        name = it->second;
+    }
 }
 
 template<class T>
@@ -535,8 +546,10 @@ struct Cook {
         override_slots += array.num;
         for (int i = 0; i < array.num; ++i)
             if (static_cast<Object**>(array.data)[i]) ++non_null_slots;
-        const bool mobile = owner == names().make("InterpActor") ||
-                            (campaign && apt::is_a(obj->outer, "DynamicSMActor"));
+        SceneBinding binding;
+        const bool bound = capture_scene_binding(obj, &binding);
+        // Keep other dynamic actors in the audit, with ordinary unbound draws.
+        const bool mobile = bound || (campaign && apt::is_a(obj->outer, "DynamicSMActor"));
         const bool hidden_game = flag(obj, "HiddenGame") || flag(obj->outer, "bHidden");
         if ((!mobile && hidden_game) || owner == names().make("CameraActor")) {
             ++hidden;
@@ -583,21 +596,7 @@ struct Cook {
                  mat, &pose, light, channel, &src, loi_actor ? obj->outer : nullptr);
         }
         if (scene.draws.size() == first_draw) throw std::runtime_error(obj->path() + ": empty mesh");
-        if (mobile) {
-            SceneBinding binding;
-            if (!capture_scene_binding(obj, &binding)) {
-                // Core currently admits only InterpActor. Preserve the same
-                // world-space binding for the other DynamicSMActor classes.
-                if (!campaign || owner == names().make("InterpActor") || !obj->outer->outer)
-                    throw std::runtime_error(obj->path() + ": unsupported scene binding");
-                binding.actor = obj->outer->path();
-                binding.component = obj->path();
-                binding.level = obj->outer->outer->path();
-                float scale[3];
-                collision_actor_transform(obj->outer, binding.baked_actor, scale);
-                for (int c = 0; c < 3; ++c)
-                    for (int r = 0; r < 3; ++r) binding.baked_actor[4*c+r] *= scale[c];
-            }
+        if (bound) {
             for (size_t j = first_draw; j < scene.draws.size(); ++j) {
                 scene.draws[j].binding_index = int32_t(scene.bindings.size());
                 if (hidden_game) scene.draws[j].flags |= vita::kSceneInitiallyHidden;
@@ -678,8 +677,15 @@ struct Cook {
             !overrides || scene.bindings.empty() || !scene.masked_draws() || !loi_draws)
             throw std::runtime_error("incomplete scene graph: " + stem);
         pages.bake(scene, dst);
-        if (!catalog.empty())
-            for (auto& name : scene.textures) name = intern_texture(dst, name, catalog);
+        const auto& texture_dir = catalog.empty() ? dst : catalog;
+        if (!catalog.empty()) intern_textures(dst, scene.textures, catalog);
+        if (campaign) {
+            std::ofstream meta;
+            meta.exceptions(std::ios::failbit | std::ios::badbit);
+            meta.open(dst / "scene.meta");
+            meta << "texture_dir=" << texture_dir.lexically_relative(dst).generic_string() << '\n';
+            meta.close();
+        }
         for (size_t i = 0; i < scene.materials.size(); ++i) {
             const auto& mat = scene.materials[i];
             manifest << mat.name << '\t' << mat.flags << '\t'
@@ -724,10 +730,8 @@ struct Cook {
                 throw std::runtime_error("changed draw: " + std::to_string(i));
         }
         size_t arena = 0, bytes = 0;
-        for (const auto& name : reread.textures) {
-            vita_check(name, arena);
-            bytes += fs::file_size(dst / name);
-        }
+        for (const auto& name : reread.textures)
+            bytes += vita_check((texture_dir / name).string(), arena);
         const auto block = [](size_t n) { return (n + 262143) / 262144 * 262144; };
         const auto vb = 24 * scene.vertices.size(), ib = 2 * scene.indices.size();
         const auto gpu = block(vb) + block(ib) + block(arena + 16);
@@ -748,23 +752,23 @@ struct Cook {
                     scene.additive_draws(), scene.two_sided_draws(), scene.textures.size(), arena);
     }
 
-    void vita_check(const std::string& name, size_t& arena) const {
+    static size_t vita_check(const std::string& path, size_t& arena) {
         VitaTextureChain chain;
         TextureData image;
-        const auto path = (dst / name).string();
         std::string why;
         if (!scan_vita_texture_chain(path, &chain, &why) || !read_vita_texture(path, &image, &why))
-            throw std::runtime_error(name + ": " + why);
+            throw std::runtime_error(path + ": " + why);
         if (chain.levels.empty() || chain.levels.size() != image.mips.size() ||
             chain.format != uint8_t(image.format) || chain.file_bytes != fs::file_size(path))
-            throw std::runtime_error(name + ": VTX1 chain mismatch");
+            throw std::runtime_error(path + ": VTX1 chain mismatch");
         for (size_t i = 0; i < image.mips.size(); ++i) {
             const auto& level = chain.levels[i];
             const auto& mip = image.mips[i];
             if (level.width != mip.width || level.height != mip.height || level.bytes != mip.data.size())
-                throw std::runtime_error(name + ": VTX1 payload mismatch");
+                throw std::runtime_error(path + ": VTX1 payload mismatch");
         }
         arena += vita_texture_scene_arena_bytes(chain, true);
+        return chain.file_bytes;
     }
 };
 }  // namespace amr::me::story_cook

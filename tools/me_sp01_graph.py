@@ -2,9 +2,11 @@
 import argparse
 import csv
 import hashlib
+import os
 import re
 import struct
 import subprocess
+import tempfile
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -273,7 +275,13 @@ def texture_view(source, dest):
     check(at == summary.depends_at, "loose export table mismatch")
     target = dest / "texture-views" / hashlib.sha256(pkg.data).hexdigest()
     target.mkdir(parents=True, exist_ok=True)
-    (target / source.name).write_bytes(data)
+    with tempfile.NamedTemporaryFile(dir=target, delete=False) as out:
+        tmp = Path(out.name)
+    try:
+        tmp.write_bytes(data)
+        os.replace(tmp, target / source.name)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def prepare_chapter(data, dest, chapter):
