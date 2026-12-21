@@ -427,6 +427,11 @@ bool me_bulk(Reader& r, uint32_t stride, uint32_t& count, Reader& data) {
     return true;
 }
 
+// GOG 41238: UStaticMesh::Serialize (00BF0B30) reads a counted array
+// (00BF09C0). GarageBoom and SprinklerStation have four render LODs and
+// four component lightmap records. Keep the bound at the observed maximum.
+constexpr uint32_t kMaxMeLods = 4;
+
 bool me_lod(Reader& r, Package& pkg, Linker* lk, RenderMesh& mesh, std::string* error,
             int32_t serial_offset = -1) {
     auto fail = [&](const char* why) {
@@ -434,7 +439,8 @@ bool me_lod(Reader& r, Package& pkg, Linker* lk, RenderMesh& mesh, std::string* 
         return false;
     };
     const auto lods = r.u32();
-    if (!lods || lods > 3 || r.u32() || r.u32() || r.u32()) return fail("unexpected PC LOD header");
+    if (!lods || lods > kMaxMeLods || r.u32() || r.u32() || r.u32())
+        return fail("unexpected PC LOD header");
     const auto offset = r.u32();
     if (serial_offset >= 0 && offset != uint64_t(serial_offset) + r.pos()) return fail("raw triangle offset");
     const auto sections = r.u32();
@@ -473,6 +479,13 @@ bool me_lod(Reader& r, Package& pkg, Linker* lk, RenderMesh& mesh, std::string* 
     const auto vertices = r.u32();
     if (!vertices || vertices > 65536 || stored != 2 * vertices ||
         !me_bulk(r, 2, count, indices) || count % 3) return fail("PC render counts");
+    // The cooked LODInfo array (00BEF750) has no editor payload. Its
+    // count precedes the four final words at 00BF0BB4..00BF0BE3. Check
+    // the independent count even though we only consume render LOD0.
+    constexpr size_t trailer = 5 * sizeof(uint32_t);
+    if (r.remaining() < trailer ||
+        Reader(r.data() + r.size() - trailer, trailer, false).u32() != lods)
+        return fail("PC LODInfo count");
     // The position/attribute arrays include a second copy which is never
     // indexed by a render section. Check every range before discarding it.
     uint32_t covered = 0;
@@ -512,7 +525,20 @@ bool me_lod(Reader& r, Package& pkg, Linker* lk, RenderMesh& mesh, std::string* 
         v.normal = basis();
         mesh.vertex_colors[i] = attribs.u32();
         for (uint32_t c = 0; c < channels; ++c) {
-            const float u = coord(), w = coord();
+            const float u = coord();
+            float w = coord();
+            // 00BF07B0 -> 00BEEFA0 serializes the half pairs verbatim.
+            // PlazaOverpass_03 has a quiet NaN (FE1B) in UV1.V at two
+            // indexed vertices, in both copies. Retail expansion (004B6DE0)
+            // preserves it. Keep the host UV finite only for a duplicated
+            // half NaN outside the lightmap, without disturbing UV1.U.
+            if (!full && channels == 2 && c == 1 && mesh.lightmap_channel == 0 &&
+                std::isnan(w)) {
+                const auto* pair = attribs.here() - 4;
+                if ((pair[3] & 0x7e) == 0x7e &&
+                    std::memcmp(pair, pair + size_t(vertices) * width, 4) == 0)
+                    w = 0.0f;
+            }
             if (!std::isfinite(u) || !std::isfinite(w)) return fail("non-finite PC UV");
             if (c == 0) { v.u = u; v.v = w; }
             else if (c == 1) { v.u2 = u; v.v2 = w; }
@@ -617,6 +643,7 @@ bool read_static_mesh_lod0(const uint8_t* data, size_t size, size_t pos, Package
                            Linker* lk, RenderMesh* out, std::string* error) {
     out->ok = false;
     if (pkg && pkg->summary().is_me()) {
+        out->lightmap_channel = 0;
         Reader r(data, size, false);
         r.seek(pos);
         return me_lod(r, *pkg, lk, *out, error);
@@ -702,7 +729,7 @@ bool read_me_lightmaps(Linker& lk, Object* component, std::vector<MeLightMap>* l
         return false;
     };
     const auto count = r.u32();
-    if (!r.ok() || count > 3) return fail("PC lightmap LOD count");
+    if (!r.ok() || count > kMaxMeLods) return fail("PC lightmap LOD count");
     std::vector<MeLightMap> result(count);
     auto samples = [&](auto& out) {
         const auto flags = r.u32(), n = r.u32(), size = r.u32(), offset = r.u32();
