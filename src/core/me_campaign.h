@@ -1,0 +1,50 @@
+#pragma once
+
+#include <iosfwd>
+#include <string>
+#include <vector>
+
+namespace amr { class World; }
+
+namespace amr::campaign {
+using Levels = std::vector<std::string>;
+
+struct Checkpoint {
+    std::string name;
+    unsigned zone;
+};
+
+struct Destination {
+    std::string map, checkpoint;
+};
+
+struct ChapterSpec {
+    std::string id, title, persistent, default_checkpoint;
+    Destination completion;
+    Levels assets;
+    Levels sublevels;  // WorldInfo order, disk spelling
+    std::vector<Levels> zones;  // persistent first, including zone-only restores
+    std::vector<Checkpoint> checkpoints;  // story order, independent of zone number
+    std::vector<Levels> unload_groups;
+    Levels volume_levels, cast_levels;
+    std::string intro_event, playable_checkpoint, intro_level, input_handoff_level;
+    std::string handoff_manifest;
+
+    const Checkpoint* checkpoint(const std::string& name) const;
+    const std::string* sublevel(const std::string& name) const;
+};
+
+const ChapterSpec* chapter_for_id(const std::string& id);
+const ChapterSpec* chapter_for_map(const std::string& persistent);
+
+// Require a complete authored set. The file may list sublevels in any order.
+// Returned levels always follow WorldInfo order.
+const Levels& chapter_levels(const Levels& levels);
+Levels read_chapter_levels(std::istream& stream);
+Levels read_chapter_levels(const std::string& file);
+Levels chapter_packages(const Levels& levels);
+Levels startup_packages();
+
+// For a disposable host cooker world, before baking fixed collision.
+void prepare_collision_cook(World& world);
+}  // namespace amr::campaign

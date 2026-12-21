@@ -7,6 +7,7 @@
 #include <utility>
 #include <vector>
 
+#include "me_campaign.h"
 #include "me_runtime.h"
 #include "me_world.h"
 #include "streaming.h"
@@ -67,9 +68,14 @@ public:
     std::vector<StreamingEvent> changes;
     std::vector<std::pair<int, int>> actions;
     std::string active_checkpoint() const;
+    const campaign::Destination* level_completed() const { return completion_; }
 
 private:
     MeRuntime& runtime_;
+    const campaign::ChapterSpec* chapter_ = nullptr;
+    const campaign::Destination* completion_ = nullptr;
+    std::string initial_checkpoint_;
+    bool restoring_levels_ = false;
     bool previous_extent_;
     std::string root_;
     LevelCollisionSourceHashes hashes_;
@@ -88,6 +94,7 @@ private:
     bool finish_checkpoint_reload();
     void tutorial_action(Object* op, int input);
     void stream_changed(const StreamingEvent& change);
+    void publish_level(const std::string& name);
     void select_checkpoint(Object* start);
 };
 }  // namespace amr::sp01
