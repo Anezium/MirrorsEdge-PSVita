@@ -977,6 +977,7 @@ enum class SelectorKind : uint8_t {
     TdAgainstWall,
     TdDirSwitch,
     TdDirectional,
+    TdClimb,
     TdBalanceWalk,
     TdBalanceBlend,
     TdInCover,
@@ -1003,6 +1004,7 @@ SelectorKind selector_kind_of(Object* node) {
     if (cn == "TdAnimNodeAgainstWallState") return SelectorKind::TdAgainstWall;
     if (cn == "TdAnimNodeDirSwitch") return SelectorKind::TdDirSwitch;
     if (cn == "TdAnimNodeBlendDirectional") return SelectorKind::TdDirectional;
+    if (cn == "TdAnimNodeClimb") return SelectorKind::TdClimb;
     if (cn == "TdAnimNodeBalanceWalk") return SelectorKind::TdBalanceWalk;
     if (cn == "TdAnimNodeBalanceBlend") return SelectorKind::TdBalanceBlend;
     if (cn.find("BlendByMovement") != std::string::npos) return SelectorKind::Movement;
@@ -1043,6 +1045,7 @@ struct AnimTreeRuntime::Impl {
     bool td_pawn_slots() const { return td_player || td_training || td_bot; }
     bool pose_pending = false;
     Object* training_root = nullptr;
+    int playback_yaw = 0;
     struct {
         float right = 0.f, ahead = 1.f;
         bool forward = true;
@@ -1999,6 +2002,23 @@ int td_child(AnimTreeRuntime::Impl* im, size_t ni) {
     }
     case SelectorKind::TdDirSwitch:
         return im->td_direction.forward || im->children[ni].size() < 2 ? 0 : 1;
+    case SelectorKind::TdClimb: {
+        // UTdAnimNodeClimb::TickAnim (GOG 0x01213850). Shoulder looks
+        // take priority over the two sets of hand and fast descent poses.
+        auto* move = array_object(read_array(pawn, im->owner_moves), 21);
+        if (!move) return -1;
+        auto& w = *im->world;
+        auto* pc = w.get_object(pawn, "Controller");
+        const int view = pc && pc->is_a(w.linker().find_class("Engine.PlayerController"))
+                             ? w.get_rot(pc, "Rotation").yaw : get_int(pawn, "RemoteViewYaw");
+        const int yaw = int16_t(uint32_t(view) - uint32_t(w.get_rot(pawn, "Rotation").yaw));
+        const int limit = get_int(move, "StartTurningAngle");
+        if (yaw > limit) return 7;
+        if (yaw < -limit) return 6;
+        const int first = get_byte(pawn, "LadderType") == 1 ? 3 : 0;
+        if (get_bool(pawn, "bClimbDownFast")) return first + 2;
+        return first + (get_bool(pawn, "bClimbLeftHand") ? 0 : 1);
+    }
     case SelectorKind::TdBalanceWalk: {
         // GOG 0x012132b0. Only the two danger poses interrupt the
         // continuous walk blend. The fourth (crouch) input is unused.
@@ -3476,6 +3496,9 @@ void eval_pose(AnimTreeRuntime::Impl* im, PoseScratch& scratch, int ni, float we
             std::memcpy(options, node->props + p->offset, 3);
         const bool lock_root = options[0] || options[1] || options[2];
         const bool extract = options[0] == 2 || options[1] == 2 || options[2] == 2;
+        const bool playback = im->td_training && extract && get_byte(im->owner, "MovementState") == 74 &&
+                              get_object(im->owner, "Mesh") == im->component;
+        const bool turn = playback && get_bool(im->owner, "bIsUsingRootRotation");
         const size_t root_bone = size_t(mesh.root_motion_bone);
         auto root_at = [&](float t) {
             BoneXform r = root_bone < mesh.bones.size() ? im->reference(root_bone) : BoneXform{};
@@ -3506,7 +3529,7 @@ void eval_pose(AnimTreeRuntime::Impl* im, PoseScratch& scratch, int ni, float we
             if (b == root_bone && lock_root) {
                 const auto initial = root_at(0.0f);
                 // The extracted rotation has already moved the actor.
-                if (im->training_root == node) x.rot = initial.rot;
+                if (im->training_root == node || turn) x.rot = initial.rot;
                 const Vec3 first = quat_rotate(mesh_to_comp, initial.pos);
                 Vec3 current = quat_rotate(mesh_to_comp, x.pos);
                 if (options[0]) current.x = first.x;
@@ -3517,7 +3540,8 @@ void eval_pose(AnimTreeRuntime::Impl* im, PoseScratch& scratch, int ni, float we
             acc->add_bone(b, x.pos, x.rot, weight);
         }
         if (extract && st.prev_time != st.time) {
-            const Vec3 end = root_at(st.time).pos, start = root_at(st.prev_time).pos;
+            const auto current_root = root_at(st.time), previous_root = root_at(st.prev_time);
+            const Vec3 end = current_root.pos, start = previous_root.pos;
             Vec3 delta{end.x - start.x, end.y - start.y, end.z - start.z};
             if (st.looping && st.applied_rate >= 0.0f && st.prev_time > st.time) {
                 const Vec3 last = root_at(st.length).pos, first = root_at(0.0f).pos;
@@ -3528,7 +3552,19 @@ void eval_pose(AnimTreeRuntime::Impl* im, PoseScratch& scratch, int ni, float we
             if (options[0] != 2) comp.x = 0.0f;
             if (options[1] != 2) comp.y = 0.0f;
             if (options[2] != 2) comp.z = 0.0f;
-            acc->add_root(quat_rotate(comp_to_mesh, comp), weight);
+            // TdMove_AnimationPlayback.StartAnimation +10/+36/+62 requests
+            // translation and rotation independently. The AT_Cop canned
+            // branch discards the root pose after extracting its movement.
+            // Keep the delta in the clip's starting frame while the pawn turns.
+            if (turn) {
+                auto yaw = [&](Quat q) {
+                    return rot_from_quat(quat_mul(quat_mul(mesh_to_comp, q), comp_to_mesh)).yaw;
+                };
+                const int previous = yaw(previous_root.rot);
+                im->playback_yaw = int16_t(yaw(current_root.rot) - previous);
+                comp = quat_rotate(quat_from_rot({0, yaw(root_at(0.f).rot) - previous, 0}), comp);
+            }
+            acc->add_root(playback ? comp : quat_rotate(comp_to_mesh, comp), weight);
         }
         // The player DAG can reach the same clip through several masks.
         // Avoid allocating its per-node diagnostic maps in live gameplay.
@@ -3722,6 +3758,7 @@ void build_pose(AnimTreeRuntime::Impl* im) {
     scratch.used = 0;
     if (im->is_me()) scratch.masks.assign(im->nodes.size(), PoseScratch::unused);
     auto& acc = scratch.acquire(mesh.bones.size());
+    im->playback_yaw = 0;
     if (im->tree_root) eval_pose(im, scratch, im->root_index, 1.0f, &acc, 0);
     im->local_pose.resize(mesh.bones.size());
     for (size_t b = 0; b < mesh.bones.size(); ++b) im->local_pose[b] = acc.bone(b, im->reference(b));
@@ -4137,6 +4174,29 @@ void AnimTreeRuntime::tick(float dt) {
         build_pose(impl_);
     }
     process_root_motion(impl_, dt);
+    if (impl_->td_training) {
+        auto& w = *impl_->world;
+        auto* pawn = impl_->owner;
+        if (impl_->playback_yaw && w.get_byte(pawn, "MovementState") == 74) {
+            auto rotation = w.get_rot(pawn, "Rotation");
+            rotation.yaw = int16_t(rotation.yaw + impl_->playback_yaw);
+            w.set_rot(pawn, "Rotation", rotation);
+            w.set_rot(pawn, "DesiredRotation", rotation);
+        }
+        impl_->playback_yaw = 0;
+        // Engine.Pawn.DoKismetAttachment +432/+554 binds the look point
+        // to the spawned sparring partner's Neck. Follow the animated
+        // bone after root motion, just as the placed Matinee actor does.
+        const auto attached = apt::property(pawn, "Attached");
+        for (int i = 0; i < attached.array().num; ++i) {
+            auto* point = attached.element(i).object();
+            if (!w.is_live(point) || !apt::is_a(point, "TdLookAtPoint") ||
+                apt::property(point, "BaseSkelComponent").object() != mesh) continue;
+            BoneXform bone;
+            if (bone_transform(w.get_name(point, "BaseBoneName"), 0, &bone.pos, &bone.rot))
+                w.set_vec(point, "Location", xform_point(bone, w.get_vec(point, "RelativeLocation")));
+        }
+    }
     if (frame_observer()) {
         const int every = trace_every();
         if (every <= 0 || impl_->frame == 1 || impl_->frame % every == 0) {

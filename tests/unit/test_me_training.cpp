@@ -74,10 +74,13 @@ void check_partner_cylinder(World& w, Object* player, Object* partner) {
     }
 }
 
-void combat_from_checkpoint(bool move_partner) {
+enum class CombatRun { Full, Obstructed, FirstPunch };
+
+void combat_from_checkpoint(CombatRun run, int hz = 30) {
     const char* data = std::getenv("ME_SIM_PERF_PACK");
     const char* alc = std::getenv("ME_SIM_PERF_ALC");
     if (!data || !alc) return;
+    const bool move_partner = run == CombatRun::Obstructed;
     AudioScope audio;
     MeRuntime runtime;
     if (!runtime.boot(data, "FRA", [](const auto&) {}, MeRuntime::Use::PrepareWorld))
@@ -103,19 +106,60 @@ void combat_from_checkpoint(bool move_partner) {
     bool render = false;
     int frames = 0;
     PlayerCameraPOV view;
+    // Durations below are in 30 Hz frames. Observe every simulation tick.
+    bool watch_hit = false, watch_exit = false;
+    Object* partner = nullptr;
+    AnimTreeRuntime* tree = nullptr;
+    int lowest_pitch = 0, focus_ticks = 0;
+    float closest = 1.e6f, exit_distance = 0.f;
+    int start_yaw = 0, exit_turn = 0;
+    float focus_error = 0.f;
+    Vec3 start_exit{};
+    int exit_ticks = 0;
     auto step = [&](int count, uint32_t buttons = 0, uint8_t ly = 128,
                     uint8_t lx = 128, uint8_t rx = 128) {
         PadSample pad{};
-        pad.dt = 1.f / 30.f;
+        pad.dt = 1.f / hz;
         pad.buttons = buttons;
         pad.ly = ly;
         pad.lx = lx;
         pad.rx = rx;
-        for (int i = 0; i < count; ++i) {
-            hud.tick((frames + 1) * 1000 / 30 - frames * 1000 / 30);
+        for (int i = 0; i < count * hz / 30; ++i) {
+            hud.tick((frames + 1) * 1000 / hz - frames * 1000 / hz);
             ++frames;
             if (!session.tick_pad(pad)) throw std::runtime_error("SP00 training unexpectedly paused");
             if (!session.player_view(view, error)) throw std::runtime_error(error);
+            if (watch_hit) {
+                lowest_pitch = std::min({lowest_pitch, int(int16_t(view.rotation.pitch)),
+                                         int(int16_t(w.get_rot(player, "Rotation").pitch))});
+                auto* point = w.get_object(player, "CurrentForcedLookAtPoint");
+                if (point && w.get_object(point, "Base") == partner &&
+                    w.get_name(point, "BaseBoneName") == names().make("Neck")) {
+                    ++focus_ticks;
+                    BoneXform neck;
+                    if (!tree->bone_transform(names().make("Neck"), 0, &neck.pos, &neck.rot))
+                        throw std::runtime_error("missing combat Neck");
+                    const auto expected = xform_point(neck, w.get_vec(point, "RelativeLocation"));
+                    const auto actual = w.get_vec(point, "Location");
+                    focus_error = std::max(focus_error, std::hypot(expected.x-actual.x,
+                                           expected.y-actual.y, expected.z-actual.z));
+                }
+            }
+            if (watch_exit && w.get_byte(partner, "MovementState") == 74 &&
+                tree->played_animation(w.get_object(partner, "CustomCannedNode3p")) ==
+                    names().make("combattutorial_c4_tutorialends")) {
+                const auto p = w.get_vec(partner, "Location");
+                const auto f = w.get_vec(game.pawn, "Location");
+                const int yaw = w.get_rot(partner, "Rotation").yaw;
+                if (exit_ticks == 0) {
+                    start_exit = p;
+                    start_yaw = yaw;
+                }
+                ++exit_ticks;
+                exit_turn = int16_t(yaw - start_yaw);
+                closest = std::min(closest, std::hypot(p.x-f.x, p.y-f.y));
+                exit_distance = std::hypot(p.x-start_exit.x, p.y-start_exit.y);
+            }
             if (render) {
                 if (!cast.capture(w)) throw std::runtime_error("SP00 training pose unavailable");
                 const auto telemetry = session.hud_telemetry();
@@ -152,7 +196,7 @@ void combat_from_checkpoint(bool move_partner) {
     CHECK(w.event(game.game, "ReStartCurrentMovementChallenge"));
     step(20);
     auto* ai = controller();
-    auto* partner = w.get_object(ai, "Pawn");
+    partner = w.get_object(ai, "Pawn");
     if (!w.is_live(ai) || !w.is_live(partner))
         throw std::runtime_error("SP00 combat factory did not launch");
     CHECK(w.get_object(partner, "Controller") == ai);
@@ -160,7 +204,7 @@ void combat_from_checkpoint(bool move_partner) {
     CHECK(w.get_float(ai, "EnemyDot") > .9f);
     CHECK(w.get_byte(partner, "MovementState") == 74 && locked());
     auto* node = w.get_object(partner, "CustomCannedNode3p");
-    auto* tree = node ? animtree_runtime_for_object(w, node) : nullptr;
+    tree = node ? animtree_runtime_for_object(w, node) : nullptr;
     if (!tree) throw std::runtime_error("missing combat demonstration tree");
     CHECK(tree->played_animation(node) == names().make("combattutorial_a1punch"));
     auto* clip = tree->custom_sequence(node);
@@ -230,6 +274,26 @@ void combat_from_checkpoint(bool move_partner) {
     for (int i = 0; i < 330 && locked(); ++i) step(1);
     CHECK(challenge() == 24 && !locked() && w.get_byte(partner, "MovementState") == 1);
 
+    auto punch = [&] {
+        // Main_Sequence.SeqAct_AttachToActor_0 follows the A2 crouched idle.
+        watch_hit = true;
+        step(3, MeSquare);
+        CHECK(move() == 17);
+        step(105);
+        watch_hit = false;
+        std::printf("SP00 hit %d Hz pitch=%d focus=%d error=%.3f\n", hz, lowest_pitch, focus_ticks, focus_error);
+        CHECK(focus_error < .1f);
+        CHECK(focus_ticks > hz);
+        CHECK(lowest_pitch > -8192);
+        CHECK(challenge() == 25 && !locked());
+    };
+    if (run == CombatRun::FirstPunch) {
+        step(14, 0, 0);
+        punch();
+        CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
+        return;
+    }
+
     // A punch from the spawn point is short. Retrying must reuse the bot
     // (A != B) and take the second switch output without replaying the demo.
     step(3, MeSquare);
@@ -263,10 +327,7 @@ void combat_from_checkpoint(bool move_partner) {
     // animations must actually touch their target for the course to advance.
     step(14, 0, 0);
     CHECK(combat_idle() != retry_idle);
-    step(3, MeSquare);
-    CHECK(move() == 17);
-    step(105);
-    CHECK(challenge() == 25 && !locked());
+    punch();
     step(8, MeL2, 0);
     step(3, MeL2 | MeSquare, 0);
     CHECK(move() == 63);
@@ -335,7 +396,7 @@ void combat_from_checkpoint(bool move_partner) {
             // The oblique trace crosses a corner of the bounding box.
             // The actual cylinders remain more than 80 units apart.
             const auto location = w.get_vec(game.pawn, "Location");
-            CHECK_NEAR(std::hypot(location.x-initial.x, location.y-initial.y), 125.746f, .02f);
+            CHECK_NEAR(std::hypot(location.x-initial.x, location.y-initial.y), hz == 30 ? 125.746f : 125.899f, .02f);
             CHECK_NEAR(location.z, player_start.z, .01f);
         }
         CHECK(move() == 18 && w.get_byte(partner, "MovementState") == 36);
@@ -540,7 +601,7 @@ void combat_from_checkpoint(bool move_partner) {
         step(30);
         CHECK(w.get_bool(player, "bReactionTime"));
         CHECK_NEAR(w.get_float(w.world_info(), "TimeDilation"), .25f, .001f);
-        CHECK_NEAR(w.get_float(w.world_info(), "DeltaSeconds"), 1.f / 120.f, .0001f);
+        CHECK_NEAR(w.get_float(w.world_info(), "DeltaSeconds"), .25f / hz, .0001f);
         CHECK(w.get_byte(partner, "MovementState") == 17);
         CHECK(hud.state().disarm_window && hud.state().reaction_ratio > 0.f);
         take_weapon(1.f / 120.f);
@@ -549,11 +610,21 @@ void combat_from_checkpoint(bool move_partner) {
         check_snatch_pose();
         step(15);
         check_snatch_pose();
+        // Main_Sequence.SeqAct_TdAIPlayAnimation_9 runs for 12 seconds.
+        // Its last two seconds turn away and travel across the roof.
+        watch_exit = true;
         step(313);
         CHECK(challenge() == 0 && locked());
         CHECK_NEAR(w.get_float(w.world_info(), "TimeDilation"), 1.f, .001f);
         w.kismet()->set_trace(true);
         step(390);
+        std::printf("SP00 exit %d Hz ticks=%d closest=%.2f travel=%.2f turn=%d\n",
+                    hz, exit_ticks, closest, exit_distance, exit_turn);
+        CHECK(exit_ticks > 11 * hz);
+        CHECK(closest > 150.f);
+        CHECK(exit_distance > 350.f);
+        CHECK(exit_turn < -15000 && exit_turn > -16000);
+        CHECK(w.get_bool(partner, "bHidden") && w.get_byte(partner, "MovementState") == 1);
         CHECK(!locked());
         const auto& events = w.kismet()->trace_lines();
         CHECK(std::any_of(events.begin(), events.end(), [](const auto& event) {
@@ -565,10 +636,18 @@ void combat_from_checkpoint(bool move_partner) {
 
 }  // namespace
 
+TEST(me_training_sp00_first_punch_without_retry) {
+    for (int hz : {30, 60}) combat_from_checkpoint(CombatRun::FirstPunch, hz);
+}
+
 TEST(me_training_sp00_combat_from_checkpoint) {
-    combat_from_checkpoint(false);
+    combat_from_checkpoint(CombatRun::Full);
 }
 
 TEST(me_training_sp00_obstructed_rear_disarm) {
-    combat_from_checkpoint(true);
+    combat_from_checkpoint(CombatRun::Obstructed);
+}
+
+TEST(me_training_sp00_combat_from_checkpoint_60hz) {
+    combat_from_checkpoint(CombatRun::Full, 60);
 }

@@ -7,6 +7,7 @@
 #include <string>
 
 #include "core/actor_collision.h"
+#include "core/animtree.h"
 #include "core/me_runtime.h"
 #include "core/me_world.h"
 #include "core/movement.h"
@@ -123,6 +124,20 @@ struct LadderRun {
         play(12);
         check_position(pos(), hold);
         check_position(w.get_vec(pawn, "Velocity"), {});
+    }
+
+    void check_pipe_pose() {
+        CHECK_EQ(w.get_byte(pawn, "LadderType"), 1);
+        const auto expected = names().make(w.get_bool(pawn, "bClimbLeftHand") ?
+                                           "PipeClimbUpLeftHandStill" : "PipeClimbUpRightHandStill");
+        for (auto* field : {"CustomFullBodyNode1p", "CustomFullBodyNode3p"}) {
+            auto* tree = animtree_runtime_for_object(w, w.get_object(pawn, field));
+            if (!tree) throw std::runtime_error("missing climb tree");
+            CHECK(std::any_of(tree->nodes().begin(), tree->nodes().end(), [&](auto* leaf) {
+                return w.get_name(leaf, "AnimSeqName") == expected && w.get_object(leaf, "AnimSeq") &&
+                       tree->node_weight(leaf) > .99f;
+            }));
+        }
     }
 
     void check_rung(Object* move, Vec3 rung) const {
@@ -253,6 +268,7 @@ TEST(me_ladder_sp00_pipe_chain) {
         t.play(20, {}, 21);
         t.play(20);
         t.mounted(pipe);
+        t.check_pipe_pose();
         const float initial = t.pos().z;
         // The short pipe is out of reach from the bottom of the long one.
         t.play(3, stick(128, MeL1, 0));
@@ -263,6 +279,7 @@ TEST(me_ladder_sp00_pipe_chain) {
         CHECK(t.pos().z > initial && t.pos().z < last.z);
         t.play(140, stick(0));
         t.mounted(pipe);
+        t.check_pipe_pose();
         t.check_rung(t.moves[21], last);
         t.check_contact("TdTutorialCheckpoint_89");
         transfer_to_pipe(t, next, false);
