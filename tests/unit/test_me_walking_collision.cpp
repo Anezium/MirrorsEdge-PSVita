@@ -439,13 +439,17 @@ TEST(me_walking_sp00_step_limits_and_headroom) {
         CHECK_NEAR(shape.x, 30, .01);
         CHECK_NEAR(shape.z, 90, .01);
         CHECK_NEAR(step, 35, .01);
-        // The PC recordings use the level's own BlockingVolumes as boxes.
-        // Their brush contacts and their actors both matter to the result.
-        auto add_volume = [&](TestScene& test, const char* name, Vec3 center, Vec3 half) {
+        // The boxes of tapes/sp00_box_steps.tape, at the same place: the PC
+        // run moved the level's own BlockingVolumes. Their brush contacts,
+        // their actors and even the rounding at this height matter.
+        constexpr float ground = 20000.f;
+        auto add_volume = [&](TestScene& test, const char* name, Vec3 lo, Vec3 hi) {
             auto* volume = r.w.linker().find((std::string("Tutorial_p.TheWorld.PersistentLevel.") + name).c_str());
             if (!volume) throw std::runtime_error("missing SP00 blocking volume");
-            test.scene.geometry.add_box(center, half, volume, nullptr, CollisionSource::Brush);
+            test.scene.geometry.add_box({(lo.x + hi.x) / 2, (lo.y + hi.y) / 2, (lo.z + hi.z) / 2},
+                {(hi.x - lo.x) / 2, (hi.y - lo.y) / 2, (hi.z - lo.z) / 2}, volume, nullptr, CollisionSource::Brush);
         };
+        auto add_floor = [&](TestScene& test) { add_volume(test, "BlockingVolume_12", {-700, -1539, ground - 570}, {848, 1539, ground}); };
         // The recorder's `put`: a teleport that forgets the old floor.
         auto put = [&](Vec3 at, Vec3 velocity) {
             pawn_set_slide_base(r.w, pawn, nullptr, {0, 0, 1});
@@ -457,25 +461,25 @@ TEST(me_walking_sp00_step_limits_and_headroom) {
         };
         auto cross = [&](float height, float clearance, bool pass, float z) {
             TestScene test;
-            add_volume(test, "BlockingVolume_12", {0, 0, -20}, {600, 300, 20});
-            add_volume(test, "BlockingVolume_11", {200, 0, height / 2}, {200, 300, height / 2});
+            add_floor(test);
+            add_volume(test, "BlockingVolume_11", {0, -589, ground + height - 602}, {1549, 589, ground + height});
             if (clearance > 0) {
-                const float ceiling = 2 * shape.z + clearance;
-                add_volume(test, "BlockingVolume_18", {0, 0, ceiling + 10}, {300, 300, 10});
+                const float ceiling = ground + 2 * shape.z + clearance;
+                add_volume(test, "BlockingVolume_18", {-130, -388, ceiling}, {190, 388, ceiling + 40});
             }
             test.use();
-            put({-80, 0, shape.z}, {450, 0, 0});
+            put({-80, 0, ground + shape.z}, {450, 0, 0});
             for (int i = 0; i < 12; ++i) {
                 r.w.set_vec(pawn, "Acceleration", {1200, 0, 0});
                 tick_pawn(r.w, pawn, r.dt);
             }
             CHECK(r.walking());
             CHECK(pass ? r.pos().x > 60 : r.pos().x < -20);
-            CHECK_NEAR(r.pos().z, z, .15f);
+            CHECK_NEAR(r.pos().z - ground, z, .15f);
         };
         // PC sp00_box_steps, last tick of step35_phys, step36_phys,
         // step40_phys, step42_phys, low15_phys and low25_phys, less the
-        // floor's 20000. The lifted pawn clears steps of up to 40.
+        // ground's 20000. The lifted pawn clears steps of up to 40.
         cross(step, 0, true, 127.9f);
         cross(step + 1, 0, true, 128.9f);
         cross(40, 0, true, 133.15f);
@@ -489,12 +493,13 @@ TEST(me_walking_sp00_step_limits_and_headroom) {
         cross(48, 0, false, 93.045f);
         for (bool ceiling : {false, true}) {
             TestScene test;
-            add_volume(test, "BlockingVolume_12", {0, 0, -100}, {300, 300, 100});
-            const float start = shape.z - 48.f;
+            add_floor(test);
+            const float start = ground + shape.z - 48.f;
             const float headroom = 6.f;
-            if (ceiling) add_volume(test, "BlockingVolume_18", {0, 0, start + shape.z + headroom + 10}, {300, 300, 10});
+            const float low = start + shape.z + headroom;
+            if (ceiling) add_volume(test, "BlockingVolume_18", {-430, -388, low}, {-110, 388, low + 40});
             test.use();
-            put({0, 0, start}, {});
+            put({-300, 0, start}, {});
             // PC sp00_box_steps deep_phys and deep_low: one lift of
             // 2.15 in 23 ticks, with or without the ceiling.
             for (int i = 0; i < 23; ++i) {
