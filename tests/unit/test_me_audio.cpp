@@ -1270,7 +1270,16 @@ TEST(me_audio_flight_start_elevator_office_share_one_packed_bank) {
         CHECK_EQ(audio.stats().requests, 0);
         // The loose TV spot is imported by the static VO package, not a
         // map overlay. Its resolved fallback key must be in the same plan.
-        CHECK(audio.preload_cue(audio.find_cue(tv)));
+        auto* spot = audio.find_cue(tv);
+        AudioCueInfo captured;
+        CHECK(audio_capture_cue(spot, &captured, [&](AudioNodeInfo& n) {
+            return audio.mixer().has_asset(n.wave_package + "|" + n.wave_object);
+        }));
+        CHECK(std::any_of(captured.nodes.begin(), captured.nodes.end(), [](const auto& n) {
+            return n.wave_package == "A_VO_SP_TVspot" && n.path == n.wave_object &&
+                   n.path == "Single.A_VO_TVspot_Faith_";
+        }));
+        CHECK(audio.preload_cue(spot));
         CHECK_EQ(audio.stats().bank_fallback_reads, 0);
         for (const auto& label : {bed, intro, foot, button, motor, film, kate}) {
             auto* cue = audio.find_cue(label);

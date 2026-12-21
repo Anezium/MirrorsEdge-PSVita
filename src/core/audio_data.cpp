@@ -1227,7 +1227,7 @@ struct LiveCapture {
                 const auto dot = path.find('.');
                 if (!package->summary().is_me() || dot == path.npos) return -1;
                 n.wave_package = path.substr(0, dot);
-                n.wave_object = path.substr(dot + 1);
+                n.path = n.wave_object = path.substr(dot + 1);
                 if (!resolve(n)) return -1;
             }
             ++cue->node_classes[n.cls];

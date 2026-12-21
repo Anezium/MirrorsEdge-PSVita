@@ -324,13 +324,15 @@ uint64_t verify(const fs::path& dir, MeRuntime& runtime, World& world,
 campaign::Levels chapter_maps(const campaign::ChapterSpec& chapter, const std::string& sets) {
     std::set<std::string> selected;
     if (sets == "all") {
-        for (const auto& zone : chapter.zones) selected.insert(zone.begin(), zone.end());
+        // Live streaming can visit sublevels absent from every checkpoint restore set.
+        selected.insert(chapter.sublevels.begin(), chapter.sublevels.end());
     } else {
-        require(!sets.empty() && sets.back() != ',', "expected --sets E0,E2 or all");
+        require(!sets.empty() && sets.back() != ',', "expected --sets E0,E2, J0,J1 or all");
         std::istringstream input(sets);
         for (std::string token; std::getline(input, token, ',');) {
             size_t i = 0;
-            while (i < chapter.zones.size() && token != "E" + std::to_string(i)) ++i;
+            while (i < chapter.zones.size() && token != "E" + std::to_string(i) &&
+                   !(chapter.id == "SP02" && token == "J" + std::to_string(i))) ++i;
             require(i < chapter.zones.size(), "invalid " + chapter.id + " set: " + token);
             selected.insert(chapter.zones[i].begin(), chapter.zones[i].end());
         }
@@ -540,7 +542,7 @@ int main(int argc, char** argv) try {
     if (argc < 3) {
         std::fprintf(stderr, "usage: me_cook_audio <data root> <output root> [--loc <expanded LOC dir>] "
                              "[--lang FRA|INT] ... [--levels <SP01 zone.levels>] [--plain <dir>] "
-                             "[--chapter sp01b|sp02 --sets E0,E2|all] [--format vap|loose] [--rate 24000|native]\n");
+                             "[--chapter sp01b|sp02 --sets E0,E2|J0,J1|all] [--format vap|loose] [--rate 24000|native]\n");
         return 2;
     }
     Options options;
