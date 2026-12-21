@@ -1577,8 +1577,15 @@ void Matinee::play_sounds(Play* play, float time, float prev, bool include_prev)
     if (!audio || time <= prev) return;
     for (auto& lane : play->sounds) {
         auto* track = lane.track;
-        Object* source = play->director ? nullptr : play->groups[lane.group].actor;
-        if (!play->director && (lane.dialogue || !source)) continue;
+        if (lane.dialogue && !play->director) continue;
+        Object* source = nullptr;
+        if (!lane.dialogue && lk_.profile() == GameProfile::MirrorsEdge) {
+            const auto& group = play->groups[lane.group];
+            if (!group.director && group.actor) {
+                if (!world_.is_live(group.actor)) continue;
+                source = group.actor;
+            }
+        }
         if (apt::property(track, "bDisableTrack").flag() ||
             apt::property(track, "bPlayOnReverse").flag()) continue;
         const auto keys = apt::property(track, lane.dialogue ? "FaceFXSeqs" : "Sounds");

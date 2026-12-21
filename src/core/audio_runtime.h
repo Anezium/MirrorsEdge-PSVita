@@ -267,6 +267,7 @@ private:
     uint64_t frame_counter_ = 0;
     AudioRandom rng_;
     friend class AudioRuntime;
+    void move_source(uint32_t instance, const Vec3& location);
     std::shared_ptr<AudioBank> bank_;
     std::shared_ptr<AudioPrefetch> warm_;
     std::map<std::string, const Asset*> assets_;
@@ -361,7 +362,7 @@ public:
     Object* actor_play_sound(Object* actor, Object* cue, const Vec3* location, bool use_location,
                              bool* started);
     void play_ui_sound(Object* cue);
-    // Listener-relative, with the original sound class and pause semantics.
+    // Listener-relative unless a Matinee actor supplies the source.
     uint32_t play_director_cue(Object* cue, float volume, float pitch, Object* source = nullptr);
     void stop_director_cue(uint32_t instance);
     void stop_group(Name group, float fade_seconds);
@@ -452,6 +453,7 @@ private:
         std::string cue_label;
         std::string sound_class;
         bool spatial = false;
+        bool follow_owner = false;
         bool ambient = false;
     };
     struct AmbientCycle {

@@ -1225,22 +1225,24 @@ bool Kismet::activate_input(Object* op, int input_index) {
         return true;
     }
 
-    const bool bink = kismet_class(op->cls).update_kind == KindPlayBink;
+    const auto kind = kismet_class(op->cls).update_kind;
+    const bool bink = kind == KindPlayBink;
+    const bool me = lk_.profile() == GameProfile::MirrorsEdge;
     // Already running latent op: queue the input for after the current run.
     Object* seq = sequence_of(op);
-    const bool stop_delay = input_index == 1 && op->cls == delay_class_ &&
-                            lk_.profile() == GameProfile::MirrorsEdge;
     if (auto it = active_ops_.find(seq); it != active_ops_.end()) {
         for (ActiveOp& a : it->second)
             if (a.op == op) {
-                if (stop_delay) {
-                    a.input = input_index;
+                if (me && kind == KindDelay) {
+                    // v536 UpdateOp 0xe088a0. Pause retains RemainingTime.
+                    // A Start before a pending Stop is consumed wins.
+                    if (input_index != 2 || a.input != 1) a.input = input_index;
                     return true;
                 }
-                // A Stop pulse interrupts the current sound. Queuing this
-                // until Finished can replay the cue when a Matinee ends.
-                if (input_index == 1 && lk_.profile() == GameProfile::MirrorsEdge &&
-                    kismet_class(op->cls).update_kind == KindPlaySound) {
+                // Play re-enters Activated immediately (0xe2830f). It also
+                // supersedes a Stop before the latent update publishes it.
+                if (me && kind == KindPlaySound && input_index <= 1) {
+                    if (input_index == 0) populate_variables(op);
                     td_play_sound_activated(op, input_index);
                     return true;
                 }
@@ -1263,7 +1265,14 @@ bool Kismet::activate_input(Object* op, int input_index) {
             }
     }
 
-    if (stop_delay) return true; // Stop on an idle delay must not start a fresh countdown.
+    if (me && kind == KindDelay && input_index != 0) return true;
+    if (me && kind == KindPlaySound && input_index == 1) {
+        // A tail can outlive the latent action. Silence it without a new
+        // activation or a synthetic Stopped pulse.
+        if (auto* audio = audio_instance(vm_)) audio->kismet_stop_sound(op);
+        world_.set_float(op, "SoundDuration", 0.f);
+        return true;
+    }
     populate_variables(op);
     kset_bool(op, KbActive, true);
     if (Property* ac = kprop(op, KActivateCount))
@@ -1584,67 +1593,23 @@ void Kismet::td_play_sound_activated(Object* op, int input_index) {
         // Stop is edge-triggered. The latent update publishes Stopped on the
         // following sequence update; the Stop input itself has no impulse.
         kset_bool(op, KbStopped, true);
+        world_.set_float(op, "SoundDuration", 0.f);
         if (auto* audio = audio_instance(vm_)) audio->kismet_stop_sound(op);
         return;
     }
 
     Object* cue = kobject(op, KPlaySound);
-    float duration = kfloat(op, KSoundDuration);
-    if (duration <= 0.f && cue) duration = kfloat(cue, KDuration);
-    duration += kfloat(op, KExtraDelay);
-    if (duration < 0.f) duration = 0.f;
-    if (uint8_t* a = kaddr(op, KSoundDuration)) std::memcpy(a, &duration, 4);
+    // Both v536 actions rebuild their clock from the cue on each Play
+    // (0xe28112 and 0x125c520). SoundDuration is only the countdown.
+    auto* audio = audio_instance(vm_);
+    float duration = cue ? kfloat(cue, KDuration) : 0.f;
+    if (cue && duration <= 0.f && audio) duration = audio->cue_duration(cue);
+    auto* info = world_.world_info();
+    const float dilation = info ? world_.get_float(info, "TimeDilation") : 1.f;
+    duration = (duration + kfloat(op, KExtraDelay)) * dilation;
+    world_.set_float(op, "SoundDuration", std::max(0.f, duration));
     kset_bool(op, KbStopped, false);
-    if (AudioRuntime* audio = audio_instance(vm_)) {
-        Object* sound_op = op;
-        Object* carrier = nullptr;
-        // TdPlaySoundOnRandomAI chooses one of its linked AI speakers. The
-        // cooked Targets array is not permuted: copy the base sound action to
-        // a short-lived carrier whose first target is the deterministic pick.
-        if (op->cls && op->cls->path() == "TdGame.SeqAct_TdPlaySoundOnRandomAI") {
-            if (Property* targets = kprop(op, KTargets); targets && targets->pk == PropKind::Array) {
-                if (auto* arr = reinterpret_cast<ScriptArray*>(kaddr(op, KTargets));
-                    arr && arr->data && arr->num > 1 && stride_of(targets) == int32_t(sizeof(Object*))) {
-                    auto** objects = static_cast<Object**>(arr->data);
-                    const int32_t count = std::max(0, kint(op, KActivateCount) - 1);
-                    Object* chosen = objects[count % arr->num];
-                    if (chosen) {
-                        if (Class* play_class = lk_.find_class("Engine.SeqAct_PlaySound")) {
-                            const std::string carrier_name = "TdRandomAISound_" + std::to_string(frame_) + "_" +
-                                                             std::to_string(std::max(0, kint(op, KActivateCount)));
-                            carrier = vm_.new_object(play_class, op, names().make(carrier_name));
-                        }
-                        if (carrier && carrier->props) {
-                            auto copy_scalar = [&](KFieldId field) {
-                                Property* src = kprop(op, field);
-                                Property* dst = kprop(carrier, field);
-                                if (!src || !dst || src->pk != dst->pk) return;
-                                prop_copy(dst, carrier->props + dst->offset, op->props + src->offset);
-                            };
-                            copy_scalar(KPlaySound);
-                            copy_scalar(KExtraDelay);
-                            copy_scalar(KSoundDuration);
-                            for (const char* name : {"VolumeMultiplier", "PitchMultiplier"}) {
-                                Property* src = world_.prop_of(op, name);
-                                Property* dst = world_.prop_of(carrier, name);
-                                if (src && dst && src->pk == dst->pk)
-                                    prop_copy(dst, carrier->props + dst->offset, op->props + src->offset);
-                            }
-                            if (Property* dst_targets = kprop(carrier, KTargets);
-                                dst_targets && dst_targets->pk == PropKind::Array &&
-                                stride_of(dst_targets) == int32_t(sizeof(Object*))) {
-                                auto* dst_arr = reinterpret_cast<ScriptArray*>(carrier->props + dst_targets->offset);
-                                array_resize(*dst_arr, 1, sizeof(Object*));
-                                std::memcpy(dst_arr->data, &chosen, sizeof chosen);
-                            }
-                            sound_op = carrier;
-                        }
-                    }
-                }
-            }
-        }
-        audio->kismet_play_sound(sound_op);
-    }
+    if (audio) audio->kismet_play_sound(op);
     if (!cue) {
         stop(op, "no SoundCue; Out and Finished fire at once");
         log_once("kismet-nosound:" + op->path(),
@@ -2952,11 +2917,12 @@ void Kismet::run_native_update(Object* op, int input, float dt, bool* finished, 
     }
     switch (kismet_class(op->cls).update_kind) {
     case KindDelay: {
-        if (input == 1 && lk_.profile() == GameProfile::MirrorsEdge) {
-            kset_bool(op, KbDelayActive, false);
-            *produced_output = fire_output(op, 1);
-            *finished = true;
-            break;
+        if (lk_.profile() == GameProfile::MirrorsEdge) {
+            kset_bool(op, KbDelayActive, input == 0);
+            if (input != 0) {
+                *finished = input == 1;
+                break;
+            }
         }
         if (!kbool(op, KbDelayActive)) {
             *finished = true;
