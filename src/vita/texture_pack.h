@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+#include <unordered_map>
 
 namespace amr::vita {
 
@@ -18,6 +19,10 @@ struct PackedTexture {
 struct TextureSpan {
     uint64_t identity = 0;
     uint32_t offset = 0, stored = 0, bytes = 0, blocks = 0;
+
+    bool reusable(uint64_t id, size_t size) const {
+        return bytes && identity == id && bytes == size;
+    }
 };
 
 struct TextureBlock {
@@ -34,6 +39,14 @@ struct TexturePack {
     TextureSpan spans[2]{};
     std::vector<TextureBlock> blocks;
     uint64_t names = 0;
+    uint64_t index_checksum = 0;
+
+    // Legacy scenes keep the pack with their loose files. Shared catalogs
+    // use a separate pack and generation binding beside each VSC.
+    static std::string scene_path(const std::string& vsc);
+    bool matches_sources(const std::vector<std::string>& textures,
+                         const std::unordered_map<std::string, size_t>& sizes) const;
+    bool current_generation(const std::string& pack_path, const std::string& catalog) const;
 
     static uint64_t names_key(const std::vector<std::string>& names);
     static uint64_t key(const void* data, size_t size);
@@ -46,6 +59,7 @@ struct TexturePack {
                 const void* prefetched, size_t available, std::string& error) const;
 
 #ifndef __vita__
+    static bool write_generation(const std::string& path, uint64_t generation, uint64_t index);
     // Host-only writer. The two spans must already be in GXM layout.
     bool write(const std::string& path, const std::vector<uint8_t> (&payload)[2],
                std::string& error) const;

@@ -30,6 +30,7 @@
 #include "vita/me_sp01_vita.h"
 #include "vita/render.h"
 #include "vita/scene_texture_stream.h"
+#include "vita/texture_pack.h"
 #include "vita/scene_prefetch.h"
 #include "vita/frame_pipeline.h"
 #include "vita/scene_app.h"
@@ -410,9 +411,8 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter, b
     if (!first_view_pending) {
         options.me_geometry = initial.join(file, "boot", startup_path);
         options.me_prefetch_geometry = [&] { next.start(file, next_path, false); };
-        const auto next_dir = session.zone_texture_dir(2);
-        if (!next_dir.empty() && next_dir != options.texture_dir)
-            options.me_next_textures = next_dir + "/textures.vtp";
+        if (!next_path.empty() && next_path != startup_path)
+            options.me_next_textures = amr::vita::TexturePack::scene_path(next_path);
     }
     options.me_exit_action = exit_action;
     options.far_clip = 1000000.f;
@@ -441,6 +441,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter, b
                 profile.current_chapter = chapter;
                 profile.last_checkpoint_name.clear();
             }
+            textures.pack_path = amr::vita::TexturePack::scene_path(options.scene_path);
             scene_log = file;
             rc = amr::vita::run_scene_app(options, render_log, nullptr);
             scene_log = nullptr;

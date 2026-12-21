@@ -17,6 +17,9 @@ public:
     SceneTextureStream& operator=(const SceneTextureStream&) = delete;
     ~SceneTextureStream();
 
+    // Set by the chapter before creating each scene renderer.
+    std::string pack_path;
+
     // Start from the first zone once gameplay resources have been allocated.
     // Leaving early only waits for the current I/O slice.
     bool start(const std::string& path);

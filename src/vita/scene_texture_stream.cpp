@@ -102,7 +102,7 @@ void SceneTextureStream::retain(SceUID block, uint64_t identity, size_t bytes) {
 SceUID SceneTextureStream::take(const TextureSpan& part) {
     const SceUID block = shared_;
     shared_ = -1;
-    if (block < 0 || (shared_identity_ == part.identity && shared_bytes_ == part.bytes)) return block;
+    if (block < 0 || part.reusable(shared_identity_, shared_bytes_)) return block;
     sceKernelFreeMemBlock(block);
     return -1;
 }
