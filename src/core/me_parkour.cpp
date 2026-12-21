@@ -678,6 +678,7 @@ bool move_actor_delta(World& w, Object* actor, Vec3 delta, const Rot3* rotation 
         w.set_rot(actor, "Rotation", *rotation);
         return true;
     }
+    if (actor->is_a(w.pawn_class()) && collision_world()) return me_move_pawn(w, actor, delta);
     const auto pos = w.get_vec(actor, "Location");
     Vec3 end{pos.x + delta.x, pos.y + delta.y, pos.z + delta.z};
     auto* cylinder = cylinder_of(w, actor);
@@ -2306,7 +2307,7 @@ void find_ledge_in_front(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     const float x = UeMath::get().cos_u(yaw), y = UeMath::get().sin_u(yaw);
     const Vec3 end{start.x + distance * x, start.y + distance * y, start.z};
     Lip lip{};
-    const uint32_t found = trace_lip(w, pawn, start, end, extent, lip);
+    const uint32_t found = query_ledge(w, pawn, start, end, extent, false, lip);
     if (found) {
         std::memcpy(location, &lip.edge, sizeof(Vec3));
         std::memcpy(ledge_normal, &lip.up, sizeof(Vec3));

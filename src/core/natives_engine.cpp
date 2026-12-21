@@ -548,7 +548,6 @@ void n_SetCollisionSize(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (Object* comp = get_obj_ref(w, self, "CollisionComponent")) {
         set_float_on(comp, "CollisionHeight", height);
         set_float_on(comp, "CollisionRadius", radius);
-        if (vm.me_state && self->is_a(w.pawn_class())) w.set_bool(self, "bForceFloorCheck", true);
     }
     log_once(vm, "Engine.Actor.SetCollisionSize",
              "the cylinder primitives serve movement and touch as boxes (actor_collision.cpp), "

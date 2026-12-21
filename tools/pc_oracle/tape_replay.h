@@ -91,6 +91,7 @@ struct TapeReplay {
     bool write_pose = false;
     std::function<void(const char* label, int index, float forward, float strafe, Vec3 before)> sample;
     unsigned frame = 0;
+    uint32_t held = 0;  // MeButton bits
     Vec3 anchor{};
     std::unique_ptr<TapeBoxes> boxes{};
     static constexpr float dt = 1.f / 30;
@@ -104,6 +105,7 @@ struct TapeReplay {
         pad.dt = dt;
         pad.lx = stick(strafe);
         pad.ly = stick(-forward);
+        pad.buttons = held;
         const Vec3 pre = vec("Location");
         hud.tick(33);
         if (!session.tick_pad(pad)) throw std::runtime_error("tape replay paused");
@@ -186,6 +188,11 @@ struct TapeReplay {
             stop_at({s.at(0), s.at(1), s.at(2)});
         } else if (s.op == "vel") {
             w.set_vec(game.pawn, "Velocity", {s.at(0), s.at(1), s.at(2)});
+        } else if (s.op == "press" || s.op == "release") {
+            // The keys the recorder sends: LeftShoulder, LeftTrigger, RightShoulder.
+            const uint32_t button = s.label == "jump" ? MeL1 : s.label == "crouch" ? MeL2 : s.label == "turn" ? MeR1 : 0;
+            if (!button) throw std::runtime_error("unknown button " + s.label);
+            held = s.op == "press" ? held | button : held & ~button;
         } else if (s.op == "setf") {
             w.set_float(game.pawn, s.label.c_str(), s.at(0));
         } else if (s.op == "setb") {

@@ -170,6 +170,10 @@ Vec3 retail_step_project(Vec3 delta, Vec3 normal, float time);
 // Event portion of a retail swept move, after the clipped location commit.
 void retail_move_notify_blocking_hit(World&, Object* mover, const SweepHit&);
 float retail_step_pullback(float distance, bool accurate);
+
+// Engine.Actor.Move on a pawn: the same MoveActor as the walking code, with
+// its contact pull-back and base offset. False if the pawn did not move.
+bool me_move_pawn(World& w, Object* pawn, Vec3 delta);
 constexpr float retail_step_height(float max_step) { return max_step + 2.f; }
 
 // Shared by the PC landing check and the delayed SlideOffLedge script.

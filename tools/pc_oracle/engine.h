@@ -16,6 +16,8 @@ constexpr uint32_t kObjects = 0x0204a344, kNames = 0x0204e7d8;
 constexpr uint32_t kEngineTickSlot = 0x01ced120 + 0x114;  // UTdGameEngine::Tick
 constexpr uint32_t kWorld = 0x01ffbca4, kFarMoveActor = 0x00c15290, kExecSetLocation = 0x00ad6e70;
 constexpr int kProcessEvent = 61, kPerformPhysics = 121, kPhysFalling = 126, kPhysWalking = 127, kStepUp = 132;
+constexpr int kInputKey = 71;                         // UInput::InputKey slot
+constexpr uint32_t kPlayerInputKey = 0x00c1c3c0;      // UPlayerInput::InputKey
 
 template<class T> T& at(Obj* o, int offset) { return *reinterpret_cast<T*>(o + offset); }
 
@@ -25,6 +27,7 @@ struct Reflection {
     int next = 0, super = 0, children = 0, offset = 0, mask = 0;
     bool measure();
     std::string text(Name n) const;
+    Name find_name(const char* text) const;  // index -1 when absent
     std::string name_of(Obj* o) const;
     std::string path_of(Obj* o) const;
     bool is_a(Obj* o, const char* class_name) const;

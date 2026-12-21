@@ -49,7 +49,38 @@ The retail game throws its command line away. The recorder puts ours back where
 - **Random seed:** `srand` always gets 1.
 - **Sample:** taken when `UTdGameEngine::Tick` returns.
 
-The tape format is described at the top of `tapes/sp00_stairs.tape`. Keep a pad
+## Tapes
+
+| Tape | Content | Starts |
+| --- | --- | --- |
+| `sp00_stairs`, `sp00_stairs_pad` | The staircase, field and pad input | `*_exact`, `forward*`, `reverse`, `offcentre` follow a teleport to the resting pose |
+| `sp00_rest_starts` | Walks out of the settle | Natural |
+| `sp00_natural` | Railings, plank drop, scaffold, crouch | Natural, except `bevel_idle`, `sunk`, `clear_land`, `crouch_land` and `clear_hard`, which follow a `put` |
+| `sp00_box_natural` | Step heights and headroom on moved boxes | `step*_rest` and `low*_rest` are natural; `deep`, `deep_low`, `gone_settle` follow a `put`, `deep_raw` a `raw` |
+| `sp00_buttons` | Crouch, jump, 180 turn, slide, vault | Natural |
+| `sp00_walk_cases`, `sp00_box_steps` | The exact poses of the unit test | For analysis: many begin in a wall or in exact contact |
+
+A natural segment follows a settle with no teleport in between. Judge movement
+from rest on those only.
+
+The basic ops are described at the top of `tapes/sp00_stairs.tape`. The others:
+
+| Op | Effect |
+| --- | --- |
+| `put - x y z [yaw]` | `FarMoveActor` without the encroachment test; clears `Base` |
+| `raw - x y z [yaw]` | Writes `Location` only; `Base` and `Floor` stay |
+| `vel - x y z` | Writes `Velocity` |
+| `setf <float> v`, `setb <bool> 0/1` | Writes a pawn property |
+| `until <label> max forward strafe state` | Ticks until `MovementState` is `state` |
+| `press`, `release` `jump`, `crouch` or `turn` | Sends LeftShoulder, LeftTrigger or RightShoulder to `UPlayerInput::InputKey`; the game's bindings do the rest |
+| `box <actor> x y z [bounds]` | Moves a `BlockingVolume` and checks its bounds |
+| `hide <actor>` or `hide base`, then `1` or `0` | Takes its component out of collision, or puts it back |
+| `phys <label> count ax ay az` | Calls `performPhysics` alone |
+
+A pawn that dies is replaced, and the recorder stops with exit code 82. Put
+deadly falls last and keep them short.
+
+Keep a pad
 segment last: the pawn stopped ticking shortly after one, for a reason that was
 not established.
 
@@ -65,8 +96,7 @@ for the collision tests, then replay the same tape:
 writes `Location` directly, as the unit test harness does.
 
 A teleport is not a neutral start: on PC it clears `Base` and sets `Floor` to
-(0,0,1). `sp00_rest_starts.tape` walks straight out of the settle, so use it to
-judge movement from rest.
+(0,0,1). See the last column of the tape table.
 
 ## Compare
 

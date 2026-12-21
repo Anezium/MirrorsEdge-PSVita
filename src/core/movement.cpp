@@ -3256,6 +3256,14 @@ bool predict_jump_landing(World& world, Object* pawn, Object* move, float dt) {
 
 void alice_lockon_walking_tail(World& w, Object* pawn) { lockon_walking_tail(w, pawn); }
 
+bool me_move_pawn(World& w, Object* pawn, Vec3 delta) {
+    TdPhysics td{w, pawn, pawn_shape(w, pawn), g_pawn_info[pawn]};
+    const auto start = td.loc();
+    td.move(delta);
+    const auto end = td.loc();
+    return end.x != start.x || end.y != start.y || end.z != start.z;
+}
+
 void me_advance_coil(World& w, Object* pawn, Object* move, float dt) {
     // TdMove_Coil::PrePerformPhysics (0x0120bf70). Consume a full step
     // even on the last tick or under a ceiling. Falling still integrates
