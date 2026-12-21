@@ -10,6 +10,7 @@
 #   vel    - x y z                write Velocity
 #   setf   <pawn float> value     write a float property
 #   setb   <pawn bool> 0|1        write a flag
+#   press|release  jump|crouch|turn   key event before the next tick
 #   until  <label> max forward strafe state     ticks until MovementState is state
 ready  boot 900 30
 allow  -
@@ -77,6 +78,18 @@ put    - -381.5 -7886 5514 0
 vel    - 410 0 -1200
 setf   EnterFallingHeight 5876
 ticks  clear_land 18 1 0
+# Crouch pressed two ticks after that landing, like the test's Crouching case.
+place  - -940 -7886 5970 0
+ticks  crouch_settle 60 0 0
+until  crouch_run 60 1 0 2
+put    - -381.5 -7886 5514 0
+vel    - 410 0 -1200
+setf   EnterFallingHeight 5876
+ticks  crouch_land 2 1 0
+press  crouch
+ticks  crouch_held 6 1 0
+release crouch
+ticks  crouch_off 9 1 0
 
 # The poses above as the unit test writes them.
 place  - 2814.336 -7770 5900 16384

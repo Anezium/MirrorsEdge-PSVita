@@ -19,6 +19,10 @@ std::string Reflection::text(Name n) const {
     if (n.number) s += "_" + std::to_string(n.number - 1);
     return s;
 }
+Name Reflection::find_name(const char* want) const {
+    for (int i = 0; i < reinterpret_cast<TArrayRaw*>(kNames)->num; ++i) if (text({i, 0}) == want) return {i, 0};
+    return {-1, 0};
+}
 std::string Reflection::name_of(Obj* o) const { return o ? text(at<Name>(o, name)) : "None"; }
 std::string Reflection::path_of(Obj* o) const {
     if (!o) return "None";
