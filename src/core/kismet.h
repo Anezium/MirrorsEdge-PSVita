@@ -223,6 +223,7 @@ private:
         bool move_signalled = false;
     };
 
+    void tick_sequences(float dt);
     void bind();
     void discover(const std::vector<std::string>& packages);
     struct CheckpointDescriptor {
@@ -343,7 +344,6 @@ private:
     bool flush_requested_ = false;
     bool flushing_ = false;
     Class* td_used_class_ = nullptr;
-    Class* td_touch_class_ = nullptr;
     Class* into_cutscene_class_ = nullptr;
     Class* touch_class_ = nullptr;
     Class* controller_class_ = nullptr;

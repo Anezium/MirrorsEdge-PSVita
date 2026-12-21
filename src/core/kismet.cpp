@@ -404,7 +404,9 @@ void kset_object(Object* o, KFieldId field, Object* v) {
 
 // The package name a LevelStreaming object loads.
 std::string level_package_name(Object* level) {
-    return level ? names().str(kname(level, KPackageName)) : std::string();
+    if (!level) return {};
+    const Name n = kname(level, KPackageName);
+    return n.none() ? std::string() : names().str(n);
 }
 
 // The "Levels" array of SeqAct_MultiLevelStreaming is an array of
@@ -432,7 +434,7 @@ std::vector<std::string> combo_level_names(Object* op, KFieldId prop_name) {
                 if (np->pk == PropKind::Name) {
                     Name n;
                     std::memcpy(&n, e + np->offset, sizeof n);
-                    name = names().str(n);
+                    if (!n.none()) name = names().str(n);
                 }
             }
         } else if (inner->pk == PropKind::Object) {
@@ -607,7 +609,6 @@ void Kismet::bind() {
     interp_class_ = lk_.find_class("Engine.SeqAct_Interp");
     if (lk_.profile() == GameProfile::MirrorsEdge) {
         td_used_class_ = lk_.find_class("TdGame.SeqEvent_TdUsed");
-        td_touch_class_ = lk_.find_class("TdGame.SeqEvent_TdTouch");
         into_cutscene_class_ = lk_.find_class("TdGame.SeqAct_TdIntoCutscene");
     }
     touch_class_ = lk_.find_class("Engine.SeqEvent_Touch");
@@ -1864,7 +1865,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         return;
     }
     if (cls == "TdGame.SeqAct_TdCameraFOV") {
-        auto targets = target_objs(op);
+        auto targets = linked_object_values(op, "Target");
         Object* pawn = targets.empty() ? nullptr : targets.front();
         // 0125a16c casts to TdPlayerController before reading myPawn (+624).
         if (has_class(pawn, lk_.find_class("TdGame.TdPlayerController")))
@@ -3328,9 +3329,21 @@ void Kismet::flush_level_streaming() {
 void Kismet::tick(float dt) {
     if (tutorial_standin_) tick_gfx();
     if (!initialized_) return;
-    ticking_ = true;
     const uint64_t find0 = perf::rows[perf::kFindProp].calls;
     const uint64_t name0 = perf::rows[perf::kNameMake].calls;
+    {
+        struct Restore { bool& flag; bool prior; ~Restore() { flag = prior; } } restore{ticking_, ticking_};
+        ticking_ = true;
+        tick_sequences(dt);
+    }
+    if (flush_requested_) flush_level_streaming();
+    if (perf::on) {
+        perf::rows[perf::kKismetFind].calls += perf::rows[perf::kFindProp].calls - find0;
+        perf::rows[perf::kKismetName].calls += perf::rows[perf::kNameMake].calls - name0;
+    }
+}
+
+void Kismet::tick_sequences(float dt) {
     ++frame_;
     for (size_t i = 0; i < delayed_inputs_.size();) {
         auto& pending = delayed_inputs_[i];
@@ -3467,12 +3480,6 @@ void Kismet::tick(float dt) {
             (void)produced;
             ++i;
         }
-    }
-    ticking_ = false;
-    if (flush_requested_) flush_level_streaming();
-    if (perf::on) {
-        perf::rows[perf::kKismetFind].calls += perf::rows[perf::kFindProp].calls - find0;
-        perf::rows[perf::kKismetName].calls += perf::rows[perf::kNameMake].calls - name0;
     }
 }
 
@@ -4378,15 +4385,7 @@ bool Kismet::deliver_event(Object* ev, Object* originator, Object* instigator,
     return true;
 }
 
-// The prologue and tutorial also feed synthetic contact notifications into
-// Kismet (e.g. the stationary Pt2 checkpoint handoff). Keep their established
-// trigger contract while enabling Flight's script and contact list together.
-static bool flight_touch_world(World& w) {
-    auto* info = w.world_info();
-    return info && info->package && info->package->name() == "Escape_p";
-}
-
-static Object* td_touch_instigator(World& w, Object* ev, Object* actor) {
+static Object* touch_instigator(World& w, Object* ev, Object* actor) {
     // Cast at 00e09a60 resolves Engine.Projectile (literal 01c23a72).
     if (w.get_bool(ev, "bUseInstigator") && has_class(actor, w.linker().find_class("Engine.Projectile"))) {
         if (auto* owner = w.get_object(actor, "Instigator")) return owner;
@@ -4397,9 +4396,11 @@ static Object* td_touch_instigator(World& w, Object* ev, Object* actor) {
 bool Kismet::touch_check(Object* ev, Object* originator, Object* instigator, bool begin,
                          bool test) {
     if (!ev || !ev->props || !touch_class_ || !ev->is_a(touch_class_)) return false;
-    const bool td = td_touch_class_ && ev->cls == td_touch_class_ && flight_touch_world(world_);
-    if (td) {
-        instigator = td_touch_instigator(world_, ev, instigator);
+    const bool me = lk_.profile() == GameProfile::MirrorsEdge;
+    if (me) {
+        // 00e082b5 gates both directions, including test-only queries.
+        if (!kbool(ev, KbEnabled)) return false;
+        instigator = touch_instigator(world_, ev, instigator);
         int32_t stride = 0;
         auto* list = object_array_field(ev, "TouchedList", nullptr, &stride);
         const bool inside = object_array_contains(list, stride, instigator);
@@ -4407,12 +4408,12 @@ bool Kismet::touch_check(Object* ev, Object* originator, Object* instigator, boo
         if (begin && !kbool(ev, KbAllowDeadPawns) && instigator->is_a(world_.pawn_class()) &&
             int_at(kprop(instigator, KHealth), instigator->props) <= 0) return false;
     }
-    if (!td && kbool(ev, KbPlayerOnly) && !actor_is_player_owned(world_, instigator)) {
+    if (!me && kbool(ev, KbPlayerOnly) && !actor_is_player_owned(world_, instigator)) {
         trace("f" + std::to_string(frame_) + " touch " + op_label(ev) +
               " rejected: instigator is not player-owned");
         return false;
     }
-    if (!td && !kbool(ev, KbAllowDeadPawns) && instigator) {
+    if (!me && !kbool(ev, KbAllowDeadPawns) && instigator) {
         Property* hp = kprop(instigator, KHealth);
         if (hp && hp->pk == PropKind::Float) {
             float health = 0.f;
@@ -4455,7 +4456,7 @@ bool Kismet::touch_check(Object* ev, Object* originator, Object* instigator, boo
     for (Object* cls : ignored)
         if (instigator && cls->kind == ObjKind::Class && instigator->is_a(static_cast<Class*>(cls)))
             return false;
-    if (td) {
+    if (me) {
         // 00e0aae0 temporarily clears player-only and ActivationTime for the
         // exit gate. Restore both before dispatch, including on a test query.
         const bool player_only = kbool(ev, KbPlayerOnly);
@@ -4470,18 +4471,9 @@ bool Kismet::touch_check(Object* ev, Object* originator, Object* instigator, boo
             float_put(kprop(ev, KActivationTime), ev->props, last);
         }
         if (!accepted || test) return accepted;
-        // The native test-only path (00e0aa42) returns after the proximity
-        // checks. Apply the cooked velocity predicate on actual entry only.
-        if (begin) {
-            bool allowed = false;
-            world_.event_parms(ev, "ShouldActivate", [&](Function* fn, uint8_t* p) {
-                if (auto* arg = prop_of(fn, "InOriginator")) put_object(p + arg->offset, originator);
-                if (auto* arg = prop_of(fn, "InInstigator")) put_object(p + arg->offset, instigator);
-            }, [&](Function* fn, const uint8_t* p) {
-                if (fn->return_prop) allowed = bool_get(fn->return_prop, p + fn->return_prop->offset);
-            });
-            if (!allowed) return false;
-        }
+        // Both PC touch classes dispatch the five-argument ActivateEvent
+        // (+18c). The separate TdTouch +198 slot calling ShouldActivate
+        // is not on this path, even for an initial stationary overlap.
         const std::vector<int> links{begin ? 0 : 1};
         if (!deliver_event(ev, originator, instigator, &links)) return false;
         if (begin) object_array_add_unique(ev, "TouchedList", instigator);
@@ -5429,10 +5421,9 @@ void n_CheckTouchActivate(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     auto& k = K(vm, f);
     // Script may ask about actors outside the collision pass. Engine contact
     // notifications already have their overlap established by actor_collision.
-    if (vm.linker().profile() == GameProfile::MirrorsEdge && self && self->cls &&
-        self->cls->path() == "TdGame.SeqEvent_TdTouch" && flight_touch_world(*vm.world) &&
+    if (vm.linker().profile() == GameProfile::MirrorsEdge && self &&
         vm.world->get_bool(self, "bForceOverlapping")) {
-        auto* actor = td_touch_instigator(*vm.world, self, instigator);
+        auto* actor = touch_instigator(*vm.world, self, instigator);
         if (!actor || !originator ||
             !shapes_overlap(actor_shape(*vm.world, actor), actor_shape(*vm.world, originator))) {
             if (r) put_bool(r, false);

@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "core/actor_collision.h"
 #include "core/animtree.h"
 #include "core/kismet.h"
 #include "core/me_ai.h"
@@ -1493,6 +1494,39 @@ void flight_world(int zone, const std::function<void(sp01::Session&, const GameS
 }
 }  // namespace
 
+TEST(me_sp01_kismet_ai_edge_stationary_touch) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_SP01_STAGE");
+    if (!data || !stage) return;
+    const std::string root(stage);
+    const auto levels = sp01::read_levels(root + "/zone0.levels");
+    MeRuntime rt;
+    sp01::boot(rt, data, root + "/plain", levels, "FRA");
+    sp01::Session session(rt);
+    session.prepare(levels, root);
+    auto game = session.start();
+    if (!game.error.empty()) throw std::runtime_error(game.error);
+    auto& w = session.scene.world;
+    auto& k = *w.kismet();
+    auto* touch = flight_export(w, "Edge_LookAt", 66);
+    auto* volume = w.get_object(touch, "Originator");
+    CHECK(touch->cls == w.linker().find_class("TdGame.SeqEvent_TdTouch"));
+    CHECK(volume == flight_export(w, "Edge_LookAt", 81));
+    w.set_float(touch, "ReTriggerDelay", 0);
+    w.set_float(game.pawn, "VelocityMagnitude", 0);
+    w.set_vec(game.pawn, "Velocity", {});
+    w.set_vec(game.pawn, "Location", actor_shape(w, volume).location);
+    CHECK(shapes_overlap(actor_shape(w, game.pawn), actor_shape(w, volume)));
+    k.notify_touch(volume, game.pawn, true);
+    CHECK(impulse(touch, 0));
+    CHECK(apt::property(touch, "TouchedList").element(0).object() == game.pawn);
+    k.notify_touch(volume, game.pawn, false);
+    CHECK(impulse(touch, 1));
+    CHECK_EQ(apt::property(touch, "TouchedList").array().num, 0);
+    CHECK(w.event_errors().empty());
+    CHECK(rt.vm->missing_natives().empty());
+}
+
 TEST(me_sp01_kismet_ai_flight_intro) {
     flight_world(0, [](sp01::Session& session, const GameStartup& game) {
         auto& w = session.scene.world;
@@ -1569,17 +1603,55 @@ TEST(me_sp01_kismet_ai_flight_intro) {
         CHECK(stream.level_visible("Escape_Intro_Aud"));
         CHECK(!flight_bool(w, pc, "IsLoadingLevel"));
 
+        // Only the first combo has a usable descriptor. None must never
+        // become a literal package request, including in the latent update.
+        auto* multi = w.new_subobject(w.linker().find_class("Engine.SeqAct_MultiLevelStreaming"), persistent(1564));
+        w.set_object(multi, "ParentSequence", persistent(1564));
+        auto* levels = w.prop_of(multi, "Levels");
+        auto& rows = *reinterpret_cast<ScriptArray*>(multi->props + levels->offset);
+        const int stride = prop_element_stride(prop_inner(levels));
+        array_resize(rows, 3, stride);
+        auto descriptors = apt::property(w.world_info(), "StreamingLevels");
+        Object* level = nullptr;
+        for (int i = 0; i < descriptors.array().num; ++i) {
+            auto* candidate = descriptors.element(i).object();
+            if (candidate && w.get_name(candidate, "PackageName") == names().make("Escape_Intro_Aud"))
+                level = candidate;
+        }
+        if (!level) throw std::runtime_error("missing streaming descriptor");
+        auto* unnamed = w.new_subobject(level->cls, w.world_info());
+        w.set_name(unnamed, "PackageName", {});
+        auto combos = apt::property(multi, "Levels");
+        int row = 0;
+        for (Object* descriptor : {level, unnamed, static_cast<Object*>(nullptr)}) {
+            auto combo = combos.element(row++);
+            CHECK(combo.field("LevelName").as<Name>(PropKind::Name).none());
+            std::memcpy(const_cast<uint8_t*>(combo.field("Level").data), &descriptor, sizeof descriptor);
+        }
+        CHECK(stream.release_request("Escape_Intro_Aud"));
+        const int requests = stream.stats().requests;
+        CHECK(k.activate_input(multi, 0));
+        CHECK_EQ(stream.stats().requests, requests + 1);
+        const auto* audio = stream.state().find("Escape_Intro_Aud");
+        CHECK(audio && audio->kismet_load);
+        k.tick(1.f / 30);
+        CHECK(w.get_bool(multi, "bStatusIsOk"));
+        CHECK(impulse(multi, 0));
+
         // #2027 is a one-shot. Make it repeatable for the enter/leave pair.
         auto* touch = intro(2027);
         auto* trigger = w.get_object(touch, "Originator");
         flight_int(touch, "MaxTriggerCount", 0);
         w.set_float(touch, "ReTriggerDelay", 0);
         w.set_float(touch, "Momentum", 20.f);
-        w.set_float(pawn, "VelocityMagnitude", 20.f);
-        // A native eligibility query does not invoke the entry script.
-        CHECK(k.touch_check(touch, trigger, pawn, true, true));
+        // The native touch path does not call TdTouch.ShouldActivate.
+        w.set_float(pawn, "VelocityMagnitude", 0);
+        w.set_vec(pawn, "Velocity", {});
+        w.set_bool(touch, "bEnabled", false);
+        CHECK(!k.touch_check(touch, trigger, pawn, true, true));
         CHECK(!k.touch_check(touch, trigger, pawn, true));
-        w.set_float(pawn, "VelocityMagnitude", 21.f);
+        CHECK_EQ(read_int_prop(w, touch, "TriggerCount"), 0);
+        w.set_bool(touch, "bEnabled", true);
         for (int hp : {-1, 0}) {
             flight_int(pawn, "Health", hp);
             CHECK(!k.touch_check(touch, trigger, pawn, true));
@@ -1594,7 +1666,18 @@ TEST(me_sp01_kismet_ai_flight_intro) {
         CHECK(impulse(touch, 0));
         CHECK(w.get_object(touch, "Originator") == trigger && w.get_object(touch, "Instigator") == pawn);
         CHECK(!k.touch_check(touch, trigger, pawn, true));
-        w.set_float(pawn, "VelocityMagnitude", 0);
+        const float activation = w.get_float(touch, "ActivationTime");
+        const bool player_only = w.get_bool(touch, "bPlayerOnly");
+        w.set_bool(touch, "bEnabled", false);
+        CHECK(!k.touch_check(touch, trigger, projectile, false, true));
+        CHECK(!k.touch_check(touch, trigger, projectile, false));
+        CHECK(!impulse(touch, 1));
+        CHECK_EQ(read_int_prop(w, touch, "TriggerCount"), 1);
+        CHECK(apt::property(touch, "TouchedList").element(0).object() == pawn);
+        w.set_bool(touch, "bEnabled", true);
+        CHECK(k.touch_check(touch, trigger, projectile, false, true));
+        CHECK(w.get_float(touch, "ActivationTime") == activation);
+        CHECK(w.get_bool(touch, "bPlayerOnly") == player_only);
         CHECK(k.touch_check(touch, trigger, projectile, false));
         CHECK(impulse(touch, 1));
         CHECK(!k.touch_check(touch, trigger, projectile, false));
@@ -1616,6 +1699,29 @@ TEST(me_sp01_kismet_ai_flight_intro) {
         CHECK_NEAR(w.get_float(damage, "CurrentDamage"), 9.f, .001f);
         CHECK(k.activate_input(action, 0));
         CHECK_EQ(read_int_prop(w, damage, "TriggerCount"), 1);
+
+        // A callback can throw during the sequence walk. A subsequent flush
+        // must publish the visibility request without waiting for another tick.
+        struct Interrupted {};
+        session.set_action_observer([&](Object* node, int) {
+            if (node == disable) throw Interrupted{};
+        });
+        k.restore_delayed_activation(disable->path(), 0, 0.f);
+        bool interrupted = false;
+        try {
+            k.tick(1.f / 30);
+        } catch (const Interrupted&) {
+            interrupted = true;
+        }
+        session.set_action_observer({});
+        CHECK(interrupted);
+        CHECK(stream.release_request("Escape_Intro_Aud"));
+        CHECK(stream.request("Escape_Intro_Aud", false));
+        stream.tick(w.frame());
+        CHECK(!stream.level_visible("Escape_Intro_Aud"));
+        CHECK(stream.request("Escape_Intro_Aud", true));
+        k.flush_level_streaming();
+        CHECK(stream.level_visible("Escape_Intro_Aud"));
     });
 }
 
@@ -1808,6 +1914,18 @@ TEST(me_sp01_kismet_ai_flight_office) {
         CHECK(w.get_object(fov, "PlayerPawn") == pawn);
         CHECK_NEAR(w.get_float(pc, "DesiredFOV"), 82.f, .001f);
         CHECK_NEAR(w.get_float(pc, "FOVZoomRate"), 16.f, .001f);
+        // Leave the cached Targets populated while the connector resolves to None.
+        w.set_object(variable, "ObjValue", nullptr);
+        auto property_name = apt::property(fov, "VariableLinks").element(0).field("PropertyName");
+        const Name saved = property_name.as<Name>(PropKind::Name);
+        const Name none{};
+        std::memcpy(const_cast<uint8_t*>(property_name.data), &none, sizeof none);
+        w.set_float(fov, "NewFOV", 59.f);
+        CHECK(k.activate_input(fov, 0));
+        CHECK(apt::property(fov, "Targets").element(0).object() == pc);
+        CHECK(!w.get_object(fov, "PlayerPawn"));
+        CHECK_NEAR(w.get_float(pc, "DesiredFOV"), 82.f, .001f);
+        std::memcpy(const_cast<uint8_t*>(property_name.data), &saved, sizeof saved);
         link = local_pawn;
         CHECK(k.activate_input(action, 0));
         CHECK(w.get_object(action, "PlayerPawn") == pawn);
@@ -1835,5 +1953,42 @@ TEST(me_sp01_kismet_ai_flight_office) {
         auto office = [&](int id) { return flight_export(w, "Escape_Off_Spt", id); };
         CHECK(k.activate_input(office(10171), 0));
         CHECK(impulse(office(11164), 0));
+
+        // #386 is the base Engine event and substitutes only projectile owners.
+        auto* touch = cs(386);
+        auto* trigger = cs(441);
+        CHECK(touch->cls == w.linker().find_class("Engine.SeqEvent_Touch"));
+        CHECK(w.get_bool(touch, "bUseInstigator") && w.get_bool(touch, "bForceOverlapping"));
+        flight_int(touch, "MaxTriggerCount", 0);
+        w.set_float(touch, "ReTriggerDelay", 0);
+        auto query = [&]() {
+            bool result = false;
+            CHECK(w.event_parms(touch, "CheckTouchActivate", [&](Function* fn, uint8_t* p) {
+                std::memcpy(p + fn->find_prop(names().make("InOriginator"))->offset, &trigger, sizeof trigger);
+                std::memcpy(p + fn->find_prop(names().make("InInstigator"))->offset, &pawn, sizeof pawn);
+                auto* test = fn->find_prop(names().make("bTest"));
+                bool_set(test, p + test->offset, true);
+            }, [&](Function* fn, const uint8_t* p) {
+                result = bool_get(fn->return_prop, p + fn->return_prop->offset);
+            }, true));
+            return result;
+        };
+        auto center = actor_shape(w, trigger).location;
+        w.set_vec(pawn, "Location", {center.x + 10000, center.y, center.z});
+        CHECK(!query());
+        w.set_vec(pawn, "Location", center);
+        flight_int(pawn, "Health", 0);
+        CHECK(!query());
+        flight_int(pawn, "Health", 100);
+        for (float speed : {0.f, 320.f}) {
+            w.set_vec(pawn, "Velocity", {speed, 0, 0});
+            w.set_float(pawn, "VelocityMagnitude", speed);
+            CHECK(query());
+            CHECK(k.touch_check(touch, trigger, pawn, true));
+            CHECK(w.get_object(touch, "Originator") == trigger && w.get_object(touch, "Instigator") == pawn);
+            CHECK(apt::property(touch, "TouchedList").element(0).object() == pawn);
+            CHECK(k.touch_check(touch, trigger, pawn, false));
+            CHECK_EQ(apt::property(touch, "TouchedList").array().num, 0);
+        }
     });
 }
