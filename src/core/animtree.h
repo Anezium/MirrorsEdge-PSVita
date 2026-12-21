@@ -182,7 +182,8 @@ void animtree_preload(Linker& lk, bool defer_optional_clips = false, bool blade_
 // native-asset diagnostic naming the package, export and referencing level.
 void animtree_retain_level_assets(Linker& lk, const std::vector<Object*>& objects,
                                  const std::vector<std::string>& level_packages = {},
-                                 const std::string& referencing_level = {});
+                                 const std::string& referencing_level = {},
+                                 bool compress_sequences = false);
 #ifndef __vita__
 // Offline comparison and compatibility floor for the cooked dependency closure.
 std::vector<Object*> animtree_legacy_level_selection(Linker& lk, const std::vector<std::string>& levels);

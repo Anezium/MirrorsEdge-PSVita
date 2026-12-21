@@ -260,7 +260,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                  int(hud_stream.textured_ui()), unsigned(hud_stream.batch_count()),
                  hud_stream.ui_error().empty() ? "" : " err=", hud_stream.ui_error().c_str());
         const auto character_start = now_us();
-        const auto dir = options.me_sp01 ? (options.me_sp01->stage() + "/scene/characters")
+        const auto dir = options.me_sp01 ? options.me_sp01->character_directory()
                                          : (options.texture_dir + "/characters");
         set_skin_impl(SkinImpl::Neon);
         if (options.me_sp01) {

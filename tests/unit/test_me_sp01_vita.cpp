@@ -398,6 +398,71 @@ TEST(me_sp01_vita_chapter_paths) {
     CHECK(jack.zone_scene_path(0) == root.path + "/sp02/E0/scene/Stormdrain_p.vsc");
 }
 
+TEST(me_sp01_vita_collision_zone_sources_fail_closed) {
+    namespace fs = std::filesystem;
+    amrtest::TempDir root("me-flight-sources-XXXXXX");
+    const auto a = root.path + "/E0", b = root.path + "/E2";
+    fs::create_directory(a);
+    fs::create_directories(b + "/plain");
+    const std::string source = a + "/input", pack(64, 'a'), other(64, 'b');
+    std::ofstream(source) << "sample";
+    std::ofstream(b + "/plain/me-boot.id") << other << "\n";
+    std::ofstream(b + "/alc3.receipt") << "AMR-ALC-SOURCE-SEED-1\n";
+    uint64_t size;
+    Sha256Digest full;
+    CHECK(sha256_file(source, &size, &full));
+    auto hash = [&] {
+        LevelCollisionSourceHashes hashes;
+        hashes.open_me_zones({a, b}, pack);
+        LevelCollisionIdentity::Cost cost;
+        Sha256Digest actual;
+        CHECK(hashes.hash(source, &size, &actual, cost, false));
+        CHECK(actual == full);
+        hashes.save_receipt();
+        return cost;
+    };
+    CHECK_EQ(hash().package_bytes, 6u);
+    CHECK_EQ(hash().receipt_hits, 1u);
+    CHECK(LevelCollisionSourceHashes::append_sample(a + "/alc3.sources", source, full));
+    CHECK(LevelCollisionSourceHashes::append_sample(b + "/alc3.sources", source, full));
+    CHECK_EQ(hash().sample_hits, 1u);
+    std::ofstream(b + "/alc3.strict").close();
+    CHECK_EQ(hash().package_bytes, 6u);
+    fs::remove(b + "/alc3.strict");
+    fs::remove(b + "/alc3.sources");
+    auto conflict = full;
+    conflict[0] ^= 1;
+    CHECK(LevelCollisionSourceHashes::append_sample(b + "/alc3.sources", source, conflict));
+    CHECK_EQ(hash().package_bytes, 6u);
+    std::ofstream(b + "/alc3.sources") << "truncated";
+    CHECK_EQ(hash().package_bytes, 6u);
+}
+
+TEST(me_sp01_vita_collision_variant_key) {
+    amrtest::TempDir root("me-flight-variants-XXXXXX");
+    const std::string a = root.path + "/E2.alc", b = root.path + "/E3.alc";
+    std::vector<uint8_t> key(4104, 17);
+    auto write = [&](const std::string& path) {
+        uint8_t header[160] = {'A', 'L', 'C', '3', 3};
+        const auto n = uint32_t(key.size());
+        std::memcpy(header + 12, &n, sizeof n);
+        std::ofstream out(path, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(header), sizeof header);
+        out.write(reinterpret_cast<const char*>(key.data()), key.size());
+    };
+    write(a);
+    ++key.back(); // same length, differing beyond the first read
+    write(b);
+    CHECK(!alc3_matches_key(a, key));
+    CHECK(alc3_matches_key(b, key));
+    key.resize(key.size() + 64);
+    CHECK(!alc3_matches_key(b, key));
+    write(b);
+    CHECK(alc3_matches_key(b, key));
+    std::filesystem::resize_file(b, 160 + key.size() - 1);
+    CHECK(!alc3_matches_key(b, key));
+}
+
 TEST(me_sp01_vita_flight_office) {
     const char* stage = std::getenv("ME_FLIGHT_STAGE");
     if (!stage) return;
@@ -443,8 +508,6 @@ TEST(me_sp01_vita_flight_office) {
             if (!expected.empty()) throw std::runtime_error("Flight source digest mismatch");
         }
     }
-    fs::create_directory(dir + "/.runtime");
-    std::ofstream(dir + "/.runtime/alc3.strict"); // obsolete marker from an earlier install
     std::ofstream(dir + "/E2/alc3.receipt") << "AMR-ALC-SOURCE-SEED-1\n";
     fs::create_directory_symlink(audio ? fs::absolute(audio) : fs::absolute(stage) / "audio", dir + "/audio");
     const char* edge = std::getenv("ME_SP01_STAGE");
@@ -470,16 +533,13 @@ TEST(me_sp01_vita_flight_office) {
         CHECK_EQ(session.story().scene.world.frame(), 0u);
         CHECK_EQ(session.audio().stats().output.frames_submitted, 0u);
 
-        // Audit the same startup identities against the published index.
-        // Include an E2-only source to catch a cache containing just E0.
-        const auto cache = dir + "/.runtime";
-        CHECK(!fs::exists(cache + "/alc3.strict"));
-        CHECK(fs::exists(cache + "/alc3.receipt") == (std::string(lang) == "INT"));
-        if (std::string(lang) == "INT") fs::remove(dir + "/E2/alc3.receipt");
+        CHECK(!fs::exists(dir + "/.runtime"));
+        CHECK(session.character_directory() == dir + "/characters");
+        // Audit E0 and an E2-only input against the same in-memory union.
         std::string pack;
-        std::ifstream(cache + "/plain/me-boot.id") >> pack;
+        std::ifstream(dir + "/E0/plain/me-boot.id") >> pack;
         LevelCollisionSourceHashes hashes;
-        hashes.open_me_sources(cache, pack);
+        hashes.open_me_zones({dir + "/E0", dir + "/E2"}, pack);
         uint64_t sample_hits = 0, full_bytes_hashed = 0;
         for (const auto& level : campaign::chapter_for_id("SP01b")->zones.front()) {
             LevelCollisionIdentity id;
@@ -579,6 +639,8 @@ TEST(me_sp01_vita_flight_office) {
                     int(mix->stats().bank_fallback_reads), int(mix->mixer().stats().voice_steals),
                     (unsigned long long)ring.stats().underrun_grains);
 
+        CHECK(!fs::exists(dir + "/.runtime"));
+        CHECK(!fs::exists(dir + "/scene/characters"));
         // Integration probe for cores with field-bearing sublevel detach.
         // On the original core Escape_Off_Spt is permanently pinned.
         if (std::getenv("ME_FLIGHT_REVERSE")) {
@@ -588,6 +650,145 @@ TEST(me_sp01_vita_flight_office) {
             CHECK(session.active_zone_index() == 0 && session.bindings_complete());
             CHECK(audio_instance(*session.runtime().vm) == mix);
         }
+    }
+}
+
+TEST(me_sp01_vita_flight_pope_exit_and_direct_restore) {
+    const auto* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!stage || !std::filesystem::exists(std::string(stage) + "/E3/zone.levels")) return;
+    const auto* data = std::getenv("ME_SP01_DATA");
+    if (!data) throw std::runtime_error("ME_FLIGHT_STAGE requires ME_SP01_DATA");
+    for (bool direct : {true, false}) {
+        Sp01VitaOptions opt;
+        opt.chapter = "SP01b";
+        opt.language = "FRA";
+        opt.root = data;
+        opt.stage = stage;
+        Sp01VitaSession session;
+        std::string why;
+        const auto boot_before = body_blob_counters();
+        if (!session.boot(opt, why) || !session.start(why) || !session.advance_to_playable_start(why))
+            throw std::runtime_error("Flight boot: " + why);
+        const auto boot_blobs = body_blob_delta(boot_before);
+        auto& story = session.story();
+        auto& w = story.scene.world;
+        auto& lk = w.linker();
+        auto swap = [&](int zone, size_t count) {
+            CHECK(session.pending_zone_swap() && session.target_zone_index() == zone);
+            std::vector<SceneBinding> rows;
+            if (!load_scene_bindings(session.zone_scene_path(zone), &rows, &why))
+                throw std::runtime_error(why);
+            SceneBindingPlan plan(rows);
+            if (!session.commit_zone_swap(zone, plan, why)) throw std::runtime_error(why);
+            CHECK_EQ(session.sync_bindings(plan).size(), count);
+            CHECK(session.bindings_complete() && session.active_zone_index() == zone);
+        };
+        auto* pc = w.local_player()->controller();
+        auto pawn = [&] { return w.get_object(pc, "Pawn"); };
+        PadSample idle;
+        idle.dt = 1.f / 30;
+        auto tick = [&] {
+            PlayerCameraPOV view;
+            if (!session.tick_pad(idle) || !session.player_view(view, why))
+                throw std::runtime_error(story.active_checkpoint() + ": " + why);
+        };
+        const auto before = body_blob_counters();
+        if (!session.resume_checkpoint(direct ? "Office_AfterCS" : "Office", why))
+            throw std::runtime_error(why);
+        const auto blobs = body_blob_delta(before);
+        CHECK(!std::filesystem::exists(opt.stage + "/.runtime"));
+        if (boot_blobs.used > 0 &&
+            std::filesystem::exists(opt.stage + (direct ? "/E3/plain/me-boot.id" : "/E2/plain/me-boot.id"))) {
+            bool has_amb = false;
+            for (const auto& entry : std::filesystem::directory_iterator(
+                     opt.stage + (direct ? "/E3/plain" : "/E2/plain"))) {
+                if (entry.path().extension() == ".amb") { has_amb = true; break; }
+            }
+            if (has_amb) CHECK(blobs.used > 0);
+        }
+        swap(direct ? 3 : 2, 221);
+        CHECK(story.scene.collision.level("Escape_Off"));
+        LevelCollisionProviders providers;
+        for (size_t i = 0; i < lk.packages().size(); ++i)
+            if (lk.package_has_fields(i) && !lk.package_detached(lk.packages()[i]->name()))
+                providers.push_back(lk.packages()[i]->name());
+        LevelCollisionIdentity id;
+        if (!level_collision_identity(lk, "Escape_Off", "", &id, &why, nullptr, 3, false, &providers))
+            throw std::runtime_error(why);
+        CHECK(alc3_matches_key(opt.stage + "/E2/collision/Escape_Off.alc", id.key) == !direct);
+        CHECK(alc3_matches_key(opt.stage + "/E3/collision/Escape_Off.alc", id.key) == direct);
+        auto clip = [&](int id) -> Object* {
+            for (const auto& pkg : lk.packages())
+                if (pkg->name() == "Escape_Off_Spt") return lk.resolve(pkg.get(), id);
+            throw std::runtime_error("missing SWAT package");
+        };
+        for (int id : {208, 209, 210}) {
+            auto* o = clip(id);
+            CHECK(o && o->package->released() && o->package->retained_native_export_bytes(id - 1));
+        }
+        if (direct) {
+            CHECK(story.active_checkpoint() == "Office_AfterCS");
+            CHECK(story.streaming->level_visible("Escape_Off-R1_Spt"));
+            for (int i = 0; i < 60; ++i) tick();
+            std::printf("    Direct E3 221 bindings, arrival AMB1=%llu\n", (unsigned long long)blobs.used);
+            continue;
+        }
+        // Enter the authored trigger, then let the film and its completion
+        // graph run. No synthetic remote event or manual spawn.
+        for (int i = 0; i < 255; ++i) tick();
+        w.set_vec(pawn(), "Location", {5888, 5696, 12416});
+        for (int i = 0; i < 4500 && !session.pending_zone_swap(); ++i) tick();
+        swap(3, 221);
+        CHECK(story.active_checkpoint() == "Office_AfterCS");
+        for (int i = 0; i < 60; ++i) tick();
+        const auto* assault = lk.find_class("TdSpContent.TdBotPawn_Assault");
+        CHECK(std::count_if(w.actors().begin(), w.actors().end(), [&](auto* a) {
+            return a && a->is_a(assault) && w.is_live(a);
+        }) >= 3);
+        auto check_clips = [&] {
+            for (int id : {208, 209, 210}) {
+                auto* o = clip(id);
+                CHECK_EQ(o->package->retained_native_export_bytes(id - 1), 0u);
+                if (!animtree_cached_sequence(lk, o, why)) throw std::runtime_error(why);
+            }
+            CHECK(take_native_export_errors().empty());
+        };
+        check_clips();
+        auto* victim = pawn();
+        lethal_damage(w, victim);
+        for (int i = 0; i < 450 && (!pawn() || pawn() == victim); ++i) tick();
+        CHECK(pawn() && pawn() != victim && w.is_live(pawn()));
+        CHECK(story.active_checkpoint() == "Office_AfterCS");
+        for (int i = 0; i < 60; ++i) tick();
+        check_clips();
+        w.set_vec(pawn(), "Location", {3488, 896, 13120});
+        for (int i = 0; i < 120 && !session.pending_zone_swap(); ++i) tick();
+        swap(4, 95);
+        CHECK(story.active_checkpoint() == "After_Office");
+        CHECK(lk.package_detached("Escape_Off_Spt"));
+        // E4 spawns AITemplate_Gunner whose SK_TKY_Cop_Support_LowPoly lives as
+        // a forced export in Escape_R1_Spt (11492); verify it survived release.
+        {
+            Object* gunner_mesh = nullptr;
+            for (const auto& pkg : lk.packages()) {
+                if (pkg->name() == "Escape_R1_Spt") {
+                    gunner_mesh = lk.resolve(pkg.get(), 11492);
+                    break;
+                }
+            }
+            CHECK(gunner_mesh && gunner_mesh->package->released());
+            CHECK(gunner_mesh->package->retained_native_export_bytes(11492 - 1) > 0);
+        }
+        for (int i = 0; i < 30; ++i) tick();
+        if (!session.resume_checkpoint("Office", why)) throw std::runtime_error(why);
+        swap(2, 221);
+        CHECK(!lk.package_detached("Escape_Off_Spt"));
+        for (int id : {208, 209, 210})
+            if (!animtree_cached_sequence(lk, clip(id), why)) throw std::runtime_error(why);
+        CHECK(take_native_export_errors().empty());
+        CHECK(!story.streaming->stats().failed && !story.streaming->stats().tags_failed);
+        std::printf("    Office AMB1=%llu -> E3 clips 208-210, death/retry -> E4 95 -> Office reload\n",
+                    (unsigned long long)blobs.used);
     }
 }
 

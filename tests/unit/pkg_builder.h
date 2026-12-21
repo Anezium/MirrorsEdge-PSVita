@@ -29,7 +29,7 @@ struct Bytes {
 class PkgBuilder {
 public:
     struct Imp { int cp, cn, outer, name; };
-    struct Exp { int32_t cls, super, outer; int name; uint64_t flags; Bytes body; };
+    struct Exp { int32_t cls, super, outer; int name; uint64_t flags; Bytes body; uint32_t export_flags = 0; };
 
     int name(const std::string& s) {
         for (size_t i = 0; i < names_.size(); ++i)
@@ -50,6 +50,9 @@ public:
         return int32_t(exports_.size());
     }
     Bytes& body(int32_t export_index) { return exports_[size_t(export_index - 1)].body; }
+    void set_export_flags(int32_t export_index, uint32_t ef) {
+        exports_[size_t(export_index - 1)].export_flags = ef;
+    }
     // An FName as stored on disk (index into this package's name map, number).
     void put_name(Bytes& b, const std::string& n, int32_t number = 0) {
         b.i32(name(n)).i32(number);
@@ -77,7 +80,7 @@ public:
         int32_t body_off = int32_t(h.size() + export_table_size);
         for (const auto& ex : exports_) {
             h.i32(ex.cls).i32(ex.super).i32(ex.outer).i32(ex.name).i32(0).i32(0);
-            h.u64(ex.flags).i32(int32_t(ex.body.size())).i32(body_off).u32(0).i32(0);
+            h.u64(ex.flags).i32(int32_t(ex.body.size())).i32(body_off).u32(ex.export_flags).i32(0);
             for (int i = 0; i < 4; ++i) h.u32(0);
             h.u32(0);
             body_off += int32_t(ex.body.size());

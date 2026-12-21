@@ -5851,9 +5851,10 @@ std::vector<Object*> animtree_legacy_level_selection(Linker& lk, const std::vect
 
 void animtree_retain_level_assets(Linker& lk, const std::vector<Object*>& objects,
                                  const std::vector<std::string>& level_packages,
-                                 const std::string& referencing_level) {
+                                 const std::string& referencing_level,
+                                 bool compress_sequences) {
     retain_native_asset_selection(cache(lk), level_asset_selection(lk, objects, level_packages),
-                                  referencing_level);
+                                  referencing_level, compress_sequences);
 }
 
 AnimAssetMemory animtree_asset_memory(const Linker& lk) {

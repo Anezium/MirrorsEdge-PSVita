@@ -7,6 +7,7 @@
 #include "collision_revision.h"
 #include "linker.h"
 #include "me_placement.h"
+#include "native_retention.h"
 #include "mesh.h"
 #include "perf.h"
 #include "props.h"
@@ -187,6 +188,35 @@ void LevelCollisionSourceHashes::open_me_sources(const std::string& directory, c
     const auto index = directory + "/alc3.sources";
     if (file_version(index, ignored)) open_samples(index);
     else open_receipt(directory + "/alc3.receipt", pack);
+}
+
+void LevelCollisionSourceHashes::open_me_zones(const std::vector<std::string>& directories,
+                                                const std::string& pack) {
+    *this = {};
+    if (!hex_text(pack)) return;
+    FileVersion ignored{};
+    std::string receipt_dir;
+    decltype(samples_) merged;
+    for (const auto& dir : directories) {
+        if (dir.empty()) continue;
+        if (file_version(dir + "/alc3.strict", ignored)) return;
+        if (receipt_dir.empty() && file_version(dir + "/alc3.receipt", ignored))
+            receipt_dir = dir;
+        const auto path = dir + "/alc3.sources";
+        if (!file_version(path, ignored)) continue;
+        // Never publish a partial index or fall back to a receipt after a
+        // corrupt, stale or conflicting record in any participating zone.
+        LevelCollisionSourceHashes zone;
+        if (!zone.open_samples(path)) return;
+        merged.merge(zone.samples_);
+        if (merged.size() > 1024) return;
+        // Only duplicate fingerprints remain in zone after the node transfer.
+        for (const auto& row : zone.samples_)
+            if (merged.at(row.first) != row.second) return;
+    }
+    if (!merged.empty()) samples_ = std::move(merged);
+    else if (!receipt_dir.empty())
+        open_receipt(receipt_dir + "/alc3.receipt", read_pack_stamp(receipt_dir + "/plain/me-boot.id"));
 }
 
 bool LevelCollisionSourceHashes::hash(const std::string& path, uint64_t* size, Sha256Digest* digest,
@@ -518,6 +548,22 @@ bool CollisionGeometry::write_level_image(std::vector<uint8_t>& b,const std::str
     auto* f=std::fopen(path.c_str(),"wb");if(!f)return fail("cannot create file");
     bool ok=std::fwrite(b.data(),1,b.size(),f)==b.size();if(std::fclose(f))ok=false;
     if(!ok)return fail("write failed");if(error)error->clear();return true;
+}
+
+bool alc3_matches_key(const std::string& path, const std::vector<uint8_t>& key) {
+    const auto close = [](FILE* file) { std::fclose(file); };
+    std::unique_ptr<FILE, decltype(close)> f(std::fopen(path.c_str(), "rb"), close);
+    uint8_t bytes[4096];
+    if (!f || key.empty() || !native_little() ||
+        std::fread(bytes, 1, header_size, f.get()) != header_size ||
+        std::memcmp(bytes, "ALC3", 4) || !alc3::valid_version(3, u32(bytes + 4)) ||
+        u32(bytes + 12) != key.size()) return false;
+    for (size_t i = 0; i < key.size(); i += sizeof bytes) {
+        const auto n = std::min(sizeof bytes, key.size() - i);
+        if (std::fread(bytes, 1, n, f.get()) != n || std::memcmp(bytes, key.data() + i, n))
+            return false;
+    }
+    return true;
 }
 
 bool CollisionGeometry::load_level_cooked(const std::string& path,Linker& lk,
