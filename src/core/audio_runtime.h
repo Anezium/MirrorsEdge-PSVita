@@ -12,6 +12,7 @@
 // --audio-trace lines.
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -49,11 +50,62 @@ struct AudioLeaf {
     int distance_model = 0;
     float lpf_radius_min = 0.0f;
     float lpf_radius_max = 0.0f;
+    std::vector<AudioVelocity> velocity;
     bool looping() const { return loop_count == 0 || loop_count > 1; }
+};
+
+// Name-table indices and notify array index captured on the game thread.
+// (instance, leaf) joins to Event::wave without touching strings in render.
+struct AudioMarker {
+    uint32_t sequence = 0, bone = 0;
+    uint8_t key = 0;
+};
+
+struct AudioContact {
+    uint32_t sequence, bone, instance;
+    int16_t pan;                    // signed direction x 32767
+    uint16_t distance16;            // world units x 16
+    uint16_t attenuation, gain;     // Q15, gain includes peak envelope and master
+    uint16_t rms[2], peak[2];       // PCM16 units, before summation
+    uint8_t key, leaf, steals, underruns; // saturating counters
+};
+static_assert(sizeof(AudioContact) == 32);
+
+// Optional caller-owned SPSC. Install before playback and retain through
+// shutdown. Drop newest on overflow so unread records are never overwritten.
+class AudioContactRing {
+public:
+    static constexpr uint32_t capacity = 128;
+    bool pop(AudioContact& out) {
+        const auto n = read_.load(std::memory_order_relaxed);
+        if (n == write_.load(std::memory_order_acquire)) return false;
+        out = rows_[n % capacity];
+        read_.store(n + 1, std::memory_order_release);
+        return true;
+    }
+    void push(const AudioContact& row) {
+        const auto n = write_.load(std::memory_order_relaxed);
+        if (n - read_.load(std::memory_order_acquire) == capacity) {
+            dropped_.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+        rows_[n % capacity] = row;
+        write_.store(n + 1, std::memory_order_release);
+    }
+    uint32_t dropped() const { return dropped_.load(std::memory_order_relaxed); }
+
+private:
+    static_assert(std::atomic<uint32_t>::is_always_lock_free);
+    AudioContact rows_[capacity];
+    std::atomic<uint32_t> read_{0}, write_{0}, dropped_{0};
 };
 
 struct AudioPlan {
     std::vector<AudioLeaf> leaves;
+    bool pc_audio = false;
+    uint8_t group_index = 0;
+    float group_max_distance = 0.f;
+    AudioMarker marker;
     double duration = 0.0;  // longest leaf path, seconds; 0 = infinite/unknown
 };
 
@@ -187,7 +239,12 @@ public:
     void adjust_volume(uint32_t instance, float duration, float target_volume);
     float instance_volume(uint32_t instance) const;
 
-    void set_listener(const Vec3& position, float yaw_radians, float pitch_radians);
+    void set_listener(const Vec3& position, float yaw_radians, float pitch_radians, float roll_radians = 0);
+    // Configure before playback. The caller owns the ring through shutdown.
+    void set_contacts(AudioContactRing* ring, uint64_t (*underruns)() = nullptr) {
+        contacts_ = ring;
+        underruns_ = underruns;
+    }
     void clear_listener();
 
     // Renders the next dt worth of frames into `block()` (stereo interleaved).
@@ -224,6 +281,9 @@ private:
         int channels = 0;
         uint32_t frames = 0;
         bool is_ima = false;
+        bool pc_audio = false;
+        uint8_t group_index = 0;
+        float group_max_distance = 0.f;
         float volume = 1.0f;
         float pitch = 1.0f;
         double delay = 0.0;
@@ -241,7 +301,7 @@ private:
         Vec3 source{0, 0, 0};
         bool has_source = false;
         float fade_from = 1, fade_to = 1, fade_time = 0, fade_t = 0;
-        float base_gain = 1;
+        float base_gain = 1, velocity_gain = 1;
         // IMA block cache: one 512-frame block decoded on demand.
         uint32_t block_index = UINT32_MAX;
         std::vector<int16_t> block;
@@ -256,6 +316,7 @@ private:
         uint64_t frames_played = 0;
     };
     struct Instance {
+        AudioMarker marker;
         bool ui = false;
         int priority = 0;
         AudioSubtitlePolicy subtitle;
@@ -291,7 +352,10 @@ private:
     uint64_t frame_counter_ = 0;
     AudioRandom rng_;
     friend class AudioRuntime;
+    AudioContactRing* contacts_ = nullptr;
+    uint64_t (*underruns_)() = nullptr;
     void move_source(uint32_t instance, const Vec3& location);
+    void modulate(uint32_t instance, int leaf, float gain, float pitch);
     AudioCaptions captions_;
     std::shared_ptr<AudioBank> bank_;
     std::vector<std::shared_ptr<AudioPrefetch>> warm_;
@@ -318,6 +382,9 @@ private:
     Vec3 listener_{0, 0, 0};
     float listener_yaw_ = 0;
     float listener_pitch_ = 0;
+    float listener_roll_ = 0;
+    Vec3 listener_right_{0, 1, 0};
+    AudioGroups::Gains group_gains_{};
     bool have_listener_ = false;
 };
 
@@ -341,6 +408,8 @@ struct AudioRuntimeOptions {
     int test_frame = -1;
     bool test_request = false;  // host: activate the first SeqAct_PlaySound at test_frame
     bool capture = false;  // host: keep the mixed blocks for write_wav
+    AudioContactRing* contacts = nullptr;  // first rendered block per leaf, including non-notify voices
+    uint64_t (*underruns)() = nullptr;
     std::weak_ptr<AudioPrefetch> startup_reads;  // owned by the scenario caller
 };
 
@@ -406,10 +475,7 @@ public:
     void component_adjust(Object* component, float duration, float target);
     void set_wave_parameter(Object* component, Name name, Object* wave);
     void set_sound_mode(const std::string& mode);
-    void set_group_volume(const std::string& group, float gain) {
-        if (group == "Master") mixer_.set_master_volume(gain);
-        else mixer_.set_sound_class_volume(group, gain);
-    }
+    void set_group_volume(const std::string& group, float gain);
     float cue_duration(Object* cue);
 
     // Kismet audio actions: the SeqAct_* classes are engine C++ in the game, so
@@ -475,6 +541,9 @@ public:
     void set_device_object(Object* o) { device_object_ = o; }
 
 private:
+    friend bool audio_anim_notify(World&, Object*, Object*, Object*, Object*, int);
+    AudioGroups groups_;
+    AudioMarker marker_;
     struct CueEntry {
         AudioCueInfo info;
         std::vector<uint8_t> random_used;
@@ -491,6 +560,11 @@ private:
         std::string sound_class;
         bool spatial = false;
         bool follow_owner = false;
+        struct SpeedPath {
+            int leaf;
+            std::vector<AudioVelocity> nodes;
+        };
+        std::vector<SpeedPath> speed_paths;
         bool ambient = false;
     };
     struct AmbientCycle {
@@ -585,7 +659,7 @@ private:
 void register_audio_runtime(Vm& vm, World& world);  // audio_runtime.cpp
 void register_audio_natives(Vm& vm, World& world);  // natives_audio.cpp
 // Returns true for native v536 sound markers, including silent/disabled keys.
-bool audio_anim_notify(World& world, Object* owner, Object* component, Object* notify, Object* node);
+bool audio_anim_notify(World& world, Object* owner, Object* component, Object* notify, Object* node, int key = 0);
 void audio_remove_level(const World& world, const std::unordered_set<Object*>& removed);
 void audio_forget_native_objects(const std::unordered_set<Object*>& removed);
 void audio_poll_kismet();                           // natives_audio.cpp

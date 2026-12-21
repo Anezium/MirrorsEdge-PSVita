@@ -60,12 +60,14 @@ void MeLiveAudioSink::operator()(const int16_t* stereo, size_t frames) {
     if (extra_) extra_->fetch_add(extra, std::memory_order_relaxed);
 }
 
-bool MeAudioBridge::init(const std::string& bank_dir, void (*log)(const char*)) {
+bool MeAudioBridge::init(const std::string& bank_dir, void (*log)(const char*), AudioContactRing* contacts) {
     if (port_owner || bank_dir.empty() || audio_instance()) return false;
     AudioRuntimeOptions options;
     options.asset_dir = bank_dir;
     options.threaded = true;
     options.timing = false;
+    options.contacts = contacts;
+    if (contacts) options.underruns = [] { return audio_out_stats().underruns; };
     previous_ = audio_options();
     if (!audio_out_open(48000, log, false, true)) {
         final_ = audio_out_stats();

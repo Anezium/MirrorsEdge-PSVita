@@ -37,7 +37,9 @@ public:
     MeAudioBridge& operator=(const MeAudioBridge&) = delete;
 
     // init before MeWorld::prepare, bind after prepare and before start.
-    bool init(const std::string& bank_dir, void (*log)(const char*) = nullptr);
+    // Optional diagnostic storage must outlive the audio runtime.
+    bool init(const std::string& bank_dir, void (*log)(const char*) = nullptr,
+              AudioContactRing* contacts = nullptr);
     enum class Output { Immediate, Deferred };
     bool bind(Output output = Output::Immediate);
     // Called after offscreen startup, before the first live HUD or pad tick.

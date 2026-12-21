@@ -27,6 +27,7 @@
 #include "objects.h"
 #include "package.h"
 #include "props.h"
+#include "particle_source.h"
 
 namespace amr {
 
@@ -824,6 +825,7 @@ void read_sound_group(Object* o, AudioCueInfo& cue) {
     if (!pc_audio(o)) return;
     // v536 has leaf groups, not SoundClass. Login adjusts the parent gain.
     const auto group = NameTable::lower(cue.sound_group);
+    cue.pc_audio = true;
     if (group.find("music") != std::string::npos) {
         cue.sound_class = "Music";
         cue.category = "music";
@@ -923,7 +925,23 @@ std::vector<Object*> read_node(Object* o, AudioNodeInfo& n, int* empty_slots = n
         pc_range(o, "VolumeModulation", n.volume_min, n.volume_max);
         pc_range(o, "PitchModulation", n.pitch_min, n.pitch_max);
     }
-    if (n.cls == "SoundNodeDelay") {
+    if (n.cls == "TdSoundNodeVelocity") {
+        auto& v = n.velocity;
+        v.min_speed = get_float(o, "MinSpeed");
+        v.max_speed = get_float(o, "MaxSpeed");
+        v.rise = get_float(o, "FadeInTimeFilter");
+        v.fall = get_float(o, "FadeOutTimeFilter");
+        v.source = uint8_t(get_int(o, "TypeOfSpeed"));
+        v.curve = uint8_t(get_int(o, "InterpolationMethod"));
+        if (get_bool(o, "bModulateVolume")) {
+            v.min_volume = get_float(o, "VolumeAtMinSpeed");
+            v.max_volume = get_float(o, "VolumeAtMaxSpeed");
+        }
+        if (get_bool(o, "bModulatePitch")) {
+            v.min_pitch = get_float(o, "PitchAtMinSpeed");
+            v.max_pitch = get_float(o, "PitchAtMaxSpeed");
+        }
+    } else if (n.cls == "SoundNodeDelay") {
         pc_range(o, "DelayDuration", n.delay_min, n.delay_max);
     } else if (n.cls == "SoundNodeLooping") {
         n.loop_count = pc_midpoint(o, "LoopCount");
@@ -1297,6 +1315,100 @@ struct LiveCapture {
 };
 
 }  // namespace
+
+// GOG 41238 TdGame/Config/DefaultEngine.ini [Engine.AudioDevice] is
+// imported into the Engine.u CDO before audio startup. PC 0xb6ef20 maps
+// GroupName (+1c, stride 30h) to its row. Resolve once per cached cue.
+uint8_t AudioGroups::index(Name group) const {
+    for (size_t i = 1; i < groups.size(); ++i)
+        if (group == groups[i] && !group.none()) return uint8_t(i);
+    return 0;
+}
+
+void AudioGroups::load(const Object* device) {
+    *this = {};
+    local.fill(1.f);
+    const auto rows = apt::property(device, "SoundGroups");
+    const int count = std::min(int(groups.size()) - 1, rows.array().num);
+    for (int i = 1; i <= count; ++i) {
+        const auto row = rows.element(i - 1);
+        groups[i] = row.field("GroupName").as<Name>(PropKind::Name);
+        const auto props = row.field("Properties");
+        local[i] = props.field("Volume").as<float>(PropKind::Float, 1.f);
+        max_distance[i] = props.field("MaxUpdateDistance").as<float>(PropKind::Float);
+    }
+    // 0xb6db90 -> 0xb6b208 recursively multiplies child by parent.
+    for (int i = 1; i <= count; ++i) {
+        const auto children = rows.element(i - 1).field("ChildGroupNames");
+        for (int j = 0; j < children.array().num; ++j)
+            parent[index(children.element(j).as<Name>(PropKind::Name))] = uint8_t(i);
+    }
+    inherit();
+    start = target = volume;
+}
+
+void AudioGroups::inherit() {
+    volume = local;
+    for (size_t i = 1; i < groups.size(); ++i) {
+        int p = parent[i];
+        for (size_t depth = 1; p && depth < groups.size(); ++depth, p = parent[p]) volume[i] *= local[p];
+    }
+}
+
+// 0xfa2e7b -> 0xb6dd00 writes the named row, then rebuilds all targets.
+// Login and settings changes therefore affect already playing voices.
+bool AudioGroups::set_volume(Name group, float gain) {
+    const auto slot = index(group);
+    if (!slot) return false;
+    if (local[slot] != gain) {
+        local[slot] = gain;
+        inherit();
+        dirty = true;
+    }
+    return true;
+}
+
+void AudioGroups::update(const Object* device, double now, Gains& gains) {
+    // TdPlayerController.SetSoundModeNative 0x11c2980 -> 0xb6dc10
+    // snapshots current values even mid-fade. Mode zero has no adjusters.
+    const auto next = apt::property(device, "CurrentMode").as<uint8_t>(PropKind::Byte);
+    if (mode != next) {
+        mode = next;
+        start = gains;
+        // These are double-sized native properties in Engine.u.
+        const auto clock = [](apt::Value value) {
+            double t = 0;
+            if (value.data && value.property->size() == sizeof t) std::memcpy(&t, value.data, sizeof t);
+            return t;
+        };
+        begin = clock(apt::property(device, "SoundModeStartTime"));
+        end = clock(apt::property(device, "SoundModeEndTime"));
+        dirty = true;
+    }
+    if (!dirty && end <= begin) return;
+    if (dirty) {
+        dirty = false;
+        target = volume;
+        // 0xb6b260..0xb6b301 applies effects to *named* rows after
+        // inheritance, without reapplying a parent's mode to descendants.
+        if (mode) {
+            const auto effects = apt::property(device, "SoundGroupEffects").element(mode).field("GroupEffect");
+            for (int i = 0; i < effects.array().num; ++i) {
+                const auto row = effects.element(i);
+                if (auto slot = index(row.field("GroupName").as<Name>(PropKind::Name)))
+                    target[slot] *= row.field("VolumeAdjuster").as<float>(PropKind::Float, 1.f);
+            }
+        }
+    }
+    // 0xb65130..0xb65222 interpolates previous to target once per update.
+    if (end <= begin || now >= end) {
+        gains = target;
+        begin = end;
+    } else {
+        const float t = float(std::max(0., (now - begin) / (end - begin)));
+        for (size_t i = 0; i < gains.size(); ++i) gains[i] = start[i] * (1.f - t) + target[i] * t;
+    }
+}
 
 bool audio_capture_cue(Object* cue, AudioCueInfo* out, const AudioImportedWave& resolve) {
     if (!cue || !cue->cls || !out) return false;

@@ -206,6 +206,7 @@ TEST(me_audio_pc_cue_uses_sound_group_and_float_distributions) {
     cue.cls = &cue_type; cue.package = pkg.get(); cue.props = reinterpret_cast<uint8_t*>(&values);
     AudioCueInfo captured;
     CHECK(audio_capture_cue(&cue, &captured));
+    CHECK(captured.pc_audio);
     CHECK(captured.sound_group == "InGameMusic");
     CHECK(captured.sound_class == "Music");
     CHECK(captured.category == "music");
@@ -949,6 +950,142 @@ TEST(me_audio_sp01_rooftop_registers_foley_without_inline_wave_reads) {
     CHECK_EQ(audio->stats().errors, 0);
     CHECK(!audio->stats().output_failed);
     CHECK_EQ(session.audio().stats().output.underruns, 0u);
+}
+
+TEST(me_audio_pc_velocity_filters_and_curves) {
+    // TdGame.A_Character_Effects.Movement.RunWind.TdSoundNodeVelocity_2
+    AudioVelocity v;
+    v.min_speed = 400;
+    v.max_speed = 700;
+    v.rise = v.fall = 1;
+    v.min_volume = 0;
+    v.max_pitch = 1.2f;
+    v.curve = 2;
+    float gain = 1, pitch = 1;
+    v.apply(120, 1.f / 30, gain, pitch);
+    CHECK_EQ(gain, 0.f);
+    CHECK_EQ(pitch, 1.f);
+    gain = pitch = 1;
+    v.apply(900, .5f, gain, pitch);
+    CHECK_EQ(gain, .25f);
+    CHECK_NEAR(pitch, 1.05f, .00001);
+    gain = pitch = 1;
+    v.apply(0, .25f, gain, pitch);
+    CHECK_EQ(gain, .0625f);
+    // Initial speed seeds the filter. Nested nodes multiply the input.
+    for (uint8_t curve = 0; curve < 4; ++curve) {
+        v.previous = -1;
+        v.curve = curve;
+        gain = .5f;
+        pitch = 1;
+        v.apply(550, 0, gain, pitch);
+        const float expected[] = {.5f, .35f, .25f, .75f};
+        CHECK_NEAR(gain, .5f * expected[curve], .00001);
+        CHECK_NEAR(pitch, 1.f + .2f * expected[curve], .00001);
+    }
+}
+
+TEST(me_audio_pc_stereo_buffer_gain_and_clamp) {
+    std::vector<int16_t> pcm(2048, 8000);
+    std::vector<uint8_t> bytes;
+    CHECK(ima_encode(pcm.data(), 1024, 2, &bytes));
+    AudioAsset wave{"Test", "Stereo", "ima", {}, "sfx", 48000, 2, 1024, uint32_t(bytes.size())};
+    AudioContactRing ring;
+    AudioMixer mixer;
+    mixer.set_contacts(&ring);
+    mixer.add_asset(wave, bytes);
+    mixer.set_listener({}, 0, 0);
+    AudioPlan plan;
+    plan.pc_audio = true;
+    auto& leaf = plan.leaves.emplace_back();
+    leaf.asset_key = wave.key();
+    leaf.attenuate = false;
+    const Vec3 right{0, 100, 0};
+    for (float volume : {.4f, 1.f}) {
+        leaf.volume = volume;
+        mixer.play(plan, "Stereo", "SFX", &right);
+        mixer.tick(1.f / 30);
+        AudioContact row{};
+        CHECK(ring.pop(row));
+        CHECK_EQ(row.pan, 0);
+        CHECK_EQ(row.gain, volume == 1.f ? 32768 : 16384);
+        CHECK_EQ(row.peak[0], row.peak[1]);
+        CHECK_NEAR(row.peak[0], volume == 1.f ? 8000 : 4000, 2);
+    }
+}
+
+TEST(me_audio_contact_ring_wrap_and_backpressure) {
+    AudioContactRing ring;
+    AudioContact row{};
+    CHECK(!ring.pop(row));
+    for (unsigned pass = 0; pass < 4; ++pass) {
+        for (unsigned i = 0; i < ring.capacity; ++i) {
+            row.instance = pass * ring.capacity + i;
+            ring.push(row);
+        }
+        ring.push({});
+        CHECK_EQ(ring.dropped(), pass + 1);
+        for (unsigned i = 0; i < ring.capacity; ++i) {
+            CHECK(ring.pop(row));
+            CHECK_EQ(row.instance, pass * ring.capacity + i);
+        }
+        CHECK(!ring.pop(row));
+    }
+}
+
+TEST(me_audio_pc_spatial_contacts_and_lateral_bots) {
+    std::vector<int16_t> pcm(1024, 8000);
+    std::vector<uint8_t> bytes;
+    CHECK(ima_encode(pcm.data(), pcm.size(), 1, &bytes));
+    AudioAsset wave{"Test", "Foot", "ima", {}, "sfx", 48000, 1, 1024, uint32_t(bytes.size())};
+    for (bool threaded : {false, true}) {
+        AudioContactRing ring;
+        AudioMixer mixer;
+        mixer.set_contacts(&ring, []() -> uint64_t { return 0; });
+        mixer.add_asset(wave, bytes);
+        CHECK(mixer.configure_output(threaded, {}));
+        AudioPlan plan;
+        plan.pc_audio = true;
+        plan.marker = {11, 12, 3};
+        auto& leaf = plan.leaves.emplace_back();
+        leaf.asset_key = wave.key();
+        leaf.radius_min = 100;
+        leaf.radius_max = 700;
+        leaf.distance_model = 2;
+        auto at = [&](Vec3 source, float yaw = 0, float roll = 0) {
+            mixer.set_listener({}, yaw, 0, roll);
+            const auto id = mixer.play(plan, "Step", "SFX", &source);
+            mixer.tick(1.f / 30);
+            mixer.flush_output();
+            AudioContact row{};
+            CHECK(ring.pop(row));
+            CHECK_EQ(row.instance, id);
+            CHECK_EQ(row.sequence, 11u);
+            CHECK_EQ(row.bone, 12u);
+            CHECK_EQ(row.key, 3);
+            CHECK_EQ(row.leaf, 0);
+            CHECK_EQ(row.underruns + row.steals, 0);
+            CHECK(!ring.pop(row));
+            return row;
+        };
+        auto front = at({90, 0, -120});
+        CHECK_EQ(front.distance16, 2400);
+        CHECK_EQ(front.pan, 0);
+        CHECK(front.rms[0] == front.rms[1] && front.rms[0] > 0);
+        CHECK_NEAR(front.attenuation / 32768.f, 98.f / 150, .00002);
+        CHECK_EQ(front.gain, front.attenuation);
+        auto right = at({0, 100, 0}), left = at({0, -100, 0});
+        CHECK(right.pan == 32767 && !right.peak[0] && right.peak[1]);
+        CHECK(left.pan == -32767 && left.peak[0] && !left.peak[1]);
+        CHECK_EQ(at({100, 0, 0}, 1.57079633f).pan, -32767);
+        CHECK_EQ(at({0, 0, -100}, 0, 1.57079633f).pan, 32767);
+        CHECK_NEAR(at({0, 90, -120}).pan / 32767.f, .6, .00002);
+        CHECK_EQ(at({}).pan, 0);
+        CHECK_EQ(at({0, 0, 700}).gain, 0);
+        plan.group_max_distance = 100;
+        CHECK_EQ(at({0, 100, 0}).gain, 32768);
+        CHECK_EQ(at({0, 101, 0}).gain, 0);
+    }
 }
 
 TEST(me_audio_vap_roundtrip_lazy_preload_and_loose_fallback) {

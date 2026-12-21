@@ -2685,10 +2685,10 @@ float me_playback_length(AnimTreeRuntime::Impl* im, int ni) {
     return me_seq_length(im, ni, q) / r;
 }
 
-void me_fire_single_notify(AnimTreeRuntime::Impl* im, Object* node, Object* notify) {
+void me_fire_single_notify(AnimTreeRuntime::Impl* im, Object* node, Object* notify, int key) {
     if (!notify) return;
     Object* owner = im->owner;
-    if (audio_anim_notify(*im->world, owner, im->component, notify, node)) return;
+    if (audio_anim_notify(*im->world, owner, im->component, notify, node, key)) return;
     if (owner && notify->cls && notify->cls->path() == "Engine.AnimNotify_Script" &&
         !im->world->vm().find_function(notify, names().make("Notify"))) {
         const auto name = get_name(notify, "NotifyName");
@@ -2769,7 +2769,7 @@ void me_issue_notifies(AnimTreeRuntime::Impl* im, int ni, Object* seq_object, fl
                                      t + delta_time);
                 }
             } else {
-                me_fire_single_notify(im, node, notify);
+                me_fire_single_notify(im, node, notify, idx);
             }
         }
         // Re-check array validity after script callbacks.
