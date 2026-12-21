@@ -3,6 +3,11 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <fstream>
+
+#include "core/collision_instanced.h"
+#include "pkg_builder.h"
 
 #include "core/collision.h"
 #include "core/level_collision.h"
@@ -446,4 +451,88 @@ TEST(collision_repeat_floor_sweep_rechecks_filters_delta_and_reloaded_level) {
     const auto second = drop(-20, 1, .6f);
     CHECK(second.hit && second.time < first.time);
     CHECK_EQ(drop(-20, 1, .6f).time, second.time);
+}
+
+TEST(collision_nearby_leaves_match_full_walk_with_live_base_and_streaming) {
+    amrtest::TempDir dir("amr-moving-floor-XXXXXX");
+    const auto source = dir.path + "/Lift.upk";
+    const auto path = dir.path + "/floor.alc";
+    const std::vector<uint8_t> key{1,2,3,4,5,6,7,8};
+    amrtest::PkgBuilder pkg;
+    const int core = pkg.import("Core", "Package", 0, "Core");
+    const int object = pkg.import("Core", "Class", core, "Object");
+    pkg.add_export(object, 0, 0, "Lift");
+    pkg.add_export(object, 0, 1, "Component");
+    const auto data = pkg.build();
+    std::ofstream(source, std::ios::binary).write(reinterpret_cast<const char*>(data.data()), data.size());
+
+    Linker linker;
+    std::string error;
+    linker.add_package(Package::load_file(source, &error));
+    CHECK(linker.link());
+    auto* package = linker.packages().front().get();
+    auto* actor = linker.resolve(package, 1);
+    auto* component = linker.resolve(package, 2);
+    Class mover;
+    mover.name = names().make("InterpActor");
+    Property location;
+    location.name = names().make("Location");
+    location.pk = PropKind::Struct;
+    location.elem_size = sizeof(Vec3);
+    mover.own_props = {&location};
+    Vec3 pose{512,0,4};
+    actor->cls = &mover;
+    actor->props = reinterpret_cast<uint8_t*>(&pose);
+    LevelCollisionWorld world;
+    auto load = [&](float z, int copies) {
+        CollisionGeometry flat;
+        // The mover is authored outside the short-sweep window.
+        alc3::Cook cook;
+        const alc3::LocalTriangle lift{{{-8,-8,0}, {8,-8,0}, {0,8,0}}, CollisionSource::StaticMesh};
+        cook.meshes.push_back({lift});
+        cook.placements.push_back({0, 1, 0, {1,0,0, 0,1,0, 0,0,1, 512,0,4}, {1,1,1}});
+        flat.add_triangle({504,-8,4}, {520,-8,4}, {512,8,4}, actor, component, lift.source);
+        // Coincident faces test rank ties. The dense variant overflows the
+        // bounded leaf list and must take the full traversal.
+        for (int i = -32; i <= 32; ++i) {
+            const float x = float(i * 16);
+            for (int j = 0; j < copies; ++j)
+                flat.add_triangle({x-9,-9,z}, {x+9,-9,z}, {x,9,z});
+        }
+        flat.finalize();
+        const std::vector<std::string> sources{package->name()};
+        CHECK(flat.save_level_instanced(path, linker, key, sources, &error, &cook));
+        auto level = std::make_unique<CollisionGeometry>();
+        CHECK(level->load_level_cooked(path, linker, key, sources, &error, 3));
+        CHECK(world.adopt("floor", std::move(level)));
+    };
+    auto compare = [&](float x, float dx) {
+        const Vec3 from{x,0,12}, to{x+dx,0,-8}, extent{2,2,1};
+        const auto expected = world.level("floor")->line_trace(from, to, extent, nullptr, .6f, true,
+                                                               SweepContact::Blocking);
+        const auto hit = world.trace(from, to, extent, nullptr, .6f, true, SweepContact::Blocking);
+        CHECK_EQ(hit.hit, expected.hit);
+        CHECK_EQ(hit.triangle, expected.triangle);
+        CHECK_EQ(hit.mesh_triangle, expected.mesh_triangle);
+        CHECK(hit.actor == expected.actor && hit.component == expected.component);
+        CHECK(!std::memcmp(&hit.time, &expected.time, sizeof(float)));
+        CHECK(!std::memcmp(&hit.depth, &expected.depth, sizeof(float)));
+        CHECK(!std::memcmp(&hit.location, &expected.location, sizeof(Vec3)));
+        CHECK(!std::memcmp(&hit.normal, &expected.normal, sizeof(Vec3)));
+        return hit;
+    };
+    load(0, 2);
+    const auto floor = compare(0, 0);
+    CHECK(floor.hit && floor.actor == nullptr);
+    for (int i = -160; i <= 160; ++i) compare(i * .75f, (i % 7) * .5f);
+    pose = {0,0,4};
+    CHECK(compare(0, 0).actor == actor);
+    pose.z = -4;
+    CHECK_EQ(compare(0, 0).time, floor.time);
+    world.drop("floor");
+    load(2, 32);
+    CHECK(compare(0, 0).time < floor.time);
+    compare(16, 1);
+    actor->props = nullptr;
+    actor->cls = nullptr;
 }

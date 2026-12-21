@@ -143,6 +143,8 @@ bool SceneLodStream::reset(const SceneLods& lods, const std::vector<SceneDraw>& 
         }
     }
     if (total && !buffer_) return fail();
+    if (!spatial_.empty()) build_node(0, uint32_t(spatial_.size()));
+    if (options.index16 && options.merge && options.merge_extent == 0) partition_groups();
     uint32_t start = 0;
     for (auto& g : groups_) {
         g.start = start;
@@ -153,7 +155,6 @@ bool SceneLodStream::reset(const SceneLods& lods, const std::vector<SceneDraw>& 
     max_group_bytes_ = size_t(biggest)*stride;
     if (options.index16) stage16_.resize(biggest);
     else stage32_.resize(biggest);
-    if (!spatial_.empty()) build_node(0, uint32_t(spatial_.size()));
     leaves_.resize(spatial_.size());
     leaf_desired_.assign(spatial_.size(), -2);
     for (size_t j = 0; j < spatial_.size(); ++j) {
@@ -176,6 +177,61 @@ bool SceneLodStream::reset(const SceneLods& lods, const std::vector<SceneDraw>& 
     spatial_.shrink_to_fit();
     flatten();
     return true;
+}
+
+void SceneLodStream::partition_groups() {
+    // Keep each material's original arena interval. Split at U16 boundaries
+    // first so spatial sorting doesn't multiply the number of vertex windows.
+    // Within a window follow the existing BVH leaf order, cutting at 16 KiB
+    // of LOD0 indices. An indivisible cluster may exceed that target.
+    constexpr uint32_t limit = 16 * 1024 / sizeof(uint16_t);
+    bucket_.resize(lods_->clusters.size());
+    for (uint32_t j = 0; j < spatial_.size(); ++j) bucket_[spatial_[j]] = j;
+    std::vector<Group> original;
+    original.swap(groups_);
+    groups_.reserve(original.size());
+    for (auto& g : original) {
+        if (g.exact || g.capacity <= limit || g.members.size() < 2) {
+            groups_.push_back(std::move(g));
+            continue;
+        }
+        std::sort(g.members.begin(), g.members.end(), [&](uint32_t a, uint32_t b) {
+            return ranges_[a][0].lo < ranges_[b][0].lo;
+        });
+        auto it = g.members.begin();
+        while (it != g.members.end()) {
+            const uint32_t base = ranges_[*it][0].lo;
+            auto end = it + 1;
+            while (end != g.members.end() && ranges_[*end][0].hi - base <= 65535) ++end;
+            std::sort(it, end, [&](uint32_t a, uint32_t b) { return bucket_[a] < bucket_[b]; });
+            while (it != end) {
+                groups_.emplace_back();
+                auto& part = groups_.back();
+                part.draw = g.draw;
+                part.center = g.center;
+                do {
+                    part.capacity += lods_->clusters[*it].count[0];
+                    part.members.push_back(*it++);
+                } while (it != end && part.capacity + lods_->clusters[*it].count[0] <= limit);
+            }
+        }
+    }
+
+    // Reuse the temporary BVH ranks as the permanent reverse map. Only
+    // opaque draws with immutable centers can append in visibility order.
+    // Leave tiny slices on the original packer to avoid extra bookkeeping.
+    for (uint32_t j = 0; j < groups_.size(); ++j) {
+        auto& g = groups_[j];
+        for (auto i : g.members) bucket_[i] = j;
+        if (!has_centers_ || g.exact || g.capacity <= 1024 / sizeof(uint16_t)) continue;
+        uint32_t lo = UINT32_MAX, hi = 0;
+        for (auto i : g.members) for (const auto& r : ranges_[i]) {
+            lo = std::min(lo, r.lo);
+            hi = std::max(hi, r.hi);
+        }
+        if (hi - lo <= 65535) g.fixed_base = lo;
+    }
+    if (has_centers_) resident_.resize(lods_->clusters.size());
 }
 
 uint32_t SceneLodStream::build_node(uint32_t begin, uint32_t end) {
@@ -207,7 +263,7 @@ void SceneLodStream::set_choice(uint32_t i, int8_t level) {
     const int old = desired_[i];
     if (old == level) return;
     const auto& c = lods_->clusters[i];
-    auto& g = groups_[c.group];
+    auto& g = groups_[bucket_.empty() ? c.group : bucket_[i]];
     // Before the first selection, desired has no hysteresis but the pending
     // count and index totals are relative to the already resident LOD0.
     const int from = old == -2 ? 0 : old;
@@ -474,16 +530,52 @@ void SceneLodStream::sequential(Group& g) {
     assert(cursor == g.wanted);
 }
 
-void SceneLodStream::rebuild(Group& g) {
+size_t SceneLodStream::update_fixed_window(Group& g) {
+    // Eviction removed the draw, not the bytes. A pure visibility expansion
+    // can reuse that prefix, even after a turn away and back. A changed LOD
+    // or a removed member requires a compact repack against the same base.
+    bool append = g.resident_count && !g.force && g.missing;
+    if (append) for (auto i : g.members) {
+        if (resident_[i] >= 0 && resident_[i] != desired_[i]) {
+            append = false;
+            break;
+        }
+    }
+    const uint32_t prefix = append ? g.resident_count : 0;
+    uint32_t count = 0;
+    for (auto i : g.members) {
+        const int l = desired_[i];
+        if (append && resident_[i] == l) continue;
+        resident_[i] = desired_[i];
+        if (l < 0) continue;
+        const auto& c = lods_->clusters[i];
+        pack(lods_->indices.data() + c.first[l], c.count[l], count, g.fixed_base);
+        count += c.count[l];
+    }
+    assert(prefix + count == g.wanted);
+    const size_t bytes = size_t(count) * sizeof(uint16_t);
+    if (bytes) std::memcpy(static_cast<uint16_t*>(buffer_) + g.start + prefix, stage16_.data(), bytes);
+    g.resident_count = g.wanted;
+    auto d = g.draw;
+    d.first_index = 0;
+    d.index_count = g.wanted;
+    emit(g, d, {g.fixed_base}, g.center.data(), g.wanted / 3);
+    return bytes;
+}
+
+size_t SceneLodStream::rebuild(Group& g) {
     assert(g.wanted <= g.capacity);
     g.draws.clear();
     g.centers.clear();
-    if (!g.wanted) return;
+    if (g.force) g.resident_count = 0;
+    if (!g.wanted) return 0;
+    if (g.fixed_base != UINT32_MAX) return update_fixed_window(g);
     if (options_.index16 && options_.merge && !g.exact && options_.merge_extent == 0) windowed(g);
     else sequential(g);
     const size_t stride = options_.index16 ? 2 : 4;
     const void* staging = options_.index16 ? static_cast<const void*>(stage16_.data()) : stage32_.data();
     std::memcpy(static_cast<uint8_t*>(buffer_)+size_t(g.start)*stride, staging, size_t(g.wanted)*stride);
+    return size_t(g.wanted)*stride;
 }
 
 void SceneLodStream::flatten() {
@@ -500,12 +592,11 @@ SceneLodStream::Update SceneLodStream::upload(size_t byte_budget) {
     if (!has_view_ || !pending_) return update;
     const size_t stride = options_.index16 ? 2 : 4;
     auto publish = [&](Group& g) {
-        rebuild(g);
+        update.bytes += rebuild(g);
         for (auto cluster : g.members) applied_[cluster] = desired_[cluster];
         g.differences = g.missing = 0;
         g.force = false;
         --pending_;
-        update.bytes += size_t(g.wanted)*stride;
         ++update.groups;
     };
     // A group can still have draws while individual clusters are missing.

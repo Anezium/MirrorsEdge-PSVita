@@ -404,6 +404,7 @@ private:
     bool instanced_triangle(size_t index, Vec3 out[3], uint32_t* group = nullptr) const;
     size_t level_relocations_ = 0;
     std::unique_ptr<alc3::View> instanced_;
+    void clear_sweep_cache();
     struct SweepCache;
     mutable std::unique_ptr<SweepCache> sweep_cache_;
     uint32_t vertex_index(const Vec3& p);

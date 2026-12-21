@@ -344,17 +344,19 @@ private:
         Property* prop = nullptr;
     };
     std::unordered_map<const char*, PropMemo> props_;
-    // (class, literal name) -> property for prop_of: the engine-side callers
-    // read the same few names on thousands of objects per tick, so this saves
-    // the name interning and the per-class lookup behind it. Text is compared
-    // on a hit, so a reused buffer address cannot return the wrong property.
+    // Intern a hot spelling once across classes. A caller can also pass a
+    // mutable buffer, so check the spelling even on a pointer hit.
     struct PropOfEntry {
-        const Class* cls = nullptr;
         const char* name = nullptr;
         std::string text;
-        Property* prop = nullptr;
+        Name interned;
+        struct Binding { const Class* cls = nullptr; Property* prop = nullptr; };
+        Binding classes[4]{};
+        unsigned next = 0;
     };
     std::vector<PropOfEntry> prop_of_cache_ = std::vector<PropOfEntry>(256);
+    uint64_t prop_generation_ = 0, prop_revision_ = 0;
+    void refresh_property_cache();
     bool dispatch_event(Object* o, Function* fn, const char* name,
                         void (*fill)(Function*, uint8_t*, const void*), const void* arg);
     std::vector<Object*> tick_list_;  // per-tick actor snapshot, kept for reuse

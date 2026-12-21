@@ -1193,3 +1193,104 @@ TEST(particle_life_unload_drops_components_made_during_unload) {
         CHECK_EQ(f->life().generation(reused), 1u);  // a fresh record, not the dead one
     }
 }
+
+TEST(particle_life_world_descriptor_generation_and_mutable_names) {
+    Linker lk;
+    Vm vm(lk);
+    World world(lk, vm);
+    Class first, second;
+    Property a, b;
+    a.name = b.name = names().make("Rate");
+    first.own_props = {&a};
+    second.own_props = {&b};
+    Object obj;
+    obj.cls = &first;
+    char field[] = "Rate";
+    CHECK(world.prop_of(&obj, field) == &a);
+    obj.cls = &second;
+    CHECK(world.prop_of(&obj, field) == &b);
+    field[0] = 'D';
+    CHECK(!world.prop_of(&obj, field));
+    field[0] = 'R';
+    CHECK(world.prop_of(&obj, field) == &b);
+    // Simulate a class address being recycled between linker generations.
+    second.own_props = {&a};
+    { Linker retired; }
+    CHECK(world.prop_of(&obj, field) == &a);
+}
+
+TEST(particle_life_rebinds_replay_state_after_linker_generation) {
+    Fixture* f = fixture();
+    if (!f) return;
+    auto* c = f->psc("ReboundFields");
+    f->life().attached(c, f->actor());
+    Class layout;
+    layout.super = c->cls;
+    Property old_field, new_field;
+    old_field.name = new_field.name = names().make("ReplayState");
+    old_field.pk = new_field.pk = PropKind::Byte;
+    new_field.offset = 1;
+    layout.own_props = {&old_field};
+    auto* original_class = c->cls;
+    auto* original_props = c->props;
+    std::vector<uint8_t> bytes(size_t(original_class->props_size) + 2);
+    bytes[1] = 1;
+    c->cls = &layout;
+    c->props = bytes.data();
+    const bool before = f->life().has_completed(c);
+    layout.own_props = {&new_field};
+    { Linker retired; }
+    const bool after = f->life().has_completed(c);
+    bytes[1] = 0;
+    const bool live = f->life().has_completed(c);
+    c->cls = original_class;
+    c->props = original_props;
+    f->life().detached(c);
+    CHECK(before && !after && live);
+}
+
+TEST(particle_life_visual_axes_reuse_tracks_live_owner_and_component) {
+    auto* f = fixture();
+    if (!f) return;
+    ParticleLifeConfig config;
+    config.visual = true;
+    ParticleLife life(*f->world, *f->vm, config);
+    auto* owner = f->actor();
+    auto* c = f->psc("PoseCache");
+    auto* system = f->system("PoseTemplate");
+    auto p = program({{lod(0, 1.f, 1, .5f)}});
+    p.visual = std::make_shared<const Program>(p);
+    life.set_program(system, std::move(p));
+    set_flag(c, "bAutoActivate", true);
+    life.attached(c, owner);
+    life.set_template(c, system);
+    std::vector<VisualCommand> commands;
+    auto step = [&]() {
+        life.tick(kDt);
+        life.take_visual_commands(commands);
+        for (const auto& cmd : commands)
+            if (cmd.action == VisualAction::Step) return cmd.pose;
+        throw std::runtime_error("missing particle step");
+    };
+    set_flag(c, "AbsoluteRotation", false);
+    set_flag(c, "AbsoluteTranslation", false);
+    put(c, "Rotation", Rot3{});
+    put(owner, "Rotation", Rot3{});
+    put(owner, "Location", Vec3{});
+    put(c, "Translation", Vec3{5,0,0});
+    const auto first = step();
+    put(owner, "Location", Vec3{16,0,0});
+    const auto moved = step();
+    CHECK_EQ(moved.origin.x, first.origin.x + 16.f);
+    CHECK(!std::memcmp(moved.axes, first.axes, sizeof moved.axes));
+    put(owner, "Rotation", Rot3{0,16384,0});
+    const auto turned = step();
+    CHECK_NEAR(turned.axes[0].y, 1.f, 1e-5f);
+    CHECK_NEAR(turned.origin.y, 5.f, 1e-5f);
+    set_flag(c, "AbsoluteRotation", true);
+    const auto absolute = step();
+    CHECK_NEAR(absolute.axes[0].x, 1.f, 1e-5f);
+    put(c, "Rotation", Rot3{0,-16384,0});
+    const auto local = step();
+    CHECK_NEAR(local.axes[0].y, -1.f, 1e-5f);
+}

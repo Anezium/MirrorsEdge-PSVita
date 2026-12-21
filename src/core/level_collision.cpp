@@ -941,6 +941,7 @@ const CollisionGeometry* LevelCollisionWorld::level(const std::string& name) con
     for(const auto& e:levels_)if(e.name==name)return e.geometry.get();return nullptr;
 }
 void LevelCollisionWorld::clear_windows() {
+    for (auto& level : levels_) level.geometry->clear_sweep_cache();
     windows_.clear();
     projections_.reset();
     next_window_ = 0;

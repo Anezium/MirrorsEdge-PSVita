@@ -117,35 +117,48 @@ int32_t rot_move(int32_t from, int32_t delta, float max_step) {
     return from + (delta > 0 ? int32_t(max_step) : -int32_t(max_step));
 }
 
+Name may_fall_name() { static const Name value = names().make("MayFall"); return value; }
+Name bump_name() { static const Name value = names().make("Bump"); return value; }
+Name level_name() { static const Name value = names().make("Level"); return value; }
+Name translation_name() { static const Name value = names().make("Translation"); return value; }
+Name origin_name() { static const Name value = names().make("Origin"); return value; }
+Name delta_time_name() { static const Name value = names().make("DeltaTime"); return value; }
+
+// Linker paths require a string lookup. Bind the small, fixed movement
+// class set once per provider, including negative results.
+struct MovementClasses {
+    const Linker* linker;
+    uint64_t generation, revision;
+    Class* pawn;
+    Class* player;
+    Class* bot;
+    Class* controller;
+};
+
+const MovementClasses& movement_classes(World& world) {
+    static MovementClasses cached{};
+    auto& lk = world.linker();
+    const auto generation = linker_generation();
+    if (cached.linker != &lk || cached.generation != generation || cached.revision != lk.binding_revision()) {
+        cached = {&lk, generation, lk.binding_revision(), lk.find_class("TdGame.TdPawn"),
+                  lk.find_class("TdGame.TdPlayerPawn"), lk.find_class("TdGame.TdBotPawn"),
+                  lk.find_class("Engine.PlayerController")};
+    }
+    return cached;
+}
+
 // --- pawn properties -------------------------------------------------------
-Property* prop_on(Object* o, const char* name) {
-    return o && o->cls ? o->cls->find_prop(names().make(name)) : nullptr;
-}
-
-float pawn_float(World& w, Object* pawn, const char* name, float def) {
-    Property* p = w.prop_of(pawn, name);
+float object_float(World& w, Object* object, const char* name, float def) {
+    Property* p = w.prop_of(object, name);
     float v = def;
-    if (p && p->pk == PropKind::Float && p->size() >= 4 && pawn->props)
-        std::memcpy(&v, pawn->props + p->offset, 4);
+    if (p && p->pk == PropKind::Float && p->size() >= 4 && object->props)
+        std::memcpy(&v, object->props + p->offset, 4);
     return v;
 }
 
-float object_float(Object* o, const char* name, float def) {
-    Property* p = prop_on(o, name);
-    float v = def;
-    if (p && p->pk == PropKind::Float && p->size() >= 4 && o && o->props)
-        std::memcpy(&v, o->props + p->offset, 4);
-    return v;
-}
-
-// CollisionComponent is a ComponentProperty, which World::get_object does not
-// read; the cylinder carries CollisionRadius and CollisionHeight (half height).
+// The cylinder carries CollisionRadius and CollisionHeight (half height).
 Object* pawn_component(World& w, Object* pawn, const char* field = "CollisionComponent") {
-    Property* p = w.prop_of(pawn, field);
-    Object* v = nullptr;
-    if (p && (p->pk == PropKind::Object || p->pk == PropKind::Component) && pawn->props)
-        std::memcpy(&v, pawn->props + p->offset, sizeof v);
-    return v;
+    return w.get_object(pawn, field);
 }
 
 struct PawnShape {
@@ -166,8 +179,8 @@ PawnShape pawn_shape(World& w, Object* pawn) {
     PawnShape s;
     Object* comp = pawn_component(w, pawn);
     if (!comp) return s;
-    const float r = object_float(comp, "CollisionRadius", s.radius);
-    const float h = object_float(comp, "CollisionHeight", s.half_height);
+    const float r = object_float(w, comp, "CollisionRadius", s.radius);
+    const float h = object_float(w, comp, "CollisionHeight", s.half_height);
     if (r > 0.5f) s.radius = r;
     if (h > 0.5f) s.half_height = h;
     return s;
@@ -175,7 +188,7 @@ PawnShape pawn_shape(World& w, Object* pawn) {
 
 float gravity_z(World& w, Object* pawn) {
     if (Object* pv = w.get_object(pawn, "PhysicsVolume")) {
-        Property* gp = prop_on(pv, "Gravity");
+        Property* gp = w.prop_of(pv, "Gravity");
         if (gp && gp->pk == PropKind::Struct && gp->size() >= 12 && pv->props) {
             Vec3 g{};
             std::memcpy(&g, pv->props + gp->offset, sizeof g);
@@ -193,19 +206,19 @@ float gravity_z(World& w, Object* pawn) {
 
 float terminal_velocity(World& w, Object* pawn) {
     if (Object* pv = w.get_object(pawn, "PhysicsVolume")) {
-        const float t = object_float(pv, "TerminalVelocity", kDefaultTerminalVelocity);
+        const float t = object_float(w, pv, "TerminalVelocity", kDefaultTerminalVelocity);
         if (t > 0.f) return t;
     }
     return kDefaultTerminalVelocity;
 }
 
 float max_step_height(World& w, Object* pawn) {
-    const float v = pawn_float(w, pawn, "MaxStepHeight", kDefaultMaxStepHeight);
+    const float v = object_float(w, pawn, "MaxStepHeight", kDefaultMaxStepHeight);
     return v > 0.f ? v : kDefaultMaxStepHeight;
 }
 
 float walkable_floor_z(World& w, Object* pawn) {
-    const float v = pawn_float(w, pawn, "WalkableFloorZ", kDefaultWalkableFloorZ);
+    const float v = object_float(w, pawn, "WalkableFloorZ", kDefaultWalkableFloorZ);
     return v > 0.f && v <= 1.f ? v : kDefaultWalkableFloorZ;
 }
 
@@ -278,13 +291,13 @@ void retail_notify_bump(World& w, Object* receiver, Object* other, Object* compo
             });
         }
         if (move_trace() && controller) {
-            auto* bump = w.vm().find_function(controller, names().make("Bump"));
+            auto* bump = w.vm().find_function(controller, bump_name());
             std::printf("move tick %ld Controller.NotifyBump probed=%d consumed=%d Bump=%s\n",
                         g_move_tick, int(probed), int(consumed), bump ? bump->path().c_str() : "-");
         }
         if (consumed) return;
     }
-    if (w.is_live(receiver) && w.vm().is_event_probed(receiver, names().make("Bump")))
+    if (w.is_live(receiver) && w.vm().is_event_probed(receiver, bump_name()))
         w.event_parms(receiver, "Bump", fill);
 }
 
@@ -521,7 +534,7 @@ Vec3 unit_vector(Vec3 v) {
 
 bool retail_step_eligible(World& w, Object* pawn, const SweepHit& hit) {
     return !hit.actor || hit.actor == w.get_object(pawn, "Base") ||
-           !prop_on(hit.actor, "bCanStepUpOn") || w.get_bool(hit.actor, "bCanStepUpOn");
+           !w.prop_of(hit.actor, "bCanStepUpOn") || w.get_bool(hit.actor, "bCanStepUpOn");
 }
 
 void retail_step_move(World& w, CollisionWorld* cw, Object* pawn, const PawnShape& shape,
@@ -893,7 +906,7 @@ bool try_step_up(World& w, CollisionWorld& cw, Object* pawn, const PawnShape& s,
 // It has Actor storage but doesn't inherit the Actor class properties.
 bool me_world_support(World& w, Object* base) {
     if (!base || !base->cls) return false;
-    if (base == w.world_info() || base->cls->name == names().make("Level")) return true;
+    if (base == w.world_info() || base->cls->name == level_name()) return true;
     return w.is_live(base) && w.get_bool(base, "bWorldGeometry") && w.get_bool(base, "bCollideActors");
 }
 
@@ -960,7 +973,9 @@ void lockon_walking_tail(World& w, Object* pawn) {
     static Class* alice_pawn = nullptr;
     static Class* alice_controller = nullptr;
     static const Linker* linker = nullptr;
-    if (linker != &w.linker()) {
+    static uint64_t generation = 0;
+    if (linker != &w.linker() || generation != linker_generation()) {
+        generation = linker_generation();
         linker = &w.linker();
         alice_pawn = w.linker().find_class("AliceGame.AlicePawn");
         alice_controller = w.linker().find_class("AliceGame.AlicePlayerController");
@@ -969,7 +984,7 @@ void lockon_walking_tail(World& w, Object* pawn) {
     Object* controller = w.get_object(pawn, "Controller");
     if (!controller || !controller->is_a(alice_controller) || !w.is_live(controller)) return;
     w.event(controller, "UpdateLockonDeltaRot");
-    const Property* p = prop_on(controller, "LockonModeDeltaYaw");
+    const Property* p = w.prop_of(controller, "LockonModeDeltaYaw");
     if (!p || p->pk != PropKind::Int || !controller->props) return;
     int32_t delta = 0;
     std::memcpy(&delta, controller->props + p->offset, sizeof delta);
@@ -1000,7 +1015,7 @@ RootMotionDrive take_root_motion(World& w, Object* pawn, float dt) {
     if ((mode != 1 && mode != 3) || w.get_byte(mesh, "PreviousRMM") == 2) return drive;
     const Property* atom = w.prop_of(mesh, "RootMotionDelta");
     const Struct* type = atom ? prop_struct_type(const_cast<Property*>(atom)) : nullptr;
-    const Property* translation = type ? type->find_prop(names().make("Translation")) : nullptr;
+    const Property* translation = type ? type->find_prop(translation_name()) : nullptr;
     if (!translation) return drive;
     std::memcpy(&drive.translation, mesh->props + atom->offset + translation->offset, sizeof drive.translation);
     const Vec3 zero{0, 0, 0};
@@ -1049,8 +1064,8 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
         w.linker().profile() == GameProfile::MirrorsEdge;
     const int state = me_walk ? w.get_byte(pawn, "MovementState") : 0;
     const bool me_player_walk = (state == 1 || state == 16 || state == 38 || state == 48) &&
-        pawn->is_a(w.linker().find_class("TdGame.TdPlayerPawn"));
-    const bool me_bot_walk = state == 1 && !me_player_walk && pawn->is_a(w.linker().find_class("TdGame.TdBotPawn")) &&
+        pawn->is_a(movement_classes(w).player);
+    const bool me_bot_walk = state == 1 && !me_player_walk && pawn->is_a(movement_classes(w).bot) &&
         !w.get_bool(pawn, "bForceRMVelocity") && !w.get_bool(pawn, "bForceMaxAccel") &&
         !w.get_bool(w.get_object(pawn, "Controller"), "bPreciseDestination");
     const float acc_size = vlen(acc);
@@ -1062,7 +1077,7 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
         vel = Vec3{root.translation.x / dt + slide.x, root.translation.y / dt + slide.y, 0.f};
         w.set_vec(pawn, "Acceleration", Vec3{vel.x / dt, vel.y / dt, 0.f});
     } else if (!root.velocity_mode && w.linker().profile() == GameProfile::MirrorsEdge &&
-               pawn->is_a(w.linker().find_class("TdGame.TdPlayerPawn")) &&
+               pawn->is_a(movement_classes(w).player) &&
                me_precise_walk_velocity(w, pawn, vel, acc, ground_speed, dt)) {
         // Already aimed by UTdMove::PrePerformPhysics, including walking Barge.
     } else if (me_player_walk || me_bot_walk) {
@@ -1085,7 +1100,7 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
         // loses `friction * dt` of itself each frame, so it decays
         // geometrically while nothing accelerates the pawn.
         const float friction = w.get_object(pawn, "PhysicsVolume")
-                                   ? object_float(w.get_object(pawn, "PhysicsVolume"),
+                                   ? object_float(w, w.get_object(pawn, "PhysicsVolume"),
                                                   "GroundFriction", kDefaultGroundFriction)
                                    : kDefaultGroundFriction;
         const float speed = vlen_xy(vel);
@@ -1414,7 +1429,7 @@ float alice_gravity_z(World& w, Object* pawn) {
     float gravity = actor_gravity_z(w, pawn);
     if (dead_pawn(w, pawn)) gravity *= 2.f;
     if (auto* move = active_special_move(w, pawn))
-        gravity *= object_float(move, "GravityScale", 1.f);
+        gravity *= object_float(w, move, "GravityScale", 1.f);
     return gravity;
 }
 
@@ -1551,8 +1566,8 @@ Vec3 slide_velocity(World& w, Object* pawn, float dt) {
     const auto root = take_root_motion(w, pawn, dt);
     auto v = w.get_vec(pawn, "Velocity");
     auto a = w.get_vec(pawn, "Acceleration");
-    float modifier = controller && controller->is_a(w.linker().find_class("Engine.PlayerController"))
-        ? 1.f : pawn_float(w, pawn, "DesiredSpeed", 1.f);
+    float modifier = controller && controller->is_a(movement_classes(w).controller)
+        ? 1.f : object_float(w, pawn, "DesiredSpeed", 1.f);
     if (w.get_bool(pawn, "bIsCrouched")) modifier *= w.get_float(pawn, "CrouchedPct");
     else if (w.get_bool(pawn, "bIsWalking")) modifier *= w.get_float(pawn, "WalkingPct");
     if (root.accel_mode) {
@@ -1600,7 +1615,7 @@ struct TdPhysics {
     Vec3 velocity() const { return w.get_vec(pawn, "Velocity"); }
     Vec3 floor() const { return w.get_vec(pawn, "Floor"); }
     Vec3 extent() const { return {shape.radius, shape.radius, shape.half_height}; }
-    bool player() const { return pawn->is_a(w.linker().find_class("TdGame.TdPlayerPawn")); }
+    bool player() const { return pawn->is_a(movement_classes(w).player); }
     static bool stationary(Vec3 v) {
         return std::fabs(v.x)<.0001f && std::fabs(v.y)<.0001f && std::fabs(v.z)<.0001f;
     }
@@ -1649,7 +1664,7 @@ struct TdPhysics {
     Vec3 calc_velocity(float dt, float limit, float friction, bool brake) {
         // The TdBotPawn override (01233C10) supplies its own time and
         // walking friction before delegating to the same TdPawn calculation.
-        if (pawn->is_a(w.linker().find_class("TdGame.TdBotPawn"))) {
+        if (pawn->is_a(movement_classes(w).bot)) {
             dt = w.get_float(pawn,"ThisTick");
             if (dt == 0) return velocity();
             if (mode()==PHYS_Walking) friction = 8.f;
@@ -1670,7 +1685,7 @@ struct TdPhysics {
                 w.set_vec(pawn, "Acceleration", vmul(v, 1.f/dt));
             } else {
                 float modifier = w.get_object(pawn,"Controller") &&
-                    controller()->is_a(w.linker().find_class("Engine.PlayerController")) ?
+                    controller()->is_a(movement_classes(w).controller) ?
                     1.f : w.get_float(pawn,"DesiredSpeed");
                 if (w.get_bool(pawn,"bIsCrouched")) modifier *= w.get_float(pawn,"CrouchedPct");
                 else if (w.get_bool(pawn,"bIsWalking")) modifier *= w.get_float(pawn,"WalkingPct");
@@ -2013,7 +2028,7 @@ struct TdPhysics {
             }
             const auto eligible = [&] {
                 return side_allowed && h.normal.z < walkable && player() &&
-                    !(h.actor && h.actor->is_a(w.linker().find_class("TdGame.TdPawn")));
+                    !(h.actor && h.actor->is_a(movement_classes(w).pawn));
             };
             const auto tangent = me_safe_normal(vsub(delta,vmul(h.normal,vdot(delta,h.normal))),true);
             auto candidate = delta;
@@ -2048,7 +2063,7 @@ struct TdPhysics {
 
     void slide_material(SweepHit& h) {
         auto* c = controller();
-        if (!c || !c->is_a(w.linker().find_class("Engine.PlayerController")) ||
+        if (!c || !c->is_a(movement_classes(w).controller) ||
             w.get_byte(pawn,"MovementState") == 72) return;
         auto* material = component_hit_physical_material(w,h);
         if (!material) material = w.get_object(h.component,"PhysMaterialOverride");
@@ -2094,7 +2109,7 @@ struct TdPhysics {
         w.set_vec(pawn,"Velocity",v);
         w.set_vec(pawn,"Acceleration",a);
         auto* volume = w.get_object(pawn,"PhysicsVolume");
-        const float friction = object_float(volume,"GroundFriction",kDefaultGroundFriction);
+        const float friction = object_float(w, volume,"GroundFriction",kDefaultGroundFriction);
         const float speed = w.get_float(pawn,"GroundSpeed");
         v = calc_velocity(dt,speed,friction*factor,true);
         v = vadd(v,vmul(vmul(w.get_vec(volume,"ZoneVelocity"),25),dt));
@@ -2184,8 +2199,8 @@ struct TdPhysics {
             // not the independent 20DF floor check at 012BFC5E.
             auto* c = controller();
             const bool may_fall = !checked_may_fall && c && w.get_bool(pawn,"bCanJump") &&
-                w.vm().is_event_probed(c,names().make("MayFall")) &&
-                w.vm().find_function(c,names().make("MayFall"));
+                w.vm().is_event_probed(c,may_fall_name()) &&
+                w.vm().find_function(c,may_fall_name());
             if (may_fall) { checked_may_fall = true; w.event(c,"MayFall"); }
             const bool can_jump = w.get_bool(pawn,"bCanJump");
             const bool revert = can_jump ? !w.get_bool(pawn,"bCanWalkOffLedges") &&
@@ -2211,7 +2226,7 @@ struct TdPhysics {
             w.event(pawn,"Falling");
             if (mode() == PHYS_Walking) {
                 actor_set_physics(w,pawn,PHYS_Falling);
-                if (!pawn->is_a(w.linker().find_class("TdGame.TdBotPawn")) ||
+                if (!pawn->is_a(movement_classes(w).bot) ||
                     ((distance>36 || support.normal.z<walkable) && w.get_byte(pawn,"MovementState")!=77))
                     me_walk_off_ledge(w,pawn);
             }
@@ -2293,7 +2308,7 @@ struct TdPhysics {
     void rotation(float dt, Vec3 /*old_velocity*/) {
         auto* c = controller();
         if (!c) return;
-        const bool bot = pawn->is_a(w.linker().find_class("TdGame.TdBotPawn"));
+        const bool bot = pawn->is_a(movement_classes(w).bot);
         if (bot) {
             // 01232AF0 uses ThisTick and myController.PawnFocus +11C
             // (01239820) before calling the inherited body.
@@ -2304,7 +2319,7 @@ struct TdPhysics {
             if (kind!=1 && kind!=2 && kind!=4) return;
         }
         auto* controlled = w.get_object(c,"Pawn");
-        const bool pc = c->is_a(w.linker().find_class("Engine.PlayerController"));
+        const bool pc = c->is_a(movement_classes(w).controller);
         Rot3 step{};
         if (controlled && !pc) {
             if (w.get_bool(c,"bForceDesiredRotation"))
@@ -2469,7 +2484,7 @@ struct TdPhysics {
                 auto* cls = w.linker().find_class("Engine.PhysicsVolume");
                 if (cls) volume = cls->cdo;
             }
-            return object_float(volume,"TerminalVelocity",kDefaultTerminalVelocity);
+            return object_float(w, volume,"TerminalVelocity",kDefaultTerminalVelocity);
         };
         const float t = terminal();
         if (vdot(v,v)>t*t) v = vmul(me_safe_normal(v),terminal());
@@ -2599,7 +2614,7 @@ struct TdPhysics {
             if (a.x==0 && a.y==0 && a.z==0) return;
             auto dir = velocity();
             if (auto* p = w.get_object(c,"Pawn")) {
-                dir = c->is_a(w.linker().find_class("Engine.PlayerController"))
+                dir = c->is_a(movement_classes(w).controller)
                     ? w.get_vec(p,"Velocity") : vsub(w.get_vec(c,"Destination"),w.get_vec(p,"Location"));
             }
             const auto fill = [&](Function* fn,uint8_t* args) {
@@ -2962,7 +2977,7 @@ float phys_slide(World& w, Object* pawn, float dt, const PawnShape& shape,
                 }
             }
             const auto drift = slide_floor_drift(normal, walkable,
-                object_float(w.get_object(pawn, "PhysicsVolume"), "GroundFriction", kDefaultGroundFriction),
+                object_float(w, w.get_object(pawn, "PhysicsVolume"), "GroundFriction", kDefaultGroundFriction),
                 actor_gravity_z(w, pawn), dt);
             if (vdot(drift, drift) > 0.f) {
                 SweepHit sliding;
@@ -2981,8 +2996,8 @@ float phys_slide(World& w, Object* pawn, float dt, const PawnShape& shape,
             revert = obstructed && steep.time < 1.f;
         }
         auto* controller = w.get_object(pawn, "Controller");
-        if (!revert && controller && w.vm().is_event_probed(controller, names().make("MayFall")) &&
-            w.vm().find_function(controller, names().make("MayFall"))) {
+        if (!revert && controller && w.vm().is_event_probed(controller, may_fall_name()) &&
+            w.vm().find_function(controller, may_fall_name())) {
             w.set_bool(pawn, "bCanJump", true);
             w.event_parms(controller, "MayFall", [&](Function* fn, uint8_t* parms) {
                 for (auto* p : fn->own_props) {
@@ -3104,7 +3119,7 @@ float phys_float(World& w, Object* pawn, float dt, const PawnShape& shape,
     const auto moved = [&] { return vlen(vsub(w.get_vec(pawn, "Location"), start)); };
     auto* controller = w.get_object(pawn, "Controller");
     const auto fill_time = [&](Function* fn, uint8_t* parms) {
-        if (const auto* time = fn->find_prop(names().make("DeltaTime")))
+        if (const auto* time = fn->find_prop(delta_time_name()))
             std::memcpy(parms + time->offset, &dt, sizeof dt);
     };
     w.event_parms(controller, "PreAirSteering", fill_time);
@@ -3179,7 +3194,7 @@ float phys_float(World& w, Object* pawn, float dt, const PawnShape& shape,
             if (old_velocity.z >= 0.f || velocity.z < old_velocity.z)
                 velocity = vsub(vmul(velocity, 2.f), old_velocity);
             const float speed = vlen(velocity);
-            const float terminal = object_float(pawn_physics_volume(w, pawn),
+            const float terminal = object_float(w, pawn_physics_volume(w, pawn),
                                                 "TerminalVelocity", kDefaultTerminalVelocity);
             if (speed > terminal && speed > 0.f) velocity = vmul(velocity, terminal / speed);
             w.set_vec(pawn, "Velocity", velocity);
@@ -3509,7 +3524,7 @@ void tick_desired_rotation(World& w, Object* pawn, float dt) {
     const bool slide_rotation = w.get_byte(pawn, "Physics") == PHYS_Slide &&
                                 w.get_bool(pawn, "bForceDesiredRotation");
     if (slide_rotation) {
-        const float scale = pawn_float(w, pawn, "SpeakRotateRate", 1.f) * dt;
+        const float scale = object_float(w, pawn, "SpeakRotateRate", 1.f) * dt;
         auto turn = [&](int32_t c, int32_t d, int32_t r) {
             const auto step = int32_t(std::min(65536.f, std::fabs(std::floor(float(r) * scale + .5f))));
             return kynapse_rotation_axis(c, d, step);
@@ -3599,7 +3614,7 @@ static void tick_shrink_move(World& world, Object* pawn, Object* move, float dt)
             auto* component = world.get_object(base, "CollisionComponent");
             auto* bounds = world.prop_of(component, "Bounds");
             auto* layout = prop_struct_type(bounds);
-            auto* origin = layout ? layout->find_prop(names().make("Origin")) : nullptr;
+            auto* origin = layout ? layout->find_prop(origin_name()) : nullptr;
             if (component && component->props && origin && origin->size() == sizeof(Vec3)) {
                 Vec3 position;
                 std::memcpy(&position, component->props + bounds->offset + origin->offset, sizeof position);
@@ -3671,7 +3686,7 @@ void tick_alice_special_move(World& world, Object* pawn, float dt) {
 float tick_pawn(World& w, Object* pawn, float dt, int iterations) {
     if (!pawn || !pawn->props || dt <= 0.f) return 0.f;
     const uint8_t physics = w.get_byte(pawn, "Physics");
-    if (w.linker().profile() == GameProfile::MirrorsEdge && pawn->is_a(w.linker().find_class("TdGame.TdPawn"))) {
+    if (w.linker().profile() == GameProfile::MirrorsEdge && pawn->is_a(movement_classes(w).pawn)) {
         ++g_move_tick;
         const auto shape = pawn_shape(w,pawn);
         auto& info = g_pawn_info[pawn];
@@ -3823,7 +3838,7 @@ bool replace_level_static_mesh(Linker& lk, Object* component) {
 bool anim_notify_slide_to_target(World& w, Object* pawn, Object* notify, Vec3 sampled, float duration) {
     if (!pawn || !w.is_live(pawn) || !notify) return false;
     Object* controller = w.get_object(pawn, "Controller");
-    Class* player_class = w.linker().find_class("Engine.PlayerController");
+    Class* player_class = movement_classes(w).controller;
     if (!controller || !player_class || !controller->is_a(player_class)) return false;
     Class* pawn_class = w.pawn_class();
     auto query = [&](const char* name, const Vec3* direction) {

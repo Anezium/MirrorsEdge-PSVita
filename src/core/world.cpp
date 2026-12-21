@@ -171,7 +171,19 @@ World::World(Linker& lk, Vm& vm) : ui_(*this), lk_(lk), vm_(vm) {
 // ---------------------------------------------------------------------------
 // Property helpers
 // ---------------------------------------------------------------------------
+void World::refresh_property_cache() {
+    const auto generation = linker_generation();
+    const auto revision = lk_.binding_revision();
+    if (prop_generation_ == generation && prop_revision_ == revision) return;
+    prop_generation_ = generation;
+    prop_revision_ = revision;
+    props_.clear();
+    for (auto& entry : prop_of_cache_)
+        for (auto& binding : entry.classes) binding = {};
+}
+
 Property* World::prop(const char* name) {
+    refresh_property_cache();
     auto it = props_.find(name);
     if (it != props_.end() && it->second.text == name) return it->second.prop;
     Property* p = actor_class_ ? actor_class_->find_prop(names().make(name)) : nullptr;
@@ -195,19 +207,20 @@ uint8_t* World::field(Object* o, const char* name, PropKind kind) {
 Property* World::prop_of(Object* o, const char* name) {
     if (perf::on) perf::bump(perf::kPropOf);
     if (!o || !o->cls) return nullptr;
-    // Both the low bits of adjacent literals and the high bits of aligned
-    // class pointers matter. Otherwise all reads of nearby fields can evict
-    // one another, even in a single native call.
-    const uint32_t key = uint32_t(reinterpret_cast<uintptr_t>(o->cls) >> 3) ^
-                         uint32_t(reinterpret_cast<uintptr_t>(name));
-    const size_t slot = (key * 2654435761u) >> 24;
-    PropOfEntry& e = prop_of_cache_[slot];
-    if (e.cls == o->cls && e.name == name && e.text == name) return e.prop;
-    Property* p = o->cls->find_prop(names().make(name));
-    e.cls = o->cls;
-    e.name = name;
-    e.text = name;
-    e.prop = p;
+    refresh_property_cache();
+    const uint32_t key = uint32_t(reinterpret_cast<uintptr_t>(name));
+    auto& e = prop_of_cache_[(key * 2654435761u) >> 24];
+    if (e.name != name || std::strcmp(e.text.c_str(), name) != 0) {
+        e.name = name;
+        e.text = name;
+        e.interned = names().make(name);
+        for (auto& binding : e.classes) binding = {};
+        e.next = 0;
+    }
+    for (const auto& binding : e.classes)
+        if (binding.cls == o->cls) return binding.prop;
+    Property* p = o->cls->find_prop(e.interned);
+    e.classes[e.next++ & 3] = {o->cls, p};
     return p;
 }
 
@@ -249,15 +262,18 @@ Object* World::get_object(Object* o, const char* n) {
     return v;
 }
 void World::set_object(Object* o, const char* n, Object* v) {
-    if (uint8_t* a = field(o, n, PropKind::Object)) {
-        if (vm_.me_state && (n[0] | 32) == 'b' && (n[1] | 32) == 'a' &&
-            names().make(n) == names().make("Base") && kismet_ && kismet_->matinee() &&
-            std::memcmp(a, &v, sizeof v) != 0)
-            kismet_->matinee()->invalidate_base_cache();
+    auto* p = prop_of(o, n);
+    if (o && o->props && p && (p->pk == PropKind::Object || p->pk == PropKind::Component)) {
+        uint8_t* a = o->props + p->offset;
+        if (vm_.me_state && (n[0] | 32) == 'b' && (n[1] | 32) == 'a') {
+            static const Name base = names().make("Base");
+            if (p->name == base && kismet_ && kismet_->matinee() && std::memcmp(a, &v, sizeof v) != 0)
+                kismet_->matinee()->invalidate_base_cache();
+        }
         std::memcpy(a, &v, sizeof v);
         if ((n[0] | 32) == 'c' && (n[1] | 32) == 'o') {
             static const uint32_t component = names().make("CollisionComponent").index;
-            if (names().make(n).index == component) actor_collision_note_write();
+            if (p->name.index == component) actor_collision_note_write();
         }
     }
 }
@@ -1781,6 +1797,7 @@ std::unordered_set<Object*> World::detach_level_objects(const std::unordered_set
     // Destroyed may have added owned objects. Notify listeners while the
     // complete graph (including every property layout) is still accessible.
     removed = vm_.unload_objects(level_unload_candidates(removed));
+    props_.clear();
     for (auto& entry : prop_of_cache_) entry = {};
     vm_.invalidate_unload_caches();
     return removed;

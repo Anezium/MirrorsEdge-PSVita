@@ -1059,8 +1059,26 @@ struct CollisionGeometry::SweepCache {
         int32_t triangle, ordinal;
         CollisionSource source;
     };
-    Entry slots[32]{};
+    Entry slots[64]{};
+
+    // Keep a small working set of projected leaves per resident geometry.
+    // These are static placement indices and copied bounds, never live poses.
+    struct Leaves {
+        uint32_t instance = UINT32_MAX;
+        Vec3 center;
+        alc3::Node nodes[24];
+        unsigned count;
+    };
+    Leaves nearby[16];
+    template<class Project>
+    const Leaves* candidates(uint32_t instance, const alc3::Node* nodes, Project project,
+                             const Vec3& start, const Vec3& dir, const Vec3& extent);
+    unsigned next = 0;
 };
+
+void CollisionGeometry::clear_sweep_cache() {
+    sweep_cache_.reset();
+}
 
 CollisionGeometry::CollisionGeometry() = default;
 CollisionGeometry::~CollisionGeometry() = default;
@@ -1894,6 +1912,47 @@ bool visit_alc3(const alc3::Node* nodes, Bounds bounds, Test intersects, Leaf le
 }
 }
 
+template<class Project>
+const CollisionGeometry::SweepCache::Leaves* CollisionGeometry::SweepCache::candidates(
+    uint32_t index, const alc3::Node* nodes, Project project,
+    const Vec3& start, const Vec3& dir, const Vec3& extent) {
+    // Only a validated short-sweep window reaches here. Keep the two-unit
+    // rounding margin of LevelCollisionWorld::nearby for the separate
+    // start, requested delta and extent operations in the kernel.
+    constexpr Vec3 span{64, 64, 144};
+    const Vec3 reach{std::abs(dir.x) + extent.x, std::abs(dir.y) + extent.y,
+                     std::abs(dir.z) + extent.z};
+    if (reach.x > span.x - 2 || reach.y > span.y - 2 || reach.z > span.z - 2) return nullptr;
+    for (const auto& set : nearby) {
+        if (set.instance == index &&
+            std::abs(start.x - set.center.x) + reach.x <= span.x - 2 &&
+            std::abs(start.y - set.center.y) + reach.y <= span.y - 2 &&
+            std::abs(start.z - set.center.z) + reach.z <= span.z - 2)
+            return &set;
+    }
+
+    auto& set = nearby[next++ % std::size(nearby)];
+    set.instance = index;
+    set.center = start;
+    set.count = 0;
+    const Vec3 lo = sub(start, span), hi = add(start, span);
+    alc3::Box projected{};
+    // Only internal roots use this path. The bounds callback runs just
+    // before each leaf, in original DFS order. Remember overflow so a
+    // dense window always falls back without trying to refill every time.
+    visit_alc3<true>(nodes, project, [&](const alc3::Box& box) {
+        projected = box;
+        return box.lo.x <= hi.x && box.hi.x >= lo.x &&
+               box.lo.y <= hi.y && box.hi.y >= lo.y &&
+               box.lo.z <= hi.z && box.hi.z >= lo.z;
+    }, [&](uint32_t first, uint32_t count) {
+        if (++set.count > std::size(set.nodes)) return true;
+        set.nodes[set.count - 1] = {projected, first | (count << alc3::kCountShift)};
+        return false;
+    });
+    return &set;
+}
+
 bool CollisionGeometry::nearby_instances(const Vec3& center, const Vec3& span, uint32_t* indices,
                                          size_t capacity, size_t& count, bool& visit) const {
     if (!instanced_) return false;
@@ -2256,8 +2315,8 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                 uint32_t(query && query->retail_kdop);
             const SweepCache::Key key{start, dir, extent, min_z, best, best_rank, index, eligible, mode};
             const uint32_t hash = vertex_hash(float_bits(start.x), float_bits(start.y), float_bits(start.z)) ^
-                                  (index * 0x9e3779b1u) ^ float_bits(dir.z);
-            memo = &sweep_cache_->slots[hash >> 27];
+                                  (index * 0x9e3779b1u) ^ vertex_hash(float_bits(dir.x), float_bits(dir.y), float_bits(dir.z));
+            memo = &sweep_cache_->slots[hash >> 26];
             // eligible is nonzero, so a zero-initialized key cannot match.
             if (std::memcmp(&memo->key, &key, sizeof key) == 0) {
                 if (memo->rank != UINT32_MAX) {
@@ -2276,10 +2335,25 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         }
         // Validation requires project(root) to enclose the tested instance
         // box. Movers use project(root) itself under the captured pose.
-        const bool stop = visit_alc3<true>(view.nodes + mesh.node,
-            [&](const alc3::Box& box) {
-                return cache ? cache->project(in, box) : in.project(box);
-            }, intersects, triangles);
+        const auto* nodes = view.nodes + mesh.node;
+        const auto project = [&](const alc3::Box& box) {
+            return cache ? cache->project(in, box) : in.project(box);
+        };
+        const auto* leaves = memo && mesh.nodes >= 15
+            ? sweep_cache_->candidates(memo->key.instance, nodes, project, start, dir, extent)
+            : nullptr;
+        bool stop = false;
+        if (leaves && leaves->count <= std::size(leaves->nodes)) {
+            // The loader checks child containment, and projection and slab
+            // tests are monotone in each endpoint. An intersecting leaf
+            // therefore passes every ancestor with the same or earlier best.
+            for (unsigned i = 0; i < leaves->count; ++i) {
+                const auto& leaf = leaves->nodes[i];
+                if (intersects(leaf.box) && triangles(leaf.index(), leaf.count())) return true;
+            }
+        } else {
+            stop = visit_alc3<true>(nodes, project, intersects, triangles);
+        }
         if (memo && (best != memo->key.best || best_rank != memo->key.best_rank)) {
             memo->rank = best_rank;
             memo->time = best;

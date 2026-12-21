@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstring>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <unordered_map>
 
@@ -197,6 +198,10 @@ struct ParticleLife::Record {
     bool has_been_activated = false, attached = false, unclassified_noted = false;
     Random rng;
     Pose pose;
+    // A component can stay at the same relative rotation for thousands of
+    // frames. Translation and scale still come from the live property blocks.
+    Rot3 parent_rotation{}, local_rotation{};
+    bool axes_valid = false, absolute_rotation = false;
     Object* visual_mesh = nullptr;
     Name visual_socket;
     bool visual_published = false;
@@ -316,8 +321,18 @@ struct ParticleLife::TickCache {
     uint64_t actor_revision = uint64_t(-1);
     std::unordered_map<const Object*, std::vector<uint32_t>> by_owner;
     std::vector<Owner> order;
-    uint64_t binding_revision = uint64_t(-1);
-    std::unordered_map<const Class*, TickProperties> properties;
+    uint64_t binding_revision = uint64_t(-1), generation = uint64_t(-1);
+    // Component, owner and socket mesh are read together. Separate their
+    // slots so a lookup cannot evict a descriptor still in use by this tick.
+    struct Binding {
+        const Class* cls = nullptr;
+        std::optional<TickProperties> fields;
+    };
+    struct Row {
+        Binding slots[8];
+        unsigned next = 0;
+    };
+    Row properties[3];
 };
 
 ParticleLife::ParticleLife(World& world, Vm& vm, ParticleLifeConfig config)
@@ -328,6 +343,7 @@ ParticleLife::~ParticleLife() = default;
 
 bool ParticleLife::owns(const Object* component) const {
     if (!component || !component->props || is_template_object(component)) return false;
+    refresh_bindings();
     if (!component_class_) component_class_ = world_.linker().find_class("Engine.ParticleSystemComponent");
     return component_class_ && component->is_a(component_class_);
 }
@@ -979,6 +995,7 @@ Object* ParticleLife::checkout(Object* pool, Object* system) {
         detach_record(*r);
         // ResetToDefaults: non-native, non-transient-duplicate, non-component
         // ActorComponent properties come back from the archetype.
+        refresh_bindings();
         if (!actor_component_class_) actor_component_class_ = world_.linker().find_class("Engine.ActorComponent");
         Class* actor_component = actor_component_class_;
         if (Object* model = result->archetype; model && model->cls == result->cls && actor_component)
@@ -1146,16 +1163,30 @@ void ParticleLife::ensure_tick_order() {
     cache.actor_revision = actor_revision;
 }
 
-const ParticleLife::TickProperties& ParticleLife::tick_properties(const Object* object) {
+void ParticleLife::refresh_bindings() const {
     auto& cache = *tick_cache_;
-    const uint64_t revision = world_.linker().binding_revision();
-    if (cache.binding_revision != revision) {
-        cache.properties.clear();
-        cache.binding_revision = revision;
-    }
+    const auto revision = world_.linker().binding_revision();
+    const auto generation = linker_generation();
+    if (cache.binding_revision == revision && cache.generation == generation) return;
+    cache.generation = generation;
+    cache.binding_revision = revision;
+    component_class_ = actor_component_class_ = nullptr;
+    for (auto& row : cache.properties)
+        for (auto& entry : row.slots) entry.cls = nullptr;
+}
+
+const ParticleLife::TickProperties& ParticleLife::tick_properties(const Object* object, TickRole role) {
+    refresh_bindings();
     static const TickProperties empty(nullptr);
     const Class* cls = object ? object->cls : nullptr;
-    return cls ? cache.properties.try_emplace(cls, cls).first->second : empty;
+    if (!cls) return empty;
+    auto& row = tick_cache_->properties[size_t(role)];
+    for (const auto& entry : row.slots)
+        if (entry.cls == cls) return *entry.fields;
+    auto& entry = row.slots[row.next++ % std::size(row.slots)];
+    entry.fields.emplace(cls);
+    entry.cls = cls;
+    return *entry.fields;
 }
 
 void ParticleLife::tick(float dt) {
@@ -1163,7 +1194,7 @@ void ParticleLife::tick(float dt) {
     perf::RootZone<perf::RootParticle> root;
     if (config_.visual) {
         Object* info = world_.world_info();
-        visual_world_dilation_ = TickFields{info}.real(tick_properties(info).TimeDilation, 1.f);
+        visual_world_dilation_ = TickFields{info}.real(tick_properties(info, TickRole::Owner).TimeDilation, 1.f);
         if (trail_notifies_) {
             VisualCommand clock{};
             clock.action = VisualAction::TrailTick;
@@ -1189,7 +1220,7 @@ void ParticleLife::tick(float dt) {
 void ParticleLife::tick_component(Record& r, float dt) {
     Object* c = r.component;
     const TickFields component{c};
-    const auto& cp = tick_properties(c);
+    const auto& cp = tick_properties(c, TickRole::Component);
     if (!component.flag(cp.bIsActive) && !component.flag(cp.bAutoActivate)) return;
     if (!r.system || !r.program || r.instances.empty() || r.program->slots.empty()) return;
     if (!component.flag(cp.bWarmingUp)) {
@@ -1198,45 +1229,61 @@ void ParticleLife::tick_component(Record& r, float dt) {
             r.lod_check = 0;
             const uint8_t method = component.flag(cp.bOverrideLODMethod) ? component.byte(cp.LODMethod)
                                                                       : r.program->lod_method;
-            if (method == 0) set_lod(c, 0);  // Automatic: provisional LOD 0
+            // Automatic LOD selects zero without a bias. Avoid looking up
+            // this same record and walking the program to clamp zero again.
+            if (method == 0 && (r.lod != 0 || config_.lod_bias != 0)) set_lod(c, 0);
         }
     }
     const TickFields owner{r.owner};
-    const auto& op = tick_properties(r.owner);
+    const auto& op = tick_properties(r.owner, TickRole::Owner);
     float dilation = component.real(cp.CustomTimeDilation, 1.f);
     if (r.owner) dilation *= owner.real(op.CustomTimeDilation, 1.f);
     dt *= dilation;
     component.set_real(cp.AccumTickTime, component.real(cp.AccumTickTime) + dt);
     if (r.program->update_mode == 1 && r.program->update_delta > 0) dt = r.program->update_delta;
     // Pose for spatial templates and world-space interpolation.
+    Vec3 owner_scale{1,1,1};
+    const bool inherit_scale = !component.flag(cp.AbsoluteScale) && owner.has(op.DrawScale3D);
+    if (inherit_scale)
+        owner_scale = mul(owner.read<Vec3>(op.DrawScale3D, PropKind::Struct), owner.real(op.DrawScale, 1.f));
     if (r.owner) {
-        Pose p;
+        auto& p = r.pose;
         Pose parent;
-        if (!component.flag(cp.AbsoluteRotation)) rotation_axes(parent, owner.read<Rot3>(op.Rotation, PropKind::Struct));
-        rotation_axes(p, component.read<Rot3>(cp.Rotation, PropKind::Struct));
-        for (Vec3& axis : p.axes) axis = parent.normal(axis);
+        const bool absolute = component.flag(cp.AbsoluteRotation);
+        const auto rotation = owner.read<Rot3>(op.Rotation, PropKind::Struct);
+        const auto local = component.read<Rot3>(cp.Rotation, PropKind::Struct);
+        const bool translate = !component.flag(cp.AbsoluteTranslation);
+        const bool rotated = !r.axes_valid || r.absolute_rotation != absolute ||
+            std::memcmp(&r.local_rotation, &local, sizeof local) ||
+            (!absolute && std::memcmp(&r.parent_rotation, &rotation, sizeof rotation));
+        if (!absolute && (translate || rotated)) rotation_axes(parent, rotation);
+        if (rotated) {
+            rotation_axes(p, local);
+            for (Vec3& axis : p.axes) axis = parent.normal(axis);
+            r.parent_rotation = rotation;
+            r.local_rotation = local;
+            r.absolute_rotation = absolute;
+            r.axes_valid = true;
+        }
         p.origin = component.read<Vec3>(cp.Translation, PropKind::Struct);
-        if (!component.flag(cp.AbsoluteTranslation))
+        if (translate)
             p.origin = add(owner.read<Vec3>(op.Location, PropKind::Struct), parent.normal(p.origin));
         const float s = component.real(cp.Scale, 1.f);
         p.scale = component.has(cp.Scale3D) ? mul(component.read<Vec3>(cp.Scale3D, PropKind::Struct), s) : Vec3{s, s, s};
-        if (!component.flag(cp.AbsoluteScale) && owner.has(op.DrawScale3D))
-            p.scale = mul(p.scale, mul(owner.read<Vec3>(op.DrawScale3D, PropKind::Struct), owner.real(op.DrawScale, 1.f)));
-        r.pose = p;
+        if (inherit_scale) p.scale = mul(p.scale, owner_scale);
     }
     const bool suppress = component.flag(cp.bSuppressSpawning);
     const bool just_attached = component.flag(cp.bJustAttached);
     if (r.visual_published) {
         auto& cmd = visual_command(r, VisualAction::Step);
         cmd.pose = {r.pose.origin,{r.pose.axes[0],r.pose.axes[1],r.pose.axes[2]},r.pose.scale};
-        if (!component.flag(cp.AbsoluteScale) && owner.has(op.DrawScale3D))
-            cmd.owner_scale = mul(owner.read<Vec3>(op.DrawScale3D, PropKind::Struct),owner.real(op.DrawScale,1.f));
+        cmd.owner_scale = owner_scale;
         if (r.visual_mesh) {
             Vec3 origin{};
             Rot3 rotation{};
             if (animtree_visual_socket(world_,r.visual_mesh,r.visual_socket,&origin,&rotation)) {
                 const TickFields mesh_fields{r.visual_mesh};
-                const auto& mp = tick_properties(r.visual_mesh);
+                const auto& mp = tick_properties(r.visual_mesh, TickRole::Mesh);
                 Pose mesh, parent, socket, relative;
                 if (!mesh_fields.flag(mp.AbsoluteRotation))
                     rotation_axes(parent,owner.read<Rot3>(op.Rotation, PropKind::Struct));
@@ -1289,7 +1336,7 @@ void ParticleLife::tick_component(Record& r, float dt) {
     }
     r.clock += dt;
     component.set_flag(cp.bJustAttached, false);
-    const bool done = completed(r);
+    const bool done = completed(r, cp);
     if (done && !component.flag(cp.bWasCompleted)) {
         finish(r);
         set_flag(c, "bWasCompleted", done);  // the callback may have changed the binding
@@ -1601,15 +1648,8 @@ void ParticleLife::spatial_update(Record& r, size_t slot, float dt) {
 
 // --- completion ------------------------------------------------------------
 
-bool ParticleLife::instance_completed(const Record& r, const Instance& e, size_t slot) const {
-    const Lod& lod = r.program->slots[slot].lods[size_t(e.lod)];
-    if (lod.loops == 0 || e.seconds < e.duration * float(lod.loops)) return false;
-    return e.live.empty();
-}
-
-bool ParticleLife::completed(Record& r) {
+bool ParticleLife::completed(Record& r, const TickProperties& cp) {
     const TickFields component{r.component};
-    const auto& cp = tick_properties(r.component);
     if (component.byte(cp.ReplayState) != 0) return false;
     const bool deactivated = component.flag(cp.bWasDeactivated);
     const bool drain = deactivated && component.flag(cp.bSuppressSpawning);
@@ -1625,8 +1665,9 @@ bool ParticleLife::completed(Record& r) {
                     if (!e->live.empty()) done = interpreted = false;
                 } else {
                     const bool clock = !(e->seconds < e->duration * float(lod.loops));
-                    const bool finished = time_bound ? clock : instance_completed(r, *e, i);
-                    if (!instance_completed(r, *e, i)) interpreted = false;
+                    const bool drained = clock && e->live.empty();
+                    const bool finished = time_bound ? clock : drained;
+                    if (!drained) interpreted = false;
                     if (finished) {
                         if (e->kill_on_completed) r.instances[i].reset();
                     } else {
@@ -1658,7 +1699,7 @@ bool ParticleLife::completed(Record& r) {
 bool ParticleLife::has_completed(Object* component) {
     Record* r = record(component, false);
     if (!r) return get_byte(component, "ReplayState") == 0;
-    return completed(*r);
+    return completed(*r, tick_properties(r->component, TickRole::Component));
 }
 
 void ParticleLife::finish(Record& r) {

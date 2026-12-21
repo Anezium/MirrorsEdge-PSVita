@@ -6,7 +6,7 @@ namespace amr { namespace vita {
 
 // One retired GXM index buffer, partitioned by each group's LOD0 capacity.
 // Selection history is independent of upload history: deferral must not change
-// hysteresis. A group is published only after its complete new slice is copied.
+// hysteresis. A draw is published only after all its indices are resident.
 class SceneLodStream {
 public:
     static constexpr size_t kFrameBytes = 128 * 1024;
@@ -46,6 +46,8 @@ private:
         std::array<float, 3> center{};
         uint32_t start = 0, capacity = 0, wanted = 0, differences = 0;
         uint32_t missing = 0; // Desired members absent from the published slice.
+        // A fixed U16 window can retain its payload even with no active draw.
+        uint32_t fixed_base = UINT32_MAX, resident_count = 0;
         bool exact = false, force = false;
     };
     struct Node {
@@ -62,10 +64,12 @@ private:
         uint32_t cluster = 0;
     };
     struct View;
+    void partition_groups();
     uint32_t build_node(uint32_t begin, uint32_t end);
     void visit(uint32_t node, const View& view, unsigned planes);
     void set_choice(uint32_t i, int8_t level);
-    void rebuild(Group& group);
+    size_t rebuild(Group& group);
+    size_t update_fixed_window(Group& group);
     void flatten();
     void windowed(Group& group);
     void sequential(Group& group);
@@ -80,6 +84,8 @@ private:
     float width_ = 0, aspect_ = 0, bias_ = 0;
     size_t cursor_ = 0, pending_ = 0, capacity_bytes_ = 0, max_group_bytes_ = 0;
     std::vector<Group> groups_;
+    std::vector<uint32_t> bucket_; // Cluster -> stream group, independent of cooked group.
+    std::vector<int8_t> resident_; // Levels in fixed windows, including hidden slices.
     std::vector<std::array<Range, 3>> ranges_;
     std::vector<uint32_t> spatial_;
     std::vector<Node> nodes_;

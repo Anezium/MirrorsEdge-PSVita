@@ -223,6 +223,123 @@ TEST(lod_stream_snap_restores_partial_groups_before_refinement) {
 
 namespace {
 
+// Compare absolute, oriented triangles per original material. Buckets can
+// leave gaps inside its slice and reorder opaque triangles, never lose them.
+void check_packed(const SceneLods& lods, const SceneLodStream& stream,
+                  const std::vector<uint16_t>& gpu) {
+    using Triangle = std::array<uint32_t, 3>;
+    std::vector<std::vector<Triangle>> expected(lods.groups.size());
+    std::vector<size_t> capacity(lods.groups.size());
+    size_t missing = 0;
+    for (size_t i = 0; i < lods.clusters.size(); ++i) {
+        const auto& c = lods.clusters[i];
+        capacity[c.group] += c.count[0];
+        const int l = stream.applied()[i];
+        if (l < 0) {
+            if (stream.selection()[i] >= 0) ++missing;
+            continue;
+        }
+        for (uint32_t j = 0; j < c.count[l]; j += 3) {
+            const auto* t = lods.indices.data() + c.first[l] + j;
+            expected[c.group].push_back({t[0], t[1], t[2]});
+        }
+    }
+    CHECK_EQ(missing, 0u);
+    CHECK_EQ(stream.centers().size(), stream.draws().size() * 3);
+    auto draw = stream.draws().begin();
+    size_t end = 0;
+    for (size_t g = 0; g < capacity.size(); ++g) {
+        size_t next = end;
+        end += capacity[g];
+        std::vector<Triangle> actual;
+        while (draw != stream.draws().end() && draw->first_index < end) {
+            const auto& d = *draw++;
+            const size_t first = d.first_index;
+            if (first < next || !d.index_count || d.index_count % 3 ||
+                first + d.index_count > end || first + d.index_count > gpu.size() - 2) {
+                CHECK(false);
+                return;
+            }
+            for (size_t j = 0; j < d.index_count; j += 3) {
+                const auto* t = gpu.data() + 1 + first + j;
+                actual.push_back({d.first_vertex + t[0], d.first_vertex + t[1], d.first_vertex + t[2]});
+            }
+            next = first + d.index_count;
+        }
+        if (g >= lods.exact_groups.size() || !lods.exact_groups[g]) {
+            std::sort(expected[g].begin(), expected[g].end());
+            std::sort(actual.begin(), actual.end());
+        }
+        CHECK(actual == expected[g]);
+    }
+    CHECK(draw == stream.draws().end());
+    CHECK_EQ(end, gpu.size() - 2);
+    CHECK_EQ(stream.capacity_bytes(), end * sizeof(uint16_t));
+    CHECK_EQ(gpu.front(), 555);
+    CHECK_EQ(gpu.back(), 555);
+}
+
+TEST(lod_stream_spatial_buckets_reuse_hidden_and_partial_windows) {
+    SceneLods lods;
+    lods.groups = {0, 1};
+    std::vector<SceneDraw> source(2);
+    std::vector<float> centers(6);
+    // Alternate orthogonal streets in source order. Eight clusters fit in
+    // each bucket. The second material spans both streets in a single draw.
+    constexpr uint32_t count = 960;
+    for (uint32_t i = 0; i < 66; ++i) {
+        SceneLodCluster c;
+        c.group = c.draw = i / 64;
+        c.error[1] = c.error[2] = 100.f; // Stay at seeded LOD0 on both streets.
+        const float x = i % 2 ? 0.f : 1000.f, y = 1000.f - x;
+        c.bounds = {{x,y,-1},{x+1,y+1,1}};
+        for (int l = 0; l < 3; ++l) {
+            c.first[l] = uint32_t(lods.indices.size());
+            c.count[l] = count;
+        }
+        const uint32_t base = 100000 + c.group * 100000;
+        for (uint32_t j = 0; j < count; j += 3)
+            lods.indices.insert(lods.indices.end(), {base, base + i + 1, base + 65535});
+        lods.clusters.push_back(c);
+    }
+    SceneLodOptions opt;
+    opt.index16 = true;
+    SceneLodStream stream;
+    std::vector<uint16_t> gpu(lods.indices.size() + 2, 555);
+    const size_t bytes = lods.indices.size() * sizeof(uint16_t);
+    CHECK(!stream.reset(lods, source, &centers, opt, gpu.data()+1, bytes-1));
+    CHECK(stream.reset(lods, source, &centers, opt, gpu.data()+1, bytes));
+    CHECK_EQ(stream.max_group_bytes(), 8u * count * sizeof(uint16_t));
+    CHECK_EQ(stream.draws().size(), 9u);
+    check_packed(lods, stream, gpu);
+    Camera cam;
+    cam.fov_y = 1.3f;
+    auto turn = [&](int yaw, bool force = false) {
+        cam.yaw = ue_rotator_to_radians(yaw);
+        stream.select(cam, 960, 960.f/544.f, 0, force);
+        const auto update = stream.upload(1);
+        check_packed(lods, stream, gpu);
+        return update.bytes;
+    };
+    turn(0);
+    CHECK_EQ(stream.draws().size(), 5u);
+    CHECK_EQ(turn(16384), count * sizeof(uint16_t)); // 90 degrees, frame zero
+    CHECK_EQ(stream.draws().size(), 5u);
+    const auto previous = gpu;
+    CHECK_EQ(turn(8192), count * sizeof(uint16_t)); // append to the small material
+    CHECK_EQ(stream.draws().size(), 9u);
+    CHECK(std::equal(previous.begin(), previous.begin() + 1 + 65 * count, gpu.begin()));
+    CHECK_EQ(turn(32768), 0u);
+    CHECK(stream.draws().empty());
+    CHECK_EQ(turn(8192), 0u); // same complete payload is still resident
+    const auto forced = turn(8192, true);
+    CHECK(forced > 0 && forced <= stream.max_group_bytes());
+    CHECK_EQ(stream.pending(), 8u);
+    CHECK_EQ(forced + stream.upload(SIZE_MAX).bytes, bytes);
+    CHECK_EQ(stream.pending(), 0u);
+    check_packed(lods, stream, gpu);
+}
+
 void check_scene_turns(const std::string& path, Camera cam, bool prologue) {
     SceneData scene;
     SceneLods lods;
@@ -246,10 +363,7 @@ void check_scene_turns(const std::string& path, Camera cam, bool prologue) {
         CHECK(false);
         return;
     }
-    std::vector<size_t> starts(lods.groups.size()+1);
-    for (const auto& c : lods.clusters) starts[c.group+1] += c.count[0];
-    for (size_t g = 0; g < lods.groups.size(); ++g) starts[g+1] += starts[g];
-    CHECK_EQ(starts.back(), scene.indices.size());
+    check_packed(lods, stream, gpu);
 
     constexpr float aspect = 960.f/544.f;
     const float yaw = cam.yaw;
@@ -257,43 +371,40 @@ void check_scene_turns(const std::string& path, Camera cam, bool prologue) {
     stream.select(cam, 960, aspect, opt.bias);
     stream.upload(SIZE_MAX);
     bool exceeded_budget = false;
-    std::vector<size_t> counts(lods.groups.size());
     // Snap into the dense view, turn back, then spin at 90 and 15 degrees/frame.
     for (int step = 0; step < 34; ++step) {
         const int angle = step < 2 ? step*180 : step < 10 ? (step-2)*90 : (step-10)*15;
         cam.yaw = yaw + angle * (3.14159265f/180.f);
         stream.select(cam, 960, aspect, opt.bias);
         exceeded_budget |= stream.upload().bytes > SceneLodStream::kFrameBytes;
-        std::fill(counts.begin(), counts.end(), 0);
-        size_t missing = 0;
-        for (size_t i = 0; i < lods.clusters.size(); ++i) {
-            const auto& c = lods.clusters[i];
-            const int level = stream.applied()[i];
-            if (level >= 0) counts[c.group] += c.count[level];
-            else if (stream.selection()[i] >= 0) ++missing;
-        }
-        CHECK_EQ(missing, 0u);
-        // Check the actual published spans, including split U16 windows.
-        auto draw = stream.draws().begin();
-        for (size_t g = 0; g < counts.size(); ++g) {
-            size_t end = starts[g];
-            while (draw != stream.draws().end() && draw->first_index < starts[g+1]) {
-                CHECK_EQ(draw->first_index, end);
-                end += draw++->index_count;
-            }
-            CHECK(end <= starts[g+1]);
-            CHECK_EQ(end-starts[g], counts[g]);
-        }
-        CHECK(draw == stream.draws().end());
-        CHECK_EQ(gpu.front(), 555);
-        CHECK_EQ(gpu.back(), 555);
+        check_packed(lods, stream, gpu);
     }
     CHECK(exceeded_budget);
+    if (!prologue) {
+        // Challenge 34 exit at 30 Hz. Start settled at F360, so this short
+        // replay has no earlier visibility history to help the F361 upload.
+        opt.camera_ang_epsilon = opt.camera_pos_epsilon = 0;
+        opt.cull_pixels = 14.f;
+        CHECK(stream.reset(lods, scene.draws, &centers, opt, gpu.data()+1, scene.indices.size()*2));
+        camera_set_view(cam, {-8377.88379f,-3676.42627f,5950.13184f}, {57833,33,14}, 90, aspect);
+        stream.select(cam, 960, aspect, 1.45f);
+        stream.upload(SIZE_MAX);
+        camera_set_view(cam, {-8376.89746f,-3678.71851f,5949.76758f}, {60085,-4193,6}, 90, aspect);
+        stream.select(cam, 960, aspect, 1.45f);
+        CHECK(stream.upload().bytes < 560u * 1024);
+        check_packed(lods, stream, gpu);
+    }
 }
 
 } // namespace
 
 TEST(lod_stream_real_scene_camera_turns) {
+    if (const char* dir = std::getenv("ME_FLIGHT_STAGE")) {
+        check_scene_turns(std::string(dir) + "/E0/scene/Escape_p.vsc",
+                          {17594.5059f,-7849.59473f,12072,3.05301f,0,1.0311f,10,1e6f}, true);
+        check_scene_turns(std::string(dir) + "/E2/scene/Escape_p.vsc",
+                          {6042,5688,10704,-3.14159265f,0,1.0311f,10,1e6f}, true);
+    }
     if (const char* dir = std::getenv("ME_SCENE_DIR"))
         check_scene_turns(std::string(dir) + "/SP00.vsc",
                           {-4805.43f,-7903.79f,5917.35f,0,.0016f,1.0311f,10,1e6f}, false);
