@@ -6,6 +6,7 @@
 #include <iomanip>
 #include <map>
 #include <memory>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -13,6 +14,7 @@
 
 #include "core/audio_data.h"
 #include "core/audio_runtime.h"
+#include "core/me_campaign.h"
 #include "core/me_runtime.h"
 #include "core/me_sp01.h"
 #include "core/streaming.h"
@@ -29,6 +31,8 @@ namespace {
 struct Options {
     fs::path root, output, loc, levels, plain;
     bool packed = true, native_rate = false;
+    const campaign::ChapterSpec* chapter = nullptr;
+    std::string sets;
     std::vector<std::string> languages;
 };
 
@@ -92,7 +96,22 @@ struct Totals {
     std::map<std::pair<int, int>, int> formats;
 };
 
-Totals convert(const fs::path& dir, const Linker& lk, AudioInventory& inv, const Options& options) {
+// Runtime FStrings retain the low 8 bits of Latin-1 text. Emit UTF-8 so
+// French captions survive ordinary text readers, including nonbreaking spaces.
+std::string caption_utf8(const std::string& text) {
+    std::string result;
+    for (unsigned char c : text) {
+        if (c < 128) result.push_back(char(c));
+        else {
+            result.push_back(char(0xc0 | (c >> 6)));
+            result.push_back(char(0x80 | (c & 63)));
+        }
+    }
+    return result;
+}
+
+Totals convert(const fs::path& dir, const Linker& lk, AudioInventory& inv, const Options& options,
+               const std::string& lang = {}) {
     fs::create_directories(dir);
     std::vector<AudioAsset> rows;
     std::vector<uint8_t> payload;
@@ -156,19 +175,58 @@ Totals convert(const fs::path& dir, const Linker& lk, AudioInventory& inv, const
         require(audio_write_bank(path, rows, inv.cues, payload), "cannot write " + path);
         std::string error;
         auto bank = AudioBank::open(path, error);
-        require(bank && bank->size() == rows.size(), "bank readback: " + error);
+        require(bank && bank->size() == rows.size() && fs::file_size(path) <= INT32_MAX,
+                "bank readback: " + error);
+        std::vector<int16_t> decoded;
         for (const auto& row : rows) {
             AudioAsset asset;
             std::vector<uint8_t> data;
-            require(bank->find(row.key(), &asset) && bank->read(asset, data) &&
+            require(bank->find(row.key(), &asset) && asset.offset == row.offset &&
+                    asset.sample_rate == row.sample_rate && asset.channels == row.channels &&
+                    asset.frames == row.frames && asset.loop_begin == row.loop_begin &&
+                    asset.loop_length == row.loop_length && asset.category == row.category &&
+                    asset.volume == row.volume && asset.pitch == row.pitch && bank->read(asset, data) &&
                     data.size() == row.bytes && std::equal(data.begin(), data.end(), payload.begin()+row.offset),
                     "bad VAP1 wave " + row.key());
+            if (options.chapter)
+                require(ima_decode(data.data(), data.size(), asset.channels, asset.frames, &decoded),
+                        "bad VAP1 IMA blocks " + row.key());
+        }
+        for (const auto& cue : inv.cues) {
+            if (cue.waves.empty()) continue;
+            const auto label = cue.package + "." + cue.path;
+            std::vector<std::string> keys;
+            require(bank->cue(label, keys) && keys.size() == cue.waves.size(), "bad VAP1 cue " + label);
+            for (size_t i = 0; i < keys.size(); ++i)
+                require(keys[i] == rows.at(cue.waves[i]).key(), "bad VAP1 variant " + label);
         }
         total.bytes = fs::file_size(path);
         // Existing SP01 scene switching checks this path before opening the bank.
         manifest = "# VAP1 audio.vap\n";
+        if (options.chapter) {
+            // VAP1 v1 has no text fields. Keep captions keyed by logical
+            // wave, even when two dialogue exports share an IMA payload.
+            std::ostringstream text;
+            text << "# " << options.chapter->id << ' ' << options.sets << ' ' << lang
+                 << " rate=" << (options.native_rate ? "native" : "24000") << '\n' << std::setprecision(9);
+            for (const auto& pkg : lk.packages())
+                text << "# package " << pkg->name() << '\n';
+            for (const auto& w : inv.waves) {
+                const auto key = w.package + "|" + w.path;
+                if (!w.spoken_text.empty())
+                    text << "spoken\t" << key << '\t' << std::quoted(caption_utf8(w.spoken_text)) << '\n';
+                for (const auto& sub : w.subtitles)
+                    text << "subtitle\t" << key << '\t' << sub.time << '\t'
+                         << std::quoted(caption_utf8(sub.text)) << '\n';
+            }
+            manifest += text.str();
+        }
     }
     write_bytes(dir / "audio-manifest.txt", manifest.data(), manifest.size());
+    if (options.chapter) {
+        const auto bytes = read_bytes(dir / "audio-manifest.txt");
+        require(std::string(bytes.begin(), bytes.end()) == manifest, "manifest readback failed");
+    }
     total.bytes += manifest.size();
     return total;
 }
@@ -263,9 +321,119 @@ uint64_t verify(const fs::path& dir, MeRuntime& runtime, World& world,
     return voice;
 }
 
+campaign::Levels chapter_maps(const campaign::ChapterSpec& chapter, const std::string& sets) {
+    std::set<std::string> selected;
+    if (sets == "all") {
+        // Live streaming can visit sublevels absent from every checkpoint restore set.
+        selected.insert(chapter.sublevels.begin(), chapter.sublevels.end());
+    } else {
+        require(!sets.empty() && sets.back() != ',', "expected --sets E0,E2, J0,J1 or all");
+        std::istringstream input(sets);
+        for (std::string token; std::getline(input, token, ',');) {
+            size_t i = 0;
+            while (i < chapter.zones.size() && token != "E" + std::to_string(i) &&
+                   !(chapter.id == "SP02" && token == "J" + std::to_string(i))) ++i;
+            require(i < chapter.zones.size(), "invalid " + chapter.id + " set: " + token);
+            selected.insert(chapter.zones[i].begin(), chapter.zones[i].end());
+        }
+    }
+    campaign::Levels maps{chapter.persistent};
+    for (const auto& name : chapter.sublevels)
+        if (selected.count(name)) maps.push_back(name);
+    return maps;
+}
+
+void cook_chapter(const Options& options, const std::string& lang, const fs::path& dir, std::ostream& report) {
+    // A union is not a valid single-zone boot. Link all field-bearing maps
+    // together, once, in ChapterSpec order, before resolving cue imports.
+    const auto& chapter = *options.chapter;
+    const auto maps = chapter_maps(chapter, options.sets);
+    auto packages = campaign::startup_packages();
+    auto assets = chapter.assets;
+    if (std::find(assets.begin(), assets.end(), "A_VO_SP_Static") == assets.end())
+        assets.emplace_back("A_VO_SP_Static");
+    packages.insert(packages.end(), assets.begin(), assets.end());
+    packages.insert(packages.end(), maps.begin(), maps.end());
+    MeRuntime runtime;
+    auto& lk = runtime.linker;
+    std::string error;
+    for (const auto& name : packages) {
+        auto path = options.plain / (name + ".upk");
+        if (!fs::exists(path)) path = options.root / "plain" / (name + ".upk");
+        auto pkg = Package::load_file(path.string(), Package::Mode::kStream, &error);
+        require(pkg && pkg->summary().is_me(), path.string() + ": " + error);
+        lk.add_package(std::move(pkg));
+    }
+    auto sources = maps;
+    sources.emplace_back("TdGame");
+    sources.insert(sources.end(), assets.begin(), assets.end());
+    // Retail stems and language suffixes vary in case on Linux.
+    std::map<std::string, fs::path> overlays;
+    for (const auto& file : fs::directory_iterator(options.loc)) {
+        const auto key = NameTable::lower(file.path().filename().string());
+        if (key.find("_loc_") != key.npos)
+            require(overlays.emplace(key, file.path()).second, "ambiguous overlay: " + key);
+    }
+    const size_t base = sources.size();
+    for (size_t i = 0; i < base; ++i) {
+        const auto name = sources[i] + "_LOC";
+        const auto prefix = NameTable::lower(name) + "_";
+        auto it = overlays.find(prefix + NameTable::lower(lang) + ".upk");
+        if (it == overlays.end()) {
+            require(!overlays.count(prefix + "int.upk") && !overlays.count(prefix + "fra.upk"),
+                    "missing " + lang + " overlay for " + name);
+            continue;
+        }
+        auto pkg = Package::load(name, read_bytes(it->second), &error);
+        require(pkg && pkg->summary().is_me(), it->second.string() + ": " + error);
+        lk.add_package(std::move(pkg));
+        sources.push_back(name);
+    }
+    const size_t overlay_count = sources.size() - base;
+    require(overlay_count, "missing chapter LOC overlays");
+    // The static VO graph also imports a loose localized wave. Unlike
+    // map overlays the INT package has no suffix, and neither is compressed.
+    const std::string tv = "A_VO_SP_TVspot";
+    const auto filename = tv + (lang == "INT" ? "" : "_" + lang) + ".upk";
+    auto path = options.loc / filename;
+    if (!fs::exists(path))
+        path = options.root / "game/TdGame/CookedPC/Audio" / (lang == "INT" ? "int" : lang) / filename;
+    auto voice = Package::load(tv, read_bytes(path), &error);
+    require(voice && voice->summary().is_me(), path.string() + ": " + error);
+    lk.add_package(std::move(voice));
+    sources.push_back(tv);
+    const bool linked = lk.link();
+    require(linked && lk.errors().empty() && !lk.stats().imports_unresolved,
+            lk.errors().empty() ? "incomplete chapter link" : lk.errors().front());
+    auto& st = runtime.instances;
+    const bool built = instantiate_all(lk, &st);
+    require(built && st.errors.empty() && !st.tags_failed && !st.failures,
+            st.errors.empty() ? "chapter instance failures" : st.errors.front());
+    AudioInventory inv;
+    if (!audio_build_inventory(lk, sources, &inv, &error)) throw std::runtime_error(error);
+    require(!inv.graph_missing && !inv.wave_problems, "graph_missing=" + std::to_string(inv.graph_missing) +
+            " wave_problems=" + std::to_string(inv.wave_problems));
+    // Keep an incomplete bank out of the selected locale until every
+    // header, payload, cue index and caption has survived readback.
+    const auto staging = options.output / (lang + ".pending");
+    require(fs::create_directories(staging), "expected a new staging directory: " + staging.string());
+    const auto total = convert(staging, lk, inv, options, lang);
+    fs::rename(staging, dir);
+    report << chapter.id << ' ' << lang << " sets=" << options.sets << " maps=" << maps.size()
+           << " overlays=" << overlay_count << " cues=" << inv.cue_objects
+           << " waves=" << inv.wave_objects << " unique=" << total.files
+           << " dedup=" << inv.waves.size() - total.files << " subtitles=" << total.subtitles
+           << " vap_bytes=" << fs::file_size(dir / "audio.vap")
+           << " graph_missing=0 wave_problems=0 decode_errors=0 readback=ok\n";
+}
+
 uint64_t cook(const Options& options, const std::string& lang, std::ostream& report) {
     const auto dir = options.output / lang;
     require(!fs::exists(dir), "expected a new language directory: " + dir.string());
+    if (options.chapter) {
+        cook_chapter(options, lang, dir, report);
+        return 0;
+    }
     MeRuntime runtime;
     if (!options.levels.empty()) {
         auto levels = sp01::read_levels(options.levels.string());
@@ -374,33 +542,42 @@ int main(int argc, char** argv) try {
     if (argc < 3) {
         std::fprintf(stderr, "usage: me_cook_audio <data root> <output root> [--loc <expanded LOC dir>] "
                              "[--lang FRA|INT] ... [--levels <SP01 zone.levels>] [--plain <dir>] "
-                             "[--format vap|loose] [--rate 24000|native]\n");
+                             "[--chapter sp01b|sp02 --sets E0,E2|J0,J1|all] [--format vap|loose] [--rate 24000|native]\n");
         return 2;
     }
     Options options;
     options.root = argv[1];
     options.output = argv[2];
-    options.plain = options.loc = options.root / "plain";
+    options.plain = options.root / "plain";
     for (int i = 3; i < argc; ++i) {
         const std::string key = argv[i];
         require(i + 1 < argc, "missing value for " + key);
         const std::string value = argv[++i];
         if (key == "--levels") options.levels = value;
+        else if (key == "--chapter") {
+            options.chapter = campaign::chapter_for_id(value);
+            require(options.chapter && (options.chapter->id == "SP01b" || options.chapter->id == "SP02"),
+                    "expected sp01b or sp02");
+        } else if (key == "--sets") options.sets = value;
         else if (key == "--plain") options.plain = value;
         else if (key == "--format" && (value == "loose" || value == "vap")) options.packed = value == "vap";
         else if (key == "--rate" && (value == "24000" || value == "native")) options.native_rate = value == "native";
         else if (key == "--loc") options.loc = value;
-        else if (key == "--lang" && (value == "FRA" || value == "INT")) options.languages.push_back(value);
+        else if (key == "--lang" && (value == "FRA" || value == "INT" || value == "fra" || value == "int"))
+            options.languages.push_back(NameTable::lower(value) == "fra" ? "FRA" : "INT");
         else throw std::runtime_error("invalid option: " + key + " " + value);
     }
+    require(options.chapter ? options.levels.empty() && options.packed && !options.sets.empty() : options.sets.empty(),
+            "use --chapter with --sets and packed output, without --levels");
+    if (options.loc.empty()) options.loc = options.chapter ? options.plain : options.root / "plain";
     if (options.languages.empty()) options.languages = {"FRA", "INT"};
     std::ostringstream report;
     report << std::fixed << std::setprecision(6)
-           << (options.levels.empty() ? "SP00 GOG 41238 / v536 lic43 / IMA ADPCM\n"
+           << (options.chapter ? "Campaign VAP1\n" : options.levels.empty() ? "SP00 GOG 41238 / v536 lic43 / IMA ADPCM\n"
               "Includes TdGame shared exports and one separate menu music probe (A_M_Menu).\n" : "SP01 IMA ADPCM\n");
     std::map<std::string, uint64_t> voices;
     for (const auto& lang : options.languages) voices[lang] = cook(options, lang, report);
-    if (options.levels.empty() && voices.size() == 2) {
+    if (!options.chapter && options.levels.empty() && voices.size() == 2) {
         require(voices["FRA"] != voices["INT"], "FRA and INT produced identical Hint 5 PCM");
         report << "\nFRA/INT Celeste PCM differs: yes\n";
     }
