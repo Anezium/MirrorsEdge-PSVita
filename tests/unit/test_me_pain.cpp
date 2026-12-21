@@ -600,6 +600,62 @@ TEST(test_me_pain_shared_linker_spawned_world_teardown) {
     CHECK(linker_generation() != gen_mid);
     actor_collision_reset();
     pair_count(peer, vol, 0);
+
+    // P1-1: actor_collision_reset() before inner_world teardown must unlink
+    // reflected g_touching pairs (as in MeWorld::~MeWorld() ordering) so no
+    // Vm-spawned pointer survives in CookedPeer.Touching.
+    actor_collision_bind(lk);
+    {
+        Vm inner_vm(lk);
+        World inner_world(lk, inner_vm);
+        if (!inner_world.adopt_levels({"Chapter1_L1_P"}, &error)) throw std::runtime_error(error);
+        std::string why;
+        Object* spawned = inner_world.spawn(lk.find_class("Engine.Pawn"), nullptr, Name{},
+                                            Vec3{0.f, 0.f, 0.f}, Rot3{}, nullptr, &why);
+        if (!spawned) throw std::runtime_error("spawn failed: " + why);
+        inner_world.set_float(spawned, "CollisionRadius", 10);
+        inner_world.set_float(spawned, "CollisionHeight", 20);
+        inner_world.set_bool(spawned, "bCollideActors", true);
+        tick_actor_collision(inner_world, spawned);
+        pair_count(spawned, peer, 1);
+        actor_collision_reset();
+        pair_count(spawned, peer, 0);
+    }
+    CHECK_EQ(apt::property(peer, "Touching").array().num, 0);
+    actor_clear_collision_touches(outer_world, peer);
+
+    // P1-2: Shared cooked actor ticked by both live worlds must not lose
+    // world 1's tracked pairs when world 2 ticks the same actor.
+    actor_collision_bind(lk);
+    {
+        Vm inner_vm(lk);
+        World inner_world(lk, inner_vm);
+        if (!inner_world.adopt_levels({"Chapter1_L1_P"}, &error)) throw std::runtime_error(error);
+        std::string why;
+        Object* spawned = inner_world.spawn(lk.find_class("Engine.Pawn"), nullptr, Name{},
+                                            Vec3{0.f, 0.f, 0.f}, Rot3{}, nullptr, &why);
+        if (!spawned) throw std::runtime_error("spawn failed: " + why);
+        inner_world.set_float(spawned, "CollisionRadius", 10);
+        inner_world.set_float(spawned, "CollisionHeight", 20);
+        inner_world.set_bool(spawned, "bCollideActors", true);
+        Object* spawned_vol = inner_world.spawn(lk.find_class("Engine.PhysicsVolume"), nullptr, Name{},
+                                                Vec3{0.f, 0.f, 0.f}, Rot3{}, nullptr, &why);
+        if (!spawned_vol) throw std::runtime_error("spawn volume failed: " + why);
+        inner_world.set_float(spawned_vol, "CollisionRadius", 10);
+        inner_world.set_float(spawned_vol, "CollisionHeight", 20);
+        inner_world.set_bool(spawned_vol, "bCollideActors", true);
+
+        tick_actor_collision(inner_world, peer);
+        pair_count(peer, spawned, 1);
+        pair_count(peer, spawned_vol, 1);
+        // Outer world ticks the same cooked peer while inner_world is alive.
+        tick_actor_collision(outer_world, peer);
+    }
+    // inner_world + inner_vm are now destroyed; peer must keep only live outer
+    // pairs (no dangling spawned or spawned_vol pointers).
+    actor_clear_collision_touches(outer_world, peer);
+    CHECK_EQ(apt::property(peer, "Touching").array().num, 0);
+    actor_collision_reset();
 }
 
 TEST(test_me_pain_flight) {

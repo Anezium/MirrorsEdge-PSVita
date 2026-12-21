@@ -90,7 +90,7 @@ bool shapes_overlap(const ActorShape& a, const ActorShape& b);
 const char* actor_shape_kind_name(ActorShape::Kind kind);
 
 // Forget runtime state without gameplay callbacks, unlinking reflected
-// volume pairs belonging to any still-live world.
+// touch and volume pairs belonging to any still-live world.
 void actor_collision_reset();
 // Unlinks reflected pairs and drops touch/volume state owned by `world`
 // while both Vm-spawned and Linker-owned objects are still alive.
