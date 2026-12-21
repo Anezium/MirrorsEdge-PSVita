@@ -2120,6 +2120,9 @@ struct TdPhysics {
         const float max_step = max_step_height(w,pawn), drop = max_step+2;
         const float walkable = walkable_floor_z(w,pawn);
         w.set_bool(pawn,"bJustTeleported",false);
+        // 012BF5DC..F61A clears one hit for the whole call. It keeps the last
+        // floor contact from one substep to the next.
+        SweepHit contact{};
         for (float left = dt; left > 0 && iteration < 8 && slide_has_driver(w,pawn);) {
             ++iteration;
             const float step = slide_substep(left);
@@ -2136,7 +2139,15 @@ struct TdPhysics {
                     if (w.get_float(controller(),"MoveTimer") == -1.f) left = 0;
                 }
                 const auto n = floor();
-                auto h = n.z < .98f && vdot(n,delta)<0 ? SweepHit{true,0,loc(),n} : move(delta);
+                // 012BF8E8 only zeroes the time: StepUp gets the normal already
+                // in the hit, not the floor's. With the floor's, its lift
+                // backs away from the ramp and shortens every uphill tick.
+                auto h = contact;
+                if (n.z < .98f && vdot(n,delta)<0) {
+                    h.hit = true;
+                    h.time = 0;
+                    h.location = loc();
+                } else h = move(delta);
                 if (h.time < 1) {
                     step_up(me_safe_normal(delta),vmul(delta,1-h.time),h);
                     if (h.time < 1) support = h;
@@ -2192,6 +2203,7 @@ struct TdPhysics {
                     const auto drift = vsub(fall,vmul(support.normal,vdot(fall,support.normal)));
                     if (vdot(drift,fall)>=0) move(drift);
                 }
+                contact = support;
                 continue;
             }
             // 012C016C..017C -> 012C0451 even for a stationary, unbased
