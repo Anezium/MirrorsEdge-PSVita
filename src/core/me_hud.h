@@ -11,6 +11,9 @@
 namespace amr {
 
 class MeUiPack;
+class AudioRuntime;
+class AudioMixer;
+class Kismet;
 
 enum class MeHudMenu { None, Pause, Main, Objectives, Options, Complete };
 enum class MeHudKey { Up, Down, Left, Right, Cross, Circle, Start, Select };
@@ -73,6 +76,8 @@ public:
     // Cue times are offsets; the caller supplies the end of the sound/line.
     bool voice(const std::string& wave, uint32_t duration_ms);
     bool caption(const std::string& key, uint32_t duration_ms);
+    void observe_captions(AudioRuntime& audio);
+    void sync_captions(const AudioMixer& mixer, const Kismet* sequence);
     void stop_subtitles();
     void tick(uint32_t elapsed_ms);
     void main_menu(bool sp01_available, bool flight_available = false);
@@ -126,6 +131,9 @@ private:
     Catalog catalogs_[2];
     std::string prompt_key_, subtitle_key_;
     bool sp01_ = false, flight_ = false, caption_ = false;
+    bool live_caption_ = false;
+    uint32_t legacy_instance_ = 0;
+    int legacy_leaf_ = -1;
     bool resume_only_ = false;
     bool checkpoint_available_ = false;
     bool tutorial_progress_dirty_ = false;
@@ -141,6 +149,7 @@ private:
     void refresh_menu();
     bool refresh_prompt();
     bool refresh_subtitles();
+    void retire_cues();
     void select_cue();
     void apply_profile_identity();
     void enter_options();

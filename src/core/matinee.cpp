@@ -1627,7 +1627,7 @@ void Matinee::play_sounds(Play* play, float time, float prev, bool include_prev)
             const float pitch = key.field("Pitch").as<float>(PropKind::Float, 1.f);
             if (!std::isfinite(volume) || !std::isfinite(pitch) || pitch <= 0.f) continue;
             audio->stop_director_cue(lane.instance);
-            lane.instance = audio->play_director_cue(cue, volume, pitch, source);
+            lane.instance = audio->play_director_cue(cue, volume, pitch, source, track);
         }
     }
 }
@@ -1984,6 +1984,9 @@ bool Matinee::skippable_cutscenes(bool skip) {
         const float end = play.length - .01f;
         if (play.position < end) seeks.emplace_back(op, end);
     }
+    // Retire parallel Kismet dialogue before the seek can start new voices.
+    if (!seeks.empty() && lk_.profile() == GameProfile::MirrorsEdge)
+        if (auto* audio = audio_instance(vm_)) audio->invalidate_captions();
     // A seek can activate other actions. Don't retain a play iterator.
     for (const auto& [op, end] : seeks) set_position(op, end, true);
     return false;  // SkipCutscene returns false even when it did seek.
@@ -1996,6 +1999,8 @@ void Matinee::advance_for_skip(Object* op, float threshold) {
     if (!play.playing || !play.data || play.groups.empty()) return;
     const float end = play.length - .1f;
     if (play.position >= threshold && play.position < end) {
+        if (lk_.profile() == GameProfile::MirrorsEdge)
+            if (auto* audio = audio_instance(vm_)) audio->invalidate_captions();
         set_position(op, end, true);
         trace("matinee skip " + label(op));
     }

@@ -29,6 +29,7 @@ namespace amr {
 
 class Linker;
 class World;
+class Kismet;
 class Vm;
 struct Object;
 
@@ -86,6 +87,11 @@ bool audio_plan_build(const AudioCueInfo& cue, const AudioAssetLookup& lookup, A
 void audio_plan_allow_spatialization(AudioPlan* plan, bool allow);
 
 // The mixer consumes AudioPlan leaves and produces stereo s16 at 48 kHz.
+struct AudioSubtitlePolicy {
+    float priority = 1.f;
+    bool suppressed = false;
+};
+
 class AudioMixer {
 public:
     struct Event {
@@ -93,11 +99,26 @@ public:
         uint32_t instance = 0;
         int leaf = -1;
         std::string cue;
+        std::string package;
+        AudioSubtitlePolicy subtitle;
         std::string wave;      // asset object path for the trace
         float volume = 0.0f;   // base gain at the start, after cue/class volumes
         double duration = 0.0; // leaf duration, seconds
         bool spatial = true;
     };
+    struct Caption {
+        uint32_t instance = 0;
+        int leaf = -1;
+        float priority = 0, position = 0, remaining = 0;
+        uint32_t flags = 0;
+        std::string_view text, key;
+    };
+    // Read the game-side source cursors only. No output-worker access.
+    Caption caption() const;
+    uint32_t first_caption_instance() const { return first_caption_instance_; }
+    void invalidate_captions() { first_caption_instance_ = next_instance_; }
+    const AudioCaptions& captions() const { return captions_; }
+    bool load_captions(const std::string& path);
     struct Stats {
         int instances_started = 0;
         int instances_finished = 0;
@@ -158,7 +179,7 @@ public:
     // Starts a plan at `source` (null = 2D). `cue` is the trace label.
     uint32_t play(const AudioPlan& plan, const std::string& cue, const std::string& sound_class,
                   const Vec3* source, float volume = 1.0f, float pitch = 1.0f, bool ui = false,
-                  bool ambient = false);
+                  bool ambient = false, AudioSubtitlePolicy subtitle = {});
     bool playing(uint32_t instance) const;
     void stop(uint32_t instance);
     void fade(uint32_t instance, float duration, float target_volume);
@@ -191,6 +212,7 @@ public:
 private:
     struct Asset {
         AudioAsset info;
+        AudioCaptions::Track track;
         std::vector<uint8_t> encoded;
     };
     struct VorbisState;
@@ -236,6 +258,7 @@ private:
     struct Instance {
         bool ui = false;
         int priority = 0;
+        AudioSubtitlePolicy subtitle;
         std::string cue;
         std::string sound_class;
         std::vector<Voice> voices;
@@ -269,6 +292,7 @@ private:
     AudioRandom rng_;
     friend class AudioRuntime;
     void move_source(uint32_t instance, const Vec3& location);
+    AudioCaptions captions_;
     std::shared_ptr<AudioBank> bank_;
     std::vector<std::shared_ptr<AudioPrefetch>> warm_;
     std::map<std::string, const Asset*> assets_;
@@ -276,7 +300,7 @@ private:
     // thread accesses the registry; the mixer reads the published assets.
     std::vector<std::unique_ptr<const Asset>> asset_storage_;
     std::map<uint32_t, Instance> instances_;
-    uint32_t next_instance_ = 1;
+    uint32_t next_instance_ = 1, first_caption_instance_ = 1;
     std::map<std::string, float> class_volume_;
     std::vector<int16_t> block_;
     size_t block_frames_ = 0;
@@ -367,7 +391,8 @@ public:
                              bool* started);
     void play_ui_sound(Object* cue);
     // Listener-relative unless a Matinee actor supplies the source.
-    uint32_t play_director_cue(Object* cue, float volume, float pitch, Object* source = nullptr);
+    uint32_t play_director_cue(Object* cue, float volume, float pitch, Object* source = nullptr,
+                               Object* track = nullptr);
     void stop_director_cue(uint32_t instance);
     void stop_group(Name group, float fade_seconds);
     Object* create_component(Object* actor, Object* cue, bool play, bool use_location,
@@ -406,6 +431,9 @@ public:
     void set_voice_observer(std::function<void(const AudioMixer::Event&)> fn) {
         voice_observer_ = std::move(fn);
     }
+    using CaptionObserver = std::function<void(const AudioMixer&, const Kismet*)>;
+    void invalidate_captions();
+    void set_caption_observer(CaptionObserver fn) { caption_observer_ = std::move(fn); }
     void set_trace(bool on) { trace_ = on; }
     const std::vector<std::string>& trace_lines() const { return trace_lines_; }
     void clear_trace() { trace_lines_.clear(); }
@@ -491,7 +519,8 @@ private:
     bool load_encoded(const AudioAsset& asset);
     uint32_t start_cue(Object* cue, Object* owner, Object* component, Object* op,
                        const Vec3* location, float volume, float pitch, bool spatial, bool ambient,
-                       const char* label, Object* origin = nullptr, bool ui = false);
+                       const char* label, Object* origin = nullptr, bool ui = false,
+                       float default_priority = 1.f);
     void scan_ambients();
     void start_level_music();
     void update_ambient_ranges(float dt);
@@ -536,6 +565,7 @@ private:
     std::vector<Object*> ranged_ambients_;
     int frame_ = 0;
     AudioMixer::OutputSink sink_;
+    CaptionObserver caption_observer_;
     std::function<void(const AudioMixer::Event&)> voice_observer_;
     std::string test_cue_;
     int test_frame_ = -1;

@@ -892,7 +892,10 @@ Session::~Session() {
     hashes_.save_receipt();
     if (scene.world.kismet()) scene.world.kismet()->set_action_observer({});
     if (hud_)
-        if (auto* audio = audio_instance(*runtime_.vm)) audio->set_voice_observer({});
+        if (auto* audio = audio_instance(*runtime_.vm)) {
+            audio->set_voice_observer({});
+            audio->set_caption_observer({});
+        }
     player_.reset();
     streaming.reset();
     set_retail_extent(previous_extent_);
@@ -1486,21 +1489,7 @@ MeHud& Session::enable_hud(MeHudLanguage language) {
     state_.hud = hud_.get();
     hud_->enter_game();
     hud_->set_resume_only(true);
-    audio->set_voice_observer([this](const AudioMixer::Event& e) {
-        using Kind = AudioMixer::Event::Kind;
-        if (e.kind == Kind::Start) {
-            // SP01 voices live in several A_VO banks rather than the single
-            // SP00 package prefix. MeHud::voice rejects rows without captions.
-            if (e.wave.compare(0, 4, "A_VO") != 0) return;
-            if (hud_->voice(e.wave.substr(e.wave.find_last_of('.') + 1), me_hud_milliseconds(e.duration))) {
-                caption_instance_ = e.instance;
-                caption_leaf_ = e.leaf;
-            }
-        } else if (e.instance == caption_instance_ && (e.leaf < 0 || e.leaf == caption_leaf_)) {
-            hud_->stop_subtitles();
-            caption_instance_ = 0;
-        }
-    });
+    hud_->observe_captions(*audio);
     return *hud_;
 }
 
@@ -1553,8 +1542,10 @@ bool Session::finish_checkpoint_reload() {
     w.set_bool(info, "bReloadScriptLevels", false);
     held_ = 0;
     input_.update(0, [](const char*) {});
+    if (auto* audio = audio_instance(*runtime_.vm)) audio->invalidate_captions();
     if (hud_) {
         hud_->clear_prompt();
+        hud_->stop_subtitles();
         if (hud_->state().dying) hud_->checkpoint_blackout();
     }
     auto* game = w.get_object(info, "Game");

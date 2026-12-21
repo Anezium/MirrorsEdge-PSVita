@@ -1240,10 +1240,6 @@ std::string sp01_zone_root(const std::string& stage, Sp01RenderZone zone) {
     return stage + "/../" + leaf;
 }
 
-uint32_t sp01_hud_milliseconds(double seconds) {
-    if (!(seconds > 0) || seconds > UINT32_MAX / 1000.) return 0;
-    return uint32_t(std::max(1., std::round(seconds * 1000.)));
-}
 }  // namespace
 
 bool Sp01VitaSession::begin_pt2_probe(std::string& error) {
@@ -1550,23 +1546,7 @@ void Sp01VitaSession::install_caption_observer() {
     auto* target = hud();
     auto* audio = story_ ? audio_instance(*runtime_.vm) : nullptr;
     if (!target || !audio) return;
-    caption_instance_ = 0;
-    caption_leaf_ = -1;
-    audio->set_voice_observer([this](const AudioMixer::Event& e) {
-        using Kind = AudioMixer::Event::Kind;
-        auto* target = hud();
-        if (!target) return;
-        if (e.kind == Kind::Start) {
-            if (e.wave.compare(0, 4, "A_VO") != 0) return;
-            if (target->voice(e.wave.substr(e.wave.find_last_of('.') + 1), sp01_hud_milliseconds(e.duration))) {
-                caption_instance_ = e.instance;
-                caption_leaf_ = e.leaf;
-            }
-        } else if (e.instance == caption_instance_ && (e.leaf < 0 || e.leaf == caption_leaf_)) {
-            target->stop_subtitles();
-            caption_instance_ = 0;
-        }
-    });
+    target->observe_captions(*audio);
 }
 
 bool Sp01VitaSession::commit_zone_swap(Sp01RenderZone zone, const SceneBindingPlan& plan, std::string& error) {

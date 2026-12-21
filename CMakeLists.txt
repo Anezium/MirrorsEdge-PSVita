@@ -466,6 +466,7 @@ else()
     tests/unit/test_gxm_swizzle.cpp
     tests/unit/test_audio.cpp
     tests/unit/test_me_audio.cpp
+    tests/unit/test_me_captions.cpp
     tests/unit/test_audio_runtime.cpp
     tests/unit/test_audio_prefetch.cpp
     tests/unit/test_audio_ring.cpp
@@ -743,6 +744,15 @@ else()
       endif()
     endif()
   endif()
+  add_executable(test_me_captions tests/unit/test_main.cpp tests/unit/test_me_captions.cpp)
+  target_link_libraries(test_me_captions PRIVATE amr_core amr_skin Threads::Threads)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+    add_dependencies(test_me_captions me_cook_audio)
+    target_compile_definitions(test_me_captions PRIVATE ME_COUNT_MIX_ALLOCATIONS
+      ME_TEST_COOK_AUDIO="$<TARGET_FILE:me_cook_audio>")
+    target_link_options(test_me_captions PRIVATE -Wl,--wrap=_Znwm -Wl,--wrap=_Znam)
+  endif()
+  add_test(NAME me_captions COMMAND test_me_captions)
   add_test(NAME unit COMMAND amr_unit_tests)
   # Real APT1 images and packages: set AMR_PARTICLE_DATA_DIR, AMR_PARTICLE_IMAGE_DIR
   # and AMR_PARTICLE_MANIFEST; the case prints SKIP without them.

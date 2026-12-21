@@ -96,7 +96,5 @@ private:
     MeParkourInput input_;
     std::unique_ptr<MeHud> hud_;
     std::unique_ptr<MeMatineeCast> matinee_cast_;
-    uint32_t caption_instance_ = 0;
-    int caption_leaf_ = -1;
 };
 }  // namespace amr

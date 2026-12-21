@@ -1747,6 +1747,7 @@ void Kismet::td_play_sound_activated(Object* op, int input_index) {
     duration = (duration + kfloat(op, KExtraDelay)) * dilation;
     world_.set_float(op, "SoundDuration", std::max(0.f, duration));
     kset_bool(op, KbStopped, false);
+    // Keep the action as the subtitle policy source even for latent subclasses.
     if (audio) audio->kismet_play_sound(op);
     if (!cue) {
         stop(op, "no SoundCue; Out and Finished fire at once");
@@ -1896,6 +1897,10 @@ bool Kismet::crossfade_music_update(Object* op, bool* produced_output) {
 
 static bool td_spawn_flag(World& w, Object* actor, const char* method, bool value);
 
+bool Kismet::subtitles_forced_off() const {
+    return world_.get_bool(world_.game_engine(), "bSubtitlesForcedOff");
+}
+
 const Kismet::Subtitle* Kismet::subtitle() const {
     const Subtitle* current = nullptr;
     for (const auto& cue : subtitles_)
@@ -1916,7 +1921,8 @@ void Kismet::trigger_subtitle(Object* op) {
     const float priority = world_.get_float(op, "Priority");
     const bool wrap = world_.get_bool(op, "bManualWordWrap");
     // FSubtitleManager::SetSubtitle (00f94eb0) replaces the sequence by ID.
-    if (priority == 0.f || duration <= 0.f) return;
+    if (!std::isfinite(priority) || priority <= 0.f ||
+        !std::isfinite(duration) || duration <= 0.f) return;
     subtitles_.erase(std::remove_if(subtitles_.begin(), subtitles_.end(), [&](const Subtitle& cue) {
         return cue.source == op;
     }), subtitles_.end());
@@ -1939,7 +1945,7 @@ void Kismet::trigger_subtitle(Object* op) {
         }
         const float start = std::min(duration, entry.field("Time").as<float>(PropKind::Float));
         const float end = std::min(duration, entries.element(i + 1).field("Time").as<float>(PropKind::Float, duration));
-        if (!text.empty() && end > start)
+        if (text.find_first_not_of(" \t\r\n") != std::string::npos && end > start)
             subtitles_.push_back({std::move(text), subtitle_time_ + start, end - start, priority, wrap, op});
     }
 }

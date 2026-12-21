@@ -789,22 +789,32 @@ bool pc_audio(const Object* o) {
     return o->package && o->package->summary().is_me();
 }
 
-void read_subtitles(Object* o, AudioWaveInfo& w) {
-    Property* p = find_prop(o, "Subtitles");
+bool read_subtitles(Object* o, const char* field, AudioWaveInfo& w) {
+    Property* p = find_prop(o, field);
+    if (!p) return true;
+    if (!o->props || p->pk != PropKind::Array) return false;
+    const auto* a = reinterpret_cast<const ScriptArray*>(o->props + p->offset);
+    w.subtitle_count = a->num;
+    if (!a->num) return true;
+    if (a->num < 0 || !a->data) return false;
     Property* inner = prop_inner(p);
+    if (!inner || inner->pk != PropKind::Struct) return false;
     Struct* type = prop_struct_type(inner);
-    if (!type || !o->props || p->pk != PropKind::Array) return;
+    const int stride = prop_element_stride(inner);
+    if (!type || stride <= 0) return false;
     const Property* text = type->find_prop(names().make("Text"));
     const Property* time = type->find_prop(names().make("Time"));
-    if (!text || text->pk != PropKind::Str || !time || time->pk != PropKind::Float) return;
-    const auto* a = reinterpret_cast<const ScriptArray*>(o->props + p->offset);
-    for (int i = 0; a->data && i < a->num; ++i) {
-        const auto* entry = static_cast<const uint8_t*>(a->data) + size_t(i) * prop_element_stride(inner);
+    if (!text || text->pk != PropKind::Str || !time || time->pk != PropKind::Float) return false;
+    if (text->offset < 0 || text->offset > stride - int(sizeof(ScriptArray)) ||
+        time->offset < 0 || time->offset > stride - int(sizeof(float))) return false;
+    for (int i = 0; i < a->num; ++i) {
+        const auto* entry = static_cast<const uint8_t*>(a->data) + size_t(i) * stride;
         AudioSubtitle sub;
         sub.text = str_get(*reinterpret_cast<const ScriptArray*>(entry + text->offset));
         std::memcpy(&sub.time, entry + time->offset, sizeof sub.time);
         w.subtitles.push_back(std::move(sub));
     }
+    return true;
 }
 
 void read_sound_group(Object* o, AudioCueInfo& cue) {
@@ -999,14 +1009,24 @@ struct Builder {
         w.pitch = get_float(o, "Pitch", 1.0f);
         w.compression_quality = get_int(o, "CompressionQuality", 0);
         w.spoken_text = get_str(o, "SpokenText");
-        w.subtitle_count = array_count(o, "Subtitles") + array_count(o, "LocalizedSubtitles");
-        if (pc_audio(o) && w.subtitle_count) read_subtitles(o, w);
         if (w.channels <= 0 && w.xma.channels > 0) w.channels = w.xma.channels;
         std::string err;
-        if (!audio_read_wave_payload(*o->package, o->export_index, &w, &err)) {
-            if (w.problem.empty()) w.problem = err;
-            ++out->wave_problems;
+        const bool payload_ok = audio_read_wave_payload(*o->package, o->export_index, &w, &err);
+        if (!payload_ok && w.problem.empty()) w.problem = err;
+        bool subtitles_ok = true;
+        if (pc_audio(o)) {
+            w.manual_wrap = get_bool(o, "bManualWordWrap");
+            w.single_line = get_bool(o, "bSingleLine");
+            w.suppress_subtitles = get_bool(o, "bSuppressSubtitles");
+            // Parse after the native payload, which resets the diagnostic.
+            // LocalizedSubtitles is an alternative, never a second timeline.
+            subtitles_ok = read_subtitles(o, "Subtitles", w) &&
+                           (w.subtitle_count || read_subtitles(o, "LocalizedSubtitles", w));
+            if (!subtitles_ok) w.problem = "unsupported subtitle array layout";
+        } else {
+            w.subtitle_count = array_count(o, "Subtitles") + array_count(o, "LocalizedSubtitles");
         }
+        if (!payload_ok || !subtitles_ok) ++out->wave_problems;
         if (w.sample_rate <= 0 && w.xma.sample_rate > 0) w.sample_rate = int(w.xma.sample_rate);
         if (w.sample_rate <= 0) w.sample_rate = w.xma.sample_rate;
         if (w.channels <= 0) w.channels = w.xma.channels;
@@ -1447,6 +1467,164 @@ struct AudioBank::Stream {
         return true;
     }
 };
+
+// VST1, little endian: magic, three-byte locale + NUL, track count,
+// sorted track offsets. Each record contains flags, count, (seconds,
+// record-relative text offset) pairs, then NUL-terminated key and lines.
+uint32_t AudioCaptions::size() const { return data_.empty() ? 0 : word(data_.data() + 8); }
+std::string_view AudioCaptions::language() const {
+    return data_.empty() ? std::string_view{} :
+        std::string_view(reinterpret_cast<const char*>(data_.data() + 4), 3);
+}
+uint32_t AudioCaptions::Track::flags() const { return record ? word(record) : 0; }
+uint32_t AudioCaptions::Track::count() const { return record ? word(record + 4) : 0; }
+std::string_view AudioCaptions::Track::key() const {
+    return record ? reinterpret_cast<const char*>(record + 8 + count() * 8) : "";
+}
+float AudioCaptions::Track::time(uint32_t i) const {
+    return i < count() ? scalar(record + 8 + i * 8) : 0.f;
+}
+std::string_view AudioCaptions::Track::text(uint32_t i) const {
+    return i < count() ? reinterpret_cast<const char*>(record + word(record + 12 + i * 8)) : "";
+}
+AudioCaptions::Track AudioCaptions::at(uint32_t i) const {
+    if (i >= size()) return {};
+    return {data_.data() + word(data_.data() + 12 + i * 4)};
+}
+AudioCaptions::Track AudioCaptions::find(std::string_view key) const {
+    uint32_t lo = 0, hi = size();
+    while (lo < hi) {
+        const auto mid = lo + (hi - lo) / 2;
+        const auto row = at(mid);
+        const int cmp = row.key().compare(key);
+        if (!cmp) return row;
+        if (cmp < 0) lo = mid + 1;
+        else hi = mid;
+    }
+    return {};
+}
+
+static bool caption_language(std::string_view lang) {
+    return lang.size() == 3 && std::all_of(lang.begin(), lang.end(), [](char c) {
+        return c >= 'A' && c <= 'Z';
+    });
+}
+
+bool AudioCaptions::load(const std::string& path) {
+    data_.clear();
+    AudioBank::Stream file;
+    bool missing = false;
+    if (!file.open(path.c_str(), missing)) return false;
+    const auto n = file.size();
+    if (n < 12 || n > max_index) return false;
+    AudioCaptions tmp;
+    auto& bytes = tmp.data_;
+    bytes.resize(size_t(n));
+    if (!file.read(bytes.data(), uint32_t(n), 0) || std::memcmp(bytes.data(), "VST1", 4) ||
+        bytes[7] || !caption_language(tmp.language()) || tmp.size() > (bytes.size() - 12) / 4) return false;
+    size_t pos = 12 + 4 * tmp.size();
+    auto string = [&]() {
+        auto end = std::find(bytes.begin() + pos, bytes.end(), 0);
+        if (end == bytes.end()) return false;
+        pos = size_t(end - bytes.begin()) + 1;
+        return true;
+    };
+    std::string_view previous;
+    for (uint32_t i = 0; i < tmp.size(); ++i) {
+        const size_t base = pos;
+        if (word(bytes.data() + 12 + 4 * i) != base || bytes.size() - pos < 8) return false;
+        const auto row = tmp.at(i);
+        if (row.count() > (bytes.size() - pos - 8) / 8) return false;
+        pos += 8 + 8 * row.count();
+        if (!string()) return false;
+        const auto key = row.key();
+        const auto bar = key.find('|');
+        if (key <= previous || !bar || bar == key.npos || bar + 1 == key.size()) return false;
+        previous = key;
+        float last = 0.f;
+        for (uint32_t j = 0; j < row.count(); ++j) {
+            const float time = row.time(j);
+            if (!std::isfinite(time) || time < last ||
+                word(row.record + 12 + j * 8) != pos - base || !string()) return false;
+            last = time;
+        }
+    }
+    if (pos != bytes.size()) return false;
+    data_.swap(bytes);
+    return true;
+}
+
+#ifndef __vita__
+// Runtime FStrings retain the low 8 bits of Latin-1 text. Emit UTF-8 so
+// French captions survive ordinary text readers, including nonbreaking spaces.
+std::string audio_caption_utf8(const std::string& text) {
+    std::string result;
+    for (unsigned char c : text) {
+        if (c < 128) result.push_back(char(c));
+        else {
+            result.push_back(char(0xc0 | (c >> 6)));
+            result.push_back(char(0x80 | (c & 63)));
+        }
+    }
+    return result;
+}
+
+bool audio_write_captions(const std::string& path, const std::string& language,
+                          const std::vector<AudioWaveInfo>& waves) {
+    if (!caption_language(language)) return false;
+    std::map<std::string, const AudioWaveInfo*> order;
+    for (const auto& w : waves) {
+        if (w.package.empty() || w.path.empty() || w.package.find('\0') != w.package.npos ||
+            w.path.find('\0') != w.path.npos) return false;
+        if (w.subtitles.empty() && !w.suppress_subtitles && !w.manual_wrap &&
+            !w.single_line && !w.mature) continue;
+        if (!order.emplace(w.package + "|" + w.path, &w).second) return false;
+    }
+    std::vector<uint8_t> bytes{'V','S','T','1'};
+    auto append = [&](const std::string& s) {
+        bytes.insert(bytes.end(), s.begin(), s.end());
+        bytes.push_back(0);
+    };
+    auto put = [&](size_t at, uint32_t x) {
+        for (int i = 0; i < 4; ++i) bytes[at + i] = uint8_t(x >> (8 * i));
+    };
+    append(language);
+    bytes.resize(12 + 4 * order.size());
+    put(8, order.size());
+    size_t offset = 12;
+    for (const auto& [key, w] : order) {
+        const auto base = bytes.size();
+        put(offset, base);
+        offset += 4;
+        auto cues = w->subtitles;
+        for (const auto& cue : cues)
+            if (!std::isfinite(cue.time) || cue.time < 0.f || cue.text.find('\0') != cue.text.npos) return false;
+        std::stable_sort(cues.begin(), cues.end(), [](const auto& a, const auto& b) {
+            return a.time < b.time;
+        });
+        bytes.resize(base + 8 + 8 * cues.size());
+        put(base, w->suppress_subtitles * AudioCaptions::Suppress |
+                  w->manual_wrap * AudioCaptions::ManualWrap |
+                  w->single_line * AudioCaptions::SingleLine | w->mature * AudioCaptions::Mature);
+        put(base + 4, cues.size());
+        append(key);
+        size_t at = base + 8;
+        for (const auto& cue : cues) {
+            uint32_t bits;
+            std::memcpy(&bits, &cue.time, sizeof bits);
+            put(at, bits);
+            put(at + 4, bytes.size() - base);
+            append(audio_caption_utf8(cue.text));
+            at += 8;
+        }
+        if (bytes.size() > max_index) return false;
+    }
+    std::ofstream out(path, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    out.close();
+    return bool(out);
+}
+#endif
 
 std::shared_ptr<AudioBank> AudioBank::open(const std::string& path, std::string& error) {
     auto bank = std::make_shared<AudioBank>();

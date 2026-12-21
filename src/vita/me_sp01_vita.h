@@ -316,8 +316,6 @@ private:
     double hud_ms_ = 0;
     size_t mover_bindings_ = 0, resolved_movers_ = 0, visible_movers_ = 0;
     size_t zone_mover_bindings_ = 0, zone_resolved_movers_ = 0;
-    uint32_t caption_instance_ = 0;
-    int caption_leaf_ = -1;
     SwapTiming swap_timing_;
     bool restart_audio(const std::string& dir, std::string& error);
     void install_caption_observer();
