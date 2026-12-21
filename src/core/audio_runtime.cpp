@@ -1913,6 +1913,12 @@ AudioRuntime::AudioRuntime(Linker& lk, World& world, Vm& vm) : lk_(lk), world_(w
 AudioRuntime::~AudioRuntime() = default;
 
 bool AudioRuntime::initialize(const AudioRuntimeOptions& options, std::string* error) {
+    // ME streams instances only. If neither polled action class was linked,
+    // no level can introduce one. Avoid rebuilding an empty table by walking
+    // every object's class path at bank swaps and after each streaming change.
+    needs_kismet_poll_ = lk_.profile() != GameProfile::MirrorsEdge ||
+                         lk_.find_class("Engine.SeqAct_PlayMusicTrack") ||
+                         lk_.find_class("Engine.SeqAct_SetSoundMode");
     if (options.listener_override) set_listener(options.listener_position, 0, 0);
     if (options.level_trace) mixer_.set_level_sink([this](const std::string& line) { trace_line(line); });
     options_ = options;
@@ -2213,9 +2219,12 @@ bool AudioRuntime::load_encoded(const AudioAsset& asset) {
         auto& warm = mixer_.warm_;
         const bool hit = warm && warm->take(asset.key(), asset.bytes, bytes);
         retire_warm_plan(warm);
-        if (!hit && !mixer_.bank_->read(asset, bytes)) {
-            ++stats_.errors;
-            return false;
+        if (!hit) {
+            ++stats_.bank_fallback_reads;
+            if (!mixer_.bank_->read(asset, bytes)) {
+                ++stats_.errors;
+                return false;
+            }
         }
     } else if ((!reads || !reads->take(asset.file, asset.bytes, bytes)) && !read_file(asset.file, &bytes)) {
         ++stats_.errors;
@@ -2732,6 +2741,16 @@ void AudioRuntime::preload_optional_cues(std::set<std::string> labels) {
         if (auto* cue = resumed_music_track(lk_, world_)) labels.insert(cue_label(cue));
     if (mixer_.bank_) {
         std::vector<std::string> keys;
+        // Both SP01 zones request Faith's body/cloth set on registration.
+        // Include the SkillRoll and vault notifies in that same worker plan.
+        // A second preload while the plan is live would read them inline.
+        if (labels.count("TdGame.A_Character_Female_01.Body.BodyFall")) {
+            labels.emplace("TdGame.A_Character_Female_01.Body.Roll");
+            labels.emplace("TdGame.A_Character_Effects.Movement.Vault");
+            labels.emplace("TdGame.A_Character_Female_01.Breath_Medium.Breath_Medium_Short_In");
+            labels.emplace("TdGame.A_Character_Female_01.Breath_Medium.Breath_Medium_Short_Out");
+            labels.emplace("TdGame.A_Material_Footstep.Concrete._02_Female_FootStepWalk");
+        }
         // Edge_Start fires both of these on the second tick. Include the
         // initial burst in the roof warm plan, leaving room for checkpoint
         // variants under the same cap when Continue bypasses the opening.
@@ -3296,7 +3315,7 @@ void register_audio_runtime(Vm& vm, World& world) {
 
 void audio_tick(float dt, bool paused) {
     if (g_audio) g_audio->tick(dt, paused);
-    if (!paused) audio_poll_kismet();
+    if (!paused && g_audio && g_audio->needs_kismet_poll()) audio_poll_kismet();
 }
 
 void audio_remove_level(const World& world, const std::unordered_set<Object*>& removed) {

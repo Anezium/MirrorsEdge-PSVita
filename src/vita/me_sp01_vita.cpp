@@ -1186,13 +1186,12 @@ bool Sp01VitaSession::restart_audio(const std::string& dir, std::string& error) 
     audio_.set_master_volume(saved_volume);
     const auto opened = Clock::now();
     register_audio_runtime(*runtime_.vm, story_->scene.world);
-    // release_world_audio reset the Kismet poll table. Build it under the
-    // loading screen: the first poll records activation counts without
-    // playing a cue, advancing the mixer or consuming a pad sample.
-    audio_poll_kismet();
+    auto* mix = audio_instance(*runtime_.vm);
+    // Prime activation counts before the first tick only for packages
+    // containing the polled actions. CrossFadeMusicTracks runs in Kismet.
+    if (mix && mix->needs_kismet_poll()) audio_poll_kismet();
     // Continue may open Pt2 at any checkpoint. Each music track takes
     // nearly 3 MB. Warm the ones the restored sequences actually request.
-    auto* mix = audio_instance(*runtime_.vm);
     if (mix && mix->ready() && dir == zone_audio_dir(Sp01RenderZone::Zone2)) {
         const auto checkpoint = story_->active_checkpoint();
         // Construct long cue names directly in the set. A list of temporary
@@ -1231,17 +1230,40 @@ bool Sp01VitaSession::restart_audio(const std::string& dir, std::string& error) 
                 "TdGame.A_Character_Female_01.Oral_Impact.Soft",
             });
         } else if (checkpoint == "Rooftop_Action") {
+            // The chase reaches the pistol encounter, wall run and vents
+            // before the next checkpoint. Include all their random variants.
             add({
                 "Edge_SB01_Mus_.A_M_SP01A.Music.chase_01",
                 "Edge_Pt1-Pt2_Aud.A_Prop_AirVent.A_Prop_AirVent_Low_Indoor",
                 "Edge_Pt2.A_Prop_Cistern.A_Prop_Cistern",
+                "Edge_Pt2.A_Prop_AC.A_Prop_ACAiry",
                 "Edge_Pt2.A_Prop_AC.A_Prop_ACBoxy",
+                "Edge_Pt2.A_Prop_AC.A_Prop_ACSmallRattle",
                 "Edge_Pt2.A_Prop_AC.A_Prop_FanLarge200",
+                "Edge_Pt2.A_Prop_AirVent.A_Prop_AirVentRattle",
+                "Edge_Pt2.A_Prop_AirVent.A_Prop_AirVentTonal",
+                "Edge_Pt2_Art.A_Prop_AC.A_Prop_ACSmallRattle",
+                "Edge_Pt2_Art.A_Prop_AirValve.A_Prop_AirValve",
                 "Edge_Pt2_Art.A_Prop_AirVent.A_Prop_AirVent",
                 "Edge_Pt2_Art.A_Prop_AirVent.A_Prop_AirVentTonal",
                 "Edge_Pt2_Art.A_Prop_Vend.A_Prop_Vend",
                 "Edge_Pt2_Aud.A_Ambience_Wind.Wind.Wind",
+                "Edge_Pt2_Spt.A_Props_Interactive.Doors.Door_Breach",
                 "Edge_Pt2_Spt.A_Props_Interactive.Doors.Door_Hit",
+                "Edge_Pt2_Spt.A_WP_Pistol_Colt1911.Fire.Fire3P",
+                "Edge_Pt2_Spt.A_WP_Pistol_Colt1911.Reverb.Reverb3P",
+                "TdGame.A_Effects_Bullet_Bys.BulletBy.9mm_BulletBy",
+                "TdGame.A_Bodyfalls.Faith.Death_Fall",
+                "TdGame.A_Bodyfalls.Faith.Death_Impact",
+                "TdGame.A_Character_Female_01.Cloth.Crouch",
+                "TdGame.A_Character_Female_01.Oral_Impact.Medium",
+                "TdGame.A_Character_Female_01.Oral_Impact.Soft",
+                "TdGame.A_Character_Female_01.Oral_Strain.Medium",
+                "TdGame.A_Character_Female_01.Oral_Strain.Soft",
+                "TdGame.A_Material_Footstep.Concrete._06_Female_FootStepWallRun",
+                "TdGame.A_Material_Handstep.Concrete._21_Female_HandStepSoft",
+                "TdGame.A_Material_Handstep.Concrete._22_Female_HandStepMedium",
+                "TdGame.A_Material_Handstep.Concrete._23_Female_HandStepHard",
             });
         } else if (checkpoint == "SWAT_Response" || checkpoint == "SWAT_Response2") {
             add({
@@ -1262,6 +1284,9 @@ bool Sp01VitaSession::restart_audio(const std::string& dir, std::string& error) 
             add({
                 "Edge_SB01_Mus_.A_M_SP01A.Music.ambience_011",
                 "Edge_Pt1-Pt2_Aud.A_Ambience_Wind.Wind.WindHard",
+                "Edge_Pt1-Pt2_Aud.A_Prop_AirVent.A_Prop_AirVentRattle",
+                "Edge_Pt2_Aud.A_Ambience_Wind.Wind.Wind",
+                "Edge_Pt2_Spt.A_VO_SP01_1_CUE.Single.A_VO_SP01_1_5_1_Merc_Cue",
                 "Edge_Pt1-Pt2_Aud.A_Prop_AirVent.A_Prop_AirVent_Indoor",
                 "Edge_Pt1-Pt2_Aud.A_Prop_AirVent.A_Prop_AirVent_Low_Indoor",
                 "Edge_Pt1-Pt2_Aud.A_SpeedPreFab.A_Pillars.Big",

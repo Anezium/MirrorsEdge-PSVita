@@ -153,6 +153,7 @@ public:
     void add_asset(const AudioAsset& asset, std::vector<uint8_t> encoded = {});
     bool has_asset(const std::string& key) const;
     size_t encoded_bytes() const;
+    bool prefetch_finished() const { return warm_ && warm_->finished(); }
 
     // Starts a plan at `source` (null = 2D). `cue` is the trace label.
     uint32_t play(const AudioPlan& plan, const std::string& cue, const std::string& sound_class,
@@ -346,6 +347,7 @@ struct AudioRuntimeStats {
     size_t encoded_bytes = 0;
     int assets_resident = 0;
     int vorbis_streams = 0;
+    int bank_fallback_reads = 0;
     int errors = 0;
 };
 
@@ -356,6 +358,7 @@ public:
 
     bool initialize(const AudioRuntimeOptions& options, std::string* error);
     bool ready() const { return ready_; }
+    bool needs_kismet_poll() const { return needs_kismet_poll_; }
     const std::string& error() const { return error_; }
 
     // Native surface.
@@ -505,6 +508,7 @@ private:
     AudioRuntimeOptions options_;
     AudioMixer mixer_;
     bool ready_ = false;
+    bool needs_kismet_poll_ = true;
     bool trace_ = false;
     bool mix_ = true;
     std::string error_;
