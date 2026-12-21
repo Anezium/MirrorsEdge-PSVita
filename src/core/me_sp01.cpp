@@ -1605,6 +1605,8 @@ bool Session::resume_checkpoint(const std::string& name, std::string& error) {
     for (const auto& level : chapter_->sublevels)
         if (!contains(expected, level) && streaming->level_loaded(level)) outgoing.push_back(level);
     if (!outgoing.empty()) {
+        for (const auto& level : outgoing)
+            if (!streaming->preflight_unload(level, error)) return false;
         for (const auto& level : outgoing) {
             if (!streaming->release_request(level)) {
                 error = "Story checkpoint could not request unload of " + level;

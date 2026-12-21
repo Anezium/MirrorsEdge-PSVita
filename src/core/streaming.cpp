@@ -1357,6 +1357,7 @@ void Streaming::check_arrivals() const {
 size_t Streaming::stage_arrivals(const std::vector<StreamingState::Action>& actions, size_t first) {
     // Freeze the ordered load segment before calling the loader. Never move
     // a package across a destruction or visibility callback.
+    arrival_revision_ = lk_.binding_revision();
     size_t end = first;
     while (end < actions.size() && actions[end].kind == StreamingState::ActionKind::kLoad) {
         const auto& action = actions[end++];
@@ -1396,9 +1397,26 @@ void Streaming::commit_arrivals() {
         auto& pre = preloaded_[row.name];
         levels.push_back(ticket.package->name());
         std::string why;
+        // Register all new providers first. A retained table already owns
+        // its original package slot and must never enter register_exports.
+        if (lk_.package_detached(levels.back())) {
+            for (const auto& package : lk_.packages())
+                if (package->name() == levels.back()) pre.package = package.get();
+            continue;
+        }
         if (!register_exports(lk_, std::move(ticket.package), &pre.objects, &why))
             throw std::runtime_error(row.name + ": " + why);
         pre.package = lk_.packages().back().get();
+    }
+    auto revision = arrival_revision_;
+    for (auto& ticket : tickets_) {
+        if (!ticket.package) continue;
+        const auto& row = state_.levels()[ticket.index];
+        auto& pre = preloaded_.at(row.name);
+        std::string why;
+        if (!lk_.relink_detached_package(std::move(ticket.package), revision, &pre.objects, &why))
+            throw std::runtime_error(row.name + ": " + why);
+        revision = lk_.binding_revision();
     }
     std::vector<bool> synthesized;
     for (size_t i = first; i < lk_.packages().size(); ++i)
@@ -1482,19 +1500,34 @@ void Streaming::update_streaming(int frame) {
             return rank(a) < rank(b);
         });
     }
+    // Story plans have not published their visibility changes yet. Reject
+    // the whole plan before hiding a sibling or cancelling any worker.
+    if (arrivals_.prepare) {
+        std::string why;
+        for (const auto& action : actions) {
+            if (action.kind == StreamingState::ActionKind::kUnload &&
+                !preflight_unload(state_.levels()[action.index].package, why)) {
+                note(why);
+                return;
+            }
+        }
+    }
     // Only defer collection for the configured hide/unload pairs. Never
     // carry dead references across a load, a show or a tick. A synchronous
     // Continue can request exactly the same unload-only batch at frame 0.
     const auto matches = [&](const auto& group) {
-        if (actions.size() != 2 * group.size()) return false;
-        for (size_t i = 0; i < group.size(); ++i) {
-            const auto& hide = actions[i * 2];
-            const auto& drop = actions[i * 2 + 1];
+        size_t pos = 0;
+        for (const auto& name : group) {
+            // Cold Office_AfterCS lacks two of #1440's eight members.
+            if (arrivals_.prepare && !level_loaded(name)) continue;
+            if (pos + 2 > actions.size()) return false;
+            const auto& hide = actions[pos++];
+            const auto& drop = actions[pos++];
             if (hide.kind != StreamingState::ActionKind::kHide ||
                 drop.kind != StreamingState::ActionKind::kUnload || hide.index != drop.index ||
-                compare_package_names(state_.levels()[drop.index].package, group[i]) != 0) return false;
+                compare_package_names(state_.levels()[drop.index].package, name) != 0) return false;
         }
-        return true;
+        return pos == actions.size();
     };
     const bool grouped = !actions.empty() && !checkpoint_boot_ && !deferred_ &&
         std::any_of(unload_groups_.begin(), unload_groups_.end(), matches);
@@ -2149,12 +2182,52 @@ void Streaming::collect(Collection& batch) {
         (unsigned long long)(end - begin)));
 }
 
+bool Streaming::preflight_unload(const std::string& package, std::string& error) const {
+    if (!arrivals_.prepare) return true;
+    for (size_t i = 0; i < lk_.packages().size(); ++i) {
+        const auto& name = lk_.packages()[i]->name();
+        if (compare_package_names(name, package) != 0) continue;
+        std::string why;
+        if (lk_.package_has_fields(i)) {
+            Linker::FieldDetach split;
+            if (!vm_.at_unload_safe_point()) why = "VM busy";
+            else if (lk_.preflight_field_detach(name, split, &why)) return true;
+        } else if (lk_.package_has_metadata_dependency(i)) {
+            why = "required by retained metadata";
+        } else return true;
+        error = "Cannot unload " + name + ": " + why;
+        return false;
+    }
+    error = "Cannot unload unlinked package " + package;
+    return false;
+}
+
+void Streaming::publish_unload(size_t index) {
+    const auto& l = state_.levels()[index];
+    state_.unloaded(index);
+    startup_levels_.erase(std::remove_if(startup_levels_.begin(), startup_levels_.end(),
+        [&](const auto& name) { return compare_package_names(name, l.package) == 0; }), startup_levels_.end());
+    write_flags(index);
+    emit(frame_, index, false, false);
+}
+
 void Streaming::unload_level(size_t index, Collection* batch) {
     const uint64_t begin = wall_us();
-    if(package_worker_)package_worker_->cancel(state_.levels()[index].package);
-    if(auto* forest=level_collision_world();forest && forest->async_loader)
-        forest->async_loader->cancel(state_.levels()[index].package);
     const auto l = state_.levels()[index];
+    auto cancel = [&] {
+        if (package_worker_) package_worker_->cancel(l.package);
+        if (auto* forest = level_collision_world(); forest && forest->async_loader)
+            forest->async_loader->cancel(l.package);
+        queue_.cancel(index);
+    };
+    auto clear_level = [&] {
+        remove_level_collision(l.package);
+        preloaded_.erase(l.name);
+        navigation_.erase(l.package);
+        auto& entry = objects_[l.name];
+        entry.level = nullptr;
+        if (entry.streaming) set_object(entry.streaming, "LoadedLevel", nullptr);
+    };
     // Both startup and incremental linkers retain the package export
     // table. Synthetic import placeholders have no owning package.
     std::unordered_set<Object*> exports;
@@ -2163,7 +2236,29 @@ void Streaming::unload_level(size_t index, Collection* batch) {
         if (compare_package_names(lk_.packages()[i]->name(), l.package) != 0) continue;
         linked = lk_.packages()[i].get();
         if (lk_.package_has_fields(i)) {
-            note("streaming: retain code package " + l.package);
+            if (!arrivals_.prepare) {
+                note("streaming: retain code package " + l.package);
+                return;
+            }
+            // Preflight covered the complete story plan before its first hide.
+            // Finish earlier ordinary drops before the partial collector runs
+            // World::detach_level_objects and recycles VM-owned candidates.
+            if (batch && !batch->packages.empty()) {
+                collect(*batch);
+                batch->packages.clear();
+            }
+            cancel();
+            volumes_.erase(std::remove_if(volumes_.begin(), volumes_.end(),
+                [&](const Volume& v) { return v.actor && v.actor->package == linked; }), volumes_.end());
+            std::string why;
+            if (!lk_.collect_detached_package(world_, linked->name(), &why))
+                throw std::runtime_error("Cannot detach " + l.package + ": " + why);
+            clear_level();
+            publish_unload(index);
+            return;
+        }
+        if (lk_.package_has_metadata_dependency(i)) {
+            note("streaming: retain metadata package " + l.package);
             return;
         }
         const auto& table = lk_.package_exports(i);
@@ -2174,7 +2269,7 @@ void Streaming::unload_level(size_t index, Collection* batch) {
     if (exports.empty()) return;
     auto& entry = objects_[l.name];
     if (entry.streaming) set_bool(entry.streaming, "bHasUnloadRequestPending", true);
-    queue_.cancel(index);
+    cancel();
     auto removed = world_.level_unload_candidates(exports);
     const auto candidates = wall_us();
     // No actor tick or script stack is active here. All notifications run
@@ -2187,13 +2282,9 @@ void Streaming::unload_level(size_t index, Collection* batch) {
     const auto actors = wall_us();
     // Destroyed can construct level-owned subobjects; include those too.
     removed = vm_.unload_candidates(removed);
-    remove_level_collision(l.package);
     volumes_.erase(std::remove_if(volumes_.begin(), volumes_.end(),
         [&](const Volume& v) { return removed.count(v.actor); }), volumes_.end());
-    preloaded_.erase(l.name);
-    navigation_.erase(l.package);
-    entry.level = nullptr;
-    if (entry.streaming) set_object(entry.streaming, "LoadedLevel", nullptr);
+    clear_level();
     // Detach and notify in streaming order. Keep all storage alive until
     // callbacks finish, including runtime objects created by Destroyed.
     Collection single;
@@ -2205,11 +2296,7 @@ void Streaming::unload_level(size_t index, Collection* batch) {
     const auto detached = wall_us();
     if (!batch) collect(single);
     const auto publish = wall_us();
-    state_.unloaded(index);
-    startup_levels_.erase(std::remove_if(startup_levels_.begin(), startup_levels_.end(),
-        [&](const auto& name) { return compare_package_names(name, l.package) == 0; }), startup_levels_.end());
-    write_flags(index);
-    emit(frame_, index, false, false);
+    publish_unload(index);
     package_diagnostics_.push_back(format(
         "unload detail f%d %s candidates_us=%llu kismet_us=%llu actor_collision_us=%llu world_us=%llu detach_us=%llu publish_us=%llu",
         frame_, l.package.c_str(), (unsigned long long)(candidates - begin),
