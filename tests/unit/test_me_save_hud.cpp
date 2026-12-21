@@ -164,6 +164,8 @@ TEST(me_save_hud_flight_and_q14_profile) {
 
 TEST(me_save_hud_flight_menu_installation) {
     MeProfile profile;
+    profile.sp00_completed = true;
+    profile.last_checkpoint_name = "Office";
     ConfigDb db;
     MeHud hud(db, MeHudLanguage::FRA);
     hud.bind_profile(&profile);
@@ -174,6 +176,17 @@ TEST(me_save_hud_flight_menu_installation) {
     hud.main_menu(true, true);
     CHECK_EQ(hud.state().items.size(), 5u);
     CHECK(hud.state().items[3] == "Chapitre 1 : Flight");
+    std::vector<MeHudRect> spans;
+    hud.draw(spans);
+    check_rects_in_bounds(spans);
+    int bars = 0, bottom = 0;
+    for (const auto& r : spans) {
+        if (r.x != 88 || r.w != 756) continue;
+        ++bars;
+        bottom = r.y + r.h;
+    }
+    CHECK_EQ(bars, 5);
+    CHECK(bottom < 448); // SP00 summary and checkpoint start at 448 and 464.
     for (int i = 0; i < 3; ++i) hud.press(MeHudKey::Down);
     CHECK(hud.press(MeHudKey::Cross) == MeHudAction::StartSP01b);
     hud.main_menu(true, false);

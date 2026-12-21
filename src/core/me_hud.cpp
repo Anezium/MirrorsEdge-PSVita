@@ -797,17 +797,15 @@ void MeHud::draw(std::vector<MeHudRect>& out) const {
         rect(56, 64, 10, 416, runner_red);
         line(letters(state_.title), 96, 94, 4, charcoal);
         line(letters(fr ? "COURSE LIBRE" : "RUNNER NETWORK"), 98, 146, 1, runner_red);
-        int y = 194;
-        for (int i = 0; i < int(state_.items.size()); ++i, y += 62) {
+        const bool compact = state_.items.size() > 4;
+        const int pitch = compact ? 52 : 62;
+        const int height = compact ? 42 : 50;
+        int y = compact ? 178 : 194;
+        for (int i = 0; i < int(state_.items.size()); ++i, y += pitch) {
             const bool selected = state_.selection == i;
-            if (selected) {
-                rect(88, y - 8, 756, 50, runner_red);
-                rect(88, y - 8, 8, 50, charcoal);
-            } else {
-                rect(88, y - 8, 756, 50, 0xffffff70);
-                rect(88, y - 8, 8, 50, runner_red);
-            }
-            line(letters(state_.items[i]), 112, y + 6, 2, selected ? white : charcoal);
+            rect(88, y - 8, 756, height, selected ? runner_red : 0xffffff70);
+            rect(88, y - 8, 8, height, selected ? charcoal : runner_red);
+            line(letters(state_.items[i]), 112, y + (compact ? 2 : 6), 2, selected ? white : charcoal);
         }
         if (profile_->sp00_completed) {
             line(letters((fr ? "SP00 TERMINE  MEILLEUR DEFI " : "SP00 COMPLETE  BEST CHALLENGE ") +

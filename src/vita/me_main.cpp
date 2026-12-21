@@ -304,6 +304,8 @@ struct GeometryRead {
         std::fprintf(file, "%s_geometry ready=%d heap_spare=%u vsc_ms=%.3f vsl_ms=%.3f join_ms=%.3f error=%s\n",
                      phase, int(prepared), unsigned(spare), vsc_ms, vsl_ms,
                      (sceKernelGetProcessTimeWide() - begin) / 1000., error.c_str());
+        error.clear();
+        scene_only = false;
         return prepared ? &geometry : nullptr;
     }
 };
@@ -372,13 +374,13 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter, b
         report(file, why);
         return false;
     }
-    // A resumed story already has a valid camera. Advancing it without
-    // input consumes the first turn and can start Pt2 audio too early.
+    // Flight and resumed stories already have a camera. Keep the first
+    // authored tick and live audio deferred until after scene upload.
     // The first presented view is refreshed after reading the pad.
     auto prime_view = [&] {
         amr::PadSample neutral;
         neutral.dt = 1.f / 60.f;
-        if (!resume && !play_intro && !session.tick_pad(neutral)) {
+        if (!flight && !resume && !play_intro && !session.tick_pad(neutral)) {
             report(file, "SP01 first tick failed");
             return false;
         }
@@ -409,7 +411,8 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter, b
         options.me_geometry = initial.join(file, "boot", startup_path);
         options.me_prefetch_geometry = [&] { next.start(file, next_path, false); };
         const auto next_dir = session.zone_texture_dir(2);
-        if (!next_dir.empty()) options.me_next_textures = next_dir + "/textures.vtp";
+        if (!next_dir.empty() && next_dir != options.texture_dir)
+            options.me_next_textures = next_dir + "/textures.vtp";
     }
     options.me_exit_action = exit_action;
     options.far_clip = 1000000.f;
