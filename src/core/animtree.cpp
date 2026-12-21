@@ -3733,13 +3733,18 @@ void build_pose(AnimTreeRuntime::Impl* im) {
     const size_t root = size_t(mesh.root_motion_bone);
     if (discard && root < im->local_pose.size()) im->local_pose[root] = im->reference(root);
     if (im->swing && !im->local_pose.empty()) {
+        auto& bone = im->local_pose.front();
+        auto& rotation = bone.rot;
+        auto add_translation = [&](Vec3 offset, float alpha) {
+            bone.pos.x += offset.x * alpha;
+            bone.pos.y += offset.y * alpha;
+            bone.pos.z += offset.z * alpha;
+        };
         const float strength = read_float(im->swing, im->swing_strength);
         if (strength > 0.f) {
             // GOG D134C0, D1B74C: space 4 inverts the current SpaceBase.
             // The non-additive branch multiplies BoneRotation by its
             // inverse (UE row vectors), preserving the bone origin.
-            auto& bone = im->local_pose.front();
-            auto& rotation = bone.rot;
             const auto delta = quat_from_rot(im->swing_rotation.read(im->swing, Rot3{}));
             const auto target = quat_mul(rotation, delta);
             // D1ECE6..D1EE9D blends along the short arc and normalizes.
@@ -3747,11 +3752,6 @@ void build_pose(AnimTreeRuntime::Impl* im) {
             // D1361A..D1375C adds a direction (w=0). D1B6D0..D1B7B8
             // cancels the owner transform and strips scale. Undo the
             // component rotation, then the import basis, in that order.
-            auto add_translation = [&](Vec3 offset, float alpha) {
-                bone.pos.x += offset.x * alpha;
-                bone.pos.y += offset.y * alpha;
-                bone.pos.z += offset.z * alpha;
-            };
             const auto t = im->swing_translation.read(im->swing, Vec3{});
             if (t.x || t.y || t.z) {
                 const auto r = im->component_rotation.read(im->component, Rot3{});
@@ -3762,15 +3762,14 @@ void build_pose(AnimTreeRuntime::Impl* im) {
                 }
                 add_translation(quat_rotate(im->comp_to_mesh, local), std::min(strength, 1.f));
             }
-            // TdMove_Swing.StartMove @38 also requests a bone-space grip
-            // offset. RootControl sees the already rotated root, even at
-            // the bottom of the arc where SwingControl's translation is zero.
-            if (im->swing_root && im->root_translation_space.read(im->swing_root, uint8_t{}) == 4) {
-                const float weight = read_float(im->swing_root, im->swing_strength);
-                if (weight > 0.f)
-                    add_translation(quat_rotate(rotation, im->swing_translation.read(im->swing_root, Vec3{})),
-                                    std::min(weight, 1.f));
-            }
+        }
+        // TdMove_Swing.StartMove @38 sets the grip in bone space. The next
+        // control uses the resulting root rotation and its own blend weight.
+        if (im->swing_root && im->root_translation_space.read(im->swing_root, uint8_t{}) == 4) {
+            const float weight = read_float(im->swing_root, im->swing_strength);
+            if (weight > 0.f)
+                add_translation(quat_rotate(rotation, im->swing_translation.read(im->swing_root, Vec3{})),
+                                std::min(weight, 1.f));
         }
     }
     im->has_root_motion = !discard && acc.root_weight > 0.0f;
@@ -4097,8 +4096,7 @@ void AnimTreeRuntime::tick(float dt) {
             }
         };
         if (impl_->swing) tick_control(impl_->swing);
-        if (impl_->swing_root && impl_->root_translation_space.read(impl_->swing_root, uint8_t{}) == 4)
-            tick_control(impl_->swing_root);
+        if (impl_->swing_root) tick_control(impl_->swing_root);
     } else {
         std::fill(impl_->tick_weights.begin(), impl_->tick_weights.end(), -1.0f);
         update_selectors(impl_);
@@ -4834,7 +4832,7 @@ bool AnimTreeRuntime::set_control_active(Object* control, bool active) {
 bool AnimTreeRuntime::set_control_strength(Object* control, float strength, float blend_time) {
     if (!init_runtime(impl_)) return false;
     strength = std::max(0.0f, std::min(1.0f, strength));
-    if (control && control == impl_->swing) {
+    if (control && (control == impl_->swing || control == impl_->swing_root)) {
         // D10650: repeated requests may shorten a blend, never restart it.
         blend_time = std::max(0.f, blend_time);
         if (read_float(control, impl_->swing_target) == strength &&

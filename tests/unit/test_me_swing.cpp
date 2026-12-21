@@ -652,6 +652,18 @@ TEST(me_swing_sp00_first_person_bar_pivot) {
         tree->tick(0.f);
         CHECK_EQ(w.get_float(swing, "ControlStrength"), 1.f);
         CHECK_NEAR(joint("root", 1).x, w.get_vec(swing, "BoneTranslation").x, .01f);
+
+        // The grip fades independently, even if the next move switches spaces.
+        CHECK(tree->set_control_strength(swing, 0.f, 0.f));
+        CHECK(tree->set_control_strength(root, 0.f, .1f));
+        tree->tick(.05f);
+        CHECK_NEAR(w.get_float(root, "ControlStrength"), .5f, .001f);
+        const auto half = joint("root", 1);
+        CHECK_NEAR(std::hypot(half.y, half.z), .5f * std::hypot(50.f, 32.f), .01f);
+        w.set_byte(root, "BoneTranslationSpace", 1);
+        tree->tick(.05f);
+        CHECK_EQ(w.get_float(root, "ControlStrength"), 0.f);
+        CHECK_EQ(w.get_float(root, "BlendTimeToGo"), 0.f);
     });
 }
 
