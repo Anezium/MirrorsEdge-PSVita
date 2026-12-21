@@ -753,6 +753,21 @@ else()
     target_link_options(test_me_captions PRIVATE -Wl,--wrap=_Znwm -Wl,--wrap=_Znam)
   endif()
   add_test(NAME me_captions COMMAND test_me_captions)
+  # Includes the host port stub and the production SP01 adapter used by
+  # the bank tests. Keep focused sanitizer builds independent of the suite.
+  add_executable(test_me_audio EXCLUDE_FROM_ALL tests/unit/test_main.cpp tests/unit/test_me_audio.cpp
+    tests/unit/test_me_vita_glue.cpp src/vita/me_hud_gxm.cpp src/vita/me_audio_bridge.cpp
+    src/vita/me_sp01_vita.cpp src/vita/me_characters.cpp src/vita/scene_file.cpp
+    src/vita/camera.cpp src/vita/npc_cull.cpp)
+  target_link_libraries(test_me_audio PRIVATE amr_core amr_skin Threads::Threads)
+  add_test(NAME me_audio COMMAND amr_unit_tests me_audio_)
+  add_executable(test_me_ladder tests/unit/test_main.cpp tests/unit/test_me_ladder.cpp)
+  target_link_libraries(test_me_ladder PRIVATE amr_core amr_skin Threads::Threads)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+    target_compile_definitions(test_me_ladder PRIVATE ME_COUNT_CONTACT_ALLOCATIONS)
+    target_link_options(test_me_ladder PRIVATE -Wl,--wrap=_Znwm -Wl,--wrap=_Znam)
+  endif()
+  add_test(NAME me_ladder COMMAND test_me_ladder)
   add_test(NAME unit COMMAND amr_unit_tests)
   # Real APT1 images and packages: set AMR_PARTICLE_DATA_DIR, AMR_PARTICLE_IMAGE_DIR
   # and AMR_PARTICLE_MANIFEST; the case prints SKIP without them.

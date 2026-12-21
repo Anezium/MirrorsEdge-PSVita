@@ -3,9 +3,14 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <set>
 #include <stdexcept>
 #include <string>
 
+#include "core/audio_runtime.h"
+#include "core/audio_ring.h"
+#include "core/me_sp01.h"
+#include "core/me_campaign.h"
 #include "core/actor_collision.h"
 #include "core/animtree.h"
 #include "core/me_runtime.h"
@@ -16,6 +21,21 @@
 #include "test.h"
 
 using namespace amr;
+
+#ifdef ME_COUNT_CONTACT_ALLOCATIONS
+static thread_local bool count_contacts = false;
+static std::atomic<unsigned> contact_allocations{0};
+extern "C" void* __real__Znwm(size_t);
+extern "C" void* __real__Znam(size_t);
+extern "C" void* __wrap__Znwm(size_t n) {
+    if (count_contacts) ++contact_allocations;
+    return __real__Znwm(n);
+}
+extern "C" void* __wrap__Znam(size_t n) {
+    if (count_contacts) ++contact_allocations;
+    return __real__Znam(n);
+}
+#endif
 
 namespace {
 ScriptArray array(World& w, Object* o, const char* field, size_t stride) {
@@ -70,6 +90,7 @@ struct LadderRun {
     int hz;
     Object** moves;
     Vec3 body;
+    AudioContactRing* contacts = nullptr;
 
     Object* actor(const char* name) {
         auto* a = w.linker().find(std::string("Tutorial_p.TheWorld.PersistentLevel.") + name);
@@ -174,18 +195,31 @@ struct LadderRun {
 };
 
 template<class F>
-void at_both_rates(F scenario) {
+void at_both_rates(F scenario, bool with_audio = false) {
     const char* data = std::getenv("ME_SP00_DATA");
     const char* alc = std::getenv("ME_SP00_ALC");
     if (!data && !alc) return;
     if (!data || !alc) throw std::runtime_error("both ME_SP00_DATA and ME_SP00_ALC are required");
     for (int hz : {30, 60}) {
+        AudioContactRing contacts;
         MeRuntime runtime;
         if (!runtime.boot(data, "INT", [](const auto&) {}, MeRuntime::Use::PrepareWorld))
             throw std::runtime_error("SP00 ladder boot failed");
         MeWorld session(runtime);
         std::string why;
-        if (!session.prepare(alc, why)) throw std::runtime_error(why);
+        const auto saved = audio_options();
+        auto* bank = with_audio ? std::getenv("ME_SP00_AUDIO") : nullptr;
+        if (bank) {
+            AudioRuntimeOptions options;
+            options.asset_dir = bank;
+            options.contacts = &contacts;
+            options.trace = options.level_trace = options.threaded = true;
+            audio_set_options(options);
+        }
+        const bool prepared = session.prepare(alc, why);
+        audio_set_options(saved);
+        if (!prepared) throw std::runtime_error(why);
+        if (bank && (!audio_instance(*runtime.vm) || !audio_instance(*runtime.vm)->ready())) throw std::runtime_error("SP00 bank missing");
         const auto game = session.start();
         auto& w = session.world;
         if (!game.error.empty() || !game.pawn || !game.player_input || !game.player_controller)
@@ -193,9 +227,10 @@ void at_both_rates(F scenario) {
         const auto moves = array(w, game.pawn, "Moves", sizeof(Object*));
         if (moves.num <= 31) throw std::runtime_error("missing SP00 traversal moves");
         LadderRun t{session, w, game.pawn, game.player_controller, hz, static_cast<Object**>(moves.data),
-                    actor_shape(w, game.pawn).half_extent};
+                    actor_shape(w, game.pawn).half_extent, bank ? &contacts : nullptr};
         t.play(30);
         scenario(t);
+        if (bank) CHECK_EQ(audio_instance(*runtime.vm)->mixer().stats().voice_steals, 0);
         CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
     }
 }
@@ -263,6 +298,23 @@ void exit_to_roof(LadderRun& t) {
 }
 }  // namespace
 
+namespace {
+void check_sp00_sound(LadderRun& run, const char* wave) {
+    if (!std::getenv("ME_SP00_AUDIO")) return;
+    auto* audio = audio_instance(run.w.vm());
+    bool started = false, audible = false;
+    for (const auto& line : audio->trace_lines()) {
+        if (line.find(wave) == std::string::npos) continue;
+        if (line.find(" start cue=") != std::string::npos) started = true;
+        const auto peak = line.find("peak_l=");
+        if (peak != std::string::npos && std::strtod(line.c_str() + peak + 7, nullptr) > 0) audible = true;
+    }
+    std::printf("SP00 %d %s start=%d audible=%d\n", run.hz, wave, started, audible);
+    CHECK(started);
+    CHECK(audible);
+}
+} // namespace
+
 TEST(me_ladder_sp00_pipe_chain) {
     at_both_rates([](LadderRun& t) {
         auto& w = t.w;
@@ -289,6 +341,16 @@ TEST(me_ladder_sp00_pipe_chain) {
         t.play(6, stick(0));
         CHECK(t.pos().z > initial && t.pos().z < last.z);
         t.play(140, stick(0));
+        check_sp00_sound(t, "Metal_Pipe_Thick");
+        if (t.contacts) {
+            AudioContact row{};
+            std::set<uint8_t> keys;
+            while (t.contacts->pop(row)) {
+                if (row.sequence == names().make("PipeClimbUpLeftHand").index && row.bone)
+                    keys.insert(row.key);
+            }
+            CHECK(keys.size() >= 4);
+        }
         t.mounted(pipe);
         CHECK(w.get_bool(t.pawn, "bClimbLeftHand"));
         t.check_pipe_pose();
@@ -297,7 +359,7 @@ TEST(me_ladder_sp00_pipe_chain) {
         transfer_to_pipe(t, next, false);
         exit_to_roof(t);
         std::printf("SP00 pipes %d Hz, climb %.1f, 5 -> 4 -> roof, walking\n", t.hz, last.z - initial);
-    });
+    }, true);
 }
 
 TEST(me_ladder_sp00_timed_pipe_chain) {
@@ -470,6 +532,9 @@ TEST(me_ladder_sp00_ladder_top_and_descent) {
         t.check_climb_pose(0, "LadderClimbUpLeftHandStill");
         const float initial = t.pos().z;
         CHECK(initial < top.z);
+        CHECK_EQ(ladder->export_index + 1, 13493);
+        auto* audio = audio_instance(w.vm());
+        if (audio) audio->clear_trace();
         // Partial deflection plays the ascent clip backwards, one rung at a time.
         t.play(6, stick(239));
         CHECK(!w.get_bool(t.pawn, "bClimbDownFast"));
@@ -485,6 +550,9 @@ TEST(me_ladder_sp00_ladder_top_and_descent) {
         const int to = query<int>(w, ladder, "GetClosestStep", slow);
         CHECK_EQ(from - to, 1);
         t.check_rung(t.moves[21], query<Vec3>(w, ladder, "GetLadderLocation", to));
+        check_sp00_sound(t, "Metal_Ladder_RAW.LadderFootstep");
+        check_sp00_sound(t, "Metal_Ladder_RAW.LadderHandstep");
+        if (audio) audio->clear_trace();
         t.play(14, stick(255));
         CHECK(w.get_bool(t.pawn, "bClimbDownFast") && w.get_byte(t.pc, "bIgnoreLookInput"));
         t.check_climb_pose(2, "LadderClimbDownFast");
@@ -492,6 +560,8 @@ TEST(me_ladder_sp00_ladder_top_and_descent) {
         t.play(30);
         CHECK(!w.get_bool(t.pawn, "bClimbDownFast") && !w.get_byte(t.pc, "bIgnoreLookInput"));
         t.mounted(ladder);
+        check_sp00_sound(t, "Ladder_Slide_");
+        if (audio) audio->clear_trace();
         const float fast = t.pos().z;
         CHECK(fast < slow - w.get_float(ladder, "StepHeight"));
         const int grip = query<int>(w, ladder, "GetClosestStep", fast);
@@ -505,11 +575,13 @@ TEST(me_ladder_sp00_ladder_top_and_descent) {
         // stationary placement reuses its base (012BFAC7). On return the
         // moving cylinder (TdGame #6555) takes the fresh 00DBB07D contact
         // and the 012BFD2E correction.
+        check_sp00_sound(t, "Metal_Ladder_RAW.LadderFootstep");
+        check_sp00_sound(t, "Metal_Ladder_RAW.LadderHandstep");
         CHECK_NEAR(deck, 4080.f + 90.f, .1f);
         CHECK_NEAR(t.pos().z, deck + 1.f + 2.15f, .1f);
         std::printf("SP00 ladder %d Hz, top entry %.1f, slow %.1f, fast %.1f, deck %.1f\n",
                     t.hz, initial, slow, fast, t.pos().z);
-    });
+    }, true);
 }
 
 TEST(me_ladder_sp00_neutral_contact_release_and_reentry) {
@@ -572,4 +644,281 @@ TEST(me_ladder_sp00_reject_missed_brush) {
         t.released();
         CHECK(!t.w.get_object(t.pawn, "ActiveMovementVolume"));
     });
+}
+
+// Warm output buffers, then count allocations on the worker during the
+// complete voice start, including insertion, IMA decode and ring publication.
+TEST(me_ladder_contact_worker_allocation_free) {
+    AudioContactRing ring;
+    AudioMixer mixer;
+    mixer.set_contacts(&ring);
+    std::vector<int16_t> pcm(4096, 4096);
+    std::vector<uint8_t> bytes;
+    CHECK(ima_encode(pcm.data(), pcm.size(), 1, &bytes));
+    AudioAsset wave{"Test", "Voice", "ima", {}, "sfx", 48000, 1, 4096, uint32_t(bytes.size())};
+    mixer.add_asset(wave, std::move(bytes));
+    int calls = 0;
+    CHECK(mixer.configure_output(true, [&](const int16_t*, size_t) {
+        ++calls;
+#ifdef ME_COUNT_CONTACT_ALLOCATIONS
+        count_contacts = calls < 4;
+#endif
+    }));
+    AudioPlan plan;
+    plan.pc_audio = true;
+    auto& leaf = plan.leaves.emplace_back();
+    leaf.asset_key = wave.key();
+    mixer.tick(1.f / 30);
+    const auto id = mixer.play(plan, "LongContactNameBeyondSmallStringStorage", "SFX", nullptr);
+    for (int i = 0; i < 3; ++i) mixer.tick(1.f / 30);
+    mixer.flush_output();
+    CHECK(!mixer.playing(id));
+    CHECK_EQ(calls, 4);
+    AudioContact row{};
+    CHECK(ring.pop(row));
+    CHECK_EQ(row.instance, id);
+    CHECK(row.rms[0] && row.rms[0] == row.rms[1]);
+    CHECK(!ring.pop(row));
+#ifdef ME_COUNT_CONTACT_ALLOCATIONS
+    CHECK_EQ(contact_allocations.load(), 0u);
+#endif
+}
+
+namespace {
+double field_value(const std::string& line, const char* field) {
+    const auto pos = line.find(field);
+    if (pos == std::string::npos) throw std::runtime_error(field);
+    return std::strtod(line.c_str() + pos + std::strlen(field), nullptr);
+}
+
+// Exercise the real 1P rig independently of the contact frame. The PC
+// source is the corresponding physics query's world matrix, sampled once.
+void check_notify_transform(Vm& vm, World& w, Object* pawn, AudioRuntime& audio, AudioContactRing& contacts) {
+    auto* mesh = w.get_object(pawn, "Mesh1p");
+    auto* tree = animtree_runtime(w, mesh);
+    AnimTreeRuntime::BoneMatrices matrices;
+    int index = -1;
+    Mat4 foot;
+    if (!tree || !tree->find_bone_index(names().make("RightFoot"), &index) ||
+        !tree->bone_matrices(matrices) || !matrices.get(index, foot))
+        throw std::runtime_error("missing Mesh1p RightFoot");
+    CHECK_NEAR(tree->mesh()->mesh_origin.y, 94.f, .001f);
+    auto* notify = vm.new_object(w.linker().find_class("Engine.AnimNotify_Sound"), nullptr,
+                                 names().make("TestPointSound"));
+    auto* cue = audio.find_cue("TdGame.A_Material_Footstep.Metal_Ladder._02_Female_FootStepWalk");
+    if (!notify || !cue) throw std::runtime_error("missing test sound");
+    w.set_object(notify, "SoundCue", cue);
+    auto play = [&](Name bone, bool follow, const Vec3& point) {
+        w.set_name(notify, "BoneName", bone);
+        w.set_bool(notify, "bFollowActor", follow);
+        audio.set_listener(point, 0, 0);
+        CHECK(audio_anim_notify(w, pawn, mesh, notify, nullptr, 123));
+        audio.tick(1.f / 30);
+        audio.flush_output();
+        AudioContact row{};
+        bool found = false;
+        while (contacts.pop(row)) {
+            if (row.key != 123) continue;
+            CHECK_EQ(row.bone, bone.index);
+            CHECK_EQ(row.distance16, 0);
+            found = true;
+        }
+        CHECK(found);
+    };
+    const auto& m = matrices.local_to_world.m;
+    play({}, false, {m[12], m[13], m[14]});
+    play({}, true, w.get_vec(pawn, "Location"));
+    play(names().make("RightFoot"), true, {foot.m[12], foot.m[13], foot.m[14]});
+    play(names().make("MissingContactBone"), true, {});
+}
+
+void check_groups(MeRuntime& runtime) {
+    auto* config = runtime.linker.find_class("Engine.AudioDevice")->cdo;
+    AudioGroups groups;
+    groups.load(config);
+    const auto index = [&](const char* name) {
+        const auto i = groups.index(names().make(name));
+        CHECK(i != 0);
+        return i;
+    };
+    CHECK_NEAR(groups.volume[index("DialogueRadio")], .9f, .00001);
+    CHECK_NEAR(groups.volume[index("DialogueAI")], 1.4f, .00001);
+    CHECK_NEAR(groups.volume[index("InGameSFX")], 1.f, .00001);
+    CHECK_NEAR(groups.volume[index("StereoAmbient")], .9f, .00001);
+    CHECK_NEAR(groups.volume[index("OutdoorAmbientProps")], 1.3f, .00001);
+    CHECK_EQ(groups.max_distance[index("IndoorAmbientProps")], 2000.f);
+    CHECK_EQ(groups.max_distance[index("OutdoorAmbientProps")], 3000.f);
+    // Exercise the real mode rows without changing the device or its CDO.
+    auto* device = runtime.vm->new_object(config->cls, nullptr, names().make("TestMode"));
+    auto gains = groups.volume;
+    auto set = [&](const char* name, auto value) {
+        const auto p = apt::property(device, name);
+        if (!p.data || p.property->size() != sizeof value) throw std::runtime_error(name);
+        std::memcpy(device->props + p.property->offset, &value, sizeof value);
+    };
+    set("CurrentMode", uint8_t(2));
+    set("SoundModeStartTime", 1.);
+    set("SoundModeEndTime", 3.);
+    groups.update(device, 2., gains);
+    CHECK_NEAR(gains[index("InGameSFX")], .85f, .00001);
+    CHECK_NEAR(gains[index("DialogueAI")], 1.05f, .00001);
+    set("CurrentMode", uint8_t(0));
+    set("SoundModeStartTime", 2.);
+    groups.update(device, 2.5, gains);
+    CHECK_NEAR(gains[index("InGameSFX")], .925f, .00001);
+    groups.update(device, 3., gains);
+    CHECK(gains == groups.volume);
+    CHECK(groups.set_volume(names().make("VO"), .5f));
+    groups.update(device, 4., gains);
+    CHECK_NEAR(gains[index("DialogueRadio")], .45f, .00001);
+    CHECK_NEAR(gains[index("DialogueAI")], .7f, .00001);
+}
+} // namespace
+
+TEST(me_ladder_flight_12037_contact_mix) {
+    const auto* data = std::getenv("ME_SP01_DATA");
+    const auto* stage = std::getenv("ME_LADDER_FLIGHT");
+    if (!stage) {
+        std::puts("    SKIP: ME_LADDER_FLIGHT unset (sp01b with E0 and audio/FRA)");
+        return;
+    }
+    if (!data) throw std::runtime_error("ME_SP01_DATA required");
+    const auto zone = std::string(stage) + "/E0";
+    const auto levels = sp01::read_levels(zone + "/zone.levels");
+    // Match the fresh-process control stream for the pair of replays.
+    // Earlier SP00 cases consume CRT draws and change which ambience starts.
+    core_natives_seed(0x12345678u);
+    for (int hz : {30, 60}) {
+        AudioContactRing contacts;
+        AudioRing<4096> output;
+        MeRuntime runtime;
+        sp01::boot(runtime, data, zone + "/plain", levels, "FRA");
+        sp01::Session story(runtime);
+        AudioRuntimeOptions options;
+        options.asset_dir = std::string(stage) + "/audio/FRA";
+        options.threaded = options.level_trace = options.trace = true;
+        options.contacts = &contacts;
+        const auto saved = audio_options();
+        audio_set_options(options);
+        sp01::Levels zones(campaign::chapter_for_id("sp01b")->zones.size(), zone);
+        story.prepare(levels, zone, zones);
+        audio_set_options(saved);
+        auto* audio = audio_instance(*runtime.vm);
+        if (!audio || !audio->ready()) throw std::runtime_error("Flight bank missing");
+        CHECK_EQ(audio->stats().bank_opens, 1);
+        const auto game = story.start();
+        auto& world = story.scene.world;
+        auto* ladder = runtime.linker.find("Escape_Intro.TheWorld.PersistentLevel.TdLadderVolume_0");
+        if (!ladder || !game.pawn || !game.error.empty()) throw std::runtime_error("Flight start " + game.error);
+        CHECK_EQ(ladder->export_index + 1, 12037);
+        if (hz == 60) {
+            for (const char* cue : {"TdGame.A_Material_Footstep.Metal_Ladder._02_Female_FootStepWalk",
+                                    "TdGame.A_Material_Handstep.Metal_Ladder._21_Female_HandStepSoft"})
+                CHECK(audio->preload_cue(audio->find_cue(cue)));
+        }
+        audio->set_output_sink([&](const int16_t* block, size_t frames) { output.push(block, frames); });
+        auto pad = stick();
+        pad.dt = 1.f / hz;
+        int feet = 0, hands = 0, starts = 0, wind = 0;
+        const int times30[] = {81,86,92,97,103,108,114,119,125,130,136,141};
+        const int times60[] = {161,170,181,190,202,211,223,232,244,253,266,275};
+        double ladder_power = 0, other = 0, dialogue = 0, cistern = 0;
+        const int first = hz == 30 ? 81 : 161, last = hz == 30 ? 143 : 285;
+        for (int frame = 0; frame <= last; ++frame) {
+            if (frame == hz * 5 / 2) {
+                LadderRun run{story.scene, world, game.pawn, game.player_controller, hz, nullptr, {}};
+                run.start(ladder, 55, 0, 11330, 0, false);
+                pad.ly = 0;
+            }
+            audio->clear_trace();
+            CHECK(story.tick(pad));
+            int16_t pcm[3200];
+            CHECK_EQ(output.pop(pcm, 48000 / hz), size_t(48000 / hz));
+            AudioContact row{};
+            while (contacts.pop(row)) {
+                if (!row.sequence) continue;
+                const auto seq = names().str({row.sequence, 0});
+                if (seq != "LadderClimbUpLeftHand" && seq != "LadderClimbUpRightHand") continue;
+                const auto bone = names().str({row.bone, 0});
+                const bool foot = bone == "RightFoot" || bone == "LeftFoot";
+                if (!foot && bone != "LeftHand" && bone != "RightHand") continue;
+                std::printf("Flight %d f%d %s %s key=%u id=%u d=%.3f att=%.5f pan=%.5f rms=%u/%u\n",
+                    hz, frame, seq.c_str(), bone.c_str(), row.key, row.instance, row.distance16 / 16.,
+                    row.attenuation / 32768., row.pan / 32767., row.rms[0], row.rms[1]);
+                CHECK_EQ(row.steals + row.underruns, 0);
+                CHECK(row.gain && row.instance && row.rms[0] && row.rms[1]);
+                if (feet + hands < 12) CHECK_EQ(frame, (hz == 30 ? times30 : times60)[feet + hands]);
+                CHECK_EQ(row.key, foot ? 1 : 3);
+                const bool left = seq == "LadderClimbUpLeftHand";
+                CHECK(bone == (foot ? (left ? "RightFoot" : "LeftFoot") : (left ? "LeftHand" : "RightHand")));
+                if (foot) {
+                    CHECK_EQ(feet, hands);
+                    if (!feet) {
+                        CHECK_NEAR(row.distance16 / 16., hz == 30 ? 150.469 : 148.213, .04);
+                        CHECK_NEAR(row.attenuation / 32768., hz == 30 ? .651296 : .661209, .00003);
+                        CHECK_NEAR(row.pan / 32767., hz == 30 ? .028148 : .028511, .00004);
+                        CHECK_NEAR(double(row.rms[0]) / std::max(1, int(row.rms[1])), .956, .01);
+                    }
+                    CHECK(std::abs(row.pan / 32767.) < .03);
+                    CHECK(left ? row.pan > 0 : row.pan < 0);
+                    ++feet;
+                } else {
+                    CHECK_EQ(feet, hands + 1);
+                    CHECK_EQ(row.attenuation, 32768);
+                    CHECK(left ? row.pan < 0 : row.pan > 0);
+                    if (!hands) {
+                        CHECK_NEAR(row.distance16 / 16., hz == 30 ? 37.675 : 39.064, .04);
+                        CHECK_NEAR(row.pan / 32767., hz == 30 ? -.682854 : -.695982, .00004);
+                    }
+                    ++hands;
+                }
+            }
+            for (const auto& line : audio->trace_lines()) {
+                // Count all ladder starts independently of the 1P marker
+                // filter to catch doubled 3P contacts on the local pawn.
+                if (line.find(" start cue=") != line.npos && line.find("Metal_Ladder_RAW") != line.npos)
+                    ++starts;
+                if (line.rfind("level voice tick=", 0)) continue;
+                const auto tick = field_value(line, "tick=");
+                if (tick < first || tick > last) continue;
+                const double l = field_value(line, "rms_l="), r = field_value(line, "rms_r=");
+                const double power = (l*l + r*r) / 2;
+                // RunWind follows Faith even after repositioning. Its two
+                // speed filters contribute no power at the first contact.
+                if (tick == first && (line.find("HighSpeedClothing") != line.npos ||
+                                      line.find("CharacterRunWind") != line.npos)) {
+                    ++wind;
+                    CHECK_NEAR(field_value(line, "distance="), 67.6893, .01);
+                    CHECK_EQ(power, 0.);
+                }
+                if (line.find("Metal_Ladder_RAW") != std::string::npos) ladder_power += power;
+                else other += power;
+                if (line.find("A_VO_") != std::string::npos) dialogue += power;
+                if (line.find("A_Prop_Cistern") != std::string::npos) cistern += power;
+            }
+        }
+        audio->set_output_sink({});
+        CHECK_EQ(feet, 6);
+        CHECK_EQ(hands, 6);
+        CHECK_EQ(starts, 12);
+        CHECK_EQ(wind, 2);
+        CHECK_EQ(contacts.dropped(), 0u);
+        CHECK_EQ(output.stats().underrun_grains, 0u);
+        CHECK_EQ(audio->mixer().stats().voice_steals, 0);
+        CHECK(world.event_errors().empty());
+        auto db = [&](double power) { return 10 * std::log10(power / (last - first + 1) / (32768. * 32768.)); };
+        std::printf("Flight %d dBFS ladder %.3f other %.3f VO %.3f cistern %.3f delta %.3f\n",
+                    hz, db(ladder_power), db(other), db(dialogue), db(cistern), db(ladder_power) - db(other));
+        // Uncorrelated per-voice power over the audit window. ee63989
+        // controls (30 then 60 Hz) were -44.595/-44.496 for the ladder,
+        // -28.280/-28.245 for VO and -29.789/-28.997 for the cistern.
+        // Authored VOMain (.9) and OutdoorAmbientProps (1.3) move in
+        // opposite directions. A global contact boost would fail here.
+        CHECK_NEAR(db(ladder_power), hz == 30 ? -44.595 : -44.496, .08);
+        CHECK_NEAR(db(dialogue), hz == 30 ? -29.195 : -29.160, .08);
+        CHECK_NEAR(db(cistern), hz == 30 ? -27.510 : -26.718, .08);
+        CHECK_NEAR(db(ladder_power) - db(other), hz == 30 ? -20.475 : -21.759, .10);
+        check_notify_transform(*runtime.vm, world, game.pawn, *audio, contacts);
+        check_groups(runtime);
+    }
 }
