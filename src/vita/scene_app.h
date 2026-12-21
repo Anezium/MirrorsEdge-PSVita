@@ -5,9 +5,11 @@
 
 #include <functional>
 #include <string>
+#include <utility>
 #include "core/me_post.h"
 #include "core/vita_paths.h"
 #include "vita/scene_lod.h"
+#include "vita/frame_pipeline.h"
 #include <vector>
 #include "vita/presentation_options.h"
 #include "vita/scene_qualification.h"
@@ -23,6 +25,25 @@ namespace vita {
 using LogFn = void (*)(const char*);
 
 bool set_scene_sampling_mode(LogFn log);
+
+// Keep the loading image up for a restored checkpoint's second simulation
+// tick when it constructs the patrol. A join always drains the saved frame,
+// including at the end of a one-sample replay, before snapshot reuse.
+class SceneFramePipeline {
+    FramePipeline owner_;
+    std::function<void()> pending_;
+    bool hold_first_;
+public:
+    SceneFramePipeline(bool threaded, bool hold_first) : owner_(threaded), hold_first_(hold_first) {}
+    void submit(std::function<void()> draw) {
+        if (std::exchange(hold_first_, false)) pending_ = std::move(draw);
+        else owner_.submit(std::move(draw));
+    }
+    void wait() {
+        if (pending_) owner_.submit(std::exchange(pending_, {}));
+        owner_.wait();
+    }
+};
 
 struct SceneAppOptions {
     class LoadingFrame* loading_frame = nullptr;

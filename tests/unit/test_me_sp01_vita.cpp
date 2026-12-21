@@ -28,6 +28,7 @@
 #include "vita/scene_file.h"
 #include "vita/scene_prefetch.h"
 #include "vita/frame_pipeline.h"
+#include "vita/scene_app.h"
 
 using namespace amr;
 using namespace amr::vita;
@@ -307,6 +308,31 @@ TEST(me_aircraft_window_tangents_and_cube_sampling) {
     }
     CHECK_NEAR(cube.sample({1.f,.5f,-.5f})[1], 1.f, 1.e-6f);
     CHECK_NEAR(cube.sample({1.f,.5f,-.5f})[2], 0.f, 1.e-6f);
+}
+
+TEST(me_sp01_vita_first_submission_waits_once_and_drains_short_replays) {
+    for (bool threaded : {false, true}) {
+        for (int frames : {1, 3}) {
+            std::vector<int> draws;
+            SceneFramePipeline pipeline(threaded, true);
+            int snapshot = 0;
+            for (int i = 1; i <= frames; ++i) {
+                pipeline.wait();
+                snapshot = i;
+                pipeline.submit([&] { draws.push_back(snapshot); });
+                if (i == 1) CHECK(draws.empty());
+                if (!threaded && i > 1) CHECK_EQ(draws.size(), size_t(i));
+            }
+            pipeline.wait();
+            pipeline.wait();
+            CHECK_EQ(draws.size(), size_t(frames));
+            for (size_t i = 0; i < draws.size(); ++i) CHECK_EQ(draws[i], int(i + 1));
+        }
+    }
+    SceneFramePipeline direct(false, false);
+    bool drawn = false;
+    direct.submit([&] { drawn = true; });
+    CHECK(drawn);
 }
 
 TEST(me_sp01_vita_live_flag_is_opt_in) {
@@ -661,6 +687,12 @@ TEST(me_sp01_vita_prologue_intro_and_skip) {
         }
         CHECK(attached == 1 && teleported == 1 && bound);
         CHECK(skip ? fallback == 1 : (fallback == 0 && travelled));
+        const auto report = story.streaming->activation_report();
+        CHECK(std::count_if(report.begin(), report.end(), [](const auto& line) {
+            return line.find("unload GC ") == 0 && line.find(" packages=2 ") != std::string::npos;
+        }) == 1);
+        CHECK(!story.streaming->level_loaded("Edge_Pt1_CS"));
+        CHECK(!story.streaming->level_loaded("Edge_Pt1_Bac3"));
         std::printf("    SP01 intro %d Hz skip=%d control=%d unloaded=%d\n", hz, int(skip), control, frame);
         CHECK(skip ? control > 0 && control < 16 * hz : (control > 62 * hz && control < 65 * hz));
         CHECK(!story.scene.collision.level("Edge_Pt1_CS"));
@@ -816,10 +848,17 @@ TEST(me_sp01_vita_continue_story) {
         const bool pt2 = std::string(name).find("Balance") == std::string::npos;
         CHECK(session.pending_zone_swap() == pt2);
         if (pt2) {
+            const auto report = story.streaming->activation_report();
+            CHECK(std::count_if(report.begin(), report.end(), [](const auto& line) {
+                return line.find("unload GC f0 packages=7 ") == 0;
+            }) == 1);
+            const auto before_swap = story.scene.world.frame();
             SceneData scene;
             if (!load_scene_file(session.zone_scene_path(Sp01RenderZone::Zone2), &scene, &why) ||
                 !session.commit_zone_swap(Sp01RenderZone::Zone2, SceneBindingPlan(scene.bindings), why))
                 throw std::runtime_error(why);
+            CHECK_EQ(story.scene.world.frame(), before_swap);
+            CHECK_EQ(session.audio().stats().output.frames_submitted, 0u);
         }
         check_navigation_list(story.scene.world, pt2);
         // Continue may validate the camera before receiving any input.
@@ -1419,6 +1458,16 @@ TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
     const auto* flight = startup.vm().me_state->matinee_cast->find(component);
     CHECK(flight && flight->level() == "Edge_Pt1_Spt" && !flight->local_pose().empty());
 
+    // Direct factory activation bypasses the story's Edge_Pt2 load. Without
+    // that floor, three patrol officers fall, die and lose their weapons
+    // during the 240 ticks before the first capture.
+    auto& stream = *session.story().streaming;
+    CHECK(!stream.level_loaded("Edge_Pt2"));
+    CHECK(stream.request("Edge_Pt2", true));
+    stream.tick(0);
+    stream.flush_checkpoint();
+    stream.tick(0);
+    CHECK(stream.level_visible("Edge_Pt2"));
     activate_sp01_factories(session.story());
     PadSample pad;
     pad.dt = 1.f / 60;
@@ -1576,6 +1625,7 @@ TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
     // due on every capture. No simulation ticks while the actors are moved.
     const auto anchor = w.get_vec(pawn, "Location");
     std::vector<size_t> squad;
+    std::vector<Object*> equipped;
     std::vector<Vec3> saved;
     size_t max_vertices = 0;
     for (size_t i = 0; i < cast.live_npc_count(); ++i) {
@@ -1583,6 +1633,9 @@ TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
         max_vertices = std::max(max_vertices, npc_storage[i].size());
         if (!row.actor || !row.actor->is_a(bot_class)) continue;
         squad.push_back(i);
+        CHECK(apt::property(row.actor, "Health").as<int32_t>(PropKind::Int) > 0);
+        equipped.push_back(w.get_object(row.actor, "Weapon"));
+        CHECK(equipped.back() != nullptr);
         saved.push_back(w.get_vec(row.actor, "Location"));
         w.set_vec(row.actor, "Location", {anchor.x + 50.f + 20.f * float(i), anchor.y, anchor.z});
     }
@@ -1681,7 +1734,14 @@ TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
         Cast::NpcSkinSlot bank;
         CHECK(cast.skin_multi(arms.data(), legs.data(), outputs.data(), outputs.size(), &bank));
         const auto count = rendered();
+        // The capture-only loop must keep the original eight attachments.
         CHECK_EQ(count, squad.size());
+        for (size_t i = 0; i < squad.size(); ++i) {
+            const auto& row = cast.live_npc(squad[i]);
+            CHECK(w.get_object(row.actor, "Weapon") == equipped[i]);
+            auto* mesh = apt::property(equipped[i], "Mesh").object();
+            CHECK(mesh && w.skeletal_attachment(mesh).parent == row.component);
+        }
         for (size_t i = 0; i < count; ++i) {
             const size_t j = Cast::kPlayerWeapon + 1 + i;
             const int mesh = cast.draw_mesh(j);
@@ -1764,6 +1824,10 @@ TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
     }
     for (size_t j = 0; j < squad.size(); ++j) w.set_vec(cast.live_npc(squad[j]).actor, "Location", saved[j]);
 
+    // Restore the original streaming state before testing the real handoff.
+    CHECK(stream.release_request("Edge_Pt2"));
+    stream.tick(0);
+    CHECK(!stream.level_loaded("Edge_Pt2"));
     auto* hud_before = session.hud();
     CHECK(pawn && w.is_live(pawn));
     CHECK(hud_before != nullptr);

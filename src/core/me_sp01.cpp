@@ -957,6 +957,11 @@ bool is_pt2_checkpoint(const std::string& name) {
     return position != story_order.end() && position >= story_position("News_Chopper");
 }
 
+#ifdef __vita__
+// One-shot level setup. Keep its file/error branches out of hot text and
+// save instruction space for the runtime streaming paths.
+[[gnu::cold]]
+#endif
 void Session::prepare(const Levels& levels, const std::string& root) {
     auto& w = scene.world;
     auto& vm = *runtime_.vm;

@@ -195,9 +195,12 @@ uint8_t* World::field(Object* o, const char* name, PropKind kind) {
 Property* World::prop_of(Object* o, const char* name) {
     if (perf::on) perf::bump(perf::kPropOf);
     if (!o || !o->cls) return nullptr;
-    const size_t slot = (size_t(reinterpret_cast<uintptr_t>(o->cls) >> 4) ^
-                         (size_t(reinterpret_cast<uintptr_t>(name) >> 3) * 2654435761u)) &
-                        (prop_of_cache_.size() - 1);
+    // Both the low bits of adjacent literals and the high bits of aligned
+    // class pointers matter. Otherwise all reads of nearby fields can evict
+    // one another, even in a single native call.
+    const uint32_t key = uint32_t(reinterpret_cast<uintptr_t>(o->cls) >> 3) ^
+                         uint32_t(reinterpret_cast<uintptr_t>(name));
+    const size_t slot = (key * 2654435761u) >> 24;
     PropOfEntry& e = prop_of_cache_[slot];
     if (e.cls == o->cls && e.name == name && e.text == name) return e.prop;
     Property* p = o->cls->find_prop(names().make(name));
@@ -630,23 +633,63 @@ Object* World::new_subobject(Class* cls, Object* owner, Object* model, Name name
     return object;
 }
 
+namespace {
+// Animation graph templates contain large arrays of scalars and vectors.
+// Only object/component slots participate in instancing. Keep the exact
+// depth-first property order (including cycles through already cloned nodes).
+template<class Remap>
+void remap_template_field(const Property* p, uint8_t* value, Remap& remap) {
+    if (p->pk != PropKind::Object && p->pk != PropKind::Component &&
+        p->pk != PropKind::Struct && p->pk != PropKind::Array) return;
+    const int stride = p->array_dim > 1 ? prop_element_stride(p) : 0;
+    for (int i = 0; i < p->array_dim; ++i, value += stride) {
+        if (p->pk == PropKind::Struct) {
+            auto* type = static_cast<ScriptStruct*>(prop_struct_type(p));
+            if (type && !type->trivial_copy)
+                for (auto* field : type->all_props)
+                    remap_template_field(field, value + field->offset, remap);
+        } else if (p->pk == PropKind::Array) {
+            auto* inner = prop_inner(p);
+            if (!inner || (inner->pk != PropKind::Object && inner->pk != PropKind::Component &&
+                           inner->pk != PropKind::Array && inner->pk != PropKind::Struct)) continue;
+            const auto& array = *reinterpret_cast<const ScriptArray*>(value);
+            const int step = prop_element_stride(inner);
+            if (step > 0)
+                for (int j = 0; j < array.num; ++j)
+                    remap_template_field(inner, static_cast<uint8_t*>(array.data) + size_t(j) * step, remap);
+        } else {
+            Object* original;
+            std::memcpy(&original, value, sizeof original);
+            if (!original) continue;
+            Object* copy = remap(remap, original);
+            if (copy != original) std::memcpy(value, &copy, sizeof copy);
+        }
+    }
+}
+}  // namespace
+
 void World::instance_template_children(Object* instance, Object* model, const Class* child_class) {
     if (!instance || !model) return;
     std::unordered_map<Object*, Object*> instances;
     for (Object* base = model; base && instances.emplace(base, instance).second; base = base->archetype) {}
-    std::function<Object*(Object*)> remap = [&](Object* ref) -> Object* {
+    auto visit = [](Object* object, auto& remap) {
+        if (object->cls && object->props)
+            for (auto* field : object->cls->all_props)
+                remap_template_field(field, object->props + field->offset, remap);
+    };
+    auto remap = [&](auto& self, Object* ref) -> Object* {
         if (auto it = instances.find(ref); it != instances.end()) return it->second;
         if (!ref || !ref->outer || !ref->cls || !ref->props || ref->kind != ObjKind::Object) return ref;
         if (child_class && !ref->is_a(child_class)) return ref;
-        Object* outer = remap(ref->outer);
+        Object* outer = self(self, ref->outer);
         if (outer == ref->outer) return ref;
         Object* child = new_subobject(ref->cls, outer, ref);
         instances.emplace(ref, child);
-        struct_remap_objects(child->cls, child->props, remap);
+        visit(child, self);
         set_object(child, "ObjectArchetype", ref);
         return child;
     };
-    struct_remap_objects(instance->cls, instance->props, remap);
+    visit(instance, remap);
     set_object(instance, "ObjectArchetype", model);
 }
 
@@ -933,7 +976,10 @@ Object* World::spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const
     set_rot(a, "Rotation", rot);
     prepare_breakable_mesh_bounds(a);
     actors_.push_back(a);
-    actor_class_slots_.clear();
+    // A spawn appends one slot. Existing class cursors remain valid, even
+    // when an event spawns a matching actor while iterating that class.
+    for (auto& row : actor_class_slots_)
+        if (class_is_a(a->cls, row.first)) row.second.push_back(actors_.size() - 1);
     ++actor_list_revision_;
     // Grow with actors_ so a burst of spawns reallocates the class list no
     // more often than the actor list it shadows.
@@ -1241,6 +1287,14 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
                 script_profile::Origin profile_origin(script_profile::Phase::Tick, this, a);
 #endif
                 dispatch_event(a, target.fn, "Tick", fill_first_float, &dt);
+            } else if (!roles && !a->state &&
+                       (!timers_prop_ || !reinterpret_cast<const ScriptArray*>(a->props + timers_prop_->offset)->num)) {
+                // No callback has run since the live check. Empty events on
+                // ordinary actors leave only LifeSpan to consider. Re-read
+                // these fields every tick, including after earlier callbacks.
+                float life = 0.f;
+                if (life_span_) std::memcpy(&life, a->props + life_span_->offset, sizeof life);
+                if (life == 0.f) continue;
             }
         }
         if ((roles & TickNpcProjectile) && is_live(a))
@@ -1764,7 +1818,8 @@ void World::remove_level(const std::unordered_set<Object*>& removed) {
         // Unloading is an engine lifetime operation, including bStatic/bNoDelete.
         event(a, "Destroyed");
         if (kismet_) kismet_->notify_destroyed(a);
-        if (Object* owner = get_object(a, "Owner")) event(owner, "LostChild", fill_first_object, &a);
+        if (Object* owner = get_object(a, "Owner"); is_live(owner))
+            event(owner, "LostChild", fill_first_object, &a);
         set_bool(a, "bDeleteMe", true);
         clear_all_timers(a, nullptr);
         detach_actor_components(a);

@@ -289,6 +289,7 @@ struct Synth {
                 {"MaxStepHeight", eng.floatp},
                 {"WalkableFloorZ", eng.floatp},
                 {"Health", eng.floatp},
+                {"LifeSpan", eng.floatp},
                 {"bDeleteMe", eng.boolp},
                 {"bStatic", eng.boolp},
                 {"bNoDelete", eng.boolp},
@@ -328,7 +329,7 @@ struct Synth {
                                {{"ActorEnteredVolume", {{"Other", eng.objp, PARM}}},
                                 {"ActorLeavingVolume", {{"Other", eng.objp, PARM}}}});
         trigger_volume = eng.add_class("TriggerVolume", volume, {}, {});
-        physics_volume = eng.add_class("PhysicsVolume", volume, {}, {});
+        physics_volume = eng.add_class("PhysicsVolume", volume, {{"bPhysicsOnContact", eng.boolp}}, {});
         cylinder = eng.add_class("CylinderComponent", core_obj,
                                  {{"CollisionRadius", eng.floatp}, {"CollisionHeight", eng.floatp}},
                                  {});
@@ -578,6 +579,28 @@ TEST(actor_volume_enter_leave_and_physics_volume) {
     current = nullptr;
     if (pp) std::memcpy(&current, pawn->props + pp->offset, sizeof current);
     CHECK(current == nullptr);
+}
+
+TEST(actor_collision_destination_contact_resamples_live_cylinder) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    auto* pawn = f.by_name("ThePawn");
+    auto* volume = f.by_name("PhysicsVolume_0");
+    CHECK(pawn && volume);
+    if (!pawn || !volume) return;
+    f.component(pawn, 34.f, 78.f);
+    f.component(volume, 100.f, 100.f);
+    put_bool(volume, "bPhysicsOnContact", true);
+    put_vec(pawn, "Location", {120.f, 0.f, 0.f});
+    actor_refresh_destination_zone(*f.world, pawn);
+    CHECK(f.world->get_object(pawn, "PhysicsVolume") == volume);
+    auto* cylinder = f.world->get_object(pawn, "CollisionComponent");
+    CHECK(cylinder);
+    if (!cylinder) return;
+    put_float(cylinder, "CollisionRadius", 10.f);
+    actor_refresh_destination_zone(*f.world, pawn);
+    CHECK(f.world->get_object(pawn, "PhysicsVolume") != volume);
 }
 
 TEST(actor_trace_hits_nearest_first) {
@@ -991,6 +1014,54 @@ TEST(actor_trace_reaches_brush_triggers_that_are_not_volumes) {
     Object* spectator = f.by_name("WorldInfo_0");
     const ActorLineTrace from_info{spectator, ActorTraceTargets::All, false, false, false};
     CHECK(!from_info.accepts(pawns_only, nullptr, CollisionSource::None));
+}
+
+TEST(actor_collision_template_remaps_shared_components_and_self_references) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    auto& w = *f.world;
+    auto* model = f.by_name("ThePawn");
+    auto* child = f.component(model, 12.f, 24.f);
+    auto* touching = w.prop_of(model, "Touching");
+    auto& items = *reinterpret_cast<ScriptArray*>(model->props + touching->offset);
+    array_resize(items, 3, sizeof(Object*));
+    Object* refs[] = {child, model, nullptr};
+    std::memcpy(items.data, refs, sizeof refs);
+    auto* instance = w.new_subobject(model->cls, nullptr, model);
+    w.instance_template_children(instance, model);
+    auto* copy = w.get_object(instance, "CollisionComponent");
+    CHECK(copy && copy != child && copy->outer == instance);
+    const auto& cloned = *reinterpret_cast<ScriptArray*>(instance->props + touching->offset);
+    CHECK_EQ(cloned.num, 3);
+    CHECK(cloned.data != items.data);
+    if (cloned.num != 3) return;
+    std::memcpy(refs, cloned.data, sizeof refs);
+    CHECK(refs[0] == copy && refs[1] == instance && !refs[2]);
+    CHECK(w.get_object(model, "CollisionComponent") == child);
+}
+
+TEST(actor_collision_append_preserves_class_cursor_and_idle_lifespan) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    auto& w = *f.world;
+    auto* cls = f.lk.find_class("Engine.Trigger");
+    size_t cursor = 0;
+    while (w.next_actor_of_class(cls, &cursor)) {}
+    auto* actor = w.spawn(cls, nullptr, {}, {}, {}, nullptr, nullptr);
+    CHECK(actor && w.next_actor_of_class(cls, &cursor) == actor);
+    if (!actor) return;
+    CHECK(!w.next_actor_of_class(cls, &cursor));
+    char field[16] = "Health";
+    w.set_float(actor, field, 31.f);
+    std::strcpy(field, "LifeSpan");
+    w.set_float(actor, field, .25f);
+    CHECK(w.tick(.125f));
+    CHECK_EQ(w.get_float(actor, "Health"), 31.f);
+    CHECK_EQ(w.get_float(actor, field), .125f);
+    CHECK(w.tick(.125f));
+    CHECK(!w.is_live(actor));
 }
 
 TEST(touch_broadphase_tracks_spawn_move_collision_and_destroy) {
