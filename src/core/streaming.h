@@ -239,6 +239,10 @@ public:
     bool all_visible(const std::vector<std::string>& names) const;
     bool any_failed(const std::vector<std::string>& names) const;
     bool has_level(const std::string& name) const;
+    // Resolve a volume or Kismet reference against WorldInfo membership.
+    // A duplicate descriptor can refer to an active package by name.
+    const StreamingState::Level* descriptor_level(Object* descriptor) const;
+    uint8_t volume_usage(const Object* volume) const;
 
     const StreamingStats& stats() const { return stats_; }
     // Re-reads the loaded packages' read accounting after the collision
@@ -357,7 +361,6 @@ private:
     StreamingQueue queue_;
     std::map<std::string, LevelObject> objects_;
     std::map<std::string, Preload> preloaded_;
-    std::map<std::string, std::string> package_of_;
     std::vector<std::string> startup_levels_;
     std::set<std::string> startup_packages_;
     std::vector<Volume> volumes_;

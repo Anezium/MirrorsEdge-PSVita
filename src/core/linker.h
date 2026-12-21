@@ -251,6 +251,7 @@ private:
     };
     void create_intrinsics();
     void register_paths();
+    Object* find_import(const Package& source, const ImportEntry& im, const std::string& path) const;
     void resolve_imports();
     void resolve_classes();
     void parse_fields();
