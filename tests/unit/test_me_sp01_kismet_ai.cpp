@@ -1629,11 +1629,15 @@ TEST(me_sp01_kismet_ai_flight_intro) {
             std::memcpy(const_cast<uint8_t*>(combo.field("Level").data), &descriptor, sizeof descriptor);
         }
         CHECK(stream.release_request("Escape_Intro_Aud"));
+        const auto* audio = stream.state().find("Escape_Intro_Aud");
+        CHECK(audio && audio->loaded && !audio->kismet_load);
         const int requests = stream.stats().requests;
         CHECK(k.activate_input(multi, 0));
-        CHECK_EQ(stream.stats().requests, requests + 1);
-        const auto* audio = stream.state().find("Escape_Intro_Aud");
-        CHECK(audio && audio->kismet_load);
+        // Resident Escape_Intro_Aud re-arms kismet_load without a redundant load
+        // request under batched story streaming, while None entries never issue a
+        // literal "None" request (which would miss state_.find() and bump requests).
+        CHECK_EQ(stream.stats().requests, requests);
+        CHECK(audio->kismet_load);
         k.tick(1.f / 30);
         CHECK(w.get_bool(multi, "bStatusIsOk"));
         CHECK(impulse(multi, 0));
