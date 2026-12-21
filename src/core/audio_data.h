@@ -18,6 +18,7 @@
 // container; for a PCM16 WAVE it is just the interleaved LE sample data.
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -177,6 +178,25 @@ struct AudioNodeInfo {
     bool wave_looping = false;
 };
 
+// v536 Engine.AudioDevice has 30 groups. Slot zero is the unity fallback
+// for uncategorized waves and other titles. Only gains cross to the worker.
+struct AudioGroups {
+    using Gains = std::array<float, 32>;
+    void load(const Object* device);
+    uint8_t index(Name group) const;
+    bool set_volume(Name group, float gain);
+    void update(const Object* device, double now, Gains& gains);
+    Gains volume{}, max_distance{};
+private:
+    std::array<Name, 32> groups{};
+    std::array<uint8_t, 32> parent{};
+    Gains local{}, start{}, target{};
+    void inherit();
+    bool dirty = false;
+    uint8_t mode = 0;
+    double begin = 0, end = 0;
+};
+
 // One SoundCue asset and the graph reachable from FirstNode.
 struct AudioCueInfo {
     std::string package;
@@ -184,6 +204,9 @@ struct AudioCueInfo {
     std::string name;
     std::string sound_class;
     std::string sound_group;
+    bool pc_audio = false;
+    uint8_t group_index = 0;
+    float group_max_distance = 0.f;
     float volume_multiplier = 1.0f;
     float pitch_multiplier = 1.0f;
     float duration = 0;

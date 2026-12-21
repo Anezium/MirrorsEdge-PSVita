@@ -240,7 +240,7 @@ struct PlanBuilder {
         const bool slots = cls == "SoundNodeAmbientNonLoop";
         const bool ambient = slots || cls == "SoundNodeAmbient";
         if (cls == "SoundNodeAttenuation" || ambient) {
-            ctx.spatial = n.spatialize;
+            ctx.spatial = n.spatialize || (cue.pc_audio && ctx.spatial);
             ctx.attenuate = n.attenuate;
             ctx.radius_min = n.radius_min;
             ctx.radius_max = std::max(n.radius_max, n.radius_min);
@@ -370,6 +370,12 @@ bool audio_plan_build(const AudioCueInfo& cue, const AudioAssetLookup& lookup, A
         return false;
     }
     PlanCtx ctx;
+    out->pc_audio = cue.pc_audio;
+    out->group_max_distance = cue.group_max_distance;
+    out->group_index = cue.group_index;
+    // 0xb64788 initializes CurrentVolume to one, bCurrentUseSpatialization
+    // (+0x17c) to zero. A located wave alone has no attenuation node.
+    if (cue.pc_audio) ctx.spatial = ctx.attenuate = false;
     ctx.volume = cue.volume_multiplier;
     ctx.pitch = cue.pitch_multiplier;
     PlanBuilder b{cue, lookup, rng, used, out, why, {}};
@@ -688,7 +694,9 @@ struct AudioMixer::VorbisState {
 // one game tick. The queue is bounded so a slow output cannot grow without
 // limit. Only sustained overload can make the game wait for a free slot.
 struct AudioMixer::Output {
-    struct Start { uint32_t id; Instance instance; };
+    // Transfer a prepared map node to the worker. Inserting a new voice
+    // and decoding its first IMA block must not allocate on the audio thread.
+    struct Start { std::map<uint32_t, Instance>::node_type node; };
     struct Stop { uint32_t id; };
     struct Move { uint32_t id; Vec3 location; };
     struct Fade { uint32_t id; float duration, target; bool in; };
@@ -705,6 +713,9 @@ struct AudioMixer::Output {
         bool paused = false;
         std::vector<Command> commands;
         std::vector<uint32_t> finished;
+        int steals = 0;
+        float roll = 0;
+        AudioGroups::Gains group_gains{};
     };
 
     explicit Output(OutputSink sink, bool levels)
@@ -790,7 +801,7 @@ struct AudioMixer::Output {
         assert(renderer.frame_counter_ == frame.tick);
         for (auto& command : frame.commands) {
             if (auto* start = std::get_if<Start>(&command)) {
-                renderer.instances_.emplace(start->id, std::move(start->instance));
+                renderer.instances_.insert(std::move(start->node));
             } else if (auto* stop = std::get_if<Stop>(&command)) {
                 renderer.stop(stop->id);
             } else if (auto* move = std::get_if<Move>(&command)) {
@@ -801,9 +812,11 @@ struct AudioMixer::Output {
                 else renderer.fade(fade.id, fade.duration, fade.target);
             }
         }
+        renderer.stats_.voice_steals = frame.steals;
+        renderer.group_gains_ = frame.group_gains;
         renderer.set_output_rate(frame.rate);
         renderer.set_master_volume(frame.master);
-        if (frame.have_listener) renderer.set_listener(frame.listener, frame.yaw, frame.pitch);
+        if (frame.have_listener) renderer.set_listener(frame.listener, frame.yaw, frame.pitch, frame.roll);
         else renderer.clear_listener();
         // A replay or a capped game tick can run slower than the device
         // clock. Only the live renderer can advance further; cue callbacks,
@@ -898,6 +911,8 @@ struct AudioMixer::Output {
 bool AudioMixer::configure_output(bool threaded, OutputSink sink) {
     assert(!output_ && !frame_counter_ && instances_.empty());
     output_ = std::make_unique<Output>(std::move(sink), bool(level_sink_));
+    output_->renderer.contacts_ = contacts_;
+    output_->renderer.underruns_ = underruns_;
     output_->renderer.set_timing(timing_);
     if (!threaded) return true;
     output_->renderer.inline_vorbis_ = true;
@@ -973,7 +988,10 @@ void AudioMixer::clear_capture() {
     }
 }
 
-AudioMixer::AudioMixer() { set_sound_class_volume("Default", 1.0f); }
+AudioMixer::AudioMixer() {
+    group_gains_.fill(1.f);
+    set_sound_class_volume("Default", 1.0f);
+}
 AudioMixer::~AudioMixer() {
     shutdown_output();
     for (auto& kv : instances_)
@@ -1061,13 +1079,19 @@ void AudioMixer::emit(const Event& e) {
 }
 
 float AudioMixer::distance_gain(const Voice& v) const {
-    if (!v.attenuate || !v.has_source || !have_listener_) return 1.0f;
+    if ((!v.attenuate && !v.group_max_distance) || !v.has_source || !have_listener_) return 1.f;
     const float dx = v.source.x - listener_.x;
     const float dy = v.source.y - listener_.y;
     const float dz = v.source.z - listener_.z;
-    const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
-    // Original attenuation evaluator sub_824A6990: linear/log/inverse/reverse-log
-    // cut to zero at RadiusMax. dBAtMax is used only by NaturalSound (4).
+    const float squared = dx * dx + dy * dy + dz * dz;
+    // 0xb6fbb5..0xb6fbd7: group +0xc MaxUpdateDistance, strict >.
+    if (v.group_max_distance && squared > v.group_max_distance * v.group_max_distance) return 0.f;
+    if (!v.attenuate) return 1.f;
+    const float d = std::sqrt(squared);
+    // PC 0xb7dd60 gates on component +0x6c bit 11. Node +0xc4 bits
+    // 0/1 spatialize/attenuate independently. +0x50/+0x6c supply radii,
+    // +0x4c selects linear/log/inverse/reverse-log (0xb7df15..0xb7e06e)
+    // or NaturalSound (0xb7e073, dB +0x88). Full 3D distance at 0xb7deaf.
     if (d >= v.radius_max) return 0.0f;
     if (d <= v.radius_min) return 1.0f;
     const float t = (d - v.radius_min) / (v.radius_max - v.radius_min);
@@ -1091,6 +1115,20 @@ float AudioMixer::pan_of(const Voice& v) const {
     if (!v.spatial || !v.has_source || !have_listener_) return 0.0f;
     const float dx = v.source.x - listener_.x;
     const float dy = v.source.y - listener_.y;
+    if (v.pc_audio) {
+        // PC 0x10d6f30 sends FListener Location, Front, Up (+4/+28/+10)
+        // to OpenAL in X,Z,Y order. 0x10d72ae..0x10d739d sends the full
+        // wave position (+58) in the same basis. The common 0.0127 scale
+        // [0x1cc32d0] cancels on normalization. Project onto camera right
+        // (+Y at yaw zero). The device owns the speaker law on PC. Use the
+        // mixer's equal-power stereo law for this signed 3D direction.
+        if (v.channels != 1) return 0.f;
+        const float dz = v.source.z - listener_.z;
+        const float len = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (!len) return 0.f;
+        const auto& r = listener_right_;
+        return clampf((dx * r.x + dy * r.y + dz * r.z) / len, -1.f, 1.f);
+    }
     const float right_x = std::sin(listener_yaw_ + float(kPi) * 0.5f);
     const float right_y = -std::cos(listener_yaw_ + float(kPi) * 0.5f);
     const float len = std::sqrt(dx * dx + dy * dy);
@@ -1214,10 +1252,19 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
     }
     double level_sum[2] = {}, level_peak[2] = {};
     float fade_min = 1.0f, fade_max = 0.0f;
-    const float gain = v.base_gain * distance_gain(v);
+    const float attenuation = distance_gain(v);
     const float pan = pan_of(v);
-    const float gl = gain * std::cos((pan + 1.0f) * float(kPi) * 0.25f);
-    const float gr = gain * std::sin((pan + 1.0f) * float(kPi) * 0.25f);
+    // FALSoundSource::Update 0x10d71df..0x10d7214: stereo buffer
+    // (+0x2c == 2) scales by [0x1c8e8ec] before the [0,1] AL_GAIN clamp.
+    // A stereo buffer already contains its two channels.
+    const bool stereo = v.pc_audio && v.channels == 2;
+    float gain = v.base_gain * attenuation;
+    // Cue +88 at 0xb6fb50, then group (+3c) at 0xb6fba6..0xb6fbed.
+    if (v.pc_audio) gain = std::max(0.f, gain * group_gains_[v.group_index] * (stereo ? 1.25f : 1.f));
+    const float max_envelope = v.pc_audio && gain > 0.f ? 1.f / gain : std::numeric_limits<float>::max();
+    const float left = stereo ? 1.f : std::cos((pan + 1.0f) * float(kPi) * 0.25f);
+    const float right = stereo ? 1.f : std::sin((pan + 1.0f) * float(kPi) * 0.25f);
+    const float gl = gain * left, gr = gain * right;
     const size_t start = skip_delay(v, frames);
     if (start == frames) return;
     const uint32_t frames_total = a.frames;
@@ -1235,7 +1282,8 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
     const bool vorbis_codec = a.codec == "vorbis";
     const double loop_end_d = double(loop_end);
     const bool fading = v.fade_time > 0.0;
-    const bool sink = level_sink_ != nullptr;
+    const bool contact = contacts_ && !v.started;
+    const bool sink = level_sink_ != nullptr || contact;
     // A voice whose two channel gains are exactly zero cannot change a single
     // output sample: out_l[i] += l * 0.0f * env is a signed zero for any finite
     // l and env, and mix_l/mix_r are zeroed per block. In this level every
@@ -1384,6 +1432,7 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
                 }
             }
         }
+        if (v.pc_audio) env = clampf(env, 0.f, max_envelope);
         if (sink) {
             const double sample[2] = {double(l * gl * env * master_) * 32767.0,
                                       double(r * gr * env * master_) * 32767.0};
@@ -1422,6 +1471,28 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
         if (is_ima && v.cursor < 0.0) v.cursor = 0.0;
     }
     if (timing_ && vorbis_codec) stats_.vorbis_render_ms += cpu_ms(loop_t0);
+    if (contact) {
+        const auto& marker = instances_.at(v.instance).marker;
+        const auto q = [](double x) { return uint16_t(std::min(65535., std::max(0., x + .5))); };
+        const auto dx = v.source.x - listener_.x, dy = v.source.y - listener_.y, dz = v.source.z - listener_.z;
+        AudioContact row{};
+        row.sequence = marker.sequence;
+        row.bone = marker.bone;
+        row.key = marker.key;
+        row.instance = v.instance;
+        row.leaf = uint8_t(std::min(255, v.leaf));
+        row.pan = int16_t(std::round(pan * 32767.f));
+        if (v.has_source && have_listener_) row.distance16 = q(16 * std::sqrt(dx*dx + dy*dy + dz*dz));
+        row.attenuation = q(32768 * attenuation);
+        row.gain = q(32768 * gain * fade_max * master_);
+        for (int i = 0; i < 2; ++i) {
+            row.rms[i] = q(std::sqrt(level_sum[i] / frames));
+            row.peak[i] = q(level_peak[i]);
+        }
+        row.steals = uint8_t(std::min(255, stats_.voice_steals));
+        if (underruns_) row.underruns = uint8_t(std::min<uint64_t>(255, underruns_()));
+        contacts_->push(row);
+    }
     if (level_sink_) {
         const double dx = double(v.source.x) - listener_.x, dy = double(v.source.y) - listener_.y,
                      dz = double(v.source.z) - listener_.z;
@@ -1436,7 +1507,7 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
             double(sound_class_volume(instances_.at(v.instance).sound_class)), double(v.base_gain),
             int(v.attenuate), int(v.spatial), double(v.radius_min), double(v.radius_max), double(v.db_at_max), v.distance_model,
             v.has_source ? std::sqrt(dx*dx+dy*dy+dz*dz) : 0.0, double(distance_gain(v)), double(pan),
-            double(std::cos((pan+1)*float(kPi)*0.25f)), double(std::sin((pan+1)*float(kPi)*0.25f)),
+            double(left), double(right),
             double(fade_min), double(fade_max), double(master_), static_cast<unsigned long long>(frames),
             std::sqrt(level_sum[0]/frames), std::sqrt(level_sum[1]/frames), level_peak[0], level_peak[1]);
         level_sink_(line);
@@ -1476,6 +1547,7 @@ uint32_t AudioMixer::play(const AudioPlan& plan, const std::string& cue,
                           float pitch, bool ui, bool ambient, AudioSubtitlePolicy subtitle) {
     Instance inst;
     inst.subtitle = subtitle;
+    inst.marker = plan.marker;
     inst.ui = ui;
     const auto category = audio_category_for_class(sound_class);
     inst.priority = category == "music" ? 3 : category == "dialogue" ? 2 :
@@ -1501,6 +1573,9 @@ uint32_t AudioMixer::play(const AudioPlan& plan, const std::string& cue,
         v.volume = leaf.volume;
         v.pitch = leaf.pitch;
         v.delay = leaf.delay;
+        v.pc_audio = plan.pc_audio;
+        v.group_index = plan.group_index < group_gains_.size() ? plan.group_index : 0;
+        v.group_max_distance = plan.group_max_distance;
         v.spatial = leaf.spatial;
         v.attenuate = leaf.attenuate;
         v.radius_min = leaf.radius_min;
@@ -1544,7 +1619,14 @@ uint32_t AudioMixer::play(const AudioPlan& plan, const std::string& cue,
     }
     const uint32_t id = next_instance_++;
     for (Voice& v : inst.voices) v.instance = id;
-    if (output_) output_->commands.emplace_back(Output::Start{id, inst});
+    if (output_) {
+        std::map<uint32_t, Instance> pending;
+        auto it = pending.emplace(id, inst).first;
+        for (auto& voice : it->second.voices)
+            if (voice.is_ima && voice.channels > 0 && voice.channels <= 8)
+                voice.block.reserve(kImaSamplesPerBlock * size_t(voice.channels));
+        output_->commands.emplace_back(Output::Start{pending.extract(it)});
+    }
     instances_[id] = std::move(inst);
     ++stats_.instances_started;
     return id;
@@ -1629,10 +1711,17 @@ void AudioMixer::move_source(uint32_t instance, const Vec3& location) {
     if (output_) output_->commands.emplace_back(Output::Move{instance, location});
 }
 
-void AudioMixer::set_listener(const Vec3& position, float yaw_radians, float pitch_radians) {
+void AudioMixer::set_listener(const Vec3& position, float yaw_radians, float pitch_radians, float roll_radians) {
     listener_ = position;
     listener_yaw_ = yaw_radians;
     listener_pitch_ = pitch_radians;
+    listener_roll_ = roll_radians;
+    // FRotationMatrix Y axis, including camera bank. FListener +1c
+    // (PS3 DWARF 0xfe0a62) is Up cross Front in UE world coordinates.
+    const float sy = std::sin(yaw_radians), cy = std::cos(yaw_radians);
+    const float sr = std::sin(roll_radians), cr = std::cos(roll_radians);
+    const float sp = std::sin(pitch_radians), cp = std::cos(pitch_radians);
+    listener_right_ = {sr * sp * cy - cr * sy, sr * sp * sy + cr * cy, -sr * cp};
     have_listener_ = true;
 }
 
@@ -1698,7 +1787,7 @@ void AudioMixer::tick_frames(uint32_t frames, bool paused) {
     if (output_) {
         Output::Frame frame{frame_counter_, frames, rate_, master_, listener_,
                             listener_yaw_, listener_pitch_, have_listener_, paused,
-                            std::move(output_->commands), {}};
+                            std::move(output_->commands), {}, stats_.voice_steals, listener_roll_, group_gains_};
         frame.finished.swap(done_);
         output_->submit(std::move(frame));
         // Level diagnostics print in the original order, before tick events.
@@ -1958,6 +2047,12 @@ bool AudioRuntime::initialize(const AudioRuntimeOptions& options, std::string* e
     options_ = options;
     trace_ = options.trace;
     mix_ = options.mix;
+    mixer_.set_contacts(options.contacts, options.underruns);
+    if (lk_.profile() == GameProfile::MirrorsEdge) {
+        const auto* cls = lk_.find_class("Engine.AudioDevice");
+        groups_.load(cls ? cls->cdo : nullptr);
+        mixer_.group_gains_ = groups_.volume;
+    }
     mixer_.set_timing(options.timing);
     mixer_.set_output_rate(48000);
     mixer_.set_max_voices(options.max_voices);
@@ -2059,6 +2154,12 @@ AudioRuntime::CueEntry* AudioRuntime::cue_entry(Object* cue) {
         return true;
     };
     if (audio_capture_cue(cue, &entry.info, imported)) {
+        if (entry.info.pc_audio) {
+            entry.info.group_index = groups_.index(world_.get_name(cue, "SoundGroup"));
+            // Unknown groups fall back to the first row (Master), 0xb6b6e6.
+            if (!entry.info.group_index) entry.info.group_index = groups_.index(names().make("Master"));
+            entry.info.group_max_distance = groups_.max_distance[entry.info.group_index];
+        }
         entry.captured = true;
         entry.random_used.assign(0, 0);
         ++stats_.cues;
@@ -2414,6 +2515,7 @@ uint32_t AudioRuntime::start_cue(Object* cue, Object* owner, Object* component, 
             return 0;
         }
     }
+    plan.marker = marker_;
     const uint32_t id = mixer_.play(plan, cue_label(cue), entry->info.sound_class, location, volume,
                                     pitch, ui || (component && world_.get_bool(component, "bIsUISound")),
                                     ambient, subtitle_policy(component, origin, default_priority));
@@ -2618,7 +2720,7 @@ void AudioRuntime::make_listener() {
     listener_ = pos;
     listener_yaw_ = float(double(rot.yaw) * 2.0 * kPi / 65536.0);
     listener_pitch_ = float(double(rot.pitch) * 2.0 * kPi / 65536.0);
-    mixer_.set_listener(listener_, listener_yaw_, listener_pitch_);
+    mixer_.set_listener(listener_, listener_yaw_, listener_pitch_, float(double(rot.roll) * 2.0 * kPi / 65536.0));
     have_listener_ = true;
 }
 
@@ -2655,6 +2757,8 @@ void AudioRuntime::tick(float dt, bool paused) {
     for (uint32_t instance : deferred_finishes_) finish_binding(instance);
     deferred_finishes_.clear();
     make_listener();
+    if (lk_.profile() == GameProfile::MirrorsEdge)
+        groups_.update(device_object_, world_.time(), mixer_.group_gains_);
     if (!level_music_checked_ && lk_.profile() == GameProfile::MirrorsEdge && world_.world_info()) {
         level_music_checked_ = true;
         start_level_music();
@@ -2919,12 +3023,29 @@ Object* AudioRuntime::actor_play_sound(Object* actor, Object* cue, const Vec3* l
     return nullptr;  // AActor::PlaySound returns nothing in this cook
 }
 
-bool audio_anim_notify(World& world, Object* owner, Object* component, Object* notify, Object* node) {
+bool audio_anim_notify(World& world, Object* owner, Object* component, Object* notify, Object* node, int key) {
     if (!notify || !notify->cls || world.linker().profile() != GameProfile::MirrorsEdge) return false;
+    const bool footstep = apt::is_a(notify, "AnimNotify_Footstep");
+    const bool character = apt::is_a(notify, "TdAnimNotify_CharacterSound");
+    if (!footstep && !character && !apt::is_a(notify, "AnimNotify_Sound")) return false;
+    auto* audio = audio_instance(world.vm());
+    // Footsteps may synchronously enter PlaySound via UnrealScript.
+    // Restore the outer marker even for nested callbacks and skipped cues.
+    struct Scope {
+        AudioMarker* active = nullptr;
+        AudioMarker saved;
+        ~Scope() { if (active) *active = saved; }
+    } scope;
+    if (audio && audio->options_.contacts) {
+        scope.active = &audio->marker_;
+        scope.saved = *scope.active;
+        *scope.active = {node ? world.get_name(node, "AnimSeqName").index : 0,
+                         world.get_name(notify, "BoneName").index, uint8_t(std::clamp(key, 0, 255))};
+    }
     // UAnimNotify_Footstep::Notify (PC 0xd08570) passes the signed contact
     // code to the pawn. TdPawn traces the material and resolves hands, feet
     // and body impacts (including 34, BodyLandRoll) in script.
-    if (apt::is_a(notify, "AnimNotify_Footstep")) {
+    if (footstep) {
         const auto foot = obj_int(notify, "FootDown", 0);
         if (world.is_live(owner)) world.event_parms(owner, "PlayFootStepSound", [&](Function* fn, uint8_t* parms) {
             if (auto* p = fn->find_prop(names().make("FootDown")); p && p->pk == PropKind::Int)
@@ -2934,7 +3055,6 @@ bool audio_anim_notify(World& world, Object* owner, Object* component, Object* n
     }
 
     Object* cue = nullptr;
-    const bool character = apt::is_a(notify, "TdAnimNotify_CharacterSound");
     if (character) {
         // PC 0x12126c0 -> TdPawn vtable +0x48c (0x12b5e30). Breathing
         // triggers use paired in/out entries. The remaining slots are single.
@@ -2950,23 +3070,33 @@ bool audio_anim_notify(World& world, Object* owner, Object* component, Object* n
             world.set_bool(owner, "bAlternateSound", !alternate);
         }
         cue = apt::property(owner, "CharacterSoundCues").element(index).object();
-    } else if (apt::is_a(notify, "AnimNotify_Sound")) {
+    } else {
         if (!world.is_live(owner)) return true;
         cue = obj_object(notify, "SoundCue");
-    } else {
-        return false;
     }
-    auto* audio = audio_instance(world.vm());
     if (!audio || !cue) return true;
     if (!component) component = obj_object(node, "SkelComponent");
     const Name bone = world.get_name(notify, "BoneName");
     Vec3 location{};
-    const auto* tree = !bone.none() && component ? world.find_animtree_runtime(component) : nullptr;
-    const bool at_bone = tree && tree->bone_transform(bone, 0, &location, nullptr);
-    // Both PC notify handlers sample a named bone once. Only an unbound
-    // marker with bFollowActor keeps the owner as its moving source.
-    const bool follow = !at_bone && world.get_bool(notify, "bFollowActor");
-    if (!at_bone && !follow) location = world.get_vec(owner, "Location");
+    // PC 0xd08330 (+44 BoneName, +40 follow) and 0x12126c0 (+40,
+    // +3c) request GetBoneLocation(space=0) once, including on Mesh1p.
+    // 0xd1a9d0 -> 0xd19c70 composes SpaceBases with LocalToWorld
+    // (+70), returning W (+30). Missing bone returns zero (0xd1aa00).
+    // No local-player exception at 0xd083f6/0x121280f (+6c bits 11/12).
+    const bool follow = bone.none() && world.get_bool(notify, "bFollowActor");
+    if (!bone.none()) {
+        const auto* tree = component ? world.find_animtree_runtime(component) : nullptr;
+        if (tree) tree->bone_transform(bone, 0, &location, nullptr);
+    } else if (!follow) {
+        // 0xd083ae / 0x1212785 copy LocalToWorld.W (+a0..a8).
+        auto* mesh = obj_object(component, "SkeletalMesh");
+        Mat4 matrix;
+        if (mesh && animtree_mesh_matrix(world, component, world.get_vec(mesh, "Origin"),
+                                         world.get_rot(mesh, "RotOrigin"), matrix))
+            location = {matrix.m[12], matrix.m[13], matrix.m[14]};
+        else if (!animtree_component_to_world(world, component, owner, &location))
+            location = world.get_vec(owner, "Location");
+    }
     audio->actor_play_sound(owner, cue, &location, !follow, nullptr);
     return true;
 }
@@ -2975,6 +3105,22 @@ uint32_t AudioRuntime::play_director_cue(Object* cue, float volume, float pitch,
     const Vec3 loc = source ? world_.get_vec(source, "Location") : Vec3{};
     return start_cue(cue, source, nullptr, nullptr, source ? &loc : nullptr, volume, pitch, source != nullptr, false,
                      "Matinee", track, false, 10000.f);
+}
+
+void AudioRuntime::set_group_volume(const std::string& group, float gain) {
+    if (lk_.profile() == GameProfile::MirrorsEdge) {
+        const auto name = names().make(group);
+        const bool master = name == names().make("Master");
+        // 0xb6dd5e compares Master to [0x1aa2e60] (0.05). Below it
+        // device +164 mutes AL_GAIN outright at 0x10d71ce.
+        if (groups_.set_volume(name, master ? std::max(.05f, gain) : gain)) {
+            if (master) mixer_.set_master_volume(gain < .05f ? 0.f : 1.f);
+            groups_.update(device_object_, world_.time(), mixer_.group_gains_);
+            return;
+        }
+    }
+    if (group == "Master") mixer_.set_master_volume(gain);
+    else mixer_.set_sound_class_volume(group, gain);
 }
 
 void AudioRuntime::stop_group(Name group, float fade_seconds) {
@@ -3071,7 +3217,8 @@ void AudioRuntime::component_play(Object* component) {
         if (tree && tree->socket_transform(attachment.socket, 0, &loc, nullptr)) src = &loc;
     }
     Object* owner = c.owner ? c.owner : obj_object(component, "Owner");
-    if (!ui && !src && owner && obj_bool(component, "bUseOwnerLocation", true)) {
+    const bool follow = !ui && !src && owner && obj_bool(component, "bUseOwnerLocation", true);
+    if (follow) {
         loc = world_.get_vec(owner, "Location");
         src = &loc;
     }
@@ -3081,6 +3228,13 @@ void AudioRuntime::component_play(Object* component) {
                                   src && obj_bool(component, "bAllowSpatialization", true),
                                   false, "AudioComponent.Play");
     if (id) {
+        // 0xb6477e..0xb647c9 tests +6c bit 0 every update and selects
+        // moving +118 or fixed +10c. TdGame #13084 attaches the slide
+        // component to the pawn. Replaying it must not freeze the old point.
+        if (follow && lk_.profile() == GameProfile::MirrorsEdge) {
+            c.use_location = false;
+            bindings_.at(id).follow_owner = true;
+        }
         c.instance = id;
         world_.set_bool(component, "bIsPlaying", true);
     }
