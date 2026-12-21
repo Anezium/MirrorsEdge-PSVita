@@ -727,7 +727,7 @@ Result bake(const Program& p, Load load, int limit, const RenderMesh* mesh = nul
     std::vector<Vec> colors;
     auto table = mixed ? chart(*mesh,first,count,out.uv.channel,w,h,vertex ? &colors : nullptr) : std::vector<Streams>{};
     if (mixed && table.empty()) return out;
-    const bool pack = p.alpha >= 0 && (p.masked || p.code[p.alpha].streams || (vertex_lit && !used));
+    const bool pack = p.alpha >= 0 && (p.masked || p.code[p.alpha].streams);
     std::vector<Vec> reg;
     std::vector<float> rgb(w*h*3), alpha(pack ? w*h : 0);
     for (int y=0;y<h;++y) for (int x=0;x<w;++x) {

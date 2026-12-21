@@ -493,15 +493,7 @@ struct Cook {
             auto name = "Graph-" + sha256_hex(texture_digest(out.image)) + ".vtex";
             mat.texture_index = store(out.image,name,info,false);
             ++baked;
-            if (bc3 && !p.masked) {
-                ++coverage;
-                // Old scene restoration otherwise reapplies literal opacity
-                // on top of the alpha already encoded into the solid tile.
-                if (p.alpha >= 0 && !p.code[p.alpha].streams) {
-                    mat.flags |= vita::kMaterialConstantOpacity | (255u<<8);
-                    rule += " coverage=solid-tile";
-                }
-            }
+            if (bc3 && !p.masked) ++coverage;
         }
         if (out.opacity) {
             mat.flags |= vita::kMaterialConstantOpacity | (uint32_t(*out.opacity*255+.5f)<<8);

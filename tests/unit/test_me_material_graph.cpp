@@ -213,11 +213,11 @@ TEST(me_material_graph_solid_vertex_light_and_clipped_coverage) {
     auto solid=bake(p,load,4);
     CHECK(solid.valid && solid.image.mips.empty() && solid.solid[0]==0);
     auto lit=bake(p,load,4,nullptr,0,0,scalar(.5f),true);
-    CHECK(lit.valid && !lit.opacity && lit.image.format==TextureFormat::DXT5);
+    CHECK(lit.valid && lit.opacity && lit.image.format==TextureFormat::DXT1);
     CHECK(lit.image.srgb && lit.image.width==4 && lit.image.height==4);
     auto plane=ads::Plane(lit.image);
     CHECK_NEAR(vita::xbox_gamma_to_linear(plane.pixels.at(1)/255.f),.25,.025);
-    CHECK_NEAR(plane.at(0,0,3),38./255,.001);
+    CHECK_NEAR(*lit.opacity,.15,1e-6);
     p.masked=true;
     p.clip=.3f;
     for (float a : {.15f,.3f,.65f}) {
@@ -504,9 +504,9 @@ TEST(me_material_graph_flight_readback_and_budget) {
             if (m.name=="i_Office.OfficeRailings_01.M_OfficeRailings_02_Glass") {
                 if (m.flags & vita::kMaterialVertexLight) {
                     CHECK(!m.has_base_tint());
-                    auto rgba=pixels(TextureFormat::DXT5);
+                    auto rgba=pixels(TextureFormat::DXT1);
                     CHECK_EQ(rgba.size(),4u*4u*4u);
-                    CHECK_NEAR(m.opacity()*rgba.at(3),38,1e-5);
+                    CHECK_NEAR(m.opacity(),38./255,1e-6);
                     seen.insert("lit rail");
                 } else CHECK_NEAR(m.opacity(),38./255,1e-6);
                 seen.insert("rail");
