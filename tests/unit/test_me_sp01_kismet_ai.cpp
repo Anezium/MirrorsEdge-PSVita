@@ -1425,6 +1425,18 @@ bool flight_bool(World& w, Object* o, const char* function) {
     return result;
 }
 
+Object* flight_action(World& w, const char* type, Object* sequence, Object* target) {
+    auto* action = w.new_subobject(w.linker().find_class(type), sequence);
+    if (!action) throw std::runtime_error(type);
+    w.set_object(action, "ParentSequence", sequence);
+    if (target) {
+        auto* targets = reinterpret_cast<ScriptArray*>(action->props + w.prop_of(action, "Targets")->offset);
+        array_resize(*targets, 1, sizeof(Object*));
+        static_cast<Object**>(targets->data)[0] = target;
+    }
+    return action;
+}
+
 bool impulse(Object* op, int pin) {
     return apt::property(op, "OutputLinks").element(pin).field("bHasImpulse").flag();
 }
@@ -2026,6 +2038,7 @@ TEST(me_sp01_kismet_ai_flight_crowds) {
             CHECK_EQ(list.array().num, count);
             CHECK(w.is_live(first));
             CHECK(k.activate_input(op, 2));
+            CHECK_EQ(list.array().num, 0); // 00fbef98 runs immediately on an inactive action.
             k.tick(1.f / 30);
             CHECK_EQ(list.array().num, 0);
             CHECK(!w.is_live(first));
@@ -2033,6 +2046,24 @@ TEST(me_sp01_kismet_ai_flight_crowds) {
 
         auto* op = lw(4156);
         auto list = apt::property(op, "SpawnedList");
+        auto* base = flight_action(w, "Engine.SeqAct_CrowdSpawner", w.get_object(op, "ParentSequence"), nullptr);
+        CHECK(k.activate_input(base, 0));
+        CHECK(w.get_bool(base, "bSpawningActive"));
+        for (int pin : {1, 2}) {
+            CHECK(k.activate_input(op, pin));
+            CHECK(k.activate_input(op, 0));
+            CHECK(w.get_bool(op, "bSpawningActive"));
+            CHECK_EQ(read_int_prop(w, op, "TotalSpawnNum"), 0);
+            auto times = apt::property(op, "SpawnLocsHiddenTimes");
+            CHECK_EQ(times.array().num, 7);
+            for (int i = 0; i < times.array().num; ++i)
+                CHECK(times.element(i).as<float>(PropKind::Float) == 3.4e38f);
+            k.tick(.5f);
+            CHECK(list.array().num > 0);
+            CHECK(k.activate_input(op, 1));
+            k.tick(1.f / 30);
+        }
+        CHECK(k.activate_input(op, 2));
         CHECK(k.activate_input(op, 0));
         k.tick(.5f);
         const int before = list.array().num;
@@ -2078,12 +2109,13 @@ TEST(me_sp01_kismet_ai_flight_swat_glass) {
         auto* info = w.get_object(w.world_info(), "Game");
         auto* voice = w.get_object(info, "VoiceOverManager");
         CHECK(voice);
-        auto* mute = w.new_subobject(w.linker().find_class("TdGame.SeqAct_TdMuteAI"), office(11467));
-        w.set_object(mute, "ParentSequence", office(11467));
+        auto* mute = office(10648);
+        for (int id : {11604, 11607, 11587}) w.set_object(office(id), "ObjValue", nullptr);
         CHECK(k.activate_input(mute, 0));
         CHECK(w.get_bool(voice, "bMuted"));
         CHECK(k.activate_input(mute, 1));
         CHECK(!w.get_bool(voice, "bMuted"));
+        w.set_object(office(11604), "ObjValue", first);
 
         CHECK(k.activate_input(office(10133), 0));
         CHECK(w.get_bool(first, "bForceWalking"));
@@ -2096,25 +2128,52 @@ TEST(me_sp01_kismet_ai_flight_swat_glass) {
         CHECK(k.activate_input(office(10133), 1));
         CHECK(!w.get_bool(first, "bForceWalking"));
 
-        auto* cause = w.new_subobject(w.linker().find_class("Engine.SeqAct_CauseDamage"), office(11467));
-        w.set_object(cause, "ParentSequence", office(11467));
+        auto* noise = flight_action(w, "Engine.SeqAct_MakeNoise", office(11467), office(4521));
+        w.set_object(office(4521), "Instigator", game.pawn);
+        w.set_float(noise, "Loudness", .75f);
+        w.set_float(game.pawn, "noise1time", -1.f);
+        CHECK(k.activate_input(noise, 0));
+        CHECK_NEAR(w.get_float(game.pawn, "noise1loudness"), .75f, .001f);
+        w.set_object(office(4521), "Instigator", nullptr);
+
+        auto* cause = flight_action(w, "Engine.SeqAct_CauseDamage", office(11467), office(4521));
         w.set_object(cause, "Instigator", game.pawn);
         w.set_float(cause, "DamageAmount", 10.f);
         auto* barge = w.linker().find_class("TdGame.TdDmgType_Barge");
         CHECK(barge);
         std::memcpy(cause->props + w.prop_of(cause, "DamageType")->offset, &barge, sizeof barge);
-        auto* targets = reinterpret_cast<ScriptArray*>(cause->props + w.prop_of(cause, "Targets")->offset);
-        array_resize(*targets, 1, sizeof(Object*));
-        static_cast<Object**>(targets->data)[0] = office(4521);
-        CHECK(k.activate_input(office(10863), 0));
+        auto* engine = w.game_engine();
+        auto* subtitle = office(10863);
+        w.set_bool(engine, "bSubtitlesEnabled", false);
+        CHECK(k.activate_input(subtitle, 0));
+        CHECK(!k.subtitle());
+        w.set_bool(engine, "bSubtitlesEnabled", true);
+        w.set_bool(engine, "bSubtitlesForcedOff", true);
+        CHECK(k.activate_input(subtitle, 0));
+        CHECK(!k.subtitle());
+        w.set_bool(engine, "bSubtitlesForcedOff", false);
+        const float priority = w.get_float(subtitle, "Priority");
+        w.set_float(subtitle, "Priority", 0.f);
+        CHECK(k.activate_input(subtitle, 0));
+        CHECK(!k.subtitle());
+        w.set_float(subtitle, "Priority", priority);
+        const float duration = w.get_float(subtitle, "Duration");
+        w.set_float(subtitle, "Duration", 0.f);
+        CHECK(k.activate_input(subtitle, 0));
+        CHECK(!k.subtitle());
+        w.set_float(subtitle, "Duration", duration);
+        CHECK(k.activate_input(subtitle, 0));
         CHECK(k.subtitle());
         if (k.subtitle()) {
             CHECK(k.subtitle()->text.find("ELEVATOR") != std::string::npos);
             CHECK_NEAR(k.subtitle()->duration, 5.f, .001f);
         }
+        w.set_float(subtitle, "Duration", .05f);
+        CHECK(k.activate_input(subtitle, 0));
         CHECK(k.activate_input(cause, 0));
         CHECK(impulse(office(11165), 0));
         for (int i = 0; i < 5; ++i) k.tick(1.f / 30);
+        CHECK(!k.subtitle()); // A replacement must not leave the old five-second cue queued.
         for (int id : {9977, 10697, 10913, 10420, 10171, 10305})
             CHECK(read_int_prop(w, office(id), "ActivateCount") > 0);
         auto* particles = w.get_object(office(47), "ParticleSystem");
@@ -2172,6 +2231,45 @@ TEST(me_sp01_kismet_ai_flight_chase) {
         CHECK_NEAR(w.get_float(inc, "ValueA"), .3f + 1.f - .1f, 1.e-6f);
         CHECK(impulse(inc, 1) && impulse(inc, 4));
         CHECK(!impulse(inc, 0) && !impulse(inc, 2) && !impulse(inc, 3));
+        float a = .3f + 1.f - .1f;
+        for (int pass = 0; pass < 3; ++pass) {
+            for (int id : {97, 99})
+                CHECK_EQ(w.get_float(flight_export(w, "Edge_SB01_Mus", id), "FloatValue"), a);
+            CHECK_EQ(w.get_float(flight_export(w, "Edge_SB01_Mus", 98), "FloatValue"), .3f);
+            CHECK(k.activate_input(inc, 0));
+            a = a + a - .1f;
+            CHECK_EQ(w.get_float(inc, "ValueA"), a);
+        }
+        auto* sequence = w.get_object(inc, "ParentSequence");
+        auto* named = w.new_subobject(w.linker().find_class("Engine.SeqVar_Named"), sequence);
+        w.set_object(named, "ParentSequence", sequence);
+        auto links = apt::property(inc, "VariableLinks").element(0).field("LinkedVariables").array();
+        if (links.num != 2) throw std::runtime_error("expected two linked A variables");
+        auto& link = *static_cast<Object**>(links.data);
+        auto* direct = link;
+        auto previous = w.get_name(direct, "VarName");
+        const Name counter = names().make("FlightCounter");
+        w.set_name(direct, "VarName", counter);
+        w.set_name(named, "FindVarName", counter);
+        link = named;
+        CHECK(k.activate_input(inc, 0));
+        CHECK_EQ(w.get_float(direct, "FloatValue"), a + a - .1f);
+        link = direct;
+        w.set_name(direct, "VarName", previous);
+
+        auto* mesh = flight_export(w, "Escape_R1_LW", 1262);
+        auto* actor = flight_export(w, "Escape_R1_LW", 261);
+        CHECK(k.activate_input(mesh, 0));
+        CHECK(w.get_object(mesh, "NewStaticMesh"));
+        CHECK(w.get_object(actor, "ReplicatedMesh") == w.get_object(mesh, "NewStaticMesh"));
+        auto* abort = flight_action(w, "Engine.SeqAct_AIAbortMoveToActor", sequence, heli);
+        k.set_trace(true);
+        CHECK(k.activate_input(abort, 0));
+        k.set_trace(false);
+        bool receiver = false;
+        for (const auto& line : k.trace_lines())
+            receiver |= line.second.find("handler OnAIAbortMoveToActor " + ctrl->path()) != std::string::npos;
+        CHECK(receiver);
         for (int id : {5345, 5346}) {
             CHECK(k.activate_input(bridge(id), 0));
             for (int i = 0; i < 6; ++i) k.tick(1.f / 30);
@@ -2229,5 +2327,45 @@ TEST(me_sp01_kismet_ai_flight_chase) {
         CHECK_NEAR(w.get_float(w.get_object(fire, "DummyPawn"), "LifeSpan"), 1.f, .001f);
         k.tick(1.f / 30);
         CHECK(!w.get_bool(fire, "bActive"));
+
+        auto* grenade = bridge(5278);
+        auto* bot = w.get_object(bridge(5524), "ObjValue");
+        w.set_object(bridge(5524), "ObjValue", nullptr);
+        CHECK(k.activate_input(grenade, 0));
+        CHECK_EQ(apt::property(grenade, "Targets").array().num, 0);
+        CHECK(w.get_object(grenade, "GrenadeTargetArea") == bridge(5924));
+        k.tick(1.f / 30);
+        CHECK(!w.get_bool(grenade, "bActive"));
+        CHECK(impulse(grenade, 0) && !impulse(grenade, 1));
+        w.set_object(bridge(5524), "ObjValue", bot);
+        CHECK(k.activate_input(grenade, 0));
+        flight_int(bot, "Health", 0);
+        k.tick(1.f / 30);
+        CHECK(!w.get_bool(grenade, "bActive"));
+        CHECK(!impulse(grenade, 0) && impulse(grenade, 1));
+
+        const auto saved = k.checkpoint_capture();
+        for (bool restore : {true, false}) {
+            CHECK(k.activate_input(fire, 0));
+            auto* active = w.get_object(fire, "DummyPawn");
+            if (restore) {
+                CHECK(w.destroy(active));
+                CHECK(k.activate_input(fire, 0));
+                auto* replacement = w.get_object(fire, "DummyPawn");
+                CHECK(replacement != active && w.get_bool(replacement, "bHidden"));
+                active = replacement;
+            }
+            auto* inv = w.get_object(active, "InvManager");
+            auto* weapon = w.get_object(active, "Weapon");
+            CHECK(w.is_live(active) && w.is_live(inv) && w.is_live(weapon));
+            w.set_object(r1(11281), "ObjValue", game.pawn);
+            CHECK(k.activate_input(fire, 0));
+            CHECK(w.get_object(fire, "Target") == game.pawn);
+            CHECK(w.get_bool(w.get_object(fire, "DummyPawn"), "bHidden"));
+            if (restore) k.checkpoint_restore(saved, [&](const std::string& path) { return w.linker().find(path); });
+            else k.remove_level({fire});
+            CHECK(!w.get_object(fire, "DummyPawn"));
+            CHECK(!w.is_live(active) && !w.is_live(inv) && !w.is_live(weapon));
+        }
     });
 }

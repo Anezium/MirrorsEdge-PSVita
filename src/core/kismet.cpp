@@ -328,7 +328,6 @@ const KClassFields& kismet_class(Class* cls) {
         else if (path == "Engine.SeqAct_WaitForLevelsVisible") fields.update_kind = KindWaitForLevelsVisible;
         else if (path == "Engine.SeqAct_Interp") fields.update_kind = KindInterp;
         else if (path == "Engine.SeqAct_CameraFade") fields.update_kind = KindCameraFade;
-        else if (path == "TdGame.SeqAct_TdCrowdSpawner") fields.update_kind = KindCrowd;
         else if (path == "TdGame.SeqAct_TdDummyWeaponFire") fields.update_kind = KindDummyFire;
         else if (path == "TdGame.SeqAct_AIThrowGrenade") fields.update_kind = KindGrenade;
         else if (path == "TdGame.SeqAct_TdFadeEffect") fields.update_kind = KindTdFade;
@@ -342,6 +341,7 @@ const KClassFields& kismet_class(Class* cls) {
             for (Class* base = cls; base; base = base->super_class()) {
                 const std::string bp = base->path();
                 if (bp == "Engine.SeqAct_ActorFactory") actor_factory = true;
+                if (bp == "Engine.SeqAct_CrowdSpawner") fields.update_kind = KindCrowd;
                 if (bp == "Engine.SeqAct_AIMoveToActor") ai_move = true;
                 if (bp == "Engine.SeqAct_PlaySound") play_sound = true;
                 if (bp == "Engine.SeqAct_CrossFadeMusicTracks") crossfade_music = true;
@@ -1321,12 +1321,14 @@ bool Kismet::activate_input(Object* op, int input_index) {
             if (a.op == op) {
                 if (kind == KindCrowd) {
                     // 00fbde20 consumes a single set of impulses, in pin order.
+                    if (input_index == 0 && !kbool(op, KbSpawningActive)) crowd_start(op);
                     if (input_index < 3) a.input = std::min(a.input, input_index);
                     return true;
                 }
                 if (kind == KindDummyFire && input) {
+                    populate_variables(op);
                     bool_put(n_.il_impulse, input, true);
-                    call_event(op, "Activated");
+                    activate_dummy(op);
                     bool_put(n_.il_impulse, input, false);
                     return true;
                 }
@@ -1421,11 +1423,8 @@ bool Kismet::activate_input(Object* op, int input_index) {
         }
     }
     const bool scripted = !bink && script_override(op, "Activated");
-    if (scripted) call_event(op, "Activated");
-    if (kind == KindDummyFire) {
-        auto* dummy = world_.get_object(op, "DummyPawn");
-        if (dummy) world_.set_bool(dummy, "bHidden", true);
-    }
+    if (kind == KindDummyFire) activate_dummy(op);
+    else if (scripted) call_event(op, "Activated");
     if (scripted && op->cls->path() == "TdGame.SeqAct_TdSpawnPooledEmitter") {
         // #884 assigns through GetObjectVars. The VM materializes the out
         // array by value, so publish that write back to the wired variables.
@@ -1446,6 +1445,7 @@ bool Kismet::activate_input(Object* op, int input_index) {
         a.op = op;
         a.input = input_index;
         a.activated_frame = frame_;
+        a.grenade_targeted = kind == KindGrenade && apt::property(op, "Targets").array().num > 0;
         // TdHUD normally calls the fade delegate after the authored interval.
         if (kismet_class(op->cls).update_kind == KindTdFade) a.delay = kfloat(op, KFadeTime);
         if (kismet_class(op->cls).update_kind == KindTdAIPlayAnimation && input_index == 0)
@@ -1908,11 +1908,18 @@ const Kismet::Subtitle* Kismet::subtitle() const {
 // sequence with its duration, wrap flag and priority.
 void Kismet::trigger_subtitle(Object* op) {
     auto entries = apt::property(op, "Subtitles");
-    if (!entries.array().num || world_.get_bool(world_.game_engine(), "bSubtitlesRenderingDisabled")) return;
+    auto* engine = world_.game_engine();
+    if (!entries.array().num || !world_.get_bool(engine, "bSubtitlesEnabled") ||
+        world_.get_bool(engine, "bSubtitlesForcedOff")) return;
     const auto* db = world_.game_config();
     const float duration = world_.get_float(op, "Duration");
     const float priority = world_.get_float(op, "Priority");
     const bool wrap = world_.get_bool(op, "bManualWordWrap");
+    // FSubtitleManager::SetSubtitle (00f94eb0) replaces the sequence by ID.
+    if (priority == 0.f || duration <= 0.f) return;
+    subtitles_.erase(std::remove_if(subtitles_.begin(), subtitles_.end(), [&](const Subtitle& cue) {
+        return cue.source == op;
+    }), subtitles_.end());
     if (subtitles_.empty()) subtitle_time_ = 0.f;
     for (int i = 0; i < entries.array().num; ++i) {
         const auto entry = entries.element(i);
@@ -1930,10 +1937,10 @@ void Kismet::trigger_subtitle(Object* op) {
                     text = text.substr(1, text.size() - 2);
             }
         }
-        const float start = entry.field("Time").as<float>(PropKind::Float);
-        const float end = entries.element(i + 1).field("Time").as<float>(PropKind::Float, duration);
+        const float start = std::min(duration, entry.field("Time").as<float>(PropKind::Float));
+        const float end = std::min(duration, entries.element(i + 1).field("Time").as<float>(PropKind::Float, duration));
         if (!text.empty() && end > start)
-            subtitles_.push_back({std::move(text), subtitle_time_ + start, end - start, priority, wrap});
+            subtitles_.push_back({std::move(text), subtitle_time_ + start, end - start, priority, wrap, op});
     }
 }
 
@@ -1943,8 +1950,13 @@ void Kismet::run_native_activated(Object* op, int input_index) {
     const bool vot05 = op->package && op->package->name() == "Chapter1_W1_VoT_05_S";
     const bool vot06 = op->package && op->package->name() == "Chapter1_W1_VoT_06_S";
     const bool standin = tutorial_standin_ && (vot05 || vot06);
-    if (cls == "TdGame.SeqAct_TdCrowdSpawner") {
-        if (input_index == 0 && update_kind(op) == KindCrowd) crowd_start(op);
+    if (update_kind(op) == KindCrowd) {
+        if (input_index == 0) crowd_start(op);
+        else if (input_index == 1 || input_index == 2) {
+            // 00fbef98 runs on activation, before the next latent update.
+            if (input_index == 2) kill_agents(op);
+            kset_bool(op, KbSpawningActive, false);
+        }
         return;
     }
     if (cls == "TdGame.SeqAct_TdTriggerSubtitle") {
@@ -1955,14 +1967,14 @@ void Kismet::run_native_activated(Object* op, int input_index) {
     if (cls == "TdGame.SeqAct_TdMuteAI") {
         // 012591f0 routes untargeted actions to the GameInfo voice manager.
         if (input_index > 1) return;
-        auto targets = apt::property(op, "Targets");
-        if (!targets.array().num) {
+        auto targets = linked_object_values(op, "Target");
+        targets.erase(std::remove(targets.begin(), targets.end(), nullptr), targets.end());
+        if (targets.empty()) {
             Object* game = world_.get_object(world_.world_info(), "Game");
             if (auto* voice = world_.get_object(game, "VoiceOverManager"))
                 world_.event(voice, input_index == 0 ? "Mute" : "UnMute");
         }
-        for (int i = 0; i < targets.array().num; ++i) {
-            auto* target = targets.element(i).object();
+        for (auto* target : targets) {
             if (!world_.is_live(target)) continue;
             auto* ctrl = world_.get_object(target, "myController");
             if (has_class(target, lk_.find_class("TdGame.TdVehicle_Helicopter")))
@@ -1983,6 +1995,11 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         const float a = world_.get_float(op, "ValueA") + kfloat(op, KIncrementAmount);
         const float b = world_.get_float(op, "ValueB");
         world_.set_float(op, "ValueA", a);
+        // 00e0e300 -> 00e1d200 publishes to every A, including read links.
+        for (auto* var : named_variables(op, "A")) {
+            if (!kprop(var, KFloatValue)) var = resolve_named(var);
+            if (var && var->props) float_put(kprop(var, KFloatValue), var->props, a);
+        }
         if (a <= b) fire_output(op, 0);
         if (a > b) fire_output(op, 1);
         if (a == b) fire_output(op, 2);
@@ -3173,7 +3190,8 @@ void Kismet::run_native_activated(Object* op, int input_index) {
     }
 }
 
-void Kismet::run_native_update(Object* op, int input, float dt, bool* finished, bool* produced_output) {
+void Kismet::run_native_update(Object* op, int input, float dt, bool* finished, bool* produced_output,
+                               bool grenade_targeted) {
     *finished = false;
     *produced_output = false;
     if (!op || !op->cls) {
@@ -3398,15 +3416,26 @@ void Kismet::run_native_update(Object* op, int input, float dt, bool* finished, 
     }
     case KindGrenade: {
         // 01258c10 only waits for the first bot's KismetThrowGrenadeState.
-        Object* pawn = apt::property(op, "Targets").element(0).object();
+        const auto targets = apt::property(op, "Targets");
+        Object* pawn = targets.element(0).object();
         Object* ctrl = world_.get_object(pawn, "myController");
+        // A cleared target is still a targeted throw. Only the area path
+        // normally finishes without a pawn (01254ec0, 00e08420).
+        const bool lost = (grenade_targeted || targets.array().num) &&
+            (!world_.is_live(pawn) || (pawn->flags & RF_PendingKill) || kint(pawn, KHealth) <= 0 ||
+             !world_.is_live(ctrl) || (ctrl->flags & RF_PendingKill));
+        const bool aborted = lost || world_.get_bool(op, "bAborted");
         bool throwing = false;
-        if (ctrl && world_.is_live(ctrl)) {
+        if (!aborted && ctrl) {
             world_.event_parms(ctrl, "IsThrowingKismetTriggeredGrenade", {},
                 [&](Function* fn, const uint8_t* p) {
                     if (auto* r = fn->return_prop) throwing = bool_get(r, p + r->offset);
                 });
-            if (!throwing) *produced_output = fire_output(op, 0);
+        }
+        if (!throwing) {
+            world_.set_bool(op, "bAborted", aborted);
+            *produced_output = fire_output(op, aborted && apt::property(op, "OutputLinks").array().num > 1 ? 1 : 0);
+            world_.set_bool(op, "bAborted", false);
         }
         *finished = !throwing;
         break;
@@ -3649,7 +3678,7 @@ void Kismet::tick_sequences(float dt) {
                 continue;
             }
             bool finished = false, produced = false;
-            run_native_update(a.op, a.input, dt, &finished, &produced);
+            run_native_update(a.op, a.input, dt, &finished, &produced, a.grenade_targeted);
             if (!finished && update_kind(a.op) == KindCrowd) a.input = 3; // no pending impulse
             if (finished) {
                 trace("f" + std::to_string(frame_) + " finish " + op_label(a.op));
@@ -3997,7 +4026,8 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
                 if (!(p->prop_flags & CPF_Parm) || (p->prop_flags & CPF_ReturnParm)) continue;
                 if (first && p->pk == PropKind::Object)
                     std::memcpy(parms + p->offset, &pawn, sizeof pawn);
-                else if (p->pk == PropKind::Bool) bool_set(p, parms + p->offset, false);
+                else if (p->pk == PropKind::Bool) // bVehicleTransition, 012323b8
+                    bool_set(p, parms + p->offset, td_heli);
                 first = false;
             }
         });
@@ -4325,6 +4355,47 @@ Object* ai_controller_for(Object* actor) {
 
 }  // namespace
 
+// Script Spawn defaults to PersistentLevel. Keep transient actors and their
+// instanced children in the level that owns the action for VM reclamation.
+void Kismet::own_streamed_actor(Object* op, Object* actor) {
+    if (!actor) return;
+    auto* level = op->outer;
+    while (level && level->is_a(seq_class_)) level = level->outer;
+    if (world_.level_associated(level)) {
+        actor->outer = level;
+        world_.set_object(actor, "Outer", level);
+    }
+}
+
+void Kismet::activate_dummy(Object* op) {
+    call_event(op, "Activated");
+    auto* dummy = world_.get_object(op, "DummyPawn");
+    if (!world_.is_live(dummy)) return;
+    dummy_actions_.insert(op); // Stop leaves a one-second tail after deactivation.
+    world_.set_bool(dummy, "bHidden", true);
+    own_streamed_actor(op, dummy);
+    auto* manager = world_.get_object(dummy, "InvManager");
+    own_streamed_actor(op, manager);
+    own_streamed_actor(op, world_.get_object(dummy, "Weapon"));
+    own_streamed_actor(op, world_.get_object(manager, "InventoryChain"));
+}
+
+void Kismet::release_dummy(Object* op) {
+    auto* dummy = world_.get_object(op, "DummyPawn");
+    if (!dummy) return;
+    auto* manager = world_.get_object(dummy, "InvManager");
+    auto* weapon = world_.get_object(dummy, "Weapon");
+    auto* inventory = world_.get_object(manager, "InventoryChain");
+    if (world_.is_live(dummy)) {
+        world_.event(dummy, "StopWeaponFiring");
+        world_.destroy(dummy);
+    }
+    // Destroyed can already have released some or all of the inventory.
+    for (auto* actor : {weapon, inventory, manager})
+        if (world_.is_live(actor)) world_.destroy(actor);
+    world_.set_object(op, "DummyPawn", nullptr);
+}
+
 // PC 00fbe9f0. Stop preserves the population, so keep tracking stopped
 // actions too until their sequence leaves the world.
 void Kismet::crowd_start(Object* op) {
@@ -4352,6 +4423,7 @@ void Kismet::crowd_start(Object* op) {
         auto& array = *reinterpret_cast<ScriptArray*>(op->props + times->offset);
         array.num = 0;
         array_resize(array, array_count(world_, op, "SpawnLocs"), sizeof(float));
+        std::fill_n(static_cast<float*>(array.data), array.num, 3.4e38f); // 00fbeb64
     }
 }
 
@@ -4437,14 +4509,7 @@ bool Kismet::crowd_update(Object* op, int input, float dt) {
             }, [&](Function* fn, const uint8_t* p) {
                 if (auto* r = fn->return_prop) std::memcpy(&agent, p + r->offset, sizeof agent);
             }) || !world_.is_live(agent)) continue;
-        // Spawn defaults to the persistent level. Streamed agents and their
-        // instanced children must instead be reclaimed with the owning level.
-        auto* level = op->outer;
-        while (level && level->is_a(seq_class_)) level = level->outer;
-        if (world_.level_associated(level)) {
-            agent->outer = level;
-            world_.set_object(agent, "Outer", level);
-        }
+        own_streamed_actor(op, agent);
         const int at = list->num;
         array_resize(*list, at + 1, sizeof(Object*));
         if (list->num <= at) {
@@ -5313,6 +5378,8 @@ void Kismet::populate_variables(Object* op) {
                 bool b = var_bool(v, &ok);
                 if (ok) ints.push_back(b ? 1 : 0);
             } else if (dst->pk == PropKind::Float) {
+                if (!kprop(v, KFloatValue) && op->cls->path() == "Engine.SeqCond_IncrementFloat")
+                    if (auto* named = resolve_named(v)) v = named;
                 if (Property* fv = kprop(v, KFloatValue)) {
                     float f = 0;
                     if (lk_.profile() == GameProfile::MirrorsEdge &&
@@ -6206,6 +6273,8 @@ void Kismet::checkpoint_restore(const CheckpointBytes& data, const CheckpointRes
     if (r.word() != 2) throw std::runtime_error("unsupported Kismet checkpoint version");
     frame_ = int(r.count(INT32_MAX - 1));
     subtitles_.clear();
+    for (auto* op : dummy_actions_) release_dummy(op);
+    dummy_actions_.clear();
     for (auto* op : crowds_) kill_agents(op);
     crowds_.clear();
     if (matinee_) matinee_->checkpoint_clear();
@@ -6241,6 +6310,8 @@ void Kismet::checkpoint_restore(const CheckpointBytes& data, const CheckpointRes
         if (matinee_) matinee_->checkpoint_restore(op && op->is_a(interp_class_) ? op : nullptr, r);
         else if (r.byte()) throw std::runtime_error("Matinee checkpoint without runtime");
         if (op && op->is_a(seq_op_class_)) {
+            if (update_kind(op) == KindGrenade)
+                a.grenade_targeted = apt::property(op, "Targets").array().num > 0;
             if (update_kind(op) == KindCrowd && a.input != 1 && a.input != 2)
                 crowd_start(op);
             if (auto* seq = sequence_of(op)) active_list(seq).push_back(a);
@@ -6303,6 +6374,14 @@ void Kismet::print_summary() const {
 
 
 void Kismet::remove_level(const std::unordered_set<Object*>& removed) {
+    subtitles_.erase(std::remove_if(subtitles_.begin(), subtitles_.end(), [&](const Subtitle& cue) {
+        return removed.count(cue.source);
+    }), subtitles_.end());
+    for (auto it = dummy_actions_.begin(); it != dummy_actions_.end();) {
+        if (!removed.count(*it)) { ++it; continue; }
+        release_dummy(*it);
+        it = dummy_actions_.erase(it);
+    }
     for (auto it = crowds_.begin(); it != crowds_.end();) {
         if (!removed.count(*it)) { ++it; continue; }
         kill_agents(*it);

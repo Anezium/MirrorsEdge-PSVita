@@ -78,6 +78,7 @@ public:
         std::string text;
         float start = 0.f, duration = 0.f, priority = 0.f;
         bool manual_wrap = false;
+        Object* source = nullptr;
     };
     const Subtitle* subtitle() const;
 
@@ -230,6 +231,7 @@ private:
         bool started = false;
         int activated_frame = 0;
         bool move_signalled = false;
+        bool grenade_targeted = false;
     };
 
     void tick_sequences(float dt);
@@ -273,11 +275,16 @@ private:
     friend class Matinee;
     std::vector<Object*> target_objs(Object* op);
     void set_client_camera_fade(Object* controller, Object* op, bool enabled);
-    void run_native_update(Object* op, int input, float dt, bool* finished, bool* produced_output);
+    void run_native_update(Object* op, int input, float dt, bool* finished, bool* produced_output,
+                           bool grenade_targeted = false);
     void deactivate(Object* op);
     void crowd_start(Object* op);
     bool crowd_update(Object* op, int input, float dt);
     void kill_agents(Object* op);
+    void activate_dummy(Object* op);
+    void release_dummy(Object* op);
+    void own_streamed_actor(Object* op, Object* actor);
+    std::unordered_set<Object*> dummy_actions_;
     void trigger_subtitle(Object* op);
     std::vector<Subtitle> subtitles_;
     float subtitle_time_ = 0.f;
