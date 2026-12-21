@@ -473,10 +473,13 @@ struct Cook {
                         is_backdrop_texture(info.material->package->name(),mat.name) ? max_backdrop : max_diffuse;
         auto out = graph::bake(p,[&](Object* tex) { return source(tex,cap); },
                                cap,mesh,first,count,factor,vertex_lit,shaded);
-        if (!out.valid && p.glow >= 0) {
-            // The base colour alone may still fit the UVs of this mesh.
-            ++diagnostics;
-            rule += " diagnostic=unbaked-emission";
+        if (p.glow >= 0 && (!out.valid || (shaded && out.emission == 0))) {
+            // Nothing to add, or the base colour alone may still fit the
+            // UVs of this mesh.
+            if (!out.valid) {
+                ++diagnostics;
+                rule += " diagnostic=unbaked-emission";
+            }
             auto base = p;
             base.glow = -1;
             return lower(info,base,mesh,first,count,shaded,mat,rule);
