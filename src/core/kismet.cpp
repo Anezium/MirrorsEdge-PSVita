@@ -19,7 +19,9 @@
 #include <set>
 #include <tuple>
 
+#include "actor_collision.h"
 #include "audio_runtime.h"
+#include "config.h"
 #include "matinee.h"
 #include "me_training.h"
 #include "movement.h"
@@ -98,9 +100,17 @@ bool uses_retail_cinematic_handler(const Object* op) {
            cls == "Engine.SeqAct_AttachToActor";
 }
 
-bool uses_stock_action_handler(const Object* op) {
+bool me_receiver(const std::string& cls) {
+    return cls == "TdGame.SeqAct_TdInElevator" ||
+           cls == "TdGame.SeqAct_DisableLoadFromLastCheckpoint" ||
+           cls == "TdGame.SeqAct_TdBlockWhileLoading" ||
+           cls == "Engine.SeqAct_SetMaterial" || cls == "Engine.SeqAct_CauseDamage";
+}
+
+bool uses_stock_action_handler(const Object* op, GameProfile profile) {
     if (!op || !op->cls) return false;
     const auto& cls = op->cls->path();
+    if (profile == GameProfile::MirrorsEdge && me_receiver(cls)) return true;
     // TdLookAtPoint uses the active input pin to distinguish registration
     // from release. It must run while bHasImpulse is still set.
     if (cls == "Engine.SeqAct_ActivateLOI" || cls == "Engine.SeqAct_DeactivateLOI" ||
@@ -394,7 +404,9 @@ void kset_object(Object* o, KFieldId field, Object* v) {
 
 // The package name a LevelStreaming object loads.
 std::string level_package_name(Object* level) {
-    return level ? names().str(kname(level, KPackageName)) : std::string();
+    if (!level) return {};
+    const Name n = kname(level, KPackageName);
+    return n.none() ? std::string() : names().str(n);
 }
 
 // The "Levels" array of SeqAct_MultiLevelStreaming is an array of
@@ -422,7 +434,7 @@ std::vector<std::string> combo_level_names(Object* op, KFieldId prop_name) {
                 if (np->pk == PropKind::Name) {
                     Name n;
                     std::memcpy(&n, e + np->offset, sizeof n);
-                    name = names().str(n);
+                    if (!n.none()) name = names().str(n);
                 }
             }
         } else if (inner->pk == PropKind::Object) {
@@ -595,6 +607,10 @@ void Kismet::bind() {
     seq_action_class_ = lk_.find_class("Engine.SequenceAction");
     latent_class_ = lk_.find_class("Engine.SeqAct_Latent");
     interp_class_ = lk_.find_class("Engine.SeqAct_Interp");
+    if (lk_.profile() == GameProfile::MirrorsEdge) {
+        td_used_class_ = lk_.find_class("TdGame.SeqEvent_TdUsed");
+        into_cutscene_class_ = lk_.find_class("TdGame.SeqAct_TdIntoCutscene");
+    }
     touch_class_ = lk_.find_class("Engine.SeqEvent_Touch");
     controller_class_ = lk_.find_class("Engine.Controller");
     death_event_class_ = lk_.find_class("Engine.SeqEvent_Death");
@@ -1123,6 +1139,15 @@ bool Kismet::activate_sequence(Object* seq, Object* entry) {
 
 int Kismet::player_use(Object* pawn, Object* instigator) {
     if (!pawn || !pawn->props || !pawn->cls) return 0;
+    if (td_used_class_) {
+        // Use the controller's cooked GetTriggerUseList ranking and UsedBy
+        // dispatch. ME has no Alice CurrentContextActor.
+        auto* controller = world_.get_object(pawn, "Controller");
+        if (!has_class(controller, lk_.find_class("TdGame.TdPlayerController"))) return 0;
+        const int before = event_activations_;
+        world_.event(controller, "TriggerInteracted");
+        return event_activations_ - before;
+    }
     Object* ctx = nullptr;
     if (Property* cp = kprop(pawn, KCurrentContextActor))
         std::memcpy(&ctx, pawn->props + cp->offset, sizeof ctx);
@@ -1160,6 +1185,34 @@ std::vector<Kismet::ActiveOp>& Kismet::active_list(Object* seq) {
             if (work.seq == seq) work.active = &it->second;
     return it->second;
 }
+
+namespace {
+// Matinee carries hard attachments itself. A standing, blocking pawn instead
+// inherits the displacement of its locked floor, including the forced first sample.
+struct LockedFloor {
+    World& w;
+    Object* pawn = nullptr;
+    Object* base = nullptr;
+    Vec3 start{};
+    explicit LockedFloor(World& world) : w(world) {
+        if (w.linker().profile() != GameProfile::MirrorsEdge || !w.local_player()) return;
+        pawn = w.get_object(w.local_player()->controller(), "Pawn");
+        if (!pawn || !w.get_bool(pawn, "bLockBase") || !w.get_bool(pawn, "bBlockActors")) return;
+        base = w.get_object(pawn, "Base");
+        if (base) start = w.get_vec(base, "Location");
+    }
+    void carry() const {
+        if (!base || !w.is_live(base) || !w.is_live(pawn) || !w.get_bool(pawn, "bLockBase") ||
+            w.get_object(pawn, "Base") != base) return;
+        const Vec3 end = w.get_vec(base, "Location");
+        if (start.x == end.x && start.y == end.y && start.z == end.z) return;
+        const Vec3 pos = w.get_vec(pawn, "Location");
+        w.set_vec(pawn, "Location", {end.x + (pos.x - start.x), end.y + (pos.y - start.y),
+                                     end.z + (pos.z - start.z)});
+        actor_refresh_collision_components(pawn);
+    }
+};
+}  // namespace
 
 bool Kismet::activate_input(Object* op, int input_index) {
     if (!op || !op->props) return false;
@@ -1208,7 +1261,9 @@ bool Kismet::activate_input(Object* op, int input_index) {
             kset_bool(op, KbActive, false);
             return true;
         }
+        LockedFloor floor(world_);
         matinee_->activate(op, input_index);
+        floor.carry();
         if (matinee_->wants_update(op) && seq) {
             bool listed = false;
             auto& list = active_list(seq);
@@ -1307,9 +1362,25 @@ bool Kismet::activate_input(Object* op, int input_index) {
         if (ok) trace("f" + std::to_string(frame_) + (enabled ? " cinematic on" : " cinematic off"));
         else stop(op, "AlicePlayerController.SetCinematicMode failed");
     }
+    // 01259da0 runs before the cooked Activated reads Moves[93].
+    if (into_cutscene_class_ && op->cls == into_cutscene_class_) {
+        auto destinations = linked_object_values(op, "Destination");
+        auto targets = target_objs(op);
+        Object* destination = destinations.empty() ? nullptr : destinations.front();
+        Object* pawn = targets.empty() ? nullptr : targets.front();
+        if (!has_class(pawn, lk_.find_class("TdGame.TdPlayerPawn")) || !world_.is_live(pawn)) pawn = nullptr;
+        if (!has_class(destination, world_.actor_class()) || !world_.is_live(destination)) destination = nullptr;
+        world_.set_object(op, "DestinationActor", destination);
+        world_.set_object(op, "PlayerPawn", pawn);
+        if (!destination || !pawn) {
+            if (input) bool_put(n_.il_impulse, input, false);
+            kset_bool(op, KbActive, false);
+            return false;
+        }
+    }
     const bool scripted = !bink && script_override(op, "Activated");
     if (scripted) call_event(op, "Activated");
-    if (!bink && uses_stock_action_handler(op)) dispatch_action_handlers(op);
+    if (!bink && uses_stock_action_handler(op, lk_.profile())) dispatch_action_handlers(op);
     else if (!scripted) run_native_activated(op, input_index);
     if (uint8_t* in = input_link(op, input_index)) bool_put(n_.il_impulse, in, false);
 
@@ -1389,6 +1460,10 @@ void Kismet::dispatch_action_handlers(Object* op) {
     const bool switch_land = op->cls->path() == "AliceGame.SeqAct_SwitchLand";
     const bool retail = switch_land || uses_retail_cinematic_handler(op);
     const auto& cls = op->cls->path();
+    if (targets.empty() && lk_.profile() == GameProfile::MirrorsEdge && me_receiver(cls)) {
+        targets = target_objs(op);
+        if (targets.empty()) targets = linked_object_values(op, "Player");
+    }
     if (targets.empty() && ((!retail && cls == "Engine.SeqAct_Teleport") ||
                             cls == "TdGame.SeqAct_TdAiInitiateAttack" ||
                             cls == "TdGame.SeqAct_TdGiveFullReactionEnergy" ||
@@ -1447,8 +1522,15 @@ void Kismet::dispatch_action_handlers(Object* op) {
             trace("f" + std::to_string(frame_) + " handler " + handler_name + " " + receiver->path());
         if (!world_.event_parms(receiver, handler_name.c_str(), [&](Function*, uint8_t* parms) {
                 std::memcpy(parms + action->offset, &op, sizeof op);
-            }))
+            })) {
             stop(op, handler_name + " failed on " + receiver->path());
+        } else if (cls == "TdGame.SeqAct_TdInElevator" && world_.get_bool(receiver, "bLockBase")) {
+            if (auto* floor = world_.get_object(receiver, "Base")) {
+                const auto p = world_.get_vec(receiver, "Location");
+                const auto b = world_.get_vec(floor, "Location");
+                world_.set_vec(receiver, "RelativeLocation", {p.x - b.x, p.y - b.y, p.z - b.z});
+            }
+        }
     }
 }
 
@@ -1762,6 +1844,43 @@ void Kismet::run_native_activated(Object* op, int input_index) {
     const bool vot05 = op->package && op->package->name() == "Chapter1_W1_VoT_05_S";
     const bool vot06 = op->package && op->package->name() == "Chapter1_W1_VoT_06_S";
     const bool standin = tutorial_standin_ && (vot05 || vot06);
+    if (cls == "TdGame.SeqCond_TdCaseLanguage") {
+        // The PC config overlay retains the selected translation's extension.
+        const auto* db = world_.game_config();
+        const auto* file = db ? db->localization_file("TdGame") : nullptr;
+        const auto lang = file ? NameTable::lower(file->name.substr(file->name.rfind('.') + 1)) : "int";
+        kset_bool(op, KbAutoActivateOutputLinks, false);
+        fire_output(op, lang == "int" ? 0 : lang == "fra" ? 1 : 2);
+        return;
+    }
+    if (lk_.profile() == GameProfile::MirrorsEdge && cls == "Engine.SeqAct_SetMatInstScalarParam") {
+        // 00e07130 dispatches to the MIC. Keep the existing instance and its overrides.
+        Object* mic = world_.get_object(op, "MatInst");
+        if (has_class(mic, lk_.find_class("Engine.MaterialInstanceConstant")))
+            world_.event_parms(mic, "SetScalarParameterValue", [&](Function* fn, uint8_t* p) {
+                Name name = world_.get_name(op, "ParamName");
+                if (auto* field = prop_of(fn, "ParameterName")) std::memcpy(p + field->offset, &name, sizeof name);
+                float_put(prop_of(fn, "Value"), p, world_.get_float(op, "ScalarValue"));
+            }, {}, true);
+        return;
+    }
+    if (cls == "TdGame.SeqAct_TdCameraFOV") {
+        auto targets = linked_object_values(op, "Target");
+        Object* pawn = targets.empty() ? nullptr : targets.front();
+        // 0125a16c casts to TdPlayerController before reading myPawn (+624).
+        if (has_class(pawn, lk_.find_class("TdGame.TdPlayerController")))
+            pawn = world_.get_object(pawn, "myPawn");
+        if (!has_class(pawn, lk_.find_class("TdGame.TdPlayerPawn")) || !world_.is_live(pawn)) pawn = nullptr;
+        world_.set_object(op, "PlayerPawn", pawn);
+        if (pawn && input_index == 0) {
+            const float fov = world_.get_float(op, "NewFOV");
+            world_.event_parms(pawn, "SetFOV", [&](Function* fn, uint8_t* p) {
+                float_put(prop_of(fn, "NewFOV"), p, fov);
+                float_put(prop_of(fn, "Rate"), p, std::max(1.f, 2.f * std::abs(90.f - fov)));
+            });
+        }
+        return;
+    }
     if (cls == "AliceGame.SeqCond_IsPlayTest") {
         activate_named_output_link(op, "False");
         return;
@@ -3085,7 +3204,9 @@ void Kismet::run_native_update(Object* op, int input, float dt, bool* finished, 
         bool done;
         {
             perf::Zone z(perf::kMatinee);
+            LockedFloor floor(world_);
             done = matinee_->update(op, dt);
+            floor.carry();
         }
         *finished = done;
         break;
@@ -3190,11 +3311,39 @@ bool Kismet::call_update(Object* op, float dt, bool* returned_true) {
 // ---------------------------------------------------------------------------
 // Per-tick update
 // ---------------------------------------------------------------------------
+void Kismet::flush_level_streaming() {
+    // Publishing or unloading a level can invalidate the current sequence walk.
+    // Finish that walk first, without spending another simulation frame.
+    if (flushing_) return;
+    if (ticking_) { flush_requested_ = true; return; }
+    flush_requested_ = false;
+    auto* stream = streaming_instance();
+    if (!stream) return;
+    struct Reset { bool& flag; ~Reset() { flag = false; } } reset{flushing_};
+    flushing_ = true;
+    stream->tick(world_.frame());
+    stream->flush_checkpoint();
+    stream->tick(world_.frame());
+}
+
 void Kismet::tick(float dt) {
     if (tutorial_standin_) tick_gfx();
     if (!initialized_) return;
     const uint64_t find0 = perf::rows[perf::kFindProp].calls;
     const uint64_t name0 = perf::rows[perf::kNameMake].calls;
+    {
+        struct Restore { bool& flag; bool prior; ~Restore() { flag = prior; } } restore{ticking_, ticking_};
+        ticking_ = true;
+        tick_sequences(dt);
+    }
+    if (flush_requested_) flush_level_streaming();
+    if (perf::on) {
+        perf::rows[perf::kKismetFind].calls += perf::rows[perf::kFindProp].calls - find0;
+        perf::rows[perf::kKismetName].calls += perf::rows[perf::kNameMake].calls - name0;
+    }
+}
+
+void Kismet::tick_sequences(float dt) {
     ++frame_;
     for (size_t i = 0; i < delayed_inputs_.size();) {
         auto& pending = delayed_inputs_[i];
@@ -3280,6 +3429,24 @@ void Kismet::tick(float dt) {
                     kset_bool(a.op, KbDelayActive, true);
                 }
             }
+            if (td_used_class_ && a.op->cls == td_used_class_) {
+                // 01254e00: only the move script pulses links. StopMove clears bInteract.
+                if (world_.get_bool(a.op, "bInteract")) { ++i; continue; }
+                deactivate(a.op);
+                list.erase(list.begin() + long(i));
+                continue;
+            }
+            if (into_cutscene_class_ && a.op->cls == into_cutscene_class_) {
+                bool keep = false;
+                const bool aborted = world_.get_bool(a.op, "bAborted");
+                if (!aborted && call_update(a.op, dt, &keep) && keep) { ++i; continue; }
+                // 00e08420 selects one output unless an explicit callback already did.
+                if (!a.move_signalled) fire_output(a.op, aborted ? 1 : 0);
+                world_.set_bool(a.op, "bAborted", false);
+                deactivate(a.op);
+                list.erase(list.begin() + long(i));
+                continue;
+            }
             if (a.op->cls == checkpoint_class_ && script_override(a.op, "Update")) {
                 // SeqAct_Latent.Update returns true to keep waiting;
                 // USeqAct_Latent::UpdateOp completes when it returns false.
@@ -3314,9 +3481,16 @@ void Kismet::tick(float dt) {
             ++i;
         }
     }
-    if (perf::on) {
-        perf::rows[perf::kKismetFind].calls += perf::rows[perf::kFindProp].calls - find0;
-        perf::rows[perf::kKismetName].calls += perf::rows[perf::kNameMake].calls - name0;
+}
+
+void Kismet::signal_scripted_move(Object* op, int output) {
+    auto found = active_ops_.find(sequence_of(op));
+    if (found == active_ops_.end()) return;
+    for (auto& action : found->second) {
+        if (action.op != op || action.move_signalled) continue;
+        action.move_signalled = true;
+        fire_output(op, output);
+        return;
     }
 }
 
@@ -4089,7 +4263,7 @@ bool Kismet::activate_event(Object* ev, Object* originator, Object* instigator,
     if (!ev->is_a(seq_event_class_)) return false;
     const bool registered = kbool(ev, KbRegistered);
     if (!registered) return false;
-    if (ev->cls && ev->cls->path() == "Engine.SeqEvent_Used" &&
+    if (ev->cls && (ev->cls == td_used_class_ || ev->cls->path() == "Engine.SeqEvent_Used") &&
         !used_check(ev, originator, instigator, true))
         return false;
     if (Property* bEnable = kprop(ev, KbEnabled))
@@ -4110,6 +4284,8 @@ bool Kismet::check_activate(Object* ev, Object* originator, Object* instigator,
     if (!ev || !ev->props || !ev->is_a(seq_event_class_) || !originator ||
         !world_.begun_play() || (ev->flags & RF_PendingKill)) return false;
 
+    if (td_used_class_ && ev->cls == td_used_class_ && !used_check(ev, originator, instigator, true))
+        return false;
     const uint8_t net_mode = world_.get_byte(world_.world_info(), "NetMode");
     if (world_.get_bool(ev, "bClientSideOnly") ? net_mode == 1 : net_mode == 3)
         return false;  // NM_DedicatedServer, NM_Client
@@ -4156,6 +4332,24 @@ bool Kismet::deliver_event(Object* ev, Object* originator, Object* instigator,
     for (Object* seq = sequence_of(ev); seq; seq = kobject(seq, KParentSequence))
         if (!kbool(seq, KbActive)) kset_bool(seq, KbActive, true);
 
+    if (td_used_class_ && ev->cls == td_used_class_) {
+        // 01258f60. NotifyActivateUsed clears the initial impulses and claims
+        // the event only if TdMove_Interact can start. Do not emit Finished.
+        publish_variables(ev);
+        if (!world_.event_parms(instigator, "NotifyActivateUsed", [&](Function* fn, uint8_t* p) {
+            if (auto* arg = prop_of(fn, "InOriginator")) put_object(p + arg->offset, originator);
+            if (auto* arg = prop_of(fn, "UsedEvent")) put_object(p + arg->offset, ev);
+        })) return false;
+        if (world_.get_bool(ev, "bInteract")) {
+            kset_bool(ev, KbActive, true);
+            ActiveOp action;
+            action.op = ev;
+            action.activated_frame = frame_;
+            active_list(sequence_of(ev)).push_back(action);
+        }
+        return true;
+    }
+
     Property* op = kprop(ev, KOutputLinks);
     int count = 0;
     if (op && op->pk == PropKind::Array)
@@ -4191,15 +4385,35 @@ bool Kismet::deliver_event(Object* ev, Object* originator, Object* instigator,
     return true;
 }
 
+static Object* touch_instigator(World& w, Object* ev, Object* actor) {
+    // Cast at 00e09a60 resolves Engine.Projectile (literal 01c23a72).
+    if (w.get_bool(ev, "bUseInstigator") && has_class(actor, w.linker().find_class("Engine.Projectile"))) {
+        if (auto* owner = w.get_object(actor, "Instigator")) return owner;
+    }
+    return actor;
+}
+
 bool Kismet::touch_check(Object* ev, Object* originator, Object* instigator, bool begin,
                          bool test) {
     if (!ev || !ev->props || !touch_class_ || !ev->is_a(touch_class_)) return false;
-    if (kbool(ev, KbPlayerOnly) && !actor_is_player_owned(world_, instigator)) {
+    const bool me = lk_.profile() == GameProfile::MirrorsEdge;
+    if (me) {
+        // 00e082b5 gates both directions, including test-only queries.
+        if (!kbool(ev, KbEnabled)) return false;
+        instigator = touch_instigator(world_, ev, instigator);
+        int32_t stride = 0;
+        auto* list = object_array_field(ev, "TouchedList", nullptr, &stride);
+        const bool inside = object_array_contains(list, stride, instigator);
+        if (!instigator || inside == begin) return false;
+        if (begin && !kbool(ev, KbAllowDeadPawns) && instigator->is_a(world_.pawn_class()) &&
+            int_at(kprop(instigator, KHealth), instigator->props) <= 0) return false;
+    }
+    if (!me && kbool(ev, KbPlayerOnly) && !actor_is_player_owned(world_, instigator)) {
         trace("f" + std::to_string(frame_) + " touch " + op_label(ev) +
               " rejected: instigator is not player-owned");
         return false;
     }
-    if (!kbool(ev, KbAllowDeadPawns) && instigator) {
+    if (!me && !kbool(ev, KbAllowDeadPawns) && instigator) {
         Property* hp = kprop(instigator, KHealth);
         if (hp && hp->pk == PropKind::Float) {
             float health = 0.f;
@@ -4242,6 +4456,31 @@ bool Kismet::touch_check(Object* ev, Object* originator, Object* instigator, boo
     for (Object* cls : ignored)
         if (instigator && cls->kind == ObjKind::Class && instigator->is_a(static_cast<Class*>(cls)))
             return false;
+    if (me) {
+        // 00e0aae0 temporarily clears player-only and ActivationTime for the
+        // exit gate. Restore both before dispatch, including on a test query.
+        const bool player_only = kbool(ev, KbPlayerOnly);
+        const float last = kfloat(ev, KActivationTime);
+        if (!begin) {
+            kset_bool(ev, KbPlayerOnly, false);
+            float_put(kprop(ev, KActivationTime), ev->props, 0.f);
+        }
+        const bool accepted = check_activate(ev, originator, instigator, nullptr, true);
+        if (!begin) {
+            kset_bool(ev, KbPlayerOnly, player_only);
+            float_put(kprop(ev, KActivationTime), ev->props, last);
+        }
+        if (!accepted || test) return accepted;
+        // Both PC touch classes dispatch the five-argument ActivateEvent
+        // (+18c). The separate TdTouch +198 slot calling ShouldActivate
+        // is not on this path, even for an initial stationary overlap.
+        const std::vector<int> links{begin ? 0 : 1};
+        if (!deliver_event(ev, originator, instigator, &links)) return false;
+        if (begin) object_array_add_unique(ev, "TouchedList", instigator);
+        else object_array_remove(ev, "TouchedList", instigator);
+        ++touch_activations_;
+        return true;
+    }
     Object* activator = kbool(ev, KbUseInstigator) ? instigator : originator;
     const std::vector<int> indices = {begin ? 0 : 1};
     const bool fired = activate_event(ev, activator, instigator, &indices, test);
@@ -4253,7 +4492,14 @@ bool Kismet::touch_check(Object* ev, Object* originator, Object* instigator, boo
 // touch ones; InteractDistance comes from the originator (or the pawn) and
 // bAimToInteract requires the originator to be in front of the instigator.
 bool Kismet::used_check(Object* ev, Object* originator, Object* instigator, bool test) {
-    if (!ev || !ev->props || !ev->cls || ev->cls->path() != "Engine.SeqEvent_Used") return false;
+    if (!ev || !ev->props || !ev->cls) return false;
+    if (ev->cls == td_used_class_) {
+        // Moves[39] is shared by all buttons. Another NotifyActivateUsed would
+        // overwrite the active move's trigger even when CanDoMove rejects it.
+        if (!kbool(ev, KbEnabled) || !originator || !has_class(instigator, lk_.find_class("TdGame.TdPawn")) ||
+            world_.get_bool(ev, "bInteract") || kbool(ev, KbActive) ||
+            world_.get_byte(instigator, "MovementState") == 39) return false;
+    } else if (ev->cls->path() != "Engine.SeqEvent_Used") return false;
     auto class_list = [&](KFieldId prop_name, std::vector<Object*>* out) {
         Property* p = kprop(ev, prop_name);
         if (!p || p->pk != PropKind::Array) return;
@@ -4686,9 +4932,14 @@ void Kismet::populate_variables(Object* op) {
         std::vector<float> floats;
         std::vector<std::string> strings;
         const bool handler_targets =
-            pn == names().make("Targets") && uses_stock_action_handler(op);
+            pn == names().make("Targets") && uses_stock_action_handler(op, lk_.profile());
         Class* player_variable = handler_targets ? lk_.find_class("Engine.SeqVar_Player") : nullptr;
-        for (Object* v : link_objects(op, i)) {
+        const auto variables = link_objects(op, i);
+        // An unwired connector may have an explicit Targets array. A wired
+        // variable resolving to None, on the other hand, must clear stale targets.
+        if (handler_targets && variables.empty() && lk_.profile() == GameProfile::MirrorsEdge &&
+            me_receiver(op->cls->path())) continue;
+        for (Object* v : variables) {
             if (dst->pk == PropKind::Array) {
                 if (v && v->is_a(player_variable)) {
                     // The native variable link enumerates controllers, unlike
@@ -5122,6 +5373,12 @@ void n_FindEventsOfClass(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (r) put_bool(r, !found.empty());
 }
 
+template<int Output>
+void n_SignalScriptedMove(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    K(vm, f).signal_scripted_move(self, Output);
+}
+
 void n_CheckActivate(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Object* originator = vm.get_object(f);
     Object* instigator = vm.get_object(f);
@@ -5161,7 +5418,19 @@ void n_CheckTouchActivate(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     bool test = vm.get_bool(f);
     if (!vm.last_parm_given()) test = false;
     vm.finish(f);
-    bool ok = K(vm, f).touch_check(self, originator, instigator, true, test);
+    auto& k = K(vm, f);
+    // Script may ask about actors outside the collision pass. Engine contact
+    // notifications already have their overlap established by actor_collision.
+    if (vm.linker().profile() == GameProfile::MirrorsEdge && self &&
+        vm.world->get_bool(self, "bForceOverlapping")) {
+        auto* actor = touch_instigator(*vm.world, self, instigator);
+        if (!actor || !originator ||
+            !shapes_overlap(actor_shape(*vm.world, actor), actor_shape(*vm.world, originator))) {
+            if (r) put_bool(r, false);
+            return;
+        }
+    }
+    bool ok = k.touch_check(self, originator, instigator, true, test);
     if (r) put_bool(r, ok);
 }
 
@@ -5325,6 +5594,8 @@ void Kismet::register_natives() {
     // function is the C++ event scan, so the registered native replaces the
     // script body (as the audio shim does for SeqAct_PlaySound.Activated).
     if (lk_.profile() == GameProfile::MirrorsEdge) {
+        vm_.register_native("TdGame.SeqAct_TdIntoCutscene.AbortScriptedMove", n_SignalScriptedMove<1>);
+        vm_.register_native("TdGame.SeqAct_TdIntoCutscene.FinishScriptedMove", n_SignalScriptedMove<0>);
         vm_.register_native("TdGame.SeqAct_TdActorFactory.EveryoneDied", n_TdEveryoneDied);
         return;
     }

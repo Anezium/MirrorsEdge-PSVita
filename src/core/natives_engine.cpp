@@ -2522,11 +2522,47 @@ void n_GetHobbyHorse(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (r) put_object(r, result);
 }
 
-// UPlayerController::ClientFlushLevelStreaming (SUB_82577330): flushes the
-// client's pending streaming requests. There is no level streaming here.
+// GOG 011a95a0 -> 012b0940. False skips Interacted, not StartInteract.
+void n_OkToInteract(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.finish(f);
+    if (r) put_bool(r, false);
+}
+
+// 011c32e0 tests bit 7 and bits 1/2 or a clear bit 0 at descriptor +60.
+// Reflected bools need not share the retail x86 storage layout.
+void n_IsLoadingLevel(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.finish(f);
+    auto& w = W(vm, f);
+    bool loading = false;
+    if (auto* levels = object_array(w.world_info(), "StreamingLevels")) {
+        for (int i = 0; i < levels->num && !loading; ++i) {
+            auto* d = object_array_at(*levels, i);
+            loading = d && w.get_bool(d, "bShouldBeLoaded") &&
+                (w.get_bool(d, "bHasLoadRequestPending") || w.get_bool(d, "bHasUnloadRequestPending") ||
+                 !w.get_bool(d, "bIsVisible"));
+        }
+    }
+    if (auto* stream = streaming_instance(); stream && !loading) {
+        const auto& state = stream->state();
+        for (const auto& level : state.levels()) {
+            if (!level.failed && (level.pending || (state.wants_loaded(level.name) && !level.loaded) ||
+                                  (state.wants_visible(level.name) && !level.visible))) {
+                loading = true;
+                break;
+            }
+        }
+    }
+    if (r) put_bool(r, loading);
+}
+
+// GOG 00adf770. Only the owner thread publishes streaming changes.
 void n_ClientFlushLevelStreaming(Vm& vm, Frame& f, Object*, uint8_t* r) {
     vm.finish(f);
     (void)r;
+    if (vm.linker().profile() == GameProfile::MirrorsEdge) {
+        if (auto* k = W(vm, f).kismet()) k->flush_level_streaming();
+        return;
+    }
     log_once(vm, "Engine.PlayerController.ClientFlushLevelStreaming",
              "level streaming is implemented (streaming.cpp) with synchronous loads; this "
              "per-client flush call has nothing to flush");
@@ -7590,6 +7626,8 @@ void register_checkpoint_natives(Vm& vm) {
 void register_engine_actor_natives(Vm& vm, World& world) {
     const bool pc = vm.linker().profile() == GameProfile::MirrorsEdge;
     if (pc) {
+        vm.register_native("TdGame.TdPawn.OkToInteract", n_OkToInteract);
+        vm.register_native("TdGame.TdPlayerController.IsLoadingLevel", n_IsLoadingLevel);
         vm.register_native("Engine.Input.ResetInput", n_ResetInput);
         vm.register_native("Engine.UIRoot.GetCurrentUIController", n_GetCurrentUIController);
         vm.register_native("Engine.KActor.ResolveRBState", n_ResolveRBState);

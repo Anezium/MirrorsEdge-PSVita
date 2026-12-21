@@ -2,19 +2,23 @@
 // possessed bots and the helicopter, and ticking the world must stay free of
 // VM errors and missing natives. The test is gated on ME_SP01_DATA/STAGE like
 // the other SP01 receipts; without retail data it passes vacuously.
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
-#include <functional>
 #include <cstring>
+#include <filesystem>
+#include <functional>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
+#include "core/actor_collision.h"
 #include "core/animtree.h"
 #include "core/kismet.h"
 #include "core/me_ai.h"
 #include "core/me_bot_motion.h"
 #include "core/me_navigation.h"
+#include "core/me_placement.h"
 #include "core/me_ragdoll.h"
 #include "core/me_sp01.h"
 #include "core/movement.h"
@@ -1390,4 +1394,601 @@ TEST(me_sp01_bot_damage_death_and_player_regen) {
     for (const auto& miss : rt.vm->missing_natives()) std::printf("    missing-native %s\n", miss.c_str());
     CHECK(w.event_errors().empty());
     CHECK(rt.vm->missing_natives().empty());
+}
+
+namespace {
+struct FlightStage {
+    std::filesystem::path root = std::filesystem::temp_directory_path() /
+        ("me-flight-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    FlightStage() {
+        if (!std::filesystem::create_directory(root)) throw std::runtime_error("Flight stage exists");
+    }
+    ~FlightStage() {
+        std::error_code error;
+        std::filesystem::remove_all(root, error);
+    }
+};
+
+Object* flight_export(World& world, const char* package, int id) {
+    for (auto* o : world.linker().objects())
+        if (o && o->export_index + 1 == id && o->package && o->package->name() == package)
+            return o;
+    throw std::runtime_error(std::string(package) + " #" + std::to_string(id));
+}
+
+bool flight_bool(World& w, Object* o, const char* function) {
+    bool result = false;
+    CHECK(w.event_parms(o, function, {}, [&](Function* fn, const uint8_t* p) {
+        CHECK(fn->return_prop);
+        result = bool_get(fn->return_prop, p + fn->return_prop->offset);
+    }, true));
+    return result;
+}
+
+bool impulse(Object* op, int pin) {
+    return apt::property(op, "OutputLinks").element(pin).field("bHasImpulse").flag();
+}
+
+void flight_int(Object* obj, const char* field, int32_t value) {
+    auto slot = apt::property(obj, field);
+    if (!slot.property || slot.property->pk != PropKind::Int) throw std::runtime_error(field);
+    std::memcpy(obj->props + slot.property->offset, &value, sizeof value);
+}
+
+void flight_pin(Object* op, int pin, const char* name, bool value) {
+    auto field = apt::property(op, "OutputLinks").element(pin).field(name);
+    if (!field.property || !field.data) throw std::runtime_error(name);
+    bool_set(field.property, const_cast<uint8_t*>(field.data), value);
+}
+
+void flight_world(int zone, const std::function<void(sp01::Session&, const GameStartup&)>& test) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    if (!data || !plain) return;
+    const auto& levels = campaign::chapter_for_map("Escape_p")->zones.at(zone);
+    FlightStage stage;
+    const auto dir = stage.root / "zone0";
+    if (!std::filesystem::create_directories(dir)) throw std::runtime_error("Flight stage exists");
+    {
+        MeRuntime cooker;
+        sp01::boot(cooker, data, plain, levels, "INT");
+        World world(cooker.linker, *cooker.vm);
+        instance_me_meshes(world);
+        std::string why;
+        if (!world.adopt_levels(levels, &why)) throw std::runtime_error(why);
+        campaign::prepare_collision_cook(world);
+        LevelCollisionSourceHashes hashes;
+        for (const auto& level : levels) {
+            LevelCollisionIdentity id;
+            CollisionGeometry mesh, brushes;
+            if (!level_collision_identity(cooker.linker, level, "", &id, &why, &hashes, 3) ||
+                !mesh.cook_level_instanced((dir / (level + ".alc")).string(), cooker.linker, level,
+                                           id.key, id.sources, &why) ||
+                !brushes.build_me_volumes(cooker.linker, level, &why))
+                throw std::runtime_error(level + ": " + why);
+            if (!brushes.triangle_count()) continue;
+            me_volume_key(id.key);
+            if (!brushes.save_level_instanced((dir / (level + ".volumes.alc")).string(),
+                                              cooker.linker, id.key, id.sources, &why))
+                throw std::runtime_error(level + ": " + why);
+        }
+    }
+    MeRuntime rt;
+    sp01::boot(rt, data, plain, levels, "INT");
+    sp01::Session session(rt);
+    session.prepare(levels, stage.root.string());
+    auto& w = session.scene.world;
+    const auto game = session.start();
+    if (!game.error.empty()) throw std::runtime_error(game.error);
+    // Isolate each operation from the queued Start or Office checkpoint graph.
+    for (auto* event : w.kismet()->events()) {
+        if (apt::type_name(event) != "SeqEvt_TdCheckpointLoaded") continue;
+        auto outputs = apt::property(event, "OutputLinks");
+        for (int i = 0; i < outputs.array().num; ++i) flight_pin(event, i, "bHasImpulse", false);
+    }
+    test(session, game);
+    for (const auto& e : w.event_errors()) std::printf("    error %s\n", e.first.c_str());
+    for (const auto& n : w.vm().missing_natives()) std::printf("    missing %s\n", n.c_str());
+    CHECK(w.event_errors().empty());
+    CHECK(w.vm().missing_natives().empty());
+}
+}  // namespace
+
+TEST(me_sp01_kismet_ai_edge_stationary_touch) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_SP01_STAGE");
+    if (!data || !stage) return;
+    const std::string root(stage);
+    const auto levels = sp01::read_levels(root + "/zone0.levels");
+    MeRuntime rt;
+    sp01::boot(rt, data, root + "/plain", levels, "FRA");
+    sp01::Session session(rt);
+    session.prepare(levels, root);
+    auto game = session.start();
+    if (!game.error.empty()) throw std::runtime_error(game.error);
+    auto& w = session.scene.world;
+    auto& k = *w.kismet();
+    auto* touch = flight_export(w, "Edge_LookAt", 66);
+    auto* volume = w.get_object(touch, "Originator");
+    CHECK(touch->cls == w.linker().find_class("TdGame.SeqEvent_TdTouch"));
+    CHECK(volume == flight_export(w, "Edge_LookAt", 81));
+    w.set_float(touch, "ReTriggerDelay", 0);
+    w.set_float(game.pawn, "VelocityMagnitude", 0);
+    w.set_vec(game.pawn, "Velocity", {});
+    w.set_vec(game.pawn, "Location", actor_shape(w, volume).location);
+    CHECK(shapes_overlap(actor_shape(w, game.pawn), actor_shape(w, volume)));
+    k.notify_touch(volume, game.pawn, true);
+    CHECK(impulse(touch, 0));
+    CHECK(apt::property(touch, "TouchedList").element(0).object() == game.pawn);
+    k.notify_touch(volume, game.pawn, false);
+    CHECK(impulse(touch, 1));
+    CHECK_EQ(apt::property(touch, "TouchedList").array().num, 0);
+    CHECK(w.event_errors().empty());
+    CHECK(rt.vm->missing_natives().empty());
+}
+
+TEST(me_sp01_kismet_ai_flight_intro) {
+    flight_world(0, [](sp01::Session& session, const GameStartup& game) {
+        auto& w = session.scene.world;
+        auto& k = *w.kismet();
+        auto bridge = [&](int id) { return flight_export(w, "Escape_Intro-Off_Spt", id); };
+        auto intro = [&](int id) { return flight_export(w, "Escape_Intro_Spt", id); };
+        auto persistent = [&](int id) { return flight_export(w, "Escape_p", id); };
+        auto* pc = game.player_controller;
+        auto* pawn = game.pawn;
+        auto* disable = persistent(1433);
+        CHECK(k.activate_input(disable, 0));
+        CHECK(w.get_bool(pc, "bDisableLoadFromLastCheckpoint"));
+        CHECK(k.activate_input(persistent(1425), 0));
+        CHECK(!w.get_bool(pc, "bDisableLoadFromLastCheckpoint"));
+        w.set_bool(disable, "bCallHandler", false);
+        CHECK(k.activate_input(disable, 0));
+        CHECK(!w.get_bool(pc, "bDisableLoadFromLastCheckpoint"));
+
+        auto* language = bridge(2723);
+        const auto* original = w.game_config();
+        ConfigDb synthetic;
+        synthetic.files.emplace_back();
+        synthetic.files.back().stem = "TdGame";
+        int expected = 0;
+        for (const char* locale : {"int", "FRA", "deu"}) {
+            synthetic.files.back().name = std::string("TdGame.") + locale;
+            w.set_game_config(synthetic);
+            CHECK(k.activate_input(language, 0));
+            for (int i = 0; i != 3; ++i) {
+                CHECK(impulse(language, i) == (i == expected));
+                flight_pin(language, i, "bHasImpulse", false);
+            }
+            flight_pin(language, expected, "bDisabled", true);
+            CHECK(k.activate_input(language, 0));
+            CHECK(!impulse(language, expected));
+            flight_pin(language, expected++, "bDisabled", false);
+        }
+        w.set_game_config(*original);
+        CHECK(k.activate_input(bridge(2710), 0));
+        auto* mesh = w.get_object(bridge(1094), "StaticMeshComponent");
+        CHECK(apt::property(mesh, "Materials").element(4).object() == bridge(1641));
+        auto light = [&](int id, int mic, const char* parameter, float value) {
+            CHECK(k.activate_input(bridge(id), 0));
+            auto rows = apt::property(bridge(mic), "ScalarParameterValues");
+            int matches = 0;
+            for (int i = 0; i < rows.array().num; ++i) {
+                auto row = rows.element(i);
+                if (row.field("ParameterName").as<Name>(PropKind::Name) != names().make(parameter)) continue;
+                CHECK_NEAR(row.field("ParameterValue").as<float>(PropKind::Float), value, .001f);
+                ++matches;
+            }
+            CHECK_EQ(matches, 1);
+        };
+        light(2713, 1644, "LightUp", 1);
+        light(2711, 1644, "LightUp", 0);
+        light(2714, 1645, "LightSingle", 1);
+        light(2712, 1645, "LightSingle", 0);
+
+        // A visibility request is sufficient to exercise the owner-thread flush
+        // without unloading any of this test's object references.
+        auto& stream = *session.streaming;
+        CHECK(!flight_bool(w, pc, "IsLoadingLevel"));
+        CHECK(stream.release_request("Escape_Intro_Aud"));
+        CHECK(stream.request("Escape_Intro_Aud", false));
+        stream.tick(w.frame());
+        CHECK(!stream.level_visible("Escape_Intro_Aud"));
+        CHECK(flight_bool(w, pc, "IsLoadingLevel"));
+        CHECK(stream.request("Escape_Intro_Aud", true));
+        CHECK(k.activate_input(bridge(2698), 0));
+        const int frame = k.frame();
+        CHECK(k.activate_input(persistent(1464), 0));
+        CHECK_EQ(k.frame(), frame);
+        CHECK(!impulse(bridge(2698), 0));
+        CHECK(stream.level_visible("Escape_Intro_Aud"));
+        CHECK(!flight_bool(w, pc, "IsLoadingLevel"));
+
+        // Only the first combo has a usable descriptor. None must never
+        // become a literal package request, including in the latent update.
+        auto* multi = w.new_subobject(w.linker().find_class("Engine.SeqAct_MultiLevelStreaming"), persistent(1564));
+        w.set_object(multi, "ParentSequence", persistent(1564));
+        auto* levels = w.prop_of(multi, "Levels");
+        auto& rows = *reinterpret_cast<ScriptArray*>(multi->props + levels->offset);
+        const int stride = prop_element_stride(prop_inner(levels));
+        array_resize(rows, 3, stride);
+        auto descriptors = apt::property(w.world_info(), "StreamingLevels");
+        Object* level = nullptr;
+        for (int i = 0; i < descriptors.array().num; ++i) {
+            auto* candidate = descriptors.element(i).object();
+            if (candidate && w.get_name(candidate, "PackageName") == names().make("Escape_Intro_Aud"))
+                level = candidate;
+        }
+        if (!level) throw std::runtime_error("missing streaming descriptor");
+        auto* unnamed = w.new_subobject(level->cls, w.world_info());
+        w.set_name(unnamed, "PackageName", {});
+        auto combos = apt::property(multi, "Levels");
+        int row = 0;
+        for (Object* descriptor : {level, unnamed, static_cast<Object*>(nullptr)}) {
+            auto combo = combos.element(row++);
+            CHECK(combo.field("LevelName").as<Name>(PropKind::Name).none());
+            std::memcpy(const_cast<uint8_t*>(combo.field("Level").data), &descriptor, sizeof descriptor);
+        }
+        CHECK(stream.release_request("Escape_Intro_Aud"));
+        const int requests = stream.stats().requests;
+        CHECK(k.activate_input(multi, 0));
+        CHECK_EQ(stream.stats().requests, requests + 1);
+        const auto* audio = stream.state().find("Escape_Intro_Aud");
+        CHECK(audio && audio->kismet_load);
+        k.tick(1.f / 30);
+        CHECK(w.get_bool(multi, "bStatusIsOk"));
+        CHECK(impulse(multi, 0));
+
+        // #2027 is a one-shot. Make it repeatable for the enter/leave pair.
+        auto* touch = intro(2027);
+        auto* trigger = w.get_object(touch, "Originator");
+        flight_int(touch, "MaxTriggerCount", 0);
+        w.set_float(touch, "ReTriggerDelay", 0);
+        w.set_float(touch, "Momentum", 20.f);
+        // The native touch path does not call TdTouch.ShouldActivate.
+        w.set_float(pawn, "VelocityMagnitude", 0);
+        w.set_vec(pawn, "Velocity", {});
+        w.set_bool(touch, "bEnabled", false);
+        CHECK(!k.touch_check(touch, trigger, pawn, true, true));
+        CHECK(!k.touch_check(touch, trigger, pawn, true));
+        CHECK_EQ(read_int_prop(w, touch, "TriggerCount"), 0);
+        w.set_bool(touch, "bEnabled", true);
+        for (int hp : {-1, 0}) {
+            flight_int(pawn, "Health", hp);
+            CHECK(!k.touch_check(touch, trigger, pawn, true));
+        }
+        flight_int(pawn, "Health", 100);
+        auto* projectile = w.new_subobject(w.linker().find_class("Engine.Projectile"), trigger);
+        w.set_object(projectile, "Instigator", pawn);
+        w.set_bool(touch, "bUseInstigator", true);
+        CHECK(k.touch_check(touch, trigger, projectile, true, true));
+        CHECK_EQ(apt::property(touch, "TouchedList").array().num, 0);
+        CHECK(k.touch_check(touch, trigger, projectile, true));
+        CHECK(impulse(touch, 0));
+        CHECK(w.get_object(touch, "Originator") == trigger && w.get_object(touch, "Instigator") == pawn);
+        CHECK(!k.touch_check(touch, trigger, pawn, true));
+        const float activation = w.get_float(touch, "ActivationTime");
+        const bool player_only = w.get_bool(touch, "bPlayerOnly");
+        w.set_bool(touch, "bEnabled", false);
+        CHECK(!k.touch_check(touch, trigger, projectile, false, true));
+        CHECK(!k.touch_check(touch, trigger, projectile, false));
+        CHECK(!impulse(touch, 1));
+        CHECK_EQ(read_int_prop(w, touch, "TriggerCount"), 1);
+        CHECK(apt::property(touch, "TouchedList").element(0).object() == pawn);
+        w.set_bool(touch, "bEnabled", true);
+        CHECK(k.touch_check(touch, trigger, projectile, false, true));
+        CHECK(w.get_float(touch, "ActivationTime") == activation);
+        CHECK(w.get_bool(touch, "bPlayerOnly") == player_only);
+        CHECK(k.touch_check(touch, trigger, projectile, false));
+        CHECK(impulse(touch, 1));
+        CHECK(!k.touch_check(touch, trigger, projectile, false));
+        CHECK_EQ(apt::property(touch, "TouchedList").array().num, 0);
+
+        // Synthetic cause, retail Actor.OnCauseDamage -> TakeDamage -> HandleDamage.
+        auto* damage = intro(2025);
+        auto* action = w.new_subobject(w.linker().find_class("Engine.SeqAct_CauseDamage"), intro(2034));
+        w.set_object(action, "ParentSequence", intro(2034));
+        w.set_object(action, "Instigator", pawn);
+        w.set_float(action, "DamageAmount", 10.f);
+        w.set_object(action, "DamageType", w.linker().find_class("TdGame.TdDmgType_Barge"));
+        auto* targets = reinterpret_cast<ScriptArray*>(action->props + w.prop_of(action, "Targets")->offset);
+        array_resize(*targets, 1, sizeof(Object*));
+        static_cast<Object**>(targets->data)[0] = intro(951);
+        CHECK(k.activate_input(action, 0));
+        CHECK(impulse(damage, 0));
+        CHECK_EQ(read_int_prop(w, damage, "TriggerCount"), 1);
+        CHECK_NEAR(w.get_float(damage, "CurrentDamage"), 9.f, .001f);
+        CHECK(k.activate_input(action, 0));
+        CHECK_EQ(read_int_prop(w, damage, "TriggerCount"), 1);
+
+        // A callback can throw during the sequence walk. A subsequent flush
+        // must publish the visibility request without waiting for another tick.
+        struct Interrupted {};
+        session.set_action_observer([&](Object* node, int) {
+            if (node == disable) throw Interrupted{};
+        });
+        k.restore_delayed_activation(disable->path(), 0, 0.f);
+        bool interrupted = false;
+        try {
+            k.tick(1.f / 30);
+        } catch (const Interrupted&) {
+            interrupted = true;
+        }
+        session.set_action_observer({});
+        CHECK(interrupted);
+        CHECK(stream.release_request("Escape_Intro_Aud"));
+        CHECK(stream.request("Escape_Intro_Aud", false));
+        stream.tick(w.frame());
+        CHECK(!stream.level_visible("Escape_Intro_Aud"));
+        CHECK(stream.request("Escape_Intro_Aud", true));
+        k.flush_level_streaming();
+        CHECK(stream.level_visible("Escape_Intro_Aud"));
+    });
+}
+
+TEST(me_sp01_kismet_ai_flight_buttons) {
+    flight_world(0, [](sp01::Session& session, const GameStartup& game) {
+        auto& w = session.scene.world;
+        auto& k = *w.kismet();
+        auto bridge = [&](int id) { return flight_export(w, "Escape_Intro-Off_Spt", id); };
+        auto* pawn = game.pawn;
+        auto* pc = game.player_controller;
+        auto* move = apt::property(pawn, "Moves").element(39).object();
+        // A timeout before reaching the pose cancels the one-shot interaction.
+        auto* used = bridge(2731);
+        auto loc = w.get_vec(bridge(2921), "Location");
+        loc.x -= 50;
+        loc.z = w.get_vec(bridge(1094), "Location").z + 93.2f;
+        w.set_vec(pawn, "Location", loc);
+        w.set_rot(pawn, "Rotation", {});
+        w.set_rot(pc, "Rotation", {});
+        CHECK_EQ(k.player_use(pawn, pc), 1);
+        CHECK(w.get_bool(used, "bInteract"));
+        CHECK(w.event(move, "OnTimer"));
+        CHECK(!w.get_bool(used, "bInteract"));
+        CHECK(!impulse(used, 0) && !impulse(used, 3));
+        PadSample pad;
+        pad.dt = 1.f / 30;
+        CHECK(session.tick(pad));
+        CHECK(!w.get_bool(used, "bActive"));
+        CHECK_EQ(w.get_byte(pawn, "MovementState"), 1);
+    });
+    flight_world(0, [](sp01::Session& session, const GameStartup& game) {
+        auto& w = session.scene.world;
+        auto& k = *w.kismet();
+        auto bridge = [&](int id) { return flight_export(w, "Escape_Intro-Off_Spt", id); };
+        auto* pawn = game.pawn;
+        auto* pc = game.player_controller;
+        auto* move = apt::property(pawn, "Moves").element(39).object();
+        // #13838 at +66 jumps past Interacted (+96) to +105 when
+        // OkToInteract (#6550 at operand +80) returns zero.
+        auto* start_interact = w.vm().find_function(move, names().make("StartInteract"));
+        if (!start_interact || start_interact->script.size() < 106)
+            throw std::runtime_error("missing StartInteract bytecode");
+        const auto* code = start_interact->script.data();
+        uint32_t callee = 0;
+        std::memcpy(&callee, code + 80, sizeof callee);
+        CHECK(code[66] == 0x07 && code[67] == 105 && code[68] == 0);
+        CHECK(code[79] == 0x1c && w.linker().object(callee) ==
+              w.vm().find_function(pawn, names().make("OkToInteract")));
+        CHECK(code[95] == 0x1b && code[105] == 0x07);
+        CHECK(!flight_bool(w, pawn, "OkToInteract"));
+        PadSample pad;
+        pad.dt = 1.f / 30;
+        for (int id : {2921, 2922}) {
+            auto* button = bridge(id);
+            auto* used = bridge(id == 2921 ? 2731 : 2730);
+            auto loc = w.get_vec(button, "Location");
+            if (id == 2921) loc.x -= 50;
+            else loc.y += 50;
+            loc.z = w.get_vec(bridge(1094), "Location").z + 93.2f;
+            w.set_vec(pawn, "Location", loc);
+            w.set_rot(pawn, "Rotation", {0, id == 2921 ? 0 : -16384, 0});
+            w.set_rot(pc, "Rotation", w.get_rot(pawn, "Rotation"));
+            CHECK(k.check_activate(used, button, pawn, nullptr, true));
+            CHECK(!w.get_bool(used, "bInteract"));
+            pad.buttons = MeCross;
+            CHECK(session.tick(pad));
+            CHECK(!w.get_bool(used, "bInteract"));
+            pad.buttons = 0;  // TdPlayerController.UseRelease +95 calls Use.
+            CHECK(session.tick(pad));
+            CHECK_EQ(w.get_byte(pawn, "MovementState"), 39);
+            CHECK(w.get_object(move, "CurrentEvent") == used && w.get_object(move, "CurrentTrigger") == button);
+            CHECK(w.get_bool(used, "bInteract") && w.get_bool(used, "bActive"));
+            CHECK_EQ(k.player_use(pawn, pc), 0);
+            CHECK(!impulse(used, 0) && !impulse(used, 3));
+            int start = -1, finish = -1;
+            for (int i = 0; i < 60 && finish < 0; ++i) {
+                CHECK(session.tick(pad));
+                if (impulse(used, 0)) {
+                    CHECK_EQ(start, -1);
+                    CHECK(w.get_bool(move, "bReachedTrigger"));
+                    start = i;
+                }
+                CHECK(!impulse(used, 1) && !impulse(used, 2));
+                if (impulse(used, 3)) finish = i;
+            }
+            CHECK(start > 0 && finish > start);
+            CHECK(!w.get_bool(used, "bInteract"));
+            CHECK_EQ(w.get_byte(pawn, "MovementState"), 1);
+        }
+        CHECK(session.tick(pad));
+        CHECK(!w.get_bool(bridge(2730), "bActive"));
+        CHECK(w.get_object(pawn, "Base") == bridge(1094));
+        CHECK(w.get_bool(pawn, "bLockBase"));
+    });
+}
+
+TEST(me_sp01_kismet_ai_flight_lift) {
+    for (int hz : {30, 60}) for (bool office_first : {true, false}) {
+        flight_world(0, [&](sp01::Session& session, const GameStartup& game) {
+            auto& w = session.scene.world;
+            auto& k = *w.kismet();
+            auto bridge = [&](int id) { return flight_export(w, "Escape_Intro-Off_Spt", id); };
+            auto* lift = bridge(1094);
+            auto* enter = bridge(2718);
+            auto* play = bridge(2703);
+            auto* join = bridge(2715);
+            auto* open = bridge(2693);
+            auto* pawn = game.pawn;
+            const auto start = w.get_vec(lift, "Location");
+            // Standing position after the high-button animation.
+            w.set_vec(pawn, "Location", {start.x - 120, start.y + 50, start.z + 93.2f});
+            CHECK(k.activate_input(enter, 0));
+            CHECK(w.get_object(pawn, "Base") == lift);
+            CHECK(w.get_bool(pawn, "bLockBase"));
+            CHECK(!w.get_bool(pawn, "bAllowMoveChange"));
+            CHECK_NEAR(w.get_vec(pawn, "RelativeLocation").z, 93.2f, .01f);
+            int exits = 0, joins = 0, next = 0;
+            session.set_action_observer([&](Object* node, int pin) {
+                if (node == join) ++joins;
+                if (node == enter && pin == 1) ++exits;
+                if (node == open) ++next;
+            });
+            CHECK(k.activate_input(play, 0));
+            PadSample pad;
+            pad.dt = 1.f / hz;
+            bool carried = true;
+            for (int i = 0; i < 5 * hz + 5; ++i) {
+                if (i == hz && office_first) CHECK(k.send_remote(names().make("Office_Streamed"), pawn));
+                CHECK(session.tick(pad));
+                const auto floor = w.get_vec(lift, "Location");
+                const auto pos = w.get_vec(pawn, "Location");
+                const auto hit = session.scene.collision.trace(pos, {pos.x, pos.y, pos.z - 140}, {30, 30, 0});
+                carried &= std::abs(pos.z - floor.z - 93.2f) < .02f &&
+                           std::abs(pos.x - floor.x + 120) < .02f &&
+                           std::abs(pos.y - floor.y - 50) < .02f &&
+                           hit.actor == lift && hit.normal.z > .99f &&
+                           w.get_object(pawn, "Base") == lift && w.get_byte(pawn, "Physics") == PHYS_Walking &&
+                           w.get_bool(pawn, "bBlockActors") && w.get_bool(pawn, "bCollideActors");
+                if (i == 2 * hz) {
+                    CHECK_EQ(joins, int(office_first));
+                    CHECK_EQ(exits, 0);
+                    CHECK(w.get_bool(pawn, "bLockBase"));
+                }
+            }
+            CHECK(carried);
+            CHECK_NEAR(w.get_vec(lift, "Location").z - start.z, 1679.98828125f, .02f);
+            if (!office_first) {
+                CHECK_EQ(joins, 1);
+                CHECK_EQ(exits, 0);
+                CHECK(w.get_bool(pawn, "bLockBase"));
+                CHECK(k.send_remote(names().make("Office_Streamed"), pawn));
+                for (int i = 0; i < 4; ++i) CHECK(session.tick(pad));
+            }
+            CHECK_EQ(joins, 2);
+            CHECK_EQ(next, 1);
+            CHECK_EQ(exits, 1);
+            CHECK(!w.get_bool(pawn, "bLockBase") && w.get_bool(pawn, "bAllowMoveChange"));
+            session.set_action_observer({});
+        });
+    }
+}
+
+TEST(me_sp01_kismet_ai_flight_office) {
+    flight_world(2, [](sp01::Session& session, const GameStartup& game) {
+        auto& w = session.scene.world;
+        auto& k = *w.kismet();
+        auto cs = [&](int id) { return flight_export(w, "Escape_Off_CS", id); };
+        auto* pawn = game.pawn;
+        auto* pc = game.player_controller;
+        auto* fov = cs(372);
+        auto* action = cs(378);
+        CHECK_NEAR(w.get_float(fov, "NewFOV"), 70.f, .001f);
+        for (float f : {70.f, 90.f}) {
+            w.set_float(fov, "NewFOV", f);
+            CHECK(k.activate_input(fov, 0));
+            CHECK(w.get_object(fov, "PlayerPawn") == pawn);
+            CHECK_NEAR(w.get_float(pc, "DesiredFOV"), f, .001f);
+            CHECK_NEAR(w.get_float(pc, "FOVZoomRate"), std::max(1.f, 2 * std::abs(90.f - f)), .001f);
+        }
+        // The native also accepts a controller target and follows myPawn.
+        auto* variable = w.new_subobject(w.linker().find_class("Engine.SeqVar_Object"), cs(387));
+        w.set_object(variable, "ObjValue", pc);
+        auto links = apt::property(fov, "VariableLinks").element(0).field("LinkedVariables").array();
+        if (links.num != 1) throw std::runtime_error("expected a single camera target");
+        auto& link = *static_cast<Object**>(links.data);
+        auto* local_pawn = link;
+        link = variable;
+        w.set_float(fov, "NewFOV", 82.f);
+        CHECK(k.activate_input(fov, 0));
+        CHECK(w.get_object(fov, "PlayerPawn") == pawn);
+        CHECK_NEAR(w.get_float(pc, "DesiredFOV"), 82.f, .001f);
+        CHECK_NEAR(w.get_float(pc, "FOVZoomRate"), 16.f, .001f);
+        // Leave the cached Targets populated while the connector resolves to None.
+        w.set_object(variable, "ObjValue", nullptr);
+        auto property_name = apt::property(fov, "VariableLinks").element(0).field("PropertyName");
+        const Name saved = property_name.as<Name>(PropKind::Name);
+        const Name none{};
+        std::memcpy(const_cast<uint8_t*>(property_name.data), &none, sizeof none);
+        w.set_float(fov, "NewFOV", 59.f);
+        CHECK(k.activate_input(fov, 0));
+        CHECK(apt::property(fov, "Targets").element(0).object() == pc);
+        CHECK(!w.get_object(fov, "PlayerPawn"));
+        CHECK_NEAR(w.get_float(pc, "DesiredFOV"), 82.f, .001f);
+        std::memcpy(const_cast<uint8_t*>(property_name.data), &saved, sizeof saved);
+        link = local_pawn;
+        CHECK(k.activate_input(action, 0));
+        CHECK(w.get_object(action, "PlayerPawn") == pawn);
+        CHECK(w.get_object(action, "DestinationActor") == cs(438));
+        CHECK_EQ(w.get_byte(pawn, "MovementState"), 93);
+        auto* move = apt::property(pawn, "Moves").element(93).object();
+        const auto location = w.get_vec(cs(438), "Location");
+        const auto target = w.get_vec(move, "TargetLocation");
+        CHECK(target.x == location.x && target.y == location.y && target.z == location.z);
+        CHECK(w.get_rot(move, "TargetRotation").yaw == w.get_rot(cs(438), "Rotation").yaw);
+        k.tick(1.f / 30);
+        CHECK(!impulse(action, 0) && !impulse(action, 1));
+        CHECK(w.event_parms(action, "AbortScriptedMove", {}, {}, true));
+        CHECK(w.event_parms(action, "FinishScriptedMove", {}, {}, true));
+        CHECK(impulse(action, 1) && !impulse(action, 0));
+        w.set_byte(pawn, "MovementState", 1);
+        k.tick(1.f / 30);
+        CHECK(!impulse(action, 0) && !impulse(action, 1));
+        CHECK(k.activate_input(action, 0));
+        CHECK(w.event_parms(action, "FinishScriptedMove", {}, {}, true));
+        CHECK(impulse(action, 0) && !impulse(action, 1));
+        w.set_byte(pawn, "MovementState", 1);
+        k.tick(1.f / 30);
+        CHECK(!impulse(action, 0) && !impulse(action, 1));
+        auto office = [&](int id) { return flight_export(w, "Escape_Off_Spt", id); };
+        CHECK(k.activate_input(office(10171), 0));
+        CHECK(impulse(office(11164), 0));
+
+        // #386 is the base Engine event and substitutes only projectile owners.
+        auto* touch = cs(386);
+        auto* trigger = cs(441);
+        CHECK(touch->cls == w.linker().find_class("Engine.SeqEvent_Touch"));
+        CHECK(w.get_bool(touch, "bUseInstigator") && w.get_bool(touch, "bForceOverlapping"));
+        flight_int(touch, "MaxTriggerCount", 0);
+        w.set_float(touch, "ReTriggerDelay", 0);
+        auto query = [&]() {
+            bool result = false;
+            CHECK(w.event_parms(touch, "CheckTouchActivate", [&](Function* fn, uint8_t* p) {
+                std::memcpy(p + fn->find_prop(names().make("InOriginator"))->offset, &trigger, sizeof trigger);
+                std::memcpy(p + fn->find_prop(names().make("InInstigator"))->offset, &pawn, sizeof pawn);
+                auto* test = fn->find_prop(names().make("bTest"));
+                bool_set(test, p + test->offset, true);
+            }, [&](Function* fn, const uint8_t* p) {
+                result = bool_get(fn->return_prop, p + fn->return_prop->offset);
+            }, true));
+            return result;
+        };
+        auto center = actor_shape(w, trigger).location;
+        w.set_vec(pawn, "Location", {center.x + 10000, center.y, center.z});
+        CHECK(!query());
+        w.set_vec(pawn, "Location", center);
+        flight_int(pawn, "Health", 0);
+        CHECK(!query());
+        flight_int(pawn, "Health", 100);
+        for (float speed : {0.f, 320.f}) {
+            w.set_vec(pawn, "Velocity", {speed, 0, 0});
+            w.set_float(pawn, "VelocityMagnitude", speed);
+            CHECK(query());
+            CHECK(k.touch_check(touch, trigger, pawn, true));
+            CHECK(w.get_object(touch, "Originator") == trigger && w.get_object(touch, "Instigator") == pawn);
+            CHECK(apt::property(touch, "TouchedList").element(0).object() == pawn);
+            CHECK(k.touch_check(touch, trigger, pawn, false));
+            CHECK_EQ(apt::property(touch, "TouchedList").array().num, 0);
+        }
+    });
 }
