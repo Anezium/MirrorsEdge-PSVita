@@ -698,8 +698,8 @@ Levels parse_levels(std::istream& stream) {
     const campaign::ChapterSpec* chapter = nullptr;
     for (std::string s; stream >> s;) {
         if (levels.empty()) chapter = campaign::chapter_for_map(s);
-        if (!chapter || (levels.empty() ? chapter->persistent != s : !chapter->sublevel(s)) ||
-            !seen.insert(NameTable::lower(s)).second)
+        const auto* disk = !chapter ? nullptr : levels.empty() ? &chapter->persistent : chapter->sublevel(s);
+        if (!disk || *disk != s || !seen.insert(NameTable::lower(s)).second)
             throw std::runtime_error("invalid or duplicate chapter level: " + s);
         levels.push_back(s);
     }
@@ -1184,7 +1184,7 @@ void Session::prepare(const Levels& manifest, const std::string& root) {
     // After_Intro moves the listener to a different roof. Its first ambient
     // update, music and both sides of the run would otherwise read compressed
     // waves on the game thread. Warm after releasing package storage.
-    if (auto* audio = audio_instance(vm); audio && audio->ready() && !chapter_->intro_event.empty()) {
+    if (auto* audio = audio_instance(vm); audio && audio->ready() && chapter_->id == "SP01a") {
         audio->preload_optional_cues({
             "Edge_SB01_Mus_.A_M_SP01A.Music.ambience_01",
             "Edge_Pt1_Spt.A_VO_SP01_1_CUE.Single.A_VO_SP01_1_2_1_Merc_Cue",
@@ -1240,7 +1240,7 @@ void Session::prepare(const Levels& manifest, const std::string& root) {
                 auto* target = targets.front();
                 const auto* next = chapter_->checkpoint(str_get(array(target, "CheckpointName", PropKind::Str)));
                 const auto* current = chapter_->checkpoint(active_checkpoint());
-                if (next && (!current || next >= current))
+                if (next && next->can_follow(current))
                     select_checkpoint(target);
             }
         }
@@ -1461,6 +1461,33 @@ bool Session::finish_checkpoint_reload() {
     return w.is_live(w.get_object(player_->controller(), "Pawn"));
 }
 
+namespace {
+// Without an intro tick, start() has armed output links in the persistent
+// sequence. These bits are the pending activations: Kismet only queues
+// delayed inputs when it consumes them on the first sequence tick.
+void clear_checkpoint_impulses(World& w) {
+    const auto loaded = names().make("SeqEvt_TdCheckpointLoaded");
+    for (auto* ev : w.kismet()->events()) {
+        if (!ev || ev->package != w.world_info()->package || !ev->cls || ev->cls->name != loaded) continue;
+        auto* links = w.prop_of(ev, "OutputLinks");
+        auto* inner = links && links->pk == PropKind::Array ? prop_inner(links) : nullptr;
+        auto* row = inner && inner->pk == PropKind::Struct ? prop_struct_type(inner) : nullptr;
+        auto* impulse = struct_field(row, "bHasImpulse", PropKind::Bool);
+        const int stride = prop_element_stride(inner);
+        if (!ev->props || links->elem_size != sizeof(ScriptArray) || stride <= 0 ||
+            impulse->offset < 0 || impulse->offset + impulse->elem_size > stride)
+            throw std::runtime_error("invalid checkpoint output layout");
+        ScriptArray outputs{};
+        std::memcpy(&outputs, ev->props + links->offset, sizeof outputs);
+        if (outputs.num < 0 || (outputs.num && !outputs.data))
+            throw std::runtime_error("invalid checkpoint outputs");
+        auto* data = static_cast<uint8_t*>(outputs.data);
+        for (int i = 0; i < outputs.num; ++i)
+            bool_set(impulse, data + size_t(i) * stride + impulse->offset, false);
+    }
+}
+}  // namespace
+
 // Continue starts from the normal post-intro world. Apply the persistent
 // checkpoint's streaming set before ResetLevel possesses the replacement pawn.
 bool Session::resume_checkpoint(const std::string& name, std::string& error) {
@@ -1486,16 +1513,37 @@ bool Session::resume_checkpoint(const std::string& name, std::string& error) {
         error = "Unsupported story checkpoint levels";
         return false;
     }
-    Levels current{chapter_->persistent};
+    Levels outgoing;
     for (const auto& level : chapter_->sublevels)
-        if (streaming->level_loaded(level)) current.push_back(level);
-    if (current != expected) {
-        error = "Story checkpoint streaming failed";
-        for (const auto& level : current)
-            if (!contains(expected, level) && !streaming->release_request(level)) return false;
+        if (!contains(expected, level) && streaming->level_loaded(level)) outgoing.push_back(level);
+    if (!outgoing.empty()) {
+        for (const auto& level : outgoing) {
+            if (!streaming->release_request(level)) {
+                error = "Story checkpoint could not request unload of " + level;
+                return false;
+            }
+        }
         streaming->tick(0);
-        for (const auto& level : expected)
-            if (!contains(current, level) && !streaming->request(level, true)) return false;
+        // A field-bearing package can remain pinned even after release.
+        // Never link the arriving set against a partially unloaded world.
+        for (const auto& level : outgoing) {
+            if (streaming->level_loaded(level) || scene.collision.level(level) || scene.volumes.level(level)) {
+                error = "Story checkpoint failed to unload " + level;
+                return false;
+            }
+        }
+    }
+    bool requested = false;
+    for (const auto& level : expected) {
+        if (level == chapter_->persistent || streaming->level_visible(level)) continue;
+        if (!streaming->request(level, true)) {
+            error = "Story checkpoint could not request " + level;
+            return false;
+        }
+        requested = true;
+    }
+    if (requested) {
+        error = "Story checkpoint streaming failed";
         // ALC3 keys include every linked field package. For example Office
         // streams Escape_Off_CS before Escape_Off_Spt, which defines fields.
         // Finish the synchronous link batch before validating its images.
@@ -1519,6 +1567,7 @@ bool Session::resume_checkpoint(const std::string& name, std::string& error) {
         }
         if (!scene.collision.level(level)) publish_level(level);
     }
+    if (chapter_->intro_event.empty()) clear_checkpoint_impulses(w);
     select_checkpoint(target);
     if (!reload_last_checkpoint() || active_checkpoint() != cp->name) {
         error = "Story checkpoint reload failed";

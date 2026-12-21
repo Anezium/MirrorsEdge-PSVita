@@ -10,6 +10,7 @@
 #include "core/me_placement.h"
 #include "core/me_sp01.h"
 #include "core/movement.h"
+#include "core/particle_source.h"
 #include "test.h"
 
 using namespace amr;
@@ -62,6 +63,10 @@ TEST(me_campaign_authored_sets_and_unloads) {
 }
 
 TEST(me_campaign_manifest_rejects_non_authored_sets) {
+    std::istringstream wrong_case("Edge_p Edge_bac");
+    bool rejected = false;
+    try { sp01::parse_levels(wrong_case); } catch (const std::runtime_error&) { rejected = true; }
+    CHECK(rejected);
     const auto& zone = chapter_for_map("Escape_p")->zones[0];
     auto read = [](const Levels& levels) {
         std::stringstream input;
@@ -88,6 +93,50 @@ TEST(me_campaign_manifest_rejects_non_authored_sets) {
         levels[1] = bad;
         reject(levels);
     }
+}
+
+TEST(me_campaign_retail_checkpoint_weights) {
+    const auto* data = std::getenv("ME_SP01_DATA");
+    const auto* edge = std::getenv("ME_SP01_STAGE");
+    const auto* plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    if (!data || !edge || !plain) {
+        std::puts("    SKIP retail weights require ME_SP01_DATA, ME_SP01_STAGE and ME_CAMPAIGN_PLAIN");
+        return;
+    }
+    for (auto id : {"SP01a", "SP01b", "SP02"}) {
+        const auto& spec = *chapter_for_id(id);
+        const auto& levels = spec.zones.front();
+        MeRuntime rt;
+        sp01::boot(rt, data, spec.id == "SP01a" ? std::string(edge) + "/plain" : plain, levels, "INT");
+        World world(rt.linker, *rt.vm);
+        std::string why;
+        if (!world.adopt_levels(levels, &why)) throw std::runtime_error(why);
+        for (const auto& cp : spec.checkpoints) {
+            auto* start = sp01::checkpoint(world, cp.name);
+            CHECK(start && start->package == world.world_info()->package);
+            const auto weight = apt::property(start, "CheckpointWeight").as<int32_t>(PropKind::Int, -1);
+            const bool second_swat = spec.id == "SP01a" && cp.name == "SWAT_Response2";
+            CHECK_EQ(cp.order, weight + (second_swat ? 1 : 0));
+        }
+    }
+}
+
+TEST(me_campaign_checkpoint_progression_uses_retail_weights) {
+    const auto& jack = *chapter_for_id("SP02");
+    CHECK(jack.checkpoint("Gate_8")->can_follow(jack.checkpoint("Gate_7")));
+    CHECK(jack.checkpoint("Gate1_cp5")->can_follow(jack.checkpoint("Gate1_cp4")));
+    CHECK(jack.checkpoint("Gate_4")->can_follow(jack.checkpoint("Gate_6")));
+    CHECK(!jack.checkpoint("Gate_6")->can_follow(jack.checkpoint("Gate_7")));
+    const auto& edge = *chapter_for_id("SP01a");
+    const auto* first = edge.checkpoint("SWAT_Response");
+    const auto* second = edge.checkpoint("SWAT_Response2");
+    CHECK(second->can_follow(first) && !first->can_follow(second));
+    const auto& flight = *chapter_for_id("SP01b");
+    const auto* flyby = flight.checkpoint("ChaseFlyby");
+    CHECK_EQ(flyby->order, 0);
+    CHECK(!flyby->can_follow(flight.checkpoint("RPA_Lower")));
+    CHECK(!flyby->can_follow(flight.checkpoint("Office")));
+    CHECK(flight.checkpoint("RPA_Lower")->can_follow(flyby));
 }
 
 namespace {
@@ -125,7 +174,9 @@ void cook(Linker& lk, const Levels& levels, const fs::path& dir) {
     }
 }
 
-void live(const char* map, const char* point, int hz, int ticks, bool resume = false) try {
+enum class Restore { Cold, Resume, Hidden, Blocked };
+
+void live(const char* map, const char* point, int hz, int ticks, Restore mode = Restore::Cold) try {
     const char* data = std::getenv("ME_SP01_DATA");
     const char* plain = std::getenv("ME_CAMPAIGN_PLAIN");
     if (!data || !plain) {
@@ -133,6 +184,7 @@ void live(const char* map, const char* point, int hz, int ticks, bool resume = f
         return;
     }
     const auto& chapter = *chapter_for_map(map);
+    const bool resume = mode != Restore::Cold;
     const auto& target = chapter.zones.at(chapter.checkpoint(point)->zone);
     const auto& levels = resume ? chapter.zones.front() : target;
     Scratch scratch;
@@ -147,7 +199,7 @@ void live(const char* map, const char* point, int hz, int ticks, bool resume = f
         cook(cooker.linker, arriving, scratch.root / directory);
     };
     prepare(levels, levels, "zone0");
-    if (resume) {
+    if (resume && levels != target && mode != Restore::Blocked) {
         Levels arriving;
         fs::create_directory(scratch.root / "plain");
         for (const auto& name : target) {
@@ -174,10 +226,25 @@ void live(const char* map, const char* point, int hz, int ticks, bool resume = f
         CHECK(bool(session.scene.volumes.level(level)) ==
               (std::find(chapter.volume_levels.begin(), chapter.volume_levels.end(), level) != chapter.volume_levels.end()));
     int tick = 0;
+    bool leaked_start = false;
+    bool office_1404 = false, office_1384 = false;
     const bool trace = std::getenv("ME_CAMPAIGN_TRACE") != nullptr;
     w.kismet()->set_trace(trace);
     session.set_action_observer([&](Object* op, int pin) {
         if (!op || !op->package || !op->cls) return;
+        if (resume && chapter.id == "SP01b") {
+            const auto& package = op->package->name();
+            const int id = op->export_index + 1;
+            // Start activates #137 on input 0. A touch at RPA_Lower
+            // legitimately fires input 1 on tick 2.
+            if ((package == "Escape_p" && (id == 1394 || id == 1475 || id == 1389)) ||
+                (package == "Escape_LookAt" && id == 137 && (tick == 1 || pin == 0)) ||
+                (package == "Escape_Intro_Spt" && (id == 1979 || id == 1981))) leaked_start = true;
+            if (tick == 1 && package == "Escape_p") {
+                office_1404 |= id == 1404;
+                office_1384 |= id == 1384;
+            }
+        }
         if (trace || op->cls->name == names().make("SeqAct_TdCrowdSpawner") ||
             op->cls->name == names().make("SeqAct_ChangeCollision"))
             std::printf("campaign tick=%d %s#%d %s pin=%d\n", tick, op->package->name().c_str(),
@@ -189,10 +256,28 @@ void live(const char* map, const char* point, int hz, int ticks, bool resume = f
     std::string error;
     CHECK(session.advance_to_playable_start(error));
     CHECK(!session.resume_checkpoint("not_a_checkpoint", error));
+    if (mode == Restore::Blocked) {
+        CHECK(!session.resume_checkpoint(point, error));
+        std::printf("    refused restore: %s\n", error.c_str());
+        CHECK(error.find("unload") != std::string::npos && error.find("Stormdrain_All_SPT") != std::string::npos);
+        CHECK(session.active_checkpoint() == "Canals");
+        CHECK(!session.streaming->level_loaded("Stormdrain_Std"));
+        return;
+    }
+    if (mode == Restore::Hidden) {
+        const std::vector<CheckpointLevelState> rows{{"Stormdrain_bac", true, false}};
+        session.streaming->begin_checkpoint_restore(rows, {}, levels);
+        session.streaming->tick(0);
+        session.streaming->end_checkpoint_restore(rows);
+        CHECK(session.streaming->level_loaded("Stormdrain_bac"));
+        CHECK(!session.streaming->level_visible("Stormdrain_bac"));
+    }
     if (resume) {
         std::string why;
         if (!session.resume_checkpoint(NameTable::lower(point), why)) throw std::runtime_error(why);
-        CHECK(!session.changes.empty());
+        if (levels != target) CHECK(!session.changes.empty());
+        if (mode == Restore::Hidden) CHECK(session.streaming->level_visible("Stormdrain_bac"));
+        if (chapter.id == "SP01b" && target != levels) CHECK_EQ(session.scene.volumes.size(), 0);
         CHECK_EQ(session.scene.collision.size(), target.size());
         for (const auto& level : target) CHECK(session.scene.collision.level(level));
     }
@@ -201,6 +286,9 @@ void live(const char* map, const char* point, int hz, int ticks, bool resume = f
     pad.dt = 1.f / hz;
     PlayerCameraPOV view;
     auto* cls = rt.linker.find_class("TdGame.TdPlayerPawn");
+    const auto spawn = w.get_vec(sp01::checkpoint(w, point), "Location");
+    bool locked = false;
+    float max_distance = 0.f;
     while (tick < ticks) {
         ++tick;
         std::string why;
@@ -212,10 +300,24 @@ void live(const char* map, const char* point, int hz, int ticks, bool resume = f
         }
         auto* pawn = w.get_object(game.player_controller, "Pawn");
         CHECK(w.is_live(pawn) && pawn->is_a(cls));
+        if (resume && chapter.id == "SP01b" && target == levels) {
+            locked |= w.get_byte(game.player_controller, "bIgnoreMoveInput") != 0 ||
+                      w.get_byte(game.player_controller, "bIgnoreLookInput") != 0 ||
+                      w.get_bool(game.player_controller, "bCinematicMode") || w.get_object(pawn, "BaseSkelComponent");
+            auto pos = w.get_vec(pawn, "Location");
+            max_distance = std::max(max_distance, std::hypot(pos.x - spawn.x, pos.y - spawn.y, pos.z - spawn.z));
+        }
         CHECK(std::isfinite(view.fov) && view.fov > 0 && std::isfinite(view.location.x) &&
               std::isfinite(view.location.y) && std::isfinite(view.location.z));
     }
     CHECK_EQ(w.local_player()->ticks(), ticks);
+    if (resume) {
+        CHECK(!leaked_start);
+        if (chapter.id == "SP01b" && target != levels) CHECK(office_1404 && office_1384);
+        if (chapter.id == "SP01b" && target == levels) CHECK(!locked && max_distance < 100.f);
+        CHECK(session.active_checkpoint() == point);
+        for (const auto& line : w.kismet()->log()) CHECK(line.find("IntroCS") == std::string::npos);
+    }
     CHECK(w.event_errors().empty() && rt.vm->missing_natives().empty());
     CHECK(!session.streaming->stats().failed && !session.streaming->stats().tags_failed);
     std::printf("%s/%s resume=%d hz=%d ticks=%d boot_actors=%zu collision=%zu fov=%.2f "
@@ -250,6 +352,9 @@ void live(const char* map, const char* point, int hz, int ticks, bool resume = f
 TEST(me_campaign_flight_start_30) { live("Escape_p", "Start", 30, 120); }
 TEST(me_campaign_flight_start_60) { live("Escape_p", "Start", 60, 120); }
 TEST(me_campaign_flight_office) { live("Escape_p", "Office", 60, 60); }
-TEST(me_campaign_resume_office) { live("Escape_p", "Office", 60, 60, true); }
+TEST(me_campaign_resume_office) { live("Escape_p", "Office", 60, 60, Restore::Resume); }
+TEST(me_campaign_resume_rpa_lower) { live("Escape_p", "RPA_Lower", 60, 60, Restore::Resume); }
+TEST(me_campaign_resume_hidden_level) { live("Stormdrain_p", "Canals_checkpoint_1", 60, 60, Restore::Hidden); }
+TEST(me_campaign_resume_blocked_unload) { live("Stormdrain_p", "Container", 60, 0, Restore::Blocked); }
 TEST(me_campaign_jacknife_canals_30) { live("Stormdrain_p", "Canals", 30, 120); }
 TEST(me_campaign_jacknife_canals_60) { live("Stormdrain_p", "Canals", 60, 120); }

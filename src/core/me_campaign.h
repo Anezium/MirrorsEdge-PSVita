@@ -12,6 +12,11 @@ using Levels = std::vector<std::string>;
 struct Checkpoint {
     std::string name;
     unsigned zone;
+    int order;  // Retail CheckpointWeight, with a tie-break for Edge's second SWAT checkpoint.
+
+    bool can_follow(const Checkpoint* current) const {
+        return !current || order >= current->order;
+    }
 };
 
 struct Destination {
