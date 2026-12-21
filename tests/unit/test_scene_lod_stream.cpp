@@ -340,6 +340,63 @@ TEST(lod_stream_spatial_buckets_reuse_hidden_and_partial_windows) {
     check_packed(lods, stream, gpu);
 }
 
+TEST(lod_stream_fixed_window_reuses_only_ordered_prefixes) {
+    // One fixed U16 window. B lies to the left, C to the right, and A
+    // stays visible on both turns. Bias 2 changes only C, bias 4 also B.
+    SceneLods lods;
+    lods.groups = {0};
+    constexpr unsigned full = 96, coarse = 48;
+    for (unsigned i = 0; i < 3; ++i) {
+        auto& c = lods.clusters.emplace_back();
+        const float y = i == 0 ? 0.f : i == 1 ? -600.f : 600.f;
+        c.bounds = {{1000,y,-1}, {1001,y+1,1}};
+        c.error[1] = i == 0 ? 1000.f : i == 1 ? 20.f : 5.f;
+        c.error[2] = 1000.f;
+        for (unsigned l = 0; l < 3; ++l) {
+            c.first[l] = uint32_t(lods.indices.size());
+            c.count[l] = full >> l;
+            const uint32_t v = 100000 + 100*i + 10*l;
+            for (unsigned j = 0; j < c.count[l]; j += 3)
+                lods.indices.insert(lods.indices.end(), {v, v+1, v+2});
+        }
+    }
+    SceneLodOptions opt;
+    opt.index16 = true;
+    std::vector<uint16_t> gpu(3*full + 2, 555);
+    std::vector<float> centers(3);
+    SceneLodStream stream;
+    CHECK(stream.reset(lods, {SceneDraw{}}, &centers, opt, gpu.data()+1, 3*full*2));
+    Camera cam;
+    cam.fov_y = 1.3f;
+    auto frame = [&](float yaw, float bias, size_t copied, size_t prefix, bool force = false) {
+        const auto before = gpu;
+        cam.yaw = yaw;
+        stream.select(cam, 960, 960.f/544.f, bias, force);
+        CHECK_EQ(stream.upload().bytes, copied * sizeof(uint16_t));
+        CHECK(std::equal(before.begin()+1, before.begin()+1+prefix, gpu.begin()+1));
+        CHECK(stream.applied() == stream.selection());
+        check_packed(lods, stream, gpu);
+    };
+    frame(0, 0, 0, 3*full);
+    frame(-.6f, 0, 0, 2*full); // dropping C only shortens the draw
+    CHECK_EQ(stream.applied()[2], -1);
+    frame(0, 0, 3*full, 0, true); // reseed a compact A B C window
+    frame(0, 2, coarse, 2*full);
+    frame(0, 4, 2*coarse, full);
+    frame(0, 0, 2*full, full);
+    frame(.6f, 0, full, full); // A C
+    CHECK_EQ(stream.applied()[1], -1);
+    frame(0, 0, full, 2*full); // append B after C
+    CHECK_EQ(gpu[1+full], 200u);
+    CHECK_EQ(gpu[1+2*full], 100u);
+    frame(0, 2, 2*full+coarse, 0); // C changed, rebuild A B C in order
+    frame(0, 0, full, 2*full);
+    frame(3.14f, 0, 0, 3*full);
+    CHECK(stream.draws().empty());
+    frame(0, 0, 0, 3*full); // restore existing bytes without changing order
+    frame(0, 2, coarse, 2*full);
+}
+
 void check_scene_turns(const std::string& path, Camera cam, bool prologue) {
     SceneData scene;
     SceneLods lods;
@@ -451,6 +508,32 @@ TEST(lod_stream_keeps_tower_shaft_but_culls_isolated_prop) {
     cam.x = -200000;
     stream.select(cam, 960, 960.f/544.f, 0);
     CHECK_EQ(stream.selection()[0], -1);
+
+    // Exactly 4:1 with a cubic crown. At both distances the crown alone
+    // clears the leaf threshold but each narrow shaft panel falls below it.
+    constexpr float height = 12800, side = height / 4;
+    for (int j = 0; j < 64; ++j) {
+        const float z = -height/2 + j*150.f;
+        lods.clusters[j].bounds = {{20000,-20,z}, {20020,20,z+150}};
+    }
+    lods.clusters[64].bounds = {{20000,-side/2,height/2-side}, {20000+side,side/2,height/2}};
+    CHECK(stream.reset(lods, {SceneDraw{}, SceneDraw{}}, nullptr, opt, gpu.data(), gpu.size()*4));
+    auto project = [&](float pixels, bool visible) {
+        const float focal = 544.f / (2.f * std::tan(cam.fov_y*.5f));
+        cam.x = 20000.f - focal * height / pixels;
+        stream.select(cam, 960, 960.f/544.f, 0);
+        stream.upload();
+        for (unsigned i = 0; i <= 64; ++i) CHECK_EQ(stream.applied()[i] >= 0, visible);
+        CHECK_EQ(stream.applied()[65], -1);
+    };
+    project(100, true);
+    project(55, true); // receding with 14 px history
+    project(29, true);
+    project(27, false);
+    project(32, false); // below the 33.6 px re-entry floor
+    project(42, true); // approaching with 16.8 px re-entry
+    project(27, false);
+    project(34, true);
 }
 
 TEST(lod_stream_flight_tower_scanlines) {
@@ -493,12 +576,16 @@ TEST(lod_stream_flight_tower_scanlines) {
             if (l < 0) continue;
             for (unsigned j = 0; j < c.count[l]; j += 3) {
                 float x[3], y[3];
+                bool in_front = true;
                 for (int k = 0; k < 3; ++k) {
                     const auto& v = scene.vertices[lods.indices[c.first[l] + j + k]];
                     auto clip = [&](int a) { return v.x*m[a]+v.y*m[a+4]+v.z*m[a+8]+m[a+12]; };
-                    x[k] = 480.f * (1.f + clip(0)/clip(3));
-                    y[k] = 272.f * (1.f - clip(1)/clip(3));
+                    const float w = clip(3);
+                    if (!(w > 0.f)) { in_front = false; break; }
+                    x[k] = 480.f * (1.f + clip(0)/w);
+                    y[k] = 272.f * (1.f - clip(1)/w);
                 }
+                if (!in_front) continue;
                 for (size_t row = 0; row < covered.size(); ++row) {
                     const float scan = 259.f + row;
                     float left = 960, right = 0;
@@ -508,7 +595,7 @@ TEST(lod_stream_flight_tower_scanlines) {
                         left = std::min(left, hit);
                         right = std::max(right, hit);
                     }
-                    if (right > left) covered[row] = true;
+                    if (std::min(right, 960.f) > std::max(left, 0.f)) covered[row] = true;
                 }
             }
         }

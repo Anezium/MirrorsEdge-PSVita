@@ -390,9 +390,10 @@ void SceneLodStream::select(const Camera& cam, float width, float aspect, float 
         view.position[2] = cam.z;
         // One projected-height decision per original draw. Using a different
         // distance or visibility history for each panel would open new gaps.
-        // Require four micro diameters, with the same 20% re-entry margin.
+        // At two cull diameters, even a cubic crown on a 4:1 shaft
+        // projects below the leaf threshold. Keep the 20% re-entry margin.
         for (auto& tower : towers_) {
-            const float limit2 = 16.f * view.cull_px2 * (tower.protect ? 1.f : 1.44f);
+            const float limit2 = 4.f * view.cull_px2 * (tower.protect ? 1.f : 1.44f);
             tower.protect = tower.height2 * view.focal2 >= view.distance2(tower.bounds) * limit2;
         }
         if (!nodes_.empty()) visit(0, view, View::all_planes);
@@ -605,7 +606,6 @@ size_t SceneLodStream::update_fixed_window(Group& g) {
             ++first;
         }
     }
-    g.appended = append;
     uint32_t count = 0;
     for (; first != g.members.end(); ++first) {
         const auto i = *first;
@@ -617,6 +617,8 @@ size_t SceneLodStream::update_fixed_window(Group& g) {
         pack(lods_->indices.data() + c.first[l], c.count[l], count, g.fixed_base);
         count += c.count[l];
     }
+    // Restoring a hidden slice without copying bytes preserves its order.
+    g.appended = append && (g.appended || count != 0);
     assert(prefix + count == g.wanted);
     const size_t bytes = size_t(count) * sizeof(uint16_t);
     if (bytes) std::memcpy(static_cast<uint16_t*>(buffer_) + g.start + prefix, stage16_.data(), bytes);
