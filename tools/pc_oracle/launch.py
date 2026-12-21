@@ -59,7 +59,8 @@ def main():
     a.out.parent.mkdir(parents=True, exist_ok=True)
     log = a.out.with_suffix(".log")
     env = dict(os.environ, ORACLE_DOCS=str(docs), ORACLE_LOG=str(log.resolve()),
-               ORACLE_TAPE=str(a.tape.resolve()), ORACLE_TRACE=str(a.out.resolve()))
+               ORACLE_TAPE=str(a.tape.resolve()), ORACLE_TRACE=str(a.out.resolve()),
+               ORACLE_SHOTS=str(a.out.resolve().parent))
     args = [a.map, "-nostartupmovies", "-nosound", "-unattended", "-WINDOWED", "-ResX=640", "-ResY=360"]
     if not a.no_fixed_step:
         args.append("-BENCHMARK")

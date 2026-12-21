@@ -76,6 +76,12 @@ The basic ops are described at the top of `tapes/sp00_stairs.tape`. The others:
 | `box <actor> x y z [bounds]` | Moves a `BlockingVolume` and checks its bounds |
 | `hide <actor>` or `hide base`, then `1` or `0` | Takes its component out of collision, or puts it back |
 | `phys <label> count ax ay az` | Calls `performPhysics` alone |
+| `shot <name> x y z yaw pitch ticks` | Holds the camera there (radians) and saves `<name>.bmp` next to the trace; needs `--mode d3d` |
+
+While the frame of a shot is drawn, the log also gets the constants and the
+exposure of the tone mapping pass, and how often each named sampler was bound
+with sRGB decoding on or off. `sp01_office_shots` is the tape for the image
+check of cooked scenes.
 
 A pawn that dies is replaced, and the recorder stops with exit code 82. Put
 deadly falls last and keep them short.

@@ -33,4 +33,7 @@ bool install_window_guard();
 bool off_screen();
 // Off-screen runs: moves any window this thread creates, from any DLL.
 void watch_windows();
+// Saves the next presented frame as a BMP.
+void request_shot(const char* path);
+bool shot_pending();
 }  // namespace oracle
