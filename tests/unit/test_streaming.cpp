@@ -173,6 +173,57 @@ TEST(streaming_duplicate_descriptor_preserves_worldinfo_spelling_and_transitions
     CHECK(s.is_loaded("escape_r1_lw"));
 }
 
+TEST(streaming_volume_prefers_streaming_usage_and_inherits_legacy_usage) {
+    Property usage, streaming_usage;
+    usage.name = names().make("Usage");
+    streaming_usage.name = names().make("StreamingUsage");
+    usage.pk = streaming_usage.pk = PropKind::Byte;
+    usage.offset = 0;
+    streaming_usage.offset = 1;
+    Class v690, v536;
+    v690.own_props = {&usage, &streaming_usage};
+    v536.own_props = {&usage};
+    uint8_t defaults[] = {0, 1};
+    Object volume, cdo;
+    volume.cls = &v690;
+    volume.props = defaults;
+    CHECK_EQ(Streaming::volume_usage(&volume), 1);
+    // An explicit zero in the modern field must win too.
+    uint8_t overridden[] = {1, 0};
+    volume.props = overridden;
+    CHECK_EQ(Streaming::volume_usage(&volume), 0);
+
+    volume.cls = cdo.cls = &v536;
+    v536.cdo = &cdo;
+    cdo.props = defaults;
+    volume.props = nullptr;
+    CHECK_EQ(Streaming::volume_usage(&volume), 0);
+    volume.props = overridden;
+    CHECK_EQ(Streaming::volume_usage(&volume), 1);
+}
+
+TEST(streaming_long_mixed_case_names_share_all_request_paths) {
+    StreamingState s;
+    const std::string package = "Stormdrain_Std-StdP_Slc_Spt";
+    const std::string alias = "stormdrain_STD-STDP_SLC_spt";
+    const auto index = s.add_level(package, package, true);
+    s.add_level(package + "_2", package + "_2");
+    CHECK(s.find(alias) == &s.levels()[index]);
+    CHECK(s.is_loaded(alias) && s.is_visible(alias));
+    CHECK(s.release_request(alias));
+    CHECK(s.volume_request(alias, true, true));
+    CHECK(s.update().empty());
+    s.clear_volume_requests();
+    CheckpointLevelState row{};
+    row.name = alias;
+    row.load = true;
+    row.visible = true;
+    s.checkpoint_request(row);
+    CHECK(s.update().empty());
+    CHECK(!s.wants_loaded(alias + "_2"));
+    CHECK(!s.find(alias + "_3"));
+}
+
 TEST(streaming_sync_visibility_applies_without_a_load) {
     StreamingState s;
     const size_t i = s.add_level("Chapter1_L1_LSP_Pubs", "Chapter1_L1_LSP_Pubs");
@@ -450,6 +501,63 @@ TEST(streaming_forced_group_requires_one_qualified_export_of_the_imported_class)
         CHECK(lk.link_package(flare_fixture("Stormdrain_All_SPT", true, "Texture2D"),
                               &exports, &error));
         CHECK(lk.resolve(lk.packages().back().get(), index) == result);
+    }
+}
+
+TEST(streaming_numbered_fname_and_literal_suffix_survive_forced_group_reload) {
+    PkgBuilder assets;
+    const int core = assets.import("Core", "Package", 0, "Core");
+    const int pkg = assets.import("Core", "Class", core, "Package");
+    const int engine = assets.import("Core", "Package", 0, "Engine");
+    const int wave = assets.import("Core", "Class", engine, "SoundNodeWave");
+    const int group = assets.add_export(pkg, 0, 0, "Single");
+    const int literal = assets.add_export(wave, 0, group, "Foo_1");
+    const int numbered = assets.add_export(wave, 0, group, "Foo");
+    auto bytes = assets.build();
+    // Low bytes of big-endian suffix and flags in PkgBuilder's bodyless rows.
+    constexpr size_t row = 68, suffix = 16 + 3, flags = 40 + 3;
+    bytes[bytes.size() - row + suffix] = 2;
+    std::string error;
+    Linker lk;
+    auto owner = Package::load("Audio", std::move(bytes), &error);
+    CHECK(owner);
+    if (!owner) return;
+    const auto* file = owner.get();
+    lk.add_package(std::move(owner));
+    CHECK(lk.link());
+    auto* a = lk.resolve(file, literal);
+    auto* b = lk.resolve(file, numbered);
+    CHECK(a && b && a != b);
+    if (!a || !b) return;
+    CHECK(a->path() == b->path());
+    CHECK(a->name == names().make("Foo_1", 0));
+    CHECK(b->name == names().make("Foo", 2));
+
+    PkgBuilder map;
+    const int map_core = map.import("Core", "Package", 0, "Core");
+    const int map_pkg = map.import("Core", "Class", map_core, "Package");
+    const int root = map.add_export(map_pkg, 0, 0, "AUDIO");
+    const int single = map.add_export(map_pkg, 0, root, "single");
+    const int literal_ref = map.import("Engine", "SoundNodeWave", single, "foo_1");
+    const int numbered_ref = map.import("Engine", "SoundNodeWave", single, "foo");
+    auto image = map.build();
+    const auto exports_at = image.size() - 2 * row;
+    image[exports_at - 1] = 2;  // last import ends with its FName number
+    image[exports_at + flags] = image[exports_at + row + flags] = 1;
+    for (int pass = 0; pass < 2; ++pass) {
+        std::vector<Object*> exports;
+        auto level = Package::load("Room", image, &error);
+        auto* requester = level.get();
+        const bool linked = lk.link_package(std::move(level), &exports, &error);
+        CHECK(linked);
+        if (!linked) return;
+        CHECK(lk.resolve(requester, literal_ref) == a);
+        CHECK(lk.resolve(requester, numbered_ref) == b);
+        CHECK_EQ(lk.stats().imports_unresolved, 0);
+        CHECK_EQ(exports.size(), size_t(2));
+        CHECK(lk.unload_package("Room", {exports.begin(), exports.end()}));
+        CHECK_EQ(lk.packages().size(), size_t(1));
+        CHECK(lk.resolve(file, literal) == a && lk.resolve(file, numbered) == b);
     }
 }
 

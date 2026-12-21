@@ -26,6 +26,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "linker.h"
@@ -38,6 +39,11 @@ namespace amr {
 class World;
 class Package;
 namespace nav { struct Level; }
+
+// Match NameTable's ASCII folding without allocating a lowercase lookup key.
+struct AsciiCaseInsensitiveLess {
+    bool operator()(std::string_view a, std::string_view b) const noexcept;
+};
 
 // Deterministic load timing for the async package streamer. The real game
 // services one sublevel at a time and opens the next package when the previous
@@ -134,7 +140,7 @@ public:
 
 private:
     std::vector<Level> levels_;
-    std::map<std::string, size_t> by_name_;
+    std::map<std::string, size_t, AsciiCaseInsensitiveLess> by_name_;
 };
 
 struct StreamingEvent {
@@ -242,7 +248,7 @@ public:
     // Resolve a volume or Kismet reference against WorldInfo membership.
     // A duplicate descriptor can refer to an active package by name.
     const StreamingState::Level* descriptor_level(Object* descriptor) const;
-    uint8_t volume_usage(const Object* volume) const;
+    static uint8_t volume_usage(const Object* volume);
 
     const StreamingStats& stats() const { return stats_; }
     // Re-reads the loaded packages' read accounting after the collision
@@ -307,9 +313,10 @@ private:
     };
 
     std::shared_ptr<const nav::Level> compile_navigation(const Package& package);
-    std::map<std::string, std::shared_ptr<const nav::Level>> navigation_;
+    std::map<std::string, std::shared_ptr<const nav::Level>, AsciiCaseInsensitiveLess> navigation_;
     void bind();
-    bool read_levels(const std::set<std::string>& startup, std::string* err);
+    using PackageNames = std::set<std::string, AsciiCaseInsensitiveLess>;
+    bool read_levels(const PackageNames& startup, std::string* err);
     void read_volumes();
     void apply_volume_coverage();
     bool preload_level(size_t index);
@@ -362,7 +369,7 @@ private:
     std::map<std::string, LevelObject> objects_;
     std::map<std::string, Preload> preloaded_;
     std::vector<std::string> startup_levels_;
-    std::set<std::string> startup_packages_;
+    PackageNames startup_packages_;
     std::vector<Volume> volumes_;
     StreamingStats stats_;
     std::vector<std::string> log_;
@@ -381,7 +388,6 @@ private:
         Property* requested_unload = nullptr;
         Property* streaming_levels = nullptr;
         Property* b_disabled = nullptr;
-        Property* streaming_usage = nullptr;
         Property* collision_component = nullptr;
         Property* brush_agg_geom = nullptr;
         Property* convex_elems = nullptr;

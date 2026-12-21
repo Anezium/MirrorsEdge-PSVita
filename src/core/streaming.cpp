@@ -34,6 +34,22 @@
 namespace amr {
 namespace {
 
+int compare_package_names(std::string_view a, std::string_view b) noexcept {
+    const auto fold = [](unsigned char c) { return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c; };
+    const size_t common = std::min(a.size(), b.size());
+    for (size_t i = 0; i < common; ++i) {
+        const int diff = fold(a[i]) - fold(b[i]);
+        if (diff) return diff;
+    }
+    return (a.size() > b.size()) - (a.size() < b.size());
+}
+
+auto find_package_name(const std::vector<std::string>& list, std::string_view name) {
+    return std::find_if(list.begin(), list.end(), [&](const auto& entry) {
+        return compare_package_names(entry, name) == 0;
+    });
+}
+
 uint64_t wall_us() {
     return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count());
@@ -353,10 +369,13 @@ bool StreamInstancer::parse_body(Object* o, uint8_t* buf, const Struct* src_cls,
 // ---------------------------------------------------------------------------
 // StreamingState
 // ---------------------------------------------------------------------------
+bool AsciiCaseInsensitiveLess::operator()(std::string_view a, std::string_view b) const noexcept {
+    return compare_package_names(a, b) < 0;
+}
+
 size_t StreamingState::add_level(const std::string& name, const std::string& package,
                                  bool initial) {
-    const auto key = NameTable::lower(name);
-    auto it = by_name_.find(key);
+    auto it = by_name_.find(name);
     if (it != by_name_.end()) return it->second;
     Level l;
     l.name = name;
@@ -366,13 +385,13 @@ size_t StreamingState::add_level(const std::string& name, const std::string& pac
     l.visible = initial;
     l.kismet_load = initial;
     l.kismet_visible = initial;
-    by_name_[key] = levels_.size();
+    by_name_[name] = levels_.size();
     levels_.push_back(l);
     return levels_.size() - 1;
 }
 
 bool StreamingState::request(const std::string& name, bool visible) {
-    auto it = by_name_.find(NameTable::lower(name));
+    auto it = by_name_.find(name);
     if (it == by_name_.end()) return false;
     Level& l = levels_[it->second];
     l.kismet_load = true;
@@ -381,7 +400,7 @@ bool StreamingState::request(const std::string& name, bool visible) {
 }
 
 bool StreamingState::release_request(const std::string& name) {
-    auto it = by_name_.find(NameTable::lower(name));
+    auto it = by_name_.find(name);
     if (it == by_name_.end()) return false;
     Level& l = levels_[it->second];
     l.kismet_load = false;
@@ -390,7 +409,7 @@ bool StreamingState::release_request(const std::string& name) {
 }
 
 void StreamingState::checkpoint_request(const CheckpointLevelState& row) {
-    auto it = by_name_.find(NameTable::lower(row.name));
+    auto it = by_name_.find(row.name);
     if (it == by_name_.end()) return;
     auto& l = levels_[it->second];
     l.kismet_load = row.load;
@@ -406,7 +425,7 @@ void StreamingState::clear_volume_requests() {
 }
 
 bool StreamingState::volume_request(const std::string& name, bool load, bool visible) {
-    auto it = by_name_.find(NameTable::lower(name));
+    auto it = by_name_.find(name);
     if (it == by_name_.end()) return false;
     Level& l = levels_[it->second];
     l.volume_load = l.volume_load || load;
@@ -489,7 +508,7 @@ bool StreamingState::any_failed(const std::vector<std::string>& names) const {
     return false;
 }
 const StreamingState::Level* StreamingState::find(const std::string& name) const {
-    auto it = by_name_.find(NameTable::lower(name));
+    auto it = by_name_.find(name);
     return it == by_name_.end() ? nullptr : &levels_[it->second];
 }
 
@@ -750,7 +769,7 @@ std::unique_ptr<Package> Streaming::load_package(const std::string& name, std::s
     return std::move(result.package);
 }
 bool Streaming::load_asset_package(const std::string& name) {
-    for (const auto& pkg : lk_.packages()) if (pkg->name() == name) return true;
+    for (const auto& pkg : lk_.packages()) if (compare_package_names(pkg->name(), name) == 0) return true;
     if (!loader_) return false;
     std::string error;
     auto pkg = load_package(name, &error);
@@ -800,14 +819,18 @@ std::shared_ptr<const nav::Level> Streaming::compile_navigation(const Package& p
 
 bool Streaming::initialize(const std::vector<std::string>& startup_levels, std::string* err) {
     if (initialized_) return true;
-    startup_levels_ = startup_levels;
     for (const auto& p : lk_.packages())
         if (p) startup_packages_.insert(p->name());
-    std::set<std::string> startup;
-    for (const auto& name : startup_levels) startup.insert(NameTable::lower(name));
+    PackageNames startup;
+    startup_levels_.clear();
+    for (const auto& name : startup_levels) {
+        const auto loaded = startup_packages_.find(name);
+        const auto& canonical = loaded == startup_packages_.end() ? name : *loaded;
+        if (startup.insert(canonical).second) startup_levels_.push_back(canonical);
+    }
     if (!read_levels(startup, err)) return false;
     for (const auto& package : lk_.packages()) {
-        if (package && startup.count(NameTable::lower(package->name()))) {
+        if (package && startup.count(package->name())) {
             if (auto nav = compile_navigation(*package))
                 navigation_.emplace(package->name(), std::move(nav));
         }
@@ -838,9 +861,6 @@ void Streaming::bind() {
     Class* vol = lk_.find_class("Engine.LevelStreamingVolume");
     if (vol) {
         refs_.b_disabled = vol->find_prop(names().make("bDisabled"));
-        refs_.streaming_usage = vol->find_prop(names().make("Usage"));
-        if (!refs_.streaming_usage)
-            refs_.streaming_usage = vol->find_prop(names().make("StreamingUsage"));
         refs_.collision_component = vol->find_prop(names().make("CollisionComponent"));
     }
     Class* bc = lk_.find_class("Engine.BrushComponent");
@@ -851,7 +871,7 @@ void Streaming::bind() {
     }
 }
 
-bool Streaming::read_levels(const std::set<std::string>& startup, std::string* err) {
+bool Streaming::read_levels(const PackageNames& startup, std::string* err) {
     Object* wi = world_.world_info();
     if (!wi || !wi->props || !refs_.streaming_levels || refs_.streaming_levels->pk != PropKind::Array) {
         if (err) *err = "WorldInfo.StreamingLevels is not readable";
@@ -872,8 +892,9 @@ bool Streaming::read_levels(const std::set<std::string>& startup, std::string* e
         if (name.none()) continue;
         const std::string pkg = names().str(name);
         if (pkg.empty() || state_.find(pkg)) continue;
-        const bool initial = startup.count(NameTable::lower(pkg)) != 0;
-        const size_t index = state_.add_level(pkg, pkg, initial);
+        const auto loaded = startup.find(pkg);
+        const bool initial = loaded != startup.end();
+        const size_t index = state_.add_level(pkg, initial ? *loaded : pkg, initial);
         objects_[pkg] = LevelObject{o, nullptr};
         ++stats_.levels;
         if (initial) ++stats_.initial;
@@ -882,7 +903,7 @@ bool Streaming::read_levels(const std::set<std::string>& startup, std::string* e
             // level object the actors live in, as ULevelStreaming::SetLoaded does.
             Object* level = nullptr;
             for (Object* a : world_.actors()) {
-                if (!a || !a->package || a->package->name() != pkg) continue;
+                if (!a || !a->package || compare_package_names(a->package->name(), pkg) != 0) continue;
                 if (a->outer && a->outer->cls && a->outer->cls->path() == "Engine.Level") {
                     level = a->outer;
                     break;
@@ -905,12 +926,13 @@ const StreamingState::Level* Streaming::descriptor_level(Object* descriptor) con
     return name.none() ? nullptr : state_.find(names().str(name));
 }
 
-uint8_t Streaming::volume_usage(const Object* volume) const {
-    // v536 calls this byte Usage. Instancing overlays tags on the archetype
-    // or CDO, so an omitted tag already has its inherited value (SVB_Loading).
-    const Property* p = refs_.streaming_usage;
-    if (!p || p->pk != PropKind::Byte || !volume || !volume->cls ||
-        volume->cls->find_prop(p->name) != p) return 0;
+uint8_t Streaming::volume_usage(const Object* volume) {
+    if (!volume || !volume->cls) return 0;
+    // v690 retains a deprecated Usage alongside StreamingUsage. v536 only
+    // has Usage. Instancing has already inherited any omitted byte from the CDO.
+    const Property* p = volume->cls->find_prop(names().make("StreamingUsage"));
+    if (!p) p = volume->cls->find_prop(names().make("Usage"));
+    if (!p || p->pk != PropKind::Byte) return 0;
     if (!volume->props) volume = volume->cls->cdo;
     return volume && volume->props ? volume->props[p->offset] : 0;
 }
@@ -1163,20 +1185,21 @@ void Streaming::level_start() {
 std::vector<std::string> Streaming::loaded_levels() const {
     std::vector<std::string> out = startup_levels_;
     for (const StreamingState::Level& l : state_.levels()) {
-        if (l.loaded && std::find(out.begin(), out.end(), l.package) == out.end())
+        if (l.loaded && find_package_name(out, l.package) == out.end())
             out.push_back(l.package);
     }
     if (checkpoint_boot_) {
         auto rank = [&](const std::string& name) {
-            if (name == startup_levels_.front()) return std::ptrdiff_t(-1);
-            return std::find(checkpoint_loaded_order_.begin(), checkpoint_loaded_order_.end(), name) -
+            if (!startup_levels_.empty() && compare_package_names(name, startup_levels_.front()) == 0)
+                return std::ptrdiff_t(-1);
+            return find_package_name(checkpoint_loaded_order_, name) -
                    checkpoint_loaded_order_.begin();
         };
         std::stable_sort(out.begin(), out.end(), [&](const auto& a, const auto& b) { return rank(a) < rank(b); });
     }
     // Deferred mode: the collision build runs before the scheduled adoption.
     for (const auto& kv : preloaded_) {
-        if (std::find(out.begin(), out.end(), kv.first) == out.end()) out.push_back(kv.first);
+        if (find_package_name(out, kv.first) == out.end()) out.push_back(kv.first);
     }
     return out;
 }
@@ -1205,7 +1228,7 @@ void Streaming::tick(int frame) {
     if (checkpoint_boot_) {
         auto rank = [&](const StreamingState::Action& a) {
             const auto& name = state_.levels()[a.index].package;
-            return std::find(checkpoint_loaded_order_.begin(), checkpoint_loaded_order_.end(), name);
+            return find_package_name(checkpoint_loaded_order_, name);
         };
         std::stable_sort(actions.begin(), actions.end(), [&](const auto& a, const auto& b) {
             return rank(a) < rank(b);
@@ -1221,7 +1244,7 @@ void Streaming::tick(int frame) {
             const auto& drop = actions[i * 2 + 1];
             if (hide.kind != StreamingState::ActionKind::kHide ||
                 drop.kind != StreamingState::ActionKind::kUnload || hide.index != drop.index ||
-                state_.levels()[drop.index].package != group[i]) return false;
+                compare_package_names(state_.levels()[drop.index].package, group[i]) != 0) return false;
         }
         return true;
     };
@@ -1841,8 +1864,10 @@ void Streaming::unload_level(size_t index, Collection* batch) {
     // Both startup and incremental linkers retain the package export
     // table. Synthetic import placeholders have no owning package.
     std::unordered_set<Object*> exports;
+    const Package* linked = nullptr;
     for (size_t i = 0; i < lk_.packages().size(); ++i) {
-        if (lk_.packages()[i]->name() != l.package) continue;
+        if (compare_package_names(lk_.packages()[i]->name(), l.package) != 0) continue;
+        linked = lk_.packages()[i].get();
         if (lk_.package_has_fields(i)) {
             note("streaming: retain code package " + l.package);
             return;
@@ -1879,14 +1904,16 @@ void Streaming::unload_level(size_t index, Collection* batch) {
     // callbacks finish, including runtime objects created by Destroyed.
     Collection single;
     auto& garbage = batch ? *batch : single;
-    garbage.packages.push_back(l.package);
+    // Linker collection uses the exact spelling from the loaded file.
+    garbage.packages.push_back(linked->name());
     if (garbage.objects.empty()) garbage.objects.swap(removed);
     else garbage.objects.merge(removed);
     const auto detached = wall_us();
     if (!batch) collect(single);
     const auto publish = wall_us();
     state_.unloaded(index);
-    startup_levels_.erase(std::remove(startup_levels_.begin(), startup_levels_.end(), l.package), startup_levels_.end());
+    startup_levels_.erase(std::remove_if(startup_levels_.begin(), startup_levels_.end(),
+        [&](const auto& name) { return compare_package_names(name, l.package) == 0; }), startup_levels_.end());
     write_flags(index);
     emit(frame_, index, false, false);
     package_diagnostics_.push_back(format(
