@@ -194,6 +194,7 @@ struct Program {
     std::set<Object*> controls, rgb_inputs;
     bool control_only(Object* t) const { return !color_error && controls.count(t) && !rgb_inputs.count(t); }
     int color = -1, alpha = -1, emission = -1;
+    int glow = -1;  // EmissiveColor next to a DiffuseColor, when it can be baked
     bool color_error = false, alpha_error = false;
     bool complete() const { return !color_error && !alpha_error; }
     bool reflection = false, fresnel = false, masked = false, emitter = false;
@@ -234,13 +235,19 @@ struct Program {
 
     // Scratch registers live for the duration of a bake, never on Vita.
     bool evaluate(const Streams& uv, const std::vector<ads::Plane>& images,
-                  std::vector<Vec>& reg, float facing = -1.f, Vec vertex = scalar(1)) const {
+                  std::vector<Vec>& reg, float facing = -1.f, Vec vertex = scalar(1),
+                  float depth = NAN) const {
         bool valid = true;
         reg.resize(code.size());
         for (size_t j = 0; j < code.size(); ++j) {
             const auto& n = code[j];
             auto& out = reg[j];
-            if (n.op == Op::View) throw std::logic_error("view-dependent graph evaluated offline");
+            if (n.op == Op::View) {
+                if (std::isnan(depth)) throw std::logic_error("view-dependent graph evaluated offline");
+                // Clip z is w minus the near plane (10 units in this game).
+                out = n.b ? Vec{NAN,NAN,depth-10.f,depth} : scalar(NAN);
+                continue;
+            }
             if (n.op == Op::Vertex) { out = vertex; continue; }
             if (n.op == Op::Constant || n.op == Op::Cube) { out = n.value; continue; }
             if (n.op == Op::Fresnel) {
@@ -397,7 +404,7 @@ struct Compiler {
         // constant alpha. They must never be reduced to white by a baker.
         if (type == "SceneTexture" || type == "DepthBiasedAlpha" ||
             type == "ScreenPosition" || type == "SceneDepth")
-            return p.emit({Op::View});
+            return p.emit({Op::View,0,type == "ScreenPosition" && !property(e,"ScreenAlign").flag()});
         if (type == "If") {
             int a=pin(e,"A"), b=pin(e,"B");
             int greater=p.emit({Op::Greater,a,b});
@@ -469,7 +476,14 @@ struct Compiler {
         if (type == "Desaturation")
             return p.emit({Op::Desaturate,pin(e,"Input"),pin(e,"Percent",1),0,
                 property(e,"LuminanceFactors").as<Vec>(PropKind::Struct,{.3f,.59f,.11f,0})});
-        if (type == "ConstantClamp" || type == "Clamp")
+        if (type == "Clamp") {
+            // An unconnected bound is no bound at all.
+            int x=pin(e,"Input");
+            if (inputs.pin(e,"Min")) x=p.emit({Op::Max,x,pin(e,"Min")});
+            if (inputs.pin(e,"Max")) x=p.emit({Op::Min,x,pin(e,"Max")});
+            return x;
+        }
+        if (type == "ConstantClamp")
             return p.emit({Op::Clamp,pin(e,"Input"),pin(e,"Min",number(e,"Min")),
                            pin(e,"Max",number(e,"Max",1))});
         if (type == "OneMinus" || type == "Abs" || type == "Frac")
@@ -486,26 +500,23 @@ struct Compiler {
         auto* base = inputs.base;
         if (!apt::is_a(base,"Material")) { p.color_error = true; p.error = "missing master"; return p; }
         // A pin is transactional. Only its trace survives a failed walk or
-        // a diagnostic probe of a separate, runtime emissive branch.
-        auto root = [&](const char* name, bool& failed, bool probe = false) {
+        // a separate, runtime emissive branch.
+        auto root = [&](const char* name, bool& failed) {
             if (!inputs.pin(base,name)) return -1;
             trace << ' ' << name << ':';
             auto saved = p;
             auto saved_registers = registers;
             std::string error;
             try {
-                int id = pin(base,name);
-                if (!probe) return id;
+                return pin(base,name);
             } catch (const std::runtime_error& ex) {
                 error = std::string(name)+"="+ex.what()+" ";
                 trace << " diagnostic=" << error;
             }
             p = std::move(saved);
             registers = std::move(saved_registers);
-            if (!probe) {
-                failed = true;
-                p.error += error;
-            }
+            failed = true;
+            p.error += error;
             return -1;
         };
         p.masked = blend == MaterialBlend::Masked;
@@ -520,7 +531,22 @@ struct Compiler {
             p.emission = root("EmissiveColor",p.color_error);
             p.color = p.emission;
         } else if (inputs.pin(base,"EmissiveColor")) {
-            root("EmissiveColor",p.color_error,true);
+            auto plain = p;
+            auto plain_registers = registers;
+            bool failed = false;
+            const int id = root("EmissiveColor",failed);
+            if (id >= 0 && !p.emitter && !(p.code[id].streams & view_input) &&
+                (p.code[id].op != Op::Constant || std::max({p.code[id].value[0],p.code[id].value[1],p.code[id].value[2]}) > 0)) {
+                p.glow = id;
+                // These describe the base colour only.
+                p.controls = std::move(plain.controls);
+                p.rgb_inputs = std::move(plain.rgb_inputs);
+                p.reflection = plain.reflection;
+                p.fresnel = plain.fresnel;
+            } else {
+                p = std::move(plain);
+                registers = std::move(plain_registers);
+            }
             trace << " separate-emission";
         }
         if (p.alpha >= 0) {
@@ -648,26 +674,72 @@ struct Result {
     MaterialCoordinates uv;
     TextureData image;
     std::optional<float> opacity;
+    float emission = 0;  // add to the irradiance of the surface
     Vec solid{};
     bool valid = false;
 };
 
 inline unsigned streams(const Program& p, int count) {
     unsigned used = 0;
-    for (auto id : {p.color,p.alpha}) if (id >= 0) used |= p.code[id].streams;
+    for (auto id : {p.color,p.alpha,p.glow}) if (id >= 0) used |= p.code[id].streams;
     unsigned bound = used & (vertex_input | view_input);
     for (int i=0;i<4;++i) if (used & (1u<<i)) bound |= 1u<<stream(i,count);
     return bound;
 }
 
+// Haze cards multiply the frame by a graph of the pixel depth alone. Reduce
+// it to 1 + slope * max(depth - start, 0), or nothing if it is anything else.
+struct DepthGain { float slope, start; };
+inline std::optional<DepthGain> depth_gain(const Program& p) {
+    if (!p.complete() || p.color < 0 || p.alpha >= 0 || p.glow >= 0 || !p.textures.empty() ||
+        p.code[p.color].streams != view_input) return {};
+    std::vector<Vec> reg;
+    auto at = [&](float depth) {
+        p.evaluate({},{},reg,-1,scalar(1),depth);
+        const auto& c=reg[p.color];
+        return c[0]==c[1] && c[1]==c[2] ? c[0] : NAN;
+    };
+    const float slope=(at(65536)-at(32768))/32768;
+    if (!(slope > 0)) return {};
+    const DepthGain gain{slope,32768-(at(32768)-1)/slope};
+    if (gain.start < 0) return {};
+    for (float w=16; w<=65536; w*=1.1f) {
+        const float expected=1+slope*std::max(w-gain.start,0.f);
+        if (!(std::abs(at(w)-expected) <= 1e-3f*expected)) return {};
+    }
+    return gain;
+}
+
+// The renderer draws base * (light + emission). Fit D*light + E to it: exact
+// under a middling light, and everywhere when E has the hue of D.
+inline float fit_emission(std::vector<float>& base, const std::vector<float>& glow, bool shaded) {
+    constexpr float light = .5f, most = 8;
+    float d=0, e=0, peak=0;
+    for (size_t i=0;i<base.size();++i) {
+        d+=base[i]; e+=glow[i];
+        peak=std::max(peak,base[i]*light+glow[i]);
+    }
+    d/=base.size(); e/=base.size();
+    float amount=0;
+    if (shaded) {
+        // Keep the base bright enough for BC1, and at most one.
+        amount=std::min(e/std::max(d,1e-3f),(d*light+e)/.1f-light);
+        amount=std::ceil(std::clamp(std::max(amount,peak-light),0.f,most)*16)/16;
+    }
+    for (size_t i=0;i<base.size();++i)
+        base[i]=shaded ? (base[i]*light+glow[i])/(light+amount) : base[i]+glow[i];
+    return amount;
+}
+
 template<class Load>
 Result bake(const Program& p, Load load, int limit, const RenderMesh* mesh = nullptr,
-            unsigned first = 0, unsigned count = 0, Vec factor = scalar(1), bool vertex_lit = false) {
+            unsigned first = 0, unsigned count = 0, Vec factor = scalar(1), bool vertex_lit = false,
+            bool shaded = true) {
     Result out;
     if (!p.complete() || (p.color < 0 && p.alpha < 0)) return out;
     // The vertex-lit shader multiplies encoded texture colour. Keep linear
     // tint out of that path, even when the graph reduces to a single colour.
-    if (vertex_lit) factor=scalar(1);
+    if (vertex_lit || p.glow >= 0) factor=scalar(1);
     int channels = mesh ? mesh->num_tex_coords : 2;
     unsigned used = streams(p,channels);
     if (used & view_input) return out;
@@ -729,7 +801,7 @@ Result bake(const Program& p, Load load, int limit, const RenderMesh* mesh = nul
     if (mixed && table.empty()) return out;
     const bool pack = p.alpha >= 0 && (p.masked || p.code[p.alpha].streams);
     std::vector<Vec> reg;
-    std::vector<float> rgb(w*h*3), alpha(pack ? w*h : 0);
+    std::vector<float> rgb(w*h*3), alpha(pack ? w*h : 0), glow(p.glow >= 0 ? w*h*3 : 0);
     for (int y=0;y<h;++y) for (int x=0;x<w;++x) {
         int i=y*w+x;
         Streams uv;
@@ -743,6 +815,11 @@ Result bake(const Program& p, Load load, int limit, const RenderMesh* mesh = nul
             // Preserve a separable uniform multiplier in the renderer's
             // linear tint, so values above one survive BC1 quantization.
             rgb[i*3+k]=factor[k] > 0 ? std::clamp(color[k]/factor[k],0.f,1.f) : 0.f;
+            if (p.glow >= 0) {
+                const float e=reg[p.glow][k];
+                if (!std::isfinite(e)) return {};
+                glow[i*3+k]=std::max(0.f,e);
+            }
         }
         if (p.alpha >= 0) {
             float a=reg[p.alpha][0];
@@ -753,6 +830,11 @@ Result bake(const Program& p, Load load, int limit, const RenderMesh* mesh = nul
             if (pack) alpha[i]=a;
             else out.opacity=a;
         }
+    }
+    if (p.glow >= 0) {
+        out.emission=fit_emission(rgb,glow,shaded);
+        std::copy_n(rgb.begin(),3,out.solid.begin());
+        for (auto& c : rgb) c=std::min(c,1.f);
     }
     if (used || pack || vertex_lit) {
         out.image=encode_linear_bc1("Graph",std::move(rgb),w,h);

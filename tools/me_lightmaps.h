@@ -108,8 +108,9 @@ public:
     }
 
     int append(vita::SceneData& scene, const MeLightMap& lm, const std::string& name,
-               const std::vector<vita::SceneVertex>& vertices, size_t first_vertex) {
+               const std::vector<vita::SceneVertex>& vertices, size_t first_vertex, float emission = 0.f) {
         Chart chart{};
+        chart.emission = emission;
         for (int p = 0; p < 3; ++p) {
             chart.planes[p] = plane(lm.planes[p]);
             if (chart.planes[p]->w != chart.planes[0]->w || chart.planes[p]->h != chart.planes[0]->h)
@@ -223,21 +224,22 @@ public:
 // ModelComponent elements often partition a single baked chart over many
 // nodes. Collect the union of their UVs once, without reordering BSP draws.
 struct BspLighting {
+    struct Group {
+        size_t node;
+        std::vector<vita::SceneVertex> vertices;
+        std::map<float, int> bindings;  // by emission of the material
+    };
     std::vector<MeLightMap> lights;
-    std::vector<int> bindings;
+    std::vector<Group> groups;
+    std::vector<int> group_of;
+    std::string name;
 
     template<class Prepare>
-    BspLighting(Linker& lk, Object* model, const BspMesh& bsp, LightPages& pages,
-                vita::SceneData& scene, Prepare prepare) : bindings(bsp.nodes, -1) {
+    BspLighting(Linker& lk, Object* model, const BspMesh& bsp, Prepare prepare)
+        : group_of(bsp.nodes, -1), name(model->path()) {
         std::string why;
         if (!read_me_bsp_lightmaps(lk, model, bsp, &lights, &why))
             throw std::runtime_error(model->path() + ": " + why);
-        struct Group {
-            size_t node;
-            std::vector<vita::SceneVertex> vertices;
-            std::vector<size_t> members;
-        };
-        std::vector<Group> groups;
         for (const auto& draw : bsp.draws) {
             const auto node = size_t(draw.node);
             const auto& lm = lights.at(node);
@@ -254,7 +256,7 @@ struct BspLighting {
                 groups.push_back({node, {}, {}});
                 it = groups.end() - 1;
             }
-            it->members.push_back(node);
+            group_of[node] = int(it - groups.begin());
             for (size_t i = 0; i < draw.index_count; ++i) {
                 const auto& src = bsp.vertices.at(bsp.indices.at(draw.first_index + i));
                 auto& v = it->vertices.emplace_back();
@@ -262,13 +264,18 @@ struct BspLighting {
                 v.v2 = float_to_half(src.v2);
             }
         }
-        for (const auto& group : groups) {
-            const auto& light = lights[group.node];
-            prepare(light);
-            const int index = pages.append(scene, light, model->path() + " BSP " +
-                                           std::to_string(group.node), group.vertices, 0);
-            for (auto node : group.members) bindings[node] = index;
-        }
+        for (const auto& group : groups) prepare(lights[group.node]);
+    }
+
+    // Same rule as LightPages::bind_mesh: a chart for each emission in use.
+    int binding(LightPages& pages, vita::SceneData& scene, size_t node, float emission = 0.f) {
+        if (group_of.at(node) < 0) return -1;
+        auto& group = groups[group_of[node]];
+        auto [it, fresh] = group.bindings.try_emplace(emission, -1);
+        if (fresh)
+            it->second = pages.append(scene, lights[group.node], name + " BSP " + std::to_string(group.node),
+                                      group.vertices, 0, emission);
+        return it->second;
     }
 };
 

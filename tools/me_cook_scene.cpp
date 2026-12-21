@@ -529,11 +529,11 @@ struct Cook {
             BspMesh bsp;
             std::string why;
             if (!load_bsp(lk, obj, &bsp, &why)) throw std::runtime_error(obj->path() + ": " + why);
-            BspLighting lighting(lk, obj, bsp, pages, scene, [](const MeLightMap&) {});
+            BspLighting lighting(lk, obj, bsp, [](const MeLightMap&) {});
             for (const auto& d : bsp.draws) {
                 emit(obj->package->name(), bsp.vertices, bsp.indices, d.first_index, d.index_count,
                      d.material, nullptr, &lighting.lights.at(d.node), 1);
-                scene.draws.back().lightmap_index = lighting.bindings.at(d.node);
+                scene.draws.back().lightmap_index = lighting.binding(pages, scene, d.node);
             }
             ++models;
             bsp_faces += int(bsp.triangles);

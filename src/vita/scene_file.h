@@ -82,6 +82,11 @@ struct SceneMaterial {
     bool has_base_tint() const {
         return (flags & (kMaterialRunnerVision | kBaseTint)) == kBaseTint;
     }
+    // A modulating card without a texture: frame *= 1 + slope * max(depth - start, 0),
+    // with the slope and start in place of the tint.
+    bool has_depth_gain() const {
+        return (flags & kMaterialModulate) && texture_index < 0 && has_base_tint();
+    }
     float base_color(int channel, bool textured) const {
         if (has_base_tint() && (textured || texture_index < 0)) return loi_color[channel];
         return textured ? 1.f : .1f;

@@ -260,10 +260,10 @@ struct Cook {
     bool campaign = false;
     std::vector<float> emission;
     std::map<Object*, graph::Program> programs;
-    std::map<std::tuple<Object*, bool, Object*, unsigned, const RenderMesh*, unsigned>, int> slots;
+    std::map<std::tuple<Object*, bool, bool, Object*, unsigned, const RenderMesh*, unsigned>, int> slots;
     std::map<int, MaterialCoordinates> baked_uv;
     std::ofstream provenance;
-    int baked = 0, coverage = 0, scalar_alpha = 0, diagnostics = 0;
+    int baked = 0, glowing = 0, coverage = 0, scalar_alpha = 0, diagnostics = 0;
     std::map<std::string, int> textures;
     std::map<Sha256Digest, int> texture_hashes;
     std::map<Sha256Digest, int> roof_layers;
@@ -417,7 +417,7 @@ struct Cook {
     }
 
     bool lower(const MaterialInfo& info, const graph::Program& p, const RenderMesh* mesh,
-               unsigned first, unsigned count, vita::SceneMaterial& mat, std::string& rule) {
+               unsigned first, unsigned count, bool shaded, vita::SceneMaterial& mat, std::string& rule) {
         if (!p.error.empty()) {
             ++diagnostics;
             rule += " diagnostic=" + p.error;
@@ -437,7 +437,7 @@ struct Cook {
             (info.opacity_texture || !p.control_only(info.texture))) return false;
         const bool vertex_lit = mat.flags & vita::kMaterialVertexLight;
         graph::Vec factor = graph::scalar(1);
-        if (p.color >= 0 && p.alpha < 0 && info.blend == MaterialBlend::Opaque) {
+        if (p.color >= 0 && p.alpha < 0 && p.glow < 0 && info.blend == MaterialBlend::Opaque) {
             const auto& root = p.code[p.color];
             const unsigned channels = mesh ? mesh->num_tex_coords : 2u;
             const auto old = info.coordinates_for_mesh(channels);
@@ -472,13 +472,28 @@ struct Cook {
         const int cap = info.material && info.material->package &&
                         is_backdrop_texture(info.material->package->name(),mat.name) ? max_backdrop : max_diffuse;
         auto out = graph::bake(p,[&](Object* tex) { return source(tex,cap); },
-                               cap,mesh,first,count,factor,vertex_lit);
+                               cap,mesh,first,count,factor,vertex_lit,shaded);
+        if (!out.valid && p.glow >= 0) {
+            // The base colour alone may still fit the UVs of this mesh.
+            ++diagnostics;
+            rule += " diagnostic=unbaked-emission";
+            auto base = p;
+            base.glow = -1;
+            return lower(info,base,mesh,first,count,shaded,mat,rule);
+        }
         if (!out.valid) {
             ++diagnostics;
             rule += " diagnostic=unrepresentable-UV-or-value";
             return false;
         }
         baked_uv.emplace(int(scene.materials.size()),out.uv);
+        if (p.glow >= 0) {
+            emission.back() = out.emission;
+            char text[32];
+            std::snprintf(text,sizeof text," emission=%.4g",out.emission);
+            rule += text;
+            ++glowing;
+        }
         if (out.image.mips.empty()) {
             mat.flags |= vita::SceneMaterial::kBaseTint;
             std::copy_n(out.solid.begin(),3,mat.loi_color);
@@ -503,7 +518,7 @@ struct Cook {
         return true;
     }
 
-    int material(Object* obj, bool lit, Object* loi_actor, const RenderMesh* mesh,
+    int material(Object* obj, bool lit, bool shaded, Object* loi_actor, const RenderMesh* mesh,
                  unsigned first, unsigned count) {
         auto [entry, added] = materials.try_emplace(obj);
         auto& info = entry->second;
@@ -521,18 +536,19 @@ struct Cook {
         auto [prog, compile] = programs.try_emplace(obj);
         if (compile && !special && obj && !info.has_loi_strength &&
             (info.blend == MaterialBlend::Opaque || info.blend == MaterialBlend::Translucent ||
-             info.blend == MaterialBlend::Masked))
+             info.blend == MaterialBlend::Masked || info.blend == MaterialBlend::Modulate))
             prog->second = graph::Compiler(obj).compile(info.blend);
         const auto& p = prog->second;
         const unsigned used = graph::streams(p,mesh ? mesh->num_tex_coords : 2);
         const bool mixed = (used & graph::vertex_input) || (used & (used-1)) != 0;
-        auto key = std::make_tuple(obj,lit,loi ? loi_actor : nullptr,used,mixed ? mesh : nullptr,mixed ? first : 0);
+        auto key = std::make_tuple(obj,lit,shaded || p.glow < 0,loi ? loi_actor : nullptr,used,mixed ? mesh : nullptr,mixed ? first : 0);
         auto [it, fresh] = slots.emplace(key,int(scene.materials.size()));
         if (!fresh) return it->second;
         if (ad.mask) ads.insert(obj);
         emission.push_back(ad.emission);
         bool compiled = false;
         std::string rule;
+        const auto gain = info.blend == MaterialBlend::Modulate ? graph::depth_gain(p) : std::nullopt;
         if (roof) {
             Object *dirt = nullptr, *mask = nullptr;
             if (!me_roof_inputs(info, dirt, mask)) throw std::runtime_error("unexpected PC roof graph");
@@ -566,9 +582,17 @@ struct Cook {
             mat.texture_index = int(scene.textures.size());
             scene.textures.push_back(filename);
             info.rule = "emissive cloud and dome vertex gradient";
+        } else if (gain) {
+            compiled = true;
+            mat.flags = vita::SceneMaterial::kBaseTint;  // no light, no texture
+            mat.loi_color[0] = gain->slope;
+            mat.loi_color[1] = gain->start;
+            char text[64];
+            std::snprintf(text,sizeof text," depth gain %.4g from %.4g",gain->slope,gain->start);
+            rule = text;
         } else {
-            if (!special)
-                compiled = lower(info,p,mesh,first,count,mat,rule);
+            if (!special && info.blend != MaterialBlend::Modulate)
+                compiled = lower(info,p,mesh,first,count,shaded,mat,rule);
             if (!compiled) {
                 if (!special && p.control_only(info.texture) && !info.opacity_texture) {
                     rule += " diagnostic=excluded-control-texture";
@@ -612,7 +636,8 @@ struct Cook {
         draw.first_vertex = uint32_t(scene.vertices.size());
         draw.first_index = uint32_t(scene.indices.size());
         draw.index_count = count;
-        draw.material_index = material(mat, vertex, loi_actor, mesh, first, count);
+        draw.material_index = material(mat, vertex, light && light->type != MeLightMap::Type::None,
+                                       loi_actor, mesh, first, count);
         const auto& info = materials.at(mat);
         // PC BSP vertices also carry UV1 (FVert shadow-map coordinates).
         // The Plaza B_C_06 diffuse parameters explicitly select that pair.
@@ -766,11 +791,12 @@ struct Cook {
             BspMesh bsp;
             std::string why;
             if (!load_bsp(lk, obj, &bsp, &why)) throw std::runtime_error(obj->path() + ": " + why);
-            BspLighting lighting(lk, obj, bsp, pages, scene, [&](const MeLightMap& light) { prepare_planes(light); });
+            BspLighting lighting(lk, obj, bsp, [&](const MeLightMap& light) { prepare_planes(light); });
             for (const auto& d : bsp.draws) {
                 emit(obj->package->name(), bsp.vertices, bsp.indices, d.first_index, d.index_count,
                      d.material, nullptr, &lighting.lights.at(d.node), 1);
-                scene.draws.back().lightmap_index = lighting.bindings.at(d.node);
+                auto& draw = scene.draws.back();
+                draw.lightmap_index = lighting.binding(pages, scene, d.node, emission.at(draw.material_index));
             }
             ++models;
             bsp_faces += int(bsp.triangles);
@@ -786,7 +812,7 @@ struct Cook {
 
     void finish(size_t map_count) {
         levels.close(); views.close(); provenance.close();
-        std::cout << "graph_bakes=" << baked << " translucent_BC3=" << coverage
+        std::cout << "graph_bakes=" << baked << " emissive=" << glowing << " translucent_BC3=" << coverage
                   << " scalar_opacity=" << scalar_alpha << " diagnostics=" << diagnostics << '\n';
         if (campaign) {
             mutable_draws.close();
