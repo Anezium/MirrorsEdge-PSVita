@@ -538,6 +538,14 @@ private:
         unsigned sampler = 0;
     } eye_shadow_;
     bool create_eye_shadow_shader(LogFn log);
+    struct HazeShader {
+        Program vertex, fragment;
+        SceGxmVertexProgram* vs = nullptr;
+        SceGxmFragmentProgram* fs = nullptr;
+        const SceGxmProgramParameter* wvp = nullptr;
+        const SceGxmProgramParameter* gain = nullptr;
+    } haze_;
+    bool create_haze_shader(LogFn log);
     struct AircraftShaders {
         Program vertex, rotor, glass;
         SceGxmVertexProgram* vs = nullptr;

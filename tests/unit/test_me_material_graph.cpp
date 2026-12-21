@@ -151,6 +151,83 @@ TEST(me_material_graph_separate_emission_and_nested_opacity) {
     CHECK(cbake.valid && cbake.uv.u==1.f && cbake.uv.v==1.f);
 }
 
+TEST(me_material_graph_glow_is_added_to_the_light) {
+    // Frosted office glass: a dark base and an emissive colour above one.
+    Expression base("Material"), dark("MaterialExpressionConstant"), glow("MaterialExpressionConstant");
+    Expression zero("MaterialExpressionConstant"), unlit("Material"), view("MaterialExpressionScreenPosition");
+    dark.field("R",PropKind::Float,.1f);
+    glow.field("R",PropKind::Float,1.5f);
+    base.pin("DiffuseColor",&dark);
+    base.pin("EmissiveColor",&glow);
+    auto none=[](Object*) { return TextureData{}; };
+    auto p=Compiler(&base).compile(MaterialBlend::Opaque);
+    CHECK(p.complete() && p.glow>=0 && p.emission<0);
+    auto lit=bake(p,none,4);
+    CHECK(lit.valid && lit.solid[0]>0 && lit.solid[0]<=1);
+    CHECK_NEAR(lit.solid[0]*(.5f+lit.emission),.1f*.5f+1.5f,1e-4f);
+    // Without light there is nothing to add to.
+    auto flat=bake(p,none,4,nullptr,0,0,scalar(1),false,false);
+    CHECK(flat.valid && flat.emission==0);
+    CHECK_NEAR(flat.solid[0],1.6f,1e-5f);
+    // A black or view-dependent term leaves the base alone.
+    for (auto* e : {&zero,&view}) {
+        Expression plain("Material");
+        plain.pin("DiffuseColor",&dark);
+        plain.pin("EmissiveColor",e);
+        auto q=Compiler(&plain).compile(MaterialBlend::Opaque);
+        CHECK(q.complete() && q.glow<0);
+        auto out=bake(q,none,4);
+        CHECK(out.valid && out.emission==0);
+        CHECK_NEAR(out.solid[0],.1f,1e-6f);
+    }
+    // The hue of a glow with the hue of the base is exact under any light.
+    std::vector<float> d{.2f,.4f,.1f}, e{.3f,.6f,.15f};
+    const float amount=fit_emission(d,e,true);
+    for (float light : {0.f,.5f,2.f}) {
+        CHECK_NEAR(d[0]*(light+amount),.2f*light+.3f,.02f);
+        CHECK_NEAR(d[1]*(light+amount),.4f*light+.6f,.04f);
+    }
+}
+
+TEST(me_material_graph_depth_haze_never_darkens) {
+    // I_Light M_additive_dist: Clamp(ScreenPosition.w * 0.001, Min 1).
+    Expression screen("MaterialExpressionScreenPosition"), scale("MaterialExpressionConstant");
+    Expression one("MaterialExpressionConstant"), times("MaterialExpressionMultiply");
+    Expression clamp("MaterialExpressionClamp"), haze("Material");
+    scale.field("R",PropKind::Float,.001f);
+    one.field("R",PropKind::Float,1.f);
+    times.pin("A",&screen);
+    times.pin("B",&scale);
+    clamp.pin("Input",&times);
+    clamp.pin("Min",&one);
+    haze.pin("EmissiveColor",&clamp);
+    Compiler c(&haze);
+    auto whole=c.compile(MaterialBlend::Modulate);
+    CHECK(whole.complete() && whole.textures.empty());
+    CHECK(!depth_gain(whole));  // x and y differ from w
+    auto alpha=whole;
+    alpha.color=alpha.emit({Op::Mask,whole.color,8});
+    auto gain=depth_gain(alpha);
+    CHECK(gain.has_value());
+    if (gain) {
+        CHECK_NEAR(gain->slope,.001f,1e-6f);
+        CHECK_NEAR(gain->start,1000.f,1.f);
+    }
+    auto capped=alpha;
+    capped.color=capped.emit({Op::Min,alpha.color,capped.constant(2)});
+    CHECK(!depth_gain(capped));
+    auto darker=alpha;
+    darker.color=darker.emit({Op::Multiply,alpha.color,darker.constant(.5f)});
+    CHECK(!depth_gain(darker));
+    vita::SceneMaterial m;
+    m.flags=vita::kMaterialModulate;
+    CHECK(!m.has_depth_gain());
+    m.flags|=vita::SceneMaterial::kBaseTint;
+    CHECK(m.has_depth_gain());
+    m.texture_index=0;
+    CHECK(!m.has_depth_gain());
+}
+
 TEST(me_material_graph_if_equal_division_and_append) {
     Expression base("Material"), branch("MaterialExpressionIf"), one("MaterialExpressionConstant");
     one.field("R",PropKind::Float,1.f);

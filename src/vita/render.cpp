@@ -1803,6 +1803,11 @@ bool Renderer::upload_scene(SceneData input, const std::string& texture_dir,
     scene_materials_ = scene.materials;
     const auto pipeline_start = sceKernelGetProcessTimeWide();
     if (!create_pipelines(log)) return false;
+#ifdef ME_VITA
+    if (std::any_of(scene_materials_.begin(), scene_materials_.end(),
+                    [](const SceneMaterial& m) { return m.has_depth_gain(); }) &&
+        !create_haze_shader(log)) return false;
+#endif
     const auto buffers_start = sceKernelGetProcessTimeWide();
     for (const auto& material : scene_materials_) {
         if ((material.flags & kMaterialVertexLight) && !vertex_program_vc_) {
@@ -2183,6 +2188,36 @@ bool Renderer::create_eye_shadow_shader(LogFn log) {
         patcher_, program.id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4, SCE_GXM_MULTISAMPLE_NONE,
         &blend, char_light_ ? prog_tex_char_v_.gxm : prog_tex_v_.gxm, &eye_shadow_.fs);
     log_gxm(rc, "CreateFragmentProgram(tex_eye_shadow)", log);
+    return rc >= 0;
+}
+
+bool Renderer::create_haze_shader(LogFn log) {
+    if (haze_.fs) return true;
+    if (!load_program("tex_haze_v", "app0:shaders", true, &haze_.vertex, log) ||
+        !load_program("tex_haze_f", "app0:shaders", false, &haze_.fragment, log)) return false;
+    const auto* pos = sceGxmProgramFindParameterByName(haze_.vertex.gxm, "aPosition");
+    haze_.wvp = sceGxmProgramFindParameterByName(haze_.vertex.gxm, "wvp");
+    haze_.gain = sceGxmProgramFindParameterByName(haze_.vertex.gxm, "uGain");
+    if (!pos || !haze_.wvp || !haze_.gain) { error_ = "missing haze vertex parameter"; return false; }
+    SceGxmVertexAttribute a{};
+    a.format = SCE_GXM_ATTRIBUTE_FORMAT_F32;
+    a.componentCount = 3;
+    a.regIndex = sceGxmProgramParameterGetResourceIndex(pos);
+    SceGxmVertexStream stream{};
+    stream.stride = kVertexStride;
+    stream.indexSource = SCE_GXM_INDEX_SOURCE_INDEX_16BIT;
+    int rc = sceGxmShaderPatcherCreateVertexProgram(patcher_, haze_.vertex.id, &a, 1, &stream, 1, &haze_.vs);
+    log_gxm(rc, "CreateVertexProgram(tex_haze)", log);
+    if (rc < 0) return false;
+    auto blend = alpha_blend_info();
+    blend.colorSrc = SCE_GXM_BLEND_FACTOR_DST_COLOR;
+    blend.colorDst = SCE_GXM_BLEND_FACTOR_ONE;
+    blend.alphaSrc = SCE_GXM_BLEND_FACTOR_ZERO;
+    blend.alphaDst = SCE_GXM_BLEND_FACTOR_ONE;
+    rc = sceGxmShaderPatcherCreateFragmentProgram(
+        patcher_, haze_.fragment.id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4, SCE_GXM_MULTISAMPLE_NONE,
+        &blend, haze_.vertex.gxm, &haze_.fs);
+    log_gxm(rc, "CreateFragmentProgram(tex_haze)", log);
     return rc >= 0;
 }
 
@@ -3821,6 +3856,30 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                 sceGxmSetCullMode(context_, cull);
                 cur_cull = int(cull);
             }
+#ifdef ME_VITA
+            if (material && material->has_depth_gain()) {
+                float m[16];
+                const bool moved = !qualification_ && draw.binding_index >= 0;
+                if (moved) scene_matrix_multiply(wvp, scene_binding_states_[size_t(draw.binding_index)].delta, m);
+                sceGxmSetVertexProgram(context_, haze_.vs);
+                sceGxmSetFragmentProgram(context_, haze_.fs);
+                void* buffer = nullptr;
+                if (sceGxmReserveVertexDefaultUniformBuffer(context_, &buffer) >= 0 && buffer) {
+                    sceGxmSetUniformDataF(buffer, haze_.wvp, 0, 16, moved ? m : wvp);
+                    sceGxmSetUniformDataF(buffer, haze_.gain, 0, 2, material->loi_color);
+                    sceGxmSetVertexStream(context_, 0,
+                        static_cast<uint8_t*>(vertex_base_) + size_t(draw.first_vertex) * kVertexStride);
+                    const void* first = use_u32_idx
+                        ? static_cast<const void*>(static_cast<uint32_t*>(index_mem_.base) + draw.first_index)
+                        : static_cast<const void*>(index_base_ + draw.first_index);
+                    sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, idx_fmt, first, draw.index_count);
+                    ++stats_.scene_draws; stats_.scene_triangles += int(draw.index_count/3);
+                    ++draw_calls_;
+                }
+                cur_vp = nullptr; cur_fp = nullptr; cur_vstream = nullptr;
+                continue;
+            }
+#endif
             const bool vertex_light = (flags & kMaterialVertexLight) != 0;
             const bool masked = (flags & kMaterialMasked) != 0;
             const SceGxmVertexProgram* vp = vertex_light ? vertex_program_vc_ : vertex_program_lit_;
@@ -4168,6 +4227,10 @@ void Renderer::shutdown() {
 #ifdef ME_VITA
         if (eye_shadow_.fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, eye_shadow_.fs);
         if (eye_shadow_.fragment.id) sceGxmShaderPatcherUnregisterProgram(patcher_, eye_shadow_.fragment.id);
+        if (haze_.fs) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, haze_.fs);
+        if (haze_.vs) sceGxmShaderPatcherReleaseVertexProgram(patcher_, haze_.vs);
+        for (auto* program : {&haze_.vertex, &haze_.fragment})
+            if (program->id) sceGxmShaderPatcherUnregisterProgram(patcher_, program->id);
         for (auto* fragment : air_.fs)
             if (fragment) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fragment);
         if (air_.vs) sceGxmShaderPatcherReleaseVertexProgram(patcher_, air_.vs);
@@ -4215,6 +4278,9 @@ void Renderer::shutdown() {
 #ifdef ME_VITA
     std::free(eye_shadow_.fragment.data);
     eye_shadow_ = {};
+    std::free(haze_.vertex.data);
+    std::free(haze_.fragment.data);
+    haze_ = {};
     std::free(air_.vertex.data);
     std::free(air_.rotor.data);
     std::free(air_.glass.data);

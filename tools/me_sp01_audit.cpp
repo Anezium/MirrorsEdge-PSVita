@@ -316,10 +316,12 @@ struct Graphics {
             o->outer->cls->name == names().make("Level")) {
             BspMesh bsp;
             if (!load_bsp(world.linker(), o, &bsp, &why)) throw std::runtime_error(o->path() + ": " + why);
-            me::BspLighting lighting(world.linker(), o, bsp, pages, charts,
+            me::BspLighting lighting(world.linker(), o, bsp,
                                      [&](const MeLightMap& light) { prepare_planes(o, light); });
-            for (const auto& d : bsp.draws)
+            for (const auto& d : bsp.draws) {
+                lighting.binding(pages, charts, d.node);
                 section(n, bsp.indices, d.first_index, d.index_count, d.material, nullptr, false);
+            }
             n.bsp += bsp.triangles;
         }
     }
