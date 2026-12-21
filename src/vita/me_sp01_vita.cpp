@@ -952,97 +952,6 @@ bool Sp01VitaCharacters::skin(AliceDrawVertex* arms, AliceDrawVertex* legs, Alic
 }
 
 namespace {
-// Session reads boot collision from zone0 and every arrival from zone2.
-// Keep those private compatibility files separate from the immutable E* cooks.
-// The Vita filesystem has no symbolic links. Compare bytes before writing so
-// a replaced cook (including a same-sized one) cannot reuse a stale image.
-void cache_file(const std::string& from, const std::string& to) {
-    std::ifstream source(from, std::ios::binary), existing(to, std::ios::binary);
-    if (!source) throw std::runtime_error("missing chapter file " + from);
-    if (existing) {
-        std::array<char, 4096> a, b;
-        do {
-            source.read(a.data(), a.size());
-            existing.read(b.data(), b.size());
-            if (source.gcount() != existing.gcount() || std::memcmp(a.data(), b.data(), source.gcount())) break;
-            if (source.eof() && existing.eof()) return;
-        } while (source && existing);
-        existing.close();
-        source.clear();
-        source.seekg(0);
-    }
-    std::ofstream out(to, std::ios::binary | std::ios::trunc);
-    if (source.peek() != std::char_traits<char>::eof()) out << source.rdbuf();
-    out.close();
-    if (!out || source.bad()) throw std::runtime_error("cannot cache " + from);
-}
-
-void discard_cached_file(const std::string& path) {
-    if (file_present(path) && std::remove(path.c_str()))
-        throw std::runtime_error("cannot remove stale chapter file " + path);
-}
-
-// Session opens one index for the entire chapter. Keep the signed cook
-// records intact so open_me_sources still checks revision and integrity.
-void cache_chapter_sources(const std::vector<std::string>& zones, const std::string& cache) {
-    std::string strict, receipt;
-    using Record = std::array<char, 193>;
-    std::set<Record> rows;
-    bool indexed = false, valid = true;
-    for (const auto& dir : zones) {
-        if (strict.empty() && file_present(dir + "/alc3.strict")) strict = dir + "/alc3.strict";
-        if (receipt.empty() && file_present(dir + "/alc3.receipt")) receipt = dir + "/alc3.receipt";
-        std::ifstream in(dir + "/alc3.sources", std::ios::binary);
-        if (!in || !valid) continue;
-        indexed = true;
-        // Match LevelCollisionSourceHashes::open_samples' size limits.
-        Record record;
-        size_t count = 0;
-        while (in.read(record.data(), record.size())) {
-            if (++count > 1024 || record.back() != '\n') break;
-            rows.insert(record);
-        }
-        valid = count && in.eof() && !in.bad() && !in.gcount() && rows.size() <= 1024;
-    }
-    const auto marker = cache + "/alc3.strict";
-    if (strict.empty()) discard_cached_file(marker);
-    else cache_file(strict, marker);
-    const auto local = cache + "/alc3.receipt";
-    if (receipt.empty()) discard_cached_file(local);
-    else {
-        // A seed authorizes a local receipt. Don't replace the verified
-        // result with the seed on every launch.
-        constexpr char seed[] = "AMR-ALC-SOURCE-SEED-1\n";
-        std::ifstream in(receipt, std::ios::binary);
-        char header[sizeof seed];
-        in.read(header, sizeof header);
-        if (in.gcount() != sizeof seed - 1 || std::memcmp(header, seed, sizeof seed - 1) || !file_present(local))
-            cache_file(receipt, local);
-    }
-
-    const auto path = cache + "/alc3.sources";
-    if (!indexed) {
-        discard_cached_file(path);
-        return;
-    }
-    // A truncated input must force a full audit, never a partial index
-    // or a fallback to an unrelated local receipt.
-    if (!valid) rows.clear();
-    std::ifstream existing(path, std::ios::binary);
-    if (existing) {
-        Record record;
-        const bool same = std::all_of(rows.begin(), rows.end(), [&](const Record& row) {
-            return existing.read(record.data(), record.size()) && record == row;
-        });
-        if (same && existing.peek() == std::char_traits<char>::eof() && !existing.bad()) return;
-        existing.close();
-    }
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    for (const auto& row : rows) out.write(row.data(), row.size());
-    out.close();
-    if (!out) throw std::runtime_error("cannot cache " + path);
-}
-
 bool warm_flight(AudioRuntime& mix) {
     // One bank plan reserves the film before optional ambience can consume
     // its space. VAP1 indexes cues even before their levels have arrived.
@@ -1086,49 +995,25 @@ bool warm_flight(AudioRuntime& mix) {
 } // namespace
 
 void Sp01VitaSession::prepare_chapter_content() {
-    const std::string cache = stage_ + "/.runtime";
-    std::string why;
-    if (!ensure_me_save_dir(cache + "/zone0", why) || !ensure_me_save_dir(cache + "/zone2", why))
-        throw std::runtime_error("chapter collision cache: " + why);
-
-    // Retain the startup receipt contract. Session validates the ID and
-    // re-audits changed package files before using any cached collision.
-    const auto boot_id = zone_root(0) + "/plain/me-boot.id";
-    if (file_present(boot_id)) {
-        if (!ensure_me_save_dir(cache + "/plain", why)) throw std::runtime_error(why);
-        cache_file(boot_id, cache + "/plain/me-boot.id");
-    } else discard_cached_file(cache + "/plain/me-boot.id");
     std::map<std::string, std::string> files;
     // E1 is Flight's alternate flyby. Prefer the normal route's provider
     // set when it and Office both supply the same transition package.
     std::vector<size_t> order;
     for (size_t i = 0; i < chapter_->zones.size(); ++i) order.push_back(i);
     if (chapter_->id == "SP01b") std::rotate(order.begin() + 1, order.begin() + 2, order.end());
-    std::vector<std::string> staged;
+    std::vector<std::string> staged(chapter_->zones.size());
     for (const size_t i : order) {
         const auto dir = zone_root(int(i));
         if (i && !file_present(dir + "/zone.levels")) continue;
         const auto& zone = chapter_->zones[i];
         if (i && sp01::read_levels(dir + "/zone.levels") != zone)
             throw std::runtime_error("chapter manifest mismatch: " + dir);
-        staged.push_back(dir);
-        for (const auto& level : zone) {
-            if (!files.emplace(level, dir + "/plain/" + level + ".upk").second) continue;
-            const auto from = dir + "/collision/" + level;
-            const auto copy = [&](const char* folder) {
-                const auto to = cache + folder + level;
-                cache_file(from + ".alc", to + ".alc");
-                const auto& volumes = chapter_->volume_levels;
-                if (std::find(volumes.begin(), volumes.end(), level) != volumes.end())
-                    cache_file(from + ".volumes.alc", to + ".volumes.alc");
-            };
-            if (!i) copy("/zone0/");
-            // A backward checkpoint can re-adopt E0 packages.
-            if (level != chapter_->persistent) copy("/zone2/");
-        }
+        staged[i] = dir;
+        // Package::load_file consults the chosen UPK's sibling stamp and AMB1.
+        // Keep this provider stable even when another zone owns its collision.
+        for (const auto& level : zone) files.emplace(level, dir + "/plain/" + level + ".upk");
     }
-    cache_chapter_sources(staged, cache);
-    story_->prepare(levels_, cache);
+    story_->prepare(levels_, zone_root(0), std::move(staged));
     story_->streaming->set_loader([files = std::move(files), spec = chapter_, root = runtime_.data_root](
             const std::string& requested, std::string* error) {
         if (const auto* disk = spec->sublevel(requested)) {
@@ -1797,31 +1682,21 @@ bool Sp01VitaSession::load_characters(std::string& error) {
         error = "SP01 characters require a started story";
         return false;
     }
-    const auto upload = stage_ + "/scene/characters";
-    if (edge()) return characters_.load(story_->scene.world, upload, error);
-    const auto dir = stage_ + "/characters";
-    if (!characters_.load(story_->scene.world, dir, error)) return false;
-    // scene_app still passes stage/scene/characters to the texture uploader.
-    // Mirror only referenced loose textures, never VSKs or animation data.
-    try {
-        if (!ensure_me_save_dir(upload, error)) return false;
-        auto textures = [&](const AliceMesh& mesh) {
-            for (const auto& name : mesh.textures) {
-                if (name.empty()) continue;
-                if (name.find_first_of("/\\:") != std::string::npos || name.find('\0') != std::string::npos)
-                    throw std::runtime_error("invalid character texture name");
-                const auto leaf = "/" + name + ".vtex";
-                if (file_present(dir + leaf)) cache_file(dir + leaf, upload + leaf);
-            }
-        };
-        textures(characters_.upper);
-        for (const auto& mesh : characters_.parts) textures(mesh);
-        for (const auto& mesh : characters_.npcs) textures(mesh);
+    if (!characters_.load(story_->scene.world, character_directory(), error)) return false;
+    if (edge()) return true;
+    auto valid = [](const AliceMesh& mesh) {
+        for (const auto& name : mesh.textures)
+            if (name.find_first_of("/\\:") != std::string::npos || name.find('\0') != std::string::npos)
+                return false;
         return true;
-    } catch (const std::exception& e) {
-        error = e.what();
+    };
+    if (!valid(characters_.upper) ||
+        !std::all_of(characters_.parts.begin(), characters_.parts.end(), valid) ||
+        !std::all_of(characters_.npcs.begin(), characters_.npcs.end(), valid)) {
+        error = "invalid character texture name";
         return false;
     }
+    return true;
 }
 
 bool Sp01VitaSession::capture_characters(std::string& error) {

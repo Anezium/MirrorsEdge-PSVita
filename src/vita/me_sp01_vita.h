@@ -292,6 +292,7 @@ public:
     Sp01VitaCharacters& characters() { return characters_; }
     const MePost& post() const { return post_; }
     const sp01::Levels& levels() const { return levels_; }
+    std::string character_directory() const { return stage_ + (edge() ? "/scene/characters" : "/characters"); }
     const std::string& stage() const { return stage_; }
 
 private:

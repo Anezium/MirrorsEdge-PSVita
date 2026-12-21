@@ -22,6 +22,7 @@
 #include "me_bot_motion.h"
 #include "me_ai.h"
 #include "natives_engine.h"
+#include "particle_source.h"
 #include "props.h"
 #include "ue_math.h"
 
@@ -918,7 +919,7 @@ struct PreparedCollision {
 PreparedCollision read_collision(const campaign::ChapterSpec& chapter,
                                   MeWorld& scene, LevelCollisionSourceHashes& hashes,
                                   const std::string& level, const std::string& directory,
-                                  const LevelCollisionProviders* providers = nullptr) {
+                                  const Levels& zones, const LevelCollisionProviders* providers = nullptr) {
     auto& lk = scene.world.linker();
     LevelCollisionIdentity id;
     std::string why;
@@ -927,7 +928,19 @@ PreparedCollision read_collision(const campaign::ChapterSpec& chapter,
         throw std::runtime_error(level + ": " + why);
     auto load = [&](const char* suffix) {
         auto image = std::make_unique<CollisionGeometry>();
-        const auto file = directory + "/" + level + suffix;
+        std::string file = directory + "/" + level + suffix;
+        if (!zones.empty()) {
+            // The same UPK may have several ALC3s with different field roots.
+            // Only probe the key when there is a choice. The final candidate
+            // goes through the normal identity and payload checks directly.
+            file.clear();
+            for (size_t i = 0; i < zones.size(); ++i) {
+                if (zones[i].empty() || !contains(chapter.zones[i], level)) continue;
+                if (!file.empty() && alc3_matches_key(file, id.key)) break;
+                file = zones[i] + "/collision/" + level + suffix;
+            }
+            if (file.empty()) throw std::runtime_error("unstaged collision " + level + suffix);
+        }
         if (!image->load_level_cooked(file, lk, id.key, id.sources, &why, 3))
             throw std::runtime_error(file + ": " + why);
         return image;
@@ -942,44 +955,91 @@ PreparedCollision read_collision(const campaign::ChapterSpec& chapter,
 
 LevelCollisionIdentity::Cost adopt_collision(const campaign::ChapterSpec& chapter,
                                             MeWorld& scene, LevelCollisionSourceHashes& hashes,
-                                            const std::string& level, const std::string& directory) {
-    auto row = read_collision(chapter, scene, hashes, level, directory);
+                                            const std::string& level, const std::string& directory,
+                                            const Levels& zones) {
+    auto row = read_collision(chapter, scene, hashes, level, directory, zones);
     row.attach(scene);
     return row.cost;
 }
 }  // namespace
 
-namespace {
-
-// Bot animation sets are assigned to the spawned meshes by script at runtime
-// (no cooked object references them statically), so neither the dependency
-// walk nor the cooked per-level manifests can select them. They all follow
-// the AS_AI* naming convention in the startup packages; retain every sequence
-// of those sets while the package bodies are still available.
-void collect_factory_ai_sequences(Linker& lk, std::vector<Object*>& out) {
-    Class* anim_set = lk.find_class("Engine.AnimSet");
-    if (!anim_set) return;
-    for (auto* object : lk.objects()) {
-        if (!object || object->export_index < 0 || !object->props || !object->cls ||
-            !object->is_a(anim_set))
-            continue;
-        if (names().str(object->name).find("AS_AI") != 0) continue;
-        const auto* prop = object->cls->find_prop(names().make("Sequences"));
-        if (!prop) continue;
-        const auto* arr = reinterpret_cast<const ScriptArray*>(object->props + prop->offset);
-        if (!arr || !arr->data) continue;
-        for (int32_t i = 0; i < arr->num; ++i) {
-            Object* seq = nullptr;
-            std::memcpy(&seq, static_cast<const uint8_t*>(arr->data) + size_t(i) * sizeof seq,
-                        sizeof seq);
-            if (seq) out.push_back(seq);
+void retain_story_animations(Linker& lk, const Levels& packages) {
+    const auto* anim_set = lk.find_class("Engine.AnimSet");
+    const auto* bot = lk.find_class("TdGame.TdBotPawn");
+    const auto* vehicle = lk.find_class("TdGame.TdVehicle_Helicopter");
+    const auto* weapon = lk.find_class("TdGame.TdWeapon");
+    const auto* ai = lk.find_class("TdGame.AITemplate");
+    const auto* factory = lk.find_class("Engine.ActorFactory");
+    const auto* group = lk.find_class("Engine.InterpGroup");
+    const auto* play = lk.find_class("TdGame.SeqAct_TdAIPlayAnimation");
+    const auto* add = lk.find_class("TdGame.SeqAct_TdAddAdditionalAnimSets");
+    std::set<Object*> sets, meshes, components;
+    std::vector<Object*> roots, assets;
+    auto collect = [](Object* owner, const char* field, auto visit) {
+        const auto array = apt::property(owner, field);
+        const auto n = array.array().num;
+        for (int32_t i = 0; i < n; ++i)
+            if (auto* item = array.element(i).object()) visit(item);
+    };
+    auto keep_set = [&](Object* set) {
+        if (set && sets.insert(set).second)
+            collect(set, "Sequences", [&](Object* seq) { assets.push_back(seq); });
+    };
+    auto keep_mesh = [&](Object* mesh) {
+        if (mesh && meshes.insert(mesh).second) assets.push_back(mesh);
+    };
+    auto component = [&](Object* part) {
+        for (; part && components.insert(part).second; part = part->archetype) {
+            keep_mesh(apt::property(part, "SkeletalMesh").object());
+            collect(part, "AnimSets", keep_set);
         }
+    };
+    auto scan = [&](Object* o) {
+        if (!o || !o->props || !o->cls || o->kind != ObjKind::Object) return;
+        // Script selects these by name, even in maps with no local bot class.
+        if (o->is_a(anim_set) && names().str(o->name).find("AS_AI") == 0) keep_set(o);
+        if (o->is_a(group)) collect(o, "GroupAnimSets", keep_set);
+        if (o->is_a(play) || o->is_a(add)) {
+            collect(o, "AnimationSets", keep_set);
+            collect(o, "AdditionalAnimSets", keep_set);
+        }
+        // SetupTemplate uses string paths, including a fixed array of sets.
+        if (o->is_a(ai)) {
+            for (const auto* field : {"SkeletalMesh", "AnimationSets"}) {
+                auto value = apt::property(o, field);
+                if (!value.data || value.property->pk != PropKind::Str) continue;
+                for (int i = 0; i < value.property->array_dim; ++i, value.data += value.property->elem_size) {
+                    const auto path = str_get(value.as<ScriptArray>(PropKind::Str));
+                    if (path.empty()) continue;
+                    if (auto* asset = lk.find(path)) {
+                        if (asset->is_a(anim_set)) keep_set(asset);
+                        else if (apt::is_a(asset, "SkeletalMesh")) keep_mesh(asset);
+                    }
+                }
+            }
+        }
+        if (!o->is_a(bot) && !o->is_a(vehicle) && !o->is_a(weapon) && !o->is_a(factory)) return;
+        // Instanced defaults contain inherited component references. Keep the
+        // existing tree walk too, for node-specific clips and attachments.
+        roots.push_back(o);
+        for (const auto* field : {"Mesh", "Mesh1p", "Mesh3p", "Mesh1pLowerBody"})
+            component(apt::property(o, field).object());
+        collect(o, "Components", component);
+        for (const auto* field : {"AnimationSetCharacter1p", "AnimationSetFemale3p", "AnimationSetMale3p"})
+            keep_set(apt::property(o, field).object());
+    };
+    for (size_t i = 0; i < lk.packages().size(); ++i) {
+        if (!packages.empty() && !contains(packages, lk.packages()[i]->name())) continue;
+        for (auto* object : lk.package_exports(i)) scan(object);
     }
-    std::sort(out.begin(), out.end());
-    out.erase(std::unique(out.begin(), out.end()), out.end());
+    const auto by = packages.empty() ? std::string("story startup") : packages.front();
+    // The animation cache owns decoded entries through respawn. Unload drops
+    // them with their exports, so a detached package must run this pass again.
+    animtree_retain_native_assets(lk, assets, by, true);
+    if (!roots.empty()) animtree_retain_level_assets(lk, roots, {}, by);
+    const auto failures = take_native_export_errors();
+    if (!failures.empty()) throw std::runtime_error(failures.front());
 }
-
-}  // namespace
 
 bool is_pt2_checkpoint(const std::string& name) {
     const auto* cp = campaign::chapter_for_map("Edge_p")->checkpoint(name);
@@ -991,7 +1051,7 @@ bool is_pt2_checkpoint(const std::string& name) {
 // save instruction space for the runtime streaming paths.
 [[gnu::cold]]
 #endif
-void Session::prepare(const Levels& manifest, const std::string& root) {
+void Session::prepare(const Levels& manifest, const std::string& root, Levels zone_roots) {
     if (collision_world() || streaming_instance()) throw std::logic_error("active world");
     const auto& levels = campaign::chapter_levels(manifest);
     chapter_ = campaign::chapter_for_map(levels.front());
@@ -1008,6 +1068,9 @@ void Session::prepare(const Levels& manifest, const std::string& root) {
     auto& vm = *runtime_.vm;
     auto& lk = runtime_.linker;
     root_ = root;
+    if (!zone_roots.empty() && zone_roots.size() != chapter_->zones.size())
+        throw std::invalid_argument("chapter zone directory count");
+    zone_roots_ = std::move(zone_roots);
     const auto begin = activation_clock();
     set_retail_extent(true);  // one-based SeqAct_Switch indices, not legacy replay slots
     std::string why;
@@ -1021,13 +1084,14 @@ void Session::prepare(const Levels& manifest, const std::string& root) {
         if (std::getline(stamp, pack_id)) {
             while (!pack_id.empty() && (pack_id.back() == '\r' || pack_id.back() == '\n'))
                 pack_id.pop_back();
-            hashes_.open_me_sources(root, pack_id);
+            if (zone_roots_.empty()) hashes_.open_me_sources(root, pack_id);
+            else hashes_.open_me_zones(zone_roots_, pack_id);
         }
     }
     const auto collision_start = activation_clock();
     LevelCollisionIdentity::Cost total;
     for (const auto& level : levels) {
-        const auto cost = adopt_collision(*chapter_, scene, hashes_, level, root + "/zone0");
+        const auto cost = adopt_collision(*chapter_, scene, hashes_, level, root + "/zone0", zone_roots_);
         total.package_bytes += cost.package_bytes;
         total.sample_bytes += cost.sample_bytes;
         total.sample_hits += cost.sample_hits;
@@ -1055,88 +1119,10 @@ void Session::prepare(const Levels& manifest, const std::string& root) {
     const auto preload_start = activation_clock();
     animtree_preload(lk);
     const auto retain_start = activation_clock();
-    // Kismet factories spawn bot pawns and the helicopter long after the
-    // startup packages are released: their class defaults are Pawn instances,
-    // so the level-asset dependency walk reaches every mesh, animation set
-    // and tree-referenced sequence they can ever play. Retain those bodies
-    // now; a later spawn cannot reread TdGame/TdSpContent after release.
-    {
-        Class* bot = lk.find_class("TdGame.TdBotPawn");
-        Class* vehicle = lk.find_class("TdGame.TdVehicle_Helicopter");
-        std::vector<Object*> factory_defaults;
-        for (auto* o : lk.objects())
-            if (o && o->kind == ObjKind::Class) {
-                auto* cls = static_cast<Class*>(o);
-                if ((bot && class_is_a(cls, bot)) || (vehicle && class_is_a(cls, vehicle)))
-                    if (cls->cdo) factory_defaults.push_back(cls->cdo);
-            }
-        if (!factory_defaults.empty()) {
-            animtree_retain_level_assets(lk, factory_defaults, {}, "TdFactories");
-            // The dependency walk only keeps clips whose names appear in
-            // animation trees. Bots also play clips their scripts look up by
-            // name at runtime (hit reactions, move anims), and their sets are
-            // assigned by script, so no static scan can enumerate them.
-            std::vector<Object*> sequences;
-            collect_factory_ai_sequences(lk, sequences);
-            if (!sequences.empty())
-                animtree_retain_native_assets(lk, sequences, "TdFactoryMoves", true);
-        }
-        // animtree_world_tick also advances attached weapon meshes. Retain
-        // startup TdWeapon skeletal meshes and component weapon sequences
-        // before package release so spawned SP01 bots never hit unretained
-        // weapon exports.
-        if (Class* weapon = lk.find_class("TdGame.TdWeapon")) {
-            std::vector<Object*> weapon_assets;
-            std::set<Object*> seen;
-            auto keep = [&](Object* asset) {
-                if (asset && seen.insert(asset).second) weapon_assets.push_back(asset);
-            };
-            auto read_obj_array = [](Object* obj, const char* field, std::vector<Object*>& out) {
-                if (!obj || !obj->props || !obj->cls) return;
-                const auto* prop = obj->cls->find_prop(names().make(field));
-                if (!prop) return;
-                const auto* arr = reinterpret_cast<const ScriptArray*>(obj->props + prop->offset);
-                if (!arr || !arr->data) return;
-                for (int32_t i = 0; i < arr->num; ++i) {
-                    Object* elem = nullptr;
-                    std::memcpy(&elem, static_cast<const uint8_t*>(arr->data) + size_t(i) * sizeof elem, sizeof elem);
-                    if (elem) out.push_back(elem);
-                }
-            };
-            auto read_obj = [](Object* obj, const char* field) -> Object* {
-                if (!obj || !obj->props || !obj->cls) return nullptr;
-                const auto* prop = obj->cls->find_prop(names().make(field));
-                if (!prop || (prop->pk != PropKind::Object && prop->pk != PropKind::Component)) return nullptr;
-                Object* value = nullptr;
-                std::memcpy(&value, obj->props + prop->offset, sizeof value);
-                return value;
-            };
-            for (auto* o : lk.objects()) {
-                if (!o || o->kind != ObjKind::Class) continue;
-                auto* cls = static_cast<Class*>(o);
-                if (!cls->cdo || !class_is_a(cls, weapon)) continue;
-                for (auto* key : {"Mesh", "Mesh1p", "Mesh3p"}) {
-                    Object* component = read_obj(cls->cdo, key);
-                    if (!component) continue;
-                    keep(read_obj(component, "SkeletalMesh"));
-                    std::vector<Object*> sets;
-                    read_obj_array(component, "AnimSets", sets);
-                    for (Object* set : sets) {
-                        std::vector<Object*> seqs;
-                        read_obj_array(set, "Sequences", seqs);
-                        for (Object* seq : seqs) keep(seq);
-                    }
-                }
-            }
-            if (!weapon_assets.empty())
-                animtree_retain_native_assets(lk, weapon_assets, "TdFactoryWeapons", true);
-        }
-    }
+    retain_story_animations(lk, {});
     // Keep the root tracks before releasing package bytes, but not the
     // zipline and beam pointers that the first input tick caches from Pt1.
     if (!chapter_->input_handoff_level.empty()) pt2_input_ = std::make_unique<MeParkourInput>(input_);
-    const auto failures = take_native_export_errors();
-    if (!failures.empty()) throw std::runtime_error(failures.front());
     const auto retain_end = activation_clock();
     actor_collision_reset();
     actor_collision_bind(lk);
@@ -1356,9 +1342,10 @@ void Session::prepare_arrivals(const Levels& levels) {
     std::sort(inherited.begin(), inherited.end(),
               [](const Object* a, const Object* b) { return a->id < b->id; });
     instance_me_meshes(w, inherited);
+    retain_story_animations(lk, levels);
     std::vector<PreparedCollision> images;
     for (const auto& name : levels)
-        images.push_back(read_collision(*chapter_, scene, hashes_, name, root_ + "/zone2", &providers));
+        images.push_back(read_collision(*chapter_, scene, hashes_, name, root_ + "/zone2", zone_roots_, &providers));
     w.capture_volume_model_bounds(volumes);
     for (auto& image : images) {
         // Both destinations were empty at preflight. Record ownership before
@@ -1394,8 +1381,9 @@ void Session::publish_level(const std::string& name) {
     std::sort(inherited.begin(), inherited.end(),
               [](const Object* a, const Object* b) { return a->id < b->id; });
     instance_me_meshes(w, inherited);
+    retain_story_animations(lk, {name});
     const auto meshes = activation_clock();
-    const auto cost = adopt_collision(*chapter_, scene, hashes_, name, root_ + "/zone2");
+    const auto cost = adopt_collision(*chapter_, scene, hashes_, name, root_ + "/zone2", zone_roots_);
     const auto collision = activation_clock();
     if (!volumes.empty()) w.capture_volume_model_bounds(volumes);
     const auto bounds = activation_clock();

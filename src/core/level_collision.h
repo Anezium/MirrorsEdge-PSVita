@@ -36,6 +36,7 @@ public:
     // ME runtime only. The optional portable index maps sampled fingerprints
     // to the original, fully hashed cook inputs. Strict skips both disk caches.
     void open_me_sources(const std::string& directory, const std::string& pack);
+    void open_me_zones(const std::vector<std::string>& directories, const std::string& pack);
     bool open_samples(const std::string& path);
     static bool append_sample(const std::string& index, const std::string& path,
                               const Sha256Digest& full);
@@ -46,6 +47,10 @@ private:
     std::map<std::string, Sha256Digest> samples_;
     mutable bool dirty_ = false;
 };
+// Disambiguate staged variants without allocating a second collision image.
+// The selected file must still pass load_level_cooked's complete validation.
+bool alc3_matches_key(const std::string& path, const std::vector<uint8_t>& key);
+
 // Optional exact field roots for a campaign exchange. Geometry references
 // reached from the target remain mandatory even outside this view.
 using LevelCollisionProviders = std::vector<std::string>;

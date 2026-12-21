@@ -7,6 +7,9 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "core/anim.h"
+#include "core/animtree.h"
+#include "core/instance.h"
 #include "core/kismet.h"
 #include "core/me_matinee.h"
 #include "core/matinee.h"
@@ -14,10 +17,59 @@
 #include "core/me_sp01.h"
 #include "core/movement.h"
 #include "core/particle_source.h"
+#include "synthetic_package.h"
 #include "test.h"
 
 using namespace amr;
 using namespace amr::campaign;
+
+TEST(me_campaign_late_animation_survives_release_and_retry) {
+    amrtest::Pkg engine, late;
+    const auto object = engine.imp("Core", "Class", "Object");
+    const auto refs = engine.add_prop(0, "Ref", engine.objp);
+    const auto ints = engine.add_prop(0, "Offset", engine.intp);
+    const auto base = engine.add_class("AnimSet", object, {{"Sequences", engine.arrp, 0, refs}}, {});
+    engine.add_class("TdAnimSet", base, {}, {});
+    engine.add_class("AnimSequence", object, {{"NumFrames", engine.intp},
+                     {"CompressedTrackOffsets", engine.arrp, 0, ints}}, {});
+    const auto set = late.new_export(late.imp("Engine", "Class", "TdAnimSet"), 0, "AS_AI_Arrival");
+    const auto seq = late.new_export(late.imp("Engine", "Class", "AnimSequence"), set, "Clip");
+    auto tag = [&](amrtest::Bytes& body, const char* name, const char* type, int size) {
+        late.b.put_name(body, name);
+        late.b.put_name(body, type);
+        body.i32(size).i32(0);
+    };
+    auto& owner = late.b.body(set);
+    tag(owner.i32(0), "Sequences", "ArrayProperty", 8);
+    late.b.put_name(owner.i32(1).i32(seq), "None");
+    auto& clip = late.b.body(seq);
+    tag(clip.i32(0), "NumFrames", "IntProperty", 4);
+    tag(clip.i32(1), "CompressedTrackOffsets", "ArrayProperty", 20);
+    late.b.put_name(clip.i32(4).i32(0).i32(1).i32(12).i32(1), "None");
+    clip.i32(0).i32(24).f32(7).f32(0).f32(0).f32(0).f32(0).f32(0);
+
+    Linker lk;
+    lk.add_package(Package::load("Engine", engine.b.build(), nullptr));
+    lk.add_package(Package::load("Arrival", late.b.build(), nullptr));
+    lk.link();
+    InstanceStats stats;
+    instantiate_all(lk, &stats);
+    auto& pkg = *lk.packages().back();
+    auto* anim = lk.resolve(&pkg, seq);
+    sp01::retain_story_animations(lk, {"Engine"});
+    CHECK_EQ(pkg.retained_native_export_bytes(seq - 1), 0u);
+    sp01::retain_story_animations(lk, {"Arrival"});
+    CHECK(pkg.retained_native_export_bytes(seq - 1) > 0);
+    pkg.release_bytes();
+    std::string why;
+    const auto* first = animtree_cached_sequence(lk, anim, why);
+    if (!first) throw std::runtime_error(why);
+    CHECK_EQ(first->tracks.at(0).pos.at(0).x, 7.f);
+    CHECK_EQ(pkg.retained_native_export_bytes(seq - 1), 0u);
+    sp01::retain_story_animations(lk, {"Arrival"});
+    CHECK(animtree_cached_sequence(lk, anim, why) == first);
+    CHECK(take_native_export_errors().empty());
+}
 
 TEST(me_campaign_story_chain_and_explicit_start) {
     auto* edge = chapter_for_id("sp01a");

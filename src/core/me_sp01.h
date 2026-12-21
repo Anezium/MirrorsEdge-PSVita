@@ -30,6 +30,9 @@ Levels read_levels(const std::string& file);
 Levels packages(const Levels& levels);
 void boot(MeRuntime& rt, const std::string& data, const std::string& plain,
           const Levels& levels, const std::string& language);
+// After instancing and before the owner packages release their native bodies.
+// An empty package list selects the initial linked world.
+void retain_story_animations(Linker& lk, const Levels& packages);
 Object* checkpoint(World& world, const std::string& name);
 bool is_pt2_checkpoint(const std::string& name);
 Levels restore_levels(World& world, Object* start);
@@ -45,7 +48,8 @@ class Session {
 public:
     explicit Session(MeRuntime& runtime);
     ~Session();
-    void prepare(const Levels& levels, const std::string& root);
+    // Optional installed directories indexed by chapter zone, empty for absent zones.
+    void prepare(const Levels& levels, const std::string& root, Levels zone_roots = {});
     GameStartup start();
     bool advance_to_playable_start(std::string& error);
     bool resume_checkpoint(const std::string& name, std::string& error);
@@ -77,6 +81,7 @@ private:
     std::string initial_checkpoint_;
     bool previous_extent_;
     std::string root_;
+    Levels zone_roots_;
     LevelCollisionSourceHashes hashes_;
     StoryState state_;
     std::unique_ptr<MeMatineeCast> matinee_cast_;
