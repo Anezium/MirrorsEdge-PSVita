@@ -22,6 +22,14 @@ inline std::string asset_name(const Object* obj) {
     return obj->package->name() + "-" + std::to_string(obj->export_index + 1) + ".vtex";
 }
 
+// The atlas planes hold sRGB samples. The base pass (SM3 cache 0x00b0cbf0) only
+// multiplies them by their scales, because D3D9 has already decoded them: the
+// PC game sets D3DSAMP_SRGBTEXTURE on every LightMapTextures sampler.
+inline float atlas_sample(uint8_t code) {
+    const float u = code / 255.f;
+    return u <= .04045f ? u / 12.92f : std::pow((u + .055f) / 1.055f, 2.4f);
+}
+
 inline void vertex_light(vita::SceneVertex& v, const MeLightMap& lm, size_t index, float emission = 0.f) {
     // SM3 FDirectionalVertexLightMapPolicy expands three packed FColors with
     // pow(x, 2.2). tex_vc_v/tex_f multiply in display space, so encode the
@@ -173,6 +181,8 @@ public:
         std::stable_sort(charts_.begin(), charts_.end(), [](const Chart& a, const Chart& b) {
             return a.h > b.h;
         });
+        float decoded[256];
+        for (int i = 0; i < 256; ++i) decoded[i] = atlas_sample(uint8_t(i));
         std::vector<Page> pages;
         const int base = int(scene.textures.size());
         for (const auto& chart : charts_) {
@@ -197,8 +207,8 @@ public:
                     float rgb[3]{};
                     for (int p = 0; p < 3; ++p)
                         for (int k = 0; k < 3; ++k)
-                            rgb[k] += chart.planes[p]->rgba[(sy * src.w + sx) * 4 + k] *
-                                      chart.scales[p][k] / (3.f * 255.f);
+                            rgb[k] += decoded[chart.planes[p]->rgba[(sy * src.w + sx) * 4 + k]] *
+                                      chart.scales[p][k] / 3.f;
                     for (auto& c : rgb) c += chart.emission;
                     page.pixels[(top + y) * side + left + x] = encode_rgb9e5(rgb[0], rgb[1], rgb[2]);
                 }

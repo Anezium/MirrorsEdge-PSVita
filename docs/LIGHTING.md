@@ -417,6 +417,20 @@ the overlay stays outside post. Trace covers ownership and invalid gamma values.
 GPU cost at the coordinator's ~18ms baseline is unmeasured: +30 full-screen
 instructions must be timed before accepting the device performance budget.
 
+## Encoding of the Mirror's Edge light maps
+
+Both kinds of cooked light map hold gamma encoded samples. The vertex shader
+decodes the packed vertex colours with a power of 2.2. The pixel shader has no
+such step for the atlas planes, and its bytecode alone suggests linear storage.
+The decode is in the sampler: the running PC game was asked for the state of
+each `LightMapTextures` sampler during five frames of the Flight office, and
+all 2,844 bindings had `D3DSAMP_SRGBTEXTURE` set. The planes do not serialise
+`SRGB`, so they keep the default of `Texture`, which is true.
+
+`me::atlas_sample` applies the sRGB curve before the planes are summed. Without
+it a wall in shade received three to six times its light, while a bright one
+stayed close to the PC image.
+
 ## Emissive terms and haze cards of the chapter scenes
 
 A lit material with an `EmissiveColor` draws `D * light + E`. The renderer has
