@@ -430,7 +430,12 @@ struct Cook {
             rule += p.emitter ? " diagnostic=runtime-emitter" : " diagnostic=runtime-view";
             return false;
         }
-        if (p.masked && p.alpha < 0) return false;
+        // A disconnected mask can still serialize MaskA (e.g. M_BD_16_04).
+        // It has full coverage. Keep the dedicated wire and authored cutout
+        // paths, but never let a stale mask selector expose packed RGB.
+        if (p.masked && p.alpha < 0 &&
+            (info.opacity_texture || !p.control_only(info.texture) ||
+             p.error.find("OpacityMask=")!=std::string::npos)) return false;
         graph::Vec factor = graph::scalar(1);
         if (p.color >= 0 && p.alpha < 0 && info.blend == MaterialBlend::Opaque) {
             const auto& root = p.code[p.color];
