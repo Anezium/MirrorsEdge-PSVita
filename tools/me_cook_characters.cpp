@@ -13,7 +13,11 @@
 #include <string>
 #include <vector>
 
+#include "core/cache_hash.h"
+#include "core/kismet.h"
 #include "core/material.h"
+#include "core/matinee.h"
+#include "core/me_matinee.h"
 #include "core/particle_source.h"
 #include "host/me_aircraft.h"
 #include "core/me_runtime.h"
@@ -487,12 +491,17 @@ struct Cook {
         }
     }
 
-    void mesh(Part& part, Object* default_material = nullptr) {
+    void mesh(Part& part, Object* default_material = nullptr, Object* component = nullptr) {
         std::string error;
         auto& source = part.source;
         if (!part.object) throw std::runtime_error(part.file + ": missing skeletal mesh object");
         if (!load_skeletal_mesh(lk, part.object, &source, &error))
             throw std::runtime_error(part.file + ": " + error);
+        // The proxy replaces only non-null component slots. Resolve before
+        // choosing UV sets as well as before writing the material table.
+        const auto overrides = apt::property(component, "Materials");
+        for (size_t i = 0; i < source.materials.size(); ++i)
+            if (auto* material = overrides.element(int(i)).object()) source.materials[i] = material;
         bake_coordinates(source);
         for (Object* attachment_object : part.attachments) {
             if (!attachment_object) throw std::runtime_error(part.file + ": missing attachment mesh object");
@@ -736,6 +745,167 @@ Object* find_export_path(Linker& lk, const std::string& path, const std::string&
     return fallback;
 }
 
+// A self-contained plain directory also works for chapters without a
+// registered gameplay session. Link its providers together, never by leaf name.
+void boot_cast(MeRuntime& runtime, const fs::path& data, const fs::path& zone) {
+    const auto plain = zone / "plain";
+    const auto manifest = zone / "zone.levels";
+    if (fs::exists(manifest)) {
+        std::ifstream input(manifest);
+        std::string root;
+        if (!(input >> root)) throw std::runtime_error("empty " + manifest.string());
+        if (campaign::chapter_for_map(root)) {
+            sp01::boot(runtime, data.string(), plain.string(),
+                       campaign::read_chapter_levels(manifest.string()), "INT");
+            return;
+        }
+    }
+    auto& lk = runtime.linker;
+    std::vector<fs::path> paths;
+    for (const auto& file : fs::directory_iterator(plain))
+        if (NameTable::lower(file.path().extension().string()) == ".upk") paths.push_back(file.path());
+    std::sort(paths.begin(), paths.end());
+    std::string why;
+    for (const auto& path : paths) {
+        auto package = Package::load_file(path.string(), Package::Mode::kStream, &why);
+        if (!package || !package->summary().is_me()) throw std::runtime_error(path.string() + ": " + why);
+        lk.add_package(std::move(package));
+    }
+    if (paths.empty() || !lk.link() || !lk.errors().empty() || lk.stats().imports_unresolved)
+        throw std::runtime_error(lk.errors().empty() ? "incomplete cast package set" : lk.errors().front());
+    if (!instantiate_all(lk, &runtime.instances) || runtime.instances.failures)
+        throw std::runtime_error("incomplete cast instances");
+    runtime.vm = std::make_unique<Vm>(lk);
+    runtime.vm->register_core_natives();
+}
+
+std::string skeleton_id(const SkelMesh& mesh) {
+    Sha256 hash;
+    for (const auto& bone : mesh.bones) {
+        const auto entry = bone.name + ":" + std::to_string(bone.parent) + "\n";
+        hash.update(entry.data(), entry.size());
+    }
+    return sha256_hex(hash.digest());
+}
+
+void cook_cast(const fs::path& data, const fs::path& zone, const fs::path& output) {
+    MeRuntime runtime;
+    boot_cast(runtime, data, zone);
+    auto& lk = runtime.linker;
+    World world(lk, *runtime.vm);
+    Kismet kismet(lk, *runtime.vm, world);
+    Cook cook(lk, data / "game/TdGame/CookedPC", output, 256, "Matinee cast " + zone.string(), false);
+    cook.allow_missing_diffuse = true;
+    auto* fallback = find_export_path(lk, "EngineMaterials.DefaultMaterial", "Engine");
+    std::ofstream rows;
+    rows.exceptions(std::ios::badbit | std::ios::failbit);
+    rows.open(output / "cast.tsv");
+    rows << "level\taction\tgroup\ttrack\ttype\tactor\tcomponent\thidden\trole\tmesh\tfile\tskeleton\n";
+    struct Rig { std::string role, file, signature; };
+    std::map<std::string, Rig> rigs;
+    std::set<std::string> files;
+    std::map<Object*, const Rig*> actors;
+    size_t prepared = 0;
+    auto prepare_rig = [&](Object* actor, Object* component, Object* mesh,
+                           const std::vector<Object*>& tracks) -> const Rig& {
+        if (!mesh) {
+            auto& empty = rigs["empty"];
+            empty.role = "empty-helper";
+            return empty;
+        }
+        // Validate each actor's channels once, even when actors share a VSK.
+        MeMatineeActor binding;
+        std::string why;
+        if (!binding.prepare(world, actor, component, tracks, why))
+            throw std::runtime_error(actor->path() + ": " + why);
+        ++prepared;
+        const auto& bind = binding.mesh();
+        const auto overrides = apt::property(component, "Materials");
+        const auto slots = std::min<size_t>(overrides.array().num, bind.materials.size());
+        std::string key = asset_id(mesh);
+        for (size_t i = 0; i < slots; ++i) {
+            auto* mat = overrides.element(int(i)).object();
+            if (!mat) continue;
+            if (!exported_asset(mat))
+                throw std::runtime_error(actor->path() + ": unresolved cast material override");
+            key += "/" + std::to_string(i) + "=" + asset_id(mat);
+        }
+        auto& rig = rigs[key];
+        if (rig.role.empty()) {
+            rig.signature = skeleton_id(bind);
+            if (me_first_person_rig(mesh)) rig.role = "1p-driver";
+            else if (!binding.component()) rig.role = "transparent";
+            else {
+                rig.role = "mesh";
+                auto* skin = slots > 3 ? overrides.element(3).object() : nullptr;
+                const bool office = skin && skin->name == names().make("MI_Kate_Skin_CSOffice");
+                const bool kate = NameTable::lower(mesh->path()) == "ch_tky_cop_patrol_female.sk_tky_cop_patrol_female";
+                // Keep the Office material variant in the adapter's canonical
+                // slot. All other variants retain their export identities.
+                rig.file = kate && office ? "kate.vsk" : "cast-" + asset_id(actor) + ".vsk";
+                if (!files.insert(rig.file).second)
+                    throw std::runtime_error("conflicting cast variants for " + rig.file);
+                Part part{rig.file, mesh};
+                cook.mesh(part, fallback, component);
+                if (skeleton_id(part.source) != rig.signature || part.runtime.bones.size() != bind.bones.size())
+                    throw std::runtime_error(rig.file + ": skeleton mismatch");
+                for (size_t i = 0; i < bind.bones.size(); ++i)
+                    if (part.runtime.bones[i].name != bind.bones[i].name ||
+                        part.runtime.bones[i].parent != bind.bones[i].parent)
+                        throw std::runtime_error(rig.file + ": cooked bone mismatch");
+                if (kate && office && (part.runtime.materials.size() <= 3 || part.runtime.materials[3].texture < 0))
+                    throw std::runtime_error(rig.file + ": missing Office skin texture");
+                cook.report << "  materials=" << bind.materials.size() << " skeleton=" << rig.signature << '\n';
+            }
+        }
+        return rig;
+    };
+    for (size_t i = 0; i < lk.packages().size(); ++i) {
+        const auto& package = lk.packages()[i];
+        auto targets = kismet.matinee()->skeletal_targets(package->name());
+        if (targets.empty()) continue;
+        std::map<Object*, std::vector<Object*>> channels;
+        for (const auto& target : targets) {
+            auto& tracks = channels[target.actor];
+            if (!target.movement) tracks.push_back(target.track);
+        }
+        // Include visible props carried on a driven rig even without a track.
+        for (auto* child : lk.package_exports(i)) {
+            if (!apt::is_a(child, "SkeletalMeshActor") || channels.count(child) ||
+                !channels.count(me_bone_parent(child))) continue;
+            channels.try_emplace(child);
+            targets.push_back({nullptr, nullptr, child, nullptr, false});
+        }
+        for (const auto& target : targets) {
+            auto* actor = target.actor;
+            if (!actor || !actor->package) throw std::runtime_error("invalid cast actor");
+            auto* component = object_property(actor, "SkeletalMeshComponent");
+            if (!component || component->outer != actor)
+                throw std::runtime_error(actor->path() + ": invalid cast component owner");
+            auto* mesh = me_cast_mesh(component);
+            if (mesh && !exported_asset(mesh))
+                throw std::runtime_error(actor->path() + ": unresolved cast mesh");
+            auto& cached = actors[actor];
+            if (!cached) cached = &prepare_rig(actor, component, mesh, channels.at(actor));
+            const auto& rig = *cached;
+            auto id = [](Object* obj) { return obj ? obj->export_index + 1 : 0; };
+            const char* type = !target.track ? "child" : (target.movement ? "move" : "anim");
+            rows << package->name() << '\t' << id(target.op) << '\t' << id(target.group)
+                 << '\t' << id(target.track) << '\t' << type << '\t'
+                 << actor->export_index+1 << '\t'
+                 << component->export_index+1 << '\t' << apt::property(actor, "bHidden").flag() << '\t'
+                 << rig.role << '\t' << (mesh ? mesh->path() : "") << '\t' << rig.file << '\t' << rig.signature << '\n';
+        }
+    }
+    rows.close();
+    cook.report << "actors=" << actors.size() << " prepared=" << prepared
+                << " meshes=" << cook.meshes << " textures=" << cook.textures.size() << '\n';
+    std::ofstream report(output / "cast-report.txt");
+    report.exceptions(std::ios::badbit | std::ios::failbit);
+    report << cook.report.str();
+    std::puts(cook.report.str().c_str());
+}
+
 void configure_enemy_clips(Actor& actor) {
     actor.clip_names = {"stand", "walkfwd", "runfwd", "standfire", "hitheavyhead"};
     actor.clip_files = {
@@ -750,6 +920,10 @@ void configure_enemy_clips(Actor& actor) {
 }  // namespace
 
 int main(int argc, char** argv) try {
+    if (argc == 5 && std::string(argv[1]) == "--cast") {
+        cook_cast(argv[2], argv[3], argv[4]);
+        return 0;
+    }
     if (argc == 5 && std::string(argv[1]) == "--sp01") {
         const std::string data = argv[2], stage = argv[3], output = argv[4];
         const auto levels = sp01::read_levels(stage + "/zone0.levels");
@@ -824,9 +998,10 @@ int main(int argc, char** argv) try {
         return 0;
     }
     const bool weapons_only = argc == 4 && std::string(argv[1]) == "--sp00-weapons";
-    if (argc != 3 && !weapons_only) {
+    if ((argc != 3 && !weapons_only) || (argc == 3 && std::string(argv[1]) == "--cast")) {
         std::fprintf(stderr, "usage: me_cook_characters <data root> <output directory>\n"
                              "       me_cook_characters --sp00-weapons <data root> <output directory>\n"
+                             "       me_cook_characters --cast <data root> <zone with plain/> <characters directory>\n"
                              "       me_cook_characters --sp01 <data root> <sp01 stage> <output directory>\n");
         return 2;
     }

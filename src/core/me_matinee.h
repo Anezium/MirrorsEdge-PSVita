@@ -9,6 +9,20 @@
 namespace amr {
 class World;
 
+// A named connector may drive several skeletal actors. Keep a single primary
+// for director cuts, audio and events, and per-actor pose/movement channels.
+using MeGroupActors = std::map<std::string, std::vector<Object*>>;
+MeGroupActors me_group_actors(Object* op);
+Object* me_bone_parent(Object* actor);
+Object* me_cast_mesh(Object* component);
+bool me_first_person_rig(const Object* mesh);
+Object* me_matinee_clip(Object* group, Name name, const Object* mesh);
+bool me_transparent_rig(Object* component, size_t material_count);
+
+bool me_read_fixed32(AnimSequenceSource source, AnimSequence& sequence, std::string& error);
+// Clamp empty or over-trimmed ranges to a single non-looping pose.
+float me_clip_time(float first, float last, float elapsed, bool reverse, bool& looping);
+
 // The rig and its rider can reference the same sequence with different
 // skeletons. Decode only once while the package still owns the native data.
 const AnimSequence* animtree_cached_sequence(Linker&, Object* clip, std::string& error);
@@ -17,7 +31,9 @@ const AnimSequence* animtree_cached_sequence(Linker&, Object* clip, std::string&
 // route's displacement between rooftops lives on the root bone.
 class MeMatineeActor {
 public:
-    bool prepare(World& world, Object* component, const std::vector<Object*>& tracks, std::string& error);
+    // Transparent helpers return a bind mesh for inspection but no live component.
+    bool prepare(World& world, Object* actor, Object* component,
+                 const std::vector<Object*>& tracks, std::string& error);
     void update(World& world);
 
     Object* component() const { return component_; }
@@ -43,7 +59,8 @@ private:
         float start = 0, first = 0, last = 0, rate = 1;
         bool looping = false, reverse = false;
     };
-    bool prepare_track(Linker& lk, Object* track, std::string& error);
+    bool prepare_track(Linker& lk, Object* track, const std::vector<Object*>& channels, std::string& error);
+    std::map<Object*, AnimSequence> fixed32_clips_;
     Object* component_ = nullptr;
     std::string level_;
     const Object* mesh_asset_ = nullptr;
@@ -79,6 +96,7 @@ public:
 
 private:
     std::map<Object*, MeMatineeActor> actors_;
+    std::vector<MeMatineeActor*> placement_order_;
     const MeMatineeActor* celeste_ = nullptr;
     const MeMatineeActor* player_track_ = nullptr;
     Object* player_mesh_ = nullptr;

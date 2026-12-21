@@ -59,6 +59,16 @@ public:
 
     // Opt in to a skeletal actor's unblended AnimControl channel. Returns the
     // bound tracks so the owner can load just their sequences before release.
+    struct SkeletalTarget {
+        Object* op = nullptr;
+        Object* group = nullptr;
+        Object* actor = nullptr;
+        Object* track = nullptr;
+        bool movement = false;
+    };
+    // One pass over a level for both offline cooking and live admission.
+    std::vector<SkeletalTarget> skeletal_targets(const std::string& level) const;
+    void register_anim_channel(Object* actor) { if (actor) anim_channels_.try_emplace(actor); }
     std::vector<Object*> bind_anim_controls(Object* actor);
     Object* anim_control(Object* actor, float& position) const;
 
@@ -176,6 +186,7 @@ private:
         Object* group = nullptr;
         std::string name;
         bool director = false;
+        bool secondary = false;
         Object* actor = nullptr;
         Object* anim_control = nullptr;
         std::vector<TrackInst> tracks;
