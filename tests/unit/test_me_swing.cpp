@@ -7,6 +7,7 @@
 #include <string>
 
 #include "core/actor_collision.h"
+#include "core/animtree.h"
 #include "core/me_runtime.h"
 #include "core/me_swing.h"
 #include "core/me_world.h"
@@ -578,6 +579,80 @@ TEST(me_runner_vision_sp00_slide_at_30_and_60) {
 TEST(me_parkour_sp00_wall_turn_and_jump_to_grab) {
     for (bool front : {true, false})
         play_tutorial([&](TutorialTrial& test, int, World&) { test.wall_turn(front); });
+}
+
+TEST(me_swing_sp00_first_person_bar_pivot) {
+    play_tutorial([](TutorialTrial& test, int hz, World& w) {
+        test.start();
+        if (!test.grab(128)) return;
+        auto* pawn = test.pawn();
+        auto* mesh = w.get_object(pawn, "Mesh1p");
+        auto* tree = animtree_runtime(w, mesh);
+        auto* swing = w.get_object(pawn, "SwingControl1p");
+        auto* root = w.get_object(pawn, "RootControl1p");
+        if (!tree || !swing || !root) throw std::runtime_error("missing SP00 swing controls");
+        CHECK(w.get_object(swing, "NextControl") == root);
+        CHECK_NEAR(tree->mesh()->mesh_origin.y, 94.f, .001f);
+        const auto joint = [&](const char* name, int space = 0) {
+            Vec3 v{};
+            if (!tree->bone_transform(names().make(name), space, &v, nullptr)) throw std::runtime_error(name);
+            return v;
+        };
+        bool forward = false, backward = false;
+        for (int i = 0; i < 2 * hz; ++i) {
+            test.hold(1, 0, 0);
+            CHECK_EQ(test.move(), 60);
+            const float a = w.get_float(test.swing(), "SwingAngle");
+            const auto t = w.get_vec(swing, "BoneTranslation");
+            CHECK_NEAR(t.x, 94.f * std::sin(a), .01f);
+            CHECK_NEAR(t.y, 0.f, .001f);
+            CHECK_NEAR(t.z, 94.f * (1.f - std::cos(a)), .01f);
+
+            // AT_C1P maps mesh +Y to down and +Z to forward. Undo the
+            // 94-unit pivot in actor space, then rotate the authored grip
+            // offset (0,-50,-32) in the new bone frame, including entry.
+            const float weight = w.get_float(swing, "ControlStrength");
+            const float grip_weight = w.get_float(root, "ControlStrength");
+            Quat q{};
+            CHECK(tree->bone_transform(names().make("root"), 1, nullptr, &q));
+            const auto grip_offset = quat_rotate(q, {0, -50, -32});
+            const auto p = joint("root", 1);
+            CHECK_NEAR(p.x, 0.f, .01f);
+            CHECK_NEAR(p.y, -weight * t.z + grip_weight * grip_offset.y, .01f);
+            CHECK_NEAR(p.z, weight * t.x + grip_weight * grip_offset.z, .01f);
+            if (i < hz / 2) continue;  // Let SwingHardStart finish.
+            CHECK_NEAR(weight, 1.f, .001f);
+            CHECK_NEAR(grip_weight, 1.f, .001f);
+            forward |= a > 1.2f;
+            backward |= a < -.6f;
+
+            // TdSwingVolume_2 runs along X. The hand bones are at the
+            // wrists, so measure their radius about the bar, not fingertip contact.
+            const auto grip = w.get_vec(test.swing(), "SwingLocation");
+            const auto radius = [&](Vec3 v) { return std::hypot(v.y - grip.y, v.z - grip.z); };
+            const auto left = joint("LeftHand"), right = joint("RightHand"), eye = joint("EyeJoint");
+            CHECK(left.x > grip.x + 20.f && right.x < grip.x - 20.f);
+            CHECK_NEAR(radius(left), 15.f, 1.f);
+            CHECK_NEAR(radius(right), 15.f, 1.f);
+            CHECK_NEAR(eye.x, grip.x, .1f);
+            CHECK_NEAR(radius(eye), 48.f, 1.f);
+            PlayerCameraPOV view;
+            std::string why;
+            if (!test.session.player_view(view, why)) throw std::runtime_error(why);
+            CHECK_NEAR(view.location.x, eye.x, .01f);
+            CHECK_NEAR(view.location.y, eye.y, .01f);
+            CHECK_NEAR(view.location.z, eye.z, .01f);
+        }
+        CHECK(forward && backward);
+
+        // A quarter turn of Mesh1p maps the actor's forward offset to
+        // mesh X. A zero-duration target must snap on this same tick.
+        w.set_rot(mesh, "Rotation", {0, 16384, 0});
+        w.set_float(swing, "ControlStrength", 0.f);
+        tree->tick(0.f);
+        CHECK_EQ(w.get_float(swing, "ControlStrength"), 1.f);
+        CHECK_NEAR(joint("root", 1).x, w.get_vec(swing, "BoneTranslation").x, .01f);
+    });
 }
 
 TEST(me_swing_sp00_vita_pad) {

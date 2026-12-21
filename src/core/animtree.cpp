@@ -1293,8 +1293,10 @@ struct AnimTreeRuntime::Impl {
     // Both PC AT_C1P trees put SwingControl first on root, followed by
     // RootControl (translation only). Bind once per first-person instance.
     Object* swing = nullptr;
+    Object* swing_root = nullptr;
     TickOffset<PropKind::Float> swing_strength, swing_target, swing_left;
-    TickOffset<PropKind::Struct> swing_rotation;
+    TickOffset<PropKind::Struct> swing_rotation, swing_translation, component_rotation;
+    TickOffset<PropKind::Byte> root_translation_space;
     std::vector<float> scale_rate_base;    // sequence -> BaseSpeed
     std::vector<float> scale_rate_value;   // sequence -> ScaleByValue
     std::vector<uint8_t> has_scale_rate;
@@ -1640,6 +1642,19 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
                 im->swing_target = prop(n, "StrengthTarget");
                 im->swing_left = prop(n, "BlendTimeToGo");
                 im->swing_rotation = prop(n, "BoneRotation");
+                if (get_bool(n, "bApplyTranslation") && get_bool(n, "bAddTranslation") &&
+                    get_byte(n, "BoneTranslationSpace") == 1) {
+                    im->swing_translation = prop(n, "BoneTranslation");
+                    im->component_rotation = prop(im->component, "Rotation");
+                    // SetRootOffset changes the next control's space at runtime.
+                    // Both are SingleBone instances with identical field offsets.
+                    auto* next = get_object(n, "NextControl");
+                    if (next && next->cls == n->cls && get_name(next, "ControlName") == names().make("RootControl") &&
+                        get_bool(next, "bApplyTranslation") && get_bool(next, "bAddTranslation")) {
+                        im->swing_root = next;
+                        im->root_translation_space = prop(next, "BoneTranslationSpace");
+                    }
+                }
             }
         }
         if (im->kinds[ni] == Kind::Sequence || im->kinds[ni] == Kind::Directional) {
@@ -3723,11 +3738,39 @@ void build_pose(AnimTreeRuntime::Impl* im) {
             // GOG D134C0, D1B74C: space 4 inverts the current SpaceBase.
             // The non-additive branch multiplies BoneRotation by its
             // inverse (UE row vectors), preserving the bone origin.
-            auto& rotation = im->local_pose.front().rot;
+            auto& bone = im->local_pose.front();
+            auto& rotation = bone.rot;
             const auto delta = quat_from_rot(im->swing_rotation.read(im->swing, Rot3{}));
             const auto target = quat_mul(rotation, delta);
             // D1ECE6..D1EE9D blends along the short arc and normalizes.
             rotation = strength >= 1.f ? target : anim_rotation(rotation, target, strength, true);
+            // D1361A..D1375C adds a direction (w=0). D1B6D0..D1B7B8
+            // cancels the owner transform and strips scale. Undo the
+            // component rotation, then the import basis, in that order.
+            auto add_translation = [&](Vec3 offset, float alpha) {
+                bone.pos.x += offset.x * alpha;
+                bone.pos.y += offset.y * alpha;
+                bone.pos.z += offset.z * alpha;
+            };
+            const auto t = im->swing_translation.read(im->swing, Vec3{});
+            if (t.x || t.y || t.z) {
+                const auto r = im->component_rotation.read(im->component, Rot3{});
+                Vec3 local = t;
+                if (r.pitch || r.yaw || r.roll) {
+                    const auto q = quat_from_rot(r);
+                    local = quat_rotate({-q.x, -q.y, -q.z, q.w}, t);
+                }
+                add_translation(quat_rotate(im->comp_to_mesh, local), std::min(strength, 1.f));
+            }
+            // TdMove_Swing.StartMove @38 also requests a bone-space grip
+            // offset. RootControl sees the already rotated root, even at
+            // the bottom of the arc where SwingControl's translation is zero.
+            if (im->swing_root && im->root_translation_space.read(im->swing_root, uint8_t{}) == 4) {
+                const float weight = read_float(im->swing_root, im->swing_strength);
+                if (weight > 0.f)
+                    add_translation(quat_rotate(rotation, im->swing_translation.read(im->swing_root, Vec3{})),
+                                    std::min(weight, 1.f));
+            }
         }
     }
     im->has_root_motion = !discard && acc.root_weight > 0.0f;
@@ -4042,17 +4085,20 @@ void AnimTreeRuntime::tick(float dt) {
     update_owner_state(impl_);
     if (impl_->is_me()) {
         me_tick_anim_nodes(impl_, dt);
-        if (auto* control = impl_->swing) {
+        auto tick_control = [&](Object* control) {
             // USkelControlBase::TickSkelControl (D13435..D1349B).
             const float left = read_float(control, impl_->swing_left);
-            if (left > 0.f) {
-                const float target = read_float(control, impl_->swing_target);
-                const float current = read_float(control, impl_->swing_strength);
+            const float target = read_float(control, impl_->swing_target);
+            const float current = read_float(control, impl_->swing_strength);
+            if (left > 0.f || current != target) {
                 write_float(control, impl_->swing_strength,
                             left <= dt ? target : current + (target - current) / left * dt);
                 write_float(control, impl_->swing_left, std::max(0.f, left - dt));
             }
-        }
+        };
+        if (impl_->swing) tick_control(impl_->swing);
+        if (impl_->swing_root && impl_->root_translation_space.read(impl_->swing_root, uint8_t{}) == 4)
+            tick_control(impl_->swing_root);
     } else {
         std::fill(impl_->tick_weights.begin(), impl_->tick_weights.end(), -1.0f);
         update_selectors(impl_);

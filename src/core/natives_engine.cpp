@@ -5090,7 +5090,8 @@ void n_ParticleResetToDefaults(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.finish(f);
     if (!self || !self->cls || !self->props || is_template_object(self)) return;
     auto& world = W(vm, f);
-    if (auto* life = world.particle_life()) {
+    auto* life = world.particle_life();
+    if (life) {
         life->deactivate(self);
         life->set_template(self, nullptr);
         life->detached(self);
@@ -5100,6 +5101,9 @@ void n_ParticleResetToDefaults(Vm& vm, Frame& f, Object* self, uint8_t*) {
     }
     detach_component(world, self);
     restore_component_defaults(vm, self);
+    if (life) {
+        if (auto* system = world.get_object(self, "Template")) life->set_template(self, system);
+    }
 }
 
 void n_DecalResetToDefaults(Vm& vm, Frame& f, Object* self, uint8_t*) {
