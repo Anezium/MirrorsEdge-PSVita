@@ -691,7 +691,7 @@ TEST(me_material_graph_campaign_opacity_and_ads) {
                 // colour-only textures and exercise the real packing path.
                 auto alpha=p;
                 alpha.code.resize(p.alpha+1);
-                alpha.color=-1;
+                alpha.color=alpha.glow=-1;
                 size_t inputs=0;
                 for (auto& n : alpha.code)
                     if (n.op==Op::Sample) inputs=std::max(inputs,size_t(n.b+1));
