@@ -205,6 +205,7 @@ int AudioRandom::weighted(const std::vector<float>& weights, const std::vector<u
 namespace {
 
 struct PlanCtx {
+    std::vector<AudioVelocity> velocity;
     float volume = 1.0f;
     float pitch = 1.0f;
     bool spatial = true;
@@ -237,6 +238,7 @@ struct PlanBuilder {
         auto children = [&]() { return n.children; };
         const std::string cls = n.cls;
         double end = at;
+        if (cue.pc_audio && cls == "TdSoundNodeVelocity") ctx.velocity.push_back(n.velocity);
         const bool slots = cls == "SoundNodeAmbientNonLoop";
         const bool ambient = slots || cls == "SoundNodeAmbient";
         if (cls == "SoundNodeAttenuation" || ambient) {
@@ -325,6 +327,7 @@ struct PlanBuilder {
                 if (a) {
                     AudioLeaf leaf;
                     leaf.asset_key = a->key();
+                    leaf.velocity = std::move(ctx.velocity);
                     leaf.volume = std::max(0.0f, ctx.volume * n.wave_volume);
                     leaf.pitch = std::max(0.01f, ctx.pitch * n.wave_pitch);
                     leaf.delay = at;
@@ -700,7 +703,8 @@ struct AudioMixer::Output {
     struct Stop { uint32_t id; };
     struct Move { uint32_t id; Vec3 location; };
     struct Fade { uint32_t id; float duration, target; bool in; };
-    using Command = std::variant<Start, Stop, Move, Fade>;
+    struct Modulate { uint32_t id; int leaf; float gain, pitch; };
+    using Command = std::variant<Start, Stop, Move, Modulate, Fade>;
 
     struct Frame {
         uint64_t tick = 0;
@@ -799,6 +803,7 @@ struct AudioMixer::Output {
 
     void render(Frame& frame) {
         assert(renderer.frame_counter_ == frame.tick);
+        renderer.set_output_rate(frame.rate);
         for (auto& command : frame.commands) {
             if (auto* start = std::get_if<Start>(&command)) {
                 renderer.instances_.insert(std::move(start->node));
@@ -806,6 +811,8 @@ struct AudioMixer::Output {
                 renderer.stop(stop->id);
             } else if (auto* move = std::get_if<Move>(&command)) {
                 renderer.move_source(move->id, move->location);
+            } else if (auto* speed = std::get_if<Modulate>(&command)) {
+                renderer.modulate(speed->id, speed->leaf, speed->gain, speed->pitch);
             } else {
                 const auto& fade = std::get<Fade>(command);
                 if (fade.in) renderer.fade_in(fade.id, fade.duration, fade.target);
@@ -814,7 +821,6 @@ struct AudioMixer::Output {
         }
         renderer.stats_.voice_steals = frame.steals;
         renderer.group_gains_ = frame.group_gains;
-        renderer.set_output_rate(frame.rate);
         renderer.set_master_volume(frame.master);
         if (frame.have_listener) renderer.set_listener(frame.listener, frame.yaw, frame.pitch, frame.roll);
         else renderer.clear_listener();
@@ -911,6 +917,8 @@ struct AudioMixer::Output {
 bool AudioMixer::configure_output(bool threaded, OutputSink sink) {
     assert(!output_ && !frame_counter_ && instances_.empty());
     output_ = std::make_unique<Output>(std::move(sink), bool(level_sink_));
+    // Gameplay slots plus the reserved menu instance can all finish in one block.
+    output_->renderer.done_.reserve(size_t(max_voices_) + 1);
     output_->renderer.contacts_ = contacts_;
     output_->renderer.underruns_ = underruns_;
     output_->renderer.set_timing(timing_);
@@ -1071,11 +1079,12 @@ bool AudioMixer::prefetch_finished() const {
 }
 
 void AudioMixer::emit(const Event& e) {
+    if (!events_) return; // the renderer has no event sink or pending queue
     if (in_tick_) {
         pending_.push_back(e);
         return;
     }
-    if (events_) events_(e);
+    events_(e);
 }
 
 float AudioMixer::distance_gain(const Voice& v) const {
@@ -1258,7 +1267,7 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
     // (+0x2c == 2) scales by [0x1c8e8ec] before the [0,1] AL_GAIN clamp.
     // A stereo buffer already contains its two channels.
     const bool stereo = v.pc_audio && v.channels == 2;
-    float gain = v.base_gain * attenuation;
+    float gain = v.base_gain * v.velocity_gain * attenuation;
     // Cue +88 at 0xb6fb50, then group (+3c) at 0xb6fba6..0xb6fbed.
     if (v.pc_audio) gain = std::max(0.f, gain * group_gains_[v.group_index] * (stereo ? 1.25f : 1.f));
     const float max_envelope = v.pc_audio && gain > 0.f ? 1.f / gain : std::numeric_limits<float>::max();
@@ -1504,7 +1513,7 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
             "frames=%llu rms_l=%.9g rms_r=%.9g peak_l=%.9g peak_r=%.9g",
             static_cast<unsigned long long>(frame_counter_), v.instance, v.leaf, v.asset_key.c_str(),
             double(v.volume), double(instances_.at(v.instance).volume),
-            double(sound_class_volume(instances_.at(v.instance).sound_class)), double(v.base_gain),
+            double(sound_class_volume(instances_.at(v.instance).sound_class)), double(v.base_gain * v.velocity_gain),
             int(v.attenuate), int(v.spatial), double(v.radius_min), double(v.radius_max), double(v.db_at_max), v.distance_model,
             v.has_source ? std::sqrt(dx*dx+dy*dy+dz*dz) : 0.0, double(distance_gain(v)), double(pan),
             double(left), double(right),
@@ -1656,7 +1665,7 @@ void AudioMixer::stop(uint32_t instance) {
     Event e;
     e.kind = Event::Kind::Stop;
     e.instance = instance;
-    e.cue = it->second.cue;
+    if (events_) e.cue = it->second.cue;
     instances_.erase(it);
     emit(e);
 }
@@ -1698,6 +1707,43 @@ void AudioMixer::fade_in(uint32_t instance, float duration, float target_volume)
         v.fade_to = target_volume;
         v.fade_time = std::max(0.f, duration);
         v.fade_t = 0.f;
+    }
+}
+
+// UTdSoundNodeVelocity::ParseNodes (PS3 0x6ae08, PC 0x122be20).
+// Seed the filter from the first observed speed. Limit changes in speed
+// units per tick before clamping to the authored interval (+50, +54).
+void AudioVelocity::apply(float speed, float dt, float& volume, float& pitch) {
+    if (max_speed < min_speed) return;
+    if (previous < 0.f) previous = speed;
+    const float range = max_speed - min_speed;
+    float delta = speed - previous;
+    if (delta < 0 && fall > 0) delta = std::max(delta, -(range / fall) * dt);
+    if (delta > 0 && rise > 0) delta = std::min(delta, (range / rise) * dt);
+    previous = std::clamp(previous + delta, min_speed, max_speed);
+    // 0x122c0c5..0x122c1e2, 0x1228060 -> 0x1227fe0 -> 0x1227f40.
+    float t = previous <= min_speed ? 0.f : (previous - min_speed) / range;
+    if (t > 0.f && t < 1.f) {
+        if (curve == 1) t *= .15f + t * t * (3.55f - 2.7f * t);
+        else if (curve == 2) t *= t;
+        else if (curve == 3) t *= 2.f - t;
+    }
+    volume *= min_volume + (max_volume - min_volume) * t;
+    pitch *= min_pitch + (max_pitch - min_pitch) * t;
+}
+
+void AudioMixer::modulate(uint32_t instance, int leaf, float gain, float pitch) {
+    auto it = instances_.find(instance);
+    if (it == instances_.end()) return;
+    for (auto& v : it->second.voices) {
+        if (v.leaf != leaf) continue;
+        const double step = (double(v.asset->info.sample_rate) / double(rate_)) *
+                            std::max(.01f, v.pitch * it->second.pitch * pitch);
+        if (v.velocity_gain == gain && v.step == step) return;
+        v.velocity_gain = gain;
+        v.step = step;
+        if (output_) output_->commands.emplace_back(Output::Modulate{instance, leaf, gain, pitch});
+        return;
     }
 }
 
@@ -1778,7 +1824,7 @@ void AudioMixer::tick_frames(uint32_t frames, bool paused) {
         e.kind = Event::Kind::Finish;
         e.instance = id;
         e.leaf = -1;
-        e.cue = it->second.cue;
+        if (events_) e.cue = it->second.cue;
         emit(e);
         ++stats_.instances_finished;
         for (Voice& v : it->second.voices) close_vorbis(v);
@@ -2530,7 +2576,10 @@ uint32_t AudioRuntime::start_cue(Object* cue, Object* owner, Object* component, 
     b.sound_class = entry->info.sound_class;
     b.spatial = spatial;
     b.ambient = ambient;
-    bindings_[id] = b;
+    for (size_t i = 0; i < plan.leaves.size(); ++i)
+        if (!plan.leaves[i].velocity.empty())
+            b.speed_paths.push_back({int(i), std::move(plan.leaves[i].velocity)});
+    bindings_[id] = std::move(b);
     if (component) {
         ComponentState& c = components_[component];
         c.instance = id;
@@ -2814,10 +2863,35 @@ void AudioRuntime::tick(float dt, bool paused) {
             if (Kismet* k = world_.kismet()) k->activate_input(chosen, 0);
         }
     }
-    for (const auto& item : bindings_) {
-        const auto& b = item.second;
-        if (b.follow_owner && world_.is_live(b.owner))
+    for (auto& item : bindings_) {
+        auto& b = item.second;
+        if (!b.follow_owner && b.speed_paths.empty()) continue;
+        const bool live = world_.is_live(b.owner);
+        if (b.follow_owner && live)
             mixer_.move_source(item.first, world_.get_vec(b.owner, "Location"));
+        if (b.speed_paths.empty()) continue;
+        // 0xb42dbb..0xb42e19 -> 0xb687f0 copies Pawn.Velocity (or
+        // zero) to FListener +34. 0x122beb9..0x122bf60 selects owner,
+        // listener, relative velocity or TdPawn.CustomSoundInput (+744).
+        auto* lp = world_.local_player();
+        auto* pawn = lp ? obj_object(lp->controller(), "Pawn") : nullptr;
+        const auto listener = pawn ? world_.get_vec(pawn, "Velocity") : Vec3{};
+        const auto owner = live ? world_.get_vec(b.owner, "Velocity") : Vec3{};
+        const auto length = [](Vec3 v) { return std::sqrt(v.x*v.x + v.y*v.y + v.z*v.z); };
+        for (auto& path : b.speed_paths) {
+            float gain = 1.f, pitch = 1.f;
+            for (auto& node : path.nodes) {
+                float speed;
+                switch (node.source) {
+                case 0: speed = length(owner); break;
+                case 1: speed = length(listener); break;
+                case 3: speed = live ? obj_float(b.owner, "CustomSoundInput", 0.f) : 0.f; break;
+                default: speed = length({listener.x-owner.x, listener.y-owner.y, listener.z-owner.z}); break;
+                }
+                node.apply(speed, dt, gain, pitch);
+            }
+            mixer_.modulate(item.first, path.leaf, gain, pitch);
+        }
     }
     if (options_.level_trace) {
         for (const auto& item : bindings_) {
@@ -3085,14 +3159,24 @@ bool audio_anim_notify(World& world, Object* owner, Object* component, Object* n
     // No local-player exception at 0xd083f6/0x121280f (+6c bits 11/12).
     const bool follow = bone.none() && world.get_bool(notify, "bFollowActor");
     if (!bone.none()) {
-        const auto* tree = component ? world.find_animtree_runtime(component) : nullptr;
-        if (tree) tree->bone_transform(bone, 0, &location, nullptr);
+        auto* tree = animtree_runtime(world, component);
+        if (tree && obj_object(component, "ParentAnimComponent")) {
+            int index = -1;
+            if (tree->find_bone_index(bone, &index)) {
+                const auto matrix = tree->bone_matrix(index); // respects ParentBoneMap
+                location = {matrix.m[12], matrix.m[13], matrix.m[14]};
+            }
+        } else if (tree) {
+            tree->bone_transform(bone, 0, &location, nullptr);
+        }
     } else if (!follow) {
         // 0xd083ae / 0x1212785 copy LocalToWorld.W (+a0..a8).
-        auto* mesh = obj_object(component, "SkeletalMesh");
+        // v536 serializes Origin and RotOrigin in the native mesh tail,
+        // outside the reflected property block. Use the same rig as rendering.
+        const auto* mesh = animtree_cached_mesh(world.linker(), obj_object(component, "SkeletalMesh"));
         Mat4 matrix;
-        if (mesh && animtree_mesh_matrix(world, component, world.get_vec(mesh, "Origin"),
-                                         world.get_rot(mesh, "RotOrigin"), matrix))
+        if (mesh && animtree_mesh_matrix(world, component, mesh->mesh_origin,
+                {mesh->rot_origin[0], mesh->rot_origin[1], mesh->rot_origin[2]}, matrix))
             location = {matrix.m[12], matrix.m[13], matrix.m[14]};
         else if (!animtree_component_to_world(world, component, owner, &location))
             location = world.get_vec(owner, "Location");

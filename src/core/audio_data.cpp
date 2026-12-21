@@ -925,7 +925,23 @@ std::vector<Object*> read_node(Object* o, AudioNodeInfo& n, int* empty_slots = n
         pc_range(o, "VolumeModulation", n.volume_min, n.volume_max);
         pc_range(o, "PitchModulation", n.pitch_min, n.pitch_max);
     }
-    if (n.cls == "SoundNodeDelay") {
+    if (n.cls == "TdSoundNodeVelocity") {
+        auto& v = n.velocity;
+        v.min_speed = get_float(o, "MinSpeed");
+        v.max_speed = get_float(o, "MaxSpeed");
+        v.rise = get_float(o, "FadeInTimeFilter");
+        v.fall = get_float(o, "FadeOutTimeFilter");
+        v.source = uint8_t(get_int(o, "TypeOfSpeed"));
+        v.curve = uint8_t(get_int(o, "InterpolationMethod"));
+        if (get_bool(o, "bModulateVolume")) {
+            v.min_volume = get_float(o, "VolumeAtMinSpeed");
+            v.max_volume = get_float(o, "VolumeAtMaxSpeed");
+        }
+        if (get_bool(o, "bModulatePitch")) {
+            v.min_pitch = get_float(o, "PitchAtMinSpeed");
+            v.max_pitch = get_float(o, "PitchAtMaxSpeed");
+        }
+    } else if (n.cls == "SoundNodeDelay") {
         pc_range(o, "DelayDuration", n.delay_min, n.delay_max);
     } else if (n.cls == "SoundNodeLooping") {
         n.loop_count = pc_midpoint(o, "LoopCount");

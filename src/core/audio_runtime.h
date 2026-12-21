@@ -50,6 +50,7 @@ struct AudioLeaf {
     int distance_model = 0;
     float lpf_radius_min = 0.0f;
     float lpf_radius_max = 0.0f;
+    std::vector<AudioVelocity> velocity;
     bool looping() const { return loop_count == 0 || loop_count > 1; }
 };
 
@@ -300,7 +301,7 @@ private:
         Vec3 source{0, 0, 0};
         bool has_source = false;
         float fade_from = 1, fade_to = 1, fade_time = 0, fade_t = 0;
-        float base_gain = 1;
+        float base_gain = 1, velocity_gain = 1;
         // IMA block cache: one 512-frame block decoded on demand.
         uint32_t block_index = UINT32_MAX;
         std::vector<int16_t> block;
@@ -354,6 +355,7 @@ private:
     AudioContactRing* contacts_ = nullptr;
     uint64_t (*underruns_)() = nullptr;
     void move_source(uint32_t instance, const Vec3& location);
+    void modulate(uint32_t instance, int leaf, float gain, float pitch);
     AudioCaptions captions_;
     std::shared_ptr<AudioBank> bank_;
     std::vector<std::shared_ptr<AudioPrefetch>> warm_;
@@ -558,6 +560,11 @@ private:
         std::string sound_class;
         bool spatial = false;
         bool follow_owner = false;
+        struct SpeedPath {
+            int leaf;
+            std::vector<AudioVelocity> nodes;
+        };
+        std::vector<SpeedPath> speed_paths;
         bool ambient = false;
     };
     struct AmbientCycle {

@@ -139,6 +139,16 @@ struct AudioWaveInfo {
     bool decoded = false;
 };
 
+// TdSoundNodeVelocity, copied from the graph for each active wave path.
+// Only the game thread evaluates the speed filter.
+struct AudioVelocity {
+    float min_speed = 0, max_speed = 0, rise = 0, fall = 0;
+    float min_volume = 1, max_volume = 1, min_pitch = 1, max_pitch = 1;
+    uint8_t source = 0, curve = 0;
+    float previous = -1;
+    void apply(float speed, float dt, float& volume, float& pitch);
+};
+
 // One node of a cue graph (a SoundNodeWave is a node too).
 struct AudioNodeInfo {
     std::string path;
@@ -176,6 +186,7 @@ struct AudioNodeInfo {
     float wave_pitch = 1.0f;
     float wave_duration = 0.0f;
     bool wave_looping = false;
+    AudioVelocity velocity;
 };
 
 // v536 Engine.AudioDevice has 30 groups. Slot zero is the unity fallback
