@@ -1,0 +1,111 @@
+// Replays the recorder tapes and compares every tick with what the retail PC
+// game did (tests/golden/pc_oracle, see tools/pc_oracle/README.md). A failure
+// here means the movement changed away from the PC game. Only a new PC
+// recording justifies a change to the expected values.
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <map>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <utility>
+
+#include "../../tools/pc_oracle/tape_replay.h"
+#include "core/me_runtime.h"
+#include "test.h"
+
+using namespace amr;
+
+namespace {
+// The gaps left today are 0.25 units and 0.39 units/s. They come from contact
+// distances on edges, not from a different speed or path.
+constexpr float kDistance = .3f;
+constexpr float kSpeed = .5f;
+
+struct PcTick {
+    Vec3 loc, vel;
+    int physics = 0, move_state = 0;
+};
+using PcTrace = std::map<std::pair<std::string, int>, PcTick>;
+
+PcTrace read_pc_trace(const std::string& path) {
+    std::ifstream in(path);
+    if (!in) throw std::runtime_error("cannot read " + path);
+    PcTrace trace;
+    std::string line;
+    std::getline(in, line);  // column names
+    while (std::getline(in, line)) {
+        for (char& c : line) if (c == ',') c = ' ';
+        std::istringstream text(line);
+        std::string label;
+        int tick = 0;
+        PcTick t;
+        if (text >> label >> tick >> t.loc.x >> t.loc.y >> t.loc.z >> t.vel.x >> t.vel.y >> t.vel.z >> t.physics >> t.move_state)
+            trace[{label, tick}] = t;
+    }
+    return trace;
+}
+
+float gap(const Vec3& a, const Vec3& b) {
+    return std::max({std::fabs(a.x - b.x), std::fabs(a.y - b.y), std::fabs(a.z - b.z)});
+}
+
+void compare_with_pc(const std::string& tape) {
+    const char *data = std::getenv("ME_SP00_DATA"), *alc = std::getenv("ME_SP00_ALC");
+    if (!data || !alc) {
+        std::printf("SKIP: needs ME_SP00_DATA and ME_SP00_ALC\n");
+        return;
+    }
+    const std::string root = AMR_SOURCE_DIR;
+    const auto pc = read_pc_trace(root + "/tests/golden/pc_oracle/" + tape + ".csv");
+    CHECK(!pc.empty());
+
+    MeRuntime runtime;
+    if (!runtime.boot(data, "FRA", [](const auto&) {}, MeRuntime::Use::PrepareWorld)) throw std::runtime_error("SP00 boot failed");
+    MeWorld session(runtime);
+    std::string why;
+    if (!session.prepare(alc, why)) throw std::runtime_error(why);
+    session.world.configure_touch_broadphase(TouchBroadphaseMode::On);
+    TapeReplay replay{session, session.world};
+    if (!replay.game.error.empty() || !replay.game.pawn) throw std::runtime_error("SP00 startup " + replay.game.error);
+
+    size_t compared = 0;
+    float distance = 0, speed = 0;
+    std::map<std::string, bool> diverged;
+    replay.sample = [&](const char* label, int index, float, float, Vec3) {
+        const auto found = pc.find({label, index});
+        if (diverged[label]) return;
+        const Vec3 loc = replay.vec("Location"), vel = replay.vec("Velocity");
+        const int physics = session.world.get_byte(replay.game.pawn, "Physics");
+        const int state = session.world.get_byte(replay.game.pawn, "MovementState");
+        const bool same = found != pc.end() && gap(loc, found->second.loc) <= kDistance && gap(vel, found->second.vel) <= kSpeed &&
+            physics == found->second.physics && state == found->second.move_state;
+        CHECK(same);
+        ++compared;
+        if (same) {
+            distance = std::max(distance, gap(loc, found->second.loc));
+            speed = std::max(speed, gap(vel, found->second.vel));
+            return;
+        }
+        diverged[label] = true;  // later ticks only repeat the first divergence
+        if (found == pc.end()) return void(std::printf("%s %s: the PC segment ended before tick %d\n", tape.c_str(), label, index));
+        const PcTick& t = found->second;
+        std::printf("%s %s tick %d\n  PC   (%.3f %.3f %.3f) velocity (%.2f %.2f %.2f) physics %d move %d\n"
+                    "  ours (%.3f %.3f %.3f) velocity (%.2f %.2f %.2f) physics %d move %d\n", tape.c_str(), label, index,
+                    double(t.loc.x), double(t.loc.y), double(t.loc.z), double(t.vel.x), double(t.vel.y), double(t.vel.z), t.physics, t.move_state,
+                    double(loc.x), double(loc.y), double(loc.z), double(vel.x), double(vel.y), double(vel.z), physics, state);
+    };
+    for (const auto& step : read_tape(root + "/tools/pc_oracle/tapes/" + tape + ".tape")) replay.run(step);
+    bool any = false;
+    for (const auto& [label, bad] : diverged) any |= bad;
+    if (!any) CHECK_EQ(compared, pc.size());
+    std::printf("%s: %zu of %zu PC ticks, largest gap %.3f units, %.3f units/s\n", tape.c_str(), compared, pc.size(),
+                double(distance), double(speed));
+}
+}  // namespace
+
+TEST(me_pc_oracle_sp00_rest_starts) { compare_with_pc("sp00_rest_starts"); }
+TEST(me_pc_oracle_sp00_stairs) { compare_with_pc("sp00_stairs"); }

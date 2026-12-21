@@ -11,6 +11,7 @@
 // physics simulation, render/attached components, level streaming, local
 // players) would have done more. Nothing is silently stubbed.
 #include "natives_engine.h"
+#include "me_trace.h"
 #include "projectile.h"
 #include "particle_life.h"
 
@@ -243,7 +244,10 @@ void set_location(Vm& vm, Frame& f, Object* self, uint8_t* r, const char* native
     World& w = W(vm, f);
     // A checkpoint move must also detach the pawn from a cinematic
     // bone. Otherwise the next Matinee tick rewinds the teleport.
-    if (retail_extent_enabled() || (vm.me_state && obj_ref(w, self, "BaseSkelComponent"))) {
+    // On PC every teleported pawn also loses its Base and gets a flat Floor
+    // (measured, tools/pc_oracle/tapes/sp00_stairs.tape).
+    if (retail_extent_enabled() || (vm.me_state && (obj_ref(w, self, "BaseSkelComponent") ||
+                                                    (self && self->is_a(w.pawn_class()))))) {
         const bool moved = far_move_actor(w, self, loc, no_check, false);
         if (r) put_bool(r, moved);
         return;
@@ -748,9 +752,12 @@ bool find_destination_spot(World& world, Object* actor, Vec3 extent, Vec3& desti
 
     LineTraceQuery query;
     query.complex = complex;
+    const bool retail = world.linker().profile() == GameProfile::MirrorsEdge;
     const auto trace = [&](const Vec3& from, const Vec3& to, const Vec3& size, SweepHit& hit) {
-        return collision->line_trace(from, to, size, &hit, nullptr, -2.f, false,
-                                     SweepContact::Any, &query);
+        if (!collision->line_trace(from, to, size, &hit, nullptr, -2.f, false, SweepContact::Any, &query)) return false;
+        // Component LineCheck pulls every contact back, here as in a walk.
+        if (retail) me_trace::component_contact(hit, from, to, size);
+        return true;
     };
     const Vec3 slice{extent.x, extent.y, 1.f};
     // Fit a full-width slice before attempting nearby half-width samples.

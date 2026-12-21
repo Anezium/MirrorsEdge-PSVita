@@ -1,0 +1,84 @@
+"""The only way to start the PC game for a recording.
+
+    python launch.py --data <pc-oracle dir> --tape <tape> --out <trace.csv> [--mode nullrhi|d3d]
+
+The game runs on a private desktop that is never shown. D3D9 has no device
+there, so --mode d3d uses the current desktop with a 640x360 window placed
+outside every monitor. Windowed mode is forced in process, Documents points at a throwaway copy, and the
+process is killed on timeout on any
+display mode change, or if a window touches a monitor. inject.exe never
+resumes the game if one of the guards is missing.
+"""
+import argparse, hashlib, os, re, shutil, subprocess, sys, time
+from pathlib import Path
+
+EXE_SHA = "58de3df21f40e9953e00be92f7749097832bad02e5b657d8485cdb61f360a3dd"
+MAX_SECONDS = 120
+
+
+def windowed_ini(path):
+    raw = path.read_bytes()
+    enc = "utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "latin-1"
+    text = raw.decode(enc)
+    for key, value in (("Fullscreen", "False"), ("AllowD3D10", "False"), ("ResX", "640"), ("ResY", "360"),
+                       ("UseVsync", "False")):
+        text = re.sub(rf"(?im)^{key}=.*?(\r?)$", rf"{key}={value}\1", text)
+    path.write_bytes(text.encode(enc))
+    if re.search(r"(?im)^Fullscreen=True", text):
+        sys.exit("ini still asks for full screen")
+
+
+def game_processes():
+    out = subprocess.run(["tasklist", "/fi", "imagename eq MirrorsEdge.exe", "/fo", "csv", "/nh"],
+                         capture_output=True, text=True, errors="replace").stdout
+    return [l for l in out.splitlines() if "MirrorsEdge.exe" in l]
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--data", type=Path, required=True)
+    ap.add_argument("--tape", type=Path, required=True)
+    ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--mode", choices=("nullrhi", "d3d"), default="nullrhi")
+    ap.add_argument("--map", default="Tutorial_p")
+    ap.add_argument("--timeout", type=int, default=75)
+    ap.add_argument("--no-fixed-step", action="store_true", help="control run: leave out -BENCHMARK")
+    ap.add_argument("--extra", nargs="*", default=[], help="extra switches, without the leading dash")
+    a = ap.parse_args()
+    data = a.data.resolve()
+    exe = data / "game/Binaries/MirrorsEdge.exe"
+    if hashlib.sha256(exe.read_bytes()).hexdigest() != EXE_SHA:
+        sys.exit("unexpected MirrorsEdge.exe; every hook address is for GOG 41238")
+    if game_processes():
+        sys.exit("a MirrorsEdge.exe is already running; not starting another")
+    docs = data / "docs-run"
+    if docs.exists():
+        shutil.rmtree(docs)
+    shutil.copytree(data / "docs-template", docs)
+    windowed_ini(docs / "EA Games/Mirror's Edge/TdGame/Config/TdEngine.ini")
+    a.out.parent.mkdir(parents=True, exist_ok=True)
+    log = a.out.with_suffix(".log")
+    env = dict(os.environ, ORACLE_DOCS=str(docs), ORACLE_LOG=str(log.resolve()),
+               ORACLE_TAPE=str(a.tape.resolve()), ORACLE_TRACE=str(a.out.resolve()))
+    args = [a.map, "-nostartupmovies", "-nosound", "-unattended", "-WINDOWED", "-ResX=640", "-ResY=360"]
+    if not a.no_fixed_step:
+        args.append("-BENCHMARK")
+    env.pop("ORACLE_OFFSCREEN", None)
+    if a.mode == "nullrhi":
+        args.append("-nullrhi")
+    else:
+        env["ORACLE_OFFSCREEN"] = "1"
+    args += ["-" + x for x in a.extra]
+    env["ORACLE_CMDLINE"] = " ".join(args)  # retail drops argv; see recorder.cpp
+    began = time.time()
+    r = subprocess.run([str(data / "bin/inject.exe"), str(min(a.timeout, MAX_SECONDS)),
+                        str(data / "bin/recorder.dll"), str(exe)],
+                       env=env, capture_output=True, text=True, errors="replace", timeout=MAX_SECONDS + 30)
+    print(f"{a.mode} exit {r.returncode} after {time.time() - began:.1f} s; {r.stdout.strip()} {r.stderr.strip()}")
+    print("game processes left:", len(game_processes()))
+    print("switches:", " ".join(args))
+    return r.returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main())

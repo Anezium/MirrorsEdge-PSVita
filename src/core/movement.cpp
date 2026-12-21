@@ -1632,6 +1632,13 @@ struct TdPhysics {
             h.location = vadd(pos, vmul(d, h.time));
         }
         w.set_vec(pawn, "Location", h.location);
+        // 00C120AB returns early for a zero delta. 00C12BF8..C86 refreshes the
+        // offset from Base after any other move. SetBase leaves it alone.
+        if (d.x != 0 || d.y != 0 || d.z != 0) {
+            auto* base = w.get_object(pawn, "Base");
+            if (base && !w.get_bool(pawn, "bHardAttach") && !w.get_object(pawn, "BaseSkelComponent"))
+                w.set_vec(pawn, "RelativeLocation", vsub(h.location, w.get_vec(base, "Location")));
+        }
         if (move_trace()) trace_contact("td-move", 0, h, d, velocity());
         return h;
     }
@@ -1644,8 +1651,6 @@ struct TdPhysics {
     }
     void rebase(const SweepHit& h) {
         if (h.actor != w.get_object(pawn, "Base")) pawn_set_slide_base(w, pawn, h.actor, h.normal);
-        if (h.actor && w.get_object(pawn, "Base") == h.actor)
-            w.set_vec(pawn, "RelativeLocation", vsub(loc(), w.get_vec(h.actor, "Location")));
     }
     void hit_wall(const SweepHit& h) {
         ++info.wall_hits;
@@ -2120,6 +2125,9 @@ struct TdPhysics {
         const float max_step = max_step_height(w,pawn), drop = max_step+2;
         const float walkable = walkable_floor_z(w,pawn);
         w.set_bool(pawn,"bJustTeleported",false);
+        // 012BF5DC..F61A clears one hit for the whole call. It keeps the last
+        // floor contact from one substep to the next.
+        SweepHit contact{};
         for (float left = dt; left > 0 && iteration < 8 && slide_has_driver(w,pawn);) {
             ++iteration;
             const float step = slide_substep(left);
@@ -2136,7 +2144,15 @@ struct TdPhysics {
                     if (w.get_float(controller(),"MoveTimer") == -1.f) left = 0;
                 }
                 const auto n = floor();
-                auto h = n.z < .98f && vdot(n,delta)<0 ? SweepHit{true,0,loc(),n} : move(delta);
+                // 012BF8E8 only zeroes the time: StepUp gets the normal already
+                // in the hit, not the floor's. With the floor's, its lift
+                // backs away from the ramp and shortens every uphill tick.
+                auto h = contact;
+                if (n.z < .98f && vdot(n,delta)<0) {
+                    h.hit = true;
+                    h.time = 0;
+                    h.location = loc();
+                } else h = move(delta);
                 if (h.time < 1) {
                     step_up(me_safe_normal(delta),vmul(delta,1-h.time),h);
                     if (h.time < 1) support = h;
@@ -2192,6 +2208,7 @@ struct TdPhysics {
                     const auto drift = vsub(fall,vmul(support.normal,vdot(fall,support.normal)));
                     if (vdot(drift,fall)>=0) move(drift);
                 }
+                contact = support;
                 continue;
             }
             // 012C016C..017C -> 012C0451 even for a stationary, unbased
