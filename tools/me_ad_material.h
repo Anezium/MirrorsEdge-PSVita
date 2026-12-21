@@ -1,6 +1,6 @@
 #pragma once
 
-// Offline evaluation of the two SP00/SP01 billboard graphs. This keeps
+// Offline evaluation of the two campaign billboard graphs. This keeps
 // the level shader at one colour sample, plus the usual lighting.
 #include <algorithm>
 #include <array>
@@ -26,8 +26,10 @@ struct AdMaterial {
     Object* dirt = nullptr;
     std::array<float, 3> color{}, metal{};
     float dirt_factor = 0.f, emission = 0.f;
+    float frame_dirt = 1.f;
     int metal_channel = 0, dirt_channel = 1;
     bool old = false;
+    bool invert = true;
 };
 
 namespace ads {
@@ -94,8 +96,12 @@ inline AdMaterial ad_material(const MaterialInfo& info) {
     auto scalar = [&](const char* name) {
         return value(name, "ScalarParameterValues").as<float>(PropKind::Float, -1.f);
     };
-    if (setting("FullColorTexture") || (!out.old && (!setting("Invert") || scalar("Frame&Dirt On/Off") != 1.f)))
+    if (setting("FullColorTexture"))
         throw std::runtime_error(info.name + ": unsupported billboard permutation");
+    if (!out.old) {
+        out.invert = setting("Invert");
+        out.frame_dirt = scalar("Frame&Dirt On/Off");
+    }
     out.metal_channel = ads::channel(setting("MetalMask", true));
     out.dirt_channel = ads::channel(setting("Dirtmask", true));
     out.mask = value("DirtTexture", "TextureParameterValues", "Texture").object();
@@ -125,7 +131,8 @@ inline AdMaterial ad_material(const MaterialInfo& info) {
             if (tex && tex->name == names().make("T_Ad_Dirt_M")) out.dirt = tex;
         }
     }
-    if (!out.mask || !out.dirt || !(out.emission >= 0.f && out.emission <= 1.f) ||
+    if (!out.mask || !out.dirt || !(out.frame_dirt >= 0.f && out.frame_dirt <= 1.f) ||
+        !(out.emission >= 0.f && out.emission <= 1.f) ||
         !(out.dirt_factor >= 0.f && out.dirt_factor <= 1.f))
         throw std::runtime_error(info.name + ": invalid billboard layers");
     return out;
@@ -166,8 +173,13 @@ struct Plane {
 };
 
 inline float diffuse(const AdMaterial& ad, int c, float image, float dirt, float metal) {
+    // M_Ad_BaseMat switches the RGB operands before applying dirt and
+    // metal. The legacy graph always uses the second branch on green.
     const float t = ad.old ? 1.f - image : image;
-    const float logo = t + (1.f - t) * ad.color[c];
+    const float logo = ad.invert ? t + (1.f - t) * ad.color[c] : (1.f - t) + t * ad.color[c];
+    // Both component masks read lerp(DirtTexture, 1, 1 - Frame&Dirt).
+    dirt += (1.f - dirt) * (1.f - ad.frame_dirt);
+    metal += (1.f - metal) * (1.f - ad.frame_dirt);
     const float aged = logo * (ad.dirt_factor + (1.f - ad.dirt_factor) * dirt);
     return ad.metal[c] + (aged - ad.metal[c]) * metal;
 }

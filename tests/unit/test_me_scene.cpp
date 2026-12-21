@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <string>
 #include <unistd.h>
@@ -11,6 +12,7 @@
 #include "../../tools/me_ad_material.h"
 #include "../../tools/me_scene_writer.h"
 #include "../../tools/me_sky.h"
+#include "core/cache_hash.h"
 #include "core/material.h"
 #include "core/particle_source.h"
 #include "core/mesh.h"
@@ -151,6 +153,242 @@ TEST(me_sky_clamps_the_offset_clouds_and_preserves_distinct_poles) {
         CHECK_EQ(dome_cloud_row(y, 4, -3, false), y % 4);
         CHECK_EQ(dome_cloud_row(y, 4, 0, true), std::min(y, 3));
     }
+}
+
+TEST(me_scene_sunrise_interpolates_uv_triangles_and_linear_clouds) {
+    using namespace amr;
+    RenderMesh mesh;
+    mesh.vertices.resize(4);
+    mesh.vertices[1].u = mesh.vertices[3].u = 1.f;
+    mesh.vertices[2].v = mesh.vertices[3].v = 1.f;
+    mesh.vertex_colors = {0, 0xff0000, 0x00ff00, 0x0000ff};
+    mesh.indices = {0, 1, 2, 1, 3, 2};
+    const auto rgb = me::dome::gradient(mesh, 4, 4);
+    CHECK_NEAR(rgb[0][0], .125f, .00001f);
+    CHECK_NEAR(rgb[0][1], .125f, .00001f);
+    CHECK_NEAR(rgb[3][0], .875f, .00001f);
+    CHECK_NEAR(rgb[15][2], .75f, .00001f);
+
+    TextureData clouds;
+    clouds.format = TextureFormat::A8R8G8B8;
+    clouds.srgb = true;
+    auto& mip = clouds.mips.emplace_back();
+    mip.width = mip.height = 2;
+    mip.data = {0,0,255,0, 0,0,255,0, 0,0,0,255, 0,0,0,255};
+    const auto sky = me::dome::bake_sunrise("test", {1.2f, .8f, 1.f, 0.f, 1.f, 0.f}, mesh, clouds);
+    std::string why;
+    std::vector<float> pixels;
+    CHECK(decode_texture_mip_float(sky.mips.front(), sky.format, &pixels, &why));
+    CHECK_EQ(pixels.size(), 32u);
+    if (pixels.size() != 32) return;
+    CHECK_NEAR(pixels[0], 1.2f, .002f);  // clamped cloud, no vertex contribution
+    // At (.25, .375), row fraction = alpha = .25. Filter in linear light.
+    CHECK_NEAR(pixels[8], .75f * 1.2f * .75f + .25f * .8f * .25f, .002f);
+    CHECK_NEAR(pixels[9], .25f * .8f * .375f, .002f);
+    CHECK_NEAR(pixels[30], .8f * .625f, .002f);
+}
+
+TEST(me_scene_sunrise_rejects_subpixel_uv_overlap) {
+    amr::RenderMesh mesh;
+    mesh.vertices.resize(7);
+    mesh.vertices[1].u = mesh.vertices[3].u = 1.f;
+    mesh.vertices[2].v = mesh.vertices[3].v = 1.f;
+    mesh.vertices[5].u = mesh.vertices[6].v = .01f;
+    mesh.vertex_colors.resize(7);
+    mesh.indices = {0, 1, 2, 1, 3, 2, 4, 5, 6};
+    bool rejected = false;
+    try { amr::me::dome::gradient(mesh, 4, 4); }
+    catch (const std::runtime_error&) { rejected = true; }
+    CHECK(rejected);
+}
+
+// Compare every surface independently. A UV-keyed reference would itself
+// overwrite the sunrise with the pole cap (or vice versa).
+static void check_sunrise_centroids(const amr::RenderMesh& original, const amr::RenderMesh& prepared,
+                                     const amr::TextureData& clouds, const amr::TextureData& sky, bool steel) {
+    using namespace amr;
+    CHECK_EQ(sky.width, 2048);
+    CHECK_EQ(sky.height, 256);
+    CHECK_EQ(sky.mips.front().data.size(), 2u * 1024 * 1024);
+    CHECK_EQ(clouds.mips.at(0).width, 4096);
+    CHECK_EQ(clouds.mips.at(1).width, 2048);
+    TextureData mip;
+    mip.format = clouds.format;
+    mip.srgb = clouds.srgb;
+    mip.mips.push_back(clouds.mips[1]);
+    const me::ads::Plane source(mip);
+    std::vector<float> rgba;
+    std::string why;
+    CHECK(decode_texture_mip_float(sky.mips.front(), sky.format, &rgba, &why));
+    CHECK(std::all_of(rgba.begin(), rgba.end(), [](float v) { return std::isfinite(v) && v >= 0.f; }));
+    auto sample = [&](float u, float v, int channel) {
+        const float x = u * sky.width - .5f, y = std::clamp(v * sky.height - .5f, 0.f, float(sky.height-1));
+        const int ix = int(std::floor(x)), iy = int(y);
+        auto row = [&](int j) {
+            auto at = [&](int i) { return rgba.at(4*(j*sky.width + (i+sky.width)%sky.width) + channel); };
+            return at(ix) + (x-ix) * (at(ix+1) - at(ix));
+        };
+        return row(iy) + (y-iy) * (row(std::min(iy+1, sky.height-1)) - row(iy));
+    };
+    CHECK_NEAR(sample(.5f, .25f, 0), steel ? .2663f : .31543f, .002f);
+    if (steel) {
+        CHECK_NEAR(sample(.5f, .5f/256.f, 0), .0874f, .001f);
+        CHECK_NEAR(sample(.5f, .5f/256.f, 2), .2495f, .001f);
+    }
+    CHECK_NEAR(*std::max_element(rgba.begin(), rgba.end()), steel ? 1.167969f : 1.148438f, .002f);
+    CHECK(original.indices == prepared.indices);
+    size_t main_count = 0, cap_count = 0;
+    float main_error = 0.f, cap_error = 0.f;
+    for (size_t i = 0; i < original.indices.size(); i += 3) {
+        float u = 0, v = 0, baked_v = 0;
+        std::array<float, 3> color{};
+        bool cap = steel;
+        for (int j = 0; j < 3; ++j) {
+            const auto idx = original.indices[i+j];
+            const auto& p = original.vertices.at(idx);
+            const auto& mapped = prepared.vertices.at(idx);
+            cap &= p.pos.z > 138.48f;
+            CHECK_EQ(p.u, mapped.u);
+            u += p.u / 3.f;
+            v += p.v / 3.f;
+            baked_v += mapped.v / 3.f;
+            for (int k = 0; k < 3; ++k)
+                color[k] += float((original.vertex_colors[idx] >> (16-8*k)) & 255) / (3.f*255.f);
+        }
+        if (cap) {
+            ++cap_count;
+            CHECK(baked_v >= 0.f && baked_v < .0108f);
+        } else {
+            ++main_count;
+            CHECK_EQ(v, baked_v);
+        }
+        // Evaluate the retail graph at the original UV, clamping V before
+        // using the wrapped bilinear sampler. Only the baked lookup moves.
+        const float tv = steel ? (.93f*v - .43f*.25f)*2.3f - 1.f : .9f*v*2.075f - 1.f;
+        const float row = std::clamp(tv, .5f/source.h, 1.f - .5f/source.h);
+        const float alpha = source.sample(u, row, 3);
+        if (cap) CHECK_NEAR(alpha, 1.f, .00001f);
+        for (int k = 0; k < 3; ++k) {
+            const float cloud = source.sample(u, row, k) * (steel ? 1.3f : 1.2f);
+            const float expected = cloud * (1.f-alpha) + color[k] * (steel ? .95f : 1.f) * alpha;
+            const float error = std::abs(sample(u, baked_v, k) - expected);
+            auto& worst = cap ? cap_error : main_error;
+            worst = std::max(worst, error);
+            if (steel && !cap && tv <= 0.f) CHECK(error < .001f);
+        }
+    }
+    CHECK_EQ(main_count, steel ? 4768u : 2310u);
+    CHECK_EQ(cap_count, steel ? 160u : 0u);
+    CHECK(main_error < .05f);  // resampling the blended clouds plus RGB9E5 rounding
+    CHECK(cap_error < .006f);
+}
+
+// Opt in with unpacked v536 map exports under plain/ and retail texture
+// owners under game/TdGame/CookedPC/. No scene cook or device is required.
+TEST(me_scene_campaign_retail_billboards_and_domes) {
+    using namespace amr;
+    namespace fs = std::filesystem;
+    const auto* dir = std::getenv("ME_CAMPAIGN_DATA_ROOT");
+    if (!dir) return;
+    const fs::path root(dir);
+    Linker lk;
+    std::string why;
+    for (auto name : {"Core", "Engine", "GameFramework", "Ts", "Tp", "TdGame", "TdSharedContent",
+                      "TdSpContent", "Escape_p", "Escape_Off-R1_Bac", "Stormdrain_Roof_Bac",
+                      "Stormdrain_StdE_Roof_boss_Bac", "Stormdrain_Ext_Lgts", "Tutorial_p", "Mall_Mall_Art_Pt1"}) {
+        const auto path = root / "plain" / (std::string(name) + ".upk");
+        auto pkg = Package::load_file(path.string(), Package::Mode::kStream, &why);
+        if (!pkg) { std::printf("%s: %s\n", name, why.c_str()); CHECK(false); return; }
+        lk.add_package(std::move(pkg));
+    }
+    InstanceStats stats;
+    if (!lk.link() || !instantiate_all(lk, &stats)) { CHECK(false); return; }
+    const auto cooked = root / "game/TdGame/CookedPC";
+    TextureCacheSet owners(cooked.string(), TexturePlatform::GogPC);
+    for (const auto& file : fs::recursive_directory_iterator(cooked))
+        if (file.is_regular_file() && NameTable::lower(file.path().extension().string()) == ".upk")
+            owners.add_pc_owner(file.path().stem().string(), file.path().string());
+    auto source = [&](Object* t, int limit) {
+        TextureData tex;
+        if (!t || !load_texture(t, owners, limit, &tex, &why)) throw std::runtime_error(why);
+        return tex;
+    };
+
+    auto billboard = [&](const char* path, const char* texture, int w, int h, int r, int g, bool mall = false) {
+        auto* obj = lk.find(path);
+        if (!obj) { CHECK(false); return; }
+        const auto info = resolve_material(lk, obj);
+        CHECK(info.texture_name == texture);
+        const auto ad = me::ad_material(info);
+        CHECK(ad.mask && !ad.old && ad.invert == mall);
+        CHECK_EQ(ad.frame_dirt, mall ? 0.f : 1.f);
+        CHECK_EQ(ad.metal_channel, 0);
+        CHECK_EQ(ad.dirt_channel, 1);
+        CHECK_NEAR(ad.color[1], mall ? .339223f : .20836f, .000001f);
+        CHECK_NEAR(ad.emission, .25f, .000001f);
+        const auto baked = me::bake_ad(ad, source(info.texture, 256), [&](Object* t) { return source(t, 256); });
+        CHECK(baked.format == TextureFormat::DXT1 && baked.srgb);
+        CHECK_EQ(baked.width, w);
+        CHECK_EQ(baked.height, h);
+        std::vector<uint8_t> rgba;
+        CHECK(decode_texture_mip(baked.mips.front(), baked.format, &rgba, &why));
+        CHECK_EQ(rgba.size(), size_t(w*h*4));
+        const int center = (w*h/2 + w/2)*4;
+        CHECK_NEAR(rgba.at(center), r, 1);
+        CHECK_NEAR(rgba.at(center+1), g, 1);
+        CHECK_EQ(rgba.at(center+2), 0);
+        CHECK_EQ(rgba.at(center+3), 255);
+        if (mall) {
+            CHECK_EQ(rgba.at(w*2), 255);  // unframed orange at the top edge
+            CHECK_NEAR(rgba.at(w*2+1), 153, 1);
+            CHECK_NEAR(rgba.at(w*2+2), 16, 1);
+        } else CHECK(rgba.at(w*2) < 200);  // metal border
+    };
+    billboard("M_Advertisement.21.MI_Ad_21_2-1_ColA_invert", "T_Ad_21_2-1", 256, 128, 255, 117);
+    billboard("P_SP02.ADS.MI_Ad_21_4-1_ColA_INST", "T_Ad_21_4-1", 256, 64, 252, 115);
+    billboard("P_SP02.ADS.MI_Ad_BD_01_4-1_ColA", "T_NewstreamEnergy3_1-1", 256, 256, 252, 115);
+    billboard("P_SP05.SP05_Advertisements.MI_Ad_03_1-2_ColB_Orange", "T_Ad_03_1-2", 128, 256, 255, 149, true);
+
+    auto dome = [&](const char* path, const char* asset, const char* texture) {
+        auto* mat = lk.find(path);
+        auto* obj = lk.find(asset);
+        RenderMesh mesh;
+        if (!mat || !obj || !load_static_mesh(lk, obj, &mesh, &why)) throw std::runtime_error(asset);
+        const auto info = resolve_material(lk, mat);
+        CHECK(info.texture_name == texture);
+        CHECK(me::is_baked_dome(path));
+        const auto original = mesh;
+        const auto clouds = source(info.texture, 0);
+        auto sky = me::bake_dome(mat, mesh, info.texture, clouds);
+        CHECK(sky.format == TextureFormat::RGB9E5 && sky.clamp_v && !sky.srgb);
+        CHECK_EQ(sky.mips.size(), 1u);
+        if (info.texture_name != "T_Augdemo_Clouds_Small") {
+            const bool steel = info.texture_name == "T_morningCloudsSD";
+            check_sunrise_centroids(original, mesh, clouds, sky, steel);
+            if (steel) {
+                // A const cooker must prepare its mesh before handing it to the bake.
+                bool rejected = false;
+                try { me::bake_dome(mat, original, info.texture, clouds); }
+                catch (const std::runtime_error&) { rejected = true; }
+                CHECK(rejected);
+            }
+            me::prepare_dome_mesh(mat, mesh);
+            const auto& prepared = mesh;
+            CHECK(me::bake_dome(mat, prepared, info.texture, clouds).mips.front().data == sky.mips.front().data);
+        }
+        return sky;
+    };
+    const auto oscar = dome("L_Skydome.Materials.M_OscarSkyVert", "L_Skydome.Meshes.S_SkyDome_02",
+                            "T_Augdemo_Clouds_Small");
+    const auto& bytes = oscar.mips.front().data;
+    Sha256 hash;
+    hash.update(bytes.data(), bytes.size());
+    CHECK(sha256_hex(hash.digest()) == "8b538ae40fdabc8988cdbbbffb91013da703c068fa74ad8e6d11117886e388dc");
+
+    dome("L_Skydome.Skydomes.M_Skydome_Sunrise_pre", "L_Skydome.Skydomes.S_Skydome_Sunrise_pre",
+         "T_morningClouds");
+    dome("L_Skydome.Skydomes.M_Skydome_Sunrise_Steel", "L_Skydome.Skydomes.S_Skydome_Sunrise_Steel",
+         "T_morningCloudsSD");
 }
 
 TEST(me_sp00_bsp_material_winding_and_lightmap_bindings) {
@@ -332,6 +570,13 @@ TEST(me_scene_billboard_sampling_and_mips) {
     ad.dirt_factor = .7f;
     CHECK_NEAR(ads::diffuse(ad, 0, 0.f, 0.f, 1.f), .07f, .0001f);
     CHECK_NEAR(ads::diffuse(ad, 0, 1.f, 1.f, 0.f), .09f, .0001f);
+    ad.invert = false;
+    CHECK_NEAR(ads::diffuse(ad, 0, 1.f, 1.f, 1.f), .1f, .0001f);
+    CHECK_NEAR(ads::diffuse(ad, 1, .25f, 0.f, 1.f), .85f * .7f, .0001f);
+    ad.frame_dirt = 0.f;
+    CHECK_NEAR(ads::diffuse(ad, 1, .25f, 0.f, 0.f), .85f, .0001f);
+    ad.frame_dirt = 1.f;
+    ad.invert = true;
     ad.old = true;
     CHECK_NEAR(ads::diffuse(ad, 0, 1.f, 1.f, 1.f), .1f, .0001f);
     CHECK_NEAR(ads::diffuse(ad, 0, 0.f, 1.f, 1.f), 1.f, .0001f);
