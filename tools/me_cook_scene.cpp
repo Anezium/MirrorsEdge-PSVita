@@ -350,7 +350,7 @@ struct Cook {
             info.uv_channel = 1;
             info.uv_scale[0] = info.uv_scale[1] = .125f;
             info.rule = "UV1 lerp(DiffuseMap, Dirtmap, Dirtmap.a * (1-MaskDirt.g))";
-        } else if (mat.name == "L_Skydome.Materials.M_OscarSkyVert") {
+        } else if (is_baked_dome(mat.name)) {
             TextureData clouds;
             std::string why;
             if (!mesh || !read_vita_texture((assets / asset_name(info.texture)).string(), &clouds, &why))
@@ -440,6 +440,21 @@ struct Cook {
         scene.draws.push_back(draw);
     }
 
+    void emit_section(const std::string& level, const RenderMesh& mesh, const RenderSection& section,
+                      Object* mat, const Transform* pose, const MeLightMap* light, Object* loi_actor) {
+        // Overrides can reuse the same cached mesh with another material.
+        // Bake and export from the same UVs without changing that shared mesh.
+        RenderMesh prepared;
+        const RenderMesh* source = &mesh;
+        if (mat && is_baked_dome(mat->path())) {
+            prepared = mesh;
+            prepare_dome_mesh(mat, prepared);
+            source = &prepared;
+        }
+        emit(level, source->vertices, source->indices, section.first_index, section.index_count,
+             mat, pose, light, mesh.lightmap_channel, source, loi_actor);
+    }
+
     void component(Object* obj) {
         auto* asset = value<Object*>(obj, "StaticMesh", PropKind::Object);
         if (!asset || !obj->outer || !obj->outer->cls) { ++absent; return; }
@@ -482,8 +497,7 @@ struct Cook {
                 auto* replacement = static_cast<Object**>(array.data)[s.source_index];
                 if (replacement) { mat = replacement; ++overrides; }
             }
-            emit(obj->package->name(), mesh.vertices, mesh.indices, s.first_index, s.index_count,
-                 mat, &pose, light, channel, &mesh, loi_actor ? obj->outer : nullptr);
+            emit_section(obj->package->name(), mesh, s, mat, &pose, light, loi_actor ? obj->outer : nullptr);
         }
         if (scene.draws.size() == first_draw) throw std::runtime_error(obj->path() + ": empty mesh");
         if (mobile) {

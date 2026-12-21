@@ -20,12 +20,18 @@
 #include "core/me_sp01.h"
 #include "core/texture.h"
 #include "test.h"
+#include "temp_dir.h"
 #include "vita/me_scene_material.h"
 #include "vita/post_lut.h"
 #include "vita/scene_batch.h"
 #include "vita/scene_prefetch.h"
 #include "vita/texture_pack.h"
 #include "vita/frame_pipeline.h"
+
+// Exercise the actual cooker, including material caching and vertex packing.
+#define main me_cook_scene_cli_for_test
+#include "../../tools/me_cook_scene.cpp"
+#undef main
 
 using namespace amr::vita;
 
@@ -362,7 +368,39 @@ TEST(me_scene_campaign_retail_billboards_and_domes) {
         auto sky = me::bake_dome(mat, mesh, info.texture, clouds);
         CHECK(sky.format == TextureFormat::RGB9E5 && sky.clamp_v && !sky.srgb);
         CHECK_EQ(sky.mips.size(), 1u);
+        amrtest::TempDir tmp("me-dome-XXXXXX");
+        const fs::path dir(tmp.path);
+        CHECK(write_vita_texture(clouds, (dir / me::asset_name(info.texture)).string(), &why));
+        me::Cook cook(lk, dir, dir);
+        // The second placement reuses a material slot. It still needs the
+        // prepared vertices, even though no texture is baked on that draw.
+        const RenderSection section{mat, 0, uint32_t(original.indices.size())};
+        for (int i = 0; i < 2; ++i)
+            cook.emit_section(asset, original, section, mat, nullptr, nullptr, nullptr);
+        me::write_scene(dir / "sky.vsc", cook.scene);
+        SceneData scene;
+        if (!load_scene_file((dir / "sky.vsc").string(), &scene, &why)) throw std::runtime_error(why);
+        CHECK_EQ(scene.draws.size(), 2u);
+        CHECK_EQ(scene.textures.size(), 1u);
+        CHECK(scene.textures.at(0) == sky.name + ".vtex");
+        TextureData baked;
+        if (!read_vita_texture((dir / scene.textures.at(0)).string(), &baked, &why))
+            throw std::runtime_error(why);
+        CHECK(baked.format == sky.format && baked.clamp_v && !baked.srgb);
+        CHECK(baked.mips.at(0).data == sky.mips.at(0).data);
+        for (const auto& draw : scene.draws) {
+            CHECK_EQ(scene.materials.at(draw.material_index).texture_index, 0);
+            CHECK_EQ(draw.index_count, original.indices.size());
+            for (size_t j = 0; j < draw.index_count; ++j) {
+                const auto& v = scene.vertices.at(draw.first_vertex + scene.indices.at(draw.first_index + j));
+                const auto& expected = mesh.vertices.at(original.indices.at(j));
+                CHECK_EQ(v.u, float_to_half(expected.u));
+                CHECK_EQ(v.v, float_to_half(expected.v));
+            }
+        }
         if (info.texture_name != "T_Augdemo_Clouds_Small") {
+            CHECK_EQ(baked.width, 2048);
+            CHECK_EQ(baked.height, 256);
             const bool steel = info.texture_name == "T_morningCloudsSD";
             check_sunrise_centroids(original, mesh, clouds, sky, steel);
             if (steel) {
