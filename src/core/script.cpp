@@ -12,254 +12,289 @@ int script_ptr_size(const Struct* node) {
     return node && node->package && node->package->summary().is_me() ? 4 : Linker::kScriptPtrSize;
 }
 
+namespace {
+
+// The bytecode grammar, one row per opcode, indexed by token value: display
+// name, then the operands that follow the token in the stream.
+//   e  nested expression         a  arguments, closed by EndFunctionParms
+//   o  object reference          n  name
+//   1  2  4  f                   u8, u16, i32, f32
+//   F  final function reference  V  virtual function name
+//   s  u                         zero-terminated string, 8 or 16 bit units
+//   j  branch to a stored offset
+//   (  skip distance, counted from the byte after it
+//   )  end of the range that the skip covers
+//   >  as `)`, plus the terminator of the enclosing native call
+//   C  context   ?  conditional   K  switch case   L  label table
+// The PC layout has its own column where it differs. A row without operands
+// is not a token of either game.
+struct Opcode {
+    const char* name;
+    const char* operands = nullptr;
+    const char* pc_operands = nullptr;
+};
+
+constexpr Opcode kOpcodes[] = {
+    /* 00 */ {"LocalVariable", "o"},
+    /* 01 */ {"InstanceVariable", "o"},
+    /* 02 */ {"DefaultVariable", "o"},
+    /* 03 */ {"StateVariable", "o"},
+    /* 04 */ {"Return", "e"},
+    /* 05 */ {"Switch", "o1e", "2e"},
+    /* 06 */ {"Jump", "j"},
+    /* 07 */ {"JumpIfNot", "je"},
+    /* 08 */ {"Stop", ""},
+    /* 09 */ {"Assert", "21e"},
+    /* 0A */ {"Case", "K"},
+    /* 0B */ {"Nothing", ""},
+    /* 0C */ {"LabelTable", "L"},
+    /* 0D */ {"GotoLabel", "e"},
+    /* 0E */ {"EatReturnValue", "o"},
+    /* 0F */ {"Let", "ee"},
+    /* 10 */ {"DynArrayElement", "ee"},
+    /* 11 */ {"New", "eeee", "eeeee"},
+    /* 12 */ {"ClassContext", "C"},
+    /* 13 */ {"MetaCast", "oe"},
+    /* 14 */ {"LetBool", "ee"},
+    /* 15 */ {"EndParmValue", ""},
+    /* 16 */ {"EndFunctionParms", ""},
+    /* 17 */ {"Self", ""},
+    /* 18 */ {"Skip", "(e>"},
+    /* 19 */ {"Context", "C"},
+    /* 1A */ {"ArrayElement", "ee"},
+    /* 1B */ {"VirtualFunction", "Va"},
+    /* 1C */ {"FinalFunction", "Fa"},
+    /* 1D */ {"IntConst", "4"},
+    /* 1E */ {"FloatConst", "f"},
+    /* 1F */ {"StringConst", "s"},
+    /* 20 */ {"ObjectConst", "o"},
+    /* 21 */ {"NameConst", "n"},
+    /* 22 */ {"RotationConst", "444"},
+    /* 23 */ {"VectorConst", "fff"},
+    /* 24 */ {"ByteConst", "1"},
+    /* 25 */ {"IntZero", ""},
+    /* 26 */ {"IntOne", ""},
+    /* 27 */ {"True", ""},
+    /* 28 */ {"False", ""},
+    /* 29 */ {"NativeParm", "o"},
+    /* 2A */ {"NoObject", ""},
+    /* 2B */ {"?2B"},
+    /* 2C */ {"IntConstByte", "1"},
+    /* 2D */ {"BoolVariable", "e"},
+    /* 2E */ {"DynamicCast", "oe"},
+    /* 2F */ {"Iterator", "ej"},
+    /* 30 */ {"IteratorPop", ""},
+    /* 31 */ {"IteratorNext", ""},
+    /* 32 */ {"StructCmpEq", "oee"},
+    /* 33 */ {"StructCmpNe", "oee"},
+    /* 34 */ {"UnicodeStringConst", "u"},
+    /* 35 */ {"StructMember", "oo11e"},
+    /* 36 */ {"DynArrayLength", "e"},
+    /* 37 */ {"GlobalFunction", "Va"},
+    /* 38 */ {"PrimitiveCast", "1e"},
+    /* 39 */ {"DynArrayInsert", "eeee", "eee"},
+    /* 3A */ {"ReturnNothing", "o"},
+    /* 3B */ {"EqualEqual_DelDel", "a"},
+    /* 3C */ {"NotEqual_DelDel", "a"},
+    /* 3D */ {"EqualEqual_DelFunc", "a"},
+    /* 3E */ {"NotEqual_DelFunc", "a"},
+    /* 3F */ {"EmptyDelegate", ""},
+    /* 40 */ {"DynArrayRemove", "eeee", "eee"},
+    /* 41 */ {"DebugInfo", "4441"},
+    /* 42 */ {"DelegateFunction", "1ona"},
+    /* 43 */ {"DelegateProperty", "no", "n"},
+    /* 44 */ {"LetDelegate", "ee"},
+    /* 45 */ {"Conditional", "?"},
+    /* 46 */ {"DynArrayFind", "e(ee)", "e(e)"},
+    /* 47 */ {"DynArrayFindStruct", "e(eee)", "e(ee)"},
+    /* 48 */ {"LocalOutVariable", "o"},
+    /* 49 */ {"DefaultParmValue", "(e1)"},
+    /* 4A */ {"EmptyParmValue", ""},
+    /* 4B */ {"InstanceDelegate", "n"},
+    /* 4C */ {"?4C"},
+    /* 4D */ {"?4D"},
+    /* 4E */ {"?4E"},
+    /* 4F */ {"?4F"},
+    /* 50 */ {"?50"},
+    /* 51 */ {"InterfaceContext", "e"},
+    /* 52 */ {"InterfaceCast", "oe"},
+    /* 53 */ {"EndOfScript", ""},
+    /* 54 */ {"DynArrayAdd", "eee", "ee"},
+    /* 55 */ {"DynArrayAddItem", "e(ee)", "e(e)"},
+    /* 56 */ {"DynArrayRemoveItem", "e(ee)", "e(e)"},
+    /* 57 */ {"DynArrayInsertItem", "e(eee)", "e(ee)"},
+    /* 58 */ {"DynArrayIterator", "ee1ej"},
+    /* 59 */ {"DynArraySort", "e(ee)", "e(e)"},
+    /* 5A */ {"JumpIfFilterEditorOnly", "j"},
+    /* 5B */ {"?5B"},
+    /* 5C */ {"?5C"},
+    /* 5D */ {"?5D"},
+    /* 5E */ {"?5E"},
+    /* 5F */ {"?5F"},
+};
+static_assert(sizeof kOpcodes / sizeof kOpcodes[0] == EX_ExtendedNative,
+              "one row per opcode below the native calls");
+
+}  // namespace
+
 const char* tok_name(uint8_t t) {
-    static const char* const n[0x60] = {
-        "LocalVariable", "InstanceVariable", "DefaultVariable", "StateVariable", "Return", "Switch",
-        "Jump", "JumpIfNot", "Stop", "Assert", "Case", "Nothing", "LabelTable", "GotoLabel",
-        "EatReturnValue", "Let", "DynArrayElement", "New", "ClassContext", "MetaCast", "LetBool",
-        "EndParmValue", "EndFunctionParms", "Self", "Skip", "Context", "ArrayElement",
-        "VirtualFunction", "FinalFunction", "IntConst", "FloatConst", "StringConst", "ObjectConst",
-        "NameConst", "RotationConst", "VectorConst", "ByteConst", "IntZero", "IntOne", "True",
-        "False", "NativeParm", "NoObject", "?2B", "IntConstByte", "BoolVariable", "DynamicCast",
-        "Iterator", "IteratorPop", "IteratorNext", "StructCmpEq", "StructCmpNe",
-        "UnicodeStringConst", "StructMember", "DynArrayLength", "GlobalFunction", "PrimitiveCast",
-        "DynArrayInsert", "ReturnNothing", "EqualEqual_DelDel", "NotEqual_DelDel",
-        "EqualEqual_DelFunc", "NotEqual_DelFunc", "EmptyDelegate", "DynArrayRemove", "DebugInfo",
-        "DelegateFunction", "DelegateProperty", "LetDelegate", "Conditional", "DynArrayFind",
-        "DynArrayFindStruct", "LocalOutVariable", "DefaultParmValue", "EmptyParmValue",
-        "InstanceDelegate", "?4C", "?4D", "?4E", "?4F", "?50", "InterfaceContext", "InterfaceCast",
-        "EndOfScript", "DynArrayAdd", "DynArrayAddItem", "DynArrayRemoveItem", "DynArrayInsertItem",
-        "DynArrayIterator", "DynArraySort", "JumpIfFilterEditorOnly", "?5B", "?5C", "?5D", "?5E",
-        "?5F"};
-    if (t < 0x60) return n[t];
-    return t < 0x70 ? "ExtendedNative" : "Native";
+    if (t < EX_ExtendedNative) return kOpcodes[t].name;
+    return t < EX_FirstNative ? "ExtendedNative" : "Native";
 }
 
 namespace {
 
-// ---------------------------------------------------------------------------
-// Grammar, shared by the transcoder and the memory walker. S provides:
-//   u8/u16/i32/f32/ptr/name  read one operand (and emit it when transcoding)
-//   pos()                    current memory-layout offset
+// Reads one expression according to kOpcodes. The transcoder and the memory
+// walker share it. S provides:
+//   u8/u16/u32/i32/f32/ptr/name  read one operand (and emit it when transcoding)
+//   pos()                        current memory-layout offset
+//   me()                         true for the PC layout
 //   ok()/fail(msg)
-//   token(off, t), native(off, idx), func_ref(off, id), virtual_call(off, name)
-// ---------------------------------------------------------------------------
+//   token, native, func_ref, virtual_call, context, branch  events
 template <class S>
-int expr(S& s, int depth = 0) {
-    if (!s.ok()) return -1;
-    if (depth > 512) { s.fail("expression nesting too deep"); return -1; }
-    const int32_t at = s.pos();
-    const uint8_t t = s.u8();
-    if (!s.ok()) return -1;
-    s.token(at, t);
-    auto parms = [&] {
-        int guard = 0;
-        for (;;) {
-            int r = expr(s, depth + 1);
-            if (r == EX_EndFunctionParms || r < 0) break;
-            if (++guard > 256) { s.fail("unterminated parameter list"); break; }
+class Grammar {
+public:
+    explicit Grammar(S& stream) : s(stream) {}
+
+    // Returns the token read, or -1 once the stream has failed.
+    int expression(int depth = 0) {
+        if (!s.ok()) return -1;
+        if (depth > kMaxDepth) {
+            s.fail("expression nesting too deep");
+            return -1;
         }
+        const int32_t at = s.pos();
+        const uint8_t token = s.u8();
+        if (!s.ok()) return -1;
+        s.token(at, token);
+        if (token >= EX_ExtendedNative) {
+            // Low indices fit the token; higher ones continue in a second byte.
+            const bool extended = token < EX_FirstNative;
+            s.native(at, extended ? (token - EX_ExtendedNative) << 8 | s.u8() : token);
+            arguments(depth + 1);
+            return token;
+        }
+        const Opcode& op = kOpcodes[token];
+        if (!op.operands) {
+            char text[64];
+            std::snprintf(text, sizeof text, "unknown token 0x%02X at %d", token, at);
+            s.fail(text);
+            return -1;
+        }
+        operands(op.pc_operands && s.me() ? op.pc_operands : op.operands, at, depth + 1);
+        return s.ok() ? token : -1;
+    }
+
+private:
+    static constexpr int kMaxDepth = 512;
+    static constexpr int kMaxArguments = 256;
+    static constexpr int kMaxLabels = 4096;
+    static constexpr int kMaxString = 65536;
+
+    // A forward skip: the stored distance and the offset it counts from.
+    struct Span {
+        uint16_t distance = 0;
+        int32_t from = 0;
+        int32_t target() const { return from + distance; }
     };
-    if (t >= EX_FirstNative) {
-        s.native(at, t);
-        parms();
-        return t;
+
+    S& s;
+
+    Span span() {
+        Span r;
+        r.distance = s.u16();
+        r.from = s.pos();
+        return r;
     }
-    if (t >= EX_ExtendedNative) {
-        uint8_t b = s.u8();
-        s.native(at, ((t - EX_ExtendedNative) << 8) | b);
-        parms();
-        return t;
-    }
-    switch (t) {
-    case EX_PrimitiveCast: s.u8(); expr(s, depth + 1); break;
-    case EX_InterfaceCast: s.ptr(); expr(s, depth + 1); break;
-    case EX_Let:
-    case EX_LetBool:
-    case EX_LetDelegate: expr(s, depth + 1); expr(s, depth + 1); break;
-    case EX_Jump:
-    case EX_JumpIfFilterEditorOnly: s.branch(at, s.u16()); break;
-    case EX_LocalVariable:
-    case EX_InstanceVariable:
-    case EX_DefaultVariable:
-    case EX_LocalOutVariable:
-    case EX_StateVariable: s.ptr(); break;
-    case EX_DebugInfo: s.i32(); s.i32(); s.i32(); s.u8(); break;
-    case EX_BoolVariable:
-    case EX_InterfaceContext: expr(s, depth + 1); break;
-    case EX_Nothing:
-    case EX_EndOfScript:
-    case EX_EndFunctionParms:
-    case EX_EmptyParmValue:
-    case EX_IntZero:
-    case EX_IntOne:
-    case EX_True:
-    case EX_False:
-    case EX_NoObject:
-    case EX_EmptyDelegate:
-    case EX_Self:
-    case EX_IteratorPop:
-    case EX_Stop:
-    case EX_IteratorNext:
-    case EX_EndParmValue: break;
-    case EX_ReturnNothing:
-    case EX_EatReturnValue: s.ptr(); break;
-    case EX_Return: expr(s, depth + 1); break;
-    case EX_FinalFunction: {
-        int32_t p = s.pos();
-        uint32_t id = s.ptr();
-        s.func_ref(p, id);
-        parms();
-        break;
-    }
-    case EX_VirtualFunction:
-    case EX_GlobalFunction: {
-        int32_t p = s.pos();
-        Name n = s.name();
-        s.virtual_call(p, n);
-        parms();
-        break;
-    }
-    case EX_DelegateFunction: s.u8(); s.ptr(); s.name(); parms(); break;
-    case EX_NativeParm: s.ptr(); break;
-    case EX_ClassContext:
-    case EX_Context: {
-        expr(s, depth + 1);
-        uint16_t skip = s.u16();
-        if (s.me()) s.u16();  // result size in the 32-bit PC layout
-        else { s.ptr(); s.u8(); }
-        int32_t start = s.pos();
-        int sub = expr(s, depth + 1);
-        s.context(at, skip, start, s.pos(), uint8_t(sub));
-        break;
-    }
-    case EX_DynArrayIterator:
-        expr(s, depth + 1);
-        expr(s, depth + 1);
-        s.u8();
-        expr(s, depth + 1);
-        s.branch(at, s.u16());
-        break;
-    case EX_ArrayElement:
-    case EX_DynArrayElement: expr(s, depth + 1); expr(s, depth + 1); break;
-    case EX_DynArrayLength: expr(s, depth + 1); break;
-    case EX_DynArrayAdd:
-    case EX_DynArrayInsert:
-    case EX_DynArrayRemove:
-        expr(s, depth + 1);
-        expr(s, depth + 1);
-        if (t != EX_DynArrayAdd) expr(s, depth + 1);
-        if (!s.me()) expr(s, depth + 1);  // EX_EndFunctionParms
-        break;
-    case EX_DynArrayAddItem:
-    case EX_DynArrayRemoveItem:
-    case EX_DynArrayFind:
-    case EX_DynArraySort:
-    case EX_DynArrayInsertItem:
-    case EX_DynArrayFindStruct: {
-        expr(s, depth + 1);
-        const uint16_t skip = s.u16();
-        const int32_t start = s.pos();
-        expr(s, depth + 1);
-        if (t == EX_DynArrayInsertItem || t == EX_DynArrayFindStruct) expr(s, depth + 1);
-        if (!s.me()) expr(s, depth + 1);  // EX_EndFunctionParms
-        s.branch(at, start + skip, s.pos());
-        break;
-    }
-    case EX_Conditional: {
-        expr(s, depth + 1);
-        const uint16_t skip_true = s.u16();
-        const int32_t true_start = s.pos();
-        expr(s, depth + 1);
-        const uint16_t skip_false = s.u16();
-        const int32_t false_start = s.pos();
-        expr(s, depth + 1);
-        s.branch(at, true_start + skip_true + 2, false_start);
-        s.branch(at, false_start + skip_false, s.pos());
-        break;
-    }
-    case EX_New:
-        expr(s, depth + 1); expr(s, depth + 1); expr(s, depth + 1); expr(s, depth + 1);
-        if (s.me()) expr(s, depth + 1);
-        break;
-    case EX_IntConst: s.i32(); break;
-    case EX_FloatConst: s.f32(); break;
-    case EX_StringConst: {
-        int guard = 0;
-        while (s.ok() && s.u8() != 0)
-            if (++guard > 65536) { s.fail("unterminated string"); break; }
-        break;
-    }
-    case EX_UnicodeStringConst: {
-        int guard = 0;
-        while (s.ok() && s.u16() != 0)
-            if (++guard > 65536) { s.fail("unterminated string"); break; }
-        break;
-    }
-    case EX_ObjectConst: s.ptr(); break;
-    case EX_NameConst: s.name(); break;
-    case EX_RotationConst: s.i32(); s.i32(); s.i32(); break;
-    case EX_VectorConst: s.f32(); s.f32(); s.f32(); break;
-    case EX_ByteConst:
-    case EX_IntConstByte: s.u8(); break;
-    case EX_MetaCast:
-    case EX_DynamicCast: s.ptr(); expr(s, depth + 1); break;
-    case EX_JumpIfNot: s.branch(at, s.u16()); expr(s, depth + 1); break;
-    case EX_Iterator: expr(s, depth + 1); s.branch(at, s.u16()); break;
-    case EX_Switch:
-        if (s.me()) s.u16();
-        else { s.ptr(); s.u8(); }
-        expr(s, depth + 1);
-        break;
-    case EX_Assert: s.u16(); s.u8(); expr(s, depth + 1); break;
-    case EX_Case: {
-        uint16_t w = s.u16();
-        if (w != kNoSkip) {
-            s.branch(at, w);
-            expr(s, depth + 1);
+
+    void operands(const char* list, int32_t at, int depth) {
+        Span skip;
+        for (; *list; ++list) {
+            const int32_t here = s.pos();
+            switch (*list) {
+            case '1': s.u8(); break;
+            case '2': s.u16(); break;
+            case '4': s.i32(); break;
+            case 'f': s.f32(); break;
+            case 'n': s.name(); break;
+            case 'o': s.ptr(); break;
+            case 'e': expression(depth); break;
+            case 'a': arguments(depth); break;
+            case 'j': s.branch(at, s.u16()); break;
+            case '(': skip = span(); break;
+            case ')': s.branch(at, skip.target(), here); break;
+            case '>': s.branch(at, skip.target(), here + 1); break;
+            case 'F': s.func_ref(here, s.ptr()); break;
+            case 'V': s.virtual_call(here, s.name()); break;
+            case 's': string([this] { return s.u8() != 0; }); break;
+            case 'u': string([this] { return s.u16() != 0; }); break;
+            case 'C': context(at, depth); break;
+            case '?': conditional(at, depth); break;
+            case 'K': switch_case(at, depth); break;
+            case 'L': labels(at); break;
+            }
         }
-        break;
     }
-    case EX_LabelTable: {
-        int guard = 0;
-        for (;;) {
-            Name n = s.name();
+
+    void arguments(int depth) {
+        for (int count = 0;; ++count) {
+            const int token = expression(depth);
+            if (token < 0 || token == EX_EndFunctionParms) return;
+            if (count == kMaxArguments) return s.fail("unterminated parameter list");
+        }
+    }
+
+    template <class Next>
+    void string(Next next) {
+        for (int length = 0; s.ok() && next(); ++length)
+            if (length == kMaxString) return s.fail("unterminated string");
+    }
+
+    // Object expression, then a member expression that is skipped on None.
+    void context(int32_t at, int depth) {
+        expression(depth);
+        const uint16_t distance = s.u16();
+        // PC stores the size of the result, console an object and a byte.
+        if (s.me()) {
+            s.u16();
+        } else {
+            s.ptr();
+            s.u8();
+        }
+        const int32_t from = s.pos();
+        const int member = expression(depth);
+        s.context(at, distance, from, s.pos(), uint8_t(member));
+    }
+
+    // Condition, then two results, each behind its own skip distance.
+    void conditional(int32_t at, int depth) {
+        expression(depth);
+        const Span on_true = span();
+        expression(depth);
+        const Span on_false = span();
+        expression(depth);
+        // The first skip does not count the second distance word.
+        s.branch(at, on_true.target() + int32_t(sizeof on_false.distance), on_false.from);
+        s.branch(at, on_false.target(), s.pos());
+    }
+
+    void switch_case(int32_t at, int depth) {
+        const uint16_t next = s.u16();
+        if (next == kNoSkip) return;  // the default label has no value
+        s.branch(at, next);
+        expression(depth);
+    }
+
+    void labels(int32_t at) {
+        for (int count = 0;; ++count) {
+            const Name label = s.name();
             const uint32_t target = s.u32();
-            if (!s.ok() || n.none()) break;
+            if (!s.ok() || label.none()) return;
             s.branch(at, target);
-            if (++guard > 4096) { s.fail("unterminated label table"); break; }
+            if (count == kMaxLabels) return s.fail("unterminated label table");
         }
-        break;
     }
-    case EX_GotoLabel: expr(s, depth + 1); break;
-    case EX_Skip:
-    case EX_DefaultParmValue: {
-        const uint16_t skip = s.u16();
-        const int32_t start = s.pos();
-        expr(s, depth + 1);
-        // A short-circuit skip includes the enclosing native's terminator.
-        if (t == EX_DefaultParmValue) s.u8();  // EX_EndParmValue
-        s.branch(at, start + skip, s.pos() + (t == EX_Skip));
-        break;
-    }
-    case EX_StructCmpEq:
-    case EX_StructCmpNe: s.ptr(); expr(s, depth + 1); expr(s, depth + 1); break;
-    case EX_StructMember: s.ptr(); s.ptr(); s.u8(); s.u8(); expr(s, depth + 1); break;
-    case EX_DelegateProperty: s.name(); if (!s.me()) s.ptr(); break;
-    case EX_InstanceDelegate: s.name(); break;
-    case EX_EqualEqual_DelDel:
-    case EX_NotEqual_DelDel:
-    case EX_EqualEqual_DelFunc:
-    case EX_NotEqual_DelFunc: parms(); break;
-    default: {
-        char buf[64];
-        std::snprintf(buf, sizeof buf, "unknown token 0x%02X at %d", t, at);
-        s.fail(buf);
-        return -1;
-    }
-    }
-    return s.ok() ? t : -1;
-}
+};
 
 struct Transcoder {
     const Package& pkg;
@@ -380,7 +415,8 @@ bool transcode_script(const Package& pkg, const Linker& lk, Reader& r, int32_t d
     }
     Reader script(r.here(), size_t(disk_size), pkg.summary().big_endian());
     Transcoder t{pkg, lk, script, out, {}, true};
-    while (t.ok() && script.remaining()) expr(t);
+    Grammar<Transcoder> grammar(t);
+    while (t.ok() && script.remaining()) grammar.expression();
     if (!t.ok()) {
         if (err) *err = (t.err.empty() ? "read past end of script" : t.err) +
                         " (offset " + std::to_string(script.pos()) + ")";
@@ -394,7 +430,8 @@ bool transcode_script(const Package& pkg, const Linker& lk, Reader& r, int32_t d
 static bool walk_code(const std::vector<uint8_t>& code, int ptr_size,
                       const ScriptVisitor& v, std::string* err) {
     MemWalker w{code.data(), code.size(), v, ptr_size, 0, {}, true};
-    while (w.ok() && w.p < code.size()) expr(w);
+    Grammar<MemWalker> grammar(w);
+    while (w.ok() && w.p < code.size()) grammar.expression();
     if (!w.ok() && err) *err = w.err;
     return w.ok();
 }
@@ -410,7 +447,7 @@ bool walk_script(const Struct& node, const ScriptVisitor& v, std::string* err) {
 int32_t script_expr_end(const uint8_t* code, int32_t size, int32_t at, const Struct* node) {
     static const ScriptVisitor none;
     MemWalker w{code, size_t(size), none, script_ptr_size(node), size_t(at), {}, true};
-    expr(w);
+    Grammar<MemWalker>(w).expression();
     return w.ok() ? int32_t(w.p) : -1;
 }
 
