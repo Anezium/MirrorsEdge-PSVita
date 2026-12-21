@@ -56,20 +56,21 @@ not established.
 ## Record our engine
 
 Build the `pc_oracle_host_trace` target, set `ME_SP00_DATA` and `ME_SP00_ALC` as
-for the collision tests, then:
+for the collision tests, then replay the same tape:
 
-    pc_oracle_host_trace ours_test_start.csv
-    pc_oracle_host_trace ours_pc_start.csv \
-      --start forward 2989.5 -7900 5853.15039 \
-      --start reverse 2989.5 -7355 5792.70166 \
-      --start offcentre 2974.63794 -7355 5792.70166
+    pc_oracle_host_trace tapes/sp00_rest_starts.tape ours.csv
+    pc_oracle_host_trace tapes/sp00_rest_starts.tape ours.csv --write-pose
 
-The first starts where the unit test starts. The second starts where the PC pawn
-rests, which removes the start pose from the comparison.
+`place` runs the native `SetLocation`, as the recorder does. `--write-pose`
+writes `Location` directly, as the unit test harness does.
+
+A teleport is not a neutral start: on PC it clears `Base` and sets `Floor` to
+(0,0,1). `sp00_rest_starts.tape` walks straight out of the settle, so use it to
+judge movement from rest.
 
 ## Compare
 
-    python diff.py pc.csv ours_pc_start.csv --a-label reverse --b-label reverse
+    python diff.py pc.csv ours.csv --a-label walk_r --b-label walk_r
 
 Prints the first diverging tick and field, then the largest delta per field.
 Default tolerance 0.01; `--exact` compares the printed values. Exit code 1 means
