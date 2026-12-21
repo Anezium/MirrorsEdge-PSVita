@@ -131,8 +131,8 @@ public:
     // Small animated objects of a cinematic (a sheet of paper, flags) have
     // rows of their own, so that they never displace a character.
     static constexpr size_t kFirstProp = kPlayerWeapon + 1 + kMaxLiveBots;
-    static constexpr size_t kMaxProps = 16;
-    static constexpr size_t kPropVertices = 512;
+    static constexpr size_t kMaxProps = 40;
+    static constexpr size_t kPropVertices = 1200;
     static constexpr size_t kMaxDraws = kFirstProp + kMaxProps;
     int draw_mesh(size_t slot) const;
     // Owner of a prop row. Its light must be sampled again when this changes.
@@ -208,10 +208,21 @@ private:
     std::array<WeaponDraw, 1 + kMaxLiveBots> weapons_{};
     void capture_weapons(World& w, Object* player_mesh);
 
+    // One line of cast.list. No Matinee moves a placed actor: it loops its
+    // own clip, and the mesh import basis comes from the list.
+    struct CastActor {
+        int rig = -1;
+        int clip = -1;
+        bool placed = false;
+        float rate = 1;
+        Vec3 origin;
+        Rot3 rotation;
+    };
     struct PropActor {
         Object* actor;
         Object* component;
         int mesh;
+        const CastActor* placed;
     };
     struct PropDraw {
         const Object* component = nullptr;
@@ -224,7 +235,9 @@ private:
     std::array<PropDraw, kMaxProps> prop_draws_;
     std::vector<Mat4> prop_palette_;
     // Level and export number of a cinematic actor, to its rig.
-    std::map<std::pair<std::string, int>, int> cast_rigs_;
+    std::map<std::pair<std::string, int>, CastActor> cast_;
+    std::vector<AliceAnim> cast_clips_;
+    std::vector<BoneXform> prop_pose_;
     std::vector<std::string> undrawn_;
     bool load_cast(const std::string& dir, std::string& error);
     void note_undrawn(const Object* actor, const Object* mesh, const char* why);

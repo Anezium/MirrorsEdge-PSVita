@@ -375,6 +375,7 @@ void Sp01VitaCharacters::bind_npcs(World& w, bool force) {
     const auto* cast = w.vm().me_state ? w.vm().me_state->matinee_cast : nullptr;
     size_t potential_bots = 0, potential_helicopters = 0;
     auto* bot_class = w.linker().find_class("TdGame.TdBotPawn");
+    auto* skeletal_class = w.linker().find_class("Engine.SkeletalMeshActor");
     auto* helicopter_class = w.linker().find_class("TdGame.TdVehicle_Helicopter");
     // Most actors have none of the fields read by npc_mesh_component.
     // Check their classes in the contiguous index before reading thousands
@@ -400,6 +401,20 @@ void Sp01VitaCharacters::bind_npcs(World& w, bool force) {
         const auto* binding = cast ? cast->find(any_component) : nullptr;
         const auto* any_mesh = component_mesh(w, any_component);
         const auto path = lower_path(any_mesh);
+        const CastActor* listed = nullptr;
+        if (any_mesh && skeletal_class && actor->is_a(skeletal_class) && !cast_.empty()) {
+            const auto found = cast_.find({actor->package->name(), actor->export_index + 1});
+            if (found != cast_.end()) listed = &found->second;
+            else if (!binding && !me_transparent_rig(any_component, 1) && !hidden_npc(w, actor, any_component))
+                note_undrawn(actor, any_mesh, "not in cast.list");
+        }
+        if (!binding && listed && listed->placed) {
+            if (listed->rig >= 0 && npc_rigs_[size_t(listed->rig)].kind == Sp01NpcMeshKind::Prop)
+                props_.push_back({actor, any_component, listed->rig, listed});
+            else
+                note_undrawn(actor, any_mesh, "too large for a prop row");
+            continue;
+        }
         if (binding || path == "ch_celeste.sk_celeste") {
             Sp01NpcMeshKind kind = Sp01NpcMeshKind::Cast;
             int slot = -1;
@@ -408,8 +423,7 @@ void Sp01VitaCharacters::bind_npcs(World& w, bool force) {
             } else {
                 // Faith's own body plays through the first-person view.
                 if (me_first_person_rig(any_mesh)) continue;
-                const auto found = cast_rigs_.find({actor->package->name(), actor->export_index + 1});
-                if (found != cast_rigs_.end()) slot = found->second;
+                if (listed) slot = listed->rig;
                 if (slot >= 0) kind = npc_rigs_[size_t(slot)].kind;
             }
             if (slot < 0) {
@@ -421,7 +435,7 @@ void Sp01VitaCharacters::bind_npcs(World& w, bool force) {
                 continue;
             }
             if (kind == Sp01NpcMeshKind::Prop) {
-                props_.push_back({actor, any_component, slot});
+                props_.push_back({actor, any_component, slot, nullptr});
                 continue;
             }
             Sp01LiveNpc row{actor, any_component, slot, kind, Mat4{}, distance(actor)};
@@ -537,7 +551,8 @@ bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& err
     weapons_.fill({});
     props_.clear();
     prop_draws_.fill({});
-    cast_rigs_.clear();
+    cast_.clear();
+    cast_clips_.clear();
     undrawn_.clear();
     live_npcs_.clear();
     npc_runtime_.clear();
@@ -647,23 +662,33 @@ bool Sp01VitaCharacters::load(World& w, const std::string& dir, std::string& err
 }
 
 // cast.list names the cooked mesh of every cinematic actor of the chapter:
-// level, export number, file and source mesh, separated by tabs. Older packs
+// level, export number, file, source mesh, matinee or placed, clip, rate,
+// import origin and rotation, separated by tabs. Older packs
 // have no list. A listed file that is absent is an error, never a skipped actor.
 bool Sp01VitaCharacters::load_cast(const std::string& dir, std::string& error) {
     std::ifstream in(dir + "/cast.list");
     if (!in) return true;
-    std::map<std::string, int> files;
+    std::map<std::string, int> files, clips;
     std::string line;
     while (std::getline(in, line)) {
         std::istringstream row(line);
-        std::string level, id, file, mesh;
+        std::string level, id, file, mesh, type, clip, basis;
+        CastActor entry_actor;
         if (!std::getline(row, level, '\t') || !std::getline(row, id, '\t') ||
-            !std::getline(row, file, '\t') || !std::getline(row, mesh, '\t')) {
+            !std::getline(row, file, '\t') || !std::getline(row, mesh, '\t') ||
+            !std::getline(row, type, '\t') || !std::getline(row, clip, '\t') || !std::getline(row, basis) ||
+            std::sscanf(basis.c_str(), "%f\t%f %f %f\t%d %d %d", &entry_actor.rate, &entry_actor.origin.x,
+                        &entry_actor.origin.y, &entry_actor.origin.z, &entry_actor.rotation.pitch,
+                        &entry_actor.rotation.yaw, &entry_actor.rotation.roll) != 7) {
             error = "malformed cast.list: " + line;
             return false;
         }
+        entry_actor.placed = type == "placed";
         Sp01NpcMeshKind known;
-        if (cinematic_kind(NameTable::lower(mesh), &known)) continue;
+        if (!entry_actor.placed && cinematic_kind(NameTable::lower(mesh), &known)) {
+            cast_[{level, std::atoi(id.c_str())}] = entry_actor;
+            continue;
+        }
         auto entry = files.emplace(file, int(npc_rigs_.size()));
         if (entry.second) {
             AliceMesh cooked;
@@ -675,7 +700,17 @@ bool Sp01VitaCharacters::load_cast(const std::string& dir, std::string& error) {
             npcs.push_back(std::move(cooked));
             npc_rigs_.push_back(std::move(rig));
         }
-        cast_rigs_[{level, std::atoi(id.c_str())}] = entry.first->second;
+        entry_actor.rig = entry.first->second;
+        if (!clip.empty()) {
+            const auto known_clip = clips.emplace(clip, int(cast_clips_.size()));
+            if (known_clip.second && !load_alice_anim(dir + "/" + clip, &cast_clips_.emplace_back(), &error)) return false;
+            entry_actor.clip = known_clip.first->second;
+            if (cast_clips_[size_t(entry_actor.clip)].tracks.size() != npcs[size_t(entry_actor.rig)].bones.size()) {
+                error = "cast clip and skeleton differ: " + clip;
+                return false;
+            }
+        }
+        cast_[{level, std::atoi(id.c_str())}] = entry_actor;
     }
     return true;
 }
@@ -694,11 +729,23 @@ void Sp01VitaCharacters::capture_props(World& w, const Frustum* frustum, const V
     // Builds the palette in prop_palette_. A bone moves the bind sphere of
     // the whole mesh, so the union of these spheres holds every vertex.
     auto pose = [&](const PropActor& prop, float* distance_sq) {
-        const auto* rig = cast ? cast->find(prop.component) : nullptr;
+        const auto& mesh = npcs[size_t(prop.mesh)];
         Mat4 frame;
-        if (!rig || hidden_npc(w, prop.actor, prop.component) || !rig->mesh_matrix(w, frame) ||
-            rig->local_pose().size() != npcs[size_t(prop.mesh)].bones.size()) return false;
-        alice_skin_palette(npcs[size_t(prop.mesh)], rig->local_pose(), frame, &prop_palette_);
+        if (hidden_npc(w, prop.actor, prop.component)) return false;
+        if (const auto* own = prop.placed) {
+            if (!animtree_mesh_matrix(w, prop.component, own->origin, own->rotation, frame)) return false;
+            if (own->clip >= 0) {
+                alice_pose(mesh, cast_clips_[size_t(own->clip)], float(w.time()) * own->rate, true, false, &prop_pose_);
+            } else {
+                prop_pose_.resize(mesh.bones.size());
+                for (size_t i = 0; i < mesh.bones.size(); ++i) prop_pose_[i] = mesh.bones[i].ref;
+            }
+        } else {
+            const auto* rig = cast ? cast->find(prop.component) : nullptr;
+            if (!rig || !rig->mesh_matrix(w, frame) || rig->local_pose().size() != mesh.bones.size()) return false;
+            prop_pose_ = rig->local_pose();
+        }
+        alice_skin_palette(mesh, prop_pose_, frame, &prop_palette_);
         const auto& bounds = npc_rigs_[size_t(prop.mesh)].bounds;
         const auto p = npc_world_sphere(bounds, prop_palette_.front()).center;
         *distance_sq = (p.x-anchor.x)*(p.x-anchor.x) + (p.y-anchor.y)*(p.y-anchor.y) + (p.z-anchor.z)*(p.z-anchor.z);
@@ -710,11 +757,17 @@ void Sp01VitaCharacters::capture_props(World& w, const Frustum* frustum, const V
         return false;
     };
     auto publish = [&](PropDraw& draw, const PropActor& prop) {
-        draw.component = prop.component;
-        draw.mesh = prop.mesh;
-        draw.palette.swap(prop_palette_);
-        me_skin::normal_palette(draw.palette, draw.normals);
-        draw.serial = ++pose_serial_;
+        // A prop at rest keeps its vertices from the last frame.
+        const bool same = draw.serial && draw.component == prop.component && draw.mesh == prop.mesh &&
+                          draw.palette.size() == prop_palette_.size() &&
+                          !std::memcmp(draw.palette.data(), prop_palette_.data(), prop_palette_.size() * sizeof(Mat4));
+        if (!same) {
+            draw.component = prop.component;
+            draw.mesh = prop.mesh;
+            draw.palette.swap(prop_palette_);
+            me_skin::normal_palette(draw.palette, draw.normals);
+            draw.serial = ++pose_serial_;
+        }
         w.set_float(prop.actor, "LastRenderTime", float(w.time()));
     };
     for (const auto& prop : props_) {
