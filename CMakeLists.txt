@@ -145,7 +145,8 @@ add_library(amr_core STATIC ${AMR_CORE_SOURCES} third_party/stb_vorbis_amr.c)
 target_sources(amr_core PRIVATE src/core/me_runtime.cpp src/core/me_world.cpp src/core/me_player.cpp
   src/core/me_training.cpp src/core/me_matinee.cpp src/core/me_runner_vision.cpp src/core/me_navigation.cpp
   src/core/me_path.cpp src/core/me_ai.cpp src/core/me_ragdoll.cpp
-  src/core/me_hud.cpp src/core/me_ui_pack.cpp src/core/me_save.cpp src/core/me_parkour.cpp src/core/me_sp01.cpp)
+  src/core/me_hud.cpp src/core/me_ui_pack.cpp src/core/me_save.cpp src/core/me_parkour.cpp
+  src/core/me_campaign.cpp src/core/me_sp01.cpp)
 target_sources(amr_core PRIVATE src/core/me_ladder.cpp)
 target_sources(amr_core PRIVATE src/core/me_swing.cpp src/core/me_zipline.cpp)
 if(NOT AMR_VITA)
@@ -495,7 +496,8 @@ else()
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_ledgewalk.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_ladder.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_swing.cpp)
-  target_sources(amr_unit_tests PRIVATE tests/unit/test_me_sp01.cpp tests/unit/test_me_sp01_kismet_ai.cpp)
+  target_sources(amr_unit_tests PRIVATE tests/unit/test_me_sp01.cpp tests/unit/test_me_sp01_kismet_ai.cpp
+    tests/unit/test_me_campaign.cpp)
   target_link_libraries(amr_unit_tests amr_skin)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_skin_neon.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_skin_perf.cpp)

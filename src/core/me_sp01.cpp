@@ -695,16 +695,20 @@ void register_bot_natives(Vm& vm) {
 Levels parse_levels(std::istream& stream) {
     Levels levels;
     std::set<std::string> seen;
+    const campaign::ChapterSpec* chapter = nullptr;
     for (std::string s; stream >> s;) {
-        if (s.size() <= 5 || s.compare(0, 5, "Edge_") || s.find_first_not_of(
-                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != std::string::npos ||
-            !seen.insert(NameTable::lower(s)).second)
-            throw std::runtime_error("invalid or duplicate Edge level: " + s);
+        if (levels.empty()) chapter = campaign::chapter_for_map(s);
+        const auto* disk = !chapter ? nullptr : levels.empty() ? &chapter->persistent : chapter->sublevel(s);
+        if (!disk || *disk != s || !seen.insert(NameTable::lower(s)).second)
+            throw std::runtime_error("invalid or duplicate chapter level: " + s);
         levels.push_back(s);
     }
-    if (stream.bad() || !stream.eof() || levels.empty() || levels.front() != "Edge_p")
-        throw std::runtime_error("expected persistent-first Edge manifest");
-    return levels;
+    if (stream.bad() || !stream.eof() || levels.empty())
+        throw std::runtime_error("expected persistent-first chapter manifest");
+    // Legacy Edge callers also parse ordered subsets. boot() always
+    // validates a complete restore set before opening any package.
+    if (chapter == campaign::chapter_for_id("SP01a")) return levels;
+    return campaign::chapter_levels(levels);
 }
 
 Levels read_levels(const std::string& file) {
@@ -714,8 +718,9 @@ Levels read_levels(const std::string& file) {
 }
 
 Levels packages(const Levels& levels) {
-    Levels names{"Core", "Engine", "GameFramework", "Ts", "Tp", "TdGame",
-                 "TdSharedContent", "TdSpContent"};
+    const auto* chapter = levels.empty() ? nullptr : campaign::chapter_for_map(levels.front());
+    if (chapter && !chapter->assets.empty()) return campaign::chapter_packages(levels);
+    auto names = campaign::startup_packages();
     names.insert(names.end(), levels.begin(), levels.end());
     return names;
 }
@@ -724,8 +729,9 @@ void boot(MeRuntime& rt, const std::string& data, const std::string& plain,
           const Levels& levels, const std::string& language) {
     std::string why;
     auto& lk = rt.linker;
-    if (!lk.packages().empty() || levels.empty() || levels.front() != "Edge_p")
-        throw std::logic_error("expected fresh Edge runtime");
+    if (!lk.packages().empty()) throw std::logic_error("expected fresh story runtime");
+    const auto required = campaign::chapter_packages(levels);
+    const auto& assets = campaign::chapter_for_map(levels.front())->assets;
     rt.data_root = data;
     const auto begin = activation_clock();
     const auto before = body_blob_counters();
@@ -733,9 +739,10 @@ void boot(MeRuntime& rt, const std::string& data, const std::string& plain,
     (void)take_native_export_errors();  // drop any previous runtime's leftovers
     if (!load_pc_config(data + "/game", language, &rt.config, &why)) throw std::runtime_error(why);
     const auto open_begin = activation_clock();
-    for (const auto& name : packages(levels)) {
+    for (const auto& name : required) {
         auto p = Package::load_file(plain + "/" + name + ".upk", Package::Mode::kStream, &why);
-        if (!p && (name == "TdSharedContent" || name == "TdSpContent"))
+        if (!p && (name == "TdSharedContent" || name == "TdSpContent" ||
+                   std::find(assets.begin(), assets.end(), name) != assets.end()))
             p = Package::load_file(data + "/plain/" + name + ".upk", Package::Mode::kStream, &why);
         if (!p || !p->summary().is_me()) throw std::runtime_error(name + ": expected v536/43 " + why);
         lk.add_package(std::move(p));
@@ -747,7 +754,7 @@ void boot(MeRuntime& rt, const std::string& data, const std::string& plain,
     if (!lk.errors().empty()) throw std::runtime_error(lk.errors().front());
     if (!linked || lk.profile() != GameProfile::MirrorsEdge || s.imports_unresolved ||
         s.fields_failed || s.scripts_failed || s.scripts_ok != s.scripts)
-        throw std::runtime_error("incomplete Edge link");
+        throw std::runtime_error("incomplete story link");
     auto& st = rt.instances;
     const bool built = instantiate_all(lk, &st, [&] { rt.applied = apply_config(lk, rt.config, rt.config); });
     const auto instantiated = activation_clock();
@@ -755,7 +762,7 @@ void boot(MeRuntime& rt, const std::string& data, const std::string& plain,
     if (!built || st.failures || st.cdos != s.classes || st.tags_failed || st.size_mismatch ||
         st.unknown_props || st.bad_array_index || st.unsupported_props || st.enum_value_missing ||
         rt.applied.import_failed || rt.applied.objects_missing)
-        throw std::runtime_error("incomplete Edge instances/config");
+        throw std::runtime_error("incomplete story instances/config");
     for (const auto& p : lk.packages()) {
         if (!p->io_error().empty()) throw std::runtime_error(p->io_error());
         p->release_bodies();
@@ -784,7 +791,7 @@ ScriptArray array(Object* obj, const char* field, PropKind kind) {
     auto* p = obj && obj->cls ? obj->cls->find_prop(names().make(field)) : nullptr;
     if (!p || !obj->props || p->pk != kind || p->elem_size != sizeof(ScriptArray) ||
         (kind == PropKind::Array && prop_element_stride(prop_inner(p)) != sizeof(Object*)))
-        throw std::runtime_error(std::string("bad Edge field: ") + field);
+        throw std::runtime_error(std::string("bad story field: ") + field);
     ScriptArray value;
     std::memcpy(&value, obj->props + p->offset, sizeof value);
     return value;
@@ -862,10 +869,15 @@ Levels restore_levels(World& world, Object* start) {
         if (!level || !wanted.insert(level).second) throw std::runtime_error("invalid checkpoint level");
     }
     Levels levels{wi->package->name()};
+    const auto* spec = campaign::chapter_for_map(levels.front());
     const auto all = array(wi, "StreamingLevels", PropKind::Array);
     for (int i = 0; i < all.num; ++i) {
         auto* level = static_cast<Object**>(all.data)[i];
-        if (wanted.erase(level)) levels.push_back(names().str(world.get_name(level, "PackageName")));
+        if (!wanted.erase(level)) continue;
+        const auto name = names().str(world.get_name(level, "PackageName"));
+        const auto* disk = spec ? spec->sublevel(name) : nullptr;
+        if (!disk) throw std::runtime_error("unknown checkpoint level " + name);
+        levels.push_back(*disk);
     }
     if (!wanted.empty()) throw std::runtime_error("checkpoint descriptor not in WorldInfo");
     return levels;
@@ -887,7 +899,12 @@ Session::~Session() {
 }
 
 namespace {
-LevelCollisionIdentity::Cost adopt_collision(MeWorld& scene, LevelCollisionSourceHashes& hashes,
+bool contains(const Levels& levels, const std::string& level) {
+    return std::find(levels.begin(), levels.end(), level) != levels.end();
+}
+
+LevelCollisionIdentity::Cost adopt_collision(const campaign::ChapterSpec& chapter,
+                                            MeWorld& scene, LevelCollisionSourceHashes& hashes,
                                             const std::string& level, const std::string& directory) {
     auto& lk = scene.world.linker();
     LevelCollisionIdentity id;
@@ -902,7 +919,7 @@ LevelCollisionIdentity::Cost adopt_collision(MeWorld& scene, LevelCollisionSourc
             !target.adopt(level, std::move(image))) throw std::runtime_error(file + ": " + why);
     };
     load(scene.collision, ".alc");
-    if (level == "Edge_Pt1" || level == "Edge_Pt1-Pt2_Slc" || level == "Edge_Pt2") {
+    if (contains(chapter.volume_levels, level)) {
         me_volume_key(id.key);
         load(scene.volumes, ".volumes.alc");
     }
@@ -942,20 +959,9 @@ void collect_factory_ai_sequences(Linker& lk, std::vector<Object*>& out) {
 
 }  // namespace
 
-namespace {
-// Persistent Edge_p sequence order. Both SWAT checkpoints have weight 40.
-// Reloading the second can fire the first one's trigger on the next tick.
-const Levels story_order{"Edge_Start", "After_Intro", "Before_Balance_Walk", "After_Balance_Walk",
-                         "News_Chopper", "Cops", "Rooftop_Action", "SWAT_Response", "SWAT_Response2"};
-
-auto story_position(const std::string& name) {
-    return std::find(story_order.begin(), story_order.end(), name);
-}
-}  // namespace
-
 bool is_pt2_checkpoint(const std::string& name) {
-    const auto position = story_position(name);
-    return position != story_order.end() && position >= story_position("News_Chopper");
+    const auto* cp = campaign::chapter_for_map("Edge_p")->checkpoint(name);
+    return cp && cp->zone == 2;
 }
 
 #ifdef __vita__
@@ -963,19 +969,30 @@ bool is_pt2_checkpoint(const std::string& name) {
 // save instruction space for the runtime streaming paths.
 [[gnu::cold]]
 #endif
-void Session::prepare(const Levels& levels, const std::string& root) {
+void Session::prepare(const Levels& manifest, const std::string& root) {
+    if (collision_world() || streaming_instance()) throw std::logic_error("active world");
+    const auto& levels = campaign::chapter_levels(manifest);
+    chapter_ = campaign::chapter_for_map(levels.front());
+    initial_checkpoint_ = chapter_->default_checkpoint;
+    if (levels != chapter_->zones.front()) {
+        const auto& points = chapter_->checkpoints;
+        const auto it = std::find_if(points.begin(), points.end(), [&](const auto& cp) {
+            return chapter_->zones[cp.zone] == levels;
+        });
+        if (it == points.end()) throw std::runtime_error("zone has no story checkpoint");
+        initial_checkpoint_ = it->name;
+    }
     auto& w = scene.world;
     auto& vm = *runtime_.vm;
     auto& lk = runtime_.linker;
-    if (collision_world() || streaming_instance()) throw std::logic_error("active world");
     root_ = root;
     const auto begin = activation_clock();
     set_retail_extent(true);  // one-based SeqAct_Switch indices, not legacy replay slots
     std::string why;
     instance_me_meshes(w);
     if (!w.adopt_levels(levels, &why)) throw std::runtime_error(why);
-    if (restore_levels(w, checkpoint(w, "Edge_Start")) != levels)
-        throw std::runtime_error("manifest disagrees with Edge_Start");
+    if (restore_levels(w, checkpoint(w, initial_checkpoint_)) != levels)
+        throw std::runtime_error("manifest disagrees with " + initial_checkpoint_);
     {
         std::ifstream stamp(root + "/plain/me-boot.id");
         std::string pack_id;
@@ -988,7 +1005,7 @@ void Session::prepare(const Levels& levels, const std::string& root) {
     const auto collision_start = activation_clock();
     LevelCollisionIdentity::Cost total;
     for (const auto& level : levels) {
-        const auto cost = adopt_collision(scene, hashes_, level, root + "/zone0");
+        const auto cost = adopt_collision(*chapter_, scene, hashes_, level, root + "/zone0");
         total.package_bytes += cost.package_bytes;
         total.sample_bytes += cost.sample_bytes;
         total.sample_hits += cost.sample_hits;
@@ -1095,7 +1112,7 @@ void Session::prepare(const Levels& levels, const std::string& root) {
     }
     // Keep the root tracks before releasing package bytes, but not the
     // zipline and beam pointers that the first input tick caches from Pt1.
-    pt2_input_ = std::make_unique<MeParkourInput>(input_);
+    if (!chapter_->input_handoff_level.empty()) pt2_input_ = std::make_unique<MeParkourInput>(input_);
     const auto failures = take_native_export_errors();
     if (!failures.empty()) throw std::runtime_error(failures.front());
     const auto retain_end = activation_clock();
@@ -1113,12 +1130,21 @@ void Session::prepare(const Levels& levels, const std::string& root) {
     register_me_player_natives(vm);
     register_me_parkour_natives(w, vm);
     vm.me_state = &state_;
-    streaming = register_streaming(vm, w, [root, data_root = runtime_.data_root](const std::string& name, std::string* error) {
+    auto loader = [root, data_root = runtime_.data_root, spec = chapter_](
+                      const std::string& requested, std::string* error) {
+        const auto* disk = spec->sublevel(requested);
+        const auto& name = disk ? *disk : requested;
+        if (name.empty() || name.find_first_of("/\\:") != std::string::npos ||
+            name.find("..") != std::string::npos) {
+            if (error) *error = "invalid story package name";
+            return std::unique_ptr<Package>{};
+        }
         auto pkg = Package::load_file(root + "/plain/" + name + ".upk", Package::Mode::kStream, error);
         if (!pkg && !data_root.empty())
             pkg = Package::load_file(data_root + "/plain/" + name + ".upk", Package::Mode::kStream, error);
         return pkg;
-    }, false);
+    };
+    streaming = register_streaming(vm, w, std::move(loader), false);
     streaming->set_stock_kismet_actions(true);
     register_audio_natives(vm, w);
     if (const auto* config = runtime_.config.file_for_config("Game")) {
@@ -1135,6 +1161,21 @@ void Session::prepare(const Levels& levels, const std::string& root) {
         !vm.register_native("Engine.SkeletalMeshComponent.SetEnableClothSimulation", set_cloth))
         throw std::runtime_error("missing SP01 native declaration");
     if (!streaming->initialize(levels, &why)) throw std::runtime_error(why);
+    const auto& directory = streaming->state().levels();
+    if (directory.size() != chapter_->sublevels.size())
+        throw std::runtime_error("unexpected story streaming directory size");
+    for (const auto& level : chapter_->sublevels)
+        if (!streaming->state().find(level)) throw std::runtime_error("missing streaming level " + level);
+    // StreamingState publishes hide/drop pairs in WorldInfo order, even
+    // when the action lists its targets in a different order.
+    auto groups = chapter_->unload_groups;
+    for (auto& group : groups) {
+        Levels ordered;
+        for (const auto& level : chapter_->sublevels)
+            if (contains(group, level)) ordered.push_back(level);
+        group = std::move(ordered);
+    }
+    streaming->set_unload_groups(std::move(groups));
     matinee_cast_ = std::make_unique<MeMatineeCast>();
     for (const auto& level : levels)
         if (!matinee_cast_->prepare_level(w, level, why)) throw std::runtime_error(why);
@@ -1143,7 +1184,7 @@ void Session::prepare(const Levels& levels, const std::string& root) {
     // After_Intro moves the listener to a different roof. Its first ambient
     // update, music and both sides of the run would otherwise read compressed
     // waves on the game thread. Warm after releasing package storage.
-    if (auto* audio = audio_instance(vm); audio && audio->ready()) {
+    if (auto* audio = audio_instance(vm); audio && audio->ready() && chapter_->id == "SP01a") {
         audio->preload_optional_cues({
             "Edge_SB01_Mus_.A_M_SP01A.Music.ambience_01",
             "Edge_Pt1_Spt.A_VO_SP01_1_CUE.Single.A_VO_SP01_1_2_1_Merc_Cue",
@@ -1183,6 +1224,12 @@ void Session::prepare(const Levels& levels, const std::string& root) {
     streaming->set_event_sink([this](const StreamingEvent& change) { stream_changed(change); });
     w.kismet()->set_action_observer([this](Object* op, int pin) {
         if (op->package == scene.world.world_info()->package) {
+            if (op->cls->name == names().make("SeqAct_TdLevelCompleted") && pin == 0) {
+                if (str_get(array(op, "NextLevelName", PropKind::Str)) != chapter_->completion.map ||
+                    str_get(array(op, "NextCheckpointName", PropKind::Str)) != chapter_->completion.checkpoint)
+                    throw std::runtime_error("unexpected story completion target");
+                completion_ = &chapter_->completion;
+            }
             if (op->cls->name == names().make("SeqAct_MultiLevelStreaming") ||
                 op->cls->name == names().make("SeqAct_DisableLoadFromLastCheckpoint") ||
                 op->cls->name == names().make("SeqAct_TdCheckpoint"))
@@ -1191,9 +1238,9 @@ void Session::prepare(const Levels& levels, const std::string& root) {
                 auto targets = scene.world.kismet()->linked_object_values(op, "Checkpoint");
                 if (targets.size() != 1 || !targets.front()) throw std::runtime_error("invalid checkpoint link");
                 auto* target = targets.front();
-                const auto next = story_position(str_get(array(target, "CheckpointName", PropKind::Str)));
-                const auto current = story_position(active_checkpoint());
-                if (next != story_order.end() && (current == story_order.end() || next >= current))
+                const auto* next = chapter_->checkpoint(str_get(array(target, "CheckpointName", PropKind::Str)));
+                const auto* current = chapter_->checkpoint(active_checkpoint());
+                if (next && next->can_follow(current))
                     select_checkpoint(target);
             }
         }
@@ -1220,7 +1267,9 @@ void Session::prepare(const Levels& levels, const std::string& root) {
 
 void Session::stream_changed(const StreamingEvent& change) {
     changes.push_back(change);
-    const auto& name = change.package;
+    const auto* disk = chapter_->sublevel(change.package);
+    if (!disk) throw std::runtime_error("unknown streamed story level " + change.package);
+    const auto& name = *disk;
     if (!change.loaded) {
         scene.collision.drop(name);
         scene.volumes.drop(name);
@@ -1228,6 +1277,10 @@ void Session::stream_changed(const StreamingEvent& change) {
         return;
     }
     if (scene.collision.level(name)) return;  // visibility change
+    if (!restoring_levels_) publish_level(name);
+}
+
+void Session::publish_level(const std::string& name) {
     auto& w = scene.world;
     auto& lk = w.linker();
     const auto start = activation_clock();
@@ -1242,7 +1295,7 @@ void Session::stream_changed(const StreamingEvent& change) {
     std::vector<Object*> inherited, volumes;
     const auto* volume = lk.find_class("Engine.Volume");
     const auto* skeletal = lk.find_class("Engine.SkeletalMeshActorMAT");
-    bool needs_cast = name == "Edge_Pt1_Spt" || name == "Edge_Pt2_Spt";
+    bool needs_cast = contains(chapter_->cast_levels, name);
     for (auto* object : objects) {
         if (!object || (object->flags & (RF_ClassDefaultObject | RF_ArchetypeObject))) continue;
         if (object->archetype && (object->archetype->flags & RF_ArchetypeObject) &&
@@ -1254,7 +1307,7 @@ void Session::stream_changed(const StreamingEvent& change) {
               [](const Object* a, const Object* b) { return a->id < b->id; });
     instance_me_meshes(w, inherited);
     const auto meshes = activation_clock();
-    const auto cost = adopt_collision(scene, hashes_, name, root_ + "/zone2");
+    const auto cost = adopt_collision(*chapter_, scene, hashes_, name, root_ + "/zone2");
     const auto collision = activation_clock();
     if (!volumes.empty()) w.capture_volume_model_bounds(volumes);
     const auto bounds = activation_clock();
@@ -1317,7 +1370,7 @@ MeHud& Session::enable_hud(MeHudLanguage language) {
     auto* audio = audio_instance(*runtime_.vm);
     auto* messages = runtime_.linker.find_class("TdGame.SeqAct_TdTutorialMessage");
     if (!audio || !messages || !scene.world.kismet() || hud_ || player_)
-        throw std::logic_error("HUD requires a prepared Edge story before login");
+        throw std::logic_error("HUD requires a prepared story before login");
     hud_ = std::make_unique<MeHud>(runtime_.config, language);
     tutorial_messages_ = messages;
     auto* client = runtime_.linker.find_class("TdGame.TdGameUISceneClient");
@@ -1348,7 +1401,7 @@ MeHud& Session::enable_hud(MeHudLanguage language) {
 }
 
 MeHudAction Session::press_hud(MeHudKey key) {
-    if (!hud_ || !player_) throw std::logic_error("no active Edge HUD");
+    if (!hud_ || !player_) throw std::logic_error("no active story HUD");
     if (me_cutscene_menu(scene.world, key, hud_->state().menu)) return MeHudAction::None;
     if (key == MeHudKey::Start && hud_->state().menu == MeHudMenu::None)
         hud_->set_checkpoint_available(!active_checkpoint().empty());
@@ -1361,7 +1414,7 @@ MeHudAction Session::press_hud(MeHudKey key) {
 }
 
 GameStartup Session::start() {
-    if (!streaming || player_) throw std::logic_error("expected a prepared Edge world");
+    if (!streaming || player_) throw std::logic_error("expected a prepared story world");
     auto& w = scene.world;
     auto make = [&](const char* type, Object* owner) {
         auto* cls = w.linker().find_class(type);
@@ -1375,7 +1428,7 @@ GameStartup Session::start() {
     state_.manager = make("TdGame.TdCheckpointManager", state_.data);
     w.set_object(state_.data, "CheckpointManager", state_.manager);
     w.set_object(state_.manager, "GameData", state_.data);
-    auto* start = checkpoint(w, "Edge_Start");
+    auto* start = checkpoint(w, initial_checkpoint_);
     select_checkpoint(start);
     player_ = std::make_unique<LocalPlayer>(scene.world, *runtime_.vm);
     auto game = start_game(w, *runtime_.vm, "?Name=Player?LoadCheckpoint=" + active_checkpoint(), player_.get());
@@ -1408,52 +1461,116 @@ bool Session::finish_checkpoint_reload() {
     return w.is_live(w.get_object(player_->controller(), "Pawn"));
 }
 
+namespace {
+// Without an intro tick, start() has armed output links in the persistent
+// sequence. These bits are the pending activations: Kismet only queues
+// delayed inputs when it consumes them on the first sequence tick.
+void clear_checkpoint_impulses(World& w) {
+    const auto loaded = names().make("SeqEvt_TdCheckpointLoaded");
+    for (auto* ev : w.kismet()->events()) {
+        if (!ev || ev->package != w.world_info()->package || !ev->cls || ev->cls->name != loaded) continue;
+        auto* links = w.prop_of(ev, "OutputLinks");
+        auto* inner = links && links->pk == PropKind::Array ? prop_inner(links) : nullptr;
+        auto* row = inner && inner->pk == PropKind::Struct ? prop_struct_type(inner) : nullptr;
+        auto* impulse = struct_field(row, "bHasImpulse", PropKind::Bool);
+        const int stride = prop_element_stride(inner);
+        if (!ev->props || links->elem_size != sizeof(ScriptArray) || stride <= 0 ||
+            impulse->offset < 0 || impulse->offset + impulse->elem_size > stride)
+            throw std::runtime_error("invalid checkpoint output layout");
+        ScriptArray outputs{};
+        std::memcpy(&outputs, ev->props + links->offset, sizeof outputs);
+        if (outputs.num < 0 || (outputs.num && !outputs.data))
+            throw std::runtime_error("invalid checkpoint outputs");
+        auto* data = static_cast<uint8_t*>(outputs.data);
+        for (int i = 0; i < outputs.num; ++i)
+            bool_set(impulse, data + size_t(i) * stride + impulse->offset, false);
+    }
+}
+}  // namespace
+
 // Continue starts from the normal post-intro world. Apply the persistent
 // checkpoint's streaming set before ResetLevel possesses the replacement pawn.
 bool Session::resume_checkpoint(const std::string& name, std::string& error) {
-    if (!player_ || active_checkpoint() != "After_Intro") {
-        error = "SP01 Continue requires playable startup";
+    if (!player_ || (!chapter_->intro_event.empty() && active_checkpoint() != chapter_->playable_checkpoint)) {
+        error = "Continue requires playable startup";
         return false;
     }
-    if (name.empty() || name == "Edge_Start" || name == "After_Intro") return true;
-    if (story_position(name) == story_order.end()) {
-        error = "Unknown SP01 checkpoint";
+    if (name.empty()) return true;
+    const auto* cp = chapter_->checkpoint(name);
+    if (!cp) {
+        error = "Unknown story checkpoint";
         return false;
     }
-    const bool pt2 = is_pt2_checkpoint(name);
+    if (cp->name == active_checkpoint() ||
+        (!chapter_->intro_event.empty() && cp->name == chapter_->default_checkpoint)) return true;
     auto& w = scene.world;
-    auto* target = checkpoint(w, name);
-    const auto expected = pt2 ? read_levels(root_ + "/zone2.levels")
-                              : restore_levels(w, checkpoint(w, "After_Intro"));
-    if (!target || restore_levels(w, target) != expected) {
-        error = "Unsupported SP01 checkpoint levels";
+    auto* target = checkpoint(w, cp->name);
+    const auto& expected = chapter_->zones[cp->zone];
+    const bool handoff = !chapter_->handoff_manifest.empty() &&
+                         cp->zone != chapter_->checkpoint(chapter_->playable_checkpoint)->zone;
+    if (!target || restore_levels(w, target) != expected ||
+        (handoff && read_levels(root_ + "/" + chapter_->handoff_manifest) != expected)) {
+        error = "Unsupported story checkpoint levels";
         return false;
     }
-    if (pt2) {
-        const auto current = restore_levels(w, checkpoint(w, "After_Intro"));
-        auto contains = [](const Levels& levels, const std::string& level) {
-            return std::find(levels.begin(), levels.end(), level) != levels.end();
-        };
-        error = "SP01 checkpoint streaming failed";
-        for (const auto& level : current)
-            if (!contains(expected, level) && !streaming->release_request(level)) return false;
+    Levels outgoing;
+    for (const auto& level : chapter_->sublevels)
+        if (!contains(expected, level) && streaming->level_loaded(level)) outgoing.push_back(level);
+    if (!outgoing.empty()) {
+        for (const auto& level : outgoing) {
+            if (!streaming->release_request(level)) {
+                error = "Story checkpoint could not request unload of " + level;
+                return false;
+            }
+        }
         streaming->tick(0);
-        for (const auto& level : expected)
-            if (!contains(current, level) && !streaming->request(level, true)) return false;
-        streaming->tick(0);
-        streaming->flush_checkpoint();
-        streaming->tick(0);
+        // A field-bearing package can remain pinned even after release.
+        // Never link the arriving set against a partially unloaded world.
+        for (const auto& level : outgoing) {
+            if (streaming->level_loaded(level) || scene.collision.level(level) || scene.volumes.level(level)) {
+                error = "Story checkpoint failed to unload " + level;
+                return false;
+            }
+        }
+    }
+    bool requested = false;
+    for (const auto& level : expected) {
+        if (level == chapter_->persistent || streaming->level_visible(level)) continue;
+        if (!streaming->request(level, true)) {
+            error = "Story checkpoint could not request " + level;
+            return false;
+        }
+        requested = true;
+    }
+    if (requested) {
+        error = "Story checkpoint streaming failed";
+        // ALC3 keys include every linked field package. For example Office
+        // streams Escape_Off_CS before Escape_Off_Spt, which defines fields.
+        // Finish the synchronous link batch before validating its images.
+        // Edge's separately cooked Pt2 handoff publishes one package at a time.
+        restoring_levels_ = !handoff;
+        try {
+            streaming->tick(0);
+            streaming->flush_checkpoint();
+            streaming->tick(0);
+        } catch (...) {
+            restoring_levels_ = false;
+            throw;
+        }
+        restoring_levels_ = false;
         if (streaming->stats().failed || streaming->stats().tags_failed) return false;
     }
     for (const auto& level : expected) {
-        if (level != "Edge_p" && !streaming->level_visible(level)) {
-            error = "SP01 checkpoint missing level " + level;
+        if (level != chapter_->persistent && !streaming->level_visible(level)) {
+            error = "Story checkpoint missing level " + level;
             return false;
         }
+        if (!scene.collision.level(level)) publish_level(level);
     }
+    if (chapter_->intro_event.empty()) clear_checkpoint_impulses(w);
     select_checkpoint(target);
-    if (!reload_last_checkpoint() || active_checkpoint() != name) {
-        error = "SP01 checkpoint reload failed";
+    if (!reload_last_checkpoint() || active_checkpoint() != cp->name) {
+        error = "Story checkpoint reload failed";
         return false;
     }
     error.clear();
@@ -1467,27 +1584,29 @@ bool Session::reload_last_checkpoint() {
 }
 
 bool Session::advance_to_playable_start(std::string& error) {
+    if (player_ && chapter_->intro_event.empty()) return true;
     auto& w = scene.world;
     PadSample pad;
     pad.dt = 1.f / 60;
-    if (!player_ || active_checkpoint() != "Edge_Start" || !tick(pad) ||
-        !w.kismet()->send_remote(names().make("IntroCS_Finished"), w.get_object(player_->controller(), "Pawn"))) {
-        error = "cannot finish Edge intro";
+    if (!player_ || active_checkpoint() != chapter_->default_checkpoint || !tick(pad) ||
+        !w.kismet()->send_remote(names().make(chapter_->intro_event), w.get_object(player_->controller(), "Pawn"))) {
+        error = "cannot finish story intro";
         return false;
     }
     for (int i = 0; i < 120; ++i) {
         if (!tick(pad) || streaming->stats().failed || streaming->stats().tags_failed) break;
-        if (active_checkpoint() != "After_Intro" || scene.collision.level("Edge_Pt1_CS")) continue;
+        if (active_checkpoint() != chapter_->playable_checkpoint || scene.collision.level(chapter_->intro_level)) continue;
         if (reload_last_checkpoint()) return true;
         break;
     }
-    error = w.event_errors().empty() ? "failed to reach After_Intro" : w.event_errors().begin()->first;
+    error = w.event_errors().empty() ? "failed to reach " + chapter_->playable_checkpoint
+                                     : w.event_errors().begin()->first;
     return false;
 }
 
 bool Session::tick(const PadSample& pad) {
     if (!player_ || scene.world.local_player() != player_.get()) throw std::logic_error("no active player");
-    if (pt2_input_ && !scene.collision.level("Edge_Pt1")) {
+    if (pt2_input_ && !scene.collision.level(chapter_->input_handoff_level)) {
         input_ = std::move(*pt2_input_);
         pt2_input_.reset();
         // Preserve button edges across the handoff without replaying presses.
