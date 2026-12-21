@@ -300,7 +300,7 @@ TEST(navigation_movement_port_reports_outcomes_and_handles_unload) {
 TEST(navigation_real_w1_counts_and_baked_edge_audit) {
     const char* dir = std::getenv("AMR_NAV_PACKAGE_DIR");
     if (!dir) {
-        std::puts("    SKIP: set AMR_NAV_PACKAGE_DIR to the unpacked package directory");
+        amrtest::skip("set AMR_NAV_PACKAGE_DIR to the unpacked package directory");
         return;
     }
     size_t graphs = 0, vertices = 0, edges = 0, meshes = 0, floors = 0, portals = 0, obstacles = 0;

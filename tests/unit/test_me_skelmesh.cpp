@@ -233,7 +233,7 @@ void check_pose(const SkelMesh& mesh, const AnimSet& set) {
 TEST(me_skel_pc_sp00) {
     const char* root = std::getenv("D");
     if (!root || !std::filesystem::exists(std::filesystem::path(root) / "plain/Tutorial_p.upk")) {
-        std::puts("    SKIP: set D to the expanded GOG data root");
+        amrtest::skip("set D to the expanded GOG data root");
         return;
     }
     MeRuntime runtime;

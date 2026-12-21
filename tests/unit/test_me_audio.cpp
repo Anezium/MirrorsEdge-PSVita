@@ -318,7 +318,7 @@ TEST(me_audio_retail_localized_playback_without_streaming_loc_packages) {
     const char* root = std::getenv("ME_AUDIO_DATA_ROOT");
     const char* banks = std::getenv("ME_AUDIO_BANKS");
     if (!root || !banks) {
-        std::printf("    SKIP: ME_AUDIO_DATA_ROOT or ME_AUDIO_BANKS unset\n");
+        amrtest::skip("ME_AUDIO_DATA_ROOT or ME_AUDIO_BANKS unset");
         return;
     }
     std::vector<int16_t> french;
@@ -371,7 +371,7 @@ TEST(me_audio_sp00_first_course_has_no_cold_wave_variants) {
     const char* alc = std::getenv("ME_SIM_PERF_ALC");
     const char* banks = std::getenv("ME_AUDIO_BANKS");
     if (!pack || !alc || !banks) {
-        std::puts("    SKIP: SP00 packages, collision or audio banks unset");
+        amrtest::skip("SP00 packages, collision or audio banks unset");
         return;
     }
     for (const std::string lang : {"FRA", "INT"}) {
@@ -478,7 +478,7 @@ TEST(me_audio_sp01_edge_start_stereo_score_and_radio) {
     const char* data = std::getenv("ME_SP01_DATA");
     const char* stage = std::getenv("ME_SP01_STAGE");
     if (!data || !stage) {
-        std::puts("    SKIP: SP01 packages and stage unset");
+        amrtest::skip("SP01 packages and stage unset");
         return;
     }
     const std::string root(stage);
@@ -567,7 +567,7 @@ TEST(me_audio_sp01_radio_delays_parkour_and_door) {
     const char* data = std::getenv("ME_SP01_DATA");
     const char* stage = std::getenv("ME_SP01_STAGE");
     if (!data || !stage) {
-        std::puts("    SKIP: SP01 packages and stage unset");
+        amrtest::skip("SP01 packages and stage unset");
         return;
     }
     const std::string root(stage);
@@ -688,7 +688,7 @@ TEST(me_audio_sp01_sound_interrupts_and_moving_sources) {
     const char* data = std::getenv("ME_SP01_DATA");
     const char* stage = std::getenv("ME_SP01_STAGE");
     if (!data || !stage) {
-        std::puts("    SKIP: SP01 packages and stage unset");
+        amrtest::skip("SP01 packages and stage unset");
         return;
     }
     const std::string root(stage);
@@ -807,7 +807,7 @@ TEST(me_audio_sp01_rooftop_uses_resident_waves_after_intro) {
     const char* data = std::getenv("ME_SP01_DATA");
     const char* stage = std::getenv("ME_SP01_STAGE");
     if (!data && !stage) {
-        std::puts("    SKIP: SP01 packages and stage unset");
+        amrtest::skip("SP01 packages and stage unset");
         return;
     }
     CHECK(data && stage);
@@ -886,7 +886,7 @@ TEST(me_audio_sp01_rooftop_registers_foley_without_inline_wave_reads) {
     const char* data = std::getenv("ME_SP01_DATA");
     const char* stage = std::getenv("ME_SP01_STAGE");
     if (!data || !stage) {
-        std::puts("    SKIP: SP01 packages and stage unset");
+        amrtest::skip("SP01 packages and stage unset");
         return;
     }
     vita::Sp01VitaSession session;
@@ -1208,7 +1208,7 @@ TEST(me_audio_flight_start_elevator_office_share_one_packed_bank) {
     const char* plain = std::getenv("ME_CAMPAIGN_PLAIN");
     const char* banks = std::getenv("ME_FLIGHT_AUDIO_BANKS");
     if (!plain || !banks) {
-        std::puts("    SKIP: ME_CAMPAIGN_PLAIN or ME_FLIGHT_AUDIO_BANKS unset");
+        amrtest::skip("ME_CAMPAIGN_PLAIN or ME_FLIGHT_AUDIO_BANKS unset");
         return;
     }
     // Link the two authored sets without LOC packages. A cue must resolve

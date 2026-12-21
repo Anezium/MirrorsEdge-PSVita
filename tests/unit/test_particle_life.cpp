@@ -95,7 +95,7 @@ Fixture* fixture() {
             f.load(kDataDir, {"Core", "Engine", "GameFramework", "IpDrv", "GFxUI", "Kynapse", "AliceGame"});
     }
     if (!f.ok) {
-        std::printf("    SKIP: %s is not present\n", kDataDir);
+        amrtest::skip("%s is not present", kDataDir);
         return nullptr;
     }
     return &f;
@@ -778,7 +778,7 @@ TEST(particle_life_retail_templates) {
     const char* images = std::getenv("AMR_PARTICLE_IMAGE_DIR");
     const char* manifest = std::getenv("AMR_PARTICLE_MANIFEST");
     if (!data || !images || !manifest) {
-        std::printf("    SKIP: AMR_PARTICLE_DATA_DIR, AMR_PARTICLE_IMAGE_DIR or AMR_PARTICLE_MANIFEST unset\n");
+        amrtest::skip("AMR_PARTICLE_DATA_DIR, AMR_PARTICLE_IMAGE_DIR or AMR_PARTICLE_MANIFEST unset");
         return;
     }
     Linker lk;

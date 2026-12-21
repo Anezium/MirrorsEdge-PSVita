@@ -92,7 +92,7 @@ RealWorld& shared() {
 
 bool skip_if_no_data() {
     if (data_available()) return false;
-    std::printf("    SKIP: %s is not present\n", kDataDir);
+    amrtest::skip("%s is not present", kDataDir);
     return true;
 }
 

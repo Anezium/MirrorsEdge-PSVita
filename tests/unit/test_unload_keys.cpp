@@ -99,7 +99,7 @@ TEST(unload_keys_retail_field_lifetime) {
     const auto* plain = std::getenv("ME_CAMPAIGN_PLAIN");
     const auto* edge = std::getenv("ME_SP01_STAGE");
     if (!data || !plain || !edge) {
-        std::puts("    SKIP retail detach requires ME_SP01_DATA, ME_CAMPAIGN_PLAIN and ME_SP01_STAGE");
+        amrtest::skip("retail detach requires ME_SP01_DATA, ME_CAMPAIGN_PLAIN and ME_SP01_STAGE");
         return;
     }
     struct Case { const char* chapter; int zone; const char* name; size_t fields, held, removed; int cycles; };

@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <fstream>
 #include <random>
+#include <set>
 
 using namespace amr::vita;
 
@@ -249,7 +250,10 @@ TEST(me_texture_pack_shared_cli_and_generation_replacement) {
 
 TEST(me_texture_pack_flight_shared_catalog) {
     const auto* stage = std::getenv("ME_FLIGHT_STAGE");
-    if (!stage) return;
+    if (!stage) {
+        amrtest::skip("ME_FLIGHT_STAGE unset");
+        return;
+    }
     amrtest::TempDir dir{"me-zone-pack-XXXXXX"};
     std::string args[] = {"me_pack_textures", "--shared", std::string(stage) + "/textures",
         "--output", dir.path, std::string(stage) + "/E0/scene/Escape_p.vsc",
@@ -257,6 +261,20 @@ TEST(me_texture_pack_flight_shared_catalog) {
     std::vector<char*> argv;
     for (auto& arg : args) argv.push_back(arg.data());
     if (me_pack_textures_cli_for_test(int(argv.size()), argv.data())) { CHECK(false); return; }
+
+    // Derive the expected layout from the scenes: catalog files are named by
+    // their content, so the shared span is the intersection of the two lists.
+    // Fixed counts would only describe one particular cook.
+    std::set<std::string> uses[2];
+    for (int i = 0; i < 2; ++i) {
+        SceneData scene;
+        std::string why;
+        if (!load_scene_file(args[5 + i], &scene, &why)) { CHECK(false); return; }
+        uses[i].insert(scene.textures.begin(), scene.textures.end());
+    }
+    const auto common = std::count_if(uses[0].begin(), uses[0].end(),
+                                      [&](const auto& name) { return uses[1].count(name) != 0; });
+    CHECK(common > 0);
 
     TextureSpan previous;
     std::vector<uint8_t> retained;
@@ -278,13 +296,18 @@ TEST(me_texture_pack_flight_shared_catalog) {
         }
         CHECK(pack.matches_sources(names, sizes));
         CHECK(pack.current_generation(file, dir.path + "/textures"));
-        CHECK_EQ(pack.entries.size(), zone ? 269u : 276u);
+        CHECK_EQ(pack.entries.size(), uses[zone ? 1 : 0].size());
         CHECK_EQ(std::count_if(pack.entries.begin(), pack.entries.end(),
-                               [](const auto& t) { return t.part == TexturePack::kShared; }), 196);
+                               [](const auto& t) { return t.part == TexturePack::kShared; }), common);
+        uint64_t bytes[2]{};
+        for (const auto& entry : pack.entries) bytes[entry.part] += entry.bytes;
         const auto& shared = pack.spans[TexturePack::kShared];
-        CHECK_EQ(shared.bytes, 4688432u);
-        CHECK_EQ(shared.stored, 3047149u);
-        CHECK_EQ(std::filesystem::file_size(file), zone ? 15139925u : 14127308u);
+        const auto& own = pack.spans[TexturePack::kLocal];
+        CHECK_EQ(shared.bytes, bytes[TexturePack::kShared]);
+        CHECK_EQ(own.bytes, bytes[TexturePack::kLocal]);
+        CHECK(shared.stored > 0 && shared.stored < shared.bytes);
+        CHECK(own.stored > 0 && own.stored < own.bytes);
+        CHECK_EQ(std::filesystem::file_size(file), uint64_t(own.offset) + own.stored);
         std::vector<uint8_t> cold(shared.bytes);
         CHECK(pack.upload(file, 0, cold.data(), cold.size(), nullptr, 0, why));
         if (zone == 0) {

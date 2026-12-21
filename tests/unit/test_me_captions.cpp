@@ -625,7 +625,7 @@ void check_banks(const std::string& root) {
 
 TEST(me_captions_retail_roundtrip) {
     if (const auto* root = std::getenv("ME_CAPTION_BANKS")) check_banks(root);
-    else std::puts("    SKIP: ME_CAPTION_BANKS unset");
+    else amrtest::skip("ME_CAPTION_BANKS unset");
 }
 
 #ifdef ME_TEST_COOK_AUDIO
@@ -700,7 +700,7 @@ TEST(me_captions_synthetic_vst_matches_chapter) {
 TEST(me_captions_cooker_both_modes) {
     namespace fs = std::filesystem;
     const auto* loc = std::getenv("ME_CAPTION_COOK_LOC");
-    if (!loc) { std::puts("    SKIP: ME_CAPTION_COOK_LOC unset"); return; }
+    if (!loc) { amrtest::skip("ME_CAPTION_COOK_LOC unset"); return; }
     const auto* data = std::getenv("ME_DATA_ROOT");
     const auto* edge = std::getenv("ME_SP01_STAGE");
     const auto* plain = std::getenv("ME_CAMPAIGN_PLAIN");
@@ -767,7 +767,7 @@ TEST(me_captions_retail_kismet_to_hud) {
     const auto* data = std::getenv("ME_SP01_DATA");
     const auto* edge = std::getenv("ME_SP01_STAGE");
     const auto* flight = std::getenv("ME_FLIGHT_STAGE");
-    if (!banks || !data || !edge || !flight) { std::puts("    SKIP: retail stages unset"); return; }
+    if (!banks || !data || !edge || !flight) { amrtest::skip("retail stages unset"); return; }
     namespace fs = std::filesystem;
     for (std::string lang : {"FRA", "INT"}) for (int zone : {-1, 0, 2}) {
         const auto stage = zone < 0 ? fs::path(edge) : fs::path(flight) / ("E" + std::to_string(zone));

@@ -67,7 +67,7 @@ bool data_available() {
 
 bool skip_if_no_data() {
     if (data_available()) return false;
-    std::printf("    SKIP: %s is not present\n", kDataDir);
+    amrtest::skip("%s is not present", kDataDir);
     return true;
 }
 
@@ -2106,7 +2106,7 @@ TEST(w1_get_layer_alpha_samples_the_cooked_vot_terrain) {
     CHECK(r.ok);
     if (!r.ok) return;
     if (!r.vot_terrain) {
-        std::printf("    SKIP: no Chapter1_W1_VoT_05 package in the W1 package dirs\n");
+        amrtest::skip("no Chapter1_W1_VoT_05 package in the W1 package dirs");
         return;
     }
     Vm& vm = *r.vm;
@@ -2162,7 +2162,7 @@ TEST(w1_get_layer_alpha_rounds_in_rotated_cooked_terrain_space) {
     if (!r.ok) return;
     Object* terrain = r.rotated_terrain;
     if (!terrain) {
-        std::printf("    SKIP: no Chapter1_W1_VoT_03 package in the W1 package dirs\n");
+        amrtest::skip("no Chapter1_W1_VoT_03 package in the W1 package dirs");
         return;
     }
     Function* fn = linker_function(r.lk, "Engine.Terrain.GetLayerAlpha");

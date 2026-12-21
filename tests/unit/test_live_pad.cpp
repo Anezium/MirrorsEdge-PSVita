@@ -428,7 +428,7 @@ bool w1_options(ScenarioOptions* opt) {
     const char* packages = std::getenv("AMR_W1_FIGHT_PACKAGES");
     const char* coalesced = std::getenv("AMR_W1_COALESCED");
     if (!packages || !coalesced) {
-        std::puts("    SKIP: AMR_W1_FIGHT_PACKAGES and AMR_W1_COALESCED are not configured");
+        amrtest::skip("AMR_W1_FIGHT_PACKAGES and AMR_W1_COALESCED are not configured");
         return false;
     }
     opt->package_dir = packages;
@@ -759,7 +759,7 @@ TEST(live_pad_w1_buttons_through_cooked_bindings_required_data) {
 
 TEST(live_pad_w1_combat_tape_through_live_keys_required_data) {
     if (!std::getenv("AMR_W1_FIGHT_PACKAGES") || !std::getenv("AMR_W1_COALESCED")) {
-        std::puts("    SKIP: AMR_W1_FIGHT_PACKAGES and AMR_W1_COALESCED are not configured");
+        amrtest::skip("AMR_W1_FIGHT_PACKAGES and AMR_W1_COALESCED are not configured");
         return;
     }
     int autopilot_rc = 0, live_rc = 0;

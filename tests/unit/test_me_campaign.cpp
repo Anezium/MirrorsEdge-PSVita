@@ -314,7 +314,7 @@ TEST(me_campaign_retail_checkpoint_weights) {
     const auto* edge = std::getenv("ME_SP01_STAGE");
     const auto* plain = std::getenv("ME_CAMPAIGN_PLAIN");
     if (!data || !edge || !plain) {
-        std::puts("    SKIP retail weights require ME_SP01_DATA, ME_SP01_STAGE and ME_CAMPAIGN_PLAIN");
+        amrtest::skip("retail weights require ME_SP01_DATA, ME_SP01_STAGE and ME_CAMPAIGN_PLAIN");
         return;
     }
     for (auto id : {"SP01a", "SP01b", "SP02"}) {
@@ -402,7 +402,7 @@ void batch_case(BatchCase mode) try {
     const auto* data = std::getenv("ME_SP01_DATA");
     const auto* plain = std::getenv("ME_CAMPAIGN_PLAIN");
     if (!data || !plain) {
-        std::puts("    SKIP batch fixture requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN");
+        amrtest::skip("batch fixture requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN");
         return;
     }
     const bool duplicate = mode == BatchCase::Duplicate;
@@ -572,7 +572,7 @@ void exchange(Exchange mode, int hz) try {
     const auto* data = std::getenv("ME_SP01_DATA");
     const auto* plain = std::getenv("ME_CAMPAIGN_PLAIN");
     if (!data || !plain) {
-        std::puts("    SKIP live Flight requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN");
+        amrtest::skip("live Flight requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN");
         return;
     }
     const auto& chapter = *chapter_for_map("Escape_p");
@@ -859,7 +859,7 @@ void traverse(int hz, bool cold) try {
     const auto* data = std::getenv("ME_SP01_DATA");
     const auto* plain = std::getenv("ME_CAMPAIGN_PLAIN");
     if (!data || !plain) {
-        std::puts("    SKIP Flight traversal requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN");
+        amrtest::skip("Flight traversal requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN");
         return;
     }
     const auto& chapter = *chapter_for_map("Escape_p");
@@ -997,7 +997,7 @@ void live(const char* map, const char* point, int hz, int ticks, Restore mode = 
     const char* data = std::getenv("ME_SP01_DATA");
     const char* plain = std::getenv("ME_CAMPAIGN_PLAIN");
     if (!data || !plain) {
-        std::printf("    SKIP %s/%s requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN\n", map, point);
+        amrtest::skip("%s/%s requires ME_SP01_DATA and ME_CAMPAIGN_PLAIN", map, point);
         return;
     }
     const auto& chapter = *chapter_for_map(map);

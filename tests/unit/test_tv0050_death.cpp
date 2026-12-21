@@ -20,7 +20,7 @@ namespace {
 Linker* death_packages() {
     static const char* dir = std::getenv("AMR_PACKAGE_DIR");
     if (!dir) {
-        std::puts("    SKIP: TV-0050 requires AMR_PACKAGE_DIR");
+        amrtest::skip("TV-0050 requires AMR_PACKAGE_DIR");
         return nullptr;
     }
     auto& linker = amrtest::suite_fixture<Linker>();

@@ -285,7 +285,7 @@ TEST(checkpoint_tv0029_cooked_controller_and_encounter_filters) {
     const std::string dir = configured ? configured :
         std::string(AMR_SOURCE_DIR) + "/../../packages";
     if (!std::filesystem::exists(dir + "/AliceGame.upk")) {
-        std::puts("    SKIP: checkpoint controller needs the AliceGame packages");
+        amrtest::skip("checkpoint controller needs the AliceGame packages");
         return;
     }
     Linker linker;
@@ -581,7 +581,7 @@ TEST(checkpoint_tv0047_persistent_wonderland_permissions) {
     const std::string packages = configured ? configured :
         std::string(AMR_SOURCE_DIR) + "/../../packages";
     if (!std::filesystem::exists(packages + "/AliceGame.upk")) {
-        std::puts("    SKIP: Wonderland permission checks need the AliceGame packages");
+        amrtest::skip("Wonderland permission checks need the AliceGame packages");
         return;
     }
     Linker linker;

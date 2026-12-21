@@ -39,7 +39,7 @@ bool data_available() {
 
 bool skip_if_no_data() {
     if (data_available()) return false;
-    std::printf("    SKIP: %s is not present\n", kDataDir);
+    amrtest::skip("%s is not present", kDataDir);
     return true;
 }
 
@@ -678,7 +678,7 @@ TEST(kismet_level_loaded_events_reach_the_first_ops) {
                                                "Kynapse",  "AliceGame", "Chapter1_L1_P",
                                                "Chapter1_L1_Doctor_Ins"};
     if (!load_and_link(packages, &lk, &inst)) {
-        std::printf("    SKIP: the nine packages did not link\n");
+        amrtest::skip("the nine packages did not link");
         return;
     }
     Vm vm(lk);
@@ -687,7 +687,7 @@ TEST(kismet_level_loaded_events_reach_the_first_ops) {
     world.register_natives();
     std::string err;
     if (!world.adopt_levels({"Chapter1_L1_P", "Chapter1_L1_Doctor_Ins"}, &err)) {
-        std::printf("    SKIP: %s\n", err.c_str());
+        amrtest::skip("%s", err.c_str());
         return;
     }
     register_engine_actor_natives(vm, world);

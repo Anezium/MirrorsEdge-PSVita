@@ -126,7 +126,7 @@ std::string env_path(const char* key, const std::string& fallback) {
 
 TEST(me_sim_perf_sp00_live_replay) {
     if (!enabled("ME_SIM_PERF_REPLAY")) {
-        std::puts("    SKIP: set ME_SIM_PERF_REPLAY=1 plus ME_DATA_ROOT or ME_SIM_PERF_DATA");
+        amrtest::skip("set ME_SIM_PERF_REPLAY=1 plus ME_DATA_ROOT or ME_SIM_PERF_DATA");
         return;
     }
     const char* root_env = std::getenv("ME_SIM_PERF_DATA");

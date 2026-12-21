@@ -173,7 +173,7 @@ void call_set_active(Vm& vm, Function* fn, Object* self, bool now_active) {
 
 TEST(tv0002_particle_set_active_table) {
     if (!data_available()) {
-        std::printf("    SKIP: %s is not present\n", kDataDir);
+        amrtest::skip("%s is not present", kDataDir);
         return;
     }
     auto& r = amrtest::suite_fixture<TvWorld>();

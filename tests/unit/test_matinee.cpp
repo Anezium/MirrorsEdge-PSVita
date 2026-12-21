@@ -68,7 +68,7 @@ bool data_available() {
 
 bool skip_if_no_data() {
     if (data_available()) return false;
-    std::printf("    SKIP: set AMR_PACKAGE_DIR to unpacked game data (default %s)\n", package_dir());
+    amrtest::skip("set AMR_PACKAGE_DIR to unpacked game data (default %s)", package_dir());
     return true;
 }
 
@@ -497,7 +497,7 @@ TEST(matinee_move_track_carries_dollhouse_brush_into_live_sweeps) {
     const std::string level = "Chapter1_W1_VoT_06_S";
     const char* dir = configured_dir("AMR_W1_FIGHT_PACKAGES");
     if (!dir && !configured_dir("AMR_PACKAGE_DIR") && !has_package(level)) {
-        std::puts("    SKIP: set AMR_W1_FIGHT_PACKAGES to the W1 packages");
+        amrtest::skip("set AMR_W1_FIGHT_PACKAGES to the W1 packages");
         return;
     }
     if (!dir) dir = package_dir();
@@ -1924,7 +1924,7 @@ TEST(me_cinematic_cast_flight_office_and_player) {
             CHECK(mesh.materials.at(3).name == "CH_TKY_Cop_Patrol_Female.MI_Kate_Skin_CSOffice");
             CHECK(mesh.materials.at(3).texture >= 0);
             for (const auto& texture : mesh.textures)
-                CHECK(fs::is_regular_file(root / "scene/characters" / (texture + ".vtex")));
+                CHECK(fs::is_regular_file(fs::path(session.character_directory()) / (texture + ".vtex")));
             if (visible || binding->time() == 0) continue;
             std::vector<AliceDrawVertex> upper(chars.upper.vertices.size()), lower(chars.parts[0].vertices.size());
             std::vector<AliceDrawVertex> vertices(mesh.vertices.size());

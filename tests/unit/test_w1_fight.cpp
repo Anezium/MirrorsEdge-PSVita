@@ -70,7 +70,7 @@ bool data_available() {
 
 bool skip_if_no_data() {
     if (data_available()) return false;
-    std::printf("    SKIP: %s is not present\n", kDataDir);
+    amrtest::skip("%s is not present", kDataDir);
     return true;
 }
 
@@ -2770,7 +2770,7 @@ TEST(w1_tv0026_drop_rows_match_the_vot05_pawn) {
     std::FILE* probe = npc.empty() ? nullptr : std::fopen(npc.c_str(), "rb");
     if (!probe || skip_if_no_data()) {
         if (probe) std::fclose(probe);
-        std::printf("    SKIP: no Chapter1_W1_VoT_05_NPC under AMR_PACKAGE_DIR\n");
+        amrtest::skip("no Chapter1_W1_VoT_05_NPC under AMR_PACKAGE_DIR");
         return;
     }
     std::fclose(probe);
@@ -3529,7 +3529,7 @@ TEST(w1_tv0035_intro_hive_keeps_zero_threshold_and_carries_overflow) {
     const char* dir = std::getenv("AMR_W1_FIGHT_PACKAGES");
     if (!dir) dir = std::getenv("AMR_PACKAGE_DIR");
     if (!dir) {
-        std::puts("    SKIP: VoT_06 level package directory is not configured");
+        amrtest::skip("VoT_06 level package directory is not configured");
         return;
     }
     std::string error;
@@ -4909,7 +4909,7 @@ TEST(w1_tv0030_vot06_weapon_announcement_closes_into_the_pepper_chalkboard) {
     const char* dir = std::getenv("AMR_W1_FIGHT_PACKAGES");
     if (!dir) dir = std::getenv("AMR_PACKAGE_DIR");
     if (!dir) {
-        std::puts("    SKIP: VoT_06 level package directory is not configured");
+        amrtest::skip("VoT_06 level package directory is not configured");
         return;
     }
     std::string error;
@@ -5661,7 +5661,7 @@ TEST(w1_vot05_exit_simple_box_avoids_the_tree_kdop_contact) {
     const char* dir = std::getenv("AMR_W1_FIGHT_PACKAGES");
     if (!dir) dir = std::getenv("AMR_PACKAGE_DIR");
     if (!dir) {
-        std::puts("    SKIP: VoT_05 level package directory is not configured");
+        amrtest::skip("VoT_05 level package directory is not configured");
         return;
     }
     const std::string level_name = "Chapter1_W1_VoT_05";
@@ -5733,7 +5733,7 @@ TEST(w1_vot06_exclusion_brush_supports_npcs_but_not_the_player) {
     const char* dir = std::getenv("AMR_W1_FIGHT_PACKAGES");
     if (!dir) dir = std::getenv("AMR_PACKAGE_DIR");
     if (!dir) {
-        std::puts("    SKIP: VoT_06_NPC level package directory is not configured");
+        amrtest::skip("VoT_06_NPC level package directory is not configured");
         return;
     }
     const std::string level_name = "Chapter1_W1_VoT_06_NPC";
@@ -5872,7 +5872,7 @@ TEST(w1_vot06_ability_actions_apply_the_cooked_pepper_grant_and_aiming) {
     const char* dir = std::getenv("AMR_W1_FIGHT_PACKAGES");
     if (!dir) dir = std::getenv("AMR_PACKAGE_DIR");
     if (!dir) {
-        std::puts("    SKIP: VoT_06 level package directory is not configured");
+        amrtest::skip("VoT_06 level package directory is not configured");
         return;
     }
 
@@ -6867,7 +6867,7 @@ TEST(w1_streamed_sublevel_reads_shared_mesh_from_cooked_retention) {
     const char* dir = std::getenv("AMR_W1_FIGHT_PACKAGES");
     const char* image = std::getenv("AMR_W1_NATIVE_RETENTION");
     if (!dir || !image || !*image) {
-        std::puts("    SKIP: W1 console packages and cooked W1 NRM1 are required");
+        amrtest::skip("W1 console packages and cooked W1 NRM1 are required");
         return;
     }
     const std::string persistent = "Chapter1_W1_P";
@@ -8252,7 +8252,7 @@ TEST(w1_tv0042_cin122_terrain_reaches_the_trigger_below_the_exclusion_brush) {
     const char* dir = std::getenv("AMR_W1_FIGHT_PACKAGES");
     if (!dir) dir = std::getenv("AMR_PACKAGE_DIR");
     if (!dir) {
-        std::puts("    SKIP: VoT_06 level package directory is not configured");
+        amrtest::skip("VoT_06 level package directory is not configured");
         return;
     }
     constexpr char terrain_name[] = "Chapter1_W1_VoT_06";
@@ -9620,7 +9620,7 @@ TEST(w1_tv0052_cooked_super_pad_graph) {
     if (skip_if_no_data()) return;
     const char* dir = std::getenv("AMR_W1_FIGHT_PACKAGES");
     if (!dir || !*dir) {
-        std::puts("    SKIP: AMR_W1_FIGHT_PACKAGES is not set");
+        amrtest::skip("AMR_W1_FIGHT_PACKAGES is not set");
         return;
     }
     Fixture f;
@@ -9808,7 +9808,7 @@ TEST(w1_tv0053_collection_transform_and_collision) {
     if (skip_if_no_data()) return;
     const char* dir = std::getenv("AMR_W1_FIGHT_PACKAGES");
     if (!dir || !*dir) {
-        std::puts("    SKIP: AMR_W1_FIGHT_PACKAGES is not set");
+        amrtest::skip("AMR_W1_FIGHT_PACKAGES is not set");
         return;
     }
     const auto load = [&](const char* suffix) {
@@ -10004,7 +10004,7 @@ TEST(w1_tv0054_component_960_step_sequence) {
     if (skip_if_no_data()) return;
     const char* dir = std::getenv("AMR_W1_FIGHT_PACKAGES");
     if (!dir || !*dir) {
-        std::puts("    SKIP: AMR_W1_FIGHT_PACKAGES is not set");
+        amrtest::skip("AMR_W1_FIGHT_PACKAGES is not set");
         return;
     }
     const auto file = std::string(dir) + "/Chapter1_W1_VoT_04_AL.upk";
@@ -10101,7 +10101,7 @@ TEST(w1_tv0056_tunnel_and_keyhole_bevel) {
     if (skip_if_no_data()) return;
     const char* dir = std::getenv("AMR_W1_FIGHT_PACKAGES");
     if (!dir || !*dir) {
-        std::puts("    SKIP: AMR_W1_FIGHT_PACKAGES is not set");
+        amrtest::skip("AMR_W1_FIGHT_PACKAGES is not set");
         return;
     }
     const auto file = std::string(dir) + "/Chapter1_W1_VoT_04_AL.upk";
@@ -10288,7 +10288,7 @@ TEST(w1_streamed_keyhole_bevel_keeps_cooked_mesh) {
     if (skip_if_no_data()) return;
     const char* dir = std::getenv("AMR_W1_FIGHT_PACKAGES");
     if (!dir || !*dir) {
-        std::puts("    SKIP: AMR_W1_FIGHT_PACKAGES is not set");
+        amrtest::skip("AMR_W1_FIGHT_PACKAGES is not set");
         return;
     }
     Fixture f;
@@ -10313,7 +10313,7 @@ TEST(w1_super_pad_teleport_dispatches_singular_target_to_cooked_handler) {
     if (skip_if_no_data()) return;
     const char* dir = std::getenv("AMR_W1_FIGHT_PACKAGES");
     if (!dir || !*dir) {
-        std::puts("    SKIP: AMR_W1_FIGHT_PACKAGES is not set");
+        amrtest::skip("AMR_W1_FIGHT_PACKAGES is not set");
         return;
     }
     auto level = Package::load_file(std::string(dir) + "/Chapter1_W1_VoT_04_S.upk", nullptr);
@@ -10398,7 +10398,7 @@ struct Tv58Level : Fixture {
     bool load_level(const char* name) {
         const char* dir = std::getenv("AMR_W1_FIGHT_PACKAGES");
         if (!dir || !*dir) {
-            std::puts("    SKIP: AMR_W1_FIGHT_PACKAGES is not set");
+            amrtest::skip("AMR_W1_FIGHT_PACKAGES is not set");
             return false;
         }
         auto p = Package::load_file(std::string(dir) + "/" + name + ".upk", nullptr);
