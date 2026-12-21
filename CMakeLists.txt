@@ -495,6 +495,7 @@ else()
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_balance.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_ledgewalk.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_ladder.cpp)
+  target_sources(amr_unit_tests PRIVATE tests/unit/test_me_pain.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_swing.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_me_sp01.cpp tests/unit/test_me_sp01_kismet_ai.cpp
     tests/unit/test_me_campaign.cpp)

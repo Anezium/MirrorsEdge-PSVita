@@ -1,0 +1,444 @@
+// Contact lifecycle without retail files, then retail script and timer probes.
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <stdexcept>
+#include <string>
+
+#include "core/actor_collision.h"
+#include "core/instance.h"
+#include "core/me_sp01.h"
+#include "core/movement.h"
+#include "core/natives_engine.h"
+#include "core/particle_source.h"
+#include "core/script.h"
+#include "core/props.h"
+#include "synthetic_package.h"
+#include "temp_dir.h"
+#include "test.h"
+
+using namespace amr;
+
+namespace {
+int contacts(Object* actor, Object* other) {
+    auto list = apt::property(actor, "Touching");
+    int count = 0;
+    for (int i = 0; i < list.array().num; ++i)
+        if (list.element(i).object() == other) ++count;
+    return count;
+}
+
+void pair_count(Object* a, Object* b, int expected) {
+    CHECK_EQ(contacts(a, b), expected);
+    CHECK_EQ(contacts(b, a), expected);
+}
+
+int entries, exits, hits;
+
+void touch(Vm& vm, Frame& frame, Object* volume, uint8_t*) {
+    auto* other = vm.get_object(frame);
+    vm.finish(frame);
+    pair_count(volume, other, 1);
+    ++entries;
+    if (vm.world->get_bool(volume, "bPainCausing")) ++hits;
+}
+
+void untouch(Vm& vm, Frame& frame, Object* volume, uint8_t*) {
+    auto* other = vm.get_object(frame);
+    vm.finish(frame);
+    pair_count(volume, other, 0);
+    ++exits;
+}
+
+// Drive the real TouchingActors iterator from a synthetic timer callback.
+// Its body is foreach TouchingActors(Pawn, A) Probe(), using linked ids.
+void timer_pop(Vm& vm, Frame& frame, Object* volume, uint8_t*) {
+    vm.finish(frame);
+    if (!vm.world->get_bool(volume, "bPainCausing")) return;
+    auto* fn = vm.find_function(volume, names().make("TouchingActors"));
+    if (!fn || !vm.native_of(fn)) throw std::runtime_error("missing TouchingActors");
+    auto* out = fn->find_prop(names().make("Actor"));
+    if (!out) throw std::runtime_error("missing TouchingActors output");
+    std::vector<uint8_t> code;
+    auto ref = [&](uint8_t token, Object* field) {
+        code.push_back(token);
+        auto at = code.size();
+        code.resize(at + Linker::kScriptPtrSize);
+        std::memcpy(code.data() + at, &field->id, sizeof field->id);
+    };
+    ref(EX_ObjectConst, vm.linker().find_class("Engine.Pawn"));
+    ref(EX_LocalVariable, out);
+    code.push_back(EX_EndFunctionParms);
+    auto hole = code.size();
+    code.resize(hole + 2);
+    ref(EX_FinalFunction, vm.find_function(volume, names().make("Probe")));
+    code.push_back(EX_EndFunctionParms);
+    code.push_back(EX_IteratorNext);
+    const auto end = uint16_t(code.size());
+    std::memcpy(code.data() + hole, &end, sizeof end);
+    code.push_back(EX_IteratorPop);
+    std::vector<uint8_t> locals(fn->props_size);
+    Frame iterator{};
+    iterator.node = fn;
+    iterator.object = volume;
+    iterator.code = code.data();
+    iterator.code_size = int32_t(code.size());
+    iterator.locals = locals.data();
+    vm.native_of(fn)(vm, iterator, volume, nullptr);
+}
+
+void synthetic(TouchBroadphaseMode mode) {
+    amrtest::Pkg e, level;
+    auto vec = e.add_struct("Vector", {e.floatp, e.floatp, e.floatp});
+    auto inner = e.add_prop(0, "TouchingInner", e.objp);
+    auto actor = e.add_class("Actor", e.imp("Core", "Class", "Object"), {
+        {"Location", e.structp, 0, vec}, {"CollisionRadius", e.floatp}, {"CollisionHeight", e.floatp},
+        {"Touching", e.arrp, 0, inner}, {"bCollideActors", e.boolp}, {"PhysicsVolume", e.objp},
+        {"bDeleteMe", e.boolp}}, {
+        {"TouchingActors", {{"BaseClass", e.classp, CPF_Parm},
+                            {"Actor", e.objp, CPF_Parm | CPF_OutParm}}}});
+    auto timer_data = e.new_export(e.struct_cls, actor, "TimerData");
+    e.write_struct(timer_data, {e.add_prop(timer_data, "bLoop", e.boolp),
+        e.add_prop(timer_data, "FuncName", e.namep), e.add_prop(timer_data, "Rate", e.floatp),
+        e.add_prop(timer_data, "Count", e.floatp), e.add_prop(timer_data, "TimerObj", e.objp)});
+    auto timer_inner = e.add_prop(0, "TimerInner", e.structp, 0, timer_data);
+    e.append_field(actor, e.add_prop(actor, "Timers", e.arrp, 0, timer_inner));
+    e.add_class("VolumeTimer", actor, {}, {});
+    e.add_class("Pawn", actor, {}, {});
+    e.add_class("WorldInfo", actor, {}, {});
+    auto base = e.add_class("Volume", actor, {}, {});
+    e.add_class("ScriptVolume", base, {}, {{"Touch", {{"Other", e.objp, CPF_Parm}}}});
+    e.add_class("PhysicsVolume", base, {{"bPainCausing", e.boolp}, {"bPhysicsOnContact", e.boolp}},
+        {{"Touch", {{"Other", e.objp, CPF_Parm}}}, {"UnTouch", {{"Other", e.objp, CPF_Parm}}},
+         {"TimerPop", {}}, {"Probe", {}}});
+    level.add_actor_export(level.imp("Engine", "Class", "WorldInfo"), "WorldInfo_0");
+    level.add_actor_export(level.imp("Engine", "Class", "VolumeTimer"), "Clock");
+    level.add_actor_export(level.imp("Engine", "Class", "Pawn"), "Player");
+    level.add_actor_export(level.imp("Engine", "Class", "PhysicsVolume"), "Fence");
+    level.add_actor_export(level.imp("Engine", "Class", "ScriptVolume"), "ScriptOnly");
+    Linker lk;
+    lk.add_package(Package::load("Engine", e.b.build(), nullptr));
+    lk.add_package(Package::load("Chapter1_L1_P", level.b.build(), nullptr));
+    lk.link();
+    InstanceStats stats;
+    instantiate_all(lk, &stats);
+    Vm vm(lk);
+    World w(lk, vm);
+    vm.register_core_natives();
+    w.register_natives();
+    register_engine_actor_natives(vm, w);
+    CHECK(vm.register_native("Engine.PhysicsVolume.Probe", [](Vm& v, Frame& f, Object*, uint8_t*) {
+        v.finish(f);
+        ++hits;
+    }));
+    CHECK(vm.register_native("Engine.PhysicsVolume.Touch", touch));
+    CHECK(vm.register_native("Engine.ScriptVolume.Touch", touch));
+    CHECK(vm.register_native("Engine.PhysicsVolume.UnTouch", untouch));
+    CHECK(vm.register_native("Engine.PhysicsVolume.TimerPop", timer_pop));
+    std::string error;
+    if (!w.adopt_levels({"Chapter1_L1_P"}, &error)) throw std::runtime_error(error);
+    actor_collision_reset();
+    actor_collision_bind(lk);
+    w.configure_touch_broadphase(mode);
+    auto* pawn = lk.find("Chapter1_L1_P.Player");
+    auto* vol = lk.find("Chapter1_L1_P.Fence");
+    if (!pawn || !vol) throw std::runtime_error("missing synthetic contact actors");
+    for (auto* a : {pawn, vol}) {
+        w.set_float(a, "CollisionRadius", 10);
+        w.set_float(a, "CollisionHeight", 20);
+        w.set_bool(a, "bCollideActors", true);
+    }
+    entries = exits = hits = 0;
+    auto tick = [&] { tick_actor_collision(w, pawn); };
+    auto* timer = lk.find("Chapter1_L1_P.Clock");
+    w.set_timer(timer, 1.f, true, names().make("TimerPop"), vol);
+    CHECK(w.tick(.125f));
+    auto pop = [&] { for (int i = 0; i < 8; ++i) CHECK(w.tick(.125f)); };
+    tick();
+    pair_count(pawn, vol, 1);
+    pop();
+    CHECK_EQ(hits, 0);
+    w.set_bool(vol, "bPainCausing", true);
+    tick();
+    pop();
+    pop();
+    CHECK_EQ(entries, 1);
+    CHECK_EQ(hits, 2);
+    w.set_bool(vol, "bPainCausing", false);
+    tick();
+    pop();
+    CHECK_EQ(hits, 2);
+    w.set_bool(vol, "bCollideActors", false);
+    tick();
+    pair_count(pawn, vol, 0);
+    CHECK_EQ(exits, 1);
+    w.set_bool(vol, "bCollideActors", true);
+    w.set_bool(vol, "bPainCausing", true);
+    tick();
+    actor_refresh_destination_touches(w, pawn);
+    actor_refresh_destination_touches(w, vol);
+    tick();
+    CHECK_EQ(entries, 2);
+    CHECK_EQ(hits, 3);
+    const auto saved = actor_contacts(w, pawn);
+    actor_collision_reset();
+    pair_count(pawn, vol, 0);
+    actor_collision_bind(lk);
+    restore_actor_contacts(w, pawn, saved);
+    tick();
+    pair_count(pawn, vol, 1);
+    CHECK_EQ(entries, 2);
+    w.set_vec(pawn, "Location", {50, 0, 0});
+    tick();
+    pop();
+    CHECK_EQ(hits, 3);
+    CHECK_EQ(exits, 2);
+    w.set_vec(pawn, "Location", {});
+    actor_refresh_destination_touches(w, pawn);
+    tick();
+    CHECK_EQ(entries, 3);
+    actor_collision_remove(w, {vol});
+    pair_count(pawn, vol, 0);
+    pop();
+    CHECK_EQ(hits, 4);
+    CHECK_EQ(exits, 3);
+    CHECK(actor_contacts(w, pawn).volumes.empty());
+    tick();
+    pair_count(pawn, vol, 1);
+    actor_clear_collision_touches(w, pawn);
+    w.set_bool(pawn, "bCollideActors", false);
+    tick();
+    pair_count(pawn, vol, 0);
+    CHECK_EQ(exits, 4);
+    w.set_bool(pawn, "bCollideActors", true);
+    tick();
+    pair_count(pawn, vol, 1);
+    actor_collision_forget_objects({pawn});
+    pair_count(pawn, vol, 0);
+    CHECK(actor_contacts(w, pawn).volumes.empty());
+
+    // A non-physics subclass can implement its own Touch without being a trigger.
+    auto* scripted = lk.find("Chapter1_L1_P.ScriptOnly");
+    w.set_bool(vol, "bCollideActors", false);
+    w.set_float(scripted, "CollisionRadius", 10);
+    w.set_float(scripted, "CollisionHeight", 20);
+    actor_refresh_collision_components(scripted);
+    w.set_bool(scripted, "bCollideActors", true);
+    const int before = entries;
+    tick();
+    tick();
+    pair_count(pawn, scripted, 1);
+    CHECK_EQ(entries, before + 1);
+    CHECK(w.event_errors().empty());
+}
+
+Object* placed(World& w, const char* level, int id) {
+    for (auto* a : w.actors())
+        if (a && a->package && a->package->name() == level && a->export_index + 1 == id) return a;
+    throw std::runtime_error(std::string(level) + " missing actor #" + std::to_string(id));
+}
+
+int hp(Object* pawn) {
+    return apt::property(pawn, "Health").as<int32_t>(PropKind::Int);
+}
+
+enum class Approach { Audit, Jump, Hold };
+
+std::vector<int> flight(const std::string& data, const std::string& stage, int hz,
+                        TouchBroadphaseMode mode, Approach approach) {
+    const auto root = stage + "/E0";
+    const auto& levels = campaign::chapter_for_map("Escape_p")->zones.front();
+    amrtest::TempDir cache("me-pain-XXXXXX");
+    std::filesystem::create_directory_symlink(std::filesystem::absolute(root + "/collision"), cache.path + "/zone0");
+    MeRuntime runtime;
+    sp01::boot(runtime, data, root + "/plain", levels, "FRA");
+    sp01::Session session(runtime);
+    session.prepare(levels, cache.path);
+    auto& w = session.scene.world;
+    w.configure_touch_broadphase(mode);
+    const auto game = session.start();
+    auto* pawn = game.pawn;
+    if (!pawn) throw std::runtime_error(game.error);
+    auto* fence = placed(w, "Escape_Intro", 8253);
+    auto* weak = placed(w, "Escape_Intro", 8254);
+    auto* ladder = placed(w, "Escape_Intro", 12037);
+    PadSample pad{};
+    pad.dt = 1.f / hz;
+    for (int i = 0; i < 75 * hz / 30; ++i) CHECK(session.tick(pad));
+    const Vec3 start{14125, -3770, 11552};
+    w.set_vec(pawn, "Location", start);
+    w.set_rot(pawn, "Rotation", {0, 32768, 0});
+    w.set_rot(pawn, "DesiredRotation", {0, 32768, 0});
+    w.set_rot(game.player_controller, "Rotation", {0, 32768, 0});
+    CHECK(place_pawn_on_floor(w, pawn));
+    CHECK_EQ(hp(pawn), 100);
+    auto* timer = w.get_object(fence, "PainTimer");
+    if (!timer) throw std::runtime_error("missing PhysicsVolume.PainTimer");
+    CHECK_NEAR(w.timer_rate(timer, names().make("Timer"), timer), 1, .001);
+    std::vector<int> trace;
+    if (approach == Approach::Hold) {
+        // Pin the pawn through knockback. The looping timer is already
+        // phased by PostBeginPlay and is not restarted on contact.
+        auto move = [&](Vec3 pos) {
+            w.set_vec(pawn, "Location", pos);
+            w.set_vec(pawn, "Velocity", {});
+            tick_actor_collision(w, pawn);
+        };
+        auto center = actor_shape(w, fence).location;
+        move(center);
+        pair_count(pawn, fence, 1);
+        CHECK_EQ(hp(pawn), 75);
+        actor_refresh_destination_touches(w, pawn);
+        tick_actor_collision(w, pawn);
+        CHECK_EQ(hp(pawn), 75);
+        int repeats = 0;
+        int previous = 75;
+        int last = -1;
+        for (int i = 0; i < 2 * hz; ++i) {
+            w.set_vec(pawn, "Location", center);
+            w.set_vec(pawn, "Velocity", {});
+            CHECK(session.tick(pad));
+            pair_count(pawn, fence, 1);
+            if (hp(pawn) != previous) {
+                CHECK(w.timer_count(timer, names().make("Timer"), timer) <= pad.dt + .001f);
+                CHECK_EQ(hp(pawn), previous - 25);
+                if (last >= 0) CHECK(std::abs(i - last - hz) <= 1);
+                last = i;
+                previous = hp(pawn);
+                ++repeats;
+            }
+        }
+        CHECK_EQ(repeats, 2);
+        move(start);
+        pair_count(pawn, fence, 0);
+        for (int i = 0; i < hz + 1; ++i) CHECK(session.tick(pad));
+        CHECK_EQ(hp(pawn), 25);
+        move(actor_shape(w, weak).location);
+        pair_count(pawn, weak, 1);
+        CHECK_EQ(hp(pawn), 10);
+        move(actor_shape(w, ladder).location);
+        pair_count(pawn, weak, 0);
+        pair_count(pawn, ladder, 1);
+        CHECK_EQ(hp(pawn), 10);
+        CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
+        return trace;
+    }
+    pad.ly = 0;
+    int first = -1, entries_seen = 0;
+    bool inside = false, jumped = false;
+    const int jump = approach == Approach::Jump ? 14 : 42;
+    for (int i = 0; i < 75 * hz / 30; ++i) {
+        const int frame = i * 30 / hz;
+        pad.buttons = frame >= jump && frame < jump + 14 ? MeL1 : 0;
+        CHECK(session.tick(pad));
+        jumped |= w.get_byte(pawn, "MovementState") == 2;
+        const bool touching = contacts(fence, pawn) != 0;
+        pair_count(pawn, fence, touching ? 1 : 0);
+        if (touching && !inside) {
+            ++entries_seen;
+            if (!trace.empty()) CHECK_EQ(hp(pawn), trace.back() / 2 - 25);
+        }
+        inside = touching;
+        trace.push_back(2 * hp(pawn) + int(touching));
+        if (first < 0 && touching) {
+            first = i;
+            CHECK_EQ(hp(pawn), 75);
+            CHECK_NEAR(w.get_float(pawn, "TaserDamageLevel"), 25, .001);
+            CHECK_NEAR(w.get_vec(pawn, "Velocity").z, 60, .001);
+        }
+    }
+    CHECK(first >= 0);
+    if (approach == Approach::Audit) CHECK(entries_seen >= 2);
+    if (approach == Approach::Jump || hz == 30) CHECK(jumped);
+    CHECK(w.event_errors().empty());
+    CHECK(runtime.vm->missing_natives().empty());
+    return trace;
+}
+
+void edge(const std::string& data, const std::string& root, bool pt2) {
+    auto levels = sp01::read_levels(root + (pt2 ? "/zone2.levels" : "/zone0.levels"));
+    amrtest::TempDir cache("me-wire-XXXXXX");
+    std::filesystem::create_directory(cache.path + "/zone0");
+    for (auto zone : {"/zone0", "/zone2"})
+        for (const auto& file : std::filesystem::directory_iterator(root + zone)) {
+            auto path = std::filesystem::path(cache.path) / "zone0" / file.path().filename();
+            if (!std::filesystem::exists(path))
+                std::filesystem::create_symlink(std::filesystem::absolute(file.path()), path);
+        }
+    MeRuntime runtime;
+    sp01::boot(runtime, data, root + "/plain", levels, "FRA");
+    sp01::Session session(runtime);
+    session.prepare(levels, cache.path);
+    auto& w = session.scene.world;
+    auto game = session.start();
+    Object* pawn = game.pawn;
+    if (!pawn) throw std::runtime_error(game.error);
+    PadSample pad{};
+    pad.dt = 1.f / 30;
+    for (int i = 0; i < 30; ++i) CHECK(session.tick(pad));
+    const auto checkpoint = session.active_checkpoint();
+    auto* wire = pt2 ? placed(w, "Edge_Pt2", 10223) : placed(w, "Edge_Pt1", 8677);
+    CHECK(wire->is_a(w.linker().find_class("TdGame.TdBarbedWireVolume")));
+    CHECK(w.get_bool(wire, "bPainCausing"));
+    CHECK_EQ(hp(pawn), 100);
+    if (pt2) {
+        auto* diagonal = placed(w, "Edge_Pt2", 10224);
+        // Empty corner of the diagonal brush's enclosing box.
+        const auto bounds = actor_shape(w, diagonal);
+        auto corner = bounds.location;
+        corner.x -= 90;
+        corner.y += 90;
+        w.set_vec(pawn, "Location", corner);
+        CHECK(shapes_overlap(bounds, actor_shape(w, pawn)));
+        CHECK(!volume_encompasses(w, diagonal, pawn));
+        CHECK(!volume_encompasses(w, wire, pawn));
+        actor_refresh_destination_touches(w, pawn);
+        tick_actor_collision(w, pawn);
+        pair_count(pawn, diagonal, 0);
+        CHECK_EQ(hp(pawn), 100);
+    }
+    auto pos = actor_shape(w, wire).location;
+    pos.y += 55;
+    w.set_vec(pawn, "Location", pos);
+    tick_actor_collision(w, pawn);
+    pair_count(pawn, wire, 1);
+    CHECK_EQ(hp(pawn), 65);
+    CHECK_EQ(w.get_byte(pawn, "MovementState"), 35);
+    auto* stumble = apt::property(pawn, "Moves").element(35).object();
+    const auto momentum = w.get_vec(stumble, "damageMomentum");
+    CHECK_NEAR(momentum.x, 0, .001);
+    CHECK_NEAR(momentum.y, .707107, .001);
+    CHECK_NEAR(momentum.z, -.707107, .001);
+    CHECK(session.active_checkpoint() == checkpoint);
+    actor_refresh_destination_touches(w, pawn);
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(hp(pawn), 65);
+    CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
+}
+} // namespace
+
+TEST(test_me_pain_synthetic) {
+    for (auto mode : {TouchBroadphaseMode::Off, TouchBroadphaseMode::Check}) synthetic(mode);
+}
+
+TEST(test_me_pain_flight) {
+    const auto* data = std::getenv("ME_SP01_DATA");
+    const auto* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) return;
+    for (int hz : {30, 60}) {
+        auto indexed = flight(data, stage, hz, TouchBroadphaseMode::On, Approach::Audit);
+        CHECK(indexed == flight(data, stage, hz, TouchBroadphaseMode::Off, Approach::Audit));
+        // At 60 Hz the audit approach can kill the pawn on re-entry before
+        // frame 42. Also jump before first contact to exercise airborne shock.
+        if (hz == 60) flight(data, stage, hz, TouchBroadphaseMode::On, Approach::Jump);
+        flight(data, stage, hz, TouchBroadphaseMode::On, Approach::Hold);
+    }
+}
+
+TEST(test_me_pain_edge) {
+    const auto* data = std::getenv("ME_SP01_DATA");
+    const auto* stage = std::getenv("ME_SP01_STAGE");
+    if (data && stage) for (bool pt2 : {false, true}) edge(data, stage, pt2);
+}
