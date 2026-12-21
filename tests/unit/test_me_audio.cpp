@@ -22,6 +22,8 @@
 #include "core/particle_source.h"
 #include "core/props.h"
 #include "core/world.h"
+#include "vita/me_sp01_vita.h"
+#include "vita/scene_file.h"
 #include "test.h"
 
 using namespace amr;
@@ -840,6 +842,75 @@ TEST(me_audio_sp01_rooftop_uses_resident_waves_after_intro) {
         }
         CHECK_EQ(audio->stats().errors, 0);
     }
+}
+
+TEST(me_audio_sp01_rooftop_registers_foley_without_inline_wave_reads) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_SP01_STAGE");
+    if (!data || !stage) {
+        std::puts("    SKIP: SP01 packages and stage unset");
+        return;
+    }
+    vita::Sp01VitaSession session;
+    vita::Sp01VitaOptions options;
+    options.root = data;
+    options.stage = stage;
+    options.language = "FRA";
+    std::string why;
+    if (!session.boot(options, why) || !session.start(why) || !session.advance_to_playable_start(why) ||
+        !session.resume_checkpoint("Rooftop_Action", why)) throw std::runtime_error(why);
+    constexpr auto zone = vita::Sp01RenderZone::Zone2;
+    vita::SceneData scene;
+    if (!vita::load_scene_file(session.zone_scene_path(zone), &scene, &why) ||
+        !session.commit_zone_swap(zone, SceneBindingPlan(scene.bindings), why))
+        throw std::runtime_error(why);
+    auto* audio = audio_instance(*session.runtime().vm);
+    CHECK(audio && audio->ready());
+    if (!audio || !audio->ready()) return;
+    CHECK(!audio->needs_kismet_poll());
+    CHECK(audio->stats().output_threaded);
+    CHECK_EQ(audio->stats().requests, 0);
+    CHECK_EQ(audio->stats().bank_fallback_reads, 0);
+    CHECK_EQ(audio->mixer().stats().encoded_bytes, 0u);
+    const size_t reserved = audio->mixer().encoded_bytes();
+    CHECK(reserved > 0 && reserved <= AudioPrefetch::kMaxBankWarm);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!audio->mixer().prefetch_finished() && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    CHECK(audio->mixer().prefetch_finished());
+    CHECK_EQ(audio->mixer().encoded_bytes(), reserved);
+
+    // Play immediately from the completed plan, then check every remaining
+    // random variant of the same cues without relying on the RNG sequence.
+    const char* labels[] = {
+        "TdGame.A_Character_Female_01.Body.Roll",
+        "TdGame.A_Material_Footstep.Concrete._02_Female_FootStepWalk",
+        "TdGame.A_Character_Effects.Movement.Vault",
+        "TdGame.A_Character_Female_01.Breath_Medium.Breath_Medium_Short_In",
+        "TdGame.A_Character_Female_01.Breath_Medium.Breath_Medium_Short_Out",
+        "TdGame.A_Character_Female_01.Cloth.Run",
+    };
+    std::set<std::string> started;
+    audio->set_voice_observer([&](const AudioMixer::Event& e) {
+        if (e.kind == AudioMixer::Event::Kind::Start && e.volume > 0) started.insert(e.cue);
+    });
+    audio->set_capture(true);
+    for (const char* label : labels) CHECK(audio->play_director_cue(audio->find_cue(label), 1.f, 1.f));
+    audio->tick(1.f / 30);
+    audio->flush_output();
+    audio->set_voice_observer({});
+    const auto& pcm = audio->mixer().captured();
+    CHECK(std::any_of(pcm.begin(), pcm.end(), [](int16_t sample) { return sample != 0; }));
+    for (const char* label : labels) {
+        CHECK(started.count(label));
+        CHECK(audio->preload_cue(audio->find_cue(label)));
+    }
+    CHECK_EQ(audio->stats().bank_fallback_reads, 0);
+    CHECK_EQ(audio->mixer().encoded_bytes(), reserved);
+    CHECK_EQ(audio->mixer().stats().voice_steals, 0);
+    CHECK_EQ(audio->stats().errors, 0);
+    CHECK(!audio->stats().output_failed);
+    CHECK_EQ(session.audio().stats().output.underruns, 0u);
 }
 
 TEST(me_audio_vap_roundtrip_lazy_preload_and_loose_fallback) {
