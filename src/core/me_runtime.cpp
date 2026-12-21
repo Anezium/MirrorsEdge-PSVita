@@ -1,57 +1,187 @@
 #include "me_runtime.h"
 #include "me_post.h"
-#include "props.h"
+#include "actor_collision.h"
+#include "particle_source.h"
+#include "world.h"
 
 #include <chrono>
 #include <cmath>
 #include <cstring>
 
 namespace amr {
-bool read_me_post(Linker& linker, const std::string& level, MePost& out, std::string& error) {
-    auto fail = [&](const char* field) {
-        error = level + ": invalid WorldInfo." + field;
-        return false;
+namespace {
+bool read_settings(apt::Value data, apt::Value modifier, MePostSettings& out) {
+    auto scalar = [&](const char* name) {
+        return data.field(name).as<float>(PropKind::Float) +
+               modifier.field(name).as<float>(PropKind::Float);
     };
+    out.low = scalar("Scene_ExposureLow");
+    out.high = scalar("Scene_ExposureHigh");
+    out.speed_up = scalar("Scene_ExposureSpeedUp");
+    out.speed_down = scalar("Scene_ExposureSpeedDown");
+    out.manual = scalar("Scene_ExposureManual");
+    out.duration = scalar("Scene_InterpolationDuration");
+    out.desaturation = scalar("Scene_Desaturation");
+    auto vector = [&](const char* name, float (&dst)[3]) {
+        using RGB = std::array<float, 3>;
+        auto v = data.field(name).as<RGB>(PropKind::Struct);
+        auto m = modifier.field(name).as<RGB>(PropKind::Struct);
+        for (int k = 0; k < 3; ++k) dst[k] = v[k] + m[k];
+    };
+    vector("Scene_HighLights", out.highlights);
+    vector("Scene_MidTones", out.midtones);
+    vector("Scene_Shadows", out.shadows);
+    auto curves = data.field("Curves");
+    auto coefficients = [&](const char* name, auto& dst) {
+        auto field = curves.field(name);
+        const auto* p = field.property;
+        if (!p || !field.data || p->pk != PropKind::Struct ||
+            p->array_dim != MePost::segments + 1 || p->elem_size != sizeof dst[0]) return false;
+        std::memcpy(dst, field.data, sizeof dst);
+        return true;
+    };
+    return coefficients("Ms", out.slope) && coefficients("Bs", out.intercept) && out.valid();
+}
+} // namespace
+
+bool MePostSettings::valid() const {
+    if (!(low > 0 && low <= 64 && high > 0 && high <= 64 && manual > 0 && manual <= 64 &&
+          duration >= 0 && std::isfinite(duration) && desaturation >= 0 && desaturation <= 1 &&
+          std::isfinite(speed_up) && speed_up >= 0 && std::isfinite(speed_down) && speed_down >= 0))
+        return false;
+    for (int k = 0; k < 3; ++k) {
+        if (!(highlights[k] >= .0001f && highlights[k] <= 64 && midtones[k] > 0 &&
+              midtones[k] <= 64 && std::abs(shadows[k]) <= 64)) return false;
+        for (int i = 0; i <= segments; ++i)
+            if (!(std::abs(slope[i][k]) <= 65504 && std::abs(intercept[i][k]) <= 65504)) return false;
+    }
+    return true;
+}
+
+bool read_me_post(Linker& linker, const std::string& level, MePost& out, std::string& error) {
     for (size_t i = 0; i < linker.packages().size(); ++i) {
         const auto& pkg = *linker.packages()[i];
         if (pkg.name() != level || !pkg.summary().is_me()) continue;
         for (const auto* obj : linker.package_exports(i)) {
             if (!obj || !obj->props || !obj->cls || obj->cls->name != names().make("WorldInfo"))
                 continue;
-            const auto* settings = obj->cls->find_prop(names().make("DefaultPostProcessSettings"));
-            auto* type = settings && settings->pk == PropKind::Struct ? prop_struct_type(settings) : nullptr;
-            if (!type) return fail("DefaultPostProcessSettings");
-            const auto* data = obj->props + settings->offset;
             MePost post;
-            auto scalar = [&](const char* name, float& value) {
-                const auto* p = type->find_prop(names().make(name));
-                if (!p || p->pk != PropKind::Float || p->elem_size != 4) return false;
-                std::memcpy(&value, data + p->offset, sizeof value);
-                return std::isfinite(value) && value > 0;
-            };
-            if (!scalar("Scene_ExposureLow", post.low) || !scalar("Scene_ExposureHigh", post.high) ||
-                post.low > post.high) return fail("Scene_ExposureLow/High");
-            const auto* curves = type->find_prop(names().make("Curves"));
-            auto* curve = curves && curves->pk == PropKind::Struct ? prop_struct_type(curves) : nullptr;
-            if (!curve) return fail("Curves");
-            auto coefficients = [&](const char* name, auto& dst) {
-                const auto* p = curve->find_prop(names().make(name));
-                if (!p || p->pk != PropKind::Struct || p->array_dim != MePost::segments + 1 ||
-                    p->elem_size != sizeof dst[0]) return false;
-                std::memcpy(dst, data + curves->offset + p->offset, sizeof dst);
-                for (const auto& row : dst)
-                    for (float c : row) if (!std::isfinite(c)) return false;
-                return true;
-            };
-            if (!coefficients("Ms", post.slope)) return fail("Curves.Ms");
-            if (!coefficients("Bs", post.intercept)) return fail("Curves.Bs");
+            if (!read_settings(apt::property(obj, "DefaultPostProcessSettings"),
+                               apt::property(obj, "DefaultPostProcessSettingsModifierPC"), post)) {
+                error = level + ": invalid WorldInfo.DefaultPostProcessSettings";
+                return false;
+            }
             out = post;
             return true;
         }
     }
-    return fail("missing");
+    error = level + ": missing WorldInfo";
+    return false;
 }
 
+bool read_me_post(MeRuntime::MapLinker& linker, const std::string& level, MePost& out, std::string& error) {
+    if (!read_me_post(static_cast<Linker&>(linker), level, out, error)) return false;
+    out.vm = linker.owner.vm.get();
+    return true;
+}
+
+void MePostVolumeEvaluator::reset(const MePost& post) {
+    *this = MePostVolumeEvaluator{};
+    if (post.valid()) world_ = post;
+    else for (auto& row : world_.slope) std::fill_n(row, 3, 1.f);
+    current_ = world_;
+    const float initial = current_.bound(1.f);
+    gain_ = initial * initial * current_.manual;
+}
+
+void MePostVolumeEvaluator::update_camera(float x, float y, float z, float dt, float luminance) {
+    World* w = world_.vm ? world_.vm->world : nullptr;
+    Object* best = nullptr;
+    MePostSettings target;
+    float priority = 0;
+    if (w && std::isfinite(x) && std::isfinite(y) && std::isfinite(z)) {
+        // Registration order breaks ties (GOG 41238 00E76CA3..00E76CFD).
+        // Never follow an actor from a previous streaming generation.
+        if (generation_ != w->generation() || revision_ != w->actor_list_revision()) {
+            generation_ = w->generation();
+            revision_ = w->actor_list_revision();
+            count_ = 0;
+            for (auto* a : w->actors()) {
+                if (apt::is_a(a, "PostProcessVolume") && count_ < actors_.size())
+                    actors_[count_++] = a;
+            }
+        }
+        // 00C15F1A..00C15F60 checks bEnabled and Encompasses(view origin).
+        for (size_t i = 0; i < count_; ++i) {
+            Object* a = actors_[i];
+            if (!w->actor_render_visible(a) || !w->get_bool(a, "bEnabled")) continue;
+            const float p = w->get_float(a, "Priority");
+            if (!std::isfinite(p) || (best && p <= priority) ||
+                !volume_contains_point(*w, a, {x,y,z})) continue;
+            MePostSettings candidate;
+            if (!read_settings(apt::property(a, "Settings"),
+                               apt::property(a, "PostProcessSettingsModifierPC"), candidate)) continue;
+            best = a;
+            priority = p;
+            target = candidate;
+        }
+    }
+    advance(best ? target : static_cast<const MePostSettings&>(world_), best, dt, luminance);
+}
+
+void MePostVolumeEvaluator::update(const MePostVolume* volumes, size_t count, float dt, float luminance) {
+    const MePostVolume* best = nullptr;
+    for (size_t i = 0; i < count; ++i) {
+        const auto& v = volumes[i];
+        if (v.enabled && v.inside && std::isfinite(v.priority) && (!best || v.priority > best->priority)
+            && v.settings && v.settings->valid()) best = &v;
+    }
+    advance(best ? *best->settings : static_cast<const MePostSettings&>(world_), best, dt, luminance);
+}
+
+void MePostVolumeEvaluator::advance(const MePostSettings& target, const void* key,
+                                    float dt, float luminance) {
+    if (!(dt >= 0 && std::isfinite(dt))) dt = 0;
+    // 00B3E901..00B3EDC8. The first delta counts, but the transition
+    // starts at *this* real time. Reversals resume from the blended state.
+    const bool changed = key != selected_;
+    selected_ = key;
+    if (changed) elapsed_ = 0;
+    const float remaining = target.duration - elapsed_;
+    if (!changed) elapsed_ += dt;
+    auto& s = current_;
+    if (remaining <= dt) s = target;
+    else {
+        const float alpha = dt / remaining;
+        auto mix = [alpha](float& a, float b) { a += (b-a)*alpha; };
+        mix(s.low, target.low);
+        mix(s.high, target.high);
+        mix(s.speed_up, target.speed_up);
+        mix(s.speed_down, target.speed_down);
+        mix(s.manual, target.manual);
+        mix(s.desaturation, target.desaturation);
+        s.duration = target.duration;
+        for (int k = 0; k < 3; ++k) {
+            mix(s.highlights[k], target.highlights[k]);
+            mix(s.midtones[k], target.midtones[k]);
+            mix(s.shadows[k], target.shadows[k]);
+            for (int i = 0; i <= s.segments; ++i) {
+                mix(s.slope[i][k], target.slope[i][k]);
+                mix(s.intercept[i][k], target.intercept[i][k]);
+            }
+        }
+    }
+
+    // FTdToneMapExposurePixelShader and CPU twin 012D0780..012D092C.
+    // Store gain directly (PC feedback texture stores gain / 64).
+    if (!std::isfinite(luminance)) luminance = .25f;
+    const float goal = s.bound(std::sqrt(.25f / std::clamp(luminance, 1.e-7f, 5000.f)));
+    const float prev = s.bound(std::sqrt(gain_));
+    const float delta = goal - prev;
+    const float speed = delta > 0 ? std::min(s.speed_up, 2.5f) : std::min(s.speed_down, 3.f);
+    const float next = s.bound(prev + delta * std::abs(delta) * std::min(dt * speed, 1.f));
+    gain_ = next * next * s.manual;
+}
 
 bool MeRuntime::boot(const std::string& root, const std::string& language, const Log& log, Use use) {
     using std::to_string;

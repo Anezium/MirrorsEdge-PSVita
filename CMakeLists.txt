@@ -753,6 +753,8 @@ else()
     target_link_options(test_me_captions PRIVATE -Wl,--wrap=_Znwm -Wl,--wrap=_Znam)
   endif()
   add_test(NAME me_captions COMMAND test_me_captions)
+  target_sources(amr_unit_tests PRIVATE tests/unit/test_me_transfer.cpp)
+  add_test(NAME test_me_transfer COMMAND amr_unit_tests me_transfer_)
   add_test(NAME unit COMMAND amr_unit_tests)
   # Real APT1 images and packages: set AMR_PARTICLE_DATA_DIR, AMR_PARTICLE_IMAGE_DIR
   # and AMR_PARTICLE_MANIFEST; the case prints SKIP without them.

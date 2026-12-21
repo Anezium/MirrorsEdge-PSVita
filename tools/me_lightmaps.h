@@ -14,6 +14,7 @@
 #include "core/package.h"
 #include "core/texture.h"
 #include "vita/scene_file.h"
+#include "vita/pc_post_math.h"
 
 namespace amr::me {
 
@@ -22,19 +23,32 @@ inline std::string asset_name(const Object* obj) {
     return obj->package->name() + "-" + std::to_string(obj->export_index + 1) + ".vtex";
 }
 
+// GOG SM3 cache 0x00b0cbf0 (linear texture planes), 0x00e9c795
+// (packed vertex FColors). The scales are per plane and per channel.
+// A flat normal has squared basis weights 1/3, irrespective of storage.
+inline float directional_light(const uint8_t samples[3], const float scales[][3],
+                               int channel, bool vertex, float emission) {
+    float sum = 0;
+    for (int p = 0; p < 3; ++p) {
+        const float u = samples[p] / 255.f;
+        const float linear = vertex ? std::pow(std::max(.0001f, u), 2.2f) : u;
+        sum += linear * scales[p][channel];
+    }
+    const float result = sum / 3.f + emission;
+    if (!std::isfinite(result) || result < 0) throw std::runtime_error("invalid directional lighting");
+    return result;
+}
+
 inline void vertex_light(vita::SceneVertex& v, const MeLightMap& lm, size_t index, float emission = 0.f) {
-    // SM3 FDirectionalVertexLightMapPolicy expands three packed FColors with
-    // pow(x, 2.2). tex_vc_v/tex_f multiply in display space, so encode the
-    // flat-normal contribution back to that space, retaining HDR headroom.
+    // tex_vc_v expands this encoding for dynamic emission. Keep the exponent
+    // fixed even if the user changes the final display gamma.
+    const auto& packed = lm.directional.at(index);
     uint16_t color[4] = {0, 0, 0, float_to_half(1.f)};
     for (int c = 0; c < 3; ++c) {
-        float linear = 0;
-        for (int p = 0; p < 3; ++p) {
-            const unsigned value = (lm.directional.at(index)[p] >> (8 * (2 - c))) & 255;
-            linear += std::pow(std::max(0.0001f, value / 255.f), 2.2f) * lm.scales[p][c];
-        }
-        if (!std::isfinite(linear) || linear < 0) throw std::runtime_error("invalid vertex lighting");
-        color[c] = float_to_half(std::pow(linear / 3.f + emission, 1.f / 2.2f));
+        uint8_t samples[3];
+        for (int p = 0; p < 3; ++p) samples[p] = uint8_t(packed[p] >> (8 * (2 - c)));
+        const float linear = directional_light(samples, lm.scales, c, true, emission);
+        color[c] = vita::positive_half(std::pow(linear, 1.f / 2.2f));
     }
     std::memcpy(reinterpret_cast<uint8_t*>(&v) + 16, color, sizeof color);
 }
@@ -191,14 +205,13 @@ public:
                 for (int x = 0; x < chart.w; ++x) {
                     const int sx = std::clamp(chart.left + std::clamp(x - 1, 0, chart.w - 3), 0, src.w - 1);
                     const int sy = std::clamp(chart.top + std::clamp(y - 1, 0, chart.h - 3), 0, src.h - 1);
-                    // The flat tangent-space normal gives 1/3 for each of
-                    // the three SM3 directional samples, not the 1x1 fallback.
-                    float rgb[3]{};
-                    for (int p = 0; p < 3; ++p)
-                        for (int k = 0; k < 3; ++k)
-                            rgb[k] += chart.planes[p]->rgba[(sy * src.w + sx) * 4 + k] *
-                                      chart.scales[p][k] / (3.f * 255.f);
-                    for (auto& c : rgb) c += chart.emission;
+                    float rgb[3];
+                    for (int k = 0; k < 3; ++k) {
+                        uint8_t samples[3];
+                        for (int p = 0; p < 3; ++p)
+                            samples[p] = chart.planes[p]->rgba[(sy * src.w + sx) * 4 + k];
+                        rgb[k] = directional_light(samples, chart.scales, k, false, chart.emission);
+                    }
                     page.pixels[(top + y) * side + left + x] = encode_rgb9e5(rgb[0], rgb[1], rgb[2]);
                 }
             }

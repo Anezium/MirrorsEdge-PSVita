@@ -145,11 +145,7 @@ public:
         me_post_enabled_ = true;
         grade_mode_ = "post";
         post_impl_ = "lut";
-        post_lut_.build_me(post, display_gamma_);
-        // Bright exterior qualification: fix the exposure shader at its
-        // lower clamp. Apply before the first UNORM target, never afterwards.
-        exposure_ = post.low * post.low;
-        vertex_exposure_ = std::pow(exposure_, 1.f / display_gamma_);
+        post_lut_.build_me(post, display_gamma_, exposure_, vertex_exposure_);
     }
     void set_lightmap_format(const std::string& format) { lightmap_format_ = format; }
     void set_post_impl(const std::string& impl, const std::string& scene_path) {
