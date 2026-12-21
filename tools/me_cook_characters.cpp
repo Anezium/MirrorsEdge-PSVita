@@ -906,6 +906,41 @@ void cook_cast(const fs::path& data, const fs::path& zone, const fs::path& outpu
     std::puts(cook.report.str().c_str());
 }
 
+// Joins the cast-*.tsv tables of a characters directory into the cast.list the
+// game reads. Fails when an actor needs a mesh that was not cooked.
+void write_cast_list(const fs::path& dir) {
+    std::set<std::string> rows;
+    std::map<std::string, std::string> owners;
+    size_t tables = 0;
+    for (const auto& entry : fs::directory_iterator(dir)) {
+        const auto name = entry.path().filename().string();
+        if (name.rfind("cast-", 0) != 0 || entry.path().extension() != ".tsv") continue;
+        ++tables;
+        std::ifstream in(entry.path());
+        std::string line;
+        std::getline(in, line);
+        while (std::getline(in, line)) {
+            std::vector<std::string> cell;
+            std::istringstream row(line);
+            for (std::string v; std::getline(row, v, '\t');) cell.push_back(v);
+            if (cell.size() < 11) throw std::runtime_error(name + ": malformed row: " + line);
+            if (cell[8] != "mesh") continue;
+            if (!fs::is_regular_file(dir / cell[10]))
+                throw std::runtime_error(name + ": " + cell[9] + " has no mesh file " + cell[10]);
+            const auto owner = cell[0] + '\t' + cell[5];
+            const auto value = cell[10] + '\t' + cell[9];
+            if (owners.emplace(owner, value).first->second != value)
+                throw std::runtime_error("two meshes for actor " + owner);
+            rows.insert(owner + '\t' + value + '\n');
+        }
+    }
+    if (!tables) throw std::runtime_error("no cast-*.tsv in " + dir.string());
+    std::ofstream out(dir / "cast.list", std::ios::binary);
+    out.exceptions(std::ios::badbit | std::ios::failbit);
+    for (const auto& row : rows) out << row;
+    std::printf("cast.list tables=%zu actors=%zu\n", tables, rows.size());
+}
+
 void configure_enemy_clips(Actor& actor) {
     actor.clip_names = {"stand", "walkfwd", "runfwd", "standfire", "hitheavyhead"};
     actor.clip_files = {
@@ -922,6 +957,10 @@ void configure_enemy_clips(Actor& actor) {
 int main(int argc, char** argv) try {
     if (argc == 5 && std::string(argv[1]) == "--cast") {
         cook_cast(argv[2], argv[3], argv[4]);
+        return 0;
+    }
+    if (argc == 3 && std::string(argv[1]) == "--cast-list") {
+        write_cast_list(argv[2]);
         return 0;
     }
     if (argc == 5 && std::string(argv[1]) == "--sp01") {
@@ -1002,6 +1041,7 @@ int main(int argc, char** argv) try {
         std::fprintf(stderr, "usage: me_cook_characters <data root> <output directory>\n"
                              "       me_cook_characters --sp00-weapons <data root> <output directory>\n"
                              "       me_cook_characters --cast <data root> <zone with plain/> <characters directory>\n"
+                             "       me_cook_characters --cast-list <characters directory with cast-*.tsv>\n"
                              "       me_cook_characters --sp01 <data root> <sp01 stage> <output directory>\n");
         return 2;
     }

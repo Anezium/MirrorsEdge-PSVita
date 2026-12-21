@@ -4,8 +4,10 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "core/me_post.h"
@@ -16,6 +18,7 @@
 #include "vita/me_audio_bridge.h"
 #include "vita/me_aircraft.h"
 #include "vita/me_characters.h"
+#include "vita/npc_cull.h"
 
 namespace amr::vita {
 
@@ -94,6 +97,8 @@ enum class Sp01NpcMeshKind {
     Faith,
     Assault,
     Gunner,
+    Cast,  // a character known only from cast.list
+    Prop,  // a small object known only from cast.list
 };
 
 // One live actor currently occupying a skinnable NPC slot. `mesh` indexes the
@@ -123,8 +128,18 @@ public:
     // The local view and a full squad must not displace a body or a
     // cinematic actor. Older packs without weapons use just the body rows.
     static constexpr size_t kPlayerWeapon = kMaxLiveNpcs;
-    static constexpr size_t kMaxDraws = kPlayerWeapon + 1 + kMaxLiveBots;
+    // Small animated objects of a cinematic (a sheet of paper, flags) have
+    // rows of their own, so that they never displace a character.
+    static constexpr size_t kFirstProp = kPlayerWeapon + 1 + kMaxLiveBots;
+    static constexpr size_t kMaxProps = 16;
+    static constexpr size_t kPropVertices = 512;
+    static constexpr size_t kMaxDraws = kFirstProp + kMaxProps;
     int draw_mesh(size_t slot) const;
+    // Owner of a prop row. Its light must be sampled again when this changes.
+    const Object* prop_component(size_t slot) const;
+    // Cinematic actors with a mesh that this pack cannot draw, one line each.
+    // Anything here is missing from the picture.
+    const std::vector<std::string>& undrawn() const { return undrawn_; }
     std::vector<size_t> draw_capacities() const;
 
     bool load(World& world, const std::string& dir, std::string& error);
@@ -167,6 +182,7 @@ private:
         AliceAnim anim;
         bool has_anim = false;
         int glass_bone = -1;
+        NpcSphere bounds;  // bind pose, props only
     };
     struct NpcRuntime {
         std::vector<BoneXform> pose;
@@ -191,6 +207,28 @@ private:
     std::vector<Object*> weapon_assets_;
     std::array<WeaponDraw, 1 + kMaxLiveBots> weapons_{};
     void capture_weapons(World& w, Object* player_mesh);
+
+    struct PropActor {
+        Object* actor;
+        Object* component;
+        int mesh;
+    };
+    struct PropDraw {
+        const Object* component = nullptr;
+        int mesh = -1;
+        std::vector<Mat4> palette;
+        std::vector<float> normals;
+        uint64_t serial = 0;
+    };
+    std::vector<PropActor> props_;
+    std::array<PropDraw, kMaxProps> prop_draws_;
+    std::vector<Mat4> prop_palette_;
+    // Level and export number of a cinematic actor, to its rig.
+    std::map<std::pair<std::string, int>, int> cast_rigs_;
+    std::vector<std::string> undrawn_;
+    bool load_cast(const std::string& dir, std::string& error);
+    void note_undrawn(const Object* actor, const Object* mesh, const char* why);
+    void capture_props(World& w, const Frustum* frustum, const Vec3& anchor);
 
     struct StageVisibility {
         Object* component;

@@ -1813,7 +1813,7 @@ TEST(me_cinematic_cast_flight_office_and_player) {
         for (auto file : {"faith-upper.vsk", "faith-lower.vsk"})
             fs::create_symlink(fs::absolute(stage) / "characters" / file, root / "characters" / file);
         for (const auto& file : fs::directory_iterator(fs::absolute(cooked)))
-            if (file.path().filename() == "kate.vsk" || file.path().extension() == ".vtex")
+            if (!fs::exists(root / "characters" / file.path().filename()))
                 fs::create_symlink(file.path(), root / "characters" / file.path().filename());
     }
     Sp01VitaOptions opt;
@@ -1869,6 +1869,8 @@ TEST(me_cinematic_cast_flight_office_and_player) {
     pad.dt = 1.f/30;
     Vec3 first{}, camera{};
     bool moved = false, camera_moved = false, visible = false;
+    int paper_shown = 0, paper_drawn = 0;
+    float paper_reach = 1e9f;
     const auto* paper = rig(actor("Escape_Off_CS", 404));
     for (; frame < 4300 && hidden < 0; ++frame) {
         if (frame == 255) w.set_vec(pawn, "Location", {5888,5696,12416});
@@ -1912,6 +1914,33 @@ TEST(me_cinematic_cast_flight_office_and_player) {
         if (!cooked) continue;
         if (!session.capture_characters(why)) throw std::runtime_error(why);
         auto& chars = session.characters();
+        for (const auto& line : chars.undrawn()) throw std::runtime_error("not drawn: " + line);
+        // The sheet of paper Faith takes from the desk, as soon as it is shown.
+        auto* sheet = actor("Escape_Off_CS", 404);
+        if (!w.get_bool(sheet, "bHidden")) {
+            const auto* component = apt::property(sheet, "SkeletalMeshComponent").object();
+            size_t slot = Sp01VitaCharacters::kFirstProp;
+            while (slot < Sp01VitaCharacters::kMaxDraws && chars.prop_component(slot) != component) ++slot;
+            ++paper_shown;
+            if (slot < Sp01VitaCharacters::kMaxDraws) {
+                ++paper_drawn;
+                const auto& mesh = chars.npcs.at(size_t(chars.draw_mesh(slot)));
+                CHECK_EQ(mesh.vertices.size(), 108u);
+                for (const auto& section : mesh.sections) CHECK(mesh.materials.at(section.material).texture >= 0);
+                std::vector<std::vector<AliceDrawVertex>> storage;
+                for (auto n : chars.draw_capacities()) storage.emplace_back(n);
+                std::vector<AliceDrawVertex*> out;
+                for (auto& s : storage) out.push_back(s.data());
+                std::vector<AliceDrawVertex> a(chars.upper.vertices.size()), b(chars.parts[0].vertices.size());
+                CHECK(chars.skin_multi(a.data(), b.data(), out.data(), out.size()));
+                Vec3 center{};
+                for (size_t v = 0; v < 108; ++v) {
+                    center.x += out[slot][v].x / 108; center.y += out[slot][v].y / 108; center.z += out[slot][v].z / 108;
+                }
+                paper_reach = std::min(paper_reach, std::hypot(center.x-view.location.x, center.y-view.location.y,
+                                                               center.z-view.location.z));
+            }
+        }
         for (size_t i = 0; i < chars.live_npc_count(); ++i) {
             const auto& row = chars.live_npc(i);
             CHECK(row.actor != helper && row.actor != faith);
@@ -1945,6 +1974,11 @@ TEST(me_cinematic_cast_flight_office_and_player) {
     CHECK_EQ(start, 283);
     CHECK_EQ(hidden, 4195);
     CHECK(moved && camera_moved && w.get_bool(kate, "bHidden"));
-    if (cooked) CHECK(visible);
+    if (cooked) {
+        CHECK(visible);
+        std::printf("    Office paper shown=%d drawn=%d closest=%.1f\n", paper_shown, paper_drawn, paper_reach);
+        CHECK(paper_drawn > 0);
+        CHECK(paper_reach < 100.f);  // in her hand
+    }
 }
 #endif
