@@ -2172,6 +2172,7 @@ TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
     const bool have_props = std::filesystem::exists(chars + "cast.list");
     CHECK_EQ(capacities.size(), have_props ? Cast::kMaxDraws
                                            : have_colt || have_rifle ? Cast::kFirstProp : Cast::kMaxLiveNpcs);
+    for (const auto& line : cast.undrawn()) std::printf("    not drawn: %s\n", line.c_str());
     CHECK(cast.undrawn().empty());
     CHECK_EQ(cast.draw_mesh(Cast::kPlayerWeapon), -1);
     CHECK_EQ(cast.draw_mesh(Cast::kMaxDraws), -1);

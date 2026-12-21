@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <cstring>
 #include <limits>
 #include <map>
@@ -800,11 +801,12 @@ void cook_cast(const fs::path& data, const fs::path& zone, const fs::path& outpu
     std::ofstream rows;
     rows.exceptions(std::ios::badbit | std::ios::failbit);
     rows.open(output / "cast.tsv");
-    rows << "level\taction\tgroup\ttrack\ttype\tactor\tcomponent\thidden\trole\tmesh\tfile\tskeleton\n";
-    struct Rig { std::string role, file, signature; };
+    rows << "level\taction\tgroup\ttrack\ttype\tactor\tcomponent\thidden\trole\tmesh\tfile\tskeleton\tclip\trate\torigin\trotation\n";
+    struct Rig { std::string role, file, signature, basis; };
     std::map<std::string, Rig> rigs;
     std::set<std::string> files;
     std::map<Object*, const Rig*> actors;
+    std::set<Object*> placed;
     size_t prepared = 0;
     auto prepare_rig = [&](Object* actor, Object* component, Object* mesh,
                            const std::vector<Object*>& tracks) -> const Rig& {
@@ -833,6 +835,10 @@ void cook_cast(const fs::path& data, const fs::path& zone, const fs::path& outpu
         auto& rig = rigs[key];
         if (rig.role.empty()) {
             rig.signature = skeleton_id(bind);
+            std::ostringstream basis;
+            basis << std::setprecision(9) << bind.mesh_origin.x << ' ' << bind.mesh_origin.y << ' ' << bind.mesh_origin.z
+                  << '\t' << bind.rot_origin[0] << ' ' << bind.rot_origin[1] << ' ' << bind.rot_origin[2];
+            rig.basis = basis.str();
             if (me_first_person_rig(mesh)) rig.role = "1p-driver";
             else if (!binding.component()) rig.role = "transparent";
             else {
@@ -860,10 +866,41 @@ void cook_cast(const fs::path& data, const fs::path& zone, const fs::path& outpu
         }
         return rig;
     };
+    // The looping clip a placed actor starts with, as file and rate.
+    std::set<std::string> written;
+    auto idle_clip = [&](Object* actor) {
+        auto* component = object_property(actor, "SkeletalMeshComponent");
+        auto* node = object_property(component, "Animations");
+        const auto name = node ? apt::property(node, "AnimSeqName").as<Name>(PropKind::Name) : Name{};
+        if (!node || !apt::is_a(node, "AnimNodeSequence") || name.none()) return std::string("\t1");
+        std::string why;
+        SkelMesh bind;
+        if (!load_skeletal_bind_pose(lk, me_cast_mesh(component), &bind, &why)) throw std::runtime_error(why);
+        const auto sets = apt::property(component, "AnimSets");
+        for (int i = sets.array().num - 1; i >= 0; --i) {
+            AnimSet set;
+            auto* asset = sets.element(i).object();
+            if (!asset) continue;
+            if (!load_anim_set(lk, asset, &set, &why)) throw std::runtime_error(asset->path() + ": " + why);
+            for (const auto& clip : set.sequences) {
+                if (!(names().make(clip.name) == name)) continue;
+                const auto file = "cast-" + asset_id(clip.object) + ".van";
+                vita::AliceAnim check;
+                if (written.insert(file).second &&
+                    (!write_vita_anim(bind, set, clip, (output / file).string(), &why) ||
+                     !vita::load_alice_anim((output / file).string(), &check, &why)))
+                    throw std::runtime_error(actor->path() + ": " + why);
+                return file + '\t' + std::to_string(apt::property(node, "Rate").as<float>(PropKind::Float));
+            }
+        }
+        // Four retail flags name a clip that none of their sets holds. The
+        // PC game leaves them in the bind pose.
+        cook.report << "  " << actor->path() << ": no sequence " << names().str(name) << " in its sets\n";
+        return std::string("\t1");
+    };
     for (size_t i = 0; i < lk.packages().size(); ++i) {
         const auto& package = lk.packages()[i];
         auto targets = kismet.matinee()->skeletal_targets(package->name());
-        if (targets.empty()) continue;
         std::map<Object*, std::vector<Object*>> channels;
         for (const auto& target : targets) {
             auto& tracks = channels[target.actor];
@@ -875,6 +912,14 @@ void cook_cast(const fs::path& data, const fs::path& zone, const fs::path& outpu
                 !channels.count(me_bone_parent(child))) continue;
             channels.try_emplace(child);
             targets.push_back({nullptr, nullptr, child, nullptr, false});
+        }
+        // And those no Matinee moves, like the flags on a distant roof.
+        for (auto* actor : lk.package_exports(i)) {
+            if (!apt::is_a(actor, "SkeletalMeshActor") || (actor->flags & (RF_ClassDefaultObject | RF_ArchetypeObject)) ||
+                channels.count(actor) || !me_cast_mesh(object_property(actor, "SkeletalMeshComponent"))) continue;
+            channels.try_emplace(actor);
+            placed.insert(actor);
+            targets.push_back({nullptr, nullptr, actor, nullptr, false});
         }
         for (const auto& target : targets) {
             auto* actor = target.actor;
@@ -889,12 +934,13 @@ void cook_cast(const fs::path& data, const fs::path& zone, const fs::path& outpu
             if (!cached) cached = &prepare_rig(actor, component, mesh, channels.at(actor));
             const auto& rig = *cached;
             auto id = [](Object* obj) { return obj ? obj->export_index + 1 : 0; };
-            const char* type = !target.track ? "child" : (target.movement ? "move" : "anim");
+            const char* type = placed.count(actor) ? "placed" : !target.track ? "child" : (target.movement ? "move" : "anim");
             rows << package->name() << '\t' << id(target.op) << '\t' << id(target.group)
                  << '\t' << id(target.track) << '\t' << type << '\t'
                  << actor->export_index+1 << '\t'
                  << component->export_index+1 << '\t' << apt::property(actor, "bHidden").flag() << '\t'
-                 << rig.role << '\t' << (mesh ? mesh->path() : "") << '\t' << rig.file << '\t' << rig.signature << '\n';
+                 << rig.role << '\t' << (mesh ? mesh->path() : "") << '\t' << rig.file << '\t' << rig.signature << '\t'
+                 << (placed.count(actor) && rig.role == "mesh" ? idle_clip(actor) : "\t1") << '\t' << rig.basis << '\n';
         }
     }
     rows.close();
@@ -923,12 +969,15 @@ void write_cast_list(const fs::path& dir) {
             std::vector<std::string> cell;
             std::istringstream row(line);
             for (std::string v; std::getline(row, v, '\t');) cell.push_back(v);
-            if (cell.size() < 11) throw std::runtime_error(name + ": malformed row: " + line);
+            if (cell.size() != 16) throw std::runtime_error(name + ": malformed row: " + line);
             if (cell[8] != "mesh") continue;
             if (!fs::is_regular_file(dir / cell[10]))
                 throw std::runtime_error(name + ": " + cell[9] + " has no mesh file " + cell[10]);
             const auto owner = cell[0] + '\t' + cell[5];
-            const auto value = cell[10] + '\t' + cell[9];
+            if (!cell[12].empty() && !fs::is_regular_file(dir / cell[12]))
+                throw std::runtime_error(name + ": no clip file " + cell[12]);
+            const auto value = cell[10] + '\t' + cell[9] + '\t' + (cell[4] == "placed" ? "placed" : "matinee") + '\t' +
+                               cell[12] + '\t' + cell[13] + '\t' + cell[14] + '\t' + cell[15];
             if (owners.emplace(owner, value).first->second != value)
                 throw std::runtime_error("two meshes for actor " + owner);
             rows.insert(owner + '\t' + value + '\n');
