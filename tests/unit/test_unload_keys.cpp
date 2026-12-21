@@ -7,15 +7,240 @@
 #include <new>
 #include <filesystem>
 #include <fstream>
+#include <stdexcept>
 #include <unordered_set>
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#include <sanitizer/allocator_interface.h>
+#define AMR_DETACH_ASAN_HEAP 1
+#endif
+#endif
 
 #include "core/animtree.h"
+#include "core/me_sp01.h"
 #include "core/native_retention.h"
 #include "core/streaming.h"
 #include "core/natives_kynapse.h"
 #include "player_fixture.h"
 
 using namespace amr;
+
+TEST(unload_keys_rejects_required_actor_before_mutation) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    auto* actor = f.level_pawn_obj();
+    auto* cdo = f.lk.find_class("Engine.Pawn")->cdo;
+    const auto revision = f.lk.binding_revision();
+    const auto generation = linker_generation();
+    const auto actors = f.world->actors();
+    auto* props = actor->props;
+    const auto path = actor->path();
+    int calls = 0;
+    auto token = f.vm.add_unload_listener([&](const auto&) { ++calls; });
+    Linker::FieldDetach split;
+    std::string why;
+    const auto name = actor->package->name();
+    CHECK(f.lk.preflight_field_detach(name, split, &why));
+    CHECK(split.removable.count(actor));
+    f.world->set_object(cdo, "Owner", actor);
+    CHECK(!f.lk.preflight_field_detach(name, split, &why));
+    CHECK(why.find(path) != std::string::npos);
+    CHECK(!f.lk.collect_detached_package(*f.world, name, &why));
+    CHECK(why.find(path) != std::string::npos);
+    CHECK_EQ(calls, 0);
+    CHECK_EQ(f.lk.binding_revision(), revision);
+    CHECK_EQ(linker_generation(), generation);
+    CHECK(f.world->actors() == actors && f.lk.find(path) == actor && actor->props == props);
+    CHECK(f.world->get_object(cdo, "Owner") == actor && !f.lk.package_detached(name));
+    f.vm.remove_unload_listener(token);
+}
+
+namespace {
+uint64_t live_bytes(const Linker& lk) {
+#ifdef AMR_DETACH_ASAN_HEAP
+    (void)lk;
+    return __sanitizer_get_current_allocated_bytes();
+#else
+    return lk.memory_report().accounted();
+#endif
+}
+
+void check_imports(const Linker& lk, bool complete) {
+    std::unordered_set<Object*> live(lk.objects().begin(), lk.objects().end());
+    for (const auto& pkg : lk.packages()) {
+        for (size_t i = 0; i < pkg->imports().size(); ++i) {
+            auto* o = lk.resolve(pkg.get(), -int32_t(i) - 1);
+            CHECK(o ? live.count(o) != 0 : !complete);
+        }
+    }
+}
+}  // namespace
+
+TEST(unload_keys_retail_field_lifetime) {
+    const auto* data = std::getenv("ME_SP01_DATA");
+    const auto* plain = std::getenv("ME_CAMPAIGN_PLAIN");
+    const auto* edge = std::getenv("ME_SP01_STAGE");
+    if (!data || !plain || !edge) {
+        std::puts("    SKIP retail detach requires ME_SP01_DATA, ME_CAMPAIGN_PLAIN and ME_SP01_STAGE");
+        return;
+    }
+    struct Case { const char* chapter; int zone; const char* name; size_t fields, held, removed; int cycles; };
+    for (auto c : {Case{"SP01b", 3, "Escape_Off-R1_Spt", 2, 663, 5536, 50},
+                   Case{"SP01b", 2, "Escape_Off_Spt", 2, 663, 13543, 1},
+                   Case{"SP02", 0, "Stormdrain_All_SPT", 105, 1403, 8305, 1},
+                   Case{"SP01a", 0, "Edge_Pt2_Spt", 9, 972, 10333, 1}}) {
+        const auto& levels = campaign::chapter_for_id(c.chapter)->zones.at(c.zone);
+        MeRuntime rt;
+        auto& lk = rt.linker;
+        sp01::boot(rt, data, std::string(c.chapter) == "SP01a" ? std::string(edge) + "/plain" : plain,
+                   levels, "INT");
+        World world(lk, *rt.vm);
+        std::string why;
+        if (!world.adopt_levels({levels.front(), c.name}, &why)) throw std::runtime_error(why);
+        Linker::FieldDetach split;
+        if (!lk.preflight_field_detach(c.name, split, &why)) throw std::runtime_error(why);
+        CHECK_EQ(split.fields, c.fields);
+        CHECK_EQ(split.pinned.size(), c.held);
+        CHECK_EQ(split.removable.size(), c.removed);
+        auto* pkg = (*split.pinned.begin())->package;
+        const auto path = pkg->source_path();
+        const auto* name_map = pkg->name_map().data();
+        const auto slots = lk.objects().size();
+        const auto packages = lk.packages().size();
+        const auto actor_class = lk.find_class("Engine.Actor");
+        const auto level_class = lk.find_class("Engine.Level");
+        auto* first = lk.resolve(pkg, 1);
+        auto* first_provider = lk.find(first->path());
+        Object* alternate = nullptr;
+        for (auto* o : lk.objects()) {
+            if (o && o->package != pkg && o->kind == ObjKind::Class && o->name == first->name &&
+                o->path() == first->path()) {
+                alternate = o;
+                break;
+            }
+        }
+        if (c.cycles > 1) CHECK(alternate);
+        CHECK(pkg->retain_native_export(0, &why));
+        const auto retained = pkg->retained_native_export_bytes(0);
+        CHECK(retained > 0);
+        std::vector<std::pair<uint32_t, Object*>> pinned;
+        for (auto* o : split.pinned) pinned.emplace_back(o->id, o);
+        std::vector<int32_t> collected;
+        for (auto* o : split.removable) collected.push_back(o->export_index + 1);
+        std::vector<int32_t> members;
+        for (auto* o : world.actors())
+            if (o->package == pkg) members.push_back(o->export_index + 1);
+        CHECK(!members.empty());
+        std::vector<Object*> survivors;
+        Property* owner = nullptr;
+        if (c.cycles > 1) {
+            auto* rifle = static_cast<Class*>(first);
+            auto* bot = static_cast<Class*>(lk.resolve(pkg, 3));
+            CHECK(rifle->is_field() && bot->is_field() && rifle->cdo && bot->cdo);
+            for (auto* cls : {rifle, bot, lk.find_class("Engine.AIController")}) {
+                auto* actor = world.spawn(cls, nullptr, {}, {}, {}, nullptr, &why);
+                if (!actor) throw std::runtime_error("survivor spawn: " + why);
+                survivors.push_back(actor);
+            }
+            world.associate_spawned_controller(survivors[1], survivors[2]);
+            owner = world.prop_of(survivors.front(), "Owner");
+            CHECK(owner && lk.object(owner->id) == owner);
+            rt.vm->state_of(survivors.front()).stack.push_back({rifle, rifle, -1});
+        }
+        const size_t actors = world.actors().size();
+        uint64_t baseline = 0, peak = 0;
+        for (int cycle = 0; cycle < c.cycles; ++cycle) {
+            if (!survivors.empty()) {
+                auto* target = lk.resolve(pkg, members.front());
+                world.set_object(survivors.front(), "Owner", target);
+                CHECK(world.get_object(survivors.front(), "Owner") == target);
+                auto& frame = rt.vm->state_of(survivors.back());
+                frame.latent_id = 0;
+                frame.latent = [target](float) { return !target->props; };
+            }
+            auto revision = lk.binding_revision();
+            if (!lk.collect_detached_package(world, c.name, &why)) throw std::runtime_error(why);
+            CHECK_EQ(lk.binding_revision(), revision + 1);
+            CHECK(lk.package_detached(c.name) && pkg->released());
+            CHECK(lk.find_class(first->path()) == alternate);
+            CHECK_EQ(pkg->retained_native_export_bytes(0), retained);
+            CHECK_EQ(world.actors().size(), actors - members.size());
+            for (auto index : collected) CHECK(!lk.resolve(pkg, index));
+            for (auto [id, o] : pinned) {
+                CHECK(lk.object(id) == o && o->package == pkg);
+                CHECK(lk.resolve(pkg, o->export_index + 1) == o);
+            }
+            check_imports(lk, false);
+            if (!survivors.empty()) {
+                CHECK(!world.get_object(survivors.front(), "Owner"));
+                CHECK(!rt.vm->state_of(survivors.back()).latent);
+                CHECK(world.tick(1.0f / 30));
+                for (auto* o : survivors) {
+                    CHECK(world.is_live(o) && lk.object(o->cls->id) == o->cls);
+                    CHECK(o->archetype == o->cls->cdo && o->cls->cdo->props);
+                    for (auto* p : o->cls->all_props) CHECK(lk.object(p->id) == p);
+                }
+                CHECK(survivors.front()->cls == first && world.prop_of(survivors.front(), "Owner") == owner);
+                CHECK(rt.vm->state_of(survivors.front()).stack.at(0).node == first);
+            }
+            const auto used = live_bytes(lk);
+            if (!cycle) baseline = used;
+            peak = std::max(peak, used);
+            CHECK(used <= baseline + 1024 * 1024);
+            std::vector<Object*> table;
+            if (!cycle) {
+                auto image = Package::load_file(path, Package::Mode::kWhole, &why);
+                auto bytes = image->bytes();
+                bytes.back() ^= 1;  // unchanged size, GUID and export headers
+                auto changed = Package::load(c.name, std::move(bytes), &why);
+                CHECK(changed);
+                CHECK(!lk.relink_detached_package(std::move(changed), lk.binding_revision(), &table, &why));
+                CHECK(why.find("changed package") != std::string::npos);
+                // Simulate an inconsistent prepared table with intact source bytes.
+                auto mismatched = Package::load_file(path, Package::Mode::kStream, &why);
+                const_cast<ExportEntry&>(mismatched->exports().back()).export_flags ^= 1;
+                CHECK(!lk.relink_detached_package(std::move(mismatched), lk.binding_revision(), &table, &why));
+                CHECK(why.find("changed package") != std::string::npos);
+                CHECK(!lk.relink_detached_package(std::move(image), revision, &table, &why));
+                CHECK(lk.package_detached(c.name) && table.empty() && lk.resolve(pkg, 1) == first);
+                CHECK_EQ(lk.binding_revision(), revision + 1);
+            }
+            auto image = Package::load_file(path, Package::Mode::kStream, &why);
+            if (!lk.relink_detached_package(std::move(image), lk.binding_revision(), &table, &why))
+                throw std::runtime_error(why);
+            CHECK_EQ(lk.binding_revision(), revision + 2);
+            CHECK_EQ(lk.packages().size(), packages);
+            CHECK_EQ(lk.objects().size(), slots);
+            CHECK_EQ(table.size(), c.held + c.removed);
+            CHECK(!lk.package_detached(c.name) && pkg->name_map().data() == name_map);
+            CHECK(lk.find(first->path()) == first_provider);
+            check_imports(lk, true);
+            Object* level = nullptr;
+            for (size_t i = 0; i < table.size(); ++i) {
+                auto* o = table[i];
+                CHECK(o && o->package == pkg && o->export_index == int32_t(i));
+                if (o->is_a(level_class)) level = o;
+            }
+            std::vector<Object*> returning;
+            for (auto index : members) {
+                auto* o = lk.resolve(pkg, index);
+                CHECK(o && o->props && o->is_a(actor_class));
+                returning.push_back(o);
+            }
+            CHECK(level);
+            CHECK_EQ(world.adopt_streamed_level(level, returning), members.size());
+            CHECK_EQ(world.actors().size(), actors);
+            CHECK_EQ(std::unordered_set<Object*>(world.actors().begin(), world.actors().end()).size(), actors);
+        }
+        CHECK(lk.collect_detached_package(world, c.name, &why));
+        CHECK(lk.package_detached(c.name) && lk.resolve(pkg, 1) == first);
+        CHECK_EQ(world.actors().size(), actors - members.size());
+        std::printf("    %s cycles=%d fields=%zu held=%zu collected=%zu detached_bytes=%llu peak=%llu\n",
+                    c.name, c.cycles, split.fields, pinned.size(), collected.size(),
+                    (unsigned long long)baseline, (unsigned long long)peak);
+    }
+}
 
 namespace {
 

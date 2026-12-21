@@ -2665,6 +2665,25 @@ void Vm::remove_unload_listener(uint32_t id) {
         [&](const auto& entry) { return entry.first == id; }), unload_listeners_.end());
 }
 
+void Vm::invalidate_unload_caches() {
+    // The legacy MoveToward poll captures raw pawn/goal pointers. Unlike ME
+    // path polls (501/503) it cannot re-read them from cleaned properties.
+    // FinishAnim has the same fallback on classes without LatentSeqNode.
+    for (auto& entry : states_) {
+        auto& frame = entry.second;
+        if (!frame.latent) continue;
+        const auto* cls = entry.first->cls;
+        if (!frame.latent_id || (frame.latent_id == 385 &&
+            (!cls || !cls->find_prop(names().make("LatentSeqNode")))))
+            frame.clear_latent();
+    }
+    for (auto& entry : function_cache_) entry = {};
+    for (auto& entry : virtual_cache_) entry = {};
+    for (auto& entry : tick_cache_) entry = {};
+    length_target_ = nullptr;
+    length_inner_ = nullptr;
+}
+
 std::unordered_set<Object*> Vm::unload_objects(const std::unordered_set<Object*>& exports) {
     auto removed = unload_candidates(exports);
     for (const auto& entry : unload_listeners_) entry.second(removed);

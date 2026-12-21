@@ -32,6 +32,8 @@ public:
 
     void reserve(size_t paths);
     void add(const std::string& path, Object* object);
+    // Reinsert a returning provider ahead of later packages on the same path.
+    void restore(const std::string& path, Object* object, Object* before);
     bool contains(const std::string& path) const { return lookup(path, nullptr) != nullptr; }
     // The candidates for `path`, nullptr when unknown. The list stays valid
     // until the next add(), remove() or compact().
@@ -138,6 +140,8 @@ struct LinkerExtension {
     virtual ~LinkerExtension() = default;
 };
 
+class World;
+
 class Linker {
 public:
     Linker();
@@ -169,6 +173,24 @@ public:
     bool can_unload_package(const std::string& name) const;
     bool unload_package(const std::string& name, const std::unordered_set<Object*>& removed);
 
+    // Opt-in level lifetime. packages() still owns the original backing and
+    // reserves its name against duplicate link_package calls. Only active
+    // exports participate in path lookup. resolve() keeps local indices valid.
+    struct FieldDetach {
+        size_t fields = 0;
+        std::unordered_set<Object*> pinned, removable;
+    };
+    bool package_detached(const std::string& name) const;
+    bool preflight_field_detach(const std::string& name, FieldDetach& split, std::string* error) const;
+    // At a streaming safe point, after cancelling pending adoption. Runs the
+    // world/VM notifications before recycling slots. Caller owns stream flags.
+    bool collect_detached_package(World& world, const std::string& name, std::string* error);
+    // Capture binding_revision() when scheduling reload. A changed provider
+    // set invalidates the request. Returns the full export-indexed table.
+    bool relink_detached_package(std::unique_ptr<Package> incoming, uint64_t expected_revision,
+                                 std::vector<Object*>* exports,
+                                 std::string* error);
+
     // Changes when a link/unlink can affect reflected lookups, including misses.
     uint64_t binding_revision() const { return binding_revision_; }
     const LinkStats& stats() const { return stats_; }
@@ -188,7 +210,7 @@ public:
         return links_[package_index].exports;
     }
     bool package_has_fields(size_t package_index) const {
-        return links_[package_index].has_fields;
+        return links_[package_index].has_fields || links_[package_index].metadata_dependency;
     }
     // Lowest live linker slot among exports of this class (or a subclass)
     // with the given outer, including exports whose outer is an import.
@@ -228,7 +250,8 @@ private:
     friend class Streaming;
     // Streaming validates each instance-only package before detaching its actors.
     void collect_unloaded_packages(const std::vector<std::string>& names,
-                                   const std::unordered_set<Object*>& removed);
+                                   const std::unordered_set<Object*>& removed,
+                                   Package* retain = nullptr);
 
     struct PackageLinks {
         std::vector<Object*> exports;
@@ -236,6 +259,9 @@ private:
         std::shared_ptr<const apt::Image> particles;
         std::vector<uint32_t> omitted_ids;
         bool has_fields = false;
+        bool detached = false;
+        bool metadata_dependency = false;
+        uint64_t source_receipt = 0;
     };
 
     bool open_particle_image(const Package& package, PackageLinks& links, std::string* error);

@@ -129,6 +129,7 @@ public:
                   Object* actor_template, std::string* why, Object* instigator = nullptr);
     // UWorld::DestroyActor. Returns false for bStatic/bNoDelete actors.
     bool destroy(Object* actor);
+    std::unordered_set<Object*> detach_level_objects(const std::unordered_set<Object*>& exports);
     void remove_level(const std::unordered_set<Object*>& removed);
     bool is_live(const Object* actor) const;
     // Read-only visibility/lifetime for render observers. A script-disabled
