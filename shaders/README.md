@@ -11,6 +11,8 @@ Two Cg program pairs draw the level:
 | `tex_lit_f.cg` | fragment | the same plus `vLightmap`, `texLm` (sampler2D) and `uLmTint` (F32x4) |
 | `tex_char_v.cg` | vertex | `tex_v` plus `aNormal` (U8Nx4 at offset 16), `uAmbient`/`uCharDir` (F32x4): per-vertex half-Lambert wrap light |
 | `tex_char_f.cg` | fragment | `tex_f` plus `uTransfer` (F32x4, `.w` = SRGB flag) and the level pass's Xbox PWL transfer |
+| `tex_haze_v.cg` | vertex | `aPosition`, `wvp`, `uGain` (F32x2: slope, start): linear gain of a haze card at the depth of the vertex |
+| `tex_haze_f.cg` | fragment | the same gain, encoded for the frame; blended with DST_COLOR, ONE so that a card can only brighten |
 
 The lit pair samples diffuse plus both coefficient atlases in one draw.
 Cooked colour and direction/3 scales arrive as float32 TEXCOORD2/3 varyings
