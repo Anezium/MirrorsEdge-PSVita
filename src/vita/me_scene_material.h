@@ -1,13 +1,108 @@
 #pragma once
 
+#include <algorithm>
 #include <cmath>
+#include <cstring>
 
+#include "core/gxm_swizzle.h"
 #include "core/linker.h"
 #include "core/material.h"
 #include "core/me_runner_vision.h"
+#include "core/texture.h"
 #include "vita/scene_file.h"
 
 namespace amr::vita {
+
+// Tutorial_LW and Edge_Pt1_Spt use the same unlit mesh section. Both
+// TextureSamples read T_AirlinerTrail_A. Neither supplies diffuse colour.
+// Evaluate the two opacity pins into a linear U8_R111 view (white, alpha)
+// so the existing straight-alpha pass can draw both moving actors.
+class MeAirlinerTrail {
+public:
+    static constexpr unsigned width = 64, height = 256;
+    static bool matches(const SceneMaterial& m) {
+        return m.flags == kMaterialTranslucent &&
+               m.name == "VH_BackdropVehicles.Airliner_01.M_AirlinerTrail";
+    }
+
+    // Both VTP and loose VTX1 uploads contain swizzled BC1 blocks. Read
+    // them once, leaving the shared source and other descriptors untouched.
+    bool prepare(const uint8_t* src, size_t size, int levels, bool srgb) {
+        if (!src || levels < 1 || levels > 9) return false;
+        uint8_t linear[256];
+        for (int i = 0; i < 256; ++i)
+            linear[i] = srgb ? uint8_t(std::lround(255 * std::pow(i / 255., 2.2))) : uint8_t(i);
+        mips_.clear();
+        bytes_ = 0;
+        for (int l = 0; l < levels; ++l) {
+            const unsigned w = std::max(1u, width >> l), h = height >> l;
+            const unsigned bw = (w + 3) / 4, bh = (h + 3) / 4;
+            const unsigned length = bw * bh * 8;
+            if (size < length) return false;
+            TextureMip mip;
+            mip.width = int(w);
+            mip.height = int(h);
+            mip.data.resize(length);
+            for (unsigned i = 0; i < bw * bh; ++i) {
+                uint32_t x, y;
+                if (!gxm_swizzle_element(i, bw, bh, &x, &y)) return false;
+                std::memcpy(mip.data.data() + (y * bw + x) * 8, src + i * 8, 8);
+            }
+            std::vector<uint8_t> rgba;
+            std::string error;
+            if (!decode_texture_mip(mip, TextureFormat::DXT1, &rgba, &error)) return false;
+            auto& out = mips_.emplace_back();
+            out.w = w;
+            out.h = h;
+            out.red.resize(w * h);
+            out.green.resize(w * h);
+            for (unsigned i = 0; i < w * h; ++i) {
+                out.red[i] = linear[rgba[i * 4]];
+                out.green[i] = linear[rgba[i * 4 + 1]];
+            }
+            bytes_ += out.pitch() * h;
+            if (l + 1 < levels) {
+                const unsigned stride = (length + 15u) & ~15u;
+                if (size < stride) return false;
+                src += stride;
+                size -= stride;
+            }
+        }
+        return true;
+    }
+
+    size_t bytes() const { return bytes_; }
+
+    // Panner SpeedY = 0.1. Interpolate the wrapped R rows in linear
+    // space before multiplying by stationary G. No per-frame allocations.
+    void update(uint8_t* dst, uint64_t time_us) const {
+        const auto phase = unsigned(time_us % 10000000);
+        for (const auto& m : mips_) {
+            const unsigned offset = unsigned(uint64_t(phase) * m.h * 256 / 10000000);
+            const unsigned f = offset & 255;
+            for (unsigned y = 0; y < m.h; ++y) {
+                const unsigned row = y + (offset >> 8);
+                const auto* a = m.red.data() + (row & (m.h - 1)) * m.w;
+                const auto* b = m.red.data() + ((row + 1) & (m.h - 1)) * m.w;
+                const auto* g = m.green.data() + y * m.w;
+                for (unsigned x = 0; x < m.w; ++x) {
+                    const unsigned red = a[x] * (256 - f) + b[x] * f;
+                    dst[x] = uint8_t((red * g[x] + 255 * 128) / (255 * 256));
+                }
+                dst += m.pitch();
+            }
+        }
+    }
+
+private:
+    struct Masks {
+        unsigned w, h;
+        unsigned pitch() const { return std::max(8u, w); }  // GXM linear row alignment
+        std::vector<uint8_t> red, green;
+    };
+    std::vector<Masks> mips_;
+    size_t bytes_ = 0;
+};
 
 // Keep the diffuse slot (including the white fallback) independent of the
 // authored opacity. The existing straight-alpha shader accepts it in uTint.a.

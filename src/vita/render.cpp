@@ -1555,6 +1555,38 @@ bool Renderer::build_textures(const SceneData& scene, const std::string& texture
     return bind_scene_textures(scene, names, slot_of_name);
 }
 
+#ifdef ME_VITA
+void Renderer::bind_airliner_trail(size_t material) {
+    auto& slot = material_texture_[material];
+    if (airliner_slot_ >= 0) {
+        slot = airliner_slot_;
+        return;
+    }
+    Texture view;
+    if (slot >= 0) {
+        const auto& src = textures_[size_t(slot)];
+        if (src.width == int(MeAirlinerTrail::width) && src.height == int(MeAirlinerTrail::height) &&
+            sceGxmTextureGetFormat(&src.gxm) == SCE_GXM_TEXTURE_FORMAT_UBC1 &&
+            airliner_trail_.prepare(static_cast<const uint8_t*>(sceGxmTextureGetData(&src.gxm)),
+                                    src.bytes, src.mips, src.srgb) &&
+            alloc_block(&airliner_alpha_, airliner_trail_.bytes(), SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
+                        SCE_GXM_MEMORY_ATTRIB_READ, "me_trail", log_) &&
+            describe_texture(&view, airliner_alpha_.base, SCE_GXM_TEXTURE_FORMAT_U8_R111,
+                             src.width, src.height, src.mips, unsigned(airliner_trail_.bytes()),
+                             false, "airliner trail", log_)) {
+            stats_.user_bytes += airliner_alpha_.size;
+            slot = airliner_slot_ = int(textures_.size());
+            textures_.push_back(view);
+            return;
+        }
+    }
+    // Missing or incompatible masks cannot be drawn as an opaque white quad.
+    free_block(&airliner_alpha_);
+    scene_materials_[material].flags |= kMaterialConstantOpacity;
+    if (log_) log_("render: airliner opacity unavailable, skipping trail");
+}
+#endif
+
 bool Renderer::bind_scene_textures(const SceneData& scene, const std::vector<std::string>& names,
                                     const std::vector<int>& slot_of_name) {
     material_texture_.assign(scene.materials.size(), -1);
@@ -1589,6 +1621,10 @@ bool Renderer::bind_scene_textures(const SceneData& scene, const std::vector<std
             }
         }
     }
+#ifdef ME_VITA
+    for (size_t m = 0; m < scene.materials.size(); ++m)
+        if (MeAirlinerTrail::matches(scene.materials[m])) bind_airliner_trail(m);
+#endif
     scene_lightmaps_ = scene.lightmaps;
     lightmap_texture_.assign(scene.lightmaps.size(), -1);
     for (size_t l = 0; l < scene.lightmaps.size(); ++l) {
@@ -3764,6 +3800,11 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         bool cur_frag_masked = false;
         float cur_tint[4] = {}, cur_lm_tint[4] = {}, cur_dir_tint[4] = {};
 
+#ifdef ME_VITA
+        // wait_previous_frame() retired all reads. Only refresh the mask
+        // when an airliner survived streaming, visibility and LOD selection.
+        bool update_trail = airliner_slot_ >= 0;
+#endif
         for (const auto& entry : blended_order_) {
             const SceneDraw& draw = scene_draws[entry.second];
             const SceneMaterial* material = nullptr;
@@ -3809,6 +3850,12 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
             material_tint(material, slot, tint);
             const float additive_tint[4] = {0.12f, 0.12f, 0.12f, 1.0f};
             const auto* blend_tint = (flags & kMaterialAdditive) ? additive_tint : tint;
+#ifdef ME_VITA
+            if (update_trail && slot == airliner_slot_) {
+                airliner_trail_.update(static_cast<uint8_t*>(airliner_alpha_.base), t_draw0);
+                update_trail = false;
+            }
+#endif
             if (vertex_light) {
                 if (!cur_frag_valid || !cur_frag_vc || cur_frag_masked != masked || !same4(cur_tint, blend_tint)) {
                     set_fragment_tint(blend_tint, masked);
@@ -4223,6 +4270,9 @@ void Renderer::shutdown() {
     free_block(&npc_mem_);
     free_block(&texture_mem_);
 #ifdef ME_VITA
+    free_block(&airliner_alpha_);
+    airliner_trail_ = {};
+    airliner_slot_ = -1;
     // Finish and the display queue drain above precede this handover. GXM
     // context ownership ends here even if the underlying CDRAM stays live.
     if (retain_shared_ && texture_stream_ && shared_texture_mem_.mapped &&
