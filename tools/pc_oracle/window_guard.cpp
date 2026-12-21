@@ -115,13 +115,14 @@ uint32_t import_slot(const char* dll, const char* name) {
 }  // namespace
 
 bool install_window_guard() {
-    // The launcher starts us on a desktop that is never switched to.
+    // The launcher starts us on a desktop that is never switched to, except for
+    // a rendered run, whose window guard.cpp keeps outside every monitor.
     wchar_t desktop[64] = L"";
     GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()), UOI_NAME, desktop, sizeof desktop, nullptr);
     STARTUPINFOW si{sizeof si};
     GetStartupInfoW(&si);
     logf("desktop %ls startup %ls", desktop, si.lpDesktop ? si.lpDesktop : L"-");
-    if (_wcsicmp(desktop, L"pc_oracle")) return logf("REFUSED: not on the private desktop"), false;
+    if (!off_screen() && _wcsicmp(desktop, L"pc_oracle")) return logf("REFUSED: not on the private desktop"), false;
     const uint32_t slot = import_slot("d3d9.dll", "Direct3DCreate9");
     if (!slot) return logf("REFUSED: no Direct3DCreate9 import"), false;
     real_create9 = *reinterpret_cast<decltype(real_create9)*>(slot);

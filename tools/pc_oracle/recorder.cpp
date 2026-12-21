@@ -89,6 +89,8 @@ template<class F> void hook(Obj* object, int slot, F* real, void* mine) {
 
 DWORD WINAPI pad_state(DWORD user, void* out) {
     struct State { DWORD packet; WORD buttons; BYTE lt, rt; SHORT lx, ly, rx, ry; };
+    static uint32_t polls[2];  // idle, in a pad segment
+    if (!user && ++polls[g_pad] == 1) logf("pad first polled (pad segment %d) frame %u, idle polls %u", g_pad, uint32_t(g_frame), polls[0]);
     if (user || !g_pad) return ERROR_DEVICE_NOT_CONNECTED;
     auto* s = static_cast<State*>(out);
     *s = {};
@@ -329,5 +331,6 @@ bool start() {
 }  // namespace oracle
 
 BOOL WINAPI DllMain(HINSTANCE, DWORD why, LPVOID) {
+    if (why == DLL_THREAD_ATTACH) oracle::watch_windows();
     return why != DLL_PROCESS_ATTACH || oracle::start();
 }

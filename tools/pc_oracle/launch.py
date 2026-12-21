@@ -2,9 +2,11 @@
 
     python launch.py --data <pc-oracle dir> --tape <tape> --out <trace.csv> [--mode nullrhi|d3d]
 
-The game runs on a private desktop that is never shown, D3D9 is forced to a
-640x360 window in process, Documents points at a throwaway copy, and the
-process is killed on timeout or on any display mode change. inject.exe never
+The game runs on a private desktop that is never shown. D3D9 has no device
+there, so --mode d3d uses the current desktop with a 640x360 window placed
+outside every monitor. Windowed mode is forced in process, Documents points at a throwaway copy, and the
+process is killed on timeout on any
+display mode change, or if a window touches a monitor. inject.exe never
 resumes the game if one of the guards is missing.
 """
 import argparse, hashlib, os, re, shutil, subprocess, sys, time
@@ -61,8 +63,11 @@ def main():
     args = [a.map, "-nostartupmovies", "-nosound", "-unattended", "-WINDOWED", "-ResX=640", "-ResY=360"]
     if not a.no_fixed_step:
         args.append("-BENCHMARK")
+    env.pop("ORACLE_OFFSCREEN", None)
     if a.mode == "nullrhi":
         args.append("-nullrhi")
+    else:
+        env["ORACLE_OFFSCREEN"] = "1"
     args += ["-" + x for x in a.extra]
     env["ORACLE_CMDLINE"] = " ".join(args)  # retail drops argv; see recorder.cpp
     began = time.time()

@@ -1,7 +1,8 @@
 // inject <timeout s> <dll> <exe> [args...]
-// Starts the exe suspended on a private desktop, loads the DLL, and resumes
+// Starts the exe suspended on a private desktop (or, with ORACLE_OFFSCREEN
+// set, on the current one with its windows outside every monitor), loads the DLL, and resumes
 // it only if the DLL accepted every guard. The process is killed on timeout,
-// on any display mode change, and when this launcher dies.
+// on any display mode change, when a window of it reaches a monitor, and when this launcher dies.
 #include <windows.h>
 #include <cstdio>
 #include <string>
@@ -25,6 +26,22 @@ static bool same(const std::vector<DEVMODEW>& a, const std::vector<DEVMODEW>& b)
     return true;
 }
 
+// A visible top-level window of the game that touches a monitor.
+static BOOL CALLBACK touches(HWND w, LPARAM p) {
+    DWORD pid = 0;
+    RECT r;
+    GetWindowThreadProcessId(w, &pid);
+    if (pid != *reinterpret_cast<DWORD*>(p) || !IsWindowVisible(w) || !GetWindowRect(w, &r) || IsRectEmpty(&r)) return TRUE;
+    if (!MonitorFromRect(&r, MONITOR_DEFAULTTONULL)) return TRUE;
+    wchar_t cls[64] = L"", title[64] = L"";
+    GetClassNameW(w, cls, 64);
+    GetWindowTextW(w, title, 64);
+    fwprintf(stderr, L"window [%ls] [%ls] style %08lx at %ld %ld %ldx%ld\n", cls, title, GetWindowLongW(w, GWL_STYLE),
+             r.left, r.top, r.right - r.left, r.bottom - r.top);
+    *reinterpret_cast<DWORD*>(p) = 0;
+    return FALSE;
+}
+
 int wmain(int argc, wchar_t** argv) {
     if (argc < 4) return fwprintf(stderr, L"inject <timeout> <dll> <exe> [args]\n"), 2;
     HANDLE once = CreateMutexW(nullptr, TRUE, L"Local\\pc_oracle_launch");
@@ -37,7 +54,8 @@ int wmain(int argc, wchar_t** argv) {
     if (!desk) return fwprintf(stderr, L"CreateDesktop %lu\n", GetLastError()), 6;
     wchar_t desk_name[] = L"WinSta0\\pc_oracle";
     STARTUPINFOW si{sizeof si};
-    si.lpDesktop = desk_name;
+    const bool off_screen = GetEnvironmentVariableW(L"ORACLE_OFFSCREEN", nullptr, 0) != 0;
+    if (!off_screen) si.lpDesktop = desk_name;
     PROCESS_INFORMATION pi{};
     HANDLE job = CreateJobObjectW(nullptr, nullptr);
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit{};
@@ -68,8 +86,11 @@ int wmain(int argc, wchar_t** argv) {
     fflush(stdout);
     ResumeThread(pi.hThread);
     const ULONGLONG end = GetTickCount64() + ULONGLONG(_wtoi(argv[1])) * 1000;
-    while (WaitForSingleObject(pi.hProcess, 50) == WAIT_TIMEOUT) {
+    while (WaitForSingleObject(pi.hProcess, 10) == WAIT_TIMEOUT) {
         if (!same(before, modes())) return die(L"display mode changed; killed", 92);
+        DWORD seen = pi.dwProcessId;
+        EnumWindows(touches, reinterpret_cast<LPARAM>(&seen));
+        if (!seen) return die(L"a window reached a monitor; killed", 93);
         if (GetTickCount64() > end) { die(L"timeout; killed", 91); break; }
     }
     DWORD code = 0;

@@ -28,4 +28,9 @@ inline bool poke(uint32_t slot, const void* value) {
 bool install_guard();
 // False means the launcher must not let the game run.
 bool install_window_guard();
+// True for a rendered run: D3D9 has no device on a hidden desktop, so the
+// window stays on the user's desktop but outside every monitor.
+bool off_screen();
+// Off-screen runs: moves any window this thread creates, from any DLL.
+void watch_windows();
 }  // namespace oracle
