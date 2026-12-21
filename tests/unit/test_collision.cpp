@@ -2,10 +2,15 @@
 // UE3-style line/box/point queries. The real level probe is amr_collision.
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 
 #include "core/collision.h"
 #include "core/level_collision.h"
 #include "core/linker.h"
+#include "core/me_placement.h"
+#include "core/me_runtime.h"
+#include "core/mesh.h"
+#include "core/world.h"
 #include "temp_dir.h"
 #include "test.h"
 
@@ -16,6 +21,80 @@ namespace {
 Vec3 v(float x, float y, float z) { return Vec3{x, y, z}; }
 
 }  // namespace
+
+// Optional GOG 41238 fixture: expanded boot packages and the Plaza checkpoint
+// set from me_sp01_graph.py. Keep retail bytes out of the public unit suite.
+TEST(collision_flight_plaza_mesh_lightmaps_and_alc3) {
+    const char* plain = std::getenv("ME_PLAZA_PLAIN");
+    if (!plain) return;
+    MeRuntime runtime;
+    auto& lk = runtime.linker;
+    std::string why;
+    const std::vector<std::string> levels{
+        "Escape_p", "Escape_bac", "Escape_Ext_Lgts", "Escape_St1-Plaza_Slc",
+        "Escape_St1-Plaza_Spt", "Escape_St1-Plaza_Aud", "Escape_St1-Plaza_Slc_Lgts",
+        "Escape_Plaza", "Escape_Plaza_Spt", "Escape_Plaza_Art", "Escape_Plaza_Aud",
+        "Escape_Plaza_LW", "Escape_Plaza_Bac", "Escape_Plaza_Lgts", "Edge_SB02_Mus", "Escape_LookAt"};
+    std::vector<std::string> packages{"Core", "Engine", "GameFramework", "Ts", "Tp",
+                                      "TdGame", "TdSharedContent", "TdSpContent"};
+    packages.insert(packages.end(), levels.begin(), levels.end());
+    for (const auto& name : packages) {
+        auto pkg = Package::load_file(std::string(plain) + "/" + name + ".upk", &why);
+        CHECK(pkg);
+        if (!pkg) return;
+        lk.add_package(std::move(pkg));
+    }
+    CHECK(lk.link());
+    CHECK(instantiate_all(lk, &runtime.instances));
+    Vm vm(lk);
+    vm.register_core_natives();
+    World world(lk, vm);
+    instance_me_meshes(world);
+    CHECK(world.adopt_levels(levels, &why));
+    CollisionGeometry collision;
+    size_t found = 0;
+    for (auto* component : lk.objects()) {
+        if (!component || !component->package || component->package->name() != "Escape_Plaza" ||
+            !component->cls || component->cls->name != names().make("StaticMeshComponent") ||
+            !me_placed_actor(component->outer)) continue;
+        auto* asset = world.get_object(component, "StaticMesh");
+        if (!asset || asset->package != component->package) continue;
+        const auto id = asset->export_index + 1;
+        if (id != 9831 && id != 9846 && id != 9853) continue;
+        found |= id == 9831 ? 1 : id == 9846 ? 2 : 4;
+        RenderMesh mesh;
+        CHECK(load_static_mesh(lk, asset, &mesh, &why));
+        if (!mesh.ok) continue;
+        CHECK_EQ(mesh.vertices.size(), id == 9831 ? 2923u : id == 9846 ? 1155u : 1298u);
+        CHECK_EQ(mesh.indices.size(), 3u * (id == 9831 ? 2550u : id == 9846 ? 980u : 1032u));
+        CHECK_EQ(mesh.lightmap_channel, 0);
+        CHECK_EQ(mesh.num_tex_coords, 2u);
+        for (const auto& v : mesh.vertices) {
+            CHECK(v.u >= 0 && v.u <= 1 && v.v >= 0 && v.v <= 1);
+            CHECK(std::isfinite(v.u2) && std::isfinite(v.v2));
+        }
+        std::vector<MeLightMap> maps;
+        CHECK(read_me_lightmaps(lk, component, &maps, &why));
+        CHECK_EQ(maps.size(), id == 9831 ? 1u : 4u);
+        if (!maps.empty()) {
+            CHECK(maps[0].type == (id == 9846 ? MeLightMap::Type::Vertex : MeLightMap::Type::Atlas));
+            if (id == 9846) CHECK_EQ(maps[0].directional.size(), mesh.vertices.size());
+        }
+        CHECK(collision.replace_static_mesh(lk, component));
+    }
+    CHECK_EQ(found, 7u);
+    amrtest::TempDir dir("me-plaza-XXXXXX");
+    const auto path = dir.path + "/Escape_Plaza.alc";
+    LevelCollisionIdentity id;
+    CHECK(level_collision_identity(lk, "Escape_Plaza", "", &id, &why, nullptr, 3));
+    CollisionGeometry cooked, loaded;
+    CHECK(cooked.cook_level_instanced(path, lk, "Escape_Plaza", id.key, id.sources, &why));
+    CHECK_EQ(cooked.stats().missing_meshes, 0u);
+    CHECK_EQ(cooked.stats().bad_exports, 0u);
+    CHECK_EQ(cooked.stats().mesh_triangles, 167071u);
+    CHECK(loaded.load_level_cooked(path, lk, id.key, id.sources, &why, 3));
+    CHECK(cooked.same_triangles(loaded, &why));
+}
 
 TEST(collision_ray_hits_triangle) {
     CollisionGeometry g;

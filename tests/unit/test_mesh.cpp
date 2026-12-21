@@ -292,6 +292,72 @@ TEST(mesh_lod0_synthetic_parse) {
     CHECK_EQ(mesh.sections[0].index_count, uint32_t(3));
 }
 
+TEST(mesh_pc_plaza_four_lods_and_duplicated_half_nan) {
+    std::vector<uint8_t> bytes;
+    auto word = [&](uint32_t x) {
+        for (int i = 0; i < 4; ++i) bytes.push_back(uint8_t(x >> (8 * i)));
+    };
+    // Empty v536/43 package to select the little-endian decoder.
+    word(kPackageTag);
+    word(536 | (43 << 16));
+    bytes.resize(92, 0);
+    std::string why;
+    auto pkg = Package::load("Plaza", std::move(bytes), &why);
+    CHECK(pkg);
+    if (!pkg) return;
+    bytes.clear();
+    word(4);
+    bytes.resize(20, 0);  // empty raw triangle bulk
+    word(1);
+    for (auto x : {0, 1, 1, 1, 0, 1, 0, 2, 0, 0}) word(x);
+    for (auto x : {12, 6, 12, 6}) word(x);
+    bytes.resize(bytes.size() + 6 * 12, 0);
+    const size_t header = bytes.size();
+    for (auto x : {2, 20, 6, 0, 20, 6}) word(x);
+    const size_t pair = bytes.size() + 16;
+    for (int i = 0; i < 6; ++i) {
+        word(0); word(0); word(0xffffffff);
+        word(0x38bd38a4);
+        word(i % 3 == 0 ? 0xfe1bf05d : 0);
+    }
+    for (auto x : {4, 6, 4, 6}) word(x);
+    bytes.resize(bytes.size() + 6 * 4, 0);
+    word(3); word(2); word(3);
+    bytes.insert(bytes.end(), {0, 0, 1, 0, 2, 0});
+    word(4);  // cooked LODInfo count
+    bytes.resize(bytes.size() + 16, 0);
+    RenderMesh mesh;
+    auto decode = [&] {
+        return read_static_mesh_lod0(bytes.data(), bytes.size(), 0, pkg.get(), nullptr, &mesh, &why);
+    };
+    CHECK(decode());
+    if (!mesh.ok) return;
+    CHECK_EQ(mesh.vertices[0].u2, -8936.f);
+    CHECK_EQ(mesh.vertices[0].v2, 0.f);
+    CHECK_EQ(mesh.vertices[0].v, half_to_float(0x38bd));
+    auto reject = [&](size_t at, uint8_t x) {
+        const auto old = bytes[at];
+        bytes[at] = x;
+        CHECK(!decode());
+        CHECK(!mesh.ok);
+        bytes[at] = old;
+    };
+    reject(0, 0);
+    reject(0, 3);              // mismatched LODInfo
+    reject(0, 5);
+    reject(4, 1);              // nonempty bulk flags
+    reject(header + 4, 24);   // wrong attribute stride
+    reject(header + 12, 1);   // full precision with half stride
+    reject(pair + 2, 0x1c);   // mismatched duplicate
+    reject(pair - 1, 0xfe);   // non-finite UV0
+    CHECK(!read_static_mesh_lod0(bytes.data(), bytes.size() - 21, 0, pkg.get(), nullptr,
+                                 &mesh, &why));
+    const size_t duplicate = pair + 3 * 20;
+    bytes[pair + 2] = bytes[duplicate + 2] = 0;
+    bytes[pair + 3] = bytes[duplicate + 3] = 0xfc;
+    CHECK(!decode());         // even duplicated infinity is invalid
+}
+
 TEST(mesh_lod0_rejects_truncated_stream) {
     std::vector<uint8_t> bytes = make_lod0();
     bytes.resize(bytes.size() - 4);
