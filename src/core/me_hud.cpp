@@ -224,7 +224,8 @@ void MeHud::observe_captions(AudioRuntime& audio) {
     // ownership, so a simultaneous keyless voice cannot stop this line.
     audio.set_voice_observer([this, &audio](const AudioMixer::Event& e) {
         if (e.kind == AudioMixer::Event::Kind::Start) {
-            if (e.subtitle.suppressed || e.wave.compare(0, 10, "A_VO_SP00.") ||
+            if (e.subtitle.suppressed || e.instance < audio.mixer().first_caption_instance() ||
+                e.wave.compare(0, 10, "A_VO_SP00.") ||
                 audio.mixer().captions().find(e.package + "|" + e.wave).count()) return;
             if (voice(e.wave.substr(e.wave.find_last_of('.') + 1), caption_ms(e.duration))) {
                 legacy_instance_ = e.instance;

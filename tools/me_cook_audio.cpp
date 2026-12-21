@@ -351,9 +351,15 @@ OverlayIndex overlay_index(const fs::path& dir) {
 }
 
 fs::path overlay_path(const OverlayIndex& index, const std::string& name, const std::string& lang) {
-    const auto prefix = NameTable::lower(name) + "_";
-    auto it = index.find(prefix + NameTable::lower(lang) + ".upk");
+    const auto lower = NameTable::lower(name);
+    const auto prefix = lower + "_";
+    const auto lower_lang = NameTable::lower(lang);
+    auto it = index.find(prefix + lower_lang + ".upk");
     if (it != index.end()) return it->second;
+    // Retail SP04 ships Subway_Tunnel_Spt_LOC only for DEU/ESN/FRA/ITA/POL/RUS
+    // (a single bSuppressSubtitles grunt), with no INT or JPN overlay.
+    if (lower == "subway_tunnel_spt_loc" && (lower_lang == "int" || lower_lang == "jpn"))
+        return {};
     require(!index.count(prefix + "int.upk") && !index.count(prefix + "fra.upk"),
             "missing " + lang + " overlay for " + name);
     return {};
@@ -459,8 +465,11 @@ void cook_overlay_captions(const Options& options, const std::string& lang, cons
         require(pkg && pkg->summary().is_me(), path.string() + ": " + error);
         lk.add_package(std::move(pkg));
     };
-    for (const auto& name : campaign::startup_packages())
-        add(name, options.plain / (name + ".upk"));
+    for (const auto& name : campaign::startup_packages()) {
+        auto path = options.plain / (name + ".upk");
+        if (!fs::exists(path)) path = options.root / "plain" / (name + ".upk");
+        add(name, path);
+    }
     const auto overlays = overlay_index(options.loc);
     campaign::Levels sources{"TdGame"};
     size_t overlay_count = 0;

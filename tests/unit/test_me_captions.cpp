@@ -677,6 +677,22 @@ TEST(me_captions_synthetic_vst_matches_chapter) {
     fs::rename(plain + "/escape_off_cs_loc_Int.upk", plain + "/ESCAPE_OFF_cs_LOC_INT.upk");
     CHECK(cook("repeat", flags));
     CHECK(file_bytes(tmp.path + "/repeat/INT/audio.vst") == expected);
+
+    // Retail SP04 ships Subway_Tunnel_Spt_LOC_FRA without an INT overlay, while
+    // genuinely missing INT overlays for other levels must still fail.
+    write("Subway_Tunnel_Spt_LOC_FRA", radio);
+    const auto subway_levels = tmp.path + "/subway-levels";
+    std::ofstream(subway_levels) << "Escape_p\nEscape_Off_CS\nSubway_Tunnel_Spt\n";
+    const auto chapter_plain = tmp.path + "/chapter-plain";
+    fs::create_directory(chapter_plain);
+    CHECK(cook("subway-int", {"--format", "vst", "--levels", subway_levels,
+                              "--plain", chapter_plain, "--loc", plain}));
+    CHECK(file_bytes(tmp.path + "/subway-int/INT/audio.vst") == expected);
+    write("Escape_Off_Spt_LOC_FRA", radio);
+    const auto missing_levels = tmp.path + "/missing-levels";
+    std::ofstream(missing_levels) << "Escape_p\nEscape_Off_CS\nEscape_Off_Spt\n";
+    CHECK(!cook("missing-int", {"--format", "vst", "--levels", missing_levels,
+                                "--plain", chapter_plain, "--loc", plain}));
 }
 
 // Opt in to fresh retail cooks with the expanded overlay directory. No
