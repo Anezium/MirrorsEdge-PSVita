@@ -173,6 +173,16 @@ void live(const char* map, const char* point, int hz, int ticks, bool resume = f
     for (const auto& level : levels)
         CHECK(bool(session.scene.volumes.level(level)) ==
               (std::find(chapter.volume_levels.begin(), chapter.volume_levels.end(), level) != chapter.volume_levels.end()));
+    int tick = 0;
+    const bool trace = std::getenv("ME_CAMPAIGN_TRACE") != nullptr;
+    w.kismet()->set_trace(trace);
+    session.set_action_observer([&](Object* op, int pin) {
+        if (!op || !op->package || !op->cls) return;
+        if (trace || op->cls->name == names().make("SeqAct_TdCrowdSpawner") ||
+            op->cls->name == names().make("SeqAct_ChangeCollision"))
+            std::printf("campaign tick=%d %s#%d %s pin=%d\n", tick, op->package->name().c_str(),
+                        op->export_index + 1, op->cls->path().c_str(), pin);
+    });
     const auto game = session.start();
     if (!game.error.empty()) throw std::runtime_error(game.error);
     CHECK(game.pawn && game.player_start == sp01::checkpoint(w, resume ? chapter.default_checkpoint : point));
@@ -191,13 +201,14 @@ void live(const char* map, const char* point, int hz, int ticks, bool resume = f
     pad.dt = 1.f / hz;
     PlayerCameraPOV view;
     auto* cls = rt.linker.find_class("TdGame.TdPlayerPawn");
-    for (int i = 1; i <= ticks; ++i) {
+    while (tick < ticks) {
+        ++tick;
         std::string why;
         const bool ok = session.tick(pad);
         if (!session.player_view(view, why) || !ok) {
             for (const auto& e : w.event_errors()) std::printf("event %s\n", e.first.c_str());
             for (const auto& n : rt.vm->missing_natives()) std::printf("missing %s\n", n.c_str());
-            throw std::runtime_error(std::string(point) + " tick " + std::to_string(i) + ": " + why);
+            throw std::runtime_error(std::string(point) + " tick " + std::to_string(tick) + ": " + why);
         }
         auto* pawn = w.get_object(game.player_controller, "Pawn");
         CHECK(w.is_live(pawn) && pawn->is_a(cls));
@@ -211,6 +222,16 @@ void live(const char* map, const char* point, int hz, int ticks, bool resume = f
                 "activations=%d errors=%zu missing=%zu\n",
                 map, point, int(resume), hz, ticks, boot_actors, session.scene.collision.size(), view.fov,
                 int(w.kismet()->activations()), w.event_errors().size(), rt.vm->missing_natives().size());
+    // Kismet can stop an action without raising a VM error. Report those
+    // separately, before injecting the completion action.
+    if (trace) {
+        w.kismet()->print_summary();
+        for (const auto& line : w.kismet()->trace_lines())
+            std::printf("frame=%d %s\n", line.first, line.second.c_str());
+    } else {
+        for (const auto& line : w.kismet()->log())
+            if (line.find("Kismet ") == 0 || line.find("Matinee: ") == 0) std::printf("%s\n", line.c_str());
+    }
     CHECK(!session.level_completed());
     for (auto* op : rt.linker.objects()) {
         if (!op || op->package != w.world_info()->package || !op->cls ||
