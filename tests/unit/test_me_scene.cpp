@@ -12,6 +12,7 @@
 #include "../../tools/me_scene_writer.h"
 #include "../../tools/me_sky.h"
 #include "core/material.h"
+#include "core/particle_source.h"
 #include "core/mesh.h"
 #include "core/me_runtime.h"
 #include "core/me_sp01.h"
@@ -21,9 +22,127 @@
 #include "vita/post_lut.h"
 #include "vita/scene_batch.h"
 #include "vita/scene_prefetch.h"
+#include "vita/texture_pack.h"
 #include "vita/frame_pipeline.h"
 
 using namespace amr::vita;
+
+TEST(me_scene_airliner_scrolls_only_red_and_wraps) {
+    SceneMaterial other;
+    other.flags = kMaterialTranslucent;
+    other.name = "VH_BackdropVehicles.Airliner_01.M_AirlinerFuselage";
+    CHECK(!MeAirlinerTrail::matches(other));
+    // Solid green BC1 except for the first four rows of yellow. The
+    // green-only area has no coverage until the red sample scrolls in.
+    std::vector<uint8_t> blocks(8192);
+    for (unsigned i = 0; i < 1024; ++i) {
+        uint32_t x, y;
+        CHECK(amr::gxm_swizzle_element(i, 16, 64, &x, &y));
+        blocks[i * 8] = 0xe0;
+        blocks[i * 8 + 1] = y == 0 ? 0xff : 0x07;
+    }
+    MeAirlinerTrail trail;
+    CHECK(!trail.prepare(blocks.data(), blocks.size() - 1, 1, true));
+    CHECK(trail.prepare(blocks.data(), blocks.size(), 1, true));
+    CHECK_EQ(trail.bytes(), 64u * 256);
+    std::vector<uint8_t> alpha(trail.bytes());
+    trail.update(alpha.data(), 0);
+    CHECK_EQ(alpha.front(), 255);
+    CHECK_EQ(alpha.back(), 0);
+    trail.update(alpha.data(), 19532);  // half a row
+    CHECK_EQ(alpha.back(), 128);
+    CHECK_EQ(alpha[64 * 3], 128);
+    CHECK_EQ(alpha[64 * 4], 0);
+}
+
+TEST(me_scene_airliner_emission_and_panned_opacity) {
+    using namespace amr;
+    constexpr auto path = "VH_BackdropVehicles.Airliner_01.M_AirlinerTrail";
+    if (const char* root = std::getenv("ME_DATA_ROOT")) {
+        MeRuntime runtime;
+        if (!runtime.boot(root, "INT", [](const auto&) {}, MeRuntime::Use::OfflineCook)) {
+            CHECK(false);
+            return;
+        }
+        auto* material = runtime.linker.find(path);
+        CHECK(material);
+        if (!material) return;
+        const auto info = resolve_material(runtime.linker, material);
+        CHECK(info.blend == MaterialBlend::Translucent);
+        CHECK(info.texture_name == "T_AirlinerTrail_A");
+        auto pin = [](Object* node, const char* key) {
+            return apt::property(node, key).field("Expression").object();
+        };
+        auto* emission = pin(material, "EmissiveColor");
+        CHECK_EQ(apt::property(emission, "R").as<float>(PropKind::Float), 1.f);
+        auto* opacity = pin(material, "Opacity");
+        CHECK(apt::is_a(opacity, "MaterialExpressionMultiply"));
+        auto* a = pin(opacity, "A");
+        auto* b = pin(opacity, "B");
+        CHECK(apt::property(a, "Texture").object() == info.texture);
+        CHECK(apt::property(b, "Texture").object() == info.texture);
+        CHECK_EQ(apt::property(opacity, "A").field("MaskR").as<int>(PropKind::Int), 1);
+        CHECK_EQ(apt::property(opacity, "B").field("MaskG").as<int>(PropKind::Int), 1);
+        CHECK_EQ(apt::property(pin(a, "Coordinates"), "SpeedY").as<float>(PropKind::Float), .1f);
+        CHECK(!pin(b, "Coordinates"));
+    }
+
+    auto verify = [&](std::string dir, const char* level, int planes) {
+        SceneData scene;
+        std::string error;
+        if (!load_scene_file(dir + level, &scene, &error)) { CHECK(false); return; }
+        const auto it = std::find_if(scene.materials.begin(), scene.materials.end(),
+                                     [&](const auto& m) { return m.name == path; });
+        CHECK(it != scene.materials.end());
+        if (it == scene.materials.end()) return;
+        CHECK_EQ(it->flags, uint32_t(kMaterialTranslucent));
+        CHECK_EQ(std::count_if(scene.draws.begin(), scene.draws.end(), [&](const auto& d) {
+            return d.material_index == it - scene.materials.begin() && d.index_count == 360 &&
+                   d.binding_index >= 0 && d.lightmap_index < 0;
+        }), planes);
+        MeAirlinerTrail trail;
+        CHECK(trail.matches(*it));
+        const auto file = dir + "textures.vtp";
+        if (std::ifstream(file).good()) {
+            TexturePack pack;
+            if (!pack.open(file, error) || !pack.matches(scene.textures)) { CHECK(false); return; }
+            const auto& t = pack.entries.at(it->texture_index);
+            CHECK(t.swizzled && t.format == 1 && t.width == 64 && t.height == 256 && t.levels == 9);
+            std::vector<uint8_t> bytes(pack.spans[t.part].bytes);
+            if (!pack.upload(file, t.part, bytes.data(), bytes.size(), nullptr, 0, error)) {
+                CHECK(false);
+                return;
+            }
+            CHECK(trail.prepare(bytes.data() + t.offset, t.bytes, t.levels, t.flags & 1));
+        } else {
+            TextureData tex;
+            CHECK(read_vita_texture(dir + scene.textures.at(it->texture_index), &tex, &error));
+            if (tex.mips.empty()) return;
+            const auto& mip = tex.mips.front();
+            CHECK(tex.format == TextureFormat::DXT1 && mip.width == 64 && mip.height == 256);
+            std::vector<uint8_t> bytes;
+            CHECK(gxm_swizzle_mip(mip.data.data(), mip.data.size(), 16, 64, 8, &bytes, &error));
+            CHECK(trail.prepare(bytes.data(), bytes.size(), 1, tex.srgb));
+        }
+        std::vector<uint8_t> alpha(trail.bytes());
+        if (alpha.empty()) return;
+        // Texel (19,133) is (197,190,0,255) in the source BC1. RGB is
+        // constant white via R111, coverage is linear R times linear G.
+        trail.update(alpha.data(), 0);
+        CHECK_EQ(alpha[32], 0);
+        CHECK_NEAR(alpha[8531], 255 * std::pow(197. * 190. / 65025., 2.2), 1);
+        CHECK_EQ(*std::max_element(alpha.begin(), alpha.end()), 76);
+        trail.update(alpha.data(), 2500000);
+        CHECK_NEAR(alpha[8531], 1, 1);
+        CHECK_NEAR(alpha[4435], 8, 1);
+        trail.update(alpha.data(), 10000000);
+        CHECK_NEAR(alpha[8531], 76, 1);
+    };
+    if (const char* dir = std::getenv("ME_SCENE_DIR"))
+        verify(std::string(dir) + "/", "SP00.vsc", 2);
+    if (const char* dir = std::getenv("ME_SP01_SCENE_ROOT"))
+        verify(std::string(dir) + "/sp01_z0/scene/", "Edge_p.vsc", 1);
+}
 
 TEST(me_sky_clamps_the_offset_clouds_and_preserves_distinct_poles) {
     using amr::me::dome_cloud_row;

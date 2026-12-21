@@ -25,6 +25,9 @@
 #include "core/ui_staging.h"
 #include "vita/alice_file.h"
 #include "vita/me_aircraft.h"
+#ifdef ME_VITA
+#include "vita/me_scene_material.h"
+#endif
 #include "vita/camera.h"
 #include "vita/gpu_timing.h"
 #include "vita/present_timing.h"
@@ -624,6 +627,10 @@ private:
 
     MemBlock texture_mem_;
 #ifdef ME_VITA
+    MeAirlinerTrail airliner_trail_;
+    MemBlock airliner_alpha_;
+    int airliner_slot_ = -1;
+    void bind_airliner_trail(size_t material);
     MemBlock shared_texture_mem_;
     SceneTextureStream* texture_stream_ = nullptr;
     uint64_t shared_identity_ = 0;
