@@ -990,11 +990,47 @@ float AudioMixer::sound_class_volume(const std::string& name) const {
     return def != class_volume_.end() ? def->second : 1.0f;
 }
 
+bool AudioMixer::load_captions(const std::string& path) {
+    // Asset views live as long as this bank generation.
+    return asset_storage_.empty() && captions_.load(path);
+}
+
+AudioMixer::Caption AudioMixer::caption() const {
+    Caption best;
+    if (!captions_.size()) return best;
+    // Instance IDs and leaf indices are ordered. Latest wins equal priority.
+    for (const auto& [id, inst] : instances_) {
+        if (id < first_caption_instance_ || inst.subtitle.suppressed ||
+            inst.subtitle.priority <= 0 || inst.subtitle.priority < best.priority) continue;
+        for (const auto& v : inst.voices) {
+            if (!v.started || v.finished) continue;
+            const auto track = v.asset->track;
+            if (!track.count() || (track.flags() & AudioCaptions::Suppress)) continue;
+            const auto& asset = v.asset->info;
+            const float at = float(v.cursor / asset.sample_rate);
+            uint32_t lo = 0, hi = track.count();
+            while (lo < hi) {
+                const auto mid = lo + (hi - lo) / 2;
+                if (track.time(mid) <= at) lo = mid + 1;
+                else hi = mid;
+            }
+            if (!lo) continue;
+            const auto text = track.text(lo - 1);
+            // A clear releases only its own timeline.
+            if (text.find_first_not_of(" \t\r\n") == text.npos) continue;
+            const float end = lo < track.count() ? track.time(lo) : float(asset_seconds(asset));
+            best = {id, v.leaf, inst.subtitle.priority, at, end - at, track.flags(), text, track.key()};
+        }
+    }
+    return best;
+}
+
 void AudioMixer::add_asset(const AudioAsset& asset, std::vector<uint8_t> encoded) {
-    auto& entry = assets_[asset.key()];
+    const auto key = asset.key();
+    auto& entry = assets_[key];
     if (entry) stats_.encoded_bytes -= entry->encoded.size();
     stats_.encoded_bytes += encoded.size();
-    asset_storage_.push_back(std::make_unique<const Asset>(Asset{asset, std::move(encoded)}));
+    asset_storage_.push_back(std::make_unique<const Asset>(Asset{asset, captions_.find(key), std::move(encoded)}));
     entry = asset_storage_.back().get();
     stats_.assets_resident = bank_ ? int(bank_->size()) : int(assets_.size());
 }
@@ -1422,6 +1458,9 @@ void AudioMixer::voice_event(Voice& v, Event::Kind kind) {
     e.instance = v.instance;
     e.leaf = v.leaf;
     e.cue = instances_.at(v.instance).cue;
+    e.package = v.asset->info.package;
+    e.subtitle = instances_.at(v.instance).subtitle;
+    e.subtitle.suppressed |= (v.asset->track.flags() & AudioCaptions::Suppress) != 0;
     e.wave = v.asset->info.object;
     e.volume = v.base_gain;
     e.duration = kind == Event::Kind::Start ? asset_seconds(v.asset->info)
@@ -1432,8 +1471,9 @@ void AudioMixer::voice_event(Voice& v, Event::Kind kind) {
 
 uint32_t AudioMixer::play(const AudioPlan& plan, const std::string& cue,
                           const std::string& sound_class, const Vec3* source, float volume,
-                          float pitch, bool ui, bool ambient) {
+                          float pitch, bool ui, bool ambient, AudioSubtitlePolicy subtitle) {
     Instance inst;
+    inst.subtitle = subtitle;
     inst.ui = ui;
     const auto category = audio_category_for_class(sound_class);
     inst.priority = category == "music" ? 3 : category == "dialogue" ? 2 :
@@ -1761,6 +1801,13 @@ void AudioMixer::advance_voice(Voice& v, size_t frames) {
     // limit, pitch, and loop wrapping as rendering. Codec health is a
     // playback concern; every game deadline comes from the cooked metadata.
     if (!v.loops_left) {
+        // Infinite game-side voices normally need only a frame counter.
+        // A timed track also needs its source position after each wrap.
+        if (v.asset->track.count()) {
+            v.cursor += frames * v.step;
+            if (v.cursor >= v.loop_end && v.loop_end > v.loop_begin)
+                v.cursor = v.loop_begin + std::fmod(v.cursor - v.loop_begin, v.loop_end - v.loop_begin);
+        }
         v.frames_played += frames;
     } else {
         const uint32_t end = v.loop_end > v.loop_begin ? v.loop_end : v.frames;
@@ -1919,6 +1966,8 @@ bool AudioRuntime::initialize(const AudioRuntimeOptions& options, std::string* e
         if (error) *error = error_;
         return false;
     }
+    // Optional on both VAP1 and loose installations. Never open it on a worker.
+    mixer_.load_captions(options.asset_dir + "/audio.vst");
     int parsed = 0;
     mixer_.bank_ = AudioBank::open(options.asset_dir + "/audio.vap", error_);
     if (mixer_.bank_) {
@@ -2250,6 +2299,12 @@ bool AudioRuntime::load_encoded(const AudioAsset& asset) {
     return true;
 }
 
+static AudioSubtitlePolicy subtitle_policy(Object* component, Object* origin) {
+    const float priority = obj_float(component, "SubtitlePriority", obj_float(origin, "SubtitlePriority", 1.f));
+    return {priority, !std::isfinite(priority) || priority <= 0 ||
+            obj_bool(component, "bSuppressSubtitles", false) || obj_bool(origin, "bSuppressSubtitles", false)};
+}
+
 uint32_t AudioRuntime::start_cue(Object* cue, Object* owner, Object* component, Object* op,
                                  const Vec3* location, float volume, float pitch, bool spatial,
                                  bool ambient, const char* label, Object* origin, bool ui) {
@@ -2358,7 +2413,7 @@ uint32_t AudioRuntime::start_cue(Object* cue, Object* owner, Object* component, 
     }
     const uint32_t id = mixer_.play(plan, cue_label(cue), entry->info.sound_class, location, volume,
                                     pitch, ui || (component && world_.get_bool(component, "bIsUISound")),
-                                    ambient);
+                                    ambient, subtitle_policy(component, origin));
     if (id == 0) return 0;
     Binding b;
     b.instance = id;
@@ -2475,7 +2530,7 @@ void AudioRuntime::update_cycles(Object* component, ComponentState& state, float
         audio_plan_allow_spatialization(&plan, obj_bool(component, "bAllowSpatialization", true));
         const auto label = cue_label(state.cue);
         cycle.instance = mixer_.play(plan, label, entry.info.sound_class, &state.location,
-                                     state.volume, state.pitch, false, true);
+                                     state.volume, state.pitch, false, true, subtitle_policy(component, nullptr));
         if (!cycle.instance) continue;
         // The cycle owns this voice. Its completion must not finish the
         // component, fire a script callback or stop a continuous sibling.
@@ -2573,11 +2628,18 @@ void AudioRuntime::set_listener(const Vec3& position, float yaw, float pitch) {
     mixer_.set_listener(position, yaw, pitch);
 }
 
+void AudioRuntime::invalidate_captions() {
+    mixer_.invalidate_captions();
+    if (auto* sequence = world_.kismet()) sequence->clear_subtitles();
+    if (caption_observer_) caption_observer_(mixer_, world_.kismet());
+}
+
 void AudioRuntime::tick(float dt, bool paused) {
     retire_warm_plans(mixer_.warm_);
     if (!ready_) {
         if (auto reads = options_.startup_reads.lock()) reads->discard();
         options_.startup_reads.reset();
+        if (caption_observer_) caption_observer_(mixer_, world_.kismet());
         return;
     }
     frame_ = world_.frame() > 0 ? world_.frame() - 1 : 0;
@@ -2663,6 +2725,7 @@ void AudioRuntime::tick(float dt, bool paused) {
         }
     }
     mixer_.tick(dt);
+    if (caption_observer_) caption_observer_(mixer_, world_.kismet());
     stats_.frames = mixer_.stats().frames;
 }
 
@@ -2905,10 +2968,10 @@ bool audio_anim_notify(World& world, Object* owner, Object* component, Object* n
     return true;
 }
 
-uint32_t AudioRuntime::play_director_cue(Object* cue, float volume, float pitch, Object* source) {
+uint32_t AudioRuntime::play_director_cue(Object* cue, float volume, float pitch, Object* source, Object* track) {
     const Vec3 loc = source ? world_.get_vec(source, "Location") : Vec3{};
     return start_cue(cue, source, nullptr, nullptr, source ? &loc : nullptr, volume, pitch, source != nullptr, false,
-                     "Matinee");
+                     "Matinee", track);
 }
 
 void AudioRuntime::stop_group(Name group, float fade_seconds) {
@@ -3495,6 +3558,7 @@ void AudioRuntime::remove_level(const std::unordered_set<Object*>& removed) {
         }
     }
     for (Object* o : removed) cues_.erase(o);
+    if (caption_observer_) caption_observer_(mixer_, world_.kismet());
     scanned_ambients_ = false;
 }
 

@@ -1151,6 +1151,8 @@ void audio(const fs::path& data, const fs::path& input, const fs::path& boot_sta
     list << manifest;
     list.close();
     require(bool(list), "audio manifest write failed");
+    require(audio_write_captions((dir / "audio.vst").string(), language, inv.waves),
+            "audio subtitle write failed");
     AudioRuntime runtime(lk, w, *rt.vm);
     if (!runtime.initialize(AudioRuntimeOptions{dir.string()}, &why)) throw std::runtime_error(why);
     require(runtime.ready() && runtime.stats().assets == inv.wave_objects &&

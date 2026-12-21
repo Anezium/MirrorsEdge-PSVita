@@ -1,6 +1,8 @@
 #include "me_hud.h"
 
 #include "me_ui_pack.h"
+#include "audio_runtime.h"
+#include "kismet.h"
 
 #include <algorithm>
 #include <cctype>
@@ -206,53 +208,113 @@ void MeHud::clear_prompt() {
     state_.prompt_ms = 0;
 }
 
-bool MeHud::voice(const std::string& wave, uint32_t duration_ms) {
+void MeHud::observe_captions(AudioRuntime& audio) {
+    // Binding a new generation retires any old bank's instance IDs.
     stop_subtitles();
+    audio.set_caption_observer([this](const AudioMixer& mixer, const Kismet* sequence) {
+        sync_captions(mixer, sequence);
+    });
+    // Legacy banks lack VST1. Only a successful catalog lookup takes
+    // ownership, so a simultaneous keyless voice cannot stop this line.
+    audio.set_voice_observer([this, &audio](const AudioMixer::Event& e) {
+        if (e.kind == AudioMixer::Event::Kind::Start) {
+            if (e.subtitle.suppressed || e.wave.compare(0, 10, "A_VO_SP00.") ||
+                audio.mixer().captions().find(e.package + "|" + e.wave).count()) return;
+            if (voice(e.wave.substr(e.wave.find_last_of('.') + 1), uint32_t(std::lround(e.duration * 1000)))) {
+                legacy_instance_ = e.instance;
+                legacy_leaf_ = e.leaf;
+            }
+        } else if (e.instance == legacy_instance_ && (e.leaf < 0 || e.leaf == legacy_leaf_)) {
+            stop_subtitles();
+        }
+    });
+}
+
+void MeHud::sync_captions(const AudioMixer& mixer, const Kismet* sequence) {
+    if (profile_ && !profile_->subtitles_enabled) {
+        stop_subtitles();
+        return;
+    }
+    const auto language = state_.language == MeHudLanguage::FRA ? "FRA" : "INT";
+    const auto bank = mixer.captions().language();
+    const auto wave = bank == language ? mixer.caption() : AudioMixer::Caption{};
+    std::string_view text = wave.text;
+    float remaining = wave.remaining;
+    // Explicit actions win ties. Their clock is the sequence clock, not the
+    // voice clock. A covered voice can become visible again at its current key.
+    if (sequence && (bank.empty() || bank == language)) {
+        const auto* action = sequence->subtitle();
+        if (action && action->priority >= wave.priority) {
+            text = action->text;
+            remaining = sequence->subtitle_remaining(*action);
+        }
+    }
+    if (!text.empty()) {
+        live_caption_ = true;
+        state_.subtitle.assign(text.data(), text.size());
+        state_.subtitle_ms = uint32_t(std::max(1., std::round(remaining * 1000.)));
+    } else if (live_caption_) {
+        live_caption_ = false;
+        select_cue();
+    }
+}
+
+bool MeHud::voice(const std::string& wave, uint32_t duration_ms) {
+    if (!duration_ms || (profile_ && !profile_->subtitles_enabled)) return false;
+    const auto* section = catalog().voices.section(wave + " SoundNodeWave");
+    if (!section) return false;
+    std::vector<Cue> next;
+    for (const auto& k : section->keys) {
+        float seconds = 0;
+        if (k.key.compare(0, 10, "Subtitles[") != 0 || !k.read_float(&seconds, "Time") ||
+            !std::isfinite(seconds) || seconds < 0 || seconds * 1000.0 >= duration_ms) continue;
+        const auto pos = k.value.find("Text=\"");
+        if (pos == std::string::npos) continue;
+        std::string line;
+        size_t i = pos + 6;
+        for (; i < k.value.size() && k.value[i] != '"'; ++i) {
+            if (k.value[i] == '\\' && i + 1 < k.value.size()) {
+                ++i;
+                line += k.value[i] == 'n' ? '\n' : k.value[i];
+            } else line += k.value[i];
+        }
+        if (i == k.value.size()) continue;
+        if (line.find_first_not_of(" \t") == std::string::npos) line.clear();
+        next.push_back({uint32_t(std::llround(seconds * 1000.0)), std::move(line)});
+    }
+    std::stable_sort(next.begin(), next.end(), [](const Cue& a, const Cue& b) { return a.at < b.at; });
+    if (next.empty()) return false;
+    cues_ = std::move(next);
     subtitle_key_ = wave;
     duration_ = duration_ms;
-    caption_ = false;
-    return refresh_subtitles();
+    position_ = legacy_instance_ = 0;
+    caption_ = live_caption_ = false;
+    select_cue();
+    return true;
 }
 
 bool MeHud::caption(const std::string& key, uint32_t duration_ms) {
-    stop_subtitles();
+    if (!duration_ms || (profile_ && !profile_->subtitles_enabled)) return false;
+    const auto* line = catalog().captions.find(key);
+    if (!line) return false;
+    cues_ = {{0, unquote(line->value)}};
     subtitle_key_ = key;
     duration_ = duration_ms;
+    position_ = legacy_instance_ = 0;
+    live_caption_ = false;
     caption_ = true;
-    return refresh_subtitles();
+    select_cue();
+    return true;
 }
 
 bool MeHud::refresh_subtitles() {
-    cues_.clear();
-    if (profile_ && !profile_->subtitles_enabled) {
+    const auto at = position_, owner = legacy_instance_;
+    if (!(caption_ ? caption(subtitle_key_, duration_) : voice(subtitle_key_, duration_))) {
         stop_subtitles();
         return false;
     }
-    if (caption_) {
-        if (const auto* key = catalog().captions.find(subtitle_key_))
-            cues_.push_back({0, unquote(key->value)});
-    } else if (const auto* wave = catalog().voices.section(subtitle_key_ + " SoundNodeWave")) {
-        for (const auto& k : wave->keys) {
-            float seconds = 0;
-            if (k.key.compare(0, 10, "Subtitles[") != 0 || !k.read_float(&seconds, "Time") ||
-                !std::isfinite(seconds) || seconds < 0 || seconds * 1000.0 >= duration_) continue;
-            const auto pos = k.value.find("Text=\"");
-            if (pos == std::string::npos) continue;
-            std::string line;
-            size_t i = pos + 6;
-            for (; i < k.value.size() && k.value[i] != '"'; ++i) {
-                if (k.value[i] == '\\' && i + 1 < k.value.size()) {
-                    ++i;
-                    line += k.value[i] == 'n' ? '\n' : k.value[i];
-                } else line += k.value[i];
-            }
-            if (i == k.value.size()) continue;
-            if (line.find_first_not_of(" \t") == std::string::npos) line.clear();
-            cues_.push_back({uint32_t(std::llround(seconds * 1000.0)), std::move(line)});
-        }
-        std::stable_sort(cues_.begin(), cues_.end(), [](const Cue& a, const Cue& b) { return a.at < b.at; });
-    }
-    if (!duration_ || cues_.empty()) { stop_subtitles(); return false; }
+    legacy_instance_ = owner;
+    position_ = at;
     select_cue();
     return true;
 }
@@ -268,6 +330,8 @@ void MeHud::select_cue() {
 }
 
 void MeHud::stop_subtitles() {
+    live_caption_ = false;
+    legacy_instance_ = 0;
     cues_.clear();
     subtitle_key_.clear();
     state_.subtitle.clear();
@@ -287,8 +351,16 @@ void MeHud::tick(uint32_t elapsed_ms) {
         else state_.prompt_ms -= elapsed_ms;
     }
     if (!duration_) return;
-    if (elapsed_ms >= duration_ - position_) { stop_subtitles(); return; }
+    if (elapsed_ms >= duration_ - position_) {
+        if (live_caption_) {
+            cues_.clear();
+            subtitle_key_.clear();
+            legacy_instance_ = position_ = duration_ = 0;
+        } else stop_subtitles();
+        return;
+    }
     position_ += elapsed_ms;
+    if (live_caption_) return;
     if (elapsed_ms >= state_.subtitle_ms) select_cue();
     else state_.subtitle_ms -= elapsed_ms;
 }

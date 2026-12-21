@@ -89,8 +89,6 @@ private:
     std::unique_ptr<LocalPlayer> player_;
     std::unique_ptr<MeHud> hud_;
     Class* tutorial_messages_ = nullptr;
-    uint32_t caption_instance_ = 0;
-    int caption_leaf_ = -1;
     CheckpointObserver checkpoint_observer_;
     ActionObserver action_observer_;
     bool finish_checkpoint_reload();

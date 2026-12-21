@@ -30,7 +30,7 @@ namespace {
 
 struct Options {
     fs::path root, output, loc, levels, plain;
-    bool packed = true, native_rate = false;
+    bool packed = true, native_rate = false, captions_only = false;
     const campaign::ChapterSpec* chapter = nullptr;
     std::string sets;
     std::vector<std::string> languages;
@@ -96,22 +96,8 @@ struct Totals {
     std::map<std::pair<int, int>, int> formats;
 };
 
-// Runtime FStrings retain the low 8 bits of Latin-1 text. Emit UTF-8 so
-// French captions survive ordinary text readers, including nonbreaking spaces.
-std::string caption_utf8(const std::string& text) {
-    std::string result;
-    for (unsigned char c : text) {
-        if (c < 128) result.push_back(char(c));
-        else {
-            result.push_back(char(0xc0 | (c >> 6)));
-            result.push_back(char(0x80 | (c & 63)));
-        }
-    }
-    return result;
-}
-
 Totals convert(const fs::path& dir, const Linker& lk, AudioInventory& inv, const Options& options,
-               const std::string& lang = {}) {
+               const std::string& lang) {
     fs::create_directories(dir);
     std::vector<AudioAsset> rows;
     std::vector<uint8_t> payload;
@@ -214,10 +200,10 @@ Totals convert(const fs::path& dir, const Linker& lk, AudioInventory& inv, const
             for (const auto& w : inv.waves) {
                 const auto key = w.package + "|" + w.path;
                 if (!w.spoken_text.empty())
-                    text << "spoken\t" << key << '\t' << std::quoted(caption_utf8(w.spoken_text)) << '\n';
+                    text << "spoken\t" << key << '\t' << std::quoted(audio_caption_utf8(w.spoken_text)) << '\n';
                 for (const auto& sub : w.subtitles)
                     text << "subtitle\t" << key << '\t' << sub.time << '\t'
-                         << std::quoted(caption_utf8(sub.text)) << '\n';
+                         << std::quoted(audio_caption_utf8(sub.text)) << '\n';
             }
             manifest += text.str();
         }
@@ -227,7 +213,14 @@ Totals convert(const fs::path& dir, const Linker& lk, AudioInventory& inv, const
         const auto bytes = read_bytes(dir / "audio-manifest.txt");
         require(std::string(bytes.begin(), bytes.end()) == manifest, "manifest readback failed");
     }
-    total.bytes += manifest.size();
+    const auto captions = (dir / "audio.vst").string();
+    AudioCaptions check;
+    require(audio_write_captions(captions, lang, inv.waves) && check.load(captions) &&
+            check.language() == lang, "VST1 readback failed");
+    size_t keys = 0;
+    for (uint32_t i = 0; i < check.size(); ++i) keys += check.at(i).count();
+    require(keys == total.subtitles, "incomplete VST1 index");
+    total.bytes += manifest.size() + check.bytes();
     return total;
 }
 
@@ -427,9 +420,67 @@ void cook_chapter(const Options& options, const std::string& lang, const fs::pat
            << " graph_missing=0 wave_problems=0 decode_errors=0 readback=ok\n";
 }
 
+// A zone can be captioned before its gameplay boot is implemented. Link
+// only its localized exports under the same language-neutral package names.
+// The --levels manifest supplies disk stems, never paths to arbitrary files.
+void cook_overlay_captions(const Options& options, const std::string& lang, const fs::path& dir,
+                           std::ostream& report) {
+    std::ifstream input(options.levels);
+    require(bool(input), "cannot open levels manifest");
+    std::set<std::string> levels;
+    for (std::string stem; input >> stem;)
+        require(levels.insert(NameTable::lower(stem)).second, "duplicate level " + stem);
+    require(input.eof() && !levels.empty(), "invalid levels manifest");
+    MeRuntime runtime;
+    auto& lk = runtime.linker;
+    std::string error;
+    auto add = [&](const std::string& name, const fs::path& path) {
+        auto pkg = Package::load(name, read_bytes(path), &error);
+        require(pkg && pkg->summary().is_me(), path.string() + ": " + error);
+        lk.add_package(std::move(pkg));
+    };
+    for (const auto& name : campaign::startup_packages())
+        add(name, options.plain / (name + ".upk"));
+    std::vector<std::string> sources;
+    const auto suffix = "_loc_" + NameTable::lower(lang);
+    for (const auto& file : fs::directory_iterator(options.loc)) {
+        const auto stem = file.path().stem().string();
+        if (NameTable::lower(file.path().extension().string()) != ".upk" || stem.size() <= suffix.size()) continue;
+        const auto base = stem.size() - suffix.size();
+        if (NameTable::lower(stem.substr(base)) != suffix ||
+            !levels.count(NameTable::lower(stem.substr(0, base)))) continue;
+        const auto logical = stem.substr(0, base) + "_LOC";
+        add(logical, file.path());
+        sources.push_back(logical);
+    }
+    const bool linked = !sources.empty() && lk.link();
+    require(linked && lk.errors().empty(),
+            lk.errors().empty() ? "missing or unlinked localized overlays" : lk.errors().front());
+    require(instantiate_all(lk, &runtime.instances) && !runtime.instances.tags_failed && !runtime.instances.failures,
+            "localized export instance failure");
+    AudioInventory inv;
+    if (!audio_build_inventory(lk, sources, &inv, &error)) throw std::runtime_error(error);
+    size_t keys = 0, tracks = 0;
+    for (const auto& w : inv.waves) {
+        require(w.subtitles.size() == size_t(w.subtitle_count), w.path + ": missing subtitle data");
+        keys += w.subtitles.size();
+        tracks += !w.subtitles.empty();
+    }
+    fs::create_directories(dir);
+    const auto path = (dir / "audio.vst").string();
+    AudioCaptions check;
+    require(audio_write_captions(path, lang, inv.waves) && check.load(path), "VST1 readback failed");
+    report << lang << " overlays=" << sources.size() << " tracks=" << tracks << " keys=" << keys
+           << " vst_bytes=" << check.bytes() << '\n';
+}
+
 uint64_t cook(const Options& options, const std::string& lang, std::ostream& report) {
     const auto dir = options.output / lang;
     require(!fs::exists(dir), "expected a new language directory: " + dir.string());
+    if (options.captions_only) {
+        cook_overlay_captions(options, lang, dir, report);
+        return 0;
+    }
     if (options.chapter) {
         cook_chapter(options, lang, dir, report);
         return 0;
@@ -460,7 +511,7 @@ uint64_t cook(const Options& options, const std::string& lang, std::ostream& rep
         std::string error;
         if (!audio_build_inventory(lk, sources, &inv, &error)) throw std::runtime_error(error);
         require(!inv.graph_missing && !inv.wave_problems, "incomplete SP01 audio graph");
-        const auto total = convert(dir, lk, inv, options);
+        const auto total = convert(dir, lk, inv, options, lang);
         report << lang << " waves=" << inv.wave_objects << " files=" << total.files
                << " disk_bytes=" << total.bytes << '\n';
         return 0;
@@ -521,7 +572,7 @@ uint64_t cook(const Options& options, const std::string& lang, std::ostream& rep
     report << "cues=" << inv.cue_objects << " with_waves=" << inv.cue_objects - empty
            << " empty=" << empty << " nodes=" << inv.graph_nodes << " empty_slots=" << inv.empty_slots
            << " unresolved=" << inv.graph_missing << '\n';
-    const auto total = convert(dir, lk, inv, options);
+    const auto total = convert(dir, lk, inv, options, lang);
     report << "SP00+TdGame cues=" << inv.cue_objects - inv.cues_per_package["A_M_Menu"]
            << " waves=" << inv.wave_objects - inv.waves_per_package["A_M_Menu"]
            << " seconds=" << total.sp00_seconds << '\n';
@@ -542,7 +593,7 @@ int main(int argc, char** argv) try {
     if (argc < 3) {
         std::fprintf(stderr, "usage: me_cook_audio <data root> <output root> [--loc <expanded LOC dir>] "
                              "[--lang FRA|INT] ... [--levels <SP01 zone.levels>] [--plain <dir>] "
-                             "[--chapter sp01b|sp02 --sets E0,E2|J0,J1|all] [--format vap|loose] [--rate 24000|native]\n");
+                             "[--chapter sp01b|sp02 --sets E0,E2|J0,J1|all] [--format vap|loose|vst] [--rate 24000|native]\n");
         return 2;
     }
     Options options;
@@ -560,20 +611,31 @@ int main(int argc, char** argv) try {
                     "expected sp01b or sp02");
         } else if (key == "--sets") options.sets = value;
         else if (key == "--plain") options.plain = value;
-        else if (key == "--format" && (value == "loose" || value == "vap")) options.packed = value == "vap";
+        else if (key == "--format" && (value == "loose" || value == "vap" || value == "vst")) {
+            options.packed = value == "vap";
+            options.captions_only = value == "vst";
+        }
         else if (key == "--rate" && (value == "24000" || value == "native")) options.native_rate = value == "native";
         else if (key == "--loc") options.loc = value;
-        else if (key == "--lang" && (value == "FRA" || value == "INT" || value == "fra" || value == "int"))
-            options.languages.push_back(NameTable::lower(value) == "fra" ? "FRA" : "INT");
+        else if (key == "--lang" && value.size() == 3 && value.find_first_not_of(
+                     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") == value.npos) {
+            auto language = value;
+            for (char& ch : language) if (ch >= 'a' && ch <= 'z') ch -= 'a' - 'A';
+            options.languages.push_back(language);
+        }
         else throw std::runtime_error("invalid option: " + key + " " + value);
     }
+    if (!options.captions_only && !options.chapter)
+        for (const auto& lang : options.languages)
+            require(lang == "INT" || lang == "FRA", "PC gameplay boot requires FRA or INT");
+    require(!options.captions_only || !options.levels.empty(), "--format vst requires --levels");
     require(options.chapter ? options.levels.empty() && options.packed && !options.sets.empty() : options.sets.empty(),
             "use --chapter with --sets and packed output, without --levels");
     if (options.loc.empty()) options.loc = options.chapter ? options.plain : options.root / "plain";
     if (options.languages.empty()) options.languages = {"FRA", "INT"};
     std::ostringstream report;
     report << std::fixed << std::setprecision(6)
-           << (options.chapter ? "Campaign VAP1\n" : options.levels.empty() ? "SP00 GOG 41238 / v536 lic43 / IMA ADPCM\n"
+           << (options.captions_only ? "Localized VST1\n" : options.chapter ? "Campaign VAP1\n" : options.levels.empty() ? "SP00 GOG 41238 / v536 lic43 / IMA ADPCM\n"
               "Includes TdGame shared exports and one separate menu music probe (A_M_Menu).\n" : "SP01 IMA ADPCM\n");
     std::map<std::string, uint64_t> voices;
     for (const auto& lang : options.languages) voices[lang] = cook(options, lang, report);

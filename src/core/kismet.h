@@ -81,6 +81,8 @@ public:
         Object* source = nullptr;
     };
     const Subtitle* subtitle() const;
+    void clear_subtitles() { subtitles_.clear(); subtitle_time_ = 0; }
+    float subtitle_remaining(const Subtitle& cue) const { return cue.start + cue.duration - subtitle_time_; }
 
     void set_bink_backend(BinkMovieBackend* backend);
     void set_action_observer(std::function<void(Object*, int)> fn) { action_observer_ = std::move(fn); }

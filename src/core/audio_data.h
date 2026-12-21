@@ -110,6 +110,7 @@ struct AudioWaveInfo {
     bool looping_sound = true;
     bool procedural = false;
     bool mature = false;
+    bool manual_wrap = false, single_line = false, suppress_subtitles = false;
     float volume = 1.0f;
     float pitch = 1.0f;
     int32_t compression_quality = 0;
@@ -334,6 +335,36 @@ std::string audio_manifest_header();
 std::string audio_cue_tree(const AudioCueInfo& cue, const AudioInventory& inv);
 
 
+// VST1 owns one validated byte buffer. Tracks and UTF-8 views borrow it.
+// No per-key string allocations, including for scheduled blank lines.
+class AudioCaptions {
+public:
+    enum Flag : uint32_t { Suppress = 1, ManualWrap = 2, SingleLine = 4, Mature = 8 };
+    struct Track {
+        const uint8_t* record = nullptr;
+        explicit operator bool() const { return record != nullptr; }
+        uint32_t flags() const;
+        uint32_t count() const;
+        std::string_view key() const;
+        float time(uint32_t i) const;
+        std::string_view text(uint32_t i) const;
+    };
+    bool load(const std::string& path);
+    size_t bytes() const { return data_.size(); }
+    uint32_t size() const;
+    std::string_view language() const;
+    Track at(uint32_t i) const;
+    Track find(std::string_view key) const;
+private:
+    std::vector<uint8_t> data_;
+};
+
+#ifndef __vita__
+bool audio_write_captions(const std::string& path, const std::string& language,
+                          const std::vector<AudioWaveInfo>& waves);
+std::string audio_caption_utf8(const std::string& text);
+#endif
+
 // Sorted, immutable index. Payloads stay on disk until requested.
 class AudioBank {
 public:
@@ -353,6 +384,7 @@ private:
     struct Row { std::string_view key; const uint8_t* fields; };
     std::vector<uint8_t> index_;
     std::vector<Row> waves_, cues_;
+    friend class AudioCaptions;
     struct Stream;
     std::shared_ptr<Stream> stream_;
 };

@@ -371,7 +371,10 @@ MeWorld::MeWorld(MeRuntime& runtime)
 MeWorld::~MeWorld() {
     if (hud_) {
         world.kismet()->set_action_observer({});
-        if (auto* audio = audio_instance(*runtime_.vm)) audio->set_voice_observer({});
+        if (auto* audio = audio_instance(*runtime_.vm)) {
+            audio->set_voice_observer({});
+            audio->set_caption_observer({});
+        }
     }
     player_.reset();
     if (runtime_.vm->me_state == &state_) runtime_.vm->me_state = nullptr;
@@ -586,19 +589,7 @@ MeHud& MeWorld::enable_hud(MeHudLanguage language) {
         if (!op || !op->cls || !op->props || me_player_input_action(world, op)) return;
         if (op->cls == messages) me_tutorial_message_action(world, *hud_, op, input);
     });
-    audio->set_voice_observer([this](const AudioMixer::Event& e) {
-        using Kind = AudioMixer::Event::Kind;
-        if (e.kind == Kind::Start) {
-            if (e.wave.compare(0, 10, "A_VO_SP00.") != 0) return;
-            if (hud_->voice(e.wave.substr(e.wave.find_last_of('.') + 1), me_hud_milliseconds(e.duration))) {
-                caption_instance_ = e.instance;
-                caption_leaf_ = e.leaf;
-            }
-        } else if (e.instance == caption_instance_ && (e.leaf < 0 || e.leaf == caption_leaf_)) {
-            hud_->stop_subtitles();
-            caption_instance_ = 0;
-        }
-    });
+    hud_->observe_captions(*audio);
     return *hud_;
 }
 
@@ -637,6 +628,8 @@ MeHudAction MeWorld::press_hud(MeHudKey key) {
     } else if (action == MeHudAction::LastCheckpoint) {
         hud_->press(MeHudKey::Circle);
         hud_->clear_prompt();
+        hud_->stop_subtitles();
+        if (auto* audio = audio_instance(*runtime_.vm)) audio->invalidate_captions();
         if (!world.event(game, "ReStartCurrentMovementChallengeLight"))
             throw std::runtime_error("tutorial checkpoint restart failed");
     }

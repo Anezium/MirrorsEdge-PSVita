@@ -1747,6 +1747,7 @@ void Kismet::td_play_sound_activated(Object* op, int input_index) {
     duration = (duration + kfloat(op, KExtraDelay)) * dilation;
     world_.set_float(op, "SoundDuration", std::max(0.f, duration));
     kset_bool(op, KbStopped, false);
+    // Keep the action as the subtitle policy source even for latent subclasses.
     if (audio) audio->kismet_play_sound(op);
     if (!cue) {
         stop(op, "no SoundCue; Out and Finished fire at once");
