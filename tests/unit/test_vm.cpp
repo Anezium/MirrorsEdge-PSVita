@@ -1542,3 +1542,44 @@ TEST(vm_copy_var_deep_copies_nontrivial_struct) {
     prop_destroy(pa, locals.data() + pa->offset);
     prop_destroy(pb, locals.data() + pb->offset);
 }
+
+// The walker's events on the console layout, for the operands that carry
+// offsets. Expected offsets are counted by hand from the byte streams.
+TEST(script_walker_reports_offsets) {
+    auto walk = [](const std::vector<uint8_t>& code, std::string* err = nullptr) {
+        std::string log;
+        ScriptVisitor v;
+        v.on_branch = [&](int32_t at, int64_t target, int32_t expected) {
+            log += "b" + std::to_string(at) + ">" + std::to_string(target) + "/" + std::to_string(expected) + " ";
+        };
+        v.on_context = [&](int32_t at, uint16_t skip, int32_t start, int32_t end, uint8_t sub) {
+            log += "c" + std::to_string(at) + " " + std::to_string(skip) + " " + std::to_string(start) + "-" +
+                   std::to_string(end) + " " + tok_name(sub) + " ";
+        };
+        v.on_native = [&](int32_t at, int index) {
+            log += "n" + std::to_string(at) + "=" + std::to_string(index) + " ";
+        };
+        return walk_script(code, v, err) ? log : "failed";
+    };
+    CHECK(walk({EX_Jump, 9, 0}) == "b0>9/-1 ");
+    // The skip counts from its operand and ends past the native's terminator.
+    CHECK(walk({130, EX_True, EX_Skip, 2, 0, EX_False, EX_EndFunctionParms}) == "n0=130 b2>7/7 ");
+    CHECK(walk({EX_DefaultParmValue, 2, 0, EX_IntOne, EX_EndParmValue}) == "b0>5/5 ");
+    // The first distance excludes the second distance word.
+    CHECK(walk({EX_Conditional, EX_True, 1, 0, EX_IntOne, 1, 0, EX_IntZero}) == "b0>7/7 b0>8/8 ");
+    // Console contexts store an object and a byte after the distance.
+    CHECK(walk({EX_Context, EX_Self, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, EX_IntOne}) == "c0 1 13-14 IntOne ");
+    CHECK(walk({EX_DynArrayFind, EX_Self, 2, 0, EX_IntOne, EX_EndFunctionParms}) == "b0>6/6 ");
+    CHECK(walk({EX_Case, 0xFF, 0xFF, EX_Case, 8, 0, EX_IntOne}) == "b3>8/-1 ");
+    CHECK(walk({0x61, 5, EX_EndFunctionParms}) == "n0=261 ");
+
+    std::string err;
+    CHECK(walk({0x5B}, &err) == "failed");
+    CHECK(err == "unknown token 0x5B at 0");
+    err.clear();
+    CHECK(walk({EX_Let, EX_IntOne}, &err) == "failed");
+    CHECK(err == "read past end of bytecode");
+    err.clear();
+    CHECK(walk(std::vector<uint8_t>(600, EX_Return), &err) == "failed");
+    CHECK(err == "expression nesting too deep");
+}
