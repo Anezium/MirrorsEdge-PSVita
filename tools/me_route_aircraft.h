@@ -1,0 +1,98 @@
+#pragma once
+#include "core/me_trace.h"
+#include "core/player.h"
+#include "vita/me_sp01_vita.h"
+#include "vita/npc_cull.h"
+
+namespace amr::vita {
+// ME_ROUTE_AIRCRAFT=1 writes each TdVehicle_Helicopter per tick beside the table:
+// its flight, its controller, its crew, and whether the picture shows it or why not.
+class RouteAircraft {
+    std::unique_ptr<FILE,decltype(&std::fclose)> out{nullptr,std::fclose};
+    static Object* live(World& w, Object* o, const char* name) {
+        auto* v = o ? w.get_object(o,name) : nullptr;
+        return v && w.is_live(v) ? v : nullptr;
+    }
+    static int number(Object* o, const char* name) {
+        return o ? apt::property(o,name).as<int>(PropKind::Int) : -1;
+    }
+    static int count(Object* o, const char* name) { return o ? apt::property(o,name).array().num : -1; }
+    static std::string label(Object* o) { return o ? names().str(o->name) : std::string("-"); }
+public:
+    explicit RouteAircraft(const std::string& table) {
+        if (!std::getenv("ME_ROUTE_AIRCRAFT")) return;
+        out.reset(std::fopen((table+".aircraft.tsv").c_str(),"w"));
+        if (!out) throw std::runtime_error("cannot open aircraft trace");
+        std::fputs("frame\tzone\tcheckpoint\tname\tx\ty\tz\tvx\tvy\tvz\tax\tay\taz\tpitch\tyaw\troll\tphysics\thovering"
+                   "\twant_x\twant_y\twant_z\taim_x\taim_y\taim_z\tside\tmax_acc\tmax_vel\tforce\tstate\tmove_target\tscripted"
+                   "\tbest_node\tnodes\troute\ttarget_actor\tenemy\tgunners\tgunner\tgunner_state\tgx\tgy\tgz\tgyaw\tammo"
+                   "\tplayer_x\tplayer_y\tplayer_z\tdistance\thidden\tlevel_visible\tslot\tpicture\n",out.get());
+    }
+    bool enabled() const { return bool(out); }
+    void row(Sp01VitaSession& game, int frame, const std::string& checkpoint, bool captured) {
+        if (!out) return;
+        auto& w = game.story().scene.world;
+        auto* cls = w.linker().find_class("TdGame.TdVehicle_Helicopter");
+        auto* player = live(w,w.local_player()->controller(),"Pawn");
+        size_t cursor = 0;
+        while (auto* a = cls ? w.next_actor_of_class(cls,&cursor) : nullptr) {
+            if (!w.is_live(a)) continue;
+            auto* c = live(w,a,"Controller");
+            const auto* state = c ? w.script_state(c) : nullptr;
+            const auto p = w.get_vec(a,"Location"), v = w.get_vec(a,"Velocity"), acc = w.get_vec(a,"Acceleration");
+            const auto want = w.get_vec(a,"WantedPosition"), aim = w.get_vec(a,"AimAtPoint");
+            const auto r = w.get_rot(a,"Rotation");
+            Object* gunner = nullptr;
+            auto* pawns = w.linker().find_class("TdSpContent.TdBotPawn_SupportHelicopterGunner");
+            size_t at = 0;
+            while (auto* g = pawns ? w.next_actor_of_class(pawns,&at) : nullptr)
+                if (w.is_live(g) && w.get_object(g,"Base") == a) { gunner = g; break; }
+            auto* gc = live(w,gunner,"Controller");
+            const auto* gs = gc ? w.script_state(gc) : nullptr;
+            const auto gp = gunner ? w.get_vec(gunner,"Location") : Vec3{};
+            const auto me = player ? w.get_vec(player,"Location") : Vec3{};
+            const Vec3 d{p.x-me.x,p.y-me.y,p.z-me.z};
+            int slot = -1;
+            const char* picture = "not captured";
+            if (captured) {
+                auto& cast = game.characters();
+                for (size_t i = 0; i < cast.live_npc_count(); ++i) if (cast.live_npc(i).actor == a) slot = int(i);
+                PlayerCameraPOV pov;
+                std::string why;
+                if (!game.player_view(pov,why)) throw std::runtime_error(why);
+                Camera eye;
+                eye.znear = 0.f;
+                eye.zfar = 1000000.f;
+                camera_set_view(eye,pov.location,pov.rotation,pov.fov,960.f/544.f);
+                SweepHit hit;
+                if (slot < 0) picture = "no row";
+                else if (w.get_bool(a,"bHidden")) picture = "hidden";
+                else if (!sphere_in_frustum(frustum_from_camera(eye,960.f/544.f),p,1000.f)) picture = "outside view";
+                else if (!cast.live_npc(size_t(slot)).visible) picture = "not drawn";
+                else if (me_trace::world_ray(player,pov.location,{p.x,p.y,p.z+150.f},0xa2286,hit) && hit.actor != a)
+                    picture = "drawn behind a wall";
+                else picture = "seen";
+            }
+            std::fprintf(out.get(),
+                "%d\tE%d\t%s\t%s\t%.3f\t%.3f\t%.3f\t%.3f\t%.3f\t%.3f\t%.3f\t%.3f\t%.3f\t%d\t%d\t%d\t%d\t%d"
+                "\t%.2f\t%.2f\t%.2f\t%.2f\t%.2f\t%.2f\t%d\t%.1f\t%.1f\t%.1f\t%s\t%s\t%s\t%s\t%d\t%d\t%s\t%s\t%d\t%s\t%s"
+                "\t%.2f\t%.2f\t%.2f\t%d\t%d\t%.2f\t%.2f\t%.2f\t%.0f\t%d\t%d\t%d\t%s\n",
+                frame,game.active_zone_index(),checkpoint.c_str(),label(a).c_str(),
+                double(p.x),double(p.y),double(p.z),double(v.x),double(v.y),double(v.z),
+                double(acc.x),double(acc.y),double(acc.z),r.pitch,r.yaw,r.roll,int(w.get_byte(a,"Physics")),
+                int(w.get_bool(a,"bHovering")),double(want.x),double(want.y),double(want.z),
+                double(aim.x),double(aim.y),double(aim.z),int(w.get_byte(a,"AimWithThisSide")),
+                double(w.get_float(a,"MaxAcceleration")),double(w.get_float(a,"MaxVelocity")),double(w.get_float(a,"Force")),
+                state && state->state ? label(state->state).c_str() : "-",label(live(w,c,"MoveTarget")).c_str(),
+                label(live(w,c,"ScriptedMoveTarget")).c_str(),label(live(w,c,"BestAttackNode")).c_str(),
+                count(c,"AttackNodes"),count(c,"RouteCache"),label(live(w,c,"TargetActor")).c_str(),
+                label(live(w,c,"Enemy")).c_str(),number(a,"NumberOfGunners"),label(gunner).c_str(),
+                gs && gs->state ? label(gs->state).c_str() : "-",double(gp.x),double(gp.y),double(gp.z),
+                gunner ? w.get_rot(gunner,"Rotation").yaw : 0,number(live(w,gunner,"Weapon"),"AmmoCount"),
+                double(me.x),double(me.y),double(me.z),
+                std::sqrt(double(d.x)*d.x+double(d.y)*d.y+double(d.z)*d.z),int(w.get_bool(a,"bHidden")),
+                int(w.actor_render_visible(a)),slot,picture);
+        }
+    }
+};
+} // namespace amr::vita

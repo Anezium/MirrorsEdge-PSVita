@@ -2,6 +2,7 @@
 #include "me_host_audio.h"
 #include "me_route_heap.h"
 #include "me_route_draws.h"
+#include "me_route_aircraft.h"
 #include "me_route_limit.h"
 #include "vita/scene_file.h"
 #include <fstream>
@@ -71,6 +72,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     MeReport report(table.get(),30,steps,start);
     RouteHeap heap(table_path);
     RouteDraws draws(table_path);
+    RouteAircraft aircraft(table_path);
     RouteLimit limit(table_path);
     me_fall_step = 1.f/60;
     me_edge_push_stops_grab = false;
@@ -86,7 +88,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
     watch_actions(report,game,std::getenv("ME_ROUTE_AI_TRACE") ? trace_action : nullptr);
     w.filter_static_ticks(true);
     if (!game.start(why) || (resume && !game.resume_checkpoint(start,why))) throw std::runtime_error(why);
-    const bool capture = draws.enabled() || limit.enabled();
+    const bool capture = draws.enabled() || limit.enabled() || aircraft.enabled();
     if (capture && !game.load_characters(why)) throw std::runtime_error(why);
     draws.prepare(game.characters());
     int line = -1, move = -1;
@@ -102,6 +104,7 @@ static int run(const std::string& chapter, const char* root, const char* stage, 
             if (!game.capture_characters(why)) throw std::runtime_error(why);
             draws.sample(game,frame);
         }
+        aircraft.row(game,frame,game.story().active_checkpoint(),frame && capture);
         report.missing_draws = draws.missing_count();
         heap.sample(w,frame,game.active_zone_index());
         auto v = observe(game);
