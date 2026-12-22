@@ -470,6 +470,10 @@ private:
     std::vector<std::string> log_;
 };
 
+// The template of a fresh bot from a TdActorFactoryAI action, after the
+// Default placeholder is resolved. Null when neither names a class.
+Class* td_factory_template(Linker& lk, Object* op, Object* factory);
+
 // The host registration line in amr_world.cpp: creates the Kismet instance of
 // this world, registers its natives and installs the world hooks.
 void register_kismet_natives(Vm& vm, World& world, bool trace = false);
