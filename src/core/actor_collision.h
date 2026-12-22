@@ -125,6 +125,9 @@ void actor_clear_collision_touches(World& world, Object* actor);
 void actor_refresh_collision_components(Object* actor);
 void actor_refresh_destination_touches(World& world, Object* actor);
 void actor_refresh_destination_zone(World& world, Object* actor);
+// The volume of a pawn that has just been spawned, between PreBeginPlay and
+// PostBeginPlay, so that its controller finds it in Possess.
+void actor_spawn_zone(World& world, Object* actor);
 
 // The blocking-actor sweep of the pawn movement: cylinders/boxes with
 // Bump and EncroachingOn/EncroachedBy. Returns true when an actor limits the

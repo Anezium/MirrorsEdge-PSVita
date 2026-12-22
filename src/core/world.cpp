@@ -1083,12 +1083,14 @@ Object* World::spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const
     if (begun_play_ && original_begin_route) {
         pre_begin(a);
         if (!is_live(a)) return refuse("destroyed in PreBeginPlay");
+        actor_spawn_zone(*this, a);
         native_begin(a);
         if (!is_live(a)) return refuse("destroyed in BeginPlay");
     } else if (begun_play_) {
         if (particle_life_) particle_life_->begin_actor(a);
         event(a, "PreBeginPlay");
         if (!is_live(a)) return refuse("destroyed in PreBeginPlay");
+        actor_spawn_zone(*this, a);
         sphinx_begin(a);
         event(a, "PostBeginPlay");
         if (!is_live(a)) return refuse("destroyed in PostBeginPlay");
