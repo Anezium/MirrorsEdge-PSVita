@@ -304,11 +304,11 @@ private:
     void activate_dummy(Object* op);
     void release_dummy(Object* op);
     void own_streamed_actor(Object* op, Object* actor);
-    std::unordered_set<Object*> dummy_actions_;
+    std::vector<Object*> dummy_actions_; // first activation order
     void trigger_subtitle(Object* op);
     std::vector<Subtitle> subtitles_;
     float subtitle_time_ = 0.f;
-    std::unordered_set<Object*> crowds_;
+    std::vector<Object*> crowds_; // first activation order
     void actor_factory_activated(Object* op, int input_index);
     bool actor_factory_update(Object* op, float dt, bool* produced_output);
     Object* td_factory_team(Object* op);

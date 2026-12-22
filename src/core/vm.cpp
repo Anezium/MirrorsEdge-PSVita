@@ -662,6 +662,14 @@ bool Vm::is_event_probed(const Object* object, Name event) const {
     return !frame || !mask || state_probes(object, *frame, mask);
 }
 
+uint64_t Vm::object_order(const Object* object) const {
+    if (!object) return 0;
+    if (object->id) return object->id;
+    const auto it = std::find_if(created_.begin(), created_.end(),
+                                 [object](const auto& p) { return p.get() == object; });
+    return (uint64_t(1) << 32) + uint64_t(it - created_.begin());
+}
+
 Object* Vm::new_object(Class* cls, Object* outer, Name name) {
     if (!cls || !cls->linked || cls->intrinsic) fail(nullptr, "cannot instantiate class");
     auto o = std::make_unique<Object>();

@@ -1557,10 +1557,22 @@ void Matinee::detach(Object* op) {
     it->second.paused = false;
 }
 
+std::vector<Object*> Matinee::ordered_plays() const {
+    std::vector<Object*> ops;
+    ops.reserve(plays_.size());
+    for (const auto& pair : plays_) ops.push_back(pair.first);
+    std::sort(ops.begin(), ops.end(), [&](Object* a, Object* b) {
+        return vm_.object_order(a) < vm_.object_order(b);
+    });
+    return ops;
+}
+
 void Matinee::abort_for(Object* actor) {
     if (!actor) return;
-    for (auto& kv : plays_) {
-        Play& p = kv.second;
+    for (auto* op : ordered_plays()) {
+        auto it = plays_.find(op);
+        if (it == plays_.end()) continue;
+        Play& p = it->second;
         bool drives = false;
         for (const GroupInst& gi : p.groups)
             if (gi.actor == actor) drives = true;
@@ -1984,7 +1996,8 @@ bool Matinee::skippable_cutscenes(bool skip) {
     // TdPlayerController 0x011c3850 / 0x011c3910. A standalone world
     // accepts both server and client-only actions, including paused plays.
     std::vector<std::pair<Object*, float>> seeks;
-    for (const auto& [op, play] : plays_) {
+    for (auto* op : ordered_plays()) {
+        const auto& play = plays_.at(op);
         if (!play.playing || !get_bool(op, "bIsSkippable")) continue;
         if (!skip) return true;
         const float end = play.length - .01f;
@@ -2103,7 +2116,9 @@ void Matinee::remove_level(const std::unordered_set<Object*>& removed) {
             ++it;
         }
     }
-    for (auto it = plays_.begin(); it != plays_.end(); ) {
+    for (auto* op : ordered_plays()) {
+        auto it = plays_.find(op);
+        if (it == plays_.end()) continue;
         auto& p = it->second;
         bool discard = removed.count(p.op) || removed.count(p.data) ||
                        (p.director && removed.count(p.director));
@@ -2116,14 +2131,13 @@ void Matinee::remove_level(const std::unordered_set<Object*>& removed) {
             stop_sounds(&p, false);
             if (p.director)
                 directors_.erase(std::remove(directors_.begin(), directors_.end(), &p), directors_.end());
-            it = plays_.erase(it);
+            plays_.erase(it);
         }
         else {
             for (auto& gi : p.groups) {
                 if (removed.count(gi.actor)) gi.actor = nullptr;
                 for (auto& ti : gi.tracks) if (removed.count(ti.actor)) ti.actor = nullptr;
             }
-            ++it;
         }
     }
 }
