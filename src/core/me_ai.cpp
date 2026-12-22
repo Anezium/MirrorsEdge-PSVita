@@ -442,12 +442,20 @@ void td_throw_grenade(Vm& vm, Frame& f, Object* bot, uint8_t*) {
     };
 }
 
+// StopLatentExecution() (00FA37A0): the state code resumes on the next tick.
+void td_stop_latent(Vm& vm, Frame& f, Object* bot, uint8_t*) {
+    vm.finish(f);
+    vm.state_of(bot).clear_latent();
+    vm.world->set_float(bot, "LatentFloat", -1.f);
+}
+
 }  // namespace
 
 void register_me_ai_natives(Vm& vm) {
     register_me_path_natives(vm);
     const struct { const char* path; NativeFn fn; } entries[] = {
         {"Engine.Controller.PointReachable", td_point_reachable},
+        {"Engine.Controller.StopLatentExecution", td_stop_latent},
         {"TdGame.TdAIManager.GetBlockingPawn", td_blocking_pawn},
         {"TdGame.TdAimBotBase.GetMaxOffset", td_max_offset},
         {"TdGame.TdBotPawn.CheckForProximityShots", td_proximity_shots},

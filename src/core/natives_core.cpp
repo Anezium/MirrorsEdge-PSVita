@@ -644,6 +644,11 @@ NATIVE(Acos) {
     vm.finish(f);
     R_FLOAT(detmath::acos(a < -1.f ? -1.f : (a > 1.f ? 1.f : a)));
 }
+NATIVE(Asin) {
+    float a = vm.get_float(f);
+    vm.finish(f);
+    R_FLOAT(detmath::asin(a < -1.f ? -1.f : (a > 1.f ? 1.f : a)));
+}
 NATIVE(Atan2) {
     float a = vm.get_float(f), b = vm.get_float(f);
     vm.finish(f);
@@ -1151,7 +1156,7 @@ void Vm::register_core_natives(const std::string& owner) {
         H(EqualEqual_ObjectObject), H(NotEqual_ObjectObject), E(EqualEqual_NameName),
         E(NotEqual_NameName), E(IsA), E(ClassIsChildOf), E(GotoState), E(IsInState),
         E(GetStateName), E(Enable), E(Disable), E(LogInternal), E(WarnInternal),
-        E(VSize2D), E(VSizeSq2D), E(Acos), E(Atan2), E(Normalize), E(NormalizeRotAxis),
+        E(VSize2D), E(VSizeSq2D), E(Acos), E(Asin), E(Atan2), E(Normalize), E(NormalizeRotAxis),
         E(VLerp), E(RLerp), E(FInterpTo), E(FInterpEaseInOut), E(FCubicInterp), E(RInterpTo),
         E(QuatToRotator), E(QuatRotateVector), E(MakeRotationMatrix),
         E(MakeRotationTranslationMatrix), E(Multiply_MatrixMatrix), E(TransformVector),
