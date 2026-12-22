@@ -42,6 +42,7 @@
 #include "host/me_aircraft.h"
 #include "vita/me_sp01_vita.h"
 #include "vita/camera.h"
+#include "vita/me_pad.h"
 #include "vita/scene_file.h"
 #include "vita/scene_prefetch.h"
 #include "vita/frame_pipeline.h"
@@ -4243,3 +4244,100 @@ TEST(me_flight_collision_is_the_same_in_every_zone) {
     std::printf("    %zu files, %zu levels\n", files, first.size());
     CHECK(files > first.size());
 }
+
+namespace {
+
+// The buttons of the console, through the same steps as a frame of scene_app:
+// menu keys first, then the pad of the game, and no tick while the menu is open.
+struct ConsolePad {
+    struct Reading {
+        uint64_t timeStamp = 0;
+        uint32_t buttons = 0;
+        uint8_t lx = 128, ly = 128, rx = 128, ry = 128;
+    };
+    FlightLift& lift;
+    MePad<Reading> pad;
+    uint64_t clock = 0;
+    int restarts = 0;
+
+    bool menu_open() const { return lift.session.hud()->state().menu != MeHudMenu::None; }
+    void frames(int count, uint32_t buttons, bool forward = false) {
+        for (int i = 0; i < count; ++i) {
+            Reading now;
+            now.timeStamp = ++clock;
+            now.buttons = buttons;
+            if (forward) now.ly = 0;
+            Reading out;
+            CHECK(pad.input.poll(out, [&](Reading* history, int) { *history = now; return 1; }));
+            const bool was_paused = menu_open();
+            pad.menu(was_paused, [&](MeHudKey key) {
+                restarts += lift.session.press_hud(key) == MeHudAction::LastCheckpoint;
+            });
+            const bool paused = menu_open();
+            const auto sample = pad.gameplay(1.f / 30, paused, was_paused, nullptr);
+            if (!paused) CHECK(lift.session.tick_pad(sample));
+        }
+    }
+    void tap(uint32_t key, uint32_t held) {
+        frames(3, held | key);
+        frames(3, held);
+    }
+    void restart(uint32_t held) {
+        const int before = restarts;
+        tap(me_key::start, me_key::r);  // R is still down when the menu opens
+        CHECK(menu_open());
+        tap(me_key::down, held);
+        frames(3, held | me_key::cross);
+        CHECK(!menu_open());
+        CHECK_EQ(restarts, before + 1);
+    }
+};
+
+// A restart runs PlayerInput.ResetInput. The PC then releases every key it
+// holds for the player, and a key that is still down counts again only after
+// its next press.
+void restart_low(bool slide, bool death, bool still_held) {
+    at_flight_lift([&](FlightLift& lift) {
+        ConsolePad pad{lift};
+        const uint32_t held = still_held ? uint32_t(me_key::r) : 0u;
+        const auto show = [&](const char* when) {
+            std::printf("    %s: move %d duck %d z %.1f\n", when, lift.move(), lift.w.get_byte(lift.pc, "bDuck"),
+                        lift.w.get_vec(lift.pawn(), "Location").z);
+        };
+        const auto standing = [&] { return lift.move() == 1 && lift.w.get_byte(lift.pc, "bDuck") == 0; };
+        lift.put({7660, 38000, 3900}, 16384);
+        pad.frames(slide ? 45 : 20, 0, slide);
+        pad.frames(12, me_key::r, slide);
+        auto* before = lift.pawn();
+        show("before");
+        CHECK_EQ(lift.move(), slide ? 16 : 15);
+        CHECK_EQ(lift.w.get_byte(lift.pc, "bDuck"), 1);
+        if (death) {
+            CHECK(lift.w.event(before, "Suicide"));
+            pad.frames(200, held);
+        } else {
+            pad.restart(held);
+        }
+        CHECK(lift.pawn() != before);
+        pad.frames(30, held);
+        show("after");
+        CHECK(standing());
+        pad.frames(30, 0);
+        show("released");
+        CHECK(standing());
+        pad.frames(12, me_key::r);
+        show("pressed again");
+        CHECK_EQ(lift.move(), 15);
+        pad.frames(30, 0);
+        show("released again");
+        CHECK(standing());
+    });
+}
+
+}  // namespace
+
+TEST(me_restart_from_the_menu_in_a_slide_stands_up) { restart_low(true, false, false); }
+TEST(me_restart_from_the_menu_while_crouched_stands_up) { restart_low(false, false, false); }
+TEST(me_restart_with_the_crouch_button_still_held) { restart_low(true, false, true); }
+TEST(me_death_in_a_slide_stands_up) { restart_low(true, true, false); }
+TEST(me_death_with_the_crouch_button_still_held) { restart_low(true, true, true); }

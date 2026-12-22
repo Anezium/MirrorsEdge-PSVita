@@ -7114,6 +7114,9 @@ void n_ResetInput(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.finish(f);
     auto* player = vm.world->local_player();
     if (player && player->player_input() == self) {
+        // UPlayerInput::ResetInput (0x00c1aee0) first releases every pressed
+        // key, so StopCrouch and the like still reach the script.
+        if (vm.me_state && vm.me_state->input) vm.me_state->input->flush(*vm.world, player->controller());
         player->release_live_keys();
         player->begin_frame();
     }

@@ -44,6 +44,7 @@ struct MeNativeState {
         bool only = false, forward_back = false, desired = false;
     };
     std::unordered_map<Object*, Tilt> tilt;
+    MeParkourInput* input = nullptr;
     Object* ts_system = nullptr;
     MeHud* hud = nullptr;
     MeMatineeCast* matinee_cast = nullptr;
