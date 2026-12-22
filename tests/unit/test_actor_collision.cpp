@@ -206,6 +206,13 @@ void log_event(const char* what, Object* self, Object* other) {
                         (other ? names().str(other->name) : "-"));
 }
 
+void n_veto(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    g_last_other = vm.get_object(f);
+    vm.finish(f);
+    vm.world->set_vec(self, "Location", {123.f, 0.f, 0.f});
+    if (result) put_bool(result, true);
+}
+
 void n_touch(Vm& vm, Frame& f, Object* self, uint8_t*) {
     g_last_other = vm.get_object(f);
     vm.get_object(f);
@@ -312,6 +319,7 @@ struct Synth {
                 {"Base", eng.objp},
             },
             {
+                {"EncroachingOn", {{"Other", eng.objp, PARM}, {"ReturnValue", eng.boolp, RET}}},
                 {"Touch", {{"Other", eng.objp, PARM}, {"OtherComp", eng.compp, PARM},
                            {"HitLocation", eng.structp, PARM, vec}, {"HitNormal", eng.structp, PARM, vec}}},
                 {"UnTouch", {{"Other", eng.objp, PARM}, {"OtherComp", eng.compp, PARM},
@@ -405,6 +413,7 @@ struct Fixture {
         world = std::make_unique<World>(lk, vm);
         world->register_natives();
         register_engine_actor_natives(vm, *world);
+        vm.register_native("Engine.Actor.EncroachingOn", n_veto);
         vm.register_native("Engine.Actor.Touch", n_touch);
         vm.register_native("Engine.Actor.UnTouch", n_untouch);
         vm.register_native("Engine.Actor.PostTouch", n_post_touch);
@@ -590,6 +599,54 @@ TEST(actor_volume_enter_leave_and_physics_volume) {
     current = nullptr;
     if (pp) std::memcpy(&current, pawn->props + pp->offset, sizeof current);
     CHECK(current == nullptr);
+}
+
+TEST(actor_collision_destination_callbacks_keep_snapshot_order) {
+    for (bool full : {false, true}) {
+        teleport_full = full;
+        Fixture f;
+        CHECK(f.ok);
+        auto& w = *f.world;
+        reset_counters();
+        auto* pawn = f.by_name("ThePawn");
+        auto spawn = [&] {
+            auto* a = w.spawn(f.lk.find_class("Engine.Trigger"), nullptr, {}, {}, {}, nullptr, nullptr);
+            f.component(a, 20.f, 20.f);
+            put_bool(a, "bCollideActors", true);
+            return a;
+        };
+        f.component(pawn, 20.f, 20.f);
+        put_bool(pawn, "bCollideActors", true);
+        auto* first = spawn();
+        auto* removed = spawn();
+        auto* later = spawn();
+        put_vec(later, "Location", {500.f, 0.f, 0.f});
+        put_bool(later, "bCollideActors", false);
+        std::vector<Object*> seen;
+        Object* added = nullptr;
+        g_touch_hook = [&](Object* self, Object* other) {
+            if (self != pawn) return;
+            seen.push_back(other);
+            if (other != first) return;
+            put_vec(later, "Location", {});
+            put_bool(later, "bCollideActors", true);
+            w.destroy(removed);
+            added = spawn();
+        };
+        actor_refresh_destination_touches(w, pawn);
+        g_touch_hook = nullptr;
+        CHECK(added && seen == std::vector<Object*>({first, later}));
+        put_vec(later, "Location", {500.f, 0.f, 0.f});
+        actor_refresh_destination_touches(w, pawn);
+        CHECK_EQ(array_count(later, "Touching"), 0);
+        CHECK_EQ(array_count(added, "Touching"), 1);
+        put_bool(pawn, "bBlockActors", true);
+        put_bool(first, "bBlockActors", true);
+        CHECK(actor_destination_encroached(w, pawn, {}));
+        CHECK(g_last_other == first);
+        CHECK_EQ(get_vec(pawn, "Location").x, 0.f);
+    }
+    teleport_full = false;
 }
 
 TEST(actor_collision_destination_contact_resamples_live_cylinder) {

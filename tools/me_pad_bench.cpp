@@ -167,6 +167,7 @@ int main(int argc, char** argv) {
     script_profile::Session scripts(out.get());
     perf::exclusive_on = bool(out);
     me_path_slow = std::getenv("ME_PATH_SLOW");
+    teleport_full = std::getenv("ME_TELEPORT_FULL");
     const bool copy = std::getenv("ME_SKIN_COPY");
     if (std::getenv("ME_TICK_ALL")) world.filter_static_ticks(false);
     if (std::getenv("ME_PROP_FULL")) ch.cache_prop_bounds(false);

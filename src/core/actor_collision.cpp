@@ -2437,6 +2437,45 @@ bool overlaps_destination(const ActorShape& moved, const ActorShape& other) {
                                         nullptr, nullptr));
 }
 
+// Stream candidates from the original slot snapshot. Each advance reads live
+// data, including after callbacks. Never use the touch grid here: it omits
+// world geometry and can hold a volume at its previous position.
+bool destination_contact(World& w, Object* actor, Object* other, const ActorShape& moved,
+                         bool encroach, ActorShape& candidate) {
+    auto full = [&] {
+        if (!destination_pair(w, actor, other) || (encroach && in_world_geometry(other))) return false;
+        candidate = actor_shape(w, other);
+        return overlaps_destination(moved, candidate);
+    };
+    if (teleport_full) return full();
+    auto possible = [&] {
+        if (!other || other == actor || other == w.world_info() || !other->cls) return false;
+        const auto& cls = collision_class(other->cls);
+        if (!bool_prop(other, cls.fields[CollideActors]) || !w.is_live(other)) return false;
+        if (encroach && in_world_geometry(other, cls)) return false;
+        // actor_shape can fall back to actor-level dimensions or a brush
+        // even for a static mesh. With neither, only three component types
+        // can supply bounds. Never discard a brush or a live volume shape.
+        if (!cls.fields[CollisionRadius] && !cls.fields[CollisionHeight] && !cls.fields[Brush]) {
+            auto* comp = collision_component(other, cls);
+            if (!comp || !comp->cls) return false;
+            const auto& c = collision_class(comp->cls);
+            if (!c.types[CylinderComp] && !c.types[BoxComp] && !c.types[BrushComp]) return false;
+        }
+        return true;
+    };
+    if (!possible()) {
+#ifndef __vita__
+        static const bool check = std::getenv("ME_CHECK_TELEPORT");
+        if (check && full()) throw VmError{"missing teleport candidate: " + other->path()};
+#endif
+        return false;
+    }
+    if (is_based_on(other, actor) || is_level_streaming_volume(other)) return false;
+    candidate = actor_shape(w, other);
+    return overlaps_destination(moved, candidate);
+}
+
 int32_t volume_priority(World& world, Object* volume) {
     int32_t result = 0;
     if (const auto* p = world.prop_of(volume, "Priority"); p && p->pk == PropKind::Int)
@@ -2508,9 +2547,9 @@ bool actor_destination_encroached(World& world, Object* actor, const Vec3& desti
     std::vector<Object*> encroached;
     for (size_t i = 0; i < actors.size(); ++i) {
         Object* other = actors[i];
-        if (!destination_pair(world, actor, other) || in_world_geometry(other)) continue;
-        const auto candidate = actor_shape(world, other);
-        if (!overlaps_destination(shape, candidate) || !blocks_source(actor, other, candidate.component)) continue;
+        ActorShape candidate;
+        if (!destination_contact(world, actor, other, shape, true, candidate) ||
+            !blocks_source(actor, other, candidate.component)) continue;
         bool veto = false;
         world.event_parms(actor, "EncroachingOn", [&](Function* fn, uint8_t* parms) {
             fill_object(fn, parms, "Other", other);
@@ -2608,9 +2647,8 @@ void actor_refresh_destination_touches(World& world, Object* actor) {
     for (size_t i = 0; i < actors.size(); ++i) {
         Object* other = actors[i];
         if (!world.is_live(actor)) return;
-        if (!destination_pair(world, actor, other)) continue;
-        const auto candidate = actor_shape(world, other);
-        if (!overlaps_destination(shape, candidate)) continue;
+        ActorShape candidate;
+        if (!destination_contact(world, actor, other, shape, false, candidate)) continue;
         if (is_volume(other) || is_volume(actor)) {
             Object* vol = is_volume(other) ? other : actor;
             Object* pawn = vol == actor ? other : actor;

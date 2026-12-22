@@ -3,7 +3,7 @@ title: Bind navigation fields per search and group walking sweeps
 kind: perf
 scope: engine-in-game-file
 status: host-proven
-commits: [HEAD]
+commits: [81e6fa7c]
 files: [src/core/me_navigation.h, src/core/me_navigation.cpp, src/core/me_trace.h, src/core/me_path.cpp, tests/unit/test_me_sp01_kismet_ai.cpp, src/vita/me_main.cpp, tools/me_pad_bench.cpp]
 games: [Mirror's Edge]
 ---
