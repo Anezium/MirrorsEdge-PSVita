@@ -22,20 +22,28 @@ and nothing caught it.
   physically contiguous block (`USER_MAIN_PHYCONT_RW`, whole MiB), then a user block (`USER_RW`, 4 KiB).
 - The contiguous pool comes before the user pool because the application uses its 27,262,976 bytes for nothing else.
   The user pool must also hold the next renderer.
+- The LOD indices ask the contiguous pool first and the heap second. They stay for the whole zone, and at the end of E3
+  and E6 they found no hole and went to the top of the arena. A read during play still uses the heap alone: the indices
+  of E2, read while E0 holds the pool, stay there.
 - A table of 16 entries gives the owner of an address, so moves, swaps and frees on another thread are safe.
 - A read during play passes `SceneFallback::None` and never takes a block.
 - A zone that cannot load goes back to the menu with a reason in the log. Before, only a resumed game did this.
 - New log lines: `swap_heap` (used, arena, largest block that `malloc` gives, free user memory), `swap_retained` (sounds
-  and animations kept), `scene_storage` (owner and size of each array) and `play_heap` every 60 s of play.
+  and animations kept), `scene_storage` (owner and size of each array, and how often the contiguous pool was taken first or was full) and `play_heap` every 60 s of play.
 - `ux0:data/me/scene_blocks.flag` makes every array of 1 MiB or more act as if the heap had no hole, to test the blocks on
   the console without a long session.
 
 ## Why it is safe
-When the heap has room, the allocation is the same as before. At a zone change the old renderer has stopped, with
+When the heap has room, the vertices and indices are allocated as before. At a zone change the old renderer has stopped, with
 84,934,656 bytes of user memory free. In the worst case no large array fits in the heap. The vertices then use the
 contiguous pool and the two other arrays the user pool. For E4, the largest zone, the user pool keeps 60.4 MB, and its
 renderer took 39.8 MB. If the console refuses contiguous blocks, everything uses the user pool: E3 still fits, with
 about 6 MB left, but E4 and E5 fit only if one large array finds a hole in the heap.
+
+The LOD indices are read last, so vertices that need the contiguous pool still get it. The streamed level renderer of the
+trial branches also puts its LOD pool there, but never at the same time: a chapter is streamed or loaded by zones from its
+start, all arrays of a zone are freed when the renderer and the read-ahead of a chapter end, and `Resident::open` refuses
+to start while one is left.
 
 ## Proof
 Unit tests `me_scene_storage_moves_and_frees_with_the_right_owner`, `me_scene_load_survives_a_fragmented_heap`,
@@ -49,6 +57,12 @@ user block. Same path, draws and triangles, 29.79 FPS both times. The reads of E
 2,325 + 2,152 ms into the heap. All 27,262,976 bytes of the contiguous pool were free again at the end. The probe of the
 largest hole took 14 to 15 ms. Not proven: a long session that fragments the heap by itself, zones after E3, and the
 return to the menu on the console.
+
+For the LOD indices in the contiguous pool, unit tests `me_scene_lod_indices_take_the_reserve_first` and
+`me_scene_flight_swaps_fit_without_a_heap_hole`: they fit in every zone of Flight, 20,061,912 bytes at most in E4, and
+6 MiB or more stay free. In a model of the allocator that replays the 20.7 million allocations of the Flight route, the
+highest arena goes from 271.9 to 242.6 MB and the smallest "largest free block" from 16.5 to 30.9 MB. Neither the arena
+nor the frame time with the indices there is measured on the console yet. `play_heap` and `swap_heap` give the arena.
 
 ## Gain
 Not a speed gain.

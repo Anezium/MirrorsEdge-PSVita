@@ -226,10 +226,12 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     }
     log_line(log, "scene_vsl_ms=%.3f full_verify=%d", (now_us() - lod_start) / 1000., int(full_verify));
     const auto& lod_indices = renderer.lods().indices;
-    log_line(log, "scene_storage vertices=%s:%u indices=%s:%u lod_indices=%s:%u",
+    const auto& reserve = SceneStorage::reserve_count();
+    log_line(log, "scene_storage vertices=%s:%u indices=%s:%u lod_indices=%s:%u reserve_taken=%u reserve_full=%u",
              SceneStorage::owner(scene.vertices), unsigned(scene.vertices.size() * sizeof(SceneVertex)),
              SceneStorage::owner(scene.indices), unsigned(scene.indices.size() * sizeof(uint16_t)),
-             SceneStorage::owner(lod_indices), unsigned(lod_indices.size() * sizeof(uint32_t)));
+             SceneStorage::owner(lod_indices), unsigned(lod_indices.size() * sizeof(uint32_t)),
+             reserve.taken.load(), reserve.full.load());
     const auto upload_start = now_us();
     if (!renderer.upload_scene(std::move(scene), options.texture_dir, log)) {
         log_line(log, "scene: upload failed: %s", renderer.error());

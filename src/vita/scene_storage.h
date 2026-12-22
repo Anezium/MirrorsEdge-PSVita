@@ -5,11 +5,14 @@
 // application uses it for nothing else; the user pool also has to hold the
 // next renderer. Free finds the owner by address, so a vector can be moved
 // between threads and between owners.
+// The LOD indices stay for the whole zone, so they ask that pool before the
+// heap: at the top of a full heap they would raise its highest arena.
 #pragma once
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <initializer_list>
 #include <new>
 #include <string>
 #include <vector>
@@ -20,8 +23,9 @@
 namespace amr { namespace vita {
 
 // During play the system pool belongs to the renderer and the textures: a read
-// ahead must then give up instead of taking a block.
-enum class SceneFallback : uint8_t { Block, None };
+// ahead must then give up instead of taking a block. Reserve is Block with the
+// contiguous pool before the heap.
+enum class SceneFallback : uint8_t { Block, None, Reserve };
 
 enum class ScenePool : uint8_t { Phycont, User };
 
@@ -29,6 +33,12 @@ struct SceneBlock {
     std::atomic<void*> base{nullptr};
     int id = -1;
     ScenePool pool = ScenePool::User;
+};
+
+// Arrays that asked for the contiguous pool first: those that got it, and
+// those that went on to the heap because it was full or refused.
+struct ReserveCount {
+    std::atomic<unsigned> taken{0}, full{0};
 };
 
 class SceneStorage {
@@ -50,28 +60,20 @@ public:
     }
 
     static void* allocate(size_t bytes, SceneFallback fallback) {
-        const auto& use = hooks();
-        if (void* p = use.heap(bytes)) return p;
-        if (fallback == SceneFallback::Block && bytes <= SIZE_MAX - (kPhycontAlign - 1)) {
-            for (auto& slot : slots_) {
-                void* empty = nullptr;
-                if (!slot.base.compare_exchange_strong(empty, &slot)) continue; // claimed
-                for (auto pool : {ScenePool::Phycont, ScenePool::User}) {
-                    const size_t align = pool == ScenePool::Phycont ? kPhycontAlign : 4096;
-                    if (bytes < align) continue;  // no whole MiB for a small array
-                    slot.pool = pool;
-                    if (void* p = use.block(pool, (bytes + align - 1) & ~(align - 1), &slot.id)) {
-                        slot.base.store(p);
-                        return p;
-                    }
-                }
-                slot.base.store(nullptr);
-                break;
-            }
+        const bool first = fallback == SceneFallback::Reserve && bytes >= kPhycontAlign;
+        if (first) {
+            void* const p = take_block(bytes, {ScenePool::Phycont});
+            ++(p ? reserve_.taken : reserve_.full);
+            if (p) return p;
         }
+        if (void* p = hooks().heap(bytes)) return p;
+        if (fallback != SceneFallback::None)
+            if (void* p = take_block(bytes, {ScenePool::Phycont, ScenePool::User})) return p;
         refused_.store(bytes);
         throw std::bad_alloc();
     }
+
+    static const ReserveCount& reserve_count() { return reserve_; }
 
     static void release(void* p) noexcept {
         for (auto& slot : slots_) {
@@ -104,7 +106,29 @@ public:
 private:
     static constexpr size_t kPhycontAlign = 1024 * 1024;
     static inline SceneBlock slots_[16];
+    static inline ReserveCount reserve_;
     static inline std::atomic<size_t> refused_{0};
+
+    // Null when no pool of the list can give the bytes.
+    static void* take_block(size_t bytes, std::initializer_list<ScenePool> pools) {
+        if (bytes > SIZE_MAX - (kPhycontAlign - 1)) return nullptr;
+        for (auto& slot : slots_) {
+            void* empty = nullptr;
+            if (!slot.base.compare_exchange_strong(empty, &slot)) continue; // claimed
+            for (auto pool : pools) {
+                const size_t align = pool == ScenePool::Phycont ? kPhycontAlign : 4096;
+                if (bytes < align) continue;  // no whole MiB for a small array
+                slot.pool = pool;
+                if (void* p = hooks().block(pool, (bytes + align - 1) & ~(align - 1), &slot.id)) {
+                    slot.base.store(p);
+                    return p;
+                }
+            }
+            slot.base.store(nullptr);
+            break;
+        }
+        return nullptr;
+    }
 
     static void* heap_alloc(size_t bytes) {
         try { return ::operator new(bytes); } catch (const std::bad_alloc&) { return nullptr; }
