@@ -1607,47 +1607,32 @@ int committed_render_zone(const campaign::ChapterSpec& chapter, const StreamingS
         return pt2 ? 2 : 0;
     }
 
-    // Only committed membership counts. A checkpoint trigger can precede
-    // the actual exchange. Live Office retains the lift sound level and
-    // Office_AfterCS can also retain Off_LW, unlike a cold restore.
-    size_t loaded = 1; // persistent
-    for (const auto& level : state.levels()) {
+    // Only committed membership counts. A checkpoint trigger can precede the actual exchange.
+    for (const auto& level : state.levels())
         if (level.pending) return current;
-        if (level.loaded) ++loaded;
-    }
     const auto resident = [&](const campaign::Levels& zone) {
         return std::all_of(zone.begin() + 1, zone.end(), [&](const auto& s) { return state.is_loaded(s); });
     };
-    if (chapter.id != "SP01b") {
-        // A story played without a cold restore keeps levels of the zones before, and loads the
-        // next zone while the last one is still in view. So stay in a zone while all of it is in
-        // memory, unless a zone that contains it is too, or the player reached a later checkpoint.
-        const auto later = [&](const campaign::Checkpoint& cp) {
-            return int(cp.zone) == current && cp.order > active->order;
-        };
-        if (active && int(active->zone) != current && resident(chapter.zones[active->zone]) &&
-            std::none_of(chapter.checkpoints.begin(), chapter.checkpoints.end(), later))
-            current = int(active->zone);
-        const auto& drawn = chapter.zones[current];
-        const bool stays = resident(drawn);
-        int best = stays ? current : -1;
-        for (size_t i = 0; i < chapter.zones.size(); ++i) {
-            const auto& zone = chapter.zones[i];
-            if (zone.size() <= (best < 0 ? 0 : chapter.zones[best].size()) || !resident(zone)) continue;
-            if (!stays || std::all_of(drawn.begin(), drawn.end(), [&](const auto& level) {
-                    return std::find(zone.begin(), zone.end(), level) != zone.end(); }))
-                best = int(i);
-        }
-        return best < 0 ? current : best;
-    }
+    // A story played without a cold restore keeps levels of the zones before, and loads the
+    // next zone while the last one is still in view. So stay in a zone while all of it is in
+    // memory, unless a zone that contains it is too, or the player reached a later checkpoint.
+    const auto later = [&](const campaign::Checkpoint& cp) {
+        return int(cp.zone) == current && cp.order > active->order;
+    };
+    if (active && int(active->zone) != current && resident(chapter.zones[active->zone]) &&
+        std::none_of(chapter.checkpoints.begin(), chapter.checkpoints.end(), later))
+        current = int(active->zone);
+    const auto& drawn = chapter.zones[current];
+    const bool stays = resident(drawn);
+    int best = stays ? current : -1;
     for (size_t i = 0; i < chapter.zones.size(); ++i) {
         const auto& zone = chapter.zones[i];
-        size_t expected = zone.size();
-        if ((i == 2 || i == 3) && state.is_loaded("Escape_Intro-Off_Aud")) ++expected;
-        if (i == 3 && state.is_loaded("Escape_Off_LW")) ++expected;
-        if (expected == loaded && resident(zone)) return int(i);
+        if (zone.size() <= (best < 0 ? 0 : chapter.zones[best].size()) || !resident(zone)) continue;
+        if (!stays || std::all_of(drawn.begin(), drawn.end(), [&](const auto& level) {
+                return std::find(zone.begin(), zone.end(), level) != zone.end(); }))
+            best = int(i);
     }
-    return current;
+    return best < 0 ? current : best;
 }
 
 bool Sp01VitaSession::chapter_transition_pending() const {

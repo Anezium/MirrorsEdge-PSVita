@@ -2,7 +2,7 @@
 title: Filter teleport contacts in snapshot order
 kind: perf
 scope: engine-in-game-file
-status: host-proven
+status: vita-measured
 commits: [142071ed, 19f576b7]
 files: [src/core/actor_collision.h, src/core/actor_collision.cpp, src/vita/me_main.cpp, tools/me_pad_bench.cpp, tests/unit/test_actor_collision.cpp]
 games: [Mirror's Edge]
@@ -33,9 +33,11 @@ The normal host suite passed 887 cases with two partial, 676 skipped and no fail
 
 ## Gain
 
-Host medians of three alternating runs for the first filter. Destination µs on E3 frames 5, 18 and 24 fell from 1124, 754 and 482 to 881, 687 and 386. Independent review measured 1144 to 834, 609 to 529 and 374 to 343. Both scans still visited every slot. Vita not measured.
+Host medians of three alternating runs for the first filter. Destination µs on E3 frames 5, 18 and 24 fell from 1124, 754 and 482 to 881, 687 and 386. Independent review measured 1144 to 834, 609 to 529 and 374 to 343. Both scans still visited every slot.
 
 Five alternating runs against 6e64211e with ME_TIMERS=1 on a shared host gave medians of 2649 to 427, 1704 to 372 and 1169 to 244 µs for E3 frames 5, 18 and 24. Another build was running during parts of the series. The absolute figures vary considerably with contention. A five-run repeat pinned to cores 4, 12 and 14 gave 1936 to 491, 1195 to 442 and 885 to 294 µs. Both frame 5 medians remain above 350 µs.
+
+Vita, build c7990c4d, E3 replay, 240 frames, three passes each with and without `teleport_full.flag`, same path, draws and triangles in every pass. `destination` fell from 0.31 to 0.09 ms per frame. The intervals of frames 5, 18 and 24 fell from 82.9, 51.6 and 45.8 ms to 56.6, 37.0 and 36.5 ms. Frame 23 did not change (83.7 and 83.8 ms).
 
 ## Limits and reuse
 

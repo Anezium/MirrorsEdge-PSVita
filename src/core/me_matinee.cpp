@@ -99,8 +99,16 @@ bool MeMatineeCast::prepare_level(World& w, const std::string& name, std::string
     auto* runner = name == "Tutorial_p" ? w.linker().find("CH_Celeste.SK_Celeste") : nullptr;
     auto* matinee = w.kismet()->matinee();
     std::map<Object*, std::vector<Object*>> channels;
+    // A movement-only target can be bound before it appears in the world
+    // actor list. Keep the first authored reference, including those rigs.
+    std::vector<Object*> order;
+    auto add_channel = [&](Object* actor) -> std::vector<Object*>& {
+        auto [it, added] = channels.try_emplace(actor);
+        if (added) order.push_back(actor);
+        return it->second;
+    };
     for (const auto& target : matinee->skeletal_targets(name)) {
-        auto& tracks = channels[target.actor]; // movement-only rigs need the bind pose
+        auto& tracks = add_channel(target.actor);
         if (!target.movement) tracks.push_back(target.track);
     }
     if (channels.empty()) return true;
@@ -113,10 +121,10 @@ bool MeMatineeCast::prepare_level(World& w, const std::string& name, std::string
     // Only follow real Base links, never an orphaned BaseSkelComponent.
     for (auto* child : children)
         if (channels.count(w.get_object(child, "Base")) && apt::is_a(child, "SkeletalMeshActor"))
-            channels.try_emplace(child);
+            add_channel(child);
 
-    for (auto& channel : channels) {
-        auto* actor = channel.first;
+    for (auto* actor : order) {
+        const auto& tracks = channels.at(actor);
         if (!actor->package || actor->package->name() != name || !w.is_live(actor)) continue;
         auto* component = apt::property(actor, "SkeletalMeshComponent").object();
         if (!component || component->outer != actor || actors_.count(component)) continue;
@@ -124,10 +132,11 @@ bool MeMatineeCast::prepare_level(World& w, const std::string& name, std::string
         // flight in Cranes). Their movement remains owned by Matinee.
         if (!me_cast_mesh(component)) continue;
         MeMatineeActor binding;
-        if (!binding.prepare(w, actor, component, channel.second, error)) return false;
+        if (!binding.prepare(w, actor, component, tracks, error)) return false;
         if (!binding.component()) continue;
         auto& live = actors_.emplace(component, std::move(binding)).first->second;
-        if (!channel.second.empty()) matinee->register_anim_channel(actor);
+        cast_order_.push_back(&live);
+        if (!tracks.empty()) matinee->register_anim_channel(actor);
         if (runner && live.mesh_asset_ == runner) celeste_ = &live;
     }
     for (auto* child : children) {
@@ -142,8 +151,7 @@ bool MeMatineeCast::prepare_level(World& w, const std::string& name, std::string
     placement_order_.clear();
     std::unordered_set<Object*> visited;
     std::vector<MeMatineeActor*> chain;
-    for (auto& entry : actors_) {
-        auto* rig = &entry.second;
+    for (auto* rig : cast_order_) {
         if (rig->bone_children_.empty()) continue;
         chain.clear();
         while (visited.insert(rig->component_).second) {
@@ -161,6 +169,8 @@ bool MeMatineeCast::prepare_level(World& w, const std::string& name, std::string
 
 void MeMatineeCast::drop(const std::string& name) {
     // Streaming sends this event after freeing the level's objects.
+    cast_order_.erase(std::remove_if(cast_order_.begin(), cast_order_.end(),
+        [&](const MeMatineeActor* rig) { return rig->level() == name; }), cast_order_.end());
     placement_order_.erase(std::remove_if(placement_order_.begin(), placement_order_.end(),
         [&](const MeMatineeActor* rig) { return rig->level() == name; }), placement_order_.end());
     for (auto it = actors_.begin(); it != actors_.end();) {
@@ -182,11 +192,11 @@ void MeMatineeCast::end_player() {
 }
 
 void MeMatineeCast::update(World& world) {
-    for (auto& actor : actors_) actor.second.update(world);
+    for (auto* actor : cast_order_) actor->update(world);
     // Evaluate all channels before testing shared clips. The order of actor
     // pointers in the map must not introduce a one-frame lag on attachments.
-    for (auto& entry : actors_) {
-        auto& actor = entry.second;
+    for (auto* rig : cast_order_) {
+        auto& actor = *rig;
         actor.shared_motion_ = player_track_ && player_mesh_ && &actor != player_track_ &&
             actor.sequence_ && actor.sequence_ == player_track_->sequence() &&
             world.get_object(actor.component_->outer, "Base") == player_mesh_->outer;
@@ -202,8 +212,8 @@ const MeMatineeActor* MeMatineeCast::find(Object* component) const {
 
 const SkelMesh* MeMatineeCast::bind_mesh(const Object* asset) const {
     if (!asset) return nullptr;
-    for (const auto& entry : actors_)
-        if (entry.second.mesh_asset_ == asset) return &entry.second.mesh();
+    for (auto* actor : cast_order_)
+        if (actor->mesh_asset_ == asset) return &actor->mesh();
     return nullptr;
 }
 

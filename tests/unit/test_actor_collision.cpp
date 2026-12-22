@@ -12,6 +12,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -282,7 +283,7 @@ struct Synth {
             level_pawns_only_trigger = 0, level_brush_stream = 0, level_interp_actor = 0,
             level_kactor = 0, level_kasset = 0;
 
-    explicit Synth(bool bare = false) {
+    explicit Synth(bool bare = false, bool scaled = false) {
         const int32_t core_obj = eng.imp("Core", "Class", "Object");
         vec = eng.add_struct("Vector", {eng.floatp, eng.floatp, eng.floatp});
         rot = eng.add_struct("Rotator", {eng.intp, eng.intp, eng.intp});
@@ -318,6 +319,11 @@ struct Synth {
                 {"Floor", eng.structp, 0, vec},
                 {"Base", eng.objp},
             };
+        if (scaled) {
+            fields.push_back({"PrePivot", eng.structp, 0, vec});
+            fields.push_back({"DrawScale", eng.floatp});
+            fields.push_back({"DrawScale3D", eng.structp, 0, vec});
+        }
         if (bare) fields.erase(std::remove_if(fields.begin(), fields.end(), [](const PropSpec& x) {
             std::string n = x.name; return n == "CollisionRadius" || n == "CollisionHeight" || n == "Brush"; }), fields.end());
         actor = eng.add_class("Actor", core_obj, fields,
@@ -412,7 +418,7 @@ struct Fixture {
     InstanceStats inst;
     bool ok = false;
 
-    explicit Fixture(bool bare = false) : s(bare) {
+    explicit Fixture(bool bare = false, bool scaled = false) : s(bare, scaled) {
         lk.add_package(Package::load("Engine", s.eng.b.build(), nullptr));
         lk.add_package(Package::load("Chapter1_L1_P", s.level.b.build(), nullptr));
         lk.link();
@@ -574,6 +580,43 @@ TEST(actor_touch_rejects_non_colliding_actor) {
     put_bool(trigger, "bCollideActors", false);
     actor_refresh_destination_touches(*f.world, pawn);
     CHECK_EQ(g_untouch, 2);
+}
+
+TEST(actor_contacts_snapshot_and_departure_follow_object_order) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    auto& w = *f.world;
+    Object* pawn = f.by_name("ThePawn");
+    auto* a = f.by_name("Trigger_0");
+    auto* b = f.by_name("BrushTrigger_0");
+    auto* va = f.by_name("TriggerVolume_0");
+    auto* vb = f.by_name("PhysicsVolume_0");
+    if (!pawn || !a || !b || !va || !vb) throw std::runtime_error("missing contact fixture");
+    if (b->id < a->id) std::swap(a, b);
+    if (vb->id < va->id) std::swap(va, vb);
+    auto* first = w.spawn(a->cls, nullptr, {}, {9000, 0, 78}, {}, nullptr, nullptr);
+    auto* second = w.spawn(a->cls, nullptr, {}, {9200, 0, 78}, {}, nullptr, nullptr);
+    if (!first || !second) throw std::runtime_error("missing dynamic contact");
+    CHECK(f.vm.object_order(b) < f.vm.object_order(first));
+    CHECK(f.vm.object_order(first) < f.vm.object_order(second));
+    const std::vector<Object*> touches{a, b, first, second}, volumes{va, vb};
+    restore_actor_contacts(w, pawn, {{second, first, b, a}, {vb, va}, nullptr});
+    const auto saved = actor_contacts(w, pawn);
+    CHECK(saved.touching == touches);
+    CHECK(saved.volumes == volumes);
+    std::vector<std::string> log, expected;
+    for (auto* object : touches) {
+        expected.push_back("untouch " + names().str(object->name) + " ThePawn");
+        expected.push_back("untouch ThePawn " + names().str(object->name));
+    }
+    for (auto* vol : volumes) expected.push_back("left " + names().str(vol->name) + " ThePawn");
+    g_events = &log;
+    actor_collision_remove(w, {pawn});
+    g_events = nullptr;
+    CHECK(log == expected);
+    CHECK(actor_contacts(w, pawn).touching.empty());
+    CHECK(actor_contacts(w, pawn).volumes.empty());
 }
 
 TEST(actor_volume_enter_leave_and_physics_volume) {
@@ -1306,6 +1349,47 @@ TEST(actor_brush_bounds_survive_package_release_and_follow_live_transform) {
         CHECK(f.lk.unload_package("Room", {brush}));
         CHECK(!f.lk.find("Room.Brush"));
     }
+}
+
+TEST(actor_brush_prepivot_rotates_scales_and_refreshes_cached_cells) {
+    Fixture f(false, true);
+    CHECK(f.ok);
+    if (!f.ok) return;
+    auto& w = *f.world;
+    auto* volume = f.by_name("PhysicsVolume_0");
+    auto* pawn = f.by_name("ThePawn");
+    f.component(pawn, 34.f, 78.f);
+    w.set_object(volume, "Brush", f.lk.find("Chapter1_L1_P.TestBrush"));
+    w.set_vec(volume, "Location", {100, 200, 300});
+    w.set_rot(volume, "Rotation", {0, 16384, 0});
+    w.set_float(volume, "DrawScale", 2);
+    w.set_vec(volume, "DrawScale3D", {1, 1.5f, 2});
+    w.set_vec(volume, "PrePivot", {128, 20, 10});
+    // TestBrush has local centre (128,0,0). After subtracting the pivot
+    // and scaling, yaw 90 takes (0,-60,-40) to (60,0,-40).
+    const auto shape = actor_shape(w, volume);
+    CHECK_NEAR(shape.location.x, 160.f, .01f);
+    CHECK_NEAR(shape.location.y, 200.f, .01f);
+    CHECK_NEAR(shape.location.z, 260.f, .01f);
+    CHECK_NEAR(shape.half_extent.x, 192.f, .01f);
+    CHECK_NEAR(shape.half_extent.y, 320.f, .01f);
+    w.configure_touch_broadphase(TouchBroadphaseMode::Check);
+    reset_counters();
+    put_vec(pawn, "Location", {160, 200, 260});
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_entered, 1);
+    put_vec(pawn, "Location", {160, -1848, 260});
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_left, 1);
+    // Model a raw script store after the tick's poll. The individual
+    // bounds are current, but the new cell is first visited next tick.
+    put_vec(volume, "PrePivot", {1152, 20, 10});
+    CHECK_NEAR(actor_shape(w, volume).location.y, -1848.f, .01f);
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_entered, 1);
+    CHECK(w.tick(1.f / 30.f));
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_entered, 2);
 }
 
 TEST(touch_broadphase_uses_transformed_brush_volume_bounds) {

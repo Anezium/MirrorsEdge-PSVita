@@ -762,15 +762,12 @@ struct PoseAcc {
     std::vector<Vec3> pos;
     std::vector<Quat> rot;
     std::vector<float> weight;
-    // Retain capacity, including for Alice and trace observers. Keep the
-    // std::map pointer order for the floating-point reduction in build_pose.
+    // Accumulate in first contribution order. A pointer sort can change
+    // rounding in the sum of leaf weights across identical replays.
     std::vector<std::pair<Object*, float>> leaves;
     float& leaf(Object* node) {
-        auto it = std::lower_bound(leaves.begin(), leaves.end(), node, [](const auto& entry, Object* key) {
-            return std::less<Object*>()(entry.first, key);
-        });
-        if (it == leaves.end() || it->first != node) it = leaves.emplace(it, node, 0.f);
-        return it->second;
+        for (auto& entry : leaves) if (entry.first == node) return entry.second;
+        return leaves.emplace_back(node, 0.f).second;
     }
     // Root motion of the leaves that extract it, weighted; UAnimNodeBlendBase
     // normalises over those children only.
@@ -1209,7 +1206,7 @@ struct AnimTreeRuntime::Impl {
     std::vector<uint8_t> has_blend;
     std::vector<AnimSequenceState> seq_states;
     std::vector<uint8_t> has_sequence;
-    // Sequence iteration keeps the pointer ordering of the original std::map.
+    // Keep sequence iteration in the same graph traversal order as nodes.
     std::vector<int> sequence_order;
     std::vector<Object*> node_sequences;
     std::vector<SeqBinding*> sequence_entries;
@@ -1736,9 +1733,6 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
     im->sequence_order.reserve(im->seq_states.size());
     for (size_t ni = 0; ni < im->nodes.size(); ++ni)
         if (im->has_sequence[ni]) im->sequence_order.push_back(int(ni));
-    std::sort(im->sequence_order.begin(), im->sequence_order.end(), [&](int a, int b) {
-        return std::less<Object*>()(im->nodes[size_t(a)], im->nodes[size_t(b)]);
-    });
     // Ground-locomotion and speed-scaled subtrees, from the cooked classes.
     for (size_t ni = 0; ni < im->nodes.size(); ++ni) {
         Object* n = im->nodes[ni];
@@ -5265,10 +5259,14 @@ AnimTreeRuntime* animtree_runtime_for_object(World& world, Object* object) {
     if (!object) return nullptr;
     if (is_component_object(object)) return animtree_runtime(world, object);
     if (Object* comp = get_object(object, "SkelComponent")) return animtree_runtime(world, comp);
-    for (auto& kv : world.animtree_runtimes_) {
+    // Shared templates may leave several matches without SkelComponent.
+    Object* chosen = nullptr;
+    for (const auto& kv : world.animtree_runtimes_) {
         for (Object* n : kv.second->nodes())
-            if (n == object) return kv.second.get();
+            if (n == object && (!chosen || world.vm().object_order(kv.first) < world.vm().object_order(chosen)))
+                chosen = kv.first;
     }
+    if (chosen) return world.animtree_runtimes_.at(chosen).get();
     if (class_is(object, "Engine.Pawn"))
         if (Object* mesh = get_object(object, "Mesh")) return animtree_runtime(world, mesh);
     return nullptr;

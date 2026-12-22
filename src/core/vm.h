@@ -149,6 +149,9 @@ public:
     // Object creation for EX_New and tests: allocates property storage and
     // copies the class defaults.
     Object* new_object(Class* cls, Object* outer, Name name);
+    // For ordering live snapshots only. Slot recycling and VM compaction
+    // can change these ranks, so never store one in a persistent index.
+    uint64_t object_order(const Object* object) const;
     std::unordered_set<Object*> unload_candidates(const std::unordered_set<Object*>& exports) const;
     std::unordered_set<Object*> unload_objects(const std::unordered_set<Object*>& exports);
     bool at_unload_safe_point() const { return !depth_ && !state_frame_ && !stack_top_; }
