@@ -8,6 +8,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <set>
+#include <string>
 #include <vector>
 
 #include "core/particle_source.h"
@@ -90,6 +92,17 @@ inline bool crosses(const Vec3& a, const Vec3& b, const Vec3& p, const Vec3& q, 
     if (v < 0 || u+v > 1) return false;
     const float t = dot3(f,c)/det;
     return t > 1e-3f && t < 1-1e-3f;
+}
+
+// Only levels that can be visible with this mesh may contribute. Separate parts of a
+// chapter can reuse a channel for unrelated sky lights. Count each level only once.
+inline std::set<std::string> mover_levels(const std::vector<std::vector<std::string>>& zones,
+                                          const std::string& level) {
+    std::set<std::string> result;
+    for (const auto& zone : zones)
+        if (std::find(zone.begin(), zone.end(), level) != zone.end())
+            result.insert(zone.begin(), zone.end());
+    return result;
 }
 
 // Lighting channels are named bits of a struct. `composite` moves CompositeDynamic onto Dynamic,
