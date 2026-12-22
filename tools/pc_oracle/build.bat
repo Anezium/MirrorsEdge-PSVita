@@ -8,4 +8,4 @@ set "SRC=%~dp0"
 if not exist "%~1" mkdir "%~1"
 cd /d "%~1" || exit /b 1
 cl /nologo /std:c++17 /O2 /EHsc /MT /W3 /D_CRT_SECURE_NO_WARNINGS "%SRC%inject.cpp" /Fe:inject.exe /link user32.lib || exit /b 1
-cl /nologo /std:c++17 /O2 /EHsc /MT /W3 /LD /arch:IA32 /D_CRT_SECURE_NO_WARNINGS "%SRC%recorder.cpp" "%SRC%guard.cpp" "%SRC%window_guard.cpp" "%SRC%engine.cpp" /Fe:recorder.dll /link user32.lib shell32.lib ws2_32.lib advapi32.lib || exit /b 1
+cl /nologo /std:c++17 /O2 /EHsc /MT /W3 /LD /arch:IA32 /D_CRT_SECURE_NO_WARNINGS "%SRC%recorder.cpp" "%SRC%guard.cpp" "%SRC%window_guard.cpp" "%SRC%engine.cpp" /Fe:recorder.dll /link user32.lib shell32.lib psapi.lib ws2_32.lib advapi32.lib || exit /b 1

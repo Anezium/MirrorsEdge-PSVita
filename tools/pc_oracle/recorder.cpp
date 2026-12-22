@@ -1,10 +1,11 @@
 // Per-tick recorder for the real MirrorsEdge.exe. All samples are taken on
 // the game thread, at the return of UTdGameEngine::Tick. See README.md.
 #define NOMINMAX
-#include "../../src/automation/route.h"
+#include "../../src/automation/report.h"
 #include <fstream>
 #include <memory>
 #include "engine.h"
+#include <psapi.h>
 #include <cfloat>
 #include <cstdarg>
 #include <share.h>
@@ -30,7 +31,8 @@ int g_in_step;
 FILE* g_trace;
 std::unique_ptr<route::Player> pilot;
 route::Pad controls;
-std::string route_start;
+std::unique_ptr<route::Report> report;
+FILE* route_table;
 
 Obj *g_pc, *g_pawn, *g_input;
 int g_failed_places;
@@ -300,6 +302,7 @@ void status(const char* why) {
 [[noreturn]] void finish(int code) {
     logf("done code %d", code);
     if (g_trace) fclose(g_trace);
+    if (route_table) fclose(route_table);
     fflush(g_log);
     TerminateProcess(GetCurrentProcess(), code);
     for (;;) Sleep(1000);
@@ -401,8 +404,9 @@ std::wstring env(const wchar_t* name) {
 // Route mode bypasses the tape interpreter completely, including pose and camera commands.
 std::string active_checkpoint() {
     static Obj* manager;
-    static int offset = -1;
+    static int offset = -1, index = -1;
     const auto& all = objects();
+    if (index >= all.num || (manager && reinterpret_cast<Obj*>(all.data[index]) != manager)) manager = nullptr;
     if (!manager && g_frame % 30 == 0) {
         for (int i = 0; i < all.num; ++i) {
             auto* obj = reinterpret_cast<Obj*>(all.data[i]);
@@ -410,6 +414,7 @@ std::string active_checkpoint() {
                 g_ref.name_of(obj).rfind("Default__",0) == 0) continue;
             const int field = g_ref.prop(obj,"ActiveCheckpoint");
             if (field < 0 || !at<TArrayRaw>(obj,field).num) continue;
+            index = i;
             manager = obj;
             offset = field;
             break;
@@ -419,7 +424,40 @@ std::string active_checkpoint() {
     const auto& str = at<TArrayRaw>(manager,offset);
     if (str.num < 2 || str.num > 64 || !readable(str.data,2*str.num)) return {};
     const auto* p = reinterpret_cast<const wchar_t*>(str.data);
-    return std::string(p,p+str.num-1);
+    std::string name;
+    for (int i=0; i<str.num-1; ++i) name.push_back(char(p[i]));
+    return name;
+}
+
+// Inventory only actors in instantiated levels. Do not retain actor pointers across streaming.
+void retail_census() {
+    auto& r = *report;
+    r.actors = r.enemies = 0;
+    const auto& all = objects();
+    auto object = [](Obj* a, const char* field) -> Obj* {
+        int at_offset = a ? g_ref.prop(a,field) : -1;
+        return at_offset >= 0 ? at<Obj*>(a,at_offset) : nullptr;
+    };
+    for (int i=0; i<all.num; ++i) {
+        auto* a = reinterpret_cast<Obj*>(all.data[i]);
+        if (!a) continue;
+        auto* level = at<Obj*>(a,g_ref.outer);
+        if (!level || !g_ref.is_a(level,"Level") || !g_ref.is_a(a,"Actor")) continue;
+        uint32_t bit = 0;
+        const int deleted = g_ref.prop(a,"bDeleteMe",&bit);
+        if (deleted >= 0 && (at<uint32_t>(a,deleted) & bit)) continue;
+        ++r.actors;
+        if (g_ref.is_a(a,"TdBotPawn") && at<int>(a,o.health) > 0) ++r.enemies;
+        if (!g_ref.is_a(a,"InterpActor") && !g_ref.is_a(a,"TdDoor")) continue;
+        const auto& p = at<Vec>(a,o.loc);
+        const auto& rot = at<Rot>(a,o.rot);
+        const auto path = g_ref.path_of(a);
+        Obj* mesh = object(object(a,"StaticMeshComponent"),"StaticMesh");
+        r.track(path,path + (mesh ? g_ref.path_of(mesh) : ""),
+                {p.x,p.y,p.z,float(rot.pitch),float(rot.yaw),float(rot.roll)});
+    }
+    PROCESS_MEMORY_COUNTERS usage{};
+    if (GetProcessMemoryInfo(GetCurrentProcess(),&usage,sizeof usage)) r.memory = usage.WorkingSetSize;
 }
 
 void drive_route() {
@@ -428,7 +466,12 @@ void drive_route() {
     const int move = at<uint8_t>(g_pawn,o.state);
     const int yaw = at<Rot>(g_pc,o.view).yaw;
     const bool dead = at<int>(g_pawn,o.health) <= 0;
-    controls = pilot->tick({p.x,p.y,p.z,yaw,move,dead,cp});
+    const route::View view{p.x,p.y,p.z,yaw,move,dead,cp};
+    controls = pilot->tick(view);
+    report->frame = int(g_frame);
+    const bool emit = report->checkpoint(cp) || pilot->done() || dead || g_frame%3600 == 0;
+    if (emit || g_frame%60 == 0) retail_census();
+    if (emit) report->row(view,*pilot,pilot->done() || dead);
     static int last = -1;
     if (last != pilot->line() || g_frame%60 == 0 || dead || pilot->done()) {
         last = pilot->line();
@@ -437,7 +480,7 @@ void drive_route() {
     }
     if (pilot->done() || dead) {
         logf("route stop %s",pilot->failure.c_str());
-        finish(dead ? 82 : pilot->failure.empty() ? 0 : 83);
+        finish(dead ? 82 : report->failed(*pilot) ? 83 : 0);
     }
     g_pad = true;
 }
@@ -523,8 +566,13 @@ bool start() {
     if (!start.empty()) {
         try {
             std::ifstream file(env(L"ORACLE_TAPE").c_str());
-            route_start.assign(start.begin(),start.end());
-            pilot = std::make_unique<route::Player>(route::read(file),60,route_start);
+            std::string point;
+            for (auto c : start) point.push_back(char(c));
+            auto path = route::read(file);
+            pilot = std::make_unique<route::Player>(path,60,point);
+            route_table = _wfsopen((env(L"ORACLE_TRACE")+L".tsv").c_str(),L"w",_SH_DENYNO);
+            report = std::make_unique<route::Report>(route_table,60,path,point);
+            report->scripts = report->natives = report->actions = report->streaming = -1;
         } catch (const std::exception& e) { logf("route: %s",e.what()); return false; }
     } else if (!load_tape(env(L"ORACLE_TAPE").c_str())) return logf("REFUSED: no tape"), false;
     char dir[1024] = ""; GetEnvironmentVariableA("ORACLE_SHOTS", dir, 1024); g_shot_dir = std::string(dir) + "/";
