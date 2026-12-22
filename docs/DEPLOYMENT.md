@@ -17,6 +17,10 @@ receipt id at the start of `boot.log`, which ties each log to a commit. `verify`
 console holds the release, for example after another build was measured. `--override REASON`
 installs without a receipt and keeps the reason on the console.
 
+`verify --full` reads every file back and compares its hash; it takes about 20 minutes for 3 GB. `adopt`
+does the same for a console that was filled by other means, and writes the manifest and the receipt
+only when every file matches. It sends no other file.
+
 `tools/deploy/accept.py CONFIG LOGS` is the last gate, for what only the console can measure. It takes
 the logs of the routes, refuses a log of another build, and compares speed, boot time, memory and
 missing actors with the last accepted release (`tools/perf_check.py`). An accepted release becomes the
