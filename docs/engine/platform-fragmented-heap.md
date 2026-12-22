@@ -2,7 +2,7 @@
 title: Give a large array a kernel block when the heap has no hole for it
 kind: platform
 scope: engine
-status: host-proven
+status: vita-measured
 commits: [7d795aca, 8512f677, 29e81220]
 files: [src/vita/scene_storage.h, src/vita/scene_file.cpp, src/vita/scene_lod.cpp, src/vita/scene_prefetch.h, src/vita/scene_app.cpp, src/vita/me_main.cpp]
 games: [Mirror's Edge]
@@ -41,7 +41,14 @@ about 6 MB left, but E4 and E5 fit only if one large array finds a hole in the h
 Unit tests `me_scene_storage_moves_and_frees_with_the_right_owner`, `me_scene_load_survives_a_fragmented_heap`,
 `me_scene_failed_swap_load_goes_back_to_the_menu`, `me_scene_largest_heap_block_is_measured`, and with game data
 `me_scene_flight_swaps_fit_without_a_heap_hole` (E3 to E8). The storage, load and Flight tests fail when the fallback is
-removed. Not yet run on the console: neither the blocks nor the speed of a read into them is measured.
+removed.
+
+On the console, build c7990c4d, one recorded office run across E2 -> E3, 4,348 frames, with and without
+`scene_blocks.flag`. With the flag, vertices and indices of both zones were in contiguous blocks and the LOD indices in a
+user block. Same path, draws and triangles, 29.79 FPS both times. The reads of E3 took 2,329 + 2,018 ms into blocks and
+2,325 + 2,152 ms into the heap. All 27,262,976 bytes of the contiguous pool were free again at the end. The probe of the
+largest hole took 14 to 15 ms. Not proven: a long session that fragments the heap by itself, zones after E3, and the
+return to the menu on the console.
 
 ## Gain
 Not a speed gain.
