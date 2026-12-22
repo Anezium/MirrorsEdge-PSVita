@@ -1528,6 +1528,108 @@ TEST(me_scene_largest_heap_block_is_measured) {
     CHECK(calls <= 3 * 12);
 }
 
+// The plastic strip doors of the campaign: found by their shape, never by a name. No other PhysX cloth passes.
+namespace {
+using StripDoors = std::map<std::string, std::vector<amr::me::strip::Box>>;
+StripDoors strip_doors(const std::string& dir, const std::vector<std::string>& maps) {
+    amr::Linker lk;
+    std::string why;
+    std::vector<std::string> packages{"Core", "Engine", "GameFramework", "Ts", "Tp", "TdGame", "TdSharedContent", "TdSpContent"};
+    packages.insert(packages.end(), maps.begin(), maps.end());
+    for (const auto& name : packages) {
+        auto pkg = amr::Package::load_file(dir + "/" + name + ".upk", amr::Package::Mode::kStream, &why);
+        if (!pkg) throw std::runtime_error(name + ": " + why);
+        lk.add_package(std::move(pkg));
+    }
+    amr::InstanceStats stats;
+    if (!lk.link() || !amr::instantiate_all(lk, &stats)) throw std::runtime_error("strip fixtures failed to link");
+    amr::me::story_cook::Cook cook(lk);
+    for (auto* o : lk.objects())
+        if (o && o->cls && o->export_index >= 0 && amr::me_placed_actor(o) && amr::apt::is_a(o, "SkeletalMeshActor"))
+            cook.hanging(o);
+    StripDoors out;
+    for (const auto& [level, entry] : cook.cloths)
+        for (const auto& door : amr::me::strip::doors(entry.second)) {
+            auto& box = out[level].emplace_back();
+            for (const auto i : door) for (const auto& p : entry.second[i].at) box.add(p);
+        }
+    return out;
+}
+}  // namespace
+
+TEST(me_scene_campaign_strip_doors) {
+    const char* dir = std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN");
+    if (!dir) { amrtest::skip("needs ME_MATERIAL_CAMPAIGN_PLAIN"); return; }
+    const std::vector<std::pair<std::vector<std::string>, std::map<std::string, size_t>>> chapters{
+        {{"Escape_p", "Escape_R1-St1_Spt", "Escape_R1_Spt", "Escape_Plaza_Spt", "Escape_Intro_Spt"},
+         {{"Escape_R1-St1_Spt", 4}, {"Escape_R1_Spt", 4}}},
+        {{"Edge_p", "Edge_Pt1", "Edge_Pt1_Spt", "Edge_Pt1-Pt2_Slc", "Edge_Pt2_Spt"}, {{"Edge_Pt1-Pt2_Slc", 1}}},
+        {{"Factory_p", "Factory_Facto_Spt", "Factory_Facto-Arena_Spt", "Factory_Roof_Spt"}, {{"Factory_Facto_Spt", 3}}},
+        {{"Mall_p", "Mall_R2-Mall_Slc_Spt", "Mall_HW_Spt", "Mall_Mall_Spt", "Mall_MallLoadingBay_Spt"},
+         {{"Mall_R2-Mall_Slc_Spt", 1}}},
+        {{"Stormdrain_p", "Stormdrain_All-std_Slc_Spt", "Stormdrain_All_SPT", "Stormdrain_StdE_Spt", "Stormdrain_boss_Spt"}, {}},
+        {{"Subway_p", "Subway_Ren_Spt", "Subway_Stat_Spt", "Subway_Plat_Spt", "Subway_Roof_Spt", "Subway_MoPu_Spt"}, {}},
+        {{"Cranes_p", "Cranes_Plaza_Spt", "Cranes_Off_Spt", "Cranes_Puzz-Off_Building"}, {}},
+        {{"Convoy_p", "Convoy_Chase_Spt"}, {}},
+        {{"Boat_p", "Boat_PDeck_Spt"}, {}}};
+    for (const auto& [maps, expected] : chapters) {
+        std::map<std::string, size_t> found;
+        for (const auto& [level, doors] : strip_doors(dir, maps)) {
+            if (doors.empty()) continue;
+            found[level] = doors.size();
+            std::printf("    %s doors=%zu\n", level.c_str(), doors.size());
+        }
+        CHECK(found == expected);
+    }
+}
+
+// Each door of Flight is one draw of the cooked scene, where the game places it. A cook without the doors fails.
+TEST(me_scene_flight_draws_the_strip_doors) {
+    const char *stage = std::getenv("ME_FLIGHT_STAGE"), *dir = std::getenv("ME_MATERIAL_CAMPAIGN_PLAIN");
+    if (!stage || !dir) { amrtest::skip("needs ME_FLIGHT_STAGE and ME_MATERIAL_CAMPAIGN_PLAIN"); return; }
+    const auto doors = strip_doors(dir, {"Escape_p", "Escape_R1-St1_Spt", "Escape_R1_Spt"});
+    size_t checked = 0;
+    for (const auto& levels : amr::campaign::chapter_for_id("sp01b")->zones) {
+        const auto zone = "E" + std::to_string(&levels - amr::campaign::chapter_for_id("sp01b")->zones.data());
+        const auto path = std::string(stage) + "/" + zone + "/scene/Escape_p.vsc";
+        size_t expected = 0, found = 0;
+        for (const auto& [level, _] : doors) expected += std::count(levels.begin(), levels.end(), level);
+        if (!expected || !std::filesystem::exists(path)) continue;
+        SceneData scene;
+        std::string error;
+        if (!load_scene_file(path, &scene, &error)) throw std::runtime_error(error);
+        expected = 0;
+        for (const auto& [level, boxes] : doors) {
+            if (std::find(levels.begin(), levels.end(), level) == levels.end()) continue;
+            for (const auto& box : boxes) {
+                ++expected;
+                for (const auto& d : scene.draws) {
+                    const auto near = [](float a, float b) { return std::abs(a - b) < .1f; };
+                    const auto& v = scene.vertices[d.first_vertex];
+                    if (v.x < box.lo.x - 1 || v.x > box.hi.x + 1 || v.y < box.lo.y - 1 || v.y > box.hi.y + 1) continue;
+                    amr::me::strip::Box at;
+                    for (uint32_t i = 0; i < d.vertex_count; ++i) {
+                        const auto& p = scene.vertices[d.first_vertex + i];
+                        at.add({p.x, p.y, p.z});
+                    }
+                    if (!near(at.lo.x, box.lo.x) || !near(at.lo.y, box.lo.y) || !near(at.lo.z, box.lo.z) ||
+                        !near(at.hi.x, box.hi.x) || !near(at.hi.y, box.hi.y) || !near(at.hi.z, box.hi.z)) continue;
+                    ++found;
+                    const auto flags = scene.materials.at(d.material_index).flags;
+                    CHECK(flags & kMaterialTwoSided);
+                    CHECK(d.binding_index < 0);
+                    // One looks through the strips at the lift. The office has white ones.
+                    CHECK_EQ(bool(flags & kMaterialTranslucent), level == "Escape_R1-St1_Spt");
+                }
+            }
+        }
+        std::printf("    %s doors=%zu/%zu\n", zone.c_str(), found, expected);
+        CHECK_EQ(found, expected);
+        checked += expected;
+    }
+    CHECK(checked);
+}
+
 TEST(me_scene_flight_swaps_fit_without_a_heap_hole) {
     const char* stage = std::getenv("ME_FLIGHT_STAGE");
     if (!stage) { amrtest::skip("ME_FLIGHT_STAGE is not set"); return; }
