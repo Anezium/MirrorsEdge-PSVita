@@ -3,7 +3,7 @@ title: Cook ordered audio warm plans for chapter zones
 kind: perf
 scope: game
 status: host-proven
-commits: [HEAD]
+commits: [d5524bd9]
 files: [tools/me_cook_audio.cpp, src/core/me_audio_start.h, src/core/audio_data.h, src/core/audio_runtime.cpp, src/core/audio_runtime.h, src/vita/me_main.cpp, src/vita/me_sp01_vita.cpp, src/vita/me_sp01_vita.h, tools/me_pad_bench.cpp]
 games: [Mirror's Edge]
 ---
