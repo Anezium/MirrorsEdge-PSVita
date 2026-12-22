@@ -1,0 +1,319 @@
+# scene	material	reason	draws
+sp01_z0/scene	B_Vista.Water.M_VistaWater_SP01	EmissiveColor=unsupported MaterialExpressionPanner	1
+sp01_z0/scene	G_PlazaTemplates.MI_PlazaFlowerBed_01_B	unrepresentable-UV-or-value	3
+sp01_z0/scene	G_PlazaTemplates.MI_PlazaFlowerDirt_01_B	unrepresentable-UV-or-value	1
+sp01_z0/scene	G_PlazaTemplates.MI_PlazaGroundTilesStairs_01_B	unrepresentable-UV-or-value	3
+sp01_z0/scene	G_PlazaTemplates.MI_PlazaGroundTiles_01_B	unrepresentable-UV-or-value	2
+sp01_z0/scene	G_PlazaTemplates.MI_PlazaTreeGrating_01_B	unrepresentable-UV-or-value	1
+sp01_z0/scene	G_PlazaTemplates.MI_PlazaWallDetails_01_B	unrepresentable-UV-or-value	3
+sp01_z0/scene	G_PlazaTemplates.MI_PlazaWallPlates_01_B	unrepresentable-UV-or-value	3
+sp01_z0/scene	G_PlazaTemplates.MI_PlazaWallPlates_02_B	unrepresentable-UV-or-value	1
+sp01_z0/scene	G_PlazaTemplates.M_PlazaGroundTiles_01	unrepresentable-UV-or-value	1
+sp01_z0/scene	G_SP01a.MI_Asphalt_01_A	unrepresentable-UV-or-value	1
+sp01_z0/scene	G_SP01a.MI_Asphalt_01_D	unrepresentable-UV-or-value	1
+sp01_z0/scene	G_SP01a.MI_Asphalt_01_E	unrepresentable-UV-or-value	1
+sp01_z0/scene	G_SP01a.MI_Asphalt_01_J	unrepresentable-UV-or-value	1
+sp01_z0/scene	G_SP01a.MI_RoadLines_01_C	unrepresentable-UV-or-value	1
+sp01_z0/scene	G_SP01a.MI_RoadLines_01_D	unrepresentable-UV-or-value	1
+sp01_z0/scene	G_SP01a.MI_RoadLines_01_E	unrepresentable-UV-or-value	1
+sp01_z0/scene	G_SP01a.MI_RoadLines_01_F	unrepresentable-UV-or-value	1
+sp01_z0/scene	G_SP01a.MI_RoadLines_01_H	unrepresentable-UV-or-value	1
+sp01_z0/scene	L_Sun.M_Sunflare_01	blend-not-compiled	1
+sp01_z0/scene	M_IntroTexts.M_IntroText_01	blend-not-compiled	1
+sp01_z0/scene	M_IntroTexts.M_IntroText_02	blend-not-compiled	1
+sp01_z0/scene	M_IntroTexts.M_IntroText_03	blend-not-compiled	1
+sp01_z0/scene	M_LCDScreens.ElevatorAds.MI_ElevatorAd_01	EmissiveColor=unsupported MaterialExpressionCosine	1
+sp01_z0/scene	None	blend-not-compiled	1
+sp01_z0/scene	P_Generic.Fences.M_TestFence_01	DiffuseColor=unsupported MaterialExpressionPixelDepth	5
+sp01_z0/scene	P_RooftopStructures.Materials.M_RooftopStructurePlug_01	cutout-by-texture-only	2
+sp01_z0/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01	EmissiveColor=unsupported MaterialExpressionRotator	3
+sp01_z0/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	OpacityMask=unsupported MaterialExpressionRotator DiffuseColor=unsupported MaterialExpressionRotator	4
+sp01_z0/scene	RoadTemplates.MI_BlindLines_01_B	unrepresentable-UV-or-value	3
+sp01_z0/scene	RoadTemplates.MI_SidewalkEdge_01_B	cutout-by-texture-only	8
+sp01_z0/scene	RoadTemplates.MI_Sidewalk_01_B	unrepresentable-UV-or-value	6
+sp01_z0/scene	RoadTemplates.M_TreeGrating_01	cutout-by-texture-only	2
+sp01_z2/scene	B_C_06.M_C_06_02_Reflection	DiffuseColor=non-2D texture	1
+sp01_z2/scene	B_Vista.Water.M_VistaWater_SP01	EmissiveColor=unsupported MaterialExpressionPanner	1
+sp01_z2/scene	G_PlazaTemplates.MI_PlazaFlowerBed_01_B	unrepresentable-UV-or-value	1
+sp01_z2/scene	G_PlazaTemplates.MI_PlazaGroundTilesStairs_01_B	unrepresentable-UV-or-value	1
+sp01_z2/scene	G_PlazaTemplates.MI_PlazaGroundTiles_01_B	unrepresentable-UV-or-value	2
+sp01_z2/scene	G_PlazaTemplates.MI_PlazaWallDetails_01_B	unrepresentable-UV-or-value	2
+sp01_z2/scene	G_PlazaTemplates.MI_PlazaWallPlates_01_B	unrepresentable-UV-or-value	2
+sp01_z2/scene	G_PlazaTemplates.MI_PlazaWallPlates_02_B	unrepresentable-UV-or-value	2
+sp01_z2/scene	G_PlazaTemplates.M_PlazaGroundTiles_01	unrepresentable-UV-or-value	1
+sp01_z2/scene	G_SP01a.MI_Asphalt_01_D	unrepresentable-UV-or-value	1
+sp01_z2/scene	G_SP01a.MI_Asphalt_01_I	unrepresentable-UV-or-value	1
+sp01_z2/scene	G_SP01a.MI_Asphalt_01_J	unrepresentable-UV-or-value	1
+sp01_z2/scene	G_SP01a.MI_RoadLines_01_D	unrepresentable-UV-or-value	1
+sp01_z2/scene	G_SP01a.MI_RoadLines_01_F	unrepresentable-UV-or-value	1
+sp01_z2/scene	G_SP01a.MI_RoadLines_01_H	unrepresentable-UV-or-value	1
+sp01_z2/scene	G_SP01a.MI_RoadLines_01_I	unrepresentable-UV-or-value	1
+sp01_z2/scene	L_Sun.M_Sunflare_01	blend-not-compiled	1
+sp01_z2/scene	M_LCDScreens.ElevatorAds.MI_ElevatorAd_01	EmissiveColor=unsupported MaterialExpressionCosine	1
+sp01_z2/scene	None	blend-not-compiled	1
+sp01_z2/scene	P_Generic.Fences.M_TestFence_01	DiffuseColor=unsupported MaterialExpressionPixelDepth	2
+sp01_z2/scene	P_RooftopStructures.Materials.M_RooftopStructurePlug_01	cutout-by-texture-only	2
+sp01_z2/scene	P_Ventilation.ACRooftop_14.M_ACRooftop_14_Fan	DiffuseColor=unsupported MaterialExpressionRotator	1
+sp01_z2/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01	EmissiveColor=unsupported MaterialExpressionRotator	3
+sp01_z2/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	OpacityMask=unsupported MaterialExpressionRotator DiffuseColor=unsupported MaterialExpressionRotator	3
+sp01_z2/scene	RoadTemplates.MI_BlindLines_01_B	unrepresentable-UV-or-value	3
+sp01_z2/scene	RoadTemplates.MI_SidewalkEdge_01_B	cutout-by-texture-only	6
+sp01_z2/scene	RoadTemplates.MI_Sidewalk_01_B	unrepresentable-UV-or-value	4
+sp01_z2/scene	RoadTemplates.M_TreeGrating_01	cutout-by-texture-only	2
+sp01b/E0/scene	B_Vista.Water.M_VistaWater_SP01B	EmissiveColor=unsupported MaterialExpressionPanner	1
+sp01b/E0/scene	FX_LevelEffects.Materials.M_FX_LevelFX_Light_Godray_01	blend-not-compiled	1
+sp01b/E0/scene	G_PlazaTemplates.MI_PlazaFlowerBed_01_B	unrepresentable-UV-or-value	1
+sp01b/E0/scene	G_PlazaTemplates.MI_PlazaGroundTilesStairs_01_B	unrepresentable-UV-or-value	1
+sp01b/E0/scene	G_PlazaTemplates.MI_PlazaWallPlates_01_B	unrepresentable-UV-or-value	1
+sp01b/E0/scene	G_SP01b.MI_Asphalt_01_A	unrepresentable-UV-or-value	1
+sp01b/E0/scene	G_SP01b.MI_RoadLines_01_A	unrepresentable-UV-or-value	1
+sp01b/E0/scene	M_LCDScreens.RPandA.MI_RPandA_Widescreen_01	EmissiveColor=unsupported MaterialExpressionCosine	2
+sp01b/E0/scene	None	blend-not-compiled	1
+sp01b/E0/scene	P_Generic.Fences.M_TestFence_01	DiffuseColor=unsupported MaterialExpressionPixelDepth	2
+sp01b/E0/scene	P_Lights.LightRoundSmall_01.M_MallLightRoundSmall_01_glass	blend-not-compiled	1
+sp01b/E0/scene	P_RooftopStructures.Materials.M_RooftopStructurePlug_01	cutout-by-texture-only	2
+sp01b/E0/scene	P_SP01.Effects.MI_FX_LevelFX_Light_Godray_01_Faint	blend-not-compiled	1
+sp01b/E0/scene	P_SP01.Fences.MI_TestFence_01	DiffuseColor=unsupported MaterialExpressionPixelDepth	2
+sp01b/E0/scene	P_SP01.Materials.MI_FX_LevelFX_Light_Godray_Generic_Animated_01	blend-not-compiled	1
+sp01b/E0/scene	P_SP04.NewsCasts.MI_ElevatorNewsCasts_02_Green	EmissiveColor=unsupported MaterialExpressionPanner	1
+sp01b/E0/scene	P_Ventilation.ACRooftop_14.M_ACRooftop_14_Fan	DiffuseColor=unsupported MaterialExpressionRotator	1
+sp01b/E0/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	OpacityMask=unsupported MaterialExpressionRotator DiffuseColor=unsupported MaterialExpressionRotator	1
+sp01b/E0/scene	RoadTemplates.MI_SidewalkEdge_01_B	cutout-by-texture-only	1
+sp01b/E0/scene	RoadTemplates.MI_Sidewalk_01_B	unrepresentable-UV-or-value	1
+sp01b/E0/scene	RoadTemplates.M_RoadLines_01	unrepresentable-UV-or-value	1
+sp01b/E0/scene	RoadTemplates.M_SidewalkEdge_01	cutout-by-texture-only	22
+sp01b/E0/scene	RoadTemplates.M_TreeGrating_01	cutout-by-texture-only	2
+sp01b/E2/scene	B_Vista.Water.M_VistaWater_SP01B	EmissiveColor=unsupported MaterialExpressionPanner	1
+sp01b/E2/scene	EngineMaterials.RemoveSurfaceMaterial	missing master	1
+sp01b/E2/scene	FX_LevelEffects.Materials.M_FX_LevelFX_Light_Godray_Generic_Animated_PlaneOneSided_01	blend-not-compiled	1
+sp01b/E2/scene	G_PlazaTemplates.MI_PlazaFlowerBed_01_B	unrepresentable-UV-or-value	3
+sp01b/E2/scene	G_PlazaTemplates.MI_PlazaGroundTilesStairs_01_B	unrepresentable-UV-or-value	3
+sp01b/E2/scene	G_PlazaTemplates.MI_PlazaGroundTiles_01_B	unrepresentable-UV-or-value	1
+sp01b/E2/scene	G_PlazaTemplates.MI_PlazaStairRail_01_B	unrepresentable-UV-or-value	1
+sp01b/E2/scene	G_PlazaTemplates.MI_PlazaWallPlates_01_B	unrepresentable-UV-or-value	2
+sp01b/E2/scene	G_PlazaTemplates.M_PlazaFlowerDirt_01	unrepresentable-UV-or-value	5
+sp01b/E2/scene	G_SP01b.MI_Asphalt_01_A	unrepresentable-UV-or-value	1
+sp01b/E2/scene	G_SP01b.MI_RoadLines_01_A	unrepresentable-UV-or-value	1
+sp01b/E2/scene	G_SP01b.MI_RoadLines_01_H	unrepresentable-UV-or-value	1
+sp01b/E2/scene	G_SP01b.MI_RoadLines_01_I	unrepresentable-UV-or-value	1
+sp01b/E2/scene	G_SP01b.MI_RoadLines_01_J	unrepresentable-UV-or-value	1
+sp01b/E2/scene	M_LCDScreens.CPF.MI_ElevatorScreenCPF_01	EmissiveColor=unsupported MaterialExpressionCosine	2
+sp01b/E2/scene	M_LCDScreens.ElevatorAds.MI_SP01b_ElevatorAd_01	EmissiveColor=unsupported MaterialExpressionCosine	1
+sp01b/E2/scene	M_LCDScreens.RPandA.MI_RPandA_Widescreen_01	EmissiveColor=unsupported MaterialExpressionCosine	2
+sp01b/E2/scene	None	blend-not-compiled	1
+sp01b/E2/scene	P_Generic.Fences.M_TestFence_01	DiffuseColor=unsupported MaterialExpressionPixelDepth	1
+sp01b/E2/scene	P_Lights.LightRoundSmall_01.M_MallLightRoundSmall_01_glass	blend-not-compiled	3
+sp01b/E2/scene	P_RooftopStructures.Materials.M_RooftopStructurePlug_01	cutout-by-texture-only	1
+sp01b/E2/scene	P_SP01.Effects.MI_FX_LevelFX_Light_Godray_01_Faint_Office	blend-not-compiled	1
+sp01b/E2/scene	P_SP01.Effects.MI_FX_LevelFX_Light_Godray_Generic_Animated_01_ColdStrong	blend-not-compiled	1
+sp01b/E2/scene	P_SP01.Effects.MI_FX_LevelFX_Light_Godray_Generic_Animated_01_ColdStronger	blend-not-compiled	1
+sp01b/E2/scene	P_SP01.Effects.MI_FX_LevelFX_Light_Godray_Generic_Animated_01_WarmStrong	blend-not-compiled	1
+sp01b/E2/scene	P_SP01.Effects.MI_FX_LevelFX_Light_Torchray_01_Blue	blend-not-compiled	1
+sp01b/E2/scene	P_SP01.Instances.MI_RPA_Screensaver_02	EmissiveColor=unsupported MaterialExpressionCosine	2
+sp01b/E2/scene	P_SP01.SP01_Bonger_01.M_SP01_BongerLight_01	EmissiveColor=unsupported MaterialExpressionSine	1
+sp01b/E2/scene	P_SP01.SP01_WallDetail_01.M_SP01_WallDetail_01	unrepresentable-UV-or-value	1
+sp01b/E2/scene	P_SP04.NewsCasts.MI_ElevatorNewsCasts_02_Green	EmissiveColor=unsupported MaterialExpressionPanner	1
+sp01b/E2/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01	EmissiveColor=unsupported MaterialExpressionRotator	1
+sp01b/E2/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	OpacityMask=unsupported MaterialExpressionRotator DiffuseColor=unsupported MaterialExpressionRotator	1
+sp01b/E2/scene	RoadTemplates.MI_BlindLines_01_B	unrepresentable-UV-or-value	2
+sp01b/E2/scene	RoadTemplates.MI_SidewalkEdge_01_B	cutout-by-texture-only	5
+sp01b/E2/scene	RoadTemplates.MI_Sidewalk_01_B	unrepresentable-UV-or-value	5
+sp01b/E2/scene	RoadTemplates.M_SidewalkEdge_01	cutout-by-texture-only	1
+sp01b/E2/scene	RoadTemplates.M_TreeGrating_01	cutout-by-texture-only	2
+sp01b/E3/scene	B_Vista.Water.M_VistaWater_SP01B	EmissiveColor=unsupported MaterialExpressionPanner	1
+sp01b/E3/scene	EngineMaterials.RemoveSurfaceMaterial	missing master	1
+sp01b/E3/scene	FX_LevelEffects.Materials.M_FX_LevelFX_Light_Godray_Generic_Animated_PlaneOneSided_01	blend-not-compiled	1
+sp01b/E3/scene	G_PlazaTemplates.MI_PlazaFlowerBed_01_B	unrepresentable-UV-or-value	3
+sp01b/E3/scene	G_PlazaTemplates.MI_PlazaGroundTilesStairs_01_B	unrepresentable-UV-or-value	3
+sp01b/E3/scene	G_PlazaTemplates.MI_PlazaGroundTiles_01_B	unrepresentable-UV-or-value	1
+sp01b/E3/scene	G_PlazaTemplates.MI_PlazaStairRail_01_B	unrepresentable-UV-or-value	1
+sp01b/E3/scene	G_PlazaTemplates.MI_PlazaWallPlates_01_B	unrepresentable-UV-or-value	2
+sp01b/E3/scene	G_PlazaTemplates.M_PlazaFlowerDirt_01	unrepresentable-UV-or-value	5
+sp01b/E3/scene	G_SP01b.MI_Asphalt_01_A	unrepresentable-UV-or-value	1
+sp01b/E3/scene	G_SP01b.MI_RoadLines_01_A	unrepresentable-UV-or-value	1
+sp01b/E3/scene	G_SP01b.MI_RoadLines_01_H	unrepresentable-UV-or-value	1
+sp01b/E3/scene	G_SP01b.MI_RoadLines_01_I	unrepresentable-UV-or-value	1
+sp01b/E3/scene	G_SP01b.MI_RoadLines_01_J	unrepresentable-UV-or-value	1
+sp01b/E3/scene	M_LCDScreens.CPF.MI_ElevatorScreenCPF_01	EmissiveColor=unsupported MaterialExpressionCosine	2
+sp01b/E3/scene	M_LCDScreens.ElevatorAds.MI_SP01b_ElevatorAd_01	EmissiveColor=unsupported MaterialExpressionCosine	1
+sp01b/E3/scene	M_LCDScreens.RPandA.MI_RPandA_Widescreen_01	EmissiveColor=unsupported MaterialExpressionCosine	2
+sp01b/E3/scene	P_Generic.Fences.M_TestFence_01	DiffuseColor=unsupported MaterialExpressionPixelDepth	1
+sp01b/E3/scene	P_Lights.LightRoundSmall_01.M_MallLightRoundSmall_01_glass	blend-not-compiled	3
+sp01b/E3/scene	P_RooftopStructures.Materials.M_RooftopStructurePlug_01	cutout-by-texture-only	1
+sp01b/E3/scene	P_SP01.Effects.MI_FX_LevelFX_Light_Godray_01_Faint_Office	blend-not-compiled	1
+sp01b/E3/scene	P_SP01.Effects.MI_FX_LevelFX_Light_Godray_Generic_Animated_01_ColdStrong	blend-not-compiled	1
+sp01b/E3/scene	P_SP01.Effects.MI_FX_LevelFX_Light_Godray_Generic_Animated_01_ColdStronger	blend-not-compiled	1
+sp01b/E3/scene	P_SP01.Effects.MI_FX_LevelFX_Light_Godray_Generic_Animated_01_WarmStrong	blend-not-compiled	1
+sp01b/E3/scene	P_SP01.Effects.MI_FX_LevelFX_Light_Torchray_01_Blue	blend-not-compiled	1
+sp01b/E3/scene	P_SP01.Instances.MI_RPA_Screensaver_02	EmissiveColor=unsupported MaterialExpressionCosine	2
+sp01b/E3/scene	P_SP01.SP01_Bonger_01.M_SP01_BongerLight_01	EmissiveColor=unsupported MaterialExpressionSine	1
+sp01b/E3/scene	P_SP01.SP01_WallDetail_01.M_SP01_WallDetail_01	unrepresentable-UV-or-value	1
+sp01b/E3/scene	P_SP04.NewsCasts.MI_ElevatorNewsCasts_02_Green	EmissiveColor=unsupported MaterialExpressionPanner	1
+sp01b/E3/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01	EmissiveColor=unsupported MaterialExpressionRotator	1
+sp01b/E3/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	OpacityMask=unsupported MaterialExpressionRotator DiffuseColor=unsupported MaterialExpressionRotator	1
+sp01b/E3/scene	RoadTemplates.MI_BlindLines_01_B	unrepresentable-UV-or-value	2
+sp01b/E3/scene	RoadTemplates.MI_SidewalkEdge_01_B	cutout-by-texture-only	5
+sp01b/E3/scene	RoadTemplates.MI_Sidewalk_01_B	unrepresentable-UV-or-value	5
+sp01b/E3/scene	RoadTemplates.M_SidewalkEdge_01	cutout-by-texture-only	1
+sp01b/E3/scene	RoadTemplates.M_TreeGrating_01	cutout-by-texture-only	2
+sp01b/E4/scene	B_Vista.Water.M_VistaWater_SP01B	EmissiveColor=unsupported MaterialExpressionPanner	1
+sp01b/E4/scene	FX_LevelEffects.Materials.M_FX_LevelFX_Light_Godray_Generic_Animated_01	blend-not-compiled	1
+sp01b/E4/scene	FX_LevelEffects.Materials.M_FX_LevelFX_Light_Godray_Generic_Animated_PlaneOneSided_01	blend-not-compiled	2
+sp01b/E4/scene	G_PlazaTemplates.MI_PlazaFlowerBed_01_B	unrepresentable-UV-or-value	5
+sp01b/E4/scene	G_PlazaTemplates.MI_PlazaFlowerDirt_01_B	unrepresentable-UV-or-value	1
+sp01b/E4/scene	G_PlazaTemplates.MI_PlazaGroundTilesStairs_01_B	unrepresentable-UV-or-value	3
+sp01b/E4/scene	G_PlazaTemplates.MI_PlazaGroundTiles_01_B	unrepresentable-UV-or-value	1
+sp01b/E4/scene	G_PlazaTemplates.MI_PlazaStairRail_01_B	unrepresentable-UV-or-value	1
+sp01b/E4/scene	G_PlazaTemplates.MI_PlazaWallPlates_01_B	unrepresentable-UV-or-value	2
+sp01b/E4/scene	G_PlazaTemplates.M_PlazaFlowerDirt_01	unrepresentable-UV-or-value	1
+sp01b/E4/scene	G_SP01b.MI_Asphalt_01_A	unrepresentable-UV-or-value	1
+sp01b/E4/scene	G_SP01b.MI_Asphalt_01_L	unrepresentable-UV-or-value	1
+sp01b/E4/scene	G_SP01b.MI_Asphalt_01_M	unrepresentable-UV-or-value	1
+sp01b/E4/scene	G_SP01b.MI_RoadLines_01_A	unrepresentable-UV-or-value	1
+sp01b/E4/scene	G_SP01b.MI_RoadLines_01_H	unrepresentable-UV-or-value	1
+sp01b/E4/scene	G_SP01b.MI_RoadLines_01_I	unrepresentable-UV-or-value	1
+sp01b/E4/scene	G_SP01b.MI_RoadLines_01_J	unrepresentable-UV-or-value	1
+sp01b/E4/scene	G_SP01b.MI_RoadLines_01_M	unrepresentable-UV-or-value	1
+sp01b/E4/scene	M_LCDScreens.RPandA.MI_RPandA_Widescreen_01	EmissiveColor=unsupported MaterialExpressionCosine	1
+sp01b/E4/scene	None	blend-not-compiled	2
+sp01b/E4/scene	P_Generic.Fences.M_TestFence_01	DiffuseColor=unsupported MaterialExpressionPixelDepth	5
+sp01b/E4/scene	P_Lights.LightRoundSmall_01.M_MallLightRoundSmall_01_glass	blend-not-compiled	1
+sp01b/E4/scene	P_RooftopStructures.Materials.M_RooftopStructurePlug_01	cutout-by-texture-only	3
+sp01b/E4/scene	P_SP01.Effects.MI_FX_LevelFX_Light_Godray_01_WarmSoft	blend-not-compiled	1
+sp01b/E4/scene	P_SP01.Fences.MI_TestFence_01	DiffuseColor=unsupported MaterialExpressionPixelDepth	1
+sp01b/E4/scene	P_Ventilation.ACRooftop_14.M_ACRooftop_14_Fan	DiffuseColor=unsupported MaterialExpressionRotator	1
+sp01b/E4/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01	EmissiveColor=unsupported MaterialExpressionRotator	4
+sp01b/E4/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	OpacityMask=unsupported MaterialExpressionRotator DiffuseColor=unsupported MaterialExpressionRotator	4
+sp01b/E4/scene	RoadTemplates.MI_BlindLines_01_B	unrepresentable-UV-or-value	2
+sp01b/E4/scene	RoadTemplates.MI_SidewalkEdge_01_B	cutout-by-texture-only	8
+sp01b/E4/scene	RoadTemplates.MI_Sidewalk_01_B	unrepresentable-UV-or-value	8
+sp01b/E4/scene	RoadTemplates.M_SidewalkEdge_01	cutout-by-texture-only	1
+sp01b/E4/scene	RoadTemplates.M_TreeGrating_01	cutout-by-texture-only	2
+sp01b/E5/scene	B_Vista.Water.M_VistaWater_SP01B	EmissiveColor=unsupported MaterialExpressionPanner	1
+sp01b/E5/scene	FX_LevelEffects.Materials.M_FX_LevelFX_Light_Godray_Generic_Animated_01	blend-not-compiled	1
+sp01b/E5/scene	FX_LevelEffects.Materials.M_FX_LevelFX_Light_Godray_Generic_Animated_PlaneOneSided_01	blend-not-compiled	2
+sp01b/E5/scene	G_PlazaTemplates.MI_PlazaFlowerBed_01_B	unrepresentable-UV-or-value	5
+sp01b/E5/scene	G_PlazaTemplates.MI_PlazaFlowerDirt_01_B	unrepresentable-UV-or-value	1
+sp01b/E5/scene	G_PlazaTemplates.MI_PlazaGroundTilesStairs_01_B	unrepresentable-UV-or-value	3
+sp01b/E5/scene	G_PlazaTemplates.MI_PlazaGroundTiles_01_B	unrepresentable-UV-or-value	1
+sp01b/E5/scene	G_PlazaTemplates.MI_PlazaStairRail_01_B	unrepresentable-UV-or-value	1
+sp01b/E5/scene	G_PlazaTemplates.MI_PlazaWallPlates_01_B	unrepresentable-UV-or-value	2
+sp01b/E5/scene	G_PlazaTemplates.M_PlazaFlowerDirt_01	unrepresentable-UV-or-value	1
+sp01b/E5/scene	G_SP01b.MI_Asphalt_01_A	unrepresentable-UV-or-value	1
+sp01b/E5/scene	G_SP01b.MI_Asphalt_01_L	unrepresentable-UV-or-value	1
+sp01b/E5/scene	G_SP01b.MI_Asphalt_01_M	unrepresentable-UV-or-value	1
+sp01b/E5/scene	G_SP01b.MI_RoadLines_01_A	unrepresentable-UV-or-value	1
+sp01b/E5/scene	G_SP01b.MI_RoadLines_01_H	unrepresentable-UV-or-value	1
+sp01b/E5/scene	G_SP01b.MI_RoadLines_01_I	unrepresentable-UV-or-value	1
+sp01b/E5/scene	G_SP01b.MI_RoadLines_01_J	unrepresentable-UV-or-value	1
+sp01b/E5/scene	G_SP01b.MI_RoadLines_01_M	unrepresentable-UV-or-value	1
+sp01b/E5/scene	M_LCDScreens.RPandA.MI_RPandA_Widescreen_01	EmissiveColor=unsupported MaterialExpressionCosine	1
+sp01b/E5/scene	None	blend-not-compiled	2
+sp01b/E5/scene	P_Generic.Fences.M_TestFence_01	DiffuseColor=unsupported MaterialExpressionPixelDepth	5
+sp01b/E5/scene	P_Lights.LightRoundSmall_01.M_MallLightRoundSmall_01_glass	blend-not-compiled	1
+sp01b/E5/scene	P_RooftopStructures.Materials.M_RooftopStructurePlug_01	cutout-by-texture-only	3
+sp01b/E5/scene	P_SP01.Effects.MI_FX_LevelFX_Light_Godray_01_WarmSoft	blend-not-compiled	1
+sp01b/E5/scene	P_SP01.Fences.MI_TestFence_01	DiffuseColor=unsupported MaterialExpressionPixelDepth	1
+sp01b/E5/scene	P_Ventilation.ACRooftop_14.M_ACRooftop_14_Fan	DiffuseColor=unsupported MaterialExpressionRotator	1
+sp01b/E5/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01	EmissiveColor=unsupported MaterialExpressionRotator	4
+sp01b/E5/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	OpacityMask=unsupported MaterialExpressionRotator DiffuseColor=unsupported MaterialExpressionRotator	4
+sp01b/E5/scene	RoadTemplates.MI_BlindLines_01_B	unrepresentable-UV-or-value	2
+sp01b/E5/scene	RoadTemplates.MI_SidewalkEdge_01_B	cutout-by-texture-only	8
+sp01b/E5/scene	RoadTemplates.MI_Sidewalk_01_B	unrepresentable-UV-or-value	8
+sp01b/E5/scene	RoadTemplates.M_SidewalkEdge_01	cutout-by-texture-only	1
+sp01b/E5/scene	RoadTemplates.M_TreeGrating_01	cutout-by-texture-only	2
+sp01b/E6/scene	B_Vista.Water.M_VistaWater_SP01B	EmissiveColor=unsupported MaterialExpressionPanner	1
+sp01b/E6/scene	FX_LevelEffects.Materials.M_FX_LevelFX_Light_Godray_Generic_Animated_01	blend-not-compiled	1
+sp01b/E6/scene	FX_LevelEffects.Materials.M_FX_LevelFX_Light_Godray_Generic_Animated_PlaneOneSided_01	blend-not-compiled	1
+sp01b/E6/scene	G_PlazaTemplates.MI_PlazaFlowerBed_01_B	unrepresentable-UV-or-value	4
+sp01b/E6/scene	G_PlazaTemplates.MI_PlazaFlowerDirt_01_B	unrepresentable-UV-or-value	1
+sp01b/E6/scene	G_PlazaTemplates.MI_PlazaGroundTilesStairs_01_B	unrepresentable-UV-or-value	2
+sp01b/E6/scene	G_PlazaTemplates.MI_PlazaWallPlates_01_B	unrepresentable-UV-or-value	2
+sp01b/E6/scene	G_SP01b.MI_Asphalt_01_A	unrepresentable-UV-or-value	1
+sp01b/E6/scene	G_SP01b.MI_Asphalt_01_L	unrepresentable-UV-or-value	1
+sp01b/E6/scene	G_SP01b.MI_Asphalt_01_M	unrepresentable-UV-or-value	1
+sp01b/E6/scene	G_SP01b.MI_RoadLines_01_A	unrepresentable-UV-or-value	1
+sp01b/E6/scene	G_SP01b.MI_RoadLines_01_I	unrepresentable-UV-or-value	1
+sp01b/E6/scene	G_SP01b.MI_RoadLines_01_J	unrepresentable-UV-or-value	1
+sp01b/E6/scene	G_SP01b.MI_RoadLines_01_M	unrepresentable-UV-or-value	1
+sp01b/E6/scene	M_LCDScreens.ElevatorAds.MI_SP01b_ElevatorAd_02	EmissiveColor=unsupported MaterialExpressionCosine	1
+sp01b/E6/scene	None	blend-not-compiled	2
+sp01b/E6/scene	P_Generic.Fences.M_TestFence_01	DiffuseColor=unsupported MaterialExpressionPixelDepth	5
+sp01b/E6/scene	P_RooftopStructures.Materials.M_RooftopStructurePlug_01	cutout-by-texture-only	3
+sp01b/E6/scene	P_SP01.Effects.MI_FX_LevelFX_Light_Godray_01_WarmSoft	blend-not-compiled	1
+sp01b/E6/scene	P_SP01.Fences.MI_TestFence_01	DiffuseColor=unsupported MaterialExpressionPixelDepth	1
+sp01b/E6/scene	P_Ventilation.ACRooftop_14.M_ACRooftop_14_Fan	DiffuseColor=unsupported MaterialExpressionRotator	1
+sp01b/E6/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01	EmissiveColor=unsupported MaterialExpressionRotator	3
+sp01b/E6/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	OpacityMask=unsupported MaterialExpressionRotator DiffuseColor=unsupported MaterialExpressionRotator	3
+sp01b/E6/scene	RoadTemplates.MI_BlindLines_01_B	unrepresentable-UV-or-value	1
+sp01b/E6/scene	RoadTemplates.MI_SidewalkEdge_01_B	cutout-by-texture-only	7
+sp01b/E6/scene	RoadTemplates.MI_Sidewalk_01_B	unrepresentable-UV-or-value	7
+sp01b/E6/scene	RoadTemplates.M_SidewalkEdge_01	cutout-by-texture-only	1
+sp01b/E6/scene	RoadTemplates.M_TreeGrating_01	cutout-by-texture-only	2
+sp01b/E7/scene	B_Vista.Water.M_VistaWater_SP01B	EmissiveColor=unsupported MaterialExpressionPanner	1
+sp01b/E7/scene	FX_LevelEffects.Materials.M_FX_LevelFX_Light_Godray_Generic_Animated_01	blend-not-compiled	1
+sp01b/E7/scene	G_PlazaTemplates.Instances.M_PlazaFlowerBed_01_BLUE	unrepresentable-UV-or-value	1
+sp01b/E7/scene	G_PlazaTemplates.MI_PlazaFlowerBed_01_B	unrepresentable-UV-or-value	11
+sp01b/E7/scene	G_PlazaTemplates.MI_PlazaGroundTiles_01	unrepresentable-UV-or-value	30
+sp01b/E7/scene	G_PlazaTemplates.MI_PlazaGroundTiles_01_B	unrepresentable-UV-or-value	15
+sp01b/E7/scene	G_PlazaTemplates.MI_PlazaGroundTiles_01_Yellow	unrepresentable-UV-or-value	6
+sp01b/E7/scene	G_PlazaTemplates.MI_PlazaStairRail_01_B	unrepresentable-UV-or-value	2
+sp01b/E7/scene	G_PlazaTemplates.MI_PlazaWallDetails_01_B	unrepresentable-UV-or-value	1
+sp01b/E7/scene	G_PlazaTemplates.MI_PlazaWallPlates_01_B	unrepresentable-UV-or-value	1
+sp01b/E7/scene	G_PlazaTemplates.M_PlazaFlowerBed_01	unrepresentable-UV-or-value	1
+sp01b/E7/scene	G_PlazaTemplates.M_PlazaGroundTiles_01	unrepresentable-UV-or-value	55
+sp01b/E7/scene	G_PlazaTemplates.M_PlazaGroundTiles_02	unrepresentable-UV-or-value	5
+sp01b/E7/scene	G_PlazaTemplates.M_PlazaStairRail_01	unrepresentable-UV-or-value	5
+sp01b/E7/scene	G_PlazaTemplates.M_PlazaWallDetails_01	unrepresentable-UV-or-value	1
+sp01b/E7/scene	G_PlazaTemplates.M_PlazaWallPlates_01	unrepresentable-UV-or-value	55
+sp01b/E7/scene	G_PlazaTemplates.M_PlazaWallPlates_02	unrepresentable-UV-or-value	13
+sp01b/E7/scene	G_PlazaTemplates.M_PlazaWallPlates_03	unrepresentable-UV-or-value	18
+sp01b/E7/scene	G_PlazaTemplates.M_PlazaWallPlates_04	unrepresentable-UV-or-value	29
+sp01b/E7/scene	M_LCDScreens.CityEye.MI_CityEye_Widescreen_01	EmissiveColor=non-2D texture	1
+sp01b/E7/scene	M_LCDScreens.ElevatorAds.MI_SP01b_ElevatorAd_02	EmissiveColor=unsupported MaterialExpressionCosine	1
+sp01b/E7/scene	P_Lights.LightCeiling_03.MI_LightCeiling_03_glass	blend-not-compiled	1
+sp01b/E7/scene	P_Lights.LightRoundSmall_01.M_MallLightRoundSmall_01_glass	blend-not-compiled	1
+sp01b/E7/scene	P_SP01.WaterSculpture_01.M_WaterSculpture_02	EmissiveColor=unsupported MaterialExpressionPanner  coverage=runtime-or-unbaked	1
+sp01b/E7/scene	P_SP05.SP05_Advertisements.MI_LCDScreenXFade_01_Blue	EmissiveColor=unsupported MaterialExpressionCosine	1
+sp01b/E7/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	OpacityMask=unsupported MaterialExpressionRotator DiffuseColor=unsupported MaterialExpressionRotator	1
+sp01b/E7/scene	RoadTemplates.M_RoadLines_01	unrepresentable-UV-or-value	1
+sp01b/E7/scene	RoadTemplates.M_SidewalkEdge_01	cutout-by-texture-only	8
+sp01b/E7/scene	RoadTemplates.M_TreeGrating_01	cutout-by-texture-only	3
+sp01b/E7/scene	VH_Bus_01.M_Tyre	cutout-by-texture-only	1
+sp01b/E7/scene	VH_PoliceVan_01.M_Tyre	cutout-by-texture-only	1
+sp01b/E7/scene	VH_SUV_01.M_Tyre	cutout-by-texture-only	2
+sp01b/E7/scene	VH_Sedan_01.M_Tyre	cutout-by-texture-only	2
+sp01b/E8/scene	B_Vista.Water.M_VistaWater_SP01B	EmissiveColor=unsupported MaterialExpressionPanner	1
+sp01b/E8/scene	FX_LevelEffects.Materials.M_FX_LevelFX_Light_Godray_01	blend-not-compiled	1
+sp01b/E8/scene	FX_LevelEffects.Materials.M_FX_LevelFX_Light_Godray_Generic_Animated_01	blend-not-compiled	1
+sp01b/E8/scene	G_PlazaTemplates.MI_PlazaFlowerBed_01_B	unrepresentable-UV-or-value	8
+sp01b/E8/scene	G_PlazaTemplates.MI_PlazaGroundTiles_01	unrepresentable-UV-or-value	26
+sp01b/E8/scene	G_PlazaTemplates.MI_PlazaGroundTiles_01_B	unrepresentable-UV-or-value	15
+sp01b/E8/scene	G_PlazaTemplates.MI_PlazaGroundTiles_02	unrepresentable-UV-or-value	19
+sp01b/E8/scene	G_PlazaTemplates.MI_PlazaWallPlates_04	unrepresentable-UV-or-value	8
+sp01b/E8/scene	G_PlazaTemplates.M_PlazaGroundTilesStairs_01	unrepresentable-UV-or-value	1
+sp01b/E8/scene	G_PlazaTemplates.M_PlazaGroundTiles_01	unrepresentable-UV-or-value	60
+sp01b/E8/scene	G_PlazaTemplates.M_PlazaGroundTiles_02	unrepresentable-UV-or-value	45
+sp01b/E8/scene	G_PlazaTemplates.M_PlazaGroundTiles_03	unrepresentable-UV-or-value	46
+sp01b/E8/scene	G_PlazaTemplates.M_PlazaWallDetails_01	unrepresentable-UV-or-value	2
+sp01b/E8/scene	G_PlazaTemplates.M_PlazaWallPlates_01	unrepresentable-UV-or-value	34
+sp01b/E8/scene	G_PlazaTemplates.M_PlazaWallPlates_02	unrepresentable-UV-or-value	15
+sp01b/E8/scene	G_PlazaTemplates.M_PlazaWallPlates_03	unrepresentable-UV-or-value	18
+sp01b/E8/scene	G_PlazaTemplates.M_PlazaWallPlates_04	unrepresentable-UV-or-value	28
+sp01b/E8/scene	None	blend-not-compiled	1
+sp01b/E8/scene	P_Generic.Fences.M_TestFence_01	DiffuseColor=unsupported MaterialExpressionPixelDepth	3
+sp01b/E8/scene	P_Lights.LightCeiling_03.MI_LightCeiling_03_glass	blend-not-compiled	1
+sp01b/E8/scene	P_SP01.Fences.MI_TestFence_01	DiffuseColor=unsupported MaterialExpressionPixelDepth	1
+sp01b/E8/scene	P_SP09.SP09_ElevatorWithTop_01.M_SP09_ElevatorWithTop_01	unrepresentable-UV-or-value	1
+sp01b/E8/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01	EmissiveColor=unsupported MaterialExpressionRotator	1
+sp01b/E8/scene	P_Ventilation.ACSystem_01.M_ACSystemFan_01_with_other_texCoord	OpacityMask=unsupported MaterialExpressionRotator DiffuseColor=unsupported MaterialExpressionRotator	1
+sp01b/E8/scene	RoadTemplates.M_SidewalkEdge_01	cutout-by-texture-only	2
+sp01b/E8/scene	RoadTemplates.M_TreeGrating_01	cutout-by-texture-only	2
+sp01b/E8/scene	VH_Bus_01.M_Tyre	cutout-by-texture-only	1
+sp01b/E8/scene	VH_Hatch_01.M_Tyre	cutout-by-texture-only	2
+sp01b/E8/scene	VH_PoliceVan_01.M_Tyre	cutout-by-texture-only	1
+sp01b/E8/scene	VH_SUV_01.M_Tyre	cutout-by-texture-only	1
+sp01b/E8/scene	VH_Sedan_01.M_Tyre	cutout-by-texture-only	2
+sp01b/E8/scene	VH_Taxi_01.M_Tyre	cutout-by-texture-only	2
+sp01b/E8/scene	VH_Truckbase_01.M_Tyre	cutout-by-texture-only	2
+sp01b/E8/scene	VH_Truckbase_01.Module_03.M_Outside	unrepresentable-UV-or-value	2
