@@ -4,6 +4,22 @@
 
 namespace amr { namespace vita {
 
+// Non-owning input for both a regular sidecar and a checked resident span.
+// The arrays outlive the stream. Selection and upload never mutate them.
+template<class T> struct LodArray {
+    const T* first;
+    size_t count;
+    const T& operator[](size_t i) const { return first[i]; }
+    size_t size() const { return count; }
+    const T* data() const { return first; }
+};
+struct LodView {
+    LodArray<uint32_t> groups;
+    LodArray<SceneLodCluster> clusters;
+    LodArray<uint32_t> indices;
+    LodArray<uint8_t> exact_groups;
+};
+
 // One retired GXM index buffer, partitioned by each group's LOD0 capacity.
 // Selection history is independent of upload history: deferral must not change
 // hysteresis. A draw is published only after all its indices are resident.
@@ -18,6 +34,9 @@ public:
     // consumed during reset only. The caller owns the buffer and must retire
     // every GPU read before reset/upload. Seed complete LOD0 during scene load.
     bool reset(const SceneLods& lods, const std::vector<SceneDraw>& source,
+               const std::vector<float>* centers, const SceneLodOptions& options,
+               void* index_buffer, size_t index_bytes);
+    bool reset_view(LodView lods, const std::vector<SceneDraw>& source,
                const std::vector<float>* centers, const SceneLodOptions& options,
                void* index_buffer, size_t index_bytes);
 
@@ -82,7 +101,7 @@ private:
     void emit(Group& group, SceneDraw draw, Range vertices, const float* center, size_t n);
     void pack(const uint32_t* src, uint32_t count, uint32_t at, uint32_t base);
 
-    const SceneLods* lods_ = nullptr;
+    LodView lods_{};
     void* buffer_ = nullptr;
     SceneLodOptions options_;
     bool has_centers_ = false, has_view_ = false;

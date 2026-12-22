@@ -1,0 +1,497 @@
+#include "vita/level_resident.h"
+#include "core/cache_hash.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <stdexcept>
+#ifdef __vita__
+#include "core/native_thread.h"
+#include <psp2/kernel/threadmgr.h>
+#endif
+
+namespace amr::vita::levels {
+namespace {
+uint32_t rounded(uint32_t n, uint32_t a) { return (n + a-1) & ~(a-1); }
+const char* bank(Memory m) {
+    return m == Memory::Video ? "cdram" : m == Memory::Contiguous ? "phycont" : "user";
+}
+struct Reader {
+    const uint8_t* p;
+    size_t left;
+    void read(void* out, size_t n) {
+        if (n > left) throw std::runtime_error("truncated chunk metadata");
+        std::memcpy(out, p, n);
+        p += n;
+        left -= n;
+    }
+    template<class T> void scalar(T& value) { read(&value, sizeof value); }
+    uint32_t count() {
+        uint32_t n;
+        scalar(n);
+        if (n > 65535) throw std::runtime_error("bad chunk count");
+        return n;
+    }
+    void text(std::string& value) {
+        value.resize(count());
+        read(value.data(), value.size());
+    }
+};
+
+bool decode(const Level& l, const std::vector<uint8_t>& meta, const uint8_t* payload,
+            void* index, const SceneLodOptions& options, Chunk& chunk) {
+    static_assert(sizeof(SceneLodCluster) == 72 && sizeof(SceneDraw) == 32, "VLP1 records");
+    Reader r{meta.data(), meta.size()};
+    auto& scene = chunk.scene;
+    scene.draws.resize(r.count());
+    scene.materials.resize(r.count());
+    scene.bindings.resize(r.count());
+    scene.lightmaps.resize(r.count());
+    std::vector<float> centers(scene.draws.size()*3);
+    auto valid = [](int v, size_t n) { return v == -1 || (v >= 0 && size_t(v) < n); };
+    for (size_t i = 0; i < scene.draws.size(); ++i) {
+        auto& d = scene.draws[i];
+        r.scalar(d);
+        r.read(centers.data()+i*3, 12);
+        if (uint64_t(d.first_vertex)+d.vertex_count > l.vertices.bytes/24 ||
+            uint64_t(d.first_index)+d.index_count > l.indices.bytes/2 ||
+            !valid(d.binding_index, scene.bindings.size()) || !valid(d.material_index, scene.materials.size()) ||
+            !valid(d.lightmap_index, scene.lightmaps.size())) return false;
+    }
+    for (auto& m : scene.materials) {
+        r.scalar(m.texture_index);
+        r.scalar(m.flags);
+        r.scalar(m.loi_color);
+        r.text(m.name);
+        r.text(m.runner_actor);
+        if (!valid(m.texture_index, l.count)) return false;
+    }
+    for (auto& b : scene.bindings) {
+        r.text(b.actor);
+        r.text(b.component);
+        r.text(b.level);
+        r.scalar(b.baked_actor);
+    }
+    for (auto& lm : scene.lightmaps) {
+        r.scalar(lm.texture_index);
+        if (!valid(lm.texture_index, l.count)) return false;
+    }
+    if (r.left) return false;
+    auto* groups = reinterpret_cast<const uint32_t*>(payload);
+    auto* clusters = reinterpret_cast<const SceneLodCluster*>(groups+l.groups);
+    auto* words = reinterpret_cast<const uint32_t*>(clusters+l.clusters);
+    auto* exact = reinterpret_cast<const uint8_t*>(words+l.words);
+    for (unsigned g = 0; g < l.groups; ++g)
+        if (groups[g] >= scene.draws.size()) return false;
+    for (unsigned j = 0; j < l.clusters; ++j) {
+        const auto& c = clusters[j];
+        if (c.draw >= scene.draws.size() || c.group >= l.groups) return false;
+        const auto& d = scene.draws[c.draw];
+        for (int k = 0; k < 3; ++k) {
+            if (c.count[k] % 3 || c.count[k] > c.count[0] || uint64_t(c.first[k])+c.count[k] > l.words)
+                return false;
+            for (unsigned p = 0; p < c.count[k]; ++p)
+                if (words[c.first[k]+p] - d.first_vertex >= d.vertex_count) return false;
+        }
+    }
+    return chunk.stream.reset_view({{groups,l.groups}, {clusters,l.clusters}, {words,l.words}, {exact,l.groups}},
+                                   scene.draws, &centers, options, index, l.indices.bytes);
+}
+} // namespace
+
+Pools::~Pools() {
+    for (auto& b : blocks_) allocator_.give(b);
+}
+
+bool Pools::allocate(unsigned pool, uint32_t first, uint32_t bytes, Memory memory) {
+    if (!bytes) return true;
+    Block block{pool, first, bytes, memory};
+    if (!allocator_.take(block)) return false;
+    blocks_.push_back(block);
+    return true;
+}
+
+bool Pools::init(const Header& h, size_t video_limit, bool phy_lights, Log log) {
+    if (!blocks_.empty()) return false;
+    blocks_.reserve(6 + h.capacity[Light]/page_size);
+    const auto* cap = h.capacity;
+    const uint32_t fixed = rounded(cap[Index], MiB/4) + rounded(cap[Texture], MiB/4);
+    if (fixed > video_limit || !allocate(Vertex, 0, cap[Vertex], Memory::User) ||
+        !allocate(Index, 0, cap[Index], Memory::Video) || !allocate(Texture, 0, cap[Texture], Memory::Video))
+        return false;
+    video_limit -= fixed;
+    const auto first = std::min(cap[Lod], lod_split);
+    if (!allocate(Lod, 0, first, Memory::Contiguous) && !allocate(Lod, 0, first, Memory::User)) return false;
+    if (!allocate(Lod, first, cap[Lod]-first, Memory::User)) return false;
+    for (uint32_t p = 0; p < cap[Light]; p += page_size) {
+        const auto bytes = std::min(page_size, cap[Light]-p);
+        auto video = rounded(bytes, MiB/4);
+        if (video <= video_limit && allocate(Light, p, bytes, Memory::Video)) video_limit -= video;
+        else if (!(phy_lights && allocate(Light, p, bytes, Memory::Contiguous)) &&
+                 !allocate(Light, p, bytes, Memory::User)) return false;
+    }
+    if (log) {
+        char line[160];
+        for (const auto& b : blocks_) {
+            std::snprintf(line, sizeof line, "stream_pool pool=%u offset=%u bytes=%u bank=%s",
+                          b.pool, b.start, b.bytes, bank(b.memory));
+            log(line);
+        }
+    }
+    return true;
+}
+
+const Block* Pools::find(unsigned pool, Span s) const {
+    for (const auto& b : blocks_)
+        if (pool == b.pool && s.start >= b.start && uint64_t(s.start)+s.bytes <= b.start+b.bytes) return &b;
+    return nullptr;
+}
+
+uint8_t* Pools::address(unsigned pool, Span s) const {
+    auto* b = find(pool, s);
+    return b ? b->base + (s.start-b->start) : nullptr;
+}
+
+Memory Pools::placement(unsigned pool, Span s) const { return find(pool, s)->memory; }
+
+bool Pools::claim(unsigned pool, Span s) {
+    if (!s.bytes || !find(pool, s)) return false;
+    auto& map = occupied_[pool];
+    auto it = map.lower_bound(s.start);
+    if ((it != map.end() && it->first < s.end()) || (it != map.begin() && std::prev(it)->second > s.start))
+        return false;
+    map.emplace(s.start, s.end());
+    return true;
+}
+
+void Pools::release(unsigned pool, Span s) { occupied_[pool].erase(s.start); }
+
+size_t Pools::largest(unsigned pool) const {
+    uint32_t best = 0;
+    for (const auto& b : blocks_) {
+        if (b.pool != pool) continue;
+        uint32_t at = b.start;
+        for (auto [a, end] : occupied_[pool]) {
+            if (a < b.start || a >= b.start+b.bytes) continue;
+            best = std::max(best, a-at);
+            at = end;
+        }
+        best = std::max(best, b.start+b.bytes-at);
+    }
+    return best;
+}
+
+size_t Pools::used(unsigned pool) const {
+    size_t result = 0;
+    for (auto [a, b] : occupied_[pool]) result += b-a;
+    return result;
+}
+
+Resident::~Resident() {
+    if (job_) {
+        std::string ignored;
+        join(true, ignored);
+    }
+}
+
+bool Resident::open(const std::string& path, size_t video_limit, bool phy_lights,
+                    const SceneLodOptions& options, Log log, std::string& why) {
+    if (!options.enabled || !options.index16 || !dir_.open(path, why)) return false;
+    path_ = path;
+    log_ = log;
+    options_ = options;
+    if (!pools_.init(dir_.header, video_limit, phy_lights, log)) {
+        why = "stream pool allocation failed";
+        return false;
+    }
+    chunks_.resize(dir_.levels.size());
+    refs_.resize(dir_.images.size());
+    for (unsigned i = 0; i < chunks_.size(); ++i) by_name_[dir_.levels[i].name] = i;
+    for (const auto& image : dir_.images)
+        texture_dst_.push_back(pools_.address(image.light ? Light : Texture, image.span));
+    return true;
+}
+
+bool Resident::load(Chunk& chunk) {
+    const auto& l = dir_.levels[chunk.level];
+    auto close = [](FILE* f) { std::fclose(f); };
+    std::unique_ptr<FILE, decltype(close)> file(std::fopen(path_.c_str(), "rb"), close);
+    if (!file) return false;
+    std::setvbuf(file.get(), nullptr, _IONBF, 0);
+    auto read = [&](Span s, uint8_t* p) {
+        if (!p || std::fseek(file.get(), s.file, SEEK_SET)) return false;
+        for (uint32_t at = 0; at < s.bytes;) {
+            const size_t n = std::min(s.bytes-at, 128u*1024);
+            if (cancel_.load() || std::fread(p+at, 1, n, file.get()) != n) return false;
+            at += n;
+        }
+        return true;
+    };
+    std::vector<uint8_t> meta(l.metadata.bytes);
+    auto* lod = pools_.address(Lod, l.lod);
+    if (!read(l.metadata, meta.data()) || !read(l.vertices, pools_.address(Vertex, l.vertices)) ||
+        !read(l.lod, lod)) return false;
+    CacheHash hash;
+    hash.update(meta.data(), meta.size());
+    hash.update(lod, l.lod.bytes);
+    if (hash.digest() != l.checksum || !decode(l, meta, lod, pools_.address(Index, l.indices), options_, chunk))
+        return false;
+    for (auto i : fresh_)
+        if (!read(dir_.images[i].span, texture_dst_[i])) return false;
+    return true;
+}
+
+void Resident::work() {
+    try {
+        if (!load(*job_)) read_error_ = "incomplete level read";
+    } catch (const std::exception& e) { read_error_ = e.what(); }
+    done_.store(true);
+}
+
+#ifdef __vita__
+int Resident::entry(unsigned, void* arg) {
+    NativeThreadScope thread;
+    (*static_cast<Resident**>(arg))->work();
+    return 0;
+}
+#endif
+
+bool Resident::start(unsigned i, std::string& why) {
+    const auto& l = dir_.levels[i];
+    auto chunk = std::make_unique<Chunk>();
+    chunk->level = i;
+    chunk->ticket = gate_.request(l.name);
+    if (!l.vertices.bytes) {
+        chunk->complete = true;
+        gate_.display_ready(chunk->ticket);
+        chunks_[i] = std::move(chunk);
+        return true;
+    }
+    fresh_.clear();
+    std::vector<std::pair<unsigned, Span>> claimed;
+    auto claim = [&](unsigned pool, Span s) {
+        if (!pools_.claim(pool, s)) return false;
+        claimed.emplace_back(pool, s);
+        return true;
+    };
+    bool ok = claim(Vertex, l.vertices) && claim(Index, l.indices) && claim(Lod, l.lod);
+    unsigned count = 0;
+    while (ok && count < l.count) {
+        const auto id = dir_.refs[l.first + count];
+        const auto& img = dir_.images[id];
+        if (!refs_[id]) {
+            if (!claim(img.light ? Light : Texture, img.span)) { ok = false; break; }
+            fresh_.push_back(id);
+        }
+        ++refs_[id];
+        ++count;
+    }
+    if (!ok) {
+        for (auto& pair : claimed) pools_.release(pair.first, pair.second);
+        for (unsigned j = 0; j < count; ++j) --refs_[dir_.refs[l.first+j]];
+        gate_.cancel(chunk->ticket);
+        why = std::string("full display pool at ") + l.name;
+        return false;
+    }
+    job_ = chunk.get();
+    chunks_[i] = std::move(chunk);
+    read_error_.clear();
+    cancel_.store(false);
+    done_.store(false);
+    ++reads_;
+#ifdef __vita__
+    worker_ = sceKernelCreateThread("level_display", entry, 0x10000110, 128*1024,
+                                    0, SCE_KERNEL_CPU_MASK_USER_ALL, nullptr);
+    auto* self = this;
+    if (worker_ >= 0 && sceKernelStartThread(worker_, sizeof self, &self) >= 0) return true;
+    if (worker_ >= 0) sceKernelDeleteThread(worker_);
+    worker_ = -1;
+    work();
+#else
+    worker_ = std::thread([this] { work(); });
+#endif
+    return true;
+}
+
+bool Resident::join(bool cancel, std::string& why) {
+    if (!job_) return true;
+    cancel_.store(cancel);
+#ifdef __vita__
+    if (worker_ >= 0) {
+        sceKernelWaitThreadEnd(worker_, nullptr, nullptr);
+        sceKernelDeleteThread(worker_);
+        worker_ = -1;
+    }
+#else
+    worker_.join();
+#endif
+    auto* chunk = job_;
+    job_ = nullptr;
+    const auto& l = dir_.levels[chunk->level];
+    if (cancel || !read_error_.empty()) {
+        if (!cancel) why = std::string(l.name) + ": " + read_error_;
+        remove(chunk->level);
+        return cancel;
+    }
+    chunk->complete = true;
+    gate_.display_ready(chunk->ticket);
+    if (log_) {
+        unsigned light[3]{};
+        for (unsigned j = 0; j < l.count; ++j) {
+            const auto& img = dir_.images[dir_.refs[l.first+j]];
+            if (img.light) light[unsigned(pools_.placement(Light, img.span))] += img.span.bytes;
+        }
+        char line[256];
+        std::snprintf(line, sizeof line, "stream_chunk level=%s lod=%u bank=%s light_cdram=%u "
+                      "light_phycont=%u light_user=%u new_textures=%u", l.name, l.lod.bytes,
+                      bank(pools_.placement(Lod, l.lod)), light[0], light[1], light[2], unsigned(fresh_.size()));
+        log_(line);
+    }
+    return true;
+}
+
+void Resident::remove(unsigned i) {
+    auto& chunk = chunks_[i];
+    if (chunk->published) gate_.release(chunk->ticket);
+    else gate_.cancel(chunk->ticket);
+    chunk.reset();
+    const auto& l = dir_.levels[i];
+    if (!l.vertices.bytes) return;
+    pools_.release(Vertex, l.vertices);
+    pools_.release(Index, l.indices);
+    pools_.release(Lod, l.lod);
+    for (unsigned j = 0; j < l.count; ++j) {
+        const unsigned id = dir_.refs[l.first+j];
+        const auto& img = dir_.images[id];
+        if (!--refs_[id]) pools_.release(img.light ? Light : Texture, img.span);
+    }
+}
+
+void Resident::clear(const Retire& retire) {
+    std::string ignored;
+    join(true, ignored);
+    if (!visible_.empty()) retire();
+    visible_.clear();
+    for (unsigned i = 0; i < chunks_.size(); ++i) if (chunks_[i]) remove(i);
+    ++generation_;
+}
+
+bool Resident::update(const Names& visible, const Names& ahead, const Retire& retire, std::string& why) {
+    std::vector<uint8_t> wanted(chunks_.size());
+    for (auto& key : ahead) {
+        auto it = by_name_.find(key);
+        if (it != by_name_.end()) wanted[it->second] = 1;
+    }
+    for (auto& key : visible) {
+        auto it = by_name_.find(key);
+        if (it == by_name_.end()) { why = "unknown display level " + key; return false; }
+        wanted[it->second] = 2;
+    }
+    bool changing = false;
+    for (unsigned i = 0; i < wanted.size(); ++i)
+        if ((wanted[i] == 2) != bool(chunks_[i] && chunks_[i]->visible)) changing = true;
+    if (job_ && (!wanted[job_->level] || changing || done_.load())) {
+        const bool cancel = !wanted[job_->level] || (changing && wanted[job_->level] == 1 && !done_.load());
+        if (!join(cancel, why)) return false;
+    }
+    if (changing) {
+        retire();
+        visible_.clear();
+    }
+    for (unsigned i = 0; i < wanted.size(); ++i) {
+        if (!chunks_[i]) continue;
+        if (!wanted[i]) remove(i);
+        else if (wanted[i] == 1) chunks_[i]->visible = false;
+    }
+    if (changing) {
+        for (unsigned i = 0; i < wanted.size(); ++i) {
+            if (wanted[i] != 2 || chunks_[i]) continue;
+            if (!start(i, why) || !join(false, why)) return false;
+        }
+        for (unsigned i = 0; i < wanted.size(); ++i) {
+            if (wanted[i] != 2) continue;
+            auto& c = *chunks_[i];
+            if (!c.published) {
+                gate_.game_ready(c.ticket);
+                if (!c.complete || !gate_.publish(c.ticket)) {
+                    why = "incomplete display publication";
+                    return false;
+                }
+                c.published = true;
+            }
+            c.visible = true;
+            if (dir_.levels[i].vertices.bytes) visible_.push_back(&c);
+        }
+        ++generation_;
+    }
+    if (!job_) {
+        for (unsigned i = 0; i < wanted.size(); ++i) {
+            if (wanted[i] != 1 || chunks_[i]) continue;
+            // Demand always wins. A conflicting prediction can wait until
+            // the old GPU frame retires; it must never evict a visible span.
+            std::string deferred;
+            if (!start(i, deferred)) continue;
+            if (job_) break;
+        }
+    }
+    return true;
+}
+
+void Resident::assemble(SceneData& scene, std::vector<unsigned>& textures) {
+    scene = {};
+    textures.clear();
+    std::map<unsigned, int> slots;
+    for (auto* chunk : visible_) {
+        auto& src = chunk->scene;
+        auto& l = dir_.levels[chunk->level];
+        chunk->material = int(scene.materials.size());
+        chunk->binding = int(scene.bindings.size());
+        chunk->light = int(scene.lightmaps.size());
+        auto remap = [&](int local) {
+            if (local < 0) return -1;
+            unsigned global = dir_.refs[l.first + local];
+            auto entry = slots.emplace(global, int(textures.size()));
+            if (entry.second) {
+                textures.push_back(global);
+                scene.textures.push_back(std::to_string(global));
+            }
+            return entry.first->second;
+        };
+        scene.bindings.insert(scene.bindings.end(), src.bindings.begin(), src.bindings.end());
+        for (auto m : src.materials) {
+            m.texture_index = remap(m.texture_index);
+            scene.materials.push_back(std::move(m));
+        }
+        for (auto lm : src.lightmaps) {
+            lm.texture_index = remap(lm.texture_index);
+            scene.lightmaps.push_back(std::move(lm));
+        }
+    }
+}
+
+void Resident::select(const Camera& camera, float pixels, float aspect, float bias) {
+    for (auto* chunk : visible_) chunk->stream.select(camera, pixels, aspect, bias);
+}
+
+void Resident::upload(std::vector<SceneDraw>& draws, std::vector<float>& centers) {
+    draws.clear();
+    centers.clear();
+    size_t budget = SceneLodStream::kFrameBytes;
+    for (auto* c : visible_) {
+        auto& stream = c->stream;
+        budget -= std::min(budget, stream.upload(budget).bytes);
+        const auto& l = dir_.levels[c->level];
+        for (auto d : stream.draws()) {
+            d.first_vertex += l.vertices.start / sizeof(SceneVertex);
+            d.first_index += l.indices.start / sizeof(uint16_t);
+            if (d.material_index >= 0) d.material_index += c->material;
+            if (d.binding_index >= 0) d.binding_index += c->binding;
+            if (d.lightmap_index >= 0) d.lightmap_index += c->light;
+            draws.push_back(d);
+        }
+        centers.insert(centers.end(), stream.centers().begin(), stream.centers().end());
+    }
+}
+
+} // namespace amr::vita::levels

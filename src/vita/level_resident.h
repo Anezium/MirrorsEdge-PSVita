@@ -1,0 +1,120 @@
+#pragma once
+
+#include <atomic>
+#include <functional>
+#include <map>
+#include <memory>
+#include <set>
+#ifndef __vita__
+#include <thread>
+#endif
+
+#include "core/level_stream_gate.h"
+#include "vita/level_pack.h"
+#include "vita/scene_lod_stream.h"
+
+namespace amr::vita::levels {
+
+using Log = void (*)(const char*);
+enum class Memory { Video, Contiguous, User };
+struct Block {
+    unsigned pool, start, bytes;
+    Memory memory;
+    uint8_t* base = nullptr;
+    int id = -1;
+};
+
+// One physical allocation per segment. A page is never split between banks.
+// Host tests inject allocation failure and count allocations after boot.
+struct Allocator {
+    virtual ~Allocator() = default;
+    virtual bool take(Block& block) = 0;
+    virtual void give(Block& block) = 0;
+};
+
+class Pools {
+public:
+    explicit Pools(Allocator& allocator) : allocator_(allocator) {}
+    Pools(const Pools&) = delete;
+    ~Pools();
+    bool init(const Header& sizes, size_t video_limit, bool phy_lights, Log log);
+    bool claim(unsigned pool, Span s);
+    void release(unsigned pool, Span s);
+    uint8_t* address(unsigned pool, Span s) const;
+    size_t largest(unsigned pool) const;
+    size_t used(unsigned pool) const;
+    Memory placement(unsigned pool, Span s) const;
+    const auto& blocks() const { return blocks_; }
+
+private:
+    bool allocate(unsigned pool, uint32_t first, uint32_t bytes, Memory memory);
+    const Block* find(unsigned pool, Span s) const;
+    Allocator& allocator_;
+    std::vector<Block> blocks_;
+    std::map<uint32_t, uint32_t> occupied_[PoolCount];
+};
+
+struct Chunk {
+    SceneData scene;
+    SceneLodStream stream;
+    uint32_t level = 0;
+    LevelStreamGate::Ticket ticket = 0;
+    bool complete = false, published = false, visible = false;
+    int material = 0, binding = 0, light = 0;
+};
+
+// Only the game owner edits the directory, residency and publication state.
+// The one reader owns a pending chunk until joined. It writes exclusively
+// into preclaimed ranges and never dereferences game or graphics objects.
+class Resident {
+public:
+    using Names = std::vector<std::string>;
+    using Retire = std::function<void()>;
+    explicit Resident(Allocator& allocator) : pools_(allocator) {}
+    ~Resident();
+    bool open(const std::string& path, size_t video_limit, bool phy_lights,
+              const SceneLodOptions& options, Log log, std::string& why);
+    // Call after the render owner has joined. retire() fences submitted GPU
+    // work before any published range can be released or overwritten.
+    bool update(const Names& visible, const Names& ahead, const Retire& retire, std::string& why);
+    void clear(const Retire& retire);
+    void assemble(SceneData& scene, std::vector<unsigned>& textures);
+    void select(const Camera& camera, float pixels, float aspect, float bias);
+    void upload(std::vector<SceneDraw>& draws, std::vector<float>& centers);
+    const auto& visible() const { return visible_; }
+    const auto& directory() const { return dir_; }
+    const auto& pools() const { return pools_; }
+    size_t generation() const { return generation_; }
+    size_t reads() const { return reads_; }
+    bool pending() const { return job_ != nullptr; }
+    LevelStreamGate& gate() { return gate_; }
+
+private:
+    Directory dir_;
+    Pools pools_;
+    std::string path_, read_error_;
+    SceneLodOptions options_;
+    Log log_ = nullptr;
+    LevelStreamGate gate_;
+    std::vector<std::unique_ptr<Chunk>> chunks_;
+    std::vector<Chunk*> visible_;
+    std::vector<unsigned> refs_, fresh_;
+    std::vector<uint8_t*> texture_dst_;
+    std::map<std::string, unsigned> by_name_;
+    size_t generation_ = 0, reads_ = 0;
+    Chunk* job_ = nullptr;
+    std::atomic<bool> cancel_{false}, done_{false};
+#ifdef __vita__
+    int worker_ = -1;
+    static int entry(unsigned, void*);
+#else
+    std::thread worker_;
+#endif
+    bool start(unsigned i, std::string& why);
+    bool join(bool cancel, std::string& why);
+    void remove(unsigned i);
+    void work();
+    bool load(Chunk& chunk);
+};
+
+} // namespace amr::vita::levels
