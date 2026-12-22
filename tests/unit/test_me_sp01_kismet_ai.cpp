@@ -2022,6 +2022,80 @@ TEST(me_sp01_kismet_ai_flight_office) {
     });
 }
 
+// GOG 41238 script reference: invoking the two TdBotPawn handlers
+// directly on these targets with the matching input impulse gives the
+// flags below. AIImmobile leaves the pawn flag clear.
+TEST(me_sp01_kismet_ai_flight_street_receivers) {
+    flight_world(7, [](sp01::Session& session, const GameStartup&) {
+        auto& w = session.scene.world;
+        auto& k = *w.kismet();
+        auto spt = [&](int id) { return flight_export(w, "Escape_St1_Spt", id); };
+        CHECK(k.activate_input(spt(14261), 0));
+        CHECK(k.activate_input(spt(14258), 0));
+        CHECK(k.activate_input(spt(14255), 0));
+        for (int i = 0; i < 120; ++i) k.tick(1.f / 30);
+        for (int id : {13905, 13906, 13907, 14285}) {
+            auto* op = spt(id);
+            auto targets = k.linked_object_values(op, "Target");
+            CHECK_EQ(targets.size(), id == 14285 ? 3u : 1u);
+            for (auto* p : targets)
+                if (!w.is_live(p)) throw std::runtime_error("street factory did not spawn a pawn");
+            for (int pin : {0, 1}) {
+                CHECK(k.activate_input(op, pin));
+                for (auto* p : targets) {
+                    auto* ai = w.get_object(p, "Controller");
+                    if (id != 14285) {
+                        CHECK(!w.get_bool(p, "bImmobile"));
+                        CHECK_EQ(w.get_bool(ai, "bIsImmobile"), pin == 0);
+                    } else {
+                        CHECK_EQ(w.get_bool(p, "bForceStasis"), pin == 0);
+                        CHECK_EQ(w.get_bool(p, "bStasis"), pin == 0);
+                    }
+                }
+                k.tick(1.f / 30);
+            }
+        }
+    });
+}
+
+// GOG 0125ae02..0125ae81 updates each associated spawner and consumes
+// one MSVCR80 rand result per non-null entry in SpawnedList order.
+TEST(me_sp01_kismet_ai_flight_street_damping) {
+    flight_world(7, [](sp01::Session& session, const GameStartup&) {
+        auto& w = session.scene.world;
+        auto& k = *w.kismet();
+        auto lw = [&](int id) { return flight_export(w, "Escape_St1_LW", id); };
+        for (int id : {4612, 4613, 4614}) CHECK(k.activate_input(lw(id), 0));
+        for (int i = 0; i < 90; ++i) k.tick(1.f / 30);
+        for (int id : {4674, 4673}) {
+            auto* op = lw(id);
+            const float lo = id == 4674 ? .000060f : .00060f;
+            const float hi = id == 4674 ? .000064f : .00064f;
+            auto targets = k.linked_object_values(op, "Target");
+            CHECK_EQ(targets.size(), id == 4674 ? 1u : 2u);
+            uint32_t state = core_natives_crt_state();
+            CHECK(k.activate_input(op, 0));
+            for (auto* target : targets) {
+                if (!w.is_live(target)) throw std::runtime_error("street crowd did not spawn");
+                auto* spawner = w.get_object(target, "Spawner");
+                if (!spawner) throw std::runtime_error("missing crowd spawner");
+                CHECK_EQ(w.get_float(spawner, "MinVelDamping"), lo);
+                CHECK_EQ(w.get_float(spawner, "MaxVelDamping"), hi);
+                auto list = apt::property(spawner, "SpawnedList");
+                CHECK(list.array().num > 0);
+                for (int i = 0; i < list.array().num; ++i) {
+                    auto* agent = list.element(i).object();
+                    if (!agent) continue;
+                    state = 214013u * state + 2531011u;
+                    const float u = float((state >> 16) & 32767) * (1.f / 32767.f);
+                    CHECK_EQ(w.get_float(agent, "VelDamping"), lo + (hi - lo) * u);
+                }
+            }
+            CHECK_EQ(core_natives_crt_state(), state);
+        }
+    });
+}
+
 TEST(me_sp01_kismet_ai_flight_crowds) {
     flight_world(0, [](sp01::Session& session, const GameStartup&) {
         auto& w = session.scene.world;
