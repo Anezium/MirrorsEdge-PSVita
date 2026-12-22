@@ -3107,15 +3107,15 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
             // Do not trigger the next exchange with the previous one still
             // pending. Keep the same idle input while the loader catches up.
             if (story.streaming->sliced()) {
-                // Finished can launch a successor on the next visit. Require
-                // two quiet ticks before sending another player trigger.
-                int quiet = 0;
-                for (int i = 0; i < 1500 && quiet < 2; ++i) {
-                    settle(1);
-                    quiet = story.streaming->level_visible(step.visible) && story.streaming->arrivals_idle() &&
-                            story.streaming->state().plan().empty() ? quiet + 1 : 0;
-                }
-                CHECK_EQ(quiet, 2);
+                // Finished can launch a successor on the next visit. Count
+                // the quiet ticks already spent inside the fixed window.
+                auto settled = [&] {
+                    return story.streaming->level_visible(step.visible) && story.streaming->arrivals_idle() &&
+                           story.streaming->state().plan().empty() && !story.changes.empty() &&
+                           story.changes.back().frame + 2 <= w.frame();
+                };
+                for (int i = 0; i < 1500 && !settled(); ++i) settle(1);
+                CHECK(settled());
             }
             std::printf("    %s: %zu levels\n", at.c_str(), story.streaming->loaded_levels().size());
             CHECK(story.streaming->level_visible(step.visible));

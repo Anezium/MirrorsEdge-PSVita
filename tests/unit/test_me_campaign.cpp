@@ -424,7 +424,7 @@ Object* map_export(World& world, int id) {
 
 // Use the retail directory and real package linker, with injectable phase
 // callbacks and no gameplay. The full Session exchange is exercised below.
-enum class BatchCase { Slice, ReadFailure, Close, Flush, Mixed, MixedThrow, FinishThrow, ObserverThrow, Flags, Duplicate };
+enum class BatchCase { Slice, Stress, ReadFailure, Close, Flush, Mixed, MixedThrow, FinishThrow, ObserverThrow, Flags, Duplicate };
 
 void batch_case(BatchCase mode) try {
     const auto* data = std::getenv("ME_SP01_DATA");
@@ -478,6 +478,58 @@ void batch_case(BatchCase mode) try {
     auto* descriptor = map_export(world, 1091);
     CHECK(stream.descriptor_level(descriptor) == stream.state().find(resident));
     CHECK(stream.level_visible(resident));
+    if (mode == BatchCase::Stress) {
+        stream.set_stock_kismet_actions(true);
+        stream.set_slice_units(4096);
+        stream.set_display_gate(gate);
+        Levels names{first, "Escape_Off_Aud", "Escape_Off_Lgts"};
+        std::map<std::string, std::string> files;
+        for (const auto& name : names)
+            files[name] = (fs::path(plain) / (name + ".upk")).string();
+        stream.set_package_files(files);
+        unsigned seed = 0xb716ad;
+        auto next = [&] { return seed = seed * 1664525u + 1013904223u; };
+        auto shuffle = [&] {
+            for (size_t i = names.size(); i > 1; --i) std::swap(names[i - 1], names[next() % i]);
+        };
+        int frame = 0;
+        auto step = [&] {
+            stream.tick(++frame);
+            for (const auto& pair : gate.entries())
+                if (next() % 3) gate.display_ready(pair.first);
+        };
+        const auto initial = rt.linker.packages().size();
+        const auto actors = world.actors().size();
+        MemoryReport previous;
+        for (int pass = 0; pass < 3; ++pass) {
+            shuffle();
+            for (const auto& name : names) {
+                CHECK(stream.request(name, true));
+                for (int i = 0; i < 500 && !stream.level_visible(name); ++i) step();
+                CHECK(stream.level_visible(name));
+            }
+            shuffle();
+            for (const auto& name : names) {
+                CHECK(stream.release_request(name));
+                for (int i = 0; i < 20 && stream.level_loaded(name); ++i) step();
+                CHECK(!stream.level_loaded(name));
+            }
+            CHECK_EQ(rt.linker.packages().size(), initial);
+            CHECK_EQ(world.actors().size(), actors);
+            CHECK(stream.arrivals_idle() && gate.entries().empty() && !stream.stats().failed);
+            const auto report = rt.linker.memory_report();
+            std::printf("    pass %d linker=%llu objects=%zu paths=%zu names=%zu\n", pass + 1,
+                        (unsigned long long)report.accounted(), report.object_count, report.path_entries, report.names);
+            if (pass) {
+                CHECK_EQ(report.object_count, previous.object_count);
+                CHECK_EQ(report.path_entries, previous.path_entries);
+                CHECK_EQ(report.property_values, previous.property_values);
+                CHECK_EQ(report.value_storage, previous.value_storage);
+            }
+            previous = report;
+        }
+        return;
+    }
     if (mode == BatchCase::ReadFailure || mode == BatchCase::Close) {
         stream.set_stock_kismet_actions(true);
         stream.set_slice_units(32);
@@ -1400,6 +1452,7 @@ TEST(me_campaign_exchange_cancel) { exchange(Exchange::Cancel, 30); }
 TEST(me_campaign_exchange_cancel_linked) { exchange(Exchange::CancelLinked, 60); }
 TEST(me_campaign_exchange_bad_image) { exchange(Exchange::BadImage, 60); }
 TEST(me_campaign_exchange_existing_collision) { exchange(Exchange::ExistingCollision, 30); }
+TEST(me_campaign_slice_random_order) { batch_case(BatchCase::Stress); }
 TEST(me_campaign_slice_failed_read) { batch_case(BatchCase::ReadFailure); }
 TEST(me_campaign_slice_close_while_reading) { batch_case(BatchCase::Close); }
 TEST(me_campaign_slice_private_until_display) { batch_case(BatchCase::Slice); }
