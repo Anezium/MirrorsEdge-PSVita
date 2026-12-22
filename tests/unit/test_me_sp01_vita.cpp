@@ -3497,6 +3497,39 @@ TEST(me_flight_spawned_actors_leave_with_their_level) {
     check_no_script_gap(w);
 }
 
+// Actors of a level that use the same animation tree each work on a copy. The
+// tree itself stays in its package for the next level, so it points to no one.
+TEST(me_flight_placed_actors_copy_their_animation_tree) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!stage) return;
+    if (!data) throw std::runtime_error("ME_FLIGHT_STAGE requires ME_SP01_DATA");
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Office");
+    auto& w = session.story().scene.world;
+    const auto* mesh = w.linker().find_class("Engine.SkeletalMeshComponent");
+    const std::set<Object*> actors(w.actors().begin(), w.actors().end());
+    std::vector<Object*> placed;
+    Object* shared = nullptr;
+    for (Object* o : w.linker().objects()) {
+        if (!o || !o->package || !o->is_a(mesh) || !actors.count(o->outer)) continue;
+        placed.push_back(o);
+        if (!shared) shared = w.get_object(o, "AnimTreeTemplate");
+    }
+    CHECK(shared && placed.size() > 1);
+    std::set<Object*> seen;
+    for (Object* o : placed) {
+        // Flight has one such actor. Give the others the same tree.
+        w.set_object(o, "AnimTreeTemplate", shared);
+        auto* tree = animtree_runtime(w, o);
+        CHECK(tree->graph_ready() && w.get_object(o, "Animations") != shared);
+        for (Object* n : tree->nodes()) CHECK(!n->package && n != shared && seen.insert(n).second);
+    }
+    std::printf("    %zu actors, %zu nodes\n", placed.size(), seen.size());
+    for (int tick = 0; tick < 30; ++tick) idle_tick(session, tick);
+    for (Object* n : seen) CHECK(!w.get_object(n->archetype, "SkelComponent"));
+}
+
 // A destroyed actor goes at the next collection of a level: its references
 // are None in a property, an array and a delegate. A part that something
 // alive still uses keeps it.
