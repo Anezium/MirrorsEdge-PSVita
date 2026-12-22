@@ -3123,6 +3123,7 @@ void n_SetScalarParameterValue(Vm& vm, Frame& f, Object* self, uint8_t* r, const
     vm.finish(f);
     (void)r;
     if (vm.me_state && vm.world && self && self->props) {
+        if (self->package) vm.me_state->material_params.set(self->path(), names().str(parameter), value);
         if (Property* arr = vm.world->prop_of(self, "ScalarParameterValues");
             arr && arr->pk == PropKind::Array) {
             Property* inner = prop_inner(arr);

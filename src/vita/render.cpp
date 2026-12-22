@@ -1807,6 +1807,8 @@ bool Renderer::upload_scene(SceneData input, const std::string& texture_dir,
     scene_bounds_.clear();
     if(qualification_) for(const auto& d:scene.draws) scene_bounds_.push_back(scene_draw_bounds(scene,d));
     scene_materials_ = scene.materials;
+    material_look_.resize(scene_materials_.size());
+    for (size_t i = 0; i < material_look_.size(); ++i) material_look_[i] = int(i);
     const auto pipeline_start = sceKernelGetProcessTimeWide();
     if (!create_pipelines(log)) return false;
 #ifdef ME_VITA
@@ -3637,6 +3639,10 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         return SCE_GXM_CULL_NONE;
 #endif
     };
+    auto shown_material = [&](const SceneDraw& d) {
+        return d.material_index >= 0 && size_t(d.material_index) < material_look_.size()
+                   ? material_look_[size_t(d.material_index)] : -1;
+    };
     auto material_tint = [&](const SceneMaterial* m, int slot, float tint[4]) {
         const float strength = m ? m->vision_amount(runner_vision_) : 0;
         const float exposure = m && (m->flags & kMaterialVertexLight) ? vertex_exposure_ : exposure_;
@@ -3658,8 +3664,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         const SceneDraw& draw = scene_draws[i];
         if (!visible(draw)) continue;
         const SceneMaterial* material = nullptr;
-        if (draw.material_index >= 0 && size_t(draw.material_index) < scene_materials_.size())
-            material = &scene_materials_[size_t(draw.material_index)];
+        const int look = shown_material(draw);
+        if (look >= 0) material = &scene_materials_[size_t(look)];
         const uint32_t flags = material ? material->flags : 0;
         if (flags & (kMaterialTranslucent | kMaterialAdditive | kMaterialModulate)) {
             // Straight alpha with depth writes off has no effect at zero.
@@ -3680,9 +3686,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         const bool vertex_light = (flags & kMaterialVertexLight) != 0;
         const bool two_sided = (flags & kMaterialTwoSided) != 0;
         int slot = -1;
-        if (material && draw.material_index >= 0 &&
-            size_t(draw.material_index) < material_texture_.size())
-            slot = material_texture_[size_t(draw.material_index)];
+        if (material && size_t(look) < material_texture_.size())
+            slot = material_texture_[size_t(look)];
         int lm_slot = -1;
         if (!vertex_light && draw.lightmap_index >= 0 &&
             size_t(draw.lightmap_index) < scene_lightmaps_.size() &&
@@ -3742,8 +3747,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
             for (const SceneDrawOrder& entry : bucket) {
                 const SceneDraw& draw = scene_draws[entry.index];
                 const SceneMaterial* material = nullptr;
-                if (draw.material_index >= 0 && size_t(draw.material_index) < scene_materials_.size())
-                    material = &scene_materials_[size_t(draw.material_index)];
+                const int look = shown_material(draw);
+                if (look >= 0) material = &scene_materials_[size_t(look)];
                 const uint32_t flags = material ? material->flags : 0;
                 const bool two_sided = (flags & kMaterialTwoSided) != 0;
                 const SceGxmCullMode cull = two_sided ? SCE_GXM_CULL_NONE : front_cull;
@@ -3767,9 +3772,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                     cur_frag_valid = false;
                 }
                 int slot = -1;
-                if (material && draw.material_index >= 0 &&
-                    size_t(draw.material_index) < material_texture_.size())
-                    slot = material_texture_[size_t(draw.material_index)];
+                if (material && size_t(look) < material_texture_.size())
+                    slot = material_texture_[size_t(look)];
                 int lm_slot = -1;
                 if (!vertex_light && draw.lightmap_index >= 0 &&
                     size_t(draw.lightmap_index) < scene_lightmaps_.size() &&
@@ -3861,8 +3865,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         for (const auto& entry : blended_order_) {
             const SceneDraw& draw = scene_draws[entry.second];
             const SceneMaterial* material = nullptr;
-            if (draw.material_index >= 0 && size_t(draw.material_index) < scene_materials_.size())
-                material = &scene_materials_[size_t(draw.material_index)];
+            const int look = shown_material(draw);
+            if (look >= 0) material = &scene_materials_[size_t(look)];
             const uint32_t flags = material ? material->flags : 0;
             const bool two_sided = (flags & kMaterialTwoSided) != 0;
             const SceGxmCullMode cull = two_sided ? SCE_GXM_CULL_NONE : front_cull;
@@ -3911,9 +3915,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                 cur_frag_valid = false;
             }
             int slot = -1;
-            if (material && draw.material_index >= 0 &&
-                size_t(draw.material_index) < material_texture_.size())
-                slot = material_texture_[size_t(draw.material_index)];
+            if (material && size_t(look) < material_texture_.size())
+                slot = material_texture_[size_t(look)];
             int lm_slot = -1;
             if (!vertex_light && draw.lightmap_index >= 0 &&
                 size_t(draw.lightmap_index) < scene_lightmaps_.size() &&

@@ -884,6 +884,42 @@ TEST(me_runner_light_is_framed_by_the_material_and_actor) {
     CHECK_EQ(m.emitted_light(true), 0.f);
 }
 
+// A look is a material that no draw uses. The live parameters choose the one that is shown.
+TEST(me_material_states_follow_the_parameters_and_the_paint) {
+    using namespace amr::vita;
+    const std::string button = "P_Generic.Elevators.MI_ElevatorButton_Single";
+    SceneData scene;
+    auto add = [&](const std::string& name) { scene.materials.emplace_back().name = name; };
+    add("Wall");
+    add(button);
+    MeMaterialLook look;
+    look.scalars = {{"lightsingle", 0, 1}};
+    add(look.name(button, 1));
+    look.runner = true;
+    add(look.name(button, 1));
+    look.scalars[0].value = 1;
+    add(look.name(button, 1));
+    CHECK(scene.materials[3].name == button + "@1:LOI,lightsingle=0/1");
+    MeMaterialStates states(scene);
+    amr::MeMaterialParams params;
+    size_t shown = 1;
+    auto capture = [&] {
+        states.capture(params, [&](size_t slot, size_t now) { CHECK_EQ(slot, 1u); shown = now; });
+        return shown;
+    };
+    CHECK_EQ(capture(), 1u);
+    CHECK(!states.runner(0, 1) && states.runner(1, 1));
+    CHECK_EQ(capture(), 4u);
+    params.set(button, "LightSingle", 0);
+    CHECK_EQ(capture(), 3u);
+    states.runner(1, 0);
+    CHECK_EQ(capture(), 2u);
+    params.set("P_Generic.Elevators.Other", "LightSingle", 1);
+    CHECK_EQ(capture(), 2u);
+    params.set(button, "LightSingle", 1);
+    CHECK_EQ(capture(), 1u);
+}
+
 TEST(me_scene_material_base_tint_keeps_old_fallback_and_runner_colours_separate) {
     SceneMaterial m{-1, SceneMaterial::kBaseTint, "constant", {.9f, .9f, .9f}};
     CHECK(m.has_base_tint());

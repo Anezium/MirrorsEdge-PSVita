@@ -2,11 +2,16 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <string>
+#include <vector>
 
 #include "core/gxm_swizzle.h"
 #include "core/linker.h"
 #include "core/material.h"
+#include "core/me_material_params.h"
 #include "core/me_runner_vision.h"
 #include "core/texture.h"
 #include "vita/scene_file.h"
@@ -155,6 +160,107 @@ public:
 private:
     struct Binding { std::string actor; size_t material; int slot; };
     std::vector<Binding> bindings_;
+    uint64_t revision_ = 0;
+};
+
+// A look of a material other than the one it was authored with. The scene has it as a material that
+// no draw uses, under the name "<path>@<slot of the authored look>:LOI,<scalar>=<value>/<authored>".
+struct MeMaterialLook {
+    struct Scalar { std::string name; float value, authored; };
+    std::vector<Scalar> scalars;
+    bool runner = false;
+
+    std::string name(const std::string& path, size_t slot) const {
+        std::string out = path + '@' + std::to_string(slot) + ':';
+        if (runner) out += "LOI,";
+        for (const auto& s : scalars) {
+            char text[48];
+            std::snprintf(text, sizeof text, "=%.9g/%.9g,", s.value, s.authored);
+            out += s.name + text;
+        }
+        out.pop_back();
+        return out;
+    }
+    bool parse(const std::string& name, std::string* path, size_t* slot) {
+        const auto at = name.rfind('@'), colon = name.find(':', at);
+        if (at == std::string::npos || colon == std::string::npos) return false;
+        *path = name.substr(0, at);
+        *slot = size_t(std::strtoul(name.c_str() + at + 1, nullptr, 10));
+        for (size_t i = colon + 1, end; i < name.size(); i = end + 1) {
+            end = std::min(name.find(',', i), name.size());
+            const auto part = name.substr(i, end - i);
+            const auto equal = part.find('='), slash = part.find('/');
+            if (part == "LOI") runner = true;
+            else if (equal != std::string::npos && slash != std::string::npos)
+                scalars.push_back({part.substr(0, equal), std::strtof(part.c_str() + equal + 1, nullptr),
+                                   std::strtof(part.c_str() + slash + 1, nullptr)});
+        }
+        return true;
+    }
+};
+
+// Shows the look that is nearest to the live parameters of each material.
+class MeMaterialStates {
+public:
+    explicit MeMaterialStates(const SceneData& scene) : slot_of_(scene.materials.size(), -1) {
+        for (size_t i = 0; i < scene.materials.size(); ++i) {
+            MeMaterialLook look;
+            std::string path;
+            size_t base = 0;
+            if (!look.parse(scene.materials[i].name, &path, &base) || base >= i) continue;
+            if (slot_of_[base] < 0) {
+                slot_of_[base] = int(slots_.size());
+                slots_.push_back({base, base});
+                for (const auto& s : look.scalars)
+                    slots_.back().live.push_back({MeMaterialParams::key(path, s.name), s.authored, s.authored});
+            }
+            auto& slot = slots_[size_t(slot_of_[base])];
+            slot.paint |= look.runner;
+            slot.looks.push_back({i, std::move(look)});
+        }
+    }
+
+    // True when the paint of this material is a look, not a tint.
+    bool runner(size_t material, float strength) {
+        const int at = material < slot_of_.size() ? slot_of_[material] : -1;
+        if (at < 0 || !slots_[size_t(at)].paint) return false;
+        slots_[size_t(at)].strength = strength;
+        return true;
+    }
+
+    template<class Publish>
+    void capture(const MeMaterialParams& params, Publish publish) {
+        const bool changed = revision_ != params.revision();
+        revision_ = params.revision();
+        for (auto& slot : slots_) {
+            if (changed) for (auto& s : slot.live) s.value = params.get(s.key, s.authored);
+            const float paint = slot.strength >= .5f;
+            // The authored look first: it wins a tie.
+            float least = paint;
+            for (const auto& s : slot.live) least += std::abs(s.value - s.authored);
+            size_t shown = slot.material;
+            for (const auto& [material, look] : slot.looks) {
+                float off = std::abs(paint - float(look.runner));
+                for (size_t k = 0; k < slot.live.size() && k < look.scalars.size(); ++k)
+                    off += std::abs(slot.live[k].value - look.scalars[k].value);
+                if (off < least) { least = off; shown = material; }
+            }
+            if (shown != slot.shown) publish(slot.material, shown);
+            slot.shown = shown;
+        }
+    }
+
+private:
+    struct Live { std::string key; float value, authored; };
+    struct Slot {
+        size_t material, shown;
+        float strength = 0;
+        bool paint = false;
+        std::vector<Live> live;
+        std::vector<std::pair<size_t, MeMaterialLook>> looks;
+    };
+    std::vector<int> slot_of_;
+    std::vector<Slot> slots_;
     uint64_t revision_ = 0;
 };
 

@@ -190,6 +190,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     if (options.me_sp01) restore_me_opacity(scene, options.me_sp01->story().scene.world.linker());
     SceneBindingPlan plan(scene.bindings);
     MeRunnerMaterials runner_materials(scene);
+    MeMaterialStates material_states(scene);
 #endif
     const auto init_start = now_us();
     log_line(log, "scene_setup_ms=%.3f", (init_start - load_start) / 1000. - load_ms);
@@ -636,7 +637,10 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             auto& live_world = options.me_sp01 ? options.me_sp01->story().scene.world : options.me_world->world;
             if (const auto* state = live_world.vm().me_state) {
                 runner_materials.capture(state->runner_vision, [&](size_t i, float strength) {
-                    renderer.set_runner_strength(i, strength);
+                    if (!material_states.runner(i, strength)) renderer.set_runner_strength(i, strength);
+                });
+                material_states.capture(state->material_params, [&](size_t i, size_t look) {
+                    renderer.set_material_look(i, look);
                 });
             }
             if (const auto* profile = hud->profile()) {
