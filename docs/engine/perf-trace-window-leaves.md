@@ -29,6 +29,10 @@ Set window_slow.flag at boot or ME_WINDOW_SLOW on the host for the old path.
 The window contains the swept box with two units to spare. Both the triangle
 bounds and the plane must intersect it. Pad the bounds by twice the ray
 barycentric tolerance times the largest span and keep inclusive boundaries.
+Allow for cancellation in the plane normal using the product of the maximum
+absolute edge components and the sum of absolute center offsets. The needle
+regression uses a host ray hit at fraction 0.4 that the former plane test
+discarded. Retaining an uncertain leaf allows the regular kernel to decide.
 Preserve the cooked rank, placement order and first resident level on a tie.
 Moving instances never enter this list. Level changes and rebinding clear it.
 Nested queries run outside the window while its owning trace is active.

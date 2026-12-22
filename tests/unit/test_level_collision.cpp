@@ -711,6 +711,16 @@ TEST(alc3_window_overflow_preserves_other_meshes) {
     CHECK_EQ(clip.leaves.size(),65u);
 }
 
+TEST(alc3_window_keeps_a_needle_with_a_rounded_plane) {
+    // The full ray kernel accepted this triangle at t = 0.4. The edges
+    // are nearly parallel, so cancellation perturbs the plane normal.
+    const Vec3 a{0x1.945a4ep+12f,-0x1.038972p+14f,-0x1.00b3bcp+11f};
+    const Vec3 b{0x1.794f4ap+11f,-0x1.366dd2p+14f, 0x1.b11bep+8f};
+    const Vec3 c{0x1.a9e67ep+11f,-0x1.30b25cp+14f, 0x1.32074cp+7f};
+    const Vec3 center{0x1.ffe486p+11f,-0x1.27f46p+14f,-0x1.0e72b8p+8f};
+    CHECK(alc3::WindowClip::touches(center,{128,128,224},a,b,c));
+}
+
 TEST(alc3_clipped_window_keeps_boundaries_slivers_and_mirrored_ties) {
     constexpr Vec3 span{128,128,224};
     auto touches = [&](Vec3 a, Vec3 b, Vec3 c) { return alc3::WindowClip::touches({}, span, a,b,c); };

@@ -1967,10 +1967,18 @@ bool alc3::WindowClip::touches(Vec3 center, Vec3 span, Vec3 a, Vec3 b, Vec3 c) {
     if (lo.x-pad > center.x+span.x || hi.x+pad < center.x-span.x ||
         lo.y-pad > center.y+span.y || hi.y+pad < center.y-span.y ||
         lo.z-pad > center.z+span.z || hi.z+pad < center.z-span.z) return false;
-    const Vec3 n = cross(sub(b,a), sub(c,a));
+    const Vec3 ab = sub(b,a), ac = sub(c,a), offset = sub(center,a);
+    const Vec3 n = cross(ab,ac);
     const float reach = std::fabs(n.x)*span.x + std::fabs(n.y)*span.y + std::fabs(n.z)*span.z;
-    // Keep a degenerate or indeterminate plane for the exact kernel.
-    return !(std::fabs(dot(n, sub(center,a))) > reach);
+    // Nearly parallel edges can cancel most of the cross product. Bound
+    // roundoff from the edge lengths before cancellation, then project it
+    // onto the center offset. Leave uncertain planes to the exact kernel.
+    auto magnitude = [](Vec3 v) {
+        return std::max({std::fabs(v.x), std::fabs(v.y), std::fabs(v.z)});
+    };
+    const float error = 1.e-6f * magnitude(ab) * magnitude(ac);
+    const float slack = error * (std::fabs(offset.x) + std::fabs(offset.y) + std::fabs(offset.z));
+    return !(std::fabs(dot(n,offset)) > reach + slack);
 }
 
 void alc3::WindowClip::build(Slot& slot, const View& view, const Instance& in) {
