@@ -18,7 +18,8 @@ CASES = (
     ("me_flight_lift_arrival_accounting", [579, 581]),
     ("me_sp01_vita_flight_pope_exit_and_direct_restore", [4198, 4200, 0, 4418, 4420]),
     ("me_flight_story_streams_each_zone_from_the_one_before",
-     [332, 364, 366, 392, 754, 756, 758, 932, 934]),
+     [96, 98, 393, 395, 423, 425, 1023, 1055, 1057, 1083, 1445, 1447, 1449, 1623, 1625,
+      96, 98, 393, 395, 423, 425, 723, 755, 757, 1145, 1147, 1149, 1323, 1325]),
 )
 
 

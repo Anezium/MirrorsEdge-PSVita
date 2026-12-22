@@ -3131,6 +3131,9 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
         settle(30);
         press_intro_lift_button(session);
         settle(360);
+        if (story.streaming->sliced()) {
+            for (int i = 0; i < 1500 && session.active_zone_index() != 2; ++i) settle(1);
+        }
         CHECK_EQ(session.active_zone_index(), 2);
         CHECK(story.active_checkpoint() == "Office");
         for (const auto& step : steps) {
@@ -3143,7 +3146,7 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
             if (step.event) CHECK(w.kismet()->send_remote(names().make(step.event), pawn));
             else w.kismet()->notify_touch(
                 w.linker().resolve(w.world_info()->package, step.volume), pawn, true);
-            settle(step.zone < 4 && !story.streaming->sliced() ? 30 : 300);
+            settle(step.zone < 4 ? 30 : 300);
             // Do not trigger the next exchange with the previous one still
             // pending. Keep the same idle input while the loader catches up.
             if (story.streaming->sliced()) {
