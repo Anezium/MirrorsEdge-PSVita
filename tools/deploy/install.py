@@ -103,13 +103,13 @@ class Console:
         self.ensure(parent)
         self.ftp.storbinary("STOR " + self.path(name), io.BytesIO(data), blocksize=65536)
         self.folder(parent)[last] = len(data)
-        # The server answers before the file is closed: the size may lag for a moment.
-        for wait in (0, .5, 1, 2, 4, None):
-            if self.ftp.size(self.path(name)) == len(data):
-                return
-            if wait is None:
-                raise Refused(f"{name}: short write")
-            time.sleep(wait)
+        if self.ftp.size(self.path(name)) != len(data):
+            # The session that sent eboot.bin was seen to give another size for minutes, while the file was whole
+            # and a new session gave the right one. The content is compared at the end of the install.
+            self.connect()
+            size = self.ftp.size(self.path(name))
+            if size != len(data):
+                raise Refused(f"{name}: {size} bytes on the console, {len(data)} sent")
 
     def delete(self, name):
         if self.size(name) is not None:

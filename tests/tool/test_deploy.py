@@ -116,15 +116,18 @@ class Deploy(unittest.TestCase):
         self.install()
         self.assertFalse([w for w in self.ftp.writes if not w.rpartition("/")[2].startswith("build.")])
 
-    def test_a_size_that_lags_is_not_a_short_write(self):
+    def test_a_wrong_size_is_asked_again_in_a_new_session(self):
         self.release()
-        real, asked = self.ftp.size, []
-        self.ftp.size = lambda path: asked.append(path) or real(path) - (asked.count(path) < 3)
-        with unittest.mock.patch("time.sleep"):
+        real = self.ftp.size
+        self.ftp.size = lambda path: real(path) + 1
+
+        def connect(console):
+            self.ftp.size = real
+        with unittest.mock.patch.object(install.Console, "connect", connect):
             self.install()
-            self.ftp.size = lambda path: real(path) - 1
-            with self.assertRaises(release.Refused):
-                self.console().put("short.txt", b"data")
+        self.ftp.size = lambda path: real(path) - 1
+        with unittest.mock.patch.object(install.Console, "connect"), self.assertRaises(release.Refused):
+            self.console().put("short.txt", b"data")
 
     def test_adopt_reads_every_file_and_sends_none(self):
         self.release()
