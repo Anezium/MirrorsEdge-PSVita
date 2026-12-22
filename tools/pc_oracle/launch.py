@@ -37,7 +37,11 @@ def game_processes():
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--data", type=Path, required=True)
-    ap.add_argument("--tape", type=Path, required=True)
+    source = ap.add_mutually_exclusive_group(required=True)
+    source.add_argument("--tape", type=Path)
+    source.add_argument("--route", type=Path)
+    ap.add_argument("--watch-sequence", default="", help="log counters and object values in this sequence path")
+    ap.add_argument("--checkpoint", help="start a route at this story checkpoint")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--mode", choices=("nullrhi", "d3d"), default="nullrhi")
     ap.add_argument("--map", default="Tutorial_p")
@@ -47,6 +51,10 @@ def main():
     ap.add_argument("--bin", default="bin", help="directory of the recorder build, inside --data")
     ap.add_argument("--extra", nargs="*", default=[], help="extra switches, without the leading dash")
     a = ap.parse_args()
+    if a.route:
+        if not a.checkpoint or not re.fullmatch(r"[a-zA-Z0-9_-]+", a.checkpoint) or a.hz != 60 or a.no_fixed_step:
+            ap.error("--route requires --checkpoint NAME --hz 60 and fixed step")
+        a.map += f"?LoadCheckpoint={a.checkpoint}?Game=TdGame.TdSPStoryGame?AllowCPSaving=FALSE"
     data = a.data.resolve()
     exe = data / "game/Binaries/MirrorsEdge.exe"
     if hashlib.sha256(exe.read_bytes()).hexdigest() != EXE_SHA:
@@ -61,7 +69,8 @@ def main():
     a.out.parent.mkdir(parents=True, exist_ok=True)
     log = a.out.with_suffix(".log")
     env = dict(os.environ, ORACLE_DOCS=str(docs), ORACLE_LOG=str(log.resolve()),
-               ORACLE_TAPE=str(a.tape.resolve()), ORACLE_TRACE=str(a.out.resolve()),
+               ORACLE_TAPE=str((a.tape or a.route).resolve()),
+               ORACLE_SEQUENCE=a.watch_sequence, ORACLE_ROUTE=a.checkpoint if a.route else "", ORACLE_TRACE=str(a.out.resolve()),
                ORACLE_SHOTS=str(a.out.resolve().parent), ORACLE_HZ=str(a.hz))
     args = [a.map, "-nostartupmovies", "-nosound", "-unattended", "-WINDOWED", "-ResX=640", "-ResY=360"]
     if not a.no_fixed_step:

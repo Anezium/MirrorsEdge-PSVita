@@ -1,0 +1,243 @@
+# Flight automatic player
+
+The same controller reads a route at runtime on the host, Vita and GOG 41238.
+It observes the live pawn and checkpoint and supplies pad samples. It never sets
+a pose, issues script commands or requests a checkpoint during traversal.
+The [Start to Plaza table](flight/start-plaza-42a62324.tsv) records the first
+continuous run with route 7bcce784 and engine 42a62324. On the Mac host,
+Plaza activated at frame 16692. The run ended at frame 16707 after 556.9
+simulated seconds and 31.28 wall seconds with heap snapshots enabled.
+All 13 checkpoints activated in order with zero deaths. The alternate
+ChaseFlyby start is outside this route. Exit 1 records six missing actions
+in E7, three AIImmobile, one TdAIStasis and two TdSetCrowdVelDamping.
+The maximum stall was 110 simulation ticks (3666 ms rounded down) approaching
+the E6 lift on line 188. Around frames 13035 to 13140 the pawn edged sideways
+at y=48306 to 48315. The counter resets when distance to the current target
+improves by more than five units or the step ends. Deliberate waits do not
+count. Frame presentation gaps and elapsed host time are separate metrics.
+
+## Host
+
+Run from the repository root on the host. Use one configured build and a matching
+Flight cook with the corrected PrePivot placement. The variables below come from the release's retail environment.
+
+~~~sh
+cmake -S . -B build/host -G Ninja -DCMAKE_BUILD_TYPE=Release
+ninja -C build/host -j2 me_auto_player amr_unit_tests
+build/host/amr_unit_tests route_
+python3 tests/tool/test_flight_check.py
+P=build/host/me_auto_player
+R=tools/routes/flight.route
+mkdir -p build/flight
+play_flight() {
+  "$P" "$ME_SP01_DATA" "$ME_FLIGHT_STAGE" "$@"
+}
+time play_flight "$R" build/flight/full.tsv 2>build/flight/full.log
+python3 tools/flight_check.py "$R" build/flight/full.tsv
+~~~
+
+Simulation runs at 30 Hz with a 60 Hz maximum fall step and the console's
+default ledge setting. The host uses the Vita session and loads scene bindings
+on zone changes. It does not render. Diagnostics on stderr identify the frame,
+zone, last checkpoint, route line, pawn, view yaw, move state and requested pad.
+The TSV file is separate from the engine's boot output. Exit 0 means the route
+completed with no local check failure, 2 means the player stopped, 1 means a
+check, startup or runtime error. A crash or missing terminal row fails validation.
+A local pass alone says nothing about PC parity.
+
+For a separate diagnostic start, give a checkpoint as the last argument.
+It uses the regular Continue path and never counts as a continuous run.
+
+~~~sh
+play_flight "$R" build/flight/office.tsv Office_AfterCS
+python3 tools/flight_runs.py build/flight
+play_flight build/flight/roofs.route build/flight/roofs.tsv
+play_flight build/flight/deaths.route build/flight/deaths.tsv
+play_flight "$R" build/flight/continue.tsv --continue Plaza 01bPlaza_Tunnels
+play_flight build/flight/death-E5.route build/flight/death-E5.tsv Chase
+~~~
+
+For a short continuous regression through the office, use the same commands with
+`tools/routes/flight-office-deaths.route`. In E3 the first two approaches expose
+the pawn to enemy fire in the corridor. Both resume at Office_AfterCS. The third
+passes the vents to After_Office. On the 07016c80 engine, deaths occurred at frames
+7470 and 8571, respawns at 7565 and 8666, and the final row at 10361 had 2 planned
+deaths, 9 enemies and a 2033 ms longest stall. Compare the events as well as the
+counts since a different combat outcome can change those times.
+
+The optional `--chapter ID` goes before the data root. A route must name
+checkpoints and use positions from that chapter. It supplies no route conversion.
+
+The roofs variant waits 600 simulated seconds at the first playable checkpoint.
+The death variant attempts one hazard per staged zone. Some zones have no
+confirmed fatal path. A surviving pawn times out. Continue destroys the first
+story after reaching Plaza and starts another in the same process at
+01bPlaza_Tunnels. The first table has the extra suffix `.before`. No save is written.
+
+### History checks on 42a62324
+
+The ordinary run is the baseline. The table below reports the terminal frame of
+each attempt. A failed hazard cannot satisfy the death requirement. Separate legs
+begin at the indicated checkpoint and stop at the next checkpoint. They are
+independent measurements and do not establish an uninterrupted death run.
+
+| Variant | Frame | Observation |
+| --- | ---: | --- |
+| Continue from Plaza to 01bPlaza_Tunnels | 16707 then 843 | Six E7 actions in the first table. The second returned to Plaza with zero errors. |
+| Continue from Office_AfterCS to Office | 6412 after Continue | Timed out on the vent climb in E4 at (2909, 1943, 12924). |
+| Ten minutes on the roofs | 31524 | Timed out on the E6 lift approach at (8465, 48327, 3325). The same door was still blocked with a longer wait. |
+| Deaths from Start | 3708 | Died on E0 frame 676, resumed at 708. Office's scripted sequence continued without a death on E2. |
+| E0 after_intro_flight | 1518 | Death 166, respawn 198, reached RPA_Lower. |
+| E2 Office | 1200 | Survived through the scripted scene. |
+| E3 Office_AfterCS | 2963 | Death 1173, respawn 1268, reached After_Office. |
+| E4 After_Office | 810 | Survived in the vent. |
+| E5 Chase | 3528 | Death 1790, respawn 1822, reached Chase_SoftLanding. |
+| E6 Chase_SoftLanding | 1344 | Death 152, respawn 184, reached Chase_SolarPanels. |
+| E7 Avenue | 2903 | Death 542, respawn 574, reached 01bPlaza_Tunnels with six missing actions. |
+| E8 01bPlaza_Tunnels | 1109 | Survived in the subway corridor. |
+
+The generator places hazards at named approaches in the supplied Flight route.
+When changing the route, update the corresponding approach in the generator.
+The 600-second wait changes the run up to the Chase door. The roofs variant
+and the isolated E5 leg approach that door slightly farther left. With the
+ordinary targets the ten-minute variant stopped at that door on frame 27606.
+Neither changes the world, the checkpoint history or collision.
+
+## Route grammar
+
+One operation per line, whitespace separated. A hash starts a comment. All
+time limits are in simulated seconds. The first and last operations must be
+`check`. The interpreter evaluates the current point before emitting a sample.
+
+| Operation | Meaning |
+| --- | --- |
+| `check NAME LIMIT` | Wait for that actual checkpoint. Establish the retry cursor. |
+| `event ground LIMIT`, `event hang LIMIT`, `event interact LIMIT` | Wait for movement state 1, 3 or 39. |
+| `wait SECONDS`, `use SECONDS`, `attack SECONDS` | Idle or hold the indicated button. |
+| `run X Y Z R LIMIT` | Aim at the target, correcting stick and yaw every tick until within a 3D radius R in game units. |
+| `jump`, `climb`, `slide`, `barge` with the same five arguments | Apply jump, repeated jump, crouch or repeated attack while steering. Place a run point at the take-off. |
+| `die`, `fatal_jump` with the same five arguments | Run or jump towards a hazard. Only observed death completes the step. Waiting within the radius for the hazard does not count as a stall. The deadline still applies. |
+
+The game performs respawns. A planned fatal leg is consumed once. Two retries
+are allowed after unexpected deaths, which still count against a pass. A
+checkpoint event and a target's capture radius are independent. The usual roof
+line activates RPA_Lower and does not enter the alternate ChaseFlyby start.
+
+## Host memory snapshots
+
+See [Flight heap growth](FLIGHT_HEAP.md) for the original baseline and object owners.
+Use the [console allocation limit](FLIGHT_HEAP.md#host-allocation-limit-for-flight)
+to record per-zone peaks and fail when a request would exceed the budget.
+
+Set `ME_ROUTE_HEAP=1` for one run. The host writes `TABLE.heap.tsv` beside each
+run table after startup and each committed zone change. Unset the variable to
+disable the extra work. Rows group allocations by class and package for linker
+objects, and by class and immediate outer class, enclosing actor and owning package for VM
+objects. Bytes cover the object structure, property buffer and owned array
+and string payloads. Deleted actors can still have storage. The separate live
+and deleted actor columns distinguish those from active actors and templates.
+The linker total includes package and table storage. It overlaps the other
+rows, so adding every row would double count. The cache rows use the console
+audio and clip counters and the host name table. Host pointer widths and the
+absence of graphics allocations limit comparisons with Vita.
+
+## Retail PC
+
+Use a private copy of the recorder data layout in
+[the recorder guide](../tools/pc_oracle/README.md). Only `launch.py` starts
+the game. The example uses the dedicated directory containing copies of
+`game` and `docs-template`. Never use the main recorder's mutable docs-run.
+
+~~~powershell
+$qa = 'E:\PSVita\Mirrors-Edge\MirrorsEdge-Data\pc-oracle\auto-player'
+.\tools\pc_oracle\build.bat "$qa\bin"
+python -X utf8 tools/flight_runs.py "$qa\legs" --retail "$qa"
+~~~
+
+Use a fresh destination each time. Add `--only Office` for one leg. The script
+cuts at checkpoint boundaries and attempts a failed leg at most twice. It
+keeps the normal 120 s process cap, private desktop, temporary Documents and
+death stop. `reference.tsv` marks unrecorded legs. Each trace has its engine
+ticks in CSV, the recorder log and a CSV-adjacent `.csv.tsv` table. For a
+matched comparison, run the **same generated leg** from its first checkpoint
+on the host, then use `python3 tools/flight_check.py LEG HOST.tsv --pc PC.csv.tsv`.
+Never combine cold legs into evidence of a continuous playthrough.
+
+## Console handoff
+
+The option is `-DME_AUTO_PLAYER=ON` on a `-DME_VITA=ON` build. It defaults
+off. A QA build without `ux0:data/me/flight.route` follows normal startup.
+The file takes precedence over direct boot flags and qa.pad. QA starts a
+default profile with no profile reads or writes and keeps START + SELECT
+available to stop. Use the existing deployment gates. The following WSL
+commands are for the console owner in an exclusive release window. Generate the
+configuration once in a new directory, then reuse it. The generator leaves the
+original recipe and build directories alone, enables the option on the QA
+build and puts the tracked route in the signed-off package before the manifest
+is generated.
+
+~~~sh
+R=/mnt/e/PSVita/Mirrors-Edge/MirrorsEdge-Data/release
+Q="$HOME/flight-qa.json"
+python3 tools/deploy/flight_config.py "$R/config-n2.json" "$HOME/flight-qa" "$Q"
+python3 tools/deploy/release.py "$Q" "$(git rev-parse HEAD)" &&
+python3 tools/deploy/install.py "$Q" plan &&
+python3 tools/deploy/install.py "$Q" install &&
+python3 tools/deploy/install.py "$Q" verify
+~~~
+
+Launch MEDG00001. Look for `Flight route active` in boot.log, then
+`Flight route passed` or `Flight route failed`. Read back
+`ux0:data/me/flight.tsv`, `flight-Start.ppm`, `flight-Office.ppm` and the
+other checkpoint captures, plus the normal frame-probe file. Screenshots are
+960 by 544 RGB PPM files from the displayed buffer. Their synchronous I/O is
+included in measured frame gaps. Retain the table even on failure. Reinstall
+the ordinary release for normal play.
+
+## Interpreting a row
+
+The table records checkpoint and zone transitions, deaths, respawns, every simulated
+minute and the end. Script errors count world event failures, natives count distinct
+missing names, actions count Kismet dispatch failures after crediting observed
+session handlers in `handled_actions`, and streaming counts failed loads and tags. Kismet stops include failed actions and do not detect a silent
+no-op. Enemies are live TdBotPawn instances with positive health. Door and lift
+counts are inferred from actor and static mesh names among moving InterpActor
+and TdDoor instances. Movers include unclassified ones. Sampling can miss an
+excursion completed between polls. The PC uses the reflected level actor
+inventory and cannot supply port-specific errors. Unknown fields use -1.
+
+The checker compares counts at the first observation of each checkpoint and
+uses a provisional 100-unit position limit. A movement target that gets no
+closer by five units for five seconds fails the progress check. Memory is
+resident bytes on macOS and Linux, working set on the PC and heap usage on Vita. Use
+`--max-bytes` for a platform budget. Vita adds free CDRAM, used heap and the
+longest interval between successful display callbacks in microseconds per
+zone. Frame rate, storage stalls and memory limits require hardware.
+
+## Missing pawn instances
+
+Set `ME_ROUTE_DRAWS=1` on the host. The stage must include the same cooked
+characters as the console. The runner captures and skins the live cast after
+each simulation tick. It checks the same body slots that scene_app submits.
+The expected set includes each live, positive-health pawn other than the local
+player whose centre is inside the camera frustum, within 3000 units and
+unobstructed by the collision world. A hidden flag or missing rig cannot
+remove an actor from that set. A pawn must have an assigned visible row, a
+nonempty mesh and a skinned pose. This tests the CPU display list. A shader,
+texture or depth failure on the GPU still needs a device capture.
+
+The sibling `.draws.tsv` has one row per expected pawn per frame, including
+the skeletal mesh path and visibility flags. The cumulative `missing_draws`
+column in the run table is -1 without this audit. One missing row fails the
+run even when every checkpoint was reached. The route continues to collect
+later faults.
+
+On the continuous route before the Assault template fix, the E6 officers
+735, 743 and 751 each lacked a row for 222 frames. At E8 officers 1081, 1089
+and 1098 lacked rows for 56, 36 and 34 frames. All six used
+`CH_TKY_Crim_Fixer.SK_TKY_Crim_Fixer`. With ffb5384a they use
+`CH_TKY_Cop_SWAT.CH_TKY_Cop_SWAT` and all 410 expected pawn-frames had
+rows. Both runs drew all 60 E3 observations. These numbers cover only the
+pawns the camera could see on each run. The separate E6 cold start died
+three times with armed guards and reached the lift with the unfixed guards.
+The latter failed the draw audit at f1137 with 663 missing observations.

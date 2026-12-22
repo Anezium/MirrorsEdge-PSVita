@@ -152,6 +152,12 @@ public:
     // For ordering live snapshots only. Slot recycling and VM compaction
     // can change these ranks, so never store one in a persistent index.
     uint64_t object_order(const Object* object) const;
+#ifndef ME_VITA
+    // Script instances live outside the linker export table.
+    template<class Visitor> void visit_created(Visitor visit) const {
+        for (const auto& object : created_) if (object) visit(static_cast<const Object&>(*object));
+    }
+#endif
     std::unordered_set<Object*> unload_candidates(const std::unordered_set<Object*>& exports) const;
     std::unordered_set<Object*> unload_objects(const std::unordered_set<Object*>& exports);
     bool at_unload_safe_point() const { return !depth_ && !state_frame_ && !stack_top_; }

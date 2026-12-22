@@ -228,6 +228,10 @@ public:
 
     // Resident bytes of the object graph and the packages it came from.
     MemoryReport memory_report() const;
+#ifndef ME_VITA
+    // Structure plus property storage, including owned arrays and strings.
+    static uint64_t instance_bytes(const Object& object);
+#endif
 
     // Resolves a package index of package p to a runtime object (nullptr for 0/unresolved).
     Object* resolve(const Package* p, int32_t index) const;

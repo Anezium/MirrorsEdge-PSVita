@@ -1,4 +1,7 @@
 #include "vita/scene_app.h"
+#ifdef ME_AUTO_PLAYER
+#include "automation/vita_route.h"
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -441,6 +444,19 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
 #ifdef ME_VITA
         float replay_dt = 0.f;
         if (live_me) {
+#ifdef ME_AUTO_PLAYER
+            if (options.route) {
+                if (options.route->pending() && frames) {
+                    render_owner.wait();
+                    options.route->screenshot();
+                }
+                if (options.route->done()) break;
+                constexpr unsigned chord = SCE_CTRL_START | SCE_CTRL_SELECT;
+                if (sceCtrlPeekBufferPositive(0,&pad,1)>0 && (pad.buttons & chord)==chord) break;
+                pad.buttons = 0;
+                replay_dt = 1.f/30;
+            } else
+#endif
             if (options.me_replay) {
                 // Keep the physical abort chord available throughout a replay.
                 constexpr unsigned chord = SCE_CTRL_START | SCE_CTRL_SELECT;
@@ -531,7 +547,11 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 options.me_audio->set_paused(paused);
                 log_line(log, "%s live pause=%d", live_tag, int(paused));
             }
-            const auto sample = live_pad.gameplay(dt, paused, was_paused, hud->profile());
+            const auto sample =
+#ifdef ME_AUTO_PLAYER
+                options.route ? options.route->next(*options.me_sp01) :
+#endif
+                live_pad.gameplay(dt, paused, was_paused, hud->profile());
             perf::TickTimers timers(cost ? &cost->timers : nullptr);
             if (paused) {
                 hud_ms += double(sample.dt) * 1000.;
