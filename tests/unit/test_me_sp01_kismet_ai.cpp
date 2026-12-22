@@ -2406,21 +2406,36 @@ TEST(me_sp01_bot_walk_refreshes_actor_blockers) {
         auto* start = w.linker().find("Edge_Pt2_Spt.TheWorld.PersistentLevel.PathNode_232");
         if (!start) throw std::runtime_error("missing patrol walk start");
 
-        // The player cylinder is an actor blocker. Moving it leaves the
-        // level geometry and both endpoints of this walk unchanged.
+        // The walk traces with 0x1020de: Others without Pawns. A plain actor
+        // stops it, a pawn only when it is stationary (PC 0x00f2e070).
         const auto from = w.get_vec(start, "Location");
         const Vec3 goal{from.x + 200.f, from.y, from.z};
         w.set_vec(pawn, "Velocity", {});
         w.set_vec(pawn, "Location", from);
-        w.set_bool(player, "bCollideActors", true);
-        w.set_bool(player, "bBlockActors", true);
-        auto* component = w.get_object(player, "CollisionComponent");
-        w.set_bool(component, "CollideActors", true);
-        w.set_bool(component, "BlockActors", true);
-        w.set_bool(component, "BlockNonZeroExtent", true);
         const auto home = w.get_vec(player, "Location");
+        const Vec3 on_the_way{from.x + 100.f, from.y, from.z};
+        std::string why;
+        auto* crate = w.spawn(w.linker().find_class("Engine.Trigger_Dynamic"), nullptr, {}, home, {}, nullptr, &why);
+        if (!crate) throw std::runtime_error("no plain blocker: " + why);
+        for (auto* actor : {player, crate}) {
+            w.set_bool(actor, "bCollideActors", true);
+            w.set_bool(actor, "bBlockActors", true);
+            auto* component = w.get_object(actor, "CollisionComponent");
+            w.set_bool(component, "CollideActors", true);
+            w.set_bool(component, "BlockActors", true);
+            w.set_bool(component, "BlockNonZeroExtent", true);
+        }
+        CHECK(!w.get_bool(player, "bStationary"));
+
         CHECK(me_bot_point_reachable(w, bot, goal));
-        w.set_vec(player, "Location", {from.x + 100.f, from.y, from.z});
+        w.set_vec(crate, "Location", on_the_way);
+        CHECK(!me_bot_point_reachable(w, bot, goal));
+        w.set_vec(crate, "Location", home);
+        CHECK(me_bot_point_reachable(w, bot, goal));
+
+        w.set_vec(player, "Location", on_the_way);
+        CHECK(me_bot_point_reachable(w, bot, goal));
+        w.set_bool(player, "bStationary", true);
         CHECK(!me_bot_point_reachable(w, bot, goal));
         w.set_vec(player, "Location", home);
         CHECK(me_bot_point_reachable(w, bot, goal));

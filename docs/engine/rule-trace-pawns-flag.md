@@ -18,17 +18,19 @@ without the Pawns flag (0x1). We kept the flags but tested every blocking actor,
 ## Change
 `ActorLineTrace::skip_pawns` leaves pawns out. The moves of the player and the walk test of the bots
 derive it from the PC flags of each trace: `skip_pawns = !(flags & 0x1)`. Traces that carry the flag
-still see pawns.
+still see pawns. A trace with only the Others flag (0x10), such as the walk test of the bots (0x1020de),
+sees a pawn when its `bStationary` is set.
 
 ## Why it is safe
 The flags were already those of the PC, trace by trace. Script `Trace` and the movement of a pawn do
 not use this field: a policeman still blocks the way.
 
 ## Proof
-- PC, `APawn::ShouldTrace` 0x00f2e070: true for flag 0x1, or for flag 0x10 when a bit of the pawn is
-  set, else false. `MovementTraceForBlocking` 0x011f97e0 passes 0x22ce, and 0x011f3f40 adds 0x400.
+- PC, `APawn::ShouldTrace` 0x00f2e070: true for flag 0x1, or for flag 0x10 when bit 0x100 of
+  pawn+0x1e4 is set, else false. UE3-RE places `bStationary` there. `MovementTraceForBlocking` 0x011f97e0 passes 0x22ce, and 0x011f3f40 adds 0x400.
 - PC run of `tools/pc_oracle/tapes/sp01b_lift_policeman.tape`: the press is accepted (move 39).
-- Unit test `me_flight_lift_button_works_with_a_policeman_at_it`.
+- Unit tests `me_flight_lift_button_works_with_a_policeman_at_it` and
+  `me_sp01_bot_walk_refreshes_actor_blockers`.
 
 ## Limits and reuse
 Engine rule of every UE3 game, but only the traces of the moves use it so far. The same code of the PC
