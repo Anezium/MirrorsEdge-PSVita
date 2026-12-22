@@ -137,6 +137,26 @@ TEST(async_package_selected_ranges_are_private_and_budgeted) {
     CHECK(worker.take("Level").package != nullptr);
 }
 
+// Escape_p names Escape_R1-R2_Slc_Lgts, its file is Escape_R1-R2_Slc_lgts. The
+// streaming cancels with the name of the map.
+TEST(async_package_cancel_frees_the_worker_under_the_name_of_the_map) {
+    Fixture f;
+    f.write();
+    AsyncPackageLoader worker(f.dir, "");
+    const auto path = f.dir + "/Level.upk";
+    auto pkg = Package::load_file(path, Package::Mode::kStream, nullptr);
+    CHECK(pkg != nullptr);
+    if (!pkg) return;
+    CHECK(worker.start_meshes(*pkg, {0}, 1u << 20));
+    worker.cancel("LEVEL");
+    bool started = false;
+    for (int i = 0; i < 2000 && !started; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        started = worker.start_bodies("Next", path);
+    }
+    CHECK(started);
+}
+
 TEST(async_package_owner_names_and_profiling_during_worker_reads) {
     Fixture f;
     PkgBuilder builder;

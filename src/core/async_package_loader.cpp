@@ -300,6 +300,8 @@ AsyncPackageLoader::Result AsyncPackageLoader::take(const std::string& level) {
     impl_->context.reset(); return result;
 }
 void AsyncPackageLoader::cancel(const std::string& level) {
-    if (impl_->pending && impl_->level == level) impl_->cancelled = true;
+    // A mesh read runs under the name of the file, and maps spell some levels
+    // with other capitals. A missed cancel would keep the worker busy for good.
+    if (impl_->pending && NameTable::lower(impl_->level) == NameTable::lower(level)) impl_->cancelled = true;
 }
 } // namespace amr
