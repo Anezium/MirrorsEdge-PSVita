@@ -787,7 +787,7 @@ TEST(me_flight_lift_arrival_accounting) {
         frames.push_back(frame);
         uint64_t sum = 0;
         for (const auto* key : {"read", "decompress", "link", "instantiate", "collision",
-                                "beginplay", "kismet", "unload", "gc", "other", "total"}) {
+                                "beginplay", "kismet", "unload", "detach", "gc", "other", "total"}) {
             const auto prefix = std::string(key) + "_us=";
             if (!(row >> field) || field.compare(0, prefix.size(), prefix))
                 throw std::runtime_error("bad arrival field: " + line);

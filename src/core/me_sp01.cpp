@@ -1670,6 +1670,7 @@ bool Session::level_can_unload(const std::string& level) {
 // it unloads every visible streaming level whose package name contains _Spt
 // or _Lw, in any case, and loads it again before the game resets the rest.
 bool Session::reload_script_levels(std::string& error) {
+    ArrivalTick unload;
     Levels levels;
     std::string kept;
     for (const auto& level : chapter_->sublevels) {
@@ -1681,7 +1682,6 @@ bool Session::reload_script_levels(std::string& error) {
     }
     if (!kept.empty()) boot_log(runtime_.data_root, "script levels kept:" + kept);
     if (levels.empty()) return true;
-    const auto start = activation_clock();
     // One collection for the whole batch, as in the original.
     auto groups = unload_groups();
     groups.push_back(levels);
@@ -1689,12 +1689,14 @@ bool Session::reload_script_levels(std::string& error) {
     const bool dropped = drop_levels(levels, error);
     streaming->set_unload_groups(unload_groups());
     if (!dropped) return false;
-    const auto unloaded = activation_clock();
+    const auto unloaded = unload.finish();
+    ArrivalTick load;
     scene.world.kismet()->forget_spent_touches(levels);
     if (!load_levels(levels, error)) return false;
-    boot_log(runtime_.data_root, "script levels reloaded count=" + std::to_string(levels.size()) +
-        " unload_us=" + std::to_string(unloaded - start) +
-        " load_us=" + std::to_string(activation_clock() - unloaded));
+    const auto loaded = load.finish();
+    const auto line = "script levels reloaded count=" + std::to_string(levels.size());
+    boot_log(runtime_.data_root, line + " drop " + describe(unloaded));
+    boot_log(runtime_.data_root, line + " load " + describe(loaded));
     return true;
 }
 

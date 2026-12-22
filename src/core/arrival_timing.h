@@ -3,11 +3,12 @@
 
 #include "activation_timing.h"
 #include <array>
+#include <string>
 #include <cstddef>
 
 namespace amr {
 enum class ArrivalPhase : size_t {
-    Read, Decompress, Link, Instantiate, Collision, BeginPlay, Kismet, Unload, GC, Other, Count
+    Read, Decompress, Link, Instantiate, Collision, BeginPlay, Kismet, Unload, Detach, GC, Other, Count
 };
 
 struct ArrivalTiming {
@@ -27,6 +28,9 @@ struct ArrivalTiming {
     }
     uint64_t total() const { return last - start; }
 };
+
+// Every phase in microseconds, for the log (streaming.cpp).
+std::string describe(const ArrivalTiming& timing);
 
 inline thread_local ArrivalTiming* arrival_timing = nullptr;
 

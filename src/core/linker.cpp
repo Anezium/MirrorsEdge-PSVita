@@ -1543,6 +1543,7 @@ bool detach_error(std::string* error, const std::string& why) {
 // can require an asset in this package even without an import by path.
 bool field_split(const Linker& lk, const Package& package, Linker::FieldDetach& split,
                  std::unordered_set<Package*>* dependencies, std::string* error) {
+    ArrivalZone zone(ArrivalPhase::Detach);
     const auto* actor = lk.find_class("Engine.Actor");
     const auto* level = lk.find_class("Engine.Level");
     const auto* sequence = lk.find_class("Engine.SequenceObject");

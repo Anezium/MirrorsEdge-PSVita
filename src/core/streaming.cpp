@@ -2019,15 +2019,19 @@ void Streaming::refresh_read_stats() {
     stats_.export_bytes = exports;
 }
 
-void Streaming::record_arrival(int frame, const ArrivalTiming& timing) {
+std::string describe(const ArrivalTiming& timing) {
     using Phase = ArrivalPhase;
     auto us = [&](Phase phase) { return static_cast<unsigned long long>(timing[phase]); };
-    package_diagnostics_.push_back(format(
-        "arrival owner f%d read_us=%llu decompress_us=%llu link_us=%llu instantiate_us=%llu "
-        "collision_us=%llu beginplay_us=%llu kismet_us=%llu unload_us=%llu gc_us=%llu other_us=%llu total_us=%llu",
-        frame, us(Phase::Read), us(Phase::Decompress), us(Phase::Link), us(Phase::Instantiate),
-        us(Phase::Collision), us(Phase::BeginPlay), us(Phase::Kismet), us(Phase::Unload), us(Phase::GC),
-        us(Phase::Other), static_cast<unsigned long long>(timing.total())));
+    return format(
+        "read_us=%llu decompress_us=%llu link_us=%llu instantiate_us=%llu collision_us=%llu beginplay_us=%llu "
+        "kismet_us=%llu unload_us=%llu detach_us=%llu gc_us=%llu other_us=%llu total_us=%llu",
+        us(Phase::Read), us(Phase::Decompress), us(Phase::Link), us(Phase::Instantiate),
+        us(Phase::Collision), us(Phase::BeginPlay), us(Phase::Kismet), us(Phase::Unload), us(Phase::Detach),
+        us(Phase::GC), us(Phase::Other), static_cast<unsigned long long>(timing.total()));
+}
+
+void Streaming::record_arrival(int frame, const ArrivalTiming& timing) {
+    package_diagnostics_.push_back(format("arrival owner f%d ", frame) + describe(timing));
 }
 
 std::vector<std::string> Streaming::activation_report() const {

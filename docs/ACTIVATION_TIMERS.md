@@ -70,9 +70,13 @@ work have their own inactive timer. No worker CPU time is added.
 | collision | Source identity, validation, binding, volume bounds and attachment outside timed reads |
 | beginplay | Actor startup callback route |
 | kismet | Batch registration, level-loaded events and regular sequence tick |
-| unload | Preflight, field split, hide/drop teardown including sequence removal, outside collection |
+| unload | Preflight, hide/drop teardown including sequence removal, outside collection |
+| detach | Walk of the class graph before a level with classes is dropped (Linker field split) |
 | gc | VM cleanup and linker collection including partial field-package collection |
 | other | Remaining work including simulation, publication and cast binding |
+
+A respawn writes the same columns to `boot.log`, once for the script levels
+that leave (`drop`) and once for their return (`load`).
 
 On a zone swap the scene loop writes the whole report again. Run
 `python tools/arrival_timing.py session.log` on a complete instrumented run.
