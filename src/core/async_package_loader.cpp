@@ -119,11 +119,12 @@ struct AsyncPackageLoader::Impl {
         const auto opened = now(); result.open_us = opened - begin;
         if (result.package && bodies) {
             auto& pkg = *result.package;
+            const auto names_bytes = context->names.memory().total();
             for (size_t i = 0; i < pkg.exports().size(); ++i) {
                 (void)pkg.export_reader(i);
                 if (!pkg.io_error().empty()) result.error = pkg.io_error();
                 if ((i % 64 == 63 || i + 1 == pkg.exports().size()) &&
-                    pkg.memory().total() + context->names.memory().total() > kBudget)
+                    pkg.memory().total() + names_bytes > kBudget)
                     result.error = "package body arena budget";
                 if (!result.error.empty()) { result.package.reset(); break; }
             }
@@ -179,8 +180,17 @@ bool AsyncPackageLoader::start(const std::string& level, const std::string& path
     impl_->published.store(true, std::memory_order_release); impl_->wake.post(); return true;
 }
 bool AsyncPackageLoader::poll_bodies(const std::string& level, unsigned& units, Result& result) {
-    if (!impl_->pending || impl_->cancelled || impl_->level != level || impl_->body_path.empty() ||
-        !impl_->completed.load(std::memory_order_acquire)) return false;
+    if (!impl_->pending || impl_->cancelled || impl_->level != level || impl_->body_path.empty()) return false;
+#ifndef __vita__
+    // An unpaced simulation can otherwise spend hundreds of game ticks on
+    // a few milliseconds of IO. Freeze simulated time at the read barrier.
+    if (!impl_->completed.load(std::memory_order_acquire)) {
+        impl_->done.wait();
+        impl_->done.post();
+    }
+#else
+    if (!impl_->completed.load(std::memory_order_acquire)) return false;
+#endif
     auto& prepared = impl_->result;
     if (prepared.package && !prepared.package->transfer_names(impl_->transfer, units)) return false;
     impl_->wait();

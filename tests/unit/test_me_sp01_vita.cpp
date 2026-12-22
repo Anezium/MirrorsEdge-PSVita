@@ -951,6 +951,7 @@ TEST(me_sp01_vita_flight_pope_exit_and_direct_restore) {
         const int timeout = story.streaming->sliced() ? 900 : 120;
         for (int i = 0; i < timeout && !session.pending_zone_swap(); ++i) tick();
         swap(4, 95);
+        if (story.streaming->sliced()) tick(); // observe the load's Finished visit
         amrtest::trace_arrivals(story);
         CHECK(story.active_checkpoint() == "After_Office");
         CHECK(lk.package_detached("Escape_Off_Spt"));
@@ -3106,9 +3107,15 @@ TEST(me_flight_story_streams_each_zone_from_the_one_before) {
             // Do not trigger the next exchange with the previous one still
             // pending. Keep the same idle input while the loader catches up.
             if (story.streaming->sliced()) {
-                for (int i = 0; i < 1500 && (!story.streaming->level_visible(step.visible) ||
-                     !story.streaming->arrivals_idle() || !story.streaming->state().plan().empty()); ++i)
+                // Finished can launch a successor on the next visit. Require
+                // two quiet ticks before sending another player trigger.
+                int quiet = 0;
+                for (int i = 0; i < 1500 && quiet < 2; ++i) {
                     settle(1);
+                    quiet = story.streaming->level_visible(step.visible) && story.streaming->arrivals_idle() &&
+                            story.streaming->state().plan().empty() ? quiet + 1 : 0;
+                }
+                CHECK_EQ(quiet, 2);
             }
             std::printf("    %s: %zu levels\n", at.c_str(), story.streaming->loaded_levels().size());
             CHECK(story.streaming->level_visible(step.visible));
@@ -3221,6 +3228,49 @@ void at_flight_lift(Run run) {
 }
 
 }  // namespace
+
+TEST(me_flight_continue_during_private_load) {
+    at_flight_lift([](FlightLift& lift) {
+        auto& story = lift.session.story();
+        auto& stream = *story.streaming;
+        stream.set_slice_units(32);
+        const std::string level = "Escape_St1_Art";
+        CHECK(stream.request(level, true));
+        CHECK(stream.request("Escape_St1_Bac", true));
+        lift.ticks(3);
+        CHECK(!stream.arrivals_idle());
+        std::string error;
+        if (!lift.session.resume_checkpoint("Chase_SoftLanding", error)) throw std::runtime_error(error);
+        CHECK(story.active_checkpoint() == "Chase_SoftLanding");
+        lift.ticks(5);
+        CHECK(stream.arrivals_idle() && !stream.stats().failed);
+        for (const std::string name : {level, std::string("Escape_St1_Bac")}) {
+            CHECK(!stream.level_loaded(name) && !stream.state().wants_loaded(name));
+            CHECK(!story.scene.collision.level(name));
+        }
+    });
+}
+
+TEST(me_flight_death_during_private_load) {
+    at_flight_lift([](FlightLift& lift) {
+        auto& story = lift.session.story();
+        auto& stream = *story.streaming;
+        stream.set_slice_units(32);
+        const std::string level = "Escape_St1_Art";
+        CHECK(!stream.level_loaded(level));
+        CHECK(stream.request(level, true));
+        lift.ticks(3);
+        CHECK(stream.state().find(level)->pending && !stream.level_visible(level));
+        lift.die();
+        CHECK(!stream.aborted() && !stream.stats().failed);
+        CHECK(lift.pawn() && lift.w.is_live(lift.pawn()));
+        CHECK_EQ(story.scene.collision.level(level) != nullptr, stream.level_loaded(level));
+        CHECK(stream.release_request(level));
+        lift.ticks(15);
+        CHECK(!stream.level_loaded(level) && !stream.state().find(level)->pending);
+        CHECK(!story.scene.collision.level(level));
+    });
+}
 
 // The squad of the lift comes from one-shot events. The PC loads the script
 // levels again after a death, so it comes back each time the player does.

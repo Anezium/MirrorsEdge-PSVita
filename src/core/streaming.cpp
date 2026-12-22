@@ -535,6 +535,8 @@ bool StreamVisits::visit(bool unload, bool ready) {
 bool Streaming::visit_stream_action(bool unload, bool ready) {
     if (!sliced()) return ready;
     const bool finished = visits_.visit(unload, ready);
+    if (!unload && finished) package_diagnostics_.push_back(format(
+        "stream visit f%d load finished=1", world_.frame()));
     if (unload && ready) package_diagnostics_.push_back(format(
         "stream visit f%d unload counter=%u finished=%d", world_.frame(), visits_.counter(), int(finished)));
     return finished;
@@ -885,10 +887,10 @@ Streaming* g_streaming = nullptr;
 // those providers cancels the private graph before its first live edit.
 struct Streaming::Slice {
     enum Phase { Read, Shells, Outers, Paths, Imports, Classes, Fields, Layout,
-                 Instantiate, Gather, Ready, Startup, Visible };
+                 Instantiate, Gather, Ready, Components, Collision, Startup, Visible };
     static const char* label(Phase phase) {
         constexpr const char* labels[] = {"read_names", "shells", "outers", "paths", "imports",
-            "classes", "fields", "layout", "instantiate", "gather", "ready", "startup", "visible"};
+            "classes", "fields", "layout", "instantiate", "gather", "ready", "components", "collision", "startup", "visible"};
         return labels[phase];
     }
     Phase phase = Read;
@@ -898,6 +900,7 @@ struct Streaming::Slice {
     bool visible = false, rebound = false;
     uint64_t revision = 0, waiting = 0;
     LevelStreamGate::Ticket gate = 0;
+    size_t pending_clear = size_t(-1);
     Linker shadow;
     Linker::ExportKinds kinds;
     Object* root = nullptr;
@@ -909,6 +912,14 @@ struct Streaming::Slice {
     std::string path_key;
     void next() { cursor = 0; phase = Phase(phase + 1); }
 };
+
+bool Streaming::owns_display_ticket(LevelStreamGate::Ticket ticket) const {
+    if (!ticket) return false;
+    if (slice_ && slice_->gate == ticket) return true;
+    for (const auto& pair : resident_)
+        if (pair.second == ticket) return true;
+    return false;
+}
 
 void Streaming::set_package_files(const std::map<std::string, std::string>& files) {
     if (slice_) throw std::logic_error("active level reader");
@@ -997,6 +1008,15 @@ void Streaming::transfer_slice() {
 
 void Streaming::update_slice(std::vector<StreamingState::Action>& actions) {
     using Kind = StreamingState::ActionKind;
+    if (slice_ && slice_->phase > Slice::Ready) {
+        actions.clear();
+        visits_.begin_tick();
+        if (visits_.eligible()) {
+            publish_slice(slice_units_);
+            visits_.consume();
+        }
+        return;
+    }
     if (slice_) {
         const auto& row = state_.levels()[slice_->index];
         if (!state_.wants_loaded(row.name) || slice_->visible != state_.wants_visible(row.name) ||
@@ -1010,10 +1030,11 @@ void Streaming::update_slice(std::vector<StreamingState::Action>& actions) {
     const auto index = load == actions.end() ? state_.size() : load->index;
     visits_.select(actions);
     if (!actions.empty() && actions.front().kind != Kind::kLoad) {
-        // Never allow private references to outlive their providers.
-        if (actions.front().kind == Kind::kUnload && slice_ && slice_->phase != Slice::Read)
-            cancel_slice();
-        return;
+        if (actions.front().kind != Kind::kUnload || !slice_) return;
+        // A hide overtook an in-flight load. The private import table can
+        // still borrow the departing package. Transfer it first so that the
+        // collector can clear those references before incoming actor startup.
+        slice_->pending_clear = actions.front().index;
     }
     actions.clear();
     if (!slice_) {
@@ -1048,7 +1069,7 @@ void Streaming::update_slice(std::vector<StreamingState::Action>& actions) {
                 return;
             }
             AsyncPackageLoader::Result read;
-            if (!job.started || !package_worker_->poll_bodies(name, units, read)) {
+            if (!package_worker_->poll_bodies(name, units, read)) {
                 if (units != slice_units_) log_slice("names", name, slice_units_ - units, start);
                 return;
             }
@@ -1204,55 +1225,118 @@ void Streaming::update_slice(std::vector<StreamingState::Action>& actions) {
         auto line = format("stream wait f%d %s display_ms=%.3f", frame_,
             name.c_str(), double(wall_us() - job.waiting) / 1000.);
         package_diagnostics_.push_back(line);
-        std::printf("%s\\n", line.c_str());
+        std::printf("%s\n", line.c_str());
     }
-    publish_slice();
+    if (!units) return;
+    publish_slice(units);
     visits_.consume();
 }
 
-void Streaming::publish_slice() {
+void Streaming::publish_slice(unsigned remaining) {
     auto& job = *slice_;
     const size_t index = job.index;
     const auto& row = state_.levels()[index];
     const auto& name = row.package;
     const auto start = wall_us();
     ScopedFlag commit(committing_);
-    transfer_slice();
-    auto& pre = preloaded_[row.name] = std::move(job.pre);
-    // Keep the existing fatal rollback path for exceptions after a linker
-    // change. Cancellation is only allowed before the first live edit.
-    tickets_.push_back({index, job.visible, nullptr});
-    auto after = wall_us();
-    log_slice("transfer", name, unsigned(pre.objects.size()), start);
-    world_.capture_level_actor_arrays(pre.objects, !retention_);
-    if (retention_) retention_->stage(lk_, *pre.package);
-    const ArrivalHooks::Levels levels{pre.package->name()};
-    try {
-        arrivals_.prepare(levels);
-        log_slice("collision", name, unsigned(pre.objects.size()), after);
-        after = wall_us();
+    // Publication means that the complete package is resident, as distinct
+    // from bIsVisible. No caller can observe an incomplete package table.
+    // Once published, finish integration before servicing any later removal.
+    unsigned used = 0;
+    auto debit = [&](unsigned count) {
+        remaining -= std::min(count, remaining);
+        used += count;
+    };
+    if (job.phase == Slice::Ready) {
+        transfer_slice();
+        auto& pre = preloaded_[row.name] = std::move(job.pre);
+        tickets_.push_back({index, job.visible, nullptr});
         if (!gate_->publish(job.gate)) throw std::runtime_error("lost display gate: " + name);
         resident_[index] = job.gate;
         objects_[row.name].level = pre.level;
         write_flags(index);
-        if (!adopt_preloaded(index)) throw std::logic_error("duplicate level adoption");
-        arrivals_.finish(levels);
-        log_slice("startup", name, unsigned(pre.actors.size()), after);
-        after = wall_us();
-        if (auto* k = world_.kismet()) {
-            ArrivalZone registration(ArrivalPhase::Kismet);
-            k->add_level_package(name, pre.objects);
+        world_.set_streamed_level_visible(pre.level, false);
+        debit(unsigned(pre.objects.size()));
+        log_slice("transfer", name, used, start);
+        job.next();
+    }
+    auto& pre = preloaded_.at(row.name);
+    const ArrivalHooks::Levels levels{pre.package->name()};
+    if (job.phase == Slice::Components && remaining) {
+        const auto after = wall_us();
+        const auto before = used;
+        // The cooked actor array includes empty slots. Keep it intact and
+        // process native component inputs in export order, in batches that
+        // contain no more than fifty actors.
+        std::vector<Object*> batch;
+        while (job.cursor < pre.objects.size() && remaining) {
+            unsigned actors = 0;
+            do {
+                auto* o = pre.objects[job.cursor++];
+                batch.push_back(o);
+                if (o && o->cls && o->is_a(world_.actor_class())) ++actors;
+            } while (job.cursor < pre.objects.size() && actors < 50 && batch.size() < 256 &&
+                     batch.size() < remaining);
+            world_.capture_level_actor_arrays(batch, !retention_);
+            debit(unsigned(batch.size()));
+            batch.clear();
         }
-        log_slice("kismet", name, unsigned(pre.objects.size()), after);
+        if (job.cursor == pre.objects.size()) {
+            if (retention_) retention_->stage(lk_, *pre.package);
+            job.next();
+        }
+        log_slice("components", name, used - before, after);
+    }
+    try {
+        if (job.phase == Slice::Collision && remaining) {
+            const auto after = wall_us();
+            arrivals_.prepare(levels);
+            log_slice("collision", name, unsigned(pre.objects.size()), after);
+            debit(unsigned(pre.objects.size()));
+            job.next();
+        }
+        if (job.phase == Slice::Startup && remaining) {
+            if (job.pending_clear < state_.size()) {
+                const auto& prior = state_.levels()[job.pending_clear];
+                if (prior.loaded && !prior.visible && !state_.wants_loaded(prior.name)) {
+                    std::string why;
+                    if (!preflight_unload(prior.package, why)) throw std::runtime_error(why);
+                    clear_member(job.pending_clear);
+                }
+                job.pending_clear = size_t(-1);
+            }
+            const auto after = wall_us();
+            // The two callback passes form one indivisible retail operation.
+            if (!adopt_preloaded(index)) throw std::logic_error("duplicate level adoption");
+            arrivals_.finish(levels);
+            log_slice("startup", name, unsigned(pre.actors.size()), after);
+            debit(unsigned(pre.actors.size()));
+            job.next();
+        }
+        if (job.phase == Slice::Visible && remaining) {
+            const auto after = wall_us();
+            if (auto* k = world_.kismet()) {
+                ArrivalZone registration(ArrivalPhase::Kismet);
+                k->add_level_package(name, pre.objects);
+            }
+            log_slice("kismet", name, unsigned(pre.objects.size()), after);
+            debit(unsigned(pre.objects.size()));
+        } else {
+            log_slice("integration", name, used, start);
+            return;
+        }
     } catch (...) {
         arrivals_.discard(levels);
         throw;
     }
-    state_.loaded(index, job.visible);
+    // A restore or release may supersede demand after table transfer.
+    // Finish the admitted graph without flashing a revoked level.
+    const bool visible = job.visible && state_.wants_loaded(row.name) && state_.wants_visible(row.name);
+    state_.loaded(index, visible);
     write_flags(index);
     ++stats_.loaded;
-    emit(frame_, index, true, job.visible);
-    log_slice("publication", name, unsigned(pre.objects.size()), start);
+    emit(frame_, index, true, visible);
+    log_slice("publication", name, used, start);
     release_arrivals();
     slice_.reset();
 }
@@ -1308,7 +1392,7 @@ bool Streaming::queue_asset_package(const std::string& name, std::function<void(
 }
 
 Streaming::~Streaming() {
-    if (slice_) cancel_slice();
+    if (slice_ && slice_->phase <= Slice::Ready) cancel_slice();
     for (auto& pair : resident_) gate_->release(pair.second);
     if (g_streaming == this) g_streaming = nullptr;
 }
@@ -1631,7 +1715,7 @@ std::vector<Streaming::Coverage> Streaming::coverage_at(const Vec3& point) const
 void Streaming::begin_checkpoint_restore(const std::vector<CheckpointLevelState>& rows,
                                           const Vec3& location,
                                           const std::vector<std::string>& loaded_order) {
-    if (slice_) cancel_slice();
+    if (slice_ && slice_->phase <= Slice::Ready) cancel_slice();
     if (!tickets_.empty()) cancelled_ = true;
     checkpoint_boot_ = true;
     checkpoint_loaded_order_ = loaded_order;
@@ -1646,6 +1730,20 @@ void Streaming::end_checkpoint_restore(const std::vector<CheckpointLevelState>& 
     for (const auto& row : requests) state_.checkpoint_request(row);
     checkpoint_boot_ = false;
     checkpoint_loaded_order_.clear();
+}
+
+void Streaming::settle_for_restore() {
+    if (!sliced()) return;
+    if (updating_) throw std::logic_error("restore from a streaming callback");
+    // Discard private work. Once resident, complete adoption through the
+    // normal drain so the restore can see and remove the entire package.
+    // Do not let the drain start siblings from the old script action.
+    for (const auto& row : state_.levels()) {
+        if (row.loaded) state_.request(row.name, row.visible);
+        else state_.release_request(row.name);
+    }
+    visits_ = {};
+    if (slice_) tick(0);
 }
 
 void Streaming::flush_checkpoint() {
@@ -1756,7 +1854,10 @@ void Streaming::tick(int frame) {
         aborted_ = true;
         if (slice_) {
             if (tickets_.empty()) cancel_slice();
-            else slice_.reset();
+            else {
+                if (!resident_.count(slice_->index)) gate_->cancel(slice_->gate);
+                slice_.reset();
+            }
         }
         ++stats_.failed;
         callback_requests_.clear();
@@ -1939,7 +2040,10 @@ void Streaming::commit_arrivals() {
 void Streaming::update_streaming(int frame) {
     frame_ = frame;
     // Keep requests queued by a completion for the next streaming tick.
-    if (slice_ && (frame == 0 || draining_ || checkpoint_boot_ || !pending_assets_.empty())) cancel_slice();
+    if (slice_ && (frame == 0 || draining_ || checkpoint_boot_ || !pending_assets_.empty())) {
+        if (slice_->phase <= Slice::Ready) cancel_slice();
+        else while (slice_) publish_slice(slice_units_);
+    }
     auto assets = std::move(pending_assets_);
     pending_assets_.clear();
     for (auto& pending : assets) pending.second(load_asset_package(pending.first));
@@ -1947,7 +2051,9 @@ void Streaming::update_streaming(int frame) {
     const auto work_begin = activation_work_;
     if (!checkpoint_boot_) apply_volume_coverage();
     std::vector<StreamingState::Action> actions;
-    if (!tickets_.empty() && !draining_) {
+    if (slice_) {
+        actions = state_.plan();
+    } else if (!tickets_.empty() && !draining_) {
         advance_arrivals(!deferred_);
     } else {
         // A flush finishes the older transaction before inspecting demand

@@ -13,10 +13,9 @@
 //     SeqAct_WaitForLevelsVisible are latent until every level they name is
 //     loaded (and visible, for bMakeVisibleAfterLoad), then fire their output.
 //
-// The host and the Vita load the package synchronously on the request frame
-// (Package::load_file, the same linker and tagged-property instantiation as the
-// startup packages); the divergence is logged. Unwanted levels leave the
-// world and are collected at the next pre-actor-tick streaming update.
+// By default loading and collection run at the pre-actor streaming update.
+// A nonzero work allowance enables private preparation and post-actor
+// descriptor visits for story sessions using stock multilevel actions.
 #pragma once
 
 #include <cstdint>
@@ -259,6 +258,9 @@ public:
     // Bind the display's chapter gate before the first live demand. A host
     // without scenery uses the same protocol with immediate display readiness.
     void set_display_gate(LevelStreamGate& gate) { gate_ = &gate; }
+    // Includes private reads, integration and hidden residents until clear.
+    // The display may have speculative requests in the same chapter gate.
+    bool owns_display_ticket(LevelStreamGate::Ticket ticket) const;
     void set_package_files(const std::map<std::string, std::string>& files);
     bool visit_stream_action(bool unload, bool ready);
     bool aborted() const { return aborted_; }
@@ -303,6 +305,8 @@ public:
     const std::vector<std::string>& checkpoint_startup_levels() const { return startup_levels_; }
     void end_checkpoint_restore(const std::vector<CheckpointLevelState>& requests);
     void flush_checkpoint();
+    // Discard the previous route's requests before computing a new restore set.
+    void settle_for_restore();
 
     // Volume coverage for one view point, without changing any state: which
     // streaming levels the LevelStreamingVolumes request loaded/visible there,
@@ -344,7 +348,7 @@ private:
     void cancel_slice();
     void update_slice(std::vector<StreamingState::Action>& actions);
     void transfer_slice();
-    void publish_slice();
+    void publish_slice(unsigned remaining);
     void log_slice(const char* step, const std::string& name, unsigned units, uint64_t start);
 
     uint64_t arrival_revision_ = 0;

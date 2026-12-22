@@ -1786,6 +1786,7 @@ bool Session::resume_checkpoint(const std::string& name, std::string& error) {
         error = "Unsupported story checkpoint levels";
         return false;
     }
+    streaming->settle_for_restore();
     Levels outgoing;
     for (const auto& level : chapter_->sublevels)
         if (!contains(expected, level) && streaming->level_loaded(level)) outgoing.push_back(level);

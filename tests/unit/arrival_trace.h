@@ -13,7 +13,8 @@ inline void trace_arrivals(const amr::sp01::Session& story) {
     }
     for (const auto& line : story.streaming->activation_report())
         if (!line.compare(0, 14, "arrival owner ") || !line.compare(0, 13, "stream visit ") ||
-            !line.compare(0, 13, "stream slice ")) std::puts(line.c_str());
+            !line.compare(0, 13, "stream slice ") || !line.compare(0, 14, "stream worker "))
+            std::puts(line.c_str());
 }
 
 inline void trace_action(amr::World& world, amr::Object* node, int pin) {
