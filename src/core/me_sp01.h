@@ -107,6 +107,7 @@ private:
     bool script_levels_fresh_ = false;
     void tutorial_action(Object* op, int input);
     void stream_changed(const StreamingEvent& change);
+    void levels_left();
     void publish_level(const std::string& name);
     void prepare_arrivals(const Levels& levels);
     void select_checkpoint(Object* start);

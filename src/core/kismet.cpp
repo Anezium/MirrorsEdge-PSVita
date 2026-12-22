@@ -6481,6 +6481,15 @@ void Kismet::print_summary() const {
 }
 
 
+void Kismet::visit_objects(const std::function<void(Object*)>& visit) const {
+    for (const auto& cue : subtitles_) visit(cue.source);
+    for (const auto& pending : delayed_inputs_) { visit(pending.source); visit(pending.target); }
+    visit(modal_.movie);
+    visit(modal_.action);
+    for (const auto& entry : gfx_closing_) visit(entry.first);
+    matinee_->visit_objects(visit);
+}
+
 void Kismet::remove_level(const std::unordered_set<Object*>& removed) {
     subtitles_.erase(std::remove_if(subtitles_.begin(), subtitles_.end(), [&](const Subtitle& cue) {
         return removed.count(cue.source);

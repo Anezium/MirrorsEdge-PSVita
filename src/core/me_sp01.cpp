@@ -1261,6 +1261,7 @@ void Session::prepare(const Levels& manifest, const std::string& root, Levels zo
     for (const auto& level : chapter_->sublevels)
         if (!streaming->state().find(level)) throw std::runtime_error("missing streaming level " + level);
     streaming->set_unload_groups(unload_groups());
+    streaming->set_unloaded_hook([this] { levels_left(); });
     matinee_cast_ = std::make_unique<MeMatineeCast>();
     for (const auto& level : levels)
         if (!matinee_cast_->prepare_level(w, level, why)) throw std::runtime_error(why);
@@ -1388,6 +1389,19 @@ void Session::stream_changed(const StreamingEvent& change) {
     if (scene.collision.level(name)) return;  // visibility change
     if (chapter_->id != "SP01a") throw std::logic_error("unprepared story arrival " + name);
     publish_level(name);
+}
+
+// The game already stands still for the collection of the levels that left.
+void Session::levels_left() {
+    auto& w = scene.world;
+    const auto start = activation_clock();
+    std::vector<Object*> used{input_.checkpoint_pawn()};
+    if (pt2_input_) used.push_back(pt2_input_->checkpoint_pawn());
+    const auto dead = w.collect_dead_actors(used);
+    streaming->record_publication("released f" + std::to_string(w.frame()) +
+        " dead_actors=" + std::to_string(dead.actors) + " objects=" + std::to_string(dead.objects) +
+        " held=" + std::to_string(dead.kept) + " cleared=" + std::to_string(dead.cleared) +
+        " actors_us=" + std::to_string(activation_clock() - start));
 }
 
 void Session::prepare_arrivals(const Levels& levels) {

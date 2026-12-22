@@ -234,6 +234,8 @@ public:
                   const Vec3* source, float volume = 1.0f, float pitch = 1.0f, bool ui = false,
                   bool ambient = false, AudioSubtitlePolicy subtitle = {});
     bool playing(uint32_t instance) const;
+    // Plays until somebody stops it.
+    bool endless(uint32_t instance) const;
     void stop(uint32_t instance);
     void fade(uint32_t instance, float duration, float target_volume);
     void fade_in(uint32_t instance, float duration, float target_volume);
@@ -492,6 +494,10 @@ public:
 
     void tick(float dt, bool paused = false);
     void remove_level(const std::unordered_set<Object*>& removed);
+    // Stops the sounds of these components that never end by themselves.
+    void stop_loops(const std::function<bool(Object*)>& component);
+    // What a sound that plays uses. It goes on after its actor is destroyed.
+    void visit_objects(const std::function<void(Object*)>& visit) const;
     void set_listener(const Vec3& position, float yaw, float pitch);
     void set_output_sink(AudioMixer::OutputSink sink, AudioMixer::OutputReserve reserve = {});
     // Game-thread notification; does not replace the mixer's finish callbacks.
@@ -538,7 +544,6 @@ public:
 
     // Read the chapter bank's ordered wave list for a direct start.
     bool preload_zone(unsigned zone);
-
     // The Engine.AudioDevice object Engine.Engine.GetAudioDevice hands out
     // while this runtime exists. The VM owns the object and the runtime is
     // released when its world is destroyed.
@@ -667,6 +672,8 @@ void register_audio_natives(Vm& vm, World& world);  // natives_audio.cpp
 // Returns true for native v536 sound markers, including silent/disabled keys.
 bool audio_anim_notify(World& world, Object* owner, Object* component, Object* notify, Object* node, int key = 0);
 void audio_remove_level(const World& world, const std::unordered_set<Object*>& removed);
+void audio_visit_objects(const World& world, const std::function<void(Object*)>& visit);
+void audio_stop_loops(const World& world, const std::function<bool(Object*)>& component);
 void audio_forget_native_objects(const std::unordered_set<Object*>& removed);
 void audio_poll_kismet();                           // natives_audio.cpp
 AudioRuntime* audio_instance();

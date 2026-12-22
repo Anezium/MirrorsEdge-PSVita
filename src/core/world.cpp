@@ -1831,6 +1831,7 @@ void n_FinishAnim(Vm& vm, Frame& f, Object* self, uint8_t*) {
     if (has_prop) w.set_object(self, "LatentSeqNode", seq);
     StateFrame& sf = vm.state_of(self);
     sf.latent_id = 385;  // EPOLL_FinishAnim (0x181)
+    if (!has_prop) sf.latent_objects = {seq, nullptr};
     sf.latent = [&w, self, has_prop, seq](float) {
         Object* cur = has_prop ? w.get_object(self, "LatentSeqNode") : seq;
         if (cur && !(cur->flags & RF_PendingKill) && w.get_bool(cur, "bPlaying"))

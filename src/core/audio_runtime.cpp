@@ -1646,6 +1646,12 @@ bool AudioMixer::playing(uint32_t instance) const {
     return it != instances_.end() && !it->second.finished;
 }
 
+bool AudioMixer::endless(uint32_t instance) const {
+    auto it = instances_.find(instance);
+    return it != instances_.end() && std::any_of(it->second.voices.begin(), it->second.voices.end(),
+        [](const Voice& v) { return !v.finished && !v.loops_left; });
+}
+
 float AudioMixer::instance_volume(uint32_t instance) const {
     auto it = instances_.find(instance);
     return it == instances_.end() ? 0.0f : it->second.volume;
@@ -3664,6 +3670,14 @@ void audio_remove_level(const World& world, const std::unordered_set<Object*>& r
     }
 }
 
+void audio_visit_objects(const World& world, const std::function<void(Object*)>& visit) {
+    if (g_audio && g_audio->owns_world(world)) g_audio->visit_objects(visit);
+}
+
+void audio_stop_loops(const World& world, const std::function<bool(Object*)>& component) {
+    if (g_audio && g_audio->owns_world(world)) g_audio->stop_loops(component);
+}
+
 void audio_shutdown_output() {
     if (g_audio) g_audio->shutdown_output();
 }
@@ -3798,6 +3812,22 @@ bool audio_read_wav(const std::string& path, std::vector<int16_t>* samples, int*
     return true;
 }
 
+
+void AudioRuntime::visit_objects(const std::function<void(Object*)>& visit) const {
+    for (const auto& [id, b] : bindings_)
+        for (auto* o : {b.cue, b.component, b.op, b.sound_action, b.owner}) if (o) visit(o);
+    // A looping ambient sound sleeps between two voices.
+    for (const auto& [component, state] : components_)
+        if (state.instance || state.ambient_pending || !state.cycles.empty()) visit(component);
+}
+
+void AudioRuntime::stop_loops(const std::function<bool(Object*)>& component) {
+    std::vector<Object*> stop;
+    for (const auto& [object, state] : components_)
+        if ((state.ambient_pending || !state.cycles.empty() || mixer_.endless(state.instance)) && component(object))
+            stop.push_back(object);
+    for (auto* object : stop) component_stop(object);
+}
 
 void AudioRuntime::remove_level(const std::unordered_set<Object*>& removed) {
     ranged_ambients_.erase(std::remove_if(ranged_ambients_.begin(), ranged_ambients_.end(),

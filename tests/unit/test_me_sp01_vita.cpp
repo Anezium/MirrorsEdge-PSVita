@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <sstream>
 #include <map>
+#include <set>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -3341,6 +3342,41 @@ void die_once(Sp01VitaSession& session) {
     for (int tick = 0; tick < 5; ++tick) idle_tick(session, tick);
 }
 
+// What script made and still holds, and the actors that are alive.
+struct ScriptObjects {
+    size_t objects = 0, bytes = 0, actors = 0;
+    std::map<std::string, int> classes;
+    ScriptObjects(World& w, Vm& vm) : actors(w.actors().size()) {
+        vm.for_each_created([&](Object& o) {
+            ++objects;
+            bytes += sizeof o + size_t(o.props_size);
+            ++classes[o.cls->path()];
+        });
+    }
+    void print(const std::string& where) const {
+        std::printf("    %s: %zu actors, %zu script objects, %zu bytes\n", where.c_str(), actors, objects, bytes);
+    }
+};
+
+// The original keeps a few small actors that nobody destroys: the emitter for
+// slides of each pawn that ended, the AI teams of each start, and components
+// that script made in the persistent level. Everything else must stay flat; a
+// fight differs a little from one life to the next.
+void check_flat(const ScriptObjects& first, const ScriptObjects& last, size_t bytes) {
+    static const std::set<std::string> kept = {
+        "TdGame.TdEmitter", "Engine.ParticleSystemComponent", "Engine.SpriteComponent", "Engine.ArrowComponent",
+        "TdGame.AITeam", "TdGame.TdParticleSystemComponent"};
+    for (const auto& [name, count] : last.classes) {
+        const auto it = first.classes.find(name);
+        const int before = it == first.classes.end() ? 0 : it->second;
+        if (count <= before) continue;
+        std::printf("      %s: %d, then %d\n", name.c_str(), before, count);
+        if (!kept.count(name)) CHECK(count <= before + before / 20 + 1);
+    }
+    CHECK(last.actors <= first.actors + first.actors / 50);
+    CHECK(last.bytes <= first.bytes + bytes);
+}
+
 }  // namespace
 
 // What script makes for an actor of a level leaves with that level, without a
@@ -3373,6 +3409,108 @@ TEST(me_flight_spawned_actors_leave_with_their_level) {
     for (const auto& name : made) CHECK(!script_made(session, name));
     CHECK(w.is_live(global) && !w.get_object(global, "Instigator"));
     CHECK(w.is_live(info));
+    check_no_script_gap(w);
+}
+
+// A destroyed actor goes at the next collection of a level: its references
+// are None in a property, an array and a delegate. A part that something
+// alive still uses keeps it.
+TEST(me_flight_destroyed_actors_go_with_the_next_level) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!stage) return;
+    if (!data) throw std::runtime_error("ME_FLIGHT_STAGE requires ME_SP01_DATA");
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Office");
+    auto& w = session.story().scene.world;
+    auto& vm = *session.runtime().vm;
+    const auto team = [&] { return spawn_actor(w, "Engine.TeamInfo"); };
+    Object *live = team(), *ended = team(), *used = team(), *user = team();
+    // An object of the first class that has such a property.
+    const auto holder = [&](PropKind kind) -> uint8_t* {
+        const auto* actor = w.linker().find_class("Engine.Actor");
+        for (Object* o : w.linker().objects()) {
+            if (!o || o->kind != ObjKind::Class || o->is_a(actor)) continue;
+            auto* c = static_cast<Class*>(o);
+            for (auto* p : c->all_props)
+                if (p->pk == kind && (kind != PropKind::Array || (prop_inner(p) && prop_inner(p)->pk == PropKind::Object)))
+                    return vm.new_object(c, live, Name{})->props + p->offset;
+        }
+        throw std::runtime_error("no class with such a property");
+    };
+    w.set_object(live, "Instigator", ended);
+    auto& list = *reinterpret_cast<ScriptArray*>(holder(PropKind::Array));
+    array_resize(list, 2, sizeof(Object*));
+    auto** items = static_cast<Object**>(list.data);
+    items[0] = ended;
+    items[1] = live;
+    auto& callback = *reinterpret_cast<ScriptDelegate*>(holder(PropKind::Delegate));
+    callback = {ended, names().make("Reset")};
+    Object* part = vm.new_object(used->cls, used, Name{});
+    w.set_object(user, "Instigator", part);
+    CHECK(w.destroy(ended) && w.destroy(used));
+    for (int tick = 0; tick < 5; ++tick) idle_tick(session, tick);
+    const Name gone = ended->name, held = used->name;
+    CHECK(script_made(session, gone) && script_made(session, held));
+    CHECK(w.get_object(live, "Instigator") == ended && items[0] == ended && callback.object == ended);
+
+    die_once(session);
+    CHECK(!script_made(session, gone));
+    CHECK(!w.get_object(live, "Instigator"));
+    CHECK(list.num == 2 && !items[0] && items[1] == live);
+    CHECK(!callback.object && callback.function == Name{});
+    CHECK(script_made(session, held) && w.get_object(user, "Instigator") == part && part->outer == used);
+    w.set_object(user, "Instigator", nullptr);
+    die_once(session);
+    CHECK(!script_made(session, held) && w.is_live(live) && w.is_live(user));
+    check_no_script_gap(w);
+}
+
+// The levels with scripts load again after each death. The pawn that died,
+// the policemen, and the emitters and timers of these levels must go.
+TEST(me_flight_ten_deaths_keep_nothing) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!stage) return;
+    if (!data) throw std::runtime_error("ME_FLIGHT_STAGE requires ME_SP01_DATA");
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Office");
+    auto& w = session.story().scene.world;
+    std::vector<ScriptObjects> after;
+    for (int death = 0; death < 10; ++death) {
+        for (int tick = 0; tick < 90; ++tick) idle_tick(session, tick);
+        CHECK(session.story().reload_last_checkpoint());
+        for (int tick = 0; tick < 30; ++tick) idle_tick(session, tick);
+        after.emplace_back(w, *session.runtime().vm);
+        after.back().print("death " + std::to_string(death + 1));
+    }
+    // A dead pawn is 0.2 MB and one more loop of wind.
+    check_flat(after[1], after.back(), 8 * 4096);
+    check_no_script_gap(w);
+}
+
+// The same zones again, in one session, end at the same size.
+TEST(me_flight_three_passes_keep_nothing) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!stage) return;
+    if (!data) throw std::runtime_error("ME_FLIGHT_STAGE requires ME_SP01_DATA");
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "after_intro_flight");
+    auto& w = session.story().scene.world;
+    std::vector<ScriptObjects> after;
+    for (int pass = 0; pass < 3; ++pass) {
+        for (const auto& point : campaign::chapter_for_id("SP01b")->checkpoints) {
+            if (point.name == "ChaseFlyby") continue;
+            std::string why;
+            if (!session.resume_checkpoint(point.name, why)) throw std::runtime_error(point.name + ": " + why);
+            take_zone_swap(session, point.name);
+            for (int tick = 0; tick < 30; ++tick) idle_tick(session, tick);
+        }
+        after.emplace_back(w, *session.runtime().vm);
+        after.back().print("pass " + std::to_string(pass + 1));
+    }
+    check_flat(after[1], after[2], 128 * 1024);
     check_no_script_gap(w);
 }
 
