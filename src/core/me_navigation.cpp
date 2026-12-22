@@ -223,8 +223,11 @@ bool can_walk_to(World& w, Object* controller, Object* pawn, Vec3 goal) {
     if (size.x <= 0.f || size.z <= 0.f || step <= 0.f) return false;
     Vec3 pos = w.get_vec(pawn, "Location");
     SweepHit hit;
+    // No script or motion between these probes. A later call gets a new batch.
+    const uint64_t batch = me_path_slow ? 0 : collision_world()->next_sweep_batch();
     auto sweep = [&](Vec3 to) {
-        const bool blocked = me_trace::movement_hit(w, pawn, pos, to, size, 0x1020de, hit);
+        const bool blocked = me_trace::movement_hit(w, pawn, pos, to, size, 0x1020de, hit, false, false,
+                                                    SweepContact::Any, batch);
         pos = blocked ? hit.location : to;
         return blocked;
     };

@@ -1122,6 +1122,7 @@ TEST(me_sp01_bot_directed_routes_and_usage) {
         };
         w.set_vec(pawn, "Velocity", {});
         w.set_object(bot, "PathLimits", nullptr);
+        // Compare every write for successful, failed and trivial searches.
         for (auto r : routes) {
             auto* start = pt2(w, r.start);
             auto* goal = pt2(w, r.end);
@@ -1129,8 +1130,18 @@ TEST(me_sp01_bot_directed_routes_and_usage) {
             w.set_vec(pawn, "Location", from);
             me_set_bot_anchor(w, pawn, start);
             w.set_object(bot, "MoveGoal", goal);
+            auto* transient = w.prop_of(start, "TransientCost");
+            CHECK(transient && transient->pk == PropKind::Int);
+            int32_t extra = 27;
+            if (r.start == 7717 && r.end == 7845)
+                std::memcpy(start->props + transient->offset, &extra, sizeof extra);
             auto* first = start == goal ? bot_query<Object*>(w, bot, "FindPathTo", from) :
                                           bot_query<Object*>(w, bot, "FindPathToward", goal);
+            if (r.start == 7717 && r.end == 7845) {
+                CHECK_EQ(read_int_prop(w, start, "TransientCost"), 0);
+                CHECK_EQ(read_int_prop(w, start, "Cost"), read_int_prop(w, start, "ExtraCost") +
+                         read_int_prop(w, start, "FearCost") + extra);
+            }
             auto cache = apt::property(bot, "RouteCache");
             std::printf("    route %d->%d first=%d hops=%d weight=%.0f radius=%.0f\n",
                         r.start, r.end, first ? first->export_index + 1 : 0, cache.array().num,

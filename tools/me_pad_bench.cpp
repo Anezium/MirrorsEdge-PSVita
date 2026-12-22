@@ -1,6 +1,7 @@
 // Host replay of the Vita game, snapshot and two retained skin slots.
 // Compare CSV state columns across builds. Optional prefix writes raw draw rows
 // and the runtime trace for byte comparison, outside the timed regions.
+#include "core/me_navigation.h"
 #include "core/actor_collision.h"
 #include "core/player.h"
 #include "core/script_profile.h"
@@ -165,6 +166,7 @@ int main(int argc, char** argv) {
     if (report && !out) return fail("script profile");
     script_profile::Session scripts(out.get());
     perf::exclusive_on = bool(out);
+    me_path_slow = std::getenv("ME_PATH_SLOW");
     const bool copy = std::getenv("ME_SKIN_COPY");
     if (std::getenv("ME_TICK_ALL")) world.filter_static_ticks(false);
     if (std::getenv("ME_PROP_FULL")) ch.cache_prop_bounds(false);

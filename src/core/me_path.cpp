@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <cstdlib>
 #include <queue>
 #include <stdexcept>
 
@@ -105,6 +106,70 @@ void td_reach_spec(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     if (result) put_object(result, reach_spec(self, to));
 }
 
+// Only the property addresses live for the duration of a search. Bind each
+// field on first use to preserve name interning order, even on sparse classes.
+struct PathFields {
+    enum Field {
+        Next, Previous, NextOrdered, PrevOrdered, Visited, EndPoint, TransientEnd, Weight,
+        Extra, Transient, Fear, Cost, Radius, Height, Landing, Flags, Distance, Turn,
+        HeightDiff, Jump, Switch, Count
+    };
+    struct Row {
+        Class* type;
+        Property* props[Count]{};
+        unsigned bound = 0;
+    };
+    World& w;
+    bool slow;
+    std::vector<Row> rows;
+
+    Property* prop(Object* o, Field id, const char* name) {
+        if (slow || !o || !o->cls) return w.prop_of(o, name);
+        auto it = std::find_if(rows.begin(), rows.end(), [&](const Row& row) { return row.type == o->cls; });
+        if (it == rows.end()) {
+            rows.push_back({o->cls});
+            it = rows.end() - 1;
+        }
+        if (!(it->bound & (1u << id))) {
+            it->props[id] = w.prop_of(o, name);
+            it->bound |= 1u << id;
+        }
+        return it->props[id];
+    }
+    int number(Object* o, Field id, const char* name) {
+        if (slow) return integer(w, o, name);
+        auto* p = prop(o, id, name);
+        int32_t value = 0;
+        if (p && p->pk == PropKind::Int && o->props) std::memcpy(&value, o->props + p->offset, sizeof value);
+        return value;
+    }
+    void store(Object* o, Field id, const char* name, int32_t value) {
+        if (slow) return set_int(w, o, name, value);
+        auto* p = prop(o, id, name);
+        if (p && p->pk == PropKind::Int && o->props) std::memcpy(o->props + p->offset, &value, sizeof value);
+    }
+    bool flag(Object* o, Field id, const char* name) {
+        if (slow) return w.get_bool(o, name);
+        auto* p = prop(o, id, name);
+        return p && p->pk == PropKind::Bool && o->props && bool_get(p, o->props + p->offset);
+    }
+    Object* link(Object* o, Field id, const char* name) {
+        if (slow) return w.get_object(o, name);
+        auto* p = prop(o, id, name);
+        Object* value = nullptr;
+        if (p && (p->pk == PropKind::Object || p->pk == PropKind::Component) && o->props)
+            std::memcpy(&value, o->props + p->offset, sizeof value);
+        return value;
+    }
+    // Only navigation links. Base and CollisionComponent require notifications.
+    void set_link(Object* o, Field id, const char* name, Object* value) {
+        if (slow) return w.set_object(o, name, value);
+        auto* p = prop(o, id, name);
+        if (p && (p->pk == PropKind::Object || p->pk == PropKind::Component) && o->props)
+            std::memcpy(o->props + p->offset, &value, sizeof value);
+    }
+};
+
 // TdReachSpec::CostFor (0123CFF0). The radius, flags and current limits
 // apply to the querying pawn. Extra and transient costs belong to the node.
 struct Travel {
@@ -115,6 +180,7 @@ struct Travel {
     int capabilities;
     bool safer;
     apt::Value old_path;
+    mutable PathFields fields{w, true, {}};
 
     Travel(World& world, Object* who, Object* p, Object* start, Object* target, Vec3 finish)
         : w(world), bot(who), pawn(p), anchor(start), goal(target), limits(w.get_object(bot, "PathLimits")),
@@ -133,11 +199,11 @@ struct Travel {
 
     int cost(Object* spec, Object* prev, Object* from, Object* to) const {
         if (!spec || !to || !w.is_live(to) || apt::is_a(spec, "ProscribedReachSpec") ||
-            integer(w, spec, "CollisionRadius") < int(size.x) || integer(w, spec, "CollisionHeight") < int(size.z) ||
-            integer(w, spec, "MaxLandingVelocity") > fall_speed ||
+            fields.number(spec, PathFields::Radius, "CollisionRadius") < int(size.x) || fields.number(spec, PathFields::Height, "CollisionHeight") < int(size.z) ||
+            fields.number(spec, PathFields::Landing, "MaxLandingVelocity") > fall_speed ||
             w.get_bool(to, "bBlocked") || (to != goal && apt::is_a(to, "CoverSlotMarker")))
             return kBlocked;
-        const int flags = integer(w, spec, "reachFlags");
+        const int flags = fields.number(spec, PathFields::Flags, "reachFlags");
         if (flags & ~capabilities) return kBlocked;
         const auto end = w.get_vec(to, "Location");
         if (limits && !me_inside_path_limits(w, limits, end)) return kBlocked;
@@ -145,17 +211,17 @@ struct Travel {
             for (int i = 0, n = old_path.array().num; i < n; ++i)
                 if (old_path.element(i).object() == spec) return 1;
         }
-        int64_t total = int64_t(integer(w, spec, "Distance")) + integer(w, to, "Cost");
+        int64_t total = int64_t(fields.number(spec, PathFields::Distance, "Distance")) + fields.number(to, PathFields::Cost, "Cost");
         if (apt::is_a(to, "TdMoveNode")) total += integer(w, to, "SpecialMoveCost");
         const auto at = w.get_vec(from, "Location");
         const auto dir = direction(at, end);
         if (prev) {
             const auto prior = direction(w.get_vec(prev, "Location"), at);
             const float dot = std::clamp(dir.x*prior.x + dir.y*prior.y, 0.f, 1.f);
-            total += int(integer(w, spec, "CostFor90DegTurn") * (1.f - dot*dot));
+            total += int(fields.number(spec, PathFields::Turn, "CostFor90DegTurn") * (1.f - dot*dot));
         }
-        if (end.z - origin.z > 200.f) total += integer(w, spec, "CostForHeightDiff");
-        if (flags & 8) total += integer(w, spec, "CostForJumpSpecs");
+        if (end.z - origin.z > 200.f) total += fields.number(spec, PathFields::HeightDiff, "CostForHeightDiff");
+        if (flags & 8) total += fields.number(spec, PathFields::Jump, "CostForJumpSpecs");
         if (!safer && from == anchor && w.get_float(bot, "EnemyDistance") > 800.f) {
             const auto v = w.get_vec(pawn, "Velocity");
             const float walk = w.get_float(pawn, "AnimationWalkSpeed") + 5.f;
@@ -163,7 +229,7 @@ struct Travel {
                 float front[3];
                 rot_to_vector(0, w.get_rot(pawn, "Rotation").yaw, front);
                 if (dir.x*front[0] + dir.y*front[1] < .8f)
-                    total += integer(w, spec, "CostForDirectionSwitch");
+                    total += fields.number(spec, PathFields::Switch, "CostForDirectionSwitch");
             }
         }
         if (!safer && w.get_bool(bot, "bAvoidPopulatedPaths") && w.get_object(bot, "Enemy")) {
@@ -314,60 +380,94 @@ Object* find_path(World& w, Object* bot, Object* actor, Vec3 finish, int max_len
     if ((a & mask) != (b & mask) && a != -1 && b != -1) return nullptr;
     if (max_length <= 0 || max_length > kBlocked) max_length = kBlocked;
     const Travel travel(w, bot, pawn, start, actor, finish);
-    bool have_start = false, have_end = false;
-    for (auto* p = w.get_object(w.world_info(), "NavigationPointList"); p;
-         p = w.get_object(p, "nextNavigationPoint")) {
-        have_start |= p == start;
-        have_end |= p == end;
-        w.set_object(p, "previousPath", nullptr);
-        w.set_object(p, "nextOrdered", nullptr);
-        w.set_object(p, "prevOrdered", nullptr);
-        w.set_bool(p, "bAlreadyVisited", false);
-        w.set_bool(p, "bEndPoint", p == end || w.get_bool(p, "bTransientEndPoint"));
-        w.set_bool(p, "bTransientEndPoint", false);
-        set_int(w, p, "visitedWeight", kBlocked);
-        const auto cost = int64_t(integer(w, p, "ExtraCost")) + integer(w, p, "TransientCost") +
-                          integer(w, p, "FearCost");
-        set_int(w, p, "Cost", int(std::clamp<int64_t>(cost, -kBlocked, kBlocked)));
-        set_int(w, p, "TransientCost", 0);
-    }
-    if (!have_start || !have_end) return nullptr;
-    std::priority_queue<Pending> open;
-    int ordinal = 0;
-    set_int(w, start, "visitedWeight", 0);
-    open.push({0, ordinal++, start});
-    Object* best = nullptr;
-    float closest = distance(w.get_vec(start, "Location"), finish);
-    while (!open.empty()) {
-        const auto next = open.top();
-        open.pop();
-        auto* from = next.node;
-        if (w.get_bool(from, "bAlreadyVisited")) continue;
-        w.set_bool(from, "bAlreadyVisited", true);
-        if (w.get_bool(from, "bEndPoint")) {
-            best = from;
-            break;
+    auto search = [&](bool slow, auto remember) -> Object* {
+        auto& fields = travel.fields;
+        fields.slow = slow;
+        bool have_start = false, have_end = false;
+        for (auto* p = w.get_object(w.world_info(), "NavigationPointList"); p;
+             p = fields.link(p, PathFields::Next, "nextNavigationPoint")) {
+            remember(p);
+            have_start |= p == start;
+            have_end |= p == end;
+            fields.set_link(p, PathFields::Previous, "previousPath", nullptr);
+            fields.set_link(p, PathFields::NextOrdered, "nextOrdered", nullptr);
+            fields.set_link(p, PathFields::PrevOrdered, "prevOrdered", nullptr);
+            w.set_bool(p, "bAlreadyVisited", false);
+            w.set_bool(p, "bEndPoint", p == end || fields.flag(p, PathFields::TransientEnd, "bTransientEndPoint"));
+            w.set_bool(p, "bTransientEndPoint", false);
+            fields.store(p, PathFields::Weight, "visitedWeight", kBlocked);
+            const auto cost = int64_t(fields.number(p, PathFields::Extra, "ExtraCost")) + fields.number(p, PathFields::Transient, "TransientCost") +
+                              fields.number(p, PathFields::Fear, "FearCost");
+            fields.store(p, PathFields::Cost, "Cost", int(std::clamp<int64_t>(cost, -kBlocked, kBlocked)));
+            fields.store(p, PathFields::Transient, "TransientCost", 0);
         }
-        if (partial) {
-            const auto d = distance(w.get_vec(from, "Location"), finish);
-            if (d < closest) {
-                closest = d;
+        if (!have_start || !have_end) return nullptr;
+        std::priority_queue<Pending> open;
+        int ordinal = 0;
+        fields.store(start, PathFields::Weight, "visitedWeight", 0);
+        open.push({0, ordinal++, start});
+        Object* best = nullptr;
+        float closest = distance(w.get_vec(start, "Location"), finish);
+        while (!open.empty()) {
+            const auto next = open.top();
+            open.pop();
+            auto* from = next.node;
+            if (fields.flag(from, PathFields::Visited, "bAlreadyVisited")) continue;
+            remember(from);
+            w.set_bool(from, "bAlreadyVisited", true);
+            if (fields.flag(from, PathFields::EndPoint, "bEndPoint")) {
                 best = from;
+                break;
+            }
+            if (partial) {
+                const auto d = distance(w.get_vec(from, "Location"), finish);
+                if (d < closest) {
+                    closest = d;
+                    best = from;
+                }
+            }
+            auto* prev = fields.link(from, PathFields::Previous, "previousPath");
+            const auto links = apt::property(from, "PathList");
+            for (int i = 0, n = links.array().num; i < n; ++i) {
+                auto* spec = links.element(i).object();
+                auto* to = endpoint(spec);
+                if (!to || fields.flag(to, PathFields::Visited, "bAlreadyVisited")) continue;
+                const int weight = next.weight + travel.cost(spec, prev, from, to);
+                if (weight > max_length || weight >= fields.number(to, PathFields::Weight, "visitedWeight")) continue;
+                remember(to);
+                fields.store(to, PathFields::Weight, "visitedWeight", weight);
+                fields.set_link(to, PathFields::Previous, "previousPath", from);
+                open.push({weight, ordinal++, to});
             }
         }
-        auto* prev = w.get_object(from, "previousPath");
-        const auto links = apt::property(from, "PathList");
-        for (int i = 0, n = links.array().num; i < n; ++i) {
-            auto* spec = links.element(i).object();
-            auto* to = endpoint(spec);
-            if (!to || w.get_bool(to, "bAlreadyVisited")) continue;
-            const int weight = next.weight + travel.cost(spec, prev, from, to);
-            if (weight > max_length || weight >= integer(w, to, "visitedWeight")) continue;
-            set_int(w, to, "visitedWeight", weight);
-            w.set_object(to, "previousPath", from);
-            open.push({weight, ordinal++, to});
+        return best;
+    };
+    Object* best = nullptr;
+#ifndef __vita__
+    static const bool check = std::getenv("ME_CHECK_PATH");
+    if (check && !me_path_slow) {
+        // Only scalar node fields change in the search. Save even endpoints
+        // reached by a link outside the world's navigation list.
+        struct Copy { std::vector<uint8_t> before, after; };
+        std::unordered_map<Object*, Copy> copies;
+        auto* expected = search(true, [&](Object* o) {
+            if (o->props && copies.try_emplace(o).second)
+                copies[o].before.assign(o->props, o->props + o->props_size);
+        });
+        for (auto& [o, copy] : copies) {
+            copy.after.assign(o->props, o->props + o->props_size);
+            std::memcpy(o->props, copy.before.data(), copy.before.size());
         }
-    }
+        best = search(false, [&](Object* o) {
+            if (o->props && !copies.count(o)) throw VmError{"unexpected path write"};
+        });
+        if (best != expected) throw VmError{"path result mismatch"};
+        for (auto& [o, copy] : copies)
+            if (std::memcmp(o->props, copy.after.data(), copy.after.size()))
+                throw VmError{"path node mismatch: " + o->path()};
+    } else
+#endif
+        best = search(me_path_slow, [](Object*) {});
     if (!best) return nullptr;
     int count = 0;
     for (auto* p = best; p != start; ++count) {

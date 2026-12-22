@@ -57,11 +57,12 @@ inline void component_contact(SweepHit& hit, Vec3 start, Vec3 end, Vec3 extent) 
 
 inline bool movement_hit(World& w, Object* pawn, Vec3 start, Vec3 end, Vec3 extent,
                          uint32_t flags, SweepHit& hit, bool simple_box = false, bool component_time = false,
-                         SweepContact contact = SweepContact::Any) {
+                         SweepContact contact = SweepContact::Any, uint64_t batch = 0) {
     ActorLineTrace policy{pawn, ActorTraceTargets::Blocking};
     policy.flags = flags;
     policy.complex = (flags & 0x20000u) != 0;
     auto query = policy.geometry_query();
+    query.sweep_batch = batch;
     query.simple_box = simple_box && !(flags & 0x20100u);
     query.simple_line = component_time && !(flags & 0x20100u);
     query.material = true;
