@@ -278,6 +278,8 @@ private:
     void collect_objects(Object* seq);
     void init_sequence(Object* seq);
     void register_event(Object* ev);
+    // What holds the outermost sequence of a graph: a level, or a prefab.
+    Object* graph_owner(const Object* seq) const;
     Object* sequence_of(Object* obj) const;
     void fire_level_loaded(Object* seq, Object* wi, Object* game, bool beginning);
     void fire_chapter_loaded(Object* seq, Object* wi, Object* game);

@@ -3799,6 +3799,52 @@ TEST(me_flight_a_level_leaves_without_a_script_call) {
     for (Object* a : w.actors()) CHECK(!removed.count(a) && !removed.count(w.get_object(a, "Base")));
 }
 
+// AddToWorld (0x00b84e51) starts the GameSequences of the level. A prefab in
+// its package keeps its own graph as a template: only the copy that the level
+// holds for a placed prefab runs.
+TEST(me_flight_prefab_graphs_stay_templates) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!stage) return;
+    if (!data) throw std::runtime_error("ME_FLIGHT_STAGE requires ME_SP01_DATA");
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Office");
+    auto& w = session.story().scene.world;
+    const auto* sequence = w.linker().find_class("Engine.Sequence");
+    const auto* level = w.linker().find_class("Engine.Level");
+    const auto* prefab = w.linker().find_class("Engine.Prefab");
+    const auto* loaded = w.linker().find_class("Engine.SeqEvent_LevelLoaded");
+    const auto owner = [&](const Object* o) {
+        while (o && (o->is_a(sequence) || o->is_a(loaded))) o = o->outer;
+        return o;
+    };
+    const auto triggers = [](Object* o) { return apt::property(o, "TriggerCount").as<int32_t>(PropKind::Int); };
+    const auto& running = w.kismet()->sequences();
+    const std::set<Object*> started(running.begin(), running.end());
+    size_t templates = 0, events = 0, roots = 0, fired = 0, copies = 0;
+    for (Object* o : w.linker().objects()) {
+        if (!o || o->kind != ObjKind::Object || !o->package || !o->props) continue;
+        const Object* top = o->is_a(sequence) || o->is_a(loaded) ? owner(o) : nullptr;
+        if (!top) continue;
+        const bool graph = o->is_a(sequence);
+        if (top->is_a(prefab)) {
+            templates += graph;
+            events += !graph;
+            if (graph) CHECK(!started.count(o));
+            else CHECK_EQ(triggers(o), 0);
+        } else if (top->is_a(level) && session.story().streaming->level_loaded(o->package->name())) {
+            // Each level that is there runs its graph, with those of its prefabs.
+            roots += graph && o->outer == top;
+            copies += graph && o->outer != top;
+            fired += !graph && triggers(o) > 0;
+            if (graph) CHECK(started.count(o));
+        }
+    }
+    std::printf("    %zu graphs and %zu level loaded events in prefabs; levels: %zu graphs, %zu nested, %zu events fired\n",
+                templates, events, roots, copies, fired);
+    CHECK(templates && events && roots && copies && fired);
+}
+
 // A destroyed actor goes at the next collection of a level: its references
 // are None in a property, an array and a delegate. A part that something
 // alive still uses keeps it.

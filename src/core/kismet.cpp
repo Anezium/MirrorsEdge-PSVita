@@ -804,19 +804,21 @@ void Kismet::discover(const std::vector<std::string>& packages) {
         if (!pkgs.count(o->package->name())) continue;
         if (!o->is_a(seq_class_)) continue;
         if (o->flags & (RF_ClassDefaultObject | RF_ArchetypeObject)) continue;
-        if (lk_.profile() == GameProfile::MirrorsEdge) {
-            // PC packages also export prefab graphs and UI sequence subclasses.
-            // Match start_level: only graphs owned by an adopted level run here.
-            auto* owner = o->outer;
-            while (owner && owner->is_a(seq_class_)) owner = owner->outer;
-            if (!world_.level_associated(owner)) continue;
-        }
+        // PC packages also export prefab graphs and UI sequence subclasses.
+        // Match start_level: only graphs owned by an adopted level run here.
+        if (lk_.profile() == GameProfile::MirrorsEdge && !world_.level_associated(graph_owner(o))) continue;
         sequences_.push_back(o);
     }
     for (Object* s : sequences_) collect_objects(s);
     for (Object* s : sequences_)
         if (!kobject(s, KParentSequence)) roots_.push_back(s);
     if (roots_.empty() && !sequences_.empty()) roots_.push_back(sequences_.front());
+}
+
+Object* Kismet::graph_owner(const Object* seq) const {
+    Object* owner = seq->outer;
+    while (owner && owner->is_a(seq_class_)) owner = owner->outer;
+    return owner;
 }
 
 Object* Kismet::sequence_of(Object* obj) const {
@@ -1122,11 +1124,19 @@ void Kismet::fire_level_loaded(Object* seq, Object* wi, Object* game, bool begin
 size_t Kismet::add_level_package(const std::string& package,
                                  const std::vector<Object*>& objects) {
     if (!initialized_ || !seq_class_) return 0;
+    // UWorld::AddToWorld (0x00b84e51) starts the GameSequences of the level and
+    // nothing else of its package. A prefab keeps its graph as a template; the
+    // level has a copy for each prefab that stands in it.
+    const Class* level = lk_.profile() == GameProfile::MirrorsEdge ? lk_.find_class("Engine.Level") : nullptr;
     std::vector<Object*> added;
     for (Object* o : objects) {
         if (!o || o->kind != ObjKind::Object || !o->props) continue;
         if (!o->is_a(seq_class_)) continue;
         if (o->flags & (RF_ClassDefaultObject | RF_ArchetypeObject)) continue;
+        if (level) {
+            const Object* owner = graph_owner(o);
+            if (!owner || owner->cls != level) continue;
+        }
         if (initialized_seq_[o]) continue;
         sequences_.push_back(o);
         added.push_back(o);
