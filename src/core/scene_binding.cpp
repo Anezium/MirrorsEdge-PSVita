@@ -156,9 +156,76 @@ std::vector<SceneBindingState> sync_scene_bindings(const std::vector<SceneBindin
 SceneBindingPlan::SceneBindingPlan(const std::vector<SceneBinding>& bindings)
     : bindings_(bindings), targets_(bindings.size()), states_(bindings.size()) {}
 
+bool SceneBindingPlan::Flag::get(const Object* o) const {
+    if (!mask) return false;
+    uint32_t bits;
+    std::memcpy(&bits, o->props + offset, sizeof bits);
+    return (bits & mask) != 0;
+}
+
+void SceneBindingPlan::Target::bind(Object* a, Object* c) {
+    mesh = -1;
+    valid = false;
+    level = size_t(-1);
+    if (!a->outer->package || !a->outer->package->summary().is_me() ||
+        !c->package || !c->package->summary().is_me() || !scene_binding_target(c)) return;
+    auto field = [&](const char* name) { return a->cls->find_prop(names().make(name)); };
+    auto vector_offset = [&](const char* name) {
+        auto* p = field(name);
+        return p && p->pk == PropKind::Struct && p->size() >= 12 ? p->offset : -1;
+    };
+    location = vector_offset("Location");
+    rotation = vector_offset("Rotation");
+    scale3d = vector_offset("DrawScale3D");
+    auto* ds = field("DrawScale");
+    if (location < 0 || rotation < 0 || scale3d < 0 || !ds || ds->pk != PropKind::Float) return;
+    scale = ds->offset;
+    auto bits = [](Property* p) {
+        return p && p->pk == PropKind::Bool ? Flag{p->offset, p->bool_mask} : Flag{};
+    };
+    hidden = bits(field("bHidden"));
+    deleted = bits(field("bDeleteMe"));
+    hidden_game = bits(c->cls->find_prop(names().make("HiddenGame")));
+    actor_class = a->cls->id;
+    component_class = c->cls->id;
+    mesh = field("StaticMeshComponent")->offset;
+}
+
+void SceneBindingPlan::Target::update(const SceneBinding& binding, Object* a, Object* c,
+                                      const StreamingState* stream, SceneBindingState& state) {
+    uint8_t live[40];
+    std::memcpy(live, a->props + location, 12);
+    std::memcpy(live + 12, a->props + rotation, 12);
+    std::memcpy(live + 24, a->props + scale, 4);
+    std::memcpy(live + 28, a->props + scale3d, 12);
+    if (!valid || std::memcmp(live, transform, sizeof live)) {
+        std::memcpy(transform, live, sizeof live);
+        float matrix[16];
+        actor_matrix(a, matrix);
+        state = {};
+        state.resolved = scene_binding_delta(binding.baked_actor, matrix, state.delta);
+        valid = true;
+    }
+    state.visible = state.resolved && !hidden.get(a) && !deleted.get(a) && !hidden_game.get(c);
+    if (!stream || !state.visible) return;
+    const auto& levels = stream->levels();
+    const auto& name = a->outer->package->name();
+    if (level >= levels.size() || levels[level].name != name) {
+        const auto* found = stream->find(name);
+        if (!found) {
+            state.visible = false;
+            return;
+        }
+        level = size_t(found - levels.data());
+    }
+    state.visible = levels[level].loaded && levels[level].visible;
+}
+
 const std::vector<SceneBindingState>& SceneBindingPlan::sync(World& w, const StreamingState* stream) {
     const auto& actors = w.actors();
     const uint64_t actor_rev = w.actor_list_revision();
+    const auto revision = w.linker().binding_revision();
+    const bool reuse = generation_ == w.generation() && revision_ == revision;
     for (size_t i = 0; i < bindings_.size(); ++i) {
         const auto& b = bindings_[i];
         auto& target = targets_[i];
@@ -167,9 +234,14 @@ const std::vector<SceneBindingState>& SceneBindingPlan::sync(World& w, const Str
             continue;
         }
         Object* a = target.slot < actors.size() ? actors[target.slot] : nullptr;
-        Object* c = mesh_component(a);
-        if (generation_ != w.generation() || !c || c->outer != a ||
-            !matches_path(c, target.component_path)) {
+        Object* c = nullptr;
+        if (reuse && target.mesh >= 0 && a && a->props && a->cls && a->cls->id == target.actor_class)
+            std::memcpy(&c, a->props + target.mesh, sizeof c);
+        if (reuse && target.mesh < 0) c = mesh_component(a);
+        if (!c || c->outer != a || !matches_path(c, target.component_path) ||
+            (target.mesh >= 0 && (!c->cls || c->cls->id != target.component_class ||
+                                 !a->outer || !a->outer->package))) {
+            target.mesh = -1;
             states_[i] = {};
             target.component_path.clear();
             a = resolve_actor(b, w, &target.slot);
@@ -182,10 +254,19 @@ const std::vector<SceneBindingState>& SceneBindingPlan::sync(World& w, const Str
             for (Object* o = c; o && target.component_path.size() < 64; o = o->outer)
                 target.component_path.push_back(o->name);
             target.miss_revision = ~uint64_t(0);
+            target.bind(a, c);
         }
-        states_[i] = binding_state(b, w, stream, a, c);
+        if (target.mesh < 0) {
+            states_[i] = binding_state(b, w, stream, a, c);
+        } else if (!w.is_live(a) || !c->props) {
+            target.valid = false;
+            states_[i] = {};
+        } else {
+            target.update(b, a, c, stream, states_[i]);
+        }
     }
     generation_ = w.generation();
+    revision_ = revision;
     return states_;
 }
 }

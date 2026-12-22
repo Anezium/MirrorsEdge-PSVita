@@ -11,6 +11,7 @@
 #include "vita/scene_file.h"
 
 #include <chrono>
+#include <cstring>
 #include <climits>
 #include <cstdio>
 #include <cstdlib>
@@ -92,9 +93,11 @@ int main(int argc, char** argv) {
     auto& world = session.story().scene.world;
     world.configure_touch_broadphase(TouchBroadphaseMode::On);
     if (!session.load_characters(error)) return fail("characters");
+    const bool check = std::getenv("ME_CHECK_BINDINGS") != nullptr;
+    std::vector<SceneBinding> bindings;
     SceneBindingPlan plan({});
     auto bind = [&](int zone) {
-        std::vector<SceneBinding> bindings;
+        bindings.clear();
         if (!load_scene_bindings(session.zone_scene_path(zone), &bindings, &error)) return false;
         plan = SceneBindingPlan(bindings);
         return zone == session.active_zone_index() || session.commit_zone_swap(zone, plan, error);
@@ -138,7 +141,21 @@ int main(int argc, char** argv) {
         const double start = us();
         if (!session.tick_pad(sample)) return fail("tick");
         const double tick = us();
-        const size_t movers = session.sync_bindings(plan).size();
+        const auto& states = session.sync_bindings(plan);
+        const size_t movers = states.size();
+        if (check) {
+            const auto reference = sync_scene_bindings(bindings, world, &session.story().streaming->state());
+            if (reference.size() != movers) return fail("binding count");
+            for (size_t i = 0; i < movers; ++i) {
+                const auto& a = states[i];
+                const auto& b = reference[i];
+                if (a.visible != b.visible || a.resolved != b.resolved ||
+                    std::memcmp(a.delta, b.delta, sizeof a.delta)) {
+                    std::fprintf(stderr, "binding mismatch frame=%d row=%zu\n", frame + 1, i);
+                    return 1;
+                }
+            }
+        }
         const double bound = us();
         if (!session.capture_characters(error)) return fail("capture");
         const double captured = us();
