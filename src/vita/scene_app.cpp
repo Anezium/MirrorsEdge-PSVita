@@ -308,11 +308,45 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                  phase, rc, mem.size_cdram, mem.size_phycont, mem.size_user, unsigned(SceneStorage::active_blocks()));
         return rc < 0 ? 0 : mem.size_cdram;
     };
-    auto publish_levels = [&](unsigned frame) {
+    struct StreamWork { unsigned frame, world, tick, stream; };
+    std::vector<StreamWork> stream_work;
+    struct Need { bool load = false, volume = false; uint64_t since = 0; };
+    std::vector<Need> needs;
+    std::string last_checkpoint;
+    auto publish_levels = [&](unsigned frame, uint64_t tick) {
         auto& session = *options.me_sp01;
         auto& resident = *renderer.resident();
         const int zone = session.target_zone_index();
         const int from = session.active_zone_index();
+        auto& story = session.story();
+        const auto& levels = story.streaming->state().levels();
+        const bool boot = needs.empty();
+        const auto& checkpoint = story.active_checkpoint();
+        const auto* reached = checkpoint == last_checkpoint ? nullptr : flight->checkpoint(checkpoint);
+        last_checkpoint = checkpoint;
+        needs.resize(levels.size());
+        for (size_t i = 0; i < levels.size(); ++i) {
+            const auto& l = levels[i];
+            auto& prev = needs[i];
+            const bool load = l.kismet_load || l.volume_load;
+            if (!boot && load != prev.load) renderer.begin_exchange(tick);
+            const bool entered = l.volume_visible && !prev.volume;
+            const bool required = reached && reached->zone < flight->zones.size() &&
+                std::find(flight->zones[reached->zone].begin(), flight->zones[reached->zone].end(),
+                          l.package) != flight->zones[reached->zone].end();
+            if (!boot && !prev.since && !l.visible && (entered || required)) {
+                prev.since = tick;
+                log_line(log, "stream_late frame=%u level=%s reason=%s", frame, l.package.c_str(),
+                         entered ? "volume" : checkpoint.c_str());
+            }
+            if (prev.since && (l.visible || (!load && !required && !l.pending))) {
+                log_line(log, "stream_wait frame=%u level=%s wait_ms=%.3f result=%s", frame,
+                         l.package.c_str(), (now_us()-prev.since)/1000., l.visible ? "ready" : "cancelled");
+                prev.since = 0;
+            }
+            prev.load = load;
+            prev.volume = l.volume_visible;
+        }
         const bool changed = display.sample(*flight, session, resident);
         if (!changed && !resident.completed()) return true;
         const auto start = now_us();
@@ -343,6 +377,11 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             log_line(log, "stream_publish frame=%u from=E%d to=E%d visible=%u wait_ms=%.3f",
                      frame, from, zone, unsigned(resident.visible().size()), (now_us()-start)/1000.);
             stream_memory("published");
+            const auto& pools = resident.pools();
+            log_line(log, "stream_usage frame=%u heap=%u vertex=%u index=%u texture=%u light=%u lod=%u",
+                     frame, unsigned(mallinfo().uordblks), unsigned(pools.used(levels::Vertex)),
+                     unsigned(pools.used(levels::Index)), unsigned(pools.used(levels::Texture)),
+                     unsigned(pools.used(levels::Light)), unsigned(pools.used(levels::Lod)));
         }
         return true;
     };
@@ -422,7 +461,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 log_line(log, "stream open failed: %s", renderer.error());
                 return 1;
             }
-            if (!publish_levels(1) ||
+            if (!publish_levels(1, now_us()) ||
                 !live_view_me(options, plan, renderer, camera, log, &sp01_last_resolved)) return 1;
             if (options.restore_started) log_line(log, "stream_restore_wait_ms=%.3f",
                                                   (now_us()-options.restore_started)/1000.);
@@ -592,7 +631,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         }
         if (last_cost) last_cost->interval = uint32_t(tick - last_cost->start);
         if (live_me) {
-            if (cost) previous_phases = phases;
+            if (cost || streamed) previous_phases = phases;
             if (frames) record_interval(wall_ms);
             if (replay_dt > 0.f) {
                 ++fixed_frames;
@@ -690,7 +729,14 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             // The game stands still here. The frame before this one gets its
             // GPU times later, so it stays for the next write.
             if (cost && paused && !was_paused && frames) save_probe(probe.count() - 2);
-            if (streamed && !done && !publish_levels(frames + 1)) return 1;
+            if (streamed && !done) {
+                auto& story = options.me_sp01->story();
+                const auto work = unsigned((phases.ns[perf::RootStreaming] - previous_phases.ns[perf::RootStreaming])/1000);
+                if (work >= 1000 || !story.streaming->arrivals_idle())
+                    stream_work.push_back({unsigned(frames+1), unsigned(story.scene.world.frame()),
+                                           unsigned(simulated-tick), work});
+                if (!publish_levels(frames + 1, tick)) return 1;
+            }
             if (!streamed && options.me_sp01_zone_swap && options.me_sp01) {
                 // Capture the Kismet request on the last rendered frame
                 // before streaming clears the first set of actors. Keep
@@ -1040,6 +1086,15 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     }
 #endif
     const double seconds = double(now_us() - start) / 1.0e6;
+#ifdef ME_VITA
+    if (streamed && log) {
+        for (const auto& w : stream_work)
+            log_line(log, "stream_tick frame=%u world=%u tick_us=%u streaming_us=%u",
+                     w.frame, w.world, w.tick, w.stream);
+        for (const auto& line : options.me_sp01->story().streaming->activation_report())
+            if (!line.compare(0, 7, "stream ") || !line.compare(0, 7, "unload ")) log(line.c_str());
+    }
+#endif
     std::sort(frame_ms.begin(), frame_ms.end());
     if (!frame_ms.empty()) {
         const double median = frame_ms[frame_ms.size() / 2];

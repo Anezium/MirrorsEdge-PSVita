@@ -234,6 +234,22 @@ bank and 58,298,368 user bytes, it needs 80,216,064 video bytes. These are first
 free span per bank. Use the actual before_pools counts and reject an over-budget pack. Check
 the newlib heap separately for private game arrivals. The package worker starts before the sample.
 
+### Joint trial telemetry
+
+The QA bundle contains the pack and the 8192-unit setting. Use zones.flag for the old
+renderer and synchronous loading, stream_sync.flag for synchronous arrivals with the pack,
+or gc_full.flag for the full collector. Each marker belongs at the data root. The optional
+automatic player reads flight.route there. Remove that route to drive manually.
+
+stream_zone starts on the first frame with a changed load request and ends on the display
+callback of the first frame of the new zone. It counts gaps strictly over 50 and 100 ms.
+A late checkpoint or entry into a visibility volume opens stream_late for each missing
+level. stream_wait measures until game visibility or cancellation, which can precede
+presentation. These events do not detect an unmarked physical boundary. stream_usage reports
+claimed pool bytes and heap use. At exit stream_tick lists busy ticks with the world frame,
+whole simulation time and streaming time. Match them to stream slice rows for the records
+processed per phase. A phase nested in a larger timer must not be added again.
+
 Compare the same route from Start through Plaza, then Continue backwards during a read. Record
 stream_memory before pools and after each publication, stream_pool rounded bytes, stream_chunk
 placement, stream_publish wait_ms and stream_restore_wait_ms. Each stream_shown reports the

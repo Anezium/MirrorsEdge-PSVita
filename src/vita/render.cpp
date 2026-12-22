@@ -1827,6 +1827,7 @@ bool Renderer::begin_levels(const SceneLodOptions& options, const std::string& t
 }
 
 void Renderer::mark_publication(int from, int to) {
+    zone_timings_.publish(frame_index_ + 1, from, to, sceKernelGetProcessTimeWide());
     publications_.push_back({frame_index_ + 1, from, to});
 }
 
@@ -2578,6 +2579,15 @@ void Renderer::collect_presents() {
                 longest_frame_ = sample.frame;
             }
             previous_flip_ = sample.flip_us;
+            ZoneTimings::Window w;
+            if (zone_timings_.shown(sample.frame, sample.flip_us, w) && log_) {
+                char line[256];
+                std::snprintf(line, sizeof line, "stream_zone from=E%d to=E%d request=%u shown=%u "
+                              "request_to_shown_ms=%.3f longest_frame=%u longest_ms=%.3f over50=%u over100=%u",
+                              w.from, w.to, w.first, sample.frame, (sample.flip_us-w.request)/1000.,
+                              w.worst, w.longest/1000., w.slow50, w.slow100);
+                log_(line);
+            }
             if (publication_cursor_ < publications_.size() &&
                 sample.frame >= publications_[publication_cursor_].frame) {
                 const auto& p = publications_[publication_cursor_++];

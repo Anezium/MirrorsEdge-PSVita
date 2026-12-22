@@ -1,10 +1,30 @@
 #include "test.h"
 #include "temp_dir.h"
 #include "vita/frame_probe.h"
+#include "vita/present_timing.h"
 #include <cstring>
 #include <fstream>
 #include <iterator>
 using namespace amr::vita;
+
+TEST(frame_probe_zone_counts_only_request_through_first_flip) {
+    ZoneTimings times;
+    ZoneTimings::Window result;
+    times.begin(3, 210000);
+    times.begin(4, 280000);
+    times.publish(4, 0, 0, 280000);
+    times.publish(5, 0, 2, 380000);
+    times.publish(6, 2, 3, 500000);
+    CHECK(!times.shown(1, 1000, result));
+    CHECK(!times.shown(2, 201000, result));
+    CHECK(!times.shown(3, 251000, result));
+    CHECK(!times.shown(4, 351000, result));
+    CHECK(times.shown(5, 451001, result));
+    CHECK(result.first == 3 && result.request == 210000 && result.longest == 100001);
+    CHECK(result.worst == 5 && result.slow50 == 2 && result.slow100 == 1);
+    CHECK(times.shown(6, 500001, result));
+    CHECK(result.from == 2 && result.to == 3 && !result.slow50 && !result.slow100);
+}
 
 namespace {
 struct Chunk {

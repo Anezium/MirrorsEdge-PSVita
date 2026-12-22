@@ -1,7 +1,52 @@
 #pragma once
 #include <atomic>
+#include <cstdint>
+#include <deque>
 
 namespace amr { namespace vita {
+// Only the submission owner touches this queue. A new exchange can start
+// before the display callback has returned the previous zone's first frame.
+struct ZoneTimings {
+    struct Window {
+        unsigned first = 0, last = 0, slow50 = 0, slow100 = 0, worst = 0;
+        uint64_t request = 0, longest = 0;
+        int from = 0, to = 0;
+    };
+    std::deque<Window> pending;
+    uint64_t previous = 0;
+
+    void begin(unsigned frame, uint64_t tick) {
+        if (!pending.empty() && !pending.back().last) return;
+        pending.emplace_back();
+        pending.back().first = frame;
+        pending.back().request = tick;
+    }
+    void publish(unsigned frame, int from, int to, uint64_t tick) {
+        if (from == to) return;
+        begin(frame, tick);
+        auto& w = pending.back();
+        w.last = frame;
+        w.from = from;
+        w.to = to;
+    }
+    bool shown(unsigned frame, uint64_t flip, Window& result) {
+        const auto dt = previous && flip > previous ? flip-previous : 0;
+        previous = flip;
+        if (pending.empty() || frame < pending.front().first) return false;
+        auto& w = pending.front();
+        w.slow50 += dt > 50000;
+        w.slow100 += dt > 100000;
+        if (dt > w.longest) {
+            w.longest = dt;
+            w.worst = frame;
+        }
+        if (!w.last || frame < w.last) return false;
+        result = w;
+        pending.pop_front();
+        return true;
+    }
+};
+
 // Single display-callback producer, main-thread consumer. No allocation or file
 // I/O on the presentation thread. Queue pending <=2; drain once per game frame.
 struct PresentSample {

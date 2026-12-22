@@ -440,6 +440,10 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
         session.story().streaming->set_slice_units(0);
         initial.start(file, session.zone_scene_path(predicted), true);
     }
+    if (streamed && sceIoGetstat(AMR_VITA_DATA_ROOT "/stream_sync.flag", &marker) == 0)
+        session.story().streaming->set_slice_units(0);
+    std::fprintf(file, "stream_mode pack=%d sliced=%d indexed_gc=%d\n", int(streamed),
+                 int(session.story().streaming->sliced()), int(!experiments.gc_full));
     if (!session.start(why)) {
         report(file, "SP01 start failed: " + why);
         return false;

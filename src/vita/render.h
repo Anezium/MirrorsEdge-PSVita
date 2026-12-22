@@ -190,6 +190,7 @@ public:
     // unlit, exactly as before the character light existed.
 #ifdef ME_VITA
     bool begin_levels(const SceneLodOptions& options, const std::string& texture_dir, LogFn log);
+    void begin_exchange(uint64_t tick) { zone_timings_.begin(frame_index_ + 1, tick); }
     void mark_publication(int from, int to);
     bool open_levels(const std::string& path, size_t video_limit, bool phy_lights);
     bool bind_levels(const SceneData& scene, const std::vector<unsigned>& ids);
@@ -651,6 +652,7 @@ private:
 
     MemBlock texture_mem_;
 #ifdef ME_VITA
+    ZoneTimings zone_timings_;
     struct Publication { unsigned frame; int from, to; };
     std::vector<Publication> publications_;
     size_t publication_cursor_ = 0;
