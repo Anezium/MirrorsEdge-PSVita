@@ -3,7 +3,7 @@ title: How the two games store directional light maps
 kind: rule
 scope: engine
 status: host-proven
-commits: [aa7660c1, 1b0d4e95, 96620cff]
+commits: [aa7660c1, 1b0d4e95, 96620cff, dac2f28e]
 files: [tools/me_lightmaps.h, src/host/irradiance_bake.cpp, src/vita/lightmap_math.h]
 games: [Alice, Mirror's Edge]
 ---
@@ -35,3 +35,7 @@ in all 2,844 light map bindings of five frames (96620cff).
 ## Limits and reuse
 Normal maps are lost: the picture is exact only for a flat normal. For a new game, read the sampler state in the running
 game first. Detail: [LIGHTING.md](../LIGHTING.md).
+A mesh can tile its light channel and read far outside its own chart: `S_SP09_ElevatorTower_02`
+covers 8 by 35 charts. The cook keeps all of it with fewer texels (`ChartAxis`, unit test
+`me_transfer_light_chart_axis_keeps_every_sampled_texel`). It wraps there, the default texture
+address; the result was not compared with the PC game.

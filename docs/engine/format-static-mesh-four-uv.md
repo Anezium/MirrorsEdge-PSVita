@@ -3,7 +3,7 @@ title: Static meshes with four texture channels
 kind: format
 scope: engine
 status: host-proven
-commits: []
+commits: [05e81ddf]
 files: [src/core/mesh.cpp, src/core/mesh.h, tools/me_diffuse_material.h]
 games: [Mirror's Edge]
 ---
@@ -24,7 +24,8 @@ The vertex stride is still checked against the channel count, and the count of e
 the others. Five channels are refused.
 
 ## Proof
-Unit test `mesh_pc_four_texture_channels`. `tools/me_campaign_survey.py` on Boat_p.
+Unit test `mesh_pc_four_texture_channels`. `tools/me_campaign_survey.py` on Boat_p:
+the two zones cook with their collision.
 
 ## Gain
 Not a speed change.
