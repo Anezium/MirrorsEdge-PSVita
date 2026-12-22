@@ -1517,25 +1517,26 @@ bool field_split(const Linker& lk, const Package& package, Linker::FieldDetach& 
     std::vector<Object*> work;
     ReferenceCleaner layout;
     Object* unsafe = nullptr;
+    // What plays in a level is not metadata, wherever a default points to it.
+    // It is cleaned like every survivor, so nothing behind it is required.
+    auto plays = [&](const Object* o) {
+        if (!o->id) return true;
+        if (o->kind != ObjKind::Object || (o->flags & (RF_ClassDefaultObject | RF_ArchetypeObject)) ||
+            !(o->is_a(actor) || o->is_a(level) || o->is_a(sequence) || o->is_a(world))) return false;
+        // Sequence templates beneath a CDO need not have archetype flags.
+        const auto* owner = o->outer;
+        while (owner && !(owner->flags & RF_ClassDefaultObject)) owner = owner->outer;
+        return !owner;
+    };
     ReferenceCleaner::Visitor pin = [&](Object* o) {
-        if (!o) return;
-        if (lk.object(o->id) != o) {
-            unsafe = o;  // VM instances cannot be immutable dependencies.
+        if (!o || (o->id && seen[o->id])) return;
+        if (plays(o)) {
+            const Object* owner = o;
+            while (owner && !owner->id) owner = owner->outer;
+            if (owner && owner->package == &package) unsafe = o;
             return;
         }
-        if (seen[o->id]) return;
         seen[o->id] = 1;
-        if (o->package == &package && o->kind == ObjKind::Object &&
-            !(o->flags & (RF_ClassDefaultObject | RF_ArchetypeObject)) &&
-            (o->is_a(actor) || o->is_a(level) || o->is_a(sequence) || o->is_a(world))) {
-            // Sequence templates beneath a CDO need not have archetype flags.
-            auto* owner = o->outer;
-            while (owner && !(owner->flags & RF_ClassDefaultObject)) owner = owner->outer;
-            if (!owner) {
-                unsafe = o;
-                return;
-            }
-        }
         if (o->package == &package) split.pinned.insert(o);
         work.push_back(o);
     };
@@ -1575,7 +1576,7 @@ bool field_split(const Linker& lk, const Package& package, Linker::FieldDetach& 
     if (dependencies) {
         std::fill(seen.begin(), seen.end(), 0);
         ReferenceCleaner::Visitor hold = [&](Object* o) {
-            if (!o || seen[o->id]) return;
+            if (!o || (o->id && seen[o->id]) || plays(o)) return;
             seen[o->id] = 1;
             if (o->package && o->package != &package) dependencies->insert(o->package);
             work.push_back(o);
