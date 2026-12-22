@@ -218,6 +218,11 @@ constexpr float kNormalHeadroom = 0.988f;  // see alice_mesh_bind_normals
 // Squared length every bind normal of AliceMesh::unit_normals exceeds. A packed
 // unit normal keeps .981 of its length: the headroom less three roundings.
 constexpr float kUnitNormal = 0.9f;
+// Squared length, in the stream's units, under which a blended normal takes the
+// exact normalize. tex_char_v.cg reads less than half a unit as "no normal" and
+// lights the vertex from +Z. A stored component is up to half a step short, so
+// three of them can take .87 step from the length: the limit is above both.
+constexpr float kShortNormal = (.5f * 127.5f + .9f) * (.5f * 127.5f + .9f);
 
 struct AliceWeightTables {
     float weight[256];   // float(w), no int-to-float conversion in the loop
@@ -309,13 +314,11 @@ inline void alice_skin_normal(const AliceVertex& v, const uint8_t* bind_normal, 
         ny += (m[1] * bx + m[4] * by + m[7] * bz) * f;
         nz += (m[2] * bx + m[5] * by + m[8] * bz) * f;
     }
-    // Two influences more than about 120 degrees apart nearly cancel: the
-    // packed vector would fall under the vertex program's 0.5 "no normal"
-    // guard and light the vertex from +Z. Those rare vertices take the exact
-    // normalize, which is one sqrt and one divide but is not paid per vertex.
+    // Two influences more than about 120 degrees apart nearly cancel. Those
+    // rare vertices take the exact normalize, which is one sqrt and one divide
+    // but is not paid per vertex.
     const float dx = nx - 128.0f, dy = ny - 128.0f, dz = nz - 128.0f;
-    if (dx * dx + dy * dy + dz * dz <
-        0.25f * 127.5f * 127.5f * kNormalHeadroom * kNormalHeadroom) {
+    if (dx * dx + dy * dy + dz * dz < kShortNormal) {
         alice_pack_normal(dx, dy, dz, out_nx, out_ny, out_nz);
         return;
     }

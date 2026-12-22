@@ -53,7 +53,7 @@ inline void skin_normal_neon(const PackedSkinVertex& v, const uint8_t* bind,
     }
     float n[4]; vst1q_f32(n,r);
     const float x=n[0]-128,y=n[1]-128,z=n[2]-128;
-    if(x*x+y*y+z*z < 0.25f*127.5f*127.5f*kNormalHeadroom*kNormalHeadroom)
+    if(x*x+y*y+z*z < kShortNormal)
         alice_pack_normal(x,y,z,&d->nx,&d->ny,&d->nz);
     else { d->nx=uint8_t(n[0]); d->ny=uint8_t(n[1]); d->nz=uint8_t(n[2]); }
 }

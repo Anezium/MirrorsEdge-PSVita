@@ -94,7 +94,7 @@ inline void skin_range(const Segment& s, size_t lo, size_t hi) {
             vst1q_f32(n, normal);
             out.x = xyz[0]; out.y = xyz[1]; out.z = xyz[2];
             const float x = n[0] - 128.f, y = n[1] - 128.f, z = n[2] - 128.f;
-            if (x*x + y*y + z*z < .25f * 127.5f * 127.5f * kNormalHeadroom * kNormalHeadroom) {
+            if (x*x + y*y + z*z < kShortNormal) {
                 alice_pack_normal(x, y, z, &out.nx, &out.ny, &out.nz);
             } else {
                 out.nx = uint8_t(n[0]);
@@ -184,7 +184,7 @@ inline void skin_split_range(const AliceMesh& mesh, const std::vector<Mat4>& pal
         out.u = v.u; out.v = v.v;
         const float x = n[0] - 128.f, y = n[1] - 128.f, z = n[2] - 128.f;
 #endif
-        if (x*x + y*y + z*z < .25f * 127.5f * 127.5f * kNormalHeadroom * kNormalHeadroom) {
+        if (x*x + y*y + z*z < kShortNormal) {
             alice_pack_normal(x, y, z, &out.nx, &out.ny, &out.nz);
         } else {
 #if !defined(AMR_NEON_PORTABLE) && (defined(__ARM_NEON) || defined(__ARM_NEON__))

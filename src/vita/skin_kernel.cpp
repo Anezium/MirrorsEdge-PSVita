@@ -11,11 +11,9 @@
 namespace amr::vita {
 namespace {
 
-// Squared length under which a blended normal takes the exact normalize.
-constexpr float kShortNormal = .25f * 127.5f * 127.5f * kNormalHeadroom * kNormalHeadroom;
 // Smallest squared stretch of a regular bone. With the squared length that
 // AliceMesh::unit_normals promises, one bone alone stays above kShortNormal.
-constexpr float kUnitStretch = 4900.f;
+constexpr float kUnitStretch = 5200.f;
 static_assert(kUnitNormal * kUnitStretch > kShortNormal * 1.1f, "a rigid vertex is never short");
 
 // The blend factors of one weight out of 255, rounded as PackedSkinVertex and

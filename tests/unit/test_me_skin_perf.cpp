@@ -4,6 +4,7 @@
 #include "vita/me_sp01_vita.h"
 #include "vita/skin_workers.h"
 
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <random>
@@ -181,6 +182,75 @@ TEST(me_skin_lines_keep_the_short_normal_test) {
     mesh.prepare(normals);
     CHECK(!mesh.lines.unit_normals);
     CHECK_EQ(different(mesh, {alice_actor_matrix_scaled({3, 4, 5}, 9000, 1.f)}, true, 256), 0u);
+}
+
+// tex_char_v.cg takes a stored normal shorter than half a unit for no normal
+// and lights the vertex from +Z. Blends just above that length once lost what
+// the rounding takes and fell under it.
+TEST(me_skin_normals_never_read_as_absent) {
+    const auto previous = skin_impl();
+    std::mt19937 random(20261223);
+    auto real = [&](float lo, float hi) { return lo + (hi - lo) * float(random() % 65536) / 65535.f; };
+    TwoLayouts mesh;
+    mesh.split.bones.resize(2);
+    mesh.split.vertices.resize(512);
+    std::vector<uint8_t> normals(4 * 512, 128);
+    for (size_t i = 0; i < 512; ++i) {
+        auto& v = mesh.split.vertices[i];
+        v.bone[1] = 1;
+        v.weight[0] = uint8_t(100 + random() % 56);
+        v.weight[1] = uint8_t(255 - v.weight[0]);
+        float n[3] = {real(-1, 1), real(-1, 1), real(-1, 1)};
+        const float length = std::sqrt(n[0]*n[0] + n[1]*n[1] + n[2]*n[2]);
+        for (size_t k = 0; k < 3; ++k)
+            normals[4*i + k] = pack_normal_unorm8((length > .01f ? n[k] / length : k == 2) * kNormalHeadroom);
+    }
+    mesh.prepare(normals);
+    size_t close = 0, absent = 0, turned = 0;
+    for (int pose = 0; pose < 200; ++pose) {
+        std::vector<Mat4> palette;
+        for (int b = 0; b < 2; ++b) {
+            BoneXform x;
+            x.rot = quat_normalize({real(-1, 1), real(-1, 1), real(-1, 1), real(-1, 1)});
+            palette.push_back(mat4_from_xform(x));
+        }
+        std::vector<float> rotation;
+        me_skin::normal_palette(palette, rotation);
+        SkinPalette bones;
+        bones.build(palette);
+        std::array<std::vector<AliceDrawVertex>, 4> out;
+        for (auto& o : out) o.resize(512);
+        set_skin_impl(SkinImpl::Scalar);
+        alice_skin_vertices_range(mesh.split, palette, rotation, out[0].data(), 0, 512);
+        set_skin_impl(SkinImpl::Neon);
+        alice_skin_vertices_range(mesh.split, palette, rotation, out[1].data(), 0, 512);
+        me_skin::skin_split_range(mesh.split, palette, rotation, out[2].data(), 0, 512);
+        skin_lines_range(mesh.lines, bones, out[3].data(), 0, 512);
+        for (size_t i = 0; i < 512; ++i) {
+            const auto& v = mesh.split.vertices[i];
+            double want[3]{}, length2 = 0;
+            for (size_t k = 0; k < 3; ++k) {
+                for (size_t b = 0; b < 2; ++b)
+                    for (size_t c = 0; c < 3; ++c)
+                        want[k] += double(palette[b].m[4*c + k]) * (normals[4*i + c] / 127.5 - 1) * v.weight[b] / 255;
+                length2 += want[k] * want[k];
+            }
+            const double length = std::sqrt(length2);
+            close += length > .494 && length < .507;
+            if (length < .05) continue;
+            for (const auto& o : out) {
+                const double n[3] = {o[i].nx / 127.5 - 1, o[i].ny / 127.5 - 1, o[i].nz / 127.5 - 1};
+                const double stored = std::sqrt(n[0]*n[0] + n[1]*n[1] + n[2]*n[2]);
+                absent += stored < .5;
+                turned += (n[0]*want[0] + n[1]*want[1] + n[2]*want[2]) / (stored * length) < .999;
+            }
+        }
+    }
+    std::printf("    %zu blends between .494 and .507\n", close);
+    CHECK(close > 200);
+    CHECK_EQ(absent, 0u);
+    CHECK_EQ(turned, 0u);
+    set_skin_impl(previous);
 }
 
 // The format holds what the VSK1 reader accepts, and nothing else.
