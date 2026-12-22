@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""Release and install scripts, with a small recipe and a console in memory."""
+import contextlib
+import ftplib
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "deploy"))
+import install  # noqa: E402
+import release  # noqa: E402
+
+
+class FakeFtp:
+    def __init__(self):
+        self.files, self.folders, self.writes, self.fail_after = {}, {"ux0:/data/me", "ux0:/app/X"}, [], None
+
+    def retrlines(self, command, add):
+        root = command[5:]
+        if root not in self.folders:
+            raise ftplib.error_perm("550")
+        for f in self.folders:
+            if f.rpartition("/")[0] == root:
+                add(f"drwxr-xr-x 1 vita vita 0 Jan 1 2020 {f.rpartition('/')[2]}")
+        for f, data in self.files.items():
+            if f.rpartition("/")[0] == root:
+                add(f"-rw-r--r-- 1 vita vita {len(data)} Jan 1 2020 {f.rpartition('/')[2]}")
+
+    def retrbinary(self, command, add, blocksize):
+        add(self.files[command[5:]])
+
+    def storbinary(self, command, stream, blocksize):
+        path = command[5:]
+        assert path.rpartition("/")[0] in self.folders, path
+        if self.fail_after is not None and len(self.writes) >= self.fail_after:
+            self.files[path] = b"half"
+            raise OSError("cable")
+        self.writes.append(path)
+        self.files[path] = stream.read()
+
+    def size(self, path):
+        return len(self.files[path])
+
+    def delete(self, path):
+        del self.files[path]
+
+    def mkd(self, path):
+        assert path.rpartition("/")[0] in self.folders, path
+        self.folders.add(path)
+
+
+class Deploy(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        repo = self.root / "repo"
+        repo.mkdir()
+        self.git("init", "-q")
+        (repo / "source.txt").write_text("one")
+        self.commit()
+        # Forward slashes: the recipe runs in bash on every system.
+        self.config = dict(
+            repo=str(repo), work=(self.root / "work").as_posix(), out=(self.root / "out").as_posix(),
+            build=[dict(name="build", run='cp "$SRC/source.txt" "$WORK/tool"')],
+            cook=dict(tools=[(self.root / "work/tool").as_posix()],
+                      run='rm -rf "$OUT"; mkdir -p "$OUT/sp/deep"; cp "$WORK/tool" "$OUT/sp/deep/a.amb"; '
+                          'echo cooked >> "$WORK/cooks"'),
+            pack='cp "$SRC/source.txt" "$OUT/eboot.bin"; echo x > "$OUT/list.csv"',
+            gates=[dict(name="gate", run='! grep -q bad "$OUT/eboot.bin"')],
+            data="ux0:/data/me", app="ux0:/app/X", protect=["save"], host_only=[".csv"])
+        self.ftp = FakeFtp()
+        self.ftp.folders.add("ux0:/data/me/save")
+        self.ftp.files["ux0:/data/me/save/profile.sav"] = b"mine"
+
+    def git(self, *args):
+        subprocess.run(["git", "-C", str(self.root / "repo"), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                       check=True, capture_output=True)
+
+    def commit(self, text=None):
+        if text:
+            (self.root / "repo/source.txt").write_text(text)
+        self.git("add", "-A")
+        self.git("commit", "-qm", "c")
+
+    def release(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return release.release(self.config, "HEAD")
+
+    def console(self):
+        console = install.Console.__new__(install.Console)
+        console.config, console.ftp, console.listed = self.config, self.ftp, {}
+        return console
+
+    def install(self, **kw):
+        with contextlib.redirect_stdout(io.StringIO()):
+            install.install(self.console(), self.config, **kw)
+            if not kw:
+                install.verify(self.console(), self.config)
+
+    def test_install_sends_the_difference_and_leaves_the_saves(self):
+        self.release()
+        self.install()
+        self.assertEqual(self.ftp.files["ux0:/data/me/sp/deep/a.amb"], b"one")
+        self.assertEqual(self.ftp.writes[-3], "ux0:/app/X/eboot.bin")
+        self.assertNotIn("ux0:/data/me/list.csv", self.ftp.files)
+        self.assertEqual(self.ftp.files["ux0:/data/me/save/profile.sav"], b"mine")
+        self.ftp.writes.clear()
+        self.install()
+        self.assertFalse([w for w in self.ftp.writes if not w.rpartition("/")[2].startswith("build.")])
+
+    def test_uncommitted_edits_are_not_built(self):
+        (self.root / "repo/source.txt").write_text("edited")
+        self.release()
+        self.assertEqual((self.root / "out/eboot.bin").read_text(), "one")
+
+    def test_cook_runs_again_only_when_its_tools_or_files_changed(self):
+        cooks = self.root / "work/cooks"
+        self.release()
+        self.release()
+        self.assertEqual(cooks.read_text().count("cooked"), 1)
+        (self.root / "out/sp/deep/a.amb").write_text("touched")
+        self.release()
+        self.assertEqual(cooks.read_text().count("cooked"), 2)
+        self.commit("two")
+        self.release()
+        self.assertEqual(cooks.read_text().count("cooked"), 3)
+
+    def test_a_failed_step_leaves_no_receipt(self):
+        self.release()
+        self.commit("bad")
+        with self.assertRaises(release.Refused):
+            self.release()
+        with self.assertRaisesRegex(release.Refused, "no receipt"):
+            install.load(self.config)
+        self.config["build"][0]["run"] = "false"
+        self.commit("good")
+        with self.assertRaises(release.Refused):
+            self.release()
+        with self.assertRaisesRegex(release.Refused, "no receipt"):
+            install.load(self.config)
+
+    def test_files_changed_after_the_receipt_are_refused(self):
+        self.release()
+        (self.root / "out/sp/deep/a.amb").write_text("other")
+        with self.assertRaisesRegex(release.Refused, "not the ones"):
+            self.install()
+        self.assertFalse(self.ftp.writes)
+        self.install(override="test of the owner")
+        self.assertIn("test of the owner", self.ftp.files["ux0:/data/me/build.receipt"].decode())
+
+    def test_a_stopped_install_is_visible_and_resumes(self):
+        self.release()
+        self.install()
+        self.commit("two")
+        self.release()
+        self.ftp.writes.clear()
+        self.ftp.fail_after = 2
+        with self.assertRaises(OSError):
+            self.install()
+        self.assertNotIn("ux0:/data/me/build.receipt", self.ftp.files)
+        with self.assertRaises(release.Refused):
+            install.verify(self.console(), self.config)
+        self.ftp.fail_after = None
+        self.install()
+        self.assertEqual(self.ftp.files["ux0:/app/X/eboot.bin"], b"two")
+
+    def test_a_foreign_file_on_the_console_is_found(self):
+        self.release()
+        self.install()
+        self.ftp.files["ux0:/app/X/eboot.bin"] = b"xyz"
+        with self.assertRaisesRegex(release.Refused, "executable"):
+            install.verify(self.console(), self.config)
+
+
+if __name__ == "__main__":
+    unittest.main()

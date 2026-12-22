@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""Build a console release from one commit and write its receipt.
+
+    python release.py CONFIG.json COMMIT
+
+CONFIG.json holds the recipe and the paths of this machine; docs/DEPLOYMENT.md describes it.
+The tree comes from `git archive COMMIT`, never from a working copy. The steps run in order and
+the first failure stops everything, so files of an earlier build cannot be packed by mistake.
+The receipt is written last, in <work>/receipt.json, and only when every gate is green.
+install.py refuses files without it.
+"""
+import concurrent.futures
+import hashlib
+import io
+import json
+import os
+import subprocess
+import sys
+import tarfile
+import time
+from pathlib import Path
+
+RECEIPT, MANIFEST = "build.receipt", "build.manifest"
+
+
+class Refused(Exception):
+    pass
+
+
+def digest(path):
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def digests(root, skip=()):
+    """sha256 of every file under root, by relative path."""
+    root = Path(root)
+    paths = sorted(p for p in root.rglob("*") if p.is_file() and p.relative_to(root).as_posix() not in skip)
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        return dict(zip((p.relative_to(root).as_posix() for p in paths), pool.map(digest, paths)))
+
+
+def manifest_text(files):
+    return "".join(f"{files[k]}  {k}\n" for k in sorted(files))
+
+
+def parse_manifest(text):
+    return {k: h for h, k in (line.split("  ", 1) for line in text.splitlines())}
+
+
+def identity(receipt):
+    body = {k: v for k, v in receipt.items() if k != "id"}
+    return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def export(repo, commit, src):
+    """Make src the tree of the commit. Unchanged files keep their date for the build."""
+    full = subprocess.run(["git", "-C", repo, "rev-parse", "--verify", commit + "^{commit}"],
+                          check=True, capture_output=True, text=True).stdout.strip()
+    data = subprocess.run(["git", "-C", repo, "-c", "core.autocrlf=false", "archive", full], check=True,
+                          capture_output=True).stdout
+    src, wanted = Path(src), set()
+    with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+        for item in tar:
+            if not item.isfile():
+                continue
+            wanted.add(item.name)
+            content, path = tar.extractfile(item).read(), src / item.name
+            if not path.is_file() or path.read_bytes() != content:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(content)
+            path.chmod(0o755 if item.mode & 0o100 else 0o644)
+    for path in list(src.rglob("*")):
+        if path.is_file() and path.relative_to(src).as_posix() not in wanted:
+            path.unlink()
+    return full
+
+
+def run(name, command, env, log_dir):
+    """One step. Its output goes to a log; the tail is shown when it fails."""
+    started, log = time.monotonic(), Path(log_dir) / (name + ".log")
+    with open(log, "wb") as f:
+        code = subprocess.run(["bash", "-euo", "pipefail", "-c", command], env=env, stdout=f,
+                              stderr=subprocess.STDOUT).returncode
+    seconds = round(time.monotonic() - started)
+    print(f"{'ok ' if code == 0 else 'RED'} {name} {seconds} s", flush=True)
+    if code:
+        print(log.read_text(encoding="utf-8", errors="replace")[-1500:])
+        raise Refused(f"step {name} failed with code {code}, see {log}")
+    return dict(name=name, command=command, seconds=seconds, log_sha256=digest(log))
+
+
+def release(config, commit):
+    work = Path(config["work"]).expanduser()
+    out, logs, receipt_path = Path(config["out"]).expanduser(), work / "logs", work / "receipt.json"
+    logs.mkdir(parents=True, exist_ok=True)
+    receipt_path.unlink(missing_ok=True)  # an interrupted run leaves no receipt
+    for name in (RECEIPT, MANIFEST):
+        (out / name).unlink(missing_ok=True)
+    full = export(str(Path(config["repo"]).expanduser()), commit, work / "src")
+    env = dict(os.environ, SRC=str(work / "src"), WORK=str(work), OUT=str(out), COMMIT=full, **config.get("env", {}))
+    receipt = dict(version=1, commit=full, steps=[], tools={}, cook_key="", gates=[])
+    for step in config["build"]:
+        receipt["steps"].append(run(step["name"], step["run"], env, logs))
+    receipt["tools"] = {Path(p).name: digest(Path(p).expanduser()) for p in config["cook"]["tools"]}
+
+    # The cook takes minutes and depends only on its tools, its recipe and its inputs.
+    cook = config["cook"]
+    inputs = {p: digests(Path(p).expanduser()) if Path(p).expanduser().is_dir() else digest(Path(p).expanduser())
+              for p in cook.get("inputs", [])}
+    key = hashlib.sha256(json.dumps([receipt["tools"], cook["run"], inputs], sort_keys=True).encode()).hexdigest()
+    receipt["cook_key"], cooked = key, work / "cook.json"
+    done = json.loads(cooked.read_text(encoding="utf-8")) if cooked.is_file() else {}
+    # The files must also be the ones that cook left: something else may have written there since.
+    before = digests(out) if out.is_dir() else {}
+    if done.get("key") == key and all(before.get(k) == h for k, h in done["files"].items()):
+        print("ok  cook unchanged")
+    else:
+        cooked.unlink(missing_ok=True)
+        receipt["steps"].append(run("cook", cook["run"], env, logs))
+        cooked.write_text(json.dumps(dict(key=key, files=digests(out))), encoding="utf-8")
+    receipt["steps"].append(run("pack", config["pack"], env, logs))
+
+    files = digests(out)
+    red = []
+    with concurrent.futures.ThreadPoolExecutor(config.get("parallel_gates", 2)) as pool:
+        jobs = [pool.submit(run, g["name"], g["run"], env, logs) for g in config["gates"]]
+        for job in jobs:
+            try:
+                receipt["gates"].append(job.result())
+            except Refused as e:
+                red.append(str(e))
+    if red:
+        raise Refused("; ".join(red))
+    if digests(out) != files:
+        raise Refused("a gate changed the files it checked")
+    text = manifest_text(files)
+    receipt.update(files=len(files), manifest_sha256=hashlib.sha256(text.encode()).hexdigest())
+    receipt["id"] = identity(receipt)
+    (out / MANIFEST).write_bytes(text.encode())
+    receipt_path.write_text(json.dumps(receipt, indent=1), encoding="utf-8")
+    print(f"receipt {receipt['id']} commit {full[:12]} files {len(files)}")
+    return receipt
+
+
+def main():
+    config = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+    try:
+        release(config, sys.argv[2])
+    except Refused as e:
+        print("no receipt:", e, file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
