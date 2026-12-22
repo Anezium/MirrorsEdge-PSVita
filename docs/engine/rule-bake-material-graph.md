@@ -3,7 +3,7 @@ title: Bake a material graph over the period of its slowest layer
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: [3a3f2750]
+commits: [3a3f2750, 6ce97013]
 files: [tools/me_diffuse_material.h, tools/me_sp01_cook.cpp]
 games: [Mirror's Edge]
 ---
@@ -24,9 +24,11 @@ graph were not handled:
 - The image covers the period of the slowest layer. The other layers make a whole number of turns in it, at most 6% off
   their true rate. An axis along which nothing changes stays one unit long.
 - A layer on another UV becomes its mean colour: its tint stays, its pattern is lost.
+- A stain that is slow both ways would need up to 64 times the texels. It becomes its mean colour too, so the detail
+  under it stays sharp and the memory stays low.
 - Runner Vision graphs are translated with the vision off. The game still adds it at run time.
-- The report says `averaged-second-UV` and `not-a-colour` (a normal map, a mask or an occlusion map drawn as a colour), so
-  the [cook check](../../tools/cook_check/README.md) stops on a new case.
+- The report says `averaged-second-UV`, `averaged-slow-layer` and `not-a-colour` (a normal map, a mask or an occlusion
+  map drawn as a colour), so the [cook check](../../tools/cook_check/README.md) stops on a new case.
 
 ## Why it is safe
 A graph whose layers all repeat a whole number of times takes the old path. A cutout that needs two UVs is still refused.

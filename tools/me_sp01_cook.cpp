@@ -566,10 +566,6 @@ struct Cook {
             rule += " diagnostic=unrepresentable-UV-or-value";
             return false;
         }
-        if (out.averaged) {
-            ++diagnostics;
-            rule += " diagnostic=averaged-second-UV";
-        }
         baked_uv.emplace(int(scene.materials.size()),out.uv);
         if (p.glow >= 0) {
             emission.back() = out.emission;
@@ -598,6 +594,10 @@ struct Cook {
             mat.flags |= vita::kMaterialConstantOpacity | (uint32_t(*out.opacity*255+.5f)<<8);
             if (mat.opacity()>=.98f) rule += " opacity=saturated-authored";
             ++scalar_alpha;
+        }
+        if (out.averaged) {
+            ++diagnostics;
+            rule += std::string(" diagnostic=averaged-") + out.averaged;
         }
         return true;
     }

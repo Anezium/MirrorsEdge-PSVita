@@ -59,7 +59,8 @@ struct Inputs {
                     auto row = rows.element(i);
                     auto name = row.field("ParameterName").as<Name>(PropKind::Name);
                     auto v = row.field("ParameterValue");
-                    if (name != Name{} && v.data &&
+                    // The artists left some parameters without a name. "None" is a name like any other.
+                    if (row.data && v.data &&
                         (std::strcmp(list,"TextureParameterValues") != 0 || v.object()))
                         overrides.emplace(std::make_pair(list,name_key(name)),v);
                 }
@@ -809,6 +810,11 @@ inline float common_rate(const std::vector<float>& rates) {
 
 struct Period { Program program; UV rate{1,1}; };
 
+// How many times the image doubles so that a layer slower than one unit fits.
+inline int doublings(float rate) {
+    return std::clamp(int(std::lround(std::log2(std::max(1.f,1.f/rate)))),0,8);
+}
+
 // Rewrite the samples of one UV channel to share a period. Nothing is returned
 // for a graph that the plain bake already repeats exactly, or cannot be split.
 inline std::optional<Period> period(const Program& p, const std::vector<ads::Plane>& images) {
@@ -890,9 +896,10 @@ inline int detail_channel(const Program& p, const RenderMesh* mesh, unsigned fir
     return covered & (covered-1) ? -1 : best;
 }
 
-// Replace every layer on another UV by its mean colour. Loses their pattern,
-// keeps their tint: the renderer has one colour texture and one UV for it.
-inline Program flatten(const Program& p, const std::vector<ads::Plane>& images, int keep, int channels) {
+// Replace some layers by their mean colour. Loses their pattern, keeps their
+// tint: the renderer has one colour texture and one UV for it.
+template<class Drop>
+Program flatten(const Program& p, const std::vector<ads::Plane>& images, Drop drop) {
     Program q = p;
     q.code.clear();
     std::vector<Vec> mean;
@@ -905,7 +912,7 @@ inline Program flatten(const Program& p, const std::vector<ads::Plane>& images, 
     for (auto n : p.code) {
         if (n.op == Op::Sample) {
             const auto l = lines(p,n.a);
-            if (l && (*l)[0].channel >= 0 && stream((*l)[0].channel,channels) != keep)
+            if (l && drop(*l))
                 n={Op::Constant,0,0,0,mean.at(n.b),4};
         }
         q.emit(n);
@@ -914,7 +921,7 @@ inline Program flatten(const Program& p, const std::vector<ads::Plane>& images, 
 }
 
 struct Result {
-    bool averaged = false;  // layers on another UV were replaced by their mean
+    const char* averaged = nullptr;  // which layers were replaced by their mean
     MaterialCoordinates uv;
     TextureData image;
     std::optional<float> opacity;
@@ -1010,12 +1017,32 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
     if (mixed && table.empty()) {
         const int keep = detail_channel(p,mesh,first,count,channels);
         if (keep < 0) return out;
-        p = flatten(p,sources,keep,channels);
+        p = flatten(p,sources,[&](const Lines& l) {
+            return l[0].channel >= 0 && stream(l[0].channel,channels) != keep;
+        });
         used = streams(p,channels);
         if (used & (used-1)) return out;
         mixed = false;
-        out.averaged = true;
+        out.averaged = "second-UV";
         out.uv.channel = keep;
+    }
+    // A layer that is slow both ways needs an image up to 64 times larger, and the bricks or grain
+    // under it lose their texels. It is a soft stain: keep its mean, unless it is all there is.
+    if (const auto whole = mixed || p.alpha >= 0 ? std::nullopt : period(p,sources);
+        whole && doublings(whole->rate[0])+doublings(whole->rate[1]) > 3) {
+        auto slow = [](const Lines& l) {
+            const float u = std::abs(l[0].u), v = std::abs(l[1].v);
+            return u > 0 && u < 1 && v > 0 && v < 1;
+        };
+        const auto used_by = reads(p);
+        bool detail = false;
+        for (size_t i=0;i<p.code.size();++i)
+            if (p.code[i].op == Op::Sample && used_by.bits[i])
+                if (const auto l = lines(p,p.code[i].a)) detail |= !slow(*l);
+        if (detail) {
+            p = flatten(p,sources,slow);
+            if (!out.averaged) out.averaged = "slow-layer";
+        }
     }
     // Preserve native tiling for a common coordinate, including non-unit
     // and anisotropic scales. Different layers are evaluated independently.
@@ -1050,8 +1077,7 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
     if (shared) {
         // The same texels per repeat as a plain bake, within the largest page.
         auto grow = [](int size, float rate) {
-            const int steps = int(std::lround(std::log2(std::max(1.f,1.f/rate))));
-            return std::max(size,std::min(1024,size << std::clamp(steps,0,8)));
+            return std::max(size,std::min(1024,size << doublings(rate)));
         };
         out.uv.u=shared->rate[0]; out.uv.v=shared->rate[1];
         w=grow(w,out.uv.u); h=grow(h,out.uv.v);

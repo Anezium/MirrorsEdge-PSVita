@@ -317,9 +317,10 @@ TEST(me_material_graph_slow_mask_is_baked_over_its_own_period) {
         }
         return t;
     };
-    Object bricks, mask;
+    Object bricks, mask, patch;
     // Paint covers the last quarter of the mask, whatever the column.
     auto load=[&](Object* t) {
+        if (t == &patch) return image(16,16,[](int x,int y) { return (x<8)!=(y<8) ? 255 : 0; });
         return t == &mask ? image(16,16,[](int,int y) { return y>=12 ? 255 : 0; })
                           : image(16,16,[](int x,int) { return x<8 ? 255 : 128; });
     };
@@ -341,6 +342,14 @@ TEST(me_material_graph_slow_mask_is_baked_over_its_own_period) {
         const float got=plane.sample(.25f*out.uv.u,v*out.uv.v,0);
         CHECK_NEAR(got,turn>=.75f ? 0 : 1,.05);
     }
+    // A stain that is slow both ways would need 64 times the texels: the bricks keep theirs.
+    auto stain=p;
+    stain.textures={&bricks,&patch};
+    for (auto& n : stain.code) if (n.op==Op::Coord && n.value[0]<1) n.value={.1f,.1f};
+    const auto soft=bake(stain,load,16);
+    CHECK(soft.valid && soft.averaged && std::string(soft.averaged)=="slow-layer");
+    CHECK(soft.uv.u==1 && soft.uv.v==1 && soft.image.width==16 && soft.image.height==16);
+    CHECK_NEAR(ads::Plane(soft.image).at(2,8,0),.5,.05);
     // The same graph at rates that divide keeps its size and its one unit.
     for (auto& n : p.code) if (n.op==Op::Coord && n.value[0]<1) n.value={4,4};
     const auto whole=bake(p,load,16);
@@ -420,6 +429,45 @@ TEST(me_material_graph_runner_vision_keeps_the_authored_paint) {
     CHECK(out.valid);
     CHECK_NEAR(out.solid[0],0,1e-6);
     CHECK_NEAR(out.solid[1],.25,1e-6);
+}
+
+// The lamps of the Flight office are switched off by an instance colour that has no parameter name.
+TEST(me_material_graph_instance_colour_without_a_parameter_name) {
+    for (const char* key : {"None","Tint"}) {
+        const Name name=std::strcmp(key,"None") ? names().make(key) : Name{};
+        Expression glow("MaterialExpressionVectorParameter"), base("Material");
+        glow.field("ParameterName",PropKind::Name,name);
+        glow.field("DefaultValue",PropKind::Struct,std::array<float,4>{.19f,.84f,.05f,1});
+        base.pin("EmissiveColor",&glow);
+
+        struct Row { Name name; std::array<float,4> value; } row{name,{0,0,.25f,1}};
+        ScriptStruct type;
+        Property row_name, row_value, inner;
+        type.kind=ObjKind::ScriptStruct;
+        row_name.name=names().make("ParameterName");
+        row_name.pk=PropKind::Name;
+        row_name.elem_size=sizeof(Name);
+        row_value.name=names().make("ParameterValue");
+        row_value.pk=PropKind::Struct;
+        row_value.offset=offsetof(Row,value);
+        row_value.elem_size=sizeof row.value;
+        type.own_props={&row_name,&row_value};
+        inner.kind=ObjKind::Property;
+        inner.pk=PropKind::Struct;
+        inner.elem_size=sizeof(Row);
+        inner.ref=&type;
+        Expression instance("MaterialInstance");
+        instance.field("Parent",PropKind::Object,static_cast<Object*>(&base));
+        instance.field("VectorParameterValues",PropKind::Array,ScriptArray{&row,1,1});
+        instance.fields.back().ref=&inner;
+
+        const auto p=Compiler(&instance).compile(MaterialBlend::Opaque);
+        if (p.color < 0) { CHECK(false); continue; }
+        const auto& c=p.code[p.color].value;
+        CHECK_NEAR(c[0],0,1e-6);
+        CHECK_NEAR(c[1],0,1e-6);
+        CHECK_NEAR(c[2],.25,1e-6);
+    }
 }
 
 TEST(me_material_graph_glow_without_a_colour_takes_no_light) {
