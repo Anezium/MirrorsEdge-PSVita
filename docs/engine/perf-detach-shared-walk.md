@@ -2,8 +2,8 @@
 title: One walk of the class graph for all levels that leave together
 kind: perf
 scope: engine
-status: proposed
-commits: []
+status: host-proven
+commits: [553a4d5c]
 files: [src/core/linker.cpp, src/core/linker.h, src/core/streaming.cpp, src/core/me_sp01.cpp]
 games: [Mirror's Edge]
 ---

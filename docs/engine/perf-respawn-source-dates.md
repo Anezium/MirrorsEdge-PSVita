@@ -2,8 +2,8 @@
 title: A level that returns is not read twice to prove it did not change
 kind: perf
 scope: engine
-status: proposed
-commits: []
+status: host-proven
+commits: [f75bace6]
 files: [src/core/linker.cpp, src/core/linker.h, src/core/file_version.cpp, src/core/file_version.h, src/core/package.cpp, src/core/package.h, src/core/level_collision.cpp, tests/unit/test_unload_keys.cpp]
 games: [Mirror's Edge]
 ---
