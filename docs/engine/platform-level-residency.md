@@ -59,12 +59,19 @@ required read. A hidden owner must yield its slot and remain eligible for a late
 With the original Flight stage retained, create a new pack in a writable build directory.
 
 ```sh
-./me_stream_pack SP01b chunks levels.vlp 4+6 0+2 2+3 3+4 4+5 5+6 6+7 7+8 1+6
+./me_stream_pack SP01b chunks levels.vlp 4+6 0+2 2+3 3+4 4+5 5+6 6+7+Escape_Off-R1_Spt 7+8+Escape_Off-R1_Spt 1+6
 export ME_LEVEL_PACK="$PWD/levels.vlp" ME_LEVEL_CHUNKS="$PWD/chunks"
 ./amr_unit_tests --no-skip level_pools
 ./amr_unit_tests --no-skip level_resident
 ./amr_unit_tests --no-skip flight_display
 ```
+
+An overlap row accepts a zone number or the exact package name in the chapter. Missing
+trigger 2284 can leave Escape_Off-R1_Spt visible as far as the avenue. The earlier 6+7
+and 7+8 placement failed at Escape_St1. Including the connector in both rows keeps every
+requested draw without a visibility override. The missed-trigger test visits E4, E6, E7 and
+E8 with the connector present. For VLP1 at an 80 MiB cap the modeled peaks are 83,886,080
+bytes in video memory, 26,214,400 contiguous and 51,994,624 user, up 380,928 user bytes.
 
 With ME_SP01_DATA and ME_FLIGHT_STAGE set, the Flight checkpoint and story tests also drive
 publication from live game state. The pack comparison shuffles restore and level order, comparing

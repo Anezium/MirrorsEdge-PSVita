@@ -273,7 +273,7 @@ struct Pack {
 
 int main(int argc, char** argv) try {
     if (argc < 3) throw std::runtime_error(
-        "me_stream_pack chapter chunks file 0+2 ... | --check file --free VIDEO PHY USER "
+        "me_stream_pack chapter chunks file 0+2[+package] ... | --check file --free VIDEO PHY USER "
         "[--cap bytes] [--user-lights] [--zone-blocks count]");
     const bool check = std::string(argv[1]) == "--check";
     auto* spec = check ? nullptr : amr::campaign::chapter_for_id(argv[1]);
@@ -301,6 +301,10 @@ int main(int argc, char** argv) try {
             std::string part;
             sets.emplace_back();
             while (std::getline(row, part, '+')) {
+                if (std::find(spec->sublevels.begin(), spec->sublevels.end(), part) != spec->sublevels.end()) {
+                    sets.back().push_back(part);
+                    continue;
+                }
                 const auto& zone = spec->zones.at(number(part));
                 sets.back().insert(sets.back().end(), zone.begin(), zone.end());
             }

@@ -235,6 +235,30 @@ TEST(level_resident_flight_three_runs_and_continue) {
                 display.reads(), count, host.bytes[0], host.bytes[1], host.bytes[2]);
 }
 
+TEST(level_resident_flight_keeps_connector_after_missing_trigger_2284) {
+    const char* path = std::getenv("ME_LEVEL_PACK");
+    if (!path) { amrtest::skip("set ME_LEVEL_PACK to the Flight display pack"); return; }
+    const auto& spec = *amr::campaign::chapter_for_id("SP01b");
+    std::string why;
+    Host host;
+    Resident display(host);
+    if (!display.open(path, 80*MiB, true, options(), nullptr, why)) throw std::runtime_error(why);
+    for (unsigned zone : {4,6,7,8}) {
+        auto required = spec.zones[zone];
+        if (zone != 4) required.push_back("Escape_Off-R1_Spt");
+        auto ahead = spec.zones[zone == 4 ? 6 : std::min(zone+1, 8u)];
+        if (!display.update(required, ahead, [] {}, why)) throw std::runtime_error(why);
+        const auto& visible = display.visible();
+        for (const auto& level : display.directory().levels) {
+            if (!level.vertices.bytes || std::find(required.begin(), required.end(), level.name) == required.end())
+                continue;
+            CHECK(std::any_of(visible.begin(), visible.end(), [&](const Chunk* c) {
+                return &display.directory().levels[c->level] == &level;
+            }));
+        }
+    }
+}
+
 TEST(flight_display_predicts_without_showing_hidden_levels) {
     const auto& spec = *amr::campaign::chapter_for_id("SP01b");
     amr::StreamingState state;
