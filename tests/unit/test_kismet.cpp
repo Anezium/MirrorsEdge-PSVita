@@ -2,7 +2,7 @@
 // the property layout, link structs and VM calls are the game's), plus a real
 // level integration case that runs the two level-loaded events.
 //
-// Without the user's unpacked packages every case prints SKIP and passes.
+// Cases using retail packages skip when they are unavailable.
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -288,6 +288,40 @@ Fixture& fixture() {
 // ---------------------------------------------------------------------------
 // Cases
 // ---------------------------------------------------------------------------
+TEST(kismet_music_bank_slot_order_and_live_names) {
+    Property tracks, name;
+    tracks.name = names().make("MusicTrackBank");
+    tracks.pk = PropKind::Array;
+    name.name = names().make("VarName");
+    name.pk = PropKind::Name;
+    name.offset = 0;
+    Class bank, unrelated;
+    bank.own_props = {&tracks, &name};
+    unrelated.own_props = {&name};
+    Object first, second, other;
+    const Name wanted = names().make("TestBank");
+    Name a = wanted, b = wanted;
+    first.cls = second.cls = &bank;
+    other.cls = &unrelated;
+    first.props = reinterpret_cast<uint8_t*>(&a);
+    other.props = second.props = reinterpret_cast<uint8_t*>(&b);
+    std::vector<Object*> objects{nullptr, &other, &first, &second};
+    MusicBankIndex index;
+    CHECK(index.find(objects, 1, 1, wanted) == &first);
+    a = {};
+    CHECK(index.find(objects, 1, 1, wanted) == &second);
+    objects[1] = objects[3] = nullptr;
+    CHECK(!index.find(objects, 2, 2, wanted));
+    objects[1] = &second;
+    CHECK(index.find(objects, 3, 2, wanted) == &second);
+    a = wanted;
+    CHECK(index.find(objects, 3, 2, wanted) == &second);
+    a = {};
+    objects[1] = nullptr;
+    objects.push_back(&second);
+    CHECK(index.find(objects, 4, 3, wanted) == &second);
+}
+
 TEST(kismet_checkpoint_pending_input_waits_for_saved_delay_and_level) {
     if (skip_if_no_data()) return;
     Fixture& f = fixture();

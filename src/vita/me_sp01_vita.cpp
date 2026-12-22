@@ -1985,6 +1985,7 @@ bool Sp01VitaSession::load_characters(std::string& error) {
         return false;
     }
     if (!characters_.load(story_->scene.world, character_directory(), error)) return false;
+    if (auto* k = story_->scene.world.kismet()) k->prepare_music_banks();
     if (edge()) return true;
     auto valid = [](const AliceMesh& mesh) {
         for (const auto& name : mesh.textures)

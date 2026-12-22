@@ -3,7 +3,7 @@ title: Filter teleport contacts in snapshot order
 kind: perf
 scope: engine-in-game-file
 status: host-proven
-commits: [HEAD]
+commits: [142071ed]
 files: [src/core/actor_collision.h, src/core/actor_collision.cpp, src/vita/me_main.cpp, tools/me_pad_bench.cpp, tests/unit/test_actor_collision.cpp]
 games: [Mirror's Edge]
 ---

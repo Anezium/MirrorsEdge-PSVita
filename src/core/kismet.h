@@ -21,6 +21,18 @@ namespace amr {
 class World;
 class Matinee;
 
+// Linker slots, in object table order. Names and property blocks stay live.
+class MusicBankIndex {
+public:
+    void prepare(const std::vector<Object*>& objects, uint64_t revision, uint64_t generation);
+    Object* find(const std::vector<Object*>& objects, uint64_t revision, uint64_t generation, Name wanted);
+private:
+    uint64_t revision_ = UINT64_MAX;
+    uint64_t generation_ = 0;
+    size_t slots_ = 0;
+    std::vector<uint32_t> banks_, holes_;
+};
+
 // One full-screen Bink player per world. An accepted start is polled until
 // playback ends or the action explicitly stops it. The owner must outlive
 // Kismet and can raise the skip request on the game thread.
@@ -161,6 +173,7 @@ public:
 
     const std::vector<Object*>& sequences() const { return sequences_; }
     const std::vector<Object*>& events() const { return events_; }
+    void prepare_music_banks();
     const std::vector<Object*>& sequence_objects(Object* seq) const;
     size_t latent_count() const;
     int activations() const { return activations_; }
@@ -337,6 +350,7 @@ public:
 
 private:
 
+    MusicBankIndex music_banks_;
     Linker& lk_;
     Vm& vm_;
     World& world_;

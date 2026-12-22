@@ -570,6 +570,61 @@ std::string op_label(Object* op) {
 
 }  // namespace
 
+void MusicBankIndex::prepare(const std::vector<Object*>& objects, uint64_t revision, uint64_t generation) {
+    if (revision_ == revision && slots_ == objects.size()) return;
+    // Unload and detached relink advance the generation. Ordinary additions
+    // can only append or fill a hole. VM-created objects have no linker slot.
+    if (generation_ != generation || objects.size() < slots_) {
+        slots_ = 0;
+        banks_.clear();
+        holes_.clear();
+    }
+    const Name key{names().find("MusicTrackBank")};
+    Class* last = nullptr;
+    bool bank = false;
+    auto inspect = [&](uint32_t slot) {
+        auto* o = objects[slot];
+        if (!o) return false;
+        if (key.index != UINT32_MAX && o->cls) {
+            if (o->cls != last) {
+                last = o->cls;
+                auto* p = last->find_prop(key);
+                bank = p && p->pk == PropKind::Array;
+            }
+            if (bank) banks_.push_back(slot);
+        }
+        return true;
+    };
+    holes_.erase(std::remove_if(holes_.begin(), holes_.end(), inspect), holes_.end());
+    std::sort(banks_.begin(), banks_.end());
+    for (size_t i = slots_; i < objects.size(); ++i)
+        if (!inspect(uint32_t(i))) holes_.push_back(uint32_t(i));
+    slots_ = objects.size();
+    revision_ = revision;
+    generation_ = generation;
+}
+
+Object* MusicBankIndex::find(const std::vector<Object*>& objects, uint64_t revision,
+                              uint64_t generation, Name wanted) {
+    prepare(objects, revision, generation);
+    const Name key{names().find("VarName")};
+    if (key.index == UINT32_MAX) return nullptr;
+    for (uint32_t slot : banks_) {
+        auto* o = objects[slot];
+        if (!o || !o->props || !o->cls) continue;
+        auto* p = o->cls->find_prop(key);
+        if (!p || p->pk != PropKind::Name) continue;
+        Name value;
+        std::memcpy(&value, o->props + p->offset, sizeof value);
+        if (value == wanted) return o;
+    }
+    return nullptr;
+}
+
+void Kismet::prepare_music_banks() {
+    music_banks_.prepare(lk_.objects(), lk_.binding_revision(), linker_generation());
+}
+
 Kismet::Kismet(Linker& lk, Vm& vm, World& world) : lk_(lk), vm_(vm), world_(world) {
     bind();
     matinee_ = std::make_unique<Matinee>(lk_, vm_, world_, *this);
@@ -1835,27 +1890,27 @@ void Kismet::crossfade_music_activated(Object* op, int input_index) {
         const Name wanted_bank = world_.get_name(op, "TrackBankName");
         if (!bank && !wanted_bank.none()) {
             perf::FrameTimer timer(&perf::FrameTimers::music);
-            // Layouts are stable for this scan. Never retain a bank or a
-            // property across streaming changes, or reorder duplicate names.
-            struct Fields { Class* type; Property* name; Property* tracks; };
-            Fields fields[64]{};
-            for (Object* candidate : lk_.objects()) {
-                if (!candidate || !candidate->props || !candidate->cls) continue;
-                auto& row = fields[(uintptr_t(candidate->cls) >> 4) & 63];
-                if (row.type != candidate->cls) {
-                    row.type = candidate->cls;
-                    row.tracks = world_.prop_of(candidate, "MusicTrackBank");
-                    row.name = row.tracks && row.tracks->pk == PropKind::Array
-                        ? world_.prop_of(candidate, "VarName") : nullptr;
+            bank = music_banks_.find(lk_.objects(), lk_.binding_revision(), linker_generation(), wanted_bank);
+            if (bank) bank_prop = world_.prop_of(bank, "MusicTrackBank");
+#ifndef __vita__
+            if (std::getenv("ME_CHECK_MUSIC")) {
+                Object* expected = nullptr;
+                for (auto* candidate : lk_.objects()) {
+                    if (!candidate || !candidate->props || !candidate->cls) continue;
+                    auto* tracks = world_.prop_of(candidate, "MusicTrackBank");
+                    if (!tracks || tracks->pk != PropKind::Array) continue;
+                    auto* name = world_.prop_of(candidate, "VarName");
+                    if (!name || name->pk != PropKind::Name) continue;
+                    Name value;
+                    std::memcpy(&value, candidate->props + name->offset, sizeof value);
+                    if (value == wanted_bank) {
+                        expected = candidate;
+                        break;
+                    }
                 }
-                if (!row.name || row.name->pk != PropKind::Name) continue;
-                Name value;
-                std::memcpy(&value, candidate->props + row.name->offset, sizeof value);
-                if (value != wanted_bank) continue;
-                bank = candidate;
-                bank_prop = row.tracks;
-                break;
+                if (bank != expected) throw VmError{"music bank mismatch"};
             }
+#endif
         }
         const std::string wanted_type = linked_string("TrackTypeToFadeTo");
         if (bank && bank_prop && !wanted_type.empty()) {
