@@ -406,7 +406,7 @@ struct InstanceTransform {
     }
 };
 
-InstanceTransform actor_transform(Vec3 loc, Rot3 rot, float ds, Vec3 ds3) {
+InstanceTransform actor_transform(Vec3 loc, Rot3 rot, float ds, Vec3 ds3, Vec3 pivot) {
     InstanceTransform t;
     t.scale = v3(ds * ds3.x, ds * ds3.y, ds * ds3.z);
     float x[3], y[3], z[3];
@@ -415,16 +415,24 @@ InstanceTransform actor_transform(Vec3 loc, Rot3 rot, float ds, Vec3 ds3) {
     t.m[4] = y[0]; t.m[5] = y[1]; t.m[6] = y[2]; t.m[7] = 0;
     t.m[8] = z[0]; t.m[9] = z[1]; t.m[10] = z[2]; t.m[11] = 0;
     t.m[12] = loc.x; t.m[13] = loc.y; t.m[14] = loc.z; t.m[15] = 1;
+    // GOG 41238 0x00b5f1f0. Subtract the local pivot before scaling
+    // and rotating. Keep the unshifted basis for transforming normals.
+    if (pivot.x != 0.f || pivot.y != 0.f || pivot.z != 0.f) {
+        const auto origin = transform_collision_point<4>(t.m, t.scale, {-pivot.x, -pivot.y, -pivot.z});
+        t.m[12] = origin.x;
+        t.m[13] = origin.y;
+        t.m[14] = origin.z;
+    }
     return t;
 }
 
-InstanceTransform actor_transform(Object* actor) {
+InstanceTransform actor_transform(Object* actor, bool use_pivot = true) {
     if (!actor) return {};
     const Vec3 loc = prop_vec(actor, "Location", v3(0, 0, 0));
     const Rot3 rot = prop_rot(actor, "Rotation");
     const float ds = prop_float(actor, "DrawScale", 1.0f);
     const Vec3 ds3 = prop_vec(actor, "DrawScale3D", v3(1, 1, 1));
-    return actor_transform(loc, rot, ds, ds3);
+    return actor_transform(loc, rot, ds, ds3, use_pivot ? prop_vec(actor, "PrePivot", {}) : Vec3{});
 }
 
 bool collection_has_extra_relative_transform(Object* component) {
@@ -2024,8 +2032,7 @@ const alc3::Instance& CollisionGeometry::live_instance(const InstancedMover& mov
         mover.rotation = offset(owner, "Rotation", PropKind::Struct, sizeof(Rot3));
         mover.draw_scale = offset(owner, "DrawScale", PropKind::Float, sizeof(float));
         mover.draw_scale3d = offset(owner, "DrawScale3D", PropKind::Struct, sizeof(Vec3));
-        if (mover.full_transform)
-            mover.pivot = offset(owner, "PrePivot", PropKind::Struct, sizeof(Vec3));
+        mover.pivot = offset(owner, "PrePivot", PropKind::Struct, sizeof(Vec3));
     }
     if (mover.component_class != mover.component->cls) {
         mover.component_class = mover.component->cls;
@@ -2068,8 +2075,9 @@ const alc3::Instance& CollisionGeometry::live_instance(const InstancedMover& mov
         if (same(a, mover.location, old.location) && same(a, mover.rotation, old.rotation) &&
             same(a, mover.draw_scale, old.draw_scale) && same(a, mover.draw_scale3d, old.draw_scale3d) &&
             same(c, mover.component_scale, old.component_scale) &&
+            same(a, mover.pivot, old.pivot) &&
             (!mover.full_transform ||
-             (same(a, mover.pivot, old.pivot) && same(c, mover.translation, old.translation) &&
+             (same(c, mover.translation, old.translation) &&
               same(c, mover.component_rotation, old.component_rotation) &&
               same(c, mover.uniform_scale, old.uniform_scale) && absolute_flags() == old.absolute)))
             return mover.placed;
@@ -2083,7 +2091,7 @@ const alc3::Instance& CollisionGeometry::live_instance(const InstancedMover& mov
         read(owner->props, mover.rotation, pose.rotation);
         read(owner->props, mover.draw_scale, pose.draw_scale);
         read(owner->props, mover.draw_scale3d, pose.draw_scale3d);
-        if (mover.full_transform) read(owner->props, mover.pivot, pose.pivot);
+        read(owner->props, mover.pivot, pose.pivot);
     }
     if (mover.component->props) {
         read(mover.component->props, mover.component_scale, pose.component_scale);
@@ -2109,7 +2117,7 @@ const alc3::Instance& CollisionGeometry::live_instance(const InstancedMover& mov
             for (int j = 0; j < 3; ++j) transform.m[k*4+j] *= parent[k];
         collision_compose_collection_transform(mover.component, transform.m, &instance.scale);
     } else {
-        transform = actor_transform(pose.location, pose.rotation, pose.draw_scale, pose.draw_scale3d);
+        transform = actor_transform(pose.location, pose.rotation, pose.draw_scale, pose.draw_scale3d, pose.pivot);
         instance.scale = v3(transform.scale.x * pose.component_scale.x,
                             transform.scale.y * pose.component_scale.y,
                             transform.scale.z * pose.component_scale.z);
@@ -3588,8 +3596,8 @@ void prepare_puzzle_board_bounds(Object* actor) {
     std::memcpy(data + box->offset, &world_extent, sizeof world_extent);
 }
 
-bool collision_actor_transform(Object* actor, float matrix[16], float scale[3]) {
-    const InstanceTransform t = actor_transform(actor);
+bool collision_actor_transform(Object* actor, float matrix[16], float scale[3], bool use_pivot) {
+    const InstanceTransform t = actor_transform(actor, use_pivot);
     std::memcpy(matrix, t.m, sizeof t.m);
     scale[0] = t.scale.x;
     scale[1] = t.scale.y;
@@ -3603,15 +3611,6 @@ void collision_component_parent_transform(Object* owner, Object* component, floa
     // transform. The component translation still uses the retained parent basis.
     if (prop_bool(component, "AbsoluteTranslation", false)) {
         matrix[12] = matrix[13] = matrix[14] = 0.f;
-    } else {
-        const auto pivot = prop_vec(owner, "PrePivot", {});
-        if (pivot.x != 0.f || pivot.y != 0.f || pivot.z != 0.f) {
-            const auto origin = transform_collision_point<4>(matrix, {scale[0], scale[1], scale[2]},
-                                                              {-pivot.x, -pivot.y, -pivot.z});
-            matrix[12] = origin.x;
-            matrix[13] = origin.y;
-            matrix[14] = origin.z;
-        }
     }
 
     const bool absolute_scale = prop_bool(component, "AbsoluteScale", false);
