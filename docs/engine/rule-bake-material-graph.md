@@ -3,7 +3,7 @@ title: Bake a material graph over the period of its slowest layer
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: [3a3f2750, 6ce97013]
+commits: [3a3f2750, 6ce97013, 75efa42f]
 files: [tools/me_diffuse_material.h, tools/me_sp01_cook.cpp]
 games: [Mirror's Edge]
 ---

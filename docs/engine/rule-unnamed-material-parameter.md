@@ -3,7 +3,7 @@ title: Read material parameters that have no name
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: [d1dce41a]
+commits: [75efa42f]
 files: [tools/me_diffuse_material.h]
 games: [Mirror's Edge]
 ---

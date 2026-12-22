@@ -3,7 +3,7 @@ title: Draw a lit surface black when no light reached it
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: [6ce97013]
+commits: [d1dce41a]
 files: [tools/me_sp01_cook.cpp, tools/me_lightmaps.h, tools/me_diffuse_material.h]
 games: [Mirror's Edge]
 ---
