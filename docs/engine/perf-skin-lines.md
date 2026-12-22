@@ -3,7 +3,7 @@ title: Skin story characters from one 32-byte vertex
 kind: perf
 scope: engine
 status: host-proven
-commits: [45cc5fec]
+commits: [45cc5fec, 4ecee0d3]
 files: [src/vita/skin_kernel.h, src/vita/skin_kernel.cpp, src/vita/alice_file.h, src/vita/alice_file.cpp, src/vita/me_skin.h, src/vita/me_sp01_vita.h, src/vita/me_sp01_vita.cpp, src/vita/me_characters.h, src/vita/me_characters.cpp, src/vita/me_main.cpp, tools/skin_kernel_proof.cpp, tools/me_route_draws.h, tests/unit/test_me_skin_perf.cpp]
 games: [Mirror's Edge]
 ---

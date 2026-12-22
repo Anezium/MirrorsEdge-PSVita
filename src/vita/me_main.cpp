@@ -60,7 +60,7 @@ struct Experiments {
     bool fall_frame;
     bool edge_evade;
     bool scene_blocks;
-    bool tick_all, skin_copy, prop_full, serial_lanes, snapshot_serial, split_skin;
+    bool tick_all, skin_copy, prop_full, serial_lanes, snapshot_serial, split_skin, serial_list;
 } experiments{};
 
 // Request the maximum application clocks. ScePower rejects a 222 MHz GPU
@@ -485,6 +485,7 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
     options.serial_lanes = experiments.serial_lanes;
     options.snapshot_serial = experiments.snapshot_serial;
     options.skin_copy = experiments.skin_copy;
+    options.serial_list = experiments.serial_list;
     options.loading_frame = &loading;
     options.me_replay = replay;
 #ifdef ME_AUTO_PLAYER
@@ -683,6 +684,7 @@ bool render_sp00(FILE* file, bool live, amr::MeProfile& profile, amr::MeHudActio
     options.serial_lanes = experiments.serial_lanes;
     options.snapshot_serial = experiments.snapshot_serial;
     options.skin_copy = experiments.skin_copy;
+    options.serial_list = experiments.serial_list;
     options.loading_frame = &loading;
     options.me_replay = replay;
     options.frame_probe = &frame_probe;
@@ -839,10 +841,12 @@ int main() {
         experiments.serial_lanes = sceIoGetstat(AMR_VITA_DATA_ROOT "/serial_lanes.flag", &mode_stat) == 0;
         experiments.snapshot_serial = sceIoGetstat(AMR_VITA_DATA_ROOT "/snapshot_serial.flag", &mode_stat) == 0;
         experiments.split_skin = sceIoGetstat(AMR_VITA_DATA_ROOT "/split_skin.flag", &mode_stat) == 0;
-        std::fprintf(file, "ME experiments: tick_all=%d skin_copy=%d prop_full=%d serial_lanes=%d snapshot_serial=%d path_slow=%d teleport_full=%d fall_frame=%d edge_evade=%d scene_blocks=%d split_skin=%d\n",
+        experiments.serial_list = sceIoGetstat(AMR_VITA_DATA_ROOT "/serial_list.flag", &mode_stat) == 0;
+        std::fprintf(file, "ME experiments: tick_all=%d skin_copy=%d prop_full=%d serial_lanes=%d snapshot_serial=%d path_slow=%d teleport_full=%d fall_frame=%d edge_evade=%d scene_blocks=%d split_skin=%d serial_list=%d\n",
                      experiments.tick_all, experiments.skin_copy, experiments.prop_full,
                      experiments.serial_lanes, experiments.snapshot_serial, experiments.path_slow, experiments.teleport_full,
-                     experiments.fall_frame, experiments.edge_evade, experiments.scene_blocks, experiments.split_skin);
+                     experiments.fall_frame, experiments.edge_evade, experiments.scene_blocks, experiments.split_skin,
+                     experiments.serial_list);
         std::fflush(file);
         if (sceIoGetstat(AMR_VITA_DATA_ROOT "/quality30.flag", &mode_stat) == 0) {
             profile.perf_mode = amr::MePerfMode::Quality30;

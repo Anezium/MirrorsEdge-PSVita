@@ -27,6 +27,7 @@ Read the five flags once at the data root next to `quality30.flag`. The boot log
 | `serial_lanes.flag` | Run rendering and mover checks inline. The skin workers keep their normal dispatch. |
 | `snapshot_serial.flag` | Run only the mover checks inline. Rendering stays threaded unless serial_lanes is also set. |
 | `split_skin.flag` | Restore the 52-byte vertex, its kernel and the CPU copies of [the skin](perf-skin-lines.md). |
+| `serial_list.flag` | Build [the scenery list](perf-scenery-list-lane.md) after the skin, on the render thread. |
 
 The two-way property cache has no switch. Compare the builds before and after aaf30ed8 to isolate it.
 

@@ -41,6 +41,10 @@ struct Sp01SkinBatch {
     size_t count;
     std::atomic<size_t> next{0};
     void run_lane();
+    // Both lanes, then the join. `beside` is one job that shares nothing with
+    // the skin: the second lane runs it before its first chunk, or the calling
+    // lane after its last one when the second lane has not started by then.
+    void run(SkinWorkers& workers, const std::function<void()>* beside = nullptr);
 };
 
 // Retain the current scene while a streaming exchange is incomplete.
@@ -177,7 +181,8 @@ public:
     };
     bool skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs,
                     AliceDrawVertex* const* npc_outputs, size_t npc_output_count,
-                    NpcSkinSlot* retained = nullptr, AliceDrawVertex* const* alternate = nullptr);
+                    NpcSkinSlot* retained = nullptr, AliceDrawVertex* const* alternate = nullptr,
+                    const std::function<void()>* beside = nullptr);  // Sp01SkinBatch::run
     bool npc_available() const { return !npc_rigs_.empty(); }
     size_t npc_mesh_count() const { return npc_rigs_.size(); }
     size_t live_npc_count() const { return live_npcs_.size(); }

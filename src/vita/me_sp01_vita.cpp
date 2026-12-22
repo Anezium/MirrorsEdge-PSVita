@@ -191,6 +191,12 @@ void Sp01SkinBatch::run_lane() {
     }
 }
 
+void Sp01SkinBatch::run(SkinWorkers& workers, const std::function<void()>* beside) {
+    std::atomic<bool> taken{!beside};
+    const auto once = [&] { if (!taken.exchange(true, std::memory_order_relaxed)) (*beside)(); };
+    workers.run_auxiliary([&] { run_lane(); once(); }, [&] { once(); run_lane(); });
+}
+
 bool chapter_live_flag_present(const std::string& root, const std::string& chapter) {
     const auto* spec = campaign::chapter_for_id(chapter);
     if (!spec) return false;
@@ -1000,7 +1006,8 @@ std::vector<size_t> Sp01VitaCharacters::draw_capacities() const {
 
 bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs,
                                     AliceDrawVertex* const* npc_outputs, size_t npc_output_count,
-                                    NpcSkinSlot* retained, AliceDrawVertex* const* alternate) {
+                                    NpcSkinSlot* retained, AliceDrawVertex* const* alternate,
+                                    const std::function<void()>* beside) {
     last_npc_skin_vertices_ = 0;
     last_npc_upload_vertices_ = 0;
     if (!arms || !legs || pose_.empty() || !workers_) return false;
@@ -1119,8 +1126,7 @@ bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs
         segments[count++] = {&mesh, &prop.palette, &prop.normals, out, nullptr, lines ? &prop.bones : nullptr};
     }
     Sp01SkinBatch batch{segments.data(), count};
-    auto run = [&] { batch.run_lane(); };
-    workers_->run_auxiliary(run, run);
+    batch.run(*workers_, beside);
     for (size_t i = 0; i < dirty_count; ++i) dirty[i]->skinned_serial = dirty[i]->pose_serial;
     // Publish only after both lanes have written the entire row. A
     // retained GPU hit can still refer to an older CPU cache occupant.

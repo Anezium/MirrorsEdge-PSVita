@@ -1,8 +1,14 @@
 #include "test.h"
+#include "vita/frame_pipeline.h"
+#include "vita/me_sp01_vita.h"
 #include "vita/scene_lod_stream.h"
 
 #include <cstdlib>
+#include <cstring>
+#include <memory>
 #include <random>
+#include <stdexcept>
+#include <thread>
 
 using namespace amr::vita;
 namespace {
@@ -873,4 +879,128 @@ TEST(lod_stream_camera_epsilon_skips_micro_jitter_and_triggers_on_motion) {
     stream.select(turned, 960, 960.f / 544.f, 0);
     CHECK(stream.pending() > 0u);
     CHECK(stream.selection() != base_sel);
+}
+
+namespace {
+// One drawn character, in the console's 32-byte lines.
+struct SkinJob {
+    AliceMesh mesh;
+    SkinPalette bones;
+    std::vector<AliceDrawVertex> out;
+    explicit SkinJob(size_t count) : out(count) {
+        mesh.bones.resize(2);
+        mesh.vertices.resize(count);
+        mesh.bind_normals.assign(4 * count, 128);
+        for (size_t i = 0; i < count; ++i) {
+            auto& v = mesh.vertices[i];
+            v.pos = {float(i % 97), float(i % 31), float(i % 13)};
+            v.bone[0] = 0;
+            v.bone[1] = 1;
+            v.weight[0] = i % 3 ? 155 : 255;
+            v.weight[1] = i % 3 ? 100 : 0;
+            mesh.bind_normals[4 * i] = 255;
+        }
+        CHECK(alice_prepare_skin_lines(&mesh));
+    }
+    void run(SkinWorkers& workers, int frame, const std::function<void()>* beside) {
+        const std::vector<amr::Mat4> palette{
+            alice_actor_matrix_scaled({float(frame), 5.f, 2.f}, frame * 311, 1.f),
+            alice_actor_matrix_scaled({3.f, float(frame), 1.f}, frame * -97, 1.f)};
+        bones.build(palette);
+        const Sp01SkinSegment segment{&mesh, nullptr, nullptr, out.data(), nullptr, &bones};
+        Sp01SkinBatch batch{&segment, 1};
+        batch.run(workers, beside);
+    }
+};
+
+struct Scenery {
+    Fixture scene;
+    std::vector<uint32_t> gpu;
+    SceneLodStream stream;
+    Scenery() : gpu(scene.capacity) {
+        CHECK(stream.reset(scene.lods, scene.source, nullptr, SceneLodOptions{}, gpu.data(),
+                           gpu.size() * sizeof gpu[0]));
+    }
+    void select(int frame) {
+        Camera cam;
+        cam.x = float(frame % 17) * 30.f;
+        cam.y = float(frame % 5) * 40.f - 80.f;
+        cam.yaw = float(frame % 63) * .1f;
+        stream.select(cam, 960, 960.f / 544.f, 0);
+    }
+};
+}  // namespace
+
+TEST(lod_stream_on_a_skin_lane_matches_the_serial_order) {
+    for (unsigned lanes : {1u, 2u}) for (size_t vertices : {0u, 64u, 20000u}) {
+        SkinWorkers workers(lanes);
+        SkinJob serial_skin(vertices), skin(vertices);
+        Scenery serial, beside;
+        const auto caller = std::this_thread::get_id();
+        for (int frame = 0; frame < 128; ++frame) {
+            serial_skin.run(workers, frame, nullptr);
+            serial.select(frame);
+            int calls = 0;
+            const std::function<void()> list = [&] {
+                ++calls;
+                if (lanes == 1) {
+                    CHECK(std::this_thread::get_id() == caller);
+                    CHECK(!vertices || skin.out.back().x == serial_skin.out.back().x);
+                }
+                beside.select(frame);
+            };
+            skin.run(workers, frame, &list);
+            CHECK_EQ(calls, 1);
+            CHECK(!vertices || !std::memcmp(skin.out.data(), serial_skin.out.data(), vertices * sizeof skin.out[0]));
+            CHECK(beside.stream.selection() == serial.stream.selection());
+            serial.stream.upload();
+            beside.stream.upload();
+            CHECK(beside.gpu == serial.gpu);
+            const auto& a = serial.stream.draws();
+            const auto& b = beside.stream.draws();
+            CHECK(a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), same_draw));
+        }
+    }
+}
+
+TEST(lod_stream_failure_on_a_skin_lane_reaches_the_caller) {
+    for (unsigned lanes : {1u, 2u}) {
+        SkinWorkers workers(lanes);
+        SkinJob whole(5000), skin(5000);
+        whole.run(workers, 7, nullptr);
+        const std::function<void()> fail = [] { throw std::runtime_error("list"); };
+        bool caught = false;
+        try { skin.run(workers, 7, &fail); } catch (const std::runtime_error&) { caught = true; }
+        CHECK(caught);
+        // The other lane still finished the row, and the pool still works.
+        CHECK(!std::memcmp(skin.out.data(), whole.out.data(), 5000 * sizeof skin.out[0]));
+        int calls = 0;
+        const std::function<void()> list = [&] { ++calls; };
+        skin.run(workers, 8, &list);
+        CHECK_EQ(calls, 1);
+    }
+}
+
+// scene_app frees a zone's meshes and scenery after render_owner.wait(). By
+// then neither lane may hold them. Meant for ThreadSanitizer and
+// AddressSanitizer as much as for its own checks.
+TEST(lod_stream_on_a_skin_lane_is_joined_before_a_zone_change) {
+    struct Zone { SkinJob skin{3000}; Scenery scenery; int drawn = 0; };
+    SkinWorkers workers(2);
+    auto zone = std::make_unique<Zone>();
+    FramePipeline render(true);
+    for (int frame = 0; frame < 400; ++frame) {
+        render.wait();
+        if (frame % 5 == 4) {
+            CHECK_EQ(zone->drawn, frame < 5 ? 4 : 5);
+            zone = std::make_unique<Zone>();
+        }
+        render.submit([&workers, z = zone.get(), frame] {
+            const std::function<void()> list = [z, frame] { z->scenery.select(frame); };
+            z->skin.run(workers, frame, &list);
+            z->scenery.stream.upload();
+            ++z->drawn;
+        });
+    }
+    render.wait();
 }

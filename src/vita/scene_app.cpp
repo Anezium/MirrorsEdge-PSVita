@@ -839,12 +839,16 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             render_owner.submit([cost, last_cost, &renderer, &rs, &cast, &hud_stream, &skin_us, &draw_us,
                                  &draw_sel_us, &draw_lod_us, &draw_sort_us, &draw_submit_us, &draw_end_us, &previous_wait_ms,
                                  sp01 = options.me_sp01, &sp01_skin_rows, &copy_rows,
-                                 copy = options.skin_copy, camera, frames] {
+                                 copy = options.skin_copy, serial_list = options.serial_list, camera, frames] {
                 const unsigned slot = unsigned(frames) & 1u;
                 if (frames && !renderer.prepare_skin_slot(slot))
                     throw std::runtime_error("ME skin ring allocation failed");
                 const auto skin_start = now_us();
                 bool skinned = false;
+                // The list shares nothing with the skin, and skin_multi joins
+                // both lanes: draw_frame finds it ready as before.
+                const std::function<void()> list = [&renderer, &camera] { renderer.prepare_lod(camera); };
+                const bool beside = sp01 && !serial_list;
                 if (sp01) {
                     AliceDrawVertex* npc_out[Sp01VitaCharacters::kMaxDraws] = {};
                     const size_t npc_slots = std::min(renderer.npc_instance_count(),
@@ -861,7 +865,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     skinned = sp01->characters().skin_multi(
                         renderer.character_vertices(), renderer.character_part_vertices(0),
                         npc_out, npc_slots, copy ? &copy_rows[slot] : &sp01_skin_rows,
-                        copy ? nullptr : alternate);
+                        copy ? nullptr : alternate, beside ? &list : nullptr);
                     if (!copy) {
                         for (size_t i = 0; i < npc_slots; ++i)
                             if (auto* out = sp01_skin_rows.rows[i].output) renderer.select_npc_buffer(i, out);
@@ -873,7 +877,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 if (!skinned) throw std::runtime_error("ME live skin failed");
                 const auto skinned_at = now_us();
                 skin_us += skinned_at - skin_start;
-                renderer.prepare_lod(camera);
+                if (!beside) renderer.prepare_lod(camera);
                 const auto prepared_at = cost ? now_us() : 0;
                 renderer.wait_previous_frame();
                 previous_wait_ms += renderer.finish_wait_ms() + renderer.display_wait_ms();
