@@ -462,6 +462,18 @@ void td_update_base_speed(Vm& vm, Frame& f, Object* node, uint8_t*) {
     else if (type == 9) w.set_float(node, "BaseSpeed", w.get_float(owner, "AnimationRunSpeed"));
 }
 
+// FindClosestUsableCover(out Link, out SlotId) (0x012d9440). Taking cover is
+// not implemented: no slot is ever usable, and FindNewCover answers false.
+void td_closest_cover(Vm& vm, Frame& f, Object*, uint8_t*) {
+    alignas(16) uint8_t spare[16]{};
+    auto* link = vm.get_ref(f, spare);
+    if (link) std::memset(link, 0, sizeof(Object*));
+    auto* slot = vm.get_ref(f, spare);
+    const int32_t none = -1;
+    if (slot) std::memcpy(slot, &none, sizeof none);
+    vm.finish(f);
+}
+
 }  // namespace
 
 void register_me_ai_natives(Vm& vm) {
@@ -474,6 +486,7 @@ void register_me_ai_natives(Vm& vm) {
         {"TdGame.TdBotPawn.CheckForProximityShots", td_proximity_shots},
         {"TdGame.TdAnimNodeSequence.UpdateBaseSpeed", td_update_base_speed},
         {"TdGame.TdPathLimits.Contains", td_path_limits_contains},
+        {"TdGame.TdCover.FindClosestUsableCover", td_closest_cover},
         {"TdGame.TdAIController.ClosestFriend", td_closest_friend},
         {"TdGame.TdAIController.ThrowGrenade", td_throw_grenade},
         {"TdGame.TdAIController.OkToLaySuppressionFire", td_suppression},

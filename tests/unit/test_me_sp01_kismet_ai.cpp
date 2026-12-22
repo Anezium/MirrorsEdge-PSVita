@@ -1324,6 +1324,32 @@ TEST(me_sp01_bot_combat_distances_and_firing_state) {
     CHECK(read_int_prop(w, bot, "CurrentBurstMax") >= read_int_prop(w, bot, "CurrentBurstMin"));
     CHECK(w.get_float(bot, "BurstDelayMin") > 0.f);
 
+    // PC 0x011eaa60: the distances a bot keeps, from the ranges of its pawn,
+    // its aggression, what it does and how it moves.
+    struct Kept {
+        int aggression, action;
+        bool walking;
+        float least, most, preferred;
+    };
+    const Kept kept[] = {
+        {0, 0, false, 250, 1900, 700},  {0, 0, true, 250, 2300, 700},   {0, 1, false, 250, 1900, 1100},
+        {0, 2, true, 400, 2300, 1100},  {1, 0, false, 250, 2500, 1100}, {1, 1, true, 250, 2900, 1100},
+        {1, 2, false, 400, 2500, 1100}, {2, 0, true, 250, 999999, 999999}, {2, 2, false, 400, 999999, 999999},
+    };
+    w.set_bool(bot, "bForceCombatRange_Max", true);
+    w.set_bool(bot, "bForceCombatRange_Preferred", true);
+    w.set_float(bot, "ForcedCombatRange_Max", 1900);
+    w.set_float(bot, "ForcedCombatRange_Preferred", 700);
+    for (const auto& k : kept) {
+        w.set_byte(ctrl, "AggressionLevel", uint8_t(k.aggression));
+        w.set_byte(ctrl, "CurrentAdvanceAction", uint8_t(k.action));
+        w.set_bool(bot, "bIsWalking", k.walking);
+        w.event(ctrl, "UpdateCombatDistances");
+        CHECK_EQ(w.get_float(ctrl, "fMinCombatDistance"), k.least);
+        CHECK_EQ(w.get_float(ctrl, "fMaxCombatDistance"), k.most);
+        CHECK_EQ(w.get_float(ctrl, "fPreferredCombatDistance"), k.preferred);
+    }
+
     for (const auto& err : w.event_errors()) std::printf("    event-error %dx %s\n", err.second, err.first.c_str());
     for (const auto& miss : rt.vm->missing_natives()) std::printf("    missing-native %s\n", miss.c_str());
     CHECK(w.event_errors().empty());

@@ -3420,6 +3420,40 @@ TEST(me_flight_plaza_first_wave_spawns_as_on_the_pc) {
     check_no_script_gap(w);
 }
 
+// A policeman of the Plaza keeps the distance of his weapon, as in the PC
+// recording: 3000 units, 400 more while he advances.
+TEST(me_flight_plaza_policemen_keep_the_distance_of_their_weapon) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "01bPlaza_Tunnels");
+    FlightLift game{session};
+    auto& w = game.w;
+    game.ticks(5);
+    Object* op = nullptr;
+    for (auto* o : w.kismet()->find_seq_objects_by_class(w.kismet()->game_sequence(w.world_info()),
+             w.linker().find_class("TdGame.SeqAct_TdActorFactory"), true))
+        if (o->path() == "Escape_St1-Plaza_Spt.TheWorld.PersistentLevel.Main_Sequence.SeqAct_TdActorFactory_4") op = o;
+    if (!op) throw std::runtime_error("first squad");
+    CHECK(w.kismet()->activate_input(op, 0));
+    std::set<float> seen;
+    for (int tick = 0; tick < 150; ++tick) {
+        game.ticks(1);
+        for (auto* bot : game.policemen()) {
+            auto* ai = w.get_object(bot, "Controller");
+            if (!ai || !w.get_object(bot, "MyWeapon") || !w.get_object(ai, "Enemy")) continue;
+            const float kept = w.get_float(ai, "fPreferredCombatDistance");
+            if (kept > 0) seen.insert(kept);
+        }
+    }
+    for (float kept : seen) std::printf("    keeps %.0f\n", double(kept));
+    CHECK(seen.count(3000.f) && seen.count(3400.f));
+    check_no_script_gap(w);
+}
+
 // What a level collides with does not depend on the zone it is cooked for.
 TEST(me_flight_collision_is_the_same_in_every_zone) {
     const char* stage = std::getenv("ME_FLIGHT_STAGE");

@@ -1,6 +1,7 @@
 // Navigation for the v536 patrol controllers. A reach spec is directed.
 // Keep the script's RouteCache in travel order, separate from the open list.
 #include "frame_timers.h"
+#include "me_ai.h"
 #include "me_navigation.h"
 #include "me_path_fields.h"
 #include "me_bot_motion.h"
@@ -521,9 +522,10 @@ void td_find_path(Vm& vm, Frame& f, Object* bot, uint8_t* result) {
     if (result) put_object(result, move);
 }
 
-void td_update_distance(Vm& vm, Frame& f, Object* bot, uint8_t*) {
-    vm.finish(f);
-    auto& w = *vm.world;
+}  // namespace
+
+// 011E9550.
+void me_update_route_distance(World& w, Object* bot) {
     auto* pawn = w.get_object(bot, "Pawn");
     if (!pawn) return;
     auto* goal = w.get_object(bot, "MoveGoal");
@@ -547,6 +549,13 @@ void td_update_distance(Vm& vm, Frame& f, Object* bot, uint8_t*) {
     }
     w.set_float(bot, "fCurrentRouteDistance", length);
     w.set_bool(bot, "bCurrentRouteContainsMoves", special);
+}
+
+namespace {
+
+void td_update_distance(Vm& vm, Frame& f, Object* bot, uint8_t*) {
+    vm.finish(f);
+    me_update_route_distance(*vm.world, bot);
 }
 
 // 011EE920 and 011EF480: release just the node we have reached. The

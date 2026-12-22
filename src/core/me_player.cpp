@@ -1150,18 +1150,19 @@ float weapon_combat_range(World& w, Object* weapon, bool chase, bool preferred) 
 constexpr float kDefaultCombatDistance = 500.f;   // _DAT_01adcebc
 constexpr float kNearDistanceSquared = 240000.f;  // _DAT_01cb5e70
 
+float combat_distance(World& w, Object* pawn, bool preferred, bool internal) {
+    if (!internal && w.get_bool(pawn, "bUseTemporaryCombatRange"))
+        return w.get_float(pawn, "TemporaryCombatRange");
+    if (w.get_bool(pawn, preferred ? "bForceCombatRange_Preferred" : "bForceCombatRange_Max"))
+        return w.get_float(pawn, preferred ? "ForcedCombatRange_Preferred" : "ForcedCombatRange_Max");
+    if (Object* weapon = bot_weapon(w, pawn))
+        return weapon_combat_range(w, weapon, w.get_bool(pawn, "bChaseAI"), preferred);
+    return kDefaultCombatDistance;
+}
+
 void get_max_combat_distance(Vm& vm, Frame& f, Object* pawn, uint8_t* result, bool internal) {
     vm.finish(f);
-    auto& w = *vm.world;
-    float distance;
-    if (!internal && w.get_bool(pawn, "bUseTemporaryCombatRange"))
-        distance = w.get_float(pawn, "TemporaryCombatRange");
-    else if (w.get_bool(pawn, "bForceCombatRange_Max"))
-        distance = w.get_float(pawn, "ForcedCombatRange_Max");
-    else if (Object* weapon = bot_weapon(w, pawn))
-        distance = weapon_combat_range(w, weapon, w.get_bool(pawn, "bChaseAI"), false);
-    else
-        distance = kDefaultCombatDistance;
+    const float distance = combat_distance(*vm.world, pawn, false, internal);
     if (result) std::memcpy(result, &distance, sizeof distance);
 }
 
@@ -1175,16 +1176,7 @@ void get_max_combat_distance_internal(Vm& vm, Frame& f, Object* pawn, uint8_t* r
 
 void get_preferred_combat_distance(Vm& vm, Frame& f, Object* pawn, uint8_t* result, bool internal) {
     vm.finish(f);
-    auto& w = *vm.world;
-    float distance;
-    if (!internal && w.get_bool(pawn, "bUseTemporaryCombatRange"))
-        distance = w.get_float(pawn, "TemporaryCombatRange");
-    else if (w.get_bool(pawn, "bForceCombatRange_Preferred"))
-        distance = w.get_float(pawn, "ForcedCombatRange_Preferred");
-    else if (Object* weapon = bot_weapon(w, pawn))
-        distance = weapon_combat_range(w, weapon, w.get_bool(pawn, "bChaseAI"), true);
-    else
-        distance = kDefaultCombatDistance;
+    const float distance = combat_distance(*vm.world, pawn, true, internal);
     if (result) std::memcpy(result, &distance, sizeof distance);
 }
 
@@ -1307,23 +1299,15 @@ void set_main_weapon_ammo_drop(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
 
 // --- TdAIController enemy tracking, PC 0x011ee3e0 (PostSuperTick). ---
 
+// Eye height of an actor whose controller has no manager to track the player.
 Vec3 enemy_tracking_position(World& w, Object* actor) {
     Vec3 at = w.get_vec(actor, "Location");
-    // The PC reads eye-height positions. Half the collision cylinder is the
-    // deterministic approximation available here; vertical offsets barely
-    // move the horizontal combat distances the scripts consume.
     if (Object* cylinder = w.get_object(actor, "CylinderComponent"))
         at.z += w.get_float(cylinder, "CollisionHeight") * .5f;
     return at;
 }
 
-void update_enemy_vectors(World& w, Object* controller) {
-    Object* pawn = w.get_object(controller, "myPawn");
-    if (!pawn) pawn = w.get_object(controller, "Pawn");
-    Object* enemy = w.get_object(controller, "Enemy");
-    if (!pawn || !enemy || !w.is_live(enemy)) return;
-    const Vec3 from = enemy_tracking_position(w, pawn);
-    const Vec3 to = enemy_tracking_position(w, enemy);
+void update_enemy_vectors(World& w, Object* controller, Object* pawn, Vec3 from, Vec3 to) {
     const Vec3 diff{to.x - from.x, to.y - from.y, to.z - from.z};
     const float len2 = length_squared(diff);
     w.set_float(controller, "EnemyDistanceSq", len2);
@@ -1350,6 +1334,71 @@ void update_enemy_vectors(World& w, Object* controller) {
     w.set_float(controller, "EnemyDot", flat_dir.x * forward[0] + flat_dir.y * forward[1]);
 }
 
+// 0x011ea070. How hard a bot presses: 0 normal, 1 against an armed player,
+// 2 suppressed. A team can force the first two.
+void update_aggression(World& w, Object* controller) {
+    auto* team = w.get_object(controller, "Team");
+    if (const uint8_t forced = team ? w.get_byte(team, "ForcedAggressionLevel") : 2; forced != 2) {
+        w.set_byte(controller, "AggressionLevel", forced != 0);
+        return;
+    }
+    if (w.get_float(controller, "Suppression") < 0.f) {
+        w.set_byte(controller, "AggressionLevel", 2);
+        return;
+    }
+    auto* enemy = w.get_object(controller, "Enemy");
+    if (!enemy || !w.get_object(enemy, "Weapon") || w.get_bool(controller, "IAmShieldMaster")) {
+        w.set_byte(controller, "AggressionLevel", 0);
+        return;
+    }
+    if (!w.get_byte(controller, "AggressionLevel")) {
+        auto* weapon = w.get_object(w.get_object(controller, "myEnemy"), "MyWeapon");
+        const bool heavy = weapon && w.get_byte(weapon, "WeaponType") == 1;
+        const uint8_t line = !heavy ? 19 : w.get_byte(weapon, "DecalTypeToUse") == 2 ? 24 : 22;
+        for (const uint8_t vo : {line, uint8_t(8)})
+            w.event_parms(controller, "Say", [&](Function* fn, uint8_t* args) {
+                const float sure = 1.f;
+                const int32_t answer = 33;
+                for (auto* p : fn->own_props) {
+                    if (!(p->prop_flags & CPF_Parm) || (p->prop_flags & CPF_ReturnParm)) continue;
+                    if (p->pk == PropKind::Float) std::memcpy(args + p->offset, &sure, sizeof sure);
+                    if (p->pk == PropKind::Byte) args[p->offset] = p->name == names().make("VO") ? vo : uint8_t(answer);
+                    if (p->pk == PropKind::Int) std::memcpy(args + p->offset, &answer, sizeof answer);
+                }
+            });
+    }
+    w.set_byte(controller, "AggressionLevel", 1);
+}
+
+// 0x011eaa60, once per tick before the state code. The scripts compare them
+// with EnemyDistance to run or walk, to come closer and to back away. Every
+// AI class shares this body: the scripted one of TdAI_Pursuit has no caller.
+void update_combat_distances(World& w, Object* controller) {
+    auto* pawn = w.get_object(controller, "myPawn");
+    if (!pawn) return;
+    const uint8_t action = w.get_byte(controller, "CurrentAdvanceAction");
+    const uint8_t aggression = w.get_byte(controller, "AggressionLevel");
+    float most = 999999.f, preferred = 999999.f;
+    if (aggression < 2) {
+        most = combat_distance(w, pawn, false, false) + (aggression ? 600.f : 0.f);
+        preferred = combat_distance(w, pawn, true, false) + (aggression || action ? 400.f : 0.f);
+        if (w.get_bool(pawn, "bIsWalking")) most += 400.f;
+    }
+    w.set_float(controller, "fMinCombatDistance", action == 2 ? 400.f : 250.f);
+    w.set_float(controller, "fMaxCombatDistance", most);
+    w.set_float(controller, "fPreferredCombatDistance", preferred);
+}
+
+// 0x011eb320, at the speed the two close in on each other.
+float time_to_melee(World& w, Object* controller, Object* enemy, Vec3 dir) {
+    const float flat = w.get_float(controller, "EnemyDistance2d");
+    const float reach = w.get_float(w.get_object(controller, "myTemplate"), "MeleeRange");
+    if (reach > flat) return 0.f;
+    const Vec3 a = w.get_vec(w.get_object(controller, "Pawn"), "Velocity"), b = w.get_vec(enemy, "Velocity");
+    const float closing = dir.x * (a.x - b.x) + dir.y * (a.y - b.y) + dir.z * (a.z - b.z);
+    return closing > 0.f ? (flat - reach) / closing : 99999.f;
+}
+
 void td_ai_pre_super_tick(Vm& vm, Frame& f, Object* controller, uint8_t*) {
     vm.get_float(f);
     vm.finish(f);
@@ -1358,43 +1407,91 @@ void td_ai_pre_super_tick(Vm& vm, Frame& f, Object* controller, uint8_t*) {
     // 011EA140 refreshes an absent navigation anchor before motion,
     // respecting both the immobility and scripted-movement gates.
     auto& w = *vm.world;
-    if (auto* pawn = w.get_object(controller, "Pawn");
-        pawn && !w.get_bool(controller, "bIsImmobile") && !w.get_object(pawn, "Anchor"))
-        w.event(controller, "UpdateAnchor");
-    update_enemy_vectors(*vm.world, controller);
+    if (w.get_bool(controller, "bIsImmobile")) return;
+    w.set_bool(controller, "bHasDoneEnemyReachableTest", false);
+    auto* pawn = w.get_object(controller, "Pawn");
+    if (pawn && !w.get_object(pawn, "Anchor")) w.event(controller, "UpdateAnchor");
+    if (!pawn || read_int(pawn, "Health") <= 0) return;
+    me_update_route_distance(w, controller);
+    update_aggression(w, controller);
+    update_combat_distances(w, controller);
 }
 
 void td_ai_post_super_tick(Vm& vm, Frame& f, Object* controller, uint8_t*) {
-    vm.get_float(f);
+    const float dt = vm.get_float(f);
     vm.finish(f);
     if (!vm.world) return;
-    update_enemy_vectors(*vm.world, controller);
+    auto& w = *vm.world;
+    auto* pawn = w.get_object(controller, "myPawn");
+    auto* manager = w.get_object(controller, "AIManager");
+    if (!pawn || !manager) return;
+    const float now = w.get_float(w.world_info(), "TimeSeconds");
+    const Vec3 at = w.get_vec(pawn, "Location"), view = w.get_vec(manager, "PlayerViewLocation");
+    Vec3 toward{at.x - view.x, at.y - view.y, at.z - view.z};
+    const float away = detmath::sqrt(length_squared(toward)), unit = away > 1.e-4f ? 1.f / away : 0.f;
+    toward = {toward.x * unit, toward.y * unit, toward.z * unit};
+    const Rot3 look = w.get_rot(manager, "PlayerViewRotation");
+    float ahead[3];
+    rot_to_vector(look.pitch, look.yaw, ahead);
+    const float seen = toward.x * ahead[0] + toward.y * ahead[1] + toward.z * ahead[2];
+    w.set_float(controller, "PlayerLookingTowardsMeDot", seen);
+    w.set_bool(controller, "PlayerLookingTowardsMe", seen > .6f);
+    if (seen > .6f) w.set_float(controller, "PlayerLookingTowardsMeTimeStamp", now);
+    w.set_float(controller, "TimeSincePlayerLookedAtMe",
+                now - w.get_float(controller, "PlayerLookingTowardsMeTimeStamp"));
+
+    if (auto* enemy = w.get_object(controller, "Enemy"); enemy && w.is_live(enemy)) {
+        const Vec3 eye = w.get_vec(manager, "PlayerViewpointLocation");
+        update_enemy_vectors(w, controller, pawn, w.get_vec(pawn, "ViewPointLocation"), eye);
+        if (!w.get_bool(controller, "bIsImmobile")) {
+            const Vec3 dir = w.get_vec(controller, "EnemyDir2D"), v = w.get_vec(enemy, "Velocity");
+            w.set_float(controller, "fTimeUntilPlayerWithinMeleeRange", time_to_melee(w, controller, enemy, dir));
+            const float closing = std::max(0.f, -(v.x * dir.x + v.y * dir.y + v.z * dir.z));
+            w.set_float(controller, "CrouchRange", closing * (5.f / 7.f) + 500.f);
+        }
+        if (auto* mine = w.get_object(controller, "myEnemy"); mine && w.get_byte(mine, "MovementState") == 1) {
+            if (w.get_bool(controller, "EnemyVisible")) w.set_vec(controller, "LastActuallySeenLocation", eye);
+            // SetLastSeenLocation 0x01248940: once per tick for the whole squad.
+            if (now > w.get_float(manager, "LSLTimeStamp")) {
+                w.set_object(manager, "Enemy", mine);
+                if (w.get_byte(mine, "Physics") == 1)
+                    w.set_vec(manager, "LastSeenLocation", w.get_vec(mine, "Location"));
+                w.set_vec(manager, "LastSeenHeadLocation", eye);
+                w.set_bool(manager, "CheckedLastSeenLocation", false);
+                w.set_float(manager, "LSLTimeStamp", now);
+            }
+        }
+    }
+
+    const float old = w.get_float(controller, "Suppression");
+    if (old != 0.f) {
+        const float next = old < 0.f ? old + dt / w.get_float(controller, "SuppressionRecoveryTime")
+                                     : old - dt / w.get_float(controller, "SuppressionDeclineTime");
+        w.set_float(controller, "Suppression", (next < 0.f) == (old < 0.f) ? next : 0.f);
+    }
 }
 
 void td_ai_update_combat_distances(Vm& vm, Frame& f, Object* controller, uint8_t*) {
     vm.finish(f);
-    if (!vm.world) return;
-    update_enemy_vectors(*vm.world, controller);
+    if (vm.world) update_combat_distances(*vm.world, controller);
 }
 
-// The script-level TdAIController.GetCombatDistance is native-backed; the
-// combat distance a bot keeps is its preferred range (same value the PC
-// caches once per tick in PreSuperTick).
+// 0x011e7e60 forwards to GetMaxCombatDistance of the pawn.
 void td_ai_get_combat_distance(Vm& vm, Frame& f, Object* controller, uint8_t* result) {
     vm.finish(f);
-    auto& w = *vm.world;
-    float distance = kDefaultCombatDistance;
-    if (Object* pawn = w.get_object(controller, "myPawn")) {
-        if (w.get_bool(pawn, "bUseTemporaryCombatRange"))
-            distance = w.get_float(pawn, "TemporaryCombatRange");
-        else if (w.get_bool(pawn, "bForceCombatRange_Preferred"))
-            distance = w.get_float(pawn, "ForcedCombatRange_Preferred");
-        else if (Object* weapon = bot_weapon(w, pawn))
-            distance = weapon_combat_range(w, weapon, w.get_bool(pawn, "bChaseAI"), true);
-    }
+    Object* pawn = vm.world->get_object(controller, "myPawn");
+    const float distance = pawn ? combat_distance(*vm.world, pawn, false, false) : kDefaultCombatDistance;
     if (result) std::memcpy(result, &distance, sizeof distance);
 }
 }  // namespace
+
+void me_track_player_without_team(World& w, Object* controller) {
+    auto* pawn = w.get_object(controller, "myPawn");
+    if (!pawn) pawn = w.get_object(controller, "Pawn");
+    auto* enemy = w.get_object(controller, "Enemy");
+    if (!pawn || !enemy || !w.is_live(enemy)) return;
+    update_enemy_vectors(w, controller, pawn, enemy_tracking_position(w, pawn), enemy_tracking_position(w, enemy));
+}
 
 float me_move_speed_scale(World& w, Object* pawn, Object* move) {
     return mobility_multiplier(w, pawn) * (move ? w.get_float(move, "SpeedModifier") : 1.f);
