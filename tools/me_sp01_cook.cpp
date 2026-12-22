@@ -9,6 +9,7 @@
 #include <functional>
 #include <iomanip>
 #include <iostream>
+#include <list>
 #include <map>
 #include <memory>
 #include <set>
@@ -408,6 +409,7 @@ struct Cook {
     };
     std::map<std::string, std::pair<std::vector<Hanging>, std::vector<strip::Cloth>>> cloths;  // by level
     std::map<Object*, SkelMesh> cloth_meshes;
+    std::list<RenderMesh> door_meshes;  // a material slot may know its mesh by the address
     std::vector<std::pair<strip::Box, std::string>> replacements;
     int strip_doors = 0;
 
@@ -1194,16 +1196,17 @@ struct Cook {
     }
 
     // The one PhysX extra that the port draws. The strips hang at rest and are scenery: no actor, no collision.
-    // The strips of one door share a draw, so a door sorts as one pane among the other panes.
+    // The strips of one door share a draw, so a door sorts as one pane among the other panes. A mesh with a second
+    // set of UVs has a stain over the whole door there: it needs its own image.
     void emit_strip_doors() {
         for (const auto& [level, entry] : cloths) {
             const auto& [actors, shapes] = entry;
             for (const auto& door : strip::doors(shapes)) {
                 strip::Box box;
-                std::map<Object*, std::vector<size_t>> by_material;
+                std::map<std::pair<Object*, uint32_t>, std::vector<size_t>> groups;
                 for (const auto i : door) {
                     for (const auto& p : shapes[i].at) box.add(p);
-                    by_material[actors[i].material].push_back(i);
+                    groups[{actors[i].material, actors[i].mesh->num_uv_sets}].push_back(i);
                 }
                 const auto stands = std::find_if(replacements.begin(), replacements.end(),
                                                  [&](const auto& r) { return r.first.meets(box); });
@@ -1212,17 +1215,20 @@ struct Cook {
                     continue;
                 }
                 // The export order, not the order of the pointers.
-                std::map<size_t, Object*> parts;
-                for (const auto& [mat, members] : by_material) parts.emplace(members.front(), mat);
-                for (const auto& [_, mat] : parts) emit_strips(level, actors, shapes, by_material.at(mat), mat);
+                std::map<size_t, const std::vector<size_t>*> parts;
+                for (const auto& [_, members] : groups) parts.emplace(members.front(), &members);
+                for (const auto& [_, members] : parts) emit_strips(level, actors, shapes, *members);
                 ++strip_doors;
             }
         }
     }
 
     void emit_strips(const std::string& level, const std::vector<Hanging>& actors, const std::vector<strip::Cloth>& shapes,
-                     const std::vector<size_t>& members, Object* mat) {
-        RenderMesh door;
+                     const std::vector<size_t>& members) {
+        auto* mat = actors[members[0]].material;
+        auto& door = door_meshes.emplace_back();
+        door.num_tex_coords = std::min(actors[members[0]].mesh->num_uv_sets, 2u);
+        door.lightmap_channel = int(door.num_tex_coords) - 1;  // where the parts do not overlap, for the bake
         for (const auto i : members) {
             const auto& [component, _, mesh, pose] = actors[i];
             const auto basis = quat_from_rot({mesh->rot_origin[0], mesh->rot_origin[1], mesh->rot_origin[2]});
@@ -1246,7 +1252,6 @@ struct Cook {
                 const auto* t = &mesh->indices[j];
                 for (const int k : {0, pose.mirrored ? 2 : 1, pose.mirrored ? 1 : 2}) door.indices.push_back(base + t[k]);
             }
-            door.num_tex_coords = std::max(door.num_tex_coords, std::min(mesh->num_uv_sets, 2u));
         }
         auto* component = actors[members[0]].component;
         const Transform in_place;
