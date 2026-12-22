@@ -66,7 +66,7 @@ would take 107.25 MiB. Those are stress cases. Cancel speculative reads and reti
 before admitting a replacement. The 39,643,632 bytes of E6 plus E7 vertices alone exceed 26 MiB.
 The reader transfers each chunk in pieces of up to 128 KiB into a fixed user-memory vertex range.
 
-## Draw-relative LOD indices
+### Draw-relative LOD indices
 
 VSL1 and VLP1 store absolute 32-bit indices and repeat the same ordered triangle lists.
 The old 21 MiB contiguous allowance spills the rest into user memory. Counting each source

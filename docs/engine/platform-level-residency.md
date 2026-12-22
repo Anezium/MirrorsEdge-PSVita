@@ -139,11 +139,21 @@ lightmap pages in video memory, then contiguous memory, then user memory. With l
 or levels_user.flag at the data root, cap the same video budget at 80 MiB. The user flag routes
 overflow lightmaps straight to user memory. It takes precedence if both flags exist.
 
-For the first Flight VLP2 trial, stop at `stream_memory phase=before_pools` if
-`user_free` is below 40,414,603 bytes or `cdram_free` is below 58,984,896 bytes.
-These are independent stop limits from the host placement model. They do not guarantee that
-both banks can shrink together or that a fragmented bank can supply the requested blocks.
-Replay the actual free counts with `me_stream_pack --check` and check heap telemetry separately.
+For the first Flight VLP2 trial, read `stream_memory phase=before_pools`. The original stop
+limits were 40,414,603 bytes of `user_free` and 58,984,896 bytes of `cdram_free`. The complete
+cook with chapter lighting needs more video memory. **Stop below 40,414,603 user bytes or
+60,030,976 video bytes**, then replay the actual three bank counts with `me_stream_pack --check`
+as above. Check heap telemetry separately. With 27,262,976 contiguous bytes, the minimum video
+count is 60,030,976 for 58,298,368 user bytes and 76,808,192 for 40,414,603 user bytes. The
+first fit in each case fails with one fewer video byte. With zero contiguous bytes and
+58,298,368 user bytes the 80 MiB cap fails even with 85,983,232 video bytes available.
+
+The complete candidate checks all 158 occurrences of 58 levels, including 33 shared levels
+(23 with geometry), with the same chunk identity check. It compares 40,729 draws. The 58
+lower LOD differences are from locking neighbouring seams. The pack checks all 170,028 ranges
+against the locked chunks. Host placement at the estimated bank sizes reserves 81,264,640
+video, 19,922,944 contiguous and 39,755,776 user bytes plus the three thread stacks.
+
 A missed 2210 or 2214 can still leave levels whose fixed pack ranges overlap. The connector
 after a missed 2284 has its own range. Do not treat the packer's pair list as proof of all routes.
 
