@@ -78,7 +78,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 15)
+## Behaviour of the original engine (`rule`, 16)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
@@ -95,6 +95,7 @@ Inside a kind, what any UE3 game can use comes first.
 | [A prop held by the player uses the rotation rule of a child bone](rule-prop-child-bone-convention.md) | engine-in-game-file | host-proven | In a cinematic, the sheet of paper that the player takes was turned the wrong way in the hand. |
 | [Draw every placed animated actor, and report the ones that cannot be drawn](rule-list-every-animated-actor.md) | engine-in-game-file | host-proven | Flags, hanging sheets, strip curtains and a sheet of paper were missing on the console, and nothing said so. |
 | [Height above the floor, steps, ramps and base of a walking pawn](rule-walking-floor-and-steps.md) | engine-in-game-file | host-proven | Tests expected the pawn to stand exactly on the floor. |
+| [Step the player's fall at 60 Hz when the console draws at 30](rule-fall-steps-60hz.md) | engine-in-game-file | host-proven | At the big jump of Flight, Faith fell along the parapet without grabbing it. |
 | [The levels of a checkpoint are a set](rule-checkpoint-level-set.md) | engine-in-game-file | host-proven | Zone E6 of Subway_p did not cook: `invalid checkpoint level`. |
 | [Which cooked scene to draw when levels stay in memory](rule-zone-to-draw.md) | engine-in-game-file | host-proven | Each zone of a chapter has its own cooked scene. |
 

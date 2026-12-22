@@ -3,7 +3,7 @@ title: Step the player's fall at 60 Hz when the console draws at 30
 kind: rule
 scope: engine-in-game-file
 status: host-proven
-commits: [COMMIT]
+commits: [e5edcd94]
 files: [src/core/world.cpp, src/core/me_parkour.h, src/vita/me_main.cpp]
 games: [Mirror's Edge]
 ---
