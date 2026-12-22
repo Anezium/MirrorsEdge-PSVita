@@ -660,9 +660,15 @@ TEST(me_sp01_vita_flight_office) {
         CHECK_EQ(session.story().scene.world.frame(), 1u);
         CHECK_EQ(session.audio().stats().output.frames_submitted, 800u);
         // The ambience of the first frame draws its waves at random. The
-        // warm set is full before the rarest pigeon.
-        const int cold = mix->stats().bank_fallback_reads;
-        CHECK(cold <= 1);
+        // warm set is full before the pigeons: one of them may be read late,
+        // in this frame. Nothing else may, and nothing may after it.
+        const auto late = mix->cold_waves();
+        CHECK(late.size() <= 1);
+        for (const auto& key : late) {
+            if (key.rfind("Escape_Intro_Spt|A_Ambience_Animals.Pigeons_RAW.", 0) != 0)
+                throw std::runtime_error("read late: " + key);
+        }
+        CHECK_EQ(mix->stats().bank_fallback_reads, int(late.size()));
         mix->set_output_sink([&](const int16_t* pcm, size_t frames) { ring.push(pcm, frames); });
         auto play = [&](const char* label) {
             auto* cue = mix->find_cue(label);
@@ -703,7 +709,7 @@ TEST(me_sp01_vita_flight_office) {
         if (!session.player_view(view, why)) throw std::runtime_error(why);
         mix->flush_output();
         CHECK_EQ(mix->stats().bank_opens, 1);
-        CHECK_EQ(mix->stats().bank_fallback_reads, cold);
+        CHECK(mix->cold_waves() == late);
         CHECK_EQ(mix->mixer().stats().voice_steals, 0);
         CHECK_EQ(mix->stats().errors, 0);
         CHECK_EQ(ring.stats().underrun_grains, 0u);
@@ -1997,10 +2003,19 @@ TEST(me_sp01_vita_pt2_probe_and_pause_reload) {
     CHECK(audio && audio->ready());
     if (!audio || !audio->ready()) return;
     const auto resident = audio->mixer().encoded_bytes();
+    CHECK(audio->cold_waves().empty());
     CHECK(resident > 0);
     CHECK_EQ(audio->stats().requests, 0);
     if (!session.finish_pt2_probe(why)) throw std::runtime_error(why);
-    for (int i = 0; i < 120; ++i) CHECK(session.tick_pad(pad));
+    // Only the waves of one step may be read late, all in the tick of the step.
+    // The music, the ambience and every other sound were warm.
+    int late_ticks = 0;
+    auto play_tick = [&] {
+        const auto known = audio->cold_waves().size();
+        CHECK(session.tick_pad(pad));
+        late_ticks += audio->cold_waves().size() != known;
+    };
+    for (int i = 0; i < 120; ++i) play_tick();
     if (!session.load_characters(why) || !session.capture_characters(why)) throw std::runtime_error(why);
     const auto characters = std::filesystem::path(stage) / "scene" / "characters";
     // The other cinematic actors and the flags have their own files, in cast.list.
@@ -2027,14 +2042,20 @@ TEST(me_sp01_vita_pt2_probe_and_pause_reload) {
     const auto pos = w.get_vec(pawn, "Location");
     CHECK(std::abs(pos.x - at.x) < 1.f && std::abs(pos.y - at.y) < 1.f);
     CHECK(session.hud()->state().menu == MeHudMenu::None);
-    for (int i = 0; i < 60; ++i) CHECK(session.tick_pad(pad));
+    for (int i = 0; i < 60; ++i) play_tick();
     CHECK(w.get_object(pc, "Pawn") == pawn);
     audio->flush_output();
     CHECK(audio->stats().requests > 0);
     CHECK_EQ(audio->stats().errors, 0);
-    // The music and the ambience (50 KB and more each) were warm. A step
-    // draws one wave of about 5 KB, and the rare ones are left out.
-    CHECK(audio->mixer().encoded_bytes() - resident < 32 * 1024);
+    const auto& late = audio->cold_waves();
+    CHECK(late_ticks <= 1);
+    CHECK(late.size() <= 2);
+    for (const auto& key : late) {
+        if (key.rfind("TdGame|A_Material_Footstep.", 0) != 0) throw std::runtime_error("read late: " + key);
+    }
+    // Nothing else came in: a wave of a step is under 8 KB.
+    const auto grown = audio->mixer().encoded_bytes() - resident;
+    CHECK(late.empty() ? grown == 0 : grown > 0 && grown < late.size() * 8 * 1024);
     PlayerCameraPOV view;
     if (!session.player_view(view, why)) throw std::runtime_error(why);
     CHECK(w.event_errors().empty());
