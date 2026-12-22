@@ -2,8 +2,8 @@
 title: A destroyed actor is freed at the next collection
 kind: rule
 scope: engine
-status: proposed
-commits: []
+status: host-proven
+commits: [2f902002]
 files: [src/core/dead_actors.cpp, src/core/world.h, src/core/vm.cpp, src/core/vm.h, src/core/props.h, src/core/props.cpp, src/core/streaming.cpp, src/core/streaming.h, src/core/me_sp01.cpp, src/core/me_sp01.h, src/core/me_parkour.h, src/core/kismet.cpp, src/core/kismet.h, src/core/matinee.cpp, src/core/matinee.h, src/core/audio_runtime.cpp, src/core/audio_runtime.h, src/core/player.h]
 games: [Mirror's Edge]
 ---

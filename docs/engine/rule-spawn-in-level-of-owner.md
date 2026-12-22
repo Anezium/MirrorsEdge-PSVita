@@ -2,8 +2,8 @@
 title: A spawned actor belongs to the level of its owner and leaves without a script call
 kind: rule
 scope: engine
-status: proposed
-commits: []
+status: host-proven
+commits: [0b0a42ff]
 files: [src/core/world.cpp, src/core/vm.h]
 games: [Mirror's Edge]
 ---

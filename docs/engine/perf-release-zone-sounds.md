@@ -2,8 +2,8 @@
 title: The encoded sounds of a zone leave with it
 kind: perf
 scope: engine
-status: proposed
-commits: []
+status: host-proven
+commits: [322b31e2]
 files: [src/core/audio_runtime.cpp, src/core/audio_runtime.h, src/core/audio_prefetch.cpp, src/core/audio_prefetch.h, src/core/me_sp01.cpp, src/core/me_sp01.h]
 games: [Mirror's Edge]
 ---
