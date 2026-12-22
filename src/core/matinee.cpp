@@ -453,11 +453,9 @@ Vec3 Matinee::adjust_rail_move(Object* actor, Vec3 base, Rot3 rotation, float dt
     return {base.x + delta.x, base.y + delta.y, base.z + delta.z};
 }
 
-// The hard-relative branch of UWorld::MoveActor (UnLevAct.cpp). Matinee
-// commits the track pose directly, so carry non-skeletal hard-relative bases
-// here too. This does not simulate MoveActor's encroachment transaction or
-// the separate soft-base pawn movement callbacks.
-void Matinee::move_hard_attached(Object* base, Vec3 location, Rot3 rotation) {
+// Matinee commits the track pose directly. Move its children from the old
+// transform once, even when both Base and Attached describe the same link.
+void Matinee::move_based_actors(Object* base, Vec3 old_location, Rot3 old_rotation) {
     actor_refresh_collision_components(base);
     ensure_base_cache();
 
@@ -511,20 +509,46 @@ void Matinee::move_hard_attached(Object* base, Vec3 location, Rot3 rotation) {
     };
 
     std::unordered_set<Object*> visited{base};
-    std::vector<Object*> pending{base};
+    struct MovedBase { Object* actor; Vec3 location; Rot3 rotation; };
+    std::vector<MovedBase> pending{{base, old_location, old_rotation}};
     while (!pending.empty()) {
-        Object* parent = pending.back();
+        const auto previous = pending.back();
+        Object* parent = previous.actor;
         pending.pop_back();
-        const Vec3 origin = parent == base ? location : actor_loc(parent);
-        const Rot3 parent_rot = parent == base ? rotation : actor_rot(parent);
+        const Vec3 origin = actor_loc(parent);
+        const Rot3 parent_rot = actor_rot(parent);
         const MoveAxes axes(parent_rot);
         auto move = [&](Object* child) {
             if (!world_.is_live(child) || !child->cls || visited.count(child) ||
                 read_obj(child, p_base_skel_, "BaseSkelComponent")) return;
-            if (read_byte(child, p_physics_, "Physics") != kPhysInterpolating &&
-                (!read_bool(child, p_hard_attach_, "bHardAttach") ||
-                 read_bool(child, p_block_actors_, "bBlockActors"))) return;
+            const auto physics = read_byte(child, p_physics_, "Physics");
+            const bool hard = read_bool(child, p_hard_attach_, "bHardAttach");
+            if (physics == PHYS_Walking && !hard && lk_.profile() == GameProfile::MirrorsEdge &&
+                child->is_a(world_.pawn_class()) && read_obj(child, p_base_, "Base") == parent) {
+                visited.insert(child);
+                const Vec3 pos = actor_loc(child);
+                Vec3 delta{origin.x - previous.location.x, origin.y - previous.location.y,
+                           origin.z - previous.location.z};
+                // PC MoveActor 00C127D1..00C12A54. RelativeLocation is a
+                // world offset. Only the change of basis rotates it.
+                if (!read_bool(child, p_ignore_base_rot_, "bIgnoreBaseRotation") &&
+                    !same_rotation(parent_rot, previous.rotation)) {
+                    const auto rel = read_vec(child, p_rel_location_, "RelativeLocation");
+                    const auto offset = axes.transform(MoveAxes(previous.rotation).inverse_transform(rel));
+                    delta.x += offset.x - rel.x;
+                    delta.y += offset.y - rel.y;
+                    delta.z += offset.z - rel.z;
+                }
+                const auto rot = actor_rot(child);
+                if (me_move_pawn(world_, child, delta, true)) {
+                    actor_refresh_collision_components(child);
+                    pending.push_back({child, pos, rot});
+                }
+                return;
+            }
+            if (physics != kPhysInterpolating && (!hard || read_bool(child, p_block_actors_, "bBlockActors"))) return;
             visited.insert(child);
+            const MovedBase before{child, actor_loc(child), actor_rot(child)};
             const Vec3 local = axes.transform(read_vec(child, p_rel_location_, "RelativeLocation"));
             set_actor_loc(child, {origin.x + local.x, origin.y + local.y, origin.z + local.z});
             if (!read_bool(child, p_ignore_base_rot_, "bIgnoreBaseRotation")) {
@@ -543,7 +567,7 @@ void Matinee::move_hard_attached(Object* base, Vec3 location, Rot3 rotation) {
             // MovingBrush samples the live pose on its next sweep. Invalidate
             // the actor volume cache as well so overlap queries see that pose.
             actor_refresh_collision_components(child);
-            pending.push_back(child);
+            pending.push_back(before);
         };
         if (const ScriptArray* att = attached_array(parent)) {
             for (int32_t i = 0; att->data && i < att->num; ++i) {
@@ -582,7 +606,7 @@ void Matinee::set_move_pose(Object* target, const Vec3* loc, const Rot3* rot) {
     if (rot) set_actor_rot(target, *rot);
     if ((loc && (loc->x != old.x || loc->y != old.y || loc->z != old.z)) ||
         (rot && !same_rotation(*rot, old_rot)))
-        move_hard_attached(target, loc ? *loc : old, rot ? *rot : old_rot);
+        move_based_actors(target, old, old_rot);
 }
 
 // ---------------------------------------------------------------------------

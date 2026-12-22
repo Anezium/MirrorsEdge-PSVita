@@ -610,6 +610,56 @@ TEST(matinee_move_track_follows_unlisted_bases_and_skips_dead_or_skeletal_childr
     CHECK(near(w.get_vec(skel, "Location").x, 0.f));
 }
 
+TEST(matinee_me_carries_walking_pawns_with_a_rotating_and_descending_base) {
+    const auto* root = configured_dir("ME_CAMPAIGN_PLAIN");
+    if (!root) { amrtest::skip("set ME_CAMPAIGN_PLAIN to unpacked game data"); return; }
+    Fixture f;
+    std::string err;
+    for (auto name : {"Core", "Engine"}) {
+        auto package = Package::load_file(std::string(root) + "/" + name + ".upk", &err);
+        if (!package) throw std::runtime_error(err);
+        f.lk.add_package(std::move(package));
+    }
+    if (!f.load({})) { CHECK(false); return; }
+    CHECK(f.lk.profile() == GameProfile::MirrorsEdge);
+    RetailMovement retail;
+    auto b = f.builder();
+    auto& w = *f.world;
+    auto* base = b.make("Engine.InterpActor", nullptr, "Platform");
+    auto* rider = b.make("Engine.Pawn", nullptr, "Rider");
+    auto* fixed = b.make("Engine.Pawn", nullptr, "IgnoreRotation");
+    auto* loose = b.make("Engine.Pawn", nullptr, "Detached");
+    CHECK(base && rider && fixed && loose);
+    if (!base || !rider || !fixed || !loose) return;
+    w.adopt_streamed_level(nullptr, {base, rider, fixed, loose});
+    w.set_vec(base, "Location", {50, 0, 0});
+    w.set_rot(base, "Rotation", {0, 16384, 0});
+    for (auto* p : {rider, fixed, loose}) {
+        w.set_byte(p, "Physics", 1);
+        w.set_bool(p, "bHardAttach", false);
+        w.set_bool(p, "bBlockActors", true);
+        w.set_bool(p, "bCollideActors", false);
+        w.set_bool(p, "bIgnoreBaseRotation", p == fixed);
+        w.set_vec(p, "Location", {60, 0, 92});
+        w.set_vec(p, "RelativeLocation", {10, 0, 92});
+        w.set_object(p, "Base", p == loose ? nullptr : base);
+    }
+    Builder::add_object(base, "Attached", rider);
+    auto r = make_rig(f, "Actor");
+    bind_actor(f, r, base);
+    Builder::vector_curve(r.track, "PosTrack", {{1.f, {100, 25, -44}}});
+    Builder::vector_curve(r.track, "EulerTrack", {{1.f, {0, 0, 180}}});
+    CHECK(f.kismet->adopt_sequence(r.seq, &err));
+    CHECK(f.kismet->activate_input(r.interp, 0));
+    f.kismet->tick(1.f);
+    CHECK(near(w.get_vec(base, "Location").z, -44.f));
+    const auto a = w.get_vec(rider, "Location"), c = w.get_vec(fixed, "Location");
+    CHECK(near(a.x, 100.f) && near(a.y, 35.f) && near(a.z, 48.f));
+    CHECK(near(c.x, 110.f) && near(c.y, 25.f) && near(c.z, 48.f));
+    CHECK(near(w.get_vec(rider, "RelativeLocation").y, 10.f));
+    CHECK(near(w.get_vec(loose, "Location").z, 92.f));
+}
+
 TEST(matinee_completed_dispatches_set_physics_before_pawn_tick) {
     if (skip_if_no_data()) return;
     Fixture f;

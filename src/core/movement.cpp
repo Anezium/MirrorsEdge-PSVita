@@ -357,7 +357,13 @@ bool trace_move(World& w, CollisionWorld* cw, Object* pawn, const Vec3& start,
     query.nearby_movers = td_move && s.sweep_batch;
     // 00C1231A adds TRACE_Material (0x800) for MOVE_Material (4).
     if (td_move && (move_flags & 4)) query.material = true;
-    if (use_retail_extent && w.get_byte(pawn, "Physics") == PHYS_Slide) {
+    const bool ignore_bases = td_move && (move_flags & 1);
+    if (ignore_bases) {
+        query.context = &pawn;
+        query.accept = [](const void* source, Object* actor, Object*, CollisionSource) {
+            return !actor || !actor_is_based_on(*static_cast<Object* const*>(source), actor);
+        };
+    } else if (use_retail_extent && w.get_byte(pawn, "Physics") == PHYS_Slide) {
         query.context = pawn;
         query.accept = [](const void* source, Object* actor, Object* component, CollisionSource) {
             return retail_move_blocker(static_cast<const Object*>(source), actor, component);
@@ -380,7 +386,8 @@ bool trace_move(World& w, CollisionWorld* cw, Object* pawn, const Vec3& start,
     }
     SweepHit actor_hit;
     perf::Zone zone(perf::kMoveActors);
-    if (actor_blocking_sweep(w, pawn, start, vadd(start, delta), s.radius, s.half_height, &actor_hit, retail) &&
+    if (actor_blocking_sweep(w, pawn, start, vadd(start, delta), s.radius, s.half_height, &actor_hit,
+                             retail, ignore_bases) &&
         (!world_blocked || actor_hit.time <= hit->time)) {
         *hit = actor_hit;
         return true;
@@ -3343,10 +3350,10 @@ bool predict_jump_landing(World& world, Object* pawn, Object* move, float dt) {
 
 void alice_lockon_walking_tail(World& w, Object* pawn) { lockon_walking_tail(w, pawn); }
 
-bool me_move_pawn(World& w, Object* pawn, Vec3 delta) {
+bool me_move_pawn(World& w, Object* pawn, Vec3 delta, bool ignore_bases) {
     TdPhysics td{w, pawn, pawn_shape(w, pawn), g_pawn_info[pawn]};
     const auto start = td.loc();
-    td.move(delta);
+    td.move(delta, ignore_bases ? 1u : 0u);
     const auto end = td.loc();
     return end.x != start.x || end.y != start.y || end.z != start.z;
 }

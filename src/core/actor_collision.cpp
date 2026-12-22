@@ -3458,7 +3458,8 @@ CollisionActorFilter blocking_volume_trace_filter(const Object* source, uint32_t
 }
 
 bool actor_blocking_sweep(World& w, Object* self, const Vec3& start, const Vec3& end,
-                          float radius, float half_height, CollisionHit* hit, bool retail_extent) {
+                          float radius, float half_height, CollisionHit* hit, bool retail_extent,
+                          bool ignore_bases) {
     const bool td = retail_extent && w.linker().profile() == GameProfile::MirrorsEdge;
     const float r = td ? radius : radius * (retail_extent ? kRetailMoveExtentScale : 0.70710678f);
     const Vec3 extent{r, r, half_height};
@@ -3469,8 +3470,9 @@ bool actor_blocking_sweep(World& w, Object* self, const Vec3& start, const Vec3&
         if (!other || other == self || !other->props || !other->cls || !w.is_live(other)) return;
         const auto& cls = collision_class(other->cls);
         if (!bool_prop(other, cls.fields[BlockActors]) || !bool_prop(other, cls.fields[CollideActors])) return;
-        // Walking has no MOVE_IgnoreBases flag. The mover's own base can
-        // block, but actors based on it move with it.
+        // Normal walking hits its own floor. A move requested by that floor
+        // uses MOVE_IgnoreBases so the platform cannot block its passenger.
+        if (ignore_bases && is_based_on(self, other)) return;
         if (in_world_geometry(other, cls) || is_volume(other) || is_based_on(other, self)) return;
         const ActorShape os = actor_shape(w, other);
         if (!os.valid() || os.kind == ActorShape::Kind::Bounds) return;

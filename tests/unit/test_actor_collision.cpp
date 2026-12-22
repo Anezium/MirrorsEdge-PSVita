@@ -880,6 +880,17 @@ TEST(actor_blocking_sweep_stops_the_pawn_move) {
     CHECK(hit.actor == blocker);
     CHECK(hit.time > 0.f && hit.time < 0.5f);
     CHECK_NEAR(hit.normal.x, -1.f, 1e-3);
+    // A platform carrying the pawn must not block that displacement.
+    // The pawn's own sweep still collides with the same platform.
+    const auto sweep = [&](bool ignore_bases) {
+        return actor_blocking_sweep(*f.world, pawn, {0, 0, 78}, {400, 0, 78},
+                                    34, 78, &hit, true, ignore_bases);
+    };
+    f.world->set_object(pawn, "Base", blocker);
+    CHECK(!sweep(true));
+    CHECK(sweep(false));
+    f.world->set_object(pawn, "Base", nullptr);
+    CHECK(sweep(true));
     // An overlap can move outward, but deeper movement stops immediately.
     const Vec3 overlapping{150.f, 0.f, 78.f};
     CHECK(!actor_blocking_sweep(*f.world, pawn, overlapping, {0.f, 0.f, 78.f}, 34.f, 78.f, &hit));

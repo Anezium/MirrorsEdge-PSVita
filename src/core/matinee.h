@@ -271,7 +271,7 @@ private:
     void set_actor_loc(Object* actor, const Vec3& v);
     void set_actor_rot(Object* actor, const Rot3& r);
     Vec3 adjust_rail_move(Object* actor, Vec3 base, Rot3 rotation, float dt);
-    void move_hard_attached(Object* base, Vec3 location, Rot3 rotation);
+    void move_based_actors(Object* base, Vec3 old_location, Rot3 old_rotation);
     void set_move_pose(Object* target, const Vec3* loc, const Rot3* rot);
 
     void note(const std::string& key, const std::string& text);
