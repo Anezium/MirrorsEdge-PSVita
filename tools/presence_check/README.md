@@ -22,7 +22,7 @@ holds names from the game, so it stays out of the repository.
 ## The other half, in the game
 
 A cooked file proves nothing if the game skips it. `Sp01VitaCharacters::undrawn`
-names every cinematic or animated actor that has no mesh to draw. The console
+names every cinematic or animated actor, and every pawn in play, that has no mesh to draw. The console
 logs it as `SP01 cast not drawn: ...`, and two unit tests with game data fail on
 it. Any such line in a device log is a red result.
 

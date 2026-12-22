@@ -3366,7 +3366,7 @@ TEST(me_flight_lift_squad_is_armed_and_drawn) {
                 const auto& live = cast.live_npc(row);
                 if (live.actor != bot) continue;
                 CHECK(live.live_pose);
-                CHECK_EQ(cast.npc_mesh_name(size_t(live.mesh)), std::string("cop-swat.vsk"));
+                CHECK(cast.npc_mesh_name(size_t(live.mesh)) == "cop-swat.vsk");
                 drawn += cast.draw_mesh(row) >= 0;
             }
         }
@@ -3404,7 +3404,7 @@ TEST(me_flight_bot_without_a_cooked_mesh_is_reported) {
         const auto lines = [&] {
             size_t n = 0;
             for (const auto& line : lift.session.characters().undrawn())
-                n += line == fixer->path() + " TdGame.TdBotPawn_Assault: no cooked mesh";
+                n += line == fixer->path() + " TdSpContent.TdBotPawn_Assault: no cooked mesh";
             return n;
         };
         if (!lift.session.capture_characters(why)) throw std::runtime_error(why);
@@ -3413,6 +3413,50 @@ TEST(me_flight_bot_without_a_cooked_mesh_is_reported) {
         CHECK(lift.session.load_characters(why));  // binds the cast again
         CHECK_EQ(lines(), 1u);
     });
+}
+
+// E7 places one officer whose body maps to a cooked mesh with another skeleton,
+// so the renderer refuses him. That must leave a line as well.
+TEST(me_flight_bot_with_another_skeleton_is_reported) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "Elev_R1-St1");
+    std::string why;
+    if (!session.load_characters(why)) throw std::runtime_error(why);
+    auto& w = session.story().scene.world;
+    Object* factory = nullptr;
+    for (auto* o : w.linker().objects())
+        if (o && o->export_index + 1 == 14254 && o->package && o->package->name() == "Escape_St1_Spt") factory = o;
+    CHECK(factory && w.kismet()->activate_input(factory, 0));
+    const std::string body = "CH_TKY_Cop_Patrol.SK_TKY_Cop_Patrol_PK";
+    bool said = false;
+    for (int i = 0; i < 30 && !said; ++i) {
+        idle_tick(session, i);
+        // Beside the player, where the capture does not ask for the camera.
+        auto* player = w.get_object(w.local_player()->controller(), "Pawn");
+        auto at = w.get_vec(player, "Location");
+        at.x += 100;
+        for (const auto& pair : w.kismet()->spawned())
+            if (w.is_live(pair.pawn)) w.set_vec(pair.pawn, "Location", at);
+        if (!session.capture_characters(why)) throw std::runtime_error(why);
+        for (const auto& line : session.characters().undrawn())
+            said |= line.rfind(body + " ", 0) == 0 && line.find(": another skeleton") != std::string::npos;
+    }
+    for (const auto& line : session.characters().undrawn()) std::printf("    not drawn: %s\n", line.c_str());
+    size_t pawns = 0;
+    for (const auto& pair : w.kismet()->spawned()) {
+        if (!w.is_live(pair.pawn)) continue;
+        auto* component = w.get_object(pair.pawn, "Mesh3p");
+        auto* mesh = component ? w.get_object(component, "SkeletalMesh") : nullptr;
+        pawns += mesh && mesh->path() == body;
+        std::printf("    %s %s\n", pair.pawn->cls->path().c_str(), mesh ? mesh->path().c_str() : "no mesh");
+    }
+    CHECK(pawns > 0);
+    CHECK(said);
 }
 
 namespace {
@@ -3462,8 +3506,14 @@ std::map<std::string, FactoryBody> flight_factory_bodies(const char* data, const
     return out;
 }
 
-// The helicopter gunners are a known gap of the cook, with a test of their own.
-void check_flight_factory_bodies(bool gunners) {
+// Two bodies that the cook does not write: the helicopter gunner, and the
+// officer with a shotgun, whose eye bones are in another order than those of
+// the other patrol body. They have a test of their own.
+bool cook_gap(const std::string& name) {
+    return name == "TdGame.AITemplate_Gunner" || name == "TdGame.AITemplate_PatrolCop_Remington";
+}
+
+void check_flight_factory_bodies(bool gaps) {
     const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
     if (!data || !stage) {
         std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
@@ -3478,7 +3528,7 @@ void check_flight_factory_bodies(bool gunners) {
     const auto& cast = session.characters();
     size_t checked = 0;
     for (const auto& [name, row] : bodies) {
-        if ((name == "TdGame.AITemplate_Gunner") != gunners) continue;
+        if (cook_gap(name) != gaps) continue;
         ++checked;
         const int rig = cast.bot_rig(NameTable::lower(row.body), NameTable::lower(row.head));
         bool same = rig >= 0 && cast.npcs[size_t(rig)].bones.size() == row.bones.size();
@@ -3488,6 +3538,15 @@ void check_flight_factory_bodies(bool gunners) {
         }
         std::printf("    %s: %s + %s, %s: %s\n", name.c_str(), row.body.c_str(), row.head.c_str(), row.weapon.c_str(),
                     rig < 0 ? "NO COOKED MESH" : same ? cast.npc_mesh_name(size_t(rig)).c_str() : "ANOTHER SKELETON");
+        if (rig >= 0 && !same) {
+            const auto& cooked = cast.npcs[size_t(rig)].bones;
+            std::printf("      %zu bones, %zu cooked\n", row.bones.size(), cooked.size());
+            for (size_t i = 0; i < std::max(cooked.size(), row.bones.size()); ++i) {
+                const std::string want = i < row.bones.size() ? row.bones[i].first : "-";
+                const std::string have = i < cooked.size() ? cooked[i].name : "-";
+                if (want != have) std::printf("      bone %zu: %s, cooked %s\n", i, want.c_str(), have.c_str());
+            }
+        }
         for (const auto& from : row.from) std::printf("      %s\n", from.c_str());
         CHECK(rig >= 0);
         CHECK(same);
@@ -3499,7 +3558,7 @@ void check_flight_factory_bodies(bool gunners) {
 
 TEST(me_flight_factory_bots_have_a_cooked_body) { check_flight_factory_bodies(false); }
 
-TEST(me_flight_helicopter_gunners_have_a_cooked_body) { check_flight_factory_bodies(true); }
+TEST(me_flight_gunner_and_shotgun_bots_have_a_cooked_body) { check_flight_factory_bodies(true); }
 
 // What a level collides with does not depend on the zone it is cooked for.
 TEST(me_flight_collision_is_the_same_in_every_zone) {
