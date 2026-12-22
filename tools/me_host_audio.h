@@ -29,4 +29,3 @@ void audio_out_close(AudioOutStats* out) {
     output.opened = false;
 }
 }
-

@@ -438,13 +438,15 @@ void retail_census() {
         int at_offset = a ? g_ref.prop(a,field) : -1;
         return at_offset >= 0 ? at<Obj*>(a,at_offset) : nullptr;
     };
+    static const Name level_class = g_ref.find_name("Level");
+    static uint32_t bit;
+    static const int deleted = g_ref.prop(g_pawn,"bDeleteMe",&bit);
     for (int i=0; i<all.num; ++i) {
         auto* a = reinterpret_cast<Obj*>(all.data[i]);
         if (!a) continue;
         auto* level = at<Obj*>(a,g_ref.outer);
-        if (!level || !g_ref.is_a(level,"Level") || !g_ref.is_a(a,"Actor")) continue;
-        uint32_t bit = 0;
-        const int deleted = g_ref.prop(a,"bDeleteMe",&bit);
+        auto* cls = level ? at<Obj*>(level,g_ref.cls) : nullptr;
+        if (!cls || at<Name>(cls,g_ref.name).index != level_class.index || !g_ref.is_a(a,"Actor")) continue;
         if (deleted >= 0 && (at<uint32_t>(a,deleted) & bit)) continue;
         ++r.actors;
         if (g_ref.is_a(a,"TdBotPawn") && at<int>(a,o.health) > 0) ++r.enemies;

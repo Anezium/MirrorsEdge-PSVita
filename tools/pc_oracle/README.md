@@ -37,6 +37,14 @@ every guard is in place:
 The retail game throws its command line away. The recorder puts ours back where
 `appInit` reads it; without that, no switch has any effect.
 
+## Flight automatic player
+
+See [Flight automatic player](../../docs/FLIGHT_PLAYER.md) for per-checkpoint runs.
+With `--route`, the recorder reads the current pawn each tick and supplies an
+emulated pad. This mode never calls the tape interpreter or its pose commands.
+It writes `TRACE.csv.tsv` beside each tick recording. Use `--checkpoint NAME`
+and `--hz 60`. Route runs stop on death or pawn replacement.
+
 ## How a run is made repeatable
 
 - **Time step:** `-BENCHMARK` makes the game use a constant 1/30 s. `--hz 60` steps like a faster PC; ledge grabs depend on it.
