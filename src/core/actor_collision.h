@@ -28,6 +28,8 @@
 
 namespace amr {
 
+extern bool me_skel_slow;
+
 inline bool teleport_full = false;  // Boot experiment for destination scans.
 
 class World;

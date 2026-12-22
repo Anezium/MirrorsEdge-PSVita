@@ -284,6 +284,8 @@ struct SeqBinding {
     std::vector<std::vector<int>> tracks_of_bone;  // mesh bone -> track indices
     std::vector<int> bone_track_offsets;           // bone -> range in bone_tracks
     std::vector<int> bone_tracks;                  // flattened tracks_of_bone
+    float stretch = -1.f;  // summed positive excursions beyond local bind lengths
+    float root_reach = 0.f;
     float root_travel = 0.0f;  // net horizontal root motion over one loop (uu)
 };
 
@@ -1044,6 +1046,8 @@ struct AnimTreeRuntime::Impl {
     std::unique_ptr<MeRagdoll> ragdoll;
     bool td_pawn_slots() const { return td_player || td_training || td_bot; }
     bool pose_pending = false;
+    float bind_reach = -1.f, sampled_reach = -1.f;
+    bool convex_masks = true;
     Object* training_root = nullptr;
     int playback_yaw = 0;
     struct {
@@ -1526,6 +1530,7 @@ void bind_ignored_transforms(AnimTreeRuntime::Impl* im) {
 
 bool bind_skeleton(AnimTreeRuntime::Impl* im, Object* mesh) {
     im->mesh_object = mesh;
+    im->bind_reach = im->sampled_reach = -1.f;
     im->mesh_entry = nullptr;
     im->alternate_reference = nullptr;
     if (!im->mesh_object) return false;
@@ -1648,7 +1653,11 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
         im->node_props[ni].anim_seq_name = prop(n, "AnimSeqName");
         im->node_props[ni].root_bone_option = prop(n, "RootBoneOption");
         im->base_weights[ni] = w;
-        if (im->kinds[ni] == Kind::PerBone) im->per_bone[ni] = float_array(n, "Child2PerBoneWeight");
+        if (im->kinds[ni] == Kind::PerBone) {
+            im->per_bone[ni] = float_array(n, "Child2PerBoneWeight");
+            for (float mask : im->per_bone[ni])
+                if (!(mask >= 0.f && mask <= 1.f)) im->convex_masks = false;
+        }
         if (im->kinds[ni] == Kind::SkelControl) {
             im->control_strength[ni] = get_float(n, "ControlStrength", 0.0f);
             im->control_active[ni] = 0;
@@ -3484,8 +3493,39 @@ struct PoseSampler {
     }
 };
 
+float bone_length(Vec3 v) {
+    return detmath::sqrt(v.x*v.x + v.y*v.y + v.z*v.z);
+}
+
+// Interpolation and positive blends cannot exceed the longest input on
+// any bone. Masks can select different clips on different bones, so add
+// every positive excursion, even for clips with a small blend weight.
+float clip_stretch(SeqBinding& binding, const SkelMesh& mesh, bool discard_root) {
+    if (binding.stretch < 0.f) {
+        binding.stretch = 0.f;
+        for (size_t i = 0; i < binding.tracks_of_bone.size(); ++i) {
+            const float ref = bone_length(mesh.bones[i].ref.pos);
+            float longest = ref;
+            for (int track : binding.tracks_of_bone[i])
+                for (Vec3 key : binding.seq.tracks[size_t(track)].pos) {
+                    const float distance = bone_length(key);
+                    if (!std::isfinite(distance)) return binding.stretch = INFINITY;
+                    longest = std::max(longest, distance);
+                }
+            // Axis locks can combine the first and current translations.
+            if (i == size_t(mesh.root_motion_bone)) binding.root_reach = 2.f*longest - ref;
+            else binding.stretch += longest - ref;
+        }
+    }
+    return binding.stretch + (discard_root ? 0.f : binding.root_reach);
+}
+
+struct PoseReach { float distance; bool discard_root; };
+
+// A reach query follows the same active edges and resolves the same
+// sequence bindings. It needs neither interpolated rotations nor poses.
 void eval_pose(AnimTreeRuntime::Impl* im, PoseScratch& scratch, int ni, float weight,
-               PoseAcc* acc, int depth) {
+               PoseAcc* acc, int depth, PoseReach* reach = nullptr) {
     if (ni < 0 || weight <= kEpsilon || depth > 64) return;
     Object* node = im->nodes[size_t(ni)];
     Kind k = im->kinds[size_t(ni)];
@@ -3499,6 +3539,10 @@ void eval_pose(AnimTreeRuntime::Impl* im, PoseScratch& scratch, int ni, float we
         if (entry->tracks_of_bone.empty()) return;  // sequence from an unloaded AnimSet
         const AnimSequenceState& st = im->seq_states[size_t(ni)];
         const SkelMesh& mesh = im->mesh_entry->mesh;
+        if (reach) {
+            reach->distance += clip_stretch(*entry, mesh, reach->discard_root);
+            return;
+        }
         // UAnimNodeSequence root bone handling: RBA_Default (0) keeps the
         // animated root, RBA_Discard (1) and RBA_Translate (2) lock that axis
         // to the first frame, and RBA_Translate also extracts the delta from
@@ -3593,25 +3637,30 @@ void eval_pose(AnimTreeRuntime::Impl* im, PoseScratch& scratch, int ni, float we
     case Kind::Slot: {
         if (!im->has_blend[size_t(ni)]) {
             if (ch[0] < 0) return;
-            eval_pose(im, scratch, ch[0], weight, acc, depth + 1);
+            eval_pose(im, scratch, ch[0], weight, acc, depth + 1, reach);
             return;
         }
         const AnimBlendState& blend = im->blends[size_t(ni)];
         for (size_t i = 0; i < ch.size(); ++i) {
             const float child_weight = weight * blend.weight_of(int(i));
             if (ch[i] < 0 || child_weight <= kEpsilon) continue;
-            eval_pose(im, scratch, ch[i], child_weight, acc, depth + 1);
+            eval_pose(im, scratch, ch[i], child_weight, acc, depth + 1, reach);
         }
         break;
     }
     case Kind::PerBone: {
         if (ch.size() < 2) {
             if (ch[0] < 0) return;
-            eval_pose(im, scratch, ch[0], weight, acc, depth + 1);
+            eval_pose(im, scratch, ch[0], weight, acc, depth + 1, reach);
             return;
         }
         const SkelMesh& mesh = im->mesh_entry->mesh;
         const bool pc = im->world->linker().profile() == GameProfile::MirrorsEdge;
+        if (reach) {
+            for (int child : {ch[0], ch[1]})
+                eval_pose(im, scratch, child, 1.f, nullptr, depth + 1, reach);
+            return;
+        }
         auto input = [&](int child) -> const PoseAcc& {
             // The player masks often compare the base pose to a slot or
             // selector forwarding that very same pose. Share the existing
@@ -3684,6 +3733,10 @@ void eval_pose(AnimTreeRuntime::Impl* im, PoseScratch& scratch, int ni, float we
         break;
     }
     case Kind::IgnoreTransforms: {
+        if (reach) {
+            eval_pose(im, scratch, ch[0], weight, nullptr, depth + 1, reach);
+            return;
+        }
         // TdAnimNodeIgnoreTransforms::GetBoneAtoms (0x012109d0). Keep
         // motion extraction and every other local track from the child.
         // Replace only this branch's contribution, even inside a blend.
@@ -3693,7 +3746,7 @@ void eval_pose(AnimTreeRuntime::Impl* im, PoseScratch& scratch, int ni, float we
             saved.rot = acc->rot[saved.bone];
             saved.weight = acc->weight[saved.bone];
         }
-        eval_pose(im, scratch, ch[0], weight, acc, depth + 1);
+        eval_pose(im, scratch, ch[0], weight, acc, depth + 1, reach);
         for (const auto& saved : im->ignored) {
             if (saved.node != ni) continue;
             const auto b = saved.bone;
@@ -3706,18 +3759,18 @@ void eval_pose(AnimTreeRuntime::Impl* im, PoseScratch& scratch, int ni, float we
         break;
     }
     case Kind::Additive: {
-        eval_pose(im, scratch, ch[0], weight, acc, depth + 1);
+        eval_pose(im, scratch, ch[0], weight, acc, depth + 1, reach);
         if (ch.size() > 1) {
             const float w2 = std::max(0.0f, std::min(1.0f,
                 read_float(node, im->node_props[size_t(ni)].child2_weight, 0.0f)));
-            eval_pose(im, scratch, ch[1], weight * w2, acc, depth + 1);
+            eval_pose(im, scratch, ch[1], weight * w2, acc, depth + 1, reach);
         }
         break;
     }
     case Kind::ScaleRate:
     case Kind::Synch:
     case Kind::Other:
-        if (ch[0] >= 0) eval_pose(im, scratch, ch[0], weight, acc, depth + 1);
+        if (ch[0] >= 0) eval_pose(im, scratch, ch[0], weight, acc, depth + 1, reach);
         break;
     default:
         break;
@@ -3758,6 +3811,7 @@ bool matinee_player_pose(AnimTreeRuntime::Impl* im, const MeMatineeActor& rig) {
 }
 
 void build_pose(AnimTreeRuntime::Impl* im) {
+    im->sampled_reach = -1.f;
     im->pose_pending = false;
     im->particle_bones_current = false;
     const auto* me = im->world->vm().me_state;
@@ -4990,6 +5044,41 @@ bool AnimTreeRuntime::BoneMatrices::get(int32_t index, Mat4& result) const {
     }
     result = mat4_mul(local_to_world, mat4_from_xform((*pose)[size_t(index)]));
     return true;
+}
+
+float AnimTreeRuntime::trace_reach(Object* actor, Object* mesh) {
+    auto* im = impl_;
+    if (!im->init_ok || !im->td_bot || im->owner != actor || im->mesh_object != mesh ||
+        im->ragdoll || im->swing || !im->convex_masks ||
+        get_object(im->component, "ParentAnimComponent") ||
+        im->world->skeletal_attachment(im->component).parent) return -1.f;
+    const auto& skeleton = im->mesh_entry->mesh;
+    const auto& bones = skeleton.bones;
+    if (bones.empty() || bones.size() > 256) return -1.f;
+    if (!im->pose_pending && im->local_pose.size() != bones.size()) return -1.f;
+    auto& radius = im->pose_pending ? im->bind_reach : im->sampled_reach;
+    if (radius < 0.f) {
+        float chain[256];
+        float longest = 0.f;
+        for (size_t i = 0; i < bones.size(); ++i) {
+            const auto parent = size_t(bones[i].parent);
+            float length = bone_length(im->pose_pending ? im->reference(i).pos : im->local_pose[i].pos);
+            // Clip excursions use the mesh bind length. The character
+            // may also have an alternate reference selected by the head.
+            if (im->pose_pending && im->alternate_reference)
+                length = std::max(length, bone_length(bones[i].ref.pos));
+            if (!std::isfinite(length)) return -1.f;
+            chain[i] = length + (parent < i ? chain[parent] : 0.f);
+            longest = std::max(longest, chain[i]);
+        }
+        radius = longest + bone_length(skeleton.mesh_origin);
+    }
+    if (!im->pose_pending) return radius;
+    const auto* me = im->world->vm().me_state;
+    if (me && me->matinee_cast && me->matinee_cast->player_track(im->component)) return -1.f;
+    PoseReach reach{radius, cached_bool(im, im->component, "bForceDiscardRootMotion")};
+    if (im->tree_root) eval_pose(im, im->pose_scratch, im->root_index, 1.f, nullptr, 0, &reach);
+    return reach.distance;
 }
 
 bool AnimTreeRuntime::bone_matrices(BoneMatrices& out, bool sparse) {

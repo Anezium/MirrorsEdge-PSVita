@@ -652,6 +652,69 @@ TEST(me_sp01_bot_patrol_orders_and_visibility) {
     });
 }
 
+TEST(me_patrol_trace_outstretched_hand) {
+    patrol_case([](World& w, sp01::Session& s, Object* player) {
+        CHECK(w.kismet()->activate_input(pt2(w, 8162), 0));
+        patrol_ticks(s, 12);
+        auto* pawn = w.get_object(pt2(w, 8449), "ObjValue");
+        auto* mesh = w.get_object(pawn, "Mesh3p");
+        auto* tree = mesh ? animtree_runtime(w, mesh) : nullptr;
+        auto* slot = w.get_object(pawn, "CustomCannedNode3p");
+        if (!tree || !slot || !player) throw std::runtime_error("missing patrol");
+        auto* skeleton = w.get_object(mesh, "SkeletalMesh");
+        const auto bodies = apt::property(w.get_object(mesh, "PhysicsAsset"), "BodySetup");
+        const auto at = w.get_vec(pawn, "Location");
+        for (auto clip : {"SnatchFwd3", "SnatchFwd2"}) {
+            const float length = tree->play_custom_anim(slot, names().make(clip), 1, 0, -1, false, true, 0);
+            CHECK(length > 1.6f);
+            auto sample = [&](float t) {
+                CHECK(tree->set_position(tree->custom_sequence(slot), t, false));
+                tree->tick(0.f);
+            };
+            // Find the widest reach of either middle fingertip in this take.
+            float widest = 0.f, time = 0.f;
+            int item = -1;
+            Vec3 tip{};
+            for (int frame = 0; frame < length * 60.f; ++frame) {
+                sample(frame / 60.f);
+                for (int i : {6, 9}) {
+                    Vec3 p{};
+                    CHECK(tree->bone_transform(names().make(i == 6 ? "LeftHandMiddle3" : "RightHandMiddle3"),
+                                               0, &p, nullptr));
+                    const float x = p.x-at.x, y = p.y-at.y, z = p.z-at.z;
+                    const float d = x*x + y*y + z*z;
+                    if (d > widest) {
+                        widest = d;
+                        item = i;
+                        time = frame / 60.f;
+                        tip = p;
+                    }
+                }
+            }
+            if (item < 0) throw std::runtime_error("missing fingertip");
+            sample(time);
+            auto* setup = bodies.element(item).object();
+            const auto hand = w.get_name(setup, "BoneName");
+            const auto capsule = apt::property(setup, "AggGeom").field("SphylElems").element(0);
+            const auto offset = capsule.field("TM").field("WPlane").as<Vec3>(PropKind::Struct);
+            int index;
+            if (!tree->find_bone_index(hand, &index)) throw std::runtime_error("missing hand");
+            const auto center = mat4_point(tree->bone_matrix(index), offset);
+            // Fingers have no separate body. Shoot through the fingertip
+            // towards the hand capsule, starting beyond the fingers.
+            const Vec3 from{2*tip.x-center.x, 2*tip.y-center.y, 2*tip.z-center.z};
+            sample(time);
+            CHECK(tree->trace_reach(pawn, skeleton) > 0.f);
+            ActorLineTrace ray{player, ActorTraceTargets::Projectile};
+            ray.flags = retail_script_trace_flags(true, true, 0, false);
+            CollisionHit hit;
+            CHECK(actor_trace(w, player, from, center, {}, false, &hit, &ray));
+            CHECK(hit.actor == pawn && hit.component == mesh && hit.bone_name == hand);
+            CHECK_EQ(hit.item, item);
+        }
+    });
+}
+
 // Isolate the render/physics handoff from the paired attack and the AI.
 // The preceding controller-driven case covers combat selection. Both
 // takes must stay down after Custom_Canned has blended completely out.
@@ -737,6 +800,7 @@ static void disarmed_body_on_floor(CollisionSource source) {
             w.set_float(mesh, "PhysicsWeight", 1.f);
             CHECK(tree->stop_custom_anim(slot, .1f));
             tick(dt);
+            CHECK(tree->trace_reach(pawn, w.get_object(mesh, "SkeletalMesh")) < 0.f);
             CHECK_EQ(pose.size(), released.size());
             CHECK_NEAR(sample("Head"), before, .01f);
             float min_head = 1000.f, max_head = -1000.f, max_change = 0, prev = before;
