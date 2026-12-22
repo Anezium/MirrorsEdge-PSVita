@@ -2203,6 +2203,28 @@ TEST(me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap) {
     for (auto i : squad)
         CHECK(std::memcmp(other[i], npc_out[i], second[i].size() * sizeof(AliceDrawVertex)) == 0);
     for (auto i : squad) CHECK(updates[i] >= 2);
+
+    // Keep the preceding draw in flight across every capture. A repeated
+    // pose must issue no upload, and the next update must use the other bank.
+    Sp01VitaCharacters::NpcSkinSlot retained;
+    for (int frame = 0; frame < 12; ++frame) {
+        const auto busy = retained;
+        const auto before_a = npc_storage;
+        const auto before_b = second;
+        const bool advance = frame == 4 || frame == 5 || frame == 10;
+        if (advance) CHECK(session.capture_characters(why));
+        CHECK(cast.skin_multi(arms.data(), legs.data(), npc_out.data(), npc_out.size(), &retained, other.data()));
+        if (frame && !advance) CHECK_EQ(cast.last_npc_upload_vertices(), 0u);
+        if (advance) CHECK(cast.last_npc_upload_vertices() > 0);
+        for (auto i : squad) {
+            const auto& prev = busy.rows[i];
+            const auto& next = retained.rows[i];
+            if (!prev.output) continue;
+            const auto& saved = prev.output == npc_out[i] ? before_a[i] : before_b[i];
+            CHECK(std::memcmp(prev.output, saved.data(), saved.size() * sizeof(AliceDrawVertex)) == 0);
+            CHECK((prev.serial == next.serial) == (prev.output == next.output));
+        }
+    }
     if (!squad.empty()) CHECK_EQ(updates[squad.front()], frames);
     std::printf("    npc stagger frames=%zu peak_vertices=%zu cached_draws=%zu\n", frames, peak, cached_frames);
     // A held gun is an attachment, not a substitute for one of the eight

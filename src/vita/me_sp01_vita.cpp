@@ -1087,7 +1087,7 @@ std::vector<size_t> Sp01VitaCharacters::draw_capacities() const {
 
 bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs,
                                     AliceDrawVertex* const* npc_outputs, size_t npc_output_count,
-                                    NpcSkinSlot* retained) {
+                                    NpcSkinSlot* retained, AliceDrawVertex* const* alternate) {
     last_npc_skin_vertices_ = 0;
     last_npc_upload_vertices_ = 0;
     if (!arms || !legs || pose_.empty() || !workers_) return false;
@@ -1102,12 +1102,16 @@ bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs
     segments[count++] = {&parts[0], &palette_, &normals_, legs, nullptr};
     std::array<NpcRuntime*, kNpcSkinBudget> dirty;
     size_t dirty_count = 0;
+    std::array<AliceDrawVertex*, kMaxDraws> streams{};
+    auto destination = [&](size_t i, uint64_t pose) {
+        auto* out = npc_outputs ? npc_outputs[i] : nullptr;
+        if (alternate && retained) out = retained->rows[i].select(out, alternate[i], pose);
+        return streams[i] = out;
+    };
     const size_t rows = std::min({live_npcs_.size(), npc_output_count, kMaxLiveNpcs});
     for (size_t i = 0; i < rows; ++i) {
         Sp01LiveNpc& row = live_npcs_[i];
         if (!row.visible) continue;
-        AliceDrawVertex* out = npc_outputs ? npc_outputs[i] : nullptr;
-        if (!out) return false;
         if (row.mesh < 0 || size_t(row.mesh) >= npcs.size() || i >= npc_runtime_.size()) return false;
         AliceMesh& mesh = npcs[size_t(row.mesh)];
         NpcRuntime& runtime = npc_runtime_[i];
@@ -1117,6 +1121,8 @@ bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs
             runtime.skinned_serial = 0;
         }
         const bool update = runtime.selected && runtime.skinned_serial != runtime.pose_serial;
+        auto* out = destination(i, update ? 0 : runtime.skinned_serial);
+        if (!out) return false;
         if (retained && !update && runtime.skinned_serial &&
             retained->rows[i].output == out && retained->rows[i].serial == runtime.skinned_serial) continue;
         last_npc_upload_vertices_ += mesh.vertices.size();
@@ -1143,7 +1149,7 @@ bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs
     for (size_t i = kPlayerWeapon; i < guns; ++i) {
         const auto& weapon = weapons_[i - kPlayerWeapon];
         if (!weapon.pose) continue;
-        auto* out = npc_outputs ? npc_outputs[i] : nullptr;
+        auto* out = destination(i, weapon.serial);
         if (!out) return false;
         if (retained && retained->rows[i].output == out && retained->rows[i].serial == weapon.serial)
             continue;
@@ -1152,7 +1158,7 @@ bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs
         // The player gets a fresh pose every frame. Guard weapons can
         // outlive one GPU slot. Only copy from CPU-owned storage.
         AliceDrawVertex* cached = nullptr;
-        if (i != kPlayerWeapon && weapon.serial) {
+        if (!alternate && i != kPlayerWeapon && weapon.serial) {
             auto& cache = weapon_cache_[i - kPlayerWeapon - 1];
             if (cache.serial == weapon.serial) {
                 segments[count++] = {&mesh, nullptr, nullptr, out, cache.vertices.data()};
@@ -1169,7 +1175,7 @@ bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs
     for (size_t i = kFirstProp; i < draws; ++i) {
         const auto& prop = prop_draws_[i - kFirstProp];
         if (prop.mesh < 0) continue;
-        auto* out = npc_outputs ? npc_outputs[i] : nullptr;
+        auto* out = destination(i, prop.serial);
         if (!out) return false;
         if (retained && retained->rows[i].output == out && retained->rows[i].serial == prop.serial) continue;
         const auto& mesh = npcs[size_t(prop.mesh)];
@@ -1183,24 +1189,24 @@ bool Sp01VitaCharacters::skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs
     for (size_t i = 0; i < dirty_count; ++i) dirty[i]->skinned_serial = dirty[i]->pose_serial;
     // Publish only after both lanes have written the entire row. A
     // retained GPU hit can still refer to an older CPU cache occupant.
-    for (size_t i = kPlayerWeapon + 1; i < guns; ++i) {
+    for (size_t i = kPlayerWeapon + 1; !alternate && i < guns; ++i) {
         const auto& weapon = weapons_[i - kPlayerWeapon];
-        if (!weapon.pose || (retained && retained->rows[i].output == npc_outputs[i] &&
+        if (!weapon.pose || (retained && retained->rows[i].output == streams[i] &&
                              retained->rows[i].serial == weapon.serial)) continue;
         weapon_cache_[i - kPlayerWeapon - 1].serial = weapon.serial;
     }
     if (retained) {
         for (size_t i = 0; i < rows; ++i) {
-            if (!live_npcs_[i].visible) continue;
-            retained->rows[i] = {npc_outputs[i], npc_runtime_[i].skinned_serial};
+            if (!streams[i]) continue;
+            retained->rows[i] = {streams[i], npc_runtime_[i].skinned_serial};
         }
         for (size_t i = kPlayerWeapon; i < guns; ++i) {
             const auto& weapon = weapons_[i - kPlayerWeapon];
-            if (weapon.pose) retained->rows[i] = {npc_outputs[i], weapon.serial};
+            if (weapon.pose) retained->rows[i] = {streams[i], weapon.serial};
         }
         for (size_t i = kFirstProp; i < draws; ++i) {
             const auto& prop = prop_draws_[i - kFirstProp];
-            if (prop.mesh >= 0) retained->rows[i] = {npc_outputs[i], prop.serial};
+            if (prop.mesh >= 0) retained->rows[i] = {streams[i], prop.serial};
         }
     }
     return true;

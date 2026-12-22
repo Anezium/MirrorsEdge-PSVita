@@ -62,7 +62,6 @@ struct Slot {
     std::vector<AliceDrawVertex> arms, legs;
     std::vector<std::vector<AliceDrawVertex>> rows;
     std::vector<AliceDrawVertex*> outputs;
-    Sp01VitaCharacters::NpcSkinSlot retained;
 };
 
 static double us() {
@@ -112,6 +111,7 @@ int main(int argc, char** argv) {
 
     auto& ch = session.characters();
     Slot slots[2];
+    Sp01VitaCharacters::NpcSkinSlot retained;
     for (auto& slot : slots) {
         slot.arms.resize(ch.upper.vertices.size());
         slot.legs.resize(ch.parts.at(0).vertices.size());
@@ -183,8 +183,8 @@ int main(int argc, char** argv) {
         const double bound = us();
         if (!session.capture_characters(error)) return fail("capture");
         const double captured = us();
-        if (!ch.skin_multi(slot.arms.data(), slot.legs.data(), slot.outputs.data(),
-                           slot.outputs.size(), &slot.retained)) return fail("skin");
+        if (!ch.skin_multi(slot.arms.data(), slot.legs.data(), slots[0].outputs.data(),
+                           slot.outputs.size(), &retained, slots[1].outputs.data())) return fail("skin");
         const double end = us();
         if (argc == 7) {
             for (size_t i = 0; i < slot.rows.size(); ++i) {
@@ -193,7 +193,7 @@ int main(int argc, char** argv) {
                 if (mesh < 0) continue;
                 const size_t count = ch.npcs.at(mesh).vertices.size();
                 if (count > slot.rows[i].size()) return fail("draw capacity");
-                draws.write(reinterpret_cast<const char*>(slot.outputs[i]), count * sizeof(AliceDrawVertex));
+                draws.write(reinterpret_cast<const char*>(retained.rows[i].output), count * sizeof(AliceDrawVertex));
             }
             // Include both row ownership and offscreen actors. An extra
             // LastRenderTime write can change gameplay even with identical pixels.

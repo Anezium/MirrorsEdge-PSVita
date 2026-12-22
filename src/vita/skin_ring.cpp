@@ -41,6 +41,16 @@ void Renderer::reset_character() {
     }
 }
 
+AliceDrawVertex* Renderer::npc_skin_buffer(size_t row, unsigned bank) const {
+    assert(bank < 2 && row < npc_instance_vertices_.size());
+    return skin_slots_[bank][1 + character_parts_.size() + row];
+}
+
+void Renderer::select_npc_buffer(size_t row, AliceDrawVertex* vertices) {
+    assert(vertices == npc_skin_buffer(row, 0) || vertices == npc_skin_buffer(row, 1));
+    npc_instance_vertices_[row] = vertices;
+}
+
 bool Renderer::prepare_skin_slot(unsigned slot) {
     // The preceding submit's Finish already retired N-2 before N-1 was
     // submitted. Thus alternating slots normally need no wait before skin N.

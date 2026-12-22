@@ -150,18 +150,24 @@ public:
     bool first_person_visible() const { return first_person_visible_; }
     const MeAircraftSurface& aircraft() const { return aircraft_; }
     bool skin(AliceDrawVertex* arms, AliceDrawVertex* legs, AliceDrawVertex* npc);
-    // Owned by one retained output bank. Use a fresh slot if its storage
-    // is recycled or overwritten. Ordinary callers always receive a copy.
+    // With alternate storage, each row owns two streams. Only the last
+    // submitted stream may still be in flight. Reset on storage replacement.
     struct NpcSkinSlot {
         struct Row {
             AliceDrawVertex* output = nullptr;
             uint64_t serial = 0;
+
+            AliceDrawVertex* select(AliceDrawVertex* a, AliceDrawVertex* b, uint64_t pose) const {
+                if (!a || !b || a == b) return nullptr;
+                if (pose && pose == serial && (output == a || output == b)) return output;
+                return output == a ? b : a;
+            }
         };
         Row rows[kMaxDraws]{};
     };
     bool skin_multi(AliceDrawVertex* arms, AliceDrawVertex* legs,
                     AliceDrawVertex* const* npc_outputs, size_t npc_output_count,
-                    NpcSkinSlot* retained = nullptr);
+                    NpcSkinSlot* retained = nullptr, AliceDrawVertex* const* alternate = nullptr);
     bool npc_available() const { return !npc_rigs_.empty(); }
     size_t npc_mesh_count() const { return npc_rigs_.size(); }
     size_t live_npc_count() const { return live_npcs_.size(); }

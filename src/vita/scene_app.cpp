@@ -251,7 +251,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     bool first_person_visible = true;
     bool showing_zone_load = false;
     size_t prefetch_packages = SIZE_MAX;
-    Sp01VitaCharacters::NpcSkinSlot sp01_skin_slots[2];
+    Sp01VitaCharacters::NpcSkinSlot sp01_skin_rows;
     std::vector<int> sp01_npc_meshes;
     std::vector<const Object*> sp01_props;
     size_t sp01_undrawn = 0;
@@ -783,7 +783,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             if (cost) cost->snapshot = uint32_t(now_us() - tick) - cost->tick - cost->join;
             render_owner.submit([cost, last_cost, &renderer, &rs, &cast, &hud_stream, &skin_us, &draw_us,
                                  &draw_sel_us, &draw_lod_us, &draw_sort_us, &draw_submit_us, &draw_end_us, &previous_wait_ms,
-                                 sp01 = options.me_sp01, &sp01_skin_slots, camera, frames] {
+                                 sp01 = options.me_sp01, &sp01_skin_rows, camera, frames] {
                 const unsigned slot = unsigned(frames) & 1u;
                 if (frames && !renderer.prepare_skin_slot(slot))
                     throw std::runtime_error("ME skin ring allocation failed");
@@ -793,10 +793,16 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                     AliceDrawVertex* npc_out[Sp01VitaCharacters::kMaxDraws] = {};
                     const size_t npc_slots = std::min(renderer.npc_instance_count(),
                                                       Sp01VitaCharacters::kMaxDraws);
-                    for (size_t i = 0; i < npc_slots; ++i) npc_out[i] = renderer.npc_vertices(i);
+                    AliceDrawVertex* alternate[Sp01VitaCharacters::kMaxDraws] = {};
+                    for (size_t i = 0; i < npc_slots; ++i) {
+                        npc_out[i] = renderer.npc_skin_buffer(i, 0);
+                        alternate[i] = renderer.npc_skin_buffer(i, 1);
+                    }
                     skinned = sp01->characters().skin_multi(
                         renderer.character_vertices(), renderer.character_part_vertices(0),
-                        npc_slots ? npc_out : nullptr, npc_slots, &sp01_skin_slots[slot]);
+                        npc_out, npc_slots, &sp01_skin_rows, alternate);
+                    for (size_t i = 0; i < npc_slots; ++i)
+                        if (auto* out = sp01_skin_rows.rows[i].output) renderer.select_npc_buffer(i, out);
                 } else {
                     skinned = cast.skin(renderer.character_vertices(), renderer.character_part_vertices(0),
                                         renderer.npc_vertices(0), renderer.npc_vertices(1), renderer.npc_vertices(2));

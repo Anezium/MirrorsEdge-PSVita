@@ -176,6 +176,8 @@ public:
     // finished. Skin may overlap the other slot's GPU work; Finish is still
     // required before draw_frame rewrites the single UI/scene streams.
     bool prepare_skin_slot(unsigned slot);
+    AliceDrawVertex* npc_skin_buffer(size_t row, unsigned bank) const;
+    void select_npc_buffer(size_t row, AliceDrawVertex* vertices);
     // Uploads the scene and reads "<texture_dir>/irradiance.probes" (written by
     // `amr_meshes --bake-irradiance`). Without that file the characters draw
     // unlit, exactly as before the character light existed.

@@ -1,0 +1,42 @@
+---
+title: Flip each skinned row only when its pose changes
+kind: perf
+scope: engine
+status: host-proven
+commits: [HEAD]
+files: [src/vita/me_sp01_vita.cpp, src/vita/me_sp01_vita.h, src/vita/render.h, src/vita/skin_ring.cpp, src/vita/scene_app.cpp, tools/me_pad_bench.cpp, tests/unit/test_me_sp01_vita.cpp]
+games: [Mirror's Edge]
+---
+## Problem
+
+Guard weapon caching saved skin work but left the two frame banks receiving the same vertices. The round one Vita report gave 67,709 uploads per E3 frame in both builds.
+
+## Cause
+
+The active stream followed frame parity. A pose lasting two frames needed a second upload to the opposite bank.
+
+## Change
+
+Keep the existing two allocations. Each visible body, weapon and prop row remembers its last stream and pose serial. Return that stream on a hit and write only the other one on a change. Publish the choice after both skin workers join. This replaces the guard weapon CPU copy on the default path.
+
+## Why it is safe
+
+Before submission N−1, wait_previous_frame retires N−2. When skinning N only the last submitted stream can still be in use. Hidden rows keep their choice. A new scene starts with fresh ownership. Do not extend the GPU queue without changing the allocation rule.
+
+## Proof
+
+Run amr_unit_tests me_sp01_vita_factory_npcs_skin_and_pt2_zone_swap. The test saves every busy guard stream through unchanged frames and successive changes and checks its bytes and destination. Compare me_pad_bench proof files against d53929b7 for all five tapes. Every draw, prop, LastRenderTime, trace and state hash matched. Vita cross-build passed.
+
+## Gain
+
+| Scene | Host skin (us) and uploaded vertices per frame | Vita |
+| --- | --- | --- |
+| Rooftop | 214.1 → 115.3, 1540.4 → 775.4 | not measured |
+| E3 | 972.2 → 537.1, 67040.6 → 33733.0 | not measured |
+| Plaza | 209.4 → 134.9, 1913.3 → 1034.2 | not measured |
+| Paper | 272.4 → 214.4, 6674.8 → 6668.7 | not measured |
+| move30 | 224.3 → 149.6, 5940.1 → 2992.9 | not measured |
+
+## Limits and reuse
+
+Host skin times are medians of three per-run frame medians under different concurrent build loads. Mean uploads count NPC, weapon and prop vertices. Hardware queue timing and savings remain unmeasured.
