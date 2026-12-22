@@ -289,6 +289,8 @@ void status(const char* why) {
 }
 
 // Called before the engine tick: acts on the pose, then lets the tick run.
+float g_step_seconds = 1.f / 30;
+
 void before_tick() {
     while (g_step < g_tape.size()) {
         const Step& s = g_tape[g_step];
@@ -328,8 +330,8 @@ void before_tick() {
                 n = {};
                 at<Vec>(g_pawn, o.acc) = {s.v[1], s.v[2], s.v[3]};
                 auto* table = *reinterpret_cast<uint32_t**>(g_pawn);
-                reinterpret_cast<PhysFn>(table[kPerformPhysics])(g_pawn, 1.f / 30);
-                sample(s, i, 1.f / 30);
+                reinterpret_cast<PhysFn>(table[kPerformPhysics])(g_pawn, g_step_seconds);
+                sample(s, i, g_step_seconds);
             }
             n = {};
         } else if (s.op == "shot") {
@@ -373,8 +375,17 @@ void after_tick(float dt) {
     if (s.op == "shot" ? g_in_step >= int(s.v[5]) : g_in_step >= int(s.v[0]) || reached) { status(s.label.c_str()); fflush(g_trace); ++g_step; g_in_step = 0; }
 }
 
+std::wstring env(const wchar_t* name) {
+    wchar_t v[1024] = L"";
+    GetEnvironmentVariableW(name, v, 1024);
+    return v;
+}
+
 void __fastcall on_tick(void* self, void*, float dt) {
     ++g_frame;
+    // -BENCHMARK steps by 1/30 s, like the console; ORACLE_HZ gives the rate of a faster PC
+    static const int hz = _wtoi(env(L"ORACLE_HZ").c_str());
+    if (hz > 0) dt = g_step_seconds = 1.f / hz;
     if (g_frame == 1 || g_frame == 60)
         logf("tick %u dt %.17g benchmarking %d fixed dt %.17g nullrhi object %d", g_frame, dt, *reinterpret_cast<int*>(0x02020790),
              *reinterpret_cast<double*>(0x01f723e0), **reinterpret_cast<uint32_t**>(0x01ff8af0) == 0x01ca2300);
@@ -440,11 +451,6 @@ LONG CALLBACK on_exception(EXCEPTION_POINTERS* e) {
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
-std::wstring env(const wchar_t* name) {
-    wchar_t v[1024] = L"";
-    GetEnvironmentVariableW(name, v, 1024);
-    return v;
-}
 bool start() {
     g_log = _wfsopen(env(L"ORACLE_LOG").c_str(), L"w", _SH_DENYNO);
     if (!g_log || !install_guard() || !install_window_guard()) return false;
