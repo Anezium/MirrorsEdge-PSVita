@@ -2,8 +2,8 @@
 title: A level leaves without a script call
 kind: rule
 scope: engine
-status: proposed
-commits: []
+status: host-proven
+commits: [a8fcd16b]
 files: [src/core/world.cpp, src/core/streaming.cpp]
 games: [Mirror's Edge]
 ---
