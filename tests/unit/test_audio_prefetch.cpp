@@ -68,6 +68,7 @@ bool completed(const std::shared_ptr<AudioPrefetch>& reads) {
 }
 }  // namespace
 
+#ifndef __APPLE__  // needs the read count per thread, which macOS does not give
 TEST(audio_prefetch_wait_accepts_a_slow_reader_and_rejects_a_stuck_one) {
     using namespace std::chrono_literals;
     std::atomic<bool> done{false}, release{false};
@@ -92,6 +93,7 @@ TEST(audio_prefetch_wait_accepts_a_slow_reader_and_rejects_a_stuck_one) {
     release = true;
     stuck.join();
 }
+#endif
 
 TEST(audio_prefetch_requires_a_bounded_pack_bound_plan) {
     Fixture f;
