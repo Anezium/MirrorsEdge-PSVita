@@ -1258,28 +1258,14 @@ void get_firing_range(Vm& vm, Frame& f, Object* pawn, uint8_t* result) {
     if (result) *result = range;
 }
 
-// PC 0x01233500 asks the AI animation controller and normalizes the byte to
-// EPose. The runtime has no separate pose byte there; the observable pose is
-// the melee move state, then the crouch flag, matching EPose 0/1/2.
+// PC 0x01233500: 1 (crouched) and 2 (melee) of the AI animation controller are
+// the same in EPose, everything else is standing.
 void get_current_pose(Vm& vm, Frame& f, Object* pawn, uint8_t* result) {
     vm.finish(f);
     auto& w = *vm.world;
-    uint8_t pose = 0;
-    const auto state = w.get_byte(pawn, "MovementState");
-    auto* melee = vm.linker().find_class("TdGame.TdMove_MeleeBase");
-    if (melee) {
-        if (auto* moves = pawn->cls->find_prop(names().make("Moves"));
-            moves && moves->pk == PropKind::Array) {
-            const auto* arr = reinterpret_cast<const ScriptArray*>(pawn->props + moves->offset);
-            if (arr->num > state && arr->data) {
-                Object* move = nullptr;
-                std::memcpy(&move, static_cast<const uint8_t*>(arr->data) + size_t(state) * sizeof(Object*), sizeof move);
-                if (move && move->is_a(melee)) pose = 2;
-            }
-        }
-    }
-    if (pose == 0 && w.get_bool(pawn, "bIsCrouched")) pose = 1;
-    if (result) *result = pose;
+    auto* animation = w.get_object(pawn, "myAnimationController");
+    const uint8_t state = animation ? w.get_byte(animation, "AnimationState") : 0;
+    if (result) *result = state == 1 || state == 2 ? state : 0;
 }
 
 // PC 0x01233740 stores the six values blindly into the factory drop table.

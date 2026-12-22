@@ -483,7 +483,7 @@ void me_check_bot_fire(World& w, Object* bot) {
         } else {
             if (now - w.get_float(bot, "CheckedBlockingPawnTimeStamp") > .5f)
                 w.set_object(bot, "BlockingPawn", blocking_pawn(w, w.get_object(bot, "AIManager"),
-                                                               bot, w.get_bool(pawn, "bIsCrouched"), true));
+                                                               bot, me_bot_crouches(w, pawn), true));
             line = !w.get_object(bot, "BlockingPawn");
         }
         w.set_bool(bot, "bIsWithinAttackAngle", angle);

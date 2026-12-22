@@ -7,6 +7,8 @@ struct Object;
 
 void register_me_ai_natives(Vm& vm);
 void me_check_bot_fire(World& world, Object* controller);
+// ATdBotPawn::IsCrouching: down, or on his way down or up.
+bool me_bot_crouches(World& world, Object* pawn);
 void me_tick_bot_aim(World& world, Object* controller, float dt);
 void me_tick_bot_sight(World& world, Object* controller);
 // EnemyDistance, EnemyDir and EnemyDot for the training partner, who has no Team.
