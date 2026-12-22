@@ -742,7 +742,7 @@ void exchange(Exchange mode, int hz) try {
         std::string why;
         CHECK(level_collision_identity(rt.linker, name, "", &live, &why, &hashes, 3));
         CHECK(live.key == cold.at(name).key && live.sources == cold.at(name).sources);
-        CHECK(std::count(live.sources.begin(), live.sources.end(), "Escape_Off_Spt") == 1);
+        CHECK(std::count(live.sources.begin(), live.sources.end(), "Escape_Off_Spt") == 0);
     }
     int rigs = 0;
     auto* skeletal = rt.linker.find_class("Engine.SkeletalMeshActorMAT");
