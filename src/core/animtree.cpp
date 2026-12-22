@@ -3,6 +3,7 @@
 // Animation tree runtime (animtree.h): component tree instances, node ticking,
 // blending and pose evaluation for the game's own AnimTree classes.
 #include "animtree.h"
+#include "activation_timing.h"
 #include "audio_runtime.h"
 #include "me_matinee.h"
 #include "me_training.h"
@@ -5844,7 +5845,13 @@ void retain_native_asset_selection(AnimCache& c, const std::vector<Object*>& ass
         bool retained = false;
         if (sequence) {
             CookedBody body;
-            const bool found_tail = read_cooked_body(package, i, &body) && body.tail < body.size;
+            bool found_tail;
+            {
+                auto* times = animation_retention;
+                if (times) ++times->reads;
+                ActivationCounter read(times ? &times->read_us : nullptr);
+                found_tail = read_cooked_body(package, i, &body) && body.tail < body.size;
+            }
             retained = package.retain_native_tail(i, std::move(body.owned), found_tail ? body.tail : 0,
                                                   compress_sequences ? &encoder : nullptr);
             error = std::move(body.error);

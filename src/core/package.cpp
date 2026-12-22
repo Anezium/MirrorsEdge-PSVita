@@ -1243,7 +1243,12 @@ bool Package::retain_native_tail(size_t index, std::vector<uint8_t> cooked, size
     if (released_ || index >= exports_.size() || cooked.empty() ||
         cooked.size() != size_t(exports_[index].serial_size) || tail >= cooked.size()) return false;
     if (tail) cooked = std::vector<uint8_t>(cooked.begin() + tail, cooked.end());
-    if (encoder) encoder->compress_if_smaller(cooked, summary_.is_me() ? 1 : 3);
+    if (encoder) {
+        auto* times = animation_retention;
+        if (times) ++times->compressions;
+        ActivationCounter compress(times ? &times->compress_us : nullptr);
+        encoder->compress_if_smaller(cooked, summary_.is_me() ? 1 : 3);
+    }
     retained_native_exports_.try_emplace(index, RetainedNativeExport{std::move(cooked), tail});
     return true;
 }
