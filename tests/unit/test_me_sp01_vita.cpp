@@ -4570,8 +4570,9 @@ TEST(me_flight_restart_does_not_bring_back_a_departing_script_level) {
 // The next zone is read ahead, before script asks for it. A death or a restart
 // drops that private work and starts it again. The levels that script released
 // at the same moment still leave.
+// A level with code is only half prepared: its objects wait without script.
 void interrupt_preparation(bool death, bool ready) {
-    at_flight_lift([&](FlightLift& lift) {
+    for (const bool code : {false, true}) at_flight_lift([&](FlightLift& lift) {
         auto& story = lift.session.story();
         auto& stream = *story.streaming;
         stream.set_slice_units(512);
@@ -4581,7 +4582,7 @@ void interrupt_preparation(bool death, bool ready) {
                 for (const auto& file : std::filesystem::directory_iterator(zone.path() / "plain"))
                     if (file.path().extension() == ".upk") files.emplace(file.path().stem().string(), file.path().string());
         stream.set_package_files(files);
-        const std::string trigger = "Escape_R1-St1_Spt", target = "Escape_St1_Art";  // only levels without code
+        const std::string trigger = "Escape_R1-St1_Spt", target = code ? "Escape_St1_Spt" : "Escape_St1_Art";
         const std::vector<std::string> leaving{"Escape_R1_Spt", "Escape_R1_LW"};
         const auto wait = [&](auto done) {
             for (int i = 0; i < 4000 && !done(); ++i) lift.ticks(1);
@@ -4592,7 +4593,7 @@ void interrupt_preparation(bool death, bool ready) {
             CHECK(!stream.state().wants_loaded(target) && !story.scene.collision.level(target));
         };
         CHECK(!stream.level_loaded(target) && stream.level_visible(trigger));
-        CHECK(stream.prepare_after(trigger, target));
+        CHECK(stream.prepare_after(trigger, target, code));
         wait([&] { return ready ? stream.prepared() : stream.preparing(); });
         if (!ready) lift.ticks(20);
         auto* victim = lift.pawn();
@@ -4622,7 +4623,7 @@ void interrupt_preparation(bool death, bool ready) {
         CHECK(stream.request(target, true));
         wait([&] { return stream.level_visible(target); });
         CHECK(!stream.preparing() && !stream.aborted() && !stream.stats().failed);
-        CHECK(story.scene.collision.level(target) != nullptr);
+        CHECK(code || story.scene.collision.level(target) != nullptr);
     });
 }
 TEST(me_flight_death_before_the_preparation_is_ready) { interrupt_preparation(true, false); }
