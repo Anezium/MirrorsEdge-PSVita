@@ -225,6 +225,8 @@ struct Program {
     bool complete() const { return !color_error && !alpha_error; }
     bool reflection = false, fresnel = false, masked = false, emitter = false;
     float clip = .5f;
+    std::map<std::string,float> scalars;  // authored value of each scalar parameter, lower-case
+    bool runner = false;                  // reads the strength of Runner Vision
     std::string trace, error;
 
     int emit(Node n) {
@@ -354,6 +356,13 @@ inline int stream(int requested, int count) {
     return std::min(requested, std::max(0,count-1));
 }
 
+// What a graph is compiled for. The default is the authored look.
+struct Settings {
+    std::map<std::string,float> scalars;  // instead of the authored values, lower-case
+    float runner = 0;                     // strength of Runner Vision
+    bool keep_dark = false;               // keep a glow that is black in this look
+};
+
 struct Compiler {
     // Runner Vision adds its colour at run time, so its strength is zero in the
     // cooked base. The player's controller raises it on the actors it lights.
@@ -367,7 +376,15 @@ struct Compiler {
     std::map<Object*, int> registers;
     std::ostringstream trace;
     bool control_root = false;
-    explicit Compiler(Object* obj) : inputs(obj) {}
+    Settings settings;
+    explicit Compiler(Object* obj, Settings look = {}) : inputs(obj), settings(std::move(look)) {}
+
+    // True when this pin is the strength and the strength is zero.
+    bool unlit(Object* e) {
+        if (!runner_strength(e)) return false;
+        p.runner = true;
+        return settings.runner == 0;
+    }
 
     static float number(Object* o, const char* key, float fallback = 0) {
         return apt::property(o,key).as<float>(PropKind::Float,fallback);
@@ -487,9 +504,17 @@ struct Compiler {
             sample.clamp_v = clamps("AddressY");
             return p.emit(sample);
         }
-        if (runner_strength(e)) return p.constant(0);
-        if (type == "ScalarParameter")
-            return p.constant(inputs.value(e,"ScalarParameterValues","DefaultValue").as<float>(PropKind::Float));
+        if (runner_strength(e)) {
+            p.runner = true;
+            return p.constant(settings.runner);
+        }
+        if (type == "ScalarParameter") {
+            float value = inputs.value(e,"ScalarParameterValues","DefaultValue").as<float>(PropKind::Float);
+            const auto key = NameTable::lower(names().str(property(e,"ParameterName").as<Name>(PropKind::Name)));
+            p.scalars.emplace(key,value);
+            if (auto it = settings.scalars.find(key); it != settings.scalars.end()) value = it->second;
+            return p.constant(value);
+        }
         if (type == "VectorParameter")
             return p.emit({Op::Constant,0,0,0,
                 inputs.value(e,"VectorParameterValues","DefaultValue").as<Vec>(PropKind::Struct),4});
@@ -498,7 +523,7 @@ struct Compiler {
             return p.emit({Op::Constant,0,0,0,
                 {number(e,"R"),number(e,"G"),number(e,"B"),number(e,"A")},type[8]-'0'});
         if (type == "LinearInterpolate") {
-            if (runner_strength(inputs.pin(e,"Alpha"))) return pin(e,"A");
+            if (unlit(inputs.pin(e,"Alpha"))) return pin(e,"A");
             int a=pin(e,"A"), b=pin(e,"B",1);
             // Equal expressions with different pin masks are not identical.
             if (a == b) return a;
@@ -528,7 +553,7 @@ struct Compiler {
             {"AppendVector",Op::Append},{"DotProduct",Op::Dot},{"Min",Op::Min},{"Max",Op::Max}};
         if (auto it = binary.find(type); it != binary.end()) {
             if (it->second == Op::Multiply &&
-                (runner_strength(inputs.pin(e,"A")) || runner_strength(inputs.pin(e,"B")))) return p.constant(0);
+                (unlit(inputs.pin(e,"A")) || unlit(inputs.pin(e,"B")))) return p.constant(0);
             return p.emit({it->second,pin(e,"A"),pin(e,"B")});
         }
         throw std::runtime_error("unsupported "+cls);
@@ -580,8 +605,8 @@ struct Compiler {
             auto plain_registers = registers;
             bool failed = false;
             const int id = root("EmissiveColor",failed);
-            if (id >= 0 && !p.emitter && !(p.code[id].streams & view_input) && !black(id) &&
-                (p.code[id].op != Op::Constant || std::max({p.code[id].value[0],p.code[id].value[1],p.code[id].value[2]}) > 0)) {
+            if (id >= 0 && !p.emitter && !(p.code[id].streams & view_input) && (settings.keep_dark || (!black(id) &&
+                (p.code[id].op != Op::Constant || std::max({p.code[id].value[0],p.code[id].value[1],p.code[id].value[2]}) > 0)))) {
                 p.glow = id;
                 // These describe the base colour only.
                 p.controls = std::move(plain.controls);
@@ -963,7 +988,8 @@ inline std::optional<DepthGain> depth_gain(const Program& p) {
 
 // The renderer draws base * (light + emission). Fit D*light + E to it: exact
 // under a middling light, and everywhere when E has the hue of D.
-inline float fit_emission(std::vector<float>& base, const std::vector<float>& glow, bool shaded) {
+// `least` is an emission that another look of the same surface needs: they share the light map.
+inline float fit_emission(std::vector<float>& base, const std::vector<float>& glow, bool shaded, float least = 0) {
     constexpr float light = .5f, most = 8;
     float d=0, e=0, peak=0;
     for (size_t i=0;i<base.size();++i) {
@@ -976,6 +1002,7 @@ inline float fit_emission(std::vector<float>& base, const std::vector<float>& gl
         // Keep the base bright enough for BC1, and at most one.
         amount=std::min(e/std::max(d,1e-3f),(d*light+e)/.1f-light);
         amount=std::ceil(std::clamp(std::max(amount,peak-light),0.f,most)*16)/16;
+        amount=std::max(amount,least);
     }
     for (size_t i=0;i<base.size();++i)
         base[i]=shaded ? (base[i]*light+glow[i])/(light+amount) : base[i]+glow[i];
@@ -985,7 +1012,7 @@ inline float fit_emission(std::vector<float>& base, const std::vector<float>& gl
 template<class Load>
 Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh = nullptr,
             unsigned first = 0, unsigned count = 0, Vec factor = scalar(1), bool vertex_lit = false,
-            bool shaded = true) {
+            bool shaded = true, float least_emission = 0) {
     Result out;
     Program p = source;
     if (!p.complete() || (p.color < 0 && p.alpha < 0)) return out;
@@ -1118,7 +1145,7 @@ Result bake(const Program& source, Load load, int limit, const RenderMesh* mesh 
         }
     }
     if (p.glow >= 0) {
-        out.emission=fit_emission(rgb,glow,shaded);
+        out.emission=fit_emission(rgb,glow,shaded,least_emission);
         std::copy_n(rgb.begin(),3,out.solid.begin());
         for (auto& c : rgb) c=std::min(c,1.f);
     }

@@ -7,6 +7,7 @@
 #include "test.h"
 #include "core/instance.h"
 #include "../../tools/me_diffuse_material.h"
+#include "../../tools/me_material_states.h"
 #include "../../tools/me_ad_material.h"
 #include "../../tools/me_lightmaps.h"
 #include "vita/scene_file.h"
@@ -670,6 +671,56 @@ void load(Linker& lk, const fs::path& dir, const std::vector<std::string>& maps)
     for (auto& name : maps) add(name);
     InstanceStats st;
     if (!lk.link() || !instantiate_all(lk,&st)) throw std::runtime_error("material fixtures failed to link");
+}
+
+// The buttons of the lifts. Kismet lights them with a parameter, and Runner Vision paints the one that
+// calls the lift.
+TEST(me_material_states_retail_lift_buttons) {
+    auto dir=std::getenv("ME_MATERIAL_PLAIN");
+    if (!dir) { amrtest::skip("needs ME_MATERIAL_PLAIN"); return; }
+    Linker lk;
+    load(lk,dir,{"Escape_Intro-Off_Spt"});
+    const auto settable=settable_scalars(lk);
+    // Glow of a white texel: every texture 1, so only the parameters are left.
+    auto glow = [](const Program& p) {
+        std::vector<ads::Plane> planes(p.textures.size(),ads::Plane(encode_linear_bc1("white",std::vector<float>(48,1),4,4)));
+        std::vector<Vec> reg;
+        Streams uv{};
+        for (auto& c : uv) c={.5f,.25f};
+        CHECK(p.evaluate(uv,planes,reg));
+        return reg.at(p.glow);
+    };
+    unsigned seen=0;
+    for (const auto& [obj,values] : settable) {
+        const auto path=obj->path();
+        const bool call=path=="P_Generic.Elevators.MI_ElevatorButton_Single";
+        if (!call && path!="P_Generic.Elevators.MI_ElevatorButton_Double") continue;
+        ++seen;
+        const auto blend=resolve_material(lk,obj).blend;
+        Settings settings;
+        settings.keep_dark=true;
+        const auto base=Compiler(obj,settings).compile(blend);
+        CHECK(base.complete() && base.glow>=0);
+        const auto states=material_states(obj,blend,base,&values,call);
+        CHECK_EQ(states.size(),call ? 3u : 1u);
+        const auto authored=glow(base);
+        for (const auto& s : states) {
+            const auto c=glow(s.program);
+            std::printf("%s authored %.3f %.3f %.3f look %.3f %.3f %.3f\n",s.look.name(path,0).c_str(),
+                        authored[0],authored[1],authored[2],c[0],c[1],c[2]);
+            CHECK_EQ(s.look.scalars.size(),1u);
+            if (!call) {
+                // LightUp 0 to 1: 0.4 to 1.4 times the blue of the arrow.
+                CHECK(s.look.scalars[0].name=="lightup");
+                CHECK_NEAR(c[2]/authored[2],3.5f,.01f);
+                continue;
+            }
+            const float light=.2f+1.3f*s.look.scalars[0].value;
+            const float paint[3]={.7f,0,0}, plain[3]={.029f,.612f,0};
+            for (int k=0;k<3;++k) CHECK_NEAR(c[k],(s.look.runner ? paint : plain)[k]*light,.01f);
+        }
+    }
+    CHECK_EQ(seen,2u);
 }
 
 TEST(me_material_graph_retail_selected_permutations) {

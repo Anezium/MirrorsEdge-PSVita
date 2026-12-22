@@ -147,6 +147,10 @@ public:
     void set_runner_strength(size_t material, float strength) {
         if (material < scene_materials_.size()) scene_materials_[material].runner_strength = strength;
     }
+    // Draws with `material` show the material `look` instead.
+    void set_material_look(size_t material, size_t look) {
+        if (material < material_look_.size() && look < material_look_.size()) material_look_[material] = int(look);
+    }
     void set_me_post(const MePost& post) {
         me_post_enabled_ = true;
         grade_mode_ = "post";
@@ -662,6 +666,7 @@ private:
     std::vector<SceneBindingState> scene_binding_states_;
     std::vector<SceneDraw> scene_draws_;
     std::vector<SceneMaterial> scene_materials_;
+    std::vector<int> material_look_;  // material -> the one shown
     std::vector<SceneLightmap> scene_lightmaps_;
     std::vector<int> lightmap_texture_;  // lightmap -> texture slot, -1 none
     std::vector<float> draw_centroid_;   // 3 floats per draw, for blending order

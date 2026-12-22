@@ -40,6 +40,7 @@
 #include "core/world.h"
 #include "me_ad_material.h"
 #include "me_diffuse_material.h"
+#include "me_material_states.h"
 #include "me_lightmaps.h"
 #include "me_mover_light.h"
 #include "me_scene_writer.h"
@@ -351,6 +352,9 @@ struct Cook {
     std::map<Object*, bool> emitters;
     std::set<int> glowing_slots;
     std::map<Object*, graph::Program> programs;
+    std::optional<SettableScalars> settable;
+    float least_emission = 0;  // what the other looks of the surface need
+    int looks = 0;
     std::map<std::tuple<Object*, bool, bool, Object*, unsigned, const RenderMesh*, unsigned>, int> slots;
     std::map<int, MaterialCoordinates> baked_uv;
     std::ofstream provenance;
@@ -525,6 +529,45 @@ struct Cook {
         return idx;
     }
 
+    graph::Result bake(const MaterialInfo& info, const graph::Program& p, const std::string& name,
+                       const RenderMesh* mesh, unsigned first, unsigned count, graph::Vec factor, bool encoded, bool shaded) {
+        const int cap = info.material && info.material->package &&
+                        is_backdrop_texture(info.material->package->name(),name) ? max_backdrop : max_diffuse;
+        return graph::bake(p,[&](Object* tex) { return source(tex,cap); },
+                           cap,mesh,first,count,factor,encoded,shaded,least_emission);
+    }
+
+    // The other looks of the material in `slot` follow it. No draw uses them: the game swaps them in.
+    void add_looks(const std::vector<MaterialState>& states, const MaterialInfo& info, const RenderMesh* mesh,
+                   unsigned first, unsigned count, bool shaded, bool runner) {
+        const auto slot = scene.materials.size()-1;
+        const auto base = scene.materials.back();
+        for (const auto& s : states) {
+            vita::SceneMaterial mat;
+            mat.name = base.name;
+            mat.flags = base.flags & 0x3fu;
+            std::string rule = " look-of=" + std::to_string(slot);
+            const auto at = int(scene.materials.size());
+            emission.push_back(0);
+            const bool made = lower(info,s.program,mesh,first,count,shaded,runner,mat,rule);
+            const auto uv = baked_uv.find(at), base_uv = baked_uv.find(int(slot));
+            // They share the vertices, so the image must repeat in the same way.
+            if (!made || emission.back() != emission.at(slot) || uv == baked_uv.end() || base_uv == baked_uv.end() ||
+                uv->second.channel != base_uv->second.channel || uv->second.u != base_uv->second.u ||
+                uv->second.v != base_uv->second.v) {
+                emission.pop_back();
+                baked_uv.erase(at);
+                ++diagnostics;
+                rules.back() += " diagnostic=look-not-baked";
+                continue;
+            }
+            mat.name = s.look.name(base.name,slot);
+            rules.push_back("graph" + rule);
+            scene.materials.push_back(std::move(mat));
+            ++looks;
+        }
+    }
+
     bool lower(const MaterialInfo& info, const graph::Program& p, const RenderMesh* mesh,
                unsigned first, unsigned count, bool shaded, bool runner, vita::SceneMaterial& mat, std::string& rule) {
         if (!p.error.empty()) {
@@ -604,10 +647,7 @@ struct Cook {
                 }
             }
         }
-        const int cap = info.material && info.material->package &&
-                        is_backdrop_texture(info.material->package->name(),mat.name) ? max_backdrop : max_diffuse;
-        auto out = graph::bake(p,[&](Object* tex) { return source(tex,cap); },
-                               cap,mesh,first,count,factor,vertex_lit || runner,shaded);
+        auto out = bake(info,p,mat.name,mesh,first,count,factor,vertex_lit || runner,shaded);
         if (p.glow >= 0 && (!out.valid || (shaded && out.emission == 0))) {
             // Nothing to add, or the base colour alone may still fit the
             // UVs of this mesh.
@@ -675,11 +715,15 @@ struct Cook {
         const bool dome = is_baked_dome(mat.name);
         const bool special = roof || dome || ad.mask ||
                              mat.name == "VH_BackdropVehicles.Airliner_01.M_AirlinerTrail";
+        if (!settable) settable = settable_scalars(lk);
         auto [prog, compile] = programs.try_emplace(obj);
         if (compile && !special && obj &&
             (info.blend == MaterialBlend::Opaque || info.blend == MaterialBlend::Translucent ||
-             info.blend == MaterialBlend::Masked || info.blend == MaterialBlend::Modulate))
-            prog->second = graph::Compiler(obj).compile(info.blend);
+             info.blend == MaterialBlend::Masked || info.blend == MaterialBlend::Modulate)) {
+            graph::Settings settings;
+            settings.keep_dark = settable->count(obj) != 0;  // Kismet may light it
+            prog->second = graph::Compiler(obj,settings).compile(info.blend);
+        }
         const auto& p = prog->second;
         const unsigned used = graph::streams(p,mesh ? mesh->num_tex_coords : 2);
         const bool mixed = (used & graph::vertex_input) || (used & (used-1)) != 0;
@@ -692,6 +736,7 @@ struct Cook {
         emission.push_back(ad.emission);
         bool compiled = false;
         std::string rule;
+        std::vector<MaterialState> states;
         if (lightless) {
             rule = " diagnostic=no-light";
             ++diagnostics;
@@ -739,8 +784,19 @@ struct Cook {
             std::snprintf(text,sizeof text," depth gain %.4g from %.4g",gain->slope,gain->start);
             rule += text;
         } else {
-            if (!special && info.blend != MaterialBlend::Modulate)
+            if (!special && info.blend != MaterialBlend::Modulate) {
+                const auto live = settable->find(obj);
+                states = material_states(obj,info.blend,p,live == settable->end() ? nullptr : &live->second,loi);
+                least_emission = 0;
+                if (!states.empty() && p.glow >= 0) {
+                    const bool encoded = lit || loi;
+                    float most = bake(info,p,mat.name,mesh,first,count,graph::scalar(1),encoded,shaded).emission;
+                    for (const auto& s : states)
+                        most = std::max(most,bake(info,s.program,mat.name,mesh,first,count,graph::scalar(1),encoded,shaded).emission);
+                    least_emission = most;
+                }
                 compiled = lower(info,p,mesh,first,count,shaded,loi,mat,rule);
+            }
             if (!compiled) {
                 if (!special && p.control_only(info.texture) && !info.opacity_texture) {
                     rule += " diagnostic=excluded-control-texture";
@@ -786,6 +842,8 @@ struct Cook {
         if (const auto at = rule.find("diagnostic="); survey && at != std::string::npos)
             survey.add(obj && obj->package ? obj->package->name() : "-", "material", mat.name, rule.substr(at));
         scene.materials.push_back(std::move(mat));
+        if (compiled) add_looks(states,info,mesh,first,count,shaded,loi);
+        least_emission = 0;
         return it->second;
     }
 
@@ -1176,7 +1234,7 @@ struct Cook {
     void finish(size_t map_count) {
         levels.close(); views.close(); provenance.close();
         std::cout << "graph_bakes=" << baked << " emissive=" << glowing << " translucent_BC3=" << coverage
-                  << " scalar_opacity=" << scalar_alpha << " diagnostics=" << diagnostics << '\n';
+                  << " scalar_opacity=" << scalar_alpha << " looks=" << looks << " diagnostics=" << diagnostics << '\n';
         if (campaign) {
             mutable_draws.close();
             std::ofstream inventory;

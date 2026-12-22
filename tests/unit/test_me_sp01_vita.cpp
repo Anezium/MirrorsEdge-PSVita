@@ -3188,6 +3188,20 @@ TEST(me_flight_skip_ends_the_voices_and_subtitles) {
     CHECK(text.empty());
 }
 
+// The buttons of the first lift: Kismet sets a parameter of their material, and the renderer reads it.
+TEST(me_flight_lift_buttons_light_up) {
+    const char *data = std::getenv("ME_SP01_DATA"), *stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) { amrtest::skip("needs ME_SP01_DATA and ME_FLIGHT_STAGE"); return; }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "after_intro_flight");
+    const auto& params = session.story().scene.world.vm().me_state->material_params;
+    auto arrow = [&] { return params.get("P_Generic.Elevators.MI_ElevatorButton_Double:lightup", -1); };
+    CHECK_EQ(arrow(), -1.f);
+    press_intro_lift_button(session);
+    for (int i = 0; i < 90 && arrow() < 0; ++i) idle_tick(session, i);
+    CHECK_EQ(arrow(), 1.f);
+}
+
 namespace {
 
 // What the player sees of the own body: a depth buffer of the skinned first-person mesh, through
