@@ -60,6 +60,18 @@ inline void vertex_light(vita::SceneVertex& v, const MeLightMap& lm, size_t inde
     std::memcpy(reinterpret_cast<uint8_t*>(&v) + 16, color, sizeof color);
 }
 
+// Add light to a vertex that vertex_light() already wrote.
+inline void add_vertex_light(vita::SceneVertex& v, const std::array<float, 3>& light) {
+    uint16_t color[3];
+    std::memcpy(color, reinterpret_cast<uint8_t*>(&v) + 16, sizeof color);
+    for (int c = 0; c < 3; ++c) {
+        const float linear = std::pow(half_to_float(color[c]), 2.2f) + light[c];
+        if (!std::isfinite(linear) || linear < 0) throw std::runtime_error("invalid vertex lighting");
+        color[c] = vita::positive_half(std::pow(linear, 1.f / 2.2f));
+    }
+    std::memcpy(reinterpret_cast<uint8_t*>(&v) + 16, color, sizeof color);
+}
+
 // One axis of a chart: source texels lo..hi become `count` texels of a packed page, with a border.
 // `step` source texels share a packed one when the chart is larger than a page: the towers of
 // Scraper_p tile their light channel 8 by 35 times, so one placement reads several pages of light.

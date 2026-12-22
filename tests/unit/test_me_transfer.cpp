@@ -4,6 +4,7 @@
 #include "core/me_sp01.h"
 #include "vita/post_lut.h"
 #include "../../tools/me_lightmaps.h"
+#include "../../tools/me_mover_light.h"
 
 namespace {
 using namespace amr;
@@ -17,6 +18,35 @@ MePost edge() {
     p.speed_up = 8;
     p.speed_down = 6;
     return p;
+}
+
+// The white door before the lift of Flight: one light per side, on a channel of its own.
+TEST(me_transfer_moving_door_is_lit_by_its_own_channel) {
+    using me::PlacedLight;
+    PlacedLight front, back, room, sky;
+    front.origin = {0, 100, 0}; front.radius = 200; front.falloff = 2; front.color = {2, 1, 0};
+    front.composite = 32; front.shadows = true;
+    back = front; back.origin = {0, -100, 0}; back.color = {.5f, .5f, .5f};
+    room = front; room.composite = 8;
+    const me::LitActor door{32, true, {0, 0, 0}};
+    auto open = [](const PlacedLight&, const Vec3&) { return true; };
+    auto shut = [](const PlacedLight&, const Vec3&) { return false; };
+    // Half way: (1 - .25)^2.
+    auto lit = me::mover_light({front, back, room}, door, {40, 0, 0}, {0, 1, 0}, open);
+    CHECK_NEAR(lit[0], 2 * .5625, 1e-5);
+    CHECK_NEAR(lit[1], .5625, 1e-5);
+    lit = me::mover_light({front, back, room}, door, {40, 0, 0}, {0, -1, 0}, open);
+    CHECK_NEAR(lit[2], .5 * .5625, 1e-5);
+    CHECK_EQ(me::mover_light({front}, door, {}, {0, 1, 0}, shut)[0], 0.f);
+    // Without a light environment the direct channels count, and each point has its own distance.
+    front.channels = 64;
+    const me::LitActor plain{64, false, {0, 0, 0}};
+    CHECK_NEAR(me::mover_light({front}, plain, {0, 50, 0}, {0, 1, 0}, open)[1], .87890625, 1e-5);
+    sky.kind = PlacedLight::Kind::Sky; sky.composite = 32; sky.color = {.4f, .4f, .4f}; sky.lower = {.2f, 0, 0};
+    CHECK_NEAR(me::mover_light({sky}, door, {}, {1, 0, 0}, shut)[0], .3, 1e-6);
+    CHECK(me::crosses({0, 0, -1}, {0, 0, 1}, {-1, -1, 0}, {1, -1, 0}, {0, 1, 0}));
+    CHECK(!me::crosses({0, 0, -1}, {0, 0, -.5f}, {-1, -1, 0}, {1, -1, 0}, {0, 1, 0}));
+    CHECK(!me::crosses({3, 0, -1}, {3, 0, 1}, {-1, -1, 0}, {1, -1, 0}, {0, 1, 0}));
 }
 
 TEST(me_transfer_exposure_feedback_matches_pc_square_root_domain) {

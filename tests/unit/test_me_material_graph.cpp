@@ -303,6 +303,125 @@ TEST(me_material_graph_sample_addressing_tiling_and_invalid_uv) {
     CHECK(Compiler(&base).compile(MaterialBlend::Opaque).color_error);
 }
 
+// The corridor before the lift of Flight: bricks once per UV unit, and a paint
+// mask that needs 1/0.19 units for one turn. A bake of one unit lost the paint.
+TEST(me_material_graph_slow_mask_is_baked_over_its_own_period) {
+    auto image=[](int w, int h, auto texel) {
+        TextureData t;
+        t.format=TextureFormat::A8R8G8B8;
+        auto& mip=t.mips.emplace_back();
+        mip.width=w; mip.height=h;
+        for (int y=0;y<h;++y) for (int x=0;x<w;++x) {
+            const uint8_t v=texel(x,y);
+            for (uint8_t c : {v,v,v,uint8_t(255)}) mip.data.push_back(c);
+        }
+        return t;
+    };
+    Object bricks, mask;
+    // Paint covers the last quarter of the mask, whatever the column.
+    auto load=[&](Object* t) {
+        return t == &mask ? image(16,16,[](int,int y) { return y>=12 ? 255 : 0; })
+                          : image(16,16,[](int x,int) { return x<8 ? 255 : 128; });
+    };
+    Program p;
+    p.textures={&bricks,&mask};
+    const int fine=p.emit({Op::Sample,p.emit({Op::Coord,0,0,0,{1,1}}),0});
+    const int slow=p.emit({Op::Sample,p.emit({Op::Coord,0,0,0,{.19f,.19f}}),1});
+    p.color=p.emit({Op::Lerp,p.select(fine,7),p.constant(0),p.select(slow,1)});
+    const auto out=bake(p,load,16);
+    CHECK(out.valid && !out.averaged && out.uv.channel==0);
+    // Nothing but the bricks changes across, so that axis stays one unit wide.
+    CHECK_NEAR(out.uv.u,1,1e-6);
+    CHECK_NEAR(out.uv.v,.19,1e-6);
+    CHECK_EQ(out.image.width,16);
+    CHECK(out.image.height>=64 && out.image.height<=128);
+    const ads::Plane plane(out.image);
+    for (float v : {.1f,1.f,2.5f,3.4f,4.3f,5.f}) {  // away from the edge: BC1 blurs one block
+        const float turn=v*.19f;
+        const float got=plane.sample(.25f*out.uv.u,v*out.uv.v,0);
+        CHECK_NEAR(got,turn>=.75f ? 0 : 1,.05);
+    }
+    // The same graph at rates that divide keeps its size and its one unit.
+    for (auto& n : p.code) if (n.op==Op::Coord && n.value[0]<1) n.value={4,4};
+    const auto whole=bake(p,load,16);
+    CHECK(whole.valid && whole.uv.u==1 && whole.uv.v==1 && whole.image.height==16);
+    // No whole ratio: the slow layer is exact, the fast one at most 6% off.
+    CHECK_NEAR(common_rate({1,.19f}),.19,1e-6);
+    CHECK_NEAR(common_rate({1,.4f}),.2,1e-6);
+    CHECK_NEAR(common_rate({.5f,1,2}),.5,1e-6);
+}
+
+TEST(me_material_graph_coordinate_lines_follow_products_and_pairs) {
+    Program p;
+    const int uv=p.emit({Op::Coord,1,0,0,{2,3}});
+    const int pair=p.emit({Op::Append,p.emit({Op::Multiply,p.select(uv,2),p.constant(.5f)}),
+                                      p.emit({Op::Add,p.select(uv,1),p.constant(.25f)})});
+    const auto l=lines(p,pair);
+    CHECK(l && (*l)[0].channel==1 && (*l)[1].channel==1);
+    CHECK((*l)[0].u==0 && (*l)[0].v==1.5f && (*l)[1].u==2 && (*l)[1].v==0 && (*l)[1].offset==.25f);
+    CHECK(!lines(p,p.emit({Op::Multiply,uv,uv})));
+}
+
+// Floors and walls made of BSP tile on UV0 and add a stain on UV1. They have no
+// mesh to unwrap: the stain becomes its mean, the paint and the tiles stay.
+TEST(me_material_graph_second_uv_is_averaged_without_a_chart) {
+    Object tiles, stain;
+    auto load=[&](Object* t) {
+        TextureData data;
+        data.format=TextureFormat::A8R8G8B8;
+        auto& mip=data.mips.emplace_back();
+        mip.width=mip.height=4;
+        for (int i=0;i<16;++i) {
+            const uint8_t v=t==&stain ? (i%4<2 ? 0 : 255) : (i<8 ? 255 : 0);
+            for (uint8_t c : {v,v,v,uint8_t(255)}) mip.data.push_back(c);
+        }
+        return data;
+    };
+    Program p;
+    p.textures={&tiles,&stain};
+    const int a=p.emit({Op::Sample,p.emit({Op::Coord,0,0,0,{1,1}}),0});
+    const int b=p.emit({Op::Sample,p.emit({Op::Coord,1,0,0,{1,1}}),1});
+    const int blue=p.emit({Op::Constant,0,0,0,{0,.5f,1,1},3});
+    p.color=p.emit({Op::Multiply,blue,p.emit({Op::Multiply,p.select(a,7),p.select(b,7)})});
+    const auto out=bake(p,load,4);
+    CHECK(out.valid && out.averaged && out.uv.channel==0);
+    const ads::Plane plane(out.image);
+    CHECK_NEAR(plane.at(0,0,0),0,.02);
+    CHECK_NEAR(plane.at(0,0,1),.25,.05);  // BC1 fit of a block that is half black
+    CHECK_NEAR(plane.at(3,0,2),.5,.03);
+    CHECK_NEAR(plane.at(0,3,2),0,.02);
+    // A cutout that needs both cannot lose one of them.
+    p.masked=true;
+    p.alpha=p.emit({Op::Multiply,p.select(a,1),p.select(b,1)});
+    CHECK(!bake(p,load,4).valid);
+}
+
+// A Runner Vision material keeps its own paint while it is not lit.
+TEST(me_material_graph_runner_vision_keeps_the_authored_paint) {
+    Expression strength("MaterialExpressionScalarParameter"), paint("MaterialExpressionConstant3Vector");
+    Expression base("MaterialExpressionMultiply"), grey("MaterialExpressionConstant"), red("MaterialExpressionConstant");
+    Expression lit("MaterialExpressionMultiply"), mix("MaterialExpressionLinearInterpolate");
+    Expression glow("MaterialExpressionMultiply"), half("MaterialExpressionMultiply"), material("Material");
+    strength.field("ParameterName",PropKind::Name,names().make("LOI_Strength"));
+    strength.field("DefaultValue",PropKind::Float,1.f);
+    paint.field("G",PropKind::Float,.5f);
+    grey.field("R",PropKind::Float,.5f);
+    red.field("R",PropKind::Float,1.f);
+    base.pin("A",&paint); base.pin("B",&grey);
+    lit.pin("A",&base); lit.pin("B",&red);
+    mix.pin("A",&base); mix.pin("B",&lit); mix.pin("Alpha",&strength);
+    half.pin("A",&mix); half.pin("B",&strength);
+    glow.pin("A",&half); glow.pin("B",&grey);
+    material.pin("DiffuseColor",&mix);
+    material.pin("EmissiveColor",&glow);
+    const auto p=Compiler(&material).compile(MaterialBlend::Opaque);
+    CHECK(p.complete() && p.color>=0 && p.glow<0);
+    const auto out=bake(p,[](Object*) { return TextureData{}; },4);
+    CHECK(out.valid);
+    CHECK_NEAR(out.solid[0],0,1e-6);
+    CHECK_NEAR(out.solid[1],.25,1e-6);
+}
+
 TEST(me_material_graph_solid_vertex_light_and_clipped_coverage) {
     Program p;
     p.color=p.emit({Op::Constant,0,0,0,{-.4f,.25f,.5f},3});

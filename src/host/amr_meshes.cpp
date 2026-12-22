@@ -2999,6 +2999,7 @@ int main(int argc, char** argv) {
                 note(&stats, "BSP parse failed: " + err);
                 continue;
             }
+            shift_bsp_uv(bsp);
             ++stats.bsp_models;
             stats.bsp_triangles += int(bsp.triangles);
             stats.bsp_nodes += int(bsp.nodes);
