@@ -184,6 +184,7 @@ int main(int argc, char** argv) {
     me_path_slow = std::getenv("ME_PATH_SLOW");
     teleport_full = std::getenv("ME_TELEPORT_FULL");
     me_fall_step = std::getenv("ME_FALL_FRAME") ? 0.f : 1.f / 60;
+    me_edge_push_stops_grab = std::getenv("ME_EDGE_EVADE");
     const bool copy = std::getenv("ME_SKIN_COPY");
     if (std::getenv("ME_TICK_ALL")) world.filter_static_ticks(false);
     if (std::getenv("ME_PROP_FULL")) ch.cache_prop_bounds(false);

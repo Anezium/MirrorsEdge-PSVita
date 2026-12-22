@@ -2559,7 +2559,10 @@ struct TdPhysics {
         const bool hands = w.get_bool(hit.actor,"bExludeHandMoves") || w.get_bool(hit.component,"bDenyHandMoves");
         if (state==72 || delta.z==0) return false;
         const bool force = w.get_float(pawn,"EnterFallingHeight")-loc().z>hard || (feet && hands) || state==25;
+        const float evade = w.get_float(pawn,"EvadeTimer");
         if (me_check_valid_floor(w,pawn,delta,hit.normal,force)) return false;
+        // Only the grab check reads this timer. One set by a step on foot stays.
+        if (!me_edge_push_stops_grab) w.set_float(pawn,"EvadeTimer",evade);
         w.set_timer(pawn,.2f,false,names().make("SlideOffLedge"),pawn);
         if (force) w.set_bool(pawn,"bJustTeleported",true);
         return force;

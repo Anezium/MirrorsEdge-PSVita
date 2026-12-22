@@ -1,13 +1,14 @@
 # Mirror's Edge: bugs of the original game
 
-Bugs the PC game has too, and that we reproduce. They are kept by default. Each entry says how to
-trigger it, what proves the PC does it, and what a fix would be, so that one can be corrected later
-as a deliberate choice. A difference between us and the PC does not belong here: it is our bug.
+Bugs the PC game has too. The engine reproduces them; the owner may choose to correct one on the Vita,
+always with a switch that brings the PC behaviour back. Each entry says how to trigger the bug, what
+proves the PC does it, and what the fix is or would be. A difference between us and the PC does not
+belong here: it is our bug.
 
 | # | Bug | Kept or fixed | Decided |
 |---|---|---|---|
 | 1 | Slide stops on the spot after a springboard | Kept, as on the PC | Owner, 2026-12-22 |
-| 2 | No grab for 0.2 s after the feet clip a ledge (big jump of Flight) | Kept, as on the PC | Default, owner not asked yet |
+| 2 | No grab for 0.2 s after the feet clip a ledge (big jump of Flight) | Partly fixed on the Vita, PC behaviour behind a switch | Owner, 2026-12-22 |
 
 ## 1. Slide stops on the spot after a springboard
 
@@ -53,5 +54,18 @@ Tapes and traces: `pc-oracle/slide1222/nat*.txt` in the data folder.
 sets `EvadeTimer` to 0.2 s. `TdMove_IntoGrab` refuses every ledge while that timer runs, and at that
 speed 0.2 s is 300 units of fall.
 
-**Possible fix.** Ignore `EvadeTimer` in the IntoGrab check when the pawn falls. It needs a switch, and must be
-off in every comparison with the PC. Not written.
+**Fix.** On the Vita, the push off an edge during a fall no longer starts `EvadeTimer`, so she takes the parapet
+from the take-offs between x 9978 and 9962. **The jump is not fully rescued.** No script of the game reads the
+timer, and the grab check is its only native reader: nothing else changes. The timer that a step on foot starts
+is kept. Letting go of a ledge uses another timer and still drops her.
+
+**What is left.** The take-offs between 9958 and 9923 still die, by other rules of the PC game. She stops against
+the parapet, and the reach of the grab depends on the speed towards the ledge: 200 units at 200 units per second
+or more, 80 below 80. When she is within 80 units of the hold, the ledge scan no longer sees the ledge or she
+is already below the hold. A trial with the full reach after a push saved no other take-off. Not changed.
+
+**Switch.** `me_edge_push_stops_grab` (`src/core/me_parkour.h`) is true, the PC behaviour, in the engine and in
+every comparison with the PC. The console application clears it, unless `ux0:data/me/edge_evade.flag` exists.
+
+**Tests.** `me_flight_big_jump_grabs_after_the_feet_clip_the_edge` for the fix,
+`me_flight_big_jump_grabs_like_a_60hz_pc` for the PC behaviour. Register: `docs/engine/rule-edge-push-grab.md`.

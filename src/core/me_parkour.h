@@ -29,6 +29,9 @@ void me_tick_player_move(World& world, Object* pawn, float dt);
 // The console sets 1/60: ledge grabs then work as on a PC at 60 Hz. The
 // default suits comparisons with recordings made at 30 Hz.
 inline float me_fall_step = 0.f;
+// The PC game refuses every ledge for 0.2 s after a falling pawn is pushed off
+// an edge it cannot stand on. The console clears this: docs/ME_ORIGINAL_BUGS.md, 2.
+inline bool me_edge_push_stops_grab = true;
 void me_advance_coil(World& world, Object* pawn, Object* move, float dt);
 void me_tick_bot_move(World& world, Object* pawn, float dt);
 
