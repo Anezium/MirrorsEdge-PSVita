@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <utility>
@@ -1598,10 +1599,13 @@ std::vector<Levels> Session::unload_groups() const {
     return groups;
 }
 
-bool Session::drop_levels(const Levels& levels, std::string& error) {
+bool Session::drop_levels(const Levels& levels, std::string& error, bool checked) {
     if (levels.empty()) return true;
-    for (const auto& level : levels)
-        if (!streaming->preflight_unload(level, error)) return false;
+    if (!checked) {
+        const Linker::SharedPreflight once(scene.world.linker());
+        for (const auto& level : levels)
+            if (!streaming->preflight_unload(level, error)) return false;
+    }
     for (const auto& level : levels) {
         if (!streaming->release_request(level)) {
             error = "could not request unload of " + level;
@@ -1673,6 +1677,8 @@ bool Session::reload_script_levels(std::string& error) {
     ArrivalTick unload;
     Levels levels;
     std::string kept;
+    // level_can_unload has the answers of the preflight in drop_levels.
+    std::optional<Linker::SharedPreflight> once(std::in_place, scene.world.linker());
     for (const auto& level : chapter_->sublevels) {
         const auto name = NameTable::lower(level);
         if ((name.find("_spt") == name.npos && name.find("_lw") == name.npos) ||
@@ -1680,13 +1686,14 @@ bool Session::reload_script_levels(std::string& error) {
         if (level_can_unload(level)) levels.push_back(level);
         else kept += " " + level;
     }
+    once.reset();
     if (!kept.empty()) boot_log(runtime_.data_root, "script levels kept:" + kept);
     if (levels.empty()) return true;
     // One collection for the whole batch, as in the original.
     auto groups = unload_groups();
     groups.push_back(levels);
     streaming->set_unload_groups(std::move(groups));
-    const bool dropped = drop_levels(levels, error);
+    const bool dropped = drop_levels(levels, error, true);
     streaming->set_unload_groups(unload_groups());
     if (!dropped) return false;
     const auto unloaded = unload.finish();
