@@ -1669,6 +1669,24 @@ void n_PointLightSetTranslation(Vm& vm, Frame& f, Object* self, uint8_t*) {
     world.set_bool(self, "bNeedsUpdateTransform", true);
 }
 
+// ULightComponent::execSetLightProperties (00ED95B0): an omitted argument
+// keeps the current value. The flash of a grenade fades through it.
+void n_LightSetProperties(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    World& world = W(vm, f);
+    float brightness = vm.get_float(f);
+    const bool has_brightness = vm.last_parm_given();
+    uint8_t color[4]{};
+    vm.get_struct(f, color, sizeof color);
+    const bool has_color = vm.last_parm_given();
+    Object* function = vm.get_object(f);
+    const bool has_function = vm.last_parm_given();
+    vm.finish(f);
+    if (has_brightness) world.set_float(self, "Brightness", brightness);
+    if (has_function) world.set_object(self, "Function", function);
+    if (const auto* p = world.prop_of(self, "LightColor"); has_color && p && p->size() == int(sizeof color))
+        std::memcpy(self->props + p->offset, color, sizeof color);
+}
+
 void n_GetWeaponMesh(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     vm.finish(f);
     World& world = W(vm, f);
@@ -7637,6 +7655,8 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         vm.register_native("Engine.CoverLink.GetSlotMarker", n_GetSlotMarker);
         vm.register_native("Engine.LensFlareSource.SetTemplate", n_LensFlareSourceSetTemplate);
         vm.register_native("Engine.LightEnvironmentComponent.SetEnabled", n_ComponentSetEnabled);
+        vm.register_native("Engine.LightComponent.SetEnabled", n_ComponentSetEnabled);
+        vm.register_native("Engine.LightComponent.SetLightProperties", n_LightSetProperties);
         vm.register_native("Engine.FogVolumeDensityComponent.SetEnabled", n_ComponentSetEnabled);
     } else {
         register_previous_ability_camera_natives(vm);

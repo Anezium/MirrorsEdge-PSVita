@@ -2560,42 +2560,63 @@ TEST(me_sp01_patrol_disarm_fire_and_drop) {
     }
 }
 
+namespace {
+
+// Flight, restored at a checkpoint with its zone committed.
+void flight_at(Sp01VitaSession& session, const char* data, const char* stage, const std::string& point) {
+    Sp01VitaOptions opt;
+    opt.chapter = "SP01b";
+    opt.language = "FRA";
+    opt.root = data;
+    opt.stage = stage;
+    std::string why;
+    if (!session.boot(opt, why) || !session.start(why) || !session.advance_to_playable_start(why) ||
+        !session.resume_checkpoint(point, why))
+        throw std::runtime_error(point + ": " + why);
+    if (!session.pending_zone_swap()) return;
+    const int zone = session.target_zone_index();
+    std::vector<SceneBinding> bindings;
+    if (!load_scene_bindings(session.zone_scene_path(zone), &bindings, &why) ||
+        !session.commit_zone_swap(zone, SceneBindingPlan(bindings), why))
+        throw std::runtime_error(point + ": " + why);
+}
+
+void idle_tick(Sp01VitaSession& session, int tick) {
+    PadSample idle{};
+    idle.dt = 1.f / 30;
+    if (session.tick_pad(idle)) return;
+    PlayerCameraPOV view;
+    std::string why;
+    session.player_view(view, why);
+    throw std::runtime_error("game stopped at tick " + std::to_string(tick) + ": " + why);
+}
+
+void check_no_script_gap(World& w) {
+    for (const auto& e : w.event_errors()) std::printf("    event %s\n", e.first.c_str());
+    for (const auto& n : w.vm().missing_natives()) std::printf("    missing %s\n", n.c_str());
+    CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
+}
+
+}  // namespace
+
 // A SWAT bot at After_Office throws a grenade on its own while the player
-// stands still. ThrowGrenade is latent: the bot must wait for its animation,
-// release the grenade and go back to the fight, and the game must go on.
+// stands still. ThrowGrenade is latent: the bot must turn, wait for its
+// animation, release the grenade and go back to the fight. The game must
+// then live through the explosion and its fading light.
 TEST(me_flight_bot_throws_a_grenade_and_the_game_goes_on) {
     const char* data = std::getenv("ME_SP01_DATA");
     const char* stage = std::getenv("ME_FLIGHT_STAGE");
     if (!stage) return;
     if (!data) throw std::runtime_error("ME_FLIGHT_STAGE requires ME_SP01_DATA");
-    amr::vita::Sp01VitaOptions opt;
-    opt.chapter = "SP01b";
-    opt.language = "FRA";
-    opt.root = data;
-    opt.stage = stage;
-    amr::vita::Sp01VitaSession session;
-    std::string why;
-    if (!session.boot(opt, why) || !session.start(why) || !session.advance_to_playable_start(why) ||
-        !session.resume_checkpoint("After_Office", why))
-        throw std::runtime_error("After_Office: " + why);
-    if (session.pending_zone_swap()) {
-        const int zone = session.target_zone_index();
-        std::vector<SceneBinding> bindings;
-        if (!load_scene_bindings(session.zone_scene_path(zone), &bindings, &why) ||
-            !session.commit_zone_swap(zone, SceneBindingPlan(bindings), why))
-            throw std::runtime_error(why);
-    }
+    Sp01VitaSession session;
+    flight_at(session, data, stage, "After_Office");
     auto& w = session.story().scene.world;
-    PadSample idle{};
-    idle.dt = 1.f / 30;
     int entered = -1, left = -1, thrown = -1;
+    bool lit = false;
     Object* thrower = nullptr;
-    for (int tick = 0; tick < 60 * 30 && (left < 0 || tick < left + 5 * 30); ++tick) {
-        if (!session.tick_pad(idle)) {
-            PlayerCameraPOV view;
-            session.player_view(view, why);
-            throw std::runtime_error("game stopped at tick " + std::to_string(tick) + ": " + why);
-        }
+    Object* light = nullptr;
+    for (int tick = 0; tick < 60 * 30 && (left < 0 || tick < left + 15 * 30); ++tick) {
+        idle_tick(session, tick);
         auto throwing = [&](Object* bot) {
             const auto* state = w.script_state(bot);
             return state && state->node && state->latent_id == 3056;
@@ -2603,15 +2624,37 @@ TEST(me_flight_bot_throws_a_grenade_and_the_game_goes_on) {
         for (auto* actor : w.actors()) {
             if (!w.is_live(actor)) continue;
             if (!thrower && apt::is_a(actor, "TdAIController") && throwing(actor)) { thrower = actor; entered = tick; }
-            if (thrown < 0 && apt::is_a(actor, "TdProj_Grenade")) thrown = tick;
+            if (!apt::is_a(actor, "TdProj_Grenade")) continue;
+            if (thrown < 0) thrown = tick;
+            if (auto* flash = w.get_object(actor, "DynamicLightFlashLight")) light = flash;
+            lit |= light && w.get_bool(light, "bEnabled") && w.get_float(light, "Brightness") > 0.f;
         }
         if (thrower && left < 0 && !throwing(thrower)) left = tick;
     }
-    std::printf("    grenade: wait from tick %d to %d, released at %d\n", entered, left, thrown);
+    std::printf("    grenade: wait from tick %d to %d, released at %d, flash=%d\n", entered, left, thrown, int(lit));
     CHECK(entered >= 0);
     CHECK(thrown > entered && left > thrown);
     CHECK(left - entered < 10 * 30);
-    for (const auto& e : w.event_errors()) std::printf("    event %s\n", e.first.c_str());
-    for (const auto& n : w.vm().missing_natives()) std::printf("    missing %s\n", n.c_str());
-    CHECK(w.event_errors().empty() && w.vm().missing_natives().empty());
+    CHECK(lit);
+    check_no_script_gap(w);
+}
+
+// Every checkpoint of Flight must live through a minute with its enemies
+// while the player does nothing: no stop, no script asking for a native that
+// does not exist. The grenade above stopped the game for want of this.
+TEST(me_flight_every_checkpoint_lives_a_minute) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!stage) return;
+    if (!data) throw std::runtime_error("ME_FLIGHT_STAGE requires ME_SP01_DATA");
+    for (const auto& point : campaign::chapter_for_id("SP01b")->checkpoints) try {
+        Sp01VitaSession session;
+        flight_at(session, data, stage, point.name);
+        for (int tick = 0; tick < 60 * 30; ++tick) idle_tick(session, tick);
+        std::printf("    %s: ok\n", point.name.c_str());
+        check_no_script_gap(session.story().scene.world);
+    } catch (const std::exception& e) {
+        std::printf("    %s: %s\n", point.name.c_str(), e.what());
+        CHECK(false);
+    }
 }
