@@ -1,0 +1,83 @@
+// Load one checkpoint of any story chapter, let it live, and list what the engine lacks.
+//   me_campaign_play <data root> <chapter dir> <chapters.tsv> <chapter> <checkpoint> <seconds>
+// The chapter directory is the one of tools/me_campaign_survey.py: plain packages and the cooked
+// collision of each zone. The player does nothing. One line for each problem:
+//   <kind> <tab> <text> <tab> <times>
+// Exit code 1 when the checkpoint did not start or did not last.
+#include <cstdio>
+#include <exception>
+#include <filesystem>
+#include <fstream>
+#include <map>
+
+#include "core/kismet.h"
+#include "core/me_sp01.h"
+
+using namespace amr;
+namespace fs = std::filesystem;
+
+int main(int argc, char** argv) {
+    if (argc != 7) {
+        std::fprintf(stderr, "usage: me_campaign_play <data root> <chapter dir> <chapters.tsv> <chapter> "
+                             "<checkpoint> <seconds>\n");
+        return 2;
+    }
+    const fs::path root(argv[2]);
+    const std::string point(argv[5]);
+    const auto row = [](const char* kind, const std::string& text, int times = 1) {
+        std::printf("%s\t%s\t%d\n", kind, text.c_str(), times);
+    };
+    std::string phase = "load";
+    MeRuntime rt;
+    std::unique_ptr<sp01::Session> session;
+    int code = 0, tick = 0;
+    try {
+        std::ifstream table(argv[3]);
+        if (!table) throw std::runtime_error(std::string("cannot read ") + argv[3]);
+        campaign::add_chapters(table);
+        const auto* spec = campaign::chapter_for_id(argv[4]);
+        const auto* cp = spec ? spec->checkpoint(point) : nullptr;
+        if (!cp) throw std::runtime_error("unknown chapter or checkpoint");
+        const auto& levels = spec->zones.at(cp->zone);
+        sp01::Levels zones;
+        for (size_t i = 0; i < spec->zones.size(); ++i) {
+            const auto dir = root / NameTable::lower(spec->id) / ("E" + std::to_string(i));
+            zones.push_back(fs::exists(dir / "collision") ? dir.string() : "");
+        }
+        sp01::boot(rt, argv[1], (root / "plain").string(), levels, "INT");
+        session = std::make_unique<sp01::Session>(rt);
+        phase = "prepare";
+        session->prepare(levels, root.string(), zones);
+        phase = "start";
+        const auto game = session->start();
+        if (!game.error.empty()) throw std::runtime_error(game.error);
+        if (!game.pawn) throw std::runtime_error("no player pawn");
+        std::string why;
+        // The session opens at the first checkpoint of the zone.
+        phase = "checkpoint";
+        if (!session->resume_checkpoint(point, why)) throw std::runtime_error(why);
+        phase = "play";
+        PadSample pad;
+        pad.dt = 1.f / 30;
+        const int ticks = 30 * std::atoi(argv[6]);
+        for (; tick < ticks; ++tick) {
+            if (session->tick(pad)) continue;
+            PlayerCameraPOV view;
+            session->player_view(view, why);
+            throw std::runtime_error("the game stopped: " + why);
+        }
+    } catch (const std::exception& e) {
+        row("stopped", phase + (phase == "play" ? " second " + std::to_string(tick / 30) : "") + ": " + e.what());
+        code = 1;
+    }
+    if (!session) return code;
+    const auto& w = session->scene.world;
+    for (const auto& [text, times] : w.event_errors()) row("script", text, times);
+    if (rt.vm) for (const auto& name : rt.vm->missing_natives()) row("native", name);
+    if (session->scene.world.kismet())
+        for (const auto& [cls, reasons] : session->scene.world.kismet()->stops())
+            for (const auto& [why, times] : reasons) row("kismet", cls + ": " + why, times);
+    if (session->streaming && session->streaming->stats().failed) 
+        row("streaming", "failed level loads", session->streaming->stats().failed);
+    return code;
+}

@@ -166,6 +166,8 @@ public:
     int activations() const { return activations_; }
     int event_activations() const { return event_activations_; }
     const std::vector<std::string>& log() const { return log_; }
+    // What the graph asked for and this runtime does not do: class, reason, times.
+    const std::map<std::string, std::map<std::string, int>>& stops() const { return stops_; }
     int frame() const { return frame_; }
     // Touch firings (SeqEvent_Touch outputs) and the trace lines that mention
     // the touch path, for the route report host and Vita both print.
