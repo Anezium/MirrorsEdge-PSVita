@@ -79,12 +79,13 @@ Inside a kind, what any UE3 game can use comes first.
 | [Warm Flight checkpoint cues and cache music bank fields](perf-checkpoint-audio.md) | game | host-proven | Direct Flight saves still read 10 waves at E3 and 30 at Plaza after startup prefetch. |
 | [Warm resident bot meshes during character loading](perf-factory-mesh-warmup.md) | game | host-proven | The first patrol or assault bot pays for its skeletal mesh inside a live factory tick. |
 
-## Behaviour of the original engine (`rule`, 25)
+## Behaviour of the original engine (`rule`, 26)
 
 | Entry | Scope | Status | In one line |
 |---|---|---|---|
 | [A BSP triangle may only move by whole repeats of its own texture](rule-bsp-texture-phase.md) | engine | host-proven | In the last corridor of Flight the red band at the foot of the walls was on top, and moved from wall to wall. |
 | [A lighting channel that is not written comes from the class](rule-inherited-lighting-channels.md) | engine | host-proven | Security cameras, police cars and lift buttons came out black in the shade: no sky light reached them. |
+| [Apply PrePivot before actor scale and rotation when placing brushes](rule-brush-prepivot.md) | engine | host-proven | Flight skipped RPA_Lower. |
 | [BeginPlay runs per level, in two passes, over the cooked actor array](rule-begin-play-per-level.md) | engine | host-proven | Actors were started in an order that the original never uses, so an actor could look for another one that was not ready. |
 | [Do not trust the stored skip length when a script calls on None](rule-bytecode-none-context.md) | engine | host-proven | After `None.Something`, the interpreter continued in the middle of another instruction. |
 | [How a Kismet impulse travels, and when delays and nested sequences fire](rule-kismet-impulse-order.md) | engine | host-proven | A prefab sequence fired "NPC Spawned", "NPC Dead" and "tutorial done" at the same moment, and saves did nothing. |

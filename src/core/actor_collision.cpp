@@ -67,7 +67,7 @@ enum FieldId {
     BlockZeroExtent, BlockNonZeroExtent, ControllerPawn, Base, SkipAliceBlock, SkipNPCBlock,
     BlockingDesiredNPC, SkipDesiredVolumeBlock, PawnController, IsPlayer, BlockNPCOnly,
     Health, IgnoreAIBlocking, MovementState, BrushComponent, BrushAggGeom,
-    Rotation, DrawScale, DrawScale3D, PainCausing, Stationary, FieldCount
+    Rotation, DrawScale, DrawScale3D, PrePivot, PainCausing, Stationary, FieldCount
 };
 enum ClassId {
     StaticMesh, BrushComp, CylinderComp, BoxComp, StreamingVolume, Pawn, Controller,
@@ -126,7 +126,7 @@ const CollisionClass& collision_class(Class* cls) {
             "bSkipBlockingCheckWithAlice", "bSkipBlockingCheckWithOtherNPC",
             "bBlockingDesiredNPC", "bSkipBlockingCheckWithDesiredBlockingVolumn", "Controller", "bIsPlayer", "bBlockNPCOnly",
             "Health", "bIgnoreAIPawnBlockingVolumes", "MovementState", "BrushComponent", "BrushAggGeom",
-            "Rotation", "DrawScale", "DrawScale3D", "bPainCausing", "bStationary"
+            "Rotation", "DrawScale", "DrawScale3D", "PrePivot", "bPainCausing", "bStationary"
         };
         static const char* const classes[] = {
             "StaticMeshComponent", "BrushComponent", "CylinderComponent", "BoxComponent",
@@ -341,6 +341,13 @@ VolumeSet& tracked_volumes(World& w, Object* pawn) {
 struct CachedVolumeShape {
     uint32_t world = 0;
     ActorShape shape;
+    int32_t pivot_offset = -1;
+    Vec3 pivot{};
+
+    bool pivot_changed(Object* volume) const {
+        return pivot_offset >= 0 && volume->props &&
+               std::memcmp(&pivot, volume->props + pivot_offset, sizeof pivot) != 0;
+    }
 };
 std::map<Object*, CachedVolumeShape, std::less<>> g_volume_shapes;    // static volume primitives
 uint64_t g_volume_shape_generation = 0;           // bumped when a cached shape is dropped
@@ -571,11 +578,17 @@ struct ActorHit {
 };
 
 ActorShape cached_volume_shape(World& w, Object* volume) {
-    auto it = g_volume_shapes.find(volume);
-    if (it != g_volume_shapes.end()) return it->second.shape;
-    const ActorShape s = actor_shape(w, volume);
-    g_volume_shapes[volume] = {w.generation(), s};
-    return s;
+    auto [it, fresh] = g_volume_shapes.try_emplace(volume);
+    auto& cached = it->second;
+    if (!fresh && !cached.pivot_changed(volume)) return cached.shape;
+    if (!fresh) ++g_volume_shape_generation;
+    cached = {w.generation(), actor_shape(w, volume)};
+    auto* pivot = own_prop(volume, PrePivot);
+    if (pivot && pivot->pk == PropKind::Struct && pivot->size() >= sizeof(Vec3) && volume->props) {
+        cached.pivot_offset = pivot->offset;
+        std::memcpy(&cached.pivot, volume->props + pivot->offset, sizeof(Vec3));
+    }
+    return cached.shape;
 }
 
 bool shape_sweep(const ActorShape& shape, const Vec3& start, const Vec3& end,
@@ -1263,9 +1276,21 @@ public:
             // Map nodes survive insertions. sync() refreshes every binding after
             // an erase and discards the entire index on unload. Never prune
             // an uncached volume: its first visit establishes the legacy shape.
+            // Poll raw stores on the first volume query of a world tick.
+            // Even a zero pivot can change outside the old grid cells.
+            if (pivot_frame_ != w.frame()) {
+                pivot_frame_ = w.frame();
+                for (const uint32_t id : pivot_ids_) {
+                    const auto& e = entries_[id];
+                    if (e.volume && e.volume->pivot_changed(e.actor)) {
+                        cached_volume_shape(w, e.actor);
+                        refresh_volume(id);
+                    }
+                }
+            }
             const auto consider = [&](uint32_t id) {
                 const auto& e = entries_[id];
-                if (!e.volume || shapes_overlap(query, *e.volume)) slots.push_back(e.slot);
+                if (!e.volume || shapes_overlap(query, e.volume->shape)) slots.push_back(e.slot);
             };
             for (const uint32_t id : volume_fallback_) consider(id);
             volume_grid_.gather(cells, consider);
@@ -1437,7 +1462,7 @@ private:
         uint32_t fallback_at = kNil;
         Kind kind = Kind::Ignored;
         Bin bin = Bin::None;
-        const ActorShape* volume = nullptr;
+        const CachedVolumeShape* volume = nullptr;
         CellRect cells;
     };
 
@@ -1571,7 +1596,7 @@ private:
         const auto cached = g_volume_shapes.find(e.actor);
         Bin bin = Bin::Fallback;  // until the first legacy visit caches it
         CellRect cells;
-        e.volume = cached == g_volume_shapes.end() ? nullptr : &cached->second.shape;
+        e.volume = cached == g_volume_shapes.end() ? nullptr : &cached->second;
         if (e.volume) {
             bin = Bin::None;
             if (cached->second.shape.valid()) {
@@ -1707,6 +1732,10 @@ private:
             e.kind = Kind::Ignored;
         } else if (is_volume(actor)) {
             e.kind = Kind::Volume;
+            if (own_prop(actor, PrePivot)) {
+                touch_at(id) = uint32_t(pivot_ids_.size());
+                pivot_ids_.push_back(id);
+            }
             refresh_volume(id);
         } else {
             const auto& cls = collision_class(actor->cls);
@@ -1737,7 +1766,14 @@ private:
             remove_exclusion(touch_at(id));
         } else if (e.kind == Kind::Volume) {
             unplace(e, volume_grid_, volume_fallback_);
+            if (touch_at(id) != kNil) {
+                const auto at = touch_at(id);
+                pivot_ids_[at] = pivot_ids_.back();
+                touch_at(pivot_ids_[at]) = at;
+                pivot_ids_.pop_back();
+            }
         }
+        touch_at(id) = kNil;
         map_.erase(e.actor, id);
         e = Entry{};
         free_ids_.push_back(id);
@@ -1774,6 +1810,8 @@ private:
             touch_pos_.clear();
             touch_fallback_.clear();
             volume_fallback_.clear();
+            pivot_ids_.clear();
+            pivot_frame_ = -1;
             touch_grid_.clear();
             volume_grid_.clear();
             map_.clear();
@@ -1838,12 +1876,13 @@ private:
     bool duplicate_ = false;
     std::vector<Entry> entries_;
     std::vector<uint32_t> free_ids_;
+    int pivot_frame_ = -1;
     int poll_frame_ = -1;
     uint64_t poll_epoch_ = 0;
     std::vector<Exclusion> exclusions_;
     std::vector<Watch> watches_;
     std::vector<uint32_t> touch_pos_, shape_slots_;
-    std::vector<uint32_t> touch_fallback_, volume_fallback_;
+    std::vector<uint32_t> touch_fallback_, volume_fallback_, pivot_ids_;
     TouchGrid touch_grid_, volume_grid_;
     EntryMap map_;
     std::vector<Object*> list_;
@@ -2443,7 +2482,7 @@ static bool brush_hull_overlap(const Object* volume, const ActorShape& shape, bo
     if (!component) component = live_field(volume, BrushComponent).object();
     const auto hulls = live_field(component, BrushAggGeom).field("ConvexElems");
     if (!hulls.array().num) return fallback;
-    const auto origin = live_field(volume, Location).as<Vec3>(PropKind::Struct);
+    auto origin = live_field(volume, Location).as<Vec3>(PropKind::Struct);
     const auto rotation = live_field(volume, Rotation).as<Rot3>(PropKind::Struct);
     float x[3], y[3], z[3];
     rot_axes(rotation.pitch, rotation.yaw, rotation.roll, x, y, z);
@@ -2451,6 +2490,16 @@ static bool brush_hull_overlap(const Object* volume, const ActorShape& shape, bo
     if (scale == 0.f) scale = 1.f;
     const auto axis_scale = live_field(volume, DrawScale3D).as<Vec3>(PropKind::Struct, {1, 1, 1});
     if (axis_scale.x == 0.f || axis_scale.y == 0.f || axis_scale.z == 0.f) return fallback;
+    // The local hull and its broad-phase model box share the same origin.
+    const auto pivot = live_field(volume, PrePivot).as<Vec3>(PropKind::Struct);
+    if (pivot.x != 0.f || pivot.y != 0.f || pivot.z != 0.f) {
+        const float px = pivot.x * (scale * axis_scale.x);
+        const float py = pivot.y * (scale * axis_scale.y);
+        const float pz = pivot.z * (scale * axis_scale.z);
+        origin = vsub(origin, {px*x[0] + py*y[0] + pz*z[0],
+                               px*x[1] + py*y[1] + pz*z[1],
+                               px*x[2] + py*y[2] + pz*z[2]});
+    }
     const Vec3 offset = vsub(shape.location, origin);
     bool valid = false;
     for (int32_t h = 0; h < hulls.array().num; ++h) {

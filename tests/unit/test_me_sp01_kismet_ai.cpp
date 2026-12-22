@@ -26,6 +26,7 @@
 #include "core/particle_source.h"
 #include "core/skelmesh.h"
 #include "test.h"
+#include "vita/me_sp01_vita.h"
 
 using namespace amr;
 
@@ -2623,4 +2624,43 @@ TEST(me_sp01_bot_randomized_routes_and_moving_doors) {
         std::printf("    paths %zu/1500 reach %zu/4500 moved %zu flipped by a mover %zu\n", found, reach,
                     near, changed);
     });
+}
+
+// GOG 41238, Office_AfterCS at 60 Hz. The corridor touch fires at frame
+// 859 and the linked factory runs at 860. Probe the actual cooked brush
+// against the recorded cylinder without moving the pawn or firing the event.
+TEST(me_flight_office_prepivot_trigger_overlaps_retail_touch) {
+    const char* data = std::getenv("ME_SP01_DATA");
+    const char* stage = std::getenv("ME_FLIGHT_STAGE");
+    if (!data || !stage) {
+        std::printf("SKIP: needs ME_SP01_DATA and ME_FLIGHT_STAGE\n");
+        return;
+    }
+    vita::Sp01VitaSession game;
+    vita::Sp01VitaOptions opt;
+    opt.chapter = "SP01b";
+    opt.root = data;
+    opt.stage = stage;
+    opt.audio_checkpoint = "Office_AfterCS";
+    std::string why;
+    if (!game.boot(opt,why) || !game.start(why) || !game.resume_checkpoint(opt.audio_checkpoint,why))
+        throw std::runtime_error(why);
+    auto& w = game.story().scene.world;
+    Object* event = nullptr;
+    for (auto* e : w.kismet()->events())
+        if (e && e->path() == "Escape_Off_Spt.TheWorld.PersistentLevel.Main_Sequence.AI_Spawners.SeqEvent_TdTouch_2")
+            event = e;
+    CHECK(event);
+    if (!event) return;
+    auto* volume = w.get_object(event,"Originator");
+    CHECK(volume);
+    if (!volume) return;
+    const auto brush = actor_shape(w,volume);
+    ActorShape player;
+    player.kind = ActorShape::Kind::Cylinder;
+    player.location = {8380.75684f,5583.77734f,12381.1504f};
+    player.half_extent = {30,30,88};
+    CHECK(shapes_overlap(brush,player));
+    CHECK(volume_contains_point(w,volume,{8380,5500,12381}));
+    CHECK(volume_line_time(w,volume,{8380,5700,12381},{8380,5400,12381}) < 1.f);
 }
