@@ -57,6 +57,13 @@ struct Directory {
     bool validate(std::string& error) const;
 };
 
+// Boot can still choose the zone renderer before committing either allocation.
+inline bool use_level_pack(const std::string& path, const std::string& stage, const std::string& map,
+                           size_t zones, std::string& error) {
+    Directory dir;
+    return dir.open(path, error) && dir.matches(stage, map, zones, error);
+}
+
 // Each LOD payload starts with four byte aligned groups, clusters and indices,
 // then a byte per exact group. No pointers or padding on disk.
 inline uint64_t lod_bytes(const Level& l, char version) {

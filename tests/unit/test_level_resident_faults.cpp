@@ -100,6 +100,16 @@ struct Pack {
     ~Pack() { std::error_code ignored; fs::remove(path, ignored); }
 };
 
+TEST(level_resident_boot_uses_zones_for_obsolete_or_truncated_packs) {
+    Pack pack({{"Here", 0, small}});
+    std::string why;
+    CHECK(!use_level_pack(pack.path.string(), "", "Map", 1, why));
+    CHECK(why.find("VLP3") != std::string::npos);
+    fs::resize_file(pack.path, 10);
+    CHECK(!use_level_pack(pack.path.string(), "", "Map", 1, why));
+    CHECK(why.find("invalid level pack") != std::string::npos);
+}
+
 struct Display {
     Heap heap;
     Resident resident{heap};

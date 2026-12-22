@@ -414,18 +414,18 @@ bool render_story(FILE* file, amr::MeProfile& profile, amr::MeChapter chapter,
     const int predicted = restore && (!prologue || restore->zone == 2) ? int(restore->zone) : 0;
     SceIoStat marker{};
     const std::string pack = boot.root + "/sp01b/levels.vlp";
-    const bool streamed = spec.id == "SP01b" && sceIoGetstat(pack.c_str(), &marker) == 0 &&
-        sceIoGetstat(AMR_VITA_DATA_ROOT "/zones.flag", &marker) < 0;
-    if (streamed) {
-        amr::vita::levels::Directory dir;
-        if (!dir.open(pack, why) ||
-            !dir.matches(boot.root + "/sp01b", spec.persistent, spec.zones.size(), why)) {
-            report(file, "stream open failed: " + why);
-            return false;
-        }
-    } else initial.start(file, session.zone_scene_path(predicted), true);
-    // A zone swap has no per-level display owner, even with the trial file installed.
-    if (!streamed) session.story().streaming->set_slice_units(0);
+    bool streamed = false;
+    if (spec.id == "SP01b" && sceIoGetstat(pack.c_str(), &marker) == 0 &&
+        sceIoGetstat(AMR_VITA_DATA_ROOT "/zones.flag", &marker) < 0) {
+        std::string reason;
+        streamed = amr::vita::levels::use_level_pack(pack, boot.root + "/sp01b", spec.persistent,
+                                                     spec.zones.size(), reason);
+        if (!streamed) report(file, "stream open failed: " + reason + ", using zones");
+    }
+    if (!streamed) {
+        session.story().streaming->set_slice_units(0);
+        initial.start(file, session.zone_scene_path(predicted), true);
+    }
     if (!session.start(why)) {
         report(file, "SP01 start failed: " + why);
         return false;
