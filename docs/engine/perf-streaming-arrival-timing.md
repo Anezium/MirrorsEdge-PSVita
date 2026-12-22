@@ -2,8 +2,8 @@
 title: Measure the whole arrival tick with exclusive streaming timers
 kind: perf
 scope: engine
-status: proposed
-commits: []
+status: host-proven
+commits: [f2296b50]
 files: [src/core/arrival_timing.h, src/core/streaming.cpp, src/core/me_sp01.cpp, src/core/world.cpp, src/core/linker.cpp, src/core/package.cpp, src/core/body_blob.cpp, src/core/level_collision.cpp, tools/arrival_timing.py]
 games: [Mirror's Edge]
 ---
@@ -28,7 +28,9 @@ never depend on a time sample.
 ## Proof
 The test `streaming_arrival_accounts_nested_reads_once_and_restores_owner` checks nested phases on a fixed
 timeline and restores the outer scope after an exception. `tests/test_arrival_timing.py` checks cumulative
-reports, missing rows, double counting and negative remainders.
+reports, missing rows, double counting and negative remainders. The staged game test
+`me_flight_lift_arrival_accounting` checks both streaming samples and their sums. Injecting one extra
+microsecond in each total failed both checks. See [the replay measurements](../ME_FLIGHT_STREAMING.md).
 
 ## Gain
 Host and Vita get the same accounting. This is diagnostic work and makes no speed claim.
