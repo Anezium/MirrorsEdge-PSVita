@@ -12,7 +12,7 @@ namespace amr::vita::levels {
 // VLP1: a directory followed by immutable, independently readable spans.
 // Offsets in memory can alias only across mutually exclusive resident sets.
 constexpr uint32_t MiB = 1024 * 1024;
-constexpr uint32_t lod_split = 16 * MiB;
+constexpr uint32_t lod_split = 21 * MiB;
 constexpr uint32_t page_size = 4 * MiB;
 enum Pool : unsigned { Vertex, Index, Texture, Light, Lod, PoolCount };
 struct Span {

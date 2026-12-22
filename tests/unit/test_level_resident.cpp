@@ -1,6 +1,12 @@
 #include "core/me_campaign.h"
 #include "vita/level_resident.h"
+#include "vita/me_level_display.h"
+#include "vita/scene_batch.h"
+#include "../../tools/packed_image.h"
 #include "test.h"
+
+#include <chrono>
+#include <cstring>
 
 #include <algorithm>
 #include <cstdlib>
@@ -35,7 +41,7 @@ TEST(level_pools_allow_whole_light_pages_in_either_overflow_bank) {
             Pools pools(host);
             Header h;
             h.capacity[Index] = h.capacity[Texture] = 128;
-            h.capacity[Lod] = 16*MiB+4;
+            h.capacity[Lod] = lod_split+4;
             h.capacity[Light] = 4*page_size;
             CHECK(pools.init(h, MiB/2 + page_size, phy, nullptr));
             CHECK(pools.placement(Light, {0, page_size}) == Memory::Video);
@@ -43,8 +49,8 @@ TEST(level_pools_allow_whole_light_pages_in_either_overflow_bank) {
                   (phy ? Memory::Contiguous : Memory::User));
             CHECK(pools.placement(Light, {3*page_size, page_size}) == Memory::User);
             CHECK(host.bytes[0] == MiB/2 + page_size);
-            CHECK(host.bytes[1] == (phy ? 24 : 16)*MiB);
-            CHECK(host.bytes[2] == (phy ? 4 : 12)*MiB + 4096);
+            CHECK(host.bytes[1] == lod_split + (phy ? 4 : 0)*MiB);
+            CHECK(host.bytes[2] == (phy ? 8 : 12)*MiB + 4096);
             CHECK(!pools.claim(Light, {page_size - 16, 32}));
         }
         CHECK(!host.count);
@@ -99,7 +105,7 @@ TEST(level_resident_flight_three_runs_and_continue) {
     std::string why;
     Host host;
     Resident display(host);
-    if (!display.open(path, 78*MiB, true, options(), nullptr, why)) throw std::runtime_error(why);
+    if (!display.open(path, 80*MiB, true, options(), nullptr, why)) throw std::runtime_error(why);
     auto& pools = display.pools();
     const auto count = host.count;
     size_t largest[PoolCount];
@@ -115,9 +121,17 @@ TEST(level_resident_flight_three_runs_and_continue) {
             CHECK(pools.used(p) == 0);
         }
     };
-    auto visit = [&](unsigned current, unsigned next) {
+    auto visit = [&](unsigned current, unsigned next, bool warm = true) {
         const auto& visible = spec.zones[current];
         if (!display.update(visible, spec.zones[next], fence, why)) throw std::runtime_error(why);
+        // Let every prediction finish to reach the simultaneous pool peak.
+        while (warm && display.pending()) {
+            while (!display.completed()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            if (!display.update(visible, spec.zones[next], fence, why)) throw std::runtime_error(why);
+        }
+        if (warm)
+            for (const auto& key : spec.zones[next])
+                CHECK(display.gate().entries().at(display.gate().request(key)).display_ready);
         const auto& d = display.directory();
         size_t expected = 0;
         for (const auto& l : d.levels)
@@ -152,6 +166,14 @@ TEST(level_resident_flight_three_runs_and_continue) {
         restore();
     }
     visit(6,7);
+    auto impossible = spec.zones[6];
+    for (int zone : {7, 8})
+        impossible.insert(impossible.end(), spec.zones[zone].begin(), spec.zones[zone].end());
+    CHECK(!display.update(impossible, {}, fence, why));
+    CHECK(why.find("full display pool") != std::string::npos);
+    CHECK(display.visible().empty());
+    restore();
+    visit(6,7,false);
     CHECK(display.pending());
     restore();
     visit(4,4);
@@ -163,11 +185,129 @@ TEST(level_resident_flight_three_runs_and_continue) {
                 display.reads(), count, host.bytes[0], host.bytes[1], host.bytes[2]);
 }
 
+TEST(flight_display_predicts_without_showing_hidden_levels) {
+    const auto& spec = *amr::campaign::chapter_for_id("SP01b");
+    amr::StreamingState state;
+    auto roof = state.add_level("Escape_R1", "Escape_R1", true);
+    auto street = state.add_level("Escape_ST1", "Escape_St1");
+    FlightDisplay display;
+    CHECK(display.sample(spec, state, 6));
+    CHECK(display.visible == (Resident::Names{"Escape_p", "Escape_R1"}));
+    CHECK(display.ahead == spec.zones[7]);
+    CHECK(!display.sample(spec, state, 6));
+    state.loaded(street, false);
+    CHECK(display.sample(spec, state, 6));
+    CHECK(display.visible.size() == 2);
+    state.loaded(street, true);
+    CHECK(display.sample(spec, state, 6));
+    CHECK(display.visible.size() == 3);
+    state.unloaded(roof);
+    CHECK(display.sample(spec, state, 7));
+    CHECK(display.visible == (Resident::Names{"Escape_p", "Escape_St1"}));
+    CHECK(display.ahead == spec.zones[8]);
+    CHECK(display.sample(spec, state, 8));
+    CHECK(display.ahead.empty());
+}
+
+// test_scene_chunks.py compares these source chunks against every zone.
+// Continue that comparison through packing, reading, and descriptor remaps.
+TEST(level_resident_draws_and_textures_at_every_checkpoint) {
+    const char* path = std::getenv("ME_LEVEL_PACK");
+    const char* root = std::getenv("ME_LEVEL_CHUNKS");
+    if (!path || !root) {
+        amrtest::skip("set ME_LEVEL_PACK and ME_LEVEL_CHUNKS to compare resident draws");
+        return;
+    }
+    const auto& spec = *amr::campaign::chapter_for_id("SP01b");
+    Host host;
+    Resident display(host);
+    std::string why;
+    if (!display.open(path, 80*MiB, false, options(), nullptr, why)) throw std::runtime_error(why);
+    const auto& dir = display.directory();
+    const auto& pools = display.pools();
+    std::mt19937 rng(5731);
+    auto checkpoints = spec.checkpoints;
+    std::shuffle(checkpoints.begin(), checkpoints.end(), rng);
+    for (const auto& cp : checkpoints) {
+        auto zone = spec.zones[cp.zone];
+        std::shuffle(zone.begin(), zone.end(), rng);
+        Resident::Names active;
+        for (auto& level : zone) {
+            active.push_back(level);
+            if (!display.update(active, {}, [] {}, why)) throw std::runtime_error(why);
+        }
+        SceneData scene;
+        std::vector<unsigned> textures;
+        display.assemble(scene, textures);
+        size_t draws = 0;
+        for (const auto& key : zone) {
+            const auto vsc = std::filesystem::path(root) / (key+".vsc");
+            const auto& visible = display.visible();
+            auto it = std::find_if(visible.begin(), visible.end(), [&](const Chunk* c) {
+                return key == dir.levels[c->level].name;
+            });
+            if (!std::filesystem::exists(vsc)) {
+                CHECK(it == visible.end());
+                continue;
+            }
+            if (it == visible.end()) throw std::runtime_error("missing level " + key);
+            const auto& c = **it;
+            const auto& l = dir.levels[c.level];
+            SceneData raw, ref;
+            if (!load_scene_file(vsc.string(), &raw, &why) ||
+                !batch_irradiance_scene(std::move(raw), &ref, &why, true)) throw std::runtime_error(why);
+            CHECK(ref.vertices.size()*sizeof(SceneVertex) == l.vertices.bytes);
+            CHECK(!std::memcmp(ref.vertices.data(), pools.address(Vertex, l.vertices), l.vertices.bytes));
+            CHECK(ref.draws.size() == c.scene.draws.size());
+            CHECK(!std::memcmp(ref.draws.data(), c.scene.draws.data(), ref.draws.size()*sizeof(SceneDraw)));
+            draws += ref.draws.size();
+            std::set<unsigned> checked;
+            auto image = [&](int local, int remapped) {
+                if (local < 0) { CHECK(remapped == -1); return; }
+                unsigned id = textures.at(remapped);
+                CHECK(dir.refs.at(l.first+local) == id);
+                if (!checked.insert(id).second) return;
+                const auto& img = dir.images.at(id);
+                const auto source = packing::prepare(std::filesystem::path(root) / "textures" / ref.textures.at(local));
+                const auto& t = source.texture;
+                CHECK(img.desc.format == t.format && img.desc.flags == t.flags && img.desc.levels == t.levels);
+                CHECK(img.desc.width == t.width && img.desc.height == t.height && img.desc.swizzled == t.swizzled);
+                CHECK(source.bytes.size() == img.span.bytes);
+                CHECK(!std::memcmp(source.bytes.data(), pools.address(img.light ? Light : Texture, img.span),
+                                   source.bytes.size()));
+            };
+            for (size_t i = 0; i < ref.materials.size(); ++i) {
+                const auto& a = ref.materials[i];
+                const auto& b = scene.materials.at(c.material+i);
+                CHECK(a.flags == b.flags && a.name == b.name && a.runner_actor == b.runner_actor);
+                CHECK(!std::memcmp(a.loi_color, b.loi_color, sizeof a.loi_color));
+                image(a.texture_index, b.texture_index);
+            }
+            for (size_t i = 0; i < ref.lightmaps.size(); ++i)
+                image(ref.lightmaps[i].texture_index, scene.lightmaps.at(c.light+i).texture_index);
+            for (size_t i = 0; i < ref.bindings.size(); ++i) {
+                const auto& a = ref.bindings[i];
+                const auto& b = scene.bindings.at(c.binding+i);
+                CHECK(a.actor == b.actor && a.component == b.component && a.level == b.level);
+                CHECK(!std::memcmp(a.baked_actor, b.baked_actor, sizeof a.baked_actor));
+            }
+        }
+        std::printf("    %s E%u draws=%zu textures=%zu\n", cp.name.c_str(), unsigned(cp.zone), draws, textures.size());
+        std::shuffle(active.begin(), active.end(), rng);
+        while (!active.empty()) {
+            active.pop_back();
+            if (!display.update(active, {}, [] {}, why)) throw std::runtime_error(why);
+        }
+        for (unsigned i = 0; i < PoolCount; ++i) CHECK(!pools.used(i));
+    }
+}
+
 TEST(level_resident_short_read_never_publishes) {
     const char* path = std::getenv("ME_LEVEL_PACK");
     if (!path) { amrtest::skip("set ME_LEVEL_PACK to the Flight display pack"); return; }
     namespace fs = std::filesystem;
-    const auto file = fs::temp_directory_path() / "level-io-failure.vlp";
+    const auto file = fs::temp_directory_path() /
+        ("level-io-failure-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".vlp");
     Directory d;
     std::string why;
     if (!d.open(path, why)) throw std::runtime_error(why);
@@ -182,7 +322,7 @@ TEST(level_resident_short_read_never_publishes) {
     fs::resize_file(file, d.header.bytes);
     Host host;
     Resident display(host);
-    if (!display.open(file.string(), 78*MiB, true, options(), nullptr, why)) throw std::runtime_error(why);
+    if (!display.open(file.string(), 80*MiB, true, options(), nullptr, why)) throw std::runtime_error(why);
     fs::resize_file(file, sizeof(Header));
     CHECK(!display.update({d.levels.front().name}, {}, [] {}, why));
     CHECK(!why.empty());

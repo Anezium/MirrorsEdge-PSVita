@@ -14,6 +14,8 @@
 #include <psp2/kernel/processmgr.h>
 
 #ifdef ME_VITA
+#include <psp2/kernel/sysmem.h>
+#include "vita/me_level_display.h"
 #include "core/me_world.h"
 #include "core/perf.h"
 #include "vita/frame_pipeline.h"
@@ -153,15 +155,17 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     SceneData scene;
     std::string why;
     const unsigned long long load_start = now_us();
+    bool streamed = false;
     bool full_verify = true;
     bool prefetched = false;
     SceneLods prepared_lods;
 #ifdef ME_VITA
+    streamed = options.me_sp01 && !options.level_pack.empty();
     full_verify = options.qualification || (!options.me_world && !options.me_sp01);
     if (options.me_geometry && options.lod.enabled)
         prefetched = options.me_geometry->take(options.scene_path, full_verify, scene, prepared_lods);
 #endif
-    if (!prefetched && !load_scene_file(options.scene_path, &scene, &why)) {
+    if (!streamed && !prefetched && !load_scene_file(options.scene_path, &scene, &why)) {
         log_line(log, "scene: %s", why.c_str());
         return 1;
     }
@@ -214,6 +218,14 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     }
     log_line(log, "renderer_init_ms=%.3f", (now_us() - init_start) / 1000.);
     const auto lod_start = now_us();
+#ifdef ME_VITA
+    if (streamed) {
+        if (!renderer.begin_levels(options.lod, options.texture_dir, log)) {
+            log_line(log, "stream pipelines failed: %s", renderer.error());
+            return 1;
+        }
+    } else
+#endif
     if (prefetched) {
         renderer.adopt_live_lod(options.lod, std::move(prepared_lods));
     } else if (!renderer.configure_lod(options.lod, options.scene_path, scene, full_verify)) {
@@ -227,7 +239,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
              SceneStorage::owner(scene.indices), unsigned(scene.indices.size() * sizeof(uint16_t)),
              SceneStorage::owner(lod_indices), unsigned(lod_indices.size() * sizeof(uint32_t)));
     const auto upload_start = now_us();
-    if (!renderer.upload_scene(std::move(scene), options.texture_dir, log)) {
+    if (!streamed && !renderer.upload_scene(std::move(scene), options.texture_dir, log)) {
         log_line(log, "scene: upload failed: %s", renderer.error());
         renderer.shutdown();
         return 1;
@@ -281,9 +293,56 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     size_t sp01_prev_visible_npcs = 0;
     double hud_ms = 0;
     size_t sp01_last_resolved = SIZE_MAX;
+    FlightDisplay display;
+    const auto* flight = streamed ? campaign::chapter_for_id("SP01b") : nullptr;
+    auto stream_memory = [&](const char* phase) {
+        SceKernelFreeMemorySizeInfo mem{};
+        mem.size = sizeof mem;
+        const int rc = sceKernelGetFreeMemorySize(&mem);
+        log_line(log, "stream_memory phase=%s rc=%d cdram_free=%d phycont_free=%d user_free=%d",
+                 phase, rc, mem.size_cdram, mem.size_phycont, mem.size_user);
+        return rc < 0 ? 0 : mem.size_cdram;
+    };
+    auto publish_levels = [&](unsigned frame) {
+        auto& session = *options.me_sp01;
+        auto& resident = *renderer.resident();
+        const int zone = session.target_zone_index();
+        const int from = session.active_zone_index();
+        const bool changed = display.sample(*flight, session.story().streaming->state(), zone);
+        if (!changed && !resident.completed()) return true;
+        const auto start = now_us();
+        const auto before = resident.generation();
+        if (!resident.update(display.visible, display.ahead, [&] { renderer.wait_previous_frame(); }, why)) {
+            log_line(log, "stream read failed: %s", why.c_str());
+            return false;
+        }
+        if (resident.generation() != before) {
+            SceneData current;
+            std::vector<unsigned> textures;
+            resident.assemble(current, textures);
+            restore_me_opacity(current, session.story().scene.world.linker());
+            plan = SceneBindingPlan(current.bindings);
+            runner_materials = MeRunnerMaterials(current);
+            if (!renderer.bind_levels(current, textures)) {
+                log_line(log, "stream bind failed: %s", renderer.error());
+                return false;
+            }
+        }
+        if (from != zone && !session.commit_zone_swap(zone, plan, why)) {
+            log_line(log, "stream validate failed: %s", why.c_str());
+            return false;
+        }
+        if (resident.generation() != before || from != zone) {
+            renderer.mark_publication(from, zone);
+            log_line(log, "stream_publish frame=%u from=E%d to=E%d visible=%u wait_ms=%.3f",
+                     frame, from, zone, unsigned(resident.visible().size()), (now_us()-start)/1000.);
+            stream_memory("published");
+        }
+        return true;
+    };
     if (live_me) {
         if (scripted || options.qualification ||
-            !live_view_me(options, plan, renderer, camera, log, &sp01_last_resolved)) return 1;
+            (!streamed && !live_view_me(options, plan, renderer, camera, log, &sp01_last_resolved))) return 1;
         const auto hud_start = now_us();
         if (!hud || !options.me_audio || !hud_stream.init(renderer) || !hud_stream.sync(*hud)) {
             log_line(log, "%s HUD init failed", live_tag);
@@ -348,6 +407,20 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             return 1;
         }
         characters_ms = (now_us() - character_start) / 1000.;
+        const auto free_video = stream_memory(streamed ? "before_pools" : "zone_ready");
+        if (streamed) {
+            size_t budget = free_video > int(levels::MiB) ? free_video - levels::MiB : 0;
+            if (options.limit_video) budget = std::min<size_t>(budget, 80 * levels::MiB);
+            log_line(log, "stream_budget video=%u phy_lights=%u", unsigned(budget), options.phy_lights);
+            if (!renderer.open_levels(options.level_pack, budget, options.phy_lights)) {
+                log_line(log, "stream open failed: %s", renderer.error());
+                return 1;
+            }
+            if (!publish_levels(1) ||
+                !live_view_me(options, plan, renderer, camera, log, &sp01_last_resolved)) return 1;
+            if (options.restore_started) log_line(log, "stream_restore_wait_ms=%.3f",
+                                                  (now_us()-options.restore_started)/1000.);
+        }
     } else
 #endif
     if (scripted) {
@@ -545,7 +618,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                 if (options.me_sp01) {
                     perf::RootTickScope scope(&phases);
                     if (!options.me_sp01->tick_pad(sample)) return 1;
-                    if (options.me_sp01_zone_swap && options.me_sp01->pending_zone_swap()) {
+                    if (options.me_sp01_zone_swap && (streamed ? options.me_sp01->chapter_transition_pending()
+                                                              : options.me_sp01->pending_zone_swap())) {
                         *options.me_sp01_zone_swap = true;
                         done = true;
                         swap_trigger = now_us();
@@ -593,7 +667,8 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             // The game stands still here. The frame before this one gets its
             // GPU times later, so it stays for the next write.
             if (cost && paused && !was_paused && frames) save_probe(probe.count() - 2);
-            if (options.me_sp01_zone_swap && options.me_sp01) {
+            if (streamed && !done && !publish_levels(frames + 1)) return 1;
+            if (!streamed && options.me_sp01_zone_swap && options.me_sp01) {
                 // Capture the Kismet request on the last rendered frame
                 // before streaming clears the first set of actors. Keep
                 // simulating and submitting all frames during the handoff.
