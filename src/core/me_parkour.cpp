@@ -975,11 +975,15 @@ void check_legs(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     if (result) *result = type;
 }
 
+// 0x011f2e90: sloped ledges use the supported animation.
+bool is_hanging_free(World& w, Object* grab) {
+    return w.get_byte(grab, "GrabType") == 1 && !w.get_bool(grab, "bSlopedLedge");
+}
+
 void hanging_free(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     vm.finish(f);
     auto& w = *vm.world;
-    // 0x011f2e90: sloped ledges use the supported animation.
-    const uint32_t free = w.get_byte(move, "GrabType") == 1 && !w.get_bool(move, "bSlopedLedge");
+    const uint32_t free = is_hanging_free(w, move);
     if (result) std::memcpy(result, &free, sizeof free);
 }
 
@@ -1145,44 +1149,6 @@ void find_wall(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     if (result) *result = Side ? 1 : side;
 }
 
-bool trace_lip(World& w, Object* pawn, Vec3 start, Vec3 end, Vec3 extent, Lip& lip) {
-    SweepHit wall, top;
-    if (!movement_hit(w, pawn, start, end, extent, 0x24ce, wall) ||
-        wall.time <= 0 || std::fabs(wall.normal.z) > .2f) return false;
-    const auto n = wall.normal;
-    const float dx = end.x - start.x, dy = end.y - start.y;
-    const float dot = -(n.x * dx + n.y * dy);
-    if (dot <= 0) return false;
-    const float reach = relative_extent(extent.x, n.x, n.y) / dot;
-    const float depth = w.get_float(pawn, "LedgeFindDepth");
-    Vec3 edge{wall.location.x + dx * reach, wall.location.y + dy * reach, wall.location.z};
-    // Result 1 is a wall without a reachable top. It can still start a climb.
-    lip = {edge, n};
-    lip.set_contact(w, wall);
-    Vec3 a{edge.x - n.x * depth, edge.y - n.y * depth, edge.z + extent.z};
-    const Vec3 b{a.x, a.y, edge.z - extent.z};
-    if (!movement_hit(w, pawn, a, b, {}, 0x24ce, top)) return false;
-    if (top.time <= 0) {
-        // 0x011f4eb5 retries a start contact from halfway down the box.
-        a.z = edge.z;
-        if (!movement_hit(w, pawn, a, b, {}, 0x24ce, top) || top.time <= 0) return false;
-    }
-    if (top.normal.z <= 0) return false;
-    // A two-sided ray can start inside the parapet and find the floor
-    // behind it. If the original wall still covers that floor, this is a
-    // wall hit, not a reachable top. Keep looking as the hands rise.
-    if (wall.component != top.component) {
-        const float h = top.location.z + kContactSkin;
-        SweepHit cover;
-        if (movement_hit(w, pawn, {start.x, start.y, h}, {a.x, a.y, h}, {}, 0x24ce, cover) &&
-            cover.component == wall.component) return false;
-    }
-    lip.edge.z = top.location.z;
-    lip.up = top.normal;
-    lip.set_contact(w, top);
-    return true;
-}
-
 void set_ledge_result(World& w, Object* pawn, int32_t value) {
     auto* p = w.prop_of(pawn, "MoveLedgeResult");
     if (!p || p->pk != PropKind::Int) throw VmError{"unexpected TdPawn.MoveLedgeResult"};
@@ -1288,33 +1254,6 @@ struct ParkourTick {
 };
 thread_local const ParkourTick* ParkourTick::current = nullptr;
 
-// UTdMove_GrabTransfer 0x01208060 -> 0x012053a0. A ladder has no source
-// ledge. Find both handholds from the current grip, even if a previous
-// transfer left a look-at point in MoveLedgeLocation.
-bool ladder_exit_lip(World& w, Object* pawn, Object* move, uint8_t hint, int yaw, Lip& lip) {
-    const auto body = actor_shape(w, pawn->cls->cdo).half_extent;
-    const float width = .5f * w.get_float(move, "HandPlantExtentCheckWidth");
-    const float reach = hint == 3 ? 2 * body.x : w.get_float(move, "Allowed2DTransferDistance");
-    const Vec3 extent{width, width, w.get_float(move, "HandPlantExtentCheckHeight")};
-    const float x = UeMath::get().cos_u(yaw), y = UeMath::get().sin_u(yaw);
-    auto pos = w.get_vec(pawn, "Location");
-    pos.z += w.get_float(move, "HandPlantCheckHeight") + (hint == 3 ? body.z : -body.z);
-    const auto hand = [&](float offset, Lip& out) {
-        const Vec3 a{pos.x - y*offset, pos.y + x*offset, pos.z};
-        return trace_lip(w, pawn, a, {a.x + x*reach, a.y + y*reach, a.z}, extent, out);
-    };
-    Lip other{};
-    if (!hand(width - body.x, lip) || !hand(body.x - width, other)) return false;
-    const auto dot = [](Vec3 a, Vec3 b) { return a.x*b.x + a.y*b.y + a.z*b.z; };
-    const Vec3 delta{other.edge.x - lip.edge.x, other.edge.y - lip.edge.y, other.edge.z - lip.edge.z};
-    if (std::fabs(dot(lip.up, other.up)) < .99f ||
-        std::fabs(dot(lip.up, delta)) > .25f * detmath::sqrt(dot(delta, delta))) return false;
-    lip.edge = {lip.edge.x + .5f*delta.x, lip.edge.y + .5f*delta.y, lip.edge.z + .5f*delta.z};
-    if (hint != 3) return dot(lip.normal, w.get_vec(pawn, "MoveNormal")) <= .99f;
-    const float rise = lip.edge.z - w.get_vec(pawn, "MoveLedgeLocation").z;
-    return rise >= 1.f && rise <= w.get_float(move, "AllowedZTransferDistance");
-}
-
 void grab_transfer(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     Vec3 scratch[4]{};
     uint8_t* out[4];
@@ -1326,11 +1265,14 @@ void grab_transfer(Vm& vm, Frame& f, Object* move, uint8_t* result) {
     auto* pawn = w.get_object(move, "PawnOwner");
     auto* pc = w.get_object(pawn, "Controller");
     if (!pc) return;
-    // 0x0120c1a0: discard hints outside the controller's view sector.
+    // 0x0120c1a0: a grip without a wall for the feet only follows the stick up. Then discard
+    // hints outside the controller's view sector.
     const auto view = w.get_rot(pc, "Rotation");
     const auto facing = w.get_rot(pawn, "Rotation");
     const int yaw = signed_yaw(view.yaw - facing.yaw);
+    auto* grab = move_at(w, pawn, 3);
     auto hint = w.get_byte(pawn, "MoveActionHint");
+    if (hint != 3 && w.get_byte(pawn, "MovementState") != 21 && is_hanging_free(w, grab)) hint = 0;
     if ((hint == 3 && std::abs(yaw) > 8192) || (hint == 1 && (yaw < -16384 || yaw > 8192)) ||
         (hint == 2 && (yaw < -8192 || yaw > 16384)) || hint > 3) hint = 0;
     Vec3 ladder[3];
@@ -1341,45 +1283,36 @@ void grab_transfer(Vm& vm, Frame& f, Object* move, uint8_t* result) {
         if (result) put_bool(result, true);
         return;
     }
-    const auto to_ledge = [&](const Lip& lip, float radius, float height) {
-        const float distance = relative_extent(radius, lip.normal.x, lip.normal.y);
-        const Vec3 dest{lip.edge.x + distance * lip.normal.x, lip.edge.y + distance * lip.normal.y,
-                        lip.edge.z - height};
-        const Vec3 values[]{dest, lip.normal, lip.edge, lip.up};
-        for (int i = 0; i < 4; ++i) std::memcpy(out[i], &values[i], sizeof(Vec3));
-        w.set_byte(move, "TransferMove", 14);
-        if (result) put_bool(result, true);
-    };
-    if (w.get_byte(pawn, "MovementState") == 21) {
-        if (!hint && signed_yaw(view.pitch - facing.pitch) > 4096 && std::abs(yaw) < 8192) hint = 3;
-        w.set_byte(move, "TransferHint", hint);
-        const int angle = hint ? facing.yaw + (hint == 1 ? -16384 : hint == 2 ? 16384 : 0) : view.yaw;
-        Lip lip{};
-        if (ladder_exit_lip(w, pawn, move, hint, angle, lip)) {
-            const auto body = actor_shape(w, pawn->cls->cdo).half_extent;
-            to_ledge(lip, body.x, w.get_vec(move_at(w, pawn, 3), "GrabDesiredLedgeOffset").z);
-        }
+    // 0x01208060. Without a hint the view chooses the direction. The search starts at the hands,
+    // from a ledge and from a ladder alike. A second press of jump during a transfer runs it
+    // again, and the script then takes the result as the end of the transfer under way.
+    if (!hint && signed_yaw(view.pitch - facing.pitch) > 4096 && std::abs(yaw) < 8192) hint = 3;
+    w.set_byte(move, "TransferHint", hint);
+    const auto body = actor_shape(w, pawn->cls->cdo).half_extent;
+    auto origin = w.get_vec(pawn, "Location");
+    if (hint == 3) origin.z += 2 * body.z;
+    Rot3 direction = hint ? facing : view;
+    if (hint == 1) direction.yaw -= 16384;
+    if (hint == 2) direction.yaw += 16384;
+    Lip lip{};
+    const float reach = hint == 3 ? 2 * body.x : w.get_float(move, "Allowed2DTransferDistance");
+    if (plant(w, move, lip, origin, direction, reach, false) != 2) {
+        w.set_bool(pawn, "bFoundLedge", false);
         return;
     }
-    if (!hint && signed_yaw(view.pitch - facing.pitch) > 4096 && std::abs(yaw) < 16382) hint = 3;
-    w.set_byte(move, "TransferHint", hint);
-    if (!hint) return;
-
-    // Ledge-to-ledge branch. A pull-up is *not* a transfer to the same lip.
-    const auto edge = w.get_vec(pawn, "MoveLedgeLocation");
-    const auto pos = w.get_vec(pawn, "Location");
-    const float range = w.get_float(move, "Allowed2DTransferDistance");
-    const float rise = w.get_float(move, "AllowedZTransferDistance");
-    const int direction = facing.yaw + (hint == 1 ? -16384 : hint == 2 ? 16384 : 0);
-    const auto& math = UeMath::get();
-    Vec3 start{pos.x, pos.y, edge.z + (hint == 3 ? rise * .5f : 0)};
-    const Vec3 end{pos.x + range * math.cos_u(direction), pos.y + range * math.sin_u(direction), start.z};
-    const float width = w.get_float(move, "HandPlantExtentCheckWidth");
-    Lip lip{};
-    if (!trace_lip(w, pawn, start, end, {width, width, hint == 3 ? rise * .5f : rise}, lip) ||
-        std::fabs(lip.edge.z - edge.z) > rise || (hint == 3 && lip.edge.z <= edge.z + width)) return;
-    const auto offset = w.get_vec(move_at(w, pawn, 14), "GrabDesiredLedgeOffset");
-    to_ledge(lip, offset.x, offset.z);
+    if (hint == 3) {
+        const float rise = lip.edge.z - w.get_vec(pawn, "MoveLedgeLocation").z;
+        if (rise < 1.f || rise > w.get_float(move, "AllowedZTransferDistance")) return;
+    } else if (dot_zyx(lip.normal, w.get_vec(pawn, "MoveNormal")) > .99f) return;
+    const auto n = pc_flat_normal(lip.normal);
+    const float distance = relative_extent(body.x, n.x, n.y);
+    const Vec3 dest{lip.edge.x + distance * n.x, lip.edge.y + distance * n.y,
+                    lip.edge.z - w.get_vec(grab, "GrabDesiredLedgeOffset").z};
+    const Vec3 values[]{dest, n, lip.edge, lip.up};
+    for (int i = 0; i < 4; ++i) std::memcpy(out[i], &values[i], sizeof(Vec3));
+    w.set_bool(pawn, "bFoundLedge", true);
+    w.set_byte(move, "TransferMove", 14);
+    if (result) put_bool(result, true);
 }
 
 void publish_ledge(World& w, Object* pawn, const Lip& lip) {

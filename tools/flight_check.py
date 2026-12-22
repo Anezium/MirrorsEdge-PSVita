@@ -11,6 +11,18 @@ def load(path):
         return list(csv.DictReader(file, delimiter="\t"))
 
 
+def expected(lines, start=None):
+    """The checkpoints of a route, or of a run that starts at one of them."""
+    points = [s.partition("#")[0].split() for s in lines]
+    points = [s for s in points if s[:1] == ["check"]]
+    if start:
+        points = points[[s[1] for s in points].index(start):]
+        # The game does not award it after a resume at the checkpoint before.
+        if len(points) > 1 and points[1][3:] == ["resumed"]:
+            del points[1]
+    return [s[1] for s in points]
+
+
 def transitions(rows):
     result = []
     for row in rows:
@@ -77,10 +89,7 @@ def main():
     parser.add_argument("--start")
     parser.add_argument("--max-bytes", type=int)
     args = parser.parse_args()
-    points = [s.split()[1] for s in args.route.read_text(encoding="utf-8").splitlines()
-              if s.split()[:1] == ["check"]]
-    if args.start:
-        points = points[points.index(args.start):]
+    points = expected(args.route.read_text(encoding="utf-8").splitlines(), args.start)
     errors = check(load(args.table), points, load(args.pc) if args.pc else None, args.max_bytes)
     for reason in errors:
         print(reason)

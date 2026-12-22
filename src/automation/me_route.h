@@ -15,14 +15,26 @@
 #include "vita/me_sp01_vita.h"
 
 namespace amr::vita {
-inline route::View observe(Sp01VitaSession& game) {
+// The game's own test, the one that its skip button does first.
+inline bool film_to_skip(World& w, Object* pc) {
+    bool found = false;
+    if (w.get_bool(pc,"bCinematicMode"))
+        w.event_parms(pc,"CheckCutsceneSkippable",{},[&](Function* fn, const uint8_t* parms) {
+            if (fn->return_prop) found = bool_get(fn->return_prop,parms+fn->return_prop->offset);
+        });
+    return found;
+}
+
+inline route::View observe(Sp01VitaSession& game, bool film = false) {
     auto& w = game.story().scene.world;
     auto* pc = w.local_player()->controller();
     auto* pawn = w.get_object(pc, "Pawn");
     const bool live = pawn && w.is_live(pawn);
     const auto p = live ? w.get_vec(pawn,"Location") : Vec3{};
-    return {p.x,p.y,p.z,w.get_rot(pc,"Rotation").yaw,live ? w.get_byte(pawn,"MovementState") : 0,
-            !live || apt::property(pawn,"Health").as<int>(PropKind::Int) <= 0,game.story().active_checkpoint()};
+    const auto view = w.get_rot(pc,"Rotation");
+    return {p.x,p.y,p.z,view.yaw,live ? w.get_byte(pawn,"MovementState") : 0,
+            !live || apt::property(pawn,"Health").as<int>(PropKind::Int) <= 0,game.story().active_checkpoint(),
+            view.pitch,film && film_to_skip(w,pc)};
 }
 
 inline PadSample controls(route::Pad p) {
@@ -37,10 +49,20 @@ inline PadSample controls(route::Pad p) {
         case route::Key::Slide: pad.buttons = MeL2; break;
         case route::Key::Use: pad.buttons = MeCross; break;
         case route::Key::Attack: pad.buttons = MeSquare; break;
-        case route::Key::None: break;
+        case route::Key::Skip: case route::Key::None: break;
     }
     return pad;
 }
+// SELECT is not part of a gameplay sample. The game answers to its release (me_pad.h).
+class SkipButton {
+    bool held = false;
+public:
+    void update(Sp01VitaSession& game, route::Key key) {
+        const bool down = key == route::Key::Skip;
+        if (held && !down) game.press_hud(MeHudKey::Select);
+        held = down;
+    }
+};
 // Session invokes this observer after its own checkpoint and HUD handlers.
 // Credit only the calls that have a dispatch path in this live session.
 // Keep the original Kismet stops intact for diagnostics.

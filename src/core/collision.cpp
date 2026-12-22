@@ -1583,6 +1583,55 @@ bool ray_triangle(const Vec3& start, const Vec3& dir, const Vec3& a, const Vec3&
     return true;
 }
 
+// FKConvexElem::LineCheck (PC 0x00dd2000, reached from UBrushComponent::LineCheck): a ray that
+// starts inside a volume touches it at time 0 and the contact faces the ray. The faces alone would
+// report the way out. A start on a face that the ray enters is the contact of that face.
+// A volume that is not convex is several elements on the PC: it keeps its faces.
+template <class Corners>
+bool ray_starts_inside(const Vec3& start, const Vec3& dir, size_t triangles, Corners corners) {
+    Vec3 middle{}, t[3], other[3];
+    for (size_t i = 0; i < triangles; ++i) {
+        corners(i, t);
+        for (const auto& p : t) middle = add(middle, mul(p, 1.f / float(3 * triangles)));
+    }
+    const auto outward = [&] {
+        const Vec3 n = normalize(cross(sub(t[1], t[0]), sub(t[2], t[0])));
+        return dot(n, sub(middle, t[0])) > 0.f ? mul(n, -1.f) : n;
+    };
+    for (size_t i = 0; i < triangles; ++i) {
+        corners(i, t);
+        const Vec3 n = outward();
+        const float distance = dot(n, sub(start, t[0]));
+        if (distance > 0.f || (distance == 0.f && dot(n, dir) < 0.f)) return false;
+    }
+    for (size_t i = 0; i < triangles; ++i) {
+        corners(i, t);
+        const Vec3 n = outward();
+        for (size_t k = 0; k < triangles; ++k) {
+            corners(k, other);
+            for (const auto& p : other)
+                if (dot(n, sub(p, t[0])) > .5f) return false;
+        }
+    }
+    return triangles != 0;
+}
+
+Vec3 facing_ray(const Vec3& dir) {
+    return dot(dir, dir) > 0.f ? mul(normalize(dir), -1.f) : v3(0, 0, 1);
+}
+
+// UModel::LineCheck (PC 0x00f0c3b0, walk 0x00f0af50): the walk of the tree stops at the first solid
+// leaf, so a ray that starts in solid BSP touches it at time 0. The faces only show the way out,
+// through the back of one. The walk takes a start less than .001 behind a plane as in front of it.
+bool bsp_contact_at_start(CollisionHit& hit, const Vec3& start, const Vec3& dir) {
+    if (!hit.hit || hit.source != CollisionSource::Bsp || !hit.actor || !hit.actor->package ||
+        !hit.actor->package->summary().is_me() || !(dot(hit.normal, dir) * hit.time > .001f)) return false;
+    hit.time = 0.f;
+    hit.location = start;
+    hit.normal = mul(hit.normal, -1.f);
+    return true;
+}
+
 // The box swept against a triangle is a ray against the triangle grown by
 // the box. Pass each plane's outward normal, a point on the triangle and
 // the box support along that normal. The legacy test uses one plane per
@@ -2359,9 +2408,32 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         // (F0DC1B -> DD3EE5 -> DD2000) still crosses hull edges with the box axes.
         const auto brush = in.groups[uint8_t(CollisionSource::Brush)];
         bool pc_brush = false;
-        if (pawn_sweep && brush != alc3::kNoGroup && !(query && query->complex)) {
+        const bool brush_ray = ray && !point && (eligible & (1u << uint8_t(CollisionSource::Brush)));
+        if (brush_ray || (pawn_sweep && brush != alc3::kNoGroup && !(query && query->complex))) {
             const auto* component = level_groups_[brush].component;
             pc_brush = component && component->package && component->package->summary().is_me();
+        }
+        if (brush_ray && pc_brush && alc3::encloses(in.box, {start, start})) {
+            // A brush placement has no other source, so every triangle belongs to the volume.
+            const auto corners = [&](size_t i, Vec3* out) {
+                const auto& tri = view.triangles[mesh.triangle + i];
+                for (int k = 0; k < 3; ++k) out[k] = in.world(positions[tri.vertex[k]]);
+            };
+            const Vec3 normal = facing_ray(dir);
+            if (normal.z >= min_z && ray_starts_inside(start, dir, mesh.triangles, corners)) {
+                const auto& group = level_groups_[brush];
+                CollisionHit candidate{true, 0.f, start, normal, group.actor, group.component,
+                                       CollisionSource::Brush, int32_t(in.first_id)};
+                candidate.mesh_triangle = 0;
+                if (collect) query->collect(candidate);
+                const uint32_t rank = alc3::rank_at(view.rank, in.rank);
+                if (best > 0.f || rank < best_rank) {
+                    best = 0.f;
+                    best_rank = rank;
+                    hit = candidate;
+                }
+                return any;
+            }
         }
         if ((pawn_sweep || movement_trace) && mesh_group != alc3::kNoGroup) {
             const auto& group = level_groups_[mesh_group];
@@ -2801,12 +2873,26 @@ CollisionHit CollisionGeometry::trace_level(const Vec3& start, const Vec3& end, 
         trace_node(0, start, delta, SlabDirection(delta), extent, 1.f, &best, &hit, only_component, min_normal_z,
                    cull_backfaces, contact, requested_delta, query);
     }
+    const bool ray = extent.x == 0.f && extent.y == 0.f && extent.z == 0.f;
+    if (ray) {
+        bsp_contact_at_start(hit, start, delta);
+        if (query && query->hits)
+            for (auto& entry : *query->hits)
+                if (bsp_contact_at_start(entry, start, delta) && hit.time > 0.f) hit = entry;
+    }
     for (const auto& brush : moving_brushes_) {
         if (!brush->admits(only_component, extent)) continue;
         if (!only_component && query &&
             !query->accepts(brush->actor, brush->component, CollisionSource::Brush)) continue;
-        CollisionHit candidate = brush->geometry().line_trace(
+        const auto& placed = brush->geometry();
+        CollisionHit candidate = placed.line_trace(
             start, end, extent, brush->component, min_normal_z, cull_backfaces, contact, requested_delta);
+        const Vec3 facing = facing_ray(delta);
+        if (ray && facing.z >= min_normal_z &&
+            brush->component->package && brush->component->package->summary().is_me() &&
+            ray_starts_inside(start, delta, placed.triangle_count(),
+                              [&](size_t i, Vec3* out) { placed.triangle_vertices(i, out); }))
+            candidate = {true, 0.f, start, facing, brush->actor, brush->component, CollisionSource::Brush, -1};
         if (!candidate.hit) continue;
         candidate.triangle = -1;
         if (query && query->hits) query->collect(candidate);

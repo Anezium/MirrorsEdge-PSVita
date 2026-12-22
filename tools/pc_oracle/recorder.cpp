@@ -41,6 +41,8 @@ Obj *g_pc, *g_pawn, *g_input;
 int g_failed_places;
 Vec g_anchor{};
 float g_axis[2]{};       // forward, strafe written into PlayerInput
+float g_turn;            // raw aTurn of a drive step
+int32_t g_turn_from;
 bool g_override, g_pad;  // axis source: field write or emulated pad
 int32_t g_yaw;
 bool g_hold_yaw;
@@ -101,7 +103,8 @@ void __fastcall on_event(Obj* self, void*, Obj* fn, void* parms, void* result) {
         if (g_override) {
             at<float>(g_input, o.base_y) = g_pad ? at<float>(g_input, o.base_y) : g_axis[0];
             at<float>(g_input, o.strafe) = g_pad ? at<float>(g_input, o.strafe) : g_axis[1];
-            for (int f : {o.turn, o.look, o.mouse_x, o.mouse_y}) if (f >= 0) at<float>(g_input, f) = 0;
+            if (g_turn != 0) at<float>(g_input, o.turn) = g_turn;
+            for (int f : {g_turn != 0 ? -1 : o.turn, o.look, o.mouse_x, o.mouse_y}) if (f >= 0) at<float>(g_input, f) = 0;
             // The jump binding drives aUp while its key is held.
             if (!g_held) at<float>(g_input, o.up) = 0;
         }
@@ -129,10 +132,12 @@ DWORD WINAPI pad_state(DWORD user, void* out) {
         s->lx = SHORT((controls.lx-128)*256);
         s->ly = SHORT((128-controls.ly)*256);
         s->rx = SHORT((controls.rx-128)*256);
+        s->ry = SHORT((128-controls.ry)*256);
         if (controls.key == route::Key::Jump) s->buttons = 0x0100;
         if (controls.key == route::Key::Slide) s->lt = 255;
         if (controls.key == route::Key::Use) s->buttons = 0x1000;
         if (controls.key == route::Key::Attack) s->rt = 255;
+        if (controls.key == route::Key::Skip) s->buttons = 0x0020;  // BACK
         return ERROR_SUCCESS;
     }
     s->ly = SHORT(g_axis[0] * 32767);
@@ -345,18 +350,26 @@ void watch() {
     bots.swap(now_bots);
 }
 
+// Field of view of the frame that was just simulated, or -1.
+float camera_fov() {
+    const int camera = g_ref.prop(g_pc, "PlayerCamera");
+    Obj* view = camera < 0 ? nullptr : at<Obj*>(g_pc, camera);
+    const int cache = view ? g_ref.prop(view, "CameraCache") : -1;
+    return cache < 0 ? -1.f : at<float>(view, cache + 28);
+}
+
 void sample(const Step& s, int index, float engine_dt) {
     const auto& l = at<Vec>(g_pawn, o.loc); const auto& v = at<Vec>(g_pawn, o.vel);
     const auto& a = at<Vec>(g_pawn, o.acc); const auto& f = at<Vec>(g_pawn, o.floor);
     const auto& r = at<Rot>(g_pawn, o.rot); const auto& cr = at<Rot>(g_pc, o.view);
     const auto& rel = at<Vec>(g_pawn, o.relative); const auto slide = slide_timer();
     fprintf(g_trace, "%s,%d,%u,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%d,%d,%d,%d,%d,%d,%.9g,%.9g,%.9g,%s,%.9g,%.9g,%.9g,%d,%d,%d,%d,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,"
-            "%s,%d,%d,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%d\n",
+            "%s,%d,%d,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%d,%d,%.9g\n",
             s.label.c_str(), index, g_frame, engine_dt, l.x, l.y, l.z, v.x, v.y, v.z, a.x, a.y, a.z, r.pitch, r.yaw, r.roll, cr.yaw,
             at<uint8_t>(g_pawn, o.physics), at<uint8_t>(g_pawn, o.state), f.x, f.y, f.z, g_ref.path_of(at<Obj*>(g_pawn, o.base)).c_str(),
             n.seen_y, n.seen_x, at<float>(g_pawn, o.ground), n.perform, n.walk, n.fall, n.step, n.step_dz, n.physics_dt,
             n.before.x, n.before.y, n.before.z, n.after.y, n.after.z, n.events.c_str(), pawn_flag("bJustTeleported"), pawn_flag("bForceFloorCheck"),
-            at<float>(g_pawn, o.evade), at<float>(g_pawn, o.enter_fall), slide.first, slide.second, rel.x, rel.y, rel.z, at<int32_t>(g_pawn, o.health));
+            at<float>(g_pawn, o.evade), at<float>(g_pawn, o.enter_fall), slide.first, slide.second, rel.x, rel.y, rel.z, at<int32_t>(g_pawn, o.health), cr.pitch, camera_fov());
 }
 
 void status(const char* why) {
@@ -467,6 +480,17 @@ void before_tick() {
     if (g_look != INT32_MIN) at<Rot>(g_pc, o.view).pitch = g_look;
     const Step& s = g_tape[g_step];
     g_override = s.op == "ticks" || s.op == "until" || s.op == "pad";  // <op> label count forward strafe [axis limit sign]
+    if (s.op == "drive") {                  // drive label yaw forward strafe jump next_yaw raw_turn: one 1/30 s tick of our engine
+        const int parts = std::max(1, int(std::lround(1.f / 30 / g_step_seconds)));
+        const float turn = std::remainder(s.v[4] - s.v[0], 65536.f);
+        at<Rot>(g_pc, o.view).yaw = at<Rot>(g_pawn, o.rot).yaw = int32_t(s.v[0] + turn * g_in_step / parts);
+        if (!g_in_step && (g_held & 1) != (s.v[3] != 0) && !send_button("jump", s.v[3] != 0)) ++g_failed_places;
+        // The script derives the acceleration from aTurn, so the turn has to arrive through the input.
+        // The yaw is set again at the start of each tick, so an error of the turn does not add up.
+        g_turn_from = at<Rot>(g_pc, o.view).yaw;
+        g_turn = s.v[5];
+        g_override = true;
+    } else g_turn = 0;
     g_pad = s.op == "pad";
     g_axis[0] = s.v[1]; g_axis[1] = s.v[2];
 }
@@ -486,6 +510,12 @@ void after_tick(float dt) {
     sample(s, g_in_step, dt);
     if (g_look != INT32_MIN || s.op == "shot") log_camera(s);
     ++g_in_step;
+    if (s.op == "drive") {
+        const float done = std::remainder(float(at<Rot>(g_pc, o.view).yaw) - g_turn_from, 65536.f);
+        if (g_turn != 0) logf("turn frame %u raw %.6g gave %.0f", g_frame, g_turn, done);
+        if (g_in_step * g_step_seconds > 1.f / 30 - 1e-4f) { ++g_step; g_in_step = 0; }
+        return;
+    }
     const auto& l = at<Vec>(g_pawn, o.loc);
     const bool until = s.op == "until";     // until label max forward strafe movement_state
     const bool reached = until ? at<uint8_t>(g_pawn, o.state) == int(s.v[3]) : s.v[4] && (s.v[4] > 0 ? l.y >= s.v[3] : l.y <= s.v[3]);
@@ -602,14 +632,33 @@ void watch_sequence() {
     }
 }
 
+// The conditions of TdPlayerController 0x011c3850, read from the objects.
+bool film_to_skip() {
+    uint32_t bit = 0;
+    const int cinematic = g_ref.prop(g_pc,"bCinematicMode",&bit);
+    if (cinematic < 0 || !(at<uint32_t>(g_pc,cinematic) & bit)) return false;
+    const auto& all = objects();
+    for (int i=0; i<all.num; ++i) {
+        auto* op = reinterpret_cast<Obj*>(all.data[i]);
+        if (!op || g_ref.name_of(at<Obj*>(op,g_ref.cls)) != "SeqAct_Interp") continue;
+        bool set = true;
+        for (const char* flag : {"bIsPlaying","bIsSkippable"}) {
+            const int offset = g_ref.prop(op,flag,&bit);
+            set &= offset >= 0 && (at<uint32_t>(op,offset) & bit);
+        }
+        if (set) return true;
+    }
+    return false;
+}
+
 void drive_route() {
     watch_sequence();
     const auto& p = at<Vec>(g_pawn,o.loc);
     const auto cp = active_checkpoint();
     const int move = at<uint8_t>(g_pawn,o.state);
-    const int yaw = at<Rot>(g_pc,o.view).yaw;
+    const int yaw = at<Rot>(g_pc,o.view).yaw, pitch = at<Rot>(g_pc,o.view).pitch;
     const bool dead = at<int>(g_pawn,o.health) <= 0;
-    const route::View view{p.x,p.y,p.z,yaw,move,dead,cp};
+    const route::View view{p.x,p.y,p.z,yaw,move,dead,cp,pitch,pilot->needs_film() && film_to_skip()};
     controls = pilot->tick(view);
     report->frame = int(g_frame);
     const bool emit = report->checkpoint(cp) || pilot->done() || dead || g_frame%3600 == 0;
@@ -731,7 +780,7 @@ bool start() {
     g_trace = _wfsopen(env(L"ORACLE_TRACE").c_str(), L"w", _SH_DENYNO);
     if (!g_trace) return false;
     fputs("label,tick,frame,dt,loc_x,loc_y,loc_z,vel_x,vel_y,vel_z,acc_x,acc_y,acc_z,rot_pitch,rot_yaw,rot_roll,view_yaw,physics,move_state,"
-          "floor_x,floor_y,floor_z,base,input_forward,input_strafe,ground_speed,n_perform,n_walk,n_fall,n_step,step_dz,physics_dt,pre_x,pre_y,pre_z,post_y,post_z,events,just_teleported,force_floor,evade_timer,enter_falling,slide_rate,slide_count,rel_x,rel_y,rel_z,health\n", g_trace);
+          "floor_x,floor_y,floor_z,base,input_forward,input_strafe,ground_speed,n_perform,n_walk,n_fall,n_step,step_dz,physics_dt,pre_x,pre_y,pre_z,post_y,post_z,events,just_teleported,force_floor,evade_timer,enter_falling,slide_rate,slide_count,rel_x,rel_y,rel_z,health,view_pitch,fov\n", g_trace);
     AddVectoredExceptionHandler(1, on_exception);
     poke(0x01a8bbe4, reinterpret_cast<void*>(pad_state));
     poke(0x01a8bbe0, reinterpret_cast<void*>(pad_rumble));

@@ -55,7 +55,7 @@ and `--hz 60`. Route runs stop on death or pawn replacement.
   controller receives `PlayerTick`. `sp00_stairs_pad.tape` ends with a segment
   driven through `XInputGetState` instead.
 - **Random seed:** `srand` always gets 1.
-- **Sample:** taken when `UTdGameEngine::Tick` returns.
+- **Sample:** taken when `UTdGameEngine::Tick` returns. `view_pitch` and `fov` are the camera's of that tick.
 
 ## Tapes
 
@@ -82,6 +82,7 @@ The basic ops are described at the top of `tapes/sp00_stairs.tape`. The others:
 | `vel - x y z` | Writes `Velocity` |
 | `setf <float> v`, `setb <bool> 0/1` | Writes a pawn property |
 | `until <label> max forward strafe state` | Ticks until `MovementState` is `state` |
+| `drive <label> yaw forward strafe jump next_yaw turn` | One 1/30 s tick of our engine, with its axes and its raw `aTurn`; at `--hz 60` the view goes to `next_yaw` over the ticks. To give the PC game a tick table of the automatic player |
 | `press`, `release` `jump`, `crouch`, `turn` or `use` | Sends LeftShoulder, LeftTrigger, RightShoulder or A to `UPlayerInput::InputKey`; the game's bindings do the rest |
 | `box <actor> x y z [bounds]` | Moves a `BlockingVolume` and checks its bounds |
 | `hide <actor>` or `hide base`, then `1` or `0` | Takes its component out of collision, or puts it back |
